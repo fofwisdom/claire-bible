@@ -486,6 +486,7 @@
 | `identity.link` | `GET /auth/oidc/{id}/callback` 신원 연결 확정 | `iss`, `provider` |
 | `idp.update` | `PUT /api/admin/idp` 성공 | `count`, `orphaned` |
 | `identity.signup` | `POST /auth/oidc/signup` 성공(행위자·대상 모두 새 계정) | `provider`, `invitation` |
+| `idp.secret_set`, `idp.secret_clear` | `PUT`·`DELETE /api/admin/idp/{id}/secret` 성공 | `provider` |
 | `create_invitation` | `POST /api/invites` 성공 | `public_id`, `max_uses` |
 | `revoke_invitation` | `PATCH /api/invites` 성공 | `public_id` |
 | `server.invites.update` | `POST /api/admin/server/invites` 성공 | `member_invites_enabled` |
@@ -495,7 +496,8 @@
 
 ## 10. 외부 IdP 및 OIDC 연동 (P5)
 
-- **[코드] IdP 항목 메타데이터**: `data/auth/idp_providers.json` (권한 `0600`, 원자적 교체 쓰기, 파일 버전 2: `trusted_signup`, `signup_claim`, `signup_claim_values`를 더했다. 버전 1 파일은 신뢰 가입이 꺼져 있고 필터가 없는 것으로 읽는다). client secret은 절대 JSON에 저장하지 않으며 오직 환경변수 `CLAIRE_OIDC_<PID>_CLIENT_SECRET` 또는 Docker Secret 파일(`/run/secrets/claire_oidc_<pid>_client_secret`)로만 런타임에 결합한다.
+- **[코드] IdP 항목 메타데이터**: `data/auth/idp_providers.json` (권한 `0600`, 원자적 교체 쓰기, 파일 버전 2: `trusted_signup`, `signup_claim`, `signup_claim_values`를 더했다. 버전 1 파일은 신뢰 가입이 꺼져 있고 필터가 없는 것으로 읽는다). client secret은 이 파일에 절대 넣지 않는다.
+- **[코드] client secret (XI9, 소유자 결정 XD2)**: auth.db `idp_client_secrets`에 `SecretService`로 암호화해 둔다(AAD `claire:idp_client_secret:<항목 ID>`). 지원 번들·그래프 번들·로그에 넣지 않는다. `PUT /api/admin/idp/{id}/secret`(본문은 정확히 `{"client_secret": "<문자열>"}`: 비어 있지 않고 4096자 이하, 제어 문자 없음, 아니면 400 `invalid_client_secret`)과 `DELETE /api/admin/idp/{id}/secret`은 관리자 전용이고 단계 인증이 필요하다. 항목이 없으면 404. 응답은 `{"ok": true, "secret_configured": <bool>}`이고 어떤 응답도 값을 돌려주지 않는다(쓰기 전용). `secret_configured`와 토큰 교환에 쓰는 값은 `load_idp_providers`가 auth.db에서 읽는다. `PUT /api/admin/idp`가 목록에서 뺀 항목의 secret은 함께 지운다(같은 ID의 새 항목이 옛 secret을 받지 않는다). secret이 바뀌면 그 항목의 OIDC 클라이언트 객체를 새로 만든다. 환경변수 `CLAIRE_OIDC_<ID>_CLIENT_SECRET`과 `/run/secrets/claire_oidc_<id>_client_secret` 파일은 기동 때의 1회 가져오기(`import_idp_client_secrets_once`, `meta` 키 `idp_secret_import_done`)만 읽는다([ENVIRONMENT_VARIABLES.md](ENVIRONMENT_VARIABLES.md)): 저장된 secret이 없는 항목만 가져오고, 그 뒤에는 읽지 않으며, 변수가 남아 있으면 기동마다 경고를 남긴다(XA10).
 - **[코드] OIDC 코어 & GitHub 어댑터**: `src/claire/api/oidc.py`.
   - `OidcClient`: `/.well-known/openid-configuration` 탐색(24시간 캐시, 문서의 `issuer`가 설정한 issuer와 다르면 `OidcDiscoveryError`: 끝의 `/`는 무시), JWKS 키 캐싱 및 `kid` 불일치 시 1회 강제 리프레시, PKCE S256, ID 토큰의 RS256/ES256 서명 검증(`cryptography`), 클레임(`iss`, `aud`, `azp`, `exp`, `iat`, `nonce`, `hd`, `tid`) 유효성 검증. `ExternalIdentity`는 `sid`, `auth_time`, 검증된 ID 토큰의 클레임 전체(`claims`)를 준다. `email_verified`는 JSON 불리언 `true`일 때만 참이다. `create_authorization_url`의 `extra_params`가 `prompt`·`max_age` 같은 요청 인자를 더한다.
   - 클라이언트 객체는 IdP 항목마다 하나다(`idp.get_auth_client`, 캐시 키: 항목 내용과 client secret의 해시). 그래서 discovery와 JWKS 캐시가 요청 사이에 남는다. 항목이나 secret이 바뀌면 새 객체를 만든다.
@@ -539,7 +541,7 @@
   | `hosted_domain`, `tenant_id` | null 또는 문자열 | `invalid_request` |
 
   로그인은 연결을 `(iss, sub)`로 찾는다. 그래서 고아 검사(`orphaned_idp_entries`)는 issuer 기준이다: 옛 목록의 항목이 맡던 issuer(`oidc`는 끝의 `/`를 뺀 `issuer`, `github`은 `https://github.com`)에 연결이 있고 새 목록에 그 issuer를 맡는 항목이 없으면 고아다. 항목을 빼거나 그 `issuer`나 `type`을 바꾸면 생기고, issuer가 같은 채로 항목 ID만 바꾸면 생기지 않는다. 고아가 생기는 요청은 `confirm_orphans: true`가 없으면 `409 {"error": "idp_entry_has_links", "linked_accounts": <고아 연결이 있는 계정 수>, "entries": [{"id", "change": "removed"|"issuer"|"type", "linked_accounts"}]}`을 내고 아무것도 바꾸지 않는다. 검사와 파일 쓰기는 프로세스 안에서 잠금 하나(`_IDP_SAVE_LOCK`)로 묶는다. 본문 자체의 오류(`providers`가 목록이 아님, `confirm_orphans`가 불리언이 아님)는 `index` 없는 `400 invalid_request`다. 모르는 키는 무시한다. 콘솔(`console_admin.js`의 `saveProviders`)은 401 `reauth_required`에 단계 인증 대화상자를, 이 409에 확인 대화상자를 띄운 뒤 다시 보낸다. 감사 기록 `idp.update`의 `detail`은 `count`와 `orphaned`(확인하고 바꾼 항목 ID 목록)다.
-- **[결함·완성 설계]** 2026-11-28 코드 대조로 확인한 결함(XF1–XF13), 공백(XG1–XG6), Keycloak·Authentik 호환 표, 소유자 결정(XD1–XD4)과 작업 단위(XI1–XI13)는 [EXTERNAL_IDP_LOGIN_COMPLETION_DESIGN.md](../design/EXTERNAL_IDP_LOGIN_COMPLETION_DESIGN.md)에 있다. 구현된 작업 단위: XI1–XI6, XI8.
+- **[결함·완성 설계]** 2026-11-28 코드 대조로 확인한 결함(XF1–XF13), 공백(XG1–XG6), Keycloak·Authentik 호환 표, 소유자 결정(XD1–XD4)과 작업 단위(XI1–XI13)는 [EXTERNAL_IDP_LOGIN_COMPLETION_DESIGN.md](../design/EXTERNAL_IDP_LOGIN_COMPLETION_DESIGN.md)에 있다. 구현된 작업 단위: XI1–XI6, XI8, XI9.
 
 ## 11. Syndication 병합 기반 (P6)
 

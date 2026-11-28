@@ -1462,6 +1462,8 @@ def routes(ctx: AccountsContext) -> list[Route]:
                     if orphans and not confirm_orphans:
                         return orphans, orphaned_accounts
                     auth_db.save_idp_providers(data_dir, entries)
+                    # A removed IdP entry keeps no secret for a later entry with the same ID.
+                    auth_db.delete_idp_client_secrets_except(auth_conn, [entry.id for entry in entries])
                     auth_db.record_admin_audit(
                         auth_conn,
                         actor_account_id=actor_account_id,
@@ -1477,7 +1479,48 @@ def routes(ctx: AccountsContext) -> list[Route]:
             return json_error(409, "idp_entry_has_links", linked_accounts=refused[1], entries=refused[0])
         return JSONResponse({"ok": True, "count": len(entries)})
 
+    IDP_CLIENT_SECRET_MAX_LENGTH = 4096
+
+    async def admin_idp_secret(request: Request) -> Response:
+        """Set (`PUT`) or remove (`DELETE`) the client secret of one IdP entry (XD2). The secret is write-only: no answer returns it."""
+        principal = request_principal(request)
+        actor_account_id = principal.account_id
+        if not _is_admin(principal) or actor_account_id is None:
+            return not_found()
+        denied = require_recent_auth(principal)
+        if denied is not None:
+            return denied
+        entry_id = request.path_params.get("id", "")
+        secret: str | None = None
+        if request.method == "PUT":
+            body = await read_json_body(request)
+            secret = body.get("client_secret")
+            if set(body) != {"client_secret"} or not isinstance(secret, str) or not secret.strip() or len(secret) > IDP_CLIENT_SECRET_MAX_LENGTH or any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in secret):
+                return json_error(400, "invalid_client_secret")
+        data_dir = ctx.data_dir or ctx.auth_db_file.parent.parent
+
+        def _apply() -> bool | None:
+            if all(entry.id != entry_id for entry in auth_db.load_idp_providers(data_dir, include_secrets=False)):
+                return None
+            auth_conn = open_auth_db(ctx)
+            try:
+                if secret is not None:
+                    auth_db.set_idp_client_secret(auth_conn, entry_id, secret, secret_service=get_secret_service(data_dir / "auth" / "master.key"))
+                    changed = True
+                else:
+                    changed = auth_db.delete_idp_client_secret(auth_conn, entry_id)
+                auth_db.record_admin_audit(auth_conn, actor_account_id=actor_account_id, action="idp.secret_set" if secret is not None else "idp.secret_clear", detail={"provider": entry_id})
+                return changed
+            finally:
+                auth_conn.close()
+
+        changed = await asyncio.to_thread(_apply)
+        if changed is None:
+            return not_found()
+        return JSONResponse({"ok": True, "secret_configured": secret is not None}, headers={"Cache-Control": "no-store"})
+
     return [
+        Route("/api/admin/idp/{id}/secret", admin_idp_secret, methods=["PUT", "DELETE"]),
         Route("/auth/oidc/{id}/start", oidc_start, methods=["GET"]),
         Route("/auth/oidc/{id}/callback", oidc_callback, methods=["GET"]),
         Route("/api/auth/reauth/oidc/{id}/start", reauth_oidc_start, methods=["POST"]),

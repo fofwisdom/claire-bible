@@ -616,6 +616,8 @@ def test_route_policy_is_exact_method_path_matrix_with_explicit_head():
         ("POST", "/api/admin/usernames/release"),
         *((method, "/api/admin/server-tier") for method in ("GET", "HEAD", "PUT")),
         ("PUT", "/api/admin/idp"),
+        ("PUT", "/api/admin/idp/{id}/secret"),
+        ("DELETE", "/api/admin/idp/{id}/secret"),
         # 통합 콘솔 admin/ 영역 (D1–D3)
         *(
             (method, path)

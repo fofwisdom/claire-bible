@@ -1685,7 +1685,7 @@
   "console.admin.server.legacy.col_host": "Host",
   "console.admin.idp.toggle_label": "Use {name}",
   "console.admin.idp.signup_label": "Permit signup with {name}",
-  "console.admin.idp.summary_hint": "Manages the OpenID Connect and GitHub OAuth providers. The Client Secret comes from an environment variable ({variable}) or from the secret store.",
+  "console.admin.idp.summary_hint": "Manages the IdP entries (OpenID Connect and GitHub OAuth). The client secret of an IdP entry is stored encrypted in auth.db. Only the one-time import at the first start after an upgrade reads the environment variable {variable}.",
   "auth.invite.required": "An invitation is necessary (invite required)",
   "auth.invite.required_detail": "An invitation is necessary (invite required). There is no registered account.",
   "auth.idp.error.page_title": "The step through the external IdP did not complete",

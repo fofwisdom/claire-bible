@@ -10,6 +10,7 @@ from __future__ import annotations
 import hashlib
 import hmac
 import json
+import logging
 import os
 import secrets
 import sqlite3
@@ -17,7 +18,7 @@ import threading
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Callable, Literal
+from typing import Any, Callable, Iterable, Literal
 
 from ..core import ids
 from ..accounts.invites import (
@@ -39,6 +40,8 @@ from .secrets import SecretDecryptionError, SecretService, get_secret_service
 # v5 (Fedify sidecar FP1-2): adds ``actor_keys`` (federation actor key pairs, ``store/actor_keys.py``). The design document names this change "auth.db version 4" because it was written before v4 was used.
 # v6 (key decryption audit, owner decision 2026-11-19): adds ``provider_key_decryptions`` (one row for each minute, account, key, process, and purpose; kept 31 days, ``store/provider_keys.py``).
 # v7 (PWA notifications PN1, 2026-11-22): adds ``server_key_pairs`` (key pairs of the server that are not actor keys; the first is the VAPID pair of Web Push, ``store/notifications.py``).
+log = logging.getLogger("claire.store.auth_db")
+
 AUTH_DB_SCHEMA_VERSION = 8
 AUTH_DB_RELATIVE_PATH = Path("auth") / "auth.db"
 
@@ -1646,8 +1649,120 @@ class IdpProviderMeta:
     signup_claim_values: tuple[str, ...] = ()
 
 
+def _idp_client_secret_aad(entry_id: str) -> str:
+    return f"claire:idp_client_secret:{entry_id}"
+
+
+def set_idp_client_secret(conn: sqlite3.Connection, entry_id: str, secret: str, *, secret_service: SecretService, now: float | None = None) -> None:
+    """Store the client secret of one IdP entry, encrypted (completion design XD2). A stored secret of the entry is replaced."""
+    encrypted = secret_service.encrypt(secret, _idp_client_secret_aad(entry_id))
+    with conn:
+        conn.execute(
+            "INSERT INTO idp_client_secrets (provider_id, ciphertext, nonce, key_version, updated_at) VALUES (?, ?, ?, ?, ?) ON CONFLICT(provider_id) DO UPDATE SET ciphertext=excluded.ciphertext, nonce=excluded.nonce, key_version=excluded.key_version, updated_at=excluded.updated_at",
+            (entry_id, encrypted.ciphertext, encrypted.nonce, encrypted.key_version, time.time() if now is None else now),
+        )
+
+
+def delete_idp_client_secret(conn: sqlite3.Connection, entry_id: str) -> bool:
+    """Delete the stored client secret of one IdP entry. Return True when a secret was there."""
+    with conn:
+        return conn.execute("DELETE FROM idp_client_secrets WHERE provider_id = ?", (entry_id,)).rowcount > 0
+
+
+def delete_idp_client_secrets_except(conn: sqlite3.Connection, keep_entry_ids: Iterable[str]) -> int:
+    """Delete the stored client secret of each IdP entry that is not in `keep_entry_ids`: a removed entry leaves no secret for a later entry with the same ID."""
+    keep = set(keep_entry_ids)
+    stored = [str(r[0]) for r in conn.execute("SELECT provider_id FROM idp_client_secrets")]
+    gone = [entry_id for entry_id in stored if entry_id not in keep]
+    with conn:
+        conn.executemany("DELETE FROM idp_client_secrets WHERE provider_id = ?", [(entry_id,) for entry_id in gone])
+    return len(gone)
+
+
+def idp_client_secret_entry_ids(conn: sqlite3.Connection) -> set[str]:
+    """The IDs of the IdP entries that have a stored client secret."""
+    return {str(r[0]) for r in conn.execute("SELECT provider_id FROM idp_client_secrets")}
+
+
+def get_idp_client_secret(conn: sqlite3.Connection, entry_id: str, *, secret_service: SecretService) -> str | None:
+    """The client secret of one IdP entry, or None when no secret is stored or the stored value cannot be decrypted with the master key."""
+    row = conn.execute("SELECT ciphertext, nonce, key_version FROM idp_client_secrets WHERE provider_id = ?", (entry_id,)).fetchone()
+    if row is None:
+        return None
+    try:
+        return secret_service.decrypt(bytes(row[0]), bytes(row[1]), _idp_client_secret_aad(entry_id), int(row[2])).decode("utf-8")
+    except SecretDecryptionError:
+        log.warning("The stored client secret of the IdP entry %s cannot be decrypted. Set it again in /admin/idp.", entry_id)
+        return None
+
+
+def idp_secret_env_name(entry_id: str) -> str:
+    """The name of the variable that held the client secret of an IdP entry before the secret moved into auth.db."""
+    return f"CLAIRE_OIDC_{entry_id.upper().replace('-', '_')}_CLIENT_SECRET"
+
+
+def _legacy_idp_client_secret(entry_id: str) -> str | None:
+    """The client secret from the variable, else from the secret file. Only the one-time import reads them."""
+    secret = os.environ.get(idp_secret_env_name(entry_id), "").strip() or None
+    if secret:
+        return secret
+    secret_file = Path(f"/run/secrets/claire_oidc_{entry_id.lower().replace('-', '_')}_client_secret")
+    try:
+        return secret_file.read_text(encoding="utf-8").strip() or None if secret_file.is_file() else None
+    except OSError:
+        return None
+
+
+IDP_SECRET_IMPORT_DONE_KEY = "idp_secret_import_done"
+
+
+def import_idp_client_secrets_once(conn: sqlite3.Connection, data_dir: Path | str, *, secret_service: SecretService) -> list[str]:
+    """One-time import of the client secrets from the variables and the secret files (completion design XD2, XA10). Return the IDs of the imported IdP entries.
+
+    The import runs one time for one auth.db (`meta` key `idp_secret_import_done`). For each IdP entry with no stored secret, it stores the value of the variable, else of the file. After the import, Claire never reads them, so a secret that the administrator removed does not come back at the next start. While a variable of an entry is still set, each start logs one warning.
+    """
+    entry_ids = [entry.id for entry in load_idp_providers(data_dir)]
+    imported: list[str] = []
+    if conn.execute("SELECT 1 FROM meta WHERE key = ?", (IDP_SECRET_IMPORT_DONE_KEY,)).fetchone() is None:
+        stored = idp_client_secret_entry_ids(conn)
+        for entry_id in entry_ids:
+            if entry_id in stored:
+                continue
+            legacy = _legacy_idp_client_secret(entry_id)
+            if legacy:
+                set_idp_client_secret(conn, entry_id, legacy, secret_service=secret_service)
+                imported.append(entry_id)
+        with conn:
+            conn.execute("INSERT OR IGNORE INTO meta(key, value) VALUES (?, ?)", (IDP_SECRET_IMPORT_DONE_KEY, str(time.time())))
+        if imported:
+            log.info("Imported the client secret of %d IdP entry(ies) into auth.db: %s", len(imported), ", ".join(imported))
+    still_set = sorted(idp_secret_env_name(entry_id) for entry_id in entry_ids if os.environ.get(idp_secret_env_name(entry_id), "").strip())
+    if still_set:
+        log.warning("Claire does not read these variables now: %s. The client secret of an IdP entry is in auth.db (set it in /admin/idp). Remove the variables from the environment.", ", ".join(still_set))
+    return imported
+
+
+def _stored_idp_client_secrets(data_dir: Path | str, entry_ids: list[str], *, include_secrets: bool) -> tuple[set[str], dict[str, str]]:
+    """The entry IDs that have a stored client secret and, with `include_secrets`, the secrets. An auth.db that does not exist yet has none."""
+    path = auth_db_path(data_dir)
+    if not entry_ids or not path.is_file():
+        return set(), {}
+    conn = sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True, timeout=30.0)
+    try:
+        if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='idp_client_secrets'").fetchone() is None:
+            return set(), {}
+        configured = idp_client_secret_entry_ids(conn)
+        if not include_secrets or not configured:
+            return configured, {}
+        sec = get_secret_service(Path(data_dir) / "auth" / "master.key")
+        secrets_by_id = {entry_id: secret for entry_id in entry_ids if entry_id in configured and (secret := get_idp_client_secret(conn, entry_id, secret_service=sec)) is not None}
+        return configured, secrets_by_id
+    finally:
+        conn.close()
+
+
 def load_idp_providers(data_dir: Path | str, *, include_secrets: bool = False) -> list[IdpProviderMeta]:
-    """data/auth/idp_providers.json 을 읽고 환경변수 및 비밀 파일의 client secret을 결합한다."""
+    """Read `data/auth/idp_providers.json`. `secret_configured` and, with `include_secrets`, the client secret come from auth.db (`idp_client_secrets`)."""
     path = Path(data_dir) / "auth" / "idp_providers.json"
     if not path.is_file():
         return []
@@ -1656,21 +1771,12 @@ def load_idp_providers(data_dir: Path | str, *, include_secrets: bool = False) -
     except Exception:
         return []
 
+    items = [item for item in data.get("providers", []) if isinstance(item, dict) and str(item.get("id", "")).strip()]
+    configured, secrets_by_id = _stored_idp_client_secrets(data_dir, [str(item["id"]).strip() for item in items], include_secrets=include_secrets)
     providers: list[IdpProviderMeta] = []
-    for item in data.get("providers", []):
+    for item in items:
         pid = str(item.get("id", "")).strip()
-        if not pid:
-            continue
-        env_key = f"CLAIRE_OIDC_{pid.upper().replace('-', '_')}_CLIENT_SECRET"
-        secret = os.environ.get(env_key, "").strip() or None
-        if not secret:
-            secret_file = Path(f"/run/secrets/claire_oidc_{pid.lower().replace('-', '_')}_client_secret")
-            if secret_file.is_file():
-                try:
-                    secret = secret_file.read_text(encoding="utf-8").strip() or None
-                except Exception:
-                    secret = None
-
+        secret = secrets_by_id.get(pid)
         providers.append(
             IdpProviderMeta(
                 id=pid,
@@ -1683,7 +1789,7 @@ def load_idp_providers(data_dir: Path | str, *, include_secrets: bool = False) -
                 scopes=tuple(item.get("scopes", ["openid", "email", "profile"])),
                 hosted_domain=item.get("hosted_domain"),
                 tenant_id=item.get("tenant_id"),
-                secret_configured=bool(secret),
+                secret_configured=pid in configured,
                 client_secret=secret if include_secrets else None,
                 # A version 1 file has no trusted signup fields: the function is off and has no filter.
                 trusted_signup=item.get("trusted_signup") is True,

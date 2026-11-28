@@ -28,6 +28,7 @@ from ...core.ports import get_web_ui_renderer
 from ...i18n import SUPPORTED_LOCALES, browser_catalog_json, get_locale, interpolate, t
 from ...i18n.catalog import BrowserCatalogScope
 from ...store import auth_db
+from ...store.secrets import get_secret_service
 from ...store import client_db
 from ...store import db as dbm
 from .. import security
@@ -139,6 +140,19 @@ def prepare_auth_db(data_dir: Path | str) -> int:
         return auth_db.prune_login_throttle(conn)
     finally:
         conn.close()
+
+
+def import_idp_client_secrets(data_dir: Path | str) -> list[str]:
+    """Start step: the one-time import of the IdP client secrets from the variables and the secret files into auth.db (external IdP completion design XD2, XA10). It needs no operator action, and a database error here does not stop the start."""
+    try:
+        conn = auth_db.connect_auth_db(auth_db.auth_db_path(data_dir))
+        try:
+            return auth_db.import_idp_client_secrets_once(conn, data_dir, secret_service=get_secret_service(Path(data_dir) / "auth" / "master.key"))
+        finally:
+            conn.close()
+    except sqlite3.Error as exc:
+        _log.warning("The import of the IdP client secrets did not complete: %s", exc)
+        return []
 
 
 def reauth_options(auth_conn: sqlite3.Connection, data_dir: Path | str, account_id: int) -> dict[str, Any]:

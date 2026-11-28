@@ -1829,3 +1829,72 @@ def test_trusted_signup_limits(test_env):
     _set_trusted(test_env)
     erin = TestClient(test_env.app, base_url=PUBLIC_URL)
     assert _first_sign_in(test_env, erin, "erin-sub", {}).status_code == 403
+
+
+def test_admin_sets_and_removes_the_idp_client_secret(test_env, monkeypatch):
+    """XI9 (XD2): the administrator sets the client secret with step-up; no answer returns it; the token exchange uses it; the removal of the IdP entry removes it."""
+    _login_admin(test_env)
+    secret = "console-secret-value-123"
+
+    def _configured() -> dict[str, bool]:
+        return {p["id"]: p["secret_configured"] for p in test_env.client.get("/api/admin/idp").json()["providers"]}
+
+    assert _configured() == {"google": False, "github": False}
+    for body in ({}, {"client_secret": ""}, {"client_secret": "   "}, {"client_secret": 7}, {"client_secret": "x", "other": 1}, {"client_secret": "a\nb"}):
+        assert test_env.client.put("/api/admin/idp/google/secret", json=body, headers=_SAME_ORIGIN).status_code == 400, body
+    assert test_env.client.put("/api/admin/idp/unknown/secret", json={"client_secret": secret}, headers=_SAME_ORIGIN).status_code == 404
+
+    resp = test_env.client.put("/api/admin/idp/google/secret", json={"client_secret": secret}, headers=_SAME_ORIGIN)
+    assert resp.status_code == 200 and resp.json() == {"ok": True, "secret_configured": True}
+    assert _configured() == {"google": True, "github": False}
+    assert secret not in test_env.client.get("/api/admin/idp").text
+    assert secret not in test_env.client.get("/admin/idp").text
+    assert secret not in (test_env.settings.data_dir / "auth" / "idp_providers.json").read_text(encoding="utf-8")
+    assert _audit_details(test_env, "idp.secret_set") == [{"provider": "google"}]
+
+    # The token exchange of the entry gets the stored secret.
+    from claire.api.accounts_routes.idp import find_provider, get_auth_client
+    from claire.api.accounts_routes.common import build_context
+    from claire.api.security import WebRuntimeConfig
+
+    ctx = build_context(test_env.settings, WebRuntimeConfig.from_settings(test_env.settings))
+    assert get_auth_client(find_provider(ctx, "google", include_secrets=True)).client_secret == secret
+
+    # Step-up: an old authentication gets 401 and changes nothing.
+    _expire_step_up(test_env)
+    assert test_env.client.delete("/api/admin/idp/google/secret", headers=_SAME_ORIGIN).status_code == 401
+    assert _configured()["google"] is True
+    _login_admin(test_env)
+    resp = test_env.client.delete("/api/admin/idp/google/secret", headers=_SAME_ORIGIN)
+    assert resp.status_code == 200 and resp.json() == {"ok": True, "secret_configured": False}
+    assert _configured()["google"] is False
+    assert _audit_details(test_env, "idp.secret_clear") == [{"provider": "google"}]
+
+    # The removal of an IdP entry removes its secret: a later entry with the same ID starts with no secret.
+    assert test_env.client.put("/api/admin/idp/github/secret", json={"client_secret": secret}, headers=_SAME_ORIGIN).status_code == 200
+    assert test_env.client.put("/api/admin/idp", json={"providers": [_entry()]}, headers=_SAME_ORIGIN).status_code == 200
+    github = _entry(id="github", type="github", display_name="GitHub Org", client_id="mock-github-client-id", issuer="", scopes=[])
+    assert test_env.client.put("/api/admin/idp", json={"providers": [_entry(), github]}, headers=_SAME_ORIGIN).status_code == 200
+    assert _configured() == {"google": False, "github": False}
+
+    # A member cannot reach the routes.
+    assert TestClient(test_env.app, base_url=PUBLIC_URL).put("/api/admin/idp/google/secret", json={"client_secret": secret}, headers=_SAME_ORIGIN).status_code in (401, 403, 404)
+
+
+def test_app_start_imports_the_idp_client_secret_one_time(test_env, monkeypatch):
+    """XI9 (XA10): the first start after the upgrade imports the variable of an IdP entry that has no stored secret. A later start does not import again."""
+    # The state before the upgrade: auth.db has no record of the import.
+    auth_conn = auth_db.connect_auth_db(auth_db.auth_db_path(test_env.settings.data_dir))
+    try:
+        auth_conn.execute("DELETE FROM meta WHERE key = ?", (auth_db.IDP_SECRET_IMPORT_DONE_KEY,))
+        auth_conn.commit()
+    finally:
+        auth_conn.close()
+    monkeypatch.setenv("CLAIRE_OIDC_GOOGLE_CLIENT_SECRET", "start-import-secret")
+    server.create_app(test_env.settings, SimpleNamespace(provider=SimpleNamespace(name="stub")))
+    by_id = {entry.id: entry for entry in auth_db.load_idp_providers(test_env.settings.data_dir, include_secrets=True)}
+    assert by_id["google"].client_secret == "start-import-secret" and by_id["github"].secret_configured is False
+
+    monkeypatch.setenv("CLAIRE_OIDC_GITHUB_CLIENT_SECRET", "too-late")
+    server.create_app(test_env.settings, SimpleNamespace(provider=SimpleNamespace(name="stub")))
+    assert {entry.id: entry.secret_configured for entry in auth_db.load_idp_providers(test_env.settings.data_dir)} == {"google": True, "github": False}

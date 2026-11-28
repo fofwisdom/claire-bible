@@ -1685,7 +1685,7 @@
   "console.admin.server.legacy.col_host": "호스트",
   "console.admin.idp.toggle_label": "{name} 사용",
   "console.admin.idp.signup_label": "{name} 가입 허용",
-  "console.admin.idp.summary_hint": "OpenID Connect 및 GitHub OAuth 공급자를 관리합니다. Client Secret은 환경변수({variable}) 또는 비밀 저장소로 관리됩니다.",
+  "console.admin.idp.summary_hint": "IdP 항목(OpenID Connect, GitHub OAuth)을 관리합니다. IdP 항목의 client secret은 auth.db에 암호화해 둡니다. 환경변수 {variable}은(는) 업그레이드 뒤 첫 기동의 1회 가져오기만 읽습니다.",
   "auth.invite.required": "초대가 필요합니다 (invite required)",
   "auth.invite.required_detail": "초대가 필요합니다 (invite required). 등록된 계정이 없습니다.",
   "auth.idp.error.page_title": "외부 IdP 단계가 끝나지 않았습니다",

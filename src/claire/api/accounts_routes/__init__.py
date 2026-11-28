@@ -38,13 +38,14 @@ from . import rendition_marks
 from . import knowledge_federation
 from . import ingest_queue
 from . import notifications as notification_routes
-from .common import AccountsContext, build_context, clean_purged_account_sign_in_rows, prepare_auth_db, prepare_client_db, require_recent_auth
+from .common import AccountsContext, build_context, clean_purged_account_sign_in_rows, import_idp_client_secrets, prepare_auth_db, prepare_client_db, require_recent_auth
 
 __all__ = [
     "AccountRoutes",
     "AccountsContext",
     "build_account_routes",
     "clean_purged_account_sign_in_rows",
+    "import_idp_client_secrets",
     "prepare_auth_db",
     "prepare_client_db",
     "require_recent_auth",
