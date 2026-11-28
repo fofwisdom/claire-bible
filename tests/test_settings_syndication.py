@@ -279,7 +279,7 @@ def test_js_bundle_scopes_storage_and_excludes_operator_data():
     assert "document.modelContext" in src
     assert "consequentialHint" in src
     assert "requestUserInteraction" not in src
-    for marker in (*OPERATOR_ONLY_MARKERS, "pref-idp-", "pref-userdb-"):
+    for marker in (*OPERATOR_ONLY_MARKERS, "admin-idp-host", "pref-userdb-"):
         assert marker not in src, marker
     # 패널 슬러그마다 초기화 함수가 있어야 한다.
     for slug in SECTION_PANEL_IDS:

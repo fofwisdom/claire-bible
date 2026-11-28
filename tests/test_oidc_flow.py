@@ -2179,14 +2179,16 @@ def test_admin_idp_entry_check(test_env, monkeypatch):
     real_client = httpx.AsyncClient
 
     def fake_client(*args: Any, **kwargs: Any) -> httpx.AsyncClient:
-        assert kwargs.get("timeout") == idp_routes.IDP_CHECK_TIMEOUT_SECONDS
+        assert kwargs.get("timeout") == idp_routes.IDP_CHECK_TIMEOUT_SECONDS and kwargs.get("follow_redirects") is False
         return real_client(transport=httpx.MockTransport(handler))
 
     monkeypatch.setattr(idp_routes.httpx, "AsyncClient", fake_client)
     assert test_env.client.post("/api/admin/idp/google/check", headers=_SAME_ORIGIN).status_code in (401, 403, 404)
     _login_admin(test_env)
 
-    report = test_env.client.post("/api/admin/idp/google/check", headers=_SAME_ORIGIN).json()
+    resp = test_env.client.post("/api/admin/idp/google/check", headers=_SAME_ORIGIN)
+    assert resp.headers["cache-control"] == "no-store"
+    report = resp.json()
     assert report["discovery"] == {"reachable": True, "error": None}
     assert report["issuer"] == {"configured": "https://accounts.google.com", "document": "https://accounts.google.com/", "match": True}
     assert report["endpoints"]["end_session_endpoint"] == "https://accounts.google.com/logout"
@@ -2194,6 +2196,17 @@ def test_admin_idp_entry_check(test_env, monkeypatch):
     assert report["signing_algorithms"] == {"supported": ["HS256", "RS256", "PS256"], "accepted": ["RS256"]}
     assert report["jwks"] == {"reachable": True, "error": None, "key_types": ["EC", "RSA"]}
     assert report["secret_configured"] is False
+    assert test_env.client.put("/api/admin/idp/google/secret", json={"client_secret": "check-secret"}, headers=_SAME_ORIGIN).status_code == 200
+    assert test_env.client.post("/api/admin/idp/google/check", headers=_SAME_ORIGIN).json()["secret_configured"] is True
+
+    # A `jwks_uri` that is not an `https` URL, or not a URL: the check sends no request to it and gives no server error.
+    good_jwks_uri = documents["https://accounts.google.com/.well-known/openid-configuration"]["jwks_uri"]
+    # (The test server runs in the development environment, where an `http` URL is valid; a production server also refuses `http`.)
+    for bad_uri, error in (("https://example.com:abc/jwks", "not_https"), ("file:///etc/passwd", "not_https"), ("gopher://169.254.169.254/x", "not_https"), ("https://user:pw@accounts.google.com/jwks", "not_https")):
+        documents["https://accounts.google.com/.well-known/openid-configuration"]["jwks_uri"] = bad_uri
+        resp = test_env.client.post("/api/admin/idp/google/check", headers=_SAME_ORIGIN)
+        assert resp.status_code == 200 and resp.json()["jwks"] == {"reachable": False, "error": error, "key_types": []}, bad_uri
+    documents["https://accounts.google.com/.well-known/openid-configuration"]["jwks_uri"] = good_jwks_uri
 
     # Another issuer in the document, and a JWKS that is not readable.
     documents["https://accounts.google.com/.well-known/openid-configuration"]["issuer"] = "https://other.example.org"
@@ -2206,7 +2219,7 @@ def test_admin_idp_entry_check(test_env, monkeypatch):
     documents.clear()
     assert test_env.client.post("/api/admin/idp/google/check", headers=_SAME_ORIGIN).json()["discovery"] == {"reachable": False, "error": "http_503"}
     github = test_env.client.post("/api/admin/idp/github/check", headers=_SAME_ORIGIN).json()
-    assert github["type"] == "github" and "issuer" not in github
+    assert github == {"id": "github", "type": "github", "secret_configured": False}
     assert test_env.client.post("/api/admin/idp/unknown/check", headers=_SAME_ORIGIN).status_code == 404
 
 

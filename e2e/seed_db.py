@@ -280,8 +280,34 @@ def reset_plugin_folder() -> None:
     Path(folder).mkdir(parents=True, mode=0o755)
 
 
+# ---------------------------------------------------------------------------
+# States of e2e/idp_console.spec.js (a separate block: no other spec uses it).
+# The spec runs its own server on its own data folder and calls `seed_db.py idp-console <state>`.
+# ---------------------------------------------------------------------------
+
+
+def idp_console_state(db_path: Path, state: str) -> None:
+    """Write one state that the IdP console spec cannot make through a page: `network-mode` (the signup through an IdP is for network mode only; the mode switch page needs an administrator password, and the spec needs an administrator with no password), or `old-sessions` (each session gets an authentication time of one hour ago, thus the next protected request needs a step-up)."""
+    conn = dbm.connect(db_path)
+    try:
+        if state == "network-mode":
+            accounts_store.AccountStore(conn).set_setting("mode", "network", updated_by=accounts_store.ADMIN_ACCOUNT_ID)
+        elif state == "old-sessions":
+            conn.execute("UPDATE auth_sessions SET authenticated_at = authenticated_at - 3600 WHERE authenticated_at IS NOT NULL")
+        else:
+            raise SystemExit(f"Unknown idp-console state: {state}")
+        conn.commit()
+    finally:
+        conn.close()
+
+
 if __name__ == "__main__":
+    import sys
+
     target = Path(os.environ.get("CLAIRE_DB_PATH") or "data/e2e.db")
+    if len(sys.argv) == 3 and sys.argv[1] == "idp-console":
+        idp_console_state(target, sys.argv[2])
+        raise SystemExit(0)
     seed(target)
     reset_plugin_folder()
     print(f"E2E test database seeded at {target}")

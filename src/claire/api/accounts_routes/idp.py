@@ -77,6 +77,7 @@ from .common import (
     retry_after_seconds,
     same_origin,
     set_session_cookie,
+    t_code,
     validate_display_name,
 )
 from .console_ui import console_card, console_host
@@ -374,6 +375,20 @@ def _valid_issuer(value: str, *, environment: str) -> bool:
     return True
 
 
+def _valid_check_url(value: str, *, environment: str) -> bool:
+    """The rule for a URL that the entry check reads from a discovery document (`jwks_uri`): `https` (or `http` in the development environment), a host, no user information. A query is permitted."""
+    if not value or len(value) > 2048 or any(ch.isspace() or ord(ch) < 0x21 or ord(ch) == 0x7F for ch in value):
+        return False
+    try:
+        parts = urlsplit(value)
+        parts.port
+    except ValueError:
+        return False
+    if parts.scheme != "https" and not (parts.scheme == "http" and environment == "development"):
+        return False
+    return bool(parts.hostname) and parts.username is None and parts.password is None
+
+
 def parse_idp_entries(items: list[Any], *, environment: str) -> list[IdpProviderMeta]:
     """Check each IdP entry of the full list and return the entries. One error raises `IdpEntryError`, so a bad request changes nothing."""
     entries: list[IdpProviderMeta] = []
@@ -529,7 +544,7 @@ def _render_admin_idp_section_html() -> str:
         "",
         id="admin-idp-summary",
         icon="shield",
-        hint_html=escape(t("console.admin.idp.summary_hint")),
+        hint_html=t_code("console.admin.idp.summary_hint", variable="CLAIRE_OIDC_<ID>_CLIENT_SECRET"),
         aria_label=t("console.admin.idp.summary_label"),
     )
     return summary_card + console_host("admin-idp-host", loading_text=t("console.admin.idp.loading"), panel_host="admin:idp")
@@ -541,28 +556,47 @@ IDP_CHECK_TIMEOUT_SECONDS = 10.0
 ACCEPTED_SIGNING_ALGORITHMS = ("RS256", "ES256")
 
 
-async def check_idp_entry(entry: IdpProviderMeta) -> dict[str, Any]:
-    """Read the discovery document and the JWKS of an `oidc` IdP entry now, with no cache, and report what Claire needs from them (completion design Section 12.2). The answer holds no secret and no error text of the IdP."""
-    report: dict[str, Any] = {"id": entry.id, "type": entry.type, "secret_configured": entry.secret_configured, "discovery": {"reachable": False, "error": None}}
+# The largest answer body that the entry check reads (a discovery document or a JWKS is a few kilobytes).
+IDP_CHECK_MAX_BODY_BYTES = 1024 * 1024
+
+
+async def check_idp_entry(entry: IdpProviderMeta, *, environment: str) -> dict[str, Any]:
+    """Read the discovery document and the JWKS of an `oidc` IdP entry now, with no cache, and report what Claire needs from them (completion design Section 12.2). The answer holds no secret and no error text of the IdP.
+
+    Each of the two requests has a 10-second limit for the full request, follows no redirect, and reads 1 MB at most. The `jwks_uri` of the discovery document must pass the rule of an issuer URL (`https`, or `http` only in the development environment; no user information): the check sends no request to another URL.
+    """
+    report: dict[str, Any] = {"id": entry.id, "type": entry.type, "secret_configured": entry.secret_configured}
     if entry.type != "oidc":
+        # GitHub has no discovery document: the report has only the state of the secret.
         return report
+    report["discovery"] = {"reachable": False, "error": None}
     configured = auth_db.issuer_key(entry.issuer or "")
 
     async def _get_json(client: httpx.AsyncClient, url: str) -> tuple[dict[str, Any] | None, str | None]:
         try:
-            resp = await client.get(url, headers={"Accept": "application/json"})
+            async with asyncio.timeout(IDP_CHECK_TIMEOUT_SECONDS):
+                async with client.stream("GET", url, headers={"Accept": "application/json"}) as resp:
+                    if resp.status_code != 200:
+                        return None, f"http_{resp.status_code}"
+                    body = bytearray()
+                    async for chunk in resp.aiter_bytes():
+                        body.extend(chunk)
+                        if len(body) > IDP_CHECK_MAX_BODY_BYTES:
+                            return None, "too_large"
+        except TimeoutError:
+            return None, "timeout"
+        except httpx.InvalidURL:
+            return None, "invalid_url"
         except httpx.HTTPError as exc:
             log.info("IdP entry %s check: %s is not reachable: %s", entry.id, log_text(url, 200), log_text(exc, 200))
             return None, "unreachable"
-        if resp.status_code != 200:
-            return None, f"http_{resp.status_code}"
         try:
-            data = resp.json()
-        except ValueError:
+            data = json.loads(bytes(body))
+        except (ValueError, RecursionError):
             return None, "not_json"
         return (data, None) if isinstance(data, dict) else (None, "not_json")
 
-    async with httpx.AsyncClient(timeout=IDP_CHECK_TIMEOUT_SECONDS) as client:
+    async with httpx.AsyncClient(timeout=IDP_CHECK_TIMEOUT_SECONDS, follow_redirects=False) as client:
         doc, error = await _get_json(client, f"{configured}/.well-known/openid-configuration")
         if doc is None:
             report["discovery"] = {"reachable": False, "error": error}
@@ -580,6 +614,9 @@ async def check_idp_entry(entry: IdpProviderMeta) -> dict[str, Any]:
         jwks_uri = report["endpoints"]["jwks_uri"]
         if jwks_uri is None:
             report["jwks"] = {"reachable": False, "error": "no_jwks_uri", "key_types": []}
+            return report
+        if not _valid_check_url(jwks_uri, environment=environment):
+            report["jwks"] = {"reachable": False, "error": "not_https", "key_types": []}
             return report
         jwks, error = await _get_json(client, jwks_uri)
         keys = [key for key in jwks.get("keys", []) if isinstance(key, dict)] if jwks is not None and isinstance(jwks.get("keys"), list) else []
@@ -1397,7 +1434,7 @@ def routes(ctx: AccountsContext) -> list[Route]:
         if not _is_admin(principal):
             return not_found()
         raw_theme = request.query_params.get("kb") if "kb" in request.query_params else None
-        _providers, providers_payload, origin = await asyncio.to_thread(_admin_entries, request)
+        _entries, providers_payload, _origin = await asyncio.to_thread(_admin_entries, request)
         body_html = _render_admin_idp_section_html()
         return await asyncio.to_thread(
             _render_console_section,
@@ -1406,7 +1443,7 @@ def routes(ctx: AccountsContext) -> list[Route]:
             principal=principal,
             raw_theme=raw_theme,
             custom_body_html=body_html,
-            extra_bootstrap={"idp_providers": providers_payload, "origin": origin},
+            extra_bootstrap={"idp_providers": providers_payload},
         )
 
     async def admin_idp_get(request: Request) -> Response:
@@ -1476,7 +1513,7 @@ def routes(ctx: AccountsContext) -> list[Route]:
         entry = await asyncio.to_thread(find_provider, ctx, request.path_params.get("id", ""), include_secrets=False)
         if entry is None:
             return not_found()
-        return JSONResponse(await check_idp_entry(entry), headers={"Cache-Control": "no-store"})
+        return JSONResponse(await check_idp_entry(entry, environment=ctx.config.environment), headers={"Cache-Control": "no-store"})
 
     async def backchannel_logout(request: Request) -> Response:
         """Back-channel logout from the IdP server (OpenID Connect Back-Channel Logout 1.0; decision XD3, revised XA6). The request has no cookie and no `Origin`: the signed logout token is its proof."""
