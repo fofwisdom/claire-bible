@@ -4226,6 +4226,7 @@
   "console.admin.accounts.trace.origin_initial_setup": "Initial setup",
   "console.admin.accounts.trace.origin_invite": "Invite signup",
   "console.admin.accounts.trace.origin_direct": "Direct / local",
+  "console.admin.accounts.trace.origin_idp": "Trusted IdP signup",
   "console.admin.accounts.trace.method_password": "password",
   "console.admin.accounts.trace.method_oidc": "OIDC",
   "console.admin.accounts.trace.invitees": "Direct invitees",

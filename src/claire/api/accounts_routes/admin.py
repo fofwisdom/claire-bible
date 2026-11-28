@@ -137,6 +137,8 @@ def build_signup_trace(ctx: AccountsContext) -> dict[str, Any]:
         store = accounts_store.AccountStore(conn)
         accounts = store.list_accounts()
         redemptions = auth_db.list_all_completed_redemptions(auth)
+        # A trusted IdP signup has no invitation: the origin link of the account names its IdP entry (external IdP completion design XA12).
+        idp_origin = auth_db.origin_idp_entries(auth)
         acc_by_id = {a.id: a for a in accounts}
         all_ids = sorted(set(acc_by_id) | {int(r["account_id"]) for r in redemptions} | {int(r["issuer_account_id"]) for r in redemptions})
         retired_names = store.retired_usernames_by_account_ids([aid for aid in all_ids if aid not in acc_by_id or acc_by_id[aid].username is None])
@@ -221,7 +223,8 @@ def build_signup_trace(ctx: AccountsContext) -> dict[str, Any]:
         r = redemption_by_account.get(aid)
         parent_id = parent_by_id.get(aid)
         path = _compute_path(aid)
-        origin = "invite" if r is not None else ("initial_setup" if (acc is not None and acc.role == "admin") else "direct")
+        trusted_entry = idp_origin.get(aid) if r is None else None
+        origin = "invite" if r is not None else ("initial_setup" if (acc is not None and acc.role == "admin") else ("idp" if trusted_entry is not None else "direct"))
         child_nodes: list[dict[str, Any]] = []
         next_visiting = visiting | {aid}
         for child_id in children_by_parent.get(aid, []):
@@ -237,8 +240,8 @@ def build_signup_trace(ctx: AccountsContext) -> dict[str, Any]:
             "invite_code": r["invite_code"] if r is not None else None,
             "invite_public_id": r["invitation_public_id"] if r is not None else None,
             "invite_note": r["note"] if r is not None else "",
-            "signup_method": r["method"] if r is not None else None,
-            "signup_idp_entry": r["idp_entry"] if r is not None else None,
+            "signup_method": r["method"] if r is not None else ("oidc" if origin == "idp" else None),
+            "signup_idp_entry": r["idp_entry"] if r is not None else (trusted_entry if origin == "idp" else None),
             "joined_at": joined_ts,
             "invitee_count": len(child_nodes),
             "descendant_count": descendant_count,
@@ -315,6 +318,8 @@ def _render_trace_nodes_html(nodes: list[dict[str, Any]], *, is_root_list: bool 
         if origin == "invite" and invite_code:
             method_key = "console.admin.accounts.trace.method_oidc" if method == "oidc" else "console.admin.accounts.trace.method_password"
             origin_html = f'<span class="claire-tag ok">{escape(t("console.admin.accounts.trace.origin_invite"))}</span> <code class="pref-mono">{escape(invite_code)}</code> <span style="color:var(--muted);font-size:12px">({escape(t(method_key))})</span>'
+        elif origin == "idp":
+            origin_html = f'<span class="claire-tag ok">{escape(t("console.admin.accounts.trace.origin_idp"))}</span> <code class="pref-mono">{escape(str(node.get("signup_idp_entry") or ""))}</code>'
         elif origin == "initial_setup":
             origin_html = f'<span class="claire-tag">{escape(t("console.admin.accounts.trace.origin_initial_setup"))}</span>'
         else:

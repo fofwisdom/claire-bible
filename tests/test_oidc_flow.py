@@ -663,6 +663,7 @@ def test_admin_idp_management(test_env):
             "client_id": "kc-client",
             "enabled": True,
             "allow_signup": True,
+            "trusted_signup": False,
             "issuer": "https://auth.company.test/realms/master",
             "scopes": ["openid", "email"],
         }
@@ -686,7 +687,7 @@ _SAME_ORIGIN = {"Origin": PUBLIC_URL, "Sec-Fetch-Site": "same-origin"}
 
 
 def _entry(**changes: Any) -> dict[str, Any]:
-    entry: dict[str, Any] = {"id": "google", "type": "oidc", "display_name": "Google Workspace", "client_id": "mock-google-client-id", "enabled": True, "allow_signup": True, "issuer": "https://accounts.google.com", "scopes": ["openid", "email", "profile"]}
+    entry: dict[str, Any] = {"id": "google", "type": "oidc", "display_name": "Google Workspace", "client_id": "mock-google-client-id", "enabled": True, "allow_signup": True, "trusted_signup": False, "issuer": "https://accounts.google.com", "scopes": ["openid", "email", "profile"]}
     entry.update(changes)
     return {key: value for key, value in entry.items() if value is not ...}
 
@@ -738,6 +739,17 @@ def test_admin_idp_put_needs_step_up(test_env):
         ([_entry(scopes=...)], "invalid_scopes", 0),
         ([_entry(enabled="yes")], "invalid_flags", 0),
         ([_entry(allow_signup=...)], "invalid_flags", 0),
+        ([_entry(trusted_signup=...)], "invalid_flags", 0),
+        ([_entry(trusted_signup="true")], "invalid_flags", 0),
+        ([_entry(allow_signup=False, trusted_signup=True)], "invalid_flags", 0),
+        ([_entry(signup_claim="groups")], "invalid_signup_claim", 0),
+        ([_entry(signup_claim="groups", signup_claim_values=[])], "invalid_signup_claim", 0),
+        ([_entry(signup_claim=None, signup_claim_values=["claire-users"])], "invalid_signup_claim", 0),
+        ([_entry(signup_claim="", signup_claim_values=["claire-users"])], "invalid_signup_claim", 0),
+        ([_entry(signup_claim="g" * 65, signup_claim_values=["claire-users"])], "invalid_signup_claim", 0),
+        ([_entry(signup_claim="groups", signup_claim_values=["a"] * 21)], "invalid_signup_claim", 0),
+        ([_entry(signup_claim="groups", signup_claim_values=["ok", ""])], "invalid_signup_claim", 0),
+        ([_entry(signup_claim="groups", signup_claim_values="claire-users")], "invalid_signup_claim", 0),
         ([_entry(hosted_domain=5)], "invalid_request", 0),
         ([_entry(), "not-an-object"], "invalid_request", 1),
     ],
@@ -1707,3 +1719,113 @@ def test_idp_signup_route_answers_and_cookie_life(test_env):
     # The same token again: the identity has an account now. A JSON body gets JSON, and the cookie goes away.
     resp = _client().post("/auth/oidc/signup", json={"username": "Reserved_One"}, headers=_SAME_ORIGIN)
     assert resp.status_code == 409 and resp.json() == {"error": "identity_already_linked"} and _cookie_cleared(resp)
+
+
+# XI8: trusted signup -----------------------------------------------------------------
+
+
+def _set_trusted(env, **changes: Any) -> None:
+    """Make the `google` entry a trusted IdP entry through the administrator API."""
+    _login_admin(env)
+    github = _entry(id="github", type="github", display_name="GitHub Org", client_id="mock-github-client-id", issuer="", scopes=[])
+    resp = env.client.put("/api/admin/idp", json={"providers": [_entry(trusted_signup=True, **changes), github]}, headers=_SAME_ORIGIN)
+    assert resp.status_code == 200, resp.text
+
+
+def _first_sign_in(env, client: TestClient, sub: str, claims: dict[str, Any], *, display_name: str | None = "Trusted Person"):
+    """A sign-in (no invitation) of an identity with no link, with a mocked IdP."""
+    with patch.object(OidcClient, "create_authorization_url", new_callable=AsyncMock, return_value="https://accounts.google.com/o/oauth2/v2/auth?state=mock_state"):
+        assert client.get("/auth/oidc/google/start", follow_redirects=False).status_code == 302
+    auth_conn = auth_db.connect_auth_db(auth_db.auth_db_path(env.settings.data_dir))
+    try:
+        state = str(auth_conn.execute("SELECT state FROM oidc_states WHERE key = ?", (client.cookies.get("claire_oidc_state"),)).fetchone()["state"])
+    finally:
+        auth_conn.close()
+    identity = ExternalIdentity(iss="https://accounts.google.com", sub=sub, email=f"{sub}@example.org", display_name=display_name, claims=claims)
+    with patch.object(OidcClient, "exchange_code", new_callable=AsyncMock, return_value={"id_token": "x.y.z"}), patch.object(OidcClient, "verify_id_token", new_callable=AsyncMock, return_value=identity):
+        return client.get(f"/auth/oidc/google/callback?state={state}&code=c", follow_redirects=False)
+
+
+def test_trusted_signup_with_a_claim_filter(test_env):
+    """XI8 (XD1, XA4, XA12): on a trusted IdP entry, a person whose ID token claim matches the filter makes an account at the first sign-in, with no invitation. A person who does not match needs an invitation."""
+    _set_trusted(test_env, signup_claim="groups", signup_claim_values=["claire-users", "staff"])
+    listed = next(p for p in test_env.client.get("/api/admin/idp").json()["providers"] if p["id"] == "google")
+    assert (listed["trusted_signup"], listed["signup_claim"], listed["signup_claim_values"], listed["linked_accounts"]) == (True, "groups", ["claire-users", "staff"], 0)
+    assert listed["callback_url"] == f"{PUBLIC_URL}/auth/oidc/google/callback"
+    assert listed["backchannel_logout_url"] == f"{PUBLIC_URL}/auth/oidc/google/backchannel-logout"
+    assert listed["post_logout_redirect_url"] == f"{PUBLIC_URL}/login"
+
+    # bob is not in an accepted group: the invitation page stays, and nothing is made.
+    for claims in ({"groups": ["other"]}, {"groups": "other"}, {}, {"groups": [7, None]}, {"groups": {"claire-users": True}}):
+        bob = TestClient(test_env.app, base_url=PUBLIC_URL)
+        resp = _first_sign_in(test_env, bob, "bob-sub", claims)
+        assert resp.status_code == 403, claims
+        assert 'data-auth-message="invite_required"' in resp.text
+        assert not any(h.startswith("claire_oidc_signup=") and "Max-Age=600" in h for h in resp.headers.get_list("set-cookie"))
+
+    # alice is in an accepted group (a list claim; a string claim also matches).
+    alice = TestClient(test_env.app, base_url=PUBLIC_URL)
+    resp = _first_sign_in(test_env, alice, "alice-sub", {"groups": ["x", "claire-users"]})
+    assert resp.status_code == 303 and resp.headers["location"] == "/auth/oidc/signup"
+    form = alice.get("/auth/oidc/signup")
+    assert form.status_code == 200 and "alice-sub@example.org" in form.text and "Trusted Person" in form.text
+    resp = alice.post("/auth/oidc/signup", data={"username": "alice_trusted", "display_name": "Alice"}, headers=_SAME_ORIGIN, follow_redirects=False)
+    assert resp.status_code == 303 and resp.headers["location"] == "/@alice_trusted/"
+
+    conn = dbm.connect_existing(test_env.settings.db_file)
+    try:
+        alice_id = accounts_store.AccountStore(conn).find_by_username("alice_trusted").id
+    finally:
+        conn.close()
+    auth_conn = auth_db.connect_auth_db(auth_db.auth_db_path(test_env.settings.data_dir))
+    try:
+        link = auth_db.find_account_identity(auth_conn, iss="https://accounts.google.com", sub="alice-sub")
+        assert link is not None and link.account_id == alice_id and link.created_account is True
+        assert auth_conn.execute("SELECT COUNT(*) FROM invitation_redemptions").fetchone()[0] == 0
+        assert not auth_db.has_password(auth_conn, alice_id)
+    finally:
+        auth_conn.close()
+    assert _audit_details(test_env, "identity.signup")[0] == {"provider": "google", "invitation": False}
+
+    # The signup trace shows the origin `idp` with the IdP entry.
+    node = next(n for n in test_env.client.get("/api/admin/accounts/signup-trace").json()["accounts"] if n["username"] == "alice_trusted")
+    assert (node["origin"], node["signup_method"], node["signup_idp_entry"]) == ("idp", "oidc", "google")
+
+    # The second sign-in of alice is a normal sign-in.
+    again = TestClient(test_env.app, base_url=PUBLIC_URL)
+    resp = _first_sign_in(test_env, again, "alice-sub", {"groups": []})
+    assert resp.status_code == 302 and any(h.startswith("claire_session=") for h in resp.headers.get_list("set-cookie"))
+
+    string_claim = TestClient(test_env.app, base_url=PUBLIC_URL)
+    assert _first_sign_in(test_env, string_claim, "carol-sub", {"groups": "staff"}).status_code == 303
+
+
+def test_trusted_signup_limits(test_env):
+    """XI8: no filter accepts each person of the IdP; an entry that is not trusted keeps the invitation rule; trust that the administrator removed before the submit stops the signup; single mode has no signup."""
+    # Not trusted: the invitation rule.
+    stranger = TestClient(test_env.app, base_url=PUBLIC_URL)
+    assert _first_sign_in(test_env, stranger, "dave-sub", {"groups": ["claire-users"]}).status_code == 403
+
+    # Trusted with no filter: each person that the IdP authenticates. A name claim that is not a valid display name is not put in the form.
+    _set_trusted(test_env)
+    dave = TestClient(test_env.app, base_url=PUBLIC_URL)
+    resp = _first_sign_in(test_env, dave, "dave-sub", {}, display_name="x" * 200)
+    assert resp.status_code == 303
+    assert "x" * 65 not in dave.get("/auth/oidc/signup").text
+
+    # The administrator removes the trust before dave submits the form.
+    github = _entry(id="github", type="github", display_name="GitHub Org", client_id="mock-github-client-id", issuer="", scopes=[])
+    assert test_env.client.put("/api/admin/idp", json={"providers": [_entry(), github]}, headers=_SAME_ORIGIN).status_code == 200
+    resp = dave.post("/auth/oidc/signup", data={"username": "dave_trusted", "display_name": "Dave"}, headers=_SAME_ORIGIN, follow_redirects=False)
+    assert resp.status_code == 403 and 'data-auth-message="invite_required"' in resp.text
+    conn = dbm.connect_existing(test_env.settings.db_file)
+    try:
+        store = accounts_store.AccountStore(conn)
+        assert store.find_by_username("dave_trusted") is None
+        # Single mode: the trusted entry makes no account.
+        store.set_setting("mode", "single", updated_by=1)
+    finally:
+        conn.close()
+    _set_trusted(test_env)
+    erin = TestClient(test_env.app, base_url=PUBLIC_URL)
+    assert _first_sign_in(test_env, erin, "erin-sub", {}).status_code == 403

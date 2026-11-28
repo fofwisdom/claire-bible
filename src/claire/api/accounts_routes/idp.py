@@ -344,6 +344,9 @@ class IdpEntryError(ValueError):
 
 
 IDP_ISSUER_MAX_LENGTH = 512
+IDP_SIGNUP_CLAIM_MAX_LENGTH = 64
+IDP_SIGNUP_CLAIM_MAX_VALUES = 20
+IDP_SIGNUP_CLAIM_VALUE_MAX_LENGTH = 255
 
 
 def _valid_issuer(value: str, *, environment: str) -> bool:
@@ -398,8 +401,22 @@ def parse_idp_entries(items: list[Any], *, environment: str) -> list[IdpProvider
             raise IdpEntryError("invalid_scopes", index)
         enabled = item.get("enabled")
         allow_signup = item.get("allow_signup")
-        if not isinstance(enabled, bool) or not isinstance(allow_signup, bool):
+        trusted_signup = item.get("trusted_signup")
+        if not isinstance(enabled, bool) or not isinstance(allow_signup, bool) or not isinstance(trusted_signup, bool) or (trusted_signup and not allow_signup):
             raise IdpEntryError("invalid_flags", index)
+        signup_claim = item.get("signup_claim")
+        signup_claim_values = item.get("signup_claim_values")
+        if signup_claim is None and signup_claim_values in (None, []):
+            signup_claim_values = []
+        elif (
+            not isinstance(signup_claim, str)
+            or not (1 <= len(signup_claim) <= IDP_SIGNUP_CLAIM_MAX_LENGTH)
+            or any(ch.isspace() or ord(ch) < 0x21 or ord(ch) == 0x7F for ch in signup_claim)
+            or not isinstance(signup_claim_values, list)
+            or not (1 <= len(signup_claim_values) <= IDP_SIGNUP_CLAIM_MAX_VALUES)
+            or any(not isinstance(value, str) or not value or len(value) > IDP_SIGNUP_CLAIM_VALUE_MAX_LENGTH for value in signup_claim_values)
+        ):
+            raise IdpEntryError("invalid_signup_claim", index)
         hosted_domain = item.get("hosted_domain")
         tenant_id = item.get("tenant_id")
         if not (hosted_domain is None or isinstance(hosted_domain, str)) or not (tenant_id is None or isinstance(tenant_id, str)):
@@ -416,9 +433,46 @@ def parse_idp_entries(items: list[Any], *, environment: str) -> list[IdpProvider
                 scopes=tuple(scopes),
                 hosted_domain=hosted_domain or None,
                 tenant_id=tenant_id or None,
+                trusted_signup=trusted_signup,
+                signup_claim=signup_claim,
+                signup_claim_values=tuple(signup_claim_values),
             )
         )
     return entries
+
+
+def signup_claim_matches(entry: IdpProviderMeta, claims: dict[str, Any]) -> bool:
+    """The claim filter of the trusted signup (XA4). No filter accepts every person that the IdP authenticated. With a filter, the ID token claim (a string or a list of strings) must contain one of the accepted values. Claire reads the claim only from the verified ID token."""
+    if entry.signup_claim is None:
+        return True
+    claim = claims.get(entry.signup_claim)
+    present = {claim} if isinstance(claim, str) else {value for value in claim if isinstance(value, str)} if isinstance(claim, list) else set()
+    return bool(present & set(entry.signup_claim_values))
+
+
+def idp_entry_payload(entry: IdpProviderMeta, *, origin: str, linked: dict[str, set[int]]) -> dict[str, Any]:
+    """One IdP entry for `GET /api/admin/idp` and the `/admin/idp` bootstrap: the stored fields (never the secret), the number of linked accounts, and the three URLs that the administrator copies into the IdP."""
+    base = origin.rstrip("/")
+    return {
+        "id": entry.id,
+        "type": entry.type,
+        "display_name": entry.display_name,
+        "client_id": entry.client_id,
+        "enabled": entry.enabled,
+        "allow_signup": entry.allow_signup,
+        "trusted_signup": entry.trusted_signup,
+        "signup_claim": entry.signup_claim,
+        "signup_claim_values": list(entry.signup_claim_values),
+        "issuer": entry.issuer,
+        "scopes": list(entry.scopes),
+        "hosted_domain": entry.hosted_domain,
+        "tenant_id": entry.tenant_id,
+        "secret_configured": entry.secret_configured,
+        "linked_accounts": len(linked.get(_served_issuer(entry), set())),
+        "callback_url": f"{base}/auth/oidc/{entry.id}/callback",
+        "backchannel_logout_url": f"{base}/auth/oidc/{entry.id}/backchannel-logout",
+        "post_logout_redirect_url": f"{base}/login",
+    }
 
 
 def _served_issuer(entry: IdpProviderMeta) -> str:
@@ -953,7 +1007,24 @@ def routes(ctx: AccountsContext) -> list[Route]:
             elif state_record.purpose == "login":
                 existing = auth_db.find_account_identity(auth_conn, iss=identity.iss, sub=identity.sub)
                 if existing is None:
-                    return _fail(403, "invite_required", "auth.invite.required", next_step=next_step, detail_key="auth.invite.required_detail", message=t("auth.invite.required"))
+                    # Trusted signup (XD1, XA4): on a trusted IdP entry whose claim filter matches, the first sign-in of a person goes to the signup form, with no invitation. Each other unlinked identity needs an invitation.
+                    trusted = provider.trusted_signup and provider.allow_signup and signup_claim_matches(provider, identity.claims) and await asyncio.to_thread(_is_network_mode, ctx)
+                    if not trusted:
+                        if provider.trusted_signup:
+                            log.info("IdP entry %s: an unlinked identity did not pass the trusted signup (claim filter %s)", provider.id, provider.signup_claim)
+                        return _fail(403, "invite_required", "auth.invite.required", next_step=next_step, detail_key="auth.invite.required_detail", message=t("auth.invite.required"))
+                    signup_token = create_signup_token(
+                        ctx,
+                        invitation_id=None,
+                        provider_id=provider.id,
+                        iss=identity.iss,
+                        sub=identity.sub,
+                        email=identity.email,
+                        display_name=identity.display_name if validate_display_name(identity.display_name) is not None else None,
+                    )
+                    trusted_resp = RedirectResponse(SIGNUP_PATH, status_code=303)
+                    set_signup_cookie(trusted_resp, ctx, signup_token)
+                    return _clear_oidc_cookies(trusted_resp)
 
                 if expected_tx:
                     cookie_tx = read_oauth_tx_cookie(request.scope)
@@ -1206,15 +1277,27 @@ def routes(ctx: AccountsContext) -> list[Route]:
             finally:
                 c_conn.close()
 
+        with_invitation = payload.get("invitation_id") is not None
+        if not with_invitation:
+            # The trusted path has no invitation: the IdP entry must still be trusted at the time of the submit.
+            entry_now = await asyncio.to_thread(find_provider, ctx, entry_id, include_secrets=False)
+            if entry_now is None or not entry_now.enabled or not entry_now.allow_signup or not entry_now.trusted_signup:
+                return _flow_failure(403, "invite_required", "auth.invite.required", next_step=NEXT_LOGIN)
+
         auth_conn = open_auth_db(ctx)
         try:
             try:
-                account_id = auth_db.redeem_invitation_atomic(
-                    auth_conn,
-                    int(payload["invitation_id"]),
-                    method=f"oidc:{entry_id}",
-                    account_callback=_create_account_and_link,
-                )
+                if with_invitation:
+                    account_id = auth_db.redeem_invitation_atomic(
+                        auth_conn,
+                        int(payload["invitation_id"]),
+                        method=f"oidc:{entry_id}",
+                        account_callback=_create_account_and_link,
+                    )
+                else:
+                    account_id = _create_account_and_link()
+                # The audit record has the account ID and the IdP entry, never the USERNAME (rule K4 of `record_admin_audit`).
+                auth_db.record_admin_audit(auth_conn, actor_account_id=account_id, action="identity.signup", target_account_id=account_id, detail={"provider": entry_id, "invitation": with_invitation})
             except auth_db.IdentityAlreadyLinkedError:
                 return _flow_failure(409, "identity_already_linked", "auth.idp.error.has_account", next_step=NEXT_LOGIN)
             except InviteInactiveError as exc:
@@ -1312,31 +1395,25 @@ def routes(ctx: AccountsContext) -> list[Route]:
 
         return JSONResponse({"ok": True})
 
+    def _admin_entries(request: Request) -> tuple[list[IdpProviderMeta], list[dict[str, Any]], str]:
+        """The stored IdP entries, their payloads for the administrator, and the public origin."""
+        data_dir = ctx.data_dir or ctx.auth_db_file.parent.parent
+        entries = auth_db.load_idp_providers(data_dir, include_secrets=False)
+        origin = ctx.config.public_origin.rstrip("/") if ctx.config.public_origin else str(request.base_url).rstrip("/")
+        auth_conn = open_auth_db(ctx)
+        try:
+            linked = auth_db.linked_account_ids_by_issuer(auth_conn)
+        finally:
+            auth_conn.close()
+        return entries, [idp_entry_payload(entry, origin=origin, linked=linked) for entry in entries], origin
+
     async def admin_idp_page(request: Request) -> Response:
         principal = request_principal(request)
         if not _is_admin(principal):
             return not_found()
         raw_theme = request.query_params.get("kb") if "kb" in request.query_params else None
-        data_dir = ctx.data_dir or ctx.auth_db_file.parent.parent
-        providers = await asyncio.to_thread(auth_db.load_idp_providers, data_dir, include_secrets=False)
-        origin = ctx.config.public_origin.rstrip("/") if ctx.config.public_origin else str(request.base_url).rstrip("/")
+        providers, providers_payload, origin = await asyncio.to_thread(_admin_entries, request)
         body_html = _render_admin_idp_section_html(providers, origin)
-        providers_payload = [
-            {
-                "id": p.id,
-                "type": p.type,
-                "display_name": p.display_name,
-                "client_id": p.client_id,
-                "enabled": p.enabled,
-                "allow_signup": p.allow_signup,
-                "issuer": p.issuer,
-                "scopes": list(p.scopes),
-                "hosted_domain": p.hosted_domain,
-                "tenant_id": p.tenant_id,
-                "secret_configured": p.secret_configured,
-            }
-            for p in providers
-        ]
         return await asyncio.to_thread(
             _render_console_section,
             ctx,
@@ -1351,26 +1428,8 @@ def routes(ctx: AccountsContext) -> list[Route]:
         principal = request_principal(request)
         if not _is_admin(principal):
             return not_found()
-        data_dir = ctx.data_dir or ctx.auth_db_file.parent.parent
-        providers = await asyncio.to_thread(auth_db.load_idp_providers, data_dir, include_secrets=False)
-        return JSONResponse({
-            "providers": [
-                {
-                    "id": p.id,
-                    "type": p.type,
-                    "display_name": p.display_name,
-                    "client_id": p.client_id,
-                    "enabled": p.enabled,
-                    "allow_signup": p.allow_signup,
-                    "issuer": p.issuer,
-                    "scopes": list(p.scopes),
-                    "hosted_domain": p.hosted_domain,
-                    "tenant_id": p.tenant_id,
-                    "secret_configured": p.secret_configured,
-                }
-                for p in providers
-            ]
-        })
+        _entries, payload, _origin = await asyncio.to_thread(_admin_entries, request)
+        return JSONResponse({"providers": payload})
 
     async def admin_idp_put(request: Request) -> Response:
         principal = request_principal(request)

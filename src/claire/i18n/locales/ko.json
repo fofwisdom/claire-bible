@@ -4226,6 +4226,7 @@
   "console.admin.accounts.trace.origin_initial_setup": "초기 설정",
   "console.admin.accounts.trace.origin_invite": "초대 가입",
   "console.admin.accounts.trace.origin_direct": "직접 / 로컬",
+  "console.admin.accounts.trace.origin_idp": "신뢰 IdP 가입",
   "console.admin.accounts.trace.method_password": "비밀번호",
   "console.admin.accounts.trace.method_oidc": "OIDC",
   "console.admin.accounts.trace.invitees": "직접 초대",

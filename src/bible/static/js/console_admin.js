@@ -416,7 +416,7 @@
         if (signupInput) {
           var sid = signupInput.getAttribute("data-idp-signup");
           var nextSignup = providers.map(function (p) {
-            if (p.id === sid) return Object.assign({}, p, { allow_signup: Boolean(signupInput.checked) });
+            if (p.id === sid) return Object.assign({}, p, { allow_signup: Boolean(signupInput.checked), trusted_signup: Boolean(signupInput.checked) && p.trusted_signup === true });
             return p;
           });
           saveProviders(nextSignup, tr("console.js.admin.idp.signup_changed") + " " + sid);
@@ -458,6 +458,9 @@
           issuer: pissuer,
           enabled: true,
           allow_signup: true,
+          trusted_signup: false,
+          signup_claim: null,
+          signup_claim_values: [],
           scopes: ptype === "oidc" ? ["openid", "email", "profile"] : [],
           hosted_domain: null,
           tenant_id: null

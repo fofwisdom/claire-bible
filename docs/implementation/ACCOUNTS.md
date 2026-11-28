@@ -143,7 +143,7 @@
 
 - **[코드]** 규칙 `_system("admin")`. 미들웨어가 `scope=owner`이면서 `server_role=admin`인 자격증명만 통과시키고 나머지는 404다. 핸들러도 `admin.is_admin`으로 한 번 더 확인한다. 접두 경로(`/@{username}/admin/...`)는 404(N5).
 - **[코드] `GET /api/admin/accounts`**: `{"accounts": [{public_id(문자열), username, status, role, created_at, activated_at, theme_count, delete_after?}]}`, `id` 오름차순.
-- **[코드] `GET`·`HEAD /api/admin/accounts/signup-trace`**: 관리자 전용(`_system("admin")`). 모든 계정의 가입 기원(`initial_setup` | `invite` | `direct`), 발급자(`invited_by`), 사용한 초대 코드(`invite_code`, `invite_public_id`, `invite_note`), 가입 방식(`signup_method`: `local` | `oidc`, IdP 가입이면 `signup_idp_entry`에 IdP 항목 ID), 가입 시각(`joined_at`), 루트부터 본인까지의 전체 다단계 경로(`path`), 깊이(`depth`), 직접/누적 초대 인원(`invitee_count`, `descendant_count`), 계층 트리(`roots`)와 평탄 목록(`accounts`), 요약 통계(`summary`)를 반환한다(`Cache-Control: no-store`). 중간 발급자가 소각(`purged`)되어도 `username_tombstones`에서 `retired_username`을 보강해 전체 경로를 끊기지 않고 유지한다.
+- **[코드] `GET`·`HEAD /api/admin/accounts/signup-trace`**: 관리자 전용(`_system("admin")`). 모든 계정의 가입 기원(`initial_setup` | `invite` | `idp`(신뢰 IdP 가입, §10) | `direct`), 발급자(`invited_by`), 사용한 초대 코드(`invite_code`, `invite_public_id`, `invite_note`), 가입 방식(`signup_method`: `local` | `oidc`, IdP 가입이면 `signup_idp_entry`에 IdP 항목 ID), 가입 시각(`joined_at`), 루트부터 본인까지의 전체 다단계 경로(`path`), 깊이(`depth`), 직접/누적 초대 인원(`invitee_count`, `descendant_count`), 계층 트리(`roots`)와 평탄 목록(`accounts`), 요약 통계(`summary`)를 반환한다(`Cache-Control: no-store`). 중간 발급자가 소각(`purged`)되어도 `username_tombstones`에서 `retired_username`을 보강해 전체 경로를 끊기지 않고 유지한다.
 - **[코드] `GET /admin/accounts`**: 통합 콘솔 셸(§5.9) 안의 관리 화면. 관리자 계정 카드, 멤버 계정 목록, 전체 가입 경로 추적 트리(`#admin-signup-trace-section`, `#admin-signup-trace-filter`, `#admin-signup-trace-tree`), 퇴역 USERNAME 관리 패널, 사용자별 DB 격리 패널과 맨 아래 `/account/invites`·`/admin/server#server-invites-policy` 이동 링크 카드(`#admin-invites-section`)를 제공한다. 다른 계정의 콘텐츠 본문을 읽거나 가장 로그인하는 API는 두지 않는다(K5, D5).
 - **[코드] `PATCH /api/admin/accounts`**: 관리자 단계 인증(`require_recent_auth`, 최근 15분 내 인증) 필수.
   - 계정 정지(`suspend`), 재개(`resume`), 삭제 예약(`delete`), 삭제 예약 취소(`cancel_delete`), 즉시 소각(`purge`), 비밀번호 재설정 링크 발급(`reset_password_link`)을 수행한다.
@@ -485,6 +485,7 @@
 | `account.provider_key_delete` | `DELETE /api/me/provider-keys` 성공 | `provider`, `deleted` |
 | `identity.link` | `GET /auth/oidc/{id}/callback` 신원 연결 확정 | `iss`, `provider` |
 | `idp.update` | `PUT /api/admin/idp` 성공 | `count`, `orphaned` |
+| `identity.signup` | `POST /auth/oidc/signup` 성공(행위자·대상 모두 새 계정) | `provider`, `invitation` |
 | `create_invitation` | `POST /api/invites` 성공 | `public_id`, `max_uses` |
 | `revoke_invitation` | `PATCH /api/invites` 성공 | `public_id` |
 | `server.invites.update` | `POST /api/admin/server/invites` 성공 | `member_invites_enabled` |
@@ -494,7 +495,7 @@
 
 ## 10. 외부 IdP 및 OIDC 연동 (P5)
 
-- **[코드] 공급자 메타데이터**: `data/auth/idp_providers.json` (권한 `0600`, 원자적 교체 쓰기). client secret은 절대 JSON에 저장하지 않으며 오직 환경변수 `CLAIRE_OIDC_<PID>_CLIENT_SECRET` 또는 Docker Secret 파일(`/run/secrets/claire_oidc_<pid>_client_secret`)로만 런타임에 결합한다.
+- **[코드] IdP 항목 메타데이터**: `data/auth/idp_providers.json` (권한 `0600`, 원자적 교체 쓰기, 파일 버전 2: `trusted_signup`, `signup_claim`, `signup_claim_values`를 더했다. 버전 1 파일은 신뢰 가입이 꺼져 있고 필터가 없는 것으로 읽는다). client secret은 절대 JSON에 저장하지 않으며 오직 환경변수 `CLAIRE_OIDC_<PID>_CLIENT_SECRET` 또는 Docker Secret 파일(`/run/secrets/claire_oidc_<pid>_client_secret`)로만 런타임에 결합한다.
 - **[코드] OIDC 코어 & GitHub 어댑터**: `src/claire/api/oidc.py`.
   - `OidcClient`: `/.well-known/openid-configuration` 탐색(24시간 캐시, 문서의 `issuer`가 설정한 issuer와 다르면 `OidcDiscoveryError`: 끝의 `/`는 무시), JWKS 키 캐싱 및 `kid` 불일치 시 1회 강제 리프레시, PKCE S256, ID 토큰의 RS256/ES256 서명 검증(`cryptography`), 클레임(`iss`, `aud`, `azp`, `exp`, `iat`, `nonce`, `hd`, `tid`) 유효성 검증. `ExternalIdentity`는 `sid`, `auth_time`, 검증된 ID 토큰의 클레임 전체(`claims`)를 준다. `email_verified`는 JSON 불리언 `true`일 때만 참이다. `create_authorization_url`의 `extra_params`가 `prompt`·`max_age` 같은 요청 인자를 더한다.
   - 클라이언트 객체는 IdP 항목마다 하나다(`idp.get_auth_client`, 캐시 키: 항목 내용과 client secret의 해시). 그래서 discovery와 JWKS 캐시가 요청 사이에 남는다. 항목이나 secret이 바뀌면 새 객체를 만든다.
@@ -518,6 +519,8 @@
   | 로그인: OAuth `tx` 불일치 | 403 또는 400 `invalid_oauth_tx` |
   | 가입: 신원에 이미 계정이 있음 | 409 `identity_already_linked` |
   | 가입: 초대가 만료·소진·폐기됨, 이 IdP 항목이 가입을 허용하지 않음 | 410 `invitation_<사유>`, 403 `signup_disabled_for_provider` |
+- **[코드] 신뢰 IdP 가입 (XI8, 소유자 결정 XD1)**: IdP 항목의 `trusted_signup`이 참이면(기본은 거짓), 그 IdP가 인증한 사람은 첫 로그인에서 초대 없이 가입한다. 콜백(목적 `login`)이 연결 없는 신원을 받았을 때 네트워크 모드이고 항목이 `trusted_signup`·`allow_signup`이며 클레임 필터가 맞으면(`signup_claim_matches`) 초대 없는 가입 토큰(`invitation_id` null)을 쿠키에 넣고 `303 /auth/oidc/signup`으로 보낸다. 그렇지 않으면 403 `invite_required`가 그대로다. 필터(XA4): `signup_claim`이 없으면 그 IdP가 인증한 모든 사람이고, 있으면 검증된 ID 토큰의 그 클레임(문자열 또는 문자열 목록)에 `signup_claim_values`의 값이 하나라도 있어야 한다. 필터는 가입 때만 보고, 클레임은 ID 토큰에서만 읽는다(GitHub 항목은 클레임이 없어서 필터가 있으면 맞지 않는다). 양식 제출 때 그 항목이 여전히 켜져 있고 신뢰 가입인지 다시 확인한다(아니면 403 `invite_required`). 가입은 `redeem_invitation_atomic` 없이 XI3의 같은 함수로 계정을 만들고 연결을 `created_account=1`로 쓴다. 두 가입 경로 모두 감사 기록 `identity.signup`(`provider`, `invitation`: 초대 사용 여부)을 남긴다. 가입 추적(§5.4)은 초대 차감이 없고 `created_account=1` 연결이 있는 계정을 기원 `idp`, `signup_method` `oidc`, `signup_idp_entry` 그 항목 ID로 보인다(XA12).
+- **[코드] `GET /api/admin/idp`**: 항목마다 저장 필드와 `secret_configured`, `linked_accounts`(그 항목의 issuer로 된 연결이 있는 계정 수), IdP에 복사해 넣을 URL 셋(`callback_url`, `backchannel_logout_url`, `post_logout_redirect_url`)을 준다(`idp_entry_payload`). `/admin/idp`의 부트스트랩 `idp_providers`도 같다.
 - **[코드] 계정 생성 함수 하나 (XI3)**: 로컬 초대 가입(`invites.py`)과 IdP 가입(`idp.py`)은 `store.accounts.create_member_account`(계정 행과 개인 KB 행을 claire.db 한 트랜잭션으로 만들고 커밋)를 함께 쓴다. IdP 가입은 claire.db 커밋이 끝난 뒤에 auth.db에 연결을 쓰고(`link_account_identity(..., created_account=True)`), 연결 쓰기가 실패하면(충돌 `IdentityAlreadyLinkedError` 포함) `discard_new_member_account`로 방금 만든 계정 행과 개인 KB 행만 지운다(`create_member_account`가 돌려준 `NewMemberAccount`의 계정 ID·KB ID·생성 시각으로 정확히 지정하고, 두 행이 그대로 있지 않으면 아무것도 지우지 않고 `RuntimeError`). 계정을 만들기 전에도 신원이 이미 연결됐는지 확인하므로, 보통의 충돌은 계정을 만들지 않는다. 이 삭제가 실패하면 첫 오류가 응답을 정하고(충돌이면 409), 로그인 수단이 없는 그 계정의 ID를 `claire.api.idp` 로그에 error로 남긴다. 초대 횟수는 `redeem_invitation_atomic`의 보상이 되돌린다. 불변식: claire.db가 커밋하지 않은 계정 ID를 가리키는 연결은 없다. `accounts.id`는 `AUTOINCREMENT`라서 지운 행의 ID를 뒤의 계정이 받지 않는다. 차감 기록의 방식은 `oidc:<IdP 항목 ID>`다(예전 행은 `oidc`). API(`/api/invites`의 `joined_users[].method`, 가입 추적의 `signup_method`)는 `split_redemption_method`로 나눈 종류(`local` | `oidc`)를 내고, IdP 항목 ID는 `idp_entry`·`signup_idp_entry`로 따로 낸다. 프로세스가 계정 커밋과 연결 기록 사이에서 죽으면 로그인 수단이 없는 계정이 남는다. 관리자는 `/admin/accounts`에서 그 USERNAME의 계정을 purge하고, 같은 USERNAME을 다시 쓰게 하려면 퇴역 USERNAME을 해제한다(§5.7). `link_account_identity`의 `created_account`는 기본값이 없는 필수 인자다. 차감 기록은 `pending`으로 남고 `prune_stale_redemptions`가 10분 뒤에 횟수를 되돌린다.
 - **[코드] 미연결 신원 로그인 방어**: 초대 없이 IdP로 로그인하려는 시도 중 미연결 신원은 가입을 자동 생성하지 않고 403 `invite_required` 페이지("초대가 필요합니다")를 반환한다 (§12-5).
 - **[코드] 인증된 계정 연결**: `POST /api/me/identities/oidc/{id}/start`는 `owner` 권한 및 단계 인증(`require_recent_auth`)을 통과해야 시작할 수 있다. 연결 해제(`DELETE /api/me/identities/oidc/{id}`) 시 유일한 인증 수단(비밀번호 없음 + 마지막 신원)인 경우 해제를 거부한다.
@@ -531,11 +534,12 @@
   | `client_id` | 비어 있지 않고 255자 이하 | `invalid_client_id` |
   | `issuer` | `oidc`: 사용자 정보·query·fragment·공백·제어 문자가 없는 512자 이하의 절대 `https` URL(`http`는 `CLAIRE_ENVIRONMENT=development`에서만), 포트는 유효한 숫자. `github`: 비어 있음 | `invalid_issuer` |
   | `scopes` | 공백 없는 문자열의 목록. `oidc`는 `openid` 필수 | `invalid_scopes` |
-  | `enabled`, `allow_signup` | JSON 불리언 | `invalid_flags` |
+  | `enabled`, `allow_signup`, `trusted_signup` | JSON 불리언. `trusted_signup`은 `allow_signup`이 참일 때만 | `invalid_flags` |
+  | `signup_claim`, `signup_claim_values` | 둘 다 null(값 목록은 빈 목록도 됨), 또는 공백 없는 1–64자 클레임 이름과 비어 있지 않은 문자열 1–20개 | `invalid_signup_claim` |
   | `hosted_domain`, `tenant_id` | null 또는 문자열 | `invalid_request` |
 
   로그인은 연결을 `(iss, sub)`로 찾는다. 그래서 고아 검사(`orphaned_idp_entries`)는 issuer 기준이다: 옛 목록의 항목이 맡던 issuer(`oidc`는 끝의 `/`를 뺀 `issuer`, `github`은 `https://github.com`)에 연결이 있고 새 목록에 그 issuer를 맡는 항목이 없으면 고아다. 항목을 빼거나 그 `issuer`나 `type`을 바꾸면 생기고, issuer가 같은 채로 항목 ID만 바꾸면 생기지 않는다. 고아가 생기는 요청은 `confirm_orphans: true`가 없으면 `409 {"error": "idp_entry_has_links", "linked_accounts": <고아 연결이 있는 계정 수>, "entries": [{"id", "change": "removed"|"issuer"|"type", "linked_accounts"}]}`을 내고 아무것도 바꾸지 않는다. 검사와 파일 쓰기는 프로세스 안에서 잠금 하나(`_IDP_SAVE_LOCK`)로 묶는다. 본문 자체의 오류(`providers`가 목록이 아님, `confirm_orphans`가 불리언이 아님)는 `index` 없는 `400 invalid_request`다. 모르는 키는 무시한다. 콘솔(`console_admin.js`의 `saveProviders`)은 401 `reauth_required`에 단계 인증 대화상자를, 이 409에 확인 대화상자를 띄운 뒤 다시 보낸다. 감사 기록 `idp.update`의 `detail`은 `count`와 `orphaned`(확인하고 바꾼 항목 ID 목록)다.
-- **[결함·완성 설계]** 2026-11-28 코드 대조로 확인한 결함(XF1–XF13), 공백(XG1–XG6), Keycloak·Authentik 호환 표, 소유자 결정(XD1–XD4)과 작업 단위(XI1–XI13)는 [EXTERNAL_IDP_LOGIN_COMPLETION_DESIGN.md](../design/EXTERNAL_IDP_LOGIN_COMPLETION_DESIGN.md)에 있다. 구현된 작업 단위: XI1–XI6.
+- **[결함·완성 설계]** 2026-11-28 코드 대조로 확인한 결함(XF1–XF13), 공백(XG1–XG6), Keycloak·Authentik 호환 표, 소유자 결정(XD1–XD4)과 작업 단위(XI1–XI13)는 [EXTERNAL_IDP_LOGIN_COMPLETION_DESIGN.md](../design/EXTERNAL_IDP_LOGIN_COMPLETION_DESIGN.md)에 있다. 구현된 작업 단위: XI1–XI6, XI8.
 
 ## 11. Syndication 병합 기반 (P6)
 

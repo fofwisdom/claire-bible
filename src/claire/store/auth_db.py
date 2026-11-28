@@ -1575,6 +1575,11 @@ def linked_account_ids_by_issuer(conn: sqlite3.Connection) -> dict[str, set[int]
     return accounts
 
 
+def origin_idp_entries(conn: sqlite3.Connection) -> dict[int, str]:
+    """For each account that an IdP signup created: the IdP entry ID of its origin link (`created_account = 1`)."""
+    return {int(r[0]): str(r[1]) for r in conn.execute("SELECT account_id, provider_id FROM account_identities WHERE created_account = 1 ORDER BY linked_at DESC")}
+
+
 def record_identity_login(
     conn: sqlite3.Connection,
     *,
@@ -1616,6 +1621,10 @@ def unlink_account_identity(
     return cur.rowcount > 0
 
 
+# Version of `data/auth/idp_providers.json`. Version 2 adds `trusted_signup`, `signup_claim`, and `signup_claim_values`.
+IDP_PROVIDERS_FILE_VERSION = 2
+
+
 @dataclass(frozen=True, slots=True)
 class IdpProviderMeta:
     id: str
@@ -1630,6 +1639,11 @@ class IdpProviderMeta:
     tenant_id: str | None = None
     secret_configured: bool = False
     client_secret: str | None = None
+    # Trusted signup (completion design XD1): a person that this IdP authenticates makes an account at the first sign-in, with no invitation. Off until the administrator turns it on.
+    trusted_signup: bool = False
+    # Claim filter of the trusted signup (XA4): the claim name and the accepted values. No claim name means every person that the IdP authenticates.
+    signup_claim: str | None = None
+    signup_claim_values: tuple[str, ...] = ()
 
 
 def load_idp_providers(data_dir: Path | str, *, include_secrets: bool = False) -> list[IdpProviderMeta]:
@@ -1671,6 +1685,10 @@ def load_idp_providers(data_dir: Path | str, *, include_secrets: bool = False) -
                 tenant_id=item.get("tenant_id"),
                 secret_configured=bool(secret),
                 client_secret=secret if include_secrets else None,
+                # A version 1 file has no trusted signup fields: the function is off and has no filter.
+                trusted_signup=item.get("trusted_signup") is True,
+                signup_claim=item.get("signup_claim") if isinstance(item.get("signup_claim"), str) and item.get("signup_claim") else None,
+                signup_claim_values=tuple(v for v in item.get("signup_claim_values") or () if isinstance(v, str)),
             )
         )
     return providers
@@ -1681,7 +1699,7 @@ def save_idp_providers(data_dir: Path | str, providers: list[IdpProviderMeta]) -
     target_path = Path(data_dir) / "auth" / "idp_providers.json"
     _ensure_private_dir(target_path.parent)
     payload = {
-        "version": 1,
+        "version": IDP_PROVIDERS_FILE_VERSION,
         "providers": [
             {
                 "id": p.id,
@@ -1694,6 +1712,9 @@ def save_idp_providers(data_dir: Path | str, providers: list[IdpProviderMeta]) -
                 "scopes": list(p.scopes),
                 "hosted_domain": p.hosted_domain,
                 "tenant_id": p.tenant_id,
+                "trusted_signup": p.trusted_signup,
+                "signup_claim": p.signup_claim,
+                "signup_claim_values": list(p.signup_claim_values),
             }
             for p in providers
         ],

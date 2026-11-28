@@ -753,3 +753,19 @@ def test_delete_account_sign_in_rows_removes_only_that_account(conn, fast_scrypt
     assert adb.list_sign_in_account_ids(conn) == {3}
     assert adb.find_account_identity(conn, iss="https://idp", sub="sub-2") is None
     assert adb.has_password(conn, 3) is True
+
+
+def test_idp_providers_file_version_2_and_version_1_read(tmp_path):
+    """XI8: `save_idp_providers` writes version 2 with the trusted signup fields and no secret. A version 1 file reads with the trusted signup off and no filter."""
+    adb.save_idp_providers(tmp_path, [adb.IdpProviderMeta(id="kc", type="oidc", display_name="Keycloak", client_id="claire", issuer="https://kc.example.org/realms/a", trusted_signup=True, signup_claim="groups", signup_claim_values=("claire-users",), client_secret="never-in-the-file")])
+    path = tmp_path / "auth" / "idp_providers.json"
+    stored = json.loads(path.read_text(encoding="utf-8"))
+    assert stored["version"] == 2
+    assert (stored["providers"][0]["trusted_signup"], stored["providers"][0]["signup_claim"], stored["providers"][0]["signup_claim_values"]) == (True, "groups", ["claire-users"])
+    assert "never-in-the-file" not in path.read_text(encoding="utf-8")
+    loaded = adb.load_idp_providers(tmp_path)[0]
+    assert (loaded.trusted_signup, loaded.signup_claim, loaded.signup_claim_values) == (True, "groups", ("claire-users",))
+
+    path.write_text(json.dumps({"version": 1, "providers": [{"id": "old", "type": "oidc", "display_name": "Old", "client_id": "c", "enabled": True, "allow_signup": True, "issuer": "https://old.example.org", "scopes": ["openid"]}]}), encoding="utf-8")
+    old = adb.load_idp_providers(tmp_path)[0]
+    assert (old.trusted_signup, old.signup_claim, old.signup_claim_values) == (False, None, ())
