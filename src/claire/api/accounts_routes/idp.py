@@ -207,12 +207,13 @@ def invitation_next_step(code: str) -> tuple[str, str]:
     return (f"/invite/{quote(code, safe='')}", "auth.idp.next.invitation")
 
 
-def idp_failure(request: Request, status_code: int, code: str, message_key: str, *, next_step: tuple[str, str], detail_key: str | None = None, headers: dict[str, str] | None = None, **json_extra: Any) -> Response:
+def idp_failure(request: Request, status_code: int, code: str, message_key: str, *, next_step: tuple[str, str], detail_key: str | None = None, headers: dict[str, str] | None = None, wants_json: bool | None = None, **json_extra: Any) -> Response:
     """The answer for a failure of an IdP flow (completion design XI4): a localized HTML page with a next step for a browser, and `{"error": code}` for a request that asks for JSON.
 
     The answer never holds the error text of the IdP or of the token check: that text goes to the log only.
     """
-    if _wants_json(request):
+    # A handler that read a JSON body gives `wants_json=True`: such a client gets JSON for each answer, also without an `Accept` header.
+    if _wants_json(request) if wants_json is None else wants_json:
         return JSONResponse({"error": code, **json_extra}, status_code=status_code, headers={"Cache-Control": "no-store", **(headers or {})})
     next_href, next_label_key = next_step
     detail_html = f'<p class="hint">{escape(t(detail_key))}</p>' if detail_key else ""
@@ -295,11 +296,8 @@ def create_signup_token(
     return base64.urlsafe_b64encode(token_bytes).decode("ascii").rstrip("=")
 
 
-def verify_signup_token(
-    ctx: AccountsContext,
-    token: str,
-    now: float | None = None,
-) -> dict[str, Any] | None:
+def decode_signup_token(ctx: AccountsContext, token: str) -> dict[str, Any] | None:
+    """The content of a signup token that this server made, also after its 10 minutes. Each other value gives None."""
     if not token or not isinstance(token, str):
         return None
     try:
@@ -307,20 +305,29 @@ def verify_signup_token(
         raw = base64.urlsafe_b64decode(padded.encode("ascii"))
         if len(raw) < 13:
             return None
-        nonce = raw[:12]
-        ciphertext = raw[12:]
         data_dir = ctx.data_dir or ctx.auth_db_file.parent.parent
         sec = get_secret_service(data_dir / "auth" / "master.key")
-        decrypted = sec.decrypt(ciphertext, nonce, aad=SIGNUP_TOKEN_AAD)
-        payload = json.loads(decrypted.decode("utf-8"))
-        if not isinstance(payload, dict):
-            return None
-        current_ts = time.time() if now is None else now
-        if float(payload.get("exp", 0)) < current_ts:
-            return None
-        return payload
+        payload = json.loads(sec.decrypt(raw[12:], raw[:12], aad=SIGNUP_TOKEN_AAD).decode("utf-8"))
+        return payload if isinstance(payload, dict) else None
     except Exception:
         return None
+
+
+def verify_signup_token(
+    ctx: AccountsContext,
+    token: str,
+    now: float | None = None,
+) -> dict[str, Any] | None:
+    """The content of a signup token that is valid now, or None."""
+    payload = decode_signup_token(ctx, token)
+    if payload is None:
+        return None
+    current_ts = time.time() if now is None else now
+    try:
+        expires_at = float(payload.get("exp", 0))
+    except (TypeError, ValueError):
+        return None
+    return payload if expires_at >= current_ts else None
 
 
 IDP_ID_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,31}$")
@@ -630,12 +637,13 @@ def clear_signup_cookie(response: Response) -> None:
 _SIGNUP_FORM_HEADERS = {"Cache-Control": "no-store", "X-Robots-Tag": "noindex, nofollow", "Referrer-Policy": "same-origin"}
 
 
-def _signup_form(*, username: str, display_name: str, reserved_username: str | None = None, message: str | None = None, status_code: int = 200) -> Response:
-    """The form that completes an IdP signup. With `message`, it shows the error above the fields and keeps the typed values (completion design XI4)."""
+def _signup_form(*, username: str, display_name: str, idp_name: str, identity_label: str, reserved_username: str | None = None, message: str | None = None, status_code: int = 200) -> Response:
+    """The form that completes an IdP signup. It names the IdP entry and the identity that the account will get, so a person sees for which identity the form is. With `message`, it shows the error above the fields and keeps the typed values (completion design XI4)."""
+    reserved_html = f'<p class="hint" data-signup-reserved>{escape(t("auth.invite.reserved", username="@" + reserved_username))}</p>' if reserved_username else ""
     return render_template(
         "idp_signup.html",
-        text={"username": reserved_username or username, "display_name": display_name},
-        markup={"errors": error_list([message] if message else []), "username_attrs": " readonly" if reserved_username else ""},
+        text={"username": reserved_username or username, "display_name": display_name, "idp": idp_name, "identity": identity_label},
+        markup={"errors": error_list([message] if message else []), "username_attrs": " readonly" if reserved_username else " autofocus", "reserved_html": reserved_html},
         status_code=status_code,
         headers=_SIGNUP_FORM_HEADERS,
     )
@@ -1030,7 +1038,8 @@ def routes(ctx: AccountsContext) -> list[Route]:
                     iss=identity.iss,
                     sub=identity.sub,
                     email=identity.email,
-                    display_name=identity.display_name,
+                    # A name claim that is not a valid display name (too long, control characters) does not go into the token: the person types a name.
+                    display_name=identity.display_name if validate_display_name(identity.display_name) is not None else None,
                 )
                 signup_resp = RedirectResponse(SIGNUP_PATH, status_code=303)
                 set_signup_cookie(signup_resp, ctx, signup_token)
@@ -1053,10 +1062,21 @@ def routes(ctx: AccountsContext) -> list[Route]:
         finally:
             auth_conn.close()
 
-    def _signup_token_failure(request: Request) -> Response:
-        resp = idp_failure(request, 400, "invalid_or_expired_signup_token", "auth.idp.error.session", next_step=NEXT_LOGIN)
+    def _signup_next_step(inv: Any) -> tuple[str, str]:
+        """The next step of a signup failure: the invitation page when the signup has one, else the sign-in page."""
+        return invitation_next_step(inv.code) if inv is not None and inv.code else NEXT_LOGIN
+
+    def _signup_token_failure(request: Request, *, wants_json: bool | None = None) -> Response:
+        # The token is from this server also after its 10 minutes, so its invitation tells where the person can start again.
+        stale = decode_signup_token(ctx, request.cookies.get(SIGNUP_COOKIE_NAME, ""))
+        resp = idp_failure(request, 400, "invalid_or_expired_signup_token", "auth.idp.error.session", next_step=_signup_next_step(_signup_invitation(stale) if stale else None), wants_json=wants_json)
         clear_signup_cookie(resp)
         return resp
+
+    def _signup_identity(payload: dict[str, Any]) -> tuple[str, str]:
+        """The name of the IdP entry and a label of the identity (email, else the name claim, else the subject) for the form."""
+        entry = find_provider(ctx, str(payload.get("provider_id") or ""), include_secrets=False)
+        return (entry.display_name if entry is not None else str(payload.get("provider_id") or ""), str(payload.get("email") or payload.get("display_name") or payload.get("sub") or ""))
 
     async def signup_get(request: Request) -> Response:
         is_net = await asyncio.to_thread(_is_network_mode, ctx)
@@ -1065,11 +1085,12 @@ def routes(ctx: AccountsContext) -> list[Route]:
 
         payload = verify_signup_token(ctx, request.cookies.get(SIGNUP_COOKIE_NAME, ""))
         if payload is None:
-            return _signup_token_failure(request)
+            return await asyncio.to_thread(_signup_token_failure, request)
         if request.method == "HEAD":
             return Response(status_code=200, headers=_SIGNUP_FORM_HEADERS)
         inv = await asyncio.to_thread(_signup_invitation, payload)
-        return _signup_form(username="", display_name=str(payload.get("display_name") or ""), reserved_username=inv.reserved_username if inv is not None else None)
+        idp_name, identity_label = await asyncio.to_thread(_signup_identity, payload)
+        return _signup_form(username="", display_name=str(payload.get("display_name") or ""), idp_name=idp_name, identity_label=identity_label, reserved_username=inv.reserved_username if inv is not None else None)
 
     async def signup_post(request: Request) -> Response:
         is_net = await asyncio.to_thread(_is_network_mode, ctx)
@@ -1094,34 +1115,51 @@ def routes(ctx: AccountsContext) -> list[Route]:
 
         payload = verify_signup_token(ctx, request.cookies.get(SIGNUP_COOKIE_NAME, ""))
         if payload is None:
-            return _signup_token_failure(request)
+            return await asyncio.to_thread(_signup_token_failure, request, wants_json=wants_json)
 
         raw_username = body.get("username")
         raw_display_name = body.get("display_name")
         username = ("" if raw_username is None else str(raw_username)).strip()
         display_name = ("" if raw_display_name is None else str(raw_display_name)).strip()
-        if not display_name and payload.get("display_name"):
-            display_name = str(payload["display_name"])
 
         inv = await asyncio.to_thread(_signup_invitation, payload)
-        if payload.get("invitation_id") is not None and inv is None:
-            return not_found()
         reserved_username = inv.reserved_username if inv is not None else None
+        idp_name, identity_label = await asyncio.to_thread(_signup_identity, payload)
 
         def _form_error(code: str, message: str) -> Response:
             """An error of a form field: a JSON client gets the code; a browser gets the form again with the message and the typed values."""
             if wants_json:
                 return json_error(400, code)
-            return _signup_form(username=username, display_name=display_name, reserved_username=reserved_username, message=message, status_code=400)
+            return _signup_form(username=username, display_name=display_name, idp_name=idp_name, identity_label=identity_label, reserved_username=reserved_username, message=message, status_code=400)
 
         def _username_error(reason: str) -> Response:
-            return _form_error(f"username_{reason}", t(f"auth.username.{reason}") if reason in ("syntax", "reserved", "retired", "taken") else t("auth.username.syntax"))
+            return _form_error(f"username_{reason}", t(f"auth.username.{reason}"))
 
-        def _flow_failure(status_code: int, code: str, message_key: str, **json_extra: Any) -> Response:
+        def _flow_failure(status_code: int, code: str, message_key: str, *, next_step: tuple[str, str], **json_extra: Any) -> Response:
             """A failure that the form cannot repair: the signup token is of no more use."""
-            resp = idp_failure(request, status_code, code, message_key, next_step=NEXT_LOGIN, **json_extra)
+            resp = idp_failure(request, status_code, code, message_key, next_step=next_step, wants_json=wants_json, **json_extra)
             clear_signup_cookie(resp)
             return resp
+
+        def _invitation_gone() -> Response:
+            # The 404 that hides which invitations exist, as `/invite/{code}` gives it. The token is of no more use.
+            resp = not_found()
+            clear_signup_cookie(resp)
+            return resp
+
+        if payload.get("invitation_id") is not None and inv is None:
+            return _invitation_gone()
+
+        def _identity_has_account() -> bool:
+            check_conn = open_auth_db(ctx)
+            try:
+                return auth_db.find_account_identity(check_conn, iss=payload["iss"], sub=payload["sub"]) is not None
+            finally:
+                check_conn.close()
+
+        # An identity that has an account (a second submit of the same form, for example) gets that answer before each form check.
+        if await asyncio.to_thread(_identity_has_account):
+            return _flow_failure(409, "identity_already_linked", "auth.idp.error.has_account", next_step=NEXT_LOGIN)
 
         if validate_display_name(display_name) is None:
             return _form_error("invalid_display_name", t("auth.form.display_name"))
@@ -1178,11 +1216,11 @@ def routes(ctx: AccountsContext) -> list[Route]:
                     account_callback=_create_account_and_link,
                 )
             except auth_db.IdentityAlreadyLinkedError:
-                return _flow_failure(409, "identity_already_linked", "auth.idp.error.has_account")
+                return _flow_failure(409, "identity_already_linked", "auth.idp.error.has_account", next_step=NEXT_LOGIN)
             except InviteInactiveError as exc:
-                return _flow_failure(410, f"invitation_{exc.reason}", _invitation_inactive_key(exc.reason), reason=exc.reason)
+                return _flow_failure(410, f"invitation_{exc.reason}", _invitation_inactive_key(exc.reason), next_step=NEXT_LOGIN, reason=exc.reason)
             except InviteNotFoundError:
-                return not_found()
+                return _invitation_gone()
             except UsernameRejected as exc:
                 return _username_error(exc.reason)
             except sqlite3.IntegrityError as exc:

@@ -1762,6 +1762,7 @@
   "auth.signup.complete_page_title": "Complete the signup · Claire",
   "auth.signup.complete_title": "Complete the signup",
   "auth.signup.complete_intro": "The external IdP confirmed your identity. Select the USERNAME for this account.",
+  "auth.signup.identity": "You signed in at {idp} as {identity}. The new account gets this external identity.",
   "auth.signup.username": "User name (USERNAME)",
   "auth.signup.username_hint": "3 to 30 characters: English letters (A-Z, a-z), digits, and underscores starting with an English letter. Matching ignores case, and you can change it later in Account Settings.",
   "auth.signup.complete_submit": "Complete the signup and log in",

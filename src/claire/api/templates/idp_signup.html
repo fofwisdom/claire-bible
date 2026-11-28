@@ -24,12 +24,13 @@
     <main>
       <h1>${t:auth.signup.complete_title}</h1>
       <p>${t:auth.signup.complete_intro}</p>
+      <p class="hint" data-signup-identity>${t:auth.signup.identity}</p>
+      $reserved_html
       $errors
       <form class="card" method="post" action="/auth/oidc/signup" autocomplete="on" data-idp-signup-form>
         <label for="username">${t:auth.signup.username}</label>
-        <input id="username" name="username" type="text" value="$username" required maxlength="64" autofocus
-               autocomplete="username" autocorrect="off" autocapitalize="none" spellcheck="false"$username_attrs>
-        <p class="hint">${t:auth.signup.username_hint}</p>
+        <input id="username" name="username" type="text" value="$username" required minlength="3" maxlength="30" pattern="[A-Za-z][A-Za-z0-9_]{2,29}" autocomplete="username" autocorrect="off" autocapitalize="none" spellcheck="false" aria-describedby="username-hint"$username_attrs>
+        <p class="hint" id="username-hint">${t:auth.signup.username_hint}</p>
 
         <label for="display_name">${t:console.settings.account.display_name}</label>
         <input id="display_name" name="display_name" type="text" value="$display_name" maxlength="64" autocomplete="name">

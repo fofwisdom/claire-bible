@@ -527,7 +527,7 @@ Follow `AGENTS.md` (Console UI): server HTML with `console_ui.py`, client HTML w
 - `/account/security`: for a managed account, no password form; a note "This account signs in through {IdP}"; the origin link has no unlink action.
 - `/login`: unchanged links; the notice for `error=access_denied` and the managed-account text of Section 12.2.
 - `/invite/{code}`: IdP buttons (XI5).
-- `/auth/oidc/signup`: USERNAME and display name form, the immutability text of the USERNAME, errors shown on the same form.
+- `/auth/oidc/signup`: USERNAME and display name form, the rule text of the USERNAME, errors shown on the same form. (Correction at implementation: the USERNAME is not immutable. claire.db version 41 removed that rule and `POST /api/me/username` changes it, so the form keeps the text "you can change it later" and shows no immutability text.)
 - Each new text is a key in both `src/claire/i18n/locales/en.json` and `ko.json` from the first commit. Korean: "IdP 항목" for an IdP entry, "외부 신원" for an external identity.
 
 ### 12.6 Real IdPs in Development (XI7)

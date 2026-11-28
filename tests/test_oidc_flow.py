@@ -450,7 +450,7 @@ def test_invite_signup_flow(test_env):
 
         # 4. POST /auth/oidc/signup submits the USERNAME
         resp_submit = _post_signup(test_env.client, signup_token, {"username": "memberone", "display_name": "Newbie User"})
-        assert resp_submit.status_code == 200 or resp_submit.status_code == 302
+        assert resp_submit.status_code == 200
         session_cookie = test_env.client.cookies.get("claire_session")
         assert session_cookie is not None
 
@@ -1052,7 +1052,7 @@ def test_e2e_oidc_invite_signup_and_login_lifecycle(test_env):
 # 9. OIDC /auth/oidc/signup M2 robustness & concurrency regressions ----------------
 
 
-def test_invite_complete_rejects_non_dict_json_and_null_fields(test_env):
+def test_idp_signup_rejects_non_dict_json_and_null_fields(test_env):
     from claire.api.accounts_routes.idp import create_signup_token
     from claire.api.accounts_routes.common import build_context
     from claire.api.security import WebRuntimeConfig
@@ -1646,3 +1646,64 @@ def test_one_oidc_client_for_each_idp_entry(test_env):
     assert get_auth_client(replace(entry)) is first
     assert get_auth_client(replace(entry, client_secret="s2")) is not first
     assert get_auth_client(replace(entry, issuer="https://cache2.example.org")) is not get_auth_client(entry)
+
+
+def test_idp_signup_route_answers_and_cookie_life(test_env):
+    """XI5: the signup route refuses a request that does not prove the same origin; a client that sends JSON gets JSON for each answer; the signup cookie goes away at each end; a reserved USERNAME holds on the IdP path; a browser gets the form with the identity and a 303 at the end."""
+    auth_conn = auth_db.connect_auth_db(auth_db.auth_db_path(test_env.settings.data_dir))
+    try:
+        inv = auth_db.create_invitation(auth_conn, code="RSVCDE2K", max_uses=1, expires_in=3600, created_by=1, reserved_username="Reserved_One")
+    finally:
+        auth_conn.close()
+    token = _signup_token(test_env, inv.id, "xi5_sub")
+
+    def _client(with_token: str | None = token) -> TestClient:
+        client = TestClient(test_env.app, base_url=PUBLIC_URL)
+        if with_token is not None:
+            client.cookies.set("claire_oidc_signup", with_token, domain="127.0.0.1", path="/auth/oidc/signup")
+        return client
+
+    def _cookie_cleared(resp) -> bool:
+        return any(h.startswith('claire_oidc_signup="";') or h.startswith("claire_oidc_signup=;") for h in resp.headers.get_list("set-cookie"))
+
+    # The handler checks the origin for each body type: no `Origin` and no `Sec-Fetch-Site`, and `same-site`, are refused.
+    assert _client().post("/auth/oidc/signup", json={"username": "Reserved_One"}).status_code == 403
+    assert _client().post("/auth/oidc/signup", data={"username": "Reserved_One"}, headers={"Origin": PUBLIC_URL, "Sec-Fetch-Site": "same-site"}).status_code == 403
+
+    # No cookie: GET, HEAD, and POST give the failure answer. A JSON body with no `Accept` header still gets JSON.
+    bare = _client(None)
+    assert bare.get("/auth/oidc/signup").status_code == 400
+    assert bare.head("/auth/oidc/signup").status_code == 400
+    resp = bare.post("/auth/oidc/signup", json={"username": "x"}, headers=_SAME_ORIGIN)
+    assert resp.status_code == 400 and resp.json() == {"error": "invalid_or_expired_signup_token"}
+
+    # A token after its 10 minutes: the page sends the person back to the invitation, and the cookie goes away.
+    from claire.api.accounts_routes import idp as idp_routes
+    from claire.api.accounts_routes.common import build_context
+    from claire.api.security import WebRuntimeConfig
+
+    ctx = build_context(test_env.settings, WebRuntimeConfig.from_settings(test_env.settings))
+    old_token = idp_routes.create_signup_token(ctx, invitation_id=inv.id, provider_id="google", iss="https://accounts.google.com", sub="xi5_old", email=None, display_name=None, now=time.time() - 3600)
+    resp = _client(old_token).get("/auth/oidc/signup")
+    assert resp.status_code == 400 and 'href="/invite/RSVCDE2K"' in resp.text and _cookie_cleared(resp)
+
+    # The form names the IdP entry and the identity, and holds the reserved USERNAME.
+    browser = _client()
+    form = browser.get("/auth/oidc/signup")
+    assert form.status_code == 200
+    assert "Google Workspace" in form.text and "Signup Person" in form.text and "data-signup-reserved" in form.text
+    assert 'value="Reserved_One"' in form.text and " readonly" in form.text and "autofocus" not in form.text
+    assert browser.head("/auth/oidc/signup").status_code == 200
+    resp = browser.post("/auth/oidc/signup", data={"username": "another_name", "display_name": "X"}, headers=_SAME_ORIGIN, follow_redirects=False)
+    assert resp.status_code == 400 and 'value="Reserved_One"' in resp.text and not _cookie_cleared(resp)
+    resp = browser.post("/auth/oidc/signup", json={"username": "another_name"}, headers=_SAME_ORIGIN)
+    assert resp.status_code == 400 and resp.json() == {"error": "reserved_username_mismatch"}
+
+    # The browser success: 303 to the home of the account, a session, and no signup cookie.
+    resp = browser.post("/auth/oidc/signup", data={"username": "Reserved_One", "display_name": ""}, headers=_SAME_ORIGIN, follow_redirects=False)
+    assert resp.status_code == 303 and resp.headers["location"] == "/@Reserved_One/"
+    assert any(h.startswith("claire_session=") for h in resp.headers.get_list("set-cookie")) and _cookie_cleared(resp)
+
+    # The same token again: the identity has an account now. A JSON body gets JSON, and the cookie goes away.
+    resp = _client().post("/auth/oidc/signup", json={"username": "Reserved_One"}, headers=_SAME_ORIGIN)
+    assert resp.status_code == 409 and resp.json() == {"error": "identity_already_linked"} and _cookie_cleared(resp)
