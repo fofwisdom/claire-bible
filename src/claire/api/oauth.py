@@ -127,7 +127,8 @@ def _verify_step_up_password(config: WebRuntimeConfig, conn: sqlite3.Connection,
     try:
         acc = accounts_store.AccountStore(conn).get(int(account_id))
         key_name = acc.username.lower() if acc.username is not None else f"#account:{acc.id}"
-        if not auth_db.has_password(auth, account_id):
+        # An account that a trusted IdP entry manages has no usable password (external IdP completion design XD4): its step-up goes through the IdP in the console.
+        if not auth_db.usable_password(auth, data_dir, account_id):
             return t("auth.oauth.step_up_invalid")
         decision = auth_db.begin_login_attempt(auth, username=key_name, ip=ip)
         if not decision.allowed:

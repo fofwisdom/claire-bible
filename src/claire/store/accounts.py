@@ -1174,12 +1174,15 @@ def validate_session_binding(
         return None
     ph = ",".join("?" for _ in scopes)
     row = conn.execute(
-        f"SELECT nonce, expires_at, scope, account_id, authenticated_at FROM auth_sessions "
+        f"SELECT nonce, expires_at, scope, account_id, authenticated_at, max_expires_at FROM auth_sessions "
         f"WHERE session_token=? AND approved=1 AND scope IN ({ph})",
         (token, *scopes),
     ).fetchone()
     now = time.time()
     if row is None or row["expires_at"] is None or row["expires_at"] < now:
+        return None
+    # The fixed maximum age of a session from an IdP sign-in ends it, whatever `expires_at` says: no writer of `expires_at` can pass the maximum.
+    if row["max_expires_at"] is not None and row["max_expires_at"] < now:
         return None
     if row["account_id"] is None:
         return None

@@ -153,6 +153,9 @@ The implementation stopped before unit XI13 because these measured facts differ 
 | XM7 | Authentik: the RP-initiated logout does not end the browser session at Authentik | XA8, XD3 ("a Claire logout also ends the IdP session") | The next authorization signs the person in again with no prompt |
 | XM8 | Keycloak sends no logout token at disable or delete; Authentik sends none when all access tokens are expired | — (agrees with the reason of XA13) | The status check is the only certain signal |
 | XM9 | Keycloak: after enable, the stored offline token works again | XA16 | No conflict: the return still needs a sign-in, because Claire suspended the account |
+| XM11 | A logout token with `sid` ends only the sessions that Claire recorded with that `sid` (XA6). A session of the same identity with no recorded `sid` stays until its maximum age | XA6 | Review of XI10: the choice "also end the sessions with no recorded `sid` when the token has `sid` and `sub`" is open |
+| XM12 | "Managed" (XD4) is found by the issuer of the origin link. Two IdP entries with one issuer, a trusted entry that is disabled, and a trusted `github` entry (no step-up through GitHub) give accounts that cannot sign in, or cannot do step-up after the first 15 minutes | XA1, XA11 | Review of XI11: the owner decides if two entries can have one issuer, and if `trusted_signup` is permitted for `github` |
+| XM13 | A trusted signup with no claim filter on a public IdP or on GitHub lets each person of that IdP make an account | XD1, XA4 | The entry check permits it (XD1 says "no filter means every person"). A warning in `/admin/idp` is possible |
 | XM10 | Text conflict in this document: the XD3 row and the Section 12.7 row say that a back-channel logout by `sub` revokes the OAuth tokens of the account; the revised XA6 says that a logout token does not revoke OAuth tokens | — | The code of XI10 follows the revised XA6 (`oauth_revoked` is always false) |
 
 ## 6. Findings
@@ -507,6 +510,7 @@ CREATE TABLE idp_logout_jti (                    -- replay check of logout token
 );
 ```
 
+- Added at implementation (not in the first design): the table `idp_pending_signups (key TEXT PRIMARY KEY, ciphertext BLOB, nonce BLOB, key_version INTEGER, expires_at REAL)`. It keeps the tokens of an IdP sign-in (ID token, `sid`; with XI13 also the refresh token) encrypted on the server for the 10 minutes between the callback and the submit of the signup form (AAD `claire:idp_pending_signup:<key>`). They are too large for the signup cookie (Section 5.1: ID token 1139 to 1632 characters), and they must not leave the server. The signup token holds the key.
 - The migration sets `created_account = 1` on the earliest link of each account that has a `completed` redemption with method `oidc` or `oidc:%`.
 - `connect_auth_db` prunes expired rows of `idp_sessions` and `idp_logout_jti`, as it prunes `oidc_states` now.
 - The secret uses `SecretService` with AAD `claire:idp_client_secret:<entry id>`. The grant uses AAD `claire:idp_account_grant:<account id>`. Both stay out of support bundles, graph bundles, and logs.

@@ -1586,13 +1586,31 @@ def managing_idp_entry(conn: sqlite3.Connection, data_dir: Path | str, account_i
 
     An account is managed when an IdP signup created it (a link with `created_account = 1`) and the IdP entry that serves that link has `trusted_signup = true` now. For such an account the IdP is the only way to sign in: the password sign-in, the password step-up, and the password change refuse it, and its origin link cannot be removed. The rule applies at use time: Claire does not delete a stored password, so the rule ends when the administrator turns the trust off. An account that `/setup` or a local signup made is never managed.
     """
-    origin_issuers = {issuer_key(identity.iss) for identity in list_account_identities(conn, account_id=account_id) if identity.created_account}
-    if not origin_issuers:
+    origin_links = [identity for identity in list_account_identities(conn, account_id=account_id) if identity.created_account]
+    if not origin_links:
         return None
+    if _idp_entries_file_unreadable(data_dir):
+        # Claire cannot tell if the IdP entry is trusted now. For an account that an IdP signup created, the safe answer is "managed": a damaged file must not make a stored password usable.
+        origin = origin_links[0]
+        log.warning("The IdP entry file is not readable: account %d, which an IdP signup created, stays limited to its IdP sign-in.", account_id)
+        return IdpProviderMeta(id=origin.provider_id, type="github" if issuer_key(origin.iss) == GITHUB_ISSUER else "oidc", display_name=origin.provider_id, client_id="", enabled=False, allow_signup=False, issuer=origin.iss, trusted_signup=True)
+    origin_issuers = {issuer_key(identity.iss) for identity in origin_links}
     for entry in load_idp_providers(data_dir):
         if entry.trusted_signup and served_issuer(entry) in origin_issuers:
             return entry
     return None
+
+
+def _idp_entries_file_unreadable(data_dir: Path | str) -> bool:
+    """True when `idp_providers.json` exists and is not a JSON object with a `providers` list."""
+    path = Path(data_dir) / "auth" / "idp_providers.json"
+    if not path.is_file():
+        return False
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return True
+    return not (isinstance(data, dict) and isinstance(data.get("providers"), list))
 
 
 def usable_password(conn: sqlite3.Connection, data_dir: Path | str, account_id: int) -> bool:
@@ -1630,27 +1648,47 @@ def record_idp_session(conn: sqlite3.Connection, *, session_nonce: str, account_
         )
 
 
-def take_idp_session(conn: sqlite3.Connection, session_nonce: str) -> IdpSessionRecord | None:
-    """Read and delete the IdP session record of one browser session (a Claire logout). None when the session did not come from an IdP sign-in."""
-    with conn:
-        row = conn.execute("SELECT session_nonce, account_id, provider_id, iss, sub, sid, id_token FROM idp_sessions WHERE session_nonce = ?", (session_nonce,)).fetchone()
-        if row is None:
-            return None
-        conn.execute("DELETE FROM idp_sessions WHERE session_nonce = ?", (session_nonce,))
+def get_idp_session(conn: sqlite3.Connection, session_nonce: str) -> IdpSessionRecord | None:
+    """The IdP session record of one browser session. None when the session did not come from an IdP sign-in."""
+    row = conn.execute("SELECT session_nonce, account_id, provider_id, iss, sub, sid, id_token FROM idp_sessions WHERE session_nonce = ?", (session_nonce,)).fetchone()
+    if row is None:
+        return None
     return IdpSessionRecord(session_nonce=str(row[0]), account_id=int(row[1]), provider_id=str(row[2]), iss=str(row[3]), sub=str(row[4]), sid=None if row[5] is None else str(row[5]), id_token=str(row[6]))
 
 
-def take_idp_session_nonces(conn: sqlite3.Connection, *, provider_id: str, sid: str | None = None, account_id: int | None = None) -> list[tuple[str, int]]:
-    """Read and delete the IdP session records of one IdP entry that a logout token names: by `sid` (the sessions of that IdP session), or by `account_id` (all sessions of the account that came from this IdP entry). Return `(session_nonce, account_id)` of each deleted record."""
-    if (sid is None) == (account_id is None):
-        raise ValueError("give exactly one of sid and account_id")
+def delete_idp_session(conn: sqlite3.Connection, session_nonce: str) -> None:
     with conn:
+        conn.execute("DELETE FROM idp_sessions WHERE session_nonce = ?", (session_nonce,))
+
+
+def apply_logout_token(conn: sqlite3.Connection, *, provider_id: str, iss: str, jti: str, jti_expires_at: float, sid: str | None, sub: str | None, linked_account_id: int | None, delete_sessions: Callable[[list[str]], None]) -> list[tuple[str, int]] | None:
+    """Apply one verified logout token in one auth.db transaction. Return `(session_nonce, account_id)` of each IdP session record that it ended, or None when this issuer already sent this `jti` (replay).
+
+    With `sid`: the records of this IdP entry with that IdP session ID. With no `sid`: the records of this IdP entry with that `sub`, and those of the linked account. `delete_sessions` deletes the browser sessions in claire.db; it runs inside the transaction, before the records go, so an error there keeps the records and the `jti` free, and the IdP can send the token again.
+    """
+    if conn.in_transaction:
+        raise RuntimeError("apply_logout_token needs its own transaction boundary")
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        try:
+            conn.execute("INSERT INTO idp_logout_jti (iss, jti, expires_at) VALUES (?, ?, ?)", (iss, jti, jti_expires_at))
+        except sqlite3.IntegrityError:
+            conn.rollback()
+            return None
         if sid is not None:
             rows = conn.execute("SELECT session_nonce, account_id FROM idp_sessions WHERE provider_id = ? AND sid = ?", (provider_id, sid)).fetchall()
         else:
-            rows = conn.execute("SELECT session_nonce, account_id FROM idp_sessions WHERE provider_id = ? AND account_id = ?", (provider_id, account_id)).fetchall()
-        conn.executemany("DELETE FROM idp_sessions WHERE session_nonce = ?", [(str(r[0]),) for r in rows])
-    return [(str(r[0]), int(r[1])) for r in rows]
+            rows = conn.execute("SELECT session_nonce, account_id FROM idp_sessions WHERE provider_id = ? AND (sub = ? OR account_id = ?)", (provider_id, sub, linked_account_id)).fetchall()
+        ended = [(str(r[0]), int(r[1])) for r in rows]
+        if ended:
+            delete_sessions([nonce for nonce, _account_id in ended])
+            conn.executemany("DELETE FROM idp_sessions WHERE session_nonce = ?", [(nonce,) for nonce, _account_id in ended])
+        conn.commit()
+        return ended
+    except BaseException:
+        if conn.in_transaction:
+            conn.rollback()
+        raise
 
 
 def _pending_signup_aad(key: str) -> str:
@@ -1679,16 +1717,6 @@ def read_pending_signup(conn: sqlite3.Connection, key: str, *, secret_service: S
 def delete_pending_signup(conn: sqlite3.Connection, key: str) -> None:
     with conn:
         conn.execute("DELETE FROM idp_pending_signups WHERE key = ?", (key,))
-
-
-def register_logout_jti(conn: sqlite3.Connection, *, iss: str, jti: str, expires_at: float) -> bool:
-    """Record the `jti` of a logout token for the replay check. Return False when this issuer already sent this `jti`."""
-    try:
-        with conn:
-            conn.execute("INSERT INTO idp_logout_jti (iss, jti, expires_at) VALUES (?, ?, ?)", (iss, jti, expires_at))
-    except sqlite3.IntegrityError:
-        return False
-    return True
 
 
 def origin_idp_entries(conn: sqlite3.Connection) -> dict[int, str]:

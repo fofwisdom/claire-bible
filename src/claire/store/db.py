@@ -4639,9 +4639,10 @@ def exchange_session_token(
         return None
     placeholders = ",".join("?" for _ in scopes)
     now = time.time()
+    # A session with a fixed maximum age (a sign-in through an external IdP, v58) is not a sign-in link: the exchange would give it a new lifetime and a new authentication time with no proof of identity, so the exchange refuses it.
     row = conn.execute(
         f"SELECT scope FROM auth_sessions WHERE session_token=? "
-        f"AND approved=1 AND expires_at>=? AND scope IN ({placeholders})",
+        f"AND approved=1 AND expires_at>=? AND max_expires_at IS NULL AND scope IN ({placeholders})",
         (token, now, *scopes),
     ).fetchone()
     if row is None:
@@ -4651,7 +4652,7 @@ def exchange_session_token(
     # 부트스트랩 링크 교환은 사람이 방금 인증한 시점이다. account_id는 발급한 행의 값을 그대로 둔다.
     result = conn.execute(
         f"UPDATE auth_sessions SET session_token=?, expires_at=?, authenticated_at=? "
-        f"WHERE session_token=? AND approved=1 AND expires_at>=? "
+        f"WHERE session_token=? AND approved=1 AND expires_at>=? AND max_expires_at IS NULL "
         f"AND scope IN ({placeholders})",
         (rotated, now + ttl, now, token, now, *scopes),
     )
@@ -4676,12 +4677,15 @@ def validate_session_scope(
         return None
     ph = ",".join("?" for _ in scopes)
     row = conn.execute(
-        f"SELECT expires_at, scope FROM auth_sessions WHERE session_token=? "
+        f"SELECT expires_at, scope, max_expires_at FROM auth_sessions WHERE session_token=? "
         f"AND approved=1 AND scope IN ({ph})",
         (token, *scopes),
     ).fetchone()
     now = time.time()
     if not (row and row["expires_at"] >= now):
+        return None
+    # The fixed maximum age ends the session, whatever `expires_at` says (v58).
+    if row["max_expires_at"] is not None and row["max_expires_at"] < now:
         return None
     if row["expires_at"] < now + (ttl / 2):
         # The renewal does not go past the fixed maximum age of a session from an IdP sign-in (v58).

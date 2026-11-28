@@ -588,23 +588,29 @@ async def check_idp_entry(entry: IdpProviderMeta) -> dict[str, Any]:
 
 
 async def rp_logout_url(ctx: AccountsContext, session_token: str, *, origin: str) -> str | None:
-    """End the IdP side of a Claire logout (RP-initiated logout, XA8). Delete the IdP session record of the browser session and return the end-session URL of its IdP entry, with `id_token_hint`, `post_logout_redirect_uri`, and `client_id`. None when the session did not come from an IdP sign-in, or its IdP entry has no `end_session_endpoint` (GitHub): then the logout is the normal one."""
+    """End the IdP side of a Claire logout (RP-initiated logout, XA8). Delete the browser session and its IdP session record, and return the end-session URL of its IdP entry, with `id_token_hint`, `post_logout_redirect_uri`, and `client_id`. None when the session did not come from an IdP sign-in, or its IdP entry has no `end_session_endpoint` (GitHub): then the logout is the normal one."""
 
-    def _take() -> auth_db.IdpSessionRecord | None:
+    def _end_session() -> auth_db.IdpSessionRecord | None:
+        # The browser session goes first, then its IdP record: a failure between the two leaves a record with no session, not a session that no logout token can find.
         conn = open_db(ctx)
         try:
             nonce = accounts_store.session_nonce(conn, session_token)
+            if nonce is None:
+                return None
+            auth_conn = open_auth_db(ctx)
+            try:
+                found = auth_db.get_idp_session(auth_conn, nonce)
+                if found is None:
+                    return None
+                accounts_store.delete_session(conn, session_token)
+                auth_db.delete_idp_session(auth_conn, nonce)
+                return found
+            finally:
+                auth_conn.close()
         finally:
             conn.close()
-        if nonce is None:
-            return None
-        auth_conn = open_auth_db(ctx)
-        try:
-            return auth_db.take_idp_session(auth_conn, nonce)
-        finally:
-            auth_conn.close()
 
-    record = await asyncio.to_thread(_take)
+    record = await asyncio.to_thread(_end_session)
     if record is None:
         return None
     provider = await asyncio.to_thread(find_provider, ctx, record.provider_id, include_secrets=True)
@@ -618,7 +624,8 @@ async def rp_logout_url(ctx: AccountsContext, session_token: str, *, origin: str
     except OidcError as exc:
         log.warning("IdP entry %s: the logout at the IdP did not start (the discovery document is not readable): %s", provider.id, log_text(exc))
         return None
-    if endpoint is None:
+    # The endpoint goes into a `Location` header: only an `http(s)` URL of printable ASCII characters.
+    if endpoint is None or urlsplit(endpoint).scheme not in ("https", "http") or any(ord(ch) < 0x21 or ord(ch) > 0x7E for ch in endpoint):
         return None
     params = {"post_logout_redirect_uri": f"{origin.rstrip('/')}/login", "client_id": provider.client_id}
     if record.id_token:
@@ -1495,7 +1502,8 @@ def routes(ctx: AccountsContext) -> list[Route]:
         try:
             claims = await client.verify_logout_token(logout_token)
         except OidcError as exc:
-            log.warning("IdP entry %s: logout token refused: %s", provider.id, log_text(exc))
+            # The route is public: a refused token is not a warning of this server.
+            log.info("IdP entry %s: logout token refused: %s", provider.id, log_text(exc))
             return _invalid()
         except Exception:
             log.exception("IdP entry %s: the logout token check failed with an error that was not expected", provider.id)
@@ -1504,40 +1512,42 @@ def routes(ctx: AccountsContext) -> list[Route]:
         def _apply() -> bool:
             auth_conn = open_auth_db(ctx)
             try:
-                # Replay check: one `jti` of one issuer acts one time. The record stays as long as the token can pass the time check.
-                jti_expires_at = max(claims.exp or 0.0, claims.iat + LOGOUT_TOKEN_IAT_WINDOW + LOGOUT_TOKEN_LEEWAY) + LOGOUT_TOKEN_LEEWAY
-                if not auth_db.register_logout_jti(auth_conn, iss=auth_db.issuer_key(claims.iss), jti=claims.jti, expires_at=jti_expires_at):
-                    log.warning("IdP entry %s: logout token refused: the jti was used before", provider.id)
-                    return False
                 link = auth_db.find_account_identity(auth_conn, iss=claims.iss, sub=claims.sub) if claims.sub is not None else None
-                if claims.sid is not None:
-                    # A logout of one IdP session: the Claire sessions that this IdP session made.
-                    by = "sid"
-                    taken = auth_db.take_idp_session_nonces(auth_conn, provider_id=provider.id, sid=claims.sid)
-                elif link is not None:
-                    # A logout with no session ID: all Claire sessions of the linked account that came from a sign-in through this IdP entry.
-                    by = "sub"
-                    taken = auth_db.take_idp_session_nonces(auth_conn, provider_id=provider.id, account_id=link.account_id)
-                else:
-                    by = "sub"
-                    taken = []
-                deleted = 0
-                if taken:
+                by = "sid" if claims.sid is not None else "sub"
+
+                def _delete_sessions(nonces: list[str]) -> None:
                     conn = open_db(ctx)
                     try:
-                        deleted = accounts_store.delete_sessions_by_nonce(conn, [nonce for nonce, _account_id in taken])
+                        accounts_store.delete_sessions_by_nonce(conn, nonces)
                     finally:
                         conn.close()
-                account_ids = sorted({account_id for _nonce, account_id in taken} | ({link.account_id} if link is not None else set()))
+
+                # Replay check: one `jti` of one issuer acts one time. The record stays as long as the token can pass the time check.
+                jti_expires_at = max(claims.exp or 0.0, claims.iat + LOGOUT_TOKEN_IAT_WINDOW + LOGOUT_TOKEN_LEEWAY) + LOGOUT_TOKEN_LEEWAY
+                # A logout with `sid` ends the Claire sessions that this IdP session made. A logout with no `sid` ends all Claire sessions of this identity and of its linked account that came from a sign-in through this IdP entry. The browser sessions go first, inside the auth.db transaction: a failure leaves the records and the `jti`, so the IdP can send the token again.
+                ended = auth_db.apply_logout_token(auth_conn, provider_id=provider.id, iss=auth_db.issuer_key(claims.iss), jti=claims.jti, jti_expires_at=jti_expires_at, sid=claims.sid, sub=claims.sub, linked_account_id=link.account_id if link is not None else None, delete_sessions=_delete_sessions)
+                if ended is None:
+                    log.info("IdP entry %s: logout token refused: the jti was used before", provider.id)
+                    return False
+                account_ids = sorted({account_id for _nonce, account_id in ended} | ({link.account_id} if link is not None else set()))
                 # A logout is not a removal (revised XA6): the OAuth tokens of the account stay. The status check at the IdP (XA13) stops an account that the IdP removed.
                 for account_id in account_ids:
-                    auth_db.record_admin_audit(auth_conn, actor_account_id=account_id, action="idp.backchannel_logout", target_account_id=account_id, detail={"provider": provider.id, "by": by, "sessions": sum(1 for _nonce, owner in taken if owner == account_id), "oauth_revoked": False})
-                log.info("IdP entry %s: back-channel logout by %s ended %d session(s)", provider.id, by, deleted)
+                    try:
+                        auth_db.record_admin_audit(auth_conn, actor_account_id=account_id, action="idp.backchannel_logout", target_account_id=account_id, detail={"provider": provider.id, "by": by, "sessions": sum(1 for _nonce, owner in ended if owner == account_id), "oauth_revoked": False})
+                    except sqlite3.Error:
+                        log.exception("IdP entry %s: the audit record of a back-channel logout was not written", provider.id)
+                log.info("IdP entry %s: back-channel logout by %s ended %d session(s)", provider.id, by, len(ended))
                 return True
             finally:
                 auth_conn.close()
 
-        if not await asyncio.to_thread(_apply):
+        try:
+            applied = await asyncio.to_thread(_apply)
+        except Exception:
+            # OpenID Connect Back-Channel Logout 1.0 Section 2.8: a logout that failed answers 400, and the IdP can send the token again.
+            log.exception("IdP entry %s: the back-channel logout failed", provider.id)
+            return _invalid()
+        if not applied:
             return _invalid()
         return Response(status_code=200, headers=no_store)
 

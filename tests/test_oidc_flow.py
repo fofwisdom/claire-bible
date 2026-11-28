@@ -2393,3 +2393,111 @@ def test_stored_secret_stays_only_with_the_same_idp(test_env):
     assert member.put("/api/admin/idp/github/secret", json={"client_secret": "x"}, headers=_SAME_ORIGIN).status_code == 404
     assert member.post("/api/admin/idp/github/check", headers=_SAME_ORIGIN).status_code == 404
     assert _configured()["github"] is False
+
+
+# Review of XI10 and XI11 ---------------------------------------------------------------
+
+
+def test_session_end_review_points(test_env, monkeypatch):
+    """XI10 (review): the session after a signup is an IdP session with the tokens of the sign-in; a logout by `sub` also ends the sessions of an identity that is not linked now; a failure in claire.db keeps the IdP records and the `jti` for a second try; a disabled IdP entry gets 400; a token that is too long is not checked."""
+    from claire.api.oidc import LogoutClaims
+
+    # 1. Signup: the session has the maximum age, and its IdP record has the ID token and the `sid` of the sign-in.
+    _set_trusted(test_env)
+    person = TestClient(test_env.app, base_url=PUBLIC_URL)
+    with patch.object(OidcClient, "create_authorization_url", new_callable=AsyncMock, return_value="https://accounts.google.com/o/oauth2/v2/auth?state=mock_state"):
+        assert person.get("/auth/oidc/google/start", follow_redirects=False).status_code == 302
+    auth_conn = auth_db.connect_auth_db(auth_db.auth_db_path(test_env.settings.data_dir))
+    try:
+        state = str(auth_conn.execute("SELECT state FROM oidc_states WHERE key = ?", (person.cookies.get("claire_oidc_state"),)).fetchone()["state"])
+    finally:
+        auth_conn.close()
+    with patch.object(OidcClient, "exchange_code", new_callable=AsyncMock, return_value={"id_token": "id-token-of-the-signup"}), patch.object(OidcClient, "verify_id_token", new_callable=AsyncMock, return_value=ExternalIdentity(iss="https://accounts.google.com", sub="signup-session-sub", sid="sid-signup")):
+        assert person.get(f"/auth/oidc/google/callback?state={state}&code=c", follow_redirects=False).status_code == 303
+    assert person.post("/auth/oidc/signup", data={"username": "signup_session", "display_name": "S"}, headers=_SAME_ORIGIN, follow_redirects=False).status_code == 303
+    token = str(person.cookies.get("claire_session"))
+    conn = dbm.connect_existing(test_env.settings.db_file)
+    try:
+        row = conn.execute("SELECT created_at, max_expires_at FROM auth_sessions WHERE session_token = ?", (token,)).fetchone()
+        assert row["max_expires_at"] == row["created_at"] + 43200
+        # The token exchange of a sign-in link refuses this session.
+        assert dbm.exchange_session_token(conn, token) is None
+    finally:
+        conn.close()
+    auth_conn = auth_db.connect_auth_db(auth_db.auth_db_path(test_env.settings.data_dir))
+    try:
+        assert tuple(auth_conn.execute("SELECT sub, sid, id_token FROM idp_sessions WHERE session_nonce = ?", (token,)).fetchone()) == ("signup-session-sub", "sid-signup", "id-token-of-the-signup")
+        assert auth_conn.execute("SELECT COUNT(*) FROM idp_pending_signups").fetchone()[0] == 0
+        # 2. The person has no link now (the trust is off and the link is removed): a logout by `sub` still finds the session by its IdP record.
+        auth_conn.execute("DELETE FROM account_identities WHERE sub = 'signup-session-sub'")
+        auth_conn.commit()
+    finally:
+        auth_conn.close()
+    now = time.time()
+
+    # 3. claire.db fails: the answer is 400, the session and its record stay, and the same token works at the second try.
+    real_delete = accounts_store.delete_sessions_by_nonce
+
+    def _fail(conn, nonces):
+        raise sqlite3.OperationalError("database is locked")
+
+    monkeypatch.setattr(accounts_store, "delete_sessions_by_nonce", _fail)
+    claims = LogoutClaims(iss="https://accounts.google.com", sub="signup-session-sub", sid=None, jti="jti-review-1", iat=now, exp=None)
+    assert _post_logout_token(test_env, claims).status_code == 400
+    assert _session_alive(test_env, token)
+    monkeypatch.setattr(accounts_store, "delete_sessions_by_nonce", real_delete)
+    assert _post_logout_token(test_env, claims).status_code == 200
+    assert not _session_alive(test_env, token)
+
+    # 4. A disabled IdP entry: 400, also with a token that the check would accept.
+    _login_admin(test_env)
+    github = _entry(id="github", type="github", display_name="GitHub Org", client_id="mock-github-client-id", issuer="", scopes=[])
+    assert test_env.client.put("/api/admin/idp", json={"providers": [_entry(enabled=False), github]}, headers=_SAME_ORIGIN).status_code == 200
+    assert _post_logout_token(test_env, LogoutClaims(iss="https://accounts.google.com", sub="x", sid=None, jti="jti-review-2", iat=now, exp=None)).status_code == 400
+    # A token that is too long is not checked at all.
+    assert test_env.client.put("/api/admin/idp", json={"providers": [_entry(), github]}, headers=_SAME_ORIGIN).status_code == 200
+    with patch.object(OidcClient, "verify_logout_token", new_callable=AsyncMock) as verify:
+        assert TestClient(test_env.app, base_url=PUBLIC_URL).post("/auth/oidc/google/backchannel-logout", data={"logout_token": "x" * 20000}).status_code == 400
+    verify.assert_not_called()
+
+
+def test_managed_account_review_points(test_env):
+    """XI11 (review): the password step-up of the OAuth consent page refuses a managed account; an IdP entry file that is not readable keeps the account managed."""
+    from claire.api import oauth as oauth_module
+    from claire.api.security import WebRuntimeConfig
+
+    _set_trusted(test_env)
+    alice = TestClient(test_env.app, base_url=PUBLIC_URL)
+    assert _first_sign_in(test_env, alice, "managed-review-sub", {}).status_code == 303
+    assert alice.post("/auth/oidc/signup", data={"username": "managed_review", "display_name": "A"}, headers=_SAME_ORIGIN, follow_redirects=False).status_code == 303
+    token = str(alice.cookies.get("claire_session"))
+    conn = dbm.connect_existing(test_env.settings.db_file)
+    try:
+        alice_id = accounts_store.AccountStore(conn).find_by_username("managed_review").id
+    finally:
+        conn.close()
+    auth_conn = auth_db.connect_auth_db(auth_db.auth_db_path(test_env.settings.data_dir))
+    try:
+        auth_db.set_password(auth_conn, alice_id, MEMBER_PASSWORD, username="managed_review")
+    finally:
+        auth_conn.close()
+    config = WebRuntimeConfig.from_settings(test_env.settings)
+
+    def _oauth_step_up(account_id: int, password: str, session_token: str) -> str | None:
+        conn = dbm.connect_existing(test_env.settings.db_file)
+        try:
+            return oauth_module._verify_step_up_password(config, conn, account_id, "127.0.0.1", password, session_token)
+        finally:
+            conn.close()
+
+    # The correct password of a managed account is refused; the administrator (not managed) passes.
+    assert _oauth_step_up(alice_id, MEMBER_PASSWORD, token) is not None
+    admin_token = _login_admin(test_env)
+    assert _oauth_step_up(1, ADMIN_PASSWORD, admin_token) is None
+
+    # The entry file is damaged: the account stays managed, and its password stays not usable.
+    (test_env.settings.data_dir / "auth" / "idp_providers.json").write_text("not json", encoding="utf-8")
+    resp = TestClient(test_env.app, base_url=PUBLIC_URL).post("/login", data={"username": "managed_review", "password": MEMBER_PASSWORD}, headers=_SAME_ORIGIN, follow_redirects=False)
+    assert resp.status_code == 401 and not any(h.startswith("claire_session=") for h in resp.headers.get_list("set-cookie"))
+    assert alice.delete("/api/me/identities/oidc/google?sub=managed-review-sub", headers=_SAME_ORIGIN).status_code == 409
+    assert TestClient(test_env.app, base_url=PUBLIC_URL).post("/login", data={"username": "admin_master", "password": ADMIN_PASSWORD}, headers=_SAME_ORIGIN, follow_redirects=False).status_code == 303

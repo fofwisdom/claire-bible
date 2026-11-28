@@ -11,6 +11,7 @@ import hashlib
 import hmac
 import json
 import logging
+import math
 import secrets
 import time
 from dataclasses import dataclass, field
@@ -70,6 +71,8 @@ class ExternalIdentity:
 
 # The event key of a logout token (OpenID Connect Back-Channel Logout 1.0 Section 2.4).
 BACKCHANNEL_LOGOUT_EVENT = "http://schemas.openid.net/event/backchannel-logout"
+# The shortest time between two forced reads of the JWKS of one IdP entry.
+JWKS_FORCED_REFRESH_INTERVAL = 60.0
 # A logout token is valid when its `iat` is not more than this time from the time of this server, plus the leeway.
 LOGOUT_TOKEN_IAT_WINDOW = 300.0
 LOGOUT_TOKEN_LEEWAY = 60.0
@@ -182,6 +185,7 @@ class OidcClient:
         self._discovery_expires_at: float = 0.0
         self._jwks: dict[str, Any] | None = None
         self._jwks_expires_at: float = 0.0
+        self._jwks_forced_at: float = 0.0
 
     async def _get(self, url: str, headers: dict[str, str] | None = None) -> httpx.Response:
         """Execute an HTTP GET request using the configured client or a transient client."""
@@ -241,6 +245,11 @@ class OidcClient:
         now = time.time()
         if not force_refresh and self._jwks is not None and now < self._jwks_expires_at:
             return self._jwks
+        # A forced refresh (a token with a key ID that is not in the cache) reads the JWKS at most one time in `JWKS_FORCED_REFRESH_INTERVAL`: a public route that gets tokens with random key IDs cannot make Claire flood the IdP.
+        if force_refresh and self._jwks is not None and now - self._jwks_forced_at < JWKS_FORCED_REFRESH_INTERVAL:
+            return self._jwks
+        if force_refresh:
+            self._jwks_forced_at = now
 
         discovery = await self.get_discovery_doc()
         jwks_uri = discovery.get("jwks_uri")
@@ -432,10 +441,10 @@ class OidcClient:
             raise OidcVerificationError("Logout token: audience mismatch")
         now = time.time()
         iat = payload.get("iat")
-        if not isinstance(iat, (int, float)) or isinstance(iat, bool) or abs(now - iat) > LOGOUT_TOKEN_IAT_WINDOW + LOGOUT_TOKEN_LEEWAY:
+        if not isinstance(iat, (int, float)) or isinstance(iat, bool) or not math.isfinite(iat) or abs(now - iat) > LOGOUT_TOKEN_IAT_WINDOW + LOGOUT_TOKEN_LEEWAY:
             raise OidcVerificationError("Logout token: 'iat' is missing or too far from the time of this server")
         exp = payload.get("exp")
-        if exp is not None and (not isinstance(exp, (int, float)) or isinstance(exp, bool) or exp + LOGOUT_TOKEN_LEEWAY < now):
+        if exp is not None and (not isinstance(exp, (int, float)) or isinstance(exp, bool) or not math.isfinite(exp) or exp + LOGOUT_TOKEN_LEEWAY < now):
             raise OidcVerificationError("Logout token: expired")
         events = payload.get("events")
         if not isinstance(events, dict) or BACKCHANNEL_LOGOUT_EVENT not in events:

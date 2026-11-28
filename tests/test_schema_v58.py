@@ -68,3 +68,24 @@ def test_renewal_stops_at_the_maximum_age(tmp_path: Path) -> None:
     conn.commit()
     assert accounts_store.validate_session_binding(conn, capped) is None
     conn.close()
+
+
+def test_a_session_with_a_maximum_age_cannot_use_the_token_exchange(tmp_path: Path) -> None:
+    """The exchange of a sign-in link (`GET /?t=`) gives a new lifetime and a new authentication time. A session from an IdP sign-in is not a sign-in link: the exchange refuses it, and a session past its maximum is not valid whatever `expires_at` says."""
+    conn = dbm.connect(tmp_path / "claire.db")
+    dbm.init_db(conn)
+    accounts_store.AccountStore(conn).complete_setup(1, username="admin_master", display_name="Admin")
+    capped = accounts_store.create_account_session(conn, account_id=1, max_age_seconds=12 * 3600.0)
+    free = accounts_store.create_account_session(conn, account_id=1)
+
+    assert dbm.exchange_session_token(conn, capped) is None
+    assert _session_row(conn, capped) is not None
+    exchanged = dbm.exchange_session_token(conn, free)
+    assert exchanged is not None and exchanged[0] == "owner"
+
+    # A writer that moves `expires_at` past the maximum does not make the session live longer.
+    conn.execute("UPDATE auth_sessions SET expires_at = created_at + 7 * 86400, max_expires_at = created_at - 1 WHERE session_token = ?", (capped,))
+    conn.commit()
+    assert accounts_store.validate_session_binding(conn, capped) is None
+    assert dbm.validate_session_scope(conn, capped) is None
+    conn.close()

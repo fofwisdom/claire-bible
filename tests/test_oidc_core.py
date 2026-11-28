@@ -761,3 +761,38 @@ async def test_logout_token_check() -> None:
         with pytest.raises(OidcVerificationError):
             await oidc.verify_logout_token(token)
         assert name
+
+
+@pytest.mark.asyncio
+async def test_forced_jwks_read_has_a_minimum_interval(monkeypatch) -> None:
+    """XI10 (review): tokens with key IDs that are not in the cache make one JWKS request in the interval, not one for each token."""
+    from claire.api import oidc as oidc_module
+
+    priv = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    jwks_requests = {"count": 0}
+
+    def mock_handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/.well-known/openid-configuration":
+            return httpx.Response(200, json={"issuer": "https://idp.example.com", "jwks_uri": "https://idp.example.com/jwks"})
+        if request.url.path == "/jwks":
+            jwks_requests["count"] += 1
+            return httpx.Response(200, json={"keys": [_rsa_to_jwk(priv.public_key(), kid="k1")]})
+        return httpx.Response(404)
+
+    provider = IdpProviderMeta(id="test", type="oidc", display_name="Test", client_id="client-target", issuer="https://idp.example.com")
+    oidc = OidcClient(provider=provider, client_secret="secret", http_client=httpx.AsyncClient(transport=httpx.MockTransport(mock_handler)))
+    now = time.time()
+    claims = {"iss": "https://idp.example.com", "aud": "client-target", "iat": now, "jti": "j", "sub": "s", "events": {oidc_module.BACKCHANNEL_LOGOUT_EVENT: {}}}
+    for index in range(5):
+        with pytest.raises(OidcVerificationError):
+            await oidc.verify_logout_token(_make_jwt(claims, priv, kid=f"unknown-{index}"))
+    # The first read fills the cache, and one forced read is permitted in the interval.
+    assert jwks_requests["count"] == 2
+    # A logout token with `iat` or `exp` that is not a finite number is refused.
+    for bad in (dict(claims, iat=float("nan")), dict(claims, exp=float("inf")), dict(claims, exp=float("nan"))):
+        with pytest.raises(OidcVerificationError):
+            await oidc.verify_logout_token(_make_jwt(bad, priv, kid="k1"))
+    monkeypatch.setattr(oidc_module, "JWKS_FORCED_REFRESH_INTERVAL", 0.0)
+    with pytest.raises(OidcVerificationError):
+        await oidc.verify_logout_token(_make_jwt(claims, priv, kid="unknown-later"))
+    assert jwks_requests["count"] == 3
