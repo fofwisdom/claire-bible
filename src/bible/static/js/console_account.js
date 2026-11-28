@@ -14,6 +14,8 @@
     invalid_password: tr("console.js.common.error.invalid_password"),
     password_not_set: tr("console.js.account.error.password_not_set"),
     too_many_attempts: tr("console.js.common.error.too_many_attempts"),
+    password_managed_by_idp: tr("console.js.common.error.password_managed_by_idp"),
+    identity_managed_by_idp: tr("console.js.common.error.identity_managed_by_idp"),
     invalid_display_name: tr("console.js.account.error.invalid_display_name"),
     invalid_summary: tr("console.js.account.error.invalid_summary"),
     account_not_active: tr("console.js.account.error.account_not_active"),
@@ -176,13 +178,19 @@
         row.appendChild(td);
       });
       var tdBtn = document.createElement("td");
-      var btn = document.createElement("button");
-      btn.type = "button";
-      btn.className = "pref-btn pref-btn-danger";
-      btn.textContent = tr("console.js.account.identities.unlink");
-      btn.setAttribute("data-identity-unlink", String(ident.provider_id));
-      btn.setAttribute("data-identity-sub", String(ident.sub));
-      tdBtn.appendChild(btn);
+      if (ident.managed === true) {
+        // The origin link of an account that a trusted IdP entry manages has no unlink action (the server refuses it with 409 "identity_managed_by_idp").
+        tdBtn.textContent = tr("console.js.account.identities.managed");
+        tdBtn.setAttribute("data-identity-managed", String(ident.provider_id));
+      } else {
+        var btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "pref-btn pref-btn-danger";
+        btn.textContent = tr("console.js.account.identities.unlink");
+        btn.setAttribute("data-identity-unlink", String(ident.provider_id));
+        btn.setAttribute("data-identity-sub", String(ident.sub));
+        tdBtn.appendChild(btn);
+      }
       row.appendChild(tdBtn);
       tbody.appendChild(row);
     });

@@ -962,11 +962,22 @@ def _settings_enabled_idp_providers(ctx: AccountsContext) -> list[auth_db.IdpPro
 
 
 def _account_has_password(ctx: AccountsContext, account_id: int) -> bool:
+    """True when the account can use a password: it has one, and no trusted IdP entry manages its sign-in (external IdP completion design XD4)."""
     auth = open_auth_db(ctx)
     try:
-        return auth_db.has_password(auth, account_id)
+        return auth_db.usable_password(auth, ctx.data_dir or ctx.auth_db_file.parent.parent, account_id)
     finally:
         auth.close()
+
+
+def _account_managing_idp_name(ctx: AccountsContext, account_id: int) -> str | None:
+    """The display name of the IdP entry that manages the sign-in of the account (XD4), or None."""
+    auth = open_auth_db(ctx)
+    try:
+        entry = auth_db.managing_idp_entry(auth, ctx.data_dir or ctx.auth_db_file.parent.parent, account_id)
+    finally:
+        auth.close()
+    return None if entry is None else entry.display_name
 
 
 def _account_profile_body(
@@ -1102,6 +1113,7 @@ def _account_security_body(
 ) -> tuple[str, dict[str, Any]]:
     """The body of ``/account/security``: the password, the confirmation of identity, the linked login identities, and the deletion of the account. The export of the data (data bundles) is on ``/support/bundles``."""
     has_password = _account_has_password(ctx, account.id)
+    managing_idp_name = _account_managing_idp_name(ctx, account.id)
     providers = _settings_enabled_idp_providers(ctx)
 
     password_state_html = console_kv(
@@ -1160,13 +1172,24 @@ def _account_security_body(
     body = (
         f"{notice_html}"
         + _settings_reauth_form_html(has_password=has_password, form_id="settings-account-reauth")
-        + console_form_card(
-            escape(t("console.settings.account.password_change") if has_password else t("console.settings.account.password_setup")),
-            password_body,
-            id="settings-password",
-            icon="key",
-            aria_label=t("console.settings.account.password"),
-            attrs={"data-settings-form": "password", "data-has-password": "1" if has_password else "0"},
+        + (
+            # An account that a trusted IdP entry manages has no password form (XD4): the card tells through which IdP it signs in.
+            console_card(
+                escape(t("console.settings.account.password")),
+                console_notice(escape(t("console.settings.account.managed_by_idp", idp=managing_idp_name)), attrs={"data-account-managed": True}),
+                id="settings-password",
+                icon="key",
+                aria_label=t("console.settings.account.password"),
+            )
+            if managing_idp_name is not None
+            else console_form_card(
+                escape(t("console.settings.account.password_change") if has_password else t("console.settings.account.password_setup")),
+                password_body,
+                id="settings-password",
+                icon="key",
+                aria_label=t("console.settings.account.password"),
+                attrs={"data-settings-form": "password", "data-has-password": "1" if has_password else "0"},
+            )
         )
         + console_card(
             escape(t("console.settings.account.identities_title")),
@@ -1187,6 +1210,7 @@ def _account_security_body(
     )
     extra = {
         "has_password": has_password,
+        "managed_by_idp": managing_idp_name,
         "identity_providers": [{"id": p.id, "display_name": p.display_name, "type": p.type} for p in providers],
     }
     return body, extra
@@ -1454,7 +1478,7 @@ def _account_providers_body(
     decryptions = keys_routes.list_decryptions(ctx, account.id)
     auth = open_auth_db(ctx)
     try:
-        has_password = auth_db.has_password(auth, account.id)
+        has_password = auth_db.usable_password(auth, ctx.data_dir or ctx.auth_db_file.parent.parent, account.id)
     finally:
         auth.close()
     # The record is for a check: a card with the table closed (search in the page still finds it, <details>).

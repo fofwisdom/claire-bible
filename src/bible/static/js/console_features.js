@@ -10,6 +10,8 @@
     step_up_requires_session: tr("console.js.common.error.step_up_requires_session"),
     invalid_password: tr("console.js.common.error.invalid_password"),
     too_many_attempts: tr("console.js.common.error.too_many_attempts"),
+    password_managed_by_idp: tr("console.js.common.error.password_managed_by_idp"),
+    identity_managed_by_idp: tr("console.js.common.error.identity_managed_by_idp"),
     invalid_request: tr("console.js.common.error.invalid_request"),
     invalid_bot_token: tr("console.js.features.error.invalid_bot_token"),
     invalid_allowed_user_ids: tr("console.js.features.error.invalid_allowed_user_ids"),

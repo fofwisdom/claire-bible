@@ -477,16 +477,16 @@ def idp_entry_payload(entry: IdpProviderMeta, *, origin: str, linked: dict[str, 
         "hosted_domain": entry.hosted_domain,
         "tenant_id": entry.tenant_id,
         "secret_configured": entry.secret_configured,
-        "linked_accounts": len(linked.get(_served_issuer(entry), set())),
+        "linked_accounts": len(linked.get(auth_db.served_issuer(entry), set())),
         "callback_url": f"{base}/auth/oidc/{entry.id}/callback",
         "backchannel_logout_url": f"{base}/auth/oidc/{entry.id}/backchannel-logout",
         "post_logout_redirect_url": f"{base}/login",
     }
 
 
-def _served_issuer(entry: IdpProviderMeta) -> str:
-    """The issuer of the links that an IdP entry serves. A `github` entry serves the fixed GitHub issuer."""
-    return auth_db.GITHUB_ISSUER if entry.type == "github" else auth_db.issuer_key(entry.issuer or "")
+def _is_managed_link(identity: auth_db.AccountIdentityRecord, managing: IdpProviderMeta | None) -> bool:
+    """True for the origin link of an account that the IdP entry `managing` manages (XD4)."""
+    return managing is not None and identity.created_account and auth_db.issuer_key(identity.iss) == auth_db.served_issuer(managing)
 
 
 def orphaned_idp_entries(old: list[IdpProviderMeta], new: list[IdpProviderMeta], linked: dict[str, set[int]]) -> tuple[list[dict[str, Any]], int]:
@@ -494,12 +494,12 @@ def orphaned_idp_entries(old: list[IdpProviderMeta], new: list[IdpProviderMeta],
 
     A sign-in finds a link by `(iss, sub)`. So a link is orphaned when the old list has an entry for its issuer and the new list has none: the entry was removed, or its `issuer` or `type` changed. A rename of the entry ID with the same issuer orphans nothing.
     """
-    new_issuers = {_served_issuer(entry) for entry in new}
+    new_issuers = {auth_db.served_issuer(entry) for entry in new}
     new_by_id = {entry.id: entry for entry in new}
     orphans: list[dict[str, Any]] = []
     orphaned_accounts: set[int] = set()
     for entry in old:
-        issuer = _served_issuer(entry)
+        issuer = auth_db.served_issuer(entry)
         accounts = linked.get(issuer, set())
         if not accounts or issuer in new_issuers:
             continue
@@ -1398,9 +1398,11 @@ def routes(ctx: AccountsContext) -> list[Route]:
         if principal.account_id is None:
             return json_error(401, "unauthorized")
 
+        data_dir = ctx.data_dir or ctx.auth_db_file.parent.parent
         auth_conn = open_auth_db(ctx)
         try:
             identities = auth_db.list_account_identities(auth_conn, account_id=principal.account_id)
+            managing = auth_db.managing_idp_entry(auth_conn, data_dir, principal.account_id)
         finally:
             auth_conn.close()
 
@@ -1411,6 +1413,8 @@ def routes(ctx: AccountsContext) -> list[Route]:
                 "sub": ident.sub,
                 "linked_at": ident.linked_at,
                 "last_login_at": ident.last_login_at,
+                # The origin link of an account that a trusted IdP entry manages (XD4): the person cannot remove it (XA3).
+                "managed": _is_managed_link(ident, managing),
             }
             for ident in identities
         ])
@@ -1439,8 +1443,12 @@ def routes(ctx: AccountsContext) -> list[Route]:
             else:
                 target = matching[0]
 
+            # An unlink of the origin link would end the IdP control of a managed account and make its password usable again (XA3).
+            data_dir = ctx.data_dir or ctx.auth_db_file.parent.parent
+            if _is_managed_link(target, auth_db.managing_idp_entry(auth_conn, data_dir, principal.account_id)):
+                return json_error(409, "identity_managed_by_idp")
             try:
-                auth_db.unlink_account_identity(
+                removed = auth_db.unlink_account_identity(
                     auth_conn,
                     account_id=principal.account_id,
                     provider_id=target.provider_id,
@@ -1449,6 +1457,8 @@ def routes(ctx: AccountsContext) -> list[Route]:
                 )
             except auth_db.IdentityUnlinkForbiddenError as exc:
                 return json_error(400, "cannot_unlink_last_credential", detail=str(exc))
+            if removed:
+                auth_db.record_admin_audit(auth_conn, actor_account_id=principal.account_id, action="identity.unlink", detail={"iss": target.iss, "provider": target.provider_id})
         finally:
             auth_conn.close()
 

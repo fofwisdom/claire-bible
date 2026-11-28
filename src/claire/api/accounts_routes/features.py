@@ -666,7 +666,8 @@ def routes(ctx: AccountsContext) -> list[Route]:
 def _reauth_html(ctx: AccountsContext, account_id: int) -> str:
     auth = open_auth_db(ctx)
     try:
-        has_pw = auth_db.has_password(auth, account_id)
+        # A password is of use only when no trusted IdP entry manages the sign-in of the account (external IdP completion design XD4).
+        has_pw = auth_db.usable_password(auth, ctx.data_dir or ctx.auth_db_file.parent.parent, account_id)
     finally:
         auth.close()
     if not has_pw:

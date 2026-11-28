@@ -1576,6 +1576,30 @@ def issuer_key(issuer: str) -> str:
     return issuer.rstrip("/")
 
 
+def served_issuer(entry: "IdpProviderMeta") -> str:
+    """The issuer of the links that an IdP entry serves, in `issuer_key` form. A `github` entry serves the fixed GitHub issuer."""
+    return GITHUB_ISSUER if entry.type == "github" else issuer_key(entry.issuer or "")
+
+
+def managing_idp_entry(conn: sqlite3.Connection, data_dir: Path | str, account_id: int) -> "IdpProviderMeta | None":
+    """The IdP entry that manages the sign-in of an account (owner decision XD4, design choices XA1 and XA2), or None.
+
+    An account is managed when an IdP signup created it (a link with `created_account = 1`) and the IdP entry that serves that link has `trusted_signup = true` now. For such an account the IdP is the only way to sign in: the password sign-in, the password step-up, and the password change refuse it, and its origin link cannot be removed. The rule applies at use time: Claire does not delete a stored password, so the rule ends when the administrator turns the trust off. An account that `/setup` or a local signup made is never managed.
+    """
+    origin_issuers = {issuer_key(identity.iss) for identity in list_account_identities(conn, account_id=account_id) if identity.created_account}
+    if not origin_issuers:
+        return None
+    for entry in load_idp_providers(data_dir):
+        if entry.trusted_signup and served_issuer(entry) in origin_issuers:
+            return entry
+    return None
+
+
+def usable_password(conn: sqlite3.Connection, data_dir: Path | str, account_id: int) -> bool:
+    """True when the account can use a password: it has one, and no IdP entry manages its sign-in (XD4)."""
+    return has_password(conn, account_id) and managing_idp_entry(conn, data_dir, account_id) is None
+
+
 def linked_account_ids_by_issuer(conn: sqlite3.Connection) -> dict[str, set[int]]:
     """Return the IDs of the accounts that have a link, for each issuer (`issuer_key` form). A sign-in finds a link by `(iss, sub)`, so the issuer, not the stored IdP entry ID, tells which IdP entry serves a link."""
     accounts: dict[str, set[int]] = {}

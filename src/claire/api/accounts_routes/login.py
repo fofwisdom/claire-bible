@@ -56,15 +56,18 @@ LOGIN_FAILED_KEY = "auth.login.failed"
 # `GET /login?notice=<name>` shows the text of a name in this list only (external IdP completion design XI4). Another value shows nothing.
 LOGIN_NOTICE_KEYS = {"idp_cancelled": "auth.idp.cancelled"}
 LOGIN_THROTTLED_KEY = "auth.login.throttled"
+LOGIN_MANAGED_KEY = "auth.login.managed_by_idp"
 
 
 @dataclass(frozen=True, slots=True)
 class LoginOutcome:
-    kind: Literal["ok", "failed", "throttled"]
+    kind: Literal["ok", "failed", "throttled", "managed"]
     session_token: str | None = None
     retry_after: float | None = None
     redirect_path: str = "/"
     account_id: int | None = None
+    # For `managed`: the display name of the IdP entry through which the account signs in (XD4).
+    idp_name: str | None = None
 
 
 def throttle_name(raw: str) -> str:
@@ -109,6 +112,10 @@ def perform_login(
             if not ok or candidate is None:
                 return LoginOutcome("failed")
             auth_db.settle_login_success(auth, username=key_name, ip=ip)
+            # XD4: an account that came from a trusted IdP signs in through that IdP only. The text comes only after the correct password, so a wrong password tells nothing about the account.
+            managing = auth_db.managing_idp_entry(auth, ctx.data_dir or ctx.auth_db_file.parent.parent, candidate)
+            if managing is not None:
+                return LoginOutcome("managed", idp_name=managing.display_name)
             # 세션 고정 방지: 브라우저가 보낸 기존 세션은 지우고 새로 발급한다.
             token = accounts_store.create_account_session(
                 conn, account_id=candidate, scope="owner", replace_token=replace_token
@@ -164,7 +171,7 @@ def _login_page(*, username: str = "", message: str | None = None, status_code: 
 
 @dataclass(frozen=True, slots=True)
 class ReauthOutcome:
-    kind: Literal["ok", "failed", "throttled", "no_password", "no_session"]
+    kind: Literal["ok", "failed", "throttled", "no_password", "no_session", "managed"]
     authenticated_at: float | None = None
     retry_after: float | None = None
 
@@ -178,6 +185,9 @@ def perform_reauth(
     try:
         account = accounts_store.AccountStore(conn).get(account_id)
         key_name = account.username.lower() if account.username is not None else f"#account:{account.id}"
+        if auth_db.managing_idp_entry(auth, ctx.data_dir or ctx.auth_db_file.parent.parent, account_id) is not None:
+            # XD4: the password of an account that a trusted IdP entry manages is not usable. The step-up goes through the IdP.
+            return ReauthOutcome("managed")
         if not auth_db.has_password(auth, account_id):
             # 검증할 것이 없으므로 시도로 세지 않는다. 세션 주인 자신의 계정이라 숨길 것도 없다.
             return ReauthOutcome("no_password")
@@ -293,10 +303,11 @@ def routes(ctx: AccountsContext) -> list[Route]:
                 next_path=next_path,
                 idp_links_html=idp_html,
             )
-        if outcome.kind == "failed":
+        if outcome.kind in ("failed", "managed"):
             client_label = await asyncio.to_thread(_resolve_oauth_client_name, ctx, request, tx)
             idp_html = await asyncio.to_thread(_enabled_idp_links_html, ctx, tx_id=tx, next_path=next_path)
-            return _login_page(username=raw_username, message=t(LOGIN_FAILED_KEY), status_code=401, tx_id=tx, oauth_client_name=client_label, next_path=next_path, idp_links_html=idp_html)
+            message = t(LOGIN_MANAGED_KEY, idp=outcome.idp_name or "") if outcome.kind == "managed" else t(LOGIN_FAILED_KEY)
+            return _login_page(username=raw_username, message=message, status_code=401, tx_id=tx, oauth_client_name=client_label, next_path=next_path, idp_links_html=idp_html)
         if outcome.session_token is None or outcome.account_id is None:
             raise RuntimeError("login succeeded without a session token")
         location = next_path or outcome.redirect_path
@@ -372,6 +383,8 @@ def routes(ctx: AccountsContext) -> list[Route]:
                 status_code=429,
                 headers={"Retry-After": str(retry_after_seconds(outcome.retry_after))},
             )
+        if outcome.kind == "managed":
+            return json_error(409, "password_managed_by_idp")
         if outcome.kind == "no_password":
             return json_error(409, "password_not_set")
         if outcome.kind == "failed":

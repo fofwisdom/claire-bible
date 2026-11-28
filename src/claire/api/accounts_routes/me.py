@@ -229,7 +229,7 @@ def perform_username_change(ctx: AccountsContext, *, account_id: int, raw_userna
 
 @dataclass(frozen=True, slots=True)
 class PasswordChangeOutcome:
-    kind: Literal["ok", "throttled", "invalid_password", "rejected", "not_active"]
+    kind: Literal["ok", "throttled", "invalid_password", "rejected", "not_active", "managed"]
     reason: str | None = None
     retry_after: float | None = None
     other_sessions_revoked: int = 0
@@ -250,6 +250,9 @@ def perform_password_change(
         account = accounts_store.AccountStore(conn).get(account_id)
         if account.status != "active":
             return PasswordChangeOutcome("not_active")
+        if auth_db.managing_idp_entry(auth, ctx.data_dir or ctx.auth_db_file.parent.parent, account_id) is not None:
+            # XD4: an account that came from a trusted IdP cannot have a local password while that IdP entry is trusted.
+            return PasswordChangeOutcome("managed")
         key_name = account.username.lower() if account.username is not None else f"#account:{account.id}"
         if auth_db.has_password(auth, account_id):
             decision = auth_db.begin_login_attempt(auth, username=key_name, ip=ip)
@@ -429,6 +432,8 @@ def routes(ctx: AccountsContext) -> list[Route]:
             )
         if outcome.kind == "not_active":
             return json_error(409, "account_not_active")
+        if outcome.kind == "managed":
+            return json_error(409, "password_managed_by_idp")
         return JSONResponse({"ok": True, "other_sessions_revoked": outcome.other_sessions_revoked})
 
     async def me_username(request: Request) -> Response:

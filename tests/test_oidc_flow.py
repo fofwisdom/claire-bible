@@ -2064,3 +2064,68 @@ def test_claire_logout_ends_the_idp_session(test_env):
         resp = test_env.client.post("/logout", headers=_SAME_ORIGIN, follow_redirects=False)
     assert (resp.status_code, resp.headers["location"]) == (303, "/login")
     end_session.assert_not_called()
+
+
+# XI11: password rule of an account that came from a trusted IdP ------------------------
+
+
+def test_account_from_a_trusted_idp_has_no_usable_password(test_env):
+    """XI11 (XD4, XA1 to XA3): while the IdP entry is trusted, an account that its signup created signs in through the IdP only. The password sign-in, the password step-up, the password change, and the unlink of the origin link are refused. The rule ends when the administrator turns the trust off. An account from `/setup` that links the trusted entry keeps its password."""
+    _set_trusted(test_env)
+    alice = TestClient(test_env.app, base_url=PUBLIC_URL)
+    assert _first_sign_in(test_env, alice, "managed-sub", {}).status_code == 303
+    assert alice.post("/auth/oidc/signup", data={"username": "managed_alice", "display_name": "Alice"}, headers=_SAME_ORIGIN, follow_redirects=False).status_code == 303
+    conn = dbm.connect_existing(test_env.settings.db_file)
+    try:
+        alice_id = accounts_store.AccountStore(conn).find_by_username("managed_alice").id
+    finally:
+        conn.close()
+    # A password row that exists (XA2: Claire does not delete it; the rule applies at use time).
+    auth_conn = auth_db.connect_auth_db(auth_db.auth_db_path(test_env.settings.data_dir))
+    try:
+        auth_db.set_password(auth_conn, alice_id, MEMBER_PASSWORD, username="managed_alice")
+        # XA1: the administrator (made by `/setup`) links the trusted entry later. That link is not an origin link.
+        auth_db.link_account_identity(auth_conn, iss="https://accounts.google.com", sub="admin-google-sub", account_id=1, provider_id="google", created_account=False)
+    finally:
+        auth_conn.close()
+
+    def _password_login(username: str, password: str):
+        return TestClient(test_env.app, base_url=PUBLIC_URL).post("/login", data={"username": username, "password": password}, headers=_SAME_ORIGIN, follow_redirects=False)
+
+    # Sign-in: the correct password gets the text with the IdP name and no session. A wrong password gets the one failure text.
+    resp = _password_login("managed_alice", MEMBER_PASSWORD)
+    assert resp.status_code == 401 and "Google Workspace" in resp.text
+    assert not any(h.startswith("claire_session=") for h in resp.headers.get_list("set-cookie"))
+    wrong = _password_login("managed_alice", "WrongPassword123!")
+    assert wrong.status_code == 401 and "Google Workspace" not in wrong.text.split("idp-links")[0]
+    assert _password_login("admin_master", ADMIN_PASSWORD).status_code == 303
+
+    # The session of alice comes from the signup (a fresh authentication).
+    assert alice.post("/api/auth/reauth", json={"password": MEMBER_PASSWORD}, headers=_SAME_ORIGIN).json() == {"error": "password_managed_by_idp"}
+    resp = alice.post("/api/me/password", json={"current_password": MEMBER_PASSWORD, "new_password": "AnotherPassword123!"}, headers=_SAME_ORIGIN)
+    assert resp.status_code == 409 and resp.json() == {"error": "password_managed_by_idp"}
+    identities = alice.get("/api/me/identities").json()
+    assert [(i["sub"], i["managed"]) for i in identities] == [("managed-sub", True)]
+    resp = alice.delete("/api/me/identities/oidc/google?sub=managed-sub", headers=_SAME_ORIGIN)
+    assert resp.status_code == 409 and resp.json() == {"error": "identity_managed_by_idp"}
+
+    page = alice.get("/account/security")
+    assert page.status_code == 200
+    assert "data-account-managed" in page.text and 'data-settings-form="password"' not in page.text
+    bootstrap = json.loads(page.text.split('<script id="console-bootstrap" type="application/json">', 1)[1].split("</script>", 1)[0])
+    assert bootstrap["reauth"] == {"password": False, "idps": [{"id": "google", "display_name": "Google Workspace"}]}
+    assert bootstrap["settings_account"]["managed_by_idp"] == "Google Workspace"
+
+    # The administrator account is not managed: its identity list has no managed link.
+    _login_admin(test_env)
+    assert [i["managed"] for i in test_env.client.get("/api/me/identities").json()] == [False]
+
+    # The administrator turns the trust off: the rule ends (XA2), and the password works again.
+    github = _entry(id="github", type="github", display_name="GitHub Org", client_id="mock-github-client-id", issuer="", scopes=[])
+    assert test_env.client.put("/api/admin/idp", json={"providers": [_entry(), github]}, headers=_SAME_ORIGIN).status_code == 200
+    assert _password_login("managed_alice", MEMBER_PASSWORD).status_code == 303
+    assert alice.post("/api/auth/reauth", json={"password": MEMBER_PASSWORD}, headers=_SAME_ORIGIN).status_code == 200
+    assert 'data-settings-form="password"' in alice.get("/account/security").text
+    resp = alice.delete("/api/me/identities/oidc/google?sub=managed-sub", headers=_SAME_ORIGIN)
+    assert resp.status_code == 200
+    assert _audit_details(test_env, "identity.unlink")[0] == {"iss": "https://accounts.google.com", "provider": "google"}

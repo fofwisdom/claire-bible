@@ -112,6 +112,7 @@
 - **[코드] `POST /login`**: public. 핸들러가 동일 origin을 확인한다(`common.same_origin`): `Sec-Fetch-Site`가 있으면 `same-origin` 또는 일치하는 `Origin`과의 `none`이어야 하고(`same-site`·`cross-site` 거부), `Origin`이 있으면 같은 origin이어야 하며, 둘 다 없으면 403. `tx` 파라미터가 있으면 `__Host-claire_oauth_tx` / `claire_oauth_tx` 쿠키 일치 및 `oauth_pending_requests` 계정 바인딩 검증 후 `303 /oauth/authorize?tx=<tx_id>`로 이동한다.
 - **[코드] 처리 순서**(`perform_login`): 정규화 → 실패 제한 확인과 시도 기록(`begin_login_attempt`, 한 트랜잭션) → 계정 조회 → 상태가 `active`인지 → 비밀번호 검증 → 성공이면 `settle_login_success` → 새 owner 세션(브라우저가 보낸 기존 세션은 지운다).
 - **[코드] 응답**: 성공 303 `Location: /`(또는 `/oauth/authorize?tx=...`·`/device`)와 새 세션 쿠키. 실패 401, 같은 문구 하나. 계정 없음, `setup_required`, 정지, 비밀번호 행 없음을 구분하지 않고, 이때도 `verify_password(None, ...)`이 같은 비용의 더미 scrypt를 계산한다. 실패 제한 중이면 429와 `Retry-After`(초). 양식 값이 문자열이 아니면 400.
+- **[코드] IdP가 관리하는 계정 (XI11, 소유자 결정 XD4)**: 신뢰 IdP 가입이 만든 계정(`created_account = 1` 연결)은 그 연결의 issuer를 맡는 IdP 항목이 `trusted_signup`인 동안 IdP로만 로그인한다(`auth_db.managing_idp_entry`). `POST /login`은 비밀번호가 맞은 뒤에 이 계정이면 세션 없이 401과 "이 계정은 {IdP}(으)로 로그인합니다" 문구(`auth.login.managed_by_idp`)를 낸다. 비밀번호가 틀리면 다른 계정과 같은 실패 문구 하나다(계정 열거 없음). 상세는 §10.
 - **[코드] `POST /logout`**: public, 동일 origin 필수. 쿠키의 세션 행 하나를 지우고 세션·OAuth tx 쿠키를 지운 뒤 `Clear-Site-Data: "cookies", "storage", "cache"` 헤더와 함께 303 `Location: /login`. 세션이 외부 IdP 로그인에서 왔고(auth.db `idp_sessions`에 행이 있고) 그 IdP 항목의 discovery에 `end_session_endpoint`가 있으면 `Location`은 그 endpoint다(RP-initiated logout, §10): `id_token_hint`(그 로그인의 ID 토큰), `post_logout_redirect_uri={origin}/login`, `client_id`를 붙이고 `idp_sessions` 행을 지운다. endpoint가 없거나(GitHub) discovery를 읽지 못하면 보통의 `/login`이다.
 - **[코드] 세션 쿠키**: 이름 `claire_session`, `HttpOnly`, `SameSite=Lax`, `Path=/`, `Max-Age`는 `SESSION_TTL`(7일), `Secure`는 `CLAIRE_ENVIRONMENT=production`일 때만.
 
@@ -128,6 +129,7 @@
 | 세션 채널이 아님(bearer) | 403 | `step_up_requires_session` | bearer 토큰은 사람이 다시 인증할 수 없다 |
 | 세션이지만 15분 안에 인증하지 않음 | 401 | `reauth_required` | 본문 `reauth: "/api/auth/reauth"`, `WWW-Authenticate: Session realm="claire", error="reauth_required"` |
 | 재인증·비밀번호 변경에서 비밀번호 틀림 | 403 | `invalid_password` | 실패 제한에 센다 |
+| 재인증·비밀번호 변경 대상 계정을 신뢰 IdP 항목이 관리함(XD4) | 409 | `password_managed_by_idp` | `/api/auth/reauth`, `/api/me/password`. 단계 인증은 IdP로 한다 |
 | 재인증 대상 계정에 비밀번호가 없음 | 409 | `password_not_set` | `/api/auth/reauth`. 연결된 `oidc` IdP가 있으면 아래 IdP 단계 인증을 쓴다 |
 | 비밀번호 변경 대상 계정이 `active`가 아님 | 409 | `account_not_active` | `/api/me/password` |
 | 실패 제한 중 | 429 | `too_many_attempts` | `Retry-After`(초) |
@@ -484,6 +486,7 @@
 | `account.provider_key_put` | `PUT /api/me/provider-keys` 성공 | `provider` |
 | `account.provider_key_delete` | `DELETE /api/me/provider-keys` 성공 | `provider`, `deleted` |
 | `identity.link` | `GET /auth/oidc/{id}/callback` 신원 연결 확정 | `iss`, `provider` |
+| `identity.unlink` | `DELETE /api/me/identities/oidc/{id}` 성공 | `iss`, `provider` |
 | `idp.update` | `PUT /api/admin/idp` 성공 | `count`, `orphaned` |
 | `identity.signup` | `POST /auth/oidc/signup` 성공(행위자·대상 모두 새 계정) | `provider`, `invitation` |
 | `idp.secret_set`, `idp.secret_clear` | `PUT`·`DELETE /api/admin/idp/{id}/secret` 성공 | `provider` |
@@ -524,6 +527,11 @@
   | 가입: 초대가 만료·소진·폐기됨, 이 IdP 항목이 가입을 허용하지 않음 | 410 `invitation_<사유>`, 403 `signup_disabled_for_provider` |
 - **[코드] 신뢰 IdP 가입 (XI8, 소유자 결정 XD1)**: IdP 항목의 `trusted_signup`이 참이면(기본은 거짓), 그 IdP가 인증한 사람은 첫 로그인에서 초대 없이 가입한다. 콜백(목적 `login`)이 연결 없는 신원을 받았을 때 네트워크 모드이고 항목이 `trusted_signup`·`allow_signup`이며 클레임 필터가 맞으면(`signup_claim_matches`) 초대 없는 가입 토큰(`invitation_id` null)을 쿠키에 넣고 `303 /auth/oidc/signup`으로 보낸다. 그렇지 않으면 403 `invite_required`가 그대로다. 필터(XA4): `signup_claim`이 없으면 그 IdP가 인증한 모든 사람이고, 있으면 검증된 ID 토큰의 그 클레임(문자열 또는 문자열 목록)에 `signup_claim_values`의 값이 하나라도 있어야 한다. 필터는 가입 때만 보고, 클레임은 ID 토큰에서만 읽는다(GitHub 항목은 클레임이 없어서 필터가 있으면 맞지 않는다). 양식 제출 때 그 항목이 여전히 켜져 있고 신뢰 가입인지 다시 확인한다(아니면 403 `invite_required`). 가입은 `redeem_invitation_atomic` 없이 XI3의 같은 함수로 계정을 만들고 연결을 `created_account=1`로 쓴다. 두 가입 경로 모두 감사 기록 `identity.signup`(`provider`, `invitation`: 초대 사용 여부)을 남긴다. 가입 추적(§5.4)은 초대 차감이 없고 `created_account=1` 연결이 있는 계정을 기원 `idp`, `signup_method` `oidc`, `signup_idp_entry` 그 항목 ID로 보인다(XA12).
 - **[코드] `GET /api/admin/idp`**: 항목마다 저장 필드와 `secret_configured`, `linked_accounts`(그 항목의 issuer로 된 연결이 있는 계정 수), IdP에 복사해 넣을 URL 셋(`callback_url`, `backchannel_logout_url`, `post_logout_redirect_url`)을 준다(`idp_entry_payload`). `/admin/idp`의 부트스트랩 `idp_providers`도 같다.
+- **[코드] 신뢰 IdP에서 온 계정의 비밀번호 규칙 (XI11, 소유자 결정 XD4, XA1–XA3)**: `auth_db.managing_idp_entry(conn, data_dir, account_id)`는 계정에 `created_account = 1` 연결이 있고 그 연결의 issuer를 맡는 IdP 항목이 지금 `trusted_signup`이면 그 항목을 준다. `/setup`이나 로컬 가입으로 만든 계정은 신뢰 항목을 나중에 연결해도 해당하지 않는다(XA1: 관리자는 IdP가 멈춰도 비밀번호로 로그인한다). 규칙은 사용 시점에 적용하고 저장된 비밀번호 행은 지우지 않으므로, 관리자가 신뢰를 끄면 규칙이 끝난다(XA2). 관리되는 계정에 대해:
+  - `POST /login`: 비밀번호가 맞아도 세션 없이 401과 IdP 이름 문구(§5.2).
+  - `POST /api/auth/reauth`, `POST /api/me/password`: 409 `password_managed_by_idp`.
+  - `GET /api/me/identities`: 항목마다 `managed`(그 계정의 기원 연결이면 true). `DELETE /api/me/identities/oidc/{id}`: 기원 연결이면 409 `identity_managed_by_idp`(XA3: 해제하면 IdP의 통제가 끝나고 비밀번호가 다시 쓸 수 있게 된다). 해제에 성공하면 감사 기록 `identity.unlink`(`iss`, `provider`)를 남긴다.
+  - 콘솔: `auth_db.usable_password`(비밀번호가 있고 관리되지 않음)가 "비밀번호를 쓸 수 있는가"의 기준이다(부트스트랩 `reauth.password`, 재인증 카드, USERNAME 변경의 `data-reauth-mode`). `/account/security`는 비밀번호 양식 대신 안내(`data-account-managed`: "이 계정은 {IdP}(으)로 로그인합니다")를 그리고, 기원 연결에는 해제 버튼 대신 "이 계정의 로그인 수단"(`data-identity-managed`)을 보인다.
 - **[코드] 세션 종료 (XI10, 소유자 결정 XD3)**:
   - **최대 수명 (XA5)**: IdP 로그인(가입 직후 세션 포함)이 만든 owner 세션은 `IDP_SESSION_MAX_AGE_SECONDS = 43200`(12시간)의 고정 최대 수명을 가진다(claire.db v58 `auth_sessions.max_expires_at`, [SCHEMA_VERSIONING.md](SCHEMA_VERSIONING.md) v58). 슬라이딩 연장은 그 시각을 넘지 않는다. 지나면 IdP로 다시 로그인한다(IdP 세션이 살아 있으면 묻지 않는다).
   - **IdP 세션 기록 (XA7)**: `_issue_idp_session`이 세션을 만들면서 auth.db `idp_sessions`에 `session_nonce`(claire.db `auth_sessions.nonce`), 계정, IdP 항목, `iss`, `sub`, `sid`, ID 토큰, 만료 시각을 적는다. 외부 신원 데이터는 claire.db·그래프 번들·지원 번들에 넣지 않는다. GitHub 항목은 ID 토큰이 비어 있다.
@@ -548,7 +556,7 @@
   | `hosted_domain`, `tenant_id` | null 또는 문자열 | `invalid_request` |
 
   로그인은 연결을 `(iss, sub)`로 찾는다. 그래서 고아 검사(`orphaned_idp_entries`)는 issuer 기준이다: 옛 목록의 항목이 맡던 issuer(`oidc`는 끝의 `/`를 뺀 `issuer`, `github`은 `https://github.com`)에 연결이 있고 새 목록에 그 issuer를 맡는 항목이 없으면 고아다. 항목을 빼거나 그 `issuer`나 `type`을 바꾸면 생기고, issuer가 같은 채로 항목 ID만 바꾸면 생기지 않는다. 고아가 생기는 요청은 `confirm_orphans: true`가 없으면 `409 {"error": "idp_entry_has_links", "linked_accounts": <고아 연결이 있는 계정 수>, "entries": [{"id", "change": "removed"|"issuer"|"type", "linked_accounts"}]}`을 내고 아무것도 바꾸지 않는다. 검사와 파일 쓰기는 프로세스 안에서 잠금 하나(`_IDP_SAVE_LOCK`)로 묶는다. 본문 자체의 오류(`providers`가 목록이 아님, `confirm_orphans`가 불리언이 아님)는 `index` 없는 `400 invalid_request`다. 모르는 키는 무시한다. 콘솔(`console_admin.js`의 `saveProviders`)은 401 `reauth_required`에 단계 인증 대화상자를, 이 409에 확인 대화상자를 띄운 뒤 다시 보낸다. 감사 기록 `idp.update`의 `detail`은 `count`와 `orphaned`(확인하고 바꾼 항목 ID 목록)다.
-- **[결함·완성 설계]** 2026-11-28 코드 대조로 확인한 결함(XF1–XF13), 공백(XG1–XG6), Keycloak·Authentik 호환 표, 소유자 결정(XD1–XD4)과 작업 단위(XI1–XI13)는 [EXTERNAL_IDP_LOGIN_COMPLETION_DESIGN.md](../design/EXTERNAL_IDP_LOGIN_COMPLETION_DESIGN.md)에 있다. 구현된 작업 단위: XI1–XI6, XI8–XI10.
+- **[결함·완성 설계]** 2026-11-28 코드 대조로 확인한 결함(XF1–XF13), 공백(XG1–XG6), Keycloak·Authentik 호환 표, 소유자 결정(XD1–XD4)과 작업 단위(XI1–XI13)는 [EXTERNAL_IDP_LOGIN_COMPLETION_DESIGN.md](../design/EXTERNAL_IDP_LOGIN_COMPLETION_DESIGN.md)에 있다. 구현된 작업 단위: XI1–XI6, XI8–XI11.
 
 ## 11. Syndication 병합 기반 (P6)
 
