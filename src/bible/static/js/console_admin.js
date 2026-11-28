@@ -352,12 +352,14 @@
       }
     }
 
-    function saveProviders(nextProviders, msg) {
+    function saveProviders(nextProviders, msg, confirmOrphans) {
+      var payload = { providers: nextProviders };
+      if (confirmOrphans) payload.confirm_orphans = true;
       fetch("/api/admin/idp", {
         method: "PUT",
         credentials: "same-origin",
         headers: { "Content-Type": "application/json", "Accept": "application/json" },
-        body: JSON.stringify({ providers: nextProviders })
+        body: JSON.stringify(payload)
       }).then(function (resp) {
         return resp.json().catch(function () { return {}; }).then(function (body) {
           return { status: resp.status, body: body };
@@ -367,6 +369,29 @@
           providers = nextProviders;
           renderIdpViews();
           showStatusBanner(statusEl, msg || tr("console.js.admin.idp.saved"), false);
+          return;
+        }
+        // The switches show the saved state again when the save did not occur.
+        renderIdpViews();
+        if (res.status === 401 && res.body && res.body.error === "reauth_required") {
+          openReauthModal(function () { saveProviders(nextProviders, msg, confirmOrphans); });
+          return;
+        }
+        // 409 "idp_entry_has_links": the change stops the sign-in of the linked accounts through this IdP entry, so the administrator must confirm it.
+        if (res.status === 409 && res.body && res.body.error === "idp_entry_has_links" && window.ClaireUi) {
+          var ui = window.ClaireUi;
+          var names = (Array.isArray(res.body.entries) ? res.body.entries : []).map(function (entry) { return entry.id; }).join(", ");
+          ui.openDialog({
+            title: tr("console.js.admin.idp.orphan_title"),
+            icon: "alert",
+            danger: true,
+            bodyHtml: '<div class="claire-note danger"><span>' + ui.esc(tr("console.js.admin.idp.orphan_warn", { entries: names, count: res.body.linked_accounts })) + "</span></div>",
+            submitLabel: tr("console.js.admin.idp.orphan_submit"),
+            onSubmit: function () {
+              saveProviders(nextProviders, msg, true);
+              return true;
+            }
+          });
           return;
         }
         showStatusBanner(statusEl, tr("console.js.admin.idp.save_failed") + " " + ((res.body && (res.body.detail || res.body.error)) || res.status), true);
@@ -433,8 +458,9 @@
           issuer: pissuer,
           enabled: true,
           allow_signup: true,
-          scopes: ["openid", "email", "profile"],
-          secret_configured: false
+          scopes: ptype === "oidc" ? ["openid", "email", "profile"] : [],
+          hosted_domain: null,
+          tenant_id: null
         });
         saveProviders(filtered, tr("console.js.admin.idp.added") + " " + pname);
         addForm.reset();

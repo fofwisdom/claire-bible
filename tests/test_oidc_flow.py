@@ -671,6 +671,111 @@ def test_admin_idp_management(test_env):
     assert providers2[0]["id"] == "keycloak"
 
 
+_SAME_ORIGIN = {"Origin": PUBLIC_URL, "Sec-Fetch-Site": "same-origin"}
+
+
+def _entry(**changes: Any) -> dict[str, Any]:
+    entry: dict[str, Any] = {"id": "google", "type": "oidc", "display_name": "Google Workspace", "client_id": "mock-google-client-id", "enabled": True, "allow_signup": True, "issuer": "https://accounts.google.com", "scopes": ["openid", "email", "profile"]}
+    entry.update(changes)
+    return {key: value for key, value in entry.items() if value is not ...}
+
+
+def _expire_step_up(env) -> None:
+    conn = dbm.connect(env.settings.db_file)
+    try:
+        conn.execute("UPDATE auth_sessions SET authenticated_at = authenticated_at - 3600")
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def test_admin_idp_put_needs_step_up(test_env):
+    """XI1 (XF1): a change of the IdP entries needs a recent authentication."""
+    _login_admin(test_env)
+    _expire_step_up(test_env)
+    resp = test_env.client.put("/api/admin/idp", json={"providers": [_entry()]}, headers=_SAME_ORIGIN)
+    assert resp.status_code == 401
+    assert resp.json()["error"] == "reauth_required"
+    assert [p["id"] for p in test_env.client.get("/api/admin/idp").json()["providers"]] == ["google", "github"]
+
+
+@pytest.mark.parametrize(
+    ("entries", "error", "index"),
+    [
+        ([_entry(id="Bad_ID")], "invalid_idp_id", 0),
+        ([_entry(id="a" * 33)], "invalid_idp_id", 0),
+        ([_entry(id=7)], "invalid_idp_id", 0),
+        ([_entry(), _entry()], "duplicate_idp_id", 1),
+        ([_entry(type="saml")], "invalid_idp_type", 0),
+        ([_entry(display_name="")], "invalid_display_name", 0),
+        ([_entry(display_name="x" * 65)], "invalid_display_name", 0),
+        ([_entry(client_id="")], "invalid_client_id", 0),
+        ([_entry(client_id="c" * 256)], "invalid_client_id", 0),
+        ([_entry(issuer="ftp://accounts.google.com")], "invalid_issuer", 0),
+        ([_entry(issuer="https://accounts.google.com/?x=1")], "invalid_issuer", 0),
+        ([_entry(issuer="https://accounts.google.com/#frag")], "invalid_issuer", 0),
+        ([_entry(issuer="accounts.google.com")], "invalid_issuer", 0),
+        ([_entry(id="github", type="github", issuer="https://github.com")], "invalid_issuer", 0),
+        ([_entry(scopes="openid email")], "invalid_scopes", 0),
+        ([_entry(scopes=["openid email"])], "invalid_scopes", 0),
+        ([_entry(scopes=["email"])], "invalid_scopes", 0),
+        ([_entry(scopes=...)], "invalid_scopes", 0),
+        ([_entry(enabled="yes")], "invalid_flags", 0),
+        ([_entry(allow_signup=...)], "invalid_flags", 0),
+        ([_entry(hosted_domain=5)], "invalid_request", 0),
+        ([_entry(), "not-an-object"], "invalid_request", 1),
+    ],
+)
+def test_admin_idp_put_entry_check_changes_nothing(test_env, entries, error, index):
+    """XI1 (XF7): each rule of the entry check gives its error code, and a request with an error changes nothing."""
+    _login_admin(test_env)
+    resp = test_env.client.put("/api/admin/idp", json={"providers": entries}, headers=_SAME_ORIGIN)
+    assert resp.status_code == 400
+    assert resp.json()["error"] == error
+    assert resp.json()["index"] == index
+    assert [p["id"] for p in test_env.client.get("/api/admin/idp").json()["providers"]] == ["google", "github"]
+
+
+def test_admin_idp_put_http_issuer_only_in_development(test_env, tmp_path):
+    """XI1: an `http` issuer is valid only in the development environment."""
+    from claire.api.accounts_routes.idp import IdpEntryError, parse_idp_entries
+
+    assert parse_idp_entries([_entry(issuer="http://127.0.0.1:8080/realms/claire")], environment="development")[0].issuer == "http://127.0.0.1:8080/realms/claire"
+    with pytest.raises(IdpEntryError) as excinfo:
+        parse_idp_entries([_entry(issuer="http://127.0.0.1:8080/realms/claire")], environment="production")
+    assert excinfo.value.code == "invalid_issuer"
+
+
+def test_admin_idp_put_orphan_change_needs_confirmation(test_env):
+    """XI1: the removal of an IdP entry with links, or a change of its issuer or type, needs `confirm_orphans`."""
+    auth_conn = auth_db.connect_auth_db(auth_db.auth_db_path(test_env.settings.data_dir))
+    try:
+        auth_db.link_account_identity(auth_conn, iss="https://accounts.google.com", sub="google_sub_orphan", account_id=1, provider_id="google")
+    finally:
+        auth_conn.close()
+    _login_admin(test_env)
+    github = _entry(id="github", type="github", display_name="GitHub Org", client_id="mock-github-client-id", issuer="", scopes=[])
+
+    # An entry without links can go, and a change that keeps issuer and type needs no confirmation.
+    resp_ok = test_env.client.put("/api/admin/idp", json={"providers": [_entry(display_name="Google")]}, headers=_SAME_ORIGIN)
+    assert resp_ok.status_code == 200
+
+    for change, entries in (("removed", []), ("issuer", [_entry(issuer="https://other.example.org")]), ("type", [_entry(type="github", issuer="")])):
+        resp = test_env.client.put("/api/admin/idp", json={"providers": entries}, headers=_SAME_ORIGIN)
+        assert resp.status_code == 409, change
+        body = resp.json()
+        assert body["error"] == "idp_entry_has_links"
+        assert body["linked_accounts"] == 1
+        assert body["entries"] == [{"id": "google", "change": change, "linked_accounts": 1}]
+        assert [p["issuer"] for p in test_env.client.get("/api/admin/idp").json()["providers"]] == ["https://accounts.google.com"]
+
+    resp_bad = test_env.client.put("/api/admin/idp", json={"providers": [], "confirm_orphans": "yes"}, headers=_SAME_ORIGIN)
+    assert resp_bad.status_code == 400
+    resp_confirmed = test_env.client.put("/api/admin/idp", json={"providers": [github], "confirm_orphans": True}, headers=_SAME_ORIGIN)
+    assert resp_confirmed.status_code == 200
+    assert [p["id"] for p in test_env.client.get("/api/admin/idp").json()["providers"]] == ["github"]
+
+
 # 8. E2E complete user lifecycle ------------------------------------------------
 
 

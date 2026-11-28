@@ -1473,6 +1473,12 @@ def list_account_identities(
     ]
 
 
+def count_linked_accounts_by_provider(conn: sqlite3.Connection) -> dict[str, int]:
+    """Return the number of accounts that have a link, for each IdP entry ID."""
+    rows = conn.execute("SELECT provider_id, COUNT(DISTINCT account_id) FROM account_identities GROUP BY provider_id").fetchall()
+    return {str(r[0]): int(r[1]) for r in rows}
+
+
 def record_identity_login(
     conn: sqlite3.Connection,
     *,

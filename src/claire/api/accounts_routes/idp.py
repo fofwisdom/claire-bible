@@ -18,11 +18,12 @@ import base64
 import hmac
 import json
 import logging
+import re
 import secrets
 import sqlite3
 import time
 from typing import Any
-from urllib.parse import quote
+from urllib.parse import quote, urlsplit
 
 from starlette.requests import Request
 from starlette.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
@@ -213,6 +214,109 @@ def verify_signup_token(
         return payload
     except Exception:
         return None
+
+
+IDP_ID_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,31}$")
+IDP_CLIENT_ID_MAX_LENGTH = 255
+
+
+class IdpEntryError(ValueError):
+    """One IdP entry of a `PUT /api/admin/idp` body breaks a rule of the entry check (completion design Section 12.4)."""
+
+    def __init__(self, code: str, index: int) -> None:
+        super().__init__(code)
+        self.code = code
+        self.index = index
+
+
+def _valid_issuer(value: str, *, environment: str) -> bool:
+    """An OIDC issuer is an absolute `https` URL without query or fragment. `http` is valid only in the development environment."""
+    try:
+        parts = urlsplit(value)
+    except ValueError:
+        return False
+    if parts.scheme != "https" and not (parts.scheme == "http" and environment == "development"):
+        return False
+    if not parts.hostname or parts.query or parts.fragment or "?" in value or "#" in value:
+        return False
+    return True
+
+
+def parse_idp_entries(items: list[Any], *, environment: str) -> list[IdpProviderMeta]:
+    """Check each IdP entry of the full list and return the entries. One error raises `IdpEntryError`, so a bad request changes nothing."""
+    entries: list[IdpProviderMeta] = []
+    seen: set[str] = set()
+    for index, item in enumerate(items):
+        if not isinstance(item, dict):
+            raise IdpEntryError("invalid_request", index)
+        entry_id = item.get("id")
+        if not isinstance(entry_id, str) or IDP_ID_RE.fullmatch(entry_id) is None:
+            raise IdpEntryError("invalid_idp_id", index)
+        if entry_id in seen:
+            raise IdpEntryError("duplicate_idp_id", index)
+        seen.add(entry_id)
+        entry_type = item.get("type")
+        if entry_type not in ("oidc", "github"):
+            raise IdpEntryError("invalid_idp_type", index)
+        display_name = item.get("display_name")
+        if validate_display_name(display_name) is None or not display_name.strip():
+            raise IdpEntryError("invalid_display_name", index)
+        client_id = item.get("client_id")
+        if not isinstance(client_id, str) or not client_id or len(client_id) > IDP_CLIENT_ID_MAX_LENGTH:
+            raise IdpEntryError("invalid_client_id", index)
+        issuer = item.get("issuer")
+        if entry_type == "github":
+            if issuer not in (None, ""):
+                raise IdpEntryError("invalid_issuer", index)
+            issuer = ""
+        elif not isinstance(issuer, str) or not _valid_issuer(issuer, environment=environment):
+            raise IdpEntryError("invalid_issuer", index)
+        scopes = item.get("scopes")
+        if not isinstance(scopes, list) or any(not isinstance(scope, str) or not scope or any(ch.isspace() for ch in scope) for scope in scopes):
+            raise IdpEntryError("invalid_scopes", index)
+        if entry_type == "oidc" and "openid" not in scopes:
+            raise IdpEntryError("invalid_scopes", index)
+        enabled = item.get("enabled")
+        allow_signup = item.get("allow_signup")
+        if not isinstance(enabled, bool) or not isinstance(allow_signup, bool):
+            raise IdpEntryError("invalid_flags", index)
+        hosted_domain = item.get("hosted_domain")
+        tenant_id = item.get("tenant_id")
+        if not (hosted_domain is None or isinstance(hosted_domain, str)) or not (tenant_id is None or isinstance(tenant_id, str)):
+            raise IdpEntryError("invalid_request", index)
+        entries.append(
+            IdpProviderMeta(
+                id=entry_id,
+                type=entry_type,
+                display_name=display_name,
+                client_id=client_id,
+                enabled=enabled,
+                allow_signup=allow_signup,
+                issuer=issuer,
+                scopes=tuple(scopes),
+                hosted_domain=hosted_domain or None,
+                tenant_id=tenant_id or None,
+            )
+        )
+    return entries
+
+
+def orphaned_idp_entries(old: list[IdpProviderMeta], new: list[IdpProviderMeta], linked: dict[str, int]) -> list[dict[str, Any]]:
+    """Return the IdP entries with links that the new list removes, or whose `issuer` or `type` changes. The linked accounts of such an entry cannot sign in through it after the change."""
+    new_by_id = {entry.id: entry for entry in new}
+    orphans: list[dict[str, Any]] = []
+    for entry in old:
+        count = linked.get(entry.id, 0)
+        if count < 1:
+            continue
+        replacement = new_by_id.get(entry.id)
+        if replacement is None:
+            orphans.append({"id": entry.id, "change": "removed", "linked_accounts": count})
+        elif replacement.type != entry.type:
+            orphans.append({"id": entry.id, "change": "type", "linked_accounts": count})
+        elif replacement.issuer.rstrip("/") != entry.issuer.rstrip("/"):
+            orphans.append({"id": entry.id, "change": "issuer", "linked_accounts": count})
+    return orphans
 
 
 def _render_admin_idp_cards(providers: list[IdpProviderMeta]) -> str:
@@ -1061,50 +1165,48 @@ def routes(ctx: AccountsContext) -> list[Route]:
 
     async def admin_idp_put(request: Request) -> Response:
         principal = request_principal(request)
-        if not _is_admin(principal):
+        actor_account_id = principal.account_id
+        if not _is_admin(principal) or actor_account_id is None:
             return not_found()
+        denied = require_recent_auth(principal)
+        if denied is not None:
+            return denied
         body = await read_json_body(request)
-        items = body.get("providers") if isinstance(body, dict) and "providers" in body else (body if isinstance(body, list) else None)
-        if items is None or not isinstance(items, list):
-            return json_error(400, "invalid_request", detail="Expected a list of providers or {'providers': [...]}")
-
-        parsed_providers: list[IdpProviderMeta] = []
-        for item in items:
-            if not isinstance(item, dict):
-                continue
-            pid = str(item.get("id", "")).strip()
-            if not pid:
-                continue
-            parsed_providers.append(
-                IdpProviderMeta(
-                    id=pid,
-                    type=item.get("type", "oidc"),
-                    display_name=str(item.get("display_name", pid)),
-                    client_id=str(item.get("client_id", "")),
-                    enabled=bool(item.get("enabled", True)),
-                    allow_signup=bool(item.get("allow_signup", True)),
-                    issuer=str(item.get("issuer", "")),
-                    scopes=tuple(item.get("scopes", ["openid", "email", "profile"])),
-                    hosted_domain=item.get("hosted_domain"),
-                    tenant_id=item.get("tenant_id"),
-                )
-            )
+        items = body.get("providers") if isinstance(body, dict) else None
+        if not isinstance(items, list):
+            return json_error(400, "invalid_request", detail="Expected {'providers': [...]}")
+        confirm_orphans = body.get("confirm_orphans", False)
+        if not isinstance(confirm_orphans, bool):
+            return json_error(400, "invalid_request", detail="confirm_orphans must be a JSON boolean")
+        try:
+            entries = parse_idp_entries(items, environment=ctx.config.environment)
+        except IdpEntryError as exc:
+            return json_error(400, exc.code, index=exc.index)
 
         data_dir = ctx.data_dir or ctx.auth_db_file.parent.parent
-        await asyncio.to_thread(auth_db.save_idp_providers, data_dir, parsed_providers)
 
-        auth_conn = open_auth_db(ctx)
-        try:
-            auth_db.record_admin_audit(
-                auth_conn,
-                actor_account_id=principal.account_id,
-                action="idp.update",
-                detail={"count": len(parsed_providers)},
-            )
-        finally:
-            auth_conn.close()
+        def _check_and_save() -> list[dict[str, Any]] | None:
+            auth_conn = open_auth_db(ctx)
+            try:
+                current = auth_db.load_idp_providers(data_dir, include_secrets=False)
+                orphans = orphaned_idp_entries(current, entries, auth_db.count_linked_accounts_by_provider(auth_conn))
+                if orphans and not confirm_orphans:
+                    return orphans
+                auth_db.save_idp_providers(data_dir, entries)
+                auth_db.record_admin_audit(
+                    auth_conn,
+                    actor_account_id=actor_account_id,
+                    action="idp.update",
+                    detail={"count": len(entries), "orphaned": [orphan["id"] for orphan in orphans]},
+                )
+                return None
+            finally:
+                auth_conn.close()
 
-        return JSONResponse({"ok": True, "count": len(parsed_providers)})
+        refused = await asyncio.to_thread(_check_and_save)
+        if refused is not None:
+            return json_error(409, "idp_entry_has_links", linked_accounts=sum(orphan["linked_accounts"] for orphan in refused), entries=refused)
+        return JSONResponse({"ok": True, "count": len(entries)})
 
     return [
         Route("/auth/oidc/{id}/start", oidc_start, methods=["GET"]),

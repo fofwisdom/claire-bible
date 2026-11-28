@@ -118,7 +118,7 @@
 
 - **[코드] 창**: `STEP_UP_WINDOW_SECONDS = 900`(15분). `has_recent_auth`는 채널이 cookie·x-session이고 `0 ≤ now − authenticated_at ≤ 900`일 때만 True다. `authenticated_at`이 미래면 False.
 - **[코드] `authenticated_at`을 기록하는 시점**: 로그인·`/setup` 확정(`create_account_session`), CLI·텔레그램 링크 발급(`create_session`), 부트스트랩 링크 교환(`exchange_session_token`), 재인증 성공(`mark_session_authenticated`).
-- **[코드] 적용 대상**: `require_recent_auth`를 호출하는 경로는 `me.py`(`POST /api/me/password`, `POST /api/me/username`), `keys.py`(BYOK 키 변경), `admin.py`(계정 수명주기·퇴역 USERNAME 정리), `server.py`(모드 전환 등 서버 변경), `idp.py`(외부 신원 연결 시작·해제. IdP 설정을 바꾸는 `PUT /api/admin/idp`는 호출하지 않는다: 결함 XF1, [EXTERNAL_IDP_LOGIN_COMPLETION_DESIGN.md](../design/EXTERNAL_IDP_LOGIN_COMPLETION_DESIGN.md)), `federation.py`(`POST`·`DELETE /api/admin/federation/domain-blocks` 등)다. `me.py`의 `PATCH /api/me`는 `require_recent_auth`를 호출하지 않으므로 `profile_public`을 어느 방향으로 바꾸든 최근 단계 인증이 필요하지 않다([FEDERATION_GO_LIVE_DESIGN.md](../design/FEDERATION_GO_LIVE_DESIGN.md) 결정 GD6, §5.5). 정확한 동작 목록은 각 파일의 호출 위치가 기준이다.
+- **[코드] 적용 대상**: `require_recent_auth`를 호출하는 경로는 `me.py`(`POST /api/me/password`, `POST /api/me/username`), `keys.py`(BYOK 키 변경), `admin.py`(계정 수명주기·퇴역 USERNAME 정리), `server.py`(모드 전환 등 서버 변경), `idp.py`(외부 신원 연결 시작·해제, IdP 항목 목록을 바꾸는 `PUT /api/admin/idp`: §10), `federation.py`(`POST`·`DELETE /api/admin/federation/domain-blocks` 등)다. `me.py`의 `PATCH /api/me`는 `require_recent_auth`를 호출하지 않으므로 `profile_public`을 어느 방향으로 바꾸든 최근 단계 인증이 필요하지 않다([FEDERATION_GO_LIVE_DESIGN.md](../design/FEDERATION_GO_LIVE_DESIGN.md) 결정 GD6, §5.5). 정확한 동작 목록은 각 파일의 호출 위치가 기준이다.
 
 응답 규약(`common.require_recent_auth`, `login.reauth_post`, `me.me_password`):
 
@@ -477,6 +477,7 @@
 | `account.provider_key_put` | `PUT /api/me/provider-keys` 성공 | `provider` |
 | `account.provider_key_delete` | `DELETE /api/me/provider-keys` 성공 | `provider`, `deleted` |
 | `identity.link` | `GET /auth/oidc/{id}/callback` 신원 연결 확정 | `iss`, `provider` |
+| `idp.update` | `PUT /api/admin/idp` 성공 | `count`, `orphaned` |
 | `create_invitation` | `POST /api/invites` 성공 | `public_id`, `max_uses` |
 | `revoke_invitation` | `PATCH /api/invites` 성공 | `public_id` |
 | `server.invites.update` | `POST /api/admin/server/invites` 성공 | `member_invites_enabled` |
@@ -494,7 +495,21 @@
 - **[코드] 초대에 묶인 가입 (Rev. 2.3)**: 콜백 시점에 초대를 미리 차감하지 않고 유효성만 확인한 뒤 10분 만료의 암호화된 가입 세션(`signup_token`)을 발급한다. 사용자가 `/invite/complete`에서 불변 USERNAME을 제출하여 계정을 생성하는 최종 트랜잭션에서 `redeem_invitation_atomic`을 통해 원자적으로 초대를 차감하고 `account_identities`를 연결한다.
 - **[코드] 미연결 신원 로그인 방어**: 초대 없이 IdP로 로그인하려는 시도 중 미연결 신원은 가입을 자동 생성하지 않고 403 "초대가 필요합니다" 안내를 반환한다 (§12-5).
 - **[코드] 인증된 계정 연결**: `POST /api/me/identities/oidc/{id}/start`는 `owner` 권한 및 단계 인증(`require_recent_auth`)을 통과해야 시작할 수 있다. 연결 해제(`DELETE /api/me/identities/oidc/{id}`) 시 유일한 인증 수단(비밀번호 없음 + 마지막 신원)인 경우 해제를 거부한다.
-- **[결함·완성 설계]** 2026-11-28 코드 대조로 확인한 결함(XF1–XF13), 공백(XG1–XG6), Keycloak·Authentik 호환 표, 소유자 결정(XD1–XD4)과 작업 단위(XI1–XI12)는 [EXTERNAL_IDP_LOGIN_COMPLETION_DESIGN.md](../design/EXTERNAL_IDP_LOGIN_COMPLETION_DESIGN.md)에 있다.
+- **[코드] IdP 항목 저장 (`PUT /api/admin/idp`, 작업 단위 XI1)**: 관리자 전용이며 단계 인증(`require_recent_auth`)이 필요하다. 본문은 `{"providers": [...], "confirm_orphans": <bool>}`이고 목록 전체를 바꾼다. `parse_idp_entries`가 항목마다 검사하고, 오류가 하나라도 있으면 아무것도 바꾸지 않고 `400 {"error": <코드>, "index": <항목 순번>}`을 낸다.
+
+  | 필드 | 규칙 | 오류 코드 |
+  | :--- | :--- | :--- |
+  | `id` | `^[a-z0-9][a-z0-9-]{0,31}$`, 목록 안에서 유일 | `invalid_idp_id`, `duplicate_idp_id` |
+  | `type` | `oidc` 또는 `github` | `invalid_idp_type` |
+  | `display_name` | 1–64자, `validate_display_name` 규칙, 공백만으로는 안 됨 | `invalid_display_name` |
+  | `client_id` | 비어 있지 않고 255자 이하 | `invalid_client_id` |
+  | `issuer` | `oidc`: query·fragment 없는 절대 `https` URL(`http`는 `CLAIRE_ENVIRONMENT=development`에서만). `github`: 비어 있음 | `invalid_issuer` |
+  | `scopes` | 공백 없는 문자열의 목록. `oidc`는 `openid` 필수 | `invalid_scopes` |
+  | `enabled`, `allow_signup` | JSON 불리언 | `invalid_flags` |
+  | `hosted_domain`, `tenant_id` | null 또는 문자열 | `invalid_request` |
+
+  연결(`account_identities`)이 있는 IdP 항목을 목록에서 빼거나 그 `issuer`(끝의 `/`는 무시)나 `type`을 바꾸는 요청은 `confirm_orphans: true`가 없으면 `409 {"error": "idp_entry_has_links", "linked_accounts": <합계>, "entries": [{"id", "change": "removed"|"issuer"|"type", "linked_accounts"}]}`을 내고 아무것도 바꾸지 않는다. 콘솔(`console_admin.js`의 `saveProviders`)은 401 `reauth_required`에 단계 인증 대화상자를, 이 409에 확인 대화상자를 띄운 뒤 다시 보낸다. 감사 기록 `idp.update`의 `detail`은 `count`와 `orphaned`(확인하고 바꾼 항목 ID 목록)다.
+- **[결함·완성 설계]** 2026-11-28 코드 대조로 확인한 결함(XF1–XF13), 공백(XG1–XG6), Keycloak·Authentik 호환 표, 소유자 결정(XD1–XD4)과 작업 단위(XI1–XI13)는 [EXTERNAL_IDP_LOGIN_COMPLETION_DESIGN.md](../design/EXTERNAL_IDP_LOGIN_COMPLETION_DESIGN.md)에 있다. 구현된 작업 단위: XI1.
 
 ## 11. Syndication 병합 기반 (P6)
 
@@ -507,7 +522,7 @@
 
 ## 12. 테스트
 
-`tests/test_schema_v15.py`, `tests/test_account_store.py`, `tests/test_auth_db.py`, `tests/test_ids.py`, `tests/test_username_policy.py`, `tests/test_principal.py`, `tests/test_setup_flow.py`, `tests/test_login_flow.py`, `tests/test_account_routes.py`, `tests/test_api_security.py`, `tests/test_account_forms_browser.py`, `tests/test_invite_flow.py`, `tests/test_username_release.py`, `tests/test_me_keys.py`, `tests/test_secret_write_only.py`, `tests/test_oauth_token_exchange.py`(토큰 교환 계정 귀속), `tests/test_oidc_core.py`(OIDC discovery, JWKS, PKCE, RS256/ES256 토큰 검증, GitHub 어댑터), `tests/test_oidc_flow.py`(가짜 IdP로 로그인·연결·초대 가입·원자적 차감·관리자 IdP 관리), `tests/test_syndication_dispatch_account.py`(발행 주체 계정 귀속 및 권한 검증), `tests/test_e2e_syndication_namespace.py`(P6 단일/네트워크 모드 Syndication E2E 통합 검증), `tests/test_console_routing.py`·`tests/test_admin_server.py`·`tests/test_settings_account.py`·`tests/test_settings_syndication.py`(통합 콘솔 경로·권한·섹션), `tests/test_syndication_route.py`(옛 `/syndication/preferences` 302 표), `e2e/test_admin_and_settings_console_e2e.py`(콘솔 HTTP E2E, `uv run pytest -p tests.conftest e2e/test_admin_and_settings_console_e2e.py`로 실행), `e2e/account_area.spec.js`(`/account/*` 영역, 옛 `/settings/*`·`/accounts` 경로의 308, 추출 모드 이동, `/admin/webmcp` 브라우저 E2E).
+`tests/test_schema_v15.py`, `tests/test_account_store.py`, `tests/test_auth_db.py`, `tests/test_ids.py`, `tests/test_username_policy.py`, `tests/test_principal.py`, `tests/test_setup_flow.py`, `tests/test_login_flow.py`, `tests/test_account_routes.py`, `tests/test_api_security.py`, `tests/test_account_forms_browser.py`, `tests/test_invite_flow.py`, `tests/test_username_release.py`, `tests/test_me_keys.py`, `tests/test_secret_write_only.py`, `tests/test_oauth_token_exchange.py`(토큰 교환 계정 귀속), `tests/test_oidc_core.py`(OIDC discovery, JWKS, PKCE, RS256/ES256 토큰 검증, GitHub 어댑터), `tests/test_oidc_flow.py`(가짜 IdP로 로그인·연결·초대 가입·원자적 차감·관리자 IdP 관리, IdP 항목 검사·단계 인증·`confirm_orphans`), `tests/test_syndication_dispatch_account.py`(발행 주체 계정 귀속 및 권한 검증), `tests/test_e2e_syndication_namespace.py`(P6 단일/네트워크 모드 Syndication E2E 통합 검증), `tests/test_console_routing.py`·`tests/test_admin_server.py`·`tests/test_settings_account.py`·`tests/test_settings_syndication.py`(통합 콘솔 경로·권한·섹션), `tests/test_syndication_route.py`(옛 `/syndication/preferences` 302 표), `e2e/test_admin_and_settings_console_e2e.py`(콘솔 HTTP E2E, `uv run pytest -p tests.conftest e2e/test_admin_and_settings_console_e2e.py`로 실행), `e2e/account_area.spec.js`(`/account/*` 영역, 옛 `/settings/*`·`/accounts` 경로의 308, 추출 모드 이동, `/admin/webmcp` 브라우저 E2E).
 
 ## 13. Fedify 사이드카 연합
 
