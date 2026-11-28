@@ -537,7 +537,10 @@ def test_oidc_revoked_invite_rejected_at_all_stages(test_env):
         # Stage 1: revoked invite rejected at /start
         resp_start_revoked = test_env.client.get("/auth/oidc/google/start?invite=REVSTG1A", follow_redirects=False)
         assert resp_start_revoked.status_code == 410
-        assert resp_start_revoked.json()["error"] == "invitation_revoked"
+        assert 'data-auth-message="invitation_revoked"' in resp_start_revoked.text
+        resp_start_revoked_json = test_env.client.get("/auth/oidc/google/start?invite=REVSTG1A", headers={"Accept": "application/json"}, follow_redirects=False)
+        assert resp_start_revoked_json.status_code == 410
+        assert resp_start_revoked_json.json()["error"] == "invitation_revoked"
 
         # Stage 2: start active invite, revoke before /callback
         resp_start_2 = test_env.client.get("/auth/oidc/google/start?invite=REVSTG2B", follow_redirects=False)
@@ -560,7 +563,7 @@ def test_oidc_revoked_invite_rejected_at_all_stages(test_env):
             email_verified=True,
             display_name="Revoked Two",
         )
-        resp_cb_2 = test_env.client.get(f"/auth/oidc/google/callback?state={saved_state_2}&code=mock_code", follow_redirects=False)
+        resp_cb_2 = test_env.client.get(f"/auth/oidc/google/callback?state={saved_state_2}&code=mock_code", headers={"Accept": "application/json"}, follow_redirects=False)
         assert resp_cb_2.status_code == 410
         assert resp_cb_2.json()["error"] == "invitation_revoked"
         assert any("claire_oidc_state=" in h for h in resp_cb_2.headers.get_list("set-cookie"))
@@ -1207,3 +1210,78 @@ def test_idp_signup_writes_the_link_after_the_account_commit(test_env, monkeypat
         assert auth_db.list_completed_redemptions_by_invitations(auth_conn, [inv.id])[inv.id][0]["idp_entry"] == "google"
     finally:
         auth_conn.close()
+
+
+# XI4: failure pages of the callback ------------------------------------------------
+
+
+def _start_flow(env, path: str = "/auth/oidc/google/start") -> str:
+    """Start an IdP flow with a mocked authorization URL and return the saved `state`."""
+    with patch.object(OidcClient, "create_authorization_url", new_callable=AsyncMock) as mock_auth_url:
+        mock_auth_url.return_value = "https://accounts.google.com/o/oauth2/v2/auth?state=mock_state"
+        resp = env.client.get(path, follow_redirects=False)
+    assert resp.status_code == 302, resp.text
+    auth_conn = auth_db.connect_auth_db(auth_db.auth_db_path(env.settings.data_dir))
+    try:
+        return str(auth_conn.execute("SELECT state FROM oidc_states WHERE key = ?", (env.client.cookies.get("claire_oidc_state"),)).fetchone()["state"])
+    finally:
+        auth_conn.close()
+
+
+def test_callback_cancel_at_the_idp_returns_to_login_with_a_notice(test_env):
+    """XI4 (XF6): `error=access_denied` is a cancel by the person. Claire returns to `/login` and shows a notice from its catalog."""
+    state = _start_flow(test_env)
+    resp = test_env.client.get(f"/auth/oidc/google/callback?state={state}&error=access_denied&error_description=SECRET-IDP-TEXT", follow_redirects=False)
+    assert resp.status_code == 303
+    assert resp.headers["location"] == "/login?notice=idp_cancelled"
+    page = test_env.client.get("/login?notice=idp_cancelled")
+    assert page.status_code == 200
+    assert 'data-login-notice="idp_cancelled"' in page.text
+    assert "data-login-notice" not in test_env.client.get("/login?notice=not_in_the_list").text
+
+
+def test_callback_failures_show_a_page_without_the_idp_text(test_env, caplog):
+    """XI4 (XF6, XF8): a browser gets a localized page with a next step; the error text of the IdP and of the token check goes to the log only; a JSON client gets the error code."""
+    from claire.api.oidc import OidcUnsupportedAlgorithmError, OidcVerificationError
+
+    auth_conn = auth_db.connect_auth_db(auth_db.auth_db_path(test_env.settings.data_dir))
+    try:
+        auth_db.create_invitation(auth_conn, code="XK4CDE2M", max_uses=2, expires_in=3600, created_by=1)
+    finally:
+        auth_conn.close()
+
+    # 1. An error of the IdP that is not a cancel.
+    state = _start_flow(test_env)
+    with caplog.at_level("WARNING", logger="claire.api.idp"):
+        resp = test_env.client.get(f"/auth/oidc/google/callback?state={state}&error=server_error&error_description=SECRET-IDP-TEXT", follow_redirects=False)
+    assert resp.status_code == 400
+    assert 'data-auth-message="idp_error"' in resp.text and 'href="/login"' in resp.text
+    assert "SECRET-IDP-TEXT" not in resp.text
+    assert "SECRET-IDP-TEXT" in caplog.text
+    assert any("claire_oidc_state=" in h for h in resp.headers.get_list("set-cookie"))
+
+    # 2. An HS256 ID token (Authentik without a signing key), in a signup flow: the page tells the cause and returns to the invitation.
+    state = _start_flow(test_env, "/auth/oidc/google/start?invite=XK4CDE2M")
+    with patch.object(OidcClient, "exchange_code", new_callable=AsyncMock, return_value={"id_token": "x.y.z"}), patch.object(OidcClient, "verify_id_token", new_callable=AsyncMock, side_effect=OidcUnsupportedAlgorithmError("HS256")):
+        resp = test_env.client.get(f"/auth/oidc/google/callback?state={state}&code=c", follow_redirects=False)
+    assert resp.status_code == 400
+    assert 'data-auth-message="unsupported_id_token_algorithm"' in resp.text
+    assert "RS256" in resp.text and 'href="/invite/XK4CDE2M"' in resp.text
+
+    # 3. A failed token check: no text of the exception on the page; the JSON answer has the code only.
+    for headers, expect_json in (({}, False), ({"Accept": "application/json"}, True)):
+        state = _start_flow(test_env)
+        with patch.object(OidcClient, "exchange_code", new_callable=AsyncMock, return_value={"id_token": "x.y.z"}), patch.object(OidcClient, "verify_id_token", new_callable=AsyncMock, side_effect=OidcVerificationError("Nonce mismatch: SECRET-CHECK-TEXT")):
+            resp = test_env.client.get(f"/auth/oidc/google/callback?state={state}&code=c", headers=headers, follow_redirects=False)
+        assert resp.status_code == 400
+        assert "SECRET-CHECK-TEXT" not in resp.text
+        if expect_json:
+            assert resp.json() == {"error": "oidc_verification_failed"}
+        else:
+            assert 'data-auth-message="oidc_verification_failed"' in resp.text
+
+    # 4. A callback without the state cookie.
+    test_env.client.cookies.delete("claire_oidc_state")
+    resp = test_env.client.get("/auth/oidc/google/callback?state=unknown&code=c", follow_redirects=False)
+    assert resp.status_code == 400
+    assert 'data-auth-message="invalid_callback_parameters"' in resp.text

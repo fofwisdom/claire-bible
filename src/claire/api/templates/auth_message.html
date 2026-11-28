@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="$html_lang">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="robots" content="noindex, nofollow">
+    <title>$title</title>
+    <style>
+      :root { color-scheme: light dark; --bg: #f7f7f5; --fg: #1d1d1b; --muted: #5d5d58; --card: #ffffff; --line: #d9d9d4; --accent: #2f5d8a; }
+      @media (prefers-color-scheme: dark) { :root { --bg: #161615; --fg: #ececea; --muted: #a5a5a0; --card: #20201e; --line: #3a3a37; --accent: #8db6e0; } }
+      * { box-sizing: border-box; }
+      body { margin: 0; background: var(--bg); color: var(--fg); font: 16px/1.6 system-ui, -apple-system, "Noto Sans KR", sans-serif; }
+      main { max-width: 34rem; margin: 0 auto; padding: 2rem 1rem 3rem; }
+      h1 { font-size: 1.5rem; margin: 0 0 1rem; }
+      .card { background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 1.25rem; margin: 0 0 1rem; }
+      .card p { margin: 0 0 .5rem; }
+      .card p:last-child { margin-bottom: 0; }
+      .hint { color: var(--muted); font-size: .875rem; }
+      .next { display: block; width: 100%; padding: .55rem 1rem; text-align: center; text-decoration: none; font-weight: 600; color: var(--fg); background: var(--card); border: 1px solid var(--line); border-radius: 6px; }
+    </style>
+  </head>
+  <body>
+    <main>
+      <h1>$title</h1>
+      <div class="card" role="alert" data-auth-message="$code">
+        <p>$message</p>
+        $detail_html
+      </div>
+      <a class="next" href="$next_href">$next_label</a>
+    </main>
+  </body>
+</html>

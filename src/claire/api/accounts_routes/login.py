@@ -53,6 +53,8 @@ REAUTH_PATH = "/api/auth/reauth"
 _THROTTLE_NAME_MAX = 64
 # Catalog keys of the login messages (I18N design Section 4.2).
 LOGIN_FAILED_KEY = "auth.login.failed"
+# `GET /login?notice=<name>` shows the text of a name in this list only (external IdP completion design XI4). Another value shows nothing.
+LOGIN_NOTICE_KEYS = {"idp_cancelled": "auth.idp.cancelled"}
 LOGIN_THROTTLED_KEY = "auth.login.throttled"
 
 
@@ -139,10 +141,13 @@ def _enabled_idp_links_html(ctx: AccountsContext, *, tx_id: str = "", next_path:
 
 
 def _login_page(*, username: str = "", message: str | None = None, status_code: int = 200,
-                headers: dict[str, str] | None = None, tx_id: str = "", oauth_client_name: str = "", next_path: str = "", idp_links_html: str = "") -> Response:
+                headers: dict[str, str] | None = None, tx_id: str = "", oauth_client_name: str = "", next_path: str = "", idp_links_html: str = "", notice: str = "") -> Response:
     banner_html = ""
+    notice_key = LOGIN_NOTICE_KEYS.get(notice)
+    if notice_key:
+        banner_html = f'<p class="notice" role="status" data-login-notice="{escape(notice)}">{escape(t(notice_key))}</p>'
     if oauth_client_name:
-        banner_html = f'<p class="notice" role="status">{escape(t("auth.login.oauth_banner", client=oauth_client_name))}</p>'
+        banner_html += f'<p class="notice" role="status">{escape(t("auth.login.oauth_banner", client=oauth_client_name))}</p>'
     hidden_parts: list[str] = []
     if tx_id:
         hidden_parts.append(f'<input type="hidden" name="tx" value="{escape(tx_id)}">')
@@ -227,7 +232,7 @@ def routes(ctx: AccountsContext) -> list[Route]:
         next_path = safe_device_next(request.query_params.get("next"))
         if not tx:
             idp_html = await asyncio.to_thread(_enabled_idp_links_html, ctx, next_path=next_path)
-            return _login_page(next_path=next_path, idp_links_html=idp_html)
+            return _login_page(next_path=next_path, idp_links_html=idp_html, notice=request.query_params.get("notice", ""))
         cookie_tx = read_oauth_tx_cookie(request.scope)
         if not cookie_tx or not hmac.compare_digest(cookie_tx, tx):
             idp_html = await asyncio.to_thread(_enabled_idp_links_html, ctx)

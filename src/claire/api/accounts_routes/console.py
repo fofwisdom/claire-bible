@@ -689,6 +689,7 @@ SETTINGS_ACCOUNT_NOTICE_TEXT = {
     "password_not_saved": "console.settings.account.notice.password_not_saved",
     "already_linked": "console.settings.account.notice.already_linked",
     "identity_linked": "console.settings.account.notice.identity_linked",
+    "idp_cancelled": "auth.idp.cancelled",
 }
 
 

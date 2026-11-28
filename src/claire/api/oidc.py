@@ -43,6 +43,14 @@ class OidcVerificationError(OidcError):
     """Exception raised when token verification or claim validation fails."""
 
 
+class OidcUnsupportedAlgorithmError(OidcVerificationError):
+    """The ID token uses a signature algorithm that Claire does not accept. `alg` holds the algorithm name of the token header."""
+
+    def __init__(self, alg: Any) -> None:
+        super().__init__(f"Unsupported algorithm '{alg}' in ID token header")
+        self.alg = str(alg)
+
+
 @dataclass(frozen=True, slots=True)
 class ExternalIdentity:
     """External identity information obtained from an IdP."""
@@ -320,7 +328,7 @@ class OidcClient:
 
         alg = header.get("alg")
         if alg not in ("RS256", "ES256"):
-            raise OidcVerificationError(f"Unsupported algorithm '{alg}' in ID token header")
+            raise OidcUnsupportedAlgorithmError(alg)
 
         kid = header.get("kid")
         jwks = await self.get_jwks(force_refresh=False)
@@ -565,6 +573,7 @@ __all__ = [
     "OidcDiscoveryError",
     "OidcError",
     "OidcTokenError",
+    "OidcUnsupportedAlgorithmError",
     "OidcVerificationError",
     "generate_pkce_pair",
     "jwk_to_public_key",
