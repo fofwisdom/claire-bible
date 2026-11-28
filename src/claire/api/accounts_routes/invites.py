@@ -98,12 +98,15 @@ def _render_invite_html(
     username_value: str | None = None,
     display_name_value: str | None = None,
     idp_links_html: str = "",
+    notice: str = "",
 ) -> str:
     reserved_note = f"<p>{escape(t('auth.invite.reserved', username='@' + info.reserved_username))}</p>" if info.reserved_username else ""
     readonly_attr = ' readonly' if info.reserved_username else ''
     val_username = escape(info.reserved_username) if info.reserved_username else escape(username_value or '')
     val_display_name = escape(display_name_value or '')
     errors_html = error_list([error_message]) if error_message else ""
+    notice_key = INVITE_NOTICE_KEYS.get(notice)
+    notice_html = f'<p class="notice" role="status" data-invite-notice="{escape(notice)}">{escape(t(notice_key))}</p>' if notice_key else ""
     return (
         "<!doctype html>"
         f"<html lang=\"{get_locale()}\">"
@@ -119,6 +122,7 @@ def _render_invite_html(
         "input[type=\"text\"], input[type=\"password\"] { width: 100%; box-sizing: border-box; padding: 8px 10px; margin-top: 4px; font-size: 1rem; border: 1px solid #ccc; border-radius: 4px; }"
         "button { width: 100%; margin-top: 1.5rem; padding: 10px; font-size: 1rem; font-weight: 600; background: #0056b3; color: #fff; border: 0; border-radius: 4px; cursor: pointer; }"
         ".errors { background: #fdf2f2; color: #b91c1c; border: 1px solid #f5c2c2; border-radius: 4px; padding: 10px 14px; margin: 12px 0; list-style: disc inside; font-size: 0.92rem; }"
+        ".notice { border-left: 3px solid #0056b3; padding: 8px 12px; background: #f4f7fb; font-size: 0.92rem; }"
         ".idp-links { margin-top: 1.5rem; padding-top: 1rem; border-top: 1px solid #ddd; }"
         ".idp-links p { margin: 0 0 0.5rem; font-size: 0.9rem; color: #444; }"
         ".idp-btn { display: block; margin-top: 0.5rem; padding: 10px; text-align: center; text-decoration: none; font-weight: 600; color: #222; background: #f4f4f4; border: 1px solid #ccc; border-radius: 4px; }"
@@ -130,6 +134,7 @@ def _render_invite_html(
         f"<h1>{escape(t('auth.invite.title', server=server_name))}</h1>"
         f"<p>{t_code('auth.invite.code', code=code)}</p>"
         f"{reserved_note}"
+        f"{notice_html}"
         f"{errors_html}"
         f"<form method=\"POST\" action=\"/invite/{escape(code)}\">"
         f"<label for=\"username\">USERNAME</label>"
@@ -147,6 +152,10 @@ def _render_invite_html(
         "</body>"
         "</html>"
     )
+
+
+# `GET /invite/{code}?notice=<name>` shows the text of a name in this list only (external IdP completion design XI4). Another value shows nothing.
+INVITE_NOTICE_KEYS = {"idp_cancelled": "auth.idp.cancelled"}
 
 
 def _signup_idp_links_html(ctx: AccountsContext, code: str) -> str:
@@ -241,7 +250,7 @@ def routes(ctx: AccountsContext) -> list[Route]:
 
         server_name = ctx.config.expected_authority or "Claire"
         idp_links_html = await asyncio.to_thread(_signup_idp_links_html, ctx, norm_code)
-        return HTMLResponse(_render_invite_html(info, server_name, norm_code, idp_links_html=idp_links_html), headers=html_headers)
+        return HTMLResponse(_render_invite_html(info, server_name, norm_code, idp_links_html=idp_links_html, notice=request.query_params.get("notice", "")), headers=html_headers)
 
     async def invite_post(request: Request) -> Response:
         if not await asyncio.to_thread(_is_network_mode, ctx):

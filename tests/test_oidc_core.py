@@ -629,3 +629,42 @@ async def test_github_adapter_error_handling() -> None:
             code="expired-code",
             redirect_uri="https://claire.example.com/callback",
         )
+
+
+def _unsigned_token(header: Any, payload: Any) -> str:
+    """A token with the given header and payload and a signature that is not valid."""
+    parts = [base64.urlsafe_b64encode(json.dumps(part).encode("utf-8")).decode("ascii").rstrip("=") for part in (header, payload)]
+    return ".".join([*parts, base64.urlsafe_b64encode(b"not-a-signature").decode("ascii").rstrip("=")])
+
+
+@pytest.mark.asyncio
+async def test_oidc_client_verify_id_token_malformed_input_gives_a_verification_error() -> None:
+    """XI4 (XF8): an HS256 token gives `OidcUnsupportedAlgorithmError` with the algorithm name. A malformed token header, JWKS entry, or JWK gives `OidcVerificationError`, not another exception type."""
+    from claire.api.oidc import OidcUnsupportedAlgorithmError
+
+    priv = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    good_jwk = _rsa_to_jwk(priv.public_key(), kid="k1")
+    jwks: dict[str, Any] = {"keys": ["not-an-object", good_jwk, {"kty": "RSA", "kid": "bad-numbers", "n": "AA", "e": "AA"}]}
+
+    def mock_handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/.well-known/openid-configuration":
+            return httpx.Response(200, json={"issuer": "https://idp.example.com", "jwks_uri": "https://idp.example.com/jwks"})
+        if request.url.path == "/jwks":
+            return httpx.Response(200, json=jwks)
+        return httpx.Response(404)
+
+    provider = IdpProviderMeta(id="test", type="oidc", display_name="Test", client_id="client-target", issuer="https://idp.example.com")
+    oidc = OidcClient(provider=provider, client_secret="secret", http_client=httpx.AsyncClient(transport=httpx.MockTransport(mock_handler)))
+    now = time.time()
+    claims = {"iss": "https://idp.example.com", "sub": "sub-1", "aud": "client-target", "exp": now + 300, "iat": now - 5, "nonce": "n"}
+
+    with pytest.raises(OidcUnsupportedAlgorithmError) as excinfo:
+        await oidc.verify_id_token(_unsigned_token({"alg": "HS256", "typ": "JWT"}, claims), expected_nonce="n")
+    assert excinfo.value.alg == "HS256"
+    with pytest.raises(OidcVerificationError):
+        await oidc.verify_id_token(_unsigned_token(["not", "an", "object"], claims), expected_nonce="n")
+    with pytest.raises(OidcVerificationError):
+        await oidc.verify_id_token(_unsigned_token({"alg": "RS256", "kid": "bad-numbers"}, claims), expected_nonce="n")
+    # The entry that is not an object does not stop the search for the good key.
+    identity = await oidc.verify_id_token(_make_jwt(claims, priv, kid="k1"), expected_nonce="n")
+    assert identity.sub == "sub-1"

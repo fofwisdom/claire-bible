@@ -49,6 +49,7 @@ from ..oidc import (
     GitHubAdapter,
     IdpProviderMeta,
     OidcClient,
+    OidcDiscoveryError,
     OidcError,
     OidcUnsupportedAlgorithmError,
     OidcVerificationError,
@@ -150,13 +151,31 @@ NEXT_SECURITY = ("/account/security", "auth.idp.next.security")
 _FAILURE_HEADERS = {"Cache-Control": "no-store", "X-Robots-Tag": "noindex, nofollow", "Referrer-Policy": "same-origin"}
 
 
-def idp_failure(request: Request, status_code: int, code: str, message_key: str, *, next_step: tuple[str, str] = NEXT_LOGIN, detail_key: str | None = None, **json_extra: Any) -> Response:
+def log_text(value: Any, limit: int = 500) -> str:
+    """A text from the IdP or from an exception, for a log line: cut to `limit` characters and shown with `repr`, so a line break or a control character in it cannot make a second log line."""
+    return repr(str(value)[:limit])
+
+
+def login_next_step(*, tx_id: str | None = None, next_path: str | None = None) -> tuple[str, str]:
+    """The sign-in page as a next step. It keeps the OAuth `tx` or the `/device` destination of the flow that failed."""
+    if tx_id:
+        return (f"/login?tx={quote(tx_id, safe='')}", "auth.idp.next.login")
+    if next_path:
+        return (f"/login?next={quote(next_path, safe='')}", "auth.idp.next.login")
+    return NEXT_LOGIN
+
+
+def invitation_next_step(code: str) -> tuple[str, str]:
+    return (f"/invite/{quote(code, safe='')}", "auth.idp.next.invitation")
+
+
+def idp_failure(request: Request, status_code: int, code: str, message_key: str, *, next_step: tuple[str, str], detail_key: str | None = None, headers: dict[str, str] | None = None, **json_extra: Any) -> Response:
     """The answer for a failure of an IdP flow (completion design XI4): a localized HTML page with a next step for a browser, and `{"error": code}` for a request that asks for JSON.
 
     The answer never holds the error text of the IdP or of the token check: that text goes to the log only.
     """
     if _wants_json(request):
-        return JSONResponse({"error": code, **json_extra}, status_code=status_code, headers={"Cache-Control": "no-store"})
+        return JSONResponse({"error": code, **json_extra}, status_code=status_code, headers={"Cache-Control": "no-store", **(headers or {})})
     next_href, next_label_key = next_step
     detail_html = f'<p class="hint">{escape(t(detail_key))}</p>' if detail_key else ""
     return render_template(
@@ -164,7 +183,7 @@ def idp_failure(request: Request, status_code: int, code: str, message_key: str,
         text={"title": t("auth.idp.error.page_title"), "code": code, "message": t(message_key), "next_href": next_href, "next_label": t(next_label_key)},
         markup={"detail_html": detail_html},
         status_code=status_code,
-        headers=_FAILURE_HEADERS,
+        headers={**_FAILURE_HEADERS, **(headers or {})},
     )
 
 
@@ -568,6 +587,28 @@ def _signup_form(*, username: str, display_name: str, reserved_username: str | N
 
 
 def routes(ctx: AccountsContext) -> list[Route]:
+    def _set_state_cookie(resp: Response, cookie_key: str) -> None:
+        resp.set_cookie(OIDC_COOKIE_NAME, cookie_key, max_age=int(OIDC_STATE_TTL), path=OIDC_COOKIE_PATH, httponly=True, samesite="lax", secure=ctx.config.secure_cookie)
+
+    async def _begin_authorization(request: Request, provider: IdpProviderMeta, *, purpose: auth_db.OidcPurpose, invitation_id: int | None = None, account_id: int | None = None) -> tuple[str, str]:
+        """Build the authorization URL of one IdP flow, then save its state. Return the URL and the key of the state cookie. Raise `OidcError` when the IdP cannot give the authorization endpoint: then no state row stays."""
+        verifier, challenge = generate_pkce_pair()
+        state = secrets.token_urlsafe(32)
+        nonce = secrets.token_urlsafe(32)
+        cookie_key = secrets.token_urlsafe(32)
+        redirect_uri = callback_url(request, ctx, provider.id)
+        client = get_auth_client(provider)
+        if isinstance(client, GitHubAdapter):
+            auth_url = client.create_authorization_url(redirect_uri=redirect_uri, state=state)
+        else:
+            auth_url = await client.create_authorization_url(redirect_uri=redirect_uri, state=state, nonce=nonce, code_challenge=challenge)
+        auth_conn = open_auth_db(ctx)
+        try:
+            auth_db.save_oidc_state(auth_conn, key=cookie_key, provider_id=provider.id, state=state, nonce=nonce, code_verifier=verifier, purpose=purpose, invitation_id=invitation_id, account_id=account_id, expires_at=time.time() + OIDC_STATE_TTL)
+        finally:
+            auth_conn.close()
+        return auth_url, cookie_key
+
     async def oidc_start(request: Request) -> Response:
         provider_id = request.path_params.get("id", "")
         provider = await asyncio.to_thread(find_provider, ctx, provider_id, include_secrets=True)
@@ -575,15 +616,15 @@ def routes(ctx: AccountsContext) -> list[Route]:
             return not_found()
 
         raw_invite = request.query_params.get("invite")
-        purpose = "login"
+        purpose: auth_db.OidcPurpose = "login"
         invitation_id: int | None = None
+        # The next step of a failure page: the page where the person started.
+        next_step = NEXT_LOGIN
 
         if raw_invite:
             is_net = await asyncio.to_thread(_is_network_mode, ctx)
             if not is_net:
                 return not_found()
-            if not provider.allow_signup:
-                return idp_failure(request, 403, "signup_disabled_for_provider", "auth.idp.error.signup_disabled")
 
             ip = client_ip(request, ctx)
             norm_code = normalize_invite_code(raw_invite)
@@ -600,24 +641,27 @@ def routes(ctx: AccountsContext) -> list[Route]:
                 decision = auth_db.check_invite_throttle(auth_conn, ip=ip)
                 if not decision.allowed:
                     delay = retry_after_seconds(decision.retry_after)
-                    return Response("Too Many Requests", status_code=429, headers={"Retry-After": str(delay)})
+                    return idp_failure(request, 429, "too_many_attempts", "auth.idp.error.throttled", next_step=NEXT_LOGIN, headers={"Retry-After": str(delay)})
                 inv = auth_db.get_invitation_by_code(auth_conn, norm_code, check_active=True)
                 purpose = "signup"
                 invitation_id = inv.id
+                next_step = invitation_next_step(norm_code)
             except InviteNotFoundError:
                 auth_db.record_invite_failure(auth_conn, ip=ip)
                 return not_found()
             except InviteInactiveError as exc:
-                return idp_failure(request, 410, f"invitation_{exc.reason}", _invitation_inactive_key(exc.reason), reason=exc.reason)
+                return idp_failure(request, 410, f"invitation_{exc.reason}", _invitation_inactive_key(exc.reason), next_step=NEXT_LOGIN, reason=exc.reason)
             finally:
                 auth_conn.close()
+            if not provider.allow_signup:
+                return idp_failure(request, 403, "signup_disabled_for_provider", "auth.idp.error.signup_disabled", next_step=next_step)
 
         tx_param = request.query_params.get("tx", "").strip() if purpose == "login" else ""
         next_path = safe_device_next(request.query_params.get("next")) if (purpose == "login" and not tx_param) else ""
         if tx_param:
             cookie_tx = read_oauth_tx_cookie(request.scope)
             if not cookie_tx or not hmac.compare_digest(cookie_tx, tx_param):
-                return idp_failure(request, 400, "invalid_oauth_tx", "auth.login.oauth_tx_invalid")
+                return idp_failure(request, 400, "invalid_oauth_tx", "auth.login.oauth_tx_invalid", next_step=NEXT_LOGIN)
 
             def _has_pending_tx() -> bool:
                 db_conn = open_db(ctx)
@@ -627,67 +671,21 @@ def routes(ctx: AccountsContext) -> list[Route]:
                     db_conn.close()
 
             if not await asyncio.to_thread(_has_pending_tx):
-                return idp_failure(request, 400, "invalid_oauth_tx", "auth.login.oauth_tx_invalid")
+                return idp_failure(request, 400, "invalid_oauth_tx", "auth.login.oauth_tx_invalid", next_step=NEXT_LOGIN)
+        if purpose == "login":
+            next_step = login_next_step(tx_id=tx_param, next_path=next_path)
 
-        verifier, challenge = generate_pkce_pair()
-        state = secrets.token_urlsafe(32)
-        nonce = secrets.token_urlsafe(32)
-        cookie_key = secrets.token_urlsafe(32)
-
-        auth_conn = open_auth_db(ctx)
         try:
-            auth_db.save_oidc_state(
-                auth_conn,
-                key=cookie_key,
-                provider_id=provider.id,
-                state=state,
-                nonce=nonce,
-                code_verifier=verifier,
-                purpose=purpose,  # type: ignore[arg-type]
-                invitation_id=invitation_id,
-                account_id=None,
-                expires_at=time.time() + OIDC_STATE_TTL,
-            )
-        finally:
-            auth_conn.close()
-
-        redirect_uri = callback_url(request, ctx, provider.id)
-        client = get_auth_client(provider)
-        try:
-            if isinstance(client, GitHubAdapter):
-                auth_url = client.create_authorization_url(redirect_uri=redirect_uri, state=state)
-            else:
-                auth_url = await client.create_authorization_url(
-                    redirect_uri=redirect_uri,
-                    state=state,
-                    nonce=nonce,
-                    code_challenge=challenge,
-                )
+            auth_url, cookie_key = await _begin_authorization(request, provider, purpose=purpose, invitation_id=invitation_id)
         except OidcError as exc:
-            log.warning("IdP entry %s: the authorization request could not start: %s", provider.id, exc)
-            return idp_failure(request, 502, "idp_unavailable", "auth.idp.error.unavailable")
+            log.warning("IdP entry %s: the authorization request could not start: %s", provider.id, log_text(exc))
+            return idp_failure(request, 502, "idp_unavailable", "auth.idp.error.unavailable", next_step=next_step)
 
         next_cookie_val = _encode_oidc_next_cookie(cookie_key, tx_id=tx_param, next_path=next_path)
         resp = RedirectResponse(auth_url, status_code=302)
-        resp.set_cookie(
-            OIDC_COOKIE_NAME,
-            cookie_key,
-            max_age=int(OIDC_STATE_TTL),
-            path=OIDC_COOKIE_PATH,
-            httponly=True,
-            samesite="lax",
-            secure=ctx.config.secure_cookie,
-        )
+        _set_state_cookie(resp, cookie_key)
         if next_cookie_val:
-            resp.set_cookie(
-                OIDC_NEXT_COOKIE_NAME,
-                next_cookie_val,
-                max_age=int(OIDC_STATE_TTL),
-                path=OIDC_COOKIE_PATH,
-                httponly=True,
-                samesite="lax",
-                secure=ctx.config.secure_cookie,
-            )
+            resp.set_cookie(OIDC_NEXT_COOKIE_NAME, next_cookie_val, max_age=int(OIDC_STATE_TTL), path=OIDC_COOKIE_PATH, httponly=True, samesite="lax", secure=ctx.config.secure_cookie)
         else:
             resp.delete_cookie(OIDC_NEXT_COOKIE_NAME, path=OIDC_COOKIE_PATH)
         return resp
@@ -705,50 +703,14 @@ def routes(ctx: AccountsContext) -> list[Route]:
         if provider is None or not provider.enabled:
             return not_found()
 
-        verifier, challenge = generate_pkce_pair()
-        state = secrets.token_urlsafe(32)
-        nonce = secrets.token_urlsafe(32)
-        cookie_key = secrets.token_urlsafe(32)
-
-        auth_conn = open_auth_db(ctx)
         try:
-            auth_db.save_oidc_state(
-                auth_conn,
-                key=cookie_key,
-                provider_id=provider.id,
-                state=state,
-                nonce=nonce,
-                code_verifier=verifier,
-                purpose="link",
-                invitation_id=None,
-                account_id=principal.account_id,
-                expires_at=time.time() + OIDC_STATE_TTL,
-            )
-        finally:
-            auth_conn.close()
-
-        redirect_uri = callback_url(request, ctx, provider.id)
-        client = get_auth_client(provider)
-        if isinstance(client, GitHubAdapter):
-            auth_url = client.create_authorization_url(redirect_uri=redirect_uri, state=state)
-        else:
-            auth_url = await client.create_authorization_url(
-                redirect_uri=redirect_uri,
-                state=state,
-                nonce=nonce,
-                code_challenge=challenge,
-            )
+            auth_url, cookie_key = await _begin_authorization(request, provider, purpose="link", account_id=principal.account_id)
+        except OidcError as exc:
+            log.warning("IdP entry %s: the authorization request of a link could not start: %s", provider.id, log_text(exc))
+            return json_error(502, "idp_unavailable")
 
         resp = JSONResponse({"authorization_url": auth_url})
-        resp.set_cookie(
-            OIDC_COOKIE_NAME,
-            cookie_key,
-            max_age=int(OIDC_STATE_TTL),
-            path=OIDC_COOKIE_PATH,
-            httponly=True,
-            samesite="lax",
-            secure=ctx.config.secure_cookie,
-        )
+        _set_state_cookie(resp, cookie_key)
         return resp
 
     async def oidc_callback(request: Request) -> Response:
@@ -757,13 +719,14 @@ def routes(ctx: AccountsContext) -> list[Route]:
             resp.delete_cookie(OIDC_NEXT_COOKIE_NAME, path=OIDC_COOKIE_PATH)
             return resp
 
-        def _fail(status_code: int, code: str, message_key: str, *, next_step: tuple[str, str] = NEXT_LOGIN, detail_key: str | None = None, **json_extra: Any) -> Response:
+        def _fail(status_code: int, code: str, message_key: str, *, next_step: tuple[str, str], detail_key: str | None = None, **json_extra: Any) -> Response:
             return _clear_oidc_cookies(idp_failure(request, status_code, code, message_key, next_step=next_step, detail_key=detail_key, **json_extra))
 
         provider_id = request.path_params.get("id", "")
         provider = await asyncio.to_thread(find_provider, ctx, provider_id, include_secrets=True)
         if provider is None or not provider.enabled:
-            return not_found()
+            # The 404 that hides which IdP entries exist. A flow that the administrator disabled in its middle leaves no cookie.
+            return _clear_oidc_cookies(not_found())
 
         cookie_key = request.cookies.get(OIDC_COOKIE_NAME)
         raw_next_cookie = request.cookies.get(OIDC_NEXT_COOKIE_NAME)
@@ -772,7 +735,7 @@ def routes(ctx: AccountsContext) -> list[Route]:
         idp_error = request.query_params.get("error")
 
         if not cookie_key or not query_state or not (query_code or idp_error):
-            return _fail(400, "invalid_callback_parameters", "auth.idp.error.session")
+            return _fail(400, "invalid_callback_parameters", "auth.idp.error.session", next_step=NEXT_LOGIN)
 
         auth_conn = open_auth_db(ctx)
         try:
@@ -780,26 +743,30 @@ def routes(ctx: AccountsContext) -> list[Route]:
                 state_record = auth_db.consume_oidc_state(auth_conn, key=cookie_key, state=query_state)
             except auth_db.OidcStateError as exc:
                 log.info("IdP entry %s: callback with a state that is not valid: %s", provider.id, exc)
-                return _fail(400, "invalid_oidc_state", "auth.idp.error.session")
+                return _fail(400, "invalid_oidc_state", "auth.idp.error.session", next_step=NEXT_LOGIN)
 
             if state_record.provider_id != provider.id:
-                return _fail(400, "provider_mismatch", "auth.idp.error.session")
+                return _fail(400, "provider_mismatch", "auth.idp.error.session", next_step=NEXT_LOGIN)
 
-            # The next step of a failure page: the page where the person started this flow.
-            next_step = NEXT_LOGIN
+            # The next step of a failure page: the page where the person started this flow. A sign-in keeps its OAuth `tx` or `/device` destination.
+            expected_tx, expected_next = _decode_oidc_next_cookie(raw_next_cookie, cookie_key)
+            next_step = login_next_step(tx_id=expected_tx, next_path=expected_next)
             if state_record.purpose == "link":
                 next_step = NEXT_SECURITY
             elif state_record.purpose == "signup" and state_record.invitation_id is not None:
                 inv_for_next = auth_db.get_invitation_by_id(auth_conn, state_record.invitation_id)
                 if inv_for_next is not None and inv_for_next.code:
-                    next_step = (f"/invite/{quote(inv_for_next.code, safe='')}", "auth.idp.next.invitation")
+                    next_step = invitation_next_step(inv_for_next.code)
 
             if idp_error:
                 # The error text of the IdP goes to the log only (finding XF6).
-                log.warning("IdP entry %s returned error=%r description=%r (purpose %s)", provider.id, idp_error[:200], (request.query_params.get("error_description") or "")[:500], state_record.purpose)
+                log.warning("IdP entry %s returned error=%s description=%s (purpose %s)", provider.id, log_text(idp_error, 200), log_text(request.query_params.get("error_description") or ""), state_record.purpose)
                 if idp_error == "access_denied":
-                    # The person cancelled at the IdP: back to the page of the start, with a notice.
-                    return _clear_oidc_cookies(RedirectResponse(f"{next_step[0]}?notice=idp_cancelled", status_code=303))
+                    # The person cancelled at the IdP, or the IdP refused the request: back to the page of the start, with a notice.
+                    if _wants_json(request):
+                        return _fail(400, "idp_cancelled", "auth.idp.cancelled", next_step=next_step)
+                    separator = "&" if "?" in next_step[0] else "?"
+                    return _clear_oidc_cookies(RedirectResponse(f"{next_step[0]}{separator}notice=idp_cancelled", status_code=303))
                 return _fail(400, "idp_error", "auth.idp.error.idp_error", next_step=next_step)
             if not query_code:
                 return _fail(400, "invalid_callback_parameters", "auth.idp.error.session", next_step=next_step)
@@ -822,10 +789,17 @@ def routes(ctx: AccountsContext) -> list[Route]:
                     identity = await client.verify_id_token(str(id_token), expected_nonce=state_record.nonce)
             except OidcUnsupportedAlgorithmError as exc:
                 # Authentik without a signing key signs with HS256 (finding XF8): the page tells the cause.
-                log.warning("IdP entry %s: the ID token has the algorithm %s, which Claire does not accept. Select a signing key (RS256 or ES256) in the IdP.", provider.id, exc.alg)
+                log.warning("IdP entry %s: the ID token has the algorithm %s, which Claire does not accept. Select a signing key (RS256 or ES256) in the IdP.", provider.id, log_text(exc.alg, 40))
                 return _fail(400, "unsupported_id_token_algorithm", "auth.idp.error.signing_key", next_step=next_step, detail_key="auth.idp.error.signing_key_detail")
+            except OidcDiscoveryError as exc:
+                log.warning("IdP entry %s: Claire cannot read the discovery document or the keys of the IdP: %s", provider.id, log_text(exc))
+                return _fail(502, "idp_unavailable", "auth.idp.error.unavailable", next_step=next_step)
             except OidcError as exc:
-                log.warning("IdP entry %s: OIDC authentication failure: %s", provider.id, exc)
+                log.warning("IdP entry %s: OIDC authentication failure: %s", provider.id, log_text(exc))
+                return _fail(400, "oidc_verification_failed", "auth.idp.error.verification", next_step=next_step)
+            except Exception:
+                # A malformed answer of the IdP that the token check did not expect: the person still gets a page, and the log has the cause.
+                log.exception("IdP entry %s: the token exchange or the ID token check failed with an error that was not expected", provider.id)
                 return _fail(400, "oidc_verification_failed", "auth.idp.error.verification", next_step=next_step)
 
             if state_record.purpose == "link":
@@ -838,7 +812,7 @@ def routes(ctx: AccountsContext) -> list[Route]:
                 finally:
                     link_conn.close()
                 if link_status is None or link_status[0] != "active":
-                    return _fail(403, "account_not_active", "auth.idp.error.account_not_active")
+                    return _fail(403, "account_not_active", "auth.idp.error.account_not_active", next_step=NEXT_LOGIN)
 
                 existing = auth_db.find_account_identity(auth_conn, iss=identity.iss, sub=identity.sub)
                 if existing is not None:
@@ -869,13 +843,12 @@ def routes(ctx: AccountsContext) -> list[Route]:
             elif state_record.purpose == "login":
                 existing = auth_db.find_account_identity(auth_conn, iss=identity.iss, sub=identity.sub)
                 if existing is None:
-                    return _fail(403, "invite_required", "auth.invite.required", detail_key="auth.invite.required_detail", message=t("auth.invite.required"))
+                    return _fail(403, "invite_required", "auth.invite.required", next_step=next_step, detail_key="auth.invite.required_detail", message=t("auth.invite.required"))
 
-                expected_tx, expected_next = _decode_oidc_next_cookie(raw_next_cookie, cookie_key)
                 if expected_tx:
                     cookie_tx = read_oauth_tx_cookie(request.scope)
                     if not cookie_tx or not hmac.compare_digest(cookie_tx, expected_tx):
-                        return _fail(403, "invalid_oauth_tx", "auth.login.oauth_tx_invalid")
+                        return _fail(403, "invalid_oauth_tx", "auth.login.oauth_tx_invalid", next_step=NEXT_LOGIN)
 
                 conn = open_db(ctx)
                 try:
@@ -885,14 +858,14 @@ def routes(ctx: AccountsContext) -> list[Route]:
                     except Exception:
                         account = None
                     if account is None or account.status != "active":
-                        return _fail(403, "account_not_active", "auth.idp.error.account_not_active")
+                        return _fail(403, "account_not_active", "auth.idp.error.account_not_active", next_step=next_step)
 
                     mode = store.server_mode()
                     redirect_path = account_home_path(mode, account.username)
                     status_code = 302
                     if expected_tx:
                         if not dbm.bind_oauth_pending_request_account(conn, expected_tx, account.id):
-                            return _fail(400, "invalid_oauth_tx", "auth.login.oauth_tx_invalid")
+                            return _fail(400, "invalid_oauth_tx", "auth.login.oauth_tx_invalid", next_step=NEXT_LOGIN)
                         redirect_path = f"/oauth/authorize?tx={quote(expected_tx, safe='')}"
                         status_code = 303
                     elif expected_next:
@@ -915,17 +888,17 @@ def routes(ctx: AccountsContext) -> list[Route]:
 
             elif state_record.purpose == "signup":
                 if state_record.invitation_id is None:
-                    return _fail(400, "missing_invitation_binding", "auth.idp.error.session")
+                    return _fail(400, "missing_invitation_binding", "auth.idp.error.session", next_step=NEXT_LOGIN)
 
                 existing = auth_db.find_account_identity(auth_conn, iss=identity.iss, sub=identity.sub)
                 if existing is not None:
-                    return _fail(409, "identity_already_linked", "auth.idp.error.has_account")
+                    return _fail(409, "identity_already_linked", "auth.idp.error.has_account", next_step=NEXT_LOGIN)
 
                 inv = auth_db.get_invitation_by_id(auth_conn, state_record.invitation_id)
                 if inv is None:
                     return _clear_oidc_cookies(not_found())
                 if inv.status != "active":
-                    return _fail(410, f"invitation_{inv.status}", _invitation_inactive_key(inv.status), reason=inv.status)
+                    return _fail(410, f"invitation_{inv.status}", _invitation_inactive_key(inv.status), next_step=NEXT_LOGIN, reason=inv.status)
 
                 signup_token = create_signup_token(
                     ctx,
@@ -941,7 +914,7 @@ def routes(ctx: AccountsContext) -> list[Route]:
                 return _clear_oidc_cookies(signup_resp)
 
             else:
-                return _fail(400, "unsupported_purpose", "auth.idp.error.session")
+                return _fail(400, "unsupported_purpose", "auth.idp.error.session", next_step=NEXT_LOGIN)
 
         finally:
             auth_conn.close()
@@ -958,7 +931,7 @@ def routes(ctx: AccountsContext) -> list[Route]:
             auth_conn.close()
 
     def _signup_token_failure(request: Request) -> Response:
-        resp = idp_failure(request, 400, "invalid_or_expired_signup_token", "auth.idp.error.session")
+        resp = idp_failure(request, 400, "invalid_or_expired_signup_token", "auth.idp.error.session", next_step=NEXT_LOGIN)
         clear_signup_cookie(resp)
         return resp
 
@@ -1023,7 +996,7 @@ def routes(ctx: AccountsContext) -> list[Route]:
 
         def _flow_failure(status_code: int, code: str, message_key: str, **json_extra: Any) -> Response:
             """A failure that the form cannot repair: the signup token is of no more use."""
-            resp = idp_failure(request, status_code, code, message_key, **json_extra)
+            resp = idp_failure(request, status_code, code, message_key, next_step=NEXT_LOGIN, **json_extra)
             clear_signup_cookie(resp)
             return resp
 

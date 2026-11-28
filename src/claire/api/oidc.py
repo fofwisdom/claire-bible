@@ -119,9 +119,8 @@ def verify_signature(
     key: rsa.RSAPublicKey | ec.EllipticCurvePublicKey | dict[str, Any],
 ) -> None:
     """Verify a cryptographic signature using an RSA or EC public key."""
-    pub_key = jwk_to_public_key(key) if isinstance(key, dict) else key
-
     try:
+        pub_key = jwk_to_public_key(key) if isinstance(key, dict) else key
         if alg == "RS256":
             if not isinstance(pub_key, rsa.RSAPublicKey):
                 raise OidcVerificationError("RS256 algorithm requires an RSA public key")
@@ -325,14 +324,21 @@ class OidcClient:
             signature_bytes = _base64url_decode(signature_b64)
         except Exception as err:
             raise OidcVerificationError(f"Failed to decode ID token segments: {err}") from err
+        if not isinstance(header, dict) or not isinstance(payload, dict):
+            raise OidcVerificationError("ID token header and payload must be JSON objects")
 
         alg = header.get("alg")
         if alg not in ("RS256", "ES256"):
             raise OidcUnsupportedAlgorithmError(alg)
 
         kid = header.get("kid")
+
+        def _key_objects(jwks_doc: dict[str, Any]) -> list[dict[str, Any]]:
+            raw_keys = jwks_doc.get("keys", [])
+            return [k for k in raw_keys if isinstance(k, dict)] if isinstance(raw_keys, list) else []
+
         jwks = await self.get_jwks(force_refresh=False)
-        keys = jwks.get("keys", [])
+        keys = _key_objects(jwks)
 
         target_key: dict[str, Any] | None = None
         if kid is not None:
@@ -343,7 +349,7 @@ class OidcClient:
             if target_key is None:
                 # Force refresh JWKS once on missing kid
                 jwks = await self.get_jwks(force_refresh=True)
-                for k in jwks.get("keys", []):
+                for k in _key_objects(jwks):
                     if k.get("kid") == kid:
                         target_key = k
                         break
@@ -356,7 +362,7 @@ class OidcClient:
                 target_key = matching[0]
             elif not matching:
                 jwks = await self.get_jwks(force_refresh=True)
-                matching = [k for k in jwks.get("keys", []) if k.get("kty") == expected_kty]
+                matching = [k for k in _key_objects(jwks) if k.get("kty") == expected_kty]
                 if len(matching) == 1:
                     target_key = matching[0]
                 elif not matching:

@@ -33,7 +33,7 @@
 | `src/claire/api/security.py` | 자격증명 검증과 `Principal` 배정, 라우트 접근 규칙, 실패 제한용 클라이언트 IP | `ROUTE_POLICY`, `AuthenticationMiddleware`, `_Credential`, `_bind_account`, `client_ip`, `parse_trusted_proxies` |
 | `src/claire/api/oidc.py` | OIDC 코어 클라이언트, GitHub 어댑터, PKCE S256 및 JWK 서명 검증 | `OidcClient`, `GitHubAdapter`, `generate_pkce_pair`, `verify_pkce`, `ExternalIdentity`, `OidcUnsupportedAlgorithmError` |
 | `src/claire/api/accounts_routes/` | 계정 라우트(`setup.py`, `login.py`, `admin.py`, `me.py`, `invites.py`, `keys.py`, `server.py`, `idp.py`), 통합 콘솔(`console.py`, `console_syndication_panels.py`)과 공용 헬퍼(`common.py`) | `build_account_routes`, `prepare_auth_db`, `require_recent_auth`, `same_origin`, `console.routes`, `SETTINGS_ACCOUNT_NOTICE_TEXT`, `build_syndication_section` |
-| `src/claire/api/templates/` | `setup.html`, `login.html`, `console_shell.html`(`/admin/*`·`/account/*`·`/settings/*`·`/moderation/*` 공용 셸), `partials/settings_syndication/*.html`(`/settings/*` 신디케이션 섹션과 `/account/mcp`·`/account/webmcp` 본문) | `$이름` 자리채움(`common.render_template`) |
+| `src/claire/api/templates/` | `setup.html`, `login.html`, `auth_message.html`(외부 IdP 흐름의 실패 페이지, §10), `idp_signup.html`(IdP 가입 양식 `/auth/oidc/signup`, §10), `console_shell.html`(`/admin/*`·`/account/*`·`/settings/*`·`/moderation/*` 공용 셸), `partials/settings_syndication/*.html`(`/settings/*` 신디케이션 섹션과 `/account/mcp`·`/account/webmcp` 본문) | `$이름` 자리채움(`common.render_template`) |
 | `src/bible/static/js/console_account.js` | `/account/profile`의 USERNAME·표시 이름·프로필 공개 스위치·언어, `/account/security`의 본인 확인·비밀번호·외부 신원, `/account/providers`의 추출 모드·개인 키 양식 (`GET /me`는 `/account/profile`로 가는 302) | `PATCH /api/me`, `POST /api/auth/reauth`, `POST /api/me/password`, `POST /api/me/username` 호출 |
 | `src/bible/static/js/console_invites.js` | `/account/invites` 화면 컨트롤러(초대 발급, 목록/더 보기, 가입 링크 복사 및 fallback, 즉시 폐기). `/admin/*` 링크·`console_admin.js`·`console.js.admin.*` 없음 | `/api/invites` 호출 |
 | `src/bible/static/js/console_admin.js` | `/admin/*` 및 `/moderation/{oversight,themes}` 화면 컨트롤러와 단계 인증 모달. 관리자 섹션 응답에만 싣는다 | `/api/admin/*`, `/api/auth/reauth` 호출 |
@@ -496,19 +496,20 @@
   - `GitHubAdapter`: OAuth 2.0 흐름(인가 URL, access_token 교환, `GET /user`의 숫자 `id`를 `sub`로 사용, `GET /user/emails`의 primary & verified 이메일 확인).
 - **[코드] 상태 교환 및 재생 방지**: `oidc_states` 테이블에 10분 만료로 `key`, `state`, `nonce`, `code_verifier`, `purpose`, `invitation_id`, `account_id`를 보관하며, `consume_oidc_state`로 1회 조회 즉시 원자적으로 삭제한다.
 - **[코드] 초대에 묶인 IdP 가입 (XI5)**: 초대 페이지 `/invite/{code}`는 `enabled`이고 `allow_signup`인 IdP 항목마다 버튼(`data-invite-idp`, `/auth/oidc/{id}/start?invite={code}`)을 그린다. 콜백은 초대를 미리 차감하지 않고 유효성만 확인한 뒤 10분 만료의 암호화된 가입 토큰(AES-GCM, AAD `claire:signup_token`: `invitation_id`, IdP 항목, `iss`, `sub`, 이메일, 표시 이름)을 HttpOnly 쿠키 `claire_oidc_signup`(`Path=/auth/oidc/signup`, `SameSite=Lax`, 10분)에 넣고 `303 /auth/oidc/signup`으로 보낸다. 토큰은 URL에 없으므로 브라우저 기록과 접근 로그에 남지 않는다(결함 XF11). `GET`·`HEAD`·`POST /auth/oidc/signup`은 public, 네트워크 모드 전용이고 `POST`는 본문 형식과 관계없이 동일 origin을 확인한다. 양식(`templates/idp_signup.html`)은 USERNAME과 표시 이름을 받는다(초대가 USERNAME을 예약했으면 그 값으로 고정). 양식 칸의 오류(USERNAME 규칙·예약·퇴역·사용 중, 표시 이름, 예약 USERNAME 불일치)는 브라우저에 같은 양식을 오류 문구와 입력값과 함께 400으로 다시 보이고, JSON 클라이언트에는 `{"error": <코드>}`를 낸다(XI4). 양식으로 고칠 수 없는 실패(토큰 만료 `invalid_or_expired_signup_token`, 초대 비활성 410, 신원이 이미 연결됨 409)는 XI4의 페이지를 내고 가입 쿠키를 지운다. 성공하면 최종 트랜잭션에서 `redeem_invitation_atomic`으로 초대를 차감하고 계정을 만든 뒤 연결을 쓰고(아래 XI3), owner 세션을 발급하고 가입 쿠키를 지운다. 옛 `/invite/complete`는 별칭 없이 없앴다(404).
-- **[코드] 실패 응답 (XI4)**: `/auth/oidc/{id}/start`와 `/auth/oidc/{id}/callback`의 실패는 `idp_failure`가 만든다. 브라우저에는 지역화한 HTML 페이지(`templates/auth_message.html`, `data-auth-message="<코드>"`, 다음 단계 링크 하나)를, JSON을 요청한 클라이언트(`Accept: application/json` 또는 `?json=1`)에는 `{"error": <코드>}`를 낸다. IdP가 준 오류 문구와 토큰 검증 예외 문구는 로그(`claire.api.idp`)에만 남고 응답에는 없다. 다음 단계 링크는 흐름을 시작한 곳이다: 로그인은 `/login`, 연결은 `/account/security`, 초대 가입은 `/invite/{code}`.
+- **[코드] 실패 응답 (XI4)**: `/auth/oidc/{id}/start`, `/auth/oidc/{id}/callback`, `/auth/oidc/signup`의 실패는 `idp_failure`가 만든다(존재를 숨기는 404 `Not Found`는 예외다: 모르는 IdP 항목, 싱글 모드, 틀린 초대 코드). 브라우저에는 지역화한 HTML 페이지(`templates/auth_message.html`, `data-auth-message="<코드>"`, 다음 단계 링크 하나, 스크립트 없음)를, JSON을 요청한 클라이언트(`Accept: application/json` 또는 `?json=1`)에는 `{"error": <코드>}`(초대 비활성은 `reason`, `invite_required`는 `message`도)를 낸다. IdP가 준 오류 문구와 토큰 검증 예외 문구는 로그(`claire.api.idp`)에만 남고 응답에는 없다. 로그에는 `log_text`(길이 제한, `repr`)로 넣어서 줄바꿈으로 가짜 로그 줄을 만들 수 없다. 다음 단계 링크(`next_step`, 기본값 없는 필수 인자)는 흐름을 시작한 곳이다: 로그인은 `/login`(OAuth `tx`나 `/device` 목적지가 있으면 `/login?tx=…`·`/login?next=…`), 연결은 `/account/security`, 초대 가입은 `/invite/{code}`. state를 읽기 전의 실패와 가입을 끝낼 수 없는 실패(신원에 이미 계정이 있음, 초대 비활성)는 `/login`이다. 세 시작 경로는 `_begin_authorization`을 함께 쓴다: 인가 URL을 먼저 만들고 그 뒤에 state를 저장하므로, IdP에 닿지 못한 시작은 state 행을 남기지 않는다.
 
   | 상황 | 응답 |
   | :--- | :--- |
-  | IdP가 `error=access_denied`를 돌려줌(사람이 취소) | 303 `<다음 단계>?notice=idp_cancelled` (`/login`과 `/account/security`가 안내문을 그린다) |
+  | IdP가 `error=access_denied`를 돌려줌(사람이 취소했거나 IdP가 거부) | 303 `<다음 단계>?notice=idp_cancelled` (`/login`, `/account/security`, `/invite/{code}`가 허용 목록의 안내문을 그린다). JSON 클라이언트는 400 `idp_cancelled` |
   | IdP가 다른 `error=`를 돌려줌 | 400 `idp_error` |
-  | state 쿠키·`state`·`code`가 없음, state가 만료·불일치, IdP 항목 불일치 | 400 `invalid_callback_parameters`, `invalid_oidc_state`, `provider_mismatch` |
+  | state 쿠키·`state`·`code`가 없음, state가 만료·불일치, IdP 항목 불일치, state에 계정·초대 묶음이 없음 | 400 `invalid_callback_parameters`, `invalid_oidc_state`, `provider_mismatch`, `missing_account_binding`, `missing_invitation_binding`, `unsupported_purpose` |
   | ID 토큰 알고리즘이 RS256·ES256이 아님(서명 키가 없는 Authentik의 HS256, 결함 XF8) | 400 `unsupported_id_token_algorithm`: "IdP에서 서명 키를 선택하라"는 관리자 안내 포함 (`OidcUnsupportedAlgorithmError`) |
-  | 토큰 교환·ID 토큰 검증 실패 | 400 `oidc_verification_failed` |
-  | 인가 요청을 시작할 때 discovery 실패 | 502 `idp_unavailable` |
+  | 토큰 교환·ID 토큰 검증 실패(예상하지 못한 예외 포함) | 400 `oidc_verification_failed` |
+  | discovery·JWKS를 읽지 못함(시작과 콜백 모두. 연결 시작 `POST /api/me/identities/oidc/{id}/start`는 JSON) | 502 `idp_unavailable` |
+  | 초대 코드 시도 제한 | 429 `too_many_attempts`와 `Retry-After` |
   | 연결: 신원이 다른 계정에 연결됨 | 409 `identity_already_linked` |
   | 로그인: 연결 없는 신원 | 403 `invite_required` |
-  | 로그인: 계정이 `active`가 아님 | 403 `account_not_active` |
+  | 로그인·연결: 계정이 `active`가 아님 | 403 `account_not_active` |
   | 로그인: OAuth `tx` 불일치 | 403 또는 400 `invalid_oauth_tx` |
   | 가입: 신원에 이미 계정이 있음 | 409 `identity_already_linked` |
   | 가입: 초대가 만료·소진·폐기됨, 이 IdP 항목이 가입을 허용하지 않음 | 410 `invitation_<사유>`, 403 `signup_disabled_for_provider` |

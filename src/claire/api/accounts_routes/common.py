@@ -440,7 +440,7 @@ def render_template(
     if "<!-- __COMMON_INGEST_MODALS__ -->" in body:
         ingest_rendered = _TRANSLATION_SLOT.sub(lambda m: escape(t(m.group(1), **tx)), web_ui.render_ingest_modals_html())
         body = body.replace("<!-- __COMMON_INGEST_MODALS__ -->", ingest_rendered)
-    include_script = name not in ("login.html", "setup.html")
+    include_script = name not in ("login.html", "setup.html", "auth_message.html", "idp_signup.html")
     body = web_ui.inject_favicon_head_tags(body, include_pwa_register=include_script)
     response = HTMLResponse(body, status_code=status_code)
     response.headers["Cache-Control"] = "no-store"

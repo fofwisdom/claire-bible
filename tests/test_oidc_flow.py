@@ -1453,3 +1453,66 @@ def test_idp_signup_link_conflict_keeps_its_answer_when_the_account_delete_fails
         assert auth_db.get_invitation_by_id(auth_conn, inv.id).uses_count == 0
     finally:
         auth_conn.close()
+
+
+def test_idp_flow_failures_keep_the_place_of_the_start(test_env):
+    """XI4: the next step of a failure is the page where the person started; a cancel shows a notice there; a JSON client gets a code; a start that cannot reach the IdP leaves no state row."""
+    from claire.api.oidc import OidcDiscoveryError
+
+    auth_conn = auth_db.connect_auth_db(auth_db.auth_db_path(test_env.settings.data_dir))
+    try:
+        auth_db.create_invitation(auth_conn, code="NXTCDE2K", max_uses=2, expires_in=3600, created_by=1)
+    finally:
+        auth_conn.close()
+
+    def _state_rows() -> int:
+        conn = auth_db.connect_auth_db(auth_db.auth_db_path(test_env.settings.data_dir))
+        try:
+            return int(conn.execute("SELECT COUNT(*) FROM oidc_states").fetchone()[0])
+        finally:
+            conn.close()
+
+    # 1. The IdP is not reachable at the start of a signup: 502 page with the link back to the invitation, and no state row.
+    with patch.object(OidcClient, "create_authorization_url", new_callable=AsyncMock, side_effect=OidcDiscoveryError("connection refused\nFAKE LOG LINE")):
+        resp = test_env.client.get("/auth/oidc/google/start?invite=NXTCDE2K", follow_redirects=False)
+    assert resp.status_code == 502
+    assert 'data-auth-message="idp_unavailable"' in resp.text and 'href="/invite/NXTCDE2K"' in resp.text
+    assert _state_rows() == 0
+
+    # 2. A cancel in a signup returns to the invitation, which shows the notice.
+    state = _start_flow(test_env, "/auth/oidc/google/start?invite=NXTCDE2K")
+    resp = test_env.client.get(f"/auth/oidc/google/callback?state={state}&error=access_denied", follow_redirects=False)
+    assert resp.status_code == 303
+    assert resp.headers["location"] == "/invite/NXTCDE2K?notice=idp_cancelled"
+    assert any(h.startswith("claire_oidc_state=") for h in resp.headers.get_list("set-cookie"))
+    assert _state_rows() == 0
+    assert 'data-invite-notice="idp_cancelled"' in test_env.client.get("/invite/NXTCDE2K?notice=idp_cancelled").text
+    assert "data-invite-notice" not in test_env.client.get("/invite/NXTCDE2K?notice=other").text
+
+    # 3. A JSON client gets an error code for a cancel, not a redirect.
+    state = _start_flow(test_env)
+    resp = test_env.client.get(f"/auth/oidc/google/callback?state={state}&error=access_denied", headers={"Accept": "application/json"}, follow_redirects=False)
+    assert resp.status_code == 400
+    assert resp.json() == {"error": "idp_cancelled"}
+
+    # 4. A sign-in that came from `/device` keeps that destination in the next step.
+    state = _start_flow(test_env, "/auth/oidc/google/start?next=/device")
+    resp = test_env.client.get(f"/auth/oidc/google/callback?state={state}&error=server_error", follow_redirects=False)
+    assert resp.status_code == 400
+    assert 'href="/login?next=%2Fdevice"' in resp.text
+
+    # 5. An error of the token check that is not an OIDC error still gives the page, and the IdP not reachable in the callback gives 502.
+    for side_effect, status, code in ((AttributeError("'list' object has no attribute 'get'"), 400, "oidc_verification_failed"), (OidcDiscoveryError("timeout"), 502, "idp_unavailable")):
+        state = _start_flow(test_env)
+        with patch.object(OidcClient, "exchange_code", new_callable=AsyncMock, side_effect=side_effect):
+            resp = test_env.client.get(f"/auth/oidc/google/callback?state={state}&code=c", follow_redirects=False)
+        assert resp.status_code == status
+        assert f'data-auth-message="{code}"' in resp.text
+        assert "pwa-register" not in resp.text
+
+    # 6. The start of a link when the IdP is not reachable: a JSON error for the console, not a 500.
+    _login_admin(test_env)
+    with patch.object(OidcClient, "create_authorization_url", new_callable=AsyncMock, side_effect=OidcDiscoveryError("timeout")):
+        resp = test_env.client.post("/api/me/identities/oidc/google/start", headers=_SAME_ORIGIN)
+    assert resp.status_code == 502
+    assert resp.json() == {"error": "idp_unavailable"}
