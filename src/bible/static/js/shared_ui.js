@@ -204,13 +204,21 @@
     body.className = "claire-field";
     body.innerHTML =
       '<p class="claire-hint">' + esc(t("kb.ui.step_up_hint", null, "Confirm your current session or enter your account password to authorize this sensitive action.")) + "</p>" +
-      '<div class="claire-field">' +
+      '<div class="claire-field" data-reauth-password>' +
       '<label class="claire-field-label" for="claire-stepup-pw">' + esc(t("kb.ui.step_up_password", null, "Account password (leave empty if passwordless session)")) + "</label>" +
       '<input id="claire-stepup-pw" name="password" type="password" class="claire-input" autocomplete="current-password" aria-invalid="false" required/>' +
-      '<span class="claire-error" id="claire-stepup-err" hidden></span>' +
-      "</div>";
+      "</div>" +
+      // On a console page, ClaireConsoleUI puts one button for each linked IdP of the account here, and hides the password field of an account with no usable password (step-up through the IdP).
+      '<div class="console-actions" data-reauth-idps hidden></div>' +
+      '<span class="claire-error" id="claire-stepup-err" hidden></span>';
     pwInput = body.querySelector("#claire-stepup-pw");
     errEl = body.querySelector("#claire-stepup-err");
+    var consoleUi = root.ClaireConsoleUI;
+    var passwordUsable = true;
+    if (consoleUi && typeof consoleUi.mountReauth === "function") {
+      consoleUi.mountReauth(body);
+      passwordUsable = consoleUi.reauthOptions().password;
+    }
 
     return openDialog({
       title: t("kb.ui.step_up_title", null, "Recent authentication required"),
@@ -222,7 +230,9 @@
           ev.preventDefault();
           if (submitBtn) submitBtn.click();
         });
-        if (pwInput) pwInput.focus();
+        // With no usable password the dialog has no password step: the IdP buttons are the way.
+        if (!passwordUsable && submitBtn) submitBtn.hidden = true;
+        if (pwInput && passwordUsable) pwInput.focus();
       },
       onSubmit: function (_dlg, _b, submitBtn) {
         if (submitBtn) submitBtn.disabled = true;

@@ -379,3 +379,5 @@ body[data-active-area] dialog.claire-dlg .claire-btn.sec { background: var(--sec
 body[data-active-area] dialog.claire-dlg .claire-btn.danger { border-color: var(--danger); background: var(--danger); color: #fff; }
 body[data-active-area] dialog.claire-dlg .claire-btn.danger:hover:not(:disabled) { filter: brightness(1.06); background: var(--danger); border-color: var(--danger); }
 body[data-active-area] dialog.claire-dlg .claire-btn-sm { min-height: 0; padding: 0.25rem 0.5625rem; font-size: 0.75rem; }
+/* Step-up through an external IdP: an element that console_ui.js hides stays hidden, also when its class sets a display value (.console-field, .pref-btn, .console-actions). */
+[data-reauth-password][hidden], [data-reauth-idps][hidden] { display: none; }

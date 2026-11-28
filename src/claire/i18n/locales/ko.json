@@ -1274,6 +1274,7 @@
   "console.usage.ingests": "오늘 적재 건수 ({day} UTC) / 상한",
   "console.usage.tokens_own": "이번 달 LLM 토큰 ({period} UTC), 개인 키",
   "console.reauth.no_password_hint": "이 계정에는 아직 비밀번호가 없습니다. 로그인 링크로 방금 들어온 세션은 15분 동안 본인 확인을 대신합니다. 시간이 지났으면 새 로그인 링크로 다시 로그인하세요.",
+  "console.reauth.idp_hint": "이 계정에는 쓸 수 있는 비밀번호가 없습니다. 외부 IdP 버튼으로 본인 확인을 하세요. 확인은 15분 동안 유효합니다.",
   "console.reauth.form_title": "본인 확인 (단계 인증)",
   "console.reauth.form_hint": "USERNAME 변경, 비밀번호 변경, 외부 계정 연결·해제, API 키 등록·삭제는 15분 안에 본인 확인을 해야 합니다.",
   "console.settings.account.current_password": "현재 비밀번호",

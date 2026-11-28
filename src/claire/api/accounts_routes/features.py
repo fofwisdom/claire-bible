@@ -49,6 +49,7 @@ from .common import (
     not_found,
     open_auth_db,
     open_db,
+    reauth_options,
     require_recent_auth,
     t_code,
 )
@@ -667,15 +668,16 @@ def _reauth_html(ctx: AccountsContext, account_id: int) -> str:
     auth = open_auth_db(ctx)
     try:
         # A password is of use only when no trusted IdP entry manages the sign-in of the account (external IdP completion design XD4).
-        has_pw = auth_db.usable_password(auth, ctx.data_dir or ctx.auth_db_file.parent.parent, account_id)
+        options = reauth_options(auth, ctx.data_dir or ctx.auth_db_file.parent.parent, account_id)
     finally:
         auth.close()
+    has_pw = options["password"]
     if not has_pw:
         return console_card(
             escape(t("console.reauth.submit")),
             REAUTH_IDPS_SLOT_HTML,
             icon="lock",
-            hint_html=escape(t("console.reauth.feature_no_password_hint")),
+            hint_html=escape(t("console.reauth.idp_hint") if options["idps"] else t("console.reauth.feature_no_password_hint")),
             extra_class="card",
             aria_label=t("console.reauth.submit"),
             attrs={"data-feature-reauth": "none"},

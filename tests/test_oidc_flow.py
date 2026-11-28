@@ -2196,3 +2196,56 @@ def test_admin_idp_entry_check(test_env, monkeypatch):
     github = test_env.client.post("/api/admin/idp/github/check", headers=_SAME_ORIGIN).json()
     assert github["type"] == "github" and "issuer" not in github
     assert test_env.client.post("/api/admin/idp/unknown/check", headers=_SAME_ORIGIN).status_code == 404
+
+
+def test_step_up_through_the_idp_limits(test_env):
+    """XI6 (review): the return path cannot leave the console in an encoded form; `auth_time` must be a real time near now; only a cookie session of scope `owner` starts and finishes the flow; the return path is bound to the state of this browser."""
+    from claire.api.accounts_routes.idp import reauth_return_path
+
+    for bad in ("/account/%2e%2e/login", "/account/.%2e/logout", "/account/x#frag", "/account/한글", "/account/a%2f..%2fb/../c", "/account/x|tx:1", "/accountx/y"):
+        assert reauth_return_path(bad) == "/account/security", bad
+    for good in ("/account", "/account/security?notice=x", "/admin/idp", "/support/bundles?kb=1&reauth=done"):
+        assert reauth_return_path(good) == good
+
+    member_id, member = _reauth_member(test_env, "reauth_limits", "reauth-limits-sub")
+    for auth_time in (time.time() + 3600, float("inf"), float("nan"), time.time() - 600):
+        state, _kwargs = _start_reauth(test_env, member, "/account/security")
+        resp = _finish_reauth(member, state, ExternalIdentity(iss="https://accounts.google.com", sub="reauth-limits-sub", auth_time=auth_time))
+        assert resp.status_code == 403 and 'data-auth-message="reauth_not_fresh"' in resp.text, auth_time
+
+    # The return path of another state key is not used.
+    state, _kwargs = _start_reauth(test_env, member, "/settings/reader")
+    member.cookies.set("claire_oidc_next", "another-state-key|return:/admin/idp", domain="127.0.0.1", path="/auth/oidc")
+    resp = _finish_reauth(member, state, ExternalIdentity(iss="https://accounts.google.com", sub="reauth-limits-sub", auth_time=time.time()))
+    assert resp.status_code == 303 and resp.headers["location"] == "/account/security?reauth=done"
+
+    # A session with the scope `readonly` of the same account cannot finish the flow of the owner session.
+    state, _kwargs = _start_reauth(test_env, member, "/account/security")
+    conn = dbm.connect_existing(test_env.settings.db_file)
+    try:
+        readonly_token = accounts_store.create_account_session(conn, account_id=member_id, scope="readonly")
+    finally:
+        conn.close()
+    member.cookies.set("claire_session", readonly_token, domain="127.0.0.1", path="/")
+    resp = _finish_reauth(member, state, ExternalIdentity(iss="https://accounts.google.com", sub="reauth-limits-sub", auth_time=time.time()))
+    assert resp.status_code == 403 and 'data-auth-message="step_up_requires_session"' in resp.text
+    # A session that is not a cookie session of scope `owner` cannot start the flow.
+    assert member.post("/api/auth/reauth/oidc/google/start", json={}, headers=_SAME_ORIGIN).status_code in (403, 404)
+
+
+def test_step_up_places_for_an_account_with_no_password(test_env):
+    """XI6 (review): each step-up form of a page has the place of the IdP buttons, and the hint of an account with no password and a linked IdP tells to use the IdP."""
+    _member_id, member = _reauth_member(test_env, "reauth_places", "reauth-places-sub")
+    security = member.get("/account/security").text
+    assert security.count("data-reauth-idps") >= 2  # the card of the page and the dialog of the shell
+    assert "Confirm your identity with the external IdP button" in security
+    profile = member.get("/account/profile").text
+    assert 'data-reauth-mode="idp"' in profile
+
+    # The forms of the administrator pages that ask for the password also have the place.
+    _login_admin(test_env)
+    server_page = test_env.client.get("/admin/server").text
+    assert "data-mode-switch-reauth" in server_page and server_page.split("data-mode-switch-reauth", 1)[1].split("</form>", 1)[0].count("data-reauth-idps") == 1
+    assert 'data-reauth-mode="password"' in test_env.client.get("/account/profile").text
+    css = test_env.client.get("/static/css/console_ui.css").text
+    assert "[data-reauth-password][hidden], [data-reauth-idps][hidden] { display: none; }" in css

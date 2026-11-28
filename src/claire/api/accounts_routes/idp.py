@@ -19,13 +19,14 @@ import hashlib
 import hmac
 import json
 import logging
+import math
 import re
 import secrets
 import sqlite3
 import threading
 import time
 from typing import Any
-from urllib.parse import quote, urlencode, urlsplit, urlunsplit
+from urllib.parse import quote, unquote, urlencode, urlsplit, urlunsplit
 
 import httpx
 from starlette.requests import Request
@@ -61,7 +62,6 @@ from ..oidc import (
 )
 from ...i18n import t
 from .common import (
-    SESSION_CHANNELS,
     AccountsContext,
     client_ip,
     cookie_session_token,
@@ -121,12 +121,14 @@ REAUTH_RETURN_DEFAULT = "/account/security"
 def reauth_return_path(raw: Any) -> str:
     """The path to which a step-up through the IdP returns: a same-origin path of a console page, with its query. Each other value becomes `/account/security`."""
     value = raw if isinstance(raw, str) else ""
-    if not value or len(value) > 512 or any(ord(ch) < 0x21 or ord(ch) == 0x7F for ch in value) or "\\" in value or "|" in value:
+    # Printable ASCII only (a browser sends the path percent-encoded), and no character that has a meaning in the cookie (`|`), in a URL (`#`, `\\`), or in a header.
+    if not value or len(value) > 512 or any(ord(ch) < 0x21 or ord(ch) > 0x7E for ch in value) or any(ch in value for ch in "\\|#"):
         return REAUTH_RETURN_DEFAULT
     parts = urlsplit(value)
-    if parts.scheme or parts.netloc or parts.fragment or not value.startswith("/") or value.startswith("//"):
+    if parts.scheme or parts.netloc or not value.startswith("/") or value.startswith("//"):
         return REAUTH_RETURN_DEFAULT
-    if "/../" in parts.path or parts.path.endswith("/..") or "/./" in parts.path:
+    # A dot segment, also in its percent-encoded form, lets a browser leave the console prefix.
+    if any(unquote(segment) in (".", "..") or "/" in unquote(segment) or "\\" in unquote(segment) for segment in parts.path.split("/")):
         return REAUTH_RETURN_DEFAULT
     if not any(parts.path == prefix.rstrip("/") or parts.path.startswith(prefix) for prefix in REAUTH_RETURN_PREFIXES):
         return REAUTH_RETURN_DEFAULT
@@ -247,6 +249,12 @@ _OIDC_CLIENTS_LOCK = threading.Lock()
 def _client_cache_key(provider: IdpProviderMeta) -> tuple[Any, ...]:
     secret_hash = hashlib.sha256((provider.client_secret or "").encode("utf-8")).hexdigest()
     return (provider.type, provider.display_name, provider.client_id, provider.enabled, provider.allow_signup, provider.issuer, provider.scopes, provider.hosted_domain, provider.tenant_id, secret_hash)
+
+
+def forget_auth_client(entry_id: str) -> None:
+    """Drop the cached client of one IdP entry: the next request makes a new one and reads the discovery document again."""
+    with _OIDC_CLIENTS_LOCK:
+        _OIDC_CLIENTS.pop(entry_id, None)
 
 
 def get_auth_client(provider: IdpProviderMeta) -> OidcClient | GitHubAdapter:
@@ -792,7 +800,8 @@ def routes(ctx: AccountsContext) -> list[Route]:
         """Start a step-up through the IdP (completion design Section 12.3): the IdP asks the person to sign in again, and the callback marks the session as authenticated now."""
         principal = request_principal(request)
         account_id = principal.account_id
-        if principal.channel not in SESSION_CHANNELS or account_id is None or principal.scope != "owner":
+        # The callback marks the session of the browser cookie, so only a cookie session can start the flow.
+        if principal.channel != "cookie" or account_id is None or principal.scope != "owner":
             return json_error(403, "step_up_requires_session")
         body = await read_json_body(request)
         return_path = reauth_return_path(body.get("return_to"))
@@ -921,6 +930,8 @@ def routes(ctx: AccountsContext) -> list[Route]:
                 return _fail(502, "idp_unavailable", "auth.idp.error.unavailable", next_step=next_step)
             except OidcError as exc:
                 log.warning("IdP entry %s: OIDC authentication failure: %s", provider.id, log_text(exc))
+                # The IdP can have new endpoints or keys: the next request reads its discovery document again.
+                forget_auth_client(provider.id)
                 return _fail(400, "oidc_verification_failed", "auth.idp.error.verification", next_step=next_step)
             except Exception:
                 # A malformed answer of the IdP that the token check did not expect: the person still gets a page, and the log has the cause.
@@ -1020,7 +1031,8 @@ def routes(ctx: AccountsContext) -> list[Route]:
                 if existing is None or existing.account_id != state_record.account_id:
                     return _fail(403, "reauth_identity_mismatch", "auth.idp.error.reauth_identity", next_step=next_step)
                 state_created_at = state_record.expires_at - OIDC_STATE_TTL
-                if identity.auth_time is None or identity.auth_time < state_created_at - REAUTH_AUTH_TIME_LEEWAY:
+                # `auth_time` must be a real time between the start of this request and now, with the leeway on the two sides.
+                if identity.auth_time is None or not math.isfinite(identity.auth_time) or identity.auth_time < state_created_at - REAUTH_AUTH_TIME_LEEWAY or identity.auth_time > time.time() + REAUTH_AUTH_TIME_LEEWAY:
                     log.warning("IdP entry %s: step-up refused: auth_time %r is not after the start of the request. The IdP did not make the person sign in again.", provider.id, identity.auth_time)
                     return _fail(403, "reauth_not_fresh", "auth.idp.error.reauth_not_fresh", next_step=next_step)
                 session_token = cookie_session_token(request)

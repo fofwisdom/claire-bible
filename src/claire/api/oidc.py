@@ -294,6 +294,9 @@ class OidcClient:
         if self.provider.hosted_domain:
             params["hd"] = self.provider.hosted_domain
         if extra_params:
+            reserved = set(params) & set(extra_params)
+            if reserved:
+                raise ValueError(f"extra_params cannot replace protocol parameters: {sorted(reserved)}")
             params.update(extra_params)
 
         url_parts = urlparse(str(auth_endpoint))

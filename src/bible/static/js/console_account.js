@@ -396,7 +396,7 @@
         return request("POST", "/api/me/username", { username: value });
       };
       return submit().then(function (r) {
-        if (!r.ok && r.status === 401 && r.body && r.body.error === "reauth_required" && form.getAttribute("data-reauth-mode") === "password") {
+        if (!r.ok && r.status === 401 && r.body && r.body.error === "reauth_required" && form.getAttribute("data-reauth-mode") !== "session") {
           return openStepUpDialog({
             text: tr("console.js.account.stepup.username_text"),
             confirm: tr("console.js.account.stepup.username_confirm")

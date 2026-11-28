@@ -46,6 +46,7 @@ from .common import (
 )
 from .console import ADMIN_SPEC_BY_SLUG, _language_list_labels, _render_console_section
 from .console_ui import (
+    REAUTH_IDPS_SLOT_HTML,
     console_actions,
     console_card,
     console_field,
@@ -166,8 +167,9 @@ def _render_server_tier_section(state: dict[str, Any]) -> str:
     )
     reauth_form = (
         '<form class="tier-form" data-server-tier-reauth hidden>'
-        + console_field(t("console.admin.tier.reauth"), '<input type="password" name="password" class="pref-input" autocomplete="current-password" required>')
-        + console_actions(f'<button type="submit" class="pref-btn pref-btn-accent">{escape(t("console.reauth.submit"))}</button>')
+        + console_field(t("console.admin.tier.reauth"), '<input type="password" name="password" class="pref-input" autocomplete="current-password" required>', attrs={"data-reauth-password": True})
+        + console_actions(f'<button type="submit" class="pref-btn pref-btn-accent" data-reauth-password>{escape(t("console.reauth.submit"))}</button>')
+        + REAUTH_IDPS_SLOT_HTML
         + console_result(attrs={"data-server-tier-reauth-result": True})
         + "</form>"
     )
@@ -312,8 +314,9 @@ def _render_server_html(
     mode_reauth_form = (
         '<form class="mode-form" data-mode-switch-reauth hidden>'
         + f'<p class="hint">{escape(t("console.admin.server.reauth_hint"))}</p>'
-        + console_field(t("console.settings.account.password"), '<input type="password" name="password" class="pref-input" autocomplete="current-password" required>')
-        + f'<button type="submit" class="pref-btn pref-btn-accent">{escape(t("console.admin.server.reauth_submit"))}</button>'
+        + console_field(t("console.settings.account.password"), '<input type="password" name="password" class="pref-input" autocomplete="current-password" required>', attrs={"data-reauth-password": True})
+        + f'<button type="submit" class="pref-btn pref-btn-accent" data-reauth-password>{escape(t("console.admin.server.reauth_submit"))}</button>'
+        + REAUTH_IDPS_SLOT_HTML
         + console_result(attrs={"data-mode-switch-reauth-result": True})
         + "</form>"
     )

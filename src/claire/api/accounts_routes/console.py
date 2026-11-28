@@ -928,14 +928,24 @@ def _settings_usage_stats_html(usage: dict[str, Any], *, admin_viewer: bool, inc
     )
 
 
-def _settings_reauth_form_html(*, has_password: bool, form_id: str) -> str:
+def _account_has_reauth_idp(ctx: AccountsContext, account_id: int) -> bool:
+    """True when the account can do step-up through a linked IdP (an enabled `oidc` IdP entry serves one of its links)."""
+    auth = open_auth_db(ctx)
+    try:
+        return bool(reauth_options(auth, ctx.data_dir or ctx.auth_db_file.parent.parent, account_id)["idps"])
+    finally:
+        auth.close()
+
+
+def _settings_reauth_form_html(*, has_password: bool, has_idp: bool, form_id: str) -> str:
     if not has_password:
         return console_card(
             escape(t("console.reauth.submit")),
             REAUTH_IDPS_SLOT_HTML,
             id=form_id,
             icon="lock",
-            hint_html=escape(t("console.reauth.no_password_hint")),
+            # With a linked IdP the buttons below confirm the identity. With no password and no IdP only a new sign-in does.
+            hint_html=escape(t("console.reauth.idp_hint") if has_idp else t("console.reauth.no_password_hint")),
             aria_label=t("console.reauth.submit"),
             attrs={"data-settings-reauth": "none"},
         )
@@ -1051,7 +1061,8 @@ def _account_profile_body(
             id="settings-username",
             icon="id",
             aria_label=t("console.settings.account.username_title"),
-            attrs={"data-settings-form": "username", "data-reauth-mode": "password" if has_password else "session"},
+            # The step-up dialog of the USERNAME change opens when the account has a password ("password") or a linked IdP ("idp"). With neither, only a new sign-in confirms the identity ("session").
+            attrs={"data-settings-form": "username", "data-reauth-mode": "password" if has_password else ("idp" if _account_has_reauth_idp(ctx, account.id) else "session")},
         )
 
     display_name_body = (
@@ -1171,7 +1182,7 @@ def _account_security_body(
     )
     body = (
         f"{notice_html}"
-        + _settings_reauth_form_html(has_password=has_password, form_id="settings-account-reauth")
+        + _settings_reauth_form_html(has_password=has_password, has_idp=_account_has_reauth_idp(ctx, account.id), form_id="settings-account-reauth")
         + (
             # An account that a trusted IdP entry manages has no password form (XD4): the card tells through which IdP it signs in.
             console_card(
@@ -1494,7 +1505,7 @@ def _account_providers_body(
     body = (
         effective
         + _key_card(keys_routes.list_meta(ctx, account.id), admin_viewer=admin_viewer)
-        + _settings_reauth_form_html(has_password=has_password, form_id="settings-keys-reauth")
+        + _settings_reauth_form_html(has_password=has_password, has_idp=_account_has_reauth_idp(ctx, account.id), form_id="settings-keys-reauth")
         + audit
     )
     return body, {"keys_mode": "byok", "has_password": has_password}
