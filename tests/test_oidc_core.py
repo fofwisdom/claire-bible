@@ -708,3 +708,56 @@ async def test_oidc_core_issuer_of_discovery_strict_email_and_session_claims() -
     discovery_issuer["value"] = "https://other.example.com"
     with pytest.raises(OidcDiscoveryError, match="issuer mismatch"):
         await _client().get_discovery_doc()
+
+
+@pytest.mark.asyncio
+async def test_logout_token_check() -> None:
+    """XI10 (OpenID Connect Back-Channel Logout 1.0 Section 2.6): a signed logout token of the IdP gives its claims; each broken rule gives `OidcVerificationError`."""
+    from claire.api.oidc import BACKCHANNEL_LOGOUT_EVENT, LogoutClaims
+
+    priv = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    other = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    jwk = _rsa_to_jwk(priv.public_key(), kid="k1")
+
+    def mock_handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/.well-known/openid-configuration":
+            return httpx.Response(200, json={"issuer": "https://idp.example.com", "jwks_uri": "https://idp.example.com/jwks", "end_session_endpoint": "https://idp.example.com/logout"})
+        if request.url.path == "/jwks":
+            return httpx.Response(200, json={"keys": [jwk]})
+        return httpx.Response(404)
+
+    provider = IdpProviderMeta(id="test", type="oidc", display_name="Test", client_id="client-target", issuer="https://idp.example.com")
+    oidc = OidcClient(provider=provider, client_secret="secret", http_client=httpx.AsyncClient(transport=httpx.MockTransport(mock_handler)))
+    assert await oidc.get_end_session_endpoint() == "https://idp.example.com/logout"
+
+    now = time.time()
+    good = {"iss": "https://idp.example.com", "aud": ["client-target", "other"], "iat": now - 5, "exp": now + 120, "jti": "jti-1", "sid": "session-9", "sub": "sub-1", "events": {BACKCHANNEL_LOGOUT_EVENT: {}}}
+
+    claims = await oidc.verify_logout_token(_make_jwt(good, priv, kid="k1"))
+    assert claims == LogoutClaims(iss="https://idp.example.com", sub="sub-1", sid="session-9", jti="jti-1", iat=good["iat"], exp=good["exp"])
+    by_sub = await oidc.verify_logout_token(_make_jwt({k: v for k, v in good.items() if k not in ("sid", "exp")} | {"aud": "client-target"}, priv, kid="k1"))
+    assert (by_sub.sid, by_sub.sub, by_sub.exp) == (None, "sub-1", None)
+
+    def _without(*keys: str) -> dict[str, Any]:
+        return {k: v for k, v in good.items() if k not in keys}
+
+    bad_tokens = {
+        "issuer": _make_jwt(dict(good, iss="https://evil.example.com"), priv, kid="k1"),
+        "audience": _make_jwt(dict(good, aud="another-client"), priv, kid="k1"),
+        "iat missing": _make_jwt(_without("iat"), priv, kid="k1"),
+        "iat old": _make_jwt(dict(good, iat=now - 600), priv, kid="k1"),
+        "iat future": _make_jwt(dict(good, iat=now + 600), priv, kid="k1"),
+        "expired": _make_jwt(dict(good, exp=now - 120), priv, kid="k1"),
+        "no event": _make_jwt(dict(good, events={"other": {}}), priv, kid="k1"),
+        "events not an object": _make_jwt(dict(good, events=[BACKCHANNEL_LOGOUT_EVENT]), priv, kid="k1"),
+        "nonce": _make_jwt(dict(good, nonce="n"), priv, kid="k1"),
+        "no sid and no sub": _make_jwt(_without("sid", "sub"), priv, kid="k1"),
+        "no jti": _make_jwt(_without("jti"), priv, kid="k1"),
+        "signature of another key": _make_jwt(good, other, kid="k1"),
+        "HS256": _unsigned_token({"alg": "HS256"}, good),
+        "not a token": "not-a-token",
+    }
+    for name, token in bad_tokens.items():
+        with pytest.raises(OidcVerificationError):
+            await oidc.verify_logout_token(token)
+        assert name

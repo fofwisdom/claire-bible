@@ -25,7 +25,7 @@ import sqlite3
 import threading
 import time
 from typing import Any
-from urllib.parse import quote, urlsplit
+from urllib.parse import quote, urlencode, urlsplit, urlunsplit
 
 from starlette.requests import Request
 from starlette.responses import JSONResponse, RedirectResponse, Response
@@ -46,6 +46,8 @@ from ...store import db as dbm
 from ...store.secrets import get_secret_service
 from ..namespace import account_home_path
 from ..oidc import (
+    LOGOUT_TOKEN_IAT_WINDOW,
+    LOGOUT_TOKEN_LEEWAY,
     ExternalIdentity,
     GitHubAdapter,
     IdpProviderMeta,
@@ -98,6 +100,10 @@ OIDC_COOKIE_NAME = "claire_oidc_state"
 OIDC_NEXT_COOKIE_NAME = "claire_oidc_next"
 OIDC_COOKIE_PATH = "/auth/oidc"
 OIDC_STATE_TTL = 600.0  # 10 minutes
+# A logout token is a small signed token: a longer value is not one.
+LOGOUT_TOKEN_MAX_LENGTH = 16384
+# The fixed maximum age of a browser session that came from a sign-in through an IdP (XA5): 12 hours. The session does not renew past it; the person signs in through the IdP again.
+IDP_SESSION_MAX_AGE_SECONDS = 43200.0
 # A step-up through the IdP needs an `auth_time` that is not earlier than the start of the request minus this leeway (clock difference between Claire and the IdP).
 REAUTH_AUTH_TIME_LEEWAY = 60.0
 SIGNUP_TOKEN_AAD = b"claire:signup_token"
@@ -276,8 +282,10 @@ def create_signup_token(
     sub: str,
     email: str | None,
     display_name: str | None,
+    pending_key: str | None,
     now: float | None = None,
 ) -> str:
+    """The encrypted signup token of the cookie `claire_oidc_signup`. `pending_key` names the row of `idp_pending_signups` that holds the tokens of the IdP sign-in (None: no such row)."""
     current_ts = time.time() if now is None else now
     payload = {
         "invitation_id": invitation_id,
@@ -286,6 +294,7 @@ def create_signup_token(
         "sub": sub,
         "email": email,
         "display_name": display_name,
+        "pending": pending_key,
         "exp": current_ts + SIGNUP_TOKEN_TTL,
     }
     raw = json.dumps(payload, separators=(",", ":")).encode("utf-8")
@@ -679,6 +688,46 @@ def _render_admin_idp_section_html(providers: list[IdpProviderMeta], public_orig
     return summary_card + cards_host + registry_card + policy_card + sim_card
 
 
+async def rp_logout_url(ctx: AccountsContext, session_token: str, *, origin: str) -> str | None:
+    """End the IdP side of a Claire logout (RP-initiated logout, XA8). Delete the IdP session record of the browser session and return the end-session URL of its IdP entry, with `id_token_hint`, `post_logout_redirect_uri`, and `client_id`. None when the session did not come from an IdP sign-in, or its IdP entry has no `end_session_endpoint` (GitHub): then the logout is the normal one."""
+
+    def _take() -> auth_db.IdpSessionRecord | None:
+        conn = open_db(ctx)
+        try:
+            nonce = accounts_store.session_nonce(conn, session_token)
+        finally:
+            conn.close()
+        if nonce is None:
+            return None
+        auth_conn = open_auth_db(ctx)
+        try:
+            return auth_db.take_idp_session(auth_conn, nonce)
+        finally:
+            auth_conn.close()
+
+    record = await asyncio.to_thread(_take)
+    if record is None:
+        return None
+    provider = await asyncio.to_thread(find_provider, ctx, record.provider_id, include_secrets=True)
+    if provider is None or not provider.enabled or provider.type != "oidc":
+        return None
+    client = get_auth_client(provider)
+    if isinstance(client, GitHubAdapter):
+        return None
+    try:
+        endpoint = await client.get_end_session_endpoint()
+    except OidcError as exc:
+        log.warning("IdP entry %s: the logout at the IdP did not start (the discovery document is not readable): %s", provider.id, log_text(exc))
+        return None
+    if endpoint is None:
+        return None
+    params = {"post_logout_redirect_uri": f"{origin.rstrip('/')}/login", "client_id": provider.client_id}
+    if record.id_token:
+        params["id_token_hint"] = record.id_token
+    parts = urlsplit(endpoint)
+    return urlunsplit(parts._replace(query="&".join(part for part in (parts.query, urlencode(params)) if part)))
+
+
 def set_signup_cookie(response: Response, ctx: AccountsContext, token: str) -> None:
     response.set_cookie(SIGNUP_COOKIE_NAME, token, max_age=int(SIGNUP_TOKEN_TTL), path=SIGNUP_PATH, httponly=True, samesite="lax", secure=ctx.config.secure_cookie)
 
@@ -830,6 +879,35 @@ def routes(ctx: AccountsContext) -> list[Route]:
         _set_state_cookie(resp, cookie_key)
         return resp
 
+    def _secret_service() -> Any:
+        return get_secret_service((ctx.data_dir or ctx.auth_db_file.parent.parent) / "auth" / "master.key")
+
+    def _issue_idp_session(conn: sqlite3.Connection, auth_conn: sqlite3.Connection, request: Request, *, account_id: int, provider: IdpProviderMeta, iss: str, sub: str, sid: str | None, id_token: str) -> str:
+        """Make the owner session of a sign-in through an IdP: it has the fixed maximum age of XA5, and auth.db records its IdP side (`idp_sessions`) for the logout in the two directions (XD3)."""
+        now = time.time()
+        session_token = accounts_store.create_account_session(conn, account_id=account_id, scope="owner", replace_token=cookie_session_token(request), now=now, max_age_seconds=IDP_SESSION_MAX_AGE_SECONDS)
+        auth_db.record_idp_session(auth_conn, session_nonce=session_token, account_id=account_id, provider_id=provider.id, iss=iss, sub=sub, sid=sid, id_token=id_token, expires_at=now + IDP_SESSION_MAX_AGE_SECONDS, now=now)
+        return session_token
+
+    def _signup_redirect(auth_conn: sqlite3.Connection, provider: IdpProviderMeta, identity: ExternalIdentity, *, invitation_id: int | None, id_token: str) -> Response:
+        """Send a verified identity with no account to the signup form: the signup token goes in the cookie, and the tokens of the IdP sign-in stay on the server until the submit."""
+        pending_key = secrets.token_urlsafe(32)
+        auth_db.save_pending_signup(auth_conn, pending_key, {"id_token": id_token, "sid": identity.sid}, expires_at=time.time() + SIGNUP_TOKEN_TTL, secret_service=_secret_service())
+        signup_token = create_signup_token(
+            ctx,
+            invitation_id=invitation_id,
+            provider_id=provider.id,
+            iss=identity.iss,
+            sub=identity.sub,
+            email=identity.email,
+            # A name claim that is not a valid display name (too long, control characters) does not go into the token: the person types a name.
+            display_name=identity.display_name if validate_display_name(identity.display_name) is not None else None,
+            pending_key=pending_key,
+        )
+        resp = RedirectResponse(SIGNUP_PATH, status_code=303)
+        set_signup_cookie(resp, ctx, signup_token)
+        return resp
+
     async def reauth_oidc_start(request: Request) -> Response:
         """Start a step-up through the IdP (completion design Section 12.3): the IdP asks the person to sign in again, and the callback marks the session as authenticated now."""
         principal = request_principal(request)
@@ -938,6 +1016,8 @@ def routes(ctx: AccountsContext) -> list[Route]:
             redirect_uri = callback_url(request, ctx, provider.id)
             client = get_auth_client(provider)
 
+            # The ID token of this sign-in: the `id_token_hint` of a later RP-initiated logout. GitHub has none.
+            id_token = ""
             try:
                 if isinstance(client, GitHubAdapter):
                     identity = await client.exchange_code_and_get_identity(code=query_code, redirect_uri=redirect_uri)
@@ -947,10 +1027,11 @@ def routes(ctx: AccountsContext) -> list[Route]:
                         redirect_uri=redirect_uri,
                         code_verifier=state_record.code_verifier,
                     )
-                    id_token = token_data.get("id_token")
-                    if not id_token:
+                    raw_id_token = token_data.get("id_token")
+                    if not isinstance(raw_id_token, str) or not raw_id_token:
                         raise OidcVerificationError("Missing id_token in token response")
-                    identity = await client.verify_id_token(str(id_token), expected_nonce=state_record.nonce)
+                    identity = await client.verify_id_token(raw_id_token, expected_nonce=state_record.nonce)
+                    id_token = raw_id_token
             except OidcUnsupportedAlgorithmError as exc:
                 # Authentik without a signing key signs with HS256 (finding XF8): the page tells the cause.
                 log.warning("IdP entry %s: the ID token has the algorithm %s, which Claire does not accept. Select a signing key (RS256 or ES256) in the IdP.", provider.id, log_text(exc.alg, 40))
@@ -1013,18 +1094,7 @@ def routes(ctx: AccountsContext) -> list[Route]:
                         if provider.trusted_signup:
                             log.info("IdP entry %s: an unlinked identity did not pass the trusted signup (claim filter %s)", provider.id, provider.signup_claim)
                         return _fail(403, "invite_required", "auth.invite.required", next_step=next_step, detail_key="auth.invite.required_detail", message=t("auth.invite.required"))
-                    signup_token = create_signup_token(
-                        ctx,
-                        invitation_id=None,
-                        provider_id=provider.id,
-                        iss=identity.iss,
-                        sub=identity.sub,
-                        email=identity.email,
-                        display_name=identity.display_name if validate_display_name(identity.display_name) is not None else None,
-                    )
-                    trusted_resp = RedirectResponse(SIGNUP_PATH, status_code=303)
-                    set_signup_cookie(trusted_resp, ctx, signup_token)
-                    return _clear_oidc_cookies(trusted_resp)
+                    return _clear_oidc_cookies(_signup_redirect(auth_conn, provider, identity, invitation_id=None, id_token=id_token))
 
                 if expected_tx:
                     cookie_tx = read_oauth_tx_cookie(request.scope)
@@ -1054,12 +1124,7 @@ def routes(ctx: AccountsContext) -> list[Route]:
                         status_code = 303
 
                     auth_db.record_identity_login(auth_conn, iss=identity.iss, sub=identity.sub)
-                    session_token = accounts_store.create_account_session(
-                        conn,
-                        account_id=account.id,
-                        scope="owner",
-                        replace_token=cookie_session_token(request),
-                    )
+                    session_token = _issue_idp_session(conn, auth_conn, request, account_id=account.id, provider=provider, iss=identity.iss, sub=identity.sub, sid=identity.sid, id_token=id_token)
                 finally:
                     conn.close()
 
@@ -1102,19 +1167,7 @@ def routes(ctx: AccountsContext) -> list[Route]:
                 if inv.status != "active":
                     return _fail(410, f"invitation_{inv.status}", _invitation_inactive_key(inv.status), next_step=NEXT_LOGIN, reason=inv.status)
 
-                signup_token = create_signup_token(
-                    ctx,
-                    invitation_id=state_record.invitation_id,
-                    provider_id=provider.id,
-                    iss=identity.iss,
-                    sub=identity.sub,
-                    email=identity.email,
-                    # A name claim that is not a valid display name (too long, control characters) does not go into the token: the person types a name.
-                    display_name=identity.display_name if validate_display_name(identity.display_name) is not None else None,
-                )
-                signup_resp = RedirectResponse(SIGNUP_PATH, status_code=303)
-                set_signup_cookie(signup_resp, ctx, signup_token)
-                return _clear_oidc_cookies(signup_resp)
+                return _clear_oidc_cookies(_signup_redirect(auth_conn, provider, identity, invitation_id=state_record.invitation_id, id_token=id_token))
 
             else:
                 return _fail(400, "unsupported_purpose", "auth.idp.error.session", next_step=NEXT_LOGIN)
@@ -1310,19 +1363,25 @@ def routes(ctx: AccountsContext) -> list[Route]:
                 if accounts_store.is_username_unique_violation(exc):
                     return _username_error("taken")
                 raise
+            # The session of the new account is a session from an IdP sign-in: the tokens of that sign-in waited on the server since the callback.
+            pending_key = payload.get("pending")
+            pending = auth_db.read_pending_signup(auth_conn, pending_key, secret_service=_secret_service()) if isinstance(pending_key, str) else None
+            if isinstance(pending_key, str):
+                auth_db.delete_pending_signup(auth_conn, pending_key)
+            pending_sid = pending.get("sid") if pending else None
+            pending_id_token = pending.get("id_token") if pending else None
+            session_entry = await asyncio.to_thread(find_provider, ctx, entry_id, include_secrets=False)
+            conn = open_db(ctx)
+            try:
+                if session_entry is None:
+                    # The IdP entry went away after the account commit: a session with the same maximum age, and no IdP side.
+                    session_token = accounts_store.create_account_session(conn, account_id=account_id, scope="owner", replace_token=cookie_session_token(request), max_age_seconds=IDP_SESSION_MAX_AGE_SECONDS)
+                else:
+                    session_token = _issue_idp_session(conn, auth_conn, request, account_id=account_id, provider=session_entry, iss=payload["iss"], sub=payload["sub"], sid=pending_sid if isinstance(pending_sid, str) else None, id_token=pending_id_token if isinstance(pending_id_token, str) else "")
+            finally:
+                conn.close()
         finally:
             auth_conn.close()
-
-        conn = open_db(ctx)
-        try:
-            session_token = accounts_store.create_account_session(
-                conn,
-                account_id=account_id,
-                scope="owner",
-                replace_token=cookie_session_token(request),
-            )
-        finally:
-            conn.close()
 
         redirect_url = f"/@{username}/"
         if wants_json:
@@ -1479,6 +1538,76 @@ def routes(ctx: AccountsContext) -> list[Route]:
             return json_error(409, "idp_entry_has_links", linked_accounts=refused[1], entries=refused[0])
         return JSONResponse({"ok": True, "count": len(entries)})
 
+    async def backchannel_logout(request: Request) -> Response:
+        """Back-channel logout from the IdP server (OpenID Connect Back-Channel Logout 1.0; decision XD3, revised XA6). The request has no cookie and no `Origin`: the signed logout token is its proof."""
+        no_store = {"Cache-Control": "no-store"}
+
+        def _invalid() -> Response:
+            return JSONResponse({"error": "invalid_request"}, status_code=400, headers=no_store)
+
+        provider_id = request.path_params.get("id", "")
+        provider = await asyncio.to_thread(find_provider, ctx, provider_id, include_secrets=True)
+        if provider is None or not provider.enabled or provider.type != "oidc":
+            return _invalid()
+        try:
+            form = await request.form()
+        except Exception:
+            return _invalid()
+        logout_token = form.get("logout_token")
+        if not isinstance(logout_token, str) or not logout_token or len(logout_token) > LOGOUT_TOKEN_MAX_LENGTH:
+            return _invalid()
+        client = get_auth_client(provider)
+        if isinstance(client, GitHubAdapter):
+            return _invalid()
+        try:
+            claims = await client.verify_logout_token(logout_token)
+        except OidcError as exc:
+            log.warning("IdP entry %s: logout token refused: %s", provider.id, log_text(exc))
+            return _invalid()
+        except Exception:
+            log.exception("IdP entry %s: the logout token check failed with an error that was not expected", provider.id)
+            return _invalid()
+
+        def _apply() -> bool:
+            auth_conn = open_auth_db(ctx)
+            try:
+                # Replay check: one `jti` of one issuer acts one time. The record stays as long as the token can pass the time check.
+                jti_expires_at = max(claims.exp or 0.0, claims.iat + LOGOUT_TOKEN_IAT_WINDOW + LOGOUT_TOKEN_LEEWAY) + LOGOUT_TOKEN_LEEWAY
+                if not auth_db.register_logout_jti(auth_conn, iss=auth_db.issuer_key(claims.iss), jti=claims.jti, expires_at=jti_expires_at):
+                    log.warning("IdP entry %s: logout token refused: the jti was used before", provider.id)
+                    return False
+                link = auth_db.find_account_identity(auth_conn, iss=claims.iss, sub=claims.sub) if claims.sub is not None else None
+                if claims.sid is not None:
+                    # A logout of one IdP session: the Claire sessions that this IdP session made.
+                    by = "sid"
+                    taken = auth_db.take_idp_session_nonces(auth_conn, provider_id=provider.id, sid=claims.sid)
+                elif link is not None:
+                    # A logout with no session ID: all Claire sessions of the linked account that came from a sign-in through this IdP entry.
+                    by = "sub"
+                    taken = auth_db.take_idp_session_nonces(auth_conn, provider_id=provider.id, account_id=link.account_id)
+                else:
+                    by = "sub"
+                    taken = []
+                deleted = 0
+                if taken:
+                    conn = open_db(ctx)
+                    try:
+                        deleted = accounts_store.delete_sessions_by_nonce(conn, [nonce for nonce, _account_id in taken])
+                    finally:
+                        conn.close()
+                account_ids = sorted({account_id for _nonce, account_id in taken} | ({link.account_id} if link is not None else set()))
+                # A logout is not a removal (revised XA6): the OAuth tokens of the account stay. The status check at the IdP (XA13) stops an account that the IdP removed.
+                for account_id in account_ids:
+                    auth_db.record_admin_audit(auth_conn, actor_account_id=account_id, action="idp.backchannel_logout", target_account_id=account_id, detail={"provider": provider.id, "by": by, "sessions": sum(1 for _nonce, owner in taken if owner == account_id), "oauth_revoked": False})
+                log.info("IdP entry %s: back-channel logout by %s ended %d session(s)", provider.id, by, deleted)
+                return True
+            finally:
+                auth_conn.close()
+
+        if not await asyncio.to_thread(_apply):
+            return _invalid()
+        return Response(status_code=200, headers=no_store)
+
     IDP_CLIENT_SECRET_MAX_LENGTH = 4096
 
     async def admin_idp_secret(request: Request) -> Response:
@@ -1521,6 +1650,7 @@ def routes(ctx: AccountsContext) -> list[Route]:
 
     return [
         Route("/api/admin/idp/{id}/secret", admin_idp_secret, methods=["PUT", "DELETE"]),
+        Route("/auth/oidc/{id}/backchannel-logout", backchannel_logout, methods=["POST"]),
         Route("/auth/oidc/{id}/start", oidc_start, methods=["GET"]),
         Route("/auth/oidc/{id}/callback", oidc_callback, methods=["GET"]),
         Route("/api/auth/reauth/oidc/{id}/start", reauth_oidc_start, methods=["POST"]),

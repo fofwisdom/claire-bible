@@ -322,6 +322,7 @@ def test_route_policy_is_exact_method_path_matrix_with_explicit_head():
         "/api/locale",
         "/invite/{code}",
         "/auth/oidc/signup",
+        "/auth/oidc/{id}/backchannel-logout",
     }
     read_get = {
         "/",

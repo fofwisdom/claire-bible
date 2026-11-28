@@ -1129,10 +1129,13 @@ def create_account_session(
     replace_token: str | None = None,
     now: float | None = None,
     ttl_seconds: float | None = None,
+    max_age_seconds: float | None = None,
 ) -> str:
     """사람이 방금 인증한 세션을 새로 발급한다(로그인, /setup 확정). ``authenticated_at=now``.
 
     ``replace_token``이 있으면 그 세션을 지운다(세션 고정 방지, §8.4-5). 기존 ``create_session``과 달리 같은 scope의 **다른 계정** 세션은 건드리지 않는다.
+
+    ``max_age_seconds`` is the fixed maximum age of the session (a sign-in through an external IdP, completion design XA5): ``max_expires_at = now + max_age_seconds``, and the sliding renewal does not go past it. None means no maximum. The returned token is also the ``nonce`` of the new row, which stays the same when the token rotates.
     """
     if scope not in SESSION_SCOPES:
         raise ValueError(f"unknown session scope: {scope!r}")
@@ -1140,13 +1143,15 @@ def create_account_session(
         raise AccountNotFound(account_id)
     when = time.time() if now is None else now
     ttl = dbm.SESSION_TTL if ttl_seconds is None else float(ttl_seconds)
+    max_expires_at = None if max_age_seconds is None else when + float(max_age_seconds)
+    expires_at = when + ttl if max_expires_at is None else min(when + ttl, max_expires_at)
     token = secrets.token_urlsafe(32)
     try:
         if replace_token:
             conn.execute("DELETE FROM auth_sessions WHERE session_token=?", (replace_token,))
         conn.execute(
-            "INSERT INTO auth_sessions (nonce, session_token, approved, created_at, expires_at, scope, account_id, authenticated_at) VALUES (?, ?, 1, ?, ?, ?, ?, ?)",
-            (token, token, when, when + ttl, scope, account_id, when),
+            "INSERT INTO auth_sessions (nonce, session_token, approved, created_at, expires_at, scope, account_id, authenticated_at, max_expires_at) VALUES (?, ?, 1, ?, ?, ?, ?, ?, ?)",
+            (token, token, when, expires_at, scope, account_id, when, max_expires_at),
         )
     except BaseException:
         conn.rollback()
@@ -1180,7 +1185,8 @@ def validate_session_binding(
         return None
     ttl = dbm.SESSION_TTL
     if row["expires_at"] < now + (ttl / 2):
-        conn.execute("UPDATE auth_sessions SET expires_at=? WHERE session_token=?", (now + ttl, token))
+        # The renewal goes to min(now + SESSION_TTL, max_expires_at): a session from an IdP sign-in ends at its fixed maximum age.
+        conn.execute("UPDATE auth_sessions SET expires_at=MIN(?, COALESCE(max_expires_at, ?)) WHERE session_token=?", (now + ttl, now + ttl, token))
         conn.commit()
     authenticated_at = row["authenticated_at"]
     return CredentialBinding(
@@ -1234,6 +1240,23 @@ def mark_session_authenticated(conn: sqlite3.Connection, token: str, *, now: flo
     )
     conn.commit()
     return cur.rowcount == 1
+
+
+def session_nonce(conn: sqlite3.Connection, token: str) -> str | None:
+    """The ``nonce`` of the session row of a token: the fixed key of the row. None when no row has the token."""
+    if not dbm.plausible_session_token(token):
+        return None
+    row = conn.execute("SELECT nonce FROM auth_sessions WHERE session_token=?", (token,)).fetchone()
+    return None if row is None else str(row[0])
+
+
+def delete_sessions_by_nonce(conn: sqlite3.Connection, nonces: list[str]) -> int:
+    """Delete the session rows with these ``nonce`` values (a logout that the IdP sent). Return the number of deleted rows."""
+    deleted = 0
+    for nonce in nonces:
+        deleted += int(conn.execute("DELETE FROM auth_sessions WHERE nonce=?", (nonce,)).rowcount)
+    conn.commit()
+    return deleted
 
 
 def delete_session(conn: sqlite3.Connection, token: str) -> int:

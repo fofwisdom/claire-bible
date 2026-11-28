@@ -497,6 +497,7 @@ def test_simultaneous_invite_completion_atomic_protection(test_env):
         sub="concurrent_sub_a",
         email="a@example.com",
         display_name="User A",
+        pending_key=None,
     )
     token_b = create_signup_token(
         ctx,
@@ -506,6 +507,7 @@ def test_simultaneous_invite_completion_atomic_protection(test_env):
         sub="concurrent_sub_b",
         email="b@example.com",
         display_name="User B",
+        pending_key=None,
     )
 
     def _submit(token: str, username: str):
@@ -1084,6 +1086,7 @@ def test_idp_signup_rejects_non_dict_json_and_null_fields(test_env):
         sub="nondict_sub",
         email="nd@example.com",
         display_name="ND",
+        pending_key=None,
     )
 
     for bad_payload in (["bad"], "bad", 123, None):
@@ -1130,6 +1133,7 @@ def test_concurrent_multi_use_oidc_invite_completion_no_500(test_env):
                 sub=f"multi_sub_{round_idx}_{w}",
                 email=f"m{round_idx}_{w}@example.com",
                 display_name=f"Multi {round_idx} {w}",
+                pending_key=None,
             )
             for w in range(workers)
         ]
@@ -1171,8 +1175,8 @@ def test_concurrent_oidc_invite_duplicate_username_returns_400_and_rolls_back(te
         auth_conn.close()
 
     ctx = build_context(test_env.settings, WebRuntimeConfig.from_settings(test_env.settings))
-    tok_a = create_signup_token(ctx, invitation_id=inv.id, provider_id="google", iss="https://accounts.google.com", sub="dup_u_sub_a", email="a@example.com", display_name="Dup A")
-    tok_b = create_signup_token(ctx, invitation_id=inv.id, provider_id="google", iss="https://accounts.google.com", sub="dup_u_sub_b", email="b@example.com", display_name="Dup B")
+    tok_a = create_signup_token(ctx, invitation_id=inv.id, provider_id="google", iss="https://accounts.google.com", sub="dup_u_sub_a", email="a@example.com", display_name="Dup A", pending_key=None)
+    tok_b = create_signup_token(ctx, invitation_id=inv.id, provider_id="google", iss="https://accounts.google.com", sub="dup_u_sub_b", email="b@example.com", display_name="Dup B", pending_key=None)
 
     barrier = threading.Barrier(2)
 
@@ -1214,8 +1218,8 @@ def test_concurrent_oidc_invite_duplicate_identity_returns_409_and_rolls_back_ac
         auth_conn.close()
 
     ctx = build_context(test_env.settings, WebRuntimeConfig.from_settings(test_env.settings))
-    tok_a = create_signup_token(ctx, invitation_id=inv.id, provider_id="google", iss="https://accounts.google.com", sub="shared_dup_sub", email="a@example.com", display_name="Dup Id A")
-    tok_b = create_signup_token(ctx, invitation_id=inv.id, provider_id="google", iss="https://accounts.google.com", sub="shared_dup_sub", email="b@example.com", display_name="Dup Id B")
+    tok_a = create_signup_token(ctx, invitation_id=inv.id, provider_id="google", iss="https://accounts.google.com", sub="shared_dup_sub", email="a@example.com", display_name="Dup Id A", pending_key=None)
+    tok_b = create_signup_token(ctx, invitation_id=inv.id, provider_id="google", iss="https://accounts.google.com", sub="shared_dup_sub", email="b@example.com", display_name="Dup Id B", pending_key=None)
 
     barrier = threading.Barrier(2)
 
@@ -1263,7 +1267,7 @@ def _signup_token(env, invitation_id: int, sub: str) -> str:
     from claire.api.security import WebRuntimeConfig
 
     ctx = build_context(env.settings, WebRuntimeConfig.from_settings(env.settings))
-    return create_signup_token(ctx, invitation_id=invitation_id, provider_id="google", iss="https://accounts.google.com", sub=sub, email=None, display_name="Signup Person")
+    return create_signup_token(ctx, invitation_id=invitation_id, provider_id="google", iss="https://accounts.google.com", sub=sub, email=None, display_name="Signup Person", pending_key=None)
 
 
 class _FailingCommit(sqlite3.Connection):
@@ -1695,7 +1699,7 @@ def test_idp_signup_route_answers_and_cookie_life(test_env):
     from claire.api.security import WebRuntimeConfig
 
     ctx = build_context(test_env.settings, WebRuntimeConfig.from_settings(test_env.settings))
-    old_token = idp_routes.create_signup_token(ctx, invitation_id=inv.id, provider_id="google", iss="https://accounts.google.com", sub="xi5_old", email=None, display_name=None, now=time.time() - 3600)
+    old_token = idp_routes.create_signup_token(ctx, invitation_id=inv.id, provider_id="google", iss="https://accounts.google.com", sub="xi5_old", email=None, display_name=None, now=time.time() - 3600, pending_key=None)
     resp = _client(old_token).get("/auth/oidc/signup")
     assert resp.status_code == 400 and 'href="/invite/RSVCDE2K"' in resp.text and _cookie_cleared(resp)
 
@@ -1898,3 +1902,165 @@ def test_app_start_imports_the_idp_client_secret_one_time(test_env, monkeypatch)
     monkeypatch.setenv("CLAIRE_OIDC_GITHUB_CLIENT_SECRET", "too-late")
     server.create_app(test_env.settings, SimpleNamespace(provider=SimpleNamespace(name="stub")))
     assert {entry.id: entry.secret_configured for entry in auth_db.load_idp_providers(test_env.settings.data_dir)} == {"google": True, "github": False}
+
+
+# XI10: session end -------------------------------------------------------------------
+
+
+def _idp_sign_in(env, sub: str, *, sid: str | None, entry: str = "google") -> tuple[TestClient, str]:
+    """Sign in a linked identity through an IdP entry with a mocked IdP. Return the client and the session token."""
+    client = TestClient(env.app, base_url=PUBLIC_URL)
+    with patch.object(OidcClient, "create_authorization_url", new_callable=AsyncMock, return_value="https://accounts.google.com/o/oauth2/v2/auth?state=mock_state"):
+        assert client.get(f"/auth/oidc/{entry}/start", follow_redirects=False).status_code == 302
+    auth_conn = auth_db.connect_auth_db(auth_db.auth_db_path(env.settings.data_dir))
+    try:
+        state = str(auth_conn.execute("SELECT state FROM oidc_states WHERE key = ?", (client.cookies.get("claire_oidc_state"),)).fetchone()["state"])
+    finally:
+        auth_conn.close()
+    identity = ExternalIdentity(iss="https://accounts.google.com", sub=sub, sid=sid)
+    with patch.object(OidcClient, "exchange_code", new_callable=AsyncMock, return_value={"id_token": f"id-token-of-{sub}-{sid}"}), patch.object(OidcClient, "verify_id_token", new_callable=AsyncMock, return_value=identity):
+        resp = client.get(f"/auth/oidc/{entry}/callback?state={state}&code=c", follow_redirects=False)
+    assert resp.status_code == 302, resp.text
+    return client, str(client.cookies.get("claire_session"))
+
+
+def _session_alive(env, token: str) -> bool:
+    conn = dbm.connect_existing(env.settings.db_file)
+    try:
+        return conn.execute("SELECT 1 FROM auth_sessions WHERE session_token = ?", (token,)).fetchone() is not None
+    finally:
+        conn.close()
+
+
+def _post_logout_token(env, claims):
+    from claire.api.oidc import LogoutClaims
+
+    assert isinstance(claims, LogoutClaims)
+    with patch.object(OidcClient, "verify_logout_token", new_callable=AsyncMock, return_value=claims):
+        # The request of the IdP server: no cookie, no `Origin`.
+        return TestClient(env.app, base_url=PUBLIC_URL).post("/auth/oidc/google/backchannel-logout", data={"logout_token": "signed.logout.token"})
+
+
+def test_idp_session_has_a_maximum_age_and_an_idp_record(test_env):
+    """XI10 (XA5, XA7): a session from an IdP sign-in ends 12 hours after the sign-in at the latest, and auth.db records its IdP side. A password session has no maximum."""
+    member_id = _insert_member(test_env, "max_age_one", 222222401)
+    _link_and_password(test_env, member_id, "max-age-sub")
+    _client, token = _idp_sign_in(test_env, "max-age-sub", sid="sid-1")
+    admin_token = _login_admin(test_env)
+    conn = dbm.connect_existing(test_env.settings.db_file)
+    try:
+        row = conn.execute("SELECT created_at, expires_at, max_expires_at FROM auth_sessions WHERE session_token = ?", (token,)).fetchone()
+        assert row["max_expires_at"] == row["created_at"] + 43200 == row["expires_at"]
+        assert conn.execute("SELECT max_expires_at FROM auth_sessions WHERE session_token = ?", (admin_token,)).fetchone()[0] is None
+    finally:
+        conn.close()
+    auth_conn = auth_db.connect_auth_db(auth_db.auth_db_path(test_env.settings.data_dir))
+    try:
+        record = auth_conn.execute("SELECT account_id, provider_id, iss, sub, sid, id_token, expires_at FROM idp_sessions WHERE session_nonce = ?", (token,)).fetchone()
+    finally:
+        auth_conn.close()
+    assert tuple(record)[:6] == (member_id, "google", "https://accounts.google.com", "max-age-sub", "sid-1", "id-token-of-max-age-sub-sid-1")
+    assert record["expires_at"] == row["max_expires_at"]
+
+
+def test_backchannel_logout_by_sid_and_by_sub(test_env):
+    """XI10 (XD3, revised XA6): a logout token with `sid` ends the Claire sessions of that IdP session; a logout token with `sub` only ends all sessions of the account that came from this IdP entry. A password session and the OAuth tokens of the account stay. A used `jti` and a token that is not valid get 400."""
+    from claire.api.oidc import LogoutClaims, OidcVerificationError
+
+    member_id = _insert_member(test_env, "bcl_one", 222222402)
+    other_id = _insert_member(test_env, "bcl_other", 222222403)
+    _link_and_password(test_env, member_id, "bcl-sub")
+    _link_and_password(test_env, other_id, "bcl-other-sub")
+    _c1, session_a = _idp_sign_in(test_env, "bcl-sub", sid="sid-A")
+    _c2, session_a2 = _idp_sign_in(test_env, "bcl-sub", sid="sid-A")
+    _c3, session_b = _idp_sign_in(test_env, "bcl-sub", sid="sid-B")
+    _c4, session_other = _idp_sign_in(test_env, "bcl-other-sub", sid="sid-C")
+    conn = dbm.connect_existing(test_env.settings.db_file)
+    try:
+        password_session = accounts_store.create_account_session(conn, account_id=member_id, scope="owner")
+        conn.execute("INSERT INTO oauth_tokens (token, refresh_token, client_id, created_at, expires_at, account_id) VALUES ('oauth-access-token-of-bcl', 'oauth-refresh-token-of-bcl', 'client', ?, ?, ?)", (time.time(), time.time() + 3600, member_id))
+        conn.commit()
+    finally:
+        conn.close()
+    now = time.time()
+
+    # By `sid`: the two sessions of IdP session A go. The answer is 200 with an empty body and `no-store`.
+    resp = _post_logout_token(test_env, LogoutClaims(iss="https://accounts.google.com", sub="bcl-sub", sid="sid-A", jti="jti-1", iat=now, exp=now + 120))
+    assert (resp.status_code, resp.content, resp.headers["cache-control"]) == (200, b"", "no-store")
+    assert [_session_alive(test_env, t) for t in (session_a, session_a2, session_b, session_other, password_session)] == [False, False, True, True, True]
+    assert _audit_details(test_env, "idp.backchannel_logout")[0] == {"provider": "google", "by": "sid", "sessions": 2, "oauth_revoked": False}
+
+    # The same `jti` again: refused, and nothing changes.
+    resp = _post_logout_token(test_env, LogoutClaims(iss="https://accounts.google.com", sub="bcl-sub", sid="sid-B", jti="jti-1", iat=now, exp=now + 120))
+    assert resp.status_code == 400 and resp.json() == {"error": "invalid_request"}
+    assert _session_alive(test_env, session_b)
+
+    # By `sub` only: each session of the account from this IdP entry goes. The password session, the other account, and the OAuth token stay.
+    _c5, session_d = _idp_sign_in(test_env, "bcl-sub", sid=None)
+    resp = _post_logout_token(test_env, LogoutClaims(iss="https://accounts.google.com", sub="bcl-sub", sid=None, jti="jti-2", iat=now, exp=None))
+    assert resp.status_code == 200
+    assert [_session_alive(test_env, t) for t in (session_b, session_d, session_other, password_session)] == [False, False, True, True]
+    assert _audit_details(test_env, "idp.backchannel_logout")[0] == {"provider": "google", "by": "sub", "sessions": 2, "oauth_revoked": False}
+    conn = dbm.connect_existing(test_env.settings.db_file)
+    try:
+        assert conn.execute("SELECT COUNT(*) FROM oauth_tokens WHERE account_id = ? AND revoked_at IS NULL", (member_id,)).fetchone()[0] == 1
+    finally:
+        conn.close()
+    auth_conn = auth_db.connect_auth_db(auth_db.auth_db_path(test_env.settings.data_dir))
+    try:
+        assert [r[0] for r in auth_conn.execute("SELECT session_nonce FROM idp_sessions ORDER BY session_nonce")] == [session_other]
+    finally:
+        auth_conn.close()
+
+    # A logout token for an identity with no link is valid and changes nothing.
+    assert _post_logout_token(test_env, LogoutClaims(iss="https://accounts.google.com", sub="nobody", sid=None, jti="jti-3", iat=now, exp=None)).status_code == 200
+
+    # A token that the check refuses, a missing form field, and an IdP entry that is not `oidc`: 400.
+    bare = TestClient(test_env.app, base_url=PUBLIC_URL)
+    with patch.object(OidcClient, "verify_logout_token", new_callable=AsyncMock, side_effect=OidcVerificationError("Logout token: issuer mismatch")):
+        resp = bare.post("/auth/oidc/google/backchannel-logout", data={"logout_token": "x.y.z"})
+    assert resp.status_code == 400 and resp.json() == {"error": "invalid_request"} and resp.headers["cache-control"] == "no-store"
+    assert bare.post("/auth/oidc/google/backchannel-logout", data={}).status_code == 400
+    assert bare.post("/auth/oidc/github/backchannel-logout", data={"logout_token": "x.y.z"}).status_code == 400
+    assert bare.post("/auth/oidc/unknown/backchannel-logout", data={"logout_token": "x.y.z"}).status_code == 400
+    assert _session_alive(test_env, session_other)
+
+
+def test_claire_logout_ends_the_idp_session(test_env):
+    """XI10 (XA8): the logout of a session from an IdP sign-in goes to the end-session endpoint of the IdP with `id_token_hint`, `post_logout_redirect_uri`, and `client_id`. A password session and an IdP with no end-session endpoint use the normal logout."""
+    from urllib.parse import parse_qs, urlsplit as _urlsplit
+
+    member_id = _insert_member(test_env, "rp_logout_one", 222222404)
+    _link_and_password(test_env, member_id, "rp-sub")
+
+    client, token = _idp_sign_in(test_env, "rp-sub", sid="sid-rp")
+    with patch.object(OidcClient, "get_end_session_endpoint", new_callable=AsyncMock, return_value="https://accounts.google.com/logout?realm=a"):
+        resp = client.post("/logout", headers=_SAME_ORIGIN, follow_redirects=False)
+    assert resp.status_code == 303
+    target = _urlsplit(resp.headers["location"])
+    assert (target.scheme, target.netloc, target.path) == ("https", "accounts.google.com", "/logout")
+    assert parse_qs(target.query) == {"realm": ["a"], "id_token_hint": ["id-token-of-rp-sub-sid-rp"], "post_logout_redirect_uri": [f"{PUBLIC_URL}/login"], "client_id": ["mock-google-client-id"]}
+    assert resp.headers["clear-site-data"] == '"cookies", "storage", "cache"'
+    assert not _session_alive(test_env, token)
+    auth_conn = auth_db.connect_auth_db(auth_db.auth_db_path(test_env.settings.data_dir))
+    try:
+        assert auth_conn.execute("SELECT COUNT(*) FROM idp_sessions").fetchone()[0] == 0
+    finally:
+        auth_conn.close()
+
+    # An IdP with no end-session endpoint, and an IdP that Claire cannot reach: the normal logout.
+    from claire.api.oidc import OidcDiscoveryError
+
+    for mock_kwargs in ({"return_value": None}, {"side_effect": OidcDiscoveryError("timeout")}):
+        client, token = _idp_sign_in(test_env, "rp-sub", sid="sid-rp2")
+        with patch.object(OidcClient, "get_end_session_endpoint", new_callable=AsyncMock, **mock_kwargs):
+            resp = client.post("/logout", headers=_SAME_ORIGIN, follow_redirects=False)
+        assert (resp.status_code, resp.headers["location"]) == (303, "/login")
+        assert not _session_alive(test_env, token)
+
+    # A password session: the normal logout, and no call to the IdP.
+    _login_admin(test_env)
+    with patch.object(OidcClient, "get_end_session_endpoint", new_callable=AsyncMock, return_value="https://accounts.google.com/logout") as end_session:
+        resp = test_env.client.post("/logout", headers=_SAME_ORIGIN, follow_redirects=False)
+    assert (resp.status_code, resp.headers["location"]) == (303, "/login")
+    end_session.assert_not_called()

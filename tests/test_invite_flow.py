@@ -1012,6 +1012,7 @@ def test_invite_tracks_all_joined_users_password_and_oidc(settings: _Settings):
         sub="joiner_oidc_sub",
         email="joiner_oidc@example.com",
         display_name="Joiner OIDC",
+        pending_key=None,
     )
     r3 = client.request("POST", "/auth/oidc/signup", headers={"Accept": "application/json", "Cookie": f"claire_oidc_signup={oidc_token}"}, json={"username": "joiner_sso", "display_name": "Joiner OIDC"})
     assert r3.status_code == 200

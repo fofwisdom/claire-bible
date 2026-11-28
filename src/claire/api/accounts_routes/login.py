@@ -326,7 +326,13 @@ def routes(ctx: AccountsContext) -> list[Route]:
         if not same_origin(request):
             return forbidden()
         token = cookie_session_token(request)
+        location = LOGIN_PATH
         if token is not None:
+            # A session from an IdP sign-in also ends at the IdP (RP-initiated logout, external IdP completion design XD3 and XA8): the browser goes to the end-session endpoint, and the IdP returns it to `/login`.
+            from .idp import rp_logout_url
+
+            origin = ctx.config.public_origin.rstrip("/") if ctx.config.public_origin else str(request.base_url).rstrip("/")
+            location = await rp_logout_url(ctx, token, origin=origin) or LOGIN_PATH
 
             def _delete() -> None:
                 conn = open_db(ctx)
@@ -336,7 +342,7 @@ def routes(ctx: AccountsContext) -> list[Route]:
                     conn.close()
 
             await asyncio.to_thread(_delete)
-        response = Response(status_code=303, headers={"Location": LOGIN_PATH, "Cache-Control": "no-store", "Clear-Site-Data": '"cookies", "storage", "cache"'})
+        response = Response(status_code=303, headers={"Location": location, "Cache-Control": "no-store", "Clear-Site-Data": '"cookies", "storage", "cache"'})
         clear_session_cookie(response, ctx)
         clear_oauth_tx_cookie(response, ctx.config)
         return response

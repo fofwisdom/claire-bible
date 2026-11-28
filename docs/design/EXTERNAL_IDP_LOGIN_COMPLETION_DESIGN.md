@@ -1,7 +1,7 @@
 # External IdP Login (Keycloak, Authentik): Verified State and Completion Design
 
 - **Document Identifier**: `DESIGN-EXTERNAL-IDP-20261128`
-- **Status**: Ready for implementation (2026-11-28). Owner decisions XD1 to XD4 are locked (Section 8). Section 12 is the implementation specification. Implemented work units: XI1, XI2 (with the auth.db version 8 schema of Section 12.1), XI3, XI4, XI5, XI6, XI8, XI9. Sections 4 to 6 and 11 describe the code at the base commit; [`ACCOUNTS.md`](../implementation/ACCOUNTS.md) §10 describes the code now.
+- **Status**: Ready for implementation (2026-11-28). Owner decisions XD1 to XD4 are locked (Section 8). Section 12 is the implementation specification. Implemented work units: XI1, XI2 (with the auth.db version 8 schema of Section 12.1), XI3, XI4, XI5, XI6, XI8, XI9, XI10. Sections 4 to 6 and 11 describe the code at the base commit; [`ACCOUNTS.md`](../implementation/ACCOUNTS.md) §10 describes the code now.
 - **Base commit**: `ca51365b`
 - **Related Documents**:
   - [`ACCOUNTS.md`](../implementation/ACCOUNTS.md) §5.3, §8, §9, §10 (current behavior of accounts, step-up, auth.db, IdP login)

@@ -515,6 +515,11 @@ CREATE TABLE IF NOT EXISTS idp_account_grants (
     last_check_at REAL, last_check_result TEXT,
     suspended_by_idp_at REAL
 );
+CREATE TABLE IF NOT EXISTS idp_pending_signups (
+    key TEXT PRIMARY KEY,
+    ciphertext BLOB NOT NULL, nonce BLOB NOT NULL, key_version INTEGER NOT NULL,
+    expires_at REAL NOT NULL
+);
 CREATE TABLE IF NOT EXISTS idp_logout_jti (
     iss TEXT NOT NULL, jti TEXT NOT NULL, expires_at REAL NOT NULL,
     PRIMARY KEY (iss, jti)
@@ -1531,12 +1536,13 @@ def list_account_identities(
 
 
 def prune_expired_idp_rows(conn: sqlite3.Connection, *, now: float | None = None) -> int:
-    """Delete the expired rows of `idp_sessions` and `idp_logout_jti`. Return the number of deleted rows."""
+    """Delete the expired rows of `idp_sessions`, `idp_logout_jti`, and `idp_pending_signups`. Return the number of deleted rows."""
     ts = time.time() if now is None else now
     with conn:
         sessions = conn.execute("DELETE FROM idp_sessions WHERE expires_at <= ?", (ts,))
         jti = conn.execute("DELETE FROM idp_logout_jti WHERE expires_at <= ?", (ts,))
-    return int(sessions.rowcount) + int(jti.rowcount)
+        pending = conn.execute("DELETE FROM idp_pending_signups WHERE expires_at <= ?", (ts,))
+    return int(sessions.rowcount) + int(jti.rowcount) + int(pending.rowcount)
 
 
 # The tables that hold sign-in data of one account. A purge deletes the rows of the account in each of them (completion design XI2, finding XF2).
@@ -1576,6 +1582,89 @@ def linked_account_ids_by_issuer(conn: sqlite3.Connection) -> dict[str, set[int]
     for row in conn.execute("SELECT iss, account_id FROM account_identities"):
         accounts.setdefault(issuer_key(str(row[0])), set()).add(int(row[1]))
     return accounts
+
+
+@dataclass(frozen=True, slots=True)
+class IdpSessionRecord:
+    """The IdP side of one browser session that came from a sign-in through an IdP entry (completion design XA7)."""
+
+    session_nonce: str
+    account_id: int
+    provider_id: str
+    iss: str
+    sub: str
+    sid: str | None
+    id_token: str
+
+
+def record_idp_session(conn: sqlite3.Connection, *, session_nonce: str, account_id: int, provider_id: str, iss: str, sub: str, sid: str | None, id_token: str, expires_at: float, now: float | None = None) -> None:
+    """Record the IdP session of a new browser session. `session_nonce` is `auth_sessions.nonce` in claire.db. `id_token` is the `id_token_hint` of the RP-initiated logout; it is empty for an IdP entry with no ID token (GitHub)."""
+    with conn:
+        conn.execute(
+            "INSERT OR REPLACE INTO idp_sessions (session_nonce, account_id, provider_id, iss, sub, sid, id_token, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (session_nonce, account_id, provider_id, iss, sub, sid, id_token, time.time() if now is None else now, expires_at),
+        )
+
+
+def take_idp_session(conn: sqlite3.Connection, session_nonce: str) -> IdpSessionRecord | None:
+    """Read and delete the IdP session record of one browser session (a Claire logout). None when the session did not come from an IdP sign-in."""
+    with conn:
+        row = conn.execute("SELECT session_nonce, account_id, provider_id, iss, sub, sid, id_token FROM idp_sessions WHERE session_nonce = ?", (session_nonce,)).fetchone()
+        if row is None:
+            return None
+        conn.execute("DELETE FROM idp_sessions WHERE session_nonce = ?", (session_nonce,))
+    return IdpSessionRecord(session_nonce=str(row[0]), account_id=int(row[1]), provider_id=str(row[2]), iss=str(row[3]), sub=str(row[4]), sid=None if row[5] is None else str(row[5]), id_token=str(row[6]))
+
+
+def take_idp_session_nonces(conn: sqlite3.Connection, *, provider_id: str, sid: str | None = None, account_id: int | None = None) -> list[tuple[str, int]]:
+    """Read and delete the IdP session records of one IdP entry that a logout token names: by `sid` (the sessions of that IdP session), or by `account_id` (all sessions of the account that came from this IdP entry). Return `(session_nonce, account_id)` of each deleted record."""
+    if (sid is None) == (account_id is None):
+        raise ValueError("give exactly one of sid and account_id")
+    with conn:
+        if sid is not None:
+            rows = conn.execute("SELECT session_nonce, account_id FROM idp_sessions WHERE provider_id = ? AND sid = ?", (provider_id, sid)).fetchall()
+        else:
+            rows = conn.execute("SELECT session_nonce, account_id FROM idp_sessions WHERE provider_id = ? AND account_id = ?", (provider_id, account_id)).fetchall()
+        conn.executemany("DELETE FROM idp_sessions WHERE session_nonce = ?", [(str(r[0]),) for r in rows])
+    return [(str(r[0]), int(r[1])) for r in rows]
+
+
+def _pending_signup_aad(key: str) -> str:
+    return f"claire:idp_pending_signup:{key}"
+
+
+def save_pending_signup(conn: sqlite3.Connection, key: str, data: dict[str, Any], *, expires_at: float, secret_service: SecretService) -> None:
+    """Keep the tokens of an IdP sign-in (ID token, session ID, refresh token) for the short time between the callback and the submit of the signup form, encrypted. They are too large for a cookie, and they must not leave the server."""
+    encrypted = secret_service.encrypt(json.dumps(data, separators=(",", ":")), _pending_signup_aad(key))
+    with conn:
+        conn.execute("INSERT INTO idp_pending_signups (key, ciphertext, nonce, key_version, expires_at) VALUES (?, ?, ?, ?, ?)", (key, encrypted.ciphertext, encrypted.nonce, encrypted.key_version, expires_at))
+
+
+def read_pending_signup(conn: sqlite3.Connection, key: str, *, secret_service: SecretService, now: float | None = None) -> dict[str, Any] | None:
+    """The tokens that `save_pending_signup` kept, or None when the row is gone, expired, or not readable."""
+    row = conn.execute("SELECT ciphertext, nonce, key_version, expires_at FROM idp_pending_signups WHERE key = ?", (key,)).fetchone()
+    if row is None or float(row[3]) <= (time.time() if now is None else now):
+        return None
+    try:
+        data = json.loads(secret_service.decrypt(bytes(row[0]), bytes(row[1]), _pending_signup_aad(key), int(row[2])).decode("utf-8"))
+    except (SecretDecryptionError, ValueError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def delete_pending_signup(conn: sqlite3.Connection, key: str) -> None:
+    with conn:
+        conn.execute("DELETE FROM idp_pending_signups WHERE key = ?", (key,))
+
+
+def register_logout_jti(conn: sqlite3.Connection, *, iss: str, jti: str, expires_at: float) -> bool:
+    """Record the `jti` of a logout token for the replay check. Return False when this issuer already sent this `jti`."""
+    try:
+        with conn:
+            conn.execute("INSERT INTO idp_logout_jti (iss, jti, expires_at) VALUES (?, ?, ?)", (iss, jti, expires_at))
+    except sqlite3.IntegrityError:
+        return False
+    return True
 
 
 def origin_idp_entries(conn: sqlite3.Connection) -> dict[int, str]:

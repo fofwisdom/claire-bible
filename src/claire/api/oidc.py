@@ -68,6 +68,25 @@ class ExternalIdentity:
     claims: dict[str, Any] = field(default_factory=dict, compare=False)
 
 
+# The event key of a logout token (OpenID Connect Back-Channel Logout 1.0 Section 2.4).
+BACKCHANNEL_LOGOUT_EVENT = "http://schemas.openid.net/event/backchannel-logout"
+# A logout token is valid when its `iat` is not more than this time from the time of this server, plus the leeway.
+LOGOUT_TOKEN_IAT_WINDOW = 300.0
+LOGOUT_TOKEN_LEEWAY = 60.0
+
+
+@dataclass(frozen=True, slots=True)
+class LogoutClaims:
+    """The claims of a verified logout token. One of `sid` and `sub` is present."""
+
+    iss: str
+    sub: str | None
+    sid: str | None
+    jti: str
+    iat: float
+    exp: float | None
+
+
 def generate_pkce_pair() -> tuple[str, str]:
     """Generate a random PKCE verifier and its S256 code challenge."""
     verifier = secrets.token_urlsafe(64)
@@ -322,8 +341,8 @@ class OidcClient:
                 raise
             raise OidcTokenError(f"Failed to parse token response: {err}") from err
 
-    async def verify_id_token(self, id_token: str, *, expected_nonce: str) -> ExternalIdentity:
-        """Verify an ID token signature, validate standard claims, and return the identity."""
+    async def _verified_jws_payload(self, id_token: str) -> dict[str, Any]:
+        """Check the signature of a signed token (ID token or logout token) with the JWKS of the IdP and return its payload. Only RS256 and ES256 are valid."""
         parts = id_token.split(".")
         if len(parts) != 3:
             raise OidcVerificationError("ID token must have three segments separated by dots")
@@ -388,6 +407,52 @@ class OidcClient:
 
         signing_input = f"{header_b64}.{payload_b64}".encode("ascii")
         verify_signature(signing_input, signature_bytes, alg, target_key)
+        return payload
+
+    async def get_end_session_endpoint(self) -> str | None:
+        """The `end_session_endpoint` of the discovery document (RP-initiated logout), or None when the IdP has none."""
+        endpoint = (await self.get_discovery_doc()).get("end_session_endpoint")
+        return endpoint if isinstance(endpoint, str) and endpoint else None
+
+    async def verify_logout_token(self, logout_token: str) -> LogoutClaims:
+        """Check a logout token (OpenID Connect Back-Channel Logout 1.0 Section 2.6) and return its claims.
+
+        The checks: signature with the JWKS of the IdP (RS256 or ES256); `iss` equals the issuer; `aud` contains the client ID; `iat` is present and not more than 5 minutes in the future or the past, with a 60-second leeway; `exp`, when present, is not in the past; `events` has the key of the back-channel logout event; no `nonce`; `sid` or `sub` is present; `jti` is present. The caller does the replay check of `jti`.
+        """
+        payload = await self._verified_jws_payload(logout_token)
+
+        iss = payload.get("iss")
+        if not isinstance(iss, str) or iss.rstrip("/") != self.provider.issuer.rstrip("/"):
+            raise OidcVerificationError("Logout token: issuer mismatch")
+        aud = payload.get("aud")
+        if not (aud == self.provider.client_id or (isinstance(aud, list) and self.provider.client_id in aud)):
+            raise OidcVerificationError("Logout token: audience mismatch")
+        now = time.time()
+        iat = payload.get("iat")
+        if not isinstance(iat, (int, float)) or isinstance(iat, bool) or abs(now - iat) > LOGOUT_TOKEN_IAT_WINDOW + LOGOUT_TOKEN_LEEWAY:
+            raise OidcVerificationError("Logout token: 'iat' is missing or too far from the time of this server")
+        exp = payload.get("exp")
+        if exp is not None and (not isinstance(exp, (int, float)) or isinstance(exp, bool) or exp + LOGOUT_TOKEN_LEEWAY < now):
+            raise OidcVerificationError("Logout token: expired")
+        events = payload.get("events")
+        if not isinstance(events, dict) or BACKCHANNEL_LOGOUT_EVENT not in events:
+            raise OidcVerificationError("Logout token: no back-channel logout event")
+        if "nonce" in payload:
+            raise OidcVerificationError("Logout token: 'nonce' is not permitted")
+        sub = payload.get("sub")
+        sid = payload.get("sid")
+        sub = sub if isinstance(sub, str) and sub else None
+        sid = sid if isinstance(sid, str) and sid else None
+        if sub is None and sid is None:
+            raise OidcVerificationError("Logout token: no 'sid' and no 'sub'")
+        jti = payload.get("jti")
+        if not isinstance(jti, str) or not jti:
+            raise OidcVerificationError("Logout token: no 'jti'")
+        return LogoutClaims(iss=iss, sub=sub, sid=sid, jti=jti, iat=float(iat), exp=float(exp) if exp is not None else None)
+
+    async def verify_id_token(self, id_token: str, *, expected_nonce: str) -> ExternalIdentity:
+        """Verify an ID token signature, validate standard claims, and return the identity."""
+        payload = await self._verified_jws_payload(id_token)
 
         iss = payload.get("iss")
         if not iss or str(iss).rstrip("/") != self.provider.issuer.rstrip("/"):
@@ -595,6 +660,7 @@ __all__ = [
     "ExternalIdentity",
     "GitHubAdapter",
     "IdpProviderMeta",
+    "LogoutClaims",
     "OidcClient",
     "OidcDiscoveryError",
     "OidcError",

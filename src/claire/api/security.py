@@ -864,6 +864,7 @@ ROUTE_POLICY: Mapping[RouteKey, RouteRule] = {
     ("GET", "/api/me/identities"): _any("owner", "none"),
     ("HEAD", "/api/me/identities"): _any("owner", "none"),
     ("DELETE", "/api/me/identities/oidc/{id}"): _any("owner", "none"),
+    ("POST", "/auth/oidc/{id}/backchannel-logout"): _system("public", "none"),
     ("GET", "/auth/oidc/signup"): _system("public", "none", modes=NETWORK_ONLY),
     ("HEAD", "/auth/oidc/signup"): _system("public", "none", modes=NETWORK_ONLY),
     ("POST", "/auth/oidc/signup"): _system("public", "none", modes=NETWORK_ONLY),

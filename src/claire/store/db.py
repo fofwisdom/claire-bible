@@ -27,7 +27,7 @@ T = TypeVar("T")
 DB_BUSY_TIMEOUT_MS = 30000
 DB_BUSY_TIMEOUT_SEC = 30.0
 
-SCHEMA_VERSION = 57
+SCHEMA_VERSION = 58
 SCHEMA_LINEAGE = "claire-bible/common"
 PAIR_REVIEW_BACKFILL_KEY = "pair_review_backfill_v38"
 RETIRED_SCHEMA_VERSIONS = frozenset({12})
@@ -947,6 +947,7 @@ def _migrate(conn: sqlite3.Connection) -> None:
     _migrate_v55_plus_ones(conn)
     _migrate_v56_account_plus_ones(conn)
     _migrate_v57_plus_one_tracking(conn)
+    _migrate_v58_session_max_expires(conn)
     _migrate_v33_knowledge_federation_limits(conn)
     _migrate_judged_counts(conn)
     _purge_markdown_bodies(conn)
@@ -2324,6 +2325,12 @@ def _migrate_v23_object_content_digest(conn: sqlite3.Connection) -> None:
     """v23 (FEDERATION_REMOTE_READING_DESIGN.md Section 5.5 rule 5): ``federation_objects.content_digest`` is the digest of the summary and the share link that the followers got last. NULL for an object from before this version: the first comparison stores the digest and sends nothing (rule 7). Idempotent (A3)."""
     if _table_exists(conn, "federation_objects") and "content_digest" not in {row[1] for row in conn.execute("PRAGMA table_info(federation_objects)")}:
         conn.execute("ALTER TABLE federation_objects ADD COLUMN content_digest TEXT")
+
+
+def _migrate_v58_session_max_expires(conn: sqlite3.Connection) -> None:
+    """v58 (EXTERNAL_IDP_LOGIN_COMPLETION_DESIGN.md Section 12.1, decision XD3): ``auth_sessions.max_expires_at`` is the fixed maximum age of a session that came from a sign-in through an external IdP. NULL means no maximum. The sliding renewal does not go past it. Idempotent; it runs at each start and changes no row."""
+    if _table_exists(conn, "auth_sessions"):
+        _ensure_column(conn, "auth_sessions", "max_expires_at", "REAL")
 
 
 def _migrate_v57_plus_one_tracking(conn: sqlite3.Connection) -> None:
@@ -4677,9 +4684,10 @@ def validate_session_scope(
     if not (row and row["expires_at"] >= now):
         return None
     if row["expires_at"] < now + (ttl / 2):
+        # The renewal does not go past the fixed maximum age of a session from an IdP sign-in (v58).
         conn.execute(
-            "UPDATE auth_sessions SET expires_at=? WHERE session_token=?",
-            (now + ttl, token),
+            "UPDATE auth_sessions SET expires_at=MIN(?, COALESCE(max_expires_at, ?)) WHERE session_token=?",
+            (now + ttl, now + ttl, token),
         )
         conn.commit()
     return str(row["scope"])
