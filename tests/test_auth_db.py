@@ -683,7 +683,8 @@ def test_v8_migration_from_v7_data_flags_the_link_of_an_idp_signup(tmp_path):
         # Account 2: IdP signup (old method name), then a second link. Account 3: IdP signup with the new method name. Account 4: local signup, then a link. Account 5: a failed IdP redemption.
         for account_id, method, status in ((2, "oidc", "completed"), (3, "oidc:keycloak", "completed"), (4, "local", "completed"), (5, "oidc", "failed")):
             conn.execute("INSERT INTO invitation_redemptions (invitation_id, account_id, method, status, started_at, finished_at) VALUES (1, ?, ?, ?, ?, ?)", (account_id, method, status, T0, T0))
-        for iss, sub, account_id, linked_at in (("https://idp", "a2-first", 2, T0), ("https://github.com", "a2-second", 2, T0 + 50), ("https://idp", "a3", 3, T0), ("https://idp", "a4", 4, T0), ("https://idp", "a5", 5, T0)):
+        # The later link of account 2 goes in first: the rule reads `linked_at`, not the insert order.
+        for iss, sub, account_id, linked_at in (("https://github.com", "a2-second", 2, T0 + 50), ("https://idp", "a2-first", 2, T0), ("https://idp", "a3", 3, T0), ("https://idp", "a4", 4, T0), ("https://idp", "a5", 5, T0)):
             conn.execute("INSERT INTO account_identities (iss, sub, account_id, provider_id, linked_at) VALUES (?, ?, ?, 'keycloak', ?)", (iss, sub, account_id, linked_at))
         conn.commit()
     finally:
@@ -720,6 +721,24 @@ def test_prune_of_expired_idp_rows(conn):
     assert adb.prune_expired_idp_rows(conn, now=T0) == 2
     assert [r[0] for r in conn.execute("SELECT session_nonce FROM idp_sessions")] == ["live"]
     assert [r[0] for r in conn.execute("SELECT jti FROM idp_logout_jti")] == ["live"]
+
+
+def test_connection_prunes_expired_idp_rows(tmp_path):
+    """Each `connect_auth_db` deletes the expired rows of `idp_sessions` and `idp_logout_jti`."""
+    path = adb.auth_db_path(tmp_path)
+    first = adb.connect_auth_db(path)
+    try:
+        _insert_idp_session(first, "old", 2, expires_at=1.0)
+        first.execute("INSERT INTO idp_logout_jti (iss, jti, expires_at) VALUES ('https://idp', 'old', 1.0)")
+        first.commit()
+    finally:
+        first.close()
+    second = adb.connect_auth_db(path)
+    try:
+        assert second.execute("SELECT COUNT(*) FROM idp_sessions").fetchone()[0] == 0
+        assert second.execute("SELECT COUNT(*) FROM idp_logout_jti").fetchone()[0] == 0
+    finally:
+        second.close()
 
 
 def test_delete_account_sign_in_rows_removes_only_that_account(conn, fast_scrypt):

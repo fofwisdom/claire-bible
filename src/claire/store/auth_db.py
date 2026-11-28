@@ -185,7 +185,7 @@ def _migrate_v3_oidc_states_account_id(conn: sqlite3.Connection) -> None:
 
 
 def _migrate_v8_identity_created_account(conn: sqlite3.Connection) -> None:
-    """Add `account_identities.created_account` (version 8, completion design XA1) and the index on it. The step is idempotent.
+    """Add `account_identities.created_account` (version 8, completion design XA1). The step is idempotent.
 
     Only the upgrade that adds the column sets the flag for old data: the earliest link of each account that has a `completed` redemption with method `oidc` or `oidc:<entry id>` is the link that the IdP signup made.
     """
@@ -1546,6 +1546,8 @@ def delete_account_sign_in_rows(conn: sqlite3.Connection, account_id: int) -> di
     with conn:
         for table in _ACCOUNT_SIGN_IN_TABLES:
             deleted[table] = int(conn.execute(f"DELETE FROM {table} WHERE account_id = ?", (account_id,)).rowcount)
+        # A link flow that the account started before the purge must not write a new link after it.
+        conn.execute("DELETE FROM oidc_states WHERE account_id = ?", (account_id,))
     return deleted
 
 
@@ -1557,10 +1559,20 @@ def list_sign_in_account_ids(conn: sqlite3.Connection) -> set[int]:
     return account_ids
 
 
-def count_linked_accounts_by_provider(conn: sqlite3.Connection) -> dict[str, int]:
-    """Return the number of accounts that have a link, for each IdP entry ID."""
-    rows = conn.execute("SELECT provider_id, COUNT(DISTINCT account_id) FROM account_identities GROUP BY provider_id").fetchall()
-    return {str(r[0]): int(r[1]) for r in rows}
+GITHUB_ISSUER = "https://github.com"
+
+
+def issuer_key(issuer: str) -> str:
+    """The form of an issuer for a comparison: Claire ignores a `/` at the end, as the ID token check does."""
+    return issuer.rstrip("/")
+
+
+def linked_account_ids_by_issuer(conn: sqlite3.Connection) -> dict[str, set[int]]:
+    """Return the IDs of the accounts that have a link, for each issuer (`issuer_key` form). A sign-in finds a link by `(iss, sub)`, so the issuer, not the stored IdP entry ID, tells which IdP entry serves a link."""
+    accounts: dict[str, set[int]] = {}
+    for row in conn.execute("SELECT iss, account_id FROM account_identities"):
+        accounts.setdefault(issuer_key(str(row[0])), set()).add(int(row[1]))
+    return accounts
 
 
 def record_identity_login(

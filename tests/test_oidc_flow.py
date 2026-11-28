@@ -718,6 +718,11 @@ def test_admin_idp_put_needs_step_up(test_env):
         ([_entry(issuer="https://accounts.google.com/?x=1")], "invalid_issuer", 0),
         ([_entry(issuer="https://accounts.google.com/#frag")], "invalid_issuer", 0),
         ([_entry(issuer="accounts.google.com")], "invalid_issuer", 0),
+        ([_entry(issuer=" https://accounts.google.com")], "invalid_issuer", 0),
+        ([_entry(issuer="https://accounts.google.com/\nrealms/a")], "invalid_issuer", 0),
+        ([_entry(issuer="https://user:pw@accounts.google.com")], "invalid_issuer", 0),
+        ([_entry(issuer="https://accounts.google.com:99999")], "invalid_issuer", 0),
+        ([_entry(issuer="https://accounts.google.com/" + "a" * 600)], "invalid_issuer", 0),
         ([_entry(id="github", type="github", issuer="https://github.com")], "invalid_issuer", 0),
         ([_entry(scopes="openid email")], "invalid_scopes", 0),
         ([_entry(scopes=["openid email"])], "invalid_scopes", 0),
@@ -740,43 +745,86 @@ def test_admin_idp_put_entry_check_changes_nothing(test_env, entries, error, ind
 
 
 def test_admin_idp_put_http_issuer_only_in_development(test_env, tmp_path):
-    """XI1: an `http` issuer is valid only in the development environment."""
-    from claire.api.accounts_routes.idp import IdpEntryError, parse_idp_entries
+    """XI1: an `http` issuer is valid in the development environment and not valid on a production server."""
+    http_entry = _entry(issuer="http://127.0.0.1:8080/realms/claire")
+    _login_admin(test_env)
+    assert test_env.client.put("/api/admin/idp", json={"providers": [http_entry]}, headers=_SAME_ORIGIN).status_code == 200
 
-    assert parse_idp_entries([_entry(issuer="http://127.0.0.1:8080/realms/claire")], environment="development")[0].issuer == "http://127.0.0.1:8080/realms/claire"
-    with pytest.raises(IdpEntryError) as excinfo:
-        parse_idp_entries([_entry(issuer="http://127.0.0.1:8080/realms/claire")], environment="production")
-    assert excinfo.value.code == "invalid_issuer"
+    prod_url = "https://claire.example.org"
+    prod_dir = tmp_path / "prod"
+    prod_dir.mkdir()
+    settings = _Settings(db_file=prod_dir / "claire.db", data_dir=prod_dir, environment="production", public_url=prod_url)
+    conn = dbm.connect(settings.db_file)
+    try:
+        dbm.init_db(conn)
+        accounts_store.AccountStore(conn).complete_setup(1, username="admin_master", display_name="Admin Master")
+    finally:
+        conn.close()
+    auth_conn = auth_db.connect_auth_db(auth_db.auth_db_path(settings.data_dir))
+    try:
+        auth_db.set_password(auth_conn, 1, ADMIN_PASSWORD, username="admin_master")
+    finally:
+        auth_conn.close()
+    prod = TestClient(server.create_app(settings, SimpleNamespace(provider=SimpleNamespace(name="stub"))), base_url=prod_url, cookies={})
+    prod_headers = {"Origin": prod_url, "Sec-Fetch-Site": "same-origin"}
+    assert prod.post("/login", data={"username": "admin_master", "password": ADMIN_PASSWORD}, headers=prod_headers, follow_redirects=False).status_code in (302, 303)
+    resp = prod.put("/api/admin/idp", json={"providers": [http_entry]}, headers=prod_headers)
+    assert resp.status_code == 400
+    assert resp.json() == {"error": "invalid_issuer", "index": 0}
+    assert prod.put("/api/admin/idp", json={"providers": [_entry()]}, headers=prod_headers).status_code == 200
+
+
+def _audit_details(env, action: str) -> list[dict[str, Any]]:
+    auth_conn = auth_db.connect_auth_db(auth_db.auth_db_path(env.settings.data_dir))
+    try:
+        return [row["detail"] for row in auth_db.list_admin_audit(auth_conn, limit=100) if row["action"] == action]
+    finally:
+        auth_conn.close()
 
 
 def test_admin_idp_put_orphan_change_needs_confirmation(test_env):
-    """XI1: the removal of an IdP entry with links, or a change of its issuer or type, needs `confirm_orphans`."""
+    """XI1: a change that leaves links without an IdP entry for their issuer (removal, or a change of issuer or type) needs `confirm_orphans`."""
     auth_conn = auth_db.connect_auth_db(auth_db.auth_db_path(test_env.settings.data_dir))
     try:
         auth_db.link_account_identity(auth_conn, iss="https://accounts.google.com", sub="google_sub_orphan", account_id=1, provider_id="google")
+        auth_db.link_account_identity(auth_conn, iss="https://github.com", sub="4242", account_id=1, provider_id="github")
     finally:
         auth_conn.close()
     _login_admin(test_env)
     github = _entry(id="github", type="github", display_name="GitHub Org", client_id="mock-github-client-id", issuer="", scopes=[])
 
-    # An entry without links can go, and a change that keeps issuer and type needs no confirmation.
-    resp_ok = test_env.client.put("/api/admin/idp", json={"providers": [_entry(display_name="Google")]}, headers=_SAME_ORIGIN)
-    assert resp_ok.status_code == 200
+    def _put(entries: list[dict[str, Any]], **extra: Any):
+        return test_env.client.put("/api/admin/idp", json={"providers": entries, **extra}, headers=_SAME_ORIGIN)
 
-    for change, entries in (("removed", []), ("issuer", [_entry(issuer="https://other.example.org")]), ("type", [_entry(type="github", issuer="")])):
-        resp = test_env.client.put("/api/admin/idp", json={"providers": entries}, headers=_SAME_ORIGIN)
+    def _stored() -> list[tuple[str, str]]:
+        return [(p["id"], p["issuer"]) for p in test_env.client.get("/api/admin/idp").json()["providers"]]
+
+    # No confirmation: a change that keeps issuer and type, an issuer that differs only by the `/` at the end, and a new entry ID for the same issuer.
+    assert _put([_entry(display_name="Google"), github]).status_code == 200
+    assert _put([_entry(issuer="https://accounts.google.com/"), github]).status_code == 200
+    assert _put([_entry(id="google2"), github]).status_code == 200
+    assert _stored() == [("google2", "https://accounts.google.com"), ("github", "")]
+
+    # The link of the issuer follows the entry with the new ID: a change of that entry needs the confirmation.
+    for change, entries in (("removed", [github]), ("issuer", [_entry(id="google2", issuer="https://other.example.org"), github]), ("type", [_entry(id="google2", type="github", issuer="")])):
+        resp = _put(entries)
         assert resp.status_code == 409, change
         body = resp.json()
         assert body["error"] == "idp_entry_has_links"
         assert body["linked_accounts"] == 1
-        assert body["entries"] == [{"id": "google", "change": change, "linked_accounts": 1}]
-        assert [p["issuer"] for p in test_env.client.get("/api/admin/idp").json()["providers"]] == ["https://accounts.google.com"]
+        assert body["entries"] == [{"id": "google2", "change": change, "linked_accounts": 1}]
+        assert _stored() == [("google2", "https://accounts.google.com"), ("github", "")]
 
-    resp_bad = test_env.client.put("/api/admin/idp", json={"providers": [], "confirm_orphans": "yes"}, headers=_SAME_ORIGIN)
-    assert resp_bad.status_code == 400
-    resp_confirmed = test_env.client.put("/api/admin/idp", json={"providers": [github], "confirm_orphans": True}, headers=_SAME_ORIGIN)
-    assert resp_confirmed.status_code == 200
-    assert [p["id"] for p in test_env.client.get("/api/admin/idp").json()["providers"]] == ["github"]
+    # Two orphaned entries with links of the same account: the total is the number of accounts.
+    resp_both = _put([])
+    assert resp_both.status_code == 409
+    assert resp_both.json()["linked_accounts"] == 1
+    assert [entry["id"] for entry in resp_both.json()["entries"]] == ["google2", "github"]
+
+    assert _put([], confirm_orphans="yes").status_code == 400
+    assert _put([github], confirm_orphans=True).status_code == 200
+    assert _stored() == [("github", "")]
+    assert _audit_details(test_env, "idp.update")[0] == {"count": 1, "orphaned": ["google2"]}
 
 
 def _insert_member(env, username: str, public_id: int) -> int:
@@ -840,6 +888,52 @@ def test_start_deletes_the_sign_in_rows_of_purged_accounts(test_env):
     assert clean_purged_account_sign_in_rows(test_env.settings.db_file, test_env.settings.data_dir) == 1
     assert _sign_in_rows(test_env) == {1, suspended_id}
     assert clean_purged_account_sign_in_rows(test_env.settings.db_file, test_env.settings.data_dir) == 0
+
+
+def test_app_start_cleans_a_purged_account_also_after_the_release_of_its_username(test_env):
+    """XI2: the release of the USERNAME deletes the purged row of claire.db. The start of the app still finds the account through its tombstone and deletes its sign-in rows."""
+    released_id = _insert_member(test_env, "released_one", 222222205)
+    kept_id = _insert_member(test_env, "kept_two", 222222206)
+    _link_and_password(test_env, released_id, "sub-released")
+    _link_and_password(test_env, kept_id, "sub-kept-two")
+    conn = dbm.connect_existing(test_env.settings.db_file)
+    try:
+        store = accounts_store.AccountStore(conn)
+        store.purge(released_id, data_dir=test_env.settings.data_dir, skip_federated_delete=True)
+        store.release_username("released_one", released_by=1)
+        assert conn.execute("SELECT 1 FROM accounts WHERE id = ?", (released_id,)).fetchone() is None
+    finally:
+        conn.close()
+    assert released_id in _sign_in_rows(test_env)
+
+    server.create_app(test_env.settings, SimpleNamespace(provider=SimpleNamespace(name="stub")))
+    assert _sign_in_rows(test_env) == {1, kept_id}
+
+
+def test_purge_stops_a_link_flow_that_the_account_started(test_env):
+    """XI2: a link flow of an account does not write a link after the purge of that account."""
+    member_id = _insert_member(test_env, "link_then_purge", 222222207)
+    conn = dbm.connect_existing(test_env.settings.db_file)
+    try:
+        token = accounts_store.create_account_session(conn, account_id=member_id, scope="owner")
+    finally:
+        conn.close()
+    member = TestClient(test_env.app, base_url=PUBLIC_URL, cookies={"claire_session": token})
+    with patch.object(OidcClient, "create_authorization_url", new_callable=AsyncMock, return_value="https://accounts.google.com/o/oauth2/v2/auth?state=mock_state"):
+        assert member.post("/api/me/identities/oidc/google/start", headers=_SAME_ORIGIN).status_code == 200
+    auth_conn = auth_db.connect_auth_db(auth_db.auth_db_path(test_env.settings.data_dir))
+    try:
+        state = str(auth_conn.execute("SELECT state FROM oidc_states WHERE account_id = ?", (member_id,)).fetchone()["state"])
+    finally:
+        auth_conn.close()
+
+    _login_admin(test_env)
+    assert test_env.client.patch("/api/admin/accounts", json={"username": "link_then_purge", "action": "purge"}, headers=_SAME_ORIGIN).status_code == 200
+
+    with patch.object(OidcClient, "exchange_code", new_callable=AsyncMock, return_value={"id_token": "x.y.z"}), patch.object(OidcClient, "verify_id_token", new_callable=AsyncMock, return_value=ExternalIdentity(iss="https://accounts.google.com", sub="late-link")):
+        resp = member.get(f"/auth/oidc/google/callback?state={state}&code=c", follow_redirects=False)
+    assert resp.status_code == 400
+    assert member_id not in _sign_in_rows(test_env)
 
 
 # 8. E2E complete user lifecycle ------------------------------------------------

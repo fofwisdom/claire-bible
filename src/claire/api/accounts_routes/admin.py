@@ -739,6 +739,8 @@ def routes(ctx: AccountsContext) -> list[Route]:
                         updated = store.purge(target.id, data_dir=data_dir, skip_federated_delete=skip_federated_delete, delete_activity_records=body.get("delete_activity_records") is True)
                     except accounts_store.AccountStateError as exc:
                         return json_error(400, "invalid_state_transition", detail=str(exc))
+                    # The links, the password, and the IdP records of the account go first, before the file work that can fail: the same IdP identity can sign up again and (iss, sub) does not stay (external IdP completion design XI2).
+                    auth_db.delete_account_sign_in_rows(auth_conn, target.id)
                     # The keys stay only while a delete_actor task waits for the sidecar. The acknowledgement of that task deletes them.
                     if not federation_store.has_pending_delete_actor(conn, target.id):
                         actor_keys.delete_actor_keys(auth_conn, target.id)
@@ -748,8 +750,6 @@ def routes(ctx: AccountsContext) -> list[Route]:
                     from .features import purge_account_features
 
                     purge_account_features(auth_conn, target.id, data_dir=ctx.data_dir or data_dir)
-                    # The links, the password, and the IdP records of the account go too, so the same IdP identity can sign up again and (iss, sub) does not stay (external IdP completion design XI2).
-                    auth_db.delete_account_sign_in_rows(auth_conn, target.id)
                     auth_db.record_admin_audit(
                         auth_conn,
                         actor_account_id=principal.account_id,

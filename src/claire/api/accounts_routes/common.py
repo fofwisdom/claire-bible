@@ -142,27 +142,35 @@ def prepare_auth_db(data_dir: Path | str) -> int:
 
 
 def clean_purged_account_sign_in_rows(db_file: Path | str, data_dir: Path | str) -> int:
-    """Delete the auth.db sign-in rows (links, password, IdP session records, IdP grant) of each account that claire.db holds as `purged`. Return the number of such accounts.
+    """Delete the auth.db sign-in rows (links, password, IdP session records, IdP grant) of each purged account. Return the number of such accounts.
 
-    A purge deletes these rows (`admin.py`). This start step completes a purge of an earlier version, or a purge that stopped between the two databases. It needs no operator action.
+    A purged account is an account that claire.db holds with the status `purged`, or an account that has a row in `username_tombstones` and no row in `accounts` (the release of the USERNAME deleted the purged row; `accounts.id` is `AUTOINCREMENT`, so no later account has that ID).
+
+    A purge deletes these rows (`admin.py`). This start step completes a purge of an earlier version, or a purge that stopped between the two databases. It needs no operator action, and a database error here does not stop the start: the next start tries again.
     """
-    auth_conn = auth_db.connect_auth_db(auth_db.auth_db_path(data_dir))
     try:
-        candidates = auth_db.list_sign_in_account_ids(auth_conn)
-        if not candidates:
-            return 0
-        conn = dbm.connect_existing(Path(db_file), readonly=True)
+        auth_conn = auth_db.connect_auth_db(auth_db.auth_db_path(data_dir))
         try:
-            purged = [int(r[0]) for r in conn.execute("SELECT id FROM accounts WHERE status = 'purged'") if int(r[0]) in candidates]
+            candidates = auth_db.list_sign_in_account_ids(auth_conn)
+            if not candidates:
+                return 0
+            conn = dbm.connect_existing(Path(db_file), readonly=True)
+            try:
+                purged_ids = {int(r[0]) for r in conn.execute("SELECT id FROM accounts WHERE status = 'purged'")}
+                purged_ids |= {int(r[0]) for r in conn.execute("SELECT t.account_id FROM username_tombstones t LEFT JOIN accounts a ON a.id = t.account_id WHERE a.id IS NULL")}
+            finally:
+                conn.close()
+            purged = sorted(purged_ids & candidates)
+            for account_id in purged:
+                auth_db.delete_account_sign_in_rows(auth_conn, account_id)
+            if purged:
+                _log.info("Deleted the sign-in rows of %d purged account(s) from auth.db", len(purged))
+            return len(purged)
         finally:
-            conn.close()
-        for account_id in purged:
-            auth_db.delete_account_sign_in_rows(auth_conn, account_id)
-        if purged:
-            _log.info("Deleted the sign-in rows of %d purged account(s) from auth.db", len(purged))
-        return len(purged)
-    finally:
-        auth_conn.close()
+            auth_conn.close()
+    except sqlite3.Error as exc:
+        _log.warning("The clean-up of the sign-in rows of purged accounts did not complete: %s", exc)
+        return 0
 
 
 # --- DB ----------------------------------------------------------------------

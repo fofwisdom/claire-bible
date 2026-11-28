@@ -21,6 +21,7 @@ import logging
 import re
 import secrets
 import sqlite3
+import threading
 import time
 from typing import Any
 from urllib.parse import quote, urlsplit
@@ -257,15 +258,21 @@ class IdpEntryError(ValueError):
         self.index = index
 
 
+IDP_ISSUER_MAX_LENGTH = 512
+
+
 def _valid_issuer(value: str, *, environment: str) -> bool:
-    """An OIDC issuer is an absolute `https` URL without query or fragment. `http` is valid only in the development environment."""
+    """An OIDC issuer is an absolute `https` URL without user information, query, or fragment. `http` is valid only in the development environment."""
+    if not value or len(value) > IDP_ISSUER_MAX_LENGTH or any(ch.isspace() or ord(ch) < 0x21 or ord(ch) == 0x7F for ch in value):
+        return False
     try:
         parts = urlsplit(value)
+        parts.port  # A port that is not a number in 0 to 65535 raises ValueError.
     except ValueError:
         return False
     if parts.scheme != "https" and not (parts.scheme == "http" and environment == "development"):
         return False
-    if not parts.hostname or parts.query or parts.fragment or "?" in value or "#" in value:
+    if not parts.hostname or parts.username is not None or parts.password is not None or "?" in value or "#" in value:
         return False
     return True
 
@@ -329,22 +336,34 @@ def parse_idp_entries(items: list[Any], *, environment: str) -> list[IdpProvider
     return entries
 
 
-def orphaned_idp_entries(old: list[IdpProviderMeta], new: list[IdpProviderMeta], linked: dict[str, int]) -> list[dict[str, Any]]:
-    """Return the IdP entries with links that the new list removes, or whose `issuer` or `type` changes. The linked accounts of such an entry cannot sign in through it after the change."""
+def _served_issuer(entry: IdpProviderMeta) -> str:
+    """The issuer of the links that an IdP entry serves. A `github` entry serves the fixed GitHub issuer."""
+    return auth_db.GITHUB_ISSUER if entry.type == "github" else auth_db.issuer_key(entry.issuer or "")
+
+
+def orphaned_idp_entries(old: list[IdpProviderMeta], new: list[IdpProviderMeta], linked: dict[str, set[int]]) -> tuple[list[dict[str, Any]], int]:
+    """Return the IdP entries whose links no entry of the new list serves, and the number of accounts that have such a link.
+
+    A sign-in finds a link by `(iss, sub)`. So a link is orphaned when the old list has an entry for its issuer and the new list has none: the entry was removed, or its `issuer` or `type` changed. A rename of the entry ID with the same issuer orphans nothing.
+    """
+    new_issuers = {_served_issuer(entry) for entry in new}
     new_by_id = {entry.id: entry for entry in new}
     orphans: list[dict[str, Any]] = []
+    orphaned_accounts: set[int] = set()
     for entry in old:
-        count = linked.get(entry.id, 0)
-        if count < 1:
+        issuer = _served_issuer(entry)
+        accounts = linked.get(issuer, set())
+        if not accounts or issuer in new_issuers:
             continue
         replacement = new_by_id.get(entry.id)
-        if replacement is None:
-            orphans.append({"id": entry.id, "change": "removed", "linked_accounts": count})
-        elif replacement.type != entry.type:
-            orphans.append({"id": entry.id, "change": "type", "linked_accounts": count})
-        elif replacement.issuer.rstrip("/") != entry.issuer.rstrip("/"):
-            orphans.append({"id": entry.id, "change": "issuer", "linked_accounts": count})
-    return orphans
+        change = "removed" if replacement is None else ("type" if replacement.type != entry.type else "issuer")
+        orphans.append({"id": entry.id, "change": change, "linked_accounts": len(accounts)})
+        orphaned_accounts |= accounts
+    return orphans, len(orphaned_accounts)
+
+
+# One save of the IdP entry list at a time in this process: the orphan check and the file write are one step.
+_IDP_SAVE_LOCK = threading.Lock()
 
 
 def _render_admin_idp_cards(providers: list[IdpProviderMeta]) -> str:
@@ -822,6 +841,14 @@ def routes(ctx: AccountsContext) -> list[Route]:
             if state_record.purpose == "link":
                 if state_record.account_id is None:
                     return _fail(400, "missing_account_binding", "auth.idp.error.session", next_step=next_step)
+                # The account that started the link flow can be suspended or purged before the callback: such an account gets no new link.
+                link_conn = open_db(ctx, readonly=True)
+                try:
+                    link_status = link_conn.execute("SELECT status FROM accounts WHERE id = ?", (state_record.account_id,)).fetchone()
+                finally:
+                    link_conn.close()
+                if link_status is None or link_status[0] != "active":
+                    return _fail(403, "account_not_active", "auth.idp.error.account_not_active")
 
                 existing = auth_db.find_account_identity(auth_conn, iss=identity.iss, sub=identity.sub)
                 if existing is not None:
@@ -1202,27 +1229,28 @@ def routes(ctx: AccountsContext) -> list[Route]:
 
         data_dir = ctx.data_dir or ctx.auth_db_file.parent.parent
 
-        def _check_and_save() -> list[dict[str, Any]] | None:
+        def _check_and_save() -> tuple[list[dict[str, Any]], int] | None:
             auth_conn = open_auth_db(ctx)
             try:
-                current = auth_db.load_idp_providers(data_dir, include_secrets=False)
-                orphans = orphaned_idp_entries(current, entries, auth_db.count_linked_accounts_by_provider(auth_conn))
-                if orphans and not confirm_orphans:
-                    return orphans
-                auth_db.save_idp_providers(data_dir, entries)
-                auth_db.record_admin_audit(
-                    auth_conn,
-                    actor_account_id=actor_account_id,
-                    action="idp.update",
-                    detail={"count": len(entries), "orphaned": [orphan["id"] for orphan in orphans]},
-                )
+                with _IDP_SAVE_LOCK:
+                    current = auth_db.load_idp_providers(data_dir, include_secrets=False)
+                    orphans, orphaned_accounts = orphaned_idp_entries(current, entries, auth_db.linked_account_ids_by_issuer(auth_conn))
+                    if orphans and not confirm_orphans:
+                        return orphans, orphaned_accounts
+                    auth_db.save_idp_providers(data_dir, entries)
+                    auth_db.record_admin_audit(
+                        auth_conn,
+                        actor_account_id=actor_account_id,
+                        action="idp.update",
+                        detail={"count": len(entries), "orphaned": [orphan["id"] for orphan in orphans]},
+                    )
                 return None
             finally:
                 auth_conn.close()
 
         refused = await asyncio.to_thread(_check_and_save)
         if refused is not None:
-            return json_error(409, "idp_entry_has_links", linked_accounts=sum(orphan["linked_accounts"] for orphan in refused), entries=refused)
+            return json_error(409, "idp_entry_has_links", linked_accounts=refused[1], entries=refused[0])
         return JSONResponse({"ok": True, "count": len(entries)})
 
     return [
