@@ -27,6 +27,7 @@ import time
 from typing import Any
 from urllib.parse import quote, urlencode, urlsplit, urlunsplit
 
+import httpx
 from starlette.requests import Request
 from starlette.responses import JSONResponse, RedirectResponse, Response
 from starlette.routing import Route
@@ -71,26 +72,14 @@ from .common import (
     not_found,
     open_auth_db,
     open_db,
-    prototype_badge,
-    prototype_note,
     render_template,
-    t_code,
     require_recent_auth,
     retry_after_seconds,
     same_origin,
     set_session_cookie,
     validate_display_name,
 )
-from .console_ui import (
-    console_card,
-    console_field,
-    console_kv,
-    console_notice,
-    console_pill,
-    console_result,
-    console_table,
-    console_toggle_row,
-)
+from .console_ui import console_card, console_host
 from .console import ADMIN_SPEC_BY_SLUG, _render_console_section
 from .login import safe_device_next
 
@@ -514,178 +503,69 @@ def orphaned_idp_entries(old: list[IdpProviderMeta], new: list[IdpProviderMeta],
 _IDP_SAVE_LOCK = threading.Lock()
 
 
-def _render_admin_idp_cards(providers: list[IdpProviderMeta]) -> str:
-    if not providers:
-        return console_notice(escape(t("console.admin.idp.cards_empty")))
-    cards = []
-    for p in providers:
-        status_badge = console_pill(t("console.admin.idp.badge.enabled"), tone="ok") if p.enabled else console_pill(t("console.admin.idp.badge.disabled"), tone="danger")
-        signup_badge = console_pill(t("console.admin.idp.badge.signup"), tone="ok") if p.allow_signup else console_pill(t("console.admin.idp.badge.no_signup"), tone="neutral")
-        secret_badge = console_pill(t("console.admin.idp.badge.secret"), tone="ok") if p.secret_configured else console_pill(t("console.admin.idp.badge.no_secret"), tone="warn")
-        kv_html = console_kv(
-            [
-                (t("console.admin.idp.field.type"), p.type.upper()),
-                (t("console.settings.account.display_name"), p.display_name),
-                (t("console.admin.idp.field.client_id"), p.client_id),
-                {"label": t("console.common.status"), "value_html": f"{status_badge} {signup_badge} {secret_badge}"},
-                (t("console.admin.idp.field.issuer"), p.issuer or "-"),
-                (t("console.admin.idp.field.scopes"), ", ".join(p.scopes)),
-                (t("console.admin.idp.field.hosted_domain"), p.hosted_domain or "-"),
-                (t("console.admin.idp.field.tenant"), p.tenant_id or "-"),
-            ]
-        )
-        cards.append(console_card(f"{escape(p.display_name)} ({escape(p.id)})", kv_html, icon="id", aria_label=p.display_name))
-    return "".join(cards)
-
-
-def _render_admin_idp_section_html(providers: list[IdpProviderMeta], public_origin: str) -> str:
-    cards = _render_admin_idp_cards(providers)
-    trs: list[str] = []
-    for p in providers:
-        callback = f"{public_origin.rstrip('/')}/auth/oidc/{p.id}/callback"
-        trs.append(
-            f'<tr data-idp-id="{escape(p.id)}">'
-            f'<td><input type="checkbox" switch data-idp-toggle="{escape(p.id)}"{" checked" if p.enabled else ""} aria-label="{escape(t("console.admin.idp.toggle_label", name=p.display_name))}"/></td>'
-            f"<td><strong>{escape(p.display_name)}</strong> (<code>{escape(p.id)}</code>)</td>"
-            f'<td><span class="pref-mono">{escape(p.issuer or "https://github.com")}</span><br/><span style="color:var(--muted);font-size:11px">{escape(p.type.upper())}</span></td>'
-            f'<td><code class="pref-mono">{escape(p.client_id)}</code></td>'
-            f'<td><code class="pref-mono" style="white-space:normal">{escape(callback)}</code></td>'
-            f'<td><input type="checkbox" switch data-idp-signup="{escape(p.id)}"{" checked" if p.allow_signup else ""} aria-label="{escape(t("console.admin.idp.signup_label", name=p.display_name))}"/></td>'
-            f'<td><button type="button" class="pref-btn pref-btn-sm" data-idp-remove="{escape(p.id)}">{escape(t("common.action.delete"))}</button></td>'
-            f"</tr>"
-        )
-    tbody = (
-        "".join(trs)
-        if trs
-        else f'<tr><td colspan="7" style="color:var(--muted);text-align:center;">{escape(t("console.admin.idp.table_empty"))}</td></tr>'
-    )
-
+def _render_admin_idp_section_html() -> str:
+    """The server part of `/admin/idp`: one summary card and the host of the client panel. `console_admin.js` draws one card for each IdP entry and the add form inside the host, from the bootstrap value `idp_providers`."""
     summary_card = console_card(
         escape(t("console.admin.idp.summary_title")),
         "",
         id="admin-idp-summary",
         icon="shield",
-        hint_html=t_code("console.admin.idp.summary_hint", variable="CLAIRE_OIDC_<ID>_CLIENT_SECRET"),
+        hint_html=escape(t("console.admin.idp.summary_hint")),
         aria_label=t("console.admin.idp.summary_label"),
     )
-    cards_host = f'<div class="console-host" id="admin-idp-cards">{cards}</div>'
+    return summary_card + console_host("admin-idp-host", loading_text=t("console.admin.idp.loading"), panel_host="admin:idp")
 
-    registry_table = console_table(
-        [
-            t("console.admin.idp.col_use"),
-            t("console.settings.account.identities_col_provider"),
-            t("console.admin.idp.col_issuer"),
-            "client_id",
-            t("console.admin.idp.col_redirect"),
-            t("console.admin.idp.badge.signup"),
-            t("console.common.manage"),
-        ],
-        tbody,
-        tbody_id="pref-idp-tbody",
-    )
-    add_form = (
-        '<form id="pref-idp-add-form" class="pref-idp-form">'
-        + console_field(
-            t("console.admin.idp.new_id"),
-            f'<input id="new-idp-id" name="id" type="text" class="pref-input" placeholder="{escape(t("console.admin.idp.new_id_placeholder"))}" required/>',
-            for_id="new-idp-id",
-        )
-        + console_field(
-            t("console.admin.idp.field.type"),
-            '<select id="new-idp-type" name="type" class="pref-select"><option value="oidc">OIDC (Google · Keycloak · Entra)</option><option value="github">GitHub OAuth 2.0</option></select>',
-            for_id="new-idp-type",
-        )
-        + console_field(
-            t("console.settings.account.display_name"),
-            f'<input id="new-idp-name" name="display_name" type="text" class="pref-input" placeholder="{escape(t("console.admin.idp.new_name_placeholder"))}"/>',
-            for_id="new-idp-name",
-        )
-        + console_field(
-            "issuer URL",
-            '<input id="new-idp-issuer" name="issuer" type="text" class="pref-input" placeholder="https://sso.example.org/realms/claire"/>',
-            for_id="new-idp-issuer",
-        )
-        + console_field(
-            "client_id",
-            '<input id="new-idp-client" name="client_id" type="text" class="pref-input" placeholder="claire-bible" required/>',
-            for_id="new-idp-client",
-        )
-        + f'<button type="submit" class="pref-btn pref-btn-accent">{escape(t("console.admin.idp.new_submit"))}</button>'
-        + "</form>"
-    )
-    registry_card = console_card(
-        t_code("console.admin.idp.registry_title", endpoint="/api/admin/idp"),
-        registry_table + add_form + console_result(id="admin-idp-result", attrs={"data-idp-result": True}) + '<pre id="pref-idp-discovery" class="pref-code" hidden></pre>',
-        icon="link",
-        aria_label=t("console.admin.idp.registry_label"),
-    )
 
-    policy_body = (
-        prototype_note("admin-idp-login-policy", t("console.admin.idp.policy_note"))
-        + '<div class="pref-row"><div class="pref-row-label">'
-        + f'<strong>{escape(t("console.admin.idp.policy_mode"))}</strong>'
-        + f'<span>{t_code("console.admin.idp.policy_mode_desc", pair="(iss, sub)")}</span>'
-        + "</div>"
-        + f'<select id="pref-idp-mode" class="pref-select" aria-label="{escape(t("console.admin.idp.policy_mode"))}">'
-        + f'<option value="telegram_only">{escape(t("console.admin.idp.policy_mode_local"))}</option>'
-        + f'<option value="telegram_and_idp" selected>{escape(t("console.admin.idp.policy_mode_idp"))}</option>'
-        + "</select></div>"
-        + '<div class="pref-row"><div class="pref-row-label">'
-        + f'<strong>{escape(t("console.admin.idp.policy_provisioning"))}</strong>'
-        + f'<span>{escape(t("console.admin.idp.policy_provisioning_desc"))}</span>'
-        + "</div>"
-        + f'<select id="pref-idp-provisioning" class="pref-select" aria-label="{escape(t("console.admin.idp.policy_provisioning_label"))}">'
-        + f'<option value="invite" selected>{escape(t("console.admin.idp.policy_provisioning_invite"))}</option>'
-        + f'<option value="approval">{escape(t("console.admin.idp.policy_provisioning_approval"))}</option>'
-        + f'<option value="auto">{escape(t("console.admin.idp.policy_provisioning_auto"))}</option>'
-        + "</select></div>"
-        + '<div class="pref-row"><div class="pref-row-label">'
-        + f'<label for="pref-idp-domains"><strong>{escape(t("console.admin.idp.policy_domains"))}</strong></label>'
-        + f'<span>{t_code("console.admin.idp.policy_domains_desc", claim="hd")}</span>'
-        + "</div>"
-        + f'<input id="pref-idp-domains" type="text" class="pref-input" style="min-width:260px" value="example.ac.kr, example.org" aria-label="{escape(t("console.admin.idp.policy_domains"))}"/>'
-        + "</div>"
-        + '<div class="pref-row"><div class="pref-row-label">'
-        + f'<label for="pref-idp-verified"><strong>{t_code("console.admin.idp.policy_verified", claim="email_verified=true")}</strong></label>'
-        + f'<span>{escape(t("console.admin.idp.policy_verified_desc"))}</span>'
-        + "</div>"
-        + f'<input id="pref-idp-verified" type="checkbox" switch checked aria-label="{escape(t("console.admin.idp.policy_verified_label"))}"/>'
-        + "</div>"
-        + console_toggle_row(
-            t("console.admin.idp.policy_backchannel"),
-            "pref-idp-bcl",
-            desc_html=escape(t("console.admin.idp.policy_backchannel_desc")),
-            checked=True,
-            attrs={"aria-label": "Back-Channel Logout"},
-        )
-    )
-    policy_card = console_card(
-        escape(t("console.admin.idp.policy_title")),
-        policy_body,
-        icon="clipboard",
-        badge_html=prototype_badge("admin-idp-login-policy", "prototype"),
-        aria_label=t("console.admin.idp.policy_label"),
-    )
+# The time limit of each request of the entry check (`POST /api/admin/idp/{id}/check`).
+IDP_CHECK_TIMEOUT_SECONDS = 10.0
+# The signature algorithms that Claire accepts for an ID token and a logout token.
+ACCEPTED_SIGNING_ALGORITHMS = ("RS256", "ES256")
 
-    sim_body = (
-        prototype_note("admin-idp-login-simulator", t("console.admin.idp.sim_note"))
-        + f'<p class="hint">{escape(t("console.admin.idp.sim_hint"))}</p>'
-        + '<div class="pref-sim">'
-        + '<div id="pref-idp-login-preview" class="pref-login"></div>'
-        + '<div style="display:flex;flex-direction:column;gap:8px">'
-        + console_field(t("console.admin.idp.sim_persona"), '<select id="pref-idp-persona" class="pref-select"></select>', for_id="pref-idp-persona")
-        + f'<button type="button" id="btn-idp-sim-run" class="pref-btn pref-btn-accent" style="align-self:flex-start"><span data-icon="play"></span> {escape(t("console.admin.idp.sim_run"))}</button>'
-        + '<div id="pref-idp-sim-output" style="display:flex;flex-direction:column;gap:6px"></div>'
-        + "</div></div>"
-    )
-    sim_card = console_card(
-        escape(t("console.admin.idp.sim_title")),
-        sim_body,
-        icon="play",
-        badge_html=prototype_badge("admin-idp-login-simulator", "simulation"),
-        aria_label=t("console.admin.idp.sim_label"),
-    )
-    return summary_card + cards_host + registry_card + policy_card + sim_card
+
+async def check_idp_entry(entry: IdpProviderMeta) -> dict[str, Any]:
+    """Read the discovery document and the JWKS of an `oidc` IdP entry now, with no cache, and report what Claire needs from them (completion design Section 12.2). The answer holds no secret and no error text of the IdP."""
+    report: dict[str, Any] = {"id": entry.id, "type": entry.type, "secret_configured": entry.secret_configured, "discovery": {"reachable": False, "error": None}}
+    if entry.type != "oidc":
+        return report
+    configured = auth_db.issuer_key(entry.issuer or "")
+
+    async def _get_json(client: httpx.AsyncClient, url: str) -> tuple[dict[str, Any] | None, str | None]:
+        try:
+            resp = await client.get(url, headers={"Accept": "application/json"})
+        except httpx.HTTPError as exc:
+            log.info("IdP entry %s check: %s is not reachable: %s", entry.id, log_text(url, 200), log_text(exc, 200))
+            return None, "unreachable"
+        if resp.status_code != 200:
+            return None, f"http_{resp.status_code}"
+        try:
+            data = resp.json()
+        except ValueError:
+            return None, "not_json"
+        return (data, None) if isinstance(data, dict) else (None, "not_json")
+
+    async with httpx.AsyncClient(timeout=IDP_CHECK_TIMEOUT_SECONDS) as client:
+        doc, error = await _get_json(client, f"{configured}/.well-known/openid-configuration")
+        if doc is None:
+            report["discovery"] = {"reachable": False, "error": error}
+            return report
+        report["discovery"] = {"reachable": True, "error": None}
+        doc_issuer = doc.get("issuer") if isinstance(doc.get("issuer"), str) else None
+        report["issuer"] = {"configured": entry.issuer, "document": doc_issuer, "match": doc_issuer is not None and auth_db.issuer_key(doc_issuer) == configured}
+        report["endpoints"] = {name: (doc.get(name) if isinstance(doc.get(name), str) else None) for name in ("authorization_endpoint", "token_endpoint", "jwks_uri", "end_session_endpoint")}
+        report["backchannel_logout_supported"] = doc.get("backchannel_logout_supported") is True
+        report["backchannel_logout_session_supported"] = doc.get("backchannel_logout_session_supported") is True
+        supported = [alg for alg in doc.get("id_token_signing_alg_values_supported") or [] if isinstance(alg, str)] if isinstance(doc.get("id_token_signing_alg_values_supported"), list) else []
+        report["signing_algorithms"] = {"supported": supported, "accepted": [alg for alg in supported if alg in ACCEPTED_SIGNING_ALGORITHMS]}
+        scopes_supported = [scope for scope in doc.get("scopes_supported") or [] if isinstance(scope, str)] if isinstance(doc.get("scopes_supported"), list) else []
+        report["offline_access_listed"] = "offline_access" in scopes_supported
+        jwks_uri = report["endpoints"]["jwks_uri"]
+        if jwks_uri is None:
+            report["jwks"] = {"reachable": False, "error": "no_jwks_uri", "key_types": []}
+            return report
+        jwks, error = await _get_json(client, jwks_uri)
+        keys = [key for key in jwks.get("keys", []) if isinstance(key, dict)] if jwks is not None and isinstance(jwks.get("keys"), list) else []
+        report["jwks"] = {"reachable": jwks is not None, "error": error, "key_types": sorted({str(key.get("kty")) for key in keys if key.get("kty")})}
+    return report
 
 
 async def rp_logout_url(ctx: AccountsContext, session_token: str, *, origin: str) -> str | None:
@@ -1481,8 +1361,8 @@ def routes(ctx: AccountsContext) -> list[Route]:
         if not _is_admin(principal):
             return not_found()
         raw_theme = request.query_params.get("kb") if "kb" in request.query_params else None
-        providers, providers_payload, origin = await asyncio.to_thread(_admin_entries, request)
-        body_html = _render_admin_idp_section_html(providers, origin)
+        _providers, providers_payload, origin = await asyncio.to_thread(_admin_entries, request)
+        body_html = _render_admin_idp_section_html()
         return await asyncio.to_thread(
             _render_console_section,
             ctx,
@@ -1547,6 +1427,16 @@ def routes(ctx: AccountsContext) -> list[Route]:
         if refused is not None:
             return json_error(409, "idp_entry_has_links", linked_accounts=refused[1], entries=refused[0])
         return JSONResponse({"ok": True, "count": len(entries)})
+
+    async def admin_idp_check(request: Request) -> Response:
+        """Check one stored IdP entry against its IdP now: discovery, issuer, endpoints, logout support, signing algorithms, keys (Section 12.2)."""
+        principal = request_principal(request)
+        if not _is_admin(principal):
+            return not_found()
+        entry = await asyncio.to_thread(find_provider, ctx, request.path_params.get("id", ""), include_secrets=False)
+        if entry is None:
+            return not_found()
+        return JSONResponse(await check_idp_entry(entry), headers={"Cache-Control": "no-store"})
 
     async def backchannel_logout(request: Request) -> Response:
         """Back-channel logout from the IdP server (OpenID Connect Back-Channel Logout 1.0; decision XD3, revised XA6). The request has no cookie and no `Origin`: the signed logout token is its proof."""
@@ -1660,6 +1550,7 @@ def routes(ctx: AccountsContext) -> list[Route]:
 
     return [
         Route("/api/admin/idp/{id}/secret", admin_idp_secret, methods=["PUT", "DELETE"]),
+        Route("/api/admin/idp/{id}/check", admin_idp_check, methods=["POST"]),
         Route("/auth/oidc/{id}/backchannel-logout", backchannel_logout, methods=["POST"]),
         Route("/auth/oidc/{id}/start", oidc_start, methods=["GET"]),
         Route("/auth/oidc/{id}/callback", oidc_callback, methods=["GET"]),

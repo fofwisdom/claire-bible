@@ -530,7 +530,7 @@ def test_all_eight_admin_sections_render_unified_shell_and_preserve_member_theme
     expected_anchors = {
         "server": ("admin", "/admin/server", 'id="server-mode"', 'id="server-tier"'),
         "accounts": ("admin", "/admin/accounts", 'id="admin-members-section"', 'id="pref-userdb-admin"'),
-        "idp": ("admin", "/admin/idp", 'id="pref-idp-tbody"', 'id="pref-idp-add-form"'),
+        "idp": ("admin", "/admin/idp", 'id="admin-idp-host"', 'data-admin-panel-host="idp"'),
         "providers": ("admin", "/admin/providers", 'id="admin-providers-host"', 'data-admin-panel-host="providers"'),
         "limits": ("admin", "/admin/limits", 'id="admin-limits-host"', 'data-admin-panel-host="limits"'),
         "kb": ("moderation", "/moderation/oversight", 'id="admin-kb-host"', 'id="admin-kb-card"'),
@@ -569,7 +569,6 @@ def test_all_eight_admin_sections_render_unified_shell_and_preserve_member_theme
 
 ADMIN_PROTOTYPE_MARKERS: dict[str, tuple[tuple[str, str], ...]] = {
     "/admin/accounts": (("admin-accounts-byok-switch", "prototype"), ("admin-accounts-isolation-table", "static")),
-    "/admin/idp": (("admin-idp-login-policy", "prototype"), ("admin-idp-login-simulator", "simulation")),
     "/admin/mcp": (("admin-mcp-rbac-table", "static"),),
     "/admin/webmcp": (("admin-webmcp-global-switch", "client_only"),),
 }
@@ -593,7 +592,7 @@ def test_admin_prototype_elements_carry_visible_server_rendered_labels(console_e
             else:
                 assert f'data-prototype-note="{marker}"' in body, (path, marker)
     # 실제로 동작하는 화면에는 표식을 달지 않는다.
-    for path in ("/admin/server", "/admin/providers", "/admin/limits", "/moderation/themes", "/moderation/oversight"):
+    for path in ("/admin/server", "/admin/providers", "/admin/limits", "/admin/idp", "/moderation/themes", "/moderation/oversight"):
         assert "data-prototype=" not in client.get(path, headers=console_env.admin_owner).text, path
     for path in (*ALL_SETTINGS_SECTION_PATHS, *MODERATION_OWNER_SECTION_PATHS):
         resp = client.get(path, headers=console_env.alice_owner, follow_redirects=False)

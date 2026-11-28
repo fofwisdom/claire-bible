@@ -311,183 +311,307 @@
     }
   }
 
+  // --- /admin/idp: one card for each IdP entry and the add form (external IdP completion design Section 12.5) ---
   function initIdpSection(bootstrap) {
-    var providers = Array.isArray(bootstrap.idp_providers) ? bootstrap.idp_providers.slice() : [];
-    var origin = bootstrap.origin || window.location.origin;
-    var cardsContainer = document.getElementById("admin-idp-cards") || document.getElementById("admin-idp-summary");
-    var tbody = document.getElementById("pref-idp-tbody") || document.getElementById("pref-idp-providers-tbody");
-    var loginPreview = document.getElementById("pref-idp-login-preview");
-    var statusEl = document.getElementById("admin-idp-result") || document.getElementById("admin-idp-status");
-    var addForm = document.getElementById("pref-idp-add-form");
+    var host = document.getElementById("admin-idp-host");
+    if (!host) return;
+    var ui = window.ClaireConsoleUI;
+    var entries = Array.isArray(bootstrap.idp_providers) ? bootstrap.idp_providers.slice() : [];
+    // The fields that `PUT /api/admin/idp` takes. The other fields of an entry (secret state, linked accounts, URLs) come from the server and do not go back.
+    var STORED_FIELDS = ["id", "type", "display_name", "client_id", "enabled", "allow_signup", "trusted_signup", "signup_claim", "signup_claim_values", "issuer", "scopes", "hosted_domain", "tenant_id"];
+    var CHECK_ERRORS = { unreachable: true, not_json: true, no_jwks_uri: true };
 
-    function renderIdpViews() {
-      if (cardsContainer) {
-        if (providers.length === 0) {
-          cardsContainer.innerHTML = '<p class="hint">' + escHtml(tr("console.js.admin.idp.empty")) + "</p>";
-        } else {
-          cardsContainer.innerHTML = providers.map(function (p) {
-            return '<section class="console-subcard" aria-label="' + escHtml(p.display_name) + '"><h2>' + escHtml(p.display_name) + " (" + escHtml(p.id) + ')</h2><dl class="console-kv"><dt>Type</dt><dd>' + escHtml(p.type) + "</dd><dt>Client ID</dt><dd>" + escHtml(p.client_id) + "</dd></dl></section>";
-          }).join("");
-        }
-      }
-      if (tbody) {
-        if (providers.length === 0) {
-          tbody.innerHTML = '<tr><td colspan="7" style="color:var(--muted);text-align:center;">' + tr("console.js.admin.idp.empty") + '</td></tr>';
-        } else {
-          tbody.innerHTML = providers.map(function (p) {
-            var cbUri = origin.replace(/\/$/, "") + "/auth/oidc/" + p.id + "/callback";
-            return '<tr data-idp-id="' + escHtml(p.id) + '"><td><input type="checkbox" switch data-idp-toggle="' + escHtml(p.id) + '"' + (p.enabled ? " checked" : "") + "/></td><td><strong>" + escHtml(p.display_name) + "</strong> (<code>" + escHtml(p.id) + '</code>)</td><td><span class="pref-mono">' + escHtml(p.issuer || "https://github.com") + '</span></td><td><code class="pref-mono">' + escHtml(p.client_id) + '</code></td><td><code class="pref-mono" style="white-space:normal">' + escHtml(cbUri) + '</code></td><td><input type="checkbox" switch data-idp-signup="' + escHtml(p.id) + '"' + (p.allow_signup ? " checked" : "") + '/></td><td><button type="button" class="pref-btn pref-btn-danger pref-btn-sm" data-idp-remove="' + escHtml(p.id) + '">' + escHtml(tr("common.action.delete")) + "</button></td></tr>";
-          }).join("");
-        }
-      }
-      if (loginPreview) {
-        var enabledProviders = providers.filter(function (p) { return p.enabled; });
-        if (enabledProviders.length === 0) {
-          loginPreview.innerHTML = '<span style="color:var(--muted);font-size:0.85rem;">' + tr("console.js.admin.idp.preview_empty") + '</span>';
-        } else {
-          loginPreview.innerHTML = enabledProviders.map(function (p) {
-            return '<a class="pref-login-btn" href="/auth/oidc/' + escHtml(p.id) + '/start">' + escHtml(tr("console.js.admin.idp.continue_with", { name: p.display_name })) + "</a>";
-          }).join(" ");
-        }
-      }
+    function stored(entry) {
+      var out = {};
+      STORED_FIELDS.forEach(function (name) { out[name] = entry[name]; });
+      return out;
     }
 
-    function saveProviders(nextProviders, msg, confirmOrphans) {
-      var payload = { providers: nextProviders };
+    function splitList(text, separator) {
+      return String(text || "").split(separator).map(function (part) { return part.trim(); }).filter(function (part) { return part !== ""; });
+    }
+
+    function errorText(res) {
+      var code = res.body && typeof res.body.error === "string" ? res.body.error : "";
+      var key = "console.js.admin.idp.error." + code;
+      var text = code && /^[a-z0-9_]+$/.test(code) && tr(key) !== key ? tr(key) : tr("console.js.admin.idp.save_failed") + " " + (code || res.status);
+      // An entry check error names the entry by its place in the list.
+      if (res.body && typeof res.body.index === "number" && res.sent && res.sent[res.body.index]) text += " (" + res.sent[res.body.index].id + ")";
+      return text;
+    }
+
+    function statusOf(scope) {
+      return (scope || host).querySelector("[data-idp-result]");
+    }
+
+    function send(method, url, payload) {
+      var init = { method: method, credentials: "same-origin", headers: { "Accept": "application/json" } };
+      if (payload !== undefined) {
+        init.headers["Content-Type"] = "application/json";
+        init.body = JSON.stringify(payload);
+      }
+      return fetch(url, init).then(function (resp) {
+        return resp.json().catch(function () { return {}; }).then(function (body) { return { status: resp.status, body: body }; });
+      });
+    }
+
+    function reload() {
+      return send("GET", "/api/admin/idp").then(function (res) {
+        if (res.status === 200 && Array.isArray(res.body.providers)) entries = res.body.providers;
+        render();
+      });
+    }
+
+    // Save the full list. A 401 opens the step-up dialog, and a 409 asks for the confirmation of XI1; the two send the same list again.
+    function saveList(next, message, scopeId, confirmOrphans) {
+      var payload = { providers: next.map(stored) };
       if (confirmOrphans) payload.confirm_orphans = true;
-      fetch("/api/admin/idp", {
-        method: "PUT",
-        credentials: "same-origin",
-        headers: { "Content-Type": "application/json", "Accept": "application/json" },
-        body: JSON.stringify(payload)
-      }).then(function (resp) {
-        return resp.json().catch(function () { return {}; }).then(function (body) {
-          return { status: resp.status, body: body };
-        });
-      }).then(function (res) {
+      return send("PUT", "/api/admin/idp", payload).then(function (res) {
+        res.sent = payload.providers;
         if (res.status === 200) {
-          providers = nextProviders;
-          renderIdpViews();
-          showStatusBanner(statusEl, msg || tr("console.js.admin.idp.saved"), false);
-          return;
+          return reload().then(function () { showStatusBanner(statusOf(cardOf(scopeId)), message, false); });
         }
-        // The switches show the saved state again when the save did not occur.
-        renderIdpViews();
+        render();
         if (res.status === 401 && res.body && res.body.error === "reauth_required") {
-          openReauthModal(function () { saveProviders(nextProviders, msg, confirmOrphans); });
+          openReauthModal(function () { saveList(next, message, scopeId, confirmOrphans); });
           return;
         }
-        // 409 "idp_entry_has_links": the change stops the sign-in of the linked accounts through this IdP entry, so the administrator must confirm it.
         if (res.status === 409 && res.body && res.body.error === "idp_entry_has_links" && window.ClaireUi) {
-          var ui = window.ClaireUi;
           var names = (Array.isArray(res.body.entries) ? res.body.entries : []).map(function (entry) { return entry.id; }).join(", ");
-          ui.openDialog({
+          window.ClaireUi.openDialog({
             title: tr("console.js.admin.idp.orphan_title"),
             icon: "alert",
             danger: true,
-            bodyHtml: '<div class="claire-note danger"><span>' + ui.esc(tr("console.js.admin.idp.orphan_warn", { entries: names, count: res.body.linked_accounts })) + "</span></div>",
+            bodyHtml: '<div class="claire-note danger"><span>' + window.ClaireUi.esc(tr("console.js.admin.idp.orphan_warn", { entries: names, count: res.body.linked_accounts })) + "</span></div>",
             submitLabel: tr("console.js.admin.idp.orphan_submit"),
             onSubmit: function () {
-              saveProviders(nextProviders, msg, true);
+              saveList(next, message, scopeId, true);
               return true;
             }
           });
           return;
         }
-        showStatusBanner(statusEl, tr("console.js.admin.idp.save_failed") + " " + ((res.body && (res.body.detail || res.body.error)) || res.status), true);
+        showStatusBanner(statusOf(cardOf(scopeId)), errorText(res), true);
       }).catch(function () {
-        showStatusBanner(statusEl, tr("console.js.admin.idp.save_network_error"), true);
+        showStatusBanner(statusOf(cardOf(scopeId)), tr("console.js.admin.idp.save_network_error"), true);
       });
     }
 
-    if (tbody) {
-      tbody.addEventListener("change", function (ev) {
-        var toggleInput = ev.target.closest("[data-idp-toggle]");
-        if (toggleInput) {
-          var id = toggleInput.getAttribute("data-idp-toggle");
-          var next = providers.map(function (p) {
-            if (p.id === id) return Object.assign({}, p, { enabled: Boolean(toggleInput.checked) });
-            return p;
-          });
-          saveProviders(next, tr("console.js.admin.idp.toggled") + " " + id);
-          return;
-        }
-        var signupInput = ev.target.closest("[data-idp-signup]");
-        if (signupInput) {
-          var sid = signupInput.getAttribute("data-idp-signup");
-          var nextSignup = providers.map(function (p) {
-            if (p.id === sid) return Object.assign({}, p, { allow_signup: Boolean(signupInput.checked), trusted_signup: Boolean(signupInput.checked) && p.trusted_signup === true });
-            return p;
-          });
-          saveProviders(nextSignup, tr("console.js.admin.idp.signup_changed") + " " + sid);
-        }
-      });
-      tbody.addEventListener("click", function (ev) {
-        var removeBtn = ev.target.closest("[data-idp-remove]");
-        if (removeBtn) {
-          var rid = removeBtn.getAttribute("data-idp-remove");
-          var nextRem = providers.filter(function (p) { return p.id !== rid; });
-          saveProviders(nextRem, tr("console.js.admin.idp.removed") + " " + rid);
-        }
+    function cardOf(id) {
+      var cards = host.querySelectorAll("[data-idp-entry]");
+      for (var i = 0; i < cards.length; i += 1) {
+        if (cards[i].getAttribute("data-idp-entry") === id) return cards[i];
+      }
+      return host.querySelector("[data-idp-add]");
+    }
+
+    function input(name, value, attrs) {
+      var extra = "";
+      Object.keys(attrs || {}).forEach(function (key) { extra += " " + key + '="' + ui.esc(attrs[key]) + '"'; });
+      return '<input name="' + name + '" type="text" class="pref-input" value="' + ui.esc(value == null ? "" : value) + '"' + extra + "/>";
+    }
+
+    // The fields of an entry: the edit form of a card and the add form use the same fields.
+    function fieldsHtml(entry, isNew) {
+      var typeOptions = ["oidc", "github"].map(function (type) {
+        return '<option value="' + type + '"' + (entry.type === type ? " selected" : "") + ">" + ui.esc(tr("console.js.admin.idp.type." + type)) + "</option>";
+      }).join("");
+      return (isNew ? ui.field({ label: tr("console.js.admin.idp.field.id"), controlHtml: input("id", entry.id, { required: "", pattern: "[a-z0-9][a-z0-9-]{0,31}", maxlength: "32" }), hint: tr("console.js.admin.idp.field.id_hint") }) : "") +
+        ui.field({ label: tr("console.js.admin.idp.field.type"), controlHtml: '<select name="type" class="pref-select">' + typeOptions + "</select>" }) +
+        ui.field({ label: tr("console.js.admin.idp.field.display_name"), controlHtml: input("display_name", entry.display_name, { required: "", maxlength: "64" }) }) +
+        ui.field({ label: tr("console.js.admin.idp.field.issuer"), controlHtml: input("issuer", entry.issuer, { placeholder: "https://sso.example.org/realms/claire" }), hint: tr("console.js.admin.idp.field.issuer_hint") }) +
+        ui.field({ label: tr("console.js.admin.idp.field.client_id"), controlHtml: input("client_id", entry.client_id, { required: "", maxlength: "255" }) }) +
+        ui.field({ label: tr("console.js.admin.idp.field.scopes"), controlHtml: input("scopes", (entry.scopes || []).join(" ")), hint: tr("console.js.admin.idp.field.scopes_hint") }) +
+        ui.field({ label: tr("console.js.admin.idp.field.signup_claim"), controlHtml: input("signup_claim", entry.signup_claim, { maxlength: "64", placeholder: "groups" }), hint: tr("console.js.admin.idp.field.signup_claim_hint") }) +
+        ui.field({ label: tr("console.js.admin.idp.field.signup_claim_values"), controlHtml: input("signup_claim_values", (entry.signup_claim_values || []).join(", "), { placeholder: "claire-users" }), hint: tr("console.js.admin.idp.field.signup_claim_values_hint") }) +
+        ui.field({ label: tr("console.js.admin.idp.field.hosted_domain"), controlHtml: input("hosted_domain", entry.hosted_domain) }) +
+        ui.field({ label: tr("console.js.admin.idp.field.tenant_id"), controlHtml: input("tenant_id", entry.tenant_id) });
+    }
+
+    // Read the fields of a form into an entry. The switches of a card are not in the form: they keep their values from `base`.
+    function readFields(form, base) {
+      var value = function (name) { return form.elements[name] ? String(form.elements[name].value).trim() : ""; };
+      var type = value("type");
+      var claim = value("signup_claim");
+      var values = splitList(value("signup_claim_values"), ",");
+      return Object.assign({}, base, {
+        id: base.id != null ? base.id : value("id"),
+        type: type,
+        display_name: value("display_name"),
+        issuer: type === "github" ? "" : value("issuer"),
+        client_id: value("client_id"),
+        scopes: splitList(value("scopes"), /\s+/),
+        signup_claim: claim === "" && !values.length ? null : claim,
+        signup_claim_values: values,
+        hosted_domain: value("hosted_domain") || null,
+        tenant_id: value("tenant_id") || null
       });
     }
 
-    if (addForm) {
-      addForm.addEventListener("submit", function (ev) {
-        ev.preventDefault();
-        var idEl = document.getElementById("new-idp-id");
-        var nameEl = document.getElementById("new-idp-name");
-        var typeEl = document.getElementById("new-idp-type");
-        var issuerEl = document.getElementById("new-idp-issuer");
-        var clientEl = document.getElementById("new-idp-client");
-        var pid = idEl ? idEl.value.trim().toLowerCase() : "";
-        var pname = nameEl && nameEl.value.trim() ? nameEl.value.trim() : pid;
-        var ptype = typeEl ? typeEl.value : "oidc";
-        var pissuer = issuerEl ? issuerEl.value.trim() : "";
-        var pclient = clientEl ? clientEl.value.trim() : "";
-        if (!pid || !pclient) {
-          showStatusBanner(statusEl, tr("console.js.admin.idp.ids_needed"), true);
+    function urlRow(label, url, name) {
+      return { label: label, valueHtml: '<code class="pref-mono" data-idp-url="' + name + '">' + ui.esc(url) + "</code> " + ui.btn(tr("console.js.admin.idp.copy"), { sm: true, attrs: { "data-idp-copy": url } }) };
+    }
+
+    function entryCard(entry) {
+      var filter = entry.signup_claim ? entry.signup_claim + " ∈ {" + (entry.signup_claim_values || []).join(", ") + "}" : tr("console.js.admin.idp.filter_none");
+      var badges = ui.pill(tr("console.js.admin.idp.type." + entry.type), "neutral") + " " +
+        ui.pill(entry.secret_configured ? tr("console.js.admin.idp.secret_configured") : tr("console.js.admin.idp.secret_missing"), entry.secret_configured ? "ok" : "warn", "", { "data-idp-secret-state": entry.secret_configured ? "configured" : "missing" });
+      var body =
+        ui.toggleRow({ label: tr("console.js.admin.idp.switch.enabled"), desc: tr("console.js.admin.idp.switch.enabled_desc"), checked: entry.enabled, attrs: { "data-idp-switch": "enabled", "aria-label": tr("console.js.admin.idp.switch.enabled") } }) +
+        ui.toggleRow({ label: tr("console.js.admin.idp.switch.allow_signup"), desc: tr("console.js.admin.idp.switch.allow_signup_desc"), checked: entry.allow_signup, attrs: { "data-idp-switch": "allow_signup", "aria-label": tr("console.js.admin.idp.switch.allow_signup") } }) +
+        ui.toggleRow({ label: tr("console.js.admin.idp.switch.trusted_signup"), desc: tr("console.js.admin.idp.switch.trusted_signup_desc"), checked: entry.trusted_signup, disabled: !entry.allow_signup, attrs: { "data-idp-switch": "trusted_signup", "aria-label": tr("console.js.admin.idp.switch.trusted_signup") } }) +
+        ui.kv([
+          { label: tr("console.js.admin.idp.field.issuer"), value: entry.type === "github" ? "https://github.com" : entry.issuer },
+          { label: tr("console.js.admin.idp.field.client_id"), value: entry.client_id },
+          { label: tr("console.js.admin.idp.field.scopes"), value: (entry.scopes || []).join(" ") },
+          { label: tr("console.js.admin.idp.filter"), value: filter, attrs: { "data-idp-filter": "" } },
+          { label: tr("console.js.admin.idp.linked_accounts"), value: String(entry.linked_accounts), attrs: { "data-idp-linked": "" } },
+          urlRow(tr("console.js.admin.idp.url.callback"), entry.callback_url, "callback"),
+          urlRow(tr("console.js.admin.idp.url.backchannel_logout"), entry.backchannel_logout_url, "backchannel-logout"),
+          urlRow(tr("console.js.admin.idp.url.post_logout_redirect"), entry.post_logout_redirect_url, "post-logout-redirect")
+        ]) +
+        // The client secret is write-only: the field is always empty, and no answer of the server holds the value.
+        '<form data-idp-secret-form autocomplete="off">' +
+        ui.field({ label: tr("console.js.admin.idp.secret"), controlHtml: '<input name="client_secret" type="password" class="pref-input" autocomplete="new-password" required/>', hint: tr("console.js.admin.idp.secret_hint") }) +
+        ui.actions(ui.btn(tr("console.js.admin.idp.secret_set"), { type: "submit", variant: "accent" }) + (entry.secret_configured ? ui.btn(tr("console.js.admin.idp.secret_remove"), { variant: "danger", attrs: { "data-idp-secret-remove": "" } }) : "")) +
+        "</form>" +
+        (entry.type === "oidc" ? ui.actions(ui.btn(tr("console.js.admin.idp.check"), { icon: "restore", attrs: { "data-idp-check": "" } })) + '<div data-idp-check-result hidden></div>' : "") +
+        '<details class="pref-disclosure" data-idp-edit><summary>' + ui.esc(tr("console.js.admin.idp.edit")) + '</summary><form data-idp-edit-form>' + fieldsHtml(entry, false) + ui.actions(ui.btn(tr("common.action.save"), { type: "submit", variant: "accent" })) + "</form></details>" +
+        ui.actions(ui.btn(tr("console.js.admin.idp.remove"), { variant: "danger", attrs: { "data-idp-remove": "" } })) +
+        ui.result(null, { "data-idp-result": "" });
+      return ui.card({ title: entry.display_name + " (" + entry.id + ")", icon: "id", badgeHtml: badges, bodyHtml: body, attrs: { "data-idp-entry": entry.id } });
+    }
+
+    function addCard() {
+      var blank = { id: "", type: "oidc", display_name: "", issuer: "", client_id: "", scopes: ["openid", "email", "profile", "offline_access"], signup_claim: null, signup_claim_values: [], hosted_domain: null, tenant_id: null };
+      return ui.card({ tag: "form", title: tr("console.js.admin.idp.add_title"), icon: "plus", hint: tr("console.js.admin.idp.add_hint"), attrs: { "data-idp-add": "" }, bodyHtml: fieldsHtml(blank, true) + ui.actions(ui.btn(tr("console.js.admin.idp.add_submit"), { type: "submit", variant: "accent" })) + ui.result(null, { "data-idp-result": "" }) });
+    }
+
+    function render() {
+      host.innerHTML = (entries.length ? entries.map(entryCard).join("") : ui.notice(ui.esc(tr("console.js.admin.idp.empty")), "info", "", { "data-idp-empty": "" })) + addCard();
+    }
+
+    function checkResultHtml(report) {
+      var yesNo = function (value) { return value ? tr("console.js.admin.idp.check.yes") : tr("console.js.admin.idp.check.no"); };
+      if (!report.discovery || !report.discovery.reachable) {
+        var code = report.discovery && report.discovery.error ? report.discovery.error : "unreachable";
+        return ui.notice(ui.esc(tr("console.js.admin.idp.check.discovery_failed") + " (" + (CHECK_ERRORS[code] ? tr("console.js.admin.idp.check.error." + code) : code) + ")"), "warn", "", { "data-idp-check-state": "failed" });
+      }
+      var algs = report.signing_algorithms || { supported: [], accepted: [] };
+      var jwks = report.jwks || { reachable: false, key_types: [] };
+      var good = report.issuer.match && algs.accepted.length > 0 && jwks.reachable && report.secret_configured;
+      return ui.notice(ui.esc(good ? tr("console.js.admin.idp.check.good") : tr("console.js.admin.idp.check.attention")), good ? "ok" : "warn", "", { "data-idp-check-state": good ? "good" : "attention" }) +
+        ui.kv([
+          { label: tr("console.js.admin.idp.check.issuer_match"), value: yesNo(report.issuer.match) + (report.issuer.match ? "" : " (" + (report.issuer.document || "-") + ")") },
+          { label: "authorization_endpoint", value: report.endpoints.authorization_endpoint || "-" },
+          { label: "token_endpoint", value: report.endpoints.token_endpoint || "-" },
+          { label: "jwks_uri", value: report.endpoints.jwks_uri || "-" },
+          { label: "end_session_endpoint", value: report.endpoints.end_session_endpoint || "-" },
+          { label: "backchannel_logout_supported", value: yesNo(report.backchannel_logout_supported) },
+          { label: "backchannel_logout_session_supported", value: yesNo(report.backchannel_logout_session_supported) },
+          { label: tr("console.js.admin.idp.check.algorithms"), value: (algs.accepted.join(", ") || tr("console.js.admin.idp.check.none")) + " / " + (algs.supported.join(", ") || "-") },
+          { label: tr("console.js.admin.idp.check.key_types"), value: jwks.reachable ? (jwks.key_types.join(", ") || "-") : tr("console.js.admin.idp.check.jwks_failed") },
+          { label: tr("console.js.admin.idp.check.offline_access"), value: yesNo(report.offline_access_listed) },
+          { label: tr("console.js.admin.idp.check.secret"), value: yesNo(report.secret_configured) }
+        ]);
+    }
+
+    function secretRequest(card, id, method, payload, message) {
+      return send(method, "/api/admin/idp/" + encodeURIComponent(id) + "/secret", payload).then(function (res) {
+        if (res.status === 200) {
+          return reload().then(function () { showStatusBanner(statusOf(cardOf(id)), message, false); });
+        }
+        if (res.status === 401 && res.body && res.body.error === "reauth_required") {
+          openReauthModal(function () { secretRequest(card, id, method, payload, message); });
           return;
         }
-        var filtered = providers.filter(function (p) { return p.id !== pid; });
-        filtered.push({
-          id: pid,
-          type: ptype,
-          display_name: pname,
-          client_id: pclient,
-          issuer: pissuer,
-          enabled: true,
-          allow_signup: true,
-          trusted_signup: false,
-          signup_claim: null,
-          signup_claim_values: [],
-          scopes: ptype === "oidc" ? ["openid", "email", "profile"] : [],
-          hosted_domain: null,
-          tenant_id: null
+        showStatusBanner(statusOf(card), errorText(res), true);
+      }).catch(function () {
+        showStatusBanner(statusOf(card), tr("console.js.admin.idp.save_network_error"), true);
+      });
+    }
+
+    host.addEventListener("change", function (ev) {
+      var toggle = ev.target.closest("[data-idp-switch]");
+      var card = ev.target.closest("[data-idp-entry]");
+      if (!toggle || !card) return;
+      var id = card.getAttribute("data-idp-entry");
+      var name = toggle.getAttribute("data-idp-switch");
+      var next = entries.map(function (entry) {
+        if (entry.id !== id) return entry;
+        var changed = Object.assign({}, entry);
+        changed[name] = Boolean(toggle.checked);
+        // The trusted signup needs the signup: without the signup, the trust goes off too.
+        if (!changed.allow_signup) changed.trusted_signup = false;
+        return changed;
+      });
+      saveList(next, tr("console.js.admin.idp.saved"), id);
+    });
+
+    host.addEventListener("click", function (ev) {
+      var card = ev.target.closest("[data-idp-entry]");
+      var copy = ev.target.closest("[data-idp-copy]");
+      if (copy) {
+        if (navigator.clipboard) navigator.clipboard.writeText(copy.getAttribute("data-idp-copy")).then(function () { showStatusBanner(statusOf(card), tr("console.js.admin.idp.copied"), false); });
+        return;
+      }
+      if (!card) return;
+      var id = card.getAttribute("data-idp-entry");
+      if (ev.target.closest("[data-idp-remove]")) {
+        saveList(entries.filter(function (entry) { return entry.id !== id; }), tr("console.js.admin.idp.removed") + " " + id, id);
+        return;
+      }
+      if (ev.target.closest("[data-idp-secret-remove]")) {
+        secretRequest(card, id, "DELETE", undefined, tr("console.js.admin.idp.secret_removed"));
+        return;
+      }
+      if (ev.target.closest("[data-idp-check]")) {
+        var out = card.querySelector("[data-idp-check-result]");
+        send("POST", "/api/admin/idp/" + encodeURIComponent(id) + "/check").then(function (res) {
+          if (res.status !== 200) {
+            showStatusBanner(statusOf(card), errorText(res), true);
+            return;
+          }
+          out.innerHTML = checkResultHtml(res.body);
+          out.hidden = false;
+        }).catch(function () {
+          showStatusBanner(statusOf(card), tr("console.js.admin.idp.save_network_error"), true);
         });
-        saveProviders(filtered, tr("console.js.admin.idp.added") + " " + pname);
-        addForm.reset();
-      });
-    }
+      }
+    });
 
-    var simBtn = document.getElementById("btn-idp-sim-run");
-    var simOut = document.getElementById("pref-idp-sim-output");
-    if (simBtn && simOut) {
-      simBtn.addEventListener("click", function () {
-        var personaEl = document.getElementById("pref-idp-persona");
-        var modeEl = document.getElementById("pref-idp-mode");
-        var provEl = document.getElementById("pref-idp-provisioning");
-        var verifiedEl = document.getElementById("pref-idp-verified");
-        var persona = personaEl && personaEl.value ? personaEl.value : "alice_google";
-        var mode = modeEl ? modeEl.value : "telegram_and_idp";
-        var provisioning = provEl ? provEl.value : "invite";
-        var reqVerified = verifiedEl ? verifiedEl.checked : true;
-        simOut.textContent = "[IdP Flow Simulation] persona=" + persona + " | mode=" + mode + " | provisioning=" + provisioning + " | email_verified=" + reqVerified;
-      });
-    }
+    host.addEventListener("submit", function (ev) {
+      ev.preventDefault();
+      var card = ev.target.closest("[data-idp-entry]");
+      if (ev.target.matches("[data-idp-add]")) {
+        var added = readFields(ev.target, { enabled: true, allow_signup: false, trusted_signup: false });
+        if (entries.some(function (entry) { return entry.id === added.id; })) {
+          showStatusBanner(statusOf(ev.target), tr("console.js.admin.idp.error.duplicate_idp_id"), true);
+          return;
+        }
+        saveList(entries.concat([added]), tr("console.js.admin.idp.added") + " " + added.id, added.id);
+        return;
+      }
+      if (!card) return;
+      var id = card.getAttribute("data-idp-entry");
+      if (ev.target.matches("[data-idp-secret-form]")) {
+        var field = ev.target.elements.client_secret;
+        var value = field.value;
+        // The field is empty again before the request: the value is not kept in the page.
+        field.value = "";
+        secretRequest(card, id, "PUT", { client_secret: value }, tr("console.js.admin.idp.secret_saved"));
+        return;
+      }
+      if (ev.target.matches("[data-idp-edit-form]")) {
+        var base = entries.filter(function (entry) { return entry.id === id; })[0];
+        var edited = readFields(ev.target, base);
+        saveList(entries.map(function (entry) { return entry.id === id ? edited : entry; }), tr("console.js.admin.idp.saved"), id);
+      }
+    });
+
+    render();
   }
 
-  // --- /admin/audit: the audit records in tabs (administrator actions, MCP calls). The server renders the administrator actions; the MCP calls come from GET /api/admin/mcp/telemetry. ---
   function initAuditSection() {
     var auditTabs = document.getElementById("admin-audit-tabs");
     if (auditTabs && window.ClaireUi) {

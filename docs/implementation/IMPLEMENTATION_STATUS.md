@@ -157,12 +157,12 @@ Limits:
 ### 4.5 인터페이스 언어 ([`I18N.md`](I18N.md))
 
 1. `heal_graph()`(`src/claire/store/db.py`)의 CLI 진행 줄은 한국어다(`doctor --heal`, `audit --heal`). ID6은 영어를 요구한다.
-2. `app.js`(재적재 대상 placeholder)와 `console_admin.js`(IdP 행 삭제 단추)에 고정 한국어가 있다.
+2. `app.js`(재적재 대상 placeholder)에 고정 한국어가 있다.
 3. 카탈로그 키 `cli.preflight.header`와 `resolve_cli_locale()`은 쓰이지 않는다.
 
 ### 4.6 계정, 공개 사이트, MCP ([`ACCOUNTS.md`](ACCOUNTS.md), [`PUBLIC_SITE.md`](PUBLIC_SITE.md), [`API_AND_MCP_GUIDE.md`](API_AND_MCP_GUIDE.md))
 
-1. `/admin/idp`의 로그인 정책 카드(승인·자동 가입, 허용 도메인, `email_verified`, Back-Channel Logout)는 프로토타입이다. 저장하는 API가 없고 서버가 적용하지 않는다. 가입은 초대로만 한다.
+1. (끝남, 2026-11-29) `/admin/idp`의 프로토타입 카드(로그인 정책, 시뮬레이터)는 없앴다. 화면은 실제 API만 쓴다: IdP 항목 추가·편집·삭제, client secret, IdP 점검, 초대 가입과 신뢰 가입 스위치([`ACCOUNTS.md`](ACCOUNTS.md) §5.9, §10).
 2. `og:site_name`은 고정 문자열 "Claire Bible"이고 `CLAIRE_SITE_NAME`을 쓰지 않는다.
 3. robots `Disallow` 목록에 `/admin`, `/settings`, `/api`, `/@{username}/` 경로가 없다.
 4. sitemap 캐시는 문서를 숨겨도 지워지지 않고 TTL(기본 900초)을 기다린다. 한 테마의 오류와 공유 토큰 생성 중 `sqlite3.OperationalError`는 무시되어 일부만 담긴 sitemap이 정상처럼 보인다(C2).

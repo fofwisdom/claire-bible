@@ -359,7 +359,7 @@ def test_member_isolation_in_network_mode(console_e2e):
         assert "data-admin-panel-host" not in body, path
         assert "admin-themes-summary" not in body, path
         assert "pref-mcp-audit-tbody" not in body, path
-        assert "pref-idp-tbody" not in body, path
+        assert "admin-idp-host" not in body, path
         assert 'href="/moderation/oversight"' not in body, path
         assert 'href="/moderation/themes"' not in body, path
         assert "System administration and settings (administrator)" not in body, path

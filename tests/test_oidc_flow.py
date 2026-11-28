@@ -646,8 +646,13 @@ def test_admin_idp_management(test_env):
     assert "Google Workspace" in resp_html.text
     assert 'data-active-area="admin"' in resp_html.text
     assert 'data-active-section="idp"' in resp_html.text
-    assert 'id="pref-idp-tbody"' in resp_html.text
-    assert 'id="pref-idp-add-form"' in resp_html.text
+    # XI12: the page has the host of the client panel and no prototype card. The entries are in the bootstrap value.
+    assert 'id="admin-idp-host"' in resp_html.text and "console-host" in resp_html.text
+    assert "data-prototype" not in resp_html.text and "admin-idp-login-policy" not in resp_html.text
+    assert "style=" not in resp_html.text.split('id="console-section-body"', 1)[1].split('<script id="console-bootstrap"', 1)[0]
+    page_bootstrap = json.loads(resp_html.text.split('<script id="console-bootstrap" type="application/json">', 1)[1].split("</script>", 1)[0])
+    assert [p["id"] for p in page_bootstrap["idp_providers"]] == ["google", "github"]
+    assert page_bootstrap["idp_providers"][0]["callback_url"] == f"{PUBLIC_URL}/auth/oidc/google/callback"
 
     # Admin GET JSON
     resp_json = test_env.client.get("/api/admin/idp")
@@ -2129,3 +2134,65 @@ def test_account_from_a_trusted_idp_has_no_usable_password(test_env):
     resp = alice.delete("/api/me/identities/oidc/google?sub=managed-sub", headers=_SAME_ORIGIN)
     assert resp.status_code == 200
     assert _audit_details(test_env, "identity.unlink")[0] == {"iss": "https://accounts.google.com", "provider": "google"}
+
+
+# XI12: check of an IdP entry -----------------------------------------------------------
+
+
+def test_admin_idp_entry_check(test_env, monkeypatch):
+    """XI12 (XG5): the check reads the discovery document and the JWKS of the IdP now and reports what Claire needs. The answer holds no text of the IdP error."""
+    import httpx
+
+    from claire.api.accounts_routes import idp as idp_routes
+
+    documents: dict[str, Any] = {
+        "https://accounts.google.com/.well-known/openid-configuration": {
+            "issuer": "https://accounts.google.com/",
+            "authorization_endpoint": "https://accounts.google.com/auth",
+            "token_endpoint": "https://accounts.google.com/token",
+            "jwks_uri": "https://accounts.google.com/jwks",
+            "end_session_endpoint": "https://accounts.google.com/logout",
+            "backchannel_logout_supported": True,
+            "backchannel_logout_session_supported": True,
+            "id_token_signing_alg_values_supported": ["HS256", "RS256", "PS256"],
+            "scopes_supported": ["openid", "offline_access"],
+        },
+        "https://accounts.google.com/jwks": {"keys": [{"kty": "RSA", "kid": "a"}, {"kty": "EC", "kid": "b"}, "not-an-object"]},
+    }
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        document = documents.get(str(request.url))
+        return httpx.Response(200, json=document) if document is not None else httpx.Response(503, text="SECRET-IDP-ERROR-TEXT")
+
+    real_client = httpx.AsyncClient
+
+    def fake_client(*args: Any, **kwargs: Any) -> httpx.AsyncClient:
+        assert kwargs.get("timeout") == idp_routes.IDP_CHECK_TIMEOUT_SECONDS
+        return real_client(transport=httpx.MockTransport(handler))
+
+    monkeypatch.setattr(idp_routes.httpx, "AsyncClient", fake_client)
+    assert test_env.client.post("/api/admin/idp/google/check", headers=_SAME_ORIGIN).status_code in (401, 403, 404)
+    _login_admin(test_env)
+
+    report = test_env.client.post("/api/admin/idp/google/check", headers=_SAME_ORIGIN).json()
+    assert report["discovery"] == {"reachable": True, "error": None}
+    assert report["issuer"] == {"configured": "https://accounts.google.com", "document": "https://accounts.google.com/", "match": True}
+    assert report["endpoints"]["end_session_endpoint"] == "https://accounts.google.com/logout"
+    assert (report["backchannel_logout_supported"], report["backchannel_logout_session_supported"], report["offline_access_listed"]) == (True, True, True)
+    assert report["signing_algorithms"] == {"supported": ["HS256", "RS256", "PS256"], "accepted": ["RS256"]}
+    assert report["jwks"] == {"reachable": True, "error": None, "key_types": ["EC", "RSA"]}
+    assert report["secret_configured"] is False
+
+    # Another issuer in the document, and a JWKS that is not readable.
+    documents["https://accounts.google.com/.well-known/openid-configuration"]["issuer"] = "https://other.example.org"
+    del documents["https://accounts.google.com/jwks"]
+    resp = test_env.client.post("/api/admin/idp/google/check", headers=_SAME_ORIGIN)
+    assert resp.json()["issuer"]["match"] is False and resp.json()["jwks"] == {"reachable": False, "error": "http_503", "key_types": []}
+    assert "SECRET-IDP-ERROR-TEXT" not in resp.text
+
+    # No discovery document, a GitHub entry (no discovery), and an entry that does not exist.
+    documents.clear()
+    assert test_env.client.post("/api/admin/idp/google/check", headers=_SAME_ORIGIN).json()["discovery"] == {"reachable": False, "error": "http_503"}
+    github = test_env.client.post("/api/admin/idp/github/check", headers=_SAME_ORIGIN).json()
+    assert github["type"] == "github" and "issuer" not in github
+    assert test_env.client.post("/api/admin/idp/unknown/check", headers=_SAME_ORIGIN).status_code == 404

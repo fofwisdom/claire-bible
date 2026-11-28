@@ -875,6 +875,7 @@ ROUTE_POLICY: Mapping[RouteKey, RouteRule] = {
     ("PUT", "/api/admin/idp"): _system("admin", "none"),
     ("PUT", "/api/admin/idp/{id}/secret"): _system("admin", "none"),
     ("DELETE", "/api/admin/idp/{id}/secret"): _system("admin", "none"),
+    ("POST", "/api/admin/idp/{id}/check"): _system("admin", "none"),
     # 통합 콘솔 (admin/ 및 settings/ 기능 경로 분리, D1–D3)
     ("GET", "/admin"): _system("admin", "none"),
     ("HEAD", "/admin"): _system("admin", "none"),
