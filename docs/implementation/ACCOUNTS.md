@@ -118,7 +118,7 @@
 
 - **[코드] 창**: `STEP_UP_WINDOW_SECONDS = 900`(15분). `has_recent_auth`는 채널이 cookie·x-session이고 `0 ≤ now − authenticated_at ≤ 900`일 때만 True다. `authenticated_at`이 미래면 False.
 - **[코드] `authenticated_at`을 기록하는 시점**: 로그인·`/setup` 확정(`create_account_session`), CLI·텔레그램 링크 발급(`create_session`), 부트스트랩 링크 교환(`exchange_session_token`), 재인증 성공(`mark_session_authenticated`).
-- **[코드] 적용 대상**: `require_recent_auth`를 호출하는 경로는 `me.py`(`POST /api/me/password`, `POST /api/me/username`), `keys.py`(BYOK 키 변경), `admin.py`(계정 수명주기·퇴역 USERNAME 정리), `server.py`(모드 전환 등 서버 변경), `idp.py`(공급자 설정 변경), `federation.py`(`POST`·`DELETE /api/admin/federation/domain-blocks` 등)다. `me.py`의 `PATCH /api/me`는 `require_recent_auth`를 호출하지 않으므로 `profile_public`을 어느 방향으로 바꾸든 최근 단계 인증이 필요하지 않다([FEDERATION_GO_LIVE_DESIGN.md](../design/FEDERATION_GO_LIVE_DESIGN.md) 결정 GD6, §5.5). 정확한 동작 목록은 각 파일의 호출 위치가 기준이다.
+- **[코드] 적용 대상**: `require_recent_auth`를 호출하는 경로는 `me.py`(`POST /api/me/password`, `POST /api/me/username`), `keys.py`(BYOK 키 변경), `admin.py`(계정 수명주기·퇴역 USERNAME 정리), `server.py`(모드 전환 등 서버 변경), `idp.py`(외부 신원 연결 시작·해제. IdP 설정을 바꾸는 `PUT /api/admin/idp`는 호출하지 않는다: 결함 XF1, [EXTERNAL_IDP_LOGIN_COMPLETION_DESIGN.md](../design/EXTERNAL_IDP_LOGIN_COMPLETION_DESIGN.md)), `federation.py`(`POST`·`DELETE /api/admin/federation/domain-blocks` 등)다. `me.py`의 `PATCH /api/me`는 `require_recent_auth`를 호출하지 않으므로 `profile_public`을 어느 방향으로 바꾸든 최근 단계 인증이 필요하지 않다([FEDERATION_GO_LIVE_DESIGN.md](../design/FEDERATION_GO_LIVE_DESIGN.md) 결정 GD6, §5.5). 정확한 동작 목록은 각 파일의 호출 위치가 기준이다.
 
 응답 규약(`common.require_recent_auth`, `login.reauth_post`, `me.me_password`):
 
@@ -494,6 +494,7 @@
 - **[코드] 초대에 묶인 가입 (Rev. 2.3)**: 콜백 시점에 초대를 미리 차감하지 않고 유효성만 확인한 뒤 10분 만료의 암호화된 가입 세션(`signup_token`)을 발급한다. 사용자가 `/invite/complete`에서 불변 USERNAME을 제출하여 계정을 생성하는 최종 트랜잭션에서 `redeem_invitation_atomic`을 통해 원자적으로 초대를 차감하고 `account_identities`를 연결한다.
 - **[코드] 미연결 신원 로그인 방어**: 초대 없이 IdP로 로그인하려는 시도 중 미연결 신원은 가입을 자동 생성하지 않고 403 "초대가 필요합니다" 안내를 반환한다 (§12-5).
 - **[코드] 인증된 계정 연결**: `POST /api/me/identities/oidc/{id}/start`는 `owner` 권한 및 단계 인증(`require_recent_auth`)을 통과해야 시작할 수 있다. 연결 해제(`DELETE /api/me/identities/oidc/{id}`) 시 유일한 인증 수단(비밀번호 없음 + 마지막 신원)인 경우 해제를 거부한다.
+- **[결함·완성 설계]** 2026-11-28 코드 대조로 확인한 결함(XF1–XF13), 공백(XG1–XG6), Keycloak·Authentik 호환 표, 소유자 결정(XD1–XD4)과 작업 단위(XI1–XI12)는 [EXTERNAL_IDP_LOGIN_COMPLETION_DESIGN.md](../design/EXTERNAL_IDP_LOGIN_COMPLETION_DESIGN.md)에 있다.
 
 ## 11. Syndication 병합 기반 (P6)
 
