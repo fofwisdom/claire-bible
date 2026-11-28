@@ -238,6 +238,7 @@ def build_signup_trace(ctx: AccountsContext) -> dict[str, Any]:
             "invite_public_id": r["invitation_public_id"] if r is not None else None,
             "invite_note": r["note"] if r is not None else "",
             "signup_method": r["method"] if r is not None else None,
+            "signup_idp_entry": r["idp_entry"] if r is not None else None,
             "joined_at": joined_ts,
             "invitee_count": len(child_nodes),
             "descendant_count": descendant_count,

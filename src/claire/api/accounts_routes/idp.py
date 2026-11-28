@@ -41,9 +41,7 @@ from ...api.security import read_json_body, read_oauth_tx_cookie
 from ...store import accounts as accounts_store
 from ...store import auth_db
 from ...store import db as dbm
-from ...store import themes as themes_store
 from ...store.secrets import get_secret_service
-from ...core import ids
 from ..namespace import account_home_path
 from ..oidc import (
     ExternalIdentity,
@@ -940,54 +938,16 @@ def routes(ctx: AccountsContext) -> list[Route]:
             return json_error(400, f"username_{exc.reason}", detail=str(exc))
 
         def _create_account_and_link() -> int:
+            # The account commits in claire.db first, then the link goes into auth.db: no link points to an account ID that claire.db did not keep (XI3, finding XF3).
             c_conn = open_db(ctx)
             try:
-                c_conn.execute("BEGIN IMMEDIATE")
+                new_acc_id = accounts_store.create_member_account(c_conn, username=username, display_name=display_name, db_path=ctx.db_file)
                 try:
-                    salt = dbm.read_id_salt(c_conn)
-                    now_ts = time.time()
-                    now_ms_val = int(now_ts * 1000)
-                    account_store = accounts_store.AccountStore(c_conn)
-                    if account_store.is_username_retired(username, now=now_ts):
-                        raise UsernameRejected("retired")
-                    account_store.release_expired_tombstone(username.lower(), when=now_ts)
-                    account_holder: dict[str, int] = {}
-
-                    def _insert_account(candidate_public_id: int) -> None:
-                        cur = c_conn.execute(
-                            "INSERT INTO accounts (public_id, username, role, status, display_name, profile_public, created_at, activated_at, updated_at) "
-                            "VALUES (?, ?, 'member', 'active', ?, 0, ?, ?, ?)",
-                            (candidate_public_id, username, display_name, now_ts, now_ts, now_ts),
-                        )
-                        account_holder["id"] = int(cur.lastrowid)
-
-                    ids.insert_with_timestamp_id(c_conn, table="accounts", column="public_id", salt=salt, insert=_insert_account, now_ms=lambda: now_ms_val)
-                    new_acc_id = account_holder["id"]
-
-                    theme_seq_row = c_conn.execute("SELECT COALESCE(MAX(id), 0) + 1 FROM knowledge_bases").fetchone()
-                    kb_id = int(theme_seq_row[0])
-
-                    def _insert_kb(candidate_number: int) -> None:
-                        c_conn.execute(
-                            "INSERT INTO knowledge_bases (id, seq, number, label, account_id, is_personal, is_public, created_at, updated_at, db_path) "
-                            "VALUES (?, ?, ?, 'General', ?, 1, 0, ?, ?, ?)",
-                            (kb_id, kb_id, candidate_number, new_acc_id, now_ts, now_ts, str(ctx.db_file)),
-                        )
-
-                    ids.insert_with_timestamp_id(c_conn, table="knowledge_bases", column="number", salt=salt, insert=_insert_kb, now_ms=lambda: now_ms_val + 1, is_taken=lambda n: themes_store.number_is_theme_number(c_conn, n))
-                    auth_db.link_account_identity(
-                        auth_conn,
-                        iss=payload["iss"],
-                        sub=payload["sub"],
-                        account_id=new_acc_id,
-                        provider_id=payload["provider_id"],
-                    )
-                    c_conn.commit()
-                    return new_acc_id
+                    auth_db.link_account_identity(auth_conn, iss=payload["iss"], sub=payload["sub"], account_id=new_acc_id, provider_id=payload["provider_id"], created_account=True)
                 except BaseException:
-                    if c_conn.in_transaction:
-                        c_conn.rollback()
+                    accounts_store.discard_new_member_account(c_conn, new_acc_id)
                     raise
+                return new_acc_id
             finally:
                 c_conn.close()
 
@@ -1002,7 +962,7 @@ def routes(ctx: AccountsContext) -> list[Route]:
                 account_id = auth_db.redeem_invitation_atomic(
                     auth_conn,
                     payload["invitation_id"],
-                    method="oidc",
+                    method=f"oidc:{payload['provider_id']}",
                     account_callback=_create_account_and_link,
                 )
             except auth_db.IdentityAlreadyLinkedError:

@@ -1228,6 +1228,12 @@ def list_invitations(
     return items, total_count
 
 
+def split_redemption_method(method: str) -> tuple[str, str | None]:
+    """Split a stored redemption method into its kind and the IdP entry ID. `local` gives `("local", None)`, `oidc:keycloak` gives `("oidc", "keycloak")`, and the old form `oidc` gives `("oidc", None)`."""
+    kind, sep, entry_id = method.partition(":")
+    return kind, (entry_id or None) if sep else None
+
+
 def list_completed_redemptions_by_invitations(
     conn: sqlite3.Connection,
     invitation_ids: list[int] | set[int] | tuple[int, ...],
@@ -1244,11 +1250,13 @@ def list_completed_redemptions_by_invitations(
     grouped: dict[int, list[dict[str, Any]]] = {iid: [] for iid in unique_ids}
     for row in rows:
         iid = int(row["invitation_id"])
+        method, idp_entry = split_redemption_method(str(row["method"]))
         grouped.setdefault(iid, []).append({
             "redemption_id": int(row["id"]),
             "invitation_id": iid,
             "account_id": int(row["account_id"]),
-            "method": str(row["method"]),
+            "method": method,
+            "idp_entry": idp_entry,
             "joined_at": float(row["finished_at"] if row["finished_at"] is not None else row["started_at"]),
         })
     return grouped
@@ -1276,6 +1284,7 @@ def list_all_completed_redemptions(
                 raw_code = sec.decrypt(row["code_ciphertext"], row["code_nonce"], aad=f"invitation|{iid}", key_version=row["key_version"])
             code_str = raw_code.decode("utf-8")
             code_cache[iid] = code_str
+        method, idp_entry = split_redemption_method(str(row["method"]))
         results.append({
             "redemption_id": int(row["redemption_id"]),
             "invitation_id": iid,
@@ -1283,7 +1292,8 @@ def list_all_completed_redemptions(
             "invite_code": code_str,
             "issuer_account_id": int(row["issuer_account_id"]),
             "account_id": int(row["account_id"]),
-            "method": str(row["method"]),
+            "method": method,
+            "idp_entry": idp_entry,
             "joined_at": float(row["finished_at"] if row["finished_at"] is not None else row["started_at"]),
             "reserved_username": row["reserved_username"],
             "note": row["note"] or "",
@@ -1340,6 +1350,7 @@ class AccountIdentityRecord:
     provider_id: str
     linked_at: float
     last_login_at: float | None
+    created_account: bool = False
 
 
 class OidcStateError(Exception):
@@ -1450,21 +1461,34 @@ def link_account_identity(
     sub: str,
     account_id: int,
     provider_id: str,
+    created_account: bool = False,
     now: float | None = None,
 ) -> None:
-    """외부 신원(iss, sub)을 계정에 연결한다. 이미 연결되어 있으면 IdentityAlreadyLinkedError 발생."""
+    """외부 신원(iss, sub)을 계정에 연결한다. 이미 연결되어 있으면 IdentityAlreadyLinkedError 발생. `created_account`는 계정을 만든 IdP 가입이 이 연결을 만들 때만 True다(완성 설계 XA1)."""
     ts = time.time() if now is None else now
     try:
         with conn:
             conn.execute(
                 """
-                INSERT INTO account_identities (iss, sub, account_id, provider_id, linked_at, last_login_at)
-                VALUES (?, ?, ?, ?, ?, NULL)
+                INSERT INTO account_identities (iss, sub, account_id, provider_id, linked_at, last_login_at, created_account)
+                VALUES (?, ?, ?, ?, ?, NULL, ?)
                 """,
-                (iss, sub, account_id, provider_id, ts),
+                (iss, sub, account_id, provider_id, ts, 1 if created_account else 0),
             )
     except sqlite3.IntegrityError as exc:
         raise IdentityAlreadyLinkedError(f"Identity ({iss}, {sub}) is already linked") from exc
+
+
+def _identity_record(row: sqlite3.Row) -> AccountIdentityRecord:
+    return AccountIdentityRecord(
+        iss=str(row["iss"]),
+        sub=str(row["sub"]),
+        account_id=int(row["account_id"]),
+        provider_id=str(row["provider_id"]),
+        linked_at=float(row["linked_at"]),
+        last_login_at=float(row["last_login_at"]) if row["last_login_at"] is not None else None,
+        created_account=bool(row["created_account"]),
+    )
 
 
 def find_account_identity(
@@ -1476,21 +1500,14 @@ def find_account_identity(
     """(iss, sub)로 연결된 계정 신원을 조회한다."""
     row = conn.execute(
         """
-        SELECT iss, sub, account_id, provider_id, linked_at, last_login_at
+        SELECT iss, sub, account_id, provider_id, linked_at, last_login_at, created_account
         FROM account_identities WHERE iss = ? AND sub = ?
         """,
         (iss, sub),
     ).fetchone()
     if row is None:
         return None
-    return AccountIdentityRecord(
-        iss=str(row["iss"]),
-        sub=str(row["sub"]),
-        account_id=int(row["account_id"]),
-        provider_id=str(row["provider_id"]),
-        linked_at=float(row["linked_at"]),
-        last_login_at=float(row["last_login_at"]) if row["last_login_at"] is not None else None,
-    )
+    return _identity_record(row)
 
 
 def list_account_identities(
@@ -1501,23 +1518,13 @@ def list_account_identities(
     """계정에 연결된 모든 외부 신원 목록을 반환한다."""
     rows = conn.execute(
         """
-        SELECT iss, sub, account_id, provider_id, linked_at, last_login_at
+        SELECT iss, sub, account_id, provider_id, linked_at, last_login_at, created_account
         FROM account_identities WHERE account_id = ?
         ORDER BY linked_at ASC
         """,
         (account_id,),
     ).fetchall()
-    return [
-        AccountIdentityRecord(
-            iss=str(r["iss"]),
-            sub=str(r["sub"]),
-            account_id=int(r["account_id"]),
-            provider_id=str(r["provider_id"]),
-            linked_at=float(r["linked_at"]),
-            last_login_at=float(r["last_login_at"]) if r["last_login_at"] is not None else None,
-        )
-        for r in rows
-    ]
+    return [_identity_record(r) for r in rows]
 
 
 def prune_expired_idp_rows(conn: sqlite3.Connection, *, now: float | None = None) -> int:

@@ -1158,3 +1158,52 @@ def test_concurrent_oidc_invite_duplicate_identity_returns_409_and_rolls_back_ac
     finally:
         conn.close()
 
+
+
+def _signup_token(env, invitation_id: int, sub: str) -> str:
+    from claire.api.accounts_routes.common import build_context
+    from claire.api.accounts_routes.idp import create_signup_token
+    from claire.api.security import WebRuntimeConfig
+
+    ctx = build_context(env.settings, WebRuntimeConfig.from_settings(env.settings))
+    return create_signup_token(ctx, invitation_id=invitation_id, provider_id="google", iss="https://accounts.google.com", sub=sub, email=None, display_name="Signup Person")
+
+
+def test_idp_signup_writes_the_link_after_the_account_commit(test_env, monkeypatch):
+    """XI3 (XF3, XF13): a failed claire.db commit leaves no link and gives the invitation use back. A good signup marks the link as the origin link and records the method `oidc:<entry id>`."""
+    auth_conn = auth_db.connect_auth_db(auth_db.auth_db_path(test_env.settings.data_dir))
+    try:
+        inv = auth_db.create_invitation(auth_conn, max_uses=1, expires_in=3600, created_by=1)
+    finally:
+        auth_conn.close()
+    headers = {**_SAME_ORIGIN, "Accept": "application/json"}
+
+    def _fail_commit(conn, **kwargs):
+        raise sqlite3.OperationalError("disk I/O error")
+
+    with monkeypatch.context() as patched:
+        patched.setattr(accounts_store, "create_member_account", _fail_commit)
+        failing = TestClient(test_env.app, base_url=PUBLIC_URL, raise_server_exceptions=False)
+        resp_fail = failing.post("/invite/complete", json={"token": _signup_token(test_env, inv.id, "xi3_sub"), "username": "xi3_person", "display_name": "XI3"}, headers=headers)
+    assert resp_fail.status_code == 500
+
+    auth_conn = auth_db.connect_auth_db(auth_db.auth_db_path(test_env.settings.data_dir))
+    try:
+        assert auth_db.find_account_identity(auth_conn, iss="https://accounts.google.com", sub="xi3_sub") is None
+        assert auth_db.get_invitation_by_id(auth_conn, inv.id).uses_count == 0
+    finally:
+        auth_conn.close()
+
+    resp_ok = test_env.client.post("/invite/complete", json={"token": _signup_token(test_env, inv.id, "xi3_sub"), "username": "xi3_person", "display_name": "XI3"}, headers=headers)
+    assert resp_ok.status_code == 200, resp_ok.text
+    account_id = resp_ok.json()["account_id"]
+
+    auth_conn = auth_db.connect_auth_db(auth_db.auth_db_path(test_env.settings.data_dir))
+    try:
+        link = auth_db.find_account_identity(auth_conn, iss="https://accounts.google.com", sub="xi3_sub")
+        assert link is not None and link.account_id == account_id and link.created_account is True
+        assert [tuple(r) for r in auth_conn.execute("SELECT method, status FROM invitation_redemptions WHERE account_id = ?", (account_id,))] == [("oidc:google", "completed")]
+        assert auth_db.list_completed_redemptions_by_invitations(auth_conn, [inv.id])[inv.id][0]["method"] == "oidc"
+        assert auth_db.list_completed_redemptions_by_invitations(auth_conn, [inv.id])[inv.id][0]["idp_entry"] == "google"
+    finally:
+        auth_conn.close()

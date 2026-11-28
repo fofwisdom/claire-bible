@@ -25,6 +25,7 @@ from ..i18n.locales import LocaleCode
 from ..ontology.label_language import parse_entity_language
 from . import db as dbm
 from . import permalinks
+from . import themes as themes_store
 from .raw import remove_artifact
 
 __all__ = [
@@ -146,6 +147,62 @@ def is_username_unique_violation(exc: sqlite3.IntegrityError) -> bool:
     """Return True when the SQLite IntegrityError comes from the username unique constraint or case-insensitive index."""
     message = str(exc)
     return "accounts.username" in message or "idx_accounts_username_ci" in message
+
+
+def create_member_account(conn: sqlite3.Connection, *, username: str, display_name: str, db_path: Path | str, now: float | None = None) -> int:
+    """Create one `active` member account and its personal knowledge base in one claire.db transaction, commit it, and return the account ID.
+
+    The local signup and the IdP signup both call this function (external IdP completion design XI3). The caller gives a USERNAME that `validate_username` accepted. A retired USERNAME raises `UsernameRejected("retired")`; a USERNAME that another account has raises `sqlite3.IntegrityError` (`is_username_unique_violation`). On each error the transaction rolls back and nothing stays.
+    """
+    if conn.in_transaction:
+        raise RuntimeError("create_member_account needs its own transaction boundary")
+    now_ts = time.time() if now is None else now
+    now_ms_val = int(now_ts * 1000)
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        salt = dbm.read_id_salt(conn)
+        store = AccountStore(conn)
+        if store.is_username_retired(username, now=now_ts):
+            raise UsernameRejected("retired")
+        store.release_expired_tombstone(username.lower(), when=now_ts)
+        account_holder: dict[str, int] = {}
+
+        def _insert_account(candidate_public_id: int) -> None:
+            cur = conn.execute(
+                "INSERT INTO accounts (public_id, username, role, status, display_name, profile_public, created_at, activated_at, updated_at) VALUES (?, ?, 'member', 'active', ?, 0, ?, ?, ?)",
+                (candidate_public_id, username, display_name, now_ts, now_ts, now_ts),
+            )
+            if cur.lastrowid is None:
+                raise RuntimeError("the account insert returned no row ID")
+            account_holder["id"] = cur.lastrowid
+
+        ids.insert_with_timestamp_id(conn, table="accounts", column="public_id", salt=salt, insert=_insert_account, now_ms=lambda: now_ms_val)
+        account_id = account_holder["id"]
+        kb_id = int(conn.execute("SELECT COALESCE(MAX(id), 0) + 1 FROM knowledge_bases").fetchone()[0])
+
+        def _insert_kb(candidate_number: int) -> None:
+            conn.execute(
+                "INSERT INTO knowledge_bases (id, seq, number, label, account_id, is_personal, is_public, created_at, updated_at, db_path) VALUES (?, ?, ?, 'General', ?, 1, 0, ?, ?, ?)",
+                (kb_id, kb_id, candidate_number, account_id, now_ts, now_ts, str(db_path)),
+            )
+
+        ids.insert_with_timestamp_id(conn, table="knowledge_bases", column="number", salt=salt, insert=_insert_kb, now_ms=lambda: now_ms_val + 1, is_taken=lambda n: themes_store.number_is_theme_number(conn, n))
+        conn.commit()
+        return account_id
+    except BaseException:
+        if conn.in_transaction:
+            conn.rollback()
+        raise
+
+
+def discard_new_member_account(conn: sqlite3.Connection, account_id: int) -> None:
+    """Delete the account row and the personal knowledge base row that `create_member_account` made a moment ago.
+
+    The IdP signup calls this when the link of the external identity fails after the account commit (external IdP completion design XI3). `accounts.id` is `AUTOINCREMENT`, so SQLite does not give the ID of the deleted row to a later account.
+    """
+    with conn:
+        conn.execute("DELETE FROM knowledge_bases WHERE account_id = ? AND is_personal = 1", (account_id,))
+        conn.execute("DELETE FROM accounts WHERE id = ? AND role = 'member'", (account_id,))
 
 
 def _normalize_lookup(username: str) -> str | None:
