@@ -150,8 +150,9 @@ def import_idp_client_secrets(data_dir: Path | str) -> list[str]:
             return auth_db.import_idp_client_secrets_once(conn, data_dir, secret_service=get_secret_service(Path(data_dir) / "auth" / "master.key"))
         finally:
             conn.close()
-    except sqlite3.Error as exc:
-        _log.warning("The import of the IdP client secrets did not complete: %s", exc)
+    except Exception as exc:
+        # A start step never stops the start: a database error, a master key that is not readable, or a stored file with a wrong shape leaves the import for the next start.
+        _log.warning("The import of the IdP client secrets did not complete: %s: %s", type(exc).__name__, exc)
         return []
 
 

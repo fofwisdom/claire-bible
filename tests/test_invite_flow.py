@@ -1003,6 +1003,15 @@ def test_invite_tracks_all_joined_users_password_and_oidc(settings: _Settings):
     finally:
         auth_conn.close()
 
+    # The IdP signup needs a stored IdP entry that permits the signup; the token holds the digest of that entry.
+    from claire.api.accounts_routes.idp import signup_entry_digest
+
+    google_entry = auth_db.IdpProviderMeta(id="google", type="oidc", display_name="Google", client_id="client", enabled=True, allow_signup=True, issuer="https://accounts.google.com")
+    auth_db.save_idp_providers(settings.data_dir, [google_entry])
+
+    def _google_digest() -> str:
+        return signup_entry_digest(google_entry)
+
     ctx = build_context(settings, WebRuntimeConfig.from_settings(settings))
     oidc_token = create_signup_token(
         ctx,
@@ -1013,6 +1022,7 @@ def test_invite_tracks_all_joined_users_password_and_oidc(settings: _Settings):
         email="joiner_oidc@example.com",
         display_name="Joiner OIDC",
         pending_key=None,
+        entry_digest=_google_digest(),
     )
     r3 = client.request("POST", "/auth/oidc/signup", headers={"Accept": "application/json", "Cookie": f"claire_oidc_signup={oidc_token}"}, json={"username": "joiner_sso", "display_name": "Joiner OIDC"})
     assert r3.status_code == 200

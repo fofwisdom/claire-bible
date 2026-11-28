@@ -16,7 +16,7 @@ import secrets
 import sqlite3
 import threading
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Callable, Iterable, Literal
 
@@ -33,7 +33,7 @@ from ..accounts.invites import (
     validate_invite_code_syntax,
     validate_invite_params,
 )
-from .secrets import SecretDecryptionError, SecretService, get_secret_service
+from .secrets import SecretDecryptionError, SecretError, SecretService, get_secret_service
 
 # v3 (P5 L5-b): ``oidc_states``에 계정 연결용 ``account_id``를 더한다(§12-7, §13.3).
 # v4 (유저 단위 기능): ``account_telegram_bots``(계정별 텔레그램 봇)와 ``account_backup_policies``(계정 백업 주기)를 더한다.
@@ -1822,7 +1822,7 @@ def _legacy_idp_client_secret(entry_id: str) -> str | None:
     secret_file = Path(f"/run/secrets/claire_oidc_{entry_id.lower().replace('-', '_')}_client_secret")
     try:
         return secret_file.read_text(encoding="utf-8").strip() or None if secret_file.is_file() else None
-    except OSError:
+    except (OSError, UnicodeDecodeError):
         return None
 
 
@@ -1860,57 +1860,103 @@ def _stored_idp_client_secrets(data_dir: Path | str, entry_ids: list[str], *, in
     path = auth_db_path(data_dir)
     if not entry_ids or not path.is_file():
         return set(), {}
-    conn = sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True, timeout=30.0)
     try:
-        if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='idp_client_secrets'").fetchone() is None:
-            return set(), {}
-        configured = idp_client_secret_entry_ids(conn)
-        if not include_secrets or not configured:
-            return configured, {}
-        sec = get_secret_service(Path(data_dir) / "auth" / "master.key")
-        secrets_by_id = {entry_id: secret for entry_id in entry_ids if entry_id in configured and (secret := get_idp_client_secret(conn, entry_id, secret_service=sec)) is not None}
-        return configured, secrets_by_id
-    finally:
-        conn.close()
+        conn = sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True, timeout=30.0)
+        try:
+            if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='idp_client_secrets'").fetchone() is None:
+                return set(), {}
+            configured = idp_client_secret_entry_ids(conn)
+            if not include_secrets or not configured:
+                return configured, {}
+            sec = get_secret_service(Path(data_dir) / "auth" / "master.key")
+            secrets_by_id = {entry_id: secret for entry_id in entry_ids if entry_id in configured and (secret := get_idp_client_secret(conn, entry_id, secret_service=sec)) is not None}
+            return configured, secrets_by_id
+        finally:
+            conn.close()
+    except (sqlite3.Error, SecretError) as exc:
+        # The list of the IdP entries (the sign-in page, the invitation page) must not fail because auth.db or the master key is not readable now.
+        log.warning("The client secrets of the IdP entries are not readable now: %s", exc)
+        return set(), {}
+
+
+# A stored IdP entry that is not readable gives one warning for each process, not one for each request.
+_WARNED_IDP_ENTRIES: set[tuple[str, str]] = set()
+
+
+def _warn_idp_entry_once(path: Path, entry_id: str, message: str) -> None:
+    key = (str(path), f"{entry_id}:{message}")
+    if key not in _WARNED_IDP_ENTRIES:
+        _WARNED_IDP_ENTRIES.add(key)
+        log.warning("%s: IdP entry %s: %s", path, entry_id or "(no id)", message)
+
+
+def _stored_idp_entry(item: Any, path: Path) -> IdpProviderMeta | None:
+    """One IdP entry of the stored file, or None for an item that is not a usable entry. The read never raises and never makes an entry more open than the file says: a trusted signup with a filter that is not readable is not trusted."""
+    if not isinstance(item, dict):
+        return None
+    entry_id = item.get("id")
+    if not isinstance(entry_id, str) or not entry_id.strip():
+        return None
+    entry_id = entry_id.strip()
+    entry_type = item.get("type")
+    if entry_type not in ("oidc", "github"):
+        _warn_idp_entry_once(path, entry_id, "the type is not `oidc` or `github`; Claire does not use the entry")
+        return None
+
+    def _text(name: str) -> str | None:
+        value = item.get(name)
+        return value if isinstance(value, str) else None
+
+    scopes = item.get("scopes")
+    allow_signup = item.get("allow_signup") is True
+    trusted_signup = item.get("trusted_signup") is True and allow_signup
+    signup_claim = item.get("signup_claim")
+    claim_values = item.get("signup_claim_values")
+    if signup_claim is None and claim_values in (None, []):
+        filter_claim: str | None = None
+        filter_values: tuple[str, ...] = ()
+    elif isinstance(signup_claim, str) and signup_claim and isinstance(claim_values, list) and claim_values and all(isinstance(value, str) and value for value in claim_values):
+        filter_claim = signup_claim
+        filter_values = tuple(claim_values)
+    else:
+        # A filter that Claire cannot read must not become "no filter": that would let each person of the IdP sign up.
+        _warn_idp_entry_once(path, entry_id, "the signup filter (`signup_claim`, `signup_claim_values`) is not readable; the trusted signup of the entry is off until the entry is saved again in /admin/idp")
+        filter_claim, filter_values, trusted_signup = None, (), False
+    return IdpProviderMeta(
+        id=entry_id,
+        type=entry_type,
+        display_name=_text("display_name") or entry_id,
+        client_id=_text("client_id") or "",
+        enabled=item.get("enabled") is True,
+        allow_signup=allow_signup,
+        issuer=_text("issuer") or "",
+        scopes=tuple(scope for scope in scopes if isinstance(scope, str)) if isinstance(scopes, list) else (),
+        hosted_domain=_text("hosted_domain") or None,
+        tenant_id=_text("tenant_id") or None,
+        # A version 1 file has no trusted signup fields: the function is off and has no filter.
+        trusted_signup=trusted_signup,
+        signup_claim=filter_claim,
+        signup_claim_values=filter_values,
+    )
 
 
 def load_idp_providers(data_dir: Path | str, *, include_secrets: bool = False) -> list[IdpProviderMeta]:
-    """Read `data/auth/idp_providers.json`. `secret_configured` and, with `include_secrets`, the client secret come from auth.db (`idp_client_secrets`)."""
+    """Read `data/auth/idp_providers.json`. `secret_configured` and, with `include_secrets`, the client secret come from auth.db (`idp_client_secrets`). A file or an entry that is not readable gives no entry and one warning; the function does not raise."""
     path = Path(data_dir) / "auth" / "idp_providers.json"
     if not path.is_file():
         return []
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
-    except Exception:
+    except (OSError, ValueError):
+        _warn_idp_entry_once(path, "", "the file is not readable JSON; Claire uses no IdP entry")
         return []
-
-    items = [item for item in data.get("providers", []) if isinstance(item, dict) and str(item.get("id", "")).strip()]
-    configured, secrets_by_id = _stored_idp_client_secrets(data_dir, [str(item["id"]).strip() for item in items], include_secrets=include_secrets)
-    providers: list[IdpProviderMeta] = []
-    for item in items:
-        pid = str(item.get("id", "")).strip()
-        secret = secrets_by_id.get(pid)
-        providers.append(
-            IdpProviderMeta(
-                id=pid,
-                type=item.get("type", "oidc"),
-                display_name=item.get("display_name", pid),
-                client_id=item.get("client_id", ""),
-                enabled=bool(item.get("enabled", True)),
-                allow_signup=bool(item.get("allow_signup", True)),
-                issuer=item.get("issuer", ""),
-                scopes=tuple(item.get("scopes", ["openid", "email", "profile"])),
-                hosted_domain=item.get("hosted_domain"),
-                tenant_id=item.get("tenant_id"),
-                secret_configured=pid in configured,
-                client_secret=secret if include_secrets else None,
-                # A version 1 file has no trusted signup fields: the function is off and has no filter.
-                trusted_signup=item.get("trusted_signup") is True,
-                signup_claim=item.get("signup_claim") if isinstance(item.get("signup_claim"), str) and item.get("signup_claim") else None,
-                signup_claim_values=tuple(v for v in item.get("signup_claim_values") or () if isinstance(v, str)),
-            )
-        )
-    return providers
+    items = data.get("providers") if isinstance(data, dict) else None
+    if not isinstance(items, list):
+        _warn_idp_entry_once(path, "", "the file has no `providers` list; Claire uses no IdP entry")
+        return []
+    entries = [entry for entry in (_stored_idp_entry(item, path) for item in items) if entry is not None]
+    configured, secrets_by_id = _stored_idp_client_secrets(data_dir, [entry.id for entry in entries], include_secrets=include_secrets)
+    return [replace(entry, secret_configured=entry.id in configured, client_secret=secrets_by_id.get(entry.id) if include_secrets else None) for entry in entries]
 
 
 def save_idp_providers(data_dir: Path | str, providers: list[IdpProviderMeta]) -> None:

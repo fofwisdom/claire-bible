@@ -280,6 +280,7 @@ def create_signup_token(
     email: str | None,
     display_name: str | None,
     pending_key: str | None,
+    entry_digest: str | None,
     now: float | None = None,
 ) -> str:
     """The encrypted signup token of the cookie `claire_oidc_signup`. `pending_key` names the row of `idp_pending_signups` that holds the tokens of the IdP sign-in (None: no such row)."""
@@ -292,6 +293,8 @@ def create_signup_token(
         "email": email,
         "display_name": display_name,
         "pending": pending_key,
+        # `signup_entry_digest` of the IdP entry at the time of the callback.
+        "entry": entry_digest,
         "exp": current_ts + SIGNUP_TOKEN_TTL,
     }
     raw = json.dumps(payload, separators=(",", ":")).encode("utf-8")
@@ -421,6 +424,8 @@ def parse_idp_entries(items: list[Any], *, environment: str) -> list[IdpProvider
             or not isinstance(signup_claim_values, list)
             or not (1 <= len(signup_claim_values) <= IDP_SIGNUP_CLAIM_MAX_VALUES)
             or any(not isinstance(value, str) or not value or len(value) > IDP_SIGNUP_CLAIM_VALUE_MAX_LENGTH for value in signup_claim_values)
+            # GitHub gives no ID token, so a claim filter on a `github` entry can match nobody.
+            or entry_type == "github"
         ):
             raise IdpEntryError("invalid_signup_claim", index)
         hosted_domain = item.get("hosted_domain")
@@ -445,6 +450,12 @@ def parse_idp_entries(items: list[Any], *, environment: str) -> list[IdpProvider
             )
         )
     return entries
+
+
+def signup_entry_digest(entry: IdpProviderMeta) -> str:
+    """A digest of the parts of an IdP entry that decide a signup: the issuer that it serves, the signup switches, and the claim filter. The signup token holds the digest of the callback time; the submit compares it with the entry of that time, so a token does not complete after the administrator changed one of these parts."""
+    parts = [auth_db.served_issuer(entry), str(entry.enabled), str(entry.allow_signup), str(entry.trusted_signup), entry.signup_claim or "", *entry.signup_claim_values]
+    return hashlib.sha256(json.dumps(parts).encode("utf-8")).hexdigest()
 
 
 def signup_claim_matches(entry: IdpProviderMeta, claims: dict[str, Any]) -> bool:
@@ -791,6 +802,7 @@ def routes(ctx: AccountsContext) -> list[Route]:
             # A name claim that is not a valid display name (too long, control characters) does not go into the token: the person types a name.
             display_name=identity.display_name if validate_display_name(identity.display_name) is not None else None,
             pending_key=pending_key,
+            entry_digest=signup_entry_digest(provider),
         )
         resp = RedirectResponse(SIGNUP_PATH, status_code=303)
         set_signup_cookie(resp, ctx, signup_token)
@@ -1223,11 +1235,13 @@ def routes(ctx: AccountsContext) -> list[Route]:
                 c_conn.close()
 
         with_invitation = payload.get("invitation_id") is not None
-        if not with_invitation:
-            # The trusted path has no invitation: the IdP entry must still be trusted at the time of the submit.
-            entry_now = await asyncio.to_thread(find_provider, ctx, entry_id, include_secrets=False)
-            if entry_now is None or not entry_now.enabled or not entry_now.allow_signup or not entry_now.trusted_signup:
-                return _flow_failure(403, "invite_required", "auth.invite.required", next_step=NEXT_LOGIN)
+        # The IdP entry must permit this signup also at the time of the submit: it is there, it is on, it permits the signup (and, with no invitation, the trusted signup), and its issuer, switches, and claim filter are those of the callback.
+        entry_now = await asyncio.to_thread(find_provider, ctx, entry_id, include_secrets=False)
+        entry_open = entry_now is not None and entry_now.enabled and entry_now.allow_signup and (with_invitation or entry_now.trusted_signup)
+        if not entry_open or entry_now is None or payload.get("entry") != signup_entry_digest(entry_now):
+            if with_invitation:
+                return _flow_failure(403, "signup_disabled_for_provider", "auth.idp.error.signup_disabled", next_step=_signup_next_step(inv))
+            return _flow_failure(403, "invite_required", "auth.invite.required", next_step=NEXT_LOGIN)
 
         auth_conn = open_auth_db(ctx)
         try:
@@ -1241,8 +1255,11 @@ def routes(ctx: AccountsContext) -> list[Route]:
                     )
                 else:
                     account_id = _create_account_and_link()
-                # The audit record has the account ID and the IdP entry, never the USERNAME (rule K4 of `record_admin_audit`).
-                auth_db.record_admin_audit(auth_conn, actor_account_id=account_id, action="identity.signup", target_account_id=account_id, detail={"provider": entry_id, "invitation": with_invitation})
+                # The audit record has the account ID and the IdP entry, never the USERNAME (rule K4 of `record_admin_audit`). The account exists now: an error of this write must not stop the sign-in of the person.
+                try:
+                    auth_db.record_admin_audit(auth_conn, actor_account_id=account_id, action="identity.signup", target_account_id=account_id, detail={"provider": entry_id, "invitation": with_invitation})
+                except sqlite3.Error:
+                    log.exception("IdP signup: the audit record of account %d was not written", account_id)
             except auth_db.IdentityAlreadyLinkedError:
                 return _flow_failure(409, "identity_already_linked", "auth.idp.error.has_account", next_step=NEXT_LOGIN)
             except InviteInactiveError as exc:
@@ -1423,8 +1440,12 @@ def routes(ctx: AccountsContext) -> list[Route]:
                     if orphans and not confirm_orphans:
                         return orphans, orphaned_accounts
                     auth_db.save_idp_providers(data_dir, entries)
-                    # A removed IdP entry keeps no secret for a later entry with the same ID.
-                    auth_db.delete_idp_client_secrets_except(auth_conn, [entry.id for entry in entries])
+                    # A stored client secret stays only with the same IdP: an entry that is removed, that is new under an ID, or whose issuer or type changes keeps no secret, so Claire never sends the secret of one IdP to another. The administrator sets the secret again.
+                    current_by_id = {entry.id: entry for entry in current}
+                    same_idp = [entry.id for entry in entries if entry.id in current_by_id and current_by_id[entry.id].type == entry.type and auth_db.served_issuer(current_by_id[entry.id]) == auth_db.served_issuer(entry)]
+                    auth_db.delete_idp_client_secrets_except(auth_conn, same_idp)
+                    for entry_id in {entry.id for entry in current} | {entry.id for entry in entries}:
+                        forget_auth_client(entry_id)
                     auth_db.record_admin_audit(
                         auth_conn,
                         actor_account_id=actor_account_id,
@@ -1535,25 +1556,31 @@ def routes(ctx: AccountsContext) -> list[Route]:
         secret: str | None = None
         if request.method == "PUT":
             body = await read_json_body(request)
-            secret = body.get("client_secret")
-            if set(body) != {"client_secret"} or not isinstance(secret, str) or not secret.strip() or len(secret) > IDP_CLIENT_SECRET_MAX_LENGTH or any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in secret):
+            raw_secret = body.get("client_secret")
+            # A pasted value can have a space or a line break at its ends: they are not part of the secret (the one-time import removes them too).
+            secret = raw_secret.strip() if isinstance(raw_secret, str) else None
+            if set(body) != {"client_secret"} or not secret or len(secret) > IDP_CLIENT_SECRET_MAX_LENGTH or any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in secret):
                 return json_error(400, "invalid_client_secret")
         data_dir = ctx.data_dir or ctx.auth_db_file.parent.parent
 
         def _apply() -> bool | None:
-            if all(entry.id != entry_id for entry in auth_db.load_idp_providers(data_dir, include_secrets=False)):
-                return None
-            auth_conn = open_auth_db(ctx)
-            try:
-                if secret is not None:
-                    auth_db.set_idp_client_secret(auth_conn, entry_id, secret, secret_service=get_secret_service(data_dir / "auth" / "master.key"))
-                    changed = True
-                else:
-                    changed = auth_db.delete_idp_client_secret(auth_conn, entry_id)
-                auth_db.record_admin_audit(auth_conn, actor_account_id=actor_account_id, action="idp.secret_set" if secret is not None else "idp.secret_clear", detail={"provider": entry_id})
-                return changed
-            finally:
-                auth_conn.close()
+            # The same lock as the save of the entry list: the entry cannot go away between the check and the write.
+            with _IDP_SAVE_LOCK:
+                if all(entry.id != entry_id for entry in auth_db.load_idp_providers(data_dir, include_secrets=False)):
+                    return None
+                auth_conn = open_auth_db(ctx)
+                try:
+                    if secret is not None:
+                        auth_db.set_idp_client_secret(auth_conn, entry_id, secret, secret_service=get_secret_service(data_dir / "auth" / "master.key"))
+                        changed = True
+                    else:
+                        changed = auth_db.delete_idp_client_secret(auth_conn, entry_id)
+                    if changed:
+                        auth_db.record_admin_audit(auth_conn, actor_account_id=actor_account_id, action="idp.secret_set" if secret is not None else "idp.secret_clear", detail={"provider": entry_id})
+                    forget_auth_client(entry_id)
+                    return changed
+                finally:
+                    auth_conn.close()
 
         changed = await asyncio.to_thread(_apply)
         if changed is None:

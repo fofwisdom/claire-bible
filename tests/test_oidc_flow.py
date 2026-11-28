@@ -109,6 +109,13 @@ def test_env(tmp_path: Path):
     return SimpleNamespace(settings=settings, app=app, client=client)
 
 
+def _google_digest() -> str:
+    """The `signup_entry_digest` of the `google` IdP entry of the fixture: the value that the callback puts into a signup token."""
+    from claire.api.accounts_routes.idp import signup_entry_digest
+
+    return signup_entry_digest(IdpProviderMeta(id="google", type="oidc", display_name="Google Workspace", client_id="mock-google-client-id", enabled=True, allow_signup=True, issuer="https://accounts.google.com"))
+
+
 def _post_signup(client, token: str, body: Any):
     """Submit the IdP signup form as a JSON client. The signup token goes in the cookie `claire_oidc_signup`, as the callback sets it."""
     client.cookies.set("claire_oidc_signup", token)
@@ -498,6 +505,7 @@ def test_simultaneous_invite_completion_atomic_protection(test_env):
         email="a@example.com",
         display_name="User A",
         pending_key=None,
+        entry_digest=_google_digest(),
     )
     token_b = create_signup_token(
         ctx,
@@ -508,6 +516,7 @@ def test_simultaneous_invite_completion_atomic_protection(test_env):
         email="b@example.com",
         display_name="User B",
         pending_key=None,
+        entry_digest=_google_digest(),
     )
 
     def _submit(token: str, username: str):
@@ -757,6 +766,7 @@ def test_admin_idp_put_needs_step_up(test_env):
         ([_entry(signup_claim="groups", signup_claim_values=["a"] * 21)], "invalid_signup_claim", 0),
         ([_entry(signup_claim="groups", signup_claim_values=["ok", ""])], "invalid_signup_claim", 0),
         ([_entry(signup_claim="groups", signup_claim_values="claire-users")], "invalid_signup_claim", 0),
+        ([_entry(id="github", type="github", issuer="", scopes=[], signup_claim="groups", signup_claim_values=["x"])], "invalid_signup_claim", 0),
         ([_entry(hosted_domain=5)], "invalid_request", 0),
         ([_entry(), "not-an-object"], "invalid_request", 1),
     ],
@@ -1092,6 +1102,7 @@ def test_idp_signup_rejects_non_dict_json_and_null_fields(test_env):
         email="nd@example.com",
         display_name="ND",
         pending_key=None,
+        entry_digest=_google_digest(),
     )
 
     for bad_payload in (["bad"], "bad", 123, None):
@@ -1139,6 +1150,7 @@ def test_concurrent_multi_use_oidc_invite_completion_no_500(test_env):
                 email=f"m{round_idx}_{w}@example.com",
                 display_name=f"Multi {round_idx} {w}",
                 pending_key=None,
+                entry_digest=_google_digest(),
             )
             for w in range(workers)
         ]
@@ -1180,8 +1192,8 @@ def test_concurrent_oidc_invite_duplicate_username_returns_400_and_rolls_back(te
         auth_conn.close()
 
     ctx = build_context(test_env.settings, WebRuntimeConfig.from_settings(test_env.settings))
-    tok_a = create_signup_token(ctx, invitation_id=inv.id, provider_id="google", iss="https://accounts.google.com", sub="dup_u_sub_a", email="a@example.com", display_name="Dup A", pending_key=None)
-    tok_b = create_signup_token(ctx, invitation_id=inv.id, provider_id="google", iss="https://accounts.google.com", sub="dup_u_sub_b", email="b@example.com", display_name="Dup B", pending_key=None)
+    tok_a = create_signup_token(ctx, invitation_id=inv.id, provider_id="google", iss="https://accounts.google.com", sub="dup_u_sub_a", email="a@example.com", display_name="Dup A", pending_key=None, entry_digest=_google_digest())
+    tok_b = create_signup_token(ctx, invitation_id=inv.id, provider_id="google", iss="https://accounts.google.com", sub="dup_u_sub_b", email="b@example.com", display_name="Dup B", pending_key=None, entry_digest=_google_digest())
 
     barrier = threading.Barrier(2)
 
@@ -1223,8 +1235,8 @@ def test_concurrent_oidc_invite_duplicate_identity_returns_409_and_rolls_back_ac
         auth_conn.close()
 
     ctx = build_context(test_env.settings, WebRuntimeConfig.from_settings(test_env.settings))
-    tok_a = create_signup_token(ctx, invitation_id=inv.id, provider_id="google", iss="https://accounts.google.com", sub="shared_dup_sub", email="a@example.com", display_name="Dup Id A", pending_key=None)
-    tok_b = create_signup_token(ctx, invitation_id=inv.id, provider_id="google", iss="https://accounts.google.com", sub="shared_dup_sub", email="b@example.com", display_name="Dup Id B", pending_key=None)
+    tok_a = create_signup_token(ctx, invitation_id=inv.id, provider_id="google", iss="https://accounts.google.com", sub="shared_dup_sub", email="a@example.com", display_name="Dup Id A", pending_key=None, entry_digest=_google_digest())
+    tok_b = create_signup_token(ctx, invitation_id=inv.id, provider_id="google", iss="https://accounts.google.com", sub="shared_dup_sub", email="b@example.com", display_name="Dup Id B", pending_key=None, entry_digest=_google_digest())
 
     barrier = threading.Barrier(2)
 
@@ -1272,7 +1284,7 @@ def _signup_token(env, invitation_id: int, sub: str) -> str:
     from claire.api.security import WebRuntimeConfig
 
     ctx = build_context(env.settings, WebRuntimeConfig.from_settings(env.settings))
-    return create_signup_token(ctx, invitation_id=invitation_id, provider_id="google", iss="https://accounts.google.com", sub=sub, email=None, display_name="Signup Person", pending_key=None)
+    return create_signup_token(ctx, invitation_id=invitation_id, provider_id="google", iss="https://accounts.google.com", sub=sub, email=None, display_name="Signup Person", pending_key=None, entry_digest=_google_digest())
 
 
 class _FailingCommit(sqlite3.Connection):
@@ -1704,7 +1716,7 @@ def test_idp_signup_route_answers_and_cookie_life(test_env):
     from claire.api.security import WebRuntimeConfig
 
     ctx = build_context(test_env.settings, WebRuntimeConfig.from_settings(test_env.settings))
-    old_token = idp_routes.create_signup_token(ctx, invitation_id=inv.id, provider_id="google", iss="https://accounts.google.com", sub="xi5_old", email=None, display_name=None, now=time.time() - 3600, pending_key=None)
+    old_token = idp_routes.create_signup_token(ctx, invitation_id=inv.id, provider_id="google", iss="https://accounts.google.com", sub="xi5_old", email=None, display_name=None, now=time.time() - 3600, pending_key=None, entry_digest=_google_digest())
     resp = _client(old_token).get("/auth/oidc/signup")
     assert resp.status_code == 400 and 'href="/invite/RSVCDE2K"' in resp.text and _cookie_cleared(resp)
 
@@ -2249,3 +2261,135 @@ def test_step_up_places_for_an_account_with_no_password(test_env):
     assert 'data-reauth-mode="password"' in test_env.client.get("/account/profile").text
     css = test_env.client.get("/static/css/console_ui.css").text
     assert "[data-reauth-password][hidden], [data-reauth-idps][hidden] { display: none; }" in css
+
+
+# Review of XI8 and XI9 -----------------------------------------------------------------
+
+
+def _write_entries_file(env, providers: Any) -> None:
+    """Write the entry file as a person with an editor does: a list of entries, or the full text of the file."""
+    text = providers if isinstance(providers, str) else json.dumps({"version": 2, "providers": providers})
+    (env.settings.data_dir / "auth" / "idp_providers.json").write_text(text, encoding="utf-8")
+
+
+def test_hand_edited_entry_file_never_opens_the_trusted_signup(test_env):
+    """XI8 (review): a stored entry whose signup filter is not readable is not trusted, and a file with a wrong shape gives no entry. The read does not raise, and the start of the app does not stop."""
+    base = {"id": "google", "type": "oidc", "display_name": "Google Workspace", "client_id": "c", "enabled": True, "allow_signup": True, "trusted_signup": True, "issuer": "https://accounts.google.com", "scopes": ["openid"]}
+    for bad_filter in ({"signup_claim": ["groups"], "signup_claim_values": ["staff"]}, {"signup_claim": "", "signup_claim_values": ["staff"]}, {"signup_claim_values": ["staff"]}, {"signup_claim": "groups", "signup_claim_values": "admin"}, {"signup_claim": "groups", "signup_claim_values": 5}, {"signup_claim": "groups"}, {"signup_claim": "groups", "signup_claim_values": ["ok", 7]}):
+        _write_entries_file(test_env, [{**base, **bad_filter}])
+        entry = auth_db.load_idp_providers(test_env.settings.data_dir)[0]
+        assert (entry.trusted_signup, entry.signup_claim, entry.signup_claim_values) == (False, None, ()), bad_filter
+        stranger = TestClient(test_env.app, base_url=PUBLIC_URL)
+        assert _first_sign_in(test_env, stranger, "edited-file-sub", {"groups": ["a"]}).status_code == 403, bad_filter
+
+    # A trusted flag without the signup flag, and flags that are not JSON booleans, are off.
+    _write_entries_file(test_env, [{**base, "allow_signup": False}, {**base, "id": "two", "enabled": "yes", "allow_signup": 1, "trusted_signup": "true"}])
+    assert [(e.enabled, e.allow_signup, e.trusted_signup) for e in auth_db.load_idp_providers(test_env.settings.data_dir)] == [(True, False, False), (False, False, False)]
+
+    # A good filter stays a filter.
+    _write_entries_file(test_env, [{**base, "signup_claim": "groups", "signup_claim_values": ["staff"]}])
+    assert auth_db.load_idp_providers(test_env.settings.data_dir)[0].signup_claim_values == ("staff",)
+
+    # Wrong shapes of the file or of an entry: no entry, no exception, and the app starts.
+    for text in ("[]", '{"providers": null}', "not json", json.dumps({"providers": ["x", {"id": 5}, {"id": "a", "type": "saml"}, {**base, "scopes": 5}]})):
+        _write_entries_file(test_env, text)
+        entries = auth_db.load_idp_providers(test_env.settings.data_dir, include_secrets=True)
+        assert [e.id for e in entries] in ([], ["google"]), text
+        assert all(e.scopes == () for e in entries)
+        server.create_app(test_env.settings, SimpleNamespace(provider=SimpleNamespace(name="stub")))
+        assert test_env.client.get("/login").status_code == 200
+
+
+def test_signup_token_ends_when_the_idp_entry_changes(test_env):
+    """XI8 (review): a signup token does not complete after the administrator changed the issuer, the signup switches, or the claim filter of its IdP entry."""
+    _set_trusted(test_env)
+    github = _entry(id="github", type="github", display_name="GitHub Org", client_id="mock-github-client-id", issuer="", scopes=[])
+
+    def _token_then_change(sub: str, changed_entry: dict[str, Any]) -> Any:
+        person = TestClient(test_env.app, base_url=PUBLIC_URL)
+        assert _first_sign_in(test_env, person, sub, {"groups": ["staff"]}).status_code == 303
+        _login_admin(test_env)
+        assert test_env.client.put("/api/admin/idp", json={"providers": [changed_entry, github]}, headers=_SAME_ORIGIN).status_code == 200
+        resp = person.post("/auth/oidc/signup", data={"username": sub.replace("-", "_"), "display_name": "P"}, headers=_SAME_ORIGIN, follow_redirects=False)
+        _set_trusted(test_env)
+        return resp
+
+    # The administrator adds a filter, changes the issuer, or turns the entry off: the token of before does not make an account.
+    for sub, changed in (("digest-filter", _entry(trusted_signup=True, signup_claim="groups", signup_claim_values=["other"])), ("digest-issuer", _entry(trusted_signup=True, issuer="https://other.example.org")), ("digest-off", _entry(trusted_signup=True, enabled=False))):
+        resp = _token_then_change(sub, changed)
+        assert resp.status_code == 403 and 'data-auth-message="invite_required"' in resp.text, sub
+    conn = dbm.connect_existing(test_env.settings.db_file)
+    try:
+        assert all(accounts_store.AccountStore(conn).find_by_username(name) is None for name in ("digest_filter", "digest_issuer", "digest_off"))
+    finally:
+        conn.close()
+
+    # An invitation signup needs the entry to permit the signup also at the submit.
+    auth_conn = auth_db.connect_auth_db(auth_db.auth_db_path(test_env.settings.data_dir))
+    try:
+        inv = auth_db.create_invitation(auth_conn, max_uses=1, expires_in=3600, created_by=1)
+    finally:
+        auth_conn.close()
+    token = _signup_token(test_env, inv.id, "digest-invite")
+    _login_admin(test_env)
+    assert test_env.client.put("/api/admin/idp", json={"providers": [_entry(allow_signup=False), github]}, headers=_SAME_ORIGIN).status_code == 200
+    resp = _post_signup(TestClient(test_env.app, base_url=PUBLIC_URL), token, {"username": "digest_person", "display_name": "P"})
+    assert (resp.status_code, resp.json()) == (403, {"error": "signup_disabled_for_provider"})
+
+
+def test_stored_secret_stays_only_with_the_same_idp(test_env):
+    """XI9 (review): a change of the issuer or the type of an IdP entry removes its stored secret; a secret is bound to its entry ID; a member cannot reach the secret routes; a removal with nothing stored writes no audit record."""
+    from claire.store.secrets import get_secret_service
+
+    _login_admin(test_env)
+    github = _entry(id="github", type="github", display_name="GitHub Org", client_id="mock-github-client-id", issuer="", scopes=[])
+
+    def _configured() -> dict[str, bool]:
+        return {p["id"]: p["secret_configured"] for p in test_env.client.get("/api/admin/idp").json()["providers"]}
+
+    def _set(entry_id: str) -> None:
+        assert test_env.client.put(f"/api/admin/idp/{entry_id}/secret", json={"client_secret": "  secret-of-idp-a\n"}, headers=_SAME_ORIGIN).status_code == 200
+
+    _set("google")
+    # The value is stored without the spaces at its ends.
+    assert auth_db.load_idp_providers(test_env.settings.data_dir, include_secrets=True)[0].client_secret == "secret-of-idp-a"
+
+    # A change that keeps the IdP keeps the secret; a new issuer or type removes it.
+    assert test_env.client.put("/api/admin/idp", json={"providers": [_entry(display_name="Renamed", client_id="other-client"), github]}, headers=_SAME_ORIGIN).status_code == 200
+    assert _configured()["google"] is True
+    assert test_env.client.put("/api/admin/idp", json={"providers": [_entry(issuer="https://idp-b.example.org"), github]}, headers=_SAME_ORIGIN).status_code == 200
+    assert _configured()["google"] is False
+    _set("google")
+    assert test_env.client.put("/api/admin/idp", json={"providers": [_entry(type="github", issuer="", scopes=[]), github]}, headers=_SAME_ORIGIN).status_code == 200
+    assert _configured()["google"] is False
+
+    # The ciphertext of one entry does not decrypt for another entry ID.
+    _set("github")
+    auth_conn = auth_db.connect_auth_db(auth_db.auth_db_path(test_env.settings.data_dir))
+    try:
+        auth_conn.execute("UPDATE idp_client_secrets SET provider_id = 'google' WHERE provider_id = 'github'")
+        auth_conn.commit()
+        sec = get_secret_service(test_env.settings.data_dir / "auth" / "master.key")
+        assert auth_db.get_idp_client_secret(auth_conn, "google", secret_service=sec) is None
+        auth_conn.execute("DELETE FROM idp_client_secrets")
+        auth_conn.commit()
+    finally:
+        auth_conn.close()
+
+    # A removal with nothing stored: 200 and no audit record.
+    before = len(_audit_details(test_env, "idp.secret_clear"))
+    assert test_env.client.delete("/api/admin/idp/github/secret", headers=_SAME_ORIGIN).status_code == 200
+    assert len(_audit_details(test_env, "idp.secret_clear")) == before
+
+    # A member session gets the 404 of the handler.
+    member_id = _insert_member(test_env, "secret_member", 222222501)
+    conn = dbm.connect_existing(test_env.settings.db_file)
+    try:
+        member_token = accounts_store.create_account_session(conn, account_id=member_id, scope="owner")
+    finally:
+        conn.close()
+    member = TestClient(test_env.app, base_url=PUBLIC_URL)
+    member.cookies.set("claire_session", member_token, domain="127.0.0.1", path="/")
+    assert member.put("/api/admin/idp/github/secret", json={"client_secret": "x"}, headers=_SAME_ORIGIN).status_code == 404
+    assert member.post("/api/admin/idp/github/check", headers=_SAME_ORIGIN).status_code == 404
+    assert _configured()["github"] is False

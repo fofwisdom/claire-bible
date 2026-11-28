@@ -224,7 +224,8 @@ def build_signup_trace(ctx: AccountsContext) -> dict[str, Any]:
         parent_id = parent_by_id.get(aid)
         path = _compute_path(aid)
         trusted_entry = idp_origin.get(aid) if r is None else None
-        origin = "invite" if r is not None else ("initial_setup" if (acc is not None and acc.role == "admin") else ("idp" if trusted_entry is not None else "direct"))
+        # The origin of the account, not its role now: an account from a trusted IdP signup that is the administrator today still shows `idp`.
+        origin = "invite" if r is not None else ("idp" if trusted_entry is not None else ("initial_setup" if (acc is not None and acc.role == "admin") else "direct"))
         child_nodes: list[dict[str, Any]] = []
         next_visiting = visiting | {aid}
         for child_id in children_by_parent.get(aid, []):
