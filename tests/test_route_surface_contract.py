@@ -75,7 +75,7 @@ SYSTEM = {
     "/api/admin/server-tier", "/api/admin/federation", "/api/admin/federation/domain-blocks", "/api/admin/federation/reading", "/admin/federation", "/admin/kb",
     # Knowledge federation (KNOWLEDGE_FEDERATION_DESIGN.md Sections 6.2 and 13, unit KF1)
     "/api/admin/federation/known-servers", "/api/admin/federation/journal", "/api/admin/federation/journal/{entry_id}", "/api/admin/federation/journal/{entry_id}/replay",
-    "/auth/oidc/{id}/start", "/auth/oidc/{id}/callback", "/invite/complete", "/admin/idp", "/api/admin/idp",
+    "/auth/oidc/{id}/start", "/auth/oidc/{id}/callback", "/auth/oidc/signup", "/admin/idp", "/api/admin/idp",
     "/admin", "/admin/providers", "/admin/limits", "/admin/themes", "/admin/audit", "/admin/mcp", "/admin/webmcp",
     "/api/admin/mcp/telemetry",
     "/admin/backups", "/api/admin/account-backups", "/api/admin/account-backups/restore",
@@ -156,7 +156,7 @@ ADMIN_KEYS = {
 NETWORK_ONLY_KEYS: set[tuple[str, str]] = {
     *((m, "/invite/{code}") for m in ("GET", "HEAD", "POST")),
     *((m, "/api/invites") for m in ("GET", "HEAD", "POST", "PATCH")),
-    *((m, "/invite/complete") for m in ("GET", "HEAD", "POST")),
+    *((m, "/auth/oidc/signup") for m in ("GET", "HEAD", "POST")),
 }
 
 

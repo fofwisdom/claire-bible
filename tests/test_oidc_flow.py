@@ -5,7 +5,7 @@ Tests:
 2. Login with unlinked identity fails with "invite required" / 403 without creating account.
 3. Account linking via POST /api/me/identities/oidc/{id}/start with step-up auth -> identity is linked and can log in.
 4. Unlink identity -> verify safety check prevents removing last credential.
-5. Invite signup: /auth/oidc/{id}/start?invite={code} -> callback validates invite without decrementing uses_count -> /invite/complete final submission atomically decrements uses_count, creates account, links identity, and logs in.
+5. Invite signup: /auth/oidc/{id}/start?invite={code} -> callback validates invite without decrementing uses_count -> /auth/oidc/signup final submission atomically decrements uses_count, creates account, links identity, and logs in.
 6. Simultaneous invite completion: ensure atomic protection works.
 7. Admin IdP management: GET/PUT /api/admin/idp and HTML page.
 8. End-to-end (E2E) lifecycle test: invite signup, login, secondary IdP link with step-up, logout, and login via secondary IdP.
@@ -107,6 +107,12 @@ def test_env(tmp_path: Path):
     app = server.create_app(settings, SimpleNamespace(provider=SimpleNamespace(name="stub")))
     client = TestClient(app, base_url=PUBLIC_URL, cookies={})
     return SimpleNamespace(settings=settings, app=app, client=client)
+
+
+def _post_signup(client, token: str, body: Any):
+    """Submit the IdP signup form as a JSON client. The signup token goes in the cookie `claire_oidc_signup`, as the callback sets it."""
+    client.cookies.set("claire_oidc_signup", token)
+    return client.post("/auth/oidc/signup", json=body, headers={"Origin": PUBLIC_URL, "Sec-Fetch-Site": "same-origin", "Accept": "application/json"}, follow_redirects=False)
 
 
 def _login_admin(env) -> str:
@@ -410,10 +416,12 @@ def test_invite_signup_flow(test_env):
             f"/auth/oidc/google/callback?state={saved_state}&code=mock_code",
             follow_redirects=False,
         )
-        assert resp_cb.status_code == 302
-        loc = resp_cb.headers["location"]
-        assert loc.startswith("/invite/complete?token=")
-        signup_token = loc.split("token=")[1]
+        # XI5 (XA9, XF11): the signup token is in an HttpOnly cookie for the signup route, not in the URL.
+        assert resp_cb.status_code == 303
+        assert resp_cb.headers["location"] == "/auth/oidc/signup"
+        signup_cookie = next(h for h in resp_cb.headers.get_list("set-cookie") if h.startswith("claire_oidc_signup="))
+        assert "HttpOnly" in signup_cookie and "Path=/auth/oidc/signup" in signup_cookie and "SameSite=lax" in signup_cookie
+        signup_token = signup_cookie.split(";", 1)[0].split("=", 1)[1]
 
         # Verify uses_count is STILL 0 (Rev. 2.3 safety)
         auth_conn = auth_db.connect_auth_db(auth_db.auth_db_path(test_env.settings.data_dir))
@@ -421,18 +429,24 @@ def test_invite_signup_flow(test_env):
         assert check_inv.uses_count == 0
         auth_conn.close()
 
-        # 3. GET /invite/complete renders form
-        resp_form = test_env.client.get(f"/invite/complete?token={signup_token}")
+        # 3. GET /auth/oidc/signup renders the form (the cookie of the callback is in the client)
+        resp_form = test_env.client.get("/auth/oidc/signup")
         assert resp_form.status_code == 200
-        assert "Newbie User" in resp_form.text
+        assert "Newbie User" in resp_form.text and "data-idp-signup-form" in resp_form.text
+        assert signup_token not in resp_form.text
 
-        # 4. POST /invite/complete submits username
-        resp_submit = test_env.client.post(
-            "/invite/complete",
-            json={"token": signup_token, "username": "memberone", "display_name": "Newbie User"},
-            headers={"Origin": PUBLIC_URL, "Sec-Fetch-Site": "same-origin"},
-            follow_redirects=False,
-        )
+        # 3a. XI4: an error of a form field shows the form again with the message and the typed values
+        resp_bad = test_env.client.post("/auth/oidc/signup", data={"username": "admin_master", "display_name": "Typed Name"}, headers={"Origin": PUBLIC_URL, "Sec-Fetch-Site": "same-origin"}, follow_redirects=False)
+        assert resp_bad.status_code == 400
+        assert "data-idp-signup-form" in resp_bad.text and 'class="errors"' in resp_bad.text
+        assert 'value="admin_master"' in resp_bad.text and 'value="Typed Name"' in resp_bad.text
+        # 3b. A request from another origin is refused, also with a JSON body
+        assert test_env.client.post("/auth/oidc/signup", json={"username": "memberone"}, headers={"Origin": "https://evil.example", "Sec-Fetch-Site": "cross-site"}, follow_redirects=False).status_code == 403
+        # 3c. The old route is gone, with no alias
+        assert test_env.client.get(f"/invite/complete?token={signup_token}", follow_redirects=False).status_code == 404
+
+        # 4. POST /auth/oidc/signup submits the USERNAME
+        resp_submit = _post_signup(test_env.client, signup_token, {"username": "memberone", "display_name": "Newbie User"})
         assert resp_submit.status_code == 200 or resp_submit.status_code == 302
         session_cookie = test_env.client.cookies.get("claire_session")
         assert session_cookie is not None
@@ -493,11 +507,7 @@ def test_simultaneous_invite_completion_atomic_protection(test_env):
 
     def _submit(token: str, username: str):
         c = TestClient(test_env.app, base_url=PUBLIC_URL)
-        return c.post(
-            "/invite/complete",
-            json={"token": token, "username": username, "display_name": username},
-            headers={"Origin": PUBLIC_URL, "Sec-Fetch-Site": "same-origin"},
-        )
+        return _post_signup(c, token, {"username": username, "display_name": username})
 
     with concurrent.futures.ThreadPoolExecutor(max_workers=2) as executor:
         f_a = executor.submit(_submit, token_a, "concur_alpha")
@@ -568,7 +578,7 @@ def test_oidc_revoked_invite_rejected_at_all_stages(test_env):
         assert resp_cb_2.json()["error"] == "invitation_revoked"
         assert any("claire_oidc_state=" in h for h in resp_cb_2.headers.get_list("set-cookie"))
 
-        # Stage 3: complete /callback while active, revoke before POST /invite/complete
+        # Stage 3: complete /callback while active, revoke before POST /auth/oidc/signup
         resp_start_3 = test_env.client.get("/auth/oidc/google/start?invite=REVSTG3C", follow_redirects=False)
         assert resp_start_3.status_code == 302
         cookie_3 = test_env.client.cookies.get("claire_oidc_state")
@@ -589,8 +599,8 @@ def test_oidc_revoked_invite_rejected_at_all_stages(test_env):
             display_name="Revoked Three",
         )
         resp_cb_3 = test_env.client.get(f"/auth/oidc/google/callback?state={saved_state_3}&code=mock_code", follow_redirects=False)
-        assert resp_cb_3.status_code == 302
-        signup_token = resp_cb_3.headers["location"].split("token=")[1]
+        assert resp_cb_3.status_code == 303
+        signup_token = test_env.client.cookies.get("claire_oidc_signup")
 
         auth_conn = auth_db.connect_auth_db(auth_db.auth_db_path(test_env.settings.data_dir))
         try:
@@ -598,12 +608,7 @@ def test_oidc_revoked_invite_rejected_at_all_stages(test_env):
         finally:
             auth_conn.close()
 
-        resp_complete = test_env.client.post(
-            "/invite/complete",
-            json={"token": signup_token, "username": "revokeduser3", "display_name": "Revoked Three"},
-            headers={"Origin": PUBLIC_URL, "Sec-Fetch-Site": "same-origin"},
-            follow_redirects=False,
-        )
+        resp_complete = _post_signup(test_env.client, signup_token, {"username": "revokeduser3", "display_name": "Revoked Three"})
         assert resp_complete.status_code == 410
         assert resp_complete.json()["error"] == "invitation_revoked"
 
@@ -974,15 +979,10 @@ def test_e2e_oidc_invite_signup_and_login_lifecycle(test_env):
             f"/auth/oidc/google/callback?state={saved_state}&code=mock_code",
             follow_redirects=False,
         )
-        assert resp_cb.status_code == 302
-        signup_token = resp_cb.headers["location"].split("token=")[1]
+        assert resp_cb.status_code == 303
+        signup_token = user_client.cookies.get("claire_oidc_signup")
 
-        resp_finish = user_client.post(
-            "/invite/complete",
-            json={"token": signup_token, "username": "e2e_member", "display_name": "E2E Member"},
-            headers={"Origin": PUBLIC_URL, "Sec-Fetch-Site": "same-origin"},
-            follow_redirects=False,
-        )
+        resp_finish = _post_signup(user_client, signup_token, {"username": "e2e_member", "display_name": "E2E Member"})
         assert resp_finish.status_code in (200, 302)
         assert user_client.cookies.get("claire_session") is not None
 
@@ -1046,7 +1046,7 @@ def test_e2e_oidc_invite_signup_and_login_lifecycle(test_env):
             assert resp_me.json()["username"] == "e2e_member"
 
 
-# 9. OIDC /invite/complete M2 robustness & concurrency regressions ----------------
+# 9. OIDC /auth/oidc/signup M2 robustness & concurrency regressions ----------------
 
 
 def test_invite_complete_rejects_non_dict_json_and_null_fields(test_env):
@@ -1073,7 +1073,7 @@ def test_invite_complete_rejects_non_dict_json_and_null_fields(test_env):
 
     for bad_payload in (["bad"], "bad", 123, None):
         resp = test_env.client.post(
-            "/invite/complete",
+            "/auth/oidc/signup",
             content=json.dumps(bad_payload),
             headers={"Content-Type": "application/json", "Origin": PUBLIC_URL, "Sec-Fetch-Site": "same-origin"},
             follow_redirects=False,
@@ -1081,12 +1081,7 @@ def test_invite_complete_rejects_non_dict_json_and_null_fields(test_env):
         assert resp.status_code == 400
         assert resp.json()["error"] == "invalid_json_body"
 
-    resp_null_fields = test_env.client.post(
-        "/invite/complete",
-        json={"token": signup_token, "username": None, "display_name": None},
-        headers={"Origin": PUBLIC_URL, "Sec-Fetch-Site": "same-origin"},
-        follow_redirects=False,
-    )
+    resp_null_fields = _post_signup(test_env.client, signup_token, {"username": None, "display_name": None})
     assert resp_null_fields.status_code == 400
     conn = dbm.connect_existing(test_env.settings.db_file)
     try:
@@ -1129,12 +1124,7 @@ def test_concurrent_multi_use_oidc_invite_completion_no_500(test_env):
         def _submit(w: int):
             c = TestClient(test_env.app, base_url=PUBLIC_URL)
             barrier.wait()
-            return c.post(
-                "/invite/complete",
-                json={"token": tokens[w], "username": f"alpha_{round_idx}_{w}", "display_name": f"Multi {round_idx} {w}"},
-                headers={"Origin": PUBLIC_URL, "Sec-Fetch-Site": "same-origin", "Accept": "application/json"},
-                follow_redirects=False,
-            )
+            return _post_signup(c, tokens[w], {"username": f"alpha_{round_idx}_{w}", "display_name": f"Multi {round_idx} {w}"})
 
         with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as ex:
             results = list(ex.map(_submit, range(workers)))
@@ -1174,12 +1164,7 @@ def test_concurrent_oidc_invite_duplicate_username_returns_400_and_rolls_back(te
     def _submit(tok: str):
         c = TestClient(test_env.app, base_url=PUBLIC_URL)
         barrier.wait()
-        return c.post(
-            "/invite/complete",
-            json={"token": tok, "username": "same_member", "display_name": "Same User"},
-            headers={"Origin": PUBLIC_URL, "Sec-Fetch-Site": "same-origin", "Accept": "application/json"},
-            follow_redirects=False,
-        )
+        return _post_signup(c, tok, {"username": "same_member", "display_name": "Same User"})
 
     with concurrent.futures.ThreadPoolExecutor(max_workers=2) as ex:
         resps = list(ex.map(_submit, (tok_a, tok_b)))
@@ -1223,12 +1208,7 @@ def test_concurrent_oidc_invite_duplicate_identity_returns_409_and_rolls_back_ac
         tok, uname = args
         c = TestClient(test_env.app, base_url=PUBLIC_URL)
         barrier.wait()
-        return c.post(
-            "/invite/complete",
-            json={"token": tok, "username": uname, "display_name": uname},
-            headers={"Origin": PUBLIC_URL, "Sec-Fetch-Site": "same-origin", "Accept": "application/json"},
-            follow_redirects=False,
-        )
+        return _post_signup(c, tok, {"username": uname, "display_name": uname})
 
     with concurrent.futures.ThreadPoolExecutor(max_workers=2) as ex:
         resps = list(ex.map(_submit, ((tok_a, "dupid_a"), (tok_b, "dupid_b"))))
@@ -1281,7 +1261,7 @@ def test_idp_signup_writes_the_link_after_the_account_commit(test_env, monkeypat
     with monkeypatch.context() as patched:
         patched.setattr(accounts_store, "create_member_account", _fail_commit)
         failing = TestClient(test_env.app, base_url=PUBLIC_URL, raise_server_exceptions=False)
-        resp_fail = failing.post("/invite/complete", json={"token": _signup_token(test_env, inv.id, "xi3_sub"), "username": "xi3_person", "display_name": "XI3"}, headers=headers)
+        resp_fail = _post_signup(failing, _signup_token(test_env, inv.id, "xi3_sub"), {"username": "xi3_person", "display_name": "XI3"})
     assert resp_fail.status_code == 500
 
     auth_conn = auth_db.connect_auth_db(auth_db.auth_db_path(test_env.settings.data_dir))
@@ -1291,7 +1271,7 @@ def test_idp_signup_writes_the_link_after_the_account_commit(test_env, monkeypat
     finally:
         auth_conn.close()
 
-    resp_ok = test_env.client.post("/invite/complete", json={"token": _signup_token(test_env, inv.id, "xi3_sub"), "username": "xi3_person", "display_name": "XI3"}, headers=headers)
+    resp_ok = _post_signup(test_env.client, _signup_token(test_env, inv.id, "xi3_sub"), {"username": "xi3_person", "display_name": "XI3"})
     assert resp_ok.status_code == 200, resp_ok.text
     account_id = resp_ok.json()["account_id"]
 
@@ -1379,3 +1359,27 @@ def test_callback_failures_show_a_page_without_the_idp_text(test_env, caplog):
     resp = test_env.client.get("/auth/oidc/google/callback?state=unknown&code=c", follow_redirects=False)
     assert resp.status_code == 400
     assert 'data-auth-message="invalid_callback_parameters"' in resp.text
+
+
+def test_invitation_page_has_one_button_for_each_idp_entry_that_permits_signup(test_env):
+    """XI5 (XF4): `/invite/{code}` links to the IdP signup of each enabled IdP entry with `allow_signup`, and to no other entry."""
+    auth_conn = auth_db.connect_auth_db(auth_db.auth_db_path(test_env.settings.data_dir))
+    try:
+        auth_db.create_invitation(auth_conn, code="BTNCDE2K", max_uses=1, expires_in=3600, created_by=1)
+    finally:
+        auth_conn.close()
+    page = test_env.client.get("/invite/BTNCDE2K")
+    assert page.status_code == 200
+    assert 'data-invite-idp="google" href="/auth/oidc/google/start?invite=BTNCDE2K"' in page.text
+    assert 'data-invite-idp="github"' in page.text
+
+    auth_db.save_idp_providers(
+        test_env.settings.data_dir,
+        [
+            IdpProviderMeta(id="google", type="oidc", display_name="Google Workspace", client_id="c", enabled=True, allow_signup=False, issuer="https://accounts.google.com"),
+            IdpProviderMeta(id="github", type="github", display_name="GitHub Org", client_id="c", enabled=False, allow_signup=True),
+        ],
+    )
+    page = test_env.client.get("/invite/BTNCDE2K")
+    assert page.status_code == 200
+    assert "data-invite-idp" not in page.text

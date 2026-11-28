@@ -17,6 +17,7 @@ import asyncio
 import math
 import sqlite3
 from typing import Any
+from urllib.parse import quote
 
 from starlette.requests import Request
 from starlette.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
@@ -96,6 +97,7 @@ def _render_invite_html(
     error_message: str | None = None,
     username_value: str | None = None,
     display_name_value: str | None = None,
+    idp_links_html: str = "",
 ) -> str:
     reserved_note = f"<p>{escape(t('auth.invite.reserved', username='@' + info.reserved_username))}</p>" if info.reserved_username else ""
     readonly_attr = ' readonly' if info.reserved_username else ''
@@ -117,6 +119,9 @@ def _render_invite_html(
         "input[type=\"text\"], input[type=\"password\"] { width: 100%; box-sizing: border-box; padding: 8px 10px; margin-top: 4px; font-size: 1rem; border: 1px solid #ccc; border-radius: 4px; }"
         "button { width: 100%; margin-top: 1.5rem; padding: 10px; font-size: 1rem; font-weight: 600; background: #0056b3; color: #fff; border: 0; border-radius: 4px; cursor: pointer; }"
         ".errors { background: #fdf2f2; color: #b91c1c; border: 1px solid #f5c2c2; border-radius: 4px; padding: 10px 14px; margin: 12px 0; list-style: disc inside; font-size: 0.92rem; }"
+        ".idp-links { margin-top: 1.5rem; padding-top: 1rem; border-top: 1px solid #ddd; }"
+        ".idp-links p { margin: 0 0 0.5rem; font-size: 0.9rem; color: #444; }"
+        ".idp-btn { display: block; margin-top: 0.5rem; padding: 10px; text-align: center; text-decoration: none; font-weight: 600; color: #222; background: #f4f4f4; border: 1px solid #ccc; border-radius: 4px; }"
         ".footer { margin-top: 2rem; font-size: 0.8rem; color: #666; text-align: center; }"
         ".footer a { color: #0056b3; }"
         "</style>"
@@ -135,12 +140,26 @@ def _render_invite_html(
         "<input id=\"password\" name=\"password\" type=\"password\" required autocomplete=\"new-password\" minlength=\"12\">"
         f"<button type=\"submit\">{escape(t('auth.invite.submit'))}</button>"
         "</form>"
+        f"{idp_links_html}"
         "<div class=\"footer\">"
         "<a href=\"https://github.com/kim-home/claire-bible\" target=\"_blank\" rel=\"noreferrer noopener\">Claire Bible</a>"
         "</div>"
         "</body>"
         "</html>"
     )
+
+
+def _signup_idp_links_html(ctx: AccountsContext, code: str) -> str:
+    """One link for each enabled IdP entry that permits signup: it starts the IdP signup with this invitation (external IdP completion design XI5, finding XF4)."""
+    data_dir = ctx.data_dir or ctx.auth_db_file.parent.parent
+    entries = [entry for entry in auth_db.load_idp_providers(data_dir, include_secrets=False) if entry.enabled and entry.allow_signup]
+    if not entries:
+        return ""
+    links = "".join(
+        f'<a class="idp-btn" data-invite-idp="{escape(entry.id)}" href="/auth/oidc/{quote(entry.id, safe="")}/start?invite={quote(code, safe="")}">{escape(t("console.js.admin.idp.continue_with", name=entry.display_name))}</a>'
+        for entry in entries
+    )
+    return f'<div class="idp-links"><p>{escape(t("auth.invite.idp_heading"))}</p>{links}</div>'
 
 
 def _render_inactive_html(reason: str) -> str:
@@ -221,7 +240,8 @@ def routes(ctx: AccountsContext) -> list[Route]:
             )
 
         server_name = ctx.config.expected_authority or "Claire"
-        return HTMLResponse(_render_invite_html(info, server_name, norm_code), headers=html_headers)
+        idp_links_html = await asyncio.to_thread(_signup_idp_links_html, ctx, norm_code)
+        return HTMLResponse(_render_invite_html(info, server_name, norm_code, idp_links_html=idp_links_html), headers=html_headers)
 
     async def invite_post(request: Request) -> Response:
         if not await asyncio.to_thread(_is_network_mode, ctx):
@@ -298,6 +318,7 @@ def routes(ctx: AccountsContext) -> list[Route]:
                     error_message=html_msg,
                     username_value=username,
                     display_name_value=display_name,
+                    idp_links_html=_signup_idp_links_html(ctx, norm_code),
                 ),
                 status_code=400,
                 headers=html_headers,

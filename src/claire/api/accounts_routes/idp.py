@@ -6,8 +6,8 @@ This module implements OpenID Connect and GitHub OAuth authentication flows:
 - POST /api/me/identities/oidc/{id}/start: Initiate account linking with step-up authentication.
 - GET /api/me/identities: List linked external identities for the current account.
 - DELETE /api/me/identities/oidc/{id}: Unlink an external identity.
-- GET /invite/complete: Render form to complete invite signup with immutable username.
-- POST /invite/complete: Atomically redeem invite, create account, and link identity.
+- GET /auth/oidc/signup: Render the form that completes an IdP signup (USERNAME and display name). The signup token is in an HttpOnly cookie.
+- POST /auth/oidc/signup: Atomically redeem the invitation, create the account, and link the identity.
 - GET /admin/idp & GET/PUT /api/admin/idp: Administrator IdP configuration management.
 """
 
@@ -27,7 +27,7 @@ from typing import Any
 from urllib.parse import quote, urlsplit
 
 from starlette.requests import Request
-from starlette.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
+from starlette.responses import JSONResponse, RedirectResponse, Response
 from starlette.routing import Route
 
 from ...accounts.invites import (
@@ -54,11 +54,12 @@ from ..oidc import (
     OidcVerificationError,
     generate_pkce_pair,
 )
-from ...i18n import get_locale, t
+from ...i18n import t
 from .common import (
     AccountsContext,
     client_ip,
     cookie_session_token,
+    error_list,
     escape,
     forbidden,
     json_error,
@@ -96,6 +97,9 @@ OIDC_COOKIE_PATH = "/auth/oidc"
 OIDC_STATE_TTL = 600.0  # 10 minutes
 SIGNUP_TOKEN_AAD = b"claire:signup_token"
 SIGNUP_TOKEN_TTL = 600.0  # 10 minutes
+# The signup token goes in an HttpOnly cookie that the browser sends only to the signup route (completion design XA9, finding XF11): not in a URL, so not in the browser history or an access log.
+SIGNUP_PATH = "/auth/oidc/signup"
+SIGNUP_COOKIE_NAME = "claire_oidc_signup"
 
 
 def _encode_oidc_next_cookie(cookie_key: str, *, tx_id: str = "", next_path: str = "") -> str | None:
@@ -191,7 +195,7 @@ def get_auth_client(provider: IdpProviderMeta) -> OidcClient | GitHubAdapter:
 def create_signup_token(
     ctx: AccountsContext,
     *,
-    invitation_id: int,
+    invitation_id: int | None,
     provider_id: str,
     iss: str,
     sub: str,
@@ -540,40 +544,26 @@ def _render_admin_idp_section_html(providers: list[IdpProviderMeta], public_orig
     return summary_card + cards_host + registry_card + policy_card + sim_card
 
 
-def _render_invite_complete_html(token: str, prefilled_name: str) -> str:
-    val_name = escape(prefilled_name)
-    val_token = escape(token)
-    return (
-        "<!doctype html>"
-        f"<html lang=\"{get_locale()}\">"
-        "<head>"
-        "<meta charset=\"utf-8\">"
-        "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">"
-        "<meta name=\"robots\" content=\"noindex, nofollow\">"
-        f"<title>{escape(t('auth.signup.complete_page_title'))}</title>"
-        "<style>"
-        "body { font-family: system-ui, -apple-system, sans-serif; max-width: 440px; margin: 40px auto; padding: 20px; line-height: 1.5; color: #222; }"
-        "h1 { font-size: 1.4rem; margin-bottom: 0.5rem; }"
-        "label { display: block; margin-top: 1rem; font-weight: 600; font-size: 0.9rem; }"
-        "input[type=\"text\"] { width: 100%; box-sizing: border-box; padding: 8px 10px; margin-top: 4px; font-size: 1rem; border: 1px solid #ccc; border-radius: 4px; }"
-        "button { width: 100%; margin-top: 1.5rem; padding: 10px; font-size: 1rem; font-weight: 600; background: #0056b3; color: #fff; border: 0; border-radius: 4px; cursor: pointer; }"
-        ".hint { font-size: 0.85rem; color: #666; margin-top: 4px; }"
-        "</style>"
-        "</head>"
-        "<body>"
-        f"<h1>{escape(t('auth.signup.complete_title'))}</h1>"
-        f"<p>{escape(t('auth.signup.complete_intro'))}</p>"
-        "<form method=\"post\" action=\"/invite/complete\">"
-        f"<input type=\"hidden\" name=\"token\" value=\"{val_token}\">"
-        f"<label for=\"username\">{escape(t('auth.signup.username'))}</label>"
-        "<input id=\"username\" name=\"username\" type=\"text\" required autofocus autocomplete=\"username\">"
-        f"<p class=\"hint\">{escape(t('auth.signup.username_hint'))}</p>"
-        f"<label for=\"display_name\">{escape(t('console.settings.account.display_name'))}</label>"
-        f"<input id=\"display_name\" name=\"display_name\" type=\"text\" value=\"{val_name}\" autocomplete=\"name\">"
-        f"<button type=\"submit\">{escape(t('auth.signup.complete_submit'))}</button>"
-        "</form>"
-        "</body>"
-        "</html>"
+def set_signup_cookie(response: Response, ctx: AccountsContext, token: str) -> None:
+    response.set_cookie(SIGNUP_COOKIE_NAME, token, max_age=int(SIGNUP_TOKEN_TTL), path=SIGNUP_PATH, httponly=True, samesite="lax", secure=ctx.config.secure_cookie)
+
+
+def clear_signup_cookie(response: Response) -> None:
+    response.delete_cookie(SIGNUP_COOKIE_NAME, path=SIGNUP_PATH)
+
+
+# The headers of the signup form: no cache, no search index, no referrer to another origin.
+_SIGNUP_FORM_HEADERS = {"Cache-Control": "no-store", "X-Robots-Tag": "noindex, nofollow", "Referrer-Policy": "same-origin"}
+
+
+def _signup_form(*, username: str, display_name: str, reserved_username: str | None = None, message: str | None = None, status_code: int = 200) -> Response:
+    """The form that completes an IdP signup. With `message`, it shows the error above the fields and keeps the typed values (completion design XI4)."""
+    return render_template(
+        "idp_signup.html",
+        text={"username": reserved_username or username, "display_name": display_name},
+        markup={"errors": error_list([message] if message else []), "username_attrs": " readonly" if reserved_username else ""},
+        status_code=status_code,
+        headers=_SIGNUP_FORM_HEADERS,
     )
 
 
@@ -945,7 +935,9 @@ def routes(ctx: AccountsContext) -> list[Route]:
                     email=identity.email,
                     display_name=identity.display_name,
                 )
-                return _clear_oidc_cookies(RedirectResponse(f"/invite/complete?token={signup_token}", status_code=302))
+                signup_resp = RedirectResponse(SIGNUP_PATH, status_code=303)
+                set_signup_cookie(signup_resp, ctx, signup_token)
+                return _clear_oidc_cookies(signup_resp)
 
             else:
                 return _fail(400, "unsupported_purpose", "auth.idp.error.session")
@@ -953,29 +945,46 @@ def routes(ctx: AccountsContext) -> list[Route]:
         finally:
             auth_conn.close()
 
-    async def invite_complete_get(request: Request) -> Response:
+    def _signup_invitation(payload: dict[str, Any]):
+        """The invitation of a signup token, or None when the token has no invitation or the invitation does not exist."""
+        invitation_id = payload.get("invitation_id")
+        if invitation_id is None:
+            return None
+        auth_conn = open_auth_db(ctx)
+        try:
+            return auth_db.get_invitation_by_id(auth_conn, int(invitation_id))
+        finally:
+            auth_conn.close()
+
+    def _signup_token_failure(request: Request) -> Response:
+        resp = idp_failure(request, 400, "invalid_or_expired_signup_token", "auth.idp.error.session")
+        clear_signup_cookie(resp)
+        return resp
+
+    async def signup_get(request: Request) -> Response:
         is_net = await asyncio.to_thread(_is_network_mode, ctx)
         if not is_net:
             return not_found()
 
-        token = request.query_params.get("token", "")
-        payload = verify_signup_token(ctx, token)
+        payload = verify_signup_token(ctx, request.cookies.get(SIGNUP_COOKIE_NAME, ""))
         if payload is None:
-            return HTMLResponse(
-                f"<!doctype html><html lang=\"{get_locale()}\"><head><meta charset=\"utf-8\"><title>{escape(t('auth.signup.error_title'))}</title></head>"
-                f"<body><h1>{escape(t('auth.signup.token_invalid'))}</h1><p>{escape(t('auth.signup.token_invalid_detail'))}</p></body></html>",
-                status_code=400,
-            )
-        prefilled = payload.get("display_name") or ""
-        return HTMLResponse(_render_invite_complete_html(token, prefilled))
+            return _signup_token_failure(request)
+        if request.method == "HEAD":
+            return Response(status_code=200, headers=_SIGNUP_FORM_HEADERS)
+        inv = await asyncio.to_thread(_signup_invitation, payload)
+        return _signup_form(username="", display_name=str(payload.get("display_name") or ""), reserved_username=inv.reserved_username if inv is not None else None)
 
-    async def invite_complete_post(request: Request) -> Response:
+    async def signup_post(request: Request) -> Response:
         is_net = await asyncio.to_thread(_is_network_mode, ctx)
         if not is_net:
             return not_found()
+        if not same_origin(request):
+            return forbidden()
 
         content_type = request.headers.get("content-type", "")
-        if "application/json" in content_type.lower():
+        is_json_request = "application/json" in content_type.lower()
+        wants_json = is_json_request or _wants_json(request)
+        if is_json_request:
             try:
                 body = await request.json()
             except Exception:
@@ -983,16 +992,12 @@ def routes(ctx: AccountsContext) -> list[Route]:
             if not isinstance(body, dict):
                 return json_error(400, "invalid_json_body")
         else:
-            if not same_origin(request):
-                return forbidden()
             form = await request.form()
             body = dict(form)
 
-        raw_token = body.get("token")
-        token = ("" if raw_token is None else str(raw_token)).strip()
-        payload = verify_signup_token(ctx, token)
+        payload = verify_signup_token(ctx, request.cookies.get(SIGNUP_COOKIE_NAME, ""))
         if payload is None:
-            return json_error(400, "invalid_or_expired_signup_token")
+            return _signup_token_failure(request)
 
         raw_username = body.get("username")
         raw_display_name = body.get("display_name")
@@ -1001,25 +1006,49 @@ def routes(ctx: AccountsContext) -> list[Route]:
         if not display_name and payload.get("display_name"):
             display_name = str(payload["display_name"])
 
+        inv = await asyncio.to_thread(_signup_invitation, payload)
+        if payload.get("invitation_id") is not None and inv is None:
+            return not_found()
+        reserved_username = inv.reserved_username if inv is not None else None
+
+        def _form_error(code: str, message: str) -> Response:
+            """An error of a form field: a JSON client gets the code; a browser gets the form again with the message and the typed values."""
+            if wants_json:
+                return json_error(400, code)
+            return _signup_form(username=username, display_name=display_name, reserved_username=reserved_username, message=message, status_code=400)
+
+        def _username_error(reason: str) -> Response:
+            return _form_error(f"username_{reason}", t(f"auth.username.{reason}") if reason in ("syntax", "reserved", "retired", "taken") else t("auth.username.syntax"))
+
+        def _flow_failure(status_code: int, code: str, message_key: str, **json_extra: Any) -> Response:
+            """A failure that the form cannot repair: the signup token is of no more use."""
+            resp = idp_failure(request, status_code, code, message_key, **json_extra)
+            clear_signup_cookie(resp)
+            return resp
+
         if validate_display_name(display_name) is None:
-            return json_error(400, "invalid_display_name", detail="Display name is invalid")
+            return _form_error("invalid_display_name", t("auth.form.display_name"))
+        if reserved_username and (not username.isascii() or username.lower() != reserved_username.lower()):
+            return _form_error("reserved_username_mismatch", t("auth.invite.reserved", username="@" + reserved_username))
 
         conn = open_db(ctx)
         try:
             store = accounts_store.AccountStore(conn)
             taken_usernames = {a.username.lower() for a in store.list_accounts() if a.username}
             if store.is_username_retired(username):
-                return json_error(400, "username_retired", detail="Username is retired")
+                return _username_error("retired")
         finally:
             conn.close()
 
         if username.isascii() and username.lower() in taken_usernames:
-            return json_error(400, "username_taken", detail="Username is already taken")
+            return _username_error("taken")
 
         try:
             username = validate_username(username, server_reserved=ctx.server_reserved)
         except UsernameRejected as exc:
-            return json_error(400, f"username_{exc.reason}", detail=str(exc))
+            return _username_error(exc.reason)
+
+        entry_id = str(payload["provider_id"])
 
         def _create_account_and_link() -> int:
             # The account commits in claire.db first, then the link goes into auth.db: no link points to an account ID that claire.db did not keep (XI3, finding XF3).
@@ -1027,7 +1056,7 @@ def routes(ctx: AccountsContext) -> list[Route]:
             try:
                 new_acc_id = accounts_store.create_member_account(c_conn, username=username, display_name=display_name, db_path=ctx.db_file)
                 try:
-                    auth_db.link_account_identity(auth_conn, iss=payload["iss"], sub=payload["sub"], account_id=new_acc_id, provider_id=payload["provider_id"], created_account=True)
+                    auth_db.link_account_identity(auth_conn, iss=payload["iss"], sub=payload["sub"], account_id=new_acc_id, provider_id=entry_id, created_account=True)
                 except BaseException:
                     accounts_store.discard_new_member_account(c_conn, new_acc_id)
                     raise
@@ -1037,31 +1066,24 @@ def routes(ctx: AccountsContext) -> list[Route]:
 
         auth_conn = open_auth_db(ctx)
         try:
-            inv = auth_db.get_invitation_by_id(auth_conn, payload["invitation_id"])
-            if inv is None:
-                return not_found()
-            if inv.reserved_username and (not username.isascii() or username.lower() != inv.reserved_username.lower()):
-                return json_error(400, "reserved_username_mismatch", detail=f"This invitation is reserved for username '{inv.reserved_username}'")
             try:
                 account_id = auth_db.redeem_invitation_atomic(
                     auth_conn,
-                    payload["invitation_id"],
-                    method=f"oidc:{payload['provider_id']}",
+                    int(payload["invitation_id"]),
+                    method=f"oidc:{entry_id}",
                     account_callback=_create_account_and_link,
                 )
             except auth_db.IdentityAlreadyLinkedError:
-                return json_error(409, "identity_already_linked")
+                return _flow_failure(409, "identity_already_linked", "auth.idp.error.has_account")
             except InviteInactiveError as exc:
-                return json_error(410, f"invitation_{exc.reason}", reason=exc.reason)
+                return _flow_failure(410, f"invitation_{exc.reason}", _invitation_inactive_key(exc.reason), reason=exc.reason)
             except InviteNotFoundError:
                 return not_found()
             except UsernameRejected as exc:
-                if exc.reason == "retired":
-                    return json_error(400, "username_retired", detail="Username is retired")
-                return json_error(400, f"username_{exc.reason}", detail=str(exc))
+                return _username_error(exc.reason)
             except sqlite3.IntegrityError as exc:
                 if accounts_store.is_username_unique_violation(exc):
-                    return json_error(400, "username_taken", detail="Username is already taken")
+                    return _username_error("taken")
                 raise
         finally:
             auth_conn.close()
@@ -1078,12 +1100,13 @@ def routes(ctx: AccountsContext) -> list[Route]:
             conn.close()
 
         redirect_url = f"/@{username}/"
-        if _wants_json(request):
-            resp = JSONResponse({"ok": True, "account_id": account_id, "username": username, "redirect_url": redirect_url})
+        if wants_json:
+            resp: Response = JSONResponse({"ok": True, "account_id": account_id, "username": username, "redirect_url": redirect_url})
         else:
-            resp = RedirectResponse(redirect_url, status_code=302)
+            resp = RedirectResponse(redirect_url, status_code=303)
         resp.headers["Cache-Control"] = "no-store"
         set_session_cookie(resp, ctx, session_token)
+        clear_signup_cookie(resp)
         return resp
 
     async def me_identities_get(request: Request) -> Response:
@@ -1259,8 +1282,8 @@ def routes(ctx: AccountsContext) -> list[Route]:
         Route("/api/me/identities/oidc/{id}/start", me_link_start, methods=["POST"]),
         Route("/api/me/identities", me_identities_get, methods=["GET"]),
         Route("/api/me/identities/oidc/{id}", me_identities_delete, methods=["DELETE"]),
-        Route("/invite/complete", invite_complete_get, methods=["GET"]),
-        Route("/invite/complete", invite_complete_post, methods=["POST"]),
+        Route(SIGNUP_PATH, signup_get, methods=["GET"]),
+        Route(SIGNUP_PATH, signup_post, methods=["POST"]),
         Route("/admin/idp", admin_idp_page, methods=["GET"]),
         Route("/api/admin/idp", admin_idp_get, methods=["GET"]),
         Route("/api/admin/idp", admin_idp_put, methods=["PUT"]),

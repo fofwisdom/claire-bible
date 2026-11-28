@@ -307,7 +307,7 @@ def test_route_policy_is_exact_method_path_matrix_with_explicit_head():
         "/home-timeline",
         "/auth/oidc/{id}/start",
         "/auth/oidc/{id}/callback",
-        "/invite/complete",
+        "/auth/oidc/signup",
     }
     public_post = {
         "/oauth/register",
@@ -321,7 +321,7 @@ def test_route_policy_is_exact_method_path_matrix_with_explicit_head():
         "/logout",
         "/api/locale",
         "/invite/{code}",
-        "/invite/complete",
+        "/auth/oidc/signup",
     }
     read_get = {
         "/",
@@ -679,7 +679,7 @@ def test_route_policy_is_exact_method_path_matrix_with_explicit_head():
     # §9.1 surfaces and modes (full table in tests/test_route_surface_contract.py). Network mode only: the routes for more than one account (invites). The key routes are in the two modes because the server administrator has a personal key (keys.py limits members to network mode). ActivityPub is the same in the two modes (KNOWLEDGE_FEDERATION_DESIGN.md Section 15 rule 5).
     network_only_keys = {
         *((m, "/invite/{code}") for m in ("GET", "HEAD", "POST")),
-        *((m, "/invite/complete") for m in ("GET", "HEAD", "POST")),
+        *((m, "/auth/oidc/signup") for m in ("GET", "HEAD", "POST")),
         *((m, "/api/invites") for m in ("GET", "HEAD", "POST", "PATCH")),
     }
     assert {k for k, r in security.ROUTE_POLICY.items() if r.modes != security.ALL_MODES} == network_only_keys
