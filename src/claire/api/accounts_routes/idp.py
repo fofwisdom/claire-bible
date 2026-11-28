@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import hashlib
 import hmac
 import json
 import logging
@@ -57,6 +58,7 @@ from ..oidc import (
 )
 from ...i18n import t
 from .common import (
+    SESSION_CHANNELS,
     AccountsContext,
     client_ip,
     cookie_session_token,
@@ -96,6 +98,8 @@ OIDC_COOKIE_NAME = "claire_oidc_state"
 OIDC_NEXT_COOKIE_NAME = "claire_oidc_next"
 OIDC_COOKIE_PATH = "/auth/oidc"
 OIDC_STATE_TTL = 600.0  # 10 minutes
+# A step-up through the IdP needs an `auth_time` that is not earlier than the start of the request minus this leeway (clock difference between Claire and the IdP).
+REAUTH_AUTH_TIME_LEEWAY = 60.0
 SIGNUP_TOKEN_AAD = b"claire:signup_token"
 SIGNUP_TOKEN_TTL = 600.0  # 10 minutes
 # The signup token goes in an HttpOnly cookie that the browser sends only to the signup route (completion design XA9, finding XF11): not in a URL, so not in the browser history or an access log.
@@ -103,13 +107,47 @@ SIGNUP_PATH = "/auth/oidc/signup"
 SIGNUP_COOKIE_NAME = "claire_oidc_signup"
 
 
-def _encode_oidc_next_cookie(cookie_key: str, *, tx_id: str = "", next_path: str = "") -> str | None:
-    """Encode a post-callback OAuth tx or /device next destination bound to the OIDC state cookie key."""
+def _encode_oidc_next_cookie(cookie_key: str, *, tx_id: str = "", next_path: str = "", return_path: str = "") -> str | None:
+    """Encode a post-callback OAuth tx, /device next destination, or step-up return path bound to the OIDC state cookie key."""
     if tx_id:
         return f"{cookie_key}|tx:{tx_id}"
     if next_path:
         return f"{cookie_key}|next:{next_path}"
+    if return_path:
+        return f"{cookie_key}|return:{return_path}"
     return None
+
+
+# A step-up through the IdP returns only to a console page (completion design Section 12.3).
+REAUTH_RETURN_PREFIXES = ("/account/", "/admin/", "/settings/", "/moderation/", "/laboratory/", "/support/")
+REAUTH_RETURN_DEFAULT = "/account/security"
+
+
+def reauth_return_path(raw: Any) -> str:
+    """The path to which a step-up through the IdP returns: a same-origin path of a console page, with its query. Each other value becomes `/account/security`."""
+    value = raw if isinstance(raw, str) else ""
+    if not value or len(value) > 512 or any(ord(ch) < 0x21 or ord(ch) == 0x7F for ch in value) or "\\" in value or "|" in value:
+        return REAUTH_RETURN_DEFAULT
+    parts = urlsplit(value)
+    if parts.scheme or parts.netloc or parts.fragment or not value.startswith("/") or value.startswith("//"):
+        return REAUTH_RETURN_DEFAULT
+    if "/../" in parts.path or parts.path.endswith("/..") or "/./" in parts.path:
+        return REAUTH_RETURN_DEFAULT
+    if not any(parts.path == prefix.rstrip("/") or parts.path.startswith(prefix) for prefix in REAUTH_RETURN_PREFIXES):
+        return REAUTH_RETURN_DEFAULT
+    return value
+
+
+def _decode_reauth_return(raw_value: str | None, cookie_key: str) -> str:
+    """The return path of a step-up from the OIDC next cookie, only when its key prefix matches `cookie_key`."""
+    prefix = f"{cookie_key}|return:"
+    if not isinstance(raw_value, str) or not raw_value.startswith(prefix):
+        return REAUTH_RETURN_DEFAULT
+    return reauth_return_path(raw_value[len(prefix):])
+
+
+def _with_query(path: str, param: str) -> str:
+    return f"{path}{'&' if '?' in path else '?'}{param}"
 
 
 def _decode_oidc_next_cookie(raw_value: str | None, cookie_key: str) -> tuple[str | None, str | None]:
@@ -205,10 +243,27 @@ def find_provider(ctx: AccountsContext, provider_id: str, *, include_secrets: bo
     return None
 
 
+# One OIDC client object for each IdP entry, so that the discovery document (24 hours) and the JWKS (1 hour) stay in memory between requests (finding XF12). The key is the entry content and a hash of the client secret: a changed entry or secret gets a new client.
+_OIDC_CLIENTS: dict[str, tuple[tuple[Any, ...], OidcClient]] = {}
+_OIDC_CLIENTS_LOCK = threading.Lock()
+
+
+def _client_cache_key(provider: IdpProviderMeta) -> tuple[Any, ...]:
+    secret_hash = hashlib.sha256((provider.client_secret or "").encode("utf-8")).hexdigest()
+    return (provider.type, provider.display_name, provider.client_id, provider.enabled, provider.allow_signup, provider.issuer, provider.scopes, provider.hosted_domain, provider.tenant_id, secret_hash)
+
+
 def get_auth_client(provider: IdpProviderMeta) -> OidcClient | GitHubAdapter:
     if provider.type == "github":
         return GitHubAdapter(provider, client_secret=provider.client_secret or "")
-    return OidcClient(provider, client_secret=provider.client_secret or "")
+    key = _client_cache_key(provider)
+    with _OIDC_CLIENTS_LOCK:
+        cached = _OIDC_CLIENTS.get(provider.id)
+        if cached is not None and cached[0] == key:
+            return cached[1]
+        client = OidcClient(provider, client_secret=provider.client_secret or "")
+        _OIDC_CLIENTS[provider.id] = (key, client)
+        return client
 
 
 def create_signup_token(
@@ -590,7 +645,7 @@ def routes(ctx: AccountsContext) -> list[Route]:
     def _set_state_cookie(resp: Response, cookie_key: str) -> None:
         resp.set_cookie(OIDC_COOKIE_NAME, cookie_key, max_age=int(OIDC_STATE_TTL), path=OIDC_COOKIE_PATH, httponly=True, samesite="lax", secure=ctx.config.secure_cookie)
 
-    async def _begin_authorization(request: Request, provider: IdpProviderMeta, *, purpose: auth_db.OidcPurpose, invitation_id: int | None = None, account_id: int | None = None) -> tuple[str, str]:
+    async def _begin_authorization(request: Request, provider: IdpProviderMeta, *, purpose: auth_db.OidcPurpose, invitation_id: int | None = None, account_id: int | None = None, extra_params: dict[str, str] | None = None) -> tuple[str, str]:
         """Build the authorization URL of one IdP flow, then save its state. Return the URL and the key of the state cookie. Raise `OidcError` when the IdP cannot give the authorization endpoint: then no state row stays."""
         verifier, challenge = generate_pkce_pair()
         state = secrets.token_urlsafe(32)
@@ -601,7 +656,7 @@ def routes(ctx: AccountsContext) -> list[Route]:
         if isinstance(client, GitHubAdapter):
             auth_url = client.create_authorization_url(redirect_uri=redirect_uri, state=state)
         else:
-            auth_url = await client.create_authorization_url(redirect_uri=redirect_uri, state=state, nonce=nonce, code_challenge=challenge)
+            auth_url = await client.create_authorization_url(redirect_uri=redirect_uri, state=state, nonce=nonce, code_challenge=challenge, extra_params=extra_params)
         auth_conn = open_auth_db(ctx)
         try:
             auth_db.save_oidc_state(auth_conn, key=cookie_key, provider_id=provider.id, state=state, nonce=nonce, code_verifier=verifier, purpose=purpose, invitation_id=invitation_id, account_id=account_id, expires_at=time.time() + OIDC_STATE_TTL)
@@ -713,6 +768,48 @@ def routes(ctx: AccountsContext) -> list[Route]:
         _set_state_cookie(resp, cookie_key)
         return resp
 
+    async def reauth_oidc_start(request: Request) -> Response:
+        """Start a step-up through the IdP (completion design Section 12.3): the IdP asks the person to sign in again, and the callback marks the session as authenticated now."""
+        principal = request_principal(request)
+        account_id = principal.account_id
+        if principal.channel not in SESSION_CHANNELS or account_id is None or principal.scope != "owner":
+            return json_error(403, "step_up_requires_session")
+        body = await read_json_body(request)
+        return_path = reauth_return_path(body.get("return_to"))
+
+        provider_id = request.path_params.get("id", "")
+        provider = await asyncio.to_thread(find_provider, ctx, provider_id, include_secrets=True)
+        if provider is None or not provider.enabled:
+            return not_found()
+        if provider.type != "oidc":
+            # GitHub has no `prompt=login`, `max_age`, or `auth_time` (XA11).
+            return json_error(400, "reauth_not_supported")
+
+        entry_issuer = auth_db.issuer_key(provider.issuer or "")
+
+        def _has_link() -> bool:
+            auth_conn = open_auth_db(ctx)
+            try:
+                return any(auth_db.issuer_key(identity.iss) == entry_issuer for identity in auth_db.list_account_identities(auth_conn, account_id=account_id))
+            finally:
+                auth_conn.close()
+
+        if not await asyncio.to_thread(_has_link):
+            return json_error(409, "identity_not_linked")
+
+        try:
+            auth_url, cookie_key = await _begin_authorization(request, provider, purpose="reauth", account_id=account_id, extra_params={"prompt": "login", "max_age": "0"})
+        except OidcError as exc:
+            log.warning("IdP entry %s: the authorization request of a step-up could not start: %s", provider.id, log_text(exc))
+            return json_error(502, "idp_unavailable")
+
+        resp = JSONResponse({"authorization_url": auth_url}, headers={"Cache-Control": "no-store"})
+        _set_state_cookie(resp, cookie_key)
+        next_cookie_val = _encode_oidc_next_cookie(cookie_key, return_path=return_path)
+        if next_cookie_val:
+            resp.set_cookie(OIDC_NEXT_COOKIE_NAME, next_cookie_val, max_age=int(OIDC_STATE_TTL), path=OIDC_COOKIE_PATH, httponly=True, samesite="lax", secure=ctx.config.secure_cookie)
+        return resp
+
     async def oidc_callback(request: Request) -> Response:
         def _clear_oidc_cookies(resp: Response) -> Response:
             resp.delete_cookie(OIDC_COOKIE_NAME, path=OIDC_COOKIE_PATH)
@@ -751,8 +848,12 @@ def routes(ctx: AccountsContext) -> list[Route]:
             # The next step of a failure page: the page where the person started this flow. A sign-in keeps its OAuth `tx` or `/device` destination.
             expected_tx, expected_next = _decode_oidc_next_cookie(raw_next_cookie, cookie_key)
             next_step = login_next_step(tx_id=expected_tx, next_path=expected_next)
+            reauth_return = REAUTH_RETURN_DEFAULT
             if state_record.purpose == "link":
                 next_step = NEXT_SECURITY
+            elif state_record.purpose == "reauth":
+                reauth_return = _decode_reauth_return(raw_next_cookie, cookie_key)
+                next_step = (reauth_return, "auth.idp.next.console")
             elif state_record.purpose == "signup" and state_record.invitation_id is not None:
                 inv_for_next = auth_db.get_invitation_by_id(auth_conn, state_record.invitation_id)
                 if inv_for_next is not None and inv_for_next.code:
@@ -765,8 +866,9 @@ def routes(ctx: AccountsContext) -> list[Route]:
                     # The person cancelled at the IdP, or the IdP refused the request: back to the page of the start, with a notice.
                     if _wants_json(request):
                         return _fail(400, "idp_cancelled", "auth.idp.cancelled", next_step=next_step)
-                    separator = "&" if "?" in next_step[0] else "?"
-                    return _clear_oidc_cookies(RedirectResponse(f"{next_step[0]}{separator}notice=idp_cancelled", status_code=303))
+                    # A console page shows the result of a step-up from the `reauth` parameter; the other pages read `notice`.
+                    cancel_param = "reauth=cancelled" if state_record.purpose == "reauth" else "notice=idp_cancelled"
+                    return _clear_oidc_cookies(RedirectResponse(_with_query(next_step[0], cancel_param), status_code=303))
                 return _fail(400, "idp_error", "auth.idp.error.idp_error", next_step=next_step)
             if not query_code:
                 return _fail(400, "invalid_callback_parameters", "auth.idp.error.session", next_step=next_step)
@@ -885,6 +987,27 @@ def routes(ctx: AccountsContext) -> list[Route]:
                 resp = RedirectResponse(redirect_path, status_code=status_code)
                 set_session_cookie(resp, ctx, session_token)
                 return _clear_oidc_cookies(resp)
+
+            elif state_record.purpose == "reauth":
+                # Step-up through the IdP (Section 12.3): the same identity, the same account, the same browser session, and a new authentication at the IdP.
+                if state_record.account_id is None:
+                    return _fail(400, "missing_account_binding", "auth.idp.error.session", next_step=next_step)
+                existing = auth_db.find_account_identity(auth_conn, iss=identity.iss, sub=identity.sub)
+                if existing is None or existing.account_id != state_record.account_id:
+                    return _fail(403, "reauth_identity_mismatch", "auth.idp.error.reauth_identity", next_step=next_step)
+                state_created_at = state_record.expires_at - OIDC_STATE_TTL
+                if identity.auth_time is None or identity.auth_time < state_created_at - REAUTH_AUTH_TIME_LEEWAY:
+                    log.warning("IdP entry %s: step-up refused: auth_time %r is not after the start of the request. The IdP did not make the person sign in again.", provider.id, identity.auth_time)
+                    return _fail(403, "reauth_not_fresh", "auth.idp.error.reauth_not_fresh", next_step=next_step)
+                session_token = cookie_session_token(request)
+                conn = open_db(ctx)
+                try:
+                    binding = accounts_store.validate_session_binding(conn, session_token, scopes=("owner",)) if session_token else None
+                    if binding is None or binding.account_id != state_record.account_id or session_token is None or not accounts_store.mark_session_authenticated(conn, session_token):
+                        return _fail(403, "step_up_requires_session", "auth.idp.error.reauth_session", next_step=NEXT_LOGIN)
+                finally:
+                    conn.close()
+                return _clear_oidc_cookies(RedirectResponse(_with_query(reauth_return, "reauth=done"), status_code=303))
 
             elif state_record.purpose == "signup":
                 if state_record.invitation_id is None:
@@ -1260,6 +1383,7 @@ def routes(ctx: AccountsContext) -> list[Route]:
     return [
         Route("/auth/oidc/{id}/start", oidc_start, methods=["GET"]),
         Route("/auth/oidc/{id}/callback", oidc_callback, methods=["GET"]),
+        Route("/api/auth/reauth/oidc/{id}/start", reauth_oidc_start, methods=["POST"]),
         Route("/api/me/identities/oidc/{id}/start", me_link_start, methods=["POST"]),
         Route("/api/me/identities", me_identities_get, methods=["GET"]),
         Route("/api/me/identities/oidc/{id}", me_identities_delete, methods=["DELETE"]),

@@ -668,3 +668,43 @@ async def test_oidc_client_verify_id_token_malformed_input_gives_a_verification_
     # The entry that is not an object does not stop the search for the good key.
     identity = await oidc.verify_id_token(_make_jwt(claims, priv, kid="k1"), expected_nonce="n")
     assert identity.sub == "sub-1"
+
+
+@pytest.mark.asyncio
+async def test_oidc_core_issuer_of_discovery_strict_email_and_session_claims() -> None:
+    """XI6 (XF9, XF10): a discovery document with another issuer is refused; `email_verified` is true only for the JSON boolean; the identity exposes `sid`, `auth_time`, and the claims; extra request parameters go into the authorization URL."""
+    priv = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    jwk = _rsa_to_jwk(priv.public_key(), kid="k1")
+    discovery_issuer = {"value": "https://idp.example.com/"}
+
+    def mock_handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/.well-known/openid-configuration":
+            return httpx.Response(200, json={"issuer": discovery_issuer["value"], "authorization_endpoint": "https://idp.example.com/auth", "jwks_uri": "https://idp.example.com/jwks"})
+        if request.url.path == "/jwks":
+            return httpx.Response(200, json={"keys": [jwk]})
+        return httpx.Response(404)
+
+    provider = IdpProviderMeta(id="test", type="oidc", display_name="Test", client_id="client-target", issuer="https://idp.example.com")
+
+    def _client() -> OidcClient:
+        return OidcClient(provider=provider, client_secret="secret", http_client=httpx.AsyncClient(transport=httpx.MockTransport(mock_handler)))
+
+    # The `/` at the end of the issuer makes no difference.
+    oidc = _client()
+    url = await oidc.create_authorization_url(redirect_uri="https://claire.example/cb", state="s", nonce="n", code_challenge="c", extra_params={"prompt": "login", "max_age": "0"})
+    assert "prompt=login" in url and "max_age=0" in url
+
+    now = time.time()
+    claims = {"iss": "https://idp.example.com", "sub": "sub-1", "aud": "client-target", "exp": now + 300, "iat": now - 5, "nonce": "n", "sid": "session-9", "auth_time": int(now) - 3, "email": "a@example.com", "email_verified": "false", "groups": ["claire-users"]}
+    identity = await oidc.verify_id_token(_make_jwt(claims, priv, kid="k1"), expected_nonce="n")
+    assert identity.email_verified is False
+    assert identity.sid == "session-9" and identity.auth_time == float(int(now) - 3)
+    assert identity.claims["groups"] == ["claire-users"]
+    verified = await oidc.verify_id_token(_make_jwt(dict(claims, email_verified=True), priv, kid="k1"), expected_nonce="n")
+    assert verified.email_verified is True
+    without = await oidc.verify_id_token(_make_jwt({k: v for k, v in claims.items() if k not in ("sid", "auth_time")}, priv, kid="k1"), expected_nonce="n")
+    assert without.sid is None and without.auth_time is None
+
+    discovery_issuer["value"] = "https://other.example.com"
+    with pytest.raises(OidcDiscoveryError, match="issuer mismatch"):
+        await _client().get_discovery_doc()

@@ -118,7 +118,7 @@
 ### 5.3 단계 인증과 `/api/auth/reauth`
 
 - **[코드] 창**: `STEP_UP_WINDOW_SECONDS = 900`(15분). `has_recent_auth`는 채널이 cookie·x-session이고 `0 ≤ now − authenticated_at ≤ 900`일 때만 True다. `authenticated_at`이 미래면 False.
-- **[코드] `authenticated_at`을 기록하는 시점**: 로그인·`/setup` 확정(`create_account_session`), CLI·텔레그램 링크 발급(`create_session`), 부트스트랩 링크 교환(`exchange_session_token`), 재인증 성공(`mark_session_authenticated`).
+- **[코드] `authenticated_at`을 기록하는 시점**: 로그인·`/setup` 확정(`create_account_session`), CLI·텔레그램 링크 발급(`create_session`), 부트스트랩 링크 교환(`exchange_session_token`), 비밀번호 또는 IdP 재인증 성공(`mark_session_authenticated`).
 - **[코드] 적용 대상**: `require_recent_auth`를 호출하는 경로는 `me.py`(`POST /api/me/password`, `POST /api/me/username`), `keys.py`(BYOK 키 변경), `admin.py`(계정 수명주기·퇴역 USERNAME 정리), `server.py`(모드 전환 등 서버 변경), `idp.py`(외부 신원 연결 시작·해제, IdP 항목 목록을 바꾸는 `PUT /api/admin/idp`: §10), `federation.py`(`POST`·`DELETE /api/admin/federation/domain-blocks` 등)다. `me.py`의 `PATCH /api/me`는 `require_recent_auth`를 호출하지 않으므로 `profile_public`을 어느 방향으로 바꾸든 최근 단계 인증이 필요하지 않다([FEDERATION_GO_LIVE_DESIGN.md](../design/FEDERATION_GO_LIVE_DESIGN.md) 결정 GD6, §5.5). 정확한 동작 목록은 각 파일의 호출 위치가 기준이다.
 
 응답 규약(`common.require_recent_auth`, `login.reauth_post`, `me.me_password`):
@@ -128,12 +128,16 @@
 | 세션 채널이 아님(bearer) | 403 | `step_up_requires_session` | bearer 토큰은 사람이 다시 인증할 수 없다 |
 | 세션이지만 15분 안에 인증하지 않음 | 401 | `reauth_required` | 본문 `reauth: "/api/auth/reauth"`, `WWW-Authenticate: Session realm="claire", error="reauth_required"` |
 | 재인증·비밀번호 변경에서 비밀번호 틀림 | 403 | `invalid_password` | 실패 제한에 센다 |
-| 재인증 대상 계정에 비밀번호가 없음 | 409 | `password_not_set` | `/api/auth/reauth` |
+| 재인증 대상 계정에 비밀번호가 없음 | 409 | `password_not_set` | `/api/auth/reauth`. 연결된 `oidc` IdP가 있으면 아래 IdP 단계 인증을 쓴다 |
 | 비밀번호 변경 대상 계정이 `active`가 아님 | 409 | `account_not_active` | `/api/me/password` |
 | 실패 제한 중 | 429 | `too_many_attempts` | `Retry-After`(초) |
 | 본문 형식 오류 | 400 | `invalid_request` | `/api/auth/reauth`는 키가 정확히 `password` 하나여야 한다 |
 
 - **[코드] `POST /api/auth/reauth`**: 규칙 `owner`. 본문 `{"password": "..."}`. 성공 200 `{"ok": true, "authenticated_at": <epoch 초>}`. 세션 행이 사라졌으면 403 `step_up_requires_session`.
+- **[코드] IdP를 통한 단계 인증 (XI6, 완성 설계 §12.3)**: 비밀번호가 없는 계정도 연결된 IdP에서 다시 로그인해 단계 인증을 통과한다. `oidc` 형식 IdP 항목만 된다(GitHub에는 `prompt=login`·`max_age`·`auth_time`이 없다, XA11).
+  - `POST /api/auth/reauth/oidc/{id}/start`: 규칙 `owner`, 세션 채널만(아니면 403 `step_up_requires_session`). 본문 `{"return_to": "<경로>"}`. `return_to`는 `/account/`, `/admin/`, `/settings/`, `/moderation/`, `/laboratory/`, `/support/` 아래의 같은 origin 경로(query 포함)만 받고 다른 값은 `/account/security`가 된다(`reauth_return_path`). IdP 항목이 없거나 꺼져 있으면 404, `oidc`가 아니면 400 `reauth_not_supported`, 계정에 그 항목의 issuer로 된 연결이 없으면 409 `identity_not_linked`, IdP에 닿지 못하면 502 `idp_unavailable`. 성공하면 `oidc_states`에 목적 `reauth`와 세션 계정 ID를 저장하고, `return_to`를 state 키에 묶어 쿠키 `claire_oidc_next`에 넣고, 인가 요청에 `prompt=login`과 `max_age=0`을 붙여 `{"authorization_url": ...}`을 낸다.
+  - 콜백(목적 `reauth`)의 조건: 확인된 `(iss, sub)`의 연결이 state의 계정 것이다(아니면 403 `reauth_identity_mismatch`). `auth_time`이 있고 state를 만든 시각에서 60초(`REAUTH_AUTH_TIME_LEEWAY`)를 뺀 값보다 이르지 않다(아니면 403 `reauth_not_fresh`: IdP가 다시 로그인시키지 않았다). 브라우저의 세션 쿠키가 같은 계정의 owner 세션이다(아니면 403 `step_up_requires_session`). 통과하면 `mark_session_authenticated` 뒤 `303 <return_to>?reauth=done`. IdP에서 취소하면 `303 <return_to>?reauth=cancelled`. 실패는 §10의 실패 페이지이고 다음 단계는 `return_to`다.
+  - 콘솔: 공통 부트스트랩(`_render_console_section`)의 `reauth`가 `{"password": <비밀번호 행이 있는가>, "idps": [{"id", "display_name"}]}`(`common.reauth_options`: 켜진 `oidc` 항목 가운데 계정의 연결 issuer를 맡는 것)를 준다. `ClaireConsoleUI.mountReauth`(`console_ui.js`)가 모든 단계 인증 화면의 `[data-reauth-idps]` 자리에 IdP마다 버튼(`data-reauth-idp`) 하나를 그리고, 비밀번호가 없으면 `[data-reauth-password]` 요소(비밀번호 칸·설명·제출 버튼)를 숨긴다. 비밀번호도 IdP도 없으면 다시 로그인하라는 안내(`data-reauth-none`)를 그린다. 자리가 있는 화면: 셸의 `console-reauth-modal`, `/account/security`의 재인증 카드(`_settings_reauth_form_html`), 기능 화면의 재인증 카드(`features._reauth_html`), USERNAME 변경의 `openStepUpDialog`(`console_account.js`). 버튼은 지금 콘솔 경로를 `return_to`로 보내고 IdP로 이동한다. 돌아온 페이지는 `reauth=done`·`reauth=cancelled`를 한 번 안내문(`data-reauth-result`)으로 보이고 주소에서 지운다. IdP를 다녀오면 페이지를 새로 읽으므로 사람은 하려던 작업을 다시 한다.
 
 ### 5.4 `/admin/accounts`, `/api/admin/accounts`, `/api/admin/usernames/*`
 
@@ -492,7 +496,8 @@
 
 - **[코드] 공급자 메타데이터**: `data/auth/idp_providers.json` (권한 `0600`, 원자적 교체 쓰기). client secret은 절대 JSON에 저장하지 않으며 오직 환경변수 `CLAIRE_OIDC_<PID>_CLIENT_SECRET` 또는 Docker Secret 파일(`/run/secrets/claire_oidc_<pid>_client_secret`)로만 런타임에 결합한다.
 - **[코드] OIDC 코어 & GitHub 어댑터**: `src/claire/api/oidc.py`.
-  - `OidcClient`: `/.well-known/openid-configuration` 탐색(24시간 캐시), JWKS 키 캐싱 및 `kid` 불일치 시 1회 강제 리프레시, PKCE S256, ID 토큰의 RS256/ES256 서명 검증(`cryptography`), 클레임(`iss`, `aud`, `azp`, `exp`, `iat`, `nonce`, `hd`, `tid`) 유효성 검증.
+  - `OidcClient`: `/.well-known/openid-configuration` 탐색(24시간 캐시, 문서의 `issuer`가 설정한 issuer와 다르면 `OidcDiscoveryError`: 끝의 `/`는 무시), JWKS 키 캐싱 및 `kid` 불일치 시 1회 강제 리프레시, PKCE S256, ID 토큰의 RS256/ES256 서명 검증(`cryptography`), 클레임(`iss`, `aud`, `azp`, `exp`, `iat`, `nonce`, `hd`, `tid`) 유효성 검증. `ExternalIdentity`는 `sid`, `auth_time`, 검증된 ID 토큰의 클레임 전체(`claims`)를 준다. `email_verified`는 JSON 불리언 `true`일 때만 참이다. `create_authorization_url`의 `extra_params`가 `prompt`·`max_age` 같은 요청 인자를 더한다.
+  - 클라이언트 객체는 IdP 항목마다 하나다(`idp.get_auth_client`, 캐시 키: 항목 내용과 client secret의 해시). 그래서 discovery와 JWKS 캐시가 요청 사이에 남는다. 항목이나 secret이 바뀌면 새 객체를 만든다.
   - `GitHubAdapter`: OAuth 2.0 흐름(인가 URL, access_token 교환, `GET /user`의 숫자 `id`를 `sub`로 사용, `GET /user/emails`의 primary & verified 이메일 확인).
 - **[코드] 상태 교환 및 재생 방지**: `oidc_states` 테이블에 10분 만료로 `key`, `state`, `nonce`, `code_verifier`, `purpose`, `invitation_id`, `account_id`를 보관하며, `consume_oidc_state`로 1회 조회 즉시 원자적으로 삭제한다.
 - **[코드] 초대에 묶인 IdP 가입 (XI5)**: 초대 페이지 `/invite/{code}`는 `enabled`이고 `allow_signup`인 IdP 항목마다 버튼(`data-invite-idp`, `/auth/oidc/{id}/start?invite={code}`)을 그린다. 콜백은 초대를 미리 차감하지 않고 유효성만 확인한 뒤 10분 만료의 암호화된 가입 토큰(AES-GCM, AAD `claire:signup_token`: `invitation_id`, IdP 항목, `iss`, `sub`, 이메일, 표시 이름)을 HttpOnly 쿠키 `claire_oidc_signup`(`Path=/auth/oidc/signup`, `SameSite=Lax`, 10분)에 넣고 `303 /auth/oidc/signup`으로 보낸다. 토큰은 URL에 없으므로 브라우저 기록과 접근 로그에 남지 않는다(결함 XF11). `GET`·`HEAD`·`POST /auth/oidc/signup`은 public, 네트워크 모드 전용이고 `POST`는 본문 형식과 관계없이 동일 origin을 확인한다. 양식(`templates/idp_signup.html`)은 USERNAME과 표시 이름을 받는다(초대가 USERNAME을 예약했으면 그 값으로 고정). 양식 칸의 오류(USERNAME 규칙·예약·퇴역·사용 중, 표시 이름, 예약 USERNAME 불일치)는 브라우저에 같은 양식을 오류 문구와 입력값과 함께 400으로 다시 보이고, JSON 클라이언트에는 `{"error": <코드>}`를 낸다(XI4). 양식으로 고칠 수 없는 실패(토큰 만료 `invalid_or_expired_signup_token`, 초대 비활성 410, 신원이 이미 연결됨 409)는 XI4의 페이지를 내고 가입 쿠키를 지운다. 성공하면 최종 트랜잭션에서 `redeem_invitation_atomic`으로 초대를 차감하고 계정을 만든 뒤 연결을 쓰고(아래 XI3), owner 세션을 발급하고 가입 쿠키를 지운다. 옛 `/invite/complete`는 별칭 없이 없앴다(404).
@@ -530,7 +535,7 @@
   | `hosted_domain`, `tenant_id` | null 또는 문자열 | `invalid_request` |
 
   로그인은 연결을 `(iss, sub)`로 찾는다. 그래서 고아 검사(`orphaned_idp_entries`)는 issuer 기준이다: 옛 목록의 항목이 맡던 issuer(`oidc`는 끝의 `/`를 뺀 `issuer`, `github`은 `https://github.com`)에 연결이 있고 새 목록에 그 issuer를 맡는 항목이 없으면 고아다. 항목을 빼거나 그 `issuer`나 `type`을 바꾸면 생기고, issuer가 같은 채로 항목 ID만 바꾸면 생기지 않는다. 고아가 생기는 요청은 `confirm_orphans: true`가 없으면 `409 {"error": "idp_entry_has_links", "linked_accounts": <고아 연결이 있는 계정 수>, "entries": [{"id", "change": "removed"|"issuer"|"type", "linked_accounts"}]}`을 내고 아무것도 바꾸지 않는다. 검사와 파일 쓰기는 프로세스 안에서 잠금 하나(`_IDP_SAVE_LOCK`)로 묶는다. 본문 자체의 오류(`providers`가 목록이 아님, `confirm_orphans`가 불리언이 아님)는 `index` 없는 `400 invalid_request`다. 모르는 키는 무시한다. 콘솔(`console_admin.js`의 `saveProviders`)은 401 `reauth_required`에 단계 인증 대화상자를, 이 409에 확인 대화상자를 띄운 뒤 다시 보낸다. 감사 기록 `idp.update`의 `detail`은 `count`와 `orphaned`(확인하고 바꾼 항목 ID 목록)다.
-- **[결함·완성 설계]** 2026-11-28 코드 대조로 확인한 결함(XF1–XF13), 공백(XG1–XG6), Keycloak·Authentik 호환 표, 소유자 결정(XD1–XD4)과 작업 단위(XI1–XI13)는 [EXTERNAL_IDP_LOGIN_COMPLETION_DESIGN.md](../design/EXTERNAL_IDP_LOGIN_COMPLETION_DESIGN.md)에 있다. 구현된 작업 단위: XI1–XI5.
+- **[결함·완성 설계]** 2026-11-28 코드 대조로 확인한 결함(XF1–XF13), 공백(XG1–XG6), Keycloak·Authentik 호환 표, 소유자 결정(XD1–XD4)과 작업 단위(XI1–XI13)는 [EXTERNAL_IDP_LOGIN_COMPLETION_DESIGN.md](../design/EXTERNAL_IDP_LOGIN_COMPLETION_DESIGN.md)에 있다. 구현된 작업 단위: XI1–XI6.
 
 ## 11. Syndication 병합 기반 (P6)
 

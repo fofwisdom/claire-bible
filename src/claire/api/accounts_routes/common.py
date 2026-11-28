@@ -141,6 +141,17 @@ def prepare_auth_db(data_dir: Path | str) -> int:
         conn.close()
 
 
+def reauth_options(auth_conn: sqlite3.Connection, data_dir: Path | str, account_id: int) -> dict[str, Any]:
+    """The ways in which an account can do step-up (external IdP completion design Section 12.3): `password` tells if the password field is of use, and `idps` lists the enabled `oidc` IdP entries that serve a link of the account."""
+    linked_issuers = {auth_db.issuer_key(identity.iss) for identity in auth_db.list_account_identities(auth_conn, account_id=account_id)}
+    idps = [
+        {"id": entry.id, "display_name": entry.display_name}
+        for entry in auth_db.load_idp_providers(data_dir, include_secrets=False)
+        if entry.enabled and entry.type == "oidc" and auth_db.issuer_key(entry.issuer or "") in linked_issuers
+    ]
+    return {"password": auth_db.has_password(auth_conn, account_id), "idps": idps}
+
+
 def clean_purged_account_sign_in_rows(db_file: Path | str, data_dir: Path | str) -> int:
     """Delete the auth.db sign-in rows (links, password, IdP session records, IdP grant) of each purged account. Return the number of such accounts.
 

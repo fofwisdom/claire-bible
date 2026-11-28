@@ -583,6 +583,7 @@
       var text = document.createElement("p");
       text.className = "hint";
       text.textContent = opts.text;
+      text.setAttribute("data-reauth-password", "");
       var label = document.createElement("label");
       label.textContent = tr("console.js.account.stepup.password");
       var field = document.createElement("input");
@@ -592,6 +593,12 @@
       field.required = true;
       field.autocomplete = "current-password";
       label.appendChild(field);
+      label.setAttribute("data-reauth-password", "");
+      // The place of the IdP buttons: an account with a linked IdP can confirm its identity there (the page loads again after the IdP, so the person does the change again).
+      var idps = document.createElement("div");
+      idps.className = "console-actions";
+      idps.setAttribute("data-reauth-idps", "");
+      idps.hidden = true;
       var result = document.createElement("p");
       result.className = "result";
       result.setAttribute("data-settings-result", "");
@@ -601,15 +608,17 @@
       confirm.type = "submit";
       confirm.className = "pref-btn pref-btn-accent";
       confirm.setAttribute("data-step-up-confirm", "");
+      confirm.setAttribute("data-reauth-password", "");
       confirm.textContent = opts.confirm;
       var cancel = document.createElement("button");
       cancel.type = "button";
       cancel.className = "pref-btn";
       cancel.setAttribute("data-step-up-cancel", "");
       cancel.textContent = tr("common.action.cancel");
-      [title, text, label, result, confirm, cancel].forEach(function (node) { form.appendChild(node); });
+      [title, text, label, idps, result, confirm, cancel].forEach(function (node) { form.appendChild(node); });
       dialog.appendChild(form);
       document.body.appendChild(dialog);
+      if (window.ClaireConsoleUI && typeof window.ClaireConsoleUI.mountReauth === "function") window.ClaireConsoleUI.mountReauth(dialog);
 
       var confirmed = false;
       dialog.addEventListener("close", function () {
@@ -639,7 +648,7 @@
         });
       });
       dialog.showModal();
-      field.focus();
+      if (!field.disabled) field.focus();
     });
   }
 

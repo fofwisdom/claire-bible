@@ -384,3 +384,7 @@ def console_language_list(
         f'<p class="result" role="status" aria-live="polite" data-language-result></p></div>'
         "</form>"
     )
+
+
+# The place where `ClaireConsoleUI.mountReauth` (console_ui.js) puts one button for each IdP of the bootstrap value `reauth.idps` (step-up through the IdP, external IdP completion design Section 12.3). It stays hidden when the account has a password and no such IdP.
+REAUTH_IDPS_SLOT_HTML = '<div class="console-actions" data-reauth-idps hidden></div>'

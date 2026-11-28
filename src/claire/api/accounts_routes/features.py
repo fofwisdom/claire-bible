@@ -53,6 +53,7 @@ from .common import (
     t_code,
 )
 from .console_ui import (
+    REAUTH_IDPS_SLOT_HTML,
     console_actions,
     console_card,
     console_field,
@@ -671,7 +672,7 @@ def _reauth_html(ctx: AccountsContext, account_id: int) -> str:
     if not has_pw:
         return console_card(
             escape(t("console.reauth.submit")),
-            "",
+            REAUTH_IDPS_SLOT_HTML,
             icon="lock",
             hint_html=escape(t("console.reauth.feature_no_password_hint")),
             extra_class="card",
@@ -686,6 +687,7 @@ def _reauth_html(ctx: AccountsContext, account_id: int) -> str:
         )
         + console_actions(f'<button type="submit" class="pref-btn pref-btn-accent">{escape(t("console.reauth.submit"))}</button>')
         + console_result(attrs={"data-feature-result": True})
+        + REAUTH_IDPS_SLOT_HTML
     )
     return console_form_card(
         escape(t("console.reauth.form_title")),

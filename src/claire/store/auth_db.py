@@ -1326,7 +1326,7 @@ def prune_stale_redemptions(
 
 # --- 외부 IdP 및 OIDC 상태 (설계 §12, §13.3, P5 L5-b) --------------------------------
 
-OidcPurpose = Literal["login", "link", "signup"]
+OidcPurpose = Literal["login", "link", "signup", "reauth"]
 
 
 @dataclass(frozen=True, slots=True)

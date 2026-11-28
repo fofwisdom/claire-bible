@@ -13,7 +13,7 @@ import json
 import logging
 import secrets
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 from urllib.parse import parse_qsl, urlencode, urlparse, urlunparse
 
@@ -60,6 +60,12 @@ class ExternalIdentity:
     email: str | None = None
     email_verified: bool = False
     display_name: str | None = None
+    # The session ID of the IdP (`sid` claim), when the ID token has it.
+    sid: str | None = None
+    # The time of the authentication at the IdP (`auth_time` claim, seconds), when the ID token has it.
+    auth_time: float | None = None
+    # All claims of the verified ID token. Empty for GitHub, which has no ID token.
+    claims: dict[str, Any] = field(default_factory=dict, compare=False)
 
 
 def generate_pkce_pair() -> tuple[str, str]:
@@ -202,6 +208,11 @@ class OidcClient:
                 raise
             raise OidcDiscoveryError(f"Failed to read discovery document: {err}") from err
 
+        # OpenID Connect Discovery 1.0 Section 4.3: the issuer of the document must be the issuer that Claire asked (finding XF10). Claire ignores a `/` at the end, as it does for the `iss` claim.
+        doc_issuer = data.get("issuer")
+        if not isinstance(doc_issuer, str) or doc_issuer.rstrip("/") != issuer:
+            raise OidcDiscoveryError(f"Discovery issuer mismatch: configured '{issuer}', document has '{doc_issuer}'")
+
         self._discovery_doc = data
         self._discovery_expires_at = now + 86400.0
         return self._discovery_doc
@@ -242,8 +253,9 @@ class OidcClient:
         state: str,
         nonce: str,
         code_challenge: str,
+        extra_params: dict[str, str] | None = None,
     ) -> str:
-        """Build the authorization URL with query parameters."""
+        """Build the authorization URL with query parameters. `extra_params` adds request parameters such as `prompt` and `max_age`."""
         discovery = await self.get_discovery_doc()
         auth_endpoint = discovery.get("authorization_endpoint")
         if not auth_endpoint:
@@ -262,6 +274,8 @@ class OidcClient:
         }
         if self.provider.hosted_domain:
             params["hd"] = self.provider.hosted_domain
+        if extra_params:
+            params.update(extra_params)
 
         url_parts = urlparse(str(auth_endpoint))
         merged_query = parse_qsl(url_parts.query) + list(params.items())
@@ -425,8 +439,11 @@ class OidcClient:
             raise OidcVerificationError("Missing 'sub' claim in ID token")
 
         email = payload.get("email")
-        email_verified = bool(payload.get("email_verified", False))
+        # Only the JSON boolean `true` is a verified email (finding XF9): the string "false" is not.
+        email_verified = payload.get("email_verified") is True
         display_name = payload.get("name") or payload.get("preferred_username")
+        sid = payload.get("sid")
+        auth_time = payload.get("auth_time")
 
         return ExternalIdentity(
             iss=str(iss),
@@ -434,6 +451,9 @@ class OidcClient:
             email=str(email) if email is not None else None,
             email_verified=email_verified,
             display_name=str(display_name) if display_name is not None else None,
+            sid=sid if isinstance(sid, str) and sid else None,
+            auth_time=float(auth_time) if isinstance(auth_time, (int, float)) and not isinstance(auth_time, bool) else None,
+            claims=dict(payload),
         )
 
 

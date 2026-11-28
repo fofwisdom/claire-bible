@@ -666,6 +666,7 @@ ROUTE_POLICY: Mapping[RouteKey, RouteRule] = {
     # I18N design Section 5.4: the locale switch of an anonymous visitor. The handler accepts the same origin only.
     ("POST", "/api/locale"): _system("public", "none"),
     ("POST", "/api/auth/reauth"): _system("owner", "none"),
+    ("POST", "/api/auth/reauth/oidc/{id}/start"): _system("owner", "none"),
     ("GET", "/admin/accounts"): _system("admin", "none"),
     ("HEAD", "/admin/accounts"): _system("admin", "none"),
     ("GET", "/api/admin/accounts"): _system("admin", "none"),

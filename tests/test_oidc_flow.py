@@ -1516,3 +1516,133 @@ def test_idp_flow_failures_keep_the_place_of_the_start(test_env):
         resp = test_env.client.post("/api/me/identities/oidc/google/start", headers=_SAME_ORIGIN)
     assert resp.status_code == 502
     assert resp.json() == {"error": "idp_unavailable"}
+
+
+# XI6: step-up through the IdP ------------------------------------------------------
+
+
+def _reauth_member(env, username: str, sub: str) -> tuple[int, TestClient]:
+    """A member with no password, one link to the `google` entry, and a browser session whose step-up time is old."""
+    conn = dbm.connect_existing(env.settings.db_file)
+    try:
+        member_id = accounts_store.create_member_account(conn, username=username, display_name=username, db_path=env.settings.db_file).account_id
+    finally:
+        conn.close()
+    auth_conn = auth_db.connect_auth_db(auth_db.auth_db_path(env.settings.data_dir))
+    try:
+        auth_db.link_account_identity(auth_conn, iss="https://accounts.google.com", sub=sub, account_id=member_id, provider_id="google", created_account=True)
+    finally:
+        auth_conn.close()
+    conn = dbm.connect_existing(env.settings.db_file)
+    try:
+        token = accounts_store.create_account_session(conn, account_id=member_id, scope="owner")
+        conn.execute("UPDATE auth_sessions SET authenticated_at = authenticated_at - 3600 WHERE session_token = ?", (token,))
+        conn.commit()
+    finally:
+        conn.close()
+    client = TestClient(env.app, base_url=PUBLIC_URL)
+    # The cookie has the domain of the server, so a session cookie that the server sets again replaces it in the client and makes no second cookie.
+    client.cookies.set("claire_session", token, domain="127.0.0.1", path="/")
+    return member_id, client
+
+
+def _start_reauth(env, client: TestClient, return_to: Any) -> tuple[str, dict[str, Any]]:
+    """Start the step-up with a mocked authorization URL. Return the saved `state` and the keyword arguments that the client got."""
+    with patch.object(OidcClient, "create_authorization_url", new_callable=AsyncMock, return_value="https://accounts.google.com/o/oauth2/v2/auth?state=mock_state") as mock_auth_url:
+        resp = client.post("/api/auth/reauth/oidc/google/start", json={"return_to": return_to}, headers=_SAME_ORIGIN)
+    assert resp.status_code == 200, resp.text
+    assert resp.json() == {"authorization_url": "https://accounts.google.com/o/oauth2/v2/auth?state=mock_state"}
+    auth_conn = auth_db.connect_auth_db(auth_db.auth_db_path(env.settings.data_dir))
+    try:
+        row = auth_conn.execute("SELECT state, purpose FROM oidc_states WHERE key = ?", (client.cookies.get("claire_oidc_state"),)).fetchone()
+    finally:
+        auth_conn.close()
+    assert row["purpose"] == "reauth"
+    return str(row["state"]), dict(mock_auth_url.call_args.kwargs)
+
+
+def _finish_reauth(client: TestClient, state: str, identity: ExternalIdentity):
+    with patch.object(OidcClient, "exchange_code", new_callable=AsyncMock, return_value={"id_token": "x.y.z"}), patch.object(OidcClient, "verify_id_token", new_callable=AsyncMock, return_value=identity):
+        return client.get(f"/auth/oidc/google/callback?state={state}&code=c", follow_redirects=False)
+
+
+def test_step_up_through_the_idp(test_env):
+    """XI6 (XF5): an account with no password confirms its identity at its linked IdP. The request asks the IdP for a new sign-in, and the callback needs the same identity and an `auth_time` after the start."""
+    member_id, member = _reauth_member(test_env, "reauth_one", "reauth-sub-1")
+    assert member.post("/api/me/username", json={"username": "reauth_renamed"}, headers=_SAME_ORIGIN).status_code == 401
+
+    # The console bootstrap tells the dialogs: no password field, one IdP button.
+    page = member.get("/account/security")
+    assert page.status_code == 200
+    bootstrap = json.loads(page.text.split('<script id="console-bootstrap" type="application/json">', 1)[1].split("</script>", 1)[0])
+    assert bootstrap["reauth"] == {"password": False, "idps": [{"id": "google", "display_name": "Google Workspace"}]}
+    assert "data-reauth-idps" in page.text
+
+    state, kwargs = _start_reauth(test_env, member, "/settings/reader?kb=1")
+    assert kwargs["extra_params"] == {"prompt": "login", "max_age": "0"}
+    resp = _finish_reauth(member, state, ExternalIdentity(iss="https://accounts.google.com", sub="reauth-sub-1", auth_time=time.time()))
+    assert resp.status_code == 303
+    assert resp.headers["location"] == "/settings/reader?kb=1&reauth=done"
+    assert member.post("/api/me/username", json={"username": "reauth_renamed"}, headers=_SAME_ORIGIN).status_code == 200
+
+    # A return path that is not a console page becomes the security page.
+    for bad in ("https://evil.example/account/x", "//evil.example/account/", "/login", "/account/../login", None, 7):
+        state, _kwargs = _start_reauth(test_env, member, bad)
+        resp = _finish_reauth(member, state, ExternalIdentity(iss="https://accounts.google.com", sub="reauth-sub-1", auth_time=time.time()))
+        assert resp.headers["location"] == "/account/security?reauth=done", bad
+
+
+def test_step_up_through_the_idp_refusals(test_env):
+    """XI6: the callback refuses an old `auth_time`, a missing `auth_time`, another identity, and another browser session. The start refuses an entry that is not `oidc`, an entry with no link, and a credential that is not a browser session."""
+    member_id, member = _reauth_member(test_env, "reauth_two", "reauth-sub-2")
+    other_id, other = _reauth_member(test_env, "reauth_other", "reauth-sub-other")
+
+    def _step_up_is_old() -> bool:
+        return member.post("/api/me/username", json={"username": "reauth_two_new"}, headers=_SAME_ORIGIN).status_code == 401
+
+    for identity, code in (
+        (ExternalIdentity(iss="https://accounts.google.com", sub="reauth-sub-2", auth_time=time.time() - 3600), "reauth_not_fresh"),
+        (ExternalIdentity(iss="https://accounts.google.com", sub="reauth-sub-2"), "reauth_not_fresh"),
+        (ExternalIdentity(iss="https://accounts.google.com", sub="reauth-sub-other", auth_time=time.time()), "reauth_identity_mismatch"),
+        (ExternalIdentity(iss="https://accounts.google.com", sub="not-linked", auth_time=time.time()), "reauth_identity_mismatch"),
+    ):
+        state, _kwargs = _start_reauth(test_env, member, "/account/security")
+        resp = _finish_reauth(member, state, identity)
+        assert resp.status_code == 403, code
+        assert f'data-auth-message="{code}"' in resp.text and 'href="/account/security"' in resp.text
+        assert _step_up_is_old()
+
+    # The callback arrives in a browser whose session is of another account.
+    state, _kwargs = _start_reauth(test_env, member, "/account/security")
+    member.cookies.set("claire_session", other.cookies.get("claire_session"), domain="127.0.0.1", path="/")
+    resp = _finish_reauth(member, state, ExternalIdentity(iss="https://accounts.google.com", sub="reauth-sub-2", auth_time=time.time()))
+    assert resp.status_code == 403
+    assert 'data-auth-message="step_up_requires_session"' in resp.text
+    assert other.post("/api/me/username", json={"username": "reauth_other_new"}, headers=_SAME_ORIGIN).status_code == 401
+
+    # A cancel at the IdP returns to the console page with the result parameter.
+    _member_id, fresh = _reauth_member(test_env, "reauth_three", "reauth-sub-3")
+    state, _kwargs = _start_reauth(test_env, fresh, "/account/security")
+    resp = fresh.get(f"/auth/oidc/google/callback?state={state}&error=access_denied", follow_redirects=False)
+    assert resp.status_code == 303 and resp.headers["location"] == "/account/security?reauth=cancelled"
+
+    # Start refusals.
+    assert fresh.post("/api/auth/reauth/oidc/github/start", json={}, headers=_SAME_ORIGIN).status_code == 400
+    assert fresh.post("/api/auth/reauth/oidc/unknown/start", json={}, headers=_SAME_ORIGIN).status_code == 404
+    _login_admin(test_env)
+    resp = test_env.client.post("/api/auth/reauth/oidc/google/start", json={}, headers=_SAME_ORIGIN)
+    assert resp.status_code == 409 and resp.json()["error"] == "identity_not_linked"
+    assert TestClient(test_env.app, base_url=PUBLIC_URL).post("/api/auth/reauth/oidc/google/start", json={}, headers=_SAME_ORIGIN).status_code in (401, 403, 404)
+
+
+def test_one_oidc_client_for_each_idp_entry(test_env):
+    """XI6 (XF12): two requests for the same IdP entry use one client object, so its discovery cache lives between requests. A changed entry gets a new client."""
+    from dataclasses import replace
+
+    from claire.api.accounts_routes.idp import get_auth_client
+
+    entry = IdpProviderMeta(id="cache-test", type="oidc", display_name="Cache", client_id="c", issuer="https://cache.example.org", client_secret="s1")
+    first = get_auth_client(entry)
+    assert get_auth_client(replace(entry)) is first
+    assert get_auth_client(replace(entry, client_secret="s2")) is not first
+    assert get_auth_client(replace(entry, issuer="https://cache2.example.org")) is not get_auth_client(entry)

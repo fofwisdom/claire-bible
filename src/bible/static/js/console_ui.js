@@ -174,7 +174,115 @@
     return '<div class="' + esc(cls) + '">' + (html != null ? String(html) : "") + "</div>";
   }
 
+  // --- Step-up through an external IdP (external IdP completion design Section 12.3) ---
+
+  function tr(key, params) {
+    return root.ClaireI18n.t(key, params);
+  }
+
+  // The ways of a step-up for this account, from the console bootstrap: {password: <bool>, idps: [{id, display_name}]}.
+  function reauthOptions() {
+    var node = document.getElementById("console-bootstrap");
+    var data = {};
+    try {
+      data = node ? JSON.parse(node.textContent || "{}") : {};
+    } catch (err) {
+      data = {};
+    }
+    var reauth = data.reauth || {};
+    return { password: reauth.password === true, idps: Array.isArray(reauth.idps) ? reauth.idps : [] };
+  }
+
+  // Start the step-up at one IdP entry: Claire gives the authorization URL, and the browser goes to the IdP. After the sign-in there, the IdP returns to this page with `?reauth=done`.
+  function startIdpReauth(id, onError) {
+    return fetch("/api/auth/reauth/oidc/" + encodeURIComponent(id) + "/start", {
+      method: "POST",
+      credentials: "same-origin",
+      headers: { "Content-Type": "application/json", "Accept": "application/json" },
+      body: JSON.stringify({ return_to: root.location.pathname + root.location.search })
+    }).then(function (resp) {
+      return resp.json().catch(function () { return {}; }).then(function (body) {
+        if (resp.ok && body && typeof body.authorization_url === "string") {
+          root.location.assign(body.authorization_url);
+          return;
+        }
+        if (typeof onError === "function") onError(tr("console.js.reauth.idp_failed"));
+      });
+    }).catch(function () {
+      if (typeof onError === "function") onError(tr("console.js.common.network_error"));
+    });
+  }
+
+  // Fill each `[data-reauth-idps]` place under `scope` with one button for each IdP of the account. When the account has no usable password, hide each `[data-reauth-password]` element (the password field, its text, and its submit button).
+  function mountReauth(scope) {
+    var base = scope || document;
+    var opts = reauthOptions();
+    Array.prototype.forEach.call(base.querySelectorAll("[data-reauth-idps]"), function (slot) {
+      if (!opts.idps.length) {
+        // No password and no IdP that can confirm the identity: the place tells the person to sign in again.
+        slot.hidden = opts.password;
+        slot.innerHTML = opts.password ? "" : '<p class="hint" data-reauth-none>' + esc(tr("console.js.reauth.none")) + "</p>";
+        return;
+      }
+      var buttons = opts.idps.map(function (idp) {
+        return btn(tr("console.js.reauth.idp_button", { name: idp.display_name }), { attrs: { "data-reauth-idp": idp.id } });
+      }).join("");
+      slot.innerHTML = buttons + result(null, { "data-reauth-idp-result": "" });
+      slot.hidden = false;
+      var status = slot.querySelector("[data-reauth-idp-result]");
+      Array.prototype.forEach.call(slot.querySelectorAll("[data-reauth-idp]"), function (button) {
+        button.addEventListener("click", function () {
+          button.disabled = true;
+          startIdpReauth(button.getAttribute("data-reauth-idp"), function (message) {
+            button.disabled = false;
+            if (status) {
+              status.textContent = message;
+              status.setAttribute("data-state", "error");
+            }
+          });
+        });
+      });
+    });
+    if (!opts.password) {
+      Array.prototype.forEach.call(base.querySelectorAll("[data-reauth-password]"), function (node) {
+        node.hidden = true;
+        Array.prototype.forEach.call(node.querySelectorAll("input"), function (input) {
+          input.required = false;
+          input.disabled = true;
+        });
+      });
+    }
+  }
+
+  // After the IdP returns, the page address has `reauth=done` or `reauth=cancelled`: show the result above the page content one time and remove the parameter.
+  function showReauthResult() {
+    var params = new URLSearchParams(root.location.search);
+    var value = params.get("reauth");
+    if (value !== "done" && value !== "cancelled") return;
+    params.delete("reauth");
+    var query = params.toString();
+    root.history.replaceState(null, "", root.location.pathname + (query ? "?" + query : "") + root.location.hash);
+    var main = document.getElementById("console-main");
+    if (!main) return;
+    var text = value === "done" ? tr("console.js.reauth.idp_done") : tr("console.js.reauth.idp_cancelled");
+    main.insertAdjacentHTML("afterbegin", notice(esc(text), value === "done" ? "ok" : "warn", "", { "data-reauth-result": value, role: "status" }));
+  }
+
+  function bootReauth() {
+    mountReauth(document);
+    showReauthResult();
+  }
+
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", bootReauth);
+  } else {
+    bootReauth();
+  }
+
   root.ClaireConsoleUI = {
+    reauthOptions: reauthOptions,
+    startIdpReauth: startIdpReauth,
+    mountReauth: mountReauth,
     esc: esc,
     icon: icon,
     card: card,

@@ -46,6 +46,7 @@ from .common import (
 from .console_federation_panels import settings_federation_body
 from .console_syndication_panels import SYNDICATION_SECTION_SLUGS, SettingsSectionRender, build_syndication_section
 from .console_ui import (
+    REAUTH_IDPS_SLOT_HTML,
     console_actions,
     console_card,
     console_field,
@@ -71,7 +72,7 @@ from . import features as feature_routes
 from . import notifications as notification_routes
 from . import keys as keys_routes
 from .admin import account_role_text, account_status_text
-from .common import icon_html, open_auth_db
+from .common import icon_html, open_auth_db, reauth_options
 
 # 유저 단위 기능 화면(api.accounts_routes.features가 본문을 그리고 console_features.js가 동작을 맡는다).
 FEATURE_SETTINGS_SLUGS: frozenset[str] = frozenset({"telegram", "bundles", "backups"})  # "bundles" is the page /support/bundles
@@ -931,7 +932,7 @@ def _settings_reauth_form_html(*, has_password: bool, form_id: str) -> str:
     if not has_password:
         return console_card(
             escape(t("console.reauth.submit")),
-            "",
+            REAUTH_IDPS_SLOT_HTML,
             id=form_id,
             icon="lock",
             hint_html=escape(t("console.reauth.no_password_hint")),
@@ -942,6 +943,7 @@ def _settings_reauth_form_html(*, has_password: bool, form_id: str) -> str:
         console_field(t("console.settings.account.current_password"), '<input name="password" type="password" class="pref-input" required autocomplete="current-password"/>')
         + console_actions(f'<button type="submit" class="pref-btn pref-btn-accent">{escape(t("console.reauth.submit"))}</button>')
         + console_result(attrs={"data-settings-result": True})
+        + REAUTH_IDPS_SLOT_HTML
     )
     return console_form_card(
         escape(t("console.reauth.form_title")),
@@ -1564,9 +1566,16 @@ def _render_console_section(
         section_body_html = rendered.body_html
         built_extra = dict(rendered.extra_bootstrap)
         extra_scripts_html = rendered.extra_scripts_html + extra_scripts_html
+    reauth_conn = open_auth_db(ctx)
+    try:
+        reauth = reauth_options(reauth_conn, ctx.data_dir or ctx.auth_db_file.parent.parent, account.id)
+    finally:
+        reauth_conn.close()
     bootstrap_payload: dict[str, Any] = {
         "area": spec.area,
         "section": spec.slug,
+        # The ways of a step-up for this account (external IdP completion design Section 12.3): the dialogs show the password field and one button for each IdP in this list.
+        "reauth": reauth,
         "path": spec.path,
         "mode": mode,
         "is_admin": admin_viewer,

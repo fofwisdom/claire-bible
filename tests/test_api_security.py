@@ -417,6 +417,7 @@ def test_route_policy_is_exact_method_path_matrix_with_explicit_head():
         "/document/matrix/purge",
         "/setup",
         "/api/auth/reauth",
+        "/api/auth/reauth/oidc/{id}/start",
         "/api/me/password",
         "/api/me/username",
         "/api/me/oauth/grants",

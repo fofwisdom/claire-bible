@@ -64,15 +64,16 @@ $extra_styles_html
 <div id="console-reauth-modal" class="console-modal" role="dialog" aria-modal="true" aria-labelledby="console-reauth-title" hidden>
   <div class="console-modal-box">
     <h2 id="console-reauth-title" class="console-modal-title"><span data-icon="lock"></span> ${t:console.reauth.title}</h2>
-    <p class="console-desc">${t:console.reauth.desc}</p>
+    <p class="console-desc" data-reauth-password>${t:console.reauth.desc}</p>
     <form id="console-reauth-form" class="console-modal-form" data-console-reauth-form>
-      <label class="console-field">${t:console.reauth.password}
+      <label class="console-field" data-reauth-password>${t:console.reauth.password}
         <input type="password" name="password" id="console-reauth-password" class="pref-input" autocomplete="current-password" required/>
       </label>
+      <div class="console-actions" data-reauth-idps hidden></div>
       <p class="result" role="status" aria-live="polite" id="console-reauth-result" data-console-reauth-result></p>
       <div class="console-actions console-actions-end">
         <button type="button" class="pref-btn" id="console-reauth-cancel" data-console-reauth-cancel>${t:common.action.cancel}</button>
-        <button type="submit" class="pref-btn pref-btn-accent">${t:console.reauth.submit}</button>
+        <button type="submit" class="pref-btn pref-btn-accent" data-reauth-password>${t:console.reauth.submit}</button>
       </div>
     </form>
   </div>
