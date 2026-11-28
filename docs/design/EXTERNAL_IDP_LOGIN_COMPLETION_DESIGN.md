@@ -145,7 +145,7 @@ Claire must reach the token endpoint and the JWKS of the IdP at the issuer host 
 | :--- | :--- | :--- |
 | XD1 | **B.** Per IdP entry, the administrator can trust the IdP for signup. At the first sign-in, the person chooses a USERNAME, with no invitation. The administrator can limit this to one claim value. Off by default. | Changes D9 and rule §12-5 of the retired design for trusted IdP entries only. Invitations stay for local accounts and for IdP entries that are not trusted. |
 | XD2 | **B.** The administrator sets the client secret in a write-only field of `/admin/idp`. Claire encrypts it with `SecretService` in auth.db. On upgrade, Claire imports an existing variable or file value one time. | `CLAIRE_OIDC_<ID>_CLIENT_SECRET` and the `/run/secrets` file are read only by the one-time import. |
-| XD3 | **C.** Back-channel logout from the IdP ends the Claire sessions of that IdP sign-in (by `sid`), or all sessions of the account (by `sub` only). A Claire logout also ends the IdP session (RP-initiated logout). Sessions from an IdP sign-in have a fixed maximum age. A back-channel logout by `sub` also revokes the OAuth tokens of the account. | A Claire suspension stays the one certain stop for a person that the IdP disables without a logout event. |
+| XD3 | **C.** Back-channel logout from the IdP ends the Claire sessions of that IdP sign-in (by `sid`), or all sessions of the account (by `sub` only). A Claire logout also ends the IdP session (RP-initiated logout). Sessions from an IdP sign-in have a fixed maximum age. A back-channel logout by `sub` also revokes the OAuth tokens of the account. | A Claire suspension stays the one certain stop for a person that the IdP disables without a logout event. **Owner refinement (2026-11-28):** the goal of XD3 is that an account created through an IdP stops every Claire service when the IdP removes or suspends the person. XA6 and XA13 to XA17 implement this goal. |
 | XD4 | **B (no).** An account that came from a trusted IdP cannot have a local password while it has a link to that trusted IdP entry. | The IdP is the only way to sign in for such an account. |
 
 ### 8.1 Design Choices for the Decisions (XA)
@@ -154,28 +154,33 @@ The agent made these choices to make the decisions implementable. They are not o
 
 | ID | Choice | Reason |
 | :--- | :--- | :--- |
-| XA1 | Scope of XD4: "came from" means that an IdP signup through that IdP entry created the account (link flag `created_account = 1`). The rule applies while that IdP entry has `trusted_signup = true`. An account that `/setup` or a local signup made keeps its password, also when it links a trusted IdP entry later. | The question was about accounts that came from a trusted IdP. The administrator (made by `/setup`) must keep the password sign-in when the IdP is not available. |
+| XA1 | **Accepted by the owner (2026-11-28).** Scope of XD4: "came from" means that an IdP signup through that IdP entry created the account (link flag `created_account = 1`). The rule applies while that IdP entry has `trusted_signup = true`. An account that `/setup` or a local signup made keeps its password, also when it links a trusted IdP entry later. | The question was about accounts that came from a trusted IdP. The administrator (made by `/setup`) must keep the password sign-in when the IdP is not available. |
 | XA2 | XD4 applies at use time. Claire does not delete a password row that exists. Password sign-in, password step-up, and password change refuse it. | Reversible when the administrator turns off the trust. |
 | XA3 | The owner of such an account cannot unlink its origin link (`409 identity_managed_by_idp`). | An unlink would end the IdP control and make the password usable again. |
 | XA4 | Claim filter: `signup_claim` (a claim name, for example `groups`) and `signup_claim_values` (exact strings). It matches when the ID token claim (a string or a list of strings) contains one of the values. Claire reads it only from the ID token. No filter means every person that the IdP authenticates. The filter applies at signup only. | XD1 limits the signup. A check at each sign-in is not decided (Section 8.2). |
 | XA5 | Fixed maximum age: 12 hours from the IdP sign-in (`IDP_SESSION_MAX_AGE_SECONDS = 43200`). The session does not renew past it. | Near the Keycloak default for the maximum SSO session (10 hours). After it, the person signs in through the IdP again, with no prompt while the IdP session is valid. |
-| XA6 | A logout token with `sid` deletes only the Claire sessions recorded with that IdP entry and `sid`. A logout token without `sid` deletes all sessions of the linked account and revokes its OAuth access tokens, refresh tokens, codes, and pending authorization requests (the set of `accounts._clear_account_credentials`). | Literal reading of XD3 C. Unit XI7 records which IdP events send `sid` and which send `sub` only; the setup guide follows that record. |
+| XA6 | **Revised after the owner refinement of XD3.** A logout token is a logout, not a removal. A logout token with `sid` deletes the Claire sessions recorded with that IdP entry and `sid`. A logout token without `sid` deletes all Claire sessions that came from a sign-in through that IdP entry for the linked account. A logout token does not revoke OAuth tokens. For an account created through an IdP (link flag `created_account = 1`), each logout token also starts the status check of XA13 for that account at once. | A person who only signs out of the IdP keeps API and MCP access. A person whom the IdP removes or suspends loses every service by XA13 and XA15. Unit XI7 records which IdP events send `sid` and which send `sub` only. |
 | XA7 | The IdP session record (`sid`, `sub`, ID token) is in auth.db (`idp_sessions`). Only the maximum age is in claire.db (`auth_sessions.max_expires_at`), because the session check reads only claire.db. | External identity data stays out of claire.db, graph bundles, and support bundles. |
 | XA8 | RP-initiated logout sends `id_token_hint` (the stored ID token), `post_logout_redirect_uri = {origin}/login`, and `client_id`. An IdP entry without `end_session_endpoint` (GitHub) uses the normal logout. | `id_token_hint` lets Keycloak end the session without a confirmation page. |
 | XA9 | One signup route for the invitation path and the trusted path: `GET`, `HEAD`, `POST /auth/oidc/signup`. The signup token moves to the HttpOnly cookie `claire_oidc_signup` (path `/auth/oidc/signup`, 10 minutes, `SameSite=Lax`). `/invite/complete` is removed with no alias. | "invite" is a wrong name for a signup with no invitation. Claire has no external API consumers. |
 | XA10 | The import of XD2 runs at start one time (auth.db `meta` key `idp_secret_import_done`). For each IdP entry with no stored secret, it reads the variable, else the file, encrypts the value, and stores it. After the import, Claire never reads them. While the variable is still present, Claire logs one warning at each start. | One-time import, as XD2 says. A cleared secret does not come back at the next restart. |
 | XA11 | Step-up through the IdP works only for `type = oidc` IdP entries. | GitHub has no `prompt=login`, `max_age`, or `auth_time`. |
 | XA12 | The signup trace (`/api/admin/accounts/signup-trace`) shows a trusted signup with origin `idp` and the IdP entry ID (from the link with `created_account = 1`), method `oidc`. | Today such an account would show origin `direct`. |
+| XA13 | Status check at the IdP (the guarantee). For each account created through an IdP, Claire keeps the refresh token of the latest IdP sign-in, requested with the scope `offline_access`, encrypted in auth.db (`idp_account_grants`). A scheduler in the API process (beside the account backup scheduler) refreshes it every 15 minutes (`IDP_ACCOUNT_CHECK_INTERVAL_SECONDS = 900`) and stores the new refresh token. Result `invalid_grant` means that the IdP does not accept the person now (removed, suspended, or the grant revoked): XA15. Another failure (network, timeout, HTTP 5xx, `invalid_client`) changes no account: `/admin/idp` shows it with its time, and the next run tries again. For a `github` IdP entry, the check is `GET https://api.github.com/user` with the stored access token, and HTTP 401 has the meaning of `invalid_grant`. | A push event alone is not sufficient: an IdP does not always send a logout token when an administrator disables or deletes a person. A refresh with an offline grant is standard OAuth, works the same for Keycloak and Authentik, and needs no administrator credentials of the IdP in Claire. Longest delay: 15 minutes, or at once when a logout token arrives (XA6). |
+| XA14 | Every IdP signup of a `type = oidc` IdP entry needs a refresh token in the token response. Without it, Claire refuses the signup with a page that tells the administrator to allow offline access in the IdP. The entry check (Section 12.4) needs `offline_access` in `scopes` when `allow_signup` is true. Each later IdP sign-in of such an account replaces the stored grant. | An account that Claire cannot check would break the goal of XD3. |
+| XA15 | Action on `invalid_grant` (or GitHub 401) for an `active` account created through that IdP entry: `AccountStore.suspend` (it deletes the sessions, OAuth tokens, codes, and pending authorization requests; sign-in, API, MCP, Telegram bot, backups, notifications, and the federation actor stop because each needs an `active` account). Claire records `suspended_by_idp_at` in `idp_account_grants` and the audit action `account.suspend_idp` (detail: `provider`). An account in another status is not changed. | The existing suspension already stops every service and is reversible. A purge stays a decision of the administrator. |
+| XA16 | Return: when that IdP identity signs in again with success and Claire suspended the account by XA15, Claire resumes the account (audit action `account.resume_idp`), stores the new grant, and signs the person in. An account that the administrator suspended stays suspended; the sign-in gets the 403 page. A person whom the IdP deleted and created again has a new `sub`, so the old account does not come back. | The successful sign-in is the proof that the IdP accepts the person again. |
+| XA17 | Accounts created through an IdP before this change have no grant. At upgrade, Claire deletes their browser sessions, so the next sign-in through the IdP stores a grant. `/admin/idp` lists the accounts created through an IdP that have no grant, as accounts outside the check. | Their OAuth tokens stay until the next sign-in or an administrator action; the list makes this visible. |
 
 ### 8.2 Not Decided (Out of Scope Until the Owner Decides)
 
-- A claim check at each sign-in (a person removed from the IdP group still signs in).
+- A claim check at each sign-in (a person removed from the IdP group, but still active in the IdP, still signs in; XA13 does not see a group change).
 - A setting for the maximum age per IdP entry (XA5 uses one constant).
 - SAML and SCIM stay non-goals.
 
 ## 9. Work Units
 
-Order: XI1 to XI6, then XI7 (real IdPs show the remaining differences before the new functions), then XI8 to XI12. Each unit lists its findings and decisions.
+Order: XI1 to XI6, then XI7 (real IdPs show the remaining differences before the new functions), then XI8 to XI13. Each unit lists its findings and decisions.
 
 | Unit | Content | Covers |
 | :--- | :--- | :--- |
@@ -188,9 +193,10 @@ Order: XI1 to XI6, then XI7 (real IdPs show the remaining differences before the
 | XI7 | Real IdPs in development (Section 12.6). | XG6 |
 | XI8 | Trusted signup (XD1, XA4, XA12): IdP entry fields `trusted_signup`, `signup_claim`, `signup_claim_values`; the callback of an unlinked identity with purpose `login`, in network mode, on a trusted IdP entry whose filter matches, sends the person to `/auth/oidc/signup` with no invitation. Otherwise the 403 page "invitation needed" stays. `trusted_signup` needs `allow_signup`. | XG1 |
 | XI9 | Secret in the console (XD2, XA10): table `idp_client_secrets`, `PUT`/`DELETE /api/admin/idp/{id}/secret`, the one-time import, the warning. `secret_configured` comes from auth.db. | XG4 |
-| XI10 | Session end (XD3, XA5 to XA8): `idp_sessions`, `auth_sessions.max_expires_at`, the back-channel logout route, RP-initiated logout in `POST /logout`. | XG2, XG3 |
+| XI10 | Session end (XD3, XA5 to XA8, revised XA6): `idp_sessions`, `auth_sessions.max_expires_at`, the back-channel logout route, RP-initiated logout in `POST /logout`. | XG2, XG3 |
 | XI11 | Password rule (XD4, XA1 to XA3). | XG2 |
 | XI12 | `/admin/idp` without the prototype cards (Section 12.5); updated documents and diagrams (Section 12.8). | XG5 |
+| XI13 | Removal at the IdP stops every service (owner refinement of XD3, XA13 to XA17): `idp_account_grants`, the scheduler, the suspension and the return, the upgrade step, the coverage list in `/admin/idp`. | XG2 |
 
 ## 10. Rejected Alternatives
 
@@ -433,6 +439,14 @@ CREATE TABLE idp_sessions (                      -- XD3, XA7
 );
 CREATE INDEX idx_idp_sessions_sid ON idp_sessions(provider_id, sid);
 CREATE INDEX idx_idp_sessions_account ON idp_sessions(account_id);
+CREATE TABLE idp_account_grants (               -- XA13 to XA17: one row for each account created through an IdP
+    account_id INTEGER PRIMARY KEY,
+    provider_id TEXT NOT NULL, iss TEXT NOT NULL, sub TEXT NOT NULL,
+    ciphertext BLOB NOT NULL, nonce BLOB NOT NULL, key_version INTEGER NOT NULL,  -- refresh token (oidc) or access token (github)
+    updated_at REAL NOT NULL,
+    last_check_at REAL, last_check_result TEXT,  -- ok | invalid_grant | error:<code>
+    suspended_by_idp_at REAL                     -- set by XA15, cleared by XA16
+);
 CREATE TABLE idp_logout_jti (                    -- replay check of logout tokens
     iss TEXT NOT NULL, jti TEXT NOT NULL, expires_at REAL NOT NULL,
     PRIMARY KEY (iss, jti)
@@ -441,7 +455,8 @@ CREATE TABLE idp_logout_jti (                    -- replay check of logout token
 
 - The migration sets `created_account = 1` on the earliest link of each account that has a `completed` redemption with method `oidc` or `oidc:%`.
 - `connect_auth_db` prunes expired rows of `idp_sessions` and `idp_logout_jti`, as it prunes `oidc_states` now.
-- The secret uses `SecretService` with AAD `claire:idp_client_secret:<entry id>`.
+- The secret uses `SecretService` with AAD `claire:idp_client_secret:<entry id>`. The grant uses AAD `claire:idp_account_grant:<account id>`. Both stay out of support bundles, graph bundles, and logs.
+- Upgrade step of XA17: Claire deletes the claire.db sessions of each account that has a link with `created_account = 1` and no `idp_account_grants` row. The step runs at start and needs no operator action.
 
 **claire.db version 58** (the code is at 57): `ALTER TABLE auth_sessions ADD COLUMN max_expires_at REAL` (NULL: no maximum). `accounts.create_account_session` gets a maximum-age argument; `accounts.validate_session_binding` renews to `min(now + SESSION_TTL, max_expires_at)` when the column is not NULL.
 
@@ -467,9 +482,11 @@ CREATE TABLE idp_logout_jti (                    -- replay check of logout token
 | `POST /api/admin/idp/{id}/check` | administrator | Reads discovery (no cache) and the JWKS with a 10-second limit. Answers: issuer match, the endpoints, `end_session_endpoint`, `backchannel_logout_supported`, `backchannel_logout_session_supported`, the signing algorithms that Claire accepts among `id_token_signing_alg_values_supported`, the JWKS key types, and `secret_configured`. |
 | `GET`, `HEAD`, `POST /invite/complete` | removed | No alias. |
 
+Grant (XA13, XA14): the callback of a signup, and of each sign-in of an account created through that IdP entry, stores the refresh token (or the GitHub access token) in `idp_account_grants`. A signup without a refresh token from a `type = oidc` IdP entry gets the page of XA14 and creates nothing. A linked identity of an account that XA15 suspended: XA16. The scheduler of XA13 runs in the API process lifespan (`server.py`, beside `_account_backup_scheduler`), checks one account at a time, and skips accounts that are not `active`.
+
 Callback for purpose `login`, linked identity of an `active` account: new owner session with the maximum age of XA5, one `idp_sessions` row, `record_identity_login`. `POST /logout`: when the session has an `idp_sessions` row and the IdP entry has an `end_session_endpoint`, answer `303` to that endpoint with `id_token_hint`, `post_logout_redirect_uri`, and `client_id`, and delete the row; else the current `303 /login`. The `Clear-Site-Data` header stays.
 
-Back-channel logout check (OpenID Connect Back-Channel Logout 1.0): signature with the JWKS of the IdP entry (RS256 or ES256), `iss` equals the issuer, `aud` contains the client ID, `iat` present and not more than 5 minutes in the future or past (60-second leeway), `exp` checked when present, `events` contains the key `http://schemas.openid.net/event/backchannel-logout`, no `nonce`, `sid` or `sub` present, `jti` present and not in `idp_logout_jti`. Then XA6. Audit action `idp.backchannel_logout` with detail `provider`, `by` (`sid` or `sub`), `sessions`, `oauth_revoked`.
+Back-channel logout check (OpenID Connect Back-Channel Logout 1.0): signature with the JWKS of the IdP entry (RS256 or ES256), `iss` equals the issuer, `aud` contains the client ID, `iat` present and not more than 5 minutes in the future or past (60-second leeway), `exp` checked when present, `events` contains the key `http://schemas.openid.net/event/backchannel-logout`, no `nonce`, `sid` or `sub` present, `jti` present and not in `idp_logout_jti`. Then the revised XA6 (and the immediate check of XA13 for an account created through the IdP). Audit action `idp.backchannel_logout` with detail `provider`, `by` (`sid` or `sub`), `sessions`, `oauth_revoked`.
 
 XD4 enforcement (XA1, XA2): a helper in `auth_db` answers "the account is managed by IdP entry X" (a link with `created_account = 1` to an IdP entry with `trusted_signup = true`).
 - `POST /login`: after the password matches, a managed account gets `401` with the text "This account signs in through {IdP}" and no session. A wrong password keeps the current single failure text (no account enumeration).
@@ -495,7 +512,7 @@ The step-up surfaces at the base commit: the modal `console-reauth-modal` in `co
 | `display_name` | 1 to 64 characters, the rules of `common.validate_display_name` | `400 invalid_display_name` |
 | `client_id` | not empty, at most 255 characters | `400 invalid_client_id` |
 | `issuer` | `oidc`: absolute `https` URL without query or fragment; `http` only when `CLAIRE_ENVIRONMENT=development`. `github`: empty | `400 invalid_issuer` |
-| `scopes` | list of strings with no space; `oidc` needs `openid` | `400 invalid_scopes` |
+| `scopes` | list of strings with no space; `oidc` needs `openid`, and also `offline_access` when `allow_signup` is true (XA14) | `400 invalid_scopes` |
 | `enabled`, `allow_signup`, `trusted_signup` | JSON booleans; `trusted_signup` needs `allow_signup` | `400 invalid_flags` |
 | `signup_claim`, `signup_claim_values` | both null, or a claim name of 1 to 64 characters and 1 to 20 non-empty strings | `400 invalid_signup_claim` |
 | `hosted_domain`, `tenant_id` | null or a string | `400 invalid_request` |
@@ -521,7 +538,8 @@ Follow `AGENTS.md` (Console UI): server HTML with `console_ui.py`, client HTML w
 - Authentik: blueprint per run: OAuth2/OpenID provider and application `claire`, confidential client, signing key = the self-signed certificate (RS256), a stable subject mode, scopes `openid email profile` with `groups` in the ID token, back-channel logout to the Claire URL if the pinned release supports it, users `alice` and `bob`.
 - Issuers on `127.0.0.1` ports; containers reach Claire through `host.docker.internal:host-gateway`; Claire runs in the test under uvicorn on `127.0.0.1` so that back-channel logout can reach it.
 - Login drivers without a browser: Keycloak HTML form; Authentik flow executor API (`/api/v3/flows/executor/<slug>/`).
-- Record in Section 5 of this document: the ID token claims of each IdP, `sid` and `auth_time` presence, which IdP events send a logout token with `sid` and which with `sub` only (XA6), `max_age` support in Authentik, end-session behavior and `post_logout_redirect_uri` support, `email_verified`.
+- Configure offline access: Keycloak client scope `offline_access` for the client and the `offline_access` role for the users (default roles); Authentik scope mapping `offline_access` on the provider.
+- Record in Section 5 of this document: the ID token claims of each IdP, `sid` and `auth_time` presence, which IdP events send a logout token with `sid` and which with `sub` only (XA6), `max_age` support in Authentik, end-session behavior and `post_logout_redirect_uri` support, `email_verified`, and for disable and delete of a person in each IdP: the refresh result (`invalid_grant` or another), and whether the IdP sends a logout token.
 
 ### 12.7 Tests
 
@@ -532,8 +550,8 @@ Repository rule: unit tests only for interfaces between modules, I/O, and calls 
 | `tests/test_auth_db.py` | v8 migration (also from v7 data with an `oidc` redemption), secret store round trip, one-time import, prune of the new tables. |
 | `tests/test_schema_v58.py` (new) | claire.db v58 migration and the capped renewal. |
 | `tests/test_oidc_core.py` | Logout token check (`cryptography`), discovery issuer mismatch, strict `email_verified`, the HS256 message, `auth_time` and `sid` exposure. |
-| `tests/test_oidc_flow.py` | Route interface: invitation signup through the cookie, trusted signup with matching and not matching filter, form error shown again, step-up through the IdP (`auth_time` too old fails), back-channel logout by `sid` and by `sub` (sessions deleted; OAuth tokens revoked only by `sub`), RP-initiated logout answer, maximum age, the XD4 refusals (login, reauth, password change, unlink), purge clean-up, entry checks and `confirm_orphans`, secret set and remove. Replace the `/invite/complete` cases. |
-| `tests/test_idp_docker.py` (new, E2E) | With the real IdPs of Section 12.6: trusted signup (alice accepted, bob refused by the filter), invitation signup, second sign-in by SSO, step-up with `prompt=login`, back-channel logout by `sid` and by `sub`, RP-initiated logout URL, for Keycloak and Authentik. |
+| `tests/test_oidc_flow.py` | Route interface: the check of XA13 with a mock IdP (`invalid_grant` suspends; a network error changes nothing; an administrator suspension does not return by XA16), the refusal of XA14, the upgrade step of XA17, invitation signup through the cookie, trusted signup with matching and not matching filter, form error shown again, step-up through the IdP (`auth_time` too old fails), back-channel logout by `sid` and by `sub` (sessions deleted; OAuth tokens revoked only by `sub`), RP-initiated logout answer, maximum age, the XD4 refusals (login, reauth, password change, unlink), purge clean-up, entry checks and `confirm_orphans`, secret set and remove. Replace the `/invite/complete` cases. |
+| `tests/test_idp_docker.py` (new, E2E) | With the real IdPs of Section 12.6: trusted signup (alice accepted, bob refused by the filter), invitation signup, second sign-in by SSO, step-up with `prompt=login`, back-channel logout by `sid` and by `sub`, RP-initiated logout URL, and removal: disable alice in the IdP, run the check, then the account is `suspended` and her session, OAuth token, and API calls are refused; enable alice and sign in, then the account is `active` again; delete alice, then the check suspends the account. For Keycloak and Authentik. |
 | `e2e/idp_console.spec.js` (new, Playwright) | `/admin/idp` add, edit, secret set (value never shown again), trusted signup and filter; `/account/security` of a managed account; the step-up dialog with an IdP button for an account with no password; `/auth/oidc/signup` error shown on the form. Seed through `e2e/seed_db.py`. |
 | Contracts | `tests/test_route_surface_contract.py`, `tests/test_console_ui_contract.py`, `e2e/console_ui_consistency.spec.js`, the i18n catalog tests. |
 
@@ -541,6 +559,6 @@ Run Playwright only through `scripts/e2e.sh` (for example `CLAIRE_E2E_RUNNER=sys
 
 ### 12.8 Documents to Update with the Code
 
-- `ACCOUNTS.md`: §1 file map, §5.2 (logout, managed accounts), §5.3 (IdP step-up, the `PUT /api/admin/idp` step-up), §5.9 (`/admin/idp` without prototypes), §8 (auth.db version 8), §9 (audit actions `idp.secret_set`, `idp.secret_clear`, `identity.signup`, `identity.unlink`, `idp.backchannel_logout`), §10 (rewrite with the setup steps for Keycloak and Authentik from Section 12.6, including the WAF or CDN rule that lets the IdP server post to `/auth/oidc/{id}/backchannel-logout` without a browser challenge), §12 tests.
+- `ACCOUNTS.md`: §1 file map, §2 (suspension by the IdP check: XA15, XA16), §5.2 (logout, managed accounts), §5.3 (IdP step-up, the `PUT /api/admin/idp` step-up), §5.9 (`/admin/idp` without prototypes), §8 (auth.db version 8), §9 (audit actions `idp.secret_set`, `idp.secret_clear`, `identity.signup`, `identity.unlink`, `idp.backchannel_logout`), §10 (rewrite with the setup steps for Keycloak and Authentik from Section 12.6, including the WAF or CDN rule that lets the IdP server post to `/auth/oidc/{id}/backchannel-logout` without a browser challenge), §12 tests.
 - `SCHEMA_VERSIONING.md` (claire.db 58, auth.db 8), `ENVIRONMENT_VARIABLES.md` (`CLAIRE_OIDC_<ID>_CLIENT_SECRET` read only by the one-time import), `IMPLEMENTATION_STATUS.md` (known limit 1 ends), `GLOSSARY.md` (IdP entry, external identity).
 - This document: status, Section 5 facts from XI7, Section 11 diagrams to the new flows.
