@@ -229,7 +229,7 @@ v14는 물리적으로 분리되어 있던 멀티 데이터베이스(`themes/*/c
 
 ### 별도 저장소: `data/auth/auth.db`
 
-- **[코드]** 계정 비밀과 제어 평면은 지식 DB와 분리된 `data/auth/auth.db`에 있다(`src/claire/store/auth_db.py`). 자체 `meta.schema_version`을 쓰며 현재 값은 `AUTH_DB_SCHEMA_VERSION = 7`다. 이 번호는 위 지식 DB version과 무관하다("v14 불변 규칙"의 보조 저장소 규칙).
+- **[코드]** 계정 비밀과 제어 평면은 지식 DB와 분리된 `data/auth/auth.db`에 있다(`src/claire/store/auth_db.py`). 자체 `meta.schema_version`을 쓰며 현재 값은 `AUTH_DB_SCHEMA_VERSION = 8`다. 이 번호는 위 지식 DB version과 무관하다("v14 불변 규칙"의 보조 저장소 규칙).
   - **v1 (P1/P3)**: 계정 자격증명(`auth_secrets`), 초대(`invitations`, `invitation_redemptions`), 사용량(`account_usage`), 로그인 스로틀(`login_throttle`), 단기 OIDC 상태(`oidc_states`).
   - **v2 (P4)**: `account_usage`에 UTC 일 적재 집행용 `daily_day`·`daily_ingests` 열 추가(설계 §10.3, §13.3).
   - **v3 (P5)**: `oidc_states`에 계정 연결용 `account_id` 열 추가, 외부 IdP 계정 연결 테이블 `account_identities` 연동(설계 §12, §13.3).
@@ -237,7 +237,8 @@ v14는 물리적으로 분리되어 있던 멀티 데이터베이스(`themes/*/c
   - **v5 (Fedify 사이드카 FP1-2)**: 연합 액터 키 테이블 `actor_keys` 추가. 기본 키는 `(account_id, alg)`이고 `account_id` 0은 서버 액터다. `alg`는 `rsa2048`·`ed25519`만 받는다. 개인 키는 `SecretService`가 AAD `actor_key|{account_id}|{alg}`로 암호화한다(`src/claire/store/actor_keys.py`, [FEDERATION.md](FEDERATION.md) §6, `tests/test_actor_keys.py`). 설계 문서는 이 변경을 "auth.db version 4"라고 적었지만, 설계 작성 뒤에 v4가 먼저 쓰여서 코드에서는 v5다.
   - **v6 (key decryption audit, 2026-11-19)**: adds the table `provider_key_decryptions` (primary key `account_id, provider, fingerprint, process, purpose, minute`; `count`, `first_at`, `last_at`) and the index on `last_at`. `CREATE TABLE IF NOT EXISTS` makes it in an older file; no data changes. See [ACCOUNTS.md](ACCOUNTS.md) §5.8.
   - **v7 (PWA notifications PN1, 2026-11-22)**: adds the table `server_key_pairs` (primary key `name`; `public_key`, `private_ciphertext`, `private_nonce`, `key_version`, `created_at`): key pairs of the server that are not actor keys. The row `webpush_vapid` is the VAPID pair of Web Push; `SecretService` encrypts the private key with the additional data `server_key|webpush_vapid`, and the first use makes the row (`store/notifications.py`, [NOTIFICATIONS.md](NOTIFICATIONS.md) §3). `CREATE TABLE IF NOT EXISTS` makes it in an older file; no data changes.
-- **[코드]** 저장된 값이 5보다 크면 다운그레이드로 보고 `RuntimeError`, 1보다 작거나 정수가 아니면 `RuntimeError`다. lineage 표식은 없다.
+  - **v8 (external IdP completion, 2026-11-28)**: adds the column `account_identities.created_account` (1: the IdP signup that created the account made this link) and the tables `idp_client_secrets` (client secret of an IdP entry, encrypted), `idp_sessions` (IdP session record of a browser session: `session_nonce`, `sid`, ID token), `idp_account_grants` (refresh token of an account created through an IdP, encrypted), and `idp_logout_jti` (replay check of logout tokens). `_migrate_v8_identity_created_account` adds the column and, only in that upgrade, sets the flag on the earliest link of each account that has a `completed` redemption with method `oidc` or `oidc:<entry id>`. The other tables come from `CREATE TABLE IF NOT EXISTS`. `connect_auth_db` prunes the expired rows of `idp_sessions` and `idp_logout_jti`. See [ACCOUNTS.md](ACCOUNTS.md) §8 and [EXTERNAL_IDP_LOGIN_COMPLETION_DESIGN.md](../design/EXTERNAL_IDP_LOGIN_COMPLETION_DESIGN.md) Section 12.1.
+- **[코드]** 저장된 값이 `AUTH_DB_SCHEMA_VERSION`보다 크면 다운그레이드로 보고 `RuntimeError`, 1보다 작거나 정수가 아니면 `RuntimeError`다. lineage 표식은 없다.
 - **[코드]** `claire migrate`가 지식 DB보다 먼저 auth.db를 만들거나 맞추고, 서비스 기동도 같은 일을 한다.
 - **[코드]** 예전 연합 스위치 `server_settings.federation`(Fedify 사이드카 FP1-3)은 기존 `server_settings` 테이블의 키 하나라서 claire.db 버전을 올리지 않았다. 2026-11-22에 스위치를 없앴다(연합은 끌 수 없는 고유 기능, 결정 GD4). 스키마는 바뀌지 않았고, 남아 있는 `federation` 행은 읽지 않는다([FEDERATION.md](FEDERATION.md) §7.1).
 

@@ -776,6 +776,69 @@ def test_admin_idp_put_orphan_change_needs_confirmation(test_env):
     assert [p["id"] for p in test_env.client.get("/api/admin/idp").json()["providers"]] == ["github"]
 
 
+def _insert_member(env, username: str, public_id: int) -> int:
+    conn = dbm.connect_existing(env.settings.db_file)
+    try:
+        cur = conn.execute("INSERT INTO accounts (public_id, username, role, status, display_name, profile_public, created_at, activated_at, updated_at) VALUES (?, ?, 'member', 'active', ?, 0, 1000, 1000, 1000)", (public_id, username, username))
+        conn.commit()
+        return int(cur.lastrowid)
+    finally:
+        conn.close()
+
+
+def _link_and_password(env, account_id: int, sub: str) -> None:
+    auth_conn = auth_db.connect_auth_db(auth_db.auth_db_path(env.settings.data_dir))
+    try:
+        auth_db.link_account_identity(auth_conn, iss="https://accounts.google.com", sub=sub, account_id=account_id, provider_id="google")
+        auth_db.set_password(auth_conn, account_id, MEMBER_PASSWORD, username=None)
+    finally:
+        auth_conn.close()
+
+
+def _sign_in_rows(env) -> set[int]:
+    auth_conn = auth_db.connect_auth_db(auth_db.auth_db_path(env.settings.data_dir))
+    try:
+        return auth_db.list_sign_in_account_ids(auth_conn)
+    finally:
+        auth_conn.close()
+
+
+def test_purge_deletes_the_links_and_the_password_of_the_account(test_env):
+    """XI2 (XF2): after a purge, auth.db holds no link and no password of the account, so the same IdP identity is free again."""
+    purged_id = _insert_member(test_env, "purge_me", 222222201)
+    kept_id = _insert_member(test_env, "keep_me", 222222202)
+    _link_and_password(test_env, purged_id, "sub-purged")
+    _link_and_password(test_env, kept_id, "sub-kept")
+    _login_admin(test_env)
+
+    resp = test_env.client.patch("/api/admin/accounts", json={"username": "purge_me", "action": "purge"}, headers=_SAME_ORIGIN)
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["account"]["status"] == "purged"
+    assert _sign_in_rows(test_env) == {1, kept_id}
+
+
+def test_start_deletes_the_sign_in_rows_of_purged_accounts(test_env):
+    """XI2: a purge of an earlier version left the rows in auth.db. The start step deletes them and keeps the rows of other accounts."""
+    from claire.api.accounts_routes import clean_purged_account_sign_in_rows
+
+    purged_id = _insert_member(test_env, "old_purge", 222222203)
+    suspended_id = _insert_member(test_env, "suspended_one", 222222204)
+    _link_and_password(test_env, purged_id, "sub-old-purged")
+    _link_and_password(test_env, suspended_id, "sub-suspended")
+    conn = dbm.connect_existing(test_env.settings.db_file)
+    try:
+        # The store purge alone does not write auth.db: this is the state that an earlier version left.
+        store = accounts_store.AccountStore(conn)
+        store.purge(purged_id, data_dir=test_env.settings.data_dir, skip_federated_delete=True)
+        store.suspend(suspended_id)
+    finally:
+        conn.close()
+
+    assert clean_purged_account_sign_in_rows(test_env.settings.db_file, test_env.settings.data_dir) == 1
+    assert _sign_in_rows(test_env) == {1, suspended_id}
+    assert clean_purged_account_sign_in_rows(test_env.settings.db_file, test_env.settings.data_dir) == 0
+
+
 # 8. E2E complete user lifecycle ------------------------------------------------
 
 

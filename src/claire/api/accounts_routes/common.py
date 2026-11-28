@@ -141,6 +141,30 @@ def prepare_auth_db(data_dir: Path | str) -> int:
         conn.close()
 
 
+def clean_purged_account_sign_in_rows(db_file: Path | str, data_dir: Path | str) -> int:
+    """Delete the auth.db sign-in rows (links, password, IdP session records, IdP grant) of each account that claire.db holds as `purged`. Return the number of such accounts.
+
+    A purge deletes these rows (`admin.py`). This start step completes a purge of an earlier version, or a purge that stopped between the two databases. It needs no operator action.
+    """
+    auth_conn = auth_db.connect_auth_db(auth_db.auth_db_path(data_dir))
+    try:
+        candidates = auth_db.list_sign_in_account_ids(auth_conn)
+        if not candidates:
+            return 0
+        conn = dbm.connect_existing(Path(db_file), readonly=True)
+        try:
+            purged = [int(r[0]) for r in conn.execute("SELECT id FROM accounts WHERE status = 'purged'") if int(r[0]) in candidates]
+        finally:
+            conn.close()
+        for account_id in purged:
+            auth_db.delete_account_sign_in_rows(auth_conn, account_id)
+        if purged:
+            _log.info("Deleted the sign-in rows of %d purged account(s) from auth.db", len(purged))
+        return len(purged)
+    finally:
+        auth_conn.close()
+
+
 # --- DB ----------------------------------------------------------------------
 
 

@@ -747,6 +747,8 @@ def routes(ctx: AccountsContext) -> list[Route]:
                     from .features import purge_account_features
 
                     purge_account_features(auth_conn, target.id, data_dir=ctx.data_dir or data_dir)
+                    # The links, the password, and the IdP records of the account go too, so the same IdP identity can sign up again and (iss, sub) does not stay (external IdP completion design XI2).
+                    auth_db.delete_account_sign_in_rows(auth_conn, target.id)
                     auth_db.record_admin_audit(
                         auth_conn,
                         actor_account_id=principal.account_id,

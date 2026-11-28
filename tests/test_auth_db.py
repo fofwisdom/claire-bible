@@ -63,7 +63,7 @@ def test_schema_creates_all_tables_and_is_idempotent(conn):
     adb.init_auth_db(conn)
     assert [tuple(r) for r in _schema_snapshot(conn)] == before
     rows = conn.execute("SELECT value FROM meta WHERE key='schema_version'").fetchall()
-    assert [r[0] for r in rows] == [str(adb.AUTH_DB_SCHEMA_VERSION)] == ["7"]
+    assert [r[0] for r in rows] == [str(adb.AUTH_DB_SCHEMA_VERSION)] == ["8"]
 
 
 def test_reconnect_keeps_data(tmp_path, fast_scrypt):
@@ -657,3 +657,80 @@ def test_idp_providers_load_and_save(tmp_path, monkeypatch):
     assert loaded[0].secret_configured is True
     assert loaded[0].client_secret == "super-secret-key"
 
+
+
+# --- version 8: IdP completion (EXTERNAL_IDP_LOGIN_COMPLETION_DESIGN.md Section 12.1) ---
+
+_V7_IDENTITIES_SQL = """
+CREATE TABLE account_identities (
+    iss TEXT NOT NULL, sub TEXT NOT NULL,
+    account_id INTEGER NOT NULL, provider_id TEXT NOT NULL,
+    linked_at REAL NOT NULL, last_login_at REAL,
+    PRIMARY KEY (iss, sub)
+);
+"""
+
+
+def test_v8_migration_from_v7_data_flags_the_link_of_an_idp_signup(tmp_path):
+    """The upgrade adds `created_account` and sets it on the earliest link of each account that an `oidc` redemption created. A second connection does not set it again."""
+    path = adb.auth_db_path(tmp_path)
+    conn = adb.connect_auth_db(path)
+    try:
+        # Make the version 7 form of the table, with data.
+        conn.executescript("DROP TABLE account_identities; DROP TABLE idp_sessions; DROP TABLE idp_client_secrets; DROP TABLE idp_account_grants; DROP TABLE idp_logout_jti;" + _V7_IDENTITIES_SQL)
+        conn.execute("UPDATE meta SET value='7' WHERE key='schema_version'")
+        conn.execute("INSERT INTO invitations (id, public_id, code_hmac, code_ciphertext, code_nonce, key_version, created_by, created_at, expires_at, max_uses) VALUES (1, 1001, 'h', x'00', x'00', 1, 1, ?, ?, 5)", (T0, T0 + 3600))
+        # Account 2: IdP signup (old method name), then a second link. Account 3: IdP signup with the new method name. Account 4: local signup, then a link. Account 5: a failed IdP redemption.
+        for account_id, method, status in ((2, "oidc", "completed"), (3, "oidc:keycloak", "completed"), (4, "local", "completed"), (5, "oidc", "failed")):
+            conn.execute("INSERT INTO invitation_redemptions (invitation_id, account_id, method, status, started_at, finished_at) VALUES (1, ?, ?, ?, ?, ?)", (account_id, method, status, T0, T0))
+        for iss, sub, account_id, linked_at in (("https://idp", "a2-first", 2, T0), ("https://github.com", "a2-second", 2, T0 + 50), ("https://idp", "a3", 3, T0), ("https://idp", "a4", 4, T0), ("https://idp", "a5", 5, T0)):
+            conn.execute("INSERT INTO account_identities (iss, sub, account_id, provider_id, linked_at) VALUES (?, ?, ?, 'keycloak', ?)", (iss, sub, account_id, linked_at))
+        conn.commit()
+    finally:
+        conn.close()
+
+    conn = adb.connect_auth_db(path)
+    try:
+        assert conn.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()[0] == "8"
+        flags = {r[0]: r[1] for r in conn.execute("SELECT sub, created_account FROM account_identities")}
+        assert flags == {"a2-first": 1, "a2-second": 0, "a3": 1, "a4": 0, "a5": 0}
+        names = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        assert {"idp_client_secrets", "idp_sessions", "idp_account_grants", "idp_logout_jti"} <= names
+        # The flag of old data is set one time only: a change after the upgrade stays.
+        conn.execute("UPDATE account_identities SET created_account = 0 WHERE sub = 'a3'")
+        conn.commit()
+    finally:
+        conn.close()
+    conn = adb.connect_auth_db(path)
+    try:
+        assert conn.execute("SELECT created_account FROM account_identities WHERE sub = 'a3'").fetchone()[0] == 0
+    finally:
+        conn.close()
+
+
+def _insert_idp_session(conn, nonce: str, account_id: int, *, expires_at: float) -> None:
+    conn.execute("INSERT INTO idp_sessions (session_nonce, account_id, provider_id, iss, sub, sid, id_token, created_at, expires_at) VALUES (?, ?, 'keycloak', 'https://idp', 'sub', 'sid', 'token', ?, ?)", (nonce, account_id, T0, expires_at))
+
+
+def test_prune_of_expired_idp_rows(conn):
+    _insert_idp_session(conn, "old", 2, expires_at=T0 - 1)
+    _insert_idp_session(conn, "live", 2, expires_at=T0 + 100)
+    conn.execute("INSERT INTO idp_logout_jti (iss, jti, expires_at) VALUES ('https://idp', 'old', ?), ('https://idp', 'live', ?)", (T0 - 1, T0 + 100))
+    conn.commit()
+    assert adb.prune_expired_idp_rows(conn, now=T0) == 2
+    assert [r[0] for r in conn.execute("SELECT session_nonce FROM idp_sessions")] == ["live"]
+    assert [r[0] for r in conn.execute("SELECT jti FROM idp_logout_jti")] == ["live"]
+
+
+def test_delete_account_sign_in_rows_removes_only_that_account(conn, fast_scrypt):
+    for account_id in (2, 3):
+        adb.set_password(conn, account_id, "CorrectHorse#2026", username=None)
+        adb.link_account_identity(conn, iss="https://idp", sub=f"sub-{account_id}", account_id=account_id, provider_id="keycloak", now=T0)
+        _insert_idp_session(conn, f"nonce-{account_id}", account_id, expires_at=T0 + 100)
+        conn.execute("INSERT INTO idp_account_grants (account_id, provider_id, iss, sub, ciphertext, nonce, key_version, updated_at) VALUES (?, 'keycloak', 'https://idp', 'sub', x'00', x'00', 1, ?)", (account_id, T0))
+    conn.commit()
+    assert adb.list_sign_in_account_ids(conn) == {2, 3}
+    assert adb.delete_account_sign_in_rows(conn, 2) == {"account_identities": 1, "account_passwords": 1, "idp_sessions": 1, "idp_account_grants": 1}
+    assert adb.list_sign_in_account_ids(conn) == {3}
+    assert adb.find_account_identity(conn, iss="https://idp", sub="sub-2") is None
+    assert adb.has_password(conn, 3) is True

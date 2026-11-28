@@ -90,7 +90,7 @@ from ..store.public_index import SqlitePublicIndexStore
 from ..store.queries import theme_summary
 from ..store.legacy_hosts import SqliteLegacyHostDirectory
 from ..store.knowledge_base import KnowledgeBaseInfo, KnowledgeBaseManager, KnowledgeBaseNotFound, get_kb_manager
-from .accounts_routes import build_account_routes, prepare_auth_db, prepare_client_db
+from .accounts_routes import build_account_routes, clean_purged_account_sign_in_rows, prepare_auth_db, prepare_client_db
 from .accounts_routes import common as accounts_common
 from .accounts_routes.common import same_origin
 from . import public_kb_routes
@@ -256,6 +256,8 @@ def create_app(
         conn.close()
     # auth.db(설계 §13.3)도 요청을 받기 전에 준비하고 지난 로그인 실패 기록을 정리한다.
     prepare_auth_db(s.data_dir)
+    # A purged account keeps no link, password, or IdP record in auth.db (external IdP completion design XI2).
+    clean_purged_account_sign_in_rows(s.db_file, s.data_dir)
     # client.db (DATA_STORE_LAYOUT_DESIGN.md, RD27): the communication data of accounts. init_db above already moved the feed tables of version 21 into it.
     prepare_client_db(s.db_file)
 

@@ -39,7 +39,7 @@ from .secrets import SecretDecryptionError, SecretService, get_secret_service
 # v5 (Fedify sidecar FP1-2): adds ``actor_keys`` (federation actor key pairs, ``store/actor_keys.py``). The design document names this change "auth.db version 4" because it was written before v4 was used.
 # v6 (key decryption audit, owner decision 2026-11-19): adds ``provider_key_decryptions`` (one row for each minute, account, key, process, and purpose; kept 31 days, ``store/provider_keys.py``).
 # v7 (PWA notifications PN1, 2026-11-22): adds ``server_key_pairs`` (key pairs of the server that are not actor keys; the first is the VAPID pair of Web Push, ``store/notifications.py``).
-AUTH_DB_SCHEMA_VERSION = 7
+AUTH_DB_SCHEMA_VERSION = 8
 AUTH_DB_RELATIVE_PATH = Path("auth") / "auth.db"
 
 # §8.5 scrypt 매개변수. n=2^15, r=8이면 128·n·r = 32MiB이므로 hashlib 기본 maxmem(32MiB)으로는
@@ -110,6 +110,7 @@ def connect_auth_db(path: Path | str) -> sqlite3.Connection:
         init_auth_db(conn)
         prune_stale_redemptions(conn)
         prune_stale_oidc_states(conn)
+        prune_expired_idp_rows(conn)
         from .provider_keys import prune_key_decryptions
 
         prune_key_decryptions(conn)
@@ -137,6 +138,7 @@ def init_auth_db(conn: sqlite3.Connection) -> None:
         _migrate_v2_account_usage_daily(conn)
         _migrate_v3_oidc_states_account_id(conn)
         _migrate_v6_provider_key_model_prefs(conn)
+        _migrate_v8_identity_created_account(conn)
         conn.execute(
             "INSERT OR IGNORE INTO meta(key, value) VALUES ('schema_version', ?)",
             (str(AUTH_DB_SCHEMA_VERSION),),
@@ -180,6 +182,24 @@ def _migrate_v3_oidc_states_account_id(conn: sqlite3.Connection) -> None:
     for name, decl in _OIDC_STATES_V3_COLUMNS:
         if name not in existing:
             conn.execute(f"ALTER TABLE oidc_states ADD COLUMN {name} {decl}")
+
+
+def _migrate_v8_identity_created_account(conn: sqlite3.Connection) -> None:
+    """Add `account_identities.created_account` (version 8, completion design XA1) and the index on it. The step is idempotent.
+
+    Only the upgrade that adds the column sets the flag for old data: the earliest link of each account that has a `completed` redemption with method `oidc` or `oidc:<entry id>` is the link that the IdP signup made.
+    """
+    existing = {str(r[1]) for r in conn.execute("PRAGMA table_info(account_identities)")}
+    if "created_account" in existing:
+        return
+    conn.execute("ALTER TABLE account_identities ADD COLUMN created_account INTEGER NOT NULL DEFAULT 0")
+    conn.execute(
+        """
+        UPDATE account_identities SET created_account = 1
+        WHERE account_id IN (SELECT account_id FROM invitation_redemptions WHERE status = 'completed' AND account_id IS NOT NULL AND (method = 'oidc' OR method LIKE 'oidc:%'))
+          AND rowid = (SELECT o.rowid FROM account_identities o WHERE o.account_id = account_identities.account_id ORDER BY o.linked_at ASC, o.rowid ASC LIMIT 1)
+        """
+    )
 
 
 # --- 로컬 비밀번호 ----------------------------------------------------------------
@@ -467,7 +487,34 @@ CREATE TABLE IF NOT EXISTS account_identities (
     iss TEXT NOT NULL, sub TEXT NOT NULL,
     account_id INTEGER NOT NULL, provider_id TEXT NOT NULL,
     linked_at REAL NOT NULL, last_login_at REAL,
+    created_account INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (iss, sub)
+);
+CREATE TABLE IF NOT EXISTS idp_client_secrets (
+    provider_id TEXT PRIMARY KEY,
+    ciphertext BLOB NOT NULL, nonce BLOB NOT NULL, key_version INTEGER NOT NULL,
+    updated_at REAL NOT NULL
+);
+CREATE TABLE IF NOT EXISTS idp_sessions (
+    session_nonce TEXT PRIMARY KEY,
+    account_id INTEGER NOT NULL, provider_id TEXT NOT NULL,
+    iss TEXT NOT NULL, sub TEXT NOT NULL, sid TEXT,
+    id_token TEXT NOT NULL,
+    created_at REAL NOT NULL, expires_at REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_idp_sessions_sid ON idp_sessions(provider_id, sid);
+CREATE INDEX IF NOT EXISTS idx_idp_sessions_account ON idp_sessions(account_id);
+CREATE TABLE IF NOT EXISTS idp_account_grants (
+    account_id INTEGER PRIMARY KEY,
+    provider_id TEXT NOT NULL, iss TEXT NOT NULL, sub TEXT NOT NULL,
+    ciphertext BLOB NOT NULL, nonce BLOB NOT NULL, key_version INTEGER NOT NULL,
+    updated_at REAL NOT NULL,
+    last_check_at REAL, last_check_result TEXT,
+    suspended_by_idp_at REAL
+);
+CREATE TABLE IF NOT EXISTS idp_logout_jti (
+    iss TEXT NOT NULL, jti TEXT NOT NULL, expires_at REAL NOT NULL,
+    PRIMARY KEY (iss, jti)
 );
 CREATE TABLE IF NOT EXISTS account_provider_keys (
     id TEXT PRIMARY KEY, account_id INTEGER NOT NULL, provider TEXT NOT NULL,
@@ -1471,6 +1518,36 @@ def list_account_identities(
         )
         for r in rows
     ]
+
+
+def prune_expired_idp_rows(conn: sqlite3.Connection, *, now: float | None = None) -> int:
+    """Delete the expired rows of `idp_sessions` and `idp_logout_jti`. Return the number of deleted rows."""
+    ts = time.time() if now is None else now
+    with conn:
+        sessions = conn.execute("DELETE FROM idp_sessions WHERE expires_at <= ?", (ts,))
+        jti = conn.execute("DELETE FROM idp_logout_jti WHERE expires_at <= ?", (ts,))
+    return int(sessions.rowcount) + int(jti.rowcount)
+
+
+# The tables that hold sign-in data of one account. A purge deletes the rows of the account in each of them (completion design XI2, finding XF2).
+_ACCOUNT_SIGN_IN_TABLES: tuple[str, ...] = ("account_identities", "account_passwords", "idp_sessions", "idp_account_grants")
+
+
+def delete_account_sign_in_rows(conn: sqlite3.Connection, account_id: int) -> dict[str, int]:
+    """Delete the links, the password, the IdP session records, and the IdP grant of one account. Return the number of deleted rows for each table."""
+    deleted: dict[str, int] = {}
+    with conn:
+        for table in _ACCOUNT_SIGN_IN_TABLES:
+            deleted[table] = int(conn.execute(f"DELETE FROM {table} WHERE account_id = ?", (account_id,)).rowcount)
+    return deleted
+
+
+def list_sign_in_account_ids(conn: sqlite3.Connection) -> set[int]:
+    """Return each account ID that has a row in one of the sign-in tables."""
+    account_ids: set[int] = set()
+    for table in _ACCOUNT_SIGN_IN_TABLES:
+        account_ids.update(int(r[0]) for r in conn.execute(f"SELECT DISTINCT account_id FROM {table}"))
+    return account_ids
 
 
 def count_linked_accounts_by_provider(conn: sqlite3.Connection) -> dict[str, int]:
