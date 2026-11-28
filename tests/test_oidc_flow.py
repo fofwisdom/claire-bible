@@ -138,6 +138,7 @@ def test_login_with_linked_identity_succeeds(test_env):
             sub="google_sub_101",
             account_id=1,
             provider_id="google",
+            created_account=False,
         )
     finally:
         auth_conn.close()
@@ -322,6 +323,7 @@ def test_unlink_identity_and_last_credential_safety(test_env):
             sub="sub_to_unlink",
             account_id=1,
             provider_id="google",
+            created_account=False,
         )
     finally:
         auth_conn.close()
@@ -354,6 +356,7 @@ def test_unlink_identity_and_last_credential_safety(test_env):
             sub="only_credential_sub",
             account_id=member_id,
             provider_id="google",
+            created_account=False,
         )
     finally:
         auth_conn.close()
@@ -791,8 +794,8 @@ def test_admin_idp_put_orphan_change_needs_confirmation(test_env):
     """XI1: a change that leaves links without an IdP entry for their issuer (removal, or a change of issuer or type) needs `confirm_orphans`."""
     auth_conn = auth_db.connect_auth_db(auth_db.auth_db_path(test_env.settings.data_dir))
     try:
-        auth_db.link_account_identity(auth_conn, iss="https://accounts.google.com", sub="google_sub_orphan", account_id=1, provider_id="google")
-        auth_db.link_account_identity(auth_conn, iss="https://github.com", sub="4242", account_id=1, provider_id="github")
+        auth_db.link_account_identity(auth_conn, iss="https://accounts.google.com", sub="google_sub_orphan", account_id=1, provider_id="google", created_account=False)
+        auth_db.link_account_identity(auth_conn, iss="https://github.com", sub="4242", account_id=1, provider_id="github", created_account=False)
     finally:
         auth_conn.close()
     _login_admin(test_env)
@@ -845,7 +848,7 @@ def _insert_member(env, username: str, public_id: int) -> int:
 def _link_and_password(env, account_id: int, sub: str) -> None:
     auth_conn = auth_db.connect_auth_db(auth_db.auth_db_path(env.settings.data_dir))
     try:
-        auth_db.link_account_identity(auth_conn, iss="https://accounts.google.com", sub=sub, account_id=account_id, provider_id="google")
+        auth_db.link_account_identity(auth_conn, iss="https://accounts.google.com", sub=sub, account_id=account_id, provider_id="google", created_account=False)
         auth_db.set_password(auth_conn, account_id, MEMBER_PASSWORD, username=None)
     finally:
         auth_conn.close()
@@ -1228,6 +1231,11 @@ def test_concurrent_oidc_invite_duplicate_identity_returns_409_and_rolls_back_ac
     try:
         rows = conn.execute("SELECT id, username FROM accounts WHERE username IN ('dupid_a', 'dupid_b')").fetchall()
         assert len(rows) == 1
+        check_auth = auth_db.connect_auth_db(auth_db.auth_db_path(test_env.settings.data_dir))
+        try:
+            assert auth_db.find_account_identity(check_auth, iss="https://accounts.google.com", sub="shared_dup_sub").account_id == int(rows[0]["id"])
+        finally:
+            check_auth.close()
         kb_rows = conn.execute("SELECT id FROM knowledge_bases WHERE account_id = ?", (int(rows[0]["id"]),)).fetchall()
         assert len(kb_rows) == 1
         all_kbs = conn.execute("SELECT kb.id FROM knowledge_bases kb LEFT JOIN accounts a ON a.id = kb.account_id WHERE kb.account_id IS NOT NULL AND a.id IS NULL").fetchall()
@@ -1246,30 +1254,49 @@ def _signup_token(env, invitation_id: int, sub: str) -> str:
     return create_signup_token(ctx, invitation_id=invitation_id, provider_id="google", iss="https://accounts.google.com", sub=sub, email=None, display_name="Signup Person")
 
 
+class _FailingCommit(sqlite3.Connection):
+    """A claire.db connection whose commit fails, as a disk error does: the transaction rolls back."""
+
+    def commit(self) -> None:
+        self.rollback()
+        raise sqlite3.OperationalError("disk I/O error")
+
+
 def test_idp_signup_writes_the_link_after_the_account_commit(test_env, monkeypatch):
-    """XI3 (XF3, XF13): a failed claire.db commit leaves no link and gives the invitation use back. A good signup marks the link as the origin link and records the method `oidc:<entry id>`."""
+    """XI3 (XF3, XF13): a failed claire.db commit leaves no link, no account, and gives the invitation use back. A good signup marks the link as the origin link and records the method `oidc:<entry id>`."""
     auth_conn = auth_db.connect_auth_db(auth_db.auth_db_path(test_env.settings.data_dir))
     try:
         inv = auth_db.create_invitation(auth_conn, max_uses=1, expires_in=3600, created_by=1)
     finally:
         auth_conn.close()
-    headers = {**_SAME_ORIGIN, "Accept": "application/json"}
+    real_create = accounts_store.create_member_account
 
-    def _fail_commit(conn, **kwargs):
-        raise sqlite3.OperationalError("disk I/O error")
+    def _create_with_failing_commit(conn, **kwargs):
+        # The real function runs, with all its SQL. Only the commit of claire.db fails.
+        failing_conn = sqlite3.connect(test_env.settings.db_file, factory=_FailingCommit, timeout=30.0)
+        failing_conn.row_factory = sqlite3.Row
+        try:
+            return real_create(failing_conn, **kwargs)
+        finally:
+            failing_conn.close()
 
     with monkeypatch.context() as patched:
-        patched.setattr(accounts_store, "create_member_account", _fail_commit)
+        patched.setattr(accounts_store, "create_member_account", _create_with_failing_commit)
         failing = TestClient(test_env.app, base_url=PUBLIC_URL, raise_server_exceptions=False)
         resp_fail = _post_signup(failing, _signup_token(test_env, inv.id, "xi3_sub"), {"username": "xi3_person", "display_name": "XI3"})
     assert resp_fail.status_code == 500
 
     auth_conn = auth_db.connect_auth_db(auth_db.auth_db_path(test_env.settings.data_dir))
     try:
-        assert auth_db.find_account_identity(auth_conn, iss="https://accounts.google.com", sub="xi3_sub") is None
+        assert auth_conn.execute("SELECT COUNT(*) FROM account_identities WHERE sub = 'xi3_sub'").fetchone()[0] == 0
         assert auth_db.get_invitation_by_id(auth_conn, inv.id).uses_count == 0
     finally:
         auth_conn.close()
+    conn = dbm.connect_existing(test_env.settings.db_file)
+    try:
+        assert accounts_store.AccountStore(conn).find_by_username("xi3_person") is None
+    finally:
+        conn.close()
 
     resp_ok = _post_signup(test_env.client, _signup_token(test_env, inv.id, "xi3_sub"), {"username": "xi3_person", "display_name": "XI3"})
     assert resp_ok.status_code == 200, resp_ok.text
@@ -1383,3 +1410,46 @@ def test_invitation_page_has_one_button_for_each_idp_entry_that_permits_signup(t
     page = test_env.client.get("/invite/BTNCDE2K")
     assert page.status_code == 200
     assert "data-invite-idp" not in page.text
+
+
+def test_idp_signup_link_conflict_keeps_its_answer_when_the_account_delete_fails(test_env, monkeypatch, caplog):
+    """XI3: on a link conflict after the account commit, the answer stays 409 also when the delete of the new account fails, and the log names the account that stays."""
+    auth_conn = auth_db.connect_auth_db(auth_db.auth_db_path(test_env.settings.data_dir))
+    try:
+        inv = auth_db.create_invitation(auth_conn, max_uses=2, expires_in=3600, created_by=1)
+    finally:
+        auth_conn.close()
+    real_create = accounts_store.create_member_account
+
+    def _create_then_other_signup_links(conn, **kwargs):
+        # Another signup with the same identity writes its link between the check and the account commit of this signup.
+        new_account = real_create(conn, **kwargs)
+        other = auth_db.connect_auth_db(auth_db.auth_db_path(test_env.settings.data_dir))
+        try:
+            auth_db.link_account_identity(other, iss="https://accounts.google.com", sub="xi3_race_sub", account_id=1, provider_id="google", created_account=False)
+        finally:
+            other.close()
+        return new_account
+
+    def _discard_fails(conn, new_account):
+        raise sqlite3.OperationalError("database is locked")
+
+    monkeypatch.setattr(accounts_store, "create_member_account", _create_then_other_signup_links)
+    monkeypatch.setattr(accounts_store, "discard_new_member_account", _discard_fails)
+    with caplog.at_level("ERROR", logger="claire.api.idp"):
+        resp = _post_signup(test_env.client, _signup_token(test_env, inv.id, "xi3_race_sub"), {"username": "xi3_racer", "display_name": "Racer"})
+    assert resp.status_code == 409
+    assert resp.json()["error"] == "identity_already_linked"
+    conn = dbm.connect_existing(test_env.settings.db_file)
+    try:
+        stays = accounts_store.AccountStore(conn).find_by_username("xi3_racer")
+    finally:
+        conn.close()
+    assert stays is not None
+    assert f"account {stays.id}" in caplog.text
+    auth_conn = auth_db.connect_auth_db(auth_db.auth_db_path(test_env.settings.data_dir))
+    try:
+        assert auth_db.find_account_identity(auth_conn, iss="https://accounts.google.com", sub="xi3_race_sub").account_id == 1
+        assert auth_db.get_invitation_by_id(auth_conn, inv.id).uses_count == 0
+    finally:
+        auth_conn.close()

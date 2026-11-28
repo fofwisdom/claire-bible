@@ -540,7 +540,7 @@ def collect_auth_db(settings: Any, *, now: float, since: float) -> tuple[dict[st
         _guard(report, "row_counts", warnings, code, lambda: _row_counts(conn))
         _guard(report, "telegram_bots", warnings, code, lambda: _telegram_bots(conn))
         _guard(report, "backup_policies", warnings, code, lambda: _backup_policies(conn))
-        _guard(report, "invitation_redemptions", warnings, code, lambda: _status_summary(conn, "invitation_redemptions", status="status", time_column="started_at", group=("method",)))
+        _guard(report, "invitation_redemptions", warnings, code, lambda: _redemption_summary(conn))
         _guard(report, "login_throttle", warnings, code, lambda: _login_throttle(conn, now))
         _guard(report, "admin_audit_in_period", warnings, code, lambda: _admin_audit(conn, since))
     finally:
@@ -574,6 +574,26 @@ def _login_throttle(conn: sqlite3.Connection, now: float) -> Any:
     # The key of a row is an address or a user name: only counts.
     row = conn.execute("SELECT COUNT(*), SUM(CASE WHEN retry_after > ? THEN 1 ELSE 0 END), MAX(failures) FROM login_throttle", (now,)).fetchone()
     return {"rows": int(row[0]), "locked_now": int(row[1] or 0), "max_failures": row[2]}
+
+
+def _redemption_summary(conn: sqlite3.Connection) -> dict[str, Any]:
+    """Invitation redemptions by status and method kind. The stored method of an IdP signup is `oidc:<IdP entry ID>`; the bundle keeps only the kind `oidc`, so no IdP entry ID goes into a support bundle."""
+    summary = _status_summary(conn, "invitation_redemptions", status="status", time_column="started_at", group=("method",))
+    if "groups" not in summary:
+        return summary
+    merged: dict[tuple[Any, str], dict[str, Any]] = {}
+    for group in summary["groups"]:
+        kind = str(group.get("method") or "").partition(":")[0]
+        item = merged.get((group["status"], kind))
+        if item is None:
+            merged[(group["status"], kind)] = {**group, "method": kind}
+            continue
+        item["count"] += group["count"]
+        times = [t for t in (item["oldest_at"], group["oldest_at"]) if t is not None]
+        item["oldest_at"] = min(times) if times else None
+        times = [t for t in (item["newest_at"], group["newest_at"]) if t is not None]
+        item["newest_at"] = max(times) if times else None
+    return {"total": summary["total"], "groups": list(merged.values())}
 
 
 def _admin_audit(conn: sqlite3.Connection, since: float) -> Any:

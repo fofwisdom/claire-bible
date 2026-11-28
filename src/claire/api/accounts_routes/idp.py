@@ -854,6 +854,7 @@ def routes(ctx: AccountsContext) -> list[Route]:
                         sub=identity.sub,
                         account_id=state_record.account_id,
                         provider_id=provider.id,
+                        created_account=False,
                     )
                 except auth_db.IdentityAlreadyLinkedError:
                     return _fail(409, "identity_already_linked", "auth.idp.error.linked_to_other", next_step=next_step)
@@ -1052,15 +1053,22 @@ def routes(ctx: AccountsContext) -> list[Route]:
 
         def _create_account_and_link() -> int:
             # The account commits in claire.db first, then the link goes into auth.db: no link points to an account ID that claire.db did not keep (XI3, finding XF3).
+            if auth_db.find_account_identity(auth_conn, iss=payload["iss"], sub=payload["sub"]) is not None:
+                # The usual conflict makes no account. The check after the account commit stays for two signups at the same time.
+                raise auth_db.IdentityAlreadyLinkedError("the identity has an account")
             c_conn = open_db(ctx)
             try:
-                new_acc_id = accounts_store.create_member_account(c_conn, username=username, display_name=display_name, db_path=ctx.db_file)
+                new_account = accounts_store.create_member_account(c_conn, username=username, display_name=display_name, db_path=ctx.db_file)
                 try:
-                    auth_db.link_account_identity(auth_conn, iss=payload["iss"], sub=payload["sub"], account_id=new_acc_id, provider_id=entry_id, created_account=True)
+                    auth_db.link_account_identity(auth_conn, iss=payload["iss"], sub=payload["sub"], account_id=new_account.account_id, provider_id=entry_id, created_account=True)
                 except BaseException:
-                    accounts_store.discard_new_member_account(c_conn, new_acc_id)
+                    try:
+                        accounts_store.discard_new_member_account(c_conn, new_account)
+                    except Exception:
+                        # The account stays with no way to sign in. The log names it for the administrator; the first error decides the answer.
+                        log.exception("IdP signup: the link of account %d failed and the delete of that new account also failed. The account has no way to sign in: purge it.", new_account.account_id)
                     raise
-                return new_acc_id
+                return new_account.account_id
             finally:
                 c_conn.close()
 

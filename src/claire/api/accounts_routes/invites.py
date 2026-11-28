@@ -361,7 +361,7 @@ def routes(ctx: AccountsContext) -> list[Route]:
         def _create_account_and_theme() -> int:
             c_conn = open_db(ctx)
             try:
-                return accounts_store.create_member_account(c_conn, username=username, display_name=display_name, db_path=ctx.db_file)
+                return accounts_store.create_member_account(c_conn, username=username, display_name=display_name, db_path=ctx.db_file).account_id
             finally:
                 c_conn.close()
 

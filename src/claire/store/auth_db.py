@@ -1350,7 +1350,7 @@ class AccountIdentityRecord:
     provider_id: str
     linked_at: float
     last_login_at: float | None
-    created_account: bool = False
+    created_account: bool
 
 
 class OidcStateError(Exception):
@@ -1461,7 +1461,7 @@ def link_account_identity(
     sub: str,
     account_id: int,
     provider_id: str,
-    created_account: bool = False,
+    created_account: bool,
     now: float | None = None,
 ) -> None:
     """외부 신원(iss, sub)을 계정에 연결한다. 이미 연결되어 있으면 IdentityAlreadyLinkedError 발생. `created_account`는 계정을 만든 IdP 가입이 이 연결을 만들 때만 True다(완성 설계 XA1)."""

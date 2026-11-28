@@ -209,7 +209,7 @@ def internal(tmp_path):
     auth = auth_db.connect_auth_db(auth_db.auth_db_path(tmp_path))
     try:
         # External identity canary values (design Section 8.2 item 1).
-        auth_db.link_account_identity(auth, iss=CANARY_ISS, sub=CANARY_SUB, account_id=alice, provider_id=CANARY_PROVIDER)
+        auth_db.link_account_identity(auth, iss=CANARY_ISS, sub=CANARY_SUB, account_id=alice, provider_id=CANARY_PROVIDER, created_account=False)
     finally:
         auth.close()
     client = _Internal(settings)

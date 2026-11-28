@@ -149,8 +149,17 @@ def is_username_unique_violation(exc: sqlite3.IntegrityError) -> bool:
     return "accounts.username" in message or "idx_accounts_username_ci" in message
 
 
-def create_member_account(conn: sqlite3.Connection, *, username: str, display_name: str, db_path: Path | str, now: float | None = None) -> int:
-    """Create one `active` member account and its personal knowledge base in one claire.db transaction, commit it, and return the account ID.
+@dataclass(frozen=True, slots=True)
+class NewMemberAccount:
+    """The rows that `create_member_account` made: the values that name them exactly for `discard_new_member_account`."""
+
+    account_id: int
+    kb_id: int
+    created_at: float
+
+
+def create_member_account(conn: sqlite3.Connection, *, username: str, display_name: str, db_path: Path | str, now: float | None = None) -> NewMemberAccount:
+    """Create one `active` member account and its personal knowledge base in one claire.db transaction, commit it, and return the rows that it made.
 
     The local signup and the IdP signup both call this function (external IdP completion design XI3). The caller gives a USERNAME that `validate_username` accepted. A retired USERNAME raises `UsernameRejected("retired")`; a USERNAME that another account has raises `sqlite3.IntegrityError` (`is_username_unique_violation`). On each error the transaction rolls back and nothing stays.
     """
@@ -188,21 +197,31 @@ def create_member_account(conn: sqlite3.Connection, *, username: str, display_na
 
         ids.insert_with_timestamp_id(conn, table="knowledge_bases", column="number", salt=salt, insert=_insert_kb, now_ms=lambda: now_ms_val + 1, is_taken=lambda n: themes_store.number_is_theme_number(conn, n))
         conn.commit()
-        return account_id
+        return NewMemberAccount(account_id=account_id, kb_id=kb_id, created_at=now_ts)
     except BaseException:
         if conn.in_transaction:
             conn.rollback()
         raise
 
 
-def discard_new_member_account(conn: sqlite3.Connection, account_id: int) -> None:
-    """Delete the account row and the personal knowledge base row that `create_member_account` made a moment ago.
+def discard_new_member_account(conn: sqlite3.Connection, new: NewMemberAccount) -> None:
+    """Delete the account row and the personal knowledge base row that `create_member_account` made a moment ago, and nothing else.
 
-    The IdP signup calls this when the link of the external identity fails after the account commit (external IdP completion design XI3). `accounts.id` is `AUTOINCREMENT`, so SQLite does not give the ID of the deleted row to a later account.
+    The IdP signup calls this when the link of the external identity fails after the account commit (external IdP completion design XI3). The deletes name the rows by the exact values of `new`. If one of the two rows is not there as made, the function changes nothing and raises `RuntimeError`. `accounts.id` is `AUTOINCREMENT`, so SQLite does not give the ID of the deleted row to a later account.
     """
-    with conn:
-        conn.execute("DELETE FROM knowledge_bases WHERE account_id = ? AND is_personal = 1", (account_id,))
-        conn.execute("DELETE FROM accounts WHERE id = ? AND role = 'member'", (account_id,))
+    if conn.in_transaction:
+        raise RuntimeError("discard_new_member_account needs its own transaction boundary")
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        kb = conn.execute("DELETE FROM knowledge_bases WHERE id = ? AND account_id = ? AND is_personal = 1 AND created_at = ?", (new.kb_id, new.account_id, new.created_at))
+        account = conn.execute("DELETE FROM accounts WHERE id = ? AND role = 'member' AND created_at = ?", (new.account_id, new.created_at))
+        if kb.rowcount != 1 or account.rowcount != 1:
+            raise RuntimeError(f"account {new.account_id} is not the account that the signup made a moment ago")
+        conn.commit()
+    except BaseException:
+        if conn.in_transaction:
+            conn.rollback()
+        raise
 
 
 def _normalize_lookup(username: str) -> str | None:

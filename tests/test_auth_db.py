@@ -595,11 +595,11 @@ def test_oidc_state_save_and_consume(conn):
 
 def test_account_identities_linking_and_unlinking(conn):
     # Link first identity
-    adb.link_account_identity(conn, iss="https://accounts.google.com", sub="sub-100", account_id=1, provider_id="google", now=T0)
+    adb.link_account_identity(conn, iss="https://accounts.google.com", sub="sub-100", account_id=1, provider_id="google", now=T0, created_account=False)
 
     # Duplicate link fails
     with pytest.raises(adb.IdentityAlreadyLinkedError):
-        adb.link_account_identity(conn, iss="https://accounts.google.com", sub="sub-100", account_id=2, provider_id="google", now=T0)
+        adb.link_account_identity(conn, iss="https://accounts.google.com", sub="sub-100", account_id=2, provider_id="google", now=T0, created_account=False)
 
     # Query identity
     found = adb.find_account_identity(conn, iss="https://accounts.google.com", sub="sub-100")
@@ -618,7 +618,7 @@ def test_account_identities_linking_and_unlinking(conn):
         adb.unlink_account_identity(conn, account_id=1, provider_id="google", iss="https://accounts.google.com", sub="sub-100")
 
     # Link a second identity
-    adb.link_account_identity(conn, iss="https://github.com", sub="99999", account_id=1, provider_id="github", now=T0)
+    adb.link_account_identity(conn, iss="https://github.com", sub="99999", account_id=1, provider_id="github", now=T0, created_account=False)
     identities = adb.list_account_identities(conn, account_id=1)
     assert len(identities) == 2
 
@@ -744,7 +744,7 @@ def test_connection_prunes_expired_idp_rows(tmp_path):
 def test_delete_account_sign_in_rows_removes_only_that_account(conn, fast_scrypt):
     for account_id in (2, 3):
         adb.set_password(conn, account_id, "CorrectHorse#2026", username=None)
-        adb.link_account_identity(conn, iss="https://idp", sub=f"sub-{account_id}", account_id=account_id, provider_id="keycloak", now=T0)
+        adb.link_account_identity(conn, iss="https://idp", sub=f"sub-{account_id}", account_id=account_id, provider_id="keycloak", now=T0, created_account=False)
         _insert_idp_session(conn, f"nonce-{account_id}", account_id, expires_at=T0 + 100)
         conn.execute("INSERT INTO idp_account_grants (account_id, provider_id, iss, sub, ciphertext, nonce, key_version, updated_at) VALUES (?, 'keycloak', 'https://idp', 'sub', x'00', x'00', 1, ?)", (account_id, T0))
     conn.commit()

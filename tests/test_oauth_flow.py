@@ -674,7 +674,7 @@ def test_oauth_tx_idp_handoff_csrf_and_device_next_e2e(tmp_path: Path) -> None:
         ],
     )
     auth_conn = auth_db.connect_auth_db(auth_db.auth_db_path(s.data_dir))
-    auth_db.link_account_identity(auth_conn, iss="https://accounts.google.com", sub="alice-sub-1", account_id=alice.id, provider_id="google")
+    auth_db.link_account_identity(auth_conn, iss="https://accounts.google.com", sub="alice-sub-1", account_id=alice.id, provider_id="google", created_account=False)
     auth_conn.close()
 
     with patch.object(OidcClient, "create_authorization_url", new_callable=AsyncMock) as mock_auth_url, \
