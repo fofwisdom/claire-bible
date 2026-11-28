@@ -1,0 +1,72 @@
+# Development test only: a real Keycloak and a real Authentik for the external IdP login tests (EXTERNAL_IDP_LOGIN_COMPLETION_DESIGN.md Section 12.6).
+# tests/idp_stack.py starts this file. The values come from the file compose.env in the run directory (mode 0600), which the helper writes for each run.
+# The Authentik services follow the official compose file of the pinned release (lifecycle/container/compose.yml): PostgreSQL 16, no Redis. The Docker socket, the data folder, and the certificate folder of that file are not necessary here.
+
+x-authentik: &authentik
+  image: ${CB_IDP_AUTHENTIK_IMAGE:?}
+  environment:
+    AUTHENTIK_SECRET_KEY: ${CB_IDP_AUTHENTIK_SECRET_KEY:?}
+    AUTHENTIK_POSTGRESQL__HOST: authentik-postgresql
+    AUTHENTIK_POSTGRESQL__NAME: authentik
+    AUTHENTIK_POSTGRESQL__USER: authentik
+    AUTHENTIK_POSTGRESQL__PASSWORD: ${CB_IDP_AUTHENTIK_PG_PASSWORD:?}
+    AUTHENTIK_BOOTSTRAP_PASSWORD: ${CB_IDP_AUTHENTIK_ADMIN_PASSWORD:?}
+    AUTHENTIK_BOOTSTRAP_TOKEN: ${CB_IDP_AUTHENTIK_ADMIN_TOKEN:?}
+    AUTHENTIK_BOOTSTRAP_EMAIL: akadmin@idp.test
+    # No call to a public server: no error reports, no update check, no start analytics, no avatar service.
+    AUTHENTIK_ERROR_REPORTING__ENABLED: "false"
+    AUTHENTIK_DISABLE_UPDATE_CHECK: "true"
+    AUTHENTIK_DISABLE_STARTUP_ANALYTICS: "true"
+    AUTHENTIK_AVATARS: initials
+  shm_size: 512mb
+  extra_hosts:
+    - "host.docker.internal:host-gateway"
+  volumes:
+    - ${CB_IDP_RUN_DIR:?}/authentik/blueprints:/blueprints/.claire:ro
+  depends_on:
+    authentik-postgresql:
+      condition: service_healthy
+
+services:
+  keycloak:
+    image: ${CB_IDP_KEYCLOAK_IMAGE:?}
+    command: ["start-dev", "--import-realm"]
+    environment:
+      KC_BOOTSTRAP_ADMIN_USERNAME: admin
+      KC_BOOTSTRAP_ADMIN_PASSWORD: ${CB_IDP_KEYCLOAK_ADMIN_PASSWORD:?}
+      KC_HOSTNAME: http://127.0.0.1:${CB_IDP_KEYCLOAK_PORT:?}
+      KC_HTTP_ENABLED: "true"
+    ports:
+      - "127.0.0.1:${CB_IDP_KEYCLOAK_PORT:?}:8080"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    volumes:
+      - ${CB_IDP_RUN_DIR:?}/keycloak/import:/opt/keycloak/data/import:ro
+    mem_limit: 2g
+
+  authentik-postgresql:
+    image: ${CB_IDP_POSTGRES_IMAGE:?}
+    environment:
+      POSTGRES_DB: authentik
+      POSTGRES_USER: authentik
+      POSTGRES_PASSWORD: ${CB_IDP_AUTHENTIK_PG_PASSWORD:?}
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -d $${POSTGRES_DB} -U $${POSTGRES_USER}"]
+      interval: 2s
+      timeout: 5s
+      retries: 30
+    volumes:
+      - authentik-database:/var/lib/postgresql/data
+
+  authentik-server:
+    <<: *authentik
+    command: server
+    ports:
+      - "127.0.0.1:${CB_IDP_AUTHENTIK_PORT:?}:9000"
+
+  authentik-worker:
+    <<: *authentik
+    command: worker
+
+volumes:
+  authentik-database:

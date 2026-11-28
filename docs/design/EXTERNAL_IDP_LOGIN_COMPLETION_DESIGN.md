@@ -1,7 +1,7 @@
 # External IdP Login (Keycloak, Authentik): Verified State and Completion Design
 
 - **Document Identifier**: `DESIGN-EXTERNAL-IDP-20261128`
-- **Status**: Ready for implementation (2026-11-28). Owner decisions XD1 to XD4 are locked (Section 8). Section 12 is the implementation specification. Implemented work units: XI1, XI2 (with the auth.db version 8 schema of Section 12.1), XI3, XI4, XI5, XI6, XI8, XI9, XI10, XI11, XI12 (console and routes; the setup steps and the diagrams follow the XI7 measurements). Sections 4 to 6 and 11 describe the code at the base commit; [`ACCOUNTS.md`](../implementation/ACCOUNTS.md) §10 describes the code now.
+- **Status**: Ready for implementation (2026-11-28). Owner decisions XD1 to XD4 are locked (Section 8). Section 12 is the implementation specification. Implementation stopped before XI13 on 2026-11-29: the measurements of XI7 differ from the assumptions of XA6 and XA13 (Section 5.2), and the owner must decide. Implemented work units: XI1, XI2 (with the auth.db version 8 schema of Section 12.1), XI3, XI4, XI5, XI6, XI8, XI9, XI10, XI11, XI12 (console and routes; the setup steps and the diagrams follow the decisions of Section 5.2), XI7 (the development stack and the measured facts of Section 5.1; `tests/test_idp_docker.py` with Claire follows XI13). Sections 4 to 6 and 11 describe the code at the base commit; [`ACCOUNTS.md`](../implementation/ACCOUNTS.md) §10 describes the code now.
 - **Base commit**: `ca51365b`
 - **Related Documents**:
   - [`ACCOUNTS.md`](../implementation/ACCOUNTS.md) §5.3, §8, §9, §10 (current behavior of accounts, step-up, auth.db, IdP login)
@@ -100,6 +100,60 @@ The design rules that stay in force (from the retired design §12):
 | Back-channel logout | Supported (logout URL per client, "session required" option adds `sid`) | Preview since 2025.8 (logout URI with the back-channel method; `sid` when available) | Not supported. |
 
 Claire must reach the token endpoint and the JWKS of the IdP at the issuer host that the browser also uses. If the IdP runs behind the same reverse proxy, the server needs a route to the public host name.
+
+### 5.1 Measured Facts with Real IdPs (XI7, 2026-11-29)
+
+Source: `tests/test_idp_stack_selfcheck.py` (32 tests, gated by `CB_IDP_TEST=1`) on the development stack `tests/idp_stack.py`. Pins: Keycloak `quay.io/keycloak/keycloak:26.8.2`, Authentik `ghcr.io/goauthentik/server:2026.8.7` with `postgres:16-alpine` (the official compose file of that release has no Redis). Each row is asserted by a test, so a later release that changes a fact fails the test.
+
+| Fact | Keycloak 26.8.2 | Authentik 2026.8.7 |
+| :--- | :--- | :--- |
+| ID token | RS256, `typ: JWT`, `kid`. Claims: `acr at_hash aud auth_time azp email email_verified exp family_name given_name groups iat iss jti name nonce preferred_username sid sub typ` | RS256 with the signing key set. Claims: `acr amr aud auth_time email email_verified exp given_name groups iat iss jti name nickname nonce preferred_username sid sub`. No `azp` |
+| `sid`, `auth_time` | Both present | Both present |
+| `email_verified` | JSON `true` (user flag) | JSON `false` (default email scope mapping) |
+| `groups` (Group Membership mapper or scope) | alice `["claire-users"]`; a user in no group has **no `groups` claim** | alice `["claire-users"]`; a user in no group has `[]` |
+| `sub` | User UUID | 64 hexadecimal characters (subject mode `hashed_user_id`) |
+| Token lengths (characters) | ID token 1139, refresh token 708 (JWT), access token 1337 | ID token 1632, refresh token 128 (opaque), access token 1779 |
+| Refresh token | Given with `offline_access` (`typ: Offline`) **and also without it** (`typ: Refresh`, bound to the browser session). Only the `scope` of the token response shows an offline grant | Given only with `offline_access` |
+| Refresh | New refresh token text; **the old one still works** (no rotation enforced by default). New ID token with the same `sub`, `sid`, `auth_time`, no `nonce` | New refresh token; **the old one is refused at once** (`invalid_grant`). New ID token as Keycloak |
+| Life of the offline grant | 30 days idle; each refresh starts it again; no maximum by default | 30 days; each refresh gives 30 days again |
+| First authorization with `offline_access` and no browser session at the IdP | **Keycloak keeps only the offline session, no browser session**: the next authorization asks for the password again, and a user logout or an administrator sign-out sends no logout token. Only the removal of the offline session sends one | A browser session exists |
+| `prompt=login` | Asks each time; new `auth_time`; same `sid` | **Obeyed one time only in a browser session** |
+| `max_age=0` | Asks each time | **Ignored**, also with `prompt=login` |
+| `prompt=login&max_age=1` | Asks each time | Asks each time |
+| Re-authentication | `sid` stays | **New `sid`, and a logout token for the old `sid`** |
+| Disable the person, then refresh | `400 invalid_grant` ("User disabled") | `400 invalid_grant` |
+| Logout token at disable | **None** | One with `sub` and `sid` for each valid access token of the session; none when all are expired |
+| Delete the person, then refresh | `400 invalid_grant` | `400 invalid_grant` |
+| Logout token at delete | **None** | As at disable |
+| Enable again after disable | **The old offline token works again** | The old token is gone; a new sign-in is necessary (same `sub`) |
+| Logout token | `alg: RS256`, `typ: logout+jwt`. Claims `iss aud iat exp jti sub sid events typ`; `exp - iat = 120` | Same header. Claims `iss aud iat exp jti sub sid events`; `exp - iat = 3600` |
+| Logout token with `sid` | With the client option "session required"; without the option the tokens have `sub` only | Always (`sub` and `sid`) |
+| Events that send a logout token | User logout at the end-session endpoint, administrator logout of one session, administrator logout of all sessions, removal of the offline session. Not: disable, delete, session expiry | User logout, administrator logout (one token for each valid access token: several tokens with one `sid`), re-authentication, disable, delete. Not: session expiry |
+| Offline token after a user logout or the logout of one session | Valid | Valid |
+| Offline token after the administrator logout of **all** sessions of the user | **`400 invalid_grant` ("Stale token")** | Valid |
+| End-session with `id_token_hint`, `post_logout_redirect_uri`, `client_id` | Redirect with no confirmation page; the browser session ends. Without `id_token_hint`: a confirmation page | Redirect with no confirmation page, and a logout token is sent, but **the browser session at Authentik stays**. Without `id_token_hint`: HTTP 400 |
+| Discovery | Issuer without a trailing slash; `end_session_endpoint`; `backchannel_logout_supported` and `backchannel_logout_session_supported` true; 13 signing algorithms (also HS256); `offline_access` listed | Issuer with a trailing slash; the same three; `["RS256"]`; `offline_access` listed |
+| Authentik without a signing key | — | Discovery lists `["HS256"]`, the JWKS is empty, the ID token and the logout token use HS256 |
+| Back-channel request | `POST`, `application/x-www-form-urlencoded`, field `logout_token`, `Host` = host and port of the configured logout URL | Same |
+
+Network facts of the development stack (Docker Engine 29 in WSL2): `host.docker.internal` is the address of `docker0` in a container, and **a listener on `127.0.0.1` only is not reachable from a container**. The relying party must listen on `0.0.0.0` or the gateway address, or use `idp_stack.forward_gateway_port`. The text of Section 12.6 on this point is not correct.
+
+### 5.2 Differences from the Assumptions of the Design (Open: Owner Decisions)
+
+The implementation stopped before unit XI13 because these measured facts differ from the assumptions of XA6, XA13, and Section 12.3.
+
+| ID | Fact | Assumption that it breaks | Effect |
+| :--- | :--- | :--- | :--- |
+| XM1 | Keycloak: an authorization with `offline_access` and no browser session before leaves no browser session | XA13 and XA14 (Claire asks for `offline_access`), XA6, XA8 | No single sign-on at the next sign-in, and no logout token for a user logout or an administrator sign-out. The back-channel logout of XD3 has no effect for Keycloak sign-ins that ask for `offline_access` |
+| XM2 | Keycloak: the administrator logout of all sessions of a user makes the offline token invalid | XA6 ("a logout is not a removal") with XA13 and XA15 | The status check suspends the account of a person who is active at the IdP. The person returns by a new sign-in (XA16) |
+| XM3 | Authentik: a used refresh token is refused at once | XA13 ("refreshes it and stores the new refresh token") | A lost answer of one refresh, or two checks with the same token at the same time (the scheduler and the immediate check of XA6), give `invalid_grant` for an active person, and XA15 suspends the account |
+| XM4 | Authentik: `max_age=0` is ignored and `prompt=login` works one time | Section 12.3 point 2 (`prompt=login` and `max_age=0`) | The step-up of XI6 fails at Authentik with `reauth_not_fresh`. `prompt=login&max_age=1` works for the two IdPs |
+| XM5 | Authentik: a re-authentication gives a new `sid` and sends a logout token for the old `sid` | Section 12.3 with XA6 | The step-up at Authentik deletes the Claire session that started it (logout by `sid`) before the callback arrives |
+| XM6 | Keycloak gives a refresh token also without `offline_access` | XA14 ("needs a refresh token in the token response") | The signup check must read the `scope` of the token response |
+| XM7 | Authentik: the RP-initiated logout does not end the browser session at Authentik | XA8, XD3 ("a Claire logout also ends the IdP session") | The next authorization signs the person in again with no prompt |
+| XM8 | Keycloak sends no logout token at disable or delete; Authentik sends none when all access tokens are expired | — (agrees with the reason of XA13) | The status check is the only certain signal |
+| XM9 | Keycloak: after enable, the stored offline token works again | XA16 | No conflict: the return still needs a sign-in, because Claire suspended the account |
+| XM10 | Text conflict in this document: the XD3 row and the Section 12.7 row say that a back-channel logout by `sub` revokes the OAuth tokens of the account; the revised XA6 says that a logout token does not revoke OAuth tokens | — | The code of XI10 follows the revised XA6 (`oauth_revoked` is always false) |
 
 ## 6. Findings
 
