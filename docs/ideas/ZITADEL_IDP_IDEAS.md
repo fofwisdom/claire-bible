@@ -1,6 +1,7 @@
 # Zitadel as an IdP of Claire: Zitadel Community (Self-Hosted) and Zitadel Cloud Free
 
 - **Status**: Idea (2026-11-29). No owner decision. Do not implement from this document (`AGENTS.md`, documentation folders).
+- **Scope note (2026-11-29)**: the owner's purpose for Zitadel is not an IdP entry. The purpose (token issuance for MCP and API clients, all sign-in, and service accounts) and the comparison with other products are in [`AUTH_SERVICE_DELEGATION_IDEAS.md`](AUTH_SERVICE_DELEGATION_IDEAS.md). This document stays for the Zitadel facts (activity counting of Zitadel Cloud, refresh token lifetimes, roles claim, license).
 - **Base**: the implemented IdP function at commit `b0fca49c` ([`ACCOUNTS.md`](../implementation/ACCOUNTS.md) §10, [`EXTERNAL_IDP_LOGIN_COMPLETION_DESIGN.md`](../design/EXTERNAL_IDP_LOGIN_COMPLETION_DESIGN.md) §5.1 and §8.2).
 - **Evidence**: official Zitadel documentation, `cmd/defaults.yaml`, the license files, and the Zitadel Cloud pricing and terms pages, read on 2026-11-29 (Section 10). Nothing in this document is measured with a real Zitadel. A fact marked "not stated" is not in the sources.
 
