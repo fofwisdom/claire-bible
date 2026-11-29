@@ -1,4 +1,5 @@
-// The console pages of the external IdP sign-in (EXTERNAL_IDP_LOGIN_COMPLETION_DESIGN.md Sections 12.5 and 12.7) in a real browser: /admin/idp, the signup form /auth/oidc/signup, /account/security of an account that a trusted IdP entry manages, and the step-up through the IdP for an account with no password.
+// The console pages of the external IdP sign-in (EXTERNAL_IDP_LOGIN_COMPLETION_DESIGN.md Sections 12.5 and 12.7) in a real browser: /admin/idp, the signup form /auth/oidc/signup, /account/security of an account that a trusted IdP entry manages, and the step-up through the IdP for an account with no password. It also covers the status check at the IdP (Section 8.2) as far as a browser sees it: the offline grant rule of a signup, and the status check card of /admin/idp.
+// The status check itself runs on a scheduler (the first cycle is one minute after the start of the server) and has no route that starts it, thus the spec does not wait for a check.
 // The spec runs its own server on its own data folder (the IdP entries and the network mode must not go into the data of the shared E2E server) and a mock OpenID Connect IdP (e2e/support/mock_oidc_idp.js). The accounts and the links come from the real flows through that IdP. e2e/seed_db.py writes only the network mode and the old authentication time of the sessions.
 const { execFileSync, spawn } = require('node:child_process');
 const crypto = require('node:crypto');
@@ -18,6 +19,9 @@ const SEED_SCRIPT = path.join(REPO_ROOT, 'e2e', 'seed_db.py');
 const BOOTSTRAP_TOKEN = 'e2e-owner-token-0123456789abcdef';
 const SECRET = 'idp-console-secret-7f3a9c1e5b';
 const IDP_NAME = 'Mock Campus SSO';
+// The scopes of a new OpenID Connect entry in the add form. A signup needs `offline_access`.
+const SCOPES = 'openid email profile offline_access';
+const SCOPES_NOT_OFFLINE = 'openid email profile';
 // The people of the mock IdP. The claim filter of the IdP entry accepts the group "claire-users": Bob is not in it.
 const PEOPLE = {
   admin: { sub: 'sub-admin', email: 'admin@idp.test', name: 'Admin Mock', groups: ['claire-users'] },
@@ -131,12 +135,26 @@ async function addEntry(page, fields) {
   return saveOf(page, 'PUT', '/api/admin/idp', () => form.locator('button[type="submit"]').click());
 }
 
-// Change the display name in the edit form of an entry card and submit it.
-async function renameEntry(page, id, name) {
+// Change one text field in the edit form of an entry card and submit it.
+async function editEntry(page, id, field, value) {
   const card = entryCard(page, id);
   if (!(await card.locator('form[data-idp-edit-form]').isVisible())) await card.locator('details[data-idp-edit] > summary').click();
-  await card.locator('form[data-idp-edit-form] input[name="display_name"]').fill(name);
+  await card.locator(`form[data-idp-edit-form] input[name="${field}"]`).fill(value);
   return saveOf(page, 'PUT', '/api/admin/idp', () => card.locator('form[data-idp-edit-form] button[type="submit"]').click());
+}
+
+// Change the display name in the edit form of an entry card and submit it.
+function renameEntry(page, id, name) {
+  return editEntry(page, id, 'display_name', name);
+}
+
+// The status check card of /admin/idp shows this number of accounts in the check, the notice "all is good", and no list of accounts.
+async function expectStatusCheck(page, accounts) {
+  const status = page.locator('#admin-idp-host [data-idp-status]');
+  await expect(status).toHaveCount(1);
+  await expect(status.locator('[data-idp-status-checked]')).toHaveText(String(accounts));
+  await expect(status.locator('[data-idp-status-ok]')).toBeVisible();
+  await expect(status.locator('[data-idp-status-list]')).toHaveCount(0);
 }
 
 // Click one status switch of an entry card. The answer is the answer of `PUT /api/admin/idp`.
@@ -223,6 +241,10 @@ test.describe.serial('External IdP console pages', () => {
     await expect(card.locator('[data-idp-linked]')).toHaveText('0');
     await expect(page.locator('#admin-idp-host [data-idp-empty]')).toHaveCount(0);
 
+    // The status check card: before a signup through the IdP, no account is in the check. Each parameter of its text has its value.
+    await expectStatusCheck(page, 0);
+    await expect(page.locator('#admin-idp-host [data-idp-status]')).not.toContainText(/\{[a-z_]+\}/);
+
     // The three URLs to copy into the IdP, each with a copy button.
     const urls = { callback: origin + '/auth/oidc/mock/callback', 'backchannel-logout': origin + '/auth/oidc/mock/backchannel-logout', 'post-logout-redirect': origin + '/login' };
     for (const [name, url] of Object.entries(urls)) {
@@ -236,6 +258,8 @@ test.describe.serial('External IdP console pages', () => {
     await card.locator('details[data-idp-edit] > summary').click();
     const edit = card.locator('form[data-idp-edit-form]');
     await expect(edit.locator('input[name="id"]')).toHaveCount(0);
+    // The entry got the scopes of the add form: `offline_access` is one of them.
+    await expect(edit.locator('input[name="scopes"]')).toHaveValue(SCOPES);
     await edit.locator('input[name="signup_claim"]').fill('groups');
     await edit.locator('input[name="signup_claim_values"]').fill('claire-users, staff');
     expect((await renameEntry(page, 'mock', IDP_NAME)).status()).toBe(200);
@@ -294,10 +318,11 @@ test.describe.serial('External IdP console pages', () => {
     for (const name of ['allow_signup', 'trusted_signup']) expect((await flipSwitch(page, 'mock', name)).status()).toBe(200);
     await expect(toggle('allow_signup')).toBeChecked();
     await expect(toggle('trusted_signup')).toBeChecked();
-    expect((await storedEntry(context, 'mock')).entry).toMatchObject({ display_name: IDP_NAME, issuer: idp.issuer, enabled: true, allow_signup: true, trusted_signup: true, signup_claim: 'groups', signup_claim_values: ['claire-users', 'staff'] });
-    // The card tells the risks of this configuration as warnings: the entry is on and has no client secret now. A trusted signup with a filter has no "no filter" warning.
+    expect((await storedEntry(context, 'mock')).entry).toMatchObject({ display_name: IDP_NAME, issuer: idp.issuer, enabled: true, allow_signup: true, trusted_signup: true, signup_claim: 'groups', signup_claim_values: ['claire-users', 'staff'], scopes: SCOPES.split(' ') });
+    // The card tells the risks of this configuration as warnings: the entry is on and has no client secret now. A trusted signup with a filter has no "no filter" warning, and a signup with `offline_access` in the scopes has no "no offline access" warning.
     await expect(card.locator('[data-idp-warning="enabled_without_secret"]')).toBeVisible();
     await expect(card.locator('[data-idp-warning="trusted_no_filter"]')).toHaveCount(0);
+    await expect(card.locator('[data-idp-warning="signup_without_offline_access"]')).toHaveCount(0);
     await expect(card.locator('[data-idp-reauth]')).toContainText('max_age=0');
 
     // A second entry with no linked account: the removal needs no confirmation.
@@ -335,6 +360,8 @@ test.describe.serial('External IdP console pages', () => {
     seedState('old-sessions');
     await page.goto('/admin/idp', { waitUntil: 'domcontentloaded' });
     await expect(entryCard(page, 'mock').locator('[data-idp-linked]')).toHaveText('1');
+    // The IdP did not make the account of the administrator: a link to an account that was there before is not in the status check.
+    await expectStatusCheck(page, 0);
     const modal = page.locator('#console-reauth-modal');
     await expect(modal).toBeHidden();
     expect((await renameEntry(page, 'mock', IDP_NAME + ' 2')).status()).toBe(401);
@@ -350,19 +377,52 @@ test.describe.serial('External IdP console pages', () => {
     expect((await renameEntry(page, 'mock', IDP_NAME)).status()).toBe(200);
 
     expect(errors).toEqual([]);
+    // The next test changes the IdP entry as this administrator, with the authentication that the step-up made new.
+    adminState = await context.storageState();
     await context.close();
   });
 
-  test('03. trusted signup form, /account/security of the managed account, and the step-up places of an account with no password', async ({ browser }) => {
+  test('03. the offline grant rule of a signup, trusted signup form, the status check card, /account/security of the managed account, and the step-up places of an account with no password', async ({ browser }) => {
+    test.setTimeout(90_000);
     const { context, page, errors } = await openPage(browser);
+    // The administrator has /admin/idp open in a second browser context.
+    const admin = await openPage(browser, adminState);
+    await admin.page.goto('/admin/idp', { waitUntil: 'domcontentloaded' });
+    const adminCard = entryCard(admin.page, 'mock');
+    const offlineWarning = adminCard.locator('[data-idp-warning="signup_without_offline_access"]');
 
     // The claim filter: the IdP signs Bob in, but Bob is not in the group, thus Bob gets no signup form.
     idp.person = 'bob';
     expect((await page.goto('/auth/oidc/mock/start', { waitUntil: 'domcontentloaded' })).status()).toBe(403);
     await expect(page.locator('[data-auth-message="invite_required"]')).toBeVisible();
 
-    // Alice is in the group: the first sign-in opens the signup form, which names the IdP entry and the identity.
+    // The offline grant rule: the administrator removes `offline_access` from the scopes of the entry, and the card tells the risk.
+    expect((await editEntry(admin.page, 'mock', 'scopes', SCOPES_NOT_OFFLINE)).status()).toBe(200);
+    await expect(offlineWarning).toBeVisible();
+    // Alice is in the group, but the IdP gives no offline grant for these scopes: Alice gets the failure page, not the signup form, and Claire makes no account.
     idp.person = 'alice';
+    const attempt = idp.authorizations.length;
+    expect((await page.goto('/auth/oidc/mock/start', { waitUntil: 'domcontentloaded' })).status()).toBe(403);
+    expect(idp.authorizations.length).toBe(attempt + 1);
+    expect(idp.authorizations[attempt].scope).toBe(SCOPES_NOT_OFFLINE);
+    const noGrant = page.locator('[data-auth-message="offline_access_required"]');
+    await expect(noGrant).toBeVisible();
+    await expect(noGrant).not.toContainText('auth.idp.');
+    await expect(page.locator('form[data-idp-signup-form], [data-signup-identity]')).toHaveCount(0);
+    expect(new URL(page.url()).pathname).toBe('/auth/oidc/mock/callback');
+    // The browser of Alice has no session and no pending signup: the signup form address does not show the form.
+    await page.goto('/auth/oidc/signup', { waitUntil: 'domcontentloaded' });
+    await expect(page.locator('form[data-idp-signup-form]')).toHaveCount(0);
+    expect(await page.evaluate(() => window.claireDebug?.authScope ?? null)).not.toBe('owner');
+    // The administrator sees no new link and no account in the check.
+    await admin.page.reload({ waitUntil: 'domcontentloaded' });
+    await expect(adminCard.locator('[data-idp-linked]')).toHaveText('1');
+    await expectStatusCheck(admin.page, 0);
+    // The administrator puts `offline_access` back: the warning goes away.
+    expect((await editEntry(admin.page, 'mock', 'scopes', SCOPES)).status()).toBe(200);
+    await expect(offlineWarning).toHaveCount(0);
+
+    // With the offline grant, the first sign-in of Alice opens the signup form, which names the IdP entry and the identity.
     await page.goto('/auth/oidc/mock/start', { waitUntil: 'domcontentloaded' });
     await expect(page).toHaveURL(/\/auth\/oidc\/signup$/);
     const form = page.locator('form[data-idp-signup-form]');
@@ -385,6 +445,12 @@ test.describe.serial('External IdP console pages', () => {
     await form.locator('#username').fill('aliceidp');
     await form.locator('button[type="submit"]').click();
     await expectOwner(page);
+
+    // The signup stored the offline grant of Alice: the status check card of the administrator shows one account in the check and no list (no check ran, and no account is outside the check).
+    await admin.page.reload({ waitUntil: 'domcontentloaded' });
+    await expect(adminCard.locator('[data-idp-linked]')).toHaveText('2');
+    await expectStatusCheck(admin.page, 1);
+    await expectNoRawKeys(admin.page, '#console-main');
 
     // /account/security of the managed account: no password form, the note with the IdP name, and the origin link with no unlink button.
     await page.goto('/account/security', { waitUntil: 'domcontentloaded' });
@@ -417,7 +483,13 @@ test.describe.serial('External IdP console pages', () => {
     expect((await changeUsername()).status()).toBe(200);
     await expect(dialog).toHaveCount(0);
 
+    // The step-up gave a new grant, which replaced the grant of the signup: the check still has one account.
+    await admin.page.reload({ waitUntil: 'domcontentloaded' });
+    await expectStatusCheck(admin.page, 1);
+
     expect(errors).toEqual([]);
+    expect(admin.errors).toEqual([]);
+    await admin.context.close();
     await context.close();
   });
 });

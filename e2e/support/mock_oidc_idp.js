@@ -1,4 +1,5 @@
 // A mock OpenID Connect IdP for e2e/idp_console.spec.js: discovery document, JWKS, an authorization endpoint that signs in the person `idp.person` with no page, and a token endpoint that gives an RS256 ID token.
+// The token endpoint gives the scope of the authorization request back as `scope`, and a refresh token only when that scope has `offline_access` (as Authentik does).
 const crypto = require('node:crypto');
 const http = require('node:http');
 
@@ -57,7 +58,7 @@ async function startMockIdp(people) {
       const query = Object.fromEntries(url.searchParams);
       idp.authorizations.push(query);
       const code = crypto.randomBytes(16).toString('hex');
-      codes.set(code, { person: people[idp.person], nonce: query.nonce, clientId: query.client_id });
+      codes.set(code, { person: people[idp.person], nonce: query.nonce, clientId: query.client_id, scope: query.scope || '' });
       const back = new URL(query.redirect_uri);
       back.searchParams.set('code', code);
       back.searchParams.set('state', query.state);
@@ -71,7 +72,10 @@ async function startMockIdp(people) {
       if (!grant || !grant.person) return sendJson(res, 400, { error: 'invalid_grant' });
       const now = Math.floor(Date.now() / 1000);
       const claims = { iss: idp.issuer, aud: grant.clientId, exp: now + 300, iat: now, auth_time: now, nonce: grant.nonce, sid: crypto.randomBytes(8).toString('hex'), email_verified: true, ...grant.person };
-      return sendJson(res, 200, { access_token: crypto.randomBytes(16).toString('hex'), token_type: 'Bearer', expires_in: 300, refresh_token: crypto.randomBytes(16).toString('hex'), id_token: signIdToken(claims) });
+      const tokens = { access_token: crypto.randomBytes(16).toString('hex'), token_type: 'Bearer', expires_in: 300, scope: grant.scope, id_token: signIdToken(claims) };
+      // An offline grant: the refresh token comes only with the scope `offline_access`.
+      if (grant.scope.split(' ').includes('offline_access')) tokens.refresh_token = crypto.randomBytes(16).toString('hex');
+      return sendJson(res, 200, tokens);
     }
     res.writeHead(404);
     res.end();

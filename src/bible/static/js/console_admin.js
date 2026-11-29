@@ -555,6 +555,9 @@
 
     function statusCard() {
       if (!statusCheck) return "";
+      // A server with no IdP entry and no account of an IdP has nothing to check: no card.
+      var rows = [statusCheck.outside_check, statusCheck.failures, statusCheck.suspended_by_idp].some(function (list) { return Array.isArray(list) && list.length > 0; });
+      if (!entries.length && !Number(statusCheck.checked_accounts) && !rows) return "";
       var lists = statusList("outside_check", statusCheck.outside_check, "warn") +
         statusList("failures", statusCheck.failures, "warn", tr("console.js.admin.idp.status.last_result"), function (row) { return String(row.result || "").replace(/^error:/, "") + " · " + formatTs(row.at); }) +
         statusList("suspended_by_idp", statusCheck.suspended_by_idp, "info", tr("console.js.admin.idp.status.since"), function (row) { return formatTs(row.at); });
