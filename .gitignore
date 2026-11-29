@@ -62,3 +62,6 @@ certs/*.pem
 
 # Local scratch artifacts and support bundles (not tracked)
 /scratch/
+
+# Local downloaded CLI tools (e.g. Biome standalone binary)
+.tools/

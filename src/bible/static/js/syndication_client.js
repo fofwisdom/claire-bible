@@ -470,7 +470,7 @@
     const folder = $("client-following-folder");
     if (!el || !folder) return;
     folder.hidden = false;
-    if (C.following === null) { el.innerHTML = ""; return; }
+    if (C.following === null) { el.replaceChildren(); return; }
     const items = C.following.items || [];
     el.innerHTML = items.length
       ? items.map((f) => {

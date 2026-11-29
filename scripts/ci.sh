@@ -21,7 +21,7 @@ trap 'rm -rf "${ci_tmp:?}"' EXIT
 export TMPDIR="$ci_tmp"
 
 echo "[ci] 1/5 진입점 구문 검사"
-bash -n cb-manuscript deploy.sh scripts/ci.sh
+bash -n cb-manuscript deploy.sh scripts/ci.sh scripts/install_biome.sh
 python3 -m py_compile ops/cb_manuscript.py
 # The Dockerfile gives the Python version of the container image (FROM python:X.Y.Z-slim). The syntax check and the tests below use exactly this version, not the Python of the host: a different Python can accept syntax that the image rejects, and the api container then restarts without end.
 image_python="$(sed -nE 's/^FROM python:([0-9]+\.[0-9]+(\.[0-9]+)?).*/\1/p' Dockerfile | head -n 1)"
@@ -89,6 +89,22 @@ if command -v deno >/dev/null 2>&1; then
   pytest_skip=(--deselect tests/test_fedify_sidecar.py::test_sidecar_deno_tests_pass)
 else
   echo "[ci] 2/5 Fedify sidecar tests skipped: deno is not installed"
+fi
+
+biome_bin=""
+if command -v biome >/dev/null 2>&1; then
+  biome_bin="biome"
+elif [ -x "./.tools/biome" ]; then
+  biome_bin="./.tools/biome"
+fi
+if [ -n "$biome_bin" ]; then
+  echo "[ci] 2/5 프론트엔드 정적 린트 (Biome)"
+  "$biome_bin" lint src/bible/static/js src/bible/static/css
+elif [ "${CB_REQUIRE_BIOME:-0}" = "1" ]; then
+  echo "CI Error: biome is required (CB_REQUIRE_BIOME=1). Install with: bash scripts/install_biome.sh"
+  exit 1
+else
+  echo "[ci] 2/5 프론트엔드 정적 린트 skipped: biome is not installed (run: bash scripts/install_biome.sh)"
 fi
 
 echo "[ci] 3/5 uv.lock 일관성 검사 (pyproject 와 동기인지)"

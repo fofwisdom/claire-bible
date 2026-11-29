@@ -176,7 +176,7 @@
     opts = opts || {};
     showMsg("ingest-modal-msg", "", false);
     var noticesEl = byId("ingest-notices");
-    if (noticesEl) noticesEl.innerHTML = "";
+    if (noticesEl) noticesEl.replaceChildren();
     renderExtractionGrid(byId("ingest-extraction-grid"), opts.extractionModes !== undefined ? opts.extractionModes : currentExtractionModes, false);
     renderEffortGrid(byId("ingest-effort-grid"), opts.effortSpec !== undefined ? opts.effortSpec : currentEffortSpec);
     Array.prototype.forEach.call(document.querySelectorAll('input[name="ingest-rendition"]'), function (el) { el.checked = false; });
@@ -213,7 +213,7 @@
     opts = opts || {};
     showMsg("regen-modal-msg", "", false);
     var resEl = byId("regenresult");
-    if (resEl) resEl.innerHTML = "";
+    if (resEl) resEl.replaceChildren();
     renderEffortGrid(byId("regen-effort-grid"), opts.effortSpec !== undefined ? opts.effortSpec : currentEffortSpec);
     var targetEl = byId("regentarget");
     if (targetEl && typeof opts.target === "string") targetEl.value = opts.target;

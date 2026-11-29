@@ -49,7 +49,7 @@ function applyMathRendering(container){
           var text = (codeEl.textContent || '').trim();
           if(text){
             try{
-              mb.innerHTML = '';
+              mb.replaceChildren();
               katex.render(text, mb, { displayMode: true, throwOnError: false });
               mb.setAttribute('data-katex-rendered', 'true');
             }catch(_){}

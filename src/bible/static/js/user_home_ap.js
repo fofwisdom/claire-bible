@@ -109,7 +109,7 @@
     var kb = state.kbSummary;
     if (!actor) {
       host.hidden = true;
-      host.innerHTML = "";
+      host.replaceChildren();
       return;
     }
     host.hidden = false;
@@ -266,7 +266,7 @@
     if (!host) return;
     if (!state.actor) {
       host.hidden = true;
-      host.innerHTML = "";
+      host.replaceChildren();
       return;
     }
     host.hidden = false;
@@ -553,8 +553,8 @@
     if (!active) {
       var p = document.getElementById("home-ap-profile");
       var t = document.getElementById("home-ap-timeline");
-      if (p) { p.hidden = true; p.innerHTML = ""; }
-      if (t) { t.hidden = true; t.innerHTML = ""; }
+      if (p) { p.hidden = true; p.replaceChildren(); }
+      if (t) { t.hidden = true; t.replaceChildren(); }
     }
   }
 

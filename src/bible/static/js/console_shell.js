@@ -421,7 +421,7 @@
       });
     }
 
-    tocList.innerHTML = '';
+    tocList.replaceChildren();
     if(items.length < 3){
       layout.classList.remove('has-toc');
       return;

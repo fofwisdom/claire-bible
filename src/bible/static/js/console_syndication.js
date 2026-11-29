@@ -815,7 +815,7 @@
     if (resetInput || !input.value || input.dataset.tool !== t.name) {
       input.value = JSON.stringify(t.example || {}, null, 2);
       input.dataset.tool = t.name;
-      byId("pref-webmcp-sim-output").innerHTML = "";
+      byId("pref-webmcp-sim-output").replaceChildren();
     }
   }
 

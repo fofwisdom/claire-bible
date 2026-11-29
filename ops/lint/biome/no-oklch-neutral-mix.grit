@@ -1,0 +1,8 @@
+language css;
+
+CssFunction(name=$n, items=$items) as $f where {
+  $n <: `color-mix`,
+  $items <: contains `in`,
+  $items <: contains CssIdentifier() as $id where { $id <: `oklch` },
+  register_diagnostic(span = $f, message = "Avoid color-mix(in oklch, ...); use srgb or explicit theme tokens.", severity = "error")
+}

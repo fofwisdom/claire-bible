@@ -119,7 +119,7 @@
     const total = unreadTotal();
     if (pill) { pill.textContent = total ? String(total) : ""; pill.classList.toggle("fresh", total > 0); }
     const folders = $("client-feed-folders");
-    if (F.feeds === null) { el.innerHTML = ""; return; }
+    if (F.feeds === null) { el.replaceChildren(); return; }
     const names = [...new Set(feedList().map((f) => f.folder).filter(Boolean))].sort();
     if (folders) folders.innerHTML = names.map((name) => `<option value="${esc(name)}"></option>`).join("");
     let html = treeButton("all", ic("inbox"), tr("synd.feeds.scope.all"), total) + treeButton("starred", ic("star"), tr("synd.feeds.scope.starred"), 0);
@@ -136,7 +136,7 @@
   function renderCandidates() {
     const el = $("client-feed-candidates");
     if (!el) return;
-    if (!F.candidates) { el.innerHTML = ""; return; }
+    if (!F.candidates) { el.replaceChildren(); return; }
     el.innerHTML = F.candidates.map((feed, index) => `<div class="synd-feed-row"><span class="synd-feed-name" title="${esc(feed.url)}">${ic("broadcast")} ${esc(feed.title || feed.url)}</span>${feed.subscribed
       ? `<span class="tt-count-pill">${esc(tr("synd.feeds.subscribed"))}</span>`
       : `<button type="button" class="tt-btn synd-mini" data-feed-candidate="${index}">${esc(tr("synd.feeds.subscribe_button"))}</button>`}</div>`).join("");

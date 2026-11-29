@@ -1,0 +1,5 @@
+language js;
+
+`$el.innerHTML = ""` as $node where {
+  register_diagnostic(span = $node, message = "Avoid clearing elements with innerHTML = ''; use replaceChildren() instead.", severity = "error")
+}

@@ -1,0 +1,6 @@
+language js;
+
+`fetch($_, $opts)` where {
+  $opts <: contains `importance: $_` as $prop,
+  register_diagnostic(span = $prop, message = "Avoid deprecated fetch() importance option; use priority instead.", severity = "error")
+}
