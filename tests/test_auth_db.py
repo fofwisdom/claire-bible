@@ -776,3 +776,41 @@ def test_idp_providers_file_versions(tmp_path):
         path.write_text(json.dumps({"version": 3, "providers": [{**old_entries[0], **stored_settings}]}), encoding="utf-8")
         entry = adb.load_idp_providers(tmp_path)[0]
         assert (entry.reauth_max_age, entry.reauth_session) == (None, None), stored_settings
+
+
+def test_idp_client_secret_store_and_one_time_import(tmp_path, monkeypatch, caplog):
+    """XI9 (XD2, XA10): the client secret of an IdP entry is in auth.db, encrypted. The start imports the variable one time; a removed secret does not come back; a variable that is still set gives a warning."""
+    from claire.store.secrets import SecretService
+
+    sec = SecretService(key_path=tmp_path / "auth" / "master.key")
+    adb.save_idp_providers(tmp_path, [adb.IdpProviderMeta(id="key-cloak", type="oidc", display_name="Keycloak", client_id="claire", issuer="https://kc.example.org/realms/a"), adb.IdpProviderMeta(id="github", type="github", display_name="GitHub", client_id="gh")])
+    conn = adb.connect_auth_db(adb.auth_db_path(tmp_path))
+    try:
+        # Round trip, write-only for each reader without `include_secrets`.
+        adb.set_idp_client_secret(conn, "github", "gh-secret-1", secret_service=sec)
+        adb.set_idp_client_secret(conn, "github", "gh-secret-2", secret_service=sec)
+        assert adb.get_idp_client_secret(conn, "github", secret_service=sec) == "gh-secret-2"
+        assert b"gh-secret-2" not in bytes(conn.execute("SELECT ciphertext FROM idp_client_secrets WHERE provider_id='github'").fetchone()[0])
+        by_id = {entry.id: entry for entry in adb.load_idp_providers(tmp_path)}
+        assert (by_id["github"].secret_configured, by_id["github"].client_secret, by_id["key-cloak"].secret_configured) == (True, None, False)
+        assert {entry.id: entry.client_secret for entry in adb.load_idp_providers(tmp_path, include_secrets=True)} == {"key-cloak": None, "github": "gh-secret-2"}
+
+        # The one-time import: the variable of an entry with no stored secret goes in; a stored secret stays.
+        monkeypatch.setenv("CLAIRE_OIDC_KEY_CLOAK_CLIENT_SECRET", "kc-from-variable")
+        monkeypatch.setenv("CLAIRE_OIDC_GITHUB_CLIENT_SECRET", "gh-from-variable")
+        with caplog.at_level("WARNING", logger="claire.store.auth_db"):
+            assert adb.import_idp_client_secrets_once(conn, tmp_path, secret_service=sec) == ["key-cloak"]
+        assert "CLAIRE_OIDC_KEY_CLOAK_CLIENT_SECRET" in caplog.text and "kc-from-variable" not in caplog.text
+        assert adb.get_idp_client_secret(conn, "key-cloak", secret_service=sec) == "kc-from-variable"
+        assert adb.get_idp_client_secret(conn, "github", secret_service=sec) == "gh-secret-2"
+
+        # A removed secret does not come back at the next start, also with the variable still set.
+        assert adb.delete_idp_client_secret(conn, "key-cloak") is True
+        assert adb.import_idp_client_secrets_once(conn, tmp_path, secret_service=sec) == []
+        assert adb.get_idp_client_secret(conn, "key-cloak", secret_service=sec) is None
+
+        # A removed IdP entry leaves no secret.
+        assert adb.delete_idp_client_secrets_except(conn, ["key-cloak"]) == 1
+        assert adb.idp_client_secret_entry_ids(conn) == set()
+    finally:
+        conn.close()
