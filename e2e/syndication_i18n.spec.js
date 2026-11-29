@@ -1,4 +1,5 @@
 const { test, expect } = require('@playwright/test');
+const { authenticateWithCookie } = require('./support/console_pages');
 
 // The text of the knowledge base view of /syndication comes from the catalogs (static/locales/{en,ko}.json). The seed documents have Korean titles, thus the test reads only the controls of the page.
 test.use({ locale: 'en-US' });
@@ -7,8 +8,7 @@ const HANGUL = /[가-힣]/;
 
 test('the knowledge base view of /syndication shows English text for an English browser', async ({ page }) => {
   await page.setViewportSize({ width: 1360, height: 800 });
-  // A login token of the seed database is for one login. This test has its own token (e2e/seed_db.py).
-  await page.goto('/?t=e2e-syndi18n-token-0123456789abcd', { waitUntil: 'domcontentloaded' });
+  await authenticateWithCookie(page, 'e2e-syndi18n-token-0123456789abcd', '/');
   await expect.poll(() => page.evaluate(() => window.claireDebug?.authScope)).toBe('owner');
   await page.goto('/syndication?stage=ingest', { waitUntil: 'domcontentloaded' });
   await expect(page.locator('#headlines-container .tt-row-check').first()).toBeVisible();

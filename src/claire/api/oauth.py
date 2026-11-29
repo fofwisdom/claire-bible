@@ -325,10 +325,6 @@ main { max-width: 32rem; width: 100%; }
 .callout { border-left: 3px solid var(--danger); background: var(--danger-bg); color: var(--danger); padding: .75rem; border-radius: 6px; font-size: .9rem; margin: .75rem 0; display: flex; gap: .5rem; align-items: flex-start; }
 .errors { border-left: 3px solid var(--danger); background: var(--danger-bg); color: var(--danger); padding: .75rem; border-radius: 6px; font-size: .9rem; margin: 0 0 1rem; display: flex; gap: .5rem; align-items: center; }
 label { display: block; font-weight: 600; margin: .75rem 0 .25rem; }
-label.choice { display: flex; gap: .6rem; align-items: flex-start; font-weight: 400; border: 1px solid var(--line); border-radius: 8px; padding: .75rem; margin: 0 0 .75rem; }
-label.choice input { margin-top: .3rem; }
-label.choice .hint { margin: 0; }
-form:has(input[name=grant_write]:not(:checked)) .step-up { display: none; }
 input[type=text], input[type=password] { width: 100%; padding: .55rem .65rem; font: inherit; color: inherit; background: var(--bg); border: 1px solid var(--line); border-radius: 6px; }
 button, a.btn { display: inline-flex; align-items: center; justify-content: center; gap: .45rem; width: 100%; padding: .65rem 1rem; font: inherit; font-weight: 600; border-radius: 8px; cursor: pointer; text-decoration: none; border: 1px solid transparent; margin-top: .65rem; }
 button.primary, a.btn.primary { background: var(--accent); color: #fff; }
@@ -363,8 +359,6 @@ def _render_authorize_page(
     *,
     tx_id: str = "",
     account_name: str = "",
-    needs_step_up: bool = False,
-    allow_credentials_json: str = "[]",
 ) -> str:
     """Render zero-JS HTML OAuth 2.1 consent page with monochrome SVG icons and i18n."""
     esc_client_name = _h(client_name)
@@ -380,25 +374,6 @@ def _render_authorize_page(
 
     hidden_tx = f'<input type="hidden" name="tx" value="{esc_tx}">' if tx_id else ""
     subtitle = _h(t("auth.oauth.subtitle", account=account_name)) if (has_valid_cookie and account_name) else _h(t("auth.oauth.session_required"))
-    # The user can clear the write scope (design CLAUDE_AGENT_CLIENT_DESIGN.md, unit CL6). The password field is not
-    # "required" in HTML, because a read-only approval needs no step-up. The server examines the password when write stays.
-    write_choice_html = ""
-    if has_valid_cookie and "write" in scope.split():
-        write_choice_html = (
-            '<input type="hidden" name="write_choice" value="1">'
-            '<label class="choice"><input type="checkbox" name="grant_write" value="1" checked>'
-            f'<span><strong>{_h(t("auth.oauth.grant_write_label"))}</strong><br><span class="hint">{_h(t("auth.oauth.grant_write_hint"))}</span></span></label>'
-        )
-    step_up_html = ""
-    if has_valid_cookie and needs_step_up:
-        step_up_html = (
-            '<div class="step-up">'
-            f'<div class="callout" data-passkey-reauth="1" data-allow-credentials="{_h(allow_credentials_json)}">'
-            f'{_svg_icon("shield")}<div><strong>{_h(t("auth.oauth.step_up_title"))}</strong><br><span>{_h(t("auth.oauth.step_up_hint"))}</span></div></div>'
-            f'<label for="step_up_password">{_h(t("auth.field.password"))}</label>'
-            f'<input id="step_up_password" name="step_up_password" type="password" autocomplete="current-password">'
-            "</div>"
-        )
 
     if has_valid_cookie:
         action_buttons = f"""
@@ -411,8 +386,6 @@ def _render_authorize_page(
             <input type="hidden" name="code_challenge_method" value="{esc_method}">
             <input type="hidden" name="scope" value="{esc_scope}">
             <input type="hidden" name="action" value="approve">
-            {write_choice_html}
-            {step_up_html}
             <button type="submit" class="primary">{_svg_icon("check")} {_h(t("auth.oauth.approve"))}</button>
         </form>
         <form method="post" action="/oauth/authorize">
@@ -633,7 +606,8 @@ async def handle_authorize(request: Request) -> Response:
                 except ValueError as exc:
                     return JSONResponse({"error": "invalid_scope", "error_description": str(exc)}, status_code=400)
 
-            if authed_acc is None:
+            needs_step_up = ("write" in scope.split()) and not _session_has_recent_auth(binding.authenticated_at if binding is not None else None)
+            if authed_acc is None or needs_step_up:
                 tx_id = tx_param or dbm.create_oauth_pending_request(
                     conn,
                     client_id=client_id,
@@ -648,8 +622,6 @@ async def handle_authorize(request: Request) -> Response:
                 set_oauth_tx_cookie(resp, config, tx_id)
                 return resp
 
-            needs_step_up = ("write" in scope.split()) and not _session_has_recent_auth(binding.authenticated_at if binding is not None else None)
-            allow_creds = _account_passkey_descriptors(config, authed_acc.id) if needs_step_up else []
             account_label = authed_acc.username or authed_acc.display_name or f"account:{authed_acc.id}"
             html = _render_authorize_page(
                 client_name=client_name,
@@ -662,8 +634,6 @@ async def handle_authorize(request: Request) -> Response:
                 has_valid_cookie=True,
                 tx_id=tx_param,
                 account_name=account_label,
-                needs_step_up=needs_step_up,
-                allow_credentials_json=json.dumps(allow_creds),
             )
             return HTMLResponse(html, headers=no_store_headers)
         finally:
@@ -750,33 +720,22 @@ async def handle_authorize(request: Request) -> Response:
         if code_challenge_method != "S256" or not code_challenge:
             return JSONResponse({"error": "invalid_request", "error_description": "PKCE S256 code_challenge is required"}, status_code=400)
 
-        # Scope narrowing (RFC 6749 Section 3.3): the consent form offers the write choice with the marker "write_choice".
-        # A form without the marker keeps the requested scope.
-        if "write" in scope.split() and str(form.get("write_choice") or "") == "1" and str(form.get("grant_write") or "") != "1":
-            scope = "readonly"
-
         account_label = authed_acc.username or authed_acc.display_name or f"account:{authed_acc.id}"
         if "write" in scope.split() and not _session_has_recent_auth(binding.authenticated_at):
-            step_up_password = str(form.get("step_up_password") or "")
-            step_up_err = _verify_step_up_password(config, conn, authed_acc.id, client_ip(request.scope, config.trusted_proxies), step_up_password, cookie_token)
-            if step_up_err is not None:
-                allow_creds = _account_passkey_descriptors(config, authed_acc.id)
-                html = _render_authorize_page(
-                    client_name=client_name,
-                    client_id=client_id,
-                    redirect_uri=redirect_uri,
-                    state=state,
-                    code_challenge=code_challenge,
-                    code_challenge_method="S256",
-                    scope=scope,
-                    has_valid_cookie=True,
-                    tx_id=tx_id,
-                    account_name=account_label,
-                    needs_step_up=True,
-                    allow_credentials_json=json.dumps(allow_creds),
-                    error_msg=step_up_err,
-                )
-                return HTMLResponse(html, status_code=403, headers=no_store_headers)
+            html = _render_authorize_page(
+                client_name=client_name,
+                client_id=client_id,
+                redirect_uri=redirect_uri,
+                state=state,
+                code_challenge=code_challenge,
+                code_challenge_method="S256",
+                scope=scope,
+                has_valid_cookie=True,
+                tx_id=tx_id,
+                account_name=account_label,
+                error_msg=t("auth.oauth.step_up_hint"),
+            )
+            return HTMLResponse(html, status_code=403, headers=no_store_headers)
 
         if tx_id:
             consumed = dbm.consume_oauth_pending_request(conn, tx_id, account_id=authed_acc.id)
@@ -802,146 +761,6 @@ async def handle_authorize(request: Request) -> Response:
     resp = RedirectResponse(f"{redirect_uri}{delim}{qs}", status_code=302)
     clear_oauth_tx_cookie(resp, config)
     return resp
-
-
-async def handle_telegram_push(request: Request) -> Response:
-    """POST /oauth/authorize/telegram-push: Send inline approve button to telegram."""
-    config: WebRuntimeConfig = request.app.state.runtime_config
-    try:
-        data = await request.json()
-    except Exception:
-        data = {}
-
-    client_id = data.get("client_id", "")
-    redirect_uri = data.get("redirect_uri", "")
-    code_challenge = data.get("code_challenge", "")
-    code_challenge_method = data.get("code_challenge_method", "S256")
-    state = data.get("state", "")
-
-    if not client_id or not redirect_uri:
-        return JSONResponse({"ok": False, "error": "invalid_request"}, status_code=400)
-
-    if not _is_safe_redirect_uri(redirect_uri):
-        return JSONResponse({"ok": False, "error": "invalid_request"}, status_code=400)
-
-    conn = dbm.connect_existing(config.db_file)
-    try:
-        # Telegram push flow is strictly restricted to administrator session flow
-        _cookie_present, cookie_token = read_session_cookie(request.scope)
-        if _cookie_present and cookie_token and dbm.plausible_session_token(cookie_token):
-            binding = accounts_store.validate_session_binding(conn, cookie_token)
-            if binding is not None:
-                if binding.account_id != 1:
-                    return JSONResponse(
-                        {"ok": False, "error": "forbidden", "error_description": "Telegram push is restricted to admin"},
-                        status_code=403,
-                    )
-                try:
-                    acc = accounts_store.AccountStore(conn).get(binding.account_id)
-                    if acc.status not in accounts_store.CREDENTIAL_ACCEPTING_STATUSES:
-                        return JSONResponse({"ok": False, "error": "forbidden", "error_description": "Admin account not active"}, status_code=403)
-                except accounts_store.AccountNotFound:
-                    return JSONResponse({"ok": False, "error": "forbidden"}, status_code=403)
-
-        client = dbm.get_oauth_client(conn, client_id)
-        if not client:
-            return JSONResponse({"ok": False, "error": "invalid_request"}, status_code=400)
-        client_redirect_uris = client.get("redirect_uris") or []
-        if redirect_uri not in client_redirect_uris:
-            return JSONResponse({"ok": False, "error": "invalid_request"}, status_code=400)
-
-        client_name = client["client_name"] or "Google Gemini / MCP Client"
-
-        settings = getattr(request.app.state, "settings", None) or get_settings()
-        token = getattr(settings, "telegram_bot_token", "")
-        owner_chat_id = getattr(settings, "telegram_owner_chat_id", 0)
-        targets = getattr(settings, "allowed_user_ids", None) or (
-            {owner_chat_id} if owner_chat_id else set()
-        )
-
-        if not token or not targets:
-            log.warning("OAuth push aborted: telegram bot token or recipients not configured")
-            return JSONResponse({"ok": False, "error": "temporarily_unavailable"}, status_code=503)
-
-        nonce = secrets.token_urlsafe(24)
-        # The push goes to the administrator account (I18N design Section 7.2): accounts.locale, then CLAIRE_LANG, then the default.
-        try:
-            admin_locale = accounts_store.AccountStore(conn).admin().locale
-        except Exception:  # noqa: BLE001
-            admin_locale = None
-        target_locale = push_locale(admin_locale, settings)
-        msg_text = t("notify.oauth.request", locale=target_locale, client=_html.escape(str(client_name), quote=False))
-        keyboard = {
-            "inline_keyboard": [
-                [
-                    {"text": t("notify.oauth.approve", locale=target_locale), "callback_data": f"oauth_appr:{nonce}"},
-                    {"text": t("notify.oauth.deny", locale=target_locale), "callback_data": f"oauth_deny:{nonce}"},
-                ]
-            ]
-        }
-        sent_count = 0
-        async with httpx.AsyncClient(timeout=10.0) as client_http:
-            for chat_id in targets:
-                try:
-                    resp = await client_http.post(
-                        f"https://api.telegram.org/bot{token}/sendMessage",
-                        json={
-                            "chat_id": chat_id,
-                            "text": msg_text,
-                            "parse_mode": "HTML",
-                            "reply_markup": keyboard,
-                        },
-                    )
-                    if resp.status_code == 200:
-                        sent_count += 1
-                except Exception as exc:
-                    log.warning("Failed to send telegram oauth push to %s: %s", chat_id, exc)
-
-        if sent_count == 0:
-            log.warning("OAuth push aborted: failed to deliver telegram notification to any recipient")
-            return JSONResponse({"ok": False, "error": "temporarily_unavailable"}, status_code=503)
-
-        dbm.create_oauth_auth_request(
-            conn,
-            client_id=client_id,
-            redirect_uri=redirect_uri,
-            code_challenge=code_challenge,
-            code_challenge_method=code_challenge_method,
-            scope="readonly",
-            state=state,
-            nonce=nonce,
-        )
-        conn.execute("UPDATE oauth_auth_requests SET account_id=? WHERE nonce=?", (1, nonce))
-        conn.commit()
-    finally:
-        conn.close()
-
-    return JSONResponse({"ok": True, "nonce": nonce})
-
-
-async def handle_authorize_poll(request: Request) -> Response:
-    """GET /oauth/authorize/poll?nonce=..."""
-    config: WebRuntimeConfig = request.app.state.runtime_config
-    nonce = request.query_params.get("nonce", "")
-    if not nonce:
-        return JSONResponse({"status": "error", "message": "missing nonce"}, status_code=400)
-
-    conn = dbm.connect_existing(config.db_file)
-    try:
-        req = dbm.get_oauth_auth_request(conn, nonce)
-        if not req:
-            return JSONResponse({"status": "denied"})
-        if req["approved"] and req.get("code"):
-            redirect_uri = req["redirect_uri"]
-            delim = "&" if "?" in redirect_uri else "?"
-            state_param = f"&state={req['state']}" if req.get("state") else ""
-            return JSONResponse({
-                "status": "approved",
-                "redirect_url": f"{redirect_uri}{delim}code={req['code']}{state_param}",
-            })
-        return JSONResponse({"status": "pending"})
-    finally:
-        conn.close()
 
 
 async def handle_token(request: Request) -> Response:

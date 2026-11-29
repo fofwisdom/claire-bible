@@ -103,11 +103,11 @@ class AccountThemeScope:
 AdminThemeScope = AccountThemeScope
 
 # 운영자(관리자 계정) 봇에서만 쓰는 명령. 멤버 계정 봇은 이 명령을 거부한다(서버 세션·전체 현황을 다루기 때문이다).
-ADMIN_ONLY_COMMANDS: frozenset[str] = frozenset({"web", "webro", "status"})
-# 운영자 봇에서만 받는 콜백(OAuth 승인 푸시).
-ADMIN_ONLY_CALLBACK_PREFIXES: tuple[str, ...] = ("oauth_appr:", "oauth_deny:")
+ADMIN_ONLY_COMMANDS: frozenset[str] = frozenset({"status"})
+# Retired OAuth approval callbacks are no longer accepted.
+ADMIN_ONLY_CALLBACK_PREFIXES: tuple[str, ...] = ()
 # The commands of the Telegram command menu, in menu order. The description of each command is the catalog key ``bot.command.<name>``.
-COMMAND_MENU: tuple[str, ...] = ("kb", "help", "status", "support", "export", "repo", "search", "ingest", "web", "webro", "failed", "retry", "start")
+COMMAND_MENU: tuple[str, ...] = ("kb", "help", "status", "support", "export", "repo", "search", "ingest", "failed", "retry", "start")
 
 
 def resolve_update_locale(update: Any, *, owner_locale: str | None, settings: Any) -> str:
@@ -2064,35 +2064,6 @@ def build_app(settings: Settings | None = None, *, profile: Any | None = None) -
             query.from_user.id if query.from_user else None,
         )
         if not is_admin_bot and data.startswith(ADMIN_ONLY_CALLBACK_PREFIXES):
-            # 멤버 계정 봇은 OAuth 승인 콜백을 처리하지 않는다(위조 콜백 방지).
-            return
-        if data.startswith("oauth_appr:"):
-            user = update.effective_user
-            if not _is_allowed(user.id if user else None):
-                return
-            nonce = data.split(":", 1)[1]
-            conn = dbm.connect_existing(s.db_file)
-            try:
-                code = dbm.approve_oauth_auth_request(conn, nonce)
-                if code:
-                    await query.edit_message_text(_t("bot.oauth.approved"))
-                else:
-                    await query.edit_message_text(_t("bot.oauth.expired"))
-            finally:
-                conn.close()
-            return
-
-        if data.startswith("oauth_deny:"):
-            user = update.effective_user
-            if not _is_allowed(user.id if user else None):
-                return
-            nonce = data.split(":", 1)[1]
-            conn = dbm.connect_existing(s.db_file)
-            try:
-                dbm.deny_oauth_auth_request(conn, nonce)
-                await query.edit_message_text(_t("bot.oauth.denied"))
-            finally:
-                conn.close()
             return
 
         if data.startswith("igt:"):
@@ -2460,65 +2431,6 @@ def build_app(settings: Settings | None = None, *, profile: Any | None = None) -
         except Exception as e:  # noqa: BLE001
             text = _t("bot.search.error", error=e)
         await update.message.reply_text(text)
-
-    async def on_web(update: Update, _ctx: ContextTypes.DEFAULT_TYPE) -> None:
-        # 웹 접속 링크 발급: 세션 토큰 즉시 발급 → ?t= 가 붙은 1회용 진입 URL 회신.
-        # 링크는 첫 접속에서 cookie 세션으로 회전하고 URL 자체는 즉시 무효화된다.
-        if not _is_allowed(update.effective_user.id if update.effective_user else None):
-            return
-        if await _refuse_member(update):
-            return
-
-        if not s.public_url:
-            await update.message.reply_text(
-                _t("bot.web.no_fqdn"))
-            return
-
-        def _mint() -> str:
-            conn = dbm.connect(svc.s.db_file)
-            try:
-                dbm.init_db(conn)
-                return dbm.create_session(conn)
-            finally:
-                conn.close()
-
-        tok = await asyncio.to_thread(_mint)
-        url = f"{s.public_url.rstrip('/')}/?t={tok}"
-        await update.message.reply_text(
-            _t("bot.web.link", url=url),
-            disable_web_page_preview=True,
-        )
-
-    async def on_webro(update: Update, _ctx: ContextTypes.DEFAULT_TYPE) -> None:
-        # 읽기전용 웹 링크: /web 과 동일 메커니즘(세션+쿠키, 7일 슬라이딩)이지만
-        # scope='readonly' 라 그래프·검색·문서 목록/상세만 보이고 적재·병합·공유발급 등
-        # 쓰기는 막힌다(server.py 게이트, READONLY_PATHS 밖은 애초에 도달 불가). owner
-        # 세션(/web)과 별도 scope 라 서로 안 끊고 공존 — 이 링크를 남에게 공유해도
-        # 내 소유자 세션은 그대로 살아있다. 소유자만 발급 가능.
-        if not _is_allowed(update.effective_user.id if update.effective_user else None):
-            return
-        if await _refuse_member(update):
-            return
-
-        if not s.public_url:
-            await update.message.reply_text(
-                _t("bot.web.no_fqdn"))
-            return
-
-        def _mint() -> str:
-            conn = dbm.connect(svc.s.db_file)
-            try:
-                dbm.init_db(conn)
-                return dbm.create_session(conn, scope="readonly")
-            finally:
-                conn.close()
-
-        tok = await asyncio.to_thread(_mint)
-        url = f"{s.public_url.rstrip('/')}/?t={tok}"
-        await update.message.reply_text(
-            _t("bot.web.link_readonly", url=url),
-            disable_web_page_preview=True,
-        )
 
     async def on_status(update: Update, _ctx: ContextTypes.DEFAULT_TYPE) -> None:
         if not _is_allowed(update.effective_user.id if update.effective_user else None):
@@ -2904,8 +2816,6 @@ def build_app(settings: Settings | None = None, *, profile: Any | None = None) -
     app.add_handler(CommandHandler("kb", _localized(on_theme)))
     app.add_handler(CommandHandler("search", _localized(on_search)))
     app.add_handler(CommandHandler("ingest", _localized(on_ingest)))
-    app.add_handler(CommandHandler("web", _localized(on_web)))
-    app.add_handler(CommandHandler("webro", _localized(on_webro)))
     app.add_handler(CommandHandler("failed", _localized(on_failed)))
     app.add_handler(CommandHandler("retry", _localized(on_retry)))
     app.add_handler(CallbackQueryHandler(_localized(on_callback)))

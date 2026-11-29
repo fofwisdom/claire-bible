@@ -5,7 +5,7 @@ const net = require('node:net');
 const os = require('node:os');
 const path = require('node:path');
 const { test, expect } = require('@playwright/test');
-const { watchErrors, expectNoRawKeys } = require('./support/console_pages');
+const { authenticateWithCookie, watchErrors, expectNoRawKeys } = require('./support/console_pages');
 
 test.use({ serviceWorkers: 'block' });
 
@@ -438,7 +438,7 @@ test.describe.serial('Invite code issuance, management, and signup (R1-R5)', () 
     const page = await context.newPage();
     const errors = watchErrors(page);
     try {
-      await page.goto(`/?t=${BOOTSTRAP_TOKEN}`, { waitUntil: 'domcontentloaded' });
+      await authenticateWithCookie(page, BOOTSTRAP_TOKEN, '/', { origin: isolatedOrigin });
       await expect.poll(() => page.evaluate(() => window.claireDebug?.authScope)).toBe('owner');
 
       const singlePage = await page.goto('/account/invites', { waitUntil: 'domcontentloaded' });

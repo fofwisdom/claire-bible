@@ -279,124 +279,15 @@ def test_authorization_code_flow_with_pkce_and_mcp_access(tmp_path: Path) -> Non
         assert mcp_resp3.status_code == 200
 
 
-def test_telegram_push_authorization_poll(tmp_path: Path) -> None:
-    s = _settings(tmp_path)
-    s.telegram_bot_token = "fake_bot_token"
-    s.allowed_user_ids = {12345}
-
-    conn = dbm.connect(s.db_file)
-    dbm.register_oauth_client(
-        conn,
-        client_id="test_client",
-        client_secret="secret",
-        client_name="Test Client",
-        redirect_uris=["https://example.com/cb"],
-    )
-    conn.close()
-
-    app = _app(s)
-
-    mock_resp = SimpleNamespace(status_code=200)
-    with patch("httpx.AsyncClient.post", new_callable=AsyncMock, return_value=mock_resp):
-        with TestClient(app, base_url=s.public_url) as client:
-            # Request telegram push
-            push_resp = client.post(
-                "/oauth/authorize/telegram-push",
-                json={
-                    "client_id": "test_client",
-                    "redirect_uri": "https://example.com/cb",
-                    "code_challenge": "abc",
-                    "code_challenge_method": "S256",
-                    "state": "s123",
-                },
-            )
-            assert push_resp.status_code == 200
-            nonce = push_resp.json()["nonce"]
-
-            # Poll status -> pending
-            poll_resp = client.get(f"/oauth/authorize/poll?nonce={nonce}")
-            assert poll_resp.status_code == 200
-            assert poll_resp.json()["status"] == "pending"
-
-            # Simulate owner clicking approve in Telegram bot
-            conn = dbm.connect(s.db_file)
-            code = dbm.approve_oauth_auth_request(conn, nonce)
-            conn.close()
-            assert code is not None
-
-            # Poll status again -> approved
-            poll_resp2 = client.get(f"/oauth/authorize/poll?nonce={nonce}")
-            assert poll_resp2.status_code == 200
-            data = poll_resp2.json()
-            assert data["status"] == "approved"
-            assert f"code={code}" in data["redirect_url"]
-            assert "state=s123" in data["redirect_url"]
-
-
-def test_telegram_push_security_error_masking(tmp_path: Path) -> None:
+def test_telegram_push_and_poll_retired_404(tmp_path: Path) -> None:
+    """Verify retired Telegram OAuth push and poll routes return 404 (RC0)."""
     s = _settings(tmp_path)
     app = _app(s)
-
     with TestClient(app, base_url=s.public_url) as client:
-        # 1. Unregistered client_id -> 400 invalid_request (no internal info exposed)
-        resp1 = client.post(
-            "/oauth/authorize/telegram-push",
-            json={
-                "client_id": "unregistered_client",
-                "redirect_uri": "https://example.com/cb",
-            },
-        )
-        assert resp1.status_code == 400
-        assert resp1.json() == {"ok": False, "error": "invalid_request"}
-
-        # Register a valid client for subsequent tests
-        conn = dbm.connect(s.db_file)
-        dbm.register_oauth_client(
-            conn,
-            client_id="valid_client",
-            client_secret="secret",
-            client_name="Valid Client",
-            redirect_uris=["https://example.com/cb"],
-        )
-        conn.close()
-
-        # 2. Unconfigured telegram bot token or recipients -> 503 temporarily_unavailable
-        resp2 = client.post(
-            "/oauth/authorize/telegram-push",
-            json={
-                "client_id": "valid_client",
-                "redirect_uri": "https://example.com/cb",
-            },
-        )
-        assert resp2.status_code == 503
-        assert resp2.json() == {"ok": False, "error": "temporarily_unavailable"}
-
-        # Verify no orphan auth request record was created in DB
-        conn = dbm.connect(s.db_file)
-        count = conn.execute("SELECT COUNT(*) FROM oauth_auth_requests").fetchone()[0]
-        conn.close()
-        assert count == 0
-
-        # 3. Telegram API delivery failure -> 503 temporarily_unavailable
-        s.telegram_bot_token = "fake_bot_token"
-        s.allowed_user_ids = {12345}
-        mock_fail_resp = SimpleNamespace(status_code=400)
-        with patch("httpx.AsyncClient.post", new_callable=AsyncMock, return_value=mock_fail_resp):
-            resp3 = client.post(
-                "/oauth/authorize/telegram-push",
-                json={
-                    "client_id": "valid_client",
-                    "redirect_uri": "https://example.com/cb",
-                },
-            )
-            assert resp3.status_code == 503
-            assert resp3.json() == {"ok": False, "error": "temporarily_unavailable"}
-
-            # Verify no orphan auth request record was created on delivery failure
-            conn = dbm.connect(s.db_file)
-            count = conn.execute("SELECT COUNT(*) FROM oauth_auth_requests").fetchone()[0]
-            conn.close()
-            assert count == 0
+        push_resp = client.post("/oauth/authorize/telegram-push", json={"client_id": "x", "redirect_uri": "https://example.com/cb"})
+        assert push_resp.status_code == 404
+        poll_resp = client.get("/oauth/authorize/poll?nonce=abc")
+        assert poll_resp.status_code == 404
 
 
 def test_oauth_s256_only_redirect_uri_null_and_mcp_write_scope_unit(tmp_path: Path) -> None:
@@ -455,13 +346,14 @@ def test_oauth_write_step_up_scope_rotation_reuse_and_revocation_e2e(tmp_path: P
 
         client.cookies.set("claire_session", stale_session, domain="127.0.0.1")
         consent = client.get(
-            f"/oauth/authorize?response_type=code&client_id={cid}&redirect_uri=http://127.0.0.1:9876/cb&state=s1&code_challenge={challenge}&code_challenge_method=S256&scope=readonly%20write"
+            f"/oauth/authorize?response_type=code&client_id={cid}&redirect_uri=http://127.0.0.1:9876/cb&state=s1&code_challenge={challenge}&code_challenge_method=S256&scope=readonly%20write",
+            follow_redirects=False,
         )
-        assert consent.status_code == 200
-        assert 'name="step_up_password"' in consent.text
-        assert "data-allow-credentials=" in consent.text
+        assert consent.status_code == 303
+        assert consent.headers["location"].startswith("/login?tx=")
+        tx_id = parse_qs(urlparse(consent.headers["location"]).query)["tx"][0]
 
-        # Stale session without step_up_password fails with 403
+        # Direct POST with stale session fails with 403 and renders no inline step_up_password input.
         denied_stepup = client.post(
             "/oauth/authorize",
             data={
@@ -476,20 +368,26 @@ def test_oauth_write_step_up_scope_rotation_reuse_and_revocation_e2e(tmp_path: P
             headers={"Origin": s.public_url},
         )
         assert denied_stepup.status_code == 403
+        assert 'name="step_up_password"' not in denied_stepup.text
 
-        # Valid inline password completes step-up and issues code
+        # Fresh sign-in via /login?tx=... refreshes auth_time and allows consent approval without inline password.
+        relogin = client.post(
+            "/login",
+            data={"username": "alice", "password": "StrongSecret#987!", "tx": tx_id},
+            headers={"Origin": s.public_url},
+            follow_redirects=False,
+        )
+        assert relogin.status_code == 303
+        assert relogin.headers["location"] == f"/oauth/authorize?tx={tx_id}"
+        fresh_session_cookie = relogin.cookies["claire_session"]
+
+        fresh_consent = client.get(f"/oauth/authorize?tx={tx_id}")
+        assert fresh_consent.status_code == 200
+        assert 'name="step_up_password"' not in fresh_consent.text
+
         ok_auth = client.post(
             "/oauth/authorize",
-            data={
-                "client_id": cid,
-                "redirect_uri": "http://127.0.0.1:9876/cb",
-                "state": "s1",
-                "code_challenge": challenge,
-                "code_challenge_method": "S256",
-                "scope": "readonly write",
-                "action": "approve",
-                "step_up_password": "StrongSecret#987!",
-            },
+            data={"tx": tx_id, "action": "approve"},
             headers={"Origin": s.public_url},
             follow_redirects=False,
         )
@@ -546,7 +444,7 @@ def test_oauth_write_step_up_scope_rotation_reuse_and_revocation_e2e(tmp_path: P
         conn = dbm.connect(s.db_file)
         a4, _r4 = dbm.create_oauth_token(conn, client_id=cid, scope="readonly", account_id=member.id)
         conn.close()
-        client.cookies.set("claire_session", stale_session, domain="127.0.0.1")
+        client.cookies.set("claire_session", fresh_session_cookie, domain="127.0.0.1")
         g_list = client.get("/api/me/oauth/grants").json()["grants"]
         assert len(g_list) == 1
         del_resp = client.delete(f"/api/me/oauth/grants?grant_id={g_list[0]['grant_id']}", headers={"Origin": s.public_url})
@@ -852,8 +750,8 @@ def test_oauth_authorize_and_grants_hardening_e2e(tmp_path: Path) -> None:
         assert client.post("/mcp", headers={"Authorization": f"Bearer {a2}"}, json={"jsonrpc": "2.0", "id": 2, "method": "tools/list"}).status_code == 200
 
 
-def test_oauth_consent_write_choice_narrows_scope_to_readonly(tmp_path: Path) -> None:
-    """The consent form lets the user clear the write scope; the token is then readonly and write tools refuse it (unit CL6)."""
+def test_oauth_consent_write_choice_retired(tmp_path: Path) -> None:
+    """Verify the consent form no longer renders write_choice or narrows write to readonly (RC0)."""
     import json
     import time
     from urllib.parse import parse_qs, urlparse
@@ -865,7 +763,7 @@ def test_oauth_consent_write_choice_narrows_scope_to_readonly(tmp_path: Path) ->
         conn = dbm.connect(s.db_file)
         accounts_store.AccountStore(conn).complete_setup(1, username="adminuser", display_name="Admin")
         member = accounts_store.AccountStore(conn).create_member(username="alice", display_name="Alice")
-        stale_session = accounts_store.create_account_session(conn, account_id=member.id, scope="owner", now=time.time() - 3600)
+        fresh_session = accounts_store.create_account_session(conn, account_id=member.id, scope="owner", now=time.time())
         conn.close()
 
         reg = client.post("/oauth/register", json={"client_name": "Chat connector", "redirect_uris": ["http://127.0.0.1:9876/cb"]}).json()
@@ -873,21 +771,14 @@ def test_oauth_consent_write_choice_narrows_scope_to_readonly(tmp_path: Path) ->
         verifier = "cl6-verifier-1234567890-abcdefghijklmnopqrs"
         challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode("ascii")).digest()).decode("ascii").rstrip("=")
 
-        client.cookies.set("claire_session", stale_session, domain="127.0.0.1")
+        client.cookies.set("claire_session", fresh_session, domain="127.0.0.1")
         consent = client.get(
             f"/oauth/authorize?response_type=code&client_id={cid}&redirect_uri=http://127.0.0.1:9876/cb&state=s1&code_challenge={challenge}&code_challenge_method=S256&scope=readonly%20write"
         )
         assert consent.status_code == 200
-        assert 'name="write_choice" value="1"' in consent.text
-        assert 'type="checkbox" name="grant_write" value="1" checked' in consent.text
-        assert "Allow write access" in consent.text
-        # A read-only approval must be possible with an empty password field.
-        assert 'name="step_up_password" type="password" autocomplete' in consent.text
-
-        readonly_consent = client.get(
-            f"/oauth/authorize?response_type=code&client_id={cid}&redirect_uri=http://127.0.0.1:9876/cb&state=s0&code_challenge={challenge}&code_challenge_method=S256&scope=readonly"
-        )
-        assert 'name="grant_write"' not in readonly_consent.text
+        assert 'name="write_choice"' not in consent.text
+        assert 'name="grant_write"' not in consent.text
+        assert 'name="step_up_password"' not in consent.text
 
         form = {
             "client_id": cid,
@@ -899,31 +790,22 @@ def test_oauth_consent_write_choice_narrows_scope_to_readonly(tmp_path: Path) ->
             "action": "approve",
             "write_choice": "1",
         }
-        # The box stays selected and the session is stale: the step-up rule does not change.
-        kept = client.post("/oauth/authorize", data={**form, "grant_write": "1"}, headers={"Origin": s.public_url})
-        assert kept.status_code == 403
-
-        # The box is cleared: no password is necessary and the code carries readonly only.
-        narrowed = client.post("/oauth/authorize", data=form, headers={"Origin": s.public_url}, follow_redirects=False)
-        assert narrowed.status_code == 302
-        code = parse_qs(urlparse(narrowed.headers["location"]).query)["code"][0]
+        approved = client.post("/oauth/authorize", data=form, headers={"Origin": s.public_url}, follow_redirects=False)
+        assert approved.status_code == 302
+        code = parse_qs(urlparse(approved.headers["location"]).query)["code"][0]
         tok = client.post(
             "/oauth/token",
             data={"grant_type": "authorization_code", "code": code, "client_id": cid, "redirect_uri": "http://127.0.0.1:9876/cb", "code_verifier": verifier},
         )
         assert tok.status_code == 200
-        token = tok.json()
-        assert token["scope"] == "readonly"
-
-        escalate = client.post("/oauth/token", data={"grant_type": "refresh_token", "refresh_token": token["refresh_token"], "client_id": cid, "scope": "readonly write"})
-        assert escalate.status_code == 400
+        assert tok.json()["scope"] == "readonly write"
 
         client.cookies.clear()
         call = client.post(
             "/mcp",
-            headers={"Authorization": f"Bearer {token['access_token']}"},
+            headers={"Authorization": f"Bearer {tok.json()['access_token']}"},
             json={"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "extract_read", "arguments": {"document_id": "doc_missing"}}},
         )
         assert call.status_code == 200
         payload = json.loads(call.json()["result"]["content"][0]["text"])
-        assert payload == {"error": "scope_insufficient", "required_scope": "write"}
+        assert payload.get("error") != "scope_insufficient"

@@ -32,7 +32,6 @@ from claire.api.mcp_tools import build_mcp_app, current_principal
 from claire.api.oauth import (
     handle_authorize,
     handle_register,
-    handle_telegram_push,
     handle_token,
 )
 from claire.api.host_router import HostRoles
@@ -104,7 +103,6 @@ def _build_oauth_test_app(config: WebRuntimeConfig, settings: Any = None) -> Sta
     routes = [
         Route("/oauth/register", handle_register, methods=["POST"]),
         Route("/oauth/authorize", handle_authorize, methods=["GET", "POST"]),
-        Route("/oauth/authorize/telegram-push", handle_telegram_push, methods=["POST"]),
         Route("/oauth/token", handle_token, methods=["POST"]),
     ]
     app = Starlette(routes=routes)
@@ -398,59 +396,6 @@ def test_oauth_account_binding_and_inactive_account_rejection(tmp_path: Path) ->
         )
         assert ref_purged.status_code == 400
         assert ref_purged.json()["error"] == "invalid_grant"
-
-
-def test_oauth_telegram_push_restricted_to_admin(tmp_path: Path) -> None:
-    config, db_file = _create_test_config(tmp_path)
-    settings = SimpleNamespace(
-        telegram_bot_token="test_token",
-        telegram_owner_chat_id=12345,
-        allowed_user_ids={12345},
-    )
-    app = _build_oauth_test_app(config, settings=settings)
-
-    conn = dbm.connect(db_file)
-    accounts_store.AccountStore(conn).complete_setup(1, username="adminuser", display_name="Admin")
-    admin_session = accounts_store.create_account_session(conn, account_id=1, scope="owner")
-    _add_member_account(conn, account_id=2, username="memberbob", status="active")
-    member_session = accounts_store.create_account_session(conn, account_id=2, scope="owner")
-    dbm.register_oauth_client(
-        conn,
-        client_id="push_client",
-        client_secret="sec",
-        client_name="Push App",
-        redirect_uris=["https://app.example.com/cb"],
-    )
-    conn.close()
-
-    mock_resp = SimpleNamespace(status_code=200)
-    with patch("httpx.AsyncClient.post", new_callable=AsyncMock, return_value=mock_resp):
-        with TestClient(app, base_url=config.public_origin) as client:
-            # Member session (account_id = 2) is forbidden (403) from using telegram-push
-            resp_member = client.post(
-                "/oauth/authorize/telegram-push",
-                json={"client_id": "push_client", "redirect_uri": "https://app.example.com/cb"},
-                cookies={"claire_session": member_session},
-            )
-            assert resp_member.status_code == 403
-            assert resp_member.json()["error"] == "forbidden"
-
-            # Admin session (account_id = 1) is allowed
-            resp_admin = client.post(
-                "/oauth/authorize/telegram-push",
-                json={"client_id": "push_client", "redirect_uri": "https://app.example.com/cb"},
-                cookies={"claire_session": admin_session},
-            )
-            assert resp_admin.status_code == 200
-            assert resp_admin.json()["ok"] is True
-            nonce = resp_admin.json()["nonce"]
-
-            # Verify oauth_auth_requests record is bound to account_id = 1
-            conn = dbm.connect(db_file)
-            req_row = conn.execute("SELECT account_id FROM oauth_auth_requests WHERE nonce=?", (nonce,)).fetchone()
-            assert req_row is not None
-            assert req_row["account_id"] == 1
-            conn.close()
 
 
 # --- 3. MCP Tools Isolation & Readonly Tests -----------------------------------

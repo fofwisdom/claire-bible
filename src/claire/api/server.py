@@ -108,7 +108,6 @@ from .mcp_tools import build_mcp_app
 from .oauth import (
     handle_authorization_server_metadata,
     handle_authorize,
-    handle_authorize_poll,
     handle_device_authorization,
     handle_device_verification,
     handle_list_oauth_grants,
@@ -116,7 +115,6 @@ from .oauth import (
     handle_register,
     handle_revoke,
     handle_revoke_oauth_grants,
-    handle_telegram_push,
     handle_token,
 )
 from ..core.ports import get_document_renderer, get_slide_renderer, get_web_ui_renderer
@@ -7905,8 +7903,6 @@ def create_app(
         Route("/.well-known/oauth-authorization-server", handle_authorization_server_metadata, methods=["GET", "HEAD"]),
         Route("/oauth/register", handle_register, methods=["POST"]),
         Route("/oauth/authorize", handle_authorize, methods=["GET", "POST"]),
-        Route("/oauth/authorize/telegram-push", handle_telegram_push, methods=["POST"]),
-        Route("/oauth/authorize/poll", handle_authorize_poll, methods=["GET"]),
         Route("/oauth/token", handle_token, methods=["POST"]),
         Route("/oauth/revoke", handle_revoke, methods=["POST"]),
         Route("/oauth/device_authorization", handle_device_authorization, methods=["POST"]),

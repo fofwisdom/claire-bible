@@ -135,19 +135,14 @@ def test_cli_auth_share_doc(tmp_path: Path):
 
     sub_env = {**os.environ, "CLAIRE_DB_PATH": str(db_file)}
 
-    # 1. Test auth
-    res = subprocess.run(
+    # 1. Verify retired auth subcommand fails cleanly with exit code 2
+    res_auth = subprocess.run(
         [sys.executable, "-m", "claire_bible.cli", "auth", "--scope", "readonly", "--json"],
         env=sub_env,
         capture_output=True,
         text=True,
     )
-    assert res.returncode == 0
-    agent_out = AgentOutput.model_validate(json.loads(res.stdout))
-    assert agent_out.status == "success"
-    assert agent_out.data["scope"] == "readonly"
-    assert "token" in agent_out.data
-    assert "url" in agent_out.data
+    assert res_auth.returncode == 2
 
     # 2. Test share with valid document
     res = subprocess.run(

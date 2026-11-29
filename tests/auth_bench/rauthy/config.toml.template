@@ -1,0 +1,106 @@
+# Rauthy v0.37.2 configuration template for local auth benchmarking (embedded Hiqlite, no PostgreSQL).
+
+secrets_file = '/app/config/secrets.toml'
+
+[access]
+userinfo_strict = true
+danger_disable_introspect_auth = false
+rfc_8252_enable = true
+disable_refresh_token_nbf = true
+sec_header_block = true
+cookie_mode = 'danger-insecure'
+cookie_set_path = true
+client_credentials_map_sub = true
+token_revoke_on_logout = true
+token_revoke_device_tokens = true
+
+[backchannel_logout]
+retry_count = 3
+token_lifetime = '30s'
+
+[bootstrap]
+admin_email = '@ADMIN_EMAIL@'
+password_plain = '@ADMIN_PASSWORD@'
+bootstrap_dir = '/app/config/bootstrap'
+generated_secrets_ttl = '10m'
+
+[cluster]
+node_id = 1
+nodes = ['1 localhost:8100 localhost:8200']
+data_dir = '/app/data'
+filename_db = 'hiqlite.db'
+tls_auto_certificates = false
+secret_raft = '$SECRETS'
+secret_api = '$SECRETS'
+insecure_cookie = true
+backup_keep_for_local = '3d'
+
+[database]
+hiqlite = true
+health_check_delay = '2s'
+
+[dynamic_clients]
+enable = false
+
+[encryption]
+keys = ['$SECRETS']
+key_active = '$SECRETS'
+
+[ephemeral_clients]
+enable = true
+enable_web_id = false
+enable_solid_aud = false
+force_mfa = false
+allowed_flows = ['authorization_code', 'refresh_token']
+allowed_scopes = ['openid', 'profile', 'email', 'readonly', 'write']
+default_scopes = ['openid']
+cache_lifetime = '1h'
+allowed_resources = [@ALLOWED_RESOURCES@]
+ignore_unknown_auth_flows = true
+danger_allow_private_addresses = @ALLOW_PRIVATE_ADDRESSES@
+
+[events]
+disable_app_version_check = true
+matrix_error_no_panic = true
+
+[hashing]
+argon2_m_cost = 32768
+argon2_t_cost = 1
+argon2_p_cost = 2
+
+[http_client]
+connect_timeout = '5s'
+request_timeout = '5s'
+min_tls = '1.2'
+danger_unencrypted = @DANGER_UNENCRYPTED@
+danger_insecure = true
+
+[i18n]
+filter_lang_common = ['en', 'ko']
+filter_lang_admin = ['en', 'ko']
+
+[logging]
+level = 'info'
+level_database = 'warn'
+level_access = 'off'
+
+[mfa]
+admin_force_mfa = false
+
+[pow]
+difficulty = 10
+exp = '60s'
+
+[server]
+listen_address = '0.0.0.0'
+port_http = 8080
+scheme = 'http'
+pub_url = '127.0.0.1:@RAUTHY_PORT@'
+http_workers = 1
+proxy_mode = false
+swagger_ui_enable = false
+
+[webauthn]
+rp_id = 'localhost'
+rp_origin = 'http://localhost:@RAUTHY_PORT@'
+rp_name = 'Rauthy Bench'

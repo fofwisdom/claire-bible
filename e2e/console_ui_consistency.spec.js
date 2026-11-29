@@ -1,5 +1,5 @@
 const { test, expect } = require('@playwright/test');
-const { expectNoRawKeys, watchErrors } = require('./support/console_pages');
+const { authenticateWithCookie, expectNoRawKeys, watchErrors } = require('./support/console_pages');
 
 test.use({ serviceWorkers: 'block' });
 
@@ -70,7 +70,7 @@ async function ensureOwnerState(browser) {
   if (ownerStorageState) return ownerStorageState;
   const ctx = await browser.newContext();
   const page = await ctx.newPage();
-  await page.goto(`/?t=${CONSISTENCY_TOKEN}`, { waitUntil: 'domcontentloaded' });
+  await authenticateWithCookie(page, CONSISTENCY_TOKEN, '/');
   await expect.poll(() => page.evaluate(() => window.claireDebug?.authScope)).toBe('owner');
   ownerStorageState = await ctx.storageState();
   await ctx.close();

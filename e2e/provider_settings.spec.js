@@ -1,7 +1,7 @@
 // The AI provider pages (PROVIDER_SETTINGS_SIMPLIFICATION_DESIGN.md) against the real E2E server: /admin/providers shows what applies now and one form for each part, each result next to its own buttons; STT has no provider choice; /account/providers shows what applies to the jobs of the account and one card for the key.
 // The E2E server keeps data/providers.json of the repository: each test restores the values that it saves.
 const { test, expect } = require('@playwright/test');
-const { authenticateOwner } = require('./support/console_pages');
+const { authenticateOwner, authenticateWithCookie } = require('./support/console_pages');
 
 test.use({ serviceWorkers: 'block' });
 
@@ -20,7 +20,7 @@ test('admin providers: what applies now, fixed STT, and a result next to the but
   const pageErrors = [];
   page.on('pageerror', err => pageErrors.push(err.message));
   await page.setViewportSize({ width: 1360, height: 900 });
-  await page.goto('/?t=e2e-routing-token-0123456789abcde', { waitUntil: 'domcontentloaded' });
+  await authenticateWithCookie(page, 'e2e-routing-token-0123456789abcde', '/');
   await expect.poll(() => page.evaluate(() => window.claireDebug?.authScope)).toBe('owner');
   await page.goto('/admin/providers', { waitUntil: 'domcontentloaded' });
 

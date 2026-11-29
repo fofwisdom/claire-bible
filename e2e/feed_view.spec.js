@@ -1,6 +1,7 @@
 // Feed view of the federation client of /syndication (FEDERATION_REMOTE_READING_DESIGN.md Section 1.3 rule 7, unit FP4-F3).
 // The server of this test directory is in single mode: the feed view works there, and the client view has the same trees as in network mode (KNOWLEDGE_FEDERATION_DESIGN.md Section 15 rule 5). This file answers the feed routes itself, so that the test needs no feed server. The routes have their own end-to-end test with a real app and a local feed server: tests/test_e2e_feed_view.py.
 const { test, expect } = require('@playwright/test');
+const { authenticateWithCookie } = require('./support/console_pages');
 
 const NOW = Math.floor(Date.now() / 1000);
 // The body that the frame gets. The real route sanitizes the HTML and sends a policy; here the sandbox attribute of the frame alone must stop the script.
@@ -61,8 +62,7 @@ test.describe('feed view (FP4-F3)', () => {
       return route.fulfill(json({ error: 'not_found' }, 404));
     });
 
-    // A login token of the seed database is for one login. This test has its own token.
-    await page.goto('/?t=e2e-feedview-token-0123456789abcde', { waitUntil: 'domcontentloaded' });
+    await authenticateWithCookie(page, 'e2e-feedview-token-0123456789abcde', '/');
     await expect.poll(() => page.evaluate(() => window.claireDebug?.authScope)).toBe('owner');
     await page.goto('/syndication?stage=collect', { waitUntil: 'domcontentloaded' });
 

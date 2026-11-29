@@ -296,7 +296,6 @@ def test_route_policy_is_exact_method_path_matrix_with_explicit_head():
         "/.well-known/oauth-protected-resource",
         "/.well-known/oauth-authorization-server",
         "/oauth/authorize",
-        "/oauth/authorize/poll",
         "/device",
         "/login",
         "/invite/{code}",
@@ -312,7 +311,6 @@ def test_route_policy_is_exact_method_path_matrix_with_explicit_head():
     public_post = {
         "/oauth/register",
         "/oauth/authorize",
-        "/oauth/authorize/telegram-push",
         "/oauth/token",
         "/oauth/revoke",
         "/oauth/device_authorization",
@@ -1046,19 +1044,14 @@ async def test_anonymous_readonly_bootstrap_failure_redirects_and_clears_cookie(
     )
     expired_token = "e" * 43
 
-    # Invalid / expired token redirects to / with cleared cookie
-    redirect = await _call(app, "/", query=f"t={expired_token}")
-    assert redirect.status == 302
-    assert redirect.header("location") == "/"
-    assert redirect.header_values("cache-control") == ["no-store"]
-    assert redirect.header_values("referrer-policy") == ["no-referrer"]
-    assert "Max-Age=0" in (redirect.header("set-cookie") or "")
+    # Retired /?t= login magic link query parameter is ignored and sets no session cookie.
+    res = await _call(app, "/", query=f"t={expired_token}")
+    assert res.status == 200
+    assert res.header("set-cookie") is None
 
-    # Blank / malformed token also redirects
-    blank_redirect = await _call(app, "/", query="t=")
-    assert blank_redirect.status == 302
-    assert blank_redirect.header("location") == "/"
-    assert "Max-Age=0" in (blank_redirect.header("set-cookie") or "")
+    blank_res = await _call(app, "/", query="t=")
+    assert blank_res.status == 200
+    assert blank_res.header("set-cookie") is None
 
 
 @pytest.mark.asyncio
@@ -1340,99 +1333,32 @@ async def test_cookie_post_requires_exact_same_origin(tmp_path, monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_bootstrap_requires_full_session_and_sets_environment_cookie(
-    tmp_path,
-):
+async def test_magic_link_query_does_not_exchange_or_consume_sessions(tmp_path):
+    """Verify GET /?t=<session_token> does not issue Set-Cookie or rotate/consume the session (RC0)."""
     dev_settings = _settings(tmp_path)
     conn = dbm.connect(dev_settings.db_file)
     dbm.init_db(conn)
     full_session = dbm.create_session(conn)
+    readonly_session = dbm.create_session(conn, scope="readonly")
     conn.close()
     dev_app = security.wrap_web_app(_inner_app(), dev_settings)
 
-    redirect = await _call(dev_app, "/", query=f"t={full_session}")
-    assert redirect.status == 302
-    assert redirect.header("location") == "/"
-    assert redirect.header_values("cache-control") == ["no-store"]
-    assert redirect.header_values("referrer-policy") == ["no-referrer"]
-    cookie = redirect.header("set-cookie")
-    assert cookie is not None
-    assert "HttpOnly" in cookie and "SameSite=lax" in cookie and "Path=/" in cookie
-    assert "Secure" not in cookie
-    parsed_cookie = SimpleCookie()
-    parsed_cookie.load(cookie)
-    rotated = parsed_cookie["claire_session"].value
-    assert rotated != full_session
-    assert dbm.plausible_session_token(rotated)
-    refreshed = await _call(
-        dev_app,
-        "/graph",
-        headers=[("Cookie", f"claire_session={rotated}")],
-    )
-    assert refreshed.status == 200
-    assert "Max-Age=604800" in refreshed.header("set-cookie")
-    consumed = await _call(dev_app, "/", query=f"t={full_session}")
-    assert consumed.status == 302
-    assert consumed.header("location") == "/"
-    assert "Max-Age=0" in (consumed.header("set-cookie") or "")
-    malformed = await _call(dev_app, "/", query=f"t={full_session[:7]}")
-    assert malformed.status == 302
-    assert malformed.header("location") == "/"
-    assert "Max-Age=0" in (malformed.header("set-cookie") or "")
-    assert (
-        await _call(
-            dev_app,
-            "/",
-            query=f"t={full_session}",
-            headers=[("Origin", CROSS_ORIGIN)],
-        )
-    ).status == 403
+    owner_res = await _call(dev_app, "/", query=f"t={full_session}")
+    assert owner_res.status == 200
+    assert owner_res.header("set-cookie") is None
 
-    prod_settings = _settings(
-        tmp_path,
-        environment="production",
-        public_url="https://claire.example.test",
-        cors_allowed_origins="https://client.example.test",
-    )
-    conn = dbm.connect(prod_settings.db_file)
-    prod_session = dbm.create_session(conn)
-    conn.close()
-    prod_app = security.wrap_web_app(_inner_app(), prod_settings)
-    prod_redirect = await _call(
-        prod_app,
-        "/",
-        query=f"t={prod_session}",
-        headers=[("Host", "claire.example.test")],
-        default_host=False,
-    )
-    assert prod_redirect.status == 302
-    assert "Secure" in prod_redirect.header("set-cookie")
+    ro_res = await _call(dev_app, "/", query=f"t={readonly_session}")
+    assert ro_res.status == 200
+    assert ro_res.header("set-cookie") is None
 
-    conn = dbm.connect(dev_settings.db_file)
-    readonly_session = dbm.create_session(conn, scope="readonly")
-    conn.close()
-    first_readonly = await _call(dev_app, "/", query=f"t={readonly_session}")
-    second_readonly = await _call(dev_app, "/", query=f"t={readonly_session}")
-    assert first_readonly.status == second_readonly.status == 302
-    assert readonly_session in first_readonly.header("set-cookie")
+    head_res = await _call(dev_app, "/", method="HEAD", query=f"t={full_session}")
+    assert head_res.status == 200
+    assert head_res.header("set-cookie") is None
 
-
-@pytest.mark.asyncio
-async def test_anonymous_head_bootstrap_is_404_and_does_not_consume_token(tmp_path):
-    settings = _settings(tmp_path)
-    conn = dbm.connect(settings.db_file)
-    dbm.init_db(conn)
-    bootstrap = dbm.create_session(conn, scope="owner")
-    conn.close()
-    app = security.wrap_web_app(_inner_app(), settings)
-
-    head = await _call(app, "/", method="HEAD", query=f"t={bootstrap}")
-    exchange = await _call(app, "/", query=f"t={bootstrap}")
-
-    assert head.status == 404
-    assert head.header("set-cookie") is None
-    assert exchange.status == 302
-    assert exchange.header("set-cookie") is not None
+    # Direct session cookie continues to authenticate without being rotated by /?t=.
+    authed = await _call(dev_app, "/graph", headers=[("Cookie", f"claire_session={full_session}")])
+    assert authed.status == 200
+    assert "Max-Age=604800" in (authed.header("set-cookie") or "")
 
 
 @pytest.mark.asyncio

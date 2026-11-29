@@ -1,6 +1,7 @@
 // Compose controls of the federation client in /syndication (FEDERATION_REMOTE_READING_DESIGN.md Sections 5.3 and 5.4, unit FP4-9), and the quote controls (FEP-044f, Sections 5.4 rules 5 and 6 and 6.6 rule 5, unit FP4-9Q).
 // The server of this test directory is in single mode. The federation routes work in both server modes (KNOWLEDGE_FEDERATION_DESIGN.md Section 15 rule 5); this file answers them itself, as federation_client.spec.js does, so that the test needs no remote server. The routes have their own end-to-end tests with a real app in network mode: tests/test_e2e_federation_outbound.py and tests/test_e2e_federation_quotes.py.
 const { test, expect } = require('@playwright/test');
+const { authenticateWithCookie } = require('./support/console_pages');
 
 const NOW = Math.floor(Date.now() / 1000);
 const carol = { iri: 'https://remote.example/users/carol', name: 'Carol', handle: '@carol@remote.example' };
@@ -59,8 +60,7 @@ test.describe('compose controls of the federation client (FP4-9)', () => {
     await page.route('**/api/federation/objects?**', route => route.fulfill(json({ total: 0, items: [], next_max_id: null })));
     await page.route('**/api/federation/quotes', route => route.fulfill(json({ requests: [], authorizations: [], counts: { pending: 0, approved: 0 } })));
 
-    // A login token of the seed database is for one login. This test has its own token.
-    await page.goto('/?t=e2e-fedcompose-token-0123456789abc', { waitUntil: 'domcontentloaded' });
+    await authenticateWithCookie(page, 'e2e-fedcompose-token-0123456789abc', '/');
     await expect.poll(() => page.evaluate(() => window.claireDebug?.authScope)).toBe('owner');
     await page.goto('/syndication?stage=collect', { waitUntil: 'domcontentloaded' });
     const posts = page.locator('.synd-post');
@@ -192,7 +192,7 @@ test.describe('compose controls of the federation client (FP4-9)', () => {
     await page.route('**/api/federation/following?**', route => route.fulfill(json({ total: 0, limit: 1000, items: [], next_max_id: null })));
     await page.route('**/api/federation/status', route => route.fulfill(json({ handle: me.handle, actor_id: me.iri, is_actor: true, actor_state: 'active', discoverable: true, followers: { total: 0 }, pending_tasks: 0 })));
 
-    await page.goto('/?t=e2e-fedquote-token-0123456789abcde', { waitUntil: 'domcontentloaded' });
+    await authenticateWithCookie(page, 'e2e-fedquote-token-0123456789abcde', '/');
     await expect.poll(() => page.evaluate(() => window.claireDebug?.authScope)).toBe('owner');
     await page.goto('/syndication?stage=collect', { waitUntil: 'domcontentloaded' });
     const posts = page.locator('.synd-post');

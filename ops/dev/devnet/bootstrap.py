@@ -1,8 +1,8 @@
 """Development network only: the first setup of one server, as an admin does it (docs/design/CONTRIBUTOR_DEVELOPMENT_ENVIRONMENT_DESIGN.md Section 6.6).
 
-``./cb-manuscript dev devnet up`` runs this script in the toolbox container on the network ``claire-devnet-edge``. The script opens the one-time login link of the server through the gateway, completes ``/setup`` with a USERNAME and a password, and writes the admin credentials of the server in the state file (mode 0600). The tests of the development network read the state file.
+``./cb-manuscript dev devnet up`` runs this script in the toolbox container on the network ``claire-devnet-edge``. The script attaches the minted owner session cookie, completes ``/setup`` with a USERNAME and a password, and writes the admin credentials of the server in the state file (mode 0600). The tests of the development network read the state file.
 
-Use: ``python bootstrap.py --server a --link https://a.claire.test/?t=... --state /devnet/state.json``
+Use: ``python bootstrap.py --server a --session <token> --state /devnet/state.json``
 """
 
 from __future__ import annotations
@@ -28,15 +28,12 @@ def _write_state(path: Path, state: dict) -> None:
     os.replace(tmp, path)
 
 
-def setup(server: str, link: str, state_path: Path) -> dict:
+def setup(server: str, session_token: str, state_path: Path) -> dict:
     origin = f"https://{server}.claire.test"
-    if not link.startswith(f"{origin}/"):
-        raise SystemExit(f"bootstrap: the link is not of {origin}")
+    if not session_token.strip():
+        raise SystemExit("bootstrap: empty session token")
     password = secrets.token_urlsafe(18)
-    with httpx.Client(timeout=30, follow_redirects=False) as client:
-        opened = client.get(link)
-        if opened.status_code >= 400:
-            raise SystemExit(f"bootstrap: the login link gave {opened.status_code}")
+    with httpx.Client(timeout=30, follow_redirects=False, cookies={"__Host-claire_session": session_token.strip()}) as client:
         done = client.post(
             f"{origin}/setup",
             data={"username": ADMIN_USERNAME, "display_name": f"Keeper {server.upper()}", "password": password, "password_confirm": password, "ack": "1"},
@@ -46,7 +43,7 @@ def setup(server: str, link: str, state_path: Path) -> dict:
             # The page gives each reason code in parentheses after its message.
             reasons = sorted(set(re.findall(r"\(([a-z_]+)\)", done.text)))
             raise SystemExit(f"bootstrap: /setup gave {done.status_code}, reasons {reasons}")
-        session = client.cookies.get("__Host-claire_session") or client.cookies.get("claire_session")
+        session = client.cookies.get("__Host-claire_session") or client.cookies.get("claire_session") or session_token.strip()
         if not session:
             raise SystemExit("bootstrap: no session cookie after /setup")
     state = json.loads(state_path.read_text(encoding="utf-8")) if state_path.exists() else {}
@@ -58,10 +55,10 @@ def setup(server: str, link: str, state_path: Path) -> dict:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--server", required=True, choices=["a", "b"])
-    parser.add_argument("--link", required=True)
+    parser.add_argument("--session", required=True)
     parser.add_argument("--state", required=True, type=Path)
     args = parser.parse_args(argv)
-    made = setup(args.server, args.link, args.state)
+    made = setup(args.server, args.session, args.state)
     print(f"bootstrap: {made['origin']}: admin {made['username']} is set up")
     return 0
 

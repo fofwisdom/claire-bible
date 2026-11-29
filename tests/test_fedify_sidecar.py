@@ -63,6 +63,8 @@ def _stop(proc: subprocess.Popen) -> str:
             return proc.communicate(timeout=30)[0]
         except subprocess.TimeoutExpired:
             proc.kill()
+    if proc.stdout is not None and proc.stdout.closed:
+        return ""
     return proc.communicate()[0]
 
 

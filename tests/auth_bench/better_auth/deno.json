@@ -1,0 +1,13 @@
+{
+  "nodeModulesDir": "none",
+  "imports": {
+    "better-auth": "npm:better-auth@1.7.28",
+    "better-auth/db/migration": "npm:better-auth@1.7.28/db/migration",
+    "better-auth/plugins": "npm:better-auth@1.7.28/plugins",
+    "@better-auth/oauth-provider": "npm:@better-auth/oauth-provider@1.7.28",
+    "@better-auth/mcp": "npm:@better-auth/mcp@1.7.28",
+    "@better-auth/cimd": "npm:@better-auth/cimd@1.7.28",
+    "@better-auth/cimd/node": "npm:@better-auth/cimd@1.7.28/node",
+    "@better-auth/agent-auth": "npm:@better-auth/agent-auth@0.6.2"
+  }
+}

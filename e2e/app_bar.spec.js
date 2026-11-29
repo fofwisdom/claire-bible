@@ -1,8 +1,9 @@
 const { test, expect } = require('@playwright/test');
+const { authenticateWithCookie } = require('./support/console_pages');
 
 // Application bar (docs/implementation/WEBUI.md §2): the workspace, /syndication, and the console have one bar with the same structure and rules.
-// A login token of the seed database is for one login. Each test has its own token (e2e/seed_db.py).
-const login = (n) => `/?t=e2e-appbar${n}-token-0123456789abcde`;
+// Each test sets its own seeded session cookie directly (e2e/seed_db.py).
+const login = (page, n) => authenticateWithCookie(page, `e2e-appbar${n}-token-0123456789abcde`, '/');
 const PAGES = [
   { name: 'workspace', path: '/', currentPattern: /^\/@e2eadmin\/$/ },  // single mode: "/" gives 302 to /@{username}/ (KNOWLEDGE_FEDERATION_DESIGN.md Section 15)
   { name: 'syndication', path: '/syndication', currentPattern: /^\/syndication$/ },
@@ -64,7 +65,7 @@ async function barFacts(page) {
 
 test('the three pages share one app bar, palette trigger, right-to-left icons, hamburger menu, and ingest popups', async ({ page }) => {
   await page.setViewportSize({ width: 1360, height: 800 });
-  await page.goto(login(1), { waitUntil: 'domcontentloaded' });
+  await login(page, 1);
   await expect(page.locator('#syndlink')).toBeVisible();
   await expect(page.locator('#queuebtn')).toBeVisible();
   const facts = [];
@@ -165,7 +166,7 @@ test('the three pages share one app bar, palette trigger, right-to-left icons, h
 });
 
 test('the light and dark switch of one page applies to the other pages', async ({ page }) => {
-  await page.goto(login(2), { waitUntil: 'domcontentloaded' });
+  await login(page, 2);
   await expect.poll(() => page.evaluate(() => window.claireDebug?.authScope)).toBe('owner');
   await page.goto('/settings/reader', { waitUntil: 'domcontentloaded' });
   const before = await page.evaluate(() => document.documentElement.getAttribute('data-theme'));
@@ -181,7 +182,7 @@ test('the light and dark switch of one page applies to the other pages', async (
 });
 
 test('a narrow screen keeps top bar controls accessible without overflow across all three pages', async ({ page }) => {
-  await page.goto(login(3), { waitUntil: 'domcontentloaded' });
+  await login(page, 3);
   await expect(page.locator('#syndlink')).toBeVisible();
   await expect(page.locator('#queuebtn')).toBeVisible();
   for (const vp of [{ width: 900, height: 800 }, { width: 375, height: 812 }]) {
@@ -227,7 +228,7 @@ test('ingest modals expose only selectable provider effort options and fixed mod
     });
   });
 
-  await page.goto(login(4), { waitUntil: 'domcontentloaded' });
+  await login(page, 4);
   await expect(page.locator('#addbtn')).toBeVisible();
 
   await page.locator('#addbtn').click();

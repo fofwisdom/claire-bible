@@ -1,11 +1,12 @@
 const { test, expect } = require('@playwright/test');
+const { authenticateWithCookie } = require('./support/console_pages');
 
 test.use({ serviceWorkers: 'block' });
 
 // The pages of the shared knowledge bases against answers in the shapes of docs/implementation/API_HTTP_CONTRACT.md (units CT-1 to CT-13). The answers are fixed data: the E2E database has no shared knowledge base. A page navigation always goes to the server; only the JSON requests of the page scripts get the fixed data.
 
 async function authenticateOwner(page, n) {
-  await page.goto('/?t=e2e-sharedkb' + n + '-token-0123456789abc', { waitUntil: 'domcontentloaded' });
+  await authenticateWithCookie(page, 'e2e-sharedkb' + n + '-token-0123456789abc', '/');
   await expect.poll(() => page.evaluate(() => window.claireDebug?.authScope)).toBe('owner');
 }
 

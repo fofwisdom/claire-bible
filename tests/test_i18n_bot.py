@@ -206,17 +206,17 @@ async def test_member_bot_resolves_the_locale_of_its_owner_account(tmp_path: Pat
     # The refusal of an operator command: the Telegram language, then the locale of the member account. The locale of the administrator account has no effect.
     _set_admin_locale(settings.db_file, "ko")
     update, msg = _fake_update("en")
-    await handlers["on_web"](update, ctx)
+    await handlers["on_status"](update, ctx)
     assert msg.reply_text.call_args[0][0] == t("bot.error.member_refusal", locale="en")
     update, msg = _fake_update("ko")
-    await handlers["on_web"](update, ctx)
+    await handlers["on_status"](update, ctx)
     assert msg.reply_text.call_args[0][0] == t("bot.error.member_refusal", locale="ko")
     conn = dbm.connect(settings.db_file)
     AccountStore(conn).update_preferred_languages(member, ["ko"])
     conn.commit()
     conn.close()
     update, msg = _fake_update("en")
-    await handlers["on_web"](update, ctx)
+    await handlers["on_status"](update, ctx)
     assert msg.reply_text.call_args[0][0] == t("bot.error.member_refusal", locale="ko")
     assert t("bot.error.member_refusal", locale="ko") != t("bot.error.member_refusal", locale="en")
 
@@ -226,65 +226,3 @@ def test_push_locale_chain() -> None:
     assert notify.push_locale(None, SimpleNamespace(ui_lang="ko")) == "ko"
     assert notify.push_locale(None, SimpleNamespace(ui_lang="")) == "en"
     assert notify.push_locale(None, None) == "en"
-
-
-@dataclass
-class _ApiSettings:
-    db_file: Path
-    data_dir: Path
-    environment: str = "development"
-    public_url: str = "http://127.0.0.1:8765"
-    inject_host: str = "127.0.0.1"
-    inject_port: int = 8765
-    inject_token: str = "owner-" + ("o" * 32)
-    readonly_token: str = "readonly-" + ("r" * 32)
-    cors_allowed_origins: str = ""
-    effective_provider: str = "mock"
-    telegram_bot_token: str = "fake_bot_token"
-    telegram_owner_chat_id: int = 0
-    allowed_user_ids: set[int] = field(default_factory=lambda: {12345})
-    ui_lang: str = ""
-
-
-def test_oauth_approval_push_localizes_for_the_administrator_account(tmp_path: Path) -> None:
-    """The API server sends the OAuth client approval prompt in the locale of the target account, then CLAIRE_LANG, then English."""
-    from claire.api import server
-
-    db_file = tmp_path / "test.db"
-    conn = dbm.connect(db_file)
-    dbm.init_db(conn)
-    dbm.register_oauth_client(conn, client_id="test_client", client_secret="secret", client_name="Test <Client>", redirect_uris=["https://example.com/cb"])
-    conn.close()
-    settings = _ApiSettings(db_file=db_file, data_dir=tmp_path / "data")
-    app = server.create_app(settings, SimpleNamespace(provider=SimpleNamespace(name="stub")))
-    body = {"client_id": "test_client", "redirect_uri": "https://example.com/cb", "code_challenge": "abc", "code_challenge_method": "S256", "state": "s123"}
-
-    def push(client: TestClient, post: AsyncMock) -> dict:
-        post.reset_mock()
-        resp = client.post("/oauth/authorize/telegram-push", json=body)
-        assert resp.status_code == 200
-        return post.call_args.kwargs["json"]
-
-    with patch("httpx.AsyncClient.post", new_callable=AsyncMock, return_value=SimpleNamespace(status_code=200)) as post:
-        with TestClient(app, base_url=settings.public_url) as client:
-            sent = push(client, post)
-            assert sent["text"].startswith("🤖 <b>Claire MCP connection approval request</b>")
-            assert "• Client: <b>Test &lt;Client&gt;</b>" in sent["text"]
-            assert [b["text"] for b in sent["reply_markup"]["inline_keyboard"][0]] == ["✅ Approve", "❌ Deny"]
-            nonce = sent["reply_markup"]["inline_keyboard"][0][0]["callback_data"].split(":", 1)[1]
-            assert sent["reply_markup"]["inline_keyboard"][0][1]["callback_data"] == f"oauth_deny:{nonce}"
-
-            settings.ui_lang = "ko"
-            sent = push(client, post)
-            assert sent["text"].startswith("🤖 <b>Claire MCP 연결 승인 요청</b>")
-            assert "• 클라이언트: <b>Test &lt;Client&gt;</b>" in sent["text"]
-            assert [b["text"] for b in sent["reply_markup"]["inline_keyboard"][0]] == ["✅ 승인 (Approve)", "❌ 거절 (Deny)"]
-
-            # The locale of the administrator account is before CLAIRE_LANG.
-            _set_admin_locale(db_file, "en")
-            sent = push(client, post)
-            assert sent["text"] == t("notify.oauth.request", locale="en", client="Test &lt;Client&gt;")
-            settings.ui_lang = ""
-            _set_admin_locale(db_file, "ko")
-            sent = push(client, post)
-            assert sent["text"] == t("notify.oauth.request", locale="ko", client="Test &lt;Client&gt;")

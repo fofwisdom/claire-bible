@@ -656,14 +656,15 @@ def _bootstrap_token(world: World, account_id: int) -> str:
 
 
 @pytest.mark.asyncio
-async def test_magic_link_destination_by_mode(app_factory, world):
+async def test_magic_link_query_does_not_set_cookie_by_mode(app_factory, world):
     app = app_factory()
     single = await _call(app, "/", query=f"t={_bootstrap_token(world, 1)}")
-    assert single.status == 302 and single.headers["location"] == "/"
+    assert single.status == 302 and single.headers["location"].startswith("/@boss/")
+    assert "set-cookie" not in single.headers
     world.set_mode("network")
     network = await _call(app, "/", query=f"t={_bootstrap_token(world, world.alice)}")
-    assert network.status == 302 and network.headers["location"] == "/@alice/"
-    assert "set-cookie" in network.headers
+    assert network.status == 200
+    assert "set-cookie" not in network.headers
 
 
 # --- 헬퍼 ------------------------------------------------------------------------

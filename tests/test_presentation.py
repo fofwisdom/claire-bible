@@ -166,10 +166,13 @@ def test_presentation_db_lifecycle():
 
 @pytest.mark.asyncio
 async def test_presentation_service_with_real_or_mock_compiler(tmp_path: Path):
-    conn = _memory_db()
-    doc_id = "doc_presentation_service"
+    db_file = tmp_path / "claire.db"
+    conn = dbm.connect(db_file)
+    try:
+        dbm.init_db(conn)
+        doc_id = "doc_presentation_service"
 
-    detail_adoc = """= Service Test
+        detail_adoc = """= Service Test
 == Chapter 1: Introduction
 Welcome to Claire Bible Presentation.
 
@@ -177,40 +180,43 @@ Welcome to Claire Bible Presentation.
 * Key concept 1
 * Key concept 2
 """
-    conn.execute(
-        """
-        INSERT INTO documents (id, title, url, detail, detail_format)
-        VALUES (?, 'Service Test', 'https://example.com', ?, 'adoc')
-        """,
-        (doc_id, detail_adoc),
-    )
-    conn.commit()
+        conn.execute(
+            """
+            INSERT INTO documents (id, title, url, detail, detail_format)
+            VALUES (?, 'Service Test', 'https://example.com', ?, 'adoc')
+            """,
+            (doc_id, detail_adoc),
+        )
+        conn.commit()
 
-    svc = PresentationService(data_dir=tmp_path)
+        settings = Settings(_env_file=None, CLAIRE_DB_PATH=str(db_file), CLAIRE_PROVIDER="mock")
+        svc = PresentationService(data_dir=tmp_path, settings=settings)
 
-    # If asciidoctor is installed on host, test real compilation
-    engine_available = PresentationService.is_engine_available()
-    if engine_available:
-        result = await svc.get_or_create_presentation(conn, doc_id)
-        assert result["status"] == "ready"
-        assert result["slide_count"] >= 2
-        file_path = Path(result["file_path"])
-        assert file_path.exists()
-        assert file_path.stat().st_size > 500
-
-        # Cached call should return immediately
-        cached = await svc.get_or_create_presentation(conn, doc_id)
-        assert cached["content_hash"] == result["content_hash"]
-    else:
-        # Test with mock compiler
-        with patch.object(get_slide_renderer(), "compile_presentation_html", new_callable=AsyncMock) as mock_compile:
-            dummy_file = svc.get_presentation_file_path(doc_id)
-            dummy_file.write_text("<html>Mock reveal.js</html>")
-            mock_compile.return_value = (dummy_file, 120)
-
+        # If asciidoctor is installed on host, test real compilation
+        engine_available = PresentationService.is_engine_available()
+        if engine_available:
             result = await svc.get_or_create_presentation(conn, doc_id)
             assert result["status"] == "ready"
-            assert result["file_path"] == str(dummy_file)
+            assert result["slide_count"] >= 2
+            file_path = Path(result["file_path"])
+            assert file_path.exists()
+            assert file_path.stat().st_size > 500
+
+            # Cached call should return immediately
+            cached = await svc.get_or_create_presentation(conn, doc_id)
+            assert cached["content_hash"] == result["content_hash"]
+        else:
+            # Test with mock compiler
+            with patch.object(get_slide_renderer(), "compile_presentation_html", new_callable=AsyncMock) as mock_compile:
+                dummy_file = svc.get_presentation_file_path(doc_id)
+                dummy_file.write_text("<html>Mock reveal.js</html>")
+                mock_compile.return_value = (dummy_file, 120)
+
+                result = await svc.get_or_create_presentation(conn, doc_id)
+                assert result["status"] == "ready"
+                assert result["file_path"] == str(dummy_file)
+    finally:
+        conn.close()
 
 
 def test_api_presentation_endpoints(tmp_path: Path):

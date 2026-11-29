@@ -1,4 +1,5 @@
 const { test, expect } = require('@playwright/test');
+const { authenticateWithCookie } = require('./support/console_pages');
 
 test.use({ serviceWorkers: 'block' });
 
@@ -10,7 +11,7 @@ async function ensureOwnerState(browser) {
   if (ownerStorageState) return ownerStorageState;
   const ctx = await browser.newContext();
   const page = await ctx.newPage();
-  await page.goto(`/?t=${CONSOLE_LAYOUT_TOKEN}`, { waitUntil: 'domcontentloaded' });
+  await authenticateWithCookie(page, CONSOLE_LAYOUT_TOKEN, '/');
   await expect.poll(() => page.evaluate(() => window.claireDebug?.authScope)).toBe('owner');
   await expect(page.locator('#hamburger-btn')).toBeVisible();
   await page.locator('#hamburger-btn').click();

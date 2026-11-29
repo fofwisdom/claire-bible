@@ -8,7 +8,7 @@ const net = require('node:net');
 const os = require('node:os');
 const path = require('node:path');
 const { test, expect } = require('@playwright/test');
-const { watchErrors, expectNoRawKeys } = require('./support/console_pages');
+const { authenticateWithCookie, watchErrors, expectNoRawKeys } = require('./support/console_pages');
 const { startMockIdp } = require('./support/mock_oidc_idp');
 
 test.use({ serviceWorkers: 'block' });
@@ -207,7 +207,7 @@ test.describe.serial('External IdP console pages', () => {
   test('01. /admin/idp: add, edit, client secret, entry check, signup switches, claim filter, URLs, and removal', async ({ browser }) => {
     test.setTimeout(90_000);
     const { context, page, errors } = await openPage(browser);
-    await page.goto('/?t=' + BOOTSTRAP_TOKEN, { waitUntil: 'domcontentloaded' });
+    await authenticateWithCookie(page, BOOTSTRAP_TOKEN, '/@e2eadmin/', { origin });
     await expectOwner(page);
     await page.goto('/admin/idp', { waitUntil: 'domcontentloaded' });
 

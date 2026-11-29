@@ -1,12 +1,12 @@
 const { test, expect } = require('@playwright/test');
+const { authenticateWithCookie } = require('./support/console_pages');
 
 // The text of the console (/settings/*, /moderation/*, /admin/*) comes from the catalogs (static/locales/{en,ko}.json): the server renders the section text, and the console scripts read the keys console.js.*. The label of the default theme is data of the account, thus the test reads only the controls.
 test.use({ locale: 'en-US' });
 
 test('the console shows English text for an English browser, in the server text and in the script text', async ({ page }) => {
   await page.setViewportSize({ width: 1360, height: 900 });
-  // A login token of the seed database is for one login. This test has its own token (e2e/seed_db.py).
-  await page.goto('/?t=e2e-consolei18n-token-0123456789a', { waitUntil: 'domcontentloaded' });
+  await authenticateWithCookie(page, 'e2e-consolei18n-token-0123456789a', '/');
   await expect.poll(() => page.evaluate(() => window.claireDebug?.authScope)).toBe('owner');
 
   // Server text of a section, and the 3-tab judgement console that console_admin.js renders.

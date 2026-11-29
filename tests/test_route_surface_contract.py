@@ -64,7 +64,7 @@ SYSTEM = {
     "/p/images/{filename:path}", "/static/locales/{path:path}", "/static/{path:path}", "/reference", "/openapi/v1.json", "/openapi/account.json", "/openapi/admin.json", "/openapi.yaml",
     *(spec.path for spec in V1_ROUTE_SPECS),
     "/.well-known/oauth-protected-resource", "/.well-known/oauth-authorization-server",
-    "/oauth/register", "/oauth/authorize", "/oauth/authorize/telegram-push", "/oauth/authorize/poll",
+    "/oauth/register", "/oauth/authorize",
     "/oauth/token", "/oauth/revoke", "/oauth/device_authorization", "/device", "/mcp", "/support/bundle", "/support/bundle/{token}", "/support/graph-bundle/{token}", "/setup", "/login", "/logout", "/api/auth/reauth", "/api/locale",
     "/admin/accounts", "/api/admin/accounts", "/api/admin/accounts/signup-trace",
     "/api/admin/usernames/retired", "/api/admin/usernames/release",
@@ -224,6 +224,11 @@ def test_surface_helpers_pass_surface_and_modes_explicitly(helper):
     assert func("read", "read", modes=security.NETWORK_ONLY).modes == security.NETWORK_ONLY
     with pytest.raises(ValueError):
         func("read", "unknown-capability")
+
+
+    assert security.lookup_route_rule("POST", "/oauth/authorize/telegram-push") is None
+    assert security.lookup_route_rule("GET", "/oauth/authorize/poll") is None
+    assert security.lookup_route_rule("HEAD", "/oauth/authorize/poll") is None
 
 
 def test_surfaces_modes_and_admin_access_match_design_table():

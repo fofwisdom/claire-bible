@@ -38,9 +38,9 @@ The scope `write` replaces `collaborator` (SHARED_KNOWLEDGE_BASES_AND_THEMES_DES
 
 | 역할 (Scope) | 자격 증명 (토큰 / 헤더) | 기본 테마 (`seq=0`) | 추가 테마 (공개) | 추가 테마 (비공개) | 테마 관리 / 진단 번들 |
 | :--- | :--- | :---: | :---: | :---: | :---: |
-| **시스템 관리자 (`owner`)** | OAuth 2.1 / 세션(`claire auth`, 텔레그램 `/web`, 브라우저 쿠키) | 읽기 / 쓰기 | 읽기 / 쓰기 | 읽기 / 쓰기 | 가능 (`define`, `update`, `delete`, `bundle`) |
+| **시스템 관리자 (`owner`)** | OAuth 2.1 / 브라우저 세션 쿠키 (`claire auth`·텔레그램 `/web`·`/?t=` 매직 링크는 `RC0`에서 퇴역) | 읽기 / 쓰기 | 읽기 / 쓰기 | 읽기 / 쓰기 | 가능 (`define`, `update`, `delete`, `bundle`) |
 | **Write (`write`)** | OAuth 2.1 `write` 스코프 토큰(`AE2a`) | Personal knowledge base: read, ingest, client extraction (`AE5`), regenerate, publish | Shared knowledge base: read, contributions | — | No |
-| **읽기 전용 (`readonly`)** | OAuth 2.1 `readonly` 스코프 토큰 또는 텔레그램 `/webro` 세션 | 읽기 전용 | 읽기 전용 | 읽기 전용 | 불가 |
+| **읽기 전용 (`readonly`)** | OAuth 2.1 `readonly` 스코프 토큰 (텔레그램 `/webro`·`/?t=` 매직 링크는 `RC0`에서 퇴역) | 읽기 전용 | 읽기 전용 | 읽기 전용 | 불가 |
 | **익명 사용자 (`anonymous`)** | 자격증명 없음 (KB `is_public=true` / 문서 `hidden=false`에 한함) | 공개 읽기<br>(숨김 문서 제외) | 공개 읽기<br>(숨김 문서 제외) | **404 Not Found**<br>(존재 은닉) | 불가 |
 
 ### 1.3 인증 아키텍처: OAuth 2.1 + Same-Origin 세션 전용 (`ER7`, `AR5`)
@@ -331,9 +331,8 @@ Claire Bible은 외부 AI 에이전트가 지식베이스를 탐색할 수 있�
 
 MCP 클라이언트는 다음 두 가지 방식 중 하나로 `/mcp`에 접속할 수 있다(레거시 수동 상시 토큰 `cb_...`는 `ER7`에서 전면 퇴역하였다):
 
-#### 방법 1: 텔레그램 발급 세션 토큰 (X-Session)
-텔레그램 봇(`/web`, `/webro`)에서 발급받은 임시 세션 토큰을 전달한다.
-- **헤더**: `X-Session: <session_token>` 또는 `Authorization: Bearer <session_token>`
+#### 방법 1: 세션 토큰 (X-Session, 레거시/내부 테스트용)
+세션 토큰(`X-Session` 또는 `Authorization: Bearer`)으로 인증한다. 텔레그램 `/web`, `/webro` 매직 링크 발급 경로는 `RC0`에서 퇴역하였다.
 
 #### 방법 2: OAuth 2.1 표준 인가 서버 (Telegram-Free 브라우저 흐름 & RFC 8628 Device Grant)
 Antigravity(`agy`), Google Gemini 맞춤형 연결 앱 및 최신 OAuth 2.1 호환 클라이언트를 위한 통합 플로우이다:
@@ -348,7 +347,7 @@ Antigravity(`agy`), Google Gemini 맞춤형 연결 앱 및 최신 OAuth 2.1 호�
   5. GET /oauth/authorize (PKCE S256, scope=readonly|write)│
               ├─ [미로그인 시] -> oauth_pending_requests + HttpOnly oauth_tx 쿠키 -> 303 /login?tx=<tx_id>
               │                  (아이디/비밀번호 또는 OIDC 로그인 -> 303 /oauth/authorize?tx=<tx_id>)
-              └─ [로그인 시]  -> Zero-JS 동의 화면 (`write` 스코프는 단계 인증 `step_up_password` 필요)
+              └─ [로그인 시]  -> Zero-JS 동의 화면 (`write` 스코프는 최근 15분 이내 인증 세션 필요; 오래된 `write` GET은 `303 /login?tx=...`로 재인증)
   6. POST /oauth/token (authorization_code + S256 / refresh_token / device_code) ─>│ (access_token + refresh_token)
   7. POST /oauth/revoke (RFC 7009) · GET/DELETE /api/me/oauth/grants              │ (토큰·패밀리 즉시 폐기)
 ```
@@ -359,8 +358,8 @@ Antigravity(`agy`), Google Gemini 맞춤형 연결 앱 및 최신 OAuth 2.1 호�
 - **스코프 영속화·단계 인증·Refresh 회전 및 재사용 탐지**:
   - `scopes_supported` is `["readonly", "write"]`, and only `S256` PKCE is accepted (`plain` rejected with `400 invalid_request`) [code] (`src/claire/api/oauth.py`).
   - Granted scopes are preserved across code/device/refresh exchanges (`granted_scope`); refresh requests may downscope (e.g. `readonly write` to `readonly`), while escalation returns `400 invalid_scope`.
-  - Approving `write` scope requires recent session authentication (`STEP_UP_WINDOW_SECONDS`) or inline `step_up_password` verification (`allowCredentials` descriptors are exposed for WebAuthn step-up UI).
-  - When a client requests `write`, the consent form of `/oauth/authorize` shows the checkbox `grant_write` (selected by default) with the marker `write_choice=1`. If the user clears it, the server issues the code with scope `readonly` only, needs no step-up, and returns `scope: "readonly"` in the token response (RFC 6749 Section 3.3). A form without the marker keeps the requested scope. The device flow (`/device`) has no such choice. Use: read-only connectors on chat surfaces ([`CLAUDE_AGENT_CLIENT_DESIGN.md`](../design/CLAUDE_AGENT_CLIENT_DESIGN.md) unit CL6).
+  - Approving `write` scope requires recent session authentication (`STEP_UP_WINDOW_SECONDS`): stale `write` GET requests redirect `303` to `/login?tx=...` and stale `write` POST requests return `403`. Inline consent `step_up_password` and WebAuthn `allowCredentials` step-up on `/oauth/authorize` were retired in `RC0`.
+  - `/oauth/authorize` consent always presents the exact requested scope (`write_choice` / `grant_write` scope-narrowing checkbox was retired in `RC0`).
   - Each `refresh_token` exchange marks the parent row `rotated_at` within a shared `token_family_id` and issues a new pair (`access_ttl` 30d, `refresh_ttl` 1y). Reusing an already-rotated refresh token revokes the entire token family immediately (`revoked_at`).
   - `POST /oauth/revoke` (RFC 7009) and `GET`/`POST`/`DELETE /api/me/oauth/grants` list active client authorizations and revoke individual grants or all grants for the account.
   - Headless fallback: `POST /oauth/device_authorization` returns `device_code` + `user_code` (`ABCD-EFGH`) and `/device` provides the zero-JS verification UI backed by `grant_type=urn:ietf:params:oauth:grant-type:device_code`.
@@ -371,7 +370,7 @@ Antigravity(`agy`), Google Gemini 맞춤형 연결 앱 및 최신 OAuth 2.1 호�
   - 동의/로그인/기기 화면에 `Referrer-Policy: same-origin` 및 zero-JS HTML(인라인 `<script>` 제거, 단색 SVG)을 강제한다.
   - `same_origin()`은 `Sec-Fetch-Site: same-origin` 및 일치하는 `Origin`과의 `none`만 허용하고 `same-site`·`cross-site`·opaque `"null"` 오리진은 거부한다.
   - `_is_safe_redirect_uri()` 및 `CORSPolicyMiddleware`는 `"null"` 오리진과 위험한 스킴(`javascript:`, `data:`, `vbscript:`, `file:`)을 거부한다.
-  - `/oauth/authorize/telegram-push`는 관리자(`account_id=1`)용 선택적 레거시 푸시 경로로만 유지된다.
+  - `/oauth/authorize/telegram-push`, `/oauth/authorize/poll`, `oauth_appr:`/`oauth_deny:` 텔레그램 승인 푸시·폴링 경로는 `RC0`에서 퇴역하였다.
 
 ---
 

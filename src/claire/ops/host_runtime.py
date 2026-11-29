@@ -184,15 +184,19 @@ def probe_network(target: tuple[str, int]) -> dict[str, Any]:
         return out
     out["dns_seconds"] = time.monotonic() - started
     started = time.monotonic()
-    family, kind, protocol, _, address = addresses[0]
-    try:
-        with socket.socket(family, kind, protocol) as connection:
-            connection.settimeout(_PROBE_TIMEOUT_SECONDS)
-            connection.connect(address)
-    except OSError as exc:
-        out.update(failed_step="connect", error=f"{type(exc).__name__}: {exc}", connect_seconds=time.monotonic() - started)
+    last_exc: OSError | None = None
+    for family, kind, protocol, _, address in addresses:
+        try:
+            with socket.socket(family, kind, protocol) as connection:
+                connection.settimeout(_PROBE_TIMEOUT_SECONDS)
+                connection.connect(address)
+        except OSError as exc:
+            last_exc = exc
+            continue
+        out.update(ok=True, connect_seconds=time.monotonic() - started)
         return out
-    out.update(ok=True, connect_seconds=time.monotonic() - started)
+    error_msg = f"{type(last_exc).__name__}: {last_exc}" if last_exc is not None else "OSError: no addresses resolved"
+    out.update(failed_step="connect", error=error_msg, connect_seconds=time.monotonic() - started)
     return out
 
 

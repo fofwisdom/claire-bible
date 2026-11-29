@@ -80,6 +80,28 @@ def test_network_probe_reports_the_step_that_failed():
     assert (unknown["ok"], unknown["failed_step"]) == (False, "dns")
 
 
+def test_network_probe_falls_back_across_resolved_addresses(monkeypatch):
+    import socket
+
+    with socket.socket() as listener:
+        listener.bind(("127.0.0.1", 0))
+        listener.listen(1)
+        port = listener.getsockname()[1]
+        with socket.socket() as closed_sock:
+            closed_sock.bind(("127.0.0.1", 0))
+            closed_port = closed_sock.getsockname()[1]
+
+        def _fake_getaddrinfo(*_args, **_kwargs):
+            return [
+                (socket.AF_INET, socket.SOCK_STREAM, 0, "", ("127.0.0.1", closed_port)),
+                (socket.AF_INET, socket.SOCK_STREAM, 0, "", ("127.0.0.1", port)),
+            ]
+
+        monkeypatch.setattr(socket, "getaddrinfo", _fake_getaddrinfo)
+        ok = host_runtime.probe_network(("localhost", port))
+    assert ok["ok"] is True and ok["failed_step"] is None and ok["connect_seconds"] >= 0
+
+
 def test_api_probe_reports_a_blocked_event_loop_and_writes_the_stacks(tmp_path: Path, monkeypatch):
     import asyncio
     import socket

@@ -1,7 +1,7 @@
 // Federation client view of /syndication (FEDERATION_REMOTE_READING_DESIGN.md Sections 1.3 and 8, unit FP4-5).
 // The server of this test directory is in single mode. The federation routes work in both server modes (KNOWLEDGE_FEDERATION_DESIGN.md Section 15 rule 5); this file answers them itself, so that the test needs no remote server. The routes have their own end-to-end tests with a real app in network mode: tests/test_e2e_federation_client.py.
 const { test, expect } = require('@playwright/test');
-const { authenticateOwner, watchErrors, expectNoRawKeys } = require('./support/console_pages');
+const { authenticateOwner, authenticateWithCookie, watchErrors, expectNoRawKeys } = require('./support/console_pages');
 
 const NOW = Math.floor(Date.now() / 1000);
 const author = { iri: 'https://remote.example/users/carol', name: 'Carol <script>window.__pwned = 1</script>', handle: '@carol@remote.example' };
@@ -62,8 +62,7 @@ test.describe('federation client view (FP4-5)', () => {
     await page.route('**/api/federation/status', route => route.fulfill(json({ handle: '@owner@claire.example', actor_id: 'https://claire.example/ap/actors/1', is_actor: true, actor_state: 'active', discoverable: true, followers: { total: 0 }, pending_tasks: 0 })));
     await page.route('**/api/federation/objects?**', route => route.fulfill(json({ total: 0, items: [], next_max_id: null })));
 
-    // A login token of the seed database is for one login. This test has its own token.
-    await page.goto('/?t=e2e-fedclient-token-0123456789abcd', { waitUntil: 'domcontentloaded' });
+    await authenticateWithCookie(page, 'e2e-fedclient-token-0123456789abcd', '/');
     await expect.poll(() => page.evaluate(() => window.claireDebug?.authScope)).toBe('owner');
     await page.goto('/syndication?stage=collect', { waitUntil: 'domcontentloaded' });
 
@@ -153,7 +152,7 @@ test.describe('federation client view (FP4-5)', () => {
   });
 
   test('FP4-5: in single mode stage 1 reads the timeline like network mode, and an active account with a private profile is an actor', async ({ page }) => {
-    await page.goto('/?t=e2e-fedsingle-token-0123456789abcd', { waitUntil: 'domcontentloaded' });
+    await authenticateWithCookie(page, 'e2e-fedsingle-token-0123456789abcd', '/');
     await expect.poll(() => page.evaluate(() => window.claireDebug?.authScope)).toBe('owner');
     // The requests of /syndication only. The home page asks the timeline counts for its stage strip, also in single mode.
     const requests = [];

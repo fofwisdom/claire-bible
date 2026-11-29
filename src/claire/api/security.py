@@ -641,9 +641,6 @@ ROUTE_POLICY: Mapping[RouteKey, RouteRule] = {
     ("GET", "/oauth/authorize"): _system("public", "none"),
     ("HEAD", "/oauth/authorize"): _system("public", "none"),
     ("POST", "/oauth/authorize"): _system("public", "none"),
-    ("POST", "/oauth/authorize/telegram-push"): _system("public", "none"),
-    ("GET", "/oauth/authorize/poll"): _system("public", "none"),
-    ("HEAD", "/oauth/authorize/poll"): _system("public", "none"),
     ("POST", "/oauth/token"): _system("public", "none"),
     ("POST", "/oauth/revoke"): _system("public", "none"),
     ("POST", "/oauth/device_authorization"): _system("public", "none"),
@@ -1688,34 +1685,6 @@ async def _validate_oauth_token(config: WebRuntimeConfig, token: str) -> _Creden
     return await asyncio.to_thread(_validate)
 
 
-async def _bootstrap_session(
-    config: WebRuntimeConfig, token: str
-) -> tuple[str, str] | None:
-    if not dbm.plausible_session_token(token):
-        return None
-
-    def _exchange() -> tuple[str, str] | None:
-        conn = dbm.connect_existing(config.db_file)
-        try:
-            exchanged = dbm.exchange_session_token(
-                conn,
-                token,
-                scopes=("owner",),
-            )
-            if exchanged is not None:
-                return exchanged
-            scope = dbm.validate_session_scope(
-                conn,
-                token,
-                scopes=("readonly",),
-            )
-            return (scope, token) if scope == "readonly" else None
-        finally:
-            conn.close()
-
-    return await asyncio.to_thread(_exchange)
-
-
 def step_up_response(principal: Principal) -> Response | None:
     """The answer of a step-up route (Section 6.8) when the request has no recent sign-in in a session, else None. Same answers as ``accounts_routes.common.require_recent_auth``."""
     if principal.channel not in ("cookie", "x-session"):
@@ -2078,33 +2047,6 @@ class AuthenticationMiddleware:
             return "single"
         return self.namespace_directory.mode()
 
-    async def _magic_link_destination(self, cookie_token: str) -> str:
-        """§6.6: 싱글 모드는 ``/``, 네트워크 모드는 세션이 귀속된 계정의 홈(``/@{username}/``)."""
-        mode = self._mode()
-        if mode == "single":
-            return account_home_path(mode, None)
-
-        def _username() -> str | None:
-            conn = dbm.connect_existing(self.config.db_file, readonly=True)
-            try:
-                row = conn.execute(
-                    "SELECT account_id FROM auth_sessions WHERE session_token=?", (cookie_token,)
-                ).fetchone()
-                if row is None or row[0] is None:
-                    return None
-                try:
-                    return accounts_store.AccountStore(conn).get(int(row[0])).username
-                except accounts_store.AccountNotFound:
-                    return None
-            finally:
-                conn.close()
-
-        username = await asyncio.to_thread(_username)
-        if not username:
-            # 계정 홈을 만들 수 없으면 서버 루트로 보낸다(관리자 이름으로 대신하지 않는다).
-            return "/"
-        return account_home_path(mode, username)
-
     def _record_mcp_auth_failure(
         self,
         status_code: int = 401,
@@ -2167,48 +2109,6 @@ class AuthenticationMiddleware:
         if rule.surface == "root" and not has_prefix and self._mode() == "network":
             # 네트워크 모드 루트는 공개 디렉터리(§4.4, §9.1). P2에서는 308·404만 한다(O8).
             access = "public"
-        if path == "/" and not has_prefix and method in {"GET", "HEAD"}:
-            query = parse_qs(
-                scope.get("query_string", b"").decode("ascii", "ignore"),
-                keep_blank_values=True,
-            )
-            token_values = query.get("t")
-            if token_values is not None:
-                if method != "GET":
-                    await _send_response(
-                        PlainTextResponse("Not Found", status_code=404),
-                        scope,
-                        receive,
-                        send,
-                    )
-                    return
-                if state.get(_ORIGIN_KIND_KEY) == "cross":
-                    await _send_response(
-                        PlainTextResponse("Forbidden", status_code=403),
-                        scope,
-                        receive,
-                        send,
-                    )
-                    return
-                exchanged: tuple[str, str] | None = None
-                if len(token_values) == 1 and token_values[0]:
-                    exchanged = await _bootstrap_session(self.config, token_values[0])
-                if exchanged is None or exchanged[0] not in {"owner", "write", "readonly"}:
-                    response = RedirectResponse("/", status_code=302)
-                    clear_session_cookie(response, self.config)
-                    response.headers["Cache-Control"] = "no-store"
-                    response.headers["Referrer-Policy"] = "no-referrer"
-                    await _send_response(response, scope, receive, send)
-                    return
-                _session_scope, cookie_token = exchanged
-                response = RedirectResponse(
-                    await self._magic_link_destination(cookie_token), status_code=302
-                )
-                set_session_cookie(response, self.config, cookie_token)
-                response.headers["Cache-Control"] = "no-store"
-                response.headers["Referrer-Policy"] = "no-referrer"
-                await _send_response(response, scope, receive, send)
-                return
 
         if access == "public":
             state[_AUTH_SCOPE_KEY] = "public"

@@ -4397,42 +4397,6 @@ def cmd_feeds(args) -> int:
     return 0
 
 
-def cmd_auth(args) -> int:
-    """웹 UI 접속을 위한 1회용 인증 매직 링크 및 세션 토큰 발급."""
-    import json
-    s, theme = get_effective_settings(args)
-    scope = getattr(args, "scope", "owner") or "owner"
-
-    conn = dbm.connect(s.db_file)
-    dbm.init_db(conn)
-    try:
-        tok = dbm.create_session(conn, scope=scope)
-        base_url = s.public_url.rstrip("/") if s.public_url else "http://localhost:8000"
-        magic_url = f"{base_url}/?t={tok}"
-
-        data = {
-            "token": tok,
-            "scope": scope,
-            "url": magic_url,
-            "kb_id": theme.id if theme else 0,
-        }
-        if getattr(args, "json", False):
-            print(json.dumps(data, ensure_ascii=False, indent=2))
-            return 0
-
-        print("claire auth: Magic link for the web interface")
-        print("=" * 60)
-        print(f"• Scope              : {scope}")
-        if theme:
-            print(f"• Theme              : #{theme.id} - {theme.label}")
-        print(f"• One-time login URL : {magic_url}")
-        print("-" * 60)
-        print("※ The first visit extends the session cookie, and the link expires at once.")
-        return 0
-    finally:
-        conn.close()
-
-
 def cmd_dedup_scan(args) -> int:
     """[진단·비파괴] 근사 중복(near-duplicate) 클러스터를 보고만 한다(병합 안 함).
 
@@ -6182,17 +6146,6 @@ def build_parser() -> argparse.ArgumentParser:
     pshare.add_argument("-t", "--theme", default=None, help="target theme ID, sequence number, or label")
     pshare.add_argument("--json", action="store_true", help="output share token and URL in JSON format")
     pshare.set_defaults(func=cmd_share)
-
-    pauth = sub.add_parser(
-        "auth",
-        help="mint one-time Web UI magic login link and session token",
-        description="Generate a one-time magic login link and session token for direct WebUI access from the terminal.",
-    )
-    pauth.add_argument("--scope", choices=["owner", "readonly"], default="owner",
-                       help="session scope: owner (default) or readonly")
-    pauth.add_argument("-t", "--theme", default=None, help="target theme ID, sequence number, or label")
-    pauth.add_argument("--json", action="store_true", help="output session token and login URL in JSON format")
-    pauth.set_defaults(func=cmd_auth)
 
     psrv = sub.add_parser(
         "server",

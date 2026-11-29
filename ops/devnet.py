@@ -159,10 +159,11 @@ class Devnet:
         state = json.loads(self.state.read_text(encoding="utf-8")) if self.state.exists() else {}
         if server in state:
             return
-        auth = _run(self._server(server) + ["exec", "-T", "-u", str(os.getuid()), "api", "claire", "auth", "--scope", "owner", "--json"], env=self._server_env(server), capture=True)
-        link = json.loads(auth.stdout)["data"]["url"]
+        mint_cmd = "from claire.core.config import get_settings; from claire.store import db; s=get_settings(); c=db.connect(s.db_file); db.init_db(c); print(db.create_session(c, scope='owner')); c.close()"
+        auth = _run(self._server(server) + ["exec", "-T", "-u", str(os.getuid()), "api", "python", "-c", mint_cmd], env=self._server_env(server), capture=True)
+        session_token = auth.stdout.strip().splitlines()[-1]
         print(f"devnet: server {server}: first setup through the gateway")
-        self._toolbox(["python", "/devnet-ops/bootstrap.py", "--server", server, "--link", link, "--state", "/devnet/state.json"], state_writable=True)
+        self._toolbox(["python", "/devnet-ops/bootstrap.py", "--server", server, "--session", session_token, "--state", "/devnet/state.json"], state_writable=True)
 
     def _toolbox(self, command: list[str], *, state_writable: bool = False, workdir: str | None = None, fault_ctl_dir: Path | None = None) -> int:
         run = [

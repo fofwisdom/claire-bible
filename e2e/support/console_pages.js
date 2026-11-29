@@ -2,11 +2,20 @@ const { expect } = require('@playwright/test');
 
 // Shared functions of the specs for the shared knowledge base pages and the federation admin pages.
 
-// Sign in as the owner with a single-use token of e2e/seed_db.py ("e2e-<name>-token-0123456789abc").
+const DEFAULT_E2E_ORIGIN = new URL(process.env.CLAIRE_E2E_BASE_URL || `http://127.0.0.1:${process.env.CLAIRE_E2E_PORT || process.env.CLAIRE_INJECT_PORT || '8766'}`).origin;
+
+// Set the seeded claire_session cookie and open the target path without relying on retired /?t= login links.
+async function authenticateWithCookie(page, token, targetPath = '/', options = {}) {
+  const cookieUrl = options.origin || (page.url() && page.url() !== 'about:blank' ? new URL(page.url()).origin : DEFAULT_E2E_ORIGIN);
+  await page.context().addCookies([{ name: 'claire_session', value: token, url: cookieUrl }]);
+  await page.goto(targetPath, { waitUntil: 'domcontentloaded' });
+}
+
+// Sign in as the owner with a seeded session token of e2e/seed_db.py ("e2e-<name>-token-0123456789abc").
 async function authenticateOwner(page, name) {
   // db.plausible_session_token refuses a token shorter than 32 characters: the name must have 9 characters or more.
   expect(name.length, 'token name too short').toBeGreaterThanOrEqual(9);
-  await page.goto('/?t=e2e-' + name + '-token-0123456789abc', { waitUntil: 'domcontentloaded' });
+  await authenticateWithCookie(page, 'e2e-' + name + '-token-0123456789abc', '/');
   await expect.poll(() => page.evaluate(() => window.claireDebug?.authScope)).toBe('owner');
 }
 
@@ -102,4 +111,4 @@ async function installJsonApi(page, matcher, handler) {
   return { calls, unknown };
 }
 
-module.exports = { kbInfo, kbItem, contribution, installJsonApi, authenticateOwner, json, watchErrors, expectNoRawKeys, recordCall };
+module.exports = { kbInfo, kbItem, contribution, installJsonApi, authenticateOwner, authenticateWithCookie, json, watchErrors, expectNoRawKeys, recordCall };

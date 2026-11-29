@@ -1,4 +1,5 @@
 const { test, expect } = require('@playwright/test');
+const { authenticateWithCookie } = require('./support/console_pages');
 
 // The PWA service worker (/sw.js) sends each request of the page again from its own context. page.route() does not see those requests, so a mocked answer is lost after the worker starts. The other specs block the worker in the same way.
 test.use({ serviceWorkers: 'block' });
@@ -678,7 +679,7 @@ test('node aliases render and can be promoted to primary representative label in
   await page.setViewportSize({ width: 1400, height: 900 });
 
   // 1. Authenticate as owner
-  await page.goto('/?t=e2e-aliases-token-0123456789abcdef0', { waitUntil: 'domcontentloaded' });
+  await authenticateWithCookie(page, 'e2e-aliases-token-0123456789abcdef0', '/');
   await expect.poll(
     () => page.evaluate(() => window.claireDebug?.authScope),
   ).toBe('owner');
@@ -764,7 +765,7 @@ test('provider management lives in the admin console and the root topbar shows o
   await expect(page.locator('#providermanagebtn')).toHaveCount(0);
 
   // 2. Authenticate as owner
-  await page.goto('/?t=e2e-provider-token-0123456789abcdef', { waitUntil: 'domcontentloaded' });
+  await authenticateWithCookie(page, 'e2e-provider-token-0123456789abcdef', '/');
   await expect.poll(
     () => page.evaluate(() => window.claireDebug?.authScope),
   ).toBe('owner');
@@ -1263,7 +1264,7 @@ test('hidden documents list in document sidebar is scrollable when opened in own
   const pageErrors = [];
   page.on('pageerror', error => pageErrors.push(error.message));
   await page.setViewportSize({ width: 1280, height: 800 });
-  await page.goto('/?t=e2e-hidden-token-0123456789abcdef01', { waitUntil: 'domcontentloaded' });
+  await authenticateWithCookie(page, 'e2e-hidden-token-0123456789abcdef01', '/');
   await expect.poll(() => page.evaluate(() => window.claireDebug?.authScope)).toBe('owner');
   // The graph view shows the entity list. The document list is in the reader view.
   await page.locator('#centertab-reader').click();
@@ -1294,7 +1295,7 @@ test('WebUI regenerate button opens form and executes without client script erro
   await page.setViewportSize({ width: 1400, height: 900 });
 
   // 1. Authenticate as owner
-  await page.goto('/?t=e2e-regen-token-0123456789abcdef01', { waitUntil: 'domcontentloaded' });
+  await authenticateWithCookie(page, 'e2e-regen-token-0123456789abcdef01', '/');
   await expect.poll(() => page.evaluate(() => window.claireDebug?.authScope)).toBe('owner');
 
   // 2. Open Ingest dropdown (#addbtn) and click #ingest-opt-regen
@@ -1342,7 +1343,7 @@ test('WebUI regenerate shows a failure, not a completion, when the target result
     await route.fulfill({ status: 200, contentType: 'application/x-ndjson', body: JSON.stringify({ stage: 'work', msg: 'detail' }) + '\n' + JSON.stringify({ done: true, result }) + '\n' });
   });
 
-  await page.goto('/?t=e2e-regenfail-token-0123456789abcd', { waitUntil: 'domcontentloaded' });
+  await authenticateWithCookie(page, 'e2e-regenfail-token-0123456789abcd', '/');
   await expect.poll(() => page.evaluate(() => window.claireDebug?.authScope)).toBe('owner');
   await page.locator('#addbtn').click();
   await page.locator('#ingest-opt-regen').click();
@@ -1758,7 +1759,7 @@ test.describe('document list with server pages', () => {
     const requests = docRequests(page);
     await page.setViewportSize({ width: 1400, height: 500 });
     // A member opens the old link of a document: 308 to its permalink (PERMALINK_UNIFICATION_DESIGN.md U5), which shows the unified Silvercord view (SILVERCORD_RENDERING_DESIGN.md SQ1: B); clicking #sc-ws-link opens Workspace with the document open.
-    await page.goto('/?t=e2e-deeplink-token-0123456789abcdef', { waitUntil: 'domcontentloaded' });
+    await authenticateWithCookie(page, 'e2e-deeplink-token-0123456789abcdef', '/');
     await expect.poll(() => page.evaluate(() => window.claireDebug?.authScope)).toBe('owner');
     requests.length = 0;
     await page.goto('/?doc=doc-page-35', { waitUntil: 'domcontentloaded' });
@@ -2293,7 +2294,7 @@ test.describe('node detail panel and node request order', () => {
     page.on('pageerror', error => pageErrors.push(error.message));
     await page.setViewportSize({ width: 1400, height: 800 });
     // A login token of the seed database is for one login. This test has its own token.
-    await page.goto('/?t=e2e-panel-token-0123456789abcdef01', { waitUntil: 'domcontentloaded' });
+    await authenticateWithCookie(page, 'e2e-panel-token-0123456789abcdef01', '/');
     await expect.poll(() => page.evaluate(() => window.claireDebug?.authScope)).toBe('owner');
     await expect.poll(() => page.evaluate(() => window.claireDebug?.stabilized)).toBe(true);
     expect(await page.evaluate(() => canWrite())).toBe(true);
@@ -2496,7 +2497,7 @@ test('home overview knowledge map lists, entity context selection, mini map, and
 
   // Authenticate as owner and check the maintenance card while the format banner stays hidden.
   // A login token of the seed database is for one login. This test has its own token.
-  await page.goto('/?t=e2e-home-token-0123456789abcdef012', { waitUntil: 'domcontentloaded' });
+  await authenticateWithCookie(page, 'e2e-home-token-0123456789abcdef012', '/');
   await expect.poll(() => page.evaluate(() => window.claireDebug?.authScope)).toBe('owner');
   await expect(page.locator('#home-maint')).toBeVisible();
   await expect(page.locator('#format-warn-banner')).toBeHidden();
@@ -3423,7 +3424,7 @@ test.describe('stage strip (HW-8)', () => {
     await page.route('**/api/federation/following?limit=1', route => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ total: 3, limit: 1, items: [], next_max_id: null }) }));
     await page.route('**/api/feeds', route => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ feeds: [{ id: 1, unread: 4 }, { id: 2, unread: 1 }], folders: [], limit: 1000 }) }));
     // A login token of the seed database is for one login. This test has its own token.
-    await page.goto('/?t=e2e-flow-token-0123456789abcdef012', { waitUntil: 'domcontentloaded' });
+    await authenticateWithCookie(page, 'e2e-flow-token-0123456789abcdef012', '/');
     await expect.poll(() => page.evaluate(() => window.claireDebug?.authScope)).toBe('owner');
     const flow = page.locator('#home-flow');
     await expect(flow).toBeVisible();
@@ -3466,7 +3467,7 @@ test('WebUI purge menu and command palette dry-run and purge a document for owne
   const pageErrors = [];
   page.on('pageerror', error => pageErrors.push(error.message));
   await page.setViewportSize({ width: 1400, height: 900 });
-  await page.goto('/?t=e2e-purgedoc1-token-0123456789abc', { waitUntil: 'domcontentloaded' });
+  await authenticateWithCookie(page, 'e2e-purgedoc1-token-0123456789abc', '/');
   await expect.poll(() => page.evaluate(() => window.claireDebug?.authScope)).toBe('owner');
 
   // 1. Open doc-1 in reader, then open hamburger menu and check #dedupbtn / #purgebtn.
@@ -3525,7 +3526,7 @@ test('document list defaults to titles only, places hide below favorite within t
   const pageErrors = [];
   page.on('pageerror', error => pageErrors.push(error.message));
   await page.setViewportSize({ width: 1280, height: 800 });
-  await page.goto('/?t=e2e-doclisthide1-token-0123456789abc', { waitUntil: 'domcontentloaded' });
+  await authenticateWithCookie(page, 'e2e-doclisthide1-token-0123456789abc', '/');
   await expect.poll(() => page.evaluate(() => window.claireDebug?.authScope)).toBe('owner');
   await expect.poll(() => page.evaluate(() => window.claireDebug?.stabilized)).toBe(true);
 

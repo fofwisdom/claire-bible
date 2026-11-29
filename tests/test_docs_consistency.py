@@ -49,6 +49,9 @@ _DEFAULT_EXEMPT = {
     "CLAIRE_SUPPORT_BUNDLE_API_URL": "injected by compose",
 }
 
+# Gitignored runtime/installed directories mentioned in operational instructions; absent in clean CI checkouts.
+_GENERATED_CODE_PATHS = {"e2e/node_modules"}
+
 
 def _rel(p: Path) -> str:
     return str(p.relative_to(ROOT))
@@ -69,7 +72,7 @@ def test_relative_links_resolve(doc: Path) -> None:
 @pytest.mark.parametrize("doc", CURRENT_DOCS, ids=_rel)
 def test_code_paths_exist(doc: Path) -> None:
     text = doc.read_text(encoding="utf-8")
-    missing = sorted({p for p in _CODE_PATH.findall(text) if not (ROOT / p.rstrip("/")).exists()})
+    missing = sorted({p for p in _CODE_PATH.findall(text) if p.rstrip("/") not in _GENERATED_CODE_PATHS and not (ROOT / p.rstrip("/")).exists()})
     assert not missing, f"{_rel(doc)}: paths not in repository {missing}"
 
 

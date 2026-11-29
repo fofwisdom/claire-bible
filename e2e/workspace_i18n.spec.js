@@ -1,4 +1,5 @@
 const { test, expect } = require('@playwright/test');
+const { authenticateWithCookie } = require('./support/console_pages');
 
 // The workspace (/) renders its text in the interface language (I18N design unit IP2-3): the server resolves the slots of index.html, and app.js and reader.js read the catalog keys.
 // The seed documents and entities have Korean names, thus the test reads only the controls of the page.
@@ -19,8 +20,7 @@ async function controlTexts(page, selector) {
 
 test('the workspace shows English text for an English browser', async ({ page }) => {
   await page.setViewportSize({ width: 1360, height: 860 });
-  // A login token of the seed database is for one login. This test has its own token (e2e/seed_db.py).
-  await page.goto('/?t=e2e-wsi18n-token-0123456789abcdef', { waitUntil: 'domcontentloaded' });
+  await authenticateWithCookie(page, 'e2e-wsi18n-token-0123456789abcdef', '/');
   await expect.poll(() => page.evaluate(() => window.claireDebug?.authScope)).toBe('owner');
 
   await expect(page.locator('html')).toHaveAttribute('lang', 'en');

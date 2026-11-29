@@ -84,7 +84,7 @@ fi
 # Sidecar tests run only when deno is installed. tests/test_fedify_sidecar.py has the same condition.
 if command -v deno >/dev/null 2>&1; then
   echo "[ci] 2/5 Fedify sidecar tests (deno task test)"
-  (cd sidecar/fedify && deno task test)
+  (cd sidecar/fedify && deno cache --frozen src/main.ts && deno task test)
   # pytest runs the same Deno tests in this test. They passed above, so pytest does not run them again.
   pytest_skip=(--deselect tests/test_fedify_sidecar.py::test_sidecar_deno_tests_pass)
 else
