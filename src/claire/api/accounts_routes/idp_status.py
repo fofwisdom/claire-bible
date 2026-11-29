@@ -31,6 +31,9 @@ IDP_ACCOUNT_CHECK_INTERVAL_SECONDS = 900.0
 # The first cycle runs this time after the start of the API process.
 IDP_ACCOUNT_CHECK_START_DELAY_SECONDS = 60.0
 
+# The check that a logout token starts waits this time after the answer to the IdP. An IdP can send the logout token before it completes its own action (measured with Keycloak: "sign out all sessions"), and a check in that moment reads the state of before. The result of this check still depends on the IdP; the scheduler is the guarantee.
+IDP_LOGOUT_CHECK_DELAY_SECONDS = 2.0
+
 # One check at a time for one account in this process: an IdP that gives single-use refresh tokens (Authentik) refuses the second use of a token, so the scheduler and the check after a logout token must not use one token together (XM3).
 _ACCOUNT_LOCKS: dict[int, asyncio.Lock] = {}
 

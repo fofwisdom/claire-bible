@@ -163,6 +163,7 @@ Limits:
 ### 4.6 계정, 공개 사이트, MCP ([`ACCOUNTS.md`](ACCOUNTS.md), [`PUBLIC_SITE.md`](PUBLIC_SITE.md), [`API_AND_MCP_GUIDE.md`](API_AND_MCP_GUIDE.md))
 
 1. (끝남, 2026-11-29) `/admin/idp`의 프로토타입 카드(로그인 정책, 시뮬레이터)는 없앴다. 화면은 실제 API만 쓴다: IdP 항목 추가·편집·삭제, client secret, IdP 점검, 초대 가입과 신뢰 가입 스위치([`ACCOUNTS.md`](ACCOUNTS.md) §5.9, §10).
+   - 외부 IdP 가입의 알려진 한계: `offline_access` scope를 쓰지 않는 OpenID Connect IdP(Google은 `access_type=offline`)의 항목으로는 가입할 수 없다(로그인·연결은 된다). IdP 상태 확인은 grant가 있는 계정만 본다(`/admin/idp`의 확인 밖 목록, [`ACCOUNTS.md`](ACCOUNTS.md) §10 "IdP 상태 확인").
 2. `og:site_name`은 고정 문자열 "Claire Bible"이고 `CLAIRE_SITE_NAME`을 쓰지 않는다.
 3. robots `Disallow` 목록에 `/admin`, `/settings`, `/api`, `/@{username}/` 경로가 없다.
 4. sitemap 캐시는 문서를 숨겨도 지워지지 않고 TTL(기본 900초)을 기다린다. 한 테마의 오류와 공유 토큰 생성 중 `sqlite3.OperationalError`는 무시되어 일부만 담긴 sitemap이 정상처럼 보인다(C2).

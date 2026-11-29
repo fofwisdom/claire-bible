@@ -1692,6 +1692,7 @@ def routes(ctx: AccountsContext) -> list[Route]:
 
         async def _check_accounts() -> None:
             # The logout can be the sign of a removal, so an account created through an IdP gets its status check now (XA13); the check suspends the account when the IdP refuses its grant (XA15). It runs after the answer to the IdP: the IdP does not wait for it, and a failure here changes nothing of the logout.
+            await asyncio.sleep(idp_status.IDP_LOGOUT_CHECK_DELAY_SECONDS)
             for account_id in applied:
                 try:
                     await idp_status.check_account(ctx, account_id, trigger="logout_token")

@@ -54,6 +54,8 @@ def _clean_oidc_env(monkeypatch):
     for key in list(os.environ):
         if key.startswith("CLAIRE_"):
             monkeypatch.delenv(key, raising=False)
+    # The status check that a logout token starts waits for the IdP in production; a mocked IdP needs no wait.
+    monkeypatch.setattr("claire.api.accounts_routes.idp_status.IDP_LOGOUT_CHECK_DELAY_SECONDS", 0.0)
     yield
 
 
