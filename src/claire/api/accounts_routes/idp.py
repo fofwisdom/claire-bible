@@ -447,6 +447,14 @@ def parse_idp_entries(items: list[Any], *, environment: str) -> list[IdpProvider
         tenant_id = item.get("tenant_id")
         if not (hosted_domain is None or isinstance(hosted_domain, str)) or not (tenant_id is None or isinstance(tenant_id, str)):
             raise IdpEntryError("invalid_request", index)
+        # The step-up settings have no default (owner principle OP4): the administrator gives the two values for an `oidc` entry. A `github` entry has none.
+        reauth_max_age = item.get("reauth_max_age")
+        reauth_session = item.get("reauth_session")
+        if entry_type == "github":
+            if reauth_max_age is not None or reauth_session is not None:
+                raise IdpEntryError("invalid_reauth", index)
+        elif not isinstance(reauth_max_age, int) or isinstance(reauth_max_age, bool) or not (0 <= reauth_max_age <= auth_db.IDP_REAUTH_MAX_AGE_LIMIT) or reauth_session not in auth_db.IDP_REAUTH_SESSION_MODES:
+            raise IdpEntryError("invalid_reauth", index)
         entries.append(
             IdpProviderMeta(
                 id=entry_id,
@@ -462,9 +470,34 @@ def parse_idp_entries(items: list[Any], *, environment: str) -> list[IdpProvider
                 trusted_signup=trusted_signup,
                 signup_claim=signup_claim,
                 signup_claim_values=tuple(signup_claim_values),
+                reauth_max_age=reauth_max_age,
+                reauth_session=reauth_session,
             )
         )
     return entries
+
+
+def idp_entry_warnings(entry: IdpProviderMeta, entries: list[IdpProviderMeta]) -> list[str]:
+    """The warnings of one IdP entry for the administrator (completion design Section 8.2, owner principle OP6): Claire permits each of these configurations and tells the risk."""
+    warnings: list[str] = []
+    if entry.trusted_signup and entry.signup_claim is None:
+        # Each person that the IdP authenticates can make an account. With a public IdP or GitHub, that is each person.
+        warnings.append("trusted_no_filter")
+    if entry.trusted_signup and entry.type == "github":
+        # GitHub has no step-up: an account from this signup cannot confirm its identity again after the first 15 minutes.
+        warnings.append("trusted_github")
+    if entry.trusted_signup and not entry.enabled:
+        # The accounts that this entry manages cannot sign in while the entry is off.
+        warnings.append("trusted_disabled")
+    if any(other.id != entry.id and auth_db.served_issuer(other) == auth_db.served_issuer(entry) for other in entries):
+        # A link belongs to its issuer: the entries with one issuer share their links, and the trust of one applies to the accounts of the other.
+        warnings.append("issuer_shared")
+    if entry.type == "oidc" and entry.allow_signup and "offline_access" not in entry.scopes:
+        # A signup needs an offline grant (XA14): without the scope, the signup through this entry makes no account.
+        warnings.append("signup_without_offline_access")
+    if entry.enabled and not entry.secret_configured:
+        warnings.append("enabled_without_secret")
+    return warnings
 
 
 def signup_entry_digest(entry: IdpProviderMeta) -> str:
@@ -482,7 +515,7 @@ def signup_claim_matches(entry: IdpProviderMeta, claims: dict[str, Any]) -> bool
     return bool(present & set(entry.signup_claim_values))
 
 
-def idp_entry_payload(entry: IdpProviderMeta, *, origin: str, linked: dict[str, set[int]]) -> dict[str, Any]:
+def idp_entry_payload(entry: IdpProviderMeta, *, origin: str, linked: dict[str, set[int]], entries: list[IdpProviderMeta]) -> dict[str, Any]:
     """One IdP entry for `GET /api/admin/idp` and the `/admin/idp` bootstrap: the stored fields (never the secret), the number of linked accounts, and the three URLs that the administrator copies into the IdP."""
     base = origin.rstrip("/")
     return {
@@ -495,6 +528,9 @@ def idp_entry_payload(entry: IdpProviderMeta, *, origin: str, linked: dict[str, 
         "trusted_signup": entry.trusted_signup,
         "signup_claim": entry.signup_claim,
         "signup_claim_values": list(entry.signup_claim_values),
+        "reauth_max_age": entry.reauth_max_age,
+        "reauth_session": entry.reauth_session,
+        "warnings": idp_entry_warnings(entry, entries),
         "issuer": entry.issuer,
         "scopes": list(entry.scopes),
         "hosted_domain": entry.hosted_domain,
@@ -866,8 +902,8 @@ def routes(ctx: AccountsContext) -> list[Route]:
         provider = await asyncio.to_thread(find_provider, ctx, provider_id, include_secrets=True)
         if provider is None or not provider.enabled:
             return not_found()
-        if provider.type != "oidc":
-            # GitHub has no `prompt=login`, `max_age`, or `auth_time` (XA11).
+        if provider.type != "oidc" or provider.reauth_max_age is None or provider.reauth_session is None:
+            # GitHub has no `prompt=login`, `max_age`, or `auth_time` (XA11). An `oidc` entry needs its step-up settings (XM4, XM5).
             return json_error(400, "reauth_not_supported")
 
         entry_issuer = auth_db.issuer_key(provider.issuer or "")
@@ -883,7 +919,7 @@ def routes(ctx: AccountsContext) -> list[Route]:
             return json_error(409, "identity_not_linked")
 
         try:
-            auth_url, cookie_key = await _begin_authorization(request, provider, purpose="reauth", account_id=account_id, extra_params={"prompt": "login", "max_age": "0"})
+            auth_url, cookie_key = await _begin_authorization(request, provider, purpose="reauth", account_id=account_id, extra_params={"prompt": "login", "max_age": str(provider.reauth_max_age)})
         except OidcError as exc:
             log.warning("IdP entry %s: the authorization request of a step-up could not start: %s", provider.id, log_text(exc))
             return json_error(502, "idp_unavailable")
@@ -1092,14 +1128,23 @@ def routes(ctx: AccountsContext) -> list[Route]:
                     log.warning("IdP entry %s: step-up refused: auth_time %r is not after the start of the request. The IdP did not make the person sign in again.", provider.id, identity.auth_time)
                     return _fail(403, "reauth_not_fresh", "auth.idp.error.reauth_not_fresh", next_step=next_step)
                 session_token = cookie_session_token(request)
+                reauth_resp = RedirectResponse(_with_query(reauth_return, "reauth=done"), status_code=303)
                 conn = open_db(ctx)
                 try:
-                    binding = accounts_store.validate_session_binding(conn, session_token, scopes=("owner",)) if session_token else None
-                    if binding is None or binding.account_id != state_record.account_id or session_token is None or not accounts_store.mark_session_authenticated(conn, session_token):
-                        return _fail(403, "step_up_requires_session", "auth.idp.error.reauth_session", next_step=NEXT_LOGIN)
+                    reauth_status = conn.execute("SELECT status FROM accounts WHERE id = ?", (state_record.account_id,)).fetchone()
+                    if reauth_status is None or reauth_status[0] != "active":
+                        return _fail(403, "account_not_active", "auth.idp.error.account_not_active", next_step=NEXT_LOGIN)
+                    if provider.reauth_session == "new":
+                        # This IdP makes a new IdP session at a re-authentication and sends a logout token for the old one (XM5). Claire applies that token at once, so the session that started the step-up can be gone now. The fresh authentication of the same identity, bound to the account of the state and to the state cookie of this browser, makes a new owner session, as a sign-in does.
+                        new_token = _issue_idp_session(conn, auth_conn, request, account_id=state_record.account_id, provider=provider, iss=identity.iss, sub=identity.sub, sid=identity.sid, id_token=id_token)
+                        set_session_cookie(reauth_resp, ctx, new_token)
+                    else:
+                        binding = accounts_store.validate_session_binding(conn, session_token, scopes=("owner",)) if session_token else None
+                        if binding is None or binding.account_id != state_record.account_id or session_token is None or not accounts_store.mark_session_authenticated(conn, session_token):
+                            return _fail(403, "step_up_requires_session", "auth.idp.error.reauth_session", next_step=NEXT_LOGIN)
                 finally:
                     conn.close()
-                return _clear_oidc_cookies(RedirectResponse(_with_query(reauth_return, "reauth=done"), status_code=303))
+                return _clear_oidc_cookies(reauth_resp)
 
             elif state_record.purpose == "signup":
                 if state_record.invitation_id is None:
@@ -1427,7 +1472,7 @@ def routes(ctx: AccountsContext) -> list[Route]:
             linked = auth_db.linked_account_ids_by_issuer(auth_conn)
         finally:
             auth_conn.close()
-        return entries, [idp_entry_payload(entry, origin=origin, linked=linked) for entry in entries], origin
+        return entries, [idp_entry_payload(entry, origin=origin, linked=linked, entries=entries) for entry in entries], origin
 
     async def admin_idp_page(request: Request) -> Response:
         principal = request_principal(request)

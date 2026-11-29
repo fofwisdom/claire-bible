@@ -91,6 +91,8 @@ def test_env(tmp_path: Path):
                 issuer="https://accounts.google.com",
                 scopes=("openid", "email", "profile"),
                 client_secret="mock-google-secret",
+                reauth_max_age=0,
+                reauth_session="same",
             ),
             IdpProviderMeta(
                 id="github",
@@ -680,6 +682,8 @@ def test_admin_idp_management(test_env):
             "enabled": True,
             "allow_signup": True,
             "trusted_signup": False,
+            "reauth_max_age": 0,
+            "reauth_session": "same",
             "issuer": "https://auth.company.test/realms/master",
             "scopes": ["openid", "email"],
         }
@@ -703,8 +707,13 @@ _SAME_ORIGIN = {"Origin": PUBLIC_URL, "Sec-Fetch-Site": "same-origin"}
 
 
 def _entry(**changes: Any) -> dict[str, Any]:
-    entry: dict[str, Any] = {"id": "google", "type": "oidc", "display_name": "Google Workspace", "client_id": "mock-google-client-id", "enabled": True, "allow_signup": True, "trusted_signup": False, "issuer": "https://accounts.google.com", "scopes": ["openid", "email", "profile"]}
+    entry: dict[str, Any] = {"id": "google", "type": "oidc", "display_name": "Google Workspace", "client_id": "mock-google-client-id", "enabled": True, "allow_signup": True, "trusted_signup": False, "issuer": "https://accounts.google.com", "scopes": ["openid", "email", "profile"], "reauth_max_age": 0, "reauth_session": "same"}
     entry.update(changes)
+    # A `github` entry has no step-up settings.
+    if entry.get("type") == "github":
+        for name in ("reauth_max_age", "reauth_session"):
+            if name not in changes:
+                entry[name] = None
     return {key: value for key, value in entry.items() if value is not ...}
 
 
@@ -768,6 +777,13 @@ def test_admin_idp_put_needs_step_up(test_env):
         ([_entry(signup_claim="groups", signup_claim_values="claire-users")], "invalid_signup_claim", 0),
         ([_entry(id="github", type="github", issuer="", scopes=[], signup_claim="groups", signup_claim_values=["x"])], "invalid_signup_claim", 0),
         ([_entry(hosted_domain=5)], "invalid_request", 0),
+        ([_entry(reauth_max_age=...)], "invalid_reauth", 0),
+        ([_entry(reauth_session=...)], "invalid_reauth", 0),
+        ([_entry(reauth_max_age=301)], "invalid_reauth", 0),
+        ([_entry(reauth_max_age=True)], "invalid_reauth", 0),
+        ([_entry(reauth_max_age="0")], "invalid_reauth", 0),
+        ([_entry(reauth_session="other")], "invalid_reauth", 0),
+        ([_entry(id="github", type="github", issuer="", scopes=[], reauth_max_age=0)], "invalid_reauth", 0),
         ([_entry(), "not-an-object"], "invalid_request", 1),
     ],
 )
@@ -2514,3 +2530,108 @@ def test_managed_account_review_points(test_env):
     assert resp.status_code == 401 and not any(h.startswith("claire_session=") for h in resp.headers.get_list("set-cookie"))
     assert alice.delete("/api/me/identities/oidc/google?sub=managed-review-sub", headers=_SAME_ORIGIN).status_code == 409
     assert TestClient(test_env.app, base_url=PUBLIC_URL).post("/login", data={"username": "admin_master", "password": ADMIN_PASSWORD}, headers=_SAME_ORIGIN, follow_redirects=False).status_code == 303
+
+
+# XI14: step-up settings of an IdP entry, entry warnings, logout of sessions with no `sid` -----------
+
+
+def test_step_up_settings_of_the_idp_entry(test_env):
+    """XI14 (XM4, XM5): the step-up request uses the `max_age` of the entry. With `reauth_session = new`, the callback makes a new owner session from the fresh authentication, also when the logout token of the IdP ended the session that started the step-up. An entry with no step-up settings gives no step-up."""
+    from claire.api.oidc import LogoutClaims
+
+    github = _entry(id="github", type="github", display_name="GitHub Org", client_id="mock-github-client-id", issuer="", scopes=[])
+    _login_admin(test_env)
+    assert test_env.client.put("/api/admin/idp", json={"providers": [_entry(reauth_max_age=1, reauth_session="new"), github]}, headers=_SAME_ORIGIN).status_code == 200
+    stored = next(p for p in test_env.client.get("/api/admin/idp").json()["providers"] if p["id"] == "google")
+    assert (stored["reauth_max_age"], stored["reauth_session"]) == (1, "new")
+
+    member_id = _insert_member(test_env, "reauth_new", 222222601)
+    _link_and_password(test_env, member_id, "reauth-new-sub")
+    member, old_token = _idp_sign_in(test_env, "reauth-new-sub", sid="sid-old")
+    conn = dbm.connect_existing(test_env.settings.db_file)
+    try:
+        conn.execute("UPDATE auth_sessions SET authenticated_at = authenticated_at - 3600 WHERE session_token = ?", (old_token,))
+        conn.commit()
+    finally:
+        conn.close()
+    state, kwargs = _start_reauth(test_env, member, "/account/security")
+    assert kwargs["extra_params"] == {"prompt": "login", "max_age": "1"}
+
+    # The IdP (as Authentik does) sends a logout token for the old session before the browser comes back: Claire applies it at once.
+    assert _post_logout_token(test_env, LogoutClaims(iss="https://accounts.google.com", sub="reauth-new-sub", sid="sid-old", jti="jti-reauth-new", iat=time.time(), exp=None)).status_code == 200
+    assert not _session_alive(test_env, old_token)
+
+    # The callback makes a new session with the new `sid` and a fresh authentication time.
+    with patch.object(OidcClient, "exchange_code", new_callable=AsyncMock, return_value={"id_token": "id-token-after-reauth"}), patch.object(OidcClient, "verify_id_token", new_callable=AsyncMock, return_value=ExternalIdentity(iss="https://accounts.google.com", sub="reauth-new-sub", sid="sid-new", auth_time=time.time())):
+        resp = member.get(f"/auth/oidc/google/callback?state={state}&code=c", follow_redirects=False)
+    assert resp.status_code == 303 and resp.headers["location"] == "/account/security?reauth=done"
+    new_token = str(member.cookies.get("claire_session"))
+    assert new_token != old_token and _session_alive(test_env, new_token)
+    auth_conn = auth_db.connect_auth_db(auth_db.auth_db_path(test_env.settings.data_dir))
+    try:
+        assert tuple(auth_conn.execute("SELECT account_id, sid, id_token FROM idp_sessions WHERE session_nonce = ?", (new_token,)).fetchone()) == (member_id, "sid-new", "id-token-after-reauth")
+    finally:
+        auth_conn.close()
+    assert member.post("/api/me/username", json={"username": "reauth_new_name"}, headers=_SAME_ORIGIN).status_code == 200
+
+    # The same checks stay: another identity, an old `auth_time`, and an account that is not active get no session.
+    for identity, code in ((ExternalIdentity(iss="https://accounts.google.com", sub="someone-else", sid="s", auth_time=time.time()), "reauth_identity_mismatch"), (ExternalIdentity(iss="https://accounts.google.com", sub="reauth-new-sub", sid="s", auth_time=time.time() - 3600), "reauth_not_fresh")):
+        state, _kwargs = _start_reauth(test_env, member, "/account/security")
+        resp = _finish_reauth(member, state, identity)
+        assert resp.status_code == 403 and f'data-auth-message="{code}"' in resp.text
+        assert not any(h.startswith("claire_session=") for h in resp.headers.get_list("set-cookie"))
+    state, _kwargs = _start_reauth(test_env, member, "/account/security")
+    conn = dbm.connect_existing(test_env.settings.db_file)
+    try:
+        accounts_store.AccountStore(conn).suspend(member_id)
+    finally:
+        conn.close()
+    resp = _finish_reauth(member, state, ExternalIdentity(iss="https://accounts.google.com", sub="reauth-new-sub", sid="s", auth_time=time.time()))
+    assert resp.status_code == 403 and 'data-auth-message="account_not_active"' in resp.text
+    assert not any(h.startswith("claire_session=") and "Max-Age=0" not in h for h in resp.headers.get_list("set-cookie"))
+
+    # An `oidc` entry with no step-up settings in the stored file: no IdP button, and the start is refused.
+    path = test_env.settings.data_dir / "auth" / "idp_providers.json"
+    data = json.loads(path.read_text(encoding="utf-8"))
+    for item in data["providers"]:
+        item["reauth_max_age"], item["reauth_session"] = None, None
+    path.write_text(json.dumps(data), encoding="utf-8")
+    _other_id, other = _reauth_member(test_env, "reauth_unset", "reauth-unset-sub")
+    assert other.post("/api/auth/reauth/oidc/google/start", json={}, headers=_SAME_ORIGIN).json() == {"error": "reauth_not_supported"}
+    bootstrap = json.loads(other.get("/account/security").text.split('<script id="console-bootstrap" type="application/json">', 1)[1].split("</script>", 1)[0])
+    assert bootstrap["reauth"] == {"password": False, "idps": []}
+
+
+def test_logout_with_sid_also_ends_sessions_with_no_recorded_sid(test_env):
+    """XI14 (XM11, owner principle OP5): a logout token with `sid` and `sub` ends the sessions of that IdP session and the sessions of the same identity that have no recorded `sid`. The sessions of the identity with another `sid` stay."""
+    from claire.api.oidc import LogoutClaims
+
+    member_id = _insert_member(test_env, "xm11_one", 222222602)
+    other_id = _insert_member(test_env, "xm11_other", 222222603)
+    _link_and_password(test_env, member_id, "xm11-sub")
+    _link_and_password(test_env, other_id, "xm11-other-sub")
+    _c1, with_sid = _idp_sign_in(test_env, "xm11-sub", sid="sid-1")
+    _c2, no_sid = _idp_sign_in(test_env, "xm11-sub", sid=None)
+    _c3, another_sid = _idp_sign_in(test_env, "xm11-sub", sid="sid-2")
+    _c4, other_no_sid = _idp_sign_in(test_env, "xm11-other-sub", sid=None)
+    assert _post_logout_token(test_env, LogoutClaims(iss="https://accounts.google.com", sub="xm11-sub", sid="sid-1", jti="jti-xm11", iat=time.time(), exp=None)).status_code == 200
+    assert [_session_alive(test_env, t) for t in (with_sid, no_sid, another_sid, other_no_sid)] == [False, False, True, True]
+
+
+def test_idp_entry_warnings(test_env):
+    """XI14 (XM12, XM13, owner principle OP6): Claire permits a configuration with a risk and tells the risk as a warning of the entry."""
+    _login_admin(test_env)
+
+    def _warnings(entries: list[dict[str, Any]]) -> dict[str, list[str]]:
+        assert test_env.client.put("/api/admin/idp", json={"providers": entries}, headers=_SAME_ORIGIN).status_code == 200
+        return {p["id"]: p["warnings"] for p in test_env.client.get("/api/admin/idp").json()["providers"]}
+
+    github = _entry(id="github", type="github", display_name="GitHub Org", client_id="mock-github-client-id", issuer="", scopes=[])
+    # The entries of the fixture: signup with no `offline_access` scope, and no secret.
+    assert _warnings([_entry(), github]) == {"google": ["signup_without_offline_access", "enabled_without_secret"], "github": ["enabled_without_secret"]}
+    quiet = _entry(scopes=["openid", "offline_access"], allow_signup=False, enabled=False)
+    assert _warnings([quiet]) == {"google": []}
+    assert _warnings([_entry(scopes=["openid", "offline_access"], trusted_signup=True, enabled=False)])["google"] == ["trusted_no_filter", "trusted_disabled"]
+    assert _warnings([_entry(scopes=["openid", "offline_access"], trusted_signup=True, signup_claim="groups", signup_claim_values=["a"], enabled=False)])["google"] == ["trusted_disabled"]
+    assert _warnings([quiet, _entry(id="google2", scopes=["openid"], allow_signup=False, enabled=False, issuer="https://accounts.google.com/")]) == {"google": ["issuer_shared"], "google2": ["issuer_shared"]}
+    assert _warnings([_entry(id="github", type="github", display_name="GitHub", client_id="c", issuer="", scopes=[], trusted_signup=True, enabled=False)])["github"] == ["trusted_no_filter", "trusted_github", "trusted_disabled"]

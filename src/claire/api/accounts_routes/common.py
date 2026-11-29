@@ -162,7 +162,7 @@ def reauth_options(auth_conn: sqlite3.Connection, data_dir: Path | str, account_
     idps = [
         {"id": entry.id, "display_name": entry.display_name}
         for entry in auth_db.load_idp_providers(data_dir, include_secrets=False)
-        if entry.enabled and entry.type == "oidc" and auth_db.issuer_key(entry.issuer or "") in linked_issuers
+        if entry.enabled and entry.type == "oidc" and entry.reauth_max_age is not None and entry.reauth_session is not None and auth_db.issuer_key(entry.issuer or "") in linked_issuers
     ]
     return {"password": auth_db.usable_password(auth_conn, data_dir, account_id), "idps": idps}
 

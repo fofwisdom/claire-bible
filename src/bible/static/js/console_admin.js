@@ -318,7 +318,7 @@
     var ui = window.ClaireConsoleUI;
     var entries = Array.isArray(bootstrap.idp_providers) ? bootstrap.idp_providers.slice() : [];
     // The fields that `PUT /api/admin/idp` takes. The other fields of an entry (secret state, linked accounts, URLs) come from the server and do not go back.
-    var STORED_FIELDS = ["id", "type", "display_name", "client_id", "enabled", "allow_signup", "trusted_signup", "signup_claim", "signup_claim_values", "issuer", "scopes", "hosted_domain", "tenant_id"];
+    var STORED_FIELDS = ["id", "type", "display_name", "client_id", "enabled", "allow_signup", "trusted_signup", "signup_claim", "signup_claim_values", "issuer", "scopes", "hosted_domain", "tenant_id", "reauth_max_age", "reauth_session"];
     var CHECK_ERRORS = { unreachable: true, not_json: true, no_jwks_uri: true, not_https: true, invalid_url: true, too_large: true, timeout: true };
 
     function stored(entry) {
@@ -460,7 +460,19 @@
         ui.field({ label: tr("console.js.admin.idp.field.signup_claim"), controlHtml: input("signup_claim", entry.signup_claim, { maxlength: "64", placeholder: "groups" }), hint: tr("console.js.admin.idp.field.signup_claim_hint") }) +
         ui.field({ label: tr("console.js.admin.idp.field.signup_claim_values"), controlHtml: input("signup_claim_values", (entry.signup_claim_values || []).join(", "), { placeholder: "claire-users" }), hint: tr("console.js.admin.idp.field.signup_claim_values_hint") }) +
         ui.field({ label: tr("console.js.admin.idp.field.hosted_domain"), controlHtml: input("hosted_domain", entry.hosted_domain) }) +
-        ui.field({ label: tr("console.js.admin.idp.field.tenant_id"), controlHtml: input("tenant_id", entry.tenant_id) });
+        ui.field({ label: tr("console.js.admin.idp.field.tenant_id"), controlHtml: input("tenant_id", entry.tenant_id) }) +
+        // The step-up settings have no default: the administrator gives them for an OpenID Connect entry (the setup steps give the values for Keycloak and Authentik). A GitHub entry has none.
+        ui.field({ label: tr("console.js.admin.idp.field.reauth_max_age"), controlHtml: '<input name="reauth_max_age" type="number" class="pref-input" min="0" max="300" step="1" value="' + ui.esc(entry.reauth_max_age == null ? "" : entry.reauth_max_age) + '" data-idp-oidc-only/>', hint: tr("console.js.admin.idp.field.reauth_max_age_hint") }) +
+        ui.field({ label: tr("console.js.admin.idp.field.reauth_session"), controlHtml: '<select name="reauth_session" class="pref-select" data-idp-oidc-only><option value="">' + ui.esc(tr("console.js.admin.idp.field.choose")) + "</option>" + ["same", "new"].map(function (mode) { return '<option value="' + mode + '"' + (entry.reauth_session === mode ? " selected" : "") + ">" + ui.esc(tr("console.js.admin.idp.reauth_session." + mode)) + "</option>"; }).join("") + "</select>", hint: tr("console.js.admin.idp.field.reauth_session_hint") });
+    }
+
+    // The step-up settings are for an OpenID Connect entry only: they are required for that type and off for GitHub.
+    function syncTypeFields(form) {
+      var isOidc = form.elements.type && form.elements.type.value === "oidc";
+      Array.prototype.forEach.call(form.querySelectorAll("[data-idp-oidc-only]"), function (control) {
+        control.required = isOidc;
+        control.disabled = !isOidc;
+      });
     }
 
     // Read the fields of a form into an entry. The switches of a card are not in the form: they keep their values from `base`.
@@ -480,7 +492,9 @@
         signup_claim: claim === "" && !values.length ? null : claim,
         signup_claim_values: values,
         hosted_domain: value("hosted_domain") || null,
-        tenant_id: value("tenant_id") || null
+        tenant_id: value("tenant_id") || null,
+        reauth_max_age: type === "oidc" && value("reauth_max_age") !== "" ? Number(value("reauth_max_age")) : null,
+        reauth_session: type === "oidc" ? value("reauth_session") || null : null
       });
     }
 
@@ -492,7 +506,11 @@
       var filter = entry.signup_claim ? entry.signup_claim + " ∈ {" + (entry.signup_claim_values || []).join(", ") + "}" : tr("console.js.admin.idp.filter_none");
       var badges = ui.pill(tr("console.js.admin.idp.type." + entry.type), "neutral") + " " +
         ui.pill(entry.secret_configured ? tr("console.js.admin.idp.secret_configured") : tr("console.js.admin.idp.secret_missing"), entry.secret_configured ? "ok" : "warn", "", { "data-idp-secret-state": entry.secret_configured ? "configured" : "missing" });
-      var body =
+      // Claire permits a configuration with a risk and tells the risk here.
+      var warnings = (Array.isArray(entry.warnings) ? entry.warnings : []).map(function (code) {
+        return ui.notice(ui.esc(tr("console.js.admin.idp.warning." + code)), "warn", "", { "data-idp-warning": code });
+      }).join("");
+      var body = warnings +
         // Each switch has an ID, so its text is its label, and a name with the entry, so a screen reader tells the entries apart.
         ["enabled", "allow_signup", "trusted_signup"].map(function (name) {
           var label = tr("console.js.admin.idp.switch." + name);
@@ -503,6 +521,7 @@
           { label: tr("console.js.admin.idp.field.client_id"), value: entry.client_id },
           { label: tr("console.js.admin.idp.field.scopes"), value: (entry.scopes || []).join(" ") },
           { label: tr("console.js.admin.idp.filter"), value: filter, attrs: { "data-idp-filter": "" } },
+          { label: tr("console.js.admin.idp.reauth"), value: entry.type !== "oidc" || entry.reauth_session == null ? tr("console.js.admin.idp.reauth_none") : "max_age=" + entry.reauth_max_age + " · " + tr("console.js.admin.idp.reauth_session." + entry.reauth_session), attrs: { "data-idp-reauth": "" } },
           { label: tr("console.js.admin.idp.linked_accounts"), value: String(entry.linked_accounts), attrs: { "data-idp-linked": "" } },
           urlRow(tr("console.js.admin.idp.url.callback"), entry.callback_url, "callback"),
           urlRow(tr("console.js.admin.idp.url.backchannel_logout"), entry.backchannel_logout_url, "backchannel-logout"),
@@ -521,7 +540,7 @@
     }
 
     function addCard() {
-      var blank = { id: "", type: "oidc", display_name: "", issuer: "", client_id: "", scopes: ["openid", "email", "profile", "offline_access"], signup_claim: null, signup_claim_values: [], hosted_domain: null, tenant_id: null };
+      var blank = { id: "", type: "oidc", display_name: "", issuer: "", client_id: "", scopes: ["openid", "email", "profile", "offline_access"], signup_claim: null, signup_claim_values: [], hosted_domain: null, tenant_id: null, reauth_max_age: null, reauth_session: null };
       return ui.card({ tag: "form", title: tr("console.js.admin.idp.add_title"), icon: "plus", hint: tr("console.js.admin.idp.add_hint"), attrs: { "data-idp-add": "" }, bodyHtml: fieldsHtml(blank, true) + ui.actions(ui.btn(tr("console.js.admin.idp.add_submit"), { type: "submit", variant: "accent" })) + ui.result(null, { "data-idp-result": "" }) });
     }
 
@@ -535,6 +554,7 @@
         var details = card && card.getAttribute("data-idp-entry") === id ? card.querySelector("details[data-idp-edit]") : null;
         if (details) details.open = true;
       });
+      Array.prototype.forEach.call(host.querySelectorAll("form[data-idp-add], form[data-idp-edit-form]"), syncTypeFields);
       var focused = focusId ? document.getElementById(focusId) : null;
       if (focused) focused.focus();
     }
@@ -583,6 +603,10 @@
     }
 
     host.addEventListener("change", function (ev) {
+      if (ev.target.name === "type" && ev.target.form) {
+        syncTypeFields(ev.target.form);
+        return;
+      }
       var toggle = ev.target.closest("[data-idp-switch]");
       var card = ev.target.closest("[data-idp-entry]");
       if (!toggle || !card) return;

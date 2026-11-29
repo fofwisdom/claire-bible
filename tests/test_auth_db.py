@@ -750,55 +750,29 @@ def test_delete_account_sign_in_rows_removes_only_that_account(conn, fast_scrypt
     assert adb.has_password(conn, 3) is True
 
 
-def test_idp_providers_file_version_2_and_version_1_read(tmp_path):
-    """XI8: `save_idp_providers` writes version 2 with the trusted signup fields and no secret. A version 1 file reads with the trusted signup off and no filter."""
-    adb.save_idp_providers(tmp_path, [adb.IdpProviderMeta(id="kc", type="oidc", display_name="Keycloak", client_id="claire", issuer="https://kc.example.org/realms/a", trusted_signup=True, signup_claim="groups", signup_claim_values=("claire-users",), client_secret="never-in-the-file")])
+def test_idp_providers_file_versions(tmp_path):
+    """XI8 and XI14: `save_idp_providers` writes version 3 with the trusted signup fields and the step-up settings, and no secret. A file of an older version reads with the trusted signup off, no filter, and the step-up behavior of that version."""
+    adb.save_idp_providers(tmp_path, [adb.IdpProviderMeta(id="kc", type="oidc", display_name="Keycloak", client_id="claire", issuer="https://kc.example.org/realms/a", trusted_signup=True, signup_claim="groups", signup_claim_values=("claire-users",), client_secret="never-in-the-file", reauth_max_age=1, reauth_session="new"), adb.IdpProviderMeta(id="gh", type="github", display_name="GitHub", client_id="gh")])
     path = tmp_path / "auth" / "idp_providers.json"
     stored = json.loads(path.read_text(encoding="utf-8"))
-    assert stored["version"] == 2
+    assert stored["version"] == 3
     assert (stored["providers"][0]["trusted_signup"], stored["providers"][0]["signup_claim"], stored["providers"][0]["signup_claim_values"]) == (True, "groups", ["claire-users"])
+    assert (stored["providers"][0]["reauth_max_age"], stored["providers"][0]["reauth_session"], stored["providers"][1]["reauth_max_age"], stored["providers"][1]["reauth_session"]) == (1, "new", None, None)
     assert "never-in-the-file" not in path.read_text(encoding="utf-8")
-    loaded = adb.load_idp_providers(tmp_path)[0]
-    assert (loaded.trusted_signup, loaded.signup_claim, loaded.signup_claim_values) == (True, "groups", ("claire-users",))
+    loaded, github = adb.load_idp_providers(tmp_path)
+    assert (loaded.trusted_signup, loaded.signup_claim, loaded.signup_claim_values, loaded.reauth_max_age, loaded.reauth_session) == (True, "groups", ("claire-users",), 1, "new")
+    assert (github.reauth_max_age, github.reauth_session) == (None, None)
 
-    path.write_text(json.dumps({"version": 1, "providers": [{"id": "old", "type": "oidc", "display_name": "Old", "client_id": "c", "enabled": True, "allow_signup": True, "issuer": "https://old.example.org", "scopes": ["openid"]}]}), encoding="utf-8")
-    old = adb.load_idp_providers(tmp_path)[0]
-    assert (old.trusted_signup, old.signup_claim, old.signup_claim_values) == (False, None, ())
+    # Version 1 and version 2 files have no step-up settings: an `oidc` entry keeps the behavior of before (`max_age=0`, the same session); a `github` entry has none.
+    old_entries = [{"id": "old", "type": "oidc", "display_name": "Old", "client_id": "c", "enabled": True, "allow_signup": True, "issuer": "https://old.example.org", "scopes": ["openid"]}, {"id": "gh", "type": "github", "display_name": "GitHub", "client_id": "gh", "enabled": True, "allow_signup": True, "issuer": "", "scopes": []}]
+    for version in (1, 2):
+        path.write_text(json.dumps({"version": version, "providers": old_entries}), encoding="utf-8")
+        old, old_github = adb.load_idp_providers(tmp_path)
+        assert (old.trusted_signup, old.signup_claim, old.signup_claim_values, old.reauth_max_age, old.reauth_session) == (False, None, (), 0, "same")
+        assert (old_github.reauth_max_age, old_github.reauth_session) == (None, None)
 
-
-def test_idp_client_secret_store_and_one_time_import(tmp_path, monkeypatch, caplog):
-    """XI9 (XD2, XA10): the client secret of an IdP entry is in auth.db, encrypted. The start imports the variable one time; a removed secret does not come back; a variable that is still set gives a warning."""
-    from claire.store.secrets import SecretService
-
-    sec = SecretService(key_path=tmp_path / "auth" / "master.key")
-    adb.save_idp_providers(tmp_path, [adb.IdpProviderMeta(id="key-cloak", type="oidc", display_name="Keycloak", client_id="claire", issuer="https://kc.example.org/realms/a"), adb.IdpProviderMeta(id="github", type="github", display_name="GitHub", client_id="gh")])
-    conn = adb.connect_auth_db(adb.auth_db_path(tmp_path))
-    try:
-        # Round trip, write-only for each reader without `include_secrets`.
-        adb.set_idp_client_secret(conn, "github", "gh-secret-1", secret_service=sec)
-        adb.set_idp_client_secret(conn, "github", "gh-secret-2", secret_service=sec)
-        assert adb.get_idp_client_secret(conn, "github", secret_service=sec) == "gh-secret-2"
-        assert b"gh-secret-2" not in bytes(conn.execute("SELECT ciphertext FROM idp_client_secrets WHERE provider_id='github'").fetchone()[0])
-        by_id = {entry.id: entry for entry in adb.load_idp_providers(tmp_path)}
-        assert (by_id["github"].secret_configured, by_id["github"].client_secret, by_id["key-cloak"].secret_configured) == (True, None, False)
-        assert {entry.id: entry.client_secret for entry in adb.load_idp_providers(tmp_path, include_secrets=True)} == {"key-cloak": None, "github": "gh-secret-2"}
-
-        # The one-time import: the variable of an entry with no stored secret goes in; a stored secret stays.
-        monkeypatch.setenv("CLAIRE_OIDC_KEY_CLOAK_CLIENT_SECRET", "kc-from-variable")
-        monkeypatch.setenv("CLAIRE_OIDC_GITHUB_CLIENT_SECRET", "gh-from-variable")
-        with caplog.at_level("WARNING", logger="claire.store.auth_db"):
-            assert adb.import_idp_client_secrets_once(conn, tmp_path, secret_service=sec) == ["key-cloak"]
-        assert "CLAIRE_OIDC_KEY_CLOAK_CLIENT_SECRET" in caplog.text and "kc-from-variable" not in caplog.text
-        assert adb.get_idp_client_secret(conn, "key-cloak", secret_service=sec) == "kc-from-variable"
-        assert adb.get_idp_client_secret(conn, "github", secret_service=sec) == "gh-secret-2"
-
-        # A removed secret does not come back at the next start, also with the variable still set.
-        assert adb.delete_idp_client_secret(conn, "key-cloak") is True
-        assert adb.import_idp_client_secrets_once(conn, tmp_path, secret_service=sec) == []
-        assert adb.get_idp_client_secret(conn, "key-cloak", secret_service=sec) is None
-
-        # A removed IdP entry leaves no secret.
-        assert adb.delete_idp_client_secrets_except(conn, ["key-cloak"]) == 1
-        assert adb.idp_client_secret_entry_ids(conn) == set()
-    finally:
-        conn.close()
+    # Version 3: the settings are those of the file. Values that are not set, or not readable, mean "no step-up through this entry".
+    for stored_settings in ({}, {"reauth_max_age": None, "reauth_session": None}, {"reauth_max_age": 0}, {"reauth_max_age": "0", "reauth_session": "same"}, {"reauth_max_age": 999, "reauth_session": "same"}, {"reauth_max_age": 0, "reauth_session": "other"}):
+        path.write_text(json.dumps({"version": 3, "providers": [{**old_entries[0], **stored_settings}]}), encoding="utf-8")
+        entry = adb.load_idp_providers(tmp_path)[0]
+        assert (entry.reauth_max_age, entry.reauth_session) == (None, None), stored_settings

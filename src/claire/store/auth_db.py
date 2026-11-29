@@ -1664,7 +1664,7 @@ def delete_idp_session(conn: sqlite3.Connection, session_nonce: str) -> None:
 def apply_logout_token(conn: sqlite3.Connection, *, provider_id: str, iss: str, jti: str, jti_expires_at: float, sid: str | None, sub: str | None, linked_account_id: int | None, delete_sessions: Callable[[list[str]], None]) -> list[tuple[str, int]] | None:
     """Apply one verified logout token in one auth.db transaction. Return `(session_nonce, account_id)` of each IdP session record that it ended, or None when this issuer already sent this `jti` (replay).
 
-    With `sid`: the records of this IdP entry with that IdP session ID. With no `sid`: the records of this IdP entry with that `sub`, and those of the linked account. `delete_sessions` deletes the browser sessions in claire.db; it runs inside the transaction, before the records go, so an error there keeps the records and the `jti` free, and the IdP can send the token again.
+    With `sid`: the records of this IdP entry with that IdP session ID, and those of the same `sub` with no recorded session ID. With no `sid`: the records of this IdP entry with that `sub`, and those of the linked account. `delete_sessions` deletes the browser sessions in claire.db; it runs inside the transaction, before the records go, so an error there keeps the records and the `jti` free, and the IdP can send the token again.
     """
     if conn.in_transaction:
         raise RuntimeError("apply_logout_token needs its own transaction boundary")
@@ -1676,7 +1676,8 @@ def apply_logout_token(conn: sqlite3.Connection, *, provider_id: str, iss: str, 
             conn.rollback()
             return None
         if sid is not None:
-            rows = conn.execute("SELECT session_nonce, account_id FROM idp_sessions WHERE provider_id = ? AND sid = ?", (provider_id, sid)).fetchall()
+            # The sessions of that IdP session, and the sessions of the same identity at this entry that have no recorded `sid`: Claire cannot tell if the logout names them, so it ends them (owner principle OP5, XM11).
+            rows = conn.execute("SELECT session_nonce, account_id FROM idp_sessions WHERE provider_id = ? AND (sid = ? OR (sid IS NULL AND sub = ?))", (provider_id, sid, sub)).fetchall()
         else:
             rows = conn.execute("SELECT session_nonce, account_id FROM idp_sessions WHERE provider_id = ? AND (sub = ? OR account_id = ?)", (provider_id, sub, linked_account_id)).fetchall()
         ended = [(str(r[0]), int(r[1])) for r in rows]
@@ -1765,8 +1766,10 @@ def unlink_account_identity(
     return cur.rowcount > 0
 
 
-# Version of `data/auth/idp_providers.json`. Version 2 adds `trusted_signup`, `signup_claim`, and `signup_claim_values`.
-IDP_PROVIDERS_FILE_VERSION = 2
+# Version of `data/auth/idp_providers.json`. Version 2 adds `trusted_signup`, `signup_claim`, and `signup_claim_values`. Version 3 adds `reauth_max_age` and `reauth_session`.
+IDP_PROVIDERS_FILE_VERSION = 3
+IDP_REAUTH_MAX_AGE_LIMIT = 300
+IDP_REAUTH_SESSION_MODES = ("same", "new")
 
 
 @dataclass(frozen=True, slots=True)
@@ -1788,6 +1791,11 @@ class IdpProviderMeta:
     # Claim filter of the trusted signup (XA4): the claim name and the accepted values. No claim name means every person that the IdP authenticates.
     signup_claim: str | None = None
     signup_claim_values: tuple[str, ...] = ()
+    # Step-up through this IdP (completion design Section 8.2, XM4 and XM5). The administrator gives the two values for an `oidc` entry; None means "not set": no step-up through this entry (always None for `github`).
+    # `reauth_max_age`: the `max_age` of the step-up request, in seconds (Keycloak obeys 0; Authentik needs 1).
+    reauth_max_age: int | None = None
+    # `reauth_session`: `same` when the IdP keeps its session at a re-authentication (Keycloak), `new` when it makes a new session and sends a logout token for the old one (Authentik).
+    reauth_session: str | None = None
 
 
 def _idp_client_secret_aad(entry_id: str) -> str:
@@ -1918,7 +1926,7 @@ def _warn_idp_entry_once(path: Path, entry_id: str, message: str) -> None:
         log.warning("%s: IdP entry %s: %s", path, entry_id or "(no id)", message)
 
 
-def _stored_idp_entry(item: Any, path: Path) -> IdpProviderMeta | None:
+def _stored_idp_entry(item: Any, path: Path, file_version: int) -> IdpProviderMeta | None:
     """One IdP entry of the stored file, or None for an item that is not a usable entry. The read never raises and never makes an entry more open than the file says: a trusted signup with a filter that is not readable is not trusted."""
     if not isinstance(item, dict):
         return None
@@ -1950,6 +1958,18 @@ def _stored_idp_entry(item: Any, path: Path) -> IdpProviderMeta | None:
         # A filter that Claire cannot read must not become "no filter": that would let each person of the IdP sign up.
         _warn_idp_entry_once(path, entry_id, "the signup filter (`signup_claim`, `signup_claim_values`) is not readable; the trusted signup of the entry is off until the entry is saved again in /admin/idp")
         filter_claim, filter_values, trusted_signup = None, (), False
+    reauth_max_age: int | None = None
+    reauth_session: str | None = None
+    if entry_type == "oidc":
+        if file_version < 3:
+            # A file of before version 3 has no step-up settings: the entry keeps the behavior of that version (`max_age=0`, the same session).
+            reauth_max_age, reauth_session = 0, "same"
+        else:
+            raw_max_age, raw_session = item.get("reauth_max_age"), item.get("reauth_session")
+            if isinstance(raw_max_age, int) and not isinstance(raw_max_age, bool) and 0 <= raw_max_age <= IDP_REAUTH_MAX_AGE_LIMIT and raw_session in IDP_REAUTH_SESSION_MODES:
+                reauth_max_age, reauth_session = raw_max_age, raw_session
+            elif raw_max_age is not None or raw_session is not None:
+                _warn_idp_entry_once(path, entry_id, "the step-up settings (`reauth_max_age`, `reauth_session`) are not readable; the step-up through this entry is off until the entry is saved again in /admin/idp")
     return IdpProviderMeta(
         id=entry_id,
         type=entry_type,
@@ -1965,6 +1985,8 @@ def _stored_idp_entry(item: Any, path: Path) -> IdpProviderMeta | None:
         trusted_signup=trusted_signup,
         signup_claim=filter_claim,
         signup_claim_values=filter_values,
+        reauth_max_age=reauth_max_age,
+        reauth_session=reauth_session,
     )
 
 
@@ -1982,7 +2004,9 @@ def load_idp_providers(data_dir: Path | str, *, include_secrets: bool = False) -
     if not isinstance(items, list):
         _warn_idp_entry_once(path, "", "the file has no `providers` list; Claire uses no IdP entry")
         return []
-    entries = [entry for entry in (_stored_idp_entry(item, path) for item in items) if entry is not None]
+    raw_version = data.get("version")
+    file_version = raw_version if isinstance(raw_version, int) and not isinstance(raw_version, bool) else 1
+    entries = [entry for entry in (_stored_idp_entry(item, path, file_version) for item in items) if entry is not None]
     configured, secrets_by_id = _stored_idp_client_secrets(data_dir, [entry.id for entry in entries], include_secrets=include_secrets)
     return [replace(entry, secret_configured=entry.id in configured, client_secret=secrets_by_id.get(entry.id) if include_secrets else None) for entry in entries]
 
@@ -2008,6 +2032,8 @@ def save_idp_providers(data_dir: Path | str, providers: list[IdpProviderMeta]) -
                 "trusted_signup": p.trusted_signup,
                 "signup_claim": p.signup_claim,
                 "signup_claim_values": list(p.signup_claim_values),
+                "reauth_max_age": p.reauth_max_age,
+                "reauth_session": p.reauth_session,
             }
             for p in providers
         ],

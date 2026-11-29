@@ -125,7 +125,7 @@ function entryCard(page, id) {
 async function addEntry(page, fields) {
   const form = page.locator('form[data-idp-add]');
   for (const [name, value] of Object.entries(fields)) {
-    if (name === 'type') await form.locator('select[name="type"]').selectOption(value);
+    if (name === 'type' || name === 'reauth_session') await form.locator(`select[name="${name}"]`).selectOption(value);
     else await form.locator(`input[name="${name}"]`).fill(value);
   }
   return saveOf(page, 'PUT', '/api/admin/idp', () => form.locator('button[type="submit"]').click());
@@ -204,7 +204,11 @@ test.describe.serial('External IdP console pages', () => {
     await expect.soft(page.locator('#admin-idp-summary')).not.toContainText(/\{[a-z_]+\}/, { timeout: 1000 });
 
     // An entry that the server refuses: the add form shows the error, and the server keeps no entry.
-    expect((await addEntry(page, { id: 'mock', display_name: 'Mock', issuer: 'ftp://idp.test', client_id: 'claire' })).status()).toBe(400);
+    // The step-up settings have no default: an OpenID Connect entry needs the two values, and the browser does not send the form without them.
+    await expect(page.locator('form[data-idp-add] input[name="reauth_max_age"]')).toHaveValue('');
+    await expect(page.locator('form[data-idp-add] select[name="reauth_session"]')).toHaveValue('');
+    await expect(page.locator('form[data-idp-add] select[name="reauth_session"]')).toHaveAttribute('required', '');
+    expect((await addEntry(page, { id: 'mock', display_name: 'Mock', issuer: 'ftp://idp.test', client_id: 'claire', reauth_max_age: '0', reauth_session: 'same' })).status()).toBe(400);
     await expect(page.locator('form[data-idp-add] [data-idp-result]')).toHaveAttribute('data-state', 'error');
     await expect(entryCard(page, 'mock')).toHaveCount(0);
     // The refused form keeps what the administrator typed.
@@ -212,6 +216,7 @@ test.describe.serial('External IdP console pages', () => {
     await expect(page.locator('form[data-idp-add] input[name="issuer"]')).toHaveValue('ftp://idp.test');
 
     // Add the entry of the mock IdP.
+    // The form kept the step-up values of the refused try; only the issuer changes.
     expect((await addEntry(page, { id: 'mock', display_name: 'Mock', issuer: idp.issuer, client_id: 'claire' })).status()).toBe(200);
     const card = entryCard(page, 'mock');
     await expect(card.locator('[data-idp-result]')).toHaveAttribute('data-state', 'ok');
@@ -290,8 +295,16 @@ test.describe.serial('External IdP console pages', () => {
     await expect(toggle('allow_signup')).toBeChecked();
     await expect(toggle('trusted_signup')).toBeChecked();
     expect((await storedEntry(context, 'mock')).entry).toMatchObject({ display_name: IDP_NAME, issuer: idp.issuer, enabled: true, allow_signup: true, trusted_signup: true, signup_claim: 'groups', signup_claim_values: ['claire-users', 'staff'] });
+    // The card tells the risks of this configuration as warnings: the entry is on and has no client secret now. A trusted signup with a filter has no "no filter" warning.
+    await expect(card.locator('[data-idp-warning="enabled_without_secret"]')).toBeVisible();
+    await expect(card.locator('[data-idp-warning="trusted_no_filter"]')).toHaveCount(0);
+    await expect(card.locator('[data-idp-reauth]')).toContainText('max_age=0');
 
     // A second entry with no linked account: the removal needs no confirmation.
+    // A GitHub entry has no step-up settings: the two fields go off with the type.
+    await page.locator('form[data-idp-add] select[name="type"]').selectOption('github');
+    await expect(page.locator('form[data-idp-add] input[name="reauth_max_age"]')).toBeDisabled();
+    await expect(page.locator('form[data-idp-add] select[name="reauth_session"]')).toBeDisabled();
     expect((await addEntry(page, { id: 'spare', type: 'github', display_name: 'Spare', client_id: 'spare-client' })).status()).toBe(200);
     const spare = entryCard(page, 'spare');
     await expect(spare).toBeVisible();
