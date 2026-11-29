@@ -8,7 +8,7 @@
 ## 1. Summary
 
 1. **The criteria follow the owner's reason** (Section 3): long-term maintenance by a community or project with a track record, stable (not experimental) support of the current MCP authorization rules, security response, license, and the weight of self-hosting.
-2. **No candidate meets all criteria on the documented facts.** Keycloak is the most established project (track record not verified in this review), but its MCP parts are experimental and it is the heaviest per instance. Logto documents the MCP rules as stable, but its recommended hardware is high. Casdoor is light and documents an MCP guide, but its claims need verification. Zitadel is moderate in weight and weak for MCP. Better Auth and Ory need a server application that Claire writes itself, which is what the owner's reason wants to avoid.
+2. **No candidate is verified on all criteria yet** (K3 is not reviewed for any). One standard for all (K4): where the protocol logic and the security decisions live. They live in the external product for Keycloak, Logto, Casdoor, Zitadel, authentik, and Better Auth; Ory Hydra gives the login and consent decision to an application that the product writes. MCP rules (K2): Logto and Better Auth document Client ID Metadata Documents and RFC 8707 (the Better Auth MCP profile of 2026-07-28 is in beta documentation); Casdoor documents an MCP guide with claims to verify; Keycloak marks them experimental; Zitadel has no RFC 8707. Weight (K5): Casdoor and Better Auth can use SQLite; Keycloak (about 1250 MB per instance) and Logto (recommended 8 GiB) are the heaviest by their documents.
 3. **All self-hosted candidates except Casdoor and Better Auth need PostgreSQL (or another server database) in production.** Claire runs on SQLite now, so the database is a large part of the added weight.
 4. **D2 alone is possible with the implemented IdP function**: an IdP can already be the only sign-in of an account (owner decisions XD1, XD4); all accounts need a switch that turns off the password sign-in and a rule for the administrator account. The sign-in work itself is then done by the external product.
 5. **The Claire authorization server is behind the MCP specification of 2026-07-28**: Dynamic Client Registration (now deprecated but permitted) exists; Client ID Metadata Documents, the handling of the `resource` parameter (RFC 8707), and RFC 9207 `iss` do not. Keeping it means keeping security-critical protocol work in Claire's own code, against the owner's reason.
@@ -33,7 +33,7 @@
 | K1 | Maintenance: age of the project, governance (foundation or community, or one company), release cadence. |
 | K2 | Conformance: the MCP rules of R1 are supported as stable features, not experimental or beta. |
 | K3 | Security response: published advisories and fixes (not yet reviewed for any candidate). |
-| K4 | No server code written by Claire for the security-critical part (a library that needs a Claire-written server fails K4 in part). |
+| K4 | The protocol logic and the security decisions (authentication result, consent result, token issuance) live in software maintained by the external project, not in code that Claire writes. Configuration, pages that only show and pass back the request, and the deployment of the product are not security decisions. |
 | K5 | Weight of self-hosting: processes, database, memory, CPU. |
 | K6 | License compatible with distribution next to Claire. |
 
@@ -49,7 +49,7 @@
 | **Better Auth** (v1.8 beta docs for MCP) | **TypeScript library**, not a server; license not confirmed in sources read; one project, young | OAuth 2.1 Provider plugin: Dynamic Client Registration, Client ID Metadata Documents, RFC 8707 resource binding; MCP plugin with RFC 9728 metadata and a 2026-07-28 profile **in beta documentation**. | Through plugins (not read). | Not read. |
 | **Ory** (Hydra, Kratos) | Servers without built-in login pages; Apache-2.0; one company | Hydra: Dynamic Client Registration; Client ID Metadata Documents not supported (third party). | Kratos: login and consent pages must be built by the product. | Not reviewed. |
 
-Better Auth runs inside a Node.js, Bun, or Deno application. For Claire (Python), the authentication server would be a TypeScript application that Claire writes and maintains around the library (fails K4 in part). The Python package `better-auth-server` is an independent port, not the official project.
+Better Auth runs inside a Node.js, Bun, or Deno application. For Claire (Python), that is a separate TypeScript service: a small application that loads the library with its configuration, and the sign-in and consent pages (`loginPage` and `consentPage` are required options). The pages receive a signed copy of the authorization request and pass it back; with the `oauthProviderClient` plugin "your page needs no OAuth code", and the community package better-auth-ui supplies views. So the protocol and the consent decision stay in the library (K4 holds); the added items are a second runtime and its operation (K5). The Python package `better-auth-server` is an independent port, not the official project.
 
 Not reviewed: Rauthy, Kanidm, Authelia, Pocket ID, Janssen, WSO2 Identity Server, SuperTokens.
 
@@ -62,7 +62,7 @@ Not reviewed: Rauthy, Kanidm, Authelia, Pocket ID, Janssen, WSO2 Identity Server
 | Casdoor | One Go server with its web UI | MySQL, PostgreSQL, or SQLite (driver setting); the all-in-one image is for testing only | Official: at least 2 GB of memory to **build** the image; running figures only from third parties (100 MB; 512 MB and 1 vCPU). |
 | Zitadel | Zitadel API (Go) and Zitadel Login (Next.js) | **PostgreSQL 14–18** | "about 512MB of RAM and less than one CPU core" for Zitadel itself; tests: 1 CPU and 512 MB; high availability: 3 nodes of 4 CPU and 16 GB (official). The login container and PostgreSQL come in addition. |
 | authentik | Server and worker (no Redis in 2026.8, measured in `tests/idp_stack.py`) | **PostgreSQL** | At least 2 CPU cores and 2 GB of memory (official page of 2023.6; the current page does not show the section). |
-| Better Auth | The Claire-written TypeScript server | SQLite, PostgreSQL, MySQL, or MSSQL through Kysely, Drizzle, or Prisma | Not stated (depends on the application). |
+| Better Auth | A TypeScript service (Node.js, Bun, or Deno) that loads the library | SQLite, PostgreSQL, MySQL, or MSSQL through Kysely, Drizzle, or Prisma | Not stated (depends on the runtime and the load). |
 | Ory | Hydra, Kratos, and a login/consent UI application (for example the Node.js reference UI) | PostgreSQL, MySQL, or CockroachDB (SQLite not for production) | Not stated. |
 
 For comparison, the development stack of Claire measured Keycloak 26.8.2 and authentik 2026.8.7 with PostgreSQL 16 in Docker (`tests/idp_stack.py`); memory was not recorded.
@@ -106,6 +106,6 @@ With D1 and D2, the service refuses new tokens for a removed person, so MCP acce
 - Casdoor: https://casdoor.org/docs/mcp-auth/overview, https://casdoor.org/docs/application/dynamic-client-registration, https://casdoor.org/docs/basic/try-with-docker; third party: https://railway.com/deploy/casdoor-sso
 - Zitadel: https://zitadel.com/docs/guides/integrate/dynamic-client-registration, https://zitadel.com/docs/guides/integrate/token-exchange, https://zitadel.com/docs/self-hosting/manage/requirements
 - authentik: https://docs.goauthentik.io/install-config/install/docker-compose/, https://version-2023-6.goauthentik.io/docs/installation/docker-compose; third party: https://agentgateway.dev/docs/kubernetes/latest/documentation/mcp/auth/authentik/
-- Better Auth: https://better-auth.com/docs/plugins/oauth-provider, https://better-auth.com/docs/beta/plugins/mcp, https://better-auth.com/docs/adapters/sqlite; independent port: https://pypi.org/project/better-auth-server/
+- Better Auth: https://better-auth.com/docs/plugins/oauth-provider/sign-in-flow, https://better-auth.com/docs/plugins/oauth-provider/reference, https://better-auth.com/docs/plugins/oauth-provider, https://better-auth.com/docs/beta/plugins/mcp, https://better-auth.com/docs/adapters/sqlite; independent port: https://pypi.org/project/better-auth-server/
 - Ory: https://www.ory.com/docs/hydra/self-hosted/dependencies-environment, https://www.ory.com/docs/oss/deployment, https://www.ory.com/docs/kratos/guides/deploy-kratos-example; third party: https://dev.to/this-is-learning/securing-mcp-servers-with-oauth2-ory-hydra-claude-code-chatgpt-58hm
 - Commercial (third party unless noted): https://workos.com/blog/best-mcp-server-authentication-providers, https://auth0.com/blog/auth0-auth-for-mcp-servers-generally-available/ (vendor)
