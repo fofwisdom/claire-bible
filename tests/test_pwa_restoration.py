@@ -352,14 +352,15 @@ def test_m3_whoami_namespacing_and_relation_scoping(tmp_path: Path):
 
 
 def test_m3_reader_js_reader_api_url_contract():
-    """Verify reader.js wraps document, seen, title, share, and presentation API requests with readerApiUrl."""
+    """Verify reader.js wraps document, seen, title, share, and presentation API requests with readerApiEndpoint/readerApiUrl."""
     content = READER_JS_PATH.read_text(encoding="utf-8")
     assert "function readerApiUrl(path)" in content
-    assert "readerApiUrl('document?id='" in content
-    assert "readerApiUrl('document/seen')" in content
-    assert "readerApiUrl('document/title')" in content
-    assert "readerApiUrl('share')" in content
-    assert "readerApiUrl('document/presentation" in content
+    assert "function readerApiEndpoint(key, query)" in content
+    assert "readerApiEndpoint('kb.document', { id:" in content
+    assert "readerApiEndpoint('kb.documentSeen')" in content
+    assert "readerApiEndpoint('kb.documentTitle')" in content
+    assert "readerApiEndpoint('kb.share')" in content
+    assert "readerApiEndpoint('kb.documentPresentation" in content
 
 
 def test_m3_render_graph_html_theme_isolation(tmp_path: Path):

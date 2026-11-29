@@ -193,20 +193,22 @@ def test_static_app_js_relation_handling():
 
 
 def test_static_reader_js_reader_api_url_helper_and_calls():
-    """Verify readerApiUrl helper is defined and wraps all 8 document/presentation/share endpoints."""
+    """Verify readerApiUrl and readerApiEndpoint helpers are defined and wrap all document/presentation/share endpoints."""
     reader_js_path = Path(__file__).resolve().parent.parent / "src" / "bible" / "static" / "js" / "reader.js"
     content = reader_js_path.read_text(encoding="utf-8")
 
     assert "function readerApiUrl(path)" in content, "reader.js must define readerApiUrl(path)"
+    assert "function readerApiEndpoint(key, query)" in content, "reader.js must define readerApiEndpoint(key, query)"
+    assert "window.ClaireApi" in content and "URLSearchParams" in content
 
     expected_calls = [
-        "fetch(readerApiUrl('document/seen')",
-        "fetch(readerApiUrl('document?id=' + encodeURIComponent(docId)))",
-        "fetch(readerApiUrl('document?id=' + encodeURIComponent(did)))",
-        "fetch(readerApiUrl('document/title')",
-        "fetch(readerApiUrl('share')",
-        "fetch(readerApiUrl('document/presentation/generate?id=' + encodeURIComponent(targetId)",
-        "fetch(readerApiUrl('document/presentation?id=' + encodeURIComponent(targetId)))",
+        "fetch(readerApiEndpoint('kb.documentSeen')",
+        "fetch(readerApiEndpoint('kb.document', { id: docId }))",
+        "fetch(readerApiEndpoint('kb.document', { id: did }))",
+        "fetch(readerApiEndpoint('kb.documentTitle')",
+        "fetch(readerApiEndpoint('kb.share')",
+        "fetch(readerApiEndpoint('kb.documentPresentationGenerate', { id: targetId, wait: 'false' })",
+        "fetch(readerApiEndpoint('kb.documentPresentation', { id: targetId }))",
     ]
     for expected in expected_calls:
         assert expected in content, f"Expected {expected} in reader.js"

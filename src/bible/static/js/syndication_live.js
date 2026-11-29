@@ -100,6 +100,53 @@
     return `/kb/${encodeURIComponent(themeRefOf(themeKey))}${route}`;
   }
 
+  function kbBaseOf(themeKey) {
+    const t = THEMES[String(themeKey)];
+    if (!t || t.isPersonal || String(themeKey) === "0") return "";
+    return `/kb/${encodeURIComponent(themeRefOf(themeKey))}`;
+  }
+
+  function apiUrlFor(key, params, query, themeKey) {
+    if (window.ClaireApi && typeof window.ClaireApi.url === "function") {
+      const opts = themeKey !== undefined ? { kbBase: kbBaseOf(themeKey) } : undefined;
+      return window.ClaireApi.url(key, params, query, opts);
+    }
+    const basePaths = {
+      "federation.status": "/api/federation/status",
+      "federation.publish": "/api/federation/publish",
+      "syndication.dispatch": "/api/syndication/dispatch",
+      "syndication.dispatches": "/api/syndication/dispatches",
+      "ingest.create": "/ingest",
+      "system.stats": "/stats",
+      "kb.document": "/document",
+      "kb.documentSeen": "/document/seen",
+      "kb.documentPin": "/document/pin",
+      "kb.documentExport": "/document/export",
+      "kb.graph": "/graph",
+      "kb.documents": "/documents",
+      "kb.stats": "/stats",
+      "kb.reingest": "/reingest",
+      "kb.regenerate": "/regenerate",
+      "v1.documentRenditions": "/api/v1/kbs/{kb}/documents/{doc_id}/renditions"
+    };
+    const p = params || {};
+    let path = (basePaths[key] || "").replace(/\{([a-zA-Z0-9_]+)\}/g, (_, name) => encodeURIComponent(String(p[name])));
+    if (themeKey !== undefined) path = kbPath(themeKey, path);
+    if (query) {
+      const sp = new URLSearchParams();
+      Object.keys(query).forEach((qKey) => {
+        if (query[qKey] !== null && query[qKey] !== undefined) sp.set(qKey, String(query[qKey]));
+      });
+      const qs = sp.toString();
+      if (qs) path += (path.indexOf("?") === -1 ? "?" : "&") + qs;
+    }
+    return path;
+  }
+
+  function apiPriorityOf(key) {
+    return window.ClaireApi && typeof window.ClaireApi.priorityOf === "function" ? window.ClaireApi.priorityOf(key) : undefined;
+  }
+
   function slotKey(themeKey) {
     return STORAGE_ACCOUNT_KEY ? `${ST.PREFS_SLOT_PREFIX}${STORAGE_ACCOUNT_KEY}:t${themeRefOf(themeKey)}` : null;
   }
@@ -583,7 +630,7 @@
     doc.starred = nextPinned;
     renderAll();
     try {
-      await fetch(kbPath(state.themeId, "/document/pin"), {
+      await fetch(apiUrlFor("kb.documentPin", null, null, state.themeId), {
         method: "POST",
         headers: { "Content-Type": "application/json", Accept: "application/json" },
         body: JSON.stringify({ id: doc.id, pinned: nextPinned })
@@ -595,8 +642,10 @@
     if (!doc || !doc.unread) return;
     doc.unread = false;
     try {
-      await fetch(kbPath(state.themeId, "/document/seen"), {
+      const priority = apiPriorityOf("kb.documentSeen") || "low";
+      await fetch(apiUrlFor("kb.documentSeen", null, null, state.themeId), {
         method: "POST",
+        priority,
         headers: { "Content-Type": "application/json", Accept: "application/json" },
         body: JSON.stringify({ id: doc.id })
       });
@@ -607,7 +656,7 @@
   let nativeActor = null;
   (async () => {
     try {
-      const resp = await fetch("/api/federation/status", { headers: { Accept: "application/json" } });
+      const resp = await fetch(apiUrlFor("federation.status"), { headers: { Accept: "application/json" } });
       if (!resp.ok) return;
       const st = await resp.json();
       if (st && st.is_actor && st.handle) nativeActor = { handle: String(st.handle) };
@@ -660,7 +709,7 @@
         renditionsEl.innerHTML = `<div class="synd-publish-rendition-chips"><span class="synd-publish-rendition-label">${esc(tr("synd.kb.publish.renditions_label"))}:</span>${chips}</div><div class="synd-publish-rendition-note">${esc(tr("synd.kb.publish.renditions_note"))}</div>`;
       };
       renderPublishRenditions(["standard"]);
-      fetch(`/api/v1/kbs/${encodeURIComponent(themeRefOf(theme.id))}/documents/${encodeURIComponent(doc.id)}/renditions`, { headers: { Accept: "application/json" } })
+      fetch(apiUrlFor("v1.documentRenditions", { kb: themeRefOf(theme.id), doc_id: doc.id }), { headers: { Accept: "application/json" } })
         .then((resp) => (resp.ok ? resp.json() : null))
         .then((data) => {
           const listed = data && Array.isArray(data.renditions) ? data.renditions.map((r) => r && r.template).filter(Boolean) : [];
@@ -676,7 +725,7 @@
         nativeBtn.disabled = true;
         if (msgEl) msgEl.textContent = tr("synd.kb.publish.sending");
         try {
-          const resp = await fetch("/api/federation/publish", {
+          const resp = await fetch(apiUrlFor("federation.publish"), {
             method: "POST",
             headers: { "Content-Type": "application/json", Accept: "application/json" },
             body: JSON.stringify({ kb: themeRefOf(theme.id), document_id: doc.id })
@@ -712,7 +761,7 @@
         confirmBtn.disabled = true;
         if (msgEl) msgEl.textContent = tr("synd.kb.dispatch.sending");
         try {
-          const resp = await fetch("/api/syndication/dispatch", {
+          const resp = await fetch(apiUrlFor("syndication.dispatch"), {
             method: "POST",
             headers: { "Content-Type": "application/json", Accept: "application/json" },
             body: JSON.stringify({
@@ -827,7 +876,7 @@
   async function hydrateLiveDocument(doc) {
     if (!doc || doc.hydrated) return;
     try {
-      const resp = await fetch(`${kbPath(state.themeId, "/document")}?id=${encodeURIComponent(doc.id)}`, { headers: { Accept: "application/json" } });
+      const resp = await fetch(apiUrlFor("kb.document", null, { id: doc.id }, state.themeId), { headers: { Accept: "application/json" } });
       if (!resp.ok) return;
       const d = await resp.json();
       doc.hydrated = true;
@@ -856,9 +905,9 @@
     renderStreamAndReader();
     try {
       const [gResp, dResp, dispResp] = await Promise.all([
-        fetch(kbPath(state.themeId, "/graph"), { headers: { Accept: "application/json" } }),
-        fetch(kbPath(state.themeId, "/documents"), { headers: { Accept: "application/json" } }),
-        fetch(`/api/syndication/dispatches?kb_id=${encodeURIComponent(theme.id)}`, { headers: { Accept: "application/json" } })
+        fetch(apiUrlFor("kb.graph", null, null, state.themeId), { headers: { Accept: "application/json" } }),
+        fetch(apiUrlFor("kb.documents", null, null, state.themeId), { headers: { Accept: "application/json" } }),
+        fetch(apiUrlFor("syndication.dispatches", null, { kb_id: theme.id }), { headers: { Accept: "application/json" } })
       ]);
 
       if (gResp.ok) {
@@ -1021,7 +1070,7 @@
         else if (cmd === "toggle-star") togglePinDocument(doc);
         else if (cmd === "dispatch") openDispatchModal(doc.id);
         // MD-3: the Markdown export of a knowledge base document. The response is a file (Content-Disposition: attachment).
-        else if (cmd === "export-md") window.location.assign(`${kbPath(state.themeId, "/document/export")}?id=${encodeURIComponent(doc.id)}&format=markdown`);
+        else if (cmd === "export-md") window.location.assign(apiUrlFor("kb.documentExport", null, { id: doc.id, format: "markdown" }, state.themeId));
       });
     });
 
@@ -1030,7 +1079,10 @@
     // The path selects the knowledge base (design Section 5.2). ``personal`` true: the effort options of the personal knowledge base, where an ingest writes.
     async function refreshSyndEffortSpec(personal) {
       try {
-        const r = await fetch(personal ? "/stats" : kbPath(state.themeId, "/stats"), { cache: "no-store" });
+        const statsKey = personal ? "system.stats" : "kb.stats";
+        const statsUrl = personal ? apiUrlFor("system.stats") : apiUrlFor("kb.stats", null, null, state.themeId);
+        const priority = apiPriorityOf(statsKey) || "low";
+        const r = await fetch(statsUrl, { cache: "no-store", priority });
         if (!r.ok) return;
         const d = await r.json();
         // The extraction modes of the ingest dialogs (AED4-rev): the API first and checked when the account has one, then the agent client queue.
@@ -1070,7 +1122,7 @@
         const renditions = window.ClaireIngestDialogs && typeof window.ClaireIngestDialogs.selectedRenditions === "function" ? window.ClaireIngestDialogs.selectedRenditions() : [];
         const bodyObj = { payload, full_content: !toClient && !!(amountChoice && amountChoice.value === "full"), extraction_mode: extractionMode, renditions, async_renditions: true };
         if (!toClient && effortChoice && effortChoice.value) bodyObj.effort = effortChoice.value;
-        const resp = await fetch("/ingest", {
+        const resp = await fetch(apiUrlFor("ingest.create"), {
           method: "POST",
           headers: { "Content-Type": "application/json", Accept: "application/json" },
           body: JSON.stringify(bodyObj)
@@ -1147,7 +1199,7 @@
       try {
         const bodyObj = { target, full_content: !!(amountChoice && amountChoice.value === "full"), untombstone: !!(untombEl && untombEl.checked) };
         if (effortChoice && effortChoice.value) bodyObj.effort = effortChoice.value;
-        const resp = await fetch(kbPath(state.themeId, "/reingest"), {
+        const resp = await fetch(apiUrlFor("kb.reingest", null, null, state.themeId), {
           method: "POST",
           headers: { "Content-Type": "application/json", Accept: "application/json" },
           body: JSON.stringify(bodyObj)
@@ -1199,7 +1251,7 @@
       try {
         const bodyObj = { target, component, dry_run: !!isDryRun, refetch: !!(refetchEl && refetchEl.checked) };
         if (effortChoice && effortChoice.value) bodyObj.effort = effortChoice.value;
-        const resp = await fetch(kbPath(state.themeId, "/regenerate"), {
+        const resp = await fetch(apiUrlFor("kb.regenerate", null, null, state.themeId), {
           method: "POST",
           headers: { "Content-Type": "application/json", Accept: "application/json" },
           body: JSON.stringify(bodyObj)

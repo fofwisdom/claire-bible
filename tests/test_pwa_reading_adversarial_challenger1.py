@@ -702,16 +702,18 @@ def test_reader_presentation_disabled_and_visitor(tmp_path: Path):
 # =========================================================================
 
 def test_static_reader_js_helper_adversarial_contract():
-    """[M3-CH-19] Validate readerApiUrl JavaScript logic under edge cases."""
+    """[M3-CH-19] Validate readerApiUrl and readerApiEndpoint JavaScript logic under edge cases."""
     reader_js_path = Path(__file__).resolve().parent.parent / "src" / "bible" / "static" / "js" / "reader.js"
     content = reader_js_path.read_text(encoding="utf-8")
 
     # Verify implementation of readerApiUrl handles leading slashes and fallback
     assert "cleanPath = String(path || '').replace(/^\\/+/," in content or "cleanPath = String(path || '').replace(/^\\/+/" in content
-    assert "readerApiUrl('document/seen')" in content
-    assert "readerApiUrl('document?id='" in content
-    assert "readerApiUrl('document/title')" in content
-    assert "readerApiUrl('share')" in content
+    assert "function readerApiEndpoint(key, query)" in content
+    assert "readerApiEndpoint('kb.documentSeen')" in content
+    assert "readerApiEndpoint('kb.document', { id:" in content
+    assert "readerApiEndpoint('kb.documentTitle')" in content
+    assert "readerApiEndpoint('kb.share')" in content
+    assert "readerApiEndpoint('kb.documentPresentation" in content
 
     # Verify no naked document/presentation/share fetch calls exist in reader.js
     naked_patterns = [
