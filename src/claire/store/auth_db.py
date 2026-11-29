@@ -2032,11 +2032,11 @@ def _stored_idp_entry(item: Any, path: Path, file_version: int) -> IdpProviderMe
     reauth_max_age: int | None = None
     reauth_session: str | None = None
     if entry_type == "oidc":
-        if file_version < 3:
-            # A file of before version 3 has no step-up settings: the entry keeps the behavior of that version (`max_age=0`, the same session).
+        raw_max_age, raw_session = item.get("reauth_max_age"), item.get("reauth_session")
+        if file_version < 3 and raw_max_age is None and raw_session is None:
+            # A file of before version 3 has no step-up settings: the entry keeps the behavior of that version (`max_age=0`, the same session). Settings that the administrator wrote into such a file by hand are read as they are.
             reauth_max_age, reauth_session = 0, "same"
         else:
-            raw_max_age, raw_session = item.get("reauth_max_age"), item.get("reauth_session")
             if isinstance(raw_max_age, int) and not isinstance(raw_max_age, bool) and 0 <= raw_max_age <= IDP_REAUTH_MAX_AGE_LIMIT and raw_session in IDP_REAUTH_SESSION_MODES:
                 reauth_max_age, reauth_session = raw_max_age, raw_session
             elif raw_max_age is not None or raw_session is not None:
@@ -2076,7 +2076,8 @@ def load_idp_providers(data_dir: Path | str, *, include_secrets: bool = False) -
         _warn_idp_entry_once(path, "", "the file has no `providers` list; Claire uses no IdP entry")
         return []
     raw_version = data.get("version")
-    file_version = raw_version if isinstance(raw_version, int) and not isinstance(raw_version, bool) else 1
+    # A file with no `version` is a file of version 1. A `version` that is not an integer tells nothing: the strict rule of the newest version applies (no step-up settings from an older version).
+    file_version = raw_version if isinstance(raw_version, int) and not isinstance(raw_version, bool) else 1 if raw_version is None else IDP_PROVIDERS_FILE_VERSION
     entries = [entry for entry in (_stored_idp_entry(item, path, file_version) for item in items) if entry is not None]
     configured, secrets_by_id = _stored_idp_client_secrets(data_dir, [entry.id for entry in entries], include_secrets=include_secrets)
     return [replace(entry, secret_configured=entry.id in configured, client_secret=secrets_by_id.get(entry.id) if include_secrets else None) for entry in entries]

@@ -2592,6 +2592,18 @@ def test_step_up_settings_of_the_idp_entry(test_env):
         auth_conn.close()
     assert member.post("/api/me/username", json={"username": "reauth_new_name"}, headers=_SAME_ORIGIN).status_code == 200
 
+    # A step-up whose starting session is still alive at the callback: the new session replaces it, and the IdP record of the old session goes with it.
+    state, _kwargs = _start_reauth(test_env, member, "/account/security")
+    resp = _finish_reauth(member, state, ExternalIdentity(iss="https://accounts.google.com", sub="reauth-new-sub", sid="sid-newer", auth_time=time.time()))
+    assert resp.status_code == 303
+    newer_token = str(member.cookies.get("claire_session"))
+    assert newer_token != new_token and _session_alive(test_env, newer_token) and not _session_alive(test_env, new_token)
+    auth_conn = auth_db.connect_auth_db(auth_db.auth_db_path(test_env.settings.data_dir))
+    try:
+        assert [row[0] for row in auth_conn.execute("SELECT sid FROM idp_sessions WHERE account_id = ? ORDER BY created_at", (member_id,))] == ["sid-newer"]
+    finally:
+        auth_conn.close()
+
     # The same checks stay: another identity, an old `auth_time`, and an account that is not active get no session.
     for identity, code in ((ExternalIdentity(iss="https://accounts.google.com", sub="someone-else", sid="s", auth_time=time.time()), "reauth_identity_mismatch"), (ExternalIdentity(iss="https://accounts.google.com", sub="reauth-new-sub", sid="s", auth_time=time.time() - 3600), "reauth_not_fresh")):
         state, _kwargs = _start_reauth(test_env, member, "/account/security")
@@ -2608,13 +2620,16 @@ def test_step_up_settings_of_the_idp_entry(test_env):
     assert resp.status_code == 403 and 'data-auth-message="account_not_active"' in resp.text
     assert not any(h.startswith("claire_session=") and "Max-Age=0" not in h for h in resp.headers.get_list("set-cookie"))
 
-    # An `oidc` entry with no step-up settings in the stored file: no IdP button, and the start is refused.
+    # An `oidc` entry with no step-up settings in the stored file: no IdP button, and the start is refused. A flow that started before the settings went away is refused at the callback: the callback does not choose a mode.
+    _other_id, other = _reauth_member(test_env, "reauth_unset", "reauth-unset-sub")
+    state, _kwargs = _start_reauth(test_env, other, "/account/security")
     path = test_env.settings.data_dir / "auth" / "idp_providers.json"
     data = json.loads(path.read_text(encoding="utf-8"))
     for item in data["providers"]:
         item["reauth_max_age"], item["reauth_session"] = None, None
     path.write_text(json.dumps(data), encoding="utf-8")
-    _other_id, other = _reauth_member(test_env, "reauth_unset", "reauth-unset-sub")
+    resp = _finish_reauth(other, state, ExternalIdentity(iss="https://accounts.google.com", sub="reauth-unset-sub", sid="s", auth_time=time.time()))
+    assert resp.status_code == 400 and 'data-auth-message="reauth_not_supported"' in resp.text
     assert other.post("/api/auth/reauth/oidc/google/start", json={}, headers=_SAME_ORIGIN).json() == {"error": "reauth_not_supported"}
     bootstrap = json.loads(other.get("/account/security").text.split('<script id="console-bootstrap" type="application/json">', 1)[1].split("</script>", 1)[0])
     assert bootstrap["reauth"] == {"password": False, "idps": []}
@@ -2634,6 +2649,11 @@ def test_logout_with_sid_also_ends_sessions_with_no_recorded_sid(test_env):
     _c4, other_no_sid = _idp_sign_in(test_env, "xm11-other-sub", sid=None)
     assert _post_logout_token(test_env, LogoutClaims(iss="https://accounts.google.com", sub="xm11-sub", sid="sid-1", jti="jti-xm11", iat=time.time(), exp=None)).status_code == 200
     assert [_session_alive(test_env, t) for t in (with_sid, no_sid, another_sid, other_no_sid)] == [False, False, True, True]
+
+    # A token with `sid` and no `sub` names no identity: it ends only the sessions with that `sid`.
+    _c5, later_no_sid = _idp_sign_in(test_env, "xm11-sub", sid=None)
+    assert _post_logout_token(test_env, LogoutClaims(iss="https://accounts.google.com", sub=None, sid="sid-2", jti="jti-xm11-sid-only", iat=time.time(), exp=None)).status_code == 200
+    assert [_session_alive(test_env, t) for t in (another_sid, later_no_sid, other_no_sid)] == [False, True, True]
 
 
 def test_idp_entry_warnings(test_env):

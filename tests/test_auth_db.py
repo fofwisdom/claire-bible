@@ -770,6 +770,20 @@ def test_idp_providers_file_versions(tmp_path):
         old, old_github = adb.load_idp_providers(tmp_path)
         assert (old.trusted_signup, old.signup_claim, old.signup_claim_values, old.reauth_max_age, old.reauth_session) == (False, None, (), 0, "same")
         assert (old_github.reauth_max_age, old_github.reauth_session) == (None, None)
+        # Settings that the administrator wrote into an old file by hand are read as they are; a value that is not readable turns the step-up off, with no default.
+        path.write_text(json.dumps({"version": version, "providers": [{**old_entries[0], "reauth_max_age": 1, "reauth_session": "new"}]}), encoding="utf-8")
+        by_hand = adb.load_idp_providers(tmp_path)[0]
+        assert (by_hand.reauth_max_age, by_hand.reauth_session) == (1, "new")
+        path.write_text(json.dumps({"version": version, "providers": [{**old_entries[0], "reauth_max_age": 1}]}), encoding="utf-8")
+        half = adb.load_idp_providers(tmp_path)[0]
+        assert (half.reauth_max_age, half.reauth_session) == (None, None)
+    # No `version` is version 1. A `version` that is not an integer gets the strict rule: no settings from an older version.
+    path.write_text(json.dumps({"providers": old_entries}), encoding="utf-8")
+    assert adb.load_idp_providers(tmp_path)[0].reauth_session == "same"
+    for odd_version in ("3", 3.0, True, [3]):
+        path.write_text(json.dumps({"version": odd_version, "providers": old_entries}), encoding="utf-8")
+        odd = adb.load_idp_providers(tmp_path)[0]
+        assert (odd.reauth_max_age, odd.reauth_session) == (None, None), odd_version
 
     # Version 3: the settings are those of the file. Values that are not set, or not readable, mean "no step-up through this entry".
     for stored_settings in ({}, {"reauth_max_age": None, "reauth_session": None}, {"reauth_max_age": 0}, {"reauth_max_age": "0", "reauth_session": "same"}, {"reauth_max_age": 999, "reauth_session": "same"}, {"reauth_max_age": 0, "reauth_session": "other"}):

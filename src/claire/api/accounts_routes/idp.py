@@ -865,7 +865,12 @@ def routes(ctx: AccountsContext) -> list[Route]:
     def _issue_idp_session(conn: sqlite3.Connection, auth_conn: sqlite3.Connection, request: Request, *, account_id: int, provider: IdpProviderMeta, iss: str, sub: str, sid: str | None, id_token: str) -> str:
         """Make the owner session of a sign-in through an IdP: it has the fixed maximum age of XA5, and auth.db records its IdP side (`idp_sessions`) for the logout in the two directions (XD3)."""
         now = time.time()
-        session_token = accounts_store.create_account_session(conn, account_id=account_id, scope="owner", replace_token=cookie_session_token(request), now=now, max_age_seconds=IDP_SESSION_MAX_AGE_SECONDS)
+        replaced_token = cookie_session_token(request)
+        replaced_nonce = accounts_store.session_nonce(conn, replaced_token) if replaced_token else None
+        session_token = accounts_store.create_account_session(conn, account_id=account_id, scope="owner", replace_token=replaced_token, now=now, max_age_seconds=IDP_SESSION_MAX_AGE_SECONDS)
+        if replaced_nonce is not None:
+            # The session of the cookie is gone now, so its IdP record goes also: a late logout token for the old `sid` must not count a session that does not exist.
+            auth_db.delete_idp_session(auth_conn, replaced_nonce)
         auth_db.record_idp_session(auth_conn, session_nonce=session_token, account_id=account_id, provider_id=provider.id, iss=iss, sub=sub, sid=sid, id_token=id_token, expires_at=now + IDP_SESSION_MAX_AGE_SECONDS, now=now)
         return session_token
 
@@ -890,10 +895,10 @@ def routes(ctx: AccountsContext) -> list[Route]:
         return resp
 
     async def reauth_oidc_start(request: Request) -> Response:
-        """Start a step-up through the IdP (completion design Section 12.3): the IdP asks the person to sign in again, and the callback marks the session as authenticated now."""
+        """Start a step-up through the IdP (completion design Section 12.3): the IdP asks the person to sign in again, and the callback marks the session as authenticated now, or makes a new session when the entry setting `reauth_session` is `new`."""
         principal = request_principal(request)
         account_id = principal.account_id
-        # The callback marks the session of the browser cookie, so only a cookie session can start the flow.
+        # The callback marks the session of the browser cookie, or sets a new session cookie, so only a cookie session can start the flow.
         if principal.channel != "cookie" or account_id is None or principal.scope != "owner":
             return json_error(403, "step_up_requires_session")
         body = await read_json_body(request)
@@ -1145,9 +1150,12 @@ def routes(ctx: AccountsContext) -> list[Route]:
                 return _clear_oidc_cookies(resp)
 
             elif state_record.purpose == "reauth":
-                # Step-up through the IdP (Section 12.3): the same identity, the same account, the same browser session, and a new authentication at the IdP.
+                # Step-up through the IdP (Section 12.3): the same identity, the same account, and a new authentication at the IdP. The entry setting `reauth_session` tells if the browser session stays (`same`) or the callback makes a new one (`new`, XM5).
                 if state_record.account_id is None:
                     return _fail(400, "missing_account_binding", "auth.idp.error.session", next_step=next_step)
+                if provider.type != "oidc" or provider.reauth_max_age is None or provider.reauth_session is None:
+                    # The step-up settings of the entry went away after the start. No setting is no step-up: the callback does not choose a mode.
+                    return _fail(400, "reauth_not_supported", "auth.idp.error.session", next_step=next_step)
                 existing = auth_db.find_account_identity(auth_conn, iss=identity.iss, sub=identity.sub)
                 if existing is None or existing.account_id != state_record.account_id:
                     return _fail(403, "reauth_identity_mismatch", "auth.idp.error.reauth_identity", next_step=next_step)
@@ -1649,7 +1657,7 @@ def routes(ctx: AccountsContext) -> list[Route]:
 
                 # Replay check: one `jti` of one issuer acts one time. The record stays as long as the token can pass the time check.
                 jti_expires_at = max(claims.exp or 0.0, claims.iat + LOGOUT_TOKEN_IAT_WINDOW + LOGOUT_TOKEN_LEEWAY) + LOGOUT_TOKEN_LEEWAY
-                # A logout with `sid` ends the Claire sessions that this IdP session made. A logout with no `sid` ends all Claire sessions of this identity and of its linked account that came from a sign-in through this IdP entry. The browser sessions go first, inside the auth.db transaction: a failure leaves the records and the `jti`, so the IdP can send the token again.
+                # A logout with `sid` ends the Claire sessions that this IdP session made, and those of the same `sub` with no recorded `sid` (XM11). A logout with no `sid` ends all Claire sessions of this identity and of its linked account that came from a sign-in through this IdP entry. The browser sessions go first, inside the auth.db transaction: a failure leaves the records and the `jti`, so the IdP can send the token again.
                 ended = auth_db.apply_logout_token(auth_conn, provider_id=provider.id, iss=auth_db.issuer_key(claims.iss), jti=claims.jti, jti_expires_at=jti_expires_at, sid=claims.sid, sub=claims.sub, linked_account_id=link.account_id if link is not None else None, delete_sessions=_delete_sessions)
                 if ended is None:
                     log.info("IdP entry %s: logout token refused: the jti was used before", provider.id)
