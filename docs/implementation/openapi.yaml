@@ -6113,6 +6113,10 @@ components:
             - type: "null"
           default: null
           title: "Kb Number"
+        cancelled:
+          default: false
+          title: Cancelled
+          type: boolean
         renditions:
           items:
             "$ref": "#/components/schemas/RenditionRunItem"

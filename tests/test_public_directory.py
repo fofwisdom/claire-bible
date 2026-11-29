@@ -348,13 +348,14 @@ def test_public_directory_authenticated_user_navigation_e2e(tmp_path: Path):
     anon_res = client.get("/directory", headers={"Accept": "text/html"})
     assert anon_res.status_code == 200
     assert 'href="/login"' in anon_res.text
-    assert "Log out" not in anon_res.text
+    assert 'action="/logout"' not in anon_res.text
 
     client.cookies.set("claire_session", session_token)
     auth_res = client.get("/directory", headers={"Accept": "text/html"})
     assert auth_res.status_code == 200
     assert "My workspace" in auth_res.text
     assert 'href="/@alice/"' in auth_res.text
+    assert 'action="/logout"' in auth_res.text
     assert "Log out" in auth_res.text
 
     ws_res = client.get("/@alice/")
@@ -362,10 +363,14 @@ def test_public_directory_authenticated_user_navigation_e2e(tmp_path: Path):
     assert "Knowledge graph" in ws_res.text
     assert "Public directory" not in ws_res.text
 
-    # An old link to a document gives 308 to its permalink, and the permalink gives the workspace to the member (PERMALINK_UNIFICATION_DESIGN.md U5, Section 6 rule 4).
+    # An old link to a document gives 308 to its permalink; the permalink reading page points to /silvercord/{token}/workspace, which opens the workspace for the member (PERMALINK_UNIFICATION_DESIGN.md U5, Section 6 rule 4).
     ws_doc_res = client.get("/@alice/?doc=doc1", follow_redirects=False)
     assert ws_doc_res.status_code == 308 and ws_doc_res.headers["location"].startswith("/silvercord/")
-    permalink_res = client.get(ws_doc_res.headers["location"], follow_redirects=False)
+    permalink_url = ws_doc_res.headers["location"]
+    permalink_res = client.get(permalink_url, follow_redirects=False)
     assert permalink_res.status_code == 200
-    assert "Knowledge graph" in permalink_res.text
-    assert '<meta name="claire-open-item" content="document:doc1"/>' in permalink_res.text
+    assert f"{permalink_url}/workspace" in permalink_res.text
+    permalink_ws_res = client.get(f"{permalink_url}/workspace", follow_redirects=False)
+    assert permalink_ws_res.status_code == 200
+    assert "Knowledge graph" in permalink_ws_res.text
+    assert '<meta name="claire-open-item" content="document:doc1"/>' in permalink_ws_res.text

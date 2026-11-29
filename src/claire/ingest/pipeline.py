@@ -1799,14 +1799,10 @@ def _extract_resolve_store_impl(
     emit_progress(f"지식 그래프 엔티티 해소/병합 ({total_entities}개)")
 
     def _flush_partial_decisions() -> None:
-        partial_decisions = [
-            getattr(r, "decision", None)
-            for r in resolution_results
-            if getattr(r, "decision", None) is not None
-        ]
-        if partial_decisions and getattr(doc, "id", None):
-            from ..extract.decision import attach_resolution_meta
+        from ..extract.decision import ResolutionDecision, attach_resolution_meta
 
+        partial_decisions = [d for r in resolution_results if isinstance((d := getattr(r, "decision", None)), ResolutionDecision)]
+        if partial_decisions and getattr(doc, "id", None):
             attach_resolution_meta(doc, partial_decisions)
             dbm.update_document_meta(conn, doc.id, doc.meta, kb_id=tid)
             conn.commit()

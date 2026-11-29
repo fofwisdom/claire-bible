@@ -506,6 +506,7 @@ def test_ingest_queue_retry_records_error_when_background_task_raises(tmp_path: 
             conn = dbm.connect_existing(world.db_file, readonly=True)
             try:
                 row = dbm.get_inbox(conn, inbox_id)
+                assert row is not None
                 status_now = str(row["status"])
                 err_now = row["error"]
             finally:

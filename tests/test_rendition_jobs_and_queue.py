@@ -74,7 +74,7 @@ def _setup_owner(s: Settings) -> tuple[str, int]:
             acct.complete_setup(admin.id, username="adminuser", display_name="Admin")
         acct.set_setting("mode", "network", updated_by=admin.id)
         kbs = KnowledgeBaseManager(s).list_kbs()
-        personal_kbs = [kb for kb in kbs if int(kb.account_id) == int(admin.id) and kb.is_personal]
+        personal_kbs = [kb for kb in kbs if kb.account_id is not None and int(kb.account_id) == int(admin.id) and kb.is_personal]
         kb_id = int(personal_kbs[0].id) if personal_kbs else 0
     finally:
         conn.close()
@@ -141,11 +141,14 @@ def test_schema_v59_migration_from_v58_and_rendition_job_lifecycle(tmp_path: Pat
 
         concise_id = promoted_ids[0]
         rj_store.mark_running(conn, concise_id)
-        assert rj_store.get_job(conn, concise_id).status == "running"
+        running_job = rj_store.get_job(conn, concise_id)
+        assert running_job is not None
+        assert running_job.status == "running"
 
         rj_store.mark_error(conn, concise_id, "provider failed sk-testsecret1234567890")
         err_job = rj_store.get_job(conn, concise_id)
         assert err_job is not None and err_job.status == "error"
+        assert err_job.error is not None
         assert "sk-testsecret1234567890" not in err_job.error
 
         assert rj_store.requeue_for_retry(conn, concise_id) is True
@@ -153,7 +156,9 @@ def test_schema_v59_migration_from_v58_and_rendition_job_lifecycle(tmp_path: Pat
         assert retried is not None and retried.status == "queued" and not retried.error
 
         rj_store.mark_done(conn, concise_id)
-        assert rj_store.get_job(conn, concise_id).status == "done"
+        done_job = rj_store.get_job(conn, concise_id)
+        assert done_job is not None
+        assert done_job.status == "done"
 
         # Stale running recovery + waiting cancellation.
         academic_id = promoted_ids[1]
@@ -175,7 +180,9 @@ def test_schema_v59_migration_from_v58_and_rendition_job_lifecycle(tmp_path: Pat
         assert len(wait_ids) == 1
         cancelled_count = rj_store.cancel_parent_waiting_jobs(conn, kb_id=0, parent_inbox_id=inbox_id2)
         assert cancelled_count == 1
-        assert rj_store.get_job(conn, wait_ids[0]).status == "cancelled"
+        cancelled_job = rj_store.get_job(conn, wait_ids[0])
+        assert cancelled_job is not None
+        assert cancelled_job.status == "cancelled"
     finally:
         conn.close()
 

@@ -148,6 +148,8 @@ KB_ROUTES = [
     ("GET|HEAD", "/api/v1/kbs/{kb}/documents/{doc_id}/export", "readonly", "read"),
     ("PATCH", "/api/v1/kbs/{kb}/documents/{doc_id}", "owner", "curate"),
     ("POST", "/api/v1/kbs/{kb}/documents/{doc_id}/renditions", "owner", "curate"),
+    ("GET|HEAD", "/api/v1/kbs/{kb}/documents/{doc_id}/renditions", "readonly", "read"),
+    ("DELETE", "/api/v1/kbs/{kb}/documents/{doc_id}/renditions/{template}", "owner", "curate"),
     ("DELETE", "/api/v1/kbs/{kb}/documents/{doc_id}", "owner", "remove"),
     ("POST", "/api/v1/kbs/{kb}/search", "readonly", "read"),
     ("GET|HEAD", "/api/v1/kbs/{kb}/graph", "readonly", "read"),

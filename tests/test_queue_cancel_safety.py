@@ -490,11 +490,13 @@ def test_queue_coordinator_defers_purge_while_active_and_caps_retries(tmp_path: 
         now = time.time()
         conn.execute("INSERT INTO documents (id, kb_id, url, title, fetched_at, raw_text, source_type, extraction_status) VALUES ('doc_defer', 0, 'https://example.com/defer', 'Defer', ?, 'Body', 'web', 'extracted')", (now,))
         cur = conn.execute("INSERT INTO raw_inbox (kb_id, received_at, source, kind, payload, document_id, status) VALUES (0, ?, 'web', 'url', 'https://example.com/defer', 'doc_defer', 'cancelling')", (now,))
+        assert cur.lastrowid is not None
         cancel_inbox_id = int(cur.lastrowid)
 
         retry_ids: list[int] = []
         for idx in range(6):
             r_cur = conn.execute("INSERT INTO raw_inbox (kb_id, received_at, source, kind, payload, status) VALUES (0, ?, 'web', 'url', ?, 'received')", (now + idx, f"https://example.com/r{idx}"))
+            assert r_cur.lastrowid is not None
             retry_ids.append(int(r_cur.lastrowid))
         cancelled_retry_id = retry_ids[-1]
         conn.execute("DELETE FROM raw_inbox WHERE id=?", (cancelled_retry_id,))

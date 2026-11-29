@@ -18,7 +18,7 @@ import re
 import sqlite3
 import time
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 from urllib.parse import quote
 
 from starlette.requests import Request
@@ -901,16 +901,17 @@ def _collect_queue_state(ctx: AccountsContext, principal: Principal) -> dict[str
     }
 
 
-def _prepare_retry(ctx: AccountsContext, principal: Principal, inbox_id: int) -> tuple[str, Any, KnowledgeBaseInfo] | tuple[str, int, str | None]:
+def _prepare_retry(ctx: AccountsContext, principal: Principal, inbox_id: int) -> tuple[Literal["ok"], Any, KnowledgeBaseInfo] | tuple[Literal["not_found"], int, None] | tuple[Literal["conflict"], int, str | None]:
     """Check ownership and status, then mark the inbox row as received before coordinator dispatch."""
     if not ctx.db_file.is_file():
         return ("not_found", 404, None)
     assert principal.account_id is not None
+    account_id = int(principal.account_id)
     settings = _settings(ctx)
     theme_mgr = get_kb_manager(settings)
     is_admin = _is_admin(principal)
 
-    def _update_row() -> tuple[str, Any, KnowledgeBaseInfo] | tuple[str, int, str | None]:
+    def _update_row() -> tuple[Literal["ok"], Any, KnowledgeBaseInfo] | tuple[Literal["not_found"], int, None] | tuple[Literal["conflict"], int, str | None]:
         conn = open_db(ctx)
         try:
             row = dbm.get_inbox(conn, inbox_id)
@@ -921,7 +922,7 @@ def _prepare_retry(ctx: AccountsContext, principal: Principal, inbox_id: int) ->
                 kb = theme_mgr.get_kb(kb_id)
             except KnowledgeBaseNotFound:
                 return ("not_found", 404, None)
-            owns_kb = kb.account_id is not None and int(kb.account_id) == int(principal.account_id)
+            owns_kb = kb.account_id is not None and int(kb.account_id) == account_id
             if not (is_admin or owns_kb):
                 return ("not_found", 404, None)
             row_status = str(row["status"] or "")
@@ -948,7 +949,8 @@ def _matching_running_job_id(data_dir: Path, kb_id: int, inbox_id: int, row: sql
     for job in get_active_jobs(data_dir):
         if not job.get("active") or int(job.get("kb_id") or 0) != kb_id:
             continue
-        if job.get("inbox_id") is not None and int(job.get("inbox_id")) == inbox_id:
+        job_inbox_id = job.get("inbox_id")
+        if job_inbox_id is not None and int(job_inbox_id) == inbox_id:
             return str(job.get("job_id") or "")
         jdoc = job.get("doc_id") or (job.get("result") or {}).get("document_id")
         if doc_id and jdoc and str(jdoc) == doc_id:
@@ -1081,6 +1083,7 @@ def _execute_inbox_cancel(ctx: AccountsContext, principal: Principal, inbox_id: 
     if not ctx.db_file.is_file():
         return 404, None
     assert principal.account_id is not None
+    account_id = int(principal.account_id)
     settings = _settings(ctx)
     theme_mgr = get_kb_manager(settings)
     is_admin = _is_admin(principal)
@@ -1097,7 +1100,7 @@ def _execute_inbox_cancel(ctx: AccountsContext, principal: Principal, inbox_id: 
                 kb = theme_mgr.get_kb(kb_id)
             except KnowledgeBaseNotFound:
                 return 404, None
-            owns_kb = kb.account_id is not None and int(kb.account_id) == int(principal.account_id)
+            owns_kb = kb.account_id is not None and int(kb.account_id) == account_id
             if not (is_admin or owns_kb):
                 return 404, None
             kb_settings = theme_mgr.get_settings_for_kb(kb.id, settings)
@@ -1238,16 +1241,17 @@ def _execute_job_cancel(ctx: AccountsContext, principal: Principal, job_id: str,
     return 202, {"ok": True, "action": "cancel_requested", "job_id": job_id, "tombstone": tombstone}
 
 
-def _prepare_rendition_retry(ctx: AccountsContext, principal: Principal, job_id: int) -> tuple[str, Any, KnowledgeBaseInfo] | tuple[str, int, str | None]:
+def _prepare_rendition_retry(ctx: AccountsContext, principal: Principal, job_id: int) -> tuple[Literal["ok"], Any, KnowledgeBaseInfo] | tuple[Literal["not_found"], int, None] | tuple[Literal["conflict"], int, str | None]:
     if not ctx.db_file.is_file():
         return ("not_found", 404, None)
     assert principal.account_id is not None
+    account_id = int(principal.account_id)
     settings = _settings(ctx)
     theme_mgr = get_kb_manager(settings)
     is_admin = _is_admin(principal)
     coordinator = get_queue_coordinator(getattr(settings, "data_dir", None))
 
-    def _update_row() -> tuple[str, Any, KnowledgeBaseInfo] | tuple[str, int, str | None]:
+    def _update_row() -> tuple[Literal["ok"], Any, KnowledgeBaseInfo] | tuple[Literal["not_found"], int, None] | tuple[Literal["conflict"], int, str | None]:
         conn = open_db(ctx)
         try:
             job = rj_store.get_job(conn, job_id)
@@ -1257,7 +1261,7 @@ def _prepare_rendition_retry(ctx: AccountsContext, principal: Principal, job_id:
                 kb = theme_mgr.get_kb(job.kb_id)
             except KnowledgeBaseNotFound:
                 return ("not_found", 404, None)
-            owns_kb = kb.account_id is not None and int(kb.account_id) == int(principal.account_id)
+            owns_kb = kb.account_id is not None and int(kb.account_id) == account_id
             if not (is_admin or owns_kb):
                 return ("not_found", 404, None)
             if job.status not in ("error", "failed"):
@@ -1277,6 +1281,7 @@ def _execute_rendition_cancel(ctx: AccountsContext, principal: Principal, job_id
     if not ctx.db_file.is_file():
         return 404, None
     assert principal.account_id is not None
+    account_id = int(principal.account_id)
     settings = _settings(ctx)
     theme_mgr = get_kb_manager(settings)
     is_admin = _is_admin(principal)
@@ -1292,7 +1297,7 @@ def _execute_rendition_cancel(ctx: AccountsContext, principal: Principal, job_id
                 kb = theme_mgr.get_kb(job.kb_id)
             except KnowledgeBaseNotFound:
                 return 404, None
-            owns_kb = kb.account_id is not None and int(kb.account_id) == int(principal.account_id)
+            owns_kb = kb.account_id is not None and int(kb.account_id) == account_id
             if not (is_admin or owns_kb):
                 return 404, None
             if job.status in ("waiting_parent", "queued", "error", "failed"):
@@ -1354,10 +1359,9 @@ def routes(ctx: AccountsContext) -> list[Route]:
         if inbox_id is None:
             return _not_found_no_store()
         outcome = await asyncio.to_thread(_prepare_retry, ctx, principal, inbox_id)
-        kind = outcome[0]
-        if kind == "not_found":
+        if outcome[0] == "not_found":
             return _not_found_no_store()
-        if kind == "conflict":
+        if outcome[0] == "conflict":
             return JSONResponse({"error": "inbox_not_retryable", "status": outcome[2]}, status_code=409, headers=NO_STORE)
         _, kb_settings, kb = outcome
         settings = _settings(ctx)
@@ -1408,10 +1412,9 @@ def routes(ctx: AccountsContext) -> list[Route]:
         if job_id is None:
             return _not_found_no_store()
         outcome = await asyncio.to_thread(_prepare_rendition_retry, ctx, principal, job_id)
-        kind = outcome[0]
-        if kind == "not_found":
+        if outcome[0] == "not_found":
             return _not_found_no_store()
-        if kind == "conflict":
+        if outcome[0] == "conflict":
             return JSONResponse({"error": "rendition_not_retryable", "status": outcome[2]}, status_code=409, headers=NO_STORE)
         _, kb_settings, kb = outcome
         settings = _settings(ctx)

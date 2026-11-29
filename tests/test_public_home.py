@@ -87,6 +87,7 @@ def _setup_home_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, server_l
             known_servers.note_server(conn, domain="peer-a.example", source="admin", now=now, added_by=1)
             known_servers.record_read(conn, "peer-a.example", server_actor_iri="https://peer-a.example/ap/server", software_name="claire-bible", software_version="9.9.9-secret-ver", shared_kb_count=2, now=now)
             cur = conn.execute("INSERT INTO kf_remote_knowledge_bases (iri, domain, url, label, description, knowledge_type, document_count, entity_count, relation_count, signature, payload, first_seen_at, seen_at, changed_at) VALUES ('https://peer-a.example/ap/kb/501', 'peer-a.example', 'https://peer-a.example/kb/501/', 'Peer A Atlas', 'Remote atlas', 'real', 12, 40, 15, NULL, '{}', ?, ?, ?)", (now, now, now))
+            assert cur.lastrowid is not None
             remote_kb_id = int(cur.lastrowid)
             if with_content:
                 themes_store.set_computed_remote_member(conn, theme_id=1, remote_kb_id=remote_kb_id, score=0.92)

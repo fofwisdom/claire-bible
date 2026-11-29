@@ -1779,11 +1779,11 @@ def create_support_bundle(
                             doc_renditions = [
                                 {
                                     "template": r.template,
-                                    "is_primary": bool(r.is_primary),
-                                    "format": r.format,
+                                    "template_version": r.template_version,
+                                    "is_primary": bool(r.primary),
                                     "updated_at": r.updated_at,
                                 }
-                                for r in renditions_store.list_renditions(conn, target_doc_id, target_kb_id)
+                                for r in renditions_store.list_renditions(conn, target_doc_id, int(target_kb_id or 0))
                             ]
                             doc_rendition_jobs = (
                                 [

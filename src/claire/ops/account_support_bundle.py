@@ -314,8 +314,8 @@ def _tracked_document(conn: sqlite3.Connection, target: Any, input_target: str) 
     out["renditions"] = [
         {
             "template": r.template,
-            "is_primary": bool(r.is_primary),
-            "format": r.format,
+            "template_version": r.template_version,
+            "is_primary": bool(r.primary),
             "updated_at": r.updated_at,
         }
         for r in renditions_store.list_renditions(conn, str(target.document_id), int(target.kb_id))

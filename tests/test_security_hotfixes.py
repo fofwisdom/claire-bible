@@ -321,7 +321,7 @@ _QUOTED_ARG_RE = re.compile(r"""\bon[a-z]+=\\?"[^"]*?(?:\\''\s*\+|'\$\{|\('"\s*\
 # 인라인 핸들러 안의 연결 값: jsArg(...)·Number(...) 또는 숫자/불리언으로 알려진 값만 허용
 _CONCAT_RE = re.compile(r"""'\s*\+\s*(.+?)\s*\+\s*'""", re.S)
 _TEMPLATE_RE = re.compile(r"\$\{(.+?)\}")
-_ALLOWED_RAW = {"ci", "i", "score", "(!pinned)", "t.id", "tok.id"}
+_ALLOWED_RAW = {"ci", "i", "score", "(!pinned)", "(!hid)", "t.id", "tok.id"}
 
 
 def _handler_values(src: str):

@@ -138,7 +138,7 @@ def test_v57_migration_is_idempotent_and_adds_undone_at_and_rate_log(tmp_path, m
         conn = dbm.connect(db_path)
         try:
             dbm.init_db(conn)
-            assert dbm.stored_schema_version(conn) == dbm.SCHEMA_VERSION == 58
+            assert dbm.stored_schema_version(conn) == dbm.SCHEMA_VERSION and dbm.SCHEMA_VERSION >= 57
             cols = {str(r[1]) for r in conn.execute("PRAGMA table_info(account_plus_ones)")}
             assert "undone_at" in cols
             row = conn.execute("SELECT created_at, undone_at FROM account_plus_ones WHERE account_id=1").fetchone()

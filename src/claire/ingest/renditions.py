@@ -80,7 +80,7 @@ def enqueue_ingest_renditions(
                     out.append({"template": tpl, "state": "existing", "error": ""})
                     continue
                 existing_job = by_tpl.get(tpl)
-                if existing_job is not None and existing_job.status == "waiting_parent":
+                if existing_job is not None and existing_job.status == "waiting_parent" and inbox_id is not None:
                     rj_store.promote_parent_jobs(conn, kb_id=int(kb_id), parent_inbox_id=int(inbox_id), document_id=str(doc_id))
                     changed = True
                     existing_job = rj_store.get_job(conn, existing_job.id)

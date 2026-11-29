@@ -23,7 +23,7 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, cast
 from unittest.mock import AsyncMock, patch
 
 import pytest
@@ -838,7 +838,7 @@ def test_admin_idp_put_http_issuer_only_in_development(test_env, tmp_path):
         auth_db.set_password(auth_conn, 1, ADMIN_PASSWORD, username="admin_master")
     finally:
         auth_conn.close()
-    prod = TestClient(server.create_app(settings, SimpleNamespace(provider=SimpleNamespace(name="stub"))), base_url=prod_url, cookies={})
+    prod = TestClient(server.create_app(cast(Any, settings), SimpleNamespace(provider=SimpleNamespace(name="stub"))), base_url=prod_url, cookies={})
     prod_headers = {"Origin": prod_url, "Sec-Fetch-Site": "same-origin"}
     assert prod.post("/login", data={"username": "admin_master", "password": ADMIN_PASSWORD}, headers=prod_headers, follow_redirects=False).status_code in (302, 303)
     resp = prod.put("/api/admin/idp", json={"providers": [http_entry]}, headers=prod_headers)
@@ -905,6 +905,7 @@ def _insert_member(env, username: str, public_id: int) -> int:
     try:
         cur = conn.execute("INSERT INTO accounts (public_id, username, role, status, display_name, profile_public, created_at, activated_at, updated_at) VALUES (?, ?, 'member', 'active', ?, 0, 1000, 1000, 1000)", (public_id, username, username))
         conn.commit()
+        assert cur.lastrowid is not None
         return int(cur.lastrowid)
     finally:
         conn.close()
@@ -1049,6 +1050,7 @@ def test_e2e_oidc_invite_signup_and_login_lifecycle(test_env):
         )
         assert resp_cb.status_code == 303
         signup_token = user_client.cookies.get("claire_oidc_signup")
+        assert signup_token is not None
 
         resp_finish = _post_signup(user_client, signup_token, {"username": "e2e_member", "display_name": "E2E Member"})
         assert resp_finish.status_code in (200, 302)
@@ -1302,7 +1304,9 @@ def test_concurrent_oidc_invite_duplicate_identity_returns_409_and_rolls_back_ac
         assert len(rows) == 1
         check_auth = auth_db.connect_auth_db(auth_db.auth_db_path(test_env.settings.data_dir))
         try:
-            assert auth_db.find_account_identity(check_auth, iss="https://accounts.google.com", sub="shared_dup_sub").account_id == int(rows[0]["id"])
+            identity = auth_db.find_account_identity(check_auth, iss="https://accounts.google.com", sub="shared_dup_sub")
+            assert identity is not None
+            assert identity.account_id == int(rows[0]["id"])
         finally:
             check_auth.close()
         kb_rows = conn.execute("SELECT id FROM knowledge_bases WHERE account_id = ?", (int(rows[0]["id"]),)).fetchall()
@@ -1358,7 +1362,9 @@ def test_idp_signup_writes_the_link_after_the_account_commit(test_env, monkeypat
     auth_conn = auth_db.connect_auth_db(auth_db.auth_db_path(test_env.settings.data_dir))
     try:
         assert auth_conn.execute("SELECT COUNT(*) FROM account_identities WHERE sub = 'xi3_sub'").fetchone()[0] == 0
-        assert auth_db.get_invitation_by_id(auth_conn, inv.id).uses_count == 0
+        inv_after = auth_db.get_invitation_by_id(auth_conn, inv.id)
+        assert inv_after is not None
+        assert inv_after.uses_count == 0
     finally:
         auth_conn.close()
     conn = dbm.connect_existing(test_env.settings.db_file)
@@ -1518,8 +1524,12 @@ def test_idp_signup_link_conflict_keeps_its_answer_when_the_account_delete_fails
     assert f"account {stays.id}" in caplog.text
     auth_conn = auth_db.connect_auth_db(auth_db.auth_db_path(test_env.settings.data_dir))
     try:
-        assert auth_db.find_account_identity(auth_conn, iss="https://accounts.google.com", sub="xi3_race_sub").account_id == 1
-        assert auth_db.get_invitation_by_id(auth_conn, inv.id).uses_count == 0
+        identity = auth_db.find_account_identity(auth_conn, iss="https://accounts.google.com", sub="xi3_race_sub")
+        assert identity is not None
+        assert identity.account_id == 1
+        inv_after = auth_db.get_invitation_by_id(auth_conn, inv.id)
+        assert inv_after is not None
+        assert inv_after.uses_count == 0
     finally:
         auth_conn.close()
 
@@ -1683,7 +1693,9 @@ def test_step_up_through_the_idp_refusals(test_env):
 
     # The callback arrives in a browser whose session is of another account.
     state, _kwargs = _start_reauth(test_env, member, "/account/security")
-    member.cookies.set("claire_session", other.cookies.get("claire_session"), domain="127.0.0.1", path="/")
+    other_session = other.cookies.get("claire_session")
+    assert other_session is not None
+    member.cookies.set("claire_session", other_session, domain="127.0.0.1", path="/")
     resp = _finish_reauth(member, state, ExternalIdentity(iss="https://accounts.google.com", sub="reauth-sub-2", auth_time=time.time()))
     assert resp.status_code == 403
     assert 'data-auth-message="step_up_requires_session"' in resp.text
@@ -1831,7 +1843,9 @@ def test_trusted_signup_with_a_claim_filter(test_env):
 
     conn = dbm.connect_existing(test_env.settings.db_file)
     try:
-        alice_id = accounts_store.AccountStore(conn).find_by_username("alice_trusted").id
+        alice_account = accounts_store.AccountStore(conn).find_by_username("alice_trusted")
+        assert alice_account is not None
+        alice_id = alice_account.id
     finally:
         conn.close()
     auth_conn = auth_db.connect_auth_db(auth_db.auth_db_path(test_env.settings.data_dir))
@@ -1915,7 +1929,9 @@ def test_admin_sets_and_removes_the_idp_client_secret(test_env, monkeypatch):
     from claire.api.security import WebRuntimeConfig
 
     ctx = build_context(test_env.settings, WebRuntimeConfig.from_settings(test_env.settings))
-    assert get_auth_client(find_provider(ctx, "google", include_secrets=True)).client_secret == secret
+    provider = find_provider(ctx, "google", include_secrets=True)
+    assert provider is not None
+    assert get_auth_client(provider).client_secret == secret
 
     # Step-up: an old authentication gets 401 and changes nothing.
     _expire_step_up(test_env)
@@ -2104,9 +2120,9 @@ def test_claire_logout_ends_the_idp_session(test_env):
     # An IdP with no end-session endpoint, and an IdP that Claire cannot reach: the normal logout.
     from claire.api.oidc import OidcDiscoveryError
 
-    for mock_kwargs in ({"return_value": None}, {"side_effect": OidcDiscoveryError("timeout")}):
+    for mock_factory in (lambda: AsyncMock(return_value=None), lambda: AsyncMock(side_effect=OidcDiscoveryError("timeout"))):
         client, token = _idp_sign_in(test_env, "rp-sub", sid="sid-rp2")
-        with patch.object(OidcClient, "get_end_session_endpoint", new_callable=AsyncMock, **mock_kwargs):
+        with patch.object(OidcClient, "get_end_session_endpoint", new_callable=mock_factory):
             resp = client.post("/logout", headers=_SAME_ORIGIN, follow_redirects=False)
         assert (resp.status_code, resp.headers["location"]) == (303, "/login")
         assert not _session_alive(test_env, token)
@@ -2130,7 +2146,9 @@ def test_account_from_a_trusted_idp_has_no_usable_password(test_env):
     assert alice.post("/auth/oidc/signup", data={"username": "managed_alice", "display_name": "Alice"}, headers=_SAME_ORIGIN, follow_redirects=False).status_code == 303
     conn = dbm.connect_existing(test_env.settings.db_file)
     try:
-        alice_id = accounts_store.AccountStore(conn).find_by_username("managed_alice").id
+        alice_account = accounts_store.AccountStore(conn).find_by_username("managed_alice")
+        assert alice_account is not None
+        alice_id = alice_account.id
     finally:
         conn.close()
     # A password row that exists (XA2: Claire does not delete it; the rule applies at use time).
@@ -2522,7 +2540,9 @@ def test_managed_account_review_points(test_env):
     token = str(alice.cookies.get("claire_session"))
     conn = dbm.connect_existing(test_env.settings.db_file)
     try:
-        alice_id = accounts_store.AccountStore(conn).find_by_username("managed_review").id
+        alice_account = accounts_store.AccountStore(conn).find_by_username("managed_review")
+        assert alice_account is not None
+        alice_id = alice_account.id
     finally:
         conn.close()
     auth_conn = auth_db.connect_auth_db(auth_db.auth_db_path(test_env.settings.data_dir))
