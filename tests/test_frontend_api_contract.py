@@ -7,7 +7,6 @@ import os
 import re
 import shutil
 import subprocess
-from dataclasses import dataclass
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -18,6 +17,7 @@ from starlette.routing import Route, compile_path
 
 from bible.web import pages
 from claire.api import public_kb_routes, server
+from claire.core.config import Settings
 
 ROOT = Path(__file__).resolve().parents[1]
 STATIC_JS = ROOT / "src" / "bible" / "static" / "js"
@@ -36,15 +36,6 @@ COLOR_SCHEME_TEMPLATES = (
     ROOT / "src" / "claire" / "api" / "templates" / "login.html",
     ROOT / "src" / "claire" / "api" / "templates" / "setup.html",
 )
-
-
-@dataclass
-class _Settings:
-    db_file: Path
-    data_dir: Path
-    environment: str = "development"
-    public_url: str = "http://127.0.0.1:8765"
-    cors_allowed_origins: str = ""
 
 
 def _resolve_node() -> str | None:
@@ -83,11 +74,19 @@ def test_api_endpoints_match_mounted_starlette_routes(tmp_path: Path, monkeypatc
         if name.startswith("CLAIRE_"):
             monkeypatch.delenv(name, raising=False)
     service = SimpleNamespace(provider=SimpleNamespace(name="stub"))
-    app = server.create_app(_Settings(db_file=tmp_path / "claire.db", data_dir=tmp_path), service)
-    while not isinstance(app, Starlette):
-        app = app.app
+    settings = Settings(
+        CLAIRE_DB_PATH=str(tmp_path / "claire.db"),
+        CLAIRE_PROVIDER="mock",
+        CLAIRE_ENVIRONMENT="development",
+        CLAIRE_FQDN="http://127.0.0.1:8765",
+    )
+    app = server.create_app(settings, service)
+    cur: object = app
+    while cur is not None and not isinstance(cur, Starlette):
+        cur = getattr(cur, "app", None)
+    assert isinstance(cur, Starlette)
 
-    compiled_routes = [(compile_path(route.path)[0], route.path) for route in app.routes if isinstance(route, Route)]
+    compiled_routes = [(compile_path(route.path)[0], route.path) for route in cur.routes if isinstance(route, Route)]
     assert compiled_routes
 
     registry = _run_node(
