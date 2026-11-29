@@ -21,6 +21,8 @@ async function startMockIdp(people) {
   const { publicKey, privateKey } = crypto.generateKeyPairSync('rsa', { modulusLength: 2048 });
   const jwk = { ...publicKey.export({ format: 'jwk' }), kid: 'mock-key-1', use: 'sig', alg: 'RS256' };
   const codes = new Map();
+  // The refresh tokens that this IdP gave, each with its scope. A refresh gives a new one and ends the old one (as Authentik does).
+  const refreshTokens = new Map();
   const idp = { issuer: '', person: null, authorizations: [], close: null };
 
   function signIdToken(claims) {
@@ -67,6 +69,15 @@ async function startMockIdp(people) {
     }
     if (url.pathname === '/token' && req.method === 'POST') {
       const form = new URLSearchParams(await readBody(req));
+      if (form.get('grant_type') === 'refresh_token') {
+        // The status check of Claire (every 15 minutes, first 60 seconds after the server start): the mock IdP accepts each person, and gives a new refresh token for a known one.
+        const scope = refreshTokens.get(form.get('refresh_token'));
+        if (scope === undefined) return sendJson(res, 400, { error: 'invalid_grant' });
+        refreshTokens.delete(form.get('refresh_token'));
+        const next = crypto.randomBytes(16).toString('hex');
+        refreshTokens.set(next, scope);
+        return sendJson(res, 200, { access_token: crypto.randomBytes(16).toString('hex'), token_type: 'Bearer', expires_in: 300, scope, refresh_token: next });
+      }
       const grant = codes.get(form.get('code'));
       codes.delete(form.get('code'));
       if (!grant || !grant.person) return sendJson(res, 400, { error: 'invalid_grant' });
@@ -74,7 +85,10 @@ async function startMockIdp(people) {
       const claims = { iss: idp.issuer, aud: grant.clientId, exp: now + 300, iat: now, auth_time: now, nonce: grant.nonce, sid: crypto.randomBytes(8).toString('hex'), email_verified: true, ...grant.person };
       const tokens = { access_token: crypto.randomBytes(16).toString('hex'), token_type: 'Bearer', expires_in: 300, scope: grant.scope, id_token: signIdToken(claims) };
       // An offline grant: the refresh token comes only with the scope `offline_access`.
-      if (grant.scope.split(' ').includes('offline_access')) tokens.refresh_token = crypto.randomBytes(16).toString('hex');
+      if (grant.scope.split(' ').includes('offline_access')) {
+        tokens.refresh_token = crypto.randomBytes(16).toString('hex');
+        refreshTokens.set(tokens.refresh_token, grant.scope);
+      }
       return sendJson(res, 200, tokens);
     }
     res.writeHead(404);

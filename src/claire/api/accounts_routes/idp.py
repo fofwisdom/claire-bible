@@ -29,6 +29,7 @@ from typing import Any
 from urllib.parse import quote, unquote, urlencode, urlsplit, urlunsplit
 
 import httpx
+from starlette.background import BackgroundTask
 from starlette.requests import Request
 from starlette.responses import JSONResponse, RedirectResponse, Response
 from starlette.routing import Route
@@ -1115,6 +1116,9 @@ def routes(ctx: AccountsContext) -> list[Route]:
                             if provider.type == "oidc" and grant_token is None:
                                 # A return without a new grant would be suspended again by the next check.
                                 return _no_offline_grant(next_step)
+                            if grant_token is not None:
+                                # The new grant goes in before the account is active again: the status check must never use the refused grant for an active account.
+                                idp_status.store_grant(ctx, auth_conn, account_id=account.id, provider_id=provider.id, iss=identity.iss, sub=identity.sub, token=grant_token)
                             try:
                                 account = store.resume(account.id)
                             except accounts_store.AccountStateError:
@@ -1379,9 +1383,11 @@ def routes(ctx: AccountsContext) -> list[Route]:
             pending_key = payload.get("pending")
             pending = auth_db.read_pending_signup(auth_conn, pending_key, secret_service=_secret_service()) if isinstance(pending_key, str) else None
             pending_grant = pending.get("grant") if pending else None
-            if entry_now.type == "oidc" and not (isinstance(pending_grant, str) and pending_grant):
-                # XA14: no account without a grant that the status check can use.
-                return _flow_failure(403, "offline_access_required", "auth.idp.error.offline_access", next_step=_signup_next_step(inv))
+            if not (isinstance(pending_grant, str) and pending_grant):
+                # XA14: no account without a grant that the status check can use. An `oidc` entry gave no offline grant; for another entry the kept tokens of the sign-in are gone, and the person starts again.
+                if entry_now.type == "oidc":
+                    return _flow_failure(403, "offline_access_required", "auth.idp.error.offline_access", next_step=_signup_next_step(inv))
+                return _flow_failure(400, "invalid_or_expired_signup_token", "auth.idp.error.session", next_step=_signup_next_step(inv))
             try:
                 if with_invitation:
                     account_id = auth_db.redeem_invitation_atomic(
@@ -1643,7 +1649,7 @@ def routes(ctx: AccountsContext) -> list[Route]:
         by = "sid" if claims.sid is not None else "sub"
 
         def _apply() -> dict[int, int] | None:
-            """Apply the logout token. Return the number of ended sessions for each account of the logout, or None for a token that was used before."""
+            """Apply the logout token and write its audit records. Return the number of ended sessions for each account of the logout, or None for a token that was used before."""
             auth_conn = open_auth_db(ctx)
             try:
                 link = auth_db.find_account_identity(auth_conn, iss=claims.iss, sub=claims.sub) if claims.sub is not None else None
@@ -1663,8 +1669,15 @@ def routes(ctx: AccountsContext) -> list[Route]:
                     log.info("IdP entry %s: logout token refused: the jti was used before", provider.id)
                     return None
                 account_ids = sorted({account_id for _nonce, account_id in ended} | ({link.account_id} if link is not None else set()))
+                # A logout is not a removal (revised XA6): the OAuth tokens of the account stay, so `oauth_revoked` is false. When the status check below suspends the account, that is the record `account.suspend_idp` with the trigger `logout_token`.
+                sessions = {account_id: sum(1 for _nonce, owner in ended if owner == account_id) for account_id in account_ids}
+                for account_id in account_ids:
+                    try:
+                        auth_db.record_admin_audit(auth_conn, actor_account_id=account_id, action="idp.backchannel_logout", target_account_id=account_id, detail={"provider": provider.id, "by": by, "sessions": sessions[account_id], "oauth_revoked": False})
+                    except sqlite3.Error:
+                        log.exception("IdP entry %s: the audit record of a back-channel logout was not written", provider.id)
                 log.info("IdP entry %s: back-channel logout by %s ended %d session(s)", provider.id, by, len(ended))
-                return {account_id: sum(1 for _nonce, owner in ended if owner == account_id) for account_id in account_ids}
+                return sessions
             finally:
                 auth_conn.close()
 
@@ -1677,29 +1690,15 @@ def routes(ctx: AccountsContext) -> list[Route]:
         if applied is None:
             return _invalid()
 
-        # A logout is not a removal (revised XA6): the OAuth tokens of the account stay. But the logout can be the sign of a removal, so an account created through an IdP gets its status check now (XA13); the check suspends the account when the IdP refuses its grant (XA15). The sessions are ended before this step, and a failure here does not change the answer to the IdP.
-        suspended: set[int] = set()
-        for account_id in applied:
-            try:
-                if await idp_status.check_account(ctx, account_id) == "invalid_grant":
-                    suspended.add(account_id)
-            except Exception:
-                log.exception("IdP entry %s: the status check after a back-channel logout failed for account %d", provider.id, account_id)
+        async def _check_accounts() -> None:
+            # The logout can be the sign of a removal, so an account created through an IdP gets its status check now (XA13); the check suspends the account when the IdP refuses its grant (XA15). It runs after the answer to the IdP: the IdP does not wait for it, and a failure here changes nothing of the logout.
+            for account_id in applied:
+                try:
+                    await idp_status.check_account(ctx, account_id, trigger="logout_token")
+                except Exception:
+                    log.exception("IdP entry %s: the status check after a back-channel logout failed for account %d", provider.id, account_id)
 
-        def _audit() -> None:
-            auth_conn = open_auth_db(ctx)
-            try:
-                for account_id, sessions in applied.items():
-                    # `oauth_revoked`: the suspension by the status check removed the OAuth tokens of the account. The logout token alone never does.
-                    auth_db.record_admin_audit(auth_conn, actor_account_id=account_id, action="idp.backchannel_logout", target_account_id=account_id, detail={"provider": provider.id, "by": by, "sessions": sessions, "oauth_revoked": account_id in suspended})
-            finally:
-                auth_conn.close()
-
-        try:
-            await asyncio.to_thread(_audit)
-        except sqlite3.Error:
-            log.exception("IdP entry %s: the audit record of a back-channel logout was not written", provider.id)
-        return Response(status_code=200, headers=no_store)
+        return Response(status_code=200, headers=no_store, background=BackgroundTask(_check_accounts))
 
     IDP_CLIENT_SECRET_MAX_LENGTH = 4096
 

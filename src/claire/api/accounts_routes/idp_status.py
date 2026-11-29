@@ -70,37 +70,47 @@ def _account_status(ctx: AccountsContext, account_id: int) -> str | None:
         conn.close()
 
 
-def _suspend_for_idp(ctx: AccountsContext, account_id: int, provider_id: str) -> str:
+def _suspend_for_idp(ctx: AccountsContext, account_id: int, provider_id: str, trigger: str) -> str:
     """XA15: suspend an `active` account whose grant the IdP refused. The suspension deletes its sessions, OAuth tokens, codes, and pending authorization requests; each service needs an `active` account."""
-    conn = open_db(ctx)
-    try:
-        store = accounts_store.AccountStore(conn)
-        try:
-            store.suspend(account_id)
-        except accounts_store.AccountStateError as exc:
-            # The administrator account, or an account that changed its status in this moment: Claire changes nothing.
-            log.warning("IdP status check: account %d is not suspended: %s", account_id, exc)
-            return "error:cannot_suspend"
-    finally:
-        conn.close()
     auth_conn = open_auth_db(ctx)
     try:
+        # The mark goes in first: an account that is suspended with no mark could not return by a new sign-in (XA16). A mark on an account that stays `active` has no effect.
         auth_db.set_idp_grant_suspended(auth_conn, account_id, time.time())
-        auth_db.record_admin_audit(auth_conn, actor_account_id=account_id, action="account.suspend_idp", target_account_id=account_id, detail={"provider": provider_id})
+        conn = open_db(ctx)
+        try:
+            try:
+                accounts_store.AccountStore(conn).suspend(account_id)
+            except accounts_store.AccountStateError as exc:
+                # The administrator account, or an account that changed its status in this moment: Claire changes nothing.
+                auth_db.set_idp_grant_suspended(auth_conn, account_id, None)
+                log.warning("IdP status check: account %d is not suspended: %s", account_id, exc)
+                return "error:cannot_suspend"
+        finally:
+            conn.close()
+        try:
+            auth_db.record_admin_audit(auth_conn, actor_account_id=account_id, action="account.suspend_idp", target_account_id=account_id, detail={"provider": provider_id, "trigger": trigger})
+        except sqlite3.Error:
+            log.exception("IdP status check: the audit record of the suspension of account %d was not written", account_id)
     finally:
         auth_conn.close()
     log.warning("IdP status check: the IdP entry %s refused the grant of account %d; the account is suspended", provider_id, account_id)
     return "invalid_grant"
 
 
-async def check_account(ctx: AccountsContext, account_id: int) -> str:
-    """Check one account at its IdP now. Return `ok`, `invalid_grant` (the account is suspended), `error:<code>` (nothing changed), or `skipped` (no grant, or the account is not `active`)."""
+def grant_entry(entries: list[auth_db.IdpProviderMeta], grant: auth_db.IdpAccountGrant) -> auth_db.IdpProviderMeta | None:
+    """The IdP entry whose client got the grant: the entry with the ID of the grant, when it still serves the issuer of the grant. Two entries can serve one issuer with different clients (XM12), and an IdP refuses a refresh token that another client sends. When that entry is gone, the first entry that serves the issuer (an entry that got a new ID)."""
+    serving = [entry for entry in entries if auth_db.served_issuer(entry) == auth_db.issuer_key(grant.iss)]
+    return next((entry for entry in serving if entry.id == grant.provider_id), serving[0] if serving else None)
+
+
+async def check_account(ctx: AccountsContext, account_id: int, *, trigger: str = "scheduler") -> str:
+    """Check one account at its IdP now. Return `ok`, `invalid_grant` (the account is suspended), `error:<code>` (nothing changed), or `skipped` (no grant, or the account is not `active`). `trigger` tells the audit record what started the check: `scheduler` or `logout_token`."""
     lock = _ACCOUNT_LOCKS.setdefault(account_id, asyncio.Lock())
     async with lock:
-        return await _check_account_locked(ctx, account_id)
+        return await _check_account_locked(ctx, account_id, trigger)
 
 
-async def _check_account_locked(ctx: AccountsContext, account_id: int) -> str:
+async def _check_account_locked(ctx: AccountsContext, account_id: int, trigger: str) -> str:
     from .idp import forget_auth_client, get_auth_client
 
     def _load() -> tuple[auth_db.IdpAccountGrant | None, str | None, Any]:
@@ -111,9 +121,7 @@ async def _check_account_locked(ctx: AccountsContext, account_id: int) -> str:
             auth_conn.close()
         if grant is None:
             return None, None, None
-        entries = auth_db.load_idp_providers(_data_dir(ctx), include_secrets=True)
-        entry = next((e for e in entries if auth_db.served_issuer(e) == auth_db.issuer_key(grant.iss)), None)
-        return grant, _account_status(ctx, account_id), entry
+        return grant, _account_status(ctx, account_id), grant_entry(auth_db.load_idp_providers(_data_dir(ctx), include_secrets=True), grant)
 
     def _record(result: str) -> str:
         auth_conn = open_auth_db(ctx)
@@ -126,30 +134,52 @@ async def _check_account_locked(ctx: AccountsContext, account_id: int) -> str:
     grant, status, entry = await asyncio.to_thread(_load)
     if grant is None or status != "active":
         return "skipped"
-    if grant.token is None:
+    token = grant.token
+    if token is None:
         return await asyncio.to_thread(_record, "error:grant_unreadable")
     if entry is None:
         # The IdP entry of the grant is not in the list now. Claire cannot ask the IdP; the account stays as it is.
         return await asyncio.to_thread(_record, "error:no_idp_entry")
     client = get_auth_client(entry)
-    try:
-        if isinstance(client, GitHubAdapter):
-            await client.check_access_token(grant.token)
-        else:
-            token_data = await client.refresh(grant.token)
-            new_token = token_data.get("refresh_token")
-            if isinstance(new_token, str) and new_token and new_token != grant.token:
-                # The new refresh token goes into auth.db before each other step (XM3): the old one can be dead now.
-                def _store() -> None:
-                    auth_conn = open_auth_db(ctx)
-                    try:
-                        store_grant(ctx, auth_conn, account_id=account_id, provider_id=entry.id, iss=grant.iss, sub=grant.sub, token=new_token)
-                    finally:
-                        auth_conn.close()
 
-                await asyncio.to_thread(_store)
+    def _store(new_token: str) -> None:
+        # The new refresh token must not be lost: the IdP can refuse the old one from now (XM3). A database error gets two more tries.
+        for attempt in range(3):
+            try:
+                auth_conn = open_auth_db(ctx)
+                try:
+                    store_grant(ctx, auth_conn, account_id=account_id, provider_id=entry.id, iss=grant.iss, sub=grant.sub, token=new_token)
+                finally:
+                    auth_conn.close()
+                return
+            except sqlite3.Error:
+                if attempt == 2:
+                    raise
+                time.sleep(0.2)
+
+    async def _use_grant() -> None:
+        if isinstance(client, GitHubAdapter):
+            await client.check_access_token(token)
+            return
+        token_data = await client.refresh(token)
+        new_token = token_data.get("refresh_token")
+        if isinstance(new_token, str) and new_token and new_token != token:
+            # The new refresh token goes into auth.db before each other step (XM3).
+            await asyncio.to_thread(_store, new_token)
+
+    # The request to the IdP and the write of its answer are one step that a stop of the process must not cut: a new refresh token that the IdP gave and Claire did not store would suspend the person at the next start.
+    use = asyncio.ensure_future(_use_grant())
+    try:
+        await asyncio.shield(use)
+    except asyncio.CancelledError:
+        if not use.done():
+            try:
+                await use
+            except BaseException:  # noqa: BLE001
+                pass
+        raise
     except OidcInvalidGrantError:
-        result = await asyncio.to_thread(_suspend_for_idp, ctx, account_id, entry.id)
+        result = await asyncio.to_thread(_suspend_for_idp, ctx, account_id, entry.id, trigger)
         return await asyncio.to_thread(_record, result)
     except OidcTokenError as exc:
         return await asyncio.to_thread(_record, f"error:{exc.code}")
@@ -158,27 +188,42 @@ async def _check_account_locked(ctx: AccountsContext, account_id: int) -> str:
         return await asyncio.to_thread(_record, "error:discovery")
     except OidcError:
         return await asyncio.to_thread(_record, "error:idp")
+    except sqlite3.Error:
+        log.exception("IdP status check: the new grant of account %d was not stored", account_id)
+        return "error:store"
     return await asyncio.to_thread(_record, "ok")
+
+
+# Results that tell that the IdP of an entry does not answer now. The other accounts of that entry wait for the next cycle: each of them would wait for the same timeout.
+_ENTRY_DOWN_RESULTS = frozenset({"error:network", "error:timeout", "error:discovery"})
 
 
 async def run_cycle(ctx: AccountsContext) -> dict[str, int]:
     """Check each account that has a grant, one at a time. Return the number of accounts for each result kind."""
 
-    def _account_ids() -> list[int]:
+    def _grants() -> list[tuple[int, str]]:
         auth_conn = open_auth_db(ctx)
         try:
-            return [grant.account_id for grant in auth_db.list_idp_account_grants(auth_conn)]
+            # The kept tokens of signups that were not completed hold a grant: delete the expired rows also while the server runs.
+            auth_db.prune_expired_idp_rows(auth_conn)
+            return [(grant.account_id, grant.provider_id) for grant in auth_db.list_idp_account_grants(auth_conn)]
         finally:
             auth_conn.close()
 
     counts: dict[str, int] = {}
-    for account_id in await asyncio.to_thread(_account_ids):
+    down: set[str] = set()
+    for account_id, provider_id in await asyncio.to_thread(_grants):
+        if provider_id in down:
+            counts["skipped"] = counts.get("skipped", 0) + 1
+            continue
         try:
             result = await check_account(ctx, account_id)
         except Exception:  # noqa: BLE001
             # One account with an error that was not expected does not stop the checks of the other accounts.
             log.exception("IdP status check: the check of account %d failed", account_id)
             result = "error:unexpected"
+        if result in _ENTRY_DOWN_RESULTS:
+            down.add(provider_id)
         kind = result.split(":", 1)[0]
         counts[kind] = counts.get(kind, 0) + 1
     return counts
@@ -263,4 +308,4 @@ def status_report(ctx: AccountsContext) -> dict[str, Any]:
     outside = [_item(account_id) for account_id in account_ids if account_id not in grants and refs.get(account_id, {}).get("status") == "active"]
     failures = [_item(grant.account_id, result=grant.last_check_result, at=grant.last_check_at) for grant in grants.values() if grant.last_check_result is not None and grant.last_check_result.startswith("error:") and refs.get(grant.account_id, {}).get("status") == "active"]
     suspended = [_item(grant.account_id, at=grant.suspended_by_idp_at) for grant in grants.values() if grant.suspended_by_idp_at is not None and refs.get(grant.account_id, {}).get("status") == "suspended"]
-    return {"interval_seconds": int(IDP_ACCOUNT_CHECK_INTERVAL_SECONDS), "checked_accounts": len(grants), "outside_check": outside, "failures": failures, "suspended_by_idp": suspended}
+    return {"interval_seconds": int(IDP_ACCOUNT_CHECK_INTERVAL_SECONDS), "checked_accounts": sum(1 for account_id in grants if refs.get(account_id, {}).get("status") == "active"), "outside_check": outside, "failures": failures, "suspended_by_idp": suspended}

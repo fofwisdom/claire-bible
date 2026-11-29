@@ -2765,7 +2765,7 @@ def test_status_check_suspends_a_refused_account_and_the_person_returns(test_env
     # The IdP refuses the grant: the account is suspended at once, and its sessions are gone.
     assert _check_account(test_env, alice_id, OidcInvalidGrantError("refused")) == "invalid_grant"
     assert _account_status(test_env, alice_id) == "suspended" and not _session_alive(test_env, session)
-    assert _audit_details(test_env, "account.suspend_idp") == [{"provider": "google"}]
+    assert _audit_details(test_env, "account.suspend_idp") == [{"provider": "google", "trigger": "scheduler"}]
     report = _status_check(test_env)
     assert [(a["username"], a["entry"]) for a in report["suspended_by_idp"]] == [("check_alice", "google")] and report["failures"] == []
     # A suspended account is not checked.
@@ -2931,7 +2931,7 @@ def test_upgrade_step_ends_the_sessions_of_idp_accounts_with_no_grant(test_env):
 
 
 def test_logout_token_starts_the_status_check_of_an_idp_account(test_env):
-    """XI13 (revised XA6, XM10): a logout token ends browser sessions only. For an account created through an IdP it also starts the status check at once; `oauth_revoked` is true only when that check suspended the account."""
+    """XI13 (revised XA6, XM10): a logout token ends browser sessions only (`oauth_revoked` is false). For an account created through an IdP it also starts the status check at once; a suspension by that check has its own audit record with the trigger `logout_token`."""
     from claire.api.oidc import LogoutClaims, OidcInvalidGrantError
 
     _set_trusted(test_env)
@@ -2951,9 +2951,154 @@ def test_logout_token_starts_the_status_check_of_an_idp_account(test_env):
     with patch.object(OidcClient, "refresh", new_callable=AsyncMock, side_effect=OidcInvalidGrantError("refused")):
         assert _post_logout_token(test_env, LogoutClaims(iss="https://accounts.google.com", sub="logout-dave", sid=None, jti="jti-dave-2", iat=time.time(), exp=None)).status_code == 200
     assert _account_status(test_env, dave_id) == "suspended"
-    assert sorted(d["oauth_revoked"] for d in _audit_details(test_env, "idp.backchannel_logout")) == [False, True]
-    assert _audit_details(test_env, "account.suspend_idp") == [{"provider": "google"}]
+    assert [d["oauth_revoked"] for d in _audit_details(test_env, "idp.backchannel_logout")] == [False, False]
+    assert _audit_details(test_env, "account.suspend_idp") == [{"provider": "google", "trigger": "logout_token"}]
 
     # An error of the check does not change the answer to the IdP.
     with patch("claire.api.accounts_routes.idp_status.check_account", new_callable=AsyncMock, side_effect=RuntimeError("check failed")):
         assert _post_logout_token(test_env, LogoutClaims(iss="https://accounts.google.com", sub="logout-dave", sid=None, jti="jti-dave-3", iat=time.time(), exp=None)).status_code == 200
+
+
+def test_status_check_uses_the_idp_entry_of_the_grant(test_env):
+    """XI13 review (XM12): two IdP entries can serve one issuer with different clients. The check sends the grant with the client of the entry that got it; another client would get `invalid_grant` for an accepted person."""
+    from claire.api.accounts_routes import idp_status
+    from claire.api.oidc import OidcInvalidGrantError
+
+    _set_trusted(test_env)
+    _erin, erin_id = _trusted_account(test_env, "entry-erin", "entry_erin")
+    github = _entry(id="github", type="github", display_name="GitHub Org", client_id="mock-github-client-id", issuer="", scopes=[])
+    second = _entry(id="second", display_name="Second client", client_id="client-B", trusted_signup=True)
+    _login_admin(test_env)
+    assert test_env.client.put("/api/admin/idp", json={"providers": [_entry(trusted_signup=True), second, github]}, headers=_SAME_ORIGIN).status_code == 200
+    auth_conn = auth_db.connect_auth_db(auth_db.auth_db_path(test_env.settings.data_dir))
+    try:
+        # The grant of this account came through the second entry.
+        auth_conn.execute("UPDATE idp_account_grants SET provider_id = 'second' WHERE account_id = ?", (erin_id,))
+        auth_conn.commit()
+    finally:
+        auth_conn.close()
+
+    used: list[str] = []
+
+    async def _refresh(self, refresh_token: str) -> dict[str, Any]:
+        used.append(self.provider.client_id)
+        if len(used) > 1:
+            raise OidcInvalidGrantError("refused")
+        return {"refresh_token": "next-token"}
+
+    import asyncio
+
+    with patch.object(OidcClient, "refresh", _refresh):
+        assert asyncio.run(idp_status.check_account(_status_ctx(test_env), erin_id)) == "ok"
+        grant = _grant(test_env, erin_id)
+        assert grant is not None and (grant.provider_id, grant.token) == ("second", "next-token")
+        assert asyncio.run(idp_status.check_account(_status_ctx(test_env), erin_id)) == "invalid_grant"
+    assert used == ["client-B", "client-B"]
+    assert _audit_details(test_env, "account.suspend_idp") == [{"provider": "second", "trigger": "scheduler"}]
+
+
+def test_status_check_of_a_github_account_and_other_links(test_env):
+    """XI13 review: the grant of an account created through a `github` entry is the access token of its sign-in, and GitHub 401 suspends. An account that the check suspended does not return through a link that is not its origin link."""
+    from claire.api.accounts_routes import idp_status
+    from claire.api.oidc import OidcInvalidGrantError
+
+    gh_id = _insert_member(test_env, "gh_created", 222222801)
+    auth_conn = auth_db.connect_auth_db(auth_db.auth_db_path(test_env.settings.data_dir))
+    try:
+        auth_db.link_account_identity(auth_conn, iss="https://github.com", sub="gh-origin", account_id=gh_id, provider_id="github", created_account=True)
+    finally:
+        auth_conn.close()
+
+    def _github_sign_in(sub: str):
+        async def _identity(self, *, code: str, redirect_uri: str) -> ExternalIdentity:
+            self.access_token = f"gho_token_of_{sub}"
+            return ExternalIdentity(iss="https://github.com", sub=sub)
+
+        client = TestClient(test_env.app, base_url=PUBLIC_URL)
+        with patch.object(GitHubAdapter, "create_authorization_url", return_value="https://github.com/login/oauth/authorize?state=s"):
+            assert client.get("/auth/oidc/github/start", follow_redirects=False).status_code == 302
+        state_conn = auth_db.connect_auth_db(auth_db.auth_db_path(test_env.settings.data_dir))
+        try:
+            state = str(state_conn.execute("SELECT state FROM oidc_states WHERE key = ?", (client.cookies.get("claire_oidc_state"),)).fetchone()["state"])
+        finally:
+            state_conn.close()
+        with patch.object(GitHubAdapter, "exchange_code_and_get_identity", _identity):
+            return client.get(f"/auth/oidc/github/callback?state={state}&code=c", follow_redirects=False)
+
+    import asyncio
+
+    assert _github_sign_in("gh-origin").status_code == 302
+    grant = _grant(test_env, gh_id)
+    assert grant is not None and (grant.token, grant.provider_id) == ("gho_token_of_gh-origin", "github")
+    with patch.object(GitHubAdapter, "check_access_token", new_callable=AsyncMock) as check:
+        assert asyncio.run(idp_status.check_account(_status_ctx(test_env), gh_id)) == "ok"
+    check.assert_awaited_once_with("gho_token_of_gh-origin")
+    with patch.object(GitHubAdapter, "check_access_token", new_callable=AsyncMock, side_effect=OidcInvalidGrantError("401")):
+        assert asyncio.run(idp_status.check_account(_status_ctx(test_env), gh_id)) == "invalid_grant"
+    assert _account_status(test_env, gh_id) == "suspended"
+    # The origin identity returns.
+    assert _github_sign_in("gh-origin").status_code == 302 and _account_status(test_env, gh_id) == "active"
+
+    # An account of the `google` entry with a second link to GitHub: after the suspension by the check, a GitHub sign-in is not the proof that the IdP of the account accepts the person.
+    _set_trusted(test_env)
+    _frank, frank_id = _trusted_account(test_env, "link-frank", "link_frank")
+    auth_conn = auth_db.connect_auth_db(auth_db.auth_db_path(test_env.settings.data_dir))
+    try:
+        auth_db.link_account_identity(auth_conn, iss="https://github.com", sub="gh-frank", account_id=frank_id, provider_id="github", created_account=False)
+    finally:
+        auth_conn.close()
+    assert _check_account(test_env, frank_id, OidcInvalidGrantError("refused")) == "invalid_grant"
+    resp = _github_sign_in("gh-frank")
+    assert resp.status_code == 403 and 'data-auth-message="account_not_active"' in resp.text
+    assert _account_status(test_env, frank_id) == "suspended"
+    grant = _grant(test_env, frank_id)
+    assert grant is not None and grant.token == "offline-refresh-token" and grant.suspended_by_idp_at is not None
+
+
+def test_status_check_runs_one_at_a_time_and_skips_an_idp_that_is_down(test_env):
+    """XI13 review (XM3, XA13): two checks of one account never use one refresh token together, the step-up stores its grant, and a cycle does not wait for each account of an IdP that does not answer."""
+    import asyncio
+
+    from claire.api.accounts_routes import idp_status
+    from claire.api.oidc import OidcTokenError
+
+    _set_trusted(test_env, reauth_max_age=0, reauth_session="same")
+    gina, gina_id = _trusted_account(test_env, "lock-gina", "lock_gina")
+    _hugo, hugo_id = _trusted_account(test_env, "lock-hugo", "lock_hugo")
+
+    # The step-up of an account created through the IdP stores the grant of that authorization.
+    state, _kwargs = _start_reauth(test_env, gina, "/account/security")
+    with patch.object(OidcClient, "exchange_code", new_callable=AsyncMock, return_value={"id_token": "x.y.z", "refresh_token": "grant-of-the-step-up", "scope": "openid offline_access"}), patch.object(OidcClient, "verify_id_token", new_callable=AsyncMock, return_value=ExternalIdentity(iss="https://accounts.google.com", sub="lock-gina", sid="s", auth_time=time.time())):
+        assert gina.get(f"/auth/oidc/google/callback?state={state}&code=c", follow_redirects=False).status_code == 303
+    grant = _grant(test_env, gina_id)
+    assert grant is not None and grant.token == "grant-of-the-step-up"
+
+    # Two checks at the same time (the scheduler and a logout token): the second one waits and uses the token that the first one stored.
+    seen: list[str] = []
+    running = 0
+    most = 0
+
+    async def _refresh(self, refresh_token: str) -> dict[str, Any]:
+        nonlocal running, most
+        running += 1
+        most = max(most, running)
+        seen.append(refresh_token)
+        await asyncio.sleep(0.05)
+        running -= 1
+        return {"refresh_token": f"rotated-{len(seen)}"}
+
+    async def _two_checks() -> list[str]:
+        ctx = _status_ctx(test_env)
+        return list(await asyncio.gather(idp_status.check_account(ctx, gina_id), idp_status.check_account(ctx, gina_id, trigger="logout_token")))
+
+    with patch.object(OidcClient, "refresh", _refresh):
+        assert asyncio.run(_two_checks()) == ["ok", "ok"]
+    assert most == 1 and seen == ["grant-of-the-step-up", "rotated-1"]
+
+    # The IdP does not answer: the cycle asks for the first account of the entry and leaves the other for the next cycle.
+    with patch.object(OidcClient, "refresh", new_callable=AsyncMock, side_effect=OidcTokenError("no route", code="network")) as refresh:
+        assert asyncio.run(idp_status.run_cycle(_status_ctx(test_env))) == {"error": 1, "skipped": 1}
+    assert refresh.await_count == 1
+    assert _account_status(test_env, gina_id) == "active" and _account_status(test_env, hugo_id) == "active"
+    with patch.object(OidcClient, "refresh", new_callable=AsyncMock, return_value={}) as refresh:
+        assert asyncio.run(idp_status.run_cycle(_status_ctx(test_env))) == {"ok": 2}
