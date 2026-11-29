@@ -72,7 +72,8 @@ docs/
 │   ├── API_HTTP_CONTRACT.md    # HTTP API 경로와 동작
 │   ├── COMMANDS.md             # 에이전트용 CLI 명령어 설명서 (전체 명령어 레퍼런스)
 │   ├── DATA_LIFECYCLE.md       # 원문 zstd 아티팩트, 소각·툼스톤·감사, 초점(focus) 저장
-│   ├── DEVELOPMENT_ENVIRONMENT.md # Contributor development environment: uv, CI gate, Docker stack, and devnet usage
+│   ├── DECISIONS.md            # 확정 아키텍처·플랫폼 결정 및 기각 대안 (Biome v2, Baseline 정책, ClaireApi, SSOT 포인터)
+│   ├── DEVELOPMENT_ENVIRONMENT.md # Contributor development environment: uv, Biome, CI gate, Docker stack, and devnet usage
 │   ├── DEVELOPMENT_NETWORK.md  # Two-server development network (claire-devnet, TLS, DNS, access proxy, tests)
 │   ├── DOCUMENT_FORMAT.md      # 문서 본문 형식(AsciiDoc)·AOT 렌더링·Markdown 내보내기
 │   ├── ENVIRONMENT_VARIABLES.md # 환경변수 설정 및 Pydantic 검증 매뉴얼
@@ -117,7 +118,7 @@ docs/
    - HTTP 경로는 [`API_HTTP_CONTRACT.md`](implementation/API_HTTP_CONTRACT.md), 인증 채널과 거부 규칙은 [`API_AND_MCP_GUIDE.md`](implementation/API_AND_MCP_GUIDE.md) §1, 기계 판독용 OpenAPI 사양은 [`openapi.yaml`](implementation/openapi.yaml)을 따릅니다.
    - SQLite DB 스키마 버전 및 마이그레이션 규칙은 [`SCHEMA_VERSIONING.md`](implementation/SCHEMA_VERSIONING.md), OAuth 2.1 인증·토큰 흐름은 [`API_AND_MCP_GUIDE.md`](implementation/API_AND_MCP_GUIDE.md) §2.5에 있습니다.
    - Fedify 사이드카 연합(ActivityPub 탐색, 내부 연합 API, 액터 키, 준비 검사, reverse proxy 규칙)은 [`FEDERATION.md`](implementation/FEDERATION.md)에 정의되어 있습니다.
-   - 지식 모델 표준 용어 및 코드 매핑은 [`GLOSSARY.md`](implementation/GLOSSARY.md), 공개 파이프라인 아키텍처는 [`PLAN.md`](implementation/PLAN.md)를 참조합니다.
+   - 지식 모델 표준 용어 및 코드 매핑은 [`GLOSSARY.md`](implementation/GLOSSARY.md), 공개 파이프라인 아키텍처는 [`PLAN.md`](implementation/PLAN.md), 확정된 플랫폼·도구·프론트엔드 결정은 [`DECISIONS.md`](implementation/DECISIONS.md)를 참조합니다.
    - 새로 설계하고 구현한 내용은 코드와 같은 커밋에서 이 디렉터리의 해당 문서에 기록합니다. 작업 전에 알아야 할 치명적이지 않은 제약, 보류 결정, 이미 실패하는 테스트는 [`IMPLEMENTATION_STATUS.md`](implementation/IMPLEMENTATION_STATUS.md)에 둡니다. 보안 문제는 문서에 적지 않습니다.
 
 2. **[`docs/design/`](design/)**
@@ -126,4 +127,4 @@ docs/
 
 ## 문서 정합성 검사
 
-`tests/test_docs_consistency.py`가 `README.md`, `docs/*.md`, `docs/implementation/*.md`를 검사합니다. 검사 항목은 상대 링크, 본문에 적힌 `src/`·`tests/` 등의 경로, 그리고 `ENVIRONMENT_VARIABLES.md`와 `Settings`의 변수 집합·기본값입니다. `design/`은 검사하지 않습니다.
+`tests/test_docs_consistency.py`가 `README.md`, `docs/*.md`, `docs/implementation/*.md`를 검사합니다. 검사 항목은 상대 링크(`tests/test_docs_consistency.py::test_relative_links_resolve`), 본문에 적힌 `src/`·`tests/`·`ops/`·`scripts/`·`e2e/` 경로(`tests/test_docs_consistency.py::test_code_paths_exist`), Python AST 심볼 포인터 `경로.py::심볼`(`tests/test_docs_consistency.py::test_symbol_pointers_resolve`), `docs/implementation/*.md`의 하드코딩 줄번호 금지(`tests/test_docs_consistency.py::test_no_hardcoded_line_numbers`), 그리고 `ENVIRONMENT_VARIABLES.md`와 `src/claire/core/config.py::Settings`의 변수 집합·기본값입니다. `design/`은 검사하지 않습니다.

@@ -50,6 +50,7 @@
   /* 라이트 기본(:root) + 다크 옵션([data-theme=dark]). 색은 전부 CSS 변수로 — vis 캔버스
      색만 JS(THEMES)로 따로 갱신(캔버스는 CSS 변수가 안 닿음). */
   :root{
+    color-scheme:light dark;
     --bg:#ffffff; --fg:#1f2328; --muted:#656d76; --bar-bg:#f6f8fa; --border:#d0d7de;
     --panel-bg:#f6f8fa; --docs-bg:#f6f8fa; --accent:#0969da; --accent2:#1a7f37;
     --chip-bg:#eaeef2; --hover:#eef1f4; --active:#ddf4ff; --net-bg:#ffffff;
@@ -61,7 +62,11 @@
     --proto:#7c3aed; --proto-bg:#f5f3ff; --ok:#1a7f37; --ok-bg:#dafbe1;
     --detail-width:360px;
   }
+  [data-theme="light"]{
+    color-scheme:light;
+  }
   [data-theme="dark"]{
+    color-scheme:dark;
     --bg:#0e1116; --fg:#d7dbe0; --muted:#8b949e; --bar-bg:#161b22; --border:#2a2f37;
     --panel-bg:#10151c; --docs-bg:#10151c; --accent:#58a6ff; --accent2:#7ee787;
     --chip-bg:#1f2937; --hover:#161b22; --active:#1f2937; --net-bg:#0e1116;
@@ -88,6 +93,12 @@
 }
 
 button, input, select, textarea { font-family: inherit; }
+
+@media (forced-colors: active) {
+  button, input, select, textarea { border: 1px solid ButtonBorder; }
+  .card, .console-subcard { border: 1px solid CanvasText; }
+  :focus-visible { outline: 2px solid Highlight; }
+}
 
 /* Line icons for all pages (static/js/icons.js; docs/design/HOME_OVERVIEW_AND_CONTEXT_PANEL_DESIGN.md, HD4). The stroke is the text color of the parent. */
 .lineicon{width:16px;height:16px;flex:none;fill:none;stroke:currentColor;stroke-width:1.4;stroke-linecap:round;stroke-linejoin:round;vertical-align:middle}

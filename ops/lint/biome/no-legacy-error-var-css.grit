@@ -1,0 +1,7 @@
+language css;
+
+CssFunction(name=$n, items=$items) as $f where {
+  $n <: `var`,
+  $items <: contains `--error`,
+  register_diagnostic(span = $f, message = "Legacy CSS variable var(--error) is forbidden; use var(--danger) instead.", severity = "error")
+}

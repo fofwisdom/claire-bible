@@ -1,6 +1,8 @@
 # HTTP API 경로
 
-이 문서는 서버가 지금 제공하는 HTTP 경로와 그 동작을 적는다. 접근 규칙의 정본은 `src/claire/api/security.py`의 `ROUTE_POLICY`다. 인증 채널, 스코프, 거부 규칙, 요청 크기 제한은 [API_AND_MCP_GUIDE.md](API_AND_MCP_GUIDE.md) §1에 있다.
+이 문서는 서버가 지금 제공하는 HTTP 경로와 그 동작을 적는다. 접근 규칙의 정본은 `src/claire/api/security.py::ROUTE_POLICY`(및 `/api/v1/*` 메타데이터 `src/claire/api/v1/router.py::V1_ROUTE_SPECS`, 앱 조립 `src/claire/api/server.py::create_app`)다. 인증 채널, 스코프, 거부 규칙, 요청 크기 제한은 [API_AND_MCP_GUIDE.md](API_AND_MCP_GUIDE.md) §1에 있다.
+
+- **[코드] 프론트엔드 엔드포인트 레지스트리 (`ClaireApi`)**: 브라우저 스크립트(`reader.js`, `syndication_live.js`, `shared_ui.js`, `i18n.js`)의 핵심 API 호출은 `src/bible/static/js/api_endpoints.js`의 `window.ClaireApi`(`ENDPOINTS`, `KB_PATHS`, `url()`, `priorityOf()`, `buildSignal()`, `request()`)를 단일 정본으로 사용한다. 모든 등록 경로는 `src/claire/api/server.py::create_app`의 실제 Starlette 라우트와 일치하며, 백그라운드 요청(`kb.documentSeen`, `system.stats`, `kb.stats`, `admin.mcpTelemetry`)은 비표준 `importance` 대신 `priority: "low"`를 사용한다([`DECISIONS.md`](DECISIONS.md) §5, `tests/test_frontend_api_contract.py`, `e2e/frontend_platform_contracts.spec.js`, `ops/lint/biome/`).
 
 ## 1. 기본 엔드포인트
 

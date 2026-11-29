@@ -147,6 +147,7 @@ def directory_head_markup(request: Request) -> str:
     return (
         f'<script id="claire-i18n-catalog" type="application/json">{catalog_json}</script>\n'
         '<script src="/static/js/i18n.js" defer></script>\n'
+        '<script src="/static/js/api_endpoints.js" defer></script>\n'
         '<link rel="stylesheet" href="/static/css/theme.css"/>\n'
         '<link rel="stylesheet" href="/static/css/shared_ui.css"/>\n'
         '<script src="/static/js/icons.js" defer></script>\n'

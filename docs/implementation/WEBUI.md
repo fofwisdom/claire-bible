@@ -8,6 +8,7 @@ This document tells how the web workspace works now. The design principles are i
 - Graph engine (layout, renderer, input, camera): [`GRAPH_ENGINE.md`](GRAPH_ENGINE.md).
 - Interface language and catalogs: [`I18N.md`](I18N.md).
 - Routes and fields: [`API_HTTP_CONTRACT.md`](API_HTTP_CONTRACT.md), [`openapi.yaml`](openapi.yaml).
+- Platform and tooling decisions (Biome v2, Baseline policy, `ClaireApi`, no `dompurify`/`input-switch-polyfill`): [`DECISIONS.md`](DECISIONS.md).
 - Terms (목록, 문맥 패널, and others): [`GLOSSARY.md`](GLOSSARY.md).
 
 ---
@@ -21,12 +22,15 @@ This document tells how the web workspace works now. The design principles are i
 | `src/bible/templates/partials/common_cmdpalette.html` | Shared `<dialog id="cmdpalette" closedby="any">` markup rendered on every page. |
 | `src/bible/templates/partials/common_ingest_modals.html` | Shared centered modal dialogs `#modal-ingest`, `#modal-reingest`, and `#modal-regen`. |
 | `src/bible/templates/index.html` | Markup of the workspace: expandable common chrome markers, list pane, center views, context panel, `#modal-dedup` / `#modal-purge`, bottom bar. |
+| `src/bible/static/css/theme.css` | Shared design tokens (`--bg`, `--fg`, `--danger`, etc.), `color-scheme` declarations (`light dark`, `light`, `dark`), and `@media (forced-colors: active)` border/focus fallbacks. |
 | `src/bible/static/css/appbar.css` | Shared rules of the application bar, popover menus (`#pop-ingest-menu`, `#pop-hamburger-menu`), command palette dialog, and `.claire-dialog` modals. |
 | `src/bible/static/css/workspace.css` | Grid, list pane, context panel, home view, ingest cockpit, narrow screens. |
 | `src/bible/static/css/reader.css` | Reader text and the entity mark highlight. |
 | `src/bible/static/css/local_graph.css` | Shared styles for the inline radial local graph SVG (`.ctx-local-graph`) and hover dimming/highlighting across Workspace and Silvercord. |
 | `src/bible/static/css/silvercord.css` | Styles for the unified Silvercord document shell: sticky top bar, mobile bottom bar, `hidden="until-found"` tab panels, anchor-positioned tab underline, desktop `360px` graph column, mobile modal `<dialog>` bottom sheet, and Opinions prototype. |
 | `src/bible/static/js/appbar.js` | Shared `ClaireAppBar`: theme toggle, `closedBy` backdrop close fallback, native popover & fallback toggle controller, `#palettetrigger` binder. |
+| `src/bible/static/js/api_endpoints.js` | Classic IIFE `window.ClaireApi` endpoint registry (`ENDPOINTS`, `KB_PATHS`, `url()`, `priorityOf()`, `buildSignal()`, `request()`), loaded right after `i18n.js` and before `shared_ui.js`. |
+| `src/bible/static/js/shared_ui.js` | Shared `ClaireUi` primitives (`request()` with `priority`/`signal`/`timeoutMs` and `"timeout"` vs `"aborted"` mapping, `yieldToMain()`, and `role="switch"` fallback for `input[type="checkbox"][switch]`). |
 | `src/bible/static/js/ingest_dialogs.js` | Shared `ClaireIngestDialogs`: dropdown dispatcher for `[data-ingest-cmd]` (`ingest`, `reingest`, `regen`) and unified modal controllers. |
 | `src/bible/static/js/local_graph.js` | Shared `ClaireLocalGraph`: `renderSvg()`, `bindInteractions()`, `setEntityHoverHighlight()`, and `clearEntityHoverHighlight()` used by both Workspace (`app.js`) and Silvercord (`silvercord.js`). |
 | `src/bible/static/js/silvercord.js` | Unified Silvercord shell controller: `본문`/`의견` switching with scroll preservation and `#srail` sync, lazy `GET /silvercord/{token}/graph` fetch, desktop/mobile pull-out graph panel, CSS Custom Highlight API body entity marks, Entity Detail drill-down, and ActivityPub `의견` visual prototype. |
@@ -42,7 +46,7 @@ This document tells how the web workspace works now. The design principles are i
 | `src/claire/api/accounts_routes/pipeline.py` | Shared Gemini Neon JSON serializer (`build_pipeline_view_data`, `render_pipeline_mount_html`) and `/support/pipeline` section builder (`support_pipeline_body`). |
 | `src/claire/api/templates/console_shell.html` | Shared shell template for `/account/*`, `/settings/*`, `/admin/*`, and `/moderation/*` (Section 11). |
 | `src/claire/api/templates/public_about.html` | Public `/about` page template hosting the shared Gemini Neon pipeline mount, KPI grid, philosophy cards, and supported sources table. |
-| `src/bible/web/pages.py` | Builds the workspace, `/syndication`, and Silvercord standalone bundles with `src/bible/web/chrome.py` and gives pure slot-filling helpers (`localize_page`, `render_graph_page`, `render_syndication_page`, `render_shared_page`). |
+| `src/bible/web/pages.py` | Builds the workspace, `/syndication`, and Silvercord standalone bundles (`src/bible/web/pages.py::_build_standalone_graph_html`, `src/bible/web/pages.py::_build_standalone_shared_html`, `src/bible/web/pages.py::_build_standalone_syndication_html`, bundling `api_endpoints.js` right after `i18n.js` before `shared_ui.js`) with `src/bible/web/chrome.py` and pure slot-filling helpers (`src/bible/web/pages.py::localize_page`, `src/bible/web/pages.py::render_graph_page`, `src/bible/web/pages.py::render_syndication_page`, `src/bible/web/pages.py::render_shared_page`). |
 | `src/bible/templates/share.html` | Markup of the unified Silvercord document page (`/silvercord/{token}`): header bar, `본문` and `의견` panels, mobile bottom bar, `#sc-desktop-aside`, `#sc-mobile-dialog`, `#sc-graph-panel-template`, `#srail`, and `#sttmodal`. |
 | `src/claire_bible/web/pages.py` | Loads settings, themes, and locale data ([`I18N.md`](I18N.md) §4) into `render_graph_html`, `render_syndication_html`, and `shared_html`. |
 
@@ -257,12 +261,21 @@ Each row calls a function that exists. `/syndication` loads the same module with
 
 | Kind | Test |
 | :--- | :--- |
-| End-to-end | `e2e/workspace.spec.js` (home view, document context, local graph, entity marks, palette, narrow screens), `e2e/silvercord_rendering.spec.js` (public KB parity, `/workspace` entry, desktop pull-out graph, mobile bottom bar & modal `<dialog>`, Opinions prototype, private `link_access=1` isolation), `e2e/app_bar.spec.js`, `e2e/ingest_queue_panel.spec.js` (Ingest Queue quick panel Option A/C, unified 4-cell slot meter, retry, theme & mobile parity), `e2e/line_icons.spec.js`, `e2e/workspace_i18n.spec.js`, `e2e/console_ui_consistency.spec.js` (unified console card/button/heading styles, switch controls, sticky TOC, and responsive layout across `/account/*`, `/settings/*`, `/admin/*`, and `/moderation/*`), `e2e/account_area.spec.js` (account area paths, old path redirects, administrator WebMCP page) |
+| End-to-end | `e2e/workspace.spec.js` (home view, document context, local graph, entity marks, palette, narrow screens), `e2e/silvercord_rendering.spec.js` (public KB parity, `/workspace` entry, desktop pull-out graph, mobile bottom bar & modal `<dialog>`, Opinions prototype, private `link_access=1` isolation), `e2e/app_bar.spec.js`, `e2e/ingest_queue_panel.spec.js` (Ingest Queue quick panel Option A/C, unified 4-cell slot meter, retry, theme & mobile parity), `e2e/line_icons.spec.js`, `e2e/workspace_i18n.spec.js`, `e2e/console_ui_consistency.spec.js` (unified console card/button/heading styles, switch controls, sticky TOC, and responsive layout across `/account/*`, `/settings/*`, `/admin/*`, and `/moderation/*`), `e2e/frontend_platform_contracts.spec.js` (`<meta name="color-scheme">`, computed `colorScheme`, `window.ClaireApi`, `window.ClaireUi.yieldToMain`, and `role="switch"` on console switches), `e2e/account_area.spec.js` (account area paths, old path redirects, administrator WebMCP page) |
 | Markers and runtime | `tests/test_graphview.py`, `tests/test_graphview_runtime.py`, `tests/test_silvercord_rendering.py` |
+| Frontend static lint & platform contracts | `tests/test_biome_lint.py` (`biome.json` and `ops/lint/biome/` GritQL rules over `src/bible/static/js` and `src/bible/static/css`, invoked in `scripts/ci.sh` via `scripts/install_biome.sh`), `tests/test_frontend_api_contract.py` (`ClaireApi` route registry against `src/claire/api/server.py::create_app`, `ClaireUi.yieldToMain`, `timeoutMs`/`TimeoutError`, template and `src/bible/web/pages.py` bundle order) |
 | Console UI contract | `tests/test_console_ui_contract.py` (Python builder unit tests, route-level shell and non-nested card contract checks, non-admin CL11 isolation, static JS and partial guardrails) |
 | Active jobs | `tests/test_active_job_slots.py`, `tests/test_active_jobs_theme_isolation.py` |
 
 Tests that fail before a change: [`IMPLEMENTATION_STATUS.md`](IMPLEMENTATION_STATUS.md) §3.
+
+### 10.1 Browser Policy & Frontend Platform Contracts
+
+- **[code] [decision]** Following [`PRINCIPLES.md`](../PRINCIPLES.md) G2 and [`DECISIONS.md`](DECISIONS.md), the UI targets Baseline Widely Available features without external polyfills, bundlers, or `node_modules`:
+  - **Color scheme & high contrast**: Templates declare `<meta name="color-scheme" content="light dark"/>` and `src/bible/static/css/theme.css` sets `color-scheme` on `:root`, `[data-theme="light"]`, and `[data-theme="dark"]` plus `@media (forced-colors: active)` border and `:focus-visible` fallbacks.
+  - **Progressive enhancements**: `src/bible/static/js/shared_ui.js` adds `role="switch"` on `input[type="checkbox"][switch]` when `!("switch" in HTMLInputElement.prototype)`, provides `ClaireUi.yieldToMain()` (`scheduler.yield()` with `setTimeout(..., 0)` fallback), and supports `priority`, `signal`, and `timeoutMs` (`AbortSignal.timeout()` / `AbortSignal.any()` with `"timeout"` vs `"aborted"` mapping).
+  - **Safe DOM & static hygiene**: Scripts avoid `innerHTML = ""` (prefer `replaceChildren()` / `textContent`), `eval()`, `document.write()`, deprecated `fetch` `importance`, legacy `var(--error)`, and `color-mix(in oklch, ...)`, enforced by `biome.json` and `ops/lint/biome/`.
+  - **Canonical endpoint registry**: `src/bible/static/js/api_endpoints.js` (`window.ClaireApi`) is loaded after `i18n.js` and before `shared_ui.js` across templates (`console_shell.html`, `index.html`, `syndication.html`, `share.html`, `public_home.html`, `public_kb.html`, `src/claire/api/public_kb_routes.py::render_public_kb_page`) and `src/bible/web/pages.py` standalone bundles.
 
 ---
 

@@ -913,8 +913,8 @@
 
   function mountGraphPanel() {
     var tmpl = document.getElementById("sc-graph-panel-template");
-    desktopAside.innerHTML = "";
-    mobileDialog.innerHTML = "";
+    desktopAside.replaceChildren();
+    mobileDialog.replaceChildren();
     if (!state.graphOpen || !tmpl) return;
 
     var host = currentHost();
@@ -980,8 +980,8 @@
     document.body.classList.remove("sc-graph-open");
     document.body.classList.remove("sc-dialog-open");
     if (mobileDialog.open) mobileDialog.close();
-    desktopAside.innerHTML = "";
-    mobileDialog.innerHTML = "";
+    desktopAside.replaceChildren();
+    mobileDialog.replaceChildren();
     clearUnifiedHover();
     syncRailVisibility();
   }

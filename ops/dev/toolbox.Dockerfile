@@ -43,6 +43,18 @@ RUN pip install --no-cache-dir uv
 
 COPY --from=deno-bin /deno /usr/local/bin/deno
 
+ARG BIOME_VERSION=2.6.9
+RUN arch="$(dpkg --print-architecture)" \
+    && case "$arch" in \
+        arm64) biome_arch="arm64"; biome_sha256="df2dc6a7c8c0d094512e96e03318154d7412d7b405bc34dcf09a4508357cfdee" ;; \
+        am"d"64) biome_arch="x64"; biome_sha256="5409e32eb17b47e0d1d9bbf213b749eba1f9c35d8b18fbd2ee55971157918a57" ;; \
+        *) echo "Unsupported architecture: $arch" >&2; exit 1 ;; \
+    esac \
+    && curl -fsSL "https://github.com/biomejs/biome/releases/download/%40biomejs/biome%40${BIOME_VERSION}/biome-linux-${biome_arch}" -o /usr/local/bin/biome \
+    && echo "${biome_sha256}  /usr/local/bin/biome" | sha256sum -c - \
+    && chmod +x /usr/local/bin/biome \
+    && biome --version
+
 # Layer 1 (lockfiles): Python dependencies (all extras and dev group) into /opt/claire-venv.
 WORKDIR /tmp/claire-deps
 COPY pyproject.toml uv.lock README.md ./

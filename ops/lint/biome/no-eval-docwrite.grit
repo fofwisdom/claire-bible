@@ -1,0 +1,10 @@
+language js;
+
+or {
+  `eval($...)` as $call where {
+    register_diagnostic(span = $call, message = "Avoid eval(); use safe structured parsing or explicit dispatch.", severity = "error")
+  },
+  `document.write($...)` as $call where {
+    register_diagnostic(span = $call, message = "Avoid document.write(); use DOM APIs instead.", severity = "error")
+  }
+}

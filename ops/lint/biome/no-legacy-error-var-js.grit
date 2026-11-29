@@ -1,0 +1,9 @@
+language js;
+
+or {
+  JsStringLiteralExpression() as $s,
+  JsTemplateChunkElement() as $s
+} where {
+  $s <: r".*var\(\s*--error\s*[,)].*",
+  register_diagnostic(span = $s, message = "Legacy CSS variable var(--error) is forbidden in JS; use var(--danger) instead.", severity = "error")
+}

@@ -86,7 +86,7 @@
     var source = document.getElementById("public-home-recent-data");
     var recent = [];
     try { recent = (source && JSON.parse(source.textContent).recent) || []; } catch (e) { recent = []; }
-    if (!recent.length) { host.innerHTML = ""; return; }
+    if (!recent.length) { host.replaceChildren(); return; }
     host.innerHTML = '<section class="obs-recent-section" aria-labelledby="home-recent-h2">' +
       '<div class="obs-section-head"><h2 id="home-recent-h2">' + ui().icon("globe") + "<span>" + esc(t("kb.pub.recent_title")) + "</span></h2></div>" +
       '<ul class="obs-recent-list">' + recent.map(function (it) {

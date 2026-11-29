@@ -240,7 +240,8 @@
         pwInput.setAttribute("aria-invalid", "false");
         // POST /api/auth/reauth takes the password of the account as a string.
         var payload = { password: pwInput.value };
-        return fetch("/api/auth/reauth", {
+        var reauthUrl = root.ClaireApi && typeof root.ClaireApi.url === "function" ? root.ClaireApi.url("auth.reauth") : "/api/auth/reauth";
+        return fetch(reauthUrl, {
           method: "POST",
           credentials: "same-origin",
           headers: { "Accept": "application/json", "Content-Type": "application/json" },
@@ -276,19 +277,85 @@
     });
   }
 
+  function makeTimeoutReason() {
+    if (typeof DOMException === "function") {
+      return new DOMException("The operation timed out.", "TimeoutError");
+    }
+    var err = new Error("The operation timed out.");
+    err.name = "TimeoutError";
+    return err;
+  }
+
+  function buildRequestSignal(userSignal, timeoutMs) {
+    if (root.ClaireApi && typeof root.ClaireApi.buildSignal === "function") {
+      return root.ClaireApi.buildSignal(userSignal, timeoutMs);
+    }
+    var timeoutSignal = undefined;
+    if (typeof timeoutMs === "number" && Number.isFinite(timeoutMs) && timeoutMs > 0) {
+      if (typeof AbortSignal !== "undefined" && typeof AbortSignal.timeout === "function") {
+        timeoutSignal = AbortSignal.timeout(timeoutMs);
+      } else if (typeof AbortController !== "undefined") {
+        var controller = new AbortController();
+        var timer = setTimeout(function () { controller.abort(makeTimeoutReason()); }, timeoutMs);
+        if (timer && typeof timer.unref === "function") timer.unref();
+        timeoutSignal = controller.signal;
+      }
+    }
+    if (userSignal && timeoutSignal) {
+      if (typeof AbortSignal !== "undefined" && typeof AbortSignal.any === "function") {
+        return AbortSignal.any([userSignal, timeoutSignal]);
+      }
+      if (typeof AbortController !== "undefined") {
+        var combined = new AbortController();
+        var forwardAbort = function (source) {
+          if (!combined.signal.aborted) combined.abort(source.reason);
+        };
+        if (userSignal.aborted) forwardAbort(userSignal);
+        else if (timeoutSignal.aborted) forwardAbort(timeoutSignal);
+        else {
+          userSignal.addEventListener("abort", function () { forwardAbort(userSignal); }, { once: true });
+          timeoutSignal.addEventListener("abort", function () { forwardAbort(timeoutSignal); }, { once: true });
+        }
+        return combined.signal;
+      }
+    }
+    return timeoutSignal || userSignal || undefined;
+  }
+
+  function classifyRequestError(err, signal) {
+    if (err && err.name === "TimeoutError") return "timeout";
+    if (signal && signal.aborted && signal.reason && signal.reason.name === "TimeoutError") return "timeout";
+    if (err && err.name === "AbortError") return "aborted";
+    if (signal && signal.aborted) return "aborted";
+    return "network_error";
+  }
+
   function request(url, opts) {
     var options = opts || {};
     var headers = Object.assign({ "Accept": "application/json" }, options.headers || {});
     var init = {
       method: options.method || "GET",
-      credentials: "same-origin",
+      credentials: options.credentials || "same-origin",
       headers: headers
     };
+    if (options.priority !== undefined) {
+      init.priority = options.priority;
+    }
+    if (options.cache !== undefined) {
+      init.cache = options.cache;
+    }
+    if (options.keepalive !== undefined) {
+      init.keepalive = Boolean(options.keepalive);
+    }
+    var signal = buildRequestSignal(options.signal, options.timeoutMs);
+    if (signal) {
+      init.signal = signal;
+    }
     if (options.body !== undefined) {
       if (typeof options.body === "string") {
         init.body = options.body;
       } else {
-        headers["Content-Type"] = "application/json";
+        headers["Content-Type"] = headers["Content-Type"] || "application/json";
         init.body = JSON.stringify(options.body);
       }
     }
@@ -308,8 +375,17 @@
           error: !resp.ok ? ((data && (data.error || data.detail)) || ("HTTP " + resp.status)) : null
         };
       });
-    }).catch(function () {
-      return { ok: false, status: 0, data: null, error: "network_error" };
+    }).catch(function (err) {
+      return { ok: false, status: 0, data: null, error: classifyRequestError(err, signal) };
+    });
+  }
+
+  function yieldToMain() {
+    if ("scheduler" in root && root.scheduler && typeof root.scheduler.yield === "function") {
+      return root.scheduler.yield();
+    }
+    return new Promise(function (resolve) {
+      setTimeout(resolve, 0);
     });
   }
 
@@ -536,12 +612,23 @@
     });
   }
 
+  function enhanceSwitches(rootNode) {
+    if (typeof HTMLInputElement === "undefined" || ("switch" in HTMLInputElement.prototype)) return;
+    var scope = rootNode || document;
+    scope.querySelectorAll('input[type="checkbox"][switch]').forEach(function (el) {
+      if (!el.hasAttribute("role")) {
+        el.setAttribute("role", "switch");
+      }
+    });
+  }
+
   function enhance(rootNode) {
     var scope = rootNode || document;
     hydrateIcons(scope);
     enhanceTabs(scope);
     enhanceMenus(scope);
     enhanceValidation(scope);
+    enhanceSwitches(scope);
   }
 
   function renderChips(opts) {
@@ -636,8 +723,10 @@
     openDialog: openDialog,
     stepUp: stepUp,
     request: request,
+    yieldToMain: yieldToMain,
     errorText: errorText,
     enhance: enhance,
+    enhanceSwitches: enhanceSwitches,
     renderChips: renderChips,
     renderTabs: renderTabs,
     renderTable: renderTable,

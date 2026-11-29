@@ -24,6 +24,52 @@ function readerApiUrl(path) {
   return cleanPath;
 }
 
+function readerKbBase() {
+  if (typeof apiUrl === 'function') return apiUrl('');
+  if (typeof window !== 'undefined' && typeof window.apiUrl === 'function') return window.apiUrl('');
+  var meta = typeof document !== 'undefined' ? document.querySelector('meta[name="claire-api-base"]') : null;
+  var base = meta ? meta.getAttribute('content') : '';
+  if (base && !base.startsWith('__')) return base;
+  return '';
+}
+
+function readerApiEndpoint(key, query) {
+  if (typeof window !== 'undefined' && window.ClaireApi && typeof window.ClaireApi.url === 'function') {
+    return window.ClaireApi.url(key, null, query, { kbBase: readerKbBase() });
+  }
+  var fallbackPaths = {
+    'kb.document': 'document',
+    'kb.documentSeen': 'document/seen',
+    'kb.documentTitle': 'document/title',
+    'kb.share': 'share',
+    'kb.documentPresentation': 'document/presentation',
+    'kb.documentPresentationGenerate': 'document/presentation/generate'
+  };
+  var resolved = readerApiUrl(fallbackPaths[key] || '');
+  if (query) {
+    var sp = new URLSearchParams();
+    Object.keys(query).forEach(function (qKey) {
+      if (query[qKey] !== null && query[qKey] !== undefined) sp.set(qKey, String(query[qKey]));
+    });
+    var qs = sp.toString();
+    if (qs) resolved += (resolved.indexOf('?') === -1 ? '?' : '&') + qs;
+  }
+  return resolved;
+}
+
+function setReaderTitle(titleText, sourceType) {
+  var rtitleEl = document.getElementById('rtitle');
+  if (!rtitleEl) return;
+  rtitleEl.textContent = titleText;
+  if (sourceType) {
+    var metaSpan = document.createElement('span');
+    metaSpan.className = 'rmeta';
+    metaSpan.textContent = sourceType;
+    rtitleEl.appendChild(document.createTextNode(' '));
+    rtitleEl.appendChild(metaSpan);
+  }
+}
+
 // 목록 설명 줄수(0/2/4) — 브라우저에 기억. 문서 많아지면 제목/설명이 height 를 너무
 // 차지한다는 피드백(사용자 지적) → #docs 에 lc0/lc4 클래스로 CSS line-clamp 토글(기본 2줄).
 let descLines = 0;
@@ -230,8 +276,10 @@ function handleReaderKey(e){
 async function markDocumentSeen(docId){
   if(!canWrite()) return;
   try{
-    const r=await fetch(readerApiUrl('document/seen'),{method:'POST',headers:{'Content-Type':'application/json'},
-      body:JSON.stringify({id:docId})});
+    const priority = (typeof window !== 'undefined' && window.ClaireApi && typeof window.ClaireApi.priorityOf === 'function') ? window.ClaireApi.priorityOf('kb.documentSeen') : 'low';
+    const fetchOpts = {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({id:docId})};
+    if(priority) fetchOpts.priority = priority;
+    const r=await fetch(readerApiEndpoint('kb.documentSeen'),fetchOpts);
     if(r.status===401||r.status===404){ expireWriteAccess(); return; }
     if(!r.ok) return;
     const dc=allDocs && allDocs.find(d=>d.id===docId);
@@ -388,10 +436,10 @@ function openReader(docId, pushHist=true){
   if(typeof contextPinned !== 'undefined') contextPinned = false;
   readerReturnFocus=document.activeElement;
   readerReturnDocId=docId;
-  const sb=document.getElementById('sharebox'); if(sb){ sb.className='sharebox'; sb.innerHTML=''; }  // 이전 공유링크 닫기
+  const sb=document.getElementById('sharebox'); if(sb){ sb.className='sharebox'; sb.replaceChildren(); }  // 이전 공유링크 닫기
   applyReadFS();   // 저장된 글자 크기 적용
   document.getElementById('rtitle').textContent=rtr("ws.reader.loading");
-  document.getElementById('rbody').innerHTML='';
+  document.getElementById('rbody').replaceChildren();
   if(panel) panel.innerHTML='<p class=hint>' + rtr("ws.reader.loading") + '</p>';
   const r=document.getElementById('reader');
   r.setAttribute('aria-hidden','false');
@@ -418,7 +466,7 @@ function openReader(docId, pushHist=true){
       if(!ids.length) resetGraphCamera(); else cameraToNodes(ids);
     }});
   }
-  fetch(readerApiUrl('document?id=' + encodeURIComponent(docId))).then(x=>x.json()).then(dc=>{
+  fetch(readerApiEndpoint('kb.document', { id: docId })).then(x=>x.json()).then(dc=>{
     if(!dc || dc.error){
       document.getElementById('rbody').innerHTML='<p class=hint>' + rtr("ws.reader.not_found") + '</p>';
       r.setAttribute('aria-busy','false');
@@ -741,8 +789,7 @@ function renderReader(dc){
   } else {
     document.title = rtr('reader.doc_title');
   }
-  document.getElementById('rtitle').innerHTML = esc(dc.title||rtr("home.recent.untitled"))
-    + (dc.source_type?' <span class=rmeta>'+esc(dc.source_type)+'</span>':'');
+  setReaderTitle(dc.title||rtr("home.recent.untitled"), dc.source_type);
   let h='';
 
   // Heatmap Matrix 대조 배너 검사 (확인할 때까지 표시)
@@ -837,7 +884,7 @@ function updateReaderRail(){
   const headingEls = rbody.querySelectorAll('.rsection, .doc-content h1, .doc-content h2, .doc-content h3, .doc-content h4');
   if(headingEls.length <= 1){
     _rClsRem(rail, 'visible');
-    diamonds.innerHTML = '';
+    diamonds.replaceChildren();
     curRailHeadings = [];
     return;
   }
@@ -887,7 +934,7 @@ function updateReaderRail(){
 
   computeRailPositions();
 
-  diamonds.innerHTML = '';
+  diamonds.replaceChildren();
   curRailHeadings.forEach((item, idx) => {
     const marker = document.createElement('div');
     marker.className = 'cb-diamond-marker cb-marker-' + item.tag;
@@ -1076,7 +1123,7 @@ function openSttReader(docId){
   if(curReaderDocData && (!docId || curReaderDocData.id === docId) && (curReaderDocData.stt_transcript || curReaderDocData.transcript_segments)){
     _render(curReaderDocData);
   } else {
-    fetch(readerApiUrl('document?id=' + encodeURIComponent(did))).then(r=>r.json()).then(dc=>{
+    fetch(readerApiEndpoint('kb.document', { id: did })).then(r=>r.json()).then(dc=>{
       _render(dc);
     }).catch(e=>{
       alert(rtr('reader.stt.load_failed', { error: e }));
@@ -1289,7 +1336,7 @@ async function editDocTitle(){
   if(newTitle === null) return;
   const trimmed = newTitle.trim();
   try{
-    const r = await fetch(readerApiUrl('document/title'), {
+    const r = await fetch(readerApiEndpoint('kb.documentTitle'), {
       method: 'POST',
       headers: {'Content-Type': 'application/json'},
       body: JSON.stringify({id: curReaderDoc, title: trimmed})
@@ -1307,8 +1354,7 @@ async function editDocTitle(){
     const d = await r.json();
     const updatedTitle = d.title || rtr("home.recent.untitled");
     if(curReaderDocData) curReaderDocData.title = d.title;
-    document.getElementById('rtitle').innerHTML = esc(updatedTitle)
-      + (curReaderDocData && curReaderDocData.source_type ? ' <span class=rmeta>' + esc(curReaderDocData.source_type) + '</span>' : '');
+    setReaderTitle(updatedTitle, curReaderDocData ? curReaderDocData.source_type : '');
     const dc = allDocs && allDocs.find(x => x.id === curReaderDoc);
     if(dc){
       dc.title = d.title;
@@ -1324,7 +1370,7 @@ async function shareDoc(){
   if(!sb) return;
   sb.className='sharebox on'; sb.innerHTML='<span class=pt>' + rtr("reader.share.making") + '</span>';
   try{
-    const r=await fetch(readerApiUrl('share'),{method:'POST',headers:{'Content-Type':'application/json'},
+    const r=await fetch(readerApiEndpoint('kb.share'),{method:'POST',headers:{'Content-Type':'application/json'},
       body:JSON.stringify({doc_id:curReaderDoc})});
     if(r.status===401||r.status===404){
       if(typeof canWrite === 'function' && canWrite()){
@@ -1380,7 +1426,7 @@ function updatePresentationView(docId){
   const sharebox = document.getElementById('presentation-sharebox');
   if(!wrap || !frame) return;
 
-  if(sharebox){ sharebox.className = 'sharebox'; sharebox.innerHTML = ''; }
+  if(sharebox){ sharebox.className = 'sharebox'; sharebox.replaceChildren(); }
 
   if(typeof isPresentationEnabledForActiveTheme === 'function' && !isPresentationEnabledForActiveTheme()){
     if(titleEl) titleEl.textContent = rtr("reader.pres.off_title");
@@ -1589,7 +1635,7 @@ async function presentationShare(){
   sb.className = 'sharebox on';
   sb.innerHTML = '<span class="pt">' + rtr("reader.share.making") + '</span>';
   try{
-    const r = await fetch(readerApiUrl('share'), {
+    const r = await fetch(readerApiEndpoint('kb.share'), {
       method: 'POST',
       headers: {'Content-Type': 'application/json'},
       body: JSON.stringify({doc_id: targetId})
@@ -1713,7 +1759,7 @@ async function generatePresentationForCurrentDoc(){
   const startTime = Date.now();
 
   try {
-    const res = await fetch(readerApiUrl('document/presentation/generate?id=' + encodeURIComponent(targetId) + '&wait=false'), { method: 'POST' });
+    const res = await fetch(readerApiEndpoint('kb.documentPresentationGenerate', { id: targetId, wait: 'false' }), { method: 'POST' });
     const data = await res.json().catch(() => ({}));
 
     if(res.status === 200 && data.status === 'ready'){
@@ -1739,7 +1785,7 @@ async function generatePresentationForCurrentDoc(){
         }
 
         try {
-          const pollRes = await fetch(readerApiUrl('document/presentation?id=' + encodeURIComponent(targetId)));
+          const pollRes = await fetch(readerApiEndpoint('kb.documentPresentation', { id: targetId }));
           if(presPollTargetId !== targetId) return;
           if(!pollRes.ok){
             presPollTimer = setTimeout(pollStep, 2500);

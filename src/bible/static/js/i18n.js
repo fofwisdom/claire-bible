@@ -50,7 +50,8 @@
 
   // POST /api/locale: sets or clears the claire_locale cookie. For an owner session the server also stores the choice on the account. locale: 'en', 'ko', or null / '' for automatic negotiation. Resolves to the response body; rejects with an Error whose message is the server error code.
   function setLocale(locale) {
-    return fetch('/api/locale', {
+    var localeUrl = (global.ClaireApi && typeof global.ClaireApi.url === 'function') ? global.ClaireApi.url('system.locale') : '/api/locale';
+    return fetch(localeUrl, {
       method: 'POST',
       credentials: 'same-origin',
       headers: { 'Content-Type': 'application/json' },

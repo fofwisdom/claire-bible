@@ -1,0 +1,9 @@
+language js;
+
+or {
+  JsStringLiteralExpression() as $s,
+  JsTemplateChunkElement() as $s
+} where {
+  $s <: r".*\bclaire-switch\b.*",
+  register_diagnostic(span = $s, message = "Legacy .claire-switch class is forbidden in JS; use native input[type='checkbox'][switch].", severity = "error")
+}
