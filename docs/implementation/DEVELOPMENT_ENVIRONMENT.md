@@ -13,6 +13,7 @@ This document describes the development tools and commands that exist in the rep
 | Workflow | Required Tools | Notes |
 | :--- | :--- | :--- |
 | Local `uv` development and CI | `uv`, Git, Bash | `uv` installs Python 3.15.2 automatically when it is not on the host |
+| Frontend static lint (optional locally, required with `CB_REQUIRE_BIOME=1`) | Biome v2 standalone binary (`scripts/install_biome.sh`) | Installs `.tools/biome` (`x64`/`arm64`); no root `package.json` or `node_modules` ([`DECISIONS.md`](DECISIONS.md) §1) |
 | Sidecar tests (optional locally) | Deno `2.9.8` | Runs `sidecar/fedify/` tests; skipped in `scripts/ci.sh` when `deno` is absent |
 | Contributor toolbox (`./cb-manuscript dev toolbox`), Docker E2E, single-server stack, and `devnet` | Docker Engine 24+ with Compose v2.24.4+, Git, Bash, Python 3.11+ (stdlib only) | No `uv`, Deno, Node.js, Playwright, LLM API key, or administrator rights are required (`CLAIRE_PROVIDER=mock`) |
 
@@ -40,17 +41,19 @@ This document describes the development tools and commands that exist in the rep
 
 ## 3. Checks, Tests, and CI
 
-1. **Full CI gate (`scripts/ci.sh`).** Run all five checks before you push:
+1. **Full CI gate (`scripts/ci.sh`).** Run all checks before you push:
    ```bash
-   bash ./scripts/ci.sh
+   bash scripts/install_biome.sh        # Optional locally once to populate .tools/biome
+   CB_REQUIRE_BIOME=1 bash ./scripts/ci.sh
    ```
-   `scripts/ci.sh` checks: (1) Bash and Python 3.15.2 syntax, (2) Compose configuration and sidecar mount rules in `docker-compose.yml` and `docker-compose.dev.yml`, (3) `deno task test` in `sidecar/fedify/` when `deno` is installed, (4) `uv lock --check` and `uv run ty check`, and (5) `pytest`.
+   `scripts/ci.sh` checks: (1) Bash and Python 3.15.2 syntax, (2) Compose configuration and sidecar mount rules in `docker-compose.yml` and `docker-compose.dev.yml`, (3) `deno task test` in `sidecar/fedify/` when `deno` is installed, (4) Biome v2 static lint over `src/bible/static/js` and `src/bible/static/css` (`biome.json`, GritQL rules in `ops/lint/biome/`, skipped if missing unless `CB_REQUIRE_BIOME=1`), (5) `uv lock --check` and `uv run ty check`, and (6) `pytest` (including `tests/test_biome_lint.py`, `tests/test_frontend_api_contract.py`, and `tests/test_docs_consistency.py`).
 2. **Targeted tests, type check, and `.env` isolation (`CLAIRE_IGNORE_DOTENV`).**
    ```bash
    uv run pytest tests/test_devnet.py
+   uv run pytest tests/test_biome_lint.py tests/test_frontend_api_contract.py tests/test_docs_consistency.py
    uv run ty check
    ```
-   `tests/conftest.py` sets `CLAIRE_IGNORE_DOTENV=1` so `Settings` (`src/claire/core/config.py`) ignores the checkout `.env` file unless a test overrides `_env_file` explicitly (F9). The standalone toolbox image and `scripts/e2e.sh` Docker back end also set `CLAIRE_IGNORE_DOTENV=1`. `tests/test_toolbox_and_e2e_runner.py` verifies this isolation and ensures tracked Git files contain no personal home paths outside its allow list.
+   `tests/conftest.py` sets `CLAIRE_IGNORE_DOTENV=1` so `src/claire/core/config.py::Settings` ignores the checkout `.env` file unless a test overrides `_env_file` explicitly (F9). The standalone toolbox image and `scripts/e2e.sh` Docker back end also set `CLAIRE_IGNORE_DOTENV=1`. `tests/test_toolbox_and_e2e_runner.py` verifies this isolation and ensures tracked Git files contain no personal home paths outside its allow list. `tests/test_docs_consistency.py::test_symbol_pointers_resolve` and `tests/test_docs_consistency.py::test_no_hardcoded_line_numbers` enforce AST `path::Symbol` pointers and ban hardcoded line numbers in `docs/implementation/*.md`.
 3. **Sidecar tests.**
    ```bash
    (cd sidecar/fedify && deno task test)
@@ -94,7 +97,7 @@ Use `./cb-manuscript dev toolbox` (`ops/toolbox.py`) to run checks and tests ins
 ./cb-manuscript dev toolbox --network <name> pytest …        # Attach the toolbox to a Docker network (for DrFed/Garage)
 ```
 
-`ops/dev/toolbox.Dockerfile` pre-installs Python 3.15.2 with all `uv.lock` extras (`/opt/claire-venv`), Deno 2.9.8 with cached sidecar dependencies (`/opt/deno-cache`), Node.js + Playwright + Chromium (`/opt/claire-e2e/node_modules`, `/opt/ms-playwright`), Docker CLI + Compose plugin, Ruby/Asciidoctor, and `ffmpeg`. `ops/toolbox.py` mounts the repository at `/src`, runs as the host `uid:gid` with `--memory 4g --memory-swap 4g`, sets `TMPDIR=/tmp`, `HOME=/tmp`, and `CLAIRE_IGNORE_DOTENV=1`, and never touches the checkout `.venv` or `node_modules` under `e2e/`.
+`ops/dev/toolbox.Dockerfile` pre-installs Python 3.15.2 with all `uv.lock` extras (`/opt/claire-venv`), Deno 2.9.8 with cached sidecar dependencies (`/opt/deno-cache`), the pinned multi-arch Biome v2 binary (`/usr/local/bin/biome` via `dpkg --print-architecture` `amd64`/`arm64`), Node.js + Playwright + Chromium (`/opt/claire-e2e/node_modules`, `/opt/ms-playwright`), Docker CLI + Compose plugin, Ruby/Asciidoctor, and `ffmpeg`. `ops/toolbox.py::run_toolbox` mounts the repository at `/src`, runs as the host `uid:gid` with `--memory 4g --memory-swap 4g`, sets `TMPDIR=/tmp`, `HOME=/tmp`, and `CLAIRE_IGNORE_DOTENV=1`, and never touches the checkout `.venv` or `node_modules` under `e2e/`.
 
 ### Two-Server Development Network (`devnet`)
 

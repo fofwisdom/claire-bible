@@ -95,12 +95,23 @@
 - 집행: `tests/test_ui_line_icons.py`
 - 현황: 예외는 테마 아이콘(소유자가 고르는 데이터, 기본값 📚·📁), 발행 글 인용 템플릿 기본값, 설계 시각 프로토타입(`src/claire/api/templates/prototype/`)이다. OAuth 승인 화면(`api/oauth.py`)과 텔레그램 봇 메시지는 검사 범위 밖이다. 근거 설계: [`design/HOME_OVERVIEW_AND_CONTEXT_PANEL_DESIGN.md`](design/HOME_OVERVIEW_AND_CONTEXT_PANEL_DESIGN.md) HD4
 
+**G2. 웹 UI는 Baseline Widely Available을 기준으로 삼고, 외부 폴리필·번들러·`node_modules`를 추가하지 않는다.** Newly/Limited 기능(`input[switch]`, `popover`, `closedby`, `scheduler.yield()`, `AbortSignal.timeout()`/`any()`, `CSS.highlights`, CSS Anchor Positioning 등)은 기능 탐지 기반 경량 폴백이나 점진 향상으로만 쓴다.
+- 스위치: `input[type="checkbox"][switch]`는 순수 CSS(`src/bible/static/css/console_ui.css`)로 그리고, 미지원 브라우저에는 `role="switch"` 점진 향상(`src/bible/static/js/shared_ui.js`)만 붙인다(`input-switch-polyfill` 등 외부 패키지 추가 금지).
+- 비신뢰 HTML: 서버 측 `nh3` 정제(`src/claire/api/usercontent.py`, `src/claire/accounts/user_home.py`, `src/claire/federation/notes.py`)를 우선하고, 클라이언트 DOM 조작은 `textContent`와 `replaceChildren()`을 쓴다(`innerHTML = ""`·`document.write`·`eval` 금지, 선제적 `dompurify` 추가 금지).
+- 색상 및 고대비: `color-scheme`과 `@media (forced-colors: active)`(`src/bible/static/css/theme.css`)를 유지하며 레거시 `var(--error)`나 `color-mix(in oklch, ...)`를 쓰지 않는다.
+- 집행: `biome.json`, `ops/lint/biome/`, `tests/test_biome_lint.py`, `tests/test_frontend_api_contract.py`, `tests/test_console_ui_contract.py`, `e2e/frontend_platform_contracts.spec.js` · 결정 기록: [`DECISIONS.md`](implementation/DECISIONS.md)
+
 ## F. 문서
 
 **F1. 현재 상태를 말하는 문장은 검증할 수 있는 문서에만 쓴다.** 현재 구현은 `implementation/` 문서에 쓰고 확인 기준 커밋을 적는다. 근거는 `[코드]`(소스 확인), `[실측]`(측정, 조건 포함), `[결정]`(소유자 방침), `[미검증]`으로 구분한다. 견본: [`GRAPH_ENGINE.md`](implementation/GRAPH_ENGINE.md)
 - 집행: `tests/test_docs_consistency.py`(링크, 코드 경로, 환경변수 집합과 기본값)
 
 **F2. `design/`은 의도와 이유, `implementation/`은 지금 있는 것을 말한다.** 기준은 [`AGENTS.md`](../AGENTS.md)다. 구현 상태가 바뀌면 설계 문서의 상태 줄도 함께 고치고, 구현된 아키텍처는 `implementation/`에 둔다. 구조를 바꾸는 커밋은 해당 구현 문서도 함께 고친다.
+
+**F3. 구현 문서는 코드가 정본인 목록·시그니처·줄번호를 복제하지 않고 `경로::심볼` 포인터와 개념·불변식·함정만 기록한다.**
+- 이유: 줄번호나 전체 시그니처 사본은 코드가 바뀔 때마다 어긋나며, 코드 자체와 AST가 유일한 정본(SSOT)이다.
+- 규칙: Python 심볼 참조는 `` `경로.py::심볼` `` 형태를 쓰고, `docs/implementation/*.md`에는 백틱 `파일:줄번호` 참조나 `#L<줄번호>` 소스 링크를 두지 않는다.
+- 집행: `tests/test_docs_consistency.py::test_symbol_pointers_resolve`, `tests/test_docs_consistency.py::test_no_hardcoded_line_numbers` · 결정 기록: [`DECISIONS.md`](implementation/DECISIONS.md)
 
 ---
 
