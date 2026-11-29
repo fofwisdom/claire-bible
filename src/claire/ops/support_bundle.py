@@ -1592,6 +1592,57 @@ def create_support_bundle(
                     json.dumps(active_ingest_snapshot, ensure_ascii=False, indent=2).encode("utf-8"),
                 )
 
+                # 5-2b. SQLite write-lock health & rendition jobs summary
+                from ..store import document_renditions as renditions_store
+                from ..store import rendition_jobs as rj_store
+                from ..store.telemetry import summarize_db_lock_health
+
+                db_lock_health = summarize_db_lock_health(data_dir)
+                _add_tar_bytes(
+                    tar,
+                    f"{root_arcname}/diagnostics/db_lock_health.json",
+                    json.dumps(sanitize_sensitive_data(db_lock_health), ensure_ascii=False, indent=2, default=str).encode("utf-8"),
+                )
+                rendition_jobs_report: dict[str, Any] = {"by_kb": {}, "failed_recent": []}
+                try:
+                    rj_db = Path(s.db_file)
+                    if rj_db.is_file():
+                        rj_conn = dbm.connect_existing(rj_db, readonly=True)
+                        try:
+                            if rj_store._table_exists(rj_conn):
+                                for r in rj_conn.execute(
+                                    "SELECT kb_id, status, COUNT(*) FROM rendition_jobs GROUP BY kb_id, status"
+                                ):
+                                    rendition_jobs_report["by_kb"].setdefault(str(r[0]), {})[str(r[1])] = int(r[2])
+                                for r in rj_conn.execute(
+                                    "SELECT id, kb_id, document_id, parent_inbox_id, template, status, error, attempts, updated_at "
+                                    "FROM rendition_jobs WHERE status = 'error' AND COALESCE(updated_at, created_at, 0) >= ? "
+                                    "ORDER BY updated_at DESC LIMIT 100",
+                                    (cutoff_epoch,),
+                                ):
+                                    rendition_jobs_report["failed_recent"].append(
+                                        {
+                                            "rendition_job_id": r[0],
+                                            "kb_id": r[1],
+                                            "document_id": r[2],
+                                            "parent_inbox_id": r[3],
+                                            "template": r[4],
+                                            "status": r[5],
+                                            "error": (r[6] or "")[:1000],
+                                            "attempts": r[7],
+                                            "updated_at": r[8],
+                                        }
+                                    )
+                        finally:
+                            rj_conn.close()
+                except Exception as exc:  # noqa: BLE001
+                    rendition_jobs_report["error"] = f"{type(exc).__name__}: {exc}"
+                _add_tar_bytes(
+                    tar,
+                    f"{root_arcname}/pipeline/rendition_jobs_summary.json",
+                    json.dumps(sanitize_sensitive_data(rendition_jobs_report), ensure_ascii=False, indent=2, default=str).encode("utf-8"),
+                )
+
                 # 5-3. Subsystems that came after format 3: services, runtime configuration, federation, client.db, auth.db, worker queues, shared knowledge bases (support_bundle_services.py).
                 from . import support_bundle_notifications as notification_collectors
                 from . import host_runtime
@@ -1690,6 +1741,8 @@ def create_support_bundle(
                     doc_entities: list[Any] = []
                     doc_relations: list[Any] = []
                     doc_proposals: list[dict[str, Any]] = []
+                    doc_renditions: list[dict[str, Any]] = []
+                    doc_rendition_jobs: list[dict[str, Any]] = []
                     inbox_map: dict[tuple[str, int], dict[str, Any]] = {}
 
                     for matched in target_inbox_matches:
@@ -1723,6 +1776,36 @@ def create_support_bundle(
                             doc_entities = dbm.document_entities(conn, target_doc_id)
                             doc_relations = dbm.document_relations(conn, target_doc_id)
                             doc_proposals = dbm.document_proposals(conn, target_doc_id)
+                            doc_renditions = [
+                                {
+                                    "template": r.template,
+                                    "is_primary": bool(r.is_primary),
+                                    "format": r.format,
+                                    "updated_at": r.updated_at,
+                                }
+                                for r in renditions_store.list_renditions(conn, target_doc_id, target_kb_id)
+                            ]
+                            doc_rendition_jobs = (
+                                [
+                                    {
+                                        "id": int(r[0]),
+                                        "parent_inbox_id": r[1],
+                                        "template": r[2],
+                                        "status": r[3],
+                                        "error": (r[4] or "")[:1000],
+                                        "attempts": int(r[5] or 0),
+                                        "created_at": r[6],
+                                        "updated_at": r[7],
+                                    }
+                                    for r in conn.execute(
+                                        "SELECT id, parent_inbox_id, template, status, error, attempts, created_at, updated_at "
+                                        "FROM rendition_jobs WHERE kb_id = ? AND document_id = ? ORDER BY updated_at DESC, id DESC LIMIT 20",
+                                        (target_kb_id, target_doc_id),
+                                    )
+                                ]
+                                if rj_store._table_exists(conn)
+                                else []
+                            )
                         finally:
                             conn.close()
 
@@ -1819,6 +1902,8 @@ def create_support_bundle(
                         "shares": shares_data,
                         "extractions": extractions_data,
                         "latest_summary": latest_summary,
+                        "renditions": doc_renditions,
+                        "rendition_jobs": doc_rendition_jobs,
                         "graph_stats": {
                             "entities_count": len(doc_entities),
                             "relations_count": len(doc_relations),

@@ -71,7 +71,29 @@ CREATE INDEX IF NOT EXISTS idx_mcp_time ON mcp_telemetry(timestamp);
 CREATE INDEX IF NOT EXISTS idx_mcp_client ON mcp_telemetry(client_id);
 CREATE INDEX IF NOT EXISTS idx_mcp_tool ON mcp_telemetry(tool_name);
 CREATE INDEX IF NOT EXISTS idx_mcp_status ON mcp_telemetry(status);
+
+CREATE TABLE IF NOT EXISTS db_lock_telemetry (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    timestamp REAL NOT NULL,
+    db_name TEXT NOT NULL,
+    operation TEXT NOT NULL,
+    outcome TEXT NOT NULL,
+    attempts INTEGER NOT NULL DEFAULT 1,
+    wait_ms INTEGER NOT NULL DEFAULT 0,
+    error_message TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_db_lock_time ON db_lock_telemetry(timestamp);
+CREATE INDEX IF NOT EXISTS idx_db_lock_outcome ON db_lock_telemetry(outcome);
 """
+
+DB_LOCK_THRESHOLDS: dict[str, int] = {
+    "watch_failures_24h": 1,
+    "watch_retries_24h": 5,
+    "watch_slow_waits_24h": 5,
+    "action_failures_24h": 3,
+    "action_retries_24h": 20,
+    "action_p95_wait_ms_24h": 2000,
+}
 
 
 
@@ -664,7 +686,8 @@ def prune_old_telemetry(data_dir: Path | str | None, retention_days: int = 14) -
         try:
             cur1 = conn.execute("DELETE FROM provider_telemetry WHERE timestamp < ?", (cutoff,))
             cur2 = conn.execute("DELETE FROM mcp_telemetry WHERE timestamp < ?", (cutoff,))
-            deleted = cur1.rowcount + cur2.rowcount
+            cur3 = conn.execute("DELETE FROM db_lock_telemetry WHERE timestamp < ?", (cutoff,))
+            deleted = cur1.rowcount + cur2.rowcount + cur3.rowcount
             conn.commit()
             return deleted
         finally:
@@ -809,4 +832,144 @@ def clean_expired_support_bundles(
         return expired_paths
     finally:
         conn.close()
+
+
+def record_db_lock_event(
+    data_dir: Path | str | None,
+    *,
+    db_name: str = "claire.db",
+    operation: str = "db_write",
+    outcome: str = "retried_ok",
+    attempts: int = 1,
+    wait_ms: int = 0,
+    error_message: str | None = None,
+    timestamp: float | None = None,
+) -> None:
+    """Record one SQLite write-lock contention event into ``telemetry.db`` (fire-and-forget)."""
+    if data_dir is None:
+        return
+    from ..core.secret_scrub import scrub_text
+
+    ts = time.time() if timestamp is None else float(timestamp)
+    db_path = get_telemetry_db_path(data_dir)
+    safe_err = scrub_text(error_message)[:500] if error_message else None
+    try:
+        conn = connect_telemetry(db_path)
+        try:
+            conn.execute(
+                "INSERT INTO db_lock_telemetry (timestamp, db_name, operation, outcome, attempts, wait_ms, error_message) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (ts, str(db_name or "claire.db")[:64], str(operation or "db_write")[:128], str(outcome or "retried_ok")[:32], max(1, int(attempts)), max(0, int(wait_ms)), safe_err),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("Failed to record db_lock_telemetry: %s", exc)
+
+
+def summarize_db_lock_health(
+    data_dir: Path | str | None,
+    *,
+    window_hours: int = 24,
+    now: float | None = None,
+    recent_limit: int = 10,
+) -> dict[str, Any]:
+    """Summarize SQLite lock contention metrics and return scaling verdict."""
+    cur_now = time.time() if now is None else float(now)
+    win_h = max(1, int(window_hours))
+    cutoff_24h = cur_now - win_h * 3600.0
+    cutoff_7d = cur_now - 7 * 86400.0
+    metrics = {
+        "retries_24h": 0,
+        "failures_24h": 0,
+        "slow_waits_24h": 0,
+        "max_wait_ms_24h": 0,
+        "p95_wait_ms_24h": 0,
+        "retries_7d": 0,
+        "failures_7d": 0,
+    }
+    recent_events: list[dict[str, Any]] = []
+    db_path = get_telemetry_db_path(data_dir)
+    if data_dir is not None and db_path.is_file():
+        try:
+            conn = connect_telemetry(db_path)
+            try:
+                rows_24h = conn.execute(
+                    "SELECT outcome, wait_ms FROM db_lock_telemetry WHERE timestamp >= ?",
+                    (cutoff_24h,),
+                ).fetchall()
+                waits: list[int] = []
+                for row in rows_24h:
+                    outcome = str(row["outcome"] or "")
+                    wait_val = max(0, int(row["wait_ms"] or 0))
+                    waits.append(wait_val)
+                    if outcome == "retried_ok":
+                        metrics["retries_24h"] += 1
+                    elif outcome == "lock_failed":
+                        metrics["failures_24h"] += 1
+                    if outcome == "slow_wait" or wait_val >= 500:
+                        metrics["slow_waits_24h"] += 1
+                if waits:
+                    waits.sort()
+                    metrics["max_wait_ms_24h"] = waits[-1]
+                    p95_idx = min(len(waits) - 1, int((len(waits) - 1) * 0.95))
+                    metrics["p95_wait_ms_24h"] = waits[p95_idx]
+
+                row_7d = conn.execute(
+                    "SELECT "
+                    "COALESCE(SUM(CASE WHEN outcome='retried_ok' THEN 1 ELSE 0 END), 0) AS retries_7d, "
+                    "COALESCE(SUM(CASE WHEN outcome='lock_failed' THEN 1 ELSE 0 END), 0) AS failures_7d "
+                    "FROM db_lock_telemetry WHERE timestamp >= ?",
+                    (cutoff_7d,),
+                ).fetchone()
+                if row_7d is not None:
+                    metrics["retries_7d"] = int(row_7d["retries_7d"] or 0)
+                    metrics["failures_7d"] = int(row_7d["failures_7d"] or 0)
+
+                recent_rows = conn.execute(
+                    "SELECT timestamp, db_name, operation, outcome, attempts, wait_ms, error_message "
+                    "FROM db_lock_telemetry ORDER BY timestamp DESC, id DESC LIMIT ?",
+                    (max(1, int(recent_limit)),),
+                ).fetchall()
+                from ..core.secret_scrub import scrub_text
+
+                for r in recent_rows:
+                    recent_events.append(
+                        {
+                            "timestamp": float(r["timestamp"]),
+                            "db_name": str(r["db_name"]),
+                            "operation": str(r["operation"]),
+                            "outcome": str(r["outcome"]),
+                            "attempts": int(r["attempts"] or 1),
+                            "wait_ms": int(r["wait_ms"] or 0),
+                            "error_message": scrub_text(r["error_message"]) if r["error_message"] else None,
+                        }
+                    )
+            finally:
+                conn.close()
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("Failed to summarize db_lock_telemetry: %s", exc)
+
+    status = "healthy"
+    if (
+        metrics["failures_24h"] >= DB_LOCK_THRESHOLDS["action_failures_24h"]
+        or metrics["retries_24h"] >= DB_LOCK_THRESHOLDS["action_retries_24h"]
+        or metrics["p95_wait_ms_24h"] >= DB_LOCK_THRESHOLDS["action_p95_wait_ms_24h"]
+    ):
+        status = "action_recommended"
+    elif (
+        metrics["failures_24h"] >= DB_LOCK_THRESHOLDS["watch_failures_24h"]
+        or metrics["retries_24h"] >= DB_LOCK_THRESHOLDS["watch_retries_24h"]
+        or metrics["slow_waits_24h"] >= DB_LOCK_THRESHOLDS["watch_slow_waits_24h"]
+    ):
+        status = "watch"
+
+    return {
+        "status": status,
+        "window_hours": win_h,
+        "metrics": metrics,
+        "thresholds": dict(DB_LOCK_THRESHOLDS),
+        "recent_events": recent_events,
+    }
+
 

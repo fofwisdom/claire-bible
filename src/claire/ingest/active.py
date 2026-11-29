@@ -381,6 +381,8 @@ def active_job(
     source: str = "web",
     account_id: int | None = None,
     inbox_id: int | None = None,
+    rendition_job_id: int | None = None,
+    template: str | None = None,
 ) -> Iterator[JobHandle]:
     """멀티 슬롯 활성 작업 컨텍스트 관리자.
 
@@ -418,6 +420,10 @@ def active_job(
         except Exception:
             pass
     now = time.time()
+    is_rendition = kind == "rendition"
+    default_msg = (
+        f"{template} 정리본 생성 중…" if (is_rendition and template) else "원문 분석 및 엔티티 대조 준비 중…"
+    )
     state = {
         "active": True,
         "job_id": job_id,
@@ -428,11 +434,13 @@ def active_job(
         "theme_label": theme_label,
         "account_id": account_id,
         "inbox_id": inbox_id,
+        "rendition_job_id": rendition_job_id,
+        "template": template,
         "doc_id": doc_id,
         "title": short_title,
-        "stage": "init",
-        "stages": ["fetch", "extract", "resolve", "detail", "done"],
-        "msg": "원문 분석 및 엔티티 대조 준비 중…",
+        "stage": "detail" if is_rendition else "init",
+        "stages": ["detail", "done"] if is_rendition else ["fetch", "extract", "resolve", "detail", "done"],
+        "msg": default_msg,
         "heatmap_matrix": None,
         "started_at": now,
         "updated_at": now,

@@ -12,6 +12,7 @@
 from __future__ import annotations
 
 import asyncio
+from pathlib import Path
 from typing import Any
 
 from starlette.requests import Request
@@ -365,6 +366,178 @@ def _render_server_html(
     return f"{mode_section}{readiness_section}{legacy_section}{tier_section}{invites_policy_section}"
 
 
+def _db_lock_health_snapshot(settings: Any) -> dict[str, Any]:
+    """Collect SQLite write-lock contention metrics and live ingest queue counts."""
+    from ...ingest import active as active_ingest
+    from ...store import db as dbm
+    from ...store import rendition_jobs as rj_store
+    from ...store import telemetry
+
+    summary = telemetry.summarize_db_lock_health(settings.data_dir)
+    active_slots = 0
+    try:
+        active_slots = sum(1 for job in active_ingest.get_active_jobs(settings.data_dir) if job.get("active"))
+    except Exception:  # noqa: BLE001
+        active_slots = 0
+
+    queued_inbox = 0
+    queued_renditions = 0
+    waiting_parent_renditions = 0
+    db_file = Path(settings.db_file)
+    if db_file.is_file():
+        conn = None
+        try:
+            conn = dbm.connect_existing(db_file, readonly=True)
+            row = conn.execute("SELECT COUNT(*) FROM raw_inbox WHERE status = 'queued'").fetchone()
+            queued_inbox = int(row[0] or 0) if row else 0
+            if rj_store._table_exists(conn):
+                rj_rows = conn.execute(
+                    "SELECT status, COUNT(*) AS cnt FROM rendition_jobs WHERE status IN ('queued', 'waiting_parent') GROUP BY status"
+                ).fetchall()
+                for r in rj_rows:
+                    if r["status"] == "queued":
+                        queued_renditions = int(r["cnt"] or 0)
+                    elif r["status"] == "waiting_parent":
+                        waiting_parent_renditions = int(r["cnt"] or 0)
+        except Exception:  # noqa: BLE001
+            pass
+        finally:
+            if conn is not None:
+                conn.close()
+
+    return {
+        **summary,
+        "live_queue": {
+            "active_slots": active_slots,
+            "max_slots": active_ingest._MAX_EXPENSIVE_JOBS,
+            "queued_inbox": queued_inbox,
+            "queued_renditions": queued_renditions,
+            "waiting_parent_renditions": waiting_parent_renditions,
+        },
+    }
+
+
+def _render_db_health_section(health: dict[str, Any]) -> str:
+    """Render the Admin Server SQLite write-lock monitoring card using console_ui builders."""
+    from datetime import datetime, timezone
+
+    status = str(health.get("status") or "healthy")
+    if status not in {"healthy", "watch", "action_recommended"}:
+        status = "healthy"
+    metrics = health.get("metrics") or {}
+    thresholds = health.get("thresholds") or {}
+    live_queue = health.get("live_queue") or {}
+    recent_events = health.get("recent_events") or []
+
+    status_tone_map = {"healthy": "ok", "watch": "warn", "action_recommended": "danger"}
+    notice_tone_map = {"healthy": "info", "watch": "warn", "action_recommended": "danger"}
+    status_pill = console_pill(
+        t(f"console.admin.server.db_health.status.{status}"),
+        tone=status_tone_map[status],
+        attrs={"data-db-lock-status": status},
+    )
+    notice_html = console_notice(
+        escape(
+            t(
+                f"console.admin.server.db_health.guidance.{status}",
+                watch_retries=thresholds.get("watch_retries_24h", 3),
+                watch_slow=thresholds.get("watch_slow_waits_24h", 5),
+                action_retries=thresholds.get("action_retries_24h", 15),
+                action_p95=thresholds.get("action_p95_wait_ms_24h", 1500),
+            )
+        ),
+        tone=notice_tone_map[status],
+        attrs={"data-db-lock-guidance": status},
+    )
+
+    kv_html = console_kv(
+        [
+            {
+                "label": t("console.admin.server.db_health.kv.active_slots"),
+                "value": f'{int(live_queue.get("active_slots", 0))} / {int(live_queue.get("max_slots", 4))}',
+                "attrs": {"data-db-lock-metric": "active_slots"},
+            },
+            {
+                "label": t("console.admin.server.db_health.kv.queued"),
+                "value": t(
+                    "console.admin.server.db_health.kv.queued_fmt",
+                    inbox=int(live_queue.get("queued_inbox", 0)),
+                    renditions=int(live_queue.get("queued_renditions", 0)),
+                    waiting=int(live_queue.get("waiting_parent_renditions", 0)),
+                ),
+                "attrs": {"data-db-lock-metric": "queued"},
+            },
+            {
+                "label": t("console.admin.server.db_health.kv.retries"),
+                "value": f'{int(metrics.get("retries_24h", 0))} / {int(metrics.get("retries_7d", 0))}',
+                "attrs": {"data-db-lock-metric": "retries"},
+            },
+            {
+                "label": t("console.admin.server.db_health.kv.failures"),
+                "value": f'{int(metrics.get("failures_24h", 0))} / {int(metrics.get("failures_7d", 0))}',
+                "attrs": {"data-db-lock-metric": "failures"},
+            },
+            {
+                "label": t("console.admin.server.db_health.kv.slow_waits"),
+                "value": str(int(metrics.get("slow_waits_24h", 0))),
+                "attrs": {"data-db-lock-metric": "slow_waits"},
+            },
+            {
+                "label": t("console.admin.server.db_health.kv.latency"),
+                "value": f'{int(metrics.get("p95_wait_ms_24h", 0))} ms / {int(metrics.get("max_wait_ms_24h", 0))} ms',
+                "attrs": {"data-db-lock-metric": "latency"},
+            },
+        ]
+    )
+
+    outcome_tones = {"lock_failed": "danger", "retried_ok": "warn", "slow_wait": "neutral"}
+    if recent_events:
+        row_parts: list[str] = []
+        for ev in recent_events:
+            ts_val = float(ev.get("timestamp") or 0)
+            ts_str = datetime.fromtimestamp(ts_val, tz=timezone.utc).strftime("%Y-%m-%d %H:%M:%SZ") if ts_val else "-"
+            outcome = str(ev.get("outcome") or "slow_wait")
+            outcome_label = t(f"console.admin.server.db_health.outcome.{outcome}") if outcome in outcome_tones else outcome
+            outcome_pill = console_pill(outcome_label, tone=outcome_tones.get(outcome, "neutral"))
+            db_op = f'{ev.get("db_name") or "claire.db"} · {ev.get("operation") or "-"}'
+            wait_attempts = f'{int(ev.get("wait_ms") or 0)} ms ({int(ev.get("attempts") or 1)}x)'
+            err_text = str(ev.get("error_message") or "-")
+            row_parts.append(
+                "<tr>"
+                f'<td class="pref-mono">{escape(ts_str)}</td>'
+                f"<td><code class=\"pref-mono\">{escape(db_op)}</code></td>"
+                f"<td>{outcome_pill}</td>"
+                f'<td class="pref-mono">{escape(wait_attempts)}</td>'
+                f"<td>{escape(err_text)}</td>"
+                "</tr>"
+            )
+        rows_html = "".join(row_parts)
+    else:
+        rows_html = f'<tr><td colspan="5" style="color:var(--muted);text-align:center;">{escape(t("console.admin.server.db_health.events_empty"))}</td></tr>'
+
+    table_html = console_table(
+        [
+            t("console.admin.server.db_health.col.time"),
+            t("console.admin.server.db_health.col.operation"),
+            t("console.admin.server.db_health.col.outcome"),
+            t("console.admin.server.db_health.col.wait"),
+            t("console.admin.server.db_health.col.error"),
+        ],
+        rows_html,
+        tbody_id="server-db-lock-events-tbody",
+    )
+
+    return console_card(
+        escape(t("console.admin.server.db_health.title")),
+        notice_html + kv_html + table_html,
+        id="server-db-health",
+        icon="pulse",
+        badge_html=status_pill,
+        hint_html=escape(t("console.admin.server.db_health.hint")),
+        aria_label=t("console.admin.server.db_health.label"),
+    )
+
+
 def _server_languages_state(conn: Any) -> dict[str, Any]:
     """The server default language and the number of accounts that follow it or have an own list."""
     follow, own = conn.execute("SELECT SUM(preferred_languages IS NULL), SUM(preferred_languages IS NOT NULL) FROM accounts").fetchone()
@@ -424,7 +597,8 @@ def routes(ctx: AccountsContext) -> list[Route]:
             )
             # The server default language comes after the server mode: it applies to each account that has no own list.
             mode_end = body_html.index("</section>") + len("</section>")
-            body_html = body_html[:mode_end] + _server_languages_card(languages_state) + body_html[mode_end:]
+            db_health = _db_lock_health_snapshot(settings)
+            body_html = body_html[:mode_end] + _server_languages_card(languages_state) + _render_db_health_section(db_health) + body_html[mode_end:]
             extra_scripts = (
                 '<script src="/static/js/server_mode.js" defer></script>\n'
                 '<script src="/static/js/server_tier.js" defer></script>\n'
@@ -466,6 +640,7 @@ def routes(ctx: AccountsContext) -> list[Route]:
                     },
                     "legacy_hosts": [_legacy_host_to_dict(h) for h in hosts],
                     "member_invites_enabled": store.member_invites_enabled(),
+                    "db_lock_health": _db_lock_health_snapshot(settings),
                 }
             finally:
                 conn.close()

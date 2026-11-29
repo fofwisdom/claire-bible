@@ -248,6 +248,7 @@ def create_app(
     s = settings or get_settings()
     # 프로바이더 오류 문자열에 섞인 키가 로그에 남지 않게 한다(§11.3).
     install_log_scrubber()
+    dbm.set_telemetry_data_dir(s.data_dir)
     # Schema migration과 WAL 설정은 요청마다 반복하지 않고 프로세스 시작 시 한 번만 한다.
     conn = dbm.connect(s.db_file)
     try:
@@ -636,7 +637,10 @@ def create_app(
 
     def _reserve_expensive_job() -> None:
         nonlocal active_expensive_jobs
-        if active_expensive_jobs >= _MAX_EXPENSIVE_JOBS:
+        from ..ingest.queue_manager import get_queue_coordinator
+
+        coord_active = get_queue_coordinator(s.data_dir).active_ingest_count()
+        if max(active_expensive_jobs, coord_active) >= _MAX_EXPENSIVE_JOBS:
             raise HTTPException(status_code=503, detail="server is busy")
         active_expensive_jobs += 1
 
@@ -3465,6 +3469,7 @@ def create_app(
 
         extraction_mode = await _request_extraction_mode(request, body)
         renditions = _request_renditions(body)
+        async_renditions = bool(body.get("async_renditions", False))
         full_content = bool(body.get("full_content") or body.get("no_truncate") or False)
         effort = _validate_request_effort(theme_svc, theme_settings, str(body.get("effort") or "").strip() or None)
 
@@ -3479,11 +3484,24 @@ def create_app(
             ingest_kwargs["effort"] = effort
         if format_arg is not None:
             ingest_kwargs["format"] = format_arg
+        if renditions:
+            ingest_kwargs["requested_renditions"] = renditions
 
-        def _ingest_with_renditions() -> tuple[Any, list[dict[str, str]]]:
-            from ..ingest.renditions import run_ingest_renditions
+        def _ingest_with_renditions() -> tuple[Any, list[dict[str, Any]]]:
+            from ..ingest.renditions import enqueue_ingest_renditions, run_ingest_renditions
 
             rep = theme_svc.ingest(payload, **ingest_kwargs)
+            if async_renditions:
+                return rep, enqueue_ingest_renditions(
+                    kb_settings=theme_settings,
+                    db_file=theme_settings.db_file,
+                    kb_id=theme.id,
+                    report=rep,
+                    templates=renditions,
+                    extraction_mode=extraction_mode,
+                    effort=effort,
+                    source="web",
+                )
             return rep, run_ingest_renditions(kb_svc=theme_svc, db_file=theme_settings.db_file, kb_id=theme.id, report=rep, templates=renditions, extraction_mode=extraction_mode, effort=effort)
 
         try:
@@ -5421,12 +5439,22 @@ def create_app(
                     ingest_kwargs["effort"] = effort
                 if format_arg is not None:
                     ingest_kwargs["format"] = format_arg
-                from ..ingest.renditions import run_ingest_renditions
+                if renditions:
+                    ingest_kwargs["requested_renditions"] = renditions
+                from ..ingest.renditions import enqueue_ingest_renditions
 
                 rep = theme_svc.ingest(payload, **ingest_kwargs)
-                if renditions and extraction_mode == "provider":
-                    on_progress({"stage": "renditions", "msg": ", ".join(renditions)})
-                return rep, run_ingest_renditions(kb_svc=theme_svc, db_file=theme_settings.db_file, kb_id=theme.id, report=rep, templates=renditions, extraction_mode=extraction_mode, effort=effort)
+                rd_items = enqueue_ingest_renditions(
+                    kb_settings=theme_settings,
+                    db_file=theme_settings.db_file,
+                    kb_id=theme.id,
+                    report=rep,
+                    templates=renditions,
+                    extraction_mode=extraction_mode,
+                    effort=effort,
+                    source="web",
+                )
+                return rep, rd_items
             finally:
                 set_progress_callback(None)
 
@@ -5439,6 +5467,7 @@ def create_app(
         task.add_done_callback(_consume_task_result)
 
         async def stream() -> AsyncIterator[bytes]:
+            last_emit = time.monotonic()
             try:
                 while True:
                     if task.done() and events.empty():
@@ -5448,7 +5477,11 @@ def create_app(
                     try:
                         event = await asyncio.wait_for(events.get(), timeout=0.1)
                     except asyncio.TimeoutError:
+                        if time.monotonic() - last_emit >= 15.0:
+                            last_emit = time.monotonic()
+                            yield (json.dumps({"stage": "heartbeat"}, ensure_ascii=False) + "\n").encode()
                         continue
+                    last_emit = time.monotonic()
                     yield (json.dumps(event, ensure_ascii=False) + "\n").encode()
                 try:
                     report, rendition_items = task.result()

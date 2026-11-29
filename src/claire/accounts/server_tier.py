@@ -158,13 +158,21 @@ def record_usage(
     """멤버 컨텍스트의 토큰을 원장에 더한다. 관리자 컨텍스트(``account_id`` None 포함)는 기록하지 않는다."""
     if _is_admin(ctx):
         return
-    if max(0, int(tokens_in or 0)) == 0 and max(0, int(tokens_out or 0)) == 0:
+    t_in = max(0, int(tokens_in or 0))
+    t_out = max(0, int(tokens_out or 0))
+    touch_byok = ctx.source == "byok" and bool(ctx.provider)
+    if t_in == 0 and t_out == 0 and not touch_byok:
         return
     conn = _open_ledger(auth_db_path)
     try:
-        usage_ledger.record_tokens(
-            conn, account_id=_member_id(ctx), tokens_in=tokens_in, tokens_out=tokens_out, now=now
-        )
+        if t_in > 0 or t_out > 0:
+            usage_ledger.record_tokens(
+                conn, account_id=_member_id(ctx), tokens_in=t_in, tokens_out=t_out, now=now
+            )
+        if touch_byok:
+            from claire.store import provider_keys
+
+            provider_keys.touch_last_used(conn, account_id=_member_id(ctx), provider=ctx.provider, now=now)
     finally:
         conn.close()
 

@@ -2464,6 +2464,7 @@ async function runIngest(){
         if(!line) continue;
         let ev; try{ ev=JSON.parse(line); }catch(_){ continue; }
         if(ev.done){ result=ev.result; continue; }
+        if(ev.stage === 'heartbeat'){ continue; }
         if(ev.stage === 'heatmap_matrix' && ev.matrix && typeof renderHeatmapMatrix === 'function'){
           renderHeatmapMatrix(ev.matrix, null, true);
           continue;
@@ -2512,12 +2513,25 @@ async function runIngest(){
   if(!result){ panel.innerHTML='<p class=hint>' + tr("ws.common.response_cut") + '</p>'; return; }
   renderIngestResult(result);
 }
+function formatRenditionStatusText(r){
+  if(!r || !r.template) return '';
+  const tplKey = 'rendition.template.' + r.template + '.label';
+  const translatedTpl = tr(tplKey);
+  const label = (translatedTpl && translatedTpl !== tplKey) ? translatedTpl : r.template;
+  const st = r.state || 'queued';
+  if(st === 'failed') return tr('ws.ingest.rendition_state.failed', { label: label, error: r.error || 'failed' });
+  if(st === 'queued' || st === 'waiting_parent') return tr('ws.ingest.rendition_state.' + st, { label: label });
+  if(st === 'made' || st === 'existing') return tr('ws.ingest.rendition_state.' + st, { label: label });
+  return label + ' (' + st + ')';
+}
 function renderIngestResult(d){
   if(d.error){ panel.innerHTML='<h2><span data-icon="plus"></span> ' + tr("ws.ingest.title_short") + '</h2><p class=hint>' + tr("ws.common.error_prefix") + ' '+esc(d.error)+'</p>'+
     '<p class=al>' + tr("ws.ingest.kept_for_recover") + '</p>'; return; }
   // The source waits in the queue of the agent client (AED4-rev): the document shows after the agent client extracts it.
   if(d.staged){ panel.innerHTML='<h2 id="ingest-staged"><span data-icon="clock"></span> ' + tr("ws.ingest.staged") + '</h2>'+
-    '<p class=al><b>'+esc(d.title||d.document_id||tr("home.recent.untitled"))+'</b></p><p class=al>' + tr("ws.ingest.staged_note") + '</p>'; return; }
+    '<p class=al><b>'+esc(d.title||d.document_id||tr("home.recent.untitled"))+'</b></p><p class=al>' + tr("ws.ingest.staged_note") + '</p>';
+    if(window.ClaireAppBar && typeof window.ClaireAppBar.refreshIngestQueue === 'function') window.ClaireAppBar.refreshIngestQueue();
+    return; }
   let h='<h2>'+(d.duplicate?'<span data-icon="merge"></span> ' + tr("ws.ingest.duplicate"):(d.updated?'<span data-icon="restore"></span> ' + tr("ws.ingest.updated"):'<span data-icon="check-circle"></span> ' + tr("ws.ingest.done")))+'</h2>';
   h+='<p class=al><b>'+esc(d.title||d.document_id||tr("home.recent.untitled"))+'</b>'+(d.partial?' <small><span data-icon="warning"></span> ' + tr("ws.ingest.partial") + '</small>':'')+'</p>';
   const appliedOptions=[];
@@ -2525,6 +2539,22 @@ function renderIngestResult(d){
   if(d.effort) appliedOptions.push(esc(tr('ws.ingest.opt_effort', { effort: d.effort })));
   if(appliedOptions.length) h+='<p class=al><b>' + tr("ws.ingest.applied") + '</b> '+appliedOptions.join(' · ')+'</p>';
   if(!d.duplicate) h+='<p class=al>'+tr('ws.ingest.counts', { created: d.entities_created||0, linked: d.entities_linked||0, relations: d.relations_added||0 })+'</p>';
+  if(d.detail_error) h+='<p class=al style="color:var(--warn)"><span data-icon="warning"></span> '+esc(tr('ws.ingest.standard_failed', { error: d.detail_error }))+'</p>';
+  if(Array.isArray(d.renditions) && d.renditions.length){
+    const rItems = d.renditions.map(r => {
+      const txt = formatRenditionStatusText(r);
+      const cls = r && r.state === 'failed' ? 'is-error' : (r && (r.state === 'queued' || r.state === 'waiting_parent') ? 'is-queued' : 'is-done');
+      return txt ? '<span class="q-chip ' + cls + '">' + esc(txt) + '</span>' : '';
+    }).filter(Boolean);
+    if(rItems.length){
+      const hasBgOrErr = d.renditions.some(r => r && (r.state === 'queued' || r.state === 'waiting_parent' || r.state === 'failed'));
+      h += '<div class="al ws-ingest-renditions"><b>' + esc(tr('ws.ingest.renditions_status_prefix')) + '</b> ' + rItems.join(' ');
+      if(hasBgOrErr){
+        h += ' <button type="button" class="sec" onclick="if(window.ClaireAppBar&&window.ClaireAppBar.openIngestQueue)window.ClaireAppBar.openIngestQueue()">' + esc(tr('ws.ingest.open_queue')) + '</button>';
+      }
+      h += '</div>';
+    }
+  }
   if(d.summary) h+='<div class=synth>'+esc(d.summary)+'</div>';
   if(KB_PIN_RE.test(API_BASE)){
     // An ingest writes to the personal knowledge base of the account (design Section 5.2 rule 3). This page shows a shared knowledge base, thus the link goes to the personal one.
@@ -2536,6 +2566,7 @@ function renderIngestResult(d){
   // Design Section 8.7: a document that looks like fiction shows with the action "Contribute to this theme".
   if(window.ClaireIngestDialogs && typeof window.ClaireIngestDialogs.ingestNoticesHtml === 'function') h+=window.ClaireIngestDialogs.ingestNoticesHtml(d);
   panel.innerHTML=h;
+  if(window.ClaireAppBar && typeof window.ClaireAppBar.refreshIngestQueue === 'function') window.ClaireAppBar.refreshIngestQueue();
 }
 
 // --- 자료 재적재 (Reingest) 및 소각 (Purge) ---
@@ -2652,6 +2683,7 @@ async function runReingest(){
         if(!line) continue;
         let ev; try{ ev=JSON.parse(line); }catch(_){ continue; }
         if(ev.done){ result=ev.result; continue; }
+        if(ev.stage === 'heartbeat'){ continue; }
         if(ev.stage === 'heatmap_matrix' && ev.matrix && typeof renderHeatmapMatrix === 'function'){
           renderHeatmapMatrix(ev.matrix, null, true);
           continue;
@@ -3339,6 +3371,11 @@ async function pollForUpdates(){
     }
 
     if(trackingIngest){
+      if(typeof activeIngest !== 'undefined' && activeIngest && activeIngest.running){
+        renderMultiSlotUI(activeJobs);
+        scheduleNextPoll(1500);
+        return;
+      }
       trackingIngest = false;
       stopFastIngestPolling();
       renderMultiSlotUI(activeJobs);
@@ -3351,7 +3388,7 @@ async function pollForUpdates(){
     }
 
     // trackingIngest 상태가 아니었으나 matrix view가 열려있고 적재가 진행 중이 아닌 경우, 스피너 및 완료 상태 정리
-    if(typeof centerView !== 'undefined' && centerView === 'matrix' && !hasRunningJobs){
+    if(typeof centerView !== 'undefined' && centerView === 'matrix' && !hasRunningJobs && !(typeof activeIngest !== 'undefined' && activeIngest && activeIngest.running)){
       if(activeJobs.length > 0){
         renderMultiSlotUI(activeJobs);
       } else {
@@ -7104,9 +7141,19 @@ function completeIngestMatrixView(result){
   if(spin) spin.style.display = 'none';
   const msgEl = document.getElementById('matrix-progress-msg');
   if(msgEl){
-    msgEl.innerHTML = (result && result.staged)
+    let html = (result && result.staged)
       ? '<span data-icon="clock"></span> <strong>' + tr('ws.ingest.staged') + '</strong>'
       : '<span data-icon="check-circle"></span> <strong>' + tr('ws.cockpit.done') + '</strong> (' + tr('ws.ingest.counts', { created: (result && result.entities_created)||0, linked: (result && result.entities_linked)||0, relations: (result && result.relations_added)||0 }) + ')';
+    if(result && result.detail_error){
+      html += '<br><span style="color:var(--warn)"><span data-icon="warning"></span> ' + esc(tr('ws.ingest.standard_failed', { error: result.detail_error })) + '</span>';
+    }
+    if(result && Array.isArray(result.renditions) && result.renditions.length){
+      const rParts = result.renditions.map(r => formatRenditionStatusText(r)).filter(Boolean);
+      if(rParts.length){
+        html += '<br><small class="muted">' + esc(tr('ws.ingest.renditions_status_prefix')) + ' ' + esc(rParts.join(' · ')) + '</small>';
+      }
+    }
+    msgEl.innerHTML = html;
   }
   updateCockpitChrome({
     active: false,

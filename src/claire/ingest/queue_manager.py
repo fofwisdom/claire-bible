@@ -6,6 +6,7 @@ import json
 import logging
 import os
 import secrets
+import sqlite3
 import threading
 import time
 from collections import deque
@@ -64,31 +65,42 @@ class IngestQueueCoordinator:
         self._retry_queue: deque[dict[str, Any]] = deque()
         self._queued_retry_ids: set[int] = set()
         self._in_flight_retries: set[int] = set()
+        self._rendition_queue: deque[dict[str, Any]] = deque()
+        self._queued_rendition_ids: set[int] = set()
+        self._in_flight_renditions: set[int] = set()
         self._worker: threading.Thread | None = None
         self._stopped = False
 
     def has_active_ingest_jobs(self, data_dir: Path | None = None) -> bool:
-        """Return True when any active ingest job or in-flight retry is running."""
+        """Return True when any active ingest job, in-flight retry, or in-flight rendition is running."""
         target_dir = Path(data_dir) if data_dir is not None else self.data_dir
         if any(j.get("active") for j in active_mod.get_active_jobs(target_dir)):
             return True
         with self._state_lock:
-            return len(self._in_flight_retries) > 0
+            return len(self._in_flight_retries) > 0 or len(self._in_flight_renditions) > 0
 
     def active_ingest_count(self) -> int:
-        """Count active ingest jobs plus in-flight retries not yet tracked in ``active_jobs``."""
+        """Count active ingest/rendition jobs plus in-flight jobs not yet tracked in ``active_jobs``."""
         active_jobs = [j for j in active_mod.get_active_jobs(self.data_dir) if j.get("active")]
-        represented_ids: set[int] = set()
+        represented_inbox_ids: set[int] = set()
+        represented_rendition_ids: set[int] = set()
         for job in active_jobs:
             raw_id = job.get("inbox_id")
             if raw_id is not None:
                 try:
-                    represented_ids.add(int(raw_id))
+                    represented_inbox_ids.add(int(raw_id))
+                except (TypeError, ValueError):
+                    pass
+            raw_rid = job.get("rendition_job_id")
+            if raw_rid is not None:
+                try:
+                    represented_rendition_ids.add(int(raw_rid))
                 except (TypeError, ValueError):
                     pass
         with self._state_lock:
-            unrepresented = sum(1 for iid in self._in_flight_retries if iid not in represented_ids)
-        return len(active_jobs) + unrepresented
+            unrep_retries = sum(1 for iid in self._in_flight_retries if iid not in represented_inbox_ids)
+            unrep_renditions = sum(1 for rid in self._in_flight_renditions if rid not in represented_rendition_ids)
+        return len(active_jobs) + unrep_retries + unrep_renditions
 
     def list_pending_cancel_ops(self) -> list[dict[str, Any]]:
         """Read valid ``queue_ops/cancel_*.json`` descriptors ordered by ``(queued_at, inbox_id)``."""
@@ -108,10 +120,10 @@ class IngestQueueCoordinator:
         ops.sort(key=lambda op: (float(op.get("queued_at") or 0.0), int(op.get("inbox_id") or 0)))
         return ops
 
-    def run_serialized_write(self, fn: Callable[[], _T]) -> _T:
+    def run_serialized_write(self, fn: Callable[[], _T], *, operation: str = "queue_write") -> _T:
         """Run a DB write callback under the coordinator write lock with busy-lock retries."""
         with self._write_lock:
-            return dbm.run_with_busy_retry(fn)
+            return dbm.run_with_busy_retry(fn, operation=operation, data_dir=self.data_dir)
 
     def _op_path(self, inbox_id: int) -> Path:
         return self.ops_dir / f"cancel_{int(inbox_id)}.json"
@@ -169,11 +181,24 @@ class IngestQueueCoordinator:
             self._ensure_worker_locked()
             self._cond.notify_all()
 
+    def enqueue_rendition_job(self, *, db_file: Path, kb_settings: Any, kb_id: int, job_id: int, run_fn: Callable[[Any, int, int], Any]) -> None:
+        """Append a deduplicated rendition job to the FIFO queue and wake the worker."""
+        jid = int(job_id)
+        with self._cond:
+            self._stopped = False
+            if jid in self._queued_rendition_ids or jid in self._in_flight_renditions:
+                return
+            self._rendition_queue.append({"db_file": Path(db_file), "kb_settings": kb_settings, "kb_id": int(kb_id), "job_id": jid, "run_fn": run_fn})
+            self._queued_rendition_ids.add(jid)
+            self._ensure_worker_locked()
+            self._cond.notify_all()
+
     def ensure_recovery(self, db_file: Path, settings: Any) -> None:
-        """Ensure pending cancel op files and orphaned ``status='cancelling'`` DB rows are drained."""
+        """Ensure pending cancel op files, orphaned ``status='cancelling'`` DB rows, and stale running rendition jobs are handled."""
         pending_ops = self.list_pending_cancel_ops()
         pending_ids = {int(op["inbox_id"]) for op in pending_ops if op.get("inbox_id") is not None}
         orphan_rows: list[tuple[int, int, str | None, str | None]] = []
+        stale_rendition_check = False
         db_path = Path(db_file)
         if db_path.is_file():
             conn = dbm.connect_existing(db_path, readonly=True)
@@ -183,8 +208,36 @@ class IngestQueueCoordinator:
                     iid = int(row["id"])
                     if iid not in pending_ids:
                         orphan_rows.append((iid, int(row["kb_id"]), str(row["document_id"]) if row["document_id"] else None, str(row["file_ref"]) if row["file_ref"] else None))
+                stale_rendition_check = conn.execute("SELECT 1 FROM rendition_jobs WHERE status='running' LIMIT 1").fetchone() is not None
+            except sqlite3.OperationalError:
+                stale_rendition_check = False
             finally:
                 conn.close()
+        if stale_rendition_check and db_path.is_file():
+            active_rids: set[int] = set()
+            for j in active_mod.get_active_jobs(self.data_dir):
+                if j.get("active") and j.get("rendition_job_id") is not None:
+                    try:
+                        active_rids.add(int(j["rendition_job_id"]))
+                    except (TypeError, ValueError):
+                        pass
+            with self._state_lock:
+                active_rids.update(self._in_flight_renditions)
+
+            def _recover_renditions() -> None:
+                from ..store import rendition_jobs as rj_store
+
+                rw_conn = dbm.connect_existing(db_path)
+                try:
+                    if rj_store.recover_stale_running(rw_conn, active_rendition_job_ids=active_rids) > 0:
+                        rw_conn.commit()
+                finally:
+                    rw_conn.close()
+
+            try:
+                self.run_serialized_write(_recover_renditions, operation="recover_stale_rendition_jobs")
+            except Exception:  # noqa: BLE001
+                _log.warning("Failed to recover stale running rendition jobs", exc_info=True)
         tombstone_default = bool(getattr(settings, "is_purge_allowed", False))
         for iid, kb_id, doc_id, file_ref in orphan_rows:
             self.enqueue_cancel_purge(db_file=db_path, inbox_id=iid, kb_id=kb_id, document_id=doc_id, prev_status="done", tombstone=tombstone_default, force=False, reason="queue_recovery_cancel", file_ref=file_ref)
@@ -296,6 +349,60 @@ class IngestQueueCoordinator:
         thread = threading.Thread(target=_runner, name=f"claire-retry-{inbox_id}", daemon=True)
         thread.start()
 
+    def _spawn_rendition(self, item: dict[str, Any]) -> None:
+        db_file = Path(item["db_file"])
+        kb_settings = item["kb_settings"]
+        kb_id = int(item["kb_id"])
+        job_id = int(item["job_id"])
+        run_fn = item["run_fn"]
+
+        still_queued = False
+        if db_file.is_file():
+            conn = dbm.connect_existing(db_file, readonly=True)
+            try:
+                row = conn.execute("SELECT status FROM rendition_jobs WHERE id=? AND kb_id=?", (job_id, kb_id)).fetchone()
+                still_queued = row is not None and str(row["status"] or "") == "queued"
+            finally:
+                conn.close()
+        if not still_queued:
+            with self._cond:
+                self._in_flight_renditions.discard(job_id)
+                self._cond.notify_all()
+            return
+
+        def _runner() -> None:
+            try:
+                run_fn(kb_settings, kb_id, job_id)
+            except Exception as exc:  # noqa: BLE001
+                safe_msg = scrub_text(exc)
+                _log.error("Background rendition job failed for rendition#%s (kb=%s): %s", job_id, kb_id, safe_msg)
+
+                def _mark_err() -> None:
+                    if not db_file.is_file():
+                        return
+                    from ..store import rendition_jobs as rj_store
+
+                    conn_err = dbm.connect_existing(db_file)
+                    try:
+                        rj_store.mark_error(conn_err, job_id, safe_msg)
+                        conn_err.commit()
+                    finally:
+                        conn_err.close()
+
+                try:
+                    self.run_serialized_write(_mark_err, operation="rendition_mark_error")
+                except Exception:  # noqa: BLE001
+                    _log.warning("Failed to record rendition error for rendition#%s", job_id)
+            finally:
+                with self._cond:
+                    self._in_flight_renditions.discard(job_id)
+                    if self._retry_queue or self._rendition_queue or self.list_pending_cancel_ops():
+                        self._ensure_worker_locked()
+                    self._cond.notify_all()
+
+        thread = threading.Thread(target=_runner, name=f"claire-rendition-{job_id}", daemon=True)
+        thread.start()
+
     def _worker_loop(self) -> None:
         while True:
             pending_ops = self.list_pending_cancel_ops()
@@ -319,20 +426,30 @@ class IngestQueueCoordinator:
                 continue
 
             retry_item: dict[str, Any] | None = None
+            rendition_item: dict[str, Any] | None = None
             with self._cond:
                 if self._stopped:
                     self._worker = None
                     return
                 if self.list_pending_cancel_ops():
                     continue
-                if not self._retry_queue:
+                if self._retry_queue:
+                    retry_item = self._retry_queue.popleft()
+                    iid = int(retry_item["inbox_id"])
+                    self._queued_retry_ids.discard(iid)
+                    self._in_flight_retries.add(iid)
+                elif self._rendition_queue:
+                    rendition_item = self._rendition_queue.popleft()
+                    jid = int(rendition_item["job_id"])
+                    self._queued_rendition_ids.discard(jid)
+                    self._in_flight_renditions.add(jid)
+                else:
                     self._worker = None
                     return
-                retry_item = self._retry_queue.popleft()
-                iid = int(retry_item["inbox_id"])
-                self._queued_retry_ids.discard(iid)
-                self._in_flight_retries.add(iid)
-            self._spawn_retry(retry_item)
+            if retry_item is not None:
+                self._spawn_retry(retry_item)
+            elif rendition_item is not None:
+                self._spawn_rendition(rendition_item)
 
     def stop(self, *, timeout: float = 2.0) -> None:
         """Stop the coordinator worker thread cleanly."""
@@ -342,6 +459,8 @@ class IngestQueueCoordinator:
             worker = self._worker
             self._retry_queue.clear()
             self._queued_retry_ids.clear()
+            self._rendition_queue.clear()
+            self._queued_rendition_ids.clear()
             self._cond.notify_all()
         if worker is not None and worker is not threading.current_thread() and worker.is_alive():
             worker.join(timeout=timeout)

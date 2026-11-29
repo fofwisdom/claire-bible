@@ -543,6 +543,8 @@ def test_route_policy_is_exact_method_path_matrix_with_explicit_head():
         ("POST", "/api/me/ingest-queue/{inbox_id}/retry"),
         ("POST", "/api/me/ingest-queue/{inbox_id}/cancel"),
         ("POST", "/api/me/ingest-queue/jobs/{job_id}/cancel"),
+        ("POST", "/api/me/ingest-queue/renditions/{job_id}/retry"),
+        ("POST", "/api/me/ingest-queue/renditions/{job_id}/cancel"),
         *(
             (method, path)
             for path in ("/api/me/data-bundles", "/api/me/backups")

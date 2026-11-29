@@ -695,6 +695,8 @@ def build_document_handlers(ctx: V1Context) -> dict[str, Any]:
             ingest_kwargs["effort"] = effort
         if req.format is not None and req.format.strip():
             ingest_kwargs["format"] = req.format.strip()
+        if req.renditions:
+            ingest_kwargs["requested_renditions"] = list(req.renditions)
 
         def _ingest_with_renditions() -> tuple[Any, list[dict[str, str]]]:
             report = kb_svc.ingest(payload, **ingest_kwargs)
@@ -746,6 +748,8 @@ def build_document_handlers(ctx: V1Context) -> dict[str, Any]:
                     ingest_kwargs["effort"] = effort
                 if req.format is not None and req.format.strip():
                     ingest_kwargs["format"] = req.format.strip()
+                if req.renditions:
+                    ingest_kwargs["requested_renditions"] = list(req.renditions)
                 report = kb_svc.ingest(payload, **ingest_kwargs)
                 if req.renditions and req.extraction_mode == "provider":
                     on_progress({"stage": "renditions", "msg": f"renditions: {', '.join(req.renditions)}"})
@@ -764,6 +768,9 @@ def build_document_handlers(ctx: V1Context) -> dict[str, Any]:
         task.add_done_callback(_release)
 
         async def stream() -> AsyncIterator[bytes]:
+            import time
+
+            last_emit = time.monotonic()
             try:
                 while True:
                     if task.done() and events.empty():
@@ -773,7 +780,11 @@ def build_document_handlers(ctx: V1Context) -> dict[str, Any]:
                     try:
                         event = await asyncio.wait_for(events.get(), timeout=0.1)
                     except asyncio.TimeoutError:
+                        if time.monotonic() - last_emit >= 15.0:
+                            last_emit = time.monotonic()
+                            yield (json.dumps({"stage": "heartbeat"}, ensure_ascii=False) + "\n").encode("utf-8")
                         continue
+                    last_emit = time.monotonic()
                     yield (json.dumps(event, ensure_ascii=False) + "\n").encode("utf-8")
                 try:
                     report, renditions = task.result()

@@ -1068,7 +1068,7 @@
       try {
         // The queue of the agent client keeps the full source and calls no LLM: amount and effort do not apply.
         const renditions = window.ClaireIngestDialogs && typeof window.ClaireIngestDialogs.selectedRenditions === "function" ? window.ClaireIngestDialogs.selectedRenditions() : [];
-        const bodyObj = { payload, full_content: !toClient && !!(amountChoice && amountChoice.value === "full"), extraction_mode: extractionMode, renditions };
+        const bodyObj = { payload, full_content: !toClient && !!(amountChoice && amountChoice.value === "full"), extraction_mode: extractionMode, renditions, async_renditions: true };
         if (!toClient && effortChoice && effortChoice.value) bodyObj.effort = effortChoice.value;
         const resp = await fetch("/ingest", {
           method: "POST",
@@ -1084,15 +1084,33 @@
           // Design Section 8.7: a document that looks like fiction shows with the action "Contribute to this theme". The dialog stays open for that action.
           const noticesHtml = window.ClaireIngestDialogs ? window.ClaireIngestDialogs.ingestNoticesHtml(data) : "";
           const noticesEl = document.getElementById("ingest-notices");
+          const rendList = Array.isArray(data.renditions) ? data.renditions : [];
+          const hasRendErr = !!data.detail_error || rendList.some((r) => r && r.state === "failed");
+          const rendSummary = rendList.map((r) => {
+            if (!r || !r.template) return "";
+            const tplKey = "rendition.template." + r.template + ".label";
+            const label = tr(tplKey) !== tplKey ? tr(tplKey) : r.template;
+            if (r.state === "failed") return tr("ws.ingest.rendition_state.failed", { label, error: r.error || "failed" });
+            if (r.state === "queued" || r.state === "waiting_parent" || r.state === "made" || r.state === "existing") return tr("ws.ingest.rendition_state." + r.state, { label });
+            return label;
+          }).filter(Boolean).join(" · ");
+          let baseMsg = data.staged ? tr("synd.ingest.staged", { id: data.document_id || "" }) : tr("synd.kb.ingest.completed", { id: data.document_id || "" });
+          if (data.detail_error) baseMsg += " · " + tr("ws.ingest.standard_failed", { error: data.detail_error });
+          if (rendSummary) baseMsg += " (" + rendSummary + ")";
           if (noticesHtml && noticesEl) {
             noticesEl.innerHTML = noticesHtml;
-            window.ClaireIngestDialogs.showMsg("ingest-modal-msg", tr("synd.kb.ingest.completed", { id: data.document_id || "" }), false);
+            window.ClaireIngestDialogs.showMsg("ingest-modal-msg", baseMsg, hasRendErr);
+          } else if (hasRendErr && window.ClaireIngestDialogs) {
+            window.ClaireIngestDialogs.showMsg("ingest-modal-msg", baseMsg, true);
           } else if (window.ClaireIngestDialogs) {
             window.ClaireIngestDialogs.closeDialog("modal-ingest");
           }
           if (payloadEl) payloadEl.value = "";
           if (data.document_id && !data.staged) state.selectedDocId = data.document_id;
-          ticker(data.staged ? tr("synd.ingest.staged", { id: data.document_id || "" }) : tr("synd.kb.ingest.completed", { id: data.document_id || "" }));
+          ticker(baseMsg);
+          if (window.ClaireAppBar && typeof window.ClaireAppBar.refreshIngestQueue === "function") {
+            window.ClaireAppBar.refreshIngestQueue();
+          }
           await syncLiveThemeDb();
         }
       } catch (err) {

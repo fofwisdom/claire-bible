@@ -66,9 +66,11 @@ def _make_world(tmp_path: Path, *, data_lifecycle: str = "purgeable", allow_purg
         conn.close()
     alice_id = ensure_test_account(settings, account_id=2, username="alice", role="member")
     bob_id = ensure_test_account(settings, account_id=3, username="bob", role="member")
+    carol_id = ensure_test_account(settings, account_id=4, username="carol", role="member")
     mgr = KnowledgeBaseManager(settings)
     alice_kb = mgr.define_kb("Alice KB", is_personal=True, is_public=False, account_id=alice_id)
     bob_kb = mgr.define_kb("Bob KB", is_personal=True, is_public=False, account_id=bob_id)
+    carol_public_kb = mgr.define_kb("Carol Public KB", is_personal=True, is_public=True, account_id=carol_id)
     shared_active_kb = mgr.define_kb("Shared Active", is_personal=False, is_public=True, account_id=1, knowledge_type="real")
     shared_pending_kb = mgr.define_kb("Shared Pending", is_personal=False, is_public=True, account_id=1, knowledge_type="real")
     conn = dbm.connect_existing(settings.db_file)
@@ -85,9 +87,11 @@ def _make_world(tmp_path: Path, *, data_lifecycle: str = "purgeable", allow_purg
         db_file=settings.db_file,
         alice_id=alice_id,
         bob_id=bob_id,
+        carol_id=carol_id,
         admin_kb_id=0,
         alice_kb_id=alice_kb.id,
         bob_kb_id=bob_kb.id,
+        bob_public_kb_id=carol_public_kb.id,
         shared_active_kb_id=shared_active_kb.id,
         shared_pending_kb_id=shared_pending_kb.id,
         admin_token=issue_session_token(settings, account_id=1, scope="owner"),
@@ -130,10 +134,10 @@ def _insert_inbox(
     return int(cur.lastrowid)
 
 
-def _insert_doc(conn, *, doc_id: str, kb_id: int, title: str, extraction_status: str = "extracted") -> None:
+def _insert_doc(conn, *, doc_id: str, kb_id: int, title: str, extraction_status: str = "extracted", hidden: int = 0) -> None:
     conn.execute(
-        "INSERT INTO documents (id, kb_id, url, title, fetched_at, raw_text, source_type, extraction_status) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-        (doc_id, kb_id, f"https://example.com/{doc_id}", title, time.time(), "Sample raw text", "article", extraction_status),
+        "INSERT INTO documents (id, kb_id, url, title, fetched_at, raw_text, source_type, extraction_status, hidden) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        (doc_id, kb_id, f"https://example.com/{doc_id}", title, time.time(), "Sample raw text", "article", extraction_status, hidden),
     )
 
 
@@ -144,6 +148,8 @@ def test_ingest_queue_auth_visibility_and_scrubbing(tmp_path: Path) -> None:
     try:
         _insert_doc(conn, doc_id="doc-alice-done", kb_id=world.alice_kb_id, title="Alice Resolved Title")
         _insert_doc(conn, doc_id="doc-bob-done", kb_id=world.bob_kb_id, title="Bob Secret Doc")
+        _insert_doc(conn, doc_id="doc-bob-public-done", kb_id=world.bob_public_kb_id, title="Bob Public Doc")
+        _insert_doc(conn, doc_id="doc-bob-public-hidden", kb_id=world.bob_public_kb_id, title="Bob Hidden Doc", hidden=1)
         _insert_inbox(conn, kb_id=world.alice_kb_id, received_at=now - 50, payload="https://example.com/running", status="received")
         _insert_inbox(conn, kb_id=world.alice_kb_id, received_at=now - 30, payload="https://example.com/q2", status="received")
         _insert_inbox(conn, kb_id=world.alice_kb_id, received_at=now - 40, payload="https://example.com/q1?api_key=supersecret123", status="received")
@@ -152,7 +158,11 @@ def test_ingest_queue_auth_visibility_and_scrubbing(tmp_path: Path) -> None:
         _insert_inbox(conn, kb_id=world.alice_kb_id, received_at=now - 15, payload="https://example.com/done", document_id="doc-alice-done", status="done", last_attempt=now - 5)
         _insert_inbox(conn, kb_id=world.shared_active_kb_id, received_at=now - 18, payload="https://example.com/shared-err", status="failed", error="shared error", last_attempt=now - 8)
         _insert_inbox(conn, kb_id=world.shared_pending_kb_id, received_at=now - 17, payload="https://example.com/pending-kb", status="received")
+        _insert_inbox(conn, kb_id=world.bob_kb_id, received_at=now - 16.5, payload="https://example.com/bob-queued-secret", status="received")
+        _insert_inbox(conn, kb_id=world.bob_kb_id, received_at=now - 19, payload="https://example.com/bob-err", status="error", error="bob secret err", last_attempt=now - 9)
         _insert_inbox(conn, kb_id=world.bob_kb_id, received_at=now - 16, payload="https://example.com/bob-only", document_id="doc-bob-done", status="done", last_attempt=now - 4)
+        _insert_inbox(conn, kb_id=world.bob_public_kb_id, received_at=now - 14, payload="https://example.com/bob-pub", document_id="doc-bob-public-done", status="done", last_attempt=now - 2)
+        _insert_inbox(conn, kb_id=world.bob_public_kb_id, received_at=now - 13, payload="https://example.com/bob-hidden", document_id="doc-bob-public-hidden", status="done", last_attempt=now - 1)
         conn.commit()
     finally:
         conn.close()
@@ -233,60 +243,138 @@ def test_ingest_queue_auth_visibility_and_scrubbing(tmp_path: Path) -> None:
         assert head_resp.status_code == 200
         assert head_resp.headers["cache-control"] == "no-store"
 
-        # Member Alice sees only her KB + active shared KB.
+        # Member Alice sees server-wide running/queued/error/done slots:
+        # - own KBs & active shared KBs unmasked (is_mine=True only on own KBs),
+        # - other users' public KBs unmasked (excluding hidden docs),
+        # - private KBs & hidden docs strictly masked with public owner username preserved.
         resp = client.get("/api/me/ingest-queue", headers=_session_headers(world.alice_token))
         assert resp.status_code == 200
         assert resp.headers["cache-control"] == "no-store"
         body = resp.json()
         assert body["max_slots"] == _MAX_EXPENSIVE_JOBS == 4
-        assert body["busy_slots"] == 1
-        assert body["counts"] == {"running": 1, "queued": 2, "staged": 1, "error": 2, "done": 2}
+        assert body["busy_slots"] == 2
+        assert body["counts"] == {"running": 2, "queued": 4, "staged": 1, "error": 3, "done": 5}
         assert isinstance(body["server_time"], float)
+
+        raw_json = resp.text
+        for secret_text in (
+            "Running Bob Job",
+            "Extracting Bob",
+            "bob-run",
+            "bob-queued-secret",
+            "Bob Secret Doc",
+            "doc-bob-done",
+            "bob secret err",
+            "Bob Hidden Doc",
+            "doc-bob-public-hidden",
+        ):
+            assert secret_text not in raw_json
 
         items = body["items"]
         running = [it for it in items if it["status"] == "running"]
-        assert len(running) == 1
-        assert running[0]["id"] == "j_alice_run"
-        assert running[0]["stage"] == "resolve"
-        assert running[0]["stage_index"] == 2
-        assert running[0]["order"] is None
+        assert len(running) == 2
+        alice_run = next(it for it in running if not it.get("redacted"))
+        bob_masked_run = next(it for it in running if it.get("redacted"))
+        assert alice_run["id"] == "j_alice_run"
+        assert alice_run["is_mine"] is True
+        assert alice_run["owner_username"] == "alice"
+        assert alice_run["stage"] == "resolve"
+        assert alice_run["stage_index"] == 2
+        assert alice_run["order"] is None
+        assert bob_masked_run["id"].startswith("masked:")
+        assert bob_masked_run["redacted"] is True
+        assert bob_masked_run["is_mine"] is False
+        assert bob_masked_run["owner_username"] == "bob"
+        assert bob_masked_run["kb_id"] is None
+        assert bob_masked_run["inbox_id"] is None
+        assert bob_masked_run["document_id"] is None
+        assert bob_masked_run["doc_url"] is None
+        assert bob_masked_run["source"] == "private"
+        assert bob_masked_run["msg"] == ""
+        assert bob_masked_run["can_retry"] is False
+        assert bob_masked_run["can_cancel"] is False
+        assert bob_masked_run["can_purge"] is False
 
         queued = [it for it in items if it["status"] == "queued"]
-        assert [it["order"] for it in queued] == [1, 2]
+        assert [it["order"] for it in queued] == [1, 2, 3, 4]
+        assert queued[0]["is_mine"] is True
         assert "[REDACTED]" in queued[0]["title"]
         assert "supersecret123" not in queued[0]["title"]
         assert queued[1]["title"] == "https://example.com/q2"
+        # shared_pending_kb is a public shared KB (Option A readable, non-member cannot cancel)
+        assert queued[2]["redacted"] is False
+        assert queued[2]["is_mine"] is False
+        assert queued[2]["owner_username"] == "adminuser"
+        assert queued[2]["title"] == "https://example.com/pending-kb"
+        assert queued[2]["can_cancel"] is False
+        # bob_kb is a private personal KB (masked, public owner username preserved)
+        assert queued[3]["redacted"] is True
+        assert queued[3]["is_mine"] is False
+        assert queued[3]["owner_username"] == "bob"
+        assert queued[3]["id"].startswith("masked:")
+        assert queued[3]["kb_id"] is None
+        assert queued[3]["inbox_id"] is None
+        assert queued[3]["source"] == "private"
+        assert queued[3]["can_cancel"] is False
 
         staged = [it for it in items if it["status"] == "staged"]
         assert len(staged) == 1
         assert staged[0]["mode"] == "client"
+        assert staged[0]["is_mine"] is True
         assert staged[0]["order"] is None
 
         errors = [it for it in items if it["status"] == "error"]
-        assert len(errors) == 2
+        assert len(errors) == 3
         alice_err = next(it for it in errors if it["kb_id"] == world.alice_kb_id)
         shared_err = next(it for it in errors if it["kb_id"] == world.shared_active_kb_id)
+        bob_masked_err = next(it for it in errors if it.get("redacted"))
         assert "sk-testsecret" not in alice_err["msg"]
         assert "[REDACTED]" in alice_err["msg"]
+        assert alice_err["is_mine"] is True
         assert alice_err["can_retry"] is True
+        assert shared_err["is_mine"] is False
         assert shared_err["can_retry"] is False
+        assert bob_masked_err["owner_username"] == "bob"
+        assert bob_masked_err["is_mine"] is False
+        assert bob_masked_err["msg"] == ""
+        assert bob_masked_err["can_retry"] is False
 
         done = [it for it in items if it["status"] == "done"]
-        assert len(done) == 2
-        alice_done = next(it for it in done if it["inbox_id"] is not None)
+        assert len(done) == 5
+        alice_done = next(it for it in done if it["inbox_id"] is not None and it["kb_id"] == world.alice_kb_id)
+        bob_public_done = next(it for it in done if it["kb_id"] == world.bob_public_kb_id and not it.get("redacted"))
+        bob_masked_dones = [it for it in done if it.get("redacted")]
         assert alice_done["title"] == "Alice Resolved Title"
+        assert alice_done["is_mine"] is True
         assert alice_done["doc_url"].startswith("/silvercord/")
         assert alice_done["can_retry"] is False
-        assert not any(it["kb_id"] in (world.bob_kb_id, world.shared_pending_kb_id) for it in items)
+        assert bob_public_done["title"] == "Bob Public Doc"
+        assert bob_public_done["is_mine"] is False
+        assert bob_public_done["owner_username"] == "carol"
+        assert bob_public_done["doc_url"].startswith("/silvercord/")
+        assert bob_public_done["can_retry"] is False
+        assert bob_public_done["can_cancel"] is False
+        assert bob_public_done["can_purge"] is False
+        assert len(bob_masked_dones) == 2
+        assert {it["owner_username"] for it in bob_masked_dones} == {"bob", "carol"}
+        assert all(it["is_mine"] is False and it["kb_id"] is None for it in bob_masked_dones)
+        assert not any(it["kb_id"] == world.bob_kb_id for it in items)
 
-        # Admin sees all KBs server-wide.
+        # Admin sees all KBs server-wide unmasked, with ownership metadata preserved.
         admin_resp = client.get("/api/me/ingest-queue", headers=_session_headers(world.admin_token))
         assert admin_resp.status_code == 200
         admin_body = admin_resp.json()
         assert admin_body["busy_slots"] == 2
+        assert not any(it.get("redacted") for it in admin_body["items"])
         admin_kb_ids = {it["kb_id"] for it in admin_body["items"]}
-        assert {world.alice_kb_id, world.bob_kb_id, world.shared_active_kb_id, world.shared_pending_kb_id}.issubset(admin_kb_ids)
+        assert {world.alice_kb_id, world.bob_kb_id, world.bob_public_kb_id, world.shared_active_kb_id, world.shared_pending_kb_id}.issubset(admin_kb_ids)
+        admin_bob_secret = next(it for it in admin_body["items"] if it["document_id"] == "doc-bob-done")
+        assert admin_bob_secret["title"] == "Bob Secret Doc"
+        assert admin_bob_secret["is_mine"] is False
+        assert admin_bob_secret["owner_username"] == "bob"
         admin_shared_err = next(it for it in admin_body["items"] if it["kb_id"] == world.shared_active_kb_id and it["status"] == "error")
+        assert admin_shared_err["is_mine"] is False
+        assert admin_shared_err["owner_username"] == "adminuser"
         assert admin_shared_err["can_retry"] is True
 
 

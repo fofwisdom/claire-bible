@@ -383,7 +383,7 @@
   var QUEUE_ACTIVE_POLL_MS = 4000;
   var QUEUE_IDLE_POLL_MS = 20000;
   var QUEUE_STAGES = ["fetch", "extract", "resolve", "detail", "done"];
-  var QUEUE_STAGE_INDEX = { init: 0, fetch: 0, extract: 1, resolve: 2, detail: 3, done: 4 };
+  var QUEUE_STAGE_INDEX = { init: 0, fetch: 0, extract: 1, resolve: 2, detail: 3, done: 4, waiting_parent: 0, queued: 0, cancelling: 0 };
 
   function loadQueueViewMode() {
     try {
@@ -477,6 +477,7 @@
 
   function queueSourceMeta(source) {
     var raw = String(source || "web").toLowerCase();
+    if (raw === "private") return { label: tr("nav.queue.source_private"), icon: "lock" };
     if (raw === "telegram" || raw === "bot") return { label: tr("nav.queue.source_telegram"), icon: "send" };
     if (raw === "feed" || raw === "rss" || raw === "federation") return { label: tr("nav.queue.source_feed"), icon: "rss" };
     if (raw === "cli") return { label: tr("nav.queue.source_cli"), icon: "doc" };
@@ -502,11 +503,25 @@
     }
     if (item.status === "queued") {
       if (item.cancel_queued) return tr("nav.queue.cancel_queued_badge");
+      if (item.waiting_parent) return tr("nav.queue.status_waiting_parent");
       return tr("nav.queue.status_queued", { order: item.order != null ? item.order : 1 });
     }
     if (item.status === "staged") return tr("nav.queue.status_staged");
     if (item.status === "error") return tr("nav.queue.status_error");
     return tr("nav.queue.status_done");
+  }
+
+  function queueOwnerInfo(item) {
+    var isMine = typeof item.is_mine === "boolean" ? item.is_mine : !item.redacted;
+    var uname = item.owner_username ? String(item.owner_username) : "";
+    var dname = item.owner_display_name ? String(item.owner_display_name) : "";
+    var handle = uname ? ("@" + uname) : dname;
+    var tooltip = (dname && uname && dname !== uname) ? (dname + " (@" + uname + ")") : handle;
+    return {
+      isMine: isMine,
+      label: isMine ? tr("nav.queue.owner_mine") : (handle || tr("nav.queue.owner_other")),
+      tooltip: tooltip,
+    };
   }
 
   function queueCounts() {
@@ -562,12 +577,16 @@
   }
 
   function retryQueueItem(item, btn) {
-    if (!item || item.inbox_id == null) return;
+    var isRendition = Boolean(item && item.job_kind === "rendition" && item.rendition_job_id != null);
+    if (!item || item.redacted || (!isRendition && item.inbox_id == null)) return;
     if (btn) {
       btn.disabled = true;
       btn.textContent = tr("nav.queue.retrying");
     }
-    fetch(QUEUE_PATH + "/" + encodeURIComponent(String(item.inbox_id)) + "/retry", {
+    var retryUrl = isRendition
+      ? (QUEUE_PATH + "/renditions/" + encodeURIComponent(String(item.rendition_job_id)) + "/retry")
+      : (QUEUE_PATH + "/" + encodeURIComponent(String(item.inbox_id)) + "/retry");
+    fetch(retryUrl, {
       method: "POST",
       credentials: "same-origin",
       headers: { Accept: "application/json" }
@@ -603,7 +622,31 @@
   }
 
   function appendQueueItemActions(container, item, st) {
-    if (!container || !item) return;
+    if (!container || !item || item.redacted) return;
+    if (item.job_kind === "rendition") {
+      if ((st === "running" || st === "queued") && !item.cancel_requested && item.can_cancel && item.rendition_job_id != null) {
+        container.appendChild(makeQueueBtn(tr("nav.queue.cancel_btn"), "trash", "", "cancel-rendition", item));
+      } else if (st === "error") {
+        if (item.can_retry && item.rendition_job_id != null) {
+          var rRetryBtn = makeQueueEl("button", "q-btn q-btn-danger");
+          rRetryBtn.type = "button";
+          rRetryBtn.appendChild(makeQueueIcon("repeat"));
+          rRetryBtn.appendChild(document.createTextNode(tr("nav.queue.retry")));
+          rRetryBtn.addEventListener("click", function () { retryQueueItem(item, rRetryBtn); });
+          container.appendChild(rRetryBtn);
+        }
+        if (item.can_cancel && item.rendition_job_id != null) {
+          container.appendChild(makeQueueBtn(tr("nav.queue.cancel_btn"), "trash", "", "cancel-rendition", item));
+        }
+      } else if (st === "done" && validRelativeUrl(item.doc_url)) {
+        var rOpenLnk = makeQueueEl("a", "q-btn");
+        rOpenLnk.href = item.doc_url;
+        rOpenLnk.appendChild(document.createTextNode(tr("nav.queue.open_doc")));
+        rOpenLnk.appendChild(makeQueueIcon("external"));
+        container.appendChild(rOpenLnk);
+      }
+      return;
+    }
     if (st === "running") {
       if (!item.cancel_requested && item.can_cancel) {
         container.appendChild(makeQueueBtn(tr("nav.queue.cancel_running"), "block", "", "cancel-running", item));
@@ -903,6 +946,9 @@
     } else if (action === "cancel-running") {
       if (titleEl) titleEl.textContent = tr("nav.queue.modal_cancel_running_title");
       if (introEl) introEl.textContent = tr("nav.queue.modal_cancel_running_desc");
+    } else if (action === "cancel-rendition") {
+      if (titleEl) titleEl.textContent = tr("nav.queue.modal_cancel_rendition_title");
+      if (introEl) introEl.textContent = tr("nav.queue.modal_cancel_rendition_desc");
     } else {
       if (titleEl) titleEl.textContent = tr("nav.queue.modal_cancel_inbox_title");
       if (introEl) introEl.textContent = tr("nav.queue.modal_cancel_inbox_desc");
@@ -915,7 +961,11 @@
 
     var purgeAllowed = queue.data.purge_allowed !== false;
     if (tombRow && tombChk) {
-      if (action === "purge-done") {
+      if (action === "cancel-rendition") {
+        tombRow.hidden = true;
+        tombChk.disabled = true;
+        tombChk.checked = false;
+      } else if (action === "purge-done") {
         tombRow.hidden = false;
         tombChk.disabled = !purgeAllowed;
         tombChk.checked = purgeAllowed;
@@ -940,7 +990,7 @@
 
     if (!dlg.open) dlg.showModal();
 
-    if (action !== "cancel-running" && item.inbox_id != null) {
+    if (action !== "cancel-running" && action !== "cancel-rendition" && item.inbox_id != null) {
       setCancelMsg(tr("nav.queue.modal_impact_loading"), false);
       fetch(QUEUE_PATH + "/" + encodeURIComponent(String(item.inbox_id)) + "/cancel", {
         method: "POST",
@@ -986,6 +1036,9 @@
       var jobId = item.job_id || item.id;
       url = QUEUE_PATH + "/jobs/" + encodeURIComponent(String(jobId)) + "/cancel";
       payload = { tombstone: Boolean(tombChk && tombChk.checked) };
+    } else if (action === "cancel-rendition") {
+      url = QUEUE_PATH + "/renditions/" + encodeURIComponent(String(item.rendition_job_id)) + "/cancel";
+      payload = {};
     } else {
       url = QUEUE_PATH + "/" + encodeURIComponent(String(item.inbox_id)) + "/cancel";
       payload = { dry_run: false, tombstone: Boolean(tombChk && tombChk.checked), force: Boolean(forceChk && forceChk.checked) };
@@ -1175,14 +1228,16 @@
       ol.setAttribute("role", "list");
       g.items.forEach(function (item) {
         var st = String(item.status || "queued");
-        var titleText = item.title || tr("nav.queue.untitled");
-        var li = makeQueueEl("li", "qa-row st-" + st);
+        var isRedacted = Boolean(item.redacted);
+        var owner = queueOwnerInfo(item);
+        var titleText = isRedacted ? (item.title || tr("nav.queue.redacted_title")) : (item.title || tr("nav.queue.untitled"));
+        var li = makeQueueEl("li", "qa-row st-" + st + (owner.isMine ? " is-mine" : " is-other") + (isRedacted ? " is-redacted" : ""));
         var lead = makeQueueEl("div", "qa-lead");
         var ordText = st === "queued"
           ? ("#" + (item.order != null ? item.order : 1))
           : tr("nav.queue.pill_" + (st === "running" || st === "staged" || st === "error" || st === "done" ? st : "done"));
         lead.appendChild(makeQueueEl("span", "qa-order-pill mono", ordText));
-        lead.appendChild(makeQueueIcon(queueStatusIcon(st)));
+        lead.appendChild(makeQueueIcon(isRedacted ? "lock" : queueStatusIcon(st)));
         li.appendChild(lead);
 
         var body = makeQueueEl("div", "qa-body");
@@ -1195,19 +1250,31 @@
         body.appendChild(top);
 
         var meta = makeQueueEl("div", "qa-meta");
-        var src = queueSourceMeta(item.source);
-        meta.appendChild(makeQueueChip(src.label, "", src.icon));
-        if (item.kb_label || item.kb_id) {
-          meta.appendChild(makeQueueChip(String(item.kb_label || item.kb_id), ""));
-        }
-        var isClient = item.mode === "client";
-        meta.appendChild(makeQueueChip(tr(isClient ? "nav.queue.mode_client" : "nav.queue.mode_provider"), isClient ? "is-staged" : ""));
-        if (st === "running" && item.cancel_requested) {
-          meta.appendChild(makeQueueChip(tr("nav.queue.cancelling_badge"), "is-cancelling", "clock"));
-        } else if (st === "queued" && item.cancel_queued) {
-          meta.appendChild(makeQueueChip(tr("nav.queue.cancel_queued_badge"), "is-cancelling", "clock"));
-        } else if (st === "staged" && item.claimed_active) {
-          meta.appendChild(makeQueueChip(tr("nav.queue.staged_claimed_badge"), "is-cancelling", "bot"));
+        var ownerChip = makeQueueChip(owner.label, owner.isMine ? "is-mine" : "is-other", owner.isMine ? "" : "user");
+        if (owner.tooltip) ownerChip.title = owner.tooltip;
+        meta.appendChild(ownerChip);
+        var src = queueSourceMeta(isRedacted ? "private" : item.source);
+        meta.appendChild(makeQueueChip(src.label, isRedacted ? "is-redacted" : "", src.icon));
+        if (!isRedacted) {
+          if (item.job_kind === "rendition" && item.template) {
+            var rTplKey = "rendition.template." + item.template + ".label";
+            var rTplLbl = tr(rTplKey);
+            meta.appendChild(makeQueueChip(rTplLbl !== rTplKey ? rTplLbl : item.template, "", "doc"));
+          }
+          if (item.kb_label || item.kb_id) {
+            meta.appendChild(makeQueueChip(String(item.kb_label || item.kb_id), ""));
+          }
+          var isClient = item.mode === "client";
+          meta.appendChild(makeQueueChip(tr(isClient ? "nav.queue.mode_client" : "nav.queue.mode_provider"), isClient ? "is-staged" : ""));
+          if (st === "running" && item.cancel_requested) {
+            meta.appendChild(makeQueueChip(tr("nav.queue.cancelling_badge"), "is-cancelling", "clock"));
+          } else if (st === "queued" && item.cancel_queued) {
+            meta.appendChild(makeQueueChip(tr("nav.queue.cancel_queued_badge"), "is-cancelling", "clock"));
+          } else if (st === "queued" && item.waiting_parent) {
+            meta.appendChild(makeQueueChip(tr("nav.queue.waiting_parent_badge"), "is-queued", "clock"));
+          } else if (st === "staged" && item.claimed_active) {
+            meta.appendChild(makeQueueChip(tr("nav.queue.staged_claimed_badge"), "is-cancelling", "bot"));
+          }
         }
         body.appendChild(meta);
 
@@ -1221,22 +1288,28 @@
           prog.setAttribute("aria-label", tr("nav.queue.progress_aria", { title: titleText }));
           sbox.appendChild(prog);
 
-          var steps = makeQueueEl("div", "qa-stage-steps");
-          QUEUE_STAGES.forEach(function (stKey, idx) {
-            var cls = "qa-step";
-            if (idx < stageIdx) cls += " is-done";
-            else if (idx === stageIdx) cls += " is-now";
-            steps.appendChild(makeQueueEl("span", cls, queueStageLabel(stKey)));
-          });
-          sbox.appendChild(steps);
-          if (item.msg) sbox.appendChild(makeQueueEl("div", "qa-msg", String(item.msg)));
+          if (!isRedacted) {
+            var steps = makeQueueEl("div", "qa-stage-steps");
+            QUEUE_STAGES.forEach(function (stKey, idx) {
+              var cls = "qa-step";
+              if (idx < stageIdx) cls += " is-done";
+              else if (idx === stageIdx) cls += " is-now";
+              steps.appendChild(makeQueueEl("span", cls, queueStageLabel(stKey)));
+            });
+            sbox.appendChild(steps);
+            if (item.msg) sbox.appendChild(makeQueueEl("div", "qa-msg", String(item.msg)));
+          }
           body.appendChild(sbox);
-        } else if (st === "error") {
-          if (item.msg) body.appendChild(makeQueueEl("div", "qa-err", String(item.msg)));
-        } else if (st === "queued" && item.cancel_queued && !item.msg) {
-          body.appendChild(makeQueueEl("div", "qa-msg", tr("nav.queue.status_cancel_queued")));
-        } else if (item.msg) {
-          body.appendChild(makeQueueEl("div", "qa-msg", String(item.msg)));
+        } else if (!isRedacted) {
+          if (st === "error") {
+            if (item.msg) body.appendChild(makeQueueEl("div", "qa-err", String(item.msg)));
+          } else if (st === "queued" && item.cancel_queued && !item.msg) {
+            body.appendChild(makeQueueEl("div", "qa-msg", tr("nav.queue.status_cancel_queued")));
+          } else if (st === "queued" && item.waiting_parent && !item.msg) {
+            body.appendChild(makeQueueEl("div", "qa-msg", tr("nav.queue.status_waiting_parent")));
+          } else if (item.msg) {
+            body.appendChild(makeQueueEl("div", "qa-msg", String(item.msg)));
+          }
         }
 
         var acts = makeQueueEl("div", "qa-actions");
@@ -1289,12 +1362,14 @@
     ol.setAttribute("role", "list");
     listItems.forEach(function (item) {
       var st = String(item.status || "queued");
+      var isRedacted = Boolean(item.redacted);
+      var owner = queueOwnerInfo(item);
       var rowKey = String(item.id != null ? item.id : (item.inbox_id != null ? item.inbox_id : item.title));
-      var expanded = queue.expandedCompactId === rowKey;
+      var expanded = !isRedacted && queue.expandedCompactId === rowKey;
       var stageIdx = queueStageIdx(item);
-      var titleText = item.title || tr("nav.queue.untitled");
+      var titleText = isRedacted ? (item.title || tr("nav.queue.redacted_title")) : (item.title || tr("nav.queue.untitled"));
 
-      var li = makeQueueEl("li", "qc-row st-" + st);
+      var li = makeQueueEl("li", "qc-row st-" + st + (owner.isMine ? " is-mine" : " is-other") + (isRedacted ? " is-redacted" : ""));
       var rowBtn = makeQueueEl("button", "qc-row-btn");
       rowBtn.type = "button";
       rowBtn.setAttribute("data-row-key", rowKey);
@@ -1306,13 +1381,15 @@
       rowBtn.appendChild(makeQueueEl("span", "qc-pos mono", posTxt));
 
       var main = makeQueueEl("div", "qc-main");
-      if ((st === "running" && item.cancel_requested) || (st === "queued" && item.cancel_queued) || (st === "staged" && item.claimed_active)) {
+      if (!isRedacted && ((st === "running" && item.cancel_requested) || (st === "queued" && item.cancel_queued) || (st === "queued" && item.waiting_parent) || (st === "staged" && item.claimed_active))) {
         var titleRow = makeQueueEl("div", "qc-title-row");
         titleRow.appendChild(makeQueueEl("div", "qc-title", titleText));
         if (st === "running" && item.cancel_requested) {
           titleRow.appendChild(makeQueueChip(tr("nav.queue.cancelling_badge"), "is-cancelling", "clock"));
         } else if (st === "queued" && item.cancel_queued) {
           titleRow.appendChild(makeQueueChip(tr("nav.queue.cancel_queued_badge"), "is-cancelling", "clock"));
+        } else if (st === "queued" && item.waiting_parent) {
+          titleRow.appendChild(makeQueueChip(tr("nav.queue.waiting_parent_badge"), "is-queued", "clock"));
         } else {
           titleRow.appendChild(makeQueueChip(tr("nav.queue.staged_claimed_badge"), "is-cancelling", "bot"));
         }
@@ -1320,9 +1397,16 @@
       } else {
         main.appendChild(makeQueueEl("div", "qc-title", titleText));
       }
-      var src = queueSourceMeta(item.source);
-      var subParts = [queueStatusLabel(item), src.label];
-      if (item.kb_label || item.kb_id) subParts.push(String(item.kb_label || item.kb_id));
+      var src = queueSourceMeta(isRedacted ? "private" : item.source);
+      var subParts = [owner.label, queueStatusLabel(item), src.label];
+      if (!isRedacted) {
+        if (item.job_kind === "rendition" && item.template) {
+          var cTplKey = "rendition.template." + item.template + ".label";
+          var cTplLbl = tr(cTplKey);
+          subParts.push(cTplLbl !== cTplKey ? cTplLbl : item.template);
+        }
+        if (item.kb_label || item.kb_id) subParts.push(String(item.kb_label || item.kb_id));
+      }
       main.appendChild(makeQueueEl("div", "qc-sub", subParts.join(" · ")));
       rowBtn.appendChild(main);
 
@@ -1336,21 +1420,24 @@
         prog.value = stageIdx + 1;
         prog.setAttribute("aria-hidden", "true");
         right.appendChild(prog);
-      } else {
+      } else if (!isRedacted) {
         right.appendChild(makeQueueEl("span", "", tr(expanded ? "nav.queue.detail_collapse" : "nav.queue.detail_expand")));
       }
       rowBtn.appendChild(right);
 
-      rowBtn.addEventListener("click", function () {
-        queue.expandedCompactId = expanded ? null : rowKey;
-        renderQueuePopover(true);
-      });
+      if (!isRedacted) {
+        rowBtn.addEventListener("click", function () {
+          queue.expandedCompactId = expanded ? null : rowKey;
+          renderQueuePopover(true);
+        });
+      }
       li.appendChild(rowBtn);
 
       if (expanded) {
         var det = makeQueueEl("div", "qc-detail");
         if (item.msg) det.appendChild(makeQueueEl("div", st === "error" ? "qa-err" : "qa-msg", String(item.msg)));
         else if (st === "queued" && item.cancel_queued) det.appendChild(makeQueueEl("div", "qa-msg", tr("nav.queue.status_cancel_queued")));
+        else if (st === "queued" && item.waiting_parent) det.appendChild(makeQueueEl("div", "qa-msg", tr("nav.queue.status_waiting_parent")));
         var dm = makeQueueEl("div", "qc-detail-meta mono");
         dm.appendChild(makeQueueEl("span", "", tr("nav.queue.detail_id", { id: rowKey })));
         var modeText = tr(item.mode === "client" ? "nav.queue.mode_client_long" : "nav.queue.mode_provider_long");
@@ -1614,6 +1701,18 @@
         startIngestQueue();
         return queue.inflight || Promise.resolve();
       }
+      return Promise.resolve();
+    },
+    openIngestQueue: function () {
+      var pop = document.getElementById("pop-queue");
+      var btn = document.getElementById("queuebtn");
+      if (!queue.started && logoutShown()) startIngestQueue();
+      if (pop && !isQueueOpen()) {
+        try { pop.showPopover({ source: btn || undefined }); } catch (_) {
+          try { pop.showPopover(); } catch (__) { pop.classList.add(":popover-open"); }
+        }
+      }
+      if (!queue.stopped) return loadIngestQueue();
       return Promise.resolve();
     },
     setModerationLink: function (opts) {

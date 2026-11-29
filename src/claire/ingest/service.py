@@ -555,6 +555,7 @@ class IngestService:
         effort: str | None = None,
         full_content: bool = False,
         extraction_mode: str | None = None,
+        requested_renditions: list[str] | None = None,
     ) -> IngestReport:
         """Ingest one item. ``extraction_mode="client"`` stages the raw content for an agent client with zero server LLM calls; ``None`` takes the default mode of the account."""
         tlabel = self.get_theme_label()
@@ -580,6 +581,7 @@ class IngestService:
                 inbox_kind=inbox_kind, file_ref=file_ref, file_name=file_name, inbox_id=inbox_id,
                 prefetched=prefetched, format=format, effort=effort,
                 full_content=full_content, tlabel=tlabel, extraction_mode=mode,
+                requested_renditions=requested_renditions,
             )
 
     def _ingest_now(
@@ -600,6 +602,7 @@ class IngestService:
         full_content: bool,
         tlabel: str,
         extraction_mode: str = "provider",
+        requested_renditions: list[str] | None = None,
     ) -> IngestReport:
         conn = dbm.connect(self.s.db_file)
         dbm.init_db(conn)
@@ -622,6 +625,7 @@ class IngestService:
                 settings=self.s, provider_context=getattr(self, "provider_context", None),
                 account_id=getattr(self, "account_id", None),
                 extraction_mode=extraction_mode,
+                requested_renditions=requested_renditions,
             )
         finally:
             conn.close()
@@ -1174,20 +1178,125 @@ class IngestService:
             conn.close()
 
     @_service_job()
-    def add_renditions(self, document_id: str, templates: list[str], *, effort: str | None = None) -> list[dict[str, str]]:
+    def run_rendition_job(self, job_id: int) -> dict[str, Any]:
+        """Execute one queued ``rendition_jobs`` row inside ``active_job(kind='rendition')`` and persist result/errors."""
+        from ..store import document_renditions as renditions_store
+        from ..store import rendition_jobs as rj_store
+        from .active import active_job, clear_job_cancel_request, get_job_cancel_request
+        from .pipeline import render_additional_rendition
+
+        tlabel = self.get_theme_label()
+        conn = dbm.connect(self.s.db_file)
+        dbm.init_db(conn)
+        try:
+            job = rj_store.get_job(conn, int(job_id))
+            if job is None or job.kb_id != self.kb_id:
+                raise LookupError(f"rendition job {job_id} not found")
+            if job.status == "cancelled":
+                return {"template": job.template, "state": "failed", "error": "cancelled_by_user", "job_id": job.id}
+            if job.status == "done":
+                return {"template": job.template, "state": "existing", "error": "", "job_id": job.id}
+            if not job.document_id:
+                rj_store.mark_error(conn, job.id, "no_document")
+                conn.commit()
+                return {"template": job.template, "state": "failed", "error": "no_document", "job_id": job.id}
+            doc_id = job.document_id
+            row = dbm.get_document_row(conn, doc_id, kb_id=self.kb_id)
+            doc = dbm.get_document(conn, doc_id, kb_id=self.kb_id) if row is not None else None
+            if row is None or doc is None:
+                rj_store.mark_error(conn, job.id, "document_not_found")
+                conn.commit()
+                raise LookupError(doc_id)
+            if (row["extraction_status"] or "extracted") == "pending":
+                rj_store.mark_error(conn, job.id, "the document waits for an agent client")
+                conn.commit()
+                raise ValueError("the document waits for an agent client")
+            have = {r.template for r in renditions_store.list_renditions(conn, doc_id, self.kb_id)}
+            if job.template in have:
+                rj_store.mark_done(conn, job.id)
+                conn.commit()
+                return {"template": job.template, "state": "existing", "error": "", "job_id": job.id}
+
+            rj_store.mark_running(conn, job.id)
+            conn.commit()
+            with active_job(
+                self.s.data_dir,
+                kind="rendition",
+                payload=doc.url or doc.title or doc.id,
+                kb_id=self.kb_id,
+                theme_label=tlabel,
+                doc_id=doc.id,
+                title=doc.title or doc.id,
+                source=job.source or "web",
+                account_id=getattr(self, "account_id", None),
+                inbox_id=job.parent_inbox_id,
+                rendition_job_id=job.id,
+                template=job.template,
+            ) as job_handle:
+                if get_job_cancel_request(self.s.data_dir, job_handle.job_id) is not None:
+                    rj_store.mark_cancelled(conn, job.id)
+                    conn.commit()
+                    job_handle.update(stage="cancelled", msg="사용자 요청으로 취소됨")
+                    clear_job_cancel_request(self.s.data_dir, job_handle.job_id)
+                    return {"template": job.template, "state": "failed", "error": "cancelled_by_user", "job_id": job.id}
+
+                errors: list[str] = []
+                ok = render_additional_rendition(
+                    conn,
+                    self.provider,
+                    doc,
+                    template=job.template,
+                    kb_id=self.kb_id,
+                    effort=job.effort,
+                    settings=self.s,
+                    out_error=errors,
+                )
+                if get_job_cancel_request(self.s.data_dir, job_handle.job_id) is not None:
+                    if ok:
+                        renditions_store.delete_additional(conn, doc.id, self.kb_id, job.template)
+                    rj_store.mark_cancelled(conn, job.id)
+                    conn.commit()
+                    job_handle.update(stage="cancelled", msg="사용자 요청으로 취소됨")
+                    clear_job_cancel_request(self.s.data_dir, job_handle.job_id)
+                    return {"template": job.template, "state": "failed", "error": "cancelled_by_user", "job_id": job.id}
+                if ok:
+                    rj_store.mark_done(conn, job.id)
+                    conn.commit()
+                    job_handle.update(stage="done", msg=f"{job.template} 정리본 생성 완료")
+                    return {"template": job.template, "state": "made", "error": "", "job_id": job.id}
+
+                safe_err = scrub_text(errors[0] if errors else "model error")
+                rj_store.mark_error(conn, job.id, safe_err)
+                conn.commit()
+                job_handle.update(stage="error", msg=safe_err)
+                return {"template": job.template, "state": "failed", "error": safe_err, "job_id": job.id}
+        finally:
+            conn.close()
+
+    @_service_job()
+    def add_renditions(
+        self,
+        document_id: str,
+        templates: list[str],
+        *,
+        effort: str | None = None,
+        source: str = "api",
+        parent_inbox_id: int | None = None,
+    ) -> list[dict[str, str]]:
         """Make the renditions of ``templates`` that the document does not have, with the server API, from its stored raw text (DOCUMENT_RENDITIONS_AND_PUBLICATION_DESIGN.md Section 5.3 rules 1 to 3). Each template is ``concise`` or ``academic``; the 대표 정리본 comes from the ingest.
 
         One item for each template, in the given order: ``{"template", "state", "error"}``; ``state`` is ``made``, ``existing`` (the document had it), or ``failed``. ``LookupError`` for an unknown document; ``ValueError`` for a template outside the set and for a document that waits for an agent client.
         """
         from ..extract.rendition_templates import ADDITIONAL_RENDITION_TEMPLATES
         from ..store import document_renditions as renditions_store
-        from .pipeline import render_additional_rendition
+        from ..store import rendition_jobs as rj_store
 
         unknown = [t for t in templates if t not in ADDITIONAL_RENDITION_TEMPLATES]
         if unknown or len(set(templates)) != len(templates):
             raise ValueError(f"invalid rendition templates: {templates}")
         conn = dbm.connect(self.s.db_file)
         dbm.init_db(conn)
+        job_ids: list[tuple[str, int | None]] = []
         try:
             row = dbm.get_document_row(conn, document_id, kb_id=self.kb_id)
             doc = dbm.get_document(conn, document_id, kb_id=self.kb_id) if row is not None else None
@@ -1196,18 +1305,32 @@ class IngestService:
             if (row["extraction_status"] or "extracted") == "pending":
                 raise ValueError("the document waits for an agent client")
             have = {r.template for r in renditions_store.list_renditions(conn, document_id, self.kb_id)}
-            out: list[dict[str, str]] = []
             for template in templates:
                 if template in have:
-                    out.append({"template": template, "state": "existing", "error": ""})
+                    job_ids.append((template, None))
                     continue
-                errors: list[str] = []
-                ok = render_additional_rendition(conn, self.provider, doc, template=template, kb_id=self.kb_id, effort=effort, settings=self.s, out_error=errors)
-                conn.commit()
-                out.append({"template": template, "state": "made" if ok else "failed", "error": "" if ok else scrub_text(errors[0] if errors else "model error")})
-            return out
+                jid, _ = rj_store.create_or_get_queued_job(
+                    conn,
+                    kb_id=self.kb_id,
+                    document_id=document_id,
+                    template=template,
+                    effort=effort,
+                    source=source,
+                    parent_inbox_id=parent_inbox_id,
+                )
+                job_ids.append((template, jid))
+            conn.commit()
         finally:
             conn.close()
+
+        out: list[dict[str, str]] = []
+        for template, jid in job_ids:
+            if jid is None:
+                out.append({"template": template, "state": "existing", "error": ""})
+                continue
+            res = self.run_rendition_job(jid)
+            out.append({"template": template, "state": str(res.get("state") or "failed"), "error": str(res.get("error") or "")})
+        return out
 
     @_service_job()
     def backfill_details(
@@ -2358,6 +2481,33 @@ class IngestService:
                 conn2.commit()
             finally:
                 conn2.close()
+        elif rep.document_id and not getattr(rep, "staged", False):
+            from ..store import rendition_jobs as rj_store
+            from .queue_manager import get_queue_coordinator
+            from .renditions import _run_background_rendition_job
+
+            queued_ids: list[int] = []
+            conn2 = dbm.connect(self.s.db_file)
+            try:
+                queued_ids, _ = rj_store.promote_parent_jobs(
+                    conn2, kb_id=self.kb_id, parent_inbox_id=inbox_id, document_id=str(rep.document_id)
+                )
+                for j in rj_store.list_jobs_by_parent(conn2, kb_id=self.kb_id, parent_inbox_id=inbox_id):
+                    if j.status == "queued" and j.id not in queued_ids:
+                        queued_ids.append(j.id)
+                conn2.commit()
+            finally:
+                conn2.close()
+            if queued_ids:
+                coordinator = get_queue_coordinator(getattr(self.s, "data_dir", None))
+                for jid in queued_ids:
+                    coordinator.enqueue_rendition_job(
+                        db_file=self.s.db_file,
+                        kb_settings=self.s,
+                        kb_id=self.kb_id,
+                        job_id=jid,
+                        run_fn=_run_background_rendition_job,
+                    )
         return rep
 
     @_service_job()

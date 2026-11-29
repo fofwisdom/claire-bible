@@ -20,6 +20,7 @@ ExtractionResult 스키마 (provider 가 채워야 할 계약):
 from __future__ import annotations
 
 from contextlib import contextmanager
+from contextvars import ContextVar
 import hashlib
 import inspect
 import re
@@ -843,6 +844,19 @@ class LineageCollector:
         }
 
 
+_TELEMETRY_DOC_ID: ContextVar[str | None] = ContextVar("claire_telemetry_doc_id", default=None)
+
+
+@contextmanager
+def telemetry_document_scope(doc_id: str | None):
+    """Bind ``document_id`` for fire-and-forget ``provider_telemetry`` recording."""
+    token = _TELEMETRY_DOC_ID.set(str(doc_id) if doc_id else None)
+    try:
+        yield
+    finally:
+        _TELEMETRY_DOC_ID.reset(token)
+
+
 class FeatureRoutedProvider:
     """Provider facade dispatching each pipeline stage to its configured slot provider."""
 
@@ -952,15 +966,45 @@ class FeatureRoutedProvider:
         prov = self.slot_provider(stage)
         actual_prov = str(getattr(prov, "name", req_prov) or req_prov)
         started = time.perf_counter()
+        data_dir = getattr(self.settings, "data_dir", None)
+        doc_id = _TELEMETRY_DOC_ID.get()
         try:
             out = fn(prov)
         except Exception as exc:
             elapsed = (time.perf_counter() - started) * 1000.0
             self.lineage.record_stage(stage=stage, requested_provider=req_prov, requested_model=req_model, requested_effort=eff_label, final_provider=actual_prov, final_model=req_model, status="error", duration_ms=elapsed, detail=str(exc)[:240])
+            if data_dir is not None:
+                from ..store.telemetry import diagnose_google_block, record_telemetry
+
+                err_msg = str(exc)
+                record_telemetry(
+                    data_dir,
+                    document_id=doc_id,
+                    provider=actual_prov,
+                    model=req_model,
+                    call_type=stage,
+                    duration_ms=int(elapsed),
+                    status="ERROR",
+                    google_block_reason=diagnose_google_block(None, err_msg, None, status="ERROR"),
+                    error_message=err_msg,
+                )
             raise
         elapsed = (time.perf_counter() - started) * 1000.0
         final_model = (getattr(out, result_model_attr, None) if result_model_attr else None) or getattr(prov, "model", None) or req_model
         self.lineage.record_stage(stage=stage, requested_provider=req_prov, requested_model=req_model, requested_effort=eff_label, final_provider=actual_prov, final_model=str(final_model or ""), status="ok", duration_ms=elapsed)
+        if data_dir is not None:
+            from ..store.telemetry import record_telemetry
+
+            record_telemetry(
+                data_dir,
+                document_id=doc_id,
+                provider=actual_prov,
+                model=str(final_model or req_model),
+                call_type=stage,
+                duration_ms=int(elapsed),
+                status="SUCCESS",
+                google_block_reason="NONE",
+            )
         return out
 
     def extract(self, doc: Document, ontology_block: str = "", *, effort: str | None = None) -> ExtractionResult:

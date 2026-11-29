@@ -443,6 +443,7 @@ def ingest(
     provider_context: Any = None,
     account_id: int | None = None,
     extraction_mode: str = "provider",
+    requested_renditions: list[str] | None = None,
 ) -> IngestReport:
     """Ingest a payload. ``extraction_mode="client"`` stages the raw content for an agent client with zero server LLM calls (``extraction_mode.py``)."""
     from .extraction_mode import parse_extraction_mode
@@ -481,6 +482,7 @@ def ingest(
         provider_context=provider_context,
         account_id=effective_account_id,
         stage_only=stage_only,
+        requested_renditions=requested_renditions,
     )
     if stage_only and report.document_id and not report.error and getattr(report, "message", "") == STAGED_INGEST_MESSAGE:
         # A person, a feed, or the Telegram bot started this ingest, and the source now waits for an agent client: tell the account (PWA_NOTIFICATION_DESIGN.md kind ``agent_source_staged``). ``stage_raw`` (the agent stages its own source) does not come here.
@@ -523,6 +525,9 @@ def _cancel_before_document(
     """Delete the inbox row before any document write and optionally record a tombstone."""
     del data_dir
     if inbox_id is not None:
+        from ..store import rendition_jobs as rj_store
+
+        rj_store.cancel_parent_waiting_jobs(conn, kb_id=kb_id, parent_inbox_id=inbox_id)
         conn.execute("DELETE FROM raw_inbox WHERE id=? AND kb_id=?", (inbox_id, kb_id))
         conn.commit()
     if tombstone and ((payload and payload.strip()) or doc is not None):
@@ -575,6 +580,9 @@ def _compensate_cancelled_document(
     )
     purge_active_matrix(target_dir, doc_id)
     if inbox_id is not None:
+        from ..store import rendition_jobs as rj_store
+
+        rj_store.cancel_parent_waiting_jobs(conn, kb_id=kb_id, parent_inbox_id=inbox_id)
         conn.execute("DELETE FROM raw_inbox WHERE id=? AND kb_id=?", (inbox_id, kb_id))
         conn.commit()
 
@@ -614,6 +622,9 @@ def _complete_server_extraction(
             if data_dir is not None:
                 purge_active_matrix(data_dir, doc.id)
             if inbox_id is not None:
+                from ..store import rendition_jobs as rj_store
+
+                rj_store.cancel_parent_waiting_jobs(conn, kb_id=tid, parent_inbox_id=inbox_id)
                 conn.execute("DELETE FROM raw_inbox WHERE id=? AND kb_id=?", (inbox_id, tid))
                 conn.commit()
         report.cancelled = True
@@ -674,6 +685,10 @@ def _complete_server_extraction(
     if pre_done_cancel is not None:
         return _abort_cancelled(pre_done_cancel, extraction_ran=True)
     dbm.update_inbox(conn, inbox_id, status="done", document_id=doc.id, kb_id=tid)
+    from ..store import rendition_jobs as rj_store
+
+    rj_store.promote_parent_jobs(conn, kb_id=tid, parent_inbox_id=inbox_id, document_id=doc.id)
+    conn.commit()
     return report
 
 
@@ -706,6 +721,7 @@ def _ingest_core(
     account_id: int | None,
     stage_only: bool,
     force: bool = False,
+    requested_renditions: list[str] | None = None,
 ) -> IngestReport:
     report = IngestReport()
     report.full_content = full_content
@@ -726,6 +742,18 @@ def _ingest_core(
             user_id=user_id, chat_id=chat_id, file_name=file_name, file_ref=file_ref,
             kb_id=tid, extraction_mode=("client" if stage_only else "provider"),
         )
+    if requested_renditions and not stage_only and inbox_id is not None:
+        from ..store import rendition_jobs as rj_store
+
+        rj_store.create_waiting_jobs(
+            conn,
+            kb_id=tid,
+            parent_inbox_id=inbox_id,
+            templates=requested_renditions,
+            effort=effort,
+            source=source,
+        )
+        conn.commit()
     report.inbox_id = inbox_id
 
     bind_fn = getattr(provider, "bind_lineage", None)
@@ -772,6 +800,10 @@ def _ingest_core(
         set_progress_callback(_active_progress_hook)
         try:
             def _abort_pre_doc(cancel_req: dict[str, Any], *, cancelled_doc: Document | None = None) -> IngestReport:
+                if inbox_id is not None:
+                    from ..store import rendition_jobs as rj_store
+
+                    rj_store.cancel_parent_waiting_jobs(conn, kb_id=tid, parent_inbox_id=inbox_id)
                 _cancel_before_document(
                     conn,
                     data_dir,
@@ -1253,6 +1285,25 @@ def _ingest_core(
             )
 
         finally:
+            if (
+                inbox_id is not None
+                and not stage_only
+                and not getattr(report, "cancelled", False)
+                and not getattr(report, "error", None)
+                and getattr(report, "document_id", None)
+            ):
+                try:
+                    from ..store import rendition_jobs as rj_store
+
+                    rj_store.promote_parent_jobs(
+                        conn,
+                        kb_id=tid,
+                        parent_inbox_id=inbox_id,
+                        document_id=str(report.document_id),
+                    )
+                    conn.commit()
+                except Exception:  # noqa: BLE001
+                    pass
             set_progress_callback(prev_cb)
             try:
                 from .report_json import report_to_dict
@@ -1674,31 +1725,37 @@ def _extract_resolve_store_impl(
     if cancel_check is not None and cancel_check() is not None:
         return False, "__cancelled__"
 
+    from ..extract.provider import telemetry_document_scope
+
     detail_err_box: list[str] = []
     detail_started = time.perf_counter()
-    detail_ok = ensure_document_detail(
-        conn,
-        provider,
-        doc,
-        force=True,
-        format=format,
-        focus=focus,
-        effort=detail_effort,
-        full_content=full_content,
-        out_error=detail_err_box,
-        kb_id=tid,
-        settings=settings,
-    )
+    with telemetry_document_scope(getattr(doc, "id", None)):
+        detail_ok = ensure_document_detail(
+            conn,
+            provider,
+            doc,
+            force=True,
+            format=format,
+            focus=focus,
+            effort=detail_effort,
+            full_content=full_content,
+            out_error=detail_err_box,
+            kb_id=tid,
+            settings=settings,
+        )
     detail_ms = (time.perf_counter() - detail_started) * 1000.0
     if not has_provider_lineage:
         p_name = str(getattr(provider, "name", "?") or "?")
         raw_p_model = getattr(provider, "model", "")
         p_model = raw_p_model if isinstance(raw_p_model, str) and raw_p_model else p_name
         lineage.record_stage(stage="render_detail", requested_provider=p_name, requested_model=p_model, requested_effort=detail_effort, final_provider=p_name, final_model=p_model, status="ok" if detail_ok else "error", duration_ms=detail_ms, detail=(detail_err_box[0][:240] if (not detail_ok and detail_err_box) else ""))
-    if not detail_ok:
+    if detail_ok:
+        emit_progress("기본 정리본 생성 완료")
+    else:
         report.detail_rendered = False
         err_detail = detail_err_box[0] if detail_err_box else "타임아웃 또는 모델 오류"
         report.detail_error = f"가독 상세(detail) 생성 실패 ({err_detail})"
+        emit_progress(f"기본 정리본 생성 실패: {err_detail}")
 
     _judge_method = getattr(provider, "judge_same_entity", None)
 
@@ -2252,30 +2309,76 @@ def render_additional_rendition(
     out_error: list[str] | None = None,
 ) -> bool:
     """Make the rendition ``template`` (not ``standard``) of a stored document from its stored raw text, and store its body (DOCUMENT_RENDITIONS_AND_PUBLICATION_DESIGN.md Section 5.3 rules 1 and 2). It fetches nothing and costs one model call. A failure gives ``False`` and an error text; the document and its other renditions do not change."""
+    import logging
+    from ..extract.provider import telemetry_document_scope
+
+    _rlog = logging.getLogger("claire.pipeline")
     if template == PRIMARY_RENDITION_TEMPLATE:
         raise ValueError("the 대표 정리본 uses ensure_document_detail")
     valid, guard_err = validate_extractable_content(doc)
     if not valid:
+        err_msg = f"insufficient_content: {guard_err}"
+        _rlog.warning("render_additional_rendition failed for doc_id=%s template=%s: %s", doc.id, template, err_msg)
         if out_error is not None:
-            out_error.append(f"insufficient_content: {guard_err}")
+            out_error.append(err_msg)
         return False
     render = getattr(provider, "render_detail", None)
     if render is None:
+        err_msg = "provider does not support render_detail"
+        _rlog.warning("render_additional_rendition failed for doc_id=%s template=%s: %s", doc.id, template, err_msg)
         if out_error is not None:
-            out_error.append("provider does not support render_detail")
+            out_error.append(err_msg)
         return False
+    started = time.perf_counter()
+    eff_used = effort or ""
+    text = ""
+    err_msg = ""
     try:
-        eff = _body_effort(provider, doc, effort=effort, settings=settings)
-        text = _render_body(render, doc, template=template, focus=None, effort=eff)
+        eff_used = _body_effort(provider, doc, effort=effort, settings=settings)
+        with telemetry_document_scope(doc.id):
+            text = _render_body(render, doc, template=template, focus=None, effort=eff_used)
     except Exception as e:  # noqa: BLE001
+        err_msg = error_text(e)
+        _rlog.warning("render_additional_rendition failed for doc_id=%s template=%s: %s", doc.id, template, err_msg)
         if out_error is not None:
-            out_error.append(error_text(e))
-        return False
-    if not (text and text.strip()):
+            out_error.append(err_msg)
+    duration_ms = (time.perf_counter() - started) * 1000.0
+    if not err_msg and not (text and text.strip()):
+        err_msg = "empty detail output returned by model"
+        _rlog.warning("render_additional_rendition failed for doc_id=%s template=%s: %s", doc.id, template, err_msg)
         if out_error is not None:
-            out_error.append("empty detail output returned by model")
+            out_error.append(err_msg)
+
+    lin = render_lineage(provider)
+    stage_name = f"render_rendition:{template}"
+    if doc.meta is None:
+        doc.meta = {}
+    existing_lin = doc.meta.get("model_lineage") if isinstance(doc.meta, dict) else None
+    collector = LineageCollector()
+    if isinstance(existing_lin, dict):
+        collector.events = [
+            dict(ev)
+            for ev in (existing_lin.get("stages") or [])
+            if isinstance(ev, dict) and ev.get("stage") != stage_name
+        ]
+        collector.jev = dict(existing_lin.get("jev") or {})
+    collector.record_stage(
+        stage=stage_name,
+        requested_provider=lin.get("provider", ""),
+        requested_model=lin.get("model", ""),
+        requested_effort=eff_used,
+        final_provider=lin.get("provider", ""),
+        final_model=lin.get("model", ""),
+        status="error" if err_msg else "ok",
+        duration_ms=duration_ms,
+        detail=err_msg[:240] if err_msg else "",
+    )
+    doc.meta["model_lineage"] = collector.summarize()
+    dbm.update_document_meta(conn, doc.id, doc.meta, kb_id=kb_id)
+
+    if err_msg:
         return False
-    renditions_store.store_additional(conn, doc.id, kb_id, template=template, detail=text.strip(), lineage=render_lineage(provider))
+    renditions_store.store_additional(conn, doc.id, kb_id, template=template, detail=text.strip(), lineage=lin)
     return True
 
 

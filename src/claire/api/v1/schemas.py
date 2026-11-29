@@ -373,6 +373,7 @@ class IngestResponse(SealedModel):
     raw_chars: int = 0
     message: str | None = None
     kb_number: str | None = None
+    cancelled: bool = False
     renditions: list[RenditionRunItem] = Field(default_factory=list)
 
 

@@ -27,7 +27,7 @@ T = TypeVar("T")
 DB_BUSY_TIMEOUT_MS = 30000
 DB_BUSY_TIMEOUT_SEC = 30.0
 
-SCHEMA_VERSION = 58
+SCHEMA_VERSION = 59
 SCHEMA_LINEAGE = "claire-bible/common"
 PAIR_REVIEW_BACKFILL_KEY = "pair_review_backfill_v38"
 RETIRED_SCHEMA_VERSIONS = frozenset({12})
@@ -504,6 +504,29 @@ CREATE TABLE IF NOT EXISTS syndication_dispatches (
     updated_at REAL NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_synd_dispatches_kb ON syndication_dispatches(kb_id, status);
+
+CREATE TABLE IF NOT EXISTS rendition_jobs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    kb_id INTEGER NOT NULL REFERENCES knowledge_bases(id) ON DELETE CASCADE,
+    parent_inbox_id INTEGER REFERENCES raw_inbox(id) ON DELETE SET NULL,
+    document_id TEXT REFERENCES documents(id) ON DELETE CASCADE,
+    template TEXT NOT NULL CHECK (template IN ('concise', 'academic')),
+    effort TEXT,
+    source TEXT NOT NULL DEFAULT 'web',
+    status TEXT NOT NULL DEFAULT 'queued'
+        CHECK (status IN ('waiting_parent', 'queued', 'running', 'done', 'error', 'failed', 'cancelled')),
+    error TEXT,
+    attempts INTEGER NOT NULL DEFAULT 0,
+    created_at REAL NOT NULL,
+    started_at REAL,
+    updated_at REAL NOT NULL,
+    completed_at REAL
+);
+CREATE INDEX IF NOT EXISTS idx_rendition_jobs_kb_status ON rendition_jobs(kb_id, status, created_at);
+CREATE INDEX IF NOT EXISTS idx_rendition_jobs_parent ON rendition_jobs(parent_inbox_id);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_rendition_jobs_active_doc_tpl
+    ON rendition_jobs(kb_id, document_id, template)
+    WHERE document_id IS NOT NULL AND status IN ('queued', 'running');
 """
 
 
@@ -541,6 +564,15 @@ def reset_graph(conn: sqlite3.Connection, kb_id: int | None = None) -> None:
     conn.commit()
 
 
+_TELEMETRY_DATA_DIR: Path | None = None
+
+
+def set_telemetry_data_dir(data_dir: Path | str | None) -> None:
+    """Configure the data directory used for SQLite lock contention telemetry."""
+    global _TELEMETRY_DATA_DIR
+    _TELEMETRY_DATA_DIR = Path(data_dir).resolve() if data_dir is not None else None
+
+
 def is_sqlite_locked_error(exc: BaseException) -> bool:
     """Return True when exc is a SQLite locked or busy OperationalError."""
     if not isinstance(exc, sqlite3.OperationalError):
@@ -549,20 +581,83 @@ def is_sqlite_locked_error(exc: BaseException) -> bool:
     return "locked" in msg or "busy" in msg
 
 
+def record_sqlite_lock_error(
+    exc: BaseException,
+    *,
+    operation: str,
+    data_dir: Path | str | None = None,
+    db_name: str = "claire.db",
+    wait_ms: int = 0,
+    attempts: int = 1,
+) -> None:
+    """Record a SQLite lock error event into telemetry.db when lock contention occurs."""
+    if not is_sqlite_locked_error(exc):
+        return
+    target_dir = Path(data_dir) if data_dir is not None else _TELEMETRY_DATA_DIR
+    if target_dir is None:
+        return
+    try:
+        from .telemetry import record_db_lock_event
+
+        record_db_lock_event(
+            target_dir,
+            db_name=db_name,
+            operation=operation,
+            outcome="lock_failed",
+            attempts=attempts,
+            wait_ms=wait_ms,
+            error_message=str(exc),
+        )
+    except Exception:  # noqa: BLE001
+        pass
+
+
 def run_with_busy_retry(
     fn: Callable[[], T],
     *,
     max_attempts: int = 5,
     base_delay: float = 0.08,
     max_delay: float = 1.0,
+    operation: str = "",
+    data_dir: Path | str | None = None,
+    db_name: str = "claire.db",
 ) -> T:
     """Run fn and retry with jittered exponential backoff on SQLite locked errors."""
     attempts = max(1, int(max_attempts))
+    started = time.perf_counter()
+    target_dir = Path(data_dir) if data_dir is not None else _TELEMETRY_DATA_DIR
+    op_name = operation or getattr(fn, "__name__", "") or "sqlite_write"
     for attempt in range(attempts):
         try:
-            return fn()
+            result = fn()
+            elapsed_ms = int((time.perf_counter() - started) * 1000.0)
+            if target_dir is not None and (attempt > 0 or elapsed_ms >= 500):
+                try:
+                    from .telemetry import record_db_lock_event
+
+                    record_db_lock_event(
+                        target_dir,
+                        db_name=db_name,
+                        operation=op_name,
+                        outcome="retried_ok" if attempt > 0 else "slow_wait",
+                        attempts=attempt + 1,
+                        wait_ms=elapsed_ms,
+                    )
+                except Exception:  # noqa: BLE001
+                    pass
+            return result
         except sqlite3.OperationalError as exc:
             if not is_sqlite_locked_error(exc) or attempt + 1 >= attempts:
+                if is_sqlite_locked_error(exc) and target_dir is not None:
+                    elapsed_ms = int((time.perf_counter() - started) * 1000.0)
+                    record_sqlite_lock_error(
+                        exc,
+                        operation=op_name,
+                        data_dir=target_dir,
+                        db_name=db_name,
+                        wait_ms=elapsed_ms,
+                        attempts=attempt + 1,
+                    )
                 raise
             delay = min(max_delay, base_delay * (2**attempt))
             time.sleep(delay * (0.5 + random.random() * 0.5))
@@ -948,6 +1043,7 @@ def _migrate(conn: sqlite3.Connection) -> None:
     _migrate_v56_account_plus_ones(conn)
     _migrate_v57_plus_one_tracking(conn)
     _migrate_v58_session_max_expires(conn)
+    _migrate_v59_rendition_jobs(conn)
     _migrate_v33_knowledge_federation_limits(conn)
     _migrate_judged_counts(conn)
     _purge_markdown_bodies(conn)
@@ -2325,6 +2421,38 @@ def _migrate_v23_object_content_digest(conn: sqlite3.Connection) -> None:
     """v23 (FEDERATION_REMOTE_READING_DESIGN.md Section 5.5 rule 5): ``federation_objects.content_digest`` is the digest of the summary and the share link that the followers got last. NULL for an object from before this version: the first comparison stores the digest and sends nothing (rule 7). Idempotent (A3)."""
     if _table_exists(conn, "federation_objects") and "content_digest" not in {row[1] for row in conn.execute("PRAGMA table_info(federation_objects)")}:
         conn.execute("ALTER TABLE federation_objects ADD COLUMN content_digest TEXT")
+
+
+def _migrate_v59_rendition_jobs(conn: sqlite3.Connection) -> None:
+    """v59: create ``rendition_jobs`` table and indexes for tracked asynchronous/synchronous additional rendition runs."""
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS rendition_jobs (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            kb_id INTEGER NOT NULL REFERENCES knowledge_bases(id) ON DELETE CASCADE,
+            parent_inbox_id INTEGER REFERENCES raw_inbox(id) ON DELETE SET NULL,
+            document_id TEXT REFERENCES documents(id) ON DELETE CASCADE,
+            template TEXT NOT NULL CHECK (template IN ('concise', 'academic')),
+            effort TEXT,
+            source TEXT NOT NULL DEFAULT 'web',
+            status TEXT NOT NULL DEFAULT 'queued'
+                CHECK (status IN ('waiting_parent', 'queued', 'running', 'done', 'error', 'failed', 'cancelled')),
+            error TEXT,
+            attempts INTEGER NOT NULL DEFAULT 0,
+            created_at REAL NOT NULL,
+            started_at REAL,
+            updated_at REAL NOT NULL,
+            completed_at REAL
+        )
+        """
+    )
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_rendition_jobs_kb_status ON rendition_jobs(kb_id, status, created_at)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_rendition_jobs_parent ON rendition_jobs(parent_inbox_id)")
+    conn.execute(
+        "CREATE UNIQUE INDEX IF NOT EXISTS idx_rendition_jobs_active_doc_tpl "
+        "ON rendition_jobs(kb_id, document_id, template) "
+        "WHERE document_id IS NOT NULL AND status IN ('queued', 'running')"
+    )
 
 
 def _migrate_v58_session_max_expires(conn: sqlite3.Connection) -> None:

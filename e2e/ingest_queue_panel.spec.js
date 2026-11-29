@@ -684,3 +684,264 @@ test('ingest queue panel supports Stage 1 and Stage 2 cancel and purge flows in 
   await context.close();
   expect(errors).toEqual([]);
 });
+
+test('ingest queue panel renders rendition jobs, masked private items, rendition retry/cancel, and /admin/server lock health card', async ({ browser, baseURL }) => {
+  const targetOrigin = new URL(baseURL || 'http://127.0.0.1:8766/').origin;
+  const context = await browser.newContext({ serviceWorkers: 'block', locale: 'ko-KR' });
+  await context.addCookies([{ name: 'claire_session', value: OWNER_COOKIE_TOKEN, url: targetOrigin }]);
+  const page = await context.newPage();
+  const errors = watchErrors(page);
+  const now = Math.floor(Date.now() / 1000);
+  const state = createInitialQueueState();
+  state.items.forEach((it) => {
+    it.is_mine = true;
+    it.owner_username = 'e2eadmin';
+    it.owner_display_name = 'Admin';
+  });
+  state.items.push(
+    {
+      id: 'masked:secret999',
+      job_kind: 'inbox',
+      redacted: true,
+      is_mine: false,
+      owner_username: 'bob',
+      owner_display_name: 'Bob',
+      inbox_id: null,
+      rendition_job_id: null,
+      status: 'running',
+      order: null,
+      title: '비공개 지식베이스 적재 진행 중',
+      source: 'private',
+      kb_id: null,
+      kb_label: '',
+      mode: 'provider',
+      stage: 'extract',
+      stage_index: 1,
+      msg: '',
+      created_at: now - 12,
+      updated_at: now - 3,
+      document_id: null,
+      doc_url: null,
+      can_retry: false,
+      can_cancel: false,
+      can_purge: false,
+      cancel_requested: false,
+      waiting_parent: false,
+    },
+    {
+      id: 'masked:done_bob',
+      job_kind: 'inbox',
+      redacted: true,
+      is_mine: false,
+      owner_username: 'bob',
+      owner_display_name: 'Bob',
+      inbox_id: null,
+      rendition_job_id: null,
+      status: 'done',
+      order: null,
+      title: '비공개 지식베이스 적재 완료',
+      source: 'private',
+      kb_id: null,
+      kb_label: '',
+      mode: 'provider',
+      stage: 'done',
+      stage_index: 4,
+      msg: '',
+      created_at: now - 400,
+      updated_at: now - 350,
+      document_id: null,
+      doc_url: null,
+      can_retry: false,
+      can_cancel: false,
+      can_purge: false,
+      cancel_requested: false,
+      waiting_parent: false,
+    },
+    {
+      id: 'inbox:bob_pub',
+      job_kind: 'ingest',
+      redacted: false,
+      is_mine: false,
+      owner_username: 'bob',
+      owner_display_name: 'Bob',
+      inbox_id: 9901,
+      rendition_job_id: null,
+      status: 'done',
+      order: null,
+      title: 'Bob Public Article',
+      source: 'web',
+      kb_id: 99,
+      kb_label: 'Bob Public',
+      mode: 'provider',
+      stage: 'done',
+      stage_index: 4,
+      msg: '',
+      created_at: now - 320,
+      updated_at: now - 300,
+      document_id: 'doc-bob-pub',
+      doc_url: '/silvercord/23456789abcdefgh',
+      can_retry: false,
+      can_cancel: false,
+      can_purge: false,
+      cancel_requested: false,
+      waiting_parent: false,
+    },
+    {
+      id: 'rendition_77',
+      job_kind: 'rendition',
+      rendition_job_id: 77,
+      is_mine: true,
+      owner_username: 'e2eadmin',
+      owner_display_name: 'Admin',
+      template: 'concise',
+      parent_inbox_id: 9023,
+      status: 'queued',
+      waiting_parent: true,
+      order: 3,
+      title: '테스트 문서 간결 정리본',
+      source: 'web',
+      kb_id: 0,
+      kb_label: '기본',
+      mode: 'provider',
+      stage: 'waiting_parent',
+      stage_index: 0,
+      msg: '',
+      created_at: now - 25,
+      updated_at: now - 25,
+      document_id: null,
+      doc_url: null,
+      can_retry: false,
+      can_cancel: true,
+      can_purge: false,
+      cancel_requested: false,
+    },
+    {
+      id: 'rendition_88',
+      job_kind: 'rendition',
+      rendition_job_id: 88,
+      is_mine: true,
+      owner_username: 'e2eadmin',
+      owner_display_name: 'Admin',
+      template: 'academic',
+      parent_inbox_id: 500,
+      status: 'error',
+      waiting_parent: false,
+      order: null,
+      title: '학술 정리본 실패 문서',
+      source: 'web',
+      kb_id: 0,
+      kb_label: '기본',
+      mode: 'provider',
+      stage: 'detail',
+      stage_index: 3,
+      msg: 'concise_timeout: upstream 504',
+      created_at: now - 150,
+      updated_at: now - 120,
+      document_id: 'doc-1',
+      doc_url: '/silvercord/23456789abcdefgh',
+      can_retry: true,
+      can_cancel: true,
+      can_purge: false,
+      cancel_requested: false,
+    },
+  );
+  recomputeCounts(state);
+
+  const renditionRetryCalls = [];
+  const renditionCancelCalls = [];
+  await page.route('**/api/me/ingest-queue/renditions/*/retry', async (route) => {
+    if (route.request().method() !== 'POST') return route.continue();
+    const m = new URL(route.request().url()).pathname.match(/\/renditions\/(\d+)\/retry$/);
+    const id = m ? Number(m[1]) : 0;
+    renditionRetryCalls.push(id);
+    const target = state.items.find((it) => it.rendition_job_id === id);
+    if (!target) return route.fulfill({ status: 404 });
+    target.status = 'queued';
+    target.order = 4;
+    target.can_retry = false;
+    target.msg = 'Re-queued rendition';
+    recomputeCounts(state);
+    return route.fulfill({ status: 202, contentType: 'application/json', body: JSON.stringify({ ok: true, job_id: id, status: 'queued' }) });
+  });
+  await page.route('**/api/me/ingest-queue/renditions/*/cancel', async (route) => {
+    if (route.request().method() !== 'POST') return route.continue();
+    const m = new URL(route.request().url()).pathname.match(/\/renditions\/(\d+)\/cancel$/);
+    const id = m ? Number(m[1]) : 0;
+    renditionCancelCalls.push(id);
+    state.items = state.items.filter((it) => it.rendition_job_id !== id);
+    recomputeCounts(state);
+    return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ ok: true, action: 'cancelled', job_id: id }) });
+  });
+  await installQueueRoutes(page, state);
+
+  await page.setViewportSize({ width: 1360, height: 800 });
+  await page.goto('/', { waitUntil: 'domcontentloaded' });
+  await expect.poll(() => page.evaluate(() => window.claireDebug?.authScope)).toBe('owner');
+
+  const queueBtn = page.locator('#queuebtn');
+  const pop = page.locator('#pop-queue');
+  await expect(queueBtn).toBeVisible();
+  await queueBtn.click();
+  await expect(pop).toBeVisible();
+
+  // Masked items (running + done) render cleanly with .is-redacted, .is-other, @bob owner chip, lock chip, and ZERO actions.
+  const redactedRows = pop.locator('.qa-row.is-redacted');
+  await expect(redactedRows).toHaveCount(2);
+  await expect(redactedRows.nth(0).locator('.qa-actions')).toHaveCount(0);
+  await expect(redactedRows.nth(0).locator('.q-chip.is-redacted')).toContainText(/비공개 작업|Private job/);
+  await expect(redactedRows.nth(0).locator('.q-chip.is-other')).toContainText('@bob');
+  await expect(redactedRows.nth(1).locator('.q-chip.is-other')).toContainText('@bob');
+
+  // Other user's public KB done item renders unmasked with .is-other and @bob chip, without cancel/purge actions.
+  const bobPublicRow = pop.locator('.qa-row.is-other.st-done', { hasText: 'Bob Public Article' });
+  await expect(bobPublicRow).toBeVisible();
+  await expect(bobPublicRow.locator('.q-chip.is-other')).toContainText('@bob');
+  await expect(bobPublicRow.locator('[data-queue-action]')).toHaveCount(0);
+
+  // Own item renders with .is-mine and Mine chip.
+  await expect(pop.locator('.qa-row.is-mine .q-chip.is-mine').first()).toContainText(/내 작업|Mine/);
+
+  // Compact view & dark theme keep ownership labels cleanly visible with zero overflow.
+  await page.locator('#queue-view-toggle').click();
+  await expect(pop).toHaveAttribute('data-queue-view', 'compact');
+  await expect(pop.locator('.qc-row.is-other').first()).toContainText('@bob');
+  await expectZeroOverflow(page, pop, 'compact other/mine light');
+  await page.evaluate(() => window.ClaireAppBar?.applyTheme?.('dark'));
+  await expectZeroOverflow(page, pop, 'compact other/mine dark');
+  await page.evaluate(() => window.ClaireAppBar?.applyTheme?.('light'));
+  await page.locator('#queue-view-toggle').click();
+  await expect(pop).toHaveAttribute('data-queue-view', 'ledger');
+
+  // Waiting-parent rendition item shows template chip + waiting_parent badge.
+  const waitingRendRow = pop.locator('.qa-row.st-queued', { hasText: '테스트 문서 간결 정리본' });
+  await expect(waitingRendRow).toBeVisible();
+  await expect(waitingRendRow).toContainText(/간결|Concise/);
+  await expect(waitingRendRow).toContainText(/본문 대기|Waiting parent/);
+
+  // Cancel waiting rendition item via modal without purge controls.
+  await waitingRendRow.locator('[data-queue-action="cancel-rendition"]').click();
+  const modal = page.locator('#modal-queue-cancel');
+  await expect(modal).toBeVisible();
+  await expect(page.locator('#queue-cancel-tombstone-row')).toBeHidden();
+  await expectNoRawKeys(page, '#modal-queue-cancel');
+  await page.locator('#queue-cancel-confirm').click();
+  await expect.poll(() => renditionCancelCalls).toContain(77);
+  await expect(modal).toBeHidden();
+
+  // Retry failed rendition item calls /renditions/88/retry.
+  const failedRendRow = pop.locator('.qa-row.st-error', { hasText: '학술 정리본 실패 문서' });
+  await expect(failedRendRow).toContainText(/학술|Academic/);
+  await failedRendRow.locator('button', { hasText: /지금 재시도|Retry now/ }).click();
+  await expect.poll(() => renditionRetryCalls).toContain(88);
+  await expectNoRawKeys(page, '#pop-queue');
+
+  // Admin Server SQLite write-lock monitoring card (#server-db-health).
+  await page.goto('/admin/server', { waitUntil: 'domcontentloaded' });
+  const dbHealthCard = page.locator('#server-db-health');
+  await expect(dbHealthCard).toBeVisible();
+  await expect(dbHealthCard.locator('[data-db-lock-status]')).toBeVisible();
+  await expectNoRawKeys(page, '#server-db-health');
+
+  await context.close();
+  expect(errors).toEqual([]);
+});

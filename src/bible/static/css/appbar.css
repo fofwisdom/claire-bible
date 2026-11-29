@@ -313,6 +313,16 @@ dialog.claire-dialog::backdrop{background:rgba(0,0,0,0.52);backdrop-filter:blur(
 .q-chip.is-error{color:var(--danger);background:var(--danger-bg);border-color:color-mix(in oklab,var(--danger) 35%,var(--border))}
 .q-chip.is-queued{color:var(--fg);background:var(--sec-bg)}
 .q-chip.is-cancelling{color:var(--warn);background:var(--warn-bg);border-color:color-mix(in oklab,var(--warn) 40%,var(--border))}
+.q-chip.is-mine{color:var(--fg);background:var(--sec-bg);border-color:color-mix(in oklab,var(--fg) 22%,var(--border));font-weight:700}
+.q-chip.is-other{color:var(--muted);background:transparent;border-color:var(--border);font-weight:500}
+.q-chip.is-redacted{color:var(--muted);background:transparent;border-style:dashed;border-color:var(--border)}
+.qa-row.is-other,.qc-row.is-other{background:color-mix(in oklab,var(--panel-bg) 52%,var(--card-bg))}
+.qa-row.is-other .qa-title,.qc-row.is-other .qc-title{font-weight:500;color:color-mix(in oklab,var(--fg) 80%,var(--muted))}
+.qa-row.is-other.st-done,.qa-row.is-other.st-queued{border-inline-start-color:var(--border)}
+.qa-row.is-other.st-running{border-inline-start-color:color-mix(in oklab,var(--accent) 42%,var(--border))}
+.qa-row.is-other.st-error{border-inline-start-color:color-mix(in oklab,var(--danger) 42%,var(--border));background:color-mix(in oklab,var(--panel-bg) 52%,var(--card-bg))}
+.qa-row.is-redacted,.qc-row.is-redacted{opacity:.9;border-inline-start-color:var(--muted)}
+.ws-ingest-renditions{display:flex;flex-wrap:wrap;align-items:center;gap:6px}
 
 progress.q-progress{display:block;width:100%;height:6px;border:0;border-radius:999px;background:var(--sec-bg);accent-color:var(--accent);overflow:hidden}
 progress.q-progress::-webkit-progress-bar{background:var(--sec-bg);border-radius:999px}
@@ -422,7 +432,7 @@ dialog.claire-dialog.queue-cancel-dialog{width:min(94vw,520px)}
   .qa-row.st-running,.qa-row.st-error,.qa-row.st-staged,.qa-row.st-done{border-inline-start:4px solid CanvasText}
   progress.q-progress{border:1px solid CanvasText}
   .slot-cell.is-busy{background:Highlight;border-color:Highlight}
-  .q-chip.is-cancelling,.queue-cancel-warn,.queue-cancel-info{border:1px solid CanvasText}
+  .q-chip.is-cancelling,.q-chip.is-mine,.q-chip.is-other,.q-chip.is-redacted,.queue-cancel-warn,.queue-cancel-info{border:1px solid CanvasText}
   .qc-chip-btn.is-error:not([aria-pressed="true"]){border-color:CanvasText}
   .claire-dialog-foot button.danger{border:2px solid ButtonText}
 }

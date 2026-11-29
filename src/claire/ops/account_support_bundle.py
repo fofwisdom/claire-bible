@@ -206,6 +206,45 @@ def _pipeline(conn: sqlite3.Connection, kb_ids: list[int], cutoff: float) -> tup
     return summary, failed
 
 
+def _rendition_jobs_pipeline(conn: sqlite3.Connection, kb_ids: list[int], cutoff: float) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    """Summarize rendition_jobs statuses and collect recent failed rendition jobs for owned KBs."""
+    from ..store import rendition_jobs as rj_store
+
+    if not kb_ids or not rj_store._table_exists(conn):
+        return {}, []
+    marks = _placeholders(kb_ids)
+    summary: dict[str, Any] = {}
+    for row in conn.execute(
+        f"SELECT kb_id, status, COUNT(*) FROM rendition_jobs WHERE kb_id IN ({marks}) GROUP BY kb_id, status",
+        kb_ids,
+    ):
+        summary.setdefault(str(row[0]), {})[str(row[1])] = int(row[2])
+    failed: list[dict[str, Any]] = []
+    for row in conn.execute(
+        f"SELECT id, kb_id, document_id, parent_inbox_id, template, status, error, attempts, updated_at "
+        f"FROM rendition_jobs WHERE kb_id IN ({marks}) AND status = 'error' AND COALESCE(updated_at, created_at, 0) >= ? "
+        f"ORDER BY updated_at DESC LIMIT ?",
+        (*kb_ids, cutoff, MAX_FAILED_ITEMS),
+    ):
+        failed.append(
+            sanitize_sensitive_data(
+                {
+                    "kind": "rendition",
+                    "rendition_job_id": row[0],
+                    "kb_id": row[1],
+                    "document_id": row[2],
+                    "parent_inbox_id": row[3],
+                    "template": row[4],
+                    "status": row[5],
+                    "error": (row[6] or "")[:1000],
+                    "attempts": row[7],
+                    "updated_at": _iso(row[8]),
+                }
+            )
+        )
+    return summary, failed
+
+
 def _owned_document_ids(conn: sqlite3.Connection, kb_ids: list[int]) -> set[str]:
     if not kb_ids:
         return set()
@@ -269,6 +308,40 @@ def _tracked_document(conn: sqlite3.Connection, target: Any, input_target: str) 
             (int(target.kb_id), str(target.document_id)),
         )
     ]
+    from ..store import document_renditions as renditions_store
+    from ..store import rendition_jobs as rj_store
+
+    out["renditions"] = [
+        {
+            "template": r.template,
+            "is_primary": bool(r.is_primary),
+            "format": r.format,
+            "updated_at": r.updated_at,
+        }
+        for r in renditions_store.list_renditions(conn, str(target.document_id), int(target.kb_id))
+    ]
+    if rj_store._table_exists(conn):
+        out["rendition_jobs"] = [
+            sanitize_sensitive_data(
+                {
+                    "id": int(r[0]),
+                    "parent_inbox_id": r[1],
+                    "template": r[2],
+                    "status": r[3],
+                    "error": (r[4] or "")[:1000],
+                    "attempts": int(r[5] or 0),
+                    "created_at": _iso(r[6]),
+                    "updated_at": _iso(r[7]),
+                }
+            )
+            for r in conn.execute(
+                "SELECT id, parent_inbox_id, template, status, error, attempts, created_at, updated_at "
+                "FROM rendition_jobs WHERE kb_id = ? AND document_id = ? ORDER BY updated_at DESC, id DESC LIMIT 20",
+                (int(target.kb_id), str(target.document_id)),
+            )
+        ]
+    else:
+        out["rendition_jobs"] = []
     return out
 
 
@@ -337,6 +410,8 @@ def create_account_support_bundle(
                 tracked = _tracked_document(conn, tracked_target, target)
                 trail = document_trail(s, conn, kb_id=int(tracked_target.kb_id or 0), document_id=str(tracked_target.document_id))
         inbox_summary, failed_items = _pipeline(conn, kb_ids, cutoff)
+        rendition_jobs_summary, failed_rendition_jobs = _rendition_jobs_pipeline(conn, kb_ids, cutoff)
+        failed_items = failed_items + failed_rendition_jobs
         doc_ids = _owned_document_ids(conn, kb_ids)
     finally:
         conn.close()
@@ -356,6 +431,7 @@ def create_account_support_bundle(
                     _add_json(tar, f"{root}/account/summary.json", summary)
                     _add_json(tar, f"{root}/account/themes.json", _theme_inventory(s, themes))
                     _add_json(tar, f"{root}/pipeline/inbox_summary.json", inbox_summary)
+                    _add_json(tar, f"{root}/pipeline/rendition_jobs_summary.json", rendition_jobs_summary)
                     _add_json(tar, f"{root}/pipeline/failed_items.json", failed_items)
                     _add_json(tar, f"{root}/telemetry/provider_records.json", telemetry)
                     _add_json(tar, f"{root}/notifications/summary.json", notification_state)
@@ -383,6 +459,7 @@ def create_account_support_bundle(
                             "themes": [_theme_ref(t) for t in themes],
                             "counts": {
                                 "failed_items": len(failed_items),
+                                "failed_rendition_jobs": len(failed_rendition_jobs),
                                 "telemetry_records": len(telemetry),
                                 "notification_devices": len(notification_state.get("devices", [])),
                                 "notification_findings": len(notification_state.get("findings", [])),
