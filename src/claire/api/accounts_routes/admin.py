@@ -686,10 +686,16 @@ def routes(ctx: AccountsContext) -> list[Route]:
                 return json_error(400, "cannot_modify_admin")
 
             if action == "suspend" or status == "suspended":
-                try:
-                    updated = store.suspend(target.id)
-                except accounts_store.AccountStateError as exc:
-                    return json_error(400, "invalid_state_transition", detail=str(exc))
+                idp_grant = auth_db.get_idp_account_grant(auth_conn, target.id, secret_service=None)
+                if target.status == "suspended" and idp_grant is not None and idp_grant.suspended_by_idp_at is not None:
+                    # The IdP status check suspended this account (XA15). The administrator makes that a suspension of the administrator: a new sign-in through the IdP does not resume the account (XA16).
+                    updated = target
+                else:
+                    try:
+                        updated = store.suspend(target.id)
+                    except accounts_store.AccountStateError as exc:
+                        return json_error(400, "invalid_state_transition", detail=str(exc))
+                auth_db.set_idp_grant_suspended(auth_conn, target.id, None)
                 auth_db.record_admin_audit(
                     auth_conn,
                     actor_account_id=principal.account_id,
@@ -703,6 +709,8 @@ def routes(ctx: AccountsContext) -> list[Route]:
                     updated = store.resume(target.id)
                 except accounts_store.AccountStateError as exc:
                     return json_error(400, "invalid_state_transition", detail=str(exc))
+                # The mark of the IdP status check (XA15) goes with the suspension that it marks.
+                auth_db.set_idp_grant_suspended(auth_conn, target.id, None)
                 auth_db.record_admin_audit(
                     auth_conn,
                     actor_account_id=principal.account_id,

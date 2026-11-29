@@ -91,6 +91,8 @@ from ..store.queries import theme_summary
 from ..store.legacy_hosts import SqliteLegacyHostDirectory
 from ..store.knowledge_base import KnowledgeBaseInfo, KnowledgeBaseManager, KnowledgeBaseNotFound, get_kb_manager
 from .accounts_routes import build_account_routes, clean_purged_account_sign_in_rows, import_idp_client_secrets, prepare_auth_db, prepare_client_db
+from .accounts_routes.idp_status import end_sessions_of_accounts_without_grant as end_idp_sessions_without_grant
+from .accounts_routes.idp_status import run_scheduler as _idp_status_scheduler
 from .accounts_routes import common as accounts_common
 from .accounts_routes.common import same_origin
 from . import public_kb_routes
@@ -261,6 +263,8 @@ def create_app(
     clean_purged_account_sign_in_rows(s.db_file, s.data_dir)
     # The client secret of an IdP entry is in auth.db. The first start after the upgrade imports it from the variable or the secret file one time (XD2, XA10).
     import_idp_client_secrets(s.data_dir)
+    # An account that an IdP signup created before the status check has no grant: its browser sessions end one time, so the next sign-in through the IdP stores one (XA17).
+    end_idp_sessions_without_grant(s.db_file, s.data_dir)
     # client.db (DATA_STORE_LAYOUT_DESIGN.md, RD27): the communication data of accounts. init_db above already moved the feed tables of version 21 into it.
     prepare_client_db(s.db_file)
 
@@ -7724,11 +7728,13 @@ def create_app(
         from ..federation.opinion_scheduler import run_scheduler as _opinion_scheduler
 
         opinion_task = asyncio.create_task(_opinion_scheduler(s))
+        # The status check at the IdP of the accounts created through an IdP (external IdP completion design XA13).
+        idp_status_task = asyncio.create_task(_idp_status_scheduler(s))
         try:
             async with mcp_app.router.lifespan_context(mcp_app):
                 yield
         finally:
-            for task in (backup_task, feed_task, media_cleanup_task, web_push_task, opinion_task):
+            for task in (backup_task, feed_task, media_cleanup_task, web_push_task, opinion_task, idp_status_task):
                 task.cancel()
                 try:
                     await task

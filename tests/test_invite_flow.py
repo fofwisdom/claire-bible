@@ -1013,6 +1013,15 @@ def test_invite_tracks_all_joined_users_password_and_oidc(settings: _Settings):
         return signup_entry_digest(google_entry)
 
     ctx = build_context(settings, WebRuntimeConfig.from_settings(settings))
+    # A signup through an `oidc` IdP entry needs the offline grant of the IdP sign-in, which the callback keeps on the server (XA14).
+    from claire.store.secrets import get_secret_service
+
+    pending_key = "pending-key-of-joiner-oidc"
+    pending_conn = auth_db.connect_auth_db(auth_db.auth_db_path(settings.data_dir))
+    try:
+        auth_db.save_pending_signup(pending_conn, pending_key, {"id_token": "", "sid": None, "grant": "offline-refresh-token"}, expires_at=time.time() + 600, secret_service=get_secret_service(Path(settings.data_dir) / "auth" / "master.key"))
+    finally:
+        pending_conn.close()
     oidc_token = create_signup_token(
         ctx,
         invitation_id=inv_db_id,
@@ -1021,7 +1030,7 @@ def test_invite_tracks_all_joined_users_password_and_oidc(settings: _Settings):
         sub="joiner_oidc_sub",
         email="joiner_oidc@example.com",
         display_name="Joiner OIDC",
-        pending_key=None,
+        pending_key=pending_key,
         entry_digest=_google_digest(),
     )
     r3 = client.request("POST", "/auth/oidc/signup", headers={"Accept": "application/json", "Cookie": f"claire_oidc_signup={oidc_token}"}, json={"username": "joiner_sso", "display_name": "Joiner OIDC"})

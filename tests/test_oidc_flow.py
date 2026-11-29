@@ -16,6 +16,7 @@ from __future__ import annotations
 import concurrent.futures
 import json
 import os
+import secrets
 import sqlite3
 import threading
 import time
@@ -118,6 +119,23 @@ def _google_digest() -> str:
     return signup_entry_digest(IdpProviderMeta(id="google", type="oidc", display_name="Google Workspace", client_id="mock-google-client-id", enabled=True, allow_signup=True, issuer="https://accounts.google.com"))
 
 
+# The part of a token response that makes it an offline grant (XA14, XM6): a refresh token, and `offline_access` in the granted scopes.
+_OFFLINE = {"refresh_token": "offline-refresh-token", "scope": "openid email profile offline_access"}
+
+
+def _pending_grant(settings, grant: str | None = "offline-refresh-token") -> str:
+    """Keep the tokens of an IdP sign-in on the server, as the callback does, and return the key for the signup token."""
+    from claire.store.secrets import get_secret_service
+
+    key = secrets.token_urlsafe(16)
+    auth_conn = auth_db.connect_auth_db(auth_db.auth_db_path(settings.data_dir))
+    try:
+        auth_db.save_pending_signup(auth_conn, key, {"id_token": "", "sid": None, "grant": grant}, expires_at=time.time() + 600, secret_service=get_secret_service(Path(settings.data_dir) / "auth" / "master.key"))
+    finally:
+        auth_conn.close()
+    return key
+
+
 def _post_signup(client, token: str, body: Any):
     """Submit the IdP signup form as a JSON client. The signup token goes in the cookie `claire_oidc_signup`, as the callback sets it."""
     client.cookies.set("claire_oidc_signup", token)
@@ -157,7 +175,7 @@ def test_login_with_linked_identity_succeeds(test_env):
          patch.object(OidcClient, "verify_id_token", new_callable=AsyncMock) as mock_verify:
 
         mock_auth_url.return_value = "https://accounts.google.com/o/oauth2/v2/auth?state=mock_state"
-        mock_exchange.return_value = {"id_token": "mock.jwt.token"}
+        mock_exchange.return_value = {"id_token": "mock.jwt.token", **_OFFLINE}
         mock_verify.return_value = ExternalIdentity(
             iss="https://accounts.google.com",
             sub="google_sub_101",
@@ -204,7 +222,7 @@ def test_login_with_unlinked_identity_fails_with_invite_required(test_env):
          patch.object(OidcClient, "verify_id_token", new_callable=AsyncMock) as mock_verify:
 
         mock_auth_url.return_value = "https://accounts.google.com/o/oauth2/v2/auth?state=mock_state"
-        mock_exchange.return_value = {"id_token": "mock.jwt.token"}
+        mock_exchange.return_value = {"id_token": "mock.jwt.token", **_OFFLINE}
         mock_verify.return_value = ExternalIdentity(
             iss="https://accounts.google.com",
             sub="unlinked_sub_999",
@@ -256,7 +274,7 @@ def test_account_linking_with_step_up_auth(test_env):
          patch.object(OidcClient, "verify_id_token", new_callable=AsyncMock) as mock_verify:
 
         mock_auth_url.return_value = "https://accounts.google.com/o/oauth2/v2/auth?state=mock_state"
-        mock_exchange.return_value = {"id_token": "mock.jwt.token"}
+        mock_exchange.return_value = {"id_token": "mock.jwt.token", **_OFFLINE}
         mock_verify.return_value = ExternalIdentity(
             iss="https://accounts.google.com",
             sub="google_sub_linked_202",
@@ -397,7 +415,7 @@ def test_invite_signup_flow(test_env):
          patch.object(OidcClient, "verify_id_token", new_callable=AsyncMock) as mock_verify:
 
         mock_auth_url.return_value = "https://accounts.google.com/o/oauth2/v2/auth?state=mock_state"
-        mock_exchange.return_value = {"id_token": "mock.jwt.token"}
+        mock_exchange.return_value = {"id_token": "mock.jwt.token", **_OFFLINE}
         mock_verify.return_value = ExternalIdentity(
             iss="https://accounts.google.com",
             sub="new_google_sub_303",
@@ -506,7 +524,7 @@ def test_simultaneous_invite_completion_atomic_protection(test_env):
         sub="concurrent_sub_a",
         email="a@example.com",
         display_name="User A",
-        pending_key=None,
+        pending_key=_pending_grant(test_env.settings),
         entry_digest=_google_digest(),
     )
     token_b = create_signup_token(
@@ -517,7 +535,7 @@ def test_simultaneous_invite_completion_atomic_protection(test_env):
         sub="concurrent_sub_b",
         email="b@example.com",
         display_name="User B",
-        pending_key=None,
+        pending_key=_pending_grant(test_env.settings),
         entry_digest=_google_digest(),
     )
 
@@ -558,7 +576,7 @@ def test_oidc_revoked_invite_rejected_at_all_stages(test_env):
          patch.object(OidcClient, "verify_id_token", new_callable=AsyncMock) as mock_verify:
 
         mock_auth_url.return_value = "https://accounts.google.com/o/oauth2/v2/auth?state=mock_state"
-        mock_exchange.return_value = {"id_token": "mock.jwt.token"}
+        mock_exchange.return_value = {"id_token": "mock.jwt.token", **_OFFLINE}
 
         # Stage 1: revoked invite rejected at /start
         resp_start_revoked = test_env.client.get("/auth/oidc/google/start?invite=REVSTG1A", follow_redirects=False)
@@ -983,7 +1001,7 @@ def test_purge_stops_a_link_flow_that_the_account_started(test_env):
     _login_admin(test_env)
     assert test_env.client.patch("/api/admin/accounts", json={"username": "link_then_purge", "action": "purge"}, headers=_SAME_ORIGIN).status_code == 200
 
-    with patch.object(OidcClient, "exchange_code", new_callable=AsyncMock, return_value={"id_token": "x.y.z"}), patch.object(OidcClient, "verify_id_token", new_callable=AsyncMock, return_value=ExternalIdentity(iss="https://accounts.google.com", sub="late-link")):
+    with patch.object(OidcClient, "exchange_code", new_callable=AsyncMock, return_value={"id_token": "x.y.z", **_OFFLINE}), patch.object(OidcClient, "verify_id_token", new_callable=AsyncMock, return_value=ExternalIdentity(iss="https://accounts.google.com", sub="late-link")):
         resp = member.get(f"/auth/oidc/google/callback?state={state}&code=c", follow_redirects=False)
     assert resp.status_code == 400
     assert member_id not in _sign_in_rows(test_env)
@@ -1004,7 +1022,7 @@ def test_e2e_oidc_invite_signup_and_login_lifecycle(test_env):
          patch.object(OidcClient, "verify_id_token", new_callable=AsyncMock) as mock_verify:
 
         mock_auth_url.return_value = "https://accounts.google.com/o/oauth2/v2/auth?state=mock_state"
-        mock_exchange.return_value = {"id_token": "mock.jwt.token"}
+        mock_exchange.return_value = {"id_token": "mock.jwt.token", **_OFFLINE}
         mock_verify.return_value = ExternalIdentity(
             iss="https://accounts.google.com",
             sub="e2e_google_sub_888",
@@ -1117,7 +1135,7 @@ def test_idp_signup_rejects_non_dict_json_and_null_fields(test_env):
         sub="nondict_sub",
         email="nd@example.com",
         display_name="ND",
-        pending_key=None,
+        pending_key=_pending_grant(test_env.settings),
         entry_digest=_google_digest(),
     )
 
@@ -1165,7 +1183,7 @@ def test_concurrent_multi_use_oidc_invite_completion_no_500(test_env):
                 sub=f"multi_sub_{round_idx}_{w}",
                 email=f"m{round_idx}_{w}@example.com",
                 display_name=f"Multi {round_idx} {w}",
-                pending_key=None,
+                pending_key=_pending_grant(test_env.settings),
                 entry_digest=_google_digest(),
             )
             for w in range(workers)
@@ -1208,8 +1226,8 @@ def test_concurrent_oidc_invite_duplicate_username_returns_400_and_rolls_back(te
         auth_conn.close()
 
     ctx = build_context(test_env.settings, WebRuntimeConfig.from_settings(test_env.settings))
-    tok_a = create_signup_token(ctx, invitation_id=inv.id, provider_id="google", iss="https://accounts.google.com", sub="dup_u_sub_a", email="a@example.com", display_name="Dup A", pending_key=None, entry_digest=_google_digest())
-    tok_b = create_signup_token(ctx, invitation_id=inv.id, provider_id="google", iss="https://accounts.google.com", sub="dup_u_sub_b", email="b@example.com", display_name="Dup B", pending_key=None, entry_digest=_google_digest())
+    tok_a = create_signup_token(ctx, invitation_id=inv.id, provider_id="google", iss="https://accounts.google.com", sub="dup_u_sub_a", email="a@example.com", display_name="Dup A", pending_key=_pending_grant(test_env.settings), entry_digest=_google_digest())
+    tok_b = create_signup_token(ctx, invitation_id=inv.id, provider_id="google", iss="https://accounts.google.com", sub="dup_u_sub_b", email="b@example.com", display_name="Dup B", pending_key=_pending_grant(test_env.settings), entry_digest=_google_digest())
 
     barrier = threading.Barrier(2)
 
@@ -1251,8 +1269,8 @@ def test_concurrent_oidc_invite_duplicate_identity_returns_409_and_rolls_back_ac
         auth_conn.close()
 
     ctx = build_context(test_env.settings, WebRuntimeConfig.from_settings(test_env.settings))
-    tok_a = create_signup_token(ctx, invitation_id=inv.id, provider_id="google", iss="https://accounts.google.com", sub="shared_dup_sub", email="a@example.com", display_name="Dup Id A", pending_key=None, entry_digest=_google_digest())
-    tok_b = create_signup_token(ctx, invitation_id=inv.id, provider_id="google", iss="https://accounts.google.com", sub="shared_dup_sub", email="b@example.com", display_name="Dup Id B", pending_key=None, entry_digest=_google_digest())
+    tok_a = create_signup_token(ctx, invitation_id=inv.id, provider_id="google", iss="https://accounts.google.com", sub="shared_dup_sub", email="a@example.com", display_name="Dup Id A", pending_key=_pending_grant(test_env.settings), entry_digest=_google_digest())
+    tok_b = create_signup_token(ctx, invitation_id=inv.id, provider_id="google", iss="https://accounts.google.com", sub="shared_dup_sub", email="b@example.com", display_name="Dup Id B", pending_key=_pending_grant(test_env.settings), entry_digest=_google_digest())
 
     barrier = threading.Barrier(2)
 
@@ -1300,7 +1318,7 @@ def _signup_token(env, invitation_id: int, sub: str) -> str:
     from claire.api.security import WebRuntimeConfig
 
     ctx = build_context(env.settings, WebRuntimeConfig.from_settings(env.settings))
-    return create_signup_token(ctx, invitation_id=invitation_id, provider_id="google", iss="https://accounts.google.com", sub=sub, email=None, display_name="Signup Person", pending_key=None, entry_digest=_google_digest())
+    return create_signup_token(ctx, invitation_id=invitation_id, provider_id="google", iss="https://accounts.google.com", sub=sub, email=None, display_name="Signup Person", pending_key=_pending_grant(env.settings), entry_digest=_google_digest())
 
 
 class _FailingCommit(sqlite3.Connection):
@@ -1412,7 +1430,7 @@ def test_callback_failures_show_a_page_without_the_idp_text(test_env, caplog):
 
     # 2. An HS256 ID token (Authentik without a signing key), in a signup flow: the page tells the cause and returns to the invitation.
     state = _start_flow(test_env, "/auth/oidc/google/start?invite=XK4CDE2M")
-    with patch.object(OidcClient, "exchange_code", new_callable=AsyncMock, return_value={"id_token": "x.y.z"}), patch.object(OidcClient, "verify_id_token", new_callable=AsyncMock, side_effect=OidcUnsupportedAlgorithmError("HS256")):
+    with patch.object(OidcClient, "exchange_code", new_callable=AsyncMock, return_value={"id_token": "x.y.z", **_OFFLINE}), patch.object(OidcClient, "verify_id_token", new_callable=AsyncMock, side_effect=OidcUnsupportedAlgorithmError("HS256")):
         resp = test_env.client.get(f"/auth/oidc/google/callback?state={state}&code=c", follow_redirects=False)
     assert resp.status_code == 400
     assert 'data-auth-message="unsupported_id_token_algorithm"' in resp.text
@@ -1421,7 +1439,7 @@ def test_callback_failures_show_a_page_without_the_idp_text(test_env, caplog):
     # 3. A failed token check: no text of the exception on the page; the JSON answer has the code only.
     for headers, expect_json in (({}, False), ({"Accept": "application/json"}, True)):
         state = _start_flow(test_env)
-        with patch.object(OidcClient, "exchange_code", new_callable=AsyncMock, return_value={"id_token": "x.y.z"}), patch.object(OidcClient, "verify_id_token", new_callable=AsyncMock, side_effect=OidcVerificationError("Nonce mismatch: SECRET-CHECK-TEXT")):
+        with patch.object(OidcClient, "exchange_code", new_callable=AsyncMock, return_value={"id_token": "x.y.z", **_OFFLINE}), patch.object(OidcClient, "verify_id_token", new_callable=AsyncMock, side_effect=OidcVerificationError("Nonce mismatch: SECRET-CHECK-TEXT")):
             resp = test_env.client.get(f"/auth/oidc/google/callback?state={state}&code=c", headers=headers, follow_redirects=False)
         assert resp.status_code == 400
         assert "SECRET-CHECK-TEXT" not in resp.text
@@ -1611,7 +1629,7 @@ def _start_reauth(env, client: TestClient, return_to: Any) -> tuple[str, dict[st
 
 
 def _finish_reauth(client: TestClient, state: str, identity: ExternalIdentity):
-    with patch.object(OidcClient, "exchange_code", new_callable=AsyncMock, return_value={"id_token": "x.y.z"}), patch.object(OidcClient, "verify_id_token", new_callable=AsyncMock, return_value=identity):
+    with patch.object(OidcClient, "exchange_code", new_callable=AsyncMock, return_value={"id_token": "x.y.z", **_OFFLINE}), patch.object(OidcClient, "verify_id_token", new_callable=AsyncMock, return_value=identity):
         return client.get(f"/auth/oidc/google/callback?state={state}&code=c", follow_redirects=False)
 
 
@@ -1732,7 +1750,7 @@ def test_idp_signup_route_answers_and_cookie_life(test_env):
     from claire.api.security import WebRuntimeConfig
 
     ctx = build_context(test_env.settings, WebRuntimeConfig.from_settings(test_env.settings))
-    old_token = idp_routes.create_signup_token(ctx, invitation_id=inv.id, provider_id="google", iss="https://accounts.google.com", sub="xi5_old", email=None, display_name=None, now=time.time() - 3600, pending_key=None, entry_digest=_google_digest())
+    old_token = idp_routes.create_signup_token(ctx, invitation_id=inv.id, provider_id="google", iss="https://accounts.google.com", sub="xi5_old", email=None, display_name=None, now=time.time() - 3600, pending_key=_pending_grant(test_env.settings), entry_digest=_google_digest())
     resp = _client(old_token).get("/auth/oidc/signup")
     assert resp.status_code == 400 and 'href="/invite/RSVCDE2K"' in resp.text and _cookie_cleared(resp)
 
@@ -1769,8 +1787,8 @@ def _set_trusted(env, **changes: Any) -> None:
     assert resp.status_code == 200, resp.text
 
 
-def _first_sign_in(env, client: TestClient, sub: str, claims: dict[str, Any], *, display_name: str | None = "Trusted Person"):
-    """A sign-in (no invitation) of an identity with no link, with a mocked IdP."""
+def _first_sign_in(env, client: TestClient, sub: str, claims: dict[str, Any], *, display_name: str | None = "Trusted Person", token: dict[str, Any] | None = None):
+    """A sign-in (no invitation) through the `google` entry, with a mocked IdP. `token` is the token response (default: an ID token with an offline grant)."""
     with patch.object(OidcClient, "create_authorization_url", new_callable=AsyncMock, return_value="https://accounts.google.com/o/oauth2/v2/auth?state=mock_state"):
         assert client.get("/auth/oidc/google/start", follow_redirects=False).status_code == 302
     auth_conn = auth_db.connect_auth_db(auth_db.auth_db_path(env.settings.data_dir))
@@ -1779,7 +1797,7 @@ def _first_sign_in(env, client: TestClient, sub: str, claims: dict[str, Any], *,
     finally:
         auth_conn.close()
     identity = ExternalIdentity(iss="https://accounts.google.com", sub=sub, email=f"{sub}@example.org", display_name=display_name, claims=claims)
-    with patch.object(OidcClient, "exchange_code", new_callable=AsyncMock, return_value={"id_token": "x.y.z"}), patch.object(OidcClient, "verify_id_token", new_callable=AsyncMock, return_value=identity):
+    with patch.object(OidcClient, "exchange_code", new_callable=AsyncMock, return_value={"id_token": "x.y.z", **_OFFLINE} if token is None else token), patch.object(OidcClient, "verify_id_token", new_callable=AsyncMock, return_value=identity):
         return client.get(f"/auth/oidc/google/callback?state={state}&code=c", follow_redirects=False)
 
 
@@ -2441,7 +2459,7 @@ def test_session_end_review_points(test_env, monkeypatch):
         state = str(auth_conn.execute("SELECT state FROM oidc_states WHERE key = ?", (person.cookies.get("claire_oidc_state"),)).fetchone()["state"])
     finally:
         auth_conn.close()
-    with patch.object(OidcClient, "exchange_code", new_callable=AsyncMock, return_value={"id_token": "id-token-of-the-signup"}), patch.object(OidcClient, "verify_id_token", new_callable=AsyncMock, return_value=ExternalIdentity(iss="https://accounts.google.com", sub="signup-session-sub", sid="sid-signup")):
+    with patch.object(OidcClient, "exchange_code", new_callable=AsyncMock, return_value={"id_token": "id-token-of-the-signup", **_OFFLINE}), patch.object(OidcClient, "verify_id_token", new_callable=AsyncMock, return_value=ExternalIdentity(iss="https://accounts.google.com", sub="signup-session-sub", sid="sid-signup")):
         assert person.get(f"/auth/oidc/google/callback?state={state}&code=c", follow_redirects=False).status_code == 303
     assert person.post("/auth/oidc/signup", data={"username": "signup_session", "display_name": "S"}, headers=_SAME_ORIGIN, follow_redirects=False).status_code == 303
     token = str(person.cookies.get("claire_session"))
@@ -2562,7 +2580,7 @@ def test_step_up_settings_of_the_idp_entry(test_env):
     assert not _session_alive(test_env, old_token)
 
     # The callback makes a new session with the new `sid` and a fresh authentication time.
-    with patch.object(OidcClient, "exchange_code", new_callable=AsyncMock, return_value={"id_token": "id-token-after-reauth"}), patch.object(OidcClient, "verify_id_token", new_callable=AsyncMock, return_value=ExternalIdentity(iss="https://accounts.google.com", sub="reauth-new-sub", sid="sid-new", auth_time=time.time())):
+    with patch.object(OidcClient, "exchange_code", new_callable=AsyncMock, return_value={"id_token": "id-token-after-reauth", **_OFFLINE}), patch.object(OidcClient, "verify_id_token", new_callable=AsyncMock, return_value=ExternalIdentity(iss="https://accounts.google.com", sub="reauth-new-sub", sid="sid-new", auth_time=time.time())):
         resp = member.get(f"/auth/oidc/google/callback?state={state}&code=c", follow_redirects=False)
     assert resp.status_code == 303 and resp.headers["location"] == "/account/security?reauth=done"
     new_token = str(member.cookies.get("claire_session"))
@@ -2635,3 +2653,287 @@ def test_idp_entry_warnings(test_env):
     assert _warnings([_entry(scopes=["openid", "offline_access"], trusted_signup=True, signup_claim="groups", signup_claim_values=["a"], enabled=False)])["google"] == ["trusted_disabled"]
     assert _warnings([quiet, _entry(id="google2", scopes=["openid"], allow_signup=False, enabled=False, issuer="https://accounts.google.com/")]) == {"google": ["issuer_shared"], "google2": ["issuer_shared"]}
     assert _warnings([_entry(id="github", type="github", display_name="GitHub", client_id="c", issuer="", scopes=[], trusted_signup=True, enabled=False)])["github"] == ["trusted_no_filter", "trusted_github", "trusted_disabled"]
+
+
+# --- XI13: the status check at the IdP (XA13 to XA17) ---------------------------
+
+
+def _trusted_account(env, sub: str, username: str) -> tuple[TestClient, int]:
+    """A person who made an account by the trusted signup of the `google` entry. Return the client (signed in) and the account ID."""
+    client = TestClient(env.app, base_url=PUBLIC_URL)
+    resp = _first_sign_in(env, client, sub, {})
+    assert resp.status_code == 303 and resp.headers["location"] == "/auth/oidc/signup", resp.text
+    resp = client.post("/auth/oidc/signup", data={"username": username, "display_name": "Checked Person"}, headers=_SAME_ORIGIN, follow_redirects=False)
+    assert resp.status_code == 303, resp.text
+    conn = dbm.connect_existing(env.settings.db_file)
+    try:
+        return client, int(conn.execute("SELECT id FROM accounts WHERE username = ?", (username,)).fetchone()[0])
+    finally:
+        conn.close()
+
+
+def _status_ctx(env):
+    from claire.api.accounts_routes.common import build_context
+    from claire.api.security import WebRuntimeConfig
+
+    return build_context(env.settings, WebRuntimeConfig.from_settings(env.settings))
+
+
+def _check_account(env, account_id: int, refresh: Any) -> str:
+    """Run the status check of one account. `refresh` is the answer of the token endpoint of the IdP: a token response, or an exception."""
+    import asyncio
+
+    from claire.api.accounts_routes import idp_status
+
+    mock = {"side_effect": refresh} if isinstance(refresh, Exception) else {"return_value": refresh}
+    with patch.object(OidcClient, "refresh", new_callable=AsyncMock, **mock):
+        return asyncio.run(idp_status.check_account(_status_ctx(env), account_id))
+
+
+def _grant(env, account_id: int):
+    from claire.store.secrets import get_secret_service
+
+    auth_conn = auth_db.connect_auth_db(auth_db.auth_db_path(env.settings.data_dir))
+    try:
+        return auth_db.get_idp_account_grant(auth_conn, account_id, secret_service=get_secret_service(Path(env.settings.data_dir) / "auth" / "master.key"))
+    finally:
+        auth_conn.close()
+
+
+def _account_status(env, account_id: int) -> str:
+    conn = dbm.connect_existing(env.settings.db_file)
+    try:
+        return str(conn.execute("SELECT status FROM accounts WHERE id = ?", (account_id,)).fetchone()[0])
+    finally:
+        conn.close()
+
+
+def _status_check(env) -> dict[str, Any]:
+    _login_admin(env)
+    return env.client.get("/api/admin/idp").json()["status_check"]
+
+
+def _signup_digest_now(env) -> str:
+    """The `signup_entry_digest` of the stored `google` entry."""
+    from claire.api.accounts_routes.idp import signup_entry_digest
+
+    return signup_entry_digest(next(e for e in auth_db.load_idp_providers(env.settings.data_dir) if e.id == "google"))
+
+
+def test_status_check_suspends_a_refused_account_and_the_person_returns(test_env):
+    """XI13 (XA13, XA15, XA16, OP1): `invalid_grant` suspends the account at once, with its sessions. A network error changes nothing. The person returns by a new sign-in through the IdP."""
+    from claire.api.oidc import OidcInvalidGrantError, OidcTokenError
+
+    _set_trusted(test_env)
+    alice, alice_id = _trusted_account(test_env, "check-alice", "check_alice")
+    session = str(alice.cookies.get("claire_session"))
+    grant = _grant(test_env, alice_id)
+    assert grant is not None and (grant.token, grant.provider_id, grant.iss, grant.sub) == ("offline-refresh-token", "google", "https://accounts.google.com", "check-alice")
+    assert _status_check(test_env) == {"interval_seconds": 900, "checked_accounts": 1, "outside_check": [], "failures": [], "suspended_by_idp": []}
+
+    # The IdP accepts the person: Claire stores the new refresh token (Authentik gives a single-use token, XM3).
+    assert _check_account(test_env, alice_id, {"refresh_token": "rotated-token"}) == "ok"
+    grant = _grant(test_env, alice_id)
+    assert grant is not None and (grant.token, grant.last_check_result) == ("rotated-token", "ok")
+
+    # A failure that tells nothing about the person changes no account, and `/admin/idp` shows it with its time.
+    assert _check_account(test_env, alice_id, OidcTokenError("no route", code="network")) == "error:network"
+    assert _account_status(test_env, alice_id) == "active" and _session_alive(test_env, session)
+    failures = _status_check(test_env)["failures"]
+    assert [(f["username"], f["entry"], f["result"]) for f in failures] == [("check_alice", "google", "error:network")] and failures[0]["at"] > 0
+
+    # The IdP refuses the grant: the account is suspended at once, and its sessions are gone.
+    assert _check_account(test_env, alice_id, OidcInvalidGrantError("refused")) == "invalid_grant"
+    assert _account_status(test_env, alice_id) == "suspended" and not _session_alive(test_env, session)
+    assert _audit_details(test_env, "account.suspend_idp") == [{"provider": "google"}]
+    report = _status_check(test_env)
+    assert [(a["username"], a["entry"]) for a in report["suspended_by_idp"]] == [("check_alice", "google")] and report["failures"] == []
+    # A suspended account is not checked.
+    assert _check_account(test_env, alice_id, {"refresh_token": "not-used"}) == "skipped"
+
+    # A return with no offline grant would be suspended again by the next check: the account stays suspended.
+    again = TestClient(test_env.app, base_url=PUBLIC_URL)
+    resp = _first_sign_in(test_env, again, "check-alice", {}, token={"id_token": "x.y.z"})
+    assert resp.status_code == 403 and 'data-auth-message="offline_access_required"' in resp.text
+    assert _account_status(test_env, alice_id) == "suspended"
+
+    # The IdP accepts the person again: the sign-in resumes the account and stores the new grant.
+    resp = _first_sign_in(test_env, again, "check-alice", {}, token={"id_token": "x.y.z", "refresh_token": "token-of-the-return", "scope": "openid offline_access"})
+    assert resp.status_code == 302, resp.text
+    assert _account_status(test_env, alice_id) == "active" and _session_alive(test_env, str(again.cookies.get("claire_session")))
+    assert _audit_details(test_env, "account.resume_idp") == [{"provider": "google"}]
+    grant = _grant(test_env, alice_id)
+    assert grant is not None and (grant.token, grant.suspended_by_idp_at) == ("token-of-the-return", None)
+    assert _status_check(test_env)["suspended_by_idp"] == []
+
+
+def test_administrator_suspension_does_not_return_by_an_idp_sign_in(test_env):
+    """XI13 (XA16): only a suspension by the status check ends with a new sign-in. A suspension by the administrator stays, also when the administrator suspends an account that the check suspended before."""
+    from claire.api.oidc import OidcInvalidGrantError
+
+    _set_trusted(test_env)
+    _bob, bob_id = _trusted_account(test_env, "check-bob", "check_bob")
+    _carol, carol_id = _trusted_account(test_env, "check-carol", "check_carol")
+
+    def _admin(username: str, action: str) -> int:
+        _login_admin(test_env)
+        return test_env.client.patch("/api/admin/accounts", json={"username": username, "action": action}, headers=_SAME_ORIGIN).status_code
+
+    def _sign_in(sub: str):
+        return _first_sign_in(test_env, TestClient(test_env.app, base_url=PUBLIC_URL), sub, {})
+
+    # bob: the administrator suspends an active account.
+    assert _admin("check_bob", "suspend") == 200
+    resp = _sign_in("check-bob")
+    assert resp.status_code == 403 and 'data-auth-message="account_not_active"' in resp.text
+    assert _account_status(test_env, bob_id) == "suspended"
+
+    # carol: the check suspends, then the administrator makes it a suspension of the administrator.
+    assert _check_account(test_env, carol_id, OidcInvalidGrantError("refused")) == "invalid_grant"
+    assert _admin("check_carol", "suspend") == 200
+    grant = _grant(test_env, carol_id)
+    assert grant is not None and grant.suspended_by_idp_at is None
+    assert _sign_in("check-carol").status_code == 403 and _account_status(test_env, carol_id) == "suspended"
+    assert _audit_details(test_env, "account.resume_idp") == []
+
+    # The administrator resumes: the account is active, and the check runs for it again.
+    assert _admin("check_carol", "resume") == 200
+    assert _account_status(test_env, carol_id) == "active"
+    assert _check_account(test_env, carol_id, {"refresh_token": "next-token"}) == "ok"
+
+
+def test_idp_signup_needs_an_offline_grant(test_env):
+    """XI13 (XA14, XM6): a signup through an `oidc` IdP entry makes an account only with an offline grant: a refresh token, and `offline_access` in the granted scopes."""
+    _set_trusted(test_env)
+
+    def _accounts() -> int:
+        conn = dbm.connect_existing(test_env.settings.db_file)
+        try:
+            return int(conn.execute("SELECT COUNT(*) FROM accounts").fetchone()[0])
+        finally:
+            conn.close()
+
+    before = _accounts()
+    # No refresh token; a refresh token of the browser session (Keycloak gives one also without `offline_access`); a `scope` that is not text; no `scope` in the answer and no `offline_access` in the scopes of the request.
+    for token in ({"id_token": "x.y.z"}, {"id_token": "x.y.z", "refresh_token": "session-token", "scope": "openid email profile"}, {"id_token": "x.y.z", "refresh_token": "token", "scope": 7}, {"id_token": "x.y.z", "refresh_token": "token"}):
+        client = TestClient(test_env.app, base_url=PUBLIC_URL)
+        resp = _first_sign_in(test_env, client, "no-grant", {}, token=token)
+        assert resp.status_code == 403 and 'data-auth-message="offline_access_required"' in resp.text, token
+        assert not any(h.startswith("claire_oidc_signup=") and "Max-Age=600" in h for h in resp.headers.get_list("set-cookie"))
+
+    # The signup through an invitation has the same rule.
+    _login_admin(test_env)
+    code = test_env.client.post("/api/invites", json={"max_uses": 1}, headers=_SAME_ORIGIN).json()["code"]
+    invited = TestClient(test_env.app, base_url=PUBLIC_URL)
+    with patch.object(OidcClient, "create_authorization_url", new_callable=AsyncMock, return_value="https://accounts.google.com/o/oauth2/v2/auth?state=mock_state"):
+        assert invited.get(f"/auth/oidc/google/start?invite={code}", follow_redirects=False).status_code == 302
+    auth_conn = auth_db.connect_auth_db(auth_db.auth_db_path(test_env.settings.data_dir))
+    try:
+        row = auth_conn.execute("SELECT state, purpose, invitation_id FROM oidc_states WHERE key = ?", (invited.cookies.get("claire_oidc_state"),)).fetchone()
+    finally:
+        auth_conn.close()
+    assert row["purpose"] == "signup"
+    inv_id = int(row["invitation_id"])
+    with patch.object(OidcClient, "exchange_code", new_callable=AsyncMock, return_value={"id_token": "x.y.z"}), patch.object(OidcClient, "verify_id_token", new_callable=AsyncMock, return_value=ExternalIdentity(iss="https://accounts.google.com", sub="invited-no-grant")):
+        resp = invited.get(f"/auth/oidc/google/callback?state={row['state']}&code=c", follow_redirects=False)
+    assert resp.status_code == 403 and 'data-auth-message="offline_access_required"' in resp.text
+
+    # The submit checks again: a signup token whose kept tokens have no grant (or are gone) makes no account and uses no invitation.
+    from claire.api.accounts_routes.idp import create_signup_token
+
+    for pending_key in (_pending_grant(test_env.settings, grant=None), None):
+        token = create_signup_token(_status_ctx(test_env), invitation_id=inv_id, provider_id="google", iss="https://accounts.google.com", sub="invited-no-grant", email=None, display_name="No Grant", pending_key=pending_key, entry_digest=_signup_digest_now(test_env))
+        resp = _post_signup(TestClient(test_env.app, base_url=PUBLIC_URL), token, {"username": "no_grant_person", "display_name": "No Grant"})
+        assert resp.status_code == 403 and resp.json()["error"] == "offline_access_required"
+    auth_conn = auth_db.connect_auth_db(auth_db.auth_db_path(test_env.settings.data_dir))
+    try:
+        invitation = auth_db.get_invitation_by_id(auth_conn, inv_id)
+        assert invitation is not None and invitation.uses_count == 0
+    finally:
+        auth_conn.close()
+    assert _accounts() == before
+
+    # No `scope` in the answer: the scopes of the request count (RFC 6749 Section 5.1).
+    _set_trusted(test_env, scopes=["openid", "email", "offline_access"])
+    client = TestClient(test_env.app, base_url=PUBLIC_URL)
+    resp = _first_sign_in(test_env, client, "grant-by-request", {}, token={"id_token": "x.y.z", "refresh_token": "token"})
+    assert resp.status_code == 303 and resp.headers["location"] == "/auth/oidc/signup"
+
+
+def test_upgrade_step_ends_the_sessions_of_idp_accounts_with_no_grant(test_env):
+    """XI13 (XA17): an account that an IdP signup created before the status check has no grant. The start ends its browser sessions one time, and `/admin/idp` lists it as an account outside the check."""
+    from claire.api.accounts_routes import idp_status
+
+    _set_trusted(test_env)
+    _with_grant, _with_grant_id = _trusted_account(test_env, "upgrade-new", "upgrade_new")
+    with_grant_session = str(_with_grant.cookies.get("claire_session"))
+    old_id = _insert_member(test_env, "upgrade_old", 222222701)
+    plain_id = _insert_member(test_env, "upgrade_plain", 222222702)
+    auth_conn = auth_db.connect_auth_db(auth_db.auth_db_path(test_env.settings.data_dir))
+    try:
+        auth_db.link_account_identity(auth_conn, iss="https://accounts.google.com", sub="upgrade-old", account_id=old_id, provider_id="google", created_account=True)
+        auth_db.link_account_identity(auth_conn, iss="https://accounts.google.com", sub="upgrade-plain", account_id=plain_id, provider_id="google", created_account=False)
+        # The start of the fixture did the step for this auth.db: take the mark away, as on a server before the upgrade.
+        auth_conn.execute("DELETE FROM meta WHERE key = ?", (idp_status.IDP_GRANT_UPGRADE_DONE_KEY,))
+        auth_conn.commit()
+    finally:
+        auth_conn.close()
+
+    def _new_session(account_id: int) -> str:
+        conn = dbm.connect_existing(test_env.settings.db_file)
+        try:
+            return accounts_store.create_account_session(conn, account_id=account_id, scope="owner")
+        finally:
+            conn.close()
+
+    old_session, plain_session = _new_session(old_id), _new_session(plain_id)
+    assert idp_status.end_sessions_of_accounts_without_grant(test_env.settings.db_file, test_env.settings.data_dir) == 1
+    assert [_session_alive(test_env, t) for t in (old_session, plain_session, with_grant_session)] == [False, True, True]
+
+    # One time: a later start does not sign the account out again.
+    later_session = _new_session(old_id)
+    assert idp_status.end_sessions_of_accounts_without_grant(test_env.settings.db_file, test_env.settings.data_dir) == 0
+    assert _session_alive(test_env, later_session)
+
+    report = _status_check(test_env)
+    assert report["checked_accounts"] == 1
+    assert [(a["username"], a["entry"], a["status"]) for a in report["outside_check"]] == [("upgrade_old", "google", "active")]
+
+    # The next sign-in through the IdP with an offline grant puts the account into the check.
+    resp = _first_sign_in(test_env, TestClient(test_env.app, base_url=PUBLIC_URL), "upgrade-old", {})
+    assert resp.status_code == 302
+    grant = _grant(test_env, old_id)
+    assert grant is not None and grant.token == "offline-refresh-token"
+    assert _status_check(test_env)["outside_check"] == []
+    # A sign-in of an account that the IdP did not create stores no grant.
+    assert _first_sign_in(test_env, TestClient(test_env.app, base_url=PUBLIC_URL), "upgrade-plain", {}).status_code == 302
+    assert _grant(test_env, plain_id) is None
+
+
+def test_logout_token_starts_the_status_check_of_an_idp_account(test_env):
+    """XI13 (revised XA6, XM10): a logout token ends browser sessions only. For an account created through an IdP it also starts the status check at once; `oauth_revoked` is true only when that check suspended the account."""
+    from claire.api.oidc import LogoutClaims, OidcInvalidGrantError
+
+    _set_trusted(test_env)
+    dave, dave_id = _trusted_account(test_env, "logout-dave", "logout_dave")
+    first_session = str(dave.cookies.get("claire_session"))
+
+    # A logout of a person whom the IdP still accepts: the sessions end, the account stays.
+    with patch.object(OidcClient, "refresh", new_callable=AsyncMock, return_value={"refresh_token": "after-logout"}) as refresh:
+        assert _post_logout_token(test_env, LogoutClaims(iss="https://accounts.google.com", sub="logout-dave", sid=None, jti="jti-dave-1", iat=time.time(), exp=None)).status_code == 200
+    refresh.assert_awaited_once_with("offline-refresh-token")
+    assert not _session_alive(test_env, first_session) and _account_status(test_env, dave_id) == "active"
+    grant = _grant(test_env, dave_id)
+    assert grant is not None and grant.token == "after-logout"
+    assert [(d["sessions"], d["oauth_revoked"]) for d in _audit_details(test_env, "idp.backchannel_logout")] == [(1, False)]
+
+    # A logout that is the sign of a removal: the IdP refuses the grant, and the account is suspended at once.
+    with patch.object(OidcClient, "refresh", new_callable=AsyncMock, side_effect=OidcInvalidGrantError("refused")):
+        assert _post_logout_token(test_env, LogoutClaims(iss="https://accounts.google.com", sub="logout-dave", sid=None, jti="jti-dave-2", iat=time.time(), exp=None)).status_code == 200
+    assert _account_status(test_env, dave_id) == "suspended"
+    assert sorted(d["oauth_revoked"] for d in _audit_details(test_env, "idp.backchannel_logout")) == [False, True]
+    assert _audit_details(test_env, "account.suspend_idp") == [{"provider": "google"}]
+
+    # An error of the check does not change the answer to the IdP.
+    with patch("claire.api.accounts_routes.idp_status.check_account", new_callable=AsyncMock, side_effect=RuntimeError("check failed")):
+        assert _post_logout_token(test_env, LogoutClaims(iss="https://accounts.google.com", sub="logout-dave", sid=None, jti="jti-dave-3", iat=time.time(), exp=None)).status_code == 200

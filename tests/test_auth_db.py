@@ -814,3 +814,50 @@ def test_idp_client_secret_store_and_one_time_import(tmp_path, monkeypatch, capl
         assert adb.idp_client_secret_entry_ids(conn) == set()
     finally:
         conn.close()
+
+
+def test_idp_account_grant_store(tmp_path):
+    """XI13 (XA13 to XA16): the grant of an account created through an IdP is in auth.db, encrypted, with the state of the status check. The grant goes away with the origin link."""
+    from claire.store.secrets import SecretService
+
+    sec = SecretService(key_path=tmp_path / "auth" / "master.key")
+    conn = adb.connect_auth_db(adb.auth_db_path(tmp_path))
+    try:
+        adb.link_account_identity(conn, iss="https://kc.example.org/realms/a", sub="alice", account_id=7, provider_id="key-cloak", created_account=True)
+        adb.link_account_identity(conn, iss="https://github.com", sub="1234", account_id=7, provider_id="github", created_account=False)
+        adb.link_account_identity(conn, iss="https://github.com", sub="5678", account_id=8, provider_id="github", created_account=False)
+        assert [(link.account_id, link.provider_id) for link in adb.accounts_created_through_idp(conn)] == [(7, "key-cloak")]
+
+        adb.store_idp_account_grant(conn, account_id=7, provider_id="key-cloak", iss="https://kc.example.org/realms/a", sub="alice", token="refresh-token-1", secret_service=sec, now=100.0)
+        assert b"refresh-token-1" not in bytes(conn.execute("SELECT ciphertext FROM idp_account_grants WHERE account_id = 7").fetchone()[0])
+        grant = adb.get_idp_account_grant(conn, 7, secret_service=sec)
+        assert grant is not None and (grant.token, grant.provider_id, grant.sub, grant.updated_at, grant.last_check_at, grant.last_check_result, grant.suspended_by_idp_at) == ("refresh-token-1", "key-cloak", "alice", 100.0, None, None, None)
+        # The list has no token.
+        assert [(g.account_id, g.token) for g in adb.list_idp_account_grants(conn)] == [(7, None)]
+        assert adb.get_idp_account_grant(conn, 8, secret_service=sec) is None
+
+        # A new grant keeps the state of the check.
+        adb.record_idp_grant_check(conn, 7, "error:network", now=200.0)
+        adb.set_idp_grant_suspended(conn, 7, 250.0)
+        adb.store_idp_account_grant(conn, account_id=7, provider_id="key-cloak", iss="https://kc.example.org/realms/a", sub="alice", token="refresh-token-2", secret_service=sec, now=300.0)
+        grant = adb.get_idp_account_grant(conn, 7, secret_service=sec)
+        assert grant is not None and (grant.token, grant.updated_at, grant.last_check_at, grant.last_check_result, grant.suspended_by_idp_at) == ("refresh-token-2", 300.0, 200.0, "error:network", 250.0)
+
+        # A stored value that another key or another account encrypted gives no token, not an error.
+        other = SecretService(key_path=tmp_path / "other" / "master.key")
+        unreadable = adb.get_idp_account_grant(conn, 7, secret_service=other)
+        assert unreadable is not None and unreadable.token is None
+
+        # The unlink of a link that is not the origin link keeps the grant; the unlink of the origin link deletes it.
+        assert adb.unlink_account_identity(conn, account_id=7, provider_id="github", iss="https://github.com", sub="1234")
+        assert adb.get_idp_account_grant(conn, 7, secret_service=sec) is not None
+        adb.link_account_identity(conn, iss="https://github.com", sub="1234", account_id=7, provider_id="github", created_account=False)
+        assert adb.unlink_account_identity(conn, account_id=7, provider_id="key-cloak", iss="https://kc.example.org/realms/a", sub="alice")
+        assert adb.get_idp_account_grant(conn, 7, secret_service=sec) is None
+
+        # A purge deletes the grant with the other sign-in rows of the account.
+        adb.store_idp_account_grant(conn, account_id=8, provider_id="github", iss="https://github.com", sub="5678", token="gho_token", secret_service=sec)
+        adb.delete_account_sign_in_rows(conn, 8)
+        assert adb.get_idp_account_grant(conn, 8, secret_service=sec) is None
+    finally:
+        conn.close()

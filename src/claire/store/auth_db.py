@@ -1720,6 +1720,75 @@ def delete_pending_signup(conn: sqlite3.Connection, key: str) -> None:
         conn.execute("DELETE FROM idp_pending_signups WHERE key = ?", (key,))
 
 
+@dataclass(frozen=True, slots=True)
+class IdpAccountGrant:
+    """The grant of one account created through an IdP (completion design XA13): the refresh token of an `oidc` IdP entry, or the access token of a `github` entry, and the state of the status check."""
+
+    account_id: int
+    provider_id: str
+    iss: str
+    sub: str
+    token: str | None
+    updated_at: float
+    last_check_at: float | None
+    last_check_result: str | None
+    suspended_by_idp_at: float | None
+
+
+def _idp_grant_aad(account_id: int) -> str:
+    return f"claire:idp_account_grant:{account_id}"
+
+
+def store_idp_account_grant(conn: sqlite3.Connection, *, account_id: int, provider_id: str, iss: str, sub: str, token: str, secret_service: SecretService, now: float | None = None) -> None:
+    """Store the newest grant of an account created through an IdP, encrypted. The check state of the row stays."""
+    encrypted = secret_service.encrypt(token, _idp_grant_aad(account_id))
+    ts = time.time() if now is None else now
+    with conn:
+        conn.execute(
+            "INSERT INTO idp_account_grants (account_id, provider_id, iss, sub, ciphertext, nonce, key_version, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?) "
+            "ON CONFLICT(account_id) DO UPDATE SET provider_id=excluded.provider_id, iss=excluded.iss, sub=excluded.sub, ciphertext=excluded.ciphertext, nonce=excluded.nonce, key_version=excluded.key_version, updated_at=excluded.updated_at",
+            (account_id, provider_id, iss, sub, encrypted.ciphertext, encrypted.nonce, encrypted.key_version, ts),
+        )
+
+
+def get_idp_account_grant(conn: sqlite3.Connection, account_id: int, *, secret_service: SecretService | None) -> IdpAccountGrant | None:
+    """The grant row of an account. With `secret_service`, `token` is the decrypted token (None when the stored value cannot be decrypted); without it, `token` is None."""
+    row = conn.execute("SELECT account_id, provider_id, iss, sub, ciphertext, nonce, key_version, updated_at, last_check_at, last_check_result, suspended_by_idp_at FROM idp_account_grants WHERE account_id = ?", (account_id,)).fetchone()
+    if row is None:
+        return None
+    token: str | None = None
+    if secret_service is not None:
+        try:
+            token = secret_service.decrypt(bytes(row[4]), bytes(row[5]), _idp_grant_aad(account_id), int(row[6])).decode("utf-8")
+        except SecretDecryptionError:
+            token = None
+    return IdpAccountGrant(account_id=int(row[0]), provider_id=str(row[1]), iss=str(row[2]), sub=str(row[3]), token=token, updated_at=float(row[7]), last_check_at=None if row[8] is None else float(row[8]), last_check_result=None if row[9] is None else str(row[9]), suspended_by_idp_at=None if row[10] is None else float(row[10]))
+
+
+def list_idp_account_grants(conn: sqlite3.Connection) -> list[IdpAccountGrant]:
+    """Each grant row, with no token."""
+    rows = conn.execute("SELECT account_id FROM idp_account_grants ORDER BY account_id").fetchall()
+    return [grant for grant in (get_idp_account_grant(conn, int(r[0]), secret_service=None) for r in rows) if grant is not None]
+
+
+def record_idp_grant_check(conn: sqlite3.Connection, account_id: int, result: str, *, now: float | None = None) -> None:
+    """Record the result of one status check: `ok`, `invalid_grant`, or `error:<code>`."""
+    with conn:
+        conn.execute("UPDATE idp_account_grants SET last_check_at = ?, last_check_result = ? WHERE account_id = ?", (time.time() if now is None else now, result, account_id))
+
+
+def set_idp_grant_suspended(conn: sqlite3.Connection, account_id: int, suspended_at: float | None) -> None:
+    """Set (XA15) or clear (XA16) the time at which Claire suspended the account because the IdP refused its grant."""
+    with conn:
+        conn.execute("UPDATE idp_account_grants SET suspended_by_idp_at = ? WHERE account_id = ?", (suspended_at, account_id))
+
+
+def accounts_created_through_idp(conn: sqlite3.Connection) -> list[AccountIdentityRecord]:
+    """The origin link (`created_account = 1`) of each account that an IdP signup created."""
+    rows = conn.execute("SELECT iss, sub, account_id, provider_id, linked_at, last_login_at, created_account FROM account_identities WHERE created_account = 1 ORDER BY account_id, linked_at").fetchall()
+    return [_identity_record(r) for r in rows]
+
+
 def origin_idp_entries(conn: sqlite3.Connection) -> dict[int, str]:
     """For each account that an IdP signup created: the IdP entry ID of its origin link (`created_account = 1`)."""
     return {int(r[0]): str(r[1]) for r in conn.execute("SELECT account_id, provider_id FROM account_identities WHERE created_account = 1 ORDER BY linked_at DESC")}
@@ -1763,6 +1832,8 @@ def unlink_account_identity(
             """,
             (account_id, provider_id, iss, sub),
         )
+        # The grant of the status check belongs to the origin link (XA13): an account with no origin link is not an account of the IdP now.
+        conn.execute("DELETE FROM idp_account_grants WHERE account_id = ? AND NOT EXISTS (SELECT 1 FROM account_identities WHERE account_id = ? AND created_account = 1)", (account_id, account_id))
     return cur.rowcount > 0
 
 

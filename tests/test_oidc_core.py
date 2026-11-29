@@ -22,6 +22,7 @@ from claire.api.oidc import (
     IdpProviderMeta,
     OidcClient,
     OidcDiscoveryError,
+    OidcInvalidGrantError,
     OidcTokenError,
     OidcVerificationError,
     generate_pkce_pair,
@@ -796,3 +797,52 @@ async def test_forced_jwks_read_has_a_minimum_interval(monkeypatch) -> None:
     with pytest.raises(OidcVerificationError):
         await oidc.verify_logout_token(_make_jwt(claims, priv, kid="unknown-later"))
     assert jwks_requests["count"] == 3
+
+
+@pytest.mark.asyncio
+async def test_refresh_and_github_token_check_tell_a_refused_grant_from_other_failures() -> None:
+    """XI13 (XA13): the status check uses a stored grant at the IdP. Only `invalid_grant` (GitHub: 401) tells that the IdP does not accept the person; each other failure has a code and tells nothing about the person."""
+    answers: list[Any] = []
+    posted: list[dict[str, list[str]]] = []
+
+    def mock_handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/.well-known/openid-configuration":
+            return httpx.Response(200, json={"issuer": "https://idp.example.com", "authorization_endpoint": "https://idp.example.com/auth", "token_endpoint": "https://idp.example.com/token", "jwks_uri": "https://idp.example.com/jwks"})
+        if request.url.path in ("/token", "/user"):
+            if request.url.path == "/token":
+                posted.append(parse_qs(request.read().decode("utf-8")))
+            answer = answers.pop(0)
+            if isinstance(answer, Exception):
+                raise answer
+            return answer
+        return httpx.Response(404)
+
+    http = httpx.AsyncClient(transport=httpx.MockTransport(mock_handler))
+    oidc = OidcClient(provider=IdpProviderMeta(id="kc", type="oidc", display_name="Keycloak", client_id="claire", issuer="https://idp.example.com"), client_secret="secret", http_client=http)
+
+    answers.append(httpx.Response(200, json={"refresh_token": "rt-2", "id_token": "x"}))
+    assert (await oidc.refresh("rt-1"))["refresh_token"] == "rt-2"
+    assert posted[0] == {"grant_type": ["refresh_token"], "client_id": ["claire"], "client_secret": ["secret"], "refresh_token": ["rt-1"]}
+
+    answers.append(httpx.Response(400, json={"error": "invalid_grant", "error_description": "User disabled"}))
+    with pytest.raises(OidcInvalidGrantError):
+        await oidc.refresh("rt-2")
+
+    # Not the person: the client credentials, the IdP server, the network, an answer that is not JSON.
+    for answer, code in ((httpx.Response(401, json={"error": "invalid_client"}), "invalid_client"), (httpx.Response(503, text="down"), "http_503"), (httpx.ConnectError("no route"), "network"), (httpx.ReadTimeout("slow"), "timeout"), (httpx.Response(400, json={"error": "<script>"}), "http_400"), (httpx.Response(200, text="not json"), "http_200")):
+        answers.append(answer)
+        with pytest.raises(OidcTokenError) as caught:
+            await oidc.refresh("rt-2")
+        assert not isinstance(caught.value, OidcInvalidGrantError) and caught.value.code == code
+
+    github = GitHubAdapter(provider=IdpProviderMeta(id="github", type="github", display_name="GitHub", client_id="gh"), client_secret="gh-secret", http_client=http)
+    answers.append(httpx.Response(200, json={"id": 7}))
+    await github.check_access_token("gho_token")
+    answers.append(httpx.Response(401, json={"message": "Bad credentials"}))
+    with pytest.raises(OidcInvalidGrantError):
+        await github.check_access_token("gho_token")
+    for answer, code in ((httpx.Response(403, json={"message": "rate limit"}), "http_403"), (httpx.ConnectError("no route"), "network")):
+        answers.append(answer)
+        with pytest.raises(OidcTokenError) as caught:
+            await github.check_access_token("gho_token")
+        assert not isinstance(caught.value, OidcInvalidGrantError) and caught.value.code == code

@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import dataclasses
 import json
+import re
 import sqlite3
 import time
 from pathlib import Path
@@ -351,9 +352,15 @@ async def test_idp_group_claim_changes_no_right() -> None:
         "groups": ["claire-admins", "kb-moderators"], "roles": ["admin", "moderator"], "role": "admin", "scope": "owner", "is_admin": True, "tenant": "ops",
     }
     identity = await client.verify_id_token(_make_jwt(claims, key, alg="RS256", kid="k1"), expected_nonce="n1")
-    # The identity has only the subject and the profile: there is no field that could carry a group, a role, or a scope into Claire.
-    assert {f.name for f in dataclasses.fields(ExternalIdentity)} == {"iss", "sub", "email", "email_verified", "display_name"}
-    assert dataclasses.asdict(identity) == {"iss": "https://idp.example.com", "sub": "user-1", "email": "user@example.com", "email_verified": True, "display_name": "User One"}
+    # The identity has the subject, the profile, and two facts of the IdP session (`sid`, `auth_time`). No such field carries a group, a role, or a scope into Claire.
+    assert {f.name for f in dataclasses.fields(ExternalIdentity)} == {"iss", "sub", "email", "email_verified", "display_name", "sid", "auth_time", "claims"}
+    profile = dataclasses.asdict(identity)
+    assert profile.pop("claims") == claims
+    assert profile == {"iss": "https://idp.example.com", "sub": "user-1", "email": "user@example.com", "email_verified": True, "display_name": "User One", "sid": None, "auth_time": None}
+    # `claims` holds the verified ID token claims for one reader only: the claim filter of the trusted signup (external IdP completion design XA4), which decides if a person can make a member account at the first sign-in. It gives no role, scope, or right, and no other code reads it.
+    source_root = Path(__file__).resolve().parents[1] / "src" / "claire"
+    readers = [f"{path.relative_to(source_root)}: {line.strip()}" for path in sorted(source_root.rglob("*.py")) if path.name != "oidc.py" for line in path.read_text(encoding="utf-8").splitlines() if re.search(r"\.claims\b", line)]
+    assert len(readers) == 1 and readers[0].startswith("api/accounts_routes/idp.py:") and "signup_claim_matches(provider, identity.claims)" in readers[0], readers
 
 
 # --- Sections 6.6 rule 2 and 11.3: migration of the credential stores -----------------------------------------------

@@ -317,6 +317,8 @@
     if (!host) return;
     var ui = window.ClaireConsoleUI;
     var entries = Array.isArray(bootstrap.idp_providers) ? bootstrap.idp_providers.slice() : [];
+    // The state of the status check at the IdP (accounts outside the check, failed checks, accounts that the check suspended).
+    var statusCheck = bootstrap.idp_status_check && typeof bootstrap.idp_status_check === "object" ? bootstrap.idp_status_check : null;
     // The fields that `PUT /api/admin/idp` takes. The other fields of an entry (secret state, linked accounts, URLs) come from the server and do not go back.
     var STORED_FIELDS = ["id", "type", "display_name", "client_id", "enabled", "allow_signup", "trusted_signup", "signup_claim", "signup_claim_values", "issuer", "scopes", "hosted_domain", "tenant_id", "reauth_max_age", "reauth_session"];
     var CHECK_ERRORS = { unreachable: true, not_json: true, no_jwks_uri: true, not_https: true, invalid_url: true, too_large: true, timeout: true };
@@ -368,6 +370,7 @@
       return send("GET", "/api/admin/idp").then(function (res) {
         if (res.status !== 200 || !Array.isArray(res.body.providers)) return false;
         entries = res.body.providers;
+        statusCheck = res.body.status_check && typeof res.body.status_check === "object" ? res.body.status_check : null;
         render();
         return true;
       }).catch(function () { return false; });
@@ -539,6 +542,26 @@
       return ui.card({ title: entry.display_name + " (" + entry.id + ")", icon: "id", badgeHtml: badges, bodyHtml: body, ariaLabel: entry.display_name + " (" + entry.id + ")", attrs: { "data-idp-entry": entry.id } });
     }
 
+    // One list of the status check: a notice with the meaning of the list, and a table with one row for each account.
+    function statusList(name, rows, tone, lastHeader, lastCell) {
+      if (!Array.isArray(rows) || !rows.length) return "";
+      var headers = [tr("console.js.admin.idp.status.account"), tr("console.js.admin.idp.status.entry")].concat(lastHeader ? [lastHeader] : []);
+      var body = rows.map(function (row) {
+        var account = row.username ? "@" + row.username : "#" + row.public_id;
+        return "<tr><td>" + ui.esc(account) + "</td><td>" + ui.esc(row.entry || "—") + "</td>" + (lastHeader ? "<td>" + ui.esc(lastCell(row)) + "</td>" : "") + "</tr>";
+      }).join("");
+      return '<div data-idp-status-list="' + name + '">' + ui.notice(ui.esc(tr("console.js.admin.idp.status." + name)), tone) + ui.table({ headers: headers, bodyHtml: body, ariaLabel: tr("console.js.admin.idp.status." + name + "_label") }) + "</div>";
+    }
+
+    function statusCard() {
+      if (!statusCheck) return "";
+      var lists = statusList("outside_check", statusCheck.outside_check, "warn") +
+        statusList("failures", statusCheck.failures, "warn", tr("console.js.admin.idp.status.last_result"), function (row) { return String(row.result || "").replace(/^error:/, "") + " · " + formatTs(row.at); }) +
+        statusList("suspended_by_idp", statusCheck.suspended_by_idp, "info", tr("console.js.admin.idp.status.since"), function (row) { return formatTs(row.at); });
+      var body = ui.kv([{ label: tr("console.js.admin.idp.status.checked"), value: String(statusCheck.checked_accounts), attrs: { "data-idp-status-checked": "" } }]) + (lists || ui.notice(ui.esc(tr("console.js.admin.idp.status.all_ok")), "info", "", { "data-idp-status-ok": "" }));
+      return ui.card({ title: tr("console.js.admin.idp.status.title"), icon: "restore", hint: tr("console.js.admin.idp.status.hint", { minutes: Math.round(Number(statusCheck.interval_seconds) / 60) }), bodyHtml: body, attrs: { "data-idp-status": "" } });
+    }
+
     function addCard() {
       var blank = { id: "", type: "oidc", display_name: "", issuer: "", client_id: "", scopes: ["openid", "email", "profile", "offline_access"], signup_claim: null, signup_claim_values: [], hosted_domain: null, tenant_id: null, reauth_max_age: null, reauth_session: null };
       return ui.card({ tag: "form", title: tr("console.js.admin.idp.add_title"), icon: "plus", hint: tr("console.js.admin.idp.add_hint"), attrs: { "data-idp-add": "" }, bodyHtml: fieldsHtml(blank, true) + ui.actions(ui.btn(tr("console.js.admin.idp.add_submit"), { type: "submit", variant: "accent" })) + ui.result(null, { "data-idp-result": "" }) });
@@ -548,7 +571,7 @@
       // The cards are drawn again: an open edit form stays open, and the focus goes back to the same switch.
       var open = Array.prototype.map.call(host.querySelectorAll("[data-idp-entry] details[open]"), function (node) { return node.closest("[data-idp-entry]").getAttribute("data-idp-entry"); });
       var focusId = document.activeElement && host.contains(document.activeElement) ? document.activeElement.id : "";
-      host.innerHTML = (entries.length ? entries.map(entryCard).join("") : ui.notice(ui.esc(tr("console.js.admin.idp.empty")), "info", "", { "data-idp-empty": "" })) + addCard();
+      host.innerHTML = (entries.length ? entries.map(entryCard).join("") : ui.notice(ui.esc(tr("console.js.admin.idp.empty")), "info", "", { "data-idp-empty": "" })) + statusCard() + addCard();
       open.forEach(function (id) {
         var card = cardOf(id);
         var details = card && card.getAttribute("data-idp-entry") === id ? card.querySelector("details[data-idp-edit]") : null;

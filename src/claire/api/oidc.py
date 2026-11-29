@@ -37,7 +37,18 @@ class OidcDiscoveryError(OidcError):
 
 
 class OidcTokenError(OidcError):
-    """Exception raised when token exchange fails."""
+    """Exception raised when token exchange fails. `code` is a short machine code of the cause (for example `network`, `http_503`, `invalid_client`)."""
+
+    def __init__(self, message: str, *, code: str = "token_error") -> None:
+        super().__init__(message)
+        self.code = code
+
+
+class OidcInvalidGrantError(OidcTokenError):
+    """The IdP refused a stored grant: the refresh token is not valid now (`invalid_grant`), or GitHub answered 401 for the access token. The IdP does not accept the person now, or the grant was revoked."""
+
+    def __init__(self, message: str) -> None:
+        super().__init__(message, code="invalid_grant")
 
 
 class OidcVerificationError(OidcError):
@@ -353,6 +364,34 @@ class OidcClient:
                 raise
             raise OidcTokenError(f"Failed to parse token response: {err}") from err
 
+    async def refresh(self, refresh_token: str) -> dict[str, Any]:
+        """Use a refresh token at the token endpoint and return the token response (status check of an account at the IdP, completion design XA13).
+
+        `OidcInvalidGrantError`: the IdP answered `invalid_grant`. `OidcTokenError` with a `code`, or `OidcDiscoveryError`: another failure (network, HTTP 5xx, `invalid_client`), which tells nothing about the person.
+        """
+        discovery = await self.get_discovery_doc()
+        token_endpoint = discovery.get("token_endpoint")
+        if not token_endpoint:
+            raise OidcDiscoveryError("Discovery document does not contain 'token_endpoint'")
+        payload = {"grant_type": "refresh_token", "client_id": self.provider.client_id, "client_secret": self.client_secret, "refresh_token": refresh_token}
+        try:
+            resp = await self._post(str(token_endpoint), data=payload, headers={"Accept": "application/json", "Content-Type": "application/x-www-form-urlencoded"})
+        except httpx.TimeoutException as err:
+            raise OidcTokenError(f"Timeout during the refresh: {err}", code="timeout") from err
+        except httpx.HTTPError as err:
+            raise OidcTokenError(f"HTTP error during the refresh: {err}", code="network") from err
+        try:
+            data = resp.json()
+        except ValueError:
+            data = None
+        if resp.status_code == 200 and isinstance(data, dict):
+            return data
+        error = data.get("error") if isinstance(data, dict) else None
+        if resp.status_code in (400, 401) and error == "invalid_grant":
+            raise OidcInvalidGrantError("The IdP refused the refresh token (invalid_grant)")
+        code = error if isinstance(error, str) and error.isascii() and error.replace("_", "").isalnum() and len(error) <= 40 else f"http_{resp.status_code}"
+        raise OidcTokenError(f"Token endpoint returned status {resp.status_code} for the refresh", code=code)
+
     async def _verified_jws_payload(self, id_token: str) -> dict[str, Any]:
         """Check the signature of a signed token (ID token or logout token) with the JWKS of the IdP and return its payload. Only RS256 and ES256 are valid."""
         parts = id_token.split(".")
@@ -546,6 +585,21 @@ class GitHubAdapter:
         self.provider = provider
         self.client_secret = client_secret or provider.client_secret or ""
         self._http_client = http_client
+        # The access token of the last code exchange of this adapter object (one object serves one request). The status check of an account created through GitHub uses it (XA13).
+        self.access_token: str | None = None
+
+    async def check_access_token(self, access_token: str) -> None:
+        """Ask GitHub if a stored access token is valid now (status check, XA13). `OidcInvalidGrantError`: GitHub answered 401. `OidcTokenError` with a `code`: another failure, which tells nothing about the person."""
+        try:
+            resp = await self._get("https://api.github.com/user", headers={"Authorization": f"Bearer {access_token}", "Accept": "application/vnd.github+json"})
+        except httpx.TimeoutException as err:
+            raise OidcTokenError(f"Timeout during the GitHub token check: {err}", code="timeout") from err
+        except httpx.HTTPError as err:
+            raise OidcTokenError(f"HTTP error during the GitHub token check: {err}", code="network") from err
+        if resp.status_code == 401:
+            raise OidcInvalidGrantError("GitHub refused the access token (401)")
+        if resp.status_code != 200:
+            raise OidcTokenError(f"GitHub user endpoint returned status {resp.status_code}", code=f"http_{resp.status_code}")
 
     async def _get(self, url: str, headers: dict[str, str] | None = None) -> httpx.Response:
         """Execute an HTTP GET request."""
@@ -602,6 +656,7 @@ class GitHubAdapter:
             access_token = token_data.get("access_token")
             if not access_token:
                 raise OidcTokenError("GitHub access token missing in token response")
+            self.access_token = str(access_token)
         except httpx.HTTPError as err:
             raise OidcTokenError(f"HTTP error during GitHub token exchange: {err}") from err
         except Exception as err:
@@ -676,6 +731,7 @@ __all__ = [
     "OidcClient",
     "OidcDiscoveryError",
     "OidcError",
+    "OidcInvalidGrantError",
     "OidcTokenError",
     "OidcUnsupportedAlgorithmError",
     "OidcVerificationError",
