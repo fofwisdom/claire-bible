@@ -19,6 +19,7 @@ retry_count = 3
 token_lifetime = '30s'
 
 [bootstrap]
+# Initial bootstrap credentials; password_plain is scrubbed after bootstrap completes.
 admin_email = '@ADMIN_EMAIL@'
 password_plain = '@ADMIN_PASSWORD@'
 bootstrap_dir = '/app/config/bootstrap'
