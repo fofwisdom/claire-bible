@@ -37,7 +37,6 @@ STORE_MODULES = (store_db, store_queries, store_federation)
 REQUEST_PATH_GLOBS = (
     "claire/api/server.py",
     "claire/api/mcp_tools.py",
-    "claire/api/oauth.py",
     "claire/telegram/bot.py",
     "claire/ingest/service.py",
     "claire/ingest/pipeline.py",

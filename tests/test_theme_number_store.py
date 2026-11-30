@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+from typing import Any
 import json
 import os
 import time
@@ -30,7 +31,7 @@ def _isolate_env(monkeypatch: pytest.MonkeyPatch) -> None:
             monkeypatch.delenv(key, raising=False)
 
 
-def _settings(tmp_path: Path, **extra: object) -> Settings:
+def _settings(tmp_path: Path, **extra: Any) -> Settings:
     data_dir = tmp_path / "data"
     data_dir.mkdir(exist_ok=True)
     return Settings(

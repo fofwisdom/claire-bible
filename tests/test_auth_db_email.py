@@ -24,12 +24,12 @@ def test_v9_migration_from_v8_adds_account_emails_idempotently(tmp_path):
 
     upgraded = adb.connect_auth_db(path)
     try:
-        assert upgraded.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()[0] == "9"
+        assert upgraded.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()[0] == str(adb.AUTH_DB_SCHEMA_VERSION)
         cols = {str(r[1]) for r in upgraded.execute("PRAGMA table_info(account_emails)")}
         assert cols == {"account_id", "email", "source", "rauthy_synced", "updated_at"}
         assert adb.has_password(upgraded, 1) is True
         adb.init_auth_db(upgraded)
-        assert upgraded.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()[0] == "9"
+        assert upgraded.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()[0] == str(adb.AUTH_DB_SCHEMA_VERSION)
     finally:
         upgraded.close()
 

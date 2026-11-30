@@ -509,7 +509,8 @@ def test_support_bundle_collect_auth_idp_redacts_secrets_and_reports_findings(tm
     monkeypatch.setattr(socket, "getaddrinfo", lambda *_a, **_kw: (_ for _ in ()).throw(socket.gaierror(-3, "Temporary failure in name resolution")))
     monkeypatch.setattr(httpx, "Client", lambda **_kw: real_client_cls(transport=httpx.MockTransport(lambda _r: (_ for _ in ()).throw(httpx.ConnectError("name resolution failed")))))
 
-    info = create_support_bundle(StubSettings(db_file=db_file, data_dir=tmp_path), days=1, now_epoch=now)
+    stub: Any = StubSettings(db_file=db_file, data_dir=tmp_path)
+    info = create_support_bundle(stub, days=1, now_epoch=now)
     members = _members(info.filepath)
     raw_auth_idp = members["diagnostics/auth_idp.json"].decode("utf-8")
     for forbidden in (secret_pw, secret_api, secret_raft, owner_email):

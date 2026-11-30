@@ -136,7 +136,7 @@ class KfServer:
         """One request to the public app. A request that changes data has the ``Origin`` of this server, unless ``origin`` is ``None``."""
         headers = dict(kwargs.pop("headers", {}) or {})
         if session is not None:
-            headers["Cookie"] = f"claire_session={session}"
+            headers["Cookie"] = f"__Host-claire_session={session}"
         if method not in {"GET", "HEAD"} and origin is not None:
             headers["Origin"] = self.origin if origin == "same" else origin
         self.client.cookies.clear()

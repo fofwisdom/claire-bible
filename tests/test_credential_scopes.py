@@ -359,10 +359,13 @@ async def test_idp_group_claim_changes_no_right() -> None:
     profile = dataclasses.asdict(identity)
     assert profile.pop("claims") == claims
     assert profile == {"iss": "https://idp.example.com", "sub": "user-1", "email": "user@example.com", "email_verified": True, "display_name": "User One", "sid": None, "auth_time": None}
-    # `claims` holds the verified ID token claims for one reader only: the claim filter of the trusted signup (external IdP completion design XA4), which decides if a person can make a member account at the first sign-in. It gives no role, scope, or right, and no other code reads it.
+    # `claims` holds the verified ID token claims for two readers only. The claim filter of the trusted signup (external IdP completion design XA4) decides if a person can make a member account at the first sign-in. The admin bootstrap claim (RAUTHY_AUTH_CUTOVER_DESIGN.md, first setup) decides if a person can complete the first setup of account 1 while that account is in `setup_required`. Neither gives a role, scope, or right to an active account, and no other code reads `claims`.
     source_root = Path(__file__).resolve().parents[1] / "src" / "claire"
     readers = [f"{path.relative_to(source_root)}: {line.strip()}" for path in sorted(source_root.rglob("*.py")) if path.name != "oidc.py" for line in path.read_text(encoding="utf-8").splitlines() if re.search(r"\.claims\b", line)]
-    assert len(readers) == 1 and readers[0].startswith("api/accounts_routes/idp.py:") and "signup_claim_matches(provider, identity.claims)" in readers[0], readers
+    assert len(readers) == 2 and all(r.startswith("api/accounts_routes/idp.py:") for r in readers), readers
+    assert "signup_claim_matches(provider, identity.claims)" in readers[0], readers
+    idp_source = (source_root / "api" / "accounts_routes" / "idp.py").read_text(encoding="utf-8")
+    assert "if not _matches_admin_bootstrap_claim(\n                    identity.claims," in idp_source
 
 
 # --- Sections 6.6 rule 2 and 11.3: migration of the credential stores -----------------------------------------------

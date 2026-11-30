@@ -349,7 +349,7 @@ def test_opinions_item_access_control_and_note_id_collision_guard(internal, monk
         client.close()
 
     with TestClient(create_app(settings=internal.settings, service=SimpleNamespace(provider=SimpleNamespace(name="stub"))), base_url=ORIGIN, follow_redirects=False) as http:
-        headers = {"Cookie": f"claire_session={alice_session}", "Origin": ORIGIN}
+        headers = {"Cookie": f"__Host-claire_session={alice_session}", "Origin": ORIGIN}
         # Allowed: target object itself, direct local note, 15-hop local note (16 steps including direct parent -> OBJECT).
         assert http.post("/api/federation/opinions/item", json={"object": OBJECT, "opinion": OBJECT}, headers=headers).status_code == 200
         assert http.post("/api/federation/opinions/item", json={"object": OBJECT, "opinion": f"{ORIGIN}/ap/objects/{n_valid}"}, headers=headers).status_code == 200
@@ -449,7 +449,7 @@ def test_opinions_view_custom_frame_url_fn_and_remote_rendition_item_post(intern
         client.close()
 
     with TestClient(create_app(settings=internal.settings, service=SimpleNamespace(provider=SimpleNamespace(name="stub"))), base_url=ORIGIN, follow_redirects=False) as http:
-        headers = {"Cookie": f"claire_session={alice_session}", "Origin": ORIGIN}
+        headers = {"Cookie": f"__Host-claire_session={alice_session}", "Origin": ORIGIN}
         # Remote rendition object itself -> TimelineObject Article with in_timeline=0 and ISO timestamp parsed.
         self_res = http.post("/api/federation/opinions/item", json={"object": remote_iri, "opinion": remote_iri}, headers=headers)
         assert self_res.status_code == 200

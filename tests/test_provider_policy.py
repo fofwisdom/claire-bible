@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+from typing import Any
 import os
 import sqlite3
 import threading
@@ -66,7 +67,7 @@ def fake_genai(monkeypatch):
 
 
 def _settings(tmp_path, **kwargs) -> Settings:
-    base = dict(
+    base: dict[str, Any] = dict(
         _env_file=None,
         db_path=str(tmp_path / "claire.db"),
         environment="development",

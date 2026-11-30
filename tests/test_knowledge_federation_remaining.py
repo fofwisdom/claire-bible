@@ -283,7 +283,7 @@ def test_a_limit_of_the_receiver_rejects_with_limit_reached_and_the_sender_can_o
 def test_the_routes_that_send_activities_refuse_without_a_configured_public_origin(b: KfWorld, monkeypatch: pytest.MonkeyPatch) -> None:
     kb, _actor = _kb(b)
     session = b.db(lambda conn: accounts_store.create_account_session(conn, account_id=2, scope="owner", now=time.time()))
-    cookie = {"Cookie": f"claire_session={session}", "Origin": b.origin}
+    cookie = {"Cookie": f"__Host-claire_session={session}", "Origin": b.origin}
     # The request has its own address; the IRIs that leave the server do not come from it.
     monkeypatch.setattr(contributions, "canonical_origin", lambda settings: None)
     response = b.client.post(f"/kb/{kb['number']}/remote-collaborators", json={"actor": f"{C}/ap/actors/1846000000000000001"}, headers=cookie)

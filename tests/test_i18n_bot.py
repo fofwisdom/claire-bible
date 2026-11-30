@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from typing import Any
 import ast
 import datetime
 import io
@@ -86,10 +87,10 @@ def test_update_locale_ignores_values_that_are_not_text() -> None:
     assert telegram_bot.resolve_update_locale(MagicMock(), owner_locale=None, settings=MagicMock()) == "en"
 
 
-def _bot_settings(tmp_path: Path, **overrides: object) -> Settings:
+def _bot_settings(tmp_path: Path, **overrides: Any) -> Settings:
     data_dir = tmp_path / "data"
     data_dir.mkdir(parents=True, exist_ok=True)
-    values: dict[str, object] = {"CLAIRE_DB_PATH": str(data_dir / "claire.db"), "CLAIRE_VAULT_PATH": str(tmp_path / "vault"), "CLAIRE_PROVIDER": "mock", "telegram_bot_token": "12345:" + "A" * 35, **overrides}
+    values: dict[str, Any] = {"CLAIRE_DB_PATH": str(data_dir / "claire.db"), "CLAIRE_VAULT_PATH": str(tmp_path / "vault"), "CLAIRE_PROVIDER": "mock", "telegram_bot_token": "12345:" + "A" * 35, **overrides}
     settings = Settings(**values)
     conn = dbm.connect(settings.db_file)
     dbm.init_db(conn)
@@ -117,7 +118,7 @@ def _fake_update(language_code: str | None) -> tuple[MagicMock, AsyncMock]:
     return update, msg
 
 
-def _handlers(app: object) -> dict[str, object]:
+def _handlers(app: object) -> dict[str, Any]:
     return {h.callback.__name__: h.callback for h in app.handlers[0]}  # type: ignore[attr-defined]
 
 

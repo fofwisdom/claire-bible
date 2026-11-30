@@ -80,7 +80,7 @@ def as_session(world: KfWorld, account_id: int, method: str, path: str, **kwargs
     """One request with a session of the account that has a sign-in of now: the step-up routes need it (shared knowledge base design Section 6.8). The cookie jar of the client is empty before and after, so that the next request has its bearer token only."""
     token = world.db(lambda conn: accounts_store.create_account_session(conn, account_id=account_id, scope="owner", now=time.time()))
     world.client.cookies.clear()
-    response = world.client.request(method, path, headers={"Cookie": f"claire_session={token}", "Origin": world.origin}, **kwargs)
+    response = world.client.request(method, path, headers={"Cookie": f"__Host-claire_session={token}", "Origin": world.origin}, **kwargs)
     world.client.cookies.clear()
     return response
 

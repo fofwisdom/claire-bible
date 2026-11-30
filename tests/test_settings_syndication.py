@@ -20,6 +20,7 @@ from claire.api import server
 from claire.api.accounts_routes import console_syndication_panels as panels
 from claire.core.config import Settings
 from claire.store import accounts as accounts_store
+from claire.store import authorized_mcp_clients
 from claire.store import db as dbm
 from claire.store.secrets import reset_secret_service
 from claire.store.knowledge_base import KnowledgeBaseInfo, KnowledgeBaseManager
@@ -405,18 +406,12 @@ def test_settings_mcp_agent_onboarding_step_states_green_and_red(env):
         assert f'data-step="{step_idx}" data-ok="false"' in initial_html
     assert 'data-step="3"' not in initial_html
 
-    # Step 1: Issue an OAuth 2.1 token with write scope -> marks Step 1 green!
+    # Step 1: The account approves an MCP client for write scope (the authorization server is Rauthy; Claire keeps the client approval) -> marks Step 1 green!
     now = time.time()
     conn = dbm.connect_existing(env.db_file)
     try:
-        conn.execute(
-            "INSERT INTO oauth_clients (client_id, client_secret, client_name, redirect_uris, created_at) VALUES (?, NULL, ?, ?, ?)",
-            ("cli-test-step2", "Test Step 2 Client", json.dumps(["http://127.0.0.1:9999/cb"]), now),
-        )
-        conn.execute(
-            "INSERT INTO oauth_tokens (token, refresh_token, client_id, scope, granted_scope, created_at, expires_at, account_id) VALUES (?, ?, 'cli-test-step2', 'write', 'write', ?, ?, ?)",
-            ("tok-step2-" + "x" * 24, "ref-step2-" + "y" * 24, now, now + 3600, 2),
-        )
+        authorized_mcp_clients.record_or_check_client(conn, account_id=2, client_id="https://agent.example/cimd.json", display_name="Test Step 1 Client", requested_write=True, now=now)
+        assert authorized_mcp_clients.approve_client_write(conn, 2, "https://agent.example/cimd.json", now=now) is not None
         conn.commit()
     finally:
         conn.close()

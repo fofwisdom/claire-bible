@@ -192,25 +192,9 @@ def test_reference_docs_favicon_integration(client: TestClient) -> None:
     assert config.get("favicon") == "/favicon.svg"
 
 
-def test_oauth_and_presentation_views_favicon_integration() -> None:
-    from claire.api.oauth import _render_authorize_page
+def test_presentation_views_favicon_integration() -> None:
     from bible.slides.hud import inject_hud_toolbar
     from bible.slides.views import render_unready_presentation_page
-
-    # OAuth login template
-    login_html = _render_authorize_page(
-        client_name="Test MCP",
-        client_id="cid-1",
-        redirect_uri="http://example.com/callback",
-        state="s1",
-        code_challenge="cc",
-        code_challenge_method="S256",
-        scope="read",
-        has_valid_cookie=False,
-    )
-    assert 'href="/favicon.svg"' in login_html
-    assert 'href="/favicon.ico"' in login_html
-    assert 'href="/manifest.json"' in login_html
 
     # Presentation unready page
     unready_html = render_unready_presentation_page(title="Slide Deck", status="composing")
@@ -267,15 +251,9 @@ def test_template_entry_points_pwa_head_tags(client: TestClient, tmp_path: Path)
     assert 'name="theme-color"' in resp_login.text
 
     # Setup template (script-free for credential isolation, includes full PWA head tags)
-    rendered_setup = render_template(
-        "setup.html",
-        text={
-            "username": "",
-            "display_name": "",
-            "min_password_length": 8,
-        },
-        markup={"errors": ""},
-    )
+    from claire.api.accounts_routes.setup import _setup_page
+
+    rendered_setup = _setup_page()
     setup_html = rendered_setup.body.decode("utf-8")
     assert 'href="/manifest.json"' in setup_html
     assert 'name="apple-mobile-web-app-capable"' in setup_html

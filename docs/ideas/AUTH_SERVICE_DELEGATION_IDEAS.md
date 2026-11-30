@@ -223,10 +223,10 @@ All values below come from the verified test run and `.dev/auth-bench/evidence.j
 
 ### 12.1 Executed Commands and Outcomes
 
-- `UV_CACHE_DIR=/tmp/uv-cache /home/fow/.local/bin/uv run --no-sync pytest tests/test_docs_consistency.py tests/test_auth_bench_unit.py -q` -> `163 passed in 5.00s`
+- `UV_CACHE_DIR=/tmp/uv-cache uv run --no-sync pytest tests/test_docs_consistency.py tests/test_auth_bench_unit.py -q` -> `163 passed in 5.00s`
 - `.venv/bin/ty check tests/auth_bench/ tests/test_auth_bench_unit.py tests/test_auth_bench.py` -> `All checks passed!`
-- `CB_AUTH_BENCH_TEST=1 UV_CACHE_DIR=/tmp/uv-cache /home/fow/.local/bin/uv run --no-sync pytest tests/test_auth_bench.py -q -p no:cacheprovider --basetemp=.dev/auth-bench-pytest` -> `13 passed in 43.59s`
-- Follow-on Rauthy Issue `#1738` targeted probe: `CB_AUTH_BENCH_TEST=1 UV_CACHE_DIR=/tmp/uv-cache /home/fow/.local/bin/uv run --no-sync pytest tests/test_auth_bench.py -k "rauthy or test_07_write_and_verify_evidence" -q -p no:cacheprovider --basetemp=.dev/auth-bench-pytest` -> `8 passed, 1 skipped, 6 deselected in 31.72s` (`.dev/auth-bench/evidence.json` recorded `2026-11-29T17:56:21.632903+00:00`)
+- `CB_AUTH_BENCH_TEST=1 UV_CACHE_DIR=/tmp/uv-cache uv run --no-sync pytest tests/test_auth_bench.py -q -p no:cacheprovider --basetemp=.dev/auth-bench-pytest` -> `13 passed in 43.59s`
+- Follow-on Rauthy Issue `#1738` targeted probe: `CB_AUTH_BENCH_TEST=1 UV_CACHE_DIR=/tmp/uv-cache uv run --no-sync pytest tests/test_auth_bench.py -k "rauthy or test_07_write_and_verify_evidence" -q -p no:cacheprovider --basetemp=.dev/auth-bench-pytest` -> `8 passed, 1 skipped, 6 deselected in 31.72s` (`.dev/auth-bench/evidence.json` recorded `2026-11-29T17:56:21.632903+00:00`)
 
 ### 12.2 Measured Candidate Results (7-Point Suite + `#1738` Probe)
 
