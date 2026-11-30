@@ -28,7 +28,9 @@ import tarfile
 import tempfile
 import time
 from typing import Any, Callable, Iterator, Mapping, Sequence, cast
+import urllib.error
 from urllib.parse import quote, urlsplit
+import urllib.request
 
 
 VERSION = "0.2.0"
@@ -4584,6 +4586,45 @@ def command_auth_bootstrap(
     return 0
 
 
+def _expected_public_rauthy_issuer(runtime: Runtime) -> str:
+    scheme = "http" if runtime.dev else "https"
+    return f"{scheme}://{runtime.rauthy_pub_url.rstrip('/')}/auth/v1"
+
+
+def _verify_public_oidc_discovery(issuer: str, *, timeout: float = 8.0) -> None:
+    """Confirm that the public Rauthy OIDC discovery endpoint responds before OIDC-only convergence."""
+    clean_issuer = issuer.strip().rstrip("/")
+    discovery_url = f"{clean_issuer}/.well-known/openid-configuration"
+    req = urllib.request.Request(discovery_url, headers={"Accept": "application/json"})
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            status = getattr(resp, "status", None)
+            if status is None:
+                status = resp.getcode()
+            if status != 200:
+                raise ManuscriptError(
+                    f"Public OIDC discovery returned HTTP {status} at {discovery_url}. CLAIRE_AUTH_OIDC_ONLY was left unchanged so local password login remains active."
+                )
+            raw = resp.read().decode("utf-8", errors="replace")
+        data = json.loads(raw)
+    except ManuscriptError:
+        raise
+    except (urllib.error.URLError, OSError, TimeoutError, ValueError) as exc:
+        raise ManuscriptError(
+            f"Public OIDC discovery is unreachable at {discovery_url}: {exc}. CLAIRE_AUTH_OIDC_ONLY was left unchanged to prevent admin lockout. Configure DNS (A/CNAME) and external HTTPS reverse proxy forwarding for {urlsplit(clean_issuer).netloc}:443 -> edge (see ops/edge/rauthy_vhost.conf.example), verify with `curl -fsS {discovery_url}`, then re-run `./cb-manuscript auth-cutover`."
+        ) from exc
+
+    if not isinstance(data, Mapping):
+        raise ManuscriptError(f"Public OIDC discovery at {discovery_url} did not return a JSON object. CLAIRE_AUTH_OIDC_ONLY was left unchanged.")
+    doc_issuer = str(data.get("issuer") or "").strip().rstrip("/")
+    if doc_issuer != clean_issuer:
+        raise ManuscriptError(
+            f"Public OIDC discovery issuer mismatch at {discovery_url}: expected {clean_issuer!r}, got {doc_issuer!r}. CLAIRE_AUTH_OIDC_ONLY was left unchanged."
+        )
+    if not str(data.get("authorization_endpoint") or "").strip():
+        raise ManuscriptError(f"Public OIDC discovery at {discovery_url} is missing authorization_endpoint. CLAIRE_AUTH_OIDC_ONLY was left unchanged.")
+
+
 def command_auth_cutover(
     runtime: Runtime,
     *,
@@ -4598,6 +4639,7 @@ def command_auth_cutover(
     wait_seconds: int = 45,
     rotate_secret: bool = False,
     dry_run: bool = False,
+    skip_public_check: bool = False,
 ) -> int:
     emails_path: Path | None = None
     if emails_json.strip():
@@ -4614,6 +4656,15 @@ def command_auth_cutover(
     _rauthy_dir, config_changed = _reconcile_and_prepare_rauthy_mounts(runtime, admin_email=admin_email.strip() or None)
     if config_changed:
         _ensure_rauthy_running(runtime, force_recreate=True)
+    expected_public_issuer = _expected_public_rauthy_issuer(runtime)
+    if not skip_public_check:
+        if dry_run:
+            try:
+                _verify_public_oidc_discovery(expected_public_issuer)
+            except ManuscriptError as exc:
+                print(f"auth-cutover dry-run warning: {exc}", file=sys.stderr)
+        else:
+            _verify_public_oidc_discovery(expected_public_issuer)
     resolved_rauthy_url = _normalize_url_with_scheme(rauthy_url, dev=runtime.dev) if rauthy_url.strip() else DEFAULT_RAUTHY_INTERNAL_URL
     resolved_public_url = _normalize_url_with_scheme(public_url, dev=runtime.dev) if public_url.strip() else _default_public_url(runtime)
 
@@ -4690,6 +4741,9 @@ def command_auth_cutover(
 
     if payload.get("cutover_ready") is not True:
         raise ManuscriptError("internal-auth-cutover did not confirm cutover_ready=true.")
+
+    if not skip_public_check and issuer and issuer.rstrip("/") != expected_public_issuer.rstrip("/"):
+        _verify_public_oidc_discovery(issuer)
 
     env_updates = {"CLAIRE_AUTH_OIDC_ONLY": "1"}
     if issuer:
@@ -5431,6 +5485,7 @@ def build_parser() -> argparse.ArgumentParser:
     auth_cutover.add_argument("--wait-seconds", type=int, default=45, help="Seconds to wait for Rauthy OIDC discovery (default: 45).")
     auth_cutover.add_argument("--rotate-secret", action="store_true", help="Rotate and overwrite the Rauthy client secret.")
     auth_cutover.add_argument("--dry-run", action="store_true", help="Preview cutover status without modifying Rauthy, env, or api.")
+    auth_cutover.add_argument("--skip-public-check", action="store_true", help="Skip verifying public OIDC discovery reachability before flipping CLAIRE_AUTH_OIDC_ONLY=1.")
     return parser
 
 
@@ -5576,6 +5631,7 @@ def main(argv: Sequence[str] | None = None, *, root: Path | None = None) -> int:
                 wait_seconds=parsed.wait_seconds,
                 rotate_secret=parsed.rotate_secret,
                 dry_run=parsed.dry_run,
+                skip_public_check=parsed.skip_public_check,
             )
         if parsed.command == "clean":
             with ServerLock(runtime):

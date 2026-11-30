@@ -1952,9 +1952,13 @@ def test_auth_cutover_blocks_when_pending_and_converges_when_ready(tmp_path, cap
             stdout=json.dumps({"status": "error", "data": {"cutover_ready": False, "pending_accounts": [{"account_id": 2, "username": "alice", "reason": "missing_email"}]}}),
         )
 
-    with patch.object(cb.subprocess, "run", side_effect=fake_blocked) as run_blocked:
+    with (
+        patch.object(cb, "_verify_public_oidc_discovery", return_value=None) as verify_pub,
+        patch.object(cb.subprocess, "run", side_effect=fake_blocked) as run_blocked,
+    ):
         rc_blocked = cb.main(["auth-cutover", "--admin-email", "admin@kb.example.org"], root=tmp_path)
     assert rc_blocked == 4
+    verify_pub.assert_called_once_with("https://auth.kb.example.org/auth/v1")
     assert cb.read_dotenv(env_path)["CLAIRE_AUTH_OIDC_ONLY"] == "0"
     assert not any("up" in cmd and "api" in cmd for cmd in _commands(run_blocked))
     assert "alice" in capsys.readouterr().err
@@ -1976,7 +1980,10 @@ def test_auth_cutover_blocks_when_pending_and_converges_when_ready(tmp_path, cap
             )
         return _completed(argv)
 
-    with patch.object(cb.subprocess, "run", side_effect=fake_ready) as run_ready:
+    with (
+        patch.object(cb, "_verify_public_oidc_discovery", return_value=None),
+        patch.object(cb.subprocess, "run", side_effect=fake_ready) as run_ready,
+    ):
         rc_ready = cb.main(["auth-cutover", "--admin-email", "admin@kb.example.org", "--emails-json", str(emails_file), "--rotate-secret"], root=tmp_path)
     assert rc_ready == 0
     commands = _commands(run_ready)
@@ -1991,6 +1998,48 @@ def test_auth_cutover_blocks_when_pending_and_converges_when_ready(tmp_path, cap
     assert env_after["CLAIRE_OAUTH_ISSUER"] == "https://auth.kb.example.org/auth/v1"
     out = capsys.readouterr().out
     assert "TempPass24Characters!" in out
+
+
+def test_auth_cutover_refuses_oidc_only_when_public_discovery_unreachable(tmp_path, capsys):
+    _write_layout(tmp_path, dev=False)
+    env_path = tmp_path / ".env"
+    env_path.write_text(
+        env_path.read_text(encoding="utf-8").replace("CLAIRE_FQDN=claire.example.com", "CLAIRE_FQDN=kb.example.org") + "CLAIRE_AUTH_OIDC_ONLY=0\n",
+        encoding="utf-8",
+    )
+
+    with (
+        patch.object(cb.urllib.request, "urlopen", side_effect=cb.urllib.error.URLError("Name or service not known")),
+        patch.object(cb.subprocess, "run", return_value=_completed([])) as run_mock,
+    ):
+        rc = cb.main(["auth-cutover"], root=tmp_path)
+    assert rc != 0
+    err = capsys.readouterr().err
+    assert "auth.kb.example.org" in err
+    assert "CLAIRE_AUTH_OIDC_ONLY" in err
+    assert cb.read_dotenv(env_path)["CLAIRE_AUTH_OIDC_ONLY"] == "0"
+    commands = _commands(run_mock)
+    assert not any("internal-auth-cutover" in cmd for cmd in commands)
+    assert not any("up" in cmd and "api" in cmd for cmd in commands)
+
+    # Dry-run warns about public discovery unreachability while still previewing accounts.
+    def fake_dry_run(argv, **_kwargs):
+        if "internal-auth-cutover" in argv:
+            return _completed(
+                argv,
+                stdout=json.dumps({"status": "ok", "data": {"cutover_ready": True, "issuer": "https://auth.kb.example.org/auth/v1", "would_provision": [{"username": "alice", "email": "alice@kb.example.org", "derived_from_handle": True}]}}),
+            )
+        return _completed(argv)
+
+    with (
+        patch.object(cb.urllib.request, "urlopen", side_effect=cb.urllib.error.URLError("Name or service not known")),
+        patch.object(cb.subprocess, "run", side_effect=fake_dry_run),
+    ):
+        rc_dry = cb.main(["auth-cutover", "--dry-run"], root=tmp_path)
+    assert rc_dry == 0
+    captured = capsys.readouterr()
+    assert "auth-cutover dry-run warning:" in captured.err
+    assert "alice@kb.example.org" in captured.out
 
 
 def test_auth_bootstrap_normalizes_rauthy_url_scheme_and_delegates(tmp_path):

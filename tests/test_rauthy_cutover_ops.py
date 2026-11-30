@@ -430,6 +430,7 @@ def test_auth_cutover_recreates_rauthy_on_reconcile_and_reports_diagnostics_on_f
             return subprocess.CompletedProcess(cmd, 0, stdout="panicked at rauthy_config.rs", stderr="")
         return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
 
+    monkeypatch.setattr(cb, "_verify_public_oidc_discovery", lambda _issuer: None)
     monkeypatch.setattr(cb.subprocess, "run", fake_run)
     runtime = cb.load_runtime(cb.Layout(tmp_path))
     with pytest.raises(cb.ManuscriptError) as exc_info:
