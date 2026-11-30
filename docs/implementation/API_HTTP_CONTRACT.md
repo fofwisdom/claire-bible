@@ -11,14 +11,10 @@
 | `GET` | `/health` | `public` | 서비스 liveness 및 DB 연결 검사 (`{"ok": true}`) |
 | `GET` | `/whoami` | `read` | 현재 요청의 인증 스코프 확인 (`{"scope": "...", "server": {"mode": "single\|network"}, "relation": "owner\|delegate\|visitor", "is_admin": bool}`. USERNAME은 싣지 않는다) |
 | `GET` | `/stats` | `read` | 문서, 엔티티, 릴레이션 카운트 집계 (`owner`·`write` 요청에는 현재 활성 적재 프로바이더의 선택 가능 사고 수준 메타 `ingest_effort`와 적재 창의 추출 모드 선택지 `extraction_modes`를 포함한다: API가 있으면 `["provider", "client"]`, 없으면 `["client"]`, 첫 값이 기본값이다, AED4-rev) |
-| `POST` | `/oauth/register` | `public` | OAuth 2.1 동적 클라이언트 등록 (RFC 7591) |
-| `GET`/`POST` | `/oauth/authorize` | `public` | OAuth 2.1 `S256` PKCE 인가·동의 화면(`/login?tx=` 경유, `write` 스코프는 최근 세션 인증 15분 창 필요; `write_choice`/`grant_write`, 인라인 `step_up_password`, `telegram-push`/`poll`은 `RC0`에서 퇴역) |
-| `POST` | `/oauth/token` | `public` | OAuth 2.1 토큰 엔드포인트 (`authorization_code` PKCE `S256`, `refresh_token` 회전·재사용 시 패밀리 전체 폐기, `urn:ietf:params:oauth:grant-type:device_code`, RFC 8693 `token-exchange`, [API_AND_MCP_GUIDE.md](API_AND_MCP_GUIDE.md) §2.5, §3.1) |
-| `POST` | `/oauth/revoke` | `public` | RFC 7009 OAuth 토큰 폐기 |
-| `POST` | `/oauth/device_authorization` | `public` | RFC 8628 Device Authorization 요청 (`device_code`, `user_code`) |
-| `GET`/`HEAD`/`POST` | `/device` | `public` | RFC 8628 제로 JS 브라우저 기기 코드 검증·승인 화면(`ABCD-EFGH`) |
-| `GET`/`HEAD` | `/api/me/oauth/grants` | `owner` | 본인 계정의 활성 OAuth 2.1 인가 목록 조회 |
-| `POST`/`DELETE` | `/api/me/oauth/grants` | `owner` | 특정 `grant_id`·`client_id` 또는 `revoke_all`로 본인 OAuth 인가 폐기 (쿠키 채널은 same-origin 필수) |
+| `GET`/`HEAD` | `/.well-known/oauth-protected-resource` | `public` | RFC 9728 OAuth 2.1 Protected Resource Metadata (`CLAIRE_OAUTH_ISSUER` 설정 시 외부 인가 서버 광고; 내장 OAuth AS `/oauth/*`·`/device`·`/api/me/oauth/grants`는 `RC4`에서 제거됨) |
+| `GET`/`HEAD` | `/api/me/mcp/clients` | `owner` | 외부 인가 서버(`RC1`) 경유 등록된 본인 계정의 외부 MCP 클라이언트 목록(`authorized_mcp_clients`) 조회 |
+| `POST`/`DELETE` | `/api/me/mcp/clients` | `owner` | 특정 `client_id` 또는 `all=1`/`revoke_all=true`로 외부 MCP 클라이언트 접근 즉시 폐기 (쿠키 채널은 same-origin 필수) |
+| `POST` | `/api/me/mcp/clients/approve` | `owner` | `#1738` 쓰기 승인 대기(`pending_write`) 중인 외부 MCP 클라이언트에 `write` 스코프 허용 (쿠키 채널 same-origin + 최근 15분 단계 인증 필수) |
 | `POST` | `/search` | `read` | 하이브리드 / FTS 키워드 지식 검색 |
 | `GET` | `/documents` | `read` | 아카이브된 문서 목록 조회. 정렬은 `fetched_at` 내림차순, 같으면 `id` 내림차순. 파라미터가 없으면 기존과 같이 최신 300건을 돌려주고, 응답에 `next_before`(다음 페이지 커서, 마지막 페이지면 `null`)와 `total`(커서를 뺀 필터 일치 건수)만 추가된다. 선택 파라미터: `limit`(1–300, 기본 300), `before=<fetched_at>:<id>`(이전 응답의 `next_before`), `pinned=0\|1`, `hidden=0\|1`, `q`(제목 또는 최신 추출 요약의 부분 일치, 200자 이하), `detail=missing\|mismatched`, `id`(반복 가능, 100개 이하). 잘못된 값은 `400`. `anonymous` 범위는 모든 페이지와 모든 필터에서 숨김 문서를 받지 않는다. |
 | `GET` | `/document` | `read` | 특정 문서 상세 및 본문 조회. `nodes[]`의 각 항목은 `id`, `label`, `group`, `observations`, `aliases` (엔티티 별칭 목록)를 포함한다. `extraction_provider`·`extraction_model`은 최근 추출의 프로바이더와 모델이고 추출 행이 없으면 `null`이다. 응답은 `detail`, `detail_html` 등 기존 필드는 엄격히 유지된다 |
@@ -54,7 +50,7 @@
 | 문서·적재·검색·그래프 | `GET /api/v1/kbs/{kb}/documents`, `GET`/`PATCH`/`DELETE /api/v1/kbs/{kb}/documents/{doc_id}`, `GET .../raw`, `GET .../export`, `GET`/`POST /api/v1/kbs/{kb}/documents/{doc_id}/renditions`, `DELETE /api/v1/kbs/{kb}/documents/{doc_id}/renditions/{template}`, `POST /api/v1/kbs/personal/ingest`, `POST /api/v1/kbs/personal/ingest/stream`, `POST /api/v1/kbs/{kb}/search`, `GET /api/v1/kbs/{kb}/graph`, `GET /api/v1/kbs/{kb}/entities/{entity_id}`, `GET .../neighbors`, `GET /api/v1/kbs/{kb}/graph/path` |
 | 협업 (기여·멤버십) | `GET`/`POST /api/v1/kbs/{kb}/contributions`, `GET`/`PATCH /api/v1/kbs/{kb}/contributions/{number}`, `POST .../retry`, `POST .../remove`, `GET`/`POST`/`DELETE /api/v1/kbs/{kb}/members`, `PATCH /api/v1/kbs/{kb}/members/{account}` |
 | 에이전트 추출 | `GET /api/v1/extraction/spec`, `POST /api/v1/extraction/stage`, `GET /api/v1/extraction/sources`, `GET /api/v1/extraction/sources/{document_id}`, `POST .../claim`, `POST .../renew`, `POST .../submit` |
-| 연합·피드·OAuth·지원 번들 | `GET /api/v1/federation/status`, `POST /api/v1/federation/publish`, `POST /api/v1/federation/retract`, `GET`/`POST`/`DELETE /api/v1/feeds`, `GET`/`PATCH /api/v1/feeds/items`, `POST /api/v1/feeds/items/{item_id}/ingest`, `GET`/`DELETE /api/v1/me/oauth/grants`, `GET`/`POST /api/v1/support/bundles`, `DELETE /api/v1/support/bundles/{bundle_id}` |
+| 연합·피드·지원 번들 | `GET /api/v1/federation/status`, `POST /api/v1/federation/publish`, `POST /api/v1/federation/retract`, `GET`/`POST`/`DELETE /api/v1/feeds`, `GET`/`PATCH /api/v1/feeds/items`, `POST /api/v1/feeds/items/{item_id}/ingest`, `GET`/`POST /api/v1/support/bundles`, `DELETE /api/v1/support/bundles/{bundle_id}` |
 
 ## 2. 계정 경로 (P1)
 

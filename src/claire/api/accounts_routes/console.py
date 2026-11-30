@@ -972,7 +972,9 @@ def _settings_enabled_idp_providers(ctx: AccountsContext) -> list[auth_db.IdpPro
 
 
 def _account_has_password(ctx: AccountsContext, account_id: int) -> bool:
-    """True when the account can use a password: it has one, and no trusted IdP entry manages its sign-in (external IdP completion design XD4)."""
+    """Return True when the account has a usable local password (always False in OIDC-only mode)."""
+    if ctx.config.auth_oidc_only:
+        return False
     auth = open_auth_db(ctx)
     try:
         return auth_db.usable_password(auth, ctx.data_dir or ctx.auth_db_file.parent.parent, account_id)
@@ -981,13 +983,18 @@ def _account_has_password(ctx: AccountsContext, account_id: int) -> bool:
 
 
 def _account_managing_idp_name(ctx: AccountsContext, account_id: int) -> str | None:
-    """The display name of the IdP entry that manages the sign-in of the account (XD4), or None."""
+    """Return the managing IdP display name (or default OIDC provider label when auth_oidc_only is enabled)."""
     auth = open_auth_db(ctx)
     try:
         entry = auth_db.managing_idp_entry(auth, ctx.data_dir or ctx.auth_db_file.parent.parent, account_id)
     finally:
         auth.close()
-    return None if entry is None else entry.display_name
+    if entry is not None:
+        return entry.display_name
+    if ctx.config.auth_oidc_only:
+        oidc = [p for p in _settings_enabled_idp_providers(ctx) if p.type == "oidc"]
+        return oidc[0].display_name if oidc else "OIDC"
+    return None
 
 
 def _account_profile_body(
@@ -1603,7 +1610,7 @@ def _render_console_section(
         extra_scripts_html = rendered.extra_scripts_html + extra_scripts_html
     reauth_conn = open_auth_db(ctx)
     try:
-        reauth = reauth_options(reauth_conn, ctx.data_dir or ctx.auth_db_file.parent.parent, account.id)
+        reauth = reauth_options(reauth_conn, ctx.data_dir or ctx.auth_db_file.parent.parent, account.id, oidc_only=ctx.config.auth_oidc_only)
     finally:
         reauth_conn.close()
     bootstrap_payload: dict[str, Any] = {

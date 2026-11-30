@@ -71,7 +71,7 @@ __all__ = [
 HEARTBEAT_MAX_AGE_SECONDS = 120.0
 # The longest step of a sidecar knowledge loop is 240 seconds. The check permits 300 seconds.
 LOOP_MAX_AGE_SECONDS = 300.0
-METADATA_PATH = "/.well-known/oauth-authorization-server"
+METADATA_PATH = "/.well-known/oauth-protected-resource"
 METADATA_FETCH_TIMEOUT_SECONDS = 5.0
 METADATA_MAX_BYTES = 65536
 READINESS_RESPONSE_MAX_BYTES = 256 * 1024
@@ -490,7 +490,7 @@ def _check_metadata(probes: _Probes | None) -> FederationReadinessItem:
         document = json.loads(response.body)
     except (ValueError, TypeError):
         document = None
-    if not isinstance(document, dict) or document.get("issuer") != probes.origin:
+    if not isinstance(document, dict) or document.get("resource") != f"{probes.origin}/mcp":
         return FederationReadinessItem(id="GF7", name=name, group="account", level="required", applies=True, passed=False, code="oauth_metadata_mismatch", detail="The response is not the OAuth metadata of this server. Examine the reverse proxy rules.")
     return FederationReadinessItem(id="GF7", name=name, group="account", level="required", applies=True, passed=True, code="oauth_metadata_ok", detail="The public origin returns the OAuth metadata of this server.")
 

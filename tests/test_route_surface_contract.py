@@ -50,8 +50,8 @@ ANY = {"/providers", "/providers/test", "/providers/check", "/limits", "/ingest-
        "/api/feeds/items/{item_id}", "/api/feeds/items/{item_id}/ingest", "/api/feeds/discover", "/render/feed/{item_id}",
        # Contribution to a theme (SHARED_KNOWLEDGE_BASES_AND_THEMES_DESIGN.md Section 9.2)
        "/submissions", "/submissions/{number}",
-       # Grants for shared knowledge bases of other servers and OAuth client grants
-       "/api/kb/remote-grants", "/api/me/oauth/grants",
+       # Grants for shared knowledge bases of other servers and external MCP client access controls
+       "/api/kb/remote-grants", "/api/me/mcp/clients", "/api/me/mcp/clients/approve",
        # Agent-driven client extraction routes (AE5)
        "/api/client-extraction/stage", "/api/client-extraction/sources", "/api/client-extraction/sources/{document_id}/claim", "/api/client-extraction/sources/{document_id}/renew", "/api/client-extraction/spec", "/api/client-extraction/sources/{document_id}", "/api/client-extraction/sources/{document_id}/submit"}
 SYSTEM = {
@@ -63,9 +63,7 @@ SYSTEM = {
     "/fonts/D2CodingBold.woff2", "/p", "/silvercord/{token}", "/silvercord/{token}/graph", "/silvercord/{token}/workspace", "/silvercord/{token}/renditions/{template}", "/silvercord/{token}/renditions/remote/{key}", "/silvercord/{token}/opinions", "/silvercord/{token}/renditions/{template}/opinions", "/silvercord/{token}/opinions/{key}", "/silvercord/{token}/renditions/{template}/opinions/{key}", "/silvercord/{token}/renditions/remote/{key}/opinions", "/silvercord/{token}/renditions/remote/{rkey}/opinions/{key}", "/entity/{token}", "/p/presentation", "/image", "/images/{filename:path}",
     "/p/images/{filename:path}", "/static/locales/{path:path}", "/static/{path:path}", "/reference", "/openapi/v1.json", "/openapi/account.json", "/openapi/admin.json", "/openapi.yaml",
     *(spec.path for spec in V1_ROUTE_SPECS),
-    "/.well-known/oauth-protected-resource", "/.well-known/oauth-authorization-server",
-    "/oauth/register", "/oauth/authorize",
-    "/oauth/token", "/oauth/revoke", "/oauth/device_authorization", "/device", "/mcp", "/support/bundle", "/support/bundle/{token}", "/support/graph-bundle/{token}", "/setup", "/login", "/logout", "/api/auth/reauth", "/api/locale",
+    "/.well-known/oauth-protected-resource", "/mcp", "/support/bundle", "/support/bundle/{token}", "/support/graph-bundle/{token}", "/setup", "/login", "/logout", "/api/auth/reauth", "/api/locale",
     "/admin/accounts", "/api/admin/accounts", "/api/admin/accounts/signup-trace",
     "/api/admin/usernames/retired", "/api/admin/usernames/release",
     "/invite/{code}",
@@ -229,6 +227,28 @@ def test_surface_helpers_pass_surface_and_modes_explicitly(helper):
     assert security.lookup_route_rule("POST", "/oauth/authorize/telegram-push") is None
     assert security.lookup_route_rule("GET", "/oauth/authorize/poll") is None
     assert security.lookup_route_rule("HEAD", "/oauth/authorize/poll") is None
+    for retired_method, retired_path in (
+        ("GET", "/.well-known/oauth-authorization-server"),
+        ("HEAD", "/.well-known/oauth-authorization-server"),
+        ("POST", "/oauth/register"),
+        ("GET", "/oauth/authorize"),
+        ("HEAD", "/oauth/authorize"),
+        ("POST", "/oauth/authorize"),
+        ("POST", "/oauth/token"),
+        ("POST", "/oauth/revoke"),
+        ("POST", "/oauth/device_authorization"),
+        ("GET", "/device"),
+        ("HEAD", "/device"),
+        ("POST", "/device"),
+        ("GET", "/api/me/oauth/grants"),
+        ("HEAD", "/api/me/oauth/grants"),
+        ("POST", "/api/me/oauth/grants"),
+        ("DELETE", "/api/me/oauth/grants"),
+        ("GET", "/api/v1/me/oauth/grants"),
+        ("HEAD", "/api/v1/me/oauth/grants"),
+        ("DELETE", "/api/v1/me/oauth/grants"),
+    ):
+        assert security.lookup_route_rule(retired_method, retired_path) is None
 
 
 def test_surfaces_modes_and_admin_access_match_design_table():

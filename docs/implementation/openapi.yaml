@@ -2,7 +2,7 @@ openapi: "3.1.0"
 info:
   title: "Claire Bible Public API"
   version: "1.0.0"
-  description: "Versioned public REST API (`/api/v1/*`) for Claire Bible knowledge bases, documents, personal KB ingestion, and canonical graph exploration.\n\n## Authentication\n- **OAuth 2.1 (`OAuth2`)**: Authorization Code flow with PKCE (`S256`) via `/oauth/authorize` and `/oauth/token` using scopes `readonly` and `write`.\n- **Bearer Token (`BearerAuth`)**: OAuth 2.1 access token in `Authorization: Bearer <token>`.\n- **Same-Origin Browser Session (`SessionCookie`)**: `__Host-claire_session` cookie.\n\n## Model Context Protocol (`/mcp`)\nConnect MCP clients to `POST /mcp` using OAuth 2.1 Bearer authentication. Available read (`readonly`) and write (`write`) tools include `kb_list`, `kb_overview`, `entity_search`, `entity_get`, `graph_neighbors`, `graph_path`, `graph_context`, `doc_list`, `doc_get`, `contrib_candidates`, `contrib_submit`, and client-extraction tools (`extract_spec`, `extract_stage`, `extract_sources`, `extract_claim`, `extract_renew`, `extract_get_source`, `extract_submit`)."
+  description: "Versioned public REST API (`/api/v1/*`) for Claire Bible knowledge bases, documents, personal KB ingestion, and canonical graph exploration.\n\n## Authentication\n- **Bearer Token (`BearerAuth`)**: External OAuth 2.1 Authorization Server access token (`at+jwt`) discovered via `GET /.well-known/oauth-protected-resource` (`RFC 9728`), passed in `Authorization: Bearer <token>` with scopes `readonly` and `write`.\n- **Same-Origin Browser Session (`SessionCookie`)**: `__Host-claire_session` cookie.\n\n## Model Context Protocol (`/mcp`)\nConnect MCP clients to `POST /mcp` using OAuth 2.1 Bearer authentication. Available read (`readonly`) and write (`write`) tools include `kb_list`, `kb_overview`, `entity_search`, `entity_get`, `graph_neighbors`, `graph_path`, `graph_context`, `doc_list`, `doc_get`, `contrib_candidates`, `contrib_submit`, and client-extraction tools (`extract_spec`, `extract_stage`, `extract_sources`, `extract_claim`, `extract_renew`, `extract_get_source`, `extract_submit`)."
   license:
     name: MIT
     url: "https://opensource.org/licenses/MIT"
@@ -25,7 +25,7 @@ tags:
   - name: "Federation & Feeds"
     description: "ActivityPub publishing/retraction and personal feed subscriptions and ingestion."
   - name: "Account & Support"
-    description: "Account OAuth 2.1 grant management and diagnostic support bundles."
+    description: "Account diagnostic support bundles."
   - name: "OAuth 2.1"
     description: "OAuth 2.1 metadata, dynamic client registration, PKCE authorization, token exchange, revocation, and device flow."
 paths:
@@ -64,8 +64,6 @@ paths:
       x-claire-surface: system
       x-claire-capability: "none"
       security:
-        - OAuth2:
-            - readonly
         - BearerAuth: []
         - SessionCookie: []
       responses:
@@ -92,8 +90,6 @@ paths:
       x-claire-surface: system
       x-claire-capability: "none"
       security:
-        - OAuth2:
-            - readonly
         - BearerAuth: []
         - SessionCookie: []
       responses:
@@ -201,8 +197,6 @@ paths:
       x-claire-surface: system
       x-claire-capability: "none"
       security:
-        - OAuth2:
-            - readonly
         - BearerAuth: []
         - SessionCookie: []
       responses:
@@ -252,8 +246,6 @@ paths:
       x-claire-surface: system
       x-claire-capability: write
       security:
-        - OAuth2:
-            - write
         - BearerAuth: []
         - SessionCookie: []
       responses:
@@ -310,8 +302,6 @@ paths:
       x-claire-surface: system
       x-claire-capability: write
       security:
-        - OAuth2:
-            - write
         - BearerAuth: []
         - SessionCookie: []
       responses:
@@ -368,8 +358,6 @@ paths:
       x-claire-surface: system
       x-claire-capability: read
       security:
-        - OAuth2:
-            - readonly
         - BearerAuth: []
         - SessionCookie: []
       responses:
@@ -524,8 +512,6 @@ paths:
       x-claire-surface: system
       x-claire-capability: read
       security:
-        - OAuth2:
-            - readonly
         - BearerAuth: []
         - SessionCookie: []
       responses:
@@ -611,8 +597,6 @@ paths:
       x-claire-surface: system
       x-claire-capability: read
       security:
-        - OAuth2:
-            - readonly
         - BearerAuth: []
         - SessionCookie: []
       responses:
@@ -790,8 +774,6 @@ paths:
       x-claire-surface: system
       x-claire-capability: read
       security:
-        - OAuth2:
-            - readonly
         - BearerAuth: []
         - SessionCookie: []
       responses:
@@ -844,8 +826,6 @@ paths:
       x-claire-surface: system
       x-claire-capability: read
       security:
-        - OAuth2:
-            - readonly
         - BearerAuth: []
         - SessionCookie: []
       responses:
@@ -901,8 +881,6 @@ paths:
       x-claire-surface: system
       x-claire-capability: read
       security:
-        - OAuth2:
-            - readonly
         - BearerAuth: []
         - SessionCookie: []
       responses:
@@ -1079,8 +1057,6 @@ paths:
       x-claire-surface: system
       x-claire-capability: read
       security:
-        - OAuth2:
-            - readonly
         - BearerAuth: []
         - SessionCookie: []
       responses:
@@ -1138,8 +1114,6 @@ paths:
       x-claire-surface: system
       x-claire-capability: read
       security:
-        - OAuth2:
-            - readonly
         - BearerAuth: []
         - SessionCookie: []
       responses:
@@ -1179,8 +1153,6 @@ paths:
       x-claire-surface: system
       x-claire-capability: read
       security:
-        - OAuth2:
-            - readonly
         - BearerAuth: []
         - SessionCookie: []
       responses:
@@ -1236,8 +1208,6 @@ paths:
       x-claire-surface: system
       x-claire-capability: read
       security:
-        - OAuth2:
-            - readonly
         - BearerAuth: []
         - SessionCookie: []
       responses:
@@ -1296,8 +1266,6 @@ paths:
       x-claire-surface: system
       x-claire-capability: read
       security:
-        - OAuth2:
-            - readonly
         - BearerAuth: []
         - SessionCookie: []
       responses:
@@ -1356,8 +1324,6 @@ paths:
       x-claire-surface: system
       x-claire-capability: read
       security:
-        - OAuth2:
-            - readonly
         - BearerAuth: []
         - SessionCookie: []
       responses:
@@ -1423,8 +1389,6 @@ paths:
       x-claire-surface: system
       x-claire-capability: contribute_direct
       security:
-        - OAuth2:
-            - write
         - BearerAuth: []
         - SessionCookie: []
       responses:
@@ -1562,8 +1526,6 @@ paths:
       x-claire-surface: system
       x-claire-capability: read
       security:
-        - OAuth2:
-            - write
         - BearerAuth: []
         - SessionCookie: []
       responses:
@@ -1615,8 +1577,6 @@ paths:
       x-claire-surface: system
       x-claire-capability: read
       security:
-        - OAuth2:
-            - write
         - BearerAuth: []
         - SessionCookie: []
       responses:
@@ -1737,8 +1697,6 @@ paths:
       x-claire-surface: system
       x-claire-capability: read
       security:
-        - OAuth2:
-            - readonly
         - BearerAuth: []
         - SessionCookie: []
       responses:
@@ -1972,8 +1930,6 @@ paths:
       x-claire-surface: system
       x-claire-capability: write
       security:
-        - OAuth2:
-            - write
         - BearerAuth: []
         - SessionCookie: []
       responses:
@@ -2042,8 +1998,6 @@ paths:
       x-claire-surface: system
       x-claire-capability: write
       security:
-        - OAuth2:
-            - write
         - BearerAuth: []
         - SessionCookie: []
       responses:
@@ -2103,8 +2057,6 @@ paths:
       x-claire-surface: system
       x-claire-capability: write
       security:
-        - OAuth2:
-            - write
         - BearerAuth: []
         - SessionCookie: []
       responses:
@@ -2200,8 +2152,6 @@ paths:
       x-claire-surface: system
       x-claire-capability: write
       security:
-        - OAuth2:
-            - write
         - BearerAuth: []
         - SessionCookie: []
       responses:
@@ -2271,8 +2221,6 @@ paths:
       x-claire-surface: system
       x-claire-capability: write
       security:
-        - OAuth2:
-            - write
         - BearerAuth: []
         - SessionCookie: []
       responses:
@@ -2342,8 +2290,6 @@ paths:
       x-claire-surface: system
       x-claire-capability: write
       security:
-        - OAuth2:
-            - write
         - BearerAuth: []
         - SessionCookie: []
       responses:
@@ -2439,8 +2385,6 @@ paths:
       x-claire-surface: system
       x-claire-capability: write
       security:
-        - OAuth2:
-            - write
         - BearerAuth: []
         - SessionCookie: []
       responses:
@@ -2497,8 +2441,6 @@ paths:
       x-claire-surface: system
       x-claire-capability: write
       security:
-        - OAuth2:
-            - write
         - BearerAuth: []
         - SessionCookie: []
       responses:
@@ -2872,115 +2814,6 @@ paths:
           application/json:
             schema:
               "$ref": "#/components/schemas/FeedItemIngestRequest"
-  "/api/v1/me/oauth/grants":
-    get:
-      tags:
-        - "Account & Support"
-      summary: "List active OAuth 2.1 grants for the caller"
-      description: "List active OAuth 2.1 client grants owned by the authenticated account."
-      operationId: v1ListOAuthGrants
-      x-claire-access: owner
-      x-claire-surface: system
-      x-claire-capability: "none"
-      security:
-        - BearerAuth: []
-        - SessionCookie: []
-      responses:
-        "200":
-          description: "List active OAuth 2.1 grants for the caller"
-          content:
-            application/json:
-              schema:
-                "$ref": "#/components/schemas/OAuthGrantListResponse"
-        "400":
-          description: "Invalid request parameters or JSON body."
-          content:
-            application/json:
-              schema:
-                "$ref": "#/components/schemas/ErrorEnvelope"
-        "404":
-          description: "Resource not found or inaccessible."
-          content:
-            application/json:
-              schema:
-                "$ref": "#/components/schemas/ErrorEnvelope"
-      parameters:
-        - name: cursor
-          in: query
-          required: false
-          schema:
-            type: string
-          description: "Opaque pagination cursor."
-        - name: limit
-          in: query
-          required: false
-          schema:
-            type: integer
-            default: 50
-          description: "Maximum items per page (1-100)."
-    delete:
-      tags:
-        - "Account & Support"
-      summary: "Revoke OAuth 2.1 grants"
-      description: "Revoke a single grant_id, all grants for a client_id, or all OAuth grants of the caller."
-      operationId: v1RevokeOAuthGrants
-      x-claire-access: owner
-      x-claire-surface: system
-      x-claire-capability: "none"
-      security:
-        - BearerAuth: []
-        - SessionCookie: []
-      responses:
-        "200":
-          description: "Revoke OAuth 2.1 grants"
-          content:
-            application/json:
-              schema:
-                "$ref": "#/components/schemas/RevokeOAuthGrantsResponse"
-        "400":
-          description: "Invalid request parameters or JSON body."
-          content:
-            application/json:
-              schema:
-                "$ref": "#/components/schemas/ErrorEnvelope"
-        "404":
-          description: "Resource not found or inaccessible."
-          content:
-            application/json:
-              schema:
-                "$ref": "#/components/schemas/ErrorEnvelope"
-        "422":
-          description: "Request payload failed schema validation."
-          content:
-            application/json:
-              schema:
-                "$ref": "#/components/schemas/ErrorEnvelope"
-      parameters:
-        - name: grant_id
-          in: query
-          required: false
-          schema:
-            type: string
-          description: "Grant identifier to revoke."
-        - name: client_id
-          in: query
-          required: false
-          schema:
-            type: string
-          description: "OAuth client identifier whose grants should be revoked."
-        - name: revoke_all
-          in: query
-          required: false
-          schema:
-            type: boolean
-            default: false
-          description: "Revoke all active OAuth grants."
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              "$ref": "#/components/schemas/RevokeOAuthGrantsRequest"
   "/api/v1/support/bundles":
     get:
       tags:
@@ -3142,221 +2975,6 @@ paths:
             application/json:
               schema:
                 type: object
-  "/.well-known/oauth-authorization-server":
-    get:
-      tags:
-        - "OAuth 2.1"
-      summary: "Get OAuth 2.1 authorization server metadata"
-      description: "Return RFC 8414 authorization server endpoints, supported scopes, and PKCE S256 capabilities."
-      operationId: oauth_authorization_server_metadata
-      x-claire-access: public
-      x-claire-surface: system
-      x-claire-capability: "none"
-      security: []
-      responses:
-        "200":
-          description: "Get OAuth 2.1 authorization server metadata"
-          content:
-            application/json:
-              schema:
-                type: object
-        "400":
-          description: "Invalid OAuth 2.1 request parameters."
-          content:
-            application/json:
-              schema:
-                type: object
-  "/oauth/register":
-    post:
-      tags:
-        - "OAuth 2.1"
-      summary: "Register OAuth 2.1 dynamic client"
-      description: "Register a public or confidential OAuth 2.1 client under RFC 7591."
-      operationId: oauth_register_client
-      x-claire-access: public
-      x-claire-surface: system
-      x-claire-capability: "none"
-      security: []
-      responses:
-        "201":
-          description: "Register OAuth 2.1 dynamic client"
-          content:
-            application/json:
-              schema:
-                type: object
-        "400":
-          description: "Invalid OAuth 2.1 request parameters."
-          content:
-            application/json:
-              schema:
-                type: object
-      requestBody:
-        required: true
-        description: "Dynamic client registration metadata including client_name and redirect_uris."
-        content:
-          application/json:
-            schema:
-              type: object
-  "/oauth/authorize":
-    get:
-      tags:
-        - "OAuth 2.1"
-      summary: "Start OAuth 2.1 PKCE authorization"
-      description: "Validate PKCE S256 authorization code parameters and present user consent or redirect with code."
-      operationId: oauth_authorize_start
-      x-claire-access: public
-      x-claire-surface: system
-      x-claire-capability: "none"
-      security: []
-      responses:
-        "200":
-          description: "Start OAuth 2.1 PKCE authorization"
-          content:
-            text/html:
-              schema:
-                type: string
-        "400":
-          description: "Invalid OAuth 2.1 request parameters."
-          content:
-            application/json:
-              schema:
-                type: object
-      parameters:
-        - name: response_type
-          in: query
-          required: true
-          description: "Must be 'code'."
-          schema:
-            type: string
-        - name: client_id
-          in: query
-          required: true
-          description: "Registered OAuth 2.1 client identifier."
-          schema:
-            type: string
-        - name: redirect_uri
-          in: query
-          required: true
-          description: "Registered callback URI."
-          schema:
-            type: string
-        - name: code_challenge
-          in: query
-          required: true
-          description: "Base64url SHA-256 PKCE code challenge."
-          schema:
-            type: string
-        - name: code_challenge_method
-          in: query
-          required: true
-          description: "Must be 'S256'."
-          schema:
-            type: string
-        - name: scope
-          in: query
-          required: false
-          description: "Space-separated scopes: readonly or write."
-          schema:
-            type: string
-        - name: state
-          in: query
-          required: false
-          description: "Opaque CSRF protection state value."
-          schema:
-            type: string
-  "/oauth/token":
-    post:
-      tags:
-        - "OAuth 2.1"
-      summary: "Exchange authorization code or refresh token"
-      description: "Issue Bearer access and refresh tokens via authorization_code (PKCE S256), refresh_token, device_code, or token-exchange."
-      operationId: oauth_exchange_token
-      x-claire-access: public
-      x-claire-surface: system
-      x-claire-capability: "none"
-      security: []
-      responses:
-        "200":
-          description: "Exchange authorization code or refresh token"
-          content:
-            application/json:
-              schema:
-                type: object
-        "400":
-          description: "Invalid OAuth 2.1 request parameters."
-          content:
-            application/json:
-              schema:
-                type: object
-      requestBody:
-        required: true
-        description: "OAuth 2.1 token grant parameters."
-        content:
-          application/x-www-form-urlencoded:
-            schema:
-              type: object
-  "/oauth/revoke":
-    post:
-      tags:
-        - "OAuth 2.1"
-      summary: "Revoke OAuth 2.1 access or refresh token"
-      description: "Revoke an issued access or refresh token under RFC 7009."
-      operationId: oauth_revoke_token
-      x-claire-access: public
-      x-claire-surface: system
-      x-claire-capability: "none"
-      security: []
-      responses:
-        "200":
-          description: "Revoke OAuth 2.1 access or refresh token"
-          content:
-            application/json:
-              schema:
-                type: object
-        "400":
-          description: "Invalid OAuth 2.1 request parameters."
-          content:
-            application/json:
-              schema:
-                type: object
-      requestBody:
-        required: true
-        description: "Token revocation payload containing token and optional token_type_hint."
-        content:
-          application/x-www-form-urlencoded:
-            schema:
-              type: object
-  "/oauth/device_authorization":
-    post:
-      tags:
-        - "OAuth 2.1"
-      summary: "Start OAuth 2.1 device authorization grant"
-      description: "Issue device_code and user_code under RFC 8628 for headless CLI or device clients."
-      operationId: oauth_device_authorization
-      x-claire-access: public
-      x-claire-surface: system
-      x-claire-capability: "none"
-      security: []
-      responses:
-        "200":
-          description: "Start OAuth 2.1 device authorization grant"
-          content:
-            application/json:
-              schema:
-                type: object
-        "400":
-          description: "Invalid OAuth 2.1 request parameters."
-          content:
-            application/json:
-              schema:
-                type: object
-      requestBody:
-        required: true
-        description: "Device authorization parameters including client_id and optional scope."
-        content:
-          application/x-www-form-urlencoded:
-            schema:
-              type: object
 components:
   schemas:
     AccountRefSummary:
@@ -6546,82 +6164,6 @@ components:
         - direction
       title: NeighborViaItem
       type: object
-    OAuthGrantListResponse:
-      additionalProperties: false
-      description: "Paginated response for `GET /api/v1/me/oauth/grants`."
-      properties:
-        items:
-          items:
-            "$ref": "#/components/schemas/OAuthGrantSummary"
-          title: Items
-          type: array
-        next_cursor:
-          anyOf:
-            - type: string
-            - type: "null"
-          title: "Next Cursor"
-        total:
-          title: Total
-          type: integer
-      required:
-        - items
-        - next_cursor
-        - total
-      title: OAuthGrantListResponse
-      type: object
-    OAuthGrantSummary:
-      additionalProperties: false
-      description: "Active OAuth 2.1 grant entry."
-      properties:
-        grant_id:
-          title: "Grant Id"
-          type: string
-        client_id:
-          title: "Client Id"
-          type: string
-        client_name:
-          title: "Client Name"
-          type: string
-        redirect_uris:
-          items:
-            type: string
-          title: "Redirect Uris"
-          type: array
-        scope:
-          title: Scope
-          type: string
-        granted_scope:
-          title: "Granted Scope"
-          type: string
-        created_at:
-          title: "Created At"
-          type: number
-        expires_at:
-          title: "Expires At"
-          type: number
-        last_used_at:
-          anyOf:
-            - type: number
-            - type: "null"
-          default: null
-          title: "Last Used At"
-        revoked_at:
-          anyOf:
-            - type: number
-            - type: "null"
-          default: null
-          title: "Revoked At"
-      required:
-        - grant_id
-        - client_id
-        - client_name
-        - redirect_uris
-        - scope
-        - granted_scope
-        - created_at
-        - expires_at
-      title: OAuthGrantSummary
-      type: object
     RemoveContributionRequest:
       additionalProperties: false
       description: "Request body for `POST /api/v1/kbs/{kb}/contributions/{number}/remove`."
@@ -6691,39 +6233,6 @@ components:
       required:
         - action
       title: ReviewContributionRequest
-      type: object
-    RevokeOAuthGrantsRequest:
-      additionalProperties: false
-      description: "Request body for `DELETE /api/v1/me/oauth/grants`."
-      properties:
-        grant_id:
-          anyOf:
-            - type: string
-            - type: "null"
-          default: null
-          title: "Grant Id"
-        client_id:
-          anyOf:
-            - type: string
-            - type: "null"
-          default: null
-          title: "Client Id"
-        revoke_all:
-          default: false
-          title: "Revoke All"
-          type: boolean
-      title: RevokeOAuthGrantsRequest
-      type: object
-    RevokeOAuthGrantsResponse:
-      additionalProperties: false
-      description: "Response for `DELETE /api/v1/me/oauth/grants`."
-      properties:
-        revoked:
-          title: Revoked
-          type: integer
-      required:
-        - revoked
-      title: RevokeOAuthGrantsResponse
       type: object
     SearchHitItem:
       additionalProperties: false
@@ -7256,21 +6765,11 @@ components:
       title: WithdrawContributionResponse
       type: object
   securitySchemes:
-    OAuth2:
-      type: oauth2
-      description: "OAuth 2.1 Authorization Code flow with PKCE (S256)."
-      flows:
-        authorizationCode:
-          authorizationUrl: "/oauth/authorize"
-          tokenUrl: "/oauth/token"
-          scopes:
-            readonly: "Read knowledge bases, documents, and graph data."
-            write: "Ingest documents into the personal knowledge base and perform write actions."
-          x-usePkce: SHA-256
     BearerAuth:
       type: http
       scheme: bearer
-      description: "OAuth 2.1 access token passed in the Authorization header."
+      bearerFormat: JWT
+      description: "External OAuth 2.1 access token discovered via /.well-known/oauth-protected-resource and passed in the Authorization header."
     SessionCookie:
       type: apiKey
       in: cookie

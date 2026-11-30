@@ -1334,7 +1334,7 @@ def prune_stale_redemptions(
 
 # --- 외부 IdP 및 OIDC 상태 (설계 §12, §13.3, P5 L5-b) --------------------------------
 
-OidcPurpose = Literal["login", "link", "signup", "reauth"]
+OidcPurpose = Literal["login", "link", "signup", "reauth", "setup"]
 
 
 @dataclass(frozen=True, slots=True)
@@ -1659,6 +1659,12 @@ def get_idp_session(conn: sqlite3.Connection, session_nonce: str) -> IdpSessionR
 def delete_idp_session(conn: sqlite3.Connection, session_nonce: str) -> None:
     with conn:
         conn.execute("DELETE FROM idp_sessions WHERE session_nonce = ?", (session_nonce,))
+
+
+def transfer_idp_session_nonce(conn: sqlite3.Connection, old_nonce: str, new_nonce: str) -> None:
+    """Update session_nonce when a browser session is rotated during /setup finalization."""
+    with conn:
+        conn.execute("UPDATE idp_sessions SET session_nonce = ? WHERE session_nonce = ?", (new_nonce, old_nonce))
 
 
 def apply_logout_token(conn: sqlite3.Connection, *, provider_id: str, iss: str, jti: str, jti_expires_at: float, sid: str | None, sub: str | None, linked_account_id: int | None, delete_sessions: Callable[[list[str]], None]) -> list[tuple[str, int]] | None:

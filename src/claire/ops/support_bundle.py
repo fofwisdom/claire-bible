@@ -738,6 +738,7 @@ def _collect_mcp_diagnostics(settings: Settings | Any) -> dict[str, Any]:
     except Exception:
         pass
 
+    oauth_issuer = (os.environ.get("CLAIRE_OAUTH_ISSUER") or "").strip().rstrip("/")
     return {
         "mcp_runtime": {
             "sdk_version": sdk_version,
@@ -747,24 +748,11 @@ def _collect_mcp_diagnostics(settings: Settings | Any) -> dict[str, Any]:
             "public_endpoint_url": f"{origin}/mcp",
         },
         "oauth_config": {
-            "issuer": origin,
-            "authorization_endpoint": f"{origin}/oauth/authorize",
-            "token_endpoint": f"{origin}/oauth/token",
-            "registration_endpoint": f"{origin}/oauth/register",
+            "resource": f"{origin}/mcp",
             "protected_resource_metadata": f"{origin}/.well-known/oauth-protected-resource",
-            "authorization_server_metadata": f"{origin}/.well-known/oauth-authorization-server",
-            "scopes_supported": ["readonly"],
-            "grant_types_supported": [
-                "authorization_code",
-                "refresh_token",
-                "urn:ietf:params:oauth:grant-type:token-exchange",
-            ],
-            "code_challenge_methods_supported": ["S256"],
-            "token_endpoint_auth_methods_supported": [
-                "none",
-                "client_secret_post",
-                "client_secret_basic",
-            ],
+            "authorization_servers": [oauth_issuer] if oauth_issuer else [],
+            "scopes_supported": ["readonly", "write"],
+            "bearer_methods_supported": ["header"],
         },
         "tools_registered": tools_meta,
     }

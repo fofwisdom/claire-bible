@@ -102,8 +102,8 @@ def _public_request(
             if isinstance(custom, Exception):
                 raise custom
             return custom
-        if key == ("GET", "/.well-known/oauth-authorization-server"):
-            return federation_readiness.HttpResponse(status=200, headers={"content-type": "application/json", **CLAIRE}, body=json.dumps({"issuer": origin, "token_endpoint": origin + "/oauth/token"}).encode())
+        if key == ("GET", "/.well-known/oauth-protected-resource"):
+            return federation_readiness.HttpResponse(status=200, headers={"content-type": "application/json", **CLAIRE}, body=json.dumps({"resource": f"{origin}/mcp", "authorization_servers": []}).encode())
         if key == ("POST", "/ap/inbox"):
             return federation_readiness.HttpResponse(status=401, headers={**SIDECAR}, body=b"")
         if key == ("GET", "/ns/v1"):
@@ -393,14 +393,14 @@ def test_gf6_fails_when_the_public_self_check_did_not_pass_and_tells_who_answere
 
 
 def test_gf7_fails_when_the_public_origin_does_not_return_the_claire_metadata_and_tells_who_answered(ready):
-    path = "/.well-known/oauth-authorization-server"
+    path = "/.well-known/oauth-protected-resource"
 
     def report(custom) -> dict[str, Any]:
         return _report(ready, request=_public_request(PUBLIC_URL, data_dir=ready.data_dir, overrides={("GET", path): custom}))["GF7"]
 
     response = federation_readiness.HttpResponse
     assert report(response(status=404, headers={**CLAIRE}, body=b""))["code"] == "oauth_unexpected_status"
-    assert report(response(status=200, headers={**CLAIRE}, body=json.dumps({"issuer": "https://other.example"}).encode()))["code"] == "oauth_metadata_mismatch"
+    assert report(response(status=200, headers={**CLAIRE}, body=json.dumps({"resource": "https://other.example/mcp"}).encode()))["code"] == "oauth_metadata_mismatch"
     # A wrong proxy rule sends the path to the sidecar.
     item = report(response(status=404, headers={**SIDECAR}, body=b"Not Found"))
     assert (item["passed"], item["code"], item["values"]["path"]) == (False, "answered_by_sidecar", path)
@@ -432,7 +432,7 @@ def test_default_request_does_not_follow_a_redirect_and_sends_the_agent_of_the_c
     thread = threading.Thread(target=httpd.serve_forever, daemon=True)
     thread.start()
     try:
-        response = federation_readiness.request_public_origin("GET", f"http://127.0.0.1:{httpd.server_address[1]}/.well-known/oauth-authorization-server")
+        response = federation_readiness.request_public_origin("GET", f"http://127.0.0.1:{httpd.server_address[1]}/.well-known/oauth-protected-resource")
         # The checks of Claire send an agent in the form of fediverse software, not the default agent of httpx (FEDERATION_GO_LIVE_DESIGN.md Section 6).
         origin = f"http://127.0.0.1:{httpd.server_address[1]}"
         ready.public_url = origin + "/"

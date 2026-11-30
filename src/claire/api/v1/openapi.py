@@ -25,9 +25,8 @@ MCP_DESCRIPTION = (
     "Versioned public REST API (`/api/v1/*`) for Claire Bible knowledge bases, documents, "
     "personal KB ingestion, and canonical graph exploration.\n\n"
     "## Authentication\n"
-    "- **OAuth 2.1 (`OAuth2`)**: Authorization Code flow with PKCE (`S256`) via `/oauth/authorize` and `/oauth/token` "
-    "using scopes `readonly` and `write`.\n"
-    "- **Bearer Token (`BearerAuth`)**: OAuth 2.1 access token in `Authorization: Bearer <token>`.\n"
+    "- **Bearer Token (`BearerAuth`)**: External OAuth 2.1 Authorization Server access token (`at+jwt`) discovered via "
+    "`GET /.well-known/oauth-protected-resource` (`RFC 9728`), passed in `Authorization: Bearer <token>` with scopes `readonly` and `write`.\n"
     "- **Same-Origin Browser Session (`SessionCookie`)**: `__Host-claire_session` cookie.\n\n"
     "## Model Context Protocol (`/mcp`)\n"
     "Connect MCP clients to `POST /mcp` using OAuth 2.1 Bearer authentication. "
@@ -45,29 +44,15 @@ TAG_DESCRIPTIONS: dict[str, str] = {
     "Shared KB Collaboration": "Direct contributions, review actions, and membership management for shared knowledge bases.",
     "Client Extraction": "Zero-LLM personal KB staging, lease claims, and verified extraction submission.",
     "Federation & Feeds": "ActivityPub publishing/retraction and personal feed subscriptions and ingestion.",
-    "Account & Support": "Account OAuth 2.1 grant management and diagnostic support bundles.",
+    "Account & Support": "Account diagnostic support bundles.",
 }
 
 _SECURITY_SCHEMES: dict[str, Any] = {
-    "OAuth2": {
-        "type": "oauth2",
-        "description": "OAuth 2.1 Authorization Code flow with PKCE (S256).",
-        "flows": {
-            "authorizationCode": {
-                "authorizationUrl": "/oauth/authorize",
-                "tokenUrl": "/oauth/token",
-                "scopes": {
-                    "readonly": "Read knowledge bases, documents, and graph data.",
-                    "write": "Ingest documents into the personal knowledge base and perform write actions.",
-                },
-                "x-usePkce": "SHA-256",
-            }
-        },
-    },
     "BearerAuth": {
         "type": "http",
         "scheme": "bearer",
-        "description": "OAuth 2.1 access token passed in the Authorization header.",
+        "bearerFormat": "JWT",
+        "description": "External OAuth 2.1 access token discovered via /.well-known/oauth-protected-resource and passed in the Authorization header.",
     },
     "SessionCookie": {
         "type": "apiKey",
@@ -179,10 +164,6 @@ def to_yaml(data: Any) -> str:
 def _security_requirements(rule: RouteRule) -> list[dict[str, list[str]]]:
     if rule.access == "public":
         return []
-    if rule.access == "read":
-        return [{"OAuth2": ["readonly"]}, {"BearerAuth": []}, {"SessionCookie": []}]
-    if rule.access == "write":
-        return [{"OAuth2": ["write"]}, {"BearerAuth": []}, {"SessionCookie": []}]
     if rule.access == "admin" and rule.step_up:
         return [{"SessionCookie": []}]
     return [{"BearerAuth": []}, {"SessionCookie": []}]

@@ -541,3 +541,12 @@ Basis: [`EXTERNAL_IDP_LOGIN_COMPLETION_DESIGN.md`](../design/EXTERNAL_IDP_LOGIN_
 - **[code] [decision]** Only the maximum age is in `claire.db`, because the session check reads only `claire.db`. The IdP side of the session (`sid`, `sub`, ID token) is in auth.db `idp_sessions` (design choice XA7): external identity data stays out of `claire.db`, graph bundles, and support bundles.
 - **[test]** `tests/test_schema_v58.py`.
 
+## v60 (`authorized_mcp_clients` for OAuth 2.1 Resource Server `#1738` guard)
+
+Basis: [`RAUTHY_AUTH_CUTOVER_DESIGN.md`](../design/RAUTHY_AUTH_CUTOVER_DESIGN.md) Section 4.3, unit `RC1` (2026-11-30).
+
+- **[code]** `SCHEMA_VERSION` is 60 (note: `v59` introduced `rendition_jobs`). `_migrate_v60_authorized_mcp_clients` calls `authorized_mcp_clients.ensure_schema` (`src/claire/store/authorized_mcp_clients.py`).
+- **[code]** Creates `authorized_mcp_clients (account_id, client_id, display_name, approved_max_scope, status, first_seen_at, last_seen_at, revoked_at, PRIMARY KEY (account_id, client_id))` and index `idx_authorized_mcp_clients_account_status`. Unapproved third-party clients carrying `write` start with `approved_max_scope = 'readonly'` and `status = 'pending_write'` until approved in `/account/mcp`; revoking sets `status = 'revoked'` so remaining JWTs fail immediately with `401`.
+- **[test]** `tests/test_resource_server.py`.
+
+

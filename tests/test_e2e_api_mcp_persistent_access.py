@@ -71,9 +71,13 @@ def test_e2e_api_mcp_persistent_access_lifecycle(tmp_path: Path):
         assert whoami_write.status_code == 200
         assert whoami_write.json()["scope"] == "write"
 
-        # Immediate OAuth revocation enforcement across MCP and REST.
-        rev_resp = client.post("/oauth/revoke", data={"token": cursor_token})
-        assert rev_resp.status_code == 200
+        # Retired /oauth/revoke returns 404; direct grant revocation is enforced immediately across MCP and REST.
+        assert client.post("/oauth/revoke", data={"token": cursor_token}).status_code == 404
+        conn_rev = dbm.connect_existing(db_file)
+        try:
+            assert dbm.revoke_account_oauth_grants(conn_rev, 1, client_id="cursor-agent") >= 1
+        finally:
+            conn_rev.close()
 
         mcp_blocked = client.post(
             "/mcp",

@@ -74,3 +74,20 @@ services:
   edge:
     profiles: ["production-only"]
     ports: !reset []
+
+  # Development Rauthy sidecar (profile "auth") binds loopback only on CB_RAUTHY_PORT.
+  rauthy:
+    ports: !override
+      - "${CB_API_BIND:?CB_API_BIND is required}:${CB_RAUTHY_PORT:-8081}:8080"
+    volumes: !override
+      - type: bind
+        source: "${CB_DATA_DIR:-./.dev/data}/rauthy"
+        target: /app/data
+        bind:
+          create_host_path: false
+      - type: bind
+        source: "${CB_DATA_DIR:-./.dev/data}/auth/rauthy"
+        target: /app/config
+        read_only: true
+        bind:
+          create_host_path: false

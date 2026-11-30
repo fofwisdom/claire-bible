@@ -27,7 +27,7 @@ docs/
 │   ├── MULTI_ACCOUNT_NAMESPACE_AND_SINGLE_FQDN_DESIGN.md  # P0–P7 구현, 남은 계획은 폐기(2026-11-19): /explore 통합 뷰는 /directory·/themes로, 계정 간 발행 본문은 기여로 대체
 │   ├── PERMALINK_UNIFICATION_DESIGN.md    # 문서·노트의 고유 주소 /silvercord/{주소 토큰}(ActivityPub 종류 전용), 엔티티 주소 /entity/{주소 토큰}, 용어 규칙(엔티티·노드·그래프·관계), 소유자 결정 완료(2026-11-23), 일부 구현(→ implementation/PERMALINKS.md)
 │   ├── PUBLIC_DOMAIN_BLOCK_LIST_DESIGN.md  # 차단 도메인 공개 목록 제안(BQ1–BQ6 소유자 답변 대기), 미구현
-│   ├── RAUTHY_AUTH_CUTOVER_DESIGN.md      # Rauthy v0.37.2 기반 순수 OAuth 2.1 Resource Server + OIDC Client 전환 설계(RD1–RD8 확정 2026-11-30, RC0 구현 완료, RC1 대기, #1738 완화·C-1 텔레그램 봇·게이트웨이/행 격리·Hiqlite 백업 포함)
+│   ├── RAUTHY_AUTH_CUTOVER_DESIGN.md      # Rauthy v0.37.2 기반 순수 OAuth 2.1 Resource Server + OIDC Client 전환 설계(RD1–RD8 확정 2026-11-30, RC0·RC1 구현 완료, RC2 대기, #1738 완화·C-1 텔레그램 봇·게이트웨이/행 격리·Hiqlite 백업 포함)
 │   ├── SHARED_KNOWLEDGE_BASES_AND_THEMES_DESIGN.md  # 공유 지식베이스·컬렉션 테마 초안 (CT 결정), 작업 기준 시각 프로토타입은 design/prototypes/console_modern_prototype.html (지식 연합·콘솔 배치 설계와 공용), 첫 프로토타입 shared_knowledge_federation_prototype.html은 참고용
 │   │   # 구현 완료: 설계 원칙만 (상태 줄의 링크가 현재 동작)
 │   ├── API_V1_AND_REFERENCE_DESIGN.md     # AR1–AR10 (버전드 공개 REST API /api/v1/*, 권한별 /reference Scalar 탭, /openapi/{v1,account,admin}.json, BFF 모듈화·레거시 별칭 Deprecation) → API_AND_MCP_GUIDE.md, API_HTTP_CONTRACT.md, openapi.yaml

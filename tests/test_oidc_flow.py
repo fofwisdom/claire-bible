@@ -1574,13 +1574,7 @@ def test_idp_flow_failures_keep_the_place_of_the_start(test_env):
     assert resp.status_code == 400
     assert resp.json() == {"error": "idp_cancelled"}
 
-    # 4. A sign-in that came from `/device` keeps that destination in the next step.
-    state = _start_flow(test_env, "/auth/oidc/google/start?next=/device")
-    resp = test_env.client.get(f"/auth/oidc/google/callback?state={state}&error=server_error", follow_redirects=False)
-    assert resp.status_code == 400
-    assert 'href="/login?next=%2Fdevice"' in resp.text
-
-    # 5. An error of the token check that is not an OIDC error still gives the page, and the IdP not reachable in the callback gives 502.
+    # 4. An error of the token check that is not an OIDC error still gives the page, and the IdP not reachable in the callback gives 502.
     for side_effect, status, code in ((AttributeError("'list' object has no attribute 'get'"), 400, "oidc_verification_failed"), (OidcDiscoveryError("timeout"), 502, "idp_unavailable")):
         state = _start_flow(test_env)
         with patch.object(OidcClient, "exchange_code", new_callable=AsyncMock, side_effect=side_effect):
@@ -2529,15 +2523,11 @@ def test_session_end_review_points(test_env, monkeypatch):
 
 
 def test_managed_account_review_points(test_env):
-    """XI11 (review): the password step-up of the OAuth consent page refuses a managed account; an IdP entry file that is not readable keeps the account managed."""
-    from claire.api import oauth as oauth_module
-    from claire.api.security import WebRuntimeConfig
-
+    """XI11 (review): a managed account refuses password reauth; an IdP entry file that is not readable keeps the account managed."""
     _set_trusted(test_env)
     alice = TestClient(test_env.app, base_url=PUBLIC_URL)
     assert _first_sign_in(test_env, alice, "managed-review-sub", {}).status_code == 303
     assert alice.post("/auth/oidc/signup", data={"username": "managed_review", "display_name": "A"}, headers=_SAME_ORIGIN, follow_redirects=False).status_code == 303
-    token = str(alice.cookies.get("claire_session"))
     conn = dbm.connect_existing(test_env.settings.db_file)
     try:
         alice_account = accounts_store.AccountStore(conn).find_by_username("managed_review")
@@ -2550,19 +2540,11 @@ def test_managed_account_review_points(test_env):
         auth_db.set_password(auth_conn, alice_id, MEMBER_PASSWORD, username="managed_review")
     finally:
         auth_conn.close()
-    config = WebRuntimeConfig.from_settings(test_env.settings)
 
-    def _oauth_step_up(account_id: int, password: str, session_token: str) -> str | None:
-        conn = dbm.connect_existing(test_env.settings.db_file)
-        try:
-            return oauth_module._verify_step_up_password(config, conn, account_id, "127.0.0.1", password, session_token)
-        finally:
-            conn.close()
-
-    # The correct password of a managed account is refused; the administrator (not managed) passes.
-    assert _oauth_step_up(alice_id, MEMBER_PASSWORD, token) is not None
-    admin_token = _login_admin(test_env)
-    assert _oauth_step_up(1, ADMIN_PASSWORD, admin_token) is None
+    # The password of a managed account is refused on reauth and login; admin still passes.
+    reauth_resp = alice.post("/api/auth/reauth", json={"password": MEMBER_PASSWORD}, headers=_SAME_ORIGIN)
+    assert reauth_resp.status_code == 409 and reauth_resp.json()["error"] == "password_managed_by_idp"
+    _login_admin(test_env)
 
     # The entry file is damaged: the account stays managed, and its password stays not usable.
     (test_env.settings.data_dir / "auth" / "idp_providers.json").write_text("not json", encoding="utf-8")

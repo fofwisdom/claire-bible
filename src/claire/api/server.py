@@ -105,17 +105,11 @@ from .namespace import SqliteNamespaceDirectory, _public_origin, kb_base_path, n
 from .principal import PRINCIPAL_STATE_KEY, Principal, request_principal
 from ..ontology.label_language import display_label
 from .mcp_tools import build_mcp_app
-from .oauth import (
-    handle_authorization_server_metadata,
-    handle_authorize,
-    handle_device_authorization,
-    handle_device_verification,
-    handle_list_oauth_grants,
+from .resource_server_routes import (
+    handle_approve_mcp_client,
+    handle_list_mcp_clients,
     handle_protected_resource_metadata,
-    handle_register,
-    handle_revoke,
-    handle_revoke_oauth_grants,
-    handle_token,
+    handle_revoke_mcp_clients,
 )
 from ..core.ports import get_document_renderer, get_slide_renderer, get_web_ui_renderer
 from .security import (
@@ -242,6 +236,8 @@ def _log_operation_failure(request: Request, operation: str, exc: Exception) -> 
 def create_app(
     settings: Settings | None = None,
     service: IngestService | Any | None = None,
+    *,
+    resource_verifier: Any | None = None,
 ) -> ASGIApp:
     """설정과 서비스를 주입할 수 있는 ASGI app factory."""
 
@@ -1082,7 +1078,7 @@ def create_app(
         """Resolve viewer account ID, username, and auth nav links for directory and profile templates."""
         viewer_id = principal.account_id
         if viewer_id is None:
-            cookie_present, cookie_token = read_session_cookie(request.scope)
+            cookie_present, cookie_token = read_session_cookie(request.scope, secure_cookie=runtime_cfg.secure_cookie)
             if cookie_present and cookie_token:
                 conn_s = dbm.connect_existing(s.db_file, readonly=True)
                 try:
@@ -3954,7 +3950,18 @@ def create_app(
         if ns is not None and ns.mode == "single" and not ns.prefix:
             # KNOWLEDGE_FEDERATION_DESIGN.md Section 15 rules 2 and 3: single mode has no root page. The namespace middleware sends ``/`` to ``/@{username}/``; a request comes here only while the admin has no USERNAME (the first setup is not complete). The admin credential got ``/setup`` above; each other request gets this page. There is no other target.
             title = html.escape(_t("console.account_status.setup_required"))
-            page = f'<!doctype html><html lang="{html.escape(get_locale())}"><head><meta charset="utf-8"><meta name="robots" content="noindex"><title>{title}</title></head><body data-setup-state="setup_required"><main><h1>{title}</h1><p><a href="/login">{html.escape(_t("auth.login.title"))}</a></p></main></body></html>'
+            action_href = "/login"
+            action_label = html.escape(_t("auth.login.title"))
+            if runtime_cfg.auth_oidc_only:
+                oidc_links = "".join(
+                    f'<p><a href="/auth/oidc/{quote(p.id, safe="")}/start?purpose=setup">{html.escape(_t("console.js.admin.idp.continue_with", name=p.display_name))}</a></p>'
+                    for p in auth_db.load_idp_providers(s.data_dir, include_secrets=False)
+                    if p.enabled and p.type == "oidc"
+                )
+                extra_links = oidc_links or f'<p><a href="{action_href}">{action_label}</a></p>'
+            else:
+                extra_links = f'<p><a href="{action_href}">{action_label}</a></p>'
+            page = f'<!doctype html><html lang="{html.escape(get_locale())}"><head><meta charset="utf-8"><meta name="robots" content="noindex"><title>{title}</title></head><body data-setup-state="setup_required"><main><h1>{title}</h1>{extra_links}</main></body></html>'
             return HTMLResponse(page, status_code=503, headers={"Cache-Control": "no-store", "Retry-After": "3600"})
 
         if ns is not None and ns.account_id is None and ns.pinned_kb_id is None and ns.prefix.startswith("/themes/"):
@@ -3979,7 +3986,7 @@ def create_app(
                     pass
                 if account_id is None:
                     try:
-                        cookie_present, cookie_token = read_session_cookie(request.scope)
+                        cookie_present, cookie_token = read_session_cookie(request.scope, secure_cookie=runtime_cfg.secure_cookie)
                         if cookie_present and cookie_token:
                             conn_s = dbm.connect_existing(s.db_file)
                             try:
@@ -7900,15 +7907,9 @@ def create_app(
             context=v1_ctx,
         ),
         Route("/.well-known/oauth-protected-resource", handle_protected_resource_metadata, methods=["GET", "HEAD"]),
-        Route("/.well-known/oauth-authorization-server", handle_authorization_server_metadata, methods=["GET", "HEAD"]),
-        Route("/oauth/register", handle_register, methods=["POST"]),
-        Route("/oauth/authorize", handle_authorize, methods=["GET", "POST"]),
-        Route("/oauth/token", handle_token, methods=["POST"]),
-        Route("/oauth/revoke", handle_revoke, methods=["POST"]),
-        Route("/oauth/device_authorization", handle_device_authorization, methods=["POST"]),
-        Route("/device", handle_device_verification, methods=["GET", "HEAD", "POST"]),
-        Route("/api/me/oauth/grants", handle_list_oauth_grants, methods=["GET", "HEAD"]),
-        Route("/api/me/oauth/grants", handle_revoke_oauth_grants, methods=["POST", "DELETE"]),
+        Route("/api/me/mcp/clients", handle_list_mcp_clients, methods=["GET", "HEAD"]),
+        Route("/api/me/mcp/clients", handle_revoke_mcp_clients, methods=["POST", "DELETE"]),
+        Route("/api/me/mcp/clients/approve", handle_approve_mcp_client, methods=["POST"]),
         *build_client_extraction_routes(
             get_settings_fn=_get_current_settings,
             svc=svc,
@@ -7975,6 +7976,7 @@ def create_app(
         theme_manager=theme_mgr,
         legacy_hosts=legacy_hosts,
         namespace_directory=namespace_directory,
+        resource_verifier=resource_verifier,
     )
     # The permalink route gives a request to the full application again (``_dispatch_workspace``).
     app.state.permalink_outer_app = wrapped

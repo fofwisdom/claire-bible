@@ -80,7 +80,7 @@ probe sidecar GET "/ap/themes" "Accept: $activity"
 probe sidecar POST "/ap/inbox" "Content-Type: $activity" '{"summary":"x"}'
 probe sidecar POST "/ap/inbox" "Content-Type: $ld_activity" '{"summary":"x"}'
 # Paths of Claire (GF7, GF17).
-probe claire GET "/.well-known/oauth-authorization-server" "Accept: application/json"
+probe claire GET "/.well-known/oauth-protected-resource" "Accept: application/json"
 probe claire GET "/ns/v1" "Accept: application/ld+json, application/json"
 probe claire GET "/ns" "Accept: text/html"
 

@@ -103,14 +103,11 @@ def test_build_v1_openapi_spec_includes_oauth_mcp_and_valid_yaml() -> None:
 
     expected_oauth_paths = {
         "/.well-known/oauth-protected-resource",
-        "/.well-known/oauth-authorization-server",
-        "/oauth/register",
-        "/oauth/authorize",
-        "/oauth/token",
-        "/oauth/revoke",
-        "/oauth/device_authorization",
     }
     assert expected_oauth_paths.issubset(set(spec["paths"].keys()))
+    assert "/.well-known/oauth-authorization-server" not in spec["paths"]
+    assert "/oauth/authorize" not in spec["paths"]
+    assert "/oauth/token" not in spec["paths"]
     assert "/api/v1/health" in spec["paths"]
     assert "/api/v1/kbs" in spec["paths"]
     assert "/mcp" in spec["info"]["description"]
@@ -121,10 +118,8 @@ def test_build_v1_openapi_spec_includes_oauth_mcp_and_valid_yaml() -> None:
         assert not path.startswith(("/account", "/settings", "/admin", "/moderation", "/laboratory"))
         assert not path.startswith("/tokens")
 
-    oauth_scheme = spec["components"]["securitySchemes"]["OAuth2"]["flows"]["authorizationCode"]
-    assert oauth_scheme["authorizationUrl"] == "/oauth/authorize"
-    assert oauth_scheme["tokenUrl"] == "/oauth/token"
-    assert oauth_scheme["x-usePkce"] == "SHA-256"
+    assert set(spec["components"]["securitySchemes"].keys()) == {"BearerAuth", "SessionCookie"}
+    assert spec["components"]["securitySchemes"]["BearerAuth"]["bearerFormat"] == "JWT"
 
     json_text = build_v1_openapi_json()
     yaml_text = build_v1_openapi_yaml()
@@ -152,7 +147,7 @@ def test_build_account_openapi_spec_matches_route_policy_and_excludes_html_and_t
     paths = set(spec["paths"].keys())
     expected_included = {
         "/api/me",
-        "/api/me/oauth/grants",
+        "/api/me/mcp/clients",
         "/api/me/provider-keys",
         "/api/feeds",
         "/api/feeds/items",
@@ -227,7 +222,7 @@ def test_render_reference_html_respects_locale_role_filtering_and_offline_scalar
     anon_cfg = json.loads(html_lib.unescape(match.group(1)))
     assert anon_cfg["withDefaultFonts"] is False
     assert anon_cfg["oauth2RedirectUri"] == "https://claire.example.com/reference"
-    assert anon_cfg["authentication"]["preferredSecurityScheme"] == "OAuth2"
+    assert anon_cfg["authentication"]["preferredSecurityScheme"] == "BearerAuth"
     assert [src["slug"] for src in anon_cfg["sources"]] == ["v1"]
 
     owner_html = render_reference_html(auth_scope="owner", is_admin=False, locale="ko")

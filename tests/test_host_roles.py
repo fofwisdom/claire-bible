@@ -444,7 +444,7 @@ def test_production_cookie_uses_host_prefix_and_development_keeps_name(tmp_path)
     cleared = Response()
     security.clear_session_cookie(cleared, prod)
     names = sorted(v.decode().split("=", 1)[0] for k, v in cleared.raw_headers if k == b"set-cookie")
-    assert names == ["__Host-claire_session", "claire_session"]
+    assert names == ["__Host-claire_session"]
 
     dev = security.WebRuntimeConfig.from_settings(_settings(tmp_path))
     dev_response = Response()
@@ -512,27 +512,21 @@ async def test_cookie_tossing_cannot_override_or_break_host_session(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_legacy_cookie_alone_is_reissued_as_host_cookie_in_production(tmp_path):
+async def test_legacy_cookie_alone_is_ignored_in_production_without_reissue(tmp_path):
     settings = _prod_settings(tmp_path)
     token = _session(settings)
     app = security.wrap_web_app(_inner_app(), settings)
 
+    # In production, bare claire_session is ignored completely (G9 legacy fallback removed).
     result = await _call(app, "/graph", host=PROD_HOST, headers=[("Cookie", f"claire_session={token}")])
-    assert result.status == 200
-    cookies = _set_cookies(result)
-    (reissued,) = cookies["__Host-claire_session"]
-    assert reissued.startswith(f"__Host-claire_session={token};") and "Secure" in reissued
-    assert "Domain" not in reissued
-    (deleted,) = cookies["claire_session"]
-    parsed = SimpleCookie()
-    parsed.load(deleted)
-    assert parsed["claire_session"].value == ""
-    assert parsed["claire_session"]["max-age"] == "0"
-    assert not parsed["claire_session"]["domain"]
+    assert result.status == 200 and json.loads(result.body)["scope"] == "anonymous"
+    assert not _set_cookies(result)
+    denied = await _call(app, "/syndication", host=PROD_HOST, headers=[("Cookie", f"claire_session={token}")])
+    assert denied.status == 404
 
-    # 이제 __Host-만 보내면 재발급·삭제 없이 갱신만 한다.
+    # __Host-claire_session succeeds and refreshes normally without touching claire_session.
     follow = await _call(app, "/graph", host=PROD_HOST, headers=[("Cookie", f"__Host-claire_session={token}")])
-    assert follow.status == 200
+    assert follow.status == 200 and json.loads(follow.body)["scope"] == "owner"
     assert set(_set_cookies(follow)) == {"__Host-claire_session"}
 
 
@@ -550,7 +544,7 @@ async def test_development_keeps_claire_session_without_reissue(tmp_path):
 
 def test_direct_cookie_reads_go_through_read_session_cookie():
     root = Path(__file__).resolve().parent.parent / "src" / "claire" / "api"
-    for name in ("oauth.py", "server.py"):
+    for name in ("server.py",):
         text = (root / name).read_text(encoding="utf-8")
         assert "request.cookies" not in text, name
         assert '"claire_session"' not in text, name

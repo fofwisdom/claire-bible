@@ -85,31 +85,7 @@ def test_common_favicon_e2e_journey(favicon_e2e_app: TestClient) -> None:
     scalar_cfg = json.loads(docs_html[start:end])
     assert scalar_cfg.get("favicon") == FAVICON_SVG_PATH
 
-    # 3. OAuth authorization screen (/oauth/authorize -> /login?tx=...)
-    reg_resp = client.post(
-        "/oauth/register",
-        json={"client_name": "Favicon E2E Client", "redirect_uris": ["https://claire.example.com/callback"]},
-    )
-    assert reg_resp.status_code == 201
-    oauth_resp = client.get(
-        "/oauth/authorize",
-        params={
-            "response_type": "code",
-            "client_id": reg_resp.json()["client_id"],
-            "redirect_uri": "https://claire.example.com/callback",
-            "state": "state-xyz",
-            "code_challenge": "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk",
-            "code_challenge_method": "S256",
-        },
-        follow_redirects=True,
-    )
-    assert oauth_resp.status_code == 200
-    oauth_html = oauth_resp.text
-    assert f'href="{FAVICON_SVG_PATH}"' in oauth_html
-    assert f'href="{FAVICON_ICO_PATH}"' in oauth_html
-    assert f'href="{MANIFEST_PATH}"' in oauth_html
-
-    # 4. Verify all asset endpoints return valid payload and correct media type
+    # 3. Verify all asset endpoints return valid payload and correct media type
     assets_to_verify = [
         (FAVICON_SVG_PATH, "image/svg+xml"),
         (FAVICON_ICO_PATH, "image/x-icon"),

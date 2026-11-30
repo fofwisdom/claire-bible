@@ -387,8 +387,14 @@ class OidcClient:
         if resp.status_code == 200 and isinstance(data, dict):
             return data
         error = data.get("error") if isinstance(data, dict) else None
-        if resp.status_code in (400, 401) and error == "invalid_grant":
-            raise OidcInvalidGrantError("The IdP refused the refresh token (invalid_grant)")
+        normalized_error = error.lower() if isinstance(error, str) else ""
+        message_text = str(data.get("message") or "").lower() if isinstance(data, dict) else ""
+        if (
+            (resp.status_code in (400, 401) and normalized_error == "invalid_grant")
+            or (resp.status_code == 401 and normalized_error == "disabled")
+            or (resp.status_code == 404 and normalized_error == "notfound" and "user" in message_text)
+        ):
+            raise OidcInvalidGrantError(f"The IdP refused the refresh token ({error})")
         code = error if isinstance(error, str) and error.isascii() and error.replace("_", "").isalnum() and len(error) <= 40 else f"http_{resp.status_code}"
         raise OidcTokenError(f"Token endpoint returned status {resp.status_code} for the refresh", code=code)
 

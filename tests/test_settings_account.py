@@ -280,27 +280,24 @@ def test_keys_page_single_mode_member_gets_neutral_notice_without_admin_link(env
 
 
 def test_tokens_page_lists_only_callers_own_oauth_clients(env):
+    from claire.store import authorized_mcp_clients
+
     _set_mode(env.db_file, "network")
-    now = time.time()
     conn = dbm.connect(env.db_file)
     try:
-        conn.execute("INSERT INTO oauth_clients (client_id, client_secret, client_name, redirect_uris, created_at) VALUES (?, NULL, ?, ?, ?)", ("cli-alice", "Alice Desktop Agent", json.dumps(["http://127.0.0.1:9001/cb"]), now))
-        conn.execute("INSERT INTO oauth_clients (client_id, client_secret, client_name, redirect_uris, created_at) VALUES (?, NULL, ?, ?, ?)", ("cli-bob", "Bob Private Agent", json.dumps(["http://127.0.0.1:9002/cb"]), now))
-        conn.execute("INSERT INTO oauth_tokens (token, refresh_token, client_id, scope, created_at, expires_at, account_id) VALUES (?, ?, 'cli-alice', 'readonly', ?, ?, 2)", (ALICE_OAUTH_TOKEN, ALICE_OAUTH_TOKEN + "-r", now, now + 3600))
-        conn.execute("INSERT INTO oauth_tokens (token, refresh_token, client_id, scope, created_at, expires_at, account_id) VALUES (?, ?, 'cli-bob', 'readonly', ?, ?, 3)", (BOB_OAUTH_TOKEN, BOB_OAUTH_TOKEN + "-r", now, now + 3600))
-        conn.commit()
+        authorized_mcp_clients.record_or_check_client(conn, account_id=2, client_id="https://alice.example/client.json", display_name="Alice Desktop Agent", requested_write=False, trusted_write=False)
+        authorized_mcp_clients.record_or_check_client(conn, account_id=3, client_id="https://bob.example/client.json", display_name="Bob Private Agent", requested_write=False, trusted_write=False)
     finally:
         conn.close()
 
     assert env.client.get("/account/tokens", headers=env.alice, follow_redirects=False).status_code == 404
+    assert env.client.get("/api/me/oauth/grants", headers=env.alice, follow_redirects=False).status_code == 404
     html = _get(env, "/account/mcp", env.alice).text
-    assert 'id="pref-mcp-grants-card"' in html
+    assert 'id="pref-mcp-rs-clients-card"' in html
     assert "Alice Desktop Agent" in html
-    assert "cli-alice" in html
+    assert "https://alice.example/client.json" in html
     assert "Bob Private Agent" not in html
-    assert "cli-bob" not in html
-    assert ALICE_OAUTH_TOKEN not in html
-    assert BOB_OAUTH_TOKEN not in html
+    assert "https://bob.example/client.json" not in html
     assert "/admin/" not in html
 
 

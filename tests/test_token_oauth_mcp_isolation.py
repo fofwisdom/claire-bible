@@ -1,45 +1,26 @@
-"""Tests for multi-account isolation across OAuth 2.1 and MCP tools (P3 L3-e).
-
-Covers:
-- OAuth 2.1 isolation: account_id binding, inactive/suspended/purged account rejection on authorize/token/refresh, redirect_uri mismatch, same_origin CSRF defense, confidential client_secret check, telegram-push admin restriction
-- MCP tools isolation: ContextVar[Principal] reference, account-owned theme scoping, collaborator visibility gating, readonly connection verification, port preservation in allowed_hosts
-- End-to-end integration test of multi-account OAuth to MCP flow
-"""
+"""Tests for multi-account isolation across MCP tools and bearer token scoping (P3 L3-e)."""
 
 from __future__ import annotations
 
-import base64
-import hashlib
 import json
-import secrets
 import sqlite3
 import time
 from pathlib import Path
-from types import SimpleNamespace
 from typing import Any
-from unittest.mock import AsyncMock, patch
 
 import pytest
 from starlette.applications import Starlette
 from starlette.requests import Request
-from starlette.responses import JSONResponse, Response
+from starlette.responses import Response
 from starlette.routing import Route
 from starlette.testclient import TestClient
 
+from tests.auth_helpers import issue_oauth_token
 from tests.kb_paths import kb_number
 
 from claire.api.mcp_tools import build_mcp_app, current_principal
-from claire.api.oauth import (
-    handle_authorize,
-    handle_register,
-    handle_token,
-)
-from claire.api.host_router import HostRoles
 from claire.api.principal import PRINCIPAL_STATE_KEY, Principal
-from claire.api.security import (
-    CORSPolicyMiddleware,
-    WebRuntimeConfig,
-)
+from claire.api.security import CORSPolicyMiddleware, WebRuntimeConfig
 from claire.core.config import Settings
 from claire.ontology.base import Document
 from claire.store import accounts as accounts_store
@@ -57,32 +38,6 @@ def _add_member_account(conn: sqlite3.Connection, account_id: int, username: str
     conn.commit()
 
 
-def _create_test_config(tmp_path: Path, public_origin: str = "http://127.0.0.1:8765") -> tuple[WebRuntimeConfig, Path]:
-    db_file = tmp_path / "claire.db"
-    conn = dbm.connect(db_file)
-    dbm.init_db(conn)
-    conn.close()
-
-    host_roles = HostRoles(
-        scheme="http",
-        app="127.0.0.1:8765",
-        usercontent=None,
-        media=None,
-        site_domain=None,
-    )
-    config = WebRuntimeConfig(
-        environment="development",
-        public_origin=public_origin,
-        expected_authority="127.0.0.1:8765",
-        cors_allowed_origins=frozenset(),
-        secure_cookie=False,
-        db_file=db_file,
-        data_dir=tmp_path,
-        trusted_proxies=(),
-        host_roles=host_roles,
-    )
-    return config, db_file
-
 
 def _create_test_theme(
     tm: KnowledgeBaseManager,
@@ -97,305 +52,6 @@ def _create_test_theme(
     if is_personal:
         return tm.define_kb(label, is_personal=True, is_public=is_public, account_id=account_id)
     return tm.define_kb(label, account_id=account_id, knowledge_type="real")
-
-
-def _build_oauth_test_app(config: WebRuntimeConfig, settings: Any = None) -> Starlette:
-    routes = [
-        Route("/oauth/register", handle_register, methods=["POST"]),
-        Route("/oauth/authorize", handle_authorize, methods=["GET", "POST"]),
-        Route("/oauth/token", handle_token, methods=["POST"]),
-    ]
-    app = Starlette(routes=routes)
-    app.state.runtime_config = config
-    app.state.settings = settings
-    return CORSPolicyMiddleware(app, config)
-
-
-# --- 1. OAuth 2.1 Multi-Account & Security Isolation Tests -----------------------
-
-
-def test_oauth_register_blocks_dangerous_schemes(tmp_path: Path) -> None:
-    config, _ = _create_test_config(tmp_path)
-    app = _build_oauth_test_app(config)
-
-    with TestClient(app, base_url=config.public_origin) as client:
-        # javascript: scheme is rejected
-        resp_js = client.post(
-            "/oauth/register",
-            json={"client_name": "Evil", "redirect_uris": ["javascript:alert(1)"]},
-        )
-        assert resp_js.status_code == 400
-        assert resp_js.json()["error"] == "invalid_redirect_uri"
-
-        # data: scheme is rejected
-        resp_data = client.post(
-            "/oauth/register",
-            json={"client_name": "Evil", "redirect_uris": ["data:text/html,evil"]},
-        )
-        assert resp_data.status_code == 400
-        assert resp_data.json()["error"] == "invalid_redirect_uri"
-
-        # Valid https scheme succeeds
-        resp_ok = client.post(
-            "/oauth/register",
-            json={"client_name": "Safe App", "redirect_uris": ["https://app.example.com/oauth/callback"]},
-        )
-        assert resp_ok.status_code == 201
-        assert resp_ok.json()["client_id"].startswith("claire_mcp_")
-
-
-def test_oauth_authorize_unregistered_client_and_redirect_uri_mismatch(tmp_path: Path) -> None:
-    config, _ = _create_test_config(tmp_path)
-    app = _build_oauth_test_app(config)
-
-    with TestClient(app, base_url=config.public_origin) as client:
-        reg = client.post(
-            "/oauth/register",
-            json={"client_name": "Valid App", "redirect_uris": ["https://app.example.com/callback"]},
-        ).json()
-        client_id = reg["client_id"]
-
-        # 1. Unregistered client_id -> 400 unauthorized_client
-        resp_unreg = client.get(
-            "/oauth/authorize?response_type=code&client_id=nonexistent&redirect_uri=https://app.example.com/callback"
-        )
-        assert resp_unreg.status_code == 400
-        assert resp_unreg.json()["error"] == "unauthorized_client"
-
-        # 2. Mismatched redirect_uri -> 400 invalid_request
-        resp_mismatch = client.get(
-            f"/oauth/authorize?response_type=code&client_id={client_id}&redirect_uri=https://evil.com/callback"
-        )
-        assert resp_mismatch.status_code == 400
-        assert resp_mismatch.json()["error"] == "invalid_request"
-
-        # 3. Dangerous javascript: redirect_uri -> 400 invalid_request
-        resp_js = client.get(
-            f"/oauth/authorize?response_type=code&client_id={client_id}&redirect_uri=javascript:evil()"
-        )
-        assert resp_js.status_code == 400
-        assert resp_js.json()["error"] == "invalid_request"
-
-        # 4. Unauthenticated GET authorize redirects 303 -> /login?tx=... with Referrer-Policy: same-origin
-        resp_unauth = client.get(
-            f"/oauth/authorize?response_type=code&client_id={client_id}&redirect_uri=https://app.example.com/callback&code_challenge=xyz&code_challenge_method=S256",
-            follow_redirects=False,
-        )
-        assert resp_unauth.status_code == 303
-        assert resp_unauth.headers.get("location", "").startswith("/login?tx=")
-        assert resp_unauth.headers.get("referrer-policy") == "same-origin"
-
-        # 5. Authenticated GET authorize returns 200 consent form with same-origin Referrer-Policy header
-        conn = dbm.connect(config.db_file)
-        tok = accounts_store.create_account_session(conn, account_id=1, scope="owner")
-        conn.close()
-        resp_valid = client.get(
-            f"/oauth/authorize?response_type=code&client_id={client_id}&redirect_uri=https://app.example.com/callback&code_challenge=xyz&code_challenge_method=S256",
-            cookies={"claire_session": tok},
-        )
-        assert resp_valid.status_code == 200
-        assert resp_valid.headers.get("referrer-policy") == "same-origin"
-
-
-def test_oauth_authorize_same_origin_subdomain_csrf_defense(tmp_path: Path) -> None:
-    config, db_file = _create_test_config(tmp_path)
-    app = _build_oauth_test_app(config)
-
-    conn = dbm.connect(db_file)
-    accounts_store.AccountStore(conn).complete_setup(1, username="adminuser", display_name="Admin")
-    session_tok = accounts_store.create_account_session(conn, account_id=1, scope="owner")
-    conn.close()
-
-    with TestClient(app, base_url=config.public_origin) as client:
-        reg = client.post(
-            "/oauth/register",
-            json={"client_name": "App", "redirect_uris": ["https://app.example.com/callback"]},
-        ).json()
-        client_id = reg["client_id"]
-
-        form_data = {
-            "client_id": client_id,
-            "redirect_uri": "https://app.example.com/callback",
-            "state": "st1",
-            "code_challenge": "xyz",
-            "code_challenge_method": "S256",
-            "scope": "readonly",
-            "action": "approve",
-        }
-
-        # Subdomain / cross-origin CSRF attempt with cookie is rejected with 403
-        resp_csrf = client.post(
-            "/oauth/authorize",
-            data=form_data,
-            cookies={"claire_session": session_tok},
-            headers={"Origin": "https://subdomain.attacker.com"},
-        )
-        assert resp_csrf.status_code == 403
-        assert resp_csrf.text == "Forbidden"
-
-        # Sec-Fetch-Site: cross-site attempt is rejected with 403
-        resp_cross_site = client.post(
-            "/oauth/authorize",
-            data=form_data,
-            cookies={"claire_session": session_tok},
-            headers={"Sec-Fetch-Site": "cross-site"},
-        )
-        assert resp_cross_site.status_code == 403
-        assert resp_cross_site.json()["error"] == "access_denied"
-
-        # Same origin post succeeds with 302 redirect
-        resp_ok = client.post(
-            "/oauth/authorize",
-            data=form_data,
-            cookies={"claire_session": session_tok},
-            headers={"Origin": config.public_origin, "Sec-Fetch-Site": "same-origin"},
-            follow_redirects=False,
-        )
-        assert resp_ok.status_code == 302
-        assert resp_ok.headers["Location"].startswith("https://app.example.com/callback?code=")
-
-
-def test_oauth_account_binding_and_inactive_account_rejection(tmp_path: Path) -> None:
-    config, db_file = _create_test_config(tmp_path)
-    app = _build_oauth_test_app(config)
-
-    conn = dbm.connect(db_file)
-    accounts_store.AccountStore(conn).complete_setup(1, username="adminuser", display_name="Admin")
-    _add_member_account(conn, account_id=2, username="memberbob", status="active")
-    member_session = accounts_store.create_account_session(conn, account_id=2, scope="owner")
-    conn.close()
-
-    with TestClient(app, base_url=config.public_origin) as client:
-        reg = client.post(
-            "/oauth/register",
-            json={"client_name": "Member App", "redirect_uris": ["https://app.example.com/callback"]},
-        ).json()
-        client_id = reg["client_id"]
-        client_secret = reg["client_secret"]
-
-        verifier = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk"
-        digest = hashlib.sha256(verifier.encode("ascii")).digest()
-        challenge = base64.urlsafe_b64encode(digest).decode("ascii").rstrip("=")
-
-        # 1. Authorize with member account (account_id = 2)
-        auth_resp = client.post(
-            "/oauth/authorize",
-            data={
-                "client_id": client_id,
-                "redirect_uri": "https://app.example.com/callback",
-                "state": "state2",
-                "code_challenge": challenge,
-                "code_challenge_method": "S256",
-                "scope": "readonly",
-                "action": "approve",
-            },
-            cookies={"claire_session": member_session},
-            headers={"Origin": config.public_origin, "Sec-Fetch-Site": "same-origin"},
-            follow_redirects=False,
-        )
-        assert auth_resp.status_code == 302
-        loc = auth_resp.headers["Location"]
-        code = loc.split("code=")[1].split("&")[0]
-
-        # Verify authorization code is saved with account_id = 2
-        conn = dbm.connect(db_file)
-        code_row = conn.execute("SELECT account_id FROM oauth_codes WHERE code=?", (code,)).fetchone()
-        assert code_row is not None
-        assert code_row["account_id"] == 2
-        conn.close()
-
-        # 2. Exchange code for tokens
-        token_resp = client.post(
-            "/oauth/token",
-            data={
-                "grant_type": "authorization_code",
-                "code": code,
-                "client_id": client_id,
-                "client_secret": client_secret,
-                "redirect_uri": "https://app.example.com/callback",
-                "code_verifier": verifier,
-            },
-        )
-        assert token_resp.status_code == 200
-        token_data = token_resp.json()
-        access_tok = token_data["access_token"]
-        refresh_tok = token_data["refresh_token"]
-
-        # Verify access_token and refresh_token are bound to account_id = 2
-        conn = dbm.connect(db_file)
-        tok_row = conn.execute("SELECT account_id FROM oauth_tokens WHERE token=?", (access_tok,)).fetchone()
-        assert tok_row is not None
-        assert tok_row["account_id"] == 2
-        conn.close()
-
-        # 3. Test confidential client secret validation
-        # Wrong client_secret returns 401
-        ref_bad = client.post(
-            "/oauth/token",
-            data={
-                "grant_type": "refresh_token",
-                "refresh_token": refresh_tok,
-                "client_id": client_id,
-                "client_secret": "wrong_secret",
-            },
-        )
-        assert ref_bad.status_code == 401
-        assert ref_bad.json()["error"] == "invalid_client"
-
-        # 4. Suspend member account -> refresh must be immediately rejected!
-        conn = dbm.connect(db_file)
-        conn.execute("UPDATE accounts SET status='suspended' WHERE id=2")
-        conn.commit()
-        conn.close()
-
-        ref_suspended = client.post(
-            "/oauth/token",
-            data={
-                "grant_type": "refresh_token",
-                "refresh_token": refresh_tok,
-                "client_id": client_id,
-                "client_secret": client_secret,
-            },
-        )
-        assert ref_suspended.status_code == 400
-        assert ref_suspended.json()["error"] == "invalid_grant"
-        assert "suspended" in ref_suspended.json()["error_description"]
-
-        # Reactivate account -> refresh succeeds
-        conn = dbm.connect(db_file)
-        conn.execute("UPDATE accounts SET status='active' WHERE id=2")
-        conn.commit()
-        conn.close()
-
-        ref_ok = client.post(
-            "/oauth/token",
-            data={
-                "grant_type": "refresh_token",
-                "refresh_token": refresh_tok,
-                "client_id": client_id,
-                "client_secret": client_secret,
-            },
-        )
-        assert ref_ok.status_code == 200
-        new_refresh = ref_ok.json()["refresh_token"]
-
-        # Purge account -> refresh rejected
-        conn = dbm.connect(db_file)
-        conn.execute("UPDATE accounts SET status='purged' WHERE id=2")
-        conn.commit()
-        conn.close()
-
-        ref_purged = client.post(
-            "/oauth/token",
-            data={
-                "grant_type": "refresh_token",
-                "refresh_token": new_refresh,
-                "client_id": client_id,
-                "client_secret": client_secret,
-            },
-        )
-        assert ref_purged.status_code == 400
-        assert ref_purged.json()["error"] == "invalid_grant"
 
 
 # --- 3. MCP Tools Isolation & Readonly Tests -----------------------------------
@@ -575,7 +231,6 @@ def test_e2e_multi_account_oauth_to_mcp_flow(tmp_path: Path) -> None:
     # Complete admin setup and create member
     accounts_store.AccountStore(conn).complete_setup(1, username="adminalice", display_name="Alice Admin")
     _add_member_account(conn, account_id=2, username="membercharlie", status="active")
-    member_session = accounts_store.create_account_session(conn, account_id=2, scope="owner")
 
     # Seed Admin theme and document
     dbm.insert_document(
@@ -603,13 +258,6 @@ def test_e2e_multi_account_oauth_to_mcp_flow(tmp_path: Path) -> None:
     )
     c_charlie.close()
 
-    host_roles = HostRoles(
-        scheme="http",
-        app="127.0.0.1:8765",
-        usercontent=None,
-        media=None,
-        site_domain=None,
-    )
     config = WebRuntimeConfig(
         environment="development",
         public_origin="http://127.0.0.1:8765",
@@ -619,7 +267,6 @@ def test_e2e_multi_account_oauth_to_mcp_flow(tmp_path: Path) -> None:
         db_file=db_file,
         data_dir=tmp_path,
         trusted_proxies=(),
-        host_roles=host_roles,
     )
 
     mcp_subapp = build_mcp_app(settings, theme_mgr=tm)
@@ -656,9 +303,6 @@ def test_e2e_multi_account_oauth_to_mcp_flow(tmp_path: Path) -> None:
         return Response(content=b"".join(chunks), status_code=res_meta.get("status", 200))
 
     routes = [
-        Route("/oauth/register", handle_register, methods=["POST"]),
-        Route("/oauth/authorize", handle_authorize, methods=["GET", "POST"]),
-        Route("/oauth/token", handle_token, methods=["POST"]),
         Route("/mcp", mcp_handler, methods=["GET", "POST"]),
     ]
     app = Starlette(routes=routes)
@@ -666,54 +310,10 @@ def test_e2e_multi_account_oauth_to_mcp_flow(tmp_path: Path) -> None:
     app.state.settings = settings
     app = CORSPolicyMiddleware(app, config)
 
+    access_token = issue_oauth_token(db_file, account_id=2, scope="readonly", client_id="claude-desktop-integration", client_name="Claude Desktop Integration")
+
     with TestClient(mcp_subapp), TestClient(app, base_url="http://127.0.0.1:8765") as client:
-        # 1. Register Client (DCR)
-        reg = client.post(
-            "/oauth/register",
-            json={"client_name": "Claude Desktop Integration", "redirect_uris": ["https://claude.ai/cb"]},
-        ).json()
-        client_id = reg["client_id"]
-        client_secret = reg["client_secret"]
-
-        # 2. Authorize while logged in as member Charlie (account_id = 2)
-        verifier = "e2e_verifier_" + secrets.token_urlsafe(32)
-        digest = hashlib.sha256(verifier.encode("ascii")).digest()
-        challenge = base64.urlsafe_b64encode(digest).decode("ascii").rstrip("=")
-
-        auth_resp = client.post(
-            "/oauth/authorize",
-            data={
-                "client_id": client_id,
-                "redirect_uri": "https://claude.ai/cb",
-                "state": "e2e_state",
-                "code_challenge": challenge,
-                "code_challenge_method": "S256",
-                "scope": "readonly",
-                "action": "approve",
-            },
-            cookies={"claire_session": member_session},
-            headers={"Origin": "http://127.0.0.1:8765", "Sec-Fetch-Site": "same-origin"},
-            follow_redirects=False,
-        )
-        assert auth_resp.status_code == 302
-        code = auth_resp.headers["Location"].split("code=")[1].split("&")[0]
-
-        # 3. Exchange code for access token
-        token_resp = client.post(
-            "/oauth/token",
-            data={
-                "grant_type": "authorization_code",
-                "code": code,
-                "client_id": client_id,
-                "client_secret": client_secret,
-                "redirect_uri": "https://claude.ai/cb",
-                "code_verifier": verifier,
-            },
-        )
-        assert token_resp.status_code == 200
-        access_token = token_resp.json()["access_token"]
-
-        # 4. Access MCP tool with the member's OAuth token
+        # Access MCP tool with the member's OAuth token
         # A. Query Charlie's document (theme=None resolves to Charlie's default theme) -> Found!
         mcp_res = client.post(
             "/mcp",

@@ -1103,43 +1103,6 @@ class FeedItemIngestResponse(SealedModel):
     linked: FeedItemDocumentRef | None = None
 
 
-class OAuthGrantSummary(SealedModel):
-    """Active OAuth 2.1 grant entry."""
-
-    grant_id: str
-    client_id: str
-    client_name: str
-    redirect_uris: list[str]
-    scope: str
-    granted_scope: str
-    created_at: float
-    expires_at: float
-    last_used_at: float | None = None
-    revoked_at: float | None = None
-
-
-class OAuthGrantListResponse(SealedModel):
-    """Paginated response for `GET /api/v1/me/oauth/grants`."""
-
-    items: list[OAuthGrantSummary]
-    next_cursor: str | None
-    total: int
-
-
-class RevokeOAuthGrantsRequest(InputModel):
-    """Request body for `DELETE /api/v1/me/oauth/grants`."""
-
-    grant_id: str | None = None
-    client_id: str | None = None
-    revoke_all: bool = False
-
-
-class RevokeOAuthGrantsResponse(SealedModel):
-    """Response for `DELETE /api/v1/me/oauth/grants`."""
-
-    revoked: int
-
-
 class SupportBundleSummary(SealedModel):
     """Diagnostic support bundle metadata."""
 

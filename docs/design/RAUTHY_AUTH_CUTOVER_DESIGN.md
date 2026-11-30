@@ -1,6 +1,6 @@
 # Rauthy Authentication Cutover Design (Pure OAuth 2.1 Resource Server + OIDC Client)
 
-- **Status**: Owner decisions `RD1` to `RD8` locked (2026-11-30). `RC0` implemented (2026-11-30); `RC1` next.
+- **Status**: Owner decisions `RD1` to `RD8` locked (2026-11-30). `RC0`, `RC1`, `RC2`, `RC3`, and `RC4` implemented (2026-11-30); `RC5` next.
 - **Related**: [`PRINCIPLES.md`](../PRINCIPLES.md), [`GOALS.md`](../GOALS.md), [`AUTH_SERVICE_DELEGATION_IDEAS.md`](../ideas/AUTH_SERVICE_DELEGATION_IDEAS.md), [`EXTERNAL_IDP_LOGIN_COMPLETION_DESIGN.md`](EXTERNAL_IDP_LOGIN_COMPLETION_DESIGN.md), [`ACCOUNT_IDP_AND_FEDIFY_SIDECAR_INTEGRATION_DESIGN.md`](ACCOUNT_IDP_AND_FEDIFY_SIDECAR_INTEGRATION_DESIGN.md), [`LEGACY_ENV_AND_MANUAL_TOKEN_RETIREMENT_DESIGN.md`](LEGACY_ENV_AND_MANUAL_TOKEN_RETIREMENT_DESIGN.md), [`ACCOUNTS.md`](../implementation/ACCOUNTS.md), [`FEDERATION.md`](../implementation/FEDERATION.md)
 
 ---

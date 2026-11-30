@@ -35,7 +35,7 @@ def _caller_context(request: Request, ctx: AccountsContext) -> dict[str, Any]:
         store = accounts_store.AccountStore(conn)
         mode = store.server_mode()
         if not is_auth:
-            cookie_present, cookie_token = read_session_cookie(request.scope)
+            cookie_present, cookie_token = read_session_cookie(request.scope, secure_cookie=ctx.config.secure_cookie)
             if cookie_present and cookie_token:
                 binding = accounts_store.validate_session_binding(conn, cookie_token)
                 if binding is not None and binding.scope in {"owner", "write", "readonly"}:

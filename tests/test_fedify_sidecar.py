@@ -363,7 +363,7 @@ def test_e2e_self_check_passes_on_a_new_server(tmp_path):
             time.sleep(0.2)
         assert record["self_check"]["ok"] is True, record
 
-        # The readiness checks that depend on the sidecar pass. GF7 and GF17 fail here only because this test has no reverse proxy that sends /ns and /.well-known/oauth-authorization-server to Claire, and the warning GF19 fails because no other server sent a request: the report tells that the sidecar answered these paths.
+        # The readiness checks that depend on the sidecar pass. GF7 and GF17 fail here only because this test has no reverse proxy that sends /ns and /.well-known/oauth-protected-resource to Claire, and the warning GF19 fails because no other server sent a request: the report tells that the sidecar answered these paths.
         check = subprocess.run([sys.executable, "-m", "claire_bible.cli", "server", "check", "--federation", "--json"], cwd=tmp_path, env=env, capture_output=True, text=True, timeout=60)
         report = json.loads(check.stdout)
         items = {item["id"]: item["passed"] for item in report["data"]["items"]}

@@ -33,7 +33,7 @@ SIDECAR_DIR = ROOT / "sidecar" / "fedify"
 PROBE_SCRIPT = ROOT / "ops" / "federation_outside_probe.sh"
 DOCKER = shutil.which("docker")
 DENO = shutil.which("deno")
-METADATA = "/.well-known/oauth-authorization-server"
+METADATA = "/.well-known/oauth-protected-resource"
 
 
 def _clean_env() -> dict[str, str]:
@@ -120,7 +120,7 @@ def test_e2e_edge_listener_gives_each_request_the_peer_address_that_the_edge_saw
         with httpx.Client(transport=httpx.HTTPTransport(uds=str(sock_path)), base_url=f"http://{authority}", timeout=10) as edge:
             # An address of Cloudflare: the request passes, and the answer has the marker of Claire.
             passed = edge.get(METADATA, headers={EDGE_PEER_HEADER: "104.16.0.1"})
-            assert (passed.status_code, passed.headers["x-claire-server"], passed.json()["issuer"]) == (200, "api", f"http://{authority}")
+            assert (passed.status_code, passed.headers["x-claire-server"], passed.json()["resource"]) == (200, "api", f"http://{authority}/mcp")
             # A public address that is not an address of Cloudflare: the filter refuses it, as for a direct connection from that address.
             refused = edge.get(METADATA, headers={EDGE_PEER_HEADER: "9.9.9.9"})
             assert (refused.status_code, "Direct public IP access" in refused.text) == (403, True)

@@ -294,9 +294,6 @@ def test_route_policy_is_exact_method_path_matrix_with_explicit_head():
         "/openapi/v1.json",
         "/openapi.yaml",
         "/.well-known/oauth-protected-resource",
-        "/.well-known/oauth-authorization-server",
-        "/oauth/authorize",
-        "/device",
         "/login",
         "/invite/{code}",
         "/directory",
@@ -309,12 +306,6 @@ def test_route_policy_is_exact_method_path_matrix_with_explicit_head():
         "/auth/oidc/signup",
     }
     public_post = {
-        "/oauth/register",
-        "/oauth/authorize",
-        "/oauth/token",
-        "/oauth/revoke",
-        "/oauth/device_authorization",
-        "/device",
         "/login",
         "/logout",
         "/api/locale",
@@ -419,7 +410,8 @@ def test_route_policy_is_exact_method_path_matrix_with_explicit_head():
         "/api/auth/reauth/oidc/{id}/start",
         "/api/me/password",
         "/api/me/username",
-        "/api/me/oauth/grants",
+        "/api/me/mcp/clients",
+        "/api/me/mcp/clients/approve",
     }
     owner_methods = {
         ("PUT", "/api/me/pair-review/items/{item_id}/verdict"),
@@ -455,7 +447,8 @@ def test_route_policy_is_exact_method_path_matrix_with_explicit_head():
         ("GET", "/api/me/identities"),
         ("HEAD", "/api/me/identities"),
         ("DELETE", "/api/me/identities/oidc/{id}"),
-        *((method, "/api/me/oauth/grants") for method in ("GET", "HEAD", "DELETE")),
+        *((method, "/api/me/mcp/clients") for method in ("GET", "HEAD", "DELETE")),
+        ("POST", "/api/me/mcp/clients/approve"),
         *((method, "/api/invites") for method in ("GET", "HEAD", "POST", "PATCH")),
         # 통합 콘솔 settings/ 영역 (D1–D3)
         *(

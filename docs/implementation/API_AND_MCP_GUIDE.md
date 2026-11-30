@@ -44,10 +44,10 @@ The scope `write` replaces `collaborator` (SHARED_KNOWLEDGE_BASES_AND_THEMES_DES
 | **익명 사용자 (`anonymous`)** | 자격증명 없음 (KB `is_public=true` / 문서 `hidden=false`에 한함) | 공개 읽기<br>(숨김 문서 제외) | 공개 읽기<br>(숨김 문서 제외) | **404 Not Found**<br>(존재 은닉) | 불가 |
 
 ### 1.3 인증 아키텍처: OAuth 2.1 + Same-Origin 세션 전용 (`ER7`, `AR5`)
-- **허용 자격증명**: 모든 REST API(`/api/v1/*`, BFF 경로)와 MCP(`/mcp`)는 콘솔 `/account/mcp`에서 관리하는 **OAuth 2.1 Bearer 토큰(`Authorization: Bearer`, PKCE `S256` 또는 RFC 8628 `/device`)** 과 **Same-Origin 브라우저/세션(`Cookie: claire_session=...`, `X-Session`)** 만 허용한다(§3.1 방법 2).
-- **레거시 수동 토큰 전면 퇴역 (`ER7`)**: 과거 환경변수 정적 토큰(`CLAIRE_INJECT_TOKEN`, `CLAIRE_READONLY_TOKEN`)과 파일 기반 `cb_...` 수동 토큰(`api_tokens.json`, `/tokens*`, `/account/tokens`, `/admin/tokens`, `claire token`, 텔레그램 `/token`)은 전면 제거되었다(HTTP `404`).
-- **토큰 관리 인터페이스**:
-  - **OAuth 2.1 인가 관리**: 콘솔 `/account/mcp`, REST API `/api/v1/me/oauth/grants` (BFF `/api/me/oauth/grants`), `POST /oauth/revoke`
+- **허용 자격증명**: 모든 REST API(`/api/v1/*`, BFF 경로)와 MCP(`/mcp`)는 콘솔 `/account/mcp`에서 관리하는 **외부 OAuth 2.1 Authorization Server Bearer 토큰(`Authorization: Bearer`, JWKS `at+jwt` 검증 및 `#1738` 제어)** 과 **Same-Origin 브라우저/세션(`Cookie: __Host-claire_session=...`, `X-Session`)** 만 허용한다(§3.1 방법 3).
+- **레거시 수동 토큰 및 내장 OAuth AS 전면 퇴역 (`ER7`, `RC4`)**: 과거 환경변수 정적 토큰(`CLAIRE_INJECT_TOKEN`, `CLAIRE_READONLY_TOKEN`), 파일 기반 `cb_...` 수동 토큰(`api_tokens.json`, `/tokens*`, `/account/tokens`, `/admin/tokens`, `claire token`, 텔레그램 `/token`), 그리고 Claire 내장 OAuth 2.1 인가 서버(`/.well-known/oauth-authorization-server`, `/oauth/*`, `/device`, `/api/me/oauth/grants`, `/api/v1/me/oauth/grants`)는 모두 제거되었다(HTTP `404`).
+- **토큰 및 클라이언트 관리 인터페이스**:
+  - **외부 MCP 클라이언트 제어**: 콘솔 `/account/mcp` (`#pref-mcp-rs-clients-card`), `/api/me/mcp/clients`, `/api/me/mcp/clients/approve`
 - **대화형 API 레퍼런스 (`/reference`)**: 단일 경로 `GET /reference`가 호출자의 `Principal` 권한에 따라 Scalar 다중 문서 탭(`v1` 공개 사양 `GET /openapi/v1.json`, `owner` 이상에게 `GET /openapi/account.json`, `admin`에게 `GET /openapi/admin.json`)을 동적 노출하며 `Cache-Control: private, no-store`, `Vary: Cookie, Authorization`, `Referrer-Policy: same-origin`을 반환한다. 비권한 요청의 `/openapi/account.json`, `/openapi/admin.json`은 `404`로 존재를 은닉한다. YAML 사양은 `GET /openapi.yaml`([`openapi.yaml`](openapi.yaml))에서 제공한다.
 
 ### 1.4 자격증명 채널 및 상호 배타성 규약
@@ -87,7 +87,7 @@ The scope `write` replaces `collaborator` (SHARED_KNOWLEDGE_BASES_AND_THEMES_DES
 - **지식베이스 선택 (`{kb}`)**: 경로 매개변수 `{kb}`는 `"personal"` 또는 18자리 외부 KB 번호만 허용한다(내부 정수 `kb_id` 및 `theme` 거부).
 - **통일 에러 엔벨로프**: `{"error": {"code": "<snake_case>", "message": "<text>", "request_id": "<id>", "details"?: {...}}}` (`404` 존재 은닉 유지). JSON 쓰기 요청은 `Content-Type: application/json` 필수(`415`/`400`).
 - **키셋 커서 페이지네이션**: `{"items": [...], "next_cursor": "<opaque>" | null, "total"?: <int>}`.
-- **전체 경로 목록**: `GET /api/v1/health`, `GET /api/v1/me`, `GET/POST /api/v1/kbs`, `GET/PATCH/DELETE /api/v1/kbs/{kb}`, `GET /api/v1/themes`, `POST /api/v1/kbs/personal/ingest(/stream)`, `GET /api/v1/kbs/{kb}/documents`, `GET/PATCH/DELETE /api/v1/kbs/{kb}/documents/{doc_id}`, `GET .../raw`, `GET .../export`, `POST /api/v1/kbs/{kb}/search`(익명 FTS-only 최대 20건), `GET /api/v1/kbs/{kb}/graph`, `GET /api/v1/kbs/{kb}/entities/{entity_id}(/neighbors)`, `GET /api/v1/kbs/{kb}/graph/path`, `GET/POST /api/v1/kbs/{kb}/contributions*`, `GET/POST/PATCH/DELETE /api/v1/kbs/{kb}/members*`, `/api/v1/extraction/*`, `/api/v1/federation/*`, `/api/v1/feeds*`, `GET/DELETE /api/v1/me/oauth/grants`, `GET/POST/DELETE /api/v1/support/bundles*`. (상세 스키마: `GET /reference` 또는 [`openapi.yaml`](openapi.yaml))
+- **전체 경로 목록**: `GET /api/v1/health`, `GET /api/v1/me`, `GET/POST /api/v1/kbs`, `GET/PATCH/DELETE /api/v1/kbs/{kb}`, `GET /api/v1/themes`, `POST /api/v1/kbs/personal/ingest(/stream)`, `GET /api/v1/kbs/{kb}/documents`, `GET/PATCH/DELETE /api/v1/kbs/{kb}/documents/{doc_id}`, `GET .../raw`, `GET .../export`, `POST /api/v1/kbs/{kb}/search`(익명 FTS-only 최대 20건), `GET /api/v1/kbs/{kb}/graph`, `GET /api/v1/kbs/{kb}/entities/{entity_id}(/neighbors)`, `GET /api/v1/kbs/{kb}/graph/path`, `GET/POST /api/v1/kbs/{kb}/contributions*`, `GET/POST/PATCH/DELETE /api/v1/kbs/{kb}/members*`, `/api/v1/extraction/*`, `/api/v1/federation/*`, `/api/v1/feeds*`, `GET/POST/DELETE /api/v1/support/bundles*`. (상세 스키마: `GET /reference` 또는 [`openapi.yaml`](openapi.yaml))
 
 ### 2.1 서비스 상태 및 신원 확인 (WebUI BFF)
 
@@ -247,25 +247,10 @@ curl -O -J "https://claire.example.com/support/bundle/sec_tok_xyz987..."
 
 ---
 
-### 2.5 RFC 8693 OAuth 2.0 Token Exchange
+### 2.5 외부 AS 기반 토큰 교환 (`RFC 8693`, `RC4` 이후)
 
-계정에 귀속된 세션 토큰을 같은 계정의 `readonly` Bearer 토큰으로 교환한다. 주입 토큰이나 계정에 귀속되지 않은 토큰은 400 `invalid_grant`로 거부한다. (`application/x-www-form-urlencoded` 사용)
-```bash
-curl -s -X POST https://claire.example.com/oauth/token \
-     -H "Content-Type: application/x-www-form-urlencoded" \
-     -d "grant_type=urn:ietf:params:oauth:grant-type:token-exchange" \
-     -d "subject_token=<SESSION_TOKEN>" \
-     -d "subject_token_type=urn:ietf:params:oauth:token-type:access_token" \
-     -d "scope=readonly"
-```
+Claire 내장 `/oauth/token`과 OAuth 2.1 Authorization Server는 `RC4`에서 제거되었다(HTTP `404`). 위임 토큰 교환(`urn:ietf:params:oauth:grant-type:token-exchange`, `act` 클레임 포함)이 필요한 서비스·에이전트는 외부 인가 서버(Rauthy 등)에서 직접 `at+jwt`를 발급받으며, Claire Resource Server(`src/claire/api/resource_server.py`)는 `iss`/`aud`/`sub`/`act`/`scope` 검증으로 이를 수용한다.
 
-확인 기준: 계정·IdP·Fedify 준비 봉인 커밋 `7bc536f` (2026-11-09), `src/claire/api/oauth.py`의 `handle_token`. 근거 표기는 [PRINCIPLES.md](../PRINCIPLES.md) F1을 따른다.
-
-- **[코드] 받는 토큰**: `subject_token`은 `validate_session_binding`(`src/claire/store/accounts.py`)이 계정 귀속을 확인할 수 있는 승인된 세션 토큰(`auth_sessions`)이어야 한다. 없거나, 만료되었거나, 계정에 귀속되지 않은 토큰은 400 `invalid_grant`다. `subject_token`이 비어 있으면 400 `invalid_request`다.
-- **[코드] 계정 상태**: 귀속 계정이 없거나 상태가 `CREDENTIAL_ACCEPTING_STATUSES`(`setup_required`, `active`)가 아니면 400 `invalid_grant`다.
-- **[코드] 발급 토큰**: 그 계정에 귀속된 `readonly` OAuth 접근 토큰과 갱신 토큰이다. `expires_in`은 `OAUTH_ACCESS_TOKEN_TTL`(30일, `2592000`)이다. 클라이언트 식별자는 `token_exchange_client`다.
-- **[코드] 읽지 않는 매개변수**: `subject_token_type`, `scope`, `resource`, `audience`, `requested_token_type`, `actor_token`, `actor_token_type`의 값은 판정에 쓰지 않는다. 요청한 `scope`와 무관하게 `readonly`만 발급한다.
-- **[코드] 폴백 없음**: 계정을 정하지 못한 요청을 관리자 계정(`accounts.id = 1`)으로 발급하는 분기는 없다(PRINCIPLES C1). 집행: `tests/test_oauth_token_exchange.py`.
 - **[결정] Fedify 사이드카는 토큰 교환을 쓰지 않는다.** 사이드카에는 계정이 없으므로 계정 귀속 토큰을 받을 수 없다. 사이드카는 내부 연합 API 전용 서비스 자격증명(`data/auth/fedify_service.key`로 서명한 요청)을 쓴다([설계 원칙](../design/ACCOUNT_IDP_AND_FEDIFY_SIDECAR_INTEGRATION_DESIGN.md) "Decisions in Force" 4, 구현: [FEDERATION.md](FEDERATION.md) §5.2).
 
 ---
@@ -334,43 +319,15 @@ MCP 클라이언트는 다음 두 가지 방식 중 하나로 `/mcp`에 접속�
 #### 방법 1: 세션 토큰 (X-Session, 레거시/내부 테스트용)
 세션 토큰(`X-Session` 또는 `Authorization: Bearer`)으로 인증한다. 텔레그램 `/web`, `/webro` 매직 링크 발급 경로는 `RC0`에서 퇴역하였다.
 
-#### 방법 2: OAuth 2.1 표준 인가 서버 (Telegram-Free 브라우저 흐름 & RFC 8628 Device Grant)
-Antigravity(`agy`), Google Gemini 맞춤형 연결 앱 및 최신 OAuth 2.1 호환 클라이언트를 위한 통합 플로우이다:
+#### 방법 2: 내장 OAuth 2.1 인가 서버 (`RC4`에서 퇴역)
+Claire 자체 OAuth 2.1 인가 서버(구 oauth 모듈, `/.well-known/oauth-authorization-server`, `/oauth/register`, `/oauth/authorize`, `/oauth/token`, `/oauth/revoke`, `/oauth/device_authorization`, `/device`, `/api/me/oauth/grants`, `/api/v1/me/oauth/grants`)는 `RC4`에서 전면 제거되었다(HTTP `404`). 모든 OAuth 2.1 MCP 클라이언트는 아래 방법 3(순수 Resource Server + 외부 인가 서버)을 사용한다.
 
-```
-[외부 AI 클라이언트]                             [Claire Bible 인가 서버]
-              │                                           │
-  1. GET /mcp (미인증) ──────────────────────────────────>│ (401 + WWW-Authenticate)
-  2. GET /.well-known/oauth-protected-resource (RFC 9728) │
-  3. GET /.well-known/oauth-authorization-server (RFC 8414)
-  4. POST /oauth/register (RFC 7591 동적 클라이언트 등록) ──>│ (201 Created, client_id/secret)
-  5. GET /oauth/authorize (PKCE S256, scope=readonly|write)│
-              ├─ [미로그인 시] -> oauth_pending_requests + HttpOnly oauth_tx 쿠키 -> 303 /login?tx=<tx_id>
-              │                  (아이디/비밀번호 또는 OIDC 로그인 -> 303 /oauth/authorize?tx=<tx_id>)
-              └─ [로그인 시]  -> Zero-JS 동의 화면 (`write` 스코프는 최근 15분 이내 인증 세션 필요; 오래된 `write` GET은 `303 /login?tx=...`로 재인증)
-  6. POST /oauth/token (authorization_code + S256 / refresh_token / device_code) ─>│ (access_token + refresh_token)
-  7. POST /oauth/revoke (RFC 7009) · GET/DELETE /api/me/oauth/grants              │ (토큰·패밀리 즉시 폐기)
-```
-
-- **영구 독립 세션 (`oauth_tokens` 테이블, v40)**:
-  - The tables `oauth_clients`, `oauth_codes`, `oauth_tokens`, `oauth_auth_requests`, `oauth_pending_requests`, and `oauth_device_codes` are in `claire.db` [code] (`src/claire/store/db.py`).
-  - 텔레그램 웹 세션과 완전히 격리되며, 텔레그램 봇이나 `account_id=1` 제한 없이 모든 활성 계정에서 브라우저 OAuth 또는 RFC 8628 `/device` 흐름을 완료할 수 있다.
-- **스코프 영속화·단계 인증·Refresh 회전 및 재사용 탐지**:
-  - `scopes_supported` is `["readonly", "write"]`, and only `S256` PKCE is accepted (`plain` rejected with `400 invalid_request`) [code] (`src/claire/api/oauth.py`).
-  - Granted scopes are preserved across code/device/refresh exchanges (`granted_scope`); refresh requests may downscope (e.g. `readonly write` to `readonly`), while escalation returns `400 invalid_scope`.
-  - Approving `write` scope requires recent session authentication (`STEP_UP_WINDOW_SECONDS`): stale `write` GET requests redirect `303` to `/login?tx=...` and stale `write` POST requests return `403`. Inline consent `step_up_password` and WebAuthn `allowCredentials` step-up on `/oauth/authorize` were retired in `RC0`.
-  - `/oauth/authorize` consent always presents the exact requested scope (`write_choice` / `grant_write` scope-narrowing checkbox was retired in `RC0`).
-  - Each `refresh_token` exchange marks the parent row `rotated_at` within a shared `token_family_id` and issues a new pair (`access_ttl` 30d, `refresh_ttl` 1y). Reusing an already-rotated refresh token revokes the entire token family immediately (`revoked_at`).
-  - `POST /oauth/revoke` (RFC 7009) and `GET`/`POST`/`DELETE /api/me/oauth/grants` list active client authorizations and revoke individual grants or all grants for the account.
-  - Headless fallback: `POST /oauth/device_authorization` returns `device_code` + `user_code` (`ABCD-EFGH`) and `/device` provides the zero-JS verification UI backed by `grant_type=urn:ietf:params:oauth:grant-type:device_code`.
-- **다중 계정 귀속 (Account Binding, Rev. 2.3)**:
-  - `validate_session_binding`으로 검증된 세션의 실제 `account_id`(`active` 상태 계정 필수)에 인가 코드(`oauth_codes`), 액세스 토큰, 리프레시 토큰(`oauth_tokens`)이 귀속된다.
-  - 계정이 정지(`suspended`), 삭제 중(`deleting`), 소각(`purged`) 상태로 변경되면 리프레시 토큰 갱신 요청(`POST /oauth/token` `grant_type=refresh_token`) 시 즉시 `invalid_grant`로 거부된다.
-- **CSRF 및 오리진 방어 (`modern-web-guidance`)**:
-  - 동의/로그인/기기 화면에 `Referrer-Policy: same-origin` 및 zero-JS HTML(인라인 `<script>` 제거, 단색 SVG)을 강제한다.
-  - `same_origin()`은 `Sec-Fetch-Site: same-origin` 및 일치하는 `Origin`과의 `none`만 허용하고 `same-site`·`cross-site`·opaque `"null"` 오리진은 거부한다.
-  - `_is_safe_redirect_uri()` 및 `CORSPolicyMiddleware`는 `"null"` 오리진과 위험한 스킴(`javascript:`, `data:`, `vbscript:`, `file:`)을 거부한다.
-  - `/oauth/authorize/telegram-push`, `/oauth/authorize/poll`, `oauth_appr:`/`oauth_deny:` 텔레그램 승인 푸시·폴링 경로는 `RC0`에서 퇴역하였다.
+#### 방법 3: 순수 OAuth 2.1 Resource Server 모드 (`RC1`·`RC4`, `CLAIRE_OAUTH_ISSUER`)
+외부 인가 서버(`CLAIRE_OAUTH_ISSUER`, 선택 `CLAIRE_OAUTH_JWKS_URI`)가 설정되면 Claire는 공급자 비종속 OAuth 2.1 Resource Server(`src/claire/api/resource_server.py`)로 동작한다:
+- `GET` / `HEAD /.well-known/oauth-protected-resource`가 `authorization_servers: [CLAIRE_OAUTH_ISSUER]`를 반환한다.
+- 3세그먼트 Bearer JWT는 Discovery/JWKS(`RS256`, `ES256`, `EdDSA` 지원)로 서명을 검증하고 `typ`(`at+jwt`, `CLAIRE_OAUTH_REQUIRE_AT_JWT_TYP`), `iss`, `aud`(`<origin>/mcp` 또는 `<origin>`), `exp`/`nbf`, `azp`/`client_id`, 선택 `act.sub`(RFC 8693), `scope`/`scp`를 검증한다(Bearer 토큰은 절대 `owner` 스코프로 승격하지 않음).
+- `(iss, sub)`는 `auth.db::account_identities`로 로컬 활성 계정에 매핑하며, M2M `client_credentials` 토큰은 `CLAIRE_OAUTH_SERVICE_ACCOUNTS` 매핑(`client_id -> {account_id, max_scope}`)을 사용한다(`RD8`).
+- `#1738` 완화 (`authorized_mcp_clients`, `claire.db` v60): 미승인 제3자 클라이언트가 `write` 스코프를 들고 처음 호출하면 읽기만 허용하고 `pending_write`로 기록하며, 쓰기 MCP 도구·REST 쓰기 호출은 `403 client_write_approval_required`로 차단한다. 사용자는 `/account/mcp`에서 `POST /api/me/mcp/clients/approve`(단계 인증 필수)로 쓰기를 허용하거나 `DELETE /api/me/mcp/clients`로 즉시 접근을 차단(`401`)할 수 있다(`CLAIRE_OAUTH_TRUSTED_WRITE_CLIENTS` 예외 목록 지원).
 
 ---
 
@@ -440,7 +397,7 @@ Antigravity(`agy`), Google Gemini 맞춤형 연결 앱 및 최신 OAuth 2.1 호�
    - **ChatGPT (Codex 앱·CLI + 웹/데스크톱 조회 전용 커넥터)**:
      - **Codex 앱 / CLI (저장·격리 추출·재생성·검색)**: `/account/mcp`의 **ChatGPT (Codex) 빠른 설정 문구**(`#pref-mcp-chatgpt-prompt`)를 Codex 대화에 붙여넣거나 `claire-codex-v*.zip`을 받아 `skills/claire`, `agents/claire-extractor.toml`(`sandbox_mode = "read-only"`), `rules/AGENTS.md`를 `~/.codex/`에 설치하고 `codex mcp add claire --url "<url>"` 및 `codex mcp login claire`(`#pref-mcp-chatgpt-setup`)로 OAuth 2.1 로그인을 완료한다. 마켓플레이스 번들(`plugins/codex/claire/`, `.codex-plugin/plugin.json`, `.agents/plugins/marketplace.json`)은 통합 `claire` 스킬(`$claire ingest`, `$claire regenerate`, `$claire query`)과 격리된 `claire-extractor` 서브에이전트를 제공한다. 가이드는 `docs/chatgpt.ko.md` / `docs/chatgpt.en.md`이다.
      - **ChatGPT 웹 / 데스크톱 일반 채팅 (조회 전용)**: 격리 서브에이전트가 없으므로 설정 → 커넥터에서 **Developer Mode**를 켜고 `/mcp`를 커스텀 커넥터로 추가한 뒤 OAuth 2.1 승인 화면에서 **`쓰기 권한 허용` 체크를 꺼** `readonly` 스코프만 부여한다. (`CHATGPT_AGENT_CLIENT_DESIGN.md`)
-2. 모든 번들에는 비밀키가 포함되지 않으며, 수동/CLI 환경에서 `mcp_config.json`에 직접 지정할 때는 `url` 형식으로 본인의 Claire Bible 서버 `/mcp` 주소를 넣고 OAuth 2.1(`S256` PKCE 또는 `/device`)로 로그인한다 (`write` 작업은 동의 시 `write` 스코프 및 단계 인증 필요):
+2. 모든 번들에는 비밀키가 포함되지 않으며, 수동/CLI 환경에서 `mcp_config.json`에 직접 지정할 때는 `url` 형식으로 본인의 Claire Bible 서버 `/mcp` 주소를 넣고 설정된 외부 OAuth 2.1 인가 서버를 통해 로그인한다 (`write` 도구는 `#1738` 승인 후 사용):
 ```json
 {
   "mcpServers": {
@@ -454,7 +411,7 @@ Antigravity(`agy`), Google Gemini 맞춤형 연결 앱 및 최신 OAuth 2.1 호�
 #### 2) Google Gemini (Spark / 맞춤형 연결 앱)
 1. `gemini.google.com/spark/apps` 접속 ➡️ **[MCP 서버에 연결]** 클릭.
 2. **MCP 서버 URL**: `https://<CLAIRE_FQDN>/mcp` 입력 후 [다음] 클릭.
-3. 브라우저의 OAuth 2.1 동의 화면(`/oauth/authorize` → `/login?tx=`)에서 로그인 후 권한을 승인한다.
+3. 브라우저의 외부 인가 서버(Rauthy 등) 화면에서 로그인 후 권한을 승인하고, 처음 연결한 제3자 클라이언트가 `write`를 쓰려면 `/account/mcp`에서 쓰기 권한을 1회 승인한다.
 
 #### 3) Cursor (`.cursor/mcp.json`)
 OAuth 2.1 지원 클라이언트에서는 `url`만 등록하거나, 레거시 상시 토큰을 임시 사용할 때는 `Authorization` 헤더를 함께 지정한다:
@@ -497,7 +454,7 @@ curl -s -X POST https://claire.example.com/mcp \
 ### 4.1 WebUI OAuth 2.1 · API 레퍼런스 콘솔 (`/account/mcp`, `/admin/mcp`, `/reference`)
 
 - **접근 권한**: `owner`만 `/account/mcp`에 들어간다. 루트 `/` 상세 메뉴에는 관리 패널이 없다.
-- **`/account/mcp` · `/admin/mcp`**: 최상단 빠른 시작 가이드(2단계 진행 체크리스트 — ① OAuth 2.1 `write` 인가 연결, ② 첫 `agent_client` 추출 완료), OAuth 2.1 클라이언트 인가 목록(`/api/me/oauth/grants` 조회·개별/전체 폐기), 서버에 등록된 라이브 17종 `<domain>_<action>` MCP 도구(`tools/list`) 안내, Option A 전역 `"claire"` MCP 서버 연결 스니펫·`mcp_config.json` 내려받기(`#pref-mcp-download-mcp-config`), 공식 마켓플레이스 `fofwisdom/claire-agents`(`plugins/antigravity/claire/`, `plugins/claude/claire/`, `plugins/codex/claire/`) 빠른 설치 문구 및 가이드 링크, 그리고 `/reference` 대화형 API 레퍼런스 바로가기 링크를 제공한다.
+- **`/account/mcp` · `/admin/mcp`**: 최상단 빠른 시작 가이드(2단계 진행 체크리스트 — ① 외부 OAuth 2.1 인가 및 `write` 승인 연결, ② 첫 `agent_client` 추출 완료), 외부 MCP 클라이언트 접근 제어 카드(`#pref-mcp-rs-clients-card`, `/api/me/mcp/clients` 조회·즉시 폐기, `/api/me/mcp/clients/approve` 쓰기 승인), 서버에 등록된 라이브 17종 `<domain>_<action>` MCP 도구(`tools/list`) 안내, Option A 전역 `"claire"` MCP 서버 연결 스니펫·`mcp_config.json` 내려받기(`#pref-mcp-download-mcp-config`), 공식 마켓플레이스 `fofwisdom/claire-agents`(`plugins/antigravity/claire/`, `plugins/claude/claire/`, `plugins/codex/claire/`) 빠른 설치 문구 및 가이드 링크, 그리고 `/reference` 대화형 API 레퍼런스 바로가기 링크를 제공한다.
 - **`GET /reference`**: Scalar 다중 문서 UI로, 비인증/`readonly` 사용자에게는 `v1`(`/openapi/v1.json`) 탭만, `owner`에게는 `account`(`/openapi/account.json`) 탭을, `admin`에게는 `admin`(`/openapi/admin.json`) 탭을 추가 노출한다. OAuth 2.1 `authorizationCode` (`S256` PKCE), `BearerAuth`, `SessionCookie` 인증 스키마를 선언한다.
 
 ---

@@ -156,15 +156,15 @@ def import_idp_client_secrets(data_dir: Path | str) -> list[str]:
         return []
 
 
-def reauth_options(auth_conn: sqlite3.Connection, data_dir: Path | str, account_id: int) -> dict[str, Any]:
-    """The ways in which an account can do step-up (external IdP completion design Section 12.3): `password` tells if the password field is of use (the account has a password and no trusted IdP entry manages its sign-in, XD4), and `idps` lists the enabled `oidc` IdP entries that serve a link of the account."""
+def reauth_options(auth_conn: sqlite3.Connection, data_dir: Path | str, account_id: int, *, oidc_only: bool = False) -> dict[str, Any]:
+    """Return available step-up options for an account: password usability (False in OIDC-only mode) and linked OIDC providers."""
     linked_issuers = {auth_db.issuer_key(identity.iss) for identity in auth_db.list_account_identities(auth_conn, account_id=account_id)}
     idps = [
         {"id": entry.id, "display_name": entry.display_name}
         for entry in auth_db.load_idp_providers(data_dir, include_secrets=False)
         if entry.enabled and entry.type == "oidc" and entry.reauth_max_age is not None and entry.reauth_session is not None and auth_db.issuer_key(entry.issuer or "") in linked_issuers
     ]
-    return {"password": auth_db.usable_password(auth_conn, data_dir, account_id), "idps": idps}
+    return {"password": False if oidc_only else auth_db.usable_password(auth_conn, data_dir, account_id), "idps": idps}
 
 
 def clean_purged_account_sign_in_rows(db_file: Path | str, data_dir: Path | str) -> int:
@@ -224,10 +224,10 @@ def client_ip(request: Request, ctx: AccountsContext) -> str:
     return security.client_ip(request.scope, ctx.config.trusted_proxies)
 
 
-def request_session_token(request: Request, principal: Principal) -> str | None:
-    """주체가 쓴 세션 토큰(cookie·x-session). 그 밖의 채널은 None."""
+def request_session_token(request: Request, principal: Principal, *, secure_cookie: bool = False) -> str | None:
+    """Return the session token used by principal (cookie or x-session), or None."""
     if principal.channel == "cookie":
-        _present, token = security.read_session_cookie(request.scope)
+        _present, token = security.read_session_cookie(request.scope, secure_cookie=secure_cookie)
         return token
     if principal.channel == "x-session":
         value = request.headers.get("x-session")
@@ -235,9 +235,9 @@ def request_session_token(request: Request, principal: Principal) -> str | None:
     return None
 
 
-def cookie_session_token(request: Request) -> str | None:
-    """공개 라우트(`/login`, `/logout`)에서 브라우저가 보낸 세션 쿠키 값. 검증하지 않는다."""
-    _present, token = security.read_session_cookie(request.scope)
+def cookie_session_token(request: Request, *, secure_cookie: bool = False) -> str | None:
+    """Return the browser session cookie value on public routes without DB validation."""
+    _present, token = security.read_session_cookie(request.scope, secure_cookie=secure_cookie)
     return token if token and dbm.plausible_session_token(token) else None
 
 

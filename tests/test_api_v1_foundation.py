@@ -191,12 +191,8 @@ def test_openapi_3_1_generation_parity_and_system_pyyaml_validity() -> None:
     assert "/mcp" in spec["info"]["description"]
 
     schemes = spec["components"]["securitySchemes"]
-    assert set(schemes.keys()) == {"OAuth2", "BearerAuth", "SessionCookie"}
-    oauth_flow = schemes["OAuth2"]["flows"]["authorizationCode"]
-    assert oauth_flow["authorizationUrl"] == "/oauth/authorize"
-    assert oauth_flow["tokenUrl"] == "/oauth/token"
-    assert oauth_flow["x-usePkce"] == "SHA-256"
-    assert set(oauth_flow["scopes"].keys()) == {"readonly", "write"}
+    assert set(schemes.keys()) == {"BearerAuth", "SessionCookie"}
+    assert schemes["BearerAuth"]["bearerFormat"] == "JWT"
 
     untagged = 0
     retired_params_found: list[str] = []

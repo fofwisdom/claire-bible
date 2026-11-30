@@ -45,6 +45,8 @@ FEDIFY_PORT_KEY = "CB_FEDIFY_PORT"
 DEFAULT_FEDIFY_PORT = 8791
 # Edge service (docs/implementation/FEDERATION.md Section 10.1): the variable that gives the edge the authority of the public origin in production.
 EDGE_APP_HOST_KEY = "CB_EDGE_APP_HOST"
+RAUTHY_ENABLED_KEY = "CB_RAUTHY"
+DEFAULT_RAUTHY_PORT = 8081
 # Optional role hosts besides app (design §5.1): (role, host setting, development host port).
 ROLE_HOST_SETTINGS = (
     ("usercontent", "CLAIRE_USERCONTENT_FQDN", "CB_USERCONTENT_PORT"),
@@ -157,7 +159,6 @@ APP_ONE_OFF_COMMANDS = {
     "telemetry",
     "support-bundle",
     "providers",
-    "auth",
     "doc",
     "share",
     "reprocess",
@@ -288,6 +289,8 @@ class Runtime:
     bot_enabled: bool
     # The edge service: the authority of the public origin in production, or an empty string in development.
     edge_app_host: str = ""
+    rauthy_enabled: bool = False
+    rauthy_pub_url: str = ""
 
     @property
     def edge_enabled(self) -> bool:
@@ -324,8 +327,11 @@ class Runtime:
             argv.extend(("-f", str(compose_file)))
         if all_profiles:
             argv.extend(("--profile", "*"))
-        elif self.bot_enabled:
-            argv.extend(("--profile", "bot"))
+        else:
+            if self.bot_enabled:
+                argv.extend(("--profile", "bot"))
+            if self.rauthy_enabled:
+                argv.extend(("--profile", "auth"))
         argv.extend(args)
         return argv
 
@@ -881,6 +887,120 @@ def _validate_edge(values: Mapping[str, str], *, environment: str) -> str:
     return authority
 
 
+def _truthy_flag(raw: str) -> bool:
+    return raw.strip().lower() in {"1", "true", "yes", "on"}
+
+
+def _rauthy_alnum_secret(length: int = 32) -> str:
+    alphabet = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
+    return "".join(secrets.choice(alphabet) for _ in range(length))
+
+
+def _resolve_rauthy_pub_url(values: Mapping[str, str], *, environment: str) -> str:
+    explicit = _effective(values, "CB_RAUTHY_PUB_URL").strip()
+    if explicit:
+        return explicit.split("://", 1)[-1].rstrip("/")
+    if environment == PRODUCTION:
+        site_domain = _effective(values, SITE_DOMAIN_KEY).strip().lower()
+        if site_domain:
+            return f"id.{site_domain}"
+        fqdn = _effective(values, "CLAIRE_FQDN").strip().lower()
+        if fqdn:
+            host = fqdn.split("://", 1)[-1].split("/", 1)[0].split(":", 1)[0]
+            return f"id.{host}"
+        return "id.localhost"
+    bind = _effective(values, "CB_API_BIND").strip() or "127.0.0.1"
+    port = _effective(values, "CB_RAUTHY_PORT").strip() or str(DEFAULT_RAUTHY_PORT)
+    return f"{bind}:{port}"
+
+
+def _prepare_rauthy_mounts(runtime: Runtime) -> Path:
+    """Create host mount directories and initial secret config files for the Rauthy sidecar."""
+    storage = resolve_storage(runtime)
+    data = storage.data
+    rauthy_data = data / "rauthy"
+    rauthy_auth = data / "auth" / "rauthy"
+    bootstrap_dir = rauthy_auth / "bootstrap"
+    for path, mode in ((rauthy_data, 0o700), (data / "auth", 0o700), (rauthy_auth, 0o700), (bootstrap_dir, 0o700)):
+        if path.is_symlink() or (path.exists() and not path.is_dir()):
+            raise ManuscriptError(f"Rauthy mount source must be a directory: {path}")
+        try:
+            path.mkdir(mode=mode, parents=True, exist_ok=True)
+            os.chmod(path, mode)
+        except OSError as exc:
+            raise ManuscriptError(f"Cannot prepare Rauthy directory {path}: {exc}") from exc
+
+    secrets_path = rauthy_auth / "secrets.toml"
+    config_path = rauthy_auth / "config.toml"
+    scopes_path = bootstrap_dir / "scopes.json"
+    api_keys_path = bootstrap_dir / "api_keys.json"
+    bootstrap_meta_path = rauthy_auth / "admin_bootstrap.json"
+
+    if not secrets_path.exists():
+        import base64
+
+        enc_key_id = "claire01"
+        enc_key_b64 = base64.b64encode(secrets.token_bytes(32)).decode("ascii")
+        secret_raft = _rauthy_alnum_secret(32)
+        secret_api = _rauthy_alnum_secret(32)
+        secrets_tmpl = (runtime.layout.root / "ops" / "rauthy" / "secrets.toml.template").read_text(encoding="utf-8")
+        secrets_body = secrets_tmpl.replace("@ENC_KEY_ENTRY@", f"{enc_key_id}/{enc_key_b64}").replace("@ENC_KEY_ID@", enc_key_id).replace("@SECRET_RAFT@", secret_raft).replace("@SECRET_API@", secret_api)
+        _atomic_write(secrets_path, secrets_body, mode=0o600)
+
+    if not config_path.exists():
+        pub_url = runtime.rauthy_pub_url or _resolve_rauthy_pub_url(runtime.values, environment=runtime.environment)
+        admin_password = _rauthy_alnum_secret(24)
+        api_key_secret = _rauthy_alnum_secret(64)
+        is_dev = runtime.dev
+        scheme = "http" if is_dev else "https"
+        claire_fqdn = _effective(runtime.values, "CLAIRE_FQDN").strip() or f"{_effective(runtime.values, 'CB_API_BIND').strip() or '127.0.0.1'}:{_effective(runtime.values, 'CB_API_PORT').strip() or '8766'}"
+        claire_origin = f"{scheme}://{claire_fqdn}"
+        ephemeral_raw = _effective(runtime.values, "CB_RAUTHY_EPHEMERAL_SCOPES").strip() or "openid,profile,email,readonly,write"
+        ephemeral_toml = ", ".join(f"'{s.strip()}'" for s in ephemeral_raw.split(",") if s.strip())
+        rp_id = pub_url.split(":", 1)[0]
+        config_tmpl = (runtime.layout.root / "ops" / "rauthy" / "config.toml.template").read_text(encoding="utf-8")
+        replacements = {
+            "@ADMIN_EMAIL@": f"admin@{rp_id}" if "." in rp_id else "admin@claire.local",
+            "@ADMIN_PASSWORD@": admin_password,
+            "@RAUTHY_PUB_URL@": pub_url,
+            "@RAUTHY_SCHEME@": scheme,
+            "@COOKIE_MODE@": "danger-insecure" if is_dev else "host",
+            "@INSECURE_COOKIE@": "true" if is_dev else "false",
+            "@PROXY_MODE@": "false" if is_dev else "true",
+            "@ALLOWED_RESOURCES@": f"'{claire_origin}/mcp'",
+            "@EPHEMERAL_ALLOWED_SCOPES@": ephemeral_toml,
+            "@RP_ID@": rp_id,
+            "@RP_ORIGIN@": f"{scheme}://{pub_url}",
+            "@ALLOW_PRIVATE_ADDRESSES@": "true" if is_dev else "false",
+            "@DANGER_UNENCRYPTED@": "true" if is_dev else "false",
+        }
+        config_body = config_tmpl
+        for placeholder, replacement in replacements.items():
+            config_body = config_body.replace(placeholder, replacement)
+        _atomic_write(config_path, config_body, mode=0o600)
+
+        scopes_payload = [{"name": "readonly"}, {"name": "write"}, {"name": "offline_access"}]
+        _atomic_write(scopes_path, json.dumps(scopes_payload, indent=2) + "\n", mode=0o600)
+        api_keys_payload = [
+            {
+                "name": "claire-ops",
+                "secret": {"Plain": api_key_secret},
+                "access": [
+                    {"group": group, "access_rights": ["read", "create", "update", "delete"]}
+                    for group in ("Clients", "Secrets", "Users", "Scopes", "Sessions", "Roles", "Groups", "UserAttributes", "Generic")
+                ],
+            }
+        ]
+        _atomic_write(api_keys_path, json.dumps(api_keys_payload, indent=2) + "\n", mode=0o600)
+        _atomic_write(
+            bootstrap_meta_path,
+            json.dumps({"admin_email": replacements["@ADMIN_EMAIL@"], "admin_password": admin_password, "api_key_name": "claire-ops", "api_key_secret": api_key_secret, "pub_url": pub_url}, indent=2) + "\n",
+            mode=0o600,
+        )
+
+    return rauthy_data
+
+
 def _prepare_federation_mounts(runtime: Runtime) -> None:
     """Make the host directories that the `fedify` container mounts.
 
@@ -945,6 +1065,8 @@ def load_runtime(layout: Layout, *, legacy_dev: bool = False) -> Runtime:
     _validate_cors_origins(values, environment=environment)
 
     bot_enabled = bool(_effective(values, "TELEGRAM_BOT_TOKEN").strip())
+    rauthy_enabled = _truthy_flag(_effective(values, RAUTHY_ENABLED_KEY))
+    rauthy_pub_url = _resolve_rauthy_pub_url(values, environment=environment) if rauthy_enabled else ""
     _validate_fedify_port(values, environment=environment, port=parsed_port)
     edge_app_host = _validate_edge(values, environment=environment)
     return Runtime(
@@ -955,6 +1077,8 @@ def load_runtime(layout: Layout, *, legacy_dev: bool = False) -> Runtime:
         wait_timeout=wait_timeout,
         bot_enabled=bot_enabled,
         edge_app_host=edge_app_host,
+        rauthy_enabled=rauthy_enabled,
+        rauthy_pub_url=rauthy_pub_url,
     )
 
 
@@ -1865,6 +1989,80 @@ def _snapshot_database(source: Path, destination: Path) -> dict[str, object]:
     return _validate_sqlite_database(destination)
 
 
+def _validate_rauthy_sqlite_integrity(path: Path) -> None:
+    """Validate that a Rauthy Hiqlite SQLite file passes PRAGMA integrity_check."""
+    source_stat = _lstat(path)
+    if stat.S_ISLNK(source_stat.st_mode) or not stat.S_ISREG(source_stat.st_mode):
+        raise ManuscriptError(f"Rauthy SQLite database is not a regular file: {path}")
+    try:
+        conn = sqlite3.connect(_sqlite_uri(path), uri=True, timeout=5.0)
+        try:
+            row = conn.execute("PRAGMA integrity_check").fetchone()
+            if row is None or str(row[0]).lower() != "ok":
+                raise ManuscriptError(f"Rauthy SQLite integrity_check failed: {path}: {row[0] if row else 'empty'}")
+        finally:
+            conn.close()
+    except ManuscriptError:
+        raise
+    except sqlite3.Error as exc:
+        raise ManuscriptError(f"Cannot validate Rauthy SQLite database: {path}: {exc}") from exc
+
+
+def _find_rauthy_hiqlite_db(data_dir: Path) -> Path | None:
+    """Locate the Rauthy Hiqlite database or latest local Hiqlite backup under data/rauthy."""
+    for candidate in (
+        data_dir / "rauthy" / "state_machine" / "hiqlite.db",
+        data_dir / "rauthy" / "hiqlite.db",
+    ):
+        if candidate.is_file() and not candidate.is_symlink():
+            return candidate
+    backup_dir = data_dir / "rauthy" / "backup"
+    if backup_dir.is_dir():
+        candidates = sorted(
+            (p for p in backup_dir.iterdir() if p.is_file() and not p.is_symlink() and p.suffix in {".sqlite", ".db"}),
+            key=lambda p: p.stat().st_mtime,
+        )
+        if candidates:
+            return candidates[-1]
+    return None
+
+
+def _snapshot_rauthy_hiqlite(data_dir: Path, payload_data_dir: Path) -> dict[str, object] | None:
+    """Snapshot Rauthy Hiqlite DB using sqlite3 backup API, verify PRAGMA integrity_check, and return manifest metadata."""
+    source = _find_rauthy_hiqlite_db(data_dir)
+    if source is None:
+        return None
+    _validate_rauthy_sqlite_integrity(source)
+    destination = payload_data_dir / "rauthy" / "hiqlite-backup.sqlite"
+    destination.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    source_conn = None
+    destination_conn = None
+    try:
+        source_conn = sqlite3.connect(_sqlite_uri(source), uri=True, timeout=5.0)
+        destination_conn = sqlite3.connect(str(destination))
+        source_conn.backup(destination_conn)
+        mode = destination_conn.execute("PRAGMA journal_mode=DELETE").fetchone()
+        if mode is None or str(mode[0]).lower() != "delete":
+            raise ManuscriptError("Failed to create Rauthy SQLite snapshot in single-file DELETE journal mode.")
+    except sqlite3.Error as exc:
+        _remove_path(destination)
+        raise ManuscriptError(f"Failed to create Rauthy Hiqlite snapshot: {exc}") from exc
+    finally:
+        if destination_conn is not None:
+            destination_conn.close()
+        if source_conn is not None:
+            source_conn.close()
+    _remove_path(Path(str(destination) + "-wal"))
+    _remove_path(Path(str(destination) + "-shm"))
+    os.chmod(destination, 0o600)
+    _validate_rauthy_sqlite_integrity(destination)
+    return {
+        "snapshot": "rauthy/hiqlite-backup.sqlite",
+        "sha256": _sha256(destination),
+        "bytes": destination.stat().st_size,
+    }
+
+
 def _sha256(path: Path) -> str:
     digest = hashlib.sha256()
     try:
@@ -2136,6 +2334,34 @@ def _validate_backup_manifest(root: Path) -> dict[str, object]:
             raise ManuscriptError("Database metadata does not match actual database.")
     elif database is not None:
         raise ManuscriptError("Backup without data component contains database metadata.")
+
+    rauthy = manifest.get("rauthy")
+    if rauthy is not None:
+        if "data" not in components:
+            raise ManuscriptError("Backup without data component contains rauthy metadata.")
+        if not isinstance(rauthy, dict):
+            raise ManuscriptError("Invalid rauthy metadata in backup manifest.")
+        snap_rel = rauthy.get("snapshot")
+        snap_sha = rauthy.get("sha256")
+        snap_bytes = rauthy.get("bytes")
+        if (
+            not isinstance(snap_rel, str)
+            or not snap_rel
+            or not isinstance(snap_sha, str)
+            or re.fullmatch(r"[0-9a-f]{64}", snap_sha) is None
+            or not isinstance(snap_bytes, int)
+            or isinstance(snap_bytes, bool)
+            or snap_bytes < 0
+            or frozenset(rauthy) != frozenset({"snapshot", "sha256", "bytes"})
+        ):
+            raise ManuscriptError("Invalid rauthy snapshot fields in backup manifest.")
+        logical_snap = PurePosixPath("data") / PurePosixPath(snap_rel)
+        if logical_snap.is_absolute() or any(part in {"", ".", ".."} for part in logical_snap.parts) or not snap_rel.startswith("rauthy/"):
+            raise ManuscriptError(f"Unsafe rauthy snapshot path in backup manifest: {snap_rel!r}")
+        entry_meta = expected.get(logical_snap.as_posix())
+        if entry_meta is None or entry_meta.get("sha256") != snap_sha or entry_meta.get("size") != snap_bytes:
+            raise ManuscriptError("Rauthy metadata does not match backup payload entry.")
+        _validate_rauthy_sqlite_integrity(payload / Path(*logical_snap.parts))
     return manifest
 
 
@@ -2150,6 +2376,7 @@ def _build_backup_staging(
     payload = staging / "payload"
     payload.mkdir(mode=0o700)
     database_report: dict[str, object] | None = None
+    rauthy_report: dict[str, object] | None = None
 
     for component in components:
         source = storage.component(component)
@@ -2170,12 +2397,14 @@ def _build_backup_staging(
                     database.parent / "client.db-wal",
                     database.parent / "client.db-shm",
                     Path("auth/master.key"),
+                    Path("auth/rauthy"),
                     Path("auth/auth.db"),
                     Path("auth/auth.db-wal"),
                     Path("auth/auth.db-shm"),
-                    # Fedify sidecar (design Section 7 item 5): the socket directory has special files, the sidecar database is a secret store that can be lost, and `claire migrate` makes a new service key.
+                    # Fedify and Rauthy sidecar runtime trees: live Raft/SQLite state is excluded from raw copy and handled by verified snapshots.
                     Path("run"),
                     Path("fedify"),
+                    Path("rauthy"),
                     Path("auth/fedify_service.key"),
                 }
             )
@@ -2206,6 +2435,10 @@ def _build_backup_staging(
                     auth_db_path,
                     payload / "data" / "auth" / "auth.db",
                 )
+            rauthy_report = _snapshot_rauthy_hiqlite(
+                storage.data,
+                payload / "data",
+            )
 
     entries = _scan_payload(payload)
     files = [entry for entry in entries if entry["type"] == "file"]
@@ -2226,6 +2459,8 @@ def _build_backup_staging(
             "bytes": sum(int(entry["size"]) for entry in files),
         },
     }
+    if rauthy_report is not None:
+        manifest["rauthy"] = rauthy_report
     _atomic_write(
         staging / "manifest.json",
         json.dumps(manifest, ensure_ascii=False, indent=2, sort_keys=True) + "\n",
@@ -2559,6 +2794,10 @@ def _prepare_restore_swaps(
                         os.chmod(dest_key, 0o600)
                     except OSError:
                         pass
+                existing_rauthy_auth = target / "auth" / "rauthy"
+                if existing_rauthy_auth.is_dir() and not stat.S_ISLNK(existing_rauthy_auth.lstat().st_mode):
+                    dest_rauthy_auth = staging / "auth" / "rauthy"
+                    _copy_path_safely(existing_rauthy_auth, dest_rauthy_auth)
             swaps.append(
                 RestoreSwap(
                     component=component,
@@ -2884,6 +3123,91 @@ def _restore_components(
     return tuple(component for component in BACKUP_COMPONENTS if component in selected)
 
 
+def _restore_rauthy_hiqlite(
+    materialized: Path,
+    manifest: Mapping[str, object],
+    storage: StorageLayout,
+) -> Path | None:
+    """Validate and stage the backed-up Rauthy Hiqlite snapshot for HQL_BACKUP_RESTORE."""
+    rauthy = manifest.get("rauthy")
+    if rauthy is None:
+        return None
+    if not isinstance(rauthy, dict):
+        raise ManuscriptError("Invalid rauthy metadata in backup manifest.")
+    snap_rel = str(rauthy.get("snapshot") or "")
+    expected_sha = str(rauthy.get("sha256") or "")
+    source = materialized / "payload" / "data" / Path(*PurePosixPath(snap_rel).parts)
+    if not source.is_file() or _sha256(source) != expected_sha:
+        raise ManuscriptError("Rauthy Hiqlite snapshot hash verification failed during restore.")
+    _validate_rauthy_sqlite_integrity(source)
+
+    rauthy_dir = storage.data / "rauthy"
+    rauthy_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+    for stale_dir in (rauthy_dir / "state_machine", rauthy_dir / "logs"):
+        _remove_path(stale_dir)
+    for stale_file in (rauthy_dir / "hiqlite.db", rauthy_dir / "hiqlite.db-wal", rauthy_dir / "hiqlite.db-shm"):
+        _remove_path(stale_file)
+
+    restore_dir = rauthy_dir / "restore"
+    restore_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+    staged_snapshot = restore_dir / "hiqlite-backup.sqlite"
+    shutil.copy2(source, staged_snapshot)
+    os.chmod(staged_snapshot, 0o600)
+    _validate_rauthy_sqlite_integrity(staged_snapshot)
+    return staged_snapshot
+
+
+def _wait_for_rauthy_discovery(runtime: Runtime, *, timeout_seconds: float = 90.0) -> None:
+    """Wait until Rauthy serves healthy /auth/v1/health and OIDC discovery responses."""
+    port = _effective(runtime.values, "CB_RAUTHY_PORT").strip() or str(DEFAULT_RAUTHY_PORT)
+    bind = _effective(runtime.values, "CB_API_BIND").strip() or "127.0.0.1"
+    deadline = time.monotonic() + timeout_seconds
+    last_error = "not started"
+    while time.monotonic() < deadline:
+        for base in (f"http://{bind}:{port}", "http://127.0.0.1:8080"):
+            try:
+                import urllib.request
+
+                with urllib.request.urlopen(f"{base}/auth/v1/health", timeout=2.0) as health:
+                    if health.status != 200:
+                        continue
+                with urllib.request.urlopen(f"{base}/auth/v1/.well-known/openid-configuration", timeout=2.0) as disc:
+                    if disc.status == 200:
+                        data = json.loads(disc.read().decode("utf-8"))
+                        if data.get("issuer") and data.get("jwks_uri"):
+                            return
+            except Exception as exc:  # noqa: BLE001
+                last_error = f"{type(exc).__name__}: {exc}"
+        time.sleep(0.5)
+    raise ManuscriptError(f"Timed out waiting for Rauthy discovery after restore ({last_error}).")
+
+
+def _boot_rauthy_from_backup_and_wait(runtime: Runtime, staged_snapshot: Path, *, timeout_seconds: float = 90.0) -> None:
+    """Start Rauthy with HQL_BACKUP_RESTORE against the staged snapshot and wait for healthy discovery."""
+    restore_name = f"{runtime.project}-rauthy-restore"
+    env_override = runtime.compose_environment()
+    container_restore_uri = f"file:/app/data/restore/{staged_snapshot.name}"
+    env_override["HQL_BACKUP_RESTORE"] = container_restore_uri
+    run_command(("docker", "rm", "-f", restore_name), cwd=runtime.layout.root, capture=True, check=False)
+    argv = runtime.compose_argv(
+        "run",
+        "-d",
+        "--rm",
+        "--name",
+        restore_name,
+        "--service-ports",
+        "-e",
+        f"HQL_BACKUP_RESTORE={container_restore_uri}",
+        "rauthy",
+    )
+    run_command(argv, cwd=runtime.layout.root, env=env_override, capture=True, check=True)
+    try:
+        _wait_for_rauthy_discovery(runtime, timeout_seconds=timeout_seconds)
+    finally:
+        run_command(("docker", "rm", "-f", restore_name), cwd=runtime.layout.root, capture=True, check=False)
+        _remove_path(staged_snapshot)
+
+
 def command_restore(
     runtime: Runtime,
     *,
@@ -3003,6 +3327,9 @@ def command_restore(
                 if "data" in components:
                     _migrate(runtime)
                     _validate_sqlite_database(storage.database)
+                    staged_rauthy = _restore_rauthy_hiqlite(materialized, manifest, storage)
+                    if staged_rauthy is not None and runtime.rauthy_enabled:
+                        _boot_rauthy_from_backup_and_wait(runtime, staged_rauthy)
                 _write_restore_journal(runtime, manifest, swaps, "validated")
 
                 resume_attempted = True
@@ -3073,6 +3400,8 @@ def command_restore(
 def _migrate(runtime: Runtime) -> None:
     # The directories come before the migration: the entrypoint of the migration container sets the owner of the data tree to CB_UID:CB_GID. A restore replaces the data tree, and a backup does not contain these directories.
     _prepare_federation_mounts(runtime)
+    if runtime.rauthy_enabled:
+        _prepare_rauthy_mounts(runtime)
     run_compose(
         runtime,
         (

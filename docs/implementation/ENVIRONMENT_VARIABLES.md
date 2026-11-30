@@ -85,6 +85,12 @@ graph TD
 | `CB_FEDIFY_PORT` | 미사용 / `8791` | 정수 (`1~65535`) | 개발 환경(`docker-compose.dev.yml`) 전용. 사이드카(`fedify` 서비스, 컨테이너 포트 `8790`)를 `CB_API_BIND`에 퍼블리시하는 호스트 포트다(`.env.dev.example` 기본값 `8791`). 개발 환경에서 `CB_API_PORT`나 역할 호스트 포트와 같으면 `cb-manuscript`가 거부한다. 운영 환경(`docker-compose.yml`)에서는 `edge`가 내부 `fedify:8790`으로 직접 라우팅하므로 `fedify`가 호스트 포트를 열지 않으며 이 변수는 쓰이지 않는다([EXTERNAL_ACCESS.md](EXTERNAL_ACCESS.md)). |
 | `CB_FEDIFY_IMAGE` | `claire-bible-fedify` | 문자열 | 사이드카 이미지 이름. 태그는 `CB_IMAGE_TAG`를 쓴다. |
 | `CB_EDGE_IMAGE` | `claire-bible-edge` | 문자열 | 운영 환경에서 항상 실행되는 `edge` 서비스 이미지 이름. 태그는 `CB_IMAGE_TAG`를 쓴다. 빌드 컨텍스트는 `ops/edge/`다. |
+| `CB_RAUTHY` | `0` (`false`) | `0`, `1`, `true`, `false` | `1`이면 Compose `auth` 프로필의 Rauthy OIDC/OAuth 2.1 사이드카(`ghcr.io/sebadob/rauthy:0.37.2`, 내장 Hiqlite)와 `cb-manuscript`의 Hiqlite 백업·복원 검증을 활성화한다. |
+| `CB_RAUTHY_IMAGE` | `ghcr.io/sebadob/rauthy` | 문자열 | Rauthy 사이드카 컨테이너 이미지 이름. |
+| `CB_RAUTHY_TAG` | `0.37.2` | 문자열 | Rauthy 사이드카 이미지 태그. |
+| `CB_RAUTHY_PUB_URL` | `id.<CLAIRE_SITE_DOMAIN>` (dev: `127.0.0.1:8081`) | 호스트[:포트] | Rauthy의 공개 호스트 authority(`RD7`). `ops/rauthy/config.toml.template`의 `pub_url`에 채워진다. |
+| `CB_RAUTHY_PORT` | 미사용 / `8081` | 정수 (`1~65535`) | 개발 환경(`docker-compose.dev.yml`)에서 Rauthy를 루프백(`CB_API_BIND`)에 바인딩할 호스트 포트. 운영 Compose는 호스트 포트를 열지 않는다. |
+| `CB_RAUTHY_EPHEMERAL_SCOPES` | `openid,profile,email,readonly,write` | 쉼표 구분 스코프 목록 | Rauthy `[ephemeral_clients].allowed_scopes` 초기 템플릿에 허용할 스코프 목록(`RD2`). `write`를 빼면 IdP 단계에서 제3자 동적 클라이언트의 쓰기 토큰 발급을 차단한다. |
 
 #### 2.2.1 Fedify 사이드카 컨테이너 (`CLAIRE_FEDIFY_*`)
 
@@ -288,6 +294,14 @@ TypeSafe AI Jev는 서버 관리자 계정의 작업(서버 자격 증명이든 
 | `CLAIRE_EDGE_LISTENER` | `0` (`false`, 운영 Compose `1`) | 정확히 `0` 또는 `1` | `1`이면 `api` 프로세스가 `data/run/edge.sock`(권한 0660)에 edge 리스너를 열고, 그 리스너로 온 요청의 피어 주소를 `X-Claire-Edge-Peer` 헤더(edge가 본 주소)에서 읽는다. 헤더가 없거나 주소가 아니면 400이다. `.env`에 적는 값이 아니다: 운영 `docker-compose.yml`이 `api` 서비스에 `1`을, 개발 `docker-compose.dev.yml`이 `0`을 넣는다. [FEDERATION.md](FEDERATION.md) §10.1 |
 | `CLAIRE_GA_MEASUREMENT_ID` | `""` | 문자열 (예: `G-XXXXXXXXXX`) | Google Analytics 4 측정 ID. 테마 문맥이 없는 메인 화면과 모든 모드의 공유 문서 페이지(`/p`)가 쓴다. 테마 문맥이 있는 화면은 그 테마의 ID만 쓰고, 이 값으로 폴백하지 않는다([PUBLIC_SITE.md](PUBLIC_SITE.md) §6). 비워두면 GA 스크립트가 로드되지 않으며 외부 통신을 차단하는 엄격한 CSP 정책이 유지된다. |
 | `CLAIRE_OIDC_<ID>_CLIENT_SECRET` | `""` | 문자열 시크릿 | **[1회 가져오기 전용] 외부 IdP 항목의 Client Secret (OIDC / GitHub)**. IdP 항목 ID(대문자, 하이픈은 밑줄로 변환, 예: `CLAIRE_OIDC_GOOGLE_CLIENT_SECRET`)에 대응한다. client secret은 auth.db의 `idp_client_secrets`에 `SecretService`로 암호화해 두고 `/admin/idp`(`PUT`·`DELETE /api/admin/idp/{id}/secret`)에서 설정한다. 이 변수와 Docker Secret 파일(`/run/secrets/claire_oidc_<id>_client_secret`)은 업그레이드 뒤 첫 기동의 1회 가져오기만 읽는다: 저장된 secret이 없는 IdP 항목마다 변수 값, 없으면 파일 값을 암호화해 저장하고, auth.db `meta`에 `idp_secret_import_done`을 남긴다. 그 뒤로는 읽지 않으므로 관리자가 지운 secret이 재시작으로 돌아오지 않는다. 변수가 남아 있으면 기동할 때마다 경고 한 줄을 남긴다(값은 로그에 없다). 가져온 뒤에는 환경에서 변수를 지운다. ([ACCOUNTS.md](ACCOUNTS.md) §10) |
+| `CLAIRE_OAUTH_ISSUER` | `""` | URL (`https`, 개발 시 `http` 허용) | 외부 OAuth 2.1 인가 서버 발급자(issuer) URL (`RC1`, 예: `https://id.claire.example/auth/v1`). 설정 시 `/.well-known/oauth-protected-resource`가 이 값을 광고하며 `/mcp`·API Bearer JWT를 JWKS로 검증한다. |
+| `CLAIRE_OAUTH_JWKS_URI` | `""` | URL (`https`, 개발 시 `http` 허용) | 외부 OAuth 2.1 JWKS 엔드포인트 URL 선택 재정의. 비워 두면 `CLAIRE_OAUTH_ISSUER`의 Discovery 문서(`jwks_uri`)에서 자동 조회한다. |
+| `CLAIRE_OAUTH_REQUIRE_AT_JWT_TYP` | `1` (`true`) | `0`, `1`, `true`, `false` | Bearer JWT 헤더 `typ`이 RFC 9068 `at+jwt` (`application/at+jwt`)인지 엄격히 검사할지 여부. |
+| `CLAIRE_OAUTH_TRUSTED_WRITE_CLIENTS` | `""` | 쉼표 구분 `client_id` 목록 | 제3자 `#1738` 별도 웹 승인 없이 `write` 스코프를 즉시 허용할 1st-party/신뢰 클라이언트 ID 목록 (`RD2`). |
+| `CLAIRE_OAUTH_SERVICE_ACCOUNTS` | `""` | JSON 객체 | M2M `client_credentials` 클라이언트를 로컬 Claire 계정과 최대 스코프에 매핑하는 JSON (`{"<client_id>": {"account_id": <int>, "max_scope": "readonly"\|"write"}}`, `RD8`). |
+| `CLAIRE_AUTH_OIDC_ONLY` | `0` (`false`) | `0`, `1`, `true`, `false` | D2 OIDC 전용 모드(`RC3`). `1`이면 `/setup` OIDC 관리자 부트스트랩과 `/invite/{code}` OIDC 전용 가입만 허용하고 로컬 로그인(`POST /login`), 초대 로컬 폼(`POST /invite/{code}`), `/api/me/password`, 비밀번호 기반 `/api/auth/reauth`를 봉인한다. |
+| `CLAIRE_ADMIN_BOOTSTRAP_CLAIM` | `groups` | 문자열 | OIDC 전용 `/setup` 부트스트랩(`purpose=setup`)에서 최초 관리자(`ADMIN_ACCOUNT_ID = 1`) 자격을 검사할 ID 토큰 클레임 이름(`RD4`). |
+| `CLAIRE_ADMIN_BOOTSTRAP_GROUP` | `claire-admins` | 문자열 | `CLAIRE_ADMIN_BOOTSTRAP_CLAIM`에 포함되어야 하는 값 또는 그룹 이름(`RD4`). 일치하지 않으면 `403 admin_bootstrap_denied`로 거부한다. |
 
 ---
 

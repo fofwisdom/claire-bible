@@ -51,15 +51,7 @@
         <label for="display_name">${t:auth.setup.display_name}</label>
         <input id="display_name" name="display_name" type="text" value="$display_name" maxlength="64" autocomplete="name">
 
-        <label for="password">${t:auth.field.password}</label>
-        <input id="password" name="password" type="password" required minlength="$min_password_length"
-               autocomplete="new-password" aria-describedby="password-hint">
-        <p class="hint" id="password-hint">${t:auth.setup.password_hint}</p>
-
-        <label for="password_confirm">${t:auth.setup.password_confirm}</label>
-        <input id="password_confirm" name="password_confirm" type="password" required minlength="$min_password_length"
-               autocomplete="new-password">
-
+$password_fields_html
         <section aria-labelledby="confirm-title">
           <h2 id="confirm-title" class="section-title">${t:auth.setup.confirm_title}</h2>
           <ul>

@@ -52,6 +52,7 @@ from .namespace import (
 
 if TYPE_CHECKING:
     from .host_router import HostRoles, LegacyHostDirectory
+    from .resource_server import ResourceServerVerifier, ResourceTokenError
 
 __all__ = [
     "CLOUDFLARE_IPV4_CIDRS",
@@ -67,12 +68,6 @@ __all__ = [
     "RouteRule",
     "RouteSurface",
     "LEGACY_COOKIE_FALLBACK_REMOVED",
-    "OAUTH_TX_COOKIE_NAME",
-    "LEGACY_OAUTH_TX_COOKIE_NAME",
-    "oauth_tx_cookie_name",
-    "set_oauth_tx_cookie",
-    "clear_oauth_tx_cookie",
-    "read_oauth_tx_cookie",
     "ErrorBoundaryMiddleware",
     "InvalidJSONBody",
     "RequestBodyTooLarge",
@@ -635,22 +630,11 @@ ROUTE_POLICY: Mapping[RouteKey, RouteRule] = {
     ("HEAD", "/openapi.yaml"): _system("public", "none"),
     ("GET", "/.well-known/oauth-protected-resource"): _system("public", "none"),
     ("HEAD", "/.well-known/oauth-protected-resource"): _system("public", "none"),
-    ("GET", "/.well-known/oauth-authorization-server"): _system("public", "none"),
-    ("HEAD", "/.well-known/oauth-authorization-server"): _system("public", "none"),
-    ("POST", "/oauth/register"): _system("public", "none"),
-    ("GET", "/oauth/authorize"): _system("public", "none"),
-    ("HEAD", "/oauth/authorize"): _system("public", "none"),
-    ("POST", "/oauth/authorize"): _system("public", "none"),
-    ("POST", "/oauth/token"): _system("public", "none"),
-    ("POST", "/oauth/revoke"): _system("public", "none"),
-    ("POST", "/oauth/device_authorization"): _system("public", "none"),
-    ("GET", "/device"): _system("public", "none"),
-    ("HEAD", "/device"): _system("public", "none"),
-    ("POST", "/device"): _system("public", "none"),
-    ("GET", "/api/me/oauth/grants"): _any("owner", "none"),
-    ("HEAD", "/api/me/oauth/grants"): _any("owner", "none"),
-    ("POST", "/api/me/oauth/grants"): _any("owner", "none"),
-    ("DELETE", "/api/me/oauth/grants"): _any("owner", "none"),
+    ("GET", "/api/me/mcp/clients"): _any("owner", "none"),
+    ("HEAD", "/api/me/mcp/clients"): _any("owner", "none"),
+    ("POST", "/api/me/mcp/clients"): _any("owner", "none"),
+    ("DELETE", "/api/me/mcp/clients"): _any("owner", "none"),
+    ("POST", "/api/me/mcp/clients/approve"): _any("owner", "none"),
     # 계정 (설계 §8.4–§8.7). /admin/*·/api/admin/*는 admin 접근 수준(§9.1)이고, 설정 전용 조건은 핸들러가 404로 판정한다(api.accounts_routes).
     ("GET", "/setup"): _system("owner", "none"),
     ("HEAD", "/setup"): _system("owner", "none"),
@@ -1069,9 +1053,6 @@ ROUTE_POLICY: Mapping[RouteKey, RouteRule] = {
     ("HEAD", "/api/v1/feeds/items"): _system("owner", "none"),
     ("PATCH", "/api/v1/feeds/items"): _system("owner", "none"),
     ("POST", "/api/v1/feeds/items/{item_id}/ingest"): _system("owner", "write"),
-    ("GET", "/api/v1/me/oauth/grants"): _system("owner", "none"),
-    ("HEAD", "/api/v1/me/oauth/grants"): _system("owner", "none"),
-    ("DELETE", "/api/v1/me/oauth/grants"): _system("owner", "none"),
     ("GET", "/api/v1/support/bundles"): _system("owner", "none"),
     ("HEAD", "/api/v1/support/bundles"): _system("owner", "none"),
     ("POST", "/api/v1/support/bundles"): _system("owner", "none"),
@@ -1202,6 +1183,40 @@ def _split_origins(value: Any) -> tuple[str, ...]:
     return tuple(str(item).strip() for item in items if str(item).strip())
 
 
+def _parse_service_accounts(raw: Any) -> tuple[tuple[str, int, Literal["readonly", "write"]], ...]:
+    """Parse configured M2M `client_credentials` client-to-account mappings (`RD8`)."""
+    if raw is None or raw == "":
+        return ()
+    if isinstance(raw, str):
+        text = raw.strip()
+        if not text:
+            return ()
+        try:
+            loaded = json.loads(text)
+        except json.JSONDecodeError as exc:
+            raise ValueError(f"CLAIRE_OAUTH_SERVICE_ACCOUNTS must be valid JSON: {exc}") from exc
+    elif isinstance(raw, Mapping):
+        loaded = dict(raw)
+    else:
+        raise ValueError("CLAIRE_OAUTH_SERVICE_ACCOUNTS must be a JSON object or mapping")
+    if not isinstance(loaded, dict):
+        raise ValueError("CLAIRE_OAUTH_SERVICE_ACCOUNTS must be a JSON object mapping client_id -> {account_id, max_scope}")
+    items: list[tuple[str, int, Literal["readonly", "write"]]] = []
+    for raw_cid, spec in sorted(loaded.items(), key=lambda kv: str(kv[0])):
+        cid = str(raw_cid or "").strip()
+        if not cid or not isinstance(spec, Mapping):
+            raise ValueError("Each CLAIRE_OAUTH_SERVICE_ACCOUNTS entry must map non-empty client_id to an object")
+        raw_acct = spec.get("account_id")
+        if isinstance(raw_acct, bool) or not isinstance(raw_acct, int) or raw_acct < 1:
+            raise ValueError(f"Service account mapping for {cid!r} requires positive integer account_id")
+        raw_scope = str(spec.get("max_scope", "readonly")).strip().lower()
+        if raw_scope not in {"readonly", "write"}:
+            raise ValueError(f"Service account mapping for {cid!r} max_scope must be 'readonly' or 'write'")
+        scope_lit: Literal["readonly", "write"] = "write" if raw_scope == "write" else "readonly"
+        items.append((cid, int(raw_acct), scope_lit))
+    return tuple(items)
+
+
 @dataclass(frozen=True, slots=True)
 class WebRuntimeConfig:
     environment: Literal["development", "production"]
@@ -1218,15 +1233,28 @@ class WebRuntimeConfig:
     trusted_proxies: tuple[ipaddress.IPv4Network | ipaddress.IPv6Network, ...] = ()
     # 역할 호스트(§5.1). ``from_settings``가 ``HostRoles.from_settings``로 검증해 채운다. None이면 app만 있는 것으로 본다.
     host_roles: HostRoles | None = None
+    # OAuth 2.1 Resource Server settings (`RC1`, RAUTHY_AUTH_CUTOVER_DESIGN.md §4).
+    oauth_issuer: str = ""
+    oauth_jwks_uri: str = ""
+    oauth_require_at_jwt_typ: bool = True
+    oauth_trusted_write_clients: frozenset[str] = frozenset()
+    oauth_service_accounts: tuple[tuple[str, int, Literal["readonly", "write"]], ...] = ()
+    # OIDC-only D2 cutover and bootstrap admin settings (`RC3`).
+    auth_oidc_only: bool = False
+    admin_bootstrap_claim: str = "groups"
+    admin_bootstrap_group: str = "claire-admins"
 
     @classmethod
     def from_settings(cls, settings: Any) -> WebRuntimeConfig:
+        from .resource_server import validate_oauth_url
+
         raw_environment = str(_setting(settings, "environment"))
         environment = raw_environment.strip().lower()
         if raw_environment != environment:
             raise ValueError("CLAIRE_ENVIRONMENT must use its canonical lowercase value")
         if environment not in {"development", "production"}:
             raise ValueError("CLAIRE_ENVIRONMENT must be development or production")
+        env_lit: Literal["development", "production"] = "production" if environment == "production" else "development"
 
         raw_pub = getattr(settings, "public_url", None)
         if not raw_pub:
@@ -1272,8 +1300,20 @@ class WebRuntimeConfig:
             settings, environment=environment, app_authority=authority
         )
 
+        raw_oauth_issuer = str(getattr(settings, "oauth_issuer", "") or "").strip()
+        oauth_issuer = validate_oauth_url(raw_oauth_issuer, environment=env_lit, label="CLAIRE_OAUTH_ISSUER") if raw_oauth_issuer else ""
+        raw_oauth_jwks_uri = str(getattr(settings, "oauth_jwks_uri", "") or "").strip()
+        oauth_jwks_uri = validate_oauth_url(raw_oauth_jwks_uri, environment=env_lit, label="CLAIRE_OAUTH_JWKS_URI") if raw_oauth_jwks_uri else ""
+        raw_require_typ = getattr(settings, "oauth_require_at_jwt_typ", True)
+        oauth_require_typ = True if raw_require_typ is None else bool(raw_require_typ)
+        trusted_clients = frozenset(_split_origins(getattr(settings, "oauth_trusted_write_clients", "") or ""))
+        service_accounts = _parse_service_accounts(getattr(settings, "oauth_service_accounts", "") or "")
+        auth_oidc_only = bool(getattr(settings, "auth_oidc_only", False))
+        admin_bootstrap_claim = str(getattr(settings, "admin_bootstrap_claim", "groups") or "").strip() or "groups"
+        admin_bootstrap_group = str(getattr(settings, "admin_bootstrap_group", "claire-admins") or "").strip() or "claire-admins"
+
         return cls(
-            environment=environment,
+            environment=env_lit,
             public_origin=public_origin,
             expected_authority=authority,
             cors_allowed_origins=frozenset(origins),
@@ -1284,6 +1324,14 @@ class WebRuntimeConfig:
             data_dir=data_dir,
             trusted_proxies=trusted_proxies,
             host_roles=host_roles,
+            oauth_issuer=oauth_issuer,
+            oauth_jwks_uri=oauth_jwks_uri,
+            oauth_require_at_jwt_typ=oauth_require_typ,
+            oauth_trusted_write_clients=trusted_clients,
+            oauth_service_accounts=service_accounts,
+            auth_oidc_only=auth_oidc_only,
+            admin_bootstrap_claim=admin_bootstrap_claim,
+            admin_bootstrap_group=admin_bootstrap_group,
         )
 
 
@@ -1376,53 +1424,6 @@ LEGACY_SESSION_COOKIE_NAME = "claire_session"
 # P3 G9에서 True로 바뀌며 운영 환경 과도기 폴백이 완전히 제거된다(§5.2, §17.2).
 LEGACY_COOKIE_FALLBACK_REMOVED = True
 _SESSION_COOKIE_NAMES = (SESSION_COOKIE_NAME, LEGACY_SESSION_COOKIE_NAME)
-OAUTH_TX_COOKIE_NAME = "__Host-claire_oauth_tx"
-LEGACY_OAUTH_TX_COOKIE_NAME = "claire_oauth_tx"
-
-
-def oauth_tx_cookie_name(config: WebRuntimeConfig) -> str:
-    return OAUTH_TX_COOKIE_NAME if config.secure_cookie else LEGACY_OAUTH_TX_COOKIE_NAME
-
-
-def set_oauth_tx_cookie(
-    response: Response,
-    config: WebRuntimeConfig,
-    tx_id: str,
-    *,
-    max_age: int = 600,
-) -> None:
-    response.set_cookie(
-        oauth_tx_cookie_name(config),
-        tx_id,
-        max_age=max_age,
-        path="/",
-        secure=config.secure_cookie,
-        httponly=True,
-        samesite="lax",
-    )
-
-
-def clear_oauth_tx_cookie(response: Response, config: WebRuntimeConfig) -> None:
-    _delete_cookie(response, oauth_tx_cookie_name(config), config)
-    if config.secure_cookie:
-        _delete_cookie(response, LEGACY_OAUTH_TX_COOKIE_NAME, config)
-
-
-def read_oauth_tx_cookie(scope: Scope) -> str | None:
-    """Read the opaque OAuth login transaction cookie with __Host- priority and single-occurrence enforcement."""
-    values = _raw_headers(scope, b"cookie")
-    if not values:
-        return None
-    decoded = [value.decode("latin-1") for value in values]
-    host_count = _cookie_occurrences(decoded, OAUTH_TX_COOKIE_NAME)
-    if host_count == 1:
-        return _cookie_value(decoded, OAUTH_TX_COOKIE_NAME)
-    if host_count > 1:
-        return None
-    legacy_count = _cookie_occurrences(decoded, LEGACY_OAUTH_TX_COOKIE_NAME)
-    if legacy_count != 1:
-        return None
-    return _cookie_value(decoded, LEGACY_OAUTH_TX_COOKIE_NAME)
 
 
 def session_cookie_name(config: WebRuntimeConfig) -> str:
@@ -1460,11 +1461,8 @@ def clear_session_cookie(
     response: Response,
     config: WebRuntimeConfig,
 ) -> None:
-    """세션 쿠키를 지운다. 운영 환경은 ``__Host-``와 과도기의 host-only ``claire_session``을 함께 지운다."""
+    """Clear the configured session cookie."""
     _delete_cookie(response, session_cookie_name(config), config)
-    if config.secure_cookie:
-        # TODO(P3 G9): 과도기 폴백을 없앨 때 이 삭제도 없앤다.
-        _delete_cookie(response, LEGACY_SESSION_COOKIE_NAME, config)
 
 
 def _set_cookie_headers(response: Response) -> list[bytes]:
@@ -1481,12 +1479,6 @@ def _clear_session_cookie_headers(config: WebRuntimeConfig) -> list[bytes]:
     response = Response()
     clear_session_cookie(response, config)
     return _set_cookie_headers(response)
-
-
-def _clear_legacy_session_cookie_header(config: WebRuntimeConfig) -> bytes:
-    response = Response()
-    _delete_cookie(response, LEGACY_SESSION_COOKIE_NAME, config)
-    return _set_cookie_headers(response)[0]
 
 
 def _sets_session_cookie(headers: list[tuple[bytes, bytes]]) -> bool:
@@ -1532,14 +1524,8 @@ def _cookie_value(decoded: list[str], name: str) -> str | None:
     return morsel.value if morsel is not None else None
 
 
-def _read_session_cookies(scope: Scope) -> _SessionCookieRead:
-    """세션 쿠키 판독의 단일 지점(§5.2 쿠키 토싱 방어, S11).
-
-    - ``__Host-claire_session``이 정확히 1개면 그것만 본다. 함께 온 ``claire_session``(서브도메인이 ``Domain=.{site}``로 심었을 수 있다)은 완전히 무시한다. 중복으로 보거나 승격하지 않는다.
-    - ``__Host-claire_session``이 2개 이상이면 무효 자격이다.
-    - ``__Host-claire_session``이 없을 때만 ``claire_session``을 본다. 정확히 1개여야 하고, 2개 이상이면 무효 자격이다.
-      development에서는 이것이 정상 경로이고, 운영 환경에서는 과도기 폴백이다.
-    """
+def _read_session_cookies(scope: Scope, *, secure_cookie: bool = False) -> _SessionCookieRead:
+    """Read session cookie with S11 cookie-tossing protection and G9 production __Host- enforcement."""
     values = _raw_headers(scope, b"cookie")
     if not values:
         return _SessionCookieRead(False, None)
@@ -1549,7 +1535,8 @@ def _read_session_cookies(scope: Scope) -> _SessionCookieRead:
         return _SessionCookieRead(True, _cookie_value(decoded, SESSION_COOKIE_NAME))
     if host_count > 1:
         return _SessionCookieRead(True, None)
-    # TODO(P3 G9): 운영 환경의 ``claire_session`` 과도기 폴백을 없앤다(이 분기와 재발급·삭제 헤더).
+    if secure_cookie:
+        return _SessionCookieRead(False, None)
     legacy_count = _cookie_occurrences(decoded, LEGACY_SESSION_COOKIE_NAME)
     if legacy_count == 0:
         return _SessionCookieRead(False, None)
@@ -1558,9 +1545,9 @@ def _read_session_cookies(scope: Scope) -> _SessionCookieRead:
     return _SessionCookieRead(True, _cookie_value(decoded, LEGACY_SESSION_COOKIE_NAME), legacy=True)
 
 
-def read_session_cookie(scope: Scope) -> tuple[bool, str | None]:
-    """``(쿠키가 있었는지, 검증할 토큰)``. 규칙은 ``_read_session_cookies``. 세션 쿠키를 직접 읽는 코드는 모두 이 함수를 쓴다."""
-    result = _read_session_cookies(scope)
+def read_session_cookie(scope: Scope, *, secure_cookie: bool = False) -> tuple[bool, str | None]:
+    """Return (present, token) for the active session cookie policy."""
+    result = _read_session_cookies(scope, secure_cookie=secure_cookie)
     return result.present, result.token
 
 
@@ -1577,6 +1564,9 @@ class _Credential:
     locale: str | None = None
     # accounts.entity_language of the bound account. None for the environment token credential.
     entity_language: str | None = None
+    actor_id: str | None = None
+    client_id: str | None = None
+    write_approval_pending: bool = False
 
     def principal(self, channel: Literal["cookie", "bearer", "x-session"]) -> Principal:
         return Principal(
@@ -1591,6 +1581,9 @@ class _Credential:
             ),
             locale=self.locale,  # type: ignore[arg-type]  # AccountStore returns 'en', 'ko' or None
             entity_language=self.entity_language,
+            actor_id=self.actor_id,
+            client_id=self.client_id,
+            write_approval_pending=self.write_approval_pending,
         )
 
 
@@ -1646,7 +1639,7 @@ async def _validate_session(config: WebRuntimeConfig, token: str) -> _Credential
 
 async def resolve_optional_session_principal(config: WebRuntimeConfig, scope: Scope) -> Principal | None:
     """Resolve an optional browser session Principal from ``scope`` using S11 cookie-tossing protection. Returns None when no valid session cookie is present."""
-    cookie_present, cookie_token = read_session_cookie(scope)
+    cookie_present, cookie_token = read_session_cookie(scope, secure_cookie=config.secure_cookie)
     if not cookie_present or not cookie_token:
         return None
     if not Path(config.db_file).is_file():
@@ -1655,6 +1648,92 @@ async def resolve_optional_session_principal(config: WebRuntimeConfig, scope: Sc
     if credential is None:
         return None
     return credential.principal("cookie")
+
+
+async def _validate_resource_server_jwt(
+    config: WebRuntimeConfig,
+    verifier: ResourceServerVerifier,
+    token: str,
+) -> tuple[_Credential | None, ResourceTokenError | None]:
+    """Verify an external authorization server Bearer JWT and bind its local Claire account + Issue #1738 policy."""
+    from ..store import auth_db, authorized_mcp_clients
+    from .resource_server import ResourceTokenError
+
+    try:
+        verified = await verifier.verify_access_token(token)
+    except ResourceTokenError as exc:
+        return None, exc
+
+    def _bind() -> tuple[_Credential | None, ResourceTokenError | None]:
+        account_id: int | None = None
+        requested_scope = verified.requested_scope
+        data_dir = config.data_dir or (Path(config.db_file).parent if config.db_file else None)
+        if verified.sub is not None and data_dir is not None:
+            auth_file = auth_db.auth_db_path(data_dir)
+            if auth_file.is_file():
+                aconn = auth_db.connect_auth_db(auth_file)
+                try:
+                    identity = auth_db.find_account_identity(aconn, iss=verified.iss, sub=verified.sub)
+                    if identity is None:
+                        identity = auth_db.find_account_identity(aconn, iss=f"{verified.iss}/", sub=verified.sub)
+                    if identity is not None:
+                        account_id = identity.account_id
+                finally:
+                    aconn.close()
+
+        if account_id is None:
+            for mapped_cid, mapped_acct, max_scope in config.oauth_service_accounts:
+                if mapped_cid == verified.client_id:
+                    account_id = mapped_acct
+                    if max_scope == "readonly" and requested_scope == "write":
+                        requested_scope = "readonly"
+                    break
+
+        if account_id is None:
+            return None, ResourceTokenError("invalid_token", "Unknown account identity", status_code=401)
+        if not config.db_file or not Path(config.db_file).is_file():
+            return None, ResourceTokenError("invalid_token", "Account store unavailable", status_code=401)
+
+        conn = dbm.connect_existing(config.db_file)
+        try:
+            bound = _bind_account(
+                conn,
+                scope=requested_scope,
+                account_id=account_id,
+                credential_id=f"rs:{verified.client_id}",
+                authenticated_at=None,
+            )
+            if bound is None:
+                return None, ResourceTokenError("invalid_token", "Account is unavailable", status_code=401)
+            decision = authorized_mcp_clients.record_or_check_client(
+                conn,
+                account_id=bound.account_id,
+                client_id=verified.client_id,
+                display_name=verified.display_name,
+                requested_write=(requested_scope == "write"),
+                trusted_write=(verified.client_id in config.oauth_trusted_write_clients),
+            )
+            if decision.revoked:
+                return None, ResourceTokenError("invalid_token", "Client access has been revoked", status_code=401)
+            return (
+                _Credential(
+                    scope=decision.effective_scope,
+                    account_id=bound.account_id,
+                    server_role=bound.server_role,
+                    credential_id=bound.credential_id,
+                    authenticated_at=None,
+                    locale=bound.locale,
+                    entity_language=bound.entity_language,
+                    actor_id=verified.actor_id,
+                    client_id=verified.client_id,
+                    write_approval_pending=decision.write_approval_pending,
+                ),
+                None,
+            )
+        finally:
+            conn.close()
+
+    return await asyncio.to_thread(_bind)
 
 
 async def _validate_oauth_token(config: WebRuntimeConfig, token: str) -> _Credential | None:
@@ -2015,16 +2094,25 @@ def _mcp_auth_error_response(
     error: str = "invalid_token",
     description: str = "Authentication required",
     resource_metadata: str | None = None,
+    *,
+    scope: str | None = None,
+    extra: Mapping[str, Any] | None = None,
 ) -> Response:
-    body = json.dumps({"error": error, "error_description": description}).encode("utf-8")
+    payload: dict[str, Any] = {"error": error, "error_description": description}
+    if extra:
+        payload.update(extra)
+    body = json.dumps(payload).encode("utf-8")
     meta_param = f', resource_metadata="{resource_metadata}"' if resource_metadata else ""
-    www_auth = f'Bearer error="{error}", error_description="{description}"{meta_param}'
+    scope_param = f', scope="{scope}"' if scope else ""
+    www_auth = f'Bearer error="{error}", error_description="{description}"{meta_param}{scope_param}'
     return Response(
         content=body,
         status_code=status_code,
         media_type="application/json",
         headers={
             "WWW-Authenticate": www_auth,
+            "Cache-Control": "no-store",
+            "Vary": "Authorization, Cookie",
             "Content-Length": str(len(body)),
         },
     )
@@ -2036,11 +2124,27 @@ class AuthenticationMiddleware:
         app: ASGIApp,
         config: WebRuntimeConfig,
         namespace_directory: NamespaceDirectory | None = None,
+        resource_verifier: ResourceServerVerifier | None = None,
     ) -> None:
         self.app = app
         self.config = config
         # 모드(§4)를 읽는다. 없으면 싱글 모드다(DB 없는 단위 시험).
         self.namespace_directory = namespace_directory
+        if resource_verifier is not None:
+            self._resource_verifier: ResourceServerVerifier | None = resource_verifier
+        elif config.oauth_issuer:
+            from .resource_server import ResourceServerVerifier
+
+            origin = config.public_origin.rstrip("/")
+            self._resource_verifier = ResourceServerVerifier(
+                issuer=config.oauth_issuer,
+                expected_audiences=frozenset({f"{origin}/mcp", origin}),
+                environment=config.environment,
+                jwks_uri=config.oauth_jwks_uri,
+                require_at_jwt_typ=config.oauth_require_at_jwt_typ,
+            )
+        else:
+            self._resource_verifier = None
 
     def _mode(self) -> ServerMode:
         if self.namespace_directory is None:
@@ -2078,11 +2182,19 @@ class AuthenticationMiddleware:
         error: str = "invalid_token",
         description: str = "Authentication required",
         resource_metadata: str | None = None,
+        *,
+        required_scope: str | None = None,
+        extra: Mapping[str, Any] | None = None,
     ) -> None:
         self._record_mcp_auth_failure(status_code, error, description)
         await _send_response(
             _mcp_auth_error_response(
-                status_code, error, description, resource_metadata=resource_metadata
+                status_code,
+                error,
+                description,
+                resource_metadata=resource_metadata,
+                scope=required_scope,
+                extra=extra,
             ),
             scope,
             receive,
@@ -2172,7 +2284,7 @@ class AuthenticationMiddleware:
         )
 
         authorization_present, bearer = _parse_bearer(scope)
-        session_cookie = _read_session_cookies(scope)
+        session_cookie = _read_session_cookies(scope, secure_cookie=self.config.secure_cookie)
         cookie_present, cookie_token = session_cookie.present, session_cookie.token
         x_session_present = bool(x_session_token)
 
@@ -2247,14 +2359,36 @@ class AuthenticationMiddleware:
         auth_scope: AuthScope | None = None
         auth_channel: str | None = None
         credential: _Credential | None = None
+        jwt_error: ResourceTokenError | None = None
         cookie_invalid_or_expired = False
 
         if bearer is not None:
-            credential = await _validate_oauth_token(self.config, bearer)
-            if credential is None and origin_kind != "cross":
-                credential = await _validate_session(self.config, bearer)
+            if self._resource_verifier is not None:
+                if bearer.count(".") == 2:
+                    credential, jwt_error = await _validate_resource_server_jwt(
+                        self.config, self._resource_verifier, bearer
+                    )
+                elif origin_kind != "cross":
+                    credential = await _validate_session(self.config, bearer)
+            else:
+                credential = await _validate_oauth_token(self.config, bearer)
+                if credential is None and origin_kind != "cross":
+                    credential = await _validate_session(self.config, bearer)
             if credential is not None:
                 auth_scope, auth_channel = credential.scope, "bearer"
+            elif jwt_error is not None and (path == "/mcp" or path.startswith("/api/v1/") or jwt_error.status_code == 403):
+                res_meta = f"{self.config.public_origin.rstrip('/')}/.well-known/oauth-protected-resource"
+                await self._send_mcp_error(
+                    scope,
+                    receive,
+                    send,
+                    jwt_error.status_code,
+                    jwt_error.error,
+                    jwt_error.description,
+                    resource_metadata=res_meta,
+                    required_scope=jwt_error.required_scope,
+                )
+                return
 
         if origin_kind == "cross" and auth_channel != "bearer":
             if path == "/mcp":
@@ -2370,14 +2504,51 @@ class AuthenticationMiddleware:
                 return
             if (
                 credential is not None
+                and auth_channel == "bearer"
+                and credential.write_approval_pending
+                and access == "write"
+            ):
+                res_meta = f"{self.config.public_origin.rstrip('/')}/.well-known/oauth-protected-resource"
+                www_auth = f'Bearer error="insufficient_scope", error_description="Third-party MCP client write access requires user approval", resource_metadata="{res_meta}", scope="write"'
+                await _send_response(
+                    JSONResponse(
+                        {
+                            "error": "client_write_approval_required",
+                            "required_scope": "write",
+                            "client_id": credential.client_id or "",
+                            "approve_url": "/account/mcp",
+                        },
+                        status_code=403,
+                        headers={
+                            "WWW-Authenticate": www_auth,
+                            "Cache-Control": "no-store",
+                            "Vary": "Authorization, Cookie",
+                        },
+                    ),
+                    scope,
+                    receive,
+                    send,
+                )
+                return
+            if (
+                credential is not None
                 and auth_scope in ("readonly", "write")
                 and access in ("write", "owner")
                 and rule.capability != kb_access.NO_KB
                 and not (isinstance(parsed, ParsedPrefix) and parsed.username is not None)
             ):
                 # SHARED_KNOWLEDGE_BASES_AND_THEMES_DESIGN.md Section 6.6 and namespace design Section 9.2: on a route that acts on a knowledge base, a credential of an account whose scope is too small gets 403. Under ``/@{u}/`` the namespace can be of another account, so the answer stays the 404 that hides it. Account and console routes keep the 404.
+                headers_403: dict[str, str] = {"Cache-Control": "no-store", "Vary": "Authorization, Cookie"}
+                if auth_channel == "bearer":
+                    res_meta = f"{self.config.public_origin.rstrip('/')}/.well-known/oauth-protected-resource"
+                    req_scope = minimum_scope(rule)
+                    headers_403["WWW-Authenticate"] = f'Bearer error="insufficient_scope", resource_metadata="{res_meta}", scope="{req_scope}"'
                 await _send_response(
-                    JSONResponse({"error": "scope_insufficient", "scope": auth_scope, "required": minimum_scope(rule)}, status_code=403),
+                    JSONResponse(
+                        {"error": "scope_insufficient", "scope": auth_scope, "required": minimum_scope(rule)},
+                        status_code=403,
+                        headers=headers_403,
+                    ),
                     scope,
                     receive,
                     send,
@@ -2413,9 +2584,6 @@ class AuthenticationMiddleware:
                 return
         if auth_channel == "cookie" and cookie_token:
             refreshed_cookies = [_session_cookie_header(self.config, cookie_token)]
-            if session_cookie.legacy and self.config.secure_cookie:
-                # TODO(P3 G9): 과도기 폴백. 옛 이름으로 검증된 세션을 ``__Host-``로 재발급하고 host-only ``claire_session``을 지운다(§5.2).
-                refreshed_cookies.append(_clear_legacy_session_cookie_header(self.config))
 
             async def refresh_cookie_send(message: Message) -> None:
                 if message["type"] == "http.response.start":
@@ -2527,6 +2695,7 @@ class SafeAccessLogMiddleware:
                 route_rule = lookup_route_rule(str(scope.get("method", "")), policy_path)
                 if route_rule is None or route_rule.access != "public":
                     add_header(b"cache-control", b"no-store")
+                    add_header(b"vary", b"Authorization, Cookie")
                 csp_val = self._default_csp_header_value if (300 <= status < 400 and state.get(NAMESPACE_STATE_KEY) is None) else self._csp_for(state)
                 if is_presentation_route:
                     csp_val = csp_val.replace(b"frame-ancestors 'none'", b"frame-ancestors 'self'")
@@ -2587,6 +2756,7 @@ def wrap_web_app(
     legacy_hosts: LegacyHostDirectory | None = None,
     namespace_directory: NamespaceDirectory | None = None,
     secret_service: Any | None = None,
+    resource_verifier: ResourceServerVerifier | None = None,
 ) -> ASGIApp:
     """Starlette 앱 바깥에 보안 경계를 조립한다(§6.7).
 
@@ -2619,7 +2789,7 @@ def wrap_web_app(
     from .i18n_middleware import I18nMiddleware
 
     secured = I18nMiddleware(secured, default_lang=str(getattr(settings, "ui_lang", "") or ""))
-    secured = AuthenticationMiddleware(secured, config, namespace_directory=directory)
+    secured = AuthenticationMiddleware(secured, config, namespace_directory=directory, resource_verifier=resource_verifier)
     secured = ErrorBoundaryMiddleware(secured)
     secured = BodyLimitMiddleware(secured)
     secured = CORSPolicyMiddleware(secured, config)

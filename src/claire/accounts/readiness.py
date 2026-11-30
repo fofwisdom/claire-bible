@@ -157,6 +157,7 @@ def check_readiness(conn: sqlite3.Connection, settings: Any) -> ReadinessReport:
         has_username = False
 
     has_password = False
+    has_identity = False
     data_dir = getattr(settings, "data_dir", None)
     if data_dir:
         auth_path = auth_db.auth_db_path(Path(data_dir))
@@ -164,10 +165,11 @@ def check_readiness(conn: sqlite3.Connection, settings: Any) -> ReadinessReport:
             auth_conn = auth_db.connect_auth_db(auth_path)
             try:
                 has_password = auth_db.has_password(auth_conn, accounts_store.ADMIN_ACCOUNT_ID)
+                has_identity = bool(auth_db.list_account_identities(auth_conn, account_id=accounts_store.ADMIN_ACCOUNT_ID))
             finally:
                 auth_conn.close()
 
-    g7_passed = bool(has_username and has_password)
+    g7_passed = bool(has_username and (has_password or has_identity))
     if g7_passed:
         g7_detail = t("console.readiness.network.g7.ok", username=admin.username if admin else "")
     elif not has_username:

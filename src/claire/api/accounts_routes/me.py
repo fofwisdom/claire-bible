@@ -58,7 +58,7 @@ def me_payload(ctx: AccountsContext, principal: Principal) -> dict[str, Any]:
     auth = open_auth_db(ctx)
     try:
         account = accounts_store.AccountStore(conn).get(principal.account_id)
-        has_pw = auth_db.has_password(auth, account.id)
+        has_pw = False if ctx.config.auth_oidc_only else auth_db.has_password(auth, account.id)
     finally:
         auth.close()
         conn.close()
@@ -244,6 +244,8 @@ def perform_password_change(
     new_password: str,
     ip: str,
 ) -> PasswordChangeOutcome:
+    if ctx.config.auth_oidc_only:
+        return PasswordChangeOutcome("managed")
     conn = open_db(ctx)
     auth = open_auth_db(ctx)
     try:
@@ -384,7 +386,7 @@ def routes(ctx: AccountsContext) -> list[Route]:
             locale = parse_explicit_locale(raw_locale)
         except InvalidLocale:
             return json_error(400, "invalid_locale")
-        await asyncio.to_thread(update_locale_for_session, ctx, cookie_session_token(request), locale)
+        await asyncio.to_thread(update_locale_for_session, ctx, cookie_session_token(request, secure_cookie=ctx.config.secure_cookie), locale)
         cookie_carrier = Response()
         effective = apply_locale_choice(ctx, request, cookie_carrier, locale)
         if return_path is not None:
@@ -399,6 +401,8 @@ def routes(ctx: AccountsContext) -> list[Route]:
         denied = require_recent_auth(principal)
         if denied is not None:
             return denied
+        if ctx.config.auth_oidc_only:
+            return json_error(409, "password_managed_by_idp")
         body = await read_json_body(request)
         if not set(body) <= {"current_password", "new_password"} or "new_password" not in body:
             return json_error(400, "invalid_request")
@@ -412,7 +416,7 @@ def routes(ctx: AccountsContext) -> list[Route]:
             perform_password_change,
             ctx,
             account_id=principal.account_id,
-            keep_token=request_session_token(request, principal),
+            keep_token=request_session_token(request, principal, secure_cookie=ctx.config.secure_cookie),
             current_password=current,
             new_password=new,
             ip=client_ip(request, ctx),

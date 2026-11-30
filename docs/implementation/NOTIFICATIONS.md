@@ -18,7 +18,7 @@ A notification tells one account that a linkage request waits, and gives the ent
 | Bell of the application bar, `/account/notifications`, service worker | Implemented (Section 6) |
 | Events that the design does not cover | Not implemented (design Section 5, last table) |
 
-Not in this function: the Telegram messages of `src/claire/ops/notify.py` and `src/claire/api/oauth.py` (they stay as they are), and the notifications of an outside Mastodon account in the syndication client.
+Not in this function: the Telegram messages of `src/claire/ops/notify.py` (they stay as they are), and the notifications of an outside Mastodon account in the syndication client.
 
 ## 2. Files
 

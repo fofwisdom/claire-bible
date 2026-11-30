@@ -78,68 +78,6 @@ _OAUTH_PROTOCOL_SPECS: tuple[_ProtocolRouteSpec, ...] = (
         summary="Get OAuth 2.1 protected resource metadata",
         description="Return RFC 9728 protected resource metadata for MCP and /api/v1/* endpoints.",
     ),
-    _ProtocolRouteSpec(
-        method="GET",
-        path="/.well-known/oauth-authorization-server",
-        operation_id="oauth_authorization_server_metadata",
-        summary="Get OAuth 2.1 authorization server metadata",
-        description="Return RFC 8414 authorization server endpoints, supported scopes, and PKCE S256 capabilities.",
-    ),
-    _ProtocolRouteSpec(
-        method="POST",
-        path="/oauth/register",
-        operation_id="oauth_register_client",
-        summary="Register OAuth 2.1 dynamic client",
-        description="Register a public or confidential OAuth 2.1 client under RFC 7591.",
-        request_content_type="application/json",
-        request_description="Dynamic client registration metadata including client_name and redirect_uris.",
-        response_status=201,
-    ),
-    _ProtocolRouteSpec(
-        method="GET",
-        path="/oauth/authorize",
-        operation_id="oauth_authorize_start",
-        summary="Start OAuth 2.1 PKCE authorization",
-        description="Validate PKCE S256 authorization code parameters and present user consent or redirect with code.",
-        query_params=(
-            ("response_type", True, "Must be 'code'."),
-            ("client_id", True, "Registered OAuth 2.1 client identifier."),
-            ("redirect_uri", True, "Registered callback URI."),
-            ("code_challenge", True, "Base64url SHA-256 PKCE code challenge."),
-            ("code_challenge_method", True, "Must be 'S256'."),
-            ("scope", False, "Space-separated scopes: readonly or write."),
-            ("state", False, "Opaque CSRF protection state value."),
-        ),
-        response_status=200,
-        response_media_type="text/html",
-    ),
-    _ProtocolRouteSpec(
-        method="POST",
-        path="/oauth/token",
-        operation_id="oauth_exchange_token",
-        summary="Exchange authorization code or refresh token",
-        description="Issue Bearer access and refresh tokens via authorization_code (PKCE S256), refresh_token, device_code, or token-exchange.",
-        request_content_type="application/x-www-form-urlencoded",
-        request_description="OAuth 2.1 token grant parameters.",
-    ),
-    _ProtocolRouteSpec(
-        method="POST",
-        path="/oauth/revoke",
-        operation_id="oauth_revoke_token",
-        summary="Revoke OAuth 2.1 access or refresh token",
-        description="Revoke an issued access or refresh token under RFC 7009.",
-        request_content_type="application/x-www-form-urlencoded",
-        request_description="Token revocation payload containing token and optional token_type_hint.",
-    ),
-    _ProtocolRouteSpec(
-        method="POST",
-        path="/oauth/device_authorization",
-        operation_id="oauth_device_authorization",
-        summary="Start OAuth 2.1 device authorization grant",
-        description="Issue device_code and user_code under RFC 8628 for headless CLI or device clients.",
-        request_content_type="application/x-www-form-urlencoded",
-        request_description="Device authorization parameters including client_id and optional scope.",
-    ),
 )
 
 _ACCOUNT_HTML_PATHS: frozenset[str] = frozenset(
@@ -154,7 +92,6 @@ _ACCOUNT_HTML_PATHS: frozenset[str] = frozenset(
         "/support/pipeline",
         "/directory",
         "/accounts",
-        "/device",
         "/reference",
         "/openapi.yaml",
         "/health",
@@ -208,7 +145,6 @@ _ACCOUNT_EXCLUDED_PREFIXES: tuple[str, ...] = (
     "/invite/",
     "/auth/",
     "/.well-known/",
-    "/oauth/",
     "/openapi/",
 )
 
@@ -654,7 +590,7 @@ def render_reference_html(
         },
         "oauth2RedirectUri": resolved_redirect,
         "authentication": {
-            "preferredSecurityScheme": "OAuth2",
+            "preferredSecurityScheme": "BearerAuth",
         },
         "servers": [
             {

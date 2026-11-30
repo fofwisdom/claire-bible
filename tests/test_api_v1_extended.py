@@ -528,19 +528,10 @@ def test_oauth_grants_support_bundles_and_full_openapi_parity(ext_world: _ExtWor
     srv_bid = r_srv_bundle.json()["bundle"]["bundle_id"]
     assert ext_world.client.delete(f"/api/v1/support/bundles/{srv_bid}", headers=_cookie(ext_world.admin_session)).status_code == 200
 
-    # OAuth grants list & revoke.
+    # Retired Claire OAuth grants route returns 404.
     ext_world.client.cookies.clear()
-    r_grants = ext_world.client.get("/api/v1/me/oauth/grants", headers=_cookie(ext_world.alice_session))
-    assert r_grants.status_code == 200
-    grants = r_grants.json()["items"]
-    assert len(grants) == 2
-
-    r_revoke = ext_world.client.delete(
-        f"/api/v1/me/oauth/grants?grant_id={grants[0]['grant_id']}",
-        headers=_cookie(ext_world.alice_session),
-    )
-    assert r_revoke.status_code == 200
-    assert r_revoke.json()["revoked"] >= 1
+    assert ext_world.client.get("/api/v1/me/oauth/grants", headers=_cookie(ext_world.alice_session)).status_code == 404
+    assert ext_world.client.delete("/api/v1/me/oauth/grants?all=1", headers=_cookie(ext_world.alice_session)).status_code == 404
 
     # Verify full OpenAPI 3.1 parity across all API-1/2/3 routes + system PyYAML validity.
     spec = generate_v1_openapi_spec()

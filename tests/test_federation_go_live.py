@@ -281,7 +281,7 @@ def test_e2e_each_fault_of_the_edge_gives_the_code_of_the_party_that_answered(tm
             to_upstream("/ap/themes", "claire"),
             waf_refuses_activity_json,
             cdn_block_profile,
-            to_upstream("/.well-known/oauth-authorization-server", "sidecar"),
+            to_upstream("/.well-known/oauth-protected-resource", "sidecar"),
         ]
         heartbeat = start_sidecar()
         items = report()
@@ -289,7 +289,7 @@ def test_e2e_each_fault_of_the_edge_gives_the_code_of_the_party_that_answered(tm
         # The same faults show in the checks of the documents: the server actor on a changed path, and a collection that Claire answers.
         assert (items["GF14"]["code"], items["GF16"]["code"], items["GF16"]["values"]["path"]) == ("server_actor_failed", "answered_by_claire", "/ap/themes")
         assert (items["GF6"]["code"], items["GF6"]["values"]["via_cdn"]) == ("cdn_challenge", "cloudflare")
-        assert (items["GF7"]["code"], items["GF7"]["values"]["path"]) == ("answered_by_sidecar", "/.well-known/oauth-authorization-server")
+        assert (items["GF7"]["code"], items["GF7"]["values"]["path"]) == ("answered_by_sidecar", "/.well-known/oauth-protected-resource")
         # The marker header alone shows no fault for a removed prefix: the path that the sidecar got does.
         assert (items["GF8"]["code"], items["GF8"]["values"]["received"], items["GF8"]["values"]["paths"]) == ("path_changed", "/actors/server", "/ap/actors/server, /ap/themes")
         # The signed request has the media type of a delivery, so the WAF rule shows in the check.

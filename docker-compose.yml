@@ -164,3 +164,27 @@ services:
         bind:
           create_host_path: false
     stop_grace_period: 20s
+
+  # Rauthy OIDC / OAuth 2.1 Authorization Server sidecar (embedded Hiqlite, no PostgreSQL).
+  # Enabled via Compose profile "auth" when CB_RAUTHY=1; never receives Claire's .env secrets.
+  rauthy:
+    profiles: ["auth"]
+    image: "${CB_RAUTHY_IMAGE:-ghcr.io/sebadob/rauthy}:${CB_RAUTHY_TAG:-0.37.2}"
+    restart: unless-stopped
+    user: "${CB_UID:-1000}:${CB_GID:-1000}"
+    command: ["serve", "-c", "/app/config/config.toml", "-s", "/app/config/secrets.toml"]
+    environment:
+      TZ: "${TZ:-Asia/Seoul}"
+    volumes:
+      - type: bind
+        source: "${CB_DATA_DIR:-./data}/rauthy"
+        target: /app/data
+        bind:
+          create_host_path: false
+      - type: bind
+        source: "${CB_DATA_DIR:-./data}/auth/rauthy"
+        target: /app/config
+        read_only: true
+        bind:
+          create_host_path: false
+    stop_grace_period: 20s

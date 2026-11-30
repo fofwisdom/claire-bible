@@ -254,6 +254,13 @@ def require_mcp_write_scope(principal: Principal | None = None) -> dict[str, str
     resolved = principal if principal is not None else current_principal.get()
     if resolved is None or resolved.account_id is None:
         return {"error": "account_required"}
+    if resolved.write_approval_pending:
+        return {
+            "error": "client_write_approval_required",
+            "required_scope": "write",
+            "client_id": resolved.client_id or "",
+            "approve_url": "/account/mcp",
+        }
     if resolved.scope not in ("owner", "write"):
         return {"error": "scope_insufficient", "required_scope": "write"}
     return None

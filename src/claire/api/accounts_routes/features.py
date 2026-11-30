@@ -667,8 +667,8 @@ def routes(ctx: AccountsContext) -> list[Route]:
 def _reauth_html(ctx: AccountsContext, account_id: int) -> str:
     auth = open_auth_db(ctx)
     try:
-        # A password is of use only when no trusted IdP entry manages the sign-in of the account (external IdP completion design XD4).
-        options = reauth_options(auth, ctx.data_dir or ctx.auth_db_file.parent.parent, account_id)
+        # Password step-up is used only when local passwords are active and no trusted IdP entry manages sign-in.
+        options = reauth_options(auth, ctx.data_dir or ctx.auth_db_file.parent.parent, account_id, oidc_only=ctx.config.auth_oidc_only)
     finally:
         auth.close()
     has_pw = options["password"]

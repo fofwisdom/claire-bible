@@ -160,14 +160,14 @@ Fedify 사이드카는 모든 서버에서 뜬다(연합에는 스위치가 없�
 | 접두어 | `/ap/` | `fedify:8790` (사이드카) |
 | 그 밖의 모든 경로 및 다른 호스트 | — | `data/run/edge.sock` (Claire `api`) |
 
-- `/.well-known/` 접두어 전체를 사이드카로 보내지 않는다(`ops/edge/claire/routes.conf`도 위 두 정확 일치만 분기한다). `/.well-known/oauth-authorization-server`와 `/.well-known/oauth-protected-resource`는 Claire가 응답해야 한다.
+- `/.well-known/` 접두어 전체를 사이드카로 보내지 않는다(`ops/edge/claire/routes.conf`도 위 두 정확 일치만 분기한다). `/.well-known/oauth-protected-resource`는 Claire가 응답해야 한다(`/.well-known/oauth-authorization-server`는 `RC4`에서 퇴역).
 - 규칙이 틀리면 양쪽 모두 404로 닫힌다. Claire는 연합 경로를 등록하지 않았고, 사이드카는 연합 경로가 아닌 요청에 404를 낸다. 비공개 프로필 계정도 연합 액터이므로 다른 서버가 탐색·팔로우할 수 있으며, `active` 상태가 아니거나 USERNAME이 없는 계정의 액터 경로만 사이드카가 404를 낸다.
 - 사이드카는 URL을 Claire가 알려 준 정규 origin으로 만들고 요청의 `Host`를 쓰지 않는다. `Cookie`, `Authorization`, `Forwarded`, `X-Forwarded-For`, `X-Forwarded-Host`, `X-Forwarded-Proto`, `X-Forwarded-Port` 헤더는 사이드카가 읽지 않고 지운다.
 - 인박스 경로(`/ap/inbox`, `/ap/actors/{public_id}/inbox`)는 원격 서버의 `POST`를 받는다. 외부 proxy와 WAF는 본문과 `Signature`, `Signature-Input`, `Digest`, `Content-Digest`, `Date`, `Host` 헤더를 바꾸지 않고 전달해야 한다. 서명에 `Host`가 들어가므로 `edge`로 넘기는 `Host`는 원래 호스트(`CLAIRE_FQDN`)여야 한다. 사이드카와 `edge`는 연합 경로 본문을 1 MiB까지만 읽고 넘으면 413을 낸다. 연합 경로에는 캐시를 두지 않는다.
 - 사이드카와 `edge`에는 요청 속도 제한이 없다. 속도 제한은 외부 proxy에서 건다.
 - 운영 환경에서 `api`와 `fedify`는 호스트 포트를 열지 않는다. Claire host firewall은 `CB_API_PORT`의 source만 reverse proxy의 고정 LAN IP로 허용하면 된다.
 - `CLAIRE_CLOUDFLARE_IPS_ONLY`, `CLAIRE_TRUSTED_PROXIES`는 `edge`가 본 피어 주소(외부 reverse proxy의 주소, `X-Claire-Edge-Peer`)를 기준으로 `api`에서 동작한다.
-- 준비 검사 GF6(사이드카가 공개 origin으로 자기 WebFinger 응답을 받는지)과 GF7(공개 origin의 `/.well-known/oauth-authorization-server`가 Claire의 메타데이터인지)이 이 규칙을 양방향으로 확인한다. GF8은 나머지 연합 경로가 경로와 `Host`가 바뀌지 않은 채 사이드카에 닿는지, GF9와 GF10은 실제 전달과 같은 미디어 타입·서명 형식의 `POST`가 통과하는지 확인한다. `./cb-manuscript app server check --federation --json`으로 실행한다.
+- 준비 검사 GF6(사이드카가 공개 origin으로 자기 WebFinger 응답을 받는지)과 GF7(공개 origin의 `/.well-known/oauth-protected-resource`가 Claire의 메타데이터인지)이 이 규칙을 양방향으로 확인한다. GF8은 나머지 연합 경로가 경로와 `Host`가 바뀌지 않은 채 사이드카에 닿는지, GF9와 GF10은 실제 전달과 같은 미디어 타입·서명 형식의 `POST`가 통과하는지 확인한다. `./cb-manuscript app server check --federation --json`으로 실행한다.
 
 ### 개발 환경 사이드카 직접 접속 및 기존 운영 서버 전환
 
@@ -260,7 +260,7 @@ Claire Bible은 시스템 소유자(Owner), 쓰기(Write), 읽기 전용(Readonl
 
 - **엔드포인트**: `POST /mcp` (Streamable / Stateless HTTP JSON-RPC)
 - **인증**:
-  - **OAuth 2.1 (`AE2a`/`AE2b`, 권장)**: `S256` PKCE 브라우저 흐름(`/oauth/authorize`, `scope` `readonly` / `write`) 또는 헤드리스 RFC 8628 Device Grant(`/oauth/device_authorization`, `/device`). `/account/mcp`에서 인가된 클라이언트 조회·폐기(`/api/me/oauth/grants`, `/oauth/revoke`) 및 공식 GitHub 마켓플레이스(`fofwisdom/claire-agents`, `CLAIRE_AGENT_MARKETPLACE_REPO`) 연결 절차를 안내한다.
+  - **OAuth 2.1 Resource Server (`RC1`·`RC4`, `CLAIRE_OAUTH_ISSUER`)**: `GET` / `HEAD /.well-known/oauth-protected-resource`(RFC 9728)로 외부 인가 서버(Rauthy 등)를 광고하고 JWKS 기반 `at+jwt` Bearer 토큰을 검증한다(내장 AS `/oauth/*`·`/device`·`/api/me/oauth/grants`는 `RC4`에서 제거됨). `/account/mcp`에서 `#1738` 외부 MCP 클라이언트 쓰기 승인·즉시 취소(`/api/me/mcp/clients`, `/api/me/mcp/clients/approve`) 및 공식 GitHub 마켓플레이스(`fofwisdom/claire-agents`, `CLAIRE_AGENT_MARKETPLACE_REPO`) 연결 절차를 안내한다.
   - **상시 토큰 / 세션 (`Deprecated`, `AE3`)**: 기존 수동 Bearer 토큰(`cb_...`, `env:*`)은 `Deprecation: true` 및 `Link: </account/mcp>; rel="successor-version"` 헤더를 반환하며, `CLAIRE_MANUAL_TOKENS_RETIRED=1` 또는 `api_tokens.json` `retired: true` 시 중단된다. 세션 토큰(`X-Session` / 동일 출처 쿠키)도 지원된다.
   - 미인증 또는 무효 토큰 요청 시 표준 MCP HTTP 사양(RFC 6750 / RFC 9728)에 따라 `401 Unauthorized` (`WWW-Authenticate: Bearer`) 반환.
 - **제공 툴셋 (17종, 서버 `"claire"` v0.2.0, `<domain>_<action>` + `ToolAnnotations`)**:
@@ -430,5 +430,5 @@ development에서는 설정한 IPv4 URL로 직접 접속하고 다른 interface�
 6. Claire Bible과 proxy access log에 query string과 인증 정보가 남지 않는다.
 7. 레거시 테마 FQDN 접근 시 정규 네임스페이스 경로로 308 리다이렉트되며, 일몰 도래 시 410 Gone으로 응답한다.
 8. `CLAIRE_CLOUDFLARE_IPS_ONLY=1` 설정 시 비-Cloudflare 공인 IP 직접 접근이 403으로 차단되고 LAN/사설 접근은 유지된다.
-9. 운영에서는 `edge`가 `/.well-known/webfinger`·`/.well-known/nodeinfo`·`/nodeinfo/`·`/ap/`만 사이드카로 보내고, `/.well-known/oauth-authorization-server`는 계속 Claire의 메타데이터를 돌려준다(준비 검사 GF6, GF7).
+9. 운영에서는 `edge`가 `/.well-known/webfinger`·`/.well-known/nodeinfo`·`/nodeinfo/`·`/ap/`만 사이드카로 보내고, `/.well-known/oauth-protected-resource`는 계속 Claire의 메타데이터를 돌려준다(준비 검사 GF6, GF7).
  
