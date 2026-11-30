@@ -114,7 +114,8 @@ def email_contracts(monkeypatch: pytest.MonkeyPatch):
             rows = conn.execute("SELECT account_id, email, source, rauthy_synced, updated_at FROM account_emails").fetchall()
             return {int(r[0]): _AccountEmailRecord(int(r[0]), str(r[1]), str(r[2]), bool(r[3]), float(r[4])) for r in rows}
 
-        def _set_account_email(conn: sqlite3.Connection, account_id: int, email: str, *, source: str, rauthy_synced: bool = False, now: float | None = None) -> _AccountEmailRecord:
+        def _set_account_email(conn: sqlite3.Connection, account_id: int, email: str, *, source: str, rauthy_synced: bool = False, now: float | None = None, allow_reserved_invalid: bool = False, allow_example_domains: bool = False) -> _AccountEmailRecord:
+            email = _normalize_and_validate_email(email, allow_reserved_invalid=allow_reserved_invalid, allow_example_domains=allow_example_domains)
             _ensure_table(conn)
             ts = time.time() if now is None else float(now)
             with conn:
@@ -411,7 +412,7 @@ def test_oidc_signup_captures_email_from_idp_or_form(client: _Client, settings: 
         provider_id="rauthy",
         iss="https://id.claire.test/auth/v1/",
         sub="rauthy-sub-1",
-        email="UserOne@Claire.Test",
+        email="UserOne@Example.Com",
         display_name="User One",
         pending_key=pending1,
         entry_digest=digest,
@@ -457,7 +458,7 @@ def test_oidc_signup_captures_email_from_idp_or_form(client: _Client, settings: 
         get_email = getattr(auth_db, "get_account_email")
         rec1 = get_email(auth, acc1)
         rec2 = get_email(auth, acc2.id)
-        assert rec1 is not None and rec1.email == "userone@claire.test" and rec1.source == "oidc_signup" and rec1.rauthy_synced is True
+        assert rec1 is not None and rec1.email == "userone@example.com" and rec1.source == "oidc_signup" and rec1.rauthy_synced is True
         assert rec2 is not None and rec2.email == "usertwo@claire.test" and rec2.source == "oidc_signup" and rec2.rauthy_synced is True
     finally:
         auth.close()
