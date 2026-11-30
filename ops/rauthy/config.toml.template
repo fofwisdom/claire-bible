@@ -99,6 +99,7 @@ scheme = '@RAUTHY_SCHEME@'
 pub_url = '@RAUTHY_PUB_URL@'
 http_workers = 1
 proxy_mode = @PROXY_MODE@
+trusted_proxies = [@TRUSTED_PROXIES@]
 swagger_ui_enable = false
 
 [webauthn]

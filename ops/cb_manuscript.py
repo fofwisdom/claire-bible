@@ -952,32 +952,79 @@ def _find_rauthy_template(runtime: Runtime, filename: str) -> Path | None:
     return None
 
 
-def _reconcile_rauthy_config(config_path: Path, updates: Mapping[tuple[str, str], str]) -> None:
+def _target_uid_gid(runtime: Runtime) -> tuple[int, int]:
+    host_uid = os.getuid() if hasattr(os, "getuid") else 1000
+    host_gid = os.getgid() if hasattr(os, "getgid") else 1000
+    default_uid = host_uid if host_uid != 0 else 1000
+    default_gid = host_gid if host_gid != 0 else 1000
+    raw_uid = _effective(runtime.values, "CB_UID").strip()
+    raw_gid = _effective(runtime.values, "CB_GID").strip()
+    try:
+        uid = int(raw_uid) if raw_uid else default_uid
+        gid = int(raw_gid) if raw_gid else default_gid
+    except ValueError as exc:
+        raise ManuscriptError("CB_UID and CB_GID must be integers.") from exc
+    return uid, gid
+
+
+def _align_host_ownership(runtime: Runtime, paths: Sequence[Path]) -> None:
+    if not (hasattr(os, "geteuid") and os.geteuid() == 0 and hasattr(os, "chown")):
+        return
+    uid, gid = _target_uid_gid(runtime)
+    for path in paths:
+        if path.exists() and not path.is_symlink():
+            os.chown(path, uid, gid)
+
+
+def _reconcile_rauthy_config(config_path: Path, updates: Mapping[tuple[str, str], str]) -> bool:
     original = config_path.read_text(encoding="utf-8")
     section: str | None = None
+    seen: set[tuple[str, str]] = set()
     out_lines: list[str] = []
+    last_kv_index: int | None = None
+
+    def _flush_missing(sec: str | None) -> None:
+        nonlocal last_kv_index
+        if sec is None:
+            return
+        missing = [f"{key} = {val}\n" for (u_sec, key), val in updates.items() if u_sec == sec and (u_sec, key) not in seen]
+        if not missing:
+            return
+        insert_at = (last_kv_index + 1) if last_kv_index is not None else len(out_lines)
+        for offset, entry in enumerate(missing):
+            out_lines.insert(insert_at + offset, entry)
+        last_kv_index = insert_at + len(missing) - 1
+
     for line in original.splitlines(keepends=True):
         stripped = line.strip()
         if stripped.startswith("[") and stripped.endswith("]") and not stripped.startswith("[["):
+            _flush_missing(section)
             section = stripped[1:-1].strip()
             out_lines.append(line)
+            last_kv_index = len(out_lines) - 1
             continue
         if not stripped or stripped.startswith("#") or "=" not in stripped or section is None:
             out_lines.append(line)
             continue
         key = stripped.split("=", 1)[0].strip()
         if (section, key) in updates:
+            seen.add((section, key))
             newline = "\n" if line.endswith("\n") else ""
             out_lines.append(f"{key} = {updates[(section, key)]}{newline}")
         else:
             out_lines.append(line)
+        last_kv_index = len(out_lines) - 1
+
+    _flush_missing(section)
     updated = "".join(out_lines)
     if updated != original:
         _atomic_write(config_path, updated, mode=0o600)
+        return True
+    return False
 
 
-def _prepare_rauthy_mounts(runtime: Runtime, *, admin_email: str | None = None, admin_password: str | None = None) -> Path:
-    """Create host mount directories and idempotently reconcile non-secret Rauthy config files."""
+def _reconcile_and_prepare_rauthy_mounts(runtime: Runtime, *, admin_email: str | None = None, admin_password: str | None = None) -> tuple[Path, bool]:
+    """Create host mount directories, reconcile Rauthy config files, and return (data_dir, config_changed)."""
     storage = resolve_storage(runtime)
     data = storage.data
     rauthy_data = data / "rauthy"
@@ -997,6 +1044,7 @@ def _prepare_rauthy_mounts(runtime: Runtime, *, admin_email: str | None = None, 
     scopes_path = bootstrap_dir / "scopes.json"
     api_keys_path = bootstrap_dir / "api_keys.json"
     bootstrap_meta_path = rauthy_auth / "admin_bootstrap.json"
+    config_changed = False
 
     if not secrets_path.exists():
         secrets_tmpl_path = _find_rauthy_template(runtime, "secrets.toml.template")
@@ -1010,17 +1058,27 @@ def _prepare_rauthy_mounts(runtime: Runtime, *, admin_email: str | None = None, 
             secrets_tmpl = secrets_tmpl_path.read_text(encoding="utf-8")
             secrets_body = secrets_tmpl.replace("@ENC_KEY_ENTRY@", f"{enc_key_id}/{enc_key_b64}").replace("@ENC_KEY_ID@", enc_key_id).replace("@SECRET_RAFT@", secret_raft).replace("@SECRET_API@", secret_api)
             _atomic_write(secrets_path, secrets_body, mode=0o600)
+            config_changed = True
 
     pub_url = runtime.rauthy_pub_url or _resolve_rauthy_pub_url(runtime.values, environment=runtime.environment)
     is_dev = runtime.dev
-    scheme = "http" if is_dev else "https"
+    listen_scheme = "http"
+    public_scheme = "http" if is_dev else "https"
     claire_fqdn = _normalized_claire_authority(runtime.values, dev=is_dev)
-    claire_origin = f"{scheme}://{claire_fqdn}"
+    claire_origin = f"{public_scheme}://{claire_fqdn}"
     ephemeral_raw = _effective(runtime.values, "CB_RAUTHY_EPHEMERAL_SCOPES").strip() or "openid,profile,email,readonly,write"
     ephemeral_toml = ", ".join(f"'{s.strip()}'" for s in ephemeral_raw.split(",") if s.strip())
-    rp_id = pub_url.split(":", 1)[0]
-    rp_origin = f"{scheme}://{pub_url}"
+    rp_host, sep, explicit_port = pub_url.partition(":")
+    try:
+        ipaddress.ip_address(rp_host)
+    except ValueError:
+        rp_id = rp_host
+    else:
+        rp_id = "localhost"
+    rp_port = explicit_port if sep and explicit_port else ("80" if is_dev else "443")
+    rp_origin = f"{public_scheme}://{rp_id}:{rp_port}"
     proxy_mode = "false" if is_dev else "true"
+    trusted_proxies_toml = "" if is_dev else "'10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16', '127.0.0.0/8'"
 
     if not config_path.exists():
         config_tmpl_path = _find_rauthy_template(runtime, "config.toml.template")
@@ -1033,10 +1091,11 @@ def _prepare_rauthy_mounts(runtime: Runtime, *, admin_email: str | None = None, 
                 "@ADMIN_EMAIL@": resolved_email,
                 "@ADMIN_PASSWORD@": resolved_password,
                 "@RAUTHY_PUB_URL@": pub_url,
-                "@RAUTHY_SCHEME@": scheme,
+                "@RAUTHY_SCHEME@": listen_scheme,
                 "@COOKIE_MODE@": "danger-insecure" if is_dev else "host",
                 "@INSECURE_COOKIE@": "true" if is_dev else "false",
                 "@PROXY_MODE@": proxy_mode,
+                "@TRUSTED_PROXIES@": trusted_proxies_toml,
                 "@ALLOWED_RESOURCES@": f"'{claire_origin}/mcp'",
                 "@EPHEMERAL_ALLOWED_SCOPES@": ephemeral_toml,
                 "@RP_ID@": rp_id,
@@ -1048,6 +1107,7 @@ def _prepare_rauthy_mounts(runtime: Runtime, *, admin_email: str | None = None, 
             for placeholder, replacement in replacements.items():
                 config_body = config_body.replace(placeholder, replacement)
             _atomic_write(config_path, config_body, mode=0o600)
+            config_changed = True
 
             scopes_payload = [{"name": "readonly"}, {"name": "write"}, {"name": "offline_access"}]
             _atomic_write(scopes_path, json.dumps(scopes_payload, indent=2) + "\n", mode=0o600)
@@ -1068,18 +1128,20 @@ def _prepare_rauthy_mounts(runtime: Runtime, *, admin_email: str | None = None, 
                 mode=0o600,
             )
     else:
-        _reconcile_rauthy_config(
+        if _reconcile_rauthy_config(
             config_path,
             {
                 ("ephemeral_clients", "allowed_scopes"): f"[{ephemeral_toml}]",
                 ("ephemeral_clients", "allowed_resources"): f"['{claire_origin}/mcp']",
-                ("server", "scheme"): f"'{scheme}'",
+                ("server", "scheme"): f"'{listen_scheme}'",
                 ("server", "pub_url"): f"'{pub_url}'",
                 ("server", "proxy_mode"): proxy_mode,
+                ("server", "trusted_proxies"): f"[{trusted_proxies_toml}]",
                 ("webauthn", "rp_id"): f"'{rp_id}'",
                 ("webauthn", "rp_origin"): f"'{rp_origin}'",
             },
-        )
+        ):
+            config_changed = True
         if bootstrap_meta_path.is_file():
             try:
                 meta = json.loads(bootstrap_meta_path.read_text(encoding="utf-8"))
@@ -1089,6 +1151,26 @@ def _prepare_rauthy_mounts(runtime: Runtime, *, admin_email: str | None = None, 
             except (OSError, json.JSONDecodeError):
                 pass
 
+    _align_host_ownership(
+        runtime,
+        (
+            rauthy_data,
+            data / "auth",
+            rauthy_auth,
+            bootstrap_dir,
+            secrets_path,
+            config_path,
+            scopes_path,
+            api_keys_path,
+            bootstrap_meta_path,
+        ),
+    )
+    return rauthy_data, config_changed
+
+
+def _prepare_rauthy_mounts(runtime: Runtime, *, admin_email: str | None = None, admin_password: str | None = None) -> Path:
+    """Create host mount directories and idempotently reconcile non-secret Rauthy config files."""
+    rauthy_data, _changed = _reconcile_and_prepare_rauthy_mounts(runtime, admin_email=admin_email, admin_password=admin_password)
     return rauthy_data
 
 
@@ -1099,16 +1181,19 @@ def _prepare_federation_mounts(runtime: Runtime) -> None:
     """
 
     data = resolve_storage(runtime).data
+    created: list[Path] = []
     for name, mode in (("run", 0o770), ("fedify", 0o700)):
         path = data / name
         if path.is_symlink() or (path.exists() and not path.is_dir()):
             raise ManuscriptError(f"Federation mount source must be a directory: {path}")
         try:
             path.mkdir(mode=mode, parents=True, exist_ok=True)
+            created.append(path)
         except OSError as exc:
             raise ManuscriptError(
                 f"Cannot make the federation directory {path}: {exc}"
             ) from exc
+    _align_host_ownership(runtime, created)
 
 
 def _validate_rauthy_port(values: Mapping[str, str], *, environment: str, port: int) -> None:
@@ -3767,6 +3852,26 @@ def _inspect_internal_auth_status(runtime: Runtime) -> dict[str, Any]:
     return _parse_claire_json_output(result.stdout, context="internal-auth-status")
 
 
+def _ensure_rauthy_running(runtime: Runtime, *, force_recreate: bool = False) -> None:
+    args = ("up", "-d", "--force-recreate", "--no-deps", "rauthy") if force_recreate else ("up", "-d", "--no-deps", "rauthy")
+    run_compose(runtime, args, check=False)
+
+
+def _rauthy_failure_diagnostics(runtime: Runtime) -> str:
+    ps_res = run_compose(runtime, ("ps", "rauthy"), capture=True, check=False)
+    logs_res = run_compose(runtime, ("logs", "--tail", "30", "rauthy"), capture=True, check=False)
+    parts: list[str] = []
+    ps_text = ((ps_res.stdout or "") + "\n" + (ps_res.stderr or "")).strip()
+    if ps_text:
+        parts.append(f"rauthy status:\n{ps_text}")
+    logs_text = ((logs_res.stdout or "") + "\n" + (logs_res.stderr or "")).strip()
+    if logs_text:
+        tail = "\n".join(logs_text.splitlines()[-20:])
+        parts.append(f"rauthy logs (tail):\n{tail}")
+    parts.append("Inspect with: ./cb-manuscript status && ./cb-manuscript logs --tail 50 rauthy")
+    return "\n" + "\n".join(parts)
+
+
 def _recreate_api_service(runtime: Runtime) -> None:
     run_compose(
         runtime,
@@ -3906,7 +4011,7 @@ def command_install(
             )
             if boot_res.returncode != 0:
                 raise ManuscriptError(
-                    f"internal-auth-bootstrap failed: {_extract_claire_error(boot_res.stdout, boot_res.stderr)}",
+                    f"internal-auth-bootstrap failed: {_extract_claire_error(boot_res.stdout, boot_res.stderr)}{_rauthy_failure_diagnostics(runtime)}",
                     exit_code=boot_res.returncode or 1,
                 )
             boot = _parse_claire_json_output(boot_res.stdout, context="internal-auth-bootstrap")
@@ -4414,7 +4519,9 @@ def command_auth_bootstrap(
     scrub_secrets: bool = False,
     write_env: bool = False,
 ) -> int:
-    _prepare_rauthy_mounts(runtime, admin_email=admin_email.strip() or None)
+    _rauthy_dir, config_changed = _reconcile_and_prepare_rauthy_mounts(runtime, admin_email=admin_email.strip() or None)
+    if config_changed:
+        _ensure_rauthy_running(runtime, force_recreate=True)
     resolved_rauthy_url = _normalize_url_with_scheme(rauthy_url, dev=runtime.dev) if rauthy_url.strip() else DEFAULT_RAUTHY_INTERNAL_URL
     resolved_public_url = _normalize_url_with_scheme(public_url, dev=runtime.dev) if public_url.strip() else _default_public_url(runtime)
 
@@ -4455,7 +4562,7 @@ def command_auth_bootstrap(
     result = run_compose(runtime, tuple(run_args), capture=True, check=False)
     if result.returncode != 0:
         raise ManuscriptError(
-            f"internal-auth-bootstrap failed: {_extract_claire_error(result.stdout, result.stderr)}",
+            f"internal-auth-bootstrap failed: {_extract_claire_error(result.stdout, result.stderr)}{_rauthy_failure_diagnostics(runtime)}",
             exit_code=result.returncode or 1,
         )
     summary = _parse_claire_json_output(result.stdout, context="internal-auth-bootstrap")
@@ -4504,7 +4611,9 @@ def command_auth_cutover(
         if not isinstance(loaded, dict):
             raise ManuscriptError(f"Emails JSON must be an object mapping username -> email: {emails_path}")
 
-    _prepare_rauthy_mounts(runtime, admin_email=admin_email.strip() or None)
+    _rauthy_dir, config_changed = _reconcile_and_prepare_rauthy_mounts(runtime, admin_email=admin_email.strip() or None)
+    if config_changed:
+        _ensure_rauthy_running(runtime, force_recreate=True)
     resolved_rauthy_url = _normalize_url_with_scheme(rauthy_url, dev=runtime.dev) if rauthy_url.strip() else DEFAULT_RAUTHY_INTERNAL_URL
     resolved_public_url = _normalize_url_with_scheme(public_url, dev=runtime.dev) if public_url.strip() else _default_public_url(runtime)
 
@@ -4565,7 +4674,7 @@ def command_auth_cutover(
 
     if result.returncode != 0:
         raise ManuscriptError(
-            f"internal-auth-cutover failed: {_extract_claire_error(result.stdout, result.stderr)}",
+            f"internal-auth-cutover failed: {_extract_claire_error(result.stdout, result.stderr)}{_rauthy_failure_diagnostics(runtime)}",
             exit_code=result.returncode or 1,
         )
 

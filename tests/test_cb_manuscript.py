@@ -1755,7 +1755,10 @@ def test_prepare_rauthy_mounts_reconciles_non_secrets_without_readding_scrubbed_
     initial_secrets = secrets_path.read_text(encoding="utf-8")
     config_text = config_path.read_text(encoding="utf-8")
     assert "admin_email = 'bootstrap-pending@claire.invalid'" in config_text
+    assert "scheme = 'http'" in config_text
     assert "pub_url = 'auth.kb.example.org'" in config_text
+    assert "trusted_proxies = ['10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16', '127.0.0.0/8']" in config_text
+    assert "rp_origin = 'https://auth.kb.example.org:443'" in config_text
     assert "allowed_resources = ['https://kb.example.org/mcp']" in config_text
     assert "password_plain = '" in config_text
 
@@ -1775,9 +1778,11 @@ def test_prepare_rauthy_mounts_reconciles_non_secrets_without_readding_scrubbed_
 
     updated_config = config_path.read_text(encoding="utf-8")
     assert "password_plain =" not in updated_config
+    assert "scheme = 'http'" in updated_config
     assert "pub_url = 'sso.notes.example.net'" in updated_config
+    assert "trusted_proxies = ['10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16', '127.0.0.0/8']" in updated_config
     assert "rp_id = 'sso.notes.example.net'" in updated_config
-    assert "rp_origin = 'https://sso.notes.example.net'" in updated_config
+    assert "rp_origin = 'https://sso.notes.example.net:443'" in updated_config
     assert "allowed_resources = ['https://notes.example.net/mcp']" in updated_config
     assert secrets_path.read_text(encoding="utf-8") == initial_secrets
     updated_meta = json.loads(meta_path.read_text(encoding="utf-8"))
@@ -1951,7 +1956,7 @@ def test_auth_cutover_blocks_when_pending_and_converges_when_ready(tmp_path, cap
         rc_blocked = cb.main(["auth-cutover", "--admin-email", "admin@kb.example.org"], root=tmp_path)
     assert rc_blocked == 4
     assert cb.read_dotenv(env_path)["CLAIRE_AUTH_OIDC_ONLY"] == "0"
-    assert not any("up" in cmd for cmd in _commands(run_blocked))
+    assert not any("up" in cmd and "api" in cmd for cmd in _commands(run_blocked))
     assert "alice" in capsys.readouterr().err
 
     def fake_ready(argv, **_kwargs):
@@ -2002,7 +2007,7 @@ def test_auth_bootstrap_normalizes_rauthy_url_scheme_and_delegates(tmp_path):
     with patch.object(cb.subprocess, "run", side_effect=fake) as run:
         rc = cb.main(["auth-bootstrap", "--rauthy-url", "auth.kb.example.org/", "--write-env", "--scrub-secrets"], root=tmp_path)
     assert rc == 0
-    cmd = _commands(run)[0]
+    cmd = next(c for c in _commands(run) if "internal-auth-bootstrap" in c)
     assert cmd[cmd.index("--rauthy-url") + 1] == "https://auth.kb.example.org"
     assert "--scrub-secrets" in cmd
     assert cb.read_dotenv(env_path)["CLAIRE_AUTH_OIDC_ONLY"] == "1"

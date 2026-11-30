@@ -337,3 +337,107 @@ def test_bootstrap_rauthy_oidc_is_idempotent_and_updates_env(tmp_path: Path):
     finally:
         server.shutdown()
         server.server_close()
+
+
+def test_reconcile_legacy_rauthy_config_inserts_trusted_proxies_and_fixes_scheme_and_port(tmp_path: Path, monkeypatch):
+    for key in list(os.environ):
+        if key.startswith(("CLAIRE_", "CB_")):
+            monkeypatch.delenv(key, raising=False)
+
+    ops_rauthy = tmp_path / "ops" / "rauthy"
+    ops_rauthy.mkdir(parents=True)
+    shutil.copy2(REPO_ROOT / "ops" / "rauthy" / "config.toml.template", ops_rauthy / "config.toml.template")
+    shutil.copy2(REPO_ROOT / "ops" / "rauthy" / "secrets.toml.template", ops_rauthy / "secrets.toml.template")
+    (tmp_path / "docker-compose.yml").write_text("services:\n  api:\n    image: test\n", encoding="utf-8")
+    (tmp_path / ".env").write_text(
+        "CLAIRE_ENVIRONMENT=production\nCB_API_BIND=127.0.0.1\nCB_API_PORT=8765\nCLAIRE_FQDN=claire.test\n",
+        encoding="utf-8",
+    )
+
+    runtime = cb.load_runtime(cb.Layout(tmp_path))
+    rauthy_auth = tmp_path / "data" / "auth" / "rauthy"
+    rauthy_auth.mkdir(parents=True, exist_ok=True)
+    legacy_config = rauthy_auth / "config.toml"
+    legacy_config.write_text(
+        "[ephemeral_clients]\nallowed_scopes = ['openid']\nallowed_resources = ['https://old.test/mcp']\n\n[server]\nlisten_address = '0.0.0.0'\nport_http = 8080\nscheme = 'https'\npub_url = 'auth.claire.test'\nproxy_mode = true\nswagger_ui_enable = false\n\n[webauthn]\nrp_id = 'auth.claire.test'\nrp_origin = 'https://auth.claire.test'\n",
+        encoding="utf-8",
+    )
+
+    _rauthy_dir, changed = cb._reconcile_and_prepare_rauthy_mounts(runtime)
+    assert changed is True
+    text = legacy_config.read_text(encoding="utf-8")
+    assert "scheme = 'http'\n" in text
+    assert "trusted_proxies = ['10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16', '127.0.0.0/8']\n" in text
+    assert "rp_origin = 'https://auth.claire.test:443'\n" in text
+    assert text.index("trusted_proxies =") < text.index("[webauthn]")
+
+    _rauthy_dir2, changed2 = cb._reconcile_and_prepare_rauthy_mounts(runtime)
+    assert changed2 is False
+
+
+def test_align_host_ownership_chowns_rauthy_files_when_running_as_root(tmp_path: Path, monkeypatch):
+    for key in list(os.environ):
+        if key.startswith(("CLAIRE_", "CB_")):
+            monkeypatch.delenv(key, raising=False)
+
+    ops_rauthy = tmp_path / "ops" / "rauthy"
+    ops_rauthy.mkdir(parents=True)
+    shutil.copy2(REPO_ROOT / "ops" / "rauthy" / "config.toml.template", ops_rauthy / "config.toml.template")
+    shutil.copy2(REPO_ROOT / "ops" / "rauthy" / "secrets.toml.template", ops_rauthy / "secrets.toml.template")
+    (tmp_path / "docker-compose.yml").write_text("services:\n  api:\n    image: test\n", encoding="utf-8")
+    (tmp_path / ".env").write_text(
+        "CLAIRE_ENVIRONMENT=production\nCB_API_BIND=127.0.0.1\nCB_API_PORT=8765\nCLAIRE_FQDN=claire.test\nCB_UID=1001\nCB_GID=1002\n",
+        encoding="utf-8",
+    )
+
+    chowned: list[tuple[Path, int, int]] = []
+    monkeypatch.setattr(cb.os, "geteuid", lambda: 0)
+    monkeypatch.setattr(cb.os, "chown", lambda path, uid, gid: chowned.append((Path(path), uid, gid)))
+
+    runtime = cb.load_runtime(cb.Layout(tmp_path))
+    cb._prepare_rauthy_mounts(runtime)
+    chowned_map = {p: (u, g) for p, u, g in chowned}
+    assert chowned_map[tmp_path / "data" / "auth" / "rauthy" / "config.toml"] == (1001, 1002)
+    assert chowned_map[tmp_path / "data" / "auth" / "rauthy" / "secrets.toml"] == (1001, 1002)
+    assert chowned_map[tmp_path / "data" / "rauthy"] == (1001, 1002)
+
+
+def test_auth_cutover_recreates_rauthy_on_reconcile_and_reports_diagnostics_on_failure(tmp_path: Path, monkeypatch):
+    for key in list(os.environ):
+        if key.startswith(("CLAIRE_", "CB_")):
+            monkeypatch.delenv(key, raising=False)
+
+    ops_rauthy = tmp_path / "ops" / "rauthy"
+    ops_rauthy.mkdir(parents=True)
+    shutil.copy2(REPO_ROOT / "ops" / "rauthy" / "config.toml.template", ops_rauthy / "config.toml.template")
+    shutil.copy2(REPO_ROOT / "ops" / "rauthy" / "secrets.toml.template", ops_rauthy / "secrets.toml.template")
+    (tmp_path / "docker-compose.yml").write_text("services:\n  api:\n    image: test\n", encoding="utf-8")
+    (tmp_path / ".env").write_text(
+        "CLAIRE_ENVIRONMENT=production\nCB_API_BIND=127.0.0.1\nCB_API_PORT=8765\nCLAIRE_FQDN=claire.test\n",
+        encoding="utf-8",
+    )
+
+    calls: list[tuple[str, ...]] = []
+
+    def fake_run(argv, **_kwargs):
+        cmd = tuple(str(x) for x in argv)
+        calls.append(cmd)
+        if "internal-auth-cutover" in cmd:
+            return subprocess.CompletedProcess(cmd, 1, stdout='{"error": "Rauthy discovery failed"}', stderr="")
+        if "ps" in cmd and "rauthy" in cmd:
+            return subprocess.CompletedProcess(cmd, 0, stdout="NAME  STATUS\nrauthy  Restarting (139)", stderr="")
+        if "logs" in cmd and "rauthy" in cmd:
+            return subprocess.CompletedProcess(cmd, 0, stdout="panicked at rauthy_config.rs", stderr="")
+        return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+    monkeypatch.setattr(cb.subprocess, "run", fake_run)
+    runtime = cb.load_runtime(cb.Layout(tmp_path))
+    with pytest.raises(cb.ManuscriptError) as exc_info:
+        cb.command_auth_cutover(runtime)
+
+    msg = str(exc_info.value)
+    assert "Rauthy discovery failed" in msg
+    assert "Restarting (139)" in msg
+    assert "panicked at rauthy_config.rs" in msg
+    assert "./cb-manuscript logs --tail 50 rauthy" in msg
+    assert any("up" in c and "--force-recreate" in c and "rauthy" in c for c in calls)
