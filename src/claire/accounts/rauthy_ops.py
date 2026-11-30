@@ -361,6 +361,8 @@ def _upsert_rauthy_user(
         default_family_name=default_family_name,
     )
     put_status, put_body = client.api("PUT", f"/users/{user_id}", put_payload)
+    if put_status == 400 and password is not None and "email" not in str(put_body).lower():
+        raise RauthyOpsError(f"Rauthy rejected password: {put_body}", status_code=400, code="password_rejected")
     if put_status in (400, 409):
         raise RauthyOpsError(f"Email {email!r} is already in use in Rauthy: {put_body}", status_code=409, code="email_already_in_use")
     if put_status == 404:
@@ -551,6 +553,53 @@ def sync_account_email_to_rauthy(
             existing_user={**dict(current_user), "id": str(current_user.get("id") or sub)},
             email=new_email,
             password=None,
+        )
+    return True
+
+
+def has_rauthy_account_management(data_dir: Path | None, auth_conn: sqlite3.Connection, account_id: int) -> bool:
+    """Return True when `account_id` is linked to Rauthy and this server holds Rauthy ops credentials."""
+    if data_dir is None or load_rauthy_ops_credentials(Path(data_dir)) is None:
+        return False
+    return any(i.provider_id == DEFAULT_RAUTHY_PROVIDER_ID for i in auth_db.list_account_identities(auth_conn, account_id=account_id))
+
+
+def sync_account_password_to_rauthy(
+    *,
+    data_dir: Path,
+    auth_conn: sqlite3.Connection,
+    account_id: int,
+    new_password: str,
+    rauthy_internal_url: str | None = None,
+    http_client: Any = None,
+) -> bool:
+    """Sync a linked account's password to Rauthy via GET + PUT `/auth/v1/users/{sub}`."""
+    identities = [i for i in auth_db.list_account_identities(auth_conn, account_id=account_id) if i.provider_id == DEFAULT_RAUTHY_PROVIDER_ID]
+    if not identities:
+        return False
+
+    sub = identities[0].sub
+    creds = load_rauthy_ops_credentials(Path(data_dir))
+    if creds is None:
+        raise RauthyOpsError("Rauthy ops credentials are not configured.", status_code=503, code="rauthy_unavailable")
+
+    base_url = _normalize_rauthy_base_url(rauthy_internal_url or os.environ.get("CLAIRE_RAUTHY_INTERNAL_URL") or DEFAULT_RAUTHY_INTERNAL_URL)
+    if not base_url:
+        raise RauthyOpsError("Rauthy internal URL is empty.", status_code=503, code="rauthy_unavailable")
+
+    key_name, key_secret = creds
+    with _RauthyApiClient(base_url=base_url, api_key_name=key_name, api_key_secret=key_secret, http_client=http_client) as client:
+        current_user = client.must_api("GET", f"/users/{sub}")
+        if not isinstance(current_user, Mapping):
+            raise RauthyOpsError(f"Unexpected Rauthy user payload for {sub!r}", status_code=502, code="rauthy_error")
+        existing_email = str(current_user.get("email") or "").strip()
+        if not existing_email:
+            raise RauthyOpsError(f"Rauthy user {sub!r} has no email address.", status_code=502, code="rauthy_error")
+        _upsert_rauthy_user(
+            client,
+            existing_user={**dict(current_user), "id": str(current_user.get("id") or sub)},
+            email=existing_email,
+            password=new_password,
         )
     return True
 

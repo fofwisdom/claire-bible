@@ -870,8 +870,21 @@ def routes(ctx: AccountsContext) -> list[Route]:
         if provider is None or not provider.enabled:
             return not_found()
 
+        def _link_hint_email() -> str | None:
+            if provider.type != "oidc" or principal.account_id is None:
+                return None
+            auth_conn = open_auth_db(ctx)
+            try:
+                rec = auth_db.get_account_email(auth_conn, principal.account_id)
+                return rec.email if rec is not None else None
+            finally:
+                auth_conn.close()
+
+        link_hint_email = await asyncio.to_thread(_link_hint_email)
+        link_extra = {"login_hint": link_hint_email} if link_hint_email else None
+
         try:
-            auth_url, cookie_key = await _begin_authorization(request, provider, purpose="link", account_id=principal.account_id)
+            auth_url, cookie_key = await _begin_authorization(request, provider, purpose="link", account_id=principal.account_id, extra_params=link_extra)
         except OidcError as exc:
             log.warning("IdP entry %s: the authorization request of a link could not start: %s", provider.id, log_text(exc))
             return json_error(502, "idp_unavailable")
@@ -935,18 +948,25 @@ def routes(ctx: AccountsContext) -> list[Route]:
 
         entry_issuer = auth_db.issuer_key(provider.issuer or "")
 
-        def _has_link() -> bool:
+        def _load_link_and_email() -> tuple[bool, str | None]:
             auth_conn = open_auth_db(ctx)
             try:
-                return any(auth_db.issuer_key(identity.iss) == entry_issuer for identity in auth_db.list_account_identities(auth_conn, account_id=account_id))
+                linked = any(auth_db.issuer_key(identity.iss) == entry_issuer for identity in auth_db.list_account_identities(auth_conn, account_id=account_id))
+                email_rec = auth_db.get_account_email(auth_conn, account_id) if linked else None
+                return linked, (email_rec.email if email_rec is not None else None)
             finally:
                 auth_conn.close()
 
-        if not await asyncio.to_thread(_has_link):
+        has_link, hint_email = await asyncio.to_thread(_load_link_and_email)
+        if not has_link:
             return json_error(409, "identity_not_linked")
 
+        reauth_extra: dict[str, str] = {"prompt": "login", "max_age": str(provider.reauth_max_age)}
+        if hint_email:
+            reauth_extra["login_hint"] = hint_email
+
         try:
-            auth_url, cookie_key = await _begin_authorization(request, provider, purpose="reauth", account_id=account_id, extra_params={"prompt": "login", "max_age": str(provider.reauth_max_age)})
+            auth_url, cookie_key = await _begin_authorization(request, provider, purpose="reauth", account_id=account_id, extra_params=reauth_extra)
         except OidcError as exc:
             log.warning("IdP entry %s: the authorization request of a step-up could not start: %s", provider.id, log_text(exc))
             return json_error(502, "idp_unavailable")

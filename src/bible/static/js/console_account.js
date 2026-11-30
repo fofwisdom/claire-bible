@@ -401,6 +401,10 @@
 
   // --- form handlers ---
 
+  function needsStepUp(r) {
+    return Boolean(!r.ok && r.body && ((r.status === 401 && r.body.error === "reauth_required") || (r.status === 403 && r.body.error === "step_up_required")));
+  }
+
   var handlers = {
     "username": function (form) {
       var input = form.elements.namedItem("username");
@@ -464,11 +468,7 @@
         return request("POST", emailUrl, { email: value });
       };
       return submit().then(function (r) {
-        var needStepUp = !r.ok && r.body && (
-          (r.status === 401 && r.body.error === "reauth_required") ||
-          (r.status === 403 && r.body.error === "step_up_required")
-        );
-        if (needStepUp && form.getAttribute("data-reauth-mode") !== "session") {
+        if (needsStepUp(r) && form.getAttribute("data-reauth-mode") !== "session") {
           return openStepUpDialog({
             text: tr("console.js.account.stepup.email_text"),
             confirm: tr("console.js.account.stepup.email_confirm")
@@ -546,7 +546,22 @@
       }
       var payload = { new_password: next.value };
       if (current && current.value) payload.current_password = current.value;
-      return request("POST", "/api/me/password", payload).then(function (r) {
+      var submit = function () {
+        return request("POST", "/api/me/password", payload);
+      };
+      return submit().then(function (r) {
+        if (needsStepUp(r) && form.getAttribute("data-reauth-mode") !== "session") {
+          return openStepUpDialog({
+            text: tr("console.js.account.stepup.password_text"),
+            confirm: tr("console.js.account.stepup.password_confirm")
+          }).then(function (confirmed) {
+            if (!confirmed) return null;
+            return submit();
+          });
+        }
+        return r;
+      }).then(function (r) {
+        if (!r) return;
         if (current) current.value = "";
         next.value = "";
         confirm.value = "";
@@ -554,7 +569,7 @@
           var n = r.body && typeof r.body.other_sessions_revoked === "number" ? r.body.other_sessions_revoked : 0;
           show(form, tr("console.js.account.password.saved", { count: n }), false);
           var dd = document.querySelector("[data-account-field='password']");
-          if (dd) dd.textContent = tr("console.js.account.password.set");
+          if (dd && !form.hasAttribute("data-rauthy-password")) dd.textContent = tr("console.js.account.password.set");
         } else {
           show(form, errorText(r.status, r.body), true);
         }

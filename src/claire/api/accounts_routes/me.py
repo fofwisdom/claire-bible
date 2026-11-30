@@ -506,8 +506,8 @@ def routes(ctx: AccountsContext) -> list[Route]:
         denied = require_recent_auth(principal)
         if denied is not None:
             return denied
-        if ctx.config.auth_oidc_only:
-            return json_error(409, "password_managed_by_idp")
+        if principal.account_id is None:
+            raise RuntimeError("/api/me/password requires an account principal")
         body = await read_json_body(request)
         if not set(body) <= {"current_password", "new_password"} or "new_password" not in body:
             return json_error(400, "invalid_request")
@@ -515,13 +515,51 @@ def routes(ctx: AccountsContext) -> list[Route]:
         new = body["new_password"]
         if not isinstance(new, str) or (current is not None and not isinstance(current, str)):
             return json_error(400, "invalid_request")
-        if principal.account_id is None:
-            raise RuntimeError("/api/me/password requires an account principal")
+        keep_token = request_session_token(request, principal, secure_cookie=ctx.config.secure_cookie)
+        account_id_val = principal.account_id
+
+        if ctx.config.auth_oidc_only:
+            from ...accounts import rauthy_ops
+
+            data_dir = ctx.data_dir or ctx.auth_db_file.parent.parent
+
+            def _apply_rauthy_password() -> tuple[int, dict[str, Any]]:
+                conn = open_db(ctx)
+                auth_conn = open_auth_db(ctx)
+                try:
+                    if not rauthy_ops.has_rauthy_account_management(data_dir, auth_conn, account_id_val):
+                        return 409, {"error": "password_managed_by_idp"}
+                    try:
+                        account = accounts_store.AccountStore(conn).get(account_id_val)
+                    except accounts_store.AccountNotFound:
+                        return 409, {"error": "account_not_active"}
+                    if account.status != "active":
+                        return 409, {"error": "account_not_active"}
+                    try:
+                        auth_db.check_password_policy(new, username=account.username)
+                    except auth_db.PasswordRejected as exc:
+                        return 400, {"error": "password_rejected", "reason": exc.reason, "message": password_reason_text(exc.reason)}
+                    try:
+                        rauthy_ops.sync_account_password_to_rauthy(data_dir=data_dir, auth_conn=auth_conn, account_id=account_id_val, new_password=new)
+                    except rauthy_ops.RauthyOpsError as exc:
+                        if exc.code == "password_rejected":
+                            return 400, {"error": "password_rejected", "reason": "policy", "message": t("console.settings.account.rauthy_password_rejected")}
+                        return (exc.status_code or 502), {"error": exc.code}
+                    revoked = accounts_store.revoke_other_sessions(conn, account_id=account_id_val, keep_token=keep_token)
+                    auth_db.record_admin_audit(auth_conn, actor_account_id=account_id_val, action="account.password_change", target_account_id=account_id_val, detail={"rauthy_synced": True})
+                    return 200, {"ok": True, "rauthy_synced": True, "other_sessions_revoked": revoked}
+                finally:
+                    auth_conn.close()
+                    conn.close()
+
+            status_code, payload = await asyncio.to_thread(_apply_rauthy_password)
+            return JSONResponse(payload, status_code=status_code)
+
         outcome = await asyncio.to_thread(
             perform_password_change,
             ctx,
-            account_id=principal.account_id,
-            keep_token=request_session_token(request, principal, secure_cookie=ctx.config.secure_cookie),
+            account_id=account_id_val,
+            keep_token=keep_token,
             current_password=current,
             new_password=new,
             ip=client_ip(request, ctx),

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import importlib
+import json
 import re
 import sqlite3
 import sys
@@ -463,3 +464,82 @@ def test_oidc_signup_captures_email_from_idp_or_form(client: _Client, settings: 
     finally:
         auth.close()
         conn.close()
+
+
+def test_rauthy_oidc_only_security_password_change_and_reauth_login_hint(client: _Client, settings: Settings, monkeypatch: pytest.MonkeyPatch) -> None:
+    _ = client
+    _activate_admin(settings)
+    rauthy_dir = settings.data_dir / "auth" / "rauthy"
+    rauthy_dir.mkdir(parents=True, exist_ok=True)
+    (rauthy_dir / "admin_bootstrap.json").write_text(
+        json.dumps({"api_key_name": "claire-ops", "api_key_secret": "ops-sec", "pub_url": "auth.claire.test"}),
+        encoding="utf-8",
+    )
+
+    auth = _auth(settings)
+    try:
+        rauthy_entry = auth_db.IdpProviderMeta(
+            id="rauthy",
+            type="oidc",
+            display_name="Rauthy",
+            client_id="claire",
+            enabled=True,
+            allow_signup=True,
+            issuer="https://id.claire.test/auth/v1/",
+            scopes=("openid", "email", "profile", "offline_access"),
+            reauth_max_age=0,
+            reauth_session="same",
+        )
+        auth_db.save_idp_providers(settings.data_dir, [rauthy_entry])
+        auth_db.link_account_identity(auth, iss="https://id.claire.test/auth/v1/", sub="admin-rauthy-sub", account_id=1, provider_id="rauthy", created_account=False)
+        auth_db.set_account_email(auth, 1, "owner@claire.test", source="cutover", rauthy_synced=True, allow_example_domains=True)
+    finally:
+        auth.close()
+
+    oidc_settings = settings.model_copy(update={"auth_oidc_only": True})
+    app = server.create_app(oidc_settings, SimpleNamespace(provider=SimpleNamespace(name="stub")))
+    with TestClient(app, base_url=PUBLIC_URL) as tc:
+        oidc_client = _Client(tc)
+        fresh = _session(settings, 1)
+
+        sec_html = oidc_client.request("GET", "/account/security", session=fresh).text
+        assert 'name="new_password"' in sec_html
+        assert 'data-rauthy-password="1"' in sec_html
+        assert 'data-account-managed' not in sec_html
+
+        from claire.accounts import rauthy_ops
+
+        sync_calls: list[dict[str, Any]] = []
+
+        def _fake_sync_pw(**kwargs: Any) -> bool:
+            sync_calls.append(kwargs)
+            return True
+
+        monkeypatch.setattr(rauthy_ops, "sync_account_password_to_rauthy", _fake_sync_pw)
+
+        pw_res = oidc_client.request(
+            "POST",
+            "/api/me/password",
+            session=fresh,
+            json={"new_password": "ValidRauthyPassword2026!"},
+        )
+        assert pw_res.status_code == 200, pw_res.text
+        assert pw_res.json() == {"ok": True, "rauthy_synced": True, "other_sessions_revoked": 0}
+        assert len(sync_calls) == 1 and sync_calls[0]["new_password"] == "ValidRauthyPassword2026!"
+
+        class _FakeReauthOidcClient:
+            async def create_authorization_url(self, *, redirect_uri: str, state: str, nonce: str, code_challenge: str, extra_params: dict[str, str] | None = None) -> str:
+                from urllib.parse import urlencode
+
+                q = urlencode({"redirect_uri": redirect_uri, "state": state, "nonce": nonce, "code_challenge": code_challenge, **(extra_params or {})})
+                return f"https://id.claire.test/auth/v1/oidc/authorize?{q}"
+
+        monkeypatch.setattr(idp_routes, "get_auth_client", lambda *_a, **_kw: _FakeReauthOidcClient())
+        reauth_start = oidc_client.request(
+            "POST",
+            "/api/auth/reauth/oidc/rauthy/start",
+            session=fresh,
+            json={"return_to": "/account/security"},
+        )
+        assert reauth_start.status_code == 200, reauth_start.text
+        assert "login_hint=owner%40claire.test" in reauth_start.json()["authorization_url"]

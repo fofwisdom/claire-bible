@@ -937,15 +937,16 @@ def _account_has_reauth_idp(ctx: AccountsContext, account_id: int) -> bool:
         auth.close()
 
 
-def _settings_reauth_form_html(*, has_password: bool, has_idp: bool, form_id: str) -> str:
+def _settings_reauth_form_html(*, has_password: bool, has_idp: bool, form_id: str, rauthy_managed: bool = False) -> str:
     if not has_password:
+        hint_key = "console.reauth.rauthy_hint" if (rauthy_managed and has_idp) else ("console.reauth.idp_hint" if has_idp else "console.reauth.no_password_hint")
         return console_card(
             escape(t("console.reauth.submit")),
             REAUTH_IDPS_SLOT_HTML,
             id=form_id,
             icon="lock",
             # With a linked IdP the buttons below confirm the identity. With no password and no IdP only a new sign-in does.
-            hint_html=escape(t("console.reauth.idp_hint") if has_idp else t("console.reauth.no_password_hint")),
+            hint_html=escape(t(hint_key)),
             aria_label=t("console.reauth.submit"),
             attrs={"data-settings-reauth": "none"},
         )
@@ -978,6 +979,18 @@ def _account_has_password(ctx: AccountsContext, account_id: int) -> bool:
     auth = open_auth_db(ctx)
     try:
         return auth_db.usable_password(auth, ctx.data_dir or ctx.auth_db_file.parent.parent, account_id)
+    finally:
+        auth.close()
+
+
+def _account_has_rauthy_management(ctx: AccountsContext, account_id: int) -> bool:
+    """Return True when this server directly manages the account's Rauthy password."""
+    from ...accounts import rauthy_ops
+
+    data_dir = ctx.data_dir or ctx.auth_db_file.parent.parent
+    auth = open_auth_db(ctx)
+    try:
+        return rauthy_ops.has_rauthy_account_management(data_dir, auth, account_id)
     finally:
         auth.close()
 
@@ -1177,17 +1190,21 @@ def _account_security_body(
 ) -> tuple[str, dict[str, Any]]:
     """The body of ``/account/security``: the password, the confirmation of identity, the linked login identities, and the deletion of the account. The export of the data (data bundles) is on ``/support/bundles``."""
     has_password = _account_has_password(ctx, account.id)
+    has_reauth_idp = _account_has_reauth_idp(ctx, account.id)
+    rauthy_managed_password = bool(ctx.config.auth_oidc_only and _account_has_rauthy_management(ctx, account.id))
     managing_idp_name = _account_managing_idp_name(ctx, account.id)
     providers = _settings_enabled_idp_providers(ctx)
 
+    password_state_label = t("console.settings.account.password_rauthy_active") if rauthy_managed_password else (t("console.settings.account.password_set") if has_password else t("console.settings.account.password_unset"))
     password_state_html = console_kv(
-        [{"label": t("console.settings.account.password"), "value": t("console.settings.account.password_set") if has_password else t("console.settings.account.password_unset"), "attrs": {"data-account-field": "password"}}]
+        [{"label": t("console.settings.account.password"), "value": password_state_label, "attrs": {"data-account-field": "password"}}]
     )
-    current_pw_html = (
-        console_field(t("console.settings.account.current_password"), '<input name="current_password" type="password" class="pref-input" required autocomplete="current-password"/>')
-        if has_password
-        else f'<p class="hint">{escape(t("console.settings.account.no_password_hint"))}</p>'
-    )
+    if rauthy_managed_password:
+        current_pw_html = f'<p class="hint">{escape(t("console.settings.account.rauthy_password_hint"))}</p>'
+    elif has_password:
+        current_pw_html = console_field(t("console.settings.account.current_password"), '<input name="current_password" type="password" class="pref-input" required autocomplete="current-password"/>')
+    else:
+        current_pw_html = f'<p class="hint">{escape(t("console.settings.account.no_password_hint"))}</p>'
     min_len = auth_db.MIN_PASSWORD_LENGTH
 
     provider_buttons = "".join(
@@ -1233,11 +1250,15 @@ def _account_security_body(
         f'<tbody data-identities-tbody><tr><td colspan="4" style="color:var(--muted);text-align:center;">{escape(t("console.settings.account.identities_loading"))}</td></tr></tbody>'
         "</table></div>"
     )
+    password_form_attrs: dict[str, Any] = {"data-settings-form": "password", "data-has-password": "1" if has_password else "0"}
+    if rauthy_managed_password:
+        password_form_attrs["data-rauthy-password"] = "1"
+        password_form_attrs["data-reauth-mode"] = "idp" if has_reauth_idp else "session"
     body = (
         f"{notice_html}"
-        + _settings_reauth_form_html(has_password=has_password, has_idp=_account_has_reauth_idp(ctx, account.id), form_id="settings-account-reauth")
+        + _settings_reauth_form_html(has_password=has_password, has_idp=has_reauth_idp, form_id="settings-account-reauth", rauthy_managed=rauthy_managed_password)
         + (
-            # An account that a trusted IdP entry manages has no password form (XD4): the card tells through which IdP it signs in.
+            # An account that an external IdP manages without server Rauthy credentials has no editable password form (XD4).
             console_card(
                 escape(t("console.settings.account.password")),
                 console_notice(escape(t("console.settings.account.managed_by_idp", idp=managing_idp_name)), attrs={"data-account-managed": True}),
@@ -1245,14 +1266,14 @@ def _account_security_body(
                 icon="key",
                 aria_label=t("console.settings.account.password"),
             )
-            if managing_idp_name is not None
+            if (managing_idp_name is not None and not rauthy_managed_password)
             else console_form_card(
-                escape(t("console.settings.account.password_change") if has_password else t("console.settings.account.password_setup")),
+                escape(t("console.settings.account.password_change") if (has_password or rauthy_managed_password) else t("console.settings.account.password_setup")),
                 password_body,
                 id="settings-password",
                 icon="key",
                 aria_label=t("console.settings.account.password"),
-                attrs={"data-settings-form": "password", "data-has-password": "1" if has_password else "0"},
+                attrs=password_form_attrs,
             )
         )
         + console_card(
@@ -1274,6 +1295,7 @@ def _account_security_body(
     )
     extra = {
         "has_password": has_password,
+        "rauthy_managed_password": rauthy_managed_password,
         "managed_by_idp": managing_idp_name,
         "identity_providers": [{"id": p.id, "display_name": p.display_name, "type": p.type} for p in providers],
     }

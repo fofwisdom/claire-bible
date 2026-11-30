@@ -657,3 +657,49 @@ def test_oidc_client_and_resource_verifier_use_internal_backchannel():
         "http://rauthy:8080/auth/v1/.well-known/openid-configuration",
         "http://rauthy:8080/auth/v1/oidc/certs",
     ]
+
+
+def test_sync_account_password_to_rauthy_and_policy_rejection(tmp_path: Path):
+    data_dir = tmp_path / "data"
+    _write_bootstrap_files(data_dir)
+    auth_conn = auth_db.connect_auth_db(auth_db.auth_db_path(data_dir))
+    backend = _FakeRauthyBackend()
+    backend.add_user(
+        user_id="usr-alice",
+        email="alice@claire.org",
+        given_name="Alice",
+        family_name="Kim",
+        language="ko",
+        roles=["user", "editor"],
+        groups=["user", "claire-admins"],
+        enabled=True,
+    )
+
+    class _PasswordValidatingTransport(httpx.BaseTransport):
+        def handle_request(self, request: httpx.Request) -> httpx.Response:
+            if request.url.path == "/auth/v1/users/usr-alice" and request.method == "PUT":
+                payload = json.loads(request.content.decode("utf-8"))
+                if payload.get("password") == "weakpassword!":
+                    return httpx.Response(400, json={"error": "password_policy_violation"})
+            return backend._handle(request)
+
+    http_client = _REAL_HTTPX_CLIENT(transport=_PasswordValidatingTransport())
+    try:
+        auth_db.link_account_identity(auth_conn, iss="https://auth.claire.org/auth/v1", sub="usr-alice", account_id=2, provider_id="rauthy", created_account=False)
+        assert rauthy_ops.has_rauthy_account_management(data_dir, auth_conn, 2) is True
+        assert rauthy_ops.has_rauthy_account_management(data_dir, auth_conn, 99) is False
+
+        assert rauthy_ops.sync_account_password_to_rauthy(data_dir=data_dir, auth_conn=auth_conn, account_id=2, new_password="StrongPassword2026!Ok", http_client=http_client) is True
+        put_call = backend.put_user_calls[-1]
+        assert put_call["password"] == "StrongPassword2026!Ok"
+        assert put_call["email"] == "alice@claire.org"
+        assert put_call["groups"] == ["user", "claire-admins"]
+        assert put_call["roles"] == ["user", "editor"]
+
+        with pytest.raises(rauthy_ops.RauthyOpsError) as exc:
+            rauthy_ops.sync_account_password_to_rauthy(data_dir=data_dir, auth_conn=auth_conn, account_id=2, new_password="weakpassword!", http_client=http_client)
+        assert exc.value.status_code == 400
+        assert exc.value.code == "password_rejected"
+    finally:
+        http_client.close()
+        auth_conn.close()
