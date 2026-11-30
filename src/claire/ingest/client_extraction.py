@@ -219,18 +219,30 @@ def _is_opaque_oauth_client_id(value: str | None) -> bool:
 
 
 def resolve_oauth_client_name(conn: sqlite3.Connection, oauth_client_id: str | None) -> str | None:
-    """Resolve the human-readable OAuth client_name registered for an oauth_client_id."""
+    """Resolve the human-readable OAuth client name from ``oauth_clients``, ``authorized_mcp_clients``, or fall back to ``oauth_client_id``."""
     cid = str(oauth_client_id or "").strip()
     if not cid:
         return None
     try:
         client = dbm.get_oauth_client(conn, cid)
     except sqlite3.Error:
-        return None
-    if not client:
-        return None
-    name = str(client.get("client_name") or "").strip()
-    return name or None
+        client = None
+    if client:
+        name = str(client.get("client_name") or "").strip()
+        if name:
+            return name
+    try:
+        row = conn.execute(
+            "SELECT display_name FROM authorized_mcp_clients WHERE client_id = ? AND COALESCE(display_name, '') != '' ORDER BY last_seen_at DESC LIMIT 1",
+            (cid,),
+        ).fetchone()
+    except sqlite3.Error:
+        row = None
+    if row is not None:
+        name = str(row["display_name"] or "").strip()
+        if name:
+            return name
+    return cid
 
 
 def resolve_oauth_client_id(conn: sqlite3.Connection, *, account_id: int | None, credential_id: str | None, credential_kind: str | None) -> str | None:

@@ -46,7 +46,6 @@ _INFRA_SOURCES = [
 # Rows whose documented default is not the ``Settings`` field default, with the reason.
 _DEFAULT_EXEMPT = {
     "CLAIRE_ENVIRONMENT": "required in every env file; the field default is empty",
-    "CLAIRE_SUPPORT_BUNDLE_API_URL": "injected by compose",
 }
 
 # Gitignored runtime/installed directories mentioned in operational instructions; absent in clean CI checkouts.

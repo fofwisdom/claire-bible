@@ -428,6 +428,7 @@ def build_extraction_handlers(ctx: V1Context) -> dict[str, Any]:
                     root_provider=getattr(ctx.service, "provider", None),
                     credential_id=principal.credential_id,
                     credential_kind=principal.channel,
+                    oauth_client_id=principal.client_id,
                 )
             except ce.ClientExtractionError as exc:
                 raise _extraction_v1_error(exc) from exc

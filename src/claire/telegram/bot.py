@@ -890,61 +890,36 @@ def _is_allowed(user_id: int | None, settings: Settings | None = None) -> bool:
     return user_id in allow
 
 
-_EPHEMERAL_BUNDLE_SESSION_TTL = 60.0
-
-
-def _issue_ephemeral_bundle_session(settings, *, account_id: int = dbm.ADMIN_ACCOUNT_ID) -> str:
-    """Issue a short-lived owner X-Session row in claire.db for internal bundle API delegation."""
-    from ..store import accounts as accounts_store
-
-    conn = dbm.connect(settings.db_file)
-    try:
-        dbm.init_db(conn)
-        return accounts_store.create_account_session(conn, account_id=int(account_id), scope="owner", ttl_seconds=_EPHEMERAL_BUNDLE_SESSION_TTL)
-    finally:
-        conn.close()
-
-
-def _revoke_ephemeral_bundle_session(settings, session_token: str) -> None:
-    """Delete the ephemeral bundle session immediately after the internal API call completes."""
-    if not session_token:
-        return
-    try:
-        conn = dbm.connect_existing(settings.db_file, readonly=False)
-    except Exception:
-        return
-    try:
-        conn.execute("DELETE FROM auth_sessions WHERE session_token=?", (session_token,))
-        conn.commit()
-    finally:
-        conn.close()
-
-
-async def _post_bundle_api(settings, *, api_url: str, path: str, json_body: dict[str, Any], account_id: int, url_env_name: str, api_label: str, transport=None) -> dict[str, Any]:
-    """Call an internal Compose API bundle endpoint with an ephemeral account-bound X-Session."""
-    parsed = urlsplit(api_url)
-    if parsed.scheme != "http" or parsed.hostname != "api" or parsed.username is not None or parsed.password is not None or parsed.path not in {"", "/"} or parsed.query or parsed.fragment:
-        raise RuntimeError(f"{url_env_name} must be the Compose-internal http://api:<port> URL")
-    public_authority = urlsplit(str(settings.public_url)).netloc
-    if not public_authority:
-        raise RuntimeError(f"CLAIRE_FQDN is required for the internal {api_label} API")
+async def _post_internal_bot_api(settings, *, path: str, json_body: dict[str, Any], api_label: str, transport=None) -> dict[str, Any]:
+    """Call the internal bot API over its HMAC-signed Unix domain socket."""
+    import json
+    import time
 
     import httpx
 
-    session_token = await asyncio.to_thread(_issue_ephemeral_bundle_session, settings, account_id=account_id)
+    from ..api.bot_internal import bot_service_key_path, bot_socket_path
+    from ..api.federation_internal import SIGNATURE_HEADER, TIMESTAMP_HEADER, ServiceKeyError, load_service_key, sign_request
+
     try:
-        async with httpx.AsyncClient(timeout=300.0, transport=transport) as client:
-            response = await client.post(
-                f"{api_url}{path}",
-                headers={
-                    "X-Session": session_token,
-                    # The TCP destination is the Compose service, while the hardened API continues to enforce its canonical public Host.
-                    "Host": public_authority,
-                },
-                json=json_body,
-            )
-    finally:
-        await asyncio.to_thread(_revoke_ephemeral_bundle_session, settings, session_token)
+        key = load_service_key(bot_service_key_path(settings.data_dir))
+    except (OSError, ServiceKeyError) as exc:
+        raise RuntimeError(f"Internal {api_label} API service key is unavailable") from exc
+
+    raw_body = json.dumps(json_body).encode("utf-8")
+    timestamp = str(int(time.time()))
+    signature = sign_request(key, "POST", path, timestamp, raw_body)
+    client_transport = transport if transport is not None else httpx.AsyncHTTPTransport(uds=str(bot_socket_path(settings.data_dir)))
+
+    async with httpx.AsyncClient(timeout=300.0, transport=client_transport) as client:
+        response = await client.post(
+            f"http://claire.internal{path}",
+            content=raw_body,
+            headers={
+                "Content-Type": "application/json",
+                TIMESTAMP_HEADER: timestamp,
+                SIGNATURE_HEADER: signature,
+            },
+        )
     if response.status_code != 200:
         raise RuntimeError(f"{api_label} API creation failed with HTTP {response.status_code}")
     try:
@@ -962,11 +937,11 @@ async def _create_support_bundle_for_delivery(
     account_id: int = dbm.ADMIN_ACCOUNT_ID,
     transport=None,
 ):
-    """Create through the API service that also serves the public download."""
+    """Create support bundle through the internal API socket or local thread."""
+    from ..api.bot_internal import BOT_INTERNAL_PREFIX, bot_socket_path
     from ..ops.support_bundle import SupportBundleInfo, create_support_bundle
 
-    api_url = str(getattr(settings, "support_bundle_api_url", "") or "").rstrip("/")
-    if not api_url:
+    if transport is None and not bot_socket_path(settings.data_dir).exists():
         return await asyncio.to_thread(
             create_support_bundle,
             settings,
@@ -975,13 +950,15 @@ async def _create_support_bundle_for_delivery(
             request_context={"channel": channel},
         )
 
-    payload = await _post_bundle_api(
+    payload = await _post_internal_bot_api(
         settings,
-        api_url=api_url,
-        path="/support/bundle",
-        json_body={"days": days, "target": target, "source_channel": channel},
-        account_id=account_id,
-        url_env_name="CLAIRE_SUPPORT_BUNDLE_API_URL",
+        path=f"{BOT_INTERNAL_PREFIX}/support/bundle",
+        json_body={
+            "account_id": int(account_id),
+            "days": days,
+            "target": target,
+            "source_channel": channel,
+        },
         api_label="Support Bundle",
         transport=transport,
     )
@@ -999,11 +976,11 @@ async def _create_graph_bundle_for_delivery(
     account_id: int = dbm.ADMIN_ACCOUNT_ID,
     transport=None,
 ):
-    """Create graph bundle through the internal API service or local thread."""
+    """Create graph bundle through the internal API socket or local thread."""
+    from ..api.bot_internal import BOT_INTERNAL_PREFIX, bot_socket_path
     from ..ops.graph_bundle import GraphBundleInfo, create_graph_bundle
 
-    api_url = str(getattr(settings, "graph_bundle_api_url", "") or getattr(settings, "support_bundle_api_url", "") or "").rstrip("/")
-    if not api_url:
+    if transport is None and not bot_socket_path(settings.data_dir).exists():
         return await asyncio.to_thread(
             create_graph_bundle,
             settings,
@@ -1011,13 +988,14 @@ async def _create_graph_bundle_for_delivery(
             request_context={"channel": channel},
         )
 
-    payload = await _post_bundle_api(
+    payload = await _post_internal_bot_api(
         settings,
-        api_url=api_url,
-        path="/support/graph-bundle",
-        json_body={"kb_id": kb_id, "source_channel": channel},
-        account_id=account_id,
-        url_env_name="CLAIRE_GRAPH_BUNDLE_API_URL",
+        path=f"{BOT_INTERNAL_PREFIX}/support/graph-bundle",
+        json_body={
+            "account_id": int(account_id),
+            "kb_id": kb_id,
+            "source_channel": channel,
+        },
         api_label="Graph Bundle",
         transport=transport,
     )

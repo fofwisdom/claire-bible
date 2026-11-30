@@ -367,7 +367,7 @@ def test_require_recent_auth_contract():
     now = 1_000_000.0
     bearer = Principal(1, "admin", "owner", "bearer", "session:1")
     stale = Principal(1, "admin", "owner", "cookie", "s", now - STEP_UP_WINDOW_SECONDS - 1)
-    fresh = Principal(1, "admin", "owner", "x-session", "s", now - 5)
+    fresh = Principal(1, "admin", "owner", "cookie", "s", now - 5)
     denied = require_recent_auth(bearer, now=now)
     assert denied is not None and denied.status_code == 403
     denied = require_recent_auth(stale, now=now)

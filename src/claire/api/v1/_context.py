@@ -330,7 +330,11 @@ def is_agent_client_request(ctx: V1Context, request: Request) -> bool:
     """Return True when authenticated by an OAuth 2.1 agent client token (AED4-rev)."""
     principal = enforce_v1_auth_policy(request)
     credential_id = principal.credential_id or ""
-    if principal.channel != "bearer" or principal.account_id is None or not credential_id or credential_id.startswith(("api:", "env:")):
+    if principal.channel != "bearer" or principal.account_id is None:
+        return False
+    if principal.client_id and not credential_id.startswith(("api:", "env:")):
+        return True
+    if not credential_id or credential_id.startswith(("api:", "env:")):
         return False
     conn = dbm.connect_existing(ctx.settings.db_file, readonly=True)
     try:
@@ -362,7 +366,7 @@ def entity_language_kwargs(request: Request) -> dict[str, Any]:
 
 def require_v1_step_up(principal: Principal) -> None:
     """Enforce recent session authentication for step-up actions."""
-    if principal.channel not in ("cookie", "x-session"):
+    if principal.channel != "cookie":
         raise V1Error(
             403,
             "step_up_requires_session",

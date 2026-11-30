@@ -763,18 +763,39 @@ def _collect_oauth_summary(conn: sqlite3.Connection, now: float) -> dict[str, An
     has_clients = conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='oauth_clients'").fetchone()
     has_tokens = conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='oauth_tokens'").fetchone()
     has_reqs = conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='oauth_auth_requests'").fetchone()
+    has_mcp_clients = conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='authorized_mcp_clients'").fetchone()
 
-    if not (has_clients or has_tokens or has_reqs):
+    authorized_mcp_clients: list[dict[str, Any]] = []
+    if has_mcp_clients:
+        mcp_rows = conn.execute(
+            "SELECT account_id, client_id, display_name, approved_max_scope, status, first_seen_at, last_seen_at, revoked_at "
+            "FROM authorized_mcp_clients ORDER BY last_seen_at DESC LIMIT 200"
+        ).fetchall()
+        for r in mcp_rows:
+            authorized_mcp_clients.append({
+                "account_id": int(r["account_id"]),
+                "client_id": r["client_id"],
+                "display_name": r["display_name"],
+                "approved_max_scope": r["approved_max_scope"],
+                "status": r["status"],
+                "first_seen_at": float(r["first_seen_at"] or 0),
+                "last_seen_at": float(r["last_seen_at"] or 0),
+                "revoked_at": float(r["revoked_at"]) if r["revoked_at"] is not None else None,
+            })
+
+    if not (has_clients or has_tokens or has_reqs or has_mcp_clients):
         return {
             "summary": {
                 "total_registered_clients": 0,
                 "active_tokens_count": 0,
                 "expired_tokens_count": 0,
                 "pending_auth_requests_count": 0,
+                "authorized_mcp_clients_count": 0,
             },
             "clients": [],
             "token_inventory": [],
             "auth_requests": [],
+            "authorized_mcp_clients": [],
         }
 
     clients = []
@@ -862,10 +883,12 @@ def _collect_oauth_summary(conn: sqlite3.Connection, now: float) -> dict[str, An
             "active_tokens_count": active_tokens_count,
             "expired_tokens_count": expired_tokens_count,
             "pending_auth_requests_count": pending_reqs,
+            "authorized_mcp_clients_count": len(authorized_mcp_clients),
         },
         "clients": clients,
         "token_inventory": tokens,
         "auth_requests": auth_requests,
+        "authorized_mcp_clients": authorized_mcp_clients,
     }
 
 

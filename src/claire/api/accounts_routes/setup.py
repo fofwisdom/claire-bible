@@ -1,6 +1,6 @@
 """최초 관리자 설정 ``/setup`` (설계 §8.4)와 ``GET /``의 설정 리다이렉트.
 
-열리는 조건: 주체가 관리자 계정(1)의 ``owner`` 범위이고 채널이 cookie 또는 x-session이며, 계정 상태가 ``setup_required``. 그 밖(미인증, bearer, 이미 active)은 모두 404다. 존재를 숨기고 재설정을 막는다.
+열리는 조건: 주체가 관리자 계정(1)의 ``owner`` 범위이고 채널이 cookie이며, 계정 상태가 ``setup_required``. 그 밖(미인증, bearer, 이미 active)은 모두 404다. 존재를 숨기고 재설정을 막는다.
 
 두 DB 순서(claire.db의 ``complete_setup`` → auth.db의 ``set_password``):
 
@@ -69,7 +69,7 @@ def _is_setup_principal(principal: Principal) -> bool:
         principal.account_id == accounts_store.ADMIN_ACCOUNT_ID
         and principal.server_role == "admin"
         and principal.scope == "owner"
-        and principal.channel in ("cookie", "x-session")
+        and principal.channel == "cookie"
     )
 
 

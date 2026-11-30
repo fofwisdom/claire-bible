@@ -261,92 +261,26 @@ def issue_session_cookie(env: ClaireTestEnv, account_id: int, *, scope: str = "o
     return token
 
 
-def register_oauth_client(client: TestClient, *, redirect_uri: str = "http://127.0.0.1:19999/cb", client_name: str = "E2E Client") -> dict[str, Any]:
-    """Register an OAuth 2.1 client via POST /oauth/register."""
-    resp = client.post("/oauth/register", json={"client_name": client_name, "redirect_uris": [redirect_uri]})
-    assert resp.status_code == 201, f"OAuth register failed: {resp.status_code} {resp.text}"
-    return resp.json()
-
-
-def run_oauth_pkce_flow(
-    client: TestClient,
+def issue_agent_oauth_token(
+    env: ClaireTestEnv,
+    account: SeededAccount,
     *,
-    origin: str,
-    username: str,
-    password: str,
-    client_id: str,
-    client_secret: str | None = None,
-    redirect_uri: str = "http://127.0.0.1:19999/cb",
-    scope: str = "readonly write",
-    step_up_password: str | None = None,
-    state: str = "e2e-state",
-) -> dict[str, Any]:
-    """Execute full opaque-box OAuth 2.1 S256 PKCE + /login?tx= + consent + token exchange flow."""
-    client.cookies.clear()
-    verifier, challenge = pkce_pair()
-    auth_query = urlencode(
-        {
-            "response_type": "code",
-            "client_id": client_id,
-            "redirect_uri": redirect_uri,
-            "state": state,
-            "code_challenge": challenge,
-            "code_challenge_method": "S256",
-            "scope": scope,
-        }
+    client_id: str | None = None,
+    client_name: str = "E2E Client",
+    scope: str = "write",
+) -> tuple[str, str]:
+    """Issue a scoped account-bound OAuth 2.1 access token for E2E extraction tests."""
+    from tests.auth_helpers import issue_oauth_token
+
+    cid = client_id or f"e2e_client_{secrets.token_hex(6)}"
+    tok = issue_oauth_token(
+        env.db_path,
+        account_id=account.account_id,
+        scope=scope,
+        client_id=cid,
+        client_name=client_name,
     )
-    unauth = client.get(f"/oauth/authorize?{auth_query}", follow_redirects=False)
-    assert unauth.status_code == 303, f"Expected 303 to /login?tx=, got {unauth.status_code}: {unauth.text}"
-    login_loc = unauth.headers["location"]
-    assert login_loc.startswith("/login?tx="), f"Unexpected redirect location: {login_loc}"
-    tx_id = parse_qs(urlparse(login_loc).query)["tx"][0]
-
-    login_page = client.get(login_loc)
-    assert login_page.status_code == 200
-
-    login_post = client.post(
-        "/login",
-        data={"username": username, "password": password, "tx": tx_id},
-        headers=same_origin_headers(origin),
-        follow_redirects=False,
-    )
-    assert login_post.status_code == 303, f"Login failed: {login_post.status_code}: {login_post.text}"
-    consent_loc = login_post.headers["location"]
-    assert consent_loc == f"/oauth/authorize?tx={tx_id}"
-
-    consent_get = client.get(consent_loc)
-    assert consent_get.status_code == 200
-
-    approve_data: dict[str, str] = {"tx": tx_id, "action": "approve"}
-    if step_up_password is not None:
-        approve_data["step_up_password"] = step_up_password
-
-    approve_post = client.post(
-        "/oauth/authorize",
-        data=approve_data,
-        headers=same_origin_headers(origin),
-        follow_redirects=False,
-    )
-    assert approve_post.status_code == 302, f"Consent approve failed: {approve_post.status_code}: {approve_post.text}"
-    callback_loc = approve_post.headers["location"]
-    assert callback_loc.startswith(redirect_uri), f"Unexpected callback redirect: {callback_loc}"
-    qs = parse_qs(urlparse(callback_loc).query)
-    assert qs.get("state") == [state]
-    code = qs["code"][0]
-
-    token_data: dict[str, str] = {
-        "grant_type": "authorization_code",
-        "code": code,
-        "client_id": client_id,
-        "redirect_uri": redirect_uri,
-        "code_verifier": verifier,
-    }
-    if client_secret is not None:
-        token_data["client_secret"] = client_secret
-    tok_resp = client.post("/oauth/token", data=token_data)
-    assert tok_resp.status_code == 200, f"Token exchange failed: {tok_resp.status_code}: {tok_resp.text}"
-    client.cookies.clear()
-    return tok_resp.json()
+    return cid, tok
 
 
 def mcp_tools_list(client: TestClient, token: str, host: str | None = None, *, req_id: int = 1) -> tuple[Any, list[dict[str, Any]]]:

@@ -44,17 +44,18 @@ The scope `write` replaces `collaborator` (SHARED_KNOWLEDGE_BASES_AND_THEMES_DES
 | **익명 사용자 (`anonymous`)** | 자격증명 없음 (KB `is_public=true` / 문서 `hidden=false`에 한함) | 공개 읽기<br>(숨김 문서 제외) | 공개 읽기<br>(숨김 문서 제외) | **404 Not Found**<br>(존재 은닉) | 불가 |
 
 ### 1.3 인증 아키텍처: OAuth 2.1 + Same-Origin 세션 전용 (`ER7`, `AR5`)
-- **허용 자격증명**: 모든 REST API(`/api/v1/*`, BFF 경로)와 MCP(`/mcp`)는 콘솔 `/account/mcp`에서 관리하는 **외부 OAuth 2.1 Authorization Server Bearer 토큰(`Authorization: Bearer`, JWKS `at+jwt` 검증 및 `#1738` 제어)** 과 **Same-Origin 브라우저/세션(`Cookie: __Host-claire_session=...`, `X-Session`)** 만 허용한다(§3.1 방법 3).
+- **허용 자격증명**: 모든 REST API(`/api/v1/*`, BFF 경로)와 MCP(`/mcp`)는 콘솔 `/account/mcp`에서 관리하는 **외부 OAuth 2.1 Authorization Server Bearer 토큰(`Authorization: Bearer`, JWKS `at+jwt` 검증 및 `#1738` 제어)** 과 **Same-Origin 브라우저 세션 쿠키(`Cookie: __Host-claire_session=...` / `claire_session=...`)** 만 허용한다(공개 `X-Session` 헤더는 `RC5`에서 제거됨).
 - **레거시 수동 토큰 및 내장 OAuth AS 전면 퇴역 (`ER7`, `RC4`)**: 과거 환경변수 정적 토큰(`CLAIRE_INJECT_TOKEN`, `CLAIRE_READONLY_TOKEN`), 파일 기반 `cb_...` 수동 토큰(`api_tokens.json`, `/tokens*`, `/account/tokens`, `/admin/tokens`, `claire token`, 텔레그램 `/token`), 그리고 Claire 내장 OAuth 2.1 인가 서버(`/.well-known/oauth-authorization-server`, `/oauth/*`, `/device`, `/api/me/oauth/grants`, `/api/v1/me/oauth/grants`)는 모두 제거되었다(HTTP `404`).
 - **토큰 및 클라이언트 관리 인터페이스**:
   - **외부 MCP 클라이언트 제어**: 콘솔 `/account/mcp` (`#pref-mcp-rs-clients-card`), `/api/me/mcp/clients`, `/api/me/mcp/clients/approve`
 - **대화형 API 레퍼런스 (`/reference`)**: 단일 경로 `GET /reference`가 호출자의 `Principal` 권한에 따라 Scalar 다중 문서 탭(`v1` 공개 사양 `GET /openapi/v1.json`, `owner` 이상에게 `GET /openapi/account.json`, `admin`에게 `GET /openapi/admin.json`)을 동적 노출하며 `Cache-Control: private, no-store`, `Vary: Cookie, Authorization`, `Referrer-Policy: same-origin`을 반환한다. 비권한 요청의 `/openapi/account.json`, `/openapi/admin.json`은 `404`로 존재를 은닉한다. YAML 사양은 `GET /openapi.yaml`([`openapi.yaml`](openapi.yaml))에서 제공한다.
 
 ### 1.4 자격증명 채널 및 상호 배타성 규약
-인증 시 다음 세 채널 중 **정확히 하나만** 사용해야 한다:
+인증 시 다음 두 채널 중 **정확히 하나만** 사용해야 한다:
 1. **Bearer 토큰**: `Authorization: Bearer <token>`
-2. **세션 헤더**: `X-Session: <token>`
-3. **세션 쿠키**: `Cookie: claire_session=<token>` (Same-Origin 브라우저 전용)
+2. **세션 쿠키**: `Cookie: claire_session=<token>` (Same-Origin 브라우저 전용)
+
+공개 `X-Token` 및 `X-Session` 헤더는 사용이 금지되며 감지 시 거부된다(`404` Same-Origin, `403` Cross-Origin, `401` `/mcp`).
 
 > [!CAUTION] **자격증명 다중 제공 시 즉시 거부 (Mutual Exclusivity)**
 > 하나의 요청에 둘 이상의 인증 채널이 동시에 존재할 경우(예: Bearer 헤더와 Cookie가 동시 포함됨), 자격증명 혼선 및 토큰 하이재킹 공격을 원천 방지하기 위해 요청을 즉시 거부한다:
@@ -316,8 +317,8 @@ Claire Bible은 외부 AI 에이전트가 지식베이스를 탐색할 수 있�
 
 MCP 클라이언트는 다음 두 가지 방식 중 하나로 `/mcp`에 접속할 수 있다(레거시 수동 상시 토큰 `cb_...`는 `ER7`에서 전면 퇴역하였다):
 
-#### 방법 1: 세션 토큰 (X-Session, 레거시/내부 테스트용)
-세션 토큰(`X-Session` 또는 `Authorization: Bearer`)으로 인증한다. 텔레그램 `/web`, `/webro` 매직 링크 발급 경로는 `RC0`에서 퇴역하였다.
+#### 방법 1: 세션 토큰 (테스트/로컬 `Authorization: Bearer` 용, `X-Session`은 `RC5`에서 퇴역)
+세션 토큰을 `Authorization: Bearer`로 전달한다. 공개 `X-Session` 헤더와 텔레그램 `/web`, `/webro` 매직 링크 발급 경로는 각각 `RC5`, `RC0`에서 퇴역하였다.
 
 #### 방법 2: 내장 OAuth 2.1 인가 서버 (`RC4`에서 퇴역)
 Claire 자체 OAuth 2.1 인가 서버(구 oauth 모듈, `/.well-known/oauth-authorization-server`, `/oauth/register`, `/oauth/authorize`, `/oauth/token`, `/oauth/revoke`, `/oauth/device_authorization`, `/device`, `/api/me/oauth/grants`, `/api/v1/me/oauth/grants`)는 `RC4`에서 전면 제거되었다(HTTP `404`). 모든 OAuth 2.1 MCP 클라이언트는 아래 방법 3(순수 Resource Server + 외부 인가 서버)을 사용한다.

@@ -13,7 +13,7 @@ import pytest
 from claire.ingest import client_extraction as ce
 from claire.store import db as dbm
 from claire.store.knowledge_base import KnowledgeBaseManager
-from tests.e2e_agent_extraction.conftest import ClaireTestEnv, issue_session_cookie, mcp_call, mcp_tools_list, register_oauth_client, run_oauth_pkce_flow, same_origin_headers
+from tests.e2e_agent_extraction.conftest import ClaireTestEnv, issue_agent_oauth_token, issue_session_cookie, mcp_call, mcp_tools_list, same_origin_headers
 from tests.test_docx_file_staging import make_sample_docx
 
 
@@ -53,28 +53,20 @@ def test_e2e_mcp_oauth_client_extraction_full_lifecycle_and_guards(claire_factor
     finally:
         conn.close()
 
-    # Dynamic OAuth client registration + PKCE + step-up flow for write and readonly tokens.
-    oauth_client = register_oauth_client(env.client, client_name="Antigravity Agent E2E")
-    write_tok = run_oauth_pkce_flow(
-        env.client,
-        origin=env.public_url,
-        username=env.alice.username,
-        password=env.alice.password,
-        client_id=oauth_client["client_id"],
-        client_secret=oauth_client["client_secret"],
-        scope="readonly write",
-        step_up_password=env.alice.password,
-    )["access_token"]
-
-    ro_tok = run_oauth_pkce_flow(
-        env.client,
-        origin=env.public_url,
-        username=env.alice.username,
-        password=env.alice.password,
-        client_id=oauth_client["client_id"],
-        client_secret=oauth_client["client_secret"],
+    # Scoped OAuth 2.1 tokens for write and readonly agent clients.
+    oauth_client_id, write_tok = issue_agent_oauth_token(
+        env,
+        env.alice,
+        client_name="Antigravity Agent E2E",
+        scope="write",
+    )
+    _, ro_tok = issue_agent_oauth_token(
+        env,
+        env.alice,
+        client_id=oauth_client_id,
+        client_name="Antigravity Agent E2E",
         scope="readonly",
-    )["access_token"]
+    )
 
     # 1. Verify tools/list advertises all new MCP extraction + discovery tools with ToolAnnotations.
     _, tools = mcp_tools_list(env.client, write_tok)
@@ -128,7 +120,7 @@ def test_e2e_mcp_oauth_client_extraction_full_lifecycle_and_guards(claire_factor
     claim = _extract_mcp_json(claim_res)
     claim_token = claim["claim_token"]
     assert claim["content_hash"] == content_hash
-    assert claim["claimed_by_client_id"] == oauth_client["client_id"]
+    assert claim["claimed_by_client_id"] == oauth_client_id
 
     _, conflict_res = mcp_call(env.client, write_tok, "extract_claim", {"document_id": doc_id, "client_id": "competing-worker", "lease_seconds": 300})
     assert _extract_mcp_json(conflict_res)["error"] == "claim_conflict"
@@ -197,7 +189,7 @@ def test_e2e_mcp_oauth_client_extraction_full_lifecycle_and_guards(claire_factor
     assert committed["ok"] is True and committed["committed"] is True
     assert committed["extraction_status"] == "extracted"
     assert committed["extraction_origin"] == "agent_client"
-    assert committed["oauth_client_id"] == oauth_client["client_id"]
+    assert committed["oauth_client_id"] == oauth_client_id
     assert committed["model"] == "gemini-3.8-flash"
     assert committed["entities_created"] == 2 and committed["relations_added"] == 1
 
@@ -218,7 +210,7 @@ def test_e2e_mcp_oauth_client_extraction_full_lifecycle_and_guards(claire_factor
     from claire.store.telemetry import query_mcp_telemetry
 
     tel_records = query_mcp_telemetry(env.settings.data_dir)
-    assert any(r["client_id"] == f"oauth:{oauth_client['client_id']}" and r["tool_name"] == "extract_submit" for r in tel_records)
+    assert any(r["client_id"] == f"oauth:{oauth_client_id}" and r["tool_name"] == "extract_submit" for r in tel_records)
 
     issue_session_cookie(env, env.alice.account_id, scope="owner")
     env.client.cookies.clear()
@@ -263,17 +255,12 @@ def test_e2e_http_client_extraction_routes_and_optimistic_hash_conflict(claire_f
     assert env.alice is not None
     assert env.alice.personal_kb_id is not None
 
-    oauth_client = register_oauth_client(env.client, client_name="HTTP Agent E2E")
-    write_tok = run_oauth_pkce_flow(
-        env.client,
-        origin=env.public_url,
-        username=env.alice.username,
-        password=env.alice.password,
-        client_id=oauth_client["client_id"],
-        client_secret=oauth_client["client_secret"],
-        scope="readonly write",
-        step_up_password=env.alice.password,
-    )["access_token"]
+    oauth_client_id, write_tok = issue_agent_oauth_token(
+        env,
+        env.alice,
+        client_name="HTTP Agent E2E",
+        scope="write",
+    )
     auth_hdr = {"Authorization": f"Bearer {write_tok}"}
 
     r_stage = env.client.post("/api/client-extraction/stage", json={"text": "PyTorch integrates Triton compiler.", "title": "HTTP E2E"}, headers=auth_hdr)
@@ -319,23 +306,19 @@ def test_e2e_http_client_extraction_routes_and_optimistic_hash_conflict(claire_f
         headers=auth_hdr,
     )
     assert r_ok.status_code == 200, r_ok.text
-    assert r_ok.json()["committed"] is True and r_ok.json()["oauth_client_id"] == oauth_client["client_id"]
+    assert r_ok.json()["committed"] is True and r_ok.json()["oauth_client_id"] == oauth_client_id
 
 
 def test_e2e_direct_docx_and_multipart_file_staging_then_extraction(claire_factory) -> None:
     env: ClaireTestEnv = claire_factory()
+    assert env.alice is not None
 
-    oauth_client = register_oauth_client(env.client, client_name="File Staging E2E")
-    write_tok = run_oauth_pkce_flow(
-        env.client,
-        origin=env.public_url,
-        username=env.alice.username,
-        password=env.alice.password,
-        client_id=oauth_client["client_id"],
-        client_secret=oauth_client["client_secret"],
-        scope="readonly write",
-        step_up_password=env.alice.password,
-    )["access_token"]
+    oauth_client_id, write_tok = issue_agent_oauth_token(
+        env,
+        env.alice,
+        client_name="File Staging E2E",
+        scope="write",
+    )
     auth_hdr = {"Authorization": f"Bearer {write_tok}"}
 
     _, bad_fn_res = mcp_call(env.client, write_tok, "extract_stage", {"filename": "../secret.docx", "content_base64": base64.b64encode(b"abc").decode("ascii")})
@@ -356,7 +339,7 @@ def test_e2e_direct_docx_and_multipart_file_staging_then_extraction(claire_facto
     _, claim_res = mcp_call(env.client, write_tok, "extract_claim", {"document_id": doc_id})
     claim = _extract_mcp_json(claim_res)
     claim_token = claim["claim_token"]
-    assert claim["claimed_by_client_id"] == oauth_client["client_id"]
+    assert claim["claimed_by_client_id"] == oauth_client_id
 
     _, read_res = mcp_call(env.client, write_tok, "extract_read", {"document_id": doc_id, "claim_token": claim_token})
     read_data = _extract_mcp_json(read_res)
@@ -400,17 +383,12 @@ def test_e2e_mcp_and_http_reingest_and_regeneration(claire_factory) -> None:
     assert env.alice is not None
     assert env.alice.personal_kb_id is not None
 
-    oauth_client = register_oauth_client(env.client, client_name="Reingest Agent E2E")
-    write_tok = run_oauth_pkce_flow(
-        env.client,
-        origin=env.public_url,
-        username=env.alice.username,
-        password=env.alice.password,
-        client_id=oauth_client["client_id"],
-        client_secret=oauth_client["client_secret"],
-        scope="readonly write",
-        step_up_password=env.alice.password,
-    )["access_token"]
+    _, write_tok = issue_agent_oauth_token(
+        env,
+        env.alice,
+        client_name="Reingest Agent E2E",
+        scope="write",
+    )
     auth_hdr = {"Authorization": f"Bearer {write_tok}"}
 
     source_text = "Claire Bible MCP pipeline supports deterministic re-ingestion and regeneration."

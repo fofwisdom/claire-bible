@@ -231,7 +231,7 @@ Claire Bible은 시스템 소유자(Owner), 쓰기(Write), 읽기 전용(Readonl
 ### The scope `write`
 - **Issue**: `claire token create <name> --scope write`, the console page of tokens, or the Telegram command `/token create <name> write`. The Telegram command `/webco` and collaborator sessions are removed (SHARED_KNOWLEDGE_BASES_AND_THEMES_DESIGN.md Section 6.6).
 - **Rights**: a `write` credential reads, ingests into the personal knowledge base of its account, regenerates there, and publishes. It gets 403 for review, curation, maintenance, settings, and each other decision of the person. Details: [`THEMES.md`](THEMES.md) §4.1.
-- **세션 헤더**: API 호출 시 `X-Session: <token>` 또는 `Authorization: Bearer <token>` 헤더를 전달한다.
+- **인증 헤더**: API 호출 시 `Authorization: Bearer <token>` 또는 Same-Origin 세션 쿠키(`Cookie: claire_session=...`)를 전달한다(공개 `X-Session` 헤더는 `RC5`에서 제거됨).
 - **Syndication UI (`/syndication`)**: 루트 전용 `_system("read")` 규칙이다. 1단계 시각 검토용 `public` 규칙은 해제했다([`ACCOUNTS.md`](ACCOUNTS.md) §11). 옛 `/prototype/syndication` 라우트는 지웠다(RD20). 이제 404이고, 예시 데이터만 쓰는 프로토타입은 `prototype` 역할 호스트가 준다(아래 "서브도메인 역할 호스트").
 
 ---
@@ -261,7 +261,7 @@ Claire Bible은 시스템 소유자(Owner), 쓰기(Write), 읽기 전용(Readonl
 - **엔드포인트**: `POST /mcp` (Streamable / Stateless HTTP JSON-RPC)
 - **인증**:
   - **OAuth 2.1 Resource Server (`RC1`·`RC4`, `CLAIRE_OAUTH_ISSUER`)**: `GET` / `HEAD /.well-known/oauth-protected-resource`(RFC 9728)로 외부 인가 서버(Rauthy 등)를 광고하고 JWKS 기반 `at+jwt` Bearer 토큰을 검증한다(내장 AS `/oauth/*`·`/device`·`/api/me/oauth/grants`는 `RC4`에서 제거됨). `/account/mcp`에서 `#1738` 외부 MCP 클라이언트 쓰기 승인·즉시 취소(`/api/me/mcp/clients`, `/api/me/mcp/clients/approve`) 및 공식 GitHub 마켓플레이스(`fofwisdom/claire-agents`, `CLAIRE_AGENT_MARKETPLACE_REPO`) 연결 절차를 안내한다.
-  - **상시 토큰 / 세션 (`Deprecated`, `AE3`)**: 기존 수동 Bearer 토큰(`cb_...`, `env:*`)은 `Deprecation: true` 및 `Link: </account/mcp>; rel="successor-version"` 헤더를 반환하며, `CLAIRE_MANUAL_TOKENS_RETIRED=1` 또는 `api_tokens.json` `retired: true` 시 중단된다. 세션 토큰(`X-Session` / 동일 출처 쿠키)도 지원된다.
+  - **상시 토큰 / 세션 (`Deprecated`, `AE3`)**: 기존 수동 Bearer 토큰(`cb_...`, `env:*`)은 `Deprecation: true` 및 `Link: </account/mcp>; rel="successor-version"` 헤더를 반환하며, `CLAIRE_MANUAL_TOKENS_RETIRED=1` 또는 `api_tokens.json` `retired: true` 시 중단된다. Same-Origin 쿠키 세션 및 Bearer 세션 토큰은 지원된다.
   - 미인증 또는 무효 토큰 요청 시 표준 MCP HTTP 사양(RFC 6750 / RFC 9728)에 따라 `401 Unauthorized` (`WWW-Authenticate: Bearer`) 반환.
 - **제공 툴셋 (17종, 서버 `"claire"` v0.2.0, `<domain>_<action>` + `ToolAnnotations`)**:
   - 읽기 9종(`kb` 필수 — `kb="personal"` 또는 `kb_list()`의 18자리 번호, `CT23`): `kb_list`, `kb_overview`, `entity_search`, `entity_get`, `graph_neighbors`, `graph_path`, `graph_context`, `doc_list`, `doc_get`

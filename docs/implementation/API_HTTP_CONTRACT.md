@@ -42,7 +42,7 @@
 
 ## 1.5 버전드 공개 REST API (`/api/v1/*`)
 
-확정 규칙(`API_V1_AND_REFERENCE_DESIGN.md` `AR1`–`AR5`): 모든 `/api/v1/*` 경로는 `surface="system"`, Pydantic v2 봉인 스키마(`extra="forbid"`, 응답 `strict=True`), 표준 용어(`entity`, `relation`, `graph`, `document`), `{kb}` 엄격 해석(`"personal"` 또는 18자리 외부 번호), 에러 엔벨로프(`{"error": {"code", "message", "request_id", "details"?}}`, 비공개·권한 없음은 404 존재 은닉), 키셋 커서 페이지네이션(`{"items", "next_cursor", "total"?}`)을 사용한다. 인증은 OAuth 2.1 Bearer 및 Same-Origin 세션(`Cookie`/`X-Session`)만 허용한다. 상세 스키마는 [`openapi.yaml`](openapi.yaml)과 [API_AND_MCP_GUIDE.md](API_AND_MCP_GUIDE.md) §2에 있다.
+확정 규칙(`API_V1_AND_REFERENCE_DESIGN.md` `AR1`–`AR5`): 모든 `/api/v1/*` 경로는 `surface="system"`, Pydantic v2 봉인 스키마(`extra="forbid"`, 응답 `strict=True`), 표준 용어(`entity`, `relation`, `graph`, `document`), `{kb}` 엄격 해석(`"personal"` 또는 18자리 외부 번호), 에러 엔벨로프(`{"error": {"code", "message", "request_id", "details"?}}`, 비공개·권한 없음은 404 존재 은닉), 키셋 커서 페이지네이션(`{"items", "next_cursor", "total"?}`)을 사용한다. 인증은 OAuth 2.1 Bearer 및 Same-Origin 세션(`Cookie`)만 허용한다(공개 `X-Session` 헤더는 `RC5`에서 제거됨). 상세 스키마는 [`openapi.yaml`](openapi.yaml)과 [API_AND_MCP_GUIDE.md](API_AND_MCP_GUIDE.md) §2에 있다.
 
 | 영역 | 엔드포인트 |
 |---|---|
@@ -79,7 +79,7 @@
 
 ### 2.1 단계 인증 응답 규약
 
-- **[코드]** 세션 채널(쿠키·`X-Session`)이 아니면 403 `{"error": "step_up_requires_session"}`. Bearer 토큰은 사람이 다시 인증할 수 없으므로 재인증 경로를 안내하지 않는다.
+- **[코드]** 쿠키 세션 채널이 아니면 403 `{"error": "step_up_requires_session"}`. Bearer 토큰은 사람이 다시 인증할 수 없으므로 재인증 경로를 안내하지 않는다.
 - **[코드]** 세션이지만 최근 15분 안에 인증하지 않았으면 401 `{"error": "reauth_required", "reauth": "/api/auth/reauth"}`와 `WWW-Authenticate: Session realm="claire", error="reauth_required"`. 클라이언트는 `POST /api/auth/reauth` 뒤에 원래 요청을 다시 보낸다.
 - **[코드]** 재인증 비밀번호가 틀리면 403 `invalid_password`, 계정에 비밀번호가 없으면 409 `password_not_set`.
 - **[코드]** JSON 본문은 §1.3대로 `application/json`이어야 한다. 본문 키가 정해진 집합과 다르면 모르는 키를 버리지 않고 400 `invalid_request`다.

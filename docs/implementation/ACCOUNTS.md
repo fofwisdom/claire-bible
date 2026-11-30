@@ -73,13 +73,13 @@
 
 **[코드]** `AuthenticationMiddleware`가 요청마다 `request.state`에 `Principal` 하나를 둔다. 새 코드는 `request_principal(request)`을 쓴다. 미들웨어를 거치지 않은 요청에서 부르면 익명으로 대체하지 않고 `PrincipalMissing`을 낸다. `request_auth_scope`는 호환용으로 남아 있다.
 
-`Principal` 필드: `account_id`(None = 익명), `server_role`, `scope`(`owner`·`write`·`readonly`·`anonymous`), `channel`(`cookie`·`bearer`·`x-session`·`none`), `credential_id`(감사용, 토큰 값이 아님), `authenticated_at`. 설계 §8.3과 달리 `authenticated_at`이 있다(설계 Rev. 2.2에 반영).
+`Principal` 필드: `account_id`(None = 익명), `server_role`, `scope`(`owner`·`write`·`readonly`·`anonymous`), `channel`(`cookie`·`bearer`·`none`), `credential_id`(감사용, 토큰 값이 아님), `authenticated_at`. 설계 §8.3과 달리 `authenticated_at`이 있다(설계 Rev. 2.2에 반영). 공개 `X-Session` 헤더 채널은 `RC5`에서 제거되었다(`/mcp`에서는 401 `invalid_token`, cross-origin은 403, same-origin은 404).
 
 | 자격증명 | 저장 위치 | `account_id` 결정 | `credential_id` | `authenticated_at` |
 | :--- | :--- | :--- | :--- | :--- |
-| OAuth 2.1 액세스 토큰 (`AE2a`/`AE2b`, 권장) | `oauth_tokens.account_id` | 행 값. NULL이면 거부 (`granted_scope`: `readonly` \| `write`, Refresh 회전 패밀리·폐기 추적) | 토큰 SHA-256 hex 앞 16자 | None |
-| 세션(쿠키·`X-Session`·Bearer로 보낸 세션 토큰) | `auth_sessions.account_id`, `authenticated_at` | 행 값. NULL이면 거부 | `nonce` SHA-256 hex 앞 16자(토큰 회전에도 유지) | cookie·x-session 채널에서만 행 값. Bearer로 보낸 세션은 None |
-| CLI·텔레그램 매직 링크 | `auth_sessions`(`create_session`) | P1에서는 관리자(1) | 세션과 같음 | 발급·링크 교환 시각 |
+| OAuth 2.1 액세스 토큰 (`AE2a`/`AE2b`, 권장) | 외부 AS JWT (`at+jwt`) 또는 `oauth_tokens.account_id` | 검증된 `sub` / 행 값. NULL이면 거부 | `jti` 또는 토큰 SHA-256 hex 앞 16자 | None |
+| 세션(쿠키·Bearer로 보낸 세션 토큰) | `auth_sessions.account_id`, `authenticated_at` | 행 값. NULL이면 거부 | `nonce` SHA-256 hex 앞 16자(토큰 회전에도 유지) | cookie 채널에서만 행 값. Bearer로 보낸 세션은 None |
+| 내부 봇 유닉스 소켓 (`T1`, `RC5`) | `data/auth/bot_service.key` (HMAC) + `data/run/bot.sock` | 요청 본문 명시 `account_id` (`status == 'active'` + 권한 매트릭스) | — | — |
 
 - **[코드] 검증 순서(Bearer)**: OAuth 토큰 → 세션 토큰(cross-origin이 아닐 때). 그다음 계정 행을 읽고 상태를 확인한다(`_bind_account`). 수동 정적 토큰(`api_tokens.json` 및 환경변수)은 퇴역했다.
 - **[코드] 익명**: 자격증명 없이 `read` 규칙 라우트에 익명 대체가 일어나면 `ANONYMOUS`.
@@ -96,7 +96,7 @@
 
 ### 5.1 `/setup` (최초 관리자 설정)
 
-- **[코드] 열리는 조건**(`setup.setup_pending`): 주체가 계정 1, `server_role=admin`, `scope=owner`, 채널 cookie 또는 x-session이고, 계정 상태가 `setup_required`. 그 밖(미인증, bearer, 이미 `active`)은 GET·POST 모두 404다.
+- **[코드] 열리는 조건**(`setup.setup_pending`): 주체가 계정 1, `server_role=admin`, `scope=owner`, 채널 `cookie`이고, 계정 상태가 `setup_required`. 그 밖(미인증, bearer, 이미 `active`)은 GET·POST 모두 404다.
 - **[코드] `GET /`**: 위 조건이면 `/setup`으로 302(`Cache-Control: no-store`). Bearer는 보내지 않는다. In single mode each other request to `/` before the setup gets the page "setup not complete" (503); after the setup `/` gives 302 to `/@{username}/` (KNOWLEDGE_FEDERATION_DESIGN.md Section 15, [KNOWLEDGE_FEDERATION.md](KNOWLEDGE_FEDERATION.md) §10.8).
 - **[코드] 입력**: `username`, `display_name`, `password`, `password_confirm`, `ack`(form). 문자열이 아닌 값이면 400.
 - **[코드] [결정] 확인 문구**: "USERNAME은 바꿀 수 없다", "네트워크 모드에서는 `/@USERNAME`으로 공개된다"를 같은 화면에 적고, `ack=1` 필수 체크박스로 받는다. 별도 확정 화면을 두지 않는 것은 비밀번호를 브라우저로 되돌려 보내지 않기 위해서다(설계 §16.3 (d)).
@@ -118,7 +118,7 @@
 
 ### 5.3 단계 인증과 `/api/auth/reauth`
 
-- **[코드] 창**: `STEP_UP_WINDOW_SECONDS = 900`(15분). `has_recent_auth`는 채널이 cookie·x-session이고 `0 ≤ now − authenticated_at ≤ 900`일 때만 True다. `authenticated_at`이 미래면 False.
+- **[코드] 창**: `STEP_UP_WINDOW_SECONDS = 900`(15분). `has_recent_auth`는 채널이 `cookie`이고 `0 ≤ now − authenticated_at ≤ 900`일 때만 True다. `authenticated_at`이 미래면 False.
 - **[코드] `authenticated_at`을 기록하는 시점**: 로그인·`/setup` 확정(`create_account_session`), 세션 발급(`create_session`), 비밀번호 또는 IdP 재인증 성공(`mark_session_authenticated`) (`claire auth`·텔레그램 `/web`/`/webro`·HTTP `/?t=` 매직 링크 교환은 `RC0`에서 퇴역).
 - **[코드] 적용 대상**: `require_recent_auth`를 호출하는 경로는 `me.py`(`POST /api/me/password`, `POST /api/me/username`), `keys.py`(BYOK 키 변경), `admin.py`(계정 수명주기·퇴역 USERNAME 정리), `server.py`(모드 전환 등 서버 변경), `idp.py`(외부 신원 연결 시작·해제, IdP 항목 목록을 바꾸는 `PUT /api/admin/idp`: §10), `federation.py`(`POST`·`DELETE /api/admin/federation/domain-blocks` 등)다. `me.py`의 `PATCH /api/me`는 `require_recent_auth`를 호출하지 않으므로 `profile_public`을 어느 방향으로 바꾸든 최근 단계 인증이 필요하지 않다([FEDERATION_GO_LIVE_DESIGN.md](../design/FEDERATION_GO_LIVE_DESIGN.md) 결정 GD6, §5.5). 정확한 동작 목록은 각 파일의 호출 위치가 기준이다.
 
@@ -138,7 +138,7 @@
 - **[코드] `POST /api/auth/reauth`**: 규칙 `owner`. 본문 `{"password": "..."}`. 성공 200 `{"ok": true, "authenticated_at": <epoch 초>}`. 세션 행이 사라졌으면 403 `step_up_requires_session`.
 - **[코드] IdP를 통한 단계 인증 (XI6, 완성 설계 §12.3)**: 비밀번호가 없는 계정도 연결된 IdP에서 다시 로그인해 단계 인증을 통과한다. `oidc` 형식 IdP 항목만 된다(GitHub에는 `prompt=login`·`max_age`·`auth_time`이 없다, XA11).
   - 항목 설정(XI14, 완성 설계 §8.2 XM4·XM5): IdP 제품마다 재인증 동작이 달라서 `oidc` 항목이 두 값을 가진다. `reauth_max_age`는 단계 인증 요청의 `max_age`(Keycloak 0, Authentik 1: Authentik은 0을 무시한다), `reauth_session`은 IdP가 재인증 때 세션을 유지하면 `same`(Keycloak), 새 세션을 만들고 옛 세션에 logout token을 보내면 `new`(Authentik)다. 기본값이 없고 관리자가 준다. 버전 3 이전의 파일은 0과 `same`(그때의 동작)으로 읽는다. 값이 없는 항목과 `github` 항목으로는 단계 인증을 하지 않는다(시작은 400 `reauth_not_supported`, 부트스트랩의 `idps`에 없음).
-  - `POST /api/auth/reauth/oidc/{id}/start`: 규칙 `owner`, 쿠키 세션만(콜백이 브라우저 쿠키의 세션을 갱신하거나 새 세션 쿠키를 주므로 `x-session`·bearer는 403 `step_up_requires_session`). 본문 `{"return_to": "<경로>"}`. `return_to`는 `/account/`, `/admin/`, `/settings/`, `/moderation/`, `/laboratory/`, `/support/` 아래의 같은 origin 경로(query 포함)만 받고 다른 값은 `/account/security`가 된다(`reauth_return_path`: 인쇄 가능한 ASCII만, `#`·`\\`·`|` 없음, percent-encoding을 푼 뒤의 `.`·`..` 구간 없음). IdP 항목이 없거나 꺼져 있으면 404, `oidc`가 아니면 400 `reauth_not_supported`, 계정에 그 항목의 issuer로 된 연결이 없으면 409 `identity_not_linked`, IdP에 닿지 못하면 502 `idp_unavailable`. 성공하면 `oidc_states`에 목적 `reauth`와 세션 계정 ID를 저장하고, `return_to`를 state 키에 묶어 쿠키 `claire_oidc_next`에 넣고, 인가 요청에 `prompt=login`과 `max_age=<항목의 reauth_max_age>`를 붙여 `{"authorization_url": ...}`을 낸다.
+  - `POST /api/auth/reauth/oidc/{id}/start`: 규칙 `owner`, 쿠키 세션만(콜백이 브라우저 쿠키의 세션을 갱신하거나 새 세션 쿠키를 주므로 bearer는 403 `step_up_requires_session`). 본문 `{"return_to": "<경로>"}`. `return_to`는 `/account/`, `/admin/`, `/settings/`, `/moderation/`, `/laboratory/`, `/support/` 아래의 같은 origin 경로(query 포함)만 받고 다른 값은 `/account/security`가 된다(`reauth_return_path`: 인쇄 가능한 ASCII만, `#`·`\\`·`|` 없음, percent-encoding을 푼 뒤의 `.`·`..` 구간 없음). IdP 항목이 없거나 꺼져 있으면 404, `oidc`가 아니면 400 `reauth_not_supported`, 계정에 그 항목의 issuer로 된 연결이 없으면 409 `identity_not_linked`, IdP에 닿지 못하면 502 `idp_unavailable`. 성공하면 `oidc_states`에 목적 `reauth`와 세션 계정 ID를 저장하고, `return_to`를 state 키에 묶어 쿠키 `claire_oidc_next`에 넣고, 인가 요청에 `prompt=login`과 `max_age=<항목의 reauth_max_age>`를 붙여 `{"authorization_url": ...}`을 낸다.
   - 콜백(목적 `reauth`)의 조건: 확인된 `(iss, sub)`의 연결이 state의 계정 것이다(아니면 403 `reauth_identity_mismatch`). `auth_time`이 유한한 수이고, state를 만든 시각에서 60초(`REAUTH_AUTH_TIME_LEEWAY`)를 뺀 값보다 이르지 않고, 지금보다 60초 넘게 미래가 아니다(아니면 403 `reauth_not_fresh`: IdP가 다시 로그인시키지 않았다). 계정이 `active`다(아니면 403 `account_not_active`). `reauth_session`이 `same`이면 브라우저의 세션 쿠키가 같은 계정의 owner 세션이어야 하고(아니면 403 `step_up_requires_session`) `mark_session_authenticated`로 그 세션을 갱신한다. `new`이면 이 인증으로 그 계정의 새 owner 세션을 만든다(로그인과 같은 `_issue_idp_session`: 최대 수명 12시간, 새 `sid`의 `idp_sessions` 행, 쿠키의 옛 세션과 그 `idp_sessions` 행은 지움). 콜백 시점에 항목의 단계 인증 설정이 없으면 400 `reauth_not_supported`다(콜백이 방식을 고르지 않는다). ID 토큰에 `sid`가 없는 IdP에서는 옛 `sid`의 logout token(`sub` 포함)이 콜백보다 늦게 오면 XM11 규칙이 새 세션도 끝낸다(Keycloak과 Authentik은 항상 `sid`를 준다). IdP가 옛 `sid`에 보낸 logout token은 미루지 않고 바로 적용하므로(소유자 원칙 OP7) 단계 인증을 시작한 세션은 콜백 전에 이미 지워져 있을 수 있다. 콜백은 state의 계정과 그 브라우저의 state 쿠키에 묶여 있다. 그 뒤 `303 <return_to>?reauth=done`. IdP에서 취소하면 `303 <return_to>?reauth=cancelled`. 실패는 §10의 실패 페이지이고 다음 단계는 `return_to`다(세션이 맞지 않는 실패와 state가 유효하지 않은 실패는 `/login`).
   - 콘솔: 공통 부트스트랩(`_render_console_section`)의 `reauth`가 `{"password": <비밀번호 행이 있는가>, "idps": [{"id", "display_name"}]}`(`common.reauth_options`: 켜진 `oidc` 항목 가운데 계정의 연결 issuer를 맡는 것)를 준다. `ClaireConsoleUI.mountReauth`(`console_ui.js`)가 모든 단계 인증 화면의 `[data-reauth-idps]` 자리에 IdP마다 버튼(`data-reauth-idp`) 하나를 그리고, 비밀번호가 없으면 `[data-reauth-password]` 요소(비밀번호 칸·설명·제출 버튼)를 숨긴다. 비밀번호도 IdP도 없으면 다시 로그인하라는 안내(`data-reauth-none`)를 그린다. 자리가 있는 화면: 셸의 `console-reauth-modal`, `/account/security`·`/account/providers`의 재인증 카드(`_settings_reauth_form_html`), 기능 화면의 재인증 카드(`features._reauth_html`), USERNAME 변경의 `openStepUpDialog`(`console_account.js`), `ClaireUi.request`의 단계 인증 대화상자(`shared_ui.js`의 `stepUp`: `console_kb.js`가 쓴다), `/admin/server`의 모드 전환·서버 등급 재인증 양식(`server.py`). 숨긴 요소는 `console_ui.css`의 `[data-reauth-password][hidden], [data-reauth-idps][hidden] { display: none; }`로 실제로 보이지 않는다. 재인증 카드의 안내문은 비밀번호가 없고 IdP가 있으면 "IdP 버튼으로 확인하라"(`console.reauth.idp_hint`)다. USERNAME 양식의 `data-reauth-mode`는 `password`·`idp`·`session`(둘 다 없음)이고 `session`이 아니면 대화상자를 연다. 버튼은 지금 콘솔 경로를 `return_to`로 보내고 IdP로 이동한다. 돌아온 페이지는 `reauth=done`·`reauth=cancelled`를 한 번 안내문(`data-reauth-result`)으로 보이고 주소에서 지운다. IdP를 다녀오면 페이지를 새로 읽으므로 사람은 하려던 작업을 다시 한다.
 

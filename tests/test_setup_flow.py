@@ -56,7 +56,6 @@ class _Client:
         *,
         session: str | None = None,
         bearer: str | None = None,
-        x_session: str | None = None,
         origin: str | None = ORIGIN,
         **kwargs: Any,
     ):
@@ -65,8 +64,6 @@ class _Client:
             headers["Cookie"] = f"claire_session={session}"
         if bearer is not None:
             headers["Authorization"] = f"Bearer {bearer}"
-        if x_session is not None:
-            headers["X-Session"] = x_session
         if origin is not None and method not in {"GET", "HEAD"}:
             headers["Origin"] = origin
         self.client.cookies.clear()
@@ -151,7 +148,7 @@ def test_setup_is_404_without_admin_session(client, settings):
     assert client.request("POST", "/setup", data=_form()).status_code == 404
     owner_bearer = issue_session_token(settings, account_id=1, scope="owner")
     ro_bearer = issue_oauth_token(settings, account_id=1, scope="readonly")
-    # Bearer credentials cannot complete /setup; only cookie/X-Session channels can.
+    # Bearer credentials cannot complete /setup; only cookie sessions can.
     assert client.request("GET", "/setup", bearer=owner_bearer).status_code == 404
     assert client.request("POST", "/setup", bearer=owner_bearer, data=_form()).status_code == 404
     assert client.request("GET", "/setup", bearer=ro_bearer).status_code == 404
@@ -160,10 +157,10 @@ def test_setup_is_404_without_admin_session(client, settings):
 
 def test_root_redirects_admin_session_to_setup_but_not_bearer(client, settings):
     token = _admin_session(settings)
-    for kwargs in ({"session": token}, {"x_session": token}):
-        response = client.request("GET", "/", **kwargs)
-        assert response.status_code == 302
-        assert response.headers["location"] == "/setup"
+    response = client.request("GET", "/", session=token)
+    assert response.status_code == 302
+    assert response.headers["location"] == "/setup"
+    assert client.request("GET", "/", headers={"X-Session": token}).status_code == 404
     # KNOWLEDGE_FEDERATION_DESIGN.md Section 15 rule 3: only the admin session goes to /setup. Each other request to / gets the page "setup not complete"; there is no other target.
     owner_bearer = issue_session_token(settings, account_id=1, scope="owner")
     response = client.request("GET", "/", bearer=owner_bearer)

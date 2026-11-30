@@ -221,16 +221,23 @@ def test_cookie_session_carries_authenticated_at(fake_accounts, data_dir):
         "authenticated_at": ADMIN_AUTH_AT,
         "locale": None,
         "entity_language": None,
+        "actor_id": None,
+        "client_id": None,
+        "write_approval_pending": False,
     }
 
 
-def test_x_session_carries_authenticated_at(fake_accounts, data_dir):
-    principal = _principal(_client(data_dir).get("/whoami", headers={"X-Session": X_SESSION}))
-    assert principal["channel"] == "x-session"
+def test_cookie_write_session_carries_authenticated_at_and_x_session_rejected(fake_accounts, data_dir):
+    client = _client(data_dir)
+    principal = _principal(client.get("/whoami", headers=_cookie(X_SESSION)))
+    assert principal["channel"] == "cookie"
     assert principal["account_id"] == 7
     assert principal["server_role"] == "member"
     assert principal["scope"] == "write"
     assert principal["authenticated_at"] == ADMIN_AUTH_AT + 5
+
+    assert client.get("/whoami", headers={"X-Session": X_SESSION}).status_code == 404
+    assert client.get("/whoami", headers={"X-Session": X_SESSION, "Origin": "https://evil.example"}).status_code == 403
 
 
 def test_session_as_bearer_has_no_authenticated_at(fake_accounts, data_dir):
@@ -251,6 +258,9 @@ def test_oauth_token_maps_to_bound_account(fake_accounts, data_dir):
         "authenticated_at": None,
         "locale": None,
         "entity_language": None,
+        "actor_id": None,
+        "client_id": None,
+        "write_approval_pending": False,
     }
 
 
@@ -261,7 +271,6 @@ def test_oauth_token_maps_to_bound_account(fake_accounts, data_dir):
     "kwargs",
     [
         {"headers": _cookie(SUSPENDED_SESSION)},
-        {"headers": {"X-Session": SUSPENDED_SESSION}},
         {"headers": _bearer(OAUTH_TOKEN_SUSPENDED)},
         {"headers": _cookie(ORPHAN_SESSION)},
     ],
@@ -271,7 +280,6 @@ def test_credentials_of_non_accepting_accounts_look_like_unknown_credentials(fak
     rejected = client.get("/syndication", **kwargs)
     unknown_values = {
         "Cookie": "claire_session=" + "u" * 43,
-        "X-Session": "u" * 43,
         "Authorization": "Bearer cb_" + "u" * 40,
     }
     unknown = client.get(
@@ -304,7 +312,7 @@ def test_credential_id_never_contains_token_value(fake_accounts, data_dir):
     cases = [
         (OAUTH_TOKEN, {"headers": _bearer(OAUTH_TOKEN)}),
         (COOKIE_SESSION, {"headers": _cookie(COOKIE_SESSION)}),
-        (X_SESSION, {"headers": {"X-Session": X_SESSION}}),
+        (X_SESSION, {"headers": _cookie(X_SESSION)}),
         (COOKIE_SESSION, {"headers": _bearer(COOKIE_SESSION)}),
     ]
     for token, kwargs in cases:
@@ -341,7 +349,7 @@ def _session_principal(channel: str, authenticated_at: float | None) -> Principa
     )
 
 
-@pytest.mark.parametrize("channel", ["cookie", "x-session"])
+@pytest.mark.parametrize("channel", ["cookie"])
 def test_has_recent_auth_window_boundary(channel):
     auth_at = 1_000.0
     p = _session_principal(channel, auth_at)

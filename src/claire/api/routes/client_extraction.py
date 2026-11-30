@@ -233,6 +233,8 @@ def build_client_extraction_routes(
         account_id = int(principal.account_id)
         doc_id = request.path_params.get("document_id", "")
         client_id = body.get("client_id")
+        if client_id is None and principal.client_id:
+            client_id = principal.client_id
         lease_raw = body.get("lease_seconds", dbm.DEFAULT_STAGED_CLAIM_TTL_SECONDS)
         if isinstance(lease_raw, bool) or not isinstance(lease_raw, (int, float)):
             return JSONResponse({"ok": False, "error": "invalid_lease_seconds", "message": "lease_seconds must be a number."}, status_code=400)
@@ -367,6 +369,7 @@ def build_client_extraction_routes(
                 root_provider=getattr(svc, "provider", None),
                 credential_id=principal.credential_id,
                 credential_kind=principal.channel,
+                oauth_client_id=principal.client_id,
             )
 
         try:

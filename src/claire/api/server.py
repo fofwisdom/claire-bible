@@ -488,8 +488,12 @@ def create_app(
         from ..ingest.client_extraction import resolve_oauth_client_id
 
         principal = request_principal(request)
+        if principal.channel != "bearer" or principal.account_id is None:
+            return False
+        if principal.client_id:
+            return True
         credential_id = principal.credential_id or ""
-        if principal.channel != "bearer" or principal.account_id is None or not credential_id:
+        if not credential_id:
             return False
         conn = dbm.connect_existing(s.db_file, readonly=True)
         try:
@@ -8050,16 +8054,24 @@ def run_api() -> int:
     }
     import socket
 
-    from .federation_internal import federation_socket_path, open_federation_socket
+    from .bot_internal import bot_service_key_path, bot_socket_path
+    from .federation_internal import ServiceKeyError, ensure_service_key, federation_socket_path, open_federation_socket
 
     # The internal federation listener (docs/implementation/FEDERATION.md). A failure here does not stop the public service: the sidecar cannot connect, and the federation readiness check shows that state.
     internal_path = federation_socket_path(s.data_dir)
     internal_sock: socket.socket | None = None
+    bot_path = bot_socket_path(s.data_dir)
+    bot_sock: socket.socket | None = None
     if hasattr(socket, "AF_UNIX"):
         try:
             internal_sock = open_federation_socket(internal_path)
         except OSError as exc:
             print(f"internal federation listener failed {internal_path}: {exc}", flush=True)
+        try:
+            ensure_service_key(bot_service_key_path(s.data_dir))
+            bot_sock = open_federation_socket(bot_path)
+        except (OSError, ServiceKeyError) as exc:
+            print(f"internal bot listener failed {bot_path}: {exc}", flush=True)
     # The edge listener (CLAIRE_EDGE_LISTENER=1, api/edge_listener.py). The edge service has no other way to Claire, so a failure here stops the start.
     edge_path = None
     edge_sock: socket.socket | None = None
@@ -8073,8 +8085,10 @@ def run_api() -> int:
             print(f"edge listener failed {edge_path}: {exc}", flush=True)
             if internal_sock is not None:
                 internal_sock.close()
+            if bot_sock is not None:
+                bot_sock.close()
             return 1
-    if internal_sock is None and edge_sock is None and len(listeners) == 1:
+    if internal_sock is None and bot_sock is None and edge_sock is None and len(listeners) == 1:
         uvicorn.run(app, host=s.inject_host, port=s.inject_port, **uvicorn_options)
         return 0
 
@@ -8084,6 +8098,8 @@ def run_api() -> int:
     try:
         if internal_sock is not None:
             sockets.append(internal_sock)
+        if bot_sock is not None:
+            sockets.append(bot_sock)
         if edge_sock is not None:
             sockets.append(edge_sock)
         for host, port in listeners:
@@ -8114,6 +8130,8 @@ def run_api() -> int:
                 logging.getLogger("uvicorn.error").info("Uvicorn running on http://%s:%d", bound_host, bound_port)
         if internal_sock is not None:
             logging.getLogger("uvicorn.error").info("Internal federation listener on unix:%s", internal_path)
+        if bot_sock is not None:
+            logging.getLogger("uvicorn.error").info("Internal bot listener on unix:%s", bot_path)
         if edge_sock is not None:
             logging.getLogger("uvicorn.error").info("Edge listener on unix:%s", edge_path)
         try:
@@ -8126,6 +8144,11 @@ def run_api() -> int:
         if internal_sock is not None:
             try:
                 internal_path.unlink()
+            except OSError:
+                pass
+        if bot_sock is not None:
+            try:
+                bot_path.unlink()
             except OSError:
                 pass
         if edge_sock is not None and edge_path is not None:

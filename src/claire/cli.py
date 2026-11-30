@@ -4740,12 +4740,14 @@ def cmd_migrate(_args) -> int:
     print(f"client_db schema_version={client_db.CLIENT_SCHEMA_VERSION}")
 
     # Service key of the internal federation API (docs/implementation/FEDERATION.md). An existing key is not changed.
+    from .api.bot_internal import bot_service_key_path
     from .api.federation_internal import ServiceKeyError, ensure_service_key, service_key_path
 
     try:
         ensure_service_key(service_key_path(s.data_dir))
+        ensure_service_key(bot_service_key_path(s.data_dir))
     except (OSError, ServiceKeyError) as e:
-        print(f"migrate: fedify service key error: {e}", file=sys.stderr)
+        print(f"migrate: internal service key error: {e}", file=sys.stderr)
         return 1
 
     from .store.knowledge_base import KnowledgeBaseManager

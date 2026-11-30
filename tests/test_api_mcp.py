@@ -1,7 +1,7 @@
 """API 서버(server.py) MCP 엔드포인트(/mcp) 통합 테스트.
 
 - 표준 MCP HTTP 사양: 미인증/무효 토큰 요청 시 401 Unauthorized + WWW-Authenticate: Bearer
-- X-Session 헤더 및 Bearer 토큰을 통한 단일 활성 세션 인증
+- Bearer 토큰 및 동일 출처 세션 쿠키 인증 (X-Session 헤더 차단)
 - tools/list 12종 툴 노출 및 tools/call JSON-RPC 통신
 - 세션 재발급 시 이전 세션 토큰 즉시 무효화
 """
@@ -126,10 +126,19 @@ def test_mcp_readonly_session_tools_list_and_call(tmp_path: Path) -> None:
     tok = _mint_session(s, "readonly")
     app = _app(s)
     with TestClient(app, base_url=s.public_url) as client:
+        # Even a valid auth_sessions token in X-Session is rejected on /mcp.
+        x_resp = client.post(
+            "/mcp",
+            json=_rpc("tools/list"),
+            headers={"X-Session": tok},
+        )
+        assert x_resp.status_code == 401
+        assert x_resp.json()["error"] == "invalid_token"
+
         init_resp = client.post(
             "/mcp",
             json=_rpc("initialize", {"protocolVersion": "2025-03-26", "capabilities": {}, "clientInfo": {"name": "test", "version": "1.0"}}, req_id=0),
-            headers={"X-Session": tok},
+            headers={"Authorization": f"Bearer {tok}"},
         )
         assert init_resp.status_code == 200
         init_res = init_resp.json()["result"]
@@ -140,7 +149,7 @@ def test_mcp_readonly_session_tools_list_and_call(tmp_path: Path) -> None:
         resp = client.post(
             "/mcp",
             json=_rpc("tools/list"),
-            headers={"X-Session": tok},
+            headers={"Authorization": f"Bearer {tok}"},
         )
         assert resp.status_code == 200
         body = resp.json()
@@ -165,7 +174,7 @@ def test_mcp_readonly_session_tools_list_and_call(tmp_path: Path) -> None:
         resp2 = client.post(
             "/mcp",
             json=_rpc("tools/call", {"name": "kb_overview", "arguments": {"kb": kb_number(s, 0)}}, req_id=2),
-            headers={"X-Session": tok},
+            headers={"Authorization": f"Bearer {tok}"},
         )
         assert resp2.status_code == 200
         body2 = resp2.json()
@@ -215,7 +224,7 @@ def test_mcp_session_regeneration_invalidates_previous_token(tmp_path: Path) -> 
         resp1 = client.post(
             "/mcp",
             json=_rpc("tools/list"),
-            headers={"X-Session": tok1},
+            headers={"Authorization": f"Bearer {tok1}"},
         )
         assert resp1.status_code == 200
 
@@ -225,7 +234,7 @@ def test_mcp_session_regeneration_invalidates_previous_token(tmp_path: Path) -> 
         resp2 = client.post(
             "/mcp",
             json=_rpc("tools/list"),
-            headers={"X-Session": tok1},
+            headers={"Authorization": f"Bearer {tok1}"},
         )
         assert resp2.status_code == 401
         assert "WWW-Authenticate" in resp2.headers

@@ -192,44 +192,9 @@ def test_real_rauthy_docker_rc3_oidc_only_lifecycle(tmp_path: Path):
     driver = RauthyDriver(config=bench_cfg, allow_private_cimd=True)
     claire_proc: subprocess.Popen[str] | None = None
     try:
+        from ops import cb_manuscript as cb
+
         driver.start()
-        existing_scopes = {s["name"] for s in driver._api("GET", "/scopes").json()}
-        if "offline_access" not in existing_scopes:
-            driver._api("POST", "/scopes", json={"scope": "offline_access"})
-        callback_uri = f"{claire_origin}/auth/oidc/rauthy/callback"
-        bcl_uri = f"{claire_origin}/auth/oidc/rauthy/backchannel-logout"
-        post_logout_uri = f"{claire_origin}/login"
-
-        # Provision confidential `claire` client with RS256 ID tokens + offline_access + backchannel logout.
-        driver._api(
-            "PUT",
-            "/clients/claire",
-            json={
-                "name": "Claire Bible E2E",
-                "confidential": True,
-                "redirect_uris": [callback_uri, driver.default_redirect_uri],
-                "post_logout_redirect_uris": [post_logout_uri],
-                "allowed_origins": [claire_origin],
-                "enabled": True,
-                "flows_enabled": ["authorization_code", "refresh_token"],
-                "access_token_alg": "RS256",
-                "id_token_alg": "RS256",
-                "auth_code_lifetime": 60,
-                "access_token_lifetime": 900,
-                "scopes": ["openid", "email", "profile", "offline_access", "groups"],
-                "default_scopes": ["openid", "email", "profile"],
-                "challenges": ["S256"],
-                "force_mfa": False,
-                "backchannel_logout_uri": bcl_uri,
-                "claims_at_root": True,
-            },
-        )
-        client_secret = str(driver._api("PUT", "/clients/claire/secret").json()["secret"])
-
-        # Ensure `claire-admins` group exists and assign owner user to it; Alice stays ordinary `user`.
-        existing_groups = {g["name"] for g in driver._api("GET", "/groups").json()}
-        if "claire-admins" not in existing_groups:
-            driver._api("POST", "/groups", json={"group": "claire-admins"})
         admin_pw = "OwnerRauthyPass123!"
         created_owner = driver._api(
             "POST",
@@ -240,7 +205,7 @@ def test_real_rauthy_docker_rc3_oidc_only_lifecycle(tmp_path: Path):
                 "family_name": "Owner",
                 "language": "en",
                 "roles": ["user"],
-                "groups": ["claire-admins"],
+                "groups": ["user"],
             },
         ).json()
         driver._api(
@@ -253,37 +218,40 @@ def test_real_rauthy_docker_rc3_oidc_only_lifecycle(tmp_path: Path):
                 "language": "en",
                 "password": admin_pw,
                 "roles": ["user"],
-                "groups": ["claire-admins"],
+                "groups": ["user"],
                 "enabled": True,
                 "email_verified": True,
             },
         )
 
-        # Boot live Claire first (migrate initializes auth.db and data/auth/master.key), then seed IdP config.
+        # Provision Rauthy scopes, `claire-admins` group membership, `claire` confidential OIDC client,
+        # and Claire IdP config idempotently via `cb.bootstrap_rauthy_oidc`.
+        bootstrap_summary = cb.bootstrap_rauthy_oidc(
+            data_dir=claire_data,
+            rauthy_url=driver.base_url,
+            public_url=claire_origin,
+            admin_email=ADMIN_EMAIL,
+            api_key_name=driver._api_key_name,
+            api_key_secret=driver._api_key_secret,
+            wait_seconds=10,
+        )
+        assert bootstrap_summary["issuer"] == str(driver.discovery()["issuer"])
+        assert bootstrap_summary["admin_group"] == "claire-admins"
+        # Ensure second run stays idempotent.
+        assert cb.bootstrap_rauthy_oidc(
+            data_dir=claire_data,
+            rauthy_url=driver.base_url,
+            public_url=claire_origin,
+            admin_email=ADMIN_EMAIL,
+            api_key_name=driver._api_key_name,
+            api_key_secret=driver._api_key_secret,
+            wait_seconds=10,
+        )["issuer"] == bootstrap_summary["issuer"]
+
+        post_logout_uri = f"{claire_origin}/login"
         claire_proc = _start_claire_server(claire_data, port=claire_port, authority=claire_authority, issuer=str(driver.discovery()["issuer"]))
-        real_issuer = str(driver.discovery()["issuer"])
-        auth_conn = auth_db.connect_auth_db(auth_db.auth_db_path(claire_data))
-        try:
-            auth_db.save_idp_providers(
-                claire_data,
-                [
-                    IdpProviderMeta(
-                        id="rauthy",
-                        type="oidc",
-                        display_name="Rauthy",
-                        client_id="claire",
-                        enabled=True,
-                        allow_signup=True,
-                        issuer=real_issuer,
-                        scopes=("openid", "email", "profile", "offline_access", "groups"),
-                        reauth_max_age=0,
-                        reauth_session="same",
-                    )
-                ],
-            )
-            auth_db.set_idp_client_secret(auth_conn, "rauthy", client_secret, secret_service=get_secret_service(claire_data / "auth" / "master.key"))
-        finally:
-            auth_conn.close()
+        real_issuer = str(bootstrap_summary["issuer"])
+        existing_scopes = {s["name"] for s in driver._api("GET", "/scopes").json()}
 
         # 1. Verify /setup OIDC bootstrap rejects non-admin Alice and accepts claire-admins Owner.
         admin_claire = httpx.Client(base_url=claire_origin, timeout=HTTP_TIMEOUT, follow_redirects=False, trust_env=False)

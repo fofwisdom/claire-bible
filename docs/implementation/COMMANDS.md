@@ -110,6 +110,13 @@
 * **사용법**: `./cb-manuscript install`
 * **실행 순서**: `preflight` 검사 → Docker 이미지 빌드 (`docker compose build`) → DB 마이그레이션 (`claire migrate`) → 서비스 기동 (`up -d --wait`) → 헬스체크 (`health`).
 
+#### `auth-bootstrap`
+기동된 Rauthy OIDC 사이드카(`--profile auth`)에 `offline_access`·`readonly`·`write` 스코프, `claire-admins` 그룹 및 관리자 사용자 소속, `claire` 비밀 클라이언트를 멱등적으로 프로비저닝하고 Claire `auth.db`/`idp_providers.json`을 구성한다.
+* **사용법**: `./cb-manuscript auth-bootstrap [--rauthy-url <url>] [--public-url <url>] [--provider-id rauthy] [--client-id claire] [--admin-group claire-admins] [--wait-seconds 30] [--rotate-secret] [--write-env]`
+* **옵션**:
+  * `--write-env`: 활성 `.env` 또는 `.env.dev`에 `CLAIRE_AUTH_OIDC_ONLY=1`, `CLAIRE_OAUTH_ISSUER`, `CLAIRE_ADMIN_BOOTSTRAP_CLAIM`, `CLAIRE_ADMIN_BOOTSTRAP_GROUP`을 안전하게 기록한다.
+  * `--rotate-secret`: 기존 클라이언트 시크릿을 재사용하지 않고 새 시크릿을 발급해 저장한다.
+
 #### `update`
 Git 저장소 최신 커밋을 가져와 이미지를 다시 빌드하고, 실행 중인 적재(ingest) 작업을 보호하며 서비스를 안전하게 재기동한다.
 * **사용법**: `./cb-manuscript update [--no-fetch] [--wait-ingest [--wait-ingest-timeout <sec>] | --force-restart] [--yes | -y]`
@@ -649,7 +656,7 @@ FTS5 전문 검색과 벡터 임베딩 코사인 유사도를 결합한 하이�
     * `--json`: 번들 메타데이터를 JSON 포맷으로 출력.
 
 * `Telegram 봇: /support bundle [<일수>] [<대상>]`, `/support bundle list`, `/support bundle purge`:
-  * **원격 진단 번들 발급**: 텔레그램 채팅창에서 `/support bundle` 명령으로 즉시 최근 1일(또는 지정 일수, 대상 문서)의 zstd 진단 번들을 생성하고 6시간 다운로드 링크를 회신받음. 관리자 봇은 `CLAIRE_SUPPORT_BUNDLE_API_URL`이 있으면 내부 admin API(`POST /support/bundle`)에 위임하고, 없으면 같은 프로세스에서 만든다. 멤버 봇은 계정 범위 번들을 만든다([TELEMETRY.md](TELEMETRY.md)).[^telemetry-implementation]
+  * **원격 진단 번들 발급**: 텔레그램 채팅창에서 `/support bundle` 명령으로 즉시 최근 1일(또는 지정 일수, 대상 문서)의 zstd 진단 번들을 생성하고 6시간 다운로드 링크를 회신받음. 관리자 봇은 `data/run/bot.sock` 유닉스 소켓이 열려 있으면 HMAC 서명(`data/auth/bot_service.key`)으로 내부 API(`POST /internal/bot/v1/support/bundle`)에 위임하고, 없으면 같은 프로세스에서 만든다. 멤버 봇은 계정 범위 번들을 만든다([TELEMETRY.md](TELEMETRY.md)).[^telemetry-implementation]
   * **인라인 원터치 액션 (`sb:{doc_id}`)**: 보관 문서의 공유 링크(`/p?s=token`) 또는 문서 ID를 봇에 전송하면 나타나는 스마트 액션 메뉴에 `[📦 Support Bundle 생성]` 버튼이 제공되어 원클릭으로 특정 문서 추적 번들 생성 가능.
   * **문서 첨부 전송**: 봇은 6시간 다운로드 URL 회신과 함께 생성된 `.tar.zst` 파일을 텔레그램 문서로 채팅방에 직접 첨부 전송(best-effort).
 

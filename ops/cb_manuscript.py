@@ -28,7 +28,9 @@ import tarfile
 import tempfile
 import time
 from typing import Any, Callable, Iterator, Mapping, Sequence, cast
+from urllib.error import HTTPError, URLError
 from urllib.parse import quote, urlsplit
+from urllib.request import ProxyHandler, Request, build_opener
 
 
 VERSION = "0.2.0"
@@ -3875,6 +3877,330 @@ def command_version(layout: Layout) -> int:
     return 0
 
 
+def _upsert_dotenv_values(path: Path, updates: Mapping[str, str]) -> None:
+    """Update or append key=value entries in a dotenv file while keeping comments and order."""
+
+    lines = path.read_text(encoding="utf-8").splitlines(keepends=True) if path.is_file() else []
+    seen: set[str] = set()
+    updated_lines: list[str] = []
+    for line in lines:
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#"):
+            updated_lines.append(line)
+            continue
+        prefix = "export " if stripped.startswith("export ") else ""
+        candidate = stripped[7:].lstrip() if prefix else stripped
+        if "=" not in candidate:
+            updated_lines.append(line)
+            continue
+        key, _rest = candidate.split("=", 1)
+        clean_key = key.strip()
+        if clean_key in updates:
+            seen.add(clean_key)
+            updated_lines.append(f"{prefix}{clean_key}={updates[clean_key]}\n")
+        else:
+            updated_lines.append(line)
+
+    if updated_lines and not updated_lines[-1].endswith("\n"):
+        updated_lines[-1] += "\n"
+    for key, value in updates.items():
+        if key not in seen:
+            updated_lines.append(f"{key}={value}\n")
+    _atomic_write(path, "".join(updated_lines), mode=0o600)
+
+
+def _rauthy_json_request(
+    method: str,
+    url: str,
+    *,
+    headers: Mapping[str, str] | None = None,
+    payload: Any | None = None,
+    timeout: float = 10.0,
+) -> tuple[int, Any]:
+    body = json.dumps(payload).encode("utf-8") if payload is not None else None
+    req_headers = {"Accept": "application/json", **(dict(headers) if headers else {})}
+    if body is not None:
+        req_headers.setdefault("Content-Type", "application/json")
+    req = Request(url, data=body, headers=req_headers, method=method)
+    opener = build_opener(ProxyHandler({}))
+    try:
+        with opener.open(req, timeout=timeout) as resp:
+            raw = resp.read().decode("utf-8")
+            parsed = json.loads(raw) if raw.strip() else None
+            return int(resp.status), parsed
+    except HTTPError as exc:
+        raw_err = exc.read().decode("utf-8", errors="replace")
+        try:
+            parsed_err = json.loads(raw_err) if raw_err.strip() else raw_err
+        except ValueError:
+            parsed_err = raw_err
+        return int(exc.code), parsed_err
+    except (URLError, TimeoutError, OSError, ValueError) as exc:
+        raise ManuscriptError(f"Rauthy request failed ({method} {url}): {exc}") from exc
+
+
+def _wait_rauthy_issuer(base_url: str, *, wait_seconds: int) -> str:
+    discovery_url = f"{base_url}/auth/v1/.well-known/openid-configuration"
+    deadline = time.monotonic() + max(0, wait_seconds)
+    last_error = "no discovery response"
+    while True:
+        try:
+            status, payload = _rauthy_json_request("GET", discovery_url, timeout=5.0)
+            if status == 200 and isinstance(payload, Mapping) and payload.get("issuer"):
+                return str(payload["issuer"])
+            last_error = f"HTTP {status}"
+        except ManuscriptError as exc:
+            last_error = str(exc)
+        if time.monotonic() >= deadline:
+            raise ManuscriptError(f"Rauthy discovery did not become ready at {discovery_url}: {last_error}")
+        time.sleep(0.5)
+
+
+def bootstrap_rauthy_oidc(
+    *,
+    data_dir: Path,
+    rauthy_url: str,
+    public_url: str,
+    provider_id: str = "rauthy",
+    client_id: str = "claire",
+    display_name: str = "Rauthy",
+    admin_group: str = "claire-admins",
+    admin_email: str | None = None,
+    api_key_name: str | None = None,
+    api_key_secret: str | None = None,
+    wait_seconds: int = 30,
+    rotate_secret: bool = False,
+    write_env: Path | None = None,
+    src_root: Path | None = None,
+) -> dict[str, Any]:
+    """Idempotently provision Rauthy scopes, admin group membership, OIDC client, and Claire IdP config."""
+
+    meta_path = data_dir / "auth" / "rauthy" / "admin_bootstrap.json"
+    meta: dict[str, Any] = {}
+    if meta_path.is_file():
+        try:
+            loaded = json.loads(meta_path.read_text(encoding="utf-8"))
+            if isinstance(loaded, dict):
+                meta = loaded
+        except ValueError as exc:
+            raise ManuscriptError(f"Invalid JSON in {meta_path}: {exc}") from exc
+
+    resolved_rauthy_url = (rauthy_url or str(meta.get("pub_url") or "")).strip().rstrip("/")
+    if resolved_rauthy_url.endswith("/auth/v1"):
+        resolved_rauthy_url = resolved_rauthy_url[:-8].rstrip("/")
+    resolved_public_url = public_url.strip().rstrip("/")
+    resolved_key_name = (api_key_name or str(meta.get("api_key_name") or "")).strip()
+    resolved_key_secret = (api_key_secret or str(meta.get("api_key_secret") or "")).strip()
+    resolved_admin_email = (admin_email or str(meta.get("admin_email") or "")).strip()
+
+    if not resolved_rauthy_url:
+        raise ManuscriptError("Rauthy base URL is required (--rauthy-url or CB_RAUTHY=1 runtime config).")
+    if not resolved_public_url:
+        raise ManuscriptError("Claire public URL is required (--public-url or CLAIRE_FQDN).")
+    if not resolved_key_name or not resolved_key_secret:
+        raise ManuscriptError(f"Rauthy bootstrap API key not found in {meta_path}; run preflight/install first or pass credentials.")
+
+    issuer = _wait_rauthy_issuer(resolved_rauthy_url, wait_seconds=wait_seconds)
+    auth_headers = {"Authorization": f"API-Key {resolved_key_name}${resolved_key_secret}"}
+    api_base = f"{resolved_rauthy_url}/auth/v1"
+
+    def _api(method: str, path: str, payload: Any | None = None) -> tuple[int, Any]:
+        return _rauthy_json_request(method, f"{api_base}{path}", headers=auth_headers, payload=payload)
+
+    def _must_api(method: str, path: str, payload: Any | None = None) -> Any:
+        status, body = _api(method, path, payload)
+        if status >= 400:
+            raise ManuscriptError(f"Rauthy API {method} {path} failed with HTTP {status}: {body}")
+        return body
+
+    existing_scopes = {str(item.get("name") or "") for item in _must_api("GET", "/scopes") if isinstance(item, Mapping)}
+    for required_scope in ("offline_access", "readonly", "write"):
+        if required_scope not in existing_scopes:
+            _must_api("POST", "/scopes", {"scope": required_scope})
+
+    existing_groups = {str(item.get("name") or "") for item in _must_api("GET", "/groups") if isinstance(item, Mapping)}
+    if admin_group not in existing_groups:
+        _must_api("POST", "/groups", {"group": admin_group})
+
+    users = _must_api("GET", "/users")
+    target_user: Mapping[str, Any] | None = None
+    candidates = [item for item in users if isinstance(item, Mapping)]
+    if resolved_admin_email:
+        target_user = next((u for u in candidates if str(u.get("email") or "").lower() == resolved_admin_email.lower()), None)
+    if target_user is None:
+        target_user = next((u for u in candidates if str(u.get("email") or "").lower() == "admin@localhost"), None)
+    if target_user is None:
+        raise ManuscriptError(f"Admin user {resolved_admin_email or 'admin@localhost'!r} was not found in Rauthy.")
+
+    current_groups = [str(g) for g in (target_user.get("groups") or []) if g]
+    if admin_group not in current_groups:
+        updated_groups = [*current_groups, admin_group]
+        _must_api(
+            "PUT",
+            f"/users/{target_user['id']}",
+            {
+                "email": target_user.get("email"),
+                "given_name": target_user.get("given_name") or "Claire",
+                "family_name": target_user.get("family_name") or "Admin",
+                "language": target_user.get("language") or "en",
+                "roles": list(target_user.get("roles") or ["user"]),
+                "groups": updated_groups,
+                "enabled": bool(target_user.get("enabled", True)),
+                "email_verified": bool(target_user.get("email_verified", True)),
+            },
+        )
+
+    callback_uri = f"{resolved_public_url}/auth/oidc/{provider_id}/callback"
+    bcl_uri = f"{resolved_public_url}/auth/oidc/{provider_id}/backchannel-logout"
+    post_logout_uri = f"{resolved_public_url}/login"
+
+    clients = _must_api("GET", "/clients")
+    if not any(isinstance(c, Mapping) and str(c.get("id") or "") == client_id for c in clients):
+        _must_api(
+            "POST",
+            "/clients",
+            {
+                "id": client_id,
+                "name": "Claire Bible",
+                "confidential": True,
+                "redirect_uris": [callback_uri],
+                "post_logout_redirect_uris": [post_logout_uri],
+            },
+        )
+
+    _must_api(
+        "PUT",
+        f"/clients/{client_id}",
+        {
+            "name": "Claire Bible",
+            "confidential": True,
+            "redirect_uris": [callback_uri],
+            "post_logout_redirect_uris": [post_logout_uri],
+            "allowed_origins": [resolved_public_url],
+            "enabled": True,
+            "flows_enabled": ["authorization_code", "refresh_token"],
+            "access_token_alg": "RS256",
+            "id_token_alg": "RS256",
+            "auth_code_lifetime": 60,
+            "access_token_lifetime": 900,
+            "scopes": ["openid", "email", "profile", "offline_access", "groups"],
+            "default_scopes": ["openid", "email", "profile"],
+            "challenges": ["S256"],
+            "force_mfa": False,
+            "backchannel_logout_uri": bcl_uri,
+            "claims_at_root": True,
+        },
+    )
+
+    client_secret = ""
+    if not rotate_secret:
+        sec_status, sec_body = _api("GET", f"/clients/{client_id}/secret")
+        if sec_status == 200 and isinstance(sec_body, Mapping):
+            client_secret = str(sec_body.get("secret") or "")
+    if not client_secret:
+        rotated = _must_api("PUT", f"/clients/{client_id}/secret")
+        if not isinstance(rotated, Mapping) or not rotated.get("secret"):
+            raise ManuscriptError("Rauthy did not return a client secret.")
+        client_secret = str(rotated["secret"])
+
+    src_path = str((src_root or (Path(__file__).resolve().parent.parent / "src")).resolve())
+    if src_path not in sys.path:
+        sys.path.insert(0, src_path)
+    from claire.store import auth_db
+    from claire.store.secrets import get_secret_service
+
+    data_dir.mkdir(parents=True, exist_ok=True)
+    (data_dir / "auth").mkdir(parents=True, exist_ok=True)
+    auth_conn = auth_db.connect_auth_db(auth_db.auth_db_path(data_dir))
+    try:
+        secret_svc = get_secret_service(data_dir / "auth" / "master.key", reload=True)
+        auth_db.set_idp_client_secret(auth_conn, provider_id, client_secret, secret_service=secret_svc)
+    finally:
+        auth_conn.close()
+
+    existing_providers = [item for item in auth_db.load_idp_providers(data_dir) if item.id != provider_id]
+    provider_meta = auth_db.IdpProviderMeta(
+        id=provider_id,
+        type="oidc",
+        display_name=display_name,
+        client_id=client_id,
+        enabled=True,
+        allow_signup=True,
+        issuer=issuer,
+        scopes=("openid", "email", "profile", "offline_access", "groups"),
+        reauth_max_age=0,
+        reauth_session="same",
+    )
+    auth_db.save_idp_providers(data_dir, [*existing_providers, provider_meta])
+
+    if write_env is not None:
+        _upsert_dotenv_values(
+            write_env,
+            {
+                "CLAIRE_AUTH_OIDC_ONLY": "1",
+                "CLAIRE_OAUTH_ISSUER": issuer,
+                "CLAIRE_ADMIN_BOOTSTRAP_CLAIM": "groups",
+                "CLAIRE_ADMIN_BOOTSTRAP_GROUP": admin_group,
+            },
+        )
+
+    return {
+        "issuer": issuer,
+        "provider_id": provider_id,
+        "client_id": client_id,
+        "admin_group": admin_group,
+        "admin_email": str(target_user.get("email") or ""),
+        "env_file": str(write_env) if write_env is not None else None,
+    }
+
+
+def command_auth_bootstrap(
+    runtime: Runtime,
+    *,
+    rauthy_url: str = "",
+    public_url: str = "",
+    provider_id: str = "rauthy",
+    client_id: str = "claire",
+    display_name: str = "Rauthy",
+    admin_group: str = "claire-admins",
+    wait_seconds: int = 30,
+    rotate_secret: bool = False,
+    write_env: bool = False,
+) -> int:
+    data_dir = (runtime.layout.root / (runtime.values.get("CB_DATA_DIR", "./data").strip() or "./data")).resolve()
+    effective_rauthy_url = rauthy_url.strip() or runtime.rauthy_pub_url
+    if not effective_rauthy_url:
+        port = _effective(runtime.values, "CB_RAUTHY_PORT").strip() or str(DEFAULT_RAUTHY_PORT)
+        effective_rauthy_url = f"http://127.0.0.1:{port}"
+    effective_public_url = public_url.strip() or _effective(runtime.values, "CLAIRE_PUBLIC_URL").strip()
+    if not effective_public_url:
+        fqdn = _effective(runtime.values, "CLAIRE_FQDN").strip().rstrip("/")
+        if fqdn:
+            scheme = "http" if runtime.dev else "https"
+            effective_public_url = fqdn if "://" in fqdn else f"{scheme}://{fqdn}"
+    env_target: Path | None = None
+    if write_env:
+        env_target = runtime.layout.dev_env if runtime.dev and runtime.layout.dev_env.is_file() else runtime.layout.env
+
+    summary = bootstrap_rauthy_oidc(
+        data_dir=data_dir,
+        rauthy_url=effective_rauthy_url,
+        public_url=effective_public_url,
+        provider_id=provider_id,
+        client_id=client_id,
+        display_name=display_name,
+        admin_group=admin_group,
+        wait_seconds=wait_seconds,
+        rotate_secret=rotate_secret,
+        write_env=env_target,
+        src_root=runtime.layout.root / "src",
+    )
+    print(f"auth-bootstrap ready: provider={summary['provider_id']} client={summary['client_id']} issuer={summary['issuer']} admin_group={summary['admin_group']}")
+    if summary["env_file"]:
+        print(f"updated env: {summary['env_file']}")
+    return 0
+
+
 def command_clean(
     runtime: Runtime,
     *,
@@ -4552,6 +4878,22 @@ def build_parser() -> argparse.ArgumentParser:
         help="Run cb-manuscript update on remote host",
         description="Connect to SSH remote host and perform update.",
     )
+
+    # 18. auth-bootstrap
+    auth_bootstrap = subparsers.add_parser(
+        "auth-bootstrap",
+        help="Provision Rauthy OIDC scopes, admin group, confidential client, and Claire IdP settings",
+        description="Idempotently configure Rauthy OIDC resources and save Claire IdP configuration and encrypted client secret.",
+    )
+    auth_bootstrap.add_argument("--rauthy-url", default="", help="Base URL of Rauthy (defaults to runtime Rauthy public URL).")
+    auth_bootstrap.add_argument("--public-url", default="", help="Claire public origin (defaults to CLAIRE_PUBLIC_URL / CLAIRE_FQDN).")
+    auth_bootstrap.add_argument("--provider-id", default="rauthy", help="Claire IdP provider entry ID (default: rauthy).")
+    auth_bootstrap.add_argument("--client-id", default="claire", help="Rauthy OIDC client ID (default: claire).")
+    auth_bootstrap.add_argument("--display-name", default="Rauthy", help="Claire login button display name (default: Rauthy).")
+    auth_bootstrap.add_argument("--admin-group", default="claire-admins", help="Rauthy group for admin bootstrap (default: claire-admins).")
+    auth_bootstrap.add_argument("--wait-seconds", type=int, default=30, help="Seconds to wait for Rauthy OIDC discovery (default: 30).")
+    auth_bootstrap.add_argument("--rotate-secret", action="store_true", help="Rotate and overwrite the Rauthy client secret.")
+    auth_bootstrap.add_argument("--write-env", action="store_true", help="Write CLAIRE_AUTH_OIDC_ONLY, CLAIRE_OAUTH_ISSUER, and admin bootstrap keys to the active env file.")
     return parser
 
 
@@ -4652,6 +4994,19 @@ def main(argv: Sequence[str] | None = None, *, root: Path | None = None) -> int:
             )
         if parsed.command == "health":
             return command_health(runtime)
+        if parsed.command == "auth-bootstrap":
+            return command_auth_bootstrap(
+                runtime,
+                rauthy_url=parsed.rauthy_url,
+                public_url=parsed.public_url,
+                provider_id=parsed.provider_id,
+                client_id=parsed.client_id,
+                display_name=parsed.display_name,
+                admin_group=parsed.admin_group,
+                wait_seconds=parsed.wait_seconds,
+                rotate_secret=parsed.rotate_secret,
+                write_env=parsed.write_env,
+            )
         if parsed.command == "clean":
             with ServerLock(runtime):
                 return command_clean(

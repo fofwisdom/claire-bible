@@ -46,12 +46,13 @@ Evidence tags: **[code]** read in the source at the basis commit. **[decision]**
 | Surface | Who | Path |
 | :--- | :--- | :--- |
 | `/support/bundles` (page) and `POST /api/support/bundles` with `scope` `server` | admin (the handler gives 404 to other accounts) | `support_create` in `features.py` → `create_support_bundle` |
-| `POST /support/bundle` | admin (`src/claire/api/security.py` route table) | `create_support_bundle_route` → `create_support_bundle` (the API of the Telegram delegation) |
+| `POST /support/bundle` | admin (`src/claire/api/security.py` route table) | `create_support_bundle_route` → `create_support_bundle` |
+| `POST /internal/bot/v1/support/bundle` | active admin `account_id` over `bot.sock` (`src/claire/api/bot_internal.py`) | `support_bundle` → `create_support_bundle` (internal Telegram delegation) |
 | `GET /support/bundle/{token}` | public, the token is the capability | `download_support_bundle_route` |
 | `claire support-bundle` | host operator | `src/claire/cli.py` |
 | Telegram `/support bundle` | admin bot | `_create_support_bundle_for_delivery` |
 
-- **[code] Telegram delegates to the API.** When `support_bundle_api_url` is set, the admin bot sends `POST /support/bundle` to the Compose service `http://api:<port>` with the inject token. The URL must use the scheme `http` and the host `api`. Then the API service that serves the download also makes the archive and the registry entries in the same data directory. When the URL is empty, the bot makes the bundle in its own process.
+- **[code] Telegram delegates over an HMAC Unix socket (`RC5`).** When `data/run/bot.sock` exists (`bot_socket_path`), the admin bot sends HMAC-SHA256 signed requests (`data/auth/bot_service.key`, `BOT_INTERNAL_PREFIX = "/internal/bot/v1"`) over the internal Unix socket to `POST /internal/bot/v1/support/bundle` (and `/support/graph-bundle` for graph bundles) with explicit `account_id` (`ADMIN_ACCOUNT_ID = 1`). No `auth_sessions` row or HTTP `X-Session` header is created. When the socket does not exist, the bot creates the bundle in its own process.
 - **[code] A member bot** makes an account-scope bundle (§4), not a server-wide bundle.
 
 ### 3.2 Inputs and limits

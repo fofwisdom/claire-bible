@@ -1568,7 +1568,7 @@ class _Credential:
     client_id: str | None = None
     write_approval_pending: bool = False
 
-    def principal(self, channel: Literal["cookie", "bearer", "x-session"]) -> Principal:
+    def principal(self, channel: Literal["cookie", "bearer"]) -> Principal:
         return Principal(
             account_id=self.account_id,
             server_role=self.server_role,
@@ -1577,7 +1577,7 @@ class _Credential:
             credential_id=self.credential_id,
             # 사람이 인증한 시각은 브라우저 세션 채널에서만 의미가 있다(§8.5).
             authenticated_at=(
-                self.authenticated_at if channel in ("cookie", "x-session") else None
+                self.authenticated_at if channel == "cookie" else None
             ),
             locale=self.locale,  # type: ignore[arg-type]  # AccountStore returns 'en', 'ko' or None
             entity_language=self.entity_language,
@@ -1766,7 +1766,7 @@ async def _validate_oauth_token(config: WebRuntimeConfig, token: str) -> _Creden
 
 def step_up_response(principal: Principal) -> Response | None:
     """The answer of a step-up route (Section 6.8) when the request has no recent sign-in in a session, else None. Same answers as ``accounts_routes.common.require_recent_auth``."""
-    if principal.channel not in ("cookie", "x-session"):
+    if principal.channel != "cookie":
         return JSONResponse({"error": "step_up_requires_session"}, status_code=403)
     if not has_recent_auth(principal):
         return JSONResponse(
@@ -2231,68 +2231,38 @@ class AuthenticationMiddleware:
             return
 
         origin_kind = state.get(_ORIGIN_KIND_KEY, "none")
-        if _raw_headers(scope, b"x-token"):
-            if path == "/mcp":
-                await self._send_mcp_error(
+        for unsupported_header, mcp_msg in (
+            (b"x-token", "X-Token header not supported"),
+            (b"x-session", "X-Session header not supported"),
+        ):
+            if _raw_headers(scope, unsupported_header):
+                if path == "/mcp":
+                    await self._send_mcp_error(
+                        scope,
+                        receive,
+                        send,
+                        401,
+                        "invalid_token",
+                        mcp_msg,
+                    )
+                    return
+                status = 403 if origin_kind == "cross" else 404
+                await _send_response(
+                    PlainTextResponse(
+                        "Forbidden" if status == 403 else "Not Found",
+                        status_code=status,
+                    ),
                     scope,
                     receive,
                     send,
-                    401,
-                    "invalid_token",
-                    "X-Token header not supported",
                 )
                 return
-            status = 403 if origin_kind == "cross" else 404
-            await _send_response(
-                PlainTextResponse(
-                    "Forbidden" if status == 403 else "Not Found",
-                    status_code=status,
-                ),
-                scope,
-                receive,
-                send,
-            )
-            return
-
-        x_session_headers = _raw_headers(scope, b"x-session")
-        if len(x_session_headers) > 1:
-            if path == "/mcp":
-                await self._send_mcp_error(
-                    scope,
-                    receive,
-                    send,
-                    401,
-                    "invalid_token",
-                    "Multiple X-Session headers provided",
-                )
-                return
-            status = 403 if origin_kind == "cross" else 404
-            await _send_response(
-                PlainTextResponse(
-                    "Forbidden" if status == 403 else "Not Found",
-                    status_code=status,
-                ),
-                scope,
-                receive,
-                send,
-            )
-            return
-        x_session_token = (
-            x_session_headers[0].decode("latin-1").strip()
-            if x_session_headers
-            else None
-        )
 
         authorization_present, bearer = _parse_bearer(scope)
         session_cookie = _read_session_cookies(scope, secure_cookie=self.config.secure_cookie)
         cookie_present, cookie_token = session_cookie.present, session_cookie.token
-        x_session_present = bool(x_session_token)
 
-        credentials_count = (
-            int(authorization_present)
-            + int(cookie_present)
-            + int(x_session_present)
-        )
+        credentials_count = int(authorization_present) + int(cookie_present)
         if credentials_count > 1:
             if path == "/mcp":
                 await self._send_mcp_error(
@@ -2353,9 +2323,7 @@ class AuthenticationMiddleware:
             )
             return
 
-        credential_present = (
-            authorization_present or cookie_present or x_session_present
-        )
+        credential_present = authorization_present or cookie_present
         auth_scope: AuthScope | None = None
         auth_channel: str | None = None
         credential: _Credential | None = None
@@ -2418,10 +2386,6 @@ class AuthenticationMiddleware:
                         cookie_invalid_or_expired = True
                 else:
                     cookie_invalid_or_expired = True
-            elif x_session_token:
-                credential = await _validate_session(self.config, x_session_token)
-                if credential is not None:
-                    auth_scope, auth_channel = credential.scope, "x-session"
 
         if (
             auth_channel == "cookie"
@@ -2447,7 +2411,6 @@ class AuthenticationMiddleware:
 
         can_fallback_anonymous = (
             not authorization_present
-            and not x_session_present
             and (not cookie_present or cookie_invalid_or_expired)
         )
 
@@ -2563,7 +2526,7 @@ class AuthenticationMiddleware:
         state[_AUTH_SCOPE_KEY] = auth_scope
         if auth_scope == "anonymous":
             state[PRINCIPAL_STATE_KEY] = ANONYMOUS
-        elif credential is not None and auth_channel in ("cookie", "bearer", "x-session"):
+        elif credential is not None and auth_channel in ("cookie", "bearer"):
             resolved_principal = credential.principal(auth_channel)
             state[PRINCIPAL_STATE_KEY] = resolved_principal
             if resolved_principal.account_id is not None and cookie_present:
@@ -2836,9 +2799,12 @@ def wrap_web_app(
         from .edge_listener import EdgePeerMiddleware, edge_socket_path
 
         secured = EdgePeerMiddleware(secured, edge_socket_path(data_dir))
+    from .bot_internal import bot_socket_path, create_internal_bot_app
     from .federation_internal import ListenerRouter, create_internal_federation_app, federation_socket_path
 
     from .federation_routes import federation_internal_routes
 
     internal = create_internal_federation_app(settings, routes=federation_internal_routes(settings))
-    return ListenerRouter(secured, internal, federation_socket_path(data_dir))
+    internal_bot = create_internal_bot_app(settings)
+    routed = ListenerRouter(secured, internal, federation_socket_path(data_dir))
+    return ListenerRouter(routed, internal_bot, bot_socket_path(data_dir))

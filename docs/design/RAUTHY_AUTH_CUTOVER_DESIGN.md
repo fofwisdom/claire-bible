@@ -1,6 +1,6 @@
 # Rauthy Authentication Cutover Design (Pure OAuth 2.1 Resource Server + OIDC Client)
 
-- **Status**: Owner decisions `RD1` to `RD8` locked (2026-11-30). `RC0`, `RC1`, `RC2`, `RC3`, and `RC4` implemented (2026-11-30); `RC5` next.
+- **Status**: Owner decisions `RD1` to `RD8` locked (2026-11-30). `RC0`, `RC1`, `RC2`, `RC3`, `RC4`, and `RC5` implemented (2026-11-30).
 - **Related**: [`PRINCIPLES.md`](../PRINCIPLES.md), [`GOALS.md`](../GOALS.md), [`AUTH_SERVICE_DELEGATION_IDEAS.md`](../ideas/AUTH_SERVICE_DELEGATION_IDEAS.md), [`EXTERNAL_IDP_LOGIN_COMPLETION_DESIGN.md`](EXTERNAL_IDP_LOGIN_COMPLETION_DESIGN.md), [`ACCOUNT_IDP_AND_FEDIFY_SIDECAR_INTEGRATION_DESIGN.md`](ACCOUNT_IDP_AND_FEDIFY_SIDECAR_INTEGRATION_DESIGN.md), [`LEGACY_ENV_AND_MANUAL_TOKEN_RETIREMENT_DESIGN.md`](LEGACY_ENV_AND_MANUAL_TOKEN_RETIREMENT_DESIGN.md), [`ACCOUNTS.md`](../implementation/ACCOUNTS.md), [`FEDERATION.md`](../implementation/FEDERATION.md)
 
 ---
@@ -154,17 +154,16 @@ Currently `src/claire/api/accounts_routes/invites.py` renders both a local `POST
 
 **Preservation requirement (`C-1`)**: Telegram bot interaction without opening the web app is a core Claire capability and must **not** be restricted to ingestion only. Telegram is an interactive channel extension for existing Claire accounts.
 
-### 6.1 Current State
+### 6.1 Implemented State (`RC5`)
 
-`src/claire/telegram/bot.py` maps Telegram user IDs to existing `account_id` values and invokes internal API endpoints (`POST /support/bundle` and `POST /support/graph-bundle`) using short-lived `X-Session` tokens inserted into `auth_sessions` (`ER8` in [`LEGACY_ENV_AND_MANUAL_TOKEN_RETIREMENT_DESIGN.md`](LEGACY_ENV_AND_MANUAL_TOKEN_RETIREMENT_DESIGN.md)). Public `/?t=` login magic links are retired immediately (`§1`).
+`src/claire/telegram/bot.py` runs **per-user-account bots only** (`TELEGRAM_BOT_TOKEN` bound to `ADMIN_ACCOUNT_ID = 1`, plus per-account bots registered at `/account/telegram`), per locked owner decision on 2026-11-30. Shared multi-user bots and dynamic chat linking (`RFC 8628` `/link`) are omitted. Bundle delegation (`_create_support_bundle_for_delivery` and `_create_graph_bundle_for_delivery`) calls the internal HMAC-SHA256 signed Unix socket listener `data/run/bot.sock` (`BOT_INTERNAL_PREFIX = "/internal/bot/v1"`, key `data/auth/bot_service.key`, endpoints `POST /internal/bot/v1/support/bundle` and `POST /internal/bot/v1/support/graph-bundle`) with explicit active `account_id` and `kb_access.decide(..., "settings")` enforcement. Public `X-Session` handling and `/?t=` login magic links are removed completely.
 
-### 6.2 Evolution Options Under Pure Resource Server (`RD3`)
+### 6.2 Architecture Choice Under Pure Resource Server (`RD3`)
 
-| Option | How Telegram Bot Authenticates to Claire | How Account Linking / Step-Up Works Without `/?t=` Magic Links | Trade-offs |
+| Option | How Telegram Bot Authenticates to Claire | Account Scope Model | Status |
 | :--- | :--- | :--- | :--- |
-| **T1 (Recommended for internal bot -> API)** | Mirror `sidecar/fedify`: bot calls Claire over a dedicated **internal Unix socket** (never exposed through `ops/edge/claire/routes.conf`) with a bot service credential + explicit `account_id` envelope ("No account, no action"). Retire public `X-Session` completely. | Bot sends a standard OIDC / Rauthy **Device Grant (`RFC 8628`)** or standard Web OIDC link (`/account/telegram/link`) for one-time chat binding; after linking, all interactive bot commands run directly in Telegram without opening the web app. | Zero public `X-Session` surface; no per-request `auth_sessions` DB churn; preserves full non-web bot capabilities (`ingest`, queries, bundles, notifications, interactive commands). |
-| **T2 (RFC 8693 Token Exchange via Rauthy)** | Bot obtains a user-delegated `at+jwt` via Rauthy `RFC 8693` token exchange (`aud=claire`, `sub=<user>`, `act={"sub":"claire-telegram"}`), verified by Claire's standard Resource Server pipeline. | Bot triggers `RFC 8628` Device Grant once per chat link to obtain a user `refresh_token`, then exchanges for short-lived `act` tokens. | Cryptographically auditable `act` chain across HTTP; requires storing/refreshing per-chat Rauthy refresh tokens inside bot state and syncing `XD3` suspension. |
-| **T3 (Hybrid — Recommended Overall)** | Use **T1** (internal Unix socket + service credential + `account_id`) for same-host `bot` -> `api` calls (retiring `X-Session`), and use **T2** (`RFC 8693` `act` or `RFC 8628` Device Grant) when the bot or remote agent connects over HTTPS / MCP. | One-time linking via standard OIDC (`RFC 8628` Device Grant or signed `/account/telegram/link` after Rauthy login), never `/?t=` magic links. | Cleanly separates trusted same-host Compose channel (`bot` container) from untrusted network boundaries, while honoring C-1 completely. |
+| **T1 (Implemented in `RC5`)** | Dedicated internal Unix socket (`data/run/bot.sock`, mode `0660`, never exposed through `ops/edge/claire/routes.conf`) with HMAC service key (`data/auth/bot_service.key`, mode `0600`) + explicit `account_id` envelope ("No account, no action"). Public `X-Session` rejected everywhere. | Strictly per-user-account bots (`TELEGRAM_BOT_TOKEN` for admin, `/account/telegram` for members). Each bot initializes `AccountThemeScope(..., bot_account_id)`; no multi-user shared bot or `RFC 8628` `/link` flow. | **Implemented (`RC5`)** |
+| **T2 (`RFC 8693` Token Exchange via Rauthy)** | Bot obtains a user-delegated `at+jwt` via Rauthy `RFC 8693` token exchange (`aud=claire`, `sub=<user>`, `act={"sub":"claire-telegram"}`) when connecting remotely over HTTPS/MCP. | Future remote bot deployment option only. | Deferred (same-host Compose uses `T1`) |
 
 ---
 
@@ -206,7 +205,7 @@ Authentication delegation (`D1`/`D2`) never delegates authorization or row-level
 | **`RC2`** | Add `rauthy` sidecar to `docker-compose.yml`, `ops/cb_manuscript.py` (Hiqlite backup/restore), and `ops/edge/claire/routes.conf` internal header stripping + cache headers. | `cb-manuscript` backup/restore round-trip and edge header-strip tests pass. |
 | **`RC3`** | Switch D2 to Rauthy OIDC-only (`/setup` OIDC bootstrap, `/invite/{code}` OIDC-only signup, seal local password/passkey/TOTP/reauth, remove `TODO(P3 G9)` `claire_session` fallback). | Real Docker E2E tests cover `/setup`, `/invite/{code}`, step-up, back-channel logout, and `XD3` disable cutoff. |
 | **`RC4`** | Remove Claire OAuth AS (`src/claire/api/oauth.py`, `/oauth/*`, `/.well-known/oauth-authorization-server`, `/device`). | All MCP clients authenticate through Rauthy + Claire Resource Server; old AS routes return `404`. |
-| **`RC5`** | Execute C-1 Telegram bot channel upgrade (`T1`/`T3` internal Unix socket + OIDC/Device Grant chat linking) and remove public `X-Session` header handling. | Telegram bot non-ingestion interactive commands and bundle calls pass with zero public `X-Session` path. |
+| **`RC5`** | **Implemented**: Migrate Telegram bot bundle delegation to HMAC Unix socket `bot.sock` (`/internal/bot/v1/support/*`), preserve per-user-account bots only (no shared multi-user bot / `/link`), remove public `X-Session` channel, and add `./cb-manuscript auth-bootstrap`. | Unit + live `serve-api` Unix socket E2E + public `X-Session` rejection (`401`/`403`/`404`) + per-account bot isolation tests pass. |
 
 ---
 
@@ -220,7 +219,7 @@ The owner accepted and locked every recommended option on 2026-11-30:
 | :--- | :--- | :--- |
 | **`RD1`** | Confirm **Rauthy (`v0.37.2`, embedded Hiqlite)** as the target authentication sidecar for cutover (`RC1`–`RC5`). | **Locked — adopt Rauthy `v0.37.2`** (40 MB RSS, Hiqlite backup/restore verified, `XD3` disable cutoff verified, `RFC 8693` `act` verified). |
 | **`RD2`** | How should `#1738` silent SSO CIMD `write` issuance be gated (`§4.3`)? | **Locked — two-layer default**: Keep Claire Resource Server write-scope guard (`pending_write` -> `/account/mcp` one-time approval for third-party CIMD clients), and optionally restrict Rauthy `[ephemeral_clients].allowed_scopes` to `readonly` when third-party CIMD clients should never request `write` at all. |
-| **`RD3`** | Which C-1 Telegram bot architecture (`§6.2`) should replace ephemeral `X-Session`? | **Locked — Option T3** (internal Unix socket for same-host `bot` -> `api` interactive calls + `RFC 8628` Device Grant / web OIDC for initial chat linking; optional `RFC 8693` `act` if remote). |
+| **`RD3`** | Which C-1 Telegram bot architecture (`§6.2`) should replace ephemeral `X-Session`? | **Locked & Updated (2026-11-30) — Option T1 + per-user-account bots only**: Internal HMAC Unix socket (`data/run/bot.sock` + `data/auth/bot_service.key`) for same-host `bot` -> `api` interactive calls; Telegram bots are bound per user account (`TELEGRAM_BOT_TOKEN` + `/account/telegram`), omitting multi-user shared bots and `RFC 8628` `/link`. |
 | **`RD4`** | How should `/setup` admin bootstrap identify the first administrator in Rauthy (`§5.2`)? | **Locked — bootstrap OIDC claim/group** (`claire-admins` group or initial Rauthy admin user created at `cb-manuscript install`) claiming `ADMIN_ACCOUNT_ID = 1` while `status == "setup_required"`. |
 | **`RD5`** | Should `/invite/{code}` signup require a pre-existing Rauthy account or allow Rauthy registration during the invite callback (`§5.3`)? | **Locked — invite-gated registration or pre-provisioned Rauthy account**: Claire consumes `/invite/{code}` strictly on callback; Rauthy `open_registration` stays disabled unless paired with invite/domain rules. |
 | **`RD6`** | Confirm immediate removal of `RC0` items (`telegram-push`, `write_choice`, CLI/bot `/?t=` magic login links) ahead of full `RC3`/`RC4` cutover. | **Locked — run `RC0` as an independent first cleanup PR** so dead non-standard flows stop accruing maintenance cost immediately. |

@@ -8,6 +8,7 @@ import shutil
 import sqlite3
 import subprocess
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -173,3 +174,166 @@ def test_prepare_rauthy_mounts_and_hiqlite_backup_restore_round_trip(tmp_path: P
     hiqlite_db.write_bytes(b"not-a-sqlite-file")
     with pytest.raises(cb.ManuscriptError):
         cb._build_backup_staging(runtime, storage, ("data",), tmp_path / "bad-staging", "cb-20261130-090001")
+
+
+def test_bootstrap_rauthy_oidc_is_idempotent_and_updates_env(tmp_path: Path):
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    import threading
+    from claire.store import auth_db
+    from claire.store.secrets import get_secret_service
+
+    state: dict[str, Any] = {
+        "scopes": [{"name": "openid"}, {"name": "email"}, {"name": "profile"}, {"name": "groups"}],
+        "groups": [{"name": "user"}],
+        "users": [{"id": "usr-admin", "email": "owner@example.test", "given_name": "Claire", "family_name": "Owner", "language": "en", "roles": ["user"], "groups": ["user"], "enabled": True, "email_verified": True}],
+        "clients": [],
+        "secret": None,
+        "secret_rotations": 0,
+        "client_puts": 0,
+    }
+
+    class _Handler(BaseHTTPRequestHandler):
+        def log_message(self, format: str, *args: object) -> None:
+            return
+
+        def _send(self, code: int, payload: object) -> None:
+            raw = json.dumps(payload).encode("utf-8")
+            self.send_response(code)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
+
+        def _body(self) -> dict[str, object]:
+            length = int(self.headers.get("Content-Length", "0") or "0")
+            return json.loads(self.rfile.read(length).decode("utf-8")) if length else {}
+
+        def do_GET(self) -> None:
+            if self.path == "/auth/v1/.well-known/openid-configuration":
+                self._send(200, {"issuer": f"http://127.0.0.1:{server.server_port}/auth/v1"})
+                return
+            assert self.headers.get("Authorization") == "API-Key claire-ops$boot-secret-123"
+            if self.path == "/auth/v1/scopes":
+                self._send(200, state["scopes"])
+            elif self.path == "/auth/v1/groups":
+                self._send(200, state["groups"])
+            elif self.path == "/auth/v1/users":
+                self._send(200, state["users"])
+            elif self.path == "/auth/v1/clients":
+                self._send(200, state["clients"])
+            elif self.path == "/auth/v1/clients/claire/secret":
+                if state["secret"] is None:
+                    self._send(404, {"error": "not_found"})
+                else:
+                    self._send(200, {"id": "claire", "confidential": True, "secret": state["secret"]})
+            else:
+                self._send(404, {"error": "unknown"})
+
+        def do_POST(self) -> None:
+            assert self.headers.get("Authorization") == "API-Key claire-ops$boot-secret-123"
+            body = self._body()
+            if self.path == "/auth/v1/scopes":
+                cast_scopes = state["scopes"]
+                assert isinstance(cast_scopes, list)
+                cast_scopes.append({"name": body["scope"]})
+                self._send(201, {"name": body["scope"]})
+            elif self.path == "/auth/v1/groups":
+                cast_groups = state["groups"]
+                assert isinstance(cast_groups, list)
+                cast_groups.append({"name": body["group"]})
+                self._send(201, {"name": body["group"]})
+            elif self.path == "/auth/v1/clients":
+                cast_clients = state["clients"]
+                assert isinstance(cast_clients, list)
+                cast_clients.append({"id": body["id"], "name": body["name"], "confidential": body["confidential"]})
+                self._send(201, body)
+            else:
+                self._send(404, {"error": "unknown"})
+
+        def do_PUT(self) -> None:
+            assert self.headers.get("Authorization") == "API-Key claire-ops$boot-secret-123"
+            body = self._body()
+            if self.path == "/auth/v1/users/usr-admin":
+                cast_users = state["users"]
+                assert isinstance(cast_users, list)
+                cast_users[0] = {"id": "usr-admin", **body}
+                self._send(200, cast_users[0])
+            elif self.path == "/auth/v1/clients/claire":
+                state["client_puts"] = int(state["client_puts"]) + 1  # type: ignore[arg-type]
+                self._send(200, body)
+            elif self.path == "/auth/v1/clients/claire/secret":
+                count = int(state["secret_rotations"]) + 1  # type: ignore[arg-type]
+                state["secret_rotations"] = count
+                state["secret"] = f"rauthy-client-secret-{count}"
+                self._send(200, {"id": "claire", "confidential": True, "secret": state["secret"]})
+            else:
+                self._send(404, {"error": "unknown"})
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        data_dir = tmp_path / "data"
+        rauthy_auth = data_dir / "auth" / "rauthy"
+        rauthy_auth.mkdir(parents=True, exist_ok=True)
+        rauthy_url = f"http://127.0.0.1:{server.server_port}"
+        (rauthy_auth / "admin_bootstrap.json").write_text(
+            json.dumps({"admin_email": "owner@example.test", "api_key_name": "claire-ops", "api_key_secret": "boot-secret-123", "pub_url": rauthy_url}),
+            encoding="utf-8",
+        )
+        env_file = tmp_path / ".env"
+        env_file.write_text("# Keep comment\nCLAIRE_ENVIRONMENT=production\nCLAIRE_OAUTH_ISSUER=http://old.invalid\n", encoding="utf-8")
+
+        first = cb.bootstrap_rauthy_oidc(
+            data_dir=data_dir,
+            rauthy_url=rauthy_url,
+            public_url="https://claire.example.test",
+            wait_seconds=3,
+            write_env=env_file,
+            src_root=REPO_ROOT / "src",
+        )
+        assert first["issuer"] == f"{rauthy_url}/auth/v1"
+        assert first["admin_email"] == "owner@example.test"
+        assert state["secret_rotations"] == 1
+        assert {s["name"] for s in state["scopes"]} >= {"offline_access", "readonly", "write"}  # type: ignore[index]
+        assert "claire-admins" in state["users"][0]["groups"]  # type: ignore[index]
+
+        second = cb.bootstrap_rauthy_oidc(
+            data_dir=data_dir,
+            rauthy_url=rauthy_url,
+            public_url="https://claire.example.test",
+            write_env=env_file,
+            src_root=REPO_ROOT / "src",
+        )
+        assert second["issuer"] == first["issuer"]
+        assert state["secret_rotations"] == 1
+
+        rotated = cb.bootstrap_rauthy_oidc(
+            data_dir=data_dir,
+            rauthy_url=rauthy_url,
+            public_url="https://claire.example.test",
+            rotate_secret=True,
+            src_root=REPO_ROOT / "src",
+        )
+        assert rotated["client_id"] == "claire"
+        assert state["secret_rotations"] == 2
+
+        providers = auth_db.load_idp_providers(data_dir)
+        assert [p.id for p in providers] == ["rauthy"]
+        assert providers[0].issuer == f"{rauthy_url}/auth/v1"
+        conn = auth_db.connect_auth_db(auth_db.auth_db_path(data_dir))
+        try:
+            stored_secret = auth_db.get_idp_client_secret(conn, "rauthy", secret_service=get_secret_service(data_dir / "auth" / "master.key", reload=True))
+            assert stored_secret == "rauthy-client-secret-2"
+        finally:
+            conn.close()
+
+        env_text = env_file.read_text(encoding="utf-8")
+        assert "# Keep comment" in env_text
+        assert "CLAIRE_AUTH_OIDC_ONLY=1" in env_text
+        assert f"CLAIRE_OAUTH_ISSUER={rauthy_url}/auth/v1" in env_text
+        assert "CLAIRE_ADMIN_BOOTSTRAP_CLAIM=groups" in env_text
+        assert "CLAIRE_ADMIN_BOOTSTRAP_GROUP=claire-admins" in env_text
+    finally:
+        server.shutdown()
+        server.server_close()

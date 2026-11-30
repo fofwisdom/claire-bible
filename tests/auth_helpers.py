@@ -132,14 +132,3 @@ def bearer_headers(
     else:
         token = issue_session_token(target, account_id=account_id, scope=scope, **kwargs)
     return {"Authorization": f"Bearer {token}"}
-
-
-def session_headers(
-    target: Any,
-    *,
-    account_id: int = dbm.ADMIN_ACCOUNT_ID,
-    scope: str = "owner",
-    authenticated_ago: float = 0.0,
-) -> dict[str, str]:
-    """Return X-Session headers backed by an account-bound auth_sessions row."""
-    return {"X-Session": issue_session_token(target, account_id=account_id, scope=scope, authenticated_ago=authenticated_ago)}

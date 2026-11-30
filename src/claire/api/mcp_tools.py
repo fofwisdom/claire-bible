@@ -540,9 +540,13 @@ def build_mcp_app(s: Any, theme_mgr: Any = None, *, theme_manager: Any = None, s
     oauth_client_cache: dict[tuple[int, str], str] = {}
 
     def _resolve_oauth_client(principal: Principal | None, conn: sqlite3.Connection | None = None) -> str | None:
-        if principal is None or principal.account_id is None or not principal.credential_id:
+        if principal is None or principal.account_id is None:
             return None
-        if principal.channel in ("cookie", "x-session"):
+        if principal.channel == "cookie":
+            return None
+        if principal.channel == "bearer" and principal.client_id:
+            return principal.client_id
+        if not principal.credential_id:
             return None
         key = (int(principal.account_id), str(principal.credential_id))
         if key in oauth_client_cache:
@@ -1427,6 +1431,7 @@ def build_mcp_app(s: Any, theme_mgr: Any = None, *, theme_manager: Any = None, s
                     root_provider=getattr(svc, "provider", None),
                     credential_id=principal.credential_id if principal else None,
                     credential_kind=principal.channel if principal else None,
+                    oauth_client_id=principal.client_id if principal else None,
                 )
             except ce.ClientExtractionError as exc:
                 return exc.to_response_dict()

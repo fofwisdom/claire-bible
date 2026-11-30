@@ -15,9 +15,10 @@ pytestmark = pytest.mark.usefixtures("korean_interface")
 
 async def test_support_bundle_delivery_is_created_by_api_service(tmp_path):
     import json
-    import time
 
     import httpx
+    from claire.api.bot_internal import BOT_INTERNAL_PREFIX, bot_service_key_path
+    from claire.api.federation_internal import SIGNATURE_HEADER, TIMESTAMP_HEADER, ensure_service_key, load_service_key, sign_request
     from claire.core.config import Settings
     from claire.store import db as dbm
     from claire.telegram.bot import _create_support_bundle_for_delivery
@@ -27,34 +28,31 @@ async def test_support_bundle_delivery_is_created_by_api_service(tmp_path):
 
     settings = Settings(
         telegram_bot_token="12345:fake_token_for_test",
-        support_bundle_api_url="http://api:8765",
         environment="production",
         fqdn="cb.example",
         db_path=str(tmp_path / "claire.db"),
     )
-    seen_session: list[str] = []
+    ensure_service_key(bot_service_key_path(settings.data_dir))
+    key = load_service_key(bot_service_key_path(settings.data_dir))
+    conn = dbm.connect(settings.db_file)
+    try:
+        dbm.init_db(conn)
+    finally:
+        conn.close()
+
+    seen_calls: list[str] = []
 
     async def handle(request: httpx.Request) -> httpx.Response:
-        assert request.url == "http://api:8765/support/bundle"
+        assert request.url == f"http://claire.internal{BOT_INTERNAL_PREFIX}/support/bundle"
         assert "Authorization" not in request.headers
-        session_tok = request.headers["X-Session"]
-        seen_session.append(session_tok)
-        conn = dbm.connect_existing(settings.db_file, readonly=True)
-        try:
-            row = conn.execute(
-                "SELECT account_id, scope, approved, expires_at, created_at FROM auth_sessions WHERE session_token=?",
-                (session_tok,),
-            ).fetchone()
-        finally:
-            conn.close()
-        assert row is not None
-        assert int(row["account_id"]) == dbm.ADMIN_ACCOUNT_ID
-        assert row["scope"] == "owner"
-        assert int(row["approved"]) == 1
-        assert 50.0 <= (float(row["expires_at"]) - float(row["created_at"])) <= 61.0
-        assert float(row["expires_at"]) > time.time()
-        assert request.headers["Host"] == "cb.example"
+        assert "X-Session" not in request.headers
+        ts = request.headers[TIMESTAMP_HEADER]
+        sig = request.headers[SIGNATURE_HEADER]
+        expected_sig = sign_request(key, "POST", f"{BOT_INTERNAL_PREFIX}/support/bundle", ts, request.content)
+        assert sig == expected_sig
+        seen_calls.append(ts)
         assert json.loads(request.content) == {
+            "account_id": dbm.ADMIN_ACCOUNT_ID,
             "days": 2,
             "target": "doc_1",
             "source_channel": "telegram_command",
@@ -85,36 +83,49 @@ async def test_support_bundle_delivery_is_created_by_api_service(tmp_path):
 
     assert info.bundle_id == "sb_api"
     assert info.filepath == archive
-    assert len(seen_session) == 1
+    assert len(seen_calls) == 1
     conn = dbm.connect_existing(settings.db_file, readonly=True)
     try:
-        assert conn.execute("SELECT COUNT(*) FROM auth_sessions WHERE session_token=?", (seen_session[0],)).fetchone()[0] == 0
+        assert conn.execute("SELECT COUNT(*) FROM auth_sessions").fetchone()[0] == 0
     finally:
         conn.close()
 
 
-async def test_bundle_delivery_revokes_ephemeral_session_on_http_error(tmp_path):
+async def test_graph_bundle_delivery_raises_on_internal_api_error_without_sessions(tmp_path):
     import json
 
     import httpx
+    from claire.api.bot_internal import BOT_INTERNAL_PREFIX, bot_service_key_path
+    from claire.api.federation_internal import SIGNATURE_HEADER, TIMESTAMP_HEADER, ensure_service_key, load_service_key, sign_request
     from claire.core.config import Settings
     from claire.store import db as dbm
     from claire.telegram.bot import _create_graph_bundle_for_delivery
 
     settings = Settings(
         telegram_bot_token="12345:fake_token_for_test",
-        graph_bundle_api_url="http://api:8765",
         environment="production",
         fqdn="cb.example",
         db_path=str(tmp_path / "claire.db"),
     )
-    seen_session: list[str] = []
+    ensure_service_key(bot_service_key_path(settings.data_dir))
+    key = load_service_key(bot_service_key_path(settings.data_dir))
+    conn = dbm.connect(settings.db_file)
+    try:
+        dbm.init_db(conn)
+    finally:
+        conn.close()
+
+    seen_calls: list[str] = []
 
     async def handle(request: httpx.Request) -> httpx.Response:
-        assert request.url == "http://api:8765/support/graph-bundle"
+        assert request.url == f"http://claire.internal{BOT_INTERNAL_PREFIX}/support/graph-bundle"
         assert "Authorization" not in request.headers
-        seen_session.append(request.headers["X-Session"])
-        assert json.loads(request.content) == {"kb_id": 0, "source_channel": "telegram_command"}
+        assert "X-Session" not in request.headers
+        ts = request.headers[TIMESTAMP_HEADER]
+        sig = request.headers[SIGNATURE_HEADER]
+        assert sig == sign_request(key, "POST", f"{BOT_INTERNAL_PREFIX}/support/graph-bundle", ts, request.content)
+        seen_calls.append(ts)
+        assert json.loads(request.content) == {"account_id": dbm.ADMIN_ACCOUNT_ID, "kb_id": 0, "source_channel": "telegram_command"}
         return httpx.Response(500, json={"error": "boom"})
 
     with pytest.raises(RuntimeError, match="HTTP 500"):
@@ -125,10 +136,10 @@ async def test_bundle_delivery_revokes_ephemeral_session_on_http_error(tmp_path)
             transport=httpx.MockTransport(handle),
         )
 
-    assert len(seen_session) == 1
+    assert len(seen_calls) == 1
     conn = dbm.connect_existing(settings.db_file, readonly=True)
     try:
-        assert conn.execute("SELECT COUNT(*) FROM auth_sessions WHERE session_token=?", (seen_session[0],)).fetchone()[0] == 0
+        assert conn.execute("SELECT COUNT(*) FROM auth_sessions").fetchone()[0] == 0
     finally:
         conn.close()
 

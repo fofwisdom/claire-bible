@@ -36,7 +36,7 @@ from ..principal import Principal, has_recent_auth
 
 _log = logging.getLogger(__name__)
 TEMPLATES_DIR = Path(__file__).resolve().parent.parent / "templates"
-SESSION_CHANNELS = frozenset({"cookie", "x-session"})
+SESSION_CHANNELS = frozenset({"cookie"})
 DISPLAY_NAME_MAX_LENGTH = 64
 SUMMARY_MAX_LENGTH = 500
 
@@ -225,13 +225,10 @@ def client_ip(request: Request, ctx: AccountsContext) -> str:
 
 
 def request_session_token(request: Request, principal: Principal, *, secure_cookie: bool = False) -> str | None:
-    """Return the session token used by principal (cookie or x-session), or None."""
+    """Return the session token used by principal (cookie), or None."""
     if principal.channel == "cookie":
         _present, token = security.read_session_cookie(request.scope, secure_cookie=secure_cookie)
         return token
-    if principal.channel == "x-session":
-        value = request.headers.get("x-session")
-        return value.strip() if value else None
     return None
 
 

@@ -2,7 +2,7 @@
 
 `api.security.AuthenticationMiddleware`가 요청마다 ``Principal`` 하나를 ``request.state``에 둔다. 새 코드는 ``request_principal``을 쓰고, `api.security.request_auth_scope`는 호환용으로 남는다.
 
-§8.3과 다른 점: 단계 인증(§8.5)을 라우트가 DB를 다시 읽지 않고 판정하도록 ``authenticated_at``을 더했다. cookie·x-session 채널에서만 값이 있다.
+§8.3과 다른 점: 단계 인증(§8.5)을 라우트가 DB를 다시 읽지 않고 판정하도록 ``authenticated_at``을 더했다. cookie 채널에서만 값이 있다.
 """
 
 from __future__ import annotations
@@ -19,7 +19,7 @@ PRINCIPAL_STATE_KEY = "claire_principal"
 STEP_UP_WINDOW_SECONDS = 15 * 60
 
 PrincipalScope = Literal["owner", "write", "readonly", "anonymous"]
-PrincipalChannel = Literal["cookie", "bearer", "x-session", "none"]
+PrincipalChannel = Literal["cookie", "bearer", "none"]
 
 
 class PrincipalMissing(RuntimeError):
@@ -33,7 +33,7 @@ class Principal:
     scope: PrincipalScope
     channel: PrincipalChannel
     credential_id: str | None               # 감사 기록용 식별자. 토큰 값이 아니다
-    authenticated_at: float | None = None   # 사람이 마지막으로 인증한 시각 (cookie·x-session)
+    authenticated_at: float | None = None   # 사람이 마지막으로 인증한 시각 (cookie)
     locale: LocaleCode | None = None        # accounts.locale. None = automatic negotiation (I18N design Section 5.3)
     entity_language: str | None = None      # accounts.entity_language. None = the stored main labels (ontology.label_language)
     actor_id: str | None = None             # Optional RFC 8693 delegation claim `act.sub`
@@ -69,7 +69,7 @@ def has_recent_auth(principal: Principal, *, now: float | None = None) -> bool:
 
     경과 시간이 정확히 ``STEP_UP_WINDOW_SECONDS``이면 아직 안이다. ``authenticated_at``이 ``now``보다 미래이면 시계가 어긋난 것이므로 False다(C1).
     """
-    if principal.channel not in ("cookie", "x-session") or principal.authenticated_at is None:
+    if principal.channel != "cookie" or principal.authenticated_at is None:
         return False
     current = time.time() if now is None else now
     elapsed = current - principal.authenticated_at

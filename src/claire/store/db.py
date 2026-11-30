@@ -4850,7 +4850,6 @@ def validate_session(
 OAUTH_ACCESS_TOKEN_TTL: float = 30 * 86400.0  # 30 days
 OAUTH_REFRESH_TOKEN_TTL: float = 365 * 86400.0  # 1 year
 OAUTH_SCOPES: tuple[str, ...] = ("readonly", "write")
-_DEVICE_CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
 
 
 def parse_oauth_scope(raw_scope: str | None) -> str:
@@ -4890,24 +4889,6 @@ def _update_oauth_last_used(conn: sqlite3.Connection, token: str, now: float) ->
     except sqlite3.OperationalError as exc:
         if "readonly" not in str(exc).lower():
             raise
-
-
-def register_oauth_client(
-    conn: sqlite3.Connection,
-    client_id: str,
-    client_secret: str | None,
-    client_name: str | None,
-    redirect_uris: list[str],
-) -> None:
-    """OAuth 클라이언트 등록(RFC 7591 Dynamic Client Registration)."""
-    now = time.time()
-    conn.execute(
-        """INSERT OR REPLACE INTO oauth_clients
-        (client_id, client_secret, client_name, redirect_uris, created_at)
-        VALUES (?, ?, ?, ?, ?)""",
-        (client_id, client_secret, client_name, json.dumps(redirect_uris), now),
-    )
-    conn.commit()
 
 
 def get_oauth_client(conn: sqlite3.Connection, client_id: str) -> dict[str, Any] | None:
@@ -5088,37 +5069,6 @@ def validate_oauth_token(
     return str(row["effective_scope"])
 
 
-def revoke_oauth_token(
-    conn: sqlite3.Connection,
-    token_value: str,
-    *,
-    client_id: str | None = None,
-    account_id: int | None = None,
-) -> bool:
-    """Revoke an OAuth access token or refresh token and its entire token family (RFC 7009)."""
-    raw = str(token_value or "").strip()
-    if not raw:
-        return False
-    row = conn.execute(
-        "SELECT token, client_id, account_id, token_family_id, revoked_at FROM oauth_tokens WHERE token=? OR refresh_token=?",
-        (raw, raw),
-    ).fetchone()
-    if row is None:
-        return False
-    if client_id is not None and row["client_id"] != client_id:
-        return False
-    if account_id is not None and row["account_id"] != account_id:
-        return False
-    now = time.time()
-    family_id = row["token_family_id"]
-    if family_id:
-        cur = conn.execute("UPDATE oauth_tokens SET revoked_at=? WHERE token_family_id=? AND revoked_at IS NULL", (now, family_id))
-    else:
-        cur = conn.execute("UPDATE oauth_tokens SET revoked_at=? WHERE token=? AND revoked_at IS NULL", (now, row["token"]))
-    conn.commit()
-    return cur.rowcount > 0 or row["revoked_at"] is not None
-
-
 def create_oauth_auth_request(
     conn: sqlite3.Connection,
     client_id: str,
@@ -5144,11 +5094,13 @@ def create_oauth_auth_request(
     return nonce
 
 
-def get_oauth_auth_request(
+def approve_oauth_auth_request(
     conn: sqlite3.Connection,
     nonce: str,
-) -> dict[str, Any] | None:
-    """인증 요청 상태 조회."""
+    *,
+    account_id: int = ADMIN_ACCOUNT_ID,
+) -> str | None:
+    """Approve a pending OAuth request and issue a single-use authorization code."""
     now = time.time()
     row = conn.execute(
         "SELECT nonce, client_id, redirect_uri, code_challenge, code_challenge_method, scope, state, approved, code, expires_at "
@@ -5157,18 +5109,8 @@ def get_oauth_auth_request(
     ).fetchone()
     if row is None:
         return None
-    return dict(row)
-
-
-def approve_oauth_auth_request(
-    conn: sqlite3.Connection,
-    nonce: str,
-    *,
-    account_id: int = ADMIN_ACCOUNT_ID,
-) -> str | None:
-    """Approve a pending Telegram OAuth request and issue a single-use authorization code."""
-    req = get_oauth_auth_request(conn, nonce)
-    if not req or req["approved"]:
+    req = dict(row)
+    if req["approved"]:
         return None
     code = create_oauth_code(
         conn,
@@ -5185,286 +5127,6 @@ def approve_oauth_auth_request(
     )
     conn.commit()
     return code
-
-
-def deny_oauth_auth_request(
-    conn: sqlite3.Connection,
-    nonce: str,
-) -> bool:
-    """Reject a pending Telegram OAuth request and delete the nonce record."""
-    cur = conn.execute("DELETE FROM oauth_auth_requests WHERE nonce=?", (nonce,))
-    conn.commit()
-    return cur.rowcount > 0
-
-
-# --- OAuth 2.1 Browser TX Handoff, Device Codes, and Grant Manager ---
-
-
-def create_oauth_pending_request(
-    conn: sqlite3.Connection,
-    *,
-    client_id: str,
-    client_name: str | None,
-    redirect_uri: str,
-    code_challenge: str,
-    code_challenge_method: str = "S256",
-    scope: str = "readonly",
-    state: str | None = None,
-    account_id: int | None = None,
-    ttl: float = 600.0,
-) -> str:
-    """Create a 10-minute pending browser OAuth transaction for /login?tx=... handoff."""
-    tx_id = secrets.token_urlsafe(24)
-    now = time.time()
-    canonical_scope = parse_oauth_scope(scope)
-    conn.execute(
-        """INSERT INTO oauth_pending_requests
-        (tx_id, client_id, client_name, redirect_uri, code_challenge, code_challenge_method, scope, state, account_id, created_at, expires_at, consumed_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)""",
-        (tx_id, client_id, client_name, redirect_uri, code_challenge, code_challenge_method, canonical_scope, state, account_id, now, now + ttl),
-    )
-    conn.commit()
-    return tx_id
-
-
-def get_oauth_pending_request(
-    conn: sqlite3.Connection,
-    tx_id: str,
-) -> dict[str, Any] | None:
-    """Return an active unconsumed pending OAuth transaction, or None if missing, expired, or consumed."""
-    if not tx_id:
-        return None
-    now = time.time()
-    row = conn.execute(
-        """SELECT tx_id, client_id, client_name, redirect_uri, code_challenge, code_challenge_method, scope, state, account_id, created_at, expires_at
-        FROM oauth_pending_requests WHERE tx_id=? AND expires_at>=? AND consumed_at IS NULL""",
-        (tx_id, now),
-    ).fetchone()
-    return dict(row) if row is not None else None
-
-
-def bind_oauth_pending_request_account(
-    conn: sqlite3.Connection,
-    tx_id: str,
-    account_id: int,
-) -> bool:
-    """Attach the authenticated account ID to a pending OAuth transaction after login."""
-    if not tx_id:
-        return False
-    now = time.time()
-    cur = conn.execute(
-        "UPDATE oauth_pending_requests SET account_id=? WHERE tx_id=? AND expires_at>=? AND consumed_at IS NULL",
-        (int(account_id), tx_id, now),
-    )
-    conn.commit()
-    return cur.rowcount == 1
-
-
-def consume_oauth_pending_request(
-    conn: sqlite3.Connection,
-    tx_id: str,
-    *,
-    account_id: int | None = None,
-) -> dict[str, Any] | None:
-    """Atomically mark a pending OAuth transaction as consumed once approval or denial finishes."""
-    if not tx_id:
-        return None
-    now = time.time()
-    row = conn.execute(
-        """SELECT tx_id, client_id, client_name, redirect_uri, code_challenge, code_challenge_method, scope, state, account_id, created_at, expires_at
-        FROM oauth_pending_requests WHERE tx_id=? AND expires_at>=? AND consumed_at IS NULL""",
-        (tx_id, now),
-    ).fetchone()
-    if row is None:
-        return None
-    if account_id is not None and row["account_id"] is not None and int(row["account_id"]) != int(account_id):
-        return None
-    cur = conn.execute(
-        "UPDATE oauth_pending_requests SET consumed_at=? WHERE tx_id=? AND consumed_at IS NULL AND expires_at>=?",
-        (now, tx_id, now),
-    )
-    conn.commit()
-    if cur.rowcount != 1:
-        return None
-    return dict(row)
-
-
-def _generate_device_user_code() -> str:
-    chars = "".join(secrets.choice(_DEVICE_CODE_ALPHABET) for _ in range(8))
-    return f"{chars[:4]}-{chars[4:]}"
-
-
-def normalize_device_user_code(raw: str) -> str:
-    """Normalize user-entered device codes into uppercase ABCD-EFGH form."""
-    cleaned = re.sub(r"[^A-Za-z0-9]", "", str(raw or "").strip().upper())
-    if len(cleaned) == 8:
-        return f"{cleaned[:4]}-{cleaned[4:]}"
-    return str(raw or "").strip().upper()
-
-
-def create_oauth_device_code(
-    conn: sqlite3.Connection,
-    *,
-    client_id: str,
-    client_name: str | None,
-    scope: str = "readonly",
-    interval: int = 5,
-    ttl: float = 600.0,
-) -> tuple[str, str]:
-    """Create an RFC 8628 device authorization pair (device_code, user_code)."""
-    canonical_scope = parse_oauth_scope(scope)
-    device_code = secrets.token_urlsafe(32)
-    now = time.time()
-    for _ in range(5):
-        user_code = _generate_device_user_code()
-        exists = conn.execute("SELECT 1 FROM oauth_device_codes WHERE user_code=?", (user_code,)).fetchone()
-        if exists is None:
-            break
-    else:
-        raise RuntimeError("Failed to allocate unique device user_code")
-    conn.execute(
-        """INSERT INTO oauth_device_codes
-        (device_code, user_code, client_id, client_name, scope, status, account_id, interval, last_poll_at, created_at, expires_at)
-        VALUES (?, ?, ?, ?, ?, 'pending', NULL, ?, NULL, ?, ?)""",
-        (device_code, user_code, client_id, client_name, canonical_scope, int(interval), now, now + ttl),
-    )
-    conn.commit()
-    return device_code, user_code
-
-
-def get_oauth_device_code(
-    conn: sqlite3.Connection,
-    device_code: str,
-) -> dict[str, Any] | None:
-    """Fetch a device authorization record by device_code."""
-    row = conn.execute(
-        """SELECT device_code, user_code, client_id, client_name, scope, status, account_id, interval, last_poll_at, created_at, expires_at
-        FROM oauth_device_codes WHERE device_code=?""",
-        (device_code,),
-    ).fetchone()
-    return dict(row) if row is not None else None
-
-
-def get_oauth_device_code_by_user_code(
-    conn: sqlite3.Connection,
-    user_code: str,
-) -> dict[str, Any] | None:
-    """Fetch a device authorization record by normalized user_code."""
-    normalized = normalize_device_user_code(user_code)
-    row = conn.execute(
-        """SELECT device_code, user_code, client_id, client_name, scope, status, account_id, interval, last_poll_at, created_at, expires_at
-        FROM oauth_device_codes WHERE user_code=?""",
-        (normalized,),
-    ).fetchone()
-    return dict(row) if row is not None else None
-
-
-def touch_oauth_device_code_poll(
-    conn: sqlite3.Connection,
-    device_code: str,
-    *,
-    bump_interval: int | None = None,
-) -> None:
-    """Record the latest poll timestamp and optionally increase the polling interval."""
-    now = time.time()
-    if bump_interval is not None:
-        conn.execute(
-            "UPDATE oauth_device_codes SET last_poll_at=?, interval=? WHERE device_code=?",
-            (now, int(bump_interval), device_code),
-        )
-    else:
-        conn.execute("UPDATE oauth_device_codes SET last_poll_at=? WHERE device_code=?", (now, device_code))
-    conn.commit()
-
-
-def decide_oauth_device_code(
-    conn: sqlite3.Connection,
-    user_code: str,
-    *,
-    account_id: int,
-    decision: str,
-) -> bool:
-    """Approve or deny a pending non-expired device authorization by user_code."""
-    if decision not in ("approved", "denied"):
-        raise ValueError(f"Unsupported device decision: {decision}")
-    normalized = normalize_device_user_code(user_code)
-    now = time.time()
-    cur = conn.execute(
-        "UPDATE oauth_device_codes SET status=?, account_id=? WHERE user_code=? AND status='pending' AND expires_at>=?",
-        (decision, int(account_id), normalized, now),
-    )
-    conn.commit()
-    return cur.rowcount == 1
-
-
-def consume_oauth_device_code(
-    conn: sqlite3.Connection,
-    device_code: str,
-) -> dict[str, Any] | None:
-    """Atomically consume an approved non-expired device code for token issuance."""
-    now = time.time()
-    row = conn.execute(
-        """SELECT device_code, user_code, client_id, client_name, scope, status, account_id, expires_at
-        FROM oauth_device_codes WHERE device_code=? AND status='approved' AND expires_at>=?""",
-        (device_code, now),
-    ).fetchone()
-    if row is None:
-        return None
-    cur = conn.execute(
-        "UPDATE oauth_device_codes SET status='consumed' WHERE device_code=? AND status='approved' AND expires_at>=?",
-        (device_code, now),
-    )
-    conn.commit()
-    if cur.rowcount != 1:
-        return None
-    return dict(row)
-
-
-def list_account_oauth_grants(
-    conn: sqlite3.Connection,
-    account_id: int,
-    *,
-    include_inactive: bool = False,
-) -> list[dict[str, Any]]:
-    """List OAuth client grants belonging to an account without exposing token secrets."""
-    now = time.time()
-    where_clause = "WHERE t.account_id=? AND t.rotated_at IS NULL"
-    params: list[Any] = [int(account_id)]
-    if not include_inactive:
-        where_clause += " AND t.revoked_at IS NULL AND t.expires_at>=?"
-        params.append(now)
-    rows = conn.execute(
-        f"""SELECT t.token, t.token_family_id, t.client_id, c.client_name, c.redirect_uris,
-        COALESCE(NULLIF(t.granted_scope, ''), t.scope, 'readonly') AS effective_scope,
-        t.created_at, t.expires_at, t.last_used_at, t.revoked_at
-        FROM oauth_tokens t
-        LEFT JOIN oauth_clients c ON c.client_id = t.client_id
-        {where_clause}
-        ORDER BY t.created_at DESC""",
-        params,
-    ).fetchall()
-    grants: list[dict[str, Any]] = []
-    for row in rows:
-        raw_ruris = row["redirect_uris"]
-        try:
-            ruris = json.loads(raw_ruris) if isinstance(raw_ruris, str) else []
-        except Exception:
-            ruris = [str(raw_ruris)] if raw_ruris else []
-        grants.append(
-            {
-                "grant_id": _token_grant_id(str(row["token"]), row["token_family_id"]),
-                "client_id": row["client_id"],
-                "client_name": row["client_name"] or row["client_id"],
-                "redirect_uris": ruris,
-                "scope": str(row["effective_scope"]),
-                "granted_scope": str(row["effective_scope"]),
-                "created_at": row["created_at"],
-                "expires_at": row["expires_at"],
-                "last_used_at": row["last_used_at"],
-                "revoked_at": row["revoked_at"],
-            }
-        )
-    return grants
 
 
 def revoke_account_oauth_grants(
