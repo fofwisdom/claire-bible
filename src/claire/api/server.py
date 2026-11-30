@@ -923,7 +923,7 @@ def create_app(
                     request=request,
                     account_id=ns.account_id,
                 )
-                headers: dict[str, str] = {}
+                headers: dict[str, str] = {"Referrer-Policy": accounts_common.FORM_PAGE_REFERRER_POLICY}
                 if ns.mode == "network" and ns.account_id is not None:
                     _, is_profile_public = await asyncio.to_thread(_profile_actor_info, ns.account_id)
                     if not is_profile_public:
@@ -1086,7 +1086,7 @@ def create_app(
             if cookie_present and cookie_token:
                 conn_s = dbm.connect_existing(s.db_file, readonly=True)
                 try:
-                    binding = accounts_store.validate_session_binding(conn_s, cookie_token)
+                    binding = accounts_store.validate_session_binding(conn_s, cookie_token, readonly=True)
                     if binding is not None:
                         viewer_id = binding.account_id
                 finally:
@@ -4101,7 +4101,7 @@ def create_app(
             account_id=account_id,
         )
         # The profile page of a federation actor points to the actor ID (Fedify sidecar design Section 5.1 rule 2). The path has no content negotiation.
-        headers: dict[str, str] = {}
+        headers: dict[str, str] = {"Referrer-Policy": accounts_common.FORM_PAGE_REFERRER_POLICY}
         if ns is not None and ns.username is not None and ns.pinned_kb_id is None:
             actor_url, is_profile_public = await asyncio.to_thread(_profile_actor_info, account_id)
             if actor_url is not None:
@@ -4242,6 +4242,7 @@ def create_app(
             "Link": f'<{actor_url}>; rel="alternate"; type="application/activity+json"',
             "Cache-Control": "no-store",
             "Vary": "Cookie, Authorization, Accept-Language",
+            "Referrer-Policy": accounts_common.FORM_PAGE_REFERRER_POLICY,
         }
         if noindex:
             headers["X-Robots-Tag"] = "noindex, nofollow"
@@ -4396,7 +4397,8 @@ def create_app(
                 host=request.headers.get("host"),
                 auth_scope=scope,
                 request=request,
-            )
+            ),
+            headers={"Referrer-Policy": accounts_common.FORM_PAGE_REFERRER_POLICY},
         )
 
     async def syndication_preferences_ui_route(request: Request) -> Response:

@@ -12,6 +12,7 @@ import logging
 import re
 import secrets
 import time
+import traceback
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from http.cookies import SimpleCookie
@@ -2086,10 +2087,14 @@ class ErrorBoundaryMiddleware:
             if response_started:
                 raise
             request_id = scope.get("state", {}).get(_REQUEST_ID_KEY, "-")
+            frames = traceback.extract_tb(exc.__traceback__) if exc.__traceback__ else []
+            last_frame = frames[-1] if frames else None
+            where = f"{Path(last_frame.filename).name}:{last_frame.lineno}:{last_frame.name}" if last_frame is not None else "-"
             log.warning(
-                "request failed id=%s error_type=%s",
+                "request failed id=%s error_type=%s where=%s",
                 request_id,
                 type(exc).__name__,
+                where,
             )
             await _send_response(
                 JSONResponse(

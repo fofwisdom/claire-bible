@@ -432,3 +432,60 @@ async def test_login_throttle_key_uses_trusted_forwarded_ip(tmp_path, trusted, p
     finally:
         auth.close()
     assert keys == set(auth_db._throttle_keys(USERNAME, expected_ip))
+
+
+def test_validate_session_binding_readonly_and_oidc_max_age_no_write(client, settings):
+    _activate_admin(settings)
+    now = time.time()
+    conn = _db(settings)
+    try:
+        oidc_token = accounts_store.create_account_session(conn, account_id=1, scope="owner", now=now, max_age_seconds=43200.0)
+        stale_local_token = accounts_store.create_account_session(conn, account_id=1, scope="owner", now=now)
+        conn.execute("UPDATE auth_sessions SET expires_at=? WHERE session_token=?", (now + 600.0, stale_local_token))
+        conn.commit()
+    finally:
+        conn.close()
+
+    # Readonly connection must never trigger sqlite3.OperationalError on either fixed-max-age OIDC or near-expiry local sessions.
+    ro = dbm.connect_existing(settings.db_file, readonly=True)
+    try:
+        oidc_binding = accounts_store.validate_session_binding(ro, oidc_token, readonly=True)
+        local_binding = accounts_store.validate_session_binding(ro, stale_local_token, readonly=True)
+        assert oidc_binding is not None and oidc_binding.account_id == 1
+        assert local_binding is not None and local_binding.account_id == 1
+    finally:
+        ro.close()
+
+    # OIDC sessions capped by max_expires_at must not issue redundant UPDATE writes even on RW connections.
+    rw = _db(settings)
+    try:
+        before_changes = rw.total_changes
+        oidc_binding = accounts_store.validate_session_binding(rw, oidc_token)
+        assert oidc_binding is not None
+        assert rw.total_changes == before_changes
+    finally:
+        rw.close()
+
+
+def test_network_root_directory_and_html_logout_referrer_policy(client, settings):
+    _activate_admin(settings)
+    conn = _db(settings)
+    try:
+        conn.execute("INSERT OR REPLACE INTO server_settings (key, value, updated_at, updated_by) VALUES ('mode', 'network', 1.0, 1)")
+        conn.commit()
+        oidc_token = accounts_store.create_account_session(conn, account_id=1, scope="owner", now=time.time(), max_age_seconds=43200.0)
+    finally:
+        conn.close()
+
+    root_res = client.request("GET", "/", session=oidc_token)
+    assert root_res.status_code == 200
+    assert root_res.headers["referrer-policy"] == "same-origin"
+
+    dir_res = client.request("GET", "/directory", session=oidc_token, headers={"Accept": "text/html"})
+    assert dir_res.status_code == 200
+    assert dir_res.headers["referrer-policy"] == "same-origin"
+
+    for path in (f"/@{USERNAME}/", f"/@{USERNAME}/kb", "/syndication"):
+        page_res = client.request("GET", path, session=oidc_token, headers={"Accept": "text/html"})
+        assert page_res.status_code == 200, path
+        assert page_res.headers["referrer-policy"] == "same-origin", path

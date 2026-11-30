@@ -1165,6 +1165,7 @@ def validate_session_binding(
     token: str,
     *,
     scopes: tuple[str, ...] = ("owner", "write", "readonly"),
+    readonly: bool = False,
 ) -> CredentialBinding | None:
     """`store.db.validate_session_scope`와 같은 검증·슬라이딩 만료에 계정 귀속을 더한다.
 
@@ -1187,9 +1188,11 @@ def validate_session_binding(
     if row["account_id"] is None:
         return None
     ttl = dbm.SESSION_TTL
-    if row["expires_at"] < now + (ttl / 2):
+    current_expires = float(row["expires_at"])
+    target_expires = min(now + ttl, float(row["max_expires_at"])) if row["max_expires_at"] is not None else now + ttl
+    if not readonly and current_expires < now + (ttl / 2) and target_expires > current_expires:
         # The renewal goes to min(now + SESSION_TTL, max_expires_at): a session from an IdP sign-in ends at its fixed maximum age.
-        conn.execute("UPDATE auth_sessions SET expires_at=MIN(?, COALESCE(max_expires_at, ?)) WHERE session_token=?", (now + ttl, now + ttl, token))
+        conn.execute("UPDATE auth_sessions SET expires_at=? WHERE session_token=?", (target_expires, token))
         conn.commit()
     authenticated_at = row["authenticated_at"]
     return CredentialBinding(

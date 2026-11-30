@@ -1,6 +1,6 @@
 # One time standard for logs, records, and people (`TIME_AND_LOG_UNIFICATION_DESIGN`)
 
-- **Status**: Proposal, not implemented (2026-11-30). Owner decisions TD1 to TD9 are in Section 8.1. One selection is open (Section 8.2).
+- **Status**: Proposal, not implemented (2026-12-01). Owner decisions TD1 to TD13 are in Section 8. No selection is open.
 - **Owner request (2026-11-30)**: Rauthy writes its log in UTC with an offset mark, thus its time is clear. Make each log that Claire Bible writes follow the same standard. Remove the time zone confusion of the people who use the server. The bundles, the sidecars, and each tool that Claire Bible uses must follow one log and time zone standard.
 - **Related**: [`TELEMETRY.md`](../implementation/TELEMETRY.md) §3 (Support Bundle, worker loops, host records), [`OPERATIONS.md`](../implementation/OPERATIONS.md) (environment backfill), [`ENVIRONMENT_VARIABLES.md`](../implementation/ENVIRONMENT_VARIABLES.md) §2.1 (`TZ`).
 
@@ -193,11 +193,11 @@ The zone of the account is `time_zone`, else `time_zone_seen`, else none. `clair
 | Subdirectory | Writer | Files | Mount |
 | :--- | :--- | :--- | :--- |
 | `claire/` | Python services | `api.log`, `telegram.log`, `<name>-loop.log`, `host-<service>.log`, `api-stall.log` (the files of `data/logs/` today, in the form of Section 3.3) | The Claire services mount the whole log directory at `/app/logs`: they write `claire/`, and `api` reads the other subdirectories for the bundle. |
-| `fedify/` | Fedify sidecar | `fedify.log` | Only this subdirectory, at `/logs`. `log.ts` writes each line to the standard output and to the file, rotates at 10 MB, and keeps 3 old files. |
-| `edge/` | nginx | `error.log` | Only this subdirectory, at `/logs`. A second `error_log` line in `nginx.conf` with the same level. nginx does not rotate: a script in `/docker-entrypoint.d/` of the edge image checks the size each 60 seconds, renames the file at 10 MB, keeps 3 old files, and calls `nginx -s reopen`. |
+| `fedify/` | Fedify sidecar | `fedify.log` | Only this subdirectory, at `/logs`. `log.ts` writes each line to the standard output and to the file. |
+| `edge/` | nginx | `error.log` | Only this subdirectory, at `/logs`. A second `error_log` line in `nginx.conf` with the same level. |
 | `rauthy/` | Rauthy | `rauthy.log`, `rauthy.log.<YYYY-MM-DD>`, then `.gz` | Only this subdirectory, at `/app/logs`. See below. |
 
-**Rauthy** (from its documentation, `config/logging.html`): `log_file` makes Rauthy write a rolling log file; the file changes each day (UTC) to `<name>.<YYYY-MM-DD>`; `log_file_keep_for` (default `30d`) removes old files; `log_file_archive_after` compresses them to `.gz`. `config.toml.template` gets `log_file = '/app/logs/rauthy.log'`, `log_file_keep_for = '30d'`, and `log_file_archive_after = '3d'` in `[logging]`. The events of Rauthy (its audit records) are also written to the log, thus they are in the file.
+**Rauthy** (from its documentation, `config/logging.html`): `log_file` makes Rauthy write a rolling log file; the file changes each day (UTC) to `<name>.<YYYY-MM-DD>`; `log_file_keep_for` (default `30d`) removes old files; `log_file_archive_after` compresses them to `.gz`. `config.toml.template` gets `log_file = '/app/logs/rauthy.log'` and `log_file_keep_for = '0'` in `[logging]`: the value `0` stops the removal by Rauthy, because Claire Bible removes the old files by the one setting of the server administrator (below). The events of Rauthy (its audit records) are also written to the log, thus they are in the file.
 
 - With `log_file`, the standard output of Rauthy gets no lines. Thus `./cb-manuscript logs rauthy` shows the end of the file, and the start check of `cb-manuscript` that reads `docker compose logs rauthy` today reads the file.
 - [unverified: the time form of the lines in the file, and whether the file has terminal color codes as the standard output has. The first run of TL7 shows this; the bundle removes color codes.]
@@ -206,16 +206,34 @@ The zone of the account is `time_zone`, else `time_zone_seen`, else none. `clair
 
 **Existing servers.** `./cb-manuscript update` adds `CB_LOG_DIR` to the env file (a new key of the template), makes the directories, and moves each file of `data/logs/` to `claire/` when the target does not have that name. It then removes the empty `data/logs/`. The operator does nothing.
 
-**Bundle.** The Support Bundle collects the last 5000 lines of each file of the four subdirectories, with the masking rules of the log files of today. For `rauthy/` it reads the current file and the dated files that are not compressed. It changes the time at the start of an nginx line into TR1 (Section 3.4). An nginx line can have the address of a client and a request line: the same masking applies. The standard output of each service except Rauthy stays, thus `docker logs` works as today for them.
+**Bundle.** The Support Bundle collects the last 5000 lines of each file of the four subdirectories, with the masking rules of the log files of today. It reads the current file and, when that has fewer lines, the newest dated files. It changes the time at the start of an nginx line into TR1 (Section 3.4). An nginx line can have the address of a client and a request line: the same masking applies. The standard output of each service except Rauthy stays, thus `docker logs` works as today for them.
 
-**How long the files stay.** The Python files, the sidecar file, and the edge file keep the size rule (10 MB, 3 old files; `telegram.log` and the host records keep their sizes of today). Rauthy keeps 30 days. One rule in days for all files is not in this design.
+**One file for each UTC day.** Each writer starts a new file at 00:00 UTC, and the old file gets the date in its name: `<name>.log.<YYYY-MM-DD>` (the form of Rauthy). The size rules of today (10 MB and 3 old files, 5 MB for `telegram.log` and the host records) go away: a size rule removes lines after an unknown time, and the retention is in days.
+
+| Writer | How |
+| :--- | :--- |
+| Python services | `TimedRotatingFileHandler(when="midnight", utc=True)` in place of `RotatingFileHandler`. The host records and the stall record use the same day rule; the reader of the host records for the bundle reads the dated files of its period. |
+| Fedify sidecar | `log.ts` compares the UTC date before each write and renames the file on a new date. |
+| Edge | A script in `/docker-entrypoint.d/` of the edge image renames `error.log` after 00:00 UTC and calls `nginx -s reopen`. |
+| Rauthy | Its own daily file. |
+
+**Retention (TD13).**
+
+- The server setting `log_retention_days` (`server_settings` of `claire.db`): a whole number, 0 or more. The migration that adds it writes `92`, thus the value is visible in the database. `0` means no limit: no file is removed.
+- Card `#server-log-retention` on `/admin/server` (built with `console_ui.py`, catalog keys in `en` and `ko`): a number field, the text "0: no limit", and the button `.pref-btn-accent`. Only the server administrator sees and changes it. The save goes through the path of the other server settings of that page. A value that is not a whole number of 0 or more gives 400 `invalid_log_retention_days`.
+- A change is written to the admin audit records (old value, new value, account).
+- The `api` service removes the old files: at its start and one time each day, it reads the setting and removes each dated file of the four subdirectories whose date is more than `log_retention_days` days before the current UTC date. It does not remove a file without a date in its name (the current file of each writer). It writes one log line with the number of removed files.
+- A smaller value removes the older files at the next run; the card tells that before the save.
+- The files are not compressed in this design.
+
+**Backup (TD10, TD11).** `./cb-manuscript backup` does not include the log directory. An option of the command (`--with-logs`) adds it as a separate part of the backup; a restore of such a backup puts the logs back. No automatic backup of the logs is added.
 
 ## 4. What does not change
 
 - Database columns and API fields that are Unix seconds.
 - The time fields of ActivityPub, feeds, OPML, the sitemap, JSON-LD, `citation_*` meta, and the S3 signature: programs read them, and they are UTC.
 - The level names, the logger names, and the message texts of the logs.
-- The rotation sizes and the file names of the logs.
+- The names of the current log files.
 - The content rules of the bundles (what is masked).
 - The Rauthy configuration file.
 
@@ -230,15 +248,18 @@ The zone of the account is `time_zone`, else `time_zone_seen`, else none. `clair
 | TL5 | `time.js` (`ClaireTime`), `time_html`, and the replacement in each browser place of Section 1.3 | E2E (through `scripts/e2e.sh`): one console page in two browser zones (`timezoneId` `Asia/Seoul` and `America/New_York`): the `datetime` attribute is the same, the text differs, and each text is the local time |
 | TL6 | Account time zone (Section 3.7): schema, `PATCH`/`GET /api/me`, the card, the report of the browser zone, `ClaireTime` with the selected zone, the send to Rauthy | Unit tests of the store and of the Rauthy call (external interface). E2E: a browser in `America/New_York` signs in, the account gets `time_zone_seen`; the person selects `Asia/Seoul` on the card by a search for `seoul`; a console time then shows Seoul time. The card passes `tests/test_console_ui_contract.py` |
 | TL6b | Server texts with the zone of the account: Telegram, exports; CLI and inputs after the decisions of Section 7 | Unit tests of `local_text`, `duration_parts`, `parse_instant`; one bot test of the bundle list text with and without a zone |
-| TL7 | The log directory (Section 3.8): `CB_LOG_DIR`, `CLAIRE_LOG_DIR`, the mounts, the move of `data/logs/`, the sidecar file, the edge file with rotation, the Rauthy `log_file`, `cb-manuscript logs rauthy`, the bundle collection and the nginx time change | Unit tests: the move of the old files (two runs give the same result), the nginx time change, the bundle collection of the four subdirectories. Deno test of the sidecar rotation. One run of the development stack in which each subdirectory gets a line; this run answers the two unverified items of Rauthy |
+| TL7 | The log directory (Section 3.8): `CB_LOG_DIR`, `CLAIRE_LOG_DIR`, the mounts, the move of `data/logs/`, the sidecar file, the edge file, the Rauthy `log_file`, `cb-manuscript logs rauthy`, the daily files of each writer, the bundle collection and the nginx time change, `backup --with-logs` | Unit tests: the move of the old files (two runs give the same result), the daily change of the Python files, the nginx time change, the bundle collection of the four subdirectories, the backup with and without the option. Deno test of the daily change of the sidecar file. One run of the development stack in which each subdirectory gets a line; this run answers the two unverified items of Rauthy |
+| TL7b | Retention: the setting, the migration, the card on `/admin/server`, the audit record, the removal task | Unit test of the removal with files of different dates for the values 92, 1, and 0. E2E: the server administrator changes the value on the card, and a file that is older than the new value is removed after the run of the task; another account does not see the card |
 | TL8 | Contract test `tests/test_time_contract.py` | Refuses in `src/`, `ops/`, `sidecar/fedify/src/`: `%(asctime)s` outside `timefmt`, `time.localtime(`, `datetime.now()` and `fromtimestamp(` without a zone, `.astimezone()` without an argument, `strftime` on a local clock, `console.log/warn/error` in the sidecar source, `toLocaleString(`/`toLocaleDateString(`/`toLocaleTimeString(`/`toISOString().slice` on a date outside `time.js`, and `TZ` in the templates and Compose files except the fixed `TZ: "UTC"` |
 
-Order: TL1, TL2, TL3, TL4, TL5, TL6, TL6b, TL7, TL8. TL8 is last because it refuses the old code.
+Order: TL1, TL2, TL3, TL4, TL5, TL6, TL6b, TL7, TL7b, TL8. TL8 is last because it refuses the old code.
 
 ## 6. Known limits
 
 - An nginx line that is read directly from Docker has no `Z` (Section 3.4).
 - The compose services have no `logging` option, thus the Docker `json-file` log has no size limit and Docker removes it with the container. The kept copy is the file of Section 3.8. With `log_file`, Rauthy writes nothing to Docker.
+- With the retention `0`, or with many lines in one day, the log directory has no size limit. The files are not compressed.
+- The removal runs in the `api` service: while that service does not run, no file is removed.
 - A person who uses only Telegram and never opens a page has no zone until a browser reports one or the person selects one: the texts then give durations.
 
 ## 7. Cases without a time zone of the reader
@@ -259,9 +280,7 @@ In these cases no browser formats the time. The rows with "Decided" follow the o
 | U10 | Posts and notes on other servers of the federation. | ActivityPub `published` | The instant in UTC; the other server formats it. No change. |
 | U11 | The operator who reads logs and bundles. | Files | TR1. A log viewer changes the zone when the operator wants that. |
 
-## 8. Decisions and selections
-
-### 8.1 Owner decisions (2026-11-30)
+## 8. Owner decisions (2026-11-30 and 2026-12-01)
 
 | ID | Decision |
 | :--- | :--- |
@@ -274,13 +293,10 @@ In these cases no browser formats the time. The rows with "Decided" follow the o
 | TD7 | The logs that Claire Bible collects and keeps for audit follow option A where possible: each component writes a file, and the bundle collects it. |
 | TD8 | The logs go to one log directory that is separate from the data directory. Rauthy writes its log file by its own settings (`config/logging.html`). |
 | TD9 | The open cases of Section 7 follow the proposals of the agent (U2, U4, U6, U9), and U8 follows the Rauthy documentation. |
-
-### 8.2 Selections for the owner
-
-| ID | Question | Options | Proposal |
-| :--- | :--- | :--- | :--- |
-| S5 | Is the log directory in the backup of `cb-manuscript`? Today `data/logs/` is in the data directory. | **A.** Not in the backup: a backup restores the state of the server, and logs have addresses of clients. **B.** In the backup as a separate part. | A |
-| S4 | Milliseconds or microseconds | **A.** Milliseconds for the lines of Claire Bible (the precision that the sidecar has). **B.** Microseconds, the same digits as Rauthy; the sidecar adds `000`. | A |
+| TD10 | The logs are an option of a backup, not a fixed part. |
+| TD11 | No automatic backup function for the logs. |
+| TD12 | The time text has milliseconds. |
+| TD13 | The server administrator sets the retention period of the audit logs in the web interface. The default is 92 days. `0` means no limit. |
 
 ## 9. Documents to change with the work
 

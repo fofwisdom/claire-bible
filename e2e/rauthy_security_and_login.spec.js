@@ -359,4 +359,40 @@ test.describe.serial('Rauthy direct login redirect and security authentication U
       await context.close();
     }
   });
+
+  test('workspace logout form sends same-origin Origin and root page stays healthy', async ({ browser }) => {
+    test.setTimeout(90_000);
+    const context = await browser.newContext({ baseURL: `${origin}/`, serviceWorkers: 'block', locale: 'ko-KR' });
+    const page = await context.newPage();
+    const errors = watchErrors(page);
+
+    try {
+      await authenticateWithCookie(page, BOOTSTRAP_TOKEN, '/@e2eadmin/', { origin });
+      await expect.poll(() => page.evaluate(() => window.claireDebug?.authScope)).toBe('owner');
+
+      const rootResp = await page.goto('/', { waitUntil: 'domcontentloaded' });
+      expect(rootResp.status()).toBe(200);
+
+      const wsResp = await page.goto('/@e2eadmin/', { waitUntil: 'domcontentloaded' });
+      expect(wsResp.status()).toBe(200);
+      expect(wsResp.headers()['referrer-policy']).toBe('same-origin');
+
+      await page.locator('#hamburger-btn').click();
+      const logoutBtn = page.locator('#menu-logout-btn');
+      await expect(logoutBtn).toBeVisible();
+
+      const [logoutResp] = await Promise.all([
+        page.waitForResponse((resp) => new URL(resp.url()).pathname === '/logout' && resp.request().method() === 'POST'),
+        logoutBtn.click(),
+      ]);
+      expect(logoutResp.status()).toBe(303);
+      expect(logoutResp.request().headers()['origin']).toBe(origin);
+
+      // Following /logout -> /login -> plain-HTTP mock Rauthy in local E2E hits Chromium's `form-action 'self' https:` on redirect.
+      const unexpectedErrors = errors.filter((msg) => !msg.includes('form-action'));
+      expect(unexpectedErrors).toEqual([]);
+    } finally {
+      await context.close();
+    }
+  });
 });
