@@ -14,7 +14,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from types import SimpleNamespace
 from typing import Any
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urlsplit
 
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
@@ -1235,12 +1235,57 @@ def _account_security_body(
     notice_text = t(notice_key) if notice_key else ""
     notice_html = console_notice(escape(notice_text), attrs={"data-account-notice": notice or "", "role": "status"}) if notice_text else ""
 
+    from ...accounts import rauthy_ops
+
+    data_dir = ctx.data_dir or ctx.auth_db_file.parent.parent
+    rauthy_public_base = rauthy_ops.resolve_rauthy_public_base_url(
+        data_dir,
+        oauth_issuer=ctx.config.oauth_issuer,
+        environment=ctx.config.environment,
+    )
+    rauthy_account_url = f"{rauthy_public_base}/auth/v1/account" if rauthy_public_base else ""
+    rauthy_security_html = ""
+    if rauthy_account_url:
+        rauthy_portal_host = urlsplit(rauthy_public_base or "").netloc or rauthy_public_base or ""
+        rauthy_kv_html = console_kv(
+            [
+                {"label": t("console.settings.account.rauthy_security_mfa_label"), "value": t("console.settings.account.rauthy_security_loading"), "attrs": {"data-rauthy-sec-field": "mfa"}},
+                {"label": t("console.settings.account.rauthy_security_passkeys_label"), "value": "-", "attrs": {"data-rauthy-sec-field": "passkey_count"}},
+                {"label": t("console.settings.account.rauthy_security_portal_label"), "value": rauthy_portal_host, "attrs": {"data-rauthy-sec-field": "portal"}},
+            ]
+        )
+        rauthy_table_html = console_table(
+            [
+                t("console.settings.account.rauthy_security_col_name"),
+                t("console.settings.account.rauthy_security_col_registered"),
+                t("console.settings.account.rauthy_security_col_last_used"),
+                "",
+            ],
+            f'<tr><td colspan="4" style="color:var(--muted);text-align:center;">{escape(t("console.settings.account.rauthy_security_loading"))}</td></tr>',
+            tbody_id="rauthy-passkeys-tbody",
+            aria_label=t("console.settings.account.rauthy_security_title"),
+        )
+        rauthy_actions_html = console_actions(
+            f'<a class="pref-btn pref-btn-accent" href="{escape(rauthy_account_url)}" target="_blank" rel="noopener noreferrer" data-rauthy-account-link><span data-icon="external"></span> {escape(t("console.settings.account.rauthy_security_open"))}</a>'
+            f'<button type="button" class="pref-btn" data-rauthy-security-refresh>{escape(t("console.common.refresh"))}</button>'
+        )
+        rauthy_security_html = console_card(
+            escape(t("console.settings.account.rauthy_security_title")),
+            rauthy_kv_html + rauthy_table_html + rauthy_actions_html + console_result(attrs={"data-settings-result": True}),
+            id="settings-rauthy-security",
+            icon="shield",
+            hint_html=escape(t("console.settings.account.rauthy_security_hint")),
+            aria_label=t("console.settings.account.rauthy_security_title"),
+            attrs={"data-rauthy-security": "1", "data-reauth-mode": "idp" if has_reauth_idp else "session"},
+        )
+
+    pw_rules_key = "console.settings.account.rauthy_password_rules" if rauthy_managed_password else "console.settings.account.password_rules"
     password_body = (
         password_state_html
         + current_pw_html
         + console_field(t("console.settings.account.new_password"), f'<input name="new_password" type="password" class="pref-input" required minlength="{min_len}" autocomplete="new-password"/>')
         + console_field(t("console.settings.account.new_password_confirm"), f'<input name="new_password_confirm" type="password" class="pref-input" required minlength="{min_len}" autocomplete="new-password"/>')
-        + f'<p class="hint">{escape(t("console.settings.account.password_rules", min=min_len))}</p>'
+        + f'<p class="hint">{escape(t(pw_rules_key, min=min_len))}</p>'
         + console_actions(f'<button type="submit" class="pref-btn pref-btn-accent">{escape(t("common.action.save"))}</button>')
         + console_result(attrs={"data-settings-result": True})
     )
@@ -1257,6 +1302,7 @@ def _account_security_body(
     body = (
         f"{notice_html}"
         + _settings_reauth_form_html(has_password=has_password, has_idp=has_reauth_idp, form_id="settings-account-reauth", rauthy_managed=rauthy_managed_password)
+        + rauthy_security_html
         + (
             # An account that an external IdP manages without server Rauthy credentials has no editable password form (XD4).
             console_card(
@@ -1297,6 +1343,7 @@ def _account_security_body(
         "has_password": has_password,
         "rauthy_managed_password": rauthy_managed_password,
         "managed_by_idp": managing_idp_name,
+        "rauthy_security": {"enabled": bool(rauthy_account_url), "account_url": rauthy_account_url},
         "identity_providers": [{"id": p.id, "display_name": p.display_name, "type": p.type} for p in providers],
     }
     return body, extra

@@ -49,6 +49,8 @@ ME_API_PATH = "/api/me"
 ME_PASSWORD_PATH = "/api/me/password"
 ME_USERNAME_PATH = "/api/me/username"
 ME_EMAIL_PATH = "/api/me/email"
+ME_SECURITY_RAUTHY_PATH = "/api/me/security/rauthy"
+ME_SECURITY_RAUTHY_PASSKEY_PATH = "/api/me/security/rauthy/passkeys/{name}"
 LOCALE_API_PATH = "/api/locale"
 ACCOUNT_PROFILE_PATH = "/account/profile"
 
@@ -662,6 +664,74 @@ def routes(ctx: AccountsContext) -> list[Route]:
             }
         )
 
+    async def me_security_rauthy_get(request: Request) -> Response:
+        principal = request_principal(request)
+        if principal.account_id is None:
+            raise RuntimeError("/api/me/security/rauthy requires an account principal")
+        from ...accounts import rauthy_ops
+
+        data_dir = ctx.data_dir or ctx.auth_db_file.parent.parent
+        account_id_val = principal.account_id
+
+        def _load_status() -> dict[str, Any]:
+            auth_conn = open_auth_db(ctx)
+            try:
+                return rauthy_ops.get_rauthy_account_security_status(
+                    data_dir=data_dir,
+                    auth_conn=auth_conn,
+                    account_id=account_id_val,
+                    oauth_issuer=ctx.config.oauth_issuer,
+                    environment=ctx.config.environment,
+                )
+            finally:
+                auth_conn.close()
+
+        status_payload = await asyncio.to_thread(_load_status)
+        return JSONResponse(status_payload, headers={"Cache-Control": "no-store"})
+
+    async def me_security_rauthy_passkey_delete(request: Request) -> Response:
+        principal = request_principal(request)
+        denied = require_recent_auth(principal)
+        if denied is not None:
+            return denied
+        if not same_origin(request):
+            return forbidden()
+        if principal.account_id is None:
+            raise RuntimeError("/api/me/security/rauthy/passkeys requires an account principal")
+        from ...accounts import rauthy_ops
+
+        raw_name = str(request.path_params.get("name") or "")
+        data_dir = ctx.data_dir or ctx.auth_db_file.parent.parent
+        account_id_val = principal.account_id
+
+        def _delete_passkey() -> tuple[int, dict[str, Any]]:
+            auth_conn = open_auth_db(ctx)
+            try:
+                try:
+                    clean_name = rauthy_ops.delete_rauthy_account_passkey(
+                        data_dir=data_dir,
+                        auth_conn=auth_conn,
+                        account_id=account_id_val,
+                        passkey_name=raw_name,
+                    )
+                except rauthy_ops.RauthyOpsError as exc:
+                    return (exc.status_code or 502), {"error": exc.code}
+                auth_db.record_admin_audit(
+                    auth_conn,
+                    actor_account_id=account_id_val,
+                    action="account.passkey_delete",
+                    target_account_id=account_id_val,
+                    detail={"passkey_name": clean_name},
+                )
+                return 200, {"ok": True, "deleted": clean_name}
+            finally:
+                auth_conn.close()
+
+        status_code, payload = await asyncio.to_thread(_delete_passkey)
+        if status_code >= 400:
+            return json_error(status_code, str(payload.get("error") or "rauthy_error"))
+        return JSONResponse(payload, headers={"Cache-Control": "no-store"})
+
     return [
         Route(ME_PATH, me_page, methods=["GET"]),
         Route(ME_API_PATH, me_get, methods=["GET"]),
@@ -669,5 +739,7 @@ def routes(ctx: AccountsContext) -> list[Route]:
         Route(ME_PASSWORD_PATH, me_password, methods=["POST"]),
         Route(ME_USERNAME_PATH, me_username, methods=["POST"]),
         Route(ME_EMAIL_PATH, me_email, methods=["POST"]),
+        Route(ME_SECURITY_RAUTHY_PATH, me_security_rauthy_get, methods=["GET"]),
+        Route(ME_SECURITY_RAUTHY_PASSKEY_PATH, me_security_rauthy_passkey_delete, methods=["DELETE"]),
         Route(LOCALE_API_PATH, locale_post, methods=["POST"]),
     ]

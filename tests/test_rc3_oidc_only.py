@@ -121,6 +121,11 @@ def test_setup_oidc_bootstrap_claim_enforcement_and_passwordless_activation(tmp_
     assert root_resp.status_code == 302
     assert root_resp.headers["location"] == "/auth/oidc/rauthy/start?purpose=setup"
 
+    # GET /login in OIDC-only mode with one provider also skips the intermediate button page.
+    login_setup_redir = env.client.get("/login", follow_redirects=False)
+    assert login_setup_redir.status_code == 302
+    assert login_setup_redir.headers["location"] == "/auth/oidc/rauthy/start?purpose=setup"
+
     # Reject user without the configured admin bootstrap group claim.
     non_admin = ExternalIdentity(
         iss="https://id.claire.test/auth/v1/",
@@ -210,11 +215,43 @@ def test_oidc_only_invite_signup_and_sealed_local_surfaces(tmp_path: Path, monke
         login_cb = env.client.get(f"/auth/oidc/rauthy/callback?code=c-admin&state={state}", follow_redirects=False)
         assert login_cb.status_code == 302
 
-    # Sealed local login & password management & reauth endpoints.
-    login_page = env.client.get("/login")
-    assert login_page.status_code == 200
-    assert 'type="password"' not in login_page.text
-    assert "/auth/oidc/rauthy/start" in login_page.text
+    # Single-IdP OIDC-only /login skips the "Continue with Rauthy" page and redirects directly.
+    login_redir = env.client.get("/login", follow_redirects=False)
+    assert login_redir.status_code == 302
+    assert login_redir.headers["location"] == "/auth/oidc/rauthy/start"
+    assert login_redir.headers["cache-control"] == "no-store"
+
+    # Notice or manual query suppresses auto-redirect to prevent loops on cancellation.
+    for query in ("?notice=idp_cancelled", "?manual=1"):
+        login_page = env.client.get(f"/login{query}", follow_redirects=False)
+        assert login_page.status_code == 200
+        assert 'type="password"' not in login_page.text
+        assert "/auth/oidc/rauthy/start" in login_page.text
+
+    # Multiple enabled IdPs render the chooser page instead of auto-redirecting.
+    existing_providers = auth_db.load_idp_providers(env.settings.data_dir, include_secrets=False)
+    auth_db.save_idp_providers(
+        env.settings.data_dir,
+        [
+            *existing_providers,
+            IdpProviderMeta(
+                id="github",
+                type="github",
+                display_name="GitHub",
+                client_id="gh-client",
+                enabled=True,
+                allow_signup=False,
+                issuer="",
+                scopes=("read:user",),
+                client_secret="mock-gh-secret",
+            ),
+        ],
+    )
+    multi_login = env.client.get("/login", follow_redirects=False)
+    assert multi_login.status_code == 200
+    assert "/auth/oidc/rauthy/start" in multi_login.text
+    assert "/auth/oidc/github/start" in multi_login.text
+    auth_db.save_idp_providers(env.settings.data_dir, existing_providers)
 
     assert env.client.post("/login", data={"username": "admin_master", "password": "wrong"}, headers={"Origin": PUBLIC_URL}).status_code == 404
     pw_resp = env.client.post("/api/me/password", json={"new_password": "NewPassword123!"}, headers={"Origin": PUBLIC_URL})

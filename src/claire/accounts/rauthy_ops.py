@@ -12,7 +12,7 @@ import time
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlsplit, urlunsplit
+from urllib.parse import quote, urlsplit, urlunsplit
 
 import httpx
 
@@ -31,6 +31,48 @@ DEFAULT_ADMIN_GROUP = "claire-admins"
 REQUIRED_RAUTHY_SCOPES: tuple[str, ...] = ("offline_access", "readonly", "write")
 CLIENT_ALLOWED_SCOPES: tuple[str, ...] = ("openid", "email", "profile", "offline_access", "groups")
 CLIENT_DEFAULT_SCOPES: tuple[str, ...] = ("openid", "email", "profile")
+_SAFE_PASSWORD_SYMBOLS = "-_!@#%^&*"
+
+# Native Rauthy client branding aligned with Claire theme.css and console_ui.css tokens.
+CLAIRE_RAUTHY_THEME: dict[str, Any] = {
+    "light": {
+        "text": [213, 13, 22],
+        "text_high": [213, 13, 14],
+        "bg": [0, 0, 100],
+        "bg_high": [210, 24, 95],
+        "action": [212, 92, 45],
+        "accent": [213, 94, 35],
+        "error": [356, 72, 47],
+        "btn_text": "#ffffff",
+        "theme_sun": "hsla(var(--action) / .7)",
+        "theme_moon": "hsla(var(--accent) / .85)",
+    },
+    "dark": {
+        "text": [213, 13, 86],
+        "text_high": [210, 25, 95],
+        "bg": [218, 22, 7],
+        "bg_high": [215, 21, 11],
+        "action": [212, 100, 67],
+        "accent": [212, 98, 61],
+        "error": [3, 93, 63],
+        "btn_text": "hsl(var(--bg))",
+        "theme_sun": "hsla(var(--action) / .7)",
+        "theme_moon": "hsla(var(--accent) / .85)",
+    },
+    "border_radius": "0.375rem",
+}
+
+# Compatible with 1Password Memorable Password (Numbers and Symbols) while matching Claire's 12-char minimum.
+CLAIRE_RAUTHY_PASSWORD_POLICY: dict[str, Any] = {
+    "length_min": auth_db.MIN_PASSWORD_LENGTH,
+    "length_max": 128,
+    "include_lower_case": 1,
+    "include_upper_case": None,
+    "include_digits": 1,
+    "include_special": 1,
+    "valid_days": None,
+    "not_recently_used": None,
+}
 
 _PASSWORD_PLAIN_LINE_RE = re.compile(r"^\s*password_plain\s*=")
 
@@ -172,16 +214,17 @@ def scrub_rauthy_plaintext_passwords(data_dir: Path) -> None:
 
 
 def generate_compliant_password(*, username: str | None = None, length: int = 24) -> str:
-    """Generate a random ASCII password of `length` characters compliant with `auth_db.check_password_policy`."""
+    """Generate a random ASCII password of `length` characters compliant with `auth_db.check_password_policy` and Rauthy policy."""
     effective_len = max(auth_db.MIN_PASSWORD_LENGTH, int(length))
-    alphabet = string.ascii_letters + string.digits
+    alphabet = string.ascii_letters + string.digits + _SAFE_PASSWORD_SYMBOLS
     rng = secrets.SystemRandom()
     while True:
         chars = [
             secrets.choice(string.ascii_uppercase),
             secrets.choice(string.ascii_lowercase),
             secrets.choice(string.digits),
-            *[secrets.choice(alphabet) for _ in range(effective_len - 3)],
+            secrets.choice(_SAFE_PASSWORD_SYMBOLS),
+            *[secrets.choice(alphabet) for _ in range(effective_len - 4)],
         ]
         rng.shuffle(chars)
         candidate = "".join(chars)
@@ -190,6 +233,17 @@ def generate_compliant_password(*, username: str | None = None, length: int = 24
         except auth_db.PasswordRejected:
             continue
         return candidate
+
+
+def _resolve_brand_icon_bytes(filename: str) -> bytes | None:
+    """Load a static brand PNG icon file when present under `bible/static/icons`."""
+    icon_path = Path(__file__).resolve().parents[2] / "bible" / "static" / "icons" / filename
+    if not icon_path.is_file():
+        return None
+    try:
+        return icon_path.read_bytes()
+    except OSError:
+        return None
 
 
 class _RauthyApiClient:
@@ -220,18 +274,22 @@ class _RauthyApiClient:
     def __exit__(self, *_args: object) -> None:
         self.close()
 
-    def _raw_request(self, method: str, url: str, *, headers: Mapping[str, str] | None = None, json_body: Any | None = None) -> tuple[int, Any]:
+    def _raw_request(self, method: str, url: str, *, headers: Mapping[str, str] | None = None, json_body: Any | None = None, files: Any | None = None) -> tuple[int, Any]:
         req_headers = {"Accept": "application/json", **(dict(headers) if headers else {})}
         try:
             if hasattr(self._client, "request"):
                 kwargs: dict[str, Any] = {"headers": req_headers}
-                if json_body is not None:
+                if files is not None:
+                    kwargs["files"] = files
+                elif json_body is not None:
                     kwargs["json"] = json_body
                 resp = self._client.request(method, url, **kwargs)
             else:
                 fn = getattr(self._client, method.lower())
                 kwargs = {"headers": req_headers}
-                if json_body is not None:
+                if files is not None:
+                    kwargs["files"] = files
+                elif json_body is not None:
                     kwargs["json"] = json_body
                 resp = fn(url, **kwargs)
         except (httpx.HTTPError, OSError, TimeoutError) as exc:
@@ -262,11 +320,11 @@ class _RauthyApiClient:
                 raise RauthyOpsError(f"Rauthy discovery did not become ready at {discovery_url}: {last_error}", status_code=503, code="rauthy_unavailable")
             time.sleep(0.5)
 
-    def api(self, method: str, path: str, json_body: Any | None = None) -> tuple[int, Any]:
-        return self._raw_request(method, f"{self.api_base}{path}", headers={"Authorization": self._auth_header}, json_body=json_body)
+    def api(self, method: str, path: str, json_body: Any | None = None, *, files: Any | None = None) -> tuple[int, Any]:
+        return self._raw_request(method, f"{self.api_base}{path}", headers={"Authorization": self._auth_header}, json_body=json_body, files=files)
 
-    def must_api(self, method: str, path: str, json_body: Any | None = None) -> Any:
-        status, body = self.api(method, path, json_body=json_body)
+    def must_api(self, method: str, path: str, json_body: Any | None = None, *, files: Any | None = None) -> Any:
+        status, body = self.api(method, path, json_body=json_body, files=files)
         if status == 404 and path.startswith("/users/"):
             raise RauthyOpsError(f"Rauthy user not found ({path}): {body}", status_code=404, code="user_not_found")
         if status >= 500:
@@ -389,6 +447,42 @@ def _find_admin_candidate_user(users: list[dict[str, Any]], *, target_email: str
     return None
 
 
+def _apply_rauthy_password_policy(client: _RauthyApiClient) -> dict[str, Any]:
+    """Configure Rauthy's global password policy for 1Password memorable passwords (numbers + symbols)."""
+    body = client.must_api("PUT", "/password_policy", CLAIRE_RAUTHY_PASSWORD_POLICY)
+    return dict(body) if isinstance(body, Mapping) else dict(CLAIRE_RAUTHY_PASSWORD_POLICY)
+
+
+def _apply_rauthy_branding(client: _RauthyApiClient, *, client_ids: tuple[str, ...]) -> dict[str, Any]:
+    """Apply Claire's light/dark theme, logo, and favicon across target Rauthy clients."""
+    unique_ids = tuple(dict.fromkeys(cid.strip() for cid in client_ids if cid and cid.strip()))
+    logo_bytes = _resolve_brand_icon_bytes("android-chrome-192x192.png")
+    favicon_bytes = _resolve_brand_icon_bytes("favicon-48x48.png") or _resolve_brand_icon_bytes("favicon-32x32.png")
+    themed_clients: list[str] = []
+    logo_clients: list[str] = []
+    favicon_clients: list[str] = []
+    for cid in unique_ids:
+        client.must_api("PUT", f"/theme/{cid}", {"client_id": cid, **CLAIRE_RAUTHY_THEME})
+        themed_clients.append(cid)
+        if logo_bytes is not None:
+            client.must_api("PUT", f"/clients/{cid}/logo", files={"file": ("claire-logo.png", logo_bytes, "image/png")})
+            logo_clients.append(cid)
+        if favicon_bytes is not None:
+            fav_status, fav_body = client.api("PUT", f"/clients/{cid}/favicon", files={"file": ("claire-favicon.png", favicon_bytes, "image/png")})
+            if fav_status in (401, 403) or fav_status >= 500:
+                code = "rauthy_unavailable" if fav_status >= 500 else "rauthy_error"
+                raise RauthyOpsError(f"Rauthy API PUT /clients/{cid}/favicon failed with HTTP {fav_status}: {fav_body}", status_code=fav_status, code=code)
+            if fav_status < 400:
+                favicon_clients.append(cid)
+            elif fav_status not in (404, 405):
+                raise RauthyOpsError(f"Rauthy API PUT /clients/{cid}/favicon failed with HTTP {fav_status}: {fav_body}", status_code=fav_status, code="rauthy_error")
+    return {
+        "themed_clients": themed_clients,
+        "logo_clients": logo_clients,
+        "favicon_clients": favicon_clients,
+    }
+
+
 def _ensure_rauthy_scopes_group_and_client(
     client: _RauthyApiClient,
     *,
@@ -434,6 +528,7 @@ def _ensure_rauthy_scopes_group_and_client(
         f"/clients/{client_id}",
         {
             "name": "Claire Bible",
+            "client_uri": clean_public,
             "confidential": True,
             "redirect_uris": [callback_uri],
             "post_logout_redirect_uris": [post_logout_uri],
@@ -452,6 +547,9 @@ def _ensure_rauthy_scopes_group_and_client(
             "claims_at_root": True,
         },
     )
+
+    _apply_rauthy_password_policy(client)
+    _apply_rauthy_branding(client, client_ids=("rauthy", client_id))
 
     client_secret = ""
     if not rotate_secret:
@@ -1174,3 +1272,183 @@ def bootstrap_rauthy_oidc(
         "admin_email": str(target_user.get("email") or ""),
         "env_file": str(write_env) if write_env is not None else None,
     }
+
+
+def sync_rauthy_branding_and_policy(
+    *,
+    data_dir: Path,
+    rauthy_url: str = DEFAULT_RAUTHY_INTERNAL_URL,
+    client_id: str = DEFAULT_RAUTHY_CLIENT_ID,
+    wait_seconds: int = 30,
+    api_key_name: str | None = None,
+    api_key_secret: str | None = None,
+    http_client: Any = None,
+) -> dict[str, Any]:
+    """Idempotently apply Claire's native branding and password policy to a running Rauthy instance."""
+    meta = _load_bootstrap_meta(data_dir)
+    resolved_rauthy_url = _normalize_rauthy_base_url(rauthy_url or str(meta.get("pub_url") or ""))
+    if not resolved_rauthy_url:
+        raise RauthyOpsError("Rauthy base URL is required.", status_code=503, code="rauthy_unavailable")
+    key_name, key_secret = _resolve_ops_credentials(data_dir, api_key_name=api_key_name, api_key_secret=api_key_secret)
+    with _RauthyApiClient(base_url=resolved_rauthy_url, api_key_name=key_name, api_key_secret=key_secret, http_client=http_client) as client:
+        issuer = client.wait_for_discovery(wait_seconds=wait_seconds)
+        policy = _apply_rauthy_password_policy(client)
+        branding = _apply_rauthy_branding(client, client_ids=("rauthy", client_id))
+    return {
+        "status": "ok",
+        "issuer": issuer,
+        "client_id": client_id,
+        "password_policy": policy,
+        "branding": branding,
+    }
+
+
+def resolve_rauthy_public_base_url(
+    data_dir: Path | None,
+    *,
+    oauth_issuer: str = "",
+    environment: str = "production",
+) -> str | None:
+    """Resolve the sanitized public Rauthy origin URL (without `/auth/v1`), or None when unavailable."""
+    candidate = ""
+    if data_dir is not None:
+        providers = auth_db.load_idp_providers(Path(data_dir), include_secrets=False)
+        rauthy_entry = next((p for p in providers if p.id == DEFAULT_RAUTHY_PROVIDER_ID and p.type == "oidc" and p.enabled and p.issuer), None)
+        if rauthy_entry is not None:
+            candidate = _normalize_rauthy_base_url(rauthy_entry.issuer)
+    if not candidate and oauth_issuer.strip():
+        candidate = _normalize_rauthy_base_url(oauth_issuer)
+    if not candidate and data_dir is not None:
+        try:
+            meta = _load_bootstrap_meta(Path(data_dir))
+        except RauthyOpsError:
+            meta = {}
+        pub_url = str(meta.get("pub_url") or "").strip()
+        if pub_url:
+            if "://" not in pub_url:
+                scheme = "http" if environment == "development" else "https"
+                candidate = _normalize_rauthy_base_url(f"{scheme}://{pub_url}")
+            else:
+                candidate = _normalize_rauthy_base_url(pub_url)
+    if not candidate or any(ch.isspace() or ord(ch) < 0x21 or ord(ch) == 0x7F for ch in candidate):
+        return None
+    parsed = urlsplit(candidate)
+    if parsed.scheme not in ("https", "http") or not parsed.hostname:
+        return None
+    return candidate
+
+
+def _unavailable_rauthy_security(account_url: str | None, *, available: bool, status: str) -> dict[str, Any]:
+    return {
+        "available": available,
+        "status": status,
+        "account_url": account_url,
+        "mfa_enabled": False,
+        "webauthn_enabled": False,
+        "email_verified": False,
+        "passkey_count": 0,
+        "passkeys": [],
+    }
+
+
+def get_rauthy_account_security_status(
+    *,
+    data_dir: Path,
+    auth_conn: sqlite3.Connection,
+    account_id: int,
+    oauth_issuer: str = "",
+    environment: str = "production",
+    rauthy_internal_url: str | None = None,
+    http_client: Any = None,
+) -> dict[str, Any]:
+    """Return Rauthy MFA/Passkey status and registered passkeys for `account_id`, degrading cleanly if unreachable."""
+    public_base = resolve_rauthy_public_base_url(data_dir, oauth_issuer=oauth_issuer, environment=environment)
+    account_url = f"{public_base}/auth/v1/account" if public_base else None
+    identities = [i for i in auth_db.list_account_identities(auth_conn, account_id=account_id) if i.provider_id == DEFAULT_RAUTHY_PROVIDER_ID]
+    creds = load_rauthy_ops_credentials(Path(data_dir))
+    if not identities or creds is None:
+        return _unavailable_rauthy_security(account_url, available=False, status="not_linked")
+
+    sub = identities[0].sub
+    base_url = _normalize_rauthy_base_url(rauthy_internal_url or os.environ.get("CLAIRE_RAUTHY_INTERNAL_URL") or DEFAULT_RAUTHY_INTERNAL_URL)
+    if not base_url:
+        return _unavailable_rauthy_security(account_url, available=True, status="unavailable")
+
+    key_name, key_secret = creds
+    try:
+        with _RauthyApiClient(base_url=base_url, api_key_name=key_name, api_key_secret=key_secret, http_client=http_client) as client:
+            user_raw = client.must_api("GET", f"/users/{sub}")
+            if not isinstance(user_raw, Mapping):
+                return _unavailable_rauthy_security(account_url, available=True, status="unavailable")
+            pk_status, pk_body = client.api("GET", f"/users/{sub}/webauthn")
+            if pk_status in (401, 403) or pk_status >= 500:
+                return _unavailable_rauthy_security(account_url, available=True, status="unavailable")
+    except RauthyOpsError:
+        return _unavailable_rauthy_security(account_url, available=True, status="unavailable")
+
+    passkeys: list[dict[str, Any]] = []
+    if pk_status == 200 and isinstance(pk_body, list):
+        for item in pk_body:
+            if not isinstance(item, Mapping):
+                continue
+            name = str(item.get("name") or "").strip()
+            if not name:
+                continue
+            registered_at = item.get("registered") if item.get("registered") is not None else item.get("registered_at")
+            last_used_at = item.get("last_used") if item.get("last_used") is not None else item.get("last_used_at")
+            passkeys.append(
+                {
+                    "name": name,
+                    "registered_at": registered_at,
+                    "last_used_at": last_used_at,
+                    "user_verified": item.get("user_verified"),
+                }
+            )
+    webauthn_enabled = bool(passkeys) if pk_status == 200 else bool(user_raw.get("webauthn_user_id") or user_raw.get("webauthn_enabled"))
+    return {
+        "available": True,
+        "status": "ok",
+        "account_url": account_url,
+        "mfa_enabled": webauthn_enabled,
+        "webauthn_enabled": webauthn_enabled,
+        "email_verified": bool(user_raw.get("email_verified", False)),
+        "passkey_count": len(passkeys),
+        "passkeys": passkeys,
+    }
+
+
+def delete_rauthy_account_passkey(
+    *,
+    data_dir: Path,
+    auth_conn: sqlite3.Connection,
+    account_id: int,
+    passkey_name: str,
+    rauthy_internal_url: str | None = None,
+    http_client: Any = None,
+) -> str:
+    """Delete one registered Rauthy WebAuthn passkey for `account_id` and return the cleaned passkey name."""
+    clean_name = passkey_name.strip()
+    if not clean_name or len(clean_name) > 128 or "/" in clean_name or any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in clean_name):
+        raise RauthyOpsError("Invalid passkey name.", status_code=400, code="invalid_request")
+    identities = [i for i in auth_db.list_account_identities(auth_conn, account_id=account_id) if i.provider_id == DEFAULT_RAUTHY_PROVIDER_ID]
+    if not identities:
+        raise RauthyOpsError("Account is not linked to Rauthy.", status_code=409, code="identity_not_linked")
+    creds = load_rauthy_ops_credentials(Path(data_dir))
+    if creds is None:
+        raise RauthyOpsError("Rauthy ops credentials are not configured.", status_code=503, code="rauthy_unavailable")
+
+    sub = identities[0].sub
+    base_url = _normalize_rauthy_base_url(rauthy_internal_url or os.environ.get("CLAIRE_RAUTHY_INTERNAL_URL") or DEFAULT_RAUTHY_INTERNAL_URL)
+    if not base_url:
+        raise RauthyOpsError("Rauthy internal URL is empty.", status_code=503, code="rauthy_unavailable")
+
+    key_name, key_secret = creds
+    with _RauthyApiClient(base_url=base_url, api_key_name=key_name, api_key_secret=key_secret, http_client=http_client) as client:
+        status, body = client.api("DELETE", f"/users/{sub}/webauthn/{quote(clean_name, safe='')}")
+        if status == 404:
+            raise RauthyOpsError(f"Passkey {clean_name!r} not found.", status_code=404, code="passkey_not_found")
+        if status >= 500:
+            raise RauthyOpsError(f"Rauthy DELETE /users/{sub}/webauthn failed with HTTP {status}: {body}", status_code=status, code="rauthy_unavailable")
+        if status >= 400:
+            raise RauthyOpsError(f"Rauthy DELETE /users/{sub}/webauthn failed with HTTP {status}: {body}", status_code=status, code="rauthy_error")
+    return clean_name

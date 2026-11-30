@@ -127,6 +127,30 @@ def perform_login(
     return LoginOutcome("ok", session_token=token, redirect_path=redirect_path, account_id=candidate)
 
 
+def _single_auto_redirect_target(ctx: AccountsContext) -> str | None:
+    """Return the OIDC start path when OIDC-only mode has one eligible provider."""
+    if not ctx.config.auth_oidc_only:
+        return None
+    data_dir = ctx.data_dir or ctx.auth_db_file.parent.parent
+    providers = [p for p in auth_db.load_idp_providers(data_dir, include_secrets=False) if p.enabled]
+    if not providers:
+        return None
+    setup_mode = False
+    conn = open_db(ctx)
+    try:
+        admin = accounts_store.AccountStore(conn).get(accounts_store.ADMIN_ACCOUNT_ID)
+        setup_mode = admin.status == "setup_required"
+    except accounts_store.AccountNotFound:
+        setup_mode = False
+    finally:
+        conn.close()
+    eligible = [p for p in providers if not (setup_mode and p.type != "oidc")]
+    if len(eligible) != 1:
+        return None
+    suffix = "?purpose=setup" if setup_mode else ""
+    return f"/auth/oidc/{quote(eligible[0].id, safe='')}/start{suffix}"
+
+
 def _enabled_idp_links_html(ctx: AccountsContext) -> str:
     """Render zero-JS sign-in links for enabled external identity providers while keeping setup bootstrap state."""
     data_dir = ctx.data_dir or ctx.auth_db_file.parent.parent
@@ -225,8 +249,14 @@ def perform_reauth(
 def routes(ctx: AccountsContext) -> list[Route]:
     async def login_get(request: Request) -> Response:
         oidc_only = ctx.config.auth_oidc_only
+        notice = request.query_params.get("notice", "")
+        manual = request.query_params.get("manual", "")
+        if oidc_only and not notice and not manual:
+            auto_target = await asyncio.to_thread(_single_auto_redirect_target, ctx)
+            if auto_target is not None:
+                return Response(status_code=302, headers={"Location": auto_target, "Cache-Control": "no-store"})
         idp_html = await asyncio.to_thread(_enabled_idp_links_html, ctx)
-        return _login_page(idp_links_html=idp_html, notice=request.query_params.get("notice", ""), oidc_only=oidc_only)
+        return _login_page(idp_links_html=idp_html, notice=notice, oidc_only=oidc_only)
 
     async def login_post(request: Request) -> Response:
         if ctx.config.auth_oidc_only:

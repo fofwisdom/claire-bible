@@ -31,6 +31,7 @@
     key_unreadable: tr("console.js.account.error.key_unreadable"),
     follower_not_found: tr("console.js.account.error.follower_not_found"),
     cannot_unlink_last_credential: tr("console.js.account.error.cannot_unlink_last_credential"),
+    passkey_not_found: tr("console.js.account.error.passkey_not_found"),
     unauthorized: tr("console.js.common.error.unauthorized")
   };
 
@@ -158,6 +159,142 @@
       }
       if (window.ClaireUi && typeof window.ClaireUi.enhance === "function") window.ClaireUi.enhance(document.getElementById("settings-effective"));
       return refreshKeys();
+    });
+  }
+
+  // --- /account/security: Rauthy MFA and passkeys ---
+
+  function rauthySecurityBox() {
+    return document.querySelector("[data-rauthy-security]");
+  }
+
+  function renderRauthySecurityStatus(status) {
+    var box = rauthySecurityBox();
+    if (!box || !status) return;
+    var mfaDd = box.querySelector("[data-rauthy-sec-field='mfa']");
+    if (mfaDd) {
+      mfaDd.replaceChildren();
+      var pill = document.createElement("span");
+      pill.className = "pref-pill";
+      if (status.status === "not_linked") {
+        pill.setAttribute("data-tone", "neutral");
+        pill.textContent = tr("console.js.account.rauthy_security.not_linked");
+      } else if (status.status !== "ok") {
+        pill.setAttribute("data-tone", "warn");
+        pill.textContent = tr("console.js.account.rauthy_security.unavailable");
+      } else if (status.mfa_enabled) {
+        pill.setAttribute("data-tone", "ok");
+        pill.textContent = tr("console.js.account.rauthy_security.mfa_active");
+      } else {
+        pill.setAttribute("data-tone", "neutral");
+        pill.textContent = tr("console.js.account.rauthy_security.mfa_inactive");
+      }
+      mfaDd.appendChild(pill);
+    }
+    var countDd = box.querySelector("[data-rauthy-sec-field='passkey_count']");
+    if (countDd) {
+      var count = typeof status.passkey_count === "number" ? status.passkey_count : 0;
+      countDd.textContent = status.status === "ok" ? tr("console.js.account.rauthy_security.passkey_count", { count: count }) : "-";
+    }
+    var tbody = document.getElementById("rauthy-passkeys-tbody") || box.querySelector("[data-rauthy-passkeys-tbody]");
+    if (!tbody) return;
+    while (tbody.firstChild) tbody.removeChild(tbody.firstChild);
+    var items = Array.isArray(status.passkeys) ? status.passkeys : [];
+    if (!items.length) {
+      var tr0 = document.createElement("tr");
+      var td0 = document.createElement("td");
+      td0.colSpan = 4;
+      td0.style.color = "var(--muted)";
+      td0.style.textAlign = "center";
+      td0.textContent = status.status === "not_linked"
+        ? tr("console.js.account.rauthy_security.not_linked")
+        : (status.status !== "ok" ? tr("console.js.account.rauthy_security.unavailable") : tr("console.js.account.rauthy_security.empty"));
+      tr0.appendChild(td0);
+      tbody.appendChild(tr0);
+      return;
+    }
+    items.forEach(function (pk) {
+      var row = document.createElement("tr");
+      var name = String(pk.name || "");
+      [name, formatTs(pk.registered_at), formatTs(pk.last_used_at)].forEach(function (text) {
+        var td = document.createElement("td");
+        td.textContent = text;
+        row.appendChild(td);
+      });
+      var tdBtn = document.createElement("td");
+      var btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "pref-btn pref-btn-danger";
+      btn.textContent = tr("console.js.account.rauthy_security.delete");
+      btn.setAttribute("data-passkey-delete", name);
+      tdBtn.appendChild(btn);
+      row.appendChild(tdBtn);
+      tbody.appendChild(row);
+    });
+  }
+
+  function loadRauthySecurity(announce) {
+    var box = rauthySecurityBox();
+    if (!box) return Promise.resolve();
+    return request("GET", "/api/me/security/rauthy").then(function (r) {
+      if (r.ok && r.body) {
+        renderRauthySecurityStatus(r.body);
+        if (announce) show(box, tr("console.js.account.rauthy_security.refreshed"), false);
+      } else {
+        show(box, tr("console.js.account.rauthy_security.load_failed") + " " + errorText(r.status, r.body), true);
+      }
+    });
+  }
+
+  function bindRauthySecurity() {
+    var box = rauthySecurityBox();
+    if (!box) return;
+    loadRauthySecurity(false).catch(function () {
+      show(box, tr("console.js.common.network_error"), true);
+    });
+    box.addEventListener("click", function (ev) {
+      var refreshBtn = ev.target.closest("[data-rauthy-security-refresh]");
+      if (refreshBtn) {
+        refreshBtn.disabled = true;
+        loadRauthySecurity(true).catch(function () {
+          show(box, tr("console.js.common.network_error"), true);
+        }).then(function () {
+          refreshBtn.disabled = false;
+        });
+        return;
+      }
+      var delBtn = ev.target.closest("[data-passkey-delete]");
+      if (delBtn) {
+        var name = delBtn.getAttribute("data-passkey-delete") || "";
+        if (!name || !window.confirm(tr("console.js.account.rauthy_security.delete_confirm", { name: name }))) return;
+        delBtn.disabled = true;
+        var submitDelete = function () {
+          return request("DELETE", "/api/me/security/rauthy/passkeys/" + encodeURIComponent(name));
+        };
+        submitDelete().then(function (r) {
+          if (needsStepUp(r) && box.getAttribute("data-reauth-mode") !== "session") {
+            return openStepUpDialog({
+              text: tr("console.js.account.stepup.passkey_text"),
+              confirm: tr("console.js.account.stepup.passkey_confirm")
+            }).then(function (confirmed) {
+              if (!confirmed) return null;
+              return submitDelete();
+            });
+          }
+          return r;
+        }).then(function (r) {
+          if (!r) return;
+          if (r.ok) {
+            show(box, tr("console.js.account.rauthy_security.deleted", { name: name }), false);
+            return loadRauthySecurity(false);
+          }
+          show(box, errorText(r.status, r.body), true);
+        }).catch(function () {
+          show(box, tr("console.js.common.network_error"), true);
+        }).then(function () {
+          delBtn.disabled = false;
+        });
+      }
     });
   }
 
@@ -827,6 +964,7 @@
       bindToggles();
         bindEntityLanguageSelect();
     } else if (section === "security") {
+      bindRauthySecurity();
       bindIdentities(extra);
     } else if (section === "federation") {
       bindFederation();

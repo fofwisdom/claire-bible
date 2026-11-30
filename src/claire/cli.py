@@ -4900,6 +4900,24 @@ def cmd_internal_auth_status(args) -> int:
     return 0
 
 
+def cmd_internal_auth_sync(args) -> int:
+    """Apply Claire branding and password policy to a running Rauthy instance."""
+    from .accounts import rauthy_ops
+
+    s = get_settings()
+    result = rauthy_ops.sync_rauthy_branding_and_policy(
+        data_dir=s.data_dir,
+        rauthy_url=str(getattr(args, "rauthy_url", None) or rauthy_ops.DEFAULT_RAUTHY_INTERNAL_URL),
+        client_id=str(getattr(args, "client_id", None) or rauthy_ops.DEFAULT_RAUTHY_CLIENT_ID),
+        wait_seconds=int(getattr(args, "wait_seconds", 30)),
+    )
+    if getattr(args, "json", False):
+        print(json.dumps(result, ensure_ascii=False, indent=2))
+    else:
+        print(f"internal-auth-sync ready: client={result['client_id']} issuer={result['issuer']}")
+    return 0
+
+
 def _parse_reembed_target_space(raw_target: str, default_provider: str) -> tuple[str, str, int, str]:
     """Parse --target-space value (canonical space_id or model shorthand) into (provider, model, dim, space_id)."""
     from .extract.gemini_provider import classify_gemini_embed_model
@@ -6684,6 +6702,17 @@ def build_parser() -> argparse.ArgumentParser:
     )
     pias.add_argument("--json", action="store_true", help="output auth status in JSON format")
     pias.set_defaults(func=cmd_internal_auth_status)
+
+    piasy = sub.add_parser(
+        "internal-auth-sync",
+        help="sync Claire branding and password policy to Rauthy",
+        description="Apply Claire theme, logo, favicon, and password policy to a running Rauthy sidecar.",
+    )
+    piasy.add_argument("--rauthy-url", default="http://rauthy:8080", help="internal Rauthy base URL (default: http://rauthy:8080)")
+    piasy.add_argument("--client-id", default="claire", help="Rauthy OIDC client ID (default: claire)")
+    piasy.add_argument("--wait-seconds", type=int, default=30, help="seconds to wait for Rauthy discovery (default: 30)")
+    piasy.add_argument("--json", action="store_true", help="output sync summary in JSON format")
+    piasy.set_defaults(func=cmd_internal_auth_sync)
 
     return p
 

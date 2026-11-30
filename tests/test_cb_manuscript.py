@@ -2062,3 +2062,22 @@ def test_auth_bootstrap_normalizes_rauthy_url_scheme_and_delegates(tmp_path):
     assert cb.read_dotenv(env_path)["CLAIRE_AUTH_OIDC_ONLY"] == "1"
 
 
+def test_auth_sync_invokes_internal_auth_sync(tmp_path: Path):
+    _write_layout(tmp_path, dev=False)
+    env_path = tmp_path / ".env"
+    env_path.write_text(
+        env_path.read_text(encoding="utf-8").replace("CLAIRE_FQDN=claire.example.com", "CLAIRE_FQDN=kb.example.org"),
+        encoding="utf-8",
+    )
+
+    def fake(argv, **_kwargs):
+        return _completed(argv, stdout=json.dumps({"status": "ok", "issuer": "https://auth.kb.example.org/auth/v1", "client_id": "claire"}))
+
+    with patch.object(cb.subprocess, "run", side_effect=fake) as run:
+        rc = cb.main(["auth-sync", "--rauthy-url", "auth.kb.example.org/", "--client-id", "claire"], root=tmp_path)
+    assert rc == 0
+    cmd = next(c for c in _commands(run) if "internal-auth-sync" in c)
+    assert cmd[cmd.index("--rauthy-url") + 1] == "https://auth.kb.example.org"
+    assert cmd[cmd.index("--client-id") + 1] == "claire"
+
+

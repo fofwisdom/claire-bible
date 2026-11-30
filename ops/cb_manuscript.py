@@ -189,6 +189,7 @@ APP_GUARDED_COMMANDS = {
     "internal-auth-bootstrap": "Internal auth lifecycle command owned by cb-manuscript",
     "internal-auth-cutover": "Internal auth lifecycle command owned by cb-manuscript",
     "internal-auth-status": "Internal auth lifecycle command owned by cb-manuscript",
+    "internal-auth-sync": "Internal auth lifecycle command owned by cb-manuscript",
 }
 
 
@@ -4761,6 +4762,43 @@ def command_auth_cutover(
     return 0
 
 
+def command_auth_sync(
+    runtime: Runtime,
+    *,
+    rauthy_url: str = "",
+    client_id: str = "claire",
+    wait_seconds: int = 30,
+) -> int:
+    _rauthy_dir, config_changed = _reconcile_and_prepare_rauthy_mounts(runtime)
+    if config_changed:
+        _ensure_rauthy_running(runtime, force_recreate=True)
+    resolved_rauthy_url = _normalize_url_with_scheme(rauthy_url, dev=runtime.dev) if rauthy_url.strip() else DEFAULT_RAUTHY_INTERNAL_URL
+    run_args = (
+        "run",
+        "--rm",
+        "--no-deps",
+        "api",
+        "claire",
+        "internal-auth-sync",
+        "--rauthy-url",
+        resolved_rauthy_url,
+        "--client-id",
+        client_id,
+        "--wait-seconds",
+        str(wait_seconds),
+        "--json",
+    )
+    result = run_compose(runtime, run_args, capture=True, check=False)
+    if result.returncode != 0:
+        raise ManuscriptError(
+            f"internal-auth-sync failed: {_extract_claire_error(result.stdout, result.stderr)}{_rauthy_failure_diagnostics(runtime)}",
+            exit_code=result.returncode or 1,
+        )
+    summary = _parse_claire_json_output(result.stdout, context="internal-auth-sync")
+    print(f"auth-sync complete: client={summary.get('client_id', client_id)} issuer={summary.get('issuer', '')}")
+    return 0
+
+
 def command_clean(
     runtime: Runtime,
     *,
@@ -5486,6 +5524,16 @@ def build_parser() -> argparse.ArgumentParser:
     auth_cutover.add_argument("--rotate-secret", action="store_true", help="Rotate and overwrite the Rauthy client secret.")
     auth_cutover.add_argument("--dry-run", action="store_true", help="Preview cutover status without modifying Rauthy, env, or api.")
     auth_cutover.add_argument("--skip-public-check", action="store_true", help="Skip verifying public OIDC discovery reachability before flipping CLAIRE_AUTH_OIDC_ONLY=1.")
+
+    # 20. auth-sync
+    auth_sync = subparsers.add_parser(
+        "auth-sync",
+        help="Sync Claire branding and password policy to Rauthy",
+        description="Idempotently apply Claire theme, logo, favicon, and password policy to a running Rauthy sidecar.",
+    )
+    auth_sync.add_argument("--rauthy-url", default="", help="Base URL of Rauthy (defaults to internal http://rauthy:8080).")
+    auth_sync.add_argument("--client-id", default="claire", help="Rauthy OIDC client ID (default: claire).")
+    auth_sync.add_argument("--wait-seconds", type=int, default=30, help="Seconds to wait for Rauthy discovery (default: 30).")
     return parser
 
 
@@ -5632,6 +5680,13 @@ def main(argv: Sequence[str] | None = None, *, root: Path | None = None) -> int:
                 rotate_secret=parsed.rotate_secret,
                 dry_run=parsed.dry_run,
                 skip_public_check=parsed.skip_public_check,
+            )
+        if parsed.command == "auth-sync":
+            return command_auth_sync(
+                runtime,
+                rauthy_url=parsed.rauthy_url,
+                client_id=parsed.client_id,
+                wait_seconds=parsed.wait_seconds,
             )
         if parsed.command == "clean":
             with ServerLock(runtime):

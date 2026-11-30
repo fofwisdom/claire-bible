@@ -543,3 +543,35 @@ def test_rauthy_oidc_only_security_password_change_and_reauth_login_hint(client:
         )
         assert reauth_start.status_code == 200, reauth_start.text
         assert "login_hint=owner%40claire.test" in reauth_start.json()["authorization_url"]
+
+        assert 'id="settings-rauthy-security"' in sec_html
+        assert 'href="https://id.claire.test/auth/v1/account"' in sec_html
+        assert "1Password" in sec_html
+
+        monkeypatch.setattr(
+            rauthy_ops,
+            "get_rauthy_account_security_status",
+            lambda **_kw: {
+                "available": True,
+                "status": "ok",
+                "account_url": "https://id.claire.test/auth/v1/account",
+                "mfa_enabled": True,
+                "webauthn_enabled": True,
+                "email_verified": True,
+                "passkey_count": 1,
+                "passkeys": [{"name": "TouchID", "registered_at": 1700000000, "last_used_at": 1700000100, "user_verified": True}],
+            },
+        )
+        sec_status = oidc_client.request("GET", "/api/me/security/rauthy", session=fresh)
+        assert sec_status.status_code == 200
+        assert sec_status.json()["passkeys"][0]["name"] == "TouchID"
+
+        stale = _session(settings, 1, authenticated_ago=3600)
+        stale_del = oidc_client.request("DELETE", "/api/me/security/rauthy/passkeys/TouchID", session=stale)
+        assert stale_del.status_code == 401 and stale_del.json()["error"] == "reauth_required"
+
+        deleted_names: list[str] = []
+        monkeypatch.setattr(rauthy_ops, "delete_rauthy_account_passkey", lambda **kw: deleted_names.append(kw["passkey_name"]) or kw["passkey_name"])
+        ok_del = oidc_client.request("DELETE", "/api/me/security/rauthy/passkeys/TouchID", session=fresh)
+        assert ok_del.status_code == 200 and ok_del.json() == {"ok": True, "deleted": "TouchID"}
+        assert deleted_names == ["TouchID"]

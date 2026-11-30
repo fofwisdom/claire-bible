@@ -7,6 +7,7 @@ import os
 import stat
 from pathlib import Path
 from typing import Any
+from urllib.parse import unquote
 
 import httpx
 import pytest
@@ -37,6 +38,11 @@ class _FakeRauthyBackend:
         self.secret_rotations = 0
         self.put_user_conflict_emails: set[str] = set()
         self.put_user_calls: list[dict[str, Any]] = []
+        self.password_policy: dict[str, Any] | None = None
+        self.themes: dict[str, Any] = {}
+        self.logos: dict[str, bytes] = {}
+        self.favicons: dict[str, bytes] = {}
+        self.passkeys: dict[str, list[dict[str, Any]]] = {}
         self._user_seq = 0
 
     def add_user(self, *, user_id: str, email: str, given_name: str = "Claire", family_name: str = "Admin", language: str = "en", roles: list[str] | None = None, groups: list[str] | None = None, enabled: bool = True) -> dict[str, Any]:
@@ -65,7 +71,31 @@ class _FakeRauthyBackend:
         if request.headers.get("Authorization") != f"API-Key {self.api_key}":
             return httpx.Response(401, json={"error": "unauthorized"})
 
+        if path.startswith("/auth/v1/clients/"):
+            rest = path[len("/auth/v1/clients/"):]
+            if rest.endswith("/logo") and request.method == "PUT":
+                cid = rest[: -len("/logo")]
+                self.logos[cid] = bytes(request.content)
+                return httpx.Response(200, json={"id": cid})
+            if rest.endswith("/favicon") and request.method == "PUT":
+                cid = rest[: -len("/favicon")]
+                self.favicons[cid] = bytes(request.content)
+                return httpx.Response(200, json={"id": cid})
+
         body = json.loads(request.content.decode("utf-8")) if request.content else {}
+
+        if path == "/auth/v1/password_policy":
+            if request.method == "GET":
+                return httpx.Response(200, json=self.password_policy or {})
+            if request.method == "PUT":
+                self.password_policy = body
+                return httpx.Response(200, json=body)
+
+        if path.startswith("/auth/v1/theme/"):
+            cid = path[len("/auth/v1/theme/"):]
+            if request.method == "PUT":
+                self.themes[cid] = body
+                return httpx.Response(200, json=body)
 
         if path == "/auth/v1/scopes":
             if request.method == "GET":
@@ -126,7 +156,28 @@ class _FakeRauthyBackend:
                 return httpx.Response(201, json=created)
 
         if path.startswith("/auth/v1/users/"):
-            uid = path[len("/auth/v1/users/"):]
+            rest = path[len("/auth/v1/users/"):]
+            if "/webauthn/" in rest:
+                uid, raw_name = rest.split("/webauthn/", 1)
+                existing = next((u for u in self.users if u["id"] == uid), None)
+                if existing is None:
+                    return httpx.Response(404, json={"error": "not_found"})
+                pk_name = unquote(raw_name)
+                if request.method == "DELETE":
+                    current = self.passkeys.get(uid, [])
+                    kept = [p for p in current if p.get("name") != pk_name]
+                    if len(kept) == len(current):
+                        return httpx.Response(404, json={"error": "not_found"})
+                    self.passkeys[uid] = kept
+                    return httpx.Response(200, json={"deleted": pk_name})
+            if rest.endswith("/webauthn"):
+                uid = rest[: -len("/webauthn")]
+                existing = next((u for u in self.users if u["id"] == uid), None)
+                if existing is None:
+                    return httpx.Response(404, json={"error": "not_found"})
+                if request.method == "GET":
+                    return httpx.Response(200, json=self.passkeys.get(uid, []))
+            uid = rest
             existing = next((u for u in self.users if u["id"] == uid), None)
             if existing is None:
                 return httpx.Response(404, json={"error": "not_found"})
@@ -700,6 +751,90 @@ def test_sync_account_password_to_rauthy_and_policy_rejection(tmp_path: Path):
             rauthy_ops.sync_account_password_to_rauthy(data_dir=data_dir, auth_conn=auth_conn, account_id=2, new_password="weakpassword!", http_client=http_client)
         assert exc.value.status_code == 400
         assert exc.value.code == "password_rejected"
+    finally:
+        http_client.close()
+        auth_conn.close()
+
+
+def test_sync_rauthy_branding_policy_and_generated_password(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys):
+    data_dir = tmp_path / "data"
+    _write_bootstrap_files(data_dir)
+    backend = _FakeRauthyBackend()
+    http_client = backend.client()
+    try:
+        summary = rauthy_ops.sync_rauthy_branding_and_policy(data_dir=data_dir, rauthy_url="http://rauthy:8080", client_id="claire", http_client=http_client)
+        assert summary["status"] == "ok"
+        assert backend.password_policy == rauthy_ops.CLAIRE_RAUTHY_PASSWORD_POLICY
+        assert backend.password_policy["include_upper_case"] is None
+        assert backend.password_policy["include_lower_case"] == 1
+        assert backend.password_policy["include_digits"] == 1
+        assert backend.password_policy["include_special"] == 1
+        assert backend.password_policy["length_min"] == auth_db.MIN_PASSWORD_LENGTH
+        assert set(backend.themes) == {"rauthy", "claire"}
+        assert set(backend.logos) == {"rauthy", "claire"}
+        assert set(backend.favicons) == {"rauthy", "claire"}
+        assert backend.themes["claire"]["border_radius"] == rauthy_ops.CLAIRE_RAUTHY_THEME["border_radius"]
+        assert b"claire-logo.png" in backend.logos["claire"]
+
+        generated = rauthy_ops.generate_compliant_password(username="alice")
+        auth_db.check_password_policy(generated, username="alice")
+        assert any(ch.isupper() for ch in generated)
+        assert any(ch.islower() for ch in generated)
+        assert any(ch.isdigit() for ch in generated)
+        assert any(ch in rauthy_ops._SAFE_PASSWORD_SYMBOLS for ch in generated)
+
+        monkeypatch.setenv("CB_DATA_DIR", str(data_dir))
+        monkeypatch.setenv("CLAIRE_DATA_DIR", str(data_dir))
+        monkeypatch.setenv("CLAIRE_DB_PATH", str(data_dir / "claire.db"))
+        get_settings.cache_clear()
+        monkeypatch.setattr(rauthy_ops.httpx, "Client", lambda **_kwargs: backend.client())
+        assert cli.main(["internal-auth-sync", "--json"]) == 0
+        out = json.loads(capsys.readouterr().out)
+        assert out["data"]["client_id"] == "claire"
+        assert out["data"]["branding"]["themed_clients"] == ["rauthy", "claire"]
+    finally:
+        get_settings.cache_clear()
+        http_client.close()
+
+
+def test_rauthy_security_status_and_passkey_deletion(tmp_path: Path):
+    data_dir = tmp_path / "data"
+    _write_bootstrap_files(data_dir)
+    auth_conn = auth_db.connect_auth_db(auth_db.auth_db_path(data_dir))
+    backend = _FakeRauthyBackend()
+    backend.add_user(user_id="usr-alice", email="alice@claire.org")
+    backend.users[0]["webauthn_user_id"] = "wb-1"
+    backend.passkeys["usr-alice"] = [
+        {"name": "1Password Mac", "registered": 1700000000, "last_used": 1700000500, "user_verified": True},
+        {"name": "YubiKey 5", "registered": 1700000100, "last_used": None, "user_verified": False},
+    ]
+    http_client = backend.client()
+    try:
+        not_linked = rauthy_ops.get_rauthy_account_security_status(data_dir=data_dir, auth_conn=auth_conn, account_id=2, oauth_issuer="https://auth.claire.org/auth/v1/", http_client=http_client)
+        assert not_linked["available"] is False and not_linked["status"] == "not_linked"
+        assert not_linked["account_url"] == "https://auth.claire.org/auth/v1/account"
+
+        auth_db.link_account_identity(auth_conn, iss="https://auth.claire.org/auth/v1", sub="usr-alice", account_id=2, provider_id="rauthy", created_account=True)
+        status = rauthy_ops.get_rauthy_account_security_status(data_dir=data_dir, auth_conn=auth_conn, account_id=2, oauth_issuer="https://auth.claire.org/auth/v1/", http_client=http_client)
+        assert status["available"] is True and status["status"] == "ok"
+        assert status["mfa_enabled"] is True and status["passkey_count"] == 2
+        assert [p["name"] for p in status["passkeys"]] == ["1Password Mac", "YubiKey 5"]
+
+        deleted = rauthy_ops.delete_rauthy_account_passkey(data_dir=data_dir, auth_conn=auth_conn, account_id=2, passkey_name="YubiKey 5", http_client=http_client)
+        assert deleted == "YubiKey 5"
+        assert [p["name"] for p in backend.passkeys["usr-alice"]] == ["1Password Mac"]
+
+        with pytest.raises(rauthy_ops.RauthyOpsError) as missing_exc:
+            rauthy_ops.delete_rauthy_account_passkey(data_dir=data_dir, auth_conn=auth_conn, account_id=2, passkey_name="MissingKey", http_client=http_client)
+        assert missing_exc.value.status_code == 404 and missing_exc.value.code == "passkey_not_found"
+
+        down_client = _REAL_HTTPX_CLIENT(transport=httpx.MockTransport(lambda _req: (_ for _ in ()).throw(httpx.ConnectError("down"))))
+        try:
+            degraded = rauthy_ops.get_rauthy_account_security_status(data_dir=data_dir, auth_conn=auth_conn, account_id=2, oauth_issuer="https://auth.claire.org/auth/v1/", http_client=down_client)
+            assert degraded["available"] is True and degraded["status"] == "unavailable"
+            assert degraded["account_url"] == "https://auth.claire.org/auth/v1/account"
+        finally:
+            down_client.close()
     finally:
         http_client.close()
         auth_conn.close()

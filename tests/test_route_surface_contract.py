@@ -28,7 +28,7 @@ COLLECTION_KEYS = {("GET", "/kb"), ("HEAD", "/kb"), ("GET", "/themes"), ("HEAD",
 
 ROOT = {"/"}
 ANY = {"/providers", "/providers/test", "/providers/check", "/limits", "/ingest-limits",
-       "/me", "/api/me", "/api/me/password", "/api/me/username", "/api/me/email", "/api/invites", "/api/me/provider-keys", "/api/me/provider-keys/verify",
+       "/me", "/api/me", "/api/me/password", "/api/me/username", "/api/me/email", "/api/me/security/rauthy", "/api/me/security/rauthy/passkeys/{name}", "/api/invites", "/api/me/provider-keys", "/api/me/provider-keys/verify",
        "/api/me/identities", "/api/me/identities/oidc/{id}/start", "/api/me/identities/oidc/{id}",
        # 유저 단위 기능(텔레그램 봇·서포트 번들·데이터 번들·백업)
        "/api/me/telegram", "/api/support/bundles", "/api/support/bundles/{bundle_id}",
