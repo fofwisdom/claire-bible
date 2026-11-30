@@ -205,6 +205,8 @@ def test_support_bundle_reports_absent_subsystem_databases(tmp_path: Path):
     members = _members(info.filepath)
     assert json.loads(members["federation/client_db.json"])["state"] == "absent"
     assert json.loads(members["accounts/auth_db.json"])["state"] == "absent"
+    assert json.loads(members["diagnostics/auth_idp.json"])["state"] == "absent"
+    assert json.loads(members["diagnostics/auth_idp.json"])["findings"] == []
     services = json.loads(members["diagnostics/services.json"])
     assert services["fedify_sidecar"]["heartbeat"] is None
     assert {loop["state"] for loop in services["worker_loops"].values()} == {"absent"}
@@ -463,3 +465,85 @@ def test_account_and_server_bundles_include_safe_federation_diagnostics(tmp_path
     assert srv_client["federation_notes"]["total"] == 2
     assert srv_client["federation_object_reactions"]["by_kind"] == {"announce": 1, "like": 1}
     assert srv_client["federation_quote_authorizations"] == {"by_state": {"pending": 1}}
+
+
+def test_support_bundle_collect_auth_idp_redacts_secrets_and_reports_findings(tmp_path: Path, monkeypatch):
+    import socket
+    import httpx
+    from claire.ops import support_bundle_services as services
+
+    now = time.time()
+    db_file = tmp_path / "claire.db"
+    conn = dbm.connect(db_file)
+    dbm.init_db(conn)
+    conn.close()
+
+    rauthy_dir = tmp_path / "auth" / "rauthy"
+    rauthy_dir.mkdir(parents=True)
+    secret_pw = "super-secret-rauthy-password-999"
+    secret_api = "super-secret-api-key-value-888"
+    secret_raft = "super-secret-raft-value-777"
+    owner_email = "private-owner@claire.example"
+
+    (rauthy_dir / "config.toml").write_text(
+        f"[bootstrap]\nadmin_email = '{owner_email}'\npassword_plain = '{secret_pw}'\n[server]\nadmin_button_hide = true\npub_url = 'auth.claire.example'\n",
+        encoding="utf-8",
+    )
+    (rauthy_dir / "secrets.toml").write_text(f"[cluster]\nsecret_raft = '{secret_raft}'\n", encoding="utf-8")
+    (rauthy_dir / "admin_bootstrap.json").write_text(
+        json.dumps({"admin_email": owner_email, "api_key_name": "claire-ops", "api_key_secret": secret_api, "pub_url": "auth.claire.example"}),
+        encoding="utf-8",
+    )
+
+    aconn = auth_db.connect_auth_db(auth_db.auth_db_path(tmp_path))
+    try:
+        auth_db.save_idp_providers(
+            tmp_path,
+            [auth_db.IdpProviderMeta(id="rauthy", type="oidc", display_name="Rauthy", client_id="claire", enabled=True, allow_signup=True, issuer="https://auth.claire.example/auth/v1", reauth_max_age=0, reauth_session="same")],
+        )
+        auth_db.create_rauthy_admin_gate(aconn, account_id=1, session_nonce="s1", rauthy_sub="usr-1", ttl_seconds=900.0, now=now)
+    finally:
+        aconn.close()
+
+    real_client_cls = httpx.Client
+    monkeypatch.setattr(socket, "getaddrinfo", lambda *_a, **_kw: (_ for _ in ()).throw(socket.gaierror(-3, "Temporary failure in name resolution")))
+    monkeypatch.setattr(httpx, "Client", lambda **_kw: real_client_cls(transport=httpx.MockTransport(lambda _r: (_ for _ in ()).throw(httpx.ConnectError("name resolution failed")))))
+
+    info = create_support_bundle(StubSettings(db_file=db_file, data_dir=tmp_path), days=1, now_epoch=now)
+    members = _members(info.filepath)
+    raw_auth_idp = members["diagnostics/auth_idp.json"].decode("utf-8")
+    for forbidden in (secret_pw, secret_api, secret_raft, owner_email):
+        assert forbidden not in raw_auth_idp
+
+    auth_idp = json.loads(raw_auth_idp)
+    manifest = json.loads(members["manifest.json"])
+    assert auth_idp["state"] == "present"
+    assert auth_idp["rauthy_idp_entry"]["present"] is True
+    assert auth_idp["rauthy_admin_gates"]["active"] == 1
+    assert auth_idp["rauthy_config"]["values"]["bootstrap"]["admin_email"] == "***REDACTED***"
+    assert auth_idp["rauthy_config"]["values"]["bootstrap"]["password_plain"] == "***REDACTED***"
+    expected_codes = {"RAUTHY_CONFIG_MISPLACED_KEY", "RAUTHY_INTERNAL_DNS_FAILED", "RAUTHY_DISCOVERY_UNREACHABLE"}
+    assert {f["code"] for f in auth_idp["findings"]} == expected_codes
+    assert set(manifest["auth_findings"]) == expected_codes
+
+    # Direct healthy probe produces empty findings when [access].admin_button_hide is placed properly.
+    (rauthy_dir / "config.toml").write_text("[access]\nadmin_button_hide = true\n[server]\npub_url = 'auth.claire.example'\n", encoding="utf-8")
+    healthy_client = real_client_cls(
+        transport=httpx.MockTransport(
+            lambda req: httpx.Response(200, json={"issuer": "https://auth.claire.example/auth/v1"} if req.url.path.endswith("openid-configuration") else {"status": "ok"})
+        )
+    )
+    try:
+        report, warnings = services.collect_auth_idp(
+            StubSettings(db_file=db_file, data_dir=tmp_path),
+            now=now,
+            http_client=healthy_client,
+            resolver=lambda *_a, **_kw: [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("172.18.0.5", 8080))],
+        )
+        assert warnings == []
+        assert report["findings"] == []
+        assert report["rauthy_probe"]["dns"]["addresses"] == ["172.18.0.5"]
+        assert report["rauthy_probe"]["discovery"]["ok"] is True
+        assert report["rauthy_probe"]["health"]["ok"] is True
+    finally:
+        healthy_client.close()

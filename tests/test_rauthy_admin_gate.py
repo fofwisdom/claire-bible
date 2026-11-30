@@ -75,7 +75,7 @@ def settings(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Settings:
 def _write_rauthy_ops_files(data_dir: Path) -> None:
     rauthy_dir = data_dir / "auth" / "rauthy"
     rauthy_dir.mkdir(parents=True, exist_ok=True)
-    (rauthy_dir / "config.toml").write_text("[server]\nadmin_button_hide = true\n", encoding="utf-8")
+    (rauthy_dir / "config.toml").write_text("[access]\nadmin_button_hide = true\n", encoding="utf-8")
     (rauthy_dir / "admin_bootstrap.json").write_text(
         json.dumps(
             {

@@ -27,7 +27,7 @@ import sys
 import tarfile
 import tempfile
 import time
-from typing import Any, Callable, Iterator, Mapping, Sequence, cast
+from typing import Any, Callable, Iterable, Iterator, Mapping, Sequence, cast
 import urllib.error
 from urllib.parse import quote, urlsplit
 import urllib.request
@@ -979,10 +979,12 @@ def _align_host_ownership(runtime: Runtime, paths: Sequence[Path]) -> None:
             os.chown(path, uid, gid)
 
 
-def _reconcile_rauthy_config(config_path: Path, updates: Mapping[tuple[str, str], str]) -> bool:
+def _reconcile_rauthy_config(config_path: Path, updates: Mapping[tuple[str, str], str], *, removals: Iterable[tuple[str, str]] = ()) -> bool:
     original = config_path.read_text(encoding="utf-8")
+    removal_set = set(removals)
     section: str | None = None
     seen: set[tuple[str, str]] = set()
+    seen_sections: set[str] = set()
     out_lines: list[str] = []
     last_kv_index: int | None = None
 
@@ -1003,6 +1005,7 @@ def _reconcile_rauthy_config(config_path: Path, updates: Mapping[tuple[str, str]
         if stripped.startswith("[") and stripped.endswith("]") and not stripped.startswith("[["):
             _flush_missing(section)
             section = stripped[1:-1].strip()
+            seen_sections.add(section)
             out_lines.append(line)
             last_kv_index = len(out_lines) - 1
             continue
@@ -1010,6 +1013,8 @@ def _reconcile_rauthy_config(config_path: Path, updates: Mapping[tuple[str, str]
             out_lines.append(line)
             continue
         key = stripped.split("=", 1)[0].strip()
+        if (section, key) in removal_set:
+            continue
         if (section, key) in updates:
             seen.add((section, key))
             newline = "\n" if line.endswith("\n") else ""
@@ -1019,6 +1024,17 @@ def _reconcile_rauthy_config(config_path: Path, updates: Mapping[tuple[str, str]
         last_kv_index = len(out_lines) - 1
 
     _flush_missing(section)
+    missing_sections: dict[str, list[str]] = {}
+    for (u_sec, key), val in updates.items():
+        if u_sec not in seen_sections:
+            missing_sections.setdefault(u_sec, []).append(f"{key} = {val}\n")
+    for sec_name, entries in missing_sections.items():
+        if out_lines and not out_lines[-1].endswith("\n"):
+            out_lines[-1] += "\n"
+        if out_lines and out_lines[-1].strip():
+            out_lines.append("\n")
+        out_lines.append(f"[{sec_name}]\n")
+        out_lines.extend(entries)
     updated = "".join(out_lines)
     if updated != original:
         _atomic_write(config_path, updated, mode=0o600)
@@ -1134,16 +1150,17 @@ def _reconcile_and_prepare_rauthy_mounts(runtime: Runtime, *, admin_email: str |
         if _reconcile_rauthy_config(
             config_path,
             {
+                ("access", "admin_button_hide"): "true",
                 ("ephemeral_clients", "allowed_scopes"): f"[{ephemeral_toml}]",
                 ("ephemeral_clients", "allowed_resources"): f"['{claire_origin}/mcp']",
                 ("server", "scheme"): f"'{listen_scheme}'",
                 ("server", "pub_url"): f"'{pub_url}'",
                 ("server", "proxy_mode"): proxy_mode,
                 ("server", "trusted_proxies"): f"[{trusted_proxies_toml}]",
-                ("server", "admin_button_hide"): "true",
                 ("webauthn", "rp_id"): f"'{rp_id}'",
                 ("webauthn", "rp_origin"): f"'{rp_origin}'",
             },
+            removals=(("server", "admin_button_hide"),),
         ):
             config_changed = True
         if bootstrap_meta_path.is_file():

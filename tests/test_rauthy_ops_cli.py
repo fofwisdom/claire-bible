@@ -917,3 +917,27 @@ def test_rauthy_jit_admin_role_and_user_list_hydration(tmp_path: Path):
     finally:
         http_client.close()
         auth_conn.close()
+
+
+def test_oidc_discovery_error_includes_sanitized_backchannel_url():
+    import asyncio
+    from claire.api.oidc import OidcClient, OidcDiscoveryError
+
+    provider = auth_db.IdpProviderMeta(
+        id="rauthy",
+        type="oidc",
+        display_name="Rauthy",
+        client_id="claire",
+        enabled=True,
+        allow_signup=True,
+        issuer="https://auth.claire.org/auth/v1",
+    )
+
+    async def _run() -> None:
+        async with httpx.AsyncClient(transport=httpx.MockTransport(lambda _req: (_ for _ in ()).throw(httpx.ConnectError("Temporary failure in name resolution")))) as ac:
+            client = OidcClient(provider, client_secret="sec", http_client=ac, internal_base_url="http://rauthy:8080")
+            with pytest.raises(OidcDiscoveryError) as exc_info:
+                await client.get_discovery_doc()
+            assert "http://rauthy:8080/auth/v1/.well-known/openid-configuration" in str(exc_info.value)
+
+    asyncio.run(_run())

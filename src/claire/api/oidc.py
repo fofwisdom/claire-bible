@@ -181,6 +181,16 @@ def verify_signature(
         raise OidcVerificationError(f"Signature verification failed: {err}") from err
 
 
+def _safe_url_for_log(url: str) -> str:
+    """Return scheme, host, and path without query, fragment, or userinfo for OIDC error logs."""
+    parts = urlparse(str(url))
+    host = parts.hostname or ""
+    if ":" in host and not host.startswith("["):
+        host = f"[{host}]"
+    netloc = f"{host}:{parts.port}" if parts.port is not None else host
+    return f"{parts.scheme}://{netloc}{parts.path}" if parts.scheme else parts.path
+
+
 class OidcClient:
     """OpenID Connect client for authorization, token exchange, and token verification."""
 
@@ -244,7 +254,8 @@ class OidcClient:
             if not isinstance(data, dict):
                 raise OidcDiscoveryError("Discovery document is not a JSON object")
         except httpx.HTTPError as err:
-            raise OidcDiscoveryError(f"HTTP error while fetching discovery document: {err}") from err
+            target = _safe_url_for_log(self._backchannel_url(discovery_url))
+            raise OidcDiscoveryError(f"HTTP error while fetching discovery document ({target}): {err}") from err
         except Exception as err:
             if isinstance(err, OidcDiscoveryError):
                 raise
@@ -283,7 +294,8 @@ class OidcClient:
             if not isinstance(jwks_data, dict) or "keys" not in jwks_data:
                 raise OidcDiscoveryError("JWKS response is not a valid JSON object with 'keys'")
         except httpx.HTTPError as err:
-            raise OidcDiscoveryError(f"HTTP error while fetching JWKS: {err}") from err
+            target = _safe_url_for_log(self._backchannel_url(str(jwks_uri)))
+            raise OidcDiscoveryError(f"HTTP error while fetching JWKS ({target}): {err}") from err
         except Exception as err:
             if isinstance(err, OidcDiscoveryError):
                 raise
@@ -366,7 +378,8 @@ class OidcClient:
                 raise OidcTokenError("Token endpoint returned non-dict JSON response")
             return data
         except httpx.HTTPError as err:
-            raise OidcTokenError(f"HTTP error during token exchange: {err}") from err
+            target = _safe_url_for_log(self._backchannel_url(str(token_endpoint)))
+            raise OidcTokenError(f"HTTP error during token exchange ({target}): {err}") from err
         except Exception as err:
             if isinstance(err, OidcTokenError):
                 raise

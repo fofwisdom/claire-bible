@@ -7,6 +7,7 @@ Archive members (see docs/implementation/TELEMETRY.md Section 3.3):
 | Member | Function |
 | :--- | :--- |
 | ``diagnostics/services.json`` | ``collect_services`` |
+| ``diagnostics/auth_idp.json`` | ``collect_auth_idp`` |
 | ``diagnostics/runtime_config.json`` | ``collect_runtime_config`` |
 | ``federation/server_queues.json`` | ``collect_server_federation`` |
 | ``federation/client_db.json`` | ``collect_client_db`` |
@@ -30,6 +31,7 @@ from ..store import db as dbm
 
 __all__ = [
     "collect_auth_db",
+    "collect_auth_idp",
     "collect_client_db",
     "collect_runtime_config",
     "collect_server_federation",
@@ -624,4 +626,215 @@ def collect_plugins(settings: Any) -> tuple[dict[str, Any], list[dict[str, str]]
         if item.get("state") in ("invalid", "unlocked", "failed", "overlap", "changed", "missing_requirement", "incompatible")
     ]
     return report, warnings
+
+
+_RAUTHY_SECRET_KEY_RE = re.compile(r"(?i)(password|secret|key|token|email|salt)")
+_RAUTHY_SAFE_SECTIONS = ("access", "bootstrap", "cluster", "database", "ephemeral_clients", "i18n", "logging", "mfa", "server", "webauthn")
+
+
+def _sanitize_rauthy_toml(parsed: dict[str, Any]) -> dict[str, Any]:
+    out: dict[str, Any] = {}
+    for sec in _RAUTHY_SAFE_SECTIONS:
+        sec_val = parsed.get(sec)
+        if not isinstance(sec_val, dict):
+            continue
+        cleaned: dict[str, Any] = {}
+        for k, v in sorted(sec_val.items()):
+            cleaned[k] = "***REDACTED***" if _RAUTHY_SECRET_KEY_RE.search(k) else v
+        out[sec] = cleaned
+    return out
+
+
+def collect_auth_idp(
+    settings: Any,
+    *,
+    now: float,
+    http_client: Any = None,
+    resolver: Any = None,
+) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    """Sanitized Rauthy, OIDC IdP, and JIT admin gate diagnostics for `diagnostics/auth_idp.json`."""
+    import os
+    import socket
+    import stat
+    import time
+    import tomllib
+    from urllib.parse import urlsplit
+
+    import httpx
+
+    from ..accounts import rauthy_ops
+    from ..store import auth_db
+
+    data_dir = Path(settings.data_dir)
+    rauthy_dir = data_dir / "auth" / "rauthy"
+    oauth_issuer = str(getattr(settings, "oauth_issuer", "") or "").strip()
+    auth_oidc_only = bool(getattr(settings, "auth_oidc_only", False))
+    internal_url = (os.environ.get("CLAIRE_RAUTHY_INTERNAL_URL") or rauthy_ops.DEFAULT_RAUTHY_INTERNAL_URL).strip().rstrip("/")
+
+    # Built-in Rauthy IdP entry status without disclosing third-party IdP identifiers.
+    rauthy_entry: dict[str, Any] = {"present": False}
+    try:
+        providers = auth_db.load_idp_providers(data_dir)
+        matched = next((p for p in providers if p.id == rauthy_ops.DEFAULT_RAUTHY_PROVIDER_ID), None)
+        if matched is not None:
+            secret_configured = bool(matched.secret_configured)
+            adb_path = auth_db.auth_db_path(data_dir)
+            if adb_path.is_file():
+                conn = _connect(adb_path)
+                try:
+                    secret_configured = rauthy_ops.DEFAULT_RAUTHY_PROVIDER_ID in auth_db.idp_client_secret_entry_ids(conn)
+                finally:
+                    conn.close()
+            rauthy_entry = {
+                "present": True,
+                "enabled": bool(matched.enabled),
+                "issuer": matched.issuer,
+                "reauth_max_age": matched.reauth_max_age,
+                "reauth_session": matched.reauth_session,
+                "secret_configured": secret_configured,
+                "internal_backchannel_url": rauthy_ops.resolve_rauthy_internal_backchannel_url(data_dir, matched.issuer),
+            }
+    except Exception as exc:  # noqa: BLE001
+        rauthy_entry = {"present": False, "error": f"{type(exc).__name__}: {exc}"}
+
+    gate_summary: dict[str, Any] = {"state": "absent"}
+    adb_path = auth_db.auth_db_path(data_dir)
+    if adb_path.is_file():
+        try:
+            conn = _connect(adb_path)
+            try:
+                if "rauthy_admin_gates" in _tables(conn):
+                    total = int(conn.execute("SELECT COUNT(*) FROM rauthy_admin_gates").fetchone()[0])
+                    active = int(conn.execute("SELECT COUNT(*) FROM rauthy_admin_gates WHERE revoked_at IS NULL AND expires_at > ?", (now,)).fetchone()[0])
+                    pending_rev = int(conn.execute("SELECT COUNT(*) FROM rauthy_admin_gates WHERE role_revoked_at IS NULL AND (revoked_at IS NOT NULL OR expires_at <= ?)", (now,)).fetchone()[0])
+                    gate_summary = {"state": "present", "total": total, "active": active, "pending_role_revocation": pending_rev}
+            finally:
+                conn.close()
+        except Exception as exc:  # noqa: BLE001
+            gate_summary = {"state": "error", "error": f"{type(exc).__name__}: {exc}"}
+
+    if not rauthy_dir.is_dir():
+        return {
+            "state": "absent",
+            "oauth_issuer": oauth_issuer,
+            "auth_oidc_only": auth_oidc_only,
+            "rauthy_internal_url": internal_url,
+            "rauthy_idp_entry": rauthy_entry,
+            "rauthy_admin_gates": gate_summary,
+            "findings": [],
+        }, []
+
+    findings: list[dict[str, Any]] = []
+    files_info: dict[str, Any] = {}
+    for fname in ("config.toml", "secrets.toml", "admin_bootstrap.json"):
+        fpath = rauthy_dir / fname
+        if fpath.is_file():
+            try:
+                mode_str = oct(stat.S_IMODE(fpath.stat().st_mode))
+            except OSError:
+                mode_str = None
+            files_info[fname] = {"present": True, "mode": mode_str}
+        else:
+            files_info[fname] = {"present": False}
+
+    bootstrap_path = rauthy_dir / "admin_bootstrap.json"
+    if bootstrap_path.is_file():
+        try:
+            meta = json.loads(bootstrap_path.read_text(encoding="utf-8"))
+            if isinstance(meta, dict):
+                files_info["admin_bootstrap.json"].update(
+                    {
+                        "has_api_key_name": bool(meta.get("api_key_name")),
+                        "has_api_key_secret": bool(meta.get("api_key_secret")),
+                        "has_admin_password": bool(meta.get("admin_password")),
+                        "pub_url": meta.get("pub_url"),
+                    }
+                )
+        except Exception as exc:  # noqa: BLE001
+            files_info["admin_bootstrap.json"]["parse_error"] = f"{type(exc).__name__}: {exc}"
+
+    cfg_path = rauthy_dir / "config.toml"
+    rauthy_config: dict[str, Any] = {"present": cfg_path.is_file()}
+    if cfg_path.is_file():
+        try:
+            parsed = tomllib.loads(cfg_path.read_text(encoding="utf-8"))
+            rauthy_config.update(
+                {
+                    "parse_ok": True,
+                    "sections": {sec: sorted(val.keys()) for sec, val in sorted(parsed.items()) if isinstance(val, dict)},
+                    "values": _sanitize_rauthy_toml(parsed),
+                }
+            )
+            server_sec = parsed.get("server")
+            if isinstance(server_sec, dict) and "admin_button_hide" in server_sec:
+                findings.append({"code": "RAUTHY_CONFIG_MISPLACED_KEY", "detail": "admin_button_hide belongs under [access], not [server]"})
+        except Exception as exc:  # noqa: BLE001
+            rauthy_config.update({"parse_ok": False, "error": f"{type(exc).__name__}: {exc}"})
+            findings.append({"code": "RAUTHY_CONFIG_PARSE_ERROR", "detail": rauthy_config["error"]})
+
+    # Internal DNS and OIDC discovery/health probe for Rauthy sidecar.
+    parsed_url = urlsplit(internal_url)
+    probe_host = parsed_url.hostname or ""
+    probe_port = parsed_url.port or (443 if parsed_url.scheme == "https" else 80)
+    dns_info: dict[str, Any] = {"host": probe_host, "port": probe_port}
+    if probe_host:
+        resolve_fn = resolver or socket.getaddrinfo
+        try:
+            infos = resolve_fn(probe_host, probe_port, type=socket.SOCK_STREAM)
+            dns_info["ok"] = True
+            dns_info["addresses"] = sorted({str(item[4][0]) for item in infos if len(item) >= 5 and item[4]})
+        except Exception as exc:  # noqa: BLE001
+            dns_info["ok"] = False
+            dns_info["error"] = f"{type(exc).__name__}: {exc}"
+            findings.append({"code": "RAUTHY_INTERNAL_DNS_FAILED", "detail": dns_info["error"]})
+    else:
+        dns_info["ok"] = False
+        dns_info["error"] = "empty internal host"
+
+    discovery_probe: dict[str, Any] = {}
+    health_probe: dict[str, Any] = {}
+    own_client = http_client is None
+    client = httpx.Client(timeout=1.5, trust_env=False) if own_client else http_client
+    try:
+        disc_url = f"{internal_url}/auth/v1/.well-known/openid-configuration"
+        t0 = time.monotonic()
+        try:
+            resp = client.get(disc_url, headers={"Accept": "application/json"})
+            latency_ms = round((time.monotonic() - t0) * 1000.0, 2)
+            discovery_probe = {"url": disc_url, "ok": resp.status_code == 200, "status": resp.status_code, "latency_ms": latency_ms}
+            if resp.status_code == 200:
+                doc = resp.json()
+                if isinstance(doc, dict):
+                    discovery_probe["issuer"] = doc.get("issuer")
+            else:
+                findings.append({"code": "RAUTHY_DISCOVERY_UNREACHABLE", "detail": f"HTTP {resp.status_code}"})
+        except Exception as exc:  # noqa: BLE001
+            latency_ms = round((time.monotonic() - t0) * 1000.0, 2)
+            err = f"{type(exc).__name__}: {exc}"
+            discovery_probe = {"url": disc_url, "ok": False, "latency_ms": latency_ms, "error": err}
+            findings.append({"code": "RAUTHY_DISCOVERY_UNREACHABLE", "detail": err})
+
+        health_url = f"{internal_url}/auth/v1/health"
+        t1 = time.monotonic()
+        try:
+            hresp = client.get(health_url)
+            health_probe = {"url": health_url, "ok": 200 <= hresp.status_code < 400, "status": hresp.status_code, "latency_ms": round((time.monotonic() - t1) * 1000.0, 2)}
+        except Exception as exc:  # noqa: BLE001
+            health_probe = {"url": health_url, "ok": False, "latency_ms": round((time.monotonic() - t1) * 1000.0, 2), "error": f"{type(exc).__name__}: {exc}"}
+    finally:
+        if own_client:
+            client.close()
+
+    return {
+        "state": "present",
+        "oauth_issuer": oauth_issuer,
+        "auth_oidc_only": auth_oidc_only,
+        "rauthy_internal_url": internal_url,
+        "rauthy_idp_entry": rauthy_entry,
+        "rauthy_admin_gates": gate_summary,
+        "rauthy_files": files_info,
+        "rauthy_config": rauthy_config,
+        "rauthy_probe": {"dns": dns_info, "discovery": discovery_probe, "health": health_probe},
+        "findings": findings,
+    }, []
 

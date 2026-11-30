@@ -1667,6 +1667,7 @@ def create_support_bundle(
                         admin_kb_ids.add(int(t.id))
                 subsystem_members = (
                     ("diagnostics/services.json", "SERVICES", lambda: services.collect_services(s, now=now)),
+                    ("diagnostics/auth_idp.json", "AUTH_IDP", lambda: services.collect_auth_idp(s, now=now)),
                     ("diagnostics/host.json", "HOST", lambda: host_runtime.collect_host(s, now=now, since=cutoff_epoch)),
                     ("diagnostics/runtime_config.json", "RUNTIME_CONFIG", lambda: services.collect_runtime_config(s)),
                     ("federation/server_queues.json", "SERVER_FEDERATION", lambda: services.collect_server_federation(s, now=now, since=cutoff_epoch)),
@@ -1678,6 +1679,7 @@ def create_support_bundle(
                     ("notifications/summary.json", "NOTIFICATIONS", lambda: notification_collectors.collect_notifications(s, now=now, since=cutoff_epoch)),
                 )
                 notification_findings: list[str] = []
+                auth_findings: list[str] = []
                 host_findings: list[str] = []
                 federation_findings: list[str] = []
                 for member, warning_code, collect in subsystem_members:
@@ -1690,6 +1692,8 @@ def create_support_bundle(
                     if member == "notifications/summary.json" and isinstance(member_report.get("findings"), list):
                         # The manifest names the findings, so that a reader sees a notification problem without the member.
                         notification_findings = [str(item.get("code")) for item in member_report["findings"] if isinstance(item, dict)]
+                    elif member == "diagnostics/auth_idp.json" and isinstance(member_report.get("findings"), list):
+                        auth_findings = [str(item.get("code")) for item in member_report["findings"] if isinstance(item, dict)]
                     elif member == "diagnostics/host.json" and isinstance(member_report.get("findings"), list):
                         host_findings = [str(item.get("code")) for item in member_report["findings"] if isinstance(item, dict)]
                     elif member == "federation/server_queues.json" and isinstance(member_report.get("heartbeat_findings"), list):
@@ -2013,6 +2017,7 @@ def create_support_bundle(
                         "file_present": bool(active_ingest_snapshot.get("file_present", False)),
                     },
                     "notification_findings": notification_findings,
+                    "auth_findings": auth_findings,
                     "federation_findings": federation_findings,
                     "host_findings": host_findings,
                     "target": sanitize_sensitive_data(target_info) if target_info else None,

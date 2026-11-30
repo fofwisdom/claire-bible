@@ -13,6 +13,7 @@ cookie_set_path = true
 client_credentials_map_sub = true
 token_revoke_on_logout = true
 token_revoke_device_tokens = true
+admin_button_hide = true
 
 [backchannel_logout]
 retry_count = 3
@@ -101,7 +102,6 @@ http_workers = 1
 proxy_mode = @PROXY_MODE@
 trusted_proxies = [@TRUSTED_PROXIES@]
 swagger_ui_enable = false
-admin_button_hide = true
 
 [webauthn]
 rp_id = '@RP_ID@'

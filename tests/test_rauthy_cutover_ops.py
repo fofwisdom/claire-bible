@@ -471,6 +471,9 @@ def test_auth_cutover_recreates_rauthy_on_reconcile_and_reports_diagnostics_on_f
 
 
 def test_rauthy_admin_edge_gate_and_hide_admin_button_templates(tmp_path: Path, monkeypatch):
+    import re
+    import tomllib
+
     edge_template = (REPO_ROOT / "ops" / "edge" / "templates" / "edge.conf.template").read_text(encoding="utf-8")
     assert "$claire_rauthy_path_kind" in edge_template
     assert "$claire_rauthy_route" in edge_template
@@ -483,7 +486,10 @@ def test_rauthy_admin_edge_gate_and_hide_admin_button_templates(tmp_path: Path, 
     assert "location @rauthy_gate_denied {\n        return 404;" in edge_template
 
     rauthy_tpl = (REPO_ROOT / "ops" / "rauthy" / "config.toml.template").read_text(encoding="utf-8")
-    assert "admin_button_hide = true" in rauthy_tpl
+    tpl_sanitized = re.sub(r"@([A-Z0-9_]+)@", "true", rauthy_tpl)
+    tpl_parsed = tomllib.loads(tpl_sanitized)
+    assert tpl_parsed["access"]["admin_button_hide"] is True
+    assert "admin_button_hide" not in tpl_parsed["server"]
 
     for key in list(os.environ):
         if key.startswith(("CLAIRE_", "CB_")):
@@ -499,9 +505,16 @@ def test_rauthy_admin_edge_gate_and_hide_admin_button_templates(tmp_path: Path, 
     )
     existing_cfg = tmp_path / "data" / "auth" / "rauthy" / "config.toml"
     existing_cfg.parent.mkdir(parents=True, exist_ok=True)
-    existing_cfg.write_text("[server]\nadmin_button_hide = false\n", encoding="utf-8")
+    existing_cfg.write_text("[access]\nuserinfo_strict = true\n\n[server]\nadmin_button_hide = true\n", encoding="utf-8")
     runtime = cb.load_runtime(cb.Layout(tmp_path))
     cb._prepare_rauthy_mounts(runtime)
-    updated_cfg = existing_cfg.read_text(encoding="utf-8")
-    assert "admin_button_hide = true" in updated_cfg
-    assert "admin_button_hide = false" not in updated_cfg
+    parsed_with_access = tomllib.loads(existing_cfg.read_text(encoding="utf-8"))
+    assert "admin_button_hide" not in parsed_with_access["server"]
+    assert parsed_with_access["access"]["admin_button_hide"] is True
+
+    # Also heals legacy files that lacked [access] while removing misplaced [server].admin_button_hide.
+    existing_cfg.write_text("[server]\nadmin_button_hide = true\n", encoding="utf-8")
+    cb._prepare_rauthy_mounts(runtime)
+    parsed_without_access = tomllib.loads(existing_cfg.read_text(encoding="utf-8"))
+    assert "admin_button_hide" not in parsed_without_access["server"]
+    assert parsed_without_access["access"]["admin_button_hide"] is True
