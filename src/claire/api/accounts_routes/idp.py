@@ -608,7 +608,7 @@ def _render_admin_idp_section_html(*, rauthy_gate: Mapping[str, Any] | None = No
         )
         close_hidden = "" if is_open else " hidden"
         admin_url = str(rauthy_gate.get("admin_url") or "")
-        launch_attrs = f' href="{escape(admin_url, quote=True)}"' if is_open and admin_url else " hidden"
+        launch_attrs = f' href="{escape(admin_url)}"' if is_open and admin_url else " hidden"
         gate_actions = console_actions(
             f'<button type="button" class="pref-btn pref-btn-accent" id="admin-rauthy-gate-open">{escape(t("console.admin.rauthy_gate.open"))}</button>'
             f'<a class="pref-btn" id="admin-rauthy-gate-launch"{launch_attrs} target="_blank" rel="noopener noreferrer">{escape(t("console.admin.rauthy_gate.launch"))}</a>'

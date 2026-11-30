@@ -198,6 +198,11 @@ def test_rauthy_admin_gate_access_handoff_and_jit_revocation(gate_env: Any) -> N
     fresh_admin = _session(settings, 1)
     assert client.request("POST", "/api/admin/rauthy-gate/open", session=fresh_admin, same_origin=False).status_code == 403
 
+    # Verify GET /admin/idp renders cleanly while the gate is closed.
+    closed_page = client.request("GET", "/admin/idp", session=fresh_admin)
+    assert closed_page.status_code == 200
+    assert 'id="admin-rauthy-gate-launch" hidden' in closed_page.text
+
     # e. Opening the gate grants JIT rauthy_admin role and returns a one-time handoff URL.
     opened = client.request("POST", "/api/admin/rauthy-gate/open", session=fresh_admin)
     assert opened.status_code == 200
@@ -210,6 +215,11 @@ def test_rauthy_admin_gate_access_handoff_and_jit_revocation(gate_env: Any) -> N
     status_open = client.request("GET", "/api/admin/rauthy-gate", session=fresh_admin)
     assert status_open.status_code == 200 and status_open.json()["open"] is True
     assert status_open.json()["admin_url"] == f"{RAUTHY_PUBLIC_BASE}/auth/v1/admin"
+
+    # Verify GET /admin/idp renders cleanly while the gate is open.
+    open_page = client.request("GET", "/admin/idp", session=fresh_admin)
+    assert open_page.status_code == 200
+    assert f'id="admin-rauthy-gate-launch" href="{RAUTHY_PUBLIC_BASE}/auth/v1/admin"' in open_page.text
 
     # f. Redeeming the handoff token sets the HTTP-only gate cookie and redirects to /auth/v1/admin.
     token = opened_body["enter_url"].split("?token=", 1)[1]

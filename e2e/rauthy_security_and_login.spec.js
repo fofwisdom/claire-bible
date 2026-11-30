@@ -350,6 +350,13 @@ test.describe.serial('Rauthy direct login redirect and security authentication U
       await expect(page.locator('#admin-rauthy-gate-close')).toBeVisible();
       expect(mockUserRoles).toContain('rauthy_admin');
 
+      const reloadResp = await page.reload({ waitUntil: 'domcontentloaded' });
+      expect(reloadResp.status()).toBe(200);
+      await expect(gateCard.locator('[data-rauthy-gate-field="status"] .pref-pill[data-tone="ok"]')).toBeVisible();
+      await expect(launchLink).toBeVisible();
+      await expect(launchLink).toHaveAttribute('href', `${mockRauthyOrigin}/auth/v1/admin`);
+      await expect(page.locator('#admin-rauthy-gate-close')).toBeVisible();
+
       await page.locator('#admin-rauthy-gate-close').click();
       await expect(page.locator('#admin-rauthy-gate-result')).toHaveAttribute('data-state', 'ok');
       await expect(gateCard.locator('[data-rauthy-gate-field="status"] .pref-pill[data-tone="neutral"]')).toBeVisible();
