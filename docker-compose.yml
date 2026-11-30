@@ -48,6 +48,7 @@ services:
       CLAIRE_INJECT_HOST: "0.0.0.0"
       CLAIRE_INJECT_PORT: "${CB_API_PORT:?CB_API_PORT is required}"
       CLAIRE_EDGE_LISTENER: "1"
+      CLAIRE_RAUTHY_INTERNAL_URL: "http://rauthy:8080"
     command: ["claire", "serve-api"]
     healthcheck:
       test: ["CMD", "claire", "liveness"]

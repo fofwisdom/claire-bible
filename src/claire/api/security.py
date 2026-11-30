@@ -2135,15 +2135,18 @@ class AuthenticationMiddleware:
         if resource_verifier is not None:
             self._resource_verifier: ResourceServerVerifier | None = resource_verifier
         elif config.oauth_issuer:
+            from ..accounts.rauthy_ops import resolve_rauthy_internal_backchannel_url
             from .resource_server import ResourceServerVerifier
 
             origin = config.public_origin.rstrip("/")
+            internal_base_url = resolve_rauthy_internal_backchannel_url(config.data_dir, config.oauth_issuer)
             self._resource_verifier = ResourceServerVerifier(
                 issuer=config.oauth_issuer,
                 expected_audiences=frozenset({f"{origin}/mcp", origin}),
                 environment=config.environment,
                 jwks_uri=config.oauth_jwks_uri,
                 require_at_jwt_typ=config.oauth_require_at_jwt_typ,
+                internal_base_url=internal_base_url,
             )
         else:
             self._resource_verifier = None

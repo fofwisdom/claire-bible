@@ -143,7 +143,7 @@ async def _check_account_locked(ctx: AccountsContext, account_id: int, trigger: 
     if entry is None:
         # The IdP entry of the grant is not in the list now. Claire cannot ask the IdP; the account stays as it is.
         return await asyncio.to_thread(_record, "error:no_idp_entry")
-    client = get_auth_client(entry)
+    client = get_auth_client(entry, data_dir=ctx.data_dir or ctx.auth_db_file.parent.parent)
 
     def _store(new_token: str) -> None:
         # The new refresh token must not be lost: the IdP can refuse the old one from now (XM3). A database error gets two more tries.

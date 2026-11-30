@@ -25,6 +25,7 @@ import sqlite3
 import threading
 import time
 from collections.abc import Mapping
+from pathlib import Path
 from typing import Any
 from urllib.parse import quote, unquote, urlencode, urlsplit, urlunsplit
 
@@ -34,6 +35,7 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse, RedirectResponse, Response
 from starlette.routing import Route
 
+from ...accounts import rauthy_ops
 from ...accounts.invites import (
     InviteInactiveError,
     InviteNotFoundError,
@@ -252,9 +254,9 @@ _OIDC_CLIENTS: dict[str, tuple[tuple[Any, ...], OidcClient]] = {}
 _OIDC_CLIENTS_LOCK = threading.Lock()
 
 
-def _client_cache_key(provider: IdpProviderMeta) -> tuple[Any, ...]:
+def _client_cache_key(provider: IdpProviderMeta, internal_base_url: str | None = None) -> tuple[Any, ...]:
     secret_hash = hashlib.sha256((provider.client_secret or "").encode("utf-8")).hexdigest()
-    return (provider.type, provider.display_name, provider.client_id, provider.enabled, provider.allow_signup, provider.issuer, provider.scopes, provider.hosted_domain, provider.tenant_id, secret_hash)
+    return (provider.type, provider.display_name, provider.client_id, provider.enabled, provider.allow_signup, provider.issuer, provider.scopes, provider.hosted_domain, provider.tenant_id, secret_hash, internal_base_url)
 
 
 def forget_auth_client(entry_id: str) -> None:
@@ -263,15 +265,16 @@ def forget_auth_client(entry_id: str) -> None:
         _OIDC_CLIENTS.pop(entry_id, None)
 
 
-def get_auth_client(provider: IdpProviderMeta) -> OidcClient | GitHubAdapter:
+def get_auth_client(provider: IdpProviderMeta, *, data_dir: Path | None = None) -> OidcClient | GitHubAdapter:
     if provider.type == "github":
         return GitHubAdapter(provider, client_secret=provider.client_secret or "")
-    key = _client_cache_key(provider)
+    internal_base_url = rauthy_ops.resolve_rauthy_internal_backchannel_url(data_dir, provider.issuer)
+    key = _client_cache_key(provider, internal_base_url)
     with _OIDC_CLIENTS_LOCK:
         cached = _OIDC_CLIENTS.get(provider.id)
         if cached is not None and cached[0] == key:
             return cached[1]
-        client = OidcClient(provider, client_secret=provider.client_secret or "")
+        client = OidcClient(provider, client_secret=provider.client_secret or "", internal_base_url=internal_base_url)
         _OIDC_CLIENTS[provider.id] = (key, client)
         return client
 
@@ -694,7 +697,7 @@ async def rp_logout_url(ctx: AccountsContext, session_token: str, *, origin: str
     provider = await asyncio.to_thread(find_provider, ctx, record.provider_id, include_secrets=True)
     if provider is None or not provider.enabled or provider.type != "oidc":
         return None
-    client = get_auth_client(provider)
+    client = get_auth_client(provider, data_dir=ctx.data_dir or ctx.auth_db_file.parent.parent)
     if isinstance(client, GitHubAdapter):
         return None
     try:
@@ -779,7 +782,7 @@ def routes(ctx: AccountsContext) -> list[Route]:
         nonce = secrets.token_urlsafe(32)
         cookie_key = secrets.token_urlsafe(32)
         redirect_uri = callback_url(request, ctx, provider.id)
-        client = get_auth_client(provider)
+        client = get_auth_client(provider, data_dir=ctx.data_dir or ctx.auth_db_file.parent.parent)
         if isinstance(client, GitHubAdapter):
             auth_url = client.create_authorization_url(redirect_uri=redirect_uri, state=state)
         else:
@@ -1023,7 +1026,7 @@ def routes(ctx: AccountsContext) -> list[Route]:
                 return _fail(400, "invalid_callback_parameters", "auth.idp.error.session", next_step=next_step)
 
             redirect_uri = callback_url(request, ctx, provider.id)
-            client = get_auth_client(provider)
+            client = get_auth_client(provider, data_dir=ctx.data_dir or ctx.auth_db_file.parent.parent)
 
             # The ID token of this sign-in: the `id_token_hint` of a later RP-initiated logout. GitHub has none.
             id_token = ""
@@ -1722,7 +1725,7 @@ def routes(ctx: AccountsContext) -> list[Route]:
         logout_token = form.get("logout_token")
         if not isinstance(logout_token, str) or not logout_token or len(logout_token) > LOGOUT_TOKEN_MAX_LENGTH:
             return _invalid()
-        client = get_auth_client(provider)
+        client = get_auth_client(provider, data_dir=ctx.data_dir or ctx.auth_db_file.parent.parent)
         if isinstance(client, GitHubAdapter):
             return _invalid()
         try:

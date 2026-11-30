@@ -571,3 +571,89 @@ def test_bootstrap_rauthy_oidc_compatible_export(tmp_path: Path):
         assert "CLAIRE_AUTH_OIDC_ONLY=1" in env_file.read_text(encoding="utf-8")
     finally:
         fake_client.close()
+
+
+def test_resolve_rauthy_internal_backchannel_url_matches_bootstrap_host(tmp_path: Path, monkeypatch):
+    data_dir = tmp_path / "data"
+    _write_bootstrap_files(data_dir)
+    monkeypatch.delenv("CLAIRE_RAUTHY_INTERNAL_URL", raising=False)
+    assert rauthy_ops.resolve_rauthy_internal_backchannel_url(data_dir, "https://auth.claire.org/auth/v1") is None
+
+    monkeypatch.setenv("CLAIRE_RAUTHY_INTERNAL_URL", "http://rauthy:8080/auth/v1")
+    assert rauthy_ops.resolve_rauthy_internal_backchannel_url(data_dir, "https://auth.claire.org/auth/v1") == "http://rauthy:8080"
+    assert rauthy_ops.resolve_rauthy_internal_backchannel_url(data_dir, "https://accounts.google.com") is None
+    assert rauthy_ops.resolve_rauthy_internal_backchannel_url(None, "https://auth.claire.org/auth/v1") is None
+
+
+def test_oidc_client_and_resource_verifier_use_internal_backchannel():
+    import asyncio
+    from claire.api.oidc import OidcClient
+    from claire.api.resource_server import ResourceServerVerifier
+
+    seen_urls: list[str] = []
+    public_issuer = "https://auth.claire.org/auth/v1"
+
+    def _handler(request: httpx.Request) -> httpx.Response:
+        seen_urls.append(str(request.url))
+        if request.url.path == "/auth/v1/.well-known/openid-configuration":
+            return httpx.Response(
+                200,
+                json={
+                    "issuer": public_issuer,
+                    "authorization_endpoint": f"{public_issuer}/oidc/authorize",
+                    "token_endpoint": f"{public_issuer}/oidc/token",
+                    "jwks_uri": f"{public_issuer}/oidc/certs",
+                },
+            )
+        if request.url.path == "/auth/v1/oidc/certs":
+            return httpx.Response(200, json={"keys": []})
+        if request.url.path == "/auth/v1/oidc/token":
+            return httpx.Response(200, json={"access_token": "at", "id_token": "idt"})
+        return httpx.Response(404, json={"error": "not_found"})
+
+    async def _run() -> None:
+        async with httpx.AsyncClient(transport=httpx.MockTransport(_handler)) as async_client:
+            provider = auth_db.IdpProviderMeta(
+                id="rauthy",
+                type="oidc",
+                display_name="Rauthy",
+                client_id="claire",
+                enabled=True,
+                allow_signup=True,
+                issuer=public_issuer,
+            )
+            oidc = OidcClient(provider, client_secret="sec", http_client=async_client, internal_base_url="http://rauthy:8080")
+            auth_url = await oidc.create_authorization_url(
+                redirect_uri="https://claire.org/auth/oidc/rauthy/callback",
+                state="st1",
+                nonce="nc1",
+                code_challenge="ch1",
+            )
+            assert auth_url.startswith(f"{public_issuer}/oidc/authorize?")
+            jwks = await oidc.get_jwks()
+            assert jwks == {"keys": []}
+            tok = await oidc.exchange_code(
+                code="code1",
+                redirect_uri="https://claire.org/auth/oidc/rauthy/callback",
+                code_verifier="ver1",
+            )
+            assert tok["access_token"] == "at"
+
+            verifier = ResourceServerVerifier(
+                issuer=public_issuer,
+                expected_audiences={"https://claire.org/mcp"},
+                environment="production",
+                http_client=async_client,
+                internal_base_url="http://rauthy:8080",
+            )
+            r_jwks = await verifier.get_jwks()
+            assert r_jwks == {"keys": []}
+
+    asyncio.run(_run())
+    assert seen_urls == [
+        "http://rauthy:8080/auth/v1/.well-known/openid-configuration",
+        "http://rauthy:8080/auth/v1/oidc/certs",
+        "http://rauthy:8080/auth/v1/oidc/token",
+        "http://rauthy:8080/auth/v1/.well-known/openid-configuration",
+        "http://rauthy:8080/auth/v1/oidc/certs",
+    ]

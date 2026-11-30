@@ -12,7 +12,7 @@ import time
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlsplit
+from urllib.parse import urlsplit, urlunsplit
 
 import httpx
 
@@ -112,6 +112,46 @@ def load_rauthy_ops_credentials(data_dir: Path) -> tuple[str, str] | None:
     if not key_name or not key_secret:
         return None
     return (key_name, key_secret)
+
+
+def resolve_rauthy_internal_backchannel_url(data_dir: Path | None, issuer: str | None) -> str | None:
+    """Return the container-internal Rauthy URL when `issuer` matches the co-located Rauthy public host."""
+    raw_internal = os.environ.get("CLAIRE_RAUTHY_INTERNAL_URL", "").strip()
+    if not raw_internal or raw_internal.lower() in {"0", "off", "false", "none"} or data_dir is None:
+        return None
+    clean_issuer = str(issuer or "").strip()
+    if not clean_issuer:
+        return None
+    try:
+        meta = _load_bootstrap_meta(Path(data_dir))
+    except RauthyOpsError:
+        return None
+    pub_url = str(meta.get("pub_url") or "").strip()
+    if not pub_url:
+        return None
+    pub_parsed = urlsplit(pub_url if "://" in pub_url else f"https://{pub_url}")
+    iss_parsed = urlsplit(clean_issuer)
+    pub_host = (pub_parsed.hostname or "").strip().lower().rstrip(".")
+    iss_host = (iss_parsed.hostname or "").strip().lower().rstrip(".")
+    if not pub_host or iss_host != pub_host:
+        return None
+    if pub_parsed.port is not None:
+        iss_port = iss_parsed.port or (443 if iss_parsed.scheme == "https" else 80)
+        if iss_port != pub_parsed.port:
+            return None
+    return _normalize_rauthy_base_url(raw_internal) or None
+
+
+def rewrite_backchannel_url(url: str, *, public_issuer: str, internal_base_url: str | None) -> str:
+    """Rewrite a public Rauthy URL origin to the Docker-internal origin for backchannel requests."""
+    if not internal_base_url or not public_issuer:
+        return url
+    target = urlsplit(url)
+    pub = urlsplit(public_issuer)
+    internal = urlsplit(internal_base_url)
+    if target.scheme == pub.scheme and target.netloc.lower() == pub.netloc.lower() and internal.scheme and internal.netloc:
+        return urlunsplit((internal.scheme, internal.netloc, target.path, target.query, target.fragment))
+    return url
 
 
 def scrub_rauthy_plaintext_passwords(data_dir: Path) -> None:

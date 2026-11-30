@@ -23,6 +23,7 @@ from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric import ec, padding, rsa, utils
 import httpx
 
+from ..accounts.rauthy_ops import rewrite_backchannel_url
 from ..store.auth_db import IdpProviderMeta
 
 log = logging.getLogger("claire.api.oidc")
@@ -188,22 +189,28 @@ class OidcClient:
         provider: IdpProviderMeta,
         client_secret: str,
         http_client: httpx.AsyncClient | None = None,
+        internal_base_url: str | None = None,
     ) -> None:
         self.provider = provider
         self.client_secret = client_secret or provider.client_secret or ""
         self._http_client = http_client
+        self._internal_base_url = (internal_base_url or "").strip().rstrip("/") or None
         self._discovery_doc: dict[str, Any] | None = None
         self._discovery_expires_at: float = 0.0
         self._jwks: dict[str, Any] | None = None
         self._jwks_expires_at: float = 0.0
         self._jwks_forced_at: float = 0.0
 
+    def _backchannel_url(self, url: str) -> str:
+        return rewrite_backchannel_url(url, public_issuer=self.provider.issuer, internal_base_url=self._internal_base_url)
+
     async def _get(self, url: str, headers: dict[str, str] | None = None) -> httpx.Response:
         """Execute an HTTP GET request using the configured client or a transient client."""
+        target_url = self._backchannel_url(url)
         if self._http_client is not None:
-            return await self._http_client.get(url, headers=headers)
+            return await self._http_client.get(target_url, headers=headers)
         async with httpx.AsyncClient(timeout=10.0) as client:
-            return await client.get(url, headers=headers)
+            return await client.get(target_url, headers=headers)
 
     async def _post(
         self,
@@ -212,10 +219,11 @@ class OidcClient:
         headers: dict[str, str] | None = None,
     ) -> httpx.Response:
         """Execute an HTTP POST request using the configured client or a transient client."""
+        target_url = self._backchannel_url(url)
         if self._http_client is not None:
-            return await self._http_client.post(url, data=data, headers=headers)
+            return await self._http_client.post(target_url, data=data, headers=headers)
         async with httpx.AsyncClient(timeout=10.0) as client:
-            return await client.post(url, data=data, headers=headers)
+            return await client.post(target_url, data=data, headers=headers)
 
     async def get_discovery_doc(self) -> dict[str, Any]:
         """Fetch and cache the OpenID provider configuration document."""

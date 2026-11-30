@@ -10,7 +10,16 @@ self.addEventListener('activate', (event) => {
 });
 
 self.addEventListener('fetch', (event) => {
-  event.respondWith(fetch(event.request));
+  // Let the browser handle navigations, manual redirects, and auth/OAuth paths natively so OIDC callbacks and 302/303 redirects never fail with ERR_FAILED.
+  const req = event.request;
+  if (req.mode === 'navigate' || req.redirect === 'manual') return;
+  try {
+    const url = new URL(req.url);
+    if (url.origin !== self.location.origin || url.pathname.startsWith('/auth/') || url.pathname.startsWith('/oauth/')) return;
+  } catch (_) {
+    return;
+  }
+  event.respondWith(fetch(req));
 });
 
 const NOTIFY_ICON = '/icon?p=android-chrome-192x192.png';

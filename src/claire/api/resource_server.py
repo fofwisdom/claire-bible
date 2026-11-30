@@ -15,6 +15,7 @@ import httpx
 from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives.asymmetric import ed25519
 
+from ..accounts.rauthy_ops import rewrite_backchannel_url
 from .oidc import (
     JWKS_FORCED_REFRESH_INTERVAL,
     OidcVerificationError,
@@ -139,6 +140,7 @@ class ResourceServerVerifier:
         jwks_uri: str = "",
         require_at_jwt_typ: bool = True,
         http_client: httpx.AsyncClient | None = None,
+        internal_base_url: str | None = None,
     ) -> None:
         self.issuer = validate_oauth_url(issuer, environment=environment, label="oauth_issuer")
         self.environment: Literal["development", "production"] = environment
@@ -148,6 +150,7 @@ class ResourceServerVerifier:
             raise ValueError("expected_audiences must not be empty")
         self.require_at_jwt_typ = bool(require_at_jwt_typ)
         self._http_client = http_client
+        self._internal_base_url = (internal_base_url or "").strip().rstrip("/") or None
         self._discovery_doc: dict[str, Any] | None = None
         self._discovery_expires_at: float = 0.0
         self._jwks_doc: dict[str, Any] | None = None
@@ -161,10 +164,11 @@ class ResourceServerVerifier:
         return self._lock
 
     async def _http_get(self, url: str) -> httpx.Response:
+        target_url = rewrite_backchannel_url(url, public_issuer=self.issuer, internal_base_url=self._internal_base_url)
         if self._http_client is not None:
-            return await self._http_client.get(url, headers={"Accept": "application/json"})
+            return await self._http_client.get(target_url, headers={"Accept": "application/json"})
         async with httpx.AsyncClient(timeout=10.0, follow_redirects=False) as client:
-            return await client.get(url, headers={"Accept": "application/json"})
+            return await client.get(target_url, headers={"Accept": "application/json"})
 
     async def get_discovery_doc(self) -> dict[str, Any]:
         """Fetch and validate OIDC/OAuth authorization server metadata to resolve `jwks_uri`."""

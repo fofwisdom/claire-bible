@@ -201,6 +201,8 @@ def test_m1_service_worker_contract(tmp_path: Path):
     assert "skipWaiting" in content
     assert "clients.claim()" in content
     assert "fetch" in content
+    assert "navigate" in content
+    assert "/auth/" in content
 
     # Test HEAD
     res_head = client.head("/sw.js")
