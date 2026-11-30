@@ -133,8 +133,9 @@
 * **사용법**: `./cb-manuscript auth-cutover [--admin-email <email>] [--emails-json <path>] [--dry-run] [--rotate-secret]`
 * **동작 (Fail-Closed)**:
   * 컨테이너 내부 `claire internal-auth-cutover --rauthy-url http://rauthy:8080 --scrub-secrets --json`을 호출한다.
-  * 관리자 이메일(`bootstrap-pending@claire.invalid` 대체)과 `--emails-json`(`{"username": "email"}`)을 반영해 활성 계정의 `account_emails` 및 Rauthy 사용자/신원을 프로비저닝한다(각 계정에 개별 24자 비밀번호 발급).
-  * `active` 상태 계정 중 `account_emails` 또는 `account_identities`가 하나라도 비어 있으면 `cutover_ready: false`와 `pending_accounts`를 출력하고 비정상 종료하며 `.env`를 변경하지 않는다.
+  * 저장된 이메일이 없는 활성 계정은 기본적으로 ActivityPub 핸들 양식 `<username>@<public_host>`(IP 전용 dev 호스트는 `<username>@claire.local`)로 일괄 기입한다(`src/claire/accounts/rauthy_ops.py::_derive_activitypub_handle_email`, `--no-auto-handle-emails`로 비활성화 가능). 선택적 `--admin-email`·`--emails-json`(`{"username": "email"}`) 덮어쓰기도 지원하며, 전환 후 웹 `/admin/accounts` 또는 `/account/profile`에서 수정할 수 있다.
+  * 관리자 이메일(`bootstrap-pending@claire.invalid` 대체)과 각 활성 계정의 `account_emails` 및 Rauthy 사용자/신원을 프로비저닝한다(각 계정에 개별 24자 비밀번호 발급).
+  * `active` 상태 계정 중 `account_emails` 또는 `account_identities`가 하나라도 비어 있으면(예: `--no-auto-handle-emails` 사용 시) `cutover_ready: false`와 `pending_accounts`를 출력하고 비정상 종료하며 `.env`를 변경하지 않는다.
   * 보류 계정이 0건일 때만 부트스트랩 평문 비밀번호를 스크럽하고, `admin_audit("auth.cutover")`를 기록하며, `.env`에 `CLAIRE_OAUTH_ISSUER`·`CLAIRE_AUTH_OIDC_ONLY=1`을 기록하고 `api`를 재기동한 뒤 발급된 자격증명을 1회 출력한다.
 
 #### `update`

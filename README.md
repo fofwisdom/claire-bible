@@ -107,7 +107,7 @@ AI 코딩 에이전트(Antigravity, Claude Code, Cursor, CI/CD 러너)가 대화
 # [기존 로컬 인증 서버 무중단 전환 (업그레이드 시)]
 ./cb-manuscript update             # 기존 로그인을 유지한 채 Rauthy 준비 및 전환 대기 안내
 # 외부 리버스 프록시에 auth.<domain>:443 -> CB_API_BIND:CB_API_PORT 연결 후:
-./cb-manuscript auth-cutover --admin-email admin@example.com --emails-json emails.json
+./cb-manuscript auth-cutover       # 이메일 미설정 계정을 <username>@<domain> 핸들 양식으로 일괄 기입하여 전환 (--admin-email / --emails-json 선택 덮어쓰기 가능, 전환 후 웹 /admin/accounts 또는 /account/profile 수정 가능)
 
 # [운영 및 유지보수]
 ./cb-manuscript status             # 컨테이너 구동 현황 확인

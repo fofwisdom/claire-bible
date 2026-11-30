@@ -12,6 +12,7 @@ import time
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 import httpx
 
@@ -22,6 +23,7 @@ from ..store import db as dbm
 from ..store.secrets import get_secret_service
 
 BOOTSTRAP_PENDING_EMAIL = "bootstrap-pending@claire.invalid"
+HANDLE_FALLBACK_DOMAIN = "claire.local"
 DEFAULT_RAUTHY_INTERNAL_URL = "http://rauthy:8080"
 DEFAULT_RAUTHY_PROVIDER_ID = "rauthy"
 DEFAULT_RAUTHY_CLIENT_ID = "claire"
@@ -648,6 +650,49 @@ def _pending_account_entry(acct: accounts_store.Account, *, missing_email: bool,
     }
 
 
+def _derive_activitypub_handle_email(username: str | None, *, public_url: str) -> str | None:
+    """Derive a default handle email (<username>@<host>) from an existing account username."""
+    clean_user = str(username or "").strip().lower()
+    if not clean_user:
+        return None
+    raw_url = public_url.strip()
+    parsed = urlsplit(raw_url if "://" in raw_url else f"https://{raw_url}")
+    host = (parsed.hostname or "").strip().lower().rstrip(".")
+    if host:
+        try:
+            return auth_db.normalize_and_validate_email(f"{clean_user}@{host}", allow_example_domains=True)
+        except auth_db.EmailValidationError:
+            pass
+    try:
+        return auth_db.normalize_and_validate_email(f"{clean_user}@{HANDLE_FALLBACK_DOMAIN}", allow_example_domains=True)
+    except auth_db.EmailValidationError:
+        return None
+
+
+def _resolve_cutover_target_email(
+    acct: accounts_store.Account,
+    *,
+    normalized_admin_email: str | None,
+    normalized_map: Mapping[str, str],
+    stored_rec: auth_db.AccountEmailRecord | None,
+    public_url: str,
+    auto_fill_handle_emails: bool,
+) -> tuple[str | None, bool]:
+    """Resolve the target email for cutover and report whether it came from an ActivityPub handle."""
+    uname_key = (acct.username or "").lower()
+    if acct.id == accounts_store.ADMIN_ACCOUNT_ID and normalized_admin_email:
+        return normalized_admin_email, False
+    if uname_key and uname_key in normalized_map:
+        return normalized_map[uname_key], False
+    if stored_rec is not None:
+        return stored_rec.email, False
+    if auto_fill_handle_emails:
+        derived = _derive_activitypub_handle_email(acct.username, public_url=public_url)
+        if derived is not None:
+            return derived, True
+    return None, False
+
+
 def cutover_existing_server(
     *,
     data_dir: Path,
@@ -656,6 +701,7 @@ def cutover_existing_server(
     public_url: str,
     admin_email: str | None = None,
     emails_by_username: Mapping[str, str] | None = None,
+    auto_fill_handle_emails: bool = True,
     provider_id: str = DEFAULT_RAUTHY_PROVIDER_ID,
     client_id: str = DEFAULT_RAUTHY_CLIENT_ID,
     display_name: str = "Rauthy",
@@ -701,18 +747,20 @@ def cutover_existing_server(
             pending_accounts: list[dict[str, Any]] = []
             would_provision: list[dict[str, Any]] = []
             for acct in active_accounts:
-                uname_key = (acct.username or "").lower()
                 stored_rec = existing_emails.get(acct.id)
-                effective_email = normalized_admin_email if acct.id == accounts_store.ADMIN_ACCOUNT_ID and normalized_admin_email else None
-                if effective_email is None and uname_key in normalized_map:
-                    effective_email = normalized_map[uname_key]
-                if effective_email is None and stored_rec is not None:
-                    effective_email = stored_rec.email
+                effective_email, derived_from_handle = _resolve_cutover_target_email(
+                    acct,
+                    normalized_admin_email=normalized_admin_email,
+                    normalized_map=normalized_map,
+                    stored_rec=stored_rec,
+                    public_url=clean_public_url,
+                    auto_fill_handle_emails=auto_fill_handle_emails,
+                )
                 has_identity = _has_provider_identity(identities_by_account[acct.id], provider_id=provider_id)
                 if effective_email is None:
                     pending_accounts.append(_pending_account_entry(acct, missing_email=True, missing_identity=not has_identity))
                 elif not has_identity:
-                    would_provision.append({"account_id": acct.id, "username": acct.username, "email": effective_email})
+                    would_provision.append({"account_id": acct.id, "username": acct.username, "email": effective_email, "derived_from_handle": derived_from_handle})
             return {
                 "cutover_ready": len(pending_accounts) == 0,
                 "dry_run": True,
@@ -752,26 +800,32 @@ def cutover_existing_server(
                 uname_key = (acct.username or "").lower()
                 stored_rec = existing_emails.get(acct.id)
                 is_admin = acct.id == accounts_store.ADMIN_ACCOUNT_ID
-                if is_admin:
-                    target_email = normalized_admin_email or (normalized_map.get(uname_key) if uname_key else None) or (stored_rec.email if stored_rec else None)
-                else:
-                    target_email = (normalized_map.get(uname_key) if uname_key else None) or (stored_rec.email if stored_rec else None)
+                target_email, derived_from_handle = _resolve_cutover_target_email(
+                    acct,
+                    normalized_admin_email=normalized_admin_email,
+                    normalized_map=normalized_map,
+                    stored_rec=stored_rec,
+                    public_url=clean_public_url,
+                    auto_fill_handle_emails=auto_fill_handle_emails,
+                )
 
                 idents = identities_by_account[acct.id]
                 has_identity = _has_provider_identity(idents, provider_id=provider_id, issuer=issuer)
 
                 if has_identity:
-                    explicit_email = normalized_admin_email if is_admin else (normalized_map.get(uname_key) if uname_key else None)
-                    if explicit_email and (stored_rec is None or stored_rec.email != explicit_email):
+                    explicit_email = (normalized_admin_email or (normalized_map.get(uname_key) if uname_key else None)) if is_admin else (normalized_map.get(uname_key) if uname_key else None)
+                    sync_email = explicit_email if explicit_email else (target_email if stored_rec is None else None)
+                    sync_is_derived = False if explicit_email else derived_from_handle
+                    if sync_email and (stored_rec is None or stored_rec.email != sync_email):
                         synced = sync_account_email_to_rauthy(
                             data_dir=data_dir,
                             auth_conn=auth_conn,
                             account_id=acct.id,
-                            new_email=explicit_email,
+                            new_email=sync_email,
                             rauthy_internal_url=clean_rauthy_url,
                             http_client=http_client,
                         )
-                        auth_db.set_account_email(auth_conn, acct.id, explicit_email, source="cutover", rauthy_synced=synced)
+                        auth_db.set_account_email(auth_conn, acct.id, sync_email, source="cutover", rauthy_synced=synced, allow_example_domains=sync_is_derived)
                     continue
 
                 if target_email is None:
@@ -800,7 +854,7 @@ def cutover_existing_server(
                 users = [u for u in users if str(u.get("id") or "") != str(updated_user["id"])]
                 users.append(updated_user)
 
-                auth_db.set_account_email(auth_conn, acct.id, target_email, source="cutover", rauthy_synced=True)
+                auth_db.set_account_email(auth_conn, acct.id, target_email, source="cutover", rauthy_synced=True, allow_example_domains=derived_from_handle)
                 _ensure_identity_linked(auth_conn, issuer=issuer, sub=str(updated_user["id"]), account_id=acct.id, provider_id=provider_id)
                 issued_credentials.append({"username": acct.username, "email": target_email, "password": new_password})
 

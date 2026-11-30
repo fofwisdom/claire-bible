@@ -371,18 +371,19 @@ def test_cli_internal_auth_cutover_and_status_lifecycle(tmp_path: Path, monkeypa
         assert status_before["unlinked_count"] == 3
         assert status_before["cutover_pending"] is True
 
-        # 1b. Dry-run reports pending accounts without mutating auth.db or Rauthy.
+        # 1b. Strict dry-run (--no-auto-handle-emails) reports pending accounts without mutating auth.db or Rauthy.
         partial_emails = tmp_path / "partial.json"
         partial_emails.write_text(json.dumps({"alice": "alice@claire.org"}), encoding="utf-8")
-        assert cli.main(["internal-auth-cutover", "--admin-email", "owner@claire.org", "--emails-json", str(partial_emails), "--dry-run", "--json"]) == 1
+        assert cli.main(["internal-auth-cutover", "--admin-email", "owner@claire.org", "--emails-json", str(partial_emails), "--no-auto-handle-emails", "--dry-run", "--json"]) == 1
         dry_out = json.loads(capsys.readouterr().out)["data"]
         assert dry_out["dry_run"] is True
         assert dry_out["cutover_ready"] is False
         assert [p["username"] for p in dry_out["pending_accounts"]] == ["bob"]
         assert [w["username"] for w in dry_out["would_provision"]] == ["owner_one", "alice"]
+        assert [w["derived_from_handle"] for w in dry_out["would_provision"]] == [False, False]
         assert len(backend.users) == 1
 
-        # 2. Partial cutover (missing bob's email) exits non-zero with cutover_ready=False and keeps bootstrap passwords.
+        # 2. Strict partial cutover (missing bob's email) exits non-zero with cutover_ready=False and keeps bootstrap passwords.
         rc_fail = cli.main(
             [
                 "internal-auth-cutover",
@@ -390,6 +391,7 @@ def test_cli_internal_auth_cutover_and_status_lifecycle(tmp_path: Path, monkeypa
                 "owner@claire.org",
                 "--emails-json",
                 str(partial_emails),
+                "--no-auto-handle-emails",
                 "--scrub-secrets",
                 "--json",
             ]
@@ -440,6 +442,112 @@ def test_cli_internal_auth_cutover_and_status_lifecycle(tmp_path: Path, monkeypa
         assert status_after["cutover_pending"] is False
     finally:
         get_settings.cache_clear()
+
+
+def test_cli_internal_auth_cutover_autofills_activitypub_handle_emails(tmp_path: Path, monkeypatch, capsys):
+    data_dir = tmp_path / "data"
+    db_file = data_dir / "claire.db"
+    _write_bootstrap_files(data_dir)
+    backend = _FakeRauthyBackend()
+    backend.add_user(user_id="usr-admin-pending", email=rauthy_ops.BOOTSTRAP_PENDING_EMAIL)
+
+    db_conn = dbm.connect(db_file)
+    dbm.init_db(db_conn)
+    try:
+        store = accounts_store.AccountStore(db_conn)
+        store.complete_setup(1, username="owner_one", display_name="Owner One")
+        accounts_store.create_member_account(db_conn, username="alice", display_name="Alice", db_path=db_file)
+        accounts_store.create_member_account(db_conn, username="bob", display_name="Bob", db_path=db_file)
+    finally:
+        db_conn.close()
+
+    monkeypatch.setenv("CLAIRE_DATA_DIR", str(data_dir))
+    monkeypatch.setenv("CLAIRE_DB_PATH", str(db_file))
+    monkeypatch.setenv("CLAIRE_FQDN", "claire.claire.org")
+    monkeypatch.setenv("CLAIRE_ENVIRONMENT", "production")
+    monkeypatch.setenv("CLAIRE_AUTH_OIDC_ONLY", "0")
+    monkeypatch.setenv("CLAIRE_OAUTH_ISSUER", "")
+    get_settings.cache_clear()
+    monkeypatch.setattr(rauthy_ops.httpx, "Client", lambda **_kwargs: backend.client())
+
+    try:
+        # Dry-run with zero flags derives ActivityPub handle-format emails without touching Rauthy.
+        assert cli.main(["internal-auth-cutover", "--dry-run", "--json"]) == 0
+        dry_out = json.loads(capsys.readouterr().out)["data"]
+        assert dry_out["cutover_ready"] is True
+        assert dry_out["pending_accounts"] == []
+        assert dry_out["would_provision"] == [
+            {"account_id": 1, "username": "owner_one", "email": "owner_one@claire.claire.org", "derived_from_handle": True},
+            {"account_id": 2, "username": "alice", "email": "alice@claire.claire.org", "derived_from_handle": True},
+            {"account_id": 3, "username": "bob", "email": "bob@claire.claire.org", "derived_from_handle": True},
+        ]
+        assert len(backend.users) == 1
+
+        # Zero-flag cutover fills all accounts from handle format, links identities, and scrubs plaintext secrets.
+        assert cli.main(["internal-auth-cutover", "--scrub-secrets", "--json"]) == 0
+        cut_out = json.loads(capsys.readouterr().out)["data"]
+        assert cut_out["cutover_ready"] is True
+        assert [(c["username"], c["email"]) for c in cut_out["issued_credentials"]] == [
+            ("owner_one", "owner_one@claire.claire.org"),
+            ("alice", "alice@claire.claire.org"),
+            ("bob", "bob@claire.claire.org"),
+        ]
+        passwords = [c["password"] for c in cut_out["issued_credentials"]]
+        assert len(set(passwords)) == 3
+        assert all(len(pw) == 24 for pw in passwords)
+        assert rauthy_ops.BOOTSTRAP_PENDING_EMAIL not in {u["email"] for u in backend.users}
+        assert "password_plain" not in (data_dir / "auth" / "rauthy" / "config.toml").read_text(encoding="utf-8")
+
+        auth_conn = auth_db.connect_auth_db(auth_db.auth_db_path(data_dir))
+        try:
+            emails = auth_db.list_account_emails(auth_conn)
+            assert {aid: rec.email for aid, rec in emails.items()} == {
+                1: "owner_one@claire.claire.org",
+                2: "alice@claire.claire.org",
+                3: "bob@claire.claire.org",
+            }
+            assert all(rec.source == "cutover" and rec.rauthy_synced for rec in emails.values())
+            for aid in (1, 2, 3):
+                assert auth_db.list_account_identities(auth_conn, account_id=aid)
+        finally:
+            auth_conn.close()
+    finally:
+        get_settings.cache_clear()
+
+
+def test_cutover_mixed_override_and_ip_fallback_handle_email(tmp_path: Path):
+    data_dir = tmp_path / "data"
+    db_file = data_dir / "claire.db"
+    _write_bootstrap_files(data_dir)
+    backend = _FakeRauthyBackend()
+    backend.add_user(user_id="usr-admin-pending", email=rauthy_ops.BOOTSTRAP_PENDING_EMAIL)
+
+    db_conn = dbm.connect(db_file)
+    dbm.init_db(db_conn)
+    try:
+        store = accounts_store.AccountStore(db_conn)
+        store.complete_setup(1, username="owner_one", display_name="Owner One")
+        accounts_store.create_member_account(db_conn, username="alice", display_name="Alice", db_path=db_file)
+    finally:
+        db_conn.close()
+
+    client = backend.client()
+    try:
+        dry = rauthy_ops.cutover_existing_server(
+            data_dir=data_dir,
+            db_file=db_file,
+            public_url="http://127.0.0.1:8081",
+            admin_email="explicit.owner@claire.org",
+            dry_run=True,
+            http_client=client,
+        )
+        assert dry["cutover_ready"] is True
+        assert dry["would_provision"] == [
+            {"account_id": 1, "username": "owner_one", "email": "explicit.owner@claire.org", "derived_from_handle": False},
+            {"account_id": 2, "username": "alice", "email": "alice@claire.local", "derived_from_handle": True},
+        ]
+    finally:
+        client.close()
 
 
 def test_bootstrap_rauthy_oidc_compatible_export(tmp_path: Path):

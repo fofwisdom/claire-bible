@@ -4331,7 +4331,7 @@ def command_update(runtime: Runtime, *, no_fetch: bool, wait_ingest: bool = Fals
             print("cb-manuscript: Auth cutover is pending for existing accounts:")
             print(f"  - active_accounts={auth_status.get('active_accounts', 0)}, missing_email={missing_cnt}, unlinked={unlinked_cnt}")
             print(f"  - Ensure your external reverse proxy forwards {runtime.rauthy_pub_url} to edge (see ops/edge/rauthy_vhost.conf.example).")
-            print("  - Run `./cb-manuscript auth-cutover` when ready to converge to CLAIRE_AUTH_OIDC_ONLY=1.")
+            print("  - Run `./cb-manuscript auth-cutover` to auto-fill missing emails in <username>@<domain> handle format (editable later in /admin/accounts) and converge to CLAIRE_AUTH_OIDC_ONLY=1.")
         _record_success(
             runtime,
             action="update",
@@ -4669,7 +4669,7 @@ def command_auth_cutover(
                 print(f"  - {item.get('username') or item.get('account_id')}: {item.get('reason') or 'pending'}", file=sys.stderr)
             else:
                 print(f"  - {item}", file=sys.stderr)
-        print("Provide missing emails via --admin-email / --emails-json or Web UI (/admin/accounts) and re-run `./cb-manuscript auth-cutover`.", file=sys.stderr)
+        print("Check active account usernames or pass optional --admin-email / --emails-json overrides (editable later in /admin/accounts) and re-run `./cb-manuscript auth-cutover`.", file=sys.stderr)
         return result.returncode or 1
 
     if result.returncode != 0:
@@ -4682,6 +4682,10 @@ def command_auth_cutover(
     issued = payload.get("issued_credentials") or []
     if dry_run:
         print(f"auth-cutover dry-run: cutover_ready={payload.get('cutover_ready', True)} issuer={issuer}")
+        for item in payload.get("would_provision") or []:
+            if isinstance(item, Mapping):
+                note = " (derived from handle)" if item.get("derived_from_handle") else ""
+                print(f"  - would provision username={item.get('username') or ''} email={item.get('email') or ''}{note}")
         return 0
 
     if payload.get("cutover_ready") is not True:
@@ -5418,8 +5422,8 @@ def build_parser() -> argparse.ArgumentParser:
     )
     auth_cutover.add_argument("--rauthy-url", default="", help="Base URL of Rauthy (defaults to internal http://rauthy:8080).")
     auth_cutover.add_argument("--public-url", default="", help="Claire public origin (defaults to normalized CLAIRE_FQDN origin).")
-    auth_cutover.add_argument("--admin-email", default="", help="Admin email address if not already set.")
-    auth_cutover.add_argument("--emails-json", default="", help="Path to JSON mapping username -> email for active accounts.")
+    auth_cutover.add_argument("--admin-email", default="", help="Optional override email for the admin account (defaults to saved email or <username>@<domain>).")
+    auth_cutover.add_argument("--emails-json", default="", help="Optional path to JSON mapping username -> email overrides for active accounts.")
     auth_cutover.add_argument("--provider-id", default="rauthy", help="Claire IdP provider entry ID (default: rauthy).")
     auth_cutover.add_argument("--client-id", default="claire", help="Rauthy OIDC client ID (default: claire).")
     auth_cutover.add_argument("--display-name", default="Rauthy", help="Claire login button display name (default: Rauthy).")

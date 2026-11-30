@@ -4861,6 +4861,7 @@ def cmd_internal_auth_cutover(args) -> int:
         public_url=public_url,
         admin_email=getattr(args, "admin_email", None),
         emails_by_username=emails_by_username,
+        auto_fill_handle_emails=not bool(getattr(args, "no_auto_handle_emails", False)),
         provider_id=str(getattr(args, "provider_id", None) or rauthy_ops.DEFAULT_RAUTHY_PROVIDER_ID),
         client_id=str(getattr(args, "client_id", None) or rauthy_ops.DEFAULT_RAUTHY_CLIENT_ID),
         display_name=str(getattr(args, "display_name", None) or "Rauthy"),
@@ -6662,8 +6663,9 @@ def build_parser() -> argparse.ArgumentParser:
     )
     piac.add_argument("--rauthy-url", default="http://rauthy:8080", help="internal Rauthy base URL (default: http://rauthy:8080)")
     piac.add_argument("--public-url", default=None, help="Claire public origin URL (defaults to settings.public_url)")
-    piac.add_argument("--admin-email", default=None, help="administrator email address (optional if already saved)")
-    piac.add_argument("--emails-json", default=None, help="JSON file mapping username to email address")
+    piac.add_argument("--admin-email", default=None, help="optional override email for the admin account")
+    piac.add_argument("--emails-json", default=None, help="optional JSON file mapping username to email address override")
+    piac.add_argument("--no-auto-handle-emails", action="store_true", help="disable default <username>@<host> handle-format email auto-fill for accounts without stored emails")
     piac.add_argument("--provider-id", default="rauthy", help="IdP entry ID (default: rauthy)")
     piac.add_argument("--client-id", default="claire", help="Rauthy OIDC client ID (default: claire)")
     piac.add_argument("--display-name", default="Rauthy", help="IdP display name (default: Rauthy)")
