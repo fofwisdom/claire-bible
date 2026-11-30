@@ -410,6 +410,7 @@ def test_route_policy_is_exact_method_path_matrix_with_explicit_head():
         "/api/auth/reauth/oidc/{id}/start",
         "/api/me/password",
         "/api/me/username",
+        "/api/me/email",
         "/api/me/mcp/clients",
         "/api/me/mcp/clients/approve",
     }
@@ -605,6 +606,7 @@ def test_route_policy_is_exact_method_path_matrix_with_explicit_head():
         ("POST", "/api/admin/laboratory/stt-hints"),
         ("POST", "/api/admin/server/legacy-hosts/sunset"),
         ("PATCH", "/api/admin/accounts"),
+        ("POST", "/api/admin/accounts/email"),
         ("GET", "/api/admin/usernames/retired"),
         ("HEAD", "/api/admin/usernames/retired"),
         ("POST", "/api/admin/usernames/release"),

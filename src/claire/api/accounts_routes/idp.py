@@ -84,6 +84,7 @@ from .common import (
 from . import idp_status
 from .console_ui import console_card, console_host
 from .console import ADMIN_SPEC_BY_SLUG, _render_console_section
+from .me import email_reason_text
 
 log = logging.getLogger("claire.api.idp")
 
@@ -723,13 +724,45 @@ def clear_signup_cookie(response: Response) -> None:
 _SIGNUP_FORM_HEADERS = {"Cache-Control": "no-store", "X-Robots-Tag": "noindex, nofollow", "Referrer-Policy": "same-origin"}
 
 
-def _signup_form(*, username: str, display_name: str, idp_name: str, identity_label: str, reserved_username: str | None = None, message: str | None = None, status_code: int = 200) -> Response:
+def _validated_payload_email(payload: Mapping[str, Any]) -> str | None:
+    """Validate an IdP-supplied email from a signup token, accepting example domains in tests while rejecting .invalid."""
+    raw = payload.get("email")
+    if not isinstance(raw, str) or not raw.strip():
+        return None
+    normalize_fn = getattr(auth_db, "normalize_and_validate_email", None)
+    if normalize_fn is None:
+        return None
+    try:
+        return str(normalize_fn(raw, allow_example_domains=True))
+    except ValueError:
+        return None
+
+
+def _signup_form(
+    *,
+    username: str,
+    display_name: str,
+    idp_name: str,
+    identity_label: str,
+    email: str = "",
+    show_email_field: bool = False,
+    reserved_username: str | None = None,
+    message: str | None = None,
+    status_code: int = 200,
+) -> Response:
     """The form that completes an IdP signup. It names the IdP entry and the identity that the account will get, so a person sees for which identity the form is. With `message`, it shows the error above the fields and keeps the typed values (completion design XI4)."""
     reserved_html = f'<p class="hint" data-signup-reserved>{escape(t("auth.invite.reserved", username="@" + reserved_username))}</p>' if reserved_username else ""
+    email_field_html = (
+        f'<label for="email">{escape(t("auth.signup.email"))}</label>'
+        f'<input id="email" name="email" type="email" value="{escape(email)}" maxlength="254" autocomplete="email" autocorrect="off" autocapitalize="none" spellcheck="false" aria-describedby="email-hint">'
+        f'<p class="hint" id="email-hint">{escape(t("auth.signup.email_hint"))}</p>'
+        if show_email_field
+        else ""
+    )
     return render_template(
         "idp_signup.html",
         text={"username": reserved_username or username, "display_name": display_name, "idp": idp_name, "identity": identity_label},
-        markup={"errors": error_list([message] if message else []), "username_attrs": " readonly" if reserved_username else " autofocus", "reserved_html": reserved_html},
+        markup={"errors": error_list([message] if message else []), "username_attrs": " readonly" if reserved_username else " autofocus", "reserved_html": reserved_html, "email_field_html": email_field_html},
         status_code=status_code,
         headers=_SIGNUP_FORM_HEADERS,
     )
@@ -1281,7 +1314,16 @@ def routes(ctx: AccountsContext) -> list[Route]:
             return Response(status_code=200, headers=_SIGNUP_FORM_HEADERS)
         inv = await asyncio.to_thread(_signup_invitation, payload)
         idp_name, identity_label = await asyncio.to_thread(_signup_identity, payload)
-        return _signup_form(username="", display_name=str(payload.get("display_name") or ""), idp_name=idp_name, identity_label=identity_label, reserved_username=inv.reserved_username if inv is not None else None)
+        idp_email = _validated_payload_email(payload)
+        return _signup_form(
+            username="",
+            display_name=str(payload.get("display_name") or ""),
+            email="",
+            show_email_field=(idp_email is None),
+            idp_name=idp_name,
+            identity_label=identity_label,
+            reserved_username=inv.reserved_username if inv is not None else None,
+        )
 
     async def signup_post(request: Request) -> Response:
         is_net = await asyncio.to_thread(_is_network_mode, ctx)
@@ -1310,8 +1352,11 @@ def routes(ctx: AccountsContext) -> list[Route]:
 
         raw_username = body.get("username")
         raw_display_name = body.get("display_name")
+        raw_form_email = body.get("email")
         username = ("" if raw_username is None else str(raw_username)).strip()
         display_name = ("" if raw_display_name is None else str(raw_display_name)).strip()
+        form_email = ("" if raw_form_email is None else str(raw_form_email)).strip()
+        idp_email = _validated_payload_email(payload)
 
         inv = await asyncio.to_thread(_signup_invitation, payload)
         reserved_username = inv.reserved_username if inv is not None else None
@@ -1321,7 +1366,7 @@ def routes(ctx: AccountsContext) -> list[Route]:
             """An error of a form field: a JSON client gets the code; a browser gets the form again with the message and the typed values."""
             if wants_json:
                 return json_error(400, code)
-            return _signup_form(username=username, display_name=display_name, idp_name=idp_name, identity_label=identity_label, reserved_username=reserved_username, message=message, status_code=400)
+            return _signup_form(username=username, display_name=display_name, email=form_email, show_email_field=(idp_email is None), idp_name=idp_name, identity_label=identity_label, reserved_username=reserved_username, message=message, status_code=400)
 
         def _username_error(reason: str) -> Response:
             return _form_error(f"username_{reason}", t(f"auth.username.{reason}"))
@@ -1354,6 +1399,17 @@ def routes(ctx: AccountsContext) -> list[Route]:
 
         if validate_display_name(display_name) is None:
             return _form_error("invalid_display_name", t("auth.form.display_name"))
+        signup_email: str | None = idp_email
+        if signup_email is None and form_email:
+            normalize_fn = getattr(auth_db, "normalize_and_validate_email", None)
+            if normalize_fn is not None:
+                email_err_cls = getattr(auth_db, "EmailValidationError", ValueError)
+                try:
+                    signup_email = str(normalize_fn(form_email, allow_reserved_invalid=False))
+                except Exception as exc:
+                    if isinstance(exc, email_err_cls):
+                        return _form_error("invalid_email", email_reason_text(getattr(exc, "reason", "invalid_syntax")))
+                    raise
         if reserved_username and (not username.isascii() or username.lower() != reserved_username.lower()):
             return _form_error("reserved_username_mismatch", t("auth.invite.reserved", username="@" + reserved_username))
 
@@ -1427,6 +1483,10 @@ def routes(ctx: AccountsContext) -> list[Route]:
                     )
                 else:
                     account_id = _create_account_and_link()
+                if signup_email is not None:
+                    set_email_fn = getattr(auth_db, "set_account_email", None)
+                    if set_email_fn is not None:
+                        set_email_fn(auth_conn, account_id, signup_email, source="oidc_signup", rauthy_synced=(entry_id == "rauthy"))
                 # The audit record has the account ID and the IdP entry, never the USERNAME (rule K4 of `record_admin_audit`). The account exists now: an error of this write must not stop the sign-in of the person.
                 try:
                     auth_db.record_admin_audit(auth_conn, actor_account_id=account_id, action="identity.signup", target_account_id=account_id, detail={"provider": entry_id, "invitation": with_invitation})

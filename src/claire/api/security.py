@@ -653,6 +653,7 @@ ROUTE_POLICY: Mapping[RouteKey, RouteRule] = {
     ("GET", "/api/admin/accounts"): _system("admin", "none"),
     ("HEAD", "/api/admin/accounts"): _system("admin", "none"),
     ("PATCH", "/api/admin/accounts"): _system("admin", "none"),
+    ("POST", "/api/admin/accounts/email"): _system("admin", "none"),
     ("GET", "/api/admin/accounts/signup-trace"): _system("admin", "none"),
     ("HEAD", "/api/admin/accounts/signup-trace"): _system("admin", "none"),
     ("GET", "/api/admin/usernames/retired"): _system("admin", "none"),
@@ -786,6 +787,7 @@ ROUTE_POLICY: Mapping[RouteKey, RouteRule] = {
     ("PATCH", "/api/me"): _any("owner", "none"),
     ("POST", "/api/me/password"): _any("owner", "none"),
     ("POST", "/api/me/username"): _any("owner", "none"),
+    ("POST", "/api/me/email"): _any("owner", "none"),
     # P4 계정 API 키(§11.2, 쓰기 전용)와 서버 등급(§10.3)
     ("GET", "/api/me/provider-keys"): _any("owner", "none"),
     ("HEAD", "/api/me/provider-keys"): _any("owner", "none"),

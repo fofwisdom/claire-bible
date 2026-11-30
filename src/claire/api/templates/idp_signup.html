@@ -15,7 +15,7 @@
       .card { background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 1.25rem; margin: 0 0 1rem; }
       label { display: block; font-weight: 600; margin: .75rem 0 .25rem; }
       .hint { color: var(--muted); font-size: .875rem; margin: .25rem 0 0; }
-      input[type=text] { width: 100%; padding: .5rem .625rem; font: inherit; color: inherit; background: var(--bg); border: 1px solid var(--line); border-radius: 6px; }
+      input[type=text], input[type=email] { width: 100%; padding: .5rem .625rem; font: inherit; color: inherit; background: var(--bg); border: 1px solid var(--line); border-radius: 6px; }
       button { margin-top: 1rem; padding: .5rem 1rem; font: inherit; color: #fff; background: var(--accent); border: 0; border-radius: 6px; cursor: pointer; }
       .errors { color: var(--error); margin: 0 0 1rem; padding-left: 1.25rem; }
     </style>
@@ -34,6 +34,8 @@
 
         <label for="display_name">${t:console.settings.account.display_name}</label>
         <input id="display_name" name="display_name" type="text" value="$display_name" maxlength="64" autocomplete="name">
+
+        $email_field_html
 
         <button type="submit">${t:auth.signup.complete_submit}</button>
       </form>
