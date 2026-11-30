@@ -192,7 +192,7 @@ def test_real_rauthy_docker_rc3_oidc_only_lifecycle(tmp_path: Path):
     driver = RauthyDriver(config=bench_cfg, allow_private_cimd=True)
     claire_proc: subprocess.Popen[str] | None = None
     try:
-        from ops import cb_manuscript as cb
+        from claire.accounts import rauthy_ops
 
         driver.start()
         admin_pw = "OwnerRauthyPass123!"
@@ -225,8 +225,8 @@ def test_real_rauthy_docker_rc3_oidc_only_lifecycle(tmp_path: Path):
         )
 
         # Provision Rauthy scopes, `claire-admins` group membership, `claire` confidential OIDC client,
-        # and Claire IdP config idempotently via `cb.bootstrap_rauthy_oidc`.
-        bootstrap_summary = cb.bootstrap_rauthy_oidc(
+        # and Claire IdP config idempotently via `rauthy_ops.bootstrap_rauthy_oidc`.
+        bootstrap_summary = rauthy_ops.bootstrap_rauthy_oidc(
             data_dir=claire_data,
             rauthy_url=driver.base_url,
             public_url=claire_origin,
@@ -238,7 +238,7 @@ def test_real_rauthy_docker_rc3_oidc_only_lifecycle(tmp_path: Path):
         assert bootstrap_summary["issuer"] == str(driver.discovery()["issuer"])
         assert bootstrap_summary["admin_group"] == "claire-admins"
         # Ensure second run stays idempotent.
-        assert cb.bootstrap_rauthy_oidc(
+        assert rauthy_ops.bootstrap_rauthy_oidc(
             data_dir=claire_data,
             rauthy_url=driver.base_url,
             public_url=claire_origin,

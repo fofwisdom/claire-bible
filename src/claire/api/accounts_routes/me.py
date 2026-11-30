@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import asyncio
+import sqlite3
 from dataclasses import dataclass
 from typing import Any, Literal
 
@@ -17,7 +18,7 @@ from starlette.routing import Route
 
 from ...accounts.languages import InvalidLanguages, normalize_languages, server_languages
 from ...accounts.username_policy import UsernameRejected
-from ...i18n import InvalidLocale, LocaleCode, get_locale, parse_explicit_locale, resolve_web_locale, set_locale
+from ...i18n import InvalidLocale, LocaleCode, get_locale, parse_explicit_locale, resolve_web_locale, set_locale, t
 from ...ontology.label_language import parse_entity_language
 from ...store import accounts as accounts_store
 from ...store import auth_db
@@ -47,8 +48,17 @@ ME_PATH = "/me"
 ME_API_PATH = "/api/me"
 ME_PASSWORD_PATH = "/api/me/password"
 ME_USERNAME_PATH = "/api/me/username"
+ME_EMAIL_PATH = "/api/me/email"
 LOCALE_API_PATH = "/api/locale"
 ACCOUNT_PROFILE_PATH = "/account/profile"
+
+EMAIL_REASON_KEYS = {reason: f"auth.email.{reason}" for reason in ("empty", "invalid_syntax", "reserved_domain", "too_long")}
+
+
+def email_reason_text(reason: str | None) -> str:
+    """Return the localized error message for an email validation rejection reason."""
+    key = EMAIL_REASON_KEYS.get(reason or "")
+    return t(key) if key else t("auth.email.invalid_syntax")
 
 
 def me_payload(ctx: AccountsContext, principal: Principal) -> dict[str, Any]:
@@ -59,6 +69,8 @@ def me_payload(ctx: AccountsContext, principal: Principal) -> dict[str, Any]:
     try:
         account = accounts_store.AccountStore(conn).get(principal.account_id)
         has_pw = False if ctx.config.auth_oidc_only else auth_db.has_password(auth, account.id)
+        get_email_fn = getattr(auth_db, "get_account_email", None)
+        email_record = get_email_fn(auth, account.id) if get_email_fn is not None else None
     finally:
         auth.close()
         conn.close()
@@ -67,6 +79,8 @@ def me_payload(ctx: AccountsContext, principal: Principal) -> dict[str, Any]:
         "username": account.username,
         "display_name": account.display_name,
         "summary": account.summary,
+        "email": email_record.email if email_record is not None else None,
+        "email_rauthy_synced": bool(email_record.rauthy_synced) if email_record is not None else False,
         "role": account.role,
         "scope": principal.scope,
         "status": account.status,
@@ -221,6 +235,97 @@ def perform_username_change(ctx: AccountsContext, *, account_id: int, raw_userna
             case_only=result.case_only,
             retired_until=result.retired_until,
             federation_update_queued=result.federation_update_queued,
+        )
+    finally:
+        auth.close()
+        conn.close()
+
+
+@dataclass(frozen=True, slots=True)
+class EmailUpdateOutcome:
+    """Result of validating, syncing with Rauthy, and saving an account email address."""
+
+    kind: Literal["ok", "invalid_email", "not_active", "rauthy_error"]
+    reason: str | None = None
+    email: str = ""
+    rauthy_synced: bool = False
+    status_code: int = 200
+    error_code: str = ""
+
+
+def apply_account_email_update(
+    ctx: AccountsContext,
+    *,
+    auth_conn: sqlite3.Connection,
+    actor_account_id: int,
+    target_account_id: int,
+    raw_email: str,
+    source: str,
+    audit_action: str,
+) -> EmailUpdateOutcome:
+    """Validate an email address, sync to Rauthy before writing auth.db, and persist account_emails + audit."""
+    normalize_fn = getattr(auth_db, "normalize_and_validate_email", None)
+    if normalize_fn is None:
+        raise RuntimeError("auth_db.normalize_and_validate_email is unavailable")
+    email_err_cls = getattr(auth_db, "EmailValidationError", ValueError)
+    try:
+        email = str(normalize_fn(raw_email))
+    except Exception as exc:
+        if isinstance(exc, email_err_cls):
+            return EmailUpdateOutcome("invalid_email", reason=str(getattr(exc, "reason", "invalid_syntax")))
+        raise
+
+    from ...accounts import rauthy_ops
+
+    data_dir = ctx.data_dir or ctx.auth_db_file.parent.parent
+    rauthy_url = getattr(ctx.current_settings(), "rauthy_internal_url", None) or None
+    try:
+        synced = bool(
+            rauthy_ops.sync_account_email_to_rauthy(
+                data_dir=data_dir,
+                auth_conn=auth_conn,
+                account_id=target_account_id,
+                new_email=email,
+                rauthy_internal_url=rauthy_url,
+            )
+        )
+    except rauthy_ops.RauthyOpsError as exc:
+        status_code = 409 if exc.code == "email_already_in_use" else (exc.status_code or 502)
+        return EmailUpdateOutcome("rauthy_error", status_code=status_code, error_code=exc.code or "rauthy_error")
+
+    set_email_fn = getattr(auth_db, "set_account_email", None)
+    if set_email_fn is None:
+        raise RuntimeError("auth_db.set_account_email is unavailable")
+    set_email_fn(auth_conn, target_account_id, email, source=source, rauthy_synced=synced)
+    auth_db.record_admin_audit(
+        auth_conn,
+        actor_account_id=actor_account_id,
+        action=audit_action,
+        target_account_id=target_account_id,
+        detail={"rauthy_synced": synced},
+    )
+    return EmailUpdateOutcome("ok", email=email, rauthy_synced=synced)
+
+
+def perform_self_email_update(ctx: AccountsContext, *, account_id: int, raw_email: str) -> EmailUpdateOutcome:
+    """Validate and update the caller's own email address if the account is active."""
+    conn = open_db(ctx)
+    auth = open_auth_db(ctx)
+    try:
+        try:
+            account = accounts_store.AccountStore(conn).get(account_id)
+        except accounts_store.AccountNotFound:
+            return EmailUpdateOutcome("not_active")
+        if account.status != "active":
+            return EmailUpdateOutcome("not_active")
+        return apply_account_email_update(
+            ctx,
+            auth_conn=auth,
+            actor_account_id=account_id,
+            target_account_id=account_id,
+            raw_email=raw_email,
+            source="self_update",
+            audit_action="account.email_update",
         )
     finally:
         auth.close()
@@ -480,11 +585,51 @@ def routes(ctx: AccountsContext) -> list[Route]:
             }
         )
 
+    async def me_email(request: Request) -> Response:
+        principal = request_principal(request)
+        denied = require_recent_auth(principal)
+        if denied is not None:
+            return denied
+        if not same_origin(request):
+            return forbidden()
+        body = await read_json_body(request)
+        if set(body) != {"email"} or not isinstance(body.get("email"), str):
+            return json_error(400, "invalid_request", fields=["email"])
+        if principal.account_id is None:
+            raise RuntimeError("/api/me/email requires an account principal")
+        outcome = await asyncio.to_thread(
+            perform_self_email_update,
+            ctx,
+            account_id=principal.account_id,
+            raw_email=body["email"],
+        )
+        if outcome.kind == "invalid_email":
+            return json_error(
+                400,
+                "invalid_email",
+                reason=outcome.reason,
+                message=email_reason_text(outcome.reason),
+            )
+        if outcome.kind == "not_active":
+            return json_error(409, "account_not_active")
+        if outcome.kind == "rauthy_error":
+            return json_error(outcome.status_code, outcome.error_code)
+        account_data = await asyncio.to_thread(me_payload, ctx, principal)
+        return JSONResponse(
+            {
+                "ok": True,
+                "email": outcome.email,
+                "rauthy_synced": outcome.rauthy_synced,
+                "account": account_data,
+            }
+        )
+
     return [
         Route(ME_PATH, me_page, methods=["GET"]),
         Route(ME_API_PATH, me_get, methods=["GET"]),
         Route(ME_API_PATH, me_patch, methods=["PATCH"]),
         Route(ME_PASSWORD_PATH, me_password, methods=["POST"]),
         Route(ME_USERNAME_PATH, me_username, methods=["POST"]),
+        Route(ME_EMAIL_PATH, me_email, methods=["POST"]),
         Route(LOCALE_API_PATH, locale_post, methods=["POST"]),
     ]

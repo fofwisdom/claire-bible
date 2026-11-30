@@ -150,11 +150,14 @@ def test_admin_accounts_api_and_single_mode_card(client, settings):
     admin = next(a for a in data["accounts"] if a["role"] == "admin")
     assert isinstance(admin["public_id"], str) and admin["public_id"].isdigit()
     assert admin["username"] == USERNAME
+    assert admin["email"] is None
+    assert admin["has_idp_identity"] is False
     assert admin["status"] == "active"
     assert admin["theme_count"] >= 1
     assert admin["activated_at"] is not None
-    assert set(admin) == {"public_id", "username", "status", "role", "created_at", "activated_at", "theme_count", "reputation", "moderated_kb_count", "sole_moderator"}
+    assert set(admin) == {"public_id", "username", "email", "has_idp_identity", "status", "role", "created_at", "activated_at", "theme_count", "reputation", "moderated_kb_count", "sole_moderator"}
     assert (admin["reputation"], admin["moderated_kb_count"], admin["sole_moderator"]) == ("good", 0, False)
+    assert data["cutover_status"] == {"missing_email_count": 1, "unlinked_count": 1, "cutover_pending": True}
 
     page = client.request("GET", "/admin/accounts", session=token)
     assert page.status_code == 200
@@ -187,6 +190,8 @@ def test_me_read_and_display_name_update(client, settings):
         "public_id": me["public_id"],
         "username": USERNAME,
         "display_name": "관리자",
+        "email": None,
+        "email_rauthy_synced": False,
         "role": "admin",
         "scope": "owner",
         "status": "active",

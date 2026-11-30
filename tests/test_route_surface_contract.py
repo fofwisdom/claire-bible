@@ -28,7 +28,7 @@ COLLECTION_KEYS = {("GET", "/kb"), ("HEAD", "/kb"), ("GET", "/themes"), ("HEAD",
 
 ROOT = {"/"}
 ANY = {"/providers", "/providers/test", "/providers/check", "/limits", "/ingest-limits",
-       "/me", "/api/me", "/api/me/password", "/api/me/username", "/api/invites", "/api/me/provider-keys", "/api/me/provider-keys/verify",
+       "/me", "/api/me", "/api/me/password", "/api/me/username", "/api/me/email", "/api/invites", "/api/me/provider-keys", "/api/me/provider-keys/verify",
        "/api/me/identities", "/api/me/identities/oidc/{id}/start", "/api/me/identities/oidc/{id}",
        # 유저 단위 기능(텔레그램 봇·서포트 번들·데이터 번들·백업)
        "/api/me/telegram", "/api/support/bundles", "/api/support/bundles/{bundle_id}",
@@ -64,7 +64,7 @@ SYSTEM = {
     "/p/images/{filename:path}", "/static/locales/{path:path}", "/static/{path:path}", "/reference", "/openapi/v1.json", "/openapi/account.json", "/openapi/admin.json", "/openapi.yaml",
     *(spec.path for spec in V1_ROUTE_SPECS),
     "/.well-known/oauth-protected-resource", "/mcp", "/support/bundle", "/support/bundle/{token}", "/support/graph-bundle/{token}", "/setup", "/login", "/logout", "/api/auth/reauth", "/api/locale",
-    "/admin/accounts", "/api/admin/accounts", "/api/admin/accounts/signup-trace",
+    "/admin/accounts", "/api/admin/accounts", "/api/admin/accounts/email", "/api/admin/accounts/signup-trace",
     "/api/admin/usernames/retired", "/api/admin/usernames/release",
     "/invite/{code}",
     # The public account directory, in both modes (KNOWLEDGE_FEDERATION_DESIGN.md Section 8.3 rule 2)
@@ -113,6 +113,7 @@ ADMIN_KEYS = {
     *SYSTEM_KEYS,
     *((m, p) for p in ("/admin/accounts", "/api/admin/accounts", "/api/admin/accounts/signup-trace", "/admin/server", "/api/admin/server") for m in ("GET", "HEAD")),
     ("PATCH", "/api/admin/accounts"),
+    ("POST", "/api/admin/accounts/email"),
     ("GET", "/api/admin/usernames/retired"),
     ("HEAD", "/api/admin/usernames/retired"),
     ("POST", "/api/admin/usernames/release"),

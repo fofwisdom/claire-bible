@@ -38,7 +38,7 @@
 
 Schema v14부터 모든 지식 테마는 단일 데이터베이스 파일(`data/claire.db`)에 통합 관리되며, 각 테마의 데이터는 `kb_id` 컬럼으로 완전 격리된다. 이전 버전의 분리형 테마 DB 파일(`data/themes/*/claire.db`)이 디스크에 남아 있는 경우, 서비스 시작 시 `KnowledgeBaseManager.reload()`가 이를 자동으로 감지하여 단일 DB로 병합 마이그레이션을 수행하고 원본 파일은 `claire.db.migrated`로 안전하게 백업 및 이름 변경한다.
 
-`CLAIRE_ENVIRONMENT`는 exact `development` 또는 `production` 값이 필수다. bare 명령의 선택은 프로세스 값을 먼저 보지만 파일의 역할을 재해석하지는 않는다. `.env`는 `production`, `.env.dev`는 `development`를 선언해야 한다. development가 선택되면 `.env` 다음에 `.env.dev`와 `docker-compose.dev.yml`을 적용한다. public URL과 CORS는 선택된 env 파일의 값이 사전 검사와 컨테이너 실행에 똑같이 사용된다. `CLAIRE_ANONYMOUS_READONLY`도 host process 값이 아니라 선택된 파일의 exact `0|1`만 사용한다.
+`CLAIRE_ENVIRONMENT`는 exact `development` 또는 `production` 값이 필수다. bare 명령의 선택은 프로세스 값을 먼저 보지만 파일의 역할을 재해석하지는 않는다. `.env`는 `production`, `.env.dev`는 `development`를 선언해야 한다. development가 선택되면 `.env` 다음에 `.env.dev`와 `docker-compose.dev.yml`을 적용한다. public URL(`CLAIRE_FQDN` 기반)과 CORS는 선택된 env 파일의 값이 사전 검사와 컨테이너 실행에 똑같이 사용된다. (과거 `CLAIRE_ANONYMOUS_READONLY`는 `claire.db` v48에서 개인 지식베이스 `knowledge_bases.is_public`으로 이관·퇴역되었다.)
 
 ```bash
 CLAIRE_ENVIRONMENT=development ./cb-manuscript up
@@ -49,32 +49,30 @@ CLAIRE_ENVIRONMENT=production ./cb-manuscript up
 
 ### 기존 env 파일 마이그레이션 및 자동 백필
 
-이 구조를 적용하기 전부터 `.env` 또는 `.env.dev`가 있더라도, `./cb-manuscript update` 또는 `./cb-manuscript install`, `./cb-manuscript init` 실행 시 누락된 신규 환경변수(예: `TZ` 등)가 `.env.example` / `.env.dev.example`로부터 자동으로 안전하게 백필된다 (원칙: [`PRINCIPLES.md`](../PRINCIPLES.md) E1–E3).
+이 구조를 적용하기 전부터 `.env` 또는 `.env.dev`가 있더라도, `./cb-manuscript update` 또는 `./cb-manuscript install`, `./cb-manuscript init` 실행 시 누락된 신규 환경변수(예: `TZ`, `CB_RAUTHY_SUBDOMAIN` 등)가 `.env.example` / `.env.dev.example`로부터 자동으로 안전하게 백필된다 (원칙: [`PRINCIPLES.md`](../PRINCIPLES.md) E1–E3).
 
-이 과정은 기존 secret과 사용자가 설정한 값을 절대 덮어쓰지 않으며, 누락된 selector를 `.env=production`, `.env.dev=development`로 보충하고, `TZ`는 호스트 `timedatectl` 타임존으로 자동 채우며, `CLAIRE_ANONYMOUS_READONLY=1`도 각각 보충한다. production에서 `1`인데 development 파일에 값이 없으면 공개 설정의 암묵적 상속을 막기 위해 기동 전 실패한다. production `.env`의 빈 `CLAIRE_PUBLIC_URL`은 추측해서 채우지 않으므로 실제 외부 hostname의 `https://.../` 값으로 직접 설정해야 한다. CORS가 필요 없으면 `CLAIRE_CORS_ALLOWED_ORIGINS`는 생략하거나 빈 값으로 둔다.
+이 과정은 기존 secret과 사용자가 설정한 값(예: 기존 서버의 `CLAIRE_AUTH_OIDC_ONLY`)을 절대 덮어쓰지 않으며, 누락된 selector를 `.env=production`, `.env.dev=development`로 보충하고 `TZ`는 호스트 `timedatectl` 타임존으로 자동 채운다. production `.env`에서는 `CLAIRE_FQDN`에 실제 외부 hostname(자리표시자 `claire.example.com` 금지)을 설정해야 `preflight`를 통과한다. CORS가 필요 없으면 `CLAIRE_CORS_ALLOWED_ORIGINS`는 생략하거나 빈 값으로 둔다.
 
 `CB_API_BIND`는 Docker host가 게시할 정확한 IPv4 주소다. `0.0.0.0`, multicast, hostname과 IPv6는 사전 검사에서 거부한다. loopback은 안전한 초기값으로 허용하지만 다른 LAN 호스트에서 접근하려면 실제 고정 LAN IPv4로 변경해야 한다.
 
-- development의 `CLAIRE_PUBLIC_URL`은 `http://<CB_API_BIND>:<CB_API_PORT>/`와 authority가 정확히 같아야 한다.
-- production은 root 경로의 `https://<DNS-hostname>/`이어야 한다. TLS는 Claire Bible이 아닌 외부 reverse proxy가 종료한다.
+- development의 `CLAIRE_FQDN`은 `<CB_API_BIND>:<CB_API_PORT>`(또는 `.test` 개발 호스트명)와 authority가 같아야 한다.
+- production은 `CLAIRE_FQDN`의 bare hostname(예: `claire.example.com`)을 기준으로 `https://<CLAIRE_FQDN>/`가 도출된다. TLS는 Claire Bible이 아닌 외부 reverse proxy가 종료한다.
 - `CLAIRE_CORS_ALLOWED_ORIGINS`는 path와 wildcard가 없는 origin의 쉼표 목록이다. production에서는 `https` origin만 허용하며 빈 값은 same-origin 전용이다.
-- exact `CLAIRE_ANONYMOUS_READONLY=1`(기본값)은 canonical same-origin 또는 Origin 헤더가 없는 무자격증명 요청의 읽기 전용 접근을 허용한다. owner 쓰기는 계속 유효하며, 숨김 문서(`hidden=1`) 및 그와 연관된 엔티티는 익명 읽기 계층에서 철저히 제외되어 안전하게 공개된다. `0`은 인증 전용 동작이다.
+- 개인 지식베이스의 비인증 공개 여부는 웹/API 계층에서 `knowledge_bases.is_public`(v48)으로 제어하며, 숨김 문서(`hidden=1`) 및 비공개 KB는 익명 계층에서 404로 은닉된다.
 
-Backfill details (basis: commit d15ae8e0, 2026-11-16):
+Backfill and convergence details:
 
-- **[code]** `sync_environment_files` in `ops/cb_manuscript.py` runs for `.env` with `.env.example`, and for `.env.dev` with `.env.dev.example` (or `.env.example` when the dev template is missing). `init`, `install`, and `update` call it.
-- **[code]** `_sync_missing_env_keys` adds only keys that are not in the target file. It copies the comment block above each key from the template, appends at the end of the file, and writes atomically with mode `0600`. It does not add `CLAIRE_PUBLIC_URL` or `CLAIRE_FQDN` when the target already has one of them.
-- **[code]** After the backfill, these helpers run in this sequence: `_ensure_environment_selector`, `_ensure_timezone`, `_ensure_fqdn`, `_ensure_anonymous_readonly`, `_ensure_inject_token`.
-- **[code]** `_ensure_fqdn` changes a legacy `CLAIRE_PUBLIC_URL=<url>` line into `CLAIRE_FQDN=<host>` when the file has no `CLAIRE_FQDN` value.
-- **[code]** `_ensure_inject_token` writes a new `CLAIRE_INJECT_TOKEN` (`secrets.token_urlsafe(32)`) when the key is missing or empty. If the existing value is not a URL-safe token of 32 to 128 characters, the command stops with an error. It does not replace the value.
+- **[code]** `ops/cb_manuscript.py::sync_environment_files` runs for `.env` with `.env.example`, and for `.env.dev` with `.env.dev.example` (or `.env.example` when the dev template is missing). `init`, `install`, and `update` call it.
+- **[code]** `_sync_missing_env_keys` (`ops/cb_manuscript.py`) adds only keys that are not in the target file, copies the comment block above each key from the template, appends at the end of the file, and writes atomically with mode `0600`.
+- **[code]** After the backfill, `ops/cb_manuscript.py::_ensure_environment_selector` and `ops/cb_manuscript.py::_ensure_timezone` ensure `CLAIRE_ENVIRONMENT` and `TZ` without mutating user secrets or `CLAIRE_AUTH_OIDC_ONLY`.
+- **[code]** Always-on Rauthy & `auth` subdomain default: Rauthy (`ghcr.io/sebadob/rauthy:0.37.2`, embedded Hiqlite) runs unconditionally alongside `api`, `fedify`, and `edge` in both production and development (`CB_RAUTHY` on/off switch retired). `ops/cb_manuscript.py::_resolve_rauthy_pub_url` resolves `CB_RAUTHY_PUB_URL` or defaults to `<CB_RAUTHY_SUBDOMAIN>.<CLAIRE_SITE_DOMAIN>` (default `auth.<domain>`, falling back to `CLAIRE_FQDN` host when `CLAIRE_SITE_DOMAIN` is unset, or `<CB_RAUTHY_SUBDOMAIN>` verbatim when it contains `.`; dev uses `<CB_API_BIND>:<CB_RAUTHY_PORT>`).
+- **[code]** Idempotent mount preparation & zero-downtime upgrade (`ops/cb_manuscript.py::_prepare_rauthy_mounts`, `ops/cb_manuscript.py::command_update`, `ops/cb_manuscript.py::command_auth_cutover`): on fresh `install`, `_prepare_rauthy_mounts` seeds `data/auth/rauthy/config.toml` with the CLI-supplied admin email, runs `claire internal-auth-bootstrap --scrub-secrets --json`, scrubs `password_plain` and `admin_password`, and converges `.env` to `CLAIRE_AUTH_OIDC_ONLY=1`. On existing servers running `./cb-manuscript update`, `_prepare_rauthy_mounts` uses `bootstrap-pending@claire.invalid` when no real admin email exists yet, idempotently reconciles non-secret `config.toml` fields (`pub_url`, `scheme`, `rp_id`, `rp_origin`, `allowed_resources`, `allowed_scopes`, `proxy_mode`) while preserving `secrets.toml` and never re-adding scrubbed `password_plain`, and runs `claire internal-auth-status --json` to prompt `./cb-manuscript auth-cutover` when `cutover_pending` is true.
 
-`./cb-manuscript preflight`는 선택 profile의 anonymous readonly 상태를 출력한다. enabled 표시는 의도적인 공개 결정인지 확인해야 할 운영 경보다.
+`./cb-manuscript preflight`는 선택 환경의 Rauthy 호스트(`rauthy host`), 인증 상태, `CLAIRE_TRUSTED_PROXIES` CIDR, `CLAIRE_OAUTH_ISSUER` 스킴을 출력·검증한다.
 
-### 익명 읽기 배포와 롤백
+### 개인 지식베이스 공개 설정 및 롤백
 
-먼저 `CLAIRE_ANONYMOUS_READONLY=0`인 채로 코드를 업데이트하고 `./cb-manuscript init`, `./cb-manuscript preflight`를 통과시킨다. reverse proxy의 `/search` per-IP 제한과 backend 방화벽을 확인한 다음, trusted LAN 또는 VPN에만 노출되는 profile의 값을 `1`로 바꾸고 `./cb-manuscript up`으로 재기동한다.
-
-롤백은 같은 profile의 값을 `0`으로 되돌리고 다시 `./cb-manuscript up`을 실행한다. 이 모드의 보장 범위는 API 시작 완료 뒤의 익명 HTTP 요청뿐이다. 시작 migration과 별도 worker, Telegram bot, CLI의 쓰기는 계속 동작하며 범위 밖이다.
+익명 공개 읽기 제어는 환경변수가 아니라 각 개인 지식베이스의 `knowledge_bases.is_public` 컬럼으로 관리한다([`SCHEMA_VERSIONING.md`](SCHEMA_VERSIONING.md) v48). 인증 전용으로 운영하려면 개인 KB의 공개 설정을 비공개(`is_public=0`)로 전환한다. reverse proxy의 `/search` per-IP 제한과 backend 방화벽은 별도로 유지한다.
 
 ### 업데이트 전 활성 적재 보호 (`cb-manuscript update`)
 

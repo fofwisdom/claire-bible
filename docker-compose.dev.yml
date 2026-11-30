@@ -75,7 +75,7 @@ services:
     profiles: ["production-only"]
     ports: !reset []
 
-  # Development Rauthy sidecar (profile "auth") binds loopback only on CB_RAUTHY_PORT.
+  # Development Rauthy sidecar binds loopback only on CB_RAUTHY_PORT.
   rauthy:
     ports: !override
       - "${CB_API_BIND:?CB_API_BIND is required}:${CB_RAUTHY_PORT:-8081}:8080"

@@ -10,6 +10,7 @@
 
   var ERROR_TEXT = {
     reauth_required: tr("console.js.common.error.reauth_required"),
+    step_up_required: tr("console.js.common.error.reauth_required"),
     step_up_requires_session: tr("console.js.common.error.step_up_requires_session"),
     invalid_password: tr("console.js.common.error.invalid_password"),
     password_not_set: tr("console.js.account.error.password_not_set"),
@@ -18,6 +19,10 @@
     identity_managed_by_idp: tr("console.js.common.error.identity_managed_by_idp"),
     invalid_display_name: tr("console.js.account.error.invalid_display_name"),
     invalid_summary: tr("console.js.account.error.invalid_summary"),
+    invalid_email: tr("console.js.account.error.invalid_email"),
+    email_already_in_use: tr("console.js.account.error.email_already_in_use"),
+    rauthy_unavailable: tr("console.js.account.error.rauthy_unavailable"),
+    user_not_found: tr("console.js.account.error.rauthy_user_not_found"),
     account_not_active: tr("console.js.account.error.account_not_active"),
     invalid_request: tr("console.js.common.error.invalid_request"),
     unsupported_provider: tr("console.js.account.error.unsupported_provider"),
@@ -59,6 +64,14 @@
   function errorText(status, body) {
     if (body && body.error === "password_rejected" && body.message) return body.message;
     if (body && body.error === "username_rejected" && body.message) return body.message;
+    if (body && body.error === "invalid_email") {
+      if (body.reason && /^[a-z0-9_]+$/.test(body.reason)) {
+        var reasonKey = "console.js.account.error.email_" + body.reason;
+        var reasonText = tr(reasonKey);
+        if (reasonText !== reasonKey) return reasonText;
+      }
+      if (body.message) return body.message;
+    }
     if (body && body.error === "key_verification_unavailable") {
       return tr("console.js.account.error.key_verification_unavailable");
     }
@@ -441,6 +454,57 @@
         } else {
           show(form, tr("console.js.account.username.saved"), false);
         }
+      });
+    },
+    "email": function (form) {
+      var input = form.elements.namedItem("email");
+      var value = input ? input.value : "";
+      var emailUrl = window.ClaireApi ? window.ClaireApi.url("me.email") : "/api/me/email";
+      var submit = function () {
+        return request("POST", emailUrl, { email: value });
+      };
+      return submit().then(function (r) {
+        var needStepUp = !r.ok && r.body && (
+          (r.status === 401 && r.body.error === "reauth_required") ||
+          (r.status === 403 && r.body.error === "step_up_required")
+        );
+        if (needStepUp && form.getAttribute("data-reauth-mode") !== "session") {
+          return openStepUpDialog({
+            text: tr("console.js.account.stepup.email_text"),
+            confirm: tr("console.js.account.stepup.email_confirm")
+          }).then(function (confirmed) {
+            if (!confirmed) return null;
+            return submit();
+          });
+        }
+        return r;
+      }).then(function (r) {
+        if (!r) return;
+        if (!r.ok || !r.body) {
+          show(form, errorText(r.status, r.body), true);
+          return;
+        }
+        if (input && r.body.email) input.value = String(r.body.email);
+        var dd = document.querySelector("[data-account-field='email']");
+        if (dd) {
+          var nextEmail = r.body.email ? String(r.body.email) : "";
+          var synced = Boolean(r.body.rauthy_synced);
+          dd.replaceChildren();
+          var valSpan = document.createElement("span");
+          valSpan.setAttribute("data-account-email-value", "");
+          valSpan.textContent = nextEmail || tr("console.js.account.email.unset");
+          dd.appendChild(valSpan);
+          if (nextEmail) {
+            dd.appendChild(document.createTextNode(" "));
+            var pill = document.createElement("span");
+            pill.className = "pref-pill";
+            pill.setAttribute("data-tone", synced ? "ok" : "neutral");
+            pill.setAttribute("data-account-email-sync", synced ? "synced" : "local");
+            pill.textContent = synced ? tr("console.js.account.email.synced") : tr("console.js.account.email.not_synced");
+            dd.appendChild(pill);
+          }
+        }
+        show(form, r.body.rauthy_synced ? tr("console.js.account.email.saved_synced") : tr("console.js.account.email.saved"), false);
       });
     },
     "display-name": function (form) {

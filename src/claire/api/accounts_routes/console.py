@@ -997,6 +997,18 @@ def _account_managing_idp_name(ctx: AccountsContext, account_id: int) -> str | N
     return None
 
 
+def _account_email_record(ctx: AccountsContext, account_id: int) -> Any | None:
+    """Return the stored account email record for ``account_id`` when supported by ``auth_db``."""
+    get_email_fn = getattr(auth_db, "get_account_email", None)
+    if get_email_fn is None:
+        return None
+    auth = open_auth_db(ctx)
+    try:
+        return get_email_fn(auth, account_id)
+    finally:
+        auth.close()
+
+
 def _account_profile_body(
     ctx: AccountsContext,
     *,
@@ -1005,19 +1017,34 @@ def _account_profile_body(
 ) -> tuple[str, dict[str, Any]]:
     """The body of ``/account/profile``: the data of the account that other persons see (USERNAME, display name, the public switches), the languages, and the quota."""
     has_password = _account_has_password(ctx, account.id)
+    has_reauth_idp = _account_has_reauth_idp(ctx, account.id)
+    reauth_mode = "password" if has_password else ("idp" if has_reauth_idp else "session")
     usage = _settings_account_usage(ctx, account.id)
+    email_record = _account_email_record(ctx, account.id)
+    email_val = str(email_record.email) if email_record is not None else ""
+    email_synced = bool(email_record.rauthy_synced) if email_record is not None else False
+    if email_val:
+        sync_pill = console_pill(
+            t("console.settings.account.email_synced") if email_synced else t("console.settings.account.email_not_synced"),
+            tone="ok" if email_synced else "neutral",
+            attrs={"data-account-email-sync": "synced" if email_synced else "local"},
+        )
+        email_value_html = f'<span data-account-email-value>{escape(email_val)}</span> {sync_pill}'
+    else:
+        email_value_html = f'<span data-account-email-value>{escape(t("console.settings.account.email_unset"))}</span>'
 
     # Rule S9 is withdrawn (KNOWLEDGE_FEDERATION_DESIGN.md Section 15 rule 4): the USERNAME and profile_public rows are in both server modes.
-    info_rows: list[tuple[str, str, str]] = [
-        ("public_id", t("console.settings.account.field.number"), str(account.public_id)),
-        ("username", "USERNAME", f"@{account.username}" if account.username else t("console.settings.account.username_unset")),
-        ("display_name", t("console.settings.account.display_name"), account.display_name),
-        ("summary", t("console.settings.account.summary"), account.summary or t("console.settings.account.summary_unset")),
-        ("role", t("console.settings.account.field.role"), account_role_text(account.role)),
-        ("status", t("console.common.status"), account_status_text(account.status)),
-        ("profile_public", t("console.settings.account.profile_public"), t("console.settings.account.profile_public_on") if account.profile_public else t("console.settings.account.profile_public_off")),
+    info_rows: list[dict[str, Any]] = [
+        {"label": t("console.settings.account.field.number"), "value": str(account.public_id), "attrs": {"data-account-field": "public_id"}},
+        {"label": "USERNAME", "value": f"@{account.username}" if account.username else t("console.settings.account.username_unset"), "attrs": {"data-account-field": "username"}},
+        {"label": t("console.settings.account.email"), "value_html": email_value_html, "attrs": {"data-account-field": "email"}},
+        {"label": t("console.settings.account.display_name"), "value": account.display_name, "attrs": {"data-account-field": "display_name"}},
+        {"label": t("console.settings.account.summary"), "value": account.summary or t("console.settings.account.summary_unset"), "attrs": {"data-account-field": "summary"}},
+        {"label": t("console.settings.account.field.role"), "value": account_role_text(account.role), "attrs": {"data-account-field": "role"}},
+        {"label": t("console.common.status"), "value": account_status_text(account.status), "attrs": {"data-account-field": "status"}},
+        {"label": t("console.settings.account.profile_public"), "value": t("console.settings.account.profile_public_on") if account.profile_public else t("console.settings.account.profile_public_off"), "attrs": {"data-account-field": "profile_public"}},
     ]
-    info_html = console_kv([{"label": label, "value": value, "attrs": {"data-account-field": key}} for key, label, value in info_rows])
+    info_html = console_kv(info_rows)
     # The switch needs no confirmation of identity (FEDERATION_GO_LIVE_DESIGN.md decision GD6). The account is a federation actor in the two states; a private profile makes its content private (decision GD5).
     profile_toggle_attrs: dict[str, Any] = {"data-settings-toggle": "profile-public"}
     if account.profile_public:
@@ -1069,8 +1096,26 @@ def _account_profile_body(
             icon="id",
             aria_label=t("console.settings.account.username_title"),
             # The step-up dialog of the USERNAME change opens when the account has a password ("password") or a linked IdP ("idp"). With neither, only a new sign-in confirms the identity ("session").
-            attrs={"data-settings-form": "username", "data-reauth-mode": "password" if has_password else ("idp" if _account_has_reauth_idp(ctx, account.id) else "session")},
+            attrs={"data-settings-form": "username", "data-reauth-mode": reauth_mode},
         )
+
+    email_body = (
+        console_field(
+            t("console.settings.account.email"),
+            f'<input name="email" type="email" class="pref-input" value="{escape(email_val)}" maxlength="254" required autocomplete="email" autocapitalize="none" spellcheck="false"/>',
+        )
+        + f'<p class="hint">{escape(t("console.settings.account.email_hint"))}</p>'
+        + console_actions(f'<button type="submit" class="pref-btn pref-btn-accent">{escape(t("common.action.save"))}</button>')
+        + console_result(attrs={"data-settings-result": True})
+    )
+    email_form_html = console_form_card(
+        escape(t("console.settings.account.email_title")),
+        email_body,
+        id="settings-email",
+        icon="mail",
+        aria_label=t("console.settings.account.email_title"),
+        attrs={"data-settings-form": "email", "data-reauth-mode": reauth_mode},
+    )
 
     display_name_body = (
         console_field(t("console.settings.account.display_name"), f'<input name="display_name" type="text" class="pref-input" value="{escape(account.display_name)}" maxlength="64" autocomplete="name"/>')
@@ -1092,6 +1137,7 @@ def _account_profile_body(
             aria_label=t("console.settings.account.info_title"),
         )
         + username_form_html
+        + email_form_html
         + console_form_card(
             escape(t("console.settings.account.display_name")),
             display_name_body,

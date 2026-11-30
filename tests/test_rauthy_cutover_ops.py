@@ -35,14 +35,14 @@ def test_edge_nginx_locations_strip_internal_headers_and_keep_authorization():
 
 
 @pytest.mark.skipif(DOCKER is None, reason="docker is not installed")
-def test_compose_auth_profile_wires_rauthy_sidecar_for_prod_and_dev():
+def test_compose_wires_always_on_rauthy_sidecar_for_prod_and_dev():
     assert DOCKER is not None
     env = {**os.environ, "CB_ENV_FILE": ".env.example", "CB_EDGE_APP_HOST": "claire.example.com"}
     for key in ("CB_DATA_DIR", "CB_UID", "CB_GID", "CB_API_BIND", "CB_API_PORT", "CB_FEDIFY_PORT", "CB_IMAGE_TAG", "CB_PROJECT_NAME", "CLAIRE_ENVIRONMENT", "CB_DEV_ENV_FILE", "CB_RAUTHY_PORT"):
         env.pop(key, None)
 
     prod_res = subprocess.run(
-        [DOCKER, "compose", "--project-directory", str(REPO_ROOT), "--env-file", str(REPO_ROOT / ".env.example"), "--profile", "auth", "config", "--format", "json"],
+        [DOCKER, "compose", "--project-directory", str(REPO_ROOT), "--env-file", str(REPO_ROOT / ".env.example"), "config", "--format", "json"],
         cwd=REPO_ROOT,
         env=env,
         capture_output=True,
@@ -52,7 +52,7 @@ def test_compose_auth_profile_wires_rauthy_sidecar_for_prod_and_dev():
     assert prod_res.returncode == 0, prod_res.stderr[-4000:]
     prod_rauthy = json.loads(prod_res.stdout)["services"]["rauthy"]
     assert prod_rauthy["image"] == "ghcr.io/sebadob/rauthy:0.37.2"
-    assert prod_rauthy["profiles"] == ["auth"]
+    assert "profiles" not in prod_rauthy
     assert not prod_rauthy.get("ports")
     assert "env_file" not in prod_rauthy
     mounts = {vol["target"]: vol for vol in prod_rauthy["volumes"]}
@@ -63,7 +63,7 @@ def test_compose_auth_profile_wires_rauthy_sidecar_for_prod_and_dev():
 
     dev_env = {**env, "CB_DEV_ENV_FILE": ".env.dev.example"}
     dev_res = subprocess.run(
-        [DOCKER, "compose", "--project-directory", str(REPO_ROOT), "--env-file", str(REPO_ROOT / ".env.example"), "--env-file", str(REPO_ROOT / ".env.dev.example"), "-f", str(REPO_ROOT / "docker-compose.yml"), "-f", str(REPO_ROOT / "docker-compose.dev.yml"), "--profile", "auth", "config", "--format", "json"],
+        [DOCKER, "compose", "--project-directory", str(REPO_ROOT), "--env-file", str(REPO_ROOT / ".env.example"), "--env-file", str(REPO_ROOT / ".env.dev.example"), "-f", str(REPO_ROOT / "docker-compose.yml"), "-f", str(REPO_ROOT / "docker-compose.dev.yml"), "config", "--format", "json"],
         cwd=REPO_ROOT,
         env=dev_env,
         capture_output=True,
@@ -72,6 +72,7 @@ def test_compose_auth_profile_wires_rauthy_sidecar_for_prod_and_dev():
     )
     assert dev_res.returncode == 0, dev_res.stderr[-4000:]
     dev_rauthy = json.loads(dev_res.stdout)["services"]["rauthy"]
+    assert "profiles" not in dev_rauthy
     assert [(p["host_ip"], str(p["published"]), p["target"]) for p in dev_rauthy["ports"]] == [("127.0.0.1", "8081", 8080)]
 
 
@@ -113,9 +114,10 @@ def test_prepare_rauthy_mounts_and_hiqlite_backup_restore_round_trip(tmp_path: P
         if key.startswith(("CLAIRE_", "CB_")):
             monkeypatch.delenv(key, raising=False)
 
-    runtime = _write_minimal_runtime_layout(tmp_path, rauthy=True)
+    # Legacy CB_RAUTHY=0 in .env is tolerated and Rauthy remains always-on without Compose profiles.
+    runtime = _write_minimal_runtime_layout(tmp_path, rauthy=False)
     assert runtime.rauthy_enabled is True
-    assert "--profile" in runtime.compose_argv("up") and "auth" in runtime.compose_argv("up")
+    assert "--profile" not in runtime.compose_argv("up")
 
     rauthy_data = cb._prepare_rauthy_mounts(runtime)
     rauthy_auth = tmp_path / "data" / "auth" / "rauthy"
@@ -179,6 +181,7 @@ def test_prepare_rauthy_mounts_and_hiqlite_backup_restore_round_trip(tmp_path: P
 def test_bootstrap_rauthy_oidc_is_idempotent_and_updates_env(tmp_path: Path):
     from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
     import threading
+    from claire.accounts import rauthy_ops
     from claire.store import auth_db
     from claire.store.secrets import get_secret_service
 
@@ -284,13 +287,12 @@ def test_bootstrap_rauthy_oidc_is_idempotent_and_updates_env(tmp_path: Path):
         env_file = tmp_path / ".env"
         env_file.write_text("# Keep comment\nCLAIRE_ENVIRONMENT=production\nCLAIRE_OAUTH_ISSUER=http://old.invalid\n", encoding="utf-8")
 
-        first = cb.bootstrap_rauthy_oidc(
+        first = rauthy_ops.bootstrap_rauthy_oidc(
             data_dir=data_dir,
             rauthy_url=rauthy_url,
             public_url="https://claire.example.test",
             wait_seconds=3,
             write_env=env_file,
-            src_root=REPO_ROOT / "src",
         )
         assert first["issuer"] == f"{rauthy_url}/auth/v1"
         assert first["admin_email"] == "owner@example.test"
@@ -298,22 +300,20 @@ def test_bootstrap_rauthy_oidc_is_idempotent_and_updates_env(tmp_path: Path):
         assert {s["name"] for s in state["scopes"]} >= {"offline_access", "readonly", "write"}  # type: ignore[index]
         assert "claire-admins" in state["users"][0]["groups"]  # type: ignore[index]
 
-        second = cb.bootstrap_rauthy_oidc(
+        second = rauthy_ops.bootstrap_rauthy_oidc(
             data_dir=data_dir,
             rauthy_url=rauthy_url,
             public_url="https://claire.example.test",
             write_env=env_file,
-            src_root=REPO_ROOT / "src",
         )
         assert second["issuer"] == first["issuer"]
         assert state["secret_rotations"] == 1
 
-        rotated = cb.bootstrap_rauthy_oidc(
+        rotated = rauthy_ops.bootstrap_rauthy_oidc(
             data_dir=data_dir,
             rauthy_url=rauthy_url,
             public_url="https://claire.example.test",
             rotate_secret=True,
-            src_root=REPO_ROOT / "src",
         )
         assert rotated["client_id"] == "claire"
         assert state["secret_rotations"] == 2

@@ -153,6 +153,9 @@ class DeployScriptTest(unittest.TestCase):
         self.assertIn("\t--include\t/.env.deploy.example", logged)
         self.assertIn("\t--exclude\t.cb-manuscript", logged)
         self.assertIn("\t--exclude\t.env.*", logged)
+        for excluded in ("var", ".dev", "private", "scratch", ".tools", "test-results", ".ruff_cache", ".agents", ".claude", ".gemini", "node_modules", "vault.db"):
+            self.assertIn(f"\t--exclude\t{excluded}", logged)
+        self.assertIn("$HOME/.local/bin", logged)
         self.assertIn(".claire-deploy-root", logged)
         self.assertIn("chmod 600 '/private/claire/.env'", logged)
         self.assertIn(
@@ -493,6 +496,11 @@ class DeployScriptTest(unittest.TestCase):
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn(message, result.stderr)
                 self.assertFalse(calls.exists())
+
+    def test_deploy_env_example_documents_absolute_path_only(self):
+        example = (ROOT / ".env.deploy.example").read_text(encoding="utf-8")
+        self.assertIn("/srv/private/claire", example)
+        self.assertNotIn("예: private/claire", example)
 
 
 if __name__ == "__main__":

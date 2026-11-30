@@ -146,6 +146,8 @@ services:
       TZ: "${TZ:-}"
       CLAIRE_EDGE_PORT: "8080"
       CLAIRE_EDGE_APP_HOST: "${CB_EDGE_APP_HOST:-}"
+      CLAIRE_EDGE_AUTH_HOST: "${CLAIRE_EDGE_AUTH_HOST:-}"
+      CLAIRE_EDGE_CF_ONLY: "${CLAIRE_EDGE_CF_ONLY:-0}"
       CLAIRE_EDGE_API_SOCKET: "/data/run/edge.sock"
       CLAIRE_EDGE_FEDIFY: "fedify:8790"
       CLAIRE_EDGE_RESOLVER: "127.0.0.11"
@@ -165,9 +167,8 @@ services:
     stop_grace_period: 20s
 
   # Rauthy OIDC / OAuth 2.1 Authorization Server sidecar (embedded Hiqlite, no PostgreSQL).
-  # Enabled via Compose profile "auth" when CB_RAUTHY=1; never receives Claire's .env secrets.
+  # Always starts with the other services; never receives Claire's .env secrets.
   rauthy:
-    profiles: ["auth"]
     image: "${CB_RAUTHY_IMAGE:-ghcr.io/sebadob/rauthy}:${CB_RAUTHY_TAG:-0.37.2}"
     restart: unless-stopped
     user: "${CB_UID:-1000}:${CB_GID:-1000}"

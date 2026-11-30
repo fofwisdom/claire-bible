@@ -23,10 +23,13 @@ from ...store import auth_db
 from ...store import kb_collab
 from ...store import provider_keys
 from ..principal import Principal, request_principal
+from ..security import read_json_body
 from .common import (
     AccountsContext,
     escape,
+    forbidden,
     format_ts,
+    icon_html,
     json_error,
     not_found,
     open_auth_db,
@@ -35,6 +38,7 @@ from .common import (
     prototype_note,
     render_template,
     require_recent_auth,
+    same_origin,
     t_code,
 )
 from .console_ui import (
@@ -42,13 +46,17 @@ from .console_ui import (
     console_card,
     console_field,
     console_kv,
+    console_notice,
+    console_pill,
     console_result,
     console_stat_row,
     console_table,
 )
+from .me import apply_account_email_update, email_reason_text
 
 ADMIN_ACCOUNTS_PATH = "/admin/accounts"
 ADMIN_ACCOUNTS_API_PATH = "/api/admin/accounts"
+ADMIN_ACCOUNTS_EMAIL_API_PATH = "/api/admin/accounts/email"
 ADMIN_ACCOUNTS_SIGNUP_TRACE_API_PATH = "/api/admin/accounts/signup-trace"
 ADMIN_USERNAMES_RETIRED_PATH = "/api/admin/usernames/retired"
 ADMIN_USERNAMES_RELEASE_PATH = "/api/admin/usernames/release"
@@ -93,14 +101,30 @@ def _account_kb_fields(conn: sqlite3.Connection, account: accounts_store.Account
     }
 
 
-def account_summary(conn: sqlite3.Connection, account: accounts_store.Account, *, has_provider_key: bool | None = None) -> dict[str, Any]:
+def _linked_account_ids(auth: sqlite3.Connection) -> set[int]:
+    linked: set[int] = set()
+    for ids_set in auth_db.linked_account_ids_by_issuer(auth).values():
+        linked |= ids_set
+    return linked
+
+
+def account_summary(
+    conn: sqlite3.Connection,
+    account: accounts_store.Account,
+    *,
+    has_provider_key: bool | None = None,
+    email: str | None = None,
+    has_idp_identity: bool = False,
+) -> dict[str, Any]:
     """§8.6 목록 항목 중 P1에서 있는 값. 번호는 JS 정밀도 손실을 막기 위해 문자열이다(S13).
 
     ``has_provider_key``는 멤버 항목에만 싣는 등록 여부다(§11.2). 키의 fingerprint·상태는 싣지 않는다.
     """
-    res = {
+    res: dict[str, Any] = {
         "public_id": str(account.public_id),
         "username": account.username,
+        "email": email,
+        "has_idp_identity": has_idp_identity,
         "status": account.status,
         "role": account.role,
         "created_at": account.created_at,
@@ -115,18 +139,51 @@ def account_summary(conn: sqlite3.Connection, account: accounts_store.Account, *
     return res
 
 
-def list_account_summaries(ctx: AccountsContext) -> list[dict[str, Any]]:
+def list_account_summaries_and_cutover(ctx: AccountsContext) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    """Return account summaries plus auth cutover readiness counts across active accounts."""
     conn = open_db(ctx)
     auth = open_auth_db(ctx)
     try:
-        return [
-            # 관리자는 providers.json을 쓰므로 멤버 항목에만 키 등록 여부를 싣는다(§11.2).
-            account_summary(conn, a, has_provider_key=provider_keys.has_key(auth, account_id=a.id) if a.role == "member" else None)
-            for a in accounts_store.AccountStore(conn).list_accounts()
-        ]
+        accounts = accounts_store.AccountStore(conn).list_accounts()
+        list_emails_fn = getattr(auth_db, "list_account_emails", None)
+        emails_by_id = list_emails_fn(auth) if list_emails_fn is not None else {}
+        linked_ids = _linked_account_ids(auth)
+        items: list[dict[str, Any]] = []
+        missing_email_count = 0
+        unlinked_count = 0
+        for a in accounts:
+            email_rec = emails_by_id.get(a.id)
+            email_val = email_rec.email if email_rec is not None else None
+            has_idp = a.id in linked_ids
+            if a.status == "active":
+                if email_val is None:
+                    missing_email_count += 1
+                if not has_idp:
+                    unlinked_count += 1
+            items.append(
+                account_summary(
+                    conn,
+                    a,
+                    # 관리자는 providers.json을 쓰므로 멤버 항목에만 키 등록 여부를 싣는다(§11.2).
+                    has_provider_key=provider_keys.has_key(auth, account_id=a.id) if a.role == "member" else None,
+                    email=email_val,
+                    has_idp_identity=has_idp,
+                )
+            )
+        cutover_status = {
+            "missing_email_count": missing_email_count,
+            "unlinked_count": unlinked_count,
+            "cutover_pending": missing_email_count > 0 or unlinked_count > 0,
+        }
+        return items, cutover_status
     finally:
         auth.close()
         conn.close()
+
+
+def list_account_summaries(ctx: AccountsContext) -> list[dict[str, Any]]:
+    items, _cutover = list_account_summaries_and_cutover(ctx)
+    return items
 
 
 def build_signup_trace(ctx: AccountsContext) -> dict[str, Any]:
@@ -271,18 +328,34 @@ def build_signup_trace(ctx: AccountsContext) -> dict[str, Any]:
 
 
 def _admin_card(item: dict[str, Any]) -> str:
-    rows = [
-        (t("console.admin.accounts.field.number"), str(item["public_id"])),
-        ("USERNAME", str(item["username"]) if item["username"] is not None else t("console.settings.account.username_unset")),
-        (t("console.common.status"), account_status_text(item["status"])),
-        (t("console.settings.account.field.role"), account_role_text(item["role"])),
-        (t("console.admin.accounts.field.created"), format_ts(item["created_at"])),
-        (t("console.admin.accounts.field.activated"), format_ts(item["activated_at"])),
-        (t("console.admin.accounts.field.themes"), str(item["theme_count"])),
+    pub_id = str(item["public_id"])
+    email_val = str(item["email"]) if item.get("email") else ""
+    email_display = email_val or t("console.admin.accounts.email_unset")
+    idp_text = t("console.admin.accounts.idp_linked") if item.get("has_idp_identity") else t("console.admin.accounts.idp_unlinked")
+    rows: list[dict[str, Any]] = [
+        {"label": t("console.admin.accounts.field.number"), "value": pub_id},
+        {"label": "USERNAME", "value": str(item["username"]) if item["username"] is not None else t("console.settings.account.username_unset")},
+        {"label": t("console.admin.accounts.field.email"), "value_html": f'<span data-account-email="{escape(pub_id)}"><span data-account-email-text>{escape(email_display)}</span></span>'},
+        {"label": t("console.admin.accounts.field.idp"), "value": idp_text, "attrs": {"data-account-idp": pub_id}},
+        {"label": t("console.common.status"), "value": account_status_text(item["status"])},
+        {"label": t("console.settings.account.field.role"), "value": account_role_text(item["role"])},
+        {"label": t("console.admin.accounts.field.created"), "value": format_ts(item["created_at"])},
+        {"label": t("console.admin.accounts.field.activated"), "value": format_ts(item["activated_at"])},
+        {"label": t("console.admin.accounts.field.themes"), "value": str(item["theme_count"])},
     ]
+    email_form = (
+        f'<form class="console-form-row" data-admin-email-form data-public-id="{escape(pub_id)}">'
+        + console_field(
+            t("console.admin.accounts.edit_email"),
+            f'<input type="email" name="email" class="pref-input" value="{escape(email_val)}" maxlength="254" required autocomplete="off" spellcheck="false" style="min-width:220px"/>',
+        )
+        + f'<button type="submit" class="pref-btn pref-btn-accent">{escape(t("common.action.save"))}</button>'
+        + "</form>"
+        + console_result(attrs={"data-admin-email-result": pub_id})
+    )
     return console_card(
         escape(t("console.admin.accounts.admin_card")),
-        console_kv(rows),
+        console_kv(rows) + email_form,
         icon="id",
         extra_class="card",
         aria_label=t("console.admin.accounts.admin_card"),
@@ -392,7 +465,19 @@ def _render_admin_accounts_html(
     retired: list[dict[str, Any]],
     tier_dict: dict[str, Any],
     signup_trace: dict[str, Any] | None = None,
+    cutover_status: dict[str, Any] | None = None,
 ) -> str:
+    cutover_banner = ""
+    if cutover_status and cutover_status.get("cutover_pending"):
+        missing_n = int(cutover_status.get("missing_email_count", 0))
+        unlinked_n = int(cutover_status.get("unlinked_count", 0))
+        banner_text = t("console.admin.accounts.cutover_pending_banner", missing=missing_n, unlinked=unlinked_n)
+        cutover_banner = console_notice(
+            f"{icon_html('warning')} <span>{escape(banner_text)}</span>",
+            tone="warn",
+            attrs={"id": "admin-accounts-cutover-banner", "data-cutover-pending": "true", "role": "status"},
+        )
+
     admin_items = [i for i in items if i["role"] == "admin"]
     member_items = [i for i in items if i["role"] != "admin"]
     cards = "".join(_admin_card(i) for i in admin_items)
@@ -401,6 +486,12 @@ def _render_admin_accounts_html(
     for m in member_items:
         pub_id = str(m["public_id"])
         uname = m.get("username") or t("console.admin.accounts.username_unset")
+        email_val = str(m["email"]) if m.get("email") else ""
+        email_display = email_val or t("console.admin.accounts.email_unset")
+        idp_badge = console_pill(
+            t("console.admin.accounts.idp_linked") if m.get("has_idp_identity") else t("console.admin.accounts.idp_unlinked"),
+            tone="ok" if m.get("has_idp_identity") else "neutral",
+        )
         st = m.get("status", "")
         st_label = account_status_text(st)
         rep = m["reputation"]
@@ -408,10 +499,22 @@ def _render_admin_accounts_html(
         mod_kbs = int(m["moderated_kb_count"])
         sole_warn = f' <span class="claire-tag warn">{escape(t("console.admin.accounts.sole_mod_warn"))}</span>' if st == "suspended" and m["sole_moderator"] else ""
         key_tag = t("console.admin.accounts.key_registered") if m.get("has_provider_key") else t("console.common.none")
+        email_edit_html = (
+            f'<div class="console-email-cell"><span data-account-email="{escape(pub_id)}"><span data-account-email-text>{escape(email_display)}</span></span> {idp_badge}</div>'
+            + (
+                f'<form class="console-form-row" data-admin-email-form data-public-id="{escape(pub_id)}">'
+                f'<input type="email" name="email" class="pref-input" value="{escape(email_val)}" maxlength="254" required autocomplete="off" spellcheck="false" aria-label="{escape(t("console.admin.accounts.edit_email"))}" style="min-width:170px"/>'
+                f'<button type="submit" class="pref-btn pref-btn-accent">{escape(t("common.action.save"))}</button>'
+                f"</form>"
+                if st not in ("purged", "deleting")
+                else ""
+            )
+        )
         member_trs.append(
             f'<tr data-account-public-id="{escape(pub_id)}" data-account-status="{escape(st)}">'
             f'<td><code class="pref-mono">{escape(pub_id)}</code></td>'
             f"<td><strong>{escape(uname)}</strong></td>"
+            f"<td>{email_edit_html}</td>"
             f'<td><span class="badge">{escape(st_label)}</span>{sole_warn}</td>'
             f'<td>{int(m.get("theme_count", 0))}</td>'
             f"<td>{rep_html}</td>"
@@ -430,7 +533,7 @@ def _render_admin_accounts_html(
     members_tbody = (
         "".join(member_trs)
         if member_trs
-        else f'<tr><td colspan="8" style="color:var(--muted);text-align:center;">{escape(t("console.admin.accounts.members_empty"))}</td></tr>'
+        else f'<tr><td colspan="9" style="color:var(--muted);text-align:center;">{escape(t("console.admin.accounts.members_empty"))}</td></tr>'
     )
 
     invites_link_section = console_card(
@@ -484,6 +587,7 @@ def _render_admin_accounts_html(
         [
             t("console.admin.accounts.members.col_number"),
             "USERNAME",
+            t("console.admin.accounts.col_email"),
             t("console.common.status"),
             t("console.admin.accounts.field.themes"),
             t("console.admin.accounts.col_reputation"),
@@ -580,21 +684,22 @@ def _render_admin_accounts_html(
         aria_label=t("console.admin.accounts.userdb.label"),
         attrs={"data-userdb-view": "admin"},
     )
-    return f"{cards}{members_section}{_render_signup_trace_section(signup_trace or {})}{retired_section}{userdb_section}{invites_link_section}"
+    return f"{cutover_banner}{cards}{members_section}{_render_signup_trace_section(signup_trace or {})}{retired_section}{userdb_section}{invites_link_section}"
 
 
 def routes(ctx: AccountsContext) -> list[Route]:
     async def admin_accounts_page(request: Request) -> Response:
         principal = request_principal(request)
-        if not is_admin(principal):
+        if not is_admin(principal) or principal.account_id is None:
             return not_found()
+        actor_id = principal.account_id
         raw_theme = request.query_params.get("kb") if "kb" in request.query_params else None
 
         def _render() -> Response:
             from ...accounts import server_tier
             from .console import ADMIN_SPEC_BY_SLUG, _render_console_section
 
-            items = list_account_summaries(ctx)
+            items, cutover_status = list_account_summaries_and_cutover(ctx)
             signup_trace = build_signup_trace(ctx)
             conn = open_db(ctx)
             try:
@@ -611,6 +716,7 @@ def routes(ctx: AccountsContext) -> list[Route]:
                 retired=retired,
                 tier_dict=tier_dict,
                 signup_trace=signup_trace,
+                cutover_status=cutover_status,
             )
             return _render_console_section(
                 ctx,
@@ -625,8 +731,8 @@ def routes(ctx: AccountsContext) -> list[Route]:
     async def admin_accounts_api(request: Request) -> Response:
         if not is_admin(request_principal(request)):
             return not_found()
-        items = await asyncio.to_thread(list_account_summaries, ctx)
-        return JSONResponse({"accounts": items})
+        items, cutover_status = await asyncio.to_thread(list_account_summaries_and_cutover, ctx)
+        return JSONResponse({"accounts": items, "cutover_status": cutover_status})
 
     async def admin_accounts_signup_trace_api(request: Request) -> Response:
         if not is_admin(request_principal(request)):
@@ -636,8 +742,9 @@ def routes(ctx: AccountsContext) -> list[Route]:
 
     async def admin_accounts_patch(request: Request) -> Response:
         principal = request_principal(request)
-        if not is_admin(principal):
+        if not is_admin(principal) or principal.account_id is None:
             return not_found()
+        actor_id = principal.account_id
         auth_denied = require_recent_auth(principal)
         if auth_denied is not None:
             return auth_denied
@@ -808,8 +915,9 @@ def routes(ctx: AccountsContext) -> list[Route]:
 
     async def admin_retired_usernames_api(request: Request) -> Response:
         principal = request_principal(request)
-        if not is_admin(principal):
+        if not is_admin(principal) or principal.account_id is None:
             return not_found()
+        actor_id = principal.account_id
         conn = open_db(ctx)
         try:
             store = accounts_store.AccountStore(conn)
@@ -820,8 +928,9 @@ def routes(ctx: AccountsContext) -> list[Route]:
 
     async def admin_release_username_api(request: Request) -> Response:
         principal = request_principal(request)
-        if not is_admin(principal):
+        if not is_admin(principal) or principal.account_id is None:
             return not_found()
+        actor_id = principal.account_id
         auth_denied = require_recent_auth(principal)
         if auth_denied is not None:
             return auth_denied
@@ -875,10 +984,102 @@ def routes(ctx: AccountsContext) -> list[Route]:
             auth_conn.close()
             conn.close()
 
+    async def admin_accounts_email_post(request: Request) -> Response:
+        principal = request_principal(request)
+        if not is_admin(principal) or principal.account_id is None:
+            return not_found()
+        actor_id = principal.account_id
+        auth_denied = require_recent_auth(principal)
+        if auth_denied is not None:
+            return auth_denied
+        if not same_origin(request):
+            return forbidden()
+
+        body = await read_json_body(request)
+        if not (set(body) <= {"account_id", "public_id", "email"}):
+            return json_error(400, "invalid_request")
+        has_account_id = body.get("account_id") is not None
+        has_public_id = body.get("public_id") is not None
+        raw_email = body.get("email")
+        if has_account_id == has_public_id or not isinstance(raw_email, str):
+            return json_error(400, "invalid_request")
+
+        account_id_val: int | None = None
+        public_id_val: int | None = None
+        if has_account_id:
+            raw_aid = body["account_id"]
+            if isinstance(raw_aid, bool) or not isinstance(raw_aid, int):
+                return json_error(400, "invalid_request", fields=["account_id"])
+            account_id_val = raw_aid
+        else:
+            raw_pub = body["public_id"]
+            if isinstance(raw_pub, bool) or not isinstance(raw_pub, (int, str)):
+                return json_error(400, "invalid_request", fields=["public_id"])
+            pub_str = str(raw_pub).strip()
+            if not pub_str.isdigit():
+                return json_error(400, "invalid_request", fields=["public_id"])
+            public_id_val = int(pub_str)
+
+        def _apply() -> tuple[int, dict[str, Any]]:
+            conn = open_db(ctx)
+            auth_conn = open_auth_db(ctx)
+            try:
+                store = accounts_store.AccountStore(conn)
+                target: accounts_store.Account | None = None
+                if account_id_val is not None:
+                    try:
+                        target = store.get(account_id_val)
+                    except accounts_store.AccountNotFound:
+                        target = None
+                elif public_id_val is not None:
+                    row = conn.execute("SELECT id FROM accounts WHERE public_id=?", (public_id_val,)).fetchone()
+                    if row is not None:
+                        try:
+                            target = store.get(int(row[0]))
+                        except accounts_store.AccountNotFound:
+                            target = None
+
+                if target is None:
+                    return 404, {"error": "account_not_found"}
+                if target.status in ("purged", "deleting"):
+                    return 409, {"error": "account_not_active"}
+
+                outcome = apply_account_email_update(
+                    ctx,
+                    auth_conn=auth_conn,
+                    actor_account_id=actor_id,
+                    target_account_id=target.id,
+                    raw_email=raw_email,
+                    source="admin_update",
+                    audit_action="account.admin_email_update",
+                )
+                if outcome.kind == "invalid_email":
+                    return 400, {
+                        "error": "invalid_email",
+                        "reason": outcome.reason,
+                        "message": email_reason_text(outcome.reason),
+                    }
+                if outcome.kind == "rauthy_error":
+                    return outcome.status_code, {"error": outcome.error_code}
+                return 200, {
+                    "ok": True,
+                    "public_id": str(target.public_id),
+                    "account_id": target.id,
+                    "email": outcome.email,
+                    "rauthy_synced": outcome.rauthy_synced,
+                }
+            finally:
+                auth_conn.close()
+                conn.close()
+
+        status_code, payload = await asyncio.to_thread(_apply)
+        return JSONResponse(payload, status_code=status_code)
+
     return [
         Route(ADMIN_ACCOUNTS_PATH, admin_accounts_page, methods=["GET"]),
         Route(ADMIN_ACCOUNTS_API_PATH, admin_accounts_api, methods=["GET"]),
         Route(ADMIN_ACCOUNTS_API_PATH, admin_accounts_patch, methods=["PATCH"]),
+        Route(ADMIN_ACCOUNTS_EMAIL_API_PATH, admin_accounts_email_post, methods=["POST"]),
         Route(ADMIN_ACCOUNTS_SIGNUP_TRACE_API_PATH, admin_accounts_signup_trace_api, methods=["GET"]),
         Route(ADMIN_USERNAMES_RETIRED_PATH, admin_retired_usernames_api, methods=["GET"]),
         Route(ADMIN_USERNAMES_RELEASE_PATH, admin_release_username_api, methods=["POST"]),

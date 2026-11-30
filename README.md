@@ -69,43 +69,45 @@ bash ./scripts/ci.sh
 
 ### 2. 프로덕션 시작 — 에이전트 무인 파이프라인 (Production Launch - Agent)
 
-AI 코딩 에이전트(Antigravity, Claude Code, Cursor, CI/CD 러너)가 대화형 프롬프트 없이 프로덕션을 빌드·배포·검증하고 소유자 로그인 링크를 발급하는 표준 절차이다.
+AI 코딩 에이전트(Antigravity, Claude Code, Cursor, CI/CD 러너)가 대화형 프롬프트 없이 프로덕션을 초기화·빌드·배포·검증하고 CLI 기반 최초 관리자(Rauthy OIDC 포함) 설정까지 한 번에 마치는 표준 절차이다.
 
 ```bash
-# Step 1. 인프라 및 환경 사전 점검 (종료 코드 0 확인)
+# Step 1. 환경 설정 비대화형 초기화 (.env 생성 및 0600 권한 부여)
+./cb-manuscript init --fqdn claire.example.com --site-domain example.com --non-interactive
+
+# Step 2. 인프라 및 환경 사전 점검 (종료 코드 0 확인)
 ./cb-manuscript preflight
 
-# Step 2. 빌드, DB 마이그레이션 및 서비스 기동
-./cb-manuscript install
+# Step 3. 빌드, DB 마이그레이션, 상시 Rauthy 기동 및 CLI 관리자 부트스트랩 (1회용 초기 비밀번호 출력)
+./cb-manuscript install --admin-username alice --admin-email alice@example.com --admin-display-name "Alice"
 
-# Step 3. 시스템 및 지식그래프 무결성 전수 감사 (clean: true 확인)
+# Step 4. 시스템 및 지식그래프 무결성 전수 감사 (clean: true 확인)
 ./cb-manuscript app audit --check all --json
 
-# Step 4. 최종 서비스 헬스체크 (status: success 확인)
-./cb-manuscript app health --json
-
-# Step 5. 소유자(Owner) Web UI 1회용 매직 로그인 링크 획득
-./cb-manuscript app auth --scope owner --json
+# Step 5. 최종 서비스 헬스체크 (종료 코드 0 확인)
+./cb-manuscript app health
 ```
 
 ---
 
 ### 3. 프로덕션 시작 — 직접 배포 (Production Launch - Manual)
 
-운영자가 호스트 셸에서 직접 프로덕션 서비스를 배포하고 관리하는 절차이다.
+운영자가 호스트 셸에서 직접 프로덕션 서비스를 배포하고 관리하는 절차이다. `install`은 상시 실행되는 Rauthy OIDC 사이드카(`auth.<domain>` 기본값)에 관리자 계정을 자동 생성하고 24자 초기 비밀번호를 1회 출력한 뒤 부트스트랩 평문 비밀번호를 지우며(`CLAIRE_AUTH_OIDC_ONLY=1`), 웹 `/setup`이나 별도 매직 링크 없이 바로 로그인할 수 있다.
 
 ```bash
-# 1. 환경 설정 초기화 (소유자 토큰 자동 생성 및 파일 권한 0600 부여)
+# 1. 환경 설정 초기화 (대화형 설정 및 파일 권한 0600 부여)
 ./cb-manuscript init
 
-# 2. 도커 및 설정 사전 점검
+# 2. 도커, 호스트 충돌 및 설정 사전 점검
 ./cb-manuscript preflight
 
-# 3. 배포 파이프라인 실행 (빌드 -> DB 마이그레이션 -> 컨테이너 기동 -> 헬스체크)
+# 3. 배포 파이프라인 실행 (빌드 -> DB 마이그레이션 -> api/edge/rauthy/fedify 기동 -> CLI 관리자 설정)
 ./cb-manuscript install
 
-# 4. 웹 UI 1회용 로그인 링크 발급
-./cb-manuscript app auth --scope owner
+# [기존 로컬 인증 서버 무중단 전환 (업그레이드 시)]
+./cb-manuscript update             # 기존 로그인을 유지한 채 Rauthy 준비 및 전환 대기 안내
+# 외부 리버스 프록시에 auth.<domain>:443 -> CB_API_BIND:CB_API_PORT 연결 후:
+./cb-manuscript auth-cutover --admin-email admin@example.com --emails-json emails.json
 
 # [운영 및 유지보수]
 ./cb-manuscript status             # 컨테이너 구동 현황 확인
@@ -114,7 +116,7 @@ AI 코딩 에이전트(Antigravity, Claude Code, Cursor, CI/CD 러너)가 대화
 ./cb-manuscript update             # 최신 소스코드 빌드 및 안전 재기동
 ```
 
-> 운영 환경에서는 내장 `edge` 서비스가 단일 포트(`CB_API_PORT`)에서 API와 Fedify 연합 경로를 분기하므로 외부 리버스 프록시는 단일 업스트림으로만 연결하면 된다([FEDERATION.md](docs/implementation/FEDERATION.md), [EXTERNAL_ACCESS.md](docs/implementation/EXTERNAL_ACCESS.md)).
+> 운영 환경에서는 내장 `edge` 서비스가 단일 포트(`CB_API_PORT`)에서 API, Fedify 연합 경로, 그리고 Rauthy 인증 호스트(`auth.<domain>`)를 모두 분기하므로 외부 리버스 프록시는 앱·역할·Rauthy 호스트를 단일 `edge` 업스트림으로만 연결하면 된다([FEDERATION.md](docs/implementation/FEDERATION.md), [EXTERNAL_ACCESS.md](docs/implementation/EXTERNAL_ACCESS.md)).
 
 ---
 
@@ -129,7 +131,6 @@ AI 코딩 에이전트(Antigravity, Claude Code, Cursor, CI/CD 러너)가 대화
 | `claire reprocess` | 요약, 상세, 그래프, 포맷 등 파생 데이터 일괄 재처리 |
 | `claire kb` | 개인·공유 지식 베이스 파티션 관리 (`list`, `define`, `update`, `delete`, `reset`) |
 | `claire theme` | 주제별 지식 베이스 컬렉션 테마 관리 (`list`, `judge`, `rename`, `pin`, `merge`) |
-| `claire auth` | Web UI 1회용 로그인 매직 링크 및 세션 토큰 발급 (`--scope owner\|readonly`) |
 | `claire audit` / `doctor` | 지식그래프·DB 무결성·오염 잔재·툼스톤 전수 감사 및 자동 수복 (`--heal`) |
 | `claire health` / `queue` | DB·인박스·비동기 큐(`inbox`, `refresh`, `expand`) 상태 진단 및 조회 |
 | `claire server check` | 네트워크 모드(`--network`, G1–G9) 및 연합(`--federation`, GF1–GF20) 준비 점검 |
@@ -157,7 +158,7 @@ claire-bible/
 ├── data/                     # 런타임 DB(claire.db, client.db, auth/auth.db, fedify/fedify.db) 및 설정
 ├── cb-manuscript             # 호스트 운영·배포 래퍼 스크립트
 ├── pyproject.toml            # 패키지 명세, 의존성 및 ty 타입 검사 설정
-├── docker-compose.yml        # 프로덕션 서비스(api, bot, refresh, recover, expand, fedify, edge)
+├── docker-compose.yml        # 프로덕션 서비스(api, bot, refresh, recover, expand, fedify, edge, rauthy)
 └── docker-compose.dev.yml    # 개발용 Docker Compose 오버레이
 ```
 

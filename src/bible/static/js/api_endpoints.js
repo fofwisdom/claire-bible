@@ -27,8 +27,13 @@
     "syndication.dispatch": "/api/syndication/dispatch",
     "syndication.dispatches": "/api/syndication/dispatches",
     "ingest.create": "/ingest",
+    "me.profile": "/api/me",
+    "me.username": "/api/me/username",
+    "me.email": "/api/me/email",
     "me.mcpClients": "/api/me/mcp/clients",
     "me.mcpClientsApprove": "/api/me/mcp/clients/approve",
+    "admin.accounts": "/api/admin/accounts",
+    "admin.accountsEmail": "/api/admin/accounts/email",
     "admin.mcpTelemetry": "/api/admin/mcp/telemetry",
     "v1.documentRenditions": "/api/v1/kbs/{kb}/documents/{doc_id}/renditions"
   }, KB_PATHS));

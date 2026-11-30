@@ -6,6 +6,7 @@ COPY nginx.conf /etc/nginx/nginx.conf
 COPY claire/ /etc/nginx/claire/
 COPY templates/ /etc/nginx/templates/
 
-# The entrypoint of the base image writes /tmp/edge.conf from the template (NGINX_ENVSUBST_OUTPUT_DIR). Compose gives the user of the Claire services, so that the process can connect to the socket of Claire.
+# The entrypoint of the base image writes /tmp/edge.conf from the template (NGINX_ENVSUBST_OUTPUT_DIR). Limit envsubst to CLAIRE_EDGE_* variables so Nginx $variables are never touched. Compose gives the user of the Claire services, so that the process can connect to the socket of Claire.
 ENV NGINX_ENVSUBST_OUTPUT_DIR=/tmp
+ENV NGINX_ENVSUBST_FILTER="^CLAIRE_EDGE_"
 EXPOSE 8080

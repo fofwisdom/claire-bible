@@ -199,6 +199,92 @@
       });
     }
 
+    var accountsSection = document.getElementById("console-section-accounts");
+    if (accountsSection) {
+      accountsSection.addEventListener("submit", function (ev) {
+        var form = ev.target.closest("[data-admin-email-form]");
+        if (!form) return;
+        ev.preventDefault();
+        var publicId = form.getAttribute("data-public-id") || "";
+        var emailInput = form.elements.namedItem("email");
+        var emailVal = emailInput ? String(emailInput.value || "").trim() : "";
+        var submitBtn = form.querySelector("button[type=submit]");
+        var card = form.closest(".console-subcard");
+        var localResult = card ? card.querySelector("[data-admin-email-result]") : null;
+        var outEl = localResult || statusEl;
+        if (!publicId || !emailVal) return;
+        var emailEndpoint = window.ClaireApi ? window.ClaireApi.url("admin.accountsEmail") : "/api/admin/accounts/email";
+        var accountsEndpoint = window.ClaireApi ? window.ClaireApi.url("admin.accounts") : "/api/admin/accounts";
+        var runEmailSave = function () {
+          if (submitBtn) submitBtn.disabled = true;
+          fetch(emailEndpoint, {
+            method: "POST",
+            credentials: "same-origin",
+            headers: { "Content-Type": "application/json", "Accept": "application/json" },
+            body: JSON.stringify({ public_id: publicId, email: emailVal })
+          }).then(function (resp) {
+            return resp.json().catch(function () { return {}; }).then(function (body) {
+              return { status: resp.status, body: body };
+            });
+          }).then(function (res) {
+            if (submitBtn) submitBtn.disabled = false;
+            if (res.status === 200 && res.body && res.body.ok) {
+              var savedEmail = res.body.email ? String(res.body.email) : emailVal;
+              if (emailInput) emailInput.value = savedEmail;
+              var emailTarget = accountsSection.querySelector('[data-account-email="' + publicId + '"] [data-account-email-text]');
+              if (emailTarget) emailTarget.textContent = savedEmail;
+              var msgKey = res.body.rauthy_synced ? "console.js.admin.accounts.email_saved_synced" : "console.js.admin.accounts.email_saved";
+              showStatusBanner(outEl, tr(msgKey, { email: savedEmail }), false);
+              if (localResult && statusEl && localResult !== statusEl) {
+                showStatusBanner(statusEl, tr(msgKey, { email: savedEmail }), false);
+              }
+              fetch(accountsEndpoint, {
+                method: "GET",
+                credentials: "same-origin",
+                headers: { "Accept": "application/json" }
+              }).then(function (listResp) {
+                return listResp.ok ? listResp.json().catch(function () { return null; }) : null;
+              }).then(function (listBody) {
+                var banner = document.getElementById("admin-accounts-cutover-banner");
+                if (!banner || !listBody || !listBody.cutover_status) return;
+                var cs = listBody.cutover_status;
+                if (!cs.cutover_pending) {
+                  banner.hidden = true;
+                } else {
+                  banner.hidden = false;
+                  var bannerSpan = banner.querySelector("span:last-child");
+                  if (bannerSpan) {
+                    bannerSpan.textContent = tr("console.js.admin.accounts.cutover_pending_banner", {
+                      missing: Number(cs.missing_email_count || 0),
+                      unlinked: Number(cs.unlinked_count || 0)
+                    });
+                  }
+                }
+              }).catch(function () {});
+              return;
+            }
+            var needStepUp = res.body && (
+              (res.status === 401 && res.body.error === "reauth_required") ||
+              (res.status === 403 && res.body.error === "step_up_required")
+            );
+            if (needStepUp) {
+              openReauthModal(runEmailSave);
+              return;
+            }
+            var errCode = res.body && typeof res.body.error === "string" ? res.body.error : "";
+            var errKey = errCode && /^[a-z0-9_]+$/.test(errCode) ? "console.js.admin.accounts.email_error." + errCode : "";
+            var localized = errKey && tr(errKey) !== errKey ? tr(errKey) : "";
+            var fallback = (res.body && (res.body.message || res.body.detail || res.body.error)) || res.status;
+            showStatusBanner(outEl, tr("console.js.admin.accounts.email_failed") + " " + (localized || fallback), true);
+          }).catch(function () {
+            if (submitBtn) submitBtn.disabled = false;
+            showStatusBanner(outEl, tr("console.js.admin.accounts.network_error"), true);
+          });
+        };
+        runEmailSave();
+      });
+    }
+
     var previewBtn = document.getElementById("admin-retired-preview-btn");
     var releaseForm = document.getElementById("admin-retired-release-form");
     var retiredTbody = document.getElementById("admin-retired-tbody");
