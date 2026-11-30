@@ -1486,7 +1486,7 @@ def routes(ctx: AccountsContext) -> list[Route]:
                 if signup_email is not None:
                     set_email_fn = getattr(auth_db, "set_account_email", None)
                     if set_email_fn is not None:
-                        set_email_fn(auth_conn, account_id, signup_email, source="oidc_signup", rauthy_synced=(entry_id == "rauthy"))
+                        set_email_fn(auth_conn, account_id, signup_email, source="oidc_signup", rauthy_synced=(entry_id == "rauthy"), allow_example_domains=(idp_email is not None))
                 # The audit record has the account ID and the IdP entry, never the USERNAME (rule K4 of `record_admin_audit`). The account exists now: an error of this write must not stop the sign-in of the person.
                 try:
                     auth_db.record_admin_audit(auth_conn, actor_account_id=account_id, action="identity.signup", target_account_id=account_id, detail={"provider": entry_id, "invitation": with_invitation})

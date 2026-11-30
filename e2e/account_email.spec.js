@@ -65,6 +65,7 @@ async function startServer() {
     CLAIRE_ALLOW_INSECURE_HTTP: 'true',
     CLAIRE_SECRET_KEY: crypto.randomBytes(32).toString('hex'),
     CLAIRE_PLUGINS_DIR: path.join(tmpDir, 'e2e-plugins'),
+    CLAIRE_IGNORE_DOTENV: '1',
   };
   execFileSync(PYTHON, [SEED_SCRIPT], { cwd: REPO_ROOT, env: serverEnv, stdio: 'pipe' });
   serverProc = spawn(PYTHON, ['-m', 'claire_bible.cli', 'serve-api'], {
@@ -122,8 +123,9 @@ test.describe.serial('account and admin email management UI', () => {
     const errors = watchErrors(page);
 
     try {
-      await authenticateWithCookie(page, BOOTSTRAP_TOKEN, '/account/profile', { origin });
+      await authenticateWithCookie(page, BOOTSTRAP_TOKEN, '/', { origin });
       await expect.poll(() => page.evaluate(() => window.claireDebug?.authScope)).toBe('owner');
+      await page.goto('/account/profile', { waitUntil: 'domcontentloaded' });
       await expectNoRawKeys(page, '#console-main');
 
       const emailForm = page.locator('#settings-email');
