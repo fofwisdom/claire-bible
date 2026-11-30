@@ -51,7 +51,8 @@ CONSOLE_ADMIN_SCRIPT_KEY_PREFIX = "console.js.admin."
 
 # The public share page (/p, share.html) has no workspace and no console: it gets only the keys of the document view.
 SHARE_KEY_PREFIXES = ("reader.", "share.", "rendition.")
-PRIVATE_PROFILE_KEY_PREFIXES = ("home.",)
+# ``post.`` is the text of the controls of a post of an ActivityPub timeline (static/js/ap_interactions.js).
+PRIVATE_PROFILE_KEY_PREFIXES = ("home.", "post.")
 
 BrowserCatalogScope = Literal["page", "console", "console_admin", "share", "private_profile"]
 

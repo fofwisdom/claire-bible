@@ -605,12 +605,16 @@ def _filter_sql(filters: tuple[str, ...]) -> str:
 
 
 def list_timeline(conn: sqlite3.Connection, account_id: int, *, limit: int, max_id: int | None = None, filters: tuple[str, ...] = ()) -> list[TimelineItem]:
-    """The items of the timeline of the account (``in_timeline`` = 1), newest first by ID. ``max_id`` gives the items with a lower ID (cursor, RD18)."""
+    """The items of the timeline of the account (``in_timeline`` = 1), newest first by ID. ``max_id`` gives the items with a lower ID (cursor, RD18).
+
+    The filter ``starred`` also gives the starred items outside the home stream: a bookmark of a post that a page showed by its address (USER_HOME_ACTIVITYPUB_DESIGN.md Section 5) is an item with ``in_timeline`` = 0.
+    """
     if limit < 1:
         raise ValueError("limit must be more than 0")
     cursor = "" if max_id is None else " AND id<?"
     params: tuple[Any, ...] = (account_id,) if max_id is None else (account_id, max_id)
-    rows = conn.execute(f"SELECT {_TIMELINE_COLUMNS} FROM federation_timeline_items WHERE account_id=? AND in_timeline=1{_filter_sql(filters)}{cursor} ORDER BY id DESC LIMIT ?", (*params, limit)).fetchall()
+    stream = "" if "starred" in filters else " AND in_timeline=1"
+    rows = conn.execute(f"SELECT {_TIMELINE_COLUMNS} FROM federation_timeline_items WHERE account_id=?{stream}{_filter_sql(filters)}{cursor} ORDER BY id DESC LIMIT ?", (*params, limit)).fetchall()
     return [_timeline_item(r) for r in rows]
 
 
@@ -623,12 +627,13 @@ def list_author_items(conn: sqlite3.Connection, account_id: int, author_iri: str
 
 
 def count_timeline(conn: sqlite3.Connection, account_id: int) -> dict[str, int]:
-    """The numbers of the stage bar: the items of the timeline, the unread ones, the starred ones, the mentions, the items that the owner took into a theme, and the non-public messages that got an automatic notice (FP4-8)."""
+    """The numbers of the stage bar: the items of the timeline, the unread ones, the starred ones (also those outside the home stream, as in ``list_timeline``), the mentions, the items that the owner took into a theme, and the non-public messages that got an automatic notice (FP4-8)."""
     row = conn.execute(
-        "SELECT COUNT(*), COALESCE(SUM(unread), 0), COALESCE(SUM(starred), 0), COALESCE(SUM(mention), 0), COALESCE(SUM(mention AND unread), 0), COALESCE(SUM(linked_doc_id IS NOT NULL), 0) FROM federation_timeline_items WHERE account_id=? AND in_timeline=1",
+        "SELECT COUNT(*), COALESCE(SUM(unread), 0), COALESCE(SUM(mention), 0), COALESCE(SUM(mention AND unread), 0), COALESCE(SUM(linked_doc_id IS NOT NULL), 0) FROM federation_timeline_items WHERE account_id=? AND in_timeline=1",
         (account_id,),
     ).fetchone()
-    return {"total": int(row[0]), "unread": int(row[1]), "starred": int(row[2]), "mentions": int(row[3]), "unread_mentions": int(row[4]), "ingested": int(row[5]), "private_messages": count_private_messages(conn, account_id)}
+    starred = conn.execute("SELECT COUNT(*) FROM federation_timeline_items WHERE account_id=? AND starred=1", (account_id,)).fetchone()
+    return {"total": int(row[0]), "unread": int(row[1]), "starred": int(starred[0]), "mentions": int(row[2]), "unread_mentions": int(row[3]), "ingested": int(row[4]), "private_messages": count_private_messages(conn, account_id)}
 
 
 def get_timeline_item(conn: sqlite3.Connection, account_id: int, item_id: int) -> TimelineItem | None:

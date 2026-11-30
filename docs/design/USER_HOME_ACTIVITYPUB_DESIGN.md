@@ -1,6 +1,6 @@
 # User Home ActivityPub Profile, Timeline, and Knowledge Map Design
 
-- Status: Implemented (conditional Proposal B)
+- Status: Implemented (conditional Proposal B). Section 5 (post interactions) is implemented with decisions of the agent; the owner has not confirmed them.
 - Related documents:
   - [Home Overview and Context Panel Design](HOME_OVERVIEW_AND_CONTEXT_PANEL_DESIGN.md)
   - [Federation Implementation](../implementation/FEDERATION.md)
@@ -51,3 +51,152 @@ This design specifies how the personal User Home (`/@{username}/`) shows the Act
 - **Private Visitor SSR (`private_profile.html`)**:
   - Sets `data-profile-state="private"` when `is_public` is `0` for non-owners.
   - Renders SSR Actor Profile, `summary`, always-public KB Summary card (`#uh-private-kb-summary`), and public `Note` Timeline (hydrated by `user_home_ap.js`), while `/graph` and `/documents` keep returning `404`.
+
+## 5. Post Interactions: Boost, Like, Quote, Bookmark
+
+- Status: Implemented (2026-12-01). The decisions PI1 to PI9 are decisions of the agent by the instruction of the owner ("implement the recommended decision first"). Section 5.7 lists other views with data. The owner decides later if a decision changes.
+- Implementation record: [`FEDERATION.md`](../implementation/FEDERATION.md) Section 28.
+
+### 5.1 Goal
+
+A post of the timeline of the User Home has four controls: boost (`Announce`), like (`Like`; the request of the owner calls it 즐겨찾기, and the term of [`GLOSSARY.md`](../implementation/GLOSSARY.md) is 좋아요), quote (FEP-044f), and bookmark (북마크). The same controls must work when stage 1 (교류) of `/syndication` shows an ActivityPub timeline later. Thus the controls do not belong to the User Home: one module draws them, and one set of routes serves them, for each page that shows a post.
+
+The activities go through the Fedify sidecar only. Claire makes no ActivityPub JSON: it makes a task, and the sidecar makes the `Like`, the `Announce`, the `Undo`, and the `QuoteRequest` with the vocabulary of Fedify and sends them (Sections 25 and 26 of `FEDERATION.md`). This section adds no activity type and no change of the sidecar.
+
+### 5.2 Data Graph
+
+```mermaid
+erDiagram
+    ACCOUNT ||--o{ TIMELINE_ITEM : "has (client.db)"
+    ACCOUNT ||--o{ NOTE : "writes (client.db)"
+    ACCOUNT ||--o{ PUBLISHED_OBJECT : "publishes (claire.db)"
+    POST_ADDRESS ||--o| TIMELINE_ITEM : "object_iri, one item for each account"
+    NOTE ||--|| POST_ADDRESS : "/ap/objects/{id}"
+    PUBLISHED_OBJECT ||--|| POST_ADDRESS : "/ap/objects/{id}"
+    REMOTE_OBJECT ||--|| POST_ADDRESS : "address of another server"
+    TIMELINE_ITEM ||--o{ CLIENT_TASK : "like, undo_like, announce, undo_announce (ref_id)"
+    NOTE ||--o| CLIENT_TASK : "quote_request (ref_id)"
+    NOTE }o--o| POST_ADDRESS : "quote_of_iri"
+    POST_ADDRESS ||--o{ OBJECT_REACTION : "counter of an own object (inbound Like, Announce)"
+    POST_ADDRESS ||--o{ QUOTE_AUTHORIZATION : "approved quotes of an own object"
+
+    TIMELINE_ITEM {
+        int id PK
+        int account_id
+        text object_iri
+        int in_timeline "0 for an item that a page made by an address"
+        int favourited "state of the Like of the account"
+        int boosted "state of the Announce of the account"
+        int starred "the bookmark: private, no activity"
+        int unread
+    }
+    CLIENT_TASK {
+        int id PK
+        text kind
+        text target_iri "the post address"
+        int ref_id "item id, or note id"
+    }
+    NOTE {
+        int public_id PK
+        text quote_of_iri
+        text quote_state "pending, approved, refused, revoked"
+        text quote_policy "public, followers, manual, nobody"
+    }
+```
+
+- The key of a post on a page is its **object address** (`object_url` of `GET /home-timeline`, `object_iri` of `GET /api/federation/timeline`). The key of each action is the **item** of the account for that address (`federation_timeline_items`, unique for `account_id` and `object_iri`).
+- The item is the one record of the state of the account for a post: `favourited`, `boosted`, and `starred`. No new table and no new column: `client.db` and `claire.db` do not change.
+- The counters of a post of this server come from `federation_object_reactions` (likes, boosts) and `federation_quote_authorizations` (approved quotes), as before.
+
+### 5.3 Workflow Graphs
+
+Draw of the controls and state of the viewer:
+
+```mermaid
+sequenceDiagram
+    participant P as Page (User Home, later /syndication)
+    participant M as ClaireApInteractions
+    participant C as Claire routes
+    P->>C: GET /home-profile (answer has viewer.account)
+    P->>C: GET /home-timeline (public posts with counters)
+    P->>M: barHtml(post) for each post
+    alt viewer.account is true
+        P->>M: load(addresses)
+        M->>C: POST /api/federation/posts/states
+        C-->>M: actor, states (item_id, favourited, boosted, starred, own)
+        M->>P: pressed state, own post without like, boost, and quote
+    else no account
+        P->>M: load(addresses, {account: false})
+        M->>P: no bookmark, the other controls open the remote dialog
+    end
+```
+
+One action of an account of this server:
+
+```mermaid
+flowchart TD
+    A[Click on a control] --> B{Viewer}
+    B -- visitor --> R[Dialog: domain of the server of the visitor] --> R2["Open https://{domain}/authorize_interaction?uri={post address}"]
+    B -- account --> C{Item of the address known?}
+    C -- no --> D[POST /api/federation/posts/item] --> D1{Public post of this server, or an item of the account?}
+    D1 -- no --> X[404 object_not_found]
+    D1 -- yes --> E[Item, in_timeline 0, read]
+    C -- yes --> F{Action}
+    E --> F
+    F -- bookmark --> G["PATCH /api/federation/timeline/{item}: starred"] --> G1[No task, no activity. The item is in the starred stream and stays through the retention run]
+    F -- like or boost --> H["POST or DELETE /api/federation/timeline/{item}/favourite or boost"] --> H1[Task like, announce, undo_like, undo_announce]
+    F -- quote --> I[Compose dialog of the page, else of the module] --> I1["POST /api/federation/notes with quote_of = item"] --> I2[Note with quote state pending, task quote_request]
+    H1 --> S[Fedify sidecar: Like, Announce, Undo]
+    I2 --> S2[Fedify sidecar: QuoteRequest, then Create of the note]
+    S --> T[Inbox of the author, also through the loopback for an account of this server]
+    S2 --> T
+    T --> U[Counter of the post on the server of the author. Accept or Reject of the quote]
+```
+
+### 5.4 Decisions
+
+| ID | Decision | Reason |
+| :--- | :--- | :--- |
+| PI1 | A page knows a post by its object address. `POST /api/federation/posts/item` gives the item of the caller for the address. Each action uses the existing routes of the item. | The User Home has posts, not items. `/syndication` has items. The address is the one key that the two pages share, and the routes of the item stay the one place that makes tasks. |
+| PI2 | An account of this server is a peer as an account of another server: the like, the boost, and the quote of a post of this server go through the sidecar and the loopback. No local path writes a counter. | Owner decision RD30. |
+| PI3 | A new item comes from a public post of this server only: a published document object or a rendition object of a public personal knowledge base, or a note that is not deleted, of an account that is an actor. Another address needs an item that the account has already (an inbound post). | The route does not fetch an address of another server: that is the work of the thread fetch and of the follow. A page that shows posts of other servers has their items. |
+| PI4 | The bookmark is the star (`starred`) of the item. It is private, makes no activity, and needs no actor. The starred stream of `/syndication` also shows the starred items outside the home stream. | ActivityPub has no bookmark activity, and no FEP defines one. The star has the same function (private mark, the item stays through the retention run). One concept has one record. |
+| PI5 | An own post has no like, no boost, and no quote of its own account. It has the bookmark. | The rule that exists (409 `own_item`, `FEDERATION.md` Sections 25.4 and 26.7) stays. A change needs a check with a real sidecar (see A2). |
+| PI6 | A viewer without an account of this server gets a dialog: the post opens on the server of the viewer with `https://{domain}/authorize_interaction?uri=`. A viewer without an account has no bookmark. | The follow dialog of the User Home uses the same address form. A bookmark is data of an account. |
+| PI7 | The answer of `GET /home-profile`, and the data of the private-profile page, have `viewer.account`. The page asks for the states only when it is true. | The states route gives 404 without an account. A request that fails for each visitor is a console error and is not necessary. |
+| PI8 | A count changes at once after a like or a boost of the viewer. The server of the post counts the activity when the delivery comes. | The 의견 tab does the same. The delivery takes time. |
+| PI9 | The quote control is off for a post whose quote policy is `nobody`. For the other policies the request goes out, and the note shows "waits for the answer of the author". | The author refuses each request of a `nobody` post. For `followers` the page does not know if the viewer is a follower. |
+
+### 5.5 Use from Another Page
+
+`src/bible/static/js/ap_interactions.js` (`window.ClaireApInteractions`) and `src/bible/static/css/ap_interactions.css` do not depend on the User Home. A page does these steps:
+
+1. Load the two files and the catalog keys `post.*`.
+2. Put `barHtml({object_iri, likes, announces, quotes, quote_policy, author})` into each post. A count that is not a number shows no number.
+3. Give the state of the viewer: `load(addresses)` asks the server, or `seed({address: {item_id, favourited, boosted, starred, own}}, {actor})` gives the items that the page has already (stage 1 of `/syndication` has them in `GET /api/federation/timeline`).
+4. Give each click to `handleClick(event)`. It gives `true` when the click was on a control.
+5. Optional: `configure({compose})` gives the quote to the compose dialog of the page (`ClaireSyndicationCompose.open` in `/syndication`). Without it the module shows its own dialog.
+6. Optional: the document event `claire:post-interaction` (`detail`: `object`, `action`, `state`) tells the page each change.
+
+### 5.6 Limits
+
+- No reply control: the request names four actions. The compose routes have the reply (`in_reply_to`).
+- The remote dialog asks for the domain each time. It does not read WebFinger of the server of the viewer (see A4).
+- A count of a post of another server is not available on a page of this server: the item has no counters of a remote object.
+- The label of the control is 북마크, and the stream of `/syndication` has the label 별표 for the same record (see A1).
+
+### 5.7 Other Views, with Data
+
+Data: read on 2026-12-01. The numbers of FediDB (`fedidb.com/software`) are servers / monthly active users: Mastodon 8,688 / 649,000; Pixelfed 617 / 144,000; Lemmy 393 / 28,200; PeerTube 1,572 / 26,300; Misskey 1,068 / 1,380 (this number is too low to be correct); Akkoma 376 / 2,173. Other counters give different numbers (Fediverse-Observer: Mastodon 836,360). A statement with "not confirmed" has no source that the agent read.
+
+| ID | Other view | Data | Cost and effect of a change |
+| :--- | :--- | :--- | :--- |
+| A1 | One name for the bookmark and the star: 북마크 in all views, or 별표 in all views. Or two records: a bookmark apart from the star. | No bookmark activity and no FEP: bookmarks are private and local in Mastodon. Bluesky added private bookmarks in September 2025 and keeps them outside its protocol. Mastodon 4.6 (June 2026) "Collections" are lists of accounts, not of posts. No trend to public bookmarks of posts was found. | A new label is a catalog change only. Two records need a new column and a rule for the retention run. Recommendation: one record, and the owner selects the one label (a term decision for `GLOSSARY.md`). |
+| A2 | Permit the like, the boost, and the quote of an own post. | Mastodon documents the quote of an own post ("you can always quote yourself"), and FEP-044f says that a quote of an own post needs no authorization. The boost and the like of an own post on Mastodon, Misskey, Bluesky, Threads, and X: not confirmed by a source in this work. | Remove 409 `own_item`, deliver to the own inbox through the loopback, and approve an own quote without a request. It needs tests with a real sidecar. Effect: the owner can use all four controls on the own User Home; now the owner has the bookmark only there. |
+| A3 | Emoji reactions (`EmojiReact`, FEP-c0e0) in addition to, or in place of, the like. | FEP-c0e0 is a draft. Misskey, Pleroma, Akkoma, Hollo, Mitra, and Iceshrimp.NET support it; Mastodon does not, and no plan of Mastodon was found. A server without support reads a `Like` with `content` as a plain like. Fedify 2.4.6 has the class `EmojiReact`. | A new task kind, a new column or table for the emoji, and a picker. Low value for the largest part of the network (Mastodon). Recommendation: no change now. |
+| A4 | Remote interaction with Activity Intents (FEP-3b86) before the fixed address. | FEP-3b86 is a draft. Publishers: Mastodon (`Create`, `Object`), NodeBB, Emissary, Friendica, WordPress, Loops, PieFed, Forte, streams, Mitra. The order of the FEP: intents first, then the OStatus subscribe template of WebFinger, then fixed paths. `/authorize_interaction?uri=` is the address of Mastodon for the `Object` intent and for the subscribe template. | The browser cannot read WebFinger of another server in each case (CORS), so a route of Claire must do the lookup: a new outbound request with the SSRF rules. Effect: servers that are not Mastodon-compatible work (Misskey has no `/authorize_interaction`). Recommendation: a later step; the fixed address serves the largest part. |
+| A5 | Publish Activity Intents of this server, so that a page of another server can start a like or a boost here. | Consumers of intents: Mastodon (`Follow`, `Announce`, `Like`, `Object`), WordPress (`Like`, `Announce`), Emissary, NodeBB. | A WebFinger link for each intent and a page such as `/authorize_interaction?uri=` on Claire that makes the item (the thread fetch can get a remote object). This is the inbound half of A4. Recommendation: decide with A4. |
+| A6 | `viewer` state inside `GET /home-timeline` in place of the states route. | Mastodon's API puts `favourited`, `reblogged`, and `bookmarked` into each status for the token of the caller. | One request less. But the public answer then differs for each viewer, and `/syndication` and other pages need the states route anyway. Recommendation: no change. |
+| A7 | A new item for an address of another server (fetch by the server). | Mastodon resolves a remote address with a search (`resolve=true`) before an interaction. | A signed fetch task and its SSRF rules; the thread fetch has most of the code. It is necessary for A5. Recommendation: with A5. |
+| A8 | Show the quote control only when the policy permits the viewer (`followers` needs the follower state). | Mastodon 4.5 (2025-11-06) has the policies Anyone, Followers only, and Just me, and shows a control that is off when the policy refuses the viewer. FEP-044f implementations: Mastodon, Pixelfed, Friendica, WordPress ActivityPub, PieFed, Loops, Bonfire, Iceshrimp.NET, and others; Misskey, GoToSocial, Akkoma, and Threads are not in the list of the FEP. | The states route must give the follower state for each author. Small. Recommendation: do it when the quote gets more use. |
+| A9 | A reply control in the same bar. | Each ActivityPub microblog has reply, boost, like, and bookmark in one bar. | The compose routes have `in_reply_to`. The module needs a second dialog mode. Small. The request did not name it. |

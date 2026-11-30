@@ -176,6 +176,8 @@
 | `DELETE` | `/api/federation/notes/{note_id}` | 200 `{"deleted": true, "id"}`. 객체 경로는 그 뒤로 410이다 | 404 `note_not_found` |
 | `POST`, `DELETE` | `/api/federation/timeline/{item_id}/favourite` | 200 `{"item_id", "favourited", "boosted"}` | 400 `blocked_domain`, 404 `item_not_found`, 409 `not_actor`, 409 `own_item` |
 | `POST`, `DELETE` | `/api/federation/timeline/{item_id}/boost` | 200 `{"item_id", "favourited", "boosted"}` | 400 `blocked_domain`, 404 `item_not_found`, 409 `not_actor`, 409 `own_item` |
+| `POST` | `/api/federation/posts/states` | 본문 `{"objects": [게시물 주소, …]}`(최대 100개). 200 `{"actor", "states"}`. `states`는 요청자의 타임라인 항목이거나 요청자 자신의 객체인 주소마다 `{"item_id", "favourited", "boosted", "starred", "own"}`. 항목을 만들지 않는다 | 400 `invalid_request` |
+| `POST` | `/api/federation/posts/item` | 본문 `{"object": 게시물 주소}`. 200 `{"item_id", "favourited", "boosted", "starred", "own"}`. 항목이 없으면 이 서버의 공개 게시물(공개 개인 지식 베이스의 발행 문서·정리본 객체, 삭제되지 않은 노트)일 때만 홈 스트림 밖 항목을 만든다. 좋아요·부스트·인용·북마크(`starred`)는 그 항목의 기존 경로를 쓴다 | 400 `invalid_request`, 404 `object_not_found` |
 
 ## 5. 연합 클라이언트 인용 경로 (FP4-9Q)
 

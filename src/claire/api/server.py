@@ -4191,7 +4191,7 @@ def create_app(
 
         summary_block = f'<p class="uh-bio">{html.escape(account.summary)}</p>' if account.summary else ""
         bootstrap_json = (
-            json.dumps({**profile_data, "timeline": timeline_data}, ensure_ascii=False)
+            json.dumps({**profile_data, "viewer": _home_viewer(request), "timeline": timeline_data}, ensure_ascii=False)
             .replace("<", "\\u003c")
             .replace(">", "\\u003e")
             .replace("&", "\\u0026")
@@ -4282,6 +4282,12 @@ def create_app(
         except Exception:
             return None
 
+    def _home_viewer(request: Request) -> dict[str, Any]:
+        """The viewer of a User Home (USER_HOME_ACTIVITYPUB_DESIGN.md Section 5.4): ``account`` tells if the request has an account of this server that can use the routes of the federation client. The page asks for the states of the posts only then."""
+        # In the namespace of another account the principal of a signed-in viewer is anonymous: the session cookie tells the account, as for the links of the page.
+        viewer_id, _username, _nav = _directory_viewer_nav(request, request_principal(request))
+        return {"account": viewer_id is not None}
+
     def _load_user_home_profile(account_id: int) -> dict[str, Any] | None:
         conn = dbm.connect_existing(s.db_file, readonly=True)
         client_conn = _open_optional_client_readonly()
@@ -4339,6 +4345,7 @@ def create_app(
         payload = await asyncio.to_thread(_load_user_home_profile, ns.account_id)
         if payload is None:
             return PlainTextResponse("Not Found", status_code=404)
+        payload["viewer"] = _home_viewer(request)
         return JSONResponse(payload, headers={"Cache-Control": "no-store"})
 
     async def home_timeline_route(request: Request) -> Response:

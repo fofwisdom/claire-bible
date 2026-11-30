@@ -33,6 +33,7 @@ from . import plugins
 from . import federation_notes
 from . import federation_quotes
 from . import opinion_actions
+from . import post_interactions
 from . import opinion_moderation
 from . import rendition_marks
 from . import knowledge_federation
@@ -81,6 +82,7 @@ def build_account_routes(
         *rendition_marks.routes(ctx),
         *opinion_moderation.routes(ctx),
         *opinion_actions.routes(ctx),
+        *post_interactions.routes(ctx),
         *knowledge_federation.routes(ctx),
         *idp.routes(ctx),
         *rauthy_gate.routes(ctx),

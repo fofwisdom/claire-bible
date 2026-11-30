@@ -1771,3 +1771,48 @@ Fedify refuses each document address that is not public (`UrlError: Invalid or p
 - The first build of the stack reads the npm registry and the image registry.
 
 Tests: `tests/test_drfed_docker.py` (10 scenarios, only with `CB_DRFED_TEST=1`), `tests/test_federation_retention.py` (the retention rules and the command), `tests/test_federation_routes.py` (the development switch), `sidecar/fedify/tests/sidecar_test.ts` (FS1).
+
+## 28. Interactions with a Post by Its Address (2026-12-01)
+
+Design: [`USER_HOME_ACTIVITYPUB_DESIGN.md`](../design/USER_HOME_ACTIVITYPUB_DESIGN.md) Section 5 (data graph, workflow graphs, decisions PI1 to PI9, other views). Data: no change of `client.db` and `claire.db`. Contract: no change of the internal API and of the sidecar.
+
+Code: `src/claire/api/accounts_routes/post_interactions.py` (routes), `src/claire/store/federation_client.py` (`list_timeline`, `count_timeline`), `src/claire/api/server.py` (`_home_viewer`), `src/bible/static/js/ap_interactions.js` and `src/bible/static/css/ap_interactions.css` (the shared controls), `src/bible/static/js/user_home_ap.js` (the User Home uses them).
+
+### 28.1 Routes
+
+The two routes are for the owner of an account, in both server modes (`ROUTE_POLICY`: `_any`, `owner`). A caller without an account gets 404.
+
+| Method | Path | Answer |
+| :--- | :--- | :--- |
+| `POST` | `/api/federation/posts/states` | Body `{"objects": [address, ...]}`, 100 addresses at most. 200 `{"actor", "states"}`. `actor`: the caller is an actor. `states`: one entry for each address that is an item of the caller, or an own object of the caller without an item: `item_id` (a string, or `null`), `favourited`, `boosted`, `starred`, `own`. An address without an entry has no state. The route makes no item. 400 `invalid_request`. |
+| `POST` | `/api/federation/posts/item` | Body `{"object": address}`. 200 with the keys of one state: the item of the caller for the address. 404 `object_not_found`, 400 `invalid_request`. The route needs no actor. |
+
+- `GET /home-profile` has one more key: `viewer` = `{"account"}`. It is true when the request has a session of an account of this server. In the namespace of another account the principal is anonymous, thus the route reads the session cookie (`_directory_viewer_nav`). The data of the private-profile page (`#uh-bootstrap`) has the same key.
+
+### 28.2 Rules
+
+1. An address that is an item of the caller gives that item, also an inbound post of another server.
+2. An address without an item gets one only when it is a public post of this server now: a published document object or a rendition object whose personal knowledge base is public and whose document is not hidden, or a note that is not deleted; the account of the post must be an actor. The item has the normal form of the 의견 tab (`Article` with the summary and the permalink, or `note_timeline_item`), `in_timeline` = 0, and `unread` = 0.
+3. The like and the boost are the routes of Section 25.4 with the item. The quote is `POST /api/federation/notes` with `quote_of` (Section 26.3). The activities, the refusals (`not_actor`, `own_item`, `blocked_domain`), and the tasks did not change.
+4. The bookmark is `PATCH /api/federation/timeline/{item_id}` with `starred`. It makes no task. A starred item stays through the retention run (Section 27.4).
+5. `list_timeline` with the filter `starred` gives the starred items also when `in_timeline` is 0, and `counts.starred` counts them. Thus a bookmark of a post of a User Home is in the starred stream of `/syndication`. The other streams did not change.
+
+### 28.3 View
+
+- `ClaireApInteractions.barHtml(post)` makes the bar: like, boost, and quote with their counts, and bookmark. Like, boost, and bookmark are toggle buttons with `aria-pressed`. The icons are `heart`, `repeat`, `quote`, and `bookmark` (new in `icons.js`).
+- An own post has like, boost, and quote off. A post with the quote policy `nobody` has quote off.
+- A viewer without an account (`viewer.account` false) has no bookmark, and each other control opens the dialog of the remote interaction: the domain of the server of the viewer, "Open on my server" (`https://{domain}/authorize_interaction?uri={address}`, a new window), "Copy post address", and a link to `/login`.
+- The quote opens the dialog of the module (text only; the note is public with the default quote policy), or the compose dialog that the page gave with `configure({compose})`.
+- A like or a boost changes the count at once. An error shows as text in the bar (`post.msg.*`).
+- The module puts no content of a post into the page. The texts are the catalog keys `post.*` in English and Korean; the catalog of the private-profile page has the prefix `post.` too.
+- The workspace page is one inline bundle: `src/bible/web/pages.py` adds the two files to it.
+- Use from another page: design Section 5.5. Stage 1 of `/syndication` does not use the module yet.
+
+### 28.4 Differences from the Design and Limits
+
+- The label of the control is 북마크 (`post.act.bookmark`), and the stream of `/syndication` has the label 별표 (`synd.client.stream.starred`) for the same record. The owner has not selected the one term (design Section 5.7 A1).
+- The owner of a User Home sees own posts only, thus the owner has the bookmark only there (design PI5 and A2).
+- The item of an own published document has the caller as the author; the like route refuses it with `own_item`.
+- The remote dialog was not tested with a real remote server. The sidecar was not run in this work: the Python tests confirm the tasks (`like`, `announce`, `quote_request`) that the sidecar tests of Sections 25 and 26 cover.
+
+Tests: `tests/test_post_interactions.py` (a real app: the two routes, the like, the boost, the quote, and the bookmark of a post of another account with their tasks, the starred stream, an own post, a document of a private knowledge base, `viewer`), `e2e/user_home_interactions.spec.js` (the controls in a browser for an account and for a visitor), the route matrix in `tests/test_route_surface_contract.py` and `tests/test_api_security.py`.

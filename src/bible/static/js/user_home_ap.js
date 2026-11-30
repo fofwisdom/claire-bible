@@ -24,6 +24,8 @@
     username: "",
     actor: null,
     kbSummary: null,
+    // The answer of the server: account tells if the viewer has an account of this server (Section 5.4 of the design). null: not known.
+    viewer: null,
     items: [],
     total: 0,
     nextMaxId: null,
@@ -194,6 +196,25 @@
       + "</span>";
   }
 
+  // The controls of a post (Section 5 of the design): the shared module draws them. Without the module the post shows its counters only.
+  function interactionsHtml(item, actor) {
+    var api = window.ClaireApInteractions;
+    if (api) return api.barHtml({ object_iri: item.object_url, likes: item.likes || 0, announces: item.announces || 0, quotes: item.quotes || 0, quote_policy: item.quote_policy, author: actor.display_name || actor.handle || "" });
+    return '<div class="uh-post-stats">'
+      + '<span class="uh-post-stat">' + icon("heart") + esc(tr("home.timeline.likes", { count: item.likes || 0 })) + "</span>"
+      + '<span class="uh-post-stat">' + icon("repeat") + esc(tr("home.timeline.boosts", { count: item.announces || 0 })) + "</span>"
+      + '<span class="uh-post-stat">' + icon("quote") + esc(tr("home.timeline.quotes", { count: item.quotes || 0 })) + "</span>"
+      + "</div>";
+  }
+
+  // The state of the viewer for the posts of the page: one request for the posts that have no state yet.
+  function loadInteractionStates(items) {
+    var api = window.ClaireApInteractions;
+    if (!api) return;
+    var objects = (items || []).map(function (item) { return item.object_url; }).filter(Boolean);
+    if (objects.length) api.load(objects, state.viewer);
+  }
+
   function postItemHtml(item) {
     var actor = state.actor || {};
     var isArticle = item.kind === "Article";
@@ -249,11 +270,7 @@
       + bodyHtml
       + quoteHtml
       + '<div class="uh-post-foot">'
-      + '<div class="uh-post-stats">'
-      + '<span class="uh-post-stat">' + icon("star") + esc(tr("home.timeline.likes", { count: item.likes || 0 })) + "</span>"
-      + '<span class="uh-post-stat">' + icon("repeat") + esc(tr("home.timeline.boosts", { count: item.announces || 0 })) + "</span>"
-      + '<span class="uh-post-stat">' + icon("quote") + esc(tr("home.timeline.quotes", { count: item.quotes || 0 })) + "</span>"
-      + "</div>"
+      + interactionsHtml(item, actor)
       + '<span class="uh-chip">' + esc(tr("home.timeline.quote_policy", { policy: item.quote_policy || "public" })) + "</span>"
       + postLinksHtml(item)
       + "</div>"
@@ -298,6 +315,8 @@
       + '<div class="uh-tl-feed">' + feedHtml + "</div>"
       + footHtml
       + "</section>";
+    // A new draw makes new bars: they get the known state of the viewer again.
+    if (window.ClaireApInteractions) window.ClaireApInteractions.refresh(host);
   }
 
   function syncFollowDialog() {
@@ -400,6 +419,7 @@
         state.total = typeof data.total === "number" ? data.total : state.items.length;
         state.nextMaxId = data.next_max_id || null;
         renderTimeline();
+        loadInteractionStates(data.items || []);
       })
       .catch(function () {
         state.loading = false;
@@ -412,6 +432,7 @@
     document.body.dataset.uhEventsBound = "1";
 
     document.addEventListener("click", function (e) {
+      if (window.ClaireApInteractions && window.ClaireApInteractions.handleClick(e)) return;
       var copyBtn = e.target.closest("[data-uh-copy]");
       if (copyBtn) {
         var val = copyBtn.getAttribute("data-uh-copy");
@@ -483,6 +504,17 @@
           window.open(url.textContent, "_blank", "noopener,noreferrer");
         }
       }
+    });
+
+    // A favourite or a boost of the viewer changes the counter of the post, so that the next draw keeps the number.
+    document.addEventListener("claire:post-interaction", function (e) {
+      var detail = e.detail || {};
+      var key = detail.action === "favourite" ? "likes" : (detail.action === "boost" ? "announces" : null);
+      var flag = detail.action === "favourite" ? "favourited" : "boosted";
+      if (!key || !detail.state) return;
+      state.items.forEach(function (item) {
+        if (item.object_url === detail.object) item[key] = Math.max(0, (item[key] || 0) + (detail.state[flag] ? 1 : -1));
+      });
     });
 
     document.addEventListener("input", function (e) {
@@ -580,6 +612,7 @@
       }
       state.actor = prof.actor;
       state.kbSummary = prof.kb_summary || null;
+      state.viewer = prof.viewer || null;
       state.items = (tl && tl.items) || [];
       state.total = (tl && typeof tl.total === "number") ? tl.total : state.items.length;
       state.nextMaxId = (tl && tl.next_max_id) || null;
@@ -587,6 +620,7 @@
       setMobileTab(state.mobileTab, false);
       renderProfileCard();
       renderTimeline();
+      loadInteractionStates(state.items);
       syncFollowDialog();
     });
   }
@@ -613,6 +647,7 @@
       state.mode = "standalone";
       state.actor = data.actor || null;
       state.kbSummary = data.kb_summary || null;
+      state.viewer = data.viewer || null;
       state.items = (data.timeline && data.timeline.items) || [];
       state.total = (data.timeline && typeof data.timeline.total === "number") ? data.timeline.total : state.items.length;
       state.nextMaxId = (data.timeline && data.timeline.next_max_id) || null;
@@ -624,6 +659,7 @@
       renderProfileCard();
       renderKbSummaryCard();
       renderTimeline();
+      loadInteractionStates(state.items);
       syncFollowDialog();
     } catch (_) {}
   }

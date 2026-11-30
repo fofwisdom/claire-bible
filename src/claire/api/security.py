@@ -729,6 +729,9 @@ ROUTE_POLICY: Mapping[RouteKey, RouteRule] = {
     ("POST", "/api/federation/opinions/hide"): _any("owner", "none"),
     ("POST", "/api/federation/opinions/item"): _any("owner", "none"),
     ("POST", "/api/federation/objects/{object_id}/opinions"): _any("owner", "none"),
+    # Interactions with a post by its address (USER_HOME_ACTIVITYPUB_DESIGN.md Section 5): the state of the caller, and the item of the caller.
+    ("POST", "/api/federation/posts/states"): _any("owner", "none"),
+    ("POST", "/api/federation/posts/item"): _any("owner", "none"),
     ("POST", "/api/federation/timeline/{item_id}/favourite"): _any("owner", "none"),
     ("DELETE", "/api/federation/timeline/{item_id}/favourite"): _any("owner", "none"),
     ("POST", "/api/federation/timeline/{item_id}/boost"): _any("owner", "none"),
