@@ -9,13 +9,16 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
+from unittest.mock import AsyncMock
+
 import httpx
 import pytest
 from starlette.testclient import TestClient
 
 from claire.accounts import rauthy_ops
 from claire.api import server
-from claire.api.accounts_routes import rauthy_gate
+from claire.api.accounts_routes import idp, rauthy_gate
+from claire.api.oidc import ExternalIdentity, IdpProviderMeta, OidcClient
 from claire.api.principal import STEP_UP_WINDOW_SECONDS
 from claire.core.config import Settings
 from claire.store import accounts as accounts_store
@@ -137,11 +140,54 @@ def _session(settings: Settings, account_id: int = 1, *, authenticated_ago: floa
         conn.close()
 
 
+def _open_and_sign_in(client: _Client, session: str) -> tuple[dict[str, Any], str]:
+    """Open the gate, then follow the sign-in round trip at Rauthy back to the callback of Claire. Return the answer of the open request and the one-time handoff token of the callback redirect."""
+    opened = client.request("POST", "/api/admin/rauthy-gate/open", session=session)
+    assert opened.status_code == 200, opened.text
+    body = opened.json()
+    state_key = opened.cookies.get(idp.OIDC_COOKIE_NAME)
+    next_value = opened.cookies.get(idp.OIDC_NEXT_COOKIE_NAME)
+    assert state_key and next_value and next_value.startswith(f"{state_key}|gate:")
+    state = body["launch_url"].split("state=", 1)[1]
+    callback = client.request(
+        "GET",
+        f"/auth/oidc/rauthy/callback?code=mock-code&state={state}",
+        session=session,
+        cookies={idp.OIDC_COOKIE_NAME: state_key, idp.OIDC_NEXT_COOKIE_NAME: next_value},
+    )
+    assert callback.status_code == 303, callback.text
+    location = callback.headers["location"]
+    assert location.startswith(f"{RAUTHY_PUBLIC_BASE}/_claire_gate/enter?token=")
+    return body, location.split("?token=", 1)[1]
+
+
 @pytest.fixture
 def gate_env(settings: Settings, monkeypatch: pytest.MonkeyPatch):
     app = server.create_app(settings, SimpleNamespace(provider=SimpleNamespace(name="stub")))
     mock_rauthy = _MockRauthyState()
     _write_rauthy_ops_files(settings.data_dir)
+    auth_db.save_idp_providers(
+        settings.data_dir,
+        [
+            IdpProviderMeta(
+                id="rauthy",
+                type="oidc",
+                display_name="Rauthy",
+                client_id="claire",
+                enabled=True,
+                allow_signup=False,
+                issuer=f"{RAUTHY_PUBLIC_BASE}/auth/v1",
+                scopes=("openid", "email", "profile", "offline_access"),
+                client_secret="claire-client-secret",
+                reauth_max_age=0,
+                reauth_session="same",
+            )
+        ],
+    )
+    # The OIDC client of the Rauthy IdP entry: the authorization URL, the token exchange, and the ID token check (the sign-in round trip of the gate).
+    monkeypatch.setattr(OidcClient, "create_authorization_url", AsyncMock(side_effect=lambda **kw: f"{RAUTHY_PUBLIC_BASE}/auth/v1/oidc/authorize?state={kw['state']}"))
+    monkeypatch.setattr(OidcClient, "exchange_code", AsyncMock(return_value={"id_token": "mock.jwt.token"}))
+    monkeypatch.setattr(OidcClient, "verify_id_token", AsyncMock(return_value=ExternalIdentity(iss=f"{RAUTHY_PUBLIC_BASE}/auth/v1", sub="usr-owner", email="owner@claire.test", email_verified=True, display_name="Owner")))
     real_client_cls = httpx.Client
     monkeypatch.setattr(rauthy_ops.httpx, "Client", lambda **_kwargs: real_client_cls(transport=httpx.MockTransport(mock_rauthy.handler)))
 
@@ -203,12 +249,11 @@ def test_rauthy_admin_gate_access_handoff_and_jit_revocation(gate_env: Any) -> N
     assert closed_page.status_code == 200
     assert 'id="admin-rauthy-gate-launch" hidden' in closed_page.text
 
-    # e. Opening the gate grants JIT rauthy_admin role and returns a one-time handoff URL.
-    opened = client.request("POST", "/api/admin/rauthy-gate/open", session=fresh_admin)
-    assert opened.status_code == 200
-    opened_body = opened.json()
+    # e. Opening the gate grants JIT rauthy_admin role and returns the sign-in round trip at Rauthy. Its callback gives the one-time handoff URL on the Rauthy host.
+    opened_body, token = _open_and_sign_in(client, fresh_admin)
     assert opened_body["open"] is True
-    assert opened_body["enter_url"].startswith(f"{RAUTHY_PUBLIC_BASE}/_claire_gate/enter?token=")
+    assert opened_body["launch_url"].startswith(f"{RAUTHY_PUBLIC_BASE}/auth/v1/oidc/authorize?")
+    assert "enter_url" not in opened_body and "gate_id" not in opened_body and "session_nonce" not in opened_body
     assert opened_body["admin_url"] == f"{RAUTHY_PUBLIC_BASE}/auth/v1/admin"
     assert "rauthy_admin" in mock_rauthy.user["roles"]
 
@@ -222,7 +267,6 @@ def test_rauthy_admin_gate_access_handoff_and_jit_revocation(gate_env: Any) -> N
     assert f'id="admin-rauthy-gate-launch" href="{RAUTHY_PUBLIC_BASE}/auth/v1/admin"' in open_page.text
 
     # f. Redeeming the handoff token sets the HTTP-only gate cookie and redirects to /auth/v1/admin.
-    token = opened_body["enter_url"].split("?token=", 1)[1]
     enter_resp = client.request("GET", f"/_claire_gate/enter?token={token}")
     assert enter_resp.status_code == 303
     assert enter_resp.headers["location"] == "/auth/v1/admin"
@@ -245,9 +289,8 @@ def test_rauthy_admin_gate_access_handoff_and_jit_revocation(gate_env: Any) -> N
     assert client.request("GET", "/_claire_gate/check", cookies={gate_cookie_name: gate_cookie}).status_code == 401
 
     # j. Logging out revokes any active gate bound to that admin session and strips JIT rauthy_admin.
-    opened2 = client.request("POST", "/api/admin/rauthy-gate/open", session=fresh_admin)
-    assert opened2.status_code == 200 and "rauthy_admin" in mock_rauthy.user["roles"]
-    token2 = opened2.json()["enter_url"].split("?token=", 1)[1]
+    _, token2 = _open_and_sign_in(client, fresh_admin)
+    assert "rauthy_admin" in mock_rauthy.user["roles"]
     gate_cookie2 = client.request("GET", f"/_claire_gate/enter?token={token2}").cookies.get(gate_cookie_name)
     assert gate_cookie2
     assert client.request("GET", "/_claire_gate/check", cookies={gate_cookie_name: gate_cookie2}).status_code == 204
@@ -258,9 +301,8 @@ def test_rauthy_admin_gate_access_handoff_and_jit_revocation(gate_env: Any) -> N
 
     # k. Expired gates revoke JIT rauthy_admin when checked.
     fresh_admin2 = _session(settings, 1)
-    opened3 = client.request("POST", "/api/admin/rauthy-gate/open", session=fresh_admin2)
-    assert opened3.status_code == 200 and "rauthy_admin" in mock_rauthy.user["roles"]
-    token3 = opened3.json()["enter_url"].split("?token=", 1)[1]
+    _, token3 = _open_and_sign_in(client, fresh_admin2)
+    assert "rauthy_admin" in mock_rauthy.user["roles"]
     gate_cookie3 = client.request("GET", f"/_claire_gate/enter?token={token3}").cookies.get(gate_cookie_name)
     assert gate_cookie3
     auth = _auth(settings)
@@ -271,3 +313,75 @@ def test_rauthy_admin_gate_access_handoff_and_jit_revocation(gate_env: Any) -> N
         auth.close()
     assert client.request("GET", "/_claire_gate/check", cookies={gate_cookie_name: gate_cookie3}).status_code == 401
     assert "rauthy_admin" not in mock_rauthy.user["roles"]
+
+
+def _start_only(client: _Client, session: str) -> tuple[str, str, str]:
+    opened = client.request("POST", "/api/admin/rauthy-gate/open", session=session)
+    assert opened.status_code == 200, opened.text
+    return opened.cookies[idp.OIDC_COOKIE_NAME], opened.cookies[idp.OIDC_NEXT_COOKIE_NAME], opened.json()["launch_url"].split("state=", 1)[1]
+
+
+def _callback(client: _Client, session: str | None, state_key: str, next_value: str, state: str):
+    return client.request("GET", f"/auth/oidc/rauthy/callback?code=mock-code&state={state}", session=session, cookies={idp.OIDC_COOKIE_NAME: state_key, idp.OIDC_NEXT_COOKIE_NAME: next_value})
+
+
+def test_rauthy_gate_sign_in_callback_refuses_other_sessions_closed_gates_and_other_identities(gate_env: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    client, settings, mock_rauthy, _member_id = gate_env
+    admin = _session(settings, 1)
+
+    # a. The callback in a different administrator session gives no handoff: the gate belongs to the session that opened it.
+    state_key, next_value, state = _start_only(client, admin)
+    other_admin = _session(settings, 1)
+    refused = _callback(client, other_admin, state_key, next_value, state)
+    assert refused.status_code == 403
+    assert "_claire_gate/enter" not in refused.headers.get("location", "")
+
+    # b. A gate closed during the round trip gives no handoff.
+    state_key, next_value, state = _start_only(client, admin)
+    assert client.request("POST", "/api/admin/rauthy-gate/close", session=admin).status_code == 200
+    assert _callback(client, admin, state_key, next_value, state).status_code == 403
+
+    # c. An identity at Rauthy that is not the link of the account gives no handoff.
+    state_key, next_value, state = _start_only(client, admin)
+    monkeypatch.setattr(OidcClient, "verify_id_token", AsyncMock(return_value=ExternalIdentity(iss=f"{RAUTHY_PUBLIC_BASE}/auth/v1", sub="usr-someone-else", email="x@claire.test", email_verified=True, display_name="X")))
+    assert _callback(client, admin, state_key, next_value, state).status_code == 403
+
+    # d. A next cookie of a different state key is not a gate binding.
+    monkeypatch.setattr(OidcClient, "verify_id_token", AsyncMock(return_value=ExternalIdentity(iss=f"{RAUTHY_PUBLIC_BASE}/auth/v1", sub="usr-owner", email="owner@claire.test", email_verified=True, display_name="Owner")))
+    state_key, next_value, state = _start_only(client, admin)
+    forged = "other-key|gate:" + next_value.split("|gate:", 1)[1]
+    assert _callback(client, admin, state_key, forged, state).status_code == 400
+
+    # e. The handoff of a successful round trip is one-time: a second callback for the same entered gate gives none.
+    state_key, next_value, state = _start_only(client, admin)
+    ok = _callback(client, admin, state_key, next_value, state)
+    assert ok.status_code == 303
+    token = ok.headers["location"].split("?token=", 1)[1]
+    assert client.request("GET", f"/_claire_gate/enter?token={token}").status_code == 303
+    gate_id = next_value.split("|gate:", 1)[1]
+    conn = _db(settings)
+    auth = _auth(settings)
+    try:
+        nonce = accounts_store.session_nonce(conn, admin)
+        assert nonce
+        assert auth_db.reissue_rauthy_admin_gate_handoff(auth, gate_id=gate_id, account_id=1, session_nonce=nonce) is None
+    finally:
+        auth.close()
+        conn.close()
+
+
+def test_rauthy_gate_open_revokes_the_grant_when_the_sign_in_cannot_start(gate_env: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    from claire.api.oidc import OidcDiscoveryError
+
+    client, settings, mock_rauthy, _member_id = gate_env
+    admin = _session(settings, 1)
+    monkeypatch.setattr(OidcClient, "create_authorization_url", AsyncMock(side_effect=OidcDiscoveryError("discovery down")))
+    resp = client.request("POST", "/api/admin/rauthy-gate/open", session=admin)
+    assert resp.status_code == 502
+    assert resp.json()["error"] == "idp_unavailable"
+    assert "rauthy_admin" not in mock_rauthy.user["roles"]
+    auth = _auth(settings)
+    try:
+        assert auth_db.list_active_rauthy_admin_gates(auth, account_id=1) == []
+    finally:
+        auth.close()

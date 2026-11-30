@@ -117,6 +117,8 @@ def _encode_oidc_next_cookie(cookie_key: str, *, return_path: str = "") -> str |
 # A step-up through the IdP returns only to a console page (completion design Section 12.3).
 REAUTH_RETURN_PREFIXES = ("/account/", "/admin/", "/settings/", "/moderation/", "/laboratory/", "/support/")
 REAUTH_RETURN_DEFAULT = "/account/security"
+# The page of the Rauthy admin gate: the next step of a failed `rauthy_gate` flow.
+RAUTHY_GATE_RETURN = "/admin/idp"
 
 
 def reauth_return_path(raw: Any) -> str:
@@ -803,28 +805,50 @@ def _signup_form(
     )
 
 
+def set_oidc_state_cookie(resp: Response, ctx: AccountsContext, cookie_key: str) -> None:
+    resp.set_cookie(OIDC_COOKIE_NAME, cookie_key, max_age=int(OIDC_STATE_TTL), path=OIDC_COOKIE_PATH, httponly=True, samesite="lax", secure=ctx.config.secure_cookie)
+
+
+def set_oidc_gate_cookie(resp: Response, ctx: AccountsContext, cookie_key: str, gate_id: str) -> None:
+    """Bind the Rauthy admin gate of a `rauthy_gate` flow to the OIDC state cookie key (OIDC next cookie)."""
+    resp.set_cookie(OIDC_NEXT_COOKIE_NAME, f"{cookie_key}|gate:{gate_id}", max_age=int(OIDC_STATE_TTL), path=OIDC_COOKIE_PATH, httponly=True, samesite="lax", secure=ctx.config.secure_cookie)
+
+
+def _decode_gate_id(raw_value: str | None, cookie_key: str) -> str | None:
+    """The gate ID of a `rauthy_gate` flow from the OIDC next cookie, only when its key prefix matches `cookie_key`."""
+    prefix = f"{cookie_key}|gate:"
+    if not isinstance(raw_value, str) or not raw_value.startswith(prefix):
+        return None
+    gate_id = raw_value[len(prefix):]
+    return gate_id if gate_id and len(gate_id) <= 64 and all(ch.isalnum() or ch in "-_" for ch in gate_id) else None
+
+
+async def begin_oidc_authorization(request: Request, ctx: AccountsContext, provider: IdpProviderMeta, *, purpose: auth_db.OidcPurpose, invitation_id: int | None = None, account_id: int | None = None, extra_params: dict[str, str] | None = None) -> tuple[str, str]:
+    """Build the authorization URL of one IdP flow, then save its state. Return the URL and the key of the state cookie. Raise `OidcError` when the IdP cannot give the authorization endpoint: then no state row stays."""
+    verifier, challenge = generate_pkce_pair()
+    state = secrets.token_urlsafe(32)
+    nonce = secrets.token_urlsafe(32)
+    cookie_key = secrets.token_urlsafe(32)
+    redirect_uri = callback_url(request, ctx, provider.id)
+    client = get_auth_client(provider, data_dir=ctx.data_dir or ctx.auth_db_file.parent.parent)
+    if isinstance(client, GitHubAdapter):
+        auth_url = client.create_authorization_url(redirect_uri=redirect_uri, state=state)
+    else:
+        auth_url = await client.create_authorization_url(redirect_uri=redirect_uri, state=state, nonce=nonce, code_challenge=challenge, extra_params=extra_params)
+    auth_conn = open_auth_db(ctx)
+    try:
+        auth_db.save_oidc_state(auth_conn, key=cookie_key, provider_id=provider.id, state=state, nonce=nonce, code_verifier=verifier, purpose=purpose, invitation_id=invitation_id, account_id=account_id, expires_at=time.time() + OIDC_STATE_TTL)
+    finally:
+        auth_conn.close()
+    return auth_url, cookie_key
+
+
 def routes(ctx: AccountsContext) -> list[Route]:
     def _set_state_cookie(resp: Response, cookie_key: str) -> None:
-        resp.set_cookie(OIDC_COOKIE_NAME, cookie_key, max_age=int(OIDC_STATE_TTL), path=OIDC_COOKIE_PATH, httponly=True, samesite="lax", secure=ctx.config.secure_cookie)
+        set_oidc_state_cookie(resp, ctx, cookie_key)
 
     async def _begin_authorization(request: Request, provider: IdpProviderMeta, *, purpose: auth_db.OidcPurpose, invitation_id: int | None = None, account_id: int | None = None, extra_params: dict[str, str] | None = None) -> tuple[str, str]:
-        """Build the authorization URL of one IdP flow, then save its state. Return the URL and the key of the state cookie. Raise `OidcError` when the IdP cannot give the authorization endpoint: then no state row stays."""
-        verifier, challenge = generate_pkce_pair()
-        state = secrets.token_urlsafe(32)
-        nonce = secrets.token_urlsafe(32)
-        cookie_key = secrets.token_urlsafe(32)
-        redirect_uri = callback_url(request, ctx, provider.id)
-        client = get_auth_client(provider, data_dir=ctx.data_dir or ctx.auth_db_file.parent.parent)
-        if isinstance(client, GitHubAdapter):
-            auth_url = client.create_authorization_url(redirect_uri=redirect_uri, state=state)
-        else:
-            auth_url = await client.create_authorization_url(redirect_uri=redirect_uri, state=state, nonce=nonce, code_challenge=challenge, extra_params=extra_params)
-        auth_conn = open_auth_db(ctx)
-        try:
-            auth_db.save_oidc_state(auth_conn, key=cookie_key, provider_id=provider.id, state=state, nonce=nonce, code_verifier=verifier, purpose=purpose, invitation_id=invitation_id, account_id=account_id, expires_at=time.time() + OIDC_STATE_TTL)
-        finally:
-            auth_conn.close()
-        return auth_url, cookie_key
+        return await begin_oidc_authorization(request, ctx, provider, purpose=purpose, invitation_id=invitation_id, account_id=account_id, extra_params=extra_params)
 
     async def oidc_start(request: Request) -> Response:
         provider_id = request.path_params.get("id", "")
@@ -1058,6 +1082,8 @@ def routes(ctx: AccountsContext) -> list[Route]:
             elif state_record.purpose == "reauth":
                 reauth_return = _decode_reauth_return(raw_next_cookie, cookie_key)
                 next_step = (reauth_return, "auth.idp.next.console")
+            elif state_record.purpose == "rauthy_gate":
+                next_step = (RAUTHY_GATE_RETURN, "auth.idp.next.console")
             elif state_record.purpose == "signup" and state_record.invitation_id is not None:
                 inv_for_next = auth_db.get_invitation_by_id(auth_conn, state_record.invitation_id)
                 if inv_for_next is not None and inv_for_next.code:
@@ -1071,7 +1097,7 @@ def routes(ctx: AccountsContext) -> list[Route]:
                     if _wants_json(request):
                         return _fail(400, "idp_cancelled", "auth.idp.cancelled", next_step=next_step)
                     # A console page shows the result of a step-up from the `reauth` parameter; the other pages read `notice`.
-                    cancel_param = "reauth=cancelled" if state_record.purpose == "reauth" else "notice=idp_cancelled"
+                    cancel_param = "reauth=cancelled" if state_record.purpose in ("reauth", "rauthy_gate") else "notice=idp_cancelled"
                     return _clear_oidc_cookies(RedirectResponse(_with_query(next_step[0], cancel_param), status_code=303))
                 return _fail(400, "idp_error", "auth.idp.error.idp_error", next_step=next_step)
             if not query_code:
@@ -1246,6 +1272,21 @@ def routes(ctx: AccountsContext) -> list[Route]:
                 if existing.created_account and grant_token is not None:
                     idp_status.store_grant(ctx, auth_conn, account_id=state_record.account_id, provider_id=provider.id, iss=identity.iss, sub=identity.sub, token=grant_token)
                 return _clear_oidc_cookies(reauth_resp)
+
+            elif state_record.purpose == "rauthy_gate":
+                # The sign-in round trip after a JIT `rauthy_admin` grant (gate open). Rauthy copied the current roles into its browser session during this sign-in; now the browser goes to the gate handoff on the Rauthy host.
+                gate_id = _decode_gate_id(raw_next_cookie, cookie_key)
+                if state_record.account_id is None or gate_id is None or provider.id != rauthy_ops.DEFAULT_RAUTHY_PROVIDER_ID:
+                    return _fail(400, "missing_account_binding", "auth.idp.error.session", next_step=next_step)
+                existing = auth_db.find_account_identity(auth_conn, iss=identity.iss, sub=identity.sub)
+                if existing is None or existing.account_id != state_record.account_id:
+                    return _fail(403, "reauth_identity_mismatch", "auth.idp.error.reauth_identity", next_step=next_step)
+                from . import rauthy_gate
+
+                enter_url = rauthy_gate.reissue_enter_url(ctx, auth_conn, session_token=cookie_session_token(request, secure_cookie=ctx.config.secure_cookie), account_id=state_record.account_id, gate_id=gate_id)
+                if enter_url is None:
+                    return _fail(403, "rauthy_gate_not_open", "auth.idp.error.rauthy_gate", next_step=next_step)
+                return _clear_oidc_cookies(RedirectResponse(enter_url, status_code=303))
 
             elif state_record.purpose == "signup":
                 if state_record.invitation_id is None:

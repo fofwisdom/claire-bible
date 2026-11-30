@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import asyncio
 import html
+import json
 import os
 import re
 import secrets
@@ -123,8 +124,11 @@ def _rauthy_authorize_submit(driver: RauthyDriver, idp_browser: Any, auth_url: s
     return str(resp.headers["location"])
 
 
-def _start_claire_server(data_dir: Path, *, port: int, authority: str, issuer: str) -> subprocess.Popen[str]:
+def _start_claire_server(data_dir: Path, *, port: int, authority: str, issuer: str, rauthy_internal_url: str | None = None) -> subprocess.Popen[str]:
     clean_env = {k: v for k, v in os.environ.items() if not k.startswith(("CLAIRE_", "CB_"))}
+    if rauthy_internal_url:
+        # The Rauthy admin API of the JIT gate (rauthy_ops.set_rauthy_account_admin_role).
+        clean_env["CLAIRE_RAUTHY_INTERNAL_URL"] = rauthy_internal_url
     clean_env.update(
         CLAIRE_APP_ROOT=str(data_dir.parent),
         CLAIRE_ENVIRONMENT="development",
@@ -249,7 +253,12 @@ def test_real_rauthy_docker_rc3_oidc_only_lifecycle(tmp_path: Path):
         )["issuer"] == bootstrap_summary["issuer"]
 
         post_logout_uri = f"{claire_origin}/login"
-        claire_proc = _start_claire_server(claire_data, port=claire_port, authority=claire_authority, issuer=str(driver.discovery()["issuer"]))
+        # The ops credentials of the JIT Rauthy admin gate, as `cb-manuscript` writes them.
+        rauthy_ops._atomic_write_private(
+            rauthy_ops._bootstrap_meta_path(claire_data),
+            json.dumps({"admin_email": ADMIN_EMAIL, "api_key_name": driver._api_key_name, "api_key_secret": driver._api_key_secret}),
+        )
+        claire_proc = _start_claire_server(claire_data, port=claire_port, authority=claire_authority, issuer=str(driver.discovery()["issuer"]), rauthy_internal_url=driver.base_url)
         real_issuer = str(bootstrap_summary["issuer"])
         existing_scopes = {s["name"] for s in driver._api("GET", "/scopes").json()}
 
@@ -283,6 +292,39 @@ def test_real_rauthy_docker_rc3_oidc_only_lifecycle(tmp_path: Path):
                 headers={"Origin": claire_origin, "Sec-Fetch-Site": "same-origin"},
             )
             assert done_setup.status_code == 303 and done_setup.headers["location"] == "/"
+
+            # JIT Rauthy admin gate: Rauthy copies the roles into its browser session only at a sign-in, so the gate sends the browser through one sign-in at Rauthy after the grant. The owner's Rauthy session is from the setup sign-in (no rauthy_admin).
+            def _rauthy_session_roles() -> str:
+                info = owner_idp_browser.get(f"{driver.base_url}/auth/v1/oidc/sessioninfo")
+                assert info.status_code == 200, info.text[:300]
+                return str(info.json().get("roles") or "")
+
+            assert "rauthy_admin" not in _rauthy_session_roles()
+            gate_open = admin_claire.post("/api/admin/rauthy-gate/open", headers={"Origin": claire_origin, "Sec-Fetch-Site": "same-origin"})
+            assert gate_open.status_code == 200, gate_open.text
+            owner_rauthy_id = created_owner["id"]
+            assert "rauthy_admin" in driver._api("GET", f"/users/{owner_rauthy_id}").json()["roles"]
+            gate_cb = _rauthy_authorize_submit(driver, owner_idp_browser, gate_open.json()["launch_url"], email=ADMIN_EMAIL, password=admin_pw)
+            # The single sign-on round trip put the granted role into the existing Rauthy session.
+            assert "rauthy_admin" in _rauthy_session_roles().split(",")
+            gate_cb_res = admin_claire.get(gate_cb)
+            assert gate_cb_res.status_code == 303, gate_cb_res.text
+            enter_url = gate_cb_res.headers["location"]
+            assert enter_url.startswith(f"{driver.base_url}/_claire_gate/enter?token=")
+            # No edge in this test: the handoff path of the Rauthy host goes to Claire directly.
+            gate_enter = admin_claire.get(f"/_claire_gate/enter?token={enter_url.split('?token=', 1)[1]}")
+            assert gate_enter.status_code == 303 and gate_enter.headers["location"] == "/auth/v1/admin"
+            gate_cookie = next(v for k, v in gate_enter.cookies.items() if "claire_rauthy_gate" in k)
+            gate_cookie_name = next(k for k in gate_enter.cookies.keys() if "claire_rauthy_gate" in k)
+            check_client = httpx.Client(base_url=claire_origin, timeout=HTTP_TIMEOUT, trust_env=False)
+            try:
+                assert check_client.get("/_claire_gate/check", headers={"Cookie": f"{gate_cookie_name}={gate_cookie}"}).status_code == 204
+                gate_close = admin_claire.post("/api/admin/rauthy-gate/close", headers={"Origin": claire_origin, "Sec-Fetch-Site": "same-origin"})
+                assert gate_close.status_code == 200 and gate_close.json()["open"] is False
+                assert check_client.get("/_claire_gate/check", headers={"Cookie": f"{gate_cookie_name}={gate_cookie}"}).status_code == 401
+            finally:
+                check_client.close()
+            assert "rauthy_admin" not in driver._api("GET", f"/users/{owner_rauthy_id}").json()["roles"]
 
             # Switch to network mode and verify invite-based OIDC signup for Alice.
             mode_conn = dbm.connect_existing(claire_data / "claire.db")

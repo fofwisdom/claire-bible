@@ -15,6 +15,8 @@ from starlette.responses import JSONResponse, Response
 from starlette.routing import Route
 
 from ...accounts import rauthy_ops
+from ..oidc import OidcError
+from . import idp
 from ...store import accounts as accounts_store
 from ...store import auth_db
 from ..principal import Principal, request_principal
@@ -166,6 +168,36 @@ def gate_status_payload(ctx: AccountsContext, *, account_id: int) -> dict[str, A
     }
 
 
+def reissue_enter_url(
+    ctx: AccountsContext,
+    auth_conn: sqlite3.Connection,
+    *,
+    session_token: str | None,
+    account_id: int,
+    gate_id: str,
+    now: float | None = None,
+) -> str | None:
+    """The handoff URL on the Rauthy host for a gate after the `rauthy_gate` sign-in round trip, with a new one-time token. None when the browser session is not the active administrator session that opened the gate, or the gate is not open."""
+    if not session_token:
+        return None
+    current_ts = time.time() if now is None else now
+    data_dir = ctx.data_dir or ctx.auth_db_file.parent.parent
+    public_base = rauthy_ops.resolve_rauthy_public_base_url(data_dir, oauth_issuer=ctx.config.oauth_issuer, environment=ctx.config.environment)
+    if not public_base:
+        return None
+    conn = open_db(ctx, readonly=True)
+    try:
+        nonce = accounts_store.session_nonce(conn, session_token)
+        if not nonce or not _session_is_active_admin(conn, account_id=account_id, session_nonce=nonce, now=current_ts):
+            return None
+    finally:
+        conn.close()
+    handoff_token = auth_db.reissue_rauthy_admin_gate_handoff(auth_conn, gate_id=gate_id, account_id=account_id, session_nonce=nonce, now=current_ts)
+    if handoff_token is None:
+        return None
+    return f"{public_base}{GATE_ENTER_PATH}?token={handoff_token}"
+
+
 def routes(ctx: AccountsContext) -> list[Route]:
     async def gate_status(request: Request) -> Response:
         principal = request_principal(request)
@@ -188,6 +220,10 @@ def routes(ctx: AccountsContext) -> list[Route]:
             return json_error(403, "step_up_requires_session")
         account_id_val = principal.account_id
         data_dir = ctx.data_dir or ctx.auth_db_file.parent.parent
+        # Rauthy copies the roles of the user into its browser session only at a sign-in (measured with Rauthy 0.37.2). After the grant, the browser goes through one sign-in at Rauthy with the IdP entry of Rauthy (single sign-on, no password while the Rauthy session is valid), so that the admin console sees the new role.
+        provider = await asyncio.to_thread(idp.find_provider, ctx, rauthy_ops.DEFAULT_RAUTHY_PROVIDER_ID, include_secrets=True)
+        if provider is None or not provider.enabled or provider.type != "oidc":
+            return json_error(503, "rauthy_idp_unavailable")
 
         def _open() -> tuple[int, dict[str, Any]]:
             public_base = rauthy_ops.resolve_rauthy_public_base_url(
@@ -220,7 +256,8 @@ def routes(ctx: AccountsContext) -> list[Route]:
                     )
                 except rauthy_ops.RauthyOpsError as exc:
                     return (exc.status_code or 502), {"error": exc.code}
-                rec, handoff_token = auth_db.create_rauthy_admin_gate(
+                # The callback of the sign-in round trip gives the handoff token of the gate (reissue_enter_url).
+                rec, _handoff_token = auth_db.create_rauthy_admin_gate(
                     auth_conn,
                     account_id=account_id_val,
                     session_nonce=nonce,
@@ -236,7 +273,8 @@ def routes(ctx: AccountsContext) -> list[Route]:
                 return 200, {
                     "ok": True,
                     "open": True,
-                    "enter_url": f"{public_base}{GATE_ENTER_PATH}?token={handoff_token}",
+                    "gate_id": rec.id,
+                    "session_nonce": nonce,
                     "admin_url": f"{public_base}/auth/v1/admin",
                     "expires_at": rec.expires_at,
                     "ttl_seconds": int(auth_db.RAUTHY_ADMIN_GATE_TTL_SECONDS),
@@ -248,7 +286,28 @@ def routes(ctx: AccountsContext) -> list[Route]:
         status_code, payload = await asyncio.to_thread(_open)
         if status_code >= 400:
             return json_error(status_code, str(payload.get("error") or "rauthy_error"))
-        return JSONResponse(payload, headers={"Cache-Control": "no-store"})
+        gate_id = str(payload.pop("gate_id"))
+        gate_nonce = str(payload.pop("session_nonce"))
+        try:
+            launch_url, cookie_key = await idp.begin_oidc_authorization(request, ctx, provider, purpose="rauthy_gate", account_id=account_id_val)
+        except OidcError as exc:
+            log.warning("Rauthy admin gate: the sign-in round trip could not start: %s", exc)
+
+            def _undo() -> None:
+                auth_conn = open_auth_db(ctx)
+                try:
+                    auth_db.revoke_rauthy_admin_gates(auth_conn, session_nonce=gate_nonce)
+                    _best_effort_reconcile(data_dir, auth_conn)
+                finally:
+                    auth_conn.close()
+
+            await asyncio.to_thread(_undo)
+            return json_error(502, "idp_unavailable")
+        payload["launch_url"] = launch_url
+        resp = JSONResponse(payload, headers={"Cache-Control": "no-store"})
+        idp.set_oidc_state_cookie(resp, ctx, cookie_key)
+        idp.set_oidc_gate_cookie(resp, ctx, cookie_key, gate_id)
+        return resp
 
     async def gate_close(request: Request) -> Response:
         principal = request_principal(request)

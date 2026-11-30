@@ -64,11 +64,6 @@ async function startMockRauthy() {
   mockUserRoles = ['user'];
   mockRauthyServer = http.createServer((req, res) => {
     const url = new URL(req.url, mockRauthyOrigin);
-    if (url.pathname === '/_claire_gate/enter' && req.method === 'GET') {
-      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
-      res.end('<!doctype html><html><head><title>Mock Gate Handoff</title></head><body><h1>Mock Rauthy Admin Gate</h1></body></html>');
-      return;
-    }
     if (url.pathname === '/auth/v1/.well-known/openid-configuration' && req.method === 'GET') {
       res.writeHead(200, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify({
@@ -314,7 +309,7 @@ test.describe.serial('Rauthy direct login redirect and security authentication U
     }
   });
 
-  test('/admin/idp Rauthy admin JIT gate opens, exposes handoff URL, and revokes on close', async ({ browser }) => {
+  test('/admin/idp Rauthy admin JIT gate opens, starts the sign-in at Rauthy, and revokes on close', async ({ browser }) => {
     test.setTimeout(90_000);
     const context = await browser.newContext({ baseURL: `${origin}/`, serviceWorkers: 'block', locale: 'ko-KR' });
     const page = await context.newPage();
@@ -339,7 +334,8 @@ test.describe.serial('Rauthy direct login redirect and security authentication U
       const popup = await popupPromise;
       const escapedMock = mockRauthyOrigin.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
       if (popup) {
-        await expect(popup).toHaveURL(new RegExp(`^${escapedMock}/_claire_gate/enter\\?token=.+`));
+        // The popup starts the sign-in at Rauthy (Rauthy copies the granted role into its session only at a sign-in). The callback of Claire then sends it to the gate handoff (covered with a real Rauthy in tests/test_rauthy_docker_e2e.py).
+        await expect(popup).toHaveURL(new RegExp(`^${escapedMock}/auth/v1/oidc/authorize\\?.*client_id=claire.*&state=.+`));
         await popup.close().catch(() => {});
       }
 

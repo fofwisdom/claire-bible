@@ -45,7 +45,9 @@ map "$claire_is_rauthy_host:$claire_cf_block" $claire_rauthy_action {
     "1:0" "proxy";
 }
 
+# The auth_request subrequest of @rauthy_admin shares the variables of the main request, and Nginx caches the value of a map variable. Without "volatile", the subrequest /_claire_gate/check gets the cached route "admin" of the main request and goes to Rauthy instead of Claire.
 map $uri $claire_rauthy_path_kind {
+    volatile;
     default "public";
     ~^/_claire_gate/check$ "gate_check";
     ~^/_claire_gate/enter$ "gate_enter";
@@ -55,6 +57,7 @@ map $uri $claire_rauthy_path_kind {
 }
 
 map "$claire_rauthy_action:$claire_rauthy_path_kind" $claire_rauthy_route {
+    volatile;
     default "";
     "deny:public" "deny";
     "deny:admin" "deny";
@@ -74,6 +77,8 @@ server {
     set $claire_api_upstream claire_api;
 
     # Rauthy OIDC host routing (single-port edge; enforces Cloudflare IP check when enabled, and gates admin routes via Claire auth_request).
+    # The redirect 419 -> @rauthy_admin is already one error_page redirect. Without recursive_error_pages at this level, Nginx ignores the error_page of @rauthy_admin, and a refused auth_request gives 401 instead of 404.
+    recursive_error_pages on;
     error_page 418 = @rauthy;
     error_page 419 = @rauthy_admin;
     error_page 420 = @rauthy_gate_enter;
@@ -130,7 +135,6 @@ server {
     }
 
     location @rauthy_admin {
-        recursive_error_pages on;
         auth_request /_claire_gate/check;
         error_page 401 403 =404 @rauthy_gate_denied;
         include claire/rauthy_location.conf;

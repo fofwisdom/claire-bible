@@ -486,6 +486,8 @@ def test_rauthy_admin_edge_gate_and_hide_admin_button_templates(tmp_path: Path, 
     assert "location @rauthy_gate_enter {" in edge_template
     assert "location @rauthy_admin {" in edge_template
     assert "recursive_error_pages on;" in edge_template
+    # The auth_request subrequest shares the cached variables of the main request: the two route maps must be volatile (tests/test_edge_rauthy_gate_nginx.py runs the real Nginx).
+    assert edge_template.count("    volatile;\n") == 2
     assert "auth_request /_claire_gate/check;" in edge_template
     assert "error_page 401 403 =404 @rauthy_gate_denied;" in edge_template
     assert "location @rauthy_gate_denied {\n        return 404;" in edge_template

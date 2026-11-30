@@ -469,10 +469,11 @@
           openReauthModal(doOpen);
           return;
         }
-        if (res.status === 200 && res.body && res.body.enter_url) {
+        if (res.status === 200 && res.body && res.body.launch_url) {
           renderGate(res.body);
           showStatusBanner(resultEl, tr("console.js.admin.rauthy_gate.opened"), false);
-          window.open(String(res.body.enter_url), "_blank", "noopener");
+          // launch_url: one sign-in at Rauthy (Rauthy copies the new role into its session only at a sign-in), then the one-time gate handoff, then the admin console.
+          window.open(String(res.body.launch_url), "_blank", "noopener");
           return;
         }
         var code = res.body && typeof res.body.error === "string" ? res.body.error : "";

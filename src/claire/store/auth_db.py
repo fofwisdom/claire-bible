@@ -1402,7 +1402,8 @@ def prune_stale_redemptions(
 
 # --- 외부 IdP 및 OIDC 상태 (설계 §12, §13.3, P5 L5-b) --------------------------------
 
-OidcPurpose = Literal["login", "link", "signup", "reauth", "setup"]
+# `rauthy_gate`: the sign-in round trip after a JIT `rauthy_admin` grant. Rauthy copies the roles of the user into its session only at a sign-in, so the session of the browser gets the new role only through this round trip.
+OidcPurpose = Literal["login", "link", "signup", "reauth", "setup", "rauthy_gate"]
 
 
 @dataclass(frozen=True, slots=True)
@@ -2438,6 +2439,31 @@ def redeem_rauthy_admin_gate_handoff(
     if updated is None:
         return None
     return _gate_record_from_row(updated), raw_gate
+
+
+def reissue_rauthy_admin_gate_handoff(
+    conn: sqlite3.Connection,
+    *,
+    gate_id: str,
+    account_id: int,
+    session_nonce: str,
+    ttl_seconds: float = RAUTHY_ADMIN_GATE_HANDOFF_TTL_SECONDS,
+    now: float | None = None,
+) -> str | None:
+    """Give a new one-time handoff token to an active gate that has no gate cookie yet, and return it. None when the gate is not active, belongs to a different account or session, or was already entered."""
+    current_ts = time.time() if now is None else now
+    raw_handoff = secrets.token_urlsafe(32)
+    with conn:
+        cur = conn.execute(
+            """
+            UPDATE rauthy_admin_gates
+            SET handoff_hash = ?, handoff_expires_at = MIN(expires_at, ?)
+            WHERE id = ? AND account_id = ? AND session_nonce = ?
+              AND revoked_at IS NULL AND expires_at > ? AND gate_hash IS NULL
+            """,
+            (_hash_gate_token(raw_handoff), current_ts + float(ttl_seconds), gate_id, int(account_id), session_nonce, current_ts),
+        )
+    return raw_handoff if cur.rowcount == 1 else None
 
 
 def validate_rauthy_admin_gate(
