@@ -43,9 +43,10 @@ from .secrets import SecretDecryptionError, SecretError, SecretService, get_secr
 # v7 (PWA notifications PN1, 2026-11-22): adds ``server_key_pairs`` (key pairs of the server that are not actor keys; the first is the VAPID pair of Web Push, ``store/notifications.py``).
 # v8 (IdP completion XA1): adds ``account_identities.created_account`` and IdP session/secret/grant tables.
 # v9 (Rauthy cutover email storage): adds ``account_emails`` table for canonical account email addresses.
+# v10 (Rauthy JIT admin gate): adds ``rauthy_admin_gates`` table for temporary Rauthy admin console access.
 log = logging.getLogger("claire.store.auth_db")
 
-AUTH_DB_SCHEMA_VERSION = 9
+AUTH_DB_SCHEMA_VERSION = 10
 AUTH_DB_RELATIVE_PATH = Path("auth") / "auth.db"
 
 # §8.5 scrypt 매개변수. n=2^15, r=8이면 128·n·r = 32MiB이므로 hashlib 기본 maxmem(32MiB)으로는
@@ -146,6 +147,7 @@ def init_auth_db(conn: sqlite3.Connection) -> None:
         _migrate_v6_provider_key_model_prefs(conn)
         _migrate_v8_identity_created_account(conn)
         _migrate_v9_account_emails(conn)
+        _migrate_v10_rauthy_admin_gates(conn)
         conn.execute(
             "INSERT OR IGNORE INTO meta(key, value) VALUES ('schema_version', ?)",
             (str(AUTH_DB_SCHEMA_VERSION),),
@@ -222,6 +224,30 @@ def _migrate_v9_account_emails(conn: sqlite3.Connection) -> None:
         )
         """
     )
+
+
+def _migrate_v10_rauthy_admin_gates(conn: sqlite3.Connection) -> None:
+    """Add `rauthy_admin_gates` table and indexes (version 10). The step is idempotent."""
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS rauthy_admin_gates (
+            id TEXT PRIMARY KEY,
+            account_id INTEGER NOT NULL,
+            session_nonce TEXT NOT NULL,
+            rauthy_sub TEXT NOT NULL,
+            handoff_hash TEXT,
+            handoff_expires_at REAL,
+            gate_hash TEXT,
+            created_at REAL NOT NULL,
+            expires_at REAL NOT NULL,
+            revoked_at REAL,
+            role_revoked_at REAL
+        )
+        """
+    )
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_rauthy_admin_gates_account ON rauthy_admin_gates(account_id, revoked_at, expires_at)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_rauthy_admin_gates_handoff ON rauthy_admin_gates(handoff_hash)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_rauthy_admin_gates_gate ON rauthy_admin_gates(gate_hash)")
 
 
 # --- 로컬 비밀번호 ----------------------------------------------------------------
@@ -662,6 +688,22 @@ CREATE TABLE IF NOT EXISTS account_emails (
     rauthy_synced INTEGER NOT NULL DEFAULT 0,
     updated_at REAL NOT NULL
 );
+CREATE TABLE IF NOT EXISTS rauthy_admin_gates (
+    id TEXT PRIMARY KEY,
+    account_id INTEGER NOT NULL,
+    session_nonce TEXT NOT NULL,
+    rauthy_sub TEXT NOT NULL,
+    handoff_hash TEXT,
+    handoff_expires_at REAL,
+    gate_hash TEXT,
+    created_at REAL NOT NULL,
+    expires_at REAL NOT NULL,
+    revoked_at REAL,
+    role_revoked_at REAL
+);
+CREATE INDEX IF NOT EXISTS idx_rauthy_admin_gates_account ON rauthy_admin_gates(account_id, revoked_at, expires_at);
+CREATE INDEX IF NOT EXISTS idx_rauthy_admin_gates_handoff ON rauthy_admin_gates(handoff_hash);
+CREATE INDEX IF NOT EXISTS idx_rauthy_admin_gates_gate ON rauthy_admin_gates(gate_hash);
 CREATE TABLE IF NOT EXISTS admin_audit (
     id INTEGER PRIMARY KEY AUTOINCREMENT, at REAL NOT NULL,
     actor_account_id INTEGER NOT NULL, action TEXT NOT NULL,
@@ -2284,3 +2326,240 @@ def save_idp_providers(data_dir: Path | str, providers: list[IdpProviderMeta]) -
         f.flush()
         os.fsync(f.fileno())
     os.replace(tmp_path, target_path)
+
+
+# --- Rauthy JIT admin gate (version 10) ---------------------------------------------
+
+RAUTHY_ADMIN_GATE_TTL_SECONDS = 900.0
+RAUTHY_ADMIN_GATE_HANDOFF_TTL_SECONDS = 30.0
+
+
+@dataclass(frozen=True, slots=True)
+class RauthyAdminGateRecord:
+    id: str
+    account_id: int
+    session_nonce: str
+    rauthy_sub: str
+    created_at: float
+    expires_at: float
+    revoked_at: float | None
+    role_revoked_at: float | None
+
+
+def _hash_gate_token(raw_token: str) -> str:
+    return hashlib.sha256(raw_token.encode("utf-8")).hexdigest()
+
+
+def _gate_record_from_row(row: sqlite3.Row) -> RauthyAdminGateRecord:
+    return RauthyAdminGateRecord(
+        id=str(row["id"]),
+        account_id=int(row["account_id"]),
+        session_nonce=str(row["session_nonce"]),
+        rauthy_sub=str(row["rauthy_sub"]),
+        created_at=float(row["created_at"]),
+        expires_at=float(row["expires_at"]),
+        revoked_at=float(row["revoked_at"]) if row["revoked_at"] is not None else None,
+        role_revoked_at=float(row["role_revoked_at"]) if row["role_revoked_at"] is not None else None,
+    )
+
+
+def create_rauthy_admin_gate(
+    conn: sqlite3.Connection,
+    *,
+    account_id: int,
+    session_nonce: str,
+    rauthy_sub: str,
+    ttl_seconds: float = RAUTHY_ADMIN_GATE_TTL_SECONDS,
+    handoff_ttl_seconds: float = RAUTHY_ADMIN_GATE_HANDOFF_TTL_SECONDS,
+    now: float | None = None,
+) -> tuple[RauthyAdminGateRecord, str]:
+    """Create a time-bounded Rauthy admin gate and return `(record, raw_handoff_token)`."""
+    current_ts = time.time() if now is None else now
+    gate_id = secrets.token_urlsafe(18)
+    raw_handoff = secrets.token_urlsafe(32)
+    handoff_hash = _hash_gate_token(raw_handoff)
+    expires_at = current_ts + float(ttl_seconds)
+    handoff_expires_at = min(expires_at, current_ts + float(handoff_ttl_seconds))
+    with conn:
+        conn.execute(
+            """
+            INSERT INTO rauthy_admin_gates (
+                id, account_id, session_nonce, rauthy_sub,
+                handoff_hash, handoff_expires_at, gate_hash,
+                created_at, expires_at, revoked_at, role_revoked_at
+            )
+            VALUES (?, ?, ?, ?, ?, ?, NULL, ?, ?, NULL, NULL)
+            """,
+            (gate_id, int(account_id), session_nonce, rauthy_sub, handoff_hash, handoff_expires_at, current_ts, expires_at),
+        )
+        row = conn.execute("SELECT * FROM rauthy_admin_gates WHERE id = ?", (gate_id,)).fetchone()
+    assert row is not None
+    return _gate_record_from_row(row), raw_handoff
+
+
+def redeem_rauthy_admin_gate_handoff(
+    conn: sqlite3.Connection,
+    *,
+    raw_handoff_token: str,
+    now: float | None = None,
+) -> tuple[RauthyAdminGateRecord, str] | None:
+    """Atomically redeem a one-time handoff token and issue `(record, raw_gate_token)`."""
+    if not raw_handoff_token or len(raw_handoff_token) > 256:
+        return None
+    current_ts = time.time() if now is None else now
+    handoff_hash = _hash_gate_token(raw_handoff_token)
+    raw_gate = secrets.token_urlsafe(32)
+    gate_hash = _hash_gate_token(raw_gate)
+    with conn:
+        conn.execute("BEGIN IMMEDIATE")
+        row = conn.execute(
+            """
+            SELECT * FROM rauthy_admin_gates
+            WHERE handoff_hash = ?
+              AND handoff_expires_at >= ?
+              AND revoked_at IS NULL
+              AND expires_at > ?
+            """,
+            (handoff_hash, current_ts, current_ts),
+        ).fetchone()
+        if row is None:
+            return None
+        cur = conn.execute(
+            """
+            UPDATE rauthy_admin_gates
+            SET handoff_hash = NULL, handoff_expires_at = NULL, gate_hash = ?
+            WHERE id = ? AND handoff_hash = ?
+            """,
+            (gate_hash, str(row["id"]), handoff_hash),
+        )
+        if cur.rowcount != 1:
+            return None
+        updated = conn.execute("SELECT * FROM rauthy_admin_gates WHERE id = ?", (str(row["id"]),)).fetchone()
+    if updated is None:
+        return None
+    return _gate_record_from_row(updated), raw_gate
+
+
+def validate_rauthy_admin_gate(
+    conn: sqlite3.Connection,
+    *,
+    raw_gate_token: str,
+    now: float | None = None,
+) -> RauthyAdminGateRecord | None:
+    """Return the active gate record for `raw_gate_token`, or None when missing, expired, or revoked."""
+    if not raw_gate_token or len(raw_gate_token) > 256:
+        return None
+    current_ts = time.time() if now is None else now
+    gate_hash = _hash_gate_token(raw_gate_token)
+    row = conn.execute(
+        """
+        SELECT * FROM rauthy_admin_gates
+        WHERE gate_hash = ? AND revoked_at IS NULL AND expires_at > ?
+        """,
+        (gate_hash, current_ts),
+    ).fetchone()
+    return _gate_record_from_row(row) if row is not None else None
+
+
+def list_active_rauthy_admin_gates(
+    conn: sqlite3.Connection,
+    *,
+    account_id: int | None = None,
+    now: float | None = None,
+) -> list[RauthyAdminGateRecord]:
+    """Return active (non-revoked, unexpired) Rauthy admin gates."""
+    current_ts = time.time() if now is None else now
+    if account_id is None:
+        rows = conn.execute(
+            "SELECT * FROM rauthy_admin_gates WHERE revoked_at IS NULL AND expires_at > ? ORDER BY expires_at DESC",
+            (current_ts,),
+        ).fetchall()
+    else:
+        rows = conn.execute(
+            "SELECT * FROM rauthy_admin_gates WHERE account_id = ? AND revoked_at IS NULL AND expires_at > ? ORDER BY expires_at DESC",
+            (int(account_id), current_ts),
+        ).fetchall()
+    return [_gate_record_from_row(r) for r in rows]
+
+
+def has_active_rauthy_admin_gate_for_account(
+    conn: sqlite3.Connection,
+    account_id: int,
+    *,
+    now: float | None = None,
+) -> bool:
+    """Return True when `account_id` still has at least one active Rauthy admin gate."""
+    current_ts = time.time() if now is None else now
+    row = conn.execute(
+        "SELECT 1 FROM rauthy_admin_gates WHERE account_id = ? AND revoked_at IS NULL AND expires_at > ? LIMIT 1",
+        (int(account_id), current_ts),
+    ).fetchone()
+    return row is not None
+
+
+def revoke_rauthy_admin_gates(
+    conn: sqlite3.Connection,
+    *,
+    account_id: int | None = None,
+    session_nonce: str | None = None,
+    now: float | None = None,
+) -> list[RauthyAdminGateRecord]:
+    """Revoke matching active Rauthy admin gates, clear token hashes, and return the revoked records."""
+    if account_id is None and not session_nonce:
+        raise ValueError("revoke_rauthy_admin_gates requires account_id or session_nonce")
+    current_ts = time.time() if now is None else now
+    clauses = ["revoked_at IS NULL"]
+    params: list[Any] = []
+    if account_id is not None:
+        clauses.append("account_id = ?")
+        params.append(int(account_id))
+    if session_nonce is not None:
+        clauses.append("session_nonce = ?")
+        params.append(session_nonce)
+    where_sql = " AND ".join(clauses)
+    with conn:
+        rows = conn.execute(f"SELECT * FROM rauthy_admin_gates WHERE {where_sql}", params).fetchall()
+        if rows:
+            conn.execute(
+                f"UPDATE rauthy_admin_gates SET revoked_at = ?, handoff_hash = NULL, gate_hash = NULL WHERE {where_sql}",
+                [current_ts, *params],
+            )
+    return [_gate_record_from_row(r) for r in rows]
+
+
+def list_gates_pending_role_revocation(
+    conn: sqlite3.Connection,
+    *,
+    now: float | None = None,
+) -> list[RauthyAdminGateRecord]:
+    """Return expired or revoked gates whose JIT Rauthy role has not yet been marked revoked."""
+    current_ts = time.time() if now is None else now
+    rows = conn.execute(
+        """
+        SELECT * FROM rauthy_admin_gates
+        WHERE role_revoked_at IS NULL AND (revoked_at IS NOT NULL OR expires_at <= ?)
+        ORDER BY created_at ASC
+        """,
+        (current_ts,),
+    ).fetchall()
+    return [_gate_record_from_row(r) for r in rows]
+
+
+def mark_rauthy_admin_gate_role_revoked(
+    conn: sqlite3.Connection,
+    *,
+    account_id: int,
+    now: float | None = None,
+) -> int:
+    """Mark all expired or revoked gates for `account_id` as role-revoked and return updated row count."""
+    current_ts = time.time() if now is None else now
+    with conn:
+        cur = conn.execute(
+            """
+            UPDATE rauthy_admin_gates
+            SET role_revoked_at = ?
+            WHERE account_id = ? AND role_revoked_at IS NULL AND (revoked_at IS NOT NULL OR expires_at <= ?)
+            """,
+            (current_ts, int(account_id), current_ts),
+        )
+    return int(cur.rowcount)

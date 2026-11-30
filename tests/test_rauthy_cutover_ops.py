@@ -193,6 +193,9 @@ def test_bootstrap_rauthy_oidc_is_idempotent_and_updates_env(tmp_path: Path):
         "secret": None,
         "secret_rotations": 0,
         "client_puts": 0,
+        "password_policy": None,
+        "themes": {},
+        "logos": {},
     }
 
     class _Handler(BaseHTTPRequestHandler):
@@ -207,9 +210,13 @@ def test_bootstrap_rauthy_oidc_is_idempotent_and_updates_env(tmp_path: Path):
             self.end_headers()
             self.wfile.write(raw)
 
-        def _body(self) -> dict[str, object]:
+        def _raw_body(self) -> bytes:
             length = int(self.headers.get("Content-Length", "0") or "0")
-            return json.loads(self.rfile.read(length).decode("utf-8")) if length else {}
+            return self.rfile.read(length) if length else b""
+
+        def _body(self) -> dict[str, object]:
+            raw = self._raw_body()
+            return json.loads(raw.decode("utf-8")) if raw else {}
 
         def do_GET(self) -> None:
             if self.path == "/auth/v1/.well-known/openid-configuration":
@@ -222,6 +229,8 @@ def test_bootstrap_rauthy_oidc_is_idempotent_and_updates_env(tmp_path: Path):
                 self._send(200, state["groups"])
             elif self.path == "/auth/v1/users":
                 self._send(200, state["users"])
+            elif self.path == "/auth/v1/users/usr-admin":
+                self._send(200, state["users"][0])
             elif self.path == "/auth/v1/clients":
                 self._send(200, state["clients"])
             elif self.path == "/auth/v1/clients/claire/secret":
@@ -229,6 +238,8 @@ def test_bootstrap_rauthy_oidc_is_idempotent_and_updates_env(tmp_path: Path):
                     self._send(404, {"error": "not_found"})
                 else:
                     self._send(200, {"id": "claire", "confidential": True, "secret": state["secret"]})
+            elif self.path == "/auth/v1/password_policy":
+                self._send(200, state["password_policy"] or {"length_min": 14, "length_max": 128})
             else:
                 self._send(404, {"error": "unknown"})
 
@@ -250,11 +261,19 @@ def test_bootstrap_rauthy_oidc_is_idempotent_and_updates_env(tmp_path: Path):
                 assert isinstance(cast_clients, list)
                 cast_clients.append({"id": body["id"], "name": body["name"], "confidential": body["confidential"]})
                 self._send(201, body)
+            elif self.path == "/auth/v1/theme":
+                state["themes"][str(body.get("client_id"))] = body
+                self._send(200, body)
             else:
                 self._send(404, {"error": "unknown"})
 
         def do_PUT(self) -> None:
             assert self.headers.get("Authorization") == "API-Key claire-ops$boot-secret-123"
+            if self.path.startswith("/auth/v1/clients/") and (self.path.endswith("/logo") or self.path.endswith("/favicon")):
+                raw = self._raw_body()
+                state["logos"][self.path] = len(raw)
+                self._send(200, {"ok": True})
+                return
             body = self._body()
             if self.path == "/auth/v1/users/usr-admin":
                 cast_users = state["users"]
@@ -269,6 +288,13 @@ def test_bootstrap_rauthy_oidc_is_idempotent_and_updates_env(tmp_path: Path):
                 state["secret_rotations"] = count
                 state["secret"] = f"rauthy-client-secret-{count}"
                 self._send(200, {"id": "claire", "confidential": True, "secret": state["secret"]})
+            elif self.path == "/auth/v1/password_policy":
+                state["password_policy"] = body
+                self._send(200, body)
+            elif self.path.startswith("/auth/v1/theme/"):
+                cid = self.path.rsplit("/", 1)[-1]
+                state["themes"][cid] = body
+                self._send(200, body)
             else:
                 self._send(404, {"error": "unknown"})
 
@@ -442,3 +468,40 @@ def test_auth_cutover_recreates_rauthy_on_reconcile_and_reports_diagnostics_on_f
     assert "panicked at rauthy_config.rs" in msg
     assert "./cb-manuscript logs --tail 50 rauthy" in msg
     assert any("up" in c and "--force-recreate" in c and "rauthy" in c for c in calls)
+
+
+def test_rauthy_admin_edge_gate_and_hide_admin_button_templates(tmp_path: Path, monkeypatch):
+    edge_template = (REPO_ROOT / "ops" / "edge" / "templates" / "edge.conf.template").read_text(encoding="utf-8")
+    assert "$claire_rauthy_path_kind" in edge_template
+    assert "$claire_rauthy_route" in edge_template
+    assert "location = /_claire_gate/check {" in edge_template
+    assert "location @rauthy_gate_enter {" in edge_template
+    assert "location @rauthy_admin {" in edge_template
+    assert "recursive_error_pages on;" in edge_template
+    assert "auth_request /_claire_gate/check;" in edge_template
+    assert "error_page 401 403 =404 @rauthy_gate_denied;" in edge_template
+    assert "location @rauthy_gate_denied {\n        return 404;" in edge_template
+
+    rauthy_tpl = (REPO_ROOT / "ops" / "rauthy" / "config.toml.template").read_text(encoding="utf-8")
+    assert "admin_button_hide = true" in rauthy_tpl
+
+    for key in list(os.environ):
+        if key.startswith(("CLAIRE_", "CB_")):
+            monkeypatch.delenv(key, raising=False)
+    ops_rauthy = tmp_path / "ops" / "rauthy"
+    ops_rauthy.mkdir(parents=True)
+    shutil.copy2(REPO_ROOT / "ops" / "rauthy" / "config.toml.template", ops_rauthy / "config.toml.template")
+    shutil.copy2(REPO_ROOT / "ops" / "rauthy" / "secrets.toml.template", ops_rauthy / "secrets.toml.template")
+    (tmp_path / "docker-compose.yml").write_text("services:\n  api:\n    image: test\n", encoding="utf-8")
+    (tmp_path / ".env").write_text(
+        "CLAIRE_ENVIRONMENT=production\nCB_API_BIND=127.0.0.1\nCB_API_PORT=8765\nCLAIRE_FQDN=claire.test\n",
+        encoding="utf-8",
+    )
+    existing_cfg = tmp_path / "data" / "auth" / "rauthy" / "config.toml"
+    existing_cfg.parent.mkdir(parents=True, exist_ok=True)
+    existing_cfg.write_text("[server]\nadmin_button_hide = false\n", encoding="utf-8")
+    runtime = cb.load_runtime(cb.Layout(tmp_path))
+    cb._prepare_rauthy_mounts(runtime)
+    updated_cfg = existing_cfg.read_text(encoding="utf-8")
+    assert "admin_button_hide = true" in updated_cfg
+    assert "admin_button_hide = false" not in updated_cfg

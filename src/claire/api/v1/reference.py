@@ -115,6 +115,8 @@ _ACCOUNT_HTML_PATHS: frozenset[str] = frozenset(
         "/home-profile",
         "/home-timeline",
         "/api/locale",
+        "/_claire_gate/enter",
+        "/_claire_gate/check",
         "/mcp",
     }
 )

@@ -397,8 +397,120 @@
     }
   }
 
+  // --- /admin/idp: JIT Rauthy admin console gate ---
+  function initRauthyGateCard(bootstrap) {
+    var card = document.getElementById("admin-rauthy-gate");
+    if (!card) return;
+    var openBtn = document.getElementById("admin-rauthy-gate-open");
+    var launchLink = document.getElementById("admin-rauthy-gate-launch");
+    var closeBtn = document.getElementById("admin-rauthy-gate-close");
+    var refreshBtn = document.getElementById("admin-rauthy-gate-refresh");
+    var resultEl = document.getElementById("admin-rauthy-gate-result");
+
+    function sendGate(method, url) {
+      return fetch(url, {
+        method: method,
+        credentials: "same-origin",
+        headers: { "Accept": "application/json" }
+      }).then(function (resp) {
+        return resp.json().catch(function () { return {}; }).then(function (body) { return { status: resp.status, body: body }; });
+      });
+    }
+
+    function renderGate(state) {
+      if (!state) return;
+      var statusDd = card.querySelector("[data-rauthy-gate-field='status']");
+      if (statusDd) {
+        statusDd.replaceChildren();
+        var pill = document.createElement("span");
+        pill.className = "pref-pill";
+        pill.setAttribute("data-tone", state.open ? "ok" : "neutral");
+        pill.textContent = state.open ? tr("console.js.admin.rauthy_gate.status_open") : tr("console.js.admin.rauthy_gate.status_closed");
+        statusDd.appendChild(pill);
+      }
+      var expiresDd = card.querySelector("[data-rauthy-gate-field='expires']");
+      if (expiresDd) {
+        expiresDd.textContent = state.open && state.expires_at ? formatTs(state.expires_at) : "—";
+      }
+      var portalDd = card.querySelector("[data-rauthy-gate-field='portal']");
+      if (portalDd && state.portal_host) {
+        portalDd.textContent = String(state.portal_host);
+      }
+      if (closeBtn) closeBtn.hidden = !state.open;
+      if (launchLink) {
+        if (state.open && state.enter_url) {
+          launchLink.setAttribute("href", String(state.enter_url));
+          launchLink.hidden = false;
+        } else if (!state.open) {
+          launchLink.removeAttribute("href");
+          launchLink.hidden = true;
+        }
+      }
+    }
+
+    function refreshGate(announce) {
+      return sendGate("GET", "/api/admin/rauthy-gate").then(function (res) {
+        if (res.status === 200 && res.body) {
+          renderGate(res.body);
+          if (announce) showStatusBanner(resultEl, tr("console.js.admin.rauthy_gate.refreshed"), false);
+        } else {
+          showStatusBanner(resultEl, tr("console.js.admin.rauthy_gate.failed"), true);
+        }
+      }).catch(function () {
+        showStatusBanner(resultEl, tr("console.js.admin.network_error"), true);
+      });
+    }
+
+    function doOpen() {
+      if (openBtn) openBtn.disabled = true;
+      return sendGate("POST", "/api/admin/rauthy-gate/open").then(function (res) {
+        if (res.status === 401 && res.body && res.body.error === "reauth_required") {
+          openReauthModal(doOpen);
+          return;
+        }
+        if (res.status === 200 && res.body && res.body.enter_url) {
+          renderGate(res.body);
+          showStatusBanner(resultEl, tr("console.js.admin.rauthy_gate.opened"), false);
+          window.open(String(res.body.enter_url), "_blank", "noopener");
+          return;
+        }
+        var code = res.body && typeof res.body.error === "string" ? res.body.error : "";
+        var key = "console.js.admin.rauthy_gate.error." + code;
+        var msg = code && /^[a-z0-9_]+$/.test(code) && tr(key) !== key ? tr(key) : tr("console.js.admin.rauthy_gate.failed");
+        showStatusBanner(resultEl, msg, true);
+      }).catch(function () {
+        showStatusBanner(resultEl, tr("console.js.admin.network_error"), true);
+      }).then(function () {
+        if (openBtn) openBtn.disabled = false;
+      });
+    }
+
+    function doClose() {
+      if (closeBtn) closeBtn.disabled = true;
+      return sendGate("POST", "/api/admin/rauthy-gate/close").then(function (res) {
+        if (res.status === 200 && res.body) {
+          renderGate({ open: false, expires_at: null, portal_host: (bootstrap.rauthy_gate || {}).portal_host });
+          showStatusBanner(resultEl, tr("console.js.admin.rauthy_gate.closed"), false);
+          return;
+        }
+        showStatusBanner(resultEl, tr("console.js.admin.rauthy_gate.failed"), true);
+      }).catch(function () {
+        showStatusBanner(resultEl, tr("console.js.admin.network_error"), true);
+      }).then(function () {
+        if (closeBtn) closeBtn.disabled = false;
+      });
+    }
+
+    if (openBtn) openBtn.addEventListener("click", doOpen);
+    if (closeBtn) closeBtn.addEventListener("click", doClose);
+    if (refreshBtn) refreshBtn.addEventListener("click", function () { refreshGate(true); });
+
+    if (bootstrap && bootstrap.rauthy_gate) renderGate(bootstrap.rauthy_gate);
+  }
+
   // --- /admin/idp: one card for each IdP entry and the add form (external IdP completion design Section 12.5) ---
   function initIdpSection(bootstrap) {
+    initRauthyGateCard(bootstrap);
     var host = document.getElementById("admin-idp-host");
     if (!host) return;
     var ui = window.ClaireConsoleUI;

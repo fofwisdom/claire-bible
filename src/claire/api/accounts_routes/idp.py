@@ -84,7 +84,7 @@ from .common import (
     validate_display_name,
 )
 from . import idp_status
-from .console_ui import console_card, console_host
+from .console_ui import console_actions, console_card, console_host, console_kv, console_pill, console_result
 from .console import ADMIN_SPEC_BY_SLUG, _render_console_section
 from .me import email_reason_text
 
@@ -581,8 +581,8 @@ def orphaned_idp_entries(old: list[IdpProviderMeta], new: list[IdpProviderMeta],
 _IDP_SAVE_LOCK = threading.Lock()
 
 
-def _render_admin_idp_section_html() -> str:
-    """The server part of `/admin/idp`: one summary card and the host of the client panel. `console_admin.js` draws one card for each IdP entry and the add form inside the host, from the bootstrap value `idp_providers`."""
+def _render_admin_idp_section_html(*, rauthy_gate: Mapping[str, Any] | None = None) -> str:
+    """The server part of `/admin/idp`: summary card, optional JIT Rauthy gate card, and IdP host."""
     summary_card = console_card(
         escape(t("console.admin.idp.summary_title")),
         "",
@@ -591,7 +591,37 @@ def _render_admin_idp_section_html() -> str:
         hint_html=t_code("console.admin.idp.summary_hint", variable="CLAIRE_OIDC_<ID>_CLIENT_SECRET"),
         aria_label=t("console.admin.idp.summary_label"),
     )
-    return summary_card + console_host("admin-idp-host", loading_text=t("console.admin.idp.loading"), panel_host="admin:idp")
+    gate_card = ""
+    if rauthy_gate and (rauthy_gate.get("available") or rauthy_gate.get("portal_host")):
+        is_open = bool(rauthy_gate.get("open"))
+        status_pill = console_pill(
+            t("console.admin.rauthy_gate.status_open") if is_open else t("console.admin.rauthy_gate.status_closed"),
+            tone="ok" if is_open else "neutral",
+        )
+        portal_host = str(rauthy_gate.get("portal_host") or "-")
+        gate_kv = console_kv(
+            [
+                {"label": t("console.admin.rauthy_gate.field_status"), "value_html": status_pill, "attrs": {"data-rauthy-gate-field": "status"}},
+                {"label": t("console.admin.rauthy_gate.field_expires"), "value": "-", "attrs": {"data-rauthy-gate-field": "expires"}},
+                {"label": t("console.admin.rauthy_gate.field_portal"), "value": portal_host, "attrs": {"data-rauthy-gate-field": "portal"}},
+            ]
+        )
+        close_hidden = "" if is_open else " hidden"
+        gate_actions = console_actions(
+            f'<button type="button" class="pref-btn pref-btn-accent" id="admin-rauthy-gate-open">{escape(t("console.admin.rauthy_gate.open"))}</button>'
+            f'<a class="pref-btn" id="admin-rauthy-gate-launch" hidden target="_blank" rel="noopener noreferrer">{escape(t("console.admin.rauthy_gate.launch"))}</a>'
+            f'<button type="button" class="pref-btn pref-btn-danger" id="admin-rauthy-gate-close"{close_hidden}>{escape(t("console.admin.rauthy_gate.close"))}</button>'
+            f'<button type="button" class="pref-btn" id="admin-rauthy-gate-refresh">{escape(t("console.common.refresh"))}</button>'
+        )
+        gate_card = console_card(
+            escape(t("console.admin.rauthy_gate.title")),
+            gate_kv + gate_actions + console_result(id="admin-rauthy-gate-result"),
+            id="admin-rauthy-gate",
+            icon="shield",
+            hint_html=escape(t("console.admin.rauthy_gate.hint")),
+            aria_label=t("console.admin.rauthy_gate.title"),
+        )
+    return summary_card + gate_card + console_host("admin-idp-host", loading_text=t("console.admin.idp.loading"), panel_host="admin:idp")
 
 
 # The time limit of each request of the entry check (`POST /api/admin/idp/{id}/check`).
@@ -1643,11 +1673,14 @@ def routes(ctx: AccountsContext) -> list[Route]:
 
     async def admin_idp_page(request: Request) -> Response:
         principal = request_principal(request)
-        if not _is_admin(principal):
+        if not _is_admin(principal) or principal.account_id is None:
             return not_found()
+        from .rauthy_gate import gate_status_payload
+
         raw_theme = request.query_params.get("kb") if "kb" in request.query_params else None
         _entries, providers_payload, _origin = await asyncio.to_thread(_admin_entries, request)
-        body_html = _render_admin_idp_section_html()
+        rauthy_gate_state = await asyncio.to_thread(gate_status_payload, ctx, account_id=principal.account_id)
+        body_html = _render_admin_idp_section_html(rauthy_gate=rauthy_gate_state)
         return await asyncio.to_thread(
             _render_console_section,
             ctx,
@@ -1655,7 +1688,11 @@ def routes(ctx: AccountsContext) -> list[Route]:
             principal=principal,
             raw_theme=raw_theme,
             custom_body_html=body_html,
-            extra_bootstrap={"idp_providers": providers_payload, "idp_status_check": await asyncio.to_thread(idp_status.status_report, ctx)},
+            extra_bootstrap={
+                "idp_providers": providers_payload,
+                "idp_status_check": await asyncio.to_thread(idp_status.status_report, ctx),
+                "rauthy_gate": rauthy_gate_state,
+            },
         )
 
     async def admin_idp_get(request: Request) -> Response:

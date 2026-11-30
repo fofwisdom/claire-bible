@@ -101,6 +101,7 @@ http_workers = 1
 proxy_mode = @PROXY_MODE@
 trusted_proxies = [@TRUSTED_PROXIES@]
 swagger_ui_enable = false
+admin_button_hide = true
 
 [webauthn]
 rp_id = '@RP_ID@'

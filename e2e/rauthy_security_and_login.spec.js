@@ -50,6 +50,7 @@ function freePort() {
 let mockRauthyServer = null;
 let mockRauthyOrigin = null;
 let mockPasskeys = [];
+let mockUserRoles = ['user'];
 let serverProc = null;
 let serverEnv = null;
 let tmpDir = null;
@@ -60,8 +61,14 @@ async function startMockRauthy() {
   mockPasskeys = [
     { name: '1Password Mac', registered: 1700000000, last_used: 1700000500, user_verified: true },
   ];
+  mockUserRoles = ['user'];
   mockRauthyServer = http.createServer((req, res) => {
     const url = new URL(req.url, mockRauthyOrigin);
+    if (url.pathname === '/_claire_gate/enter' && req.method === 'GET') {
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+      res.end('<!doctype html><html><head><title>Mock Gate Handoff</title></head><body><h1>Mock Rauthy Admin Gate</h1></body></html>');
+      return;
+    }
     if (url.pathname === '/auth/v1/.well-known/openid-configuration' && req.method === 'GET') {
       res.writeHead(200, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify({
@@ -88,9 +95,38 @@ async function startMockRauthy() {
       res.end(JSON.stringify({
         id: 'rauthy-sub-1',
         email: 'admin@claire.test',
+        given_name: 'Claire',
+        family_name: 'Admin',
+        language: 'en',
+        roles: mockUserRoles,
+        groups: ['user', 'claire-admins'],
+        enabled: true,
         email_verified: true,
         webauthn_user_id: mockPasskeys.length > 0 ? 'wb-1' : null,
       }));
+      return;
+    }
+    if (url.pathname === '/auth/v1/users/rauthy-sub-1' && req.method === 'PUT') {
+      const chunks = [];
+      req.on('data', (chunk) => chunks.push(chunk));
+      req.on('end', () => {
+        const body = chunks.length ? JSON.parse(Buffer.concat(chunks).toString('utf-8')) : {};
+        if (Array.isArray(body.roles)) {
+          mockUserRoles = body.roles.slice();
+        }
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({
+          id: 'rauthy-sub-1',
+          email: body.email || 'admin@claire.test',
+          given_name: body.given_name || 'Claire',
+          family_name: body.family_name || 'Admin',
+          language: body.language || 'en',
+          roles: mockUserRoles,
+          groups: Array.isArray(body.groups) ? body.groups : ['user', 'claire-admins'],
+          enabled: true,
+          email_verified: true,
+        }));
+      });
       return;
     }
     if (url.pathname === '/auth/v1/users/rauthy-sub-1/webauthn' && req.method === 'GET') {
@@ -271,6 +307,52 @@ test.describe.serial('Rauthy direct login redirect and security authentication U
       await expect(secCard.locator('[data-passkey-delete]')).toHaveCount(0);
       await expect(secCard.locator('#rauthy-passkeys-tbody')).not.toContainText('1Password Mac');
       await expect(secCard.locator('[data-rauthy-sec-field="mfa"] .pref-pill[data-tone="neutral"]')).toBeVisible();
+
+      expect(errors).toEqual([]);
+    } finally {
+      await context.close();
+    }
+  });
+
+  test('/admin/idp Rauthy admin JIT gate opens, exposes handoff URL, and revokes on close', async ({ browser }) => {
+    test.setTimeout(90_000);
+    const context = await browser.newContext({ baseURL: `${origin}/`, serviceWorkers: 'block', locale: 'ko-KR' });
+    const page = await context.newPage();
+    const errors = watchErrors(page);
+
+    try {
+      await authenticateWithCookie(page, BOOTSTRAP_TOKEN, '/', { origin });
+      await expect.poll(() => page.evaluate(() => window.claireDebug?.authScope)).toBe('owner');
+      await page.goto('/admin/idp', { waitUntil: 'domcontentloaded' });
+      await expectNoRawKeys(page, '#console-main');
+
+      const gateCard = page.locator('#admin-rauthy-gate');
+      await expect(gateCard).toBeVisible();
+      await expect(gateCard.locator('[data-rauthy-gate-field="status"] .pref-pill[data-tone="neutral"]')).toBeVisible();
+      await expect(page.locator('#admin-rauthy-gate-launch')).toBeHidden();
+      await expect(page.locator('#admin-rauthy-gate-close')).toBeHidden();
+      expect(mockUserRoles).not.toContain('rauthy_admin');
+
+      const popupPromise = context.waitForEvent('page', { timeout: 5000 }).catch(() => null);
+      await page.locator('#admin-rauthy-gate-open').click();
+      await expect(page.locator('#admin-rauthy-gate-result')).toHaveAttribute('data-state', 'ok');
+      const popup = await popupPromise;
+      if (popup) await popup.close().catch(() => {});
+
+      await expect(gateCard.locator('[data-rauthy-gate-field="status"] .pref-pill[data-tone="ok"]')).toBeVisible();
+      const launchLink = page.locator('#admin-rauthy-gate-launch');
+      await expect(launchLink).toBeVisible();
+      const escapedMock = mockRauthyOrigin.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      await expect(launchLink).toHaveAttribute('href', new RegExp(`^${escapedMock}/_claire_gate/enter\\?token=.+`));
+      await expect(page.locator('#admin-rauthy-gate-close')).toBeVisible();
+      expect(mockUserRoles).toContain('rauthy_admin');
+
+      await page.locator('#admin-rauthy-gate-close').click();
+      await expect(page.locator('#admin-rauthy-gate-result')).toHaveAttribute('data-state', 'ok');
+      await expect(gateCard.locator('[data-rauthy-gate-field="status"] .pref-pill[data-tone="neutral"]')).toBeVisible();
+      await expect(launchLink).toBeHidden();
+      await expect(page.locator('#admin-rauthy-gate-close')).toBeHidden();
+      expect(mockUserRoles).not.toContain('rauthy_admin');
 
       expect(errors).toEqual([]);
     } finally {

@@ -45,17 +45,91 @@ map "$claire_is_rauthy_host:$claire_cf_block" $claire_rauthy_action {
     "1:0" "proxy";
 }
 
+map $uri $claire_rauthy_path_kind {
+    default "public";
+    ~^/_claire_gate/enter$ "gate_enter";
+    ~*^/auth/v1/admin(/|$) "admin";
+    ~*^/auth/v1/(api_keys|blacklist|config|docs|api-docs|swagger-ui|events|groups|pam|password_policy|roles|scopes|sessions)(/|$) "admin";
+    ~*^/auth/v1/(clients|users)$ "admin";
+}
+
+map "$claire_rauthy_action:$claire_rauthy_path_kind" $claire_rauthy_route {
+    default "";
+    "deny:public" "deny";
+    "deny:admin" "deny";
+    "deny:gate_enter" "deny";
+    "proxy:public" "public";
+    "proxy:admin" "admin";
+    "proxy:gate_enter" "gate_enter";
+}
+
+map "${CLAIRE_EDGE_APP_HOST}" $claire_gate_api_host {
+    default "${CLAIRE_EDGE_APP_HOST}";
+    "" $http_host;
+}
+
 server {
     listen ${CLAIRE_EDGE_PORT};
     set $claire_api_upstream claire_api;
 
-    # Rauthy OIDC host routing (single-port edge; enforces Cloudflare IP check when enabled).
+    # Rauthy OIDC host routing (single-port edge; enforces Cloudflare IP check when enabled, and gates admin routes via Claire auth_request).
     error_page 418 = @rauthy;
-    if ($claire_rauthy_action = "deny") {
+    error_page 419 = @rauthy_admin;
+    error_page 420 = @rauthy_gate_enter;
+    if ($claire_rauthy_route = "deny") {
         return 403;
     }
-    if ($claire_rauthy_action = "proxy") {
+    if ($claire_rauthy_route = "public") {
         return 418;
+    }
+    if ($claire_rauthy_route = "admin") {
+        return 419;
+    }
+    if ($claire_rauthy_route = "gate_enter") {
+        return 420;
+    }
+
+    location = /_claire_gate/check {
+        internal;
+        proxy_pass http://claire_api;
+        proxy_pass_request_body off;
+        proxy_set_header Content-Length "";
+        proxy_set_header Host $claire_gate_api_host;
+        proxy_set_header Cookie $http_cookie;
+        proxy_set_header X-Claire-Edge-Peer $remote_addr;
+        proxy_set_header X-Session "";
+        proxy_set_header X-User-Id "";
+        proxy_set_header X-Account-Id "";
+        proxy_set_header X-Remote-User "";
+        proxy_set_header X-Forwarded-User "";
+    }
+
+    location @rauthy_gate_enter {
+        proxy_pass http://claire_api;
+        proxy_http_version 1.1;
+        proxy_set_header Host $claire_gate_api_host;
+        proxy_set_header Connection "";
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto https;
+        proxy_set_header X-Claire-Edge-Peer $remote_addr;
+        proxy_set_header X-Session "";
+        proxy_set_header X-User-Id "";
+        proxy_set_header X-Account-Id "";
+        proxy_set_header X-Remote-User "";
+        proxy_set_header X-Forwarded-User "";
+        proxy_no_cache 1;
+        proxy_buffering off;
+    }
+
+    location @rauthy_admin {
+        recursive_error_pages on;
+        auth_request /_claire_gate/check;
+        error_page 401 403 =404 @rauthy_gate_denied;
+        include claire/rauthy_location.conf;
+    }
+
+    location @rauthy_gate_denied {
+        return 404;
     }
 
     location @rauthy {

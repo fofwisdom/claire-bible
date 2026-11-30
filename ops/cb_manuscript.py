@@ -1140,6 +1140,7 @@ def _reconcile_and_prepare_rauthy_mounts(runtime: Runtime, *, admin_email: str |
                 ("server", "pub_url"): f"'{pub_url}'",
                 ("server", "proxy_mode"): proxy_mode,
                 ("server", "trusted_proxies"): f"[{trusted_proxies_toml}]",
+                ("server", "admin_button_hide"): "true",
                 ("webauthn", "rp_id"): f"'{rp_id}'",
                 ("webauthn", "rp_origin"): f"'{rp_origin}'",
             },

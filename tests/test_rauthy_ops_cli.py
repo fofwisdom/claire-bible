@@ -43,6 +43,7 @@ class _FakeRauthyBackend:
         self.logos: dict[str, bytes] = {}
         self.favicons: dict[str, bytes] = {}
         self.passkeys: dict[str, list[dict[str, Any]]] = {}
+        self.omit_roles_in_list = False
         self._user_seq = 0
 
     def add_user(self, *, user_id: str, email: str, given_name: str = "Claire", family_name: str = "Admin", language: str = "en", roles: list[str] | None = None, groups: list[str] | None = None, enabled: bool = True) -> dict[str, Any]:
@@ -135,6 +136,9 @@ class _FakeRauthyBackend:
 
         if path == "/auth/v1/users":
             if request.method == "GET":
+                if self.omit_roles_in_list:
+                    simple = [{k: v for k, v in u.items() if k not in {"roles", "groups"}} for u in self.users]
+                    return httpx.Response(200, json=simple)
                 return httpx.Response(200, json=self.users)
             if request.method == "POST":
                 email_l = str(body.get("email") or "").lower()
@@ -833,6 +837,81 @@ def test_rauthy_security_status_and_passkey_deletion(tmp_path: Path):
             degraded = rauthy_ops.get_rauthy_account_security_status(data_dir=data_dir, auth_conn=auth_conn, account_id=2, oauth_issuer="https://auth.claire.org/auth/v1/", http_client=down_client)
             assert degraded["available"] is True and degraded["status"] == "unavailable"
             assert degraded["account_url"] == "https://auth.claire.org/auth/v1/account"
+        finally:
+            down_client.close()
+    finally:
+        http_client.close()
+        auth_conn.close()
+
+
+def test_rauthy_jit_admin_role_and_user_list_hydration(tmp_path: Path):
+    data_dir = tmp_path / "data"
+    _write_bootstrap_files(data_dir)
+    auth_conn = auth_db.connect_auth_db(auth_db.auth_db_path(data_dir))
+    backend = _FakeRauthyBackend()
+    backend.omit_roles_in_list = True
+    backend.add_user(user_id="usr-owner", email="owner@claire.org", roles=["user", "rauthy_admin", "custom_role"], groups=["user", "claire-admins"])
+    http_client = backend.client()
+    try:
+        # Upsert must hydrate roles/groups via GET /users/{id} rather than clobbering them to ["user"].
+        api_client = rauthy_ops._RauthyApiClient(base_url=backend.base_url, api_key_name="claire-ops", api_key_secret="boot-secret", http_client=http_client)
+        simple_list = api_client.must_api("GET", "/users")
+        assert "roles" not in simple_list[0]
+        upserted = rauthy_ops._upsert_rauthy_user(
+            api_client,
+            existing_user=simple_list[0],
+            email="owner@claire.org",
+            password=None,
+            groups_to_ensure=("claire-admins",),
+            roles_to_remove=(rauthy_ops.RAUTHY_ADMIN_ROLE,),
+            default_given_name="Hana",
+            default_family_name="Kim",
+        )
+        assert upserted["id"] == "usr-owner"
+        assert "claire-admins" in backend.users[0]["groups"]
+        assert "custom_role" in backend.users[0]["roles"]
+        assert rauthy_ops.RAUTHY_ADMIN_ROLE not in backend.users[0]["roles"]
+
+        # Unlinked account cannot receive JIT admin role.
+        with pytest.raises(rauthy_ops.RauthyOpsError) as exc_unlinked:
+            rauthy_ops.set_rauthy_account_admin_role(data_dir=data_dir, auth_conn=auth_conn, account_id=1, grant=True, http_client=http_client)
+        assert exc_unlinked.value.code == "identity_not_linked"
+
+        # Link account 1, then grant and revoke JIT rauthy_admin role while preserving unrelated roles.
+        auth_db.link_account_identity(auth_conn, iss="https://auth.claire.org/auth/v1", sub="usr-owner", account_id=1, provider_id="rauthy", created_account=False)
+        granted = rauthy_ops.set_rauthy_account_admin_role(data_dir=data_dir, auth_conn=auth_conn, account_id=1, grant=True, http_client=http_client)
+        assert granted["rauthy_admin"] is True
+        assert set(backend.users[0]["roles"]) == {"user", "custom_role", "rauthy_admin"}
+
+        # Expired closed/expired gate triggers automatic role revocation during reconciliation.
+        gate, _token = auth_db.create_rauthy_admin_gate(
+            auth_conn,
+            account_id=1,
+            session_nonce="sess-1",
+            rauthy_sub="usr-owner",
+            ttl_seconds=1.0,
+            now=100.0,
+        )
+        reconciled = rauthy_ops.reconcile_expired_rauthy_admin_roles(data_dir=data_dir, auth_conn=auth_conn, now=200.0, http_client=http_client)
+        assert reconciled == 1
+        assert rauthy_ops.RAUTHY_ADMIN_ROLE not in backend.users[0]["roles"]
+        assert "custom_role" in backend.users[0]["roles"]
+        assert auth_db.list_gates_pending_role_revocation(auth_conn, now=200.0) == []
+        assert gate.id
+
+        # If a newer gate is still active for the same Rauthy user, reconciliation keeps the role.
+        _stale_gate, _ = auth_db.create_rauthy_admin_gate(auth_conn, account_id=1, session_nonce="sess-old", rauthy_sub="usr-owner", ttl_seconds=1.0, now=100.0)
+        _active_gate, _ = auth_db.create_rauthy_admin_gate(auth_conn, account_id=1, session_nonce="sess-new", rauthy_sub="usr-owner", ttl_seconds=900.0, now=200.0)
+        rauthy_ops.set_rauthy_account_admin_role(data_dir=data_dir, auth_conn=auth_conn, account_id=1, grant=True, http_client=http_client)
+        reconciled2 = rauthy_ops.reconcile_expired_rauthy_admin_roles(data_dir=data_dir, auth_conn=auth_conn, now=250.0, http_client=http_client)
+        assert reconciled2 == 0
+        assert rauthy_ops.RAUTHY_ADMIN_ROLE in backend.users[0]["roles"]
+
+        down_client = _REAL_HTTPX_CLIENT(transport=httpx.MockTransport(lambda _req: (_ for _ in ()).throw(httpx.ConnectError("down"))))
+        try:
+            with pytest.raises(rauthy_ops.RauthyOpsError) as exc_down:
+                rauthy_ops.set_rauthy_account_admin_role(data_dir=data_dir, auth_conn=auth_conn, account_id=1, grant=True, http_client=down_client)
+            assert exc_down.value.status_code == 503 and exc_down.value.code == "rauthy_unavailable"
         finally:
             down_client.close()
     finally:

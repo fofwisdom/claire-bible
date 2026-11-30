@@ -28,6 +28,7 @@ DEFAULT_RAUTHY_INTERNAL_URL = "http://rauthy:8080"
 DEFAULT_RAUTHY_PROVIDER_ID = "rauthy"
 DEFAULT_RAUTHY_CLIENT_ID = "claire"
 DEFAULT_ADMIN_GROUP = "claire-admins"
+RAUTHY_ADMIN_ROLE = "rauthy_admin"
 REQUIRED_RAUTHY_SCOPES: tuple[str, ...] = ("offline_access", "readonly", "write")
 CLIENT_ALLOWED_SCOPES: tuple[str, ...] = ("openid", "email", "profile", "offline_access", "groups")
 CLIENT_DEFAULT_SCOPES: tuple[str, ...] = ("openid", "email", "profile")
@@ -349,6 +350,8 @@ def _user_put_payload(
     email: str,
     password: str | None = None,
     groups_to_ensure: tuple[str, ...] = (),
+    roles_to_ensure: tuple[str, ...] = (),
+    roles_to_remove: tuple[str, ...] = (),
     default_given_name: str = "Claire",
     default_family_name: str = "User",
 ) -> dict[str, Any]:
@@ -359,7 +362,13 @@ def _user_put_payload(
             groups.append(group)
     if not groups:
         groups = ["user"]
-    roles = [str(r) for r in (src.get("roles") or []) if r] or ["user"]
+    remove_set = {r for r in roles_to_remove if r}
+    roles = [str(r) for r in (src.get("roles") or []) if r and str(r) not in remove_set]
+    for role in roles_to_ensure:
+        if role and role not in roles:
+            roles.append(role)
+    if not roles:
+        roles = ["user"]
     given_name = src.get("given_name")
     family_name = src.get("family_name")
     payload: dict[str, Any] = {
@@ -384,11 +393,14 @@ def _upsert_rauthy_user(
     email: str,
     password: str | None,
     groups_to_ensure: tuple[str, ...] = (),
+    roles_to_ensure: tuple[str, ...] = (),
+    roles_to_remove: tuple[str, ...] = (),
     default_given_name: str = "Claire",
     default_family_name: str = "User",
 ) -> dict[str, Any]:
     if existing_user is None:
         create_groups = list(dict.fromkeys(["user", *groups_to_ensure]))
+        create_roles = list(dict.fromkeys([r for r in ("user", *roles_to_ensure) if r and r not in roles_to_remove])) or ["user"]
         create_status, create_body = client.api(
             "POST",
             "/users",
@@ -397,7 +409,7 @@ def _upsert_rauthy_user(
                 "given_name": default_given_name,
                 "family_name": default_family_name,
                 "language": "en",
-                "roles": ["user"],
+                "roles": create_roles,
                 "groups": create_groups,
             },
         )
@@ -410,11 +422,19 @@ def _upsert_rauthy_user(
         existing_user = dict(create_body)
 
     user_id = str(existing_user["id"])
+    # Rauthy's GET /users list returns UserResponseSimple without roles or groups; fetch full user details before PUT.
+    if "roles" not in existing_user or "groups" not in existing_user:
+        full_user = client.must_api("GET", f"/users/{user_id}")
+        if isinstance(full_user, Mapping):
+            existing_user = {**existing_user, **dict(full_user), "id": user_id}
+
     put_payload = _user_put_payload(
         existing_user,
         email=email,
         password=password,
         groups_to_ensure=groups_to_ensure,
+        roles_to_ensure=roles_to_ensure,
+        roles_to_remove=roles_to_remove,
         default_given_name=default_given_name,
         default_family_name=default_family_name,
     )
@@ -779,6 +799,7 @@ def bootstrap_fresh_admin(
                 email=normalized_email,
                 password=resolved_password,
                 groups_to_ensure=(admin_group,),
+                roles_to_remove=(RAUTHY_ADMIN_ROLE,),
                 default_given_name=effective_display_name,
                 default_family_name="Admin",
             )
@@ -1035,6 +1056,7 @@ def cutover_existing_server(
                     email=target_email,
                     password=new_password,
                     groups_to_ensure=groups_to_ensure,
+                    roles_to_remove=(RAUTHY_ADMIN_ROLE,),
                     default_given_name=acct.display_name or acct.username or ("Claire" if is_admin else "User"),
                     default_family_name="Admin" if is_admin else "Member",
                 )
@@ -1452,3 +1474,86 @@ def delete_rauthy_account_passkey(
         if status >= 400:
             raise RauthyOpsError(f"Rauthy DELETE /users/{sub}/webauthn failed with HTTP {status}: {body}", status_code=status, code="rauthy_error")
     return clean_name
+
+
+def set_rauthy_account_admin_role(
+    *,
+    data_dir: Path,
+    auth_conn: sqlite3.Connection,
+    account_id: int,
+    grant: bool,
+    rauthy_internal_url: str | None = None,
+    http_client: Any = None,
+) -> dict[str, Any]:
+    """Grant or revoke Rauthy's `rauthy_admin` role JIT for the Rauthy user linked to `account_id`."""
+    identities = [i for i in auth_db.list_account_identities(auth_conn, account_id=account_id) if i.provider_id == DEFAULT_RAUTHY_PROVIDER_ID]
+    if not identities:
+        raise RauthyOpsError("Account is not linked to Rauthy.", status_code=409, code="identity_not_linked")
+    creds = load_rauthy_ops_credentials(Path(data_dir))
+    if creds is None:
+        raise RauthyOpsError("Rauthy ops credentials are not configured.", status_code=503, code="rauthy_unavailable")
+
+    sub = identities[0].sub
+    base_url = _normalize_rauthy_base_url(rauthy_internal_url or os.environ.get("CLAIRE_RAUTHY_INTERNAL_URL") or DEFAULT_RAUTHY_INTERNAL_URL)
+    if not base_url:
+        raise RauthyOpsError("Rauthy internal URL is empty.", status_code=503, code="rauthy_unavailable")
+
+    key_name, key_secret = creds
+    with _RauthyApiClient(base_url=base_url, api_key_name=key_name, api_key_secret=key_secret, http_client=http_client) as client:
+        current_user = client.must_api("GET", f"/users/{sub}")
+        if not isinstance(current_user, Mapping):
+            raise RauthyOpsError(f"Unexpected Rauthy user payload for {sub!r}", status_code=502, code="rauthy_error")
+        existing_email = str(current_user.get("email") or "").strip()
+        if not existing_email:
+            raise RauthyOpsError(f"Rauthy user {sub!r} has no email address.", status_code=502, code="rauthy_error")
+        current_roles = [str(r) for r in (current_user.get("roles") or []) if r]
+        has_role = RAUTHY_ADMIN_ROLE in current_roles
+        changed = (grant and not has_role) or (not grant and has_role)
+        if changed:
+            _upsert_rauthy_user(
+                client,
+                existing_user={**dict(current_user), "id": str(current_user.get("id") or sub)},
+                email=existing_email,
+                password=None,
+                roles_to_ensure=(RAUTHY_ADMIN_ROLE,) if grant else (),
+                roles_to_remove=() if grant else (RAUTHY_ADMIN_ROLE,),
+            )
+    return {"user_id": sub, "rauthy_admin": grant, "changed": changed}
+
+
+def reconcile_expired_rauthy_admin_roles(
+    *,
+    data_dir: Path,
+    auth_conn: sqlite3.Connection,
+    now: float | None = None,
+    rauthy_internal_url: str | None = None,
+    http_client: Any = None,
+) -> int:
+    """Revoke JIT `rauthy_admin` roles for any expired or revoked Rauthy admin gates."""
+    current_ts = time.time() if now is None else now
+    pending = auth_db.list_gates_pending_role_revocation(auth_conn, now=current_ts)
+    if not pending:
+        return 0
+    reconciled = 0
+    seen_accounts: set[int] = set()
+    for gate in pending:
+        if gate.account_id in seen_accounts:
+            continue
+        seen_accounts.add(gate.account_id)
+        if auth_db.has_active_rauthy_admin_gate_for_account(auth_conn, gate.account_id, now=current_ts):
+            continue
+        try:
+            set_rauthy_account_admin_role(
+                data_dir=data_dir,
+                auth_conn=auth_conn,
+                account_id=gate.account_id,
+                grant=False,
+                rauthy_internal_url=rauthy_internal_url,
+                http_client=http_client,
+            )
+        except RauthyOpsError as exc:
+            if exc.code not in ("identity_not_linked", "user_not_found"):
+                continue
+        auth_db.mark_rauthy_admin_gate_role_revoked(auth_conn, account_id=gate.account_id, now=current_ts)
+        reconciled += 1
+    return reconciled

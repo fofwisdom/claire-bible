@@ -304,7 +304,9 @@ def routes(ctx: AccountsContext) -> list[Route]:
         if token is not None:
             # A session from an IdP sign-in also ends at the IdP (RP-initiated logout, external IdP completion design XD3 and XA8): the browser goes to the end-session endpoint, and the IdP returns it to `/login`.
             from .idp import rp_logout_url
+            from .rauthy_gate import revoke_gates_for_session
 
+            await asyncio.to_thread(revoke_gates_for_session, ctx, session_token=token)
             origin = ctx.config.public_origin.rstrip("/") if ctx.config.public_origin else str(request.base_url).rstrip("/")
             location = await rp_logout_url(ctx, token, origin=origin) or LOGIN_PATH
 

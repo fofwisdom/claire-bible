@@ -7739,11 +7739,14 @@ def create_app(
         opinion_task = asyncio.create_task(_opinion_scheduler(s))
         # The status check at the IdP of the accounts created through an IdP (external IdP completion design XA13).
         idp_status_task = asyncio.create_task(_idp_status_scheduler(s))
+        from .accounts_routes.rauthy_gate import run_rauthy_gate_reaper as _rauthy_gate_reaper
+
+        rauthy_gate_task = asyncio.create_task(_rauthy_gate_reaper(s))
         try:
             async with mcp_app.router.lifespan_context(mcp_app):
                 yield
         finally:
-            for task in (backup_task, feed_task, media_cleanup_task, web_push_task, opinion_task, idp_status_task):
+            for task in (backup_task, feed_task, media_cleanup_task, web_push_task, opinion_task, idp_status_task, rauthy_gate_task):
                 task.cancel()
                 try:
                     await task

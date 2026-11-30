@@ -27,7 +27,7 @@ from starlette.responses import Response
 from starlette.routing import Route
 
 from .. import security
-from . import admin, console, features, federation, feeds, idp, server, invites, keys, login, me, setup, storage
+from . import admin, console, features, federation, feeds, idp, server, invites, keys, login, me, rauthy_gate, setup, storage
 from . import laboratory
 from . import plugins
 from . import federation_notes
@@ -83,6 +83,7 @@ def build_account_routes(
         *opinion_actions.routes(ctx),
         *knowledge_federation.routes(ctx),
         *idp.routes(ctx),
+        *rauthy_gate.routes(ctx),
         *invites.routes(ctx),
         *keys.routes(ctx),
         *features.routes(ctx),

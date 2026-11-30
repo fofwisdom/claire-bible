@@ -304,6 +304,8 @@ def test_route_policy_is_exact_method_path_matrix_with_explicit_head():
         "/auth/oidc/{id}/start",
         "/auth/oidc/{id}/callback",
         "/auth/oidc/signup",
+        "/_claire_gate/enter",
+        "/_claire_gate/check",
     }
     public_post = {
         "/login",
@@ -590,6 +592,7 @@ def test_route_policy_is_exact_method_path_matrix_with_explicit_head():
                 "/admin/federation",
                 "/admin/idp",
                 "/api/admin/idp",
+                "/api/admin/rauthy-gate",
             )
             for method in ("GET", "HEAD")
         ),
@@ -618,6 +621,8 @@ def test_route_policy_is_exact_method_path_matrix_with_explicit_head():
         ("PUT", "/api/admin/idp/{id}/secret"),
         ("DELETE", "/api/admin/idp/{id}/secret"),
         ("POST", "/api/admin/idp/{id}/check"),
+        ("POST", "/api/admin/rauthy-gate/open"),
+        ("POST", "/api/admin/rauthy-gate/close"),
         # 통합 콘솔 admin/ 영역 (D1–D3)
         *(
             (method, path)
