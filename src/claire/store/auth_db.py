@@ -12,6 +12,7 @@ import hmac
 import json
 import logging
 import os
+import re
 import secrets
 import sqlite3
 import threading
@@ -40,9 +41,11 @@ from .secrets import SecretDecryptionError, SecretError, SecretService, get_secr
 # v5 (Fedify sidecar FP1-2): adds ``actor_keys`` (federation actor key pairs, ``store/actor_keys.py``). The design document names this change "auth.db version 4" because it was written before v4 was used.
 # v6 (key decryption audit, owner decision 2026-11-19): adds ``provider_key_decryptions`` (one row for each minute, account, key, process, and purpose; kept 31 days, ``store/provider_keys.py``).
 # v7 (PWA notifications PN1, 2026-11-22): adds ``server_key_pairs`` (key pairs of the server that are not actor keys; the first is the VAPID pair of Web Push, ``store/notifications.py``).
+# v8 (IdP completion XA1): adds ``account_identities.created_account`` and IdP session/secret/grant tables.
+# v9 (Rauthy cutover email storage): adds ``account_emails`` table for canonical account email addresses.
 log = logging.getLogger("claire.store.auth_db")
 
-AUTH_DB_SCHEMA_VERSION = 8
+AUTH_DB_SCHEMA_VERSION = 9
 AUTH_DB_RELATIVE_PATH = Path("auth") / "auth.db"
 
 # §8.5 scrypt 매개변수. n=2^15, r=8이면 128·n·r = 32MiB이므로 hashlib 기본 maxmem(32MiB)으로는
@@ -142,6 +145,7 @@ def init_auth_db(conn: sqlite3.Connection) -> None:
         _migrate_v3_oidc_states_account_id(conn)
         _migrate_v6_provider_key_model_prefs(conn)
         _migrate_v8_identity_created_account(conn)
+        _migrate_v9_account_emails(conn)
         conn.execute(
             "INSERT OR IGNORE INTO meta(key, value) VALUES ('schema_version', ?)",
             (str(AUTH_DB_SCHEMA_VERSION),),
@@ -201,6 +205,21 @@ def _migrate_v8_identity_created_account(conn: sqlite3.Connection) -> None:
         UPDATE account_identities SET created_account = 1
         WHERE account_id IN (SELECT account_id FROM invitation_redemptions WHERE status = 'completed' AND account_id IS NOT NULL AND (method = 'oidc' OR method LIKE 'oidc:%'))
           AND rowid = (SELECT o.rowid FROM account_identities o WHERE o.account_id = account_identities.account_id ORDER BY o.linked_at ASC, o.rowid ASC LIMIT 1)
+        """
+    )
+
+
+def _migrate_v9_account_emails(conn: sqlite3.Connection) -> None:
+    """Add `account_emails` table (version 9). The step is idempotent."""
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS account_emails (
+            account_id INTEGER PRIMARY KEY,
+            email TEXT NOT NULL,
+            source TEXT NOT NULL DEFAULT 'self_update',
+            rauthy_synced INTEGER NOT NULL DEFAULT 0,
+            updated_at REAL NOT NULL
+        )
         """
     )
 
@@ -636,6 +655,13 @@ CREATE TABLE IF NOT EXISTS provider_key_decryptions (
     PRIMARY KEY (account_id, provider, fingerprint, process, purpose, minute)
 );
 CREATE INDEX IF NOT EXISTS idx_provider_key_decryptions_last_at ON provider_key_decryptions(last_at);
+CREATE TABLE IF NOT EXISTS account_emails (
+    account_id INTEGER PRIMARY KEY,
+    email TEXT NOT NULL,
+    source TEXT NOT NULL DEFAULT 'self_update',
+    rauthy_synced INTEGER NOT NULL DEFAULT 0,
+    updated_at REAL NOT NULL
+);
 CREATE TABLE IF NOT EXISTS admin_audit (
     id INTEGER PRIMARY KEY AUTOINCREMENT, at REAL NOT NULL,
     actor_account_id INTEGER NOT NULL, action TEXT NOT NULL,
@@ -1550,22 +1576,157 @@ _ACCOUNT_SIGN_IN_TABLES: tuple[str, ...] = ("account_identities", "account_passw
 
 
 def delete_account_sign_in_rows(conn: sqlite3.Connection, account_id: int) -> dict[str, int]:
-    """Delete the links, the password, the IdP session records, and the IdP grant of one account. Return the number of deleted rows for each table."""
+    """Delete the links, the password, the IdP session records, the IdP grant, and the email record of one account. Return the number of deleted rows for each table."""
     deleted: dict[str, int] = {}
     with conn:
         for table in _ACCOUNT_SIGN_IN_TABLES:
             deleted[table] = int(conn.execute(f"DELETE FROM {table} WHERE account_id = ?", (account_id,)).rowcount)
+        conn.execute("DELETE FROM account_emails WHERE account_id = ?", (account_id,))
         # A link flow that the account started before the purge must not write a new link after it.
         conn.execute("DELETE FROM oidc_states WHERE account_id = ?", (account_id,))
     return deleted
 
 
 def list_sign_in_account_ids(conn: sqlite3.Connection) -> set[int]:
-    """Return each account ID that has a row in one of the sign-in tables."""
+    """Return each account ID that has a row in one of the sign-in tables or account_emails."""
     account_ids: set[int] = set()
-    for table in _ACCOUNT_SIGN_IN_TABLES:
+    for table in (*_ACCOUNT_SIGN_IN_TABLES, "account_emails"):
         account_ids.update(int(r[0]) for r in conn.execute(f"SELECT DISTINCT account_id FROM {table}"))
     return account_ids
+
+
+EmailRejectReason = Literal["empty", "invalid_syntax", "reserved_domain", "too_long"]
+
+EMAIL_MAX_LENGTH = 254
+_EMAIL_LOCAL_PART_RE = re.compile(r"^[a-z0-9!#$%&'*+/=?^_`{|}~-]+(?:\.[a-z0-9!#$%&'*+/=?^_`{|}~-]+)*$")
+_EMAIL_DOMAIN_LABEL_RE = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$")
+_EMAIL_EXAMPLE_EXACT = frozenset({"example", "example.com", "example.org", "example.net"})
+_EMAIL_EXAMPLE_SUFFIXES = (".example", ".example.com", ".example.org", ".example.net")
+_EMAIL_INVALID_EXACT = frozenset({"invalid", "localhost"})
+_EMAIL_INVALID_SUFFIXES = (".invalid", ".localhost")
+
+
+class EmailValidationError(ValueError):
+    """Raised when an account email fails normalization or validation."""
+
+    def __init__(self, reason: EmailRejectReason, message: str | None = None) -> None:
+        super().__init__(message or reason)
+        self.reason: EmailRejectReason = reason
+
+
+@dataclass(frozen=True, slots=True)
+class AccountEmailRecord:
+    account_id: int
+    email: str
+    source: str
+    rauthy_synced: bool
+    updated_at: float
+
+
+def normalize_and_validate_email(raw: str, *, allow_reserved_invalid: bool = False, allow_example_domains: bool = False) -> str:
+    """Strip outer whitespace, lowercase, enforce ASCII/syntax/length <= 254, and reject RFC 2606 reserved domains unless allowed."""
+    if not isinstance(raw, str):
+        raise EmailValidationError("empty" if raw is None else "invalid_syntax")
+    cleaned = raw.strip()
+    if not cleaned:
+        raise EmailValidationError("empty")
+    if len(cleaned) > EMAIL_MAX_LENGTH:
+        raise EmailValidationError("too_long")
+    if not cleaned.isascii():
+        raise EmailValidationError("invalid_syntax")
+    normalized = cleaned.lower()
+    if normalized.count("@") != 1:
+        raise EmailValidationError("invalid_syntax")
+    local, domain = normalized.split("@", 1)
+    if not local or len(local) > 64 or _EMAIL_LOCAL_PART_RE.fullmatch(local) is None:
+        raise EmailValidationError("invalid_syntax")
+    if not domain:
+        raise EmailValidationError("invalid_syntax")
+    if not allow_reserved_invalid:
+        if domain in _EMAIL_INVALID_EXACT or domain.endswith(_EMAIL_INVALID_SUFFIXES):
+            raise EmailValidationError("reserved_domain")
+        if not allow_example_domains and (domain in _EMAIL_EXAMPLE_EXACT or domain.endswith(_EMAIL_EXAMPLE_SUFFIXES)):
+            raise EmailValidationError("reserved_domain")
+    if "." not in domain:
+        raise EmailValidationError("invalid_syntax")
+    labels = domain.split(".")
+    if any(not label or _EMAIL_DOMAIN_LABEL_RE.fullmatch(label) is None for label in labels):
+        raise EmailValidationError("invalid_syntax")
+    if len(labels[-1]) < 2 or labels[-1].isdigit():
+        raise EmailValidationError("invalid_syntax")
+    return normalized
+
+
+def _email_record(row: sqlite3.Row | tuple[Any, ...]) -> AccountEmailRecord:
+    return AccountEmailRecord(
+        account_id=int(row[0]),
+        email=str(row[1]),
+        source=str(row[2]),
+        rauthy_synced=bool(row[3]),
+        updated_at=float(row[4]),
+    )
+
+
+def get_account_email(conn: sqlite3.Connection, account_id: int) -> AccountEmailRecord | None:
+    """Return the stored email record for `account_id`, or None if absent."""
+    row = conn.execute(
+        "SELECT account_id, email, source, rauthy_synced, updated_at FROM account_emails WHERE account_id = ?",
+        (account_id,),
+    ).fetchone()
+    if row is None:
+        return None
+    return _email_record(row)
+
+
+def list_account_emails(conn: sqlite3.Connection) -> dict[int, AccountEmailRecord]:
+    """Return all stored account email records keyed by `account_id`."""
+    rows = conn.execute(
+        "SELECT account_id, email, source, rauthy_synced, updated_at FROM account_emails ORDER BY account_id ASC"
+    ).fetchall()
+    return {int(row[0]): _email_record(row) for row in rows}
+
+
+def set_account_email(
+    conn: sqlite3.Connection,
+    account_id: int,
+    email: str,
+    *,
+    source: str,
+    rauthy_synced: bool = False,
+    now: float | None = None,
+    allow_reserved_invalid: bool = False,
+    allow_example_domains: bool = False,
+) -> AccountEmailRecord:
+    """Validate and upsert the email record for `account_id`."""
+    normalized = normalize_and_validate_email(email, allow_reserved_invalid=allow_reserved_invalid, allow_example_domains=allow_example_domains)
+    clean_source = str(source or "").strip() or "self_update"
+    ts = time.time() if now is None else float(now)
+    with conn:
+        conn.execute(
+            """
+            INSERT INTO account_emails (account_id, email, source, rauthy_synced, updated_at)
+            VALUES (?, ?, ?, ?, ?)
+            ON CONFLICT(account_id) DO UPDATE SET
+                email=excluded.email,
+                source=excluded.source,
+                rauthy_synced=excluded.rauthy_synced,
+                updated_at=excluded.updated_at
+            """,
+            (account_id, normalized, clean_source, 1 if rauthy_synced else 0, ts),
+        )
+    return AccountEmailRecord(
+        account_id=int(account_id),
+        email=normalized,
+        source=clean_source,
+        rauthy_synced=bool(rauthy_synced),
+        updated_at=ts,
+    )
+
+
+def delete_account_email(conn: sqlite3.Connection, account_id: int) -> None:
+    """Delete the stored email record for `account_id`, if present."""
+    with conn:
+        conn.execute("DELETE FROM account_emails WHERE account_id = ?", (account_id,))
 
 
 GITHUB_ISSUER = "https://github.com"

@@ -4789,6 +4789,116 @@ def cmd_migrate(_args) -> int:
     return _migrate_plugin_store(s)
 
 
+def _resolve_internal_auth_public_url(args: Any, settings: Any) -> str:
+    raw = str(getattr(args, "public_url", None) or "").strip() or str(getattr(settings, "public_url", "") or "").strip()
+    return raw.rstrip("/")
+
+
+def cmd_internal_auth_bootstrap(args) -> int:
+    """Provision Rauthy OIDC resources + admin user and complete initial setup in `claire.db` / `auth.db`."""
+    from urllib.parse import urlsplit
+
+    from .accounts import rauthy_ops
+    from .accounts.username_policy import server_reserved_labels
+
+    s = get_settings()
+    admin_email = str(getattr(args, "admin_email", None) or "").strip()
+    if not admin_email:
+        raise ValueError("--admin-email is required")
+    public_url = _resolve_internal_auth_public_url(args, s)
+    if not public_url:
+        raise ValueError("--public-url or CLAIRE_FQDN is required")
+    pub_netloc = urlsplit(public_url).netloc
+    server_reserved = server_reserved_labels([pub_netloc, s.effective_fqdn])
+
+    result = rauthy_ops.bootstrap_fresh_admin(
+        data_dir=s.data_dir,
+        db_file=s.db_file,
+        rauthy_url=str(getattr(args, "rauthy_url", None) or rauthy_ops.DEFAULT_RAUTHY_INTERNAL_URL),
+        public_url=public_url,
+        admin_username=getattr(args, "admin_username", None),
+        admin_email=admin_email,
+        admin_display_name=getattr(args, "admin_display_name", None),
+        admin_password=getattr(args, "admin_password", None),
+        provider_id=str(getattr(args, "provider_id", None) or rauthy_ops.DEFAULT_RAUTHY_PROVIDER_ID),
+        client_id=str(getattr(args, "client_id", None) or rauthy_ops.DEFAULT_RAUTHY_CLIENT_ID),
+        display_name=str(getattr(args, "display_name", None) or "Rauthy"),
+        admin_group=str(getattr(args, "admin_group", None) or rauthy_ops.DEFAULT_ADMIN_GROUP),
+        wait_seconds=int(getattr(args, "wait_seconds", 45)),
+        rotate_secret=bool(getattr(args, "rotate_secret", False)),
+        scrub_secrets=bool(getattr(args, "scrub_secrets", False)),
+        server_reserved=server_reserved,
+    )
+    if getattr(args, "json", False):
+        print(json.dumps(result, ensure_ascii=False, indent=2))
+    else:
+        print(f"internal-auth-bootstrap ready: provider={result['provider_id']} client={result['client_id']} issuer={result['issuer']} admin={result['admin_username']} <{result['admin_email']}>")
+    return 0
+
+
+def cmd_internal_auth_cutover(args) -> int:
+    """Cut over existing Claire accounts onto Rauthy OIDC with fail-closed email and identity checks."""
+    from .accounts import rauthy_ops
+
+    s = get_settings()
+    public_url = _resolve_internal_auth_public_url(args, s)
+    if not public_url:
+        raise ValueError("--public-url or CLAIRE_FQDN is required")
+
+    emails_by_username: dict[str, str] | None = None
+    emails_json_path = getattr(args, "emails_json", None)
+    if emails_json_path:
+        raw_text = Path(emails_json_path).read_text(encoding="utf-8")
+        loaded = json.loads(raw_text)
+        if not isinstance(loaded, dict):
+            raise ValueError("--emails-json must contain a JSON object mapping username to email")
+        emails_by_username = {str(k): str(v) for k, v in loaded.items()}
+
+    result = rauthy_ops.cutover_existing_server(
+        data_dir=s.data_dir,
+        db_file=s.db_file,
+        rauthy_url=str(getattr(args, "rauthy_url", None) or rauthy_ops.DEFAULT_RAUTHY_INTERNAL_URL),
+        public_url=public_url,
+        admin_email=getattr(args, "admin_email", None),
+        emails_by_username=emails_by_username,
+        provider_id=str(getattr(args, "provider_id", None) or rauthy_ops.DEFAULT_RAUTHY_PROVIDER_ID),
+        client_id=str(getattr(args, "client_id", None) or rauthy_ops.DEFAULT_RAUTHY_CLIENT_ID),
+        display_name=str(getattr(args, "display_name", None) or "Rauthy"),
+        admin_group=str(getattr(args, "admin_group", None) or rauthy_ops.DEFAULT_ADMIN_GROUP),
+        wait_seconds=int(getattr(args, "wait_seconds", 45)),
+        rotate_secret=bool(getattr(args, "rotate_secret", False)),
+        dry_run=bool(getattr(args, "dry_run", False)),
+        scrub_secrets=bool(getattr(args, "scrub_secrets", False)),
+    )
+    if getattr(args, "json", False):
+        print(json.dumps(result, ensure_ascii=False, indent=2))
+    else:
+        if result.get("cutover_ready"):
+            print(f"internal-auth-cutover ready: issued={len(result.get('issued_credentials', []))} issuer={result.get('issuer', '')}")
+        else:
+            pending = result.get("pending_accounts", [])
+            print(f"internal-auth-cutover pending: {len(pending)} account(s) still need email or Rauthy identity", file=sys.stderr)
+    return 0 if result.get("cutover_ready") else 1
+
+
+def cmd_internal_auth_status(args) -> int:
+    """Report Claire setup state, account email coverage, IdP identity links, and cutover status."""
+    from .accounts import rauthy_ops
+
+    s = get_settings()
+    result = rauthy_ops.get_auth_cutover_status(
+        data_dir=s.data_dir,
+        db_file=s.db_file,
+        auth_oidc_only=s.auth_oidc_only,
+        oauth_issuer=s.oauth_issuer,
+    )
+    if getattr(args, "json", False):
+        print(json.dumps(result, ensure_ascii=False, indent=2))
+    else:
+        print(f"setup_required={result['setup_required']} active_accounts={result['active_accounts']} missing_email={result['missing_email_count']} unlinked={result['unlinked_count']} auth_oidc_only={result['auth_oidc_only']} cutover_pending={result['cutover_pending']}")
+    return 0
+
+
 def _parse_reembed_target_space(raw_target: str, default_provider: str) -> tuple[str, str, int, str]:
     """Parse --target-space value (canonical space_id or model shorthand) into (provider, model, dim, space_id)."""
     from .extract.gemini_provider import classify_gemini_embed_model
@@ -6523,6 +6633,55 @@ def build_parser() -> argparse.ArgumentParser:
         help="output import results in JSON format",
     )
     pimp.set_defaults(func=cmd_import_graph)
+
+    piab = sub.add_parser(
+        "internal-auth-bootstrap",
+        help="bootstrap Rauthy OIDC provider and initial admin account",
+        description="Wait for Rauthy discovery, provision OIDC resources and the admin user, activate ADMIN_ACCOUNT_ID=1, and store account email and identity.",
+    )
+    piab.add_argument("--rauthy-url", default="http://rauthy:8080", help="internal Rauthy base URL (default: http://rauthy:8080)")
+    piab.add_argument("--public-url", default=None, help="Claire public origin URL (defaults to settings.public_url)")
+    piab.add_argument("--admin-username", default=None, help="initial admin username for setup_required servers")
+    piab.add_argument("--admin-email", default=None, help="real administrator email address")
+    piab.add_argument("--admin-display-name", default=None, help="administrator display name")
+    piab.add_argument("--admin-password", default=None, help="administrator password (auto-generated 24-char when omitted)")
+    piab.add_argument("--provider-id", default="rauthy", help="IdP entry ID (default: rauthy)")
+    piab.add_argument("--client-id", default="claire", help="Rauthy OIDC client ID (default: claire)")
+    piab.add_argument("--display-name", default="Rauthy", help="IdP display name (default: Rauthy)")
+    piab.add_argument("--admin-group", default="claire-admins", help="Rauthy admin bootstrap group (default: claire-admins)")
+    piab.add_argument("--wait-seconds", type=int, default=45, help="seconds to wait for Rauthy discovery (default: 45)")
+    piab.add_argument("--rotate-secret", action="store_true", help="rotate the Rauthy OIDC client secret")
+    piab.add_argument("--scrub-secrets", action="store_true", help="remove plaintext bootstrap passwords after completion")
+    piab.add_argument("--json", action="store_true", help="output bootstrap result in JSON format")
+    piab.set_defaults(func=cmd_internal_auth_bootstrap)
+
+    piac = sub.add_parser(
+        "internal-auth-cutover",
+        help="cut over existing Claire accounts to Rauthy OIDC",
+        description="Provision Rauthy OIDC resources and individual user accounts for existing Claire accounts, verify email and identity readiness, and audit cutover completion.",
+    )
+    piac.add_argument("--rauthy-url", default="http://rauthy:8080", help="internal Rauthy base URL (default: http://rauthy:8080)")
+    piac.add_argument("--public-url", default=None, help="Claire public origin URL (defaults to settings.public_url)")
+    piac.add_argument("--admin-email", default=None, help="administrator email address (optional if already saved)")
+    piac.add_argument("--emails-json", default=None, help="JSON file mapping username to email address")
+    piac.add_argument("--provider-id", default="rauthy", help="IdP entry ID (default: rauthy)")
+    piac.add_argument("--client-id", default="claire", help="Rauthy OIDC client ID (default: claire)")
+    piac.add_argument("--display-name", default="Rauthy", help="IdP display name (default: Rauthy)")
+    piac.add_argument("--admin-group", default="claire-admins", help="Rauthy admin bootstrap group (default: claire-admins)")
+    piac.add_argument("--wait-seconds", type=int, default=45, help="seconds to wait for Rauthy discovery (default: 45)")
+    piac.add_argument("--rotate-secret", action="store_true", help="rotate the Rauthy OIDC client secret")
+    piac.add_argument("--dry-run", action="store_true", help="inspect readiness without modifying Rauthy or databases")
+    piac.add_argument("--scrub-secrets", action="store_true", help="remove plaintext bootstrap passwords when cutover succeeds")
+    piac.add_argument("--json", action="store_true", help="output cutover report in JSON format")
+    piac.set_defaults(func=cmd_internal_auth_cutover)
+
+    pias = sub.add_parser(
+        "internal-auth-status",
+        help="inspect auth cutover and account email/identity status",
+        description="Report setup status, active account count, missing email accounts, unlinked accounts, OIDC-only configuration, and whether auth cutover is pending.",
+    )
+    pias.add_argument("--json", action="store_true", help="output auth status in JSON format")
+    pias.set_defaults(func=cmd_internal_auth_status)
 
     return p
 

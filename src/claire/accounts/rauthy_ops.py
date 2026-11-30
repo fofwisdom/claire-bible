@@ -1,0 +1,1033 @@
+"""Rauthy Admin API operations for email sync, fresh bootstrap, existing-server cutover, and secret scrubbing."""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import secrets
+import sqlite3
+import string
+import time
+from collections.abc import Mapping
+from pathlib import Path
+from typing import Any
+
+import httpx
+
+from ..accounts import username_policy
+from ..store import accounts as accounts_store
+from ..store import auth_db
+from ..store import db as dbm
+from ..store.secrets import get_secret_service
+
+BOOTSTRAP_PENDING_EMAIL = "bootstrap-pending@claire.invalid"
+DEFAULT_RAUTHY_INTERNAL_URL = "http://rauthy:8080"
+DEFAULT_RAUTHY_PROVIDER_ID = "rauthy"
+DEFAULT_RAUTHY_CLIENT_ID = "claire"
+DEFAULT_ADMIN_GROUP = "claire-admins"
+REQUIRED_RAUTHY_SCOPES: tuple[str, ...] = ("offline_access", "readonly", "write")
+CLIENT_ALLOWED_SCOPES: tuple[str, ...] = ("openid", "email", "profile", "offline_access", "groups")
+CLIENT_DEFAULT_SCOPES: tuple[str, ...] = ("openid", "email", "profile")
+
+_PASSWORD_PLAIN_LINE_RE = re.compile(r"^\s*password_plain\s*=")
+
+
+class RauthyOpsError(RuntimeError):
+    """Error raised when a Rauthy Admin API or cutover operation fails."""
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        status_code: int | None = None,
+        code: str = "rauthy_error",
+    ) -> None:
+        super().__init__(message)
+        self.status_code: int | None = status_code
+        self.code: str = code
+
+
+def _rauthy_auth_dir(data_dir: Path | str) -> Path:
+    return Path(data_dir) / "auth" / "rauthy"
+
+
+def _bootstrap_meta_path(data_dir: Path | str) -> Path:
+    return _rauthy_auth_dir(data_dir) / "admin_bootstrap.json"
+
+
+def _normalize_rauthy_base_url(url: str | None) -> str:
+    clean = str(url or "").strip().rstrip("/")
+    if clean.endswith("/auth/v1"):
+        clean = clean[:-8].rstrip("/")
+    return clean
+
+
+def _load_bootstrap_meta(data_dir: Path | str) -> dict[str, Any]:
+    path = _bootstrap_meta_path(data_dir)
+    if not path.is_file():
+        return {}
+    try:
+        loaded = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise RauthyOpsError(f"Invalid JSON in {path}: {exc}", code="rauthy_error") from exc
+    return loaded if isinstance(loaded, dict) else {}
+
+
+def _atomic_write_private(path: Path, content: str) -> None:
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if os.name == "posix":
+        os.chmod(path.parent, 0o700)
+    tmp_path = path.with_name(f".{path.name}.tmp.{os.getpid()}")
+    tmp_fd = os.open(str(tmp_path), os.O_CREAT | os.O_WRONLY | os.O_TRUNC, 0o600)
+    try:
+        with os.fdopen(tmp_fd, "w", encoding="utf-8") as handle:
+            handle.write(content)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp_path, path)
+        if os.name == "posix":
+            os.chmod(path, 0o600)
+    except BaseException:
+        if tmp_path.exists():
+            tmp_path.unlink(missing_ok=True)
+        raise
+
+
+def load_rauthy_ops_credentials(data_dir: Path) -> tuple[str, str] | None:
+    """Return `(api_key_name, api_key_secret)` from `admin_bootstrap.json`, or None when unavailable."""
+    path = _bootstrap_meta_path(data_dir)
+    if not path.is_file():
+        return None
+    try:
+        loaded = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(loaded, dict):
+        return None
+    key_name = str(loaded.get("api_key_name") or "").strip()
+    key_secret = str(loaded.get("api_key_secret") or "").strip()
+    if not key_name or not key_secret:
+        return None
+    return (key_name, key_secret)
+
+
+def scrub_rauthy_plaintext_passwords(data_dir: Path) -> None:
+    """Remove plaintext bootstrap admin passwords from Rauthy config.toml and admin_bootstrap.json (mode 0600)."""
+    auth_dir = _rauthy_auth_dir(data_dir)
+    config_path = auth_dir / "config.toml"
+    if config_path.is_file():
+        raw_lines = config_path.read_text(encoding="utf-8").splitlines(keepends=True)
+        filtered = [line for line in raw_lines if not _PASSWORD_PLAIN_LINE_RE.match(line)]
+        _atomic_write_private(config_path, "".join(filtered))
+
+    meta_path = _bootstrap_meta_path(data_dir)
+    if meta_path.is_file():
+        loaded = json.loads(meta_path.read_text(encoding="utf-8"))
+        if isinstance(loaded, dict):
+            cleaned = {k: v for k, v in loaded.items() if k != "admin_password"}
+            _atomic_write_private(meta_path, json.dumps(cleaned, indent=2, ensure_ascii=False) + "\n")
+
+
+def generate_compliant_password(*, username: str | None = None, length: int = 24) -> str:
+    """Generate a random ASCII password of `length` characters compliant with `auth_db.check_password_policy`."""
+    effective_len = max(auth_db.MIN_PASSWORD_LENGTH, int(length))
+    alphabet = string.ascii_letters + string.digits
+    rng = secrets.SystemRandom()
+    while True:
+        chars = [
+            secrets.choice(string.ascii_uppercase),
+            secrets.choice(string.ascii_lowercase),
+            secrets.choice(string.digits),
+            *[secrets.choice(alphabet) for _ in range(effective_len - 3)],
+        ]
+        rng.shuffle(chars)
+        candidate = "".join(chars)
+        try:
+            auth_db.check_password_policy(candidate, username=username)
+        except auth_db.PasswordRejected:
+            continue
+        return candidate
+
+
+class _RauthyApiClient:
+    """Thin Rauthy Admin API client supporting injectable `httpx`-compatible clients."""
+
+    def __init__(
+        self,
+        *,
+        base_url: str,
+        api_key_name: str,
+        api_key_secret: str,
+        http_client: Any = None,
+        timeout: float = 10.0,
+    ) -> None:
+        self.base_url = _normalize_rauthy_base_url(base_url)
+        self.api_base = f"{self.base_url}/auth/v1"
+        self._auth_header = f"API-Key {api_key_name}${api_key_secret}"
+        self._external_client = http_client is not None
+        self._client = http_client if http_client is not None else httpx.Client(timeout=timeout, trust_env=False)
+
+    def close(self) -> None:
+        if not self._external_client and hasattr(self._client, "close"):
+            self._client.close()
+
+    def __enter__(self) -> _RauthyApiClient:
+        return self
+
+    def __exit__(self, *_args: object) -> None:
+        self.close()
+
+    def _raw_request(self, method: str, url: str, *, headers: Mapping[str, str] | None = None, json_body: Any | None = None) -> tuple[int, Any]:
+        req_headers = {"Accept": "application/json", **(dict(headers) if headers else {})}
+        try:
+            if hasattr(self._client, "request"):
+                kwargs: dict[str, Any] = {"headers": req_headers}
+                if json_body is not None:
+                    kwargs["json"] = json_body
+                resp = self._client.request(method, url, **kwargs)
+            else:
+                fn = getattr(self._client, method.lower())
+                kwargs = {"headers": req_headers}
+                if json_body is not None:
+                    kwargs["json"] = json_body
+                resp = fn(url, **kwargs)
+        except (httpx.HTTPError, OSError, TimeoutError) as exc:
+            raise RauthyOpsError(f"Rauthy request failed ({method} {url}): {exc}", status_code=503, code="rauthy_unavailable") from exc
+
+        status_code = int(resp.status_code)
+        text = resp.text if isinstance(getattr(resp, "text", None), str) else ""
+        if not text.strip():
+            return status_code, None
+        try:
+            return status_code, resp.json()
+        except ValueError:
+            return status_code, text
+
+    def wait_for_discovery(self, *, wait_seconds: int = 45) -> str:
+        discovery_url = f"{self.api_base}/.well-known/openid-configuration"
+        deadline = time.monotonic() + max(0, int(wait_seconds))
+        last_error = "no discovery response"
+        while True:
+            try:
+                status, payload = self._raw_request("GET", discovery_url)
+                if status == 200 and isinstance(payload, Mapping) and payload.get("issuer"):
+                    return str(payload["issuer"])
+                last_error = f"HTTP {status}"
+            except RauthyOpsError as exc:
+                last_error = str(exc)
+            if time.monotonic() >= deadline:
+                raise RauthyOpsError(f"Rauthy discovery did not become ready at {discovery_url}: {last_error}", status_code=503, code="rauthy_unavailable")
+            time.sleep(0.5)
+
+    def api(self, method: str, path: str, json_body: Any | None = None) -> tuple[int, Any]:
+        return self._raw_request(method, f"{self.api_base}{path}", headers={"Authorization": self._auth_header}, json_body=json_body)
+
+    def must_api(self, method: str, path: str, json_body: Any | None = None) -> Any:
+        status, body = self.api(method, path, json_body=json_body)
+        if status == 404 and path.startswith("/users/"):
+            raise RauthyOpsError(f"Rauthy user not found ({path}): {body}", status_code=404, code="user_not_found")
+        if status >= 500:
+            raise RauthyOpsError(f"Rauthy API {method} {path} failed with HTTP {status}: {body}", status_code=status, code="rauthy_unavailable")
+        if status >= 400:
+            raise RauthyOpsError(f"Rauthy API {method} {path} failed with HTTP {status}: {body}", status_code=status, code="rauthy_error")
+        return body
+
+
+def _resolve_ops_credentials(data_dir: Path, *, api_key_name: str | None = None, api_key_secret: str | None = None) -> tuple[str, str]:
+    meta = _load_bootstrap_meta(data_dir)
+    key_name = (api_key_name or str(meta.get("api_key_name") or "")).strip()
+    key_secret = (api_key_secret or str(meta.get("api_key_secret") or "")).strip()
+    if not key_name or not key_secret:
+        raise RauthyOpsError(f"Rauthy ops credentials not found in {_bootstrap_meta_path(data_dir)}", status_code=503, code="rauthy_unavailable")
+    return key_name, key_secret
+
+
+def _user_put_payload(
+    existing_user: Mapping[str, Any] | None,
+    *,
+    email: str,
+    password: str | None = None,
+    groups_to_ensure: tuple[str, ...] = (),
+    default_given_name: str = "Claire",
+    default_family_name: str = "User",
+) -> dict[str, Any]:
+    src = existing_user or {}
+    groups = [str(g) for g in (src.get("groups") or []) if g]
+    for group in groups_to_ensure:
+        if group and group not in groups:
+            groups.append(group)
+    if not groups:
+        groups = ["user"]
+    roles = [str(r) for r in (src.get("roles") or []) if r] or ["user"]
+    given_name = src.get("given_name")
+    family_name = src.get("family_name")
+    payload: dict[str, Any] = {
+        "email": email,
+        "given_name": str(given_name) if given_name is not None else default_given_name,
+        "family_name": str(family_name) if family_name is not None else default_family_name,
+        "language": str(src.get("language") or "en"),
+        "roles": roles,
+        "groups": groups,
+        "enabled": bool(src.get("enabled", True)),
+        "email_verified": True,
+    }
+    if password is not None:
+        payload["password"] = password
+    return payload
+
+
+def _upsert_rauthy_user(
+    client: _RauthyApiClient,
+    *,
+    existing_user: dict[str, Any] | None,
+    email: str,
+    password: str | None,
+    groups_to_ensure: tuple[str, ...] = (),
+    default_given_name: str = "Claire",
+    default_family_name: str = "User",
+) -> dict[str, Any]:
+    if existing_user is None:
+        create_groups = list(dict.fromkeys(["user", *groups_to_ensure]))
+        create_status, create_body = client.api(
+            "POST",
+            "/users",
+            {
+                "email": email,
+                "given_name": default_given_name,
+                "family_name": default_family_name,
+                "language": "en",
+                "roles": ["user"],
+                "groups": create_groups,
+            },
+        )
+        if create_status in (400, 409):
+            raise RauthyOpsError(f"Email {email!r} is already in use in Rauthy: {create_body}", status_code=409, code="email_already_in_use")
+        if create_status >= 500:
+            raise RauthyOpsError(f"Rauthy POST /users failed with HTTP {create_status}: {create_body}", status_code=create_status, code="rauthy_unavailable")
+        if create_status >= 400 or not isinstance(create_body, Mapping) or not create_body.get("id"):
+            raise RauthyOpsError(f"Rauthy POST /users failed with HTTP {create_status}: {create_body}", status_code=create_status, code="rauthy_error")
+        existing_user = dict(create_body)
+
+    user_id = str(existing_user["id"])
+    put_payload = _user_put_payload(
+        existing_user,
+        email=email,
+        password=password,
+        groups_to_ensure=groups_to_ensure,
+        default_given_name=default_given_name,
+        default_family_name=default_family_name,
+    )
+    put_status, put_body = client.api("PUT", f"/users/{user_id}", put_payload)
+    if put_status in (400, 409):
+        raise RauthyOpsError(f"Email {email!r} is already in use in Rauthy: {put_body}", status_code=409, code="email_already_in_use")
+    if put_status == 404:
+        raise RauthyOpsError(f"Rauthy user {user_id!r} not found", status_code=404, code="user_not_found")
+    if put_status >= 500:
+        raise RauthyOpsError(f"Rauthy PUT /users/{user_id} failed with HTTP {put_status}: {put_body}", status_code=put_status, code="rauthy_unavailable")
+    if put_status >= 400:
+        raise RauthyOpsError(f"Rauthy PUT /users/{user_id} failed with HTTP {put_status}: {put_body}", status_code=put_status, code="rauthy_error")
+    if isinstance(put_body, Mapping):
+        merged = dict(put_body)
+        merged.setdefault("id", user_id)
+        return merged
+    return {**existing_user, **put_payload, "id": user_id}
+
+
+def _find_admin_candidate_user(users: list[dict[str, Any]], *, target_email: str | None, meta_admin_email: str | None) -> dict[str, Any] | None:
+    for candidate in (target_email, BOOTSTRAP_PENDING_EMAIL, meta_admin_email, "admin@localhost"):
+        if not candidate:
+            continue
+        needle = candidate.strip().lower()
+        found = next((u for u in users if str(u.get("email") or "").strip().lower() == needle), None)
+        if found is not None:
+            return found
+    return None
+
+
+def _ensure_rauthy_scopes_group_and_client(
+    client: _RauthyApiClient,
+    *,
+    public_url: str,
+    provider_id: str,
+    client_id: str,
+    admin_group: str,
+    rotate_secret: bool,
+) -> str:
+    scopes_raw = client.must_api("GET", "/scopes")
+    existing_scopes = {str(item.get("name") or "") for item in scopes_raw if isinstance(item, Mapping)} if isinstance(scopes_raw, list) else set()
+    for required_scope in REQUIRED_RAUTHY_SCOPES:
+        if required_scope not in existing_scopes:
+            client.must_api("POST", "/scopes", {"scope": required_scope})
+
+    groups_raw = client.must_api("GET", "/groups")
+    existing_groups = {str(item.get("name") or "") for item in groups_raw if isinstance(item, Mapping)} if isinstance(groups_raw, list) else set()
+    if admin_group not in existing_groups:
+        client.must_api("POST", "/groups", {"group": admin_group})
+
+    clean_public = public_url.strip().rstrip("/")
+    callback_uri = f"{clean_public}/auth/oidc/{provider_id}/callback"
+    bcl_uri = f"{clean_public}/auth/oidc/{provider_id}/backchannel-logout"
+    post_logout_uri = f"{clean_public}/login"
+
+    clients_raw = client.must_api("GET", "/clients")
+    clients_list = clients_raw if isinstance(clients_raw, list) else []
+    if not any(isinstance(c, Mapping) and str(c.get("id") or "") == client_id for c in clients_list):
+        client.must_api(
+            "POST",
+            "/clients",
+            {
+                "id": client_id,
+                "name": "Claire Bible",
+                "confidential": True,
+                "redirect_uris": [callback_uri],
+                "post_logout_redirect_uris": [post_logout_uri],
+            },
+        )
+
+    client.must_api(
+        "PUT",
+        f"/clients/{client_id}",
+        {
+            "name": "Claire Bible",
+            "confidential": True,
+            "redirect_uris": [callback_uri],
+            "post_logout_redirect_uris": [post_logout_uri],
+            "allowed_origins": [clean_public],
+            "enabled": True,
+            "flows_enabled": ["authorization_code", "refresh_token"],
+            "access_token_alg": "RS256",
+            "id_token_alg": "RS256",
+            "auth_code_lifetime": 60,
+            "access_token_lifetime": 900,
+            "scopes": list(CLIENT_ALLOWED_SCOPES),
+            "default_scopes": list(CLIENT_DEFAULT_SCOPES),
+            "challenges": ["S256"],
+            "force_mfa": False,
+            "backchannel_logout_uri": bcl_uri,
+            "claims_at_root": True,
+        },
+    )
+
+    client_secret = ""
+    if not rotate_secret:
+        sec_status, sec_body = client.api("GET", f"/clients/{client_id}/secret")
+        if sec_status == 200 and isinstance(sec_body, Mapping):
+            client_secret = str(sec_body.get("secret") or "")
+    if not client_secret:
+        rotated = client.must_api("PUT", f"/clients/{client_id}/secret")
+        if not isinstance(rotated, Mapping) or not rotated.get("secret"):
+            raise RauthyOpsError("Rauthy did not return a client secret.", code="rauthy_error")
+        client_secret = str(rotated["secret"])
+    return client_secret
+
+
+def _save_idp_config_and_secret(
+    auth_conn: sqlite3.Connection,
+    *,
+    data_dir: Path,
+    provider_id: str,
+    client_id: str,
+    display_name: str,
+    issuer: str,
+    client_secret: str,
+) -> None:
+    secret_svc = get_secret_service(data_dir / "auth" / "master.key", reload=True)
+    auth_db.set_idp_client_secret(auth_conn, provider_id, client_secret, secret_service=secret_svc)
+    existing_providers = [item for item in auth_db.load_idp_providers(data_dir) if item.id != provider_id]
+    provider_meta = auth_db.IdpProviderMeta(
+        id=provider_id,
+        type="oidc",
+        display_name=display_name,
+        client_id=client_id,
+        enabled=True,
+        allow_signup=True,
+        issuer=issuer,
+        scopes=CLIENT_ALLOWED_SCOPES,
+        reauth_max_age=0,
+        reauth_session="same",
+    )
+    auth_db.save_idp_providers(data_dir, [*existing_providers, provider_meta])
+
+
+def _ensure_identity_linked(
+    auth_conn: sqlite3.Connection,
+    *,
+    issuer: str,
+    sub: str,
+    account_id: int,
+    provider_id: str,
+) -> None:
+    existing = auth_db.find_account_identity(auth_conn, iss=issuer, sub=sub)
+    if existing is not None:
+        if existing.account_id != account_id:
+            raise RauthyOpsError(f"Rauthy identity ({issuer}, {sub}) is already linked to account {existing.account_id}", status_code=409, code="email_already_in_use")
+        return
+    auth_db.link_account_identity(auth_conn, iss=issuer, sub=sub, account_id=account_id, provider_id=provider_id, created_account=False)
+
+
+def _has_provider_identity(identities: list[auth_db.AccountIdentityRecord], *, provider_id: str, issuer: str | None = None) -> bool:
+    issuer_norm = auth_db.issuer_key(issuer) if issuer else ""
+    for ident in identities:
+        if ident.provider_id == provider_id:
+            return True
+        if issuer_norm and auth_db.issuer_key(ident.iss) == issuer_norm:
+            return True
+    return False
+
+
+def sync_account_email_to_rauthy(
+    *,
+    data_dir: Path,
+    auth_conn: sqlite3.Connection,
+    account_id: int,
+    new_email: str,
+    rauthy_internal_url: str | None = None,
+    http_client: Any = None,
+) -> bool:
+    """Sync a linked account's email to Rauthy via GET + PUT `/auth/v1/users/{sub}` before `auth.db` writes."""
+    identities = [i for i in auth_db.list_account_identities(auth_conn, account_id=account_id) if i.provider_id == DEFAULT_RAUTHY_PROVIDER_ID]
+    if not identities:
+        return False
+
+    sub = identities[0].sub
+    creds = load_rauthy_ops_credentials(Path(data_dir))
+    if creds is None:
+        raise RauthyOpsError("Rauthy ops credentials are not configured.", status_code=503, code="rauthy_unavailable")
+
+    base_url = _normalize_rauthy_base_url(rauthy_internal_url or os.environ.get("CLAIRE_RAUTHY_INTERNAL_URL") or DEFAULT_RAUTHY_INTERNAL_URL)
+    if not base_url:
+        raise RauthyOpsError("Rauthy internal URL is empty.", status_code=503, code="rauthy_unavailable")
+
+    key_name, key_secret = creds
+    with _RauthyApiClient(base_url=base_url, api_key_name=key_name, api_key_secret=key_secret, http_client=http_client) as client:
+        current_user = client.must_api("GET", f"/users/{sub}")
+        if not isinstance(current_user, Mapping):
+            raise RauthyOpsError(f"Unexpected Rauthy user payload for {sub!r}", status_code=502, code="rauthy_error")
+        _upsert_rauthy_user(
+            client,
+            existing_user={**dict(current_user), "id": str(current_user.get("id") or sub)},
+            email=new_email,
+            password=None,
+        )
+    return True
+
+
+def bootstrap_fresh_admin(
+    *,
+    data_dir: Path,
+    db_file: Path,
+    rauthy_url: str = DEFAULT_RAUTHY_INTERNAL_URL,
+    public_url: str,
+    admin_username: str | None = None,
+    admin_email: str,
+    admin_display_name: str | None = None,
+    admin_password: str | None = None,
+    provider_id: str = DEFAULT_RAUTHY_PROVIDER_ID,
+    client_id: str = DEFAULT_RAUTHY_CLIENT_ID,
+    display_name: str = "Rauthy",
+    admin_group: str = DEFAULT_ADMIN_GROUP,
+    wait_seconds: int = 45,
+    rotate_secret: bool = False,
+    scrub_secrets: bool = False,
+    server_reserved: frozenset[str] = frozenset(),
+    api_key_name: str | None = None,
+    api_key_secret: str | None = None,
+    http_client: Any = None,
+) -> dict[str, Any]:
+    """Provision Rauthy OIDC resources + admin user, complete `/setup` for `ADMIN_ACCOUNT_ID=1`, and store email/identity."""
+    clean_public_url = public_url.strip().rstrip("/")
+    if not clean_public_url:
+        raise ValueError("Claire public URL is required (--public-url).")
+    clean_rauthy_url = _normalize_rauthy_base_url(rauthy_url)
+    if not clean_rauthy_url:
+        raise ValueError("Rauthy URL is required (--rauthy-url).")
+
+    normalized_email = auth_db.normalize_and_validate_email(admin_email)
+    meta = _load_bootstrap_meta(data_dir)
+    key_name, key_secret = _resolve_ops_credentials(data_dir, api_key_name=api_key_name, api_key_secret=api_key_secret)
+
+    db_conn = dbm.connect(db_file)
+    dbm.init_db(db_conn)
+    try:
+        store = accounts_store.AccountStore(db_conn)
+        admin_acct = store.get(accounts_store.ADMIN_ACCOUNT_ID)
+        if admin_acct.status == "setup_required":
+            raw_username = str(admin_username or "")
+            validated_username = username_policy.validate_username(raw_username, server_reserved=server_reserved)
+            if store.is_username_retired(validated_username):
+                raise username_policy.UsernameRejected("retired")
+            taken = store.find_by_username(validated_username)
+            if taken is not None and taken.id != accounts_store.ADMIN_ACCOUNT_ID:
+                raise username_policy.UsernameRejected("taken")
+            effective_display_name = (admin_display_name or "").strip() or validated_username
+        else:
+            validated_username = admin_acct.username or (admin_username or "admin")
+            effective_display_name = (admin_display_name or "").strip() or admin_acct.display_name or validated_username
+
+        if admin_password is not None and admin_password != "":
+            auth_db.check_password_policy(admin_password, username=validated_username)
+            resolved_password = admin_password
+        else:
+            resolved_password = generate_compliant_password(username=validated_username)
+
+        with _RauthyApiClient(base_url=clean_rauthy_url, api_key_name=key_name, api_key_secret=key_secret, http_client=http_client) as client:
+            issuer = client.wait_for_discovery(wait_seconds=wait_seconds)
+            client_secret = _ensure_rauthy_scopes_group_and_client(
+                client,
+                public_url=clean_public_url,
+                provider_id=provider_id,
+                client_id=client_id,
+                admin_group=admin_group,
+                rotate_secret=rotate_secret,
+            )
+            users_raw = client.must_api("GET", "/users")
+            users = [dict(u) for u in users_raw if isinstance(u, Mapping)] if isinstance(users_raw, list) else []
+            target_user = _find_admin_candidate_user(users, target_email=normalized_email, meta_admin_email=str(meta.get("admin_email") or ""))
+            updated_user = _upsert_rauthy_user(
+                client,
+                existing_user=target_user,
+                email=normalized_email,
+                password=resolved_password,
+                groups_to_ensure=(admin_group,),
+                default_given_name=effective_display_name,
+                default_family_name="Admin",
+            )
+            admin_sub = str(updated_user["id"])
+
+        if admin_acct.status == "setup_required":
+            store.complete_setup(accounts_store.ADMIN_ACCOUNT_ID, username=validated_username, display_name=effective_display_name)
+    finally:
+        db_conn.close()
+
+    auth_conn = auth_db.connect_auth_db(auth_db.auth_db_path(data_dir))
+    try:
+        auth_db.set_account_email(auth_conn, accounts_store.ADMIN_ACCOUNT_ID, normalized_email, source="cli_setup", rauthy_synced=True)
+        _ensure_identity_linked(auth_conn, issuer=issuer, sub=admin_sub, account_id=accounts_store.ADMIN_ACCOUNT_ID, provider_id=provider_id)
+        _save_idp_config_and_secret(
+            auth_conn,
+            data_dir=data_dir,
+            provider_id=provider_id,
+            client_id=client_id,
+            display_name=display_name,
+            issuer=issuer,
+            client_secret=client_secret,
+        )
+        auth_db.record_admin_audit(
+            auth_conn,
+            actor_account_id=accounts_store.ADMIN_ACCOUNT_ID,
+            action="account.setup",
+            target_account_id=accounts_store.ADMIN_ACCOUNT_ID,
+            detail={"channel": "cli", "provider_id": provider_id, "rauthy_sub": admin_sub},
+        )
+    finally:
+        auth_conn.close()
+
+    if scrub_secrets:
+        scrub_rauthy_plaintext_passwords(data_dir)
+
+    return {
+        "issuer": issuer,
+        "provider_id": provider_id,
+        "client_id": client_id,
+        "admin_username": validated_username,
+        "admin_email": normalized_email,
+        "admin_password": resolved_password,
+        "admin_sub": admin_sub,
+        "status": "ok",
+    }
+
+
+def _pending_account_entry(acct: accounts_store.Account, *, missing_email: bool, missing_identity: bool) -> dict[str, Any]:
+    return {
+        "account_id": acct.id,
+        "username": acct.username,
+        "role": acct.role,
+        "missing_email": missing_email,
+        "missing_identity": missing_identity,
+    }
+
+
+def cutover_existing_server(
+    *,
+    data_dir: Path,
+    db_file: Path,
+    rauthy_url: str = DEFAULT_RAUTHY_INTERNAL_URL,
+    public_url: str,
+    admin_email: str | None = None,
+    emails_by_username: Mapping[str, str] | None = None,
+    provider_id: str = DEFAULT_RAUTHY_PROVIDER_ID,
+    client_id: str = DEFAULT_RAUTHY_CLIENT_ID,
+    display_name: str = "Rauthy",
+    admin_group: str = DEFAULT_ADMIN_GROUP,
+    wait_seconds: int = 45,
+    rotate_secret: bool = False,
+    dry_run: bool = False,
+    scrub_secrets: bool = False,
+    api_key_name: str | None = None,
+    api_key_secret: str | None = None,
+    http_client: Any = None,
+) -> dict[str, Any]:
+    """Converge an existing password-era Claire server onto Rauthy OIDC with fail-closed readiness checks."""
+    clean_public_url = public_url.strip().rstrip("/")
+    if not clean_public_url:
+        raise ValueError("Claire public URL is required (--public-url).")
+    clean_rauthy_url = _normalize_rauthy_base_url(rauthy_url)
+    if not clean_rauthy_url:
+        raise ValueError("Rauthy URL is required (--rauthy-url).")
+
+    normalized_admin_email = auth_db.normalize_and_validate_email(admin_email) if admin_email is not None and admin_email.strip() else None
+    normalized_map: dict[str, str] = {}
+    if emails_by_username:
+        for raw_user, raw_mail in emails_by_username.items():
+            clean_user = str(raw_user or "").strip().lower()
+            if not clean_user:
+                raise ValueError("Empty username in emails mapping")
+            normalized_map[clean_user] = auth_db.normalize_and_validate_email(str(raw_mail))
+
+    db_conn = dbm.connect(db_file)
+    dbm.init_db(db_conn)
+    try:
+        active_accounts = [acct for acct in accounts_store.AccountStore(db_conn).list_accounts() if acct.status == "active"]
+    finally:
+        db_conn.close()
+
+    auth_conn = auth_db.connect_auth_db(auth_db.auth_db_path(data_dir))
+    try:
+        existing_emails = auth_db.list_account_emails(auth_conn)
+        identities_by_account = {acct.id: auth_db.list_account_identities(auth_conn, account_id=acct.id) for acct in active_accounts}
+
+        if dry_run:
+            pending_accounts: list[dict[str, Any]] = []
+            would_provision: list[dict[str, Any]] = []
+            for acct in active_accounts:
+                uname_key = (acct.username or "").lower()
+                stored_rec = existing_emails.get(acct.id)
+                effective_email = normalized_admin_email if acct.id == accounts_store.ADMIN_ACCOUNT_ID and normalized_admin_email else None
+                if effective_email is None and uname_key in normalized_map:
+                    effective_email = normalized_map[uname_key]
+                if effective_email is None and stored_rec is not None:
+                    effective_email = stored_rec.email
+                has_identity = _has_provider_identity(identities_by_account[acct.id], provider_id=provider_id)
+                if effective_email is None:
+                    pending_accounts.append(_pending_account_entry(acct, missing_email=True, missing_identity=not has_identity))
+                elif not has_identity:
+                    would_provision.append({"account_id": acct.id, "username": acct.username, "email": effective_email})
+            return {
+                "cutover_ready": len(pending_accounts) == 0,
+                "dry_run": True,
+                "pending_accounts": pending_accounts,
+                "would_provision": would_provision,
+                "issued_credentials": [],
+            }
+
+        meta = _load_bootstrap_meta(data_dir)
+        key_name, key_secret = _resolve_ops_credentials(data_dir, api_key_name=api_key_name, api_key_secret=api_key_secret)
+        issued_credentials: list[dict[str, Any]] = []
+
+        with _RauthyApiClient(base_url=clean_rauthy_url, api_key_name=key_name, api_key_secret=key_secret, http_client=http_client) as client:
+            issuer = client.wait_for_discovery(wait_seconds=wait_seconds)
+            client_secret = _ensure_rauthy_scopes_group_and_client(
+                client,
+                public_url=clean_public_url,
+                provider_id=provider_id,
+                client_id=client_id,
+                admin_group=admin_group,
+                rotate_secret=rotate_secret,
+            )
+            _save_idp_config_and_secret(
+                auth_conn,
+                data_dir=data_dir,
+                provider_id=provider_id,
+                client_id=client_id,
+                display_name=display_name,
+                issuer=issuer,
+                client_secret=client_secret,
+            )
+
+            users_raw = client.must_api("GET", "/users")
+            users = [dict(u) for u in users_raw if isinstance(u, Mapping)] if isinstance(users_raw, list) else []
+
+            for acct in active_accounts:
+                uname_key = (acct.username or "").lower()
+                stored_rec = existing_emails.get(acct.id)
+                is_admin = acct.id == accounts_store.ADMIN_ACCOUNT_ID
+                if is_admin:
+                    target_email = normalized_admin_email or (normalized_map.get(uname_key) if uname_key else None) or (stored_rec.email if stored_rec else None)
+                else:
+                    target_email = (normalized_map.get(uname_key) if uname_key else None) or (stored_rec.email if stored_rec else None)
+
+                idents = identities_by_account[acct.id]
+                has_identity = _has_provider_identity(idents, provider_id=provider_id, issuer=issuer)
+
+                if has_identity:
+                    explicit_email = normalized_admin_email if is_admin else (normalized_map.get(uname_key) if uname_key else None)
+                    if explicit_email and (stored_rec is None or stored_rec.email != explicit_email):
+                        synced = sync_account_email_to_rauthy(
+                            data_dir=data_dir,
+                            auth_conn=auth_conn,
+                            account_id=acct.id,
+                            new_email=explicit_email,
+                            rauthy_internal_url=clean_rauthy_url,
+                            http_client=http_client,
+                        )
+                        auth_db.set_account_email(auth_conn, acct.id, explicit_email, source="cutover", rauthy_synced=synced)
+                    continue
+
+                if target_email is None:
+                    continue
+
+                if is_admin:
+                    candidate_user = _find_admin_candidate_user(users, target_email=target_email, meta_admin_email=str(meta.get("admin_email") or ""))
+                else:
+                    candidate_user = next((u for u in users if str(u.get("email") or "").strip().lower() == target_email), None)
+                    if candidate_user is not None:
+                        linked = auth_db.find_account_identity(auth_conn, iss=issuer, sub=str(candidate_user["id"]))
+                        if linked is not None and linked.account_id != acct.id:
+                            raise RauthyOpsError(f"Email {target_email!r} is already linked to account {linked.account_id}", status_code=409, code="email_already_in_use")
+
+                new_password = generate_compliant_password(username=acct.username)
+                groups_to_ensure = (admin_group,) if (is_admin or acct.role == "admin") else ("user",)
+                updated_user = _upsert_rauthy_user(
+                    client,
+                    existing_user=candidate_user,
+                    email=target_email,
+                    password=new_password,
+                    groups_to_ensure=groups_to_ensure,
+                    default_given_name=acct.display_name or acct.username or ("Claire" if is_admin else "User"),
+                    default_family_name="Admin" if is_admin else "Member",
+                )
+                users = [u for u in users if str(u.get("id") or "") != str(updated_user["id"])]
+                users.append(updated_user)
+
+                auth_db.set_account_email(auth_conn, acct.id, target_email, source="cutover", rauthy_synced=True)
+                _ensure_identity_linked(auth_conn, issuer=issuer, sub=str(updated_user["id"]), account_id=acct.id, provider_id=provider_id)
+                issued_credentials.append({"username": acct.username, "email": target_email, "password": new_password})
+
+        final_emails = auth_db.list_account_emails(auth_conn)
+        pending_accounts = []
+        for acct in active_accounts:
+            has_email = acct.id in final_emails
+            has_identity = _has_provider_identity(
+                auth_db.list_account_identities(auth_conn, account_id=acct.id),
+                provider_id=provider_id,
+                issuer=issuer,
+            )
+            if not has_email or not has_identity:
+                pending_accounts.append(_pending_account_entry(acct, missing_email=not has_email, missing_identity=not has_identity))
+
+        if pending_accounts:
+            return {
+                "cutover_ready": False,
+                "issuer": issuer,
+                "pending_accounts": pending_accounts,
+                "issued_credentials": issued_credentials,
+            }
+
+        if scrub_secrets:
+            scrub_rauthy_plaintext_passwords(data_dir)
+
+        auth_db.record_admin_audit(
+            auth_conn,
+            actor_account_id=accounts_store.ADMIN_ACCOUNT_ID,
+            action="auth.cutover",
+            detail={"provider_id": provider_id, "provisioned_count": len(issued_credentials)},
+        )
+        return {
+            "cutover_ready": True,
+            "issuer": issuer,
+            "issued_credentials": issued_credentials,
+        }
+    finally:
+        auth_conn.close()
+
+
+def get_auth_cutover_status(
+    *,
+    data_dir: Path,
+    db_file: Path,
+    auth_oidc_only: bool = False,
+    oauth_issuer: str = "",
+) -> dict[str, Any]:
+    """Inspect Claire setup, account email coverage, IdP identity links, and cutover readiness."""
+    clean_issuer = str(oauth_issuer or "").strip()
+    if not db_file.is_file():
+        return {
+            "setup_required": True,
+            "active_accounts": 0,
+            "missing_email_count": 0,
+            "unlinked_count": 0,
+            "missing_email_accounts": [],
+            "unlinked_accounts": [],
+            "auth_oidc_only": bool(auth_oidc_only),
+            "oauth_issuer": clean_issuer,
+            "cutover_pending": False,
+        }
+
+    db_conn = dbm.connect_existing(db_file, readonly=True)
+    try:
+        all_accounts = accounts_store.AccountStore(db_conn).list_accounts()
+    finally:
+        db_conn.close()
+
+    admin_acct = next((acct for acct in all_accounts if acct.id == accounts_store.ADMIN_ACCOUNT_ID), None)
+    setup_required = bool(admin_acct is not None and admin_acct.status == "setup_required")
+    active = [acct for acct in all_accounts if acct.status == "active"]
+
+    emails_by_id: dict[int, auth_db.AccountEmailRecord] = {}
+    linked_ids: set[int] = set()
+    adb_path = auth_db.auth_db_path(data_dir)
+    if adb_path.is_file():
+        auth_conn = auth_db.connect_auth_db(adb_path)
+        try:
+            emails_by_id = auth_db.list_account_emails(auth_conn)
+            for acct in active:
+                if auth_db.list_account_identities(auth_conn, account_id=acct.id):
+                    linked_ids.add(acct.id)
+        finally:
+            auth_conn.close()
+
+    missing_email_accounts = [
+        {"account_id": acct.id, "username": acct.username, "role": acct.role}
+        for acct in active
+        if acct.id not in emails_by_id
+    ]
+    unlinked_accounts = [
+        {"account_id": acct.id, "username": acct.username, "role": acct.role}
+        for acct in active
+        if acct.id not in linked_ids
+    ]
+    cutover_pending = bool(
+        missing_email_accounts
+        or unlinked_accounts
+        or (len(active) > 0 and (not auth_oidc_only or not clean_issuer))
+    )
+    return {
+        "setup_required": setup_required,
+        "active_accounts": len(active),
+        "missing_email_count": len(missing_email_accounts),
+        "unlinked_count": len(unlinked_accounts),
+        "missing_email_accounts": missing_email_accounts,
+        "unlinked_accounts": unlinked_accounts,
+        "auth_oidc_only": bool(auth_oidc_only),
+        "oauth_issuer": clean_issuer,
+        "cutover_pending": cutover_pending,
+    }
+
+
+def _upsert_dotenv_values(path: Path, updates: Mapping[str, str]) -> None:
+    existing_lines = path.read_text(encoding="utf-8").splitlines(keepends=True) if path.is_file() else []
+    seen: set[str] = set()
+    updated_lines: list[str] = []
+    for line in existing_lines:
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#") or "=" not in stripped:
+            updated_lines.append(line)
+            continue
+        raw_key = stripped.split("=", 1)[0].strip()
+        prefix = "export " if raw_key.startswith("export ") else ""
+        clean_key = raw_key[len("export "):].strip() if prefix else raw_key
+        if clean_key in updates:
+            seen.add(clean_key)
+            updated_lines.append(f"{prefix}{clean_key}={updates[clean_key]}\n")
+        else:
+            updated_lines.append(line)
+    if updated_lines and not updated_lines[-1].endswith("\n"):
+        updated_lines[-1] += "\n"
+    for key, value in updates.items():
+        if key not in seen:
+            updated_lines.append(f"{key}={value}\n")
+    _atomic_write_private(path, "".join(updated_lines))
+
+
+def bootstrap_rauthy_oidc(
+    *,
+    data_dir: Path,
+    rauthy_url: str,
+    public_url: str,
+    provider_id: str = DEFAULT_RAUTHY_PROVIDER_ID,
+    client_id: str = DEFAULT_RAUTHY_CLIENT_ID,
+    display_name: str = "Rauthy",
+    admin_group: str = DEFAULT_ADMIN_GROUP,
+    admin_email: str | None = None,
+    api_key_name: str | None = None,
+    api_key_secret: str | None = None,
+    wait_seconds: int = 30,
+    rotate_secret: bool = False,
+    write_env: Path | None = None,
+    src_root: Path | None = None,
+    http_client: Any = None,
+) -> dict[str, Any]:
+    """Idempotently provision Rauthy scopes, admin group membership, OIDC client, and Claire IdP config."""
+    del src_root
+    meta = _load_bootstrap_meta(data_dir)
+    resolved_rauthy_url = _normalize_rauthy_base_url(rauthy_url or str(meta.get("pub_url") or ""))
+    resolved_public_url = public_url.strip().rstrip("/")
+    if not resolved_rauthy_url:
+        raise RauthyOpsError("Rauthy base URL is required (--rauthy-url or CB_RAUTHY=1 runtime config).", code="rauthy_unavailable")
+    if not resolved_public_url:
+        raise RauthyOpsError("Claire public URL is required (--public-url or CLAIRE_FQDN).", code="rauthy_error")
+
+    key_name, key_secret = _resolve_ops_credentials(data_dir, api_key_name=api_key_name, api_key_secret=api_key_secret)
+    resolved_admin_email = (admin_email or str(meta.get("admin_email") or "")).strip()
+
+    with _RauthyApiClient(base_url=resolved_rauthy_url, api_key_name=key_name, api_key_secret=key_secret, http_client=http_client) as client:
+        issuer = client.wait_for_discovery(wait_seconds=wait_seconds)
+        client_secret = _ensure_rauthy_scopes_group_and_client(
+            client,
+            public_url=resolved_public_url,
+            provider_id=provider_id,
+            client_id=client_id,
+            admin_group=admin_group,
+            rotate_secret=rotate_secret,
+        )
+        users_raw = client.must_api("GET", "/users")
+        users = [dict(u) for u in users_raw if isinstance(u, Mapping)] if isinstance(users_raw, list) else []
+        target_user = _find_admin_candidate_user(users, target_email=resolved_admin_email or None, meta_admin_email=None)
+        if target_user is None:
+            raise RauthyOpsError(f"Admin user {resolved_admin_email or 'admin@localhost'!r} was not found in Rauthy.", status_code=404, code="user_not_found")
+        current_groups = [str(g) for g in (target_user.get("groups") or []) if g]
+        if admin_group not in current_groups:
+            target_user = _upsert_rauthy_user(
+                client,
+                existing_user=target_user,
+                email=str(target_user.get("email") or resolved_admin_email),
+                password=None,
+                groups_to_ensure=(admin_group,),
+                default_given_name="Claire",
+                default_family_name="Admin",
+            )
+
+    auth_conn = auth_db.connect_auth_db(auth_db.auth_db_path(data_dir))
+    try:
+        _save_idp_config_and_secret(
+            auth_conn,
+            data_dir=data_dir,
+            provider_id=provider_id,
+            client_id=client_id,
+            display_name=display_name,
+            issuer=issuer,
+            client_secret=client_secret,
+        )
+    finally:
+        auth_conn.close()
+
+    if write_env is not None:
+        _upsert_dotenv_values(
+            write_env,
+            {
+                "CLAIRE_AUTH_OIDC_ONLY": "1",
+                "CLAIRE_OAUTH_ISSUER": issuer,
+                "CLAIRE_ADMIN_BOOTSTRAP_CLAIM": "groups",
+                "CLAIRE_ADMIN_BOOTSTRAP_GROUP": admin_group,
+            },
+        )
+
+    return {
+        "issuer": issuer,
+        "provider_id": provider_id,
+        "client_id": client_id,
+        "admin_group": admin_group,
+        "admin_email": str(target_user.get("email") or ""),
+        "env_file": str(write_env) if write_env is not None else None,
+    }

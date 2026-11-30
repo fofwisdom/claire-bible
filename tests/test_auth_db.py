@@ -63,7 +63,7 @@ def test_schema_creates_all_tables_and_is_idempotent(conn):
     adb.init_auth_db(conn)
     assert [tuple(r) for r in _schema_snapshot(conn)] == before
     rows = conn.execute("SELECT value FROM meta WHERE key='schema_version'").fetchall()
-    assert [r[0] for r in rows] == [str(adb.AUTH_DB_SCHEMA_VERSION)] == ["8"]
+    assert [r[0] for r in rows] == [str(adb.AUTH_DB_SCHEMA_VERSION)] == ["9"]
 
 
 def test_reconnect_keeps_data(tmp_path, fast_scrypt):
@@ -687,7 +687,7 @@ def test_v8_migration_from_v7_data_flags_the_link_of_an_idp_signup(tmp_path):
 
     conn = adb.connect_auth_db(path)
     try:
-        assert conn.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()[0] == "8"
+        assert conn.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()[0] == "9"
         flags = {r[0]: r[1] for r in conn.execute("SELECT sub, created_account FROM account_identities")}
         assert flags == {"a2-first": 1, "a2-second": 0, "a3": 1, "a4": 0, "a5": 0}
         names = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
