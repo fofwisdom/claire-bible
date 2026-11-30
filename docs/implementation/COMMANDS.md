@@ -101,24 +101,44 @@
 ### 2.1 수명주기 및 환경 관리
 
 #### `init`
-환경 설정 파일(`.env`, `.env.dev`)을 템플릿(`.env.example`, `.env.dev.example`)으로부터 안전하게 생성하고 초기화한다.
-* **사용법**: `./cb-manuscript init` 또는 `./cb-manuscript dev init`
-* **동작**: 기존 파일이 있을 경우 기존 값을 보존하면서 누락된 신규 변수(예: `TZ`, `CLAIRE_GEMINI_EFFORT` 등)만 백필한다.
+환경 설정 파일(`.env`, `.env.dev`)을 템플릿(`.env.example`, `.env.dev.example`)으로부터 안전하게 생성하고 초기화한다 (`ops/cb_manuscript.py::command_init`, `ops/cb_manuscript.py::sync_environment_files`).
+* **사용법**:
+  ```bash
+  ./cb-manuscript init [--fqdn <host>] [--site-domain <domain>] [--rauthy-subdomain <sub>] [--api-bind <ipv4>] [--cloudflare-ips-only {0|1}] [--non-interactive]
+  ./cb-manuscript dev init
+  ```
+* **옵션 및 대화형 입력**:
+  * 프로덕션 대화형 TTY 실행 시 `CLAIRE_FQDN`, `CLAIRE_SITE_DOMAIN`, `CB_RAUTHY_SUBDOMAIN`(기본 `auth`), `CB_API_BIND`, `CLAIRE_CLOUDFLARE_IPS_ONLY`를 프롬프트로 입력받을 수 있다. 비대화형/자동화 파이프라인에서는 위 플래그와 `--non-interactive`를 사용한다.
+* **동작**: 기존 파일이 있을 경우 기존 값을 보존하면서 누락된 신규 변수만 백필하고 `.env`/`.env.dev`를 `0600` 권한으로 저장하며 `data/`, `certs/`, `~/.local/bin`을 준비한다.
 
 #### `install`
-최초 배포 파이프라인을 실행한다.
-* **사용법**: `./cb-manuscript install`
-* **실행 순서**: `preflight` 검사 → Docker 이미지 빌드 (`docker compose build`) → DB 마이그레이션 (`claire migrate`) → 서비스 기동 (`up -d --wait`) → 헬스체크 (`health`).
+최초 배포 파이프라인을 실행한다 (`ops/cb_manuscript.py::command_install`).
+* **사용법**: `./cb-manuscript install [--admin-username <name>] [--admin-email <email>] [--admin-display-name <display>]`
+* **실행 순서**:
+  1. `preflight` 검사, `~/.local/bin`·`certs/` 및 Rauthy 마운트(`ops/cb_manuscript.py::_prepare_rauthy_mounts`) 준비
+  2. Docker 이미지 빌드 (`docker compose build`), DB 마이그레이션 (`claire migrate`), 상시 서비스(`api`, `edge`, `rauthy`, `fedify`, `bot`, `refresh`, `recover`, `expand`) 기동
+  3. 컨테이너 내부 `claire internal-auth-status --json` 확인 후 `setup_required`이면 `claire internal-auth-bootstrap --rauthy-url http://rauthy:8080 --scrub-secrets --json` 실행(TTY에서는 누락된 관리자 이름/이메일/표시 이름을 프롬프트로 입력받음)
+  4. `ADMIN_ACCOUNT_ID = 1` 설정 완료(`complete_setup`), `auth.db::account_emails` 저장(`source="cli_setup"`), Rauthy 24자 자동 생성 비밀번호 설정 및 평문 부트스트랩 비밀번호 스크럽, `.env`에 `CLAIRE_OAUTH_ISSUER`·`CLAIRE_AUTH_OIDC_ONLY=1` 기록 후 `api` 재기동
+  5. Web URL, Auth URL, USERNAME, Email, 1회용 24자 초기 비밀번호 및 외부 리버스 프록시 체크리스트 출력
 
 #### `auth-bootstrap`
-기동된 Rauthy OIDC 사이드카(`--profile auth`)에 `offline_access`·`readonly`·`write` 스코프, `claire-admins` 그룹 및 관리자 사용자 소속, `claire` 비밀 클라이언트를 멱등적으로 프로비저닝하고 Claire `auth.db`/`idp_providers.json`을 구성한다.
-* **사용법**: `./cb-manuscript auth-bootstrap [--rauthy-url <url>] [--public-url <url>] [--provider-id rauthy] [--client-id claire] [--admin-group claire-admins] [--wait-seconds 30] [--rotate-secret] [--write-env]`
+기동된 Rauthy OIDC 사이드카에 `offline_access`·`readonly`·`write` 스코프, `claire-admins` 그룹, `claire` 비밀 클라이언트를 프로비저닝하고 Claire `auth.db`/`idp_providers.json`을 구성한다 (`ops/cb_manuscript.py::command_auth_bootstrap`). 컨테이너 내부 `claire internal-auth-bootstrap`으로 위임하며, 스킴이 없는 `--rauthy-url`은 환경에 따라 `https://`(prod) 또는 `http://`(dev)로 정규화한다.
+* **사용법**: `./cb-manuscript auth-bootstrap [--rauthy-url <url>] [--public-url <url>] [--admin-username <name>] [--admin-email <email>] [--admin-display-name <display>] [--provider-id rauthy] [--client-id claire] [--admin-group claire-admins] [--wait-seconds 45] [--rotate-secret] [--write-env]`
 * **옵션**:
   * `--write-env`: 활성 `.env` 또는 `.env.dev`에 `CLAIRE_AUTH_OIDC_ONLY=1`, `CLAIRE_OAUTH_ISSUER`, `CLAIRE_ADMIN_BOOTSTRAP_CLAIM`, `CLAIRE_ADMIN_BOOTSTRAP_GROUP`을 안전하게 기록한다.
   * `--rotate-secret`: 기존 클라이언트 시크릿을 재사용하지 않고 새 시크릿을 발급해 저장한다.
 
+#### `auth-cutover`
+기존 로컬 인증 서버를 Rauthy OIDC 전용(`CLAIRE_AUTH_OIDC_ONLY=1`)으로 무중단 수렴한다 (`ops/cb_manuscript.py::command_auth_cutover`).
+* **사용법**: `./cb-manuscript auth-cutover [--admin-email <email>] [--emails-json <path>] [--dry-run] [--rotate-secret]`
+* **동작 (Fail-Closed)**:
+  * 컨테이너 내부 `claire internal-auth-cutover --rauthy-url http://rauthy:8080 --scrub-secrets --json`을 호출한다.
+  * 관리자 이메일(`bootstrap-pending@claire.invalid` 대체)과 `--emails-json`(`{"username": "email"}`)을 반영해 활성 계정의 `account_emails` 및 Rauthy 사용자/신원을 프로비저닝한다(각 계정에 개별 24자 비밀번호 발급).
+  * `active` 상태 계정 중 `account_emails` 또는 `account_identities`가 하나라도 비어 있으면 `cutover_ready: false`와 `pending_accounts`를 출력하고 비정상 종료하며 `.env`를 변경하지 않는다.
+  * 보류 계정이 0건일 때만 부트스트랩 평문 비밀번호를 스크럽하고, `admin_audit("auth.cutover")`를 기록하며, `.env`에 `CLAIRE_OAUTH_ISSUER`·`CLAIRE_AUTH_OIDC_ONLY=1`을 기록하고 `api`를 재기동한 뒤 발급된 자격증명을 1회 출력한다.
+
 #### `update`
-Git 저장소 최신 커밋을 가져와 이미지를 다시 빌드하고, 실행 중인 적재(ingest) 작업을 보호하며 서비스를 안전하게 재기동한다.
+Git 저장소 최신 커밋을 가져와 이미지를 다시 빌드하고, 실행 중인 적재(ingest) 작업을 보호하며 서비스를 안전하게 재기동한다 (`ops/cb_manuscript.py::command_update`).
 * **사용법**: `./cb-manuscript update [--no-fetch] [--wait-ingest [--wait-ingest-timeout <sec>] | --force-restart] [--yes | -y]`
 * **옵션**:
   * `--no-fetch`: 원격 git fetch 생략(로컬 변경사항만으로 빌드 및 재기동).
@@ -126,6 +146,7 @@ Git 저장소 최신 커밋을 가져와 이미지를 다시 빌드하고, 실�
   * `--wait-ingest-timeout <sec>`: `--wait-ingest` 최대 대기 시간(초, 기본값 `900`). 초과 시 컨테이너를 중지하지 않고 오류로 중단.
   * `--force-restart`: 활성 적재 작업이 있어도 대기나 확인 없이 즉시 서비스 재기동 진행.
   * `--yes`, `-y`: 대화형 프롬프트 비활성화. 활성 적재 작업이 있을 때 `--wait-ingest` 또는 `--force-restart`가 없으면 컨테이너를 강제 종료하지 않고 안전하게 중단.
+* **기존 서버 보존 및 전환 안내**: 기존 `.env`의 `CLAIRE_AUTH_OIDC_ONLY` 값은 덮어쓰지 않으며([`PRINCIPLES.md`](../PRINCIPLES.md) E2), 재기동 후 `claire internal-auth-status --json`을 조회해 `cutover_pending`이 참이면 `./cb-manuscript auth-cutover` 안내를 출력한다.
 * **활성 적재 보호(Pre-restart Guard)**: Docker 이미지 빌드 직후, 컨테이너 중지 직전에 활성 적재 상태 파일(갱신 1800초 초과 stale 항목 및 `active != true` 제외, `job_id` 기준 중복 제거)을 검사한다. 활성 작업이 있고 정책 플래그가 없으면 대화형 TTY에서는 대기(`w`)·즉시 재기동(`f`)·중단(`a`, 기본값)을 묻고, 비대화형 실행이나 `--yes`에서는 `--wait-ingest` 또는 `--force-restart` 사용을 안내하며 비정상 종료 코드(`2`)로 안전 중단한다.
 
 #### `version`
@@ -137,14 +158,15 @@ Git 저장소 최신 커밋을 가져와 이미지를 다시 빌드하고, 실�
 ### 2.2 인프라 사전 점검 (`preflight`)
 
 #### `preflight`
-*(구 `doctor`에서 변경)* 배포 환경, Docker 데몬, Compose 문법, 네트워크 바인딩, 디렉터리 권한, 보안 토큰을 사전 검증한다.
+*(구 `doctor`에서 변경)* 배포 환경, Docker 데몬, Compose 문법, 네트워크 바인딩, 디렉터리 권한, 보안 설정을 사전 검증한다 (`ops/cb_manuscript.py::command_preflight`).
 * **사용법**: `./cb-manuscript preflight`
 * **검증 항목**:
   * `.env` / `.env.dev` 문법 및 `CLAIRE_ENVIRONMENT` 일치 여부
-  * `CLAIRE_PDF_PARSER` 유효성 검증 (`default` 허용, `pypdf`, `docling` 설정 시 즉시 차단)
+  * 프로덕션 환경에서 자리표시자 `CLAIRE_FQDN=claire.example.com` 거부
   * `CB_API_BIND` IPv4 유효성 및 `CB_API_PORT` 충돌 여부
-  * `data/` 및 `vault/` 디렉터리 권한 (`0700`)
-  * 익명 읽기(`CLAIRE_ANONYMOUS_READONLY`) 노출 상태 경고
+  * `CLAIRE_TRUSTED_PROXIES` CIDR 구문 및 `CLAIRE_OAUTH_ISSUER` 스킴(프로덕션 `https`) 검증
+  * Rauthy 공개 호스트(`rauthy host`)가 `CLAIRE_FQDN` 및 역할 호스트(`usercontent`, `media`, `prototype`)와 충돌하지 않는지 검증
+  * `data/` 및 `vault/` 디렉터리 권한 (`0700`) 및 인증 상태(`rauthy host`, `auth` 상태) 출력
 
 ---
 
@@ -178,8 +200,8 @@ Git 저장소 최신 커밋을 가져와 이미지를 다시 빌드하고, 실�
   * 호스트에 기존 `data/auth/master.key`가 존재할 경우, 컴포넌트 교체(Swap) 중 이를 임시 스테이징으로 안전하게 복사·보존하여 복원 완료 후에도 `0600` 권한으로 유지한다.
 
 #### `remote`
-원격 호스트에 SSH로 접속하여 배포 수명주기 명령을 실행한다.
-* **사용법**: `./cb-manuscript remote install <host>` 또는 `./cb-manuscript remote update <host>`
+원격 호스트에 SSH로 접속하여 배포 수명주기 명령을 실행한다 (`ops/cb_manuscript.py::command_remote`). 대상 호스트와 경로는 `.env.deploy`의 `DEPLOY_REMOTE`·`DEPLOY_PATH`에서 읽으므로 `<host>` 위치 인자는 받지 않는다.
+* **사용법**: `./cb-manuscript remote install` 또는 `./cb-manuscript remote update`
 
 ---
 
@@ -227,7 +249,7 @@ Git 저장소 최신 커밋을 가져와 이미지를 다시 빌드하고, 실�
 
 `CLAIRE_MULTI_THEME=1`일 때 `migrate`는 레지스트리를 테마 ID 순서로 읽고 각 DB의 마이그레이션 결과를 개별 출력한다. 한 DB가 실패해도 나머지를 계속 점검하며, 하나라도 실패하면 최종 종료 코드는 `1`이다. `health`와 `liveness`는 DB를 생성하거나 마이그레이션하지 않고 읽기 전용 연결과 스키마 버전·계보를 검사한다. v12는 진단 행을 보존해 v11로 철회한 뒤 같은 실행에서 v13으로 승격한다. 손상된 `themes.json`도 기본 레지스트리로 덮어쓰지 않고 실패로 보고한다.[^multi-theme-operations]
 
-`migrate`는 지식 DB보다 먼저 계정 비밀 저장소 `data/auth/auth.db`를 만들거나 스키마를 맞추고 `auth_db schema_version=<AUTH_DB_SCHEMA_VERSION>`(지금 8)을 출력한다. 실패하면 지식 DB를 건드리지 않고 종료 코드 `1`로 끝난다. 이어서 내부 연합 API의 서비스 키 `data/auth/fedify_service.key`(32바이트, 권한 0600)가 없으면 만든다. 이미 있는 키는 바꾸지 않고 권한만 0600으로 다시 맞추며, 파일이 32바이트가 아니면 `migrate: fedify service key error`를 출력하고 지식 DB를 건드리지 않은 채 종료 코드 `1`로 끝난다([`FEDERATION.md`](FEDERATION.md) §5.2). auth.db의 버전은 지식 DB 버전과 별개다([`SCHEMA_VERSIONING.md`](SCHEMA_VERSIONING.md), [`ACCOUNTS.md`](ACCOUNTS.md) §8). 확인 기준: P1 계정 코어 커밋(`d5e8fb4` 다음), P4(auth.db v2), P5(auth.db v3), 유저 단위 기능(auth.db v4), Fedify 사이드카 FP1-1·FP1-2(서비스 키, auth.db v5), `src/claire/cli.py`의 `cmd_migrate`, `tests/test_login_flow.py`의 `test_migrate_initializes_auth_db`, `tests/test_federation_internal.py`의 `test_migrate_makes_the_service_key`.
+`migrate`는 지식 DB보다 먼저 계정 비밀 저장소 `data/auth/auth.db`를 만들거나 스키마를 맞추고 `auth_db schema_version=<AUTH_DB_SCHEMA_VERSION>`(지금 9, `account_emails` 포함)을 출력한다. 실패하면 지식 DB를 건드리지 않고 종료 코드 `1`로 끝난다. 이어서 내부 연합 API의 서비스 키 `data/auth/fedify_service.key`(32바이트, 권한 0600)가 없으면 만든다. 이미 있는 키는 바꾸지 않고 권한만 0600으로 다시 맞추며, 파일이 32바이트가 아니면 `migrate: fedify service key error`를 출력하고 지식 DB를 건드리지 않은 채 종료 코드 `1`로 끝난다([`FEDERATION.md`](FEDERATION.md) §5.2). auth.db의 버전은 지식 DB 버전과 별개다([`SCHEMA_VERSIONING.md`](SCHEMA_VERSIONING.md), [`ACCOUNTS.md`](ACCOUNTS.md) §8). 또한 `cb-manuscript`의 `install`, `auth-bootstrap`, `auth-cutover`, `update`는 컨테이너 내부 `claire internal-auth-bootstrap`, `claire internal-auth-cutover`, `claire internal-auth-status` 서브커맨드를 호출해 Rauthy(`http://rauthy:8080`)와 `auth.db`/`claire.db` 상태를 조율한다(`src/claire/accounts/rauthy_ops.py::bootstrap_fresh_admin`, `src/claire/accounts/rauthy_ops.py::cutover_existing_server`). 확인 기준: P1 계정 코어 커밋(`d5e8fb4` 다음), P4(auth.db v2), P5(auth.db v3), 유저 단위 기능(auth.db v4), Fedify 사이드카 FP1-1·FP1-2(서비스 키, auth.db v5), `auth.db` v9(`account_emails`), `src/claire/cli.py::cmd_migrate`, `tests/test_login_flow.py::test_migrate_initializes_auth_db`, `tests/test_federation_internal.py::test_migrate_makes_the_service_key`.
 
 `server check`는 지식 DB를 읽기 전용으로 열고 데이터를 바꾸지 않는다. DB를 열 수 없으면 종료 코드 `1`이다. 기본 출력은 검사마다 `<ID> PASS|FAIL <이름>: <설명>` 한 줄과 마지막 요약 줄(`network readiness: PASS` 또는 `federation readiness: FAIL` 형태)이다. `--json`은 `{"check": "network"|"federation", "items": [{"id", "name", "passed", "detail"}], "passed": bool}`을 출력한다. 관리자 API(`POST /api/admin/server/mode`, `GET /api/admin/federation`)가 같은 검사 함수를 쓴다. 연합 준비 검사는 관문이 아니라 상태 보고다(연합에는 스위치가 없다). `--federation`의 GF7은 이 명령을 실행한 프로세스에서 공개 origin으로 HTTP 요청을 한 번 보낸다. 검사 항목은 [`FEDERATION.md`](FEDERATION.md) §7.2에 있다. 확인 기준: `src/claire/cli.py`의 `cmd_server`, `tests/test_federation_readiness.py`.
 
