@@ -337,13 +337,16 @@ test.describe.serial('Rauthy direct login redirect and security authentication U
       await page.locator('#admin-rauthy-gate-open').click();
       await expect(page.locator('#admin-rauthy-gate-result')).toHaveAttribute('data-state', 'ok');
       const popup = await popupPromise;
-      if (popup) await popup.close().catch(() => {});
+      const escapedMock = mockRauthyOrigin.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      if (popup) {
+        await expect(popup).toHaveURL(new RegExp(`^${escapedMock}/_claire_gate/enter\\?token=.+`));
+        await popup.close().catch(() => {});
+      }
 
       await expect(gateCard.locator('[data-rauthy-gate-field="status"] .pref-pill[data-tone="ok"]')).toBeVisible();
       const launchLink = page.locator('#admin-rauthy-gate-launch');
       await expect(launchLink).toBeVisible();
-      const escapedMock = mockRauthyOrigin.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-      await expect(launchLink).toHaveAttribute('href', new RegExp(`^${escapedMock}/_claire_gate/enter\\?token=.+`));
+      await expect(launchLink).toHaveAttribute('href', `${mockRauthyOrigin}/auth/v1/admin`);
       await expect(page.locator('#admin-rauthy-gate-close')).toBeVisible();
       expect(mockUserRoles).toContain('rauthy_admin');
 

@@ -204,10 +204,12 @@ def test_rauthy_admin_gate_access_handoff_and_jit_revocation(gate_env: Any) -> N
     opened_body = opened.json()
     assert opened_body["open"] is True
     assert opened_body["enter_url"].startswith(f"{RAUTHY_PUBLIC_BASE}/_claire_gate/enter?token=")
+    assert opened_body["admin_url"] == f"{RAUTHY_PUBLIC_BASE}/auth/v1/admin"
     assert "rauthy_admin" in mock_rauthy.user["roles"]
 
     status_open = client.request("GET", "/api/admin/rauthy-gate", session=fresh_admin)
     assert status_open.status_code == 200 and status_open.json()["open"] is True
+    assert status_open.json()["admin_url"] == f"{RAUTHY_PUBLIC_BASE}/auth/v1/admin"
 
     # f. Redeeming the handoff token sets the HTTP-only gate cookie and redirects to /auth/v1/admin.
     token = opened_body["enter_url"].split("?token=", 1)[1]

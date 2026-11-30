@@ -477,7 +477,12 @@ def test_rauthy_admin_edge_gate_and_hide_admin_button_templates(tmp_path: Path, 
     edge_template = (REPO_ROOT / "ops" / "edge" / "templates" / "edge.conf.template").read_text(encoding="utf-8")
     assert "$claire_rauthy_path_kind" in edge_template
     assert "$claire_rauthy_route" in edge_template
+    assert '~^/_claire_gate/check$ "gate_check";' in edge_template
     assert "location = /_claire_gate/check {" in edge_template
+    assert "proxy_pass http://claire_api/_claire_gate/check;" in edge_template
+    assert "proxy_method GET;" in edge_template
+    assert 'proxy_set_header Origin "";' in edge_template
+    assert 'proxy_set_header Authorization "";' in edge_template
     assert "location @rauthy_gate_enter {" in edge_template
     assert "location @rauthy_admin {" in edge_template
     assert "recursive_error_pages on;" in edge_template

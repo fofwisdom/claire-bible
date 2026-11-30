@@ -47,6 +47,7 @@ map "$claire_is_rauthy_host:$claire_cf_block" $claire_rauthy_action {
 
 map $uri $claire_rauthy_path_kind {
     default "public";
+    ~^/_claire_gate/check$ "gate_check";
     ~^/_claire_gate/enter$ "gate_enter";
     ~*^/auth/v1/admin(/|$) "admin";
     ~*^/auth/v1/(api_keys|blacklist|config|docs|api-docs|swagger-ui|events|groups|pam|password_policy|roles|scopes|sessions)(/|$) "admin";
@@ -91,11 +92,16 @@ server {
 
     location = /_claire_gate/check {
         internal;
-        proxy_pass http://claire_api;
+        proxy_pass http://claire_api/_claire_gate/check;
+        proxy_http_version 1.1;
+        proxy_method GET;
         proxy_pass_request_body off;
         proxy_set_header Content-Length "";
+        proxy_set_header Connection "";
         proxy_set_header Host $claire_gate_api_host;
         proxy_set_header Cookie $http_cookie;
+        proxy_set_header Origin "";
+        proxy_set_header Authorization "";
         proxy_set_header X-Claire-Edge-Peer $remote_addr;
         proxy_set_header X-Session "";
         proxy_set_header X-User-Id "";
@@ -109,6 +115,8 @@ server {
         proxy_http_version 1.1;
         proxy_set_header Host $claire_gate_api_host;
         proxy_set_header Connection "";
+        proxy_set_header Origin "";
+        proxy_set_header Authorization "";
         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
         proxy_set_header X-Forwarded-Proto https;
         proxy_set_header X-Claire-Edge-Peer $remote_addr;

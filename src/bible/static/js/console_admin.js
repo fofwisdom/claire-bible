@@ -438,10 +438,11 @@
       }
       if (closeBtn) closeBtn.hidden = !state.open;
       if (launchLink) {
-        if (state.open && state.enter_url) {
-          launchLink.setAttribute("href", String(state.enter_url));
+        var targetUrl = state.admin_url || "";
+        if (state.open && targetUrl) {
+          launchLink.setAttribute("href", String(targetUrl));
           launchLink.hidden = false;
-        } else if (!state.open) {
+        } else {
           launchLink.removeAttribute("href");
           launchLink.hidden = true;
         }
@@ -489,7 +490,8 @@
       if (closeBtn) closeBtn.disabled = true;
       return sendGate("POST", "/api/admin/rauthy-gate/close").then(function (res) {
         if (res.status === 200 && res.body) {
-          renderGate({ open: false, expires_at: null, portal_host: (bootstrap.rauthy_gate || {}).portal_host });
+          var prev = bootstrap && bootstrap.rauthy_gate ? bootstrap.rauthy_gate : {};
+          renderGate({ open: false, expires_at: null, portal_host: prev.portal_host, admin_url: prev.admin_url });
           showStatusBanner(resultEl, tr("console.js.admin.rauthy_gate.closed"), false);
           return;
         }
