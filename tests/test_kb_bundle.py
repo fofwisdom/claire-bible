@@ -17,7 +17,7 @@ from tests.test_contributions import EXTRACTION, _contribute, _personal_document
 
 from claire.collaboration import contributions
 from claire.core import ids
-from claire.ops.graph_bundle import GRAPH_BUNDLE_FORMAT_VERSION, list_account_graph_bundles
+from claire.ops.graph_bundle import GRAPH_BUNDLE_FORMAT_VERSION, create_graph_bundle, list_account_graph_bundles
 from claire.store import db as dbm
 from claire.store import kb_collab
 
@@ -189,3 +189,39 @@ def test_the_alias_correction_cases_in_the_bundle_of_a_shared_knowledge_base_kee
         assert mars not in blob and "Mars" not in blob and "Red planet" not in blob and "HIDDEN TITLE" not in blob and second["document"] not in blob
     finally:
         export.close()
+
+
+def test_fictional_shared_kb_bundle_exports_from_unified_db_even_with_stale_db_path(world, no_llm, tmp_path: Path) -> None:  # noqa: F401
+    """A fictional shared KB with a legacy per-theme ``db_path`` still exports from the unified ``settings.db_file``."""
+    client = world.client
+    created_kb = client.post("/kb", json={"label": "Reverse: 1999", "knowledge_type": "fictional"}, headers=world.ann)
+    assert created_kb.status_code == 201, created_kb.text
+    fictional_kb = created_kb.json()["knowledge_base"]
+
+    doc_id = _personal_document(world.settings, world.manager, ANN, "Seoul and Busan are cities of Korea. " * 3, url="https://example.org/reverse", extraction=EXTRACTION)
+    contrib = client.post(f"/kb/{fictional_kb['number']}/contributions", json={"document": doc_id}, headers=world.ann)
+    assert contrib.status_code == 201, contrib.text
+    assert contrib.json()["contribution"]["state"] == "visible"
+
+    conn = dbm.connect(world.settings.db_file)
+    try:
+        conn.execute("UPDATE knowledge_bases SET db_path=? WHERE id=?", ("/nonexistent/data/themes/2/claire.db", fictional_kb["id"]))
+        conn.commit()
+    finally:
+        conn.close()
+
+    made = client.post(f"/kb/{fictional_kb['number']}/support/graph-bundle", json={}, headers=world.ann)
+    assert made.status_code == 200, made.text
+    info = made.json()
+    assert (info["shared"], info["documents_count"], info["entities_count"], info["relations_count"], info["contributions_count"]) == (True, 1, 3, 2, 1)
+
+    manifest, export = _open_bundle(client, info["token"], tmp_path / "fictional_bundle")
+    try:
+        assert (manifest["shared"], manifest["contributions_count"], manifest["kb_id"]) == (True, 1, fictional_kb["id"])
+        assert export.execute("SELECT COUNT(*) FROM documents").fetchone()[0] == 1
+        assert export.execute("SELECT COUNT(*) FROM contributions").fetchone()[0] == 1
+    finally:
+        export.close()
+
+    direct = create_graph_bundle(world.settings, kb_id=fictional_kb["id"], account_id=ANN)
+    assert (direct.shared, direct.documents_count, direct.contributions_count) == (True, 1, 1)

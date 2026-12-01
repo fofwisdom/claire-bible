@@ -8,7 +8,7 @@
 | ``/api/me/telegram`` | GET, PUT, PATCH, DELETE | 내 봇 조회·등록(토큰 검증)·켜기/끄기·허용 사용자 변경·삭제 |
 | ``/api/support/bundles`` | GET, POST | 서포트 번들 목록·생성(``scope`` ``account``: 모든 계정, ``server``: 관리자). 노트·문서 링크(``target``)로 추적 대상을 정한다 |
 | ``/api/support/bundles/{bundle_id}`` | DELETE | 서포트 번들 삭제 |
-| ``/api/me/data-bundles`` | GET, POST, DELETE | 내 테마 데이터(그래프) 번들 목록·생성·삭제 |
+| ``/api/me/data-bundles`` | GET, POST, DELETE | 데이터(그래프) 번들 목록·생성·삭제(본인 KB·모더레이터 공유 KB, 관리자는 전체 KB) |
 | ``/api/me/backups`` | GET, POST, DELETE | 내 계정 백업 목록·생성·삭제 |
 | ``/api/me/backups/download`` | GET | 내 백업 내려받기 |
 | ``/api/me/backups/policy`` | PUT | 자동 백업 주기·보존 개수 |
@@ -206,21 +206,101 @@ def _delete_bot(ctx: AccountsContext, account_id: int) -> int:
 # --- 테마 해석 -----------------------------------------------------------------------------
 
 
-def _owned_theme(ctx: AccountsContext, account_id: int, raw: Any) -> Any | None:
+def _moderated_shared_kb_ids(ctx: AccountsContext, account_id: int) -> set[int]:
+    """Return shared knowledge base IDs where ``account_id`` holds an active moderator membership."""
+    conn = open_db(ctx, readonly=True)
+    try:
+        rows = conn.execute(
+            "SELECT m.kb_id FROM kb_memberships m JOIN accounts a ON a.id = m.account_id WHERE m.account_id=? AND m.role='moderator' AND m.state='active' AND a.status='active'",
+            (int(account_id),),
+        ).fetchall()
+        return {int(r[0]) for r in rows}
+    finally:
+        conn.close()
+
+
+def _account_owner_labels(ctx: AccountsContext, account_ids: set[int]) -> dict[int, str]:
+    """Return human-readable account owner labels (without internal IDs) keyed by internal account ID."""
+    if not account_ids:
+        return {}
+    from ...core import ids
+
+    sorted_ids = sorted(int(aid) for aid in account_ids)
+    marks = ",".join("?" for _ in sorted_ids)
+    conn = open_db(ctx, readonly=True)
+    try:
+        rows = conn.execute(f"SELECT id, public_id, username, display_name FROM accounts WHERE id IN ({marks})", tuple(sorted_ids)).fetchall()
+    finally:
+        conn.close()
+    labels: dict[int, str] = {}
+    for row in rows:
+        username = str(row["username"] or "").strip()
+        display_name = str(row["display_name"] or "").strip()
+        if username:
+            labels[int(row["id"])] = f"@{username}"
+        elif display_name:
+            labels[int(row["id"])] = display_name
+        else:
+            labels[int(row["id"])] = ids.format_public_id(int(row["public_id"]))
+    return labels
+
+
+def _format_data_bundle_kb_display(theme: Any, *, owner_label: str | None = None) -> str:
+    """Format a knowledge base label for data bundle selectors and tables."""
+    if getattr(theme, "is_shared", False):
+        ktype_key = "kb.knowledge_type.fictional" if getattr(theme, "knowledge_type", None) == "fictional" else "kb.knowledge_type.real"
+        parts = [t(ktype_key)]
+        if getattr(theme, "state", "active") == "archived":
+            parts.append(t("kb.state.archived"))
+        return f"{theme.label} ({' · '.join(parts)})"
+    if owner_label:
+        return f"{theme.label} ({owner_label})"
+    return str(theme.label)
+
+
+def _exportable_data_bundle_kbs(ctx: AccountsContext, account_id: int, *, admin_viewer: bool) -> dict[str, Any]:
+    """Return exportable knowledge bases grouped for the data bundle selector and list."""
+    from ...store.knowledge_base import get_kb_manager
+
+    manager = get_kb_manager(_settings(ctx))
+    personal = list(manager.list_account_kbs(account_id))
+    if admin_viewer:
+        shared = list(manager.list_shared_kbs())
+        all_kbs = manager.list_kbs(include_private=True)
+        other_personal = sorted(
+            [k for k in all_kbs if k.is_personal and k.account_id != account_id],
+            key=lambda k: (k.number is not None, k.number or 0, k.id),
+            reverse=True,
+        )
+        owner_ids = {int(k.account_id) for k in other_personal if k.account_id is not None}
+        owner_labels = _account_owner_labels(ctx, owner_ids)
+    else:
+        mod_ids = _moderated_shared_kb_ids(ctx, account_id)
+        shared = [k for k in manager.list_shared_kbs() if k.id in mod_ids]
+        other_personal = []
+        owner_labels = {}
+    return {"personal": personal, "shared": shared, "other_personal": other_personal, "owner_labels": owner_labels}
+
+
+def _resolve_exportable_data_bundle_kb(ctx: AccountsContext, principal: Principal, raw: Any) -> tuple[Any | None, int, str]:
+    """Resolve a KB reference for ``POST /api/me/data-bundles`` and enforce admin/owner/moderator authorization."""
     from ...store.knowledge_base import KnowledgeBaseNotFound, get_kb_manager
 
     manager = get_kb_manager(_settings(ctx))
     try:
         theme = manager.get_kb_by_reference(raw)
     except (KnowledgeBaseNotFound, ValueError, KeyError):
-        return None
-    return theme if int(getattr(theme, "account_id", -1)) == int(account_id) else None
-
-
-def _owned_themes(ctx: AccountsContext, account_id: int) -> list[Any]:
-    from ...store.knowledge_base import get_kb_manager
-
-    return list(get_kb_manager(_settings(ctx)).list_account_kbs(account_id))
+        return None, 404, "theme_not_found"
+    if _is_admin(principal):
+        return theme, 200, ""
+    if theme.is_personal:
+        return (theme, 200, "") if int(getattr(theme, "account_id", -1)) == int(principal.account_id) else (None, 404, "theme_not_found")
+    if theme.is_shared:
+        assert principal.account_id is not None
+        if theme.id in _moderated_shared_kb_ids(ctx, int(principal.account_id)):
+            return theme, 200, ""
+        return None, 403, "kb_capability_required"
+    return None, 404, "theme_not_found"
 
 
 def _knowledge_bases_by_id(ctx: AccountsContext, kb_ids: list[int]) -> list[Any]:
@@ -444,24 +524,59 @@ def routes(ctx: AccountsContext) -> list[Route]:
         principal, denied = _owner(request)
         if denied is not None:
             return denied
-        from ...ops.graph_bundle import list_account_graph_bundles
+        from ...ops.graph_bundle import list_account_graph_bundles, list_all_graph_bundles
 
         s = _settings(ctx)
-        items = await asyncio.to_thread(lambda: list_account_graph_bundles(s.data_dir, principal.account_id, public_url=str(s.public_url or "")))
-        themes = await asyncio.to_thread(_owned_themes, ctx, principal.account_id)
-        listed = list(themes)
-        owned_ids = {t.id for t in themes}
-        # A moderator also has bundles of shared knowledge bases (shared knowledge base design Section 13.2): the list gives their labels too, so the page never shows an internal knowledge base ID.
-        bundle_kb_ids = {int(b["kb_id"]) for b in items if b.get("kb_id") is not None} - owned_ids
+        admin = _is_admin(principal)
+        assert principal.account_id is not None
+        if admin:
+            items = await asyncio.to_thread(lambda: list_all_graph_bundles(s.data_dir, public_url=str(s.public_url or "")))
+        else:
+            items = await asyncio.to_thread(lambda: list_account_graph_bundles(s.data_dir, principal.account_id, public_url=str(s.public_url or "")))
+        groups = await asyncio.to_thread(_exportable_data_bundle_kbs, ctx, principal.account_id, admin_viewer=admin)
+        listed: list[Any] = []
+        listed_ids: set[int] = set()
+        for group_key in ("personal", "shared", "other_personal"):
+            for kb in groups[group_key]:
+                if kb.id not in listed_ids:
+                    listed.append(kb)
+                    listed_ids.add(kb.id)
+        owner_labels: dict[int, str] = dict(groups["owner_labels"])
+        # A moderator or admin also lists bundles of shared or other knowledge bases: resolve labels for any remaining active bundles so internal IDs are never shown.
+        bundle_kb_ids = {int(b["kb_id"]) for b in items if b.get("kb_id") is not None} - listed_ids
         if bundle_kb_ids:
-            listed.extend(await asyncio.to_thread(_knowledge_bases_by_id, ctx, sorted(bundle_kb_ids)))
-        return JSONResponse(
-            {
-                "bundles": items,
-                "themes": [{"theme": _theme_ref(t), "kb_id": t.id, "label": t.label, "icon": t.icon} for t in listed],
-            },
-            headers=NO_STORE,
-        )
+            extra_kbs = await asyncio.to_thread(_knowledge_bases_by_id, ctx, sorted(bundle_kb_ids))
+            extra_owner_ids = {
+                int(kb.account_id)
+                for kb in extra_kbs
+                if kb.is_personal and kb.account_id is not None and int(kb.account_id) != int(principal.account_id) and int(kb.account_id) not in owner_labels
+            }
+            if admin and extra_owner_ids:
+                owner_labels.update(await asyncio.to_thread(_account_owner_labels, ctx, extra_owner_ids))
+            for kb in extra_kbs:
+                if kb.id not in listed_ids:
+                    listed.append(kb)
+                    listed_ids.add(kb.id)
+        themes_payload = []
+        for kb in listed:
+            owner_label = (
+                owner_labels.get(int(kb.account_id))
+                if admin and kb.is_personal and kb.account_id is not None and int(kb.account_id) != int(principal.account_id)
+                else None
+            )
+            themes_payload.append(
+                {
+                    "theme": _theme_ref(kb),
+                    "kb_id": kb.id,
+                    "label": kb.label,
+                    "display_label": _format_data_bundle_kb_display(kb, owner_label=owner_label),
+                    "icon": kb.icon,
+                    "is_shared": bool(kb.is_shared),
+                    "knowledge_type": kb.knowledge_type,
+                    "owner_label": owner_label,
+                }
+            )
+        return JSONResponse({"bundles": items, "themes": themes_payload}, headers=NO_STORE)
 
     async def data_create(request: Request) -> Response:
         principal, denied = _owner(request)
@@ -473,9 +588,9 @@ def routes(ctx: AccountsContext) -> list[Route]:
         # Design Section 5.2 rule 2: the parameter ``kb`` (number) is required; there is no default.
         if body.get("kb") is None or not str(body.get("kb")).strip():
             return json_error(400, "kb_required")
-        theme = await asyncio.to_thread(_owned_theme, ctx, principal.account_id, body.get("kb"))
+        theme, status, err_code = await asyncio.to_thread(_resolve_exportable_data_bundle_kb, ctx, principal, body.get("kb"))
         if theme is None:
-            return json_error(404, "theme_not_found")
+            return json_error(status, err_code)
         from ...ops.graph_bundle import create_graph_bundle
 
         def _create() -> dict[str, Any]:
@@ -486,6 +601,8 @@ def routes(ctx: AccountsContext) -> list[Route]:
                 "bundle_id": info.bundle_id,
                 "filename": info.filename,
                 "theme": _theme_ref(theme),
+                "shared": info.shared,
+                "contributions_count": info.contributions_count,
                 "entities_count": info.entities_count,
                 "relations_count": info.relations_count,
                 "documents_count": info.documents_count,
@@ -504,11 +621,13 @@ def routes(ctx: AccountsContext) -> list[Route]:
         principal, denied = _owner(request)
         if denied is not None:
             return denied
-        from ...ops.graph_bundle import delete_account_graph_bundle
+        from ...ops.graph_bundle import delete_account_graph_bundle, delete_graph_bundle
 
-        ok = await asyncio.to_thread(
-            delete_account_graph_bundle, _settings(ctx).data_dir, principal.account_id, request.query_params.get("bundle_id", "")
-        )
+        bundle_id = request.query_params.get("bundle_id", "")
+        if _is_admin(principal):
+            ok = await asyncio.to_thread(delete_graph_bundle, _settings(ctx).data_dir, bundle_id)
+        else:
+            ok = await asyncio.to_thread(delete_account_graph_bundle, _settings(ctx).data_dir, principal.account_id, bundle_id)
         if not ok:
             return json_error(404, "bundle_not_found")
         return JSONResponse({"ok": True})
@@ -797,12 +916,35 @@ def settings_bundles_body(ctx: AccountsContext, *, account: accounts_store.Accou
     """The body of ``/support/bundles``: support bundles (each account; the administrator also chooses the server scope) and data bundles. Each bundle gives a link to copy, not a download."""
     from ...ops.account_support_bundle import MAX_ACTIVE_ACCOUNT_BUNDLES
 
-    options = "".join(
-        f'<option value="{escape(_theme_ref(t))}">{escape(t.icon)} {escape(t.label)}</option>' for t in owned_themes
-    )
+    groups = _exportable_data_bundle_kbs(ctx, account.id, admin_viewer=admin_viewer)
+    personal_kbs = groups["personal"] or list(owned_themes)
+    shared_kbs = groups["shared"]
+    other_personal_kbs = groups["other_personal"]
+    owner_labels = groups["owner_labels"]
+
+    def _option_html(kb: Any, *, owner_label: str | None = None) -> str:
+        display = _format_data_bundle_kb_display(kb, owner_label=owner_label)
+        return f'<option value="{escape(_theme_ref(kb))}">{escape(kb.icon)} {escape(display)}</option>'
+
+    if not shared_kbs and not other_personal_kbs:
+        options = "".join(_option_html(kb) for kb in personal_kbs)
+    else:
+        optgroup_parts: list[str] = []
+        if personal_kbs:
+            optgroup_parts.append(f'<optgroup label="{escape(t("console.bundles.data.group_personal"))}">{"".join(_option_html(kb) for kb in personal_kbs)}</optgroup>')
+        if shared_kbs:
+            optgroup_parts.append(f'<optgroup label="{escape(t("console.bundles.data.group_shared"))}">{"".join(_option_html(kb) for kb in shared_kbs)}</optgroup>')
+        if other_personal_kbs:
+            other_opts = "".join(
+                _option_html(kb, owner_label=owner_labels.get(int(kb.account_id)) if kb.account_id is not None else None)
+                for kb in other_personal_kbs
+            )
+            optgroup_parts.append(f'<optgroup label="{escape(t("console.bundles.data.group_other_personal"))}">{other_opts}</optgroup>')
+        options = "".join(optgroup_parts)
+
     data_form = (
         '<form class="feature-inline" data-feature-form="data-bundle-create">'
-        + console_field(t("console.common.theme"), f'<select name="theme" class="pref-select" required>{options}</select>', extra_class="feature-field")
+        + console_field(t("console.bundles.data.kb_field"), f'<select name="theme" class="pref-select" required>{options}</select>', extra_class="feature-field")
         + f'<button type="submit" class="pref-btn pref-btn-accent"><span data-icon="package"></span> {escape(t("console.bundles.data.submit"))}</button>'
         + console_result(attrs={"data-feature-result": True})
         + '<div data-bundle-created="data" aria-live="polite"></div>'
@@ -846,11 +988,12 @@ def settings_bundles_body(ctx: AccountsContext, *, account: accounts_store.Accou
         aria_label=t("console.bundles.support.label"),
         id="support-bundles-card",
     )
+    data_hint_key = "console.bundles.data.hint_admin" if admin_viewer else "console.bundles.data.hint"
     data_card = console_card(
         escape(t("console.bundles.data.title")),
         data_form + '<div data-feature-list="data-bundles" aria-live="polite"></div>',
         icon="package",
-        hint_html=escape(t("console.bundles.data.hint")),
+        hint_html=escape(t(data_hint_key)),
         extra_class="card",
         aria_label=t("console.bundles.data.label"),
         id="data-bundles-card",

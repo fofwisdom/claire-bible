@@ -381,7 +381,7 @@
 
 - **`/support/bundles`** (영역 `support`, 사이드바 그룹 `support` "지원", 규칙 `_system("owner")`): 계정과 관리자 화면에 흩어져 있던 번들(`/account/bundles`의 서포트·데이터 번들, `/account/security`의 테마 번들 내보내기, `/admin/mcp`의 서버 서포트 번들)을 한 화면에 모은다(소유자 요청 2026-11-24). 모든 역할(관리자, 멤버)이 쓴다.
   - 서포트 번들 카드(`#support-bundles-card`): 노트·문서 링크(`target`, 선택), 수집 기간(1–30일), 관리자에게만 범위 선택(`scope`: `account` 내 계정, `server` 서버 전체). 멤버의 양식에는 `scope=account` 숨은 값만 있다. 링크가 내 계정의 노트나 문서가 아니면 404 `target_not_found`로 번들을 만들지 않는다([TELEMETRY.md](TELEMETRY.md) §3.8).
-  - 데이터 번들 카드(`#data-bundles-card`): 내 지식 베이스를 골라 데이터 번들을 만든다(`/api/me/data-bundles`).
+  - 데이터 번들 카드(`#data-bundles-card`): 본인 개인 지식 베이스와 모더레이터 권한(`settings`)을 가진 공유 지식 베이스(현실·허구)를 골라 데이터 번들을 만든다(`/api/me/data-bundles`). 서버 관리자는 서버의 모든 지식 베이스(모든 개인·공유 지식 베이스)의 데이터 번들을 만들고 서버 전체 활성 데이터 번들 목록을 조회·삭제한다.
   - 번들을 만들면 그 링크(토큰 주소 `/support/bundle/…`, `/support/graph-bundle/…`)를 읽기 전용 칸(`[data-bundle-link]`)과 "링크 복사" 버튼으로 바로 보인다. 목록의 각 행도 같은 링크의 "링크 복사"와 삭제만 있다. 내려받기 버튼과 계정 내려받기 경로는 없다. 링크는 로그인 없이 열린다.
   - 관리자 목록에는 내 계정 번들과 서버 번들이 범위 열과 함께 있다. 멤버 응답에는 `/admin/*` 링크와 `console_admin.js`가 없다.
 - **`/laboratory/*`** (area and sidebar group `laboratory`, administrator only: rule `_system("admin")`, 404 for other callers; `src/claire/api/accounts_routes/laboratory.py`, `src/bible/static/js/laboratory.js`, design [LABORATORY_DESIGN.md](../design/LABORATORY_DESIGN.md)): `/laboratory` gives 302 to `/laboratory/measurements`. The pages get `console_admin.js` and the administrator catalog keys.

@@ -5753,8 +5753,7 @@ def cmd_import_graph(args: Any) -> int:
             from .store.knowledge_base import get_kb_manager
 
             tm = get_kb_manager(s)
-            theme = tm.get_kb(theme_ref, label_match="partial")
-            target_db = Path(theme.db_path)
+            tm.get_kb(theme_ref, label_match="partial")
         except Exception as exc:
             raise ValueError(f"Theme '{theme_ref}' is not found: {exc}") from exc
 

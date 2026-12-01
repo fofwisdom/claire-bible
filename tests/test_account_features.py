@@ -31,10 +31,11 @@ from claire.ops import account_backup
 from claire.telegram import api as telegram_api
 from claire.core import secret_scrub
 from claire.api import server
-from claire.ontology.base import Document, Entity
+from claire.ontology.base import Document, Entity, Relation
 from claire.store import accounts as accounts_store
 from claire.store import auth_db
 from claire.store import db as dbm
+from claire.store import kb_collab
 from claire.store import telegram_bots
 from claire.store.secrets import reset_secret_service
 from claire.store.knowledge_base import get_kb_manager
@@ -433,6 +434,114 @@ def test_data_bundle_lifecycle_and_isolation(env):
     assert dl.status_code == 200 and any(k.endswith("graph_export.db") for k in _read_tar_zst(dl.content))
     assert c.request("DELETE", f"/api/me/data-bundles?bundle_id={created['bundle_id']}", session=env.sa).status_code == 200
     assert c.request("GET", "/api/me/data-bundles", session=env.sa).json()["bundles"] == []
+
+
+def test_data_bundles_support_fictional_shared_kb_for_moderator_and_all_kbs_for_admin(env):
+    c = env.client
+    # 1. Create a fictional shared KB (moderated by member A) and a real shared KB (moderated by member B).
+    fic_res = c.request("POST", "/kb", session=env.sa, json={"label": "Reverse: 1999", "knowledge_type": "fictional"})
+    assert fic_res.status_code == 201, fic_res.text
+    fic_kb = fic_res.json()["knowledge_base"]
+
+    real_res = c.request("POST", "/kb", session=env.sb, json={"label": "Real Archive", "knowledge_type": "real"})
+    assert real_res.status_code == 201, real_res.text
+    real_kb = real_res.json()["knowledge_base"]
+
+    conn = dbm.connect_existing(env.settings.db_file)
+    try:
+        dbm.insert_document(
+            conn,
+            Document(id="fic-doc-1", url="https://example.org/fic/1", title="Storm Lore", raw_text="Vertin story", source_type="web", content_hash="h-fic-1"),
+            kb_id=fic_kb["id"],
+        )
+        dbm.upsert_entity(conn, Entity(id="fic-ent-1", type="Person", name="Vertin", sources=["fic-doc-1"]), kb_id=fic_kb["id"])
+        dbm.upsert_entity(conn, Entity(id="fic-ent-2", type="Concept", name="Storm", sources=["fic-doc-1"]), kb_id=fic_kb["id"])
+        dbm.upsert_relation(conn, Relation(id="fic-rel-1", type="related_to", source_id="fic-ent-1", target_id="fic-ent-2", sources=["fic-doc-1"]), kb_id=fic_kb["id"])
+        kb_collab.add_contribution(
+            conn,
+            kb_id=fic_kb["id"],
+            document_id="fic-doc-1",
+            origin="direct",
+            state="visible",
+            contributor_account_id=env.a,
+            source_kb_id=env.theme_a,
+            source_document_id="alpha-d1",
+            root_kb_id=env.theme_a,
+            root_document_id="alpha-d1",
+            approved_by_account_id=env.a,
+        )
+        # Simulate a stale per-theme db_path on the shared KB row.
+        conn.execute("UPDATE knowledge_bases SET db_path=? WHERE id=?", ("/app/data/themes/2/claire.db", fic_kb["id"]))
+        conn.commit()
+    finally:
+        conn.close()
+
+    # 2. Non-moderator member B: sees own personal KB and own moderated shared KB only, not the fictional KB or A's personal KB.
+    page_b = c.request("GET", "/support/bundles", session=env.sb)
+    assert page_b.status_code == 200
+    assert "<optgroup" in page_b.text
+    assert "Bravo notes" in page_b.text and "Real Archive" in page_b.text
+    assert "Reverse: 1999" not in page_b.text and "Alpha notes" not in page_b.text and "/admin/" not in page_b.text
+
+    denied_shared = c.request("POST", "/api/me/data-bundles", session=env.sb, json={"kb": fic_kb["number"]})
+    assert denied_shared.status_code == 403 and denied_shared.json()["error"] == "kb_capability_required"
+    denied_personal = c.request("POST", "/api/me/data-bundles", session=env.sb, json={"kb": kb_number(env.settings, env.theme_a)})
+    assert denied_personal.status_code == 404 and denied_personal.json()["error"] == "theme_not_found"
+
+    # 3. Moderator A: sees fictional shared KB on /support/bundles and can create/list/download/delete its data bundle.
+    page_a = c.request("GET", "/support/bundles", session=env.sa)
+    assert page_a.status_code == 200
+    assert "<optgroup" in page_a.text and "Reverse: 1999" in page_a.text and ("Fiction" in page_a.text or "허구" in page_a.text)
+    assert "Real Archive" not in page_a.text and "Bravo notes" not in page_a.text
+
+    made_fic = c.request("POST", "/api/me/data-bundles", session=env.sa, json={"kb": fic_kb["number"]})
+    assert made_fic.status_code == 200, made_fic.text
+    fic_bundle = made_fic.json()["bundle"]
+    assert fic_bundle["shared"] is True and fic_bundle["contributions_count"] == 1
+    assert fic_bundle["documents_count"] == 1 and fic_bundle["entities_count"] == 2 and fic_bundle["relations_count"] == 1
+    link_path = "/support/graph-bundle/" + fic_bundle["download_url"].split("/support/graph-bundle/", 1)[1]
+    dl = c.request("GET", link_path)
+    assert dl.status_code == 200 and any(k.endswith("graph_export.db") for k in _read_tar_zst(dl.content))
+
+    listed_a = c.request("GET", "/api/me/data-bundles", session=env.sa).json()
+    assert [b["bundle_id"] for b in listed_a["bundles"]] == [fic_bundle["bundle_id"]]
+    themes_by_id = {t["kb_id"]: t for t in listed_a["themes"]}
+    assert themes_by_id[fic_kb["id"]]["label"] == "Reverse: 1999"
+    assert "Reverse: 1999" in themes_by_id[fic_kb["id"]]["display_label"]
+    assert c.request("GET", "/api/me/data-bundles", session=env.sb).json()["bundles"] == []
+    assert c.request("DELETE", f"/api/me/data-bundles?bundle_id={fic_bundle['bundle_id']}", session=env.sb).status_code == 404
+    assert c.request("DELETE", f"/api/me/data-bundles?bundle_id={fic_bundle['bundle_id']}", session=env.sa).status_code == 200
+
+    # 4. Server administrator (lab director): can select and export ALL KBs and manage ALL active bundles.
+    sa_personal_bundle = c.request("POST", "/api/me/data-bundles", session=env.sa, json={"kb": kb_number(env.settings, env.theme_a)}).json()["bundle"]
+
+    admin_page = c.request("GET", "/support/bundles", session=env.admin)
+    assert admin_page.status_code == 200 and "console_admin.js" not in admin_page.text
+    for expected_text in ("Reverse: 1999", "Real Archive", "Alpha notes (@member_alpha)", "Bravo notes (@member_bravo)"):
+        assert expected_text in admin_page.text
+
+    admin_fic = c.request("POST", "/api/me/data-bundles", session=env.admin, json={"kb": fic_kb["number"]})
+    assert admin_fic.status_code == 200, admin_fic.text
+    admin_real = c.request("POST", "/api/me/data-bundles", session=env.admin, json={"kb": real_kb["number"]})
+    assert admin_real.status_code == 200, admin_real.text
+    admin_alpha = c.request("POST", "/api/me/data-bundles", session=env.admin, json={"kb": kb_number(env.settings, env.theme_a)})
+    assert admin_alpha.status_code == 200, admin_alpha.text
+
+    admin_listing = c.request("GET", "/api/me/data-bundles", session=env.admin).json()
+    admin_bundle_ids = {b["bundle_id"] for b in admin_listing["bundles"]}
+    assert admin_bundle_ids == {
+        sa_personal_bundle["bundle_id"],
+        admin_fic.json()["bundle"]["bundle_id"],
+        admin_real.json()["bundle"]["bundle_id"],
+        admin_alpha.json()["bundle"]["bundle_id"],
+    }
+    # Member A still sees only A's own bundle and cannot delete admin's bundle even for theme_a.
+    assert [b["bundle_id"] for b in c.request("GET", "/api/me/data-bundles", session=env.sa).json()["bundles"]] == [sa_personal_bundle["bundle_id"]]
+    assert c.request("DELETE", f"/api/me/data-bundles?bundle_id={admin_alpha.json()['bundle']['bundle_id']}", session=env.sa).status_code == 404
+    # Admin can delete member A's bundle as well as admin's own bundles.
+    assert c.request("DELETE", f"/api/me/data-bundles?bundle_id={sa_personal_bundle['bundle_id']}", session=env.admin).status_code == 200
+    remaining_ids = {b["bundle_id"] for b in c.request("GET", "/api/me/data-bundles", session=env.admin).json()["bundles"]}
+    assert sa_personal_bundle["bundle_id"] not in remaining_ids
 
 
 # --- 백업 -------------------------------------------------------------------------------------------

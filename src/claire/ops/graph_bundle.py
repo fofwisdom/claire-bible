@@ -388,10 +388,24 @@ def list_account_graph_bundles(
     ]
 
 
-def _find_account_sidecar(
+def list_all_graph_bundles(
     data_dir: Path | str | None,
-    account_id: int,
+    *,
+    public_url: str,
+    now_epoch: float | None = None,
+) -> list[dict[str, Any]]:
+    """List all active graph bundles across accounts, each with its token address for the administrator. The result has no file path."""
+    return [
+        _public_bundle_record(r, public_url)
+        for r in list_active_graph_bundles(data_dir, now_epoch=now_epoch)
+    ]
+
+
+def _find_sidecar(
+    data_dir: Path | str | None,
     bundle_id: str,
+    *,
+    account_id: int | None = None,
 ) -> tuple[Path, dict[str, Any]] | None:
     registry_dir = _bundle_registry_path(data_dir)
     if not registry_dir.is_dir():
@@ -403,19 +417,13 @@ def _find_account_sidecar(
             continue
         if not isinstance(raw, dict) or raw.get("bundle_id") != bundle_id:
             continue
-        if _record_account_id(raw) != int(account_id):
+        if account_id is not None and _record_account_id(raw) != int(account_id):
             return None
         return sidecar, raw
     return None
 
 
-def delete_account_graph_bundle(
-    data_dir: Path | str | None,
-    account_id: int,
-    bundle_id: str,
-) -> bool:
-    """Delete one bundle of the account (archive and registry). Return False when the account has no such bundle."""
-    found = _find_account_sidecar(data_dir, account_id, bundle_id)
+def _remove_bundle_files(data_dir: Path | str | None, found: tuple[Path, dict[str, Any]] | None) -> bool:
     if found is None:
         return False
     sidecar, raw = found
@@ -424,6 +432,23 @@ def delete_account_graph_bundle(
         path.unlink(missing_ok=True)
     sidecar.unlink(missing_ok=True)
     return True
+
+
+def delete_account_graph_bundle(
+    data_dir: Path | str | None,
+    account_id: int,
+    bundle_id: str,
+) -> bool:
+    """Delete one bundle of the account (archive and registry). Return False when the account has no such bundle."""
+    return _remove_bundle_files(data_dir, _find_sidecar(data_dir, bundle_id, account_id=account_id))
+
+
+def delete_graph_bundle(
+    data_dir: Path | str | None,
+    bundle_id: str,
+) -> bool:
+    """Delete any active graph bundle by ID (archive and registry), for the server administrator."""
+    return _remove_bundle_files(data_dir, _find_sidecar(data_dir, bundle_id))
 
 
 def purge_expired_graph_bundles(
@@ -557,20 +582,22 @@ def create_graph_bundle(
     except (ValueError, TypeError):
         resolved_kb_id = 0
 
-    # Resolve theme database path
-    db_file: Path | None = None
+    # Resolve unified source database path; legacy knowledge_bases.db_path values can point to retired per-theme files.
+    raw_db_file = getattr(s, "db_file", None)
+    db_file: Path | None = Path(raw_db_file) if raw_db_file is not None else None
     try:
         from ..store.knowledge_base import get_kb_manager
         tm = get_kb_manager(s)
         theme_info = tm.get_kb(resolved_kb_id)
-        db_file = Path(theme_info.db_path)
+        if db_file is None and getattr(theme_info, "db_path", ""):
+            db_file = Path(theme_info.db_path)
         if account_id is None:
             account_id = getattr(theme_info, "account_id", None)
     except Exception as exc:
         logger.warning("Theme lookup failed for %s (%s). Fall back to settings.db_file.", kb_id, exc)
 
     if db_file is None:
-        db_file = getattr(s, "db_file", None) or Path(getattr(s, "db_path", "data/claire.db"))
+        db_file = Path(getattr(s, "db_path", "data/claire.db"))
 
     if not db_file.is_absolute():
         db_file = ROOT / db_file

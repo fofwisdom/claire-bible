@@ -117,7 +117,7 @@
 - **프로바이더(§13.1 규칙 5)**: 공유 지식 베이스에서 사람이 시작한 작업(재생성, 프레젠테이션, 합성 등)은 **요청자 계정의 프로바이더 컨텍스트**로 실행한다(`IngestServicePool.get_service(..., acting_account_id=)`, `_provider_account_of`). 서버의 프로바이더를 쓰지 않는다. 재임베딩 필요 표시는 서버 임베딩과 비교한다(CT24).
 - **워커(CT10)**: `_theme_services_for_cycle`은 공유 지식 베이스를 돌지 않는다(watch·refresh·expand·recover는 개인 지식 베이스만).
 - **목록**: `list_account_kbs`는 계정이 소유한 것(개인), `list_selectable_kbs`는 선택기용(개인 + 모든 공유)이다.
-- **콘솔·텔레그램**: `/settings/*`의 `?kb=`와 계정 백업·데이터 번들은 개인 지식 베이스만 받는다. 텔레그램의 테마 선택은 소유한 것만 보므로 공유 지식 베이스는 대상이 아니다(정리는 CT-8). 연합 발행(`POST /api/federation/publish`)도 개인 지식 베이스에서만 한다.
+- **콘솔·텔레그램**: `/settings/*`의 `?kb=`와 계정 백업은 개인 지식 베이스만 받는다. `/support/bundles`의 데이터 번들은 개인 지식 베이스와 모더레이터 권한이 있는 공유 지식 베이스(현실·허구)를 선택할 수 있고, 서버 관리자는 서버의 모든 지식 베이스를 선택하고 모든 활성 데이터 번들을 관리한다. 텔레그램의 테마 선택은 소유한 것만 보므로 공유 지식 베이스는 대상이 아니다(정리는 CT-8). 연합 발행(`POST /api/federation/publish`)도 개인 지식 베이스에서만 한다.
 
 **[코드]** `_theme_accessible`은 `_kb_decide(request, kb, <the capability of the route>) == "allow"`다. A personal knowledge base that the requester cannot use gives 404 from `_get_theme_ctx`.
 
@@ -238,7 +238,7 @@
 - **[코드] Federation**: the publish route has the capability `write`, so only the personal knowledge base publishes. The removal of a contribution purges the copy with `purge_document_cascade`, which adds the `Delete` tasks for a published object.
 - **[코드] Telegram**: the command `/kb` (before: `/theme`) selects the personal knowledge base or a shared knowledge base (`AccountThemeScope.readable_kbs`, `get_readable_kb`). `/search` uses the selection. Ingest, `/failed`, and `/retry` use the personal knowledge base when the selection is a shared one (`resolve_selected_theme`). The ingest reply shows the campaign notices (Section 4.10).
 - **[코드] CLI**: `claire theme` (list, judge, rename, unlock, pin, exclude, free, merge); see `COMMANDS.md`.
-- **[코드] Data bundle** (design Section 13.2): `POST /kb/{number}/support/graph-bundle` (capability `settings`: a moderator or the admin) makes the data bundle of a shared knowledge base: the visible documents, their graph, and the contributions with the public number of the account with the credit; no pending or hidden copy. The control is the card "Data bundle" on the settings tab of `/moderation/kb/{number}`. Details: [`GRAPH_BUNDLE_REVIEW.md`](GRAPH_BUNDLE_REVIEW.md) Section 6.3.
+- **[코드] Data bundle** (design Section 13.2): `POST /kb/{number}/support/graph-bundle` (capability `settings`: a moderator or the admin) and `/support/bundles` (`POST /api/me/data-bundles`: moderators for their shared knowledge bases; the admin for every knowledge base on the server) make the data bundle of a shared knowledge base: the visible documents, their graph, and the contributions with the public number of the account with the credit; no pending or hidden copy. The controls are the card "Data bundle" on the settings tab of `/moderation/kb/{number}` and `#data-bundles-card` on `/support/bundles`. Details: [`GRAPH_BUNDLE_REVIEW.md`](GRAPH_BUNDLE_REVIEW.md) Section 6.3.
 
 ### 4.12 Automatic contribution and mutual collaboration (CT-13, design Sections 9.9 and 9.10)
 

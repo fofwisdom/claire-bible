@@ -7,13 +7,17 @@
 from __future__ import annotations
 
 import asyncio
+import io
+import json
 import os
 import sqlite3
+import tarfile
 import time
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from compression import zstd
 
 from tests.kb_paths import kb_number
 from starlette.testclient import TestClient
@@ -22,10 +26,11 @@ from claire.telegram import api as telegram_api
 from claire.core import secret_scrub
 from claire.api import server
 from claire.core.config import Settings
-from claire.ontology.base import Document, Entity
+from claire.ontology.base import Document, Entity, Relation
 from claire.store import accounts as accounts_store
 from claire.store import auth_db
 from claire.store import db as dbm
+from claire.store import kb_collab
 from claire.store.secrets import reset_secret_service
 from claire.store.knowledge_base import KnowledgeBaseManager
 from claire.telegram.supervisor import BotSupervisor
@@ -230,3 +235,93 @@ def test_member_configures_and_controls_every_feature_from_webui(journey):
         assert conn.execute("SELECT COUNT(*) FROM entities_fts WHERE entity_id='alice-ent'").fetchone()[0] == 1
     finally:
         conn.close()
+
+
+def test_e2e_fictional_shared_kb_and_admin_all_kb_data_bundles(journey, tmp_path: Path):
+    """End-to-end: moderator exports a fictional shared KB on /support/bundles, and admin exports/manages all KBs."""
+    env = journey
+    alice = env.alice
+    admin = env.admin
+
+    created = _call(env, "POST", "/kb", alice, json={"label": "Arcane Codex", "knowledge_type": "fictional"})
+    assert created.status_code == 201, created.text
+    fictional_kb = created.json()["knowledge_base"]
+
+    conn = dbm.connect_existing(env.settings.db_file)
+    try:
+        dbm.insert_document(
+            conn,
+            Document(id="codex-doc-1", url="https://example.org/codex/1", title="Codex Chapter 1", raw_text="Arcane lore", source_type="web", content_hash="h-codex-1"),
+            kb_id=fictional_kb["id"],
+        )
+        dbm.upsert_entity(conn, Entity(id="codex-ent-1", type="Person", name="Sonetto", sources=["codex-doc-1"]), kb_id=fictional_kb["id"])
+        dbm.upsert_entity(conn, Entity(id="codex-ent-2", type="Place", name="Foundation", sources=["codex-doc-1"]), kb_id=fictional_kb["id"])
+        dbm.upsert_relation(conn, Relation(id="codex-rel-1", type="member_of", source_id="codex-ent-1", target_id="codex-ent-2", sources=["codex-doc-1"]), kb_id=fictional_kb["id"])
+        kb_collab.add_contribution(
+            conn,
+            kb_id=fictional_kb["id"],
+            document_id="codex-doc-1",
+            origin="direct",
+            state="visible",
+            contributor_account_id=env.member,
+            source_kb_id=env.theme.id,
+            source_document_id="alice-doc",
+            root_kb_id=env.theme.id,
+            root_document_id="alice-doc",
+            approved_by_account_id=env.member,
+        )
+        conn.execute("UPDATE knowledge_bases SET db_path=? WHERE id=?", ("/app/data/themes/77/claire.db", fictional_kb["id"]))
+        conn.commit()
+    finally:
+        conn.close()
+
+    # /support/bundles renders the fictional shared KB for Alice (moderator) and both Arcane Codex + Alice Garden (@alice_e2e) for Admin.
+    alice_page = _call(env, "GET", "/support/bundles", alice).text
+    assert "Alice Garden" in alice_page and "Arcane Codex" in alice_page and ("Fiction" in alice_page or "허구" in alice_page)
+    admin_page = _call(env, "GET", "/support/bundles", admin).text
+    assert "Arcane Codex" in admin_page and "Alice Garden (@alice_e2e)" in admin_page and "console_admin.js" not in admin_page
+
+    # Alice creates a bundle for Arcane Codex.
+    alice_res = _call(env, "POST", "/api/me/data-bundles", alice, json={"kb": fictional_kb["number"]})
+    assert alice_res.status_code == 200, alice_res.text
+    alice_bundle = alice_res.json()["bundle"]
+    assert alice_bundle["shared"] is True and alice_bundle["contributions_count"] == 1
+
+    # Admin creates bundles for Arcane Codex and Alice's personal KB.
+    admin_fic = _call(env, "POST", "/api/me/data-bundles", admin, json={"kb": fictional_kb["number"]})
+    assert admin_fic.status_code == 200, admin_fic.text
+    admin_alice = _call(env, "POST", "/api/me/data-bundles", admin, json={"kb": kb_number(env.settings, env.theme.id)})
+    assert admin_alice.status_code == 200, admin_alice.text
+
+    admin_listed = _call(env, "GET", "/api/me/data-bundles", admin).json()["bundles"]
+    assert {b["bundle_id"] for b in admin_listed} == {
+        alice_bundle["bundle_id"],
+        admin_fic.json()["bundle"]["bundle_id"],
+        admin_alice.json()["bundle"]["bundle_id"],
+    }
+    alice_listed = _call(env, "GET", "/api/me/data-bundles", alice).json()["bundles"]
+    assert [b["bundle_id"] for b in alice_listed] == [alice_bundle["bundle_id"]]
+
+    # Anonymous download of the fictional KB bundle yields a valid .tar.zst with manifest + graph_export.db.
+    dl = env.client.get(alice_bundle["download_url"][len(PUBLIC_URL):])
+    assert dl.status_code == 200
+    unpack_dir = tmp_path / "e2e_unpack"
+    unpack_dir.mkdir()
+    with zstd.ZstdFile(io.BytesIO(dl.content), "rb") as reader:
+        with tarfile.open(fileobj=reader, mode="r|") as tar:
+            tar.extractall(path=unpack_dir, filter="data")
+    manifest = json.loads(next(unpack_dir.rglob("manifest.json")).read_text(encoding="utf-8"))
+    assert manifest["shared"] is True and manifest["contributions_count"] == 1 and manifest["kb_id"] == fictional_kb["id"]
+    export_conn = sqlite3.connect(str(next(unpack_dir.rglob("graph_export.db"))))
+    try:
+        assert export_conn.execute("SELECT COUNT(*) FROM documents").fetchone()[0] == 1
+        assert export_conn.execute("SELECT COUNT(*) FROM entities").fetchone()[0] == 2
+        assert export_conn.execute("SELECT COUNT(*) FROM relations").fetchone()[0] == 1
+        assert export_conn.execute("SELECT COUNT(*) FROM contributions").fetchone()[0] == 1
+    finally:
+        export_conn.close()
+
+    # Admin deletes all three bundles.
+    for bid in (alice_bundle["bundle_id"], admin_fic.json()["bundle"]["bundle_id"], admin_alice.json()["bundle"]["bundle_id"]):
+        assert _call(env, "DELETE", f"/api/me/data-bundles?bundle_id={bid}", admin).status_code == 200
+    assert _call(env, "GET", "/api/me/data-bundles", admin).json()["bundles"] == []
