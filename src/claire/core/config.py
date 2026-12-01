@@ -392,6 +392,8 @@ class Settings(BaseSettings):
     db_path: str = Field(default="data/claire.db", alias="CLAIRE_DB_PATH")
     # Plugin folder of the server administrator (docs/implementation/INGESTION.md §2.2). Not in the data folder.
     plugins_path: str = Field(default="var/plugins", alias="CLAIRE_PLUGINS_DIR")
+    # The log directory (TIME_AND_LOG_UNIFICATION_DESIGN.md Section 3.8). Compose gives "/app/logs". Empty: the process writes no log file, and `claire preflight` reports it.
+    log_path: str = Field(default="", alias="CLAIRE_LOG_DIR")
     # 데이터 수명주기 정책: purgeable (기본값) | append-only.
     data_lifecycle: str = Field(default="purgeable", alias="CLAIRE_DATA_LIFECYCLE")
     # 명시적 소각 허용 플래그 (0|1 또는 boolean). 기본값 True(허용).
@@ -806,6 +808,15 @@ class Settings(BaseSettings):
     def data_dir(self) -> Path:
         """raw 보관 등 데이터 루트. db 파일의 부모 디렉터리."""
         return self.db_file.parent
+
+    @property
+    def log_dir(self) -> Path | None:
+        """The log directory (``CLAIRE_LOG_DIR``), or ``None`` when it is not set. A relative path is under the app root."""
+        raw = (self.log_path or "").strip()
+        if not raw:
+            return None
+        p = Path(raw)
+        return p if p.is_absolute() else ROOT / p
 
     @property
     def plugins_dir(self) -> Path:
