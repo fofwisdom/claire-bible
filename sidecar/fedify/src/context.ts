@@ -12,6 +12,7 @@ import type { Context, DocumentLoader } from "@fedify/fedify";
 import { isActor, Object as ASObject } from "@fedify/fedify/vocab";
 import type { ContextTask, InternalApi, TimelineActor, TimelineObject } from "./internal_api.ts";
 import { actorProfile, isPost, isPublic, normalObject } from "./timeline.ts";
+import { logError, logWarn } from "./log.ts";
 
 // The number of thread fetch tasks that one poll takes. A task can make many requests.
 export const CONTEXT_TASK_BATCH = 2;
@@ -173,7 +174,7 @@ export async function processContextTasks(deps: ContextTaskDeps, limit = CONTEXT
       deps.counters[await runTask(deps, task)] += 1;
     } catch (error) {
       deps.counters.failed += 1;
-      console.error(`context task ${task.id} failed: ${(error as Error).name}: ${(error as Error).message}`);
+      logError(`context task ${task.id} failed: ${(error as Error).name}: ${(error as Error).message}`);
     }
   }
   return tasks.length;
@@ -181,7 +182,7 @@ export async function processContextTasks(deps: ContextTaskDeps, limit = CONTEXT
 
 async function runTask(deps: ContextTaskDeps, task: ContextTask): Promise<"handed_off" | "rejected"> {
   const reject = async (code: string): Promise<"rejected"> => {
-    console.warn(`context task ${task.id} rejected: ${code}`);
+    logWarn(`context task ${task.id} rejected: ${code}`);
     await deps.api.ackClientTask(task.id, "rejected", code);
     return "rejected";
   };

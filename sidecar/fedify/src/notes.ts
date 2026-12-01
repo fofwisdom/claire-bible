@@ -14,6 +14,7 @@ import { type Activity, type Actor, Announce, Create, Delete, Hashtag, isActor, 
 import type { InteractionTask, InternalApi, NoteRecord, ResolvedMention } from "./internal_api.ts";
 import { buildQuoteAnswer, buildQuoteRequest, quoteInteractionPolicy } from "./quotes.ts";
 import { objectCollections } from "./object_collections.ts";
+import { logWarn } from "./log.ts";
 
 // The parts of the Sidecar that this module uses.
 export interface InteractionDeps {
@@ -78,7 +79,7 @@ export function buildNote(ctx: Context<void>, record: NoteRecord, mentions: Note
 // Gives one interaction task to Fedify as an activity and sends the acknowledgement. An error (the internal API is not available, the actor has no key) goes to the caller: the task has no acknowledgement and comes again after its lease.
 export async function handOffInteraction(deps: InteractionDeps, ctx: Context<void>, task: InteractionTask): Promise<"handed_off" | "rejected"> {
   const reject = async (code: string): Promise<"rejected"> => {
-    console.warn(`interaction task ${task.id} (${task.kind}) rejected: ${code}`);
+    logWarn(`interaction task ${task.id} (${task.kind}) rejected: ${code}`);
     await deps.api.ackInteractionTask(task.id, "rejected", code);
     return "rejected";
   };

@@ -9,7 +9,8 @@
     "jsr:@fedify/vocab-runtime@^2.4.6": "2.4.6",
     "jsr:@fedify/vocab@^2.4.6": "2.4.6",
     "jsr:@fedify/webfinger@^2.4.6": "2.4.6",
-    "jsr:@logtape/logtape@^2.2.0": "2.4.2",
+    "jsr:@logtape/logtape@^2.2.0": "2.4.3",
+    "jsr:@logtape/logtape@~2.4.3": "2.4.3",
     "jsr:@standard-schema/spec@^1.1.0": "1.1.0",
     "npm:@multiformats/base-x@^4.0.1": "4.0.1",
     "npm:@opentelemetry/api@~1.9.1": "1.9.1",
@@ -41,7 +42,7 @@
         "jsr:@fedify/vocab",
         "jsr:@fedify/vocab-runtime",
         "jsr:@fedify/webfinger",
-        "jsr:@logtape/logtape",
+        "jsr:@logtape/logtape@^2.2.0",
         "jsr:@standard-schema/spec",
         "npm:@opentelemetry/api",
         "npm:@opentelemetry/sdk-metrics",
@@ -57,7 +58,7 @@
       "integrity": "2c1de8983b3913c68c8f7d415379df62f6cb641d1f7c4a1d0e47e2cd68fa69b8",
       "dependencies": [
         "jsr:@fedify/fedify@^2.4.6",
-        "jsr:@logtape/logtape",
+        "jsr:@logtape/logtape@^2.2.0",
         "npm:es-toolkit"
       ]
     },
@@ -69,7 +70,7 @@
       "dependencies": [
         "jsr:@fedify/vocab-runtime",
         "jsr:@fedify/webfinger",
-        "jsr:@logtape/logtape",
+        "jsr:@logtape/logtape@^2.2.0",
         "npm:@opentelemetry/api",
         "npm:es-toolkit"
       ]
@@ -77,7 +78,7 @@
     "@fedify/vocab-runtime@2.4.6": {
       "integrity": "4edaed04ed397e29e1305b2e8fd6f2595dd2be209864bf18a4b2599566f2ca2b",
       "dependencies": [
-        "jsr:@logtape/logtape",
+        "jsr:@logtape/logtape@^2.2.0",
         "npm:@multiformats/base-x",
         "npm:@opentelemetry/api",
         "npm:asn1js",
@@ -91,12 +92,12 @@
       "integrity": "cc70db30d185e8f33847b460ddf8b35ddbb94007826aace8cf759263d54619f9",
       "dependencies": [
         "jsr:@fedify/vocab-runtime",
-        "jsr:@logtape/logtape",
+        "jsr:@logtape/logtape@^2.2.0",
         "npm:@opentelemetry/api"
       ]
     },
-    "@logtape/logtape@2.4.2": {
-      "integrity": "308d84fb97124e5558a24eb23b94a8909fc60f4b0032e9328905a4264d14886b"
+    "@logtape/logtape@2.4.3": {
+      "integrity": "0a94ca24c07da9dd2f44f5838146a3aaa262f1feb891deed9487d81e5b482d59"
     },
     "@standard-schema/spec@1.1.0": {
       "integrity": "2ccd54513cd9c960bd155ab569b1a901bc99c6f9ad29559d3f38a28c91c1822d"
@@ -239,7 +240,8 @@
     "dependencies": [
       "jsr:@fedify/backfill@~2.4.6",
       "jsr:@fedify/fedify@~2.4.6",
-      "jsr:@fedify/sqlite@~2.4.6"
+      "jsr:@fedify/sqlite@~2.4.6",
+      "jsr:@logtape/logtape@~2.4.3"
     ]
   }
 }

@@ -8,6 +8,7 @@
 import type { Context } from "@fedify/fedify";
 import { objectBatches, TASK_SECONDS, walkPosts } from "./context.ts";
 import { type InternalApi, type OpinionTask, SERVER_ACTOR_ID } from "./internal_api.ts";
+import { logError, logWarn } from "./log.ts";
 
 export const OPINION_TASK_BATCH = 2;
 
@@ -27,7 +28,7 @@ export async function processOpinionTasks(deps: OpinionTaskDeps, limit = OPINION
       deps.counters[await runOpinionTask(deps, task)] += 1;
     } catch (error) {
       deps.counters.failed += 1;
-      console.error(`opinion task ${task.id} failed: ${(error as Error).name}: ${(error as Error).message}`);
+      logError(`opinion task ${task.id} failed: ${(error as Error).name}: ${(error as Error).message}`);
     }
   }
   return tasks.length;
@@ -35,7 +36,7 @@ export async function processOpinionTasks(deps: OpinionTaskDeps, limit = OPINION
 
 async function runOpinionTask(deps: OpinionTaskDeps, task: OpinionTask): Promise<"handed_off" | "rejected"> {
   if ((await deps.ctx.getActorKeyPairs(SERVER_ACTOR_ID)).length === 0) {
-    console.warn(`opinion task ${task.id}: no key of the server actor`);
+    logWarn(`opinion task ${task.id}: no key of the server actor`);
     return "rejected";
   }
   const documentLoader = await deps.ctx.getDocumentLoader({ identifier: SERVER_ACTOR_ID });

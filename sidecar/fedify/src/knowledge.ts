@@ -14,6 +14,7 @@ import { preloadedContexts, validatePublicUrl } from "jsr:@fedify/vocab-runtime@
 import claireContext from "./claire_context_v1.json" with { type: "json" };
 import { PrivateAddressError } from "./pinned_fetch.ts";
 import type { InternalApi, KbRead, KnowledgeOutboxTask, RemoteRead, ServerReadResult } from "./internal_api.ts";
+import { logWarn } from "./log.ts";
 
 export const CLAIRE_CONTEXT_IRI = "https://w3id.org/claire-bible/ns/v1";
 export const CLAIRE_CONTEXT_V2_IRI = "https://w3id.org/claire-bible/ns/v2";
@@ -246,14 +247,14 @@ export async function processKnowledgeReads(deps: KnowledgeReadDeps, counters: K
   for (const domain of servers) {
     const result = await withDeadline((signal) => readServer(deps, domain, signal), TASK_SECONDS * 1000, failure(domain, "read_timeout"));
     counters[result.ok ? "servers_ok" : "servers_failed"] += 1;
-    if (!result.ok) console.warn(`knowledge server read failed: ${result.error}`);
+    if (!result.ok) logWarn(`knowledge server read failed: ${result.error}`);
     await deps.api.recordServerRead(result);
   }
   const reads = await deps.api.knowledgeKbReads(limit);
   for (const read of reads) {
     const result = await readKbCollection(deps, read);
     counters[result === "complete" ? "collections_ok" : "collections_failed"] += 1;
-    if (result !== "complete") console.warn(`knowledge kb read failed: ${result}`);
+    if (result !== "complete") logWarn(`knowledge kb read failed: ${result}`);
   }
   return servers.length + reads.length;
 }
@@ -359,7 +360,7 @@ export async function processKnowledgeOutbox(deps: KnowledgeDeliveryDeps, counte
     const outcome = await withDeadline((signal) => deliverKnowledgeTask(deps, task, signal), taskMilliseconds, { result: "retry", error: "delivery_timeout" } as DeliveryOutcome);
     counters[outcome.result] += 1;
     deps.onDelivery?.(outcome);
-    if (outcome.result !== "delivered") console.warn(`knowledge outbox task ${task.id} (${task.kind}) ${outcome.result}: ${outcome.error}`);
+    if (outcome.result !== "delivered") logWarn(`knowledge outbox task ${task.id} (${task.kind}) ${outcome.result}: ${outcome.error}`);
     await deps.api.ackKnowledgeOutboxTask(task.id, outcome.result, outcome.error);
   }
   return tasks.length;
@@ -401,7 +402,7 @@ export async function processRemoteReads(deps: KnowledgeReadDeps, counters: Know
   for (const read of reads) {
     const result = await withDeadline((signal) => readRemoteDocument(deps, read, signal), taskMilliseconds, { document: null, error: "read_timeout" });
     counters[result.error === null ? "reads_ok" : "reads_failed"] += 1;
-    if (result.error !== null) console.warn(`knowledge remote read ${read.id} failed: ${result.error}`);
+    if (result.error !== null) logWarn(`knowledge remote read ${read.id} failed: ${result.error}`);
     await deps.api.recordRemoteRead({ id: read.id, ...result });
   }
   return reads.length;

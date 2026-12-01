@@ -10,6 +10,7 @@ import { type Collection, Create, isActor, Object as ASObject } from "@fedify/fe
 import { objectBatches } from "./context.ts";
 import type { FillTask, InternalApi, TimelineObject } from "./internal_api.ts";
 import { actorProfile, isPost, isPublic, normalObject, type Post } from "./timeline.ts";
+import { logError, logWarn } from "./log.ts";
 
 export const FILL_TASK_BATCH = 2;
 export const FILL_SECONDS = 30;
@@ -96,7 +97,7 @@ export async function processFillTasks(deps: FillTaskDeps, limit = FILL_TASK_BAT
       deps.counters[await runFill(deps, task)] += 1;
     } catch (error) {
       deps.counters.failed += 1;
-      console.error(`fill task ${task.id} failed: ${(error as Error).name}: ${(error as Error).message}`);
+      logError(`fill task ${task.id} failed: ${(error as Error).name}: ${(error as Error).message}`);
     }
   }
   return tasks.length;
@@ -104,7 +105,7 @@ export async function processFillTasks(deps: FillTaskDeps, limit = FILL_TASK_BAT
 
 async function runFill(deps: FillTaskDeps, task: FillTask): Promise<"handed_off" | "rejected"> {
   if ((await deps.ctx.getActorKeyPairs(task.actor_public_id)).length === 0) {
-    console.warn(`fill task ${task.id}: no key of the account`);
+    logWarn(`fill task ${task.id}: no key of the account`);
     return "rejected";
   }
   const documentLoader = await deps.ctx.getDocumentLoader({ identifier: task.actor_public_id });
