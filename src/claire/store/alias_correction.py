@@ -157,8 +157,9 @@ def list_cases(
     case_class: str | None = None,
     open_only: bool = False,
     limit: int | None = None,
+    proposals: Iterable[str] | None = None,
 ) -> list[dict[str, Any]]:
-    """The cases, the newest first. ``kb_ids`` None: all knowledge bases."""
+    """The cases, the newest first. ``kb_ids`` None: all knowledge bases. ``proposals``: only the cases with one of these proposals."""
     where: list[str] = []
     params: list[Any] = []
     if kb_ids is not None:
@@ -175,23 +176,34 @@ def list_cases(
         params.append(case_class)
     if open_only:
         where.append(_OPEN_SQL)
+    if proposals is not None:
+        names = list(proposals)
+        if not names:
+            return []
+        where.append(f"proposal IN ({','.join('?' for _ in names)})")
+        params.extend(names)
     sql = "SELECT * FROM alias_correction_cases" + (" WHERE " + " AND ".join(where) if where else "") + " ORDER BY created_at DESC, id DESC"
     if limit is not None and limit > 0:
         sql += f" LIMIT {int(limit)}"
     return [_case_dict(r) for r in conn.execute(sql, params).fetchall()]
 
 
-def set_case_status(conn: sqlite3.Connection, case_id: int, status: str, *, proposal: str | None = None, now: float | None = None) -> None:
-    """Set the status (and the proposal when given). No commit."""
+def set_case_status(conn: sqlite3.Connection, case_id: int, status: str, *, proposal: str | None = None, expect: str | None = None, now: float | None = None) -> bool:
+    """Set the status (and the proposal when given). With ``expect``, a compare-and-set: the row changes only while its status is ``expect``. Return True when the row changed. No commit."""
     if not (status in OPEN_STATUSES or status in CLOSED_STATUSES or status.startswith(ENGINE_ERROR_PREFIX)):
         raise ValueError(f"unknown case status: {status!r}")
     if proposal is not None and proposal not in PROPOSALS:
         raise ValueError(f"unknown proposal: {proposal!r}")
     ts = time.time() if now is None else float(now)
-    if proposal is None:
-        conn.execute("UPDATE alias_correction_cases SET status=?, updated_at=? WHERE id=?", (status, ts, int(case_id)))
-    else:
-        conn.execute("UPDATE alias_correction_cases SET status=?, proposal=?, updated_at=? WHERE id=?", (status, proposal, ts, int(case_id)))
+    sets, params = ["status=?", "updated_at=?"], [status, ts]
+    if proposal is not None:
+        sets.append("proposal=?")
+        params.append(proposal)
+    where, params = "id=?", [*params, int(case_id)]
+    if expect is not None:
+        where += " AND status=?"
+        params.append(expect)
+    return conn.execute(f"UPDATE alias_correction_cases SET {', '.join(sets)} WHERE {where}", params).rowcount > 0
 
 
 def set_case_build(conn: sqlite3.Connection, case_id: int, *, snapshot: dict[str, Any], evidence: list[dict[str, Any]] | None, rule_version: str | None, now: float | None = None) -> None:
@@ -249,6 +261,21 @@ def verdicts_of_case(conn: sqlite3.Connection, case_id: int) -> list[dict[str, A
     return [{k: r[k] for k in r.keys()} for r in rows]
 
 
+def verdicts_by_case(conn: sqlite3.Connection, *, proposals: Iterable[str]) -> dict[int, list[dict[str, Any]]]:
+    """The verdicts of each case with one of ``proposals`` (one query), in the order of ``verdicts_of_case``."""
+    names = list(proposals)
+    if not names:
+        return {}
+    rows = conn.execute(
+        f"SELECT v.* FROM alias_correction_verdicts v JOIN alias_correction_cases c ON c.id = v.case_id WHERE c.proposal IN ({','.join('?' for _ in names)}) ORDER BY v.case_id, v.created_at",
+        names,
+    ).fetchall()
+    out: dict[int, list[dict[str, Any]]] = {}
+    for r in rows:
+        out.setdefault(int(r["case_id"]), []).append({k: r[k] for k in r.keys()})
+    return out
+
+
 def delete_account_verdicts(conn: sqlite3.Connection, account_id: int) -> int:
     """Remove the verdicts of a removed account. No commit."""
     return conn.execute("DELETE FROM alias_correction_verdicts WHERE account_id=?", (int(account_id),)).rowcount
@@ -297,6 +324,15 @@ def get_action(conn: sqlite3.Connection, action_id: int) -> dict[str, Any] | Non
 def actions_of_case(conn: sqlite3.Connection, case_id: int) -> list[dict[str, Any]]:
     rows = conn.execute("SELECT * FROM alias_correction_actions WHERE case_id=? ORDER BY id", (int(case_id),)).fetchall()
     return [_action_dict(r) for r in rows]
+
+
+def actions_by_case(conn: sqlite3.Connection, *, actor: str) -> dict[int, list[dict[str, Any]]]:
+    """The actions of ``actor`` for each case (one query), in the order of ``actions_of_case``."""
+    rows = conn.execute("SELECT * FROM alias_correction_actions WHERE actor=? ORDER BY id", (actor,)).fetchall()
+    out: dict[int, list[dict[str, Any]]] = {}
+    for r in rows:
+        out.setdefault(int(r["case_id"]), []).append(_action_dict(r))
+    return out
 
 
 def mark_action_rolled_back(conn: sqlite3.Connection, action_id: int, *, by: str, now: float | None = None) -> None:
@@ -376,6 +412,15 @@ def queries_of_case(conn: sqlite3.Connection, case_id: int) -> list[dict[str, An
     return out
 
 
+def latest_ok_models(conn: sqlite3.Connection) -> dict[int, str | None]:
+    """For each case with an ``ok`` query that has answers: the model of the latest such query (one query; the rule of ``latest_ok_query``)."""
+    out: dict[int, str | None] = {}
+    for r in conn.execute("SELECT case_id, model, answers FROM alias_correction_queries WHERE status='ok' ORDER BY asked_at, id").fetchall():
+        if isinstance(_loads(r["answers"], None), dict):
+            out[int(r["case_id"])] = r["model"]
+    return out
+
+
 def start_sweep(conn: sqlite3.Connection, *, trigger: str, kb_scope: str, now: float | None = None) -> int:
     if trigger not in SWEEP_TRIGGERS:
         raise ValueError(f"unknown sweep trigger: {trigger!r}")
@@ -392,8 +437,12 @@ def finish_sweep(conn: sqlite3.Connection, sweep_id: int, *, cases_asked: int, r
     )
 
 
-def last_sweep(conn: sqlite3.Connection) -> dict[str, Any] | None:
-    row = conn.execute("SELECT * FROM alias_correction_sweeps ORDER BY started_at DESC, id DESC LIMIT 1").fetchone()
+def last_sweep(conn: sqlite3.Connection, *, kb_scope: str | None = None) -> dict[str, Any] | None:
+    """The latest sweep; with ``kb_scope``, the latest sweep of that scope (``all``: the sweeps of all knowledge bases)."""
+    if kb_scope is None:
+        row = conn.execute("SELECT * FROM alias_correction_sweeps ORDER BY started_at DESC, id DESC LIMIT 1").fetchone()
+    else:
+        row = conn.execute("SELECT * FROM alias_correction_sweeps WHERE kb_scope=? ORDER BY started_at DESC, id DESC LIMIT 1", (kb_scope,)).fetchone()
     return {k: row[k] for k in row.keys()} if row is not None else None
 
 

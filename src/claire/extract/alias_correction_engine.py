@@ -360,16 +360,28 @@ def client_create(api_key: str) -> CreateFn:
 
 @dataclass
 class Route:
-    """The result of Route. ``rule``: the order of the table that applied (1 to 5), or 0 when a threshold is not set."""
+    """The result of Route. ``rule``: the order of the table row that applied (1 to 5), or 0 when no row applied; then ``reason`` tells why (``thresholds_unset`` or ``too_many_others``)."""
 
     proposal: str
     target_entity_id: str | None = None
     rule: int = 5
     thresholds_set: bool = True
     detail: dict[str, Any] = field(default_factory=dict)
+    reason: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
-        return {"proposal": self.proposal, "target_entity_id": self.target_entity_id, "rule": self.rule, "thresholds_set": self.thresholds_set, "rule_version": SAME_ENTITY_RULE_VERSION}
+        out = {"proposal": self.proposal, "target_entity_id": self.target_entity_id, "rule": self.rule, "thresholds_set": self.thresholds_set, "rule_version": SAME_ENTITY_RULE_VERSION}
+        if self.reason is not None:
+            out["reason"] = self.reason
+        return out
+
+
+ROUTE_REASON_THRESHOLDS_UNSET = "thresholds_unset"
+ROUTE_REASON_TOO_MANY_OTHERS = "too_many_others"
+
+
+def thresholds_are_set(settings: dict[str, Any]) -> bool:
+    return all(v is not None for v in thresholds_of(settings).values())
 
 
 def thresholds_of(settings: dict[str, Any]) -> dict[str, float | None]:
@@ -380,7 +392,7 @@ def route(case: dict[str, Any], answers: dict[str, Any], other_keys: dict[str, s
     """Section 8.3. For an absent alias (Section 15 rule 5) a ``keep`` or ``keep_ambiguous`` becomes ``admit``; ``remove`` and ``move`` stay (the action is an exclusion)."""
     t = thresholds_of(settings)
     if any(v is None for v in t.values()):
-        return Route(PROPOSAL_UNSURE, rule=0, thresholds_set=False)
+        return Route(PROPOSAL_UNSURE, rule=0, thresholds_set=False, reason=ROUTE_REASON_THRESHOLDS_UNSET)
     t_same, t_keep, t_drop, t_c = (float(t[k] or 0.0) for k in ("t_same", "t_keep", "t_drop", "t_c"))
     p_h = float(answers[Q_NAMES_HOLDER]["noul"])
     owner = answers[Q_OWNER]

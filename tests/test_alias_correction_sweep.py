@@ -305,6 +305,8 @@ def test_more_than_eight_others_is_unsure_without_a_request(conn: sqlite3.Connec
     res = _sweep(conn, _fake(calls))
     case = next(c for c in store.list_cases(conn, kb_ids=[0]) if c["entity_id"] == holder.id)
     assert (case["status"], case["proposal"]) == ("proposed", "unsure") and res.requests == 0 and calls == []
+    route = case["snapshot"]["route"]
+    assert (route["rule"], route["reason"]) == (0, "too_many_others") and isinstance(route["rule"], int)
 
 
 def test_a_changed_holder_makes_the_case_stale_and_detect_makes_a_new_case(conn: sqlite3.Connection) -> None:
@@ -346,6 +348,132 @@ def test_a_duplicate_proposal_makes_a_pair_review_item_and_the_case_reads_its_la
     assert again is not None and again["consensus"] == "same"
     # No merge: both entities stay.
     assert _ent(conn, mcp.id) is not None and _ent(conn, full.id) is not None
+
+
+def _deciding(db: Path, decide: Any, inner: Any) -> Any:
+    """A fake engine: a person decides the case on a second connection while the request runs."""
+
+    def create(**kw: Any) -> Any:
+        other = dbm.connect(db)
+        try:
+            decide(other)
+        finally:
+            other.close()
+        return inner(**kw)
+
+    return create
+
+
+def test_a_rejection_during_the_request_stays_and_no_route_or_pair_review_item_is_written(conn: sqlite3.Connection, tmp_path: Path) -> None:
+    _thresholds(conn)
+    mcp = _put(conn, "MCP", "Framework", ["Model Context Protocol"])
+    _put(conn, "Model Context Protocol", "Framework")
+    _source(conn, mcp, title="doc", raw_text="MCP is the Model Context Protocol", aliases=["Model Context Protocol"], fetched_at=1.0)
+    [case] = [store.get_case(conn, i) for i in ac.detect(conn, 0, [mcp.id]).created]
+    assert case is not None
+    calls: list[dict] = []
+    res = _sweep(conn, _deciding(tmp_path / "claire.db", lambda c: ac.reject_case(c, case["id"], account_id=1), _fake(calls, p_h=0.9, choice="holder", same=0.95)))
+    assert res.requests == 1 and res.changed_meanwhile == 1 and res.duplicate_items == [] and not res.proposals
+    after = _case(conn, case["id"])
+    assert (after["status"], after["proposal"]) == ("rejected", None) and "route" not in (after["snapshot"] or {})
+    assert acs.duplicate_judgement(conn, case["id"]) is None
+    # The query of the request is recorded.
+    assert [q["status"] for q in store.queries_of_case(conn, case["id"])] == ["ok"]
+
+
+def test_an_apply_during_the_request_stays_and_auto_does_not_act(conn: sqlite3.Connection, tmp_path: Path) -> None:
+    _thresholds(conn)
+    [holder] = _c1(conn)
+    [case_id] = ac.detect(conn, 0, [holder.id]).created
+    store.write_setting(conn, P + "role.remove", "auto", updated_by=None)
+    store.write_setting(conn, P + "required_streak.remove", 1, updated_by=None)
+    store.write_setting(conn, P + "run_cap.remove", 5, updated_by=None)
+    calls: list[dict] = []
+    res = _sweep(conn, _deciding(tmp_path / "claire.db", lambda c: ac.apply_case(c, case_id, action="remove", actor="account:1", account_id=1), _fake(calls)))
+    assert res.requests == 1 and res.changed_meanwhile == 1 and res.auto_applied == 0 and res.auto_verify_failed == 0
+    assert _case(conn, case_id)["status"] == "applied"
+    assert [a["actor"] for a in store.actions_of_case(conn, case_id)] == ["account:1"]
+
+
+def test_an_engine_error_does_not_overwrite_a_decision_during_the_request(conn: sqlite3.Connection, tmp_path: Path) -> None:
+    _thresholds(conn)
+    [holder] = _c1(conn)
+    [case_id] = ac.detect(conn, 0, [holder.id]).created
+
+    def broken(**_kw: Any) -> Any:
+        raise httpx.ConnectError("down")
+
+    res = _sweep(conn, _deciding(tmp_path / "claire.db", lambda c: ac.reject_case(c, case_id, account_id=1), broken))
+    assert res.errors == 1 and res.changed_meanwhile == 1
+    assert _case(conn, case_id)["status"] == "rejected"
+    assert [q["status"] for q in store.queries_of_case(conn, case_id)] == ["error:ConnectError"]
+
+
+def test_a_duplicate_without_a_source_document_waits_and_a_later_sweep_makes_the_item(conn: sqlite3.Connection, caplog: pytest.LogCaptureFixture) -> None:
+    _thresholds(conn)
+    mcp = _put(conn, "MCP", "Framework", ["Model Context Protocol"])
+    full = _put(conn, "Model Context Protocol", "Framework")
+    calls: list[dict] = []
+    fake = _fake(calls, p_h=0.9, choice="holder", same=0.95)
+    with caplog.at_level("WARNING", logger=acs.__name__):
+        res = _sweep(conn, fake)
+        case = next(c for c in store.list_cases(conn, kb_ids=[0]) if c["entity_id"] == mcp.id)
+        assert (case["status"], case["proposal"]) == ("proposed", "duplicate") and res.duplicate_items == []
+        assert case["snapshot"]["route"]["duplicate_item"] == "no_document" and acs.duplicate_judgement(conn, case["id"]) is None
+        _sweep(conn, fake)
+    assert sum("no stored source document" in r.getMessage() for r in caplog.records) == 1
+    doc = _source(conn, mcp, title="doc", raw_text="MCP is the Model Context Protocol", aliases=["Model Context Protocol"], fetched_at=1.0)
+    res = _sweep(conn, fake)
+    assert res.requests == 0 and len(res.duplicate_items) == 1
+    after = _case(conn, case["id"])
+    judgement = acs.duplicate_judgement(conn, case["id"])
+    assert judgement is not None and judgement["document_id"] == doc and judgement["candidate_id"] == full.id
+    assert after["status"] == "proposed" and after["snapshot"]["route"]["duplicate_item"] == judgement["item_id"]
+    # The item is made once: a further sweep does not try again.
+    assert _sweep(conn, fake).duplicate_items == []
+
+
+def test_alias_collision_items_do_not_change_the_jev_numbers_of_the_pair_review_report(conn: sqlite3.Connection) -> None:
+    def log_item(entity: str, cand_id: str, cand: str, outcome: str, noul: float, ts: float) -> dict:
+        return {
+            "entity": entity, "stage": "no_match", "decision": "CREATE_NEW", "target_entity_id": None, "timestamp": ts,
+            "input_snapshot": {"name": entity, "type": "Tool", "aliases": [], "observations": ["obs"]},
+            "candidates": [{"id": cand_id, "name": cand, "type": "Tool", "outcome": outcome, "jev_noul": noul}],
+            "shadow": {"engine": "jev", "role": "shadow", "status": "ok", "model": "jev-1.14.0", "latency_ms": 200.0},
+        }
+
+    doc = Document(title="Doc", raw_text="text", meta={"has_decision_stream": True, "resolution_log": [
+        log_item("Antrea CNI", "e1", "Antrea", "invariant_reject", 0.97, 1.0),
+        log_item("Data Center Investment", "e2", "Data Center", "judge_different", 0.65, 2.0),
+    ]})
+    dbm.insert_document(conn, doc, kb_id=0)
+    conn.execute("DELETE FROM pair_review_items")
+    pair_review.backfill_from_records(conn)
+    ids = [int(r[0]) for r in conn.execute("SELECT id FROM pair_review_items ORDER BY id")]
+    assert len(ids) == 2
+    for account in (1, 2):
+        pair_review.set_verdict(conn, item_id=ids[0], account_id=account, verdict="same")
+        pair_review.set_verdict(conn, item_id=ids[1], account_id=account, verdict="different")
+    pair_review.store_prelabels(conn, {ids[0]: {"engine": "gemini-decisions", "model": "gemini-decision-1", "status": "ok", "noul": 0.9, "confidence": 0.9}})
+    conn.commit()
+    jev_keys = ("judge", "pipeline_merges", "prelabel", "gate", "jev_by_model")
+    item_keys = ("total", "with_consensus", "positives", "without_consensus", "with_prelabel")
+    before = pair_review.report(conn)
+    assert before["alias_collision"] == {"total": 0, "with_consensus": 0, "positives": 0}
+
+    holder = _put(conn, "MCP", "Framework", ["Model Context Protocol"])
+    other = _put(conn, "Model Context Protocol", "Framework")
+    item_id = pair_review.insert_alias_collision_item(conn, kb_id=0, case_id=7, document_id=doc.id, decided_at=5.0, holder=holder, other=other)
+    assert item_id is not None
+    for account in (1, 2, 3):
+        pair_review.set_verdict(conn, item_id=item_id, account_id=account, verdict="same")
+    pair_review.store_prelabels(conn, {item_id: {"engine": "gemini-decisions", "model": "gemini-decision-1", "status": "ok", "noul": 0.1, "confidence": 0.9}})
+    conn.commit()
+    after = pair_review.report(conn)
+    assert {k: after[k] for k in jev_keys} == {k: before[k] for k in jev_keys}
+    assert {k: after["items"][k] for k in item_keys} == {k: before["items"][k] for k in item_keys}
+    assert after["items"]["by_reason"]["alias_collision"] == 1 and "alias_collision" not in before["items"]["by_reason"]
+    assert after["alias_collision"] == {"total": 1, "with_consensus": 1, "positives": 1}
 
 
 # --- labels, streak, auto, run cap ------------------------------------------
@@ -407,6 +535,40 @@ def test_auto_applies_while_the_streak_holds_within_the_run_cap_and_a_rollback_s
     store.write_setting(conn, P + "required_streak.remove", 50, updated_by=None)
     allowed, reason = acs.auto_decision(conn, store.read_settings(conn), "remove", model=eng.MODEL, applied_in_run=0, circuit_open=False)
     assert (allowed, reason) == (False, "streak_short")
+
+
+def test_a_removal_is_a_correct_label_of_a_move_proposal_of_a_name_collision(conn: sqlite3.Connection) -> None:
+    _thresholds(conn)
+    calls: list[dict] = []
+    _c1(conn, 2)
+    _sweep(conn, _fake(calls, p_h=0.1, choice="other_1", conf=0.9))
+    cases = sorted((c for c in store.list_cases(conn, kb_ids=[0]) if c["proposal"] == "move"), key=lambda c: c["id"])
+    assert len(cases) == 2 and all(c["case_class"] == "name_collision" for c in cases)
+    # The move of a name collision removes the alias from X only: a removal by a person has the same effect.
+    ac.apply_case(conn, cases[0]["id"], action="remove", actor="account:1", account_id=1)
+    ac.apply_case(conn, cases[1]["id"], action="move", target_entity_id=cases[1]["other_ids"][0], actor="account:1", account_id=1)
+    assert [label.correct for label in acs.labels(conn)] == [True, True] and acs.streak(conn, "move") == 2
+
+
+def test_labels_read_a_fixed_number_of_queries(conn: sqlite3.Connection) -> None:
+    _thresholds(conn)
+    calls: list[dict] = []
+
+    def statements() -> int:
+        seen: list[str] = []
+        conn.set_trace_callback(seen.append)
+        try:
+            acs.labels(conn)
+        finally:
+            conn.set_trace_callback(None)
+        return len(seen)
+
+    for case in _propose(conn, 2, calls):
+        ac.apply_case(conn, case["id"], action="remove", actor="account:1", account_id=1)
+    few = statements()
+    for case in _propose(conn, 5, calls, "B "):
+        ac.apply_case(conn, case["id"], action="remove", actor="account:1", account_id=1)
+    assert statements() == few and acs.streak(conn, "remove") == 7
 
 
 def test_the_report_counts_labels_proposals_engine_status_and_tokens(conn: sqlite3.Connection) -> None:
@@ -475,6 +637,39 @@ def test_the_refresh_loop_runs_one_sweep_when_due_and_a_failure_does_not_stop_it
     cli._refresh_loop_alias_correction(settings)
     assert "Alias correction sweep error" in capsys.readouterr().out
     c.close()
+
+
+def test_a_sweep_of_one_knowledge_base_does_not_push_back_the_scheduled_sweep(conn: sqlite3.Connection) -> None:
+    store.write_setting(conn, P + "sweep_enabled", True, updated_by=None)
+    assert acs.sweep_due(conn) == (True, "due")
+    store.start_sweep(conn, trigger="cli", kb_scope="0")
+    conn.commit()
+    assert acs.sweep_due(conn) == (True, "due")
+    store.start_sweep(conn, trigger="schedule", kb_scope="all")
+    conn.commit()
+    assert acs.sweep_due(conn) == (False, "not_due")
+
+
+def test_the_refresh_hook_does_not_make_a_missing_database(tmp_path: Path) -> None:
+    db = tmp_path / "none" / "claire.db"
+    db.parent.mkdir()
+    settings = SimpleNamespace(db_file=db, data_dir=tmp_path, gemini_api_key="k")
+    assert cli._scheduled_alias_correction_sweep(settings) is None
+    assert not db.exists() and list(db.parent.iterdir()) == []
+
+
+def test_cli_sweep_refuses_a_limit_below_one(conn: sqlite3.Connection, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys) -> None:
+    conn.close()
+    settings = SimpleNamespace(db_file=tmp_path / "claire.db", data_dir=tmp_path)
+    monkeypatch.setattr(cli, "get_effective_settings", lambda args, doc_target=None: (settings, None))
+    monkeypatch.setattr(cli, "_alias_correction_server_key", lambda: "")
+    for value in ("0", "-3"):
+        assert cli.main(["alias-correction", "sweep", "--all", "--limit", value]) == 1
+        captured = capsys.readouterr()
+        assert "--limit must be 1 or more" in captured.err and "Traceback" not in captured.err + captured.out
+    check = dbm.connect(tmp_path / "claire.db")
+    assert store.last_sweep(check) is None
+    check.close()
 
 
 def test_cli_sweep_and_report(conn: sqlite3.Connection, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys) -> None:

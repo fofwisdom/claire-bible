@@ -399,16 +399,21 @@ def report(conn: sqlite3.Connection, *, kb_ids: Iterable[int] | None = None) -> 
             ids = [-1]
         where = f" WHERE kb_id IN ({','.join('?' for _ in ids)})"
         params = ids
-    items = [_row_dict(r) for r in conn.execute("SELECT * FROM pair_review_items" + where, params)]
-    counts = _verdict_counts(conn, [int(i["id"]) for i in items])
-    labels = {int(i["id"]): consensus(counts.get(int(i["id"]), {})) for i in items}
-    labeled = [i for i in items if labels[int(i["id"])] is not None]
+    all_items = [_row_dict(r) for r in conn.execute("SELECT * FROM pair_review_items" + where, params)]
+    counts = _verdict_counts(conn, [int(i["id"]) for i in all_items])
+    labels = {int(i["id"]): consensus(counts.get(int(i["id"]), {})) for i in all_items}
 
     by_reason: Counter[str] = Counter()
-    for it in items:
+    for it in all_items:
         by_reason.update(json.loads(it["reasons"]))
 
-    item_ids = [int(i["id"]) for i in items]
+    # The items of the alias correction (duplicate judgements) are no Jev shadow pairs: they stay out of the Jev gate numbers.
+    alias_items = [i for i in all_items if ALIAS_COLLISION_REASON in json.loads(i["reasons"])]
+    alias_ids = {int(i["id"]) for i in alias_items}
+    items = [i for i in all_items if int(i["id"]) not in alias_ids]
+    labeled = [i for i in items if labels[int(i["id"])] is not None]
+
+    item_ids = [int(i["id"]) for i in all_items]
     verdict_rows = []
     if item_ids:
         verdict_rows = conn.execute(
@@ -443,6 +448,7 @@ def report(conn: sqlite3.Connection, *, kb_ids: Iterable[int] | None = None) -> 
         anchoring[name] = {"verdicts": len(rows), "agree_with_prelabel": agree, "rate": round(agree / len(rows), 4) if rows else None}
 
     positives = sum(1 for i in labeled if labels[int(i["id"])] == "same")
+    alias_labeled = [i for i in alias_items if labels[int(i["id"])] is not None]
     return {
         "rule_version": SAME_ENTITY_RULE_VERSION,
         "consensus_rule": {"min_verdicts": CONSENSUS_MIN_DECISIVE_VERDICTS, "share": round(CONSENSUS_SHARE, 4), "unsure_counts": False},
@@ -459,6 +465,11 @@ def report(conn: sqlite3.Connection, *, kb_ids: Iterable[int] | None = None) -> 
             "accounts": len({int(r[1]) for r in verdict_rows}),
             "by_verdict": dict(sorted(Counter(r[2] for r in verdict_rows).items())),
             "blind": sum(1 for r in verdict_rows if int(r[3])),
+        },
+        "alias_collision": {
+            "total": len(alias_items),
+            "with_consensus": len(alias_labeled),
+            "positives": sum(1 for i in alias_labeled if labels[int(i["id"])] == "same"),
         },
         "jev_by_model": jev_by_model,
         "judge": _confusion([Outcome(i["outcome"] == "judge_same", labels[int(i["id"])] == "same") for i in judged]),

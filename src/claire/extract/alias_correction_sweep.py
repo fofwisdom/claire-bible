@@ -127,28 +127,36 @@ def _route_of(case: dict[str, Any]) -> dict[str, Any]:
     return route if isinstance(route, dict) else {}
 
 
+def _apply_is_correct(case: dict[str, Any], verdict: dict[str, Any], expected: str, target: Any) -> bool:
+    if verdict["action"] == expected:
+        return expected != "move_alias" or verdict["target_entity_id"] == target
+    # A move of a name collision only removes the alias from X (Y has it as its name), so a removal has the same effect.
+    return case["proposal"] == engine.PROPOSAL_MOVE and case["case_class"] == "name_collision" and expected == "move_alias" and verdict["action"] == "remove_alias"
+
+
 def labels(conn: sqlite3.Connection) -> list[Label]:
-    """Each label of the classes ``remove`` and ``move``, the oldest first. The model of a label is the model of the answer that gave the proposal."""
-    cases = [c for c in store.list_cases(conn) if c["proposal"] in store.ACTION_CLASSES]
+    """Each label of the classes ``remove`` and ``move``, the oldest first. The model of a label is the model of the answer that gave the proposal. Four queries for all cases."""
+    cases = store.list_cases(conn, proposals=store.ACTION_CLASSES)
+    models = store.latest_ok_models(conn)
+    verdicts = store.verdicts_by_case(conn, proposals=store.ACTION_CLASSES)
+    autos = store.actions_by_case(conn, actor=AUTO_ACTOR)
     out: list[Label] = []
     for case in cases:
-        query = engine.latest_ok_query(conn, case["id"])
-        if query is None or not query.get("model"):
+        model_name = models.get(case["id"])
+        if not model_name:
             continue
-        model = str(query["model"])
+        model = str(model_name)
         cls = case["proposal"]
         expected = _EXPECTED_ACTION[(cls, bool(case["alias_present"]))]
         target = _route_of(case).get("target_entity_id")
-        actions = store.actions_of_case(conn, case["id"])
-        auto_actions = [a for a in actions if a["actor"] == AUTO_ACTOR]
+        auto_actions = autos.get(case["id"], [])
 
         def add(correct: bool, at: float, kind: str) -> None:
             out.append(Label(case["id"], case["kb_id"], cls, model, correct, float(at), kind))
 
-        for v in store.verdicts_of_case(conn, case["id"]):
+        for v in verdicts.get(case["id"], []):
             if v["verdict"] == "apply":
-                right = v["action"] == expected and (expected != "move_alias" or v["target_entity_id"] == target)
-                add(right, v["updated_at"], "apply")
+                add(_apply_is_correct(case, v, expected, target), v["updated_at"], "apply")
             elif v["verdict"] == "reject":
                 add(False, v["updated_at"], "reject")
             elif v["verdict"] == "confirm" and auto_actions:
@@ -170,15 +178,15 @@ def streak_of(items: Iterable[Label]) -> int:
     return n
 
 
-def streak(conn: sqlite3.Connection, action_class: str, model: str = engine.MODEL) -> int:
-    """The streak of one action class and model (Section 10.3). A wrong label sets it to 0; a new model starts a new streak."""
+def streak(conn: sqlite3.Connection, action_class: str, model: str = engine.MODEL, *, items: list[Label] | None = None) -> int:
+    """The streak of one action class and model (Section 10.3). A wrong label sets it to 0; a new model starts a new streak. ``items``: labels that the caller read already (else they are read now)."""
     if action_class not in store.ACTION_CLASSES:
         raise ValueError(f"unknown action class: {action_class!r}")
-    return streak_of(label for label in labels(conn) if label.action_class == action_class and label.model == model)
+    return streak_of(label for label in (labels(conn) if items is None else items) if label.action_class == action_class and label.model == model)
 
 
-def auto_decision(conn: sqlite3.Connection, settings: dict[str, Any], action_class: str, *, model: str, applied_in_run: int, circuit_open: bool) -> tuple[bool, str]:
-    """Section 10: may the sweep apply this action class now? Return (allowed, reason). The reasons: ``auto``, ``role_propose``, ``circuit_open``, ``no_run_cap``, ``run_cap_reached``, ``streak_short``."""
+def auto_decision(conn: sqlite3.Connection, settings: dict[str, Any], action_class: str, *, model: str, applied_in_run: int, circuit_open: bool, items: list[Label] | None = None) -> tuple[bool, str]:
+    """Section 10: may the sweep apply this action class now? Return (allowed, reason). The reasons: ``auto``, ``role_propose``, ``circuit_open``, ``no_run_cap``, ``run_cap_reached``, ``streak_short``. ``items``: as ``streak``."""
     if settings.get(f"{store.SETTINGS_PREFIX}role.{action_class}") != "auto":
         return False, "role_propose"
     if circuit_open:
@@ -189,7 +197,7 @@ def auto_decision(conn: sqlite3.Connection, settings: dict[str, Any], action_cla
     if applied_in_run >= int(cap):
         return False, "run_cap_reached"
     required = settings.get(f"{store.SETTINGS_PREFIX}required_streak.{action_class}")
-    if required is None or streak(conn, action_class, model) < int(required):
+    if required is None or streak(conn, action_class, model, items=items) < int(required):
         return False, "streak_short"
     return True, "auto"
 
@@ -208,18 +216,23 @@ def _latest_source_document(conn: sqlite3.Connection, kb_id: int, ent: Any) -> s
     return str(row[0]) if row is not None else None
 
 
-def make_duplicate_item(conn: sqlite3.Connection, case: dict[str, Any], other_id: str) -> int | None:
-    """Insert the entity pair review item of a ``duplicate`` proposal (reason ``alias_collision``). The item needs a document: the latest source document of X (by ``fetched_at``). None when X has no stored source document or an entity is missing. No merge. No commit."""
+# The marker in ``snapshot.route.duplicate_item`` of a duplicate case whose X has no stored source document: the next sweep tries again.
+DUPLICATE_NO_DOCUMENT = "no_document"
+DUPLICATE_ENTITY_MISSING = "entity_missing"
+
+
+def make_duplicate_item(conn: sqlite3.Connection, case: dict[str, Any], other_id: str) -> int | str:
+    """Insert the entity pair review item of a ``duplicate`` proposal (reason ``alias_collision``) and return its ID. The item needs a document: the latest source document of X (by ``fetched_at``). Return ``no_document`` when X has no stored source document, ``entity_missing`` when an entity is missing. No merge. No commit."""
     kb_id = int(case["kb_id"])
     x = dbm.get_entity(conn, case["entity_id"], kb_id=kb_id)
     y = dbm.get_entity(conn, other_id, kb_id=kb_id)
     if x is None or y is None:
-        return None
+        return DUPLICATE_ENTITY_MISSING
     document_id = _latest_source_document(conn, kb_id, x)
     if document_id is None:
-        log.warning("alias correction: case %s has no stored source document of entity %s; no pair review item is made", case["id"], x.id)
-        return None
-    return pair_review.insert_alias_collision_item(conn, kb_id=kb_id, case_id=case["id"], document_id=document_id, decided_at=float(case["created_at"]), holder=x, other=y)
+        return DUPLICATE_NO_DOCUMENT
+    item_id = pair_review.insert_alias_collision_item(conn, kb_id=kb_id, case_id=case["id"], document_id=document_id, decided_at=float(case["created_at"]), holder=x, other=y)
+    return DUPLICATE_ENTITY_MISSING if item_id is None else item_id
 
 
 def duplicate_judgement(conn: sqlite3.Connection, case_id: int) -> dict[str, Any] | None:
@@ -247,6 +260,7 @@ class SweepResult:
     errors: int = 0
     auto_applied: int = 0
     auto_verify_failed: int = 0
+    changed_meanwhile: int = 0
     no_key: bool = False
     circuit_open: bool = False
     limit_reached: bool = False
@@ -259,7 +273,7 @@ class SweepResult:
             "sweep_id": self.sweep_id, "trigger": self.trigger, "kb_scope": self.kb_scope, "kb_ids": self.kb_ids,
             "detected": self.detected, "stale": self.stale, "cases_asked": self.cases_asked, "requests": self.requests,
             "input_tokens": self.input_tokens, "errors": self.errors, "auto_applied": self.auto_applied, "auto_verify_failed": self.auto_verify_failed,
-            "no_key": self.no_key, "circuit_open": self.circuit_open, "limit_reached": self.limit_reached,
+            "changed_meanwhile": self.changed_meanwhile, "no_key": self.no_key, "circuit_open": self.circuit_open, "limit_reached": self.limit_reached,
             "proposals": dict(sorted(self.proposals.items())), "engine_status": dict(sorted(self.statuses.items())), "duplicate_items": self.duplicate_items,
         }
 
@@ -279,6 +293,47 @@ class _Sweep:
         self.embedding_for = embedding_for
         self.circuit = circuit
         self.limiter = limiter
+        # The labels of this sweep: read once, read again after each automatic action.
+        self._labels: list[Label] | None = None
+
+    def _current_labels(self) -> list[Label]:
+        if self._labels is None:
+            self._labels = labels(self.conn)
+        return self._labels
+
+    def _set_status(self, case: dict[str, Any], status: str, *, proposal: str | None = None) -> bool:
+        """Set the status only while it is the status that the sweep read (a person can decide the case on another connection during a request). False: the case changed in the meantime; the caller skips its other writes. No commit."""
+        if store.set_case_status(self.conn, case["id"], status, proposal=proposal, expect=case["status"]):
+            return True
+        self.result.changed_meanwhile += 1
+        log.info("alias correction: case %s changed during the sweep; the sweep keeps the new status", case["id"])
+        return False
+
+    def _duplicate_item(self, case: dict[str, Any], route: dict[str, Any], other_id: str) -> None:
+        """Make the pair review item of a duplicate proposal and write the outcome to ``route["duplicate_item"]``: the item ID, or ``no_document`` (the next sweep tries again). No commit."""
+        outcome = make_duplicate_item(self.conn, case, other_id)
+        if isinstance(outcome, int):
+            route["duplicate_item"] = outcome
+            self.result.duplicate_items.append(outcome)
+        elif outcome == DUPLICATE_NO_DOCUMENT:
+            if route.get("duplicate_item") != DUPLICATE_NO_DOCUMENT:
+                log.warning("alias correction: case %s has no stored source document of entity %s; no pair review item is made; the next sweeps try again", case["id"], case["entity_id"])
+            route["duplicate_item"] = DUPLICATE_NO_DOCUMENT
+        else:
+            log.info("alias correction: case %s: no pair review item (%s)", case["id"], outcome)
+
+    def _retry_duplicate(self, case: dict[str, Any]) -> None:
+        """A duplicate case that waits for a source document of X: try the pair review item again."""
+        snapshot = dict(case["snapshot"])
+        route = dict(snapshot["route"])
+        target = route.get("target_entity_id")
+        if not target:
+            return
+        self._duplicate_item(case, route, str(target))
+        if route.get("duplicate_item") != DUPLICATE_NO_DOCUMENT:
+            snapshot["route"] = route
+            store.set_case_snapshot(self.conn, case["id"], snapshot)
+        self.conn.commit()
 
     def run_kb(self, kb_id: int) -> None:
         queue = [c["id"] for c in reversed(store.list_cases(self.conn, kb_ids=[kb_id], open_only=True))]
@@ -290,13 +345,17 @@ class _Sweep:
             if case is None or not store.is_open_status(case["status"]):
                 continue
             if engine.is_stale(self.conn, case):
-                store.set_case_status(self.conn, case["id"], "stale")
+                changed = self._set_status(case, "stale")
                 self.conn.commit()
+                if not changed:
+                    continue
                 self.result.stale += 1
                 # Section 7: Detect makes a new case for the changed entity; this sweep asks it too.
                 queue.extend(ac.detect(self.conn, kb_id, [case["entity_id"]]).created)
                 continue
             if case["status"] == "proposed":
+                if _route_of(case).get("duplicate_item") == DUPLICATE_NO_DOCUMENT:
+                    self._retry_duplicate(case)
                 continue
             if case["status"] == "asked":
                 self._route_again(case, applied)
@@ -329,17 +388,20 @@ class _Sweep:
             built = engine.build_case(self.conn, case, data_dir=self.data_dir)
         except engine.BuildError as exc:
             log.info("alias correction: case %s is stale: %s", case["id"], exc)
-            store.set_case_status(self.conn, case["id"], "stale")
+            changed = self._set_status(case, "stale")
             self.conn.commit()
-            self.result.stale += 1
+            if changed:
+                self.result.stale += 1
             return
         store.set_case_build(self.conn, case["id"], snapshot=built.snapshot, evidence=built.evidence, rule_version=SAME_ENTITY_RULE_VERSION)
         case = dict(case, snapshot=built.snapshot, evidence=built.evidence)
         if built.too_many_others:
             # Section 8.1: more than 8 others make the case unsure without a request.
-            snapshot = dict(built.snapshot, route={"proposal": engine.PROPOSAL_UNSURE, "target_entity_id": None, "rule": "too_many_others"})
-            store.set_case_snapshot(self.conn, case["id"], snapshot)
-            store.set_case_status(self.conn, case["id"], "proposed", proposal=engine.PROPOSAL_UNSURE)
+            if not self._set_status(case, "proposed", proposal=engine.PROPOSAL_UNSURE):
+                self.conn.rollback()
+                return
+            r = engine.Route(engine.PROPOSAL_UNSURE, rule=0, thresholds_set=engine.thresholds_are_set(self.settings), reason=engine.ROUTE_REASON_TOO_MANY_OTHERS)
+            store.set_case_snapshot(self.conn, case["id"], dict(built.snapshot, route=r.to_dict()))
             self.conn.commit()
             self.result.proposals[engine.PROPOSAL_UNSURE] += 1
             return
@@ -362,31 +424,32 @@ class _Sweep:
         self._finish(case, engine.route(case, res.answers, request.other_keys, self.settings), res.model, applied)
 
     def _engine_error(self, case: dict[str, Any], kind: str) -> None:
-        store.set_case_status(self.conn, case["id"], f"{store.ENGINE_ERROR_PREFIX}{kind}")
+        # The query row of the request stays also when the case changed in the meantime.
+        self._set_status(case, f"{store.ENGINE_ERROR_PREFIX}{kind}")
         self.conn.commit()
         self.result.errors += 1
 
     def _finish(self, case: dict[str, Any], r: engine.Route, model: str, applied: Counter[str]) -> None:
-        """Store the route and set the status. ``keep`` closes the case; ``duplicate`` makes a pair review item; ``remove`` and ``move`` can be applied by the role ``auto``."""
-        snapshot = dict(case["snapshot"]) if isinstance(case.get("snapshot"), dict) else {}
-        snapshot["route"] = r.to_dict()
-        store.set_case_snapshot(self.conn, case["id"], snapshot)
+        """Store the route and set the status. ``keep`` closes the case; ``duplicate`` makes a pair review item; ``remove`` and ``move`` can be applied by the role ``auto``. When a person decided the case during the request, nothing of this is done."""
         if not r.thresholds_set:
             status = "asked"
         elif r.proposal in (engine.PROPOSAL_KEEP, engine.PROPOSAL_KEEP_AMBIGUOUS):
             status = "kept"
         else:
             status = "proposed"
-        store.set_case_status(self.conn, case["id"], status, proposal=r.proposal)
+        if not self._set_status(case, status, proposal=r.proposal):
+            self.conn.commit()
+            return
+        snapshot = dict(case["snapshot"]) if isinstance(case.get("snapshot"), dict) else {}
+        snapshot["route"] = r.to_dict()
         if r.proposal == engine.PROPOSAL_DUPLICATE and r.target_entity_id:
-            item_id = make_duplicate_item(self.conn, case, r.target_entity_id)
-            if item_id is not None:
-                self.result.duplicate_items.append(item_id)
+            self._duplicate_item(case, snapshot["route"], r.target_entity_id)
+        store.set_case_snapshot(self.conn, case["id"], snapshot)
         self.conn.commit()
         self.result.proposals[r.proposal] += 1
         if r.proposal not in store.ACTION_CLASSES or not r.thresholds_set:
             return
-        allowed, reason = auto_decision(self.conn, self.settings, r.proposal, model=model, applied_in_run=applied[r.proposal], circuit_open=self.circuit.is_open())
+        allowed, reason = auto_decision(self.conn, self.settings, r.proposal, model=model, applied_in_run=applied[r.proposal], circuit_open=self.circuit.is_open(), items=self._current_labels())
         if not allowed:
             log.debug("alias correction: case %s stays a proposal (%s)", case["id"], reason)
             return
@@ -396,6 +459,8 @@ class _Sweep:
         except ac.AliasCorrectionError as exc:
             log.info("alias correction: automatic %s of case %s did not run (%s); the case stays a proposal", r.proposal, case["id"], exc.code)
             return
+        # An automatic action (and a rollback by verify) changes the labels.
+        self._labels = None
         if res.status == "applied":
             applied[r.proposal] += 1
             self.result.auto_applied += 1
@@ -458,14 +523,15 @@ def run_sweep(
 
 
 def sweep_due(conn: sqlite3.Connection, *, now: float | None = None) -> tuple[bool, str]:
-    """Section 12.4: is a scheduled sweep due? Return (due, reason). Due when ``sweep_enabled`` is on and the last sweep started more than ``sweep_interval_hours`` ago (or there is no sweep)."""
+    """Section 12.4: is a scheduled sweep due? Return (due, reason). Due when ``sweep_enabled`` is on and the last sweep of all knowledge bases started more than ``sweep_interval_hours`` ago (or there is no sweep)."""
     settings = store.read_settings(conn)
     if not settings[store.KEY_SWEEP_ENABLED]:
         return False, "sweep_disabled"
     hours = settings[store.KEY_SWEEP_INTERVAL_HOURS]
     if hours is None:
         return False, "no_interval"
-    last = store.last_sweep(conn)
+    # A sweep of some knowledge bases only does not push back the scheduled sweep of all knowledge bases.
+    last = store.last_sweep(conn, kb_scope="all")
     ts = time.time() if now is None else float(now)
     if last is not None and ts - float(last["started_at"]) < float(hours) * 3600.0:
         return False, "not_due"

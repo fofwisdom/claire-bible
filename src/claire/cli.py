@@ -2026,6 +2026,9 @@ def cmd_pair_review(args) -> int:
             print(f"Entity pair review (rule {rep['rule_version']}): {items['total']} items, {items['with_consensus']} with a consensus "
                   f"({items['positives']} same), {items['with_prelabel']} with a pre-label.")
             print(f"  verdicts: {verdicts['total']} from {verdicts['accounts']} accounts ({verdicts['blind']} blind).")
+            alias = rep["alias_collision"]
+            if alias["total"]:
+                print(f"  alias correction duplicate judgements (not in the numbers of Jev): {alias['total']} items, {alias['with_consensus']} with a consensus ({alias['positives']} same).")
             for model, data in rep["jev_by_model"].items():
                 print(f"  Jev {model}: {data['labeled_pairs']} labeled pairs, {data['positives']} same, latency p95 {data['latency_ms_p95']} ms")
                 for t, c in data["thresholds"].items():
@@ -2091,6 +2094,8 @@ def _print_alias_correction_sweep(out: dict[str, Any], prefix: str = "") -> None
     print(f"{prefix}  proposals: {proposals}", flush=True)
     if out["duplicate_items"]:
         print(f"{prefix}  entity pair review items for duplicate judgements: {len(out['duplicate_items'])}", flush=True)
+    if out.get("changed_meanwhile"):
+        print(f"{prefix}  cases that a person decided during the sweep (the sweep kept their decision): {out['changed_meanwhile']}", flush=True)
     if out["auto_verify_failed"]:
         print(f"{prefix}  automatic corrections that the verify step rolled back: {out['auto_verify_failed']}", flush=True)
     if out["no_key"]:
@@ -2124,7 +2129,11 @@ def _scheduled_alias_correction_sweep(settings: Any) -> dict[str, Any] | None:
     """Section 12.4 of ALIAS_CORRECTION_DESIGN.md: one sweep of all knowledge bases when ``sweep_enabled`` is on and the last sweep is older than ``sweep_interval_hours``. Return the sweep result, or None when no sweep is due. The caller catches each error."""
     from .extract import alias_correction_sweep as acs
 
-    conn = dbm.connect(settings.db_file)
+    db_file = Path(settings.db_file)
+    if not db_file.exists():
+        return None
+    # An existing database only: the hook does not make the file or change the journal mode in each cycle.
+    conn = dbm.connect_existing(db_file)
     try:
         due, _reason = acs.sweep_due(conn)
         if not due:
@@ -2186,6 +2195,8 @@ def cmd_alias_correction(args) -> int:
 
             if not args.all and theme is None:
                 return _fail("Give -t KB or --all.")
+            if args.limit is not None and args.limit < 1:
+                return _fail("--limit must be 1 or more.")
             res = acs.run_sweep(
                 conn, trigger="cli", kb_ids=None if args.all or theme is None else [int(theme.id)], api_key=_alias_correction_server_key(), limit=args.limit,
                 data_dir=getattr(s, "data_dir", None), embedding_for=lambda kb_id: _alias_correction_provider(s, conn, kb_id),

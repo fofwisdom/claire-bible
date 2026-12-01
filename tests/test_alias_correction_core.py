@@ -240,6 +240,23 @@ def test_verify_accepts_a_move_when_the_target_already_shares_the_alias(conn: sq
     assert _entity(conn, broadcom.id).aliases == [] and _entity(conn, vcf.id).aliases == ["VCF"]
 
 
+def test_verify_accepts_a_move_when_the_old_shared_alias_of_the_target_becomes_a_version_alias(conn: sqlite3.Connection) -> None:
+    broadcom = _put(conn, "Broadcom", "Org", ["VCF 9.0"])
+    vcf = _put(conn, "VMware Cloud Foundation", "Tool", ["VCF 9.0"])
+    case_id = ac.detect(conn, 0, [broadcom.id]).created[0]
+    case = _case_row(conn, case_id)
+    assert (case["entity_id"], case["case_class"], case["other_ids"]) == (broadcom.id, "shared_alias", [vcf.id])
+    lookup = ac._DbLookup(conn, 0)
+    before = ac._alias_suspect(_entity(conn, vcf.id), "vcf 9.0", lookup)
+    assert before is not None and before.case_class == "shared_alias"
+    res = ac.apply_case(conn, case_id, action="move", target_entity_id=vcf.id, actor=ACTOR, account_id=1)
+    # The move removes the other holder: the old suspect of the target shows as a version alias (9.0 is not in its name), with no new other entity.
+    after = ac._alias_suspect(_entity(conn, vcf.id), "vcf 9.0", lookup)
+    assert after is not None and after.case_class == "version_alias" and after.other_ids == ()
+    assert res.status == "applied" and res.verify_problems == []
+    assert _entity(conn, broadcom.id).aliases == [] and _entity(conn, vcf.id).aliases == ["VCF 9.0"]
+
+
 def test_the_rollback_of_a_move_keeps_an_alias_that_a_later_source_gave_to_the_target(conn: sqlite3.Connection) -> None:
     broadcom = _put(conn, "Broadcom", "Org", ["VCF"])
     vcf = _put(conn, "VMware Cloud Foundation", "Tool")
