@@ -31,7 +31,7 @@ def test_the_set_has_the_three_owner_templates_with_versions() -> None:
         template = rendition_template(template_id)
         assert template.id == template_id
         assert template.version.startswith(f"{template_id}-v")
-        assert "정식 명칭(이하 약어)" in template.build_instructions(images=None, merged=False, scale=1)
+        assert "정식 명칭 (이하 약어)" in template.build_instructions(images=None, merged=False, scale=1)
 
 
 def test_an_unknown_identifier_has_no_default() -> None:
