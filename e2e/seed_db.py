@@ -206,6 +206,10 @@ def seed(db_path: Path) -> None:
         # Specs of the federation admin and of the shared knowledge base pages (e2e/federation_admin.spec.js, e2e/kb_manage.spec.js, e2e/kb_contribute_dialogs.spec.js, e2e/admin_themes_kb.spec.js, e2e/kb_workspace.spec.js, e2e/kb_public_pages.spec.js, e2e/admin_limits.spec.js, e2e/support_bundles.spec.js, e2e/admin_plugins.spec.js, e2e/public_directory.spec.js, e2e/notifications.spec.js, e2e/ingest_extraction_mode.spec.js, e2e/provider_settings.spec.js, e2e/support_pipeline.spec.js, e2e/preferred_languages.spec.js, e2e/laboratory.spec.js, e2e/federation_client.spec.js, e2e/syndication_publish.spec.js): one token for each test.
         for name in ("fedadmin1", "fedadmin2", "fedadmin3", "fedadmin4", "fedadmin5", "fedadmin6", "fedadmin7", "fedadmin8", "kbmanage1", "kbmanage2", "kbmanage3", "kbmanage4", "kbmanage5", "kbdialog1", "kbdialog2", "admthemes1", "admthemes2", "kbwspace1", "kbwspace2", "kbwspace3", "kbwspace4", "kbpublic1", "kbpublic2", "admlimits1", "admlimits2", "bundlelinks", "adminplug1", "pubdirect1", "mcpgui001", "mcpgui002", "mcpclaude001", "mcpclaude002", "mcpchatgpt001", "mcpchatgpt002", "oauthwrite1", "notifybell1", "notifytab01", "notifypush1", "acctarea01", "acctarea02", "auditadm1", "purgedoc1", "ingestmode1", "ingestmode2", "renditions1", "provsettings1", "provsettings2", "pipeline01", "pipeline02", "languages01", "laboratory1", "laboratory2", "doclisthide1", "fillview1", "homeinteract", "syndpub001", "syndpub002"):
             conn.execute("INSERT OR REPLACE INTO auth_sessions(nonce, session_token, approved, created_at, expires_at, scope) VALUES (?,?,1,?,?,?)", (f"e2e-{name}-nonce", f"e2e-{name}-token-0123456789abc", 1700000000, 2500000000.0, "owner"))
+        # The log retention spec (e2e/log_retention.spec.js): one admin token, and one member account with its own token. The member is not public, thus the public pages do not show it.
+        conn.execute("INSERT OR REPLACE INTO auth_sessions(nonce, session_token, approved, created_at, expires_at, scope) VALUES (?,?,1,?,?,?)", ("e2e-logretadm1-nonce", "e2e-logretadm1-token-0123456789abc", 1700000000, 2500000000.0, "owner"))
+        member_cur = conn.execute("INSERT INTO accounts (public_id, username, role, status, display_name, profile_public, created_at, activated_at, updated_at) VALUES (?, 'e2e_logret_member', 'member', 'active', 'Log Retention Member', 0, ?, ?, ?)", ((1 << 57) + 9101, 1700000000.0, 1700000000.0, 1700000000.0))
+        conn.execute("INSERT OR REPLACE INTO auth_sessions(nonce, session_token, approved, created_at, expires_at, scope, account_id) VALUES (?,?,1,?,?,?,?)", ("e2e-logretmem1-nonce", "e2e-logretmem1-token-0123456789abc", 1700000000, 2500000000.0, "owner", member_cur.lastrowid))
         # Direct cookie authentication in E2E specs needs a current auth timestamp for step-up routes without /?t= exchange.
         import time
         conn.execute("UPDATE auth_sessions SET authenticated_at = ? WHERE approved = 1 AND authenticated_at IS NULL", (time.time(),))
@@ -283,6 +287,23 @@ def reset_plugin_folder() -> None:
     Path(folder).mkdir(parents=True, mode=0o755)
 
 
+def reset_log_folder() -> None:
+    """The log directory of the E2E server starts with three files in ``claire/`` (e2e/log_retention.spec.js): a dated file of 200 days ago, a dated file of 10 days ago, and a file without a date. The run of the log retention at the start of the server removes only the first one (the value of schema step v62 is 92)."""
+    import shutil
+    from datetime import datetime, timedelta, timezone
+
+    folder = os.environ.get("CLAIRE_LOG_DIR")
+    if not folder or Path(folder).name != "e2e-logs":
+        return
+    shutil.rmtree(folder, ignore_errors=True)
+    claire_dir = Path(folder) / "claire"
+    claire_dir.mkdir(parents=True, mode=0o755)
+    today = datetime.now(timezone.utc).date()
+    for days in (200, 10):
+        (claire_dir / f"e2e-retention.log.{(today - timedelta(days=days)).isoformat()}").write_text("old line\n", encoding="utf-8")
+    (claire_dir / "e2e-retention.log").write_text("current line\n", encoding="utf-8")
+
+
 # ---------------------------------------------------------------------------
 # States of e2e/idp_console.spec.js (a separate block: no other spec uses it).
 # The spec runs its own server on its own data folder and calls `seed_db.py idp-console <state>`.
@@ -313,4 +334,5 @@ if __name__ == "__main__":
         raise SystemExit(0)
     seed(target)
     reset_plugin_folder()
+    reset_log_folder()
     print(f"E2E test database seeded at {target}")

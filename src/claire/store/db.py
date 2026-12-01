@@ -27,7 +27,7 @@ T = TypeVar("T")
 DB_BUSY_TIMEOUT_MS = 30000
 DB_BUSY_TIMEOUT_SEC = 30.0
 
-SCHEMA_VERSION = 60
+SCHEMA_VERSION = 62
 SCHEMA_LINEAGE = "claire-bible/common"
 PAIR_REVIEW_BACKFILL_KEY = "pair_review_backfill_v38"
 RETIRED_SCHEMA_VERSIONS = frozenset({12})
@@ -1045,6 +1045,7 @@ def _migrate(conn: sqlite3.Connection) -> None:
     _migrate_v58_session_max_expires(conn)
     _migrate_v59_rendition_jobs(conn)
     _migrate_v60_authorized_mcp_clients(conn)
+    _migrate_v62_log_retention_days(conn)
     _migrate_v33_knowledge_federation_limits(conn)
     _migrate_judged_counts(conn)
     _purge_markdown_bodies(conn)
@@ -2422,6 +2423,18 @@ def _migrate_v23_object_content_digest(conn: sqlite3.Connection) -> None:
     """v23 (FEDERATION_REMOTE_READING_DESIGN.md Section 5.5 rule 5): ``federation_objects.content_digest`` is the digest of the summary and the share link that the followers got last. NULL for an object from before this version: the first comparison stores the digest and sends nothing (rule 7). Idempotent (A3)."""
     if _table_exists(conn, "federation_objects") and "content_digest" not in {row[1] for row in conn.execute("PRAGMA table_info(federation_objects)")}:
         conn.execute("ALTER TABLE federation_objects ADD COLUMN content_digest TEXT")
+
+
+def _migrate_v62_log_retention_days(conn: sqlite3.Connection) -> None:
+    """v62 (TIME_AND_LOG_UNIFICATION_DESIGN.md Section 3.8 "Retention (TD13)"): the server setting ``server_settings.log_retention_days`` gets the value 92 when the key is absent, thus the value is visible in the database. A stored value stays. Idempotent; it runs at each start."""
+    if not _table_exists(conn, "server_settings"):
+        return
+    from ..ops.log_retention import LOG_RETENTION_DAYS_INITIAL, LOG_RETENTION_DAYS_KEY
+
+    conn.execute(
+        "INSERT OR IGNORE INTO server_settings (key, value, updated_at, updated_by) VALUES (?, ?, ?, NULL)",
+        (LOG_RETENTION_DAYS_KEY, str(LOG_RETENTION_DAYS_INITIAL), time.time()),
+    )
 
 
 def _migrate_v60_authorized_mcp_clients(conn: sqlite3.Connection) -> None:

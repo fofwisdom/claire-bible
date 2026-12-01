@@ -7751,11 +7751,15 @@ def create_app(
         from .accounts_routes.rauthy_gate import run_rauthy_gate_reaper as _rauthy_gate_reaper
 
         rauthy_gate_task = asyncio.create_task(_rauthy_gate_reaper(s))
+        # The retention of the log files (TIME_AND_LOG_UNIFICATION_DESIGN.md Section 3.8 "Retention (TD13)"): at the start and one time each day.
+        from ..ops.log_retention import run_scheduler as _log_retention_scheduler
+
+        log_retention_task = asyncio.create_task(_log_retention_scheduler(s))
         try:
             async with mcp_app.router.lifespan_context(mcp_app):
                 yield
         finally:
-            for task in (backup_task, feed_task, media_cleanup_task, web_push_task, opinion_task, idp_status_task, rauthy_gate_task):
+            for task in (backup_task, feed_task, media_cleanup_task, web_push_task, opinion_task, idp_status_task, rauthy_gate_task, log_retention_task):
                 task.cancel()
                 try:
                     await task
