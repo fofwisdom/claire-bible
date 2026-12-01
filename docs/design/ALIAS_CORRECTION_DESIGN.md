@@ -1,6 +1,6 @@
 # Alias Correction (별칭 교정) and the Graph Maintenance Console
 
-- **Status**: Design. Not implemented. Owner decisions of 2026-12-01 are in Section 2. One item waits for the owner: Section 15.
+- **Status**: Design, in implementation (owner, 2026-12-01: "적재 시 진입 검사 적용하지요. 바로 구현하세요."). Owner decisions of 2026-12-01 are in Section 2. The admission check is Section 15.
 - **Date**: 2026-12-01 (first version `e14ae3fd` as `ALIAS_SELF_REPAIR_DESIGN.md`; this version applies the owner answers of the same day)
 - **Owner request**: "별칭 오염을 LLM이 셀프 힐링하여 시도하는 기능을 만들고자 합니다. Decisions API 참조하여 워크플로우 그래프 및 데이터 그래프 통해 설계해보세요." Then (Q1): "각 기능을 서버 관리자 콘솔에서 한 번에 볼 수 있도록 기능을 이동 및 통합하세요. 각 기능의 표현도 Claude가 새롭게 정의하세요."
 - **Basis**: commit `752a3ed4`. Production build `c2fd1fd6`. Graph bundle `gb_20261201_035907_a3699a67` (knowledge base 0: 3,376 entities, 4,380 aliases, 486 documents). Support bundle `sb_20261201_035854_6e1f5cce`. AI Studio documentation of the Decisions API, read on 2026-12-01 (`/docs/decisions-api`, `/docs/models/gemini-decision-1`, `/api-reference/decisions/create-decision.md`, `/docs/rate-limits`, `/docs/pricing`, `/docs/logs-policy`). TypeSafe AI documentation, read on 2026-12-01 (`docs.typesafe.ai/models`, `/api/system-one.md`, `/api/errors.md`, `typesafe.ai/legal/data-processing`). Installed SDK `google-genai` 3.6.1.
@@ -57,7 +57,7 @@ The abbreviation rule of the rendition templates (`'정식 명칭(이하 약어)
 | D3 | Source text windows to the Google API | Recommendation (a): yes, for all knowledge bases. | Section 8.1. |
 | D4 | Gate of automatic correction | "60건은 많아요. 10건으로 줄여서 시작하고 이후 늘려가며 데이터를 수집해서 재판단해야할 거 같아요. 이를 위해 서버 관리자가 웹 유저인터페이스에서 이 숫자를 조정할 수 있도록 합시다." | Section 10.3: the required streak, initial value 10, set by the server administrator in `/admin/graph`. |
 | D5 | Merge of duplicate nodes | Accepted: the first version judges only. | `duplicate` is a judgement and a pair review label. No merge operation (Section 9.4). Removal and move of an alias are applied with approval. |
-| D6 | Admission check at ingest | The owner asked for a review: value of a server batch request against Jev System One, under per-request billing. | Review in Section 4.3. The Ask step runs only in the server batch (sweep). The admission check waits for the owner (Section 15). |
+| D6 | Admission check at ingest | The owner asked for a review: value of a server batch request against Jev System One, under per-request billing. | Review in Section 4.3. The Ask step runs only in the server batch (sweep). Then (2026-12-01): "적재 시 진입 검사 적용하지요. 바로 구현하세요." The admission check is in Section 15. |
 | D7 | Engine for personal knowledge bases of members | (a): yes, with the server key, as the pre-label. | Section 8, Section 11.4. |
 
 ## 3. Terms (D1)
@@ -401,6 +401,7 @@ The refresh loop (`claire refresh-loop`, each `CB_REFRESH_INTERVAL` seconds) sta
 | AC4 | `/admin/graph` with the five cards and the link (Section 11.2); `heal_graph(dry_run=True)`; the routes of Section 12.2; the `/settings/kb` card; verdicts; notifications; graph bundle export. | Yes | With a verdict |
 | AC5 | Labels, streak, role `auto`, run cap, report (Section 10). | Yes | Automatic while the streak holds |
 | AC6 | Duplicate judgement into the entity pair review (Section 9.4). | Yes | No |
+| AC8 | Admission check at ingest (Section 15). | No | Prevention |
 | AC7 | Documents: `GLOSSARY.md` (Section 3 rows), `ACCOUNTS.md` and `API_HTTP_CONTRACT.md` (routes, `/admin/graph`), `EXTRACTION.md` §4 (exclusions), `GRAPH_BUNDLE_REVIEW.md` §6.2, `SCHEMA_VERSIONING.md`, `COMMANDS.md`, `IMPLEMENTATION_STATUS.md`; the text of `ws.purge.graph_repair` to "끊긴 참조 정리"; the printed text "Auto-Heal" and "Repair of the knowledge graph" of `claire doctor` and `claire audit` to "broken reference cleanup" (the flag `--heal` and the function `heal_graph` stay). | — | — |
 
 ## 14. Tests
@@ -418,11 +419,24 @@ Unit tests only for interfaces, I/O, and external calls:
 
 End-to-end (one Playwright spec through `scripts/e2e.sh`): the administrator opens `/admin/graph`, sets the thresholds and N, runs "지금 점검" with a fake engine on a shared knowledge base with a C1 pair, applies the case, sees the alias gone and the exclusion, rolls back, and sees the alias again; then "끊긴 참조 정리" check and run.
 
-## 15. Waits for the owner
+## 15. Admission check at ingest (D6, unit AC8)
 
-| # | Item | Agent recommendation |
-| :--- | :--- | :--- |
-| W1 | Admission check at ingest (D6). After the review of Section 4.3: the ingest step does not add an alias that is the name of another entity of the knowledge base (R1, R2); it makes a `name_collision` case instead. No model call, no request, no cost. | Yes, as unit AC8 after AC4. Without it each new document can bring the same kind of pollution, and the sweep only corrects after the fact. |
+Owner decision 2026-12-01: apply the admission check. Owner instruction of the same day: the project maintains its engine; the engine and each text that introduces or explains it (the `/about` pipeline, `/support/pipeline`, the catalog texts of the gates, the documents) are written again with respect for the intent of the earlier text.
+
+Rules [design]:
+
+1. **Collision.** At resolution time, an alias A (normalized) of an extracted entity is a collision for target X when A is the `norm_name` of another entity Y of the same knowledge base (`Y.id != X.id`). The extracted name itself is never a collision: a match by name comes first in Gate 1a.
+2. **Merge and create do not add a collision alias.** `_execute_reversible_merge` and the create step leave A out of the aliases of X. The decision record lists it in `rollback_payload.refused_aliases` (a list of `{"alias", "other_id"}`). The exclusions of Section 9.3 come first: an excluded alias goes to `rollback_payload.excluded_aliases` and never to `refused_aliases`.
+3. **Match.** Gate 1b does not match X through a collision alias of the new entity. (Gate 1a matches by the name or the existing aliases of X; that rule stays. An existing alias of X that is a collision is a C1 case of the sweep.)
+4. **Case.** After the ingest is complete (Detect, Section 7), each refused alias makes an open case of class `name_collision` with `alias_present = 0` (the alias is not on X) and `other_ids = [Y]`. One open case for each (`kb_id`, `entity_id`, `norm_alias`), as for the other cases.
+5. **Answers for an absent alias.** Route is the same. The effect of each proposal on an absent alias:
+   - `remove` and `move`: an exclusion (X, A) only; the aliases of X do not change. Action `exclude_alias`.
+   - `keep` and `keep_ambiguous`: proposal `admit`. A verdict `apply` adds A to X (action `admit_alias`; rollback removes it). `admit` has the role `propose` only (no `auto`).
+   - `duplicate`, `unsure`: as for a present alias.
+6. **No model call, no request, no cost at ingest.** The check reads `norm_name` with the index of `entities(norm_name, kb_id)`.
+7. **The document rollback stays correct.** A refused alias was never added, thus `added_aliases` does not have it and the rollback does not remove it.
+
+`alias_correction_cases` gets the column `alias_present` (1 for an alias on X, 0 for a refused alias). `alias_correction_actions.action` gets the values `exclude_alias` and `admit_alias`.
 
 ## 16. Rejected alternatives
 
