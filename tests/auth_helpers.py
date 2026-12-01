@@ -70,6 +70,7 @@ def issue_oauth_token(
     client_id: str | None = None,
     client_name: str = "Test OAuth Client",
     token: str | None = None,
+    resource: str | None = None,
     ttl_seconds: float = 3600.0,
 ) -> str:
     """Insert an active account-bound OAuth 2.1 access token into oauth_tokens."""
@@ -87,8 +88,21 @@ def issue_oauth_token(
         refresh_token = f"test_refresh_{secrets.token_urlsafe(24)}"
         family_id = f"fam_{secrets.token_urlsafe(12)}"
         conn.execute(
-            "INSERT INTO oauth_tokens (token, refresh_token, client_id, scope, granted_scope, token_family_id, account_id, created_at, expires_at, refresh_expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            (raw_token, refresh_token, cid, scope, scope, family_id, int(account_id), now, now + float(ttl_seconds), now + max(float(ttl_seconds), 86400.0)),
+            "INSERT INTO oauth_tokens (token, refresh_token, client_id, client_name, scope, granted_scope, resource, token_family_id, account_id, created_at, expires_at, refresh_expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                dbm.hash_oauth_secret(raw_token),
+                dbm.hash_oauth_secret(refresh_token),
+                cid,
+                client_name,
+                scope,
+                scope,
+                resource,
+                family_id,
+                int(account_id),
+                now,
+                now + float(ttl_seconds),
+                now + max(float(ttl_seconds), 86400.0),
+            ),
         )
         conn.commit()
         return raw_token

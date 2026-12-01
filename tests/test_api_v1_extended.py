@@ -185,10 +185,14 @@ def ext_world(tmp_path: Path) -> Iterator[_ExtWorld]:
     alice_oauth_readonly = issue_oauth_token(s, account_id=alice_id, scope="readonly", client_id="reader-client-1")
     bob_oauth_write = issue_oauth_token(s, account_id=bob_id, scope="write", client_id="agent-client-2")
 
+    from claire.api import oauth
+
     fake_svc = _FakeIngestService(s)
     fake_pool = _FakeServicePool(fake_svc)
     v1_routes = build_v1_routes(s, service=fake_svc, theme_manager=mgr, service_pool=fake_pool)
-    inner = Starlette(routes=v1_routes, exception_handlers=v1_exception_handlers())
+    grant_routes = [route for route in oauth.build_oauth_routes() if route.path == "/api/v1/me/oauth/grants"]
+    inner = Starlette(routes=[*v1_routes, *grant_routes], exception_handlers=v1_exception_handlers())
+    inner.state.runtime_config = security.WebRuntimeConfig.from_settings(s)
     wrapped = security.wrap_web_app(inner, s, theme_manager=mgr)
     client = TestClient(wrapped, base_url="http://127.0.0.1:8765")
     yield _ExtWorld(
@@ -528,10 +532,13 @@ def test_oauth_grants_support_bundles_and_full_openapi_parity(ext_world: _ExtWor
     srv_bid = r_srv_bundle.json()["bundle"]["bundle_id"]
     assert ext_world.client.delete(f"/api/v1/support/bundles/{srv_bid}", headers=_cookie(ext_world.admin_session)).status_code == 200
 
-    # Retired Claire OAuth grants route returns 404.
+    # Built-in OAuth grants route lists Alice's grants and revokes them on DELETE.
     ext_world.client.cookies.clear()
-    assert ext_world.client.get("/api/v1/me/oauth/grants", headers=_cookie(ext_world.alice_session)).status_code == 404
-    assert ext_world.client.delete("/api/v1/me/oauth/grants?all=1", headers=_cookie(ext_world.alice_session)).status_code == 404
+    r_grants = ext_world.client.get("/api/v1/me/oauth/grants", headers=_cookie(ext_world.alice_session))
+    assert r_grants.status_code == 200
+    assert {g["client_id"] for g in r_grants.json()["grants"]} == {"agent-client-1", "reader-client-1"}
+    assert ext_world.client.delete("/api/v1/me/oauth/grants?all=1", headers=_cookie(ext_world.alice_session)).status_code == 200
+    assert ext_world.client.get("/api/v1/me/oauth/grants", headers=_cookie(ext_world.alice_session)).json() == {"grants": []}
 
     # Verify full OpenAPI 3.1 parity across all API-1/2/3 routes + system PyYAML validity.
     spec = generate_v1_openapi_spec()

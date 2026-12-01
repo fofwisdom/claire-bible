@@ -255,6 +255,6 @@ def test_oauth_device_code_and_bundle_exclusions(tmp_path: Path) -> None:
 
         default_counts = dbm.counts(conn)
         assert "oauth_tokens" not in default_counts
-        assert {"oauth_clients", "oauth_tokens", "oauth_codes", "oauth_auth_requests"} <= graph_bundle._EXCLUDED_TABLES
+        assert {"oauth_clients", "oauth_tokens", "oauth_codes", "oauth_auth_requests", "oauth_pending_requests", "oauth_device_codes", "auth_sessions"} <= graph_bundle._EXCLUDED_TABLES
     finally:
         conn.close()

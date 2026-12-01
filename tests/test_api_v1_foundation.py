@@ -191,8 +191,8 @@ def test_openapi_3_1_generation_parity_and_system_pyyaml_validity() -> None:
     assert "/mcp" in spec["info"]["description"]
 
     schemes = spec["components"]["securitySchemes"]
-    assert set(schemes.keys()) == {"BearerAuth", "SessionCookie"}
-    assert schemes["BearerAuth"]["bearerFormat"] == "JWT"
+    assert set(schemes.keys()) == {"OAuth2", "BearerAuth", "SessionCookie"}
+    assert "bearerFormat" not in schemes["BearerAuth"]
 
     untagged = 0
     retired_params_found: list[str] = []

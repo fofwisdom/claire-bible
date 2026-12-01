@@ -88,16 +88,16 @@ def test_v39_to_v40_migration_backfills_existing_oauth_tokens(tmp_path: Path) ->
         assert int(conn.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()[0]) == dbm.SCHEMA_VERSION
         code_cols = {r["name"] for r in conn.execute("PRAGMA table_info(oauth_codes)").fetchall()}
         assert "granted_scope" in code_cols
-        code_row = conn.execute("SELECT granted_scope FROM oauth_codes WHERE code='legacy_code_1'").fetchone()
-        assert code_row is not None
-        assert code_row["granted_scope"] == "readonly"
+        # v64 deletes pre-cutover unhashed authorization codes.
+        assert conn.execute("SELECT granted_scope FROM oauth_codes WHERE code='legacy_code_1'").fetchone() is None
 
         tok_cols = {r["name"] for r in conn.execute("PRAGMA table_info(oauth_tokens)").fetchall()}
         assert {"granted_scope", "token_family_id", "refresh_expires_at", "rotated_at", "revoked_at", "last_used_at"} <= tok_cols
-        row = conn.execute("SELECT granted_scope, token_family_id FROM oauth_tokens WHERE token='legacy_access_token_value_123456'").fetchone()
+        row = conn.execute("SELECT granted_scope, token_family_id, revoked_at FROM oauth_tokens WHERE token='legacy_access_token_value_123456'").fetchone()
         assert row is not None
         assert row["granted_scope"] == "readonly"
         assert row["token_family_id"]
+        assert row["revoked_at"] is not None
 
         tables = {r["name"] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
         assert {"oauth_pending_requests", "oauth_device_codes"} <= tables

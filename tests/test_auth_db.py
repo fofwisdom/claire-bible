@@ -574,7 +574,7 @@ def test_oidc_state_save_and_consume(conn):
     adb.save_oidc_state(
         conn,
         key="key3",
-        provider_id="github",
+        provider_id="keycloak",
         state="state_ok",
         nonce="nonce_ok",
         code_verifier="verifier_ok",
@@ -584,7 +584,7 @@ def test_oidc_state_save_and_consume(conn):
     )
     rec = adb.consume_oidc_state(conn, key="key3", state="state_ok", now=T0)
     assert rec.key == "key3"
-    assert rec.provider_id == "github"
+    assert rec.provider_id == "keycloak"
     assert rec.purpose == "signup"
     assert rec.invitation_id == 7
     assert rec.account_id is None
@@ -596,60 +596,60 @@ def test_oidc_state_save_and_consume(conn):
 
 def test_account_identities_linking_and_unlinking(conn):
     # Link first identity
-    adb.link_account_identity(conn, iss="https://accounts.google.com", sub="sub-100", account_id=1, provider_id="google", now=T0, created_account=False)
+    adb.link_account_identity(conn, iss="https://idp1.example", sub="sub-100", account_id=1, provider_id="idp1", now=T0, created_account=False)
 
     # Duplicate link fails
     with pytest.raises(adb.IdentityAlreadyLinkedError):
-        adb.link_account_identity(conn, iss="https://accounts.google.com", sub="sub-100", account_id=2, provider_id="google", now=T0, created_account=False)
+        adb.link_account_identity(conn, iss="https://idp1.example", sub="sub-100", account_id=2, provider_id="idp1", now=T0, created_account=False)
 
     # Query identity
-    found = adb.find_account_identity(conn, iss="https://accounts.google.com", sub="sub-100")
+    found = adb.find_account_identity(conn, iss="https://idp1.example", sub="sub-100")
     assert found is not None
     assert found.account_id == 1
-    assert found.provider_id == "google"
+    assert found.provider_id == "idp1"
     assert found.last_login_at is None
 
     # Record login
-    adb.record_identity_login(conn, iss="https://accounts.google.com", sub="sub-100", now=T0 + 100)
-    found = adb.find_account_identity(conn, iss="https://accounts.google.com", sub="sub-100")
+    adb.record_identity_login(conn, iss="https://idp1.example", sub="sub-100", now=T0 + 100)
+    found = adb.find_account_identity(conn, iss="https://idp1.example", sub="sub-100")
     assert found.last_login_at == T0 + 100
 
     # Unlink safety: cannot unlink if only credential (no password and only 1 identity)
     with pytest.raises(adb.IdentityUnlinkForbiddenError):
-        adb.unlink_account_identity(conn, account_id=1, provider_id="google", iss="https://accounts.google.com", sub="sub-100")
+        adb.unlink_account_identity(conn, account_id=1, provider_id="idp1", iss="https://idp1.example", sub="sub-100")
 
     # Link a second identity
-    adb.link_account_identity(conn, iss="https://github.com", sub="99999", account_id=1, provider_id="github", now=T0, created_account=False)
+    adb.link_account_identity(conn, iss="https://idp2.example", sub="99999", account_id=1, provider_id="idp2", now=T0, created_account=False)
     identities = adb.list_account_identities(conn, account_id=1)
     assert len(identities) == 2
 
-    # Now unlinking google succeeds because github remains
-    ok = adb.unlink_account_identity(conn, account_id=1, provider_id="google", iss="https://accounts.google.com", sub="sub-100")
+    # Now unlinking idp1 succeeds because idp2 remains
+    ok = adb.unlink_account_identity(conn, account_id=1, provider_id="idp1", iss="https://idp1.example", sub="sub-100")
     assert ok is True
-    assert adb.find_account_identity(conn, iss="https://accounts.google.com", sub="sub-100") is None
+    assert adb.find_account_identity(conn, iss="https://idp1.example", sub="sub-100") is None
 
 
 def test_idp_providers_load_and_save(tmp_path, monkeypatch):
     providers = [
         adb.IdpProviderMeta(
-            id="google",
+            id="keycloak",
             type="oidc",
-            display_name="Google Workspace",
-            client_id="google-client-id-123",
-            issuer="https://accounts.google.com",
+            display_name="Campus SSO",
+            client_id="claire-client-id-123",
+            issuer="https://sso.example/realms/main",
             scopes=("openid", "email", "profile"),
-            hosted_domain="example.com",
-            tenant_id=None,
+            tenant_id="tenant-123",
         )
     ]
     adb.save_idp_providers(tmp_path, providers)
 
     # No stored secret: secret_configured is False. The variable is not read (XD2): only the one-time import reads it.
-    monkeypatch.setenv("CLAIRE_OIDC_GOOGLE_CLIENT_SECRET", "variable-secret")
+    monkeypatch.setenv("CLAIRE_OIDC_KEYCLOAK_CLIENT_SECRET", "variable-secret")
     loaded = adb.load_idp_providers(tmp_path, include_secrets=True)
     assert len(loaded) == 1
-    assert loaded[0].id == "google"
-    assert loaded[0].client_id == "google-client-id-123"
+    assert loaded[0].id == "keycloak"
+    assert loaded[0].client_id == "claire-client-id-123"
+    assert loaded[0].tenant_id == "tenant-123"
     assert loaded[0].secret_configured is False
     assert loaded[0].client_secret is None
 
@@ -752,25 +752,26 @@ def test_delete_account_sign_in_rows_removes_only_that_account(conn, fast_scrypt
 
 
 def test_idp_providers_file_versions(tmp_path):
-    """XI8 and XI14: `save_idp_providers` writes version 3 with the trusted signup fields and the step-up settings, and no secret. A file of an older version reads with the trusted signup off, no filter, and the step-up behavior of that version."""
-    adb.save_idp_providers(tmp_path, [adb.IdpProviderMeta(id="kc", type="oidc", display_name="Keycloak", client_id="claire", issuer="https://kc.example.org/realms/a", trusted_signup=True, signup_claim="groups", signup_claim_values=("claire-users",), client_secret="never-in-the-file", reauth_max_age=1, reauth_session="new"), adb.IdpProviderMeta(id="gh", type="github", display_name="GitHub", client_id="gh")])
+    """XI8, XI14, and BO5: `save_idp_providers` writes version 3 with the trusted signup fields and step-up settings, and no secret. Legacy github entries and hosted_domain fields are skipped/ignored cleanly."""
+    adb.save_idp_providers(tmp_path, [adb.IdpProviderMeta(id="kc", type="oidc", display_name="Keycloak", client_id="claire", issuer="https://kc.example.org/realms/a", trusted_signup=True, signup_claim="groups", signup_claim_values=("claire-users",), client_secret="never-in-the-file", reauth_max_age=1, reauth_session="new"), adb.IdpProviderMeta(id="authentik", type="oidc", display_name="Authentik", client_id="auth", issuer="https://auth.example.org")])
     path = tmp_path / "auth" / "idp_providers.json"
     stored = json.loads(path.read_text(encoding="utf-8"))
     assert stored["version"] == 3
     assert (stored["providers"][0]["trusted_signup"], stored["providers"][0]["signup_claim"], stored["providers"][0]["signup_claim_values"]) == (True, "groups", ["claire-users"])
     assert (stored["providers"][0]["reauth_max_age"], stored["providers"][0]["reauth_session"], stored["providers"][1]["reauth_max_age"], stored["providers"][1]["reauth_session"]) == (1, "new", None, None)
     assert "never-in-the-file" not in path.read_text(encoding="utf-8")
-    loaded, github = adb.load_idp_providers(tmp_path)
+    loaded, second = adb.load_idp_providers(tmp_path)
     assert (loaded.trusted_signup, loaded.signup_claim, loaded.signup_claim_values, loaded.reauth_max_age, loaded.reauth_session) == (True, "groups", ("claire-users",), 1, "new")
-    assert (github.reauth_max_age, github.reauth_session) == (None, None)
+    assert (second.reauth_max_age, second.reauth_session) == (None, None)
 
-    # Version 1 and version 2 files have no step-up settings: an `oidc` entry keeps the behavior of before (`max_age=0`, the same session); a `github` entry has none.
-    old_entries = [{"id": "old", "type": "oidc", "display_name": "Old", "client_id": "c", "enabled": True, "allow_signup": True, "issuer": "https://old.example.org", "scopes": ["openid"]}, {"id": "gh", "type": "github", "display_name": "GitHub", "client_id": "gh", "enabled": True, "allow_signup": True, "issuer": "", "scopes": []}]
+    # Version 1 and version 2 files have no step-up settings: an `oidc` entry keeps the behavior of before (`max_age=0`, the same session); legacy `github` entries are skipped and `hosted_domain` is ignored.
+    old_entries = [{"id": "old", "type": "oidc", "display_name": "Old", "client_id": "c", "enabled": True, "allow_signup": True, "issuer": "https://old.example.org", "scopes": ["openid"], "hosted_domain": "legacy.example"}, {"id": "gh", "type": "github", "display_name": "GitHub", "client_id": "gh", "enabled": True, "allow_signup": True, "issuer": "", "scopes": []}]
     for version in (1, 2):
         path.write_text(json.dumps({"version": version, "providers": old_entries}), encoding="utf-8")
-        old, old_github = adb.load_idp_providers(tmp_path)
+        providers = adb.load_idp_providers(tmp_path)
+        assert len(providers) == 1
+        old = providers[0]
         assert (old.trusted_signup, old.signup_claim, old.signup_claim_values, old.reauth_max_age, old.reauth_session) == (False, None, (), 0, "same")
-        assert (old_github.reauth_max_age, old_github.reauth_session) == (None, None)
         # Settings that the administrator wrote into an old file by hand are read as they are; a value that is not readable turns the step-up off, with no default.
         path.write_text(json.dumps({"version": version, "providers": [{**old_entries[0], "reauth_max_age": 1, "reauth_session": "new"}]}), encoding="utf-8")
         by_hand = adb.load_idp_providers(tmp_path)[0]
@@ -798,26 +799,26 @@ def test_idp_client_secret_store_and_one_time_import(tmp_path, monkeypatch, capl
     from claire.store.secrets import SecretService
 
     sec = SecretService(key_path=tmp_path / "auth" / "master.key")
-    adb.save_idp_providers(tmp_path, [adb.IdpProviderMeta(id="key-cloak", type="oidc", display_name="Keycloak", client_id="claire", issuer="https://kc.example.org/realms/a"), adb.IdpProviderMeta(id="github", type="github", display_name="GitHub", client_id="gh")])
+    adb.save_idp_providers(tmp_path, [adb.IdpProviderMeta(id="key-cloak", type="oidc", display_name="Keycloak", client_id="claire", issuer="https://kc.example.org/realms/a"), adb.IdpProviderMeta(id="authentik", type="oidc", display_name="Authentik", client_id="ak", issuer="https://ak.example.org")])
     conn = adb.connect_auth_db(adb.auth_db_path(tmp_path))
     try:
         # Round trip, write-only for each reader without `include_secrets`.
-        adb.set_idp_client_secret(conn, "github", "gh-secret-1", secret_service=sec)
-        adb.set_idp_client_secret(conn, "github", "gh-secret-2", secret_service=sec)
-        assert adb.get_idp_client_secret(conn, "github", secret_service=sec) == "gh-secret-2"
-        assert b"gh-secret-2" not in bytes(conn.execute("SELECT ciphertext FROM idp_client_secrets WHERE provider_id='github'").fetchone()[0])
+        adb.set_idp_client_secret(conn, "authentik", "ak-secret-1", secret_service=sec)
+        adb.set_idp_client_secret(conn, "authentik", "ak-secret-2", secret_service=sec)
+        assert adb.get_idp_client_secret(conn, "authentik", secret_service=sec) == "ak-secret-2"
+        assert b"ak-secret-2" not in bytes(conn.execute("SELECT ciphertext FROM idp_client_secrets WHERE provider_id='authentik'").fetchone()[0])
         by_id = {entry.id: entry for entry in adb.load_idp_providers(tmp_path)}
-        assert (by_id["github"].secret_configured, by_id["github"].client_secret, by_id["key-cloak"].secret_configured) == (True, None, False)
-        assert {entry.id: entry.client_secret for entry in adb.load_idp_providers(tmp_path, include_secrets=True)} == {"key-cloak": None, "github": "gh-secret-2"}
+        assert (by_id["authentik"].secret_configured, by_id["authentik"].client_secret, by_id["key-cloak"].secret_configured) == (True, None, False)
+        assert {entry.id: entry.client_secret for entry in adb.load_idp_providers(tmp_path, include_secrets=True)} == {"key-cloak": None, "authentik": "ak-secret-2"}
 
         # The one-time import: the variable of an entry with no stored secret goes in; a stored secret stays.
         monkeypatch.setenv("CLAIRE_OIDC_KEY_CLOAK_CLIENT_SECRET", "kc-from-variable")
-        monkeypatch.setenv("CLAIRE_OIDC_GITHUB_CLIENT_SECRET", "gh-from-variable")
+        monkeypatch.setenv("CLAIRE_OIDC_AUTHENTIK_CLIENT_SECRET", "ak-from-variable")
         with caplog.at_level("WARNING", logger="claire.store.auth_db"):
             assert adb.import_idp_client_secrets_once(conn, tmp_path, secret_service=sec) == ["key-cloak"]
         assert "CLAIRE_OIDC_KEY_CLOAK_CLIENT_SECRET" in caplog.text and "kc-from-variable" not in caplog.text
         assert adb.get_idp_client_secret(conn, "key-cloak", secret_service=sec) == "kc-from-variable"
-        assert adb.get_idp_client_secret(conn, "github", secret_service=sec) == "gh-secret-2"
+        assert adb.get_idp_client_secret(conn, "authentik", secret_service=sec) == "ak-secret-2"
 
         # A removed secret does not come back at the next start, also with the variable still set.
         assert adb.delete_idp_client_secret(conn, "key-cloak") is True
@@ -839,8 +840,8 @@ def test_idp_account_grant_store(tmp_path):
     conn = adb.connect_auth_db(adb.auth_db_path(tmp_path))
     try:
         adb.link_account_identity(conn, iss="https://kc.example.org/realms/a", sub="alice", account_id=7, provider_id="key-cloak", created_account=True)
-        adb.link_account_identity(conn, iss="https://github.com", sub="1234", account_id=7, provider_id="github", created_account=False)
-        adb.link_account_identity(conn, iss="https://github.com", sub="5678", account_id=8, provider_id="github", created_account=False)
+        adb.link_account_identity(conn, iss="https://ak.example.org", sub="1234", account_id=7, provider_id="authentik", created_account=False)
+        adb.link_account_identity(conn, iss="https://ak.example.org", sub="5678", account_id=8, provider_id="authentik", created_account=False)
         assert [(link.account_id, link.provider_id) for link in adb.accounts_created_through_idp(conn)] == [(7, "key-cloak")]
 
         adb.store_idp_account_grant(conn, account_id=7, provider_id="key-cloak", iss="https://kc.example.org/realms/a", sub="alice", token="refresh-token-1", secret_service=sec, now=100.0)
@@ -864,14 +865,14 @@ def test_idp_account_grant_store(tmp_path):
         assert unreadable is not None and unreadable.token is None
 
         # The unlink of a link that is not the origin link keeps the grant; the unlink of the origin link deletes it.
-        assert adb.unlink_account_identity(conn, account_id=7, provider_id="github", iss="https://github.com", sub="1234")
+        assert adb.unlink_account_identity(conn, account_id=7, provider_id="authentik", iss="https://ak.example.org", sub="1234")
         assert adb.get_idp_account_grant(conn, 7, secret_service=sec) is not None
-        adb.link_account_identity(conn, iss="https://github.com", sub="1234", account_id=7, provider_id="github", created_account=False)
+        adb.link_account_identity(conn, iss="https://ak.example.org", sub="1234", account_id=7, provider_id="authentik", created_account=False)
         assert adb.unlink_account_identity(conn, account_id=7, provider_id="key-cloak", iss="https://kc.example.org/realms/a", sub="alice")
         assert adb.get_idp_account_grant(conn, 7, secret_service=sec) is None
 
         # A purge deletes the grant with the other sign-in rows of the account.
-        adb.store_idp_account_grant(conn, account_id=8, provider_id="github", iss="https://github.com", sub="5678", token="gho_token", secret_service=sec)
+        adb.store_idp_account_grant(conn, account_id=8, provider_id="authentik", iss="https://ak.example.org", sub="5678", token="ak_token", secret_service=sec)
         adb.delete_account_sign_in_rows(conn, 8)
         assert adb.get_idp_account_grant(conn, 8, secret_service=sec) is None
     finally:

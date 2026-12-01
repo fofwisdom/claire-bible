@@ -141,8 +141,11 @@ def test_v14_database_upgrades_and_binds_rows_to_admin(tmp_path: Path, monkeypat
         assert session["account_id"] == 1
         # 이관은 사람 인증 시각을 만들어 내지 않는다.
         assert session["authenticated_at"] is None
-        for tbl in ("oauth_codes", "oauth_tokens", "oauth_auth_requests"):
+        # v15 binds legacy rows to admin; v64 removes unhashed oauth_codes and revokes unhashed oauth_tokens.
+        assert conn.execute("SELECT COUNT(*) FROM oauth_codes").fetchone()[0] == 0
+        for tbl in ("oauth_tokens", "oauth_auth_requests"):
             assert {r["account_id"] for r in conn.execute(f"SELECT account_id FROM {tbl}")} == {1}
+        assert conn.execute("SELECT revoked_at FROM oauth_tokens").fetchone()["revoked_at"] is not None
         # v28 retires the v14 table users: without rows it is dropped.
         assert conn.execute("SELECT 1 FROM sqlite_master WHERE name='users'").fetchone() is None
         # 기존 세션은 그대로 유효하다(E1).
@@ -248,10 +251,10 @@ def test_new_credentials_record_admin_account() -> None:
     assert consumed is not None and consumed["account_id"] == 1
 
     access, refresh = dbm.create_oauth_token(conn, "cli")
-    assert conn.execute("SELECT account_id FROM oauth_tokens WHERE token=?", (access,)).fetchone()[0] == 1
+    assert conn.execute("SELECT account_id FROM oauth_tokens WHERE token=?", (dbm.hash_oauth_secret(access),)).fetchone()[0] == 1
     rotated = dbm.refresh_oauth_token(conn, refresh)
     assert rotated is not None
-    assert conn.execute("SELECT account_id FROM oauth_tokens WHERE token=?", (rotated[0],)).fetchone()[0] == 1
+    assert conn.execute("SELECT account_id FROM oauth_tokens WHERE token=?", (dbm.hash_oauth_secret(rotated[0]),)).fetchone()[0] == 1
 
 
 def test_create_session_only_replaces_same_account_same_scope() -> None:

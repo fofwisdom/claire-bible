@@ -31,7 +31,7 @@ _PATH_PARAM_RE = re.compile(r"\{([A-Za-z0-9_]+)(?::[^}]+)?\}")
 _LOCALE_RE = re.compile(r"^[a-z]{2}(?:-[A-Za-z0-9]{2,8})?$")
 
 OAUTH_TAG = "OAuth 2.1"
-OAUTH_TAG_DESCRIPTION = "OAuth 2.1 metadata, dynamic client registration, PKCE authorization, token exchange, revocation, and device flow."
+OAUTH_TAG_DESCRIPTION = "Built-in OAuth 2.1 Authorization Server metadata, CIMD/DCR registration, PKCE S256 authorization, RFC 8707 resource binding, opaque token issuance, revocation, and device flow."
 
 ACCOUNT_TAG_DESCRIPTIONS: dict[str, str] = {
     "Account": "Authenticated account profile, keys, notifications, backups, and security endpoints.",
@@ -64,9 +64,11 @@ class _ProtocolRouteSpec:
     operation_id: str
     summary: str
     description: str
+    tag: str = OAUTH_TAG
     query_params: tuple[tuple[str, bool, str], ...] = ()
     request_content_type: str | None = None
     request_description: str | None = None
+    request_required: bool = True
     response_status: int = 200
     response_media_type: str = "application/json"
 
@@ -78,6 +80,116 @@ _OAUTH_PROTOCOL_SPECS: tuple[_ProtocolRouteSpec, ...] = (
         operation_id="oauth_protected_resource_metadata",
         summary="Get OAuth 2.1 protected resource metadata",
         description="Return RFC 9728 protected resource metadata for MCP and /api/v1/* endpoints.",
+    ),
+    _ProtocolRouteSpec(
+        method="GET",
+        path="/.well-known/oauth-protected-resource/mcp",
+        operation_id="oauth_protected_resource_mcp_metadata",
+        summary="Get MCP OAuth 2.1 protected resource metadata",
+        description="Return RFC 9728 path-scoped protected resource metadata for POST /mcp.",
+    ),
+    _ProtocolRouteSpec(
+        method="GET",
+        path="/.well-known/oauth-authorization-server",
+        operation_id="oauth_authorization_server_metadata",
+        summary="Get OAuth 2.1 authorization server metadata",
+        description="Return RFC 8414 authorization server endpoints, supported scopes, CIMD support, RFC 9207 issuer indicator support, and PKCE S256 capabilities.",
+    ),
+    _ProtocolRouteSpec(
+        method="POST",
+        path="/oauth/register",
+        operation_id="oauth_register_client",
+        summary="Register OAuth 2.1 dynamic client",
+        description="Register a public or confidential OAuth 2.1 client under RFC 7591.",
+        request_content_type="application/json",
+        request_description="Dynamic client registration metadata including client_name and redirect_uris.",
+        response_status=201,
+    ),
+    _ProtocolRouteSpec(
+        method="GET",
+        path="/oauth/authorize",
+        operation_id="oauth_authorize_start",
+        summary="Start OAuth 2.1 PKCE authorization",
+        description="Validate CIMD or DCR client metadata, PKCE S256 parameters, and optional RFC 8707 resource target, then present explicit user consent.",
+        query_params=(
+            ("response_type", True, "Must be 'code'."),
+            ("client_id", True, "HTTPS CIMD metadata URL or registered DCR client identifier."),
+            ("redirect_uri", True, "Registered callback URI."),
+            ("code_challenge", True, "Base64url SHA-256 PKCE code challenge."),
+            ("code_challenge_method", True, "Must be 'S256'."),
+            ("scope", False, "Space-separated scopes: readonly or write."),
+            ("resource", False, "Optional RFC 8707 canonical target resource URI."),
+            ("state", False, "Opaque CSRF protection state value."),
+        ),
+        response_status=200,
+        response_media_type="text/html",
+    ),
+    _ProtocolRouteSpec(
+        method="POST",
+        path="/oauth/token",
+        operation_id="oauth_exchange_token",
+        summary="Exchange authorization code, refresh token, or device code",
+        description="Issue opaque Bearer access and refresh tokens via authorization_code (PKCE S256 and RFC 8707 resource), refresh_token, or urn:ietf:params:oauth:grant-type:device_code.",
+        request_content_type="application/x-www-form-urlencoded",
+        request_description="OAuth 2.1 token grant parameters.",
+    ),
+    _ProtocolRouteSpec(
+        method="POST",
+        path="/oauth/revoke",
+        operation_id="oauth_revoke_token",
+        summary="Revoke OAuth 2.1 access or refresh token",
+        description="Revoke an issued opaque access or refresh token and its token family under RFC 7009.",
+        request_content_type="application/x-www-form-urlencoded",
+        request_description="Token revocation payload containing token and optional token_type_hint.",
+    ),
+    _ProtocolRouteSpec(
+        method="POST",
+        path="/oauth/device_authorization",
+        operation_id="oauth_device_authorization",
+        summary="Start OAuth 2.1 device authorization grant",
+        description="Issue device_code and user_code under RFC 8628 for headless CLI or device clients.",
+        request_content_type="application/x-www-form-urlencoded",
+        request_description="Device authorization parameters including client_id, optional scope, and optional RFC 8707 resource.",
+    ),
+    _ProtocolRouteSpec(
+        method="GET",
+        path="/api/v1/me/oauth/grants",
+        operation_id="v1ListOAuthGrants",
+        summary="List active OAuth 2.1 grants for the caller",
+        description="List active OAuth 2.1 client grants owned by the authenticated account.",
+        tag="Account & Support",
+    ),
+    _ProtocolRouteSpec(
+        method="POST",
+        path="/api/v1/me/oauth/grants",
+        operation_id="v1RevokeOAuthGrantsPost",
+        summary="Revoke OAuth 2.1 grants",
+        description="Revoke a single grant_id, all grants for a client_id, or all OAuth grants of the caller.",
+        tag="Account & Support",
+        query_params=(
+            ("grant_id", False, "Grant identifier to revoke."),
+            ("client_id", False, "OAuth client identifier whose grants should be revoked."),
+            ("all", False, "Set to 1 or true to revoke all active OAuth grants."),
+        ),
+        request_content_type="application/json",
+        request_description="Optional JSON revocation target with grant_id, client_id, or revoke_all.",
+        request_required=False,
+    ),
+    _ProtocolRouteSpec(
+        method="DELETE",
+        path="/api/v1/me/oauth/grants",
+        operation_id="v1RevokeOAuthGrants",
+        summary="Revoke OAuth 2.1 grants",
+        description="Revoke a single grant_id, all grants for a client_id, or all OAuth grants of the caller.",
+        tag="Account & Support",
+        query_params=(
+            ("grant_id", False, "Grant identifier to revoke."),
+            ("client_id", False, "OAuth client identifier whose grants should be revoked."),
+            ("all", False, "Set to 1 or true to revoke all active OAuth grants."),
+        ),
+        request_content_type="application/json",
+        request_description="Optional JSON revocation target with grant_id, client_id, or revoke_all.",
+        request_required=False,
     ),
 )
 
@@ -93,6 +205,7 @@ _ACCOUNT_HTML_PATHS: frozenset[str] = frozenset(
         "/support/pipeline",
         "/directory",
         "/accounts",
+        "/device",
         "/reference",
         "/openapi.yaml",
         "/health",
@@ -116,8 +229,6 @@ _ACCOUNT_HTML_PATHS: frozenset[str] = frozenset(
         "/home-profile",
         "/home-timeline",
         "/api/locale",
-        "/_claire_gate/enter",
-        "/_claire_gate/check",
         "/mcp",
     }
 )
@@ -148,6 +259,7 @@ _ACCOUNT_EXCLUDED_PREFIXES: tuple[str, ...] = (
     "/invite/",
     "/auth/",
     "/.well-known/",
+    "/oauth/",
     "/openapi/",
 )
 
@@ -398,14 +510,14 @@ def build_v1_openapi_spec(
             raise ValueError(f"OAuth protocol route ({proto.method!r}, {proto.path!r}) missing from ROUTE_POLICY")
 
         operation: dict[str, Any] = {
-            "tags": [OAUTH_TAG],
+            "tags": [proto.tag],
             "summary": proto.summary,
             "description": proto.description,
             "operationId": proto.operation_id,
             "x-claire-access": rule.access,
             "x-claire-surface": rule.surface,
             "x-claire-capability": rule.capability,
-            "security": [],
+            "security": [] if rule.access == "public" else _rule_security_requirements(rule),
             "responses": {
                 str(proto.response_status): {
                     "description": proto.summary,
@@ -421,6 +533,15 @@ def build_v1_openapi_spec(
                 },
             },
         }
+        if rule.access != "public":
+            operation["responses"]["401"] = {
+                "description": "Authentication required or invalid credential.",
+                "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ErrorEnvelope"}}},
+            }
+            operation["responses"]["403"] = {
+                "description": "Insufficient scope or capability.",
+                "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ErrorEnvelope"}}},
+            }
         if proto.query_params:
             params: list[dict[str, Any]] = []
             for p_name, p_req, p_desc in proto.query_params:
@@ -438,7 +559,7 @@ def build_v1_openapi_spec(
             operation["parameters"] = params
         if proto.request_content_type is not None:
             operation["requestBody"] = {
-                "required": True,
+                "required": proto.request_required,
                 "description": proto.request_description or proto.summary,
                 "content": {
                     proto.request_content_type: {
@@ -595,7 +716,7 @@ def render_reference_html(
         },
         "oauth2RedirectUri": resolved_redirect,
         "authentication": {
-            "preferredSecurityScheme": "BearerAuth",
+            "preferredSecurityScheme": "OAuth2",
         },
         "servers": [
             {
