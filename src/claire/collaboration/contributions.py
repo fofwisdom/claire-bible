@@ -447,6 +447,10 @@ def build_graph_from_extraction(conn: sqlite3.Connection, provider: Any, setting
             relations += 1
         if heartbeat is not None:
             heartbeat()
+    # Detect of the alias correction on the entities of this copy (ALIAS_CORRECTION_DESIGN.md Section 7). A failure only writes a warning.
+    from ..ingest.pipeline import detect_alias_corrections_after_ingest
+
+    detect_alias_corrections_after_ingest(conn, kb_id=kb_id, document_id=document_id, decisions=decisions)
     return len(name_to_id), relations
 
 

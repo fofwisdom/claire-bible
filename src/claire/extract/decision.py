@@ -128,6 +128,9 @@ def get_resolution_log_from_meta(meta: dict[str, Any] | None) -> list[Resolution
 
 # The key of ``rollback_payload`` with the name of the extracted entity, when the resolver got another name (``ResolutionDecision.entity``). Only the merge job of a contribution writes it (``contributions.build_graph_from_extraction``).
 EXTRACTED_NAME_KEY = "extracted"
+# The keys of ``rollback_payload`` that the resolver writes for the alias correction (ALIAS_CORRECTION_DESIGN.md Sections 9.3 and 15): the aliases that an exclusion kept out, and the aliases that the admission check refused (``{"alias", "other_id"}``). The document rollback does not remove them, because they were never added.
+EXCLUDED_ALIASES_KEY = "excluded_aliases"
+REFUSED_ALIASES_KEY = "refused_aliases"
 
 
 class Provenance:
@@ -176,7 +179,9 @@ class Provenance:
                 continue
             observations, aliases = result.setdefault(decision.target_entity_id, (set(), set()))
             observations.update(_strings(entity.get("observations")))
-            aliases.update(_strings(entity.get("aliases")))
+            # An alias that the admission check refused (``refused_aliases``, ALIAS_CORRECTION_DESIGN.md Section 15) was not given to the entity. An excluded alias (``excluded_aliases``) stays: the document gave it, and only the exclusion kept it out.
+            refused = {r.get("alias") for r in payload.get(REFUSED_ALIASES_KEY) or [] if isinstance(r, dict)}
+            aliases.update(a for a in _strings(entity.get("aliases")) if a not in refused)
             aliases.update((entity["name"], decision.entity))
         for entity_id in unknown:
             result.pop(entity_id, None)

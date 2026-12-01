@@ -12,7 +12,7 @@ Command Groups:
   Presentations:         presentation
   Reprocess & Backfill:  reprocess, regenerate, summary-regenerate, reextract, backfill-detail, backfill-summary, backfill-images, recompile-html, video-reprocess
   Formats & Truncation:  format-status, format-migrate, artifact-migrate, truncation-status, truncation-backfill, stt-scan, stt-backfill, media
-  Queues & Workers:      queue, replay-failed, recover-run, refresh-mark, refresh-run, expand-run, expand-shadow, pair-review
+  Queues & Workers:      queue, replay-failed, recover-run, refresh-mark, refresh-run, expand-run, expand-shadow, pair-review, alias-correction
   Document Management:   doc, doc-title, watch, share, auth
   Graph & Entities:      link-relations, re-embed, entity, export-graph, import-graph
   Deduplication & Purge: dedup-scan, recanonicalize, dedup-merge, purge, audit
@@ -2052,6 +2052,152 @@ def cmd_pair_review(args) -> int:
         pre = "-" if it["prelabel_noul"] is None else f"{it['prelabel_noul']:.2f}"
         print(f"  #{it['id']} {it['new_entity']} | {it['candidate']}  [{', '.join(it['reasons'])}] outcome {it['outcome']} jev {jev} pre-label {pre} consensus {it['consensus'] or '-'} {it['verdict_counts']}")
     return 0
+
+
+def _alias_correction_provider(settings: Any, conn: Any, kb_id: int) -> tuple[Any, Any]:
+    """The vector store and the provider for an alias correction action, only when the knowledge base has a target embedding space (as the resolver). Else (None, None)."""
+    from .store.vectors import make_vector_store, read_kb_embedding_spaces
+
+    active_sid, target_sid = read_kb_embedding_spaces(conn, kb_id)
+    if not (target_sid and target_sid != active_sid):
+        return None, None
+    from .extract.provider import get_provider
+    from .store.knowledge_base import get_kb_manager
+
+    kb_settings = get_kb_manager(settings).get_settings_for_kb(kb_id, settings)
+    return make_vector_store(conn, "brute", kb_id=kb_id), get_provider(kb_settings)
+
+
+def cmd_alias_correction(args) -> int:
+    """``claire alias-correction``: Detect, the case list, and the manual actions of the alias correction (ALIAS_CORRECTION_DESIGN.md Section 12.3). No model call. The CLI acts as the administrator account."""
+    import json as _json
+
+    from .extract import alias_correction as ac
+    from .store import alias_correction as ac_store
+
+    s, theme = get_effective_settings(args)
+    action = args.ac_action
+    as_json = bool(getattr(args, "json", False))
+    actor_account = dbm.ADMIN_ACCOUNT_ID
+    actor = f"account:{actor_account}"
+    conn = dbm.connect(s.db_file)
+    dbm.init_db(conn)
+
+    def _fail(message: str) -> int:
+        print(f"[error] {message}", file=sys.stderr)
+        return 1
+
+    def _names(ids: list[str], kb_id: int) -> list[str]:
+        out = []
+        for eid in ids:
+            ent = dbm.get_entity(conn, eid, kb_id=kb_id)
+            out.append(f"{ent.name} [{ent.type}] ({eid})" if ent is not None else f"(missing) ({eid})")
+        return out
+
+    try:
+        if action == "scan":
+            kb_ids = [int(theme.id)] if theme else [int(r[0]) for r in conn.execute("SELECT id FROM knowledge_bases ORDER BY id").fetchall()]
+            report: list[dict[str, Any]] = []
+            for kb_id in kb_ids:
+                res = ac.detect(conn, kb_id, make_cases=not args.dry_run)
+                report.append({"kb_id": kb_id, "suspects": res.counts(), "cases_made": len(res.created), "skipped": res.skipped})
+            if as_json:
+                print(_json.dumps({"dry_run": bool(args.dry_run), "knowledge_bases": report}, ensure_ascii=False, indent=2))
+                return 0
+            print("Alias correction scan" + (" (dry run: no case is made)" if args.dry_run else "") + ". No model call. The graph does not change.")
+            for r in report:
+                c = r["suspects"]
+                print(f"  knowledge base {r['kb_id']}: name_collision {c['name_collision']}, shared_alias {c['shared_alias']}, version_alias {c['version_alias']}; new cases {r['cases_made']}, skipped {r['skipped']}")
+            return 0
+
+        if action == "list":
+            kb_ids = [int(theme.id)] if theme else None
+            cases = ac_store.list_cases(conn, kb_ids=kb_ids, status=args.status, case_class=args.case_class, limit=args.limit)
+            if as_json:
+                print(_json.dumps(cases, ensure_ascii=False, indent=2))
+                return 0
+            print(f"Alias correction cases: {len(cases)}.")
+            for c in cases:
+                holder = _names([c["entity_id"]], c["kb_id"])[0]
+                present = "" if c["alias_present"] else " (refused, not on the entity)"
+                print(f"  #{c['id']} kb {c['kb_id']} {c['case_class']} {c['status']} proposal {c['proposal'] or '-'}: {c['alias']!r}{present} on {holder}; others {len(c['other_ids'])}")
+            return 0
+
+        if action == "show":
+            case = ac_store.get_case(conn, args.case)
+            if case is None:
+                return _fail(f"Case {args.case} does not exist.")
+            data = {
+                **case,
+                "holder": _names([case["entity_id"]], case["kb_id"])[0],
+                "others": _names(case["other_ids"], case["kb_id"]),
+                "actions": ac_store.actions_of_case(conn, case["id"]),
+                "verdicts": ac_store.verdicts_of_case(conn, case["id"]),
+                "queries": ac_store.queries_of_case(conn, case["id"]),
+            }
+            if as_json:
+                print(_json.dumps(data, ensure_ascii=False, indent=2))
+                return 0
+            print(f"Case #{case['id']} (knowledge base {case['kb_id']}): {case['case_class']}, status {case['status']}, proposal {case['proposal'] or '-'}")
+            print(f"  alias: {case['alias']!r}" + ("" if case["alias_present"] else " (refused at ingest, not on the entity)"))
+            print(f"  holder: {data['holder']}")
+            for name in data["others"]:
+                print(f"  other: {name}")
+            for a in data["actions"]:
+                state = f"rolled back by {a['rolled_back_by']}" if a["rolled_back_at"] else "in effect"
+                print(f"  action #{a['id']} {a['action']} by {a['actor']} ({state})")
+            for v in data["verdicts"]:
+                print(f"  verdict of account {v['account_id']}: {v['verdict']} {v['action'] or ''}")
+            return 0
+
+        if action == "apply":
+            case = ac_store.get_case(conn, args.case)
+            if case is None:
+                return _fail(f"Case {args.case} does not exist.")
+            vstore, provider = _alias_correction_provider(s, conn, int(case["kb_id"]))
+            res = ac.apply_case(conn, args.case, action=args.action, target_entity_id=args.to, actor=actor, account_id=actor_account, vstore=vstore, provider=provider)
+            out = {"case": res.case_id, "action_id": res.action_id, "action": res.action, "status": res.status, "embedding_synced": res.embedding_synced, "verify_problems": res.verify_problems}
+            if as_json:
+                print(_json.dumps(out, ensure_ascii=False, indent=2))
+            elif res.status == "applied":
+                print(f"Case #{res.case_id}: action #{res.action_id} {res.action} is applied.")
+            else:
+                print(f"Case #{res.case_id}: action #{res.action_id} {res.action} is rolled back, because the verify step found problems:")
+                for p in res.verify_problems:
+                    print(f"  {p}")
+            if res.embedding_synced is False:
+                print("[warning] The knowledge base has a target embedding space, but the embeddings are not written again.", file=sys.stderr)
+            return 0 if res.status == "applied" else 1
+
+        if action == "reject":
+            ac.reject_case(conn, args.case, account_id=actor_account)
+            print(_json.dumps({"case": args.case, "status": "rejected"}) if as_json else f"Case #{args.case} is rejected.")
+            return 0
+
+        if action == "rollback":
+            row = ac_store.get_action(conn, args.action_id)
+            if row is None:
+                return _fail(f"Action {args.action_id} does not exist.")
+            vstore, provider = _alias_correction_provider(s, conn, int(row["kb_id"]))
+            rb = ac.rollback_action(conn, args.action_id, by=actor, vstore=vstore, provider=provider)
+            out = {"action_id": rb.action_id, "restored": rb.restored, "reason": rb.reason, "embedding_synced": rb.embedding_synced}
+            if as_json:
+                print(_json.dumps(out, ensure_ascii=False, indent=2))
+            elif rb.reason == "no_source":
+                print(f"Action #{rb.action_id} is rolled back. The exclusion is removed. The alias is not added again, because no remaining source of the entity gave it.")
+            else:
+                print(f"Action #{rb.action_id} is rolled back ({rb.reason}).")
+            return 0
+
+        if action == "confirm":
+            ac.confirm_action(conn, args.action_id, account_id=actor_account)
+            print(_json.dumps({"action_id": args.action_id, "verdict": "confirm"}) if as_json else f"Action #{args.action_id} is confirmed.")
+            return 0
+    except ac.AliasCorrectionError as exc:
+        return _fail(str(exc))
+    finally:
+        conn.close()
+    return _fail(f"Unknown alias-correction action: {action}")
 
 
 def cmd_expand_shadow(args) -> int:
@@ -6013,6 +6159,41 @@ def build_parser() -> argparse.ArgumentParser:
     ppr_report.add_argument("-t", "--theme", default=None, help="target theme ID, sequence number, or label (default: all themes)")
     ppr_report.add_argument("--json", action="store_true", help="output the report in JSON format")
     ppr.set_defaults(func=cmd_pair_review)
+
+    pac = sub.add_parser(
+        "alias-correction",
+        help="find suspect aliases of entities and correct them by hand",
+        description="Alias correction (ALIAS_CORRECTION_DESIGN.md): find aliases that can name a different thing (name collision, shared alias, version alias), show the cases, and apply, reject, roll back, or confirm an action. No command calls a model. The commands act as the administrator account.",
+    )
+    pac_sub = pac.add_subparsers(dest="ac_action", required=True)
+    pac_scan = pac_sub.add_parser("scan", help="run Detect and make open cases", description="Run Detect on each entity of the knowledge base and make an open case for each new suspect alias. Print the counts for each class. No model call; the graph does not change.")
+    pac_scan.add_argument("-t", "--theme", default=None, help="target theme ID, sequence number, or label (default: all knowledge bases)")
+    pac_scan.add_argument("--dry-run", action="store_true", help="count the suspects only; make no case")
+    pac_scan.add_argument("--json", action="store_true", help="output the counts in JSON format")
+    pac_list = pac_sub.add_parser("list", help="show the cases, the newest first", description="Show the alias correction cases, the newest first.")
+    pac_list.add_argument("-t", "--theme", default=None, help="target theme ID, sequence number, or label (default: all knowledge bases)")
+    pac_list.add_argument("--status", default=None, help="show only the cases with this status (for example open, applied, rolled_back)")
+    pac_list.add_argument("--class", dest="case_class", default=None, choices=["name_collision", "shared_alias", "version_alias"], help="show only the cases of this class")
+    pac_list.add_argument("--limit", type=int, default=50, help="maximum cases to show (0 = all, default: 50)")
+    pac_list.add_argument("--json", action="store_true", help="output the cases in JSON format")
+    pac_show = pac_sub.add_parser("show", help="show one case with its actions and verdicts", description="Show one case: the alias, the holder, the other entities, the actions, and the verdicts.")
+    pac_show.add_argument("case", type=int, help="case ID")
+    pac_show.add_argument("--json", action="store_true", help="output the case in JSON format")
+    pac_apply = pac_sub.add_parser("apply", help="apply an action to an open case", description="Apply an action to an open case: remove the alias, move it to another entity (--to), exclude a refused alias, or admit a refused alias. Then verify the result; a problem rolls the action back.")
+    pac_apply.add_argument("case", type=int, help="case ID")
+    pac_apply.add_argument("--action", required=True, choices=["remove", "move", "exclude", "admit"], help="the action")
+    pac_apply.add_argument("--to", default=None, help="target entity ID of a move")
+    pac_apply.add_argument("--json", action="store_true", help="output the result in JSON format")
+    pac_reject = pac_sub.add_parser("reject", help="reject an open case", description="Close an open case as rejected. The alias does not change.")
+    pac_reject.add_argument("case", type=int, help="case ID")
+    pac_reject.add_argument("--json", action="store_true", help="output the result in JSON format")
+    pac_rollback = pac_sub.add_parser("rollback", help="roll back one action", description="Roll back one action: restore the alias, and remove the exclusion of the action. A removed alias comes back only when a remaining source of the entity gave it.")
+    pac_rollback.add_argument("action_id", type=int, help="action ID")
+    pac_rollback.add_argument("--json", action="store_true", help="output the result in JSON format")
+    pac_confirm = pac_sub.add_parser("confirm", help="confirm one action of another actor", description="Record the verdict confirm on the case of an action (a correct label of an automatic correction). You cannot confirm your own action.")
+    pac_confirm.add_argument("action_id", type=int, help="action ID")
+    pac_confirm.add_argument("--json", action="store_true", help="output the result in JSON format")
+    pac.set_defaults(func=cmd_alias_correction)
 
     pi = sub.add_parser(
         "ingest",

@@ -375,6 +375,10 @@ def _gc_account_disk_artifacts(conn: sqlite3.Connection, account_id: int, data_d
         conn.execute("DELETE FROM pair_review_verdicts WHERE account_id=?", (account_id,))
     except sqlite3.OperationalError:
         pass
+    try:
+        conn.execute("DELETE FROM alias_correction_verdicts WHERE account_id=?", (account_id,))
+    except sqlite3.OperationalError:
+        pass
 
     return stats
 

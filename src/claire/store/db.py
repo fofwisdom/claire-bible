@@ -27,7 +27,7 @@ T = TypeVar("T")
 DB_BUSY_TIMEOUT_MS = 30000
 DB_BUSY_TIMEOUT_SEC = 30.0
 
-SCHEMA_VERSION = 62
+SCHEMA_VERSION = 63
 SCHEMA_LINEAGE = "claire-bible/common"
 PAIR_REVIEW_BACKFILL_KEY = "pair_review_backfill_v38"
 RETIRED_SCHEMA_VERSIONS = frozenset({12})
@@ -419,6 +419,98 @@ CREATE TABLE IF NOT EXISTS pair_review_verdicts (
     PRIMARY KEY (item_id, account_id)
 );
 CREATE INDEX IF NOT EXISTS idx_pair_review_verdicts_account ON pair_review_verdicts(account_id);
+
+-- v63: alias correction (ALIAS_CORRECTION_DESIGN.md Section 12.1, Section 15). An open case is a case with the status 'open', 'asked', 'proposed', or 'engine_error:<type>'.
+CREATE TABLE IF NOT EXISTS alias_correction_cases (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    kb_id INTEGER NOT NULL REFERENCES knowledge_bases(id) ON DELETE CASCADE,
+    entity_id TEXT NOT NULL,
+    alias TEXT NOT NULL,
+    norm_alias TEXT NOT NULL,
+    alias_present INTEGER NOT NULL CHECK (alias_present IN (0, 1)),
+    case_class TEXT NOT NULL CHECK (case_class IN ('name_collision', 'shared_alias', 'version_alias')),
+    other_ids TEXT NOT NULL,
+    snapshot TEXT,
+    evidence TEXT,
+    detector_version TEXT NOT NULL,
+    rule_version TEXT,
+    status TEXT NOT NULL CHECK (status IN ('open', 'asked', 'proposed', 'applied', 'rejected', 'kept', 'stale', 'verify_failed', 'rolled_back') OR substr(status, 1, 13) = 'engine_error:'),
+    proposal TEXT CHECK (proposal IS NULL OR proposal IN ('keep', 'keep_ambiguous', 'remove', 'move', 'duplicate', 'unsure', 'admit')),
+    created_at REAL NOT NULL,
+    updated_at REAL NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_alias_correction_cases_open ON alias_correction_cases(kb_id, entity_id, norm_alias) WHERE status IN ('open', 'asked', 'proposed') OR substr(status, 1, 13) = 'engine_error:';
+CREATE INDEX IF NOT EXISTS idx_alias_correction_cases_entity ON alias_correction_cases(kb_id, entity_id, norm_alias);
+CREATE INDEX IF NOT EXISTS idx_alias_correction_cases_status ON alias_correction_cases(kb_id, status);
+CREATE TABLE IF NOT EXISTS alias_correction_sweeps (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    started_at REAL NOT NULL,
+    finished_at REAL,
+    "trigger" TEXT NOT NULL CHECK ("trigger" IN ('schedule', 'admin', 'cli')),
+    kb_scope TEXT NOT NULL,
+    cases_asked INTEGER NOT NULL DEFAULT 0,
+    requests INTEGER NOT NULL DEFAULT 0,
+    input_tokens INTEGER NOT NULL DEFAULT 0,
+    errors INTEGER NOT NULL DEFAULT 0,
+    auto_applied INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS alias_correction_queries (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    case_id INTEGER NOT NULL REFERENCES alias_correction_cases(id) ON DELETE CASCADE,
+    sweep_id INTEGER REFERENCES alias_correction_sweeps(id) ON DELETE SET NULL,
+    engine TEXT NOT NULL,
+    model TEXT,
+    status TEXT NOT NULL,
+    answers TEXT,
+    input_tokens INTEGER,
+    latency_ms REAL,
+    asked_at REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_alias_correction_queries_case ON alias_correction_queries(case_id, asked_at);
+CREATE TABLE IF NOT EXISTS alias_correction_verdicts (
+    case_id INTEGER NOT NULL REFERENCES alias_correction_cases(id) ON DELETE CASCADE,
+    account_id INTEGER NOT NULL,
+    verdict TEXT NOT NULL CHECK (verdict IN ('apply', 'reject', 'unsure', 'confirm')),
+    action TEXT CHECK (action IS NULL OR action IN ('remove_alias', 'move_alias', 'exclude_alias', 'admit_alias')),
+    target_entity_id TEXT,
+    note TEXT CHECK (note IS NULL OR length(note) <= 500),
+    created_at REAL NOT NULL,
+    updated_at REAL NOT NULL,
+    PRIMARY KEY (case_id, account_id)
+);
+CREATE INDEX IF NOT EXISTS idx_alias_correction_verdicts_account ON alias_correction_verdicts(account_id);
+CREATE TABLE IF NOT EXISTS alias_correction_actions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    case_id INTEGER NOT NULL REFERENCES alias_correction_cases(id) ON DELETE CASCADE,
+    kb_id INTEGER NOT NULL REFERENCES knowledge_bases(id) ON DELETE CASCADE,
+    action TEXT NOT NULL CHECK (action IN ('remove_alias', 'move_alias', 'exclude_alias', 'admit_alias')),
+    entity_id TEXT NOT NULL,
+    target_entity_id TEXT,
+    alias TEXT NOT NULL,
+    "before" TEXT NOT NULL,
+    "after" TEXT NOT NULL,
+    actor TEXT NOT NULL,
+    applied_at REAL NOT NULL,
+    rolled_back_at REAL,
+    rolled_back_by TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_alias_correction_actions_case ON alias_correction_actions(case_id);
+CREATE INDEX IF NOT EXISTS idx_alias_correction_actions_kb ON alias_correction_actions(kb_id, applied_at);
+CREATE TABLE IF NOT EXISTS alias_exclusions (
+    kb_id INTEGER NOT NULL REFERENCES knowledge_bases(id) ON DELETE CASCADE,
+    entity_id TEXT NOT NULL,
+    norm_alias TEXT NOT NULL,
+    alias TEXT NOT NULL,
+    action_id INTEGER REFERENCES alias_correction_actions(id) ON DELETE SET NULL,
+    created_at REAL NOT NULL,
+    PRIMARY KEY (kb_id, entity_id, norm_alias)
+);
+CREATE INDEX IF NOT EXISTS idx_alias_exclusions_entity ON alias_exclusions(entity_id);
+-- A foreign key from alias_exclusions to entities cannot cascade: upsert_entity writes with INSERT OR REPLACE, and the REPLACE delete fires a cascade. A delete trigger does not fire for a REPLACE (recursive_triggers is off), thus this trigger removes the exclusions only when an entity is deleted, and makes the open cases of the entity stale.
+CREATE TRIGGER IF NOT EXISTS alias_correction_entity_deleted AFTER DELETE ON entities BEGIN
+    DELETE FROM alias_exclusions WHERE entity_id = OLD.id;
+    UPDATE alias_correction_cases SET status = 'stale', updated_at = (julianday('now') - 2440587.5) * 86400.0 WHERE entity_id = OLD.id AND (status IN ('open', 'asked', 'proposed') OR substr(status, 1, 13) = 'engine_error:');
+END;
 
 -- [주기 재확인] watch 대상 문서가 재크롤 시 '내용이 바뀌었을 때' 변경 '전' 원문을 시계열로
 -- 보존(데이터 보존 협약 — 벤치/순위처럼 변하는 콘텐츠의 추세를 살림). 그래프(엔티티)는
@@ -1047,6 +1139,7 @@ def _migrate(conn: sqlite3.Connection) -> None:
     _migrate_v60_authorized_mcp_clients(conn)
     _migrate_v61_account_time_zone(conn)
     _migrate_v62_log_retention_days(conn)
+    _migrate_v63_alias_correction(conn)
     _migrate_v33_knowledge_federation_limits(conn)
     _migrate_judged_counts(conn)
     _purge_markdown_bodies(conn)
@@ -2443,6 +2536,17 @@ def _migrate_v62_log_retention_days(conn: sqlite3.Connection) -> None:
         "INSERT OR IGNORE INTO server_settings (key, value, updated_at, updated_by) VALUES (?, ?, ?, NULL)",
         (LOG_RETENTION_DAYS_KEY, str(LOG_RETENTION_DAYS_INITIAL), time.time()),
     )
+
+
+def _migrate_v63_alias_correction(conn: sqlite3.Connection) -> None:
+    """v63 (SCHEMA_VERSIONING.md "v63", ALIAS_CORRECTION_DESIGN.md Sections 11.3, 12.1, 15): the schema script makes the alias correction tables and the entity delete trigger. This step writes the initial server settings of the alias correction when a key is absent (``INSERT OR IGNORE``): sweep switch off, interval 24 hours, roles ``propose``, required streak 10. The thresholds and the run caps get no value. A stored value stays. Idempotent; it runs at each start."""
+    if not _table_exists(conn, "server_settings"):
+        return
+    from .alias_correction import INITIAL_SETTINGS
+
+    now = time.time()
+    for key, value in INITIAL_SETTINGS.items():
+        conn.execute("INSERT OR IGNORE INTO server_settings (key, value, updated_at, updated_by) VALUES (?, ?, ?, NULL)", (key, value, now))
 
 
 def _migrate_v60_authorized_mcp_clients(conn: sqlite3.Connection) -> None:

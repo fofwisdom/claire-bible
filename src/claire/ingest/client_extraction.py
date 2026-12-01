@@ -28,7 +28,7 @@ from ..extract.resolver import _call_provider_embed, is_type_compatible, passes_
 from ..ingest.fetchers.base import FetchError, bound_fetch_settings
 from ..ingest.fetchers.textfile import MAX_STAGE_FILE_BYTES, fetch_file_bytes
 from ..ingest.normalize import content_hash as compute_content_hash
-from ..ingest.pipeline import _auto_contribute_document, _download_doc_images, _fetch_settings_for_staging, _match_document_theme, _start_contribution_revisions, _store_required_doc_attachments, preserve_presentation_history, stage_raw
+from ..ingest.pipeline import _auto_contribute_document, _download_doc_images, _fetch_settings_for_staging, _match_document_theme, _start_contribution_revisions, _store_required_doc_attachments, detect_alias_corrections_after_ingest, preserve_presentation_history, stage_raw
 from ..ingest.router import fetch as default_fetch
 from ..ontology.base import Entity, Relation, new_id, normalize_name
 from ..core.ports import get_document_renderer
@@ -1542,6 +1542,7 @@ def submit_client_extraction(
         entities_created = 0
         entities_linked = 0
         res_decisions = []
+        referenced_updated_ids: list[str] = []
         proposals_logged = 0
 
         for idx, ee in enumerate(validated.entities):
@@ -1576,6 +1577,7 @@ def submit_client_extraction(
                     fail_on_target_error=True,
                 )
                 ent = updated_ent
+                referenced_updated_ids.append(ent.id)
                 entities_linked += 1
             else:
                 def _cached_embed(_vec=pre_primary):
@@ -1735,6 +1737,17 @@ def submit_client_extraction(
             logger.warning("post-commit contribution/theme hook warning for %s: %s", doc_id, exc)
         finally:
             hook_conn.close()
+
+    # Detect of the alias correction (ALIAS_CORRECTION_DESIGN.md Section 7): after the commit, on its own connection; a failure only writes a warning.
+    try:
+        detect_conn = dbm.connect_existing(db_path)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("alias correction Detect after the commit of %s did not start: %s", doc_id, exc)
+    else:
+        try:
+            detect_alias_corrections_after_ingest(detect_conn, kb_id=int(kb_id), document_id=doc_id, decisions=res_decisions, extra_entity_ids=referenced_updated_ids)
+        finally:
+            detect_conn.close()
 
     from ..notifications import events as notification_events
 

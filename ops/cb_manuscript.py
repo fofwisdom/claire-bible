@@ -128,6 +128,7 @@ APP_ONE_OFF_COMMANDS = {
     "expand-run",
     "expand-shadow",
     "pair-review",
+    "alias-correction",
     "ingest",
     "search",
     "backfill-detail",

@@ -2130,9 +2130,34 @@ def _extract_resolve_store_impl(
 
         report.notices = notices_for_ingest(conn, kb_id=tid, document_id=doc.id)
         conn.commit()
+        detect_alias_corrections_after_ingest(conn, kb_id=tid, document_id=doc.id, decisions=decisions)
         _auto_contribute_document(conn, settings, kb_id=tid, document_id=doc.id)
 
     return True, None
+
+
+def detect_alias_corrections_after_ingest(conn: sqlite3.Connection, *, kb_id: int, document_id: str, decisions: list[Any], extra_entity_ids: list[str] | None = None) -> None:
+    """After the ingest of a document is complete, run Detect of the alias correction on the entities that the document merged or created, and make a case for each refused alias (ALIAS_CORRECTION_DESIGN.md Section 7, Section 15 rule 4). No model call. A failure never fails the ingest: it rolls back its own uncommitted writes and writes a warning. The connection must have no open transaction (else a warning, and Detect does not run)."""
+    import logging
+
+    if conn.in_transaction:
+        # Detect commits its cases; it must not commit or roll back the writes of the caller.
+        logging.getLogger("claire.alias_correction").warning("alias correction Detect after the ingest of document %s did not run: the connection has an open transaction", document_id)
+        return
+    try:
+        from ..extract.alias_correction import detect_after_ingest
+
+        started = time.perf_counter()
+        result = detect_after_ingest(conn, kb_id, decisions or [], extra_entity_ids=extra_entity_ids or [])
+        elapsed_ms = (time.perf_counter() - started) * 1000.0
+        if result.created:
+            logging.getLogger("claire.alias_correction").info("alias correction: document %s made %d case(s) in knowledge base %s (%.1f ms)", document_id, len(result.created), kb_id, elapsed_ms)
+    except Exception as exc:  # noqa: BLE001 - Detect is a side job of the ingest
+        try:
+            conn.rollback()
+        except Exception:  # noqa: BLE001
+            pass
+        logging.getLogger("claire.alias_correction").warning("alias correction Detect after the ingest of document %s failed: %s: %s", document_id, type(exc).__name__, exc)
 
 
 def _auto_contribute_document(conn: sqlite3.Connection, settings: Any, *, kb_id: int, document_id: str) -> None:

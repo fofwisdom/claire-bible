@@ -20,6 +20,7 @@ from collections.abc import Callable
 from typing import Any
 
 from ..ontology.base import Entity, normalize_name
+from ..store import alias_correction as alias_store
 from ..store import db as dbm
 from ..store.vectors import (
     DEFAULT_EMBED_DIM,
@@ -310,6 +311,32 @@ def _trace_entry(
     return entry
 
 
+def collision_other(conn: sqlite3.Connection, kb_id: int, norm_alias: str, entity_id: str | None) -> str | None:
+    """Admission check (ALIAS_CORRECTION_DESIGN.md Section 15 rule 1): the ID of another entity of the knowledge base whose ``norm_name`` is ``norm_alias``, or None.
+
+    An alias equal to the name of the entity itself is never a collision. ``entity_id`` None: the entity is not stored yet (the create step).
+    """
+    if not norm_alias:
+        return None
+    if entity_id is None:
+        row = conn.execute("SELECT id FROM entities WHERE kb_id=? AND norm_name=? ORDER BY id LIMIT 1", (kb_id, norm_alias)).fetchone()
+    else:
+        own = conn.execute("SELECT norm_name FROM entities WHERE id=?", (entity_id,)).fetchone()
+        if own is not None and own[0] == norm_alias:
+            return None
+        row = conn.execute("SELECT id FROM entities WHERE kb_id=? AND norm_name=? AND id<>? ORDER BY id LIMIT 1", (kb_id, norm_alias, entity_id)).fetchone()
+    return str(row[0]) if row is not None else None
+
+
+def _matches_through_alias(conn: sqlite3.Connection, kb_id: int, norm: str, cand: Entity, *, check_collision: bool) -> bool:
+    """True when Gate 1 must not match ``cand`` by ``norm``: ``norm`` is not the name of ``cand`` and is an excluded alias of ``cand`` (Section 9.3), or, with ``check_collision``, the name of another entity (Section 15 rule 3)."""
+    if norm == cand.norm_name:
+        return False
+    if norm in alias_store.excluded_norms(conn, kb_id, cand.id):
+        return True
+    return check_collision and collision_other(conn, kb_id, norm, cand.id) is not None
+
+
 def _execute_reversible_merge(
     conn: sqlite3.Connection,
     cand: Entity,
@@ -335,8 +362,24 @@ def _execute_reversible_merge(
         changed = True
 
     added_aliases: list[str] = []
+    # Exclusions come first (Section 9.3); then the admission check (Section 15 rule 2). The extracted name is never a collision.
+    excluded = alias_store.excluded_norms(conn, kb_id, cand.id)
+    name_norm = normalize_name(name)
+    excluded_aliases: list[str] = []
+    refused_aliases: list[dict[str, str]] = []
     for a in aliases:
         if a and a != cand.name and a not in cand.aliases:
+            a_norm = normalize_name(a)
+            if a_norm in excluded:
+                if a not in excluded_aliases:
+                    excluded_aliases.append(a)
+                continue
+            if a_norm != name_norm:
+                other = collision_other(conn, kb_id, a_norm, cand.id)
+                if other is not None:
+                    if all(r["alias"] != a for r in refused_aliases):
+                        refused_aliases.append({"alias": a, "other_id": other})
+                    continue
             cand.aliases.append(a)
             added_aliases.append(a)
             changed = True
@@ -357,13 +400,17 @@ def _execute_reversible_merge(
     if changed:
         dbm.upsert_entity(conn, cand, kb_id=kb_id)
 
-    rollback_payload = {
+    rollback_payload: dict[str, Any] = {
         "target_entity_id": cand.id,
         "added_aliases": added_aliases,
         "added_observations": added_observations,
         "added_source": added_source,
         "prev_type": prev_type,
     }
+    if excluded_aliases:
+        rollback_payload["excluded_aliases"] = excluded_aliases
+    if refused_aliases:
+        rollback_payload["refused_aliases"] = refused_aliases
 
     decision = ResolutionDecision(
         entity=name,
@@ -414,6 +461,8 @@ def resolve_or_create(
 
     # 1) Gate 1: 새 이름이 기존 name 또는 기존 alias 와 일치 (임베딩 불필요)
     for cand in dbm.find_entities_by_name_or_alias(conn, norm, kb_id=kb_id):
+        if _matches_through_alias(conn, kb_id, norm, cand, check_collision=False):
+            continue
         if passes_hard_invariants(name, etype, cand.name, cand.type, provisional):
             cand_m, dec = _execute_reversible_merge(
                 conn, cand, name, aliases + [name], observations, document_id,
@@ -428,7 +477,10 @@ def resolve_or_create(
     for alias in aliases:
         if not alias:
             continue
-        for cand in dbm.find_entities_by_name_or_alias(conn, normalize_name(alias), kb_id=kb_id):
+        alias_norm = normalize_name(alias)
+        for cand in dbm.find_entities_by_name_or_alias(conn, alias_norm, kb_id=kb_id):
+            if _matches_through_alias(conn, kb_id, alias_norm, cand, check_collision=True):
+                continue
             if passes_hard_invariants(alias, etype, cand.name, cand.type, provisional) or passes_hard_invariants(name, etype, cand.name, cand.type, provisional):
                 cand_m, dec = _execute_reversible_merge(
                     conn, cand, name, aliases + [name], observations, document_id,
@@ -627,11 +679,20 @@ def resolve_or_create(
             if score >= tier_relational:
                 relational_candidates.append((owner_id, score))
 
-    # Gate 5: 미병합 시 신규 생성
+    # Gate 5: 미병합 시 신규 생성. The admission check (Section 15 rule 2) leaves out each alias that is the name of another entity; the extracted name is never a collision.
+    create_refused: list[dict[str, str]] = []
+    create_aliases: list[str] = []
+    for a in sorted(set(aliases)):
+        a_norm = normalize_name(a)
+        other = collision_other(conn, kb_id, a_norm, None) if a and a_norm != norm else None
+        if other is not None:
+            create_refused.append({"alias": a, "other_id": other})
+        else:
+            create_aliases.append(a)
     ent = Entity(
         type=etype,
         name=name,
-        aliases=sorted(set(aliases)),
+        aliases=create_aliases,
         observations=list(dict.fromkeys(observations)),
         sources=[document_id],
         provisional=provisional,
@@ -652,6 +713,7 @@ def resolve_or_create(
         decision="CREATE_NEW",
         target_entity_id=ent.id,
         reason="No candidate satisfied safe gating criteria.",
+        rollback_payload={"refused_aliases": create_refused} if create_refused else None,
     ), [])
     return ResolutionResult(ent, True, relational_candidates, multihop_candidates, decision=new_dec, candidate_snapshots=candidate_snapshots)
 
