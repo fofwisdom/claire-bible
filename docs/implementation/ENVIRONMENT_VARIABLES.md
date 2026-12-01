@@ -112,6 +112,7 @@ The project has no time zone setting: `TZ` is not a setting of the env file. Eac
 | `CLAIRE_FEDIFY_SOCKET` | `/data/run/federation.sock` | 컨테이너 내부 경로 | Claire 내부 연합 API의 Unix 소켓 경로. |
 | `CLAIRE_FEDIFY_SERVICE_KEY_FILE` | `/data/auth/fedify_service.key` | 컨테이너 내부 경로 | 내부 연합 API 요청 서명에 쓰는 서비스 키 파일(32바이트). `claire migrate`가 호스트의 `data/auth/fedify_service.key`로 만든다. |
 | `CLAIRE_FEDIFY_DB` | `/data/fedify/fedify.db` | 컨테이너 내부 경로 | 사이드카 DB(Fedify 캐시와 메시지 큐). 사이드카가 권한 0600으로 만든다. |
+| `CLAIRE_FEDIFY_LOG_FILE` | `/logs/fedify.log` (Compose) | Path in the container | The log file of the sidecar (TIME_AND_LOG_UNIFICATION_DESIGN.md Section 3.8). Compose mounts `<CB_LOG_DIR>/fedify` at `/logs`. Not set: the sidecar writes one `WARNING` line and writes no log file. |
 | `CLAIRE_FEDIFY_HOST` | `0.0.0.0` | IP 주소 | 사이드카 HTTP 리스너 주소(컨테이너 내부). |
 | `CLAIRE_FEDIFY_PORT` | `8790` | 정수 | 사이드카 HTTP 리스너 포트(컨테이너 내부). 개발 환경의 호스트 포트는 `CB_FEDIFY_PORT`(`8791`)이고, 운영 환경에서는 호스트 포트를 열지 않고 `edge`가 `fedify:8790`으로 연결한다. |
 
@@ -194,6 +195,7 @@ VMware Explore 숫자형 영상 상세 페이지가 Presentation PDF를 명시�
 | `CLAIRE_APP_ROOT` | 컨테이너: `/app`; 네이티브: 소스 루트 또는 현재 작업 디렉터리 | 절대 디렉터리 경로 | `CLAIRE_DB_PATH`·`CLAIRE_PLUGINS_DIR` 같은 상대 런타임 경로의 기준점. Dockerfile과 Compose가 `/app`으로 고정하며 사용자가 `.env`에 설정하지 않는다. 설치된 wheel의 `site-packages` 경로를 데이터 루트로 오인하지 않게 하는 운영 불변식이다. |
 | `CLAIRE_DB_PATH` | `data/claire.db` | 상대/절대 파일 경로 | SQLite 데이터베이스 파일 경로 (컨테이너 내부 기준). 상대경로는 `CLAIRE_APP_ROOT` 아래에서 해석된다. |
 | `CLAIRE_PLUGINS_DIR` | `var/plugins` | 상대/절대 디렉터리 경로 | 서버 관리자가 플러그인을 설치하는 플러그인 폴더. 데이터 폴더와 분리된다. 상대경로는 `CLAIRE_APP_ROOT` 아래에서 해석된다. 이미지는 기본값(`/app/var/plugins`, 읽기 전용 마운트)을 쓴다. 프로젝트 플러그인 폴더는 `<app root>/plugins`로 고정이다 ([`INGESTION.md`](INGESTION.md) §2). |
+| `CLAIRE_LOG_DIR` | `""` | Absolute or relative directory path | The log directory (TIME_AND_LOG_UNIFICATION_DESIGN.md Section 3.8). Compose sets `/app/logs`. The Python services write `claire/` and the Support Bundle reads `claire/`, `fedify/`, `edge/`, `rauthy/`. A relative path is under `CLAIRE_APP_ROOT`. Not set: the process writes no log file, and `claire preflight` and the Support Bundle report it. |
 | `CLAIRE_DATA_LIFECYCLE` | `purgeable` | `append-only`, `purgeable` | **데이터 수명주기 정책**. 기본값 `purgeable`에서는 오염 데이터 소각(`claire purge`)이 허용된다. `append-only`(무손실 보존 모드)로 설정하면 파괴적 소각 명령이 정책상 차단된다. |
 | `CLAIRE_ALLOW_PURGE` | `1` (`true`) | `0`, `1`, `true`, `false` | 명시적 데이터 소각 허용 플래그. 기본값 `1`(허용). `0`으로 설정하고 `CLAIRE_DATA_LIFECYCLE=append-only`로 두면 소각 명령이 차단된다. ([DATA_LIFECYCLE.md](DATA_LIFECYCLE.md) §2 참조) |
 | `CLAIRE_KB_ID` | `0` | 정수 | **[내부]** 현재 요청·작업의 지식 베이스 번호(v27 전 이름 `CLAIRE_THEME_ID`). 테마 라우팅이 테마별 `Settings` 사본에 채우며(`KnowledgeBaseManager._settings_for_theme_info`) 사용자가 `.env`에 설정하지 않는다. |
