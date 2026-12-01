@@ -876,6 +876,9 @@ ROUTE_POLICY: Mapping[RouteKey, RouteRule] = {
     ("HEAD", "/api/admin/rauthy-gate"): _system("admin", "none"),
     ("POST", "/api/admin/rauthy-gate/open"): _system("admin", "none"),
     ("POST", "/api/admin/rauthy-gate/close"): _system("admin", "none"),
+    ("GET", "/api/admin/rauthy-password-policy"): _system("admin", "none"),
+    ("HEAD", "/api/admin/rauthy-password-policy"): _system("admin", "none"),
+    ("PUT", "/api/admin/rauthy-password-policy"): _system("admin", "none"),
     # 통합 콘솔 (admin/ 및 settings/ 기능 경로 분리, D1–D3)
     ("GET", "/admin"): _system("admin", "none"),
     ("HEAD", "/admin"): _system("admin", "none"),

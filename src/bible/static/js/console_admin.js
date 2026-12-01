@@ -511,9 +511,93 @@
     if (bootstrap && bootstrap.rauthy_gate) renderGate(bootstrap.rauthy_gate);
   }
 
+  // --- /admin/idp: Rauthy password policy form. Claire records the policy and gives it to Rauthy; an optional rule with 0 is off. ---
+  function initRauthyPasswordPolicyCard(bootstrap) {
+    var form = document.getElementById("admin-rauthy-password-policy");
+    if (!form) return;
+    var resultEl = document.getElementById("admin-rauthy-password-policy-result");
+    var unrecordedEl = document.getElementById("admin-rauthy-password-policy-unrecorded");
+    var defaultBtn = document.getElementById("admin-rauthy-password-policy-default");
+    var submitBtn = form.querySelector("button[type='submit']");
+    var state = bootstrap && bootstrap.rauthy_password_policy ? bootstrap.rauthy_password_policy : {};
+
+    function fillForm(policy) {
+      if (!policy) return;
+      Array.prototype.forEach.call(form.querySelectorAll("input[type='number'][name]"), function (input) {
+        var value = policy[input.name];
+        input.value = value === null || value === undefined ? "0" : String(value);
+      });
+    }
+
+    function readForm() {
+      var policy = {};
+      Array.prototype.forEach.call(form.querySelectorAll("input[type='number'][name]"), function (input) {
+        var raw = String(input.value || "").trim();
+        policy[input.name] = raw === "" ? null : Number(raw);
+      });
+      return policy;
+    }
+
+    function fieldLabel(field) {
+      var key = "console.js.admin.rauthy_password_policy.field." + field;
+      return tr(key) !== key ? tr(key) : field;
+    }
+
+    function save() {
+      if (submitBtn) submitBtn.disabled = true;
+      return fetch("/api/admin/rauthy-password-policy", {
+        method: "PUT",
+        credentials: "same-origin",
+        headers: { "Accept": "application/json", "Content-Type": "application/json" },
+        body: JSON.stringify({ policy: readForm() })
+      }).then(function (resp) {
+        return resp.json().catch(function () { return {}; }).then(function (body) { return { status: resp.status, body: body }; });
+      }).then(function (res) {
+        if (res.status === 401 && res.body && res.body.error === "reauth_required") {
+          openReauthModal(save);
+          return;
+        }
+        if (res.status === 200 && res.body && res.body.policy) {
+          state = res.body;
+          fillForm(res.body.policy);
+          if (unrecordedEl) unrecordedEl.hidden = true;
+          showStatusBanner(resultEl, tr("console.js.admin.rauthy_password_policy.saved"), false);
+          return;
+        }
+        var code = res.body && typeof res.body.error === "string" ? res.body.error : "";
+        if (code === "invalid_password_policy") {
+          var field = typeof res.body.field === "string" ? res.body.field : "";
+          var input = field ? form.querySelector("input[name='" + field.replace(/[^a-z_]/g, "") + "']") : null;
+          if (input) input.focus();
+          showStatusBanner(resultEl, tr("console.js.admin.rauthy_password_policy.invalid", { field: fieldLabel(field) }), true);
+          return;
+        }
+        var key = "console.js.admin.rauthy_password_policy.error." + code;
+        var msg = code && /^[a-z0-9_]+$/.test(code) && tr(key) !== key ? tr(key) : tr("console.js.admin.rauthy_password_policy.failed");
+        showStatusBanner(resultEl, msg, true);
+      }).catch(function () {
+        showStatusBanner(resultEl, tr("console.js.admin.network_error"), true);
+      }).then(function () {
+        if (submitBtn) submitBtn.disabled = false;
+      });
+    }
+
+    form.addEventListener("submit", function (ev) {
+      ev.preventDefault();
+      save();
+    });
+    if (defaultBtn) {
+      defaultBtn.addEventListener("click", function () {
+        fillForm(state["default"]);
+        showStatusBanner(resultEl, tr("console.js.admin.rauthy_password_policy.default_filled"), false);
+      });
+    }
+  }
+
   // --- /admin/idp: one card for each IdP entry and the add form (external IdP completion design Section 12.5) ---
   function initIdpSection(bootstrap) {
     initRauthyGateCard(bootstrap);
+    initRauthyPasswordPolicyCard(bootstrap);
     var host = document.getElementById("admin-idp-host");
     if (!host) return;
     var ui = window.ClaireConsoleUI;

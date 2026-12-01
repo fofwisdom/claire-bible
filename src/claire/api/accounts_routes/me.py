@@ -57,6 +57,27 @@ ACCOUNT_PROFILE_PATH = "/account/profile"
 EMAIL_REASON_KEYS = {reason: f"auth.email.{reason}" for reason in ("empty", "invalid_syntax", "reserved_domain", "too_long")}
 
 
+def _rauthy_password_rejected_text(data_dir: Any) -> str:
+    """The text for a password that Rauthy refused, with the recorded password policy of this server when there is one."""
+    from ...accounts import rauthy_ops
+
+    text = t("console.settings.account.rauthy_password_rejected")
+    policy = rauthy_ops.load_recorded_rauthy_password_policy(data_dir)
+    if policy is None:
+        return text
+    summary = t(
+        "console.settings.account.rauthy_password_policy_summary",
+        length_min=policy["length_min"],
+        length_max=policy["length_max"],
+        lower=policy["include_lower_case"] or 0,
+        upper=policy["include_upper_case"] or 0,
+        digits=policy["include_digits"] or 0,
+        special=policy["include_special"] or 0,
+        recent=policy["not_recently_used"] or 0,
+    )
+    return f"{text} {summary}"
+
+
 def email_reason_text(reason: str | None) -> str:
     """Return the localized error message for an email validation rejection reason."""
     key = EMAIL_REASON_KEYS.get(reason or "")
@@ -545,7 +566,7 @@ def routes(ctx: AccountsContext) -> list[Route]:
                         rauthy_ops.sync_account_password_to_rauthy(data_dir=data_dir, auth_conn=auth_conn, account_id=account_id_val, new_password=new)
                     except rauthy_ops.RauthyOpsError as exc:
                         if exc.code == "password_rejected":
-                            return 400, {"error": "password_rejected", "reason": "policy", "message": t("console.settings.account.rauthy_password_rejected")}
+                            return 400, {"error": "password_rejected", "reason": "policy", "message": _rauthy_password_rejected_text(data_dir)}
                         return (exc.status_code or 502), {"error": exc.code}
                     revoked = accounts_store.revoke_other_sessions(conn, account_id=account_id_val, keep_token=keep_token)
                     auth_db.record_admin_audit(auth_conn, actor_account_id=account_id_val, action="account.password_change", target_account_id=account_id_val, detail={"rauthy_synced": True})

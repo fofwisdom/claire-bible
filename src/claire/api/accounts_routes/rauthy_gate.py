@@ -1,4 +1,4 @@
-"""JIT Rauthy admin gate routes and session-bound `edge` verification."""
+"""JIT Rauthy admin gate routes, session-bound `edge` verification, and the Rauthy password policy routes of `/admin/idp`."""
 
 from __future__ import annotations
 
@@ -37,6 +37,7 @@ log = logging.getLogger("claire.api.rauthy_gate")
 GATE_STATUS_PATH = "/api/admin/rauthy-gate"
 GATE_OPEN_PATH = "/api/admin/rauthy-gate/open"
 GATE_CLOSE_PATH = "/api/admin/rauthy-gate/close"
+PASSWORD_POLICY_PATH = "/api/admin/rauthy-password-policy"
 GATE_ENTER_PATH = "/_claire_gate/enter"
 GATE_CHECK_PATH = "/_claire_gate/check"
 
@@ -165,6 +166,19 @@ def gate_status_payload(ctx: AccountsContext, *, account_id: int) -> dict[str, A
         "open": top is not None,
         "expires_at": top.expires_at if top is not None else None,
         "ttl_seconds": int(auth_db.RAUTHY_ADMIN_GATE_TTL_SECONDS),
+    }
+
+
+def password_policy_payload(ctx: AccountsContext) -> dict[str, Any]:
+    """Return the Rauthy password policy state for the `/admin/idp` bootstrap and `GET /api/admin/rauthy-password-policy`. `recorded` is false when this server has no record of the policy that Rauthy has."""
+    data_dir = ctx.data_dir or ctx.auth_db_file.parent.parent
+    state = rauthy_ops.rauthy_password_policy_state(data_dir)
+    return {
+        "available": rauthy_ops.load_rauthy_ops_credentials(data_dir) is not None,
+        "recorded": state["policy"] is not None,
+        "policy": state["policy"],
+        "default": state["default"],
+        "ranges": state["ranges"],
     }
 
 
@@ -341,6 +355,48 @@ def routes(ctx: AccountsContext) -> list[Route]:
         payload = await asyncio.to_thread(_close)
         return JSONResponse(payload, headers={"Cache-Control": "no-store"})
 
+    async def password_policy_get(request: Request) -> Response:
+        principal = request_principal(request)
+        if not _is_admin(principal) or principal.account_id is None:
+            return not_found()
+        payload = await asyncio.to_thread(password_policy_payload, ctx)
+        return JSONResponse(payload, headers={"Cache-Control": "no-store"})
+
+    async def password_policy_put(request: Request) -> Response:
+        principal = request_principal(request)
+        if not _is_admin(principal) or principal.account_id is None:
+            return not_found()
+        denied = require_recent_auth(principal)
+        if denied is not None:
+            return denied
+        if not same_origin(request):
+            return forbidden()
+        try:
+            body = await request.json()
+        except ValueError:
+            return json_error(400, "invalid_json")
+        account_id_val = principal.account_id
+        data_dir = ctx.data_dir or ctx.auth_db_file.parent.parent
+
+        def _save() -> tuple[int, dict[str, Any]]:
+            try:
+                policy = rauthy_ops.set_rauthy_password_policy(data_dir=data_dir, policy=body.get("policy") if isinstance(body, dict) else None)
+            except rauthy_ops.RauthyOpsError as exc:
+                if exc.code == "invalid_password_policy":
+                    return 400, {"error": exc.code, "field": exc.field}
+                log.warning("Rauthy password policy: the save failed: %s", exc)
+                # Claire checks the ranges before the request, thus a refusal of Rauthy here is a fault of the upstream side, not of the input.
+                return (503 if exc.code == "rauthy_unavailable" else 502), {"error": exc.code}
+            auth_conn = open_auth_db(ctx)
+            try:
+                auth_db.record_admin_audit(auth_conn, actor_account_id=account_id_val, action="admin.rauthy_password_policy.update", target_account_id=None, detail={"policy": policy})
+            finally:
+                auth_conn.close()
+            return 200, {"ok": True, **password_policy_payload(ctx)}
+
+        status_code, payload = await asyncio.to_thread(_save)
+        return JSONResponse(payload, status_code=status_code, headers={"Cache-Control": "no-store"})
+
     async def gate_enter(request: Request) -> Response:
         raw_token = str(request.query_params.get("token") or "").strip()
         if not raw_token:
@@ -419,6 +475,8 @@ def routes(ctx: AccountsContext) -> list[Route]:
         Route(GATE_STATUS_PATH, gate_status, methods=["GET"]),
         Route(GATE_OPEN_PATH, gate_open, methods=["POST"]),
         Route(GATE_CLOSE_PATH, gate_close, methods=["POST"]),
+        Route(PASSWORD_POLICY_PATH, password_policy_get, methods=["GET"]),
+        Route(PASSWORD_POLICY_PATH, password_policy_put, methods=["PUT"]),
         Route(GATE_ENTER_PATH, gate_enter, methods=["GET"]),
         Route(GATE_CHECK_PATH, gate_check, methods=["GET"]),
     ]

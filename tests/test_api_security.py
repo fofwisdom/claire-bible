@@ -595,6 +595,7 @@ def test_route_policy_is_exact_method_path_matrix_with_explicit_head():
                 "/admin/idp",
                 "/api/admin/idp",
                 "/api/admin/rauthy-gate",
+                "/api/admin/rauthy-password-policy",
             )
             for method in ("GET", "HEAD")
         ),
@@ -625,6 +626,7 @@ def test_route_policy_is_exact_method_path_matrix_with_explicit_head():
         ("POST", "/api/admin/idp/{id}/check"),
         ("POST", "/api/admin/rauthy-gate/open"),
         ("POST", "/api/admin/rauthy-gate/close"),
+        ("PUT", "/api/admin/rauthy-password-policy"),
         # 통합 콘솔 admin/ 영역 (D1–D3)
         *(
             (method, path)

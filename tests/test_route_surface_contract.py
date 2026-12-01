@@ -76,7 +76,7 @@ SYSTEM = {
     # Knowledge federation (KNOWLEDGE_FEDERATION_DESIGN.md Sections 6.2 and 13, unit KF1)
     "/api/admin/federation/known-servers", "/api/admin/federation/journal", "/api/admin/federation/journal/{entry_id}", "/api/admin/federation/journal/{entry_id}/replay",
     "/auth/oidc/{id}/start", "/auth/oidc/{id}/callback", "/auth/oidc/{id}/backchannel-logout", "/auth/oidc/signup", "/api/auth/reauth/oidc/{id}/start", "/admin/idp", "/api/admin/idp", "/api/admin/idp/{id}/secret", "/api/admin/idp/{id}/check",
-    "/_claire_gate/enter", "/_claire_gate/check", "/api/admin/rauthy-gate", "/api/admin/rauthy-gate/open", "/api/admin/rauthy-gate/close",
+    "/_claire_gate/enter", "/_claire_gate/check", "/api/admin/rauthy-gate", "/api/admin/rauthy-gate/open", "/api/admin/rauthy-gate/close", "/api/admin/rauthy-password-policy",
     "/admin", "/admin/providers", "/admin/limits", "/admin/themes", "/admin/audit", "/admin/mcp", "/admin/webmcp",
     "/api/admin/mcp/telemetry",
     "/admin/backups", "/api/admin/account-backups", "/api/admin/account-backups/restore",
@@ -146,6 +146,7 @@ ADMIN_KEYS = {
     *((m, "/api/admin/rauthy-gate") for m in ("GET", "HEAD")),
     ("POST", "/api/admin/rauthy-gate/open"),
     ("POST", "/api/admin/rauthy-gate/close"),
+    *((m, "/api/admin/rauthy-password-policy") for m in ("GET", "HEAD", "PUT")),
     *((m, p) for p in ("/admin", "/admin/providers", "/admin/limits", "/admin/themes", "/admin/audit", "/admin/mcp", "/admin/webmcp", "/api/admin/mcp/telemetry") for m in ("GET", "HEAD")),
     *((m, p) for p in ("/admin/backups", "/api/admin/account-backups") for m in ("GET", "HEAD")),
     ("POST", "/api/admin/account-backups/restore"),

@@ -51,6 +51,7 @@ let mockRauthyServer = null;
 let mockRauthyOrigin = null;
 let mockPasskeys = [];
 let mockUserRoles = ['user'];
+let mockPasswordPolicy = null;
 let serverProc = null;
 let serverEnv = null;
 let tmpDir = null;
@@ -83,6 +84,16 @@ async function startMockRauthy() {
     if (req.headers.authorization !== `API-Key ${OPS_KEY_NAME}$${OPS_KEY_SECRET}`) {
       res.writeHead(401, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify({ error: 'unauthorized' }));
+      return;
+    }
+    if (url.pathname === '/auth/v1/password_policy' && req.method === 'PUT') {
+      const chunks = [];
+      req.on('data', (chunk) => chunks.push(chunk));
+      req.on('end', () => {
+        mockPasswordPolicy = JSON.parse(Buffer.concat(chunks).toString('utf-8'));
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify(mockPasswordPolicy));
+      });
       return;
     }
     if (url.pathname === '/auth/v1/users/rauthy-sub-1' && req.method === 'GET') {
@@ -359,6 +370,62 @@ test.describe.serial('Rauthy direct login redirect and security authentication U
       await expect(launchLink).toBeHidden();
       await expect(page.locator('#admin-rauthy-gate-close')).toBeHidden();
       expect(mockUserRoles).not.toContain('rauthy_admin');
+
+      expect(errors).toEqual([]);
+    } finally {
+      await context.close();
+    }
+  });
+
+  test('/admin/idp Rauthy password policy form shows the first-deployment default, saves a policy, and refuses a bad value', async ({ browser }) => {
+    test.setTimeout(90_000);
+    const context = await browser.newContext({ baseURL: `${origin}/`, serviceWorkers: 'block', locale: 'ko-KR' });
+    const page = await context.newPage();
+    const errors = watchErrors(page);
+
+    try {
+      await authenticateWithCookie(page, BOOTSTRAP_TOKEN, '/', { origin });
+      await expect.poll(() => page.evaluate(() => window.claireDebug?.authScope)).toBe('owner');
+      await page.goto('/admin/idp', { waitUntil: 'domcontentloaded' });
+      await expectNoRawKeys(page, '#console-main');
+
+      // No record on this server: the form shows the first-deployment default and the notice.
+      const form = page.locator('#admin-rauthy-password-policy');
+      const result = page.locator('#admin-rauthy-password-policy-result');
+      const field = (name) => form.locator(`input[name="${name}"]`);
+      await expect(form).toBeVisible();
+      await expect(page.locator('#admin-rauthy-password-policy-unrecorded')).toBeVisible();
+      const defaults = { length_min: '12', length_max: '128', include_lower_case: '1', include_upper_case: '1', include_digits: '1', include_special: '1', not_recently_used: '2', valid_days: '0' };
+      for (const [name, value] of Object.entries(defaults)) await expect(field(name)).toHaveValue(value);
+      expect(mockPasswordPolicy).toBeNull();
+
+      // A policy that no password can obey: Claire refuses it, and Rauthy gets no request.
+      await field('length_max').fill('12');
+      await field('include_digits').fill('20');
+      await form.locator('button[type="submit"]').click();
+      await expect(result).toHaveAttribute('data-state', 'error');
+      await expect(result).toContainText('최대 길이');
+      expect(mockPasswordPolicy).toBeNull();
+
+      // The default button fills the form again; a save gives the policy to Rauthy. 0 switches a rule off.
+      await page.locator('#admin-rauthy-password-policy-default').click();
+      await expect(field('length_max')).toHaveValue('128');
+      await field('length_min').fill('14');
+      await field('include_upper_case').fill('2');
+      await field('not_recently_used').fill('0');
+      await field('valid_days').fill('90');
+      await form.locator('button[type="submit"]').click();
+      await expect(result).toHaveAttribute('data-state', 'ok');
+      await expect(page.locator('#admin-rauthy-password-policy-unrecorded')).toBeHidden();
+      expect(mockPasswordPolicy).toEqual({ length_min: 14, length_max: 128, include_lower_case: 1, include_upper_case: 2, include_digits: 1, include_special: 1, valid_days: 90, not_recently_used: null });
+
+      // The saved policy shows after a reload.
+      await page.reload({ waitUntil: 'domcontentloaded' });
+      await expect(page.locator('#admin-rauthy-password-policy-unrecorded')).toBeHidden();
+      await expect(field('length_min')).toHaveValue('14');
+      await expect(field('include_upper_case')).toHaveValue('2');
+      await expect(field('not_recently_used')).toHaveValue('0');
+      await expect(field('valid_days')).toHaveValue('90');
 
       expect(errors).toEqual([]);
     } finally {

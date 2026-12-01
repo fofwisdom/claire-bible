@@ -258,6 +258,43 @@ def test_real_rauthy_docker_rc3_oidc_only_lifecycle(tmp_path: Path):
             rauthy_ops._bootstrap_meta_path(claire_data),
             json.dumps({"admin_email": ADMIN_EMAIL, "api_key_name": driver._api_key_name, "api_key_secret": driver._api_key_secret}),
         )
+        # Password policy with a real Rauthy. The first bootstrap gave the first-deployment default and recorded it. Rauthy gives 401 to a read with an API key, thus the record of Claire is the source.
+        assert rauthy_ops.load_recorded_rauthy_password_policy(claire_data) == rauthy_ops.DEFAULT_RAUTHY_PASSWORD_POLICY
+        policy_read = httpx.get(f"{driver.base_url}/auth/v1/password_policy", headers={"Authorization": f"API-Key {driver._api_key_name}${driver._api_key_secret}"}, timeout=HTTP_TIMEOUT, trust_env=False)
+        assert policy_read.status_code == 401, policy_read.text[:300]
+
+        def _put_owner_password(password: str) -> int:
+            with rauthy_ops._RauthyApiClient(base_url=driver.base_url, api_key_name=driver._api_key_name, api_key_secret=driver._api_key_secret) as ops_client:
+                status, _body = ops_client.api(
+                    "PUT",
+                    f"/users/{created_owner['id']}",
+                    {"email": ADMIN_EMAIL, "given_name": "Claire", "family_name": "Owner", "language": "en", "password": password, "roles": ["user"], "groups": ["user", "claire-admins"], "enabled": True, "email_verified": True},
+                )
+                return status
+
+        # The default needs one uppercase letter: Rauthy refuses a password without one.
+        no_upper_pw = "owner-rauthy-pass-123!"
+        assert _put_owner_password(no_upper_pw) == 400
+        # The policy of the server administrator (no uppercase rule, no history rule) stays after a later bootstrap, and Rauthy then accepts the same password.
+        admin_policy = rauthy_ops.set_rauthy_password_policy(
+            data_dir=claire_data,
+            policy={**rauthy_ops.DEFAULT_RAUTHY_PASSWORD_POLICY, "include_upper_case": 0, "not_recently_used": 0, "valid_days": 365},
+            rauthy_internal_url=driver.base_url,
+        )
+        assert admin_policy["include_upper_case"] is None and admin_policy["not_recently_used"] is None and admin_policy["valid_days"] == 365
+        rauthy_ops.bootstrap_rauthy_oidc(
+            data_dir=claire_data,
+            rauthy_url=driver.base_url,
+            public_url=claire_origin,
+            admin_email=ADMIN_EMAIL,
+            api_key_name=driver._api_key_name,
+            api_key_secret=driver._api_key_secret,
+            wait_seconds=10,
+        )
+        assert rauthy_ops.load_recorded_rauthy_password_policy(claire_data) == admin_policy
+        assert _put_owner_password(no_upper_pw) == 200
+        assert _put_owner_password(admin_pw) == 200
+
         claire_proc = _start_claire_server(claire_data, port=claire_port, authority=claire_authority, issuer=str(driver.discovery()["issuer"]), rauthy_internal_url=driver.base_url)
         real_issuer = str(bootstrap_summary["issuer"])
         existing_scopes = {s["name"] for s in driver._api("GET", "/scopes").json()}

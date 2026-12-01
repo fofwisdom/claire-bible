@@ -4901,7 +4901,7 @@ def cmd_internal_auth_status(args) -> int:
 
 
 def cmd_internal_auth_sync(args) -> int:
-    """Apply Claire branding and password policy to a running Rauthy instance."""
+    """Apply Claire branding and the password policy of this server (the recorded policy, or the first-deployment default) to a running Rauthy instance."""
     from .accounts import rauthy_ops
 
     s = get_settings()

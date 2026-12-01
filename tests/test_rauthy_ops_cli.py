@@ -86,11 +86,12 @@ class _FakeRauthyBackend:
         body = json.loads(request.content.decode("utf-8")) if request.content else {}
 
         if path == "/auth/v1/password_policy":
+            # Rauthy 0.37.2 gives 401 to GET with an API key (a session is necessary), and its PUT answer has no field with null.
             if request.method == "GET":
-                return httpx.Response(200, json=self.password_policy or {})
+                return httpx.Response(401, json={"error": "Unauthorized", "message": "No valid session"})
             if request.method == "PUT":
                 self.password_policy = body
-                return httpx.Response(200, json=body)
+                return httpx.Response(200, json={k: v for k, v in body.items() if v is not None})
 
         if path.startswith("/auth/v1/theme/"):
             cid = path[len("/auth/v1/theme/"):]
@@ -768,12 +769,11 @@ def test_sync_rauthy_branding_policy_and_generated_password(tmp_path: Path, monk
     try:
         summary = rauthy_ops.sync_rauthy_branding_and_policy(data_dir=data_dir, rauthy_url="http://rauthy:8080", client_id="claire", http_client=http_client)
         assert summary["status"] == "ok"
-        assert backend.password_policy == rauthy_ops.CLAIRE_RAUTHY_PASSWORD_POLICY
-        assert backend.password_policy["include_upper_case"] is None
-        assert backend.password_policy["include_lower_case"] == 1
-        assert backend.password_policy["include_digits"] == 1
-        assert backend.password_policy["include_special"] == 1
-        assert backend.password_policy["length_min"] == auth_db.MIN_PASSWORD_LENGTH
+        # A server without a recorded policy (first deployment) gets the default, and Claire records it.
+        assert backend.password_policy == rauthy_ops.DEFAULT_RAUTHY_PASSWORD_POLICY
+        assert backend.password_policy == {"length_min": auth_db.MIN_PASSWORD_LENGTH, "length_max": 128, "include_lower_case": 1, "include_upper_case": 1, "include_digits": 1, "include_special": 1, "valid_days": None, "not_recently_used": 2}
+        assert summary["password_policy"] == rauthy_ops.DEFAULT_RAUTHY_PASSWORD_POLICY
+        assert rauthy_ops.load_recorded_rauthy_password_policy(data_dir) == rauthy_ops.DEFAULT_RAUTHY_PASSWORD_POLICY
         assert set(backend.themes) == {"rauthy", "claire"}
         assert set(backend.logos) == {"rauthy", "claire"}
         assert set(backend.favicons) == {"rauthy", "claire"}
@@ -787,13 +787,24 @@ def test_sync_rauthy_branding_policy_and_generated_password(tmp_path: Path, monk
         assert any(ch.isdigit() for ch in generated)
         assert any(ch in rauthy_ops._SAFE_PASSWORD_SYMBOLS for ch in generated)
 
+        # The policy of the server administrator: a later sync gives the recorded policy again and does not go back to the default.
+        admin_policy = {"length_min": 16, "length_max": 64, "include_lower_case": 2, "include_upper_case": 0, "include_digits": 3, "include_special": None, "valid_days": 90, "not_recently_used": 5}
+        saved = rauthy_ops.set_rauthy_password_policy(data_dir=data_dir, policy=admin_policy, http_client=http_client)
+        assert saved == {"length_min": 16, "length_max": 64, "include_lower_case": 2, "include_upper_case": None, "include_digits": 3, "include_special": None, "valid_days": 90, "not_recently_used": 5}
+        assert backend.password_policy == saved
+        strict = rauthy_ops.generate_compliant_password(username="alice", length=12, policy=saved)
+        assert len(strict) == 16 and sum(ch.isdigit() for ch in strict) >= 3 and sum(ch.islower() for ch in strict) >= 2
+
         monkeypatch.setenv("CB_DATA_DIR", str(data_dir))
         monkeypatch.setenv("CLAIRE_DATA_DIR", str(data_dir))
         monkeypatch.setenv("CLAIRE_DB_PATH", str(data_dir / "claire.db"))
         get_settings.cache_clear()
         monkeypatch.setattr(rauthy_ops.httpx, "Client", lambda **_kwargs: backend.client())
+        backend.password_policy = None
         assert cli.main(["internal-auth-sync", "--json"]) == 0
         out = json.loads(capsys.readouterr().out)
+        assert backend.password_policy == saved
+        assert out["data"]["password_policy"] == saved
         assert out["data"]["client_id"] == "claire"
         assert out["data"]["branding"]["themed_clients"] == ["rauthy", "claire"]
     finally:
@@ -941,3 +952,35 @@ def test_oidc_discovery_error_includes_sanitized_backchannel_url():
             assert "http://rauthy:8080/auth/v1/.well-known/openid-configuration" in str(exc_info.value)
 
     asyncio.run(_run())
+
+
+@pytest.mark.parametrize(
+    ("patch", "field"),
+    [
+        ({"length_min": 11}, "length_min"),
+        ({"length_min": None}, "length_min"),
+        ({"length_max": 129}, "length_max"),
+        ({"length_min": 20, "length_max": 16}, "length_max"),
+        ({"include_digits": 33}, "include_digits"),
+        ({"include_special": -1}, "include_special"),
+        ({"include_lower_case": "many"}, "include_lower_case"),
+        ({"include_upper_case": True}, "include_upper_case"),
+        ({"valid_days": 3651}, "valid_days"),
+        ({"not_recently_used": 11}, "not_recently_used"),
+        ({"length_min": 12, "length_max": 12, "include_lower_case": 5, "include_upper_case": 5, "include_digits": 2, "include_special": 1}, "length_max"),
+    ],
+)
+def test_rauthy_password_policy_refuses_values_that_rauthy_or_a_password_cannot_obey(tmp_path: Path, patch: dict[str, Any], field: str):
+    backend = _FakeRauthyBackend()
+    data_dir = tmp_path / "data"
+    _write_bootstrap_files(data_dir)
+    http_client = backend.client()
+    try:
+        with pytest.raises(rauthy_ops.RauthyOpsError) as exc:
+            rauthy_ops.set_rauthy_password_policy(data_dir=data_dir, policy={**rauthy_ops.DEFAULT_RAUTHY_PASSWORD_POLICY, **patch}, http_client=http_client)
+    finally:
+        http_client.close()
+    assert (exc.value.code, exc.value.status_code, exc.value.field) == ("invalid_password_policy", 400, field)
+    # A refused policy does not go to Rauthy and leaves no record.
+    assert backend.password_policy is None
+    assert rauthy_ops.load_recorded_rauthy_password_policy(data_dir) is None

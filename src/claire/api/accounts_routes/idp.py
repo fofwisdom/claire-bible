@@ -84,7 +84,7 @@ from .common import (
     validate_display_name,
 )
 from . import idp_status
-from .console_ui import console_actions, console_card, console_host, console_kv, console_pill, console_result
+from .console_ui import console_actions, console_card, console_field, console_form_card, console_host, console_kv, console_notice, console_pill, console_result
 from .console import ADMIN_SPEC_BY_SLUG, _render_console_section
 from .me import email_reason_text
 
@@ -583,8 +583,53 @@ def orphaned_idp_entries(old: list[IdpProviderMeta], new: list[IdpProviderMeta],
 _IDP_SAVE_LOCK = threading.Lock()
 
 
-def _render_admin_idp_section_html(*, rauthy_gate: Mapping[str, Any] | None = None) -> str:
-    """The server part of `/admin/idp`: summary card, optional JIT Rauthy gate card, and IdP host."""
+# The fields of the Rauthy password policy form, in the order of the form.
+_PASSWORD_POLICY_FORM_FIELDS = ("length_min", "length_max", "include_lower_case", "include_upper_case", "include_digits", "include_special", "not_recently_used", "valid_days")
+_PASSWORD_POLICY_REQUIRED_FIELDS = ("length_min", "length_max")
+_PASSWORD_POLICY_HINT_FIELDS = ("not_recently_used", "valid_days")
+
+
+def _render_rauthy_password_policy_card(state: Mapping[str, Any]) -> str:
+    """The Rauthy password policy form of `/admin/idp`. An optional rule that is off shows 0. Without a recorded policy the form shows the first-deployment default and a notice."""
+    recorded = bool(state.get("recorded"))
+    shown = state.get("policy") if recorded else state.get("default")
+    shown = shown if isinstance(shown, Mapping) else {}
+    ranges = state["ranges"]
+    fields_html = ""
+    for field in _PASSWORD_POLICY_FORM_FIELDS:
+        low, high = ranges[field]
+        required = field in _PASSWORD_POLICY_REQUIRED_FIELDS
+        value = int(shown.get(field) or 0)
+        required_attr = " required" if required else ""
+        fields_html += console_field(
+            t(f"console.admin.rauthy_password_policy.field.{field}"),
+            f'<input type="number" name="{field}" class="pref-input" value="{value}" min="{low if required else 0}" max="{high}" step="1"{required_attr} inputmode="numeric" autocomplete="off"/>',
+            hint_html=escape(t(f"console.admin.rauthy_password_policy.hint.{field}")) if field in _PASSWORD_POLICY_HINT_FIELDS else "",
+        )
+    notice_attrs: dict[str, Any] = {"id": "admin-rauthy-password-policy-unrecorded"}
+    if recorded:
+        notice_attrs["hidden"] = True
+    body = (
+        console_notice(escape(t("console.admin.rauthy_password_policy.unrecorded")), tone="warn", attrs=notice_attrs)
+        + f'<div class="console-form-grid">{fields_html}</div>'
+        + console_actions(
+            f'<button type="submit" class="pref-btn pref-btn-accent">{escape(t("common.action.save"))}</button>'
+            f'<button type="button" class="pref-btn" id="admin-rauthy-password-policy-default">{escape(t("console.admin.rauthy_password_policy.fill_default"))}</button>'
+        )
+        + console_result(id="admin-rauthy-password-policy-result")
+    )
+    return console_form_card(
+        escape(t("console.admin.rauthy_password_policy.title")),
+        body,
+        id="admin-rauthy-password-policy",
+        icon="shield",
+        hint_html=escape(t("console.admin.rauthy_password_policy.card_hint")),
+        aria_label=t("console.admin.rauthy_password_policy.title"),
+    )
+
+
+def _render_admin_idp_section_html(*, rauthy_gate: Mapping[str, Any] | None = None, rauthy_password_policy: Mapping[str, Any] | None = None) -> str:
+    """The server part of `/admin/idp`: summary card, optional JIT Rauthy gate card, optional Rauthy password policy form, and IdP host."""
     summary_card = console_card(
         escape(t("console.admin.idp.summary_title")),
         "",
@@ -625,7 +670,8 @@ def _render_admin_idp_section_html(*, rauthy_gate: Mapping[str, Any] | None = No
             hint_html=escape(t("console.admin.rauthy_gate.hint")),
             aria_label=t("console.admin.rauthy_gate.title"),
         )
-    return summary_card + gate_card + console_host("admin-idp-host", loading_text=t("console.admin.idp.loading"), panel_host="admin:idp")
+    policy_card = _render_rauthy_password_policy_card(rauthy_password_policy) if rauthy_password_policy and rauthy_password_policy.get("available") else ""
+    return summary_card + gate_card + policy_card + console_host("admin-idp-host", loading_text=t("console.admin.idp.loading"), panel_host="admin:idp")
 
 
 # The time limit of each request of the entry check (`POST /api/admin/idp/{id}/check`).
@@ -1718,12 +1764,13 @@ def routes(ctx: AccountsContext) -> list[Route]:
         principal = request_principal(request)
         if not _is_admin(principal) or principal.account_id is None:
             return not_found()
-        from .rauthy_gate import gate_status_payload
+        from .rauthy_gate import gate_status_payload, password_policy_payload
 
         raw_theme = request.query_params.get("kb") if "kb" in request.query_params else None
         _entries, providers_payload, _origin = await asyncio.to_thread(_admin_entries, request)
         rauthy_gate_state = await asyncio.to_thread(gate_status_payload, ctx, account_id=principal.account_id)
-        body_html = _render_admin_idp_section_html(rauthy_gate=rauthy_gate_state)
+        rauthy_password_policy_state = await asyncio.to_thread(password_policy_payload, ctx)
+        body_html = _render_admin_idp_section_html(rauthy_gate=rauthy_gate_state, rauthy_password_policy=rauthy_password_policy_state)
         return await asyncio.to_thread(
             _render_console_section,
             ctx,
@@ -1735,6 +1782,7 @@ def routes(ctx: AccountsContext) -> list[Route]:
                 "idp_providers": providers_payload,
                 "idp_status_check": await asyncio.to_thread(idp_status.status_report, ctx),
                 "rauthy_gate": rauthy_gate_state,
+                "rauthy_password_policy": rauthy_password_policy_state,
             },
         )
 

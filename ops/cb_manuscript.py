@@ -5547,7 +5547,7 @@ def build_parser() -> argparse.ArgumentParser:
     auth_sync = subparsers.add_parser(
         "auth-sync",
         help="Sync Claire branding and password policy to Rauthy",
-        description="Idempotently apply Claire theme, logo, favicon, and password policy to a running Rauthy sidecar.",
+        description="Idempotently apply Claire theme, logo, favicon, and the password policy of this server to a running Rauthy sidecar. The password policy is the policy that the server administrator saved on /admin/idp, or the first-deployment default when the server has no saved policy.",
     )
     auth_sync.add_argument("--rauthy-url", default="", help="Base URL of Rauthy (defaults to internal http://rauthy:8080).")
     auth_sync.add_argument("--client-id", default="claire", help="Rauthy OIDC client ID (default: claire).")

@@ -106,6 +106,8 @@ class _MockRauthyState:
             "email_verified": True,
         }
         self.put_calls: list[dict[str, Any]] = []
+        self.password_policy: dict[str, Any] | None = None
+        self.password_policy_status = 200
 
     def handler(self, request: httpx.Request) -> httpx.Response:
         if request.headers.get("Authorization") != "API-Key claire-ops$boot-secret-123":
@@ -118,6 +120,11 @@ class _MockRauthyState:
             self.put_calls.append(body)
             self.user.update(body)
             return httpx.Response(200, json=self.user)
+        if path == "/auth/v1/password_policy" and request.method == "PUT":
+            if self.password_policy_status != 200:
+                return httpx.Response(self.password_policy_status, json={"error": "refused"})
+            self.password_policy = json.loads(request.content.decode("utf-8"))
+            return httpx.Response(200, json={k: v for k, v in self.password_policy.items() if v is not None})
         return httpx.Response(404, json={"error": f"unhandled {request.method} {path}"})
 
     def client(self) -> httpx.Client:
@@ -385,3 +392,60 @@ def test_rauthy_gate_open_revokes_the_grant_when_the_sign_in_cannot_start(gate_e
         assert auth_db.list_active_rauthy_admin_gates(auth, account_id=1) == []
     finally:
         auth.close()
+
+
+def test_rauthy_password_policy_routes_show_save_and_guard(gate_env: Any) -> None:
+    client, settings, mock_rauthy, member_id = gate_env
+    path = "/api/admin/rauthy-password-policy"
+    admin = _session(settings, 1)
+    default = rauthy_ops.DEFAULT_RAUTHY_PASSWORD_POLICY
+
+    # A server without a record: the state and the form show the first-deployment default, with the notice.
+    state = client.request("GET", path, session=admin)
+    assert state.status_code == 200
+    assert state.json() == {"available": True, "recorded": False, "policy": None, "default": default, "ranges": state.json()["ranges"]}
+    assert state.json()["ranges"]["length_min"] == [auth_db.MIN_PASSWORD_LENGTH, 128]
+    page = client.request("GET", "/admin/idp", session=admin).text
+    assert 'id="admin-rauthy-password-policy"' in page
+    assert 'id="admin-rauthy-password-policy-unrecorded"' in page and 'id="admin-rauthy-password-policy-unrecorded" hidden' not in page
+    assert 'name="include_upper_case" class="pref-input" value="1" min="0" max="32"' in page
+    assert 'name="not_recently_used" class="pref-input" value="2" min="0" max="10"' in page
+    assert 'name="valid_days" class="pref-input" value="0" min="0" max="3650"' in page
+
+    # Guards: member 404, old sign-in 401, other origin 403.
+    member = _session(settings, member_id)
+    assert client.request("GET", path, session=member).status_code == 404
+    assert client.request("PUT", path, session=member, json={"policy": default}).status_code == 404
+    stale = _session(settings, 1, authenticated_ago=STEP_UP_WINDOW_SECONDS + 60)
+    assert client.request("PUT", path, session=stale, json={"policy": default}).json()["error"] == "reauth_required"
+    assert client.request("PUT", path, session=admin, same_origin=False, json={"policy": default}).status_code == 403
+    assert mock_rauthy.password_policy is None
+
+    # A value out of range: 400 with the field, and no request to Rauthy.
+    bad = client.request("PUT", path, session=admin, json={"policy": {**default, "not_recently_used": 11}})
+    assert (bad.status_code, bad.json()) == (400, {"error": "invalid_password_policy", "field": "not_recently_used"})
+    assert mock_rauthy.password_policy is None
+
+    # A refusal of Rauthy: 502, and no record.
+    mock_rauthy.password_policy_status = 400
+    assert client.request("PUT", path, session=admin, json={"policy": default}).status_code == 502
+    mock_rauthy.password_policy_status = 200
+    assert client.request("GET", path, session=admin).json()["recorded"] is False
+
+    # A save gives the policy to Rauthy, records it, and writes an audit row. 0 switches an optional rule off.
+    wanted = {"length_min": 14, "length_max": 100, "include_lower_case": 1, "include_upper_case": 2, "include_digits": 1, "include_special": 0, "valid_days": 0, "not_recently_used": 3}
+    stored = {**wanted, "include_special": None, "valid_days": None}
+    saved = client.request("PUT", path, session=admin, json={"policy": wanted})
+    assert saved.status_code == 200, saved.text
+    assert saved.json()["ok"] is True and saved.json()["recorded"] is True and saved.json()["policy"] == stored
+    assert mock_rauthy.password_policy == stored
+    assert client.request("GET", path, session=admin).json()["policy"] == stored
+    page = client.request("GET", "/admin/idp", session=admin).text
+    assert 'id="admin-rauthy-password-policy-unrecorded" hidden' in page
+    assert 'name="include_upper_case" class="pref-input" value="2"' in page
+    auth = _auth(settings)
+    try:
+        row = auth.execute("SELECT actor_account_id, detail_json FROM admin_audit WHERE action = 'admin.rauthy_password_policy.update'").fetchone()
+    finally:
+        auth.close()
+    assert row is not None and int(row[0]) == 1 and json.loads(row[1])["policy"] == stored

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 import re
 import secrets
@@ -21,6 +22,8 @@ from ..store import accounts as accounts_store
 from ..store import auth_db
 from ..store import db as dbm
 from ..store.secrets import get_secret_service
+
+log = logging.getLogger("claire.accounts.rauthy_ops")
 
 BOOTSTRAP_PENDING_EMAIL = "bootstrap-pending@claire.invalid"
 HANDLE_FALLBACK_DOMAIN = "claire.local"
@@ -63,17 +66,32 @@ CLAIRE_RAUTHY_THEME: dict[str, Any] = {
     "border_radius": "0.375rem",
 }
 
-# Compatible with 1Password Memorable Password (Numbers and Symbols) while matching Claire's 12-char minimum.
-CLAIRE_RAUTHY_PASSWORD_POLICY: dict[str, Any] = {
+# The password policy that Claire gives to Rauthy when the server has no recorded policy (first deployment). The server administrator changes the policy on `/admin/idp`. None switches a rule off.
+DEFAULT_RAUTHY_PASSWORD_POLICY: dict[str, int | None] = {
     "length_min": auth_db.MIN_PASSWORD_LENGTH,
     "length_max": 128,
     "include_lower_case": 1,
-    "include_upper_case": None,
+    "include_upper_case": 1,
     "include_digits": 1,
     "include_special": 1,
     "valid_days": None,
-    "not_recently_used": None,
+    "not_recently_used": 2,
 }
+
+# The value range of each field of `PUT /auth/v1/password_policy` (measured with Rauthy 0.37.2: a value out of the range gives 400, and 0 is not a permitted value for an optional field). The lower limit of `length_min` is the minimum length of Claire, because the password forms of Claire refuse a shorter password.
+RAUTHY_PASSWORD_POLICY_REQUIRED_RANGES: dict[str, tuple[int, int]] = {
+    "length_min": (auth_db.MIN_PASSWORD_LENGTH, 128),
+    "length_max": (auth_db.MIN_PASSWORD_LENGTH, 128),
+}
+RAUTHY_PASSWORD_POLICY_OPTIONAL_RANGES: dict[str, tuple[int, int]] = {
+    "include_lower_case": (1, 32),
+    "include_upper_case": (1, 32),
+    "include_digits": (1, 32),
+    "include_special": (1, 32),
+    "valid_days": (1, 3650),
+    "not_recently_used": (1, 10),
+}
+_PASSWORD_POLICY_CLASS_FIELDS = ("include_lower_case", "include_upper_case", "include_digits", "include_special")
 
 _PASSWORD_PLAIN_LINE_RE = re.compile(r"^\s*password_plain\s*=")
 
@@ -91,6 +109,8 @@ class RauthyOpsError(RuntimeError):
         super().__init__(message)
         self.status_code: int | None = status_code
         self.code: str = code
+        # The policy field that `normalize_rauthy_password_policy` refused.
+        self.field: str | None = None
 
 
 def _rauthy_auth_dir(data_dir: Path | str) -> Path:
@@ -99,6 +119,10 @@ def _rauthy_auth_dir(data_dir: Path | str) -> Path:
 
 def _bootstrap_meta_path(data_dir: Path | str) -> Path:
     return _rauthy_auth_dir(data_dir) / "admin_bootstrap.json"
+
+
+def _password_policy_path(data_dir: Path | str) -> Path:
+    return _rauthy_auth_dir(data_dir) / "password_policy.json"
 
 
 def _normalize_rauthy_base_url(url: str | None) -> str:
@@ -214,18 +238,85 @@ def scrub_rauthy_plaintext_passwords(data_dir: Path) -> None:
             _atomic_write_private(meta_path, json.dumps(cleaned, indent=2, ensure_ascii=False) + "\n")
 
 
-def generate_compliant_password(*, username: str | None = None, length: int = 24) -> str:
-    """Generate a random ASCII password of `length` characters compliant with `auth_db.check_password_policy` and Rauthy policy."""
-    effective_len = max(auth_db.MIN_PASSWORD_LENGTH, int(length))
+def normalize_rauthy_password_policy(raw: Any) -> dict[str, int | None]:
+    """Check a password policy and return it with all fields. An optional field with None, an empty string, or 0 is off. Raise `RauthyOpsError` (`invalid_password_policy`, 400) with the field name in `field` when a value is not permitted."""
+
+    def _reject(field: str, detail: str) -> RauthyOpsError:
+        err = RauthyOpsError(f"Password policy field {field!r} {detail}.", status_code=400, code="invalid_password_policy")
+        err.field = field
+        return err
+
+    def _integer(field: str, value: Any) -> int:
+        if isinstance(value, bool) or not isinstance(value, (int, str)):
+            raise _reject(field, "must be an integer")
+        try:
+            return int(str(value).strip(), 10)
+        except ValueError:
+            raise _reject(field, "must be an integer") from None
+
+    if not isinstance(raw, Mapping):
+        raise _reject("policy", "must be an object")
+    policy: dict[str, int | None] = {}
+    for field, (low, high) in RAUTHY_PASSWORD_POLICY_REQUIRED_RANGES.items():
+        value = raw.get(field)
+        if value is None or value == "":
+            raise _reject(field, "is necessary")
+        number = _integer(field, value)
+        if not low <= number <= high:
+            raise _reject(field, f"must be from {low} to {high}")
+        policy[field] = number
+    for field, (low, high) in RAUTHY_PASSWORD_POLICY_OPTIONAL_RANGES.items():
+        value = raw.get(field)
+        if value is None or value == "":
+            policy[field] = None
+            continue
+        number = _integer(field, value)
+        if number == 0:
+            policy[field] = None
+            continue
+        if not low <= number <= high:
+            raise _reject(field, f"must be 0 (off) or from {low} to {high}")
+        policy[field] = number
+    length_min, length_max = policy["length_min"], policy["length_max"]
+    assert length_min is not None and length_max is not None
+    if length_max < length_min:
+        raise _reject("length_max", "must not be less than length_min")
+    # Rauthy 0.37.2 accepts a policy that no password can obey (more necessary characters than the maximum length). Claire refuses it.
+    if sum(policy[field] or 0 for field in _PASSWORD_POLICY_CLASS_FIELDS) > length_max:
+        raise _reject("length_max", "is less than the sum of the necessary characters")
+    return {field: policy[field] for field in DEFAULT_RAUTHY_PASSWORD_POLICY}
+
+
+def load_recorded_rauthy_password_policy(data_dir: Path | str) -> dict[str, int | None] | None:
+    """The password policy that Claire last gave to Rauthy, or None when this server has no record. Rauthy 0.37.2 gives 401 to `GET /auth/v1/password_policy` with an API key, thus the record of Claire is the source for the console and for each later apply."""
+    path = _password_policy_path(data_dir)
+    if not path.is_file():
+        return None
+    try:
+        loaded = json.loads(path.read_text(encoding="utf-8"))
+        return normalize_rauthy_password_policy(loaded.get("policy") if isinstance(loaded, dict) else None)
+    except (OSError, ValueError, RauthyOpsError) as exc:
+        log.warning("The recorded Rauthy password policy at %s is not usable (%s). Save the policy again on /admin/idp.", path, type(exc).__name__)
+        return None
+
+
+def generate_compliant_password(*, username: str | None = None, length: int = 24, policy: Mapping[str, int | None] | None = None) -> str:
+    """Generate a random ASCII password compliant with `auth_db.check_password_policy` and with `policy` (default: `DEFAULT_RAUTHY_PASSWORD_POLICY`). The length is `length`, moved into the length range of the policy."""
+    effective_policy = dict(policy) if policy is not None else DEFAULT_RAUTHY_PASSWORD_POLICY
+    counts = [max(1, int(effective_policy.get(field) or 0)) for field in _PASSWORD_POLICY_CLASS_FIELDS]
+    length_min = max(auth_db.MIN_PASSWORD_LENGTH, int(effective_policy.get("length_min") or 0))
+    effective_len = max(length_min, int(length), sum(counts))
+    if effective_policy.get("length_max"):
+        effective_len = min(effective_len, int(effective_policy["length_max"] or effective_len))
     alphabet = string.ascii_letters + string.digits + _SAFE_PASSWORD_SYMBOLS
     rng = secrets.SystemRandom()
     while True:
         chars = [
-            secrets.choice(string.ascii_uppercase),
-            secrets.choice(string.ascii_lowercase),
-            secrets.choice(string.digits),
-            secrets.choice(_SAFE_PASSWORD_SYMBOLS),
-            *[secrets.choice(alphabet) for _ in range(effective_len - 4)],
+            *[secrets.choice(string.ascii_lowercase) for _ in range(counts[0])],
+            *[secrets.choice(string.ascii_uppercase) for _ in range(counts[1])],
+            *[secrets.choice(string.digits) for _ in range(counts[2])],
+            *[secrets.choice(_SAFE_PASSWORD_SYMBOLS) for _ in range(counts[3])],
+            *[secrets.choice(alphabet) for _ in range(effective_len - sum(counts))],
         ]
         rng.shuffle(chars)
         candidate = "".join(chars)
@@ -467,10 +558,44 @@ def _find_admin_candidate_user(users: list[dict[str, Any]], *, target_email: str
     return None
 
 
-def _apply_rauthy_password_policy(client: _RauthyApiClient) -> dict[str, Any]:
-    """Configure Rauthy's global password policy for 1Password memorable passwords (numbers + symbols)."""
-    body = client.must_api("PUT", "/password_policy", CLAIRE_RAUTHY_PASSWORD_POLICY)
-    return dict(body) if isinstance(body, Mapping) else dict(CLAIRE_RAUTHY_PASSWORD_POLICY)
+def _apply_rauthy_password_policy(client: _RauthyApiClient, *, data_dir: Path | str, policy: Mapping[str, Any] | None = None) -> dict[str, int | None]:
+    """Give a password policy to Rauthy and record it. `policy` None: the recorded policy of this server, or `DEFAULT_RAUTHY_PASSWORD_POLICY` when the server has no record (first deployment). Thus a later bootstrap or sync does not replace the policy of the server administrator."""
+    if policy is not None:
+        target = normalize_rauthy_password_policy(policy)
+    else:
+        target = load_recorded_rauthy_password_policy(data_dir) or dict(DEFAULT_RAUTHY_PASSWORD_POLICY)
+    client.must_api("PUT", "/password_policy", target)
+    _atomic_write_private(_password_policy_path(data_dir), json.dumps({"policy": target, "updated_at": time.time()}, indent=2) + "\n")
+    return target
+
+
+def rauthy_password_policy_state(data_dir: Path | str) -> dict[str, Any]:
+    """The password policy state for `/admin/idp`: the recorded policy (None when the server has no record), the first-deployment default, and the permitted ranges."""
+    return {
+        "policy": load_recorded_rauthy_password_policy(data_dir),
+        "default": dict(DEFAULT_RAUTHY_PASSWORD_POLICY),
+        "ranges": {field: list(bounds) for field, bounds in {**RAUTHY_PASSWORD_POLICY_REQUIRED_RANGES, **RAUTHY_PASSWORD_POLICY_OPTIONAL_RANGES}.items()},
+    }
+
+
+def set_rauthy_password_policy(
+    *,
+    data_dir: Path,
+    policy: Any,
+    rauthy_internal_url: str | None = None,
+    http_client: Any = None,
+) -> dict[str, int | None]:
+    """Check `policy`, give it to Rauthy with `PUT /auth/v1/password_policy`, and record it. Rauthy applies the policy to each new password; it does not check the stored passwords again."""
+    target = normalize_rauthy_password_policy(policy)
+    creds = load_rauthy_ops_credentials(Path(data_dir))
+    if creds is None:
+        raise RauthyOpsError("Rauthy ops credentials are not configured.", status_code=503, code="rauthy_unavailable")
+    base_url = _normalize_rauthy_base_url(rauthy_internal_url or os.environ.get("CLAIRE_RAUTHY_INTERNAL_URL") or DEFAULT_RAUTHY_INTERNAL_URL)
+    if not base_url:
+        raise RauthyOpsError("Rauthy internal URL is empty.", status_code=503, code="rauthy_unavailable")
+    key_name, key_secret = creds
+    with _RauthyApiClient(base_url=base_url, api_key_name=key_name, api_key_secret=key_secret, http_client=http_client) as client:
+        return _apply_rauthy_password_policy(client, data_dir=data_dir, policy=target)
 
 
 def _apply_rauthy_branding(client: _RauthyApiClient, *, client_ids: tuple[str, ...]) -> dict[str, Any]:
@@ -511,6 +636,7 @@ def _ensure_rauthy_scopes_group_and_client(
     client_id: str,
     admin_group: str,
     rotate_secret: bool,
+    data_dir: Path | str,
 ) -> str:
     scopes_raw = client.must_api("GET", "/scopes")
     existing_scopes = {str(item.get("name") or "") for item in scopes_raw if isinstance(item, Mapping)} if isinstance(scopes_raw, list) else set()
@@ -568,7 +694,7 @@ def _ensure_rauthy_scopes_group_and_client(
         },
     )
 
-    _apply_rauthy_password_policy(client)
+    _apply_rauthy_password_policy(client, data_dir=data_dir)
     _apply_rauthy_branding(client, client_ids=("rauthy", client_id))
 
     client_secret = ""
@@ -789,6 +915,7 @@ def bootstrap_fresh_admin(
                 client_id=client_id,
                 admin_group=admin_group,
                 rotate_secret=rotate_secret,
+                data_dir=data_dir,
             )
             users_raw = client.must_api("GET", "/users")
             users = [dict(u) for u in users_raw if isinstance(u, Mapping)] if isinstance(users_raw, list) else []
@@ -990,6 +1117,7 @@ def cutover_existing_server(
                 client_id=client_id,
                 admin_group=admin_group,
                 rotate_secret=rotate_secret,
+                data_dir=data_dir,
             )
             _save_idp_config_and_secret(
                 auth_conn,
@@ -1048,7 +1176,7 @@ def cutover_existing_server(
                         if linked is not None and linked.account_id != acct.id:
                             raise RauthyOpsError(f"Email {target_email!r} is already linked to account {linked.account_id}", status_code=409, code="email_already_in_use")
 
-                new_password = generate_compliant_password(username=acct.username)
+                new_password = generate_compliant_password(username=acct.username, policy=load_recorded_rauthy_password_policy(data_dir))
                 groups_to_ensure = (admin_group,) if (is_admin or acct.role == "admin") else ("user",)
                 updated_user = _upsert_rauthy_user(
                     client,
@@ -1243,6 +1371,7 @@ def bootstrap_rauthy_oidc(
             client_id=client_id,
             admin_group=admin_group,
             rotate_secret=rotate_secret,
+            data_dir=data_dir,
         )
         users_raw = client.must_api("GET", "/users")
         users = [dict(u) for u in users_raw if isinstance(u, Mapping)] if isinstance(users_raw, list) else []
@@ -1306,7 +1435,7 @@ def sync_rauthy_branding_and_policy(
     api_key_secret: str | None = None,
     http_client: Any = None,
 ) -> dict[str, Any]:
-    """Idempotently apply Claire's native branding and password policy to a running Rauthy instance."""
+    """Idempotently apply Claire's native branding and the password policy of this server (recorded policy, or the first-deployment default when the server has no record) to a running Rauthy instance."""
     meta = _load_bootstrap_meta(data_dir)
     resolved_rauthy_url = _normalize_rauthy_base_url(rauthy_url or str(meta.get("pub_url") or ""))
     if not resolved_rauthy_url:
@@ -1314,7 +1443,7 @@ def sync_rauthy_branding_and_policy(
     key_name, key_secret = _resolve_ops_credentials(data_dir, api_key_name=api_key_name, api_key_secret=api_key_secret)
     with _RauthyApiClient(base_url=resolved_rauthy_url, api_key_name=key_name, api_key_secret=key_secret, http_client=http_client) as client:
         issuer = client.wait_for_discovery(wait_seconds=wait_seconds)
-        policy = _apply_rauthy_password_policy(client)
+        policy = _apply_rauthy_password_policy(client, data_dir=data_dir)
         branding = _apply_rauthy_branding(client, client_ids=("rauthy", client_id))
     return {
         "status": "ok",
