@@ -19,14 +19,11 @@
     return String(val == null ? "" : val).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
   }
 
+  // The text of an instant in the zone of the account (ClaireTime, time.js), or "—" when there is no instant.
   function formatTs(ts) {
     var n = Number(ts);
     if (!Number.isFinite(n) || n <= 0) return "—";
-    try {
-      return new Date(n * 1000).toISOString().replace("T", " ").slice(0, 19) + " UTC";
-    } catch (_e) {
-      return String(ts);
-    }
+    return window.ClaireTime.dateTime(n);
   }
 
   var pendingReauthCallback = null;
@@ -1692,8 +1689,8 @@
     var fedTime = function (value) {
       // A time of the known servers is a number of seconds; a time of the journal is an ISO 8601 text.
       if (value == null || value === "") return "—";
-      var date = typeof value === "number" ? new Date(value * 1000) : new Date(String(value));
-      return isNaN(date.getTime()) ? String(value) : date.toLocaleString(document.documentElement.lang || undefined);
+      var seconds = typeof value === "number" ? value : Date.parse(String(value)) / 1000;
+      return isNaN(seconds) ? String(value) : window.ClaireTime.dateTime(seconds);
     };
     // The catalog text of a code (a state, a source); a code without text shows as the code.
     var fedCodeLabel = function (prefix, code) {
@@ -2234,7 +2231,7 @@
         accounts.forEach(function (a) { if (levels[a.level] != null) levels[a.level] += 1; });
         if (!themes.some(function (x) { return String(x.number) === selectedThemeNum; })) selectedThemeNum = themes.length ? String(themes[0].number) : "";
         var curTh = themes.find(function (x) { return String(x.number) === selectedThemeNum; }) || null;
-        var lastRun = data.last_run_at ? new Date(Number(data.last_run_at) * 1000).toLocaleString(document.documentElement.lang || undefined) : "—";
+        var lastRun = data.last_run_at ? window.ClaireTime.dateTime(Number(data.last_run_at)) : "—";
 
         var judgeHtml = '<section class="console-subcard claire-card">' +
           '<div class="console-card-head claire-card-head"><h2><span data-icon="bolt"></span> ' + ui.esc(tr("console.js.admin.themes.tab_judge")) + "</h2>" +

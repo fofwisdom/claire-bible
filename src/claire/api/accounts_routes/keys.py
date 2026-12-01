@@ -40,7 +40,7 @@ from ..security import read_json_body
 from .common import (
     AccountsContext,
     escape,
-    format_ts,
+    format_ts_html,
     json_error,
     not_found,
     open_auth_db,
@@ -221,7 +221,7 @@ def decryption_rows_html(items: list[provider_keys.KeyDecryption]) -> str:
     )
     body = "".join(
         "<tr data-key-audit-row>"
-        f"<td>{escape(format_ts(item.last_at))}</td>"
+        f"<td>{format_ts_html(item.last_at)}</td>"
         f"<td>{escape(_process_text(item.process))}</td>"
         f"<td>{escape(t(f'console.settings.keys.audit.purpose.{item.purpose}'))}</td>"
         f"<td>{item.count:,}</td>"
@@ -353,11 +353,13 @@ def _meta_rows(items: list[dict[str, Any]]) -> str:
             (t("console.settings.keys.provider"), PROVIDER_TEXT.get(item["provider"], item["provider"])),
             ("fingerprint", item["fingerprint"]),
             (t("console.common.status"), t(f"console.settings.keys.status.{item['status']}") if item["status"] in KEY_STATUSES else item["status"]),
-            (t("console.settings.keys.field.created"), format_ts(item["created_at"])),
-            (t("console.settings.keys.field.last_verified"), format_ts(item["last_verified_at"])),
-            (t("console.settings.keys.field.last_used"), format_ts(item["last_used_at"])),
         ]
-        body = "".join(f"<dt>{escape(k)}</dt><dd>{escape(v)}</dd>" for k, v in rows)
+        times = [
+            (t("console.settings.keys.field.created"), format_ts_html(item["created_at"])),
+            (t("console.settings.keys.field.last_verified"), format_ts_html(item["last_verified_at"])),
+            (t("console.settings.keys.field.last_used"), format_ts_html(item["last_used_at"])),
+        ]
+        body = "".join(f"<dt>{escape(k)}</dt><dd>{escape(v)}</dd>" for k, v in rows) + "".join(f"<dt>{escape(k)}</dt><dd>{v}</dd>" for k, v in times)
         parts.append(f'<dl data-provider-key="{escape(item["provider"])}">{body}</dl>')
     return "".join(parts)
 

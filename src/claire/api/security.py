@@ -1586,6 +1586,9 @@ class _Credential:
     locale: str | None = None
     # accounts.entity_language of the bound account. None for the environment token credential.
     entity_language: str | None = None
+    # accounts.time_zone and accounts.time_zone_seen of the bound account (TIME_AND_LOG_UNIFICATION_DESIGN.md Section 3.7).
+    time_zone: str | None = None
+    time_zone_seen: str | None = None
     actor_id: str | None = None
     client_id: str | None = None
     write_approval_pending: bool = False
@@ -1603,6 +1606,8 @@ class _Credential:
             ),
             locale=self.locale,  # type: ignore[arg-type]  # AccountStore returns 'en', 'ko' or None
             entity_language=self.entity_language,
+            time_zone=self.time_zone,
+            time_zone_seen=self.time_zone_seen,
             actor_id=self.actor_id,
             client_id=self.client_id,
             write_approval_pending=self.write_approval_pending,
@@ -1633,6 +1638,8 @@ def _bind_account(
         authenticated_at=authenticated_at,
         locale=account.locale,
         entity_language=account.entity_language,
+        time_zone=account.time_zone,
+        time_zone_seen=account.time_zone_seen,
     )
 
 
@@ -1746,6 +1753,8 @@ async def _validate_resource_server_jwt(
                     authenticated_at=None,
                     locale=bound.locale,
                     entity_language=bound.entity_language,
+                    time_zone=bound.time_zone,
+                    time_zone_seen=bound.time_zone_seen,
                     actor_id=verified.actor_id,
                     client_id=verified.client_id,
                     write_approval_pending=decision.write_approval_pending,

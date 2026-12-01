@@ -27,7 +27,7 @@ T = TypeVar("T")
 DB_BUSY_TIMEOUT_MS = 30000
 DB_BUSY_TIMEOUT_SEC = 30.0
 
-SCHEMA_VERSION = 60
+SCHEMA_VERSION = 61
 SCHEMA_LINEAGE = "claire-bible/common"
 PAIR_REVIEW_BACKFILL_KEY = "pair_review_backfill_v38"
 RETIRED_SCHEMA_VERSIONS = frozenset({12})
@@ -1045,6 +1045,7 @@ def _migrate(conn: sqlite3.Connection) -> None:
     _migrate_v58_session_max_expires(conn)
     _migrate_v59_rendition_jobs(conn)
     _migrate_v60_authorized_mcp_clients(conn)
+    _migrate_v61_account_time_zone(conn)
     _migrate_v33_knowledge_federation_limits(conn)
     _migrate_judged_counts(conn)
     _purge_markdown_bodies(conn)
@@ -2422,6 +2423,13 @@ def _migrate_v23_object_content_digest(conn: sqlite3.Connection) -> None:
     """v23 (FEDERATION_REMOTE_READING_DESIGN.md Section 5.5 rule 5): ``federation_objects.content_digest`` is the digest of the summary and the share link that the followers got last. NULL for an object from before this version: the first comparison stores the digest and sends nothing (rule 7). Idempotent (A3)."""
     if _table_exists(conn, "federation_objects") and "content_digest" not in {row[1] for row in conn.execute("PRAGMA table_info(federation_objects)")}:
         conn.execute("ALTER TABLE federation_objects ADD COLUMN content_digest TEXT")
+
+
+def _migrate_v61_account_time_zone(conn: sqlite3.Connection) -> None:
+    """v61 (SCHEMA_VERSIONING.md "v61", TIME_AND_LOG_UNIFICATION_DESIGN.md Section 3.7): the time zone of an account. ``accounts.time_zone`` is the IANA name that the person selected (NULL: automatic). ``accounts.time_zone_seen`` is the IANA name that a browser of the account reported last (NULL: no report). No row gets a value. Idempotent; it runs at each start."""
+    if _table_exists(conn, "accounts"):
+        _ensure_column(conn, "accounts", "time_zone", "TEXT")
+        _ensure_column(conn, "accounts", "time_zone_seen", "TEXT")
 
 
 def _migrate_v60_authorized_mcp_clients(conn: sqlite3.Connection) -> None:

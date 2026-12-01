@@ -11,7 +11,6 @@ Each other caller gets 404. A run and a shadow never change the knowledge graph.
 from __future__ import annotations
 
 import asyncio
-from datetime import datetime, timezone
 from typing import Any, Final
 
 from starlette.requests import Request
@@ -27,7 +26,7 @@ from ..security import read_json_body
 from .admin import is_admin
 from .common import AccountsContext, escape, json_error, not_found, open_db, same_origin
 from .console import LABORATORY_SPEC_BY_SLUG, _current_settings, _render_console_section
-from .console_ui import console_card, console_field, console_kv, console_notice, console_pill, console_result, console_table, console_toggle_row
+from .console_ui import console_card, console_field, console_kv, console_notice, console_pill, console_result, console_table, console_toggle_row, time_html
 
 LABORATORY_INDEX_PATH: Final = "/laboratory"
 RUNS_API_PATH: Final = "/api/admin/laboratory/runs"
@@ -39,8 +38,9 @@ def _k(key: str, **params: Any) -> str:
     return t(f"console.laboratory.{key}", **params)
 
 
-def _when(ts: float | None) -> str:
-    return "-" if ts is None else datetime.fromtimestamp(float(ts), tz=timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+def _when_html(ts: float | None) -> str:
+    """HTML of a time for a person (``time_html``), or ``-``."""
+    return "-" if ts is None else time_html(float(ts))
 
 
 def _code(text: str) -> str:
@@ -57,7 +57,7 @@ def _run_html(run: lab_runs.LabRun) -> str:
     status = console_pill(_k(f"status.{run.status}"), tone=_STATUS_TONE.get(run.status, "neutral"), attrs={"data-lab-status": run.status})
     agreement = (run.result or {}).get("agreement")
     summary_extra = f" · {escape(_k('agreement_short', value=f'{float(agreement) * 100:.1f}%'))}" if agreement is not None else ""
-    summary = f'{escape(_when(run.created_at))} · {escape(_k("kind." + run.kind))} {status}{summary_extra}'
+    summary = f'{_when_html(run.created_at)} · {escape(_k("kind." + run.kind))} {status}{summary_extra}'
     params = run.params
     rows: list[tuple[str, str]] = [
         (_k("field.url"), f'<a href="{escape(str(params.get("url") or ""))}" rel="noopener noreferrer" target="_blank">{escape(str(params.get("url") or "-"))}</a>'),

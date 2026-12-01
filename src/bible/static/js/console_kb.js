@@ -35,7 +35,7 @@
     try { wanted = new URLSearchParams(root.location.search).get("tab") || ""; } catch (_) { wanted = ""; }
     return tabs.indexOf(wanted) !== -1 ? wanted : first;
   }
-  function dateText(seconds) { return seconds ? new Date(Number(seconds) * 1000).toLocaleString(document.documentElement.lang || undefined) : "—"; }
+  function dateText(seconds) { return seconds ? window.ClaireTime.dateTime(Number(seconds)) : "—"; }
   // The state of a grant of the role collaborator across servers: active, ended (the end time is past), or revoked.
   function grantStateTag(state) { return '<span class="claire-tag ' + (state === "active" ? "ok" : (state === "revoked" ? "danger" : "warn")) + '">' + esc(t("console.js.kb.grant_state." + state)) + "</span>"; }
   // The contributor withdraws a contribution while it is not approved and not closed (design Section 9.4; DELETE /kb/{number}/contributions/{contribution}).

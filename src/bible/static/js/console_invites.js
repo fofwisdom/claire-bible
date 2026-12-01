@@ -99,9 +99,7 @@
       if (ts == null) return "—";
       var num = Number(ts);
       if (!Number.isFinite(num) || num <= 0) return "—";
-      var d = new Date(num * 1000);
-      if (isNaN(d.getTime())) return "—";
-      return d.toLocaleString(document.documentElement.lang || undefined);
+      return window.ClaireTime.dateTime(num);
     }
 
     function joinedUsersHtml(code, joinedUsers) {

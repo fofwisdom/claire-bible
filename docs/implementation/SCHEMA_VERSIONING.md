@@ -550,4 +550,10 @@ Basis: [`RAUTHY_AUTH_CUTOVER_DESIGN.md`](../design/RAUTHY_AUTH_CUTOVER_DESIGN.md
 - **[code]** Creates `authorized_mcp_clients (account_id, client_id, display_name, approved_max_scope, status, first_seen_at, last_seen_at, revoked_at, PRIMARY KEY (account_id, client_id))` and index `idx_authorized_mcp_clients_account_status`. Unapproved third-party clients carrying `write` start with `approved_max_scope = 'readonly'` and `status = 'pending_write'` until approved in `/account/mcp`; revoking sets `status = 'revoked'` so remaining JWTs fail immediately with `401`.
 - **[test]** `tests/test_resource_server.py`.
 
+## v61 (time zone of an account)
 
+Basis: [`TIME_AND_LOG_UNIFICATION_DESIGN.md`](../design/TIME_AND_LOG_UNIFICATION_DESIGN.md) Section 3.7, unit TL6 (2026-12-01).
+
+- **[code]** `SCHEMA_VERSION` is 61. `_migrate_v61_account_time_zone` adds the nullable columns `accounts.time_zone TEXT` and `accounts.time_zone_seen TEXT` when absent. It runs at each start and changes no row.
+- **[code]** `time_zone` is the IANA name that the person selected (`NULL`: automatic). `time_zone_seen` is the IANA name that a browser of the account reported last (`NULL`: no report). The store writes only names that `claire.core.timefmt.valid_zone_name` accepts.
+- **[test]** `tests/test_account_time_zone.py`.

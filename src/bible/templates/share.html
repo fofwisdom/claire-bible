@@ -38,6 +38,7 @@ body.shared-page.stt-modal-open{overflow:hidden}
 #srail{position:fixed}
 </style>
 <script>(function(){try{var t=localStorage.getItem('claireTheme');if(t==='dark'||t==='light')document.documentElement.setAttribute('data-theme',t);}catch(_){}})();</script>
+<script src=/static/js/time.js></script>
 <script src=/static/js/renderers/doc_content.js></script>
 </head>
 <body class="shared-page"><!-- __SEMANTIC_FALLBACK__ -->
@@ -357,7 +358,7 @@ if(dc.summary){
 // The renditions of the document (DOCUMENT_RENDITIONS_AND_PUBLICATION_DESIGN.md Section 5.10 rules 1, 9, 10): the rendition bar is the first element of the section "정리본".
 const scRend = (dc.silvercord && Array.isArray(dc.silvercord.renditions) && dc.silvercord.renditions.length) ? dc.silvercord : null;
 function renditionLabel(t){ return rtr('rendition.template.'+t+'.label'); }
-function renditionDate(ts){ const d = new Date(Number(ts||0)*1000); return isNaN(d.getTime()) ? '' : d.toISOString().slice(0,10); }
+function renditionDate(ts){ return ts ? ClaireTime.date(Number(ts)) : ''; }
 function renditionVersion(v){ return v==='pre-template' ? rtr('reader.rendition.version_pre_template') : String(v||''); }
 // +1 of a rendition (Section 5.10 rule 2, Section 5.12): the count in the option text, and the control outside the picker. A rendition without an object (a document that is not published) has no +1.
 function plusOptionHtml(plus){

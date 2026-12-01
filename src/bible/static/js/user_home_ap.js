@@ -45,11 +45,7 @@
 
   function formatDate(ts) {
     if (typeof ts !== "number" || !isFinite(ts)) return tr("home.kb_summary.none");
-    try {
-      return new Date(ts * 1000).toISOString().slice(0, 10);
-    } catch (_) {
-      return "-";
-    }
+    return window.ClaireTime.date(ts);
   }
 
   function sanitizeHtml(raw) {

@@ -10,8 +10,9 @@ from __future__ import annotations
 
 import asyncio
 import json
+import time
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timezone
 from types import SimpleNamespace
 from typing import Any
 from urllib.parse import urlencode, urlsplit
@@ -34,7 +35,7 @@ from .common import (
     AccountsContext,
     FORM_PAGE_REFERRER_POLICY,
     escape,
-    format_ts,
+    format_ts_html,
     json_error,
     not_found,
     open_db,
@@ -60,6 +61,7 @@ from .console_ui import (
     console_stat_row,
     console_table,
     console_toggle_row,
+    time_html,
 )
 
 # P3-a: Group 1 (내 계정 · 워크스페이스) 섹션이 쓰는 모듈.
@@ -869,7 +871,7 @@ def _build_settings_account_section(
     return SettingsSectionRender(
         body_html=f'<div class="settings-group1" data-settings-section="{escape(spec.slug)}">{body}</div>',
         extra_bootstrap={"settings_account": extra},
-        extra_scripts_html='<script src="/static/js/console_account.js" defer></script>' + ('<script src="/static/js/console_languages.js" defer></script>' if spec.slug == "profile" else ""),
+        extra_scripts_html='<script src="/static/js/console_account.js" defer></script>' + ('<script src="/static/js/console_languages.js" defer></script><script src="/static/js/console_time_zone.js" defer></script>' if spec.slug == "profile" else ""),
     )
 
 
@@ -906,25 +908,42 @@ def _settings_account_usage(ctx: AccountsContext, account_id: int) -> dict[str, 
     }
 
 
+def _usage_reset_html(reset_at: float) -> str:
+    """The next reset of a day or month limit (TIME_AND_LOG_UNIFICATION_DESIGN.md U9): the stored day stays the UTC day, and the browser shows the reset instant in the zone of the account."""
+    return f'<small data-usage-reset>{interpolate(escape(t("console.usage.resets")), {"time": time_html(reset_at)})}</small>'
+
+
+def _next_utc_day_start(now: float) -> float:
+    return (int(now) // 86400 + 1) * 86400.0
+
+
+def _next_utc_month_start(now: float) -> float:
+    current = datetime.fromtimestamp(now, tz=timezone.utc)
+    year, month = (current.year + 1, 1) if current.month == 12 else (current.year, current.month + 1)
+    return datetime(year, month, 1, tzinfo=timezone.utc).timestamp()
+
+
 def _settings_usage_stats_html(usage: dict[str, Any], *, admin_viewer: bool, include_tokens: bool = False) -> str:
     tier: ServerTier = usage["tier"]
+    now = time.time()
+    month_reset = _usage_reset_html(_next_utc_month_start(now))
     if admin_viewer:
-        stats = (
-            ("documents", f"{usage['documents']:,}", t("console.usage.documents_own")),
-            ("storage", _settings_format_bytes(usage["storage_bytes"]), t("console.usage.storage_own")),
+        stats: tuple[tuple[str, str, str, str], ...] = (
+            ("documents", f"{usage['documents']:,}", t("console.usage.documents_own"), ""),
+            ("storage", _settings_format_bytes(usage["storage_bytes"]), t("console.usage.storage_own"), ""),
         )
         if include_tokens:
-            stats += (("tokens", f"{usage['tokens_total']:,}", t("console.usage.tokens_own", period=usage["period"])),)
+            stats += (("tokens", f"{usage['tokens_total']:,}", t("console.usage.tokens_own", period=usage["period"]), month_reset),)
     else:
         stats = (
-            ("documents", f"{usage['documents']:,} / {tier.max_documents:,}", t("console.usage.documents")),
-            ("storage", f"{_settings_format_bytes(usage['storage_bytes'])} / {tier.storage_mb:,} MB", t("console.usage.storage")),
-            ("tokens", f"{usage['tokens_total']:,} / {tier.monthly_tokens:,}", t("console.usage.tokens", period=usage['period'])),
-            ("ingests", f"{usage['daily_ingests']:,} / {tier.daily_ingests:,}", t("console.usage.ingests", day=usage['daily_day'])),
+            ("documents", f"{usage['documents']:,} / {tier.max_documents:,}", t("console.usage.documents"), ""),
+            ("storage", f"{_settings_format_bytes(usage['storage_bytes'])} / {tier.storage_mb:,} MB", t("console.usage.storage"), ""),
+            ("tokens", f"{usage['tokens_total']:,} / {tier.monthly_tokens:,}", t("console.usage.tokens", period=usage['period']), month_reset),
+            ("ingests", f"{usage['daily_ingests']:,} / {tier.daily_ingests:,}", t("console.usage.ingests", day=usage['daily_day']), _usage_reset_html(_next_utc_day_start(now))),
         )
     return "".join(
-        f'<div class="pref-stat" data-usage-stat="{escape(key)}"><b>{escape(value)}</b><span>{escape(label)}</span></div>'
-        for key, value, label in stats
+        f'<div class="pref-stat" data-usage-stat="{escape(key)}"><b>{escape(value)}</b><span>{escape(label)}</span>{reset_html}</div>'
+        for key, value, label, reset_html in stats
     )
 
 
@@ -1168,6 +1187,7 @@ def _account_profile_body(
             attrs={"data-settings-form": "summary"},
         )
         + _settings_languages_html(account)
+        + _settings_time_zone_html(account)
         + _settings_entity_language_html(account)
         + console_card(
             escape(t("console.settings.account.quota_title")),
@@ -1221,7 +1241,7 @@ def _account_security_body(
         lifecycle_html = f'<p class="hint" data-lifecycle="admin">{escape(t("console.settings.account.lifecycle_admin"))}</p>'
     elif account.status == "deleting":
         lifecycle_html = console_notice(
-            escape(t("console.settings.account.lifecycle_deleting", when=format_ts(account.delete_after))),
+            interpolate(escape(t("console.settings.account.lifecycle_deleting")), {"when": format_ts_html(account.delete_after)}),
             tone="warn",
             attrs={"data-lifecycle": "deleting"},
         )
@@ -1379,6 +1399,40 @@ def _settings_languages_html(account: accounts_store.Account) -> str:
         reload_on_save=True,
     )
     return console_card(escape(t("console.account.languages.title")), body, id="settings-languages", icon="globe", badge_html=state, hint_html=escape(t("console.account.languages.hint")), split=False, aria_label=t("console.account.languages.title"))
+
+
+def _settings_time_zone_html(account: accounts_store.Account) -> str:
+    """The card "Time zone" ``#settings-time-zone`` (TIME_AND_LOG_UNIFICATION_DESIGN.md Section 3.7): the switch "Automatic", the zone that applies now with its offset, and (switch off) one search field over the IANA names of the browser with a list. ``console_time_zone.js`` fills the list from ``Intl.supportedValuesOf("timeZone")`` and saves with ``PATCH /api/me`` (``time_zone``: a name, or null for automatic)."""
+    automatic = account.time_zone is None
+    current = account.time_zone or account.time_zone_seen
+    current_html = f'<span data-time-zone-current>{escape(current or t("console.account.time_zone.unknown"))}</span>'
+    search_input = f'<input id="pref-time-zone-search" type="search" class="pref-input" data-time-zone-search autocomplete="off" spellcheck="false" maxlength="64" aria-controls="pref-time-zone-list" value="{escape(account.time_zone or "")}">'
+    zone_list = f'<select id="pref-time-zone-list" class="pref-input" size="8" data-time-zone-list aria-label="{escape(t("console.account.time_zone.list"))}"></select>'
+    picker_hidden = " hidden" if automatic else ""
+    body = (
+        console_toggle_row(
+            t("console.account.time_zone.automatic"),
+            "pref-time-zone-auto",
+            desc_html=interpolate(escape(t("console.account.time_zone.current")), {"zone": current_html}),
+            checked=automatic,
+            attrs={"data-time-zone-auto": True},
+        )
+        + f'<div class="console-form-row" data-time-zone-picker{picker_hidden}>'
+        + console_field(t("console.account.time_zone.search"), search_input, for_id="pref-time-zone-search")
+        + zone_list
+        + "</div>"
+        + console_actions(f'<button type="button" class="pref-btn pref-btn-accent" data-time-zone-save>{escape(t("console.account.time_zone.save"))}</button>')
+        + console_result(attrs={"data-time-zone-result": True})
+    )
+    return console_card(
+        escape(t("console.account.time_zone.title")),
+        body,
+        id="settings-time-zone",
+        icon="clock",
+        hint_html=escape(t("console.account.time_zone.hint")),
+        aria_label=t("console.account.time_zone.title"),
+        attrs={"data-time-zone-selected": account.time_zone or ""},
+    )
 
 
 def _settings_entity_language_html(account: accounts_store.Account) -> str:

@@ -17,7 +17,7 @@ from starlette.responses import JSONResponse, Response
 from starlette.routing import Route
 
 from ...collaboration import reputation
-from ...i18n import t
+from ...i18n import interpolate, t
 from ...store import accounts as accounts_store
 from ...store import auth_db
 from ...store import kb_collab
@@ -28,7 +28,7 @@ from .common import (
     AccountsContext,
     escape,
     forbidden,
-    format_ts,
+    format_ts_html,
     icon_html,
     json_error,
     not_found,
@@ -339,8 +339,8 @@ def _admin_card(item: dict[str, Any]) -> str:
         {"label": t("console.admin.accounts.field.idp"), "value": idp_text, "attrs": {"data-account-idp": pub_id}},
         {"label": t("console.common.status"), "value": account_status_text(item["status"])},
         {"label": t("console.settings.account.field.role"), "value": account_role_text(item["role"])},
-        {"label": t("console.admin.accounts.field.created"), "value": format_ts(item["created_at"])},
-        {"label": t("console.admin.accounts.field.activated"), "value": format_ts(item["activated_at"])},
+        {"label": t("console.admin.accounts.field.created"), "value_html": format_ts_html(item["created_at"])},
+        {"label": t("console.admin.accounts.field.activated"), "value_html": format_ts_html(item["activated_at"])},
         {"label": t("console.admin.accounts.field.themes"), "value": str(item["theme_count"])},
     ]
     email_form = (
@@ -552,17 +552,17 @@ def _render_admin_accounts_html(
     retired_trs: list[str] = []
     for r in retired:
         uname = str(r.get("username", ""))
-        ret_at = format_ts(r.get("retired_at"))
+        ret_at = format_ts_html(r.get("retired_at"))
         reusable_after = r.get("reusable_after")
         if reusable_after is not None:
-            reason = t("console.admin.accounts.retired.reason_rename", until=format_ts(reusable_after))
+            reason = interpolate(escape(t("console.admin.accounts.retired.reason_rename")), {"until": format_ts_html(reusable_after)})
         else:
-            reason = t("console.admin.accounts.retired.reason_purge")
+            reason = escape(t("console.admin.accounts.retired.reason_purge"))
         retired_trs.append(
             f'<tr data-retired-username="{escape(uname)}">'
             f'<td><code class="pref-mono">{escape(uname)}</code></td>'
-            f"<td>{escape(ret_at)}</td>"
-            f"<td>{escape(reason)}</td>"
+            f"<td>{ret_at}</td>"
+            f"<td>{reason}</td>"
             f"<td>"
             f'<button type="button" class="pref-btn" data-retired-preview="{escape(uname)}">{escape(t("console.admin.accounts.retired.preview_row"))}</button> '
             f'<button type="button" class="pref-btn pref-btn-danger" data-retired-release="{escape(uname)}">{escape(t("console.admin.accounts.retired.release_row"))}</button>'

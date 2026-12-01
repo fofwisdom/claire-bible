@@ -5385,5 +5385,18 @@
   "post.reply.to": "Reply to a post by {name}",
   "post.reply.send": "Post reply",
   "post.compose.content_label": "Your text",
-  "post.compose.empty": "Write your text first."
+  "post.compose.empty": "Write your text first.",
+  "console.account.time_zone.title": "Time zone",
+  "console.account.time_zone.hint": "Times on the pages, in Telegram messages, and in exports use this time zone. Automatic uses the time zone of the browser that you use now.",
+  "console.account.time_zone.automatic": "Automatic",
+  "console.account.time_zone.current": "Time zone that applies now: {zone}",
+  "console.account.time_zone.unknown": "not known",
+  "console.account.time_zone.search": "Search time zones",
+  "console.account.time_zone.list": "Time zones",
+  "console.account.time_zone.save": "Save time zone",
+  "console.js.time_zone.saved": "The time zone is saved.",
+  "console.js.time_zone.save_failed": "The time zone is not saved ({error}).",
+  "console.js.time_zone.select_one": "Select a time zone in the list.",
+  "console.js.time_zone.no_match": "No time zone has this text.",
+  "console.usage.resets": "Next reset: {time}"
 }

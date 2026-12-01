@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 from ..core import ids
+from ..core.timefmt import valid_zone_name
 from ..accounts import username_policy
 from ..accounts.username_policy import UsernameRejected
 from ..accounts.languages import interface_locale, normalize_languages, parse_stored, to_stored
@@ -77,7 +78,7 @@ _ACCOUNT_COLUMNS = (
     "id, public_id, username, role, status, display_name, profile_public, "
     "created_at, activated_at, delete_after, updated_at, preferred_languages, "
     "COALESCE(preferred_languages, (SELECT value FROM server_settings WHERE key='default_languages')), "
-    "entity_language, personal_source_public, summary"
+    "entity_language, personal_source_public, summary, time_zone, time_zone_seen"
 )
 
 # 자격증명이 통하는 계정 상태. 그 밖의 상태(suspended 등)는 자격증명을 거부한다(§8.2).
@@ -117,6 +118,9 @@ class Account:
     personal_source_public: bool = True
     # v42: plain-text profile bio exported as ActivityPub Person.summary and shown on User Home.
     summary: str = ""
+    # v61: the IANA name that the person selected (None: automatic) and the IANA name that a browser of the account reported last (TIME_AND_LOG_UNIFICATION_DESIGN.md Section 3.7).
+    time_zone: str | None = None
+    time_zone_seen: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -232,7 +236,7 @@ def _normalize_lookup(username: str) -> str | None:
 def _row_to_account(row: sqlite3.Row | tuple) -> Account:
     (
         account_id, public_id, username, role, status, display_name, profile_public,
-        created_at, activated_at, delete_after, updated_at, own_languages, applied_languages, entity_language, personal_source_public, summary,
+        created_at, activated_at, delete_after, updated_at, own_languages, applied_languages, entity_language, personal_source_public, summary, time_zone, time_zone_seen,
     ) = tuple(row)
     own = parse_stored(None if own_languages is None else str(own_languages))
     applied = parse_stored(None if applied_languages is None else str(applied_languages)) or ()
@@ -254,6 +258,8 @@ def _row_to_account(row: sqlite3.Row | tuple) -> Account:
         entity_language=None if entity_language is None else str(entity_language),
         personal_source_public=bool(personal_source_public),
         summary="" if summary is None else str(summary),
+        time_zone=None if time_zone is None else str(time_zone),
+        time_zone_seen=None if time_zone_seen is None else str(time_zone_seen),
     )
 
 
@@ -671,6 +677,33 @@ class AccountStore:
         value = None if languages is None else to_stored(normalize_languages(languages))
         when = time.time() if now is None else now
         cur = self.conn.execute("UPDATE accounts SET preferred_languages=?, updated_at=? WHERE id=?", (value, when, account_id))
+        if cur.rowcount != 1:
+            self.conn.rollback()
+            raise AccountNotFound(account_id)
+        self.conn.commit()
+        return self.get(account_id)
+
+    def update_time_zone(self, account_id: int, name: str | None, *, now: float | None = None) -> Account:
+        """Set the selected time zone of the account (v61). ``None`` stores NULL (automatic). A name that ``valid_zone_name`` refuses raises ``ValueError("invalid_time_zone")`` and writes nothing (C1)."""
+        value = None
+        if name is not None:
+            value = valid_zone_name(name)
+            if value is None:
+                raise ValueError("invalid_time_zone")
+        when = time.time() if now is None else now
+        cur = self.conn.execute("UPDATE accounts SET time_zone=?, updated_at=? WHERE id=?", (value, when, account_id))
+        if cur.rowcount != 1:
+            self.conn.rollback()
+            raise AccountNotFound(account_id)
+        self.conn.commit()
+        return self.get(account_id)
+
+    def update_time_zone_seen(self, account_id: int, name: str) -> Account:
+        """Set the time zone that a browser of the account reported last (v61). A name that ``valid_zone_name`` refuses raises ``ValueError("invalid_time_zone")`` and writes nothing. A report is not a change of the person, thus ``updated_at`` does not change."""
+        value = valid_zone_name(name)
+        if value is None:
+            raise ValueError("invalid_time_zone")
+        cur = self.conn.execute("UPDATE accounts SET time_zone_seen=? WHERE id=?", (value, account_id))
         if cur.rowcount != 1:
             self.conn.rollback()
             raise AccountNotFound(account_id)

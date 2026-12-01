@@ -33,7 +33,7 @@ from ...store import notifications as store
 from ...store.secrets import get_secret_service
 from ..principal import Principal, request_principal
 from ..security import read_json_body
-from .common import AccountsContext, escape, format_ts, json_error, not_found, open_auth_db, open_client_db
+from .common import AccountsContext, escape, format_ts_html, json_error, not_found, open_auth_db, open_client_db
 from .console_ui import console_actions, console_card, console_notice, console_pill, console_result, console_table, console_toggle_row
 
 ME_NOTIFICATIONS_PATH = "/api/me/notifications"
@@ -375,8 +375,8 @@ def _subscription_row(sub: dict[str, Any]) -> str:
     return (
         f'<tr data-notify-sub="{escape(sub["id"])}" data-notify-ref="{escape(sub["ref"])}" data-notify-unknown="{escape(t("console.notify.device_unknown"))}">'
         f'<td><span data-notify-sub-label>{escape(label)}</span> {console_pill(t("console.notify.this_device"), attrs={"data-notify-this": True, "hidden": True})}</td>'
-        f"<td data-notify-sub-added>{escape(format_ts(sub['created_at']))}</td>"
-        f"<td data-notify-sub-sent>{escape(format_ts(sub['last_success_at']))}</td>"
+        f"<td data-notify-sub-added>{format_ts_html(sub['created_at'])}</td>"
+        f"<td data-notify-sub-sent>{format_ts_html(sub['last_success_at'])}</td>"
         f'<td><button type="button" class="pref-btn pref-btn-danger" data-notify-remove="{escape(sub["id"])}">{escape(t("console.notify.remove"))}</button></td>'
         "</tr>"
     )

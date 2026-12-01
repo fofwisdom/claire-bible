@@ -36,6 +36,8 @@ class Principal:
     authenticated_at: float | None = None   # 사람이 마지막으로 인증한 시각 (cookie)
     locale: LocaleCode | None = None        # accounts.locale. None = automatic negotiation (I18N design Section 5.3)
     entity_language: str | None = None      # accounts.entity_language. None = the stored main labels (ontology.label_language)
+    time_zone: str | None = None            # accounts.time_zone: the selected IANA zone. None = automatic (TIME_AND_LOG_UNIFICATION_DESIGN.md Section 3.7)
+    time_zone_seen: str | None = None       # accounts.time_zone_seen: the IANA zone that a browser of the account reported last
     actor_id: str | None = None             # Optional RFC 8693 delegation claim `act.sub`
     client_id: str | None = None            # Verified OAuth client identifier (`azp` or `client_id`) for Issue #1738 checks
     write_approval_pending: bool = False    # True when a third-party client requested `write` without explicit `/account/mcp` approval

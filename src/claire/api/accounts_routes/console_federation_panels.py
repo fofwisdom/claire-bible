@@ -16,7 +16,7 @@ from ...i18n import t
 from ...store import accounts as accounts_store
 from ...store import federation as federation_store
 from ...store import federation_client as federation_client_store
-from .common import AccountsContext, escape, format_ts, open_db, t_code
+from .common import AccountsContext, escape, format_ts_html, open_db, t_code
 from .console_ui import (
     console_actions,
     console_card,
@@ -139,7 +139,7 @@ def _domain_block_rows_html(blocks: list[federation_store.DomainBlock]) -> str:
         f'<tr data-domain-block="{escape(block.domain)}">'
         f'<td><code class="pref-mono">{escape(block.domain)}</code></td>'
         f"<td>{escape(block.note)}</td>"
-        f"<td>{escape(format_ts(block.created_at))}</td>"
+        f"<td>{format_ts_html(block.created_at)}</td>"
         f'<td><button type="button" class="pref-btn pref-btn-danger" data-domain-block-remove="{escape(block.domain)}">{escape(t("console.federation.blocks.remove"))}</button></td>'
         "</tr>"
         for block in blocks

@@ -27,7 +27,7 @@ from ..principal import request_principal
 from ..security import read_json_body
 from .admin import is_admin
 from .common import AccountsContext, json_error, not_found, open_auth_db, open_db, require_recent_auth, same_origin
-from .console_ui import console_actions, console_card, console_field, console_kv, console_result
+from .console_ui import console_actions, console_card, console_field, console_kv, console_result, time_html
 
 ADMIN_STORAGE_API_PATH = "/api/admin/storage"
 ADMIN_STORAGE_TEST_API_PATH = "/api/admin/storage/test"
@@ -49,9 +49,10 @@ def _view(ctx: AccountsContext) -> dict[str, Any]:
         conn.close()
 
 
-def _format_ts(value: Any) -> str:
+def _format_ts_html(value: Any) -> str:
+    """HTML of a time for a person (``time_html``), or ``-`` when the value is not a time."""
     try:
-        return time.strftime("%Y-%m-%d %H:%M:%S UTC", time.gmtime(float(value)))
+        return time_html(float(value))
     except (TypeError, ValueError):
         return "-"
 
@@ -67,25 +68,25 @@ def _field(name: str, label_key: str, value: str, *, input_type: str = "text", p
 def _test_state_html(last_test: dict[str, Any] | None) -> str:
     if not last_test:
         return f'<span data-storage-test-state="none">{escape(t("console.storage.test.none"))}</span>'
-    when = _format_ts(last_test.get("tested_at"))
+    when = _format_ts_html(last_test.get("tested_at"))
     if last_test.get("ok"):
-        return f'<span class="badge badge-enabled" data-storage-test-state="ok">{escape(t("console.storage.test.ok"))}</span> {escape(when)}'
+        return f'<span class="badge badge-enabled" data-storage-test-state="ok">{escape(t("console.storage.test.ok"))}</span> {when}'
     text = t("console.storage.test.failed", operation=str(last_test.get("failed_operation") or "-"), detail=str(last_test.get("detail") or ""))
-    return f'<span class="badge badge-disabled" data-storage-test-state="failed">{escape(text)}</span> {escape(when)}'
+    return f'<span class="badge badge-disabled" data-storage-test-state="failed">{escape(text)}</span> {when}'
 
 
 def _migration_html(last: dict[str, Any] | None) -> str:
     if not last:
         return f'<p class="hint" data-storage-migration="none">{escape(t("console.storage.migration.none"))}</p>'
     rows = (
-        ("console.storage.migration.finished_at", _format_ts(last.get("finished_at"))),
         ("console.storage.migration.total", last.get("total", 0)),
         ("console.storage.migration.uploaded", last.get("uploaded", 0)),
         ("console.storage.migration.already_stored", last.get("already_stored", 0)),
         ("console.storage.migration.errors", last.get("errors", 0)),
         ("console.storage.migration.deleted_sources", last.get("deleted_sources", 0)),
     )
-    return console_kv([(t(key), str(value)) for key, value in rows], attrs={"data-storage-migration": "present"})
+    finished = {"label": t("console.storage.migration.finished_at"), "value_html": _format_ts_html(last.get("finished_at"))}
+    return console_kv([finished, *((t(key), str(value)) for key, value in rows)], attrs={"data-storage-migration": "present"})
 
 
 def admin_storage_body(ctx: AccountsContext) -> tuple[str, dict[str, Any]]:

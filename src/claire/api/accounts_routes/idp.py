@@ -86,7 +86,7 @@ from .common import (
 from . import idp_status
 from .console_ui import console_actions, console_card, console_field, console_form_card, console_host, console_kv, console_notice, console_pill, console_result
 from .console import ADMIN_SPEC_BY_SLUG, _render_console_section
-from .me import email_reason_text
+from .me import email_reason_text, effective_time_zone, send_time_zone_to_rauthy
 
 log = logging.getLogger("claire.api.idp")
 
@@ -1008,6 +1008,9 @@ def routes(ctx: AccountsContext) -> list[Route]:
             # The session of the cookie is gone now, so its IdP record goes also: a late logout token for the old `sid` must not count a session that does not exist.
             auth_db.delete_idp_session(auth_conn, replaced_nonce)
         auth_db.record_idp_session(auth_conn, session_nonce=session_token, account_id=account_id, provider_id=provider.id, iss=iss, sub=sub, sid=sid, id_token=id_token, expires_at=now + IDP_SESSION_MAX_AGE_SECONDS, now=now)
+        if provider.id == rauthy_ops.DEFAULT_RAUTHY_PROVIDER_ID:
+            # TIME_AND_LOG_UNIFICATION_DESIGN.md Section 3.7: each sign-in through Rauthy sends the time zone of the account again, thus a send that failed before comes true.
+            send_time_zone_to_rauthy(ctx, account_id, effective_time_zone(accounts_store.AccountStore(conn).get(account_id)))
         return session_token
 
     def _signup_redirect(auth_conn: sqlite3.Connection, provider: IdpProviderMeta, identity: ExternalIdentity, *, invitation_id: int | None, id_token: str, grant_token: str | None) -> Response:

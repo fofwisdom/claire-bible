@@ -11,6 +11,7 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from ..i18n import LOCALE_COOKIE_MAX_AGE, LOCALE_COOKIE_NAME, LocaleCode, resolve_web_locale, use_locale
 from .principal import PRINCIPAL_STATE_KEY, Principal
+from .time_zone_context import use_page_time_zone
 
 
 def set_locale_cookie(response: Response, locale: LocaleCode, *, secure: bool) -> None:
@@ -54,5 +55,6 @@ class I18nMiddleware:
                     message = {**message, "headers": headers}
             await send(message)
 
-        with use_locale(locale):
+        # The time zone of the signed-in person goes on the root element of each page (TIME_AND_LOG_UNIFICATION_DESIGN.md Section 3.7).
+        with use_locale(locale), use_page_time_zone(principal if isinstance(principal, Principal) else None):
             await self.app(scope, receive, send_with_language)

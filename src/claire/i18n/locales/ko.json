@@ -5385,5 +5385,18 @@
   "post.reply.to": "{name} 님의 게시물에 답글",
   "post.reply.send": "답글 게시",
   "post.compose.content_label": "본문",
-  "post.compose.empty": "먼저 본문을 입력하세요."
+  "post.compose.empty": "먼저 본문을 입력하세요.",
+  "console.account.time_zone.title": "시간대",
+  "console.account.time_zone.hint": "페이지, 텔레그램 메시지, 내보내기의 시각은 이 시간대를 씁니다. 자동은 지금 쓰는 브라우저의 시간대를 씁니다.",
+  "console.account.time_zone.automatic": "자동",
+  "console.account.time_zone.current": "지금 적용되는 시간대: {zone}",
+  "console.account.time_zone.unknown": "알 수 없음",
+  "console.account.time_zone.search": "시간대 검색",
+  "console.account.time_zone.list": "시간대 목록",
+  "console.account.time_zone.save": "시간대 저장",
+  "console.js.time_zone.saved": "시간대를 저장했습니다.",
+  "console.js.time_zone.save_failed": "시간대를 저장하지 못했습니다({error}).",
+  "console.js.time_zone.select_one": "목록에서 시간대를 고르세요.",
+  "console.js.time_zone.no_match": "이 글자가 들어간 시간대가 없습니다.",
+  "console.usage.resets": "다음 초기화: {time}"
 }

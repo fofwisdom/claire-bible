@@ -22,7 +22,7 @@ from ...store import authorized_mcp_clients
 from ...store import db as dbm
 from ...store.knowledge_base import KnowledgeBaseInfo
 from ..mcp_tools import get_mcp_tools_metadata
-from .common import TEMPLATES_DIR, AccountsContext, escape, format_ts, open_db
+from .common import TEMPLATES_DIR, AccountsContext, escape, format_ts_html, open_db
 from .console_ui import console_actions, console_card, console_notice, console_pill, console_table
 
 DEFAULT_AGENT_MARKETPLACE_REPO = "fofwisdom/claire-agents"
@@ -187,7 +187,7 @@ def _render_authorized_mcp_clients_block(clients: list[authorized_mcp_clients.Au
         f'<td><strong>{escape(c.display_name)}</strong><br/><code class="pref-mono">{escape(c.client_id)}</code></td>'
         f'<td data-mcp-client-scope="1"><code class="pref-mono">{escape(c.approved_max_scope)}</code></td>'
         f'<td data-mcp-client-status-cell="1">{_mcp_client_status_pill(c.status)}</td>'
-        f'<td>{escape(format_ts(c.last_seen_at))}</td>'
+        f'<td>{format_ts_html(c.last_seen_at)}</td>'
         '<td class="pref-actions" data-mcp-client-actions="1">'
         + (
             f'<button type="button" class="pref-btn pref-btn-accent" data-mcp-client-approve="{escape(c.client_id)}">{escape(t("console.synd.mcp.rs_approve_write"))}</button> '

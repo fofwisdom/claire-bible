@@ -257,7 +257,7 @@
 
   function ticker(msg) {
     const el = document.getElementById("activity-ticker");
-    if (el) el.textContent = `${new Date().toLocaleTimeString(UI_LOCALE, { hour12: false })} · ${msg}`;
+    if (el) el.textContent = `${window.ClaireTime.clock(Date.now() / 1000)} · ${msg}`;
   }
 
   function formatTimestamp(ts) {
@@ -268,7 +268,7 @@
     if (diff < 60) return tr("synd.kb.time.now");
     if (diff < 3600) return tr("synd.kb.time.minutes", { count: Math.floor(diff / 60) });
     if (diff < 86400) return tr("synd.kb.time.hours", { count: Math.floor(diff / 3600) });
-    return new Date(num * 1000).toLocaleDateString(UI_LOCALE);
+    return window.ClaireTime.date(num);
   }
 
   // Cross-theme dispatch needs a target theme that is not the current theme.
