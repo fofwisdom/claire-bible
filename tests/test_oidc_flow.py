@@ -2323,7 +2323,7 @@ def test_step_up_places_for_an_account_with_no_password(test_env):
     assert "data-mode-switch-reauth" in server_page and server_page.split("data-mode-switch-reauth", 1)[1].split("</form>", 1)[0].count("data-reauth-idps") == 1
     assert 'data-reauth-mode="password"' in test_env.client.get("/account/profile").text
     css = test_env.client.get("/static/css/console_ui.css").text
-    assert "[data-reauth-password][hidden], [data-reauth-idps][hidden] { display: none; }" in css
+    assert "[data-reauth-password][hidden], [data-reauth-idps][hidden] { display: none !important; }" in css
 
 
 # Review of XI8 and XI9 -----------------------------------------------------------------

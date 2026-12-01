@@ -71,11 +71,11 @@ def test_e2e_api_mcp_persistent_access_lifecycle(tmp_path: Path):
         assert whoami_write.status_code == 200
         assert whoami_write.json()["scope"] == "write"
 
-        # Retired /oauth/revoke returns 404; direct grant revocation is enforced immediately across MCP and REST.
-        assert client.post("/oauth/revoke", data={"token": cursor_token}).status_code == 404
+        # Built-in /oauth/revoke and direct grant revocation stop token access across MCP and REST immediately.
+        assert client.post("/oauth/revoke", data={"token": cursor_token, "client_id": "cursor-agent"}).status_code == 200
         conn_rev = dbm.connect_existing(db_file)
         try:
-            assert dbm.revoke_account_oauth_grants(conn_rev, 1, client_id="cursor-agent") >= 1
+            assert dbm.revoke_account_oauth_grants(conn_rev, 1, client_id="ci-writer") >= 1
         finally:
             conn_rev.close()
 
@@ -87,6 +87,7 @@ def test_e2e_api_mcp_persistent_access_lifecycle(tmp_path: Path):
         assert mcp_blocked.status_code == 401
         assert "Bearer" in mcp_blocked.headers.get("www-authenticate", "")
         assert client.get("/documents", headers={"Authorization": f"Bearer {cursor_token}"}).status_code == 404
+        assert client.get("/whoami", headers={"Authorization": f"Bearer {write_token}"}).status_code == 404
 
         # Expired OAuth token is rejected on both MCP and REST.
         assert client.post(

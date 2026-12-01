@@ -219,7 +219,7 @@ def test_null_account_id_is_rejected(conn: sqlite3.Connection) -> None:
     b = acc.validate_oauth_binding(conn, access)
     assert b is not None and b.account_id == 1 and b.authenticated_at is None
     assert len(b.credential_id) == 16
-    conn.execute("UPDATE oauth_tokens SET account_id=NULL WHERE token=?", (access,))
+    conn.execute("UPDATE oauth_tokens SET account_id=NULL WHERE token=?", (dbm.hash_oauth_secret(access),))
     conn.commit()
     assert acc.validate_oauth_binding(conn, access) is None
 

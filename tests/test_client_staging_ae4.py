@@ -171,7 +171,7 @@ def test_agent_client_requests_never_run_the_server_api(tmp_path: Path, monkeypa
         conn.execute("INSERT INTO oauth_clients (client_id, client_secret, client_name, redirect_uris, created_at) VALUES ('agent-cli', NULL, 'Agent', '[\"http://127.0.0.1:9999/cb\"]', ?)", (now,))
         conn.execute(
             "INSERT INTO oauth_tokens (token, refresh_token, client_id, scope, granted_scope, created_at, expires_at, account_id) VALUES (?, ?, 'agent-cli', 'write', 'write', ?, ?, 2)",
-            (agent_token, "agent-refresh-" + "b" * 32, now, now + 3600),
+            (dbm.hash_oauth_secret(agent_token), dbm.hash_oauth_secret("agent-refresh-" + "b" * 32), now, now + 3600),
         )
         conn.commit()
     finally:
