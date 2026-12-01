@@ -123,6 +123,11 @@
 - **서버 기본 언어**: 관리자가 `/admin/server`에서 고르는 언어 목록(`server_settings.default_languages`). 자기 목록이 없는 계정과 계정이 없는 작업이 쓴다. 고르지 않을 수 있다.
 - **쓰지 않는 이름**: "인터페이스 언어 설정"(계정 화면의 설정 이름으로), "프로젝트 광역 선호 언어". 로그인하지 않은 방문자의 화면 언어(`CLAIRE_LANG`)는 "방문자 화면 언어"라고 쓴다.
 
+### 1.12a. 계정 시간대 (Time Zone of an Account)
+- 설계: [`TIME_AND_LOG_UNIFICATION_DESIGN.md`](../design/TIME_AND_LOG_UNIFICATION_DESIGN.md) §3.7. **상태**: 구현됨(TL6, 스키마 v61).
+- **계정 시간대**: 사람이 고른 시간대(`accounts.time_zone`, IANA 이름), 고르지 않았으면 그 계정의 브라우저가 마지막으로 알린 시간대(`accounts.time_zone_seen`), 둘 다 없으면 없음. 사람에게 보이는 시각(브라우저의 `ClaireTime`, 텔레그램, 내보내기)은 이 시간대를 쓴다. `/account/profile`의 카드 "시간대"에서 "자동"을 끄고 고른다.
+- **쓰지 않는 이름**: "타임존", "표준 시간대"(화면 이름으로). 서버나 컨테이너의 시간대 설정은 없다(TD1).
+
 ### 1.13. 정리본 (Rendition)과 정리본 템플릿 (Rendition Template)
 - 설계: [`DOCUMENT_RENDITIONS_AND_PUBLICATION_DESIGN.md`](../design/DOCUMENT_RENDITIONS_AND_PUBLICATION_DESIGN.md) (소유자 결정 2026-11-25). **상태**: 정리본 템플릿의 문안만 구현되었다(`src/claire/extract/rendition_templates.py`, [EXTRACTION.md](EXTRACTION.md) §2.2). 나머지는 설계 확정이며 아직 구현되지 않았다. 아래 정의는 용어 계약이며 구현(E3 이후)은 이 이름을 쓴다.
 - **정리본 (Rendition)**: 문서의 가독 본문(상세) 하나를 정리본 템플릿 하나로 만든 것. 문서 하나는 템플릿마다 정리본을 하나까지, 모두 세 개까지 가진다. 같은 템플릿의 정리본을 다른 이용자, 다른 모델, 다른 서버가 따로 만들 수 있다. 초록, 엔티티, 관계는 문서에 속하고 정리본에 속하지 않는다.

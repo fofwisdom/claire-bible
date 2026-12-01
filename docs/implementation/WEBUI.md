@@ -292,7 +292,7 @@ Tests that fail before a change: [`IMPLEMENTATION_STATUS.md`](IMPLEMENTATION_STA
 
 ### 11.2 Python Builders (`src/claire/api/accounts_routes/console_ui.py`)
 
-`console_ui.py` exports 12 typed HTML builder functions that escape untrusted text and validate card tags (`section`, `div`, `form`, `article`) and attribute names:
+`console_ui.py` exports 13 typed HTML builder functions that escape untrusted text and validate card tags (`section`, `div`, `form`, `article`) and attribute names:
 
 | Function | Output |
 | :--- | :--- |
@@ -308,6 +308,7 @@ Tests that fail before a change: [`IMPLEMENTATION_STATUS.md`](IMPLEMENTATION_STA
 | `console_stat_row` | `<div class="pref-stat-row">` KPI grid container |
 | `console_actions` | `<div class="console-actions">` button and link row |
 | `console_pill` | `<span class="pref-pill" data-tone="...">` status pill |
+| `time_html` | `<time datetime="<TR1>" data-claire-time="<kind>"><TR1></time>`: a time for a person (kinds `dateTime`, `date`, `clock`, `relative`). `ClaireTime.upgrade` replaces the text; a reader without scripts sees the TR1 text. `common.format_ts_html` gives it or `-` |
 
 ### 11.3 Client Builders (`src/bible/static/js/console_ui.js`)
 
@@ -317,6 +318,15 @@ Tests that fail before a change: [`IMPLEMENTATION_STATUS.md`](IMPLEMENTATION_STA
 - `card(opts)`, `field(opts)`, `toggleRow(opts)`, `notice(html, tone, extraClass, attrs)`, `pill(text, tone, extraClass, attrs)`, `table(opts)`, `statRow(items, attrs)`, `kv(rows, attrs)`, `result(id, attrs)`, `btn(label, opts)`, and `actions(html, extraClass)`
 
 `window.ClaireConsoleShell` (`console_shell.js`) runs `enhance(targetRoot)` on load, on tab changes (`[role="tab"]` clicks and `claire:tabchange`), and on DOM mutations inside `#console-section-body` to enhance split cards, inject `td[data-label]`, update `#console-toc`, and hydrate line icons.
+
+### 11.3a Times for people (`src/bible/static/js/time.js`)
+
+**[code]** ([TIME_AND_LOG_UNIFICATION_DESIGN.md](../design/TIME_AND_LOG_UNIFICATION_DESIGN.md) Section 3.6, unit TL5.) `window.ClaireTime` is the one place that formats a time for a person in the browser. Language: `document.documentElement.lang`. Zone: `data-time-zone` of the root element (the zone that the person selected), else the browser zone.
+
+- `dateTime(seconds)` (`dateStyle: "medium"`, `timeStyle: "short"`), `date(seconds)`, `clock(seconds)` (`timeStyle: "medium"`), `relative(seconds)` (`Intl.RelativeTimeFormat`; more than 30 days gives `date`), `dayKey(seconds)` (`YYYY-MM-DD` in the zone, for grouping), `zone()`, `offsetText()` (`UTC+09:00`), `zoneText()` (`Asia/Seoul (UTC+09:00)`), `utcText(seconds)` (TR1), `element(seconds, kind)` and `html(seconds, kind)` (a `<time>` with the TR1 `datetime`, the text of the kind, and a title with the full date, time, and zone name), `upgrade(root)` (fills each `<time data-claire-time>`), `instant(inputValue)` (Unix seconds of a date or datetime-local value in the zone, TR7).
+- At the start `time.js` calls `upgrade(document)` and, on a page of a signed-in person (`data-time-zone-seen` on the root element), reports the browser zone (ACCOUNTS.md, time zone of an account).
+- `console_shell.html`, the public templates with scripts, and the bundles of the workspace, syndication, and shared pages (`bible/web/pages.py`) load `time.js` before the other scripts. The browser date places (`app.js`, `appbar.js`, the console scripts, `manage_panels.js`, `silvercord_opinions.js`, the syndication scripts, `user_home_ap.js`, `share.html`) use `ClaireTime` and keep no own date format. Number formats (`toLocaleString` on numbers) do not change.
+- The day and month limits on `/account/profile` (`data-usage-stat="tokens"` and `"ingests"`) show the next reset instant (`data-usage-reset`, `time_html`): the stored day stays the UTC day (U9).
 
 ### 11.4 Shared Pipeline View (`/support/pipeline`)
 

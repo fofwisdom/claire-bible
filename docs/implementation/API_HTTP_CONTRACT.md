@@ -73,8 +73,8 @@
 | `GET` | `/api/admin/accounts` | `admin` | 200 `{"accounts": [...]}` | 404 |
 | `GET`/`HEAD` | `/api/admin/accounts/signup-trace` | `admin` | 200 `{"summary", "roots", "accounts"}` (`Cache-Control: no-store`) | 404 |
 | `GET` | `/me` | `owner` (`_any`, 접두 아래에서도 받음) | 302 `/account/profile` (쿼리를 넘기지 않음) | 404 |
-| `GET` | `/api/me` | `owner` | 200 계정 정보 (v45부터 `extraction_mode` 없음: 적재 요청마다 고른다) | 404 |
-| `PATCH` | `/api/me` | `owner` | 200 계정 정보. 본문 키는 `display_name`, `profile_public`(0·1), `locale`(`en`·`ko`·`null`·`""`, 쿠키 `claire_locale`을 쓰거나 지움), `entity_language`(`en`·`ko`·`ja`·`zh`·`null`·`""`), `personal_source_public`(`true`·`false`). 그 밖의 키(`extraction_mode` 포함)는 400 `invalid_request` | 400 `invalid_request`, 400 `invalid_display_name`, 400 `invalid_profile_public`, 400 `invalid_locale`, 400 `invalid_entity_language`, 400 `invalid_personal_source_public` |
+| `GET` | `/api/me` | `owner` | 200 계정 정보 (v45부터 `extraction_mode` 없음: 적재 요청마다 고른다). v61: `time_zone`, `time_zone_seen`, `time_zone_effective` (IANA name or null) | 404 |
+| `PATCH` | `/api/me` | `owner` | 200 계정 정보. 본문 키는 `display_name`, `profile_public`(0·1), `locale`(`en`·`ko`·`null`·`""`, 쿠키 `claire_locale`을 쓰거나 지움), `entity_language`(`en`·`ko`·`ja`·`zh`·`null`·`""`), `personal_source_public`(`true`·`false`), `time_zone` (IANA name or `null`: automatic), `time_zone_seen` (IANA name; an invalid value is ignored). 그 밖의 키(`extraction_mode` 포함)는 400 `invalid_request` | 400 `invalid_request`, 400 `invalid_display_name`, 400 `invalid_profile_public`, 400 `invalid_locale`, 400 `invalid_entity_language`, 400 `invalid_personal_source_public`, 400 `invalid_time_zone` |
 | `POST` | `/api/me/password` | `owner` + 단계 인증 | 200 `{"ok": true, "other_sessions_revoked": n}` | 400 `invalid_request`, 400 `password_rejected`, 401 `reauth_required`, 403 `step_up_requires_session`, 403 `invalid_password`, 409 `account_not_active`, 429 `too_many_attempts` |
 
 ### 2.1 단계 인증 응답 규약
