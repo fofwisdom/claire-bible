@@ -2,6 +2,7 @@
 
 - **Document Identifier**: `DESIGN-EXTERNAL-IDP-20261128`
 - **Status**: Ready for implementation (2026-11-28). Owner decisions XD1 to XD4 are locked (Section 8). Section 12 is the implementation specification. The measurements of XI7 differ from assumptions of XA6 and XA13 (Section 5.2); the owner gave principles on 2026-11-29 and Section 8.2 has the decisions. Implemented work units: XI1 to XI14 (XI2 with the auth.db version 8 schema of Section 12.1; XI7 is the development stack, the measured facts of Section 5.1, and `tests/test_idp_docker.py`). Sections 4 to 6 describe the code at the base commit, and Section 11 shows the flows after the work units; [`ACCOUNTS.md`](../implementation/ACCOUNTS.md) §10 describes the code now.
+- **Updated By**: [`BUILTIN_MCP_OAUTH21_AND_RAUTHY_RETIREMENT_DESIGN.md`](BUILTIN_MCP_OAUTH21_AND_RAUTHY_RETIREMENT_DESIGN.md) (`BO5`, 2026-12-01) removes `GitHubAdapter` (`type="github"`) and Google `hosted_domain` (`hd`), keeping pure standard OIDC (`type="oidc"`) and `tenant_id` (`tid`).
 - **Base commit**: `ca51365b`
 - **Related Documents**:
   - [`ACCOUNTS.md`](../implementation/ACCOUNTS.md) §5.3, §8, §9, §10 (current behavior of accounts, step-up, auth.db, IdP login)

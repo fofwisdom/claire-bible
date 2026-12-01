@@ -1,6 +1,7 @@
 # Initial Deployment and Rauthy Convergence Design
 
-- **Status**: Locked owner decisions and implementation target (2026-11-30). Supersedes optional `profiles: ["auth"]` / `CB_RAUTHY=0|1` sidecar gating and dedicated `id.<site>` external port forwarding in [`RAUTHY_AUTH_CUTOVER_DESIGN.md`](RAUTHY_AUTH_CUTOVER_DESIGN.md).
+- **Status**: Superseded (`IC1`–`IC4`, `IC6`–`IC8`) by [`BUILTIN_MCP_OAUTH21_AND_RAUTHY_RETIREMENT_DESIGN.md`](BUILTIN_MCP_OAUTH21_AND_RAUTHY_RETIREMENT_DESIGN.md) (`BO1`–`BO9`, 2026-12-01). Historical locked owner decisions and implementation target (2026-11-30) that superseded optional `profiles: ["auth"]` / `CB_RAUTHY=0|1` sidecar gating and dedicated `id.<site>` external port forwarding in [`RAUTHY_AUTH_CUTOVER_DESIGN.md`](RAUTHY_AUTH_CUTOVER_DESIGN.md).
+- **Superseded By**: [`BUILTIN_MCP_OAUTH21_AND_RAUTHY_RETIREMENT_DESIGN.md`](BUILTIN_MCP_OAUTH21_AND_RAUTHY_RETIREMENT_DESIGN.md) (`BO1`–`BO9`, 2026-12-01) retires Rauthy and `auth.<domain>`, retains `IC5` `account_emails` (`auth.db` v9) and web email management without Rauthy synchronization, and defines zero-lockout recovery back to built-in OAuth 2.1 + local/OIDC auth.
 - **Related**: [`PRINCIPLES.md`](../PRINCIPLES.md), [`RAUTHY_AUTH_CUTOVER_DESIGN.md`](RAUTHY_AUTH_CUTOVER_DESIGN.md), [`EXTERNAL_IDP_LOGIN_COMPLETION_DESIGN.md`](EXTERNAL_IDP_LOGIN_COMPLETION_DESIGN.md), [`ACCOUNTS.md`](../implementation/ACCOUNTS.md), [`COMMANDS.md`](../implementation/COMMANDS.md), [`OPERATIONS.md`](../implementation/OPERATIONS.md), [`EXTERNAL_ACCESS.md`](../implementation/EXTERNAL_ACCESS.md), [`ENVIRONMENT_VARIABLES.md`](../implementation/ENVIRONMENT_VARIABLES.md), [`SCHEMA_VERSIONING.md`](../implementation/SCHEMA_VERSIONING.md)
 
 ---
