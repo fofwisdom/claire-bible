@@ -127,7 +127,7 @@
 
   Panel.prototype.hide = function () {
     this.host.hidden = true;
-    this.host.innerHTML = "";
+    this.host.replaceChildren();
   };
 
   Panel.prototype.select = function (name, value, options) {
