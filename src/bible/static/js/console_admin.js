@@ -211,7 +211,6 @@
         var outEl = localResult || statusEl;
         if (!publicId || !emailVal) return;
         var emailEndpoint = window.ClaireApi ? window.ClaireApi.url("admin.accountsEmail") : "/api/admin/accounts/email";
-        var accountsEndpoint = window.ClaireApi ? window.ClaireApi.url("admin.accounts") : "/api/admin/accounts";
         var runEmailSave = function () {
           if (submitBtn) submitBtn.disabled = true;
           fetch(emailEndpoint, {
@@ -230,34 +229,10 @@
               if (emailInput) emailInput.value = savedEmail;
               var emailTarget = accountsSection.querySelector('[data-account-email="' + publicId + '"] [data-account-email-text]');
               if (emailTarget) emailTarget.textContent = savedEmail;
-              var msgKey = res.body.rauthy_synced ? "console.js.admin.accounts.email_saved_synced" : "console.js.admin.accounts.email_saved";
-              showStatusBanner(outEl, tr(msgKey, { email: savedEmail }), false);
+              showStatusBanner(outEl, tr("console.js.admin.accounts.email_saved", { email: savedEmail }), false);
               if (localResult && statusEl && localResult !== statusEl) {
-                showStatusBanner(statusEl, tr(msgKey, { email: savedEmail }), false);
+                showStatusBanner(statusEl, tr("console.js.admin.accounts.email_saved", { email: savedEmail }), false);
               }
-              fetch(accountsEndpoint, {
-                method: "GET",
-                credentials: "same-origin",
-                headers: { "Accept": "application/json" }
-              }).then(function (listResp) {
-                return listResp.ok ? listResp.json().catch(function () { return null; }) : null;
-              }).then(function (listBody) {
-                var banner = document.getElementById("admin-accounts-cutover-banner");
-                if (!banner || !listBody || !listBody.cutover_status) return;
-                var cs = listBody.cutover_status;
-                if (!cs.cutover_pending) {
-                  banner.hidden = true;
-                } else {
-                  banner.hidden = false;
-                  var bannerSpan = banner.querySelector("span:last-child");
-                  if (bannerSpan) {
-                    bannerSpan.textContent = tr("console.js.admin.accounts.cutover_pending_banner", {
-                      missing: Number(cs.missing_email_count || 0),
-                      unlinked: Number(cs.unlinked_count || 0)
-                    });
-                  }
-                }
-              }).catch(function () {});
               return;
             }
             var needStepUp = res.body && (
@@ -394,207 +369,8 @@
     }
   }
 
-  // --- /admin/idp: JIT Rauthy admin console gate ---
-  function initRauthyGateCard(bootstrap) {
-    var card = document.getElementById("admin-rauthy-gate");
-    if (!card) return;
-    var openBtn = document.getElementById("admin-rauthy-gate-open");
-    var launchLink = document.getElementById("admin-rauthy-gate-launch");
-    var closeBtn = document.getElementById("admin-rauthy-gate-close");
-    var refreshBtn = document.getElementById("admin-rauthy-gate-refresh");
-    var resultEl = document.getElementById("admin-rauthy-gate-result");
-
-    function sendGate(method, url) {
-      return fetch(url, {
-        method: method,
-        credentials: "same-origin",
-        headers: { "Accept": "application/json" }
-      }).then(function (resp) {
-        return resp.json().catch(function () { return {}; }).then(function (body) { return { status: resp.status, body: body }; });
-      });
-    }
-
-    function renderGate(state) {
-      if (!state) return;
-      var statusDd = card.querySelector("[data-rauthy-gate-field='status']");
-      if (statusDd) {
-        statusDd.replaceChildren();
-        var pill = document.createElement("span");
-        pill.className = "pref-pill";
-        pill.setAttribute("data-tone", state.open ? "ok" : "neutral");
-        pill.textContent = state.open ? tr("console.js.admin.rauthy_gate.status_open") : tr("console.js.admin.rauthy_gate.status_closed");
-        statusDd.appendChild(pill);
-      }
-      var expiresDd = card.querySelector("[data-rauthy-gate-field='expires']");
-      if (expiresDd) {
-        expiresDd.textContent = state.open && state.expires_at ? formatTs(state.expires_at) : "—";
-      }
-      var portalDd = card.querySelector("[data-rauthy-gate-field='portal']");
-      if (portalDd && state.portal_host) {
-        portalDd.textContent = String(state.portal_host);
-      }
-      if (closeBtn) closeBtn.hidden = !state.open;
-      if (launchLink) {
-        var targetUrl = state.admin_url || "";
-        if (state.open && targetUrl) {
-          launchLink.setAttribute("href", String(targetUrl));
-          launchLink.hidden = false;
-        } else {
-          launchLink.removeAttribute("href");
-          launchLink.hidden = true;
-        }
-      }
-    }
-
-    function refreshGate(announce) {
-      return sendGate("GET", "/api/admin/rauthy-gate").then(function (res) {
-        if (res.status === 200 && res.body) {
-          renderGate(res.body);
-          if (announce) showStatusBanner(resultEl, tr("console.js.admin.rauthy_gate.refreshed"), false);
-        } else {
-          showStatusBanner(resultEl, tr("console.js.admin.rauthy_gate.failed"), true);
-        }
-      }).catch(function () {
-        showStatusBanner(resultEl, tr("console.js.admin.network_error"), true);
-      });
-    }
-
-    function doOpen() {
-      if (openBtn) openBtn.disabled = true;
-      return sendGate("POST", "/api/admin/rauthy-gate/open").then(function (res) {
-        if (res.status === 401 && res.body && res.body.error === "reauth_required") {
-          openReauthModal(doOpen);
-          return;
-        }
-        if (res.status === 200 && res.body && res.body.launch_url) {
-          renderGate(res.body);
-          showStatusBanner(resultEl, tr("console.js.admin.rauthy_gate.opened"), false);
-          // launch_url: one sign-in at Rauthy (Rauthy copies the new role into its session only at a sign-in), then the one-time gate handoff, then the admin console.
-          window.open(String(res.body.launch_url), "_blank", "noopener");
-          return;
-        }
-        var code = res.body && typeof res.body.error === "string" ? res.body.error : "";
-        var key = "console.js.admin.rauthy_gate.error." + code;
-        var msg = code && /^[a-z0-9_]+$/.test(code) && tr(key) !== key ? tr(key) : tr("console.js.admin.rauthy_gate.failed");
-        showStatusBanner(resultEl, msg, true);
-      }).catch(function () {
-        showStatusBanner(resultEl, tr("console.js.admin.network_error"), true);
-      }).then(function () {
-        if (openBtn) openBtn.disabled = false;
-      });
-    }
-
-    function doClose() {
-      if (closeBtn) closeBtn.disabled = true;
-      return sendGate("POST", "/api/admin/rauthy-gate/close").then(function (res) {
-        if (res.status === 200 && res.body) {
-          var prev = bootstrap && bootstrap.rauthy_gate ? bootstrap.rauthy_gate : {};
-          renderGate({ open: false, expires_at: null, portal_host: prev.portal_host, admin_url: prev.admin_url });
-          showStatusBanner(resultEl, tr("console.js.admin.rauthy_gate.closed"), false);
-          return;
-        }
-        showStatusBanner(resultEl, tr("console.js.admin.rauthy_gate.failed"), true);
-      }).catch(function () {
-        showStatusBanner(resultEl, tr("console.js.admin.network_error"), true);
-      }).then(function () {
-        if (closeBtn) closeBtn.disabled = false;
-      });
-    }
-
-    if (openBtn) openBtn.addEventListener("click", doOpen);
-    if (closeBtn) closeBtn.addEventListener("click", doClose);
-    if (refreshBtn) refreshBtn.addEventListener("click", function () { refreshGate(true); });
-
-    if (bootstrap && bootstrap.rauthy_gate) renderGate(bootstrap.rauthy_gate);
-  }
-
-  // --- /admin/idp: Rauthy password policy form. Claire records the policy and gives it to Rauthy; an optional rule with 0 is off. ---
-  function initRauthyPasswordPolicyCard(bootstrap) {
-    var form = document.getElementById("admin-rauthy-password-policy");
-    if (!form) return;
-    var resultEl = document.getElementById("admin-rauthy-password-policy-result");
-    var unrecordedEl = document.getElementById("admin-rauthy-password-policy-unrecorded");
-    var defaultBtn = document.getElementById("admin-rauthy-password-policy-default");
-    var submitBtn = form.querySelector("button[type='submit']");
-    var state = bootstrap && bootstrap.rauthy_password_policy ? bootstrap.rauthy_password_policy : {};
-
-    function fillForm(policy) {
-      if (!policy) return;
-      Array.prototype.forEach.call(form.querySelectorAll("input[type='number'][name]"), function (input) {
-        var value = policy[input.name];
-        input.value = value === null || value === undefined ? "0" : String(value);
-      });
-    }
-
-    function readForm() {
-      var policy = {};
-      Array.prototype.forEach.call(form.querySelectorAll("input[type='number'][name]"), function (input) {
-        var raw = String(input.value || "").trim();
-        policy[input.name] = raw === "" ? null : Number(raw);
-      });
-      return policy;
-    }
-
-    function fieldLabel(field) {
-      var key = "console.js.admin.rauthy_password_policy.field." + field;
-      return tr(key) !== key ? tr(key) : field;
-    }
-
-    function save() {
-      if (submitBtn) submitBtn.disabled = true;
-      return fetch("/api/admin/rauthy-password-policy", {
-        method: "PUT",
-        credentials: "same-origin",
-        headers: { "Accept": "application/json", "Content-Type": "application/json" },
-        body: JSON.stringify({ policy: readForm() })
-      }).then(function (resp) {
-        return resp.json().catch(function () { return {}; }).then(function (body) { return { status: resp.status, body: body }; });
-      }).then(function (res) {
-        if (res.status === 401 && res.body && res.body.error === "reauth_required") {
-          openReauthModal(save);
-          return;
-        }
-        if (res.status === 200 && res.body && res.body.policy) {
-          state = res.body;
-          fillForm(res.body.policy);
-          if (unrecordedEl) unrecordedEl.hidden = true;
-          showStatusBanner(resultEl, tr("console.js.admin.rauthy_password_policy.saved"), false);
-          return;
-        }
-        var code = res.body && typeof res.body.error === "string" ? res.body.error : "";
-        if (code === "invalid_password_policy") {
-          var field = typeof res.body.field === "string" ? res.body.field : "";
-          var input = field ? form.querySelector("input[name='" + field.replace(/[^a-z_]/g, "") + "']") : null;
-          if (input) input.focus();
-          showStatusBanner(resultEl, tr("console.js.admin.rauthy_password_policy.invalid", { field: fieldLabel(field) }), true);
-          return;
-        }
-        var key = "console.js.admin.rauthy_password_policy.error." + code;
-        var msg = code && /^[a-z0-9_]+$/.test(code) && tr(key) !== key ? tr(key) : tr("console.js.admin.rauthy_password_policy.failed");
-        showStatusBanner(resultEl, msg, true);
-      }).catch(function () {
-        showStatusBanner(resultEl, tr("console.js.admin.network_error"), true);
-      }).then(function () {
-        if (submitBtn) submitBtn.disabled = false;
-      });
-    }
-
-    form.addEventListener("submit", function (ev) {
-      ev.preventDefault();
-      save();
-    });
-    if (defaultBtn) {
-      defaultBtn.addEventListener("click", function () {
-        fillForm(state["default"]);
-        showStatusBanner(resultEl, tr("console.js.admin.rauthy_password_policy.default_filled"), false);
-      });
-    }
-  }
-
   // --- /admin/idp: one card for each IdP entry and the add form (external IdP completion design Section 12.5) ---
   function initIdpSection(bootstrap) {
-    initRauthyGateCard(bootstrap);
-    initRauthyPasswordPolicyCard(bootstrap);
     var host = document.getElementById("admin-idp-host");
     if (!host) return;
     var ui = window.ClaireConsoleUI;
@@ -602,7 +378,7 @@
     // The state of the status check at the IdP (accounts outside the check, failed checks, accounts that the check suspended).
     var statusCheck = bootstrap.idp_status_check && typeof bootstrap.idp_status_check === "object" ? bootstrap.idp_status_check : null;
     // The fields that `PUT /api/admin/idp` takes. The other fields of an entry (secret state, linked accounts, URLs) come from the server and do not go back.
-    var STORED_FIELDS = ["id", "type", "display_name", "client_id", "enabled", "allow_signup", "trusted_signup", "signup_claim", "signup_claim_values", "issuer", "scopes", "hosted_domain", "tenant_id", "reauth_max_age", "reauth_session"];
+    var STORED_FIELDS = ["id", "type", "display_name", "client_id", "enabled", "allow_signup", "trusted_signup", "signup_claim", "signup_claim_values", "issuer", "scopes", "tenant_id", "reauth_max_age", "reauth_session"];
     var CHECK_ERRORS = { unreachable: true, not_json: true, no_jwks_uri: true, not_https: true, invalid_url: true, too_large: true, timeout: true };
 
     function stored(entry) {
@@ -733,8 +509,8 @@
 
     // The fields of an entry: the edit form of a card and the add form use the same fields.
     function fieldsHtml(entry, isNew) {
-      var typeOptions = ["oidc", "github"].map(function (type) {
-        return '<option value="' + type + '"' + (entry.type === type ? " selected" : "") + ">" + ui.esc(tr("console.js.admin.idp.type." + type)) + "</option>";
+      var typeOptions = ["oidc"].map(function (type) {
+        return '<option value="' + type + '"' + (entry.type === type || !entry.type ? " selected" : "") + ">" + ui.esc(tr("console.js.admin.idp.type." + type)) + "</option>";
       }).join("");
       return (isNew ? ui.field({ label: tr("console.js.admin.idp.field.id"), controlHtml: input("id", entry.id, { required: "", pattern: "[a-z0-9][a-z0-9\\-]{0,31}", maxlength: "32" }), hint: tr("console.js.admin.idp.field.id_hint") }) : "") +
         ui.field({ label: tr("console.js.admin.idp.field.type"), controlHtml: '<select name="type" class="pref-select">' + typeOptions + "</select>" }) +
@@ -744,16 +520,15 @@
         ui.field({ label: tr("console.js.admin.idp.field.scopes"), controlHtml: input("scopes", (entry.scopes || []).join(" ")), hint: tr("console.js.admin.idp.field.scopes_hint") }) +
         ui.field({ label: tr("console.js.admin.idp.field.signup_claim"), controlHtml: input("signup_claim", entry.signup_claim, { maxlength: "64", placeholder: "groups" }), hint: tr("console.js.admin.idp.field.signup_claim_hint") }) +
         ui.field({ label: tr("console.js.admin.idp.field.signup_claim_values"), controlHtml: input("signup_claim_values", (entry.signup_claim_values || []).join(", "), { placeholder: "claire-users" }), hint: tr("console.js.admin.idp.field.signup_claim_values_hint") }) +
-        ui.field({ label: tr("console.js.admin.idp.field.hosted_domain"), controlHtml: input("hosted_domain", entry.hosted_domain) }) +
         ui.field({ label: tr("console.js.admin.idp.field.tenant_id"), controlHtml: input("tenant_id", entry.tenant_id) }) +
-        // The step-up settings have no default: the administrator gives them for an OpenID Connect entry (the setup steps give the values for Keycloak and Authentik). A GitHub entry has none.
+        // The step-up settings have no default: the administrator gives them for an OpenID Connect entry (the setup steps give the values for Keycloak and Authentik).
         ui.field({ label: tr("console.js.admin.idp.field.reauth_max_age"), controlHtml: '<input name="reauth_max_age" type="number" class="pref-input" min="0" max="300" step="1" value="' + ui.esc(entry.reauth_max_age == null ? "" : entry.reauth_max_age) + '" data-idp-oidc-only/>', hint: tr("console.js.admin.idp.field.reauth_max_age_hint") }) +
         ui.field({ label: tr("console.js.admin.idp.field.reauth_session"), controlHtml: '<select name="reauth_session" class="pref-select" data-idp-oidc-only><option value="">' + ui.esc(tr("console.js.admin.idp.field.choose")) + "</option>" + ["same", "new"].map(function (mode) { return '<option value="' + mode + '"' + (entry.reauth_session === mode ? " selected" : "") + ">" + ui.esc(tr("console.js.admin.idp.reauth_session." + mode)) + "</option>"; }).join("") + "</select>", hint: tr("console.js.admin.idp.field.reauth_session_hint") });
     }
 
-    // The step-up settings are for an OpenID Connect entry only: they are required for that type and off for GitHub.
+    // The step-up settings are required for OpenID Connect entries.
     function syncTypeFields(form) {
-      var isOidc = form.elements.type && form.elements.type.value === "oidc";
+      var isOidc = !form.elements.type || form.elements.type.value === "oidc";
       Array.prototype.forEach.call(form.querySelectorAll("[data-idp-oidc-only]"), function (control) {
         control.required = isOidc;
         control.disabled = !isOidc;
@@ -763,20 +538,18 @@
     // Read the fields of a form into an entry. The switches of a card are not in the form: they keep their values from `base`.
     function readFields(form, base) {
       var value = function (name) { return form.elements[name] ? String(form.elements[name].value).trim() : ""; };
-      var type = value("type");
+      var type = value("type") || "oidc";
       var claim = value("signup_claim");
       var values = splitList(value("signup_claim_values"), ",");
       return Object.assign({}, base, {
         id: base.id != null ? base.id : value("id"),
         type: type,
         display_name: value("display_name"),
-        issuer: type === "github" ? "" : value("issuer"),
+        issuer: value("issuer"),
         client_id: value("client_id"),
-        // GitHub has fixed scopes: a `github` entry stores none.
-        scopes: type === "github" ? [] : splitList(value("scopes"), /\s+/),
+        scopes: splitList(value("scopes"), /\s+/),
         signup_claim: claim === "" && !values.length ? null : claim,
         signup_claim_values: values,
-        hosted_domain: value("hosted_domain") || null,
         tenant_id: value("tenant_id") || null,
         reauth_max_age: type === "oidc" && value("reauth_max_age") !== "" ? Number(value("reauth_max_age")) : null,
         reauth_session: type === "oidc" ? value("reauth_session") || null : null
@@ -802,7 +575,7 @@
           return ui.toggleRow({ id: "idp-" + entry.id + "-" + name, label: label, desc: tr("console.js.admin.idp.switch." + name + "_desc"), checked: entry[name] === true, disabled: name === "trusted_signup" && !entry.allow_signup, attrs: { "data-idp-switch": name, "aria-label": label + ": " + entry.display_name } });
         }).join("") +
         ui.kv([
-          { label: tr("console.js.admin.idp.field.issuer"), value: entry.type === "github" ? "https://github.com" : entry.issuer },
+          { label: tr("console.js.admin.idp.field.issuer"), value: entry.issuer },
           { label: tr("console.js.admin.idp.field.client_id"), value: entry.client_id },
           { label: tr("console.js.admin.idp.field.scopes"), value: (entry.scopes || []).join(" ") },
           { label: tr("console.js.admin.idp.filter"), value: filter, attrs: { "data-idp-filter": "" } },
@@ -848,7 +621,7 @@
     }
 
     function addCard() {
-      var blank = { id: "", type: "oidc", display_name: "", issuer: "", client_id: "", scopes: ["openid", "email", "profile", "offline_access"], signup_claim: null, signup_claim_values: [], hosted_domain: null, tenant_id: null, reauth_max_age: null, reauth_session: null };
+      var blank = { id: "", type: "oidc", display_name: "", issuer: "", client_id: "", scopes: ["openid", "email", "profile", "offline_access"], signup_claim: null, signup_claim_values: [], tenant_id: null, reauth_max_age: null, reauth_session: null };
       return ui.card({ tag: "form", title: tr("console.js.admin.idp.add_title"), icon: "plus", hint: tr("console.js.admin.idp.add_hint"), attrs: { "data-idp-add": "" }, bodyHtml: fieldsHtml(blank, true) + ui.actions(ui.btn(tr("console.js.admin.idp.add_submit"), { type: "submit", variant: "accent" })) + ui.result(null, { "data-idp-result": "" }) });
     }
 

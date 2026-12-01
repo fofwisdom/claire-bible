@@ -558,36 +558,206 @@
       renderMcpPanel();
     });
     var panel = byId("panel-mcp");
-    function syncGrantButtons() {
-      var rsAllBtn = byId("pref-mcp-rs-revoke-all");
-      if (rsAllBtn) {
-        rsAllBtn.disabled = !panel.querySelector("[data-mcp-client-revoke]");
+    var grantsHost = byId("pref-mcp-oauth-grants-host");
+
+    function formatGrantTs(value) {
+      if (typeof value === "number" && Number.isFinite(value) && value > 0) {
+        if (window.ClaireTime && typeof window.ClaireTime.element === "function") {
+          return window.ClaireTime.element(value, "dateTime");
+        }
+        return document.createTextNode(new Date(value * 1000).toLocaleString());
       }
+      return document.createTextNode("-");
     }
-    function setClientStatusPill(cell, status) {
-      if (!cell) return;
-      var pill = document.createElement("span");
-      pill.className = "pref-pill";
-      if (status === "pending_write") {
-        pill.setAttribute("data-tone", "warn");
-        pill.textContent = tJs("console.synd.mcp.rs_status_pending_write", "Write approval pending");
-      } else if (status === "revoked") {
-        pill.setAttribute("data-tone", "danger");
-        pill.textContent = tJs("console.synd.mcp.rs_status_revoked", "Revoked");
+
+    function setGrantsStatus(msg, isError) {
+      var el = byId("pref-mcp-grants-result");
+      if (!el) return;
+      el.textContent = msg || "";
+      if (msg) {
+        el.setAttribute("data-state", isError ? "error" : "ok");
       } else {
-        pill.setAttribute("data-tone", "ok");
-        pill.textContent = tJs("console.synd.mcp.rs_status_active", "Active");
+        el.removeAttribute("data-state");
       }
-      cell.replaceChildren(pill);
     }
-    function renderRevokedActions(cell) {
-      if (!cell) return;
-      var dash = document.createElement("span");
-      dash.style.color = "var(--muted)";
-      dash.textContent = "-";
-      cell.replaceChildren(dash);
+
+    function mountOAuthGrantsCard() {
+      if (!grantsHost) return;
+      var ui = window.ClaireConsoleUI;
+      if (!ui) return;
+      var tableHtml = ui.table({
+        tbodyId: "pref-mcp-grants-tbody",
+        ariaLabel: tJs("console.settings.tokens.clients_title", "Approved OAuth 2.1 clients"),
+        headers: [
+          tJs("console.oauth.col_client_name", "Client name"),
+          tJs("console.synd.mcp.col_scope", "Scope"),
+          tJs("console.oauth.col_resource", "Target resource"),
+          tJs("console.admin.tokens.col_registered", "Registered"),
+          tJs("console.oauth.col_last_used", "Last used"),
+          tJs("console.admin.tokens.col_expires", "Expires"),
+          tJs("console.oauth.col_actions", "Actions")
+        ],
+        bodyHtml: ""
+      });
+      var actionsHtml = ui.actions(
+        ui.btn(tJs("console.js.synd.mcp.grants_refresh", "Refresh"), { id: "pref-mcp-grants-refresh", icon: "restore", attrs: { "data-oauth-grants-refresh": "1" } }) +
+        ui.btn(tJs("console.oauth.revoke_all", "Revoke all"), { id: "pref-mcp-revoke-all", variant: "danger", disabled: true, attrs: { "data-oauth-revoke-all": "1" } })
+      );
+      var bodyHtml =
+        '<p class="pref-desc">' + ui.esc(tJs("console.js.synd.mcp.grants_desc", "Built-in OAuth 2.1 grants authorize external MCP clients. Revoking a grant or client invalidates its access and refresh tokens immediately.")) + "</p>" +
+        actionsHtml +
+        tableHtml +
+        ui.result("pref-mcp-grants-result") +
+        '<p class="hint" style="margin-top:6px"><code class="pref-mono">GET / POST / DELETE /api/me/oauth/grants</code> · <code class="pref-mono">POST /oauth/revoke</code> · <code class="pref-mono">/device</code></p>';
+      var cardHtml = ui.card({
+        id: "pref-mcp-grants-card",
+        icon: "shield",
+        split: false,
+        extraClass: "pref-card",
+        title: tJs("console.settings.tokens.clients_title", "Approved OAuth 2.1 clients"),
+        ariaLabel: tJs("console.settings.tokens.clients_label", "Approved OAuth 2.1 clients"),
+        bodyHtml: bodyHtml
+      });
+      var tmpl = document.createElement("template");
+      tmpl.innerHTML = cardHtml;
+      grantsHost.replaceChildren(tmpl.content);
     }
-    syncGrantButtons();
+
+    function syncGrantButtons() {
+      var allBtn = byId("pref-mcp-revoke-all");
+      if (allBtn) {
+        allBtn.disabled = !panel.querySelector("[data-oauth-revoke-grant]");
+      }
+    }
+
+    function renderGrantsEmptyRow(message) {
+      var tbody = byId("pref-mcp-grants-tbody");
+      if (!tbody) return;
+      var tr = document.createElement("tr");
+      var td = document.createElement("td");
+      td.colSpan = 7;
+      td.style.color = "var(--muted)";
+      td.style.textAlign = "center";
+      td.textContent = message || tJs("console.js.synd.mcp.grants_empty", "This account has approved no OAuth 2.1 clients.");
+      tr.appendChild(td);
+      tbody.replaceChildren(tr);
+    }
+
+    function renderGrantRows(grants) {
+      var tbody = byId("pref-mcp-grants-tbody");
+      if (!tbody) return;
+      if (!Array.isArray(grants) || !grants.length) {
+        renderGrantsEmptyRow();
+        syncGrantButtons();
+        return;
+      }
+      var clientCounts = {};
+      grants.forEach(function (g) {
+        var cid = String(g.client_id || "");
+        clientCounts[cid] = (clientCounts[cid] || 0) + 1;
+      });
+      var rows = grants.map(function (g) {
+        var grantId = String(g.grant_id || "");
+        var clientId = String(g.client_id || "");
+        var tr = document.createElement("tr");
+        tr.setAttribute("data-oauth-grant-row", grantId);
+        tr.setAttribute("data-oauth-client-id", clientId);
+
+        var tdClient = document.createElement("td");
+        var strong = document.createElement("strong");
+        strong.textContent = String(g.client_name || clientId || "-");
+        tdClient.appendChild(strong);
+        tdClient.appendChild(document.createElement("br"));
+        var idCode = document.createElement("code");
+        idCode.className = "pref-mono";
+        idCode.textContent = clientId;
+        tdClient.appendChild(idCode);
+        tr.appendChild(tdClient);
+
+        var tdScope = document.createElement("td");
+        var scopeCode = document.createElement("code");
+        scopeCode.className = "pref-mono";
+        scopeCode.textContent = String(g.scope || "readonly");
+        tdScope.appendChild(scopeCode);
+        tr.appendChild(tdScope);
+
+        var tdResource = document.createElement("td");
+        var resCode = document.createElement("code");
+        resCode.className = "pref-mono";
+        resCode.textContent = String(g.resource || "-");
+        tdResource.appendChild(resCode);
+        tr.appendChild(tdResource);
+
+        [g.created_at, g.last_used_at, g.expires_at].forEach(function (ts) {
+          var td = document.createElement("td");
+          td.appendChild(formatGrantTs(ts));
+          tr.appendChild(td);
+        });
+
+        var tdActions = document.createElement("td");
+        tdActions.className = "pref-actions";
+        var revokeBtn = document.createElement("button");
+        revokeBtn.type = "button";
+        revokeBtn.className = "pref-btn pref-btn-danger";
+        revokeBtn.setAttribute("data-oauth-revoke-grant", grantId);
+        revokeBtn.textContent = tJs("console.oauth.revoke", "Revoke");
+        tdActions.appendChild(revokeBtn);
+
+        if (clientId && clientCounts[clientId] > 1) {
+          tdActions.appendChild(document.createTextNode(" "));
+          var clientBtn = document.createElement("button");
+          clientBtn.type = "button";
+          clientBtn.className = "pref-btn pref-btn-danger";
+          clientBtn.setAttribute("data-oauth-revoke-client", clientId);
+          clientBtn.textContent = tJs("console.oauth.revoke_client", "Revoke client");
+          tdActions.appendChild(clientBtn);
+        }
+        tr.appendChild(tdActions);
+        return tr;
+      });
+      tbody.replaceChildren.apply(tbody, rows);
+      syncGrantButtons();
+    }
+
+    function callOAuthGrants(method, payload) {
+      if (window.ClaireApi && typeof window.ClaireApi.request === "function") {
+        return window.ClaireApi.request("me.oauthGrants", { method: method, body: payload });
+      }
+      var init = { method: method, credentials: "same-origin", headers: { "Accept": "application/json" } };
+      if (payload !== undefined) {
+        init.headers["Content-Type"] = "application/json";
+        init.body = JSON.stringify(payload);
+      }
+      return fetch("/api/me/oauth/grants", init).then(function (res) {
+        return res.json().catch(function () { return null; }).then(function (data) {
+          return { ok: res.ok, status: res.status, data: data };
+        });
+      });
+    }
+
+    function loadOAuthGrants(announce) {
+      if (!byId("pref-mcp-grants-tbody")) return Promise.resolve();
+      return callOAuthGrants("GET").then(function (res) {
+        if (!res.ok || !res.data || !Array.isArray(res.data.grants)) {
+          throw new Error("HTTP " + res.status);
+        }
+        renderGrantRows(res.data.grants);
+        if (announce) {
+          var msg = tJs("console.js.synd.mcp.grants_refreshed", "Refreshed OAuth grants.");
+          setGrantsStatus(msg, false);
+          showToast(msg);
+        }
+      }).catch(function () {
+        var errMsg = tJs("console.js.synd.mcp.grants_load_failed", "Failed to load OAuth grants.");
+        renderGrantsEmptyRow(errMsg);
+        setGrantsStatus(errMsg, true);
+        syncGrantButtons();
+      });
+    }
+
+    mountOAuthGrantsCard();
+    loadOAuthGrants(false);
+
     panel.addEventListener("change", function (e) {
       var name = e.target.getAttribute && e.target.getAttribute("data-mcp-proposed");
       if (!name) return;
@@ -620,85 +790,70 @@
         showToast(tJs("console.js.synd.mcp.downloaded_config", "Downloaded mcp_config.json."));
         return;
       }
-      var rsApproveBtn = e.target.closest("[data-mcp-client-approve]");
-      if (rsApproveBtn) {
-        var approveClientId = rsApproveBtn.getAttribute("data-mcp-client-approve");
-        if (!approveClientId) return;
-        rsApproveBtn.disabled = true;
-        var approveUrl = window.ClaireApi ? window.ClaireApi.url("me.mcpClientsApprove") : "/api/me/mcp/clients/approve";
-        (window.ClaireUi && window.ClaireUi.request
-          ? window.ClaireUi.request(approveUrl, { method: "POST", headers: { "Accept": "application/json" }, body: { client_id: approveClientId } })
-          : fetch(approveUrl, { method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json", "Accept": "application/json" }, body: JSON.stringify({ client_id: approveClientId }) }).then(function (res) { return res.json().catch(function () { return null; }).then(function (d) { return { ok: res.ok, status: res.status, data: d }; }); })
-        ).then(function (res) {
-          if (!res.ok) throw new Error("HTTP " + res.status);
-          var row = rsApproveBtn.closest("tr");
-          if (row) {
-            row.setAttribute("data-mcp-client-status", "active");
-            var scopeCode = row.querySelector("[data-mcp-client-scope] code");
-            if (scopeCode) scopeCode.textContent = "write";
-            setClientStatusPill(row.querySelector("[data-mcp-client-status-cell]"), "active");
-          }
-          if (rsApproveBtn.parentNode) rsApproveBtn.parentNode.removeChild(rsApproveBtn);
-          syncGrantButtons();
-          showToast(tJs("console.js.synd.mcp.rs_approve_done", "Write scope was approved for this client."));
-        }).catch(function () {
-          rsApproveBtn.disabled = false;
-          showToast(tJs("console.js.synd.mcp.rs_approve_failed", "Failed to approve write scope."));
+      var refreshBtn = e.target.closest("[data-oauth-grants-refresh]");
+      if (refreshBtn) {
+        refreshBtn.disabled = true;
+        loadOAuthGrants(true).then(function () {
+          refreshBtn.disabled = false;
         });
         return;
       }
-      var rsRevokeBtn = e.target.closest("[data-mcp-client-revoke]");
-      if (rsRevokeBtn) {
-        var revokeClientId = rsRevokeBtn.getAttribute("data-mcp-client-revoke");
-        if (!revokeClientId) return;
-        rsRevokeBtn.disabled = true;
-        var revokeUrl = window.ClaireApi ? window.ClaireApi.url("me.mcpClients", null, { client_id: revokeClientId }) : ("/api/me/mcp/clients?client_id=" + encodeURIComponent(revokeClientId));
-        (window.ClaireUi && window.ClaireUi.request
-          ? window.ClaireUi.request(revokeUrl, { method: "DELETE", headers: { "Accept": "application/json" } })
-          : fetch(revokeUrl, { method: "DELETE", credentials: "same-origin", headers: { "Accept": "application/json" } }).then(function (res) { return res.json().catch(function () { return null; }).then(function (d) { return { ok: res.ok, status: res.status, data: d }; }); })
-        ).then(function (res) {
+      var revokeBtn = e.target.closest("[data-oauth-revoke-grant]");
+      if (revokeBtn) {
+        var grantId = revokeBtn.getAttribute("data-oauth-revoke-grant");
+        if (!grantId) return;
+        revokeBtn.disabled = true;
+        callOAuthGrants("DELETE", { grant_id: grantId }).then(function (res) {
           if (!res.ok) throw new Error("HTTP " + res.status);
-          var row = rsRevokeBtn.closest("tr");
-          if (row) {
-            row.setAttribute("data-mcp-client-status", "revoked");
-            var scopeCode = row.querySelector("[data-mcp-client-scope] code");
-            if (scopeCode) scopeCode.textContent = "readonly";
-            setClientStatusPill(row.querySelector("[data-mcp-client-status-cell]"), "revoked");
-            renderRevokedActions(row.querySelector("[data-mcp-client-actions]"));
-          }
-          syncGrantButtons();
-          showToast(tJs("console.js.synd.mcp.rs_revoke_one_done", "The MCP client was revoked."));
+          var msg = tJs("console.js.synd.mcp.revoke_one_done", "The OAuth grant was revoked.");
+          setGrantsStatus(msg, false);
+          showToast(msg);
+          return loadOAuthGrants(false);
         }).catch(function () {
-          rsRevokeBtn.disabled = false;
-          showToast(tJs("console.js.synd.mcp.rs_revoke_failed", "Failed to revoke the MCP client."));
+          revokeBtn.disabled = false;
+          var errMsg = tJs("console.js.synd.mcp.revoke_failed", "Failed to revoke the OAuth grant.");
+          setGrantsStatus(errMsg, true);
+          showToast(errMsg);
         });
         return;
       }
-      var rsRevokeAllBtn = e.target.closest("#pref-mcp-rs-revoke-all, [data-mcp-client-revoke-all]");
-      if (rsRevokeAllBtn) {
-        if (!panel.querySelector("[data-mcp-client-revoke]")) {
+      var revokeClientBtn = e.target.closest("[data-oauth-revoke-client]");
+      if (revokeClientBtn) {
+        var clientId = revokeClientBtn.getAttribute("data-oauth-revoke-client");
+        if (!clientId) return;
+        revokeClientBtn.disabled = true;
+        callOAuthGrants("DELETE", { client_id: clientId }).then(function (res) {
+          if (!res.ok) throw new Error("HTTP " + res.status);
+          var msg = tJs("console.js.synd.mcp.revoke_client_done", "All OAuth grants for this client were revoked.");
+          setGrantsStatus(msg, false);
+          showToast(msg);
+          return loadOAuthGrants(false);
+        }).catch(function () {
+          revokeClientBtn.disabled = false;
+          var errMsg = tJs("console.js.synd.mcp.revoke_failed", "Failed to revoke the OAuth grant.");
+          setGrantsStatus(errMsg, true);
+          showToast(errMsg);
+        });
+        return;
+      }
+      var revokeAllBtn = e.target.closest("#pref-mcp-revoke-all, [data-oauth-revoke-all]");
+      if (revokeAllBtn) {
+        if (!panel.querySelector("[data-oauth-revoke-grant]")) {
           syncGrantButtons();
           return;
         }
-        rsRevokeAllBtn.disabled = true;
-        var revokeAllUrl = window.ClaireApi ? window.ClaireApi.url("me.mcpClients", null, { all: "1" }) : "/api/me/mcp/clients?all=1";
-        (window.ClaireUi && window.ClaireUi.request
-          ? window.ClaireUi.request(revokeAllUrl, { method: "DELETE", headers: { "Accept": "application/json" } })
-          : fetch(revokeAllUrl, { method: "DELETE", credentials: "same-origin", headers: { "Accept": "application/json" } }).then(function (res) { return res.json().catch(function () { return null; }).then(function (d) { return { ok: res.ok, status: res.status, data: d }; }); })
-        ).then(function (res) {
+        revokeAllBtn.disabled = true;
+        callOAuthGrants("DELETE", { revoke_all: true }).then(function (res) {
           if (!res.ok) throw new Error("HTTP " + res.status);
-          Array.prototype.forEach.call(panel.querySelectorAll("[data-mcp-client-row]"), function (row) {
-            row.setAttribute("data-mcp-client-status", "revoked");
-            var scopeCode = row.querySelector("[data-mcp-client-scope] code");
-            if (scopeCode) scopeCode.textContent = "readonly";
-            setClientStatusPill(row.querySelector("[data-mcp-client-status-cell]"), "revoked");
-            renderRevokedActions(row.querySelector("[data-mcp-client-actions]"));
-          });
-          syncGrantButtons();
-          showToast(tJs("console.js.synd.mcp.rs_revoke_all_done", "All MCP clients were revoked."));
+          var msg = tJs("console.js.synd.mcp.revoke_all_done", "All OAuth grants were revoked.");
+          setGrantsStatus(msg, false);
+          showToast(msg);
+          return loadOAuthGrants(false);
         }).catch(function () {
           syncGrantButtons();
-          showToast(tJs("console.js.synd.mcp.rs_revoke_failed", "Failed to revoke the MCP client."));
+          var errMsg = tJs("console.js.synd.mcp.revoke_failed", "Failed to revoke the OAuth grant.");
+          setGrantsStatus(errMsg, true);
+          showToast(errMsg);
         });
       }
     });
