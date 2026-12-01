@@ -94,6 +94,8 @@ _DOCUMENT_SAFE_KEYS = frozenset({
     "nonce_sha256_prefix",
     "total_registered_clients",
     "tools_registered",
+    "authorization_servers",
+    "authorization_server_metadata",
 })
 
 _SENSITIVE_KEY_RE = re.compile(
@@ -401,7 +403,7 @@ def _tail_of_log(directory: Path, base_name: str, max_lines: int) -> list[str]:
 
 
 def collect_log_files(log_dir: Path, *, max_lines: int = LOG_TAIL_LINES) -> list[tuple[str, str]]:
-    """``(<subdirectory>/<file>, text)`` for each log of the subdirectories of ``log_dir`` (``claire``, ``fedify``, ``edge``, ``rauthy``).
+    """``(<subdirectory>/<file>, text)`` for each log of the subdirectories of ``log_dir`` (``claire``, ``fedify``, ``edge``).
 
     The text has the last ``max_lines`` lines without terminal color codes and with the masking of ``sanitize_sensitive_data``. The nginx time at the start of an ``edge`` line becomes the TR1 text.
     A log whose file cannot be read is left out with a log message.
@@ -798,7 +800,6 @@ def _collect_mcp_diagnostics(settings: Settings | Any) -> dict[str, Any]:
     except Exception:
         pass
 
-    oauth_issuer = (os.environ.get("CLAIRE_OAUTH_ISSUER") or "").strip().rstrip("/")
     return {
         "mcp_runtime": {
             "sdk_version": sdk_version,
@@ -810,7 +811,8 @@ def _collect_mcp_diagnostics(settings: Settings | Any) -> dict[str, Any]:
         "oauth_config": {
             "resource": f"{origin}/mcp",
             "protected_resource_metadata": f"{origin}/.well-known/oauth-protected-resource",
-            "authorization_servers": [oauth_issuer] if oauth_issuer else [],
+            "authorization_server_metadata": f"{origin}/.well-known/oauth-authorization-server",
+            "authorization_servers": [origin] if origin else [],
             "scopes_supported": ["readonly", "write"],
             "bearer_methods_supported": ["header"],
         },
@@ -818,45 +820,47 @@ def _collect_mcp_diagnostics(settings: Settings | Any) -> dict[str, Any]:
     }
 
 
+def _oauth_sha_prefix(stored: str) -> str:
+    if stored.startswith("sha256:") and len(stored) >= 15:
+        return stored[7:15]
+    return hashlib.sha256(stored.encode("utf-8")).hexdigest()[:8]
+
+
+def _oauth_table_columns(conn: sqlite3.Connection, table: str) -> set[str]:
+    return {str(r[1]) for r in conn.execute(f"PRAGMA table_info({table})")}
+
+
 def _collect_oauth_summary(conn: sqlite3.Connection, now: float) -> dict[str, Any]:
-    """등록된 OAuth 2.1 클라이언트 및 토큰 인벤토리 수집 (토큰 원문은 절대 미포함, SHA-256 앞 8자리만 수록)."""
+    """Collect built-in OAuth 2.1 client and token inventory without raw tokens or secrets."""
     has_clients = conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='oauth_clients'").fetchone()
     has_tokens = conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='oauth_tokens'").fetchone()
     has_reqs = conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='oauth_auth_requests'").fetchone()
-    has_mcp_clients = conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='authorized_mcp_clients'").fetchone()
+    has_pending = conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='oauth_pending_requests'").fetchone()
+    has_codes = conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='oauth_codes'").fetchone()
+    has_device = conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='oauth_device_codes'").fetchone()
 
-    authorized_mcp_clients: list[dict[str, Any]] = []
-    if has_mcp_clients:
-        mcp_rows = conn.execute(
-            "SELECT account_id, client_id, display_name, approved_max_scope, status, first_seen_at, last_seen_at, revoked_at "
-            "FROM authorized_mcp_clients ORDER BY last_seen_at DESC LIMIT 200"
-        ).fetchall()
-        for r in mcp_rows:
-            authorized_mcp_clients.append({
-                "account_id": int(r["account_id"]),
-                "client_id": r["client_id"],
-                "display_name": r["display_name"],
-                "approved_max_scope": r["approved_max_scope"],
-                "status": r["status"],
-                "first_seen_at": float(r["first_seen_at"] or 0),
-                "last_seen_at": float(r["last_seen_at"] or 0),
-                "revoked_at": float(r["revoked_at"]) if r["revoked_at"] is not None else None,
-            })
-
-    if not (has_clients or has_tokens or has_reqs or has_mcp_clients):
+    if not (has_clients or has_tokens or has_reqs or has_pending or has_codes or has_device):
         return {
             "summary": {
                 "total_registered_clients": 0,
                 "active_tokens_count": 0,
                 "expired_tokens_count": 0,
+                "revoked_tokens_count": 0,
                 "pending_auth_requests_count": 0,
-                "authorized_mcp_clients_count": 0,
+                "active_oauth_codes_count": 0,
+                "active_device_codes_count": 0,
             },
             "clients": [],
             "token_inventory": [],
             "auth_requests": [],
-            "authorized_mcp_clients": [],
         }
+
+    token_cols = _oauth_table_columns(conn, "oauth_tokens") if has_tokens else set()
+    active_token_pred = "expires_at >= ?"
+    if "rotated_at" in token_cols:
+        active_token_pred += " AND rotated_at IS NULL"
+    if "revoked_at" in token_cols:
+        active_token_pred += " AND revoked_at IS NULL"
 
     clients = []
     if has_clients:
@@ -868,7 +872,7 @@ def _collect_oauth_summary(conn: sqlite3.Connection, now: float) -> dict[str, An
             active_cnt = 0
             if has_tokens:
                 active_cnt = conn.execute(
-                    "SELECT COUNT(*) c FROM oauth_tokens WHERE client_id = ? AND expires_at >= ?",
+                    f"SELECT COUNT(*) c FROM oauth_tokens WHERE client_id = ? AND {active_token_pred}",
                     (cid, now),
                 ).fetchone()["c"]
             redirect_uris = []
@@ -888,27 +892,42 @@ def _collect_oauth_summary(conn: sqlite3.Connection, now: float) -> dict[str, An
     tokens = []
     active_tokens_count = 0
     expired_tokens_count = 0
+    revoked_tokens_count = 0
     if has_tokens:
+        select_cols = ["token", "client_id", "scope", "expires_at", "refresh_token"]
+        for opt_col in ("granted_scope", "resource", "client_name", "rotated_at", "revoked_at"):
+            if opt_col in token_cols:
+                select_cols.append(opt_col)
         t_rows = conn.execute(
-            "SELECT token, client_id, scope, expires_at, refresh_token FROM oauth_tokens ORDER BY expires_at DESC"
+            f"SELECT {', '.join(select_cols)} FROM oauth_tokens ORDER BY expires_at DESC"
         ).fetchall()
         for r in t_rows:
             raw_token = r["token"] or ""
-            sha_prefix = hashlib.sha256(raw_token.encode("utf-8")).hexdigest()[:8]
+            sha_prefix = _oauth_sha_prefix(raw_token)
             exp = float(r["expires_at"] or 0)
             is_expired = exp < now
-            if is_expired:
+            is_rotated = bool("rotated_at" in token_cols and r["rotated_at"] is not None)
+            is_revoked = bool("revoked_at" in token_cols and r["revoked_at"] is not None)
+            if is_revoked or is_rotated:
+                revoked_tokens_count += 1
+            elif is_expired:
                 expired_tokens_count += 1
             else:
                 active_tokens_count += 1
-            tokens.append({
+            entry: dict[str, Any] = {
                 "client_id": r["client_id"],
                 "token_sha256_prefix": sha_prefix,
-                "scope": r["scope"] or "readonly",
+                "scope": (r["granted_scope"] if "granted_scope" in token_cols and r["granted_scope"] else r["scope"]) or "readonly",
                 "expires_at": exp,
                 "is_expired": is_expired,
+                "is_revoked": is_revoked or is_rotated,
                 "has_refresh_token": bool(r["refresh_token"]),
-            })
+            }
+            if "client_name" in token_cols and r["client_name"]:
+                entry["client_name"] = r["client_name"]
+            if "resource" in token_cols and r["resource"]:
+                entry["resource"] = r["resource"]
+            tokens.append(entry)
 
     pending_reqs = 0
     auth_requests = []
@@ -923,7 +942,7 @@ def _collect_oauth_summary(conn: sqlite3.Connection, now: float) -> dict[str, An
         ).fetchall()
         for r in r_rows:
             raw_nonce = r["nonce"] or ""
-            sha_prefix = hashlib.sha256(raw_nonce.encode("utf-8")).hexdigest()[:8]
+            sha_prefix = _oauth_sha_prefix(raw_nonce)
             exp = float(r["expires_at"] or 0)
             auth_requests.append({
                 "nonce_sha256_prefix": sha_prefix,
@@ -937,18 +956,34 @@ def _collect_oauth_summary(conn: sqlite3.Connection, now: float) -> dict[str, An
                 "is_expired": exp < now,
             })
 
+    if has_pending:
+        pending_cols = _oauth_table_columns(conn, "oauth_pending_requests")
+        pending_pred = "expires_at >= ?"
+        if "consumed_at" in pending_cols:
+            pending_pred += " AND consumed_at IS NULL"
+        pending_reqs += int(conn.execute(f"SELECT COUNT(*) FROM oauth_pending_requests WHERE {pending_pred}", (now,)).fetchone()[0])
+
+    active_codes = 0
+    if has_codes:
+        active_codes = int(conn.execute("SELECT COUNT(*) FROM oauth_codes WHERE expires_at >= ?", (now,)).fetchone()[0])
+
+    active_device_codes = 0
+    if has_device:
+        active_device_codes = int(conn.execute("SELECT COUNT(*) FROM oauth_device_codes WHERE expires_at >= ?", (now,)).fetchone()[0])
+
     return {
         "summary": {
             "total_registered_clients": len(clients),
             "active_tokens_count": active_tokens_count,
             "expired_tokens_count": expired_tokens_count,
+            "revoked_tokens_count": revoked_tokens_count,
             "pending_auth_requests_count": pending_reqs,
-            "authorized_mcp_clients_count": len(authorized_mcp_clients),
+            "active_oauth_codes_count": active_codes,
+            "active_device_codes_count": active_device_codes,
         },
         "clients": clients,
         "token_inventory": tokens,
         "auth_requests": auth_requests,
-        "authorized_mcp_clients": authorized_mcp_clients,
     }
 
 

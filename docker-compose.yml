@@ -57,7 +57,6 @@ services:
       CLAIRE_INJECT_HOST: "0.0.0.0"
       CLAIRE_INJECT_PORT: "${CB_API_PORT:?CB_API_PORT is required}"
       CLAIRE_EDGE_LISTENER: "1"
-      CLAIRE_RAUTHY_INTERNAL_URL: "http://rauthy:8080"
     command: ["claire", "serve-api"]
     healthcheck:
       test: ["CMD", "claire", "liveness"]
@@ -163,8 +162,6 @@ services:
       TZ: "UTC"
       CLAIRE_EDGE_PORT: "8080"
       CLAIRE_EDGE_APP_HOST: "${CB_EDGE_APP_HOST:-}"
-      CLAIRE_EDGE_AUTH_HOST: "${CLAIRE_EDGE_AUTH_HOST:-}"
-      CLAIRE_EDGE_CF_ONLY: "${CLAIRE_EDGE_CF_ONLY:-0}"
       CLAIRE_EDGE_API_SOCKET: "/data/run/edge.sock"
       CLAIRE_EDGE_FEDIFY: "fedify:8790"
       CLAIRE_EDGE_RESOLVER: "127.0.0.11"
@@ -184,35 +181,6 @@ services:
       - type: bind
         source: "${CB_LOG_DIR:?CB_LOG_DIR is required}/edge"
         target: /logs
-        bind:
-          create_host_path: false
-    stop_grace_period: 20s
-
-  # Rauthy OIDC / OAuth 2.1 Authorization Server sidecar (embedded Hiqlite, no PostgreSQL).
-  # Always starts with the other services; never receives Claire's .env secrets.
-  rauthy:
-    image: "${CB_RAUTHY_IMAGE:-ghcr.io/sebadob/rauthy}:${CB_RAUTHY_TAG:-0.37.2}"
-    restart: unless-stopped
-    user: "${CB_UID:-1000}:${CB_GID:-1000}"
-    command: ["serve", "-c", "/app/config/config.toml", "-s", "/app/config/secrets.toml"]
-    environment:
-      TZ: "UTC"
-    volumes:
-      - type: bind
-        source: "${CB_DATA_DIR:-./data}/rauthy"
-        target: /app/data
-        bind:
-          create_host_path: false
-      - type: bind
-        source: "${CB_DATA_DIR:-./data}/auth/rauthy"
-        target: /app/config
-        read_only: true
-        bind:
-          create_host_path: false
-      # The rauthy subdirectory of the log directory. Rauthy 0.37.2 writes its log to the standard output only; the key log_file of Rauthy 0.38.0 writes here.
-      - type: bind
-        source: "${CB_LOG_DIR:?CB_LOG_DIR is required}/rauthy"
-        target: /app/logs
         bind:
           create_host_path: false
     stop_grace_period: 20s

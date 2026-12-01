@@ -43,9 +43,9 @@ def _dated(directory: Path, base: str, days_before: int, *, gz: bool = False) ->
 
 
 def _log_tree(log_dir: Path) -> dict[str, Path]:
-    """Files of different dates in each subdirectory, current files, unrelated files, and a dated file outside the four subdirectories."""
+    """Files of different dates in each subdirectory, current files, unrelated files, and a dated file outside the three subdirectories."""
     files: dict[str, Path] = {}
-    for sub in ("claire", "fedify", "edge", "rauthy"):
+    for sub in ("claire", "fedify", "edge"):
         (log_dir / sub).mkdir(parents=True)
     claire = log_dir / "claire"
     files["api_current"] = claire / "api.log"
@@ -58,14 +58,14 @@ def _log_tree(log_dir: Path) -> dict[str, Path]:
     files["unrelated"] = claire / "notes.txt"
     files["unrelated"].write_text("keep\n", encoding="utf-8")
     files["fedify_d93"] = _dated(log_dir / "fedify", "fedify.log", 93)
+    files["edge_current"] = log_dir / "edge" / "error.log"
+    files["edge_current"].write_text("now\n", encoding="utf-8")
     files["edge_d10"] = _dated(log_dir / "edge", "error.log", 10)
-    files["rauthy_current"] = log_dir / "rauthy" / "rauthy.log"
-    files["rauthy_current"].write_text("now\n", encoding="utf-8")
-    files["rauthy_gz_d100"] = _dated(log_dir / "rauthy", "rauthy.log", 100, gz=True)
+    files["edge_gz_d100"] = _dated(log_dir / "edge", "error.log", 100, gz=True)
     # A directory with a dated name is not a file: it stays.
     files["dated_dir"] = log_dir / "edge" / f"error.log.{(TODAY - timedelta(days=500)).isoformat()}"
     files["dated_dir"].mkdir()
-    # A dated file outside the four subdirectories stays.
+    # A dated file outside the three subdirectories stays.
     (log_dir / "other").mkdir()
     files["outside"] = _dated(log_dir / "other", "api.log", 500)
     return files
@@ -79,7 +79,7 @@ def test_removal_with_92_days(tmp_path: Path) -> None:
     files = _log_tree(tmp_path)
     removed = log_retention.remove_old_log_files(tmp_path, 92, TODAY)
     assert removed == 4
-    assert _remaining(files) == set(files) - {"api_d93", "loop_d400", "fedify_d93", "rauthy_gz_d100"}
+    assert _remaining(files) == set(files) - {"api_d93", "loop_d400", "fedify_d93", "edge_gz_d100"}
 
 
 def test_removal_with_1_day(tmp_path: Path) -> None:
@@ -87,7 +87,7 @@ def test_removal_with_1_day(tmp_path: Path) -> None:
     removed = log_retention.remove_old_log_files(tmp_path, 1, TODAY)
     # Only the file of yesterday stays: its date is 1 day before the current UTC date, not more.
     assert removed == 7
-    assert _remaining(files) == {"api_current", "api_d1", "unrelated", "rauthy_current", "dated_dir", "outside"}
+    assert _remaining(files) == {"api_current", "api_d1", "unrelated", "edge_current", "dated_dir", "outside"}
 
 
 def test_removal_with_0_removes_nothing(tmp_path: Path) -> None:

@@ -1,15 +1,11 @@
 # The server of the edge service. The entrypoint of the image puts the values of the environment variables in this file.
 #   CLAIRE_EDGE_PORT        Listen port in the container.
 #   CLAIRE_EDGE_APP_HOST    The authority of the public origin of Claire (CLAIRE_FQDN).
-#   CLAIRE_EDGE_AUTH_HOST   The authority of the public Rauthy origin (auth.<domain>), or empty when disabled.
-#   CLAIRE_EDGE_CF_ONLY     Set to 1 to enforce Cloudflare/private IP filtering on the Rauthy host as well.
 #   CLAIRE_EDGE_API_SOCKET  The Unix socket of the edge listener of Claire.
 #   CLAIRE_EDGE_FEDIFY      Host and port of the sidecar.
 #   CLAIRE_EDGE_RESOLVER    The DNS server that gives the address of the sidecar at each request (the resolver of Docker).
 
 resolver ${CLAIRE_EDGE_RESOLVER} valid=10s ipv6=off;
-
-include claire/cloudflare_ips.conf;
 
 upstream claire_api {
     server unix:${CLAIRE_EDGE_API_SOCKET};
@@ -24,129 +20,9 @@ map $http_host $claire_federation_upstream {
     "${CLAIRE_EDGE_APP_HOST}" "${CLAIRE_EDGE_FEDIFY}";
 }
 
-map "${CLAIRE_EDGE_AUTH_HOST}" $claire_auth_host_enabled {
-    default 1;
-    "" 0;
-}
-
-map "$claire_auth_host_enabled:$http_host" $claire_is_rauthy_host {
-    default 0;
-    "1:${CLAIRE_EDGE_AUTH_HOST}" 1;
-}
-
-map "$claire_cf_ip:${CLAIRE_EDGE_CF_ONLY}" $claire_cf_block {
-    default 0;
-    "0:1" 1;
-}
-
-map "$claire_is_rauthy_host:$claire_cf_block" $claire_rauthy_action {
-    default "";
-    "1:1" "deny";
-    "1:0" "proxy";
-}
-
-# The auth_request subrequest of @rauthy_admin shares the variables of the main request, and Nginx caches the value of a map variable. Without "volatile", the subrequest /_claire_gate/check gets the cached route "admin" of the main request and goes to Rauthy instead of Claire.
-map $uri $claire_rauthy_path_kind {
-    volatile;
-    default "public";
-    ~^/_claire_gate/check$ "gate_check";
-    ~^/_claire_gate/enter$ "gate_enter";
-    ~*^/auth/v1/admin(/|$) "admin";
-    ~*^/auth/v1/(api_keys|blacklist|config|docs|api-docs|swagger-ui|events|groups|pam|password_policy|roles|scopes|sessions)(/|$) "admin";
-    ~*^/auth/v1/(clients|users)$ "admin";
-}
-
-map "$claire_rauthy_action:$claire_rauthy_path_kind" $claire_rauthy_route {
-    volatile;
-    default "";
-    "deny:public" "deny";
-    "deny:admin" "deny";
-    "deny:gate_enter" "deny";
-    "proxy:public" "public";
-    "proxy:admin" "admin";
-    "proxy:gate_enter" "gate_enter";
-}
-
-map "${CLAIRE_EDGE_APP_HOST}" $claire_gate_api_host {
-    default "${CLAIRE_EDGE_APP_HOST}";
-    "" $http_host;
-}
-
 server {
     listen ${CLAIRE_EDGE_PORT};
     set $claire_api_upstream claire_api;
-
-    # Rauthy OIDC host routing (single-port edge; enforces Cloudflare IP check when enabled, and gates admin routes via Claire auth_request).
-    # The redirect 419 -> @rauthy_admin is already one error_page redirect. Without recursive_error_pages at this level, Nginx ignores the error_page of @rauthy_admin, and a refused auth_request gives 401 instead of 404.
-    recursive_error_pages on;
-    error_page 418 = @rauthy;
-    error_page 419 = @rauthy_admin;
-    error_page 420 = @rauthy_gate_enter;
-    if ($claire_rauthy_route = "deny") {
-        return 403;
-    }
-    if ($claire_rauthy_route = "public") {
-        return 418;
-    }
-    if ($claire_rauthy_route = "admin") {
-        return 419;
-    }
-    if ($claire_rauthy_route = "gate_enter") {
-        return 420;
-    }
-
-    location = /_claire_gate/check {
-        internal;
-        proxy_pass http://claire_api/_claire_gate/check;
-        proxy_http_version 1.1;
-        proxy_method GET;
-        proxy_pass_request_body off;
-        proxy_set_header Content-Length "";
-        proxy_set_header Connection "";
-        proxy_set_header Host $claire_gate_api_host;
-        proxy_set_header Cookie $http_cookie;
-        proxy_set_header Origin "";
-        proxy_set_header Authorization "";
-        proxy_set_header X-Claire-Edge-Peer $remote_addr;
-        proxy_set_header X-Session "";
-        proxy_set_header X-User-Id "";
-        proxy_set_header X-Account-Id "";
-        proxy_set_header X-Remote-User "";
-        proxy_set_header X-Forwarded-User "";
-    }
-
-    location @rauthy_gate_enter {
-        proxy_pass http://claire_api;
-        proxy_http_version 1.1;
-        proxy_set_header Host $claire_gate_api_host;
-        proxy_set_header Connection "";
-        proxy_set_header Origin "";
-        proxy_set_header Authorization "";
-        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
-        proxy_set_header X-Forwarded-Proto https;
-        proxy_set_header X-Claire-Edge-Peer $remote_addr;
-        proxy_set_header X-Session "";
-        proxy_set_header X-User-Id "";
-        proxy_set_header X-Account-Id "";
-        proxy_set_header X-Remote-User "";
-        proxy_set_header X-Forwarded-User "";
-        proxy_no_cache 1;
-        proxy_buffering off;
-    }
-
-    location @rauthy_admin {
-        auth_request /_claire_gate/check;
-        error_page 401 403 =404 @rauthy_gate_denied;
-        include claire/rauthy_location.conf;
-    }
-
-    location @rauthy_gate_denied {
-        return 404;
-    }
-
-    location @rauthy {
-        include claire/rauthy_location.conf;
-    }
 
     include claire/routes.conf;
 }

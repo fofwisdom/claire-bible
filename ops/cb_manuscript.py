@@ -28,9 +28,7 @@ import tarfile
 import tempfile
 import time
 from typing import Any, Callable, Iterable, Iterator, Mapping, Sequence, cast
-import urllib.error
 from urllib.parse import quote, urlsplit
-import urllib.request
 
 
 VERSION = "0.2.0"
@@ -47,14 +45,8 @@ FEDIFY_PORT_KEY = "CB_FEDIFY_PORT"
 DEFAULT_FEDIFY_PORT = 8791
 # Edge service (docs/implementation/FEDERATION.md Section 10.1): the variable that gives the edge the authority of the public origin in production.
 EDGE_APP_HOST_KEY = "CB_EDGE_APP_HOST"
-EDGE_AUTH_HOST_KEY = "CLAIRE_EDGE_AUTH_HOST"
-EDGE_CF_ONLY_KEY = "CLAIRE_EDGE_CF_ONLY"
-RAUTHY_SUBDOMAIN_KEY = "CB_RAUTHY_SUBDOMAIN"
-DEFAULT_RAUTHY_SUBDOMAIN = "auth"
-RAUTHY_PORT_KEY = "CB_RAUTHY_PORT"
-DEFAULT_RAUTHY_PORT = 8081
-DEFAULT_RAUTHY_INTERNAL_URL = "http://rauthy:8080"
-BOOTSTRAP_PENDING_EMAIL = "bootstrap-pending@claire.invalid"
+RETIRED_RAUTHY_ENV_PREFIXES = ("CB_RAUTHY", "CLAIRE_OAUTH_", "CLAIRE_ADMIN_BOOTSTRAP_")
+RETIRED_RAUTHY_ENV_EXACT = frozenset({"CLAIRE_AUTH_OIDC_ONLY"})
 # Optional role hosts besides app (design §5.1): (role, host setting, development host port).
 ROLE_HOST_SETTINGS = (
     ("usercontent", "CLAIRE_USERCONTENT_FQDN", "CB_USERCONTENT_PORT"),
@@ -72,7 +64,7 @@ BACKUP_ARCHIVE_SUFFIX = ".tar.gz"
 BACKUP_ID_RE = re.compile(r"^cb-[0-9]{8}(?:-[0-9]{6}|T[0-9]{6}Z)?$")
 # The log directory (docs/design/TIME_AND_LOG_UNIFICATION_DESIGN.md Section 3.8). LOG_SUBDIRS is the same list as claire.core.log_paths.LOG_SUBDIRS: this file cannot import claire.
 LOG_DIR_KEY = "CB_LOG_DIR"
-LOG_SUBDIRS = ("claire", "fedify", "edge", "rauthy")
+LOG_SUBDIRS = ("claire", "fedify", "edge")
 LOG_DIR_MODE = 0o750
 PROJECT_RE = re.compile(r"^[a-z0-9][a-z0-9_-]*$")
 KEY_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
@@ -185,6 +177,7 @@ APP_ONE_OFF_COMMANDS = {
     "federation",
     "feeds",
     "media",
+    "reset-password",
 }
 APP_GUARDED_COMMANDS = {
     "migrate": "Schema lifecycle command owned by install/update",
@@ -194,10 +187,6 @@ APP_GUARDED_COMMANDS = {
     "refresh-loop": "Persistent service owned by Compose",
     "expand-loop": "Persistent service owned by Compose",
     "reextract": "Destructive maintenance command that rebuilds the graph",
-    "internal-auth-bootstrap": "Internal auth lifecycle command owned by cb-manuscript",
-    "internal-auth-cutover": "Internal auth lifecycle command owned by cb-manuscript",
-    "internal-auth-status": "Internal auth lifecycle command owned by cb-manuscript",
-    "internal-auth-sync": "Internal auth lifecycle command owned by cb-manuscript",
 }
 
 
@@ -309,8 +298,6 @@ class Runtime:
     bot_enabled: bool
     # The edge service: the authority of the public origin in production, or an empty string in development.
     edge_app_host: str = ""
-    rauthy_enabled: bool = True
-    rauthy_pub_url: str = ""
 
     @property
     def edge_enabled(self) -> bool:
@@ -365,15 +352,11 @@ class Runtime:
         env.pop("CLAIRE_CORS_ALLOWED_ORIGINS", None)
         env[ENVIRONMENT_KEY] = self.environment
         env["CB_ENV_FILE"] = str(self.layout.env.resolve())
-        # The edge gets only the authority of the public origin, auth host, and Cloudflare filter flag, not the env file.
+        # The edge gets only the authority of the public origin, not the env file.
         if self.edge_enabled:
             env[EDGE_APP_HOST_KEY] = self.edge_app_host
-            env[EDGE_AUTH_HOST_KEY] = self.rauthy_pub_url.lower()
-            env[EDGE_CF_ONLY_KEY] = "1" if _truthy_flag(_effective(self.values, "CLAIRE_CLOUDFLARE_IPS_ONLY")) else "0"
         else:
             env.pop(EDGE_APP_HOST_KEY, None)
-            env.pop(EDGE_AUTH_HOST_KEY, None)
-            env.pop(EDGE_CF_ONLY_KEY, None)
         if self.dev:
             env["CB_DEV_ENV_FILE"] = str(self.layout.dev_env.resolve())
         else:
@@ -909,16 +892,6 @@ def _truthy_flag(raw: str) -> bool:
     return raw.strip().lower() in {"1", "true", "yes", "on"}
 
 
-def _rauthy_alnum_secret(length: int = 32) -> str:
-    alphabet = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
-    if length >= 3:
-        chars = [secrets.choice("abcdefghijklmnopqrstuvwxyz"), secrets.choice("ABCDEFGHIJKLMNOPQRSTUVWXYZ"), secrets.choice("0123456789")]
-        chars.extend(secrets.choice(alphabet) for _ in range(length - 3))
-        secrets.SystemRandom().shuffle(chars)
-        return "".join(chars)
-    return "".join(secrets.choice(alphabet) for _ in range(length))
-
-
 def _normalized_claire_authority(values: Mapping[str, str], *, dev: bool) -> str:
     raw = _effective(values, "CLAIRE_FQDN").strip()
     if raw:
@@ -928,35 +901,6 @@ def _normalized_claire_authority(values: Mapping[str, str], *, dev: bool) -> str
     bind = _effective(values, "CB_API_BIND").strip() or "127.0.0.1"
     port = _effective(values, "CB_API_PORT").strip() or ("8766" if dev else "8765")
     return f"{bind}:{port}"
-
-
-def _resolve_rauthy_pub_url(values: Mapping[str, str], *, environment: str) -> str:
-    explicit = _effective(values, "CB_RAUTHY_PUB_URL").strip()
-    if explicit:
-        stripped = explicit.split("://", 1)[-1].rstrip("/")
-        return stripped.lower() if environment == PRODUCTION else stripped
-    if environment == PRODUCTION:
-        sub = _effective(values, RAUTHY_SUBDOMAIN_KEY).strip().lower() or DEFAULT_RAUTHY_SUBDOMAIN
-        if "." in sub:
-            return sub.split("://", 1)[-1].rstrip("/")
-        site_domain = _effective(values, SITE_DOMAIN_KEY).strip().lower()
-        if site_domain:
-            return f"{sub}.{site_domain}"
-        fqdn = _effective(values, "CLAIRE_FQDN").strip().lower()
-        if fqdn:
-            host = fqdn.split("://", 1)[-1].split("/", 1)[0].split(":", 1)[0]
-            return f"{sub}.{host}"
-        return f"{sub}.localhost"
-    bind = _effective(values, "CB_API_BIND").strip() or "127.0.0.1"
-    port = _effective(values, RAUTHY_PORT_KEY).strip() or str(DEFAULT_RAUTHY_PORT)
-    return f"{bind}:{port}"
-
-
-def _find_rauthy_template(runtime: Runtime, filename: str) -> Path | None:
-    for candidate in (runtime.layout.root / "ops" / "rauthy" / filename, Path(__file__).resolve().parent / "rauthy" / filename):
-        if candidate.is_file():
-            return candidate
-    return None
 
 
 def _target_uid_gid(runtime: Runtime) -> tuple[int, int]:
@@ -981,223 +925,6 @@ def _align_host_ownership(runtime: Runtime, paths: Sequence[Path]) -> None:
     for path in paths:
         if path.exists() and not path.is_symlink():
             os.chown(path, uid, gid)
-
-
-def _reconcile_rauthy_config(config_path: Path, updates: Mapping[tuple[str, str], str], *, removals: Iterable[tuple[str, str]] = ()) -> bool:
-    original = config_path.read_text(encoding="utf-8")
-    removal_set = set(removals)
-    section: str | None = None
-    seen: set[tuple[str, str]] = set()
-    seen_sections: set[str] = set()
-    out_lines: list[str] = []
-    last_kv_index: int | None = None
-
-    def _flush_missing(sec: str | None) -> None:
-        nonlocal last_kv_index
-        if sec is None:
-            return
-        missing = [f"{key} = {val}\n" for (u_sec, key), val in updates.items() if u_sec == sec and (u_sec, key) not in seen]
-        if not missing:
-            return
-        insert_at = (last_kv_index + 1) if last_kv_index is not None else len(out_lines)
-        for offset, entry in enumerate(missing):
-            out_lines.insert(insert_at + offset, entry)
-        last_kv_index = insert_at + len(missing) - 1
-
-    for line in original.splitlines(keepends=True):
-        stripped = line.strip()
-        if stripped.startswith("[") and stripped.endswith("]") and not stripped.startswith("[["):
-            _flush_missing(section)
-            section = stripped[1:-1].strip()
-            seen_sections.add(section)
-            out_lines.append(line)
-            last_kv_index = len(out_lines) - 1
-            continue
-        if not stripped or stripped.startswith("#") or "=" not in stripped or section is None:
-            out_lines.append(line)
-            continue
-        key = stripped.split("=", 1)[0].strip()
-        if (section, key) in removal_set:
-            continue
-        if (section, key) in updates:
-            seen.add((section, key))
-            newline = "\n" if line.endswith("\n") else ""
-            out_lines.append(f"{key} = {updates[(section, key)]}{newline}")
-        else:
-            out_lines.append(line)
-        last_kv_index = len(out_lines) - 1
-
-    _flush_missing(section)
-    missing_sections: dict[str, list[str]] = {}
-    for (u_sec, key), val in updates.items():
-        if u_sec not in seen_sections:
-            missing_sections.setdefault(u_sec, []).append(f"{key} = {val}\n")
-    for sec_name, entries in missing_sections.items():
-        if out_lines and not out_lines[-1].endswith("\n"):
-            out_lines[-1] += "\n"
-        if out_lines and out_lines[-1].strip():
-            out_lines.append("\n")
-        out_lines.append(f"[{sec_name}]\n")
-        out_lines.extend(entries)
-    updated = "".join(out_lines)
-    if updated != original:
-        _atomic_write(config_path, updated, mode=0o600)
-        return True
-    return False
-
-
-def _reconcile_and_prepare_rauthy_mounts(runtime: Runtime, *, admin_email: str | None = None, admin_password: str | None = None) -> tuple[Path, bool]:
-    """Create host mount directories, reconcile Rauthy config files, and return (data_dir, config_changed)."""
-    storage = resolve_storage(runtime)
-    data = storage.data
-    rauthy_data = data / "rauthy"
-    rauthy_auth = data / "auth" / "rauthy"
-    bootstrap_dir = rauthy_auth / "bootstrap"
-    for path, mode in ((rauthy_data, 0o700), (data / "auth", 0o700), (rauthy_auth, 0o700), (bootstrap_dir, 0o700)):
-        if path.is_symlink() or (path.exists() and not path.is_dir()):
-            raise ManuscriptError(f"Rauthy mount source must be a directory: {path}")
-        try:
-            path.mkdir(mode=mode, parents=True, exist_ok=True)
-            os.chmod(path, mode)
-        except OSError as exc:
-            raise ManuscriptError(f"Cannot prepare Rauthy directory {path}: {exc}") from exc
-
-    secrets_path = rauthy_auth / "secrets.toml"
-    config_path = rauthy_auth / "config.toml"
-    scopes_path = bootstrap_dir / "scopes.json"
-    api_keys_path = bootstrap_dir / "api_keys.json"
-    bootstrap_meta_path = rauthy_auth / "admin_bootstrap.json"
-    config_changed = False
-
-    if not secrets_path.exists():
-        secrets_tmpl_path = _find_rauthy_template(runtime, "secrets.toml.template")
-        if secrets_tmpl_path is not None:
-            import base64
-
-            enc_key_id = "claire01"
-            enc_key_b64 = base64.b64encode(secrets.token_bytes(32)).decode("ascii")
-            secret_raft = _rauthy_alnum_secret(32)
-            secret_api = _rauthy_alnum_secret(32)
-            secrets_tmpl = secrets_tmpl_path.read_text(encoding="utf-8")
-            secrets_body = secrets_tmpl.replace("@ENC_KEY_ENTRY@", f"{enc_key_id}/{enc_key_b64}").replace("@ENC_KEY_ID@", enc_key_id).replace("@SECRET_RAFT@", secret_raft).replace("@SECRET_API@", secret_api)
-            _atomic_write(secrets_path, secrets_body, mode=0o600)
-            config_changed = True
-
-    pub_url = runtime.rauthy_pub_url or _resolve_rauthy_pub_url(runtime.values, environment=runtime.environment)
-    is_dev = runtime.dev
-    listen_scheme = "http"
-    public_scheme = "http" if is_dev else "https"
-    claire_fqdn = _normalized_claire_authority(runtime.values, dev=is_dev)
-    claire_origin = f"{public_scheme}://{claire_fqdn}"
-    ephemeral_raw = _effective(runtime.values, "CB_RAUTHY_EPHEMERAL_SCOPES").strip() or "openid,profile,email,readonly,write"
-    ephemeral_toml = ", ".join(f"'{s.strip()}'" for s in ephemeral_raw.split(",") if s.strip())
-    rp_host, sep, explicit_port = pub_url.partition(":")
-    try:
-        ipaddress.ip_address(rp_host)
-    except ValueError:
-        rp_id = rp_host
-    else:
-        rp_id = "localhost"
-    rp_port = explicit_port if sep and explicit_port else ("80" if is_dev else "443")
-    rp_origin = f"{public_scheme}://{rp_id}:{rp_port}"
-    proxy_mode = "false" if is_dev else "true"
-    trusted_proxies_toml = "" if is_dev else "'10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16', '127.0.0.0/8'"
-
-    if not config_path.exists():
-        config_tmpl_path = _find_rauthy_template(runtime, "config.toml.template")
-        if config_tmpl_path is not None:
-            resolved_email = admin_email.strip().lower() if admin_email and admin_email.strip() else BOOTSTRAP_PENDING_EMAIL
-            resolved_password = admin_password.strip() if admin_password and admin_password.strip() else _rauthy_alnum_secret(24)
-            api_key_secret = _rauthy_alnum_secret(64)
-            config_tmpl = config_tmpl_path.read_text(encoding="utf-8")
-            replacements = {
-                "@ADMIN_EMAIL@": resolved_email,
-                "@ADMIN_PASSWORD@": resolved_password,
-                "@RAUTHY_PUB_URL@": pub_url,
-                "@RAUTHY_SCHEME@": listen_scheme,
-                "@COOKIE_MODE@": "danger-insecure" if is_dev else "host",
-                "@INSECURE_COOKIE@": "true" if is_dev else "false",
-                "@PROXY_MODE@": proxy_mode,
-                "@TRUSTED_PROXIES@": trusted_proxies_toml,
-                "@ALLOWED_RESOURCES@": f"'{claire_origin}/mcp'",
-                "@EPHEMERAL_ALLOWED_SCOPES@": ephemeral_toml,
-                "@RP_ID@": rp_id,
-                "@RP_ORIGIN@": rp_origin,
-                "@ALLOW_PRIVATE_ADDRESSES@": "true" if is_dev else "false",
-                "@DANGER_UNENCRYPTED@": "true" if is_dev else "false",
-            }
-            config_body = config_tmpl
-            for placeholder, replacement in replacements.items():
-                config_body = config_body.replace(placeholder, replacement)
-            _atomic_write(config_path, config_body, mode=0o600)
-            config_changed = True
-
-            scopes_payload = [{"name": "readonly"}, {"name": "write"}, {"name": "offline_access"}]
-            _atomic_write(scopes_path, json.dumps(scopes_payload, indent=2) + "\n", mode=0o600)
-            api_keys_payload = [
-                {
-                    "name": "claire-ops",
-                    "secret": {"Plain": api_key_secret},
-                    "access": [
-                        {"group": group, "access_rights": ["read", "create", "update", "delete"]}
-                        for group in ("Clients", "Secrets", "Users", "Scopes", "Sessions", "Roles", "Groups", "UserAttributes", "Generic")
-                    ],
-                }
-            ]
-            _atomic_write(api_keys_path, json.dumps(api_keys_payload, indent=2) + "\n", mode=0o600)
-            _atomic_write(
-                bootstrap_meta_path,
-                json.dumps({"admin_email": resolved_email, "admin_password": resolved_password, "api_key_name": "claire-ops", "api_key_secret": api_key_secret, "pub_url": pub_url}, indent=2) + "\n",
-                mode=0o600,
-            )
-    else:
-        if _reconcile_rauthy_config(
-            config_path,
-            {
-                ("access", "admin_button_hide"): "true",
-                ("ephemeral_clients", "allowed_scopes"): f"[{ephemeral_toml}]",
-                ("ephemeral_clients", "allowed_resources"): f"['{claire_origin}/mcp']",
-                ("server", "scheme"): f"'{listen_scheme}'",
-                ("server", "pub_url"): f"'{pub_url}'",
-                ("server", "proxy_mode"): proxy_mode,
-                ("server", "trusted_proxies"): f"[{trusted_proxies_toml}]",
-                ("webauthn", "rp_id"): f"'{rp_id}'",
-                ("webauthn", "rp_origin"): f"'{rp_origin}'",
-                ("email.tz_fmt", "tz_fallback"): "'UTC'",
-            },
-            removals=(("server", "admin_button_hide"),),
-        ):
-            config_changed = True
-        if bootstrap_meta_path.is_file():
-            try:
-                meta = json.loads(bootstrap_meta_path.read_text(encoding="utf-8"))
-                if isinstance(meta, dict) and meta.get("pub_url") != pub_url:
-                    meta["pub_url"] = pub_url
-                    _atomic_write(bootstrap_meta_path, json.dumps(meta, indent=2) + "\n", mode=0o600)
-            except (OSError, json.JSONDecodeError):
-                pass
-
-    _align_host_ownership(
-        runtime,
-        (
-            rauthy_data,
-            data / "auth",
-            rauthy_auth,
-            bootstrap_dir,
-            secrets_path,
-            config_path,
-            scopes_path,
-            api_keys_path,
-            bootstrap_meta_path,
-        ),
-    )
-    return rauthy_data, config_changed
-
-
-def _prepare_rauthy_mounts(runtime: Runtime, *, admin_email: str | None = None, admin_password: str | None = None) -> Path:
-    """Create host mount directories and idempotently reconcile non-secret Rauthy config files."""
-    rauthy_data, _changed = _reconcile_and_prepare_rauthy_mounts(runtime, admin_email=admin_email, admin_password=admin_password)
-    return rauthy_data
 
 
 def _prepare_federation_mounts(runtime: Runtime) -> None:
@@ -1281,21 +1008,6 @@ def _move_old_log_files(source: Path, target: Path) -> tuple[list[str], list[str
     return moved, kept
 
 
-def _validate_rauthy_port(values: Mapping[str, str], *, environment: str, port: int) -> None:
-    if environment != DEVELOPMENT:
-        return
-    rauthy_port = _parse_role_port(values, RAUTHY_PORT_KEY) or DEFAULT_RAUTHY_PORT
-    used: dict[str, int] = {"CB_API_PORT": port}
-    for _role, _host_key, port_key in ROLE_HOST_SETTINGS:
-        role_port = _parse_role_port(values, port_key)
-        if role_port is not None:
-            used[port_key] = role_port
-    used[FEDIFY_PORT_KEY] = _parse_role_port(values, FEDIFY_PORT_KEY) or DEFAULT_FEDIFY_PORT
-    for key, value in used.items():
-        if value == rauthy_port:
-            raise ManuscriptError(f"{RAUTHY_PORT_KEY} ({rauthy_port}) must be different from {key}.")
-
-
 def load_runtime(layout: Layout, *, legacy_dev: bool = False) -> Runtime:
     base_values = read_dotenv(layout.env)
     environment, values = _resolve_environment(
@@ -1341,9 +1053,7 @@ def load_runtime(layout: Layout, *, legacy_dev: bool = False) -> Runtime:
     _validate_cors_origins(values, environment=environment)
 
     bot_enabled = bool(_effective(values, "TELEGRAM_BOT_TOKEN").strip())
-    rauthy_pub_url = _resolve_rauthy_pub_url(values, environment=environment)
     _validate_fedify_port(values, environment=environment, port=parsed_port)
-    _validate_rauthy_port(values, environment=environment, port=parsed_port)
     edge_app_host = _validate_edge(values, environment=environment)
     return Runtime(
         layout=layout,
@@ -1353,8 +1063,6 @@ def load_runtime(layout: Layout, *, legacy_dev: bool = False) -> Runtime:
         wait_timeout=wait_timeout,
         bot_enabled=bot_enabled,
         edge_app_host=edge_app_host,
-        rauthy_enabled=True,
-        rauthy_pub_url=rauthy_pub_url,
     )
 
 
@@ -1558,25 +1266,12 @@ def _normalize_init_fqdn(raw: str) -> str:
     return cleaned
 
 
-def _normalize_init_subdomain(raw: str) -> str:
-    cleaned = raw.strip().lower().rstrip(".")
-    if not cleaned:
-        raise ManuscriptError("CB_RAUTHY_SUBDOMAIN cannot be empty.")
-    if "." in cleaned:
-        _validate_dns_hostname(cleaned, field="CB_RAUTHY_SUBDOMAIN")
-        return cleaned
-    if not DNS_LABEL_RE.fullmatch(cleaned):
-        raise ManuscriptError("Invalid DNS label for CB_RAUTHY_SUBDOMAIN.")
-    return cleaned
-
-
 def command_init(
     layout: Layout,
     *,
     dev: bool = False,
     fqdn: str | None = None,
     site_domain: str | None = None,
-    rauthy_subdomain: str | None = None,
     api_bind: str | None = None,
     cloudflare_ips_only: str | None = None,
     non_interactive: bool = False,
@@ -1601,8 +1296,6 @@ def command_init(
         if cleaned_site:
             _validate_dns_hostname(cleaned_site, field=SITE_DOMAIN_KEY)
         updates[SITE_DOMAIN_KEY] = cleaned_site
-    if rauthy_subdomain is not None:
-        updates[RAUTHY_SUBDOMAIN_KEY] = _normalize_init_subdomain(rauthy_subdomain)
     if api_bind is not None:
         updates["CB_API_BIND"] = _validate_api_bind({"CB_API_BIND": api_bind})
     if cloudflare_ips_only is not None:
@@ -1634,15 +1327,6 @@ def command_init(
                 try:
                     _validate_dns_hostname(candidate_site, field=SITE_DOMAIN_KEY)
                     updates[SITE_DOMAIN_KEY] = candidate_site
-                    break
-                except ManuscriptError as exc:
-                    print(f"cb-manuscript: {exc}")
-        if RAUTHY_SUBDOMAIN_KEY not in updates:
-            current_sub = current_env.get(RAUTHY_SUBDOMAIN_KEY, DEFAULT_RAUTHY_SUBDOMAIN).strip() or DEFAULT_RAUTHY_SUBDOMAIN
-            while True:
-                raw_sub = _input(f"Rauthy subdomain or host (CB_RAUTHY_SUBDOMAIN) [{current_sub}]: ").strip() or current_sub
-                try:
-                    updates[RAUTHY_SUBDOMAIN_KEY] = _normalize_init_subdomain(raw_sub)
                     break
                 except ManuscriptError as exc:
                     print(f"cb-manuscript: {exc}")
@@ -2055,11 +1739,22 @@ def _stop_current_project(runtime: Runtime) -> tuple[str, ...]:
         all_profiles=True,
         capture=True,
     )
-    container_ids = tuple(_captured_stdout(running).split())
+    compose_ids = _captured_stdout(running).split()
+    labeled = run_command(
+        ("docker", "ps", "-q", "--filter", f"label=com.docker.compose.project={runtime.project}"),
+        cwd=runtime.layout.root,
+        capture=True,
+    )
+    labeled_ids = _captured_stdout(labeled).split()
+    container_ids = tuple(dict.fromkeys([*compose_ids, *labeled_ids]))
     if not container_ids:
         return ()
+    orphan_ids = [cid for cid in labeled_ids if cid not in set(compose_ids)]
     try:
-        run_compose(runtime, ("stop",), all_profiles=True)
+        if compose_ids:
+            run_compose(runtime, ("stop",), all_profiles=True)
+        if orphan_ids:
+            run_command(("docker", "stop", *orphan_ids), cwd=runtime.layout.root)
     except BaseException:
         run_command(
             ("docker", "start", *container_ids),
@@ -2312,80 +2007,6 @@ def _snapshot_database(source: Path, destination: Path) -> dict[str, object]:
     return _validate_sqlite_database(destination)
 
 
-def _validate_rauthy_sqlite_integrity(path: Path) -> None:
-    """Validate that a Rauthy Hiqlite SQLite file passes PRAGMA integrity_check."""
-    source_stat = _lstat(path)
-    if stat.S_ISLNK(source_stat.st_mode) or not stat.S_ISREG(source_stat.st_mode):
-        raise ManuscriptError(f"Rauthy SQLite database is not a regular file: {path}")
-    try:
-        conn = sqlite3.connect(_sqlite_uri(path), uri=True, timeout=5.0)
-        try:
-            row = conn.execute("PRAGMA integrity_check").fetchone()
-            if row is None or str(row[0]).lower() != "ok":
-                raise ManuscriptError(f"Rauthy SQLite integrity_check failed: {path}: {row[0] if row else 'empty'}")
-        finally:
-            conn.close()
-    except ManuscriptError:
-        raise
-    except sqlite3.Error as exc:
-        raise ManuscriptError(f"Cannot validate Rauthy SQLite database: {path}: {exc}") from exc
-
-
-def _find_rauthy_hiqlite_db(data_dir: Path) -> Path | None:
-    """Locate the Rauthy Hiqlite database or latest local Hiqlite backup under data/rauthy."""
-    for candidate in (
-        data_dir / "rauthy" / "state_machine" / "hiqlite.db",
-        data_dir / "rauthy" / "hiqlite.db",
-    ):
-        if candidate.is_file() and not candidate.is_symlink():
-            return candidate
-    backup_dir = data_dir / "rauthy" / "backup"
-    if backup_dir.is_dir():
-        candidates = sorted(
-            (p for p in backup_dir.iterdir() if p.is_file() and not p.is_symlink() and p.suffix in {".sqlite", ".db"}),
-            key=lambda p: p.stat().st_mtime,
-        )
-        if candidates:
-            return candidates[-1]
-    return None
-
-
-def _snapshot_rauthy_hiqlite(data_dir: Path, payload_data_dir: Path) -> dict[str, object] | None:
-    """Snapshot Rauthy Hiqlite DB using sqlite3 backup API, verify PRAGMA integrity_check, and return manifest metadata."""
-    source = _find_rauthy_hiqlite_db(data_dir)
-    if source is None:
-        return None
-    _validate_rauthy_sqlite_integrity(source)
-    destination = payload_data_dir / "rauthy" / "hiqlite-backup.sqlite"
-    destination.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    source_conn = None
-    destination_conn = None
-    try:
-        source_conn = sqlite3.connect(_sqlite_uri(source), uri=True, timeout=5.0)
-        destination_conn = sqlite3.connect(str(destination))
-        source_conn.backup(destination_conn)
-        mode = destination_conn.execute("PRAGMA journal_mode=DELETE").fetchone()
-        if mode is None or str(mode[0]).lower() != "delete":
-            raise ManuscriptError("Failed to create Rauthy SQLite snapshot in single-file DELETE journal mode.")
-    except sqlite3.Error as exc:
-        _remove_path(destination)
-        raise ManuscriptError(f"Failed to create Rauthy Hiqlite snapshot: {exc}") from exc
-    finally:
-        if destination_conn is not None:
-            destination_conn.close()
-        if source_conn is not None:
-            source_conn.close()
-    _remove_path(Path(str(destination) + "-wal"))
-    _remove_path(Path(str(destination) + "-shm"))
-    os.chmod(destination, 0o600)
-    _validate_rauthy_sqlite_integrity(destination)
-    return {
-        "snapshot": "rauthy/hiqlite-backup.sqlite",
-        "sha256": _sha256(destination),
-        "bytes": destination.stat().st_size,
-    }
-
-
 def _sha256(path: Path) -> str:
     digest = hashlib.sha256()
     try:
@@ -2528,16 +2149,17 @@ def _validate_backup_manifest(root: Path) -> dict[str, object]:
         if not isinstance(manifest.get(key), str) or not manifest[key]:
             raise ManuscriptError(f"Invalid {key} value in backup manifest.")
 
+    allowed_manifest_components = (*BACKUP_COMPONENTS, "rauthy")
     raw_components = manifest.get("components")
     if (
         not isinstance(raw_components, list)
         or not raw_components
-        or any(component not in BACKUP_COMPONENTS for component in raw_components)
+        or any(component not in allowed_manifest_components for component in raw_components)
         or len(set(raw_components)) != len(raw_components)
     ):
         raise ManuscriptError("Invalid components value in backup manifest.")
     components = tuple(raw_components)
-    if tuple(component for component in BACKUP_COMPONENTS if component in components) != components:
+    if tuple(component for component in allowed_manifest_components if component in components) != components:
         raise ManuscriptError("Invalid components order in backup manifest.")
 
     raw_entries = manifest.get("entries")
@@ -2665,33 +2287,6 @@ def _validate_backup_manifest(root: Path) -> dict[str, object]:
     elif database is not None:
         raise ManuscriptError("Backup without data component contains database metadata.")
 
-    rauthy = manifest.get("rauthy")
-    if rauthy is not None:
-        if "data" not in components:
-            raise ManuscriptError("Backup without data component contains rauthy metadata.")
-        if not isinstance(rauthy, dict):
-            raise ManuscriptError("Invalid rauthy metadata in backup manifest.")
-        snap_rel = rauthy.get("snapshot")
-        snap_sha = rauthy.get("sha256")
-        snap_bytes = rauthy.get("bytes")
-        if (
-            not isinstance(snap_rel, str)
-            or not snap_rel
-            or not isinstance(snap_sha, str)
-            or re.fullmatch(r"[0-9a-f]{64}", snap_sha) is None
-            or not isinstance(snap_bytes, int)
-            or isinstance(snap_bytes, bool)
-            or snap_bytes < 0
-            or frozenset(rauthy) != frozenset({"snapshot", "sha256", "bytes"})
-        ):
-            raise ManuscriptError("Invalid rauthy snapshot fields in backup manifest.")
-        logical_snap = PurePosixPath("data") / PurePosixPath(snap_rel)
-        if logical_snap.is_absolute() or any(part in {"", ".", ".."} for part in logical_snap.parts) or not snap_rel.startswith("rauthy/"):
-            raise ManuscriptError(f"Unsafe rauthy snapshot path in backup manifest: {snap_rel!r}")
-        entry_meta = expected.get(logical_snap.as_posix())
-        if entry_meta is None or entry_meta.get("sha256") != snap_sha or entry_meta.get("size") != snap_bytes:
-            raise ManuscriptError("Rauthy metadata does not match backup payload entry.")
-        _validate_rauthy_sqlite_integrity(payload / Path(*logical_snap.parts))
     return manifest
 
 
@@ -2706,7 +2301,6 @@ def _build_backup_staging(
     payload = staging / "payload"
     payload.mkdir(mode=0o700)
     database_report: dict[str, object] | None = None
-    rauthy_report: dict[str, object] | None = None
 
     for component in components:
         source = storage.component(component)
@@ -2731,7 +2325,7 @@ def _build_backup_staging(
                     Path("auth/auth.db"),
                     Path("auth/auth.db-wal"),
                     Path("auth/auth.db-shm"),
-                    # Fedify and Rauthy sidecar runtime trees: live Raft/SQLite state is excluded from raw copy and handled by verified snapshots.
+                    # Fedify sidecar runtime tree and legacy Rauthy cold archive trees.
                     Path("run"),
                     Path("fedify"),
                     Path("rauthy"),
@@ -2765,10 +2359,6 @@ def _build_backup_staging(
                     auth_db_path,
                     payload / "data" / "auth" / "auth.db",
                 )
-            rauthy_report = _snapshot_rauthy_hiqlite(
-                storage.data,
-                payload / "data",
-            )
 
     entries = _scan_payload(payload)
     files = [entry for entry in entries if entry["type"] == "file"]
@@ -2789,8 +2379,6 @@ def _build_backup_staging(
             "bytes": sum(int(entry["size"]) for entry in files),
         },
     }
-    if rauthy_report is not None:
-        manifest["rauthy"] = rauthy_report
     _atomic_write(
         staging / "manifest.json",
         json.dumps(manifest, ensure_ascii=False, indent=2, sort_keys=True) + "\n",
@@ -3127,10 +2715,6 @@ def _prepare_restore_swaps(
                         os.chmod(dest_key, 0o600)
                     except OSError:
                         pass
-                existing_rauthy_auth = target / "auth" / "rauthy"
-                if existing_rauthy_auth.is_dir() and not stat.S_ISLNK(existing_rauthy_auth.lstat().st_mode):
-                    dest_rauthy_auth = staging / "auth" / "rauthy"
-                    _copy_path_safely(existing_rauthy_auth, dest_rauthy_auth)
             swaps.append(
                 RestoreSwap(
                     component=component,
@@ -3445,12 +3029,17 @@ def _restore_components(
     if not isinstance(available_value, list):
         raise ManuscriptError("Invalid backup manifest components.")
     available = set(available_value)
-    selected = set(raw) if raw else available
-    if not selected or not selected.issubset(available):
-        raise ManuscriptError(
-            "Requested restore component not found in backup: "
-            + ", ".join(sorted(selected - available))
-        )
+    if raw:
+        selected = set(raw)
+        if not selected.issubset(available):
+            raise ManuscriptError(
+                "Requested restore component not found in backup: "
+                + ", ".join(sorted(selected - available))
+            )
+    else:
+        selected = {component for component in available if component in BACKUP_COMPONENTS}
+    if not selected:
+        raise ManuscriptError("No supported restore components found in backup.")
     return tuple(component for component in BACKUP_COMPONENTS if component in selected)
 
 
@@ -3489,91 +3078,6 @@ def _restore_log_files(runtime: Runtime, materialized: Path, manifest: Mapping[s
     _align_host_ownership(runtime, made)
     print(f"cb-manuscript: Restored {restored} log file(s) to {storage.logs}; kept {kept} current file(s) with the same name.")
     return restored, kept
-
-
-def _restore_rauthy_hiqlite(
-    materialized: Path,
-    manifest: Mapping[str, object],
-    storage: StorageLayout,
-) -> Path | None:
-    """Validate and stage the backed-up Rauthy Hiqlite snapshot for HQL_BACKUP_RESTORE."""
-    rauthy = manifest.get("rauthy")
-    if rauthy is None:
-        return None
-    if not isinstance(rauthy, dict):
-        raise ManuscriptError("Invalid rauthy metadata in backup manifest.")
-    snap_rel = str(rauthy.get("snapshot") or "")
-    expected_sha = str(rauthy.get("sha256") or "")
-    source = materialized / "payload" / "data" / Path(*PurePosixPath(snap_rel).parts)
-    if not source.is_file() or _sha256(source) != expected_sha:
-        raise ManuscriptError("Rauthy Hiqlite snapshot hash verification failed during restore.")
-    _validate_rauthy_sqlite_integrity(source)
-
-    rauthy_dir = storage.data / "rauthy"
-    rauthy_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
-    for stale_dir in (rauthy_dir / "state_machine", rauthy_dir / "logs"):
-        _remove_path(stale_dir)
-    for stale_file in (rauthy_dir / "hiqlite.db", rauthy_dir / "hiqlite.db-wal", rauthy_dir / "hiqlite.db-shm"):
-        _remove_path(stale_file)
-
-    restore_dir = rauthy_dir / "restore"
-    restore_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
-    staged_snapshot = restore_dir / "hiqlite-backup.sqlite"
-    shutil.copy2(source, staged_snapshot)
-    os.chmod(staged_snapshot, 0o600)
-    _validate_rauthy_sqlite_integrity(staged_snapshot)
-    return staged_snapshot
-
-
-def _wait_for_rauthy_discovery(runtime: Runtime, *, timeout_seconds: float = 90.0) -> None:
-    """Wait until Rauthy serves healthy /auth/v1/health and OIDC discovery responses."""
-    port = _effective(runtime.values, "CB_RAUTHY_PORT").strip() or str(DEFAULT_RAUTHY_PORT)
-    bind = _effective(runtime.values, "CB_API_BIND").strip() or "127.0.0.1"
-    deadline = time.monotonic() + timeout_seconds
-    last_error = "not started"
-    while time.monotonic() < deadline:
-        for base in (f"http://{bind}:{port}", "http://127.0.0.1:8080"):
-            try:
-                import urllib.request
-
-                with urllib.request.urlopen(f"{base}/auth/v1/health", timeout=2.0) as health:
-                    if health.status != 200:
-                        continue
-                with urllib.request.urlopen(f"{base}/auth/v1/.well-known/openid-configuration", timeout=2.0) as disc:
-                    if disc.status == 200:
-                        data = json.loads(disc.read().decode("utf-8"))
-                        if data.get("issuer") and data.get("jwks_uri"):
-                            return
-            except Exception as exc:  # noqa: BLE001
-                last_error = f"{type(exc).__name__}: {exc}"
-        time.sleep(0.5)
-    raise ManuscriptError(f"Timed out waiting for Rauthy discovery after restore ({last_error}).")
-
-
-def _boot_rauthy_from_backup_and_wait(runtime: Runtime, staged_snapshot: Path, *, timeout_seconds: float = 90.0) -> None:
-    """Start Rauthy with HQL_BACKUP_RESTORE against the staged snapshot and wait for healthy discovery."""
-    restore_name = f"{runtime.project}-rauthy-restore"
-    env_override = runtime.compose_environment()
-    container_restore_uri = f"file:/app/data/restore/{staged_snapshot.name}"
-    env_override["HQL_BACKUP_RESTORE"] = container_restore_uri
-    run_command(("docker", "rm", "-f", restore_name), cwd=runtime.layout.root, capture=True, check=False)
-    argv = runtime.compose_argv(
-        "run",
-        "-d",
-        "--rm",
-        "--name",
-        restore_name,
-        "--service-ports",
-        "-e",
-        f"HQL_BACKUP_RESTORE={container_restore_uri}",
-        "rauthy",
-    )
-    run_command(argv, cwd=runtime.layout.root, env=env_override, capture=True, check=True)
-    try:
-        _wait_for_rauthy_discovery(runtime, timeout_seconds=timeout_seconds)
-    finally:
-        run_command(("docker", "rm", "-f", restore_name), cwd=runtime.layout.root, capture=True, check=False)
-        _remove_path(staged_snapshot)
 
 
 def command_restore(
@@ -3633,6 +3137,9 @@ def command_restore(
                     f"Backup project does not match current project: "
                     f"{manifest.get('project')!r} != {runtime.project!r}"
                 )
+            raw_manifest_components = manifest.get("components")
+            if manifest.get("rauthy") is not None or (isinstance(raw_manifest_components, list) and "rauthy" in raw_manifest_components):
+                print("cb-manuscript: Notice: ignoring legacy Rauthy component in backup archive; `claire migrate` will converge auth state.")
             components = _restore_components(raw_components, manifest)
             database = manifest.get("database")
             if "data" in components:
@@ -3696,9 +3203,6 @@ def command_restore(
                 if "data" in components:
                     _migrate(runtime)
                     _validate_sqlite_database(storage.database)
-                    staged_rauthy = _restore_rauthy_hiqlite(materialized, manifest, storage)
-                    if staged_rauthy is not None and runtime.rauthy_enabled:
-                        _boot_rauthy_from_backup_and_wait(runtime, staged_rauthy)
                 _write_restore_journal(runtime, manifest, swaps, "validated")
 
                 resume_attempted = True
@@ -3768,11 +3272,10 @@ def command_restore(
     return 0
 
 
-def _migrate(runtime: Runtime, *, admin_email: str | None = None) -> None:
+def _migrate(runtime: Runtime) -> None:
     # The directories come before the migration: the entrypoint of the migration container sets the owner of the data tree to CB_UID:CB_GID. A restore replaces the data tree, and a backup does not contain these directories.
     _prepare_federation_mounts(runtime)
     _prepare_log_mounts(runtime)
-    _prepare_rauthy_mounts(runtime, admin_email=admin_email)
     run_compose(
         runtime,
         (
@@ -3810,12 +3313,12 @@ def _activate_and_check(runtime: Runtime) -> None:
     )
 
 
-def _transition(runtime: Runtime, *, admin_email: str | None = None) -> None:
+def _transition(runtime: Runtime) -> None:
     project_stopped = _stop_current_project(runtime)
     legacy_stopped: list[str] = []
     try:
         legacy_stopped = stop_legacy_containers(runtime.layout)
-        _migrate(runtime, admin_email=admin_email)
+        _migrate(runtime)
     except BaseException:
         # No replacement has occurred yet: resume exactly what was running.
         _resume_after_failed_transition(
@@ -3837,172 +3340,45 @@ def _transition(runtime: Runtime, *, admin_email: str | None = None) -> None:
         raise
 
 
-def _normalize_url_with_scheme(raw: str, *, dev: bool) -> str:
-    cleaned = raw.strip().rstrip("/")
-    if not cleaned:
-        return ""
-    if "://" not in cleaned:
-        scheme = "http" if dev else "https"
-        cleaned = f"{scheme}://{cleaned}"
-    return cleaned.rstrip("/")
-
-
 def _default_public_url(runtime: Runtime) -> str:
     authority = _normalized_claire_authority(runtime.values, dev=runtime.dev)
     scheme = "http" if runtime.dev else "https"
     return f"{scheme}://{authority}"
 
 
-def _active_env_target(runtime: Runtime) -> Path:
-    if runtime.dev and runtime.layout.dev_env.is_file():
-        return runtime.layout.dev_env
-    return runtime.layout.env
-
-
-def _parse_claire_json_output(stdout: str, *, context: str) -> dict[str, Any]:
-    text = stdout.strip()
-    if not text:
-        return {}
-    try:
-        parsed = json.loads(text)
-    except ValueError:
-        last_obj = next((line.strip() for line in reversed(text.splitlines()) if line.strip().startswith("{")), "")
-        if not last_obj:
-            raise ManuscriptError(f"Expected JSON output from claire {context}, got: {text[:300]}")
-        try:
-            parsed = json.loads(last_obj)
-        except ValueError as exc:
-            raise ManuscriptError(f"Invalid JSON output from claire {context}: {exc}") from exc
-    if not isinstance(parsed, dict):
-        raise ManuscriptError(f"Unexpected JSON payload from claire {context}.")
-    data = parsed.get("data")
-    if isinstance(data, dict):
-        return data
-    return parsed
-
-
-def _extract_claire_error(stdout: str, stderr: str) -> str:
-    text = stdout.strip()
-    if text:
-        try:
-            parsed = json.loads(text)
-            if isinstance(parsed, dict) and parsed.get("error"):
-                return str(parsed["error"])
-        except ValueError:
-            pass
-    return (stderr or stdout).strip() or "unknown error"
-
-
-def _inspect_internal_auth_status(runtime: Runtime) -> dict[str, Any]:
-    result = run_compose(
-        runtime,
-        ("run", "--rm", "--no-deps", "api", "claire", "internal-auth-status", "--json"),
-        capture=True,
-        check=False,
+def _retired_rauthy_env_keys(values: Mapping[str, str]) -> list[str]:
+    return sorted(
+        key
+        for key in values
+        if key in RETIRED_RAUTHY_ENV_EXACT or key.startswith(RETIRED_RAUTHY_ENV_PREFIXES)
     )
-    if result.returncode != 0:
-        raise ManuscriptError(
-            f"internal-auth-status failed: {_extract_claire_error(result.stdout, result.stderr)}",
-            exit_code=result.returncode or 1,
+
+
+def _notice_retired_rauthy_env(runtime: Runtime) -> None:
+    retired = _retired_rauthy_env_keys(runtime.values)
+    if retired:
+        print(
+            "cb-manuscript: Notice: ignoring retired Rauthy/OIDC-cutover variable(s) in env file "
+            f"(file left unchanged): {', '.join(retired)}"
         )
-    return _parse_claire_json_output(result.stdout, context="internal-auth-status")
 
 
-def _ensure_rauthy_running(runtime: Runtime, *, force_recreate: bool = False) -> None:
-    args = ("up", "-d", "--force-recreate", "--no-deps", "rauthy") if force_recreate else ("up", "-d", "--no-deps", "rauthy")
-    run_compose(runtime, args, check=False)
-
-
-def _rauthy_failure_diagnostics(runtime: Runtime) -> str:
-    ps_res = run_compose(runtime, ("ps", "rauthy"), capture=True, check=False)
-    logs_res = run_compose(runtime, ("logs", "--tail", "30", "rauthy"), capture=True, check=False)
-    parts: list[str] = []
-    ps_text = ((ps_res.stdout or "") + "\n" + (ps_res.stderr or "")).strip()
-    if ps_text:
-        parts.append(f"rauthy status:\n{ps_text}")
-    logs_text = ((logs_res.stdout or "") + "\n" + (logs_res.stderr or "")).strip()
-    if logs_text:
-        tail = "\n".join(logs_text.splitlines()[-20:])
-        parts.append(f"rauthy logs (tail):\n{tail}")
-    parts.append("Inspect with: ./cb-manuscript status && ./cb-manuscript logs --tail 50 rauthy")
-    return "\n" + "\n".join(parts)
-
-
-def _recreate_api_service(runtime: Runtime) -> None:
-    run_compose(
-        runtime,
-        (
-            "up",
-            "-d",
-            "--force-recreate",
-            "--no-deps",
-            "--wait",
-            "--wait-timeout",
-            str(runtime.wait_timeout),
-            "api",
-        ),
-    )
-
-
-def _resolve_install_admin_inputs(
-    *,
-    admin_username: str,
-    admin_email: str,
-    admin_display_name: str,
-    input_func: Callable[[str], str] | None = None,
-) -> tuple[str, str, str]:
-    username = admin_username.strip()
-    email = admin_email.strip()
-    display_name = admin_display_name.strip()
-
-    if not username or not email:
-        if not _is_interactive_stdin():
-            raise ManuscriptError(
-                "Initial admin setup requires --admin-username and --admin-email in non-interactive mode."
-            )
-        _input = input_func or input
-        while not username:
-            username = _input("Admin username: ").strip()
-        while not email or "@" not in email:
-            email = _input("Admin email: ").strip()
-        if not display_name:
-            display_name = _input(f"Admin display name [{username}]: ").strip() or username
-    elif not display_name and _is_interactive_stdin() and input_func is not None:
-        display_name = input_func(f"Admin display name [{username}]: ").strip() or username
-
-    if not display_name:
-        display_name = username
-    return username, email, display_name
-
-
-def _print_install_summary(runtime: Runtime, *, public_url: str, boot: Mapping[str, Any]) -> None:
-    scheme = "http" if runtime.dev else "https"
-    auth_url = f"{scheme}://{runtime.rauthy_pub_url}"
+def _print_install_summary(runtime: Runtime, *, public_url: str) -> None:
     bind = _effective(runtime.values, "CB_API_BIND").strip() or "127.0.0.1"
     port = _parse_port(runtime.values)
     cf_only = _truthy_flag(_effective(runtime.values, "CLAIRE_CLOUDFLARE_IPS_ONLY"))
 
-    print("Initial admin bootstrap completed:")
-    print(f"  Web URL:       {public_url}")
-    print(f"  Auth URL:      {auth_url}")
-    print(f"  USERNAME:      {boot.get('admin_username') or ''}")
-    print(f"  Email:         {boot.get('admin_email') or ''}")
-    print(f"  Auto Password: {boot.get('admin_password') or ''}  (shown once; scrubbed from disk)")
+    print("Claire Bible services started:")
+    print(f"  Web URL:   {public_url}")
+    print(f"  Setup URL: {public_url}/setup")
     if not runtime.dev:
         print("External Reverse Proxy Checklist:")
-        print(f"  1. Forward both {runtime.edge_app_host} and {runtime.rauthy_pub_url} over HTTPS (443) to {bind}:{port} with Host preserved.")
-        print("  2. See ops/edge/rauthy_vhost.conf.example for the Rauthy vhost configuration.")
+        print(f"  1. Forward {runtime.edge_app_host} over HTTPS (443) to {bind}:{port} with Host preserved.")
         if cf_only:
-            print("  3. CLAIRE_CLOUDFLARE_IPS_ONLY=1 is enabled: ensure traffic arrives through Cloudflare or a private proxy IP.")
+            print("  2. CLAIRE_CLOUDFLARE_IPS_ONLY=1 is enabled: ensure traffic arrives through Cloudflare or a private proxy IP.")
 
 
-def command_install(
-    runtime: Runtime,
-    *,
-    admin_username: str = "",
-    admin_email: str = "",
-    admin_display_name: str = "",
-) -> int:
+def command_install(runtime: Runtime) -> int:
     with ServerLock(runtime):
         (Path.home() / ".local" / "bin").mkdir(parents=True, exist_ok=True)
         runtime.layout.certs.mkdir(parents=True, exist_ok=True)
@@ -4030,61 +3406,8 @@ def command_install(
             ("build",),
             build_revision=build_rev,
         )
-        _transition(runtime, admin_email=admin_email.strip() or None)
-
-        auth_status = _inspect_internal_auth_status(runtime)
-        if auth_status.get("setup_required") is True:
-            username, email, display_name = _resolve_install_admin_inputs(
-                admin_username=admin_username,
-                admin_email=admin_email,
-                admin_display_name=admin_display_name,
-            )
-            public_url = _default_public_url(runtime)
-            boot_res = run_compose(
-                runtime,
-                (
-                    "run",
-                    "--rm",
-                    "--no-deps",
-                    "api",
-                    "claire",
-                    "internal-auth-bootstrap",
-                    "--rauthy-url",
-                    DEFAULT_RAUTHY_INTERNAL_URL,
-                    "--public-url",
-                    public_url,
-                    "--admin-username",
-                    username,
-                    "--admin-email",
-                    email,
-                    "--admin-display-name",
-                    display_name,
-                    "--scrub-secrets",
-                    "--json",
-                ),
-                capture=True,
-                check=False,
-            )
-            if boot_res.returncode != 0:
-                raise ManuscriptError(
-                    f"internal-auth-bootstrap failed: {_extract_claire_error(boot_res.stdout, boot_res.stderr)}{_rauthy_failure_diagnostics(runtime)}",
-                    exit_code=boot_res.returncode or 1,
-                )
-            boot = _parse_claire_json_output(boot_res.stdout, context="internal-auth-bootstrap")
-            issuer = str(boot.get("issuer") or "").strip()
-            env_updates = {"CLAIRE_AUTH_OIDC_ONLY": "1"}
-            if issuer:
-                env_updates["CLAIRE_OAUTH_ISSUER"] = issuer
-            _upsert_dotenv_values(_active_env_target(runtime), env_updates)
-            _recreate_api_service(runtime)
-            _print_install_summary(runtime, public_url=public_url, boot=boot)
-        elif auth_status.get("cutover_pending") is True:
-            print(
-                f"cb-manuscript: Existing accounts need OIDC cutover "
-                f"(missing_email={auth_status.get('missing_email_count', 0)}, unlinked={auth_status.get('unlinked_count', 0)}). "
-                "Run `./cb-manuscript auth-cutover` after ensuring the external reverse proxy forwards "
-                f"{runtime.rauthy_pub_url}."
-            )
+        _transition(runtime)
+        _print_install_summary(runtime, public_url=_default_public_url(runtime))
 
         _record_success(
             runtime,
@@ -4362,6 +3685,7 @@ def command_update(runtime: Runtime, *, no_fetch: bool, wait_ingest: bool = Fals
 
         _sync_environment_files_and_report(runtime.layout)
         runtime = load_runtime(runtime.layout, legacy_dev=runtime.dev)
+        _notice_retired_rauthy_env(runtime)
         config_preflight(runtime)
 
         # Existing containers continue serving throughout fetch and build.
@@ -4375,14 +3699,6 @@ def command_update(runtime: Runtime, *, no_fetch: bool, wait_ingest: bool = Fals
         )
         _guard_active_ingests_before_restart(runtime, wait_ingest=wait_ingest, wait_ingest_timeout=wait_ingest_timeout, force_restart=force_restart, yes=yes)
         _transition(runtime)
-        auth_status = _inspect_internal_auth_status(runtime)
-        if auth_status.get("cutover_pending") is True:
-            missing_cnt = auth_status.get("missing_email_count", 0)
-            unlinked_cnt = auth_status.get("unlinked_count", 0)
-            print("cb-manuscript: Auth cutover is pending for existing accounts:")
-            print(f"  - active_accounts={auth_status.get('active_accounts', 0)}, missing_email={missing_cnt}, unlinked={unlinked_cnt}")
-            print(f"  - Ensure your external reverse proxy forwards {runtime.rauthy_pub_url} to edge (see ops/edge/rauthy_vhost.conf.example).")
-            print("  - Run `./cb-manuscript auth-cutover` to auto-fill missing emails in <username>@<domain> handle format (editable later in /admin/accounts) and converge to CLAIRE_AUTH_OIDC_ONLY=1.")
         _record_success(
             runtime,
             action="update",
@@ -4404,31 +3720,6 @@ def _validate_trusted_proxies(raw: str) -> None:
             raise ManuscriptError(f"CLAIRE_TRUSTED_PROXIES has an invalid CIDR: {cidr!r}") from exc
 
 
-def _validate_oauth_issuer(raw: str, *, environment: str) -> None:
-    cleaned = raw.strip()
-    if not cleaned:
-        return
-    parsed = _split_url(cleaned, field="CLAIRE_OAUTH_ISSUER")
-    if environment == PRODUCTION and parsed.scheme != "https":
-        raise ManuscriptError("CLAIRE_OAUTH_ISSUER in production must use https://.")
-    if parsed.scheme not in {"http", "https"}:
-        raise ManuscriptError("CLAIRE_OAUTH_ISSUER must use http:// or https://.")
-
-
-def _validate_rauthy_host_separation(runtime: Runtime) -> None:
-    if runtime.dev:
-        return
-    rauthy_host = runtime.rauthy_pub_url.split(":", 1)[0].lower()
-    _validate_dns_hostname(rauthy_host, field="CB_RAUTHY_PUB_URL")
-    app_host = _app_hostname(runtime.values)
-    if rauthy_host == app_host:
-        raise ManuscriptError(f"Rauthy host ({rauthy_host}) must differ from CLAIRE_FQDN ({app_host}).")
-    for _role, host_key, _port_key in ROLE_HOST_SETTINGS:
-        role_host = _role_host_value(runtime.values, host_key)
-        if role_host and rauthy_host == role_host.split(":", 1)[0]:
-            raise ManuscriptError(f"Rauthy host ({rauthy_host}) must differ from {host_key} ({role_host}).")
-
-
 def command_preflight(runtime: Runtime) -> int:
     run_command(("docker", "--version"), cwd=runtime.layout.root)
     run_command(("docker", "compose", "version"), cwd=runtime.layout.root)
@@ -4444,14 +3735,12 @@ def command_preflight(runtime: Runtime) -> int:
             "Set your real domain in .env or run `./cb-manuscript init`."
         )
     _validate_trusted_proxies(runtime.values.get("CLAIRE_TRUSTED_PROXIES", ""))
-    _validate_oauth_issuer(runtime.values.get("CLAIRE_OAUTH_ISSUER", ""), environment=runtime.environment)
-    _validate_rauthy_host_separation(runtime)
+    _notice_retired_rauthy_env(runtime)
 
     print(f"root: {runtime.layout.root}")
     print(f"profile: {runtime.environment}")
     print(f"project: {runtime.project}")
     print(f"edge service: {'enabled' if runtime.edge_enabled else 'disabled'}")
-    print(f"rauthy host: {runtime.rauthy_pub_url}")
     role_hosts = ", ".join(
         f"{role}={runtime.values.get(host_key, '').strip() or '(unset)'}"
         for role, host_key, _port_key in ROLE_HOST_SETTINGS
@@ -4461,9 +3750,6 @@ def command_preflight(runtime: Runtime) -> int:
     if not raw_provider:
         raw_provider = _get_provider_from_providers_json(runtime)
     print(f"provider: {raw_provider or 'mock'}")
-    oidc_only = _truthy_flag(_effective(runtime.values, "CLAIRE_AUTH_OIDC_ONLY"))
-    issuer = _effective(runtime.values, "CLAIRE_OAUTH_ISSUER").strip() or "(unset)"
-    print(f"auth status: oidc_only={'enabled' if oidc_only else 'disabled'}, issuer={issuer}")
 
     print("preflight: OK")
     return 0
@@ -4551,300 +3837,6 @@ def _upsert_dotenv_values(path: Path, updates: Mapping[str, str]) -> None:
         if key not in seen:
             updated_lines.append(f"{key}={value}\n")
     _atomic_write(path, "".join(updated_lines), mode=0o600)
-
-
-def command_auth_bootstrap(
-    runtime: Runtime,
-    *,
-    rauthy_url: str = "",
-    public_url: str = "",
-    admin_username: str = "",
-    admin_email: str = "",
-    admin_display_name: str = "",
-    provider_id: str = "rauthy",
-    client_id: str = "claire",
-    display_name: str = "Rauthy",
-    admin_group: str = "claire-admins",
-    wait_seconds: int = 45,
-    rotate_secret: bool = False,
-    scrub_secrets: bool = False,
-    write_env: bool = False,
-) -> int:
-    _rauthy_dir, config_changed = _reconcile_and_prepare_rauthy_mounts(runtime, admin_email=admin_email.strip() or None)
-    if config_changed:
-        _ensure_rauthy_running(runtime, force_recreate=True)
-    resolved_rauthy_url = _normalize_url_with_scheme(rauthy_url, dev=runtime.dev) if rauthy_url.strip() else DEFAULT_RAUTHY_INTERNAL_URL
-    resolved_public_url = _normalize_url_with_scheme(public_url, dev=runtime.dev) if public_url.strip() else _default_public_url(runtime)
-
-    run_args = [
-        "run",
-        "--rm",
-        "--no-deps",
-        "api",
-        "claire",
-        "internal-auth-bootstrap",
-        "--rauthy-url",
-        resolved_rauthy_url,
-        "--public-url",
-        resolved_public_url,
-        "--provider-id",
-        provider_id,
-        "--client-id",
-        client_id,
-        "--display-name",
-        display_name,
-        "--admin-group",
-        admin_group,
-        "--wait-seconds",
-        str(wait_seconds),
-        "--json",
-    ]
-    if admin_username.strip():
-        run_args.extend(["--admin-username", admin_username.strip()])
-    if admin_email.strip():
-        run_args.extend(["--admin-email", admin_email.strip()])
-    if admin_display_name.strip():
-        run_args.extend(["--admin-display-name", admin_display_name.strip()])
-    if rotate_secret:
-        run_args.append("--rotate-secret")
-    if scrub_secrets:
-        run_args.append("--scrub-secrets")
-
-    result = run_compose(runtime, tuple(run_args), capture=True, check=False)
-    if result.returncode != 0:
-        raise ManuscriptError(
-            f"internal-auth-bootstrap failed: {_extract_claire_error(result.stdout, result.stderr)}{_rauthy_failure_diagnostics(runtime)}",
-            exit_code=result.returncode or 1,
-        )
-    summary = _parse_claire_json_output(result.stdout, context="internal-auth-bootstrap")
-    issuer = str(summary.get("issuer") or "").strip()
-    if write_env:
-        env_target = _active_env_target(runtime)
-        updates = {
-            "CLAIRE_AUTH_OIDC_ONLY": "1",
-            "CLAIRE_ADMIN_BOOTSTRAP_CLAIM": "groups",
-            "CLAIRE_ADMIN_BOOTSTRAP_GROUP": admin_group,
-        }
-        if issuer:
-            updates["CLAIRE_OAUTH_ISSUER"] = issuer
-        _upsert_dotenv_values(env_target, updates)
-        print(f"updated env: {env_target}")
-    print(f"auth-bootstrap ready: provider={summary.get('provider_id', provider_id)} client={summary.get('client_id', client_id)} issuer={issuer} admin_group={admin_group}")
-    if summary.get("admin_password"):
-        print(f"admin credentials: username={summary.get('admin_username') or ''} email={summary.get('admin_email') or ''} password={summary['admin_password']}")
-    return 0
-
-
-def _expected_public_rauthy_issuer(runtime: Runtime) -> str:
-    scheme = "http" if runtime.dev else "https"
-    return f"{scheme}://{runtime.rauthy_pub_url.rstrip('/')}/auth/v1"
-
-
-def _verify_public_oidc_discovery(issuer: str, *, timeout: float = 8.0) -> None:
-    """Confirm that the public Rauthy OIDC discovery endpoint responds before OIDC-only convergence."""
-    clean_issuer = issuer.strip().rstrip("/")
-    discovery_url = f"{clean_issuer}/.well-known/openid-configuration"
-    req = urllib.request.Request(discovery_url, headers={"Accept": "application/json"})
-    try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            status = getattr(resp, "status", None)
-            if status is None:
-                status = resp.getcode()
-            if status != 200:
-                raise ManuscriptError(
-                    f"Public OIDC discovery returned HTTP {status} at {discovery_url}. CLAIRE_AUTH_OIDC_ONLY was left unchanged so local password login remains active."
-                )
-            raw = resp.read().decode("utf-8", errors="replace")
-        data = json.loads(raw)
-    except ManuscriptError:
-        raise
-    except (urllib.error.URLError, OSError, TimeoutError, ValueError) as exc:
-        raise ManuscriptError(
-            f"Public OIDC discovery is unreachable at {discovery_url}: {exc}. CLAIRE_AUTH_OIDC_ONLY was left unchanged to prevent admin lockout. Configure DNS (A/CNAME) and external HTTPS reverse proxy forwarding for {urlsplit(clean_issuer).netloc}:443 -> edge (see ops/edge/rauthy_vhost.conf.example), verify with `curl -fsS {discovery_url}`, then re-run `./cb-manuscript auth-cutover`."
-        ) from exc
-
-    if not isinstance(data, Mapping):
-        raise ManuscriptError(f"Public OIDC discovery at {discovery_url} did not return a JSON object. CLAIRE_AUTH_OIDC_ONLY was left unchanged.")
-    doc_issuer = str(data.get("issuer") or "").strip().rstrip("/")
-    if doc_issuer != clean_issuer:
-        raise ManuscriptError(
-            f"Public OIDC discovery issuer mismatch at {discovery_url}: expected {clean_issuer!r}, got {doc_issuer!r}. CLAIRE_AUTH_OIDC_ONLY was left unchanged."
-        )
-    if not str(data.get("authorization_endpoint") or "").strip():
-        raise ManuscriptError(f"Public OIDC discovery at {discovery_url} is missing authorization_endpoint. CLAIRE_AUTH_OIDC_ONLY was left unchanged.")
-
-
-def command_auth_cutover(
-    runtime: Runtime,
-    *,
-    rauthy_url: str = "",
-    public_url: str = "",
-    admin_email: str = "",
-    emails_json: str = "",
-    provider_id: str = "rauthy",
-    client_id: str = "claire",
-    display_name: str = "Rauthy",
-    admin_group: str = "claire-admins",
-    wait_seconds: int = 45,
-    rotate_secret: bool = False,
-    dry_run: bool = False,
-    skip_public_check: bool = False,
-) -> int:
-    emails_path: Path | None = None
-    if emails_json.strip():
-        emails_path = Path(emails_json).expanduser().resolve()
-        if not emails_path.is_file():
-            raise ManuscriptError(f"Emails JSON file not found: {emails_path}")
-        try:
-            loaded = json.loads(emails_path.read_text(encoding="utf-8"))
-        except (OSError, ValueError) as exc:
-            raise ManuscriptError(f"Invalid JSON in {emails_path}: {exc}") from exc
-        if not isinstance(loaded, dict):
-            raise ManuscriptError(f"Emails JSON must be an object mapping username -> email: {emails_path}")
-
-    _rauthy_dir, config_changed = _reconcile_and_prepare_rauthy_mounts(runtime, admin_email=admin_email.strip() or None)
-    if config_changed:
-        _ensure_rauthy_running(runtime, force_recreate=True)
-    expected_public_issuer = _expected_public_rauthy_issuer(runtime)
-    if not skip_public_check:
-        if dry_run:
-            try:
-                _verify_public_oidc_discovery(expected_public_issuer)
-            except ManuscriptError as exc:
-                print(f"auth-cutover dry-run warning: {exc}", file=sys.stderr)
-        else:
-            _verify_public_oidc_discovery(expected_public_issuer)
-    resolved_rauthy_url = _normalize_url_with_scheme(rauthy_url, dev=runtime.dev) if rauthy_url.strip() else DEFAULT_RAUTHY_INTERNAL_URL
-    resolved_public_url = _normalize_url_with_scheme(public_url, dev=runtime.dev) if public_url.strip() else _default_public_url(runtime)
-
-    run_args = ["run", "--rm", "--no-deps"]
-    if emails_path is not None:
-        run_args.extend(["-v", f"{emails_path}:/tmp/cb-cutover-emails.json:ro"])
-    run_args.extend(
-        [
-            "api",
-            "claire",
-            "internal-auth-cutover",
-            "--rauthy-url",
-            resolved_rauthy_url,
-            "--public-url",
-            resolved_public_url,
-            "--provider-id",
-            provider_id,
-            "--client-id",
-            client_id,
-            "--display-name",
-            display_name,
-            "--admin-group",
-            admin_group,
-            "--wait-seconds",
-            str(wait_seconds),
-            "--json",
-        ]
-    )
-    if admin_email.strip():
-        run_args.extend(["--admin-email", admin_email.strip()])
-    if emails_path is not None:
-        run_args.extend(["--emails-json", "/tmp/cb-cutover-emails.json"])
-    if rotate_secret:
-        run_args.append("--rotate-secret")
-    if dry_run:
-        run_args.append("--dry-run")
-    else:
-        run_args.append("--scrub-secrets")
-
-    result = run_compose(runtime, tuple(run_args), capture=True, check=False)
-    payload: dict[str, Any] = {}
-    if result.stdout.strip():
-        try:
-            payload = _parse_claire_json_output(result.stdout, context="internal-auth-cutover")
-        except ManuscriptError:
-            payload = {}
-
-    if payload and payload.get("cutover_ready") is False:
-        pending = payload.get("pending_accounts") or []
-        print("auth-cutover blocked: accounts still require email or identity provisioning:", file=sys.stderr)
-        for item in pending:
-            if isinstance(item, Mapping):
-                print(f"  - {item.get('username') or item.get('account_id')}: {item.get('reason') or 'pending'}", file=sys.stderr)
-            else:
-                print(f"  - {item}", file=sys.stderr)
-        print("Check active account usernames or pass optional --admin-email / --emails-json overrides (editable later in /admin/accounts) and re-run `./cb-manuscript auth-cutover`.", file=sys.stderr)
-        return result.returncode or 1
-
-    if result.returncode != 0:
-        raise ManuscriptError(
-            f"internal-auth-cutover failed: {_extract_claire_error(result.stdout, result.stderr)}{_rauthy_failure_diagnostics(runtime)}",
-            exit_code=result.returncode or 1,
-        )
-
-    issuer = str(payload.get("issuer") or "").strip()
-    issued = payload.get("issued_credentials") or []
-    if dry_run:
-        print(f"auth-cutover dry-run: cutover_ready={payload.get('cutover_ready', True)} issuer={issuer}")
-        for item in payload.get("would_provision") or []:
-            if isinstance(item, Mapping):
-                note = " (derived from handle)" if item.get("derived_from_handle") else ""
-                print(f"  - would provision username={item.get('username') or ''} email={item.get('email') or ''}{note}")
-        return 0
-
-    if payload.get("cutover_ready") is not True:
-        raise ManuscriptError("internal-auth-cutover did not confirm cutover_ready=true.")
-
-    if not skip_public_check and issuer and issuer.rstrip("/") != expected_public_issuer.rstrip("/"):
-        _verify_public_oidc_discovery(issuer)
-
-    env_updates = {"CLAIRE_AUTH_OIDC_ONLY": "1"}
-    if issuer:
-        env_updates["CLAIRE_OAUTH_ISSUER"] = issuer
-    env_target = _active_env_target(runtime)
-    _upsert_dotenv_values(env_target, env_updates)
-    _recreate_api_service(runtime)
-
-    print(f"auth-cutover complete: CLAIRE_AUTH_OIDC_ONLY=1 issuer={issuer} env={env_target}")
-    if issued:
-        print("Issued Rauthy credentials (shown once; store securely and distribute to users):")
-        for cred in issued:
-            if isinstance(cred, Mapping):
-                print(f"  - username={cred.get('username') or ''} email={cred.get('email') or ''} password={cred.get('password') or ''}")
-    return 0
-
-
-def command_auth_sync(
-    runtime: Runtime,
-    *,
-    rauthy_url: str = "",
-    client_id: str = "claire",
-    wait_seconds: int = 30,
-) -> int:
-    _rauthy_dir, config_changed = _reconcile_and_prepare_rauthy_mounts(runtime)
-    if config_changed:
-        _ensure_rauthy_running(runtime, force_recreate=True)
-    resolved_rauthy_url = _normalize_url_with_scheme(rauthy_url, dev=runtime.dev) if rauthy_url.strip() else DEFAULT_RAUTHY_INTERNAL_URL
-    run_args = (
-        "run",
-        "--rm",
-        "--no-deps",
-        "api",
-        "claire",
-        "internal-auth-sync",
-        "--rauthy-url",
-        resolved_rauthy_url,
-        "--client-id",
-        client_id,
-        "--wait-seconds",
-        str(wait_seconds),
-        "--json",
-    )
-    result = run_compose(runtime, run_args, capture=True, check=False)
-    if result.returncode != 0:
-        raise ManuscriptError(
-            f"internal-auth-sync failed: {_extract_claire_error(result.stdout, result.stderr)}{_rauthy_failure_diagnostics(runtime)}",
-            exit_code=result.returncode or 1,
-        )
-    summary = _parse_claire_json_output(result.stdout, context="internal-auth-sync")
-    print(f"auth-sync complete: client={summary.get('client_id', client_id)} issuer={summary.get('issuer', '')}")
-    return 0
 
 
 def command_clean(
@@ -5018,7 +4010,6 @@ def dispatch_passthrough(
     if command == "up":
         _prepare_federation_mounts(runtime)
         _prepare_log_mounts(runtime)
-        _prepare_rauthy_mounts(runtime)
         if args:
             compose_args = ("up", *args)
         else:
@@ -5105,7 +4096,7 @@ def build_parser() -> argparse.ArgumentParser:
             "Create .env and .env.dev environment files and initialize the data/ directory.\n\n"
             "Actions:\n"
             "  - Copy templates from .env.example and .env.dev.example (preserves existing files)\n"
-            "  - Configure domain, Rauthy subdomain, host bind IP, and Cloudflare IP filter\n"
+            "  - Configure domain, host bind IP, and Cloudflare IP filter\n"
             "  - Create data/ and certs/ directories"
         ),
         formatter_class=argparse.RawDescriptionHelpFormatter,
@@ -5118,7 +4109,6 @@ def build_parser() -> argparse.ArgumentParser:
     )
     init_cmd.add_argument("--fqdn", default=None, help="Public domain hostname (CLAIRE_FQDN).")
     init_cmd.add_argument("--site-domain", default=None, help="Registrable site domain (CLAIRE_SITE_DOMAIN).")
-    init_cmd.add_argument("--rauthy-subdomain", default=None, help="Rauthy subdomain or full FQDN (CB_RAUTHY_SUBDOMAIN, default: auth).")
     init_cmd.add_argument("--api-bind", default=None, help="Edge host IPv4 bind address (CB_API_BIND).")
     init_cmd.add_argument("--cloudflare-ips-only", nargs="?", const="1", default=None, help="Set CLAIRE_CLOUDFLARE_IPS_ONLY (1/0 or true/false).")
     init_cmd.add_argument("--non-interactive", action="store_true", help="Skip interactive TTY prompts.")
@@ -5132,8 +4122,8 @@ def build_parser() -> argparse.ArgumentParser:
             "Checks:\n"
             "  - Environment files (.env / .env.dev) existence and syntax\n"
             "  - CB_API_BIND (IPv4), CB_API_PORT, and CLAIRE_FQDN consistency (rejects placeholder in production)\n"
-            "  - Role hosts CLAIRE_USERCONTENT_FQDN / CLAIRE_MEDIA_FQDN and Rauthy host separation\n"
-            "  - CLAIRE_TRUSTED_PROXIES CIDRs and CLAIRE_OAUTH_ISSUER scheme\n"
+            "  - Role hosts CLAIRE_USERCONTENT_FQDN / CLAIRE_MEDIA_FQDN\n"
+            "  - CLAIRE_TRUSTED_PROXIES CIDRs\n"
             "  - Fedify sidecar host port CB_FEDIFY_PORT in development\n"
             "  - Edge service public authority in production (from CLAIRE_FQDN)\n"
             "  - Docker compose config syntax and legacy container conflicts\n"
@@ -5148,29 +4138,25 @@ def build_parser() -> argparse.ArgumentParser:
     )
 
     # 3. install
-    install_cmd = subparsers.add_parser(
+    subparsers.add_parser(
         "install",
-        help="Build images, migrate database, start services, bootstrap admin, and verify health",
+        help="Build images, migrate database, start services, and verify health",
         description=(
-            "Execute initial installation, service startup, and initial CLI admin bootstrap pipeline.\n\n"
+            "Execute initial installation and service startup; finish admin setup through web /setup.\n\n"
             "Steps:\n"
             "  1. Pre-flight check (preflight)\n"
             "  2. Build Docker images (docker compose build)\n"
             "  3. Migrate database (claire migrate)\n"
             "  4. Start Compose service stack (up -d --wait)\n"
-            "  5. API healthcheck (health)\n"
-            "  6. Bootstrap initial admin & Rauthy OIDC when setup is required"
+            "  5. API healthcheck (health)"
         ),
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog=(
             "Examples:\n"
-            "  ./cb-manuscript install --admin-username admin --admin-email admin@example.org\n"
+            "  ./cb-manuscript install       # Initial production install and start\n"
             "  ./cb-manuscript dev install   # Initial development install and start"
         ),
     )
-    install_cmd.add_argument("--admin-username", default="", help="Initial admin username for fresh install bootstrap.")
-    install_cmd.add_argument("--admin-email", default="", help="Initial admin email for fresh install bootstrap.")
-    install_cmd.add_argument("--admin-display-name", default="", help="Initial admin display name for fresh install bootstrap.")
 
     # 4. update
     update = subparsers.add_parser(
@@ -5552,55 +4538,6 @@ def build_parser() -> argparse.ArgumentParser:
         help="Run cb-manuscript update on remote host",
         description="Connect to SSH remote host and perform update.",
     )
-
-    # 18. auth-bootstrap
-    auth_bootstrap = subparsers.add_parser(
-        "auth-bootstrap",
-        help="Provision Rauthy OIDC scopes, admin group, confidential client, and Claire IdP settings",
-        description="Idempotently configure Rauthy OIDC resources and save Claire IdP configuration and encrypted client secret via api container.",
-    )
-    auth_bootstrap.add_argument("--rauthy-url", default="", help="Base URL of Rauthy (defaults to internal http://rauthy:8080).")
-    auth_bootstrap.add_argument("--public-url", default="", help="Claire public origin (defaults to normalized CLAIRE_FQDN origin).")
-    auth_bootstrap.add_argument("--admin-username", default="", help="Admin username for fresh setup.")
-    auth_bootstrap.add_argument("--admin-email", default="", help="Admin email address.")
-    auth_bootstrap.add_argument("--admin-display-name", default="", help="Admin display name.")
-    auth_bootstrap.add_argument("--provider-id", default="rauthy", help="Claire IdP provider entry ID (default: rauthy).")
-    auth_bootstrap.add_argument("--client-id", default="claire", help="Rauthy OIDC client ID (default: claire).")
-    auth_bootstrap.add_argument("--display-name", default="Rauthy", help="Claire login button display name (default: Rauthy).")
-    auth_bootstrap.add_argument("--admin-group", default="claire-admins", help="Rauthy group for admin bootstrap (default: claire-admins).")
-    auth_bootstrap.add_argument("--wait-seconds", type=int, default=45, help="Seconds to wait for Rauthy OIDC discovery (default: 45).")
-    auth_bootstrap.add_argument("--rotate-secret", action="store_true", help="Rotate and overwrite the Rauthy client secret.")
-    auth_bootstrap.add_argument("--scrub-secrets", action="store_true", help="Scrub bootstrap plaintext passwords after completion.")
-    auth_bootstrap.add_argument("--write-env", action="store_true", help="Write CLAIRE_AUTH_OIDC_ONLY, CLAIRE_OAUTH_ISSUER, and admin bootstrap keys to the active env file.")
-
-    # 19. auth-cutover
-    auth_cutover = subparsers.add_parser(
-        "auth-cutover",
-        help="Converge an existing Claire server to OIDC-only mode with Rauthy",
-        description="Provision Rauthy users and OIDC client for existing accounts, verify zero pending accounts, scrub secrets, and set CLAIRE_AUTH_OIDC_ONLY=1.",
-    )
-    auth_cutover.add_argument("--rauthy-url", default="", help="Base URL of Rauthy (defaults to internal http://rauthy:8080).")
-    auth_cutover.add_argument("--public-url", default="", help="Claire public origin (defaults to normalized CLAIRE_FQDN origin).")
-    auth_cutover.add_argument("--admin-email", default="", help="Optional override email for the admin account (defaults to saved email or <username>@<domain>).")
-    auth_cutover.add_argument("--emails-json", default="", help="Optional path to JSON mapping username -> email overrides for active accounts.")
-    auth_cutover.add_argument("--provider-id", default="rauthy", help="Claire IdP provider entry ID (default: rauthy).")
-    auth_cutover.add_argument("--client-id", default="claire", help="Rauthy OIDC client ID (default: claire).")
-    auth_cutover.add_argument("--display-name", default="Rauthy", help="Claire login button display name (default: Rauthy).")
-    auth_cutover.add_argument("--admin-group", default="claire-admins", help="Rauthy group for admin bootstrap (default: claire-admins).")
-    auth_cutover.add_argument("--wait-seconds", type=int, default=45, help="Seconds to wait for Rauthy OIDC discovery (default: 45).")
-    auth_cutover.add_argument("--rotate-secret", action="store_true", help="Rotate and overwrite the Rauthy client secret.")
-    auth_cutover.add_argument("--dry-run", action="store_true", help="Preview cutover status without modifying Rauthy, env, or api.")
-    auth_cutover.add_argument("--skip-public-check", action="store_true", help="Skip verifying public OIDC discovery reachability before flipping CLAIRE_AUTH_OIDC_ONLY=1.")
-
-    # 20. auth-sync
-    auth_sync = subparsers.add_parser(
-        "auth-sync",
-        help="Sync Claire branding and password policy to Rauthy",
-        description="Idempotently apply Claire theme, logo, favicon, and the password policy of this server to a running Rauthy sidecar. The password policy is the policy that the server administrator saved on /admin/idp, or the first-deployment default when the server has no saved policy.",
-    )
-    auth_sync.add_argument("--rauthy-url", default="", help="Base URL of Rauthy (defaults to internal http://rauthy:8080).")
-    auth_sync.add_argument("--client-id", default="claire", help="Rauthy OIDC client ID (default: claire).")
-    auth_sync.add_argument("--wait-seconds", type=int, default=30, help="Seconds to wait for Rauthy discovery (default: 30).")
     return parser
 
 
@@ -5679,7 +4616,6 @@ def main(argv: Sequence[str] | None = None, *, root: Path | None = None) -> int:
                 dev=dev,
                 fqdn=parsed.fqdn,
                 site_domain=parsed.site_domain,
-                rauthy_subdomain=parsed.rauthy_subdomain,
                 api_bind=parsed.api_bind,
                 cloudflare_ips_only=parsed.cloudflare_ips_only,
                 non_interactive=parsed.non_interactive,
@@ -5691,12 +4627,7 @@ def main(argv: Sequence[str] | None = None, *, root: Path | None = None) -> int:
         if parsed.command == "preflight":
             return command_preflight(runtime)
         if parsed.command == "install":
-            return command_install(
-                runtime,
-                admin_username=parsed.admin_username,
-                admin_email=parsed.admin_email,
-                admin_display_name=parsed.admin_display_name,
-            )
+            return command_install(runtime)
         if parsed.command == "update":
             return command_update(runtime, no_fetch=parsed.no_fetch, wait_ingest=parsed.wait_ingest, wait_ingest_timeout=parsed.wait_ingest_timeout, force_restart=parsed.force_restart, yes=parsed.yes)
         if parsed.command == "backup":
@@ -5716,46 +4647,6 @@ def main(argv: Sequence[str] | None = None, *, root: Path | None = None) -> int:
             )
         if parsed.command == "health":
             return command_health(runtime)
-        if parsed.command == "auth-bootstrap":
-            return command_auth_bootstrap(
-                runtime,
-                rauthy_url=parsed.rauthy_url,
-                public_url=parsed.public_url,
-                admin_username=parsed.admin_username,
-                admin_email=parsed.admin_email,
-                admin_display_name=parsed.admin_display_name,
-                provider_id=parsed.provider_id,
-                client_id=parsed.client_id,
-                display_name=parsed.display_name,
-                admin_group=parsed.admin_group,
-                wait_seconds=parsed.wait_seconds,
-                rotate_secret=parsed.rotate_secret,
-                scrub_secrets=parsed.scrub_secrets,
-                write_env=parsed.write_env,
-            )
-        if parsed.command == "auth-cutover":
-            return command_auth_cutover(
-                runtime,
-                rauthy_url=parsed.rauthy_url,
-                public_url=parsed.public_url,
-                admin_email=parsed.admin_email,
-                emails_json=parsed.emails_json,
-                provider_id=parsed.provider_id,
-                client_id=parsed.client_id,
-                display_name=parsed.display_name,
-                admin_group=parsed.admin_group,
-                wait_seconds=parsed.wait_seconds,
-                rotate_secret=parsed.rotate_secret,
-                dry_run=parsed.dry_run,
-                skip_public_check=parsed.skip_public_check,
-            )
-        if parsed.command == "auth-sync":
-            return command_auth_sync(
-                runtime,
-                rauthy_url=parsed.rauthy_url,
-                client_id=parsed.client_id,
-                wait_seconds=parsed.wait_seconds,
-            )
         if parsed.command == "clean":
             with ServerLock(runtime):
                 return command_clean(

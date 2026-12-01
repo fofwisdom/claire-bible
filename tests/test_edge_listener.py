@@ -173,34 +173,16 @@ def test_edge_files_have_the_rules_of_the_reverse_proxy():
     assert "FROM nginx:1.30.7-alpine" in dockerfile
     assert 'NGINX_ENVSUBST_FILTER="^CLAIRE_EDGE_"' in dockerfile
 
-    rauthy_loc = (ROOT / "ops" / "edge" / "claire" / "rauthy_location.conf").read_text(encoding="utf-8")
-    assert "rauthy:8080" in rauthy_loc
-    assert "proxy_pass http://$claire_rauthy_upstream;" in rauthy_loc
-    assert "proxy_set_header Host $http_host;" in rauthy_loc
-    assert "proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;" in rauthy_loc
-    assert "proxy_set_header X-Forwarded-Proto https;" in rauthy_loc
-    for header in ("X-Session", "X-User-Id", "X-Account-Id", "X-Remote-User", "X-Forwarded-User"):
-        assert f'proxy_set_header {header} "";' in rauthy_loc
-    assert "proxy_buffering off;" in rauthy_loc
-    assert "proxy_no_cache 1;" in rauthy_loc
-
-    from claire.api.security import CLOUDFLARE_IPV4_CIDRS, CLOUDFLARE_IPV6_CIDRS
-
-    cf_conf = (ROOT / "ops" / "edge" / "claire" / "cloudflare_ips.conf").read_text(encoding="utf-8")
-    assert "geo $remote_addr $claire_cf_ip {" in cf_conf
-    for cidr in (*CLOUDFLARE_IPV4_CIDRS, *CLOUDFLARE_IPV6_CIDRS, "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "127.0.0.0/8", "::1/128", "fc00::/7", "fe80::/10"):
-        assert f"{cidr} 1;" in cf_conf
-
     edge_tmpl = (ROOT / "ops" / "edge" / "templates" / "edge.conf.template").read_text(encoding="utf-8")
-    assert "${CLAIRE_EDGE_AUTH_HOST}" in edge_tmpl
-    assert "${CLAIRE_EDGE_CF_ONLY}" in edge_tmpl
-    assert "include claire/cloudflare_ips.conf;" in edge_tmpl
-    assert "include claire/rauthy_location.conf;" in edge_tmpl
-    assert "return 403;" in edge_tmpl
-
-    rauthy_vhost = (ROOT / "ops" / "edge" / "rauthy_vhost.conf.example").read_text(encoding="utf-8")
-    assert "server_name auth.example.com;" in rauthy_vhost
-    assert "proxy_pass http://127.0.0.1:8765;" in rauthy_vhost
+    assert "${CLAIRE_EDGE_APP_HOST}" in edge_tmpl
+    assert "${CLAIRE_EDGE_AUTH_HOST}" not in edge_tmpl
+    assert "${CLAIRE_EDGE_CF_ONLY}" not in edge_tmpl
+    assert "cloudflare_ips.conf" not in edge_tmpl
+    assert "rauthy_location.conf" not in edge_tmpl
+    assert "include claire/routes.conf;" in edge_tmpl
+    assert not (ROOT / "ops" / "edge" / "claire" / "rauthy_location.conf").exists()
+    assert not (ROOT / "ops" / "edge" / "claire" / "cloudflare_ips.conf").exists()
+    assert not (ROOT / "ops" / "edge" / "rauthy_vhost.conf.example").exists()
 
 
 @pytest.mark.skipif(DOCKER is None, reason="docker is not installed")
@@ -229,14 +211,15 @@ def test_compose_model_of_the_edge_has_one_host_port_and_one_mount():
     assert edge["volumes"][1]["source"].endswith("/var/log/edge")
     assert edge["environment"]["TZ"] == "UTC"
     assert edge["tmpfs"] == ["/tmp"]
-    assert set(edge["environment"]) == {"TZ", "CLAIRE_EDGE_PORT", "CLAIRE_EDGE_APP_HOST", "CLAIRE_EDGE_AUTH_HOST", "CLAIRE_EDGE_CF_ONLY", "CLAIRE_EDGE_API_SOCKET", "CLAIRE_EDGE_FEDIFY", "CLAIRE_EDGE_RESOLVER"}
+    assert set(edge["environment"]) == {"TZ", "CLAIRE_EDGE_PORT", "CLAIRE_EDGE_APP_HOST", "CLAIRE_EDGE_API_SOCKET", "CLAIRE_EDGE_FEDIFY", "CLAIRE_EDGE_RESOLVER"}
     assert edge["environment"]["CLAIRE_EDGE_APP_HOST"] == "claire.example.com"
-    assert edge["environment"]["CLAIRE_EDGE_CF_ONLY"] == "0"
+    assert "rauthy" not in services
     assert "env_file" not in edge and edge["user"] == services["fedify"]["user"]
 
     # Development keeps direct host ports on api and fedify without starting edge.
     dev_services = model("--env-file", str(ROOT / ".env.dev.example"), "-f", str(ROOT / "docker-compose.yml"), "-f", str(ROOT / "docker-compose.dev.yml"), extra_env={"CB_DEV_ENV_FILE": ".env.dev.example"})
     assert "edge" not in dev_services
+    assert "rauthy" not in dev_services
     assert dev_services["api"]["environment"]["CLAIRE_EDGE_LISTENER"] == "0"
     assert len(dev_services["api"]["ports"]) >= 2 and len(dev_services["fedify"]["ports"]) == 1
 
