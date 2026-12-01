@@ -193,6 +193,91 @@ def test_verify_rolls_back_a_move_that_makes_a_new_case(conn: sqlite3.Connection
     assert store.excluded_norms(conn, 0, broadcom.id) == set()
 
 
+def test_verify_restores_a_hand_added_alias_exactly(conn: sqlite3.Connection) -> None:
+    _doc, _ = _ingest_doc(conn, [{"name": "Broadcom", "type": "Org", "aliases": ["AVGO"]}])
+    broadcom = dbm.find_entities_by_norm(conn, "broadcom", kb_id=0)[0]
+    # A person added "VCF" by hand: no source gave it, thus the provenance rule of a rollback by a person would not add it again.
+    broadcom.aliases = ["AVGO", "VCF"]
+    dbm.upsert_entity(conn, broadcom)
+    vcf = _put(conn, "VMware Cloud Foundation", "Tool")
+    _put(conn, "VMware Cloud Director", "Tool", ["vcf"])
+    case_id = store.create_case(conn, kb_id=0, entity_id=broadcom.id, alias="VCF", norm_alias="vcf", alias_present=True, case_class="shared_alias", other_ids=[], detector_version="t")
+    assert case_id is not None
+    conn.commit()
+    res = ac.apply_case(conn, case_id, action="move", target_entity_id=vcf.id, actor=ACTOR, account_id=1)
+    assert res.status == "verify_failed"
+    assert _entity(conn, broadcom.id).aliases == ["AVGO", "VCF"] and _entity(conn, vcf.id).aliases == []
+    assert store.excluded_norms(conn, 0, broadcom.id) == set()
+    assert _action_row(conn, res.action_id)["rolled_back_by"] == "verify"
+
+
+def test_verify_accepts_a_move_when_the_target_already_shares_the_alias(conn: sqlite3.Connection) -> None:
+    broadcom = _put(conn, "Broadcom", "Org", ["VCF"])
+    vcf = _put(conn, "VMware Cloud Foundation", "Tool", ["VCF"])
+    _put(conn, "VMware Cloud Director", "Tool", ["VCF"])
+    case_id = ac.detect(conn, 0, [broadcom.id]).created[0]
+    assert _case_row(conn, case_id)["entity_id"] == broadcom.id
+    res = ac.apply_case(conn, case_id, action="move", target_entity_id=vcf.id, actor=ACTOR, account_id=1)
+    # The shared alias of the target with the third entity was there before the move: Verify does not count it.
+    assert res.status == "applied" and res.verify_problems == []
+    assert _entity(conn, broadcom.id).aliases == [] and _entity(conn, vcf.id).aliases == ["VCF"]
+
+
+def test_the_rollback_of_a_move_keeps_an_alias_that_a_later_source_gave_to_the_target(conn: sqlite3.Connection) -> None:
+    broadcom = _put(conn, "Broadcom", "Org", ["VCF"])
+    vcf = _put(conn, "VMware Cloud Foundation", "Tool")
+    case_id = store.create_case(conn, kb_id=0, entity_id=broadcom.id, alias="VCF", norm_alias="vcf", alias_present=True, case_class="version_alias", other_ids=[], detector_version="t")
+    assert case_id is not None
+    conn.commit()
+    res = ac.apply_case(conn, case_id, action="move", target_entity_id=vcf.id, actor=ACTOR, account_id=1)
+    assert res.status == "applied"
+    # A later document gives the target the same alias.
+    _ingest_doc(conn, [{"name": "VMware Cloud Foundation", "type": "Tool", "aliases": ["VCF"], "observations": ["a private cloud platform"]}])
+    assert _entity(conn, vcf.id).aliases == ["VCF"] and len(_entity(conn, vcf.id).sources) == 2
+    rb = ac.rollback_action(conn, res.action_id, by=ACTOR)
+    assert rb.restored and rb.reason == "restored" and rb.kept_added == [vcf.id]
+    assert _entity(conn, broadcom.id).aliases == ["VCF"] and _entity(conn, vcf.id).aliases == ["VCF"]
+
+
+def test_an_action_holds_the_write_lock_from_the_read_to_the_write(conn: sqlite3.Connection, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _put(conn, "VMware", "Org")
+    broadcom = _put(conn, "Broadcom", "Org", ["VMware"])
+    case_id = ac.detect(conn, 0, [broadcom.id]).created[0]
+    other = dbm.connect(tmp_path / "claire.db")
+    other.execute("PRAGMA busy_timeout=50")
+    blocked: list[str] = []
+    real_insert_action = store.insert_action
+
+    def insert_action(c: sqlite3.Connection, **kw):
+        # Another writer tries to change X after the action read X and before the action writes X.
+        try:
+            other.execute("UPDATE entities SET observations=? WHERE id=?", (json.dumps(["changed by another writer"]), broadcom.id))
+            other.commit()
+        except sqlite3.OperationalError as exc:
+            blocked.append(str(exc))
+            other.rollback()
+        return real_insert_action(c, **kw)
+
+    monkeypatch.setattr(ac.store, "insert_action", insert_action)
+    try:
+        res = ac.apply_case(conn, case_id, action="remove", actor=ACTOR, account_id=1)
+        assert res.status == "applied"
+        assert blocked and "locked" in blocked[0]
+        # After the commit, the other writer reads the new row and its change stays together with the action.
+        ent = dbm.get_entity(other, broadcom.id)
+        assert ent is not None and ent.aliases == []
+        ent.observations.append("a later observation")
+        dbm.upsert_entity(other, ent)
+    finally:
+        other.close()
+    final = _entity(conn, broadcom.id)
+    assert final.aliases == [] and "a later observation" in final.observations
+    with pytest.raises(RuntimeError):
+        conn.execute("UPDATE alias_correction_cases SET updated_at=updated_at")
+        ac.rollback_action(conn, res.action_id, by=ACTOR)
+    conn.rollback()
+
+
 def test_a_refused_alias_can_be_excluded_or_admitted(conn: sqlite3.Connection) -> None:
     _put(conn, "VMware", "Org")
     broadcom = _put(conn, "Broadcom", "Org")
@@ -270,9 +355,11 @@ def test_cli_scan_list_show_apply_rollback(conn: sqlite3.Connection, tmp_path: P
         assert out["status"] == "success", out
         return out["data"]
 
-    dry = run("scan", "--dry-run")
-    assert dry["knowledge_bases"][0]["suspects"]["name_collision"] == 1 and dry["knowledge_bases"][0]["cases_made"] == 0
-    scan = run("scan")
+    # scan without --record counts only (Section 12.3: no change).
+    count = run("scan")
+    assert count["record"] is False and count["knowledge_bases"][0]["suspects"]["name_collision"] == 1 and count["knowledge_bases"][0]["cases_made"] == 0
+    assert run("list") == []
+    scan = run("scan", "--record")
     assert scan["knowledge_bases"][0]["cases_made"] == 1
     cases = run("list", "--status", "open")
     assert len(cases) == 1 and cases[0]["entity_id"] == broadcom.id

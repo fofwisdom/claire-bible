@@ -2099,12 +2099,12 @@ def cmd_alias_correction(args) -> int:
             kb_ids = [int(theme.id)] if theme else [int(r[0]) for r in conn.execute("SELECT id FROM knowledge_bases ORDER BY id").fetchall()]
             report: list[dict[str, Any]] = []
             for kb_id in kb_ids:
-                res = ac.detect(conn, kb_id, make_cases=not args.dry_run)
+                res = ac.detect(conn, kb_id, make_cases=bool(args.record))
                 report.append({"kb_id": kb_id, "suspects": res.counts(), "cases_made": len(res.created), "skipped": res.skipped})
             if as_json:
-                print(_json.dumps({"dry_run": bool(args.dry_run), "knowledge_bases": report}, ensure_ascii=False, indent=2))
+                print(_json.dumps({"record": bool(args.record), "knowledge_bases": report}, ensure_ascii=False, indent=2))
                 return 0
-            print("Alias correction scan" + (" (dry run: no case is made)" if args.dry_run else "") + ". No model call. The graph does not change.")
+            print("Alias correction scan" + (" (new suspects are recorded as open cases)" if args.record else " (count only: no case is made)") + ". No model call. The graph does not change.")
             for r in report:
                 c = r["suspects"]
                 print(f"  knowledge base {r['kb_id']}: name_collision {c['name_collision']}, shared_alias {c['shared_alias']}, version_alias {c['version_alias']}; new cases {r['cases_made']}, skipped {r['skipped']}")
@@ -2180,13 +2180,16 @@ def cmd_alias_correction(args) -> int:
                 return _fail(f"Action {args.action_id} does not exist.")
             vstore, provider = _alias_correction_provider(s, conn, int(row["kb_id"]))
             rb = ac.rollback_action(conn, args.action_id, by=actor, vstore=vstore, provider=provider)
-            out = {"action_id": rb.action_id, "restored": rb.restored, "reason": rb.reason, "embedding_synced": rb.embedding_synced}
+            out = {"action_id": rb.action_id, "restored": rb.restored, "reason": rb.reason, "kept_added": rb.kept_added, "embedding_synced": rb.embedding_synced}
             if as_json:
                 print(_json.dumps(out, ensure_ascii=False, indent=2))
-            elif rb.reason == "no_source":
-                print(f"Action #{rb.action_id} is rolled back. The exclusion is removed. The alias is not added again, because no remaining source of the entity gave it.")
             else:
-                print(f"Action #{rb.action_id} is rolled back ({rb.reason}).")
+                if rb.reason == "no_source":
+                    print(f"Action #{rb.action_id} is rolled back. The exclusion is removed. The alias is not added again, because no remaining source of the entity gave it.")
+                else:
+                    print(f"Action #{rb.action_id} is rolled back ({rb.reason}).")
+                for eid in rb.kept_added:
+                    print(f"  The alias stays on entity {eid}, because a later source gave it or the source is not known.")
             return 0
 
         if action == "confirm":
@@ -6166,9 +6169,9 @@ def build_parser() -> argparse.ArgumentParser:
         description="Alias correction (ALIAS_CORRECTION_DESIGN.md): find aliases that can name a different thing (name collision, shared alias, version alias), show the cases, and apply, reject, roll back, or confirm an action. No command calls a model. The commands act as the administrator account.",
     )
     pac_sub = pac.add_subparsers(dest="ac_action", required=True)
-    pac_scan = pac_sub.add_parser("scan", help="run Detect and make open cases", description="Run Detect on each entity of the knowledge base and make an open case for each new suspect alias. Print the counts for each class. No model call; the graph does not change.")
+    pac_scan = pac_sub.add_parser("scan", help="run Detect and count the suspect aliases", description="Run Detect on each entity of the knowledge base and print the counts of the suspect aliases for each class. This makes no change. With --record, each new suspect alias becomes an open case. No model call; the graph does not change.")
     pac_scan.add_argument("-t", "--theme", default=None, help="target theme ID, sequence number, or label (default: all knowledge bases)")
-    pac_scan.add_argument("--dry-run", action="store_true", help="count the suspects only; make no case")
+    pac_scan.add_argument("--record", action="store_true", help="make an open case for each new suspect alias")
     pac_scan.add_argument("--json", action="store_true", help="output the counts in JSON format")
     pac_list = pac_sub.add_parser("list", help="show the cases, the newest first", description="Show the alias correction cases, the newest first.")
     pac_list.add_argument("-t", "--theme", default=None, help="target theme ID, sequence number, or label (default: all knowledge bases)")

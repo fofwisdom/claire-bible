@@ -112,6 +112,23 @@ def test_the_entity_delete_removes_its_exclusions_and_an_upsert_does_not(tmp_pat
     assert _case_row(conn, case_id)["status"] == "stale"
 
 
+def test_the_v63_step_replaces_an_old_form_of_the_delete_trigger_and_the_trigger_uses_the_index(tmp_path: Path) -> None:
+    path = tmp_path / "claire.db"
+    conn = _db(path)
+    # The first form of the trigger in a development database of v63: no kb_id condition.
+    conn.execute("DROP TRIGGER alias_correction_entity_deleted")
+    conn.execute("CREATE TRIGGER alias_correction_entity_deleted AFTER DELETE ON entities BEGIN DELETE FROM alias_exclusions WHERE entity_id = OLD.id; END")
+    conn.commit()
+    conn.close()
+    conn = _db(path)
+    sql = conn.execute("SELECT sql FROM sqlite_master WHERE type='trigger' AND name='alias_correction_entity_deleted'").fetchone()[0]
+    assert "kb_id = OLD.kb_id AND entity_id = OLD.id" in sql and "alias_correction_cases" in sql
+    # The condition of the trigger starts with kb_id: an index search, not a scan of all cases.
+    plan = " ".join(str(r[-1]) for r in conn.execute("EXPLAIN QUERY PLAN UPDATE alias_correction_cases SET status = 'stale' WHERE kb_id = 0 AND entity_id = 'x' AND (status IN ('open', 'asked', 'proposed') OR substr(status, 1, 13) = 'engine_error:')"))
+    assert "USING INDEX idx_alias_correction_cases_" in plan and "SCAN alias_correction_cases" not in plan
+    conn.close()
+
+
 def test_the_purge_of_a_knowledge_base_and_a_removed_account_remove_their_rows(tmp_path: Path) -> None:
     conn = _db(tmp_path / "claire.db")
     conn.execute("INSERT INTO knowledge_bases (id, seq, label, created_at, updated_at) VALUES (5, 5, 'kb5', 0, 0)")

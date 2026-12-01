@@ -1174,3 +1174,36 @@ def test_client_extraction_submit_after_refetch_clears_unsubmitted_stale_renditi
         assert federation_store.get_tombstone(post_conn, pub_before["academic"]) is not None
     finally:
         post_conn.close()
+
+
+def test_an_agent_commit_by_entity_id_keeps_the_alias_rules_of_the_resolver(tmp_path: Path) -> None:
+    """ALIAS_CORRECTION_DESIGN.md Sections 9.3 and 15: an excluded alias does not come back, and an alias that is the name of another entity is refused and becomes a case with alias_present=0."""
+    from claire.store import alias_correction as ac_store
+
+    world = _setup_world(tmp_path)
+    kb_id = world.alice_kb.id
+    conn = dbm.connect_existing(world.settings.db_file)
+    try:
+        dbm.upsert_entity(conn, Entity(id="ent_broadcom", type="Org", name="Broadcom", aliases=["AVGO Inc."], observations=["a chip vendor"], sources=["doc_prev"]), kb_id=kb_id)
+        dbm.upsert_entity(conn, Entity(id="ent_vmware", type="Org", name="VMware", observations=["a virtualization vendor"], sources=["doc_prev"]), kb_id=kb_id)
+        ac_store.add_exclusion(conn, kb_id=kb_id, entity_id="ent_broadcom", norm_alias="avgo", alias="AVGO", action_id=None)
+        conn.commit()
+        staged = ce.stage_source(conn, kb_id=kb_id, account_id=world.alice.id, url_or_text="Broadcom bought VMware.", title="Broadcom", settings=world.settings)
+        doc_id = staged["document_id"]
+        claim = ce.claim_staged_source(conn, kb_id=kb_id, account_id=world.alice.id, document_id=doc_id, client_id="antigravity")
+    finally:
+        conn.close()
+
+    payload = _valid_payload(entities=[{"name": "Broadcom", "type": "Org", "entity_id": "ent_broadcom", "aliases": ["AVGO", "VMware", "Broadcom Limited"], "observations": ["bought VMware"]}], relations=[])
+    res = ce.submit_client_extraction(world.settings.db_file, kb_id=kb_id, account_id=world.alice.id, document_id=doc_id, claim_token=claim["claim_token"], expected_content_hash=claim["content_hash"], payload=payload, kb_settings=world.settings, root_settings=world.settings)
+    assert res["ok"] is True and res["entities_linked"] == 1
+
+    check = dbm.connect_existing(world.settings.db_file, readonly=True)
+    try:
+        broadcom = dbm.get_entity(check, "ent_broadcom", kb_id=kb_id)
+        assert broadcom is not None and broadcom.aliases == ["AVGO Inc.", "Broadcom Limited"]
+        assert "bought VMware" in broadcom.observations
+        cases = ac_store.list_cases(check, kb_ids=[kb_id])
+        assert [(c["entity_id"], c["alias"], c["alias_present"], c["case_class"], c["other_ids"]) for c in cases] == [("ent_broadcom", "VMware", False, "name_collision", ["ent_vmware"])]
+    finally:
+        check.close()

@@ -346,7 +346,7 @@ erDiagram
 
 Existing parts (no change): `entities` (`aliases` as JSON), `documents` (`meta.resolution_log`), `extractions` (`raw_response`), `pair_review_items`, `pair_review_verdicts`, `server_settings`. `ALIAS` is a value in `entities.aliases`, not a table.
 
-New tables in the knowledge database (the next schema version). The decision record of the resolver stays in the document metadata (`DECISION_STREAM_AND_HEATMAP_MATRIX_DESIGN.md` decision 2); a correction acts on entities of many documents, thus it has its own tables, as the pair review (v38). Each table has `kb_id` with `ON DELETE CASCADE`.
+New tables in the knowledge database (the next schema version). The decision record of the resolver stays in the document metadata (`DECISION_STREAM_AND_HEATMAP_MATRIX_DESIGN.md` decision 2); a correction acts on entities of many documents, thus it has its own tables, as the pair review (v38). Each table with `kb_id` has `ON DELETE CASCADE` on it. `alias_correction_sweeps` has `kb_scope`, not `kb_id`: one sweep can cover all knowledge bases.
 
 | Table | Columns | Notes |
 | :--- | :--- | :--- |
@@ -354,7 +354,7 @@ New tables in the knowledge database (the next schema version). The decision rec
 | `alias_correction_queries` | `id`, `case_id`, `engine` (`gemini-decisions`), `model`, `status` (`ok`, `blocked:<reason>`, `error:<type>`), `answers` (JSON), `input_tokens`, `latency_ms`, `asked_at`, `sweep_id` | One row for each request. |
 | `alias_correction_verdicts` | `case_id`, `account_id`, `verdict` (`apply`, `reject`, `unsure`, `confirm`), `action`, `target_entity_id`, `note` (at most 500 characters), `created_at`, `updated_at` | One for each case and account. The data cleanup of a removed account removes its rows. |
 | `alias_correction_actions` | `id`, `case_id`, `kb_id`, `action` (`remove_alias`, `move_alias`), `entity_id`, `target_entity_id`, `alias`, `before` (JSON), `after` (JSON), `actor` (`account:<id>` or `engine:auto`), `applied_at`, `rolled_back_at`, `rolled_back_by` | The log. |
-| `alias_exclusions` | `kb_id`, `entity_id`, `norm_alias`, `alias`, `action_id`, `created_at`; primary key (`kb_id`, `entity_id`, `norm_alias`) | Foreign key to `entities` with `ON DELETE CASCADE`. |
+| `alias_exclusions` | `kb_id`, `entity_id`, `norm_alias`, `alias`, `action_id`, `created_at`; primary key (`kb_id`, `entity_id`, `norm_alias`) | No foreign key to `entities`: `upsert_entity` writes with `INSERT OR REPLACE`, and a cascading key would delete the exclusions at each upsert. An `AFTER DELETE ON entities` trigger removes the exclusions of the deleted entity and sets its open cases to `stale`. |
 | `alias_correction_sweeps` | `id`, `started_at`, `finished_at`, `trigger` (`schedule`, `admin`, `cli`), `kb_scope`, `cases_asked`, `requests`, `input_tokens`, `errors`, `auto_applied` | One row for each sweep; the card shows the last one. |
 
 Settings in `server_settings` (keys under `alias_correction.`): `sweep_enabled`, `sweep_interval_hours`, `t_same`, `t_keep`, `t_drop`, `t_c`, `role.remove`, `role.move`, `required_streak.remove`, `required_streak.move`, `run_cap.remove`, `run_cap.move`.

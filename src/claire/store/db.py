@@ -58,6 +58,12 @@ _LOCAL_SUPPORT_V12_COLUMNS = {
     ),
 }
 
+# v63: a foreign key from alias_exclusions to entities cannot cascade: upsert_entity writes with INSERT OR REPLACE, and the REPLACE delete fires a cascade. A delete trigger does not fire for a REPLACE (recursive_triggers is off), thus this trigger removes the exclusions only when an entity is deleted, and makes the open cases of the entity stale. The conditions start with kb_id, so that the indexes are used.
+ALIAS_CORRECTION_ENTITY_DELETED_TRIGGER = """CREATE TRIGGER IF NOT EXISTS alias_correction_entity_deleted AFTER DELETE ON entities BEGIN
+    DELETE FROM alias_exclusions WHERE kb_id = OLD.kb_id AND entity_id = OLD.id;
+    UPDATE alias_correction_cases SET status = 'stale', updated_at = (julianday('now') - 2440587.5) * 86400.0 WHERE kb_id = OLD.kb_id AND entity_id = OLD.id AND (status IN ('open', 'asked', 'proposed') OR substr(status, 1, 13) = 'engine_error:');
+END;"""
+
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS meta (
     key TEXT PRIMARY KEY,
@@ -506,11 +512,7 @@ CREATE TABLE IF NOT EXISTS alias_exclusions (
     PRIMARY KEY (kb_id, entity_id, norm_alias)
 );
 CREATE INDEX IF NOT EXISTS idx_alias_exclusions_entity ON alias_exclusions(entity_id);
--- A foreign key from alias_exclusions to entities cannot cascade: upsert_entity writes with INSERT OR REPLACE, and the REPLACE delete fires a cascade. A delete trigger does not fire for a REPLACE (recursive_triggers is off), thus this trigger removes the exclusions only when an entity is deleted, and makes the open cases of the entity stale.
-CREATE TRIGGER IF NOT EXISTS alias_correction_entity_deleted AFTER DELETE ON entities BEGIN
-    DELETE FROM alias_exclusions WHERE entity_id = OLD.id;
-    UPDATE alias_correction_cases SET status = 'stale', updated_at = (julianday('now') - 2440587.5) * 86400.0 WHERE entity_id = OLD.id AND (status IN ('open', 'asked', 'proposed') OR substr(status, 1, 13) = 'engine_error:');
-END;
+-- The entity delete trigger of the alias correction is made by the v63 step (_migrate_v63_alias_correction), so that a database with an older form of the trigger gets the current one.
 
 -- [주기 재확인] watch 대상 문서가 재크롤 시 '내용이 바뀌었을 때' 변경 '전' 원문을 시계열로
 -- 보존(데이터 보존 협약 — 벤치/순위처럼 변하는 콘텐츠의 추세를 살림). 그래프(엔티티)는
@@ -2538,8 +2540,22 @@ def _migrate_v62_log_retention_days(conn: sqlite3.Connection) -> None:
     )
 
 
+def _replace_alias_correction_trigger(conn: sqlite3.Connection) -> None:
+    """Drop and make the trigger ``alias_correction_entity_deleted`` again when its stored text is not the current text (a development database of v63 can have an older form). Make it when it is absent."""
+    if not _table_exists(conn, "entities"):
+        return
+    row = conn.execute("SELECT sql FROM sqlite_master WHERE type='trigger' AND name='alias_correction_entity_deleted'").fetchone()
+    # SQLite stores the text without "IF NOT EXISTS" and without the last semicolon.
+    wanted = " ".join(ALIAS_CORRECTION_ENTITY_DELETED_TRIGGER.replace("CREATE TRIGGER IF NOT EXISTS", "CREATE TRIGGER", 1).split()).rstrip(";")
+    if row is not None and " ".join(str(row[0] or "").split()).rstrip(";") == wanted:
+        return
+    conn.execute("DROP TRIGGER IF EXISTS alias_correction_entity_deleted")
+    conn.execute(ALIAS_CORRECTION_ENTITY_DELETED_TRIGGER)
+
+
 def _migrate_v63_alias_correction(conn: sqlite3.Connection) -> None:
-    """v63 (SCHEMA_VERSIONING.md "v63", ALIAS_CORRECTION_DESIGN.md Sections 11.3, 12.1, 15): the schema script makes the alias correction tables and the entity delete trigger. This step writes the initial server settings of the alias correction when a key is absent (``INSERT OR IGNORE``): sweep switch off, interval 24 hours, roles ``propose``, required streak 10. The thresholds and the run caps get no value. A stored value stays. Idempotent; it runs at each start."""
+    """v63 (SCHEMA_VERSIONING.md "v63", ALIAS_CORRECTION_DESIGN.md Sections 11.3, 12.1, 15): the schema script makes the alias correction tables. This step makes the entity delete trigger (it drops and makes it again when its stored text is different) and writes the initial server settings of the alias correction when a key is absent (``INSERT OR IGNORE``): sweep switch off, interval 24 hours, roles ``propose``, required streak 10. The thresholds and the run caps get no value. A stored value stays. Idempotent; it runs at each start."""
+    _replace_alias_correction_trigger(conn)
     if not _table_exists(conn, "server_settings"):
         return
     from .alias_correction import INITIAL_SETTINGS

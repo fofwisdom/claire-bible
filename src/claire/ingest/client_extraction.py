@@ -19,12 +19,12 @@ from typing import Any
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
 from ..accounts.provider_policy import ProviderBudgetExceeded, ProviderKeyRejected, ProviderNotAllowed, ProviderNotConfigured
-from ..extract.decision import attach_resolution_meta
+from ..extract.decision import REFUSED_ALIASES_KEY, ResolutionDecision, attach_resolution_meta
 from ..extract.frame import format_entity_frame
 from ..extract.prompts import PROMPT_VERSION, build_extraction_prompt_bundle, clean_plain_summary, is_corrupted_summary, is_preface_summary, remove_leading_original_link, sanitize_rendered_detail
 from ..extract.provider import UnavailableProvider, get_provider
 from ..extract.rendition_templates import ADDITIONAL_RENDITION_TEMPLATES, PRIMARY_RENDITION_TEMPLATE, rendition_template
-from ..extract.resolver import _call_provider_embed, is_type_compatible, passes_hard_invariants, resolve_or_create, sync_entity_space_embeddings
+from ..extract.resolver import _call_provider_embed, collision_other, is_type_compatible, passes_hard_invariants, resolve_or_create, sync_entity_space_embeddings
 from ..ingest.fetchers.base import FetchError, bound_fetch_settings
 from ..ingest.fetchers.textfile import MAX_STAGE_FILE_BYTES, fetch_file_bytes
 from ..ingest.normalize import content_hash as compute_content_hash
@@ -33,6 +33,7 @@ from ..ingest.router import fetch as default_fetch
 from ..ontology.base import Entity, Relation, new_id, normalize_name
 from ..core.ports import get_document_renderer
 from ..ontology.registry import PROVISIONAL_TYPE_PATTERN, classify_entity_type, classify_relation_type, export_ontology_spec, validate_relation
+from ..store import alias_correction as alias_store
 from ..store import db as dbm
 from ..store import document_renditions as renditions_store
 from ..store.telemetry import evaluate_summary_verdict
@@ -1275,8 +1276,22 @@ def _select_embed_provider(theme_svc: Any, root_settings: Any, *, root_provider:
     return svc_provider
 
 
-def _build_merged_referenced_entity(existing_ent: Entity, *, clean_name: str, clean_aliases: list[str], clean_obs: list[str], doc_id: str, provisional: bool) -> Entity:
-    merged_aliases = list(dict.fromkeys([*existing_ent.aliases, clean_name, *clean_aliases]))
+def _build_merged_referenced_entity(conn: sqlite3.Connection, existing_ent: Entity, *, kb_id: int, clean_name: str, clean_aliases: list[str], clean_obs: list[str], doc_id: str, provisional: bool) -> tuple[Entity, list[dict[str, str]]]:
+    """Merge the extraction into an entity that the agent named by ID. The alias rules are the rules of the resolver merge (ALIAS_CORRECTION_DESIGN.md Sections 9.3 and 15): an excluded alias is not added, and an alias that is the name of another entity of the knowledge base is refused. Return the entity and the refused aliases (``{"alias", "other_id"}``)."""
+    excluded = alias_store.excluded_norms(conn, kb_id, existing_ent.id)
+    merged_aliases = list(dict.fromkeys(existing_ent.aliases))
+    refused: list[dict[str, str]] = []
+    for a in dict.fromkeys([clean_name, *clean_aliases]):
+        if not a or a == existing_ent.name or a in merged_aliases:
+            continue
+        a_norm = normalize_name(a)
+        if a_norm in excluded:
+            continue
+        other = collision_other(conn, kb_id, a_norm, existing_ent.id)
+        if other is not None:
+            refused.append({"alias": a, "other_id": other})
+            continue
+        merged_aliases.append(a)
     if existing_ent.name in merged_aliases:
         merged_aliases.remove(existing_ent.name)
     merged_obs = list(dict.fromkeys([*existing_ent.observations, *clean_obs]))
@@ -1291,7 +1306,7 @@ def _build_merged_referenced_entity(existing_ent: Entity, *, clean_name: str, cl
         sources=merged_sources,
         provisional=existing_ent.provisional or provisional,
         created_at=existing_ent.created_at,
-    )
+    ), refused
 
 
 def _precompute_entity_embeddings(
@@ -1344,8 +1359,10 @@ def _precompute_entity_embeddings(
         clean_obs = [o.strip() for o in ee.observations if o.strip()]
         provisional = bool(ee.proposed_type and ee.proposed_type.strip())
         if ee.entity_id and ee.entity_id.strip() in ref_map:
-            preview_ent = _build_merged_referenced_entity(
+            preview_ent, _refused = _build_merged_referenced_entity(
+                conn,
                 ref_map[ee.entity_id.strip()],
+                kb_id=kb_id,
                 clean_name=clean_name,
                 clean_aliases=clean_aliases,
                 clean_obs=clean_obs,
@@ -1543,6 +1560,7 @@ def submit_client_extraction(
         entities_linked = 0
         res_decisions = []
         referenced_updated_ids: list[str] = []
+        alias_hook_decisions: list[ResolutionDecision] = []
         proposals_logged = 0
 
         for idx, ee in enumerate(validated.entities):
@@ -1555,8 +1573,10 @@ def submit_client_extraction(
             pre_primary, pre_target = precomputed_vectors.get(idx, (None, None))
             if ee.entity_id and ee.entity_id.strip() in referenced_for_upsert:
                 existing_ent = referenced_for_upsert[ee.entity_id.strip()]
-                updated_ent = _build_merged_referenced_entity(
+                updated_ent, refused_aliases = _build_merged_referenced_entity(
+                    atomic_conn,
                     existing_ent,
+                    kb_id=int(kb_id),
                     clean_name=clean_name,
                     clean_aliases=clean_aliases,
                     clean_obs=clean_obs,
@@ -1578,6 +1598,9 @@ def submit_client_extraction(
                 )
                 ent = updated_ent
                 referenced_updated_ids.append(ent.id)
+                if refused_aliases:
+                    # Only for Detect after the commit (a case with alias_present=0 for each refused alias); not in the resolution log.
+                    alias_hook_decisions.append(ResolutionDecision(entity=clean_name, stage="referenced_entity", decision="MERGE", target_entity_id=ent.id, reason="The agent named the entity by ID.", rollback_payload={REFUSED_ALIASES_KEY: refused_aliases}))
                 entities_linked += 1
             else:
                 def _cached_embed(_vec=pre_primary):
@@ -1745,7 +1768,7 @@ def submit_client_extraction(
         logger.warning("alias correction Detect after the commit of %s did not start: %s", doc_id, exc)
     else:
         try:
-            detect_alias_corrections_after_ingest(detect_conn, kb_id=int(kb_id), document_id=doc_id, decisions=res_decisions, extra_entity_ids=referenced_updated_ids)
+            detect_alias_corrections_after_ingest(detect_conn, kb_id=int(kb_id), document_id=doc_id, decisions=[*res_decisions, *alias_hook_decisions], extra_entity_ids=referenced_updated_ids)
         finally:
             detect_conn.close()
 
