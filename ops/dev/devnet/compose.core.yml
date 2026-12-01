@@ -5,6 +5,7 @@
 #   CB_DEVNET_IMAGE        The Claire image (it has openssl for the job certs and Python for access).
 #   CB_DEVNET_ACCESS_PORT  The loopback port on the host for the HTTP CONNECT proxy (for example 18443).
 #   CB_UID, CB_GID         The user of the host: the files of the run folder belong to it.
+# Each service runs in UTC (docs/design/TIME_AND_LOG_UNIFICATION_DESIGN.md Section 3.1): TZ is a fixed text.
 name: claire-devnet
 
 services:
@@ -13,6 +14,8 @@ services:
     user: "${CB_UID:?CB_UID is required}:${CB_GID:?CB_GID is required}"
     entrypoint: ["sh", "/devnet/certs.sh"]
     network_mode: none
+    environment:
+      TZ: "UTC"
     volumes:
       - "./certs.sh:/devnet/certs.sh:ro"
       - "${CB_DEVNET_RUN_DIR:?CB_DEVNET_RUN_DIR is required}/tls:/tls"
@@ -23,6 +26,8 @@ services:
       dockerfile: dns.Dockerfile
     image: claire-devnet-dns:1
     restart: unless-stopped
+    environment:
+      TZ: "UTC"
     # claire.test and each name below it: the gateway. Each other name: the resolver of Docker of this container (network claire-devnet-out).
     command: ["dnsmasq", "--keep-in-foreground", "--no-resolv", "--no-hosts", "--log-facility=-", "--server=127.0.0.11", "--local=/claire.test/", "--address=/claire.test/${CB_DEVNET_EDGE_PREFIX:?CB_DEVNET_EDGE_PREFIX is required}.2"]
     mem_limit: 64m
@@ -34,6 +39,8 @@ services:
   gateway:
     image: nginx:1.30.7-alpine
     restart: unless-stopped
+    environment:
+      TZ: "UTC"
     depends_on:
       certs:
         condition: service_completed_successfully
@@ -50,6 +57,8 @@ services:
     user: "${CB_UID:?CB_UID is required}:${CB_GID:?CB_GID is required}"
     restart: unless-stopped
     entrypoint: ["python", "/devnet/access_proxy.py"]
+    environment:
+      TZ: "UTC"
     dns:
       - "${CB_DEVNET_EDGE_PREFIX:?CB_DEVNET_EDGE_PREFIX is required}.3"
     ports:

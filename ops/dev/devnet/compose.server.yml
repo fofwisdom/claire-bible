@@ -4,7 +4,7 @@
 #   CB_DEVNET_SERVER       The server name (a or b): the alias {server}-edge of the edge service.
 #   CB_DEVNET_EDGE_PREFIX  The address prefix of the network claire-devnet-edge (the DNS is .3).
 #   CB_DEVNET_RUN_DIR      The run folder (.dev/devnet): tls/ca has the certificate of the private authority.
-# and the variables of docker-compose.yml: CB_PROJECT_NAME, CB_ENV_FILE, CB_DATA_DIR, CB_PLUGINS_DIR, CB_BIN_DIR, CB_CERTS_DIR, CB_IMAGE_TAG, CLAIRE_ENVIRONMENT, CB_API_BIND, CB_API_PORT, CB_EDGE_APP_HOST, CB_UID, CB_GID.
+# and the variables of docker-compose.yml: CB_PROJECT_NAME, CB_ENV_FILE, CB_DATA_DIR, CB_PLUGINS_DIR, CB_LOG_DIR, CB_BIN_DIR, CB_CERTS_DIR, CB_IMAGE_TAG, CLAIRE_ENVIRONMENT, CB_API_BIND, CB_API_PORT, CB_EDGE_APP_HOST, CB_UID, CB_GID.
 
 x-devnet-claire: &devnet-claire
   # The Claire services resolve the names below claire.test with the DNS of the network and reach the gateway on claire-devnet-edge; claire-devnet-out is their route to the internet.

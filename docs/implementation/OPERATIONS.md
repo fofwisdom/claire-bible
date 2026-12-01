@@ -22,7 +22,7 @@
 ./cb-manuscript down
 ./cb-manuscript restart
 ./cb-manuscript backup
-./cb-manuscript restore backups/cb-YYYYMMDD-HHMMSS --yes
+./cb-manuscript restore backups/cb-YYYYMMDDTHHMMSSZ --yes
 ./cb-manuscript status
 ./cb-manuscript logs -f api
 ./cb-manuscript health
@@ -49,9 +49,9 @@ CLAIRE_ENVIRONMENT=production ./cb-manuscript up
 
 ### 기존 env 파일 마이그레이션 및 자동 백필
 
-이 구조를 적용하기 전부터 `.env` 또는 `.env.dev`가 있더라도, `./cb-manuscript update` 또는 `./cb-manuscript install`, `./cb-manuscript init` 실행 시 누락된 신규 환경변수(예: `TZ`, `CB_RAUTHY_SUBDOMAIN` 등)가 `.env.example` / `.env.dev.example`로부터 자동으로 안전하게 백필된다 (원칙: [`PRINCIPLES.md`](../PRINCIPLES.md) E1–E3).
+이 구조를 적용하기 전부터 `.env` 또는 `.env.dev`가 있더라도, `./cb-manuscript update` 또는 `./cb-manuscript install`, `./cb-manuscript init` 실행 시 누락된 신규 환경변수(예: `CB_LOG_DIR`, `CB_RAUTHY_SUBDOMAIN` 등)가 `.env.example` / `.env.dev.example`로부터 자동으로 안전하게 백필된다 (원칙: [`PRINCIPLES.md`](../PRINCIPLES.md) E1–E3).
 
-이 과정은 기존 secret과 사용자가 설정한 값(예: 기존 서버의 `CLAIRE_AUTH_OIDC_ONLY`)을 절대 덮어쓰지 않으며, 누락된 selector를 `.env=production`, `.env.dev=development`로 보충하고 `TZ`는 호스트 `timedatectl` 타임존으로 자동 채운다. production `.env`에서는 `CLAIRE_FQDN`에 실제 외부 hostname(자리표시자 `claire.example.com` 금지)을 설정해야 `preflight`를 통과한다. CORS가 필요 없으면 `CLAIRE_CORS_ALLOWED_ORIGINS`는 생략하거나 빈 값으로 둔다.
+이 과정은 기존 secret과 사용자가 설정한 값(예: 기존 서버의 `CLAIRE_AUTH_OIDC_ONLY`)을 절대 덮어쓰지 않으며, 누락된 selector를 `.env=production`, `.env.dev=development`로 보충한다. The project has no time zone setting: `cb-manuscript` does not write `TZ`, and each container gets the fixed text `TZ: "UTC"` from the Compose files. An old `TZ=` line of an env file stays (principle E2), but it has no effect: `environment` of Compose has priority over `env_file` ([`TIME_AND_LOG_UNIFICATION_DESIGN.md`](../design/TIME_AND_LOG_UNIFICATION_DESIGN.md) Section 3.1). production `.env`에서는 `CLAIRE_FQDN`에 실제 외부 hostname(자리표시자 `claire.example.com` 금지)을 설정해야 `preflight`를 통과한다. CORS가 필요 없으면 `CLAIRE_CORS_ALLOWED_ORIGINS`는 생략하거나 빈 값으로 둔다.
 
 `CB_API_BIND`는 Docker host가 게시할 정확한 IPv4 주소다. `0.0.0.0`, multicast, hostname과 IPv6는 사전 검사에서 거부한다. loopback은 안전한 초기값으로 허용하지만 다른 LAN 호스트에서 접근하려면 실제 고정 LAN IPv4로 변경해야 한다.
 
@@ -64,11 +64,27 @@ Backfill and convergence details:
 
 - **[code]** `ops/cb_manuscript.py::sync_environment_files` runs for `.env` with `.env.example`, and for `.env.dev` with `.env.dev.example` (or `.env.example` when the dev template is missing). `init`, `install`, and `update` call it.
 - **[code]** `_sync_missing_env_keys` (`ops/cb_manuscript.py`) adds only keys that are not in the target file, copies the comment block above each key from the template, appends at the end of the file, and writes atomically with mode `0600`.
-- **[code]** After the backfill, `ops/cb_manuscript.py::_ensure_environment_selector` and `ops/cb_manuscript.py::_ensure_timezone` ensure `CLAIRE_ENVIRONMENT` and `TZ` without mutating user secrets or `CLAIRE_AUTH_OIDC_ONLY`.
+- **[code]** After the backfill, `ops/cb_manuscript.py::_ensure_environment_selector` ensures `CLAIRE_ENVIRONMENT` without mutating user secrets or `CLAIRE_AUTH_OIDC_ONLY`.
+- **[code]** `update` runs the backfill before its first Compose call, because the Compose files of a new revision can need a new key (`CB_LOG_DIR`).
 - **[code]** Always-on Rauthy & `auth` subdomain default: Rauthy (`ghcr.io/sebadob/rauthy:0.37.2`, embedded Hiqlite) runs unconditionally alongside `api`, `fedify`, and `edge` in both production and development (`CB_RAUTHY` on/off switch retired). `ops/cb_manuscript.py::_resolve_rauthy_pub_url` resolves `CB_RAUTHY_PUB_URL` or defaults to `<CB_RAUTHY_SUBDOMAIN>.<CLAIRE_SITE_DOMAIN>` (default `auth.<domain>`, falling back to `CLAIRE_FQDN` host when `CLAIRE_SITE_DOMAIN` is unset, or `<CB_RAUTHY_SUBDOMAIN>` verbatim when it contains `.`; dev uses `<CB_API_BIND>:<CB_RAUTHY_PORT>`).
-- **[code]** Idempotent mount preparation & zero-downtime upgrade (`ops/cb_manuscript.py::_prepare_rauthy_mounts`, `ops/cb_manuscript.py::command_update`, `ops/cb_manuscript.py::command_auth_cutover`): on fresh `install`, `_prepare_rauthy_mounts` seeds `data/auth/rauthy/config.toml` with the CLI-supplied admin email, runs `claire internal-auth-bootstrap --scrub-secrets --json`, scrubs `password_plain` and `admin_password`, and converges `.env` to `CLAIRE_AUTH_OIDC_ONLY=1`. On existing servers running `./cb-manuscript update`, `_prepare_rauthy_mounts` uses `bootstrap-pending@claire.invalid` when no real admin email exists yet, idempotently reconciles non-secret `config.toml` fields (`pub_url`, `scheme`, `rp_id`, `rp_origin`, `allowed_resources`, `allowed_scopes`, `proxy_mode`, `trusted_proxies`) while preserving `secrets.toml` and never re-adding scrubbed `password_plain`, and runs `claire internal-auth-status --json` to prompt `./cb-manuscript auth-cutover` when `cutover_pending` is true. During `auth-cutover`, `claire internal-auth-cutover` batch-populates missing active-account emails in ActivityPub handle format (`<username>@<public_host>`) by default unless overridden via optional `--admin-email` / `--emails-json` or disabled with `--no-auto-handle-emails`.
+- **[code]** Idempotent mount preparation & zero-downtime upgrade (`ops/cb_manuscript.py::_prepare_rauthy_mounts`, `ops/cb_manuscript.py::command_update`, `ops/cb_manuscript.py::command_auth_cutover`): on fresh `install`, `_prepare_rauthy_mounts` seeds `data/auth/rauthy/config.toml` with the CLI-supplied admin email, runs `claire internal-auth-bootstrap --scrub-secrets --json`, scrubs `password_plain` and `admin_password`, and converges `.env` to `CLAIRE_AUTH_OIDC_ONLY=1`. On existing servers running `./cb-manuscript update`, `_prepare_rauthy_mounts` uses `bootstrap-pending@claire.invalid` when no real admin email exists yet, idempotently reconciles non-secret `config.toml` fields (`pub_url`, `scheme`, `rp_id`, `rp_origin`, `allowed_resources`, `allowed_scopes`, `proxy_mode`, `trusted_proxies`, and `[email.tz_fmt] tz_fallback = 'UTC'`: the zone of the e-mail times of a Rauthy user without a time zone) while preserving `secrets.toml` and never re-adding scrubbed `password_plain`, and runs `claire internal-auth-status --json` to prompt `./cb-manuscript auth-cutover` when `cutover_pending` is true. During `auth-cutover`, `claire internal-auth-cutover` batch-populates missing active-account emails in ActivityPub handle format (`<username>@<public_host>`) by default unless overridden via optional `--admin-email` / `--emails-json` or disabled with `--no-auto-handle-emails`.
 
 `./cb-manuscript preflight`는 선택 환경의 Rauthy 호스트(`rauthy host`), 인증 상태, `CLAIRE_TRUSTED_PROXIES` CIDR, `CLAIRE_OAUTH_ISSUER` 스킴을 출력·검증한다.
+
+### Log directory (`CB_LOG_DIR`)
+
+All logs of the server are in one directory outside the data directory ([`TIME_AND_LOG_UNIFICATION_DESIGN.md`](../design/TIME_AND_LOG_UNIFICATION_DESIGN.md) Section 3.8). The env file gives the path: `CB_LOG_DIR=./var/log` in `.env.example`, `CB_LOG_DIR=./.dev/var/log` in `.env.dev.example`. The path has no default: without it, `cb-manuscript` stops and tells the operator to run `./cb-manuscript update`. `resolve_storage` resolves it with `CB_DATA_DIR` and `CB_PLUGINS_DIR`; it must not be the same as, or contain, or be in the data directory, the plugin folder, the backups directory, or the project plugin folder. Compose gets the absolute path.
+
+| Subdirectory | Writer | Mount |
+| :--- | :--- | :--- |
+| `claire/` | Python services | The Claire services (`bot`, `api`, `refresh`, `recover`, `expand`) mount the whole directory at `/app/logs` and get `CLAIRE_LOG_DIR=/app/logs`. |
+| `fedify/` | Fedify sidecar | `<log>/fedify` at `/logs`; the sidecar gets `CLAIRE_FEDIFY_LOG_FILE=/logs/fedify.log`. |
+| `edge/` | nginx | `<log>/edge` at `/logs`. `ops/edge/nginx.conf` has a second `error_log /logs/error.log warn;`. The edge image has `/docker-entrypoint.d/40-claire-edge-log-day.sh`: each 60 seconds it compares the UTC date, and after 00:00 UTC it renames `error.log` to `error.log.<YYYY-MM-DD>` and runs `nginx -s reopen` (the user of the services, no root rights). At the start it gives an `error.log` of an earlier day the date of its modification time. |
+| `rauthy/` | Rauthy | `<log>/rauthy` at `/app/logs`. Rauthy 0.37.2 writes its log to the standard output only (the key `log_file` starts in Rauthy 0.38.0, and 0.37.2 stops at an unknown key of `[logging]`). `./cb-manuscript logs rauthy` and the start check read `docker compose logs rauthy`. |
+
+- **[code]** `ops/cb_manuscript.py::_prepare_log_mounts` makes the directory and the four subdirectories (mode `0750`, owner `CB_UID:CB_GID` when `cb-manuscript` runs as root). `up`, `install`, `update`, and `restore` call it before Compose. Each mount has `create_host_path: false`.
+- **[code]** Existing servers: `update` adds `CB_LOG_DIR` from the template, makes the directories while the services are stopped, and moves each file of `<CB_DATA_DIR>/logs/` to `<CB_LOG_DIR>/claire/` when the target does not have that name (`_move_old_log_files`). It then removes the empty `<CB_DATA_DIR>/logs/`. A file that has the same name as a file of the target stays in `<CB_DATA_DIR>/logs/`, and `update` tells its name. A second run gives the same result. The operator does nothing.
+- `./cb-manuscript logs` adds `--timestamps` when the arguments do not have `--timestamps` or `-t`: each line then has the UTC time of the Docker record (`2026-11-30T13:36:43.367824847Z`), also the lines of a program that writes no time or no offset.
 
 ### 개인 지식베이스 공개 설정 및 롤백
 
@@ -286,14 +302,19 @@ claire media migrate --to object-storage --apply --delete-source   # 모두 통�
 # component 선택
 ./cb-manuscript backup --component data
 
+# The log directory (CB_LOG_DIR) as the separate component logs
+./cb-manuscript backup --with-logs
+
 # 파일 또는 폴더 자동 판별
-./cb-manuscript restore backups/cb-20260725-143012 --yes
-./cb-manuscript restore backups/cb-20260725-143012.tar.gz --component data --yes
+./cb-manuscript restore backups/cb-20261130T130433Z --yes
+./cb-manuscript restore backups/cb-20261130T130433Z.tar.gz --component data --yes
 ```
 
-새 산출물 이름은 현지 시각 기준 `backups/cb-YYYYMMDD-HHMMSS/` 또는 `backups/cb-YYYYMMDD-HHMMSS.tar.gz`다. 초 단위 ID마다 파일과 폴더를 하나의 slot으로 간주한다. 예전 `cb-YYYYMMDD` 날짜-only ID는 기존 backup의 restore compatibility에만 허용하며 새 backup 생성에는 사용하지 않는다. 기존 backup이 있으면 중단하며, 명시적인 `--replace`만 검증된 새 산출물로 교체한다. 자동 prune이나 보존 개수 정책은 두지 않는다.
+The name of a new backup is a UTC stamp with the zone mark: `backups/cb-YYYYMMDDTHHMMSSZ/` or `backups/cb-YYYYMMDDTHHMMSSZ.tar.gz` (`ops/cb_manuscript.py::_backup_id`, `_utc_file_stamp`). The `created_at` of the manifest is a TR1 text (`2026-11-30T13:04:33.215Z`). 초 단위 ID마다 파일과 폴더를 하나의 slot으로 간주한다. `BACKUP_ID_RE` also accepts the old forms `cb-YYYYMMDD-HHMMSS` (clock of the host, no zone mark) and `cb-YYYYMMDD` for the restore of existing backups; a new backup does not use them. 기존 backup이 있으면 중단하며, 명시적인 `--replace`만 검증된 새 산출물로 교체한다. 자동 prune이나 보존 개수 정책은 두지 않는다.
 
 기본 component는 `data`다. (과거 호환 옵션인 `vault`는 서브시스템 영구 제거로 인해 비활성화됨). component `plugins`는 서버 관리자의 플러그인 폴더(`CB_PLUGINS_DIR`, 기본 `./var/plugins`)다. 데이터만 복원하면 켜 둔 플러그인이 `removed`가 되므로 함께 백업한다([INGESTION.md](INGESTION.md) §2.2). `data`의 기존 `backups`, `offsite-backups`, 내부 `checkpoints`는 재귀 backup에서 제외한다. `.env`는 secret과 호스트 경로가 섞여 있으므로 v1 산출물에 포함하지 않는다. 재해 복구 전에 대상 호스트의 `.env`를 별도로 준비해야 한다.
+
+A backup does not include the log directory (`CB_LOG_DIR`). The option `--with-logs` adds it as the separate component `logs`; `--component` takes only `data` and `plugins`. No automatic backup of the logs exists. The restore of a backup with `logs` puts back each log file that the log directory does not have; a current file with the same name stays as it is, because it has the lines that were written after the backup (`_restore_log_files`). `restore --component logs` restores only the logs.
 
 backup은 현재 project와 exact-name legacy writer를 모두 중지하고 SQLite를 일관된 단일 파일로 snapshot한 뒤 전체 파일을 복사한다. manifest는 component, source revision, DB schema, 파일 크기와 SHA-256을 기록한다. hash는 우발적 손상·단순 변조 탐지이며 서명이나 악의적 재작성 방지는 아니다.
 

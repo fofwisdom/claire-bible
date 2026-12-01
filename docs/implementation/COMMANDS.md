@@ -175,11 +175,12 @@ Git 저장소 최신 커밋을 가져와 이미지를 다시 빌드하고, 실�
 
 #### `backup`
 데이터베이스, Vault 마크다운, 환경 설정을 아카이브로 내보낸다.
-* **사용법**: `./cb-manuscript backup [--format {tgz,zip,dir}] [--component {all,db,vault,env}] [--replace | --force | -f]`
+* **사용법**: `./cb-manuscript backup [--format {directory,archive}] [--component {data,plugins}] [--with-logs] [--replace | --force | -f]`
 * **옵션**:
-  * `--format`: 압축 포맷 지정 (`tgz` 기본값, `zip`, `dir`).
-  * `--component`: 백업 대상 지정 (`all` 기본값, `db`, `vault`, `env`).
-  * `--replace`, `--force`, `-f`: 동일 일자/경로의 기존 백업 덮어쓰기.
+  * `--format`: `directory` (default) or `archive` (`.tar.gz`). The name is a UTC stamp: `backups/cb-YYYYMMDDTHHMMSSZ` (for example `cb-20261130T130433Z`).
+  * `--component`: `data` or `plugins` (repeatable; default: both).
+  * `--with-logs`: also back up the log directory (`CB_LOG_DIR`) as the separate component `logs`. Without this option, a backup has no logs. No automatic backup of the logs exists.
+  * `--replace`, `--force`, `-f`: 동일 ID의 기존 백업 덮어쓰기.
 * **보안 및 WAL 무결성 지침**:
   * **auth.db 온라인 WAL 스냅샷**: `data/auth/auth.db`는 활성 서비스 중 라이브 WAL 손상이나 불일치를 방지하기 위해 파일 단순 복사가 아닌 SQLite 온라인 백업 API(`sqlite3.Connection.backup`)를 호출하여 일관된 스냅샷으로 스테이징된 뒤 아카이브에 포함된다.
   * **master.key 제외 및 보존 지침**: `data/auth/master.key`는 마스터 암호화 키 누출 방지를 위해 백업 매니페스트 및 아카이브 페이로드에서 **반드시 제외**된다. 백업 완료 시 마스터 키(또는 `CLAIRE_SECRET_KEY`)를 별도의 안전한 오프사이트(offsite) 위치에 격리 보관하라는 안내문이 출력된다:
@@ -191,10 +192,10 @@ Git 저장소 최신 커밋을 가져와 이미지를 다시 빌드하고, 실�
 
 #### `restore`
 백업 아카이브로부터 데이터와 설정을 복원한다.
-* **사용법**: `./cb-manuscript restore <source> [--component {all,db,vault,env}] [--yes | -y]`
+* **사용법**: `./cb-manuscript restore <source> [--component {data,plugins,logs}] [--yes | -y]`
 * **옵션**:
-  * `source`: 백업 디렉터리 또는 아카이브 파일 경로.
-  * `--component`: 복원 대상 컴포넌트.
+  * `source`: 백업 디렉터리 또는 아카이브 파일 경로. The old ID forms (`cb-YYYYMMDD-HHMMSS`, `cb-YYYYMMDD`) and the new form (`cb-YYYYMMDDTHHMMSSZ`) are accepted.
+  * `--component`: 복원 대상 컴포넌트 (default: each component of the backup). The restore of `logs` puts back each log file that the log directory does not have; a current file with the same name stays.
   * `--yes`, `-y`: 덮어쓰기 경고 확인 프롬프트 생략.
 * **보안 검증 및 master.key 보존**:
   * 백업 아카이브에 `master.key`가 포함되어 있을 경우 복원을 즉시 거부(`ManuscriptError`)한다.
@@ -214,7 +215,7 @@ Git 저장소 최신 커밋을 가져와 이미지를 다시 빌드하고, 실�
 | `down` | `./cb-manuscript down` (컨테이너 정지 및 정리) | `-v` (볼륨 삭제 주의), `--remove-orphans` |
 | `restart` | `./cb-manuscript restart [service...]` (서비스 재시작) | `[service...]` |
 | `status` | `./cb-manuscript status` (`docker compose ps` 컨테이너 상태) | — |
-| `logs` | `./cb-manuscript logs [-f] [--tail N] [service...]` (로그 확인) | `-f` (follow), `--tail <N>` |
+| `logs` | `./cb-manuscript logs [-f] [--tail N] [service...]` (로그 확인). `cb-manuscript` adds `--timestamps` when the arguments do not have `--timestamps` or `-t`: each line starts with the UTC time of the Docker record (`2026-11-30T13:36:43.367824847Z`). | `-f` (follow), `--tail <N>` |
 | `shell` | `./cb-manuscript shell [service] [cmd...]` (컨테이너 셸 진입) | 기본 서비스: `api` |
 | `health` | `./cb-manuscript health` (컨테이너 내부 HTTP liveness 확인) | — |
 | `app` | `./cb-manuscript app <claire_cmd...>` (One-off 앱 명령 실행) | `--advanced` (안전 가드 우회) |

@@ -21,6 +21,7 @@ def _clear_environment_selector(monkeypatch):
     monkeypatch.delenv("CLAIRE_ENVIRONMENT", raising=False)
     monkeypatch.delenv("CB_DATA_DIR", raising=False)
     monkeypatch.delenv("CB_PLUGINS_DIR", raising=False)
+    monkeypatch.delenv("CB_LOG_DIR", raising=False)
 
 
 def _write_layout(
@@ -39,6 +40,7 @@ def _write_layout(
                 "CB_WAIT_TIMEOUT=45",
                 "CB_API_BIND=127.0.0.1",
                 "CB_API_PORT=8765",
+                "CB_LOG_DIR=./var/log",
                 "CLAIRE_FQDN=claire.example.com",
                 "CLAIRE_CORS_ALLOWED_ORIGINS=",
                 f"CLAIRE_READONLY_TOKEN={readonly_token}",
@@ -58,6 +60,7 @@ def _write_layout(
                 "CB_WAIT_TIMEOUT=15",
                 "CB_API_BIND=127.0.0.1",
                 "CB_API_PORT=8766",
+                "CB_LOG_DIR=./.dev/var/log",
                 "CLAIRE_FQDN=127.0.0.1:8766",
                 "CLAIRE_CORS_ALLOWED_ORIGINS=",
                 f"CLAIRE_READONLY_TOKEN={readonly_token}",
@@ -228,42 +231,112 @@ def test_init_preserves_blank_readonly_token_by_default_and_allows_explicit_toke
     ).read_text(encoding="utf-8")
 
 
-def test_detect_system_timezone_prefers_env_and_detects_system(monkeypatch):
-    monkeypatch.setenv("TZ", "Asia/Tokyo")
-    assert cb._detect_system_timezone() == "Asia/Tokyo"
-
-    monkeypatch.delenv("TZ", raising=False)
-    tz = cb._detect_system_timezone()
-    assert isinstance(tz, str)
-    assert len(tz) > 0
-
-
-def test_init_populates_timezone_and_preserves_existing(tmp_path, monkeypatch):
+def test_init_does_not_write_tz_and_keeps_an_old_tz_line(tmp_path, monkeypatch):
+    # The project has no time zone setting (TIME_AND_LOG_UNIFICATION_DESIGN.md Section 3.1). An old line of the operator stays (principle E2); Compose gives TZ=UTC.
     monkeypatch.setenv("TZ", "Asia/Seoul")
     _write_layout(tmp_path)
-    # Remove TZ from .env and .env.dev to test initial population
-    prod_text = (tmp_path / ".env").read_text(encoding="utf-8")
     dev_text = (tmp_path / ".env.dev").read_text(encoding="utf-8")
-    (tmp_path / ".env").write_text(f"{prod_text}\nTZ=\n", encoding="utf-8")
-    (tmp_path / ".env.dev").write_text(f"{dev_text}\nTZ=\n", encoding="utf-8")
+    (tmp_path / ".env.dev").write_text(f"{dev_text}TZ=Asia/Seoul\n", encoding="utf-8")
 
     assert cb.main(["init"], root=tmp_path) == 0
-    assert "TZ=Asia/Seoul" in (tmp_path / ".env").read_text(encoding="utf-8")
-    assert "TZ=Asia/Seoul" in (tmp_path / ".env.dev").read_text(encoding="utf-8")
 
-    # Explicit custom TZ preserved on re-init
-    custom_prod = (tmp_path / ".env").read_text(encoding="utf-8").replace("TZ=Asia/Seoul", "TZ=America/New_York")
-    (tmp_path / ".env").write_text(custom_prod, encoding="utf-8")
-    assert cb.main(["init"], root=tmp_path) == 0
-    assert "TZ=America/New_York" in (tmp_path / ".env").read_text(encoding="utf-8")
+    assert "TZ=" not in (tmp_path / ".env").read_text(encoding="utf-8")
+    assert (tmp_path / ".env.dev").read_text(encoding="utf-8").count("TZ=Asia/Seoul") == 1
 
 
-def test_compose_environment_includes_tz(tmp_path, monkeypatch):
-    monkeypatch.setenv("TZ", "Asia/Seoul")
+def test_compose_environment_gives_the_log_directory_and_no_time_zone(tmp_path, monkeypatch):
+    monkeypatch.delenv("TZ", raising=False)
     _write_layout(tmp_path, dev=False)
+    env_text = (tmp_path / ".env").read_text(encoding="utf-8")
+    (tmp_path / ".env").write_text(f"{env_text}TZ=Asia/Seoul\n", encoding="utf-8")
     runtime = cb.load_runtime(cb.Layout(tmp_path))
+
     env = runtime.compose_environment()
-    assert env.get("TZ") == "Asia/Seoul"
+
+    assert "TZ" not in env
+    assert env["CB_LOG_DIR"] == str((tmp_path / "var" / "log").resolve())
+
+
+def test_utc_text_and_file_stamp_are_the_forms_of_claire_timefmt():
+    # ops/cb_manuscript.py cannot import claire: its two functions must give the same text as claire.core.timefmt.
+    from claire.core import timefmt
+
+    for ts in (0.0, 1764507873.2159, 1798761599.9999):
+        assert cb._utc_text(ts) == timefmt.utc_text(ts)
+        assert cb._utc_file_stamp(ts) == timefmt.utc_file_stamp(ts)
+    assert cb._utc_text(1764507873.2159) == "2025-11-30T13:04:33.215Z"
+
+
+def test_log_directory_is_required_and_must_not_overlap_the_data_directory(tmp_path):
+    _write_layout(tmp_path, dev=False)
+    env_text = (tmp_path / ".env").read_text(encoding="utf-8")
+    (tmp_path / ".env").write_text(env_text.replace("CB_LOG_DIR=./var/log\n", ""), encoding="utf-8")
+    with pytest.raises(cb.ManuscriptError, match="CB_LOG_DIR is required"):
+        cb.resolve_storage(cb.load_runtime(cb.Layout(tmp_path)))
+
+    (tmp_path / ".env").write_text(env_text.replace("CB_LOG_DIR=./var/log", "CB_LOG_DIR=./data/logs"), encoding="utf-8")
+    with pytest.raises(cb.ManuscriptError, match="CB_LOG_DIR and CB_DATA_DIR"):
+        cb.resolve_storage(cb.load_runtime(cb.Layout(tmp_path)))
+
+
+def test_update_moves_the_old_log_files_and_two_runs_give_the_same_result(tmp_path, monkeypatch):
+    monkeypatch.delenv("TZ", raising=False)
+    _write_layout(tmp_path, dev=False)
+    # An env file of an earlier version: no CB_LOG_DIR; the template has it.
+    env_text = (tmp_path / ".env").read_text(encoding="utf-8")
+    (tmp_path / ".env").write_text(env_text.replace("CB_LOG_DIR=./var/log\n", ""), encoding="utf-8")
+    old_logs = tmp_path / "data" / "logs"
+    old_logs.mkdir(parents=True)
+    (old_logs / "api.log").write_text("old api line\n", encoding="utf-8")
+    (old_logs / "refresh-loop.log").write_text("old loop line\n", encoding="utf-8")
+    (old_logs / "telegram.log").write_text("old telegram line\n", encoding="utf-8")
+    new_claire = tmp_path / "var" / "log" / "claire"
+    new_claire.mkdir(parents=True)
+    # The target has this name already: the old file stays, and data/logs stays with it.
+    (new_claire / "telegram.log").write_text("new telegram line\n", encoding="utf-8")
+
+    def fake(argv, **_kwargs):
+        if argv[:2] == ["docker", "compose"] and argv[-2:] == ["ps", "-q"]:
+            return _completed(argv, stdout="project-container\n")
+        if argv[:3] == ["docker", "ps", "-q"]:
+            return _completed(argv, stdout="")
+        return _completed(argv)
+
+    def state() -> dict[str, object]:
+        return {
+            "env": (tmp_path / ".env").read_text(encoding="utf-8"),
+            "old": sorted(path.name for path in old_logs.iterdir()) if old_logs.exists() else None,
+            "new": {path.relative_to(tmp_path / "var" / "log").as_posix(): path.read_text(encoding="utf-8") if path.is_file() else "<dir>" for path in sorted((tmp_path / "var" / "log").rglob("*"))},
+        }
+
+    with patch.object(cb.subprocess, "run", side_effect=fake):
+        assert cb.main(["update", "--no-fetch"], root=tmp_path) == 0
+    first = state()
+    with patch.object(cb.subprocess, "run", side_effect=fake):
+        assert cb.main(["update", "--no-fetch"], root=tmp_path) == 0
+
+    assert state() == first
+    assert first["env"].count("CB_LOG_DIR=./var/log") == 1
+    assert "TZ=" not in first["env"]
+    assert first["old"] == ["telegram.log"]
+    assert first["new"] == {
+        "claire": "<dir>",
+        "claire/api.log": "old api line\n",
+        "claire/refresh-loop.log": "old loop line\n",
+        "claire/telegram.log": "new telegram line\n",
+        "edge": "<dir>",
+        "fedify": "<dir>",
+        "rauthy": "<dir>",
+    }
+    for name in ("edge", "fedify", "rauthy"):
+        assert stat.S_IMODE((tmp_path / "var" / "log" / name).stat().st_mode) == 0o750
+
+    # When the target has none of the names, data/logs is empty after the move and goes away.
+    (new_claire / "telegram.log").unlink()
+    with patch.object(cb.subprocess, "run", side_effect=fake):
+        assert cb.main(["update", "--no-fetch"], root=tmp_path) == 0
+    assert not old_logs.exists()
+    assert (new_claire / "telegram.log").read_text(encoding="utf-8") == "old telegram line\n"
 
 
 def test_compose_environment_canonicalizes_effective_storage_mounts(
@@ -707,7 +780,27 @@ def test_passthrough_preserves_arguments_tty_and_exit_code(tmp_path):
         rc = cb.main(["logs", "-f", "--tail", "25", "api"], root=tmp_path)
 
     assert rc == 37
-    assert run.call_args.args[0][-5:] == ["logs", "-f", "--tail", "25", "api"]
+    # `logs` adds --timestamps: the Docker record time (UTC, `Z`) is on each line.
+    assert run.call_args.args[0][-6:] == ["logs", "--timestamps", "-f", "--tail", "25", "api"]
+
+
+@pytest.mark.parametrize(
+    ("args", "expected"),
+    (
+        ((), ("logs", "--timestamps")),
+        (("api",), ("logs", "--timestamps", "api")),
+        (("-t", "api"), ("logs", "-t", "api")),
+        (("--timestamps", "-f"), ("logs", "--timestamps", "-f")),
+    ),
+)
+def test_logs_adds_timestamps_when_the_arguments_do_not_have_it(tmp_path, args, expected):
+    _write_layout(tmp_path, dev=False)
+
+    with patch.object(cb.subprocess, "run", side_effect=_fake_success) as run:
+        assert cb.main(["logs", *args], root=tmp_path) == 0
+
+    argv = run.call_args.args[0]
+    assert tuple(argv[argv.index("logs"):]) == expected
 
 
 def test_shell_and_app_keep_interactive_stdio(tmp_path):
@@ -1262,10 +1355,7 @@ def test_update_backfills_missing_env_variables_and_is_idempotent(tmp_path, monk
     example_text += "\n# Upstream added new setting\nNEW_FEATURE_FLAG=1\n"
     (tmp_path / ".env.example").write_text(example_text, encoding="utf-8")
 
-    # Target .env does not have TZ and does not have NEW_FEATURE_FLAG
-    env_text = (tmp_path / ".env").read_text(encoding="utf-8")
-    env_text = env_text.replace("TZ=\n", "").replace("TZ=", "")
-    (tmp_path / ".env").write_text(env_text, encoding="utf-8")
+    # Target .env does not have NEW_FEATURE_FLAG
     assert "NEW_FEATURE_FLAG" not in (tmp_path / ".env").read_text(encoding="utf-8")
 
     def fake(argv, **_kwargs):
@@ -1280,7 +1370,8 @@ def test_update_backfills_missing_env_variables_and_is_idempotent(tmp_path, monk
         assert cb.main(["update", "--no-fetch"], root=tmp_path) == 0
 
     updated_env = (tmp_path / ".env").read_text(encoding="utf-8")
-    assert "TZ=Asia/Seoul" in updated_env
+    # The update does not write TZ (TIME_AND_LOG_UNIFICATION_DESIGN.md Section 3.1), also when the process has TZ.
+    assert "TZ=" not in updated_env
     assert "NEW_FEATURE_FLAG=1" in updated_env
     assert "CLAIRE_ENVIRONMENT=production" in updated_env
 
@@ -1291,7 +1382,6 @@ def test_update_backfills_missing_env_variables_and_is_idempotent(tmp_path, monk
     reupdated_env = (tmp_path / ".env").read_text(encoding="utf-8")
     assert reupdated_env == updated_env
     assert reupdated_env.count("NEW_FEATURE_FLAG=1") == 1
-    assert reupdated_env.count("TZ=Asia/Seoul") == 1
 
 
 def test_update_rejects_dirty_tree_before_pull_build_or_stop(tmp_path):
@@ -1788,6 +1878,42 @@ def test_prepare_rauthy_mounts_reconciles_non_secrets_without_readding_scrubbed_
     updated_meta = json.loads(meta_path.read_text(encoding="utf-8"))
     assert "admin_password" not in updated_meta
     assert updated_meta["pub_url"] == "sso.notes.example.net"
+
+
+def test_rauthy_config_gets_the_utc_fallback_zone_in_the_section_that_rauthy_reads(tmp_path, monkeypatch):
+    # Rauthy 0.37.2 reads tz_fallback in [email.tz_fmt] and stops at an unknown key of a section ([email] tz_fallback, [logging] log_file).
+    import shutil
+    import tomllib
+
+    for key in list(os.environ):
+        if key.startswith(("CLAIRE_", "CB_")):
+            monkeypatch.delenv(key, raising=False)
+    repo_root = Path(__file__).resolve().parents[1]
+    (tmp_path / "ops" / "rauthy").mkdir(parents=True)
+    for name in ("config.toml.template", "secrets.toml.template"):
+        shutil.copy2(repo_root / "ops" / "rauthy" / name, tmp_path / "ops" / "rauthy" / name)
+    _write_layout(tmp_path, dev=False)
+    runtime = cb.load_runtime(cb.Layout(tmp_path))
+    cb._prepare_rauthy_mounts(runtime)
+    config_path = tmp_path / "data" / "auth" / "rauthy" / "config.toml"
+
+    def parsed() -> dict:
+        return tomllib.loads(config_path.read_text(encoding="utf-8"))
+
+    assert parsed()["email"] == {"tz_fmt": {"tz_fallback": "UTC"}}
+    assert set(parsed()["logging"]) == {"level", "level_database", "level_access"}
+
+    # The config of an existing server has no [email.tz_fmt]: the reconcile adds it, and a second run changes nothing.
+    text = config_path.read_text(encoding="utf-8")
+    start = text.index("[email.tz_fmt]")
+    end = text.index("\n[", start + 1) + 1
+    config_path.write_text(text[:start] + text[end:], encoding="utf-8")
+    assert "email" not in parsed()
+    cb._prepare_rauthy_mounts(runtime)
+    once = config_path.read_text(encoding="utf-8")
+    cb._prepare_rauthy_mounts(runtime)
+    assert config_path.read_text(encoding="utf-8") == once
+    assert parsed()["email"] == {"tz_fmt": {"tz_fallback": "UTC"}}
 
 
 def test_init_supports_noninteractive_flags_and_interactive_tty_prompts(tmp_path):

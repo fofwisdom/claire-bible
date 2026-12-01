@@ -54,12 +54,13 @@ graph TD
 
 ## 2. 환경변수 상세 레퍼런스
 
-### 2.1 런타임 환경 식별 및 타임존
+### 2.1 런타임 환경 식별
 
 | 환경변수명 | 기본값 | 허용 값 / 타입 | 설명 |
 | :--- | :--- | :--- | :--- |
 | `CLAIRE_ENVIRONMENT` | `production` (dev: `development`) | `production`, `development` | **[필수]** 실행 환경 selector. `.env`는 반드시 `production`, `.env.dev`는 반드시 `development`여야 한다. 불일치 시 기동이 차단된다. |
-| `TZ` | *(자동 감지)* | 문자열 (예: `Asia/Seoul`, `UTC`) | 컨테이너 내부 타임존. 빈 값일 경우 `cb-manuscript`가 호스트의 `timedatectl` 또는 시스템 타임존을 자동 감지하여 채운다. |
+
+The project has no time zone setting: `TZ` is not a setting of the env file. Each Compose file gives each service the fixed text `TZ: "UTC"`, and `cb-manuscript` does not write `TZ`. An old `TZ=` line of an existing env file stays, but it has no effect, because `environment` of Compose has priority over `env_file` ([`TIME_AND_LOG_UNIFICATION_DESIGN.md`](../design/TIME_AND_LOG_UNIFICATION_DESIGN.md) Section 3.1).
 
 ---
 
@@ -78,6 +79,7 @@ graph TD
 | `CB_DEV_ENV_FILE` | `.env.dev` | 파일 경로 | 개발 환경 오버레이 파일 경로. |
 | `CB_DATA_DIR` | `./data` / `./.dev/data` | 호스트 디렉터리 경로 | SQLite DB, raw 아티팩트, 이미지 등이 저장되는 호스트 데이터 마운트 경로 (`/app/data`). |
 | `CB_PLUGINS_DIR` | `./var/plugins` / `./.dev/var/plugins` | 호스트 디렉터리 경로 | 서버 관리자가 플러그인을 설치하는 플러그인 폴더. 컨테이너에 읽기 전용으로 마운트된다(`/app/var/plugins`). `cb-manuscript`가 한 번 해석하고, 데이터·백업·프로젝트 플러그인 폴더와 같거나 겹치면 거부하며, 없으면 만든다. 백업 구성 요소 `plugins`. |
+| `CB_LOG_DIR` | `./var/log` / `./.dev/var/log` (template value, no default in code) | Host directory path | The log directory of the server, outside the data directory. `cb-manuscript` resolves it once and refuses it when it is the same as, contains, or is in the data directory, the plugin folder, the backups directory, or the project plugin folder. Without the key, `cb-manuscript` stops; `update` adds it from the template. `cb-manuscript` makes the directory and the subdirectories `claire`, `fedify`, `edge`, `rauthy` (mode `0750`). The Claire services mount it at `/app/logs` (`CLAIRE_LOG_DIR`); `fedify` and `edge` mount their subdirectory at `/logs`, `rauthy` at `/app/logs`. Backup component `logs` only with `backup --with-logs`. [OPERATIONS.md](OPERATIONS.md) (Log directory). |
 | `CB_BIN_DIR` | `~/.local/bin` | 호스트 디렉터리 경로 | 호스트의 선택 도구 바이너리(예: `ffmpeg`)를 컨테이너 내부 `/host-bin`에 읽기 전용으로 마운트하기 위한 경로. |
 | `CB_API_BIND` | `127.0.0.1` | 단일 IPv4 주소 | Docker가 호스트에 퍼블리시할 바인딩 IP. **`0.0.0.0` 또는 호스트명은 허용되지 않는다.** 로컬 또는 고정 LAN IPv4를 지정한다. |
 | `CB_API_PORT` | `8765` / `8766` | 정수 (`1~65535`) | 호스트에 노출할 공개 HTTP 진입 포트 번호(운영에서는 `edge`가, 개발에서는 `api`가 이 포트를 연다). |
@@ -384,7 +386,6 @@ chmod 0600 .env .env.dev .env.deploy
 ```ini
 # --- 런타임 및 환경 ---
 CLAIRE_ENVIRONMENT=production
-TZ=Asia/Seoul
 
 # --- Compose 오케스트레이션 ---
 CB_PROJECT_NAME=claire-bible
@@ -392,6 +393,7 @@ CB_IMAGE=claire-bible
 CB_IMAGE_TAG=local
 CB_DATA_DIR=./data
 CB_PLUGINS_DIR=./var/plugins
+CB_LOG_DIR=./var/log
 CB_API_BIND=127.0.0.1
 CB_API_PORT=8765
 CB_WAIT_TIMEOUT=120

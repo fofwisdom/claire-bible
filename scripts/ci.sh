@@ -51,6 +51,12 @@ grep -q '/host-bin:ro' docker-compose.yml || { echo "CI Error: /host-bin:ro volu
 grep -q '/host-bin:ro' docker-compose.dev.yml || { echo "CI Error: /host-bin:ro volume missing in docker-compose.dev.yml"; exit 1; }
 grep -q '/extra-certs:ro' docker-compose.yml || { echo "CI Error: /extra-certs:ro volume missing in docker-compose.yml"; exit 1; }
 grep -q '/extra-certs:ro' docker-compose.dev.yml || { echo "CI Error: /extra-certs:ro volume missing in docker-compose.dev.yml"; exit 1; }
+# The project has no time zone setting (docs/design/TIME_AND_LOG_UNIFICATION_DESIGN.md Section 3.1): no Compose file reads TZ from the environment. Each service has the fixed text TZ: "UTC".
+tz_compose_files="$(grep -l '\${TZ' docker-compose*.yml ops/dev/devnet/*.yml 2>/dev/null || true)"
+if [ -n "$tz_compose_files" ]; then
+  echo "CI Error: a Compose file reads \${TZ: $tz_compose_files. Use TZ: \"UTC\"."
+  exit 1
+fi
 if grep -Eq '^[[:space:]]*-[[:space:]]*/etc/(ssl/certs|ca-certificates|localtime)' docker-compose.yml docker-compose.dev.yml; then
   echo "CI Error: Host Ubuntu system paths must not be mounted in docker-compose files"
   exit 1

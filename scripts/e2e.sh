@@ -403,7 +403,8 @@ cmd_start() {
   rm -f "$ACTIVE_FILE"
 
   local id dir total suffix=1
-  id="$(date +%Y%m%d-%H%M%S)"
+  # The run ID is a UTC time with the zone mark (docs/design/TIME_AND_LOG_UNIFICATION_DESIGN.md Section 3.5).
+  id="$(date -u +%Y%m%dT%H%M%SZ)"
   dir="$RUNS_DIR/$id"
   if [[ -e "$dir" ]]; then
     while [[ -e "${dir}-${suffix}" ]]; do

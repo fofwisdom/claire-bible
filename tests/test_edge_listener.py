@@ -223,9 +223,11 @@ def test_compose_model_of_the_edge_has_one_host_port_and_one_mount():
     assert [(port["target"], str(port["published"])) for port in edge["ports"]] == [(8080, "8765")]
     assert not services["api"].get("ports") and not services["fedify"].get("ports")
     assert services["api"]["environment"]["CLAIRE_EDGE_LISTENER"] == "1"
-    # The edge gets the socket directory only, the authority of the public origin, and no env file.
-    assert [(volume["target"], volume["bind"]["create_host_path"]) for volume in edge["volumes"]] == [("/data/run", False)]
+    # The edge gets the socket directory, the edge subdirectory of the log directory, the authority of the public origin, and no env file.
+    assert [(volume["target"], volume["bind"]["create_host_path"]) for volume in edge["volumes"]] == [("/data/run", False), ("/logs", False)]
     assert edge["volumes"][0]["source"].endswith("/run")
+    assert edge["volumes"][1]["source"].endswith("/var/log/edge")
+    assert edge["environment"]["TZ"] == "UTC"
     assert edge["tmpfs"] == ["/tmp"]
     assert set(edge["environment"]) == {"TZ", "CLAIRE_EDGE_PORT", "CLAIRE_EDGE_APP_HOST", "CLAIRE_EDGE_AUTH_HOST", "CLAIRE_EDGE_CF_ONLY", "CLAIRE_EDGE_API_SOCKET", "CLAIRE_EDGE_FEDIFY", "CLAIRE_EDGE_RESOLVER"}
     assert edge["environment"]["CLAIRE_EDGE_APP_HOST"] == "claire.example.com"
@@ -257,6 +259,9 @@ def test_e2e_edge_image_passes_the_readiness_checks_with_one_upstream(tmp_path):
     claire = _start_claire(tmp_path, env)
     sidecar = None
     container = f"claire-edge-test-{edge_port}"
+    # The edge subdirectory of the log directory: nginx writes /logs/error.log, and the image gives the file a date each UTC day.
+    edge_log_dir = tmp_path / "log" / "edge"
+    edge_log_dir.mkdir(parents=True)
     try:
         sidecar_env = {**_clean_env(), "NO_COLOR": "1", "CLAIRE_FEDIFY_SOCKET": str(sock_path), "CLAIRE_FEDIFY_SERVICE_KEY_FILE": str(service_key_path(data_dir)), "CLAIRE_FEDIFY_DB": str(sidecar_db), "CLAIRE_FEDIFY_HOST": "127.0.0.1", "CLAIRE_FEDIFY_PORT": str(sidecar_port)}
         command = [
@@ -271,7 +276,7 @@ def test_e2e_edge_image_passes_the_readiness_checks_with_one_upstream(tmp_path):
         run = subprocess.run(
             [
                 str(DOCKER), "run", "-d", "--rm", "--name", container, "--network", "host", "--user", f"{os.getuid()}:{os.getgid()}", "--tmpfs", "/tmp",
-                "-v", f"{data_dir / 'run'}:/data/run",
+                "-v", f"{data_dir / 'run'}:/data/run", "-v", f"{edge_log_dir}:/logs",
                 "-e", f"CLAIRE_EDGE_PORT={edge_port}", "-e", f"CLAIRE_EDGE_APP_HOST={authority}", "-e", "CLAIRE_EDGE_API_SOCKET=/data/run/edge.sock",
                 "-e", f"CLAIRE_EDGE_FEDIFY=127.0.0.1:{sidecar_port}", "-e", "CLAIRE_EDGE_RESOLVER=127.0.0.1",
                 image,

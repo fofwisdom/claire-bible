@@ -82,6 +82,7 @@ def _setup_test_layout(root: Path) -> None:
             "CB_API_PORT=8765",
             "CB_DATA_DIR=./data",
             "CB_VAULT_DIR=./vault",
+            "CB_LOG_DIR=./var/log",
             "CLAIRE_DB_PATH=data/claire.db",
             "CLAIRE_INJECT_TOKEN=" + ("s" * 32),
             "CLAIRE_FQDN=claire.example.com",
