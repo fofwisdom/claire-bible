@@ -329,6 +329,10 @@ class _Sweep:
         target = route.get("target_entity_id")
         if not target:
             return
+        current = store.get_case(self.conn, case["id"])
+        if current is None or current["status"] != case["status"]:
+            # A person decided the case in the meantime: no item.
+            return
         self._duplicate_item(case, route, str(target))
         if route.get("duplicate_item") != DUPLICATE_NO_DOCUMENT:
             snapshot["route"] = route
@@ -450,6 +454,10 @@ class _Sweep:
         if r.proposal not in store.ACTION_CLASSES or not r.thresholds_set:
             return
         allowed, reason = auto_decision(self.conn, self.settings, r.proposal, model=model, applied_in_run=applied[r.proposal], circuit_open=self.circuit.is_open(), items=self._current_labels())
+        if allowed:
+            # The cached labels can only deny: a wrong label from another connection during the sweep stops auto at once (Section 10.3), thus read them again before an action.
+            self._labels = None
+            allowed, reason = auto_decision(self.conn, self.settings, r.proposal, model=model, applied_in_run=applied[r.proposal], circuit_open=self.circuit.is_open(), items=self._current_labels())
         if not allowed:
             log.debug("alias correction: case %s stays a proposal (%s)", case["id"], reason)
             return

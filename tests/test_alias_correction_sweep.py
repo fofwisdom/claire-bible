@@ -537,6 +537,35 @@ def test_auto_applies_while_the_streak_holds_within_the_run_cap_and_a_rollback_s
     assert (allowed, reason) == (False, "streak_short")
 
 
+def test_a_wrong_label_during_the_sweep_stops_auto_before_the_next_action(conn: sqlite3.Connection, monkeypatch: pytest.MonkeyPatch) -> None:
+    _thresholds(conn)
+    calls: list[dict] = []
+    cases = sorted(_propose(conn, 3, calls), key=lambda c: c["id"])
+    for case in cases[:2]:
+        ac.apply_case(conn, case["id"], action="remove", actor="account:1", account_id=1)
+    assert acs.streak(conn, "remove") == 2
+    store.write_setting(conn, P + "role.remove", "auto", updated_by=None)
+    store.write_setting(conn, P + "required_streak.remove", 2, updated_by=None)
+    store.write_setting(conn, P + "run_cap.remove", 5, updated_by=None)
+    conn.commit()
+    real_labels = acs.labels
+    seen: list[int] = []
+
+    def labels_then_a_wrong_label(c: sqlite3.Connection):
+        result = real_labels(c)
+        if not seen:
+            # A person rejects a proposal after the sweep read the labels: the read result is now stale.
+            ac.reject_case(conn, cases[2]["id"], account_id=2)
+        seen.append(1)
+        return result
+
+    monkeypatch.setattr(acs, "labels", labels_then_a_wrong_label)
+    _c1(conn, 1, "D ")
+    res = _sweep(conn, _fake(calls))
+    assert res.auto_applied == 0
+    assert real_labels(conn)[-1].correct is False
+
+
 def test_a_removal_is_a_correct_label_of_a_move_proposal_of_a_name_collision(conn: sqlite3.Connection) -> None:
     _thresholds(conn)
     calls: list[dict] = []
