@@ -392,6 +392,8 @@ def test_account_and_server_bundles_include_safe_federation_diagnostics(tmp_path
     conn.execute("INSERT INTO federation_followers (public_id, account_id, actor_iri, inbox_iri, created_at, updated_at) VALUES (926412345678901234, 8, 'https://secret-other.example/users/r2', 'https://secret-other.example/users/r2/inbox', ?, ?)", (now - 300, now - 300))
     conn.execute("INSERT INTO federation_outbox (account_id, kind, status, error_code, created_at) VALUES (7, 'create', 'rejected', 'object_not_found', ?)", (now - 120,))
     conn.execute("INSERT INTO federation_outbox (account_id, kind, status, error_code, created_at) VALUES (8, 'create', 'rejected', 'other_account_err', ?)", (now - 120,))
+    # A refusal before the period of the bundle: it stays in the totals and is not in the finding.
+    conn.execute("INSERT INTO federation_outbox (account_id, kind, status, error_code, created_at) VALUES (7, 'create', 'rejected', 'old_err', ?)", (now - 9 * 86400,))
     conn.commit()
     conn.close()
 
@@ -399,6 +401,7 @@ def test_account_and_server_bundles_include_safe_federation_diagnostics(tmp_path
     cconn.execute("INSERT INTO federation_following (account_id, request, actor_iri, state, created_at, updated_at) VALUES (7, '@bob@remote.example', 'https://secret-remote.example/users/bob', 'accepted', ?, ?)", (now - 200, now - 200))
     cconn.execute("INSERT INTO federation_client_outbox (account_id, kind, target_iri, status, error_code, created_at) VALUES (7, 'note', 'https://secret-remote.example/obj/1', 'rejected', 'delivery_failed', ?)", (now - 90,))
     cconn.execute("INSERT INTO federation_client_outbox (account_id, kind, target_iri, status, error_code, created_at) VALUES (8, 'note', 'https://secret-other.example/obj/2', 'rejected', 'other_client_err', ?)", (now - 90,))
+    cconn.execute("INSERT INTO federation_client_outbox (account_id, kind, target_iri, status, error_code, created_at) VALUES (7, 'fetch_context', 'https://secret-remote.example/obj/3', 'rejected', 'old_err', ?)", (now - 9 * 86400,))
     cconn.execute("INSERT INTO federation_notes (public_id, account_id, content_text, content_html, published_at, updated_at, quote_policy) VALUES (117660457792953794, 7, 'SECRET NOTE TEXT ALPHA', '<p>SECRET NOTE HTML ALPHA</p>', ?, ?, 'public')", (now - 60, now - 60))
     cconn.execute("INSERT INTO federation_notes (public_id, account_id, content_text, content_html, published_at, updated_at, quote_policy) VALUES (217660457792953794, 8, 'OTHER ACCOUNT NOTE TEXT', '<p>OTHER</p>', ?, ?, 'public')", (now - 60, now - 60))
     cconn.execute("INSERT INTO federation_object_reactions (object_public_id, account_id, kind, actor_iri, activity_iri, received_at) VALUES (117660457792953794, 7, 'announce', 'https://secret-remote.example/users/bob', 'https://secret-remote.example/act/1', ?)", (now - 30,))
@@ -455,6 +458,9 @@ def test_account_and_server_bundles_include_safe_federation_diagnostics(tmp_path
     assert fed["sidecar"]["traffic"]["inbound_rejected_count"] == 34 and fed["sidecar"]["traffic"]["deliveries_failed_total"] == 2
     expected_codes = {"SIDECAR_SIGNED_CHECK_FAILED", "INBOUND_SIGNATURES_REJECTED", "DELIVERIES_FAILED", "OUTBOX_TASKS_REJECTED", "CLIENT_OUTBOX_TASKS_REJECTED"}
     assert {f["code"] for f in fed["findings"]} == expected_codes
+    rejected_messages = {f["code"]: f["message"] for f in fed["findings"] if f["code"].endswith("OUTBOX_TASKS_REJECTED")}
+    assert rejected_messages == {"OUTBOX_TASKS_REJECTED": "1 account outbox tasks were rejected in the period of the bundle.", "CLIENT_OUTBOX_TASKS_REJECTED": "1 client outbox tasks were rejected in the period of the bundle."}
+    assert {"kind": "fetch_context", "status": "rejected", "count": 1} == {k: v for k, v in next(r for r in fed["client_outbox_tasks"]["by_kind_status"] if r["kind"] == "fetch_context").items() if k != "newest_at"}
     assert acct_manifest["counts"]["federation_findings"] == len(expected_codes)
     assert acct_manifest["counts"]["federation_notes"] == 1
 

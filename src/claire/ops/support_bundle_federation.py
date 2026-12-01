@@ -215,9 +215,10 @@ def collect_account_federation(settings: Any, *, account_id: int, now: float, si
                 "by_kind_status": _group_status(claire, "federation_outbox", account_id),
                 "recent_errors": _recent_errors(claire, "federation_outbox", account_id, since),
             }
-            rejected_outbox = int(claire.execute("SELECT COUNT(*) FROM federation_outbox WHERE account_id=? AND status='rejected'", (account_id,)).fetchone()[0])
+            # The finding counts the period of the bundle only, as `recent_errors` does: an old refusal stays in `by_kind_status` and is not a problem of now.
+            rejected_outbox = int(claire.execute("SELECT COUNT(*) FROM federation_outbox WHERE account_id=? AND status='rejected' AND created_at>=?", (account_id, since)).fetchone()[0])
             if rejected_outbox > 0:
-                findings.append(_finding("OUTBOX_TASKS_REJECTED", f"{rejected_outbox} account outbox tasks were rejected."))
+                findings.append(_finding("OUTBOX_TASKS_REJECTED", f"{rejected_outbox} account outbox tasks were rejected in the period of the bundle."))
     finally:
         claire.close()
 
@@ -242,9 +243,9 @@ def collect_account_federation(settings: Any, *, account_id: int, now: float, si
                 "by_kind_status": _group_status(client, "federation_client_outbox", account_id),
                 "recent_errors": _recent_errors(client, "federation_client_outbox", account_id, since),
             }
-            rejected_client = int(client.execute("SELECT COUNT(*) FROM federation_client_outbox WHERE account_id=? AND status='rejected'", (account_id,)).fetchone()[0])
+            rejected_client = int(client.execute("SELECT COUNT(*) FROM federation_client_outbox WHERE account_id=? AND status='rejected' AND created_at>=?", (account_id, since)).fetchone()[0])
             if rejected_client > 0:
-                findings.append(_finding("CLIENT_OUTBOX_TASKS_REJECTED", f"{rejected_client} client outbox tasks were rejected."))
+                findings.append(_finding("CLIENT_OUTBOX_TASKS_REJECTED", f"{rejected_client} client outbox tasks were rejected in the period of the bundle."))
 
         if "federation_timeline_items" in ctables:
             trow = client.execute(
