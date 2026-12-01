@@ -13,7 +13,7 @@
    * [2.3 백업, 복원 및 원격 관리](#23-백업-복원-및-원격-관리)
    * [2.4 컨테이너 및 서비스 제어 (Compose Passthrough)](#24-컨테이너-및-서비스-제어-compose-passthrough)
 3. [애플리케이션 CLI 명령어 (`claire` / `app`)](#3-애플리케이션-cli-명령어-claire--app)
-   * [3.1 시스템 상태 및 지식그래프 진단/수복](#31-시스템-상태-및-지식그래프-진단수복)
+   * [3.1 시스템 상태 및 지식그래프 진단/정리](#31-시스템-상태-및-지식그래프-진단정리)
    * [`queue` 큐 대시보드](#queue-큐-대시보드)
    * [3.2 수집 및 적재 (Ingest)](#32-수집-및-적재-ingest)
    * [3.3 검색 및 질의 (Search)](#33-검색-및-질의-search)
@@ -34,6 +34,7 @@
    * [3.17 계정 퇴역 이름 초기화 (`release-username`)](#317-계정-퇴역-이름-초기화-release-username)
    * [3.18 그래프 번들 (`export-graph`, `import-graph`)](#318-그래프-번들-export-graph-import-graph)
    * [3.19 플러그인 (`plugin`)](#319-플러그인-plugin)
+   * [3.20 별칭 교정 (`alias-correction`)](#320-별칭-교정-alias-correction)
 4. [미구현(Unimplemented) / 부분 구현 옵션 및 상태 명세](#4-미구현unimplemented--부분-구현-옵션-및-상태-명세)
 5. [참고문헌](#5-참고문헌)
 
@@ -59,7 +60,7 @@
 >    - `./cb-manuscript app health`: 임시 컨테이너에서 DB, 비동기 큐, 인박스를 전수 진단하는 전체 애플리케이션 health (`claire health`). 누적 에러/실패 항목이 존재하면 `degraded: true` 및 종료 코드 `1`을 반환합니다.
 > 3. **존재하지 않는 명령어 추측 금지 (Zero Speculation)**:
 >    - `claire repair`, `cb-manuscript repair`, `cb-manuscript app repair` 등 **`repair`라는 명령어는 존재하지 않습니다**.
->    - **지식그래프 및 무결성 수복**: `./cb-manuscript app doctor --heal` 또는 `./cb-manuscript app audit --heal`
+>    - **지식그래프 끊긴 참조 정리**: `./cb-manuscript app doctor --heal` 또는 `./cb-manuscript app audit --heal`
 >    - **인박스 에러/실패 항목 복구**: `./cb-manuscript app recover-run` (지수 백오프 도래분 재시도) 또는 `./cb-manuscript app replay-failed` (실패 항목 전량 강제 재적재)
 >    - **큐 상태 조회**: `./cb-manuscript app queue status` 또는 `./cb-manuscript app queue list inbox`
 >    - `cb-manuscript` 최상위 명령어에는 `recover-run`이 없으므로, `./cb-manuscript recover-run`은 `invalid choice`로 차단되며 반드시 `app`을 붙여야 합니다.
@@ -231,12 +232,12 @@ Git 저장소 최신 커밋을 가져와 이미지를 다시 빌드하고, 실�
 
 **Times in the output and in the input** (TIME_AND_LOG_UNIFICATION_DESIGN U4, U6): a time in the text output of `claire` is the UTC text `2026-11-30T13:04:33.215Z` (RFC 3339 with `Z` and milliseconds). Where it helps, the output adds a duration in plain English (`5 minutes ago`, `expires in 5 hours`). `--json` output gives this text or Unix seconds. A time input (`--since`) is Unix seconds, or an ISO 8601 date or time. An input without an offset is UTC on each server: `--since 2026-11-01` is `2026-11-01T00:00:00Z`.
 
-### 3.1 시스템 상태 및 지식그래프 진단/수복
+### 3.1 시스템 상태 및 지식그래프 진단/정리
 
 | 명령 | 호스트 실행 (`./cb-manuscript app`) | 로컬 가상환경 (`uv run claire`) | 설명 |
 | :--- | :--- | :--- | :--- |
-| `audit` | `./cb-manuscript app audit [<target>] [--check {all,graph,residuals}] [--heal] [--json]` | `uv run claire audit [...]` | **[통합 감사]** 지식그래프 무결성, 오염 잔재, 툼스톤 위반 전수 점검 및 원클릭 자동 수복 |
-| `doctor` | `./cb-manuscript app doctor [--heal \| --apply] [--yes] [--json]` | `uv run claire doctor [...]` | 지식그래프 무결성(고아 노드/엣지, FTS 불일치) 진단 및 원클릭 자동 수복 (`audit --check graph`의 별칭) |
+| `audit` | `./cb-manuscript app audit [<target>] [--check {all,graph,residuals}] [--heal] [--json]` | `uv run claire audit [...]` | **[통합 감사]** 지식그래프 무결성, 오염 잔재, 툼스톤 위반 전수 점검. `--heal`은 끊긴 참조 정리 |
+| `doctor` | `./cb-manuscript app doctor [--heal \| --apply] [--yes] [--json]` | `uv run claire doctor [...]` | 지식그래프 무결성(고아 노드/엣지, FTS 불일치) 진단. `--heal`은 끊긴 참조 정리 (`audit --check graph`의 별칭) |
 | `preflight` | `./cb-manuscript app preflight` | `uv run claire preflight` | 파이썬 환경, 설정값, Gemini API Key, sqlite-vec 모듈, DB 연결 사전 점검. Notes (not start blockers): a `TZ` value other than `UTC` in the process environment or in the env file has no effect and can be removed; when `CLAIRE_LOG_DIR` is not set, the process writes no log file |
 | `health` | `./cb-manuscript app health` | `uv run claire health` | DB, 큐(Queue), Inbox 상태를 담은 건강 진단 JSON 출력. 누적 에러 시 `degraded: true` 반환 (주의: 호스트 컨테이너 생존 확인은 `./cb-manuscript health`) |
 | `liveness` | `./cb-manuscript app liveness` | `uv run claire liveness` | 모든 활성 DB의 읽기 전용 접근·현재 스키마 확인 (Degraded 시 비정상 종료 안 함) |
@@ -260,20 +261,20 @@ Git 저장소 최신 커밋을 가져와 이미지를 다시 빌드하고, 실�
 v15로 올릴 때 한 계정에 기본 테마(`is_personal=1`)가 둘 이상이면 `migrate`(따라서 `update`)가 아무것도 쓰지 않고 실패하며, 오류에 계정과 `themes.id` 목록이 나온다. 어느 테마를 기본으로 둘지 정해 나머지의 `is_personal`를 0으로 고친 뒤(`data/themes.json`과 `knowledge_bases` 테이블) `./cb-manuscript update`를 다시 실행한다([`SCHEMA_VERSIONING.md`](SCHEMA_VERSIONING.md) v15 절).
 
 #### `doctor`
-지식그래프(Knowledge Graph) 및 SQLite DB의 참조 무결성을 정밀 진단하고, 결함을 원클릭으로 자동 수복(Auto-Healing)한다.
+지식그래프(Knowledge Graph) 및 SQLite DB의 참조 무결성을 정밀 진단하고, `--heal`로 끊긴 참조 정리(Broken Reference Cleanup, `heal_graph`)를 한다. 서버 관리자 콘솔 `/admin/graph`의 카드 "끊긴 참조 정리"도 같은 함수로 점검(`dry_run`)하고 정리한다.
 * **사용법**:
   ```bash
   ./cb-manuscript app doctor          # 기본: Dry-run 진단 보고서 출력
-  ./cb-manuscript app doctor --heal   # 자동 수복 실행
-  ./cb-manuscript app doctor --apply  # 자동 수복 실행 (동일)
-  ./cb-manuscript app doctor --heal -y # 무인 자동 수복
+  ./cb-manuscript app doctor --heal   # 끊긴 참조 정리 실행
+  ./cb-manuscript app doctor --apply  # 끊긴 참조 정리 실행 (동일)
+  ./cb-manuscript app doctor --heal -y # 확인 없이 끊긴 참조 정리
   ./cb-manuscript app doctor --json   # 기계 판독용 JSON 출력
   ```
 * **옵션**:
-  * `--heal`, `--apply`: 고아 관계 삭제, 출처 정제, FTS 색인 재구축 등 자동 수복 적용.
+  * `--heal`, `--apply`: 고아 관계 삭제, 출처 정제, FTS 색인 재구축 등 끊긴 참조 정리 적용.
   * `--yes`, `-y`: 확인 프롬프트 생략.
   * `--json`: 진단 결과를 JSON 포맷으로 출력.
-* **진단/수복 범위**:
+* **진단/정리 범위**:
   1. **고아 관계 (Dangling Relations)**: 연결 대상 엔티티가 없는 엣지 탐지/삭제.
   2. **유효하지 않은 출처 참조 (Stale Sources)**: 삭제된 문서를 가리키는 `sources` JSON 필터링.
   3. **유령/고아 엔티티 (Ghost Entities)**: 유효 문서 출처 및 연결 관계가 0개인 고아 노드 회수.
@@ -587,7 +588,7 @@ FTS5 전문 검색과 벡터 임베딩 코사인 유사도를 결합한 하이�
 * **`recover-run`과의 차이점 및 주의사항**:
   * `recover-run`: 백오프 스케줄(`next_retry_at`)을 준수하여 API Rate Limit을 방어하며 점진적으로 자동 복구.
   * `replay-failed`: 스케줄을 무시하고 즉시 강제 실행(수동 긴급 복구).
-  * **중요**: `repair`라는 명령어는 존재하지 않습니다. 인박스 실패 복구 시에는 반드시 `recover-run` 또는 `replay-failed`를 사용해야 하며, 지식그래프 무결성 수복에는 `doctor --heal`을 사용합니다.
+  * **중요**: `repair`라는 명령어는 존재하지 않습니다. 인박스 실패 복구 시에는 반드시 `recover-run` 또는 `replay-failed`를 사용해야 하며, 지식그래프 끊긴 참조 정리에는 `doctor --heal`을 사용합니다.
 
 #### 작업 진행률 및 중단 보고
 다음의 **1회 실행 배치 명령**은 진행률 추적기를 사용한다: `regenerate --apply`, `reextract`, `backfill-detail`, `backfill-summary`, `format-migrate --apply`, `recover-run`, `refresh-run`, `expand-run`.[^progress-implementation]
@@ -604,7 +605,7 @@ FTS5 전문 검색과 벡터 임베딩 코사인 유사도를 결합한 하이�
 * `claire expand-run [--limit N]`: 자동 확장 큐(`expand_queue`)에 대기 중인 문서의 링크를 선별하여 확장 게이트를 통과한 링크를 1회 적재.
 * `claire expand-shadow list [-t THEME] [--limit N] [--pending] [--json]`: 동일 주제 출처 병합의 섀도 기록(`same_subject_shadow`)을 부모·자식 제목과 함께 최신순으로 보여 준다. `--pending`은 사람 판정이 없는 기록만 보인다.
 * `claire pair-review list [-t THEME] [--limit N] [--json]`: 엔티티 쌍 검토 대기열(`pair_review_items`)의 항목을 최신순으로 보여 준다: 두 엔티티 이름, 대기열 이유, 파이프라인 결과, Jev 점수, 사전 라벨, 판정 수, 합의. 읽기 전용이다.
-* `claire pair-review report [-t THEME] [--json]`: 정기 평가 보고서. Jev(모델 버전별, 임계값 0.5·0.7·0.9), LLM 판정, 사전 라벨을 사람 판정의 합의와 비교한다. 관문 결과를 보일 뿐 역할을 바꾸지 않는다. 판정은 사람이 API로 단다([GRAPH_BUNDLE_REVIEW.md](GRAPH_BUNDLE_REVIEW.md) §5.5).
+* `claire pair-review report [-t THEME] [--json]`: 정기 평가 보고서. Jev(모델 버전별, 임계값 0.5·0.7·0.9), LLM 판정, 사전 라벨을 사람 판정의 합의와 비교한다. 관문 결과를 보일 뿐 역할을 바꾸지 않는다. 별칭 교정의 중복 판정 항목(사유 `alias_collision`)은 Jev 수치에 넣지 않고 한 줄로 따로 보인다. 판정은 사람이 API로 단다([GRAPH_BUNDLE_REVIEW.md](GRAPH_BUNDLE_REVIEW.md) §5.5).
 * `claire expand-shadow report [-t THEME] [--json]`: 모델 판정과 사람 판정(서버 관리자가 WebUI `/admin/limits`에서 단다. CLI에는 판정 명령이 없다)을 비교해 TP·FP·FN·TN, 정밀도, 재현율, 정확도를 보인다. 분모가 0인 값은 null("no data")이다 ([EXPANSION.md](EXPANSION.md) §3.1).
 * `claire expand-loop [--interval N] [--batch N]`: 모든 활성 테마의 링크 확장을 전역 batch 한도 안에서 순환 처리하는 데몬 루프. 확장 알림은 적재 결과와 링크를 테마별로 묶는다. 세 상주 루프는 매 cycle 레지스트리를 다시 읽어 신규·삭제 테마를 반영하고, 한 테마의 오류를 다른 테마 처리와 격리한다.[^multi-theme-operations]
 
@@ -612,8 +613,8 @@ FTS5 전문 검색과 벡터 임베딩 코사인 유사도를 결합한 하이�
 
 ### 3.6 중복 정리 및 정규화 (Dedup & Canon)
 
-* `claire dedup-scan [--threshold 0.85] [--min-len 200] [-t <theme>]`: MinHash LSH 기반으로 내용이 유사한 근사 중복(Near-duplicate) 문서 클러스터 탐지 및 보고 (비파괴 진단). 한 지식 베이스의 문서만 비교한다 (`-t`가 없으면 설정의 지식 베이스). `dedup-merge`와 웹 `/dedup/scan`도 같다.
-* `claire dedup-merge [--threshold 0.85] [--apply] [--yes]`: 탐지된 중복 문서를 대표 문서(Keeper)로 병합하고 지식그래프 엣지 통합 (기본: dry-run, 실행: `--apply`).
+* `claire dedup-scan [--threshold 0.90] [--min-len 500] [-t <theme>]`: MinHash LSH 기반으로 내용이 유사한 근사 중복(Near-duplicate) 문서 클러스터 탐지 및 보고 (비파괴 진단). 한 지식 베이스의 문서만 비교한다 (`-t`가 없으면 설정의 지식 베이스). `dedup-merge`와 웹 `/dedup/scan`도 같다.
+* `claire dedup-merge [--threshold 0.90] [--min-len 500] [--apply] [--dry-run] [--yes] [-t <theme>]`: 탐지된 중복 문서를 대표 문서(Keeper)로 병합하고 지식그래프 엣지 통합 (기본: dry-run, 실행: `--apply`).
 * `claire recanonicalize [--apply] [--dry-run]`: URL 정규화 규칙(ArXiv 버전 번호 통일 등)을 기존 문서에 재계산하여 일괄 갱신 (기본: dry-run, 실행: `--apply`).
 
 ---
@@ -990,6 +991,24 @@ The Telegram ingest reply has the same action as the inline button "Contribute t
 | `claire plugin new <id> --type ingest_adapter` | `plugins/ingest_adapter/_template`을 복사한다. `claire.` id는 프로젝트 플러그인 폴더로, 그 밖은 플러그인 폴더로. 추종 커밋은 실행 중인 코어의 커밋. 컨테이너에서는 플러그인 폴더가 읽기 전용이라 종료 코드 4 |
 | `claire plugin run <id> <command> [arguments]` | 켜진 플러그인의 명령. 켜지지 않았으면 종료 코드 4 |
 
+### 3.20 별칭 교정 (`alias-correction`)
+
+다른 것을 가리킬 수 있는 별칭(교정 건)을 찾고, 서버 일괄 점검으로 Gemini Decisions(`gemini-decision-1`)에 묻고, 별칭을 제거·이전·제외·인정한다. 설계: [ALIAS_CORRECTION_DESIGN.md](../design/ALIAS_CORRECTION_DESIGN.md). 적재 때의 규칙(별칭 제외, 진입 검사): [EXTRACTION.md](EXTRACTION.md) §4.7. 화면: `/admin/graph`의 카드 "별칭 교정"([ACCOUNTS.md](ACCOUNTS.md) §5.9). `sweep`만 모델을 부른다. CLI는 서버 관리자 계정으로 동작한다. 모든 하위 명령은 `--json`을 받는다. 오류는 `[error] …`를 stderr에 쓰고 종료 코드 `1`이다(진행 중인 일괄 점검, 범위 밖 설정값, 잠긴 DB 포함).
+
+| 명령 | 설명 |
+| :--- | :--- |
+| `claire alias-correction scan [-t <kb>] [--record] [--json]` | Detect만 실행하고 지식 베이스마다 분류별(`name_collision`, `shared_alias`, `version_alias`) 의심 별칭 수를 출력한다. `-t`가 없으면 모든 지식 베이스. 기본은 세기만 한다. `--record`는 새 의심 별칭마다 열린 교정 건을 만든다. 모델 호출도 그래프 변경도 없다 |
+| `claire alias-correction sweep (-t <kb> \| --all) [--limit <N>] [--json]` | 일괄 점검 한 번(트리거 `cli`): Detect가 새 교정 건을 기록하고, 답이 없는 열린 교정 건마다 서버 Gemini 키로 요청 하나를 보내고, Route가 제안을 만든다. 역할 `auto`인 동작 분류는 연속 확인 건수가 유지되는 동안 바로 적용한다. 분당 100건 이하, 같은 점검 안에서 재시도 없음. `--limit`(1 이상)은 요청 수 상한. 키가 없으면 각 교정 건이 `engine_error:no_key`가 되고 요청을 보내지 않는다. 같은 프로세스에서 다른 일괄 점검이 돌면 거부한다 |
+| `claire alias-correction list [-t <kb>] [--status <S>] [--class <C>] [--limit <N>] [--json]` | 교정 건을 최신순으로 보여 준다. `--limit` 기본 50, `0`은 전부 |
+| `claire alias-correction show <case> [--json]` | 교정 건 하나: 별칭(진입 검사가 거른 것이면 표시), 보유 엔티티, 다른 엔티티, 동작, 판정 |
+| `claire alias-correction apply <case> --action {remove,move,exclude,admit} [--to <entity>] [--json]` | 열린 교정 건에 동작을 적용한다: 별칭 제거, 별칭 이전(`--to` 필수), 별칭 제외와 별칭 인정(진입 검사가 거른 별칭, `alias_present = 0`). 한 트랜잭션에서 바꾸고 검증한다. 검증에 실패하면 되돌리고 종료 코드 `1` |
+| `claire alias-correction reject <case> [--json]` | 교정 건을 거부로 닫는다. 별칭은 바뀌지 않는다 |
+| `claire alias-correction rollback <action> [--json]` | 동작 하나를 되돌린다: 별칭을 복원하고 그 별칭 제외를 지운다. 지운 별칭은 엔티티에 남은 출처가 준 것일 때만 돌아온다 |
+| `claire alias-correction confirm <action> [--json]` | 다른 행위자의 동작(자동 교정)에 판정 `confirm`(정답 라벨)을 기록한다. 자기 동작은 확인할 수 없다 |
+| `claire alias-correction report [--json]` | 동작 분류와 모델마다 연속 확인 건수, 필요 수, 라벨, 정답·오답, 정밀도와 95% Wilson 하한; 제안 수, 엔진 상태 수, 토큰, 마지막 일괄 점검 |
+
+예약 일괄 점검: `claire refresh-loop`가 주기마다 `alias_correction.sweep_enabled`가 켜져 있고 마지막 전체 점검이 `sweep_interval_hours`보다 오래되었으면 모든 지식 베이스를 점검한다(트리거 `schedule`). 오류는 `[refresh] Alias correction sweep error: …` 한 줄이고 루프는 계속된다.
+
 ---
 
 ## 4. 미구현(Unimplemented) / 부분 구현 옵션 및 상태 명세
@@ -1008,9 +1027,9 @@ The Telegram ingest reply has the same action as the inline button "Contribute t
   * `regenerate --summary`는 `extractions.raw_response`의 요약만 교체하므로 그래프 무결성에 영향이 없다.
   * `regenerate --detail`은 상세 렌더링 텍스트를 새로 작성하지만, 본문 변경에 따른 새로운 엔티티/관계의 자동 재추출은 수행하지 않는다. 본문 내용 변경에 따른 전체 그래프 갱신이 필요할 경우 `reextract`를 실행해야 한다.
 
-### 4.3 `claire doctor` (무결성 수복) vs `claire dedup-merge`
-* **결정론적 무결성 수복 (`doctor --heal`)**: 고아 관계 제거, 출처 배열 정제, 고아 엔티티 삭제, FTS 재구축 등 SQL/규칙 기반 수복은 100% 완전 자동 지원된다.
-* **의미론적 개체 통합 (LLM Semantic Merge)**: 표기가 약간 다른 동일 인물/개체(예: `Antigravity`와 `Google Antigravity`)의 의미론적 병합은 `doctor --heal`의 범위가 아니며, `dedup-merge` 또는 재추출(`reextract`) 파이프라인에서 수행된다.
+### 4.3 `claire doctor` (끊긴 참조 정리) vs `claire dedup-merge`
+* **결정론적 끊긴 참조 정리 (`doctor --heal`)**: 고아 관계 제거, 출처 배열 정제, 고아 엔티티 삭제, FTS 재구축 등 SQL/규칙 기반 정리는 100% 완전 자동 지원된다.
+* **의미론적 개체 통합 (LLM Semantic Merge)**: 표기가 약간 다른 동일 인물/개체(예: `Antigravity`와 `Google Antigravity`)의 의미론적 병합은 `doctor --heal`의 범위가 아니며, `dedup-merge`(문서 병합) 또는 재추출(`reextract`) 파이프라인에서 수행된다. 별칭 교정(§3.20)은 두 엔티티를 중복으로 판정해 엔티티 쌍 검토 항목을 만들 뿐 병합하지 않는다.
 
 ### 4.4 `sqlite-vec` 벡터 확장 모듈
 * `sqlite-vec` 바이너리 확장이 호스트 환경에서 로드 가능한 경우(`probe_sqlite_vec` OK) 네이티브 벡터 인덱스를 사용한다.

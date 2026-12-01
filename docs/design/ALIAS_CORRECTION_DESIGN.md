@@ -1,6 +1,6 @@
 # Alias Correction (별칭 교정) and the Graph Maintenance Console
 
-- **Status**: Design, in implementation (owner, 2026-12-01: "적재 시 진입 검사 적용하지요. 바로 구현하세요."). Owner decisions of 2026-12-01 are in Section 2. The admission check is Section 15.
+- **Status**: Implemented, units AC1 to AC8 (2026-12-01; owner, 2026-12-01: "적재 시 진입 검사 적용하지요. 바로 구현하세요."). Owner decisions of 2026-12-01 are in Section 2. The admission check is Section 15. This document keeps the intent and the principles. The current state is in [`EXTRACTION.md`](../implementation/EXTRACTION.md) §4.7, [`GRAPH_BUNDLE_REVIEW.md`](../implementation/GRAPH_BUNDLE_REVIEW.md) §2.4, §5.5, §6.2, [`ACCOUNTS.md`](../implementation/ACCOUNTS.md) §5.9, [`API_HTTP_CONTRACT.md`](../implementation/API_HTTP_CONTRACT.md) §2.2, [`COMMANDS.md`](../implementation/COMMANDS.md) §3.20, [`SCHEMA_VERSIONING.md`](../implementation/SCHEMA_VERSIONING.md) v63, [`NOTIFICATIONS.md`](../implementation/NOTIFICATIONS.md) §4, [`GLOSSARY.md`](../implementation/GLOSSARY.md) §3, and the limits in [`IMPLEMENTATION_STATUS.md`](../implementation/IMPLEMENTATION_STATUS.md) §4.3.
 - **Date**: 2026-12-01 (first version `e14ae3fd` as `ALIAS_SELF_REPAIR_DESIGN.md`; this version applies the owner answers of the same day)
 - **Owner request**: "별칭 오염을 LLM이 셀프 힐링하여 시도하는 기능을 만들고자 합니다. Decisions API 참조하여 워크플로우 그래프 및 데이터 그래프 통해 설계해보세요." Then (Q1): "각 기능을 서버 관리자 콘솔에서 한 번에 볼 수 있도록 기능을 이동 및 통합하세요. 각 기능의 표현도 Claude가 새롭게 정의하세요."
 - **Basis**: commit `752a3ed4`. Production build `c2fd1fd6`. Graph bundle `gb_20261201_035907_a3699a67` (knowledge base 0: 3,376 entities, 4,380 aliases, 486 documents). Support bundle `sb_20261201_035854_6e1f5cce`. AI Studio documentation of the Decisions API, read on 2026-12-01 (`/docs/decisions-api`, `/docs/models/gemini-decision-1`, `/api-reference/decisions/create-decision.md`, `/docs/rate-limits`, `/docs/pricing`, `/docs/logs-policy`). TypeSafe AI documentation, read on 2026-12-01 (`docs.typesafe.ai/models`, `/api/system-one.md`, `/api/errors.md`, `typesafe.ai/legal/data-processing`). Installed SDK `google-genai` 3.6.1.
@@ -73,6 +73,7 @@ The owner asked the agent to define the expression of each feature. One concept 
 | The record that an alias does not name an entity | **별칭 제외** | alias exclusion | `alias_exclusions` | Resolution does not match the entity through this alias and does not add the alias to the entity again. Not "ban" or "block" (the domain block list uses "block"). |
 | The action that removes an alias | **별칭 제거** | alias removal | action `remove_alias` | The alias goes from X, and an exclusion is made. |
 | The action that moves an alias | **별칭 이전** | alias move | action `move_alias` | The alias goes from X to Y, and an exclusion is made for X. |
+| The action that adds an alias that the admission check refused | **별칭 인정** | alias admission | action `admit_alias`, proposal `admit` | Section 15 rule 5. Only with a verdict; no `auto`. |
 | The judgement that two entities are one referent | **중복 판정** | duplicate judgement | proposal `duplicate` | Gemini Decisions and the entity pair review say "same". No merge in the first version (D5). |
 | The decision of a person on a case | **판정** | verdict | `alias_correction_verdicts` | `apply`, `reject`, or `unsure`. Same word as in the entity pair review. |
 | The role that applies without a person | **자동 교정** | automatic correction | role `auto` | An action class with this role is applied at once, while its required streak holds. |
@@ -257,7 +258,7 @@ The resolver reads the exclusions of the knowledge base:
 - Gate 1a and 1b do not match X through an excluded alias. A match by the name of X stays.
 - `_execute_reversible_merge` and the create step do not add an excluded alias to X. The decision record lists it in `rollback_payload.excluded_aliases`.
 
-This is the only change of the resolver. The invariants of Gate 2 stay in front of each merge path.
+With the admission check of Section 15, these are the only changes of the resolver. The invariants of Gate 2 stay in front of each merge path.
 
 Limit: a version alias that is excluded from its family entity can still bring a document to the family through the vector gate; only the alias is not added again.
 
@@ -277,7 +278,7 @@ The action classes `remove` and `move` each have a role, set in `/admin/graph`: 
 - **Circuit breaker.** Three engine errors in a row stop the requests for 600 s (`CIRCUIT_FAILURE_THRESHOLD`, `CIRCUIT_COOLDOWN_S` of `jev.py`). The cases stay `open`.
 - **Verify** after each action (Section 7).
 - **Pinned model.** Each answer records the model. The streak counts labels of one model only; a new model starts a new streak.
-- **Notification.** An automatic correction sends a notification to the editors of the knowledge base (the owner of a personal knowledge base; the moderators of a shared knowledge base) with the link to the case.
+- **Notification.** An automatic correction sends a notification with the link to the case: to the owner of a personal knowledge base; to the moderators and the server administrator of a shared knowledge base. A collaborator of a shared knowledge base gets none.
 
 ### 10.3 Labels and the required streak (D4)
 
@@ -292,7 +293,7 @@ The action classes `remove` and `move` each have a role, set in `/admin/graph`: 
 
 - New console section `/admin/graph` ("그래프 정비"), area `admin`, group `admin_system`, an icon of the existing set. Server administrator only (`_system("admin")`; other callers get 404). It renders inside `console_shell.html`; server HTML with `console_ui.py`, client panels with `ClaireConsoleUI` inside `.console-host`; top-level `.console-subcard` elements without nested cards; native `input[type="checkbox"][switch]`; `.pref-btn` buttons (AGENTS.md "Console UI").
 - The access matrix stays (`SHARED_KNOWLEDGE_BASES_AND_THEMES_DESIGN.md` Section 6.5): in the personal knowledge base of another account the administrator has no right, and a private one is not visible. Thus the section shows the **content** of cases only for the knowledge bases where the administrator has the capability `maintain` (each shared knowledge base, and the personal knowledge base of the administrator). For the personal knowledge bases of other accounts it shows **counts only** (one summed row, no names).
-- The owner of a personal knowledge base decides its own cases in a card "별칭 교정" in `/settings/kb` (Section 11.4).
+- The owner of a personal knowledge base decides its own cases in the panel "별칭 교정" in the tab of the personal knowledge base of `/settings/kb` (Section 11.4). The moderators of a shared knowledge base decide its cases in the same panel in the settings tab of `/moderation/kb/{n}`. A collaborator has `maintain` too, but has no such tab and uses the API.
 
 ### 11.2 Cards of `/admin/graph`
 
@@ -313,9 +314,9 @@ The settings of the card "별칭 교정" are server settings (`server_settings`,
 
 ### 11.4 Case view and the card in `/settings/kb`
 
-Both places use one client panel (`ClaireConsoleUI`) and the routes of Section 12.2.
+The three places (`/admin/graph`, `/settings/kb`, `/moderation/kb/{n}`) use one client panel (`ClaireConsoleUI`) and the routes of Section 12.2.
 
-- Each case: the alias; X and each Y (name, type, aliases, short observations); the evidence windows with their document titles; the answer of each question (probabilities, confidence, model); the proposal; the controls `적용` (apply, with a choice of action and of Y for a move), `거부` (reject), `보류` (unsure). An applied action has `되돌리기` (rollback); an automatic correction also has `확인` (confirm).
+- Each case: the alias; X and each Y (name, type, aliases, short observations); the evidence windows with their document titles; the answer of each question (probabilities, confidence, model); the proposal; the controls `적용` (apply, with a choice of action and of Y for a move; for a refused alias the actions are `별칭 제외` and `별칭 인정`), `거부` (reject), `보류` (unsure). An applied action has `되돌리기` (rollback); an automatic correction also has `확인` (confirm).
 - The card in `/settings/kb` shows the cases of the personal knowledge base of the account, and the automatic corrections in it. The settings are only in `/admin/graph`.
 - All text through en and ko catalog keys from the start.
 
@@ -369,11 +370,11 @@ The graph bundle exports `review_alias_correction_cases`, `review_alias_correcti
 | `GET /api/admin/graph/references?kb=<number>\|all` | `admin` | Counts of broken references (no change; `heal_graph(..., dry_run=True)`, new parameter). |
 | `POST /api/admin/graph/references/cleanup` body `{"kb": <number> \| "all"}` | `admin` | Runs `heal_graph`; `admin_audit`. |
 | `GET`, `PUT /api/admin/alias-correction/settings` | `admin` | Settings of Section 11.3; `PUT` checks the ranges; `admin_audit`. |
-| `POST /api/admin/alias-correction/sweep` body `{"kb": <number> \| "all"}` | `admin` | Sweep now; 409 while a sweep runs. |
+| `POST /api/admin/alias-correction/sweep` body `{"kb": <number> \| "all"}` | `admin` | Sweep now in a thread of the API process: 202 at the start; 409 `sweep_running` while a sweep of this process runs; 409 `invalid_stored_setting` when a stored setting is out of its range. |
 | `GET /api/admin/alias-correction/report` | `admin` | Section 10.3. |
 | `GET /api/admin/alias-correction/cases` | `admin` | Cases of the knowledge bases where the administrator has `maintain`, with filters. |
 | `GET /api/v1/kbs/{kb}/alias-correction/cases` | `maintain` | Cases of one knowledge base (`/settings/kb` card and the case view). |
-| `POST /api/v1/kbs/{kb}/alias-correction/cases/{id}/verdict` | `maintain` | `apply` (with action and target), `reject`, `unsure`. |
+| `POST /api/v1/kbs/{kb}/alias-correction/cases/{id}/verdict` | `maintain` | `apply` (with the action `remove`, `move` and its target, `exclude`, or `admit`), `reject`, `unsure`. |
 | `POST /api/v1/kbs/{kb}/alias-correction/actions/{id}/rollback` | `maintain` | Section 9.2. |
 | `POST /api/v1/kbs/{kb}/alias-correction/actions/{id}/confirm` | `maintain` | Label of an automatic correction. |
 
@@ -381,11 +382,12 @@ Each route goes into `ROUTE_POLICY` (`src/claire/api/security.py`) and the API r
 
 ### 12.3 CLI (ASD-STE100 English)
 
-- `claire alias-correction scan [-t KB] [--json]`: Detect only; prints counts for each class. No model call, no change.
-- `claire alias-correction sweep [-t KB | --all] [--limit N]`: one sweep.
-- `claire alias-correction list [-t KB] [--status S] [--class C]`, `claire alias-correction show CASE`.
-- `claire alias-correction apply CASE --action remove|move [--to ENTITY]`, `reject CASE`, `rollback ACTION`, `confirm ACTION`.
+- `claire alias-correction scan [-t KB] [--record] [--json]`: Detect only; prints counts for each class. No model call, no graph change. With `--record`, each new suspect becomes an open case.
+- `claire alias-correction sweep (-t KB | --all) [--limit N] [--json]`: one sweep.
+- `claire alias-correction list [-t KB] [--status S] [--class C] [--limit N]`, `claire alias-correction show CASE`.
+- `claire alias-correction apply CASE --action remove|move|exclude|admit [--to ENTITY]`, `reject CASE`, `rollback ACTION`, `confirm ACTION`.
 - `claire alias-correction report`.
+- Each subcommand takes `--json`.
 
 ### 12.4 Schedule
 
@@ -431,9 +433,9 @@ Rules [design]:
 4. **Case.** After the ingest is complete (Detect, Section 7), each refused alias makes an open case of class `name_collision` with `alias_present = 0` (the alias is not on X) and `other_ids = [Y]`. One open case for each (`kb_id`, `entity_id`, `norm_alias`), as for the other cases.
 5. **Answers for an absent alias.** Route is the same. The effect of each proposal on an absent alias:
    - `remove` and `move`: an exclusion (X, A) only; the aliases of X do not change. Action `exclude_alias`.
-   - `keep` and `keep_ambiguous`: proposal `admit`. A verdict `apply` adds A to X (action `admit_alias`; rollback removes it). `admit` has the role `propose` only (no `auto`).
+   - `keep` and `keep_ambiguous`: proposal `admit` (별칭 인정). A verdict `apply` adds A to X (action `admit_alias`; rollback removes it). `admit` has the role `propose` only (no `auto`).
    - `duplicate`, `unsure`: as for a present alias.
-6. **No model call, no request, no cost at ingest.** The check reads `norm_name` with the index of `entities(norm_name, kb_id)`.
+6. **No model call, no request, no cost at ingest.** The check reads `norm_name` with the index `idx_entities_kb_norm` of `entities(kb_id, norm_name)`.
 7. **The document rollback stays correct.** A refused alias was never added, thus `added_aliases` does not have it and the rollback does not remove it.
 
 `alias_correction_cases` gets the column `alias_present` (1 for an alias on X, 0 for a refused alias). `alias_correction_actions.action` gets the values `exclude_alias` and `admit_alias`.

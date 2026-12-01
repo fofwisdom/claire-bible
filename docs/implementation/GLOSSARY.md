@@ -232,7 +232,7 @@ HTTP API 및 시스템 접근 제어에 적용되는 역할과 자격 증명 용
 | 적재 관문 | **확장 게이트** | Expansion Gate | `expand/gate.py`, `judge_gate` | 관련성(0.7)·품질(0.6) 임계. 자동 확장과 맥락 조사가 함께 쓴다 |
 | 대상 조사 | **맥락 조사** | Contextual Research | `retrieval/research.py`, `contextual_research` | 사용자가 고른 대상을 맥락 안의 의미로 웹 조사한다. 링크 확장이 아니다 |
 | watch 문서 | **주기 재확인** | Watch | `watch_enabled`, `watch_interval_days`, `refresh_queue` (reason `watch`) | 등록 문서를 주기마다 다시 가져온다. "주기 크롤링", "주기 갱신"은 옛 이름이다 |
-| 유사 문서 정리 | **근사 중복 병합** | Near-Duplicate Merge | `dedup-scan`, `dedup-merge` | 본문 유사도로 찾은 중복 문서를 대표 문서로 합친다. 동일 주제 출처 병합과 다르다 |
+| 유사 문서 정리 | **근사 중복 병합** | Near-Duplicate Merge | `dedup-scan`, `dedup-merge`, `/dedup/*` | 본문 유사도로 찾은 중복 문서를 대표 문서로 합친다. 한 지식 베이스의 문서끼리만 비교한다. 엔티티가 아니라 문서를 합친다. 동일 주제 출처 병합과 다르다 |
 | 같은 주제 자식 문서 | **동일 주제 출처 병합** | Same-Subject Source Merge | `same_subject`, `same_subject_merge`, `same_subject_shadow` | 링크 확장의 자식 문서를 새 문서로 만들지 않고 부모 문서의 추가 출처로 붙인다. 지금은 꺼져 있고, 모드 `shadow`는 판정만 기록한다 ([EXPANSION.md](EXPANSION.md) §3) |
 | 해소 판정 감사 | **판단 기록 스트림** | Decision Stream | `ResolutionDecision` | `documents.meta.resolution_log` ([GRAPH_BUNDLE_REVIEW.md](GRAPH_BUNDLE_REVIEW.md)) |
 | 기능 추가 단위 | **플러그인** | Plugin | `plugin_host`, `claire.plugin_sdk`, `claire plugin` | `plugin.toml`이 있는 폴더 하나. 코어 파일을 고치지 않고 기능을 더한다. 서버 관리자가 플러그인 폴더에 설치한다. "이용자 플러그인"은 쓰지 않는다 ([INGESTION.md](INGESTION.md) §2.2) |
@@ -249,6 +249,21 @@ HTTP API 및 시스템 접근 제어에 적용되는 역할과 자격 증명 용
 | 플러그인 버전 | **플러그인 리비전 · 추종 커밋** | Plugin Revision · Core Commit | `revision`, `core_commit` | 버전은 이 두 값이다(`r3 @ 6010d69b`). 리비전은 커밋된 변경마다 1씩 오른다. 추종 커밋은 작성자가 기준으로 삼은 코어 커밋의 40자 해시다. "기여 리비전"(`kb_contribution_revisions`)과 다르다. API 수준(`api`)은 버전이 아니라 호환성 필드다 |
 | 배타 선택 | **겹침** | Overlap | `overlap_group`, 상태 `overlap`, 오류 `plugin_overlap` | 같은 유형의 두 플러그인이 같은 종류·이름의 항목이나 같은 호스트를 가지면 겹친다(`*`는 제외). 겹침 그룹에서 하나만 켤 수 있다 |
 | 판정 권한 없는 평가 | **Jev shadow 평가** | Jev Shadow Evaluation | `shadow.role = "shadow"` | 같은 후보를 Jev에 동시 질의하고 결과만 판정 기록에 남긴다 ([GRAPH_BUNDLE_REVIEW.md](GRAPH_BUNDLE_REVIEW.md) §5) |
-| Jev shadow 쌍을 사람이 판정 | **엔티티 쌍 검토** | Entity Pair Review | `pair_review_items`, `pair_review_verdicts`, `/api/me/pair-review` | 정보가 있는 shadow 쌍을 대기열에 넣고, 그 지식 베이스를 읽을 수 있는 계정이 판정한다. 판정 2개 이상, 2/3 이상 일치가 합의 라벨이다 ([GRAPH_BUNDLE_REVIEW.md](GRAPH_BUNDLE_REVIEW.md) §5.5) |
+| Jev shadow 쌍을 사람이 판정 | **엔티티 쌍 검토** | Entity Pair Review | `pair_review_items`, `pair_review_verdicts`, `/api/me/pair-review` | 정보가 있는 shadow 쌍과 별칭 교정의 중복 판정(사유 `alias_collision`)을 대기열에 넣고, 그 지식 베이스를 읽을 수 있는 계정이 판정한다. 판정 2개 이상, 2/3 이상 일치가 합의 라벨이다. 중복 판정 항목은 Jev 수치에 넣지 않는다 ([GRAPH_BUNDLE_REVIEW.md](GRAPH_BUNDLE_REVIEW.md) §5.5) |
 | 제3 엔진의 미리 낸 답 | **사전 라벨** | Pre-label | `prelabel_*`, `decisions_prelabel` | Gemini Decisions API의 확률. 라벨로 세지 않고 사람 판정과 비교만 한다. 10건 중 3건은 판정 전까지 숨긴다 |
 | 동일 엔티티 기준 | **동일 엔티티 규칙** | Same-Entity Rule | `same_entity_rule.py`, `SAME_ENTITY_RULE_VERSION` | LLM 판정, Jev, 사전 라벨, 사람 판정이 함께 쓰는 한 기준. 버전·에디션·제품과 회사·넓은 개념과 좁은 개념은 다른 것이다 |
+| 그래프를 바꾸는 정비 작업의 콘솔 | **그래프 정비** | Graph Maintenance | `graph_maintenance.py`, `console_graph.js`, 역량 `maintain` | `/admin/graph`, `/api/admin/graph/*`. 서버 관리자가 끊긴 참조 정리, 별칭 교정, 엔티티 쌍 검토 현황, 근사 중복 병합을 한곳에서 보고 실행한다. 실험실(`/laboratory`)은 측정만 하고 그래프를 바꾸지 않는다 ([ACCOUNTS.md](ACCOUNTS.md)) |
+| `heal_graph` | **끊긴 참조 정리** | Broken Reference Cleanup | `heal_graph` (코드 이름 유지, `dry_run`), `claire doctor --heal`, `claire audit --check graph --heal` | 없는 엔티티를 가리키는 관계, 없는 문서를 가리키는 출처, 출처 없는 엔티티, 엔티티 없는 임베딩을 지우고 엔티티 검색 색인을 다시 만든다. 내용을 판단하지 않는다. "지식그래프 수복"은 옛 이름이다 |
+| 이 기능 | **별칭 교정** | Alias Correction | `claire.extract.alias_correction*`, `claire alias-correction` | 다른 것을 가리킬 수 있는 별칭을 찾아 Gemini Decisions에 묻고, 별칭을 제거·이전하거나 두 엔티티를 중복으로 판정한다. "셀프 힐링"은 요청의 말이고 화면 용어가 아니다 ([EXTRACTION.md](EXTRACTION.md) §4.7) |
+| 엔티티 하나의 의심 별칭 하나 | **교정 건** | Correction Case | `alias_correction_cases` | (지식 베이스, 엔티티, 별칭) 하나와 그 스냅숏·근거·답·상태. 분류는 `name_collision`, `shared_alias`, `version_alias` |
+| 별칭이 엔티티를 가리키지 않는다는 기록 | **별칭 제외** | Alias Exclusion | `alias_exclusions`, 동작 `exclude_alias` | 해소는 이 별칭으로 그 엔티티에 일치시키지 않고 그 별칭을 다시 더하지 않는다. "금지"·"차단"은 쓰지 않는다(도메인 차단 목록이 "차단"을 쓴다) |
+| 적재 때 다른 엔티티 이름인 별칭을 거르는 규칙 | **진입 검사** | Admission Check | `collision_other`, `rollback_payload.refused_aliases` | 병합과 신규 생성이 같은 지식 베이스의 다른 엔티티 이름인 별칭을 더하지 않고, Gate 1b가 그 별칭으로 일치시키지 않는다. 거른 별칭은 적재 뒤 `alias_present = 0`인 교정 건이 된다. 모델을 부르지 않는다 |
+| 별칭을 지우는 동작 | **별칭 제거** | Alias Removal | 동작 `remove_alias`, 제안 `remove` | 엔티티에서 별칭을 지우고 별칭 제외를 만든다 |
+| 별칭을 옮기는 동작 | **별칭 이전** | Alias Move | 동작 `move_alias`, 제안 `move` | 별칭을 다른 엔티티로 옮기고 원래 엔티티에 별칭 제외를 만든다 |
+| 진입 검사가 거른 별칭을 더하는 동작 | **별칭 인정** | Alias Admission | 동작 `admit_alias`, 제안 `admit` | 판정 `apply`만 더한다(역할 `propose`만, 자동 교정 없음). 되돌리면 지운다 |
+| 두 엔티티가 한 대상이라는 판정 | **중복 판정** | Duplicate Judgement | 제안 `duplicate` | 엔티티 쌍 검토 항목(사유 `alias_collision`)이 된다. 병합하지 않는다 |
+| 교정 건에 대한 사람의 결정 | **판정** | Verdict | `alias_correction_verdicts` | `apply`, `reject`, `unsure`, 그리고 자동 교정의 `confirm`. 엔티티 쌍 검토와 같은 말이다 |
+| 사람 없이 적용하는 역할 | **자동 교정** | Automatic Correction | 역할 `auto`, 행위자 `engine:auto`, 알림 `alias_correction_auto` | 동작 분류(`remove`, `move`)가 이 역할이고 연속 확인 건수가 유지되는 동안 일괄 점검이 바로 적용한다 |
+| 사람을 기다리는 역할 | **제안** | Proposal | 역할 `propose` | 교정 건이 판정을 기다린다. 초기값이다 |
+| 자동 교정에 필요한 연속 정답 라벨 수 | **연속 확인 건수** | Required Streak | 설정 `alias_correction.required_streak.<분류>` | 그 동작 분류의 최근 N개 라벨(현재 모델)이 모두 정답이어야 한다. 초기값 10, `/admin/graph`에서 1~1,000 |
+| 열린 교정 건을 묻는 실행 | **일괄 점검** | Sweep | `run_sweep`, `alias_correction_sweeps`, `claire alias-correction sweep` | 서버 배치. 콘솔 단추, CLI, 켜져 있을 때 refresh 루프가 시작한다. 적재 중에는 돌지 않는다 |

@@ -148,6 +148,14 @@ Limits:
 1. 홈의 '최근 판정' 카드는 테마의 `decision_stream_enabled`가 참일 때만 보이는데, 이 필드를 넣는 서버 코드가 없어 항상 숨는다.
 2. `POST /resolution/rollback`(owner)은 동작하지만 UI 단추는 '테스트되지 않음'으로 꺼져 있다. 롤백 페이로드에는 관계 재연결과 흡수 엔티티 스냅샷이 없고, `merge_documents`는 진 문서를 물리 삭제한다.
 3. 그래프 엔진 보류: 서버 측 좌표 캐시, 수천 노드에서 호버·라벨 후보의 공간 격자(GRAPH_ENGINE.md §13).
+4. 별칭 교정([`ALIAS_CORRECTION_DESIGN.md`](../design/ALIAS_CORRECTION_DESIGN.md), AC1–AC8, 2026-12-01)은 구현되어 있다: 적재 때 별칭 제외와 진입 검사, 적재 뒤 Detect, 일괄 점검, 자동 교정, 중복 판정, `/admin/graph`, 교정 건 패널, CLI `claire alias-correction`. 일괄 점검 스위치의 초기값은 꺼짐이고 임계값과 실행 상한에는 값이 없다. 서버 관리자가 `/admin/graph`에서 정하기 전에는 Route가 모두 `unsure`이고 자동 교정이 없다. 제약:
+   - (a) 서킷 차단기, 분당 요청 한도, 일괄 점검 잠금은 프로세스마다 따로다. API 프로세스(콘솔 "지금 점검"), `refresh-loop`(예약 점검), CLI가 같은 때에 일괄 점검을 돌릴 수 있다. 교정 건의 상태는 비교 후 쓰기로 지킨다.
+   - (b) 예약 일괄 점검은 `refresh-loop` 안에서만 돈다(따로 서비스가 없다). `refresh-loop`가 돌지 않으면 예약 점검도 없다. 콘솔의 점검은 API 프로세스의 스레드에서 돈다. 프로세스가 도중에 끝나면 그 일괄 점검 행은 끝난 시각 없이 남는다 [미검증].
+   - (c) 계정 백업은 교정 건, 동작 기록, 별칭 제외(`kb_id`가 있는 테이블)를 담지만 질의, 판정, 일괄 점검 기록은 담지 않는다([`ACCOUNTS.md`](ACCOUNTS.md) §14.5).
+   - (d) 연합 발신 페이로드는 저장된 추출(`extractions.raw_response`)을 쓴다. 따라서 별칭 제외나 진입 검사로 빠진 별칭과 옛 추출의 틀린 별칭이 다른 서버로 간다. 별칭 제외는 이 서버의 해소에서만 작동한다.
+   - (e) 공유 지식 베이스의 협력자는 역량 `maintain`이 있어 API로 판정할 수 있지만, 패널은 `/moderation/kb/{n}`의 설정 탭(중재자와 관리자)에만 있다. 자동 교정 알림도 협력자에게 가지 않는다.
+   - (f) 중복 판정은 엔티티 쌍 검토 항목만 만들고 병합하지 않는다(D5). 제외된 버전 별칭이 있어도 벡터 관문이 문서를 그 가족 엔티티로 보낼 수 있다. 다른 엔티티의 이름도 별칭도 아니고 버전 토큰도 없는 틀린 별칭은 찾지 못한다.
+   - 테스트 기준선 [실측] (2026-12-01, AC7 작업 트리): `PYTHONPATH=.:src uv run pytest -n 4 tests --ignore=tests/test_presentation.py` 4335 통과, 118 건너뜀, 실패 0. E2E `admin_graph.spec.js`, `public_about.spec.js`, `public_home.spec.js`, `support_pipeline.spec.js` 8개 통과. git worktree에서는 `e2e/node_modules`가 없으면 Playwright가 상위 폴더의 다른 버전을 읽어 "No tests found"로 끝난다.
 
 ### 4.4 문서 형식과 프레젠테이션 ([`DOCUMENT_FORMAT.md`](DOCUMENT_FORMAT.md), [`PRESENTATION.md`](PRESENTATION.md))
 
@@ -156,7 +164,7 @@ Limits:
 
 ### 4.5 인터페이스 언어 ([`I18N.md`](I18N.md))
 
-1. `heal_graph()`(`src/claire/store/db.py`)의 CLI 진행 줄은 한국어다(`doctor --heal`, `audit --heal`). ID6은 영어를 요구한다.
+1. `purge_document_cascade()`(`src/claire/store/db.py`)의 CLI 진행 줄은 한국어다(`claire purge`). ID6은 영어를 요구한다. `heal_graph()`의 진행 줄(`doctor --heal`, `audit --heal`)은 2026-12-01에 영어가 되었다.
 2. `app.js`(재적재 대상 placeholder)에 고정 한국어가 있다.
 3. 카탈로그 키 `cli.preflight.header`와 `resolve_cli_locale()`은 쓰이지 않는다.
 

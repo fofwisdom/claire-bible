@@ -340,9 +340,14 @@
 | `/admin/backups` | 계정 백업 복원(운영자 전용). `GET /api/admin/account-backups`, `POST /api/admin/account-backups/restore` |
 | `/admin/federation` | 연합 상태(연합은 끌 수 없는 고유 기능이라 스위치가 없다), 준비 검사, 도메인 차단, 서버 읽기 설정([FEDERATION.md](FEDERATION.md) §7) |
 | `/admin/storage` | 새 미디어의 저장소(로컬 또는 S3 호환), 연결 시험, 마지막 이관 결과([FEDERATION.md](FEDERATION.md) §20, [OPERATIONS.md](OPERATIONS.md)) |
+| `/admin/graph` | 그래프 정비(사이드바 그룹 `admin_system`, `graph_maintenance.py`, `console_graph.js`, `console_alias_correction.js`, 설계 [ALIAS_CORRECTION_DESIGN.md](../design/ALIAS_CORRECTION_DESIGN.md) §11). 카드: 개요(관리자가 `maintain`을 가진 지식 베이스마다 엔티티·관계·끊긴 참조·분류별 열린 교정 건·최근 7일 자동 교정, 다른 계정의 개인 지식 베이스는 합계 한 줄의 수만), 끊긴 참조 정리(점검 `dry_run`·정리, 지식 베이스 하나 또는 전체), 별칭 교정(설정: 일괄 점검 스위치·주기, 임계값 `t_same`·`t_keep`·`t_drop`·`t_c`, 동작 분류마다 역할·연속 확인 건수·실행 상한; 상태와 "지금 점검"; 교정 건 목록과 교정 건 보기; 보고), 엔티티 쌍 검토 현황(읽기 전용), 근사 중복 병합(지식 베이스 하나, `/dedup/scan`·`/dedup/merge`, 병합 전 확인 대화상자), `/laboratory/shadows` 링크. 다른 계정의 개인 지식 베이스 내용은 보이지 않는다 |
 | `/admin/kb` | 호환 308 → `/moderation/oversight` (관리자 전용, 검증한 `?kb=` 유지; 비관리자는 리디렉트 전에 404) |
 | `/admin/themes` | 호환 308 → `/moderation/themes` (관리자 전용, 검증한 `?kb=` 유지; 비관리자는 리디렉트 전에 404) |
 
+- **그래프 정비와 별칭 교정 API** (`graph_maintenance.py`, `api/v1/alias_correction.py`; 응답은 `Cache-Control: no-store`; 계약은 [API_HTTP_CONTRACT.md](API_HTTP_CONTRACT.md) §2.2):
+  - `/api/admin/graph/*`, `/api/admin/alias-correction/*`: 규칙 `_system("admin")`, 비관리자 404. 쓰기(`POST`, `PUT`)는 동일 origin이 아니면 403 `forbidden`이다. 단계 인증은 없다. 지식 베이스 범위(`kb`)는 `all` 또는 관리자가 `maintain`을 가진 지식 베이스의 번호다. 다른 계정의 개인 지식 베이스 번호는 404다(`all`의 결과는 수만 준다).
+  - `/api/v1/kbs/{kb}/alias-correction/*`: 역량 `maintain`(개인 지식 베이스는 소유자, 공유 지식 베이스는 협력자·중재자·서버 관리자), 범위 `owner`. 화면은 `/settings/kb`의 개인 지식 베이스 탭과 `/moderation/kb/{n}`의 설정 탭이다.
+  - 자동 교정 알림(`alias_correction_auto`)은 개인 지식 베이스의 소유자, 공유 지식 베이스의 중재자와 서버 관리자에게 간다([NOTIFICATIONS.md](NOTIFICATIONS.md) §4).
 - **`GET`·`HEAD /api/admin/mcp/telemetry`**: 규칙 `_system("admin")`, 비관리자 404. 쿼리 `limit`(기본 50, 1–200 정수. 밖이거나 정수가 아니면 400 `invalid_limit`), `status`, `tool_name`, `since`(Unix 초 또는 ISO 8601 시각. 오프셋이 없으면 UTC(TR7). 비었거나 해석하지 못하면 400 `invalid_since`, C1). `store.telemetry.query_mcp_telemetry`로 `data/telemetry.db`를 최근 것부터 읽고 `{"records": [{id, timestamp, client_id, call_type, tool_name, duration_ms, status, error_code, error_message, response_bytes, kb_id, document_id, detail}], "count": n}`을 돌려준다(`kb_id`·`document_id`·`detail`은 추출 도구 호출의 추적 열, [TELEMETRY.md](TELEMETRY.md) §2). DB 파일이 없으면 빈 목록이다.
 - **프로토타입 표식**: `/admin/*` 안에서 실제 서버 설정에 닿지 않는 요소는 서버가 표식 `<span class="proto-badge" data-prototype="…" data-prototype-kind="…">`(`common.prototype_badge`)과 무엇을 하지 않는지 적은 안내문 `.proto-note`(`common.prototype_note`)를 그린다. 종류는 `prototype`(프로토타입), `simulation`(시뮬레이션), `client_only`(브라우저에만 저장), `static`(정적 안내)이다. `/account/*`, `/settings/*`, `/moderation/kb` 응답에는 표식이 없다.
   - `/admin/accounts`: `admin-accounts-byok-switch`(prototype, '멤버 BYOK 외부 키 허용' 스위치는 켜짐 고정이고 서버 등급에 해당 설정이 없다), `admin-accounts-isolation-table`(static, 격리 구조 설명표). 같은 카드의 통계 숫자와 한도 값은 실제 값이다.
@@ -355,7 +360,7 @@
 | :--- | :--- | :--- | :--- |
 | `/moderation` | `_system("owner")` | — | `?kb=`가 본인 테마면 302 `/moderation/kb?kb=…`, 유효한 공유 지식 베이스 번호면 302 `/moderation/kb/{number}`, 그 외 유효하지 않으면 404. `?kb=`가 없으면 302 `/moderation/kb`. owner가 아니면 404 |
 | `/moderation/kb` | `_system("owner")` | `moderation` (지식 활동 중재) | 공유 지식 베이스 검토·큐레이션·중재 콘솔(`#settings-kb-manage-host`, `area="moderation"`, `section="kb_manage"`, `console_kb.js`). `?kb=`에 공유 KB 번호가 오면 해당 KB를 부트스트랩한다. `/account/*`·`/settings/*`·`/admin/*` 사이드바 링크가 없으며 비관리자 응답에는 관리자 마크업·`/admin/*`·`/moderation/{oversight,themes}` 링크와 `console_admin.js`·`console.js.admin.*` 카탈로그 키가 없다 |
-| `/moderation/kb/{kb_number}` | `_system("owner")` | `moderation` (지식 활동 중재) | 특정 공유 지식 베이스의 검토·큐레이션·중재 콘솔(`#settings-kb-manage-host`, `area="moderation"`, `section="kb_manage"`, 부트스트랩 `kb_number`). 개인 KB 번호이거나 없는 번호면 404 |
+| `/moderation/kb/{kb_number}` | `_system("owner")` | `moderation` (지식 활동 중재) | 특정 공유 지식 베이스의 검토·큐레이션·중재 콘솔(`#settings-kb-manage-host`, `area="moderation"`, `section="kb_manage"`, 부트스트랩 `kb_number`). 중재자와 관리자의 설정 탭에 데이터 번들과 별칭 교정 패널(`#settings-kb-manage-alias-host`, 그 지식 베이스의 교정 건, `?tab=settings&case=<id>`가 교정 건을 연다)이 있다. 협력자도 역량 `maintain`이 있지만 이 탭이 없어 API로만 판정한다. 개인 KB 번호이거나 없는 번호면 404 |
 | `/moderation/oversight` | `_system("admin")` | `moderation` (관리자만 표시) | 관리자 공유 지식 베이스 감독 콘솔(`#admin-kb-host`, `area="moderation"`, `section="kb"`, `console_admin.js`, `console_admin` 카탈로그). 비관리자와 익명은 404 |
 | `/moderation/themes` | `_system("admin")` | `moderation` (관리자만 표시) | 관리자 테마 판정·조정·결정 일치도·평판 콘솔(`#admin-themes-host`, `area="moderation"`, `section="themes"`, `console_admin.js`, `console_admin` 카탈로그; `/api/admin/themes`·`/api/admin/reputations` 조회). 비관리자와 익명은 404 |
 
@@ -392,7 +397,7 @@
 | 경로 | 사이드바 그룹 | 동작 |
 | :--- | :--- | :--- |
 | `/settings` | — | 302 `/settings/reader`. 검증한 `?kb=`를 붙인다 |
-| `/settings/kb` | `kb` 지식 베이스 | 개인 지식 베이스, 제출, 자동 기여 규칙, 본인 평판, 멤버십, 상호 협업(`#settings-kb-host`, `console_kb.js`). 슬롯 수 표시는 없다(서버 등급의 `max_themes`는 폐지, CT-3) |
+| `/settings/kb` | `kb` 지식 베이스 | 개인 지식 베이스, 제출, 자동 기여 규칙, 본인 평판, 멤버십, 상호 협업(`#settings-kb-host`, `console_kb.js`). 개인 지식 베이스 탭에 별칭 교정 패널(`#settings-kb-alias-host`, `console_alias_correction.js`: 내 개인 지식 베이스의 교정 건과 자동 교정, `?tab=personal&case=<id>`가 교정 건을 연다. 설정은 `/admin/graph`에만 있다)이 있다. 슬롯 수 표시는 없다(서버 등급의 `max_themes`는 폐지, CT-3) |
 | `/settings/kb/manage` | — (호환 308) | 호환 308 → `/moderation/kb` (검증한 `?kb=` 유지) |
 | `/settings/kb/{kb_number}` | — (호환 308) | 호환 308 → `/moderation/kb/{kb_number}` (공유 KB 번호만 허용, 개인 KB·없는 번호는 404, 검증한 `?kb=` 유지) |
 | `/settings/themes` | — (호환 308) | 폐지된 경로. 관리자는 308 `/moderation/themes`(검증한 `?kb=` 유지), 그 외 owner 계정은 308 `/settings/kb` |
@@ -510,6 +515,9 @@
 | `revoke_invitation` | `PATCH /api/invites` 성공 | `public_id` |
 | `server.invites.update` | `POST /api/admin/server/invites` 성공 | `member_invites_enabled` |
 | `server.log_retention.update` | `PUT /api/admin/server/log-retention` 성공 | `old`(앞 값, 없거나 틀리면 null), `new` |
+| `graph_reference_cleanup` | `POST /api/admin/graph/references/cleanup` 성공 | `kb`(번호 또는 `all`), `counts`(`heal_graph` 결과) |
+| `alias_correction_settings` | `PUT /api/admin/alias-correction/settings` 성공 | `changed`(설정 이름), `values` |
+| `alias_correction_sweep` | `POST /api/admin/alias-correction/sweep`이 일괄 점검을 시작함 | `kb`(번호 또는 `all`) |
 
 - **[코드]** 로그인 성공·실패, 로그아웃, 재인증은 감사 기록에 남기지 않는다. 로그인 실패는 `login_throttle`에만 남는다.
 - **[코드]** 조회는 `list_admin_audit`(최근 것부터)이며, 이를 노출하는 HTTP 경로는 없다.
@@ -681,6 +689,7 @@
 
 - **[코드]** A backup contains `manifest.json` (format version, account public ID, schema version and lineage of the knowledge DB, theme list and row counts, SHA-256 of each member file) and one SQLite snapshot for each owned theme (`themes/<kb_id>.db`). A snapshot has the theme row, the rows of that theme in each table with a `kb_id` column, and the `entities_fts` rows of the theme entities. One read transaction reads all themes, thus the snapshots agree with each other.
 - **[코드]** A backup does not contain auth.db, `master.key`, rows of other accounts, or files in `data/raw` and `data/images`. Document text is in the DB.
+- **[코드]** A theme snapshot has each table with a `kb_id` column. Thus it has the alias correction cases, actions, and exclusions of the knowledge base, but not the queries, the verdicts, and the sweeps (these tables have no `kb_id`).
 - **[코드]** A manual backup is refused less than 60 seconds after the last backup (`MANUAL_BACKUP_COOLDOWN_SECONDS`). After each backup, the backups above `keep` are deleted, oldest first (`prune_account_backups`).
 - **[코드]** The API process runs `run_due_backups` every 10 minutes (`ACCOUNT_BACKUP_SCHEDULER_INTERVAL` in `src/claire/api/server.py`). The first run is one minute after start.
 - **[코드]** Restore (`restore_account_backup`, operator only, step-up required):

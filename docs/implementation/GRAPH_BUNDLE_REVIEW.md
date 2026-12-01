@@ -1,6 +1,6 @@
 # Graph Bundles, Resolution Decision Data, Review Evidence, and Jev Evaluation
 
-Basis: commit d15ae8e0 (2026-11-16); §5 and §6.2: the commit that makes Jev shadow only (2026-11-20) · Readers: agents that change entity resolution records, the graph bundle, the heatmap, the decision stream, or the TypeSafe AI Jev integration · Design principles: [GRAPH_BUNDLE_REVIEW_EVIDENCE_DESIGN.md](../design/GRAPH_BUNDLE_REVIEW_EVIDENCE_DESIGN.md), [JEV_SHADOW_EVALUATION_DESIGN.md](../design/JEV_SHADOW_EVALUATION_DESIGN.md), [DECISION_STREAM_AND_HEATMAP_MATRIX_DESIGN.md](../design/DECISION_STREAM_AND_HEATMAP_MATRIX_DESIGN.md)
+Basis: commit d15ae8e0 (2026-11-16); §5 and §6.2: the commit that makes Jev shadow only (2026-11-20); §2.4, §5.5, §6.2: alias correction AC1–AC8 (2026-12-01) · Readers: agents that change entity resolution records, the graph bundle, the heatmap, the decision stream, or the TypeSafe AI Jev integration · Design principles: [GRAPH_BUNDLE_REVIEW_EVIDENCE_DESIGN.md](../design/GRAPH_BUNDLE_REVIEW_EVIDENCE_DESIGN.md), [JEV_SHADOW_EVALUATION_DESIGN.md](../design/JEV_SHADOW_EVALUATION_DESIGN.md), [DECISION_STREAM_AND_HEATMAP_MATRIX_DESIGN.md](../design/DECISION_STREAM_AND_HEATMAP_MATRIX_DESIGN.md), [ALIAS_CORRECTION_DESIGN.md](../design/ALIAS_CORRECTION_DESIGN.md)
 
 This document tells what the code does now. Anchors are file paths and symbol names, not line numbers. Evidence tags follow [`PRINCIPLES.md`](../PRINCIPLES.md) F1: [code], [measured], [decision], [unverified].
 
@@ -15,7 +15,7 @@ This document tells what the code does now. Anchors are file paths and symbol na
 | `src/claire/extract/jev.py` | `JevClient`, `JevShadow`, `make_jev_shadow`, `build_same_entity_request`, `parse_noul_answers`, `entity_snapshot` |
 | `src/claire/extract/same_entity_rule.py` | The one rule for "same entity": `SAME_ENTITY_RULE_VERSION`, `SAME_ENTITY_TRUE`, `SAME_ENTITY_FALSE` (Jev criteria, LLM judge prompt, pre-label, review) |
 | `src/claire/extract/decisions_prelabel.py` | `prelabel`, `build_request`: pre-labels from the Gemini Decisions API |
-| `src/claire/store/pair_review.py` | Entity pair review: `queue_reasons`, `enqueue_results`, `backfill_from_records`, `pending_items_for`, `set_verdict`, `consensus`, `report` |
+| `src/claire/store/pair_review.py` | Entity pair review: `queue_reasons`, `enqueue_results`, `backfill_from_records`, `pending_items_for`, `set_verdict`, `consensus`, `report`, `insert_alias_collision_item`, `alias_collision_item` |
 | `src/claire/ingest/pipeline.py` | Calls the resolver with the Jev settings, writes `resolution_log` and `heatmap_matrix` into `documents.meta`, sends the `heatmap_matrix` progress event |
 | `src/claire/ops/graph_bundle.py` | `create_graph_bundle`, `import_graph_bundle`, `GRAPH_BUNDLE_FORMAT_VERSION`, `GRAPH_BUNDLE_TTL_SECONDS` |
 | `src/claire/ops/graph_bundle_review.py` | `export_review_evidence`, `count_review_tables`, `REVIEW_SCHEMA_VERSION`, `REVIEW_TABLES` |
@@ -37,7 +37,7 @@ This document tells what the code does now. Anchors are file paths and symbol na
 
 ### 2.2 Gate order in `resolve_or_create` [code]
 
-1. Gate 1, no embedding: normalized name, then each new alias, then acronym to full name (same type, `ACRONYM_MIN = 3`). Each hit must also pass `passes_hard_invariants`. A hit merges with score 1.0. These decisions have no `candidates` trace.
+1. Gate 1, no embedding: normalized name, then each new alias, then acronym to full name (same type, `ACRONYM_MIN = 3`). Each hit must also pass `passes_hard_invariants`. A hit merges with score 1.0. These decisions have no `candidates` trace. Gate 1 does not match through an excluded alias of the candidate, and the alias step does not match through a new alias that is the name of another entity ([EXTRACTION.md](EXTRACTION.md) §4.7).
 2. Candidate collection: one embedding, vector search (limit 16) and FTS (limit 8). Vector hits at or above the borderline threshold are candidates. Lower hits go to the relational or multi-hop candidate lists. FTS hits have no cosine score.
 3. Gate 2: `passes_hard_invariants` rejects a candidate (outcome `invariant_reject`).
 4. Gate 3: score at or above the auto threshold merges (outcome `auto_merge`, stage `high_confidence_vector`).
@@ -59,6 +59,8 @@ When the candidate loop starts, `_finish` writes:
 ### 2.4 Rollback [code]
 
 - `_execute_reversible_merge` stores `rollback_payload` with `target_entity_id`, `added_aliases`, `added_observations`, `added_source`, `prev_type`. It does not store moved relations or a snapshot of a removed entity.
+- When they are not empty, the payload also has `excluded_aliases` (the aliases that an alias exclusion kept out) and `refused_aliases` (a list of `{"alias", "other_id"}`: the aliases that the admission check kept out because they are the name of entity `other_id`). The create step writes `refused_aliases` in the payload of its `CREATE_NEW` decision. These aliases were never added, thus `rollback_resolution` does not remove them, and `Provenance` (`decision.py`) does not count a refused alias as given to the entity. Keys: `EXCLUDED_ALIASES_KEY`, `REFUSED_ALIASES_KEY`.
+- The alias correction has its own rollback of one action (`rollback_action` in `src/claire/extract/alias_correction.py`; `POST /api/v1/kbs/{kb}/alias-correction/actions/{id}/rollback`, `claire alias-correction rollback`): it restores the alias of the action and removes its exclusion. A removed alias comes back only when a remaining source of the entity gave it.
 - `rollback_resolution` removes the added aliases, observations, and source from the target entity and restores `prev_type`.
 - `POST /resolution/rollback` (role `owner`, `src/claire/api/security.py`) takes `document_id` and `entity`, rolls back the first matching `MERGE` decision, and marks it `ROLLED_BACK`.
 - The web UI does not call it. The rollback button in the decision stream is disabled, and `triggerRollback` shows the message `ws.stream.rollback_off_hint` ("The atomic rollback is not tested, thus it is off for safety.").
@@ -130,6 +132,8 @@ Design: [`JEV_SHADOW_EVALUATION_DESIGN.md`](../design/JEV_SHADOW_EVALUATION_DESI
 - **Verdicts** (`set_verdict`, `delete_verdict`). `same`, `different`, or `unsure`, an optional note of up to 500 characters, one for each item and account; a new verdict replaces the old one. The row keeps the blind flag and the rule version.
 - **Consensus** (`consensus`). An item has a label when it has at least 2 verdicts `same` or `different` and at least 2/3 of them agree; `unsure` does not count. An item with a label does not go to more accounts. Order of the items for an account: items one verdict short of a label first, then the reason order above, then the oldest.
 - **Report** (`report`; `GET /api/admin/pair-review/report`, `claire pair-review report`). Only labels by consensus count. Items (by reason, with label, positives), verdicts (accounts, blind), Jev for each model version (TP, FP, FN, TN, precision with the 95% Wilson lower bound, recall, false-positive rate at 0.5, 0.7, 0.9; latency p95), the LLM judge on the same items, false merges of the pipeline, the pre-label against the label and its agreement with the judge, and the agreement of single verdicts with the pre-label for blind and shown items (anchoring check). The gate part gives the positives now against the 150 that the gate needs. The report changes no role.
+- **Duplicate judgements of the alias correction** (reason `alias_collision`). A sweep proposal `duplicate` makes one item (`insert_alias_collision_item`): `new_entity` is the snapshot of the holder X and `candidate_id` is Y, as they are now (`snapshot_source='current'`); `document_id` is the latest source document of X; `seq` is the negative case ID, thus it never collides with a decision of a resolution log. When X has no stored source document, there is no item, and the next sweep tries again. The item has no Jev score. Verdicts and consensus are as above; the case view shows the label (`alias_collision_item`). Nothing merges.
+- **Report of `alias_collision` items.** `report` keeps these items out of all Jev numbers, the gate count, and the pre-label comparison. They have a separate block `alias_collision` (`total`, `with_consensus`, `positives`); `claire pair-review report` prints it in one line.
 - **Deletion.** An item goes with its document and its knowledge base (foreign keys); a verdict goes with its item and, in the data cleanup of a removed account, with its account (`accounts._gc_account_disk_artifacts`).
 - [unverified] The calibration of the pre-label probabilities (vendor claim). The share of the 5% sample that has positives.
 
@@ -146,11 +150,11 @@ Design: [`JEV_SHADOW_EVALUATION_DESIGN.md`](../design/JEV_SHADOW_EVALUATION_DESI
 - The procedure that uses a bundle for graph checks in development mode: [`GRAPH_ENGINE.md`](GRAPH_ENGINE.md) §11.2.
 - The review evidence has only the decisions and heatmaps of the exported documents (`_export_decisions_and_heatmaps`). The source database has the documents of all knowledge bases of the server, thus a document of another knowledge base never goes into the bundle.
 
-### 6.2 Review evidence tables (`REVIEW_SCHEMA_VERSION = 4`) [code]
+### 6.2 Review evidence tables (`REVIEW_SCHEMA_VERSION = 5`) [code]
 
 | Table | Content | Source |
 | :--- | :--- | :--- |
-| `review_meta` | Key-value JSON: `review_schema_version`, `generated_at`, `thresholds`, `pipeline`, `coverage`, `embeddings`, `candidate_pairs`, `judge_calls`, `shadow`, `pair_review` (the §5.5 report of the exported items) | Settings and the sections below |
+| `review_meta` | Key-value JSON: `review_schema_version`, `generated_at`, `thresholds`, `pipeline`, `coverage`, `embeddings`, `candidate_pairs`, `judge_calls`, `shadow`, `pair_review` (the §5.5 report of the exported items), `alias_correction` (schema 5) | Settings and the sections below |
 | `review_decisions` | One row for each `resolution_log` item: all record fields; JSON for `rollback_payload`, `candidates`, `input_snapshot`, `gate_params`, `shadow` | `documents.meta` |
 | `review_heatmaps` | `generated_by`, row and column counts, thresholds, `created_at` | `documents.meta["heatmap_matrix"]` |
 | `review_candidate_pairs` | `entity_a < entity_b`, `score`, `band` | Stored entity embeddings |
@@ -158,16 +162,21 @@ Design: [`JEV_SHADOW_EVALUATION_DESIGN.md`](../design/JEV_SHADOW_EVALUATION_DESI
 | `review_shadow_pairs` | One row for each traced candidate of a decision with a `shadow` record: names, types, origin, vector score, outcome, `judge_ms`, `jev_noul`, Jev status and model, final stage and decision, `merged`, and (schema 3) `decided_at`, `jev_role`, `jev_latency_ms` | `documents.meta` |
 | `review_pair_items` (schema 4) | The entity pair review items of the exported documents, all columns (§5.5) | `pair_review_items` |
 | `review_pair_verdicts` (schema 4) | Their verdicts without the account and without the note: `item_id`, `contributor` (a number for each account in this bundle: 1, 2, ...), `verdict`, `blind`, `rule_version`, times | `pair_review_verdicts` |
+| `review_alias_correction_cases` (schema 5) | The alias correction cases whose holder entity is in the bundle, all columns. `other_ids` and the snapshot keep only the entities of the bundle. `evidence` keeps, for each document of the bundle, the ID, the title, the extracted entity, and the count of the text windows, never the text | `alias_correction_cases` |
+| `review_alias_correction_queries` (schema 5) | The requests of these cases: engine, model, status, answers, input tokens, latency, sweep | `alias_correction_queries` |
+| `review_alias_correction_actions` (schema 5) | The actions of these cases. A `target_entity_id` outside the bundle becomes NULL; `before` and `after` keep only the entities and the source documents of the bundle; an account in `actor` or `rolled_back_by` becomes `contributor:<n>` | `alias_correction_actions` |
+| `review_alias_correction_verdicts` (schema 5) | Their verdicts without the account and without the note: `case_id`, `contributor` (the same numbers as the actors), `verdict`, `action`, `target_entity_id` (NULL outside the bundle), times | `alias_correction_verdicts` |
 
 Rules:
 
-- **Failure isolation.** `_guarded` runs each section (decisions, candidate pairs, judge calls). A failure writes `{"status": "error", "error": <exception type>}` and the bundle continues.
+- **Failure isolation.** `_guarded` runs each section (decisions, candidate pairs, judge calls, alias correction). A failure writes `{"status": "error", "error": <exception type>}` and the bundle continues.
 - **Secrets.** `pipeline` has only presence flags for `jev_api_key` and `gemini_api_key`. `_safe_url` removes user information, query, and fragment from `jev_base_url`. `raw_text` and embedding vectors are not exported.
 - **Candidate pairs** (`_export_candidate_pairs`): only exported entities. Hash fallback vectors are removed (`looks_like_hash_fallback`) and counted. Only the most frequent dimension is used; the other dimensions are counted as `excluded_other_dim`. With adaptive centering, the group mean is removed. For each entity, the top 10 neighbours at or above the multi-hop threshold are kept, without duplicates. `band` is `auto_merge`, `borderline`, `relational`, or `multihop`. Back end: numpy in blocks of 256 rows; without numpy, pure Python up to 400 entities. More than 20,000 entities or a matrix over 128 MiB gives `status: "skipped"` with a reason.
 - **Judge calls** (`_export_judge_calls`): `telemetry.db` opens read-only. Only rows whose `document_id` is in the exported documents are copied (theme isolation). Columns such as `output_snippet` and `error_message` are not copied. Successful calls without `document_id` are only aggregated in `unattributed_success` (count, duration p50/p95/max, input size p50/p95). Only the host CLI providers write telemetry rows; the Google AI Studio provider (also a personal key) writes none, thus its judge calls are not in this table (`judge_calls.coverage_note`). The judge latency of every provider is in `coverage.judge_latency_from_trace` (judged candidates, `judge_ms` p50 and p95 from the trace).
 - **Jev role of a decision** (`_shadow_role`): the recorded `role`; else `filter` when a candidate has a filter-mode outcome (`jev_filtered`, `jev_hybrid_auto_merge`); else `unrecorded`.
 - **Shadow summary** (`_shadow_summary`): decisions with a shadow record, decisions by role (`decisions_by_role`), counts by status and model, latency p50/p95/max, total input tokens, agreement with the System 2 judge at thresholds 0.5 and 0.9 (cells `both_same`, `both_different`, `jev_same_llm_different`, `jev_different_llm_same`), and the Jev "same" rate for each outcome.
 - `coverage.heatmap_generator_notes` marks old `jev` heatmaps as stub output.
+- **Alias correction** (`_export_alias_correction`): `review_meta.alias_correction` has `status` (`ok`, or `missing` for a database without the tables), the counts of cases, queries, actions, and verdicts, and the cases by status; the manifest `review` has `alias_correction_cases`. The scope is the scope of the bundle: for a shared knowledge base, only the visible documents and their entities (§6.3).
 
 ### 6.3 Bundle of a shared knowledge base [code]
 
@@ -205,5 +214,6 @@ Design: [SHARED_KNOWLEDGE_BASES_AND_THEMES_DESIGN.md](../design/SHARED_KNOWLEDGE
 | `tests/test_schema_v38.py` | Entity pair review: queue reasons, one-time fill from old records, pre-merge snapshots from the resolver, verdicts, consensus, report, blind share, deletion with an account |
 | `tests/test_decisions_prelabel.py` | Gemini Decisions pre-label: one request for each decision with the one rule, answers, failures, SDK resource |
 | `tests/test_e2e_pair_review.py` | Members get items with pre-labels, give verdicts, consensus, private knowledge base, admin report, CLI report, bundle tables without accounts |
+| `tests/test_alias_correction_resolver.py`, `tests/test_alias_correction_core.py`, `tests/test_alias_correction_sweep.py`, `tests/test_kb_bundle.py` | Exclusions and the admission check in the resolver and the rollback payload; actions, rollback, verify; duplicate judgement items and their report block; bundle tables of the alias correction and their scope |
 | `tests/test_decision_stream_and_heatmap.py` | Decision record round trip, `fallback_vector` heatmap regardless of Jev settings, matrix purge from the document and the active ingest, purge route authorization |
 | `tests/test_resolution_benchmark.py`, `tests/eval_resolution_benchmark.py` | Resolution benchmark harness (`src/claire/extract/benchmark.py`) |
