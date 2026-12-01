@@ -33,6 +33,7 @@ from ...store import client_db
 from ...store import db as dbm
 from .. import security
 from ..principal import Principal, has_recent_auth
+from ..time_zone_context import with_root_time_zone
 
 _log = logging.getLogger(__name__)
 TEMPLATES_DIR = Path(__file__).resolve().parent.parent / "templates"
@@ -321,10 +322,13 @@ def validate_summary(value: Any) -> str | None:
     return normalized
 
 
-def format_ts(value: float | None) -> str:
+def format_ts_html(value: float | None) -> str:
+    """HTML of a time for a person (``console_ui.time_html``, kind ``dateTime``), or ``-`` without a time. The browser shows it in the zone of the account (TIME_AND_LOG_UNIFICATION_DESIGN.md Section 3.6)."""
     if value is None:
         return "-"
-    return time.strftime("%Y-%m-%d %H:%M:%S UTC", time.gmtime(value))
+    from .console_ui import time_html
+
+    return time_html(float(value))
 
 
 # --- 템플릿 -----------------------------------------------------------------------
@@ -423,7 +427,7 @@ def render_template(
         values["drawer_title_html"] = f'<span data-icon="{d_icon}"></span> {escape(t(d_key, **tx))}'
     values.update({k: escape(v) for k, v in tx.items()})
     values.update(mk)
-    body = template.substitute(values)
+    body = with_root_time_zone(template.substitute(values))
     web_ui = get_web_ui_renderer()
     if "<!-- __COMMON_APPBAR__ -->" in body:
         appbar_raw = mk.get("common_appbar_html")

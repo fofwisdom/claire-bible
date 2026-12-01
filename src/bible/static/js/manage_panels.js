@@ -316,8 +316,7 @@
   const PROVIDER_SLOTS = ['extract_graph', 'summarize', 'render_detail', 'entity_judge', 'relation_judge', 'classify', 'research'];
 
   function nowStamp() {
-    const d = new Date();
-    return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+    return window.ClaireTime.clock(Date.now() / 1000);
   }
 
   // The status of one form, next to its buttons (role="status").

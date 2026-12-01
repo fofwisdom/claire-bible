@@ -18,6 +18,7 @@ from starlette.routing import Route
 
 from ...accounts.languages import InvalidLanguages, normalize_languages, server_languages
 from ...accounts.username_policy import UsernameRejected
+from ...core.timefmt import account_zone, valid_zone_name
 from ...i18n import InvalidLocale, LocaleCode, get_locale, parse_explicit_locale, resolve_web_locale, set_locale, t
 from ...ontology.label_language import parse_entity_language
 from ...store import accounts as accounts_store
@@ -117,7 +118,42 @@ def me_payload(ctx: AccountsContext, principal: Principal) -> dict[str, Any]:
         "entity_language": account.entity_language,
         # personal_source_public: a reader other than this account sees the sources ("open source") of the documents of its personal knowledge base.
         "personal_source_public": account.personal_source_public,
+        # Time zone of the account (TIME_AND_LOG_UNIFICATION_DESIGN.md Section 3.7): the selected IANA name (None = automatic), the name that a browser reported last, and the zone that applies (the selected zone, else the reported zone, else None).
+        "time_zone": account.time_zone,
+        "time_zone_seen": account.time_zone_seen,
+        "time_zone_effective": effective_time_zone(account),
     }
+
+
+def effective_time_zone(account: accounts_store.Account) -> str | None:
+    """The IANA name of the zone that applies to the account, or None."""
+    zone = account_zone(account)
+    return None if zone is None else zone.key
+
+
+def update_time_zone(ctx: AccountsContext, account_id: int, *, selected: tuple[bool, str | None], seen: str | None) -> tuple[str | None, str | None]:
+    """Write the selected zone (when ``selected[0]`` is True) and the reported zone (when ``seen`` is a valid name and is new). Returns the effective zone before and after the change."""
+    conn = open_db(ctx)
+    try:
+        store = accounts_store.AccountStore(conn)
+        account = store.get(account_id)
+        before = effective_time_zone(account)
+        if seen is not None and seen != account.time_zone_seen:
+            account = store.update_time_zone_seen(account_id, seen)
+        if selected[0]:
+            account = store.update_time_zone(account_id, selected[1])
+        return before, effective_time_zone(account)
+    finally:
+        conn.close()
+
+
+def send_time_zone_to_rauthy(ctx: AccountsContext, account_id: int, time_zone: str | None) -> None:
+    """Send the effective zone of the account to Rauthy in a background thread (design Section 3.7). A failure does not undo the change in Claire: the next change or the next sign-in sends it again."""
+    from ...accounts import rauthy_ops
+
+    data_dir = ctx.data_dir or ctx.auth_db_file.parent.parent
+    rauthy_url = getattr(ctx.current_settings(), "rauthy_internal_url", None) or None
+    rauthy_ops.send_account_time_zone_in_background(auth_db_file=ctx.auth_db_file, data_dir=data_dir, account_id=account_id, time_zone=time_zone, rauthy_internal_url=rauthy_url)
 
 
 def update_display_name(ctx: AccountsContext, account_id: int, display_name: str) -> None:
@@ -427,8 +463,8 @@ def routes(ctx: AccountsContext) -> list[Route]:
     async def me_patch(request: Request) -> Response:
         principal = request_principal(request)
         body = await read_json_body(request)
-        if not body or not (set(body) <= {"display_name", "summary", "profile_public", "preferred_languages", "entity_language", "personal_source_public"}):
-            return json_error(400, "invalid_request", fields=["display_name", "summary", "profile_public", "preferred_languages", "entity_language", "personal_source_public"])
+        if not body or not (set(body) <= {"display_name", "summary", "profile_public", "preferred_languages", "entity_language", "personal_source_public", "time_zone", "time_zone_seen"}):
+            return json_error(400, "invalid_request", fields=["display_name", "summary", "profile_public", "preferred_languages", "entity_language", "personal_source_public", "time_zone", "time_zone_seen"])
         display_name: str | None = None
         if "display_name" in body:
             display_name = validate_display_name(body["display_name"])
@@ -470,8 +506,24 @@ def routes(ctx: AccountsContext) -> list[Route]:
                 entity_language = parse_entity_language(body["entity_language"])
             except ValueError:
                 return json_error(400, "invalid_entity_language")
+        selected_zone: tuple[bool, str | None] = (False, None)
+        if "time_zone" in body:
+            raw_zone = body["time_zone"]
+            if raw_zone is None:
+                selected_zone = (True, None)
+            else:
+                zone_name = valid_zone_name(raw_zone)
+                if zone_name is None:
+                    return json_error(400, "invalid_time_zone")
+                selected_zone = (True, zone_name)
+        # A browser report (design Section 3.7): a name that ``zoneinfo`` refuses is ignored, not refused.
+        seen_zone = valid_zone_name(body.get("time_zone_seen")) if "time_zone_seen" in body else None
         if principal.account_id is None:
             raise RuntimeError("/api/me requires an account principal")
+        if selected_zone[0] or seen_zone is not None:
+            zone_before, zone_after = await asyncio.to_thread(update_time_zone, ctx, principal.account_id, selected=selected_zone, seen=seen_zone)
+            if zone_before != zone_after:
+                await asyncio.to_thread(send_time_zone_to_rauthy, ctx, principal.account_id, zone_after)
         # A change of ``profile_public`` needs no recent authentication (FEDERATION_GO_LIVE_DESIGN.md decision GD6; FD11 is withdrawn): the switch shows or hides the content of the account, and the account is an actor in the two states.
         if display_name is not None:
             await asyncio.to_thread(update_display_name, ctx, principal.account_id, display_name)

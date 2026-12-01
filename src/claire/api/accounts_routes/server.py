@@ -38,7 +38,7 @@ from .admin import is_admin
 from .common import (
     AccountsContext,
     escape,
-    format_ts,
+    format_ts_html,
     json_error,
     not_found,
     open_auth_db,
@@ -294,9 +294,9 @@ def _render_server_html(
 
     hosts_rows = []
     for h in hosts:
-        activated = format_ts(h.activated_at) if h.activated_at is not None else t("console.admin.server.legacy.not_started")
-        sunset = format_ts(h.sunset_at) if h.sunset_at is not None else t("console.admin.server.legacy.no_limit")
-        hosts_rows.append(f"<tr><td><code>{escape(h.host)}</code></td><td>{h.kb_id}</td><td>{escape(activated)}</td><td>{escape(sunset)}</td></tr>")
+        activated = format_ts_html(h.activated_at) if h.activated_at is not None else escape(t("console.admin.server.legacy.not_started"))
+        sunset = format_ts_html(h.sunset_at) if h.sunset_at is not None else escape(t("console.admin.server.legacy.no_limit"))
+        hosts_rows.append(f"<tr><td><code>{escape(h.host)}</code></td><td>{h.kb_id}</td><td>{activated}</td><td>{sunset}</td></tr>")
     hosts_tbody = "".join(hosts_rows) if hosts_rows else f'<tr><td colspan="4" style="text-align:center;color:var(--muted);">{escape(t("console.admin.server.legacy.empty"))}</td></tr>'
 
     readiness_summary = console_pill(t("console.admin.server.readiness_all"), tone="ok") if readiness_report.passed else console_pill(t("console.admin.server.readiness_not_passed"), tone="danger")
@@ -422,7 +422,7 @@ def _db_lock_health_snapshot(settings: Any) -> dict[str, Any]:
 
 def _render_db_health_section(health: dict[str, Any]) -> str:
     """Render the Admin Server SQLite write-lock monitoring card using console_ui builders."""
-    from datetime import datetime, timezone
+    from .console_ui import time_html
 
     status = str(health.get("status") or "healthy")
     if status not in {"healthy", "watch", "action_recommended"}:
@@ -498,7 +498,7 @@ def _render_db_health_section(health: dict[str, Any]) -> str:
         row_parts: list[str] = []
         for ev in recent_events:
             ts_val = float(ev.get("timestamp") or 0)
-            ts_str = datetime.fromtimestamp(ts_val, tz=timezone.utc).strftime("%Y-%m-%d %H:%M:%SZ") if ts_val else "-"
+            ts_html = time_html(ts_val) if ts_val else "-"
             outcome = str(ev.get("outcome") or "slow_wait")
             outcome_label = t(f"console.admin.server.db_health.outcome.{outcome}") if outcome in outcome_tones else outcome
             outcome_pill = console_pill(outcome_label, tone=outcome_tones.get(outcome, "neutral"))
@@ -507,7 +507,7 @@ def _render_db_health_section(health: dict[str, Any]) -> str:
             err_text = str(ev.get("error_message") or "-")
             row_parts.append(
                 "<tr>"
-                f'<td class="pref-mono">{escape(ts_str)}</td>'
+                f'<td class="pref-mono">{ts_html}</td>'
                 f"<td><code class=\"pref-mono\">{escape(db_op)}</code></td>"
                 f"<td>{outcome_pill}</td>"
                 f'<td class="pref-mono">{escape(wait_attempts)}</td>'

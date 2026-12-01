@@ -4162,22 +4162,22 @@ def create_app(
         kb_sum = profile_data.get("kb_summary")
         if kb_sum is not None:
             kb_label = str(kb_sum["label"] or _t("home.kb_summary.title"))
-            last_ingest_str = (
-                time.strftime("%Y-%m-%d", time.gmtime(float(kb_sum["last_ingest_at"])))
-                if kb_sum.get("last_ingest_at") is not None
-                else _t("home.kb_summary.none")
-            )
-            kb_stats = " · ".join(
+            # The date of the last ingest is an instant in <time>: the browser shows the date of the reader (TIME_AND_LOG_UNIFICATION_DESIGN.md Section 3.6).
+            from .accounts_routes.console_ui import time_html
+            from ..i18n import interpolate
+
+            last_ingest_html = time_html(float(kb_sum["last_ingest_at"]), "date") if kb_sum.get("last_ingest_at") is not None else html.escape(_t("home.kb_summary.none"))
+            kb_stats_html = " · ".join(
                 [
-                    _t("home.kb_summary.documents", count=kb_sum["documents"]),
-                    _t("home.kb_summary.entities", count=kb_sum["entities"]),
-                    _t("home.kb_summary.relations", count=kb_sum["relations"]),
-                    _t("home.kb_summary.last_ingest", time=last_ingest_str),
+                    html.escape(_t("home.kb_summary.documents", count=kb_sum["documents"])),
+                    html.escape(_t("home.kb_summary.entities", count=kb_sum["entities"])),
+                    html.escape(_t("home.kb_summary.relations", count=kb_sum["relations"])),
+                    interpolate(html.escape(_t("home.kb_summary.last_ingest")), {"time": last_ingest_html}),
                 ]
             )
         else:
             kb_label = _t("home.kb_summary.title")
-            kb_stats = ""
+            kb_stats_html = ""
 
         ssr_items = timeline_data.get("items") or []
         if ssr_items:
@@ -4222,7 +4222,7 @@ def create_app(
             kb_summary_title=html.escape(_t("home.kb_summary.title"), quote=True),
             kb_label=html.escape(kb_label),
             kb_private_badge=html.escape(_t("home.kb_summary.private")),
-            kb_stats=html.escape(kb_stats),
+            kb_stats=kb_stats_html,
             notice=html.escape(_t("profile.private.notice")),
             back_directory=html.escape(_t("profile.private.back_directory")),
             follow_dlg_title=html.escape(_t("home.follow_dlg.title")),

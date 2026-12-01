@@ -630,11 +630,11 @@ def test_each_console_page_follows_the_interface_locale(console_env):
         for path in paths:
             english = client.get(path, headers={**headers, "Accept-Language": "en"})
             assert english.status_code == 200, path
-            assert '<html lang="en">' in english.text, path
+            assert '<html lang="en"' in english.text, path
             left = set(hangul.findall(catalog.sub("", english.text))) - permitted
             assert not left, (path, sorted(left)[:8])
             korean = client.get(path, headers={**headers, "Accept-Language": "ko"})
-            assert korean.status_code == 200 and '<html lang="ko">' in korean.text and hangul.search(catalog.sub("", korean.text)), path
+            assert korean.status_code == 200 and '<html lang="ko"' in korean.text and hangul.search(catalog.sub("", korean.text)), path
 
 
 def test_modern_console_shell_markup_and_security_boundaries(console_env):

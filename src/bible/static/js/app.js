@@ -3816,8 +3816,7 @@ function clearPath(){ pathMode=false; pathPicks=[]; pathNodes=null; pathEdges=nu
 
 // --- 좌측 문서 패널(일자별 그룹) ---
 function dayOf(ts){ if(!ts) return tr("ws.list.no_date");
-  const d=new Date(ts*1000);
-  return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0'); }
+  return ClaireTime.dayKey(ts); }
 // 문서 하나의 목록 아이템 HTML — 즐겨찾기/일반/숨김 목록이 모두 공유(중복 방지).
 // 클릭=문서 열기, 제목 좌측의 별표 단추는 stopPropagation으로 즐겨찾기 토글.
 function docItemHtml(dc){
@@ -7309,40 +7308,14 @@ function closeStreamView(){
   }
 }
 
-function formatDecisionTimestamp(ts){
-  if(!ts) return '';
-  let d;
+// A decision time is Unix seconds or milliseconds (older records), or a date text. ClaireTime formats it in the zone of the account (time.js).
+function decisionSeconds(ts){
+  if(!ts) return null;
   const num = Number(ts);
-  if(!isNaN(num) && num > 0){
-    const ms = num > 1e11 ? num : num * 1000;
-    d = new Date(ms);
-  } else {
-    d = new Date(ts);
-  }
-  if(!d || isNaN(d.getTime())) return '';
-  const y = d.getFullYear();
-  const m = String(d.getMonth() + 1).padStart(2, '0');
-  const day = String(d.getDate()).padStart(2, '0');
-  const h = String(d.getHours()).padStart(2, '0');
-  const min = String(d.getMinutes()).padStart(2, '0');
-  const s = String(d.getSeconds()).padStart(2, '0');
-  return `${y}-${m}-${day} ${h}:${min}:${s}`;
+  if(!isNaN(num) && num > 0) return num > 1e11 ? num / 1000 : num;
+  const ms = Date.parse(String(ts));
+  return isNaN(ms) ? null : ms / 1000;
 }
-window.formatDecisionTimestamp = formatDecisionTimestamp;
-
-function getBrowserTimezoneInfo(){
-  try {
-    const tz = Intl.DateTimeFormat().resolvedOptions().timeZone;
-    const offsetMin = -new Date().getTimezoneOffset();
-    const sign = offsetMin >= 0 ? '+' : '-';
-    const offH = String(Math.floor(Math.abs(offsetMin) / 60)).padStart(2, '0');
-    const offM = String(Math.abs(offsetMin) % 60).padStart(2, '0');
-    return tr('ws.stream.timezone', { zone: tz || 'Local', offset: `UTC${sign}${offH}:${offM}` });
-  } catch(_) {
-    return tr("ws.stream.local_timezone");
-  }
-}
-window.getBrowserTimezoneInfo = getBrowserTimezoneInfo;
 
 function renderDecisionCardHtml(dec){
   const isMerge = dec.decision === 'MERGE';
@@ -7371,10 +7344,9 @@ function renderDecisionCardHtml(dec){
   html += '<span class="decision-badge ' + badgeClass + '">' + esc(badgeLabel) + '</span>';
   html += '</div>';
   if(dec.timestamp){
-    const dStr = formatDecisionTimestamp(dec.timestamp);
-    if(dStr){
-      const tzTitle = getBrowserTimezoneInfo();
-      html += '<span style="font-size:11px;color:var(--muted);font-family:var(--font-mono, monospace)" title="' + esc(tzTitle) + '">' + esc(dStr) + '</span>';
+    const seconds = decisionSeconds(dec.timestamp);
+    if(seconds !== null){
+      html += '<span style="font-size:11px;color:var(--muted);font-family:var(--font-mono, monospace)">' + ClaireTime.html(seconds, 'dateTime') + '</span>';
     }
   }
   html += '</div>';

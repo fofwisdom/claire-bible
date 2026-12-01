@@ -46,9 +46,9 @@
     }
   }
 
-  function formatTs(value) {
-    if (typeof value !== "number" || !isFinite(value)) return "-";
-    return new Date(value * 1000).toISOString().replace("T", " ").replace(/\.\d+Z$/, " UTC");
+  // A <time> element in the zone of the account (ClaireTime, time.js), or "-" when the value is not an instant.
+  function timeNode(value) {
+    return (typeof value === "number" && window.ClaireTime.element(value, "dateTime")) || "-";
   }
 
   function resultEl(scope) {
@@ -216,9 +216,9 @@
     items.forEach(function (pk) {
       var row = document.createElement("tr");
       var name = String(pk.name || "");
-      [name, formatTs(pk.registered_at), formatTs(pk.last_used_at)].forEach(function (text) {
+      [name, timeNode(pk.registered_at), timeNode(pk.last_used_at)].forEach(function (text) {
         var td = document.createElement("td");
-        td.textContent = text;
+        td.append(text);
         row.appendChild(td);
       });
       var tdBtn = document.createElement("td");
@@ -322,9 +322,9 @@
     items.forEach(function (ident) {
       var row = document.createElement("tr");
       var name = providerNames[ident.provider_id] || ident.provider_id;
-      [String(name), formatTs(ident.linked_at), formatTs(ident.last_login_at)].forEach(function (text) {
+      [String(name), timeNode(ident.linked_at), timeNode(ident.last_login_at)].forEach(function (text) {
         var td = document.createElement("td");
-        td.textContent = text;
+        td.append(text);
         row.appendChild(td);
       });
       var tdBtn = document.createElement("td");
@@ -445,7 +445,7 @@
     code.textContent = String(item.actor_iri);
     tdActor.appendChild(code);
     var tdTime = document.createElement("td");
-    tdTime.textContent = formatTs(item.created_at);
+    tdTime.append(timeNode(item.created_at));
     var tdBtn = document.createElement("td");
     var btn = document.createElement("button");
     btn.type = "button";

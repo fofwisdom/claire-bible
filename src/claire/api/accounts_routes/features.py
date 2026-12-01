@@ -44,7 +44,7 @@ from ...i18n import t
 from .common import (
     AccountsContext,
     escape,
-    format_ts,
+    format_ts_html,
     json_error,
     not_found,
     open_auth_db,
@@ -712,12 +712,12 @@ def settings_telegram_body(ctx: AccountsContext, *, account: accounts_store.Acco
         enabled_checked = False
         manage_disabled = True
     else:
-        rows = [
+        rows: list[tuple[str, str] | dict[str, Any]] = [
             (t("console.telegram.field.bot"), f"@{bot['bot_username']}" if bot["bot_username"] else str(bot["bot_id"])),
             ("fingerprint", str(bot["fingerprint"])),
             (t("console.common.status"), t(f"console.telegram.status.{bot['status']}") if bot["status"] in BOT_STATUSES else str(bot["status"])),
             (t("console.telegram.field.last_error"), bot["last_error"] or "-"),
-            (t("console.telegram.field.status_at"), format_ts(bot["status_at"])),
+            {"label": t("console.telegram.field.status_at"), "value_html": format_ts_html(bot["status_at"])},
             (t("console.telegram.field.allowed_count"), str(len(bot["allowed_user_ids"]))),
         ]
         status_html = console_kv(rows, attrs={"data-telegram-meta": True})

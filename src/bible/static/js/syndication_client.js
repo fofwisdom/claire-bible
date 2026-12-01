@@ -76,15 +76,7 @@
 
   function timeAgo(seconds) {
     if (!seconds) return "";
-    const diff = Math.round(seconds - Date.now() / 1000);
-    const abs = Math.abs(diff);
-    let rtf;
-    try { rtf = new Intl.RelativeTimeFormat(document.documentElement.lang || "en", { numeric: "auto" }); } catch (_) { return new Date(seconds * 1000).toLocaleString(); }
-    if (abs < 60) return rtf.format(Math.round(diff), "second");
-    if (abs < 3600) return rtf.format(Math.round(diff / 60), "minute");
-    if (abs < 86400) return rtf.format(Math.round(diff / 3600), "hour");
-    if (abs < 86400 * 30) return rtf.format(Math.round(diff / 86400), "day");
-    return new Date(seconds * 1000).toLocaleDateString();
+    return window.ClaireTime.relative(seconds);
   }
 
   function authorName(actor) {

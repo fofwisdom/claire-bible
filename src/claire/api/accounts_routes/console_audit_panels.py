@@ -14,7 +14,7 @@ from typing import Any
 from ...i18n import t
 from ...store import accounts as accounts_store
 from ...store import auth_db
-from .common import AccountsContext, escape, format_ts, open_auth_db, open_db, t_code
+from .common import AccountsContext, escape, format_ts_html, open_auth_db, open_db, t_code
 from .console_ui import console_card, console_field, console_result, console_table, console_tabs
 
 __all__ = ["ADMIN_AUDIT_LIMIT", "admin_audit_body"]
@@ -55,7 +55,7 @@ def _admin_rows_html(ctx: AccountsContext) -> tuple[str, int]:
             detail_html = f'<code class="pref-mono">{escape(json.dumps(detail, ensure_ascii=False, sort_keys=True))}</code>' if detail is not None else "—"
             html_rows.append(
                 "<tr data-admin-audit-row>"
-                f"<td>{escape(format_ts(row['at']))}</td>"
+                f"<td>{format_ts_html(row['at'])}</td>"
                 f"<td>{escape(_account_text(store, row['actor_account_id'], cache))}</td>"
                 f'<td><code class="pref-mono">{escape(row["action"])}</code></td>'
                 f"<td>{escape(_account_text(store, row['target_account_id'], cache))}</td>"

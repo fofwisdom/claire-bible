@@ -9,6 +9,7 @@ import re
 import secrets
 import sqlite3
 import string
+import threading
 import time
 from collections.abc import Mapping
 from pathlib import Path
@@ -435,6 +436,10 @@ def _resolve_ops_credentials(data_dir: Path, *, api_key_name: str | None = None,
     return key_name, key_secret
 
 
+# The fields of ``UserValuesRequest`` of the Rauthy 0.37.2 user API (its OpenAPI document). ``tz`` is the IANA time zone of the user.
+_RAUTHY_USER_VALUE_FIELDS: tuple[str, ...] = ("birthdate", "city", "country", "phone", "street", "tz", "zip")
+
+
 def _user_put_payload(
     existing_user: Mapping[str, Any] | None,
     *,
@@ -474,6 +479,11 @@ def _user_put_payload(
     }
     if password is not None:
         payload["password"] = password
+    # ``PUT /users/{id}`` replaces the whole ``user_values`` object (measured on Rauthy 0.37.2): a PUT without it removes the time zone and the address values. Thus the PUT carries the stored values; ``preferred_username`` is not a field of ``UserValuesRequest`` and has its own path.
+    src_values = src.get("user_values")
+    values = {key: src_values[key] for key in _RAUTHY_USER_VALUE_FIELDS if src_values.get(key) not in (None, "")} if isinstance(src_values, Mapping) else {}
+    if values:
+        payload["user_values"] = values
     return payload
 
 
@@ -799,6 +809,74 @@ def sync_account_email_to_rauthy(
             password=None,
         )
     return True
+
+
+def sync_account_time_zone_to_rauthy(
+    *,
+    data_dir: Path,
+    auth_conn: sqlite3.Connection,
+    account_id: int,
+    time_zone: str | None,
+    rauthy_internal_url: str | None = None,
+    http_client: Any = None,
+) -> bool:
+    """Send the time zone of the account (TIME_AND_LOG_UNIFICATION_DESIGN.md Section 3.7) to Rauthy as ``user_values.tz`` through ``GET`` then ``PUT /auth/v1/users/{sub}``. ``None`` removes the value: Rauthy then uses its ``tz_fallback``. Claire is the source: the PUT replaces a value that the person set on the Rauthy account page. Returns False when the account has no Rauthy identity or no ops credentials are configured; raises ``RauthyOpsError`` when Rauthy fails."""
+    identities = [i for i in auth_db.list_account_identities(auth_conn, account_id=account_id) if i.provider_id == DEFAULT_RAUTHY_PROVIDER_ID]
+    if not identities:
+        return False
+    creds = load_rauthy_ops_credentials(Path(data_dir))
+    if creds is None:
+        return False
+    sub = identities[0].sub
+    base_url = _normalize_rauthy_base_url(rauthy_internal_url or os.environ.get("CLAIRE_RAUTHY_INTERNAL_URL") or DEFAULT_RAUTHY_INTERNAL_URL)
+    if not base_url:
+        raise RauthyOpsError("Rauthy internal URL is empty.", status_code=503, code="rauthy_unavailable")
+    key_name, key_secret = creds
+    with _RauthyApiClient(base_url=base_url, api_key_name=key_name, api_key_secret=key_secret, http_client=http_client) as client:
+        current_user = client.must_api("GET", f"/users/{sub}")
+        if not isinstance(current_user, Mapping):
+            raise RauthyOpsError(f"Unexpected Rauthy user payload for {sub!r}", status_code=502, code="rauthy_error")
+        existing_email = str(current_user.get("email") or "").strip()
+        if not existing_email:
+            raise RauthyOpsError(f"Rauthy user {sub!r} has no email address.", status_code=502, code="rauthy_error")
+        values = {k: v for k, v in dict(current_user.get("user_values") or {}).items() if k != "tz"}
+        if time_zone is not None:
+            values["tz"] = time_zone
+        _upsert_rauthy_user(
+            client,
+            existing_user={**dict(current_user), "id": str(current_user.get("id") or sub), "user_values": values},
+            email=existing_email,
+            password=None,
+        )
+    return True
+
+
+def send_account_time_zone_in_background(
+    *,
+    auth_db_file: Path,
+    data_dir: Path,
+    account_id: int,
+    time_zone: str | None,
+    rauthy_internal_url: str | None = None,
+) -> threading.Thread | None:
+    """Run ``sync_account_time_zone_to_rauthy`` in a daemon thread, thus a request or a sign-in does not wait for Rauthy. A failure writes one warning and changes nothing in Claire: the next change of the zone or the next sign-in sends it again. Returns None (no thread) when this server has no Rauthy ops credentials."""
+    if load_rauthy_ops_credentials(Path(data_dir)) is None:
+        return None
+
+    def _run() -> None:
+        try:
+            conn = sqlite3.connect(Path(auth_db_file).resolve().as_uri() + "?mode=rw", uri=True, timeout=30.0)
+            conn.row_factory = sqlite3.Row
+            try:
+                sync_account_time_zone_to_rauthy(data_dir=Path(data_dir), auth_conn=conn, account_id=account_id, time_zone=time_zone, rauthy_internal_url=rauthy_internal_url)
+            finally:
+                conn.close()
+        except Exception as exc:  # noqa: BLE001 - a failure of the send must not stop the caller (design Section 3.7)
+            log.warning("account %s: Claire did not send the time zone to Rauthy (it sends it again at the next change or sign-in): %s", account_id, exc)
+
+    thread = threading.Thread(target=_run, name=f"rauthy-time-zone-{account_id}", daemon=True)
+    thread.start()
+    return thread
 
 
 def has_rauthy_account_management(data_dir: Path | None, auth_conn: sqlite3.Connection, account_id: int) -> bool:

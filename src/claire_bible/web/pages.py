@@ -13,6 +13,7 @@ from bible import TEMPLATES_DIR as _TEMPLATES_DIR
 from bible.web import metadata as _metadata
 from bible.web import pages as _bible_pages
 from bible.web.pages import GRAPH_HTML, SYNDICATION_HTML, _SHARED_HTML
+from claire.api.time_zone_context import with_root_time_zone
 from claire.i18n import browser_catalog_json, get_locale, t
 
 __all__ = [
@@ -73,7 +74,7 @@ def shared_html(doc: dict, settings: Any = None, *, base_url: str = "", share_to
     from claire.ingest.source_types import is_media_source_type
 
     src_type = str((doc or {}).get("source_type") or "").strip().lower()
-    return _bible_pages.render_shared_page(
+    return with_root_time_zone(_bible_pages.render_shared_page(
         _shared_html_for(get_locale()),
         doc=doc,
         ga_id=ga_id,
@@ -82,7 +83,7 @@ def shared_html(doc: dict, settings: Any = None, *, base_url: str = "", share_to
         site_name=site_name,
         is_media=is_media_source_type(src_type),
         can_access_raw=can_access_raw,
-    )
+    ))
 
 
 def _resolve_sorcerer_name(s: Any, *, theme: Any | None = None, account_id: int | None = None) -> str:
@@ -239,7 +240,7 @@ def render_graph_html(settings: Any = None, *, include_private: bool = True, the
         plain_icon = "📚"
         plain_label = ""
 
-    return _bible_pages.render_graph_page(
+    return with_root_time_zone(_bible_pages.render_graph_page(
         _graph_html_for(get_locale()),
         base_url=base_url,
         repo=repo,
@@ -257,7 +258,7 @@ def render_graph_html(settings: Any = None, *, include_private: bool = True, the
         api_base=api_base,
         root_base=root_base,
         storage_key=storage_key,
-    )
+    ))
 
 
 def _theme_zero_number(settings: Any) -> str | None:
@@ -352,7 +353,7 @@ def _render_syndication_bundle(bundle_html: str, settings: Any = None, *, includ
     storage_key = _html.escape(raw_storage_key, quote=True)
     home_url = _html.escape(f"/@{account_username}/", quote=True) if (is_network_mode and account_username) else None
 
-    return _bible_pages.render_syndication_page(
+    return with_root_time_zone(_bible_pages.render_syndication_page(
         bundle_html,
         base_url=base_url,
         repo=repo,
@@ -366,7 +367,7 @@ def _render_syndication_bundle(bundle_html: str, settings: Any = None, *, includ
         catalog_json=browser_catalog_json(),
         home_url=home_url,
         is_admin_viewer=is_admin_viewer,
-    )
+    ))
 
 
 def render_syndication_html(settings: Any = None, *, include_private: bool = True, theme: Any | None = None, host: str | None = None, auth_scope: str = "owner", request: Any | None = None) -> str:

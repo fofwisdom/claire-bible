@@ -31,18 +31,6 @@
     return a;
   }
 
-  function formatTime(seconds) {
-    if (typeof seconds !== "number" || !isFinite(seconds)) return null;
-    var date = new Date(seconds * 1000);
-    var text;
-    try {
-      text = new Intl.DateTimeFormat(document.documentElement.lang || undefined, { dateStyle: "medium", timeStyle: "short" }).format(date);
-    } catch (_) {
-      text = date.toISOString();
-    }
-    return { iso: date.toISOString(), text: text };
-  }
-
   // The paragraphs of one post: each segment is {text} or {text, href}; a segment "\n" is a line break.
   function bodyNode(opinion) {
     var body = make("div", "op-post-body");
@@ -85,11 +73,9 @@
       if (author.handle) meta.appendChild(make("span", "op-post-handle", author.handle));
       if (opinion.local) meta.appendChild(make("span", "chip-pill", rtr("share.sc.op_local_badge")));
       if (state.fresh[opinion.iri]) meta.appendChild(make("span", "op-new-mark", rtr("share.sc.op_new_mark")));
-      var time = formatTime(opinion.published);
-      if (time !== null) {
+      var timeEl = typeof opinion.published === "number" ? window.ClaireTime.element(opinion.published, "dateTime") : null;
+      if (timeEl !== null) {
         var timeLink = link(opinion.url || opinion.iri, "op-post-time", "");
-        var timeEl = make("time", "", time.text);
-        timeEl.dateTime = time.iso;
         timeLink.appendChild(timeEl);
         meta.appendChild(timeLink);
       }

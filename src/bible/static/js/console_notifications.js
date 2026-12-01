@@ -97,7 +97,7 @@
 
   function formatTs(seconds) {
     if (typeof seconds !== "number") return "-";
-    return new Date(seconds * 1000).toISOString().slice(0, 19).replace("T", " ") + " UTC";
+    return window.ClaireTime.dateTime(seconds);
   }
 
   function renderDevices(subscriptions) {

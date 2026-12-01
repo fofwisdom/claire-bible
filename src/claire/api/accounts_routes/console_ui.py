@@ -6,6 +6,7 @@ import re
 from collections.abc import Mapping, Sequence
 from typing import Any
 
+from ...core.timefmt import utc_text
 from .common import escape, icon_html
 
 __all__ = [
@@ -24,7 +25,11 @@ __all__ = [
     "console_table",
     "console_tabs",
     "console_toggle_row",
+    "time_html",
 ]
+
+# The kinds of ``time_html``: the names of the ``ClaireTime`` functions that format the text (time.js).
+TIME_KINDS: frozenset[str] = frozenset({"dateTime", "date", "clock", "relative"})
 
 _SAFE_CARD_TAGS = frozenset({"section", "div", "form", "article"})
 _ATTR_NAME_RE = re.compile(r"^[a-zA-Z_:][a-zA-Z0-9_.:-]*$")
@@ -336,6 +341,14 @@ def console_flow(
     aria_attr = f' aria-label="{escape(aria_label)}"' if aria_label else ""
     # role="list": a list with list-style none keeps its list role in each screen reader.
     return f'<ol class="console-flow" role="list"{aria_attr}{_attrs_html(attrs)}>{"".join(items)}</ol>'
+
+
+def time_html(seconds: float, kind: str = "dateTime") -> str:
+    """A time for a person (TIME_AND_LOG_UNIFICATION_DESIGN.md Section 3.6): ``<time datetime="<TR1>" data-claire-time="<kind>"><TR1></time>``. ``ClaireTime.upgrade`` (time.js) replaces the text with the time in the zone of the account; a reader without scripts sees the TR1 text (U3)."""
+    if kind not in TIME_KINDS:
+        raise ValueError(f"Unsupported time kind: {kind!r}")
+    stamp = utc_text(seconds)
+    return f'<time datetime="{stamp}" data-claire-time="{kind}">{stamp}</time>'
 
 
 # Suggestions of the language field of a language list. Any language tag is valid; the browser shows the name of each code (Intl.DisplayNames, console_languages.js).

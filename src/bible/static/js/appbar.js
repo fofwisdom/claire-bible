@@ -252,17 +252,6 @@
     return window.ClaireI18n ? window.ClaireI18n.t(key, params) : key;
   }
 
-  function notifyTimeText(seconds) {
-    var delta = Math.round(seconds - Date.now() / 1000);
-    var abs = Math.abs(delta);
-    var unit = abs < 3600 ? "minute" : abs < 86400 ? "hour" : "day";
-    var size = unit === "minute" ? 60 : unit === "hour" ? 3600 : 86400;
-    try {
-      return new Intl.RelativeTimeFormat(document.documentElement.lang || "en", { numeric: "auto" }).format(Math.round(delta / size), unit);
-    } catch (_) {
-      return new Date(seconds * 1000).toLocaleString();
-    }
-  }
 
   function setNotifyCount(unread) {
     var btn = document.getElementById("notifybtn");
@@ -307,7 +296,7 @@
       body.textContent = item.body || "";
       var meta = document.createElement("span");
       meta.className = "notify-item-meta";
-      meta.textContent = notifyTimeText(item.updated_at);
+      meta.textContent = window.ClaireTime.relative(item.updated_at);
       row.appendChild(dot);
       row.appendChild(title);
       row.appendChild(body);
@@ -1245,7 +1234,7 @@
         top.appendChild(makeQueueEl("div", "qa-title", titleText));
         var ts = item.updated_at || item.created_at;
         if (typeof ts === "number" && ts > 0) {
-          top.appendChild(makeQueueEl("span", "qa-time tnum", notifyTimeText(ts)));
+          top.appendChild(makeQueueEl("span", "qa-time tnum", window.ClaireTime.relative(ts)));
         }
         body.appendChild(top);
 
@@ -1412,7 +1401,7 @@
 
       var right = makeQueueEl("div", "qc-right tnum");
       var ts = item.updated_at || item.created_at;
-      right.appendChild(makeQueueEl("span", "", typeof ts === "number" && ts > 0 ? notifyTimeText(ts) : ""));
+      right.appendChild(makeQueueEl("span", "", typeof ts === "number" && ts > 0 ? window.ClaireTime.relative(ts) : ""));
       if (st === "running") {
         var prog = document.createElement("progress");
         prog.className = "q-progress";

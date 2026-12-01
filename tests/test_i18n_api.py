@@ -373,9 +373,9 @@ def _bootstrap_json(page_text: str, element_id: str) -> Any:
 
 def test_login_page_is_translated_and_has_a_switch_without_javascript(client, settings) -> None:
     english = client.request("GET", "/login")
-    assert '<html lang="en">' in english.text and "<h1>Log in</h1>" in english.text and "<title>Log in · Claire</title>" in english.text
+    assert '<html lang="en"' in english.text and "<h1>Log in</h1>" in english.text and "<title>Log in · Claire</title>" in english.text
     korean = client.request("GET", "/login", cookies={"claire_locale": "ko"})
-    assert '<html lang="ko">' in korean.text and "<h1>로그인</h1>" in korean.text and korean.headers["content-language"] == "ko"
+    assert '<html lang="ko"' in korean.text and "<h1>로그인</h1>" in korean.text and korean.headers["content-language"] == "ko"
     # Credential pages have no script. The switch is a form: the active locale is disabled, the other one is a submit button.
     assert "<script" not in korean.text
     assert '<form class="locale-switch" method="post" action="/api/locale"' in korean.text and '<input type="hidden" name="next" value="/login">' in korean.text
@@ -391,7 +391,7 @@ def test_login_page_is_translated_and_has_a_switch_without_javascript(client, se
 def test_setup_page_escapes_translations_and_their_parameters(client, settings) -> None:
     token = _session(settings)
     page = client.request("GET", "/setup", session=token, headers={"Accept-Language": "ko"})
-    assert page.status_code == 200 and '<html lang="ko">' in page.text and "<h1>관리자 계정 설정</h1>" in page.text
+    assert page.status_code == 200 and '<html lang="ko"' in page.text and "<h1>관리자 계정 설정</h1>" in page.text
     # The parameter {password_chars} has $, <, > and braces. It is HTML-escaped and string.Template does not read it.
     assert "표준 특수문자(!&quot;#$%&amp;&#x27;()*+,-./:;&lt;=&gt;?@[\\]^_`{|}~)" in page.text
     assert '<input type="hidden" name="next" value="/setup">' in page.text and "<script" not in page.text
@@ -418,7 +418,7 @@ def test_settings_account_has_the_languages_card_and_the_inline_catalog(client, 
     _activate_admin(settings)
     token = _session(settings)
     page = client.request("GET", "/account/profile", session=token)
-    assert '<html lang="en">' in page.text
+    assert '<html lang="en"' in page.text
     assert 'id="settings-languages"' in page.text and 'data-languages-state="none"' in page.text and "data-languages-none" in page.text and 'id="settings-locale"' not in page.text
     assert '<li data-lang="en">' in page.text and "data-lang-follow" not in page.text
     assert '<script src="/static/js/console_languages.js" defer></script>' in page.text
@@ -435,7 +435,7 @@ def test_settings_account_has_the_languages_card_and_the_inline_catalog(client, 
 
     client.request("PATCH", "/api/me", session=token, json={"preferred_languages": ["ko"]})
     page = client.request("GET", "/account/profile", session=token, headers={"Accept-Language": "en"})
-    assert '<html lang="ko">' in page.text and "선호 언어" in page.text and 'data-languages-state="own"' in page.text and "data-lang-follow" in page.text
+    assert '<html lang="ko"' in page.text and "선호 언어" in page.text and 'data-languages-state="own"' in page.text and "data-lang-follow" in page.text
     assert page.text.index('<li data-lang="ko">') < page.text.index('<li data-lang="en">')
     bootstrap = _bootstrap_json(page.text, "console-bootstrap")
     assert bootstrap["preferred_languages"] == ["ko", "en"] and bootstrap["effective_locale"] == "ko"

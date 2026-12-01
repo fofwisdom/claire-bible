@@ -60,8 +60,7 @@
 
   function timeText(seconds) {
     if (!seconds) return "";
-    const date = new Date(seconds * 1000);
-    return Date.now() - date.getTime() < 86400000 ? date.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : date.toLocaleDateString();
+    return window.ClaireTime.relative(seconds);
   }
 
   function setMessage(text) {

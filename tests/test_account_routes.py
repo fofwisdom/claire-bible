@@ -202,6 +202,9 @@ def test_me_read_and_display_name_update(client, settings):
         "effective_locale": "en",
         "entity_language": None,
         "personal_source_public": True,
+        "time_zone": None,
+        "time_zone_seen": None,
+        "time_zone_effective": None,
         "summary": "",
     }
     assert isinstance(me["public_id"], str)

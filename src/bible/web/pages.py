@@ -58,6 +58,7 @@ def _build_standalone_graph_html() -> str:
     i18n_js = (_STATIC_DIR / "js" / "i18n.js").read_text(encoding="utf-8")
     api_endpoints_js = (_STATIC_DIR / "js" / "api_endpoints.js").read_text(encoding="utf-8")
     icons_js = (_STATIC_DIR / "js" / "icons.js").read_text(encoding="utf-8")
+    time_js = (_STATIC_DIR / "js" / "time.js").read_text(encoding="utf-8")
     index_tmpl = (_TEMPLATES_DIR / "index.html").read_text(encoding="utf-8")
 
     ws_kb_picker = (
@@ -152,7 +153,7 @@ def _build_standalone_graph_html() -> str:
   };
   window.__CLAIRE_THEMES__ = window.__CLAIRE_CONFIG.themes;"""
 
-    js_bundle = f"<script>\n{config_js}\n\n{i18n_js}\n{api_endpoints_js}\n{icons_js}\n{appbar_js}\n{shared_ui_js}\n{kb_dialogs_js}\n{ingest_dialogs_js}\n{graph_js}\n{doc_content_js}\n{local_graph_js}\n{reader_js}\n{command_palette_js}\n{ap_interactions_js}\n{user_home_ap_js}\n{app_js}\n</script>"
+    js_bundle = f"<script>\n{config_js}\n\n{i18n_js}\n{time_js}\n{api_endpoints_js}\n{icons_js}\n{appbar_js}\n{shared_ui_js}\n{kb_dialogs_js}\n{ingest_dialogs_js}\n{graph_js}\n{doc_content_js}\n{local_graph_js}\n{reader_js}\n{command_palette_js}\n{ap_interactions_js}\n{user_home_ap_js}\n{app_js}\n</script>"
     html = html.replace("</body>", f"{js_bundle}\n</body>")
     return html
 
@@ -170,19 +171,21 @@ def _build_standalone_shared_html() -> str:
     silvercord_opinions_js = (_STATIC_DIR / "js" / "silvercord_opinions.js").read_text(encoding="utf-8")
     silvercord_js = (_STATIC_DIR / "js" / "silvercord.js").read_text(encoding="utf-8")
     share_tmpl = (_TEMPLATES_DIR / "share.html").read_text(encoding="utf-8")
+    time_js = (_STATIC_DIR / "js" / "time.js").read_text(encoding="utf-8")
 
     css_bundle = f"<style>\n{theme_css}\n{reader_css}\n{local_graph_css}\n{silvercord_css}\n</style>"
     html = re.sub(r"<link rel=stylesheet href=/static/css/[^>]+>\s*", "", share_tmpl)
     html = html.replace("</head>", f"{css_bundle}\n</head>")
 
     html = html.replace("<script src=/static/js/renderers/doc_content.js></script>\n", "")
+    html = html.replace("<script src=/static/js/time.js></script>\n", "")
     html = html.replace('<script src="/static/js/api_endpoints.js"></script>\n', "")
     html = html.replace('<script src="/static/js/local_graph.js"></script>\n', "")
     html = html.replace('<script src="/static/js/silvercord_opinions.js"></script>\n', "")
     html = html.replace('<script src="/static/js/silvercord.js"></script>\n', "")
     idx = html.find("<script>", html.find('id="docdata"'))
     if idx != -1:
-        html = html[: idx + 8] + f"\n{icons_js}\n{doc_content_js}\n" + html[idx + 8 :]
+        html = html[: idx + 8] + f"\n{time_js}\n{icons_js}\n{doc_content_js}\n" + html[idx + 8 :]
     sc_bundle = f"<script>\n{api_endpoints_js}\n{local_graph_js}\n{silvercord_opinions_js}\n{silvercord_js}\n</script>"
     html = html.replace("</body>", f"{sc_bundle}\n</body>")
     return html
@@ -265,6 +268,7 @@ def _build_standalone_syndication_html() -> str:
     html = re.sub(r'<link rel="stylesheet" href="/static/css/[^>]+>\s*', "", syndication_tmpl)
     html = html.replace("</head>", f"{css_bundle}\n</head>", 1)
     i18n_js = (_STATIC_DIR / "js" / "i18n.js").read_text(encoding="utf-8")
+    time_js = (_STATIC_DIR / "js" / "time.js").read_text(encoding="utf-8")
     api_endpoints_js = (_STATIC_DIR / "js" / "api_endpoints.js").read_text(encoding="utf-8")
     appbar_js = (_STATIC_DIR / "js" / "appbar.js").read_text(encoding="utf-8")
     ingest_dialogs_js = (_STATIC_DIR / "js" / "ingest_dialogs.js").read_text(encoding="utf-8")
@@ -274,7 +278,7 @@ def _build_standalone_syndication_html() -> str:
     synd_compose_js = (_STATIC_DIR / "js" / "syndication_compose.js").read_text(encoding="utf-8")
     icons_js = (_STATIC_DIR / "js" / "icons.js").read_text(encoding="utf-8")
     html = re.sub(r'<script src="/static/js/[^"]+"></script>\s*', "", html)
-    js_bundle = f"<script>\n{i18n_js}\n{api_endpoints_js}\n{icons_js}\n{appbar_js}\n{shared_ui_js}\n{kb_dialogs_js}\n{ingest_dialogs_js}\n{command_palette_js}\n{synd_live_js}\n{synd_compose_js}\n{synd_feeds_js}\n{synd_client_js}\n</script>"
+    js_bundle = f"<script>\n{i18n_js}\n{time_js}\n{api_endpoints_js}\n{icons_js}\n{appbar_js}\n{shared_ui_js}\n{kb_dialogs_js}\n{ingest_dialogs_js}\n{command_palette_js}\n{synd_live_js}\n{synd_compose_js}\n{synd_feeds_js}\n{synd_client_js}\n</script>"
     html = html.replace("</body>", f"{js_bundle}\n</body>", 1)
     return html
 
