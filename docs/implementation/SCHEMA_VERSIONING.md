@@ -551,3 +551,11 @@ Basis: [`RAUTHY_AUTH_CUTOVER_DESIGN.md`](../design/RAUTHY_AUTH_CUTOVER_DESIGN.md
 - **[test]** `tests/test_resource_server.py`.
 
 
+
+## v62 (retention of the log files)
+
+Basis: [`TIME_AND_LOG_UNIFICATION_DESIGN.md`](../design/TIME_AND_LOG_UNIFICATION_DESIGN.md) Section 3.8 "Retention (TD13)", unit TL7b (2026-12-01).
+
+- **[code]** `SCHEMA_VERSION` is 62. `_migrate_v62_log_retention_days` writes the server setting `server_settings.log_retention_days` with the value `92` when the key is absent (`INSERT OR IGNORE`). A stored value stays. It runs at each start and changes no other row. v61 (the time zone of an account) is a separate step.
+- **[code]** The value is a whole number, 0 or more; `0` means no limit. `ops/log_retention.py` reads and writes it (`read_log_retention_days`, `write_log_retention_days`). The code does not use a default: when the row is absent or not valid, the removal task removes nothing and writes a warning.
+- **[test]** `tests/test_log_retention.py`.

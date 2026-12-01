@@ -42,6 +42,8 @@ const webServerEnv = {
   CLAIRE_INJECT_TOKEN: 'e2e-owner-token-0123456789abcdef',
   // The plugin folder of the E2E server: a folder of the run in the git-ignored data folder, never the plugin folder of a person (docs/implementation/INGESTION.md section 2.2). e2e/seed_db.py empties it.
   CLAIRE_PLUGINS_DIR: path.join(repoRoot, 'data', 'e2e-plugins'),
+  // The log directory of the E2E server (TIME_AND_LOG_UNIFICATION_DESIGN.md Section 3.8): a folder of the run in the git-ignored data folder. e2e/seed_db.py empties it and puts the files of e2e/log_retention.spec.js there.
+  CLAIRE_LOG_DIR: path.join(repoRoot, 'data', 'e2e-logs'),
 };
 
 module.exports = defineConfig({

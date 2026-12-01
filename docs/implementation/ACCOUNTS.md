@@ -321,7 +321,7 @@
 | 경로 | 동작 |
 | :--- | :--- |
 | `/admin` | 302 `/admin/server`. `?kb=`가 있으면 관리자 소유 테마인지 먼저 검사하고 아니면 404 |
-| `/admin/server` | 모드 전환, G1–G9 준비 검사, 레거시 호스트 일몰, 서버 등급(제공 API·모델·최대 effort·허용 기능·자원 한도를 이곳에서만 편집, `PUT /api/admin/server-tier`), 비관리자 초대 발급 허용 토글(`#server-invites-policy` · `#admin-member-invites-toggle`, `GET /api/admin/server`, `POST /api/admin/server/invites`) (`server.py`, `console_admin.js`) |
+| `/admin/server` | 모드 전환, G1–G9 준비 검사, 레거시 호스트 일몰, 서버 등급(제공 API·모델·최대 effort·허용 기능·자원 한도를 이곳에서만 편집, `PUT /api/admin/server-tier`), 비관리자 초대 발급 허용 토글(`#server-invites-policy` · `#admin-member-invites-toggle`, `GET /api/admin/server`, `POST /api/admin/server/invites`), 로그 보관 기간(`#server-log-retention`: 숫자 칸, "0: 제한 없음", 값을 줄이면 다음 실행 때 더 오래된 파일이 지워진다는 안내, `.pref-btn-accent` 저장 버튼. `PUT /api/admin/server/log-retention`, 본문 `{"log_retention_days": <0 이상의 정수>}`, 아니면 400 `invalid_log_retention_days`, 동일 origin과 단계 인증, `server_log_retention.js`. [TELEMETRY.md](TELEMETRY.md) §3.6 "Retention of the log files") (`server.py`, `console_admin.js`) |
 | `/admin/accounts` | §5.4 (`admin.py`) |
 | `/admin/idp` | IdP 항목: 추가·편집·삭제, client secret, IdP 점검, 초대 가입·신뢰 가입 (`idp.py`, `console_admin.js`의 `initIdpSection`, §10) |
 | `/admin/providers` | 서버 작업의 AI: 지금 적용 중인 설정, Google AI Studio 키, 모델, 음성 전사(고정 프로바이더, 켬/끔·언어), 접힌 고급 설정. 폼마다 따로 저장하고 결과를 버튼 옆에 보인다(`manage_panels.js`, [PROVIDERS.md](PROVIDERS.md) §5A) |
@@ -503,6 +503,7 @@
 | `create_invitation` | `POST /api/invites` 성공 | `public_id`, `max_uses` |
 | `revoke_invitation` | `PATCH /api/invites` 성공 | `public_id` |
 | `server.invites.update` | `POST /api/admin/server/invites` 성공 | `member_invites_enabled` |
+| `server.log_retention.update` | `PUT /api/admin/server/log-retention` 성공 | `old`(앞 값, 없거나 틀리면 null), `new` |
 
 - **[코드]** 로그인 성공·실패, 로그아웃, 재인증은 감사 기록에 남기지 않는다. 로그인 실패는 `login_throttle`에만 남는다.
 - **[코드]** 조회는 `list_admin_audit`(최근 것부터)이며, 이를 노출하는 HTTP 경로는 없다.
@@ -699,6 +700,7 @@ All paths are in `ROUTE_POLICY`. `_any("owner")` uses the account of the credent
 | `/api/admin/account-backups/restore` | POST | `_system("admin")` |
 | `/account/telegram`, `/account/backups`, `/support/bundles`, `/support/pipeline` | GET, HEAD | `_system("owner")` |
 | `/api/admin/server/languages` | PUT | `_system("admin")`, server default language (v46) |
+| `/api/admin/server/log-retention` | PUT | `_system("admin")`, retention of the log files (v62), step-up |
 | `/laboratory`, `/laboratory/measurements`, `/laboratory/shadows`, `/api/admin/laboratory/runs`, `/api/admin/laboratory/runs/{run_id}` | GET, HEAD | `_system("admin")` |
 | `/api/admin/laboratory/runs/{run_id}` | DELETE | `_system("admin")` |
 | `/api/admin/laboratory/stt-hints` | POST | `_system("admin")` |

@@ -6,6 +6,7 @@
 - ``POST /api/admin/server/invites``: 비관리자 초대 코드 발급 허용 설정 API (단계 인증 필수)
 - ``POST /api/admin/server/legacy-hosts/sunset``: 일몰 시계 관리 API (단계 인증 필수)
 - ``PUT /api/admin/server/languages``: 서버 기본 언어 저장 (ACCOUNT_PREFERRED_LANGUAGES_DESIGN.md P1, P3). ``admin_audit`` 기록
+- ``PUT /api/admin/server/log-retention``: 로그 파일 보관 기간 저장 (TIME_AND_LOG_UNIFICATION_DESIGN.md Section 3.8 "Retention (TD13)"). 단계 인증, ``admin_audit`` 기록
 - ``GET/HEAD/PUT /api/admin/server-tier``: 서버 등급 조회·저장 (설계 §10.3, P4 L4-c). PUT은 단계 인증, 검증 실패는 422, ``admin_audit`` 기록
 """
 
@@ -25,6 +26,7 @@ from ...accounts import server_tier
 from ...accounts.provider_policy import EFFORT_ORDER, TIER_FEATURES, TIER_PROVIDERS, ServerTier
 from ...core.provider_manager import DEFAULT_GEMINI_MODELS
 from ...i18n import t
+from ...ops import log_retention
 from ...store import accounts as accounts_store
 from ...store import auth_db
 from ...store import legacy_hosts
@@ -67,6 +69,7 @@ ADMIN_SERVER_INVITES_PATH = "/api/admin/server/invites"
 ADMIN_SERVER_SUNSET_PATH = "/api/admin/server/legacy-hosts/sunset"
 ADMIN_SERVER_TIER_PATH = "/api/admin/server-tier"
 ADMIN_SERVER_LANGUAGES_PATH = "/api/admin/server/languages"
+ADMIN_SERVER_LOG_RETENTION_PATH = "/api/admin/server/log-retention"
 
 _LABELLED_FEATURES = ("expand", "stt", "vlm", "presentation", "synthesize")
 
@@ -563,6 +566,47 @@ def _server_languages_card(state: dict[str, Any]) -> str:
     return console_card(escape(t("console.admin.server.languages.title")), counts + none_hint + form, id="server-languages", icon="globe", badge_html=pill, hint_html=escape(t("console.admin.server.languages.hint")), split=False, aria_label=t("console.admin.server.languages.title"))
 
 
+def _server_log_retention_state(conn: Any, settings: Any) -> dict[str, Any]:
+    """The stored retention of the log files (``None`` when absent or not valid) and whether this process has a log directory."""
+    try:
+        days = log_retention.read_log_retention_days(conn)
+        valid = True
+    except log_retention.InvalidLogRetentionDays:
+        days, valid = None, False
+    return {"days": days, "valid": valid, "log_dir_set": getattr(settings, "log_dir", None) is not None}
+
+
+def _server_log_retention_card(state: dict[str, Any]) -> str:
+    """The card "Log retention" ``#server-log-retention`` (TIME_AND_LOG_UNIFICATION_DESIGN.md Section 3.8 "Retention (TD13)"): a number field, the text "0: no limit", the note that a smaller value removes older files at the next run, and the save button. ``server_log_retention.js`` saves it with ``PUT /api/admin/server/log-retention``."""
+    days = state["days"]
+    value_attr = "" if days is None else f' value="{int(days)}"'
+    notices = ""
+    if not state["valid"] or days is None:
+        notices += console_notice(escape(t("console.admin.server.log_retention.unset")), tone="danger", attrs={"data-log-retention-unset": True})
+    if not state["log_dir_set"]:
+        notices += console_notice(t_code("console.admin.server.log_retention.no_log_dir", name="CLAIRE_LOG_DIR"), tone="warn", attrs={"data-log-retention-no-dir": True})
+    form = (
+        f'<form class="tier-form" data-log-retention-form data-endpoint="{escape(ADMIN_SERVER_LOG_RETENTION_PATH)}" novalidate>'
+        + console_field(
+            t("console.admin.server.log_retention.field"),
+            f'<input type="number" name="log_retention_days" class="pref-input" min="0" step="1" inputmode="numeric"{value_attr} required>',
+            hint_html=escape(t("console.admin.server.log_retention.no_limit")),
+        )
+        + console_notice(escape(t("console.admin.server.log_retention.smaller_note")), tone="warn")
+        + console_actions(f'<button type="submit" class="pref-btn pref-btn-accent">{escape(t("console.admin.server.log_retention.save"))}</button>')
+        + console_result(attrs={"data-log-retention-result": True})
+        + "</form>"
+    )
+    return console_card(
+        escape(t("console.admin.server.log_retention.title")),
+        notices + form,
+        id="server-log-retention",
+        icon="clock",
+        hint_html=escape(t("console.admin.server.log_retention.hint")),
+        aria_label=t("console.admin.server.log_retention.title"),
+    )
+
+
 def routes(ctx: AccountsContext) -> list[Route]:
     async def admin_server_page(request: Request) -> Response:
         principal = request_principal(request)
@@ -583,6 +627,7 @@ def routes(ctx: AccountsContext) -> list[Route]:
                 hosts = legacy_hosts.list_legacy_hosts(conn)
                 tier_state = _server_tier_state(conn)
                 languages_state = _server_languages_state(conn)
+                log_retention_state = _server_log_retention_state(conn, settings)
             finally:
                 conn.close()
 
@@ -599,10 +644,12 @@ def routes(ctx: AccountsContext) -> list[Route]:
             mode_end = body_html.index("</section>") + len("</section>")
             db_health = _db_lock_health_snapshot(settings)
             body_html = body_html[:mode_end] + _server_languages_card(languages_state) + _render_db_health_section(db_health) + body_html[mode_end:]
+            body_html += _server_log_retention_card(log_retention_state)
             extra_scripts = (
                 '<script src="/static/js/server_mode.js" defer></script>\n'
                 '<script src="/static/js/server_tier.js" defer></script>\n'
-                '<script src="/static/js/console_languages.js" defer></script>'
+                '<script src="/static/js/console_languages.js" defer></script>\n'
+                '<script src="/static/js/server_log_retention.js" defer></script>'
             )
             return _render_console_section(
                 ctx,
@@ -942,8 +989,47 @@ def routes(ctx: AccountsContext) -> list[Route]:
 
         return JSONResponse(await asyncio.to_thread(_save), headers={"Cache-Control": "no-store"})
 
+    async def admin_server_log_retention_put(request: Request) -> Response:
+        principal = request_principal(request)
+        actor_id = principal.account_id
+        if not is_admin(principal) or actor_id is None:
+            return not_found()
+        if not same_origin(request):
+            return json_error(403, "forbidden")
+        # A smaller value removes old log files: the change needs a recent sign-in, as the other protective settings of this page.
+        denied = require_recent_auth(principal)
+        if denied is not None:
+            return denied
+        body = await read_json_body(request)
+        if set(body or {}) != {"log_retention_days"}:
+            return json_error(400, "invalid_request", fields=["log_retention_days"])
+        try:
+            days = log_retention.parse_log_retention_days(body["log_retention_days"])
+        except log_retention.InvalidLogRetentionDays:
+            return json_error(400, "invalid_log_retention_days")
+
+        def _save() -> dict[str, Any]:
+            conn = open_db(ctx)
+            try:
+                try:
+                    old = log_retention.read_log_retention_days(conn)
+                except log_retention.InvalidLogRetentionDays:
+                    old = None
+                saved = log_retention.write_log_retention_days(conn, days, updated_by=actor_id)
+                auth_conn = open_auth_db(ctx)
+                try:
+                    auth_db.record_admin_audit(auth_conn, actor_account_id=actor_id, action="server.log_retention.update", detail={"old": old, "new": saved})
+                finally:
+                    auth_conn.close()
+                return {"log_retention_days": saved}
+            finally:
+                conn.close()
+
+        return JSONResponse(await asyncio.to_thread(_save), headers={"Cache-Control": "no-store"})
+
     return [
         Route(ADMIN_SERVER_LANGUAGES_PATH, admin_server_languages_put, methods=["PUT"]),
+        Route(ADMIN_SERVER_LOG_RETENTION_PATH, admin_server_log_retention_put, methods=["PUT"]),
         Route(ADMIN_SERVER_TIER_PATH, admin_server_tier_get, methods=["GET"]),
         Route(ADMIN_SERVER_TIER_PATH, admin_server_tier_put, methods=["PUT"]),
         Route(ADMIN_SERVER_PATH, admin_server_page, methods=["GET"]),
