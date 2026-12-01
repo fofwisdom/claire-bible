@@ -14,7 +14,6 @@
       layoutMode: "three-panel",
       listStyle: "list",
       showExcerpt: true,
-      defaultContentTab: "auto",
       readerFont: "sans",
       readerFontSize: 15,
       autoMarkReadOnOpen: true,
@@ -210,12 +209,12 @@
     searchQuery: "",
     selectedDocId: null,
     checkedIds: new Set(),
-    contentTabByDoc: {},
     activeArticleMenuDocId: null,
     loading: false,
-    // Stage 3 of the stage bar (FP4-5): "all", "published", or "unpublished". publishedKeys has "themeId:documentId" of each published document of the account.
+    // Stage 3 of the stage bar shows only the published documents ("published"); stage 2 shows all documents ("all"). publishedKeys has "themeId:documentId" of each published document of the account.
     pubFilter: "all",
     publishedKeys: new Set(),
+    publishedLoaded: false,
     // The counters of each published document (FP4-8): "themeId:documentId" gives the text that the client script made from the catalog.
     reactionLabels: {}
   };
@@ -272,10 +271,13 @@
     return new Date(num * 1000).toLocaleDateString(UI_LOCALE);
   }
 
-  function getActiveContentTab(doc) {
-    if (state.contentTabByDoc[doc.id]) return state.contentTabByDoc[doc.id];
-    if (prefs.defaultContentTab === "original") return "original";
-    return "ingested";
+  // Cross-theme dispatch needs a target theme that is not the current theme.
+  function hasOtherTheme() {
+    return Object.keys(THEMES).length > 1;
+  }
+
+  function isPublished(theme, doc) {
+    return !!(theme && doc && state.publishedKeys.has(`${theme.id}:${doc.id}`));
   }
 
   function getVisibleDocuments() {
@@ -283,7 +285,7 @@
     if (state.treeSel.kind === "virtual" && state.treeSel.value === "dispatches") return [];
     const q = state.searchQuery.trim().toLowerCase();
     const list = (theme.documents || []).filter((doc) => {
-      if (state.pubFilter !== "all" && state.publishedKeys.has(`${theme.id}:${doc.id}`) !== (state.pubFilter === "published")) return false;
+      if (state.pubFilter === "published" && !isPublished(theme, doc)) return false;
       const s = state.treeSel;
       if (s.kind === "virtual") {
         if (s.value === "unread" && !doc.unread) return false;
@@ -294,13 +296,13 @@
       } else if (s.kind === "entity") {
         const target = s.value.toLowerCase();
         const hasEnt = (doc.entities || []).some((e) => String(e.name || "").toLowerCase() === target);
-        const inTitleOrBody = `${doc.title} ${doc.summary} ${doc.rawText}`.toLowerCase().includes(target);
+        const inTitleOrBody = `${doc.title} ${doc.summary}`.toLowerCase().includes(target);
         if (!hasEnt && !inTitleOrBody) return false;
       }
       if (q) {
         const entStr = (doc.entities || []).map((e) => e.name).join(" ");
         const tagStr = (doc.sourceTags || []).join(" ");
-        const hay = `${doc.title} ${doc.author} ${doc.summary} ${doc.rawText} ${entStr} ${tagStr}`.toLowerCase();
+        const hay = `${doc.title} ${doc.author} ${doc.summary} ${entStr} ${tagStr}`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
       return true;
@@ -374,7 +376,7 @@
       { v: "all", icon: ic("inbox"), label: tr("synd.kb.stream.all"), cnt: docs.length, fresh: false },
       { v: "unread", icon: ic("dot"), label: tr("synd.kb.stream.unread"), cnt: unreadCnt, fresh: unreadCnt > 0 },
       { v: "starred", icon: "★", label: tr("synd.kb.stream.starred"), cnt: starredCnt, fresh: false },
-      { v: "dispatches", icon: ic("broadcast"), label: tr("synd.kb.stream.dispatches"), cnt: dispatchCnt, fresh: false }
+      { v: "dispatches", icon: ic("folder-arrow"), label: tr("synd.kb.stream.dispatches"), cnt: dispatchCnt, fresh: false }
     ];
     const specEl = document.getElementById("tree-specials");
     if (specEl) {
@@ -423,29 +425,41 @@
     });
   }
 
+  // The reason that the current account cannot publish a document of the theme, as a catalog key, or "" when it can. ``null``: the page does not know the federation state of the account, thus it shows no publish control.
+  function publishBlockKey(theme) {
+    if (!actorStatus) return null;
+    if (!theme || !theme.isPersonal) return "synd.kb.publish.blocked.shared";
+    if (!actorStatus.isActor) return actorStatus.state === "account_not_active" ? "synd.kb.publish.blocked.account_not_active" : "synd.kb.publish.blocked.no_username";
+    if (!theme.isPublic) return "synd.kb.publish.private_note";
+    return "";
+  }
+
+  function publishButtonHtml(theme, doc) {
+    const block = publishBlockKey(theme);
+    if (block === null) return "";
+    const label = tr(isPublished(theme, doc) ? "synd.kb.publish.update_action" : "synd.kb.publish.action");
+    const title = block ? tr(block) : tr("synd.kb.publish.action_title");
+    return `<button type="button" class="tt-btn tt-btn-pri" data-open-publish="${esc(doc.id)}" title="${esc(title)}" ${block ? "disabled" : ""}>${ic("megaphone")} ${esc(label)}</button>`;
+  }
+
+  function publishedBadgeHtml(theme, doc) {
+    // Stage 3 shows only published documents: there the badge tells nothing.
+    if (state.pubFilter === "published" || !isPublished(theme, doc)) return "";
+    return `<span class="tt-link-dot published" data-published-badge title="${esc(tr("synd.kb.publish.published_title"))}">${ic("megaphone")} ${esc(tr("synd.kb.publish.published_badge"))}</span>`;
+  }
+
   function buildReaderHtml(doc) {
     const theme = curTheme();
-    const activeTab = getActiveContentTab(doc);
     const fontCls = prefs.readerFont === "serif" ? "font-serif" : "";
 
-    let bodySection = "";
-    if (activeTab === "original") {
-      const rawText = doc.rawText || doc.summary || doc.title || "";
-      const safeRaw = sanitizeContentHtml(`<p>${esc(rawText).replace(/\n\n+/g, "</p><p>").replace(/\n/g, "<br/>")}</p>`);
-      bodySection = `<div class="tt-reader-body ${fontCls}" style="--read-fs:${prefs.readerFontSize}px">
-        <div class="tt-summary-callout"><strong>${ic("doc")} ${esc(tr("synd.kb.reader.original_title"))}</strong> — ${esc(tr("synd.kb.reader.original_note"))}</div>
-        <article class="doc-content">${safeRaw}</article>
-      </div>`;
-    } else {
-      const safeDetail = sanitizeContentHtml(doc.detailHtml || `<p>${esc(doc.summary || doc.title || "")}</p>`);
-      const syndNote = doc.syndicationMeta
-        ? ` · ${esc(tr("synd.kb.reader.cross_source", { theme: doc.syndicationMeta.source_kb_id, document: doc.syndicationMeta.source_document_id }))}`
-        : "";
-      bodySection = `<div class="tt-reader-body ${fontCls}" style="--read-fs:${prefs.readerFontSize}px">
+    const safeDetail = sanitizeContentHtml(doc.detailHtml || `<p>${esc(doc.summary || doc.title || "")}</p>`);
+    const syndNote = doc.syndicationMeta
+      ? ` · ${esc(tr("synd.kb.reader.cross_source", { theme: doc.syndicationMeta.source_kb_id, document: doc.syndicationMeta.source_document_id }))}`
+      : "";
+    const bodySection = `<div class="tt-reader-body ${fontCls}" style="--read-fs:${prefs.readerFontSize}px">
         <div class="tt-summary-callout"><strong>${ic("pin")} ${esc(tr("synd.kb.reader.summary_title", { id: doc.id }))}</strong> — ${esc(doc.summary || doc.title)}<div style="margin-top:4px;font-size:11.5px;color:var(--muted)">${esc(tr("synd.kb.reader.summary_meta", { time: doc.timeAgo, entities: doc.entityCount || 0, relations: doc.relationCount || 0 }))}${syndNote}</div></div>
         <article class="doc-content">${safeDetail}</article>
       </div>`;
-    }
 
     const entities = doc.entities || [];
     const entChips = entities.map((ent) => `<button type="button" class="tt-entity-chip resolved" data-filter-entity="${esc(ent.name)}" title="${esc(tr("synd.kb.entity_filter_title"))}">[[${esc(ent.name)}]] <small style="opacity:0.8">(${esc(ent.type || "Concept")})</small></button>`).join("");
@@ -459,6 +473,10 @@
       </div>
       ${sourceTags.length ? `<div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-top:4px"><span style="font-weight:700;color:var(--muted)">${ic("tag")} ${esc(tr("synd.kb.reader.tags_label"))}:</span>${tagChips}</div>` : ""}
     </footer>`;
+
+    const dispatchBtn = hasOtherTheme()
+      ? `<button type="button" class="tt-btn" data-open-dispatch="${esc(doc.id)}" title="${esc(tr("synd.kb.dispatch.action_title"))}">${ic("folder-arrow")} ${esc(tr("synd.kb.dispatch.action"))}</button>`
+      : "";
 
     return `<div class="tt-article-card" data-reader-for="${esc(doc.id)}">
       <header class="tt-art-header">
@@ -479,16 +497,14 @@
         </div>
       </header>
 
-      <div class="tt-view-switcher" role="region" aria-label="${esc(tr("synd.kb.reader.body_switch"))}">
+      <div class="tt-view-switcher" role="toolbar" aria-label="${esc(tr("synd.kb.reader.actions_label"))}">
         <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
-          <div class="tt-seg" role="group" aria-label="${esc(tr("synd.kb.reader.body_mode"))}">
-            <button type="button" class="tt-seg-btn ${activeTab === "original" ? "active" : ""}" data-switch-body="${esc(doc.id)}" data-target-tab="original">${ic("doc")} ${esc(tr("synd.kb.reader.tab_original"))}</button>
-            <button type="button" class="tt-seg-btn ${activeTab === "ingested" ? "active" : ""}" data-switch-body="${esc(doc.id)}" data-target-tab="ingested">${ic("book")} ${esc(tr("synd.kb.reader.tab_ingested"))}</button>
-          </div>
           <span class="tt-link-dot linked">${ic("link")} ${esc(doc.id)}</span>
+          ${publishedBadgeHtml(theme, doc)}
         </div>
         <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
-          <button type="button" class="tt-btn tt-btn-pri" data-open-dispatch="${esc(doc.id)}" title="${esc(tr("synd.kb.dispatch.action_title"))}">${ic("broadcast")} ${esc(tr("synd.kb.dispatch.action"))}</button>
+          ${dispatchBtn}
+          ${publishButtonHtml(theme, doc)}
         </div>
       </div>
 
@@ -540,8 +556,11 @@
     }
 
     const visible = getVisibleDocuments();
-    if (state.loading && !theme.loaded) {
+    if ((state.loading && !theme.loaded) || (state.pubFilter === "published" && !state.publishedLoaded)) {
       container.innerHTML = `<div style="padding:42px 20px;text-align:center;color:var(--muted);font-size:13px">${esc(tr("synd.kb.loading"))}</div>`;
+    } else if (visible.length === 0 && state.pubFilter === "published") {
+      // Stage 3 lists the published documents. A publish starts from a document of stage 2.
+      container.innerHTML = `<div class="synd-publish-empty" data-publish-empty><p>${esc(tr("synd.kb.publish.empty"))}</p><button type="button" class="tt-btn" data-goto-stage="ingest">${esc(tr("synd.kb.publish.go_ingest"))}</button></div>`;
     } else if (visible.length === 0) {
       container.innerHTML = `<div style="padding:42px 20px;text-align:center;color:var(--muted);font-size:13px">${esc(tr("synd.kb.empty.stream"))}</div>`;
     } else {
@@ -554,9 +573,9 @@
           const entChips = (doc.entities || []).slice(0, 6).map((e) => `<span class="tt-entity-chip resolved">[[${esc(e.name)}]]</span>`).join("");
           let summaryHtml = "";
           if (state.listStyle === "card") {
-            summaryHtml = `<p class="tt-card-snippet">${esc(doc.summary || doc.rawText || "")}</p>`;
+            summaryHtml = `<p class="tt-card-snippet">${esc(doc.summary || "")}</p>`;
           } else if (state.listStyle === "roomy") {
-            summaryHtml = `<p class="tt-card-snippet is-full">${esc(doc.summary || doc.rawText || "")}</p>`;
+            summaryHtml = `<p class="tt-card-snippet is-full">${esc(doc.summary || "")}</p>`;
           }
 
           return `<article class="tt-card-row ${doc.unread ? "is-unread" : ""} ${isSel ? "is-selected" : ""}" data-card-id="${esc(doc.id)}">
@@ -568,6 +587,7 @@
                 <span class="tt-card-feed-title">${esc(doc.author)}</span>
               </div>
               <div class="tt-card-meta-right">
+                ${publishedBadgeHtml(theme, doc)}
                 ${reactionBadge(doc)}
                 <span class="tt-link-dot linked">${ic("link")} ${esc(doc.id)}</span>
                 <span class="tt-card-time">${esc(doc.timeAgo)}</span>
@@ -578,20 +598,20 @@
             <div class="tt-card-bottom">
               <div class="tt-card-tags">${entChips || `<span style="font-size:11px;color:var(--muted)">${esc(tr("synd.kb.row.entity_count", { count: doc.entityCount || 0 }))}</span>`}</div>
               <div class="tt-card-actions">
-                <button type="button" data-quick-dispatch="${esc(doc.id)}" class="tt-btn" style="height:23px;padding:0 7px;font-size:11px">${ic("broadcast")} ${esc(tr("synd.kb.row.dispatch_short"))}</button>
+                ${hasOtherTheme() ? `<button type="button" data-quick-dispatch="${esc(doc.id)}" class="tt-btn" style="height:23px;padding:0 7px;font-size:11px" title="${esc(tr("synd.kb.dispatch.action"))}">${ic("folder-arrow")} ${esc(tr("synd.kb.row.dispatch_short"))}</button>` : ""}
                 <a class="tt-ext-link" href="${esc(doc.url)}" target="_blank" rel="noopener noreferrer" title="${esc(tr("synd.kb.row.open_new_tab"))}">↗</a>
               </div>
             </div>
           </article>`;
         }
 
-        const excerptHtml = prefs.showExcerpt ? `<span class="tt-flat-excerpt">— ${esc(doc.summary || doc.rawText || "")}</span>` : "";
+        const excerptHtml = prefs.showExcerpt ? `<span class="tt-flat-excerpt">— ${esc(doc.summary || "")}</span>` : "";
         return `<div class="tt-row-wrap ${doc.unread ? "is-unread" : ""} ${isSel ? "is-selected" : ""}" data-row-id="${esc(doc.id)}">
           <div class="tt-flat-row" data-click-row="${esc(doc.id)}">
             <input type="checkbox" class="tt-row-check" data-check-id="${esc(doc.id)}" ${checked} aria-label="${esc(tr("synd.kb.row.select", { title: doc.title }))}"/>
             <button type="button" class="tt-icon-btn ${doc.starred ? "starred" : ""}" data-star-id="${esc(doc.id)}" title="${esc(tr("synd.kb.row.star"))}">${doc.starred ? "★" : "☆"}</button>
-            <button type="button" class="tt-icon-btn" data-quick-dispatch="${esc(doc.id)}" title="${esc(tr("synd.kb.dispatch.action"))}">${ic("broadcast")}</button>
-            <span class="tt-link-dot linked" title="${esc(tr("synd.kb.row.ingested_title"))}">${ic("link")} ${esc(tr("synd.kb.row.ingested"))}</span>
+            ${hasOtherTheme() ? `<button type="button" class="tt-icon-btn" data-quick-dispatch="${esc(doc.id)}" title="${esc(tr("synd.kb.dispatch.action"))}" aria-label="${esc(tr("synd.kb.dispatch.action"))}">${ic("folder-arrow")}</button>` : ""}
+            ${publishedBadgeHtml(theme, doc)}
             ${reactionBadge(doc)}
             <div class="tt-flat-main">
               <span class="tt-flat-title">${esc(doc.title)}</span>
@@ -608,7 +628,8 @@
       }).join("");
     }
 
-    const selDoc = (theme.documents || []).find((x) => x.id === state.selectedDocId) || visible[0];
+    // Stage 3 reads only the documents of its list.
+    const selDoc = (state.pubFilter === "published" ? visible : (theme.documents || [])).find((x) => x.id === state.selectedDocId) || visible[0];
     if (selDoc && state.selectedDocId !== selDoc.id) {
       state.selectedDocId = selDoc.id;
       hydrateLiveDocument(selDoc);
@@ -652,32 +673,39 @@
     } catch (_) {}
   }
 
-  /* The native federation actor (Fedify sidecar design Section 9.2): active when this account is a federation actor. */
-  let nativeActor = null;
+  /* The federation state of the account (Fedify sidecar design Section 9.2): the account publishes with its own actor when it is a federation actor. ``null`` until the status arrives or when the page cannot read it. */
+  let actorStatus = null;
   (async () => {
     try {
       const resp = await fetch(apiUrlFor("federation.status"), { headers: { Accept: "application/json" } });
       if (!resp.ok) return;
       const st = await resp.json();
-      if (st && st.is_actor && st.handle) nativeActor = { handle: String(st.handle) };
+      if (!st || typeof st !== "object") return;
+      actorStatus = { isActor: !!(st.is_actor && st.handle), handle: st.handle ? String(st.handle) : "", state: String(st.actor_state || "") };
+      renderStreamAndReader();
     } catch (_) {}
   })();
 
+  function themeOptionLabel(t) {
+    return `${t.icon} ${t.label} (#${themeRefOf(t.id)})`;
+  }
+
+  // Cross-theme dispatch: the target theme ingests the document again. This function does not send anything to other servers.
   function openDispatchModal(docId) {
     const theme = curTheme();
     const doc = (theme.documents || []).find((x) => x.id === docId);
-    if (!doc) return;
+    if (!doc || !hasOtherTheme()) return;
     const modal = document.getElementById("modal-dispatch");
     const body = document.getElementById("modal-dispatch-body");
     if (!modal || !body) return;
 
-    const allThemes = Object.values(THEMES);
-    const targetOptions = allThemes.map((t) => `<option value="${esc(t.id)}" ${String(t.id) !== String(theme.id) ? "selected" : ""}>${esc(t.icon)} ${esc(t.label)} (#${esc(t.id)})</option>`).join("");
+    const targets = Object.values(THEMES).filter((t) => String(t.id) !== String(theme.id));
+    const targetOptions = targets.map((t) => `<option value="${esc(t.id)}">${esc(themeOptionLabel(t))}</option>`).join("");
 
     body.innerHTML = `
       <div style="display:flex;justify-content:space-between;align-items:center">
-        <h2 id="modal-dispatch-title" style="margin:0;font-size:16px;font-weight:700">${ic("broadcast")} ${esc(tr("synd.kb.dispatch.dialog_title"))}</h2>
-        <button type="button" id="btn-close-dispatch" class="tt-btn">✕</button>
+        <h2 id="modal-dispatch-title" style="margin:0;font-size:16px;font-weight:700">${ic("folder-arrow")} ${esc(tr("synd.kb.dispatch.dialog_title"))}</h2>
+        <button type="button" id="btn-close-dispatch" class="tt-btn" aria-label="${esc(tr("common.action.close"))}">✕</button>
       </div>
       <div style="font-size:12.5px;color:var(--muted)"><code>${esc(doc.id)}</code> · <strong>${esc(doc.title)}</strong><br/>${esc(tr("synd.kb.dispatch.dialog_note"))}</div>
       <div>
@@ -687,66 +715,9 @@
       <div id="dispatch-status-msg" style="font-size:12px;color:var(--muted)"></div>
       <div style="display:flex;justify-content:flex-end;gap:8px;padding-top:10px;border-top:1px solid var(--border)">
         <button type="button" id="btn-cancel-dispatch" class="tt-btn">${esc(tr("common.action.cancel"))}</button>
-        <button type="button" id="btn-confirm-dispatch" class="tt-btn tt-btn-pri">${ic("broadcast")} ${esc(tr("synd.kb.dispatch.confirm"))}</button>
+        <button type="button" id="btn-confirm-dispatch" class="tt-btn tt-btn-pri">${ic("folder-arrow")} ${esc(tr("synd.kb.dispatch.confirm"))}</button>
       </div>
-      ${nativeActor ? `<fieldset id="dispatch-native" style="border:1px solid var(--border);border-radius:8px;padding:10px 12px;display:flex;flex-direction:column;gap:6px">
-        <legend style="font-size:12px;font-weight:700;padding:0 4px">${ic("home")} ${esc(tr("synd.kb.publish.action"))}</legend>
-        <div style="font-size:12.5px">${esc(tr("synd.kb.publish.target"))}: <b data-native-handle>${esc(nativeActor.handle)}</b> · ${esc(tr("synd.kb.publish.format"))}</div>
-        <div id="dispatch-native-renditions" class="synd-publish-renditions"></div>
-        <div style="font-size:11.5px;color:var(--muted)">${esc(tr(theme.isPublic ? "synd.kb.publish.public_note" : "synd.kb.publish.private_note"))}</div>
-        <div id="dispatch-native-msg" style="font-size:12px;color:var(--muted)"></div>
-        <div style="display:flex;justify-content:flex-end"><button type="button" id="btn-native-publish" class="tt-btn tt-btn-pri" ${theme.isPublic ? "" : "disabled"}>${ic("home")} ${esc(tr("synd.kb.publish.action"))}</button></div>
-      </fieldset>` : ""}
     `;
-
-    const renditionsEl = document.getElementById("dispatch-native-renditions");
-    if (renditionsEl) {
-      const renderPublishRenditions = (templates) => {
-        if (!renditionsEl.isConnected) return;
-        const order = { standard: 0, concise: 1, academic: 2 };
-        const ordered = Array.from(new Set(templates)).sort((a, b) => (order[a] ?? 99) - (order[b] ?? 99));
-        const chips = ordered.map((tpl) => `<span class="synd-publish-rendition-chip ${tpl === "standard" ? "is-primary" : ""}" data-publish-rendition="${esc(tpl)}">${esc(tr(`rendition.template.${tpl}.label`))}</span>`).join("");
-        renditionsEl.innerHTML = `<div class="synd-publish-rendition-chips"><span class="synd-publish-rendition-label">${esc(tr("synd.kb.publish.renditions_label"))}:</span>${chips}</div><div class="synd-publish-rendition-note">${esc(tr("synd.kb.publish.renditions_note"))}</div>`;
-      };
-      renderPublishRenditions(["standard"]);
-      fetch(apiUrlFor("v1.documentRenditions", { kb: themeRefOf(theme.id), doc_id: doc.id }), { headers: { Accept: "application/json" } })
-        .then((resp) => (resp.ok ? resp.json() : null))
-        .then((data) => {
-          const listed = data && Array.isArray(data.renditions) ? data.renditions.map((r) => r && r.template).filter(Boolean) : [];
-          if (listed.length) renderPublishRenditions(listed);
-        })
-        .catch(() => {});
-    }
-
-    const nativeBtn = document.getElementById("btn-native-publish");
-    if (nativeBtn) {
-      nativeBtn.addEventListener("click", async () => {
-        const msgEl = document.getElementById("dispatch-native-msg");
-        nativeBtn.disabled = true;
-        if (msgEl) msgEl.textContent = tr("synd.kb.publish.sending");
-        try {
-          const resp = await fetch(apiUrlFor("federation.publish"), {
-            method: "POST",
-            headers: { "Content-Type": "application/json", Accept: "application/json" },
-            body: JSON.stringify({ kb: themeRefOf(theme.id), document_id: doc.id })
-          });
-          const data = await resp.json().catch(() => ({}));
-          if (resp.status !== 202 || !data.object) {
-            const errText = data.error || `HTTP ${resp.status}`;
-            if (msgEl) msgEl.textContent = tr("synd.kb.publish.failed", { error: errText });
-            ticker(tr("synd.kb.publish.failed", { error: errText }));
-            nativeBtn.disabled = false;
-            return;
-          }
-          modal.close();
-          ticker(tr(data.created ? "synd.kb.publish.created" : "synd.kb.publish.updated", { id: doc.id, handle: nativeActor.handle }));
-          if (typeof bridge.onPublished === "function") bridge.onPublished();
-        } catch (err) {
-          if (msgEl) msgEl.textContent = tr("synd.kb.network_error", { error: err.message || err });
-          nativeBtn.disabled = false;
-        }
-      });
-    }
 
     const closeBtn = document.getElementById("btn-close-dispatch");
     const cancelBtn = document.getElementById("btn-cancel-dispatch");
@@ -791,6 +762,91 @@
     modal.showModal();
   }
 
+  // Publish to the followers of the account (ActivityPub, FEDERATION.md Section 7.6). Only a document of the public personal knowledge base of the account can be published.
+  function openPublishModal(docId) {
+    const theme = curTheme();
+    const doc = (theme.documents || []).find((x) => x.id === docId);
+    if (!doc) return;
+    const block = publishBlockKey(theme);
+    if (block === null) return;
+    if (block) { ticker(tr(block)); return; }
+    const modal = document.getElementById("modal-publish");
+    const body = document.getElementById("modal-publish-body");
+    if (!modal || !body) return;
+    const actionKey = isPublished(theme, doc) ? "synd.kb.publish.update_action" : "synd.kb.publish.action";
+
+    body.innerHTML = `
+      <div style="display:flex;justify-content:space-between;align-items:center">
+        <h2 id="modal-publish-title" style="margin:0;font-size:16px;font-weight:700">${ic("megaphone")} ${esc(tr(actionKey))}</h2>
+        <button type="button" id="btn-close-publish" class="tt-btn" aria-label="${esc(tr("common.action.close"))}">✕</button>
+      </div>
+      <div style="font-size:12.5px;color:var(--muted)"><code>${esc(doc.id)}</code> · <strong>${esc(doc.title)}</strong></div>
+      <div style="font-size:12.5px">${esc(tr("synd.kb.publish.target"))}: <b data-publish-handle>${esc(actorStatus.handle)}</b></div>
+      <div id="publish-renditions" class="synd-publish-renditions"></div>
+      <div style="font-size:11.5px;color:var(--muted)">${esc(tr("synd.kb.publish.public_note"))}</div>
+      <div id="publish-msg" style="font-size:12px;color:var(--muted)" role="status"></div>
+      <div style="display:flex;justify-content:flex-end;gap:8px;padding-top:10px;border-top:1px solid var(--border)">
+        <button type="button" id="btn-cancel-publish" class="tt-btn">${esc(tr("common.action.cancel"))}</button>
+        <button type="button" id="btn-confirm-publish" class="tt-btn tt-btn-pri">${ic("megaphone")} ${esc(tr(actionKey))}</button>
+      </div>
+    `;
+
+    const renditionsEl = document.getElementById("publish-renditions");
+    if (renditionsEl) {
+      const renderPublishRenditions = (templates) => {
+        if (!renditionsEl.isConnected) return;
+        const order = { standard: 0, concise: 1, academic: 2 };
+        const ordered = Array.from(new Set(templates)).sort((a, b) => (order[a] ?? 99) - (order[b] ?? 99));
+        const chips = ordered.map((tpl) => `<span class="synd-publish-rendition-chip ${tpl === "standard" ? "is-primary" : ""}" data-publish-rendition="${esc(tpl)}">${esc(tr(`rendition.template.${tpl}.label`))}</span>`).join("");
+        renditionsEl.innerHTML = `<div class="synd-publish-rendition-chips"><span class="synd-publish-rendition-label">${esc(tr("synd.kb.publish.renditions_label"))}:</span>${chips}</div><div class="synd-publish-rendition-note">${esc(tr("synd.kb.publish.renditions_note"))}</div>`;
+      };
+      renderPublishRenditions(["standard"]);
+      fetch(apiUrlFor("v1.documentRenditions", { kb: themeRefOf(theme.id), doc_id: doc.id }), { headers: { Accept: "application/json" } })
+        .then((resp) => (resp.ok ? resp.json() : null))
+        .then((data) => {
+          const listed = data && Array.isArray(data.renditions) ? data.renditions.map((r) => r && r.template).filter(Boolean) : [];
+          if (listed.length) renderPublishRenditions(listed);
+        })
+        .catch(() => {});
+    }
+
+    const closeBtn = document.getElementById("btn-close-publish");
+    const cancelBtn = document.getElementById("btn-cancel-publish");
+    const confirmBtn = document.getElementById("btn-confirm-publish");
+    if (closeBtn) closeBtn.addEventListener("click", () => modal.close());
+    if (cancelBtn) cancelBtn.addEventListener("click", () => modal.close());
+    if (confirmBtn) {
+      confirmBtn.addEventListener("click", async () => {
+        const msgEl = document.getElementById("publish-msg");
+        confirmBtn.disabled = true;
+        if (msgEl) msgEl.textContent = tr("synd.kb.publish.sending");
+        try {
+          const resp = await fetch(apiUrlFor("federation.publish"), {
+            method: "POST",
+            headers: { "Content-Type": "application/json", Accept: "application/json" },
+            body: JSON.stringify({ kb: themeRefOf(theme.id), document_id: doc.id })
+          });
+          const data = await resp.json().catch(() => ({}));
+          if (resp.status !== 202 || !data.object) {
+            const errText = data.error || `HTTP ${resp.status}`;
+            if (msgEl) msgEl.textContent = tr("synd.kb.publish.failed", { error: errText });
+            ticker(tr("synd.kb.publish.failed", { error: errText }));
+            confirmBtn.disabled = false;
+            return;
+          }
+          modal.close();
+          ticker(tr(data.created ? "synd.kb.publish.created" : "synd.kb.publish.updated", { id: doc.id, handle: actorStatus.handle }));
+          if (typeof bridge.onPublished === "function") bridge.onPublished();
+        } catch (err) {
+          if (msgEl) msgEl.textContent = tr("synd.kb.network_error", { error: err.message || err });
+          confirmBtn.disabled = false;
+        }
+      });
+    }
+
+    modal.showModal();
+  }
+
   function bindStreamAndReaderEvents() {
     document.querySelectorAll("[data-check-id]").forEach((chk) => {
       chk.addEventListener("click", (e) => e.stopPropagation());
@@ -817,6 +873,19 @@
       });
     });
 
+    document.querySelectorAll("[data-open-publish]").forEach((btn) => {
+      btn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        openPublishModal(btn.getAttribute("data-open-publish"));
+      });
+    });
+
+    document.querySelectorAll("[data-goto-stage]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        if (typeof bridge.requestStage === "function") bridge.requestStage(btn.getAttribute("data-goto-stage"));
+      });
+    });
+
     document.querySelectorAll(".tt-ext-link").forEach((a) => a.addEventListener("click", (e) => e.stopPropagation()));
 
     document.querySelectorAll("[data-card-id], [data-click-row]").forEach((el) => {
@@ -830,14 +899,6 @@
         // The view of a published document asks for the opinions of other servers (DOCUMENT_RENDITIONS_AND_PUBLICATION_DESIGN.md Section 5.11 B1).
         if (typeof bridge.onOpenDocument === "function") bridge.onOpenDocument(curTheme().id, id);
         renderAll();
-      });
-    });
-
-    document.querySelectorAll("[data-switch-body]").forEach((btn) => {
-      btn.addEventListener("click", () => {
-        const id = btn.getAttribute("data-switch-body");
-        state.contentTabByDoc[id] = btn.getAttribute("data-target-tab");
-        renderStreamAndReader();
       });
     });
 
@@ -880,7 +941,6 @@
       if (!resp.ok) return;
       const d = await resp.json();
       doc.hydrated = true;
-      if (d.raw_text) doc.rawText = d.raw_text;
       if (d.detail_html) doc.detailHtml = d.detail_html;
       else if (d.detail || d.summary) doc.detailHtml = `<p>${esc(d.detail || d.summary)}</p>`;
       if (Array.isArray(d.nodes) && d.nodes.length) {
@@ -933,7 +993,6 @@
           unread: !doc.seen,
           starred: !!doc.pinned,
           summary: doc.summary || doc.title || "",
-          rawText: doc.raw_text || doc.summary || "",
           detailHtml: doc.detail_html || `<p>${esc(doc.summary || doc.title || "")}</p>`,
           entityCount: Number(doc.entity_count || 0),
           relationCount: Number(doc.relation_count || 0),
@@ -1069,6 +1128,7 @@
         else if (cmd === "toggle-unread") { markDocumentSeen(doc); renderAll(); }
         else if (cmd === "toggle-star") togglePinDocument(doc);
         else if (cmd === "dispatch") openDispatchModal(doc.id);
+        else if (cmd === "publish") openPublishModal(doc.id);
         // MD-3: the Markdown export of a knowledge base document. The response is a file (Content-Disposition: attachment).
         else if (cmd === "export-md") window.location.assign(apiUrlFor("kb.documentExport", null, { id: doc.id, format: "markdown" }, state.themeId));
       });
@@ -1329,12 +1389,9 @@
         if (prefs.autoMarkReadOnOpen) markDocumentSeen(target);
         hydrateLiveDocument(target);
         renderAll();
-      } else if (e.key === "v") {
+      } else if (e.key === "p") {
         const cur = vis[idx >= 0 ? idx : 0];
-        if (cur) {
-          state.contentTabByDoc[cur.id] = getActiveContentTab(cur) === "original" ? "ingested" : "original";
-          renderStreamAndReader();
-        }
+        if (cur) openPublishModal(cur.id);
       } else if (e.key === "d") {
         const cur = vis[idx >= 0 ? idx : 0];
         if (cur) openDispatchModal(cur.id);
@@ -1347,6 +1404,7 @@
 
   function renderAll() {
     applyLayoutAttr();
+    document.querySelectorAll("[data-needs-other-theme]").forEach((el) => { el.hidden = !hasOtherTheme(); });
     renderTopBar();
     renderTree();
     renderStreamAndReader();
@@ -1375,6 +1433,7 @@
     renderAll,
     reload: syncLiveThemeDb,
     openDispatchModal,
+    openPublishModal,
     // Shows one document of a theme in the knowledge base view.
     showDocument(themeKey, docId) {
       if (THEMES[String(themeKey)] && String(themeKey) !== String(state.themeId)) selectTheme(themeKey);
@@ -1388,7 +1447,9 @@
     },
     onRender: null,
     onOpenDocument: null,
-    onPublished: null
+    onPublished: null,
+    // Set by syndication_client.js: changes the stage of the stage bar.
+    requestStage: null
   };
   window.ClaireSyndication = bridge;
 

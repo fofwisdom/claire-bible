@@ -28,7 +28,6 @@ test('the knowledge base view of /syndication shows English text for an English 
 
   // The reader controls of a document.
   await page.locator('#headlines-container [data-click-row]').first().click();
-  await expect(page.locator('[data-target-tab="original"]')).toContainText('Source text');
-  await expect(page.locator('[data-target-tab="ingested"]')).toContainText('Ingested text');
   await expect(page.locator('[data-open-dispatch]')).toContainText('Send to another theme');
+  await expect(page.locator('[data-open-publish]')).toContainText('Publish to followers');
 });

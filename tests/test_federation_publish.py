@@ -450,28 +450,34 @@ def test_e2e_owner_publishes_a_document_from_the_syndication_dialog(tmp_path):
                 ctx.add_cookies([{"name": "claire_session", "value": owner, "url": base}])
                 page = ctx.new_page()
                 page.goto(f"{base}/syndication?theme={ALPHA_THEME}")
-                page.locator("[data-quick-dispatch='doc-a']").first.click()
-                native = page.locator("#dispatch-native")
-                native.wait_for(state="visible")
-                # The native actor is one more target of the dialog, with the handle of the account and the notice about remote copies.
-                assert native.locator("[data-native-handle]").inner_text() == f"@member_alpha@127.0.0.1:{port}"
-                assert "보장되지 않습니다" in native.inner_text()
+                # The reader has its own publish button. The publish dialog is not the dialog of the cross-theme dispatch.
+                publish_btn = page.locator("[data-open-publish='doc-a']")
+                publish_btn.click()
+                dialog = page.locator("#modal-publish")
+                dialog.wait_for(state="visible")
+                assert page.locator("#modal-dispatch").is_hidden()
+                # The dialog shows the handle of the account and the notice about remote copies.
+                assert dialog.locator("[data-publish-handle]").inner_text() == f"@member_alpha@127.0.0.1:{port}"
+                assert "보장되지 않습니다" in dialog.inner_text()
+                assert "액터" not in dialog.inner_text()
                 with page.expect_response(lambda r: r.url.endswith("/api/federation/publish")) as published:
-                    native.locator("#btn-native-publish").click()
+                    dialog.locator("#btn-confirm-publish").click()
                 assert published.value.status == 202
                 assert published.value.json()["created"] is True
-                page.locator("#modal-dispatch").wait_for(state="hidden")
+                dialog.wait_for(state="hidden")
                 assert rows("SELECT account_id, kb_id, document_id FROM federation_objects") == [(alpha, 11, "doc-a")]
                 assert rows("SELECT account_id, kind, status FROM federation_outbox") == [(alpha, "create", "pending")]
 
-                # A second publish from the dialog is an update of the same object.
-                page.locator("[data-quick-dispatch='doc-a']").first.click()
+                # A second publish is an update of the same object. The button and the row show the published state.
+                page.locator("[data-row-id='doc-a'] [data-published-badge]").wait_for(state="visible")
+                assert publish_btn.inner_text().strip() == "발행 갱신"
+                publish_btn.click()
                 with page.expect_response(lambda r: r.url.endswith("/api/federation/publish")) as published:
-                    page.locator("#btn-native-publish").click()
+                    page.locator("#btn-confirm-publish").click()
                 assert published.value.json()["created"] is False
                 assert [r[1] for r in rows("SELECT account_id, kind, status FROM federation_outbox")] == ["create", "update"]
 
-                # A document of a private knowledge base cannot go to the native actor. After schema version 28 a knowledge base of one account is its personal knowledge base, so the test makes that one private (the row 12 is neither personal nor shared, and no route shows it).
+                # A document of a private knowledge base cannot be published. After schema version 28 a knowledge base of one account is its personal knowledge base, so the test makes that one private (the row 12 is neither personal nor shared, and no route shows it).
                 c = dbm.connect_existing(settings.db_file)
                 try:
                     c.execute("UPDATE knowledge_bases SET is_public=0 WHERE id=11")
@@ -479,9 +485,8 @@ def test_e2e_owner_publishes_a_document_from_the_syndication_dialog(tmp_path):
                 finally:
                     c.close()
                 page.goto(f"{base}/syndication?theme={ALPHA_THEME}")
-                page.locator("[data-quick-dispatch='doc-a']").first.click()
-                page.locator("#dispatch-native").wait_for(state="visible")
-                assert page.locator("#btn-native-publish").is_disabled()
+                page.locator("[data-open-publish='doc-a']").wait_for(state="visible")
+                assert page.locator("[data-open-publish='doc-a']").is_disabled()
                 ctx.close()
                 c = dbm.connect_existing(settings.db_file)
                 try:
@@ -490,7 +495,7 @@ def test_e2e_owner_publishes_a_document_from_the_syndication_dialog(tmp_path):
                 finally:
                     c.close()
 
-                # Under GD8, an account with profile_public=0 still sees the native publish target when its personal KB is public.
+                # Under GD8, an account with profile_public=0 still can publish when its personal KB is public.
                 c = dbm.connect_existing(settings.db_file)
                 try:
                     accounts_store.AccountStore(c).update_profile_public(alpha, 0)
@@ -500,9 +505,8 @@ def test_e2e_owner_publishes_a_document_from_the_syndication_dialog(tmp_path):
                 ctx.add_cookies([{"name": "claire_session", "value": owner, "url": base}])
                 page = ctx.new_page()
                 page.goto(f"{base}/syndication?theme={ALPHA_THEME}")
-                page.locator("[data-quick-dispatch='doc-a']").first.click()
-                page.locator("#dispatch-native").wait_for(state="visible")
-                assert not page.locator("#btn-native-publish").is_disabled()
+                page.locator("[data-open-publish='doc-a']").wait_for(state="visible")
+                assert not page.locator("[data-open-publish='doc-a']").is_disabled()
                 ctx.close()
             finally:
                 browser.close()

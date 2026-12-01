@@ -74,6 +74,9 @@ body:not([data-layout="two-panel"]) .tt-reader-pane { flex: 1.4; min-width: 420p
 body[data-layout="two-panel"] .tt-main-area { flex-direction: column; }
 body[data-layout="two-panel"] .tt-stream { flex: 1; min-height: 180px; max-height: 48%; border-bottom: 1px solid var(--border); border-right: 0; display: flex; flex-direction: column; overflow: hidden; background: var(--bg); }
 body[data-layout="two-panel"] .tt-reader-pane { flex: 1.4; min-height: 240px; border-left: 0; background: var(--bg); overflow-y: auto; display: block; }
+/* The reader of the two-panel mode is as wide as the window. The header, the action bar, the text, and the entity bar of the document stay in one column of reading width. */
+body[data-layout="two-panel"] .tt-article-card { max-width: 920px; margin: 0 auto; border-top: 0; }
+body[data-layout="two-panel"] .tt-reader-body { max-width: none; }
 
 /* Left TT-RSS Tree */
 .tt-tree-hdr { display: flex; align-items: center; justify-content: space-between; padding: 3px 8px; font-size: 11px; font-weight: 700; color: var(--muted); text-transform: uppercase; letter-spacing: 0.03em; }
@@ -104,9 +107,9 @@ body[data-layout="two-panel"] .tt-reader-pane { flex: 1.4; min-height: 240px; bo
 .tt-icon-btn { border: 0; background: transparent; padding: 0 2px; font-size: 13.5px; line-height: 1; cursor: pointer; color: var(--muted); flex-shrink: 0; }
 .tt-icon-btn:hover { color: var(--fg); transform: scale(1.08); }
 .tt-icon-btn.starred { color: #d29922; }
-.tt-icon-btn.published { color: #8250df; }
 .tt-link-dot { display: inline-flex; align-items: center; gap: 3px; font-size: 10.5px; font-weight: 700; padding: 1px 6px; border-radius: 999px; flex-shrink: 0; }
 .tt-link-dot.linked { background: rgba(26, 127, 55, 0.14); color: var(--accent2); border: 1px solid rgba(26, 127, 55, 0.32); }
+.tt-link-dot.published { background: rgba(130, 80, 223, 0.12); color: #8250df; border: 1px solid rgba(130, 80, 223, 0.32); }
 .tt-link-dot.unlinked { color: var(--muted); font-size: 11px; padding: 0 2px; }
 .tt-flat-main { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; display: flex; align-items: baseline; gap: 6px; }
 .tt-flat-title { color: var(--muted); font-weight: 500; flex-shrink: 0; max-width: 56%; overflow: hidden; text-overflow: ellipsis; }
@@ -569,8 +572,8 @@ body { --stage-collect: #8250df; --stage-ingest: #1a7f37; --stage-publish: #bc4c
 .synd-stage small { font-size: 11px; color: var(--muted); }
 .synd-stage-counts { display: block; min-height: 1.4em; font-size: 12px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-variant-numeric: tabular-nums; }
 body[data-stage="collect"] .kb-only, body:not([data-stage="collect"]) .client-only { display: none !important; }
-.synd-pub-filter { display: flex; gap: 6px; padding: 6px 10px; border-bottom: 1px solid var(--border); flex-shrink: 0; }
-.synd-pub-filter[hidden] { display: none; }
+.synd-publish-empty { padding: 42px 20px; display: flex; flex-direction: column; align-items: center; gap: 12px; text-align: center; color: var(--muted); font-size: 13px; }
+.synd-publish-empty p { margin: 0; max-width: 46ch; line-height: 1.6; }
 .synd-context-menu { position: fixed; inset: auto; margin: 0; position-area: none; }
 .synd-note { margin: 0; padding: 4px 8px; font-size: 11.5px; line-height: 1.5; color: var(--muted); }
 .synd-note:empty { display: none; }

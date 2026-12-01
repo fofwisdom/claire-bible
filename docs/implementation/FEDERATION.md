@@ -25,7 +25,7 @@ Phases FP1 to FP3 and all units of phase FP4 are implemented. A remote server ca
 | Internal federation API: `outbox-tasks`, task acknowledgement, `objects`, `actors/{public_id}/outbox` (Section 5.8) | Implemented in Claire, with client functions in the sidecar (FP3-2) |
 | Sidecar task poller, delivery of `Create`, `Update`, and `Delete` of an `Article` to followers, public object path and outbox collection (Section 4.4) | Implemented (FP3-3) |
 | Lifecycle tasks (`Update(Person)`, purge with `Delete(Person)` and the skip option) and privacy triggers (private KB, purged document, deleted KB) (Section 8.5) | Implemented (FP3-4). `update_profile_public` enqueues `update_actor` (decision GD7). |
-| Native actor as a target in the dialog of `/syndication` (Section 7.7), recovery command `claire federation requeue` (Section 7.4) | Implemented (FP3-5) |
+| Publish dialog of `/syndication` (Section 7.7), recovery command `claire federation requeue` (Section 7.4) | Implemented (FP3-5; own dialog since 2026-12-01) |
 | Account feeds: `claire.db` version 21, poller, OPML import and export, routes `/api/feeds*`, command `claire feeds poll` (Section 15). They need no actor and work in single mode. | Implemented (FP4-F1, FP4-F2) |
 | Feed view in `/syndication`: tree of folders and feeds, list, reader in the sandbox frame, link share, star, read state, feed discovery, ingest of one item, merge by URL with the timeline (Section 23). It works in single mode. | Implemented (FP4-F3) |
 | Inbound posts: `client.db` version 2 (`federation_timeline_items`), internal endpoints `timeline-events` and `timeline-interest`, fan-out, the timeline rule, and the parent chain (Section 18) | Implemented (FP4-4) |
@@ -706,14 +706,21 @@ The routes need the scope `write` or `owner`, in both server modes (`ROUTE_POLIC
 
 A cookie request that is not from the same origin gets 403 (`AuthenticationMiddleware`). The routes need no recent authentication.
 
-### 7.7 Native Actor in the Dialog of `/syndication` (Unit FP3-5)
+### 7.7 Publish Dialog of `/syndication` (Unit FP3-5)
 
-The dialog that opens from a document of `/syndication` (`#modal-dispatch`, `src/bible/static/js/syndication_live.js`) has the themes of the account as targets. When the account is a federation actor (`is_actor` of the status is true), regardless of `profile_public`, the dialog has one more target below them: the native actor.
+Owner decision 2026-12-01: publishing to the followers (ActivityPub) is independent of the cross-theme dispatch. The knowledge base view of `/syndication` (`src/bible/static/js/syndication_live.js`) has two functions with two dialogs:
 
-- The page reads `GET /api/federation/status` at its start. The native target is in the dialog whenever `is_actor` is true (regardless of `profile_public` or `discoverable`). The rule is the same in both server modes.
-- The target shows the handle of the account, the form `Article`, and the notice that removal on remote servers is a request and not a guarantee.
-- The button sends `POST /api/federation/publish` with the personal KB number (`kb`) and the document ID (Section 7.6). The answer 202 closes the dialog. An error code stays in the dialog.
-- The button is disabled for a document of a private theme.
+- **Publish to followers** (`synd.kb.publish.action`, "팔로워에게 발행"): the button `[data-open-publish]` in the action bar of the reader, the key `p`, and the command `publish` of the article menu and of the context menu. It opens `#modal-publish`.
+- **Send to another theme** (`synd.kb.dispatch.action`, "다른 테마로 적재 전달", icon `folder-arrow`): the button `[data-open-dispatch]`, the row button `[data-quick-dispatch]`, the key `d`, and the command `dispatch`. It opens `#modal-dispatch`, whose targets are the themes other than the current theme. These controls show only when the account has more than one theme. The dialog has no publish control.
+
+Rules of the publish button and dialog:
+
+- The page reads `GET /api/federation/status` at its start. Until the answer comes, or when the page cannot read it, the reader has no publish button. The rule is the same in both server modes and does not depend on `profile_public` or `discoverable`.
+- The button is disabled, with the reason as its title, for a document of a shared knowledge base (`synd.kb.publish.blocked.shared`), for an account that is not an actor (`synd.kb.publish.blocked.no_username`, `synd.kb.publish.blocked.account_not_active`), and for a document of a private theme (`synd.kb.publish.private_note`).
+- For a published document the label is `synd.kb.publish.update_action` ("발행 갱신"); a new publish is an update of the object (Section 7.6).
+- The dialog shows the handle of the account, the renditions that are published with the document, and the notice that removal on remote servers is a request and not a guarantee. It has no protocol words for the user (no "actor", no object type).
+- The button sends `POST /api/federation/publish` with the personal KB number (`kb`) and the document ID (Section 7.6). The answer 202 closes the dialog and reads the published documents again. An error code stays in the dialog.
+- The action "publish" of an item of the client view (Section 19.3) opens stage 2 with the document and then the publish dialog.
 - The dialog has no control for a retract. `POST /api/federation/retract` is an API call.
 - The route `/prototype/syndication` is removed (RD20) and gives 404. The static prototype is on the `prototype` host role: `prototype.` + the registrable domain of `CLAIRE_FQDN`, and `http://127.0.0.1:8769/` in development ([EXTERNAL_ACCESS.md](EXTERNAL_ACCESS.md)). It has mock data only and sends nothing to a server.
 
@@ -1167,7 +1174,7 @@ All routes are for the owner of the account, in both server modes. An item of an
 | `GET` | `/api/federation/timeline/{item_id}` | `{"item", "thread"}`. `thread` has all stored items of the thread, oldest first, also those with `in_timeline` = 0. Each entry has `render_url`. |
 | `PATCH` | `/api/federation/timeline/{item_id}` | Body: `unread` and `starred` (booleans, one or both). Answer `{"item", "counts"}`. |
 | `POST` | `/api/federation/timeline/{item_id}/ingest` | Body: `theme` (a theme reference, as for `POST /ingest`; `kb_id` is the same value). Starts the URL ingest of the item `url` (or `object_iri`) into a theme of the caller. The answer is the ingest report with `linked` (`kb_id`, `document_id`). The item stays in the timeline. |
-| `GET` | `/api/federation/objects` | `{"total", "items": [{"id", "kb_id", "document_id", "published_at", "updated_at"}], "next_max_id"}`: the published documents of the caller, for the filter of stage 3. |
+| `GET` | `/api/federation/objects` | `{"total", "items": [{"id", "kb_id", "document_id", "published_at", "updated_at"}], "next_max_id"}`: the published documents of the caller, for the list of stage 3 and the badges of stage 2. |
 | `GET` | `/render/remote/{item_id}?t={token}` | The body of one item. On the `usercontent` host; on the app origin only when the server has no `usercontent` host. |
 
 - An item of the list has `id`, `object_iri`, `url`, `type`, `author`, `announced_by`, `name`, `summary`, `sensitive`, `text`, `language`, `attachments` (a number), `in_reply_to`, `in_timeline`, `published_at`, `updated_at`, `received_at`, `unread`, `starred`, `mention`, and `linked`. `text` is plain text (the tags are removed on the server, 600 characters at most). It is empty for an item with a content warning. The list has no remote HTML.
@@ -1186,9 +1193,12 @@ All routes are for the owner of the account, in both server modes. An item of an
 
 - The page `/syndication` has a stage bar for the owner: 1 interaction (교류), 2 ingestion (적재), 3 publication (발행), each with its counts. Stage 1 shows the client view (`#panel-client`); stages 2 and 3 show the knowledge base view (`#panel-kb`). The two views are in one page. `?stage=collect|ingest|publish` selects the stage; without it the page opens stage 2.
 - Client view: streams (home, unread, mentions, starred), follows (follow a handle or an address, unfollow), the list, and the reader with the thread. A post with a content warning shows the summary first, and its frame loads after a click. The list reads again each 30 seconds while the tab is visible, and when the tab becomes visible again (RD18).
-- Actions of an item: star, read or unread, "take into knowledge base" (the ingest dialog with the themes of the owner), and, for an item with a document, "open document" and "publish" (the dispatch dialog of FP3-5 for that document).
-- Stage 3 has the filter all, not published, and published. The published documents come from `GET /api/federation/objects`.
-- Knowledge base view: the context menu (right click) of a document has "open original", "Markdown export" (`GET /document/export`, MD-3), "publish or dispatch", and "toggle star". The article menu of the reader has the Markdown export too.
+- Actions of an item: star, read or unread, "take into knowledge base" (the ingest dialog with the themes of the owner), and, for an item with a document, "open document" and "publish" (stage 2 with that document and the publish dialog of Section 7.7).
+- Stage 2 lists all documents of the theme. A row has no "ingested" badge (each row is an ingested document); a published document has the badge `synd.kb.publish.published_badge` ("발행됨").
+- Stage 3 lists only the published documents and has no filter (owner decision 2026-12-01: the documents that are not published are in stage 2). With no published document it shows `synd.kb.publish.empty` and a button to stage 2. Its count on the stage bar is the number of published documents only. The published documents come from `GET /api/federation/objects`.
+- Knowledge base view: the context menu (right click) of a document has "open original", "Markdown export" (`GET /document/export`, MD-3), "publish to followers", "send to another theme" (only with more than one theme), and "toggle star". The article menu of the reader has the same publish and dispatch commands and the Markdown export.
+- The reader shows the summary and the ingested body (`detail_html`) of a document. It has no "collected source text" view: that view was made by an agent with no owner decision and showed the summary, because `GET /document` sends no source text. The owner sealed it on 2026-12-01 ([`SOURCE_TEXT_VIEW_IDEAS.md`](../ideas/SOURCE_TEXT_VIEW_IDEAS.md)). The key `v` and the setting "first tab of the content view" of `/settings/reader` are removed with it.
+- In the two-panel layout (list above, reader below) the reader card is a centered column of at most 920 px; its header, action bar, text, and entity bar have the same width.
 - The page has the command palette of the workspace (`command_palette.js`, the `/` key) with the three stages.
 - Stage 1 is the same in both server modes and regardless of `profile_public`: every active account with a USERNAME is an actor in `/syndication`. An account that is not an actor gets the notice `synd.client.not_actor`, and the timeline has only the stored items.
 - The stage strip of the home page (HW-8) shows the counts of the timeline (`GET /api/federation/timeline?limit=1`) and its three links go to the three stages.
@@ -1197,10 +1207,10 @@ All routes are for the owner of the account, in both server modes. An item of an
 ### 19.4 Differences from the Design and Limits
 
 - The client has no thread fetch (FP4-6). Reply, favourite, and boost are in Section 25. Mentions of actors that are not followed are in Section 22.
-- `GET /api/federation/timeline/{item_id}` and `GET /api/federation/objects` are not in the route table of design Section 5.3. The thread view and the filter of stage 3 need them.
+- `GET /api/federation/timeline/{item_id}` and `GET /api/federation/objects` are not in the route table of design Section 5.3. The thread view and the list of stage 3 need them.
 - The texts of the knowledge base view that existed before this unit are not catalog keys yet. I18N design ID5 gives that work to the rebuild of the page; this unit did it for the new parts only.
 
-Tests: `tests/test_e2e_federation_client.py` (routes, render on the two origins, ingest), `tests/test_e2e_federation_reading_settings.py` (console fields), `e2e/federation_client.spec.js` (view in a browser), `e2e/workspace.spec.js` (stage strip of the home page).
+Tests: `tests/test_e2e_federation_client.py` (routes, render on the two origins, ingest), `tests/test_e2e_federation_reading_settings.py` (console fields), `e2e/federation_client.spec.js` (view in a browser), `e2e/syndication_publish.spec.js` (publish and dispatch as two functions, no source text view, badges of stage 2, list of stage 3, two-panel reader), `tests/test_federation_publish.py` (publish dialog in a browser), `e2e/workspace.spec.js` (stage strip of the home page).
 
 ## 20. Media Storage Backends (Unit FP4-1)
 

@@ -121,7 +121,7 @@ def test_e2e_syndication_serves_updated_scripts_styles_and_locale_keys(tmp_path:
     assert page.status_code == 200
     for marker in (
         "bridge.onPublished",
-        "dispatch-native-renditions",
+        "publish-renditions",
         "synd-actor-bar",
         "data-actor-home",
         "synd-badge-filled",

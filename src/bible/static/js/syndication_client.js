@@ -101,7 +101,6 @@
     const client = stage === "collect";
     $("panel-client").hidden = !client;
     $("panel-kb").hidden = client;
-    $("pub-filter").hidden = stage !== "publish";
     document.querySelectorAll("[data-stage-btn]").forEach((btn) => {
       const on = btn.getAttribute("data-stage-btn") === stage;
       btn.classList.toggle("is-active", on);
@@ -112,8 +111,10 @@
       url.searchParams.set("stage", stage);
       window.history.replaceState(null, "", url);
     }
+    // Stage 3 lists only the published documents. Stage 2 lists all documents, the published ones with a badge.
     if (stage === "publish") {
-      loadPublished().then(() => bridge.setPublishFilter(bridge.state.pubFilter === "all" ? "unpublished" : bridge.state.pubFilter));
+      bridge.setPublishFilter("published");
+      loadPublished();
     } else if (bridge.state.pubFilter !== "all") {
       bridge.setPublishFilter("all");
     }
@@ -139,21 +140,16 @@
     set("stage-ingest-counts", [theme && theme.loaded ? tr("home.flow.documents", { count: docs.length }) : "", counts && counts.ingested ? tr("synd.stage.from_posts", { count: counts.ingested }) : ""]);
     if (C.publishedLoaded && theme && theme.loaded) {
       const published = docs.filter((d) => bridge.state.publishedKeys.has(`${theme.id}:${d.id}`)).length;
-      set("stage-publish-counts", [tr("synd.stage.published", { count: published }), tr("synd.stage.unpublished", { count: docs.length - published })]);
+      set("stage-publish-counts", [tr("synd.stage.published", { count: published })]);
     } else {
       set("stage-publish-counts", [counts ? tr("synd.stage.published", { count: counts.published }) : ""]);
     }
-    document.querySelectorAll("[data-pub-filter]").forEach((btn) => {
-      const on = btn.getAttribute("data-pub-filter") === bridge.state.pubFilter;
-      btn.classList.toggle("tt-btn-pri", on);
-      btn.setAttribute("aria-pressed", on ? "true" : "false");
-    });
     if (Feeds) Feeds.decorateStageBar();
   }
 
-  // The published documents of the account, as "themeId:documentId" keys for the filter of stage 3.
+  // The published documents of the account, as "themeId:documentId" keys for the list of stage 3 and the badges of stage 2.
   async function loadPublished() {
-    if (!IS_OWNER) { C.publishedLoaded = true; return; }
+    if (!IS_OWNER) { C.publishedLoaded = true; bridge.state.publishedLoaded = true; return; }
     const keys = new Set();
     // The counters of each published document (FP4-8), as a text for the knowledge base view.
     const reactions = {};
@@ -189,8 +185,9 @@
     bridge.state.publishedKeys = keys;
     C.publishedObjects = objects;
     C.publishedLoaded = true;
+    bridge.state.publishedLoaded = true;
     bridge.state.reactionLabels = reactions;
-    if (keys.size) bridge.setPublishFilter(bridge.state.pubFilter);
+    bridge.setPublishFilter(bridge.state.pubFilter);
   }
 
   // --- Timeline ------------------------------------------------------------
@@ -545,10 +542,11 @@
   function openDocument(id, thenPublish) {
     const item = findItem(id);
     if (!item || !item.linked) return;
-    setStage(thenPublish ? "publish" : "ingest");
+    // Stage 2 has the document also when it is not published yet. The publish dialog opens over it.
+    setStage("ingest");
     bridge.showDocument(item.linked.kb_id, item.linked.document_id).then(() => {
       // The publish dialog of the knowledge base (FP3-5), reached from the client.
-      if (thenPublish) bridge.openDispatchModal(item.linked.document_id);
+      if (thenPublish) bridge.openPublishModal(item.linked.document_id);
     });
   }
 
@@ -564,9 +562,6 @@
   // --- Events --------------------------------------------------------------
 
   document.querySelectorAll("[data-stage-btn]").forEach((btn) => btn.addEventListener("click", () => setStage(btn.getAttribute("data-stage-btn"))));
-  document.querySelectorAll("[data-pub-filter]").forEach((btn) => btn.addEventListener("click", () => {
-    bridge.setPublishFilter(btn.getAttribute("data-pub-filter"));
-  }));
 
   $("panel-client").addEventListener("click", (e) => {
     const pick = (name) => { const el = e.target.closest(`[${name}]`); return el ? el.getAttribute(name) : null; };
@@ -712,6 +707,7 @@
   }
   if (Feeds) Feeds.init({ setStage, renderStageBar, renderClient, stage: () => C.stage, selectTimelineItem: (id) => { renderClient(); selectItem(id); } });
   bridge.onRender = renderStageBar;
+  bridge.requestStage = (stage) => setStage(stage);
   bridge.onPublished = () => loadPublished().then(renderStageBar);
   document.addEventListener("visibilitychange", () => { if (!document.hidden) pollTimeline(); });
   setInterval(pollTimeline, POLL_MS);

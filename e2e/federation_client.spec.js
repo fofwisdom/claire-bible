@@ -135,12 +135,11 @@ test.describe('federation client view (FP4-5)', () => {
     expect(download.suggestedFilename()).toMatch(/\.md$/);
     await expect(menu).toBeHidden();
 
-    // Stage 3: the filter of published and unpublished documents.
+    // Stage 3 lists only the published documents. It has no filter: the documents that are not published are in stage 2.
     await page.locator('[data-stage-btn="publish"]').click();
-    await expect(page.locator('#pub-filter')).toBeVisible();
-    await expect(page.locator('[data-pub-filter="unpublished"]')).toHaveAttribute('aria-pressed', 'true');
-    await page.locator('[data-pub-filter="published"]').click();
+    await expect(page.locator('#pub-filter, [data-pub-filter]')).toHaveCount(0);
     await expect(page.locator('#headlines-container [data-row-id]')).toHaveCount(0);
+    await expect(page.locator('#headlines-container [data-publish-empty]')).toBeVisible();
 
     // The command palette has the three stages.
     await page.keyboard.press('/');

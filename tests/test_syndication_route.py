@@ -79,7 +79,7 @@ def test_syndication_and_preferences_routes_io_interface(syndication_env) -> Non
         assert "claireSyndicationPrefs_v2" not in res_public.text
         assert 'PREFS_SLOT_PREFIX: "claire_synd_prefs_v2:"' in res_public.text
         # The text of the reader comes from the catalogs (static/locales/{en,ko}.json).
-        for key in ("synd.kb.reader.tab_original", "synd.kb.reader.tab_ingested", "synd.kb.reader.entities_label"):
+        for key in ("synd.kb.reader.entities_label", "synd.kb.publish.published_badge", "synd.kb.dispatch.action"):
             assert f'tr("{key}")' in res_public.text, key
         assert "/prototype/syndication" not in res_public.text
 

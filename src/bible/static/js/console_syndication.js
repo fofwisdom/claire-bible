@@ -86,7 +86,6 @@
     layoutMode: "three-panel",
     listStyle: "list",
     showExcerpt: true,
-    defaultContentTab: "auto",
     readerFont: "sans",
     readerFontSize: 15,
     autoMarkReadOnOpen: true,
@@ -270,7 +269,6 @@
     byId("pref-list-style").value = prefs.listStyle || "list";
     byId("pref-layout-mode").value = prefs.layoutMode || "three-panel";
     byId("pref-show-excerpt").checked = !!prefs.showExcerpt;
-    byId("pref-default-content-tab").value = prefs.defaultContentTab;
     byId("pref-reader-font").value = prefs.readerFont;
     byId("pref-reader-fontsize").value = String(prefs.readerFontSize);
     byId("pref-auto-read").checked = !!prefs.autoMarkReadOnOpen;
@@ -278,7 +276,6 @@
     onChange("pref-list-style", function (el) { prefs.listStyle = el.value; savePrefs(); });
     onChange("pref-layout-mode", function (el) { prefs.layoutMode = el.value; savePrefs(); });
     onChange("pref-show-excerpt", function (el) { prefs.showExcerpt = el.checked; savePrefs(); });
-    onChange("pref-default-content-tab", function (el) { prefs.defaultContentTab = el.value; savePrefs(); });
     onChange("pref-reader-font", function (el) { prefs.readerFont = el.value; savePrefs(); });
     onChange("pref-reader-fontsize", function (el) { prefs.readerFontSize = Number(el.value) || 15; savePrefs(); });
     onChange("pref-auto-read", function (el) { prefs.autoMarkReadOnOpen = el.checked; savePrefs(); });

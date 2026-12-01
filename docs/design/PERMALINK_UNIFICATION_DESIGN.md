@@ -85,7 +85,7 @@ Request: "아티클을 기존에는 적재 본문이라고 써 왔었는데, 혹
 | Word | Where | Scope |
 | :--- | :--- | :--- |
 | 문서 (document) | `GLOSSARY.md` §1.2, document list, reader | The unit: ID, source, metadata, collected source text, summary, body, extraction. All documents, published or not. |
-| 적재 본문 | Reader tab `synd.kb.reader.tab_ingested` "적재 본문 (Claire 정제본)", switch "수집 원문 ⇄ 적재 본문", `CLAIRE_RENDER_FORMAT` | **One part** of a document: the body that Claire made (`detail`). Its pair is 수집 원문 (collected source text). |
+| 적재 본문 | Reader of `/syndication` (its tab "적재 본문 (Claire 정제본)" and the switch "수집 원문 ⇄ 적재 본문" were removed on 2026-12-01), `CLAIRE_RENDER_FORMAT` | **One part** of a document: the body that Claire made (`detail`). Its pair is 수집 원문 (collected source text). |
 | 아티클 / `Article` | ActivityPub type; UI 발행 문서 (filter `home.timeline.filter_article`) and KB 발행 (chip `home.timeline.kind_article`) | **The federation form** of a **published** document (a subset: documents of public KBs that the owner published). It has the summary and a link, never the 적재 본문 (RD21). |
 
 Thus "아티클(적재 본문)" joins a subset (published documents), a part (the body), and a protocol form. The permalink names the **document**: the whole unit, published or not. The reader opens on the 적재 본문 by default.

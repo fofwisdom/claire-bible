@@ -174,8 +174,10 @@ def test_ported_panels_preserve_control_ids_and_capability_metadata(env):
     _set_mode(env.db_file, "network")
     get = lambda slug: env.client.get(_section_path(slug), headers=env.alice_owner).text  # noqa: E731
     reader = get("reader")
-    for control in ("pref-app-tab", "pref-list-style", "pref-layout-mode", "pref-show-excerpt", "pref-default-content-tab", "pref-reader-font", "pref-reader-fontsize", "pref-auto-read"):
+    for control in ("pref-app-tab", "pref-list-style", "pref-layout-mode", "pref-show-excerpt", "pref-reader-font", "pref-reader-fontsize", "pref-auto-read"):
         assert f'id="{control}"' in reader, control
+    # The reader has no "collected source text" view (owner decision 2026-12-01), thus no setting for its first tab.
+    assert 'id="pref-default-content-tab"' not in reader
     assert '<option value="list">List — one line for each row</option>' in reader
 
     # The sections of the retired connected-account model are gone (DOCUMENT_RENDITIONS_AND_PUBLICATION_DESIGN.md Section 5.9).

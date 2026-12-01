@@ -18,7 +18,7 @@ docs/
 │   ├── DATA_STORE_LAYOUT_DESIGN.md        # RD27 구현(client.db), DS-3 미구현
 │   ├── DOCUMENT_RENDITIONS_AND_PUBLICATION_DESIGN.md  # 발행 문서의 정리본(기본·간결·학술)·Claire 서버 간 정리본 교환과 +1·초록만 연합·인용 항상 허용·다른 서버 의견 끌어오기(Mastodon replies 구조)·팔로우 후 최근 글 채우기·/silvercord/{token}/renditions/{template}·게시→발행 용어, Rev. 11(+1 점수의 서버당 상한 1,000·선택기는 템플릿 순·대표 정리본은 항상 기본·기본과 간결은 원문 표 없음과 대표 공식만·템플릿은 공통 원칙+특성 구조, O8 보류), 용어집 1.13·1.14에 용어 반영, 구현: 템플릿 문안(→ EXTRACTION.md §2.2)과 요약→초록(→ GLOSSARY.md §1.3), Silvercord 화면 시각 프로토타입 design/prototypes/document_renditions_prototype.html, attributionDomains는 구상(ideas/ATTRIBUTION_DOMAINS_IDEAS.md)
 │   ├── EXPANSION_DESIGN.md
-│   ├── FEDERATION_REMOTE_READING_DESIGN.md  # FP4 구현 완료, 남은 계획 D1·D2·D4(RD12 보류)·피드 자동 적재·아이디어 I1–I3, 시각 프로토타입은 design/prototypes/
+│   ├── FEDERATION_REMOTE_READING_DESIGN.md  # FP4 구현 완료, 남은 계획 D1·D2·D4(RD12 보류)·피드 자동 적재·아이디어 I1–I3, 시각 프로토타입은 design/prototypes/, 수집 원문 보기는 구상(ideas/SOURCE_TEXT_VIEW_IDEAS.md)
 │   ├── FEDERATION_GO_LIVE_DESIGN.md       # 운영 서버 연합 가동: GL1–GL3 구현(→ implementation/FEDERATION.md §7.2·§10.1), GL4(L0–L6)는 소유자 단계, 결정 GD1–GD7 확정(→ §3.1·§7.1·§8.1)
 │   ├── CONSOLE_LAYOUT_DESIGN.md           # 설정 및 관리 콘솔의 배치·탐색 초안 (CL 규칙, CQ 질문), 작업 기준 시각 프로토타입은 design/prototypes/console_modern_prototype.html
 │   ├── INGEST_ADAPTER_PLUGIN_DESIGN.md    # 적재 어댑터 플러그인화(프로젝트 플러그인 폴더·플러그인 폴더 분리·매니페스트·리비전·추종 커밋·겹침 배타 선택·관리자 켜기/끄기), PL0–PL4 구현
