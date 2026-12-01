@@ -83,7 +83,8 @@
 
   function formatIso(value) {
     if (!value) return "-";
-    return String(value).replace("T", " ").replace(/\.\d+/, "").replace("+00:00", " UTC");
+    var ms = Date.parse(String(value));
+    return isNaN(ms) ? String(value) : ClaireTime.dateTime(ms / 1000);
   }
 
   function el(tag, text, attrs) {
