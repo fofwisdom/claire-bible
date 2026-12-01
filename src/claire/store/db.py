@@ -5638,8 +5638,8 @@ def list_account_oauth_grants(
     where_clause = "WHERE t.account_id=? AND t.rotated_at IS NULL"
     params: list[Any] = [int(account_id)]
     if not include_inactive:
-        where_clause += " AND t.revoked_at IS NULL AND t.expires_at>=?"
-        params.append(now)
+        where_clause += " AND t.revoked_at IS NULL AND (t.expires_at>=? OR (t.refresh_token IS NOT NULL AND COALESCE(t.refresh_expires_at, t.expires_at)>=?))"
+        params.extend([now, now])
     rows = conn.execute(
         f"""SELECT t.token, t.token_family_id, t.client_id,
         COALESCE(NULLIF(t.client_name, ''), NULLIF(c.client_name, ''), t.client_id) AS resolved_client_name,

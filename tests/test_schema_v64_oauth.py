@@ -206,6 +206,11 @@ def test_oauth_token_lifecycle_resource_binding_and_account_store(tmp_path: Path
         assert grants[0]["resource"] == target
         assert {"grant_id", "client_id", "client_name", "scope", "resource", "created_at", "expires_at", "refresh_expires_at", "last_used_at"} <= set(grants[0])
 
+        # Active refresh token keeps grant visible even after 1 h access token expires.
+        conn.execute("UPDATE oauth_tokens SET expires_at=? WHERE token=?", (time.time() - 10.0, dbm.hash_oauth_secret(new_access)))
+        conn.commit()
+        assert len(dbm.list_account_oauth_grants(conn, alice.id)) == 1
+
         # Replaying rotated refresh token revokes the active token in the family.
         assert dbm.refresh_oauth_token(conn, refresh_tok, expected_resource=target) is None
         assert accounts_store.validate_oauth_binding(conn, new_access, expected_resource=target) is None
