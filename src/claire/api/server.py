@@ -4861,7 +4861,11 @@ def create_app(
         report = await asyncio.to_thread(_load)
         if report is None:
             return JSONResponse({"error": "not_found"}, status_code=404)
-        body = get_document_renderer().document_markdown(report)
+        from ..store.account_time_zone import stored_account_zone
+
+        # U7: the dates of the file are in the time zone of the account that asks for it; without an account or a zone they are UTC.
+        zone = await asyncio.to_thread(stored_account_zone, s.db_file, request_principal(request).account_id)
+        body = get_document_renderer().document_markdown(report, zone=zone)
         ascii_name = re.sub(r"[^A-Za-z0-9._-]+", "-", f"claire-{document_id}").strip("-") + ".md"
         title_name = _quote((str(report.get("title") or document_id).strip() or document_id)[:120] + ".md", safe="")
         return Response(

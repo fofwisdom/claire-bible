@@ -77,6 +77,10 @@ The scope `write` replaces `collaborator` (SHARED_KNOWLEDGE_BASES_AND_THEMES_DES
 - **적재**는 자격증명 계정의 개인 지식 베이스에만 쓴다.
 - 옛 `X-Claire-Theme` 헤더와 `theme` 쿼리·본문·MCP 인자는 무시한다.
 
+### 1.8 Time values (TR1, TR7)
+- **Input**: a time input of the API and of the MCP tools (for example `since` of `doc_list` and of `GET /api/admin/mcp/telemetry`) is Unix seconds, a date (`YYYY-MM-DD`), or an RFC 3339 time. A value without an offset is UTC on each server: `2026-11-01` is `2026-11-01T00:00:00Z`. The server does not use its own clock zone or the zone of an account for it (`claire.core.timefmt.parse_instant`).
+- **Output**: a time is Unix seconds or the UTC text `2026-11-30T13:04:33.215Z` (RFC 3339 with `Z` and milliseconds). The MCP tools `doc_list` and `doc_get` give `fetched_at` in this text. A client changes it to the time zone of its person.
+
 ---
 
 ## 2. REST API 연결 및 엔드포인트 가이드
@@ -347,8 +351,8 @@ Claire 자체 OAuth 2.1 인가 서버(구 oauth 모듈, `/.well-known/oauth-auth
 | `graph_neighbors` | `kb: str\|int`, `entity_ids: list[str]\|str`, `exclude_ids: list[str]?`, `limit: int = 50` | **탐색의 핵심 단위**. 여러 노드의 중복 제거된 1홉 이웃을 `degree` 내림차순으로 합집합 조회 (`truncated`, `omitted` 반환). |
 | `graph_path` | `kb: str\|int`, `from_id: str`, `to_id: str`, `max_hops: int = 4` | 두 노드 사이의 최단 무방향 연결 경로(BFS) 탐색. |
 | `graph_context` | `kb: str\|int`, `entity_ids: list[str]`, `compact: bool = True` | 최대 10개 노드의 관찰, 관계, 출처 요약을 결정론적으로 종합 반환하는 **탐색 종료 단계 툴**. |
-| `doc_list` | `kb: str\|int`, `limit: int = 30`, `since: str?`, `query: str?` | 최신 가시 문서 목록 조회 (`limit` 최대 100 하드캡, `since` ISO8601 UTC 및 제목/URL 부분 검색). |
-| `doc_get` | `kb: str\|int`, `document_id: str` | 단일 문서 제목, 요약, 렌더링 본문, URL 및 메타데이터 조회 (`mark_seen` 부작용 없음, `fetched_at` ISO8601 UTC 정규화). |
+| `doc_list` | `kb: str\|int`, `limit: int = 30`, `since: str?`, `query: str?` | 최신 가시 문서 목록 조회 (`limit` 최대 100 하드캡, `since`는 Unix 초·`YYYY-MM-DD`·RFC 3339이고 오프셋이 없으면 UTC(§1.8), 제목/URL 부분 검색). |
+| `doc_get` | `kb: str\|int`, `document_id: str` | 단일 문서 제목, 요약, 렌더링 본문, URL 및 메타데이터 조회 (`mark_seen` 부작용 없음, `fetched_at`은 `2026-11-30T13:04:33.215Z` 형식의 UTC 텍스트(§1.8)). |
 
 #### 2) 지식 베이스 기여 및 신디케이션 도구 (2종)
 

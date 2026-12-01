@@ -25,6 +25,7 @@ from ...ingest.extraction_mode import parse_extraction_mode
 from ...ingest.renditions import run_ingest_renditions
 from ...ingest.report_json import report_to_dict
 from ...store import db as dbm, document_renditions as renditions_store, kb_collab, permalinks
+from ...store.account_time_zone import stored_account_zone
 from ...store.queries import DOCUMENTS_MAX_IDS, DOCUMENTS_MAX_LIMIT, document_detail, documents_list, documents_page
 from ...telegram.bot import parse_message_focus
 from ._context import (
@@ -443,7 +444,9 @@ def build_document_handlers(ctx: V1Context) -> dict[str, Any]:
         report = await asyncio.to_thread(_load)
         if report is None:
             raise not_found_error("Document not found")
-        body = get_document_renderer().document_markdown(report)
+        # U7: the dates of the file are in the time zone of the account that asks for it; without an account or a zone they are UTC.
+        zone = await asyncio.to_thread(stored_account_zone, ctx.settings.db_file, enforce_v1_auth_policy(request).account_id)
+        body = get_document_renderer().document_markdown(report, zone=zone)
         ascii_name = re.sub(r"[^A-Za-z0-9._-]+", "-", f"claire-{doc_id}").strip("-") + ".md"
         title_name = quote((str(report.get("title") or doc_id).strip() or doc_id)[:120] + ".md", safe="")
         return Response(

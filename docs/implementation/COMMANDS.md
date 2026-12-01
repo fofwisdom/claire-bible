@@ -228,13 +228,15 @@ Git 저장소 최신 커밋을 가져와 이미지를 다시 빌드하고, 실�
 
 **`target` 해석** (`store.db.resolve_document_targets`, [PRINCIPLES.md](../PRINCIPLES.md) D1): (1) 정확한 문서 ID, (2) URL 정규화 전에 꺼낸 `?s=` 공유 토큰 또는 16자 토큰, (3) URL(`https://`가 없으면 붙인다)과 정규화 URL, (4) 제목·URL·ID 부분 일치(최신순, 최대 50건). 문서 하나만 바꾸는 명령은 `resolve_single_document_target`을 써서 여러 건 일치를 오류로 거부한다. 단, ID나 토큰으로 일치한 것이 정확히 하나면 그것을 쓴다.
 
+**Times in the output and in the input** (TIME_AND_LOG_UNIFICATION_DESIGN U4, U6): a time in the text output of `claire` is the UTC text `2026-11-30T13:04:33.215Z` (RFC 3339 with `Z` and milliseconds). Where it helps, the output adds a duration in plain English (`5 minutes ago`, `expires in 5 hours`). `--json` output gives this text or Unix seconds. A time input (`--since`) is Unix seconds, or an ISO 8601 date or time. An input without an offset is UTC on each server: `--since 2026-11-01` is `2026-11-01T00:00:00Z`.
+
 ### 3.1 시스템 상태 및 지식그래프 진단/수복
 
 | 명령 | 호스트 실행 (`./cb-manuscript app`) | 로컬 가상환경 (`uv run claire`) | 설명 |
 | :--- | :--- | :--- | :--- |
 | `audit` | `./cb-manuscript app audit [<target>] [--check {all,graph,residuals}] [--heal] [--json]` | `uv run claire audit [...]` | **[통합 감사]** 지식그래프 무결성, 오염 잔재, 툼스톤 위반 전수 점검 및 원클릭 자동 수복 |
 | `doctor` | `./cb-manuscript app doctor [--heal \| --apply] [--yes] [--json]` | `uv run claire doctor [...]` | 지식그래프 무결성(고아 노드/엣지, FTS 불일치) 진단 및 원클릭 자동 수복 (`audit --check graph`의 별칭) |
-| `preflight` | `./cb-manuscript app preflight` | `uv run claire preflight` | 파이썬 환경, 설정값, Gemini API Key, sqlite-vec 모듈, DB 연결 사전 점검 |
+| `preflight` | `./cb-manuscript app preflight` | `uv run claire preflight` | 파이썬 환경, 설정값, Gemini API Key, sqlite-vec 모듈, DB 연결 사전 점검. Notes (not start blockers): a `TZ` value other than `UTC` in the process environment or in the env file has no effect and can be removed; when `CLAIRE_LOG_DIR` is not set, the process writes no log file |
 | `health` | `./cb-manuscript app health` | `uv run claire health` | DB, 큐(Queue), Inbox 상태를 담은 건강 진단 JSON 출력. 누적 에러 시 `degraded: true` 반환 (주의: 호스트 컨테이너 생존 확인은 `./cb-manuscript health`) |
 | `liveness` | `./cb-manuscript app liveness` | `uv run claire liveness` | 모든 활성 DB의 읽기 전용 접근·현재 스키마 확인 (Degraded 시 비정상 종료 안 함) |
 | `status` | `./cb-manuscript app status` | `uv run claire status` | 운영 상태, DB 테이블 카운트, 프로바이더 설정 전체 출력 |
@@ -397,7 +399,7 @@ FTS5 전문 검색과 벡터 임베딩 코사인 유사도를 결합한 하이�
   * `--tables`, `--has-tables`: 마크다운(`|...|`), AsciiDoc(`|===`), HTML(`<table>`) 표가 포함된 문서를 전체 DB에서 자동 탐지하여 일괄 대상으로 지정.
   * `--model <name>`: 최신 추출 또는 `model_lineage` 기록에 지정된 모델명이 포함된 문서만 대상으로 필터링.
   * `--exclude-model <name>`: 지정된 모델명과 다른 모델로 추출되었거나 `model_lineage`가 혼재된 문서만 대상으로 필터링.
-  * `--since <ts>`: 지정된 시각(ISO-8601 또는 Unix epoch 초) 이후에 추출·수집된 문서만 대상으로 필터링.
+  * `--since <ts>`: 지정된 시각(ISO-8601 또는 Unix epoch 초) 이후에 추출·수집된 문서만 대상으로 필터링. A value without an offset is UTC.
   * `--all-themes`: 모든 개인 지식베이스(공유 지식베이스 제외)를 순회하며 일괄 감사 및 재생성 (`-t/--theme` 미지정 시).
   * `--refetch`: 환경변수(`CLAIRE_RAW_CHAR_BUDGET`)의 수집 길이 제한을 적용하여 원본 URL에서 최신 문서 재스크랩 후 재생성.
   * `--refetch-full`: 환경변수 길이 제한 없이 원본 URL에서 원문 전체 길이를 수집 후 재생성.

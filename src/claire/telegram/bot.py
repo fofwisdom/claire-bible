@@ -2467,13 +2467,14 @@ def build_app(settings: Settings | None = None, *, profile: Any | None = None) -
             if not bundles:
                 await msg.reply_text(_t("bot.support.list_empty"))
                 return
-            import datetime
+            from .time_text import expiry_text, owner_zone
+
+            zone = await asyncio.to_thread(owner_zone, s, bot_account_id)
             lines = [_t("bot.support.list_title")]
             for b in bundles:
-                e_str = datetime.datetime.fromtimestamp(b["expires_at"]).strftime("%H:%M")
                 size_kb = f"{b['size_bytes'] / 1024:.1f}KB"
                 tgt = f" ({_t('bot.label.document')}: {b['target_doc_id']})" if b.get("target_doc_id") else ""
-                lines.append(_t("bot.support.list_item", bundle_id=b["bundle_id"], size=size_kb, days=b["days_covered"], expires=e_str, target=tgt))
+                lines.append(_t("bot.support.list_item", bundle_id=b["bundle_id"], size=size_kb, days=b["days_covered"], expiry=expiry_text(b["expires_at"], zone), target=tgt))
                 pub_url = s.public_url.rstrip('/') if s.public_url else ""
                 dl = f"{pub_url}/support/bundle/{b['token']}" if pub_url else f"/support/bundle/{b['token']}"
                 lines.append(f"  ↳ {_t('bot.label.link')}: {dl}")
@@ -2587,19 +2588,18 @@ def build_app(settings: Settings | None = None, *, profile: Any | None = None) -
             if not bundles:
                 await msg.reply_text(_t("bot.export.list_empty"))
                 return
-            import datetime
+            from .time_text import expiry_text, owner_zone
+
+            zone = await asyncio.to_thread(owner_zone, s, bot_account_id)
             lines = [_t("bot.export.list_title")]
             for b in bundles:
-                # The registry record has epoch seconds; the record of the account list has ISO text.
-                raw_expires = b["expires_at"]
-                expires_dt = datetime.datetime.fromisoformat(raw_expires).astimezone() if isinstance(raw_expires, str) else datetime.datetime.fromtimestamp(raw_expires)
-                e_str = expires_dt.strftime("%Y-%m-%d %H:%M")
+                # The registry record has epoch seconds; the record of the account list has ISO text. expiry_text reads both.
                 size_kb = f"{b['size_bytes'] / 1024:.1f}KB"
                 theme_str = f"{_t('bot.label.theme')} #{b.get('kb_id', 0)}"
                 token_val = b.get("token")
                 link = b.get("download_url") or (graph_bundle_download_url(pub_url, token_val) if token_val else None)
                 token_part = f"\n  ↳ {_t('bot.label.link')}: {link}" if link else ""
-                lines.append(_t("bot.export.list_item", bundle_id=b["bundle_id"], theme=theme_str, size=size_kb, entities=b.get("entities_count", 0), relations=b.get("relations_count", 0), expires=e_str, link=token_part))
+                lines.append(_t("bot.export.list_item", bundle_id=b["bundle_id"], theme=theme_str, size=size_kb, entities=b.get("entities_count", 0), relations=b.get("relations_count", 0), expiry=expiry_text(b["expires_at"], zone), link=token_part))
             await msg.reply_text("\n".join(lines), disable_web_page_preview=True)
             return
 

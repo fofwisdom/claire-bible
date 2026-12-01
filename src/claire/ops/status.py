@@ -8,8 +8,15 @@ from __future__ import annotations
 import time
 
 from ..core.config import Settings
+from ..core.timefmt import duration_parts, utc_text
 from ..store import db as dbm
 from ..store.raw import raw_disk_usage
+
+
+def duration_english(seconds: float) -> str:
+    """The largest whole unit of a duration in plain English for the CLI (U4): ``5 minutes``, ``1 hour``."""
+    unit, count = duration_parts(seconds)
+    return f"{count} {unit[:-1] if count == 1 else unit}"
 
 
 def _mb(b: int) -> str:
@@ -62,9 +69,7 @@ def build_status_text(settings: Settings, *, full: bool = True) -> str:
                  f"({', '.join(f'{k}={v}' for k, v in sorted(inbox.items())) or '-'})")
     last = dbm.last_inbox_activity(conn)
     if last:
-        ago = int(time.time() - last)
-        unit = f"{ago}초 전" if ago < 120 else f"{ago // 60}분 전"
-        lines.append(f"  최근 수신 : {time.strftime('%m-%d %H:%M', time.localtime(last))} ({unit})")
+        lines.append(f"  최근 수신 : {utc_text(last)} ({duration_english(time.time() - last)} ago)")
     errs = dbm.inbox_by_status(conn, "error")
     if errs:
         lines.append(f"  ⚠️ 실패 {len(errs)}건 (claire replay-failed 로 재적재 가능)")
