@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import hashlib
+import hmac
 import json
 import logging
 import os
@@ -27,7 +28,7 @@ T = TypeVar("T")
 DB_BUSY_TIMEOUT_MS = 30000
 DB_BUSY_TIMEOUT_SEC = 30.0
 
-SCHEMA_VERSION = 63
+SCHEMA_VERSION = 64
 SCHEMA_LINEAGE = "claire-bible/common"
 PAIR_REVIEW_BACKFILL_KEY = "pair_review_backfill_v38"
 RETIRED_SCHEMA_VERSIONS = frozenset({12})
@@ -280,11 +281,13 @@ CREATE TABLE IF NOT EXISTS oauth_clients (
 CREATE TABLE IF NOT EXISTS oauth_codes (
     code TEXT PRIMARY KEY,
     client_id TEXT NOT NULL,
+    client_name TEXT,
     redirect_uri TEXT NOT NULL,
     code_challenge TEXT NOT NULL,
     code_challenge_method TEXT DEFAULT 'S256',
     scope TEXT DEFAULT 'readonly',
     granted_scope TEXT DEFAULT 'readonly',
+    resource TEXT,
     expires_at REAL NOT NULL
 );
 
@@ -292,8 +295,10 @@ CREATE TABLE IF NOT EXISTS oauth_tokens (
     token TEXT PRIMARY KEY,
     refresh_token TEXT UNIQUE,
     client_id TEXT NOT NULL,
+    client_name TEXT,
     scope TEXT DEFAULT 'readonly',
     granted_scope TEXT DEFAULT 'readonly',
+    resource TEXT,
     token_family_id TEXT,
     created_at REAL NOT NULL,
     expires_at REAL NOT NULL,
@@ -326,6 +331,7 @@ CREATE TABLE IF NOT EXISTS oauth_pending_requests (
     code_challenge TEXT NOT NULL,
     code_challenge_method TEXT NOT NULL DEFAULT 'S256',
     scope TEXT NOT NULL DEFAULT 'readonly',
+    resource TEXT,
     state TEXT,
     account_id INTEGER,
     created_at REAL NOT NULL,
@@ -339,6 +345,7 @@ CREATE TABLE IF NOT EXISTS oauth_device_codes (
     client_id TEXT NOT NULL,
     client_name TEXT,
     scope TEXT NOT NULL DEFAULT 'readonly',
+    resource TEXT,
     status TEXT NOT NULL DEFAULT 'pending',
     account_id INTEGER,
     interval INTEGER NOT NULL DEFAULT 5,
@@ -1142,6 +1149,7 @@ def _migrate(conn: sqlite3.Connection) -> None:
     _migrate_v61_account_time_zone(conn)
     _migrate_v62_log_retention_days(conn)
     _migrate_v63_alias_correction(conn)
+    _migrate_v64_oauth_resource_and_hash(conn)
     _migrate_v33_knowledge_federation_limits(conn)
     _migrate_judged_counts(conn)
     _purge_markdown_bodies(conn)
@@ -2565,11 +2573,49 @@ def _migrate_v63_alias_correction(conn: sqlite3.Connection) -> None:
         conn.execute("INSERT OR IGNORE INTO server_settings (key, value, updated_at, updated_by) VALUES (?, ?, ?, NULL)", (key, value, now))
 
 
-def _migrate_v60_authorized_mcp_clients(conn: sqlite3.Connection) -> None:
-    """v60 (RAUTHY_AUTH_CUTOVER_DESIGN.md Section 4.3, issue #1738): create `authorized_mcp_clients` for per-account third-party write approval and instant revocation."""
-    from . import authorized_mcp_clients
+def _migrate_v64_oauth_resource_and_hash(conn: sqlite3.Connection) -> None:
+    """v64 (BUILTIN_MCP_OAUTH21_AND_RAUTHY_RETIREMENT_DESIGN.md BO3): add resource and client_name columns, delete legacy unhashed OAuth codes/pending/device rows, and revoke legacy unhashed tokens."""
+    now = time.time()
+    if _table_exists(conn, "oauth_codes"):
+        _ensure_column(conn, "oauth_codes", "client_name", "TEXT")
+        _ensure_column(conn, "oauth_codes", "resource", "TEXT")
+        conn.execute("DELETE FROM oauth_codes WHERE code IS NULL OR code NOT LIKE 'sha256:%'")
+    if _table_exists(conn, "oauth_pending_requests"):
+        _ensure_column(conn, "oauth_pending_requests", "resource", "TEXT")
+        conn.execute("DELETE FROM oauth_pending_requests WHERE tx_id IS NULL OR tx_id NOT LIKE 'sha256:%'")
+    if _table_exists(conn, "oauth_tokens"):
+        _ensure_column(conn, "oauth_tokens", "client_name", "TEXT")
+        _ensure_column(conn, "oauth_tokens", "resource", "TEXT")
+        conn.execute(
+            "UPDATE oauth_tokens SET revoked_at = COALESCE(revoked_at, ?) "
+            "WHERE token IS NULL OR token NOT LIKE 'sha256:%' OR (refresh_token IS NOT NULL AND refresh_token NOT LIKE 'sha256:%')",
+            (now,),
+        )
+    if _table_exists(conn, "oauth_device_codes"):
+        _ensure_column(conn, "oauth_device_codes", "resource", "TEXT")
+        conn.execute("DELETE FROM oauth_device_codes WHERE device_code IS NULL OR device_code NOT LIKE 'sha256:%'")
 
-    authorized_mcp_clients.ensure_schema(conn)
+
+def _migrate_v60_authorized_mcp_clients(conn: sqlite3.Connection) -> None:
+    """v60 (RAUTHY_AUTH_CUTOVER_DESIGN.md Section 4.3, issue #1738): keep `authorized_mcp_clients` inert in existing schemas."""
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS authorized_mcp_clients (
+            account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+            client_id TEXT NOT NULL,
+            display_name TEXT NOT NULL,
+            approved_max_scope TEXT NOT NULL CHECK (approved_max_scope IN ('readonly', 'write')),
+            status TEXT NOT NULL CHECK (status IN ('active', 'pending_write', 'revoked')),
+            first_seen_at REAL NOT NULL,
+            last_seen_at REAL NOT NULL,
+            revoked_at REAL,
+            PRIMARY KEY (account_id, client_id)
+        )
+        """
+    )
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_authorized_mcp_clients_account_status ON authorized_mcp_clients(account_id, status, last_seen_at DESC)"
+    )
 
 
 def _migrate_v59_rendition_jobs(conn: sqlite3.Connection) -> None:
@@ -4988,9 +5034,23 @@ def validate_session(
 
 # --- OAuth 2.1 Storage & Validation ---
 
-OAUTH_ACCESS_TOKEN_TTL: float = 30 * 86400.0  # 30 days
-OAUTH_REFRESH_TOKEN_TTL: float = 365 * 86400.0  # 1 year
+OAUTH_ACCESS_TOKEN_TTL: float = 3600.0  # 1 hour
+OAUTH_REFRESH_TOKEN_TTL: float = 30 * 86400.0  # 30 days
 OAUTH_SCOPES: tuple[str, ...] = ("readonly", "write")
+OAUTH_TOKEN_HASH_PREFIX: str = "sha256:"
+_DEVICE_CODE_ALPHABET: str = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+
+
+def hash_oauth_secret(raw: str) -> str:
+    """Return the SHA-256 digest string with ``sha256:`` prefix for a raw OAuth secret."""
+    return f"{OAUTH_TOKEN_HASH_PREFIX}{hashlib.sha256(str(raw).encode('utf-8')).hexdigest()}"
+
+
+def verify_oauth_secret(raw: str, stored: str | None) -> bool:
+    """Compare a raw OAuth secret against a stored ``sha256:`` digest in constant time."""
+    if not raw or not stored or not stored.startswith(OAUTH_TOKEN_HASH_PREFIX):
+        return False
+    return hmac.compare_digest(hash_oauth_secret(raw), stored)
 
 
 def parse_oauth_scope(raw_scope: str | None) -> str:
@@ -5016,20 +5076,49 @@ def is_oauth_scope_subset(requested_scope: str, granted_scope: str) -> bool:
     return req <= granted
 
 
-def _token_grant_id(token: str, family_id: str | None) -> str:
+def _token_grant_id(token_digest: str, family_id: str | None) -> str:
     if family_id:
         return str(family_id)
-    digest = hashlib.sha256(token.encode("utf-8")).hexdigest()[:24]
+    digest = hashlib.sha256(token_digest.encode("utf-8")).hexdigest()[:24]
     return f"tok:{digest}"
 
 
-def _update_oauth_last_used(conn: sqlite3.Connection, token: str, now: float) -> None:
+def _update_oauth_last_used(conn: sqlite3.Connection, token_hash: str, now: float) -> None:
     try:
-        conn.execute("UPDATE oauth_tokens SET last_used_at=? WHERE token=?", (now, token))
+        conn.execute("UPDATE oauth_tokens SET last_used_at=? WHERE token=?", (now, token_hash))
         conn.commit()
     except sqlite3.OperationalError as exc:
         if "readonly" not in str(exc).lower():
             raise
+
+
+def register_oauth_client(
+    conn: sqlite3.Connection,
+    client_name: str,
+    redirect_uris: list[str],
+    *,
+    confidential: bool = False,
+) -> dict[str, Any]:
+    """Register an RFC 7591 dynamic OAuth client and return its metadata (with plaintext secret once if confidential)."""
+    client_id = "cb_dcr_" + secrets.token_hex(16)
+    raw_secret = secrets.token_urlsafe(32) if confidential else None
+    stored_secret = hash_oauth_secret(raw_secret) if raw_secret is not None else None
+    now = time.time()
+    clean_uris = list(redirect_uris)
+    conn.execute(
+        """INSERT INTO oauth_clients
+        (client_id, client_secret, client_name, redirect_uris, created_at)
+        VALUES (?, ?, ?, ?, ?)""",
+        (client_id, stored_secret, client_name, json.dumps(clean_uris), now),
+    )
+    conn.commit()
+    return {
+        "client_id": client_id,
+        "client_secret": raw_secret,
+        "client_name": client_name,
+        "redirect_uris": clean_uris,
+        "created_at": now,
+    }
 
 
 def get_oauth_client(conn: sqlite3.Connection, client_id: str) -> dict[str, Any] | None:
@@ -5049,6 +5138,106 @@ def get_oauth_client(conn: sqlite3.Connection, client_id: str) -> dict[str, Any]
     }
 
 
+def create_oauth_pending_request(
+    conn: sqlite3.Connection,
+    client_id: str,
+    redirect_uri: str,
+    code_challenge: str,
+    code_challenge_method: str = "S256",
+    scope: str = "readonly",
+    state: str | None = None,
+    *,
+    client_name: str | None = None,
+    account_id: int | None = None,
+    resource: str | None = None,
+    ttl: float = 600.0,
+) -> str:
+    """Create a pending browser OAuth transaction and store its hashed transaction identifier."""
+    tx_id = secrets.token_urlsafe(24)
+    tx_hash = hash_oauth_secret(tx_id)
+    now = time.time()
+    canonical_scope = parse_oauth_scope(scope)
+    conn.execute(
+        """INSERT INTO oauth_pending_requests
+        (tx_id, client_id, client_name, redirect_uri, code_challenge, code_challenge_method, scope, resource, state, account_id, created_at, expires_at, consumed_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)""",
+        (tx_hash, client_id, client_name, redirect_uri, code_challenge, code_challenge_method, canonical_scope, resource, state, account_id, now, now + ttl),
+    )
+    conn.commit()
+    return tx_id
+
+
+def get_oauth_pending_request(
+    conn: sqlite3.Connection,
+    tx_id: str,
+) -> dict[str, Any] | None:
+    """Return an active unconsumed pending OAuth transaction, or None if missing, expired, or consumed."""
+    if not tx_id:
+        return None
+    now = time.time()
+    tx_hash = hash_oauth_secret(tx_id)
+    row = conn.execute(
+        """SELECT tx_id, client_id, client_name, redirect_uri, code_challenge, code_challenge_method, scope, resource, state, account_id, created_at, expires_at
+        FROM oauth_pending_requests WHERE tx_id=? AND expires_at>=? AND consumed_at IS NULL""",
+        (tx_hash, now),
+    ).fetchone()
+    if row is None:
+        return None
+    data = dict(row)
+    data["tx_id"] = tx_id
+    return data
+
+
+def bind_oauth_pending_request_account(
+    conn: sqlite3.Connection,
+    tx_id: str,
+    account_id: int,
+) -> bool:
+    """Attach the authenticated account ID to a pending OAuth transaction after login."""
+    if not tx_id:
+        return False
+    now = time.time()
+    tx_hash = hash_oauth_secret(tx_id)
+    cur = conn.execute(
+        "UPDATE oauth_pending_requests SET account_id=? WHERE tx_id=? AND expires_at>=? AND consumed_at IS NULL",
+        (int(account_id), tx_hash, now),
+    )
+    conn.commit()
+    return cur.rowcount == 1
+
+
+def consume_oauth_pending_request(
+    conn: sqlite3.Connection,
+    tx_id: str,
+    *,
+    account_id: int | None = None,
+) -> dict[str, Any] | None:
+    """Atomically mark a pending OAuth transaction as consumed once approval or denial finishes."""
+    if not tx_id:
+        return None
+    now = time.time()
+    tx_hash = hash_oauth_secret(tx_id)
+    row = conn.execute(
+        """SELECT tx_id, client_id, client_name, redirect_uri, code_challenge, code_challenge_method, scope, resource, state, account_id, created_at, expires_at
+        FROM oauth_pending_requests WHERE tx_id=? AND expires_at>=? AND consumed_at IS NULL""",
+        (tx_hash, now),
+    ).fetchone()
+    if row is None:
+        return None
+    if account_id is not None and row["account_id"] is not None and int(row["account_id"]) != int(account_id):
+        return None
+    cur = conn.execute(
+        "UPDATE oauth_pending_requests SET consumed_at=? WHERE tx_id=? AND consumed_at IS NULL AND expires_at>=?",
+        (now, tx_hash, now),
+    )
+    conn.commit()
+    if cur.rowcount != 1:
+        return None
+    data = dict(row)
+    data["tx_id"] = tx_id
+    return data
+
+
 def create_oauth_code(
     conn: sqlite3.Connection,
     client_id: str,
@@ -5057,18 +5246,21 @@ def create_oauth_code(
     code_challenge_method: str = "S256",
     scope: str = "readonly",
     *,
+    client_name: str | None = None,
+    resource: str | None = None,
     account_id: int = ADMIN_ACCOUNT_ID,
     ttl: float = 300.0,
 ) -> str:
-    """Create a single-use OAuth authorization code (5-minute TTL)."""
+    """Create a single-use OAuth authorization code and store only its SHA-256 digest."""
     canonical_scope = parse_oauth_scope(scope)
     code = secrets.token_urlsafe(32)
+    code_hash = hash_oauth_secret(code)
     now = time.time()
     conn.execute(
         """INSERT INTO oauth_codes
-        (code, client_id, redirect_uri, code_challenge, code_challenge_method, scope, granted_scope, expires_at, account_id)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
-        (code, client_id, redirect_uri, code_challenge, code_challenge_method, canonical_scope, canonical_scope, now + ttl, int(account_id)),
+        (code, client_id, client_name, redirect_uri, code_challenge, code_challenge_method, scope, granted_scope, resource, expires_at, account_id)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+        (code_hash, client_id, client_name, redirect_uri, code_challenge, code_challenge_method, canonical_scope, canonical_scope, resource, now + ttl, int(account_id)),
     )
     conn.commit()
     return code
@@ -5080,16 +5272,19 @@ def consume_oauth_code(
     client_id: str,
     redirect_uri: str,
 ) -> dict[str, Any] | None:
-    """Atomically consume a single-use OAuth authorization code."""
+    """Atomically consume a single-use OAuth authorization code by its SHA-256 digest."""
+    if not code:
+        return None
     now = time.time()
+    code_hash = hash_oauth_secret(code)
     row = conn.execute(
-        """SELECT client_id, redirect_uri, code_challenge, code_challenge_method, scope, granted_scope, expires_at, account_id
+        """SELECT client_id, client_name, redirect_uri, code_challenge, code_challenge_method, scope, granted_scope, resource, expires_at, account_id
         FROM oauth_codes WHERE code=? AND client_id=? AND redirect_uri=? AND expires_at>=?""",
-        (code, client_id, redirect_uri, now),
+        (code_hash, client_id, redirect_uri, now),
     ).fetchone()
     if row is None:
         return None
-    cur = conn.execute("DELETE FROM oauth_codes WHERE code=?", (code,))
+    cur = conn.execute("DELETE FROM oauth_codes WHERE code=?", (code_hash,))
     conn.commit()
     if cur.rowcount != 1:
         return None
@@ -5103,22 +5298,26 @@ def create_oauth_token(
     client_id: str,
     scope: str = "readonly",
     *,
+    client_name: str | None = None,
+    resource: str | None = None,
     account_id: int = ADMIN_ACCOUNT_ID,
     token_family_id: str | None = None,
     access_ttl: float = OAUTH_ACCESS_TOKEN_TTL,
     refresh_ttl: float = OAUTH_REFRESH_TOKEN_TTL,
 ) -> tuple[str, str]:
-    """Issue and persist an OAuth access token and refresh token pair."""
+    """Issue an OAuth access and refresh token pair and store only their SHA-256 digests."""
     canonical_scope = parse_oauth_scope(scope)
     access_token = secrets.token_urlsafe(32)
     refresh_token = secrets.token_urlsafe(32)
+    access_hash = hash_oauth_secret(access_token)
+    refresh_hash = hash_oauth_secret(refresh_token)
     family_id = token_family_id or secrets.token_urlsafe(24)
     now = time.time()
     conn.execute(
         """INSERT INTO oauth_tokens
-        (token, refresh_token, client_id, scope, granted_scope, token_family_id, created_at, expires_at, refresh_expires_at, rotated_at, revoked_at, last_used_at, account_id)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, NULL, ?)""",
-        (access_token, refresh_token, client_id, canonical_scope, canonical_scope, family_id, now, now + access_ttl, now + refresh_ttl, int(account_id)),
+        (token, refresh_token, client_id, client_name, scope, granted_scope, resource, token_family_id, created_at, expires_at, refresh_expires_at, rotated_at, revoked_at, last_used_at, account_id)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, NULL, ?)""",
+        (access_hash, refresh_hash, client_id, client_name, canonical_scope, canonical_scope, resource, family_id, now, now + access_ttl, now + refresh_ttl, int(account_id)),
     )
     conn.commit()
     return access_token, refresh_token
@@ -5130,14 +5329,18 @@ def refresh_oauth_token(
     client_id: str | None = None,
     *,
     requested_scope: str | None = None,
+    expected_resource: str | None = None,
     access_ttl: float = OAUTH_ACCESS_TOKEN_TTL,
 ) -> tuple[str, str, str] | None:
-    """Rotate a refresh token, revoke the token family on reuse, and enforce scope non-escalation."""
+    """Rotate a refresh token, revoke the token family on replay, and enforce scope and resource bounds."""
+    if not refresh_token:
+        return None
     now = time.time()
+    refresh_hash = hash_oauth_secret(refresh_token)
     row = conn.execute(
-        """SELECT token, refresh_token, client_id, scope, granted_scope, token_family_id, expires_at, refresh_expires_at, rotated_at, revoked_at, account_id
+        """SELECT token, refresh_token, client_id, client_name, scope, granted_scope, resource, token_family_id, expires_at, refresh_expires_at, rotated_at, revoked_at, account_id
         FROM oauth_tokens WHERE refresh_token=?""",
-        (refresh_token,),
+        (refresh_hash,),
     ).fetchone()
     if row is None:
         return None
@@ -5150,12 +5353,16 @@ def refresh_oauth_token(
         if family_id:
             conn.execute("UPDATE oauth_tokens SET revoked_at=? WHERE token_family_id=? AND revoked_at IS NULL", (now, family_id))
         else:
-            conn.execute("UPDATE oauth_tokens SET revoked_at=? WHERE refresh_token=? AND revoked_at IS NULL", (now, refresh_token))
+            conn.execute("UPDATE oauth_tokens SET revoked_at=? WHERE refresh_token=? AND revoked_at IS NULL", (now, refresh_hash))
         conn.commit()
         return None
     refresh_exp = row["refresh_expires_at"]
     if refresh_exp is not None and float(refresh_exp) < now:
         return None
+
+    stored_resource = row["resource"]
+    if expected_resource is not None and stored_resource is not None and str(stored_resource) != str(expected_resource):
+        raise ValueError("invalid_target")
 
     base_scope = parse_oauth_scope(row["granted_scope"] or row["scope"] or "readonly")
     effective_scope = base_scope
@@ -5177,14 +5384,16 @@ def refresh_oauth_token(
 
     new_access = secrets.token_urlsafe(32)
     new_refresh = secrets.token_urlsafe(32)
+    new_access_hash = hash_oauth_secret(new_access)
+    new_refresh_hash = hash_oauth_secret(new_refresh)
     resolved_family = family_id or secrets.token_urlsafe(24)
     resolved_refresh_exp = float(refresh_exp) if refresh_exp is not None else (now + OAUTH_REFRESH_TOKEN_TTL)
     acct_id = int(row["account_id"]) if row["account_id"] is not None else ADMIN_ACCOUNT_ID
     conn.execute(
         """INSERT INTO oauth_tokens
-        (token, refresh_token, client_id, scope, granted_scope, token_family_id, created_at, expires_at, refresh_expires_at, rotated_at, revoked_at, last_used_at, account_id)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?, ?)""",
-        (new_access, new_refresh, row["client_id"], effective_scope, effective_scope, resolved_family, now, now + access_ttl, resolved_refresh_exp, now, acct_id),
+        (token, refresh_token, client_id, client_name, scope, granted_scope, resource, token_family_id, created_at, expires_at, refresh_expires_at, rotated_at, revoked_at, last_used_at, account_id)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?, ?)""",
+        (new_access_hash, new_refresh_hash, row["client_id"], row["client_name"], effective_scope, effective_scope, stored_resource, resolved_family, now, now + access_ttl, resolved_refresh_exp, now, acct_id),
     )
     conn.commit()
     return new_access, new_refresh, effective_scope
@@ -5193,21 +5402,280 @@ def refresh_oauth_token(
 def validate_oauth_token(
     conn: sqlite3.Connection,
     token: str,
+    *,
+    expected_resource: str | None = None,
 ) -> str | None:
     """Validate an active OAuth access token and return its effective scope string."""
     if not token or len(token) < 20:
         return None
     now = time.time()
+    token_hash = hash_oauth_secret(token)
     row = conn.execute(
-        "SELECT COALESCE(NULLIF(granted_scope, ''), scope, 'readonly') AS effective_scope, last_used_at "
+        "SELECT COALESCE(NULLIF(granted_scope, ''), scope, 'readonly') AS effective_scope, resource, last_used_at "
         "FROM oauth_tokens WHERE token=? AND expires_at>=? AND rotated_at IS NULL AND revoked_at IS NULL",
-        (token, now),
+        (token_hash, now),
     ).fetchone()
     if row is None:
         return None
+    stored_resource = row["resource"]
+    if expected_resource is not None and stored_resource is not None and str(stored_resource) != str(expected_resource):
+        return None
     if row["last_used_at"] is None or (now - float(row["last_used_at"])) >= 1.0:
-        _update_oauth_last_used(conn, token, now)
+        _update_oauth_last_used(conn, token_hash, now)
     return str(row["effective_scope"])
+
+
+def revoke_oauth_token(
+    conn: sqlite3.Connection,
+    token: str,
+    *,
+    client_id: str | None = None,
+    account_id: int | None = None,
+) -> bool:
+    """Revoke an OAuth access token or refresh token and its entire token family (RFC 7009)."""
+    raw = str(token or "").strip()
+    if not raw:
+        return False
+    token_hash = hash_oauth_secret(raw)
+    row = conn.execute(
+        "SELECT token, client_id, account_id, token_family_id, revoked_at FROM oauth_tokens WHERE token=? OR refresh_token=?",
+        (token_hash, token_hash),
+    ).fetchone()
+    if row is None:
+        return False
+    if client_id is not None and row["client_id"] != client_id:
+        return False
+    if account_id is not None and row["account_id"] != account_id:
+        return False
+    now = time.time()
+    family_id = row["token_family_id"]
+    if family_id:
+        cur = conn.execute("UPDATE oauth_tokens SET revoked_at=? WHERE token_family_id=? AND revoked_at IS NULL", (now, family_id))
+    else:
+        cur = conn.execute("UPDATE oauth_tokens SET revoked_at=? WHERE token=? AND revoked_at IS NULL", (now, row["token"]))
+    conn.commit()
+    return cur.rowcount > 0 or row["revoked_at"] is not None
+
+
+def _generate_device_user_code() -> str:
+    chars = "".join(secrets.choice(_DEVICE_CODE_ALPHABET) for _ in range(8))
+    return f"{chars[:4]}-{chars[4:]}"
+
+
+def normalize_device_user_code(raw: str) -> str:
+    """Normalize user-entered device codes into uppercase ABCD-EFGH form."""
+    cleaned = re.sub(r"[^A-Za-z0-9]", "", str(raw or "").strip().upper())
+    if len(cleaned) == 8:
+        return f"{cleaned[:4]}-{cleaned[4:]}"
+    return str(raw or "").strip().upper()
+
+
+def create_oauth_device_code(
+    conn: sqlite3.Connection,
+    client_id: str,
+    scope: str = "readonly",
+    *,
+    client_name: str | None = None,
+    resource: str | None = None,
+    ttl: float = 600.0,
+    interval: int = 5,
+) -> dict[str, Any]:
+    """Create an RFC 8628 device authorization record and store only the device_code SHA-256 digest."""
+    canonical_scope = parse_oauth_scope(scope)
+    device_code = secrets.token_urlsafe(32)
+    device_hash = hash_oauth_secret(device_code)
+    now = time.time()
+    for _ in range(5):
+        user_code = _generate_device_user_code()
+        exists = conn.execute("SELECT 1 FROM oauth_device_codes WHERE user_code=?", (user_code,)).fetchone()
+        if exists is None:
+            break
+    else:
+        raise RuntimeError("Failed to allocate unique device user_code")
+    conn.execute(
+        """INSERT INTO oauth_device_codes
+        (device_code, user_code, client_id, client_name, scope, resource, status, account_id, interval, last_poll_at, created_at, expires_at)
+        VALUES (?, ?, ?, ?, ?, ?, 'pending', NULL, ?, NULL, ?, ?)""",
+        (device_hash, user_code, client_id, client_name, canonical_scope, resource, int(interval), now, now + ttl),
+    )
+    conn.commit()
+    return {
+        "device_code": device_code,
+        "user_code": user_code,
+        "client_id": client_id,
+        "client_name": client_name,
+        "scope": canonical_scope,
+        "resource": resource,
+        "interval": int(interval),
+        "expires_in": int(ttl),
+        "expires_at": now + ttl,
+    }
+
+
+def get_oauth_device_code_by_user_code(
+    conn: sqlite3.Connection,
+    user_code: str,
+) -> dict[str, Any] | None:
+    """Fetch a device authorization record by normalized user_code."""
+    normalized = normalize_device_user_code(user_code)
+    row = conn.execute(
+        """SELECT user_code, client_id, client_name, scope, resource, status, account_id, interval, last_poll_at, created_at, expires_at
+        FROM oauth_device_codes WHERE user_code=?""",
+        (normalized,),
+    ).fetchone()
+    return dict(row) if row is not None else None
+
+
+def get_oauth_device_code(
+    conn: sqlite3.Connection,
+    device_code: str,
+) -> dict[str, Any] | None:
+    """Fetch a device authorization record by raw device_code (SHA-256 lookup)."""
+    if not device_code:
+        return None
+    device_hash = hash_oauth_secret(device_code)
+    row = conn.execute(
+        """SELECT user_code, client_id, client_name, scope, resource, status, account_id, interval, last_poll_at, created_at, expires_at
+        FROM oauth_device_codes WHERE device_code=?""",
+        (device_hash,),
+    ).fetchone()
+    if row is None:
+        return None
+    data = dict(row)
+    data["device_code"] = device_code
+    return data
+
+
+def approve_oauth_device_code(
+    conn: sqlite3.Connection,
+    user_code: str,
+    account_id: int,
+) -> bool:
+    """Approve a pending non-expired device authorization by user_code."""
+    normalized = normalize_device_user_code(user_code)
+    now = time.time()
+    cur = conn.execute(
+        "UPDATE oauth_device_codes SET status='approved', account_id=? WHERE user_code=? AND status='pending' AND expires_at>=?",
+        (int(account_id), normalized, now),
+    )
+    conn.commit()
+    return cur.rowcount == 1
+
+
+def deny_oauth_device_code(
+    conn: sqlite3.Connection,
+    user_code: str,
+) -> bool:
+    """Deny a pending non-expired device authorization by user_code."""
+    normalized = normalize_device_user_code(user_code)
+    now = time.time()
+    cur = conn.execute(
+        "UPDATE oauth_device_codes SET status='denied' WHERE user_code=? AND status='pending' AND expires_at>=?",
+        (normalized, now),
+    )
+    conn.commit()
+    return cur.rowcount == 1
+
+
+def touch_oauth_device_code_poll(
+    conn: sqlite3.Connection,
+    device_code: str,
+    *,
+    now: float | None = None,
+    bump_interval: int | None = None,
+) -> None:
+    """Record the latest poll timestamp and optionally increase the polling interval."""
+    if not device_code:
+        return
+    ts = time.time() if now is None else float(now)
+    device_hash = hash_oauth_secret(device_code)
+    if bump_interval is not None:
+        conn.execute(
+            "UPDATE oauth_device_codes SET last_poll_at=?, interval=? WHERE device_code=?",
+            (ts, int(bump_interval), device_hash),
+        )
+    else:
+        conn.execute("UPDATE oauth_device_codes SET last_poll_at=? WHERE device_code=?", (ts, device_hash))
+    conn.commit()
+
+
+def consume_oauth_device_code(
+    conn: sqlite3.Connection,
+    device_code: str,
+) -> dict[str, Any] | None:
+    """Atomically consume an approved non-expired device code for token issuance."""
+    if not device_code:
+        return None
+    now = time.time()
+    device_hash = hash_oauth_secret(device_code)
+    row = conn.execute(
+        """SELECT user_code, client_id, client_name, scope, resource, status, account_id, expires_at
+        FROM oauth_device_codes WHERE device_code=? AND status='approved' AND expires_at>=?""",
+        (device_hash, now),
+    ).fetchone()
+    if row is None:
+        return None
+    cur = conn.execute(
+        "UPDATE oauth_device_codes SET status='consumed' WHERE device_code=? AND status='approved' AND expires_at>=?",
+        (device_hash, now),
+    )
+    conn.commit()
+    if cur.rowcount != 1:
+        return None
+    data = dict(row)
+    data["device_code"] = device_code
+    return data
+
+
+def list_account_oauth_grants(
+    conn: sqlite3.Connection,
+    account_id: int,
+    *,
+    include_inactive: bool = False,
+) -> list[dict[str, Any]]:
+    """List OAuth client grants belonging to an account without exposing token secrets."""
+    now = time.time()
+    where_clause = "WHERE t.account_id=? AND t.rotated_at IS NULL"
+    params: list[Any] = [int(account_id)]
+    if not include_inactive:
+        where_clause += " AND t.revoked_at IS NULL AND t.expires_at>=?"
+        params.append(now)
+    rows = conn.execute(
+        f"""SELECT t.token, t.token_family_id, t.client_id,
+        COALESCE(NULLIF(t.client_name, ''), NULLIF(c.client_name, ''), t.client_id) AS resolved_client_name,
+        c.redirect_uris,
+        COALESCE(NULLIF(t.granted_scope, ''), t.scope, 'readonly') AS effective_scope,
+        t.resource, t.created_at, t.expires_at, t.refresh_expires_at, t.last_used_at, t.revoked_at
+        FROM oauth_tokens t
+        LEFT JOIN oauth_clients c ON c.client_id = t.client_id
+        {where_clause}
+        ORDER BY t.created_at DESC""",
+        params,
+    ).fetchall()
+    grants: list[dict[str, Any]] = []
+    for row in rows:
+        raw_ruris = row["redirect_uris"]
+        try:
+            ruris = json.loads(raw_ruris) if isinstance(raw_ruris, str) else []
+        except Exception:
+            ruris = [str(raw_ruris)] if raw_ruris else []
+        grants.append(
+            {
+                "grant_id": _token_grant_id(str(row["token"]), row["token_family_id"]),
+                "client_id": row["client_id"],
+                "client_name": row["resolved_client_name"] or row["client_id"],
+                "redirect_uris": ruris,
+                "scope": str(row["effective_scope"]),
+                "granted_scope": str(row["effective_scope"]),
+                "resource": row["resource"],
+                "created_at": row["created_at"],
+                "expires_at": row["expires_at"],
+                "refresh_expires_at": row["refresh_expires_at"],
+                "last_used_at": row["last_used_at"],
+                "revoked_at": row["revoked_at"],
+            }
+        )
+    return grants
 
 
 def create_oauth_auth_request(
@@ -5264,7 +5732,7 @@ def approve_oauth_auth_request(
     )
     conn.execute(
         "UPDATE oauth_auth_requests SET approved=1, code=?, account_id=? WHERE nonce=?",
-        (code, int(account_id), nonce),
+        (hash_oauth_secret(code), int(account_id), nonce),
     )
     conn.commit()
     return code

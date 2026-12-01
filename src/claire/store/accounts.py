@@ -269,7 +269,7 @@ def _credential_id(value: str) -> str:
 
 
 def _clear_account_credentials(conn: sqlite3.Connection, account_id: int) -> None:
-    for tbl in ("auth_sessions", "oauth_codes", "oauth_tokens", "oauth_auth_requests"):
+    for tbl in ("auth_sessions", "oauth_codes", "oauth_tokens", "oauth_auth_requests", "oauth_pending_requests", "oauth_device_codes"):
         try:
             conn.execute(f"DELETE FROM {tbl} WHERE account_id=?", (account_id,))
         except sqlite3.OperationalError:
@@ -1241,22 +1241,31 @@ def validate_session_binding(
     )
 
 
-def validate_oauth_binding(conn: sqlite3.Connection, token: str) -> CredentialBinding | None:
-    """Validate an active OAuth access token and return its account binding (with ``authenticated_at=None``)."""
+def validate_oauth_binding(
+    conn: sqlite3.Connection,
+    token: str,
+    *,
+    expected_resource: str | None = None,
+) -> CredentialBinding | None:
+    """Validate an active OAuth access token by SHA-256 digest and return its account binding."""
     if not token or len(token) < 20:
         return None
+    hashed_token = dbm.hash_oauth_secret(token)
     now = time.time()
     row = conn.execute(
-        "SELECT COALESCE(NULLIF(granted_scope, ''), scope, 'readonly') AS effective_scope, account_id, last_used_at "
+        "SELECT COALESCE(NULLIF(granted_scope, ''), scope, 'readonly') AS effective_scope, account_id, resource, last_used_at "
         "FROM oauth_tokens WHERE token=? AND expires_at>=? AND rotated_at IS NULL AND revoked_at IS NULL",
-        (token, now),
+        (hashed_token, now),
     ).fetchone()
     if row is None or row["account_id"] is None:
+        return None
+    stored_resource = row["resource"]
+    if expected_resource is not None and stored_resource is not None and str(stored_resource) != str(expected_resource):
         return None
     last_used = row["last_used_at"]
     if last_used is None or (now - float(last_used)) >= 1.0:
         try:
-            conn.execute("UPDATE oauth_tokens SET last_used_at=? WHERE token=?", (now, token))
+            conn.execute("UPDATE oauth_tokens SET last_used_at=? WHERE token=?", (now, hashed_token))
             conn.commit()
         except sqlite3.OperationalError as exc:
             if "readonly" not in str(exc).lower():
@@ -1267,7 +1276,7 @@ def validate_oauth_binding(conn: sqlite3.Connection, token: str) -> CredentialBi
         scope=normalized_scope,
         account_id=int(row["account_id"]),
         authenticated_at=None,
-        credential_id=_credential_id(token),
+        credential_id=_credential_id(hashed_token),
     )
 
 

@@ -1772,17 +1772,14 @@ def delete_account_email(conn: sqlite3.Connection, account_id: int) -> None:
         conn.execute("DELETE FROM account_emails WHERE account_id = ?", (account_id,))
 
 
-GITHUB_ISSUER = "https://github.com"
-
-
 def issuer_key(issuer: str) -> str:
     """The form of an issuer for a comparison: Claire ignores a `/` at the end, as the ID token check does."""
     return issuer.rstrip("/")
 
 
 def served_issuer(entry: "IdpProviderMeta") -> str:
-    """The issuer of the links that an IdP entry serves, in `issuer_key` form. A `github` entry serves the fixed GitHub issuer."""
-    return GITHUB_ISSUER if entry.type == "github" else issuer_key(entry.issuer or "")
+    """The issuer of the links that an IdP entry serves, in `issuer_key` form."""
+    return issuer_key(entry.issuer or "")
 
 
 def managing_idp_entry(conn: sqlite3.Connection, data_dir: Path | str, account_id: int) -> "IdpProviderMeta | None":
@@ -1797,7 +1794,7 @@ def managing_idp_entry(conn: sqlite3.Connection, data_dir: Path | str, account_i
         # Claire cannot tell if the IdP entry is trusted now. For an account that an IdP signup created, the safe answer is "managed": a damaged file must not make a stored password usable.
         origin = origin_links[0]
         log.warning("The IdP entry file is not readable: account %d, which an IdP signup created, stays limited to its IdP sign-in.", account_id)
-        return IdpProviderMeta(id=origin.provider_id, type="github" if issuer_key(origin.iss) == GITHUB_ISSUER else "oidc", display_name=origin.provider_id, client_id="", enabled=False, allow_signup=False, issuer=origin.iss, trusted_signup=True)
+        return IdpProviderMeta(id=origin.provider_id, type="oidc", display_name=origin.provider_id, client_id="", enabled=False, allow_signup=False, issuer=origin.iss, trusted_signup=True)
     origin_issuers = {issuer_key(identity.iss) for identity in origin_links}
     for entry in load_idp_providers(data_dir):
         if entry.trusted_signup and served_issuer(entry) in origin_issuers:
@@ -2056,14 +2053,13 @@ IDP_REAUTH_SESSION_MODES = ("same", "new")
 @dataclass(frozen=True, slots=True)
 class IdpProviderMeta:
     id: str
-    type: Literal["oidc", "github"]
-    display_name: str
-    client_id: str
+    type: Literal["oidc"] = "oidc"
+    display_name: str = ""
+    client_id: str = ""
     enabled: bool = True
     allow_signup: bool = True
     issuer: str = ""
     scopes: tuple[str, ...] = ("openid", "email", "profile")
-    hosted_domain: str | None = None
     tenant_id: str | None = None
     secret_configured: bool = False
     client_secret: str | None = None
@@ -2072,7 +2068,7 @@ class IdpProviderMeta:
     # Claim filter of the trusted signup (XA4): the claim name and the accepted values. No claim name means every person that the IdP authenticates.
     signup_claim: str | None = None
     signup_claim_values: tuple[str, ...] = ()
-    # Step-up through this IdP (completion design Section 8.2, XM4 and XM5). The administrator gives the two values for an `oidc` entry; None means "not set": no step-up through this entry (always None for `github`).
+    # Step-up through this IdP (completion design Section 8.2, XM4 and XM5). The administrator gives the two values for an `oidc` entry; None means "not set": no step-up through this entry.
     # `reauth_max_age`: the `max_age` of the step-up request, in seconds (Keycloak obeys 0; Authentik needs 1).
     reauth_max_age: int | None = None
     # `reauth_session`: `same` when the IdP keeps its session at a re-authentication (Keycloak), `new` when it makes a new session and sends a logout token for the old one (Authentik).
@@ -2216,8 +2212,11 @@ def _stored_idp_entry(item: Any, path: Path, file_version: int) -> IdpProviderMe
         return None
     entry_id = entry_id.strip()
     entry_type = item.get("type")
-    if entry_type not in ("oidc", "github"):
-        _warn_idp_entry_once(path, entry_id, "the type is not `oidc` or `github`; Claire does not use the entry")
+    if entry_type == "github":
+        _warn_idp_entry_once(path, entry_id, "type `github` is retired; Claire skips the entry")
+        return None
+    if entry_type != "oidc":
+        _warn_idp_entry_once(path, entry_id, "the type is not `oidc`; Claire does not use the entry")
         return None
 
     def _text(name: str) -> str | None:
@@ -2241,26 +2240,24 @@ def _stored_idp_entry(item: Any, path: Path, file_version: int) -> IdpProviderMe
         filter_claim, filter_values, trusted_signup = None, (), False
     reauth_max_age: int | None = None
     reauth_session: str | None = None
-    if entry_type == "oidc":
-        raw_max_age, raw_session = item.get("reauth_max_age"), item.get("reauth_session")
-        if file_version < 3 and raw_max_age is None and raw_session is None:
-            # A file of before version 3 has no step-up settings: the entry keeps the behavior of that version (`max_age=0`, the same session). Settings that the administrator wrote into such a file by hand are read as they are.
-            reauth_max_age, reauth_session = 0, "same"
-        else:
-            if isinstance(raw_max_age, int) and not isinstance(raw_max_age, bool) and 0 <= raw_max_age <= IDP_REAUTH_MAX_AGE_LIMIT and raw_session in IDP_REAUTH_SESSION_MODES:
-                reauth_max_age, reauth_session = raw_max_age, raw_session
-            elif raw_max_age is not None or raw_session is not None:
-                _warn_idp_entry_once(path, entry_id, "the step-up settings (`reauth_max_age`, `reauth_session`) are not readable; the step-up through this entry is off until the entry is saved again in /admin/idp")
+    raw_max_age, raw_session = item.get("reauth_max_age"), item.get("reauth_session")
+    if file_version < 3 and raw_max_age is None and raw_session is None:
+        # A file of before version 3 has no step-up settings: the entry keeps the behavior of that version (`max_age=0`, the same session). Settings that the administrator wrote into such a file by hand are read as they are.
+        reauth_max_age, reauth_session = 0, "same"
+    else:
+        if isinstance(raw_max_age, int) and not isinstance(raw_max_age, bool) and 0 <= raw_max_age <= IDP_REAUTH_MAX_AGE_LIMIT and raw_session in IDP_REAUTH_SESSION_MODES:
+            reauth_max_age, reauth_session = raw_max_age, raw_session
+        elif raw_max_age is not None or raw_session is not None:
+            _warn_idp_entry_once(path, entry_id, "the step-up settings (`reauth_max_age`, `reauth_session`) are not readable; the step-up through this entry is off until the entry is saved again in /admin/idp")
     return IdpProviderMeta(
         id=entry_id,
-        type=entry_type,
+        type="oidc",
         display_name=_text("display_name") or entry_id,
         client_id=_text("client_id") or "",
         enabled=item.get("enabled") is True,
         allow_signup=allow_signup,
         issuer=_text("issuer") or "",
         scopes=tuple(scope for scope in scopes if isinstance(scope, str)) if isinstance(scopes, list) else (),
-        hosted_domain=_text("hosted_domain") or None,
         tenant_id=_text("tenant_id") or None,
         # A version 1 file has no trusted signup fields: the function is off and has no filter.
         trusted_signup=trusted_signup,
@@ -2309,7 +2306,6 @@ def save_idp_providers(data_dir: Path | str, providers: list[IdpProviderMeta]) -
                 "allow_signup": p.allow_signup,
                 "issuer": p.issuer,
                 "scopes": list(p.scopes),
-                "hosted_domain": p.hosted_domain,
                 "tenant_id": p.tenant_id,
                 "trusted_signup": p.trusted_signup,
                 "signup_claim": p.signup_claim,
@@ -2589,3 +2585,129 @@ def mark_rauthy_admin_gate_role_revoked(
             (current_ts, int(account_id), current_ts),
         )
     return int(cur.rowcount)
+
+
+# --- Rauthy Retirement & Recovery (BO1, BO5, BO8) -----------------------------------
+
+_RECOVERY_UPPER = "ABCDEFGHJKLMNPQRSTUVWXYZ"
+_RECOVERY_LOWER = "abcdefghijkmnopqrstuvwxyz"
+_RECOVERY_DIGITS = "23456789"
+_RECOVERY_SYMBOLS = "!@#$%^&*-_=+"
+_RECOVERY_ALL = _RECOVERY_UPPER + _RECOVERY_LOWER + _RECOVERY_DIGITS + _RECOVERY_SYMBOLS
+
+
+def generate_recovery_password(*, username: str | None = None, length: int = 24) -> str:
+    """Generate a random ASCII password of the given length that passes `check_password_policy`."""
+    if length < MIN_PASSWORD_LENGTH:
+        raise ValueError(f"recovery password length must be >= {MIN_PASSWORD_LENGTH}")
+    rng = secrets.SystemRandom()
+    for _ in range(32):
+        chars = [
+            secrets.choice(_RECOVERY_UPPER),
+            secrets.choice(_RECOVERY_LOWER),
+            secrets.choice(_RECOVERY_DIGITS),
+            secrets.choice(_RECOVERY_SYMBOLS),
+        ]
+        chars.extend(secrets.choice(_RECOVERY_ALL) for _ in range(length - len(chars)))
+        rng.shuffle(chars)
+        candidate = "".join(chars)
+        try:
+            check_password_policy(candidate, username=username)
+        except PasswordRejected:
+            continue
+        return candidate
+    raise RuntimeError("Failed to generate a policy-compliant recovery password")
+
+
+def _auth_table_exists(conn: sqlite3.Connection, name: str) -> bool:
+    row = conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (name,)).fetchone()
+    return row is not None
+
+
+def _retire_idp_providers_file(data_dir: Path) -> bool:
+    path = data_dir / "auth" / "idp_providers.json"
+    if not path.is_file():
+        return False
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    items = raw.get("providers") if isinstance(raw, dict) else None
+    if not isinstance(items, list):
+        return False
+    had_rauthy = any(isinstance(item, dict) and str(item.get("id") or "").strip() == "rauthy" for item in items)
+    had_github = any(isinstance(item, dict) and item.get("type") == "github" for item in items)
+    if had_rauthy or had_github:
+        remaining = [entry for entry in load_idp_providers(data_dir) if entry.id != "rauthy"]
+        save_idp_providers(data_dir, remaining)
+    return had_rauthy
+
+
+def retire_rauthy_auth_state(
+    data_dir: Path | str,
+    auth_conn: sqlite3.Connection,
+    claire_conn: sqlite3.Connection,
+) -> dict[str, Any]:
+    """Idempotently retire Rauthy and GitHub IdP state and ensure every active account keeps a valid login credential."""
+    root = Path(data_dir)
+    now = time.time()
+    rauthy_removed = _retire_idp_providers_file(root)
+
+    deleted_identities = 0
+    deleted_secrets = 0
+    deleted_sessions = 0
+    deleted_grants = 0
+    revoked_gates = 0
+
+    with auth_conn:
+        if _auth_table_exists(auth_conn, "account_identities"):
+            deleted_identities = int(auth_conn.execute("DELETE FROM account_identities WHERE provider_id = 'rauthy'").rowcount)
+        if _auth_table_exists(auth_conn, "idp_client_secrets"):
+            deleted_secrets = int(auth_conn.execute("DELETE FROM idp_client_secrets WHERE provider_id = 'rauthy'").rowcount)
+        if _auth_table_exists(auth_conn, "idp_sessions"):
+            deleted_sessions = int(auth_conn.execute("DELETE FROM idp_sessions WHERE provider_id = 'rauthy'").rowcount)
+        if _auth_table_exists(auth_conn, "idp_account_grants"):
+            deleted_grants = int(auth_conn.execute("DELETE FROM idp_account_grants WHERE provider_id = 'rauthy'").rowcount)
+        if _auth_table_exists(auth_conn, "rauthy_admin_gates"):
+            revoked_gates = int(
+                auth_conn.execute(
+                    "UPDATE rauthy_admin_gates SET revoked_at = COALESCE(revoked_at, ?), role_revoked_at = COALESCE(role_revoked_at, ?), handoff_hash = NULL, gate_hash = NULL WHERE revoked_at IS NULL OR role_revoked_at IS NULL",
+                    (now, now),
+                ).rowcount
+            )
+        if _auth_table_exists(auth_conn, "account_emails"):
+            auth_conn.execute("UPDATE account_emails SET rauthy_synced = 0 WHERE rauthy_synced != 0")
+
+    admin_row = claire_conn.execute("SELECT id FROM accounts WHERE role = 'admin' AND status = 'active' ORDER BY id ASC LIMIT 1").fetchone()
+    actor_id = int(admin_row[0]) if admin_row is not None else 1
+
+    active_rows = claire_conn.execute("SELECT id, username FROM accounts WHERE status = 'active' ORDER BY id ASC").fetchall()
+    recovery_passwords: list[dict[str, Any]] = []
+    for row in active_rows:
+        aid = int(row[0])
+        uname = str(row[1] or "")
+        if has_password(auth_conn, aid):
+            continue
+        if list_account_identities(auth_conn, account_id=aid):
+            continue
+        password = generate_recovery_password(username=uname or None, length=24)
+        set_password(auth_conn, aid, password, username=uname or None, now=now)
+        record_admin_audit(
+            auth_conn,
+            actor_account_id=actor_id,
+            action="migration.rauthy_retire.recovery_password",
+            target_account_id=aid,
+            detail={"reason": "no_local_password_or_external_idp"},
+            now=now,
+        )
+        recovery_passwords.append({"account_id": aid, "username": uname, "password": password})
+
+    return {
+        "rauthy_removed": rauthy_removed,
+        "deleted_identities": deleted_identities,
+        "deleted_secrets": deleted_secrets,
+        "deleted_sessions": deleted_sessions,
+        "deleted_grants": deleted_grants,
+        "revoked_gates": revoked_gates,
+        "recovery_passwords": recovery_passwords,
+    }
