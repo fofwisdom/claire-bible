@@ -28,6 +28,8 @@ from typing import Any
 
 
 from ..core.config import ROOT, Settings, get_settings
+from ..core.log_paths import DATED_LOG_RE, LOG_SUBDIRS, dated_log_files
+from ..core.timefmt import parse_instant, utc_text
 from ..store import db as dbm
 from ..store import permalinks
 from ..store.telemetry import (
@@ -141,8 +143,8 @@ class SupportBundleInfo:
             "filepath": str(self.filepath),
             "days_covered": self.days_covered,
             "size_bytes": self.size_bytes,
-            "created_at": datetime.fromtimestamp(self.created_at, timezone.utc).isoformat(),
-            "expires_at": datetime.fromtimestamp(self.expires_at, timezone.utc).isoformat(),
+            "created_at": utc_text(self.created_at),
+            "expires_at": utc_text(self.expires_at),
             "download_url": self.download_url,
             "target_doc_id": self.target_doc_id,
             "target_matched_by": self.target_matched_by,
@@ -156,11 +158,6 @@ class SupportBundleInfo:
     def from_dict(cls, value: dict[str, Any]) -> "SupportBundleInfo":
         """API 응답을 Telegram 전달용 정보 객체로 복원한다."""
 
-        def _epoch(raw: Any) -> float:
-            if isinstance(raw, (int, float)):
-                return float(raw)
-            return datetime.fromisoformat(str(raw).replace("Z", "+00:00")).timestamp()
-
         return cls(
             bundle_id=str(value["bundle_id"]),
             token=str(value["token"]),
@@ -168,8 +165,8 @@ class SupportBundleInfo:
             filepath=Path(str(value["filepath"])),
             days_covered=int(value["days_covered"]),
             size_bytes=int(value["size_bytes"]),
-            created_at=_epoch(value["created_at"]),
-            expires_at=_epoch(value["expires_at"]),
+            created_at=parse_instant(value["created_at"]),
+            expires_at=parse_instant(value["expires_at"]),
             download_url=str(value["download_url"]),
             target_doc_id=value.get("target_doc_id"),
             target_matched_by=value.get("target_matched_by"),
@@ -367,9 +364,72 @@ def _iso_utc(timestamp: float | int | None) -> str | None:
     if timestamp is None:
         return None
     try:
-        return datetime.fromtimestamp(float(timestamp), timezone.utc).isoformat()
+        return utc_text(float(timestamp))
     except (OverflowError, OSError, TypeError, ValueError):
         return None
+
+
+
+# --- Log files (docs/design/TIME_AND_LOG_UNIFICATION_DESIGN.md Section 3.8) ---
+
+LOG_TAIL_LINES = 5000
+_ANSI_ESCAPE_RE = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
+# The fixed time of the nginx error log at the start of a line: "2026/11/30 13:42:03 [notice] ...". The edge runs in UTC.
+_NGINX_TIME_RE = re.compile(r"^(\d{4})/(\d{2})/(\d{2}) (\d{2}):(\d{2}):(\d{2}) ")
+
+
+def _nginx_line_to_utc(line: str) -> str:
+    """Change the nginx time at the start of a line into the TR1 text. The edge clock is UTC, thus this changes the form only."""
+    return _NGINX_TIME_RE.sub(r"\1-\2-\3T\4:\5:\6.000Z ", line, count=1)
+
+
+def _read_lines(path: Path) -> list[str]:
+    return path.read_text(encoding="utf-8", errors="replace").splitlines()
+
+
+def _tail_of_log(directory: Path, base_name: str, max_lines: int) -> list[str]:
+    """The last ``max_lines`` lines of one log: the current file, and before it the newest dated files when the current file has fewer lines. A ``.gz`` file is not read."""
+    current = directory / base_name
+    lines = _read_lines(current) if current.is_file() else []
+    for dated in dated_log_files(directory, base_name):
+        if len(lines) >= max_lines:
+            break
+        if dated.name.endswith(".gz"):
+            continue
+        lines = _read_lines(dated) + lines
+    return lines[-max_lines:]
+
+
+def collect_log_files(log_dir: Path, *, max_lines: int = LOG_TAIL_LINES) -> list[tuple[str, str]]:
+    """``(<subdirectory>/<file>, text)`` for each log of the subdirectories of ``log_dir`` (``claire``, ``fedify``, ``edge``, ``rauthy``).
+
+    The text has the last ``max_lines`` lines without terminal color codes and with the masking of ``sanitize_sensitive_data``. The nginx time at the start of an ``edge`` line becomes the TR1 text.
+    A log whose file cannot be read is left out with a log message.
+    """
+    out: list[tuple[str, str]] = []
+    for subdir in LOG_SUBDIRS:
+        directory = Path(log_dir) / subdir
+        if not directory.is_dir():
+            continue
+        base_names: set[str] = set()
+        for item in directory.iterdir():
+            if not item.is_file() or item.name.startswith("."):
+                continue
+            match = DATED_LOG_RE.match(item.name)
+            base_names.add(match.group("base") if match is not None else item.name)
+        for base_name in sorted(base_names):
+            try:
+                lines = _tail_of_log(directory, base_name, max_lines)
+            except OSError as exc:
+                logger.warning("Failed to read log %s: %s", directory / base_name, exc)
+                continue
+            if not lines:
+                continue
+            lines = [_ANSI_ESCAPE_RE.sub("", line) for line in lines]
+            if subdir == "edge":
+                lines = [_nginx_line_to_utc(line) for line in lines]
+            out.append((f"{subdir}/{base_name}", sanitize_sensitive_data("\n".join(lines))))
+    return out
 
 
 def _path_metadata(path: Path | str) -> dict[str, Any]:
@@ -1260,7 +1320,7 @@ def create_support_bundle(
 
     now = now_epoch if now_epoch is not None else time.time()
     cutoff_epoch = now - (validated_days * 86400.0)
-    cutoff_iso = datetime.fromtimestamp(cutoff_epoch, timezone.utc).isoformat()
+    cutoff_iso = utc_text(cutoff_epoch)
 
     # 사전 정리: 만료된 번들 파기
     purge_expired_bundles(data_dir, now_epoch=now)
@@ -1704,40 +1764,12 @@ def create_support_bundle(
                         json.dumps(sanitize_sensitive_data(member_report), ensure_ascii=False, indent=2, default=str).encode("utf-8"),
                     )
 
-                # 6. 로그 수집 (telegram.log, api.log 및 data/logs/*.log)
-                logs_dir = Path(data_dir) / "logs"
-                collected_logs: set[str] = set()
-
-                def _add_log_file(src_path: Path, arc_name: str, max_lines: int = 5000) -> None:
-                    if src_path.is_file() and arc_name not in collected_logs:
-                        try:
-                            log_text = src_path.read_text(encoding="utf-8", errors="replace")
-                            lines = log_text.splitlines()[-max_lines:]
-                            sanitized_log = sanitize_sensitive_data("\n".join(lines))
-                            _add_tar_bytes(
-                                tar,
-                                f"{root_arcname}/logs/{arc_name}",
-                                sanitized_log.encode("utf-8"),
-                            )
-                            collected_logs.add(arc_name)
-                        except Exception as e:  # noqa: BLE001
-                            logger.warning("Failed to read log %s: %s", src_path, e)
-
-                # telegram.log
-                _add_log_file(logs_dir / "telegram.log", "telegram.log")
-                if "telegram.log" not in collected_logs:
-                    _add_log_file(Path(data_dir) / "telegram.log", "telegram.log")
-
-                # api.log
-                _add_log_file(logs_dir / "api.log", "api.log")
-                if "api.log" not in collected_logs:
-                    _add_log_file(Path(data_dir) / "api.log", "api.log")
-
-                # Any other *.log in data/logs
-                if logs_dir.is_dir():
-                    for extra_log in logs_dir.glob("*.log"):
-                        if extra_log.name not in collected_logs:
-                            _add_log_file(extra_log, extra_log.name)
+                # 6. Log files: the last lines of each file of the subdirectories of the log directory (CLAIRE_LOG_DIR, docs/implementation/TELEMETRY.md §3.3).
+                if s.log_dir is None:
+                    collector_warnings.append({"code": "LOG_DIR_NOT_SET", "message": "CLAIRE_LOG_DIR is not set: the services write no log file, and the bundle has no logs/ member."})
+                else:
+                    for log_arcname, log_text in collect_log_files(s.log_dir):
+                        _add_tar_bytes(tar, f"{root_arcname}/logs/{log_arcname}", log_text.encode("utf-8"))
 
                 # 7. 특정 요청/문서 추적 패키징. 문서화 전 실패 URL도 raw_inbox 기준으로 포함한다. A note link has its own members (tracked_note/).
                 if tracked_note is not None:
@@ -2003,8 +2035,8 @@ def create_support_bundle(
                     "bundle_format_version": BUNDLE_FORMAT_VERSION,
                     "bundle_id": bundle_id,
                     "filename": filename,
-                    "created_at": datetime.fromtimestamp(now, timezone.utc).isoformat(),
-                    "expires_at": datetime.fromtimestamp(expires_at, timezone.utc).isoformat(),
+                    "created_at": utc_text(now),
+                    "expires_at": utc_text(expires_at),
                     "ttl_hours": SUPPORT_BUNDLE_TTL_SECONDS / 3600.0,
                     "days_covered": validated_days,
                     "cutoff_timestamp": cutoff_iso,

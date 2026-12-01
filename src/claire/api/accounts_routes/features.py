@@ -26,7 +26,6 @@ from __future__ import annotations
 
 import asyncio
 import sqlite3
-from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -34,6 +33,7 @@ from starlette.requests import Request
 from starlette.responses import FileResponse, JSONResponse, Response
 from starlette.routing import Route
 
+from ...core.timefmt import utc_text
 from ...core.secret_scrub import register_secret, scrub_text
 from ...store import accounts as accounts_store
 from ...store import auth_db
@@ -408,7 +408,7 @@ def routes(ctx: AccountsContext) -> list[Route]:
                 "target_kind": info.target_kind,
                 "target_link": info.target_link,
                 "target_resolution_status": info.target_resolution_status,
-                "expires_at": datetime.fromtimestamp(info.expires_at, timezone.utc).isoformat(),
+                "expires_at": utc_text(info.expires_at),
             }
 
         try:
@@ -490,7 +490,7 @@ def routes(ctx: AccountsContext) -> list[Route]:
                 "relations_count": info.relations_count,
                 "documents_count": info.documents_count,
                 "size_bytes": info.size_bytes,
-                "expires_at": datetime.fromtimestamp(info.expires_at, timezone.utc).isoformat(),
+                "expires_at": utc_text(info.expires_at),
                 "download_url": info.download_url,
             }
 

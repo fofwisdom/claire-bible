@@ -27,6 +27,7 @@ from pathlib import Path
 from typing import Any
 
 
+from ..core.timefmt import parse_instant, utc_text
 from ..core.config import ROOT, Settings, get_settings
 from .graph_bundle_review import count_review_tables, export_review_evidence
 from ..core import ids
@@ -100,8 +101,8 @@ class GraphBundleInfo:
             "relations_count": self.relations_count,
             "documents_count": self.documents_count,
             "size_bytes": self.size_bytes,
-            "created_at": datetime.fromtimestamp(self.created_at, timezone.utc).isoformat(),
-            "expires_at": datetime.fromtimestamp(self.expires_at, timezone.utc).isoformat(),
+            "created_at": utc_text(self.created_at),
+            "expires_at": utc_text(self.expires_at),
             "review": dict(self.review),
             "shared": self.shared,
             "contributions_count": self.contributions_count,
@@ -110,11 +111,6 @@ class GraphBundleInfo:
     @classmethod
     def from_dict(cls, value: dict[str, Any]) -> "GraphBundleInfo":
         """Restore graph bundle info from dictionary."""
-
-        def _epoch(raw: Any) -> float:
-            if isinstance(raw, (int, float)):
-                return float(raw)
-            return datetime.fromisoformat(str(raw).replace("Z", "+00:00")).timestamp()
 
         return cls(
             bundle_id=str(value["bundle_id"]),
@@ -126,8 +122,8 @@ class GraphBundleInfo:
             relations_count=int(value.get("relations_count", 0)),
             documents_count=int(value.get("documents_count", 0)),
             size_bytes=int(value["size_bytes"]),
-            created_at=_epoch(value["created_at"]),
-            expires_at=_epoch(value["expires_at"]),
+            created_at=parse_instant(value["created_at"]),
+            expires_at=parse_instant(value["expires_at"]),
             download_url=str(value["download_url"]),
             review=dict(value.get("review") or {}),
             shared=bool(value.get("shared", False)),
@@ -369,8 +365,8 @@ def _public_bundle_record(record: dict[str, Any], public_url: str | None) -> dic
         "relations_count": record.get("relations_count"),
         "documents_count": record.get("documents_count"),
         "size_bytes": record.get("size_bytes"),
-        "created_at": datetime.fromtimestamp(float(record.get("created_at") or 0.0), timezone.utc).isoformat(),
-        "expires_at": datetime.fromtimestamp(float(record.get("expires_at") or 0.0), timezone.utc).isoformat(),
+        "created_at": utc_text(float(record.get("created_at") or 0.0)),
+        "expires_at": utc_text(float(record.get("expires_at") or 0.0)),
     }
 
 
@@ -837,9 +833,9 @@ def create_graph_bundle(
             "bundle_version": GRAPH_BUNDLE_FORMAT_VERSION,
             "bundle_id": bundle_id,
             "kb_id": resolved_kb_id,
-            "created_at": datetime.fromtimestamp(now, timezone.utc).isoformat(),
+            "created_at": utc_text(now),
             "created_at_epoch": now,
-            "expires_at": datetime.fromtimestamp(expires_at, timezone.utc).isoformat(),
+            "expires_at": utc_text(expires_at),
             "expires_at_epoch": expires_at,
             "entities_count": entities_count,
             "relations_count": relations_count,

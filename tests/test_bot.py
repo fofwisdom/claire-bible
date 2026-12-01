@@ -1093,7 +1093,7 @@ async def test_on_support_unallowed_user(tmp_path):
 
 
 def test_setup_telegram_logging(tmp_path: Path):
-    """setup_telegram_logging 이 data/logs/telegram.log 를 생성하고 로깅을 파일에 기록하는지 검증."""
+    """setup_telegram_logging makes claire/telegram.log in the log directory and writes the log lines to it."""
     import logging
     from claire.telegram.bot import log, setup_telegram_logging
 

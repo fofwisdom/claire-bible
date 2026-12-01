@@ -128,6 +128,7 @@ class _Settings:
     cors_allowed_origins: str = ""
     fqdn: str = "notes.kimhome.net"
     multi_theme: bool = True
+    log_dir: Path | None = None
 
 
 @pytest.fixture(autouse=True)

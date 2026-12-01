@@ -12,10 +12,10 @@ import json
 import sqlite3
 import time
 from dataclasses import dataclass
-from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from ..core.timefmt import utc_text
 from ..core import ids
 from ..store import db as dbm
 from ..store import permalinks
@@ -59,7 +59,7 @@ def _iso(value: Any) -> str | None:
     if value is None:
         return None
     try:
-        return datetime.fromtimestamp(float(value), timezone.utc).isoformat()
+        return utc_text(float(value))
     except (TypeError, ValueError, OverflowError):
         return None
 

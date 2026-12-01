@@ -3,12 +3,12 @@
 from __future__ import annotations
 
 import asyncio
-from datetime import datetime, timezone
 from typing import Any, Literal
 
 from starlette.requests import Request
 from starlette.responses import JSONResponse
 
+from ...core.timefmt import utc_text
 from ...ops.account_support_bundle import (
     MAX_ACTIVE_ACCOUNT_BUNDLES,
     AccountSupportBundleError,
@@ -152,7 +152,7 @@ def build_support_handlers(ctx: V1Context) -> dict[str, Any]:
                     target_link=info.target_link,
                     target_resolution_status=info.target_resolution_status,
                     size_bytes=info.size_bytes,
-                    expires_at=datetime.fromtimestamp(info.expires_at, timezone.utc).isoformat(),
+                    expires_at=utc_text(info.expires_at),
                 )
             )
 

@@ -2,12 +2,12 @@
 
 After a host that did not respond gets a forced restart, the kernel data of ``/proc`` is new and the cause is gone. The Support Bundle had no record from before the restart. This module gives that record:
 
-- ``logs/host-<service>.log``: one JSON line each 60 seconds, written with ``fsync``, thus the last lines before a stop of the host stay on the disk (rotation at 5 MB, 1 old file). A line has the kernel boot ID, the memory, swap, load and pressure (PSI) of the host, the memory of the container (cgroup v2), and the memory, threads and open files of the process. The lines ``start`` and ``stop`` mark the start and the correct stop of the process.
-- ``collect_host`` reads these files for ``diagnostics/host.json`` of the server bundle: the state now, the peaks of the period, and each restart with the last samples before it.
+- ``claire/host-<service>.log`` in the log directory (``CLAIRE_LOG_DIR``): one JSON line each 60 seconds, written with ``fsync``, thus the last lines before a stop of the host stay on the disk. The file changes at 00:00 UTC; the old file gets the date (``host-api.log.2026-11-30``). Without a log directory the service writes no record. A line has the kernel boot ID, the memory, swap, load and pressure (PSI) of the host, the memory of the container (cgroup v2), and the memory, threads and open files of the process. The lines ``start`` and ``stop`` mark the start and the correct stop of the process.
+- ``collect_host`` reads these files (the current file and the dated files of the period) for ``diagnostics/host.json`` of the server bundle: the state now, the peaks of the period, and each restart with the last samples before it.
 
 The ``api`` service also adds a network probe of the public host of the server to each line: the name resolution and a TCP connection. A time in which the server was not reachable then shows as a sequence of failed probes, and not only as a time without lines in ``api.log``.
 
-The ``api`` service also adds a probe of its own process to each line (``ApiProbe``): the delay of the event loop, the threads and the queue of the default executor (``asyncio.to_thread`` uses it), and one request ``GET /health`` to its own listener. When the event loop does not answer or the request fails, the probe appends the stack of each thread and of each asyncio task to ``logs/api-stall.log``. A time in which the web service does not answer while the process runs then has a cause in the bundle.
+The ``api`` service also adds a probe of its own process to each line (``ApiProbe``): the delay of the event loop, the threads and the queue of the default executor (``asyncio.to_thread`` uses it), and one request ``GET /health`` to its own listener. When the event loop does not answer or the request fails, the probe appends the stack of each thread and of each asyncio task to ``claire/api-stall.log`` (the same daily change). A time in which the web service does not answer while the process runs then has a cause in the bundle.
 
 A container sees the memory of the host in ``/proc/meminfo``, but only its own cgroup and its own processes. Thus each service writes its own file. The Fedify sidecar is not a Python service and has no file.
 
@@ -26,14 +26,17 @@ import socket
 import sys
 import threading
 import time
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
+from ..core.log_paths import claire_log_dir, dated_log_date, dated_log_files, roll_daily_file
+from ..core.timefmt import utc_text
+
 __all__ = ["ApiProbe", "collect_host", "host_log_path", "read_sample", "set_api_loop", "start_host_recorder"]
 
 SAMPLE_INTERVAL_SECONDS = 60.0
-_LOG_MAX_BYTES = 5 * 1024 * 1024
 _SAMPLES_BEFORE_RESTART = 10
 # A gap between two samples of the same boot that is longer than this is a time when the process did not run or could not run.
 _STALL_SECONDS = 5 * SAMPLE_INTERVAL_SECONDS
@@ -41,7 +44,6 @@ _LOW_MEMORY_FRACTION = 0.05
 _HIGH_PRESSURE_PERCENT = 25.0
 _API_SERVICE = "api"
 _PROBE_TIMEOUT_SECONDS = 5.0
-_STALL_LOG_MAX_BYTES = 5 * 1024 * 1024
 _TASK_STACK_FRAMES = 8
 _MAX_TASKS_IN_DUMP = 200
 
@@ -51,8 +53,9 @@ _CGROUP = Path("/sys/fs/cgroup")
 _recorders: dict[str, "_Recorder"] = {}
 
 
-def host_log_path(data_dir: Path | str, service: str) -> Path:
-    return Path(data_dir) / "logs" / f"host-{service}.log"
+def host_log_path(log_dir: Path, service: str) -> Path:
+    """The host record of one service in the log directory (``CLAIRE_LOG_DIR``)."""
+    return Path(log_dir) / "claire" / f"host-{service}.log"
 
 
 def _text(path: Path) -> str | None:
@@ -203,8 +206,8 @@ def probe_network(target: tuple[str, int]) -> dict[str, Any]:
 class ApiProbe:
     """Probe of the ``api`` process from the recorder thread. ``loop`` is set when the application starts (``set_api_loop``)."""
 
-    def __init__(self, data_dir: Path | str, address: tuple[str, int]) -> None:
-        self.stall_log = Path(data_dir) / "logs" / "api-stall.log"
+    def __init__(self, log_dir: Path, address: tuple[str, int]) -> None:
+        self.stall_log = Path(log_dir) / "claire" / "api-stall.log"
         # A listener on all addresses answers on the loopback address.
         self.host = "127.0.0.1" if address[0] in ("0.0.0.0", "") else address[0]
         self.port = int(address[1])
@@ -265,13 +268,13 @@ class ApiProbe:
         return out
 
     def _dump(self, state: dict[str, Any]) -> bool:
-        """Append the stack of each thread and of each asyncio task to ``logs/api-stall.log``. The stacks have file names, line numbers and function names, no values."""
+        """Append the stack of each thread and of each asyncio task to ``claire/api-stall.log``. The stacks have file names, line numbers and function names, no values."""
         try:
+            now = time.time()
             self.stall_log.parent.mkdir(parents=True, exist_ok=True)
-            if self.stall_log.is_file() and self.stall_log.stat().st_size > _STALL_LOG_MAX_BYTES:
-                os.replace(self.stall_log, self.stall_log.with_name(self.stall_log.name + ".1"))
+            roll_daily_file(self.stall_log, now)
             with open(self.stall_log, "a", encoding="utf-8") as stream:
-                stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+                stamp = utc_text(now)
                 stream.write(f"===== {stamp} api stall: {json.dumps(state, default=str)}\n")
                 stream.flush()
                 faulthandler.dump_traceback(file=stream, all_threads=True)
@@ -313,19 +316,20 @@ def set_api_loop(loop: Any) -> None:
 
 
 class _Recorder:
-    def __init__(self, data_dir: Path | str, service: str, interval: float, probe: tuple[str, int] | None = None, api_probe: ApiProbe | None = None) -> None:
+    def __init__(self, data_dir: Path | str, log_dir: Path, service: str, interval: float, probe: tuple[str, int] | None = None, api_probe: ApiProbe | None = None) -> None:
         self.probe = probe
         self.api_probe = api_probe
         self.data_dir = Path(data_dir)
         self.service = service
         self.interval = interval
-        self.path = host_log_path(data_dir, service)
+        self.path = host_log_path(log_dir, service)
         self._stop = threading.Event()
         self._lock = threading.Lock()
         self._failed = False
 
     def write(self, event: str) -> None:
-        record = {"event": event, "service": self.service, **read_sample(self.data_dir)}
+        sample = read_sample(self.data_dir)
+        record = {"event": event, "service": self.service, **sample}
         if self.probe is not None and event != "stop":  # The probe can take seconds: it must not delay the stop.
             try:
                 record["network"] = probe_network(self.probe)
@@ -342,9 +346,8 @@ class _Recorder:
                 if event == "start":
                     self.path.parent.mkdir(parents=True, exist_ok=True)
                 elif not self.path.parent.is_dir():
-                    return  # The data directory is gone (a test directory): do not make it again.
-                if self.path.is_file() and self.path.stat().st_size > _LOG_MAX_BYTES:
-                    os.replace(self.path, self.path.with_name(self.path.name + ".1"))
+                    return  # The log directory is gone (a test directory): do not make it again.
+                roll_daily_file(self.path, float(sample["at"]))
                 with open(self.path, "a", encoding="utf-8") as stream:
                     stream.write(line)
                     stream.flush()
@@ -366,15 +369,15 @@ class _Recorder:
             self.write("stop")
 
 
-def start_host_recorder(data_dir: Path | str, service: str, *, interval: float = SAMPLE_INTERVAL_SECONDS, public_url: str | None = None, api_address: tuple[str, int] | None = None) -> None:
-    """Start the thread that writes ``logs/host-<service>.log``. A second call for the same service does nothing. The line ``stop`` is written when the process stops correctly. With ``public_url``, each line has a network probe of that host. With ``api_address`` (the listener of the ``api`` process), each line has the probe of the ``api`` process (``ApiProbe``)."""
-    if service in _recorders:
+def start_host_recorder(data_dir: Path | str, service: str, *, log_dir: Path | None, interval: float = SAMPLE_INTERVAL_SECONDS, public_url: str | None = None, api_address: tuple[str, int] | None = None) -> None:
+    """Start the thread that writes ``claire/host-<service>.log`` in ``log_dir``. Without a log directory (``None``) this does nothing. A second call for the same service does nothing. The line ``stop`` is written when the process stops correctly. With ``public_url``, each line has a network probe of that host. With ``api_address`` (the listener of the ``api`` process), each line has the probe of the ``api`` process (``ApiProbe``)."""
+    if log_dir is None or service in _recorders:
         return
     global _api_probe
-    api_probe = ApiProbe(data_dir, api_address) if api_address else None
+    api_probe = ApiProbe(log_dir, api_address) if api_address else None
     if api_probe is not None:
         _api_probe = api_probe
-    recorder = _Recorder(data_dir, service, interval, probe_target(public_url), api_probe)
+    recorder = _Recorder(data_dir, log_dir, service, interval, probe_target(public_url), api_probe)
     _recorders[service] = recorder
     threading.Thread(target=recorder.run, name=f"host-recorder-{service}", daemon=True).start()
     atexit.register(recorder.stop)
@@ -384,9 +387,18 @@ def start_host_recorder(data_dir: Path | str, service: str, *, interval: float =
 
 
 def _read_records(path: Path, since: float) -> list[dict[str, Any]]:
-    """The records of the period from the old file and the current file. The last record before the period stays: it is the state before the first record of the period."""
+    """The records of the period from the dated files and the current file. The last record before the period stays: it is the state before the first record of the period, thus the newest dated file before the period is also read."""
+    since_day = datetime.fromtimestamp(since, tz=timezone.utc).date()
+    sources: list[Path] = []
+    for dated in dated_log_files(path.parent, path.name):  # Newest first.
+        if dated.name.endswith(".gz"):
+            continue
+        sources.append(dated)
+        day = dated_log_date(dated)
+        if day is not None and day < since_day:
+            break
     records: list[dict[str, Any]] = []
-    for source in (path.with_name(path.name + ".1"), path):
+    for source in [*reversed(sources), path]:
         text = _text(source)
         for line in (text or "").splitlines():
             try:
@@ -481,9 +493,9 @@ def _service_report(service: str, records: list[dict[str, Any]], findings: list[
                 open_stall["recovered_at"] = record["at"]
             open_stall = None
     if any(item["loop_blocked"] for item in api_stalls):
-        findings.append({"code": "API_EVENT_LOOP_BLOCKED", "message": f"The event loop of the api process did not answer in {_PROBE_TIMEOUT_SECONDS:.0f} seconds, in {sum(1 for item in api_stalls if item['loop_blocked'])} sequences. See logs/api-stall.log for the stacks."})
+        findings.append({"code": "API_EVENT_LOOP_BLOCKED", "message": f"The event loop of the api process did not answer in {_PROBE_TIMEOUT_SECONDS:.0f} seconds, in {sum(1 for item in api_stalls if item['loop_blocked'])} sequences. See logs/claire/api-stall.log for the stacks."})
     if any(item["request_failed"] and not item["loop_blocked"] for item in api_stalls):
-        findings.append({"code": "API_REQUEST_FAILED", "message": f"The request GET /health of the api process to itself failed while the event loop answered, in {sum(1 for item in api_stalls if item['request_failed'] and not item['loop_blocked'])} sequences. See logs/api-stall.log for the stacks."})
+        findings.append({"code": "API_REQUEST_FAILED", "message": f"The request GET /health of the api process to itself failed while the event loop answered, in {sum(1 for item in api_stalls if item['request_failed'] and not item['loop_blocked'])} sequences. See logs/claire/api-stall.log for the stacks."})
     queued_values = _numbers(records, "api", "executor_queued")
     if queued_values and max(queued_values) > 0:
         findings.append({"code": "API_EXECUTOR_QUEUE", "message": f"Calls waited for a thread of the default executor of the api process (highest queue: {max(queued_values):.0f})."})
@@ -531,8 +543,8 @@ def collect_host(settings: Any, *, now: float, since: float) -> tuple[dict[str, 
     warnings: list[dict[str, Any]] = []
     findings: list[dict[str, Any]] = []
     services: dict[str, Any] = {}
-    logs_dir = data_dir / "logs"
-    for path in sorted(logs_dir.glob("host-*.log")) if logs_dir.is_dir() else []:
+    logs_dir = claire_log_dir(settings.log_dir)
+    for path in sorted(logs_dir.glob("host-*.log")) if logs_dir is not None and logs_dir.is_dir() else []:
         service = path.name[len("host-"):-len(".log")]
         try:
             services[service] = _service_report(service, _read_records(path, since), findings)
@@ -540,6 +552,7 @@ def collect_host(settings: Any, *, now: float, since: float) -> tuple[dict[str, 
             services[service] = {"state": "error", "error": f"{type(exc).__name__}: {exc}"}
             warnings.append({"code": "HOST_COLLECTOR_FAILED", "message": f"{service}: {type(exc).__name__}: {exc}"})
     report = {
+        "log_dir_set": logs_dir is not None,
         "sample_interval_seconds": SAMPLE_INTERVAL_SECONDS,
         "now": read_sample(data_dir, now=now),
         "findings": findings,

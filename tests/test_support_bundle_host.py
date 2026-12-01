@@ -6,8 +6,11 @@ The unit test covers the file I/O of the recorder. The end-to-end test makes a s
 from __future__ import annotations
 
 import json
+import os
+import re
 import tarfile
 import time
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, cast
 
@@ -40,27 +43,42 @@ def _write(path: Path, records: list[dict]) -> None:
 
 
 def test_recorder_writes_start_sample_and_stop_lines(tmp_path: Path):
-    recorder = host_runtime._Recorder(tmp_path, "api", interval=0.01)
+    recorder = host_runtime._Recorder(tmp_path, tmp_path / "log", "api", interval=0.01)
     recorder.write("start")
     recorder.write("sample")
     recorder.stop()
     recorder.stop()
-    lines = [json.loads(line) for line in host_runtime.host_log_path(tmp_path, "api").read_text(encoding="utf-8").splitlines()]
+    assert host_runtime.host_log_path(tmp_path / "log", "api") == tmp_path / "log" / "claire" / "host-api.log"
+    lines = [json.loads(line) for line in host_runtime.host_log_path(tmp_path / "log", "api").read_text(encoding="utf-8").splitlines()]
     assert [line["event"] for line in lines] == ["start", "sample", "stop"]
     assert lines[0]["service"] == "api" and lines[0]["process"]["pid"] > 0 and lines[0]["host"]["data_dir_free"] > 0
     assert set(lines[0]) == {"event", "service", "at", "boot_id", "host", "cgroup", "process"}
 
 
-def test_recorder_moves_a_full_file_to_the_old_file(tmp_path: Path, monkeypatch):
-    monkeypatch.setattr(host_runtime, "_LOG_MAX_BYTES", 10)
-    recorder = host_runtime._Recorder(tmp_path, "api", interval=60)
+def test_recorder_gives_the_date_to_the_file_of_an_earlier_utc_day(tmp_path: Path):
+    recorder = host_runtime._Recorder(tmp_path, tmp_path / "log", "api", interval=60)
     recorder.write("start")
+    path = host_runtime.host_log_path(tmp_path / "log", "api")
+    yesterday = time.time() - 86400
+    os.utime(path, (yesterday, yesterday))
     recorder.write("sample")
-    path = host_runtime.host_log_path(tmp_path, "api")
-    assert json.loads(path.with_name("host-api.log.1").read_text(encoding="utf-8"))["event"] == "start"
+    day = datetime.fromtimestamp(yesterday, tz=timezone.utc).date().isoformat()
+    assert json.loads(path.with_name(f"host-api.log.{day}").read_text(encoding="utf-8"))["event"] == "start"
     assert json.loads(path.read_text(encoding="utf-8"))["event"] == "sample"
     records = host_runtime._read_records(path, since=0)
     assert [record["event"] for record in records] == ["start", "sample"]
+
+
+def test_reader_of_host_records_reads_the_dated_files_of_the_period(tmp_path: Path):
+    path = host_runtime.host_log_path(tmp_path / "log", "api")
+    since = datetime(2026, 11, 28, 12, tzinfo=timezone.utc).timestamp()
+    _write(path.with_name("host-api.log.2026-11-25"), [_record("sample", since - 3 * 86400, "boot-a")])
+    _write(path.with_name("host-api.log.2026-11-27"), [_record("sample", since - 86400, "boot-a")])
+    _write(path.with_name("host-api.log.2026-11-28"), [_record("sample", since + 60, "boot-a")])
+    _write(path, [_record("sample", since + 86400, "boot-a")])
+    records = host_runtime._read_records(path, since=since)
+    # The file of 2026-11-25 is not read: the file of 2026-11-27 has the last record before the period.
+    assert [record["at"] for record in records] == [since - 86400, since + 60, since + 86400]
 
 
 def test_network_probe_reports_the_step_that_failed():
@@ -111,7 +129,7 @@ def test_api_probe_reports_a_blocked_event_loop_and_writes_the_stacks(tmp_path: 
     with socket.socket() as unused:
         unused.bind(("127.0.0.1", 0))
         port = unused.getsockname()[1]
-    probe = host_runtime.ApiProbe(tmp_path, ("0.0.0.0", port))
+    probe = host_runtime.ApiProbe(tmp_path / "log", ("0.0.0.0", port))
     assert probe.host == "127.0.0.1"
     loop = asyncio.new_event_loop()
     thread = threading.Thread(target=loop.run_forever, daemon=True)
@@ -133,6 +151,8 @@ def test_api_probe_reports_a_blocked_event_loop_and_writes_the_stacks(tmp_path: 
         thread.join(timeout=5)
         loop.close()
     dump = probe.stall_log.read_text(encoding="utf-8")
+    assert probe.stall_log == tmp_path / "log" / "claire" / "api-stall.log"
+    assert re.match(r"===== \d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z api stall: ", dump)
     assert "api stall" in dump and "block_the_event_loop" in dump and "ConnectionRefusedError" in dump
 
 
@@ -150,18 +170,19 @@ def test_server_bundle_shows_a_host_restart_without_a_stop_record(tmp_path: Path
     # Before the stop of the host: the event loop of the api process does not answer in the last two records.
     for record in records[7:9]:
         record["api"] = {"loop_attached": True, "loop_blocked": True, "loop_lag_seconds": None, "tasks": 40, "executor_threads": 7, "executor_max_threads": 7, "executor_queued": 12, "threads": 20, "request": {"ok": False, "status": None, "seconds": 5.0, "error": "TimeoutError: timed out"}, "stack_dump": True}
-    (tmp_path / "logs").mkdir(parents=True, exist_ok=True)
-    (tmp_path / "logs" / "api-stall.log").write_text("===== 2026-11-23T06:05:00Z api stall: {}\nThread 0x01 (most recent call first):\n", encoding="utf-8")
+    log_dir = tmp_path / "log"
+    (log_dir / "claire").mkdir(parents=True, exist_ok=True)
+    (log_dir / "claire" / "api-stall.log").write_text("===== 2026-11-23T06:05:00.000Z api stall: {}\nThread 0x01 (most recent call first):\n", encoding="utf-8")
     # After the restart: two probes fail, then the network comes back.
     for offset, ok in ((-180, False), (-120, False), (-60, True)):
         sample = _record("sample", now + offset, "boot-b")
         sample["network"] = {"host": "claire.example", "port": 443, "ok": ok, "failed_step": None if ok else "dns", "error": None if ok else "gaierror: [Errno -3] Temporary failure in name resolution", "dns_seconds": 0.1, "connect_seconds": None}
         records.append(sample)
-    _write(host_runtime.host_log_path(tmp_path, "api"), records)
+    _write(host_runtime.host_log_path(log_dir, "api"), records)
     # A correct stop and start of a worker loop on the same boot gives no finding.
-    _write(host_runtime.host_log_path(tmp_path, "expand-loop"), [_record("start", now - 900, "boot-b"), _record("stop", now - 600, "boot-b"), _record("start", now - 500, "boot-b")])
+    _write(host_runtime.host_log_path(log_dir, "expand-loop"), [_record("start", now - 900, "boot-b"), _record("stop", now - 600, "boot-b"), _record("start", now - 500, "boot-b")])
 
-    info = create_support_bundle(cast(Any, StubSettings(db_file=db_file, data_dir=tmp_path)), days=1, now_epoch=now)
+    info = create_support_bundle(cast(Any, StubSettings(db_file=db_file, data_dir=tmp_path, log_dir=log_dir)), days=1, now_epoch=now)
     members: dict[str, bytes] = {}
     with open(info.filepath, "rb") as handle, zstd.ZstdFile(handle, "rb") as reader, tarfile.open(fileobj=reader, mode="r|") as tar:
         for member in tar:
@@ -174,7 +195,7 @@ def test_server_bundle_shows_a_host_restart_without_a_stop_record(tmp_path: Path
     assert codes == ["HOST_RESTART_WITHOUT_STOP", "HOST_MEMORY_LOW_BEFORE_RESTART", "HOST_NETWORK_UNREACHABLE", "API_EVENT_LOOP_BLOCKED", "API_EXECUTOR_QUEUE", "HOST_MEMORY_PRESSURE"]
     (stall,) = host["services"]["api"]["api_stalls"]
     assert (stall["from"], stall["to"], stall["records"], stall["loop_blocked"], stall["executor_queued_max"]) == (crash - 180, crash - 120, 2, True, 12)
-    assert "recovered_at" not in stall and b"api stall" in members["logs/api-stall.log"]
+    assert "recovered_at" not in stall and b"api stall" in members["logs/claire/api-stall.log"]
     (outage,) = host["services"]["api"]["network_outages"]
     assert (outage["from"], outage["to"], outage["recovered_at"], outage["failed_probes"], outage["failed_steps"]) == (now - 180, now - 120, now - 60, 2, ["dns"])
     assert json.loads(members["manifest.json"])["host_findings"] == codes
@@ -189,4 +210,4 @@ def test_server_bundle_shows_a_host_restart_without_a_stop_record(tmp_path: Path
     assert loop_restart["host_restarted"] is False and loop_restart["stop_recorded"] is True
     assert host["now"]["process"]["pid"] > 0
     # The bundle also has the record files as logs.
-    assert b'"boot-a"' in members["logs/host-api.log"]
+    assert b'"boot-a"' in members["logs/claire/host-api.log"]

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import logging
-from logging.handlers import RotatingFileHandler
+from logging.handlers import TimedRotatingFileHandler
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -15,19 +15,19 @@ from claire.ingest.pipeline import IngestReport
 from claire.telegram.bot import _TELEGRAM_LOG_LOGGER_NAMES, build_app, setup_telegram_logging
 
 
-def _matching_handlers(logger_name: str, log_file: Path) -> list[RotatingFileHandler]:
+def _matching_handlers(logger_name: str, log_file: Path) -> list[TimedRotatingFileHandler]:
     resolved = log_file.resolve()
-    matched: list[RotatingFileHandler] = []
+    matched: list[TimedRotatingFileHandler] = []
     for handler in logging.getLogger(logger_name).handlers:
         base = getattr(handler, "baseFilename", None)
-        if isinstance(handler, RotatingFileHandler) and base and Path(base).resolve() == resolved:
+        if isinstance(handler, TimedRotatingFileHandler) and base and Path(base).resolve() == resolved:
             matched.append(handler)
     return matched
 
 
 def _flush_and_cleanup(log_file: Path) -> None:
     seen: set[int] = set()
-    to_close: list[RotatingFileHandler] = []
+    to_close: list[TimedRotatingFileHandler] = []
     for logger_name in _TELEGRAM_LOG_LOGGER_NAMES:
         target = logging.getLogger(logger_name)
         for handler in _matching_handlers(logger_name, log_file):
@@ -50,7 +50,7 @@ def test_setup_telegram_logging_captures_inprocess_loggers(tmp_path: Path) -> No
     """setup_telegram_logging writes INFO logs from Telegram, ingest, extract, plugin, and HTTP loggers into telegram.log."""
     log_file = setup_telegram_logging(tmp_path)
     assert log_file is not None
-    assert log_file == tmp_path / "logs" / "telegram.log"
+    assert log_file == tmp_path / "claire" / "telegram.log"
     assert log_file.is_file()
 
     try:
@@ -80,6 +80,11 @@ def test_setup_telegram_logging_captures_inprocess_loggers(tmp_path: Path) -> No
         assert any(isinstance(f, SecretScrubFilter) for f in first_handler.filters)
     finally:
         _flush_and_cleanup(log_file)
+
+
+def test_setup_telegram_logging_without_a_log_directory_writes_no_file() -> None:
+    """Without CLAIRE_LOG_DIR the bot writes no log file: no handler and no path."""
+    assert setup_telegram_logging(None) is None
 
 
 def test_setup_telegram_logging_is_idempotent(tmp_path: Path) -> None:
@@ -142,9 +147,9 @@ def test_setup_telegram_logging_scrubs_secrets(tmp_path: Path) -> None:
 @pytest.mark.asyncio
 async def test_on_document_emits_receipt_log_and_captures_inprocess_logs(tmp_path: Path) -> None:
     """on_document writes a User document received line before download/ingest and captures in-process ingest logs in telegram.log."""
-    settings = Settings(telegram_bot_token="12345:fake_token_for_test", db_path=str(tmp_path / "data" / "claire.db"), provider="mock")
+    settings = Settings(telegram_bot_token="12345:fake_token_for_test", db_path=str(tmp_path / "data" / "claire.db"), provider="mock", log_path=str(tmp_path / "log"))
     settings.data_dir.mkdir(parents=True, exist_ok=True)
-    log_file = settings.data_dir / "logs" / "telegram.log"
+    log_file = tmp_path / "log" / "claire" / "telegram.log"
 
     app = build_app(settings)
     on_document_handler = None

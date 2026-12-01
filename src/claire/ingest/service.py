@@ -2199,7 +2199,9 @@ class IngestService:
         losers = [d for d in losers if d and d != keeper]
         if not losers:
             return {"merged": 0, "deleted": 0, "checkpoint": None}
-        ts = _time.strftime("%Y%m%d-%H%M%S")
+        from ..core.timefmt import utc_file_stamp
+
+        ts = utc_file_stamp(_time.time())
         nonce = _time.time_ns() % 1_000_000_000
         dest = (
             self.s.data_dir

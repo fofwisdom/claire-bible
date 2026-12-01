@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import io
 import json
+import re
 import sys
 import tarfile
 import time
@@ -46,6 +47,7 @@ class StubSettings:
     inject_host: str = "127.0.0.1"
     inject_port: int = 8765
     provider: str = "mock"
+    log_dir: Path | None = None
 
     @property
     def effective_provider(self) -> str:
@@ -215,10 +217,17 @@ def test_support_bundle_reports_absent_subsystem_databases(tmp_path: Path):
 
 
 def test_loop_runtime_writes_the_log_and_the_state(tmp_path: Path, monkeypatch):
+    from claire.core.config import get_settings
+
     out = io.StringIO()
     monkeypatch.setattr(sys, "stdout", out)
     monkeypatch.setattr(sys, "stderr", io.StringIO())
-    recorder = loop_runtime.start_loop(tmp_path, "recover", interval=600)
+    monkeypatch.setenv("CLAIRE_LOG_DIR", str(tmp_path / "log"))
+    get_settings.cache_clear()
+    try:
+        recorder = loop_runtime.start_loop(tmp_path, "recover", interval=600)
+    finally:
+        get_settings.cache_clear()
     try:
         print("[recover] 2 tried, 1 recovered", flush=True)
         sys.stdout.write("partial ")
@@ -230,8 +239,9 @@ def test_loop_runtime_writes_the_log_and_the_state(tmp_path: Path, monkeypatch):
             logger.removeHandler(handler)
             handler.close()
     assert "[recover] 2 tried, 1 recovered" in out.getvalue()
-    lines = (tmp_path / "logs" / "recover-loop.log").read_text(encoding="utf-8").splitlines()
-    assert lines[0].endswith("Z [recover] 2 tried, 1 recovered") and lines[1].endswith("Z partial line")
+    lines = (tmp_path / "log" / "claire" / "recover-loop.log").read_text(encoding="utf-8").splitlines()
+    assert re.fullmatch(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z INFO  \[claire\.loop\.recover\] \[recover\] 2 tried, 1 recovered", lines[0])
+    assert lines[1].endswith("Z INFO  [claire.loop.recover] partial line")
     state = json.loads(loop_runtime.loop_state_path(tmp_path, "recover").read_text(encoding="utf-8"))
     assert (state["loop"], state["cycles"], state["last_cycle_ok"], state["last_summary"]) == ("recover", 1, True, {"tried": 2, "recovered": 1})
     read = loop_runtime.read_loop_states(tmp_path, now=time.time())
