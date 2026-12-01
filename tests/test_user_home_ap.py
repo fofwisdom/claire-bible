@@ -283,7 +283,8 @@ def test_e2e_user_home_proposal_b_mobile_tabs_note_compose_and_private_visitor(t
                 def _attach(pg) -> None:
                     pg.on("pageerror", lambda err: page_errors.append(str(err)))
                     pg.on("console", lambda msg: console_errors.append(msg.text) if msg.type == "error" and "Failed to load resource: net::ERR_" not in msg.text else None)
-                    pg.on("requestfailed", lambda req: local_failures.append(f"{req.url}: {req.failure}") if req.url.startswith(base) else None)
+                    # The time zone report of ClaireTime (PATCH /api/me) is sent in the background on each page; a next navigation can cut it, and the next page sends it again.
+                    pg.on("requestfailed", lambda req: local_failures.append(f"{req.url}: {req.failure}") if req.url.startswith(base) and not (req.method == "PATCH" and req.url == f"{base}/api/me") else None)
                     pg.on("response", lambda res: local_failures.append(f"{res.status} {res.url}") if res.url.startswith(base) and res.status >= 500 else None)
 
                 owner_ctx = browser.new_context(viewport={"width": 1280, "height": 900})

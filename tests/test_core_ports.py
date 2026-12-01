@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
+from zoneinfo import ZoneInfo
 
 import pytest
 
@@ -33,7 +34,7 @@ class _FakeDocumentRenderer:
     def render_to_html(self, raw: str, format: str = "adoc") -> str:
         return f"<p>{raw}</p>"
 
-    def document_markdown(self, document: dict[str, Any]) -> str:
+    def document_markdown(self, document: dict[str, Any], *, zone: ZoneInfo | None) -> str:
         return f"# {document.get('title', '')}"
 
     def transform_media_urls_in_html(self, html_content: str, viewer: Any | None = None, *, is_public: bool = True, account_id: int = 1, kb_id: int = 0, visibility_epoch: int = 1, roles: Any | None = None, token_signer: Callable[..., str] | None = None, expires_in: int = 3600) -> str:

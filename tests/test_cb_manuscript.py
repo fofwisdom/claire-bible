@@ -316,8 +316,9 @@ def test_update_moves_the_old_log_files_and_two_runs_give_the_same_result(tmp_pa
         assert cb.main(["update", "--no-fetch"], root=tmp_path) == 0
 
     assert state() == first
-    assert first["env"].count("CB_LOG_DIR=./var/log") == 1
-    assert "TZ=" not in first["env"]
+    env_text = str(first["env"])
+    assert env_text.count("CB_LOG_DIR=./var/log") == 1
+    assert "TZ=" not in env_text
     assert first["old"] == ["telegram.log"]
     assert first["new"] == {
         "claire": "<dir>",

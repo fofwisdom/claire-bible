@@ -195,6 +195,8 @@
       fetch("/api/me", {
         method: "PATCH",
         credentials: "same-origin",
+        // keepalive: a navigation of the page must not cut the report.
+        keepalive: true,
         headers: { "Accept": "application/json", "Content-Type": "application/json" },
         body: JSON.stringify({ time_zone_seen: current })
       }).then(function (res) {

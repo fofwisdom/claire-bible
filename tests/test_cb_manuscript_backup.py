@@ -713,7 +713,7 @@ def test_backup_timestamp_id_format(tmp_path: Path) -> None:
     assert re.fullmatch(r"cb-[0-9]{8}T[0-9]{6}Z", artifact.name)
     manifest = _read_manifest(artifact)
     assert manifest["id"] == artifact.name
-    assert re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{3}Z", manifest["created_at"])
+    assert re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{3}Z", str(manifest["created_at"]))
 
 
 @pytest.mark.parametrize(
@@ -751,8 +751,11 @@ def test_backup_has_the_logs_only_with_the_option_and_restore_puts_them_back(tmp
     without_logs, with_logs = _visible_artifacts(root)
     assert _manifest_components(_read_manifest(without_logs)) == {"data", "plugins"}
     assert _manifest_components(_read_manifest(with_logs)) == {"data", "plugins", "logs"}
-    assert not any(str(entry["path"]).startswith("logs") for entry in _read_manifest(without_logs)["entries"])
-    assert {entry["path"] for entry in _read_manifest(with_logs)["entries"] if entry["type"] == "file" and str(entry["path"]).startswith("logs/")} == {"logs/claire/api.log", "logs/claire/api.log.2026-11-29", "logs/edge/error.log.2026-11-29"}
+    entries_without = _read_manifest(without_logs)["entries"]
+    entries_with = _read_manifest(with_logs)["entries"]
+    assert isinstance(entries_without, list) and isinstance(entries_with, list)
+    assert not any(str(entry["path"]).startswith("logs") for entry in entries_without)
+    assert {entry["path"] for entry in entries_with if entry["type"] == "file" and str(entry["path"]).startswith("logs/")} == {"logs/claire/api.log", "logs/claire/api.log.2026-11-29", "logs/edge/error.log.2026-11-29"}
 
     # After the backup: the current file has new lines, and two dated files are lost.
     (logs / "claire" / "api.log").write_text("api after the backup\n", encoding="utf-8")
