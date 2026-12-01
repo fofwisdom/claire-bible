@@ -135,3 +135,49 @@ def test_bundle_list_of_a_moderator_names_the_shared_knowledge_base(world) -> No
     listing = world.client.get("/api/me/data-bundles", headers=world.ann).json()
     labels = {t["kb_id"]: t["label"] for t in listing["themes"]}
     assert any(b["kb_id"] == world.kb["id"] for b in listing["bundles"]) and labels[world.kb["id"]] == "Cities"
+
+
+def test_the_alias_correction_cases_in_the_bundle_of_a_shared_knowledge_base_keep_only_its_visible_content(world, no_llm, tmp_path: Path) -> None:  # noqa: F811
+    """ALIAS_CORRECTION_DESIGN.md Section 12.1 with the rule of the other review tables: the evidence keeps only the documents of the bundle, and ``other_ids`` and the snapshot keep only its entities."""
+    from claire.store import alias_correction as ac_store
+
+    client, kb_id = world.client, world.kb["id"]
+    visible = _personal_document(world.settings, world.manager, BEN, "Seoul and Busan are cities of Korea. " * 3, url="https://example.org/cities", extraction=EXTRACTION)
+    hidden = _personal_document(world.settings, world.manager, BEN, "Mars is a planet of the solar system. " * 3, extraction=OTHER)
+    first = _contribute(world, world.ben, visible).json()["contribution"]
+    second = _contribute(world, world.ben, hidden).json()["contribution"]
+    assert client.patch(f"{world.base}/contributions/{second['number']}", json={"action": "hide"}, headers=world.ann).status_code == 200
+    conn = dbm.connect(world.settings.db_file)
+    try:
+        by_name = {r["name"]: r["id"] for r in conn.execute("SELECT id, name FROM entities WHERE kb_id=?", (kb_id,))}
+        seoul, busan, mars = by_name["Seoul"], by_name["Busan"], by_name["Mars"]
+        case_id = ac_store.create_case(conn, kb_id=kb_id, entity_id=seoul, alias="Hub", norm_alias="hub", alias_present=True, case_class="shared_alias", other_ids=[busan, mars], detector_version="t1")
+        assert case_id
+        keys = {"other_1": busan, "other_2": mars}
+        snapshot = {"holder": {"name": "Seoul"}, "others": {"other_1": {"name": "Busan"}, "other_2": {"name": "Mars"}}, "other_keys": keys, "fingerprint": {seoul: {"name": "Seoul"}, busan: {"name": "Busan"}, mars: {"name": "Mars"}}}
+        evidence = [
+            {"document_id": first["document"], "title": "Cities", "extracted": {"name": "Seoul"}, "windows": ["Seoul is a Hub."]},
+            {"document_id": second["document"], "title": "HIDDEN TITLE", "extracted": {"name": "Seoul"}, "windows": ["hidden window"]},
+        ]
+        ac_store.set_case_build(conn, case_id, snapshot=snapshot, evidence=evidence, rule_version="r1")
+        # A case whose holder is not in the bundle is not exported.
+        assert ac_store.create_case(conn, kb_id=kb_id, entity_id=mars, alias="Red", norm_alias="red", alias_present=True, case_class="shared_alias", other_ids=[busan], detector_version="t1")
+        conn.commit()
+    finally:
+        conn.close()
+
+    made = client.post(f"{world.base}/support/graph-bundle", json={}, headers=world.ann)
+    assert made.status_code == 200, made.text
+    _manifest, export = _open_bundle(client, made.json()["token"], tmp_path / "bundle")
+    try:
+        rows = export.execute("SELECT entity_id, other_ids, snapshot, evidence FROM review_alias_correction_cases").fetchall()
+        assert [r["entity_id"] for r in rows] == [seoul]
+        row = rows[0]
+        assert json.loads(row["other_ids"]) == [busan]
+        snap = json.loads(row["snapshot"])
+        assert snap["other_keys"] == {"other_1": busan} and set(snap["others"]) == {"other_1"} and set(snap["fingerprint"]) == {seoul, busan}
+        assert [e["document_id"] for e in json.loads(row["evidence"])] == [first["document"]]
+        blob = json.dumps([list(r) for r in rows], ensure_ascii=False)
+        assert mars not in blob and "Mars" not in blob and "HIDDEN TITLE" not in blob and second["document"] not in blob
+    finally:
+        export.close()

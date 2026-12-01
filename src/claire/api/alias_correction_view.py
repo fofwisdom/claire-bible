@@ -90,15 +90,17 @@ def _sum_counts(items: list[dict[str, int]]) -> dict[str, int]:
     return out
 
 
-def kb_counts(conn: sqlite3.Connection, kb_ids: list[int], *, now: float | None = None) -> dict[str, Any]:
-    """The counts of the card "개요" for a set of knowledge bases (one knowledge base, or the summed row of the other accounts): entities, relations, broken references (``heal_graph`` with ``dry_run``), open cases by class, and the automatic corrections of the last 7 days."""
+def kb_counts(conn: sqlite3.Connection, kb_ids: list[int], *, now: float | None = None, broken_by_kb: dict[int, dict[str, int]] | None = None) -> dict[str, Any]:
+    """The counts of the card "개요" for a set of knowledge bases (one knowledge base, or the summed row of the other accounts): entities, relations, broken references (``heal_graph`` with ``dry_run``), open cases by class, and the automatic corrections of the last 7 days. ``broken_by_kb``: the result of ``db.heal_graph_dry_run_many`` for these knowledge bases, when the caller read it once for all rows."""
     ts = time.time() if now is None else float(now)
     if not kb_ids:
         return {"entities": 0, "relations": 0, "broken_references": 0, "open_cases": {c: 0 for c in store.CASE_CLASSES}, "auto_corrections_7d": 0}
     marks = ",".join("?" for _ in kb_ids)
     entities = int(conn.execute(f"SELECT COUNT(*) FROM entities WHERE kb_id IN ({marks})", kb_ids).fetchone()[0])
     relations = int(conn.execute(f"SELECT COUNT(*) FROM relations WHERE kb_id IN ({marks})", kb_ids).fetchone()[0])
-    broken = _sum_counts([dbm.heal_graph(conn, kb_id=k, dry_run=True) for k in kb_ids])
+    if broken_by_kb is None:
+        broken_by_kb = dbm.heal_graph_dry_run_many(conn, kb_ids)
+    broken = _sum_counts([broken_by_kb[k] for k in kb_ids])
     autos = int(conn.execute(
         f"SELECT COUNT(*) FROM alias_correction_actions WHERE kb_id IN ({marks}) AND actor=? AND applied_at>=?",
         (*kb_ids, acs.AUTO_ACTOR, ts - AUTO_WINDOW_SECONDS),

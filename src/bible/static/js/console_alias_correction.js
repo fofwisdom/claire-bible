@@ -359,6 +359,17 @@
     });
     // /admin/graph: a finished sweep loads the list again (console_graph.js sends the event).
     document.addEventListener("claire:alias-correction-changed", function () { self.load(); });
+    // /moderation/kb: the selector of console_kb.js changed the knowledge base of the page.
+    if (this.scope === "shared") {
+      document.addEventListener("claire:alias-correction-kb", function (ev) {
+        var kb = ev.detail && ev.detail.kb ? String(ev.detail.kb) : "";
+        if (!kb || kb === self.kb) return;
+        self.kb = kb;
+        self.current = null;
+        self.message = null;
+        self.load();
+      });
+    }
   };
 
   function init() {

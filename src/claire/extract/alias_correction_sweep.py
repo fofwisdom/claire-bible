@@ -492,8 +492,18 @@ def notify_auto_correction(conn: sqlite3.Connection, case: dict[str, Any]) -> No
 
 
 def sweep_is_running() -> bool:
-    """True while a sweep of this process runs (the lock of ``run_sweep``)."""
+    """True while a sweep of this process runs or is reserved (the lock of ``run_sweep``)."""
     return _SWEEP_LOCK.locked()
+
+
+def reserve_sweep() -> bool:
+    """Take the lock of ``run_sweep`` now, for a sweep that starts later in a thread (``run_sweep(..., reserved=True)`` releases it). False when a sweep of this process runs."""
+    return _SWEEP_LOCK.acquire(blocking=False)
+
+
+def release_reserved_sweep() -> None:
+    """Give back a lock of ``reserve_sweep`` when the sweep does not start."""
+    _SWEEP_LOCK.release()
 
 
 def all_kb_ids(conn: sqlite3.Connection) -> list[int]:
@@ -512,18 +522,19 @@ def run_sweep(
     embedding_for: EmbeddingFor | None = None,
     circuit: Circuit | None = None,
     limiter: RateLimiter | None = None,
+    reserved: bool = False,
 ) -> SweepResult:
     """One sweep (Section 7, Section 12.4). ``kb_ids`` None: all knowledge bases (scope ``all``). ``api_key``: the server Gemini key of the live settings (read by the caller at use time); empty: each case to ask gets ``engine_error:no_key`` without a request. ``limit``: at most this many requests. The settings of ``server_settings`` are read now. Raise ``SweepRunning`` when a sweep of this process runs, ``InvalidAliasCorrectionSetting`` when a stored setting is out of its range.
 
-    The connection must have no open transaction. Each step commits.
+    The connection must have no open transaction. Each step commits. ``reserved``: the caller took the lock with ``reserve_sweep``; this call releases it in each case.
     """
-    if trigger not in store.SWEEP_TRIGGERS:
-        raise ValueError(f"unknown sweep trigger: {trigger!r}")
-    if limit is not None and limit < 0:
-        raise ValueError("limit must be 0 or more")
-    if not _SWEEP_LOCK.acquire(blocking=False):
+    if not reserved and not _SWEEP_LOCK.acquire(blocking=False):
         raise SweepRunning("An alias correction sweep runs now.")
     try:
+        if trigger not in store.SWEEP_TRIGGERS:
+            raise ValueError(f"unknown sweep trigger: {trigger!r}")
+        if limit is not None and limit < 0:
+            raise ValueError("limit must be 0 or more")
         settings = store.read_settings(conn)
         ids = all_kb_ids(conn) if kb_ids is None else [int(k) for k in dict.fromkeys(kb_ids)]
         scope = "all" if kb_ids is None else ",".join(str(k) for k in ids)

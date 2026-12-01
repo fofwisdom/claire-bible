@@ -8,6 +8,9 @@ const { authenticateWithCookie, watchErrors, expectNoRawKeys } = require('./supp
 
 test.use({ serviceWorkers: 'block' });
 
+// An external server (CLAIRE_E2E_BASE_URL) is not started by e2e/serve_api.py: it has no fake engine, thus its sweep would ask Google, and its database is not on this host for the seed.
+test.skip(Boolean(process.env.CLAIRE_E2E_BASE_URL), 'An external server has no fake Gemini Decisions engine (e2e/serve_api.py) and no local database for the seed.');
+
 const REPO_ROOT = path.resolve(__dirname, '..');
 const PYTHON = process.env.CLAIRE_E2E_PYTHON || path.join(REPO_ROOT, '.venv', 'bin', 'python');
 const KB_NUMBER = String((1n << 56n) | 202n);
@@ -94,6 +97,31 @@ test('/admin/graph: thresholds and N, a sweep with a fake engine, apply and roll
   await refs.locator('#admin-graph-ref-check').click();
   await expect(refs.locator('[data-ref-total]')).toHaveAttribute('data-ref-total', '0');
   await expect(page.locator(`#admin-graph-overview [data-graph-broken="${KB_NUMBER}"]`)).toHaveText('0');
+  await expectNoRawKeys(page);
+  expect(errors).toEqual([]);
+});
+
+test('the alias correction panel shows in one tab only: the personal tab of /settings/kb and the settings tab of /moderation/kb/{n}', async ({ page }) => {
+  test.setTimeout(60_000);
+  const errors = watchErrors(page);
+  await authenticateWithCookie(page, TOKEN, '/settings/kb');
+  const personal = page.locator('#settings-kb-alias-host');
+  await expect(page.locator('#settings-kb-tabs [role="tabpanel"][data-tabpanel="personal"] #settings-kb-alias-host')).toHaveCount(1);
+  await expect(personal.locator('[data-ac-list="personal"]')).toBeVisible();
+  await page.locator('#settings-kb-tabs [role="tab"][data-tab="subs"]').click();
+  await expect(personal).toBeHidden();
+  await page.locator('#settings-kb-tabs [role="tab"][data-tab="personal"]').click();
+  await expect(personal.locator('[data-ac-list="personal"]')).toBeVisible();
+
+  await page.goto(`/moderation/kb/${KB_NUMBER}`, { waitUntil: 'domcontentloaded' });
+  const shared = page.locator('#settings-kb-manage-alias-host');
+  await expect(page.locator('#kb-manage-tabs [role="tabpanel"][data-tabpanel="settings"] #settings-kb-manage-alias-host')).toHaveCount(1);
+  await expect(shared).toBeHidden();
+  await page.locator('#kb-manage-tabs [role="tab"][data-tab="settings"]').click();
+  await expect(page.locator('#kb-bundle-card')).toBeVisible();
+  await expect(shared.locator('[data-ac-list="shared"]')).toBeVisible();
+  await page.locator('#kb-manage-tabs [role="tab"][data-tab="queue"]').click();
+  await expect(shared).toBeHidden();
   await expectNoRawKeys(page);
   expect(errors).toEqual([]);
 });

@@ -7150,8 +7150,37 @@ def _heal_sources(text: Any) -> list[Any]:
         return []
 
 
-def _heal_graph_counts(conn: sqlite3.Connection, kb_id: int | None, doc_ids: set[Any]) -> dict[str, int]:
-    """The counts that ``heal_graph`` gives for a scope with documents, read only (``dry_run``). Each step follows the order of the run: entity sources, entity removal, relation sources, relation removal, embedding removal, search index."""
+def _heal_graph_empty_counts(conn: sqlite3.Connection, kb_id: int | None) -> dict[str, int]:
+    """The counts that ``heal_graph`` gives for a scope without documents: the whole graph of the scope goes."""
+    where = " WHERE kb_id = ?" if kb_id is not None else ""
+    params: tuple[Any, ...] = (kb_id,) if kb_id is not None else ()
+    return {
+        "dangling_relations_removed": conn.execute("SELECT COUNT(*) FROM relations" + where, params).fetchone()[0],
+        "stale_entity_sources_cleaned": 0,
+        "stale_relation_sources_cleaned": 0,
+        "ghost_entities_pruned": conn.execute("SELECT COUNT(*) FROM entities" + where, params).fetchone()[0],
+        "orphan_embeddings_removed": conn.execute("SELECT COUNT(*) FROM embeddings" + where, params).fetchone()[0],
+        "fts_reindexed": 0,
+    }
+
+
+def heal_graph_dry_run_many(conn: sqlite3.Connection, kb_ids: list[int]) -> dict[int, dict[str, int]]:
+    """``heal_graph(conn, kb_id=k, dry_run=True)`` for each knowledge base of ``kb_ids``, with one read of the document IDs and one read of the entity IDs for all of them (the overview of the graph maintenance). Each result is equal to the result of ``heal_graph`` with ``dry_run``."""
+    if not kb_ids:
+        return {}
+    docs_by_kb: dict[int, set[Any]] = {}
+    for r in conn.execute("SELECT id, kb_id FROM documents").fetchall():
+        docs_by_kb.setdefault(r[1], set()).add(r[0])
+    all_entity_ids = {str(r[0]) for r in conn.execute("SELECT id FROM entities").fetchall()}
+    out: dict[int, dict[str, int]] = {}
+    for kb_id in dict.fromkeys(kb_ids):
+        doc_ids = docs_by_kb.get(kb_id, set())
+        out[kb_id] = _heal_graph_counts(conn, kb_id, doc_ids, all_entity_ids) if doc_ids else _heal_graph_empty_counts(conn, kb_id)
+    return out
+
+
+def _heal_graph_counts(conn: sqlite3.Connection, kb_id: int | None, doc_ids: set[Any], all_entity_ids: set[str] | None = None) -> dict[str, int]:
+    """The counts that ``heal_graph`` gives for a scope with documents, read only (``dry_run``). Each step follows the order of the run: entity sources, entity removal, relation sources, relation removal, embedding removal, search index. ``all_entity_ids``: the IDs of all entities when the caller read them already."""
     import json as _json
 
     where = " WHERE kb_id = ?" if kb_id is not None else ""
@@ -7169,7 +7198,9 @@ def _heal_graph_counts(conn: sqlite3.Connection, kb_id: int | None, doc_ids: set
         scope_ids.append(r["id"])
     counts["ghost_entities_pruned"] = len([i for i in scope_ids if i in ghost_ids])
     # The entity ID is the primary key of the table: the run deletes exactly the rows of these IDs.
-    remaining = {str(r[0]) for r in conn.execute("SELECT id FROM entities").fetchall()} - ghost_ids
+    if all_entity_ids is None:
+        all_entity_ids = {str(r[0]) for r in conn.execute("SELECT id FROM entities").fetchall()}
+    remaining = all_entity_ids - ghost_ids
     for r in conn.execute("SELECT source_id, target_id, sources FROM relations" + where, params).fetchall():
         srcs = _heal_sources(r["sources"])
         valid = [s for s in srcs if s in doc_ids]
@@ -7221,20 +7252,9 @@ def heal_graph(
 
     # 0. 문서가 0건인 경우: 온톨로지 성립 근거가 전무하므로 지식 그래프 전량 소각
     if not doc_ids:
-        ent_q = "SELECT COUNT(*) FROM entities"
-        rel_q = "SELECT COUNT(*) FROM relations"
-        emb_q = "SELECT COUNT(*) FROM embeddings"
-        cnt_p = (kb_id,) if kb_id is not None else ()
-        where_th = " WHERE kb_id = ?" if kb_id is not None else ""
-        ent_count = conn.execute(ent_q + where_th, cnt_p).fetchone()[0]
-        rel_count = conn.execute(rel_q + where_th, cnt_p).fetchone()[0]
-        emb_count = conn.execute(emb_q + where_th, cnt_p).fetchone()[0]
+        healed = _heal_graph_empty_counts(conn, kb_id)
         if not dry_run:
             reset_graph(conn, kb_id=kb_id)
-        healed["ghost_entities_pruned"] = ent_count
-        healed["dangling_relations_removed"] = rel_count
-        healed["orphan_embeddings_removed"] = emb_count
-        healed["fts_reindexed"] = 0
         return healed
 
     if dry_run:

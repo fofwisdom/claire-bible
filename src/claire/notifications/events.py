@@ -205,7 +205,7 @@ def mutual_accepted(db_file: Path | str, *, accepter_account_id: int, requester_
 
 @_event
 def alias_correction_auto(db_file: Path | str, *, kb_id: int, case_id: int) -> None:
-    """An automatic correction of the alias correction (ALIAS_CORRECTION_DESIGN.md Section 10.2) changed the knowledge base. The editors get it: the owner of a personal knowledge base, the moderators (and the server administrator) of a shared knowledge base. The entry address opens the case: ``/settings/kb?case=<id>`` or ``/moderation/kb/{n}?case=<id>``."""
+    """An automatic correction of the alias correction (ALIAS_CORRECTION_DESIGN.md Section 10.2) changed the knowledge base. The editors get it: the owner of a personal knowledge base, the moderators (and the server administrator) of a shared knowledge base. The entry address opens the tab of the alias correction panel and the case: ``/settings/kb?tab=personal&case=<id>`` or ``/moderation/kb/{n}?tab=settings&case=<id>``."""
     conn = _open(db_file)
     try:
         label, number = _kb(conn, kb_id)
@@ -213,7 +213,7 @@ def alias_correction_auto(db_file: Path | str, *, kb_id: int, case_id: int) -> N
         recipients = [owner] if owner is not None else kb_people_managers(conn, kb_id)
     finally:
         conn.close()
-    target = f"/settings/kb?case={int(case_id)}" if owner is not None else f"/moderation/kb/{number}?case={int(case_id)}"
+    target = f"/settings/kb?tab=personal&case={int(case_id)}" if owner is not None else f"/moderation/kb/{number}?tab=settings&case={int(case_id)}"
     emit(db_file, kind="alias_correction_auto", account_ids=recipients, target=target, params={"kb": label}, group=f"kb:{kb_id}")
 
 

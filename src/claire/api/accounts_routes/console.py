@@ -894,8 +894,10 @@ ALIAS_CORRECTION_SCRIPT = '<script src="/static/js/console_alias_correction.js" 
 
 
 def _alias_correction_host(host_id: str, scope: str) -> str:
-    """The host of the alias correction panel. ``scope``: ``personal`` (the personal knowledge base of the account) or ``shared`` (the knowledge base of the review page). The panel hides the host when the account has no capability ``maintain`` there."""
-    return console_host(host_id, loading_text=t("console.common.loading"), attrs={"data-console-host": "alias-correction", "data-ac-scope": scope, "aria-label": t("console.ac.card_title")})
+    """The host of the alias correction panel. ``scope``: ``personal`` (the personal knowledge base of the account) or ``shared`` (the knowledge base of the review page). The panel hides the host when the account has no capability ``maintain`` there.
+
+    The host starts in a hidden park: ``console_kb.js`` moves it into one tab (the tab of the personal knowledge base of ``/settings/kb``, the settings tab of ``/moderation/kb/{n}``, design Section 11.1) and back to the park before each new draw of the tabs."""
+    return f'<div data-ac-park="{escape(host_id)}" hidden>' + console_host(host_id, loading_text=t("console.common.loading"), attrs={"data-console-host": "alias-correction", "data-ac-scope": scope, "aria-label": t("console.ac.card_title")}) + "</div>"
 
 
 def _settings_format_bytes(value: int) -> str:

@@ -41,6 +41,21 @@
   // The contributor withdraws a contribution while it is not approved and not closed (design Section 9.4; DELETE /kb/{number}/contributions/{contribution}).
   function canWithdraw(c) { return !!c && !c.approved && c.state !== "rejected" && c.state !== "removed"; }
 
+  // The alias correction panel (console_alias_correction.js, ALIAS_CORRECTION_DESIGN.md Sections 11.1 and 11.4) shows in one tab only. The server renders its host in a hidden park ([data-ac-park]). Each draw of the tabs moves that node, with its state, into the slot of its tab; before a new draw the node goes back to the park.
+  var ALIAS_PERSONAL = "settings-kb-alias-host";
+  var ALIAS_SHARED = "settings-kb-manage-alias-host";
+  function aliasSlot(hostId) { return '<div data-ac-slot="' + esc(hostId) + '"></div>'; }
+  function parkAliasPanel(hostId) {
+    var panel = document.getElementById(hostId);
+    var park = document.querySelector('[data-ac-park="' + hostId + '"]');
+    if (panel && park && panel.parentNode !== park) park.appendChild(panel);
+  }
+  function placeAliasPanel(scope, hostId) {
+    var panel = document.getElementById(hostId);
+    var slot = scope.querySelector('[data-ac-slot="' + hostId + '"]');
+    if (panel && slot) slot.appendChild(panel);
+  }
+
   function renderSettingsKb(host, bs) {
     // ?tab=<id> selects the first tab (the entry address of a notification, docs/design/PWA_NOTIFICATION_DESIGN.md PN4 rule 5).
     var activeTab = tabFromQuery(["personal", "subs", "rule", "rep", "mem"], "personal");
@@ -129,6 +144,8 @@
       h += "</section>";
       return h;
     }
+
+    function buildPersonalTabWithAlias(loadError) { return buildPersonalTab(loadError) + aliasSlot(ALIAS_PERSONAL); }
 
     function buildSubsTab() {
       var rows = [];
@@ -355,12 +372,13 @@
     }
 
     function draw(loadError) {
+      parkAliasPanel(ALIAS_PERSONAL);
       host.innerHTML = ui().renderTabs({
         id: "settings-kb-tabs",
         ariaLabel: t("console.js.kb.title"),
         active: activeTab,
         tabs: [
-          { id: "personal", label: t("console.js.kb.tab_personal"), icon: "folder", html: buildPersonalTab(loadError) },
+          { id: "personal", label: t("console.js.kb.tab_personal"), icon: "folder", html: buildPersonalTabWithAlias(loadError) },
           { id: "subs", label: t("console.js.kb.tab_subs"), icon: "merge", html: buildSubsTab() },
           { id: "rule", label: t("console.js.kb.tab_rule"), icon: "bolt", html: buildRuleTab() },
           { id: "rep", label: t("console.js.kb.tab_rep"), icon: "chart", html: buildRepTab() },
@@ -368,6 +386,7 @@
         ]
       });
       ui().enhance(host);
+      placeAliasPanel(host, ALIAS_PERSONAL);
       on("#settings-kb-tabs", "claire:tabchange", function (_el, ev) { activeTab = ev.detail.tab; });
 
       on("#kb-create-btn", "click", function () { dlgs().openCreateKbDialog({ onCreated: function () { loadAll(); } }); });
@@ -478,6 +497,7 @@
     function canReview(k) { return isAdmin || k.role === "moderator" || k.role === "collaborator"; }
 
     function showNone(res) {
+      parkAliasPanel(ALIAS_SHARED);
       host.innerHTML = '<section class="console-subcard claire-card"><p class="hint claire-hint">' + esc(!res || res.ok ? t("console.js.kb.no_managed_kbs") : ui().errorText(res)) + "</p>" +
         '<div class="console-actions claire-actions"><a class="pref-btn claire-btn" href="/themes">' + esc(t("kb.pub.nav_themes")) + '</a><a class="pref-btn claire-btn sec" href="/settings/kb">' + esc(t("kb.pub.nav_settings")) + "</a></div></section>";
     }
@@ -813,6 +833,8 @@
           '<p class="hint claire-hint">' + esc(t("console.js.kb.bundle_hint")) + "</p>" +
           '<div class="console-actions claire-actions"><button type="button" class="pref-btn claire-btn" id="kb-bundle-btn">' + esc(t("console.js.kb.bundle_make")) + "</button></div>" +
           '<div id="kb-bundle-result" role="status" aria-live="polite"></div></section>';
+        // The alias correction cases of this knowledge base (design Section 11.1): in this tab, with the data bundle.
+        settings += aliasSlot(ALIAS_SHARED);
 
         // Collaborators of other servers (federation design Section 12.2): GET /kb/{number}/remote-collaborators; a grant has a term of 6 months, and Revoke ends it at once. The changes need a recent sign-in.
         people += '<section class="console-subcard claire-card no-split" id="kb-remote-collab-host"><h2>' + ui().icon("globe") + " " + esc(t("console.js.kb.remote_collab_card")) + "</h2>" +
@@ -826,8 +848,12 @@
         tabs.push({ id: "log", label: t("console.js.kb.tab_log"), icon: "doc", html: '<section class="console-subcard claire-card no-split" id="kb-log-host"><p class="hint claire-hint">' + esc(t("kb.ui.loading")) + "</p></section>" });
       }
 
+      parkAliasPanel(ALIAS_SHARED);
       host.innerHTML = head + ui().renderTabs({ id: "kb-manage-tabs", ariaLabel: kb.label || currentNum, active: activeTab, tabs: tabs });
       ui().enhance(host);
+      placeAliasPanel(host, ALIAS_SHARED);
+      // The selector can change the knowledge base of the page: the panel follows it.
+      document.dispatchEvent(new CustomEvent("claire:alias-correction-kb", { detail: { kb: String(currentNum) } }));
       if (view.sources) drawCuration();
       drawLog();
       drawRemoteGrants();

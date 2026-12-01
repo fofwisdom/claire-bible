@@ -612,7 +612,7 @@ FTS5 전문 검색과 벡터 임베딩 코사인 유사도를 결합한 하이�
 
 ### 3.6 중복 정리 및 정규화 (Dedup & Canon)
 
-* `claire dedup-scan [--threshold 0.85] [--min-len 200]`: MinHash LSH 기반으로 내용이 유사한 근사 중복(Near-duplicate) 문서 클러스터 탐지 및 보고 (비파괴 진단).
+* `claire dedup-scan [--threshold 0.85] [--min-len 200] [-t <theme>]`: MinHash LSH 기반으로 내용이 유사한 근사 중복(Near-duplicate) 문서 클러스터 탐지 및 보고 (비파괴 진단). 한 지식 베이스의 문서만 비교한다 (`-t`가 없으면 설정의 지식 베이스). `dedup-merge`와 웹 `/dedup/scan`도 같다.
 * `claire dedup-merge [--threshold 0.85] [--apply] [--yes]`: 탐지된 중복 문서를 대표 문서(Keeper)로 병합하고 지식그래프 엣지 통합 (기본: dry-run, 실행: `--apply`).
 * `claire recanonicalize [--apply] [--dry-run]`: URL 정규화 규칙(ArXiv 버전 번호 통일 등)을 기존 문서에 재계산하여 일괄 갱신 (기본: dry-run, 실행: `--apply`).
 

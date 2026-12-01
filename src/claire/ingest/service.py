@@ -2131,7 +2131,9 @@ class IngestService:
     def dedup_scan(self, *, threshold: float = 0.90, min_len: int = 500) -> dict:
         """[진단·비파괴] 기존 문서 중 근사 중복 클러스터를 보고만 한다(병합 안 함).
 
-        먼저 minhash 를 백필한 뒤, 임계 이상으로 묶이는 문서쌍을 모아 클러스터로 반환. 실제 정리(엔티티 sources 재배치 + 중복 문서 삭제)는 파괴적이라 별도 결정/명령으로 남긴다. 반환: {documents, clusters:[{ids, urls, score}...]}."""
+        먼저 minhash 를 백필한 뒤, 임계 이상으로 묶이는 문서쌍을 모아 클러스터로 반환. 실제 정리(엔티티 sources 재배치 + 중복 문서 삭제)는 파괴적이라 별도 결정/명령으로 남긴다. 반환: {documents, clusters:[{ids, urls, score}...]}.
+
+        The candidates are the documents of this knowledge base (``self.kb_id``) only: a document of another knowledge base never joins two documents of this one into a cluster, and ``documents`` counts this knowledge base."""
         import json as _json
 
         from .normalize import minhash_estimate
@@ -2143,7 +2145,7 @@ class IngestService:
             rows = conn.execute(
                 "SELECT id, canonical_url, title, length(raw_text) ln, minhash "
                 "FROM documents WHERE minhash IS NOT NULL AND partial=0 "
-                "AND length(raw_text) >= ? ORDER BY fetched_at", (min_len,)
+                "AND length(raw_text) >= ? AND kb_id = ? ORDER BY fetched_at", (min_len, self.kb_id)
             ).fetchall()
             sigs = []
             for r in rows:

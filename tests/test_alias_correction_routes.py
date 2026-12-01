@@ -257,9 +257,55 @@ def test_the_sweep_runs_in_the_background_and_gives_409_while_it_runs(env: Any, 
         assert started.status_code == 202 and started.json() == {"started": True, "kb": SHARED_NUMBER, "no_key": False}
         rep = _wait_for_sweep(client, env.admin, 0)
         assert rep["last_sweep"]["trigger"] == "admin" and rep["last_sweep"]["requests"] == 1 and len(calls) == 1
+        # The scope of the last sweep has the public number and the label, not the internal ID.
+        assert rep["last_sweep"]["kb_scope"] == SHARED_NUMBER and rep["last_sweep"]["scope"] == {"all": False, "knowledge_bases": [{"kb": SHARED_NUMBER, "label": "Shared Research"}], "other_personal": 0}
         case = _case_of(env, SHARED_KB, env.shared[0].id)
         assert (case["status"], case["proposal"]) == ("proposed", "move")
+        # A stored setting out of its range: the request gets 409 and no sweep starts.
+        conn = _conn(env)
+        try:
+            conn.execute("INSERT INTO server_settings (key, value, updated_at, updated_by) VALUES (?, '0', 1, 1) ON CONFLICT(key) DO UPDATE SET value='0'", (store.SETTINGS_PREFIX + "required_streak.move",))
+            conn.commit()
+        finally:
+            conn.close()
+        bad = client.post("/api/admin/alias-correction/sweep", headers=env.admin, json={"kb": "all"})
+        assert (bad.status_code, bad.json()["error"]) == (409, "invalid_stored_setting")
+        assert acs.sweep_is_running() is False
+        assert client.get("/api/admin/alias-correction/report", headers=env.admin).status_code == 409
     assert graph_maintenance.AUDIT_SWEEP in _audit_actions(env)
+
+
+def test_the_sweep_request_takes_the_lock_and_the_thread_releases_it(env: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The lock is taken in the request: a second request before the thread runs gets 409, and a failure of the thread releases the lock."""
+    import threading
+
+    gate = threading.Event()
+    done = threading.Event()
+    real_worker = graph_maintenance._sweep_worker
+
+    def held_worker(*args: Any) -> None:
+        gate.wait(10)
+        try:
+            real_worker(*args)
+        finally:
+            done.set()
+
+    def no_database(*_a: Any, **_kw: Any) -> Any:
+        raise sqlite3.OperationalError("unable to open")
+
+    monkeypatch.setattr(graph_maintenance, "sweep_engine", lambda settings: ("", None))
+    monkeypatch.setattr(graph_maintenance, "_sweep_worker", held_worker)
+    with env.client as client:
+        first = client.post("/api/admin/alias-correction/sweep", headers=env.admin, json={"kb": SHARED_NUMBER})
+        assert first.status_code == 202 and first.json()["no_key"] is True
+        assert client.get("/api/admin/alias-correction/report", headers=env.admin).json()["running"] is True
+        second = client.post("/api/admin/alias-correction/sweep", headers=env.admin, json={"kb": SHARED_NUMBER})
+        assert (second.status_code, second.json()["error"]) == (409, "sweep_running")
+        # The thread cannot open the database: it releases the lock.
+        monkeypatch.setattr(graph_maintenance.dbm, "connect_existing", no_database)
+        gate.set()
+        assert done.wait(10)
+        assert acs.sweep_is_running() is False
 
 
 def test_verdict_rollback_and_confirm_through_http(env: Any) -> None:
@@ -350,6 +396,18 @@ def test_heal_graph_dry_run_changes_nothing_and_gives_the_counts_of_the_run(tmp_
     # A second run finds nothing more to remove.
     again = dbm.heal_graph(conn, kb_id=kb_id, dry_run=True)
     assert sum(v for k, v in again.items() if k != "fts_reindexed") == 0
+    conn.close()
+
+
+def test_the_dry_run_of_many_knowledge_bases_reads_once_and_gives_the_counts_of_each_dry_run(tmp_path: Path) -> None:
+    conn = dbm.connect(tmp_path / "claire.db")
+    dbm.init_db(conn)
+    _kb(conn, SHARED_KB, (1 << 56) | 11, "Shared", account_id=None, personal=False, public=True)
+    _graph_fixture(conn)
+    kb_ids = [SHARED_KB, 12, 0, 99]
+    many = dbm.heal_graph_dry_run_many(conn, kb_ids)
+    assert many == {k: dbm.heal_graph(conn, kb_id=k, dry_run=True) for k in kb_ids}
+    assert many[SHARED_KB]["ghost_entities_pruned"] == 1 and many[12]["ghost_entities_pruned"] == 1
     conn.close()
 
 

@@ -800,7 +800,7 @@ def export_review_evidence(
         embeddings, pairs = pairs_result, pairs_result
     judge_calls = _guarded("judge_calls", _export_judge_calls, data_dir, export_conn, document_ids)
     pair_review_meta = _guarded("pair_review", _export_pair_review, source_conn, export_conn, document_ids)
-    alias_correction_meta = _guarded("alias_correction", _export_alias_correction, source_conn, export_conn, entity_ids)
+    alias_correction_meta = _guarded("alias_correction", _export_alias_correction, source_conn, export_conn, entity_ids, document_ids)
 
     shadow = decisions.pop("shadow", None) or {"status": decisions.get("status", "missing")}
     meta = {
@@ -881,8 +881,8 @@ _AC_QUERY_COLUMNS = ("id", "case_id", "sweep_id", "engine", "model", "status", "
 _AC_ACTION_COLUMNS = ("id", "case_id", "kb_id", "action", "entity_id", "target_entity_id", "alias", '"before"', '"after"', "actor", "applied_at", "rolled_back_at", "rolled_back_by")
 
 
-def _evidence_without_text(text: Any) -> str | None:
-    """The evidence of a case without the text windows: the bundle has no raw text of a document. Each document keeps its ID, its title, the extracted entity, and the count of its windows."""
+def _evidence_without_text(text: Any, document_ids: set[str]) -> str | None:
+    """The evidence of a case without the text windows: the bundle has no raw text of a document. Each document keeps its ID, its title, the extracted entity, and the count of its windows. A document that is not in the bundle (for a shared knowledge base: not visible) is not in the evidence."""
     if text is None:
         return None
     try:
@@ -893,24 +893,62 @@ def _evidence_without_text(text: Any) -> str | None:
         return None
     out = [
         {"document_id": e.get("document_id"), "title": e.get("title"), "extracted": e.get("extracted"), "windows": len(e.get("windows") or [])}
-        for e in items if isinstance(e, dict)
+        for e in items if isinstance(e, dict) and str(e.get("document_id")) in document_ids
     ]
     return json.dumps(out, ensure_ascii=False, sort_keys=True)
+
+
+def _other_ids_in_bundle(text: Any, entity_ids: set[str]) -> str | None:
+    """The other entities (Y) of a case that are in the bundle."""
+    try:
+        items = json.loads(text) if text is not None else None
+    except (TypeError, ValueError):
+        return None
+    if not isinstance(items, list):
+        return None
+    return json.dumps([e for e in items if str(e) in entity_ids], ensure_ascii=False)
+
+
+def _snapshot_in_bundle(text: Any, entity_ids: set[str]) -> str | None:
+    """The snapshot of a case without the other entities (Y) that are not in the bundle: their entries in ``others``, ``other_keys``, and ``fingerprint`` go."""
+    try:
+        snapshot = json.loads(text) if text is not None else None
+    except (TypeError, ValueError):
+        return None
+    if not isinstance(snapshot, dict):
+        return None
+    keys = snapshot.get("other_keys")
+    if isinstance(keys, dict):
+        gone = {k for k, eid in keys.items() if str(eid) not in entity_ids}
+        snapshot["other_keys"] = {k: eid for k, eid in keys.items() if k not in gone}
+        if isinstance(snapshot.get("others"), dict):
+            snapshot["others"] = {k: v for k, v in snapshot["others"].items() if k not in gone}
+    elif isinstance(snapshot.get("others"), dict):
+        # Without the key map, no entry of ``others`` can be checked.
+        snapshot["others"] = {}
+    if isinstance(snapshot.get("fingerprint"), dict):
+        snapshot["fingerprint"] = {eid: v for eid, v in snapshot["fingerprint"].items() if str(eid) in entity_ids}
+    return json.dumps(snapshot, ensure_ascii=False, sort_keys=True)
 
 
 def _export_alias_correction(
     source_conn: sqlite3.Connection,
     export_conn: sqlite3.Connection,
     entity_ids: set[str],
+    document_ids: set[str],
 ) -> dict[str, Any]:
-    """The cases of the alias correction whose holder entity is in the bundle (ALIAS_CORRECTION_DESIGN.md Section 12.1), with their queries, their actions, and their verdicts without account and note. An account in an actor becomes ``contributor:<n>``, with the numbers of the verdicts."""
+    """The cases of the alias correction whose holder entity is in the bundle (ALIAS_CORRECTION_DESIGN.md Section 12.1), with their queries, their actions, and their verdicts without account and note. An account in an actor becomes ``contributor:<n>``, with the numbers of the verdicts.
+
+    The rule of the other review tables applies: the evidence keeps only the documents of the bundle, and ``other_ids`` and the snapshot keep only the entities of the bundle (for a shared knowledge base, ``graph_bundle._shared_kb_scope`` gives the visible content)."""
     tables = {r[0] for r in source_conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
     if "alias_correction_cases" not in tables:
         return {"status": "missing"}
     case_cols = ", ".join(_AC_CASE_COLUMNS)
     cases = [list(r) for r in source_conn.execute(f"SELECT {case_cols} FROM alias_correction_cases ORDER BY id") if r[2] in entity_ids]
     for row in cases:
-        row[9] = _evidence_without_text(row[9])
+        row[7] = _other_ids_in_bundle(row[7], entity_ids)
+        row[8] = _snapshot_in_bundle(row[8], entity_ids)
+        row[9] = _evidence_without_text(row[9], document_ids)
     case_ids = [int(r[0]) for r in cases]
     marks = ",".join("?" for _ in case_ids)
     queries: list[tuple[Any, ...]] = []

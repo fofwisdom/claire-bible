@@ -4,8 +4,8 @@
 - ``GET /api/admin/graph/references?kb=<number>|all``: the counts of the broken reference cleanup without a change (``heal_graph`` with ``dry_run``).
 - ``POST /api/admin/graph/references/cleanup`` with ``{"kb": <number> | "all"}``: the broken reference cleanup; ``admin_audit`` ``graph_reference_cleanup``.
 - ``GET``, ``PUT /api/admin/alias-correction/settings``: the settings of Section 11.3; ``admin_audit`` ``alias_correction_settings``.
-- ``POST /api/admin/alias-correction/sweep`` with ``{"kb": <number> | "all"}``: a sweep in a thread of this process; 409 while a sweep of this process runs; ``admin_audit`` ``alias_correction_sweep``.
-- ``GET /api/admin/alias-correction/report``: Section 10.3, and the state of the sweep.
+- ``POST /api/admin/alias-correction/sweep`` with ``{"kb": <number> | "all"}``: a sweep in a thread of this process; the request takes the lock of the sweep, thus 409 ``sweep_running`` while a sweep of this process runs, and 409 ``invalid_stored_setting`` when a stored setting is out of its range; ``admin_audit`` ``alias_correction_sweep``.
+- ``GET /api/admin/alias-correction/report``: Section 10.3, and the state of the sweep. The scope of the last sweep has public numbers, not internal IDs.
 - ``GET /api/admin/alias-correction/cases``: the cases of the knowledge bases where the administrator has ``maintain``.
 
 Each caller that is not the server administrator gets 404. The content of a personal knowledge base of another account never goes out: one summed row of counts only (Section 11.1). ``api.security.ROUTE_POLICY`` has the access rules.
@@ -53,9 +53,8 @@ CASES_LIMIT_MAX: Final = 200
 _NO_STORE: Final = {"Cache-Control": "no-store"}
 
 
-def sweep_engine(ctx: AccountsContext) -> tuple[str, CreateFn | None]:
-    """The engine of a sweep from the console: the server Gemini key of the live settings (read at use time, design D7), and no create function (the sweep makes the client of the key). Only the start script of the E2E server replaces this function (e2e/serve_api.py)."""
-    settings = _current_settings(ctx)
+def sweep_engine(settings: Any) -> tuple[str, CreateFn | None]:
+    """The engine of a sweep from the console: the server Gemini key of ``settings`` (the live settings that the request read off the event loop, design D7), and no create function (the sweep makes the client of the key). Only the start script of the E2E server replaces this function (e2e/serve_api.py)."""
     return str(getattr(settings, "gemini_api_key", "") or ""), None
 
 
@@ -97,19 +96,34 @@ def _kb_scope(conn: Any, raw: Any, admin_account_id: int) -> tuple[str, view.KbR
 
 
 def _sweep_worker(ctx: AccountsContext, kb_ids: list[int] | None, api_key: str, create: CreateFn | None, settings: Any) -> None:
-    conn = dbm.connect_existing(ctx.db_file)
+    """The thread of a sweep from the console. The request took the lock (``acs.reserve_sweep``); ``run_sweep`` releases it, or this function when the database does not open."""
+    try:
+        conn = dbm.connect_existing(ctx.db_file)
+    except Exception:  # noqa: BLE001 - a thread of the api process; the log has the cause
+        acs.release_reserved_sweep()
+        log.exception("alias correction: the sweep from the console did not open the database")
+        return
     try:
         acs.run_sweep(
             conn, trigger="admin", kb_ids=kb_ids, api_key=api_key, create=create,
             data_dir=getattr(settings, "data_dir", None) or ctx.data_dir,
             embedding_for=(lambda kb_id: ac.embedding_tools(settings, conn, kb_id)) if settings is not None else None,
+            reserved=True,
         )
-    except acs.SweepRunning:
-        log.info("alias correction: a sweep from the console did not start, because a sweep runs now")
     except Exception:  # noqa: BLE001 - a thread of the api process; the log has the cause
         log.exception("alias correction: the sweep from the console failed")
     finally:
         conn.close()
+
+
+def _scope_view(conn: Any, kb_scope: Any, admin_account_id: int) -> dict[str, Any]:
+    """The scope of a sweep row for the console: ``all``, or the public number and the label of each knowledge base with content for the administrator, and a count of the other personal knowledge bases. The internal IDs of ``kb_scope`` never go out."""
+    if kb_scope == "all":
+        return {"all": True, "knowledge_bases": [], "other_personal": 0}
+    wanted = [int(p) for p in str(kb_scope or "").split(",") if p.strip().isdigit()]
+    visible = {k.id: k for k in view.content_kbs(conn, admin_account_id)}
+    shown = [{"kb": visible[k].number, "label": visible[k].label} for k in wanted if k in visible]
+    return {"all": False, "knowledge_bases": shown, "other_personal": len(wanted) - len(shown)}
 
 
 def routes(ctx: AccountsContext) -> list[Route]:
@@ -125,9 +139,12 @@ def routes(ctx: AccountsContext) -> list[Route]:
         def _build() -> dict[str, Any]:
             conn = open_db(ctx, readonly=True)
             try:
-                rows = [dict(kb.to_dict(), **view.kb_counts(conn, [kb.id])) for kb in view.content_kbs(conn, principal.account_id)]
+                kbs = view.content_kbs(conn, principal.account_id)
                 others = view.other_personal_kb_ids(conn, principal.account_id)
-                return {"knowledge_bases": rows, "other_personal": dict(view.kb_counts(conn, others), knowledge_bases=len(others))}
+                # One read of the document IDs and the entity IDs for all rows (not one scan of all entities for each knowledge base).
+                broken = dbm.heal_graph_dry_run_many(conn, [kb.id for kb in kbs] + others)
+                rows = [dict(kb.to_dict(), **view.kb_counts(conn, [kb.id], broken_by_kb=broken)) for kb in kbs]
+                return {"knowledge_bases": rows, "other_personal": dict(view.kb_counts(conn, others, broken_by_kb=broken), knowledge_bases=len(others))}
             finally:
                 conn.close()
 
@@ -240,33 +257,52 @@ def routes(ctx: AccountsContext) -> list[Route]:
         if not isinstance(body, dict) or set(body) != {"kb"}:
             return json_error(400, "invalid_request", fields=["kb"])
 
-        def _scope() -> tuple[str, view.KbRow | None] | None:
+        def _prepare() -> Response | tuple[tuple[str, view.KbRow | None], Any, str, CreateFn | None]:
+            # Off the event loop: the scope, the stored settings, the live server settings, and the lock. Each error goes to the page here, not to a log of the thread.
             conn = open_db(ctx, readonly=True)
             try:
-                return _kb_scope(conn, body["kb"], principal.account_id)
+                scope = _kb_scope(conn, body["kb"], principal.account_id)
+                if scope is None:
+                    return not_found()
+                try:
+                    ac_store.read_settings(conn)
+                except ac_store.InvalidAliasCorrectionSetting as exc:
+                    return json_error(409, "invalid_stored_setting", detail=str(exc))
             finally:
                 conn.close()
+            settings = _current_settings(ctx)
+            api_key, create = sweep_engine(settings)
+            if not acs.reserve_sweep():
+                return json_error(409, "sweep_running")
+            return scope, settings, api_key, create
 
-        scope = await asyncio.to_thread(_scope)
-        if scope is None:
-            return not_found()
-        if acs.sweep_is_running():
-            return json_error(409, "sweep_running")
-        settings = await asyncio.to_thread(_current_settings, ctx)
-        api_key, create = sweep_engine(ctx)
+        prepared = await asyncio.to_thread(_prepare)
+        if isinstance(prepared, Response):
+            return prepared
+        scope, settings, api_key, create = prepared
         kb_ids = None if scope[1] is None else [scope[1].id]
-        await asyncio.to_thread(_audit, ctx, principal, AUDIT_SWEEP, {"kb": scope[0]})
-        threading.Thread(target=_sweep_worker, args=(ctx, kb_ids, api_key, create, settings), name="alias-correction-sweep", daemon=True).start()
+        try:
+            await asyncio.to_thread(_audit, ctx, principal, AUDIT_SWEEP, {"kb": scope[0]})
+            threading.Thread(target=_sweep_worker, args=(ctx, kb_ids, api_key, create, settings), name="alias-correction-sweep", daemon=True).start()
+        except BaseException:
+            acs.release_reserved_sweep()
+            raise
         return JSONResponse({"started": True, "kb": scope[0], "no_key": not api_key}, status_code=202, headers=_NO_STORE)
 
     async def report(request: Request) -> Response:
-        if _admin(request) is None:
+        principal = _admin(request)
+        if principal is None:
             return not_found()
 
         def _report() -> dict[str, Any]:
             conn = open_db(ctx, readonly=True)
             try:
-                return dict(acs.report(conn), running=acs.sweep_is_running())
+                out = dict(acs.report(conn), running=acs.sweep_is_running())
+                last = out.get("last_sweep")
+                if isinstance(last, dict):
+                    scope = _scope_view(conn, last.get("kb_scope"), principal.account_id)
+                    out["last_sweep"] = dict(last, kb_scope="all" if scope["all"] else ",".join(k["kb"] for k in scope["knowledge_bases"]), scope=scope)
+                return out
             finally:
                 conn.close()
 

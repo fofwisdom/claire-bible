@@ -35,8 +35,8 @@ def fake_create(**kw: Any) -> Any:
     return CreateDecisionResponse(answers=answers, usage={"total_input_tokens": 1200})
 
 
-def fake_sweep_engine(ctx: Any) -> tuple[str, Any]:
-    del ctx
+def fake_sweep_engine(settings: Any) -> tuple[str, Any]:
+    del settings
     return FAKE_KEY, fake_create
 
 

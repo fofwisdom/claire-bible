@@ -6,6 +6,8 @@
 
   var CUI = root.ClaireConsoleUI;
   var POLL_MS = 2000;
+  // The longest wait for one sweep: after it the page stops asking and shows an error.
+  var POLL_LIMIT_MS = 30 * 60 * 1000;
   var CLASSES = ["name_collision", "shared_alias", "version_alias"];
   var ACTION_CLASSES = ["remove", "move"];
   var THRESHOLDS = ["t_same", "t_keep", "t_drop", "t_c"];
@@ -181,6 +183,16 @@
 
   // --- 별칭 교정: state and sweep ------------------------------------------------
 
+  // The scope of a sweep: the server gives public numbers and labels (never internal IDs).
+  function scopeText(last) {
+    var sc = last.scope;
+    if (!sc) return last.kb_scope === "all" ? tr("console.js.admin.graph.kb_all") : "—";
+    if (sc.all) return tr("console.js.admin.graph.kb_all");
+    var parts = (sc.knowledge_bases || []).map(function (k) { return k.label + " (" + k.kb + ")"; });
+    if (sc.other_personal) parts.push(tr("console.js.admin.graph.other_personal", { count: sc.other_personal }));
+    return parts.join(", ") || "—";
+  }
+
   function stateCard() {
     var rep = state.report;
     var kbs = state.overview ? state.overview.knowledge_bases : [];
@@ -194,7 +206,7 @@
         { label: tr("console.js.admin.graph.ac.circuit"), valueHtml: CUI.pill(tr(circuit.open ? "console.js.admin.graph.ac.circuit_open" : "console.js.admin.graph.ac.circuit_closed", { seconds: circuit.open_for_s || 0 }), circuit.open ? "danger" : "ok") }
       ];
       if (last) {
-        rows.push({ label: tr("console.js.admin.graph.ac.last_sweep"), valueHtml: '<span data-ac-last-sweep="' + esc(last.id) + '">#' + esc(last.id) + " · " + esc(tr("console.js.admin.graph.ac.trigger." + last.trigger)) + " · " + esc(last.kb_scope === "all" ? tr("console.js.admin.graph.kb_all") : last.kb_scope) + "</span>" });
+        rows.push({ label: tr("console.js.admin.graph.ac.last_sweep"), valueHtml: '<span data-ac-last-sweep="' + esc(last.id) + '">#' + esc(last.id) + " · " + esc(tr("console.js.admin.graph.ac.trigger." + last.trigger)) + ' · <span data-ac-last-scope>' + esc(scopeText(last)) + "</span></span>" });
         rows.push({ label: tr("console.js.admin.graph.ac.started"), value: when(last.started_at) });
         rows.push({ label: tr("console.js.admin.graph.ac.finished"), value: last.finished_at ? when(last.finished_at) : tr("console.js.admin.graph.ac.not_finished") });
         rows.push({ label: tr("console.js.admin.graph.ac.requests"), value: tr("console.js.admin.graph.ac.requests_value", { requests: num(last.requests), tokens: num(last.input_tokens), errors: num(last.errors), auto: num(last.auto_applied) }) });
@@ -225,22 +237,38 @@
   }
 
   // The sweep runs in a thread of the server: ask for the report until a newer sweep is finished.
+  // The request of the sweep took the lock of the server, thus "not running" without a newer finished sweep means that the thread failed. After POLL_LIMIT_MS the page stops asking.
   function pollSweep(before) {
     if (state.polling) return;
     state.polling = true;
+    var deadline = Date.now() + POLL_LIMIT_MS;
+    function out() { return document.getElementById("admin-graph-ac-sweep-result"); }
     var tick = function () {
       request("GET", "/api/admin/alias-correction/report").then(function (r) {
+        if (!r.ok && r.status) {
+          state.polling = false;
+          show(out(), "error", errorText(r));
+          return;
+        }
         var rep = r.ok ? r.data : null;
         var last = rep && rep.last_sweep;
-        if (rep && !rep.running && last && last.id > before && last.finished_at) {
+        if (rep && !rep.running) {
           state.polling = false;
           state.report = rep;
           renderTop();
-          var out = document.getElementById("admin-graph-ac-sweep-result");
-          show(out, "ok", tr("console.js.admin.graph.ac.sweep_done", { id: last.id, requests: last.requests, auto: last.auto_applied }));
-          document.dispatchEvent(new CustomEvent("claire:alias-correction-changed"));
-          loadOverview();
-          renderBottom();
+          if (last && last.id > before && last.finished_at) {
+            show(out(), "ok", tr("console.js.admin.graph.ac.sweep_done", { id: last.id, requests: last.requests, auto: last.auto_applied }));
+            document.dispatchEvent(new CustomEvent("claire:alias-correction-changed"));
+            loadOverview();
+            renderBottom();
+          } else {
+            show(out(), "error", tr("console.js.admin.graph.ac.sweep_failed"));
+          }
+          return;
+        }
+        if (Date.now() >= deadline) {
+          state.polling = false;
+          show(out(), "error", tr("console.js.admin.graph.ac.sweep_timeout", { minutes: Math.round(POLL_LIMIT_MS / 60000) }));
           return;
         }
         root.setTimeout(tick, POLL_MS);
@@ -425,7 +453,11 @@
         var card = document.getElementById("admin-graph-ac-settings");
         if (card) card.insertAdjacentHTML("beforeend", CUI.notice(esc(errorText(all[1])), "danger"));
       }
-      if (state.report && state.report.running) pollSweep(state.report.last_sweep ? state.report.last_sweep.id - 1 : 0);
+      if (state.report && state.report.running) {
+        // An unfinished last row is the running sweep; else the running sweep has no row yet.
+        var last = state.report.last_sweep;
+        pollSweep(last ? (last.finished_at ? last.id : last.id - 1) : 0);
+      }
     });
   }
 

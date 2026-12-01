@@ -4677,7 +4677,9 @@ def cmd_dedup_scan(args) -> int:
     """
     from .ingest.service import IngestService
 
-    s = get_settings()
+    s, theme = get_effective_settings(args)
+    if theme:
+        print(f"[{theme.icon} Theme: #{theme.id} - {theme.label}]")
     svc = IngestService(s)
     out = svc.dedup_scan(threshold=args.threshold, min_len=args.min_len)
     print(f"Documents examined {out['documents']} · near-duplicate clusters {len(out['clusters'])} "
@@ -6685,6 +6687,7 @@ def build_parser() -> argparse.ArgumentParser:
                      help="estimated Jaccard similarity threshold between 0.0 and 1.0 (default: 0.90)")
     pds.add_argument("--min-len", type=int, default=500, dest="min_len",
                      help="minimum document text length for comparison to avoid false positives (default: 500)")
+    pds.add_argument("-t", "--theme", default=None, help="target theme ID, sequence number, or label (the scan compares the documents of this knowledge base only)")
     pds.set_defaults(func=cmd_dedup_scan)
 
     prc2 = sub.add_parser(
