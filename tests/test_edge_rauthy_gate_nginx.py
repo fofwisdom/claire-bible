@@ -74,6 +74,10 @@ def edge(tmp_path: Path):
     run_dir = tmp_path / "stub"
     run_dir.mkdir()
     run_dir.chmod(0o777)
+    # nginx.conf writes the error log also to /logs/error.log (the edge subdirectory of the log directory).
+    log_dir = tmp_path / "edge-log"
+    log_dir.mkdir()
+    log_dir.chmod(0o777)
     (run_dir / "stub.py").write_text(_STUB, encoding="utf-8")
     suffix = secrets.token_hex(4)
     network = f"cb-edge-gate-{suffix}"
@@ -86,6 +90,7 @@ def edge(tmp_path: Path):
         _docker(
             "run", "-d", "--name", edge_name, "--network", network, "-p", f"127.0.0.1:{port}:8080",
             "-v", f"{run_dir}:/run/stub",
+            "-v", f"{log_dir}:/logs",
             "-v", f"{EDGE_DIR / 'nginx.conf'}:/etc/nginx/nginx.conf:ro",
             "-v", f"{EDGE_DIR / 'claire'}:/etc/nginx/claire:ro",
             "-v", f"{EDGE_DIR / 'templates'}:/etc/nginx/templates:ro",

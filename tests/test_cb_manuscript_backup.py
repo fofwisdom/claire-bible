@@ -99,6 +99,7 @@ def _write_layout(
             "CB_API_PORT=8765",
             f"CB_DATA_DIR={prod_data}",
             f"CB_PLUGINS_DIR={prod_plugins}",
+            "CB_LOG_DIR=./var/log",
             "CLAIRE_DB_PATH=data/claire.db",
             "CLAIRE_INJECT_TOKEN=test-only-" + ("s" * 32),
             "CLAIRE_FQDN=claire.example.com",
@@ -116,6 +117,7 @@ def _write_layout(
             "CB_API_PORT=8766",
             f"CB_DATA_DIR={dev_data}",
             f"CB_PLUGINS_DIR={dev_plugins}",
+            "CB_LOG_DIR=./.dev/var/log",
             "CLAIRE_FQDN=127.0.0.1:8766",
             "CLAIRE_CORS_ALLOWED_ORIGINS=",
             "",
@@ -707,9 +709,90 @@ def test_backup_timestamp_id_format(tmp_path: Path) -> None:
     artifacts = _visible_artifacts(root)
     assert len(artifacts) == 1
     artifact = artifacts[0]
-    assert re.fullmatch(r"cb-[0-9]{8}-[0-9]{6}", artifact.name)
+    # The backup ID is a UTC stamp with the zone mark (TIME_AND_LOG_UNIFICATION_DESIGN.md Section 3.5).
+    assert re.fullmatch(r"cb-[0-9]{8}T[0-9]{6}Z", artifact.name)
     manifest = _read_manifest(artifact)
     assert manifest["id"] == artifact.name
+    assert re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{3}Z", manifest["created_at"])
+
+
+@pytest.mark.parametrize(
+    ("backup_id", "valid"),
+    (
+        ("cb-20261130-220351", True),
+        ("cb-20261130", True),
+        ("cb-20261130T130433Z", True),
+        ("cb-20261130T130433", False),
+        ("cb-20261130-130433Z", False),
+        ("cb-2026113T130433Z", False),
+    ),
+)
+def test_backup_id_accepts_the_old_form_and_the_new_utc_form(backup_id: str, valid: bool) -> None:
+    assert bool(cb.BACKUP_ID_RE.fullmatch(backup_id)) is valid
+
+
+@pytest.mark.parametrize("backup_format", ("directory", "archive"))
+def test_backup_has_the_logs_only_with_the_option_and_restore_puts_them_back(tmp_path: Path, backup_format: str) -> None:
+    root = tmp_path / "project"
+    _write_layout(root, dev=False)
+    _seed_storage(root)
+    logs = root / "var" / "log"
+    for name in ("claire", "fedify", "edge", "rauthy"):
+        (logs / name).mkdir(parents=True, exist_ok=True)
+    (logs / "claire" / "api.log").write_text("api before the backup\n", encoding="utf-8")
+    (logs / "claire" / "api.log.2026-11-29").write_text("api of 2026-11-29\n", encoding="utf-8")
+    (logs / "edge" / "error.log.2026-11-29").write_text("edge of 2026-11-29\n", encoding="utf-8")
+
+    with _docker(DockerHarness()), patch.object(cb, "_backup_id", return_value="cb-20261130T130433Z"):
+        assert cb.main(["backup", "--format", backup_format], root=root) == 0
+    with _docker(DockerHarness()), patch.object(cb, "_backup_id", return_value="cb-20261130T130500Z"):
+        assert cb.main(["backup", "--format", backup_format, "--with-logs"], root=root) == 0
+
+    without_logs, with_logs = _visible_artifacts(root)
+    assert _manifest_components(_read_manifest(without_logs)) == {"data", "plugins"}
+    assert _manifest_components(_read_manifest(with_logs)) == {"data", "plugins", "logs"}
+    assert not any(str(entry["path"]).startswith("logs") for entry in _read_manifest(without_logs)["entries"])
+    assert {entry["path"] for entry in _read_manifest(with_logs)["entries"] if entry["type"] == "file" and str(entry["path"]).startswith("logs/")} == {"logs/claire/api.log", "logs/claire/api.log.2026-11-29", "logs/edge/error.log.2026-11-29"}
+
+    # After the backup: the current file has new lines, and two dated files are lost.
+    (logs / "claire" / "api.log").write_text("api after the backup\n", encoding="utf-8")
+    (logs / "claire" / "api.log.2026-11-29").unlink()
+    (logs / "edge" / "error.log.2026-11-29").unlink()
+    (logs / "claire" / "api.log.2026-11-30").write_text("api of 2026-11-30\n", encoding="utf-8")
+
+    # A backup without logs does not touch the log directory.
+    with _docker(DockerHarness()):
+        assert cb.main(["restore", str(without_logs), "--yes"], root=root) == 0
+    assert not (logs / "claire" / "api.log.2026-11-29").exists()
+
+    with _docker(DockerHarness()):
+        assert cb.main(["restore", str(with_logs), "--yes"], root=root) == 0
+    assert (logs / "claire" / "api.log.2026-11-29").read_text(encoding="utf-8") == "api of 2026-11-29\n"
+    assert (logs / "edge" / "error.log.2026-11-29").read_text(encoding="utf-8") == "edge of 2026-11-29\n"
+    # The current file and the files written after the backup stay.
+    assert (logs / "claire" / "api.log").read_text(encoding="utf-8") == "api after the backup\n"
+    assert (logs / "claire" / "api.log.2026-11-30").read_text(encoding="utf-8") == "api of 2026-11-30\n"
+    assert (root / "data" / "marker.txt").read_text(encoding="utf-8") == "data-original"
+
+
+def test_backup_component_option_does_not_take_logs(tmp_path: Path) -> None:
+    root = tmp_path / "project"
+    _write_layout(root, dev=False)
+    assert cb.main(["backup", "--component", "logs"], root=root) == 2
+
+
+def test_restore_accepts_a_backup_with_the_old_id_form(tmp_path: Path) -> None:
+    root = tmp_path / "project"
+    _write_layout(root, dev=False)
+    _seed_storage(root)
+    with _docker(DockerHarness()), patch.object(cb, "_backup_id", return_value="cb-20261130-220351"):
+        assert cb.main(["backup"], root=root) == 0
+    (root / "data" / "marker.txt").write_text("changed", encoding="utf-8")
+
+    with _docker(DockerHarness()):
+        assert cb.main(["restore", "backups/cb-20261130-220351", "--yes"], root=root) == 0
+
+    assert (root / "data" / "marker.txt").read_text(encoding="utf-8") == "data-original"
 
 
 def test_consecutive_backups_create_distinct_snapshots(tmp_path: Path) -> None:
@@ -722,19 +805,19 @@ def test_consecutive_backups_create_distinct_snapshots(tmp_path: Path) -> None:
     dt1 = datetime(2026, 8, 20, 10, 0, 0, tzinfo=timezone.utc)
     dt2 = datetime(2026, 8, 20, 10, 5, 0, tzinfo=timezone.utc)
 
-    with _docker(DockerHarness()), patch.object(cb, "_local_now", return_value=dt1):
+    with _docker(DockerHarness()), patch.object(cb, "_utc_now", return_value=dt1):
         assert cb.main(["backup"], root=root) == 0
 
     (root / "data" / "marker.txt").write_text("data-updated-v2", encoding="utf-8")
 
-    with _docker(DockerHarness()), patch.object(cb, "_local_now", return_value=dt2):
+    with _docker(DockerHarness()), patch.object(cb, "_utc_now", return_value=dt2):
         assert cb.main(["backup", "--format", "archive"], root=root) == 0
 
     artifacts = _visible_artifacts(root)
     assert len(artifacts) == 2
-    assert artifacts[0].name == "cb-20260820-100000"
+    assert artifacts[0].name == "cb-20260820T100000Z"
     assert artifacts[0].is_dir()
-    assert artifacts[1].name == "cb-20260820-100500.tar.gz"
+    assert artifacts[1].name == "cb-20260820T100500Z.tar.gz"
     assert artifacts[1].is_file()
 
 
@@ -748,11 +831,11 @@ def test_restore_interactive_selection(tmp_path: Path) -> None:
     dt1 = datetime(2026, 8, 20, 10, 0, 0, tzinfo=timezone.utc)
     dt2 = datetime(2026, 8, 20, 10, 5, 0, tzinfo=timezone.utc)
 
-    with _docker(DockerHarness()), patch.object(cb, "_local_now", return_value=dt1):
+    with _docker(DockerHarness()), patch.object(cb, "_utc_now", return_value=dt1):
         assert cb.main(["backup"], root=root) == 0
 
     (root / "data" / "marker.txt").write_text("v2-data", encoding="utf-8")
-    with _docker(DockerHarness()), patch.object(cb, "_local_now", return_value=dt2):
+    with _docker(DockerHarness()), patch.object(cb, "_utc_now", return_value=dt2):
         assert cb.main(["backup"], root=root) == 0
 
     (root / "data" / "marker.txt").write_text("v3-mutated", encoding="utf-8")

@@ -56,10 +56,14 @@ def test_compose_wires_always_on_rauthy_sidecar_for_prod_and_dev():
     assert not prod_rauthy.get("ports")
     assert "env_file" not in prod_rauthy
     mounts = {vol["target"]: vol for vol in prod_rauthy["volumes"]}
-    assert set(mounts) == {"/app/data", "/app/config"}
+    # /app/logs: the rauthy subdirectory of the log directory (TIME_AND_LOG_UNIFICATION_DESIGN.md Section 3.8).
+    assert set(mounts) == {"/app/data", "/app/config", "/app/logs"}
     assert mounts["/app/data"]["bind"]["create_host_path"] is False
     assert mounts["/app/config"]["bind"]["create_host_path"] is False
     assert mounts["/app/config"]["read_only"] is True
+    assert mounts["/app/logs"]["bind"]["create_host_path"] is False
+    assert mounts["/app/logs"]["source"].endswith("/var/log/rauthy")
+    assert prod_rauthy["environment"]["TZ"] == "UTC"
 
     dev_env = {**env, "CB_DEV_ENV_FILE": ".env.dev.example"}
     dev_res = subprocess.run(
@@ -95,6 +99,7 @@ def _write_minimal_runtime_layout(root: Path, *, rauthy: bool = True) -> cb.Runt
         "CB_API_PORT=8766",
         "CB_DATA_DIR=./data",
         "CB_PLUGINS_DIR=./var/plugins",
+        "CB_LOG_DIR=./var/log",
         "CLAIRE_DB_PATH=data/claire.db",
         "CLAIRE_FQDN=127.0.0.1:8766",
         f"CB_RAUTHY={'1' if rauthy else '0'}",
@@ -376,7 +381,7 @@ def test_reconcile_legacy_rauthy_config_inserts_trusted_proxies_and_fixes_scheme
     shutil.copy2(REPO_ROOT / "ops" / "rauthy" / "secrets.toml.template", ops_rauthy / "secrets.toml.template")
     (tmp_path / "docker-compose.yml").write_text("services:\n  api:\n    image: test\n", encoding="utf-8")
     (tmp_path / ".env").write_text(
-        "CLAIRE_ENVIRONMENT=production\nCB_API_BIND=127.0.0.1\nCB_API_PORT=8765\nCLAIRE_FQDN=claire.test\n",
+        "CLAIRE_ENVIRONMENT=production\nCB_API_BIND=127.0.0.1\nCB_API_PORT=8765\nCB_LOG_DIR=./var/log\nCLAIRE_FQDN=claire.test\n",
         encoding="utf-8",
     )
 
@@ -412,7 +417,7 @@ def test_align_host_ownership_chowns_rauthy_files_when_running_as_root(tmp_path:
     shutil.copy2(REPO_ROOT / "ops" / "rauthy" / "secrets.toml.template", ops_rauthy / "secrets.toml.template")
     (tmp_path / "docker-compose.yml").write_text("services:\n  api:\n    image: test\n", encoding="utf-8")
     (tmp_path / ".env").write_text(
-        "CLAIRE_ENVIRONMENT=production\nCB_API_BIND=127.0.0.1\nCB_API_PORT=8765\nCLAIRE_FQDN=claire.test\nCB_UID=1001\nCB_GID=1002\n",
+        "CLAIRE_ENVIRONMENT=production\nCB_API_BIND=127.0.0.1\nCB_API_PORT=8765\nCB_LOG_DIR=./var/log\nCLAIRE_FQDN=claire.test\nCB_UID=1001\nCB_GID=1002\n",
         encoding="utf-8",
     )
 
@@ -439,7 +444,7 @@ def test_auth_cutover_recreates_rauthy_on_reconcile_and_reports_diagnostics_on_f
     shutil.copy2(REPO_ROOT / "ops" / "rauthy" / "secrets.toml.template", ops_rauthy / "secrets.toml.template")
     (tmp_path / "docker-compose.yml").write_text("services:\n  api:\n    image: test\n", encoding="utf-8")
     (tmp_path / ".env").write_text(
-        "CLAIRE_ENVIRONMENT=production\nCB_API_BIND=127.0.0.1\nCB_API_PORT=8765\nCLAIRE_FQDN=claire.test\n",
+        "CLAIRE_ENVIRONMENT=production\nCB_API_BIND=127.0.0.1\nCB_API_PORT=8765\nCB_LOG_DIR=./var/log\nCLAIRE_FQDN=claire.test\n",
         encoding="utf-8",
     )
 
@@ -507,7 +512,7 @@ def test_rauthy_admin_edge_gate_and_hide_admin_button_templates(tmp_path: Path, 
     shutil.copy2(REPO_ROOT / "ops" / "rauthy" / "secrets.toml.template", ops_rauthy / "secrets.toml.template")
     (tmp_path / "docker-compose.yml").write_text("services:\n  api:\n    image: test\n", encoding="utf-8")
     (tmp_path / ".env").write_text(
-        "CLAIRE_ENVIRONMENT=production\nCB_API_BIND=127.0.0.1\nCB_API_PORT=8765\nCLAIRE_FQDN=claire.test\n",
+        "CLAIRE_ENVIRONMENT=production\nCB_API_BIND=127.0.0.1\nCB_API_PORT=8765\nCB_LOG_DIR=./var/log\nCLAIRE_FQDN=claire.test\n",
         encoding="utf-8",
     )
     existing_cfg = tmp_path / "data" / "auth" / "rauthy" / "config.toml"

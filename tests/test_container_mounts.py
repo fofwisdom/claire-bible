@@ -110,6 +110,7 @@ def test_preflight_does_not_check_host_cli_binaries(tmp_path):
     env_content = (
         "CLAIRE_ENVIRONMENT=production\n"
         "CB_API_BIND=127.0.0.1\n"
+        "CB_LOG_DIR=./var/log\n"
         "CLAIRE_FQDN=localhost\n"
         "CLAIRE_PROVIDER=antigravity\n"
         "CLAIRE_AGY_BIN=nonexistent_agy\n"

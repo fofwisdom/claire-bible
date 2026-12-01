@@ -17,6 +17,11 @@ x-claire-dev-service: &claire-dev-service
     - "${CB_PLUGINS_DIR:-./.dev/var/plugins}:/app/var/plugins:ro"
     - "${CB_BIN_DIR:-~/.local/bin}:/host-bin:ro"
     - "${CB_CERTS_DIR:-./certs}:/extra-certs:ro"
+    - type: bind
+      source: "${CB_LOG_DIR:?CB_LOG_DIR is required}"
+      target: /app/logs
+      bind:
+        create_host_path: false
 
 services:
   bot:
@@ -69,6 +74,11 @@ services:
         read_only: true
         bind:
           create_host_path: false
+      - type: bind
+        source: "${CB_LOG_DIR:?CB_LOG_DIR is required}/fedify"
+        target: /logs
+        bind:
+          create_host_path: false
 
   # Development uses direct host ports on api and fedify without the edge service.
   edge:
@@ -89,5 +99,10 @@ services:
         source: "${CB_DATA_DIR:-./.dev/data}/auth/rauthy"
         target: /app/config
         read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: "${CB_LOG_DIR:?CB_LOG_DIR is required}/rauthy"
+        target: /app/logs
         bind:
           create_host_path: false

@@ -57,9 +57,11 @@ def _compose_model(*, dev: bool) -> dict:
 def test_fedify_service_text_has_only_the_permitted_mounts(name):
     block = _fedify_block(name)
     sources = re.findall(r'source:\s*"?([^"\n]+)"?', block)
-    assert len(sources) == 3
-    assert [source.rsplit("}", 1)[-1] for source in sources] == ["/run", "/fedify", "/auth/fedify_service.key"]
-    assert block.count("create_host_path: false") == 3
+    # The fourth mount is the fedify subdirectory of the log directory (TIME_AND_LOG_UNIFICATION_DESIGN.md Section 3.8).
+    assert len(sources) == 4
+    assert [source.rsplit("}", 1)[-1] for source in sources] == ["/run", "/fedify", "/auth/fedify_service.key", "/fedify"]
+    assert sources[3].startswith("${CB_LOG_DIR:?")
+    assert block.count("create_host_path: false") == 4
     assert "read_only: true" in block
     for forbidden in ("claire.db", "/app/data", "/app/vault", "env_file", ".gemini", ".codex", "/host-bin"):
         assert forbidden not in block
@@ -123,19 +125,23 @@ def test_compose_model_mounts_only_socket_directory_database_directory_and_key_f
     model = _compose_model(dev=dev)
     fedify = model["services"]["fedify"]
     data = REPO_ROOT / data_dir
+    log = REPO_ROOT / (".dev/var/log" if dev else "var/log")
 
     mounts = {volume["target"]: volume for volume in fedify["volumes"]}
     assert {target: volume["source"] for target, volume in mounts.items()} == {
         "/data/run": str(data / "run"),
         "/data/fedify": str(data / "fedify"),
         "/data/auth/fedify_service.key": str(data / "auth" / "fedify_service.key"),
+        "/logs": str(log / "fedify"),
     }
     assert all(volume["type"] == "bind" and volume["bind"]["create_host_path"] is False for volume in mounts.values())
     assert mounts["/data/auth/fedify_service.key"]["read_only"] is True
 
     assert fedify["user"] == "1000:1000"
     assert "env_file" not in fedify
-    assert set(fedify["environment"]) == {"TZ", "CLAIRE_FEDIFY_SOCKET", "CLAIRE_FEDIFY_SERVICE_KEY_FILE", "CLAIRE_FEDIFY_DB", "CLAIRE_FEDIFY_HOST", "CLAIRE_FEDIFY_PORT"}
+    assert set(fedify["environment"]) == {"TZ", "CLAIRE_FEDIFY_SOCKET", "CLAIRE_FEDIFY_SERVICE_KEY_FILE", "CLAIRE_FEDIFY_DB", "CLAIRE_FEDIFY_HOST", "CLAIRE_FEDIFY_PORT", "CLAIRE_FEDIFY_LOG_FILE"}
+    assert fedify["environment"]["TZ"] == "UTC"
+    assert fedify["environment"]["CLAIRE_FEDIFY_LOG_FILE"] == "/logs/fedify.log"
     assert fedify["build"]["context"] == str(SIDECAR_DIR)
     expected_ports = [("127.0.0.1", host_port, 8790)] if host_port else []
     assert [(port["host_ip"], str(port["published"]), port["target"]) for port in fedify.get("ports", [])] == expected_ports
@@ -164,6 +170,7 @@ def test_compose_model_of_the_development_network_keeps_the_mount_rule_and_has_n
         "/data/fedify": str(data / "fedify"),
         "/data/auth/fedify_service.key": str(data / "auth" / "fedify_service.key"),
         "/tls/ca.crt": str(net.run_dir / "tls" / "ca" / "ca.crt"),
+        "/logs": str(net.run_dir / "a" / "log" / "fedify"),
     }
     assert mounts["/data/auth/fedify_service.key"]["read_only"] is True and mounts["/tls/ca.crt"]["read_only"] is True
     assert "env_file" not in fedify and fedify["environment"]["DENO_CERT"] == "/tls/ca.crt"

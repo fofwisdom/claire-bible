@@ -77,6 +77,7 @@ class Devnet:
             CB_ENV_FILE=str(self.run_dir / f"{server}.env"),
             CB_DATA_DIR=str(folder / "data"),
             CB_PLUGINS_DIR=str(folder / "plugins"),
+            CB_LOG_DIR=str(folder / "log"),
             CB_BIN_DIR=str(self.run_dir / "empty-bin"),
             CB_CERTS_DIR=str(self.run_dir / "tls" / "ca"),
             CB_IMAGE_TAG=IMAGE_TAG,
@@ -134,7 +135,9 @@ class Devnet:
 
     def _up_server(self, server: str, *, bot: bool) -> None:
         folder = self.run_dir / server
-        for path in (folder / "data" / "run", folder / "data" / "fedify", folder / "plugins"):
+        # The log directory and its subdirectories (docs/design/TIME_AND_LOG_UNIFICATION_DESIGN.md Section 3.8): the Compose mounts do not make a missing path.
+        log_dirs = [folder / "log" / name for name in ("claire", "fedify", "edge", "rauthy")]
+        for path in (folder / "data" / "run", folder / "data" / "fedify", folder / "plugins", *log_dirs):
             path.mkdir(parents=True, exist_ok=True)
         # A new owner token at each start (Section 6.6).
         values = {
@@ -206,7 +209,7 @@ class Devnet:
     def logs(self, server: str, service: str | None = None) -> int:
         if server not in SERVERS:
             raise DevnetError(f"unknown server: {server}")
-        command = self._server(server) + ["logs", "--tail", "200"]
+        command = self._server(server) + ["logs", "--timestamps", "--tail", "200"]
         if service:
             command.append(service)
         _run(command, env=self._server_env(server))

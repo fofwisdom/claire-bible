@@ -64,9 +64,16 @@ DEVELOPMENT = "development"
 PRODUCTION = "production"
 ENVIRONMENTS = frozenset((DEVELOPMENT, PRODUCTION))
 BACKUP_FORMAT_VERSION = 1
-BACKUP_COMPONENTS = ("data", "plugins")
+# The components that a backup can have, in their fixed order. `backup` includes data and plugins; the option --with-logs adds logs (docs/design/TIME_AND_LOG_UNIFICATION_DESIGN.md Section 3.8, TD10).
+BACKUP_COMPONENTS = ("data", "plugins", "logs")
+BACKUP_STANDARD_COMPONENTS = ("data", "plugins")
 BACKUP_ARCHIVE_SUFFIX = ".tar.gz"
-BACKUP_ID_RE = re.compile(r"^cb-[0-9]{8}(?:-[0-9]{6})?$")
+# The old form cb-20261130-220351 (clock of the host, no zone) and the new form cb-20261130T130433Z (UTC).
+BACKUP_ID_RE = re.compile(r"^cb-[0-9]{8}(?:-[0-9]{6}|T[0-9]{6}Z)?$")
+# The log directory (docs/design/TIME_AND_LOG_UNIFICATION_DESIGN.md Section 3.8). LOG_SUBDIRS is the same list as claire.core.log_paths.LOG_SUBDIRS: this file cannot import claire.
+LOG_DIR_KEY = "CB_LOG_DIR"
+LOG_SUBDIRS = ("claire", "fedify", "edge", "rauthy")
+LOG_DIR_MODE = 0o750
 PROJECT_RE = re.compile(r"^[a-z0-9][a-z0-9_-]*$")
 KEY_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 DNS_LABEL_RE = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?$")
@@ -380,11 +387,7 @@ class Runtime:
         env["CB_DATA_DIR"] = str(storage.data)
         env["CB_PLUGINS_DIR"] = str(storage.plugins)
 
-        tz_value = self.values.get("TZ", "").strip() or env.get("TZ", "").strip()
-        if not tz_value:
-            tz_value = _detect_system_timezone()
-        if tz_value:
-            env["TZ"] = tz_value
+        env["CB_LOG_DIR"] = str(storage.logs)
 
         env["CB_BIN_DIR"] = env.get("CB_BIN_DIR", "").strip() or str(Path.home() / ".local" / "bin")
 
@@ -1159,6 +1162,7 @@ def _reconcile_and_prepare_rauthy_mounts(runtime: Runtime, *, admin_email: str |
                 ("server", "trusted_proxies"): f"[{trusted_proxies_toml}]",
                 ("webauthn", "rp_id"): f"'{rp_id}'",
                 ("webauthn", "rp_origin"): f"'{rp_origin}'",
+                ("email.tz_fmt", "tz_fallback"): "'UTC'",
             },
             removals=(("server", "admin_button_hide"),),
         ):
@@ -1215,6 +1219,65 @@ def _prepare_federation_mounts(runtime: Runtime) -> None:
                 f"Cannot make the federation directory {path}: {exc}"
             ) from exc
     _align_host_ownership(runtime, created)
+
+
+def _prepare_log_mounts(runtime: Runtime) -> Path:
+    """Make the log directory (CB_LOG_DIR) and its subdirectories, and move the log files of an earlier version from <data>/logs/ to <log>/claire/.
+
+    Compose does not make these paths (`create_host_path: false`). A new directory gets mode 0750 and the owner of the services (CB_UID, CB_GID). docs/design/TIME_AND_LOG_UNIFICATION_DESIGN.md Section 3.8
+    """
+
+    storage = resolve_storage(runtime)
+    made: list[Path] = []
+    for path in (storage.logs, *(storage.logs / name for name in LOG_SUBDIRS)):
+        if path.is_symlink() or (path.exists() and not path.is_dir()):
+            raise ManuscriptError(f"Log mount source must be a directory: {path}")
+        if path.is_dir():
+            continue
+        try:
+            path.mkdir(mode=LOG_DIR_MODE, parents=True)
+            os.chmod(path, LOG_DIR_MODE)
+        except OSError as exc:
+            raise ManuscriptError(f"Cannot make the log directory {path}: {exc}") from exc
+        made.append(path)
+    _align_host_ownership(runtime, made)
+    _move_old_log_files(storage.data / "logs", storage.logs / "claire")
+    return storage.logs
+
+
+def _move_old_log_files(source: Path, target: Path) -> tuple[list[str], list[str]]:
+    """Move each file of `source` to `target` when `target` does not have that name, then remove `source` when it is empty.
+
+    Returns (moved names, kept names). A second run gives the same result: the kept files stay in `source`.
+    """
+
+    if source.is_symlink() or not source.is_dir():
+        return [], []
+    moved: list[str] = []
+    kept: list[str] = []
+    for item in sorted(source.iterdir(), key=lambda entry: entry.name):
+        if item.is_symlink() or not item.is_file():
+            kept.append(item.name)
+            continue
+        destination = target / item.name
+        if _path_exists(destination):
+            kept.append(item.name)
+            continue
+        try:
+            shutil.move(str(item), str(destination))
+        except OSError as exc:
+            raise ManuscriptError(f"Cannot move the log file {item} to {destination}: {exc}") from exc
+        moved.append(item.name)
+    if moved:
+        print(f"cb-manuscript: Moved {len(moved)} log file(s) from {source} to {target}.")
+    if kept:
+        print(f"cb-manuscript: Kept {len(kept)} item(s) in {source}: {target} has the same name, or the item is not a regular file: {', '.join(kept)}", file=sys.stderr)
+        return moved, kept
+    try:
+        source.rmdir()
+    except OSError as exc:
+        raise ManuscriptError(f"Cannot remove the empty directory {source}: {exc}") from exc
+    return moved, kept
 
 
 def _validate_rauthy_port(values: Mapping[str, str], *, environment: str, port: int) -> None:
@@ -1390,96 +1453,6 @@ def _ensure_environment_selector(path: Path, expected: str) -> bool:
     return True
 
 
-def _detect_system_timezone() -> str:
-    """Detect system timezone adhering to cross-platform standard / system config."""
-
-    # 1. Process environment
-    env_tz = os.environ.get("TZ", "").strip()
-    if env_tz:
-        return env_tz
-
-    # 2. Python standard timezone detection (cross-platform: macOS, Linux, Windows, container)
-    try:
-        dt = datetime.now().astimezone()
-        if dt.tzinfo is not None:
-            key = getattr(dt.tzinfo, "key", None)
-            if key and isinstance(key, str):
-                return key
-            name = dt.tzname()
-            if name:
-                return name
-    except Exception:
-        pass
-
-    # 3. /etc/localtime symlink target (standard Linux/systemd)
-    try:
-        localtime = Path("/etc/localtime")
-        if localtime.is_symlink():
-            resolved = str(localtime.resolve())
-            for marker in ("/zoneinfo/", "/zoneinfo.default/"):
-                if marker in resolved:
-                    val = resolved.split(marker, 1)[1].strip()
-                    if val:
-                        return val
-    except Exception:
-        pass
-
-    # 4. /etc/timezone (traditional Debian/Ubuntu fallback)
-    try:
-        tz_path = Path("/etc/timezone")
-        if tz_path.is_file():
-            val = tz_path.read_text(encoding="utf-8").strip()
-            if val:
-                return val
-    except Exception:
-        pass
-
-    return "UTC"
-
-
-def _ensure_timezone(path: Path) -> bool:
-    """Ensure TZ is populated with detected system timezone if empty."""
-
-    text = path.read_text(encoding="utf-8")
-    lines = text.splitlines(keepends=True)
-    found = False
-    changed = False
-    detected = _detect_system_timezone()
-
-    for index, original in enumerate(lines):
-        candidate = original.strip()
-        if not candidate or candidate.startswith("#"):
-            continue
-        if candidate.startswith("export "):
-            candidate = candidate[7:].lstrip()
-        if "=" not in candidate:
-            continue
-        key, raw = candidate.split("=", 1)
-        if key.strip() != "TZ":
-            continue
-        found = True
-        value = _dotenv_value(raw, path, index + 1)
-        if value:
-            # already populated
-            break
-        newline = "\n" if original.endswith("\n") else ""
-        lines[index] = f"TZ={detected}{newline}"
-        changed = True
-        break
-
-    if not found:
-        if lines and not lines[-1].endswith("\n"):
-            lines[-1] += "\n"
-        lines.append(f"TZ={detected}\n")
-        changed = True
-
-    if changed:
-        _atomic_write(path, "".join(lines), mode=0o600)
-    else:
-        os.chmod(path, 0o600)
-    return changed
-
-
 def _sync_missing_env_keys(target_path: Path, template_path: Path) -> list[str]:
     """Safely backfill missing environment variables from template into target env file."""
 
@@ -1528,6 +1501,15 @@ def _sync_missing_env_keys(target_path: Path, template_path: Path) -> list[str]:
     return missing_keys
 
 
+def _sync_environment_files_and_report(layout: Layout) -> dict[str, list[str]]:
+    changes = sync_environment_files(layout)
+    if changes.get("env"):
+        print(f"cb-manuscript: Backfilled environment variables into .env: {', '.join(changes['env'])}")
+    if changes.get("dev_env"):
+        print(f"cb-manuscript: Backfilled environment variables into .env.dev: {', '.join(changes['dev_env'])}")
+    return changes
+
+
 def sync_environment_files(layout: Layout) -> dict[str, list[str]]:
     """Synchronize both .env and .env.dev with templates and ensure canonical settings."""
 
@@ -1540,9 +1522,6 @@ def sync_environment_files(layout: Layout) -> dict[str, list[str]]:
         if _ensure_environment_selector(layout.env, PRODUCTION):
             if ENVIRONMENT_KEY not in changes["env"]:
                 changes["env"].append(ENVIRONMENT_KEY)
-        if _ensure_timezone(layout.env):
-            if "TZ" not in changes["env"]:
-                changes["env"].append("TZ")
 
     dev_example = (
         layout.dev_env_example
@@ -1556,9 +1535,6 @@ def sync_environment_files(layout: Layout) -> dict[str, list[str]]:
         if _ensure_environment_selector(layout.dev_env, DEVELOPMENT):
             if ENVIRONMENT_KEY not in changes["dev_env"]:
                 changes["dev_env"].append(ENVIRONMENT_KEY)
-        if _ensure_timezone(layout.dev_env):
-            if "TZ" not in changes["dev_env"]:
-                changes["dev_env"].append("TZ")
 
     return changes
 
@@ -1699,16 +1675,11 @@ def command_init(
     layout.certs.mkdir(parents=True, exist_ok=True)
     (Path.home() / ".local" / "bin").mkdir(parents=True, exist_ok=True)
 
-    detected_tz = _detect_system_timezone()
     print(f".env: {'created' if created_env else 'kept'}")
     print(f".env.dev: {'created' if created_dev_env else 'kept'}")
     print(
         f"{ENVIRONMENT_KEY}: "
         f"{'populated' if ENVIRONMENT_KEY in changes['env'] or ENVIRONMENT_KEY in changes['dev_env'] else 'kept'}"
-    )
-    print(
-        f"TZ: "
-        f"{f'populated ({detected_tz})' if 'TZ' in changes['env'] or 'TZ' in changes['dev_env'] else 'kept'}"
     )
     if updates:
         print(f".env updated: {', '.join(sorted(updates))}")
@@ -1782,6 +1753,8 @@ class StorageLayout:
     database_relative: Path
     # The plugin folder of the server administrator (CB_PLUGINS_DIR, mounted read-only at /app/var/plugins). docs/implementation/INGESTION.md section 2.2
     plugins: Path
+    # The log directory (CB_LOG_DIR): one subdirectory for each writer (LOG_SUBDIRS). docs/design/TIME_AND_LOG_UNIFICATION_DESIGN.md Section 3.8
+    logs: Path
 
     @property
     def database(self) -> Path:
@@ -1792,6 +1765,8 @@ class StorageLayout:
             return self.data
         if name == "plugins":
             return self.plugins
+        if name == "logs":
+            return self.logs
         raise ManuscriptError(f"Unsupported backup component: {name}")
 
 
@@ -1866,10 +1841,20 @@ def resolve_storage(runtime: Runtime) -> StorageLayout:
         if plugins == other or _is_within(plugins, other) or _is_within(other, plugins):
             raise ManuscriptError(f"CB_PLUGINS_DIR and {name} cannot be identical or nested: {plugins}")
     plugins.mkdir(parents=True, exist_ok=True)
+    # The log directory has no default path: the env file gives it (the templates have it, and `update` adds it to an existing env file).
+    if not _effective(runtime.values, LOG_DIR_KEY).strip():
+        raise ManuscriptError(f"{LOG_DIR_KEY} is required in the env file. Run `./cb-manuscript update` (or `./cb-manuscript init`) to add it from the template.")
+    logs = _configured_host_path(runtime, LOG_DIR_KEY, "")
+    if logs in {Path("/"), repository, home} or len(logs.parts) < 3:
+        raise ManuscriptError(f"{LOG_DIR_KEY} points to an overly broad path: {logs}")
+    for name, other in (("CB_DATA_DIR", data), ("CB_PLUGINS_DIR", plugins), ("the backups directory", backup_root), ("the project plugin folder", project_plugins)):
+        if logs == other or _is_within(logs, other) or _is_within(other, logs):
+            raise ManuscriptError(f"{LOG_DIR_KEY} and {name} cannot be identical or nested: {logs}")
     return StorageLayout(
         data=data,
         database_relative=_database_relative_path(runtime),
         plugins=plugins,
+        logs=logs,
     )
 
 
@@ -1987,7 +1972,7 @@ def _record_success(
         "image": f"{image}:{tag}",
         "source_revision": _source_revision(runtime.layout),
         "previous_source_revision": previous_revision,
-        "updated_at": datetime.now(timezone.utc).isoformat(),
+        "updated_at": _utc_text(time.time()),
     }
     _atomic_write(
         runtime.layout.state_for(dev=runtime.dev),
@@ -2457,12 +2442,19 @@ def _utc_now() -> datetime:
     return datetime.now(timezone.utc)
 
 
-def _local_now() -> datetime:
-    return datetime.now().astimezone()
+def _utc_text(ts: float) -> str:
+    """TR1 text of Unix seconds: ``2026-11-30T13:04:33.215Z``. The same result as claire.core.timefmt.utc_text (this file cannot import claire)."""
+    dt = datetime.fromtimestamp(float(ts), tz=timezone.utc)
+    return dt.strftime("%Y-%m-%dT%H:%M:%S.") + f"{dt.microsecond // 1000:03d}Z"
+
+
+def _utc_file_stamp(ts: float) -> str:
+    """UTC stamp for file and directory names: ``20261130T130433Z``. The same result as claire.core.timefmt.utc_file_stamp."""
+    return datetime.fromtimestamp(float(ts), tz=timezone.utc).strftime("%Y%m%dT%H%M%SZ")
 
 
 def _backup_id() -> str:
-    return _local_now().strftime("cb-%Y%m%d-%H%M%S")
+    return "cb-" + _utc_file_stamp(_utc_now().timestamp())
 
 
 def _current_schema_version(layout: Layout) -> int:
@@ -2783,7 +2775,7 @@ def _build_backup_staging(
         "format_version": BACKUP_FORMAT_VERSION,
         "id": backup_id,
         "kind": "manual",
-        "created_at": _utc_now().isoformat(),
+        "created_at": _utc_text(_utc_now().timestamp()),
         "profile": "development" if runtime.dev else "production",
         "project": runtime.project,
         "cb_manuscript_version": VERSION,
@@ -2948,10 +2940,12 @@ def _publish_backup(
         _remove_path(old)
 
 
-def _selected_components(raw: Sequence[str] | None) -> tuple[str, ...]:
-    selected = set(raw or BACKUP_COMPONENTS)
-    if not selected or not selected.issubset(BACKUP_COMPONENTS):
-        raise ManuscriptError("Backup component must be data or plugins.")
+def _selected_components(raw: Sequence[str] | None, *, with_logs: bool = False) -> tuple[str, ...]:
+    selected = set(raw or BACKUP_STANDARD_COMPONENTS)
+    if not selected or not selected.issubset(BACKUP_STANDARD_COMPONENTS):
+        raise ManuscriptError("Backup component must be data or plugins. Use --with-logs to add the log directory.")
+    if with_logs:
+        selected.add("logs")
     return tuple(component for component in BACKUP_COMPONENTS if component in selected)
 
 
@@ -2961,8 +2955,9 @@ def command_backup(
     output_format: str,
     raw_components: Sequence[str] | None,
     replace: bool,
+    with_logs: bool = False,
 ) -> int:
-    components = _selected_components(raw_components)
+    components = _selected_components(raw_components, with_logs=with_logs)
     with BackupNamespaceLock(runtime.layout), ServerLock(runtime):
         config_preflight(runtime)
         storage = resolve_storage(runtime)
@@ -3164,7 +3159,7 @@ def _write_restore_journal(
         "profile": "development" if runtime.dev else "production",
         "project": runtime.project,
         "phase": phase,
-        "updated_at": _utc_now().isoformat(),
+        "updated_at": _utc_text(_utc_now().timestamp()),
         "components": [
             {
                 "name": swap.component,
@@ -3334,9 +3329,7 @@ def _list_available_backups(layout: Layout) -> list[dict[str, object]]:
                 if is_archive
                 else item.name
             )
-            created_at = datetime.fromtimestamp(
-                stat_info.st_mtime, tz=timezone.utc
-            ).isoformat()
+            created_at = _utc_text(stat_info.st_mtime)
 
         results.append(
             {
@@ -3458,6 +3451,43 @@ def _restore_components(
             + ", ".join(sorted(selected - available))
         )
     return tuple(component for component in BACKUP_COMPONENTS if component in selected)
+
+
+def _restore_log_files(runtime: Runtime, materialized: Path, manifest: Mapping[str, object], storage: StorageLayout) -> tuple[int, int]:
+    """Put back the log files of a backup (component logs).
+
+    Each file that the log directory does not have is copied back. A file with the same name stays as it is: the current file has the newer lines, and a restore must not remove the logs that were written after the backup. Returns (restored, kept).
+    """
+
+    _prepare_log_mounts(runtime)
+    source = materialized / "payload" / "logs"
+    _assert_regular_directory(source, label="logs backup component")
+    _verify_component_copy(source, "logs", manifest)
+    restored = 0
+    kept = 0
+    made: list[Path] = []
+    for directory, subdirectories, files in os.walk(source):
+        relative = Path(directory).relative_to(source)
+        target_dir = storage.logs / relative
+        for name in sorted(subdirectories):
+            target_sub = target_dir / name
+            if target_sub.is_symlink() or (target_sub.exists() and not target_sub.is_dir()):
+                raise ManuscriptError(f"Log restore target must be a directory: {target_sub}")
+            if not target_sub.exists():
+                target_sub.mkdir(mode=LOG_DIR_MODE)
+                os.chmod(target_sub, LOG_DIR_MODE)
+                made.append(target_sub)
+        for name in sorted(files):
+            target = target_dir / name
+            if _path_exists(target):
+                kept += 1
+                continue
+            shutil.copy2(Path(directory) / name, target)
+            made.append(target)
+            restored += 1
+    _align_host_ownership(runtime, made)
+    print(f"cb-manuscript: Restored {restored} log file(s) to {storage.logs}; kept {kept} current file(s) with the same name.")
+    return restored, kept
 
 
 def _restore_rauthy_hiqlite(
@@ -3641,11 +3671,12 @@ def command_restore(
                         "Cannot restore current-version DB backup without its schema lineage."
                     )
 
+            # The data and the plugins replace the current directories. The logs are added to the current log directory (_restore_log_files).
             swaps = _prepare_restore_swaps(
                 materialized,
                 manifest,
                 storage,
-                components,
+                tuple(component for component in components if component != "logs"),
             )
             containers: QuiescedContainers | None = None
             journal: Path | None = None
@@ -3727,6 +3758,8 @@ def command_restore(
             finally:
                 for swap in swaps:
                     _remove_path(swap.staging)
+            if "logs" in components:
+                _restore_log_files(runtime, materialized, manifest, storage)
 
     print(
         f"Restore completed: {source} · components={','.join(components)}"
@@ -3737,6 +3770,7 @@ def command_restore(
 def _migrate(runtime: Runtime, *, admin_email: str | None = None) -> None:
     # The directories come before the migration: the entrypoint of the migration container sets the owner of the data tree to CB_UID:CB_GID. A restore replaces the data tree, and a backup does not contain these directories.
     _prepare_federation_mounts(runtime)
+    _prepare_log_mounts(runtime)
     _prepare_rauthy_mounts(runtime, admin_email=admin_email)
     run_compose(
         runtime,
@@ -4304,6 +4338,9 @@ def command_update(runtime: Runtime, *, no_fetch: bool, wait_ingest: bool = Fals
         raise ManuscriptError("--wait-ingest-timeout must be at least 1 second.")
 
     with ServerLock(runtime) as lock:
+        # The env files get the new keys of the templates before the first Compose call: the Compose files of this revision can need a new key (for example CB_LOG_DIR).
+        _sync_environment_files_and_report(runtime.layout)
+        runtime = load_runtime(runtime.layout, legacy_dev=runtime.dev)
         config_preflight(runtime)
         previous_state = _profile_state(runtime) or {}
         _require_stable_project(runtime, previous_state)
@@ -4322,15 +4359,7 @@ def command_update(runtime: Runtime, *, no_fetch: bool, wait_ingest: bool = Fals
                 lock.__exit__(None, None, None)
                 _reexec_update(runtime, previous_revision=previous_revision, wait_ingest=wait_ingest, wait_ingest_timeout=wait_ingest_timeout, force_restart=force_restart, yes=yes)
 
-        env_changes = sync_environment_files(runtime.layout)
-        if env_changes.get("env"):
-            print(
-                f"cb-manuscript: Backfilled environment variables into .env: {', '.join(env_changes['env'])}"
-            )
-        if env_changes.get("dev_env"):
-            print(
-                f"cb-manuscript: Backfilled environment variables into .env.dev: {', '.join(env_changes['dev_env'])}"
-            )
+        _sync_environment_files_and_report(runtime.layout)
         runtime = load_runtime(runtime.layout, legacy_dev=runtime.dev)
         config_preflight(runtime)
 
@@ -4971,11 +5000,23 @@ def _prepare_app_args(args: Sequence[str]) -> tuple[str, ...]:
     return tuple(remaining)
 
 
+def _logs_compose_args(args: Sequence[str]) -> tuple[str, ...]:
+    """Arguments of `docker compose logs`. Each line gets the Docker record time (UTC with `Z`): a program that writes no time, or no offset, then has one (docs/design/TIME_AND_LOG_UNIFICATION_DESIGN.md Section 3.4)."""
+
+    options = list(args)
+    if "--" in options:
+        options = options[: options.index("--")]
+    if "--timestamps" in options or "-t" in options:
+        return ("logs", *args)
+    return ("logs", "--timestamps", *args)
+
+
 def dispatch_passthrough(
     runtime: Runtime, command: str, args: Sequence[str]
 ) -> int:
     if command == "up":
         _prepare_federation_mounts(runtime)
+        _prepare_log_mounts(runtime)
         _prepare_rauthy_mounts(runtime)
         if args:
             compose_args = ("up", *args)
@@ -4994,7 +5035,7 @@ def dispatch_passthrough(
     elif command == "status":
         compose_args = ("ps", *args)
     elif command == "logs":
-        compose_args = ("logs", *args)
+        compose_args = _logs_compose_args(args)
     elif command == "compose":
         compose_args = tuple(args[1:]) if args and args[0] == "--" else tuple(args)
         if not compose_args:
@@ -5171,9 +5212,10 @@ def build_parser() -> argparse.ArgumentParser:
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog=(
             "Examples:\n"
-            "  ./cb-manuscript backup                               # Default directory backup (backups/cb-YYYYMMDD-HHMMSS/)\n"
+            "  ./cb-manuscript backup                               # Default directory backup (backups/cb-YYYYMMDDTHHMMSSZ/, UTC)\n"
             "  ./cb-manuscript backup --format archive              # Compressed archive backup (.tar.gz)\n"
             "  ./cb-manuscript backup --component data              # Backup only data component\n"
+            "  ./cb-manuscript backup --with-logs                   # Also back up the log directory (CB_LOG_DIR) as the component logs\n"
             "  ./cb-manuscript backup --replace                     # Overwrite existing backup if ID conflicts"
         ),
     )
@@ -5181,13 +5223,19 @@ def build_parser() -> argparse.ArgumentParser:
         "--format",
         choices=("directory", "archive"),
         default="directory",
-        help="Backup format: directory=backups/cb-YYYYMMDD-HHMMSS/, archive=.tar.gz (default: directory)",
+        help="Backup format: directory=backups/cb-YYYYMMDDTHHMMSSZ/, archive=.tar.gz (default: directory)",
     )
     backup.add_argument(
         "--component",
-        choices=BACKUP_COMPONENTS,
+        choices=BACKUP_STANDARD_COMPONENTS,
         action="append",
-        help="Components to backup (data, plugins; repeatable; default: all)",
+        help="Components to backup (data, plugins; repeatable; default: data and plugins)",
+    )
+    backup.add_argument(
+        "--with-logs",
+        action="store_true",
+        dest="with_logs",
+        help="Also back up the log directory (CB_LOG_DIR) as a separate component (logs). A backup has no logs without this option.",
     )
     backup.add_argument(
         "--replace",
@@ -5225,7 +5273,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--component",
         choices=BACKUP_COMPONENTS,
         action="append",
-        help="Components to restore (data, plugins; repeatable; default: all from backup)",
+        help="Components to restore (data, plugins, logs; repeatable; default: all from backup). The restore of logs puts back each log file that the log directory does not have.",
     )
     restore.add_argument(
         "--yes",
@@ -5656,6 +5704,7 @@ def main(argv: Sequence[str] | None = None, *, root: Path | None = None) -> int:
                 output_format=parsed.format,
                 raw_components=parsed.component,
                 replace=parsed.replace,
+                with_logs=parsed.with_logs,
             )
         if parsed.command == "restore":
             return command_restore(

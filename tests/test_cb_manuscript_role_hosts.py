@@ -33,6 +33,7 @@ def _write_env(root: Path, *, prod: dict[str, str], dev: dict[str, str] | None =
         "CLAIRE_ENVIRONMENT": "production",
         "CB_API_BIND": "127.0.0.1",
         "CB_API_PORT": "8765",
+        "CB_LOG_DIR": "./var/log",
         "CLAIRE_FQDN": "claire.example.com",
         "CLAIRE_INJECT_TOKEN": OWNER_TOKEN,
     }
@@ -45,6 +46,7 @@ def _write_env(root: Path, *, prod: dict[str, str], dev: dict[str, str] | None =
             "CLAIRE_ENVIRONMENT": "development",
             "CB_API_BIND": "127.0.0.1",
             "CB_API_PORT": "8766",
+            "CB_LOG_DIR": "./.dev/var/log",
             "CLAIRE_FQDN": "127.0.0.1:8766",
         }
         overlay.update(dev)

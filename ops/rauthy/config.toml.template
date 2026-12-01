@@ -44,6 +44,10 @@ health_check_delay = '2s'
 [dynamic_clients]
 enable = false
 
+[email.tz_fmt]
+# Rauthy shows a time in an e-mail in the time zone of the user. A user without a time zone gets this zone (docs/design/TIME_AND_LOG_UNIFICATION_DESIGN.md, case U8). In Rauthy 0.37.2 this key is in [email.tz_fmt]; Rauthy stops at an unknown key of [email].
+tz_fallback = 'UTC'
+
 [encryption]
 keys = ['$SECRETS']
 key_active = '$SECRETS'
@@ -82,6 +86,7 @@ filter_lang_common = ['en', 'ko']
 filter_lang_admin = ['en', 'ko']
 
 [logging]
+# Rauthy 0.37.2 writes its log to the standard output only, with UTC times (`2026-11-30T02:42:59.215956Z`). The key log_file starts in Rauthy 0.38.0: Rauthy 0.37.2 stops at an unknown key of this section.
 level = 'info'
 level_database = 'warn'
 level_access = 'off'

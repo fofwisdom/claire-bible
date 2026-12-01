@@ -248,11 +248,11 @@ def test_devnet_up_fault_logs_and_cli_dispatch(tmp_path: Path, monkeypatch: pyte
         net.fault("invalid")
 
     assert net.logs("a") == 0
-    assert calls[-1][0][-3:] == ["logs", "--tail", "200"]
+    assert calls[-1][0][-4:] == ["logs", "--timestamps", "--tail", "200"]
     assert calls[-1][1] is not None and calls[-1][1]["CB_DEVNET_SERVER"] == "a"
 
     assert net.logs("b", "fedify") == 0
-    assert calls[-1][0][-4:] == ["logs", "--tail", "200", "fedify"]
+    assert calls[-1][0][-5:] == ["logs", "--timestamps", "--tail", "200", "fedify"]
     assert calls[-1][1] is not None and calls[-1][1]["CB_DEVNET_SERVER"] == "b"
 
     with pytest.raises(devnet.DevnetError):
@@ -261,7 +261,7 @@ def test_devnet_up_fault_logs_and_cli_dispatch(tmp_path: Path, monkeypatch: pyte
     assert devnet.main(tmp_path, ["fault", "gf17"]) == 0
     assert (net.run_dir / "gateway.conf").read_text(encoding="utf-8") == faults.render_gateway_conf("gf17")
     assert devnet.main(tmp_path, ["logs", "a", "api"]) == 0
-    assert calls[-1][0][-4:] == ["logs", "--tail", "200", "api"]
+    assert calls[-1][0][-5:] == ["logs", "--timestamps", "--tail", "200", "api"]
 
     with pytest.raises(SystemExit):
         devnet.main(tmp_path, ["fault", "unknown"])
