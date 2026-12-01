@@ -540,7 +540,7 @@ def test_purge_with_progress_callback_and_batch_fts(tmp_path):
 
     assert report["deleted_documents"] == 1
     assert any("L1 인박스 및 DB 레코드" in e for e in progress_events)
-    assert any("지식그래프 참조 무결성" in e for e in progress_events)
+    assert any("끊긴 참조 정리" in e for e in progress_events)
     assert any("물리 압축" in e for e in progress_events)
     conn.close()
 

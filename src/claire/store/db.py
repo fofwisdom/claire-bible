@@ -7225,7 +7225,7 @@ def heal_graph(
     kb_id: int | None = None,
     dry_run: bool = False,
 ) -> dict[str, int]:
-    """지식그래프 참조 무결성 및 인덱스를 원클릭으로 자동 수복.
+    """The broken reference cleanup (끊긴 참조 정리) of the knowledge graph: references to missing rows, entities with no source, embeddings with no entity, and the FTS index.
 
     ``dry_run``: count only (the check of the broken reference cleanup, ALIAS_CORRECTION_DESIGN.md Section 12.2). No row changes and no commit; the keys and the counts are the same as the run gives on the same data.
     """
@@ -7241,7 +7241,7 @@ def heal_graph(
     }
 
     if progress_callback:
-        progress_callback("문서 및 엔티티 출처 참조 정제 중...")
+        progress_callback("Broken reference cleanup: the source references of documents and entities, the relations, the entities, the embeddings, and the FTS index...")
 
     doc_q = "SELECT id FROM documents"
     doc_p: list[Any] = []
