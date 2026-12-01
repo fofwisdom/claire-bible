@@ -7140,12 +7140,64 @@ def diagnose_graph(conn: sqlite3.Connection, kb_id: int | None = None) -> dict[s
     }
 
 
+def _heal_sources(text: Any) -> list[Any]:
+    """The source list of an entity or a relation row as ``heal_graph`` reads it (a value that is not JSON reads as empty)."""
+    import json as _json
+
+    try:
+        return list(_json.loads(text or "[]"))
+    except Exception:
+        return []
+
+
+def _heal_graph_counts(conn: sqlite3.Connection, kb_id: int | None, doc_ids: set[Any]) -> dict[str, int]:
+    """The counts that ``heal_graph`` gives for a scope with documents, read only (``dry_run``). Each step follows the order of the run: entity sources, entity removal, relation sources, relation removal, embedding removal, search index."""
+    import json as _json
+
+    where = " WHERE kb_id = ?" if kb_id is not None else ""
+    params: tuple[Any, ...] = (kb_id,) if kb_id is not None else ()
+    counts = {"dangling_relations_removed": 0, "stale_entity_sources_cleaned": 0, "stale_relation_sources_cleaned": 0, "ghost_entities_pruned": 0, "orphan_embeddings_removed": 0, "fts_reindexed": 0}
+    scope_ids: list[str] = []
+    ghost_ids: set[str] = set()
+    for r in conn.execute("SELECT id, sources FROM entities" + where, params).fetchall():
+        srcs = _heal_sources(r["sources"])
+        valid = [s for s in srcs if s in doc_ids]
+        if len(valid) != len(srcs):
+            counts["stale_entity_sources_cleaned"] += 1
+        if not valid:
+            ghost_ids.add(r["id"])
+        scope_ids.append(r["id"])
+    counts["ghost_entities_pruned"] = len([i for i in scope_ids if i in ghost_ids])
+    # The entity ID is the primary key of the table: the run deletes exactly the rows of these IDs.
+    remaining = {str(r[0]) for r in conn.execute("SELECT id FROM entities").fetchall()} - ghost_ids
+    for r in conn.execute("SELECT source_id, target_id, sources FROM relations" + where, params).fetchall():
+        srcs = _heal_sources(r["sources"])
+        valid = [s for s in srcs if s in doc_ids]
+        sources_after = r["sources"]
+        if len(valid) != len(srcs):
+            counts["stale_relation_sources_cleaned"] += 1
+            sources_after = _json.dumps(valid, ensure_ascii=False)
+        if r["source_id"] not in remaining or r["target_id"] not in remaining or sources_after is None or sources_after == "[]":
+            counts["dangling_relations_removed"] += 1
+    for r in conn.execute("SELECT owner_id FROM embeddings" + where, params).fetchall():
+        # The run deletes the embeddings of a removed entity in its entity step, before it counts the orphan embeddings.
+        if r[0] not in remaining and r[0] not in ghost_ids:
+            counts["orphan_embeddings_removed"] += 1
+    if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='entities_fts'").fetchone():
+        counts["fts_reindexed"] = len([i for i in scope_ids if i not in ghost_ids])
+    return counts
+
+
 def heal_graph(
     conn: sqlite3.Connection,
     progress_callback: Callable[[str], None] | None = None,
     kb_id: int | None = None,
+    dry_run: bool = False,
 ) -> dict[str, int]:
-    """지식그래프 참조 무결성 및 인덱스를 원클릭으로 자동 수복."""
+    """지식그래프 참조 무결성 및 인덱스를 원클릭으로 자동 수복.
+
+    ``dry_run``: count only (the check of the broken reference cleanup, ALIAS_CORRECTION_DESIGN.md Section 12.2). No row changes and no commit; the keys and the counts are the same as the run gives on the same data.
+    """
     import json as _json
 
     healed: dict[str, int] = {
@@ -7177,12 +7229,16 @@ def heal_graph(
         ent_count = conn.execute(ent_q + where_th, cnt_p).fetchone()[0]
         rel_count = conn.execute(rel_q + where_th, cnt_p).fetchone()[0]
         emb_count = conn.execute(emb_q + where_th, cnt_p).fetchone()[0]
-        reset_graph(conn, kb_id=kb_id)
+        if not dry_run:
+            reset_graph(conn, kb_id=kb_id)
         healed["ghost_entities_pruned"] = ent_count
         healed["dangling_relations_removed"] = rel_count
         healed["orphan_embeddings_removed"] = emb_count
         healed["fts_reindexed"] = 0
         return healed
+
+    if dry_run:
+        return _heal_graph_counts(conn, kb_id, doc_ids)
 
     # 1. 엔티티 stale sources 정제 및 고아 엔티티 선별
     ent_q = "SELECT id, name, sources FROM entities"

@@ -165,6 +165,11 @@ KB_ROUTES = [
     ("GET|HEAD", "/api/v1/kbs/{kb}/members", "readonly", "read"),
     ("DELETE|POST", "/api/v1/kbs/{kb}/members", "owner", "join"),
     ("PATCH", "/api/v1/kbs/{kb}/members/{account}", "owner", "people"),
+    # ALIAS_CORRECTION_DESIGN.md Section 12.2: the cases of the alias correction for the editors of the knowledge base.
+    ("GET|HEAD", "/api/v1/kbs/{kb}/alias-correction/cases", "owner", "maintain"),
+    ("POST", "/api/v1/kbs/{kb}/alias-correction/cases/{case_id}/verdict", "owner", "maintain"),
+    ("POST", "/api/v1/kbs/{kb}/alias-correction/actions/{action_id}/rollback", "owner", "maintain"),
+    ("POST", "/api/v1/kbs/{kb}/alias-correction/actions/{action_id}/confirm", "owner", "maintain"),
     ("POST", "/api/v1/extraction/stage", "write", "write"),
     ("GET|HEAD", "/api/v1/extraction/sources", "write", "write"),
     ("GET|HEAD", "/api/v1/extraction/sources/{document_id}", "write", "write"),

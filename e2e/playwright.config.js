@@ -30,7 +30,8 @@ function resolvePythonPrefix() {
 const py = resolvePythonPrefix();
 // scripts/e2e.sh gives a file for the server output. Without it, the request lines of the server fill the test output.
 const serverLog = process.env.CLAIRE_E2E_SERVER_LOG;
-const serverCommand = `${py} e2e/seed_db.py && ${py} -m claire_bible.cli serve-api`;
+// e2e/serve_api.py starts the same server as `claire serve-api`, with a fake Gemini Decisions engine for the sweep of the alias correction (no request goes to Google).
+const serverCommand = `${py} e2e/seed_db.py && ${py} e2e/serve_api.py`;
 const webServerEnv = {
   ...process.env,
   PYTHONPATH: process.env.PYTHONPATH ? `src:${process.env.PYTHONPATH}` : 'src',

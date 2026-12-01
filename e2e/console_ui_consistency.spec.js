@@ -36,6 +36,7 @@ const ADMIN_ROUTES = [
   '/admin/webmcp',
   '/admin/backups',
   '/admin/storage',
+  '/admin/graph',
   '/laboratory/measurements',
   '/laboratory/shadows',
 ];

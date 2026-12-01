@@ -2071,16 +2071,9 @@ def cmd_pair_review(args) -> int:
 
 def _alias_correction_provider(settings: Any, conn: Any, kb_id: int) -> tuple[Any, Any]:
     """The vector store and the provider for an alias correction action, only when the knowledge base has a target embedding space (as the resolver). Else (None, None)."""
-    from .store.vectors import make_vector_store, read_kb_embedding_spaces
+    from .extract.alias_correction import embedding_tools
 
-    active_sid, target_sid = read_kb_embedding_spaces(conn, kb_id)
-    if not (target_sid and target_sid != active_sid):
-        return None, None
-    from .extract.provider import get_provider
-    from .store.knowledge_base import get_kb_manager
-
-    kb_settings = get_kb_manager(settings).get_settings_for_kb(kb_id, settings)
-    return make_vector_store(conn, "brute", kb_id=kb_id), get_provider(kb_settings)
+    return embedding_tools(settings, conn, kb_id)
 
 
 def _alias_correction_server_key() -> str:

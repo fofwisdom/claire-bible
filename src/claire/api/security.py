@@ -900,6 +900,22 @@ ROUTE_POLICY: Mapping[RouteKey, RouteRule] = {
     ("HEAD", "/api/admin/plugins"): _system("admin", "none"),
     ("PUT", "/api/admin/plugins/{id}"): _system("admin", "none"),
     ("DELETE", "/api/admin/plugins/{id}"): _system("admin", "none"),
+    # ALIAS_CORRECTION_DESIGN.md Sections 11 and 12.2: the graph maintenance (the server administrator only).
+    ("GET", "/admin/graph"): _system("admin", "none"),
+    ("HEAD", "/admin/graph"): _system("admin", "none"),
+    ("GET", "/api/admin/graph/overview"): _system("admin", "none"),
+    ("HEAD", "/api/admin/graph/overview"): _system("admin", "none"),
+    ("GET", "/api/admin/graph/references"): _system("admin", "none"),
+    ("HEAD", "/api/admin/graph/references"): _system("admin", "none"),
+    ("POST", "/api/admin/graph/references/cleanup"): _system("admin", "none"),
+    ("GET", "/api/admin/alias-correction/settings"): _system("admin", "none"),
+    ("HEAD", "/api/admin/alias-correction/settings"): _system("admin", "none"),
+    ("PUT", "/api/admin/alias-correction/settings"): _system("admin", "none"),
+    ("POST", "/api/admin/alias-correction/sweep"): _system("admin", "none"),
+    ("GET", "/api/admin/alias-correction/report"): _system("admin", "none"),
+    ("HEAD", "/api/admin/alias-correction/report"): _system("admin", "none"),
+    ("GET", "/api/admin/alias-correction/cases"): _system("admin", "none"),
+    ("HEAD", "/api/admin/alias-correction/cases"): _system("admin", "none"),
     ("GET", "/admin/storage"): _system("admin", "none"),
     ("HEAD", "/admin/storage"): _system("admin", "none"),
     ("GET", "/api/admin/storage"): _system("admin", "none"),
@@ -1081,6 +1097,12 @@ ROUTE_POLICY: Mapping[RouteKey, RouteRule] = {
     ("HEAD", "/api/v1/support/bundles"): _system("owner", "none"),
     ("POST", "/api/v1/support/bundles"): _system("owner", "none"),
     ("DELETE", "/api/v1/support/bundles/{bundle_id}"): _system("owner", "none"),
+    # ALIAS_CORRECTION_DESIGN.md Section 12.2: the cases of one knowledge base for its editors. ``maintain`` in a personal knowledge base is its owner.
+    ("GET", "/api/v1/kbs/{kb}/alias-correction/cases"): _system("owner", "maintain"),
+    ("HEAD", "/api/v1/kbs/{kb}/alias-correction/cases"): _system("owner", "maintain"),
+    ("POST", "/api/v1/kbs/{kb}/alias-correction/cases/{case_id}/verdict"): _system("owner", "maintain"),
+    ("POST", "/api/v1/kbs/{kb}/alias-correction/actions/{action_id}/rollback"): _system("owner", "maintain"),
+    ("POST", "/api/v1/kbs/{kb}/alias-correction/actions/{action_id}/confirm"): _system("owner", "maintain"),
 }
 
 

@@ -81,6 +81,9 @@ SYSTEM = {
     "/api/admin/mcp/telemetry",
     "/admin/backups", "/api/admin/account-backups", "/api/admin/account-backups/restore",
     "/admin/storage", "/api/admin/storage", "/api/admin/storage/test",
+    # The graph maintenance (ALIAS_CORRECTION_DESIGN.md Section 12.2): the server administrator only.
+    "/admin/graph", "/api/admin/graph/overview", "/api/admin/graph/references", "/api/admin/graph/references/cleanup",
+    "/api/admin/alias-correction/settings", "/api/admin/alias-correction/sweep", "/api/admin/alias-correction/report", "/api/admin/alias-correction/cases",
     # The laboratory (LABORATORY_DESIGN.md): the server administrator only.
     "/laboratory", "/laboratory/measurements", "/laboratory/shadows", "/api/admin/laboratory/runs", "/api/admin/laboratory/runs/{run_id}", "/api/admin/laboratory/stt-hints",
     "/admin/plugins", "/api/admin/plugins", "/api/admin/plugins/{id}",
@@ -154,6 +157,11 @@ ADMIN_KEYS = {
     *((m, p) for p in ("/admin/storage", "/api/admin/storage") for m in ("GET", "HEAD")),
     ("PUT", "/api/admin/storage"),
     ("POST", "/api/admin/storage/test"),
+    # ALIAS_CORRECTION_DESIGN.md Section 12.2: the graph maintenance.
+    *((m, p) for p in ("/admin/graph", "/api/admin/graph/overview", "/api/admin/graph/references", "/api/admin/alias-correction/settings", "/api/admin/alias-correction/report", "/api/admin/alias-correction/cases") for m in ("GET", "HEAD")),
+    ("POST", "/api/admin/graph/references/cleanup"),
+    ("PUT", "/api/admin/alias-correction/settings"),
+    ("POST", "/api/admin/alias-correction/sweep"),
     *((m, p) for p in ("/admin/plugins", "/api/admin/plugins") for m in ("GET", "HEAD")),
     ("PUT", "/api/admin/plugins/{id}"),
     ("DELETE", "/api/admin/plugins/{id}"),

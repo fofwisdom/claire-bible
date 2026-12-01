@@ -11,6 +11,7 @@
 - `notifications`: notifications and Web Push of the account ``/api/me/notifications*``, ``/api/me/push*`` (PWA_NOTIFICATION_DESIGN.md PN5)
 - `feeds`: account feeds ``/api/feeds``, ``/api/feeds/poll``, ``/api/feeds/opml``, ``/api/feeds/items`` (FEDERATION_REMOTE_READING_DESIGN.md Section 1.3 rule 7)
 - `storage`: object storage settings ``/api/admin/storage``, ``/api/admin/storage/test`` (FEDERATION_REMOTE_READING_DESIGN.md Section 9.2)
+- `graph_maintenance`: the graph maintenance ``/api/admin/graph/*`` and the alias correction ``/api/admin/alias-correction/*`` (ALIAS_CORRECTION_DESIGN.md Section 12.2)
 - `common`: DB·쿠키·origin·단계 인증·템플릿 공용 헬퍼
 
 `api.server.create_app`이 `build_account_routes`로 라우트를 마운트하고, 접근 규칙은 `api.security.ROUTE_POLICY`에 있다.
@@ -29,6 +30,7 @@ from starlette.routing import Route
 from .. import security
 from . import admin, console, features, federation, feeds, idp, server, invites, keys, login, me, rauthy_gate, setup, storage
 from . import laboratory
+from . import graph_maintenance
 from . import plugins
 from . import federation_notes
 from . import federation_quotes
@@ -95,6 +97,7 @@ def build_account_routes(
         *storage.routes(ctx),
         *plugins.routes(ctx),
         *laboratory.routes(ctx),
+        *graph_maintenance.routes(ctx),
         *console.routes(ctx),
     )
     return AccountRoutes(context=ctx, routes=routes)

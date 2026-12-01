@@ -20,6 +20,8 @@ tags:
     description: "Canonical entity/relation graph queries, neighborhood expansion, shortest path, and search."
   - name: "Shared KB Collaboration"
     description: "Direct contributions, review actions, and membership management for shared knowledge bases."
+  - name: "Graph Maintenance"
+    description: "Alias correction cases of one knowledge base: list, verdict, rollback, and confirm."
   - name: "Client Extraction"
     description: "Zero-LLM personal KB staging, lease claims, and verified extraction submission."
   - name: "Federation & Feeds"
@@ -2951,6 +2953,265 @@ paths:
           schema:
             type: string
           description: "Support bundle identifier."
+  "/api/v1/kbs/{kb}/alias-correction/cases":
+    get:
+      tags:
+        - "Graph Maintenance"
+      summary: "List the alias correction cases of a KB"
+      description: "List the correction cases of one knowledge base, the newest first, with the alias, the holder and the other entities, the evidence, the answers of the engine, the proposal, the actions, and the verdict counts. Needs the capability maintain (the owner of a personal KB)."
+      operationId: v1ListAliasCorrectionCases
+      x-claire-access: owner
+      x-claire-surface: system
+      x-claire-capability: maintain
+      security:
+        - BearerAuth: []
+        - SessionCookie: []
+      responses:
+        "200":
+          description: "List the alias correction cases of a KB"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/AliasCorrectionCaseListResponse"
+        "400":
+          description: "Invalid request parameters or JSON body."
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+        "403":
+          description: "Insufficient scope or knowledge base capability."
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+        "404":
+          description: "Resource not found or inaccessible."
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+      parameters:
+        - name: kb
+          in: path
+          required: true
+          schema:
+            type: string
+          description: "Knowledge base selector: 'personal' for the authenticated caller's personal KB, or an 18-digit external KB number."
+        - name: status
+          in: query
+          required: false
+          schema:
+            type: string
+          description: "Case status, or 'open' for each open status."
+        - name: class
+          in: query
+          required: false
+          schema:
+            type: string
+            enum:
+              - name_collision
+              - shared_alias
+              - version_alias
+          description: "Case class."
+        - name: proposal
+          in: query
+          required: false
+          schema:
+            type: string
+            enum:
+              - keep
+              - keep_ambiguous
+              - remove
+              - move
+              - duplicate
+              - unsure
+              - admit
+          description: Proposal.
+        - name: auto
+          in: query
+          required: false
+          schema:
+            type: string
+          description: "'1': only the cases with an automatic correction."
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            default: 50
+          description: "Maximum cases (1-200)."
+  "/api/v1/kbs/{kb}/alias-correction/cases/{case_id}/verdict":
+    post:
+      tags:
+        - "Graph Maintenance"
+      summary: "Give a verdict on an alias correction case"
+      description: "apply (with the action remove, move with target_entity_id, exclude, or admit), reject, or unsure. apply changes the aliases in one transaction with a verify step and an alias exclusion."
+      operationId: v1AliasCorrectionVerdict
+      x-claire-access: owner
+      x-claire-surface: system
+      x-claire-capability: maintain
+      security:
+        - BearerAuth: []
+        - SessionCookie: []
+      responses:
+        "200":
+          description: "Give a verdict on an alias correction case"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/AliasCorrectionResultResponse"
+        "400":
+          description: "Invalid request parameters or JSON body."
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+        "403":
+          description: "Insufficient scope or knowledge base capability."
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+        "404":
+          description: "Resource not found or inaccessible."
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+        "409":
+          description: "Resource state conflict."
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+        "422":
+          description: "Request payload failed schema validation."
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+      parameters:
+        - name: kb
+          in: path
+          required: true
+          schema:
+            type: string
+          description: "Knowledge base selector: 'personal' for the authenticated caller's personal KB, or an 18-digit external KB number."
+        - name: case_id
+          in: path
+          required: true
+          schema:
+            type: integer
+          description: "Correction case number."
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/AliasCorrectionVerdictRequest"
+  "/api/v1/kbs/{kb}/alias-correction/actions/{action_id}/rollback":
+    post:
+      tags:
+        - "Graph Maintenance"
+      summary: "Roll back one alias correction action"
+      description: "Restore the alias of the action and remove its exclusion. A removed alias comes back only when a remaining source of the entity gave it."
+      operationId: v1AliasCorrectionRollback
+      x-claire-access: owner
+      x-claire-surface: system
+      x-claire-capability: maintain
+      security:
+        - BearerAuth: []
+        - SessionCookie: []
+      responses:
+        "200":
+          description: "Roll back one alias correction action"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/AliasCorrectionResultResponse"
+        "403":
+          description: "Insufficient scope or knowledge base capability."
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+        "404":
+          description: "Resource not found or inaccessible."
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+        "409":
+          description: "Resource state conflict."
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+      parameters:
+        - name: kb
+          in: path
+          required: true
+          schema:
+            type: string
+          description: "Knowledge base selector: 'personal' for the authenticated caller's personal KB, or an 18-digit external KB number."
+        - name: action_id
+          in: path
+          required: true
+          schema:
+            type: integer
+          description: "Action number."
+  "/api/v1/kbs/{kb}/alias-correction/actions/{action_id}/confirm":
+    post:
+      tags:
+        - "Graph Maintenance"
+      summary: "Confirm an automatic alias correction"
+      description: "Record the verdict confirm (a correct label for the required streak). The actor of the action cannot confirm it."
+      operationId: v1AliasCorrectionConfirm
+      x-claire-access: owner
+      x-claire-surface: system
+      x-claire-capability: maintain
+      security:
+        - BearerAuth: []
+        - SessionCookie: []
+      responses:
+        "200":
+          description: "Confirm an automatic alias correction"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/AliasCorrectionResultResponse"
+        "403":
+          description: "Insufficient scope or knowledge base capability."
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+        "404":
+          description: "Resource not found or inaccessible."
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+        "409":
+          description: "Resource state conflict."
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+      parameters:
+        - name: kb
+          in: path
+          required: true
+          schema:
+            type: string
+          description: "Knowledge base selector: 'personal' for the authenticated caller's personal KB, or an 18-digit external KB number."
+        - name: action_id
+          in: path
+          required: true
+          schema:
+            type: integer
+          description: "Action number."
   "/.well-known/oauth-protected-resource":
     get:
       tags:
@@ -3019,6 +3280,80 @@ components:
         - document_id
         - rendition
       title: AddRenditionResponse
+      type: object
+    AliasCorrectionCaseListResponse:
+      additionalProperties: false
+      description: "Response for `GET /api/v1/kbs/{kb}/alias-correction/cases` (ALIAS_CORRECTION_DESIGN.md Section 11.4): the case views of one knowledge base, the newest first."
+      properties:
+        kb_number:
+          title: "Kb Number"
+          type: string
+        cases:
+          items:
+            additionalProperties: true
+            type: object
+          title: Cases
+          type: array
+      required:
+        - kb_number
+        - cases
+      title: AliasCorrectionCaseListResponse
+      type: object
+    AliasCorrectionResultResponse:
+      additionalProperties: false
+      description: "Response of a verdict, a rollback, or a confirm: the case view after the change and the result of the action (`status`, `reason`, ...)."
+      properties:
+        case:
+          additionalProperties: true
+          title: Case
+          type: object
+        result:
+          additionalProperties: true
+          title: Result
+          type: object
+      required:
+        - case
+        - result
+      title: AliasCorrectionResultResponse
+      type: object
+    AliasCorrectionVerdictRequest:
+      additionalProperties: false
+      description: "Request body for `POST /api/v1/kbs/{kb}/alias-correction/cases/{case_id}/verdict`. `apply` needs `action` (`remove`, `move` with `target_entity_id`, `exclude`, or `admit`)."
+      properties:
+        verdict:
+          enum:
+            - apply
+            - reject
+            - unsure
+          title: Verdict
+          type: string
+        action:
+          anyOf:
+            - enum:
+                - remove
+                - move
+                - exclude
+                - admit
+              type: string
+            - type: "null"
+          default: null
+          title: Action
+        target_entity_id:
+          anyOf:
+            - type: string
+            - type: "null"
+          default: null
+          title: "Target Entity Id"
+        note:
+          anyOf:
+            - maxLength: 500
+              type: string
+            - type: "null"
+          default: null
+          title: Note
+      required:
+        - verdict
+      title: AliasCorrectionVerdictRequest
       type: object
     ContributionDetailResponse:
       additionalProperties: false

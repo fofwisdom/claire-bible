@@ -325,12 +325,52 @@ def idp_console_state(db_path: Path, state: str) -> None:
         conn.close()
 
 
+# ---------------------------------------------------------------------------
+# State of e2e/admin_graph.spec.js (a separate block: only that spec calls `seed_db.py admin-graph` in its beforeAll).
+# Each spec file gets its own server and seed (scripts/e2e.sh), thus the other specs never see this shared knowledge base.
+# ---------------------------------------------------------------------------
+
+ADMIN_GRAPH_KB_ID = 202
+ADMIN_GRAPH_KB_NUMBER = (1 << 56) | 202
+
+
+def admin_graph_state(db_path: Path) -> None:
+    """The graph maintenance spec: a shared knowledge base with a C1 pair (the alias "VMware" of "Broadcom" is the name of the entity "VMware") and one entity whose only source document is missing (a broken reference), and the session token of the spec. The source document of "Broadcom" has no stored extraction: the provenance of the alias is not known, thus a rollback adds the alias again (ALIAS_CORRECTION_DESIGN.md Section 9.2)."""
+    import time
+
+    conn = dbm.connect(db_path)
+    try:
+        now = time.time()
+        conn.execute(
+            "INSERT OR IGNORE INTO knowledge_bases (id, seq, label, description, is_personal, is_public, created_at, updated_at, account_id, number, created_by_account_id, join_policy, state, knowledge_type, seed_entities) "
+            "VALUES (?, ?, 'Graph Maintenance E2E', 'Alias correction test', 0, 1, ?, ?, NULL, ?, 1, 'approval', 'active', 'real', '[]')",
+            (ADMIN_GRAPH_KB_ID, ADMIN_GRAPH_KB_ID, now, now, ADMIN_GRAPH_KB_NUMBER),
+        )
+        conn.execute("INSERT OR IGNORE INTO kb_memberships (kb_id, account_id, public_id, role, state, requested_at, decided_at) VALUES (?, 1, 202001, 'moderator', 'active', ?, ?)", (ADMIN_GRAPH_KB_ID, now, now))
+        conn.commit()
+        dbm.insert_document(conn, Document(id="doc-ac-1", url="https://example.com/broadcom", title="Broadcom and VMware", raw_text="Broadcom bought VMware in 2023.", fetched_at=1700000000, content_hash="doc-ac-1"), kb_id=ADMIN_GRAPH_KB_ID)
+        for ent in (
+            Entity(id="ent-ac-broadcom", name="Broadcom", type="Org", aliases=["VMware", "AVGO"], observations=["Broadcom is a maker of chips."], sources=["doc-ac-1"], provisional=False),
+            Entity(id="ent-ac-vmware", name="VMware", type="Org", observations=["VMware makes virtualization software."], sources=["doc-ac-1"], provisional=False),
+            Entity(id="ent-ac-ghost", name="Ghost Entity", type="Concept", observations=["Its only source document is missing."], sources=["doc-ac-missing"], provisional=False),
+        ):
+            dbm.upsert_entity(conn, ent, kb_id=ADMIN_GRAPH_KB_ID)
+        # The server is running: the schema step that gives the old session rows the administrator account ran before, thus the row names its account.
+        conn.execute("INSERT OR REPLACE INTO auth_sessions(nonce, session_token, approved, created_at, expires_at, scope, authenticated_at, account_id) VALUES (?,?,1,?,?,?,?,1)", ("e2e-admgraph01-nonce", "e2e-admgraph01-token-0123456789abc", 1700000000, 2500000000.0, "owner", now))
+        conn.commit()
+    finally:
+        conn.close()
+
+
 if __name__ == "__main__":
     import sys
 
     target = Path(os.environ.get("CLAIRE_DB_PATH") or "data/e2e.db")
     if len(sys.argv) == 3 and sys.argv[1] == "idp-console":
         idp_console_state(target, sys.argv[2])
+        raise SystemExit(0)
+    if len(sys.argv) == 2 and sys.argv[1] == "admin-graph":
+        admin_graph_state(target)
         raise SystemExit(0)
     seed(target)
     reset_plugin_folder()

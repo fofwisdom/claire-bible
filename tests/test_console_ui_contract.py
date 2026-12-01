@@ -276,6 +276,8 @@ def test_all_console_html_routes_match_shell_contract_and_isolation(console_env)
     assert len(rendered_admin_pages) >= 24
     assert f"/moderation/kb/{shared_number}" in rendered_admin_pages
     assert "/admin/server" in rendered_admin_pages
+    # ALIAS_CORRECTION_DESIGN.md Section 11.1: the graph maintenance renders in the console shell.
+    assert "/admin/graph" in rendered_admin_pages
     assert "/account/profile" in rendered_admin_pages
 
     css_resp = console_env.client.get("/static/css/console_ui.css")
@@ -317,6 +319,8 @@ def test_console_static_sources_have_no_legacy_switch_error_var_or_fake_cards() 
         ROOT / "src" / "bible" / "static" / "js" / "console_features.js",
         ROOT / "src" / "bible" / "static" / "js" / "console_syndication.js",
         ROOT / "src" / "bible" / "static" / "js" / "manage_panels.js",
+        ROOT / "src" / "bible" / "static" / "js" / "console_graph.js",
+        ROOT / "src" / "bible" / "static" / "js" / "console_alias_correction.js",
     ]
     partial_files = sorted((ROOT / "src" / "claire" / "api" / "templates" / "partials" / "settings_syndication").glob("*.html"))
     assert partial_files, "Expected syndication partial templates"

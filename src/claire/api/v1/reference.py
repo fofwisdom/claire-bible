@@ -50,6 +50,7 @@ ADMIN_TAG_DESCRIPTIONS: dict[str, str] = {
     "Admin Themes": "Theme lifecycle, thresholds, membership rules, and merge operations.",
     "Admin Server": "Server mode, default languages, tier, storage, IdP, plugins, and telemetry.",
     "Admin Laboratory": "Laboratory benchmark runs and speech-to-text hint jobs.",
+    "Admin Graph": "Graph maintenance: broken reference cleanup, and the settings, sweep, report, and cases of the alias correction.",
     "Admin Moderation": "Shared knowledge base moderator assignments and oversight APIs.",
     "Providers & Limits": "LLM provider configuration tests, rate limits, and ingest limits.",
     "Support": "Server-wide diagnostic support bundle generation.",
@@ -261,6 +262,8 @@ def _tag_for_admin_route(path: str) -> str:
         return "Admin Themes"
     if path.startswith("/api/admin/laboratory"):
         return "Admin Laboratory"
+    if path.startswith(("/api/admin/graph", "/api/admin/alias-correction")):
+        return "Admin Graph"
     if path.startswith("/api/admin/kb/"):
         return "Admin Moderation"
     if path.startswith("/api/admin/expansion") or path.startswith("/api/admin/pair-review") or path.startswith("/api/admin/reputations") or path == "/api/admin/auto-contribution":

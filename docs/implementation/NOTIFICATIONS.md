@@ -13,7 +13,7 @@ A notification tells one account that a linkage request waits, and gives the ent
 | Function | State |
 | :--- | :--- |
 | Notification records, grouping, retention | Implemented (Section 3) |
-| Kinds and their events | Implemented: 19 kinds and the test kind (Section 4) |
+| Kinds and their events | Implemented: 20 kinds and the test kind (Section 4) |
 | Web Push: encryption, VAPID, sender, session binding | Implemented (Section 5). No test sends to a real push service; the owner makes that check on a server with a public HTTPS address. |
 | Bell of the application bar, `/account/notifications`, service worker | Implemented (Section 6) |
 | Events that the design does not cover | Not implemented (design Section 5, last table) |
@@ -73,6 +73,7 @@ Not in this function: the Telegram messages of `src/claire/ops/notify.py` (they 
 | `kb_role_given` | notice | `kb_member_change_route` (role `collaborator`), `admin_kb_moderator_route` (give), `_after_kb_founded` (mutual collaborators) | The account with the new role | `/settings/kb?tab=mem` | — |
 | `mutual_requested` | request | `mutual_collaborations_route` | The other account | `/settings/kb?tab=mem` | — |
 | `mutual_accepted` | answer | `mutual_collaboration_route` (`PUT`) | The requester | `/settings/kb?tab=mem` | — |
+| `alias_correction_auto` | notice | `alias_correction_sweep.notify_auto_correction`, after each automatic correction of a sweep (the action is committed; a failure is logged and never stops the sweep) | The owner of a personal knowledge base; `kb_people_managers` of a shared knowledge base | `/settings/kb?case={id}` (personal) or `/moderation/kb/{n}?case={id}` (shared): the alias correction panel there opens the case ([`ALIAS_CORRECTION_DESIGN.md`](../design/ALIAS_CORRECTION_DESIGN.md) Section 10.2) | knowledge base |
 | `agent_source_staged` | request | `ingest.pipeline.ingest` when the result is a staged source | The owner of the personal knowledge base | `/account/mcp` | account |
 | `agent_extraction_done` | answer | `submit_client_extraction`, after the commit and the hooks | The owner of the personal knowledge base | The permalink of the document (`/silvercord/{token}`, [`PERMALINKS.md`](PERMALINKS.md)); the home of the account when the database cannot give a token | account |
 | `agent_write_grant` | notice | `oauth._maybe_notify_write_grant` (redirect flow and device flow) | The account | `/account/mcp` | — |

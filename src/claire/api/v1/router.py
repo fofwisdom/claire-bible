@@ -10,6 +10,7 @@ from starlette.routing import Route
 
 from ..security import AccessLevel, RouteKey, RouteRule, _system
 from ._context import V1Context
+from .alias_correction import build_alias_correction_handlers
 from .collaboration import build_collaboration_handlers
 from .documents import build_document_handlers
 from .extraction import build_extraction_handlers
@@ -20,6 +21,9 @@ from .support import build_support_handlers
 from .schemas import (
     AddRenditionRequest,
     AddRenditionResponse,
+    AliasCorrectionCaseListResponse,
+    AliasCorrectionResultResponse,
+    AliasCorrectionVerdictRequest,
     ContributionDetailResponse,
     ContributionListResponse,
     CreateContributionRequest,
@@ -1002,6 +1006,70 @@ V1_ROUTE_SPECS: tuple[V1RouteSpec, ...] = (
         params=(V1ParamSpec("bundle_id", "path", True, "Support bundle identifier."),),
         extra_statuses=(404,),
     ),
+    V1RouteSpec(
+        method="GET",
+        path="/api/v1/kbs/{kb}/alias-correction/cases",
+        handler_key="list_alias_correction_cases",
+        operation_id="v1ListAliasCorrectionCases",
+        tag="Graph Maintenance",
+        summary="List the alias correction cases of a KB",
+        description="List the correction cases of one knowledge base, the newest first, with the alias, the holder and the other entities, the evidence, the answers of the engine, the proposal, the actions, and the verdict counts. Needs the capability maintain (the owner of a personal KB).",
+        access="owner",
+        capability="maintain",
+        response_model=AliasCorrectionCaseListResponse,
+        params=(
+            _KB_PARAM,
+            V1ParamSpec("status", "query", False, "Case status, or 'open' for each open status."),
+            V1ParamSpec("class", "query", False, "Case class.", "string", ("name_collision", "shared_alias", "version_alias")),
+            V1ParamSpec("proposal", "query", False, "Proposal.", "string", ("keep", "keep_ambiguous", "remove", "move", "duplicate", "unsure", "admit")),
+            V1ParamSpec("auto", "query", False, "'1': only the cases with an automatic correction."),
+            V1ParamSpec("limit", "query", False, "Maximum cases (1-200).", "integer", default=50),
+        ),
+        extra_statuses=(400, 403, 404),
+    ),
+    V1RouteSpec(
+        method="POST",
+        path="/api/v1/kbs/{kb}/alias-correction/cases/{case_id}/verdict",
+        handler_key="alias_correction_verdict",
+        operation_id="v1AliasCorrectionVerdict",
+        tag="Graph Maintenance",
+        summary="Give a verdict on an alias correction case",
+        description="apply (with the action remove, move with target_entity_id, exclude, or admit), reject, or unsure. apply changes the aliases in one transaction with a verify step and an alias exclusion.",
+        access="owner",
+        capability="maintain",
+        request_model=AliasCorrectionVerdictRequest,
+        response_model=AliasCorrectionResultResponse,
+        params=(_KB_PARAM, V1ParamSpec("case_id", "path", True, "Correction case number.", "integer")),
+        extra_statuses=(400, 403, 404, 409, 422),
+    ),
+    V1RouteSpec(
+        method="POST",
+        path="/api/v1/kbs/{kb}/alias-correction/actions/{action_id}/rollback",
+        handler_key="alias_correction_rollback",
+        operation_id="v1AliasCorrectionRollback",
+        tag="Graph Maintenance",
+        summary="Roll back one alias correction action",
+        description="Restore the alias of the action and remove its exclusion. A removed alias comes back only when a remaining source of the entity gave it.",
+        access="owner",
+        capability="maintain",
+        response_model=AliasCorrectionResultResponse,
+        params=(_KB_PARAM, V1ParamSpec("action_id", "path", True, "Action number.", "integer")),
+        extra_statuses=(403, 404, 409),
+    ),
+    V1RouteSpec(
+        method="POST",
+        path="/api/v1/kbs/{kb}/alias-correction/actions/{action_id}/confirm",
+        handler_key="alias_correction_confirm",
+        operation_id="v1AliasCorrectionConfirm",
+        tag="Graph Maintenance",
+        summary="Confirm an automatic alias correction",
+        description="Record the verdict confirm (a correct label for the required streak). The actor of the action cannot confirm it.",
+        access="owner",
+        capability="maintain",
+        response_model=AliasCorrectionResultResponse,
+        params=(_KB_PARAM, V1ParamSpec("action_id", "path", True, "Action number.", "integer")),
+        extra_statuses=(403, 404, 409),
+    ),
 )
 
 
@@ -1043,6 +1111,7 @@ def build_v1_routes(
     handlers.update(build_extraction_handlers(ctx))
     handlers.update(build_federation_handlers(ctx))
     handlers.update(build_support_handlers(ctx))
+    handlers.update(build_alias_correction_handlers(ctx))
 
     routes: list[Route] = []
     for spec in V1_ROUTE_SPECS:

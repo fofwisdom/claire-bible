@@ -412,7 +412,20 @@ def test_agent_and_activitypub_events(world):
     assert got["ap_private_message"].params["actor"] == "social.example"  # a numeric path part is not a name
     assert got["ap_quote_request"].target_path == "/syndication?stage=collect" and got["kf_grant"].params == {"kb": "other.example", "variant": "given"}
     assert [n.kind for n in _rows(world, "cho")] == ["ap_mention"]
-    assert set(got) | {"kb_join_request", "kb_join_approved", "kb_contribution_pending", "kb_contribution_decided", "kb_role_given", "mutual_requested", "mutual_accepted", "kf_contribution_pending", "test"} == set(notifications.KINDS)
+    assert set(got) | {"kb_join_request", "kb_join_approved", "kb_contribution_pending", "kb_contribution_decided", "kb_role_given", "mutual_requested", "mutual_accepted", "kf_contribution_pending", "alias_correction_auto", "test"} == set(notifications.KINDS)
+
+
+def test_alias_correction_auto_goes_to_the_editors_of_the_knowledge_base(world):
+    """ALIAS_CORRECTION_DESIGN.md Section 10.2: the owner of a personal knowledge base; the moderators (and the administrator) of a shared knowledge base. The entry address opens the case."""
+    personal = int(get_kb_manager(world.settings).define_kb("Ben notes", account_id=ACCOUNTS["ben"], is_personal=True).id)
+    events.alias_correction_auto(world.db_file, kb_id=personal, case_id=7)
+    events.alias_correction_auto(world.db_file, kb_id=personal, case_id=8)
+    assert _kinds(world, "ben") == [("alias_correction_auto", "/settings/kb?case=8", 2)]
+    events.alias_correction_auto(world.db_file, kb_id=world.kb["id"], case_id=9)
+    shared = ("alias_correction_auto", f"/moderation/kb/{world.kb['number']}?case=9", 1)
+    assert _kinds(world, "ann") == [shared] and _kinds(world, "admin") == [shared] and _kinds(world, "cho") == []
+    assert notifications.render(_rows(world, "ann")[0], "ko")[1] == "Cities에서 자동 교정이 별칭을 바꿨습니다."
+    events.alias_correction_auto(world.db_file, kb_id=999999, case_id=1)  # no such knowledge base: logged, no exception
 
 
 def test_after_commit_holds_events_and_drops_them_on_failure(world):

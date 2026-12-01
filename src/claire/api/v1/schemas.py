@@ -1148,3 +1148,26 @@ class DeleteSupportBundleResponse(SealedModel):
     bundle_id: str
     deleted: bool
 
+
+
+class AliasCorrectionCaseListResponse(SealedModel):
+    """Response for `GET /api/v1/kbs/{kb}/alias-correction/cases` (ALIAS_CORRECTION_DESIGN.md Section 11.4): the case views of one knowledge base, the newest first."""
+
+    kb_number: str
+    cases: list[dict[str, Any]]
+
+
+class AliasCorrectionVerdictRequest(InputModel):
+    """Request body for `POST /api/v1/kbs/{kb}/alias-correction/cases/{case_id}/verdict`. `apply` needs `action` (`remove`, `move` with `target_entity_id`, `exclude`, or `admit`)."""
+
+    verdict: Literal["apply", "reject", "unsure"]
+    action: Literal["remove", "move", "exclude", "admit"] | None = None
+    target_entity_id: str | None = None
+    note: str | None = Field(default=None, max_length=500)
+
+
+class AliasCorrectionResultResponse(SealedModel):
+    """Response of a verdict, a rollback, or a confirm: the case view after the change and the result of the action (`status`, `reason`, ...)."""
+
+    case: dict[str, Any]
+    result: dict[str, Any]

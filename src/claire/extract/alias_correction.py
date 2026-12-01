@@ -326,6 +326,20 @@ def _sync_embeddings(conn: sqlite3.Connection, kb_id: int, entities: list[Entity
     return True
 
 
+def embedding_tools(settings: Any, conn: sqlite3.Connection, kb_id: int) -> tuple[Any, Any]:
+    """The vector store and the provider for an action, only when the knowledge base has a target embedding space (as the resolver). Else (None, None). ``settings``: the server settings as they are now."""
+    from ..store.vectors import make_vector_store
+
+    active_sid, target_sid = read_kb_embedding_spaces(conn, kb_id)
+    if not (target_sid and target_sid != active_sid):
+        return None, None
+    from ..store.knowledge_base import get_kb_manager
+    from .provider import get_provider
+
+    kb_settings = get_kb_manager(settings).get_settings_for_kb(kb_id, settings)
+    return make_vector_store(conn, "brute", kb_id=kb_id), get_provider(kb_settings)
+
+
 def _alias_suspect(ent: Entity, norm: str, lookup: _Lookup) -> Suspect | None:
     """The suspect of the alias ``norm`` on ``ent`` now, or None (no such alias, or no rule applies)."""
     alias = next((a for a in ent.aliases if normalize_name(a) == norm), None)

@@ -472,8 +472,28 @@ class _Sweep:
         if res.status == "applied":
             applied[r.proposal] += 1
             self.result.auto_applied += 1
+            notify_auto_correction(self.conn, case)
         else:
             self.result.auto_verify_failed += 1
+
+
+def notify_auto_correction(conn: sqlite3.Connection, case: dict[str, Any]) -> None:
+    """Section 10.2: tell the editors of the knowledge base about one automatic correction. The action is committed; a failure is logged and never stops the sweep."""
+    try:
+        row = conn.execute("PRAGMA database_list").fetchone()
+        db_file = str(row[2] or "") if row is not None else ""
+        if not db_file:
+            return
+        from ..notifications import events
+
+        events.alias_correction_auto(db_file, kb_id=int(case["kb_id"]), case_id=int(case["id"]))
+    except Exception:  # noqa: BLE001 - a notification never fails the sweep
+        log.warning("alias correction: the notification of case %s failed", case.get("id"), exc_info=True)
+
+
+def sweep_is_running() -> bool:
+    """True while a sweep of this process runs (the lock of ``run_sweep``)."""
+    return _SWEEP_LOCK.locked()
 
 
 def all_kb_ids(conn: sqlite3.Connection) -> list[int]:

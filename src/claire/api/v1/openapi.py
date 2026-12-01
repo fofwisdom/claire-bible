@@ -42,6 +42,7 @@ TAG_DESCRIPTIONS: dict[str, str] = {
     "Documents & Ingest": "Document listing, details, raw/Markdown export, curation, and personal KB ingestion.",
     "Graph & Search": "Canonical entity/relation graph queries, neighborhood expansion, shortest path, and search.",
     "Shared KB Collaboration": "Direct contributions, review actions, and membership management for shared knowledge bases.",
+    "Graph Maintenance": "Alias correction cases of one knowledge base: list, verdict, rollback, and confirm.",
     "Client Extraction": "Zero-LLM personal KB staging, lease claims, and verified extraction submission.",
     "Federation & Feeds": "ActivityPub publishing/retraction and personal feed subscriptions and ingestion.",
     "Account & Support": "Account diagnostic support bundles.",

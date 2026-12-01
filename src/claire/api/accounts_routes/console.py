@@ -418,6 +418,14 @@ ADMIN_CONSOLE_GROUP_5_SPECS: tuple[ConsoleSectionSpec, ...] = (
         group_id="admin_system",
         icon="database",
     ),
+    # ALIAS_CORRECTION_DESIGN.md Section 11: the graph maintenance (api.accounts_routes.graph_maintenance renders the body).
+    ConsoleSectionSpec(
+        slug="graph",
+        path="/admin/graph",
+        area="admin",
+        group_id="admin_system",
+        icon="wrench",
+    ),
 )
 
 ALL_SETTINGS_SPECS: tuple[ConsoleSectionSpec, ...] = (
@@ -598,6 +606,11 @@ def _build_admin_section_body_and_extra(ctx: AccountsContext, slug: str, princip
 
         body, extra = admin_plugins_body(ctx)
         return body, {"admin_plugins": extra}
+
+    if slug == "graph":
+        from .graph_maintenance import admin_graph_body
+
+        return admin_graph_body(ctx)
 
     if slug == "storage":
         from .storage import admin_storage_body
@@ -838,15 +851,15 @@ def _build_settings_account_section(
         # An account has one personal knowledge base (design Section 3). The page shows its number.
         personal_num = next((ids.format_public_id(kb.number) for kb in owned_themes if kb.is_personal and kb.number is not None), "")
         return SettingsSectionRender(
-            body_html=console_host("settings-kb-host", panel_host="settings:kb"),
+            body_html=console_host("settings-kb-host", panel_host="settings:kb") + _alias_correction_host("settings-kb-alias-host", "personal"),
             extra_bootstrap={"account": {"public_id": str(account.public_id), "display_name": account.display_name, "username": account.username}, "personal_kb_number": personal_num},
-            extra_scripts_html='<script src="/static/js/console_kb.js" defer></script>',
+            extra_scripts_html='<script src="/static/js/console_kb.js" defer></script>' + ALIAS_CORRECTION_SCRIPT,
         )
     elif spec.slug == "kb_manage":
         return SettingsSectionRender(
-            body_html=console_host("settings-kb-manage-host", panel_host="settings:kb_manage"),
+            body_html=console_host("settings-kb-manage-host", panel_host="settings:kb_manage") + _alias_correction_host("settings-kb-manage-alias-host", "shared"),
             extra_bootstrap={"account": {"public_id": str(account.public_id), "display_name": account.display_name, "username": account.username}},
-            extra_scripts_html='<script src="/static/js/console_kb.js" defer></script>',
+            extra_scripts_html='<script src="/static/js/console_kb.js" defer></script>' + ALIAS_CORRECTION_SCRIPT,
         )
     elif spec.slug == "notifications":
         # The session of the page marks the devices that this browser session subscribed (PWA_NOTIFICATION_DESIGN.md PN4 rule 3).
@@ -874,6 +887,15 @@ def _build_settings_account_section(
         extra_bootstrap={"settings_account": extra},
         extra_scripts_html='<script src="/static/js/console_account.js" defer></script>' + ('<script src="/static/js/console_languages.js" defer></script><script src="/static/js/console_time_zone.js" defer></script>' if spec.slug == "profile" else ""),
     )
+
+
+# The client panel of the alias correction cases (ALIAS_CORRECTION_DESIGN.md Section 11.4): /admin/graph, the card "별칭 교정" of /settings/kb, and the review page of a shared knowledge base (the entry address of the notification of an automatic correction).
+ALIAS_CORRECTION_SCRIPT = '<script src="/static/js/console_alias_correction.js" defer></script>'
+
+
+def _alias_correction_host(host_id: str, scope: str) -> str:
+    """The host of the alias correction panel. ``scope``: ``personal`` (the personal knowledge base of the account) or ``shared`` (the knowledge base of the review page). The panel hides the host when the account has no capability ``maintain`` there."""
+    return console_host(host_id, loading_text=t("console.common.loading"), attrs={"data-console-host": "alias-correction", "data-ac-scope": scope, "aria-label": t("console.ac.card_title")})
 
 
 def _settings_format_bytes(value: int) -> str:
@@ -1750,6 +1772,8 @@ def _render_console_section(
         section_body_html, built_extra = _build_admin_section_body_and_extra(ctx, spec.slug, principal)
         if spec.slug == "backups":
             extra_scripts_html = '<script src="/static/js/console_features.js" defer></script>' + extra_scripts_html
+        elif spec.slug == "graph":
+            extra_scripts_html = ALIAS_CORRECTION_SCRIPT + '<script src="/static/js/console_graph.js" defer></script>' + extra_scripts_html
     else:
         if spec.slug in SYNDICATION_SECTION_SLUGS:
             # P3-b: Group 2–3 본문은 console_syndication_panels 모듈이 그린다.

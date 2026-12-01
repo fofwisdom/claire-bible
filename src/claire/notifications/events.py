@@ -29,6 +29,7 @@ __all__ = [
     "agent_extraction_done",
     "agent_source_staged",
     "agent_write_grant",
+    "alias_correction_auto",
     "ap_follow_answered",
     "ap_follower",
     "ap_mention",
@@ -200,6 +201,20 @@ def mutual_accepted(db_file: Path | str, *, accepter_account_id: int, requester_
     finally:
         conn.close()
     emit(db_file, kind="mutual_accepted", account_ids=[requester_account_id], actor_account_id=accepter_account_id, target=SETTINGS_KB_MEMBERSHIP, params={"actor": actor})
+
+
+@_event
+def alias_correction_auto(db_file: Path | str, *, kb_id: int, case_id: int) -> None:
+    """An automatic correction of the alias correction (ALIAS_CORRECTION_DESIGN.md Section 10.2) changed the knowledge base. The editors get it: the owner of a personal knowledge base, the moderators (and the server administrator) of a shared knowledge base. The entry address opens the case: ``/settings/kb?case=<id>`` or ``/moderation/kb/{n}?case=<id>``."""
+    conn = _open(db_file)
+    try:
+        label, number = _kb(conn, kb_id)
+        owner = _kb_owner(conn, kb_id)
+        recipients = [owner] if owner is not None else kb_people_managers(conn, kb_id)
+    finally:
+        conn.close()
+    target = f"/settings/kb?case={int(case_id)}" if owner is not None else f"/moderation/kb/{number}?case={int(case_id)}"
+    emit(db_file, kind="alias_correction_auto", account_ids=recipients, target=target, params={"kb": label}, group=f"kb:{kb_id}")
 
 
 # --- Agent ---

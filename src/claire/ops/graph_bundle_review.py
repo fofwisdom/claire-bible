@@ -30,7 +30,7 @@ from ..store.vectors import looks_like_hash_fallback, unpack_vector
 
 logger = logging.getLogger(__name__)
 
-REVIEW_SCHEMA_VERSION = 4
+REVIEW_SCHEMA_VERSION = 5
 SHADOW_AGREEMENT_THRESHOLDS = (0.5, 0.9)
 LLM_VERDICT_OUTCOMES = {"judge_same": True, "judge_different": False}
 # Candidate outcomes that only a filter-mode decision gave (2026-11-16 to 2026-11-18). A record without "role" and with one of these is a filter-mode record.
@@ -154,6 +154,60 @@ CREATE TABLE review_pair_verdicts (
     created_at REAL,
     updated_at REAL
 );
+CREATE TABLE review_alias_correction_cases (
+    id INTEGER PRIMARY KEY,
+    kb_id INTEGER,
+    entity_id TEXT,
+    alias TEXT,
+    norm_alias TEXT,
+    alias_present INTEGER,
+    case_class TEXT,
+    other_ids TEXT,
+    snapshot TEXT,
+    evidence TEXT,
+    detector_version TEXT,
+    rule_version TEXT,
+    status TEXT,
+    proposal TEXT,
+    created_at REAL,
+    updated_at REAL
+);
+CREATE TABLE review_alias_correction_queries (
+    id INTEGER PRIMARY KEY,
+    case_id INTEGER NOT NULL,
+    sweep_id INTEGER,
+    engine TEXT,
+    model TEXT,
+    status TEXT,
+    answers TEXT,
+    input_tokens INTEGER,
+    latency_ms REAL,
+    asked_at REAL
+);
+CREATE TABLE review_alias_correction_actions (
+    id INTEGER PRIMARY KEY,
+    case_id INTEGER NOT NULL,
+    kb_id INTEGER,
+    action TEXT,
+    entity_id TEXT,
+    target_entity_id TEXT,
+    alias TEXT,
+    "before" TEXT,
+    "after" TEXT,
+    actor TEXT,
+    applied_at REAL,
+    rolled_back_at REAL,
+    rolled_back_by TEXT
+);
+CREATE TABLE review_alias_correction_verdicts (
+    case_id INTEGER NOT NULL,
+    contributor INTEGER NOT NULL,
+    verdict TEXT NOT NULL,
+    action TEXT,
+    target_entity_id TEXT,
+    created_at REAL,
+    updated_at REAL
+);
 CREATE INDEX idx_review_decisions_stage ON review_decisions(stage);
 CREATE INDEX idx_review_decisions_target ON review_decisions(target_entity_id);
 CREATE INDEX idx_review_pairs_band ON review_candidate_pairs(band);
@@ -171,6 +225,10 @@ REVIEW_TABLES = (
     "review_shadow_pairs",
     "review_pair_items",
     "review_pair_verdicts",
+    "review_alias_correction_cases",
+    "review_alias_correction_queries",
+    "review_alias_correction_actions",
+    "review_alias_correction_verdicts",
 )
 
 _PAIR_ITEM_COLUMNS = (
@@ -742,6 +800,7 @@ def export_review_evidence(
         embeddings, pairs = pairs_result, pairs_result
     judge_calls = _guarded("judge_calls", _export_judge_calls, data_dir, export_conn, document_ids)
     pair_review_meta = _guarded("pair_review", _export_pair_review, source_conn, export_conn, document_ids)
+    alias_correction_meta = _guarded("alias_correction", _export_alias_correction, source_conn, export_conn, entity_ids)
 
     shadow = decisions.pop("shadow", None) or {"status": decisions.get("status", "missing")}
     meta = {
@@ -755,6 +814,7 @@ def export_review_evidence(
         "judge_calls": judge_calls,
         "shadow": shadow,
         "pair_review": pair_review_meta,
+        "alias_correction": alias_correction_meta,
     }
     export_conn.executemany(
         "INSERT INTO review_meta (key, value) VALUES (?, ?)",
@@ -773,6 +833,7 @@ def export_review_evidence(
         "shadow_decisions": shadow.get("decisions_with_shadow", 0),
         "shadow_pairs_scored": shadow.get("pairs_scored", 0),
         "pair_review_items": (pair_review_meta.get("items") or {}).get("total", 0) if isinstance(pair_review_meta.get("items"), dict) else 0,
+        "alias_correction_cases": int(alias_correction_meta.get("cases", 0) or 0),
     }
 
 
@@ -813,6 +874,71 @@ def _export_pair_review(
     finally:
         mem.close()
     return {"status": "ok", **result}
+
+
+_AC_CASE_COLUMNS = ("id", "kb_id", "entity_id", "alias", "norm_alias", "alias_present", "case_class", "other_ids", "snapshot", "evidence", "detector_version", "rule_version", "status", "proposal", "created_at", "updated_at")
+_AC_QUERY_COLUMNS = ("id", "case_id", "sweep_id", "engine", "model", "status", "answers", "input_tokens", "latency_ms", "asked_at")
+_AC_ACTION_COLUMNS = ("id", "case_id", "kb_id", "action", "entity_id", "target_entity_id", "alias", '"before"', '"after"', "actor", "applied_at", "rolled_back_at", "rolled_back_by")
+
+
+def _evidence_without_text(text: Any) -> str | None:
+    """The evidence of a case without the text windows: the bundle has no raw text of a document. Each document keeps its ID, its title, the extracted entity, and the count of its windows."""
+    if text is None:
+        return None
+    try:
+        items = json.loads(text)
+    except (TypeError, ValueError):
+        return None
+    if not isinstance(items, list):
+        return None
+    out = [
+        {"document_id": e.get("document_id"), "title": e.get("title"), "extracted": e.get("extracted"), "windows": len(e.get("windows") or [])}
+        for e in items if isinstance(e, dict)
+    ]
+    return json.dumps(out, ensure_ascii=False, sort_keys=True)
+
+
+def _export_alias_correction(
+    source_conn: sqlite3.Connection,
+    export_conn: sqlite3.Connection,
+    entity_ids: set[str],
+) -> dict[str, Any]:
+    """The cases of the alias correction whose holder entity is in the bundle (ALIAS_CORRECTION_DESIGN.md Section 12.1), with their queries, their actions, and their verdicts without account and note. An account in an actor becomes ``contributor:<n>``, with the numbers of the verdicts."""
+    tables = {r[0] for r in source_conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    if "alias_correction_cases" not in tables:
+        return {"status": "missing"}
+    case_cols = ", ".join(_AC_CASE_COLUMNS)
+    cases = [list(r) for r in source_conn.execute(f"SELECT {case_cols} FROM alias_correction_cases ORDER BY id") if r[2] in entity_ids]
+    for row in cases:
+        row[9] = _evidence_without_text(row[9])
+    case_ids = [int(r[0]) for r in cases]
+    marks = ",".join("?" for _ in case_ids)
+    queries: list[tuple[Any, ...]] = []
+    actions: list[list[Any]] = []
+    verdicts: list[tuple[Any, ...]] = []
+    if case_ids:
+        queries = [tuple(r) for r in source_conn.execute(f"SELECT {', '.join(_AC_QUERY_COLUMNS)} FROM alias_correction_queries WHERE case_id IN ({marks}) ORDER BY id", case_ids)]
+        actions = [list(r) for r in source_conn.execute(f"SELECT {', '.join(_AC_ACTION_COLUMNS)} FROM alias_correction_actions WHERE case_id IN ({marks}) ORDER BY id", case_ids)]
+        verdicts = [tuple(r) for r in source_conn.execute(
+            f"SELECT case_id, account_id, verdict, action, target_entity_id, created_at, updated_at FROM alias_correction_verdicts WHERE case_id IN ({marks}) ORDER BY case_id, created_at",
+            case_ids,
+        )]
+    contributors: dict[int, int] = {}
+    pseudonymous = [(v[0], contributors.setdefault(int(v[1]), len(contributors) + 1), *v[2:]) for v in verdicts]
+
+    def _actor(value: Any) -> Any:
+        if isinstance(value, str) and value.startswith("account:") and value[8:].isdigit():
+            return f"contributor:{contributors.setdefault(int(value[8:]), len(contributors) + 1)}"
+        return value
+
+    for row in actions:
+        row[9] = _actor(row[9])
+        row[12] = _actor(row[12])
+    export_conn.executemany(f"INSERT INTO review_alias_correction_cases VALUES ({', '.join('?' for _ in _AC_CASE_COLUMNS)})", cases)
+    export_conn.executemany(f"INSERT INTO review_alias_correction_queries VALUES ({', '.join('?' for _ in _AC_QUERY_COLUMNS)})", queries)
+    export_conn.executemany(f"INSERT INTO review_alias_correction_actions VALUES ({', '.join('?' for _ in _AC_ACTION_COLUMNS)})", actions)
+    export_conn.executemany("INSERT INTO review_alias_correction_verdicts VALUES (?, ?, ?, ?, ?, ?, ?)", pseudonymous)
+    return {"status": "ok", "cases": len(cases), "queries": len(queries), "actions": len(actions), "verdicts": len(pseudonymous), "by_status": dict(sorted(Counter(str(r[12]) for r in cases).items()))}
 
 
 def count_review_tables(conn: sqlite3.Connection) -> dict[str, int]:
