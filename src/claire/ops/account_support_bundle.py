@@ -23,6 +23,7 @@ from datetime import datetime, timezone
 from typing import Any
 
 
+from ..core.timefmt import utc_text
 from ..core import ids
 from ..core.config import Settings, get_settings
 from ..store import db as dbm
@@ -73,7 +74,7 @@ def _add_json(tar: tarfile.TarFile, arcname: str, value: Any) -> None:
 def _iso(ts: float | None) -> str | None:
     if ts is None:
         return None
-    return datetime.fromtimestamp(float(ts), timezone.utc).isoformat()
+    return utc_text(float(ts))
 
 
 def _owned_themes(settings: Settings, account_id: int) -> list[Any]:

@@ -1,11 +1,11 @@
 """Runtime records of the worker loops (``refresh-loop``, ``recover-loop``, ``expand-loop``).
 
-Each loop runs in its own Compose service and writes only to its standard output. The Support Bundle could not see these services. This module gives two records in the data directory:
+Each loop runs in its own Compose service and writes only to its standard output. The Support Bundle could not see these services. This module gives two records:
 
-- ``logs/<name>-loop.log``: a copy of each output line with the UTC time (rotation at 10 MB, 3 old files). The Support Bundle collects each ``*.log`` file of ``logs/``.
-- ``run/loop_<name>.json``: the start time, the time and the result of the last cycle, and the interval. The Support Bundle reads these files and calculates their age (``diagnostics/services.json``).
+- ``claire/<name>-loop.log`` in the log directory (``CLAIRE_LOG_DIR``): a copy of each output line in the TR3 form (``<time> <LEVEL> [<logger>] <message>``). The file changes at 00:00 UTC; the old file gets the date (``<name>-loop.log.2026-11-30``). The Support Bundle collects the files of the log directory. Without a log directory the loop writes no log file.
+- ``run/loop_<name>.json`` in the data directory: the start time, the time and the result of the last cycle, and the interval. The Support Bundle reads these files and calculates their age (``diagnostics/services.json``).
 
-``start_loop`` also starts the resource record of the service (``host_runtime.py``, ``logs/host-<name>-loop.log``).
+``start_loop`` also starts the resource record of the service (``host_runtime.py``, ``claire/host-<name>-loop.log``).
 
 A failure to write a record does not stop the loop.
 """
@@ -19,15 +19,12 @@ import os
 import sys
 import tempfile
 import time
-from logging.handlers import RotatingFileHandler
 from pathlib import Path
 from typing import Any, TextIO
 
 __all__ = ["LoopRecorder", "loop_state_path", "read_loop_states", "start_loop"]
 
 LOOP_NAMES = ("refresh", "recover", "expand")
-_LOG_MAX_BYTES = 10 * 1024 * 1024
-_LOG_BACKUPS = 3
 _ERROR_MAX_CHARS = 500
 
 
@@ -35,8 +32,9 @@ def loop_state_path(data_dir: Path | str, name: str) -> Path:
     return Path(data_dir) / "run" / f"loop_{name}.json"
 
 
-def loop_log_path(data_dir: Path | str, name: str) -> Path:
-    return Path(data_dir) / "logs" / f"{name}-loop.log"
+def loop_log_path(log_dir: Path, name: str) -> Path:
+    """The file log of one loop in the log directory (``CLAIRE_LOG_DIR``)."""
+    return Path(log_dir) / "claire" / f"{name}-loop.log"
 
 
 class _LineTee(io.TextIOBase):
@@ -73,17 +71,17 @@ class _LineTee(io.TextIOBase):
         return getattr(self._stream, "encoding", "utf-8")
 
 
-def _start_log(data_dir: Path | str, name: str) -> None:
-    path = loop_log_path(data_dir, name)
+def _start_log(log_dir: Path | None, name: str) -> None:
+    if log_dir is None:
+        return
+    from ..core.log_paths import daily_log_handler
+
+    path = loop_log_path(log_dir, name)
     try:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        handler = RotatingFileHandler(str(path), maxBytes=_LOG_MAX_BYTES, backupCount=_LOG_BACKUPS, encoding="utf-8")
+        handler = daily_log_handler(path)
     except OSError as exc:
         print(f"[{name}] Cannot write the loop log {path}: {type(exc).__name__}: {exc}", file=sys.stderr, flush=True)
         return
-    formatter = logging.Formatter("%(asctime)sZ %(message)s", "%Y-%m-%dT%H:%M:%S")
-    formatter.converter = time.gmtime
-    handler.setFormatter(formatter)
     logger = logging.getLogger(f"claire.loop.{name}")
     logger.setLevel(logging.INFO)
     logger.propagate = False
@@ -150,11 +148,13 @@ class LoopRecorder:
 
 
 def start_loop(data_dir: Path | str, name: str, *, interval: float) -> LoopRecorder:
-    """Start the log copy and the state record of one worker loop."""
-    _start_log(data_dir, name)
+    """Start the log copy and the state record of one worker loop. The log directory is ``Settings.log_dir`` (``CLAIRE_LOG_DIR``); without it the loop writes no log file and no host record."""
+    from ..core.config import get_settings
     from .host_runtime import start_host_recorder
 
-    start_host_recorder(data_dir, f"{name}-loop")
+    log_dir = get_settings().log_dir
+    _start_log(log_dir, name)
+    start_host_recorder(data_dir, f"{name}-loop", log_dir=log_dir)
     return LoopRecorder(data_dir, name, interval=interval)
 
 

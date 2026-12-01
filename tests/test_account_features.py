@@ -62,6 +62,7 @@ class _Settings:
     multi_theme: bool = True
     telegram_bot_token: str = SERVER_BOT_TOKEN
     telemetry_retention_days: int = 30
+    log_dir: Path | None = None
 
 
 class _Client:

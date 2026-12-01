@@ -13,11 +13,11 @@ The collectors read with read-only connections and do not make an absent file. T
 from __future__ import annotations
 
 import sqlite3
-from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
+from ..core.timefmt import utc_text
 from ..store import db as dbm
 
 __all__ = ["collect_account_notifications", "collect_notifications"]
@@ -34,7 +34,7 @@ def _iso(value: Any) -> str | None:
     """A time of the account-scope bundle: ISO 8601 in UTC, as in its other members."""
     if value is None:
         return None
-    return datetime.fromtimestamp(float(value), timezone.utc).isoformat()
+    return utc_text(float(value))
 
 
 def _finding(code: str, message: str) -> dict[str, str]:

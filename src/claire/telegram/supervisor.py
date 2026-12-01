@@ -199,10 +199,11 @@ class BotSupervisor:
 
 def run_supervisor(settings: Settings | None = None) -> int:
     s = settings or get_settings()
+    from ..core.timefmt import configure_process_logging
     from .bot import setup_telegram_logging
 
-    setup_telegram_logging(s.data_dir)
-    logging.basicConfig(level=logging.INFO)
+    setup_telegram_logging(s.log_dir)
+    configure_process_logging()
 
     async def _main() -> None:
         stop = asyncio.Event()
@@ -229,5 +230,5 @@ def run_bot() -> int:
     settings = get_settings()
     from ..ops.host_runtime import start_host_recorder
 
-    start_host_recorder(settings.data_dir, "telegram")
+    start_host_recorder(settings.data_dir, "telegram", log_dir=settings.log_dir)
     return run_supervisor(settings)

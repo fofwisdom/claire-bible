@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import io
 import json
+import re
 import sqlite3
 import tarfile
 import time
@@ -50,6 +51,7 @@ class StubSettings:
     inject_host: str = "127.0.0.1"
     inject_port: int = 8765
     provider: str = "mock"
+    log_dir: Path | None = None
 
     @property
     def effective_provider(self) -> str:
@@ -214,14 +216,14 @@ def test_support_bundle_sensitive_data_sanitization():
 
 
 def test_support_bundle_creation_and_zstd_archive(tmp_path: Path):
-    s = StubSettings(db_file=tmp_path / "claire.db", data_dir=tmp_path)
+    s = StubSettings(db_file=tmp_path / "claire.db", data_dir=tmp_path, log_dir=tmp_path / "var-log")
     _seed_db(s.db_file)
     _seed_telemetry(s.data_dir)
 
-    logs_dir = tmp_path / "logs"
+    logs_dir = tmp_path / "var-log" / "claire"
     logs_dir.mkdir(parents=True, exist_ok=True)
-    (logs_dir / "telegram.log").write_text("2026-09-10 12:00:00 [INFO] (claire.telegram): Telegram bot started\n")
-    (logs_dir / "worker.log").write_text("2026-09-10 12:00:00 [INFO] worker run ok\n")
+    (logs_dir / "telegram.log").write_text("2026-09-10T12:00:00.000Z INFO  [claire.telegram] Telegram bot started\n")
+    (logs_dir / "worker.log").write_text("2026-09-10T12:00:00.000Z INFO  [claire.worker] worker run ok\n")
 
     # 기본 1일 번들 생성
     info = create_support_bundle(s, days=1)
@@ -236,8 +238,9 @@ def test_support_bundle_creation_and_zstd_archive(tmp_path: Path):
     assert api_info.bundle_id == info.bundle_id
     assert api_info.token == info.token
     assert api_info.filepath == info.filepath
-    assert api_info.created_at == pytest.approx(info.created_at, abs=1e-6)
-    assert api_info.expires_at == pytest.approx(info.expires_at, abs=1e-6)
+    # The TR1 text has milliseconds.
+    assert api_info.created_at == pytest.approx(info.created_at, abs=1e-3)
+    assert api_info.expires_at == pytest.approx(info.expires_at, abs=1e-3)
 
     # zstd 압축 해제 및 tar 파일 내용 검증
     decompressed_data = zstd.decompress(info.filepath.read_bytes())
@@ -257,8 +260,8 @@ def test_support_bundle_creation_and_zstd_archive(tmp_path: Path):
     assert any(n.endswith("pipeline/shares_index.json") for n in names)
     assert any(n.endswith("pipeline/db_integrity.json") for n in names)
     assert any(n.endswith("pipeline/active_ingest.json") for n in names)
-    assert any(n.endswith("logs/telegram.log") for n in names)
-    assert any(n.endswith("logs/worker.log") for n in names)
+    assert any(n.endswith("logs/claire/telegram.log") for n in names)
+    assert any(n.endswith("logs/claire/worker.log") for n in names)
 
     # Manifest 내용 파싱
     manifest_name = [n for n in names if n.endswith("manifest.json")][0]
@@ -273,6 +276,10 @@ def test_support_bundle_creation_and_zstd_archive(tmp_path: Path):
     assert manifest_data["active_ingest"]["active"] is False
     assert manifest_data["build"]["schema_version"] == dbm.SCHEMA_VERSION
     assert manifest_data["build"]["schema_lineage"] == dbm.SCHEMA_LINEAGE
+    # Each time text of the manifest is the TR1 text (UTC with "Z" and milliseconds).
+    for key in ("created_at", "expires_at", "cutoff_timestamp"):
+        assert re.fullmatch(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z", manifest_data[key]), key
+    assert info.to_dict()["expires_at"].endswith("Z")
 
     # Sanitized config 검증
     config_name = [n for n in names if n.endswith("config_sanitized.json")][0]
@@ -678,12 +685,12 @@ def test_support_bundle_mcp_artifacts(tmp_path: Path):
     )
 
     # 3. 더미 api.log 파일 생성
-    logs_dir = tmp_path / "logs"
+    logs_dir = tmp_path / "var-log" / "claire"
     logs_dir.mkdir(parents=True, exist_ok=True)
     api_log = logs_dir / "api.log"
-    api_log.write_text("2026-09-22 23:00:00 [INFO] [claire.api] POST /mcp 200\n", encoding="utf-8")
+    api_log.write_text("2026-09-22T23:00:00.000Z INFO  [claire.api] POST /mcp 200\n", encoding="utf-8")
 
-    settings = StubSettings(db_file=db_file, data_dir=tmp_path)
+    settings = StubSettings(db_file=db_file, data_dir=tmp_path, log_dir=tmp_path / "var-log")
     bundle_info = create_support_bundle(settings, days=1)
 
     # 4. 생성된 아카이브 검증
@@ -697,7 +704,7 @@ def test_support_bundle_mcp_artifacts(tmp_path: Path):
 
     assert f"{root}/diagnostics/mcp.json" in names
     assert f"{root}/pipeline/oauth_summary.json" in names
-    assert f"{root}/logs/api.log" in names
+    assert f"{root}/logs/claire/api.log" in names
     assert f"{root}/telemetry/mcp_records.jsonl" in names
     assert f"{root}/telemetry/mcp_stats.json" in names
 

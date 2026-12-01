@@ -8011,6 +8011,22 @@ def run_api() -> int:
         print(f"Uvicorn 미설치: {exc}\n  uv sync 후 다시 시도하세요.")
         return 2
 
+    from ..core.log_paths import claire_log_dir, daily_log_handler, is_daily_log_handler
+    from ..core.timefmt import configure_process_logging
+
+    # Before create_app: the MCP server calls logging.basicConfig with a second form when the root logger has no handler.
+    configure_process_logging()
+    # The file log of the api service (docs/design/TIME_AND_LOG_UNIFICATION_DESIGN.md Section 3.8). Without CLAIRE_LOG_DIR the process writes no log file.
+    service_log_dir = claire_log_dir(s.log_dir)
+    if service_log_dir is not None:
+        api_log_file = service_log_dir / "api.log"
+        root_logger = logging.getLogger()
+        if not any(is_daily_log_handler(h, api_log_file) for h in root_logger.handlers):
+            try:
+                root_logger.addHandler(daily_log_handler(api_log_file))
+            except OSError as exc:
+                print(f"Cannot write the api log {api_log_file}: {type(exc).__name__}: {exc}", flush=True)
+
     try:
         conn = dbm.connect(s.db_file)
         try:
@@ -8024,28 +8040,9 @@ def run_api() -> int:
         print(f"웹 서비스 설정 오류: {exc}")
         return 2
 
-    logging.basicConfig(level=logging.INFO)
-    install_log_scrubber()
-    try:
-        from logging.handlers import RotatingFileHandler
-        logs_dir = Path(getattr(s, "data_dir", "data")) / "logs"
-        logs_dir.mkdir(parents=True, exist_ok=True)
-        api_log_file = logs_dir / "api.log"
-        root_logger = logging.getLogger()
-        has_file = any(
-            isinstance(h, RotatingFileHandler) and getattr(h, "baseFilename", "") == str(api_log_file)
-            for h in root_logger.handlers
-        )
-        if not has_file:
-            fh = RotatingFileHandler(str(api_log_file), maxBytes=10 * 1024 * 1024, backupCount=3, encoding="utf-8")
-            fh.setFormatter(logging.Formatter("%(asctime)s [%(levelname)s] [%(name)s] %(message)s"))
-            root_logger.addHandler(fh)
-    except Exception:
-        pass
-
     from ..ops.host_runtime import start_host_recorder
 
-    start_host_recorder(getattr(s, "data_dir", "data"), "api", public_url=getattr(s, "public_url", None), api_address=(str(s.inject_host), int(s.inject_port)))
+    start_host_recorder(s.data_dir, "api", log_dir=s.log_dir, public_url=getattr(s, "public_url", None), api_address=(str(s.inject_host), int(s.inject_port)))
 
     from .dev_listeners import dev_listeners
 
@@ -8067,6 +8064,8 @@ def run_api() -> int:
         "server_header": False,
         "limit_concurrency": 64,
         "timeout_keep_alive": 5,
+        # Uvicorn adds no own handlers: its loggers go to the root handlers (standard error and api.log, TR3 lines).
+        "log_config": None,
     }
     import socket
 

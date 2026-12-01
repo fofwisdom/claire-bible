@@ -8,7 +8,6 @@ from __future__ import annotations
 import asyncio
 import functools
 import logging
-from logging.handlers import RotatingFileHandler
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -145,41 +144,37 @@ def server_bot_profile(settings: Any) -> Any:
 _TELEGRAM_LOG_LOGGER_NAMES: tuple[str, ...] = ("claire.telegram", "telegram", "claire.ingest", "claire.extract", "claire_plugins", "httpx", "httpx2")
 
 
-def setup_telegram_logging(data_dir: Path | str | None = None) -> Path | None:
-    """Configure the rotating file logger for the Telegram bot (``data/logs/telegram.log``).
+def setup_telegram_logging(log_dir: Path | None) -> Path | None:
+    """Configure the daily file log of the Telegram bot (``<log directory>/claire/telegram.log``, docs/design/TIME_AND_LOG_UNIFICATION_DESIGN.md Section 3.8).
 
-    Keep up to 3 rotating log files of 5 MB each and attach one scrubbed handler to the Telegram, ingest, extract, plugin, and HTTP loggers.
+    Attach one handler to the Telegram, ingest, extract, plugin, and HTTP loggers. The file changes at 00:00 UTC; the old file gets the date (``telegram.log.2026-11-30``).
+    Without a log directory (``CLAIRE_LOG_DIR`` is not set), the bot writes no log file and this gives ``None``.
     Install the log scrubber first so provider error text cannot write keys to the log file (design Section 11.3).
     """
+    from ..core.log_paths import claire_log_dir, daily_log_handler, is_daily_log_handler
     from ..core.secret_scrub import SecretScrubFilter, install_log_scrubber
 
     install_log_scrubber()
+    service_log_dir = claire_log_dir(log_dir)
+    if service_log_dir is None:
+        return None
     try:
-        if data_dir is None:
-            from ..core.config import get_settings
-            data_dir = get_settings().data_dir
-        log_dir = Path(data_dir) / "logs"
-        log_dir.mkdir(parents=True, exist_ok=True)
-        log_file = log_dir / "telegram.log"
-        resolved_log_file = log_file.resolve()
+        log_file = service_log_dir / "telegram.log"
 
-        def _find_matching_handler(target_logger: logging.Logger) -> RotatingFileHandler | None:
+        def _find_matching_handler(target_logger: logging.Logger) -> logging.Handler | None:
             for existing in target_logger.handlers:
-                base = getattr(existing, "baseFilename", None)
-                if isinstance(existing, RotatingFileHandler) and base and Path(base).resolve() == resolved_log_file:
+                if is_daily_log_handler(existing, log_file):
                     return existing
             return None
 
-        handler: RotatingFileHandler | None = None
+        handler: logging.Handler | None = None
         for logger_name in _TELEGRAM_LOG_LOGGER_NAMES:
             handler = _find_matching_handler(logging.getLogger(logger_name))
             if handler is not None:
                 break
 
         if handler is None:
-            handler = RotatingFileHandler(log_file, maxBytes=5 * 1024 * 1024, backupCount=3, encoding="utf-8")
-            fmt = logging.Formatter("%(asctime)s [%(levelname)s] [%(name)s] %(message)s")
-            handler.setFormatter(fmt)
+            handler = daily_log_handler(log_file)
             handler.setLevel(logging.INFO)
 
         if not any(isinstance(f, SecretScrubFilter) for f in handler.filters):
@@ -1016,7 +1011,7 @@ def build_app(settings: Settings | None = None, *, profile: Any | None = None) -
         profile = server_bot_profile(s)
         if profile is None:
             raise ValueError("TELEGRAM_BOT_TOKEN is not set. Set it in .env.")
-    setup_telegram_logging(s.data_dir)
+    setup_telegram_logging(s.log_dir)
     bot_account_id = int(profile.account_id)
     is_admin_bot = bot_account_id == dbm.ADMIN_ACCOUNT_ID
     is_server_bot = getattr(profile, "source", "account") == "server"
@@ -1046,9 +1041,10 @@ def build_app(settings: Settings | None = None, *, profile: Any | None = None) -
     from pathlib import Path
 
     from ..ingest.service import IngestService, IngestServicePool
+    from ..core.timefmt import configure_process_logging
     from ..store.knowledge_base import KnowledgeBaseNotFound, get_kb_manager
 
-    logging.basicConfig(level=logging.INFO)
+    configure_process_logging()
     # 텔레그램 봇은 관리자 전용이다(설계 §10.1). 서비스·풀은 관리자 컨텍스트(전역 settings = providers.json)로 만들고,
     # 테마 관리자를 관리자 계정 소유 테마로 좁혀 #태그·/theme·재생성 대상이 멤버 테마를 고르지 못하게 한다.
     theme_mgr = AccountThemeScope(get_kb_manager(s), bot_account_id)

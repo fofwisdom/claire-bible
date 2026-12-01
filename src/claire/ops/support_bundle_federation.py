@@ -8,11 +8,11 @@ All database reads use read-only connections and never create absent files.
 from __future__ import annotations
 
 import sqlite3
-from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
+from ..core.timefmt import utc_text
 from ..store import db as dbm
 
 __all__ = ["collect_account_federation", "sidecar_findings"]
@@ -24,7 +24,7 @@ _RECENT_LIMIT = 20
 def _iso(value: Any) -> str | None:
     if value is None:
         return None
-    return datetime.fromtimestamp(float(value), timezone.utc).isoformat()
+    return utc_text(float(value))
 
 
 def _finding(code: str, message: str) -> dict[str, str]:

@@ -18,11 +18,11 @@ import operator
 import sqlite3
 import time
 from collections import Counter
-from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit, urlunsplit
 
+from ..core.timefmt import utc_text
 from ..extract.resolver import ACRONYM_MIN, AUTO_MERGE, CANDIDATE_FLOOR, MAX_JUDGE
 from ..store import db as dbm
 from ..store.telemetry import get_telemetry_db_path
@@ -746,7 +746,7 @@ def export_review_evidence(
     shadow = decisions.pop("shadow", None) or {"status": decisions.get("status", "missing")}
     meta = {
         "review_schema_version": REVIEW_SCHEMA_VERSION,
-        "generated_at": datetime.fromtimestamp(now_epoch, timezone.utc).isoformat(),
+        "generated_at": utc_text(now_epoch),
         "thresholds": thresholds,
         "pipeline": _pipeline_snapshot(settings),
         "coverage": {"documents": len(document_ids), **decisions},

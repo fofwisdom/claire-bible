@@ -36,6 +36,7 @@ from pathlib import Path
 from typing import Any, Iterator
 
 
+from ..core.timefmt import utc_text
 from ..core import ids
 from ..core.config import Settings, get_settings
 from ..store import db as dbm
@@ -97,7 +98,7 @@ class BackupPolicy:
 def _iso(ts: float | None) -> str | None:
     if ts is None:
         return None
-    return datetime.fromtimestamp(float(ts), timezone.utc).isoformat()
+    return utc_text(float(ts))
 
 
 # --- 경로·등록부 ------------------------------------------------------------------
