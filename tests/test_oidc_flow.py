@@ -1,4 +1,4 @@
-"""Comprehensive test suite for OIDC and GitHub IdP authentication flows (design §12, §13.3).
+"""Comprehensive test suite for OIDC IdP authentication flows (design §12, §13.3).
 
 Tests:
 1. Login with linked identity succeeds.
@@ -30,7 +30,7 @@ import pytest
 from starlette.testclient import TestClient
 
 from claire.api import security, server
-from claire.api.oidc import ExternalIdentity, GitHubAdapter, IdpProviderMeta, OidcClient
+from claire.api.oidc import ExternalIdentity, IdpProviderMeta, OidcClient
 from claire.store import accounts as accounts_store
 from claire.store import auth_db
 from claire.store import db as dbm
@@ -98,13 +98,15 @@ def test_env(tmp_path: Path):
                 reauth_session="same",
             ),
             IdpProviderMeta(
-                id="github",
-                type="github",
-                display_name="GitHub Org",
-                client_id="mock-github-client-id",
+                id="keycloak",
+                type="oidc",
+                display_name="Company Keycloak",
+                client_id="mock-keycloak-client-id",
                 enabled=True,
                 allow_signup=True,
-                client_secret="mock-github-secret",
+                issuer="https://keycloak.example.com/realms/claire",
+                scopes=("openid", "email", "profile"),
+                client_secret="mock-keycloak-secret",
             ),
         ],
     )
@@ -682,7 +684,7 @@ def test_admin_idp_management(test_env):
     assert "data-prototype" not in resp_html.text and "admin-idp-login-policy" not in resp_html.text
     assert "style=" not in resp_html.text.split('id="console-section-body"', 1)[1].split('<script id="console-bootstrap"', 1)[0]
     page_bootstrap = json.loads(resp_html.text.split('<script id="console-bootstrap" type="application/json">', 1)[1].split("</script>", 1)[0])
-    assert [p["id"] for p in page_bootstrap["idp_providers"]] == ["google", "github"]
+    assert [p["id"] for p in page_bootstrap["idp_providers"]] == ["google", "keycloak"]
     assert page_bootstrap["idp_providers"][0]["callback_url"] == f"{PUBLIC_URL}/auth/oidc/google/callback"
 
     # Admin GET JSON
@@ -729,12 +731,19 @@ _SAME_ORIGIN = {"Origin": PUBLIC_URL, "Sec-Fetch-Site": "same-origin"}
 def _entry(**changes: Any) -> dict[str, Any]:
     entry: dict[str, Any] = {"id": "google", "type": "oidc", "display_name": "Google Workspace", "client_id": "mock-google-client-id", "enabled": True, "allow_signup": True, "trusted_signup": False, "issuer": "https://accounts.google.com", "scopes": ["openid", "email", "profile"], "reauth_max_age": 0, "reauth_session": "same"}
     entry.update(changes)
-    # A `github` entry has no step-up settings.
-    if entry.get("type") == "github":
-        for name in ("reauth_max_age", "reauth_session"):
-            if name not in changes:
-                entry[name] = None
     return {key: value for key, value in entry.items() if value is not ...}
+
+
+def _keycloak_entry(**changes: Any) -> dict[str, Any]:
+    return _entry(
+        id="keycloak",
+        display_name="Company Keycloak",
+        client_id="mock-keycloak-client-id",
+        issuer="https://keycloak.example.com/realms/claire",
+        reauth_max_age=None,
+        reauth_session=None,
+        **changes,
+    )
 
 
 def _expire_step_up(env) -> None:
@@ -753,7 +762,7 @@ def test_admin_idp_put_needs_step_up(test_env):
     resp = test_env.client.put("/api/admin/idp", json={"providers": [_entry()]}, headers=_SAME_ORIGIN)
     assert resp.status_code == 401
     assert resp.json()["error"] == "reauth_required"
-    assert [p["id"] for p in test_env.client.get("/api/admin/idp").json()["providers"]] == ["google", "github"]
+    assert [p["id"] for p in test_env.client.get("/api/admin/idp").json()["providers"]] == ["google", "keycloak"]
 
 
 @pytest.mark.parametrize(
@@ -764,6 +773,7 @@ def test_admin_idp_put_needs_step_up(test_env):
         ([_entry(id=7)], "invalid_idp_id", 0),
         ([_entry(), _entry()], "duplicate_idp_id", 1),
         ([_entry(type="saml")], "invalid_idp_type", 0),
+        ([_entry(type="github")], "invalid_idp_type", 0),
         ([_entry(display_name="")], "invalid_display_name", 0),
         ([_entry(display_name="x" * 65)], "invalid_display_name", 0),
         ([_entry(client_id="")], "invalid_client_id", 0),
@@ -777,7 +787,6 @@ def test_admin_idp_put_needs_step_up(test_env):
         ([_entry(issuer="https://user:pw@accounts.google.com")], "invalid_issuer", 0),
         ([_entry(issuer="https://accounts.google.com:99999")], "invalid_issuer", 0),
         ([_entry(issuer="https://accounts.google.com/" + "a" * 600)], "invalid_issuer", 0),
-        ([_entry(id="github", type="github", issuer="https://github.com")], "invalid_issuer", 0),
         ([_entry(scopes="openid email")], "invalid_scopes", 0),
         ([_entry(scopes=["openid email"])], "invalid_scopes", 0),
         ([_entry(scopes=["email"])], "invalid_scopes", 0),
@@ -795,15 +804,13 @@ def test_admin_idp_put_needs_step_up(test_env):
         ([_entry(signup_claim="groups", signup_claim_values=["a"] * 21)], "invalid_signup_claim", 0),
         ([_entry(signup_claim="groups", signup_claim_values=["ok", ""])], "invalid_signup_claim", 0),
         ([_entry(signup_claim="groups", signup_claim_values="claire-users")], "invalid_signup_claim", 0),
-        ([_entry(id="github", type="github", issuer="", scopes=[], signup_claim="groups", signup_claim_values=["x"])], "invalid_signup_claim", 0),
-        ([_entry(hosted_domain=5)], "invalid_request", 0),
+        ([_entry(unknown_field=5)], "invalid_request", 0),
         ([_entry(reauth_max_age=...)], "invalid_reauth", 0),
         ([_entry(reauth_session=...)], "invalid_reauth", 0),
         ([_entry(reauth_max_age=301)], "invalid_reauth", 0),
         ([_entry(reauth_max_age=True)], "invalid_reauth", 0),
         ([_entry(reauth_max_age="0")], "invalid_reauth", 0),
         ([_entry(reauth_session="other")], "invalid_reauth", 0),
-        ([_entry(id="github", type="github", issuer="", scopes=[], reauth_max_age=0)], "invalid_reauth", 0),
         ([_entry(), "not-an-object"], "invalid_request", 1),
     ],
 )
@@ -814,7 +821,7 @@ def test_admin_idp_put_entry_check_changes_nothing(test_env, entries, error, ind
     assert resp.status_code == 400
     assert resp.json()["error"] == error
     assert resp.json()["index"] == index
-    assert [p["id"] for p in test_env.client.get("/api/admin/idp").json()["providers"]] == ["google", "github"]
+    assert [p["id"] for p in test_env.client.get("/api/admin/idp").json()["providers"]] == ["google", "keycloak"]
 
 
 def test_admin_idp_put_http_issuer_only_in_development(test_env, tmp_path):
@@ -856,15 +863,15 @@ def _audit_details(env, action: str) -> list[dict[str, Any]]:
 
 
 def test_admin_idp_put_orphan_change_needs_confirmation(test_env):
-    """XI1: a change that leaves links without an IdP entry for their issuer (removal, or a change of issuer or type) needs `confirm_orphans`."""
+    """XI1: a change that leaves links without an IdP entry for their issuer (removal or a change of issuer) needs `confirm_orphans`."""
     auth_conn = auth_db.connect_auth_db(auth_db.auth_db_path(test_env.settings.data_dir))
     try:
         auth_db.link_account_identity(auth_conn, iss="https://accounts.google.com", sub="google_sub_orphan", account_id=1, provider_id="google", created_account=False)
-        auth_db.link_account_identity(auth_conn, iss="https://github.com", sub="4242", account_id=1, provider_id="github", created_account=False)
+        auth_db.link_account_identity(auth_conn, iss="https://keycloak.example.com/realms/claire", sub="4242", account_id=1, provider_id="keycloak", created_account=False)
     finally:
         auth_conn.close()
     _login_admin(test_env)
-    github = _entry(id="github", type="github", display_name="GitHub Org", client_id="mock-github-client-id", issuer="", scopes=[])
+    kc = _keycloak_entry()
 
     def _put(entries: list[dict[str, Any]], **extra: Any):
         return test_env.client.put("/api/admin/idp", json={"providers": entries, **extra}, headers=_SAME_ORIGIN)
@@ -873,30 +880,30 @@ def test_admin_idp_put_orphan_change_needs_confirmation(test_env):
         return [(p["id"], p["issuer"]) for p in test_env.client.get("/api/admin/idp").json()["providers"]]
 
     # No confirmation: a change that keeps issuer and type, an issuer that differs only by the `/` at the end, and a new entry ID for the same issuer.
-    assert _put([_entry(display_name="Google"), github]).status_code == 200
-    assert _put([_entry(issuer="https://accounts.google.com/"), github]).status_code == 200
-    assert _put([_entry(id="google2"), github]).status_code == 200
-    assert _stored() == [("google2", "https://accounts.google.com"), ("github", "")]
+    assert _put([_entry(display_name="Google"), kc]).status_code == 200
+    assert _put([_entry(issuer="https://accounts.google.com/"), kc]).status_code == 200
+    assert _put([_entry(id="google2"), kc]).status_code == 200
+    assert _stored() == [("google2", "https://accounts.google.com"), ("keycloak", "https://keycloak.example.com/realms/claire")]
 
     # The link of the issuer follows the entry with the new ID: a change of that entry needs the confirmation.
-    for change, entries in (("removed", [github]), ("issuer", [_entry(id="google2", issuer="https://other.example.org"), github]), ("type", [_entry(id="google2", type="github", issuer="")])):
+    for change, entries in (("removed", [kc]), ("issuer", [_entry(id="google2", issuer="https://other.example.org"), kc])):
         resp = _put(entries)
         assert resp.status_code == 409, change
         body = resp.json()
         assert body["error"] == "idp_entry_has_links"
         assert body["linked_accounts"] == 1
         assert body["entries"] == [{"id": "google2", "change": change, "linked_accounts": 1}]
-        assert _stored() == [("google2", "https://accounts.google.com"), ("github", "")]
+        assert _stored() == [("google2", "https://accounts.google.com"), ("keycloak", "https://keycloak.example.com/realms/claire")]
 
     # Two orphaned entries with links of the same account: the total is the number of accounts.
     resp_both = _put([])
     assert resp_both.status_code == 409
     assert resp_both.json()["linked_accounts"] == 1
-    assert [entry["id"] for entry in resp_both.json()["entries"]] == ["google2", "github"]
+    assert [entry["id"] for entry in resp_both.json()["entries"]] == ["google2", "keycloak"]
 
     assert _put([], confirm_orphans="yes").status_code == 400
-    assert _put([github], confirm_orphans=True).status_code == 200
-    assert _stored() == [("github", "")]
+    assert _put([kc], confirm_orphans=True).status_code == 200
+    assert _stored() == [("keycloak", "https://keycloak.example.com/realms/claire")]
     assert _audit_details(test_env, "idp.update")[0] == {"count": 1, "orphaned": ["google2"]}
 
 
@@ -1056,59 +1063,61 @@ def test_e2e_oidc_invite_signup_and_login_lifecycle(test_env):
         assert resp_finish.status_code in (200, 302)
         assert user_client.cookies.get("claire_session") is not None
 
-        # 3. User links secondary GitHub IdP
-        with patch.object(GitHubAdapter, "create_authorization_url") as mock_gh_url, \
-             patch.object(GitHubAdapter, "exchange_code_and_get_identity", new_callable=AsyncMock) as mock_gh_identity:
+        # 3. User links secondary Keycloak OIDC IdP
+        with patch.object(OidcClient, "create_authorization_url", new_callable=AsyncMock) as mock_kc_url, \
+             patch.object(OidcClient, "exchange_code", new_callable=AsyncMock) as mock_kc_exchange, \
+             patch.object(OidcClient, "verify_id_token", new_callable=AsyncMock) as mock_kc_identity:
 
-            mock_gh_url.return_value = "https://github.com/login/oauth/authorize?state=mock_gh_state"
-            mock_gh_identity.return_value = ExternalIdentity(
-                iss="https://github.com",
-                sub="e2e_github_sub_777",
-                email="e2e_user@github.test",
+            mock_kc_url.return_value = "https://keycloak.example.com/realms/claire/protocol/openid-connect/auth?state=mock_kc_state"
+            mock_kc_exchange.return_value = {"id_token": "mock.kc.id_token"}
+            mock_kc_identity.return_value = ExternalIdentity(
+                iss="https://keycloak.example.com/realms/claire",
+                sub="e2e_keycloak_sub_777",
+                email="e2e_user@keycloak.test",
                 email_verified=True,
-                display_name="E2E GitHub",
+                display_name="E2E Keycloak",
             )
 
-            # Start GitHub link
+            # Start Keycloak link
             resp_link_start = user_client.post(
-                "/api/me/identities/oidc/github/start",
+                "/api/me/identities/oidc/keycloak/start",
                 headers={"Origin": PUBLIC_URL, "Sec-Fetch-Site": "same-origin"},
             )
             assert resp_link_start.status_code == 200
-            gh_state_cookie = user_client.cookies.get("claire_oidc_state")
+            kc_state_cookie = user_client.cookies.get("claire_oidc_state")
 
             auth_conn = auth_db.connect_auth_db(auth_db.auth_db_path(test_env.settings.data_dir))
-            gh_row = auth_conn.execute("SELECT state FROM oidc_states WHERE key = ?", (gh_state_cookie,)).fetchone()
-            gh_state = gh_row["state"]
+            kc_row = auth_conn.execute("SELECT state FROM oidc_states WHERE key = ?", (kc_state_cookie,)).fetchone()
+            kc_state = kc_row["state"]
             auth_conn.close()
 
-            # Callback links GitHub
-            resp_gh_cb = user_client.get(
-                f"/auth/oidc/github/callback?state={gh_state}&code=mock_gh_code",
+            # Callback links Keycloak
+            resp_kc_cb = user_client.get(
+                f"/auth/oidc/keycloak/callback?state={kc_state}&code=mock_kc_code",
                 follow_redirects=False,
             )
-            assert resp_gh_cb.status_code == 302
-            assert "/account/security?notice=identity_linked" in resp_gh_cb.headers["location"]
+            assert resp_kc_cb.status_code == 302
+            assert "/account/security?notice=identity_linked" in resp_kc_cb.headers["location"]
 
             # User logs out
             user_client.post("/logout", headers={"Origin": PUBLIC_URL, "Sec-Fetch-Site": "same-origin"})
 
-            # User logs in with GitHub
-            resp_gh_login_start = user_client.get("/auth/oidc/github/start", follow_redirects=False)
-            assert resp_gh_login_start.status_code == 302
-            gh_login_cookie = user_client.cookies.get("claire_oidc_state")
+            # User logs in with Keycloak
+            resp_kc_login_start = user_client.get("/auth/oidc/keycloak/start", follow_redirects=False)
+            assert resp_kc_login_start.status_code == 302
+            kc_login_cookie = user_client.cookies.get("claire_oidc_state")
 
             auth_conn = auth_db.connect_auth_db(auth_db.auth_db_path(test_env.settings.data_dir))
-            gh_login_row = auth_conn.execute("SELECT state FROM oidc_states WHERE key = ?", (gh_login_cookie,)).fetchone()
-            gh_login_state = gh_login_row["state"]
+            kc_login_row = auth_conn.execute("SELECT state FROM oidc_states WHERE key = ?", (kc_login_cookie,)).fetchone()
+            kc_login_state = kc_login_row["state"]
             auth_conn.close()
 
-            resp_gh_login_cb = user_client.get(
-                f"/auth/oidc/github/callback?state={gh_login_state}&code=mock_gh_code",
+            resp_kc_login_cb = user_client.get(
+                f"/auth/oidc/keycloak/callback?state={kc_login_state}&code=mock_kc_code",
                 follow_redirects=False,
             )
-            assert resp_gh_login_cb.status_code == 302
-            assert resp_gh_login_cb.headers["location"] == "/@e2e_member/"
+            assert resp_kc_login_cb.status_code == 302
+            assert resp_kc_login_cb.headers["location"] == "/@e2e_member/"
 
             # Verify authenticated as e2e_member
             resp_me = user_client.get("/api/me")
@@ -1473,13 +1482,13 @@ def test_invitation_page_has_one_button_for_each_idp_entry_that_permits_signup(t
     page = test_env.client.get("/invite/BTNCDE2K")
     assert page.status_code == 200
     assert 'data-invite-idp="google" href="/auth/oidc/google/start?invite=BTNCDE2K"' in page.text
-    assert 'data-invite-idp="github"' in page.text
+    assert 'data-invite-idp="keycloak"' in page.text
 
     auth_db.save_idp_providers(
         test_env.settings.data_dir,
         [
             IdpProviderMeta(id="google", type="oidc", display_name="Google Workspace", client_id="c", enabled=True, allow_signup=False, issuer="https://accounts.google.com"),
-            IdpProviderMeta(id="github", type="github", display_name="GitHub Org", client_id="c", enabled=False, allow_signup=True),
+            IdpProviderMeta(id="keycloak", type="oidc", display_name="Company Keycloak", client_id="c", enabled=False, allow_signup=True, issuer="https://keycloak.example.com/realms/claire"),
         ],
     )
     page = test_env.client.get("/invite/BTNCDE2K")
@@ -1702,7 +1711,7 @@ def test_step_up_through_the_idp_refusals(test_env):
     assert resp.status_code == 303 and resp.headers["location"] == "/account/security?reauth=cancelled"
 
     # Start refusals.
-    assert fresh.post("/api/auth/reauth/oidc/github/start", json={}, headers=_SAME_ORIGIN).status_code == 400
+    assert fresh.post("/api/auth/reauth/oidc/keycloak/start", json={}, headers=_SAME_ORIGIN).status_code == 400
     assert fresh.post("/api/auth/reauth/oidc/unknown/start", json={}, headers=_SAME_ORIGIN).status_code == 404
     _login_admin(test_env)
     resp = test_env.client.post("/api/auth/reauth/oidc/google/start", json={}, headers=_SAME_ORIGIN)
@@ -1790,8 +1799,7 @@ def test_idp_signup_route_answers_and_cookie_life(test_env):
 def _set_trusted(env, **changes: Any) -> None:
     """Make the `google` entry a trusted IdP entry through the administrator API."""
     _login_admin(env)
-    github = _entry(id="github", type="github", display_name="GitHub Org", client_id="mock-github-client-id", issuer="", scopes=[])
-    resp = env.client.put("/api/admin/idp", json={"providers": [_entry(trusted_signup=True, **changes), github]}, headers=_SAME_ORIGIN)
+    resp = env.client.put("/api/admin/idp", json={"providers": [_entry(trusted_signup=True, **changes), _keycloak_entry()]}, headers=_SAME_ORIGIN)
     assert resp.status_code == 200, resp.text
 
 
@@ -1879,8 +1887,7 @@ def test_trusted_signup_limits(test_env):
     assert "x" * 65 not in dave.get("/auth/oidc/signup").text
 
     # The administrator removes the trust before dave submits the form.
-    github = _entry(id="github", type="github", display_name="GitHub Org", client_id="mock-github-client-id", issuer="", scopes=[])
-    assert test_env.client.put("/api/admin/idp", json={"providers": [_entry(), github]}, headers=_SAME_ORIGIN).status_code == 200
+    assert test_env.client.put("/api/admin/idp", json={"providers": [_entry(), _keycloak_entry()]}, headers=_SAME_ORIGIN).status_code == 200
     resp = dave.post("/auth/oidc/signup", data={"username": "dave_trusted", "display_name": "Dave"}, headers=_SAME_ORIGIN, follow_redirects=False)
     assert resp.status_code == 403 and 'data-auth-message="invite_required"' in resp.text
     conn = dbm.connect_existing(test_env.settings.db_file)
@@ -1904,14 +1911,14 @@ def test_admin_sets_and_removes_the_idp_client_secret(test_env, monkeypatch):
     def _configured() -> dict[str, bool]:
         return {p["id"]: p["secret_configured"] for p in test_env.client.get("/api/admin/idp").json()["providers"]}
 
-    assert _configured() == {"google": False, "github": False}
+    assert _configured() == {"google": False, "keycloak": False}
     for body in ({}, {"client_secret": ""}, {"client_secret": "   "}, {"client_secret": 7}, {"client_secret": "x", "other": 1}, {"client_secret": "a\nb"}):
         assert test_env.client.put("/api/admin/idp/google/secret", json=body, headers=_SAME_ORIGIN).status_code == 400, body
     assert test_env.client.put("/api/admin/idp/unknown/secret", json={"client_secret": secret}, headers=_SAME_ORIGIN).status_code == 404
 
     resp = test_env.client.put("/api/admin/idp/google/secret", json={"client_secret": secret}, headers=_SAME_ORIGIN)
     assert resp.status_code == 200 and resp.json() == {"ok": True, "secret_configured": True}
-    assert _configured() == {"google": True, "github": False}
+    assert _configured() == {"google": True, "keycloak": False}
     assert secret not in test_env.client.get("/api/admin/idp").text
     assert secret not in test_env.client.get("/admin/idp").text
     assert secret not in (test_env.settings.data_dir / "auth" / "idp_providers.json").read_text(encoding="utf-8")
@@ -1938,11 +1945,10 @@ def test_admin_sets_and_removes_the_idp_client_secret(test_env, monkeypatch):
     assert _audit_details(test_env, "idp.secret_clear") == [{"provider": "google"}]
 
     # The removal of an IdP entry removes its secret: a later entry with the same ID starts with no secret.
-    assert test_env.client.put("/api/admin/idp/github/secret", json={"client_secret": secret}, headers=_SAME_ORIGIN).status_code == 200
+    assert test_env.client.put("/api/admin/idp/keycloak/secret", json={"client_secret": secret}, headers=_SAME_ORIGIN).status_code == 200
     assert test_env.client.put("/api/admin/idp", json={"providers": [_entry()]}, headers=_SAME_ORIGIN).status_code == 200
-    github = _entry(id="github", type="github", display_name="GitHub Org", client_id="mock-github-client-id", issuer="", scopes=[])
-    assert test_env.client.put("/api/admin/idp", json={"providers": [_entry(), github]}, headers=_SAME_ORIGIN).status_code == 200
-    assert _configured() == {"google": False, "github": False}
+    assert test_env.client.put("/api/admin/idp", json={"providers": [_entry(), _keycloak_entry()]}, headers=_SAME_ORIGIN).status_code == 200
+    assert _configured() == {"google": False, "keycloak": False}
 
     # A member cannot reach the routes.
     assert TestClient(test_env.app, base_url=PUBLIC_URL).put("/api/admin/idp/google/secret", json={"client_secret": secret}, headers=_SAME_ORIGIN).status_code in (401, 403, 404)
@@ -1960,11 +1966,11 @@ def test_app_start_imports_the_idp_client_secret_one_time(test_env, monkeypatch)
     monkeypatch.setenv("CLAIRE_OIDC_GOOGLE_CLIENT_SECRET", "start-import-secret")
     server.create_app(test_env.settings, SimpleNamespace(provider=SimpleNamespace(name="stub")))
     by_id = {entry.id: entry for entry in auth_db.load_idp_providers(test_env.settings.data_dir, include_secrets=True)}
-    assert by_id["google"].client_secret == "start-import-secret" and by_id["github"].secret_configured is False
+    assert by_id["google"].client_secret == "start-import-secret" and by_id["keycloak"].secret_configured is False
 
-    monkeypatch.setenv("CLAIRE_OIDC_GITHUB_CLIENT_SECRET", "too-late")
+    monkeypatch.setenv("CLAIRE_OIDC_KEYCLOAK_CLIENT_SECRET", "too-late")
     server.create_app(test_env.settings, SimpleNamespace(provider=SimpleNamespace(name="stub")))
-    assert {entry.id: entry.secret_configured for entry in auth_db.load_idp_providers(test_env.settings.data_dir)} == {"google": True, "github": False}
+    assert {entry.id: entry.secret_configured for entry in auth_db.load_idp_providers(test_env.settings.data_dir)} == {"google": True, "keycloak": False}
 
 
 # XI10: session end -------------------------------------------------------------------
@@ -2078,13 +2084,12 @@ def test_backchannel_logout_by_sid_and_by_sub(test_env):
     # A logout token for an identity with no link is valid and changes nothing.
     assert _post_logout_token(test_env, LogoutClaims(iss="https://accounts.google.com", sub="nobody", sid=None, jti="jti-3", iat=now, exp=None)).status_code == 200
 
-    # A token that the check refuses, a missing form field, and an IdP entry that is not `oidc`: 400.
+    # A token that the check refuses, a missing form field, and an unknown IdP entry: 400.
     bare = TestClient(test_env.app, base_url=PUBLIC_URL)
     with patch.object(OidcClient, "verify_logout_token", new_callable=AsyncMock, side_effect=OidcVerificationError("Logout token: issuer mismatch")):
         resp = bare.post("/auth/oidc/google/backchannel-logout", data={"logout_token": "x.y.z"})
     assert resp.status_code == 400 and resp.json() == {"error": "invalid_request"} and resp.headers["cache-control"] == "no-store"
     assert bare.post("/auth/oidc/google/backchannel-logout", data={}).status_code == 400
-    assert bare.post("/auth/oidc/github/backchannel-logout", data={"logout_token": "x.y.z"}).status_code == 400
     assert bare.post("/auth/oidc/unknown/backchannel-logout", data={"logout_token": "x.y.z"}).status_code == 400
     assert _session_alive(test_env, session_other)
 
@@ -2186,8 +2191,7 @@ def test_account_from_a_trusted_idp_has_no_usable_password(test_env):
     assert [i["managed"] for i in test_env.client.get("/api/me/identities").json()] == [False]
 
     # The administrator turns the trust off: the rule ends (XA2), and the password works again.
-    github = _entry(id="github", type="github", display_name="GitHub Org", client_id="mock-github-client-id", issuer="", scopes=[])
-    assert test_env.client.put("/api/admin/idp", json={"providers": [_entry(), github]}, headers=_SAME_ORIGIN).status_code == 200
+    assert test_env.client.put("/api/admin/idp", json={"providers": [_entry(), _keycloak_entry()]}, headers=_SAME_ORIGIN).status_code == 200
     assert _password_login("managed_alice", MEMBER_PASSWORD).status_code == 303
     assert alice.post("/api/auth/reauth", json={"password": MEMBER_PASSWORD}, headers=_SAME_ORIGIN).status_code == 200
     assert 'data-settings-form="password"' in alice.get("/account/security").text
@@ -2263,11 +2267,9 @@ def test_admin_idp_entry_check(test_env, monkeypatch):
     assert resp.json()["issuer"]["match"] is False and resp.json()["jwks"] == {"reachable": False, "error": "http_503", "key_types": []}
     assert "SECRET-IDP-ERROR-TEXT" not in resp.text
 
-    # No discovery document, a GitHub entry (no discovery), and an entry that does not exist.
+    # No discovery document, and an entry that does not exist.
     documents.clear()
     assert test_env.client.post("/api/admin/idp/google/check", headers=_SAME_ORIGIN).json()["discovery"] == {"reachable": False, "error": "http_503"}
-    github = test_env.client.post("/api/admin/idp/github/check", headers=_SAME_ORIGIN).json()
-    assert github == {"id": "github", "type": "github", "secret_configured": False}
     assert test_env.client.post("/api/admin/idp/unknown/check", headers=_SAME_ORIGIN).status_code == 404
 
 
@@ -2364,13 +2366,13 @@ def test_hand_edited_entry_file_never_opens_the_trusted_signup(test_env):
 def test_signup_token_ends_when_the_idp_entry_changes(test_env):
     """XI8 (review): a signup token does not complete after the administrator changed the issuer, the signup switches, or the claim filter of its IdP entry."""
     _set_trusted(test_env)
-    github = _entry(id="github", type="github", display_name="GitHub Org", client_id="mock-github-client-id", issuer="", scopes=[])
+    kc = _keycloak_entry()
 
     def _token_then_change(sub: str, changed_entry: dict[str, Any]) -> Any:
         person = TestClient(test_env.app, base_url=PUBLIC_URL)
         assert _first_sign_in(test_env, person, sub, {"groups": ["staff"]}).status_code == 303
         _login_admin(test_env)
-        assert test_env.client.put("/api/admin/idp", json={"providers": [changed_entry, github]}, headers=_SAME_ORIGIN).status_code == 200
+        assert test_env.client.put("/api/admin/idp", json={"providers": [changed_entry, kc]}, headers=_SAME_ORIGIN).status_code == 200
         resp = person.post("/auth/oidc/signup", data={"username": sub.replace("-", "_"), "display_name": "P"}, headers=_SAME_ORIGIN, follow_redirects=False)
         _set_trusted(test_env)
         return resp
@@ -2393,17 +2395,17 @@ def test_signup_token_ends_when_the_idp_entry_changes(test_env):
         auth_conn.close()
     token = _signup_token(test_env, inv.id, "digest-invite")
     _login_admin(test_env)
-    assert test_env.client.put("/api/admin/idp", json={"providers": [_entry(allow_signup=False), github]}, headers=_SAME_ORIGIN).status_code == 200
+    assert test_env.client.put("/api/admin/idp", json={"providers": [_entry(allow_signup=False), kc]}, headers=_SAME_ORIGIN).status_code == 200
     resp = _post_signup(TestClient(test_env.app, base_url=PUBLIC_URL), token, {"username": "digest_person", "display_name": "P"})
     assert (resp.status_code, resp.json()) == (403, {"error": "signup_disabled_for_provider"})
 
 
 def test_stored_secret_stays_only_with_the_same_idp(test_env):
-    """XI9 (review): a change of the issuer or the type of an IdP entry removes its stored secret; a secret is bound to its entry ID; a member cannot reach the secret routes; a removal with nothing stored writes no audit record."""
+    """XI9 (review): a change of the issuer of an IdP entry removes its stored secret; a secret is bound to its entry ID; a member cannot reach the secret routes; a removal with nothing stored writes no audit record."""
     from claire.store.secrets import get_secret_service
 
     _login_admin(test_env)
-    github = _entry(id="github", type="github", display_name="GitHub Org", client_id="mock-github-client-id", issuer="", scopes=[])
+    kc = _keycloak_entry()
 
     def _configured() -> dict[str, bool]:
         return {p["id"]: p["secret_configured"] for p in test_env.client.get("/api/admin/idp").json()["providers"]}
@@ -2415,20 +2417,17 @@ def test_stored_secret_stays_only_with_the_same_idp(test_env):
     # The value is stored without the spaces at its ends.
     assert auth_db.load_idp_providers(test_env.settings.data_dir, include_secrets=True)[0].client_secret == "secret-of-idp-a"
 
-    # A change that keeps the IdP keeps the secret; a new issuer or type removes it.
-    assert test_env.client.put("/api/admin/idp", json={"providers": [_entry(display_name="Renamed", client_id="other-client"), github]}, headers=_SAME_ORIGIN).status_code == 200
+    # A change that keeps the IdP keeps the secret; a new issuer removes it.
+    assert test_env.client.put("/api/admin/idp", json={"providers": [_entry(display_name="Renamed", client_id="other-client"), kc]}, headers=_SAME_ORIGIN).status_code == 200
     assert _configured()["google"] is True
-    assert test_env.client.put("/api/admin/idp", json={"providers": [_entry(issuer="https://idp-b.example.org"), github]}, headers=_SAME_ORIGIN).status_code == 200
-    assert _configured()["google"] is False
-    _set("google")
-    assert test_env.client.put("/api/admin/idp", json={"providers": [_entry(type="github", issuer="", scopes=[]), github]}, headers=_SAME_ORIGIN).status_code == 200
+    assert test_env.client.put("/api/admin/idp", json={"providers": [_entry(issuer="https://idp-b.example.org"), kc]}, headers=_SAME_ORIGIN).status_code == 200
     assert _configured()["google"] is False
 
     # The ciphertext of one entry does not decrypt for another entry ID.
-    _set("github")
+    _set("keycloak")
     auth_conn = auth_db.connect_auth_db(auth_db.auth_db_path(test_env.settings.data_dir))
     try:
-        auth_conn.execute("UPDATE idp_client_secrets SET provider_id = 'google' WHERE provider_id = 'github'")
+        auth_conn.execute("UPDATE idp_client_secrets SET provider_id = 'google' WHERE provider_id = 'keycloak'")
         auth_conn.commit()
         sec = get_secret_service(test_env.settings.data_dir / "auth" / "master.key")
         assert auth_db.get_idp_client_secret(auth_conn, "google", secret_service=sec) is None
@@ -2439,7 +2438,7 @@ def test_stored_secret_stays_only_with_the_same_idp(test_env):
 
     # A removal with nothing stored: 200 and no audit record.
     before = len(_audit_details(test_env, "idp.secret_clear"))
-    assert test_env.client.delete("/api/admin/idp/github/secret", headers=_SAME_ORIGIN).status_code == 200
+    assert test_env.client.delete("/api/admin/idp/keycloak/secret", headers=_SAME_ORIGIN).status_code == 200
     assert len(_audit_details(test_env, "idp.secret_clear")) == before
 
     # A member session gets the 404 of the handler.
@@ -2451,9 +2450,9 @@ def test_stored_secret_stays_only_with_the_same_idp(test_env):
         conn.close()
     member = TestClient(test_env.app, base_url=PUBLIC_URL)
     member.cookies.set("claire_session", member_token, domain="127.0.0.1", path="/")
-    assert member.put("/api/admin/idp/github/secret", json={"client_secret": "x"}, headers=_SAME_ORIGIN).status_code == 404
-    assert member.post("/api/admin/idp/github/check", headers=_SAME_ORIGIN).status_code == 404
-    assert _configured()["github"] is False
+    assert member.put("/api/admin/idp/keycloak/secret", json={"client_secret": "x"}, headers=_SAME_ORIGIN).status_code == 404
+    assert member.post("/api/admin/idp/keycloak/check", headers=_SAME_ORIGIN).status_code == 404
+    assert _configured()["keycloak"] is False
 
 
 # Review of XI10 and XI11 ---------------------------------------------------------------
@@ -2512,11 +2511,11 @@ def test_session_end_review_points(test_env, monkeypatch):
 
     # 4. A disabled IdP entry: 400, also with a token that the check would accept.
     _login_admin(test_env)
-    github = _entry(id="github", type="github", display_name="GitHub Org", client_id="mock-github-client-id", issuer="", scopes=[])
-    assert test_env.client.put("/api/admin/idp", json={"providers": [_entry(enabled=False), github]}, headers=_SAME_ORIGIN).status_code == 200
+    kc = _keycloak_entry()
+    assert test_env.client.put("/api/admin/idp", json={"providers": [_entry(enabled=False), kc]}, headers=_SAME_ORIGIN).status_code == 200
     assert _post_logout_token(test_env, LogoutClaims(iss="https://accounts.google.com", sub="x", sid=None, jti="jti-review-2", iat=now, exp=None)).status_code == 400
     # A token that is too long is not checked at all.
-    assert test_env.client.put("/api/admin/idp", json={"providers": [_entry(), github]}, headers=_SAME_ORIGIN).status_code == 200
+    assert test_env.client.put("/api/admin/idp", json={"providers": [_entry(), kc]}, headers=_SAME_ORIGIN).status_code == 200
     with patch.object(OidcClient, "verify_logout_token", new_callable=AsyncMock) as verify:
         assert TestClient(test_env.app, base_url=PUBLIC_URL).post("/auth/oidc/google/backchannel-logout", data={"logout_token": "x" * 20000}).status_code == 400
     verify.assert_not_called()
@@ -2561,9 +2560,9 @@ def test_step_up_settings_of_the_idp_entry(test_env):
     """XI14 (XM4, XM5): the step-up request uses the `max_age` of the entry. With `reauth_session = new`, the callback makes a new owner session from the fresh authentication, also when the logout token of the IdP ended the session that started the step-up. An entry with no step-up settings gives no step-up."""
     from claire.api.oidc import LogoutClaims
 
-    github = _entry(id="github", type="github", display_name="GitHub Org", client_id="mock-github-client-id", issuer="", scopes=[])
+    kc = _keycloak_entry()
     _login_admin(test_env)
-    assert test_env.client.put("/api/admin/idp", json={"providers": [_entry(reauth_max_age=1, reauth_session="new"), github]}, headers=_SAME_ORIGIN).status_code == 200
+    assert test_env.client.put("/api/admin/idp", json={"providers": [_entry(reauth_max_age=1, reauth_session="new"), kc]}, headers=_SAME_ORIGIN).status_code == 200
     stored = next(p for p in test_env.client.get("/api/admin/idp").json()["providers"] if p["id"] == "google")
     assert (stored["reauth_max_age"], stored["reauth_session"]) == (1, "new")
 
@@ -2668,15 +2667,14 @@ def test_idp_entry_warnings(test_env):
         assert test_env.client.put("/api/admin/idp", json={"providers": entries}, headers=_SAME_ORIGIN).status_code == 200
         return {p["id"]: p["warnings"] for p in test_env.client.get("/api/admin/idp").json()["providers"]}
 
-    github = _entry(id="github", type="github", display_name="GitHub Org", client_id="mock-github-client-id", issuer="", scopes=[])
+    kc = _keycloak_entry(allow_signup=False, scopes=["openid", "offline_access"])
     # The entries of the fixture: signup with no `offline_access` scope, and no secret.
-    assert _warnings([_entry(), github]) == {"google": ["signup_without_offline_access", "enabled_without_secret"], "github": ["enabled_without_secret"]}
+    assert _warnings([_entry(), kc]) == {"google": ["signup_without_offline_access", "enabled_without_secret"], "keycloak": ["enabled_without_secret"]}
     quiet = _entry(scopes=["openid", "offline_access"], allow_signup=False, enabled=False)
     assert _warnings([quiet]) == {"google": []}
     assert _warnings([_entry(scopes=["openid", "offline_access"], trusted_signup=True, enabled=False)])["google"] == ["trusted_no_filter", "trusted_disabled"]
     assert _warnings([_entry(scopes=["openid", "offline_access"], trusted_signup=True, signup_claim="groups", signup_claim_values=["a"], enabled=False)])["google"] == ["trusted_disabled"]
     assert _warnings([quiet, _entry(id="google2", scopes=["openid"], allow_signup=False, enabled=False, issuer="https://accounts.google.com/")]) == {"google": ["issuer_shared"], "google2": ["issuer_shared"]}
-    assert _warnings([_entry(id="github", type="github", display_name="GitHub", client_id="c", issuer="", scopes=[], trusted_signup=True, enabled=False)])["github"] == ["trusted_no_filter", "trusted_github", "trusted_disabled"]
 
 
 # --- XI13: the status check at the IdP (XA13 to XA17) ---------------------------
@@ -2970,10 +2968,10 @@ def test_status_check_uses_the_idp_entry_of_the_grant(test_env):
 
     _set_trusted(test_env)
     _erin, erin_id = _trusted_account(test_env, "entry-erin", "entry_erin")
-    github = _entry(id="github", type="github", display_name="GitHub Org", client_id="mock-github-client-id", issuer="", scopes=[])
+    kc = _keycloak_entry()
     second = _entry(id="second", display_name="Second client", client_id="client-B", trusted_signup=True)
     _login_admin(test_env)
-    assert test_env.client.put("/api/admin/idp", json={"providers": [_entry(trusted_signup=True), second, github]}, headers=_SAME_ORIGIN).status_code == 200
+    assert test_env.client.put("/api/admin/idp", json={"providers": [_entry(trusted_signup=True), second, kc]}, headers=_SAME_ORIGIN).status_code == 200
     auth_conn = auth_db.connect_auth_db(auth_db.auth_db_path(test_env.settings.data_dir))
     try:
         # The grant of this account came through the second entry.
@@ -3001,58 +2999,36 @@ def test_status_check_uses_the_idp_entry_of_the_grant(test_env):
     assert _audit_details(test_env, "account.suspend_idp") == [{"provider": "second", "trigger": "scheduler"}]
 
 
-def test_status_check_of_a_github_account_and_other_links(test_env):
-    """XI13 review: the grant of an account created through a `github` entry is the access token of its sign-in, and GitHub 401 suspends. An account that the check suspended does not return through a link that is not its origin link."""
-    from claire.api.accounts_routes import idp_status
+def test_status_check_of_secondary_oidc_link_does_not_unsuspend_suspended_account(test_env):
+    """XI13 review: an account that the check suspended at its origin IdP does not return through a secondary OIDC link that is not its origin link."""
     from claire.api.oidc import OidcInvalidGrantError
 
-    gh_id = _insert_member(test_env, "gh_created", 222222801)
-    auth_conn = auth_db.connect_auth_db(auth_db.auth_db_path(test_env.settings.data_dir))
-    try:
-        auth_db.link_account_identity(auth_conn, iss="https://github.com", sub="gh-origin", account_id=gh_id, provider_id="github", created_account=True)
-    finally:
-        auth_conn.close()
-
-    def _github_sign_in(sub: str):
-        async def _identity(self, *, code: str, redirect_uri: str) -> ExternalIdentity:
-            self.access_token = f"gho_token_of_{sub}"
-            return ExternalIdentity(iss="https://github.com", sub=sub)
-
+    def _keycloak_sign_in(sub: str):
         client = TestClient(test_env.app, base_url=PUBLIC_URL)
-        with patch.object(GitHubAdapter, "create_authorization_url", return_value="https://github.com/login/oauth/authorize?state=s"):
-            assert client.get("/auth/oidc/github/start", follow_redirects=False).status_code == 302
+        with patch.object(OidcClient, "create_authorization_url", new_callable=AsyncMock, return_value="https://keycloak.example.com/auth?state=s"):
+            assert client.get("/auth/oidc/keycloak/start", follow_redirects=False).status_code == 302
         state_conn = auth_db.connect_auth_db(auth_db.auth_db_path(test_env.settings.data_dir))
         try:
             state = str(state_conn.execute("SELECT state FROM oidc_states WHERE key = ?", (client.cookies.get("claire_oidc_state"),)).fetchone()["state"])
         finally:
             state_conn.close()
-        with patch.object(GitHubAdapter, "exchange_code_and_get_identity", _identity):
-            return client.get(f"/auth/oidc/github/callback?state={state}&code=c", follow_redirects=False)
+        identity = ExternalIdentity(iss="https://keycloak.example.com/realms/claire", sub=sub)
+        with (
+            patch.object(OidcClient, "exchange_code", new_callable=AsyncMock, return_value={"id_token": "x.y.z", "refresh_token": f"kc_rt_of_{sub}"}),
+            patch.object(OidcClient, "verify_id_token", new_callable=AsyncMock, return_value=identity),
+        ):
+            return client.get(f"/auth/oidc/keycloak/callback?state={state}&code=c", follow_redirects=False)
 
-    import asyncio
-
-    assert _github_sign_in("gh-origin").status_code == 302
-    grant = _grant(test_env, gh_id)
-    assert grant is not None and (grant.token, grant.provider_id) == ("gho_token_of_gh-origin", "github")
-    with patch.object(GitHubAdapter, "check_access_token", new_callable=AsyncMock) as check:
-        assert asyncio.run(idp_status.check_account(_status_ctx(test_env), gh_id)) == "ok"
-    check.assert_awaited_once_with("gho_token_of_gh-origin")
-    with patch.object(GitHubAdapter, "check_access_token", new_callable=AsyncMock, side_effect=OidcInvalidGrantError("401")):
-        assert asyncio.run(idp_status.check_account(_status_ctx(test_env), gh_id)) == "invalid_grant"
-    assert _account_status(test_env, gh_id) == "suspended"
-    # The origin identity returns.
-    assert _github_sign_in("gh-origin").status_code == 302 and _account_status(test_env, gh_id) == "active"
-
-    # An account of the `google` entry with a second link to GitHub: after the suspension by the check, a GitHub sign-in is not the proof that the IdP of the account accepts the person.
+    # An account of the `google` entry with a second link to `keycloak`: after the suspension by the check, a secondary sign-in is not the proof that the origin IdP accepts the person.
     _set_trusted(test_env)
     _frank, frank_id = _trusted_account(test_env, "link-frank", "link_frank")
     auth_conn = auth_db.connect_auth_db(auth_db.auth_db_path(test_env.settings.data_dir))
     try:
-        auth_db.link_account_identity(auth_conn, iss="https://github.com", sub="gh-frank", account_id=frank_id, provider_id="github", created_account=False)
+        auth_db.link_account_identity(auth_conn, iss="https://keycloak.example.com/realms/claire", sub="kc-frank", account_id=frank_id, provider_id="keycloak", created_account=False)
     finally:
         auth_conn.close()
     assert _check_account(test_env, frank_id, OidcInvalidGrantError("refused")) == "invalid_grant"
-    resp = _github_sign_in("gh-frank")
+    resp = _keycloak_sign_in("kc-frank")
     assert resp.status_code == 403 and 'data-auth-message="account_not_active"' in resp.text
     assert _account_status(test_env, frank_id) == "suspended"
     grant = _grant(test_env, frank_id)

@@ -28,8 +28,8 @@ COLLECTION_KEYS = {("GET", "/kb"), ("HEAD", "/kb"), ("GET", "/themes"), ("HEAD",
 
 ROOT = {"/"}
 ANY = {"/providers", "/providers/test", "/providers/check", "/limits", "/ingest-limits",
-       "/me", "/api/me", "/api/me/password", "/api/me/username", "/api/me/email", "/api/me/security/rauthy", "/api/me/security/rauthy/passkeys/{name}", "/api/invites", "/api/me/provider-keys", "/api/me/provider-keys/verify",
-       "/api/me/identities", "/api/me/identities/oidc/{id}/start", "/api/me/identities/oidc/{id}",
+       "/me", "/api/me", "/api/me/password", "/api/me/username", "/api/me/email", "/api/invites", "/api/me/provider-keys", "/api/me/provider-keys/verify",
+       "/api/me/identities", "/api/me/identities/oidc/{id}/start", "/api/me/identities/oidc/{id}", "/api/me/oauth/grants",
        # 유저 단위 기능(텔레그램 봇·서포트 번들·데이터 번들·백업)
        "/api/me/telegram", "/api/support/bundles", "/api/support/bundles/{bundle_id}",
        "/api/me/data-bundles",
@@ -52,8 +52,8 @@ ANY = {"/providers", "/providers/test", "/providers/check", "/limits", "/ingest-
        "/api/feeds/items/{item_id}", "/api/feeds/items/{item_id}/ingest", "/api/feeds/discover", "/render/feed/{item_id}",
        # Contribution to a theme (SHARED_KNOWLEDGE_BASES_AND_THEMES_DESIGN.md Section 9.2)
        "/submissions", "/submissions/{number}",
-       # Grants for shared knowledge bases of other servers and external MCP client access controls
-       "/api/kb/remote-grants", "/api/me/mcp/clients", "/api/me/mcp/clients/approve",
+       # Grants for shared knowledge bases of other servers
+       "/api/kb/remote-grants",
        # Agent-driven client extraction routes (AE5)
        "/api/client-extraction/stage", "/api/client-extraction/sources", "/api/client-extraction/sources/{document_id}/claim", "/api/client-extraction/sources/{document_id}/renew", "/api/client-extraction/spec", "/api/client-extraction/sources/{document_id}", "/api/client-extraction/sources/{document_id}/submit"}
 SYSTEM = {
@@ -65,7 +65,10 @@ SYSTEM = {
     "/fonts/D2CodingBold.woff2", "/p", "/silvercord/{token}", "/silvercord/{token}/graph", "/silvercord/{token}/workspace", "/silvercord/{token}/renditions/{template}", "/silvercord/{token}/renditions/remote/{key}", "/silvercord/{token}/opinions", "/silvercord/{token}/renditions/{template}/opinions", "/silvercord/{token}/opinions/{key}", "/silvercord/{token}/renditions/{template}/opinions/{key}", "/silvercord/{token}/renditions/remote/{key}/opinions", "/silvercord/{token}/renditions/remote/{rkey}/opinions/{key}", "/entity/{token}", "/p/presentation", "/image", "/images/{filename:path}",
     "/p/images/{filename:path}", "/static/locales/{path:path}", "/static/{path:path}", "/reference", "/openapi/v1.json", "/openapi/account.json", "/openapi/admin.json", "/openapi.yaml",
     *(spec.path for spec in V1_ROUTE_SPECS),
-    "/.well-known/oauth-protected-resource", "/mcp", "/support/bundle", "/support/bundle/{token}", "/support/graph-bundle/{token}", "/setup", "/login", "/logout", "/api/auth/reauth", "/api/locale",
+    "/.well-known/oauth-protected-resource", "/.well-known/oauth-protected-resource/mcp",
+    "/.well-known/oauth-authorization-server", "/oauth/register", "/oauth/authorize", "/oauth/token", "/oauth/revoke",
+    "/oauth/device_authorization", "/device", "/api/v1/me/oauth/grants",
+    "/mcp", "/support/bundle", "/support/bundle/{token}", "/support/graph-bundle/{token}", "/setup", "/login", "/logout", "/api/auth/reauth", "/api/locale",
     "/admin/accounts", "/api/admin/accounts", "/api/admin/accounts/email", "/api/admin/accounts/signup-trace",
     "/api/admin/usernames/retired", "/api/admin/usernames/release",
     "/invite/{code}",
@@ -76,7 +79,6 @@ SYSTEM = {
     # Knowledge federation (KNOWLEDGE_FEDERATION_DESIGN.md Sections 6.2 and 13, unit KF1)
     "/api/admin/federation/known-servers", "/api/admin/federation/journal", "/api/admin/federation/journal/{entry_id}", "/api/admin/federation/journal/{entry_id}/replay",
     "/auth/oidc/{id}/start", "/auth/oidc/{id}/callback", "/auth/oidc/{id}/backchannel-logout", "/auth/oidc/signup", "/api/auth/reauth/oidc/{id}/start", "/admin/idp", "/api/admin/idp", "/api/admin/idp/{id}/secret", "/api/admin/idp/{id}/check",
-    "/_claire_gate/enter", "/_claire_gate/check", "/api/admin/rauthy-gate", "/api/admin/rauthy-gate/open", "/api/admin/rauthy-gate/close", "/api/admin/rauthy-password-policy",
     "/admin", "/admin/providers", "/admin/limits", "/admin/themes", "/admin/audit", "/admin/mcp", "/admin/webmcp",
     "/api/admin/mcp/telemetry",
     "/admin/backups", "/api/admin/account-backups", "/api/admin/account-backups/restore",
@@ -147,10 +149,6 @@ ADMIN_KEYS = {
     *((m, "/api/admin/idp") for m in ("GET", "HEAD", "PUT")),
     *((m, "/api/admin/idp/{id}/secret") for m in ("PUT", "DELETE")),
     ("POST", "/api/admin/idp/{id}/check"),
-    *((m, "/api/admin/rauthy-gate") for m in ("GET", "HEAD")),
-    ("POST", "/api/admin/rauthy-gate/open"),
-    ("POST", "/api/admin/rauthy-gate/close"),
-    *((m, "/api/admin/rauthy-password-policy") for m in ("GET", "HEAD", "PUT")),
     *((m, p) for p in ("/admin", "/admin/providers", "/admin/limits", "/admin/themes", "/admin/audit", "/admin/mcp", "/admin/webmcp", "/api/admin/mcp/telemetry") for m in ("GET", "HEAD")),
     *((m, p) for p in ("/admin/backups", "/api/admin/account-backups") for m in ("GET", "HEAD")),
     ("POST", "/api/admin/account-backups/restore"),
@@ -241,10 +239,15 @@ def test_surface_helpers_pass_surface_and_modes_explicitly(helper):
         func("read", "unknown-capability")
 
 
+def test_built_in_oauth_and_retired_routes_in_policy():
     assert security.lookup_route_rule("POST", "/oauth/authorize/telegram-push") is None
     assert security.lookup_route_rule("GET", "/oauth/authorize/poll") is None
     assert security.lookup_route_rule("HEAD", "/oauth/authorize/poll") is None
-    for retired_method, retired_path in (
+    for builtin_method, builtin_path in (
+        ("GET", "/.well-known/oauth-protected-resource"),
+        ("HEAD", "/.well-known/oauth-protected-resource"),
+        ("GET", "/.well-known/oauth-protected-resource/mcp"),
+        ("HEAD", "/.well-known/oauth-protected-resource/mcp"),
         ("GET", "/.well-known/oauth-authorization-server"),
         ("HEAD", "/.well-known/oauth-authorization-server"),
         ("POST", "/oauth/register"),
@@ -263,7 +266,23 @@ def test_surface_helpers_pass_surface_and_modes_explicitly(helper):
         ("DELETE", "/api/me/oauth/grants"),
         ("GET", "/api/v1/me/oauth/grants"),
         ("HEAD", "/api/v1/me/oauth/grants"),
+        ("POST", "/api/v1/me/oauth/grants"),
         ("DELETE", "/api/v1/me/oauth/grants"),
+    ):
+        assert security.lookup_route_rule(builtin_method, builtin_path) is not None
+    for retired_method, retired_path in (
+        ("GET", "/_claire_gate/enter"),
+        ("GET", "/_claire_gate/check"),
+        ("GET", "/api/admin/rauthy-gate"),
+        ("POST", "/api/admin/rauthy-gate/open"),
+        ("POST", "/api/admin/rauthy-gate/close"),
+        ("GET", "/api/admin/rauthy-password-policy"),
+        ("PUT", "/api/admin/rauthy-password-policy"),
+        ("GET", "/api/me/security/rauthy"),
+        ("DELETE", "/api/me/security/rauthy/passkeys/pk1"),
+        ("GET", "/api/me/mcp/clients"),
+        ("DELETE", "/api/me/mcp/clients"),
+        ("POST", "/api/me/mcp/clients/approve"),
     ):
         assert security.lookup_route_rule(retired_method, retired_path) is None
 

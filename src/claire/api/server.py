@@ -105,12 +105,6 @@ from .namespace import SqliteNamespaceDirectory, _public_origin, kb_base_path, n
 from .principal import PRINCIPAL_STATE_KEY, Principal, request_principal
 from ..ontology.label_language import display_label
 from .mcp_tools import build_mcp_app
-from .resource_server_routes import (
-    handle_approve_mcp_client,
-    handle_list_mcp_clients,
-    handle_protected_resource_metadata,
-    handle_revoke_mcp_clients,
-)
 from ..core.ports import get_document_renderer, get_slide_renderer, get_web_ui_renderer
 from .security import (
     ErrorBoundaryMiddleware,
@@ -236,8 +230,6 @@ def _log_operation_failure(request: Request, operation: str, exc: Exception) -> 
 def create_app(
     settings: Settings | None = None,
     service: IngestService | Any | None = None,
-    *,
-    resource_verifier: Any | None = None,
 ) -> ASGIApp:
     """설정과 서비스를 주입할 수 있는 ASGI app factory."""
 
@@ -3956,15 +3948,7 @@ def create_app(
             title = html.escape(_t("console.account_status.setup_required"))
             action_href = "/login"
             action_label = html.escape(_t("auth.login.title"))
-            if runtime_cfg.auth_oidc_only:
-                oidc_links = "".join(
-                    f'<p><a href="/auth/oidc/{quote(p.id, safe="")}/start?purpose=setup">{html.escape(_t("console.js.admin.idp.continue_with", name=p.display_name))}</a></p>'
-                    for p in auth_db.load_idp_providers(s.data_dir, include_secrets=False)
-                    if p.enabled and p.type == "oidc"
-                )
-                extra_links = oidc_links or f'<p><a href="{action_href}">{action_label}</a></p>'
-            else:
-                extra_links = f'<p><a href="{action_href}">{action_label}</a></p>'
+            extra_links = f'<p><a href="{action_href}">{action_label}</a></p>'
             page = f'<!doctype html><html lang="{html.escape(get_locale())}"><head><meta charset="utf-8"><meta name="robots" content="noindex"><title>{title}</title></head><body data-setup-state="setup_required"><main><h1>{title}</h1>{extra_links}</main></body></html>'
             return HTMLResponse(page, status_code=503, headers={"Cache-Control": "no-store", "Retry-After": "3600"})
 
@@ -7752,9 +7736,6 @@ def create_app(
         opinion_task = asyncio.create_task(_opinion_scheduler(s))
         # The status check at the IdP of the accounts created through an IdP (external IdP completion design XA13).
         idp_status_task = asyncio.create_task(_idp_status_scheduler(s))
-        from .accounts_routes.rauthy_gate import run_rauthy_gate_reaper as _rauthy_gate_reaper
-
-        rauthy_gate_task = asyncio.create_task(_rauthy_gate_reaper(s))
         # The retention of the log files (TIME_AND_LOG_UNIFICATION_DESIGN.md Section 3.8 "Retention (TD13)"): at the start and one time each day.
         from ..ops.log_retention import run_scheduler as _log_retention_scheduler
 
@@ -7763,7 +7744,7 @@ def create_app(
             async with mcp_app.router.lifespan_context(mcp_app):
                 yield
         finally:
-            for task in (backup_task, feed_task, media_cleanup_task, web_push_task, opinion_task, idp_status_task, rauthy_gate_task, log_retention_task):
+            for task in (backup_task, feed_task, media_cleanup_task, web_push_task, opinion_task, idp_status_task, log_retention_task):
                 task.cancel()
                 try:
                     await task
@@ -7785,6 +7766,7 @@ def create_app(
             await asyncio.sleep(ACCOUNT_BACKUP_SCHEDULER_INTERVAL)
 
     from ..core.ports import get_web_ui_renderer
+    from . import oauth
 
     static_dir = get_web_ui_renderer().static_dir
     static_dir.mkdir(parents=True, exist_ok=True)
@@ -7930,10 +7912,7 @@ def create_app(
             s,
             context=v1_ctx,
         ),
-        Route("/.well-known/oauth-protected-resource", handle_protected_resource_metadata, methods=["GET", "HEAD"]),
-        Route("/api/me/mcp/clients", handle_list_mcp_clients, methods=["GET", "HEAD"]),
-        Route("/api/me/mcp/clients", handle_revoke_mcp_clients, methods=["POST", "DELETE"]),
-        Route("/api/me/mcp/clients/approve", handle_approve_mcp_client, methods=["POST"]),
+        *oauth.build_oauth_routes(),
         *build_client_extraction_routes(
             get_settings_fn=_get_current_settings,
             svc=svc,
@@ -8000,7 +7979,6 @@ def create_app(
         theme_manager=theme_mgr,
         legacy_hosts=legacy_hosts,
         namespace_directory=namespace_directory,
-        resource_verifier=resource_verifier,
     )
     # The permalink route gives a request to the full application again (``_dispatch_workspace``).
     app.state.permalink_outer_app = wrapped

@@ -15,7 +15,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from types import SimpleNamespace
 from typing import Any
-from urllib.parse import urlencode, urlsplit
+from urllib.parse import urlencode
 
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
@@ -981,9 +981,9 @@ def _account_has_reauth_idp(ctx: AccountsContext, account_id: int) -> bool:
         auth.close()
 
 
-def _settings_reauth_form_html(*, has_password: bool, has_idp: bool, form_id: str, rauthy_managed: bool = False) -> str:
+def _settings_reauth_form_html(*, has_password: bool, has_idp: bool, form_id: str) -> str:
     if not has_password:
-        hint_key = "console.reauth.rauthy_hint" if (rauthy_managed and has_idp) else ("console.reauth.idp_hint" if has_idp else "console.reauth.no_password_hint")
+        hint_key = "console.reauth.idp_hint" if has_idp else "console.reauth.no_password_hint"
         return console_card(
             escape(t("console.reauth.submit")),
             REAUTH_IDPS_SLOT_HTML,
@@ -1017,9 +1017,7 @@ def _settings_enabled_idp_providers(ctx: AccountsContext) -> list[auth_db.IdpPro
 
 
 def _account_has_password(ctx: AccountsContext, account_id: int) -> bool:
-    """Return True when the account has a usable local password (always False in OIDC-only mode)."""
-    if ctx.config.auth_oidc_only:
-        return False
+    """Return True when the account has a usable local password."""
     auth = open_auth_db(ctx)
     try:
         return auth_db.usable_password(auth, ctx.data_dir or ctx.auth_db_file.parent.parent, account_id)
@@ -1027,31 +1025,14 @@ def _account_has_password(ctx: AccountsContext, account_id: int) -> bool:
         auth.close()
 
 
-def _account_has_rauthy_management(ctx: AccountsContext, account_id: int) -> bool:
-    """Return True when this server directly manages the account's Rauthy password."""
-    from ...accounts import rauthy_ops
-
-    data_dir = ctx.data_dir or ctx.auth_db_file.parent.parent
-    auth = open_auth_db(ctx)
-    try:
-        return rauthy_ops.has_rauthy_account_management(data_dir, auth, account_id)
-    finally:
-        auth.close()
-
-
 def _account_managing_idp_name(ctx: AccountsContext, account_id: int) -> str | None:
-    """Return the managing IdP display name (or default OIDC provider label when auth_oidc_only is enabled)."""
+    """Return the managing IdP display name when a trusted IdP manages this account."""
     auth = open_auth_db(ctx)
     try:
         entry = auth_db.managing_idp_entry(auth, ctx.data_dir or ctx.auth_db_file.parent.parent, account_id)
     finally:
         auth.close()
-    if entry is not None:
-        return entry.display_name
-    if ctx.config.auth_oidc_only:
-        oidc = [p for p in _settings_enabled_idp_providers(ctx) if p.type == "oidc"]
-        return oidc[0].display_name if oidc else "OIDC"
-    return None
+    return entry.display_name if entry is not None else None
 
 
 def _account_email_record(ctx: AccountsContext, account_id: int) -> Any | None:
@@ -1079,14 +1060,8 @@ def _account_profile_body(
     usage = _settings_account_usage(ctx, account.id)
     email_record = _account_email_record(ctx, account.id)
     email_val = str(email_record.email) if email_record is not None else ""
-    email_synced = bool(email_record.rauthy_synced) if email_record is not None else False
     if email_val:
-        sync_pill = console_pill(
-            t("console.settings.account.email_synced") if email_synced else t("console.settings.account.email_not_synced"),
-            tone="ok" if email_synced else "neutral",
-            attrs={"data-account-email-sync": "synced" if email_synced else "local"},
-        )
-        email_value_html = f'<span data-account-email-value>{escape(email_val)}</span> {sync_pill}'
+        email_value_html = f'<span data-account-email-value>{escape(email_val)}</span>'
     else:
         email_value_html = f'<span data-account-email-value>{escape(t("console.settings.account.email_unset"))}</span>'
 
@@ -1236,17 +1211,14 @@ def _account_security_body(
     """The body of ``/account/security``: the password, the confirmation of identity, the linked login identities, and the deletion of the account. The export of the data (data bundles) is on ``/support/bundles``."""
     has_password = _account_has_password(ctx, account.id)
     has_reauth_idp = _account_has_reauth_idp(ctx, account.id)
-    rauthy_managed_password = bool(ctx.config.auth_oidc_only and _account_has_rauthy_management(ctx, account.id))
     managing_idp_name = _account_managing_idp_name(ctx, account.id)
     providers = _settings_enabled_idp_providers(ctx)
 
-    password_state_label = t("console.settings.account.password_rauthy_active") if rauthy_managed_password else (t("console.settings.account.password_set") if has_password else t("console.settings.account.password_unset"))
+    password_state_label = t("console.settings.account.password_set") if has_password else t("console.settings.account.password_unset")
     password_state_html = console_kv(
         [{"label": t("console.settings.account.password"), "value": password_state_label, "attrs": {"data-account-field": "password"}}]
     )
-    if rauthy_managed_password:
-        current_pw_html = f'<p class="hint">{escape(t("console.settings.account.rauthy_password_hint"))}</p>'
-    elif has_password:
+    if has_password:
         current_pw_html = console_field(t("console.settings.account.current_password"), '<input name="current_password" type="password" class="pref-input" required autocomplete="current-password"/>')
     else:
         current_pw_html = f'<p class="hint">{escape(t("console.settings.account.no_password_hint"))}</p>'
@@ -1280,57 +1252,12 @@ def _account_security_body(
     notice_text = t(notice_key) if notice_key else ""
     notice_html = console_notice(escape(notice_text), attrs={"data-account-notice": notice or "", "role": "status"}) if notice_text else ""
 
-    from ...accounts import rauthy_ops
-
-    data_dir = ctx.data_dir or ctx.auth_db_file.parent.parent
-    rauthy_public_base = rauthy_ops.resolve_rauthy_public_base_url(
-        data_dir,
-        oauth_issuer=ctx.config.oauth_issuer,
-        environment=ctx.config.environment,
-    )
-    rauthy_account_url = f"{rauthy_public_base}/auth/v1/account" if rauthy_public_base else ""
-    rauthy_security_html = ""
-    if rauthy_account_url:
-        rauthy_portal_host = urlsplit(rauthy_public_base or "").netloc or rauthy_public_base or ""
-        rauthy_kv_html = console_kv(
-            [
-                {"label": t("console.settings.account.rauthy_security_mfa_label"), "value": t("console.settings.account.rauthy_security_loading"), "attrs": {"data-rauthy-sec-field": "mfa"}},
-                {"label": t("console.settings.account.rauthy_security_passkeys_label"), "value": "-", "attrs": {"data-rauthy-sec-field": "passkey_count"}},
-                {"label": t("console.settings.account.rauthy_security_portal_label"), "value": rauthy_portal_host, "attrs": {"data-rauthy-sec-field": "portal"}},
-            ]
-        )
-        rauthy_table_html = console_table(
-            [
-                t("console.settings.account.rauthy_security_col_name"),
-                t("console.settings.account.rauthy_security_col_registered"),
-                t("console.settings.account.rauthy_security_col_last_used"),
-                "",
-            ],
-            f'<tr><td colspan="4" style="color:var(--muted);text-align:center;">{escape(t("console.settings.account.rauthy_security_loading"))}</td></tr>',
-            tbody_id="rauthy-passkeys-tbody",
-            aria_label=t("console.settings.account.rauthy_security_title"),
-        )
-        rauthy_actions_html = console_actions(
-            f'<a class="pref-btn pref-btn-accent" href="{escape(rauthy_account_url)}" target="_blank" rel="noopener noreferrer" data-rauthy-account-link><span data-icon="external"></span> {escape(t("console.settings.account.rauthy_security_open"))}</a>'
-            f'<button type="button" class="pref-btn" data-rauthy-security-refresh>{escape(t("console.common.refresh"))}</button>'
-        )
-        rauthy_security_html = console_card(
-            escape(t("console.settings.account.rauthy_security_title")),
-            rauthy_kv_html + rauthy_table_html + rauthy_actions_html + console_result(attrs={"data-settings-result": True}),
-            id="settings-rauthy-security",
-            icon="shield",
-            hint_html=escape(t("console.settings.account.rauthy_security_hint")),
-            aria_label=t("console.settings.account.rauthy_security_title"),
-            attrs={"data-rauthy-security": "1", "data-reauth-mode": "idp" if has_reauth_idp else "session"},
-        )
-
-    pw_rules_key = "console.settings.account.rauthy_password_rules" if rauthy_managed_password else "console.settings.account.password_rules"
     password_body = (
         password_state_html
         + current_pw_html
         + console_field(t("console.settings.account.new_password"), f'<input name="new_password" type="password" class="pref-input" required minlength="{min_len}" autocomplete="new-password"/>')
         + console_field(t("console.settings.account.new_password_confirm"), f'<input name="new_password_confirm" type="password" class="pref-input" required minlength="{min_len}" autocomplete="new-password"/>')
-        + f'<p class="hint">{escape(t(pw_rules_key, min=min_len))}</p>'
+        + f'<p class="hint">{escape(t("console.settings.account.password_rules", min=min_len))}</p>'
         + console_actions(f'<button type="submit" class="pref-btn pref-btn-accent">{escape(t("common.action.save"))}</button>')
         + console_result(attrs={"data-settings-result": True})
     )
@@ -1341,15 +1268,11 @@ def _account_security_body(
         "</table></div>"
     )
     password_form_attrs: dict[str, Any] = {"data-settings-form": "password", "data-has-password": "1" if has_password else "0"}
-    if rauthy_managed_password:
-        password_form_attrs["data-rauthy-password"] = "1"
-        password_form_attrs["data-reauth-mode"] = "idp" if has_reauth_idp else "session"
     body = (
         f"{notice_html}"
-        + _settings_reauth_form_html(has_password=has_password, has_idp=has_reauth_idp, form_id="settings-account-reauth", rauthy_managed=rauthy_managed_password)
-        + rauthy_security_html
+        + _settings_reauth_form_html(has_password=has_password, has_idp=has_reauth_idp, form_id="settings-account-reauth")
         + (
-            # An account that an external IdP manages without server Rauthy credentials has no editable password form (XD4).
+            # An account that an external IdP manages has no editable password form (XD4).
             console_card(
                 escape(t("console.settings.account.password")),
                 console_notice(escape(t("console.settings.account.managed_by_idp", idp=managing_idp_name)), attrs={"data-account-managed": True}),
@@ -1357,9 +1280,9 @@ def _account_security_body(
                 icon="key",
                 aria_label=t("console.settings.account.password"),
             )
-            if (managing_idp_name is not None and not rauthy_managed_password)
+            if managing_idp_name is not None
             else console_form_card(
-                escape(t("console.settings.account.password_change") if (has_password or rauthy_managed_password) else t("console.settings.account.password_setup")),
+                escape(t("console.settings.account.password_change") if has_password else t("console.settings.account.password_setup")),
                 password_body,
                 id="settings-password",
                 icon="key",
@@ -1386,9 +1309,7 @@ def _account_security_body(
     )
     extra = {
         "has_password": has_password,
-        "rauthy_managed_password": rauthy_managed_password,
         "managed_by_idp": managing_idp_name,
-        "rauthy_security": {"enabled": bool(rauthy_account_url), "account_url": rauthy_account_url},
         "identity_providers": [{"id": p.id, "display_name": p.display_name, "type": p.type} for p in providers],
     }
     return body, extra
@@ -1806,7 +1727,7 @@ def _render_console_section(
         extra_scripts_html = rendered.extra_scripts_html + extra_scripts_html
     reauth_conn = open_auth_db(ctx)
     try:
-        reauth = reauth_options(reauth_conn, ctx.data_dir or ctx.auth_db_file.parent.parent, account.id, oidc_only=ctx.config.auth_oidc_only)
+        reauth = reauth_options(reauth_conn, ctx.data_dir or ctx.auth_db_file.parent.parent, account.id)
     finally:
         reauth_conn.close()
     bootstrap_payload: dict[str, Any] = {

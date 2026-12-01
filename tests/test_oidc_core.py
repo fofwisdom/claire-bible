@@ -1,4 +1,4 @@
-"""Unit tests for OIDC core utilities and GitHub adapter.
+"""Unit tests for OIDC core utilities.
 
 Tests module interfaces, external cryptographic libraries, and HTTP transport interactions.
 """
@@ -18,7 +18,6 @@ from cryptography.hazmat.primitives.asymmetric import ec, padding, rsa, utils
 
 from claire.api.oidc import (
     ExternalIdentity,
-    GitHubAdapter,
     IdpProviderMeta,
     OidcClient,
     OidcDiscoveryError,
@@ -208,7 +207,6 @@ async def test_oidc_client_authorization_url_building() -> None:
         client_id="google-client-id",
         issuer="https://accounts.google.com",
         scopes=("openid", "email", "profile"),
-        hosted_domain="example.org",
     )
     oidc = OidcClient(provider=provider, client_secret="secret", http_client=client)
 
@@ -229,7 +227,6 @@ async def test_oidc_client_authorization_url_building() -> None:
     assert qs["nonce"] == ["nonce-123"]
     assert qs["code_challenge"] == ["challenge-s256"]
     assert qs["code_challenge_method"] == ["S256"]
-    assert qs["hd"] == ["example.org"]
 
 
 @pytest.mark.asyncio
@@ -371,7 +368,6 @@ async def test_oidc_client_verify_id_token_validation_failures() -> None:
         display_name="Test",
         client_id="client-target",
         issuer="https://idp.example.com",
-        hosted_domain="company.com",
         tenant_id="tenant-999",
     )
     oidc = OidcClient(provider=provider, client_secret="secret", http_client=client)
@@ -384,7 +380,6 @@ async def test_oidc_client_verify_id_token_validation_failures() -> None:
         "exp": now + 300,
         "iat": now - 5,
         "nonce": "nonce-correct",
-        "hd": "company.com",
         "tid": "tenant-999",
     }
 
@@ -415,12 +410,6 @@ async def test_oidc_client_verify_id_token_validation_failures() -> None:
     bad_aud = dict(base_claims, aud="wrong-audience")
     tok = _make_jwt(bad_aud, priv, kid="k1")
     with pytest.raises(OidcVerificationError, match="Audience mismatch"):
-        await oidc.verify_id_token(tok, expected_nonce="nonce-correct")
-
-    # Hosted domain mismatch
-    bad_hd = dict(base_claims, hd="other-domain.com")
-    tok = _make_jwt(bad_hd, priv, kid="k1")
-    with pytest.raises(OidcVerificationError, match="Hosted domain mismatch"):
         await oidc.verify_id_token(tok, expected_nonce="nonce-correct")
 
     # Tenant ID mismatch
@@ -522,114 +511,6 @@ async def test_oidc_client_kid_rotation_and_recovery() -> None:
     token_unknown = _make_jwt(claims, key_v2, kid="kid-does-not-exist")
     with pytest.raises(OidcVerificationError, match="not found in provider JWKS"):
         await oidc.verify_id_token(token_unknown, expected_nonce="nonce-rot")
-
-
-@pytest.mark.asyncio
-async def test_github_adapter_authorization_url_and_identity_exchange() -> None:
-    """Test GitHub adapter authorization URL generation and identity exchange."""
-    provider = IdpProviderMeta(
-        id="github",
-        type="github",
-        display_name="GitHub",
-        client_id="gh-client-id",
-        enabled=True,
-    )
-    adapter = GitHubAdapter(provider=provider, client_secret="gh-secret")
-
-    # 1. Authorization URL
-    auth_url = adapter.create_authorization_url(
-        redirect_uri="https://claire.example.com/auth/oidc/github/callback",
-        state="gh-state-123",
-    )
-    parsed = urlparse(auth_url)
-    assert parsed.netloc == "github.com"
-    assert parsed.path == "/login/oauth/authorize"
-    qs = parse_qs(parsed.query)
-    assert qs["client_id"] == ["gh-client-id"]
-    assert qs["redirect_uri"] == ["https://claire.example.com/auth/oidc/github/callback"]
-    assert qs["state"] == ["gh-state-123"]
-    assert qs["scope"] == ["read:user user:email"]
-
-    # 2. Exchange code with mocked HTTP transport
-    def mock_handler(request: httpx.Request) -> httpx.Response:
-        if request.url.host == "github.com" and request.url.path == "/login/oauth/access_token":
-            return httpx.Response(200, json={"access_token": "gho_test_token_abc"})
-        if request.url.host == "api.github.com" and request.url.path == "/user":
-            auth_h = request.headers.get("authorization", "")
-            if auth_h != "Bearer gho_test_token_abc":
-                return httpx.Response(401, json={"message": "Bad credentials"})
-            return httpx.Response(200, json={
-                "id": 987654,
-                "login": "octocat",
-                "name": "Mona Lisa Octocat",
-                "email": "octocat@github.com",
-            })
-        if request.url.host == "api.github.com" and request.url.path == "/user/emails":
-            return httpx.Response(200, json=[
-                {"email": "unverified@example.com", "primary": False, "verified": False},
-                {"email": "primary@example.com", "primary": True, "verified": True},
-            ])
-        return httpx.Response(404)
-
-    mock_client = httpx.AsyncClient(transport=httpx.MockTransport(mock_handler))
-    adapter_with_mock = GitHubAdapter(provider=provider, client_secret="gh-secret", http_client=mock_client)
-
-    identity = await adapter_with_mock.exchange_code_and_get_identity(
-        code="temp-github-code",
-        redirect_uri="https://claire.example.com/auth/oidc/github/callback",
-    )
-
-    assert isinstance(identity, ExternalIdentity)
-    assert identity.iss == "https://github.com"
-    assert identity.sub == "987654"
-    assert identity.display_name == "Mona Lisa Octocat"
-    assert identity.email == "primary@example.com"
-    assert identity.email_verified is True
-
-    # 3. GitHub user fallback when user/emails has no verified email
-    def mock_unverified_handler(request: httpx.Request) -> httpx.Response:
-        if request.url.host == "github.com" and request.url.path == "/login/oauth/access_token":
-            return httpx.Response(200, json={"access_token": "gho_token_unverified"})
-        if request.url.host == "api.github.com" and request.url.path == "/user":
-            return httpx.Response(200, json={"id": 112233, "login": "testuser", "name": None, "email": "fallback@example.com"})
-        if request.url.host == "api.github.com" and request.url.path == "/user/emails":
-            return httpx.Response(200, json=[{"email": "unverified@example.com", "primary": True, "verified": False}])
-        return httpx.Response(404)
-
-    mock_client2 = httpx.AsyncClient(transport=httpx.MockTransport(mock_unverified_handler))
-    adapter2 = GitHubAdapter(provider=provider, client_secret="gh-secret", http_client=mock_client2)
-    identity2 = await adapter2.exchange_code_and_get_identity(
-        code="code-2",
-        redirect_uri="https://claire.example.com/callback",
-    )
-    assert identity2.sub == "112233"
-    assert identity2.display_name == "testuser"
-    assert identity2.email == "unverified@example.com"
-    assert identity2.email_verified is False
-
-
-@pytest.mark.asyncio
-async def test_github_adapter_error_handling() -> None:
-    """Test GitHub adapter error handling on invalid code or error response."""
-    def mock_handler(request: httpx.Request) -> httpx.Response:
-        if request.url.path == "/login/oauth/access_token":
-            return httpx.Response(200, json={"error": "bad_verification_code", "error_description": "The code passed is incorrect or expired."})
-        return httpx.Response(404)
-
-    mock_client = httpx.AsyncClient(transport=httpx.MockTransport(mock_handler))
-    provider = IdpProviderMeta(
-        id="github",
-        type="github",
-        display_name="GitHub",
-        client_id="gh-client-id",
-    )
-    adapter = GitHubAdapter(provider=provider, client_secret="gh-secret", http_client=mock_client)
-
-    with pytest.raises(OidcTokenError, match="bad_verification_code"):
-        await adapter.exchange_code_and_get_identity(
-            code="expired-code",
-            redirect_uri="https://claire.example.com/callback",
-        )
 
 
 def _unsigned_token(header: Any, payload: Any) -> str:
@@ -800,17 +681,16 @@ async def test_forced_jwks_read_has_a_minimum_interval(monkeypatch) -> None:
 
 
 @pytest.mark.asyncio
-async def test_refresh_and_github_token_check_tell_a_refused_grant_from_other_failures() -> None:
-    """XI13 (XA13): the status check uses a stored grant at the IdP. Only `invalid_grant` (GitHub: 401) tells that the IdP does not accept the person; each other failure has a code and tells nothing about the person."""
+async def test_refresh_token_check_tells_a_refused_grant_from_other_failures() -> None:
+    """XI13 (XA13): the status check uses a stored grant at the IdP. Only `invalid_grant` tells that the IdP does not accept the person; each other failure has a code and tells nothing about the person."""
     answers: list[Any] = []
     posted: list[dict[str, list[str]]] = []
 
     def mock_handler(request: httpx.Request) -> httpx.Response:
         if request.url.path == "/.well-known/openid-configuration":
             return httpx.Response(200, json={"issuer": "https://idp.example.com", "authorization_endpoint": "https://idp.example.com/auth", "token_endpoint": "https://idp.example.com/token", "jwks_uri": "https://idp.example.com/jwks"})
-        if request.url.path in ("/token", "/user"):
-            if request.url.path == "/token":
-                posted.append(parse_qs(request.read().decode("utf-8")))
+        if request.url.path == "/token":
+            posted.append(parse_qs(request.read().decode("utf-8")))
             answer = answers.pop(0)
             if isinstance(answer, Exception):
                 raise answer
@@ -833,16 +713,4 @@ async def test_refresh_and_github_token_check_tell_a_refused_grant_from_other_fa
         answers.append(answer)
         with pytest.raises(OidcTokenError) as caught:
             await oidc.refresh("rt-2")
-        assert not isinstance(caught.value, OidcInvalidGrantError) and caught.value.code == code
-
-    github = GitHubAdapter(provider=IdpProviderMeta(id="github", type="github", display_name="GitHub", client_id="gh"), client_secret="gh-secret", http_client=http)
-    answers.append(httpx.Response(200, json={"id": 7}))
-    await github.check_access_token("gho_token")
-    answers.append(httpx.Response(401, json={"message": "Bad credentials"}))
-    with pytest.raises(OidcInvalidGrantError):
-        await github.check_access_token("gho_token")
-    for answer, code in ((httpx.Response(403, json={"message": "rate limit"}), "http_403"), (httpx.ConnectError("no route"), "network")):
-        answers.append(answer)
-        with pytest.raises(OidcTokenError) as caught:
-            await github.check_access_token("gho_token")
         assert not isinstance(caught.value, OidcInvalidGrantError) and caught.value.code == code

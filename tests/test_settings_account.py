@@ -220,7 +220,7 @@ def test_account_page_lists_only_enabled_idp_providers_for_linking(env):
             {
                 "providers": [
                     {"id": "corp-oidc", "type": "oidc", "display_name": "Corp SSO", "client_id": "cid-1", "enabled": True, "issuer": "https://idp.example.test"},
-                    {"id": "off-gh", "type": "github", "display_name": "Disabled GitHub", "client_id": "cid-2", "enabled": False},
+                    {"id": "off-oidc", "type": "oidc", "display_name": "Disabled OIDC", "client_id": "cid-2", "enabled": False, "issuer": "https://off.example.test"},
                 ]
             }
         ),
@@ -229,7 +229,7 @@ def test_account_page_lists_only_enabled_idp_providers_for_linking(env):
     html = _get(env, "/account/security", env.alice).text
     assert 'data-identity-link="corp-oidc"' in html
     assert "Corp SSO" in html
-    assert "off-gh" not in html
+    assert "off-oidc" not in html
     assert "cid-1" not in html
     assert _bootstrap(html)["settings_account"]["identity_providers"] == [{"id": "corp-oidc", "display_name": "Corp SSO", "type": "oidc"}]
 
@@ -280,20 +280,20 @@ def test_keys_page_single_mode_member_gets_neutral_notice_without_admin_link(env
 
 
 def test_tokens_page_lists_only_callers_own_oauth_clients(env):
-    from claire.store import authorized_mcp_clients
+    from tests.auth_helpers import issue_oauth_token
 
     _set_mode(env.db_file, "network")
-    conn = dbm.connect(env.db_file)
-    try:
-        authorized_mcp_clients.record_or_check_client(conn, account_id=2, client_id="https://alice.example/client.json", display_name="Alice Desktop Agent", requested_write=False, trusted_write=False)
-        authorized_mcp_clients.record_or_check_client(conn, account_id=3, client_id="https://bob.example/client.json", display_name="Bob Private Agent", requested_write=False, trusted_write=False)
-    finally:
-        conn.close()
+    issue_oauth_token(env.db_file, account_id=2, scope="readonly", client_id="https://alice.example/client.json", client_name="Alice Desktop Agent")
+    issue_oauth_token(env.db_file, account_id=3, scope="readonly", client_id="https://bob.example/client.json", client_name="Bob Private Agent")
 
     assert env.client.get("/account/tokens", headers=env.alice, follow_redirects=False).status_code == 404
-    assert env.client.get("/api/me/oauth/grants", headers=env.alice, follow_redirects=False).status_code == 404
+    grants_resp = env.client.get("/api/v1/me/oauth/grants", headers=env.alice, follow_redirects=False)
+    assert grants_resp.status_code == 200
+    grant_clients = {g["client_id"] for g in grants_resp.json()["grants"]}
+    assert "https://alice.example/client.json" in grant_clients
+    assert "https://bob.example/client.json" not in grant_clients
     html = _get(env, "/account/mcp", env.alice).text
-    assert 'id="pref-mcp-rs-clients-card"' in html
+    assert 'id="pref-mcp-oauth-grants-host"' in html
     assert "Alice Desktop Agent" in html
     assert "https://alice.example/client.json" in html
     assert "Bob Private Agent" not in html

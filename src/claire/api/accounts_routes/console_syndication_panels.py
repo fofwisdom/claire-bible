@@ -18,12 +18,11 @@ from typing import Any
 from ...core import ids
 from ...i18n import get_locale, interpolate, t
 from ...store import accounts as accounts_store
-from ...store import authorized_mcp_clients
 from ...store import db as dbm
 from ...store.knowledge_base import KnowledgeBaseInfo
 from ..mcp_tools import get_mcp_tools_metadata
-from .common import TEMPLATES_DIR, AccountsContext, escape, format_ts_html, open_db
-from .console_ui import console_actions, console_card, console_notice, console_pill, console_table
+from .common import TEMPLATES_DIR, AccountsContext, escape, open_db
+from .console_ui import console_card, console_host, console_notice, console_pill
 
 DEFAULT_AGENT_MARKETPLACE_REPO = "fofwisdom/claire-agents"
 _MARKETPLACE_REPO_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
@@ -110,7 +109,7 @@ def _query_agent_onboarding_progress(conn: Any, account: accounts_store.Account)
     ).fetchone()
     pending_docs = int(pending_row[0]) if pending_row else 0
     agent_extractions = int(extracted_row[0]) if extracted_row else 0
-    has_write_oauth = authorized_mcp_clients.has_approved_write_client(conn, account.id)
+    has_write_oauth = any(str(grant.get("scope") or "") == "write" for grant in dbm.list_account_oauth_grants(conn, account.id))
     return {
         "step1_ok": has_write_oauth,
         "step2_ok": agent_extractions > 0,
@@ -163,68 +162,6 @@ def _render_agent_extraction_guide_block(progress: dict[str, Any]) -> str:
         body_html,
         id="pref-mcp-agent-guide",
         icon="bolt",
-        split=False,
-        extra_class="pref-card",
-    )
-
-
-def _mcp_client_status_pill(status: str) -> str:
-    if status == "pending_write":
-        return console_pill(t("console.synd.mcp.rs_status_pending_write"), tone="warn")
-    if status == "revoked":
-        return console_pill(t("console.synd.mcp.rs_status_revoked"), tone="danger")
-    return console_pill(t("console.synd.mcp.rs_status_active"), tone="ok")
-
-
-def _render_authorized_mcp_clients_block(clients: list[authorized_mcp_clients.AuthorizedMcpClient]) -> str:
-    """Render the Resource Server per-app approval and instant revocation card for `/account/mcp` (Issue #1738)."""
-    revoke_all_disabled = " disabled" if not any(c.status != "revoked" for c in clients) else ""
-    actions_html = console_actions(
-        f'<button type="button" class="pref-btn pref-btn-danger" id="pref-mcp-rs-revoke-all" data-mcp-client-revoke-all="1"{revoke_all_disabled}>{escape(t("console.synd.mcp.rs_revoke_all"))}</button>'
-    )
-    rows_html = "".join(
-        f'<tr data-mcp-client-row="{escape(c.client_id)}" data-mcp-client-status="{escape(c.status)}">'
-        f'<td><strong>{escape(c.display_name)}</strong><br/><code class="pref-mono">{escape(c.client_id)}</code></td>'
-        f'<td data-mcp-client-scope="1"><code class="pref-mono">{escape(c.approved_max_scope)}</code></td>'
-        f'<td data-mcp-client-status-cell="1">{_mcp_client_status_pill(c.status)}</td>'
-        f'<td>{format_ts_html(c.last_seen_at)}</td>'
-        '<td class="pref-actions" data-mcp-client-actions="1">'
-        + (
-            f'<button type="button" class="pref-btn pref-btn-accent" data-mcp-client-approve="{escape(c.client_id)}">{escape(t("console.synd.mcp.rs_approve_write"))}</button> '
-            if c.status != "revoked" and c.approved_max_scope != "write"
-            else ""
-        )
-        + (
-            f'<button type="button" class="pref-btn pref-btn-danger" data-mcp-client-revoke="{escape(c.client_id)}">{escape(t("console.synd.mcp.rs_revoke"))}</button>'
-            if c.status != "revoked"
-            else '<span style="color:var(--muted)">-</span>'
-        )
-        + "</td></tr>"
-        for c in clients
-    ) or f'<tr><td colspan="5" style="color:var(--muted);text-align:center;">{escape(t("console.synd.mcp.rs_empty"))}</td></tr>'
-    table_html = console_table(
-        [
-            t("console.oauth.col_client_name"),
-            t("console.synd.mcp.rs_col_approved_scope"),
-            t("console.synd.mcp.rs_col_status"),
-            t("console.oauth.col_last_used"),
-            t("console.oauth.col_actions"),
-        ],
-        rows_html,
-        tbody_id="pref-mcp-rs-clients-tbody",
-        aria_label=t("console.synd.mcp.rs_title"),
-    )
-    body_html = (
-        f'<p class="pref-desc">{escape(t("console.synd.mcp.rs_desc"))}</p>'
-        f"{actions_html}"
-        f"{table_html}"
-        f'<p class="hint" style="margin-top:6px"><code class="pref-mono">GET / DELETE /api/me/mcp/clients</code> · <code class="pref-mono">POST /api/me/mcp/clients/approve</code></p>'
-    )
-    return console_card(
-        escape(t("console.synd.mcp.rs_title")),
-        body_html,
-        id="pref-mcp-rs-clients-card",
-        icon="shield",
         split=False,
         extra_class="pref-card",
     )
@@ -379,20 +316,27 @@ def build_syndication_section(
         raise ValueError("selected theme is not in owned_themes")
 
     client_href = f"{_syndication_base_href(mode, account)}?tab=client&kb={ref}"
-    rs_clients: list[authorized_mcp_clients.AuthorizedMcpClient] = []
     marketplace_repo: str | None = None
     onboarding_progress: dict[str, Any] = {}
     if slug == "mcp":
         marketplace_repo = _resolve_agent_marketplace_repo(ctx, settings)
         conn = open_db(ctx)
         try:
-            rs_clients = authorized_mcp_clients.list_clients(conn, account.id)
             onboarding_progress = _query_agent_onboarding_progress(conn, account)
         finally:
             conn.close()
+    oauth_grants_host_html = (
+        console_host(
+            "pref-mcp-oauth-grants-host",
+            loading_text=t("console.common.loading"),
+            attrs={"data-console-host": "mcp-oauth-grants", "aria-label": t("console.settings.tokens.clients_title")},
+        )
+        if slug == "mcp"
+        else ""
+    )
     values = {
         "client_href": escape(client_href),
-        "authorized_mcp_clients_html": _render_authorized_mcp_clients_block(rs_clients) if slug == "mcp" else "",
+        "authorized_mcp_clients_html": oauth_grants_host_html,
         "agent_extraction_guide_html": _render_agent_extraction_guide_block(onboarding_progress) if slug == "mcp" else "",
         "agent_clients_delivery_html": _render_agent_marketplace_block(marketplace_repo) if marketplace_repo is not None else "",
     }

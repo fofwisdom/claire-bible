@@ -1,14 +1,10 @@
-"""Route and module-interface tests for account email management, admin email cutover status, and OIDC signup email capture."""
+"""Route and module-interface tests for account email management, admin email updates, and OIDC signup email capture."""
 
 from __future__ import annotations
 
-import importlib
-import json
 import re
 import sqlite3
-import sys
 import time
-import types
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -61,7 +57,7 @@ def _clean_secret_service():
 
 @pytest.fixture
 def email_contracts(monkeypatch: pytest.MonkeyPatch):
-    """Use real auth_db v9 and rauthy_ops when merged; provide exact-contract shims when running pre-merge."""
+    """Use real auth_db when merged; provide exact-contract shims when running pre-merge."""
     if not hasattr(auth_db, "get_account_email"):
         from dataclasses import dataclass
 
@@ -132,30 +128,7 @@ def email_contracts(monkeypatch: pytest.MonkeyPatch):
         monkeypatch.setattr(auth_db, "get_account_email", _get_account_email, raising=False)
         monkeypatch.setattr(auth_db, "list_account_emails", _list_account_emails, raising=False)
         monkeypatch.setattr(auth_db, "set_account_email", _set_account_email, raising=False)
-
-    try:
-        rauthy_ops: Any = importlib.import_module("claire.accounts.rauthy_ops")
-    except ImportError:
-        rauthy_ops = types.ModuleType("claire.accounts.rauthy_ops")
-
-        class _RauthyOpsError(RuntimeError):
-            def __init__(self, message: str = "", *, status_code: int | None = None, code: str = "rauthy_error") -> None:
-                super().__init__(message or code)
-                self.status_code = status_code
-                self.code = code
-
-        def _default_sync(*, data_dir: Path, auth_conn: sqlite3.Connection, account_id: int, new_email: str, rauthy_internal_url: str | None = None, http_client: Any = None) -> bool:
-            return False
-
-        setattr(rauthy_ops, "RauthyOpsError", _RauthyOpsError)
-        setattr(rauthy_ops, "DEFAULT_RAUTHY_PROVIDER_ID", "rauthy")
-        setattr(rauthy_ops, "DEFAULT_RAUTHY_INTERNAL_URL", "http://rauthy:8080")
-        setattr(rauthy_ops, "sync_account_email_to_rauthy", _default_sync)
-        monkeypatch.setitem(sys.modules, "claire.accounts.rauthy_ops", rauthy_ops)
-        import claire.accounts as accounts_pkg
-
-        monkeypatch.setattr(accounts_pkg, "rauthy_ops", rauthy_ops, raising=False)
-    return rauthy_ops
+    return auth_db
 
 
 @pytest.fixture
@@ -219,7 +192,8 @@ def _session(settings: Settings, account_id: int = 1, *, authenticated_ago: floa
         conn.close()
 
 
-def test_me_email_auth_origin_validation_and_rauthy_sync(client: _Client, settings: Settings, email_contracts: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_me_email_auth_origin_validation_and_update(client: _Client, settings: Settings, email_contracts: Any) -> None:
+    _ = email_contracts
     _activate_admin(settings)
     member_id = _add_member(settings, username="alice_m", public_id=9001001)
     fresh = _session(settings, member_id)
@@ -239,14 +213,6 @@ def test_me_email_auth_origin_validation_and_rauthy_sync(client: _Client, settin
         assert bad.json()["error"] == "invalid_email"
         assert bad.json()["reason"] == expected_reason
 
-    def _raise_conflict(**_kwargs: Any) -> bool:
-        raise email_contracts.RauthyOpsError("conflict", status_code=409, code="email_already_in_use")
-
-    monkeypatch.setattr(email_contracts, "sync_account_email_to_rauthy", _raise_conflict)
-    conflict = client.request("POST", "/api/me/email", session=fresh, json={"email": "Alice@Claire.Test"})
-    assert conflict.status_code == 409
-    assert conflict.json() == {"error": "email_already_in_use"}
-
     auth = _auth(settings)
     try:
         get_email = getattr(auth_db, "get_account_email")
@@ -254,50 +220,28 @@ def test_me_email_auth_origin_validation_and_rauthy_sync(client: _Client, settin
     finally:
         auth.close()
 
-    def _raise_unavailable(**_kwargs: Any) -> bool:
-        raise email_contracts.RauthyOpsError("down", status_code=503, code="rauthy_unavailable")
+    ok_first = client.request("POST", "/api/me/email", session=fresh, json={"email": "  Alice@Claire.Test  "})
+    assert ok_first.status_code == 200
+    body_first = ok_first.json()
+    assert body_first["ok"] is True
+    assert body_first["email"] == "alice@claire.test"
+    assert "rauthy_synced" not in body_first
+    assert body_first["account"]["email"] == "alice@claire.test"
+    assert "email_rauthy_synced" not in body_first["account"]
 
-    monkeypatch.setattr(email_contracts, "sync_account_email_to_rauthy", _raise_unavailable)
-    unavailable = client.request("POST", "/api/me/email", session=fresh, json={"email": "alice@claire.test"})
-    assert unavailable.status_code == 503
-    assert unavailable.json() == {"error": "rauthy_unavailable"}
-
-    sync_calls: list[dict[str, Any]] = []
-
-    def _sync_false(**kwargs: Any) -> bool:
-        sync_calls.append(kwargs)
-        return False
-
-    monkeypatch.setattr(email_contracts, "sync_account_email_to_rauthy", _sync_false)
-    ok_local = client.request("POST", "/api/me/email", session=fresh, json={"email": "  Alice@Claire.Test  "})
-    assert ok_local.status_code == 200
-    body_local = ok_local.json()
-    assert body_local["ok"] is True
-    assert body_local["email"] == "alice@claire.test"
-    assert body_local["rauthy_synced"] is False
-    assert body_local["account"]["email"] == "alice@claire.test"
-    assert body_local["account"]["email_rauthy_synced"] is False
-    assert len(sync_calls) == 1 and sync_calls[0]["new_email"] == "alice@claire.test"
-
-    def _sync_true(**kwargs: Any) -> bool:
-        sync_calls.append(kwargs)
-        return True
-
-    monkeypatch.setattr(email_contracts, "sync_account_email_to_rauthy", _sync_true)
-    ok_synced = client.request("POST", "/api/me/email", session=fresh, json={"email": "alice2@claire.test"})
-    assert ok_synced.status_code == 200
-    assert ok_synced.json()["rauthy_synced"] is True
-    assert ok_synced.json()["account"]["email_rauthy_synced"] is True
+    ok_second = client.request("POST", "/api/me/email", session=fresh, json={"email": "alice2@claire.test"})
+    assert ok_second.status_code == 200
+    assert ok_second.json()["email"] == "alice2@claire.test"
 
     me_res = client.request("GET", "/api/me", session=fresh)
     assert me_res.status_code == 200
     assert me_res.json()["email"] == "alice2@claire.test"
-    assert me_res.json()["email_rauthy_synced"] is True
+    assert "email_rauthy_synced" not in me_res.json()
 
     profile_html = client.request("GET", "/account/profile", session=fresh).text
     assert "alice2@claire.test" in profile_html
     assert 'id="settings-email"' in profile_html
-    assert 'data-account-email-sync="synced"' in profile_html
+    assert "data-account-email-sync" not in profile_html
 
     auth = _auth(settings)
     try:
@@ -307,7 +251,8 @@ def test_me_email_auth_origin_validation_and_rauthy_sync(client: _Client, settin
     assert actions.count("account.email_update") == 2
 
 
-def test_admin_accounts_email_and_cutover_status(client: _Client, settings: Settings, email_contracts: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_admin_accounts_email_update(client: _Client, settings: Settings, email_contracts: Any) -> None:
+    _ = email_contracts
     admin_id = _activate_admin(settings)
     bob_id = _add_member(settings, username="bob_m", public_id=9002001)
     purged_id = _add_member(settings, username="gone_m", public_id=9002002, status="purged")
@@ -331,10 +276,9 @@ def test_admin_accounts_email_and_cutover_status(client: _Client, settings: Sett
     assert client.request("POST", "/api/admin/accounts/email", session=admin_fresh, json={"account_id": purged_id, "email": "gone@claire.test"}).status_code == 409
     assert client.request("POST", "/api/admin/accounts/email", session=admin_fresh, json={"account_id": deleting_id, "email": "del@claire.test"}).status_code == 409
 
-    monkeypatch.setattr(email_contracts, "sync_account_email_to_rauthy", lambda **_kw: True)
     res_bob = client.request("POST", "/api/admin/accounts/email", session=admin_fresh, json={"account_id": bob_id, "email": "Bob@Claire.Test"})
     assert res_bob.status_code == 200
-    assert res_bob.json() == {"ok": True, "public_id": "9002001", "account_id": bob_id, "email": "bob@claire.test", "rauthy_synced": True}
+    assert res_bob.json() == {"ok": True, "public_id": "9002001", "account_id": bob_id, "email": "bob@claire.test"}
 
     conn = _db(settings)
     try:
@@ -347,40 +291,29 @@ def test_admin_accounts_email_and_cutover_status(client: _Client, settings: Sett
     assert res_admin.json()["account_id"] == 1
     assert res_admin.json()["email"] == "admin@claire.test"
 
-    list_before = client.request("GET", "/api/admin/accounts", session=admin_fresh).json()
-    assert list_before["cutover_status"] == {"missing_email_count": 0, "unlinked_count": 2, "cutover_pending": True}
-    by_user = {row["username"]: row for row in list_before["accounts"]}
+    list_res = client.request("GET", "/api/admin/accounts", session=admin_fresh).json()
+    assert "cutover_status" not in list_res
+    by_user = {row["username"]: row for row in list_res["accounts"]}
     assert by_user["bob_m"]["email"] == "bob@claire.test"
     assert by_user["bob_m"]["has_idp_identity"] is False
 
-    page_pending = client.request("GET", "/admin/accounts", session=admin_fresh).text
-    assert 'id="admin-accounts-cutover-banner"' in page_pending
-    assert "bob@claire.test" in page_pending
-    assert "admin@claire.test" in page_pending
-
-    auth = _auth(settings)
-    try:
-        auth_db.link_account_identity(auth, iss="https://auth.claire.test/auth/v1/", sub="sub-1", account_id=1, provider_id="rauthy", created_account=True)
-        auth_db.link_account_identity(auth, iss="https://auth.claire.test/auth/v1/", sub="sub-2", account_id=bob_id, provider_id="rauthy", created_account=False)
-    finally:
-        auth.close()
-
-    list_ready = client.request("GET", "/api/admin/accounts", session=admin_fresh).json()
-    assert list_ready["cutover_status"] == {"missing_email_count": 0, "unlinked_count": 0, "cutover_pending": False}
-    page_ready = client.request("GET", "/admin/accounts", session=admin_fresh).text
-    assert 'id="admin-accounts-cutover-banner"' not in page_ready
+    page = client.request("GET", "/admin/accounts", session=admin_fresh).text
+    assert "admin-accounts-cutover-banner" not in page
+    assert "bob@claire.test" in page
+    assert "admin@claire.test" in page
 
 
 def test_oidc_signup_captures_email_from_idp_or_form(client: _Client, settings: Settings, email_contracts: Any) -> None:
+    _ = email_contracts
     _activate_admin(settings)
     conn = _db(settings)
     auth = _auth(settings)
     try:
         accounts_store.AccountStore(conn).set_setting("mode", "network", updated_by=1)
-        rauthy_entry = auth_db.IdpProviderMeta(
-            id="rauthy",
+        oidc_entry = auth_db.IdpProviderMeta(
+            id="idp1",
             type="oidc",
-            display_name="Rauthy",
+            display_name="Corporate SSO",
             client_id="claire",
             enabled=True,
             allow_signup=True,
@@ -390,7 +323,7 @@ def test_oidc_signup_captures_email_from_idp_or_form(client: _Client, settings: 
             reauth_max_age=0,
             reauth_session="same",
         )
-        auth_db.save_idp_providers(settings.data_dir, [rauthy_entry])
+        auth_db.save_idp_providers(settings.data_dir, [oidc_entry])
         inv1 = auth_db.create_invitation(auth, max_uses=1, expires_in=3600, created_by=1)
         inv2 = auth_db.create_invitation(auth, max_uses=1, expires_in=3600, created_by=1)
         pending1 = "pend_1"
@@ -405,14 +338,14 @@ def test_oidc_signup_captures_email_from_idp_or_form(client: _Client, settings: 
         conn.close()
 
     ctx = build_context(settings, WebRuntimeConfig.from_settings(settings))
-    digest = idp_routes.signup_entry_digest(rauthy_entry)
+    digest = idp_routes.signup_entry_digest(oidc_entry)
 
     tok_with_email = idp_routes.create_signup_token(
         ctx,
         invitation_id=inv1.id,
-        provider_id="rauthy",
+        provider_id="idp1",
         iss="https://id.claire.test/auth/v1/",
-        sub="rauthy-sub-1",
+        sub="idp1-sub-1",
         email="UserOne@Example.Com",
         display_name="User One",
         pending_key=pending1,
@@ -430,9 +363,9 @@ def test_oidc_signup_captures_email_from_idp_or_form(client: _Client, settings: 
     tok_no_email = idp_routes.create_signup_token(
         ctx,
         invitation_id=inv2.id,
-        provider_id="rauthy",
+        provider_id="idp1",
         iss="https://id.claire.test/auth/v1/",
-        sub="rauthy-sub-2",
+        sub="idp1-sub-2",
         email="bootstrap-pending@claire.invalid",
         display_name="User Two",
         pending_key=pending2,
@@ -459,119 +392,8 @@ def test_oidc_signup_captures_email_from_idp_or_form(client: _Client, settings: 
         get_email = getattr(auth_db, "get_account_email")
         rec1 = get_email(auth, acc1)
         rec2 = get_email(auth, acc2.id)
-        assert rec1 is not None and rec1.email == "userone@example.com" and rec1.source == "oidc_signup" and rec1.rauthy_synced is True
-        assert rec2 is not None and rec2.email == "usertwo@claire.test" and rec2.source == "oidc_signup" and rec2.rauthy_synced is True
+        assert rec1 is not None and rec1.email == "userone@example.com" and rec1.source == "oidc_signup" and rec1.rauthy_synced is False
+        assert rec2 is not None and rec2.email == "usertwo@claire.test" and rec2.source == "oidc_signup" and rec2.rauthy_synced is False
     finally:
         auth.close()
         conn.close()
-
-
-def test_rauthy_oidc_only_security_password_change_and_reauth_login_hint(client: _Client, settings: Settings, monkeypatch: pytest.MonkeyPatch) -> None:
-    _ = client
-    _activate_admin(settings)
-    rauthy_dir = settings.data_dir / "auth" / "rauthy"
-    rauthy_dir.mkdir(parents=True, exist_ok=True)
-    (rauthy_dir / "admin_bootstrap.json").write_text(
-        json.dumps({"api_key_name": "claire-ops", "api_key_secret": "ops-sec", "pub_url": "auth.claire.test"}),
-        encoding="utf-8",
-    )
-
-    auth = _auth(settings)
-    try:
-        rauthy_entry = auth_db.IdpProviderMeta(
-            id="rauthy",
-            type="oidc",
-            display_name="Rauthy",
-            client_id="claire",
-            enabled=True,
-            allow_signup=True,
-            issuer="https://id.claire.test/auth/v1/",
-            scopes=("openid", "email", "profile", "offline_access"),
-            reauth_max_age=0,
-            reauth_session="same",
-        )
-        auth_db.save_idp_providers(settings.data_dir, [rauthy_entry])
-        auth_db.link_account_identity(auth, iss="https://id.claire.test/auth/v1/", sub="admin-rauthy-sub", account_id=1, provider_id="rauthy", created_account=False)
-        auth_db.set_account_email(auth, 1, "owner@claire.test", source="cutover", rauthy_synced=True, allow_example_domains=True)
-    finally:
-        auth.close()
-
-    oidc_settings = settings.model_copy(update={"auth_oidc_only": True})
-    app = server.create_app(oidc_settings, SimpleNamespace(provider=SimpleNamespace(name="stub")))
-    with TestClient(app, base_url=PUBLIC_URL) as tc:
-        oidc_client = _Client(tc)
-        fresh = _session(settings, 1)
-
-        sec_html = oidc_client.request("GET", "/account/security", session=fresh).text
-        assert 'name="new_password"' in sec_html
-        assert 'data-rauthy-password="1"' in sec_html
-        assert 'data-account-managed' not in sec_html
-
-        from claire.accounts import rauthy_ops
-
-        sync_calls: list[dict[str, Any]] = []
-
-        def _fake_sync_pw(**kwargs: Any) -> bool:
-            sync_calls.append(kwargs)
-            return True
-
-        monkeypatch.setattr(rauthy_ops, "sync_account_password_to_rauthy", _fake_sync_pw)
-
-        pw_res = oidc_client.request(
-            "POST",
-            "/api/me/password",
-            session=fresh,
-            json={"new_password": "ValidRauthyPassword2026!"},
-        )
-        assert pw_res.status_code == 200, pw_res.text
-        assert pw_res.json() == {"ok": True, "rauthy_synced": True, "other_sessions_revoked": 0}
-        assert len(sync_calls) == 1 and sync_calls[0]["new_password"] == "ValidRauthyPassword2026!"
-
-        class _FakeReauthOidcClient:
-            async def create_authorization_url(self, *, redirect_uri: str, state: str, nonce: str, code_challenge: str, extra_params: dict[str, str] | None = None) -> str:
-                from urllib.parse import urlencode
-
-                q = urlencode({"redirect_uri": redirect_uri, "state": state, "nonce": nonce, "code_challenge": code_challenge, **(extra_params or {})})
-                return f"https://id.claire.test/auth/v1/oidc/authorize?{q}"
-
-        monkeypatch.setattr(idp_routes, "get_auth_client", lambda *_a, **_kw: _FakeReauthOidcClient())
-        reauth_start = oidc_client.request(
-            "POST",
-            "/api/auth/reauth/oidc/rauthy/start",
-            session=fresh,
-            json={"return_to": "/account/security"},
-        )
-        assert reauth_start.status_code == 200, reauth_start.text
-        assert "login_hint=owner%40claire.test" in reauth_start.json()["authorization_url"]
-
-        assert 'id="settings-rauthy-security"' in sec_html
-        assert 'href="https://id.claire.test/auth/v1/account"' in sec_html
-        assert "1Password" in sec_html
-
-        monkeypatch.setattr(
-            rauthy_ops,
-            "get_rauthy_account_security_status",
-            lambda **_kw: {
-                "available": True,
-                "status": "ok",
-                "account_url": "https://id.claire.test/auth/v1/account",
-                "mfa_enabled": True,
-                "webauthn_enabled": True,
-                "email_verified": True,
-                "passkey_count": 1,
-                "passkeys": [{"name": "TouchID", "registered_at": 1700000000, "last_used_at": 1700000100, "user_verified": True}],
-            },
-        )
-        sec_status = oidc_client.request("GET", "/api/me/security/rauthy", session=fresh)
-        assert sec_status.status_code == 200
-        assert sec_status.json()["passkeys"][0]["name"] == "TouchID"
-
-        stale = _session(settings, 1, authenticated_ago=3600)
-        stale_del = oidc_client.request("DELETE", "/api/me/security/rauthy/passkeys/TouchID", session=stale)
-        assert stale_del.status_code == 401 and stale_del.json()["error"] == "reauth_required"
-
-        deleted_names: list[str] = []
-        monkeypatch.setattr(rauthy_ops, "delete_rauthy_account_passkey", lambda **kw: deleted_names.append(kw["passkey_name"]) or kw["passkey_name"])
-        ok_del = oidc_client.request("DELETE", "/api/me/security/rauthy/passkeys/TouchID", session=fresh)
-        assert ok_del.status_code == 200 and ok_del.json() == {"ok": True, "deleted": "TouchID"}
-        assert deleted_names == ["TouchID"]

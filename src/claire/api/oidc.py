@@ -1,6 +1,6 @@
-"""OIDC and GitHub OAuth authentication helper module.
+"""OIDC authentication helper module.
 
-This module provides OpenID Connect (OIDC) client tools and a GitHub OAuth adapter.
+This module provides OpenID Connect (OIDC) client tools.
 It supports PKCE parameter generation and validation, JWK key conversion, signature verification, token exchange, and ID token validation.
 """
 
@@ -23,7 +23,6 @@ from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric import ec, padding, rsa, utils
 import httpx
 
-from ..accounts.rauthy_ops import rewrite_backchannel_url
 from ..store.auth_db import IdpProviderMeta
 
 log = logging.getLogger("claire.api.oidc")
@@ -46,7 +45,7 @@ class OidcTokenError(OidcError):
 
 
 class OidcInvalidGrantError(OidcTokenError):
-    """The IdP refused a stored grant: the refresh token is not valid now (`invalid_grant`), or GitHub answered 401 for the access token. The IdP does not accept the person now, or the grant was revoked."""
+    """The IdP refused a stored grant because the refresh token is not valid now (`invalid_grant`)."""
 
     def __init__(self, message: str) -> None:
         super().__init__(message, code="invalid_grant")
@@ -77,7 +76,7 @@ class ExternalIdentity:
     sid: str | None = None
     # The time of the authentication at the IdP (`auth_time` claim, seconds), when the ID token has it.
     auth_time: float | None = None
-    # All claims of the verified ID token. Empty for GitHub, which has no ID token.
+    # All claims of the verified ID token.
     claims: dict[str, Any] = field(default_factory=dict, compare=False)
 
 
@@ -199,28 +198,22 @@ class OidcClient:
         provider: IdpProviderMeta,
         client_secret: str,
         http_client: httpx.AsyncClient | None = None,
-        internal_base_url: str | None = None,
     ) -> None:
         self.provider = provider
         self.client_secret = client_secret or provider.client_secret or ""
         self._http_client = http_client
-        self._internal_base_url = (internal_base_url or "").strip().rstrip("/") or None
         self._discovery_doc: dict[str, Any] | None = None
         self._discovery_expires_at: float = 0.0
         self._jwks: dict[str, Any] | None = None
         self._jwks_expires_at: float = 0.0
         self._jwks_forced_at: float = 0.0
 
-    def _backchannel_url(self, url: str) -> str:
-        return rewrite_backchannel_url(url, public_issuer=self.provider.issuer, internal_base_url=self._internal_base_url)
-
     async def _get(self, url: str, headers: dict[str, str] | None = None) -> httpx.Response:
         """Execute an HTTP GET request using the configured client or a transient client."""
-        target_url = self._backchannel_url(url)
         if self._http_client is not None:
-            return await self._http_client.get(target_url, headers=headers)
+            return await self._http_client.get(url, headers=headers)
         async with httpx.AsyncClient(timeout=10.0) as client:
-            return await client.get(target_url, headers=headers)
+            return await client.get(url, headers=headers)
 
     async def _post(
         self,
@@ -229,11 +222,10 @@ class OidcClient:
         headers: dict[str, str] | None = None,
     ) -> httpx.Response:
         """Execute an HTTP POST request using the configured client or a transient client."""
-        target_url = self._backchannel_url(url)
         if self._http_client is not None:
-            return await self._http_client.post(target_url, data=data, headers=headers)
+            return await self._http_client.post(url, data=data, headers=headers)
         async with httpx.AsyncClient(timeout=10.0) as client:
-            return await client.post(target_url, data=data, headers=headers)
+            return await client.post(url, data=data, headers=headers)
 
     async def get_discovery_doc(self) -> dict[str, Any]:
         """Fetch and cache the OpenID provider configuration document."""
@@ -254,7 +246,7 @@ class OidcClient:
             if not isinstance(data, dict):
                 raise OidcDiscoveryError("Discovery document is not a JSON object")
         except httpx.HTTPError as err:
-            target = _safe_url_for_log(self._backchannel_url(discovery_url))
+            target = _safe_url_for_log(discovery_url)
             raise OidcDiscoveryError(f"HTTP error while fetching discovery document ({target}): {err}") from err
         except Exception as err:
             if isinstance(err, OidcDiscoveryError):
@@ -294,7 +286,7 @@ class OidcClient:
             if not isinstance(jwks_data, dict) or "keys" not in jwks_data:
                 raise OidcDiscoveryError("JWKS response is not a valid JSON object with 'keys'")
         except httpx.HTTPError as err:
-            target = _safe_url_for_log(self._backchannel_url(str(jwks_uri)))
+            target = _safe_url_for_log(str(jwks_uri))
             raise OidcDiscoveryError(f"HTTP error while fetching JWKS ({target}): {err}") from err
         except Exception as err:
             if isinstance(err, OidcDiscoveryError):
@@ -331,8 +323,6 @@ class OidcClient:
             "code_challenge": code_challenge,
             "code_challenge_method": "S256",
         }
-        if self.provider.hosted_domain:
-            params["hd"] = self.provider.hosted_domain
         if extra_params:
             reserved = set(params) & set(extra_params)
             if reserved:
@@ -378,7 +368,7 @@ class OidcClient:
                 raise OidcTokenError("Token endpoint returned non-dict JSON response")
             return data
         except httpx.HTTPError as err:
-            target = _safe_url_for_log(self._backchannel_url(str(token_endpoint)))
+            target = _safe_url_for_log(str(token_endpoint))
             raise OidcTokenError(f"HTTP error during token exchange ({target}): {err}") from err
         except Exception as err:
             if isinstance(err, OidcTokenError):
@@ -567,11 +557,6 @@ class OidcClient:
         if nonce != expected_nonce:
             raise OidcVerificationError(f"Nonce mismatch: expected '{expected_nonce}', got '{nonce}'")
 
-        if self.provider.hosted_domain:
-            hd = payload.get("hd")
-            if hd != self.provider.hosted_domain:
-                raise OidcVerificationError(f"Hosted domain mismatch: expected '{self.provider.hosted_domain}', got '{hd}'")
-
         if self.provider.tenant_id:
             tid = payload.get("tid")
             if tid != self.provider.tenant_id:
@@ -600,159 +585,8 @@ class OidcClient:
         )
 
 
-class GitHubAdapter:
-    """OAuth 2.0 adapter for GitHub identity provider."""
-
-    def __init__(
-        self,
-        provider: IdpProviderMeta,
-        client_secret: str,
-        http_client: httpx.AsyncClient | None = None,
-    ) -> None:
-        self.provider = provider
-        self.client_secret = client_secret or provider.client_secret or ""
-        self._http_client = http_client
-        # The access token of the last code exchange of this adapter object (one object serves one request). The status check of an account created through GitHub uses it (XA13).
-        self.access_token: str | None = None
-
-    async def check_access_token(self, access_token: str) -> None:
-        """Ask GitHub if a stored access token is valid now (status check, XA13). `OidcInvalidGrantError`: GitHub answered 401. `OidcTokenError` with a `code`: another failure, which tells nothing about the person."""
-        try:
-            resp = await self._get("https://api.github.com/user", headers={"Authorization": f"Bearer {access_token}", "Accept": "application/vnd.github+json"})
-        except httpx.TimeoutException as err:
-            raise OidcTokenError(f"Timeout during the GitHub token check: {err}", code="timeout") from err
-        except httpx.HTTPError as err:
-            raise OidcTokenError(f"HTTP error during the GitHub token check: {err}", code="network") from err
-        if resp.status_code == 401:
-            raise OidcInvalidGrantError("GitHub refused the access token (401)")
-        if resp.status_code != 200:
-            raise OidcTokenError(f"GitHub user endpoint returned status {resp.status_code}", code=f"http_{resp.status_code}")
-
-    async def _get(self, url: str, headers: dict[str, str] | None = None) -> httpx.Response:
-        """Execute an HTTP GET request."""
-        if self._http_client is not None:
-            return await self._http_client.get(url, headers=headers)
-        async with httpx.AsyncClient(timeout=10.0) as client:
-            return await client.get(url, headers=headers)
-
-    async def _post(
-        self,
-        url: str,
-        data: dict[str, Any] | None = None,
-        headers: dict[str, str] | None = None,
-    ) -> httpx.Response:
-        """Execute an HTTP POST request."""
-        if self._http_client is not None:
-            return await self._http_client.post(url, data=data, headers=headers)
-        async with httpx.AsyncClient(timeout=10.0) as client:
-            return await client.post(url, data=data, headers=headers)
-
-    def create_authorization_url(self, *, redirect_uri: str, state: str) -> str:
-        """Return GitHub authorization URL with required scopes."""
-        params = {
-            "client_id": self.provider.client_id,
-            "redirect_uri": redirect_uri,
-            "state": state,
-            "scope": "read:user user:email",
-        }
-        return f"https://github.com/login/oauth/authorize?{urlencode(params)}"
-
-    async def exchange_code_and_get_identity(self, *, code: str, redirect_uri: str) -> ExternalIdentity:
-        """Exchange code for an access token and retrieve GitHub user identity."""
-        token_url = "https://github.com/login/oauth/access_token"
-        payload = {
-            "client_id": self.provider.client_id,
-            "client_secret": self.client_secret,
-            "code": code,
-            "redirect_uri": redirect_uri,
-        }
-        headers = {"Accept": "application/json"}
-
-        try:
-            token_resp = await self._post(token_url, data=payload, headers=headers)
-            if token_resp.status_code != 200:
-                raise OidcTokenError(f"GitHub token endpoint returned status {token_resp.status_code}: {token_resp.text}")
-            token_data = token_resp.json()
-            if not isinstance(token_data, dict):
-                raise OidcTokenError("GitHub token response is not a valid JSON object")
-            if "error" in token_data:
-                err_code = token_data.get("error", "unknown_error")
-                err_desc = token_data.get("error_description")
-                detail = f"{err_code}: {err_desc}" if err_desc else str(err_code)
-                raise OidcTokenError(f"GitHub token exchange returned error: {detail}")
-            access_token = token_data.get("access_token")
-            if not access_token:
-                raise OidcTokenError("GitHub access token missing in token response")
-            self.access_token = str(access_token)
-        except httpx.HTTPError as err:
-            raise OidcTokenError(f"HTTP error during GitHub token exchange: {err}") from err
-        except Exception as err:
-            if isinstance(err, OidcTokenError):
-                raise
-            raise OidcTokenError(f"Failed to parse GitHub token response: {err}") from err
-
-        api_headers = {
-            "Authorization": f"Bearer {access_token}",
-            "Accept": "application/vnd.github+json",
-        }
-
-        try:
-            user_resp = await self._get("https://api.github.com/user", headers=api_headers)
-            if user_resp.status_code != 200:
-                raise OidcTokenError(f"GitHub user endpoint returned status {user_resp.status_code}: {user_resp.text}")
-            user_data = user_resp.json()
-            if not isinstance(user_data, dict) or "id" not in user_data:
-                raise OidcVerificationError("GitHub user data missing required 'id' attribute")
-            sub = str(user_data["id"])
-            display_name = user_data.get("name") or user_data.get("login")
-        except httpx.HTTPError as err:
-            raise OidcTokenError(f"HTTP error while retrieving GitHub user data: {err}") from err
-        except Exception as err:
-            if isinstance(err, (OidcTokenError, OidcVerificationError)):
-                raise
-            raise OidcVerificationError(f"Failed to read GitHub user data: {err}") from err
-
-        email: str | None = None
-        email_verified = False
-
-        try:
-            emails_resp = await self._get("https://api.github.com/user/emails", headers=api_headers)
-            if emails_resp.status_code == 200:
-                emails_list = emails_resp.json()
-                if isinstance(emails_list, list):
-                    primary_verified = next((e for e in emails_list if isinstance(e, dict) and e.get("primary") is True and e.get("verified") is True), None)
-                    if primary_verified is not None:
-                        email = primary_verified.get("email")
-                        email_verified = True
-                    else:
-                        any_verified = next((e for e in emails_list if isinstance(e, dict) and e.get("verified") is True), None)
-                        if any_verified is not None:
-                            email = any_verified.get("email")
-                            email_verified = True
-                        else:
-                            primary_any = next((e for e in emails_list if isinstance(e, dict) and e.get("primary") is True), None)
-                            if primary_any is not None:
-                                email = primary_any.get("email")
-                                email_verified = bool(primary_any.get("verified", False))
-        except Exception as err:
-            log.warning("Could not fetch emails for GitHub user %s: %s", sub, err)
-
-        if not email:
-            email = user_data.get("email")
-            email_verified = False
-
-        return ExternalIdentity(
-            iss="https://github.com",
-            sub=sub,
-            email=str(email) if email is not None else None,
-            email_verified=email_verified,
-            display_name=str(display_name) if display_name is not None else None,
-        )
-
-
 __all__ = [
     "ExternalIdentity",
-    "GitHubAdapter",
     "IdpProviderMeta",
     "LogoutClaims",
     "OidcClient",
