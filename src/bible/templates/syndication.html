@@ -68,7 +68,7 @@
     <button type="button" class="tt-pop-item" data-art-cmd="show-url"><span data-i18n="synd.kb.article.show_url">Show the source URL</span></button>
     <button type="button" class="tt-pop-item" data-art-cmd="toggle-unread"><span data-i18n="synd.kb.article.toggle_unread">Change read or unread</span><kbd>u</kbd></button>
     <button type="button" class="tt-pop-item" data-art-cmd="toggle-star"><span data-i18n="synd.kb.row.star">Add or remove the star</span><kbd>f</kbd></button>
-    <button type="button" class="tt-pop-item" data-art-cmd="publish"><span><span data-icon="megaphone"></span> <span data-i18n="synd.kb.publish.menu">Publish to followers…</span></span><kbd>p</kbd></button>
+    <button type="button" class="tt-pop-item" data-art-cmd="publish"><span><span data-icon="megaphone"></span> <span data-i18n="synd.kb.publish.menu">Publish publicly…</span></span><kbd>p</kbd></button>
     <button type="button" class="tt-pop-item" data-art-cmd="dispatch" data-needs-other-theme><span><span data-icon="folder-arrow"></span> <span data-i18n="synd.kb.article.dispatch">Send to another theme…</span></span><kbd>d</kbd></button>
     <button type="button" class="tt-pop-item" data-art-cmd="export-md"><span data-i18n="synd.kb.menu.export_md">Markdown export</span></button>
   </div>
@@ -77,7 +77,7 @@
   <div id="pop-doc-context" popover="manual" class="tt-popover synd-context-menu" role="menu" data-i18n-aria-label="synd.kb.menu.label">
     <button type="button" class="tt-pop-item" role="menuitem" data-art-cmd="open-url"><span data-i18n="synd.kb.menu.open_original">Open original in a new tab</span></button>
     <button type="button" class="tt-pop-item" role="menuitem" data-art-cmd="export-md"><span data-i18n="synd.kb.menu.export_md">Markdown export</span></button>
-    <button type="button" class="tt-pop-item" role="menuitem" data-art-cmd="publish"><span data-i18n="synd.kb.publish.menu">Publish to followers…</span></button>
+    <button type="button" class="tt-pop-item" role="menuitem" data-art-cmd="publish"><span data-i18n="synd.kb.publish.menu">Publish publicly…</span></button>
     <button type="button" class="tt-pop-item" role="menuitem" data-art-cmd="dispatch" data-needs-other-theme><span data-i18n="synd.kb.article.dispatch">Send to another theme…</span></button>
     <button type="button" class="tt-pop-item" role="menuitem" data-art-cmd="toggle-star"><span data-i18n="synd.kb.menu.toggle_star">Toggle star</span></button>
   </div>
@@ -170,7 +170,7 @@
   </main>
 
   <footer class="tt-footer">
-    <span id="activity-ticker" data-i18n="synd.kb.keys_hint">Keys: j/k (move), f (star), p (publish to followers), d (send to another theme), l (list style), m (layout)</span>
+    <span id="activity-ticker" data-i18n="synd.kb.keys_hint">Keys: j/k (move), f (star), p (publish publicly), d (send to another theme), l (list style), m (layout)</span>
     <span id="footer-stats" style="font-family:'D2Coding',monospace"></span>
   </footer>
 
@@ -247,7 +247,7 @@
     <div id="modal-dispatch-body" style="padding:18px;display:flex;flex-direction:column;gap:12px"></div>
   </dialog>
 
-  <!-- Publish a document to the followers of the account (ActivityPub). This function is independent of the cross-theme dispatch. -->
+  <!-- Publish a document publicly (ActivityPub: addressed to the public, delivered also to the followers). This function is independent of the cross-theme dispatch. -->
   <dialog id="modal-publish" closedby="any" aria-labelledby="modal-publish-title" class="synd-dialog synd-dialog-wide">
     <div id="modal-publish-body" style="padding:18px;display:flex;flex-direction:column;gap:12px"></div>
   </dialog>

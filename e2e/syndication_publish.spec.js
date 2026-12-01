@@ -1,6 +1,6 @@
 // Publication and cross-theme dispatch in the knowledge base view of /syndication (owner change list of 2026-12-01).
 // - The reader has no "collected source text" view: that view was made by an agent and is sealed.
-// - "Publish to followers" (ActivityPub) and "Send to another theme" are two functions with two dialogs.
+// - "Publish publicly" (ActivityPub, a public object that also goes to the followers) and "Send to another theme" are two functions with two dialogs.
 // - Stage 2 lists all documents with no "ingested" badge on each row; a published document has the badge "published".
 // - Stage 3 lists only the published documents and has no filter.
 // - The two-panel layout keeps the header, the actions, and the text of the reader in one column.
@@ -69,7 +69,7 @@ test.describe('publication and cross-theme dispatch of /syndication', () => {
     await expect(page.locator('#activity-ticker')).not.toContainText('v(');
 
     // Two actions with two names: publish to the followers, and send to another theme.
-    await expect(reader.locator('[data-open-publish]')).toHaveText(/팔로워에게 발행/);
+    await expect(reader.locator('[data-open-publish]')).toHaveText(/공개 발행/);
     await expect(reader.locator('[data-open-publish]')).toBeEnabled();
     await expect(reader.locator('[data-open-dispatch]')).toHaveText(/다른 테마로 적재 전달/);
     expect(await reader.locator('[data-open-dispatch] svg').evaluate(el => el.outerHTML)).toBe(folderArrow);
@@ -90,10 +90,13 @@ test.describe('publication and cross-theme dispatch of /syndication', () => {
     const publishDialog = page.locator('#modal-publish');
     await expect(publishDialog).toBeVisible();
     await expect(page.locator('#modal-dispatch')).toBeHidden();
-    await expect(publishDialog.locator('#modal-publish-title')).toHaveText(/팔로워에게 발행/);
+    await expect(publishDialog.locator('#modal-publish-title')).toHaveText(/공개 발행/);
     await expect(publishDialog.locator('[data-publish-handle]')).toHaveText('@owner@claire.example');
     await expect(publishDialog).not.toContainText('액터');
     await expect(publishDialog).not.toContainText('Article');
+    // The publication is public, not only for the followers.
+    await expect(publishDialog).toContainText('누구나 볼 수 있고');
+    await expect(publishDialog).not.toContainText('팔로워에게 발행');
     await publishDialog.locator('#btn-confirm-publish').click();
     await expect(publishDialog).toBeHidden();
     expect(publishRequests).toEqual([{ kb: expect.any(String), document_id: key.first }]);
@@ -107,7 +110,7 @@ test.describe('publication and cross-theme dispatch of /syndication', () => {
     // The context menu has the two functions as two commands.
     await page.locator(`#headlines-container [data-row-id="${key.first}"]`).click({ button: 'right' });
     const menu = page.locator('#pop-doc-context');
-    await expect(menu.locator('[data-art-cmd="publish"]')).toHaveText('팔로워에게 발행…');
+    await expect(menu.locator('[data-art-cmd="publish"]')).toHaveText('공개 발행…');
     await expect(menu.locator('[data-art-cmd="dispatch"]')).toHaveText('다른 테마로 적재 전달…');
     await page.keyboard.press('Escape');
 

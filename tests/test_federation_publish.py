@@ -459,6 +459,9 @@ def test_e2e_owner_publishes_a_document_from_the_syndication_dialog(tmp_path):
                 # The dialog shows the handle of the account and the notice about remote copies.
                 assert dialog.locator("[data-publish-handle]").inner_text() == f"@member_alpha@127.0.0.1:{port}"
                 assert "보장되지 않습니다" in dialog.inner_text()
+                # The publication is public: the dialog does not say that it is only for the followers.
+                assert "누구나 볼 수 있고" in dialog.inner_text()
+                assert "팔로워에게 발행" not in dialog.inner_text()
                 assert "액터" not in dialog.inner_text()
                 with page.expect_response(lambda r: r.url.endswith("/api/federation/publish")) as published:
                     dialog.locator("#btn-confirm-publish").click()

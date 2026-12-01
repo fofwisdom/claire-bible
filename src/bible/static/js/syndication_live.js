@@ -762,7 +762,7 @@
     modal.showModal();
   }
 
-  // Publish to the followers of the account (ActivityPub, FEDERATION.md Section 7.6). Only a document of the public personal knowledge base of the account can be published.
+  // Public publication (ActivityPub, FEDERATION.md Section 7.6): the object is addressed to the public and delivered also to the followers. Only a document of the public personal knowledge base of the account can be published.
   function openPublishModal(docId) {
     const theme = curTheme();
     const doc = (theme.documents || []).find((x) => x.id === docId);
