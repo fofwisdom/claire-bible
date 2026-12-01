@@ -1892,6 +1892,16 @@ def cmd_refresh_run(args) -> int:
     return 0
 
 
+def _refresh_loop_alias_correction(settings: Any) -> None:
+    """The alias correction step of the refresh loop, after the refresh batch. A failure prints a line and never stops the loop."""
+    try:
+        out = _scheduled_alias_correction_sweep(settings)
+        if out is not None:
+            _print_alias_correction_sweep(out, prefix="[refresh] ")
+    except Exception as exc:  # noqa: BLE001 - the loop continues
+        print(f"[refresh] Alias correction sweep error: {_loop_error_text(exc)}", flush=True)
+
+
 def cmd_refresh_loop(args) -> int:
     """갱신 큐를 interval 초마다 자동 처리(전용 컨테이너용 데몬)."""
     _set_plugin_process("refresh_loop")
@@ -1937,6 +1947,7 @@ def cmd_refresh_loop(args) -> int:
         except Exception as e:  # noqa: BLE001
             print(f"[refresh] Error: {_loop_error_text(e)}", flush=True)
             recorder.cycle_failed(_loop_error_text(e))
+        _refresh_loop_alias_correction(s)
         time.sleep(max(60, args.interval))
 
 
@@ -2069,11 +2080,70 @@ def _alias_correction_provider(settings: Any, conn: Any, kb_id: int) -> tuple[An
     return make_vector_store(conn, "brute", kb_id=kb_id), get_provider(kb_settings)
 
 
+def _alias_correction_server_key() -> str:
+    """The server Gemini key of the live settings (data/providers.json as it is now), read at use time. The alias correction uses it for all knowledge bases (ALIAS_CORRECTION_DESIGN.md D7)."""
+    return str(getattr(_with_current_runtime_config(get_settings()), "gemini_api_key", "") or "")
+
+
+def _print_alias_correction_sweep(out: dict[str, Any], prefix: str = "") -> None:
+    proposals = ", ".join(f"{k} {v}" for k, v in out["proposals"].items()) or "none"
+    print(f"{prefix}Alias correction sweep #{out['sweep_id']} (knowledge bases: {out['kb_scope']}): new cases {out['detected']}, stale cases {out['stale']}, requests {out['requests']}, input tokens {out['input_tokens']}, engine errors {out['errors']}, automatic corrections {out['auto_applied']}.", flush=True)
+    print(f"{prefix}  proposals: {proposals}", flush=True)
+    if out["duplicate_items"]:
+        print(f"{prefix}  entity pair review items for duplicate judgements: {len(out['duplicate_items'])}", flush=True)
+    if out["auto_verify_failed"]:
+        print(f"{prefix}  automatic corrections that the verify step rolled back: {out['auto_verify_failed']}", flush=True)
+    if out["no_key"]:
+        print(f"{prefix}  [warning] The server has no Gemini key. Each case to ask has the status engine_error:no_key. No request was sent.", flush=True)
+    if out["circuit_open"]:
+        print(f"{prefix}  [warning] The engine had errors in a row. The requests stop for some minutes. The other cases stay open for the next sweep.", flush=True)
+    if out["limit_reached"]:
+        print(f"{prefix}  The sweep stopped at the request limit. The other cases stay open for the next sweep.", flush=True)
+
+
+def _print_alias_correction_report(rep: dict[str, Any]) -> None:
+    print(f"Alias correction report (current model {rep['current_model']}).")
+    for cls, data in rep["classes"].items():
+        cap = data["run_cap"] if data["run_cap"] is not None else "not set"
+        print(f"  action class {cls}: role {data['role']}, required streak {data['required_streak']}, run cap {cap}")
+        for model, m in data["models"].items():
+            print(f"    {model}: streak {m['streak']} of {m['required_streak']}; labels {m['labels']} (correct {m['correct']}, wrong {m['wrong']}); precision {m['precision']} (95% low {m['precision_low95']}); low bound of {m['required_streak']} correct labels {m['required_streak_low95']}")
+    proposals = ", ".join(f"{k} {v}" for k, v in rep["proposals"].items()) or "none"
+    print(f"  proposals: {proposals}; unsure {rep['unsure']}")
+    for name, e in rep["engine"].items():
+        status = ", ".join(f"{k} {v}" for k, v in e["status"].items())
+        print(f"  engine {name}: requests {e['requests']}, input tokens {e['input_tokens']}; {status}")
+    last = rep["last_sweep"]
+    if last:
+        print(f"  last sweep #{last['id']} ({last['trigger']}, knowledge bases {last['kb_scope']}): requests {last['requests']}, engine errors {last['errors']}, automatic corrections {last['auto_applied']}")
+    else:
+        print("  no sweep yet")
+
+
+def _scheduled_alias_correction_sweep(settings: Any) -> dict[str, Any] | None:
+    """Section 12.4 of ALIAS_CORRECTION_DESIGN.md: one sweep of all knowledge bases when ``sweep_enabled`` is on and the last sweep is older than ``sweep_interval_hours``. Return the sweep result, or None when no sweep is due. The caller catches each error."""
+    from .extract import alias_correction_sweep as acs
+
+    conn = dbm.connect(settings.db_file)
+    try:
+        due, _reason = acs.sweep_due(conn)
+        if not due:
+            return None
+        res = acs.run_sweep(
+            conn, trigger="schedule", kb_ids=None, api_key=str(getattr(settings, "gemini_api_key", "") or ""),
+            data_dir=getattr(settings, "data_dir", None), embedding_for=lambda kb_id: _alias_correction_provider(settings, conn, kb_id),
+        )
+        return res.to_dict()
+    finally:
+        conn.close()
+
+
 def cmd_alias_correction(args) -> int:
-    """``claire alias-correction``: Detect, the case list, and the manual actions of the alias correction (ALIAS_CORRECTION_DESIGN.md Section 12.3). No model call. The CLI acts as the administrator account."""
+    """``claire alias-correction``: Detect, the sweep, the report, the case list, and the manual actions of the alias correction (ALIAS_CORRECTION_DESIGN.md Section 12.3). Only ``sweep`` calls a model. The CLI acts as the administrator account."""
     import json as _json
 
     from .extract import alias_correction as ac
+    from .extract.alias_correction_sweep import SweepRunning
     from .store import alias_correction as ac_store
 
     s, theme = get_effective_settings(args)
@@ -2109,6 +2179,31 @@ def cmd_alias_correction(args) -> int:
             for r in report:
                 c = r["suspects"]
                 print(f"  knowledge base {r['kb_id']}: name_collision {c['name_collision']}, shared_alias {c['shared_alias']}, version_alias {c['version_alias']}; new cases {r['cases_made']}, skipped {r['skipped']}")
+            return 0
+
+        if action == "sweep":
+            from .extract import alias_correction_sweep as acs
+
+            if not args.all and theme is None:
+                return _fail("Give -t KB or --all.")
+            res = acs.run_sweep(
+                conn, trigger="cli", kb_ids=None if args.all or theme is None else [int(theme.id)], api_key=_alias_correction_server_key(), limit=args.limit,
+                data_dir=getattr(s, "data_dir", None), embedding_for=lambda kb_id: _alias_correction_provider(s, conn, kb_id),
+            )
+            if as_json:
+                print(_json.dumps(res.to_dict(), ensure_ascii=False, indent=2))
+                return 0
+            _print_alias_correction_sweep(res.to_dict())
+            return 0
+
+        if action == "report":
+            from .extract import alias_correction_sweep as acs
+
+            rep = acs.report(conn)
+            if as_json:
+                print(_json.dumps(rep, ensure_ascii=False, indent=2))
+                return 0
+            _print_alias_correction_report(rep)
             return 0
 
         if action == "list":
@@ -2199,6 +2294,10 @@ def cmd_alias_correction(args) -> int:
             return 0
     except ac.AliasCorrectionError as exc:
         return _fail(str(exc))
+    except ac_store.InvalidAliasCorrectionSetting as exc:
+        return _fail(f"A stored alias correction setting is not correct: {exc}")
+    except SweepRunning:
+        return _fail("An alias correction sweep runs now. Try again when it is complete.")
     except sqlite3.OperationalError as exc:
         return _fail(f"The database is busy or locked ({exc}). Try again when the ingest is complete.")
     finally:
@@ -6168,14 +6267,22 @@ def build_parser() -> argparse.ArgumentParser:
 
     pac = sub.add_parser(
         "alias-correction",
-        help="find suspect aliases of entities and correct them by hand",
-        description="Alias correction (ALIAS_CORRECTION_DESIGN.md): find aliases that can name a different thing (name collision, shared alias, version alias), show the cases, and apply, reject, roll back, or confirm an action. No command calls a model. The commands act as the administrator account.",
+        help="find suspect aliases of entities and correct them",
+        description="Alias correction (ALIAS_CORRECTION_DESIGN.md): find aliases that can name a different thing (name collision, shared alias, version alias), show the cases, and apply, reject, roll back, or confirm an action. Only the command sweep calls a model (Gemini Decisions). The commands act as the administrator account.",
     )
     pac_sub = pac.add_subparsers(dest="ac_action", required=True)
     pac_scan = pac_sub.add_parser("scan", help="run Detect and count the suspect aliases", description="Run Detect on each entity of the knowledge base and print the counts of the suspect aliases for each class. This makes no change. With --record, each new suspect alias becomes an open case. No model call; the graph does not change.")
     pac_scan.add_argument("-t", "--theme", default=None, help="target theme ID, sequence number, or label (default: all knowledge bases)")
     pac_scan.add_argument("--record", action="store_true", help="make an open case for each new suspect alias")
     pac_scan.add_argument("--json", action="store_true", help="output the counts in JSON format")
+    pac_sweep = pac_sub.add_parser("sweep", help="ask Gemini Decisions about the open cases (one sweep)", description="Run one sweep: Detect records the new cases, then each open case that has no answer gets one request to Gemini Decisions (gemini-decision-1) with the server Gemini key, and Route makes a proposal. An action class with the role auto is applied while its required streak holds. At most 100 requests a minute; no retry in the same sweep.")
+    pac_sweep_scope = pac_sweep.add_mutually_exclusive_group(required=True)
+    pac_sweep_scope.add_argument("-t", "--theme", default=None, help="target theme ID, sequence number, or label")
+    pac_sweep_scope.add_argument("--all", action="store_true", help="sweep all knowledge bases")
+    pac_sweep.add_argument("--limit", type=int, default=None, help="maximum requests in this sweep (default: no limit)")
+    pac_sweep.add_argument("--json", action="store_true", help="output the result in JSON format")
+    pac_report = pac_sub.add_parser("report", help="show the labels, the streak, and the engine counts", description="Show the report of the alias correction: for each action class and model the streak, the required streak, the labels, and the precision with the 95% Wilson lower bound; then the proposals, the engine status counts, and the tokens.")
+    pac_report.add_argument("--json", action="store_true", help="output the report in JSON format")
     pac_list = pac_sub.add_parser("list", help="show the cases, the newest first", description="Show the alias correction cases, the newest first.")
     pac_list.add_argument("-t", "--theme", default=None, help="target theme ID, sequence number, or label (default: all knowledge bases)")
     pac_list.add_argument("--status", default=None, help="show only the cases with this status (for example open, applied, rolled_back)")

@@ -144,11 +144,24 @@ class Provenance:
         self.conn = conn
         self.kb_id = int(kb_id)
         self._given: dict[str, dict[str, tuple[set[str], set[str]]] | None] = {}
+        # The extracted entity of each entity, and the aliases that the admission check refused, for each document (read with ``given``).
+        self._extracted: dict[str, dict[str, dict[str, Any]]] = {}
+        self._refused: dict[str, dict[str, set[str]]] = {}
 
     def given(self, document_id: str) -> dict[str, tuple[set[str], set[str]]] | None:
         if document_id not in self._given:
             self._given[document_id] = self._read(document_id)
         return self._given[document_id]
+
+    def extracted(self, document_id: str) -> dict[str, dict[str, Any]]:
+        """``{entity ID: the extracted entity (a dict of the extraction)}`` of the document, for each entity in ``given``."""
+        self.given(document_id)
+        return self._extracted.get(document_id, {})
+
+    def refused(self, document_id: str) -> dict[str, set[str]]:
+        """``{entity ID: the aliases that the admission check refused}`` of the document, for each entity in ``given``."""
+        self.given(document_id)
+        return self._refused.get(document_id, {})
 
     def _read(self, document_id: str) -> dict[str, tuple[set[str], set[str]]] | None:
         import json
@@ -167,6 +180,8 @@ class Provenance:
         if not decisions or not extracted:
             return None
         result: dict[str, tuple[set[str], set[str]]] = {}
+        extracted_of: dict[str, dict[str, Any]] = {}
+        refused_of: dict[str, set[str]] = {}
         unknown: set[str] = set()
         for decision in decisions:
             if decision.decision not in ("MERGE", "CREATE_NEW") or not decision.target_entity_id:
@@ -183,8 +198,14 @@ class Provenance:
             refused = {r.get("alias") for r in payload.get(REFUSED_ALIASES_KEY) or [] if isinstance(r, dict)}
             aliases.update(a for a in _strings(entity.get("aliases")) if a not in refused)
             aliases.update((entity["name"], decision.entity))
+            extracted_of[decision.target_entity_id] = entity
+            refused_of.setdefault(decision.target_entity_id, set()).update(a for a in refused if isinstance(a, str))
         for entity_id in unknown:
             result.pop(entity_id, None)
+            extracted_of.pop(entity_id, None)
+            refused_of.pop(entity_id, None)
+        self._extracted[document_id] = extracted_of
+        self._refused[document_id] = refused_of
         return result
 
 

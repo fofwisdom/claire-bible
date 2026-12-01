@@ -194,6 +194,20 @@ def set_case_status(conn: sqlite3.Connection, case_id: int, status: str, *, prop
         conn.execute("UPDATE alias_correction_cases SET status=?, proposal=?, updated_at=? WHERE id=?", (status, proposal, ts, int(case_id)))
 
 
+def set_case_build(conn: sqlite3.Connection, case_id: int, *, snapshot: dict[str, Any], evidence: list[dict[str, Any]] | None, rule_version: str | None, now: float | None = None) -> None:
+    """Store the result of Build case (the snapshot of X and each Y, the evidence, the version of the same-entity rule). No commit."""
+    ts = time.time() if now is None else float(now)
+    conn.execute(
+        "UPDATE alias_correction_cases SET snapshot=?, evidence=?, rule_version=?, updated_at=? WHERE id=?",
+        (_dumps(snapshot), None if evidence is None else _dumps(evidence), rule_version, ts, int(case_id)),
+    )
+
+
+def set_case_snapshot(conn: sqlite3.Connection, case_id: int, snapshot: dict[str, Any]) -> None:
+    """Replace the snapshot JSON of a case (for example to add the route). No commit."""
+    conn.execute("UPDATE alias_correction_cases SET snapshot=? WHERE id=?", (_dumps(snapshot), int(case_id)))
+
+
 def class_counts(conn: sqlite3.Connection, *, kb_ids: Iterable[int] | None = None, open_only: bool = True) -> dict[str, int]:
     out = {c: 0 for c in CASE_CLASSES}
     for case in list_cases(conn, kb_ids=kb_ids, open_only=open_only):

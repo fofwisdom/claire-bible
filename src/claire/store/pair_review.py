@@ -15,7 +15,9 @@ if TYPE_CHECKING:
     from ..extract.decisions_prelabel import Prelabel
     from ..extract.resolver import ResolutionResult
 
-REASONS = ("disagree", "invariant", "merged", "near_variant", "sample")
+REASONS = ("disagree", "invariant", "merged", "near_variant", "sample", "alias_collision")
+# The reason of an item that a duplicate judgement of the alias correction makes (ALIAS_CORRECTION_DESIGN.md Section 9.4).
+ALIAS_COLLISION_REASON = "alias_collision"
 VERDICTS = ("same", "different", "unsure")
 JUDGE_OUTCOMES = {"judge_same": True, "judge_different": False}
 JEV_SAME_AT = 0.5
@@ -163,6 +165,49 @@ def backfill_from_records(conn: sqlite3.Connection) -> int:
     before = conn.total_changes
     conn.executemany(_INSERT_ITEM, rows)
     return conn.total_changes - before
+
+
+def alias_collision_seq(case_id: int) -> int:
+    """The ``seq`` of the pair review item of an alias correction case: the negative case ID. A decision of a resolution log has a ``seq`` of 0 or more, thus the two never collide."""
+    return -int(case_id)
+
+
+def insert_alias_collision_item(
+    conn: sqlite3.Connection,
+    *,
+    kb_id: int,
+    case_id: int,
+    document_id: str,
+    decided_at: float,
+    holder: Any,
+    other: Any,
+) -> int | None:
+    """Insert the item of a duplicate judgement (reason ``alias_collision``, ``snapshot_source='current'``): ``holder`` is X and ``other`` is Y (``Entity`` objects as they are now). ``document_id`` is the latest source document of X. Return the item ID (also when the item exists). No commit."""
+    seq = alias_collision_seq(case_id)
+    conn.execute(_INSERT_ITEM, (
+        int(kb_id), document_id, seq, float(decided_at), other.id, json.dumps([ALIAS_COLLISION_REASON]),
+        json.dumps(_snapshot(holder.name, holder.type, holder.aliases, holder.observations), ensure_ascii=False),
+        json.dumps(_snapshot(other.name, other.type, other.aliases, other.observations), ensure_ascii=False),
+        "current", None, 0, None, None, None, SAME_ENTITY_RULE_VERSION, time.time(),
+    ))
+    row = conn.execute(
+        "SELECT id FROM pair_review_items WHERE document_id=? AND seq=? AND decided_at=? AND candidate_id=?",
+        (document_id, seq, float(decided_at), other.id),
+    ).fetchone()
+    return int(row[0]) if row is not None else None
+
+
+def alias_collision_item(conn: sqlite3.Connection, *, kb_id: int, case_id: int) -> dict[str, Any] | None:
+    """The pair review item of an alias correction case, with its verdict counts and its consensus label, or None."""
+    row = conn.execute(
+        "SELECT * FROM pair_review_items WHERE kb_id=? AND seq=? AND reasons LIKE ? ORDER BY id DESC LIMIT 1",
+        (int(kb_id), alias_collision_seq(case_id), f'%"{ALIAS_COLLISION_REASON}"%'),
+    ).fetchone()
+    if row is None:
+        return None
+    item = _row_dict(row)
+    counts = item_counts(conn, int(item["id"]))
+    return {"item_id": int(item["id"]), "candidate_id": item["candidate_id"], "document_id": item["document_id"], "verdict_counts": counts, "consensus": consensus(counts)}
 
 
 def consensus(counts: dict[str, int]) -> str | None:
