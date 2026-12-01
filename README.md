@@ -34,7 +34,7 @@ flowchart LR
 - **온톨로지 지식 그래프와 링크 확장**: 닫힌 온톨로지(11종 엔티티·11종 관계)와 도메인/레인지 규칙으로 그래프를 축적하고, 다단계 엔티티 해소, 링크 자동 확장·동일 주제 출처 병합, 중복 정리(MinHash LSH, canonical URL/콘텐츠 해시)를 수행한다.
 - **하이브리드 검색과 AsciiDoc AOT 렌더링**: SQLite FTS5(BM25, 한국어 `kiwipiepy` 형태소 분석)와 지식 베이스별 고정 임베딩 공간의 코사인 유사도, 그래프 이웃 확장을 RRF로 결합한다. 본문은 AsciiDoc 원문에서 사전 컴파일한 `detail_html`(KaTeX 수식·표·코드 지원)로 렌더링하며, AsciiDoc/Markdown 내보내기와 Asciidoctor reveal.js 프레젠테이션 저작을 지원한다.
 - **개인·공유 지식 베이스와 테마**: 단일 `claire.db` 내 `kb_id` 격리로 계정별 개인 지식 베이스와 협업용 공유 지식 베이스를 운영하며, 주제별 컬렉션 테마와 기여·검토·평판 워크플로를 제공한다.
-- **멀티 계정·보안·통합 콘솔·PWA 알림**: 싱글·네트워크 모드, 초대제 가입, OIDC 외부 IdP(Rauthy 등, `CLAIRE_AUTH_OIDC_ONLY=1` 지원), 4계층 RBAC(`owner`/`write`/`readonly`/`anonymous`), 순수 OAuth 2.1 Resource Server(`/.well-known/oauth-protected-resource`, JWKS `at+jwt`, `#1738` 클라이언트 승인·즉시 취소)을 지원한다. 한/영 i18n 기반 Web UI(홈 개요, 엔티티 마크 리더, 2D 그래프, 명령 팔레트, `/syndication`, `/directory`)와 `/account/*`·`/settings/*`·`/moderation/*`·`/admin/*` 통합 콘솔, 연계 요청 알림 및 PWA Web Push를 제공한다.
+- **멀티 계정·보안·통합 콘솔·PWA 알림**: 싱글·네트워크 모드, 초대제 가입, 로컬 비밀번호(`scrypt`) 및 표준 OIDC 외부 IdP 로그인, 4계층 RBAC(`owner`/`write`/`readonly`/`anonymous`), 내장 OAuth 2.1 인가 서버(`/.well-known/oauth-protected-resource`, `/.well-known/oauth-authorization-server`, CIMD, RFC 7591 DCR, RFC 8707 `resource` 바인딩, RFC 8628 Device Flow, `sha256:` 불투명 토큰, `/account/mcp` 권한 부여 관리)를 지원한다. 한/영 i18n 기반 Web UI(홈 개요, 엔티티 마크 리더, 2D 그래프, 명령 팔레트, `/syndication`, `/directory`)와 `/account/*`·`/settings/*`·`/moderation/*`·`/admin/*` 통합 콘솔, 연계 요청 알림 및 PWA Web Push를 제공한다.
 - **서버 프로바이더와 외부 AI 에이전트 연동**: `data/providers.json` 기반 Gemini 프로바이더(관리자·멤버 BYOK·서버 등급 격리)과 클라이언트 에이전트 주도 추출을 함께 쓴다. 적재할 때마다 API로 바로 적재할지 에이전트 클라이언트 대기열에 넣을지 고른다(`extraction_mode`). Streamable HTTP MCP 서버와 `agent_clients/` 공식 플러그인(`fofwisdom/claire-agents`, Antigravity·Claude Code)으로 OAuth 2.1 인증, 직접 적재, 격리된 추출, 그래프 질의를 연결한다.
 - **ActivityPub 및 지식 연합**: Deno 기반 Fedify 사이드카로 계정 액터 발행, 원격 타임라인·노트·답글·부스트·인용(FEP-044f)을 처리하며, 서버 간 공유 지식 베이스 큐레이션·교차 기여(Knowledge Federation)와 운영 환경 내장 `edge` 리버스 프록시를 제공한다.
 
@@ -69,7 +69,7 @@ bash ./scripts/ci.sh
 
 ### 2. 프로덕션 시작 — 에이전트 무인 파이프라인 (Production Launch - Agent)
 
-AI 코딩 에이전트(Antigravity, Claude Code, Cursor, CI/CD 러너)가 대화형 프롬프트 없이 프로덕션을 초기화·빌드·배포·검증하고 CLI 기반 최초 관리자(Rauthy OIDC 포함) 설정까지 한 번에 마치는 표준 절차이다.
+AI 코딩 에이전트(Antigravity, Claude Code, Cursor, CI/CD 러너)가 대화형 프롬프트 없이 프로덕션을 초기화·빌드·배포·검증하는 표준 절차이다. 기동 후 소유자는 웹 `/setup`에서 최초 관리자 계정(로컬 비밀번호 및 선택적 외부 OIDC IdP)을 설정한다.
 
 ```bash
 # Step 1. 환경 설정 비대화형 초기화 (.env 생성 및 0600 권한 부여)
@@ -78,8 +78,8 @@ AI 코딩 에이전트(Antigravity, Claude Code, Cursor, CI/CD 러너)가 대화
 # Step 2. 인프라 및 환경 사전 점검 (종료 코드 0 확인)
 ./cb-manuscript preflight
 
-# Step 3. 빌드, DB 마이그레이션, 상시 Rauthy 기동 및 CLI 관리자 부트스트랩 (1회용 초기 비밀번호 출력)
-./cb-manuscript install --admin-username alice --admin-email alice@example.com --admin-display-name "Alice"
+# Step 3. 이미지 빌드, DB 마이그레이션 및 7개 서비스 기동 (api, bot, refresh, recover, expand, fedify, edge)
+./cb-manuscript install
 
 # Step 4. 시스템 및 지식그래프 무결성 전수 감사 (clean: true 확인)
 ./cb-manuscript app audit --check all --json
@@ -92,7 +92,7 @@ AI 코딩 에이전트(Antigravity, Claude Code, Cursor, CI/CD 러너)가 대화
 
 ### 3. 프로덕션 시작 — 직접 배포 (Production Launch - Manual)
 
-운영자가 호스트 셸에서 직접 프로덕션 서비스를 배포하고 관리하는 절차이다. `install`은 상시 실행되는 Rauthy OIDC 사이드카(`auth.<domain>` 기본값)에 관리자 계정을 자동 생성하고 24자 초기 비밀번호를 1회 출력한 뒤 부트스트랩 평문 비밀번호를 지우며(`CLAIRE_AUTH_OIDC_ONLY=1`), 웹 `/setup`이나 별도 매직 링크 없이 바로 로그인할 수 있다.
+운영자가 호스트 셸에서 직접 프로덕션 서비스를 배포하고 관리하는 절차이다. `install`은 7개 서비스 스택(`api`, `bot`, `refresh`, `recover`, `expand`, `fedify`, `edge`)을 기동한 뒤 웹 `/setup` 주소를 안내하며, 소유자가 `/setup`에서 최초 관리자 계정을 설정한다.
 
 ```bash
 # 1. 환경 설정 초기화 (대화형 설정 및 파일 권한 0600 부여)
@@ -101,22 +101,18 @@ AI 코딩 에이전트(Antigravity, Claude Code, Cursor, CI/CD 러너)가 대화
 # 2. 도커, 호스트 충돌 및 설정 사전 점검
 ./cb-manuscript preflight
 
-# 3. 배포 파이프라인 실행 (빌드 -> DB 마이그레이션 -> api/edge/rauthy/fedify 기동 -> CLI 관리자 설정)
+# 3. 배포 파이프라인 실행 (빌드 -> DB 마이그레이션 -> 7개 서비스 기동 -> 헬스체크)
 ./cb-manuscript install
-
-# [기존 로컬 인증 서버 무중단 전환 (업그레이드 시)]
-./cb-manuscript update             # 기존 로그인을 유지한 채 Rauthy 준비 및 전환 대기 안내
-# 외부 리버스 프록시에 auth.<domain>:443 -> CB_API_BIND:CB_API_PORT 연결 후:
-./cb-manuscript auth-cutover       # 이메일 미설정 계정을 <username>@<domain> 핸들 양식으로 일괄 기입하여 전환 (--admin-email / --emails-json 선택 덮어쓰기 가능, 전환 후 웹 /admin/accounts 또는 /account/profile 수정 가능)
 
 # [운영 및 유지보수]
 ./cb-manuscript status             # 컨테이너 구동 현황 확인
 ./cb-manuscript logs -f api        # 실시간 서비스 로그 모니터링
 ./cb-manuscript app audit --heal   # 지식그래프 결함 점검 및 자동 수복
-./cb-manuscript update             # 최신 소스코드 빌드 및 안전 재기동
+./cb-manuscript app reset-password --username alice --generate  # 관리자/계정 로컬 비밀번호 재설정
+./cb-manuscript update             # 최신 소스코드 빌드, DB 마이그레이션 및 안전 재기동
 ```
 
-> 운영 환경에서는 내장 `edge` 서비스가 단일 포트(`CB_API_PORT`)에서 API, Fedify 연합 경로, 그리고 Rauthy 인증 호스트(`auth.<domain>`)를 모두 분기하므로 외부 리버스 프록시는 앱·역할·Rauthy 호스트를 단일 `edge` 업스트림으로만 연결하면 된다([FEDERATION.md](docs/implementation/FEDERATION.md), [EXTERNAL_ACCESS.md](docs/implementation/EXTERNAL_ACCESS.md)).
+> 운영 환경에서는 내장 `edge` 서비스가 단일 포트(`CB_API_PORT`)에서 API와 Fedify 연합 경로를 분기하므로 외부 리버스 프록시는 앱·역할 호스트를 단일 `edge` 업스트림으로만 연결하면 된다([FEDERATION.md](docs/implementation/FEDERATION.md), [EXTERNAL_ACCESS.md](docs/implementation/EXTERNAL_ACCESS.md)).
 
 ---
 
@@ -158,7 +154,7 @@ claire-bible/
 ├── data/                     # 런타임 DB(claire.db, client.db, auth/auth.db, fedify/fedify.db) 및 설정
 ├── cb-manuscript             # 호스트 운영·배포 래퍼 스크립트
 ├── pyproject.toml            # 패키지 명세, 의존성 및 ty 타입 검사 설정
-├── docker-compose.yml        # 프로덕션 서비스(api, bot, refresh, recover, expand, fedify, edge, rauthy)
+├── docker-compose.yml        # 프로덕션 서비스(api, bot, refresh, recover, expand, fedify, edge)
 └── docker-compose.dev.yml    # 개발용 Docker Compose 오버레이
 ```
 

@@ -15,10 +15,10 @@ Claire Bible은 '원문 보존', '결정론적 검증', '자동 복구' 철학�
 | 범위 안 (In Scope) | 범위 밖 (Out of Scope) |
 |---|---|
 | **멀티 테마(단일 DB 파티셔닝)**: 관심사 분리와 오염 방지를 위한 `theme_id` 파티셔닝 (`CLAIRE_MULTI_THEME`) | 범용 B2C 멀티테넌시 및 불특정 다수 셀프 회원가입 |
-| **로컬 계정과 네트워크 모드**: 불변 USERNAME, 초대제 가입, 계정 네임스페이스(`/@USERNAME`), 외부 IdP(OIDC·GitHub) 로그인 | 계정별 서브도메인·커스텀 도메인, SCIM·SAML 직접 지원 |
+| **로컬 계정과 네트워크 모드**: 불변 USERNAME, 초대제 가입, 계정 네임스페이스(`/@USERNAME`), 외부 IdP(표준 OIDC) 로그인 | 계정별 서브도메인·커스텀 도메인, SCIM·SAML 직접 지원 |
 | **신디케이션과 연합**: 연결 계정을 통한 ActivityPub·AT 클라이언트, Fedify 사이드카를 통한 ActivityPub 액터(FP1 탐색·FP2 팔로워·FP3 발행·FP4 연합 클라이언트 및 원격 읽기·피드 구현) | Mastodon 호환 클라이언트 API 서버, 테마 액터, 계정 이전, 릴레이 |
 | **역할 기반 접근 제어(RBAC)**: 지식 관리자(Owner)와 협업자(Collaborator) 간의 권한 분리 | 복잡한 계층형 엔터프라이즈 인사 조직도 연동 |
-| **표준 인증 및 토큰 교환**: RFC 8693 OAuth 2.0 Token Exchange, OIDC Discovery, 세션 프리픽스 게이트 | 외부 상용 IAM/IDaaS 서비스에 대한 강제 종속 |
+| **표준 인증 및 OAuth 2.1**: 내장 OAuth 2.1 인가 서버(PKCE `S256`, CIMD, DCR, RFC 8707, Device Flow), OIDC Discovery, 세션 프리픽스 게이트 | 외부 상용 IAM/IDaaS 서비스에 대한 강제 종속 |
 | **듀얼 포맷 지식 표현**: Markdown 및 AsciiDoc(.adoc) 듀얼 포맷 파이프라인, 수식(LaTeX/KaTeX), 표(Table) 구조 보존 | 완전 무제한 임의 바이너리 문서 파싱 |
 | **멀티모달 지식 적재**: 일반 웹, X, YouTube, PDF 적응형 추론, 비디오/STT 전사, 프레젠테이션 복합 번들 적재 | 실시간 스트리밍 미디어 중계 서버 |
 | **수집기 확장 및 네트워크 보안**: Pre-LLM Content Guard 사전 필터링, 온프레미스 사설망 보안 경계 | 제어되지 않는 외부 무차별 웹 크롤러 |
@@ -50,8 +50,8 @@ Claire Bible은 '원문 보존', '결정론적 검증', '자동 복구' 철학�
    - 기본 테마 영구 보존 및 단일 DB(`data/claire.db`)의 `theme_id` 파티셔닝. 구현 정본은 [`THEMES.md`](implementation/THEMES.md)다.
    - 테마별 독립 Obsidian Vault 내보내기 및 FTS/벡터 색인 분리.
 7. **표준 인증 및 상호운용성**:
-   - RFC 8693 OAuth 2.0 Token Exchange(계정에 귀속된 세션 토큰만 교환, [`API_AND_MCP_GUIDE.md`](implementation/API_AND_MCP_GUIDE.md) §2.5).
-   - 로컬 계정, 초대제 가입, 싱글·네트워크 서버 모드, 외부 IdP(OIDC·GitHub) 로그인. 구현 정본은 [`ACCOUNTS.md`](implementation/ACCOUNTS.md)다.
+   - 내장 OAuth 2.1 인가 서버(PKCE `S256`, CIMD, RFC 7591 DCR, RFC 8707 `resource`, RFC 8628 Device Flow, `sha256:` 불투명 토큰, [`API_AND_MCP_GUIDE.md`](implementation/API_AND_MCP_GUIDE.md) §2.5).
+   - 로컬 계정, 초대제 가입, 싱글·네트워크 서버 모드, 외부 IdP(표준 OIDC) 로그인. 구현 정본은 [`ACCOUNTS.md`](implementation/ACCOUNTS.md)다.
    - OpenAPI 3.1.0 공통 사양 정본([`openapi.yaml`](implementation/openapi.yaml)) 준수.
 8. **신뢰성 및 오퍼레이션**:
    - 지수 백오프 기반 오류 자동 복구 루프(`claire_recover`).
@@ -94,7 +94,7 @@ Claire Bible은 '원문 보존', '결정론적 검증', '자동 복구' 철학�
 ### 트랙 4: 멀티 테마, 거버넌스, 상호운용성
 - [x] 일련번호 기반 멀티 테마(`themes/{seq}/`) 다중 DB 물리 격리 코어 (스키마 v14에서 단일 DB `theme_id` 파티셔닝으로 전환)
 - [x] 테마별 Web UI 셀렉터, 텔레그램 인라인 지원, REST API 라우팅
-- [x] RFC 8693 OAuth 2.0 Token Exchange 및 OIDC 호환 사양 표준화
+- [x] 내장 OAuth 2.1 인가 서버(PKCE, CIMD, DCR, RFC 8707, Device Flow) 및 OIDC 호환 사양 표준화 (구 RFC 8693 Token Exchange는 `BO1`–`BO9`로 대체)
 - [x] Support Bundle 팩트 엔지니어링 및 진단 관측성 파이프라인
 - [ ] 멀티 테마 소유자(Owner) / 협업자(Collaborator) 세부 RBAC UI 완료
 - [ ] 테마 간 문서 마이그레이션 CLI

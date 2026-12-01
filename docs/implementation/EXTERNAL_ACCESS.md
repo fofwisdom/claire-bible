@@ -28,13 +28,12 @@ Claire 컨테이너에 HTTPS를 구성하거나 인증서를 저장하지 않는
 
 ## Development: IPv4 직접 HTTP
 
-`.env.dev`의 주소와 `CLAIRE_FQDN`을 같은 authority로 설정한다. Rauthy 개발 사이드카는 `CB_API_BIND:CB_RAUTHY_PORT`(기본 `127.0.0.1:8081`)에 바인딩된다.
+`.env.dev`의 주소와 `CLAIRE_FQDN`을 같은 authority로 설정한다.
 
 ```dotenv
 CLAIRE_ENVIRONMENT=development
 CB_API_BIND=192.168.10.25
 CB_API_PORT=8766
-CB_RAUTHY_PORT=8081
 CLAIRE_FQDN=192.168.10.25:8766
 CLAIRE_CORS_ALLOWED_ORIGINS=
 ```
@@ -51,11 +50,11 @@ CLAIRE_ENVIRONMENT=development ./cb-manuscript up
 권장 흐름은 다음과 같다.
 
 ```text
-client -- HTTPS / claire.example.com & auth.example.com --> external reverse proxy
-       -- HTTP / fixed LAN addresses ----------------------> Claire host edge:CB_API_PORT
+client -- HTTPS / claire.example.com --> external reverse proxy
+       -- HTTP / fixed LAN addresses --> Claire host edge:CB_API_PORT
 ```
 
-Claire host의 `.env`에는 proxy가 도달할 수 있는 고정 LAN IPv4와 사용자가 접속할 `CLAIRE_FQDN`(및 필요 시 `CLAIRE_SITE_DOMAIN`, `CB_RAUTHY_SUBDOMAIN`)을 설정한다.
+Claire host의 `.env`에는 proxy가 도달할 수 있는 고정 LAN IPv4와 사용자가 접속할 `CLAIRE_FQDN`(및 필요 시 `CLAIRE_SITE_DOMAIN`)을 설정한다.
 
 ```dotenv
 CLAIRE_ENVIRONMENT=production
@@ -63,7 +62,6 @@ CB_API_BIND=192.168.10.25
 CB_API_PORT=8765
 CLAIRE_FQDN=claire.example.com
 CLAIRE_SITE_DOMAIN=example.com
-CB_RAUTHY_SUBDOMAIN=auth
 CLAIRE_CORS_ALLOWED_ORIGINS=https://portal.example.com
 ```
 
@@ -149,22 +147,18 @@ server {
 
 같은 proxy의 unmatched/default server는 연결을 거부해야 한다. `$request_uri`는 query를 포함하므로 위 안전 로그에서는 사용하지 않는다.
 
-## edge 서비스, Fedify 사이드카 및 Rauthy 단일 포트 라우팅
+## edge 서비스 및 Fedify 사이드카 단일 포트 라우팅
 
-Fedify 사이드카와 Rauthy 인증 사이드카는 모든 서버에서 상시 실행된다(스위치 없음). **운영(`production`)에서는 저장소의 `edge` 서비스가 항상 함께 떠서 단일 호스트 포트 `CB_API_BIND:CB_API_PORT`를 받는다**(스위치 `CB_EDGE` 없음, [FEDERATION.md](FEDERATION.md) §10.1). 따라서 외부 reverse proxy나 WAF는 앱 호스트(`CLAIRE_FQDN`), 역할 호스트(`usercontent`, `media`, `prototype`), 그리고 Rauthy 인증 호스트(`<rauthy_host>`, 기본 `auth.<domain>`)의 모든 요청을 **`http://CB_API_BIND:CB_API_PORT` 단일 upstream** 하나로만 보내면 된다(`Host` 헤더 유지, 예시: `ops/edge/rauthy_vhost.conf.example`). 외부 proxy에서 4개 연합 경로를 따로 분기하거나 Rauthy용 별도 포트를 열 필요가 없다.
+The Fedify sidecar runs unconditionally on every server (7-service production Compose stack: `api`, `bot`, `refresh`, `recover`, `expand`, `fedify`, `edge`; Rauthy is retired under `BO1`). In `production`, `edge` always runs on the single host port `CB_API_BIND:CB_API_PORT` ([FEDERATION.md](FEDERATION.md) §10.1). Send all requests for the app host (`CLAIRE_FQDN`) and role hosts (`usercontent`, `media`, `prototype`) to that single `http://CB_API_BIND:CB_API_PORT` upstream with the `Host` header preserved.
 
-`edge` 내부(`ops/edge/templates/edge.conf.template`, `ops/edge/claire/routes.conf`)는 요청 `Host`와 경로에 따라 다음과 같이 내부 분기한다([FEDERATION.md](FEDERATION.md) §10).
+`edge` (`ops/edge/templates/edge.conf.template`, `ops/edge/claire/routes.conf`) routes requests internally by `Host` and path ([FEDERATION.md](FEDERATION.md) §10):
 
-| 조건 (`Host` / 경로) | `edge` 내부 목적지 | 비고 |
+| Condition (`Host` / Path) | `edge` Internal Target | Notes |
 |---|---|---|
-| `Host == CLAIRE_EDGE_AUTH_HOST` (전체 경로) | `http://rauthy:8080` (`ops/edge/claire/rauthy_location.conf`) | `Host $http_host`, `X-Forwarded-For`, `X-Forwarded-Proto` 전달, 스푸핑 가능 헤더(`X-Session`, `X-User-Id`, `X-Account-Id`, `X-Remote-User`, `X-Forwarded-User`) 제거, `proxy_buffering off`, `proxy_no_cache 1` |
-| `CLAIRE_FQDN` + `/.well-known/webfinger`, `/.well-known/nodeinfo`, `/nodeinfo/`, `/ap/` | `fedify:8790` (사이드카) | `/.well-known/` 전체를 보내지 않음 (`/.well-known/oauth-protected-resource`는 Claire가 응답) |
-| 그 밖의 모든 경로 및 역할 호스트 | `data/run/edge.sock` (Claire `api`) | `X-Claire-Edge-Peer` 전달, 스푸핑 헤더 제거 |
+| `CLAIRE_FQDN` + `/.well-known/webfinger`, `/.well-known/nodeinfo`, `/nodeinfo/`, `/ap/` | `fedify:8790` (sidecar) | Never forward all of `/.well-known/` (`/.well-known/oauth-protected-resource` and `/.well-known/oauth-authorization-server` belong to Claire `api`). |
+| All other paths and role hosts | `data/run/edge.sock` (Claire `api`) | Passes `X-Claire-Edge-Peer` and strips spoofable identity headers. |
 
-- `ops/edge/rauthy_vhost.conf.example`은 외부 TLS 프록시에서 `auth.example.com:443`을 동일한 단일 `edge` 포트 `CB_API_BIND:CB_API_PORT`로 전달하는 단일 포트 프록시 예시를 제공한다.
-- `CLAIRE_CLOUDFLARE_IPS_ONLY=1` 설정 시 `cb-manuscript`가 `edge`에 `CLAIRE_EDGE_CF_ONLY=1`을 전달하며, `ops/edge/claire/cloudflare_ips.conf`의 `geo $remote_addr $claire_cf_ip`가 `api`와 Rauthy 서버 블록 모두에 동일한 Cloudflare IP 허용 목록을 적용한다(아래 「Cloudflare 공인 IP 대역 제한」).
-
-- `/.well-known/` 접두어 전체를 사이드카로 보내지 않는다(`ops/edge/claire/routes.conf`도 위 두 정확 일치만 분기한다). `/.well-known/oauth-protected-resource`는 Claire가 응답해야 한다(`/.well-known/oauth-authorization-server`는 `RC4`에서 퇴역).
+- `/.well-known/` prefix requests must not be forwarded wholesale to the sidecar (`ops/edge/claire/routes.conf` matches only `webfinger` and `nodeinfo`). Claire `api` serves both `/.well-known/oauth-protected-resource` and `/.well-known/oauth-authorization-server` (`src/claire/api/oauth.py::build_oauth_routes`).
 - 규칙이 틀리면 양쪽 모두 404로 닫힌다. Claire는 연합 경로를 등록하지 않았고, 사이드카는 연합 경로가 아닌 요청에 404를 낸다. 비공개 프로필 계정도 연합 액터이므로 다른 서버가 탐색·팔로우할 수 있으며, `active` 상태가 아니거나 USERNAME이 없는 계정의 액터 경로만 사이드카가 404를 낸다.
 - 사이드카는 URL을 Claire가 알려 준 정규 origin으로 만들고 요청의 `Host`를 쓰지 않는다. `Cookie`, `Authorization`, `Forwarded`, `X-Forwarded-For`, `X-Forwarded-Host`, `X-Forwarded-Proto`, `X-Forwarded-Port` 헤더는 사이드카가 읽지 않고 지운다.
 - 인박스 경로(`/ap/inbox`, `/ap/actors/{public_id}/inbox`)는 원격 서버의 `POST`를 받는다. 외부 proxy와 WAF는 본문과 `Signature`, `Signature-Input`, `Digest`, `Content-Digest`, `Date`, `Host` 헤더를 바꾸지 않고 전달해야 한다. 서명에 `Host`가 들어가므로 `edge`로 넘기는 `Host`는 원래 호스트(`CLAIRE_FQDN`)여야 한다. 사이드카와 `edge`는 연합 경로 본문을 1 MiB까지만 읽고 넘으면 413을 낸다. 연합 경로에는 캐시를 두지 않는다.
@@ -264,7 +258,7 @@ Claire Bible은 시스템 소유자(Owner), 쓰기(Write), 읽기 전용(Readonl
 
 - **엔드포인트**: `POST /mcp` (Streamable / Stateless HTTP JSON-RPC)
 - **인증**:
-  - **OAuth 2.1 Resource Server (`RC1`·`RC4`, `CLAIRE_OAUTH_ISSUER`)**: `GET` / `HEAD /.well-known/oauth-protected-resource`(RFC 9728)로 외부 인가 서버(Rauthy 등)를 광고하고 JWKS 기반 `at+jwt` Bearer 토큰을 검증한다(내장 AS `/oauth/*`·`/device`·`/api/me/oauth/grants`는 `RC4`에서 제거됨). `/account/mcp`에서 `#1738` 외부 MCP 클라이언트 쓰기 승인·즉시 취소(`/api/me/mcp/clients`, `/api/me/mcp/clients/approve`) 및 공식 GitHub 마켓플레이스(`fofwisdom/claire-agents`, `CLAIRE_AGENT_MARKETPLACE_REPO`) 연결 절차를 안내한다.
+  - **Built-in OAuth 2.1 Authorization Server (`BO1`–`BO9`, `src/claire/api/oauth.py`, `src/claire/api/oauth_cimd.py`)**: Serves RFC 9728 Protected Resource Metadata (`GET`/`HEAD /.well-known/oauth-protected-resource` and `/.well-known/oauth-protected-resource/mcp`), RFC 8414 Authorization Server Metadata (`/.well-known/oauth-authorization-server`), SSRF-safe CIMD (`client_id_metadata_document_supported: true`), RFC 7591 DCR (`/oauth/register`), PKCE `S256` + RFC 9207 `iss` + RFC 8707 `resource` binding (`/oauth/authorize`, `/oauth/token`), RFC 7009 `/oauth/revoke`, and RFC 8628 Device Flow (`/oauth/device_authorization`, `/device`). Access and refresh tokens are high-entropy opaque tokens stored strictly as `sha256:` digests in `claire.db::oauth_tokens`. Active grants are listed and revoked at `/account/mcp` via `/api/me/oauth/grants` (and `/api/v1/me/oauth/grants`), and `/account/mcp` also provides setup links for `CLAIRE_AGENT_MARKETPLACE_REPO` (`fofwisdom/claire-agents`).
   - **상시 토큰 / 세션 (`Deprecated`, `AE3`)**: 기존 수동 Bearer 토큰(`cb_...`, `env:*`)은 `Deprecation: true` 및 `Link: </account/mcp>; rel="successor-version"` 헤더를 반환하며, `CLAIRE_MANUAL_TOKENS_RETIRED=1` 또는 `api_tokens.json` `retired: true` 시 중단된다. Same-Origin 쿠키 세션 및 Bearer 세션 토큰은 지원된다.
   - 미인증 또는 무효 토큰 요청 시 표준 MCP HTTP 사양(RFC 6750 / RFC 9728)에 따라 `401 Unauthorized` (`WWW-Authenticate: Bearer`) 반환.
 - **제공 툴셋 (17종, 서버 `"claire"` v0.2.0, `<domain>_<action>` + `ToolAnnotations`)**:
@@ -322,7 +316,7 @@ P2부터 단일 FQDN 및 역할 호스트(`app`, `usercontent`, `media`, `protot
    - `app`: 메인 웹 애플리케이션 및 API (`CLAIRE_FQDN` 기준). 세션 쿠키(`__Host-claire_session`)를 보유한다.
    - `usercontent`: 샌드박스 HTML 렌더링 origin (`CLAIRE_USERCONTENT_FQDN`). 쿠키가 없는 격리 도메인이다.
    - `media`: 미디어 스트리밍 origin (`CLAIRE_MEDIA_FQDN`). 1시간 열람 capability 서명 URL 기반.
-   - `prototype`: 관리자용 정적 시각 프로토타입 origin (RD20). 환경 변수나 설정이 없다. 이름은 코드가 `CLAIRE_FQDN`에서 계산한다(`src/claire/api/prototype_host.py`의 `prototype_authority`): 운영은 `prototype.` + `CLAIRE_FQDN`의 등록 도메인이다. 등록 도메인은 `publicsuffixlist` 패키지에 든 Public Suffix List 사본으로 구한다(실행 중 목록을 내려받지 않는다). 예: `cb.netspheres.org` → `prototype.netspheres.org`, `claire.example.co.kr` → `prototype.example.co.kr`. `CLAIRE_FQDN`이 IP 주소, `localhost`, 한 레이블이거나 등록 도메인이 없으면 이 역할이 없다. 계산된 이름이 다른 역할 호스트와 같아도 없다. 개발은 app IPv4의 고정 포트 8769다(`DEV_PROTOTYPE_PORT`, 예: `http://127.0.0.1:8769/`). `GET`·`HEAD /`만 목업 데이터 페이지(`src/claire/api/templates/prototype/federation_client_prototype.html`)를 주고 그 밖의 모든 경로와 메서드는 404다. 쿠키를 읽지도 쓰지도 않고, API 경로와 서버 데이터가 없다. 응답 헤더: `X-Robots-Tag: noindex, nofollow`, `X-Frame-Options: DENY`, `Content-Security-Policy`(`default-src 'none'`, inline script·style만 허용, `connect-src 'none'`, `frame-ancestors 'none'`). 계산된 이름이 아닌 호스트는 전처럼 421이다.
+   - `prototype`: 관리자용 정적 시각 프로토타입 origin (RD20). 환경 변수나 설정이 없다. 이름은 코드가 `CLAIRE_FQDN`에서 계산한다(`src/claire/api/prototype_host.py::prototype_authority`): 운영은 `prototype.` + `CLAIRE_FQDN`의 등록 도메인이다. 등록 도메인은 `publicsuffixlist` 패키지에 든 Public Suffix List 사본으로 구한다(실행 중 목록을 내려받지 않는다). 예: `cb.claire.example` → `prototype.claire.example`, `claire.example.co.kr` → `prototype.example.co.kr`. `CLAIRE_FQDN`이 IP 주소, `localhost`, 한 레이블이거나 등록 도메인이 없으면 이 역할이 없다. 계산된 이름이 다른 역할 호스트와 같아도 없다. 개발은 app IPv4의 고정 포트 8769다(`DEV_PROTOTYPE_PORT`, 예: `http://127.0.0.1:8769/`). `GET`·`HEAD /`만 목업 데이터 페이지(`src/claire/api/templates/prototype/federation_client_prototype.html`)를 주고 그 밖의 모든 경로와 메서드는 404다. 쿠키를 읽지도 쓰지도 않고, API 경로와 서버 데이터가 없다. 응답 헤더: `X-Robots-Tag: noindex, nofollow`, `X-Frame-Options: DENY`, `Content-Security-Policy`(`default-src 'none'`, inline script·style만 허용, `connect-src 'none'`, `frame-ancestors 'none'`). 계산된 이름이 아닌 호스트는 전처럼 421이다.
 2. **도메인 설정**:
    - 운영 환경에서는 모든 역할 호스트가 등록 도메인(`CLAIRE_SITE_DOMAIN`)의 서브도메인이어야 한다. 계산된 `prototype` 호스트는 `CLAIRE_FQDN` 등록 도메인에서 도출한다.
    - 개발 환경에서는 `CB_USERCONTENT_PORT`, `CB_MEDIA_PORT` 포트 기반 authority로 분리된다. `prototype`은 고정 포트 `8769`이고, `docker-compose.dev.yml`이 이 포트를 같은 컨테이너 포트로 연결한다.
@@ -330,7 +324,7 @@ P2부터 단일 FQDN 및 역할 호스트(`app`, `usercontent`, `media`, `protot
 3. **HostRouter 라우팅**:
    - `HostRouter`가 인입된 `Host` 헤더를 보고 역할을 판별하여 적절한 하위 앱으로 분기한다.
    - 등록되지 않은 호스트는 `421 Misdirected Request`로 거부된다.
-4. **프로토타입 호스트 DNS·proxy 규칙(운영)**: 운영자가 DNS에 `prototype.<CLAIRE_FQDN의 등록 도메인>` 레코드(예: `prototype.netspheres.org`)를 proxy로 추가하고, TLS 인증서가 그 이름을 덮게 한다. 위 Nginx 예시와 같은 upstream으로 보내는 server block을 하나 더 둔다. `server_name`과 `proxy_set_header Host`는 그 호스트 이름이다. Claire 설정은 바꾸지 않는다.
+4. **프로토타입 호스트 DNS·proxy 규칙(운영)**: 운영자가 DNS에 `prototype.<CLAIRE_FQDN의 등록 도메인>` 레코드(예: `prototype.claire.example`)를 proxy로 추가하고, TLS 인증서가 그 이름을 덮게 한다. 위 Nginx 예시와 같은 upstream으로 보내는 server block을 하나 더 둔다. `server_name`과 `proxy_set_header Host`는 그 호스트 이름이다. Claire 설정은 바꾸지 않는다.
    ```nginx
    server {
        listen 443 ssl;
@@ -366,13 +360,7 @@ P2부터 단일 FQDN 및 역할 호스트(`app`, `usercontent`, `media`, `protot
 
 ## Cloudflare 공인 IP 대역 제한 (`CLAIRE_CLOUDFLARE_IPS_ONLY`)
 
-외부 공격자가 도메인을 거치지 않고 서버의 공인 IP로 직접 접속하는 행위를 방지하기 위해, Cloudflare 프록시를 사용하는 환경에서 공인 대역 유입 트래픽을 Cloudflare 공식 IP로만 제한할 수 있다. 이 정책은 Claire `api`와 `edge` 뒤의 **Rauthy 인증 호스트 양쪽 모두**에 일관되게 적용된다.
-
-- **설정**: `CLAIRE_CLOUDFLARE_IPS_ONLY=1` (기본값: 0)
-- **동작 방식 (`api` 및 `edge`)**:
-  - `api` (`src/claire/api/security.py`): [Cloudflare 공식 IP 대역 목록](https://www.cloudflare.com/ko-kr/ips/) (IPv4 15개 CIDR, IPv6 7개 CIDR)을 메모리에 탑재해 `X-Claire-Edge-Peer`(또는 피어 IP)가 비-Cloudflare 공인 대역이면 **`403 Forbidden`** ("Direct public IP access is not allowed")으로 차단한다.
-  - `edge` Rauthy 서버 블록 (`ops/edge/claire/cloudflare_ips.conf`, `ops/edge/templates/edge.conf.template`): `cb-manuscript`가 `CLAIRE_EDGE_CF_ONLY=1`을 전달하며, `geo $remote_addr $claire_cf_ip`가 `src/claire/api/security.py`와 동일한 Cloudflare IPv4/IPv6 CIDR 및 사설·루프백·Docker 대역(`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, `127.0.0.0/8`, `::1/128`, `fc00::/7`, `fe80::/10`)을 판정해 미허용 공인 IP의 Rauthy 접근도 **`403 Forbidden`**으로 차단한다.
-  - **사설 대역 예외**: 사설망(10.x, 172.16-31.x, 192.168.x), 로컬 루프백(127.0.0.1, ::1), 도커 브릿지 네트워크 등 비공인 대역 IP는 필터링 대상이 아니므로 정상 통과한다.
+When `CLAIRE_CLOUDFLARE_IPS_ONLY=1` (default `0`), Claire `api` (`src/claire/api/security.py::is_cloudflare_ip`) restricts public-IP traffic to [Cloudflare's published IPv4/IPv6 CIDR ranges](https://www.cloudflare.com/ko-kr/ips/), returning `403 Forbidden` (`"Direct public IP access is not allowed"`) for non-Cloudflare public peer IPs (checking `X-Claire-Edge-Peer` when served behind `edge`). Private/LAN, loopback (`127.0.0.1`, `::1`), and Docker bridge addresses remain permitted. (Legacy `edge`-level Rauthy `cloudflare_ips.conf` / `CLAIRE_EDGE_CF_ONLY` filtering was retired with Rauthy under `BO1`.)
 
 
 ## 로그인 실패 제한의 클라이언트 IP (`CLAIRE_TRUSTED_PROXIES`)

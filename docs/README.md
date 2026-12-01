@@ -27,7 +27,7 @@ docs/
 │   ├── MULTI_ACCOUNT_NAMESPACE_AND_SINGLE_FQDN_DESIGN.md  # P0–P7 구현, 남은 계획은 폐기(2026-11-19): /explore 통합 뷰는 /directory·/themes로, 계정 간 발행 본문은 기여로 대체
 │   ├── PERMALINK_UNIFICATION_DESIGN.md    # 문서·노트의 고유 주소 /silvercord/{주소 토큰}(ActivityPub 종류 전용), 엔티티 주소 /entity/{주소 토큰}, 용어 규칙(엔티티·노드·그래프·관계), 소유자 결정 완료(2026-11-23), 일부 구현(→ implementation/PERMALINKS.md)
 │   ├── PUBLIC_DOMAIN_BLOCK_LIST_DESIGN.md  # 차단 도메인 공개 목록 제안(BQ1–BQ6 소유자 답변 대기), 미구현
-│   ├── RAUTHY_AUTH_CUTOVER_DESIGN.md      # Rauthy v0.37.2 기반 순수 OAuth 2.1 Resource Server + OIDC Client 전환 설계(RD1–RD8 확정 2026-11-30, RC0·RC1 구현 완료, RC2 대기, #1738 완화·C-1 텔레그램 봇·게이트웨이/행 격리·Hiqlite 백업 포함)
+│   ├── RAUTHY_AUTH_CUTOVER_DESIGN.md      # [폐기/대체됨] 구 Rauthy 사이드카 전환 설계 — `BUILTIN_MCP_OAUTH21_AND_RAUTHY_RETIREMENT_DESIGN.md` (`BO1`–`BO9`)로 완전 대체 및 퇴역
 │   ├── SHARED_KNOWLEDGE_BASES_AND_THEMES_DESIGN.md  # 공유 지식베이스·컬렉션 테마 초안 (CT 결정), 작업 기준 시각 프로토타입은 design/prototypes/console_modern_prototype.html (지식 연합·콘솔 배치 설계와 공용), 첫 프로토타입 shared_knowledge_federation_prototype.html은 참고용
 │   │   # 구현 완료: 설계 원칙만 (상태 줄의 링크가 현재 동작)
 │   ├── API_V1_AND_REFERENCE_DESIGN.md     # AR1–AR10 (버전드 공개 REST API /api/v1/*, 권한별 /reference Scalar 탭, /openapi/{v1,account,admin}.json, BFF 모듈화·레거시 별칭 Deprecation) → API_AND_MCP_GUIDE.md, API_HTTP_CONTRACT.md, openapi.yaml
@@ -37,6 +37,7 @@ docs/
 │   ├── AGENT_DRIVEN_EXTRACTION_AND_EMBEDDING_DESIGN.md  # AED1–AED10, AED11 1단계(Tracks A–D 구현 완료; AED11 2단계 멀티모달 벡터는 후속 설계 범위) → PROVIDERS.md, EXTRACTION.md, INGESTION.md, ACCOUNTS.md, API_AND_MCP_GUIDE.md, API_HTTP_CONTRACT.md, EXTERNAL_ACCESS.md, SCHEMA_VERSIONING.md, COMMANDS.md, GLOSSARY.md
 │   ├── ALIAS_CORRECTION_DESIGN.md         # 별칭 교정·진입 검사·그래프 정비 콘솔 AC1–AC8 → EXTRACTION.md §4.7, GRAPH_BUNDLE_REVIEW.md, ACCOUNTS.md §5.9, COMMANDS.md §3.20
 │   ├── ASCIIDOC_ENHANCEMENT_DESIGN.md     # → DOCUMENT_FORMAT.md
+│   ├── BUILTIN_MCP_OAUTH21_AND_RAUTHY_RETIREMENT_DESIGN.md  # BO1–BO9 (내장 MCP OAuth 2.1 인가 서버·CIMD·DCR·RFC 8707·Device Flow·sha256: 토큰·순수 OIDC 정리·Rauthy 퇴역 및 무잠금 복구) → ACCOUNTS.md, API_AND_MCP_GUIDE.md, API_HTTP_CONTRACT.md, COMMANDS.md, OPERATIONS.md, ENVIRONMENT_VARIABLES.md, EXTERNAL_ACCESS.md, SCHEMA_VERSIONING.md, TELEMETRY.md
 │   ├── CROSS_TYPE_ENTITY_RESOLUTION_AND_VLM_LOCALIZATION_DESIGN.md  # → EXTRACTION.md
 │   ├── DATA_LIFECYCLE_AND_PURGE_DESIGN.md  # → DATA_LIFECYCLE.md
 │   ├── DECISION_STREAM_AND_HEATMAP_MATRIX_DESIGN.md  # → GRAPH_BUNDLE_REVIEW.md, 가역 병합·UI 롤백은 구상(ideas/REVERSIBLE_MERGE_IDEAS.md)
