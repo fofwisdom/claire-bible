@@ -9,7 +9,6 @@ The caller is an account with the scope ``owner``. Since RD30 an account of this
 from __future__ import annotations
 
 import asyncio
-from datetime import datetime, timezone
 import time
 from typing import Any
 
@@ -17,6 +16,7 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 from starlette.routing import Route
 
+from ...core.timefmt import parse_instant
 from ...store import accounts as accounts_store
 from ...store import db as dbm
 from ...store import federation as federation_store
@@ -98,15 +98,13 @@ def routes(ctx: AccountsContext) -> list[Route]:
         return False
 
     def _parse_iso_timestamp(value: str | None) -> float | None:
+        """Unix seconds of a stored remote time text; a text without an offset is UTC (TR7). ``None`` for no text or a text that is not a time."""
         if not value or not isinstance(value, str):
             return None
         try:
-            dt = datetime.fromisoformat(value.replace("Z", "+00:00"))
+            return parse_instant(value)
         except ValueError:
             return None
-        if dt.tzinfo is None:
-            dt = dt.replace(tzinfo=timezone.utc)
-        return dt.timestamp()
 
     def _valid_remote_rendition(conn: Any, iri: str, *, now: float) -> dict[str, Any] | None:
         """Return cached remote rendition metadata when non-expired, valid, and not on a blocked domain."""

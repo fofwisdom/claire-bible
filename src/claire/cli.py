@@ -29,10 +29,35 @@ from pathlib import Path
 from typing import Any, Callable
 
 from .core import ids
-from .core.config import get_settings
+from .core.config import Settings, get_settings
 from .ontology.base import Entity
 from .store import db as dbm
 from .store.vectors import probe_sqlite_vec
+
+
+def _preflight_time_notes(settings: Any) -> list[str]:
+    """Report lines about the time zone and the log file (TIME_AND_LOG_UNIFICATION_DESIGN Sections 3.1 and 3.8). These are notes, not start blockers."""
+    lines: list[str] = []
+    sources: list[str] = []
+    tz_env = os.environ.get("TZ")
+    if tz_env is not None and tz_env != "UTC":
+        sources.append(f"process environment TZ={tz_env}")
+    env_file = Settings.model_config.get("env_file")
+    if isinstance(env_file, (str, Path)) and Path(env_file).is_file():
+        from dotenv import dotenv_values
+
+        tz_file = dotenv_values(env_file).get("TZ")
+        if tz_file is not None and tz_file != "UTC":
+            sources.append(f"{env_file}: TZ={tz_file}")
+    if sources:
+        lines.append(f"time zone         : NOTE ({'; '.join(sources)})")
+        lines.append('  -> Each container runs in UTC (Compose sets TZ: "UTC"). The TZ line of the env file has no effect. You can remove it.')
+    if settings.log_dir is None:
+        lines.append("log directory     : NOTE (CLAIRE_LOG_DIR is not set)")
+        lines.append("  -> This process writes no log file. It writes log lines only to standard error.")
+    else:
+        lines.append(f"log directory     : {settings.log_dir}")
+    return lines
 
 
 def cmd_preflight(_args) -> int:
@@ -64,6 +89,8 @@ def cmd_preflight(_args) -> int:
             conn.close()
     print(f"kb visibility     : {kb_visibility}")
     print(f"server languages  : {', '.join(s.effective_preferred_languages)} (server default language; set it on /admin/server)")
+    for line in _preflight_time_notes(s):
+        print(line)
 
     ok, detail = probe_sqlite_vec()
     print(f"sqlite-vec probe  : {'OK' if ok else 'fallback->brute'} ({detail})")
@@ -2623,30 +2650,21 @@ def cmd_backfill_summary(args) -> int:
 
 
 def _parse_since_timestamp(raw: str | None) -> float | None:
-    """Parse Unix epoch seconds or an ISO-8601 timestamp into UTC epoch seconds."""
+    """Unix seconds of a ``--since`` value: Unix seconds, or an ISO 8601 date or time. A value without an offset is UTC (TR7)."""
     if raw is None or not str(raw).strip():
         return None
-    text = str(raw).strip()
-    try:
-        return float(text)
-    except ValueError:
-        pass
-    from datetime import datetime
+    from .core.timefmt import parse_instant
 
-    normalized = text[:-1] + "+00:00" if text.endswith("Z") else text
-    dt = datetime.fromisoformat(normalized)
-    if dt.tzinfo is None:
-        dt = dt.astimezone()
-    return dt.timestamp()
+    return parse_instant(str(raw))
 
 
-def _format_local_iso(ts: float | None) -> str:
-    """Format a Unix epoch timestamp in local ISO-8601 format."""
+def _format_utc_text(ts: float | None) -> str:
+    """The TR1 text of Unix seconds (U4), or ``-`` when there is no time."""
     if ts is None:
         return "-"
-    from datetime import datetime
+    from .core.timefmt import utc_text
 
-    return datetime.fromtimestamp(float(ts)).astimezone().isoformat(timespec="seconds")
+    return utc_text(float(ts))
 
 
 def cmd_regenerate(args) -> int:
@@ -2825,7 +2843,7 @@ def cmd_regenerate(args) -> int:
                     f"effort: {t.get('applied_effort') or '-'}, "
                     f"kb: #{t.get('kb_id', 0)}, "
                     f"source: {t.get('source') or '-'}, "
-                    f"extracted: {_format_local_iso(t.get('extraction_created_at'))})"
+                    f"extracted: {_format_utc_text(t.get('extraction_created_at'))})"
                 )
             if t.get("lineage_mismatch"):
                 print(f"    [!] Model lineage mismatch: extractions.model={t.get('current_model')} vs lineage={t.get('lineage_models')}")
@@ -4515,7 +4533,7 @@ def cmd_search(args) -> int:
 def cmd_telemetry(args) -> int:
     """프로바이더 텔레메트리 및 Google 정책 차단 진단 데이터 조회."""
     import json
-    import time
+    from .core.timefmt import utc_text
     from .store.telemetry import (
         prune_old_telemetry,
         query_telemetry,
@@ -4570,17 +4588,17 @@ def cmd_telemetry(args) -> int:
         return 0
 
     print("=" * 110)
-    print(f"{'Time':<19} | {'Provider':<11} | {'Call kind':<16} | {'Status':<10} | {'Block reason':<15} | {'Quality':<12} | {'Delay(ms)':<8}")
+    print(f"{'Time (UTC)':<24} | {'Provider':<11} | {'Call kind':<16} | {'Status':<10} | {'Block reason':<15} | {'Quality':<12} | {'Delay(ms)':<8}")
     print("-" * 110)
     for r in records:
-        ts_str = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(r["timestamp"]))
+        ts_str = utc_text(r["timestamp"])
         prov = str(r["provider"] or "")[:11]
         ctype = str(r["call_type"] or "")[:16]
         st = str(r["status"] or "")[:10]
         reason = str(r["google_block_reason"] or "NONE")[:15]
         verdict = str(r["summary_verdict"] or "N/A")[:12]
         dur = f"{r['duration_ms']}ms" if r["duration_ms"] is not None else "-"
-        print(f"{ts_str:<19} | {prov:<11} | {ctype:<16} | {st:<10} | {reason:<15} | {verdict:<12} | {dur:<8}")
+        print(f"{ts_str:<24} | {prov:<11} | {ctype:<16} | {st:<10} | {reason:<15} | {verdict:<12} | {dur:<8}")
         if r.get("error_message"):
             print(f"  ↳ [ERROR] {r['error_message'][:120]}")
     print("=" * 110)
@@ -4589,9 +4607,12 @@ def cmd_telemetry(args) -> int:
 
 def cmd_support_bundle(args) -> int:
     """근본 원인 분석 및 트러블슈팅을 위한 Support Bundle 생성 및 관리."""
-    import datetime
     import json
     import sys
+    import time
+
+    from .core.timefmt import utc_text
+    from .ops.status import duration_english
     from .ops.support_bundle import (
         DEFAULT_SUPPORT_BUNDLE_DAYS,
         create_support_bundle,
@@ -4616,17 +4637,19 @@ def cmd_support_bundle(args) -> int:
         if not bundles:
             print("No support bundle is active now.")
             return 0
-        print("=" * 95)
-        print(f"{'Bundle ID':<26} | {'Created':<19} | {'Expires':<19} | {'Size(KB)':<9} | {'Period'}")
-        print("-" * 95)
+        now = time.time()
+        print("=" * 105)
+        print(f"{'Bundle ID':<26} | {'Created (UTC)':<24} | {'Expires (UTC)':<24} | {'Size(KB)':<9} | {'Period'}")
+        print("-" * 105)
         for b in bundles:
-            created_str = datetime.datetime.fromtimestamp(b["created_at"]).strftime("%Y-%m-%d %H:%M:%S")
-            expires_str = datetime.datetime.fromtimestamp(b["expires_at"]).strftime("%Y-%m-%d %H:%M:%S")
+            created_str = utc_text(b["created_at"])
+            expires_str = utc_text(b["expires_at"])
             size_kb = f"{b['size_bytes'] / 1024:.1f}"
             days = f"{b['days_covered']} days"
-            print(f"{b['bundle_id']:<26} | {created_str:<19} | {expires_str:<19} | {size_kb:>9} | {days}")
-            print(f"  ↳ Token: {b['token']}")
-        print("=" * 95)
+            print(f"{b['bundle_id']:<26} | {created_str:<24} | {expires_str:<24} | {size_kb:>9} | {days}")
+            remaining = float(b["expires_at"]) - now
+            print(f"  ↳ Token: {b['token']} · expires in {duration_english(remaining)}" if remaining > 0 else f"  ↳ Token: {b['token']} · expired")
+        print("=" * 105)
         return 0
 
     days = getattr(args, "days", DEFAULT_SUPPORT_BUNDLE_DAYS)
@@ -4665,7 +4688,7 @@ def cmd_support_bundle(args) -> int:
         print(f"• Target document : {info.target_doc_id} (matched by: {info.target_matched_by})")
     elif info.target_resolution_status:
         print(f"• Target status   : {info.target_resolution_status}")
-    print(f"• Expires         : deleted automatically after 6 hours ({info.to_dict()['expires_at']})")
+    print(f"• Expires         : deleted automatically after 6 hours ({utc_text(info.expires_at)})")
     print(f"• Download link   : {info.download_url}")
     print("=" * 70)
     return 0
@@ -6110,7 +6133,7 @@ def build_parser() -> argparse.ArgumentParser:
     prep.add_argument("--format", choices=["adoc"], default=None, help="detail render format (adoc only, RD23)")
     prep.add_argument("--model", default=None, help="target only documents extracted with this model")
     prep.add_argument("--exclude-model", default=None, help="target documents whose recorded model differs from this model")
-    prep.add_argument("--since", default=None, help="target only documents extracted at or after this ISO-8601 or Unix timestamp")
+    prep.add_argument("--since", default=None, help="target only documents extracted at or after this time: Unix seconds, or an ISO 8601 date or time (a value without an offset is UTC)")
     prep.add_argument("--all-themes", action="store_true", help="scan and regenerate across all personal knowledge bases")
     prep.add_argument("--json", action="store_true", help="output result in JSON format")
     prep.add_argument("-t", "--theme", default=None, help="target theme ID, sequence number, or label")
@@ -6141,7 +6164,7 @@ def build_parser() -> argparse.ArgumentParser:
                       help="automatically scan and target all documents containing Markdown, AsciiDoc, or HTML tables")
     preg.add_argument("--model", default=None, help="target only documents extracted with this model")
     preg.add_argument("--exclude-model", default=None, help="target documents whose recorded model differs from this model")
-    preg.add_argument("--since", default=None, help="target only documents extracted at or after this ISO-8601 or Unix timestamp")
+    preg.add_argument("--since", default=None, help="target only documents extracted at or after this time: Unix seconds, or an ISO 8601 date or time (a value without an offset is UTC)")
     preg.add_argument("--all-themes", action="store_true", help="scan and regenerate across all personal knowledge bases")
     preg_refetch = preg.add_mutually_exclusive_group()
     preg_refetch.add_argument("--refetch", action="store_true",

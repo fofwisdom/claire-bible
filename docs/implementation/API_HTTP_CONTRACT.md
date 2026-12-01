@@ -119,7 +119,7 @@
 - **[코드]** `?kb=`는 호출자 계정의 테마여야 한다. 빈 값, 없는 테마, 다른 계정의 테마는 404이고 기본 테마로 바꾸지 않는다(C1).
 - **[코드]** `GET /account/security?notice=`는 `password_not_saved`, `identity_linked`, `already_linked`만 안내문으로 그린다. 그 밖의 값은 무시한다.
 - **[코드]** 비관리자 응답 HTML(`/account/*`, `/settings/*`, `/moderation/kb`)에는 `/admin/*`, `/moderation/oversight`, `/moderation/themes` 링크와 관리자 섹션 마크업, `console_admin.js`, `console.js.admin.*` 카탈로그 키가 없다. 이 경로들과 `GET /whoami`의 응답에는 `@username`이 없다. Rule S9 is withdrawn (KNOWLEDGE_FEDERATION_DESIGN.md Section 15 rule 4): single mode serves the admin at `/@{username}/` (§2, single mode root).
-- **[코드]** `GET /api/admin/mcp/telemetry` 쿼리: `limit`(기본 50, 최대 200), `status`, `tool_name`, `since`(ISO 8601, 해석 실패 시 400 `invalid_since`). 레코드 필드: `id`, `timestamp`, `client_id`, `call_type`, `tool_name`, `duration_ms`, `status`, `error_code`, `error_message`, `response_bytes`. 최근 것부터.
+- **[코드]** `GET /api/admin/mcp/telemetry` 쿼리: `limit`(기본 50, 최대 200), `status`, `tool_name`, `since`(Unix 초 또는 ISO 8601. 오프셋이 없으면 UTC. 해석 실패 시 400 `invalid_since`). 레코드 필드: `id`, `timestamp`, `client_id`, `call_type`, `tool_name`, `duration_ms`, `status`, `error_code`, `error_message`, `response_bytes`. 최근 것부터.
 
 ### 2.3 계정별 기능 경로 (텔레그램 봇, 번들, 백업)
 

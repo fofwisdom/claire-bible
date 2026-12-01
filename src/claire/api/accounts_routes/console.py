@@ -11,7 +11,6 @@ from __future__ import annotations
 import asyncio
 import json
 from dataclasses import dataclass
-from datetime import datetime
 from types import SimpleNamespace
 from typing import Any
 from urllib.parse import urlencode, urlsplit
@@ -22,6 +21,7 @@ from starlette.routing import Route
 
 from ...core import ids
 from ...core.ports import get_web_ui_renderer
+from ...core.timefmt import parse_instant
 from ...i18n import SUPPORTED_LOCALES, get_locale, interpolate, t
 from ...ontology.label_language import ENTITY_LANGUAGES
 from ...store.provider_keys import DECRYPTION_AUDIT_DAYS
@@ -2030,9 +2030,9 @@ def routes(ctx: AccountsContext) -> list[Route]:
         tool_name = request.query_params.get("tool_name", "").strip() or None
         since: float | None = None
         if "since" in request.query_params:
-            # C1: 해석하지 못한 since를 조용히 빼고 전체를 돌려주지 않는다. ISO 8601만 받는다.
+            # C1: 해석하지 못한 since를 조용히 빼고 전체를 돌려주지 않는다. Unix seconds or ISO 8601; a value without an offset is UTC (TR7).
             try:
-                since = datetime.fromisoformat(request.query_params.get("since", "").strip().replace("Z", "+00:00")).timestamp()
+                since = parse_instant(request.query_params.get("since", ""))
             except ValueError:
                 return json_error(400, "invalid_since")
         rows = await asyncio.to_thread(

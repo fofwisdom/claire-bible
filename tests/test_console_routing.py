@@ -484,13 +484,16 @@ def test_admin_mcp_telemetry_api_io_and_validation(console_env):
         assert bad.json()["error"] == "invalid_limit"
 
     # C1: 해석하지 못한 since는 조건을 빼고 전체를 돌려주지 않고 400이다.
-    for bad_since in ("yesterday", "", "1700000000"):
+    for bad_since in ("yesterday", "", "2026-13-01"):
         bad = client.get("/api/admin/mcp/telemetry", params={"since": bad_since}, headers=console_env.admin_owner)
         assert bad.status_code == 400, bad_since
         assert bad.json()["error"] == "invalid_since"
     future = client.get("/api/admin/mcp/telemetry", params={"since": "2999-01-01T00:00:00Z"}, headers=console_env.admin_owner)
     assert future.status_code == 200
     assert future.json()["count"] == 0
+    # TR1: Unix seconds are an instant too; a text without an offset is UTC (TR7).
+    assert client.get("/api/admin/mcp/telemetry", params={"since": "1700000000"}, headers=console_env.admin_owner).status_code == 200
+    assert client.get("/api/admin/mcp/telemetry", params={"since": "2999-01-01"}, headers=console_env.admin_owner).json()["count"] == 0
     past = client.get("/api/admin/mcp/telemetry", params={"since": "2000-01-01T00:00:00+00:00"}, headers=console_env.admin_owner)
     assert past.status_code == 200
     assert past.json()["count"] == 2

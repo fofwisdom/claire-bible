@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
+from zoneinfo import ZoneInfo
 
 import bible
 from bible import adoc, slides
@@ -26,8 +27,8 @@ class _DocumentRendererAdapter:
     def render_to_html(self, raw: str, format: str = "adoc") -> str:
         return adoc.render_to_html(raw, format=format)
 
-    def document_markdown(self, document: dict[str, Any]) -> str:
-        return adoc.document_markdown(document)
+    def document_markdown(self, document: dict[str, Any], *, zone: ZoneInfo | None) -> str:
+        return adoc.document_markdown(document, zone=zone)
 
     def transform_media_urls_in_html(self, html_content: str, viewer: Any | None = None, *, is_public: bool = True, account_id: int = 1, kb_id: int = 0, visibility_epoch: int = 1, roles: Any | None = None, token_signer: Callable[..., str] | None = None, expires_in: int = 3600) -> str:
         return adoc.transform_media_urls_in_html(html_content, viewer, is_public=is_public, account_id=account_id, kb_id=kb_id, visibility_epoch=visibility_epoch, roles=roles, token_signer=token_signer, expires_in=expires_in)

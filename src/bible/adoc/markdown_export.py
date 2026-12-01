@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import datetime as _dt
 import re
+from zoneinfo import ZoneInfo
 
 __all__ = ["adoc_to_markdown", "document_markdown"]
 
@@ -217,15 +218,18 @@ def _yaml_str(value: str) -> str:
     return '"' + str(value).replace("\\", "\\\\").replace('"', '\\"').replace("\n", " ") + '"'
 
 
-def document_markdown(document: dict) -> str:
-    """The export file of one document: a YAML front matter header (title, source, date, summary, document ID), a title, and the body in Markdown (MX3)."""
+def document_markdown(document: dict, *, zone: ZoneInfo | None) -> str:
+    """The export file of one document: a YAML front matter header (title, source, date, summary, document ID), a title, and the body in Markdown (MX3).
+
+    ``zone`` is the time zone of the account that asks for the export (TIME_AND_LOG_UNIFICATION_DESIGN U7): ``date:`` is the date in that zone. ``None`` (no account, or an account without a zone) gives the UTC date.
+    """
     title = str(document.get("title") or "").strip()
     fetched = document.get("fetched_at")
     header = ["---", f"title: {_yaml_str(title)}"]
     if document.get("url"):
         header.append(f"source: {_yaml_str(document['url'])}")
     if isinstance(fetched, (int, float)) and fetched > 0:
-        header.append(f"date: {_dt.datetime.fromtimestamp(float(fetched), _dt.timezone.utc).date().isoformat()}")
+        header.append(f"date: {_dt.datetime.fromtimestamp(float(fetched), zone if zone is not None else _dt.timezone.utc).date().isoformat()}")
     if document.get("summary"):
         header.append(f"summary: {_yaml_str(document['summary'])}")
     header += [f"claire_document_id: {_yaml_str(document.get('id') or '')}", "---", ""]

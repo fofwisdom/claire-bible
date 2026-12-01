@@ -6,6 +6,7 @@ from collections.abc import Callable
 from pathlib import Path
 from threading import RLock
 from typing import Any, Protocol, runtime_checkable
+from zoneinfo import ZoneInfo
 
 __all__ = [
     "DocumentRendererPort",
@@ -35,8 +36,8 @@ class DocumentRendererPort(Protocol):
         """Render document markup into HTML."""
         ...
 
-    def document_markdown(self, document: dict[str, Any]) -> str:
-        """Export one document record as Markdown."""
+    def document_markdown(self, document: dict[str, Any], *, zone: ZoneInfo | None) -> str:
+        """Export one document record as Markdown. ``zone`` is the time zone of the account that asks for it; ``None`` gives UTC dates."""
         ...
 
     def transform_media_urls_in_html(self, html_content: str, viewer: Any | None = None, *, is_public: bool = True, account_id: int = 1, kb_id: int = 0, visibility_epoch: int = 1, roles: Any | None = None, token_signer: Callable[..., str] | None = None, expires_in: int = 3600) -> str:

@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from collections import deque
 from contextvars import ContextVar
-from datetime import datetime, timezone
 from pathlib import Path
 import sqlite3
 import time
@@ -16,6 +15,7 @@ from mcp.server.transport_security import TransportSecuritySettings
 from mcp.types import ToolAnnotations
 
 from ..core import ids
+from ..core.timefmt import parse_instant, utc_text
 from ..ontology.base import normalize_name
 from ..store import db as dbm
 from ..store.knowledge_base import KnowledgeBaseNotFound
@@ -139,7 +139,7 @@ _MCP_TOOL_SPECS: tuple[dict[str, Any], ...] = (
         "name": "doc_list",
         "domain": "doc",
         "title": "List Documents",
-        "description": "List newest visible documents with optional since timestamp and title or URL filter (maximum 100 items).",
+        "description": "List newest visible documents with an optional since time and title or URL filter (maximum 100 items). since is Unix seconds, a date (YYYY-MM-DD), or an RFC 3339 time; a value without an offset is UTC.",
         "read_only": True,
         "scope": "readonly",
         "annotations": _READ_ANNOTATIONS,
@@ -271,23 +271,17 @@ def _entity_brief(ent: Any) -> dict[str, Any]:
 
 
 def _iso_utc(ts: float | None) -> str | None:
-    """Convert Unix epoch seconds to an explicit UTC ISO8601 string."""
+    """The TR1 text of Unix seconds (``2026-11-30T13:04:33.215Z``), or ``None``."""
     if ts is None:
         return None
-    return datetime.fromtimestamp(ts, tz=timezone.utc).isoformat()
+    return utc_text(ts)
 
 
 def _parse_since(s: str | None) -> float | None:
-    """Parse YYYY-MM-DD or ISO8601 timestamp strings into UTC epoch seconds."""
+    """Unix seconds of a ``since`` value: Unix seconds, ``YYYY-MM-DD``, or RFC 3339. A value without an offset is UTC (TR7)."""
     if not s:
         return None
-    text = s.strip()
-    if text.endswith("Z"):
-        text = text[:-1] + "+00:00"
-    dt = datetime.fromisoformat(text)
-    if dt.tzinfo is None:
-        dt = dt.replace(tzinfo=timezone.utc)
-    return dt.timestamp()
+    return parse_instant(s)
 
 
 def entity_search_impl(
@@ -501,7 +495,7 @@ def doc_list_impl(
     try:
         since_ts = _parse_since(since)
     except ValueError:
-        return {"error": "since must be YYYY-MM-DD or ISO8601", "got": since}
+        return {"error": "since must be Unix seconds, YYYY-MM-DD, or RFC 3339 (a value without an offset is UTC)", "got": since}
     items = documents_list(conn, limit=limit, since=since_ts, query=query, kb_id=kb_id)
     total = dbm.documents_count(conn, since=since_ts, query=query, include_hidden=False, kb_id=kb_id)
     for d in items:
@@ -969,7 +963,7 @@ def build_mcp_app(s: Any, theme_mgr: Any = None, *, theme_manager: Any = None, s
         query: str | None = None,
         kb: str | int | None = None,
     ) -> dict[str, Any]:
-        """List newest visible documents with optional since timestamp and title or URL filter (maximum 100 items)."""
+        """List newest visible documents with an optional since time and title or URL filter (maximum 100 items). since is Unix seconds, a date (YYYY-MM-DD), or an RFC 3339 time; a value without an offset is UTC."""
         tid, err = _resolve_read_kb(kb)
         if err is not None:
             return err

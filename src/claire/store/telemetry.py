@@ -9,9 +9,10 @@ import json
 import logging
 import sqlite3
 import time
-from datetime import datetime
 from pathlib import Path
 from typing import Any
+
+from ..core.timefmt import parse_instant
 
 logger = logging.getLogger(__name__)
 
@@ -292,7 +293,7 @@ def query_telemetry(
     provider: str | None = None,
     since: float | str | None = None,
 ) -> list[dict[str, Any]]:
-    """격리된 telemetry.db에서 최근 텔레메트리 레코드 조회."""
+    """격리된 telemetry.db에서 최근 텔레메트리 레코드 조회. ``since`` is Unix seconds or an RFC 3339 text; a text without an offset is UTC (TR7), and a text that is not a time raises ``ValueError``."""
     db_path = get_telemetry_db_path(data_dir)
     if not db_path.is_file():
         return []
@@ -311,17 +312,8 @@ def query_telemetry(
         conditions.append("provider = ?")
         params.append(provider)
     if since is not None:
-        try:
-            val = float(since)
-        except (ValueError, TypeError):
-            # ISO format
-            try:
-                from datetime import datetime
-                val = datetime.fromisoformat(str(since)).timestamp()
-            except Exception:
-                val = time.time()
         conditions.append("timestamp >= ?")
-        params.append(val)
+        params.append(parse_instant(since))
 
     where_clause = f"WHERE {' AND '.join(conditions)}" if conditions else ""
     query = f"SELECT * FROM provider_telemetry {where_clause} ORDER BY id DESC LIMIT ?"
@@ -361,16 +353,8 @@ def telemetry_summary_stats(
     where = ""
     params: list[Any] = []
     if since is not None:
-        try:
-            val = float(since)
-        except (ValueError, TypeError):
-            try:
-                from datetime import datetime
-                val = datetime.fromisoformat(str(since)).timestamp()
-            except Exception:
-                val = time.time()
         where = "WHERE timestamp >= ?"
-        params.append(val)
+        params.append(parse_instant(since))
 
     try:
         conn = connect_telemetry(db_path)
@@ -486,16 +470,8 @@ def query_mcp_telemetry(
     params: list[Any] = []
 
     if since is not None:
-        if isinstance(since, (int, float)):
-            conditions.append("timestamp >= ?")
-            params.append(float(since))
-        else:
-            try:
-                dt = datetime.fromisoformat(str(since).replace("Z", "+00:00"))
-                conditions.append("timestamp >= ?")
-                params.append(dt.timestamp())
-            except Exception:
-                pass
+        conditions.append("timestamp >= ?")
+        params.append(parse_instant(since))
 
     if client_id:
         conditions.append("client_id = ?")
@@ -596,16 +572,8 @@ def mcp_summary_stats(
     conditions = []
     params: list[Any] = []
     if since is not None:
-        if isinstance(since, (int, float)):
-            conditions.append("timestamp >= ?")
-            params.append(float(since))
-        else:
-            try:
-                dt = datetime.fromisoformat(str(since).replace("Z", "+00:00"))
-                conditions.append("timestamp >= ?")
-                params.append(dt.timestamp())
-            except Exception:
-                pass
+        conditions.append("timestamp >= ?")
+        params.append(parse_instant(since))
 
     where = ("WHERE " + " AND ".join(conditions)) if conditions else ""
 
