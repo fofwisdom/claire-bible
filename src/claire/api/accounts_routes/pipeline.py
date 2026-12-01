@@ -1,6 +1,6 @@
 """The page ``/support/pipeline`` and the shared Gemini Neon pipeline data serializer (``/about`` + ``/support/pipeline``).
 
-Each account sees the AI of its own jobs (``accounts.provider_view.describe_account_providers``). The administrator sees the AI of the server jobs (``describe_server_providers``), the Jev shadow evaluation, the pair review pre-label model, the model lineage of recent documents of all accounts, and the removed fallbacks. Public ``/about`` sees generic slot labels only. A member or public page has no document title of another account, no ``/admin/`` link, no ``jev-latest``, no ``records`` tab, and no ``gemini-decision-1`` row.
+Each account sees the AI of its own jobs (``accounts.provider_view.describe_account_providers``). The administrator sees the AI of the server jobs (``describe_server_providers``), the Jev shadow evaluation, the pair review pre-label model, the alias correction sweep model, the model lineage of recent documents of all accounts, and the removed fallbacks. Public ``/about`` sees generic slot labels only. A member or public page has no document title of another account, no ``/admin/`` link, no ``jev-latest``, no ``records`` tab, and no ``gemini-decision-1`` row.
 """
 
 from __future__ import annotations
@@ -286,7 +286,10 @@ def _fixed_card(view: dict[str, Any], *, admin_viewer: bool) -> str:
         (_k("fixed.byok_model"), _code(_BYOK_VERIFY_MODEL) + " · " + escape(_k("fixed.byok_model_value"))),
     ]
     if admin_viewer:
+        from ...extract.alias_correction_engine import MODEL as ALIAS_CORRECTION_MODEL
+
         rows.append((_k("fixed.pair_prelabel"), _code("gemini-decision-1") + " · " + escape(_k("fixed.pair_prelabel_value"))))
+        rows.append((_k("fixed.alias_sweep"), _code(ALIAS_CORRECTION_MODEL) + " · " + escape(_k("fixed.alias_sweep_value"))))
         rows.append((_k("fixed.jev_input"), escape(_k("fixed.jev_input_value"))))
     body = console_table([_k("col.item"), _k("col.value")], "".join(f"<tr><td>{escape(label)}</td><td>{value}</td></tr>" for label, value in rows), tbody_id="pipeline-fixed-rows", aria_label=_k("fixed.title"))
     return console_card(escape(_k("fixed.title")), body, id="pipeline-fixed", icon="lock", hint_html=escape(_k("fixed.hint")), split=False)

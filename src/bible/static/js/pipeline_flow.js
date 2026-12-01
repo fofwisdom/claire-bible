@@ -140,7 +140,7 @@
         apiAction: tr("pipeline.neon.beat4.api", "Gate 1(정규화·별칭·3자↑ 약어) 적중 시 임베딩을 건너뜁니다. 미스 시 3072d 코사인+FTS5로 후보를 찾고, Gate 2(버전 v1↔v2·2글자 대문자·타입) 불변식 검사 후 Gate 3(≥0.93 자동 병합) 또는 Gate 4(0.72~0.93 entity_judge 최대 3회)를 거쳐 횡단 관계(relation_judge)와 히트맵을 기록합니다."),
         clientAction: tr("pipeline.neon.beat4.client", "extract_submit은 DB 쓰기 전에 선계산한 3072d 임베딩으로 Gate 1(규칙), Gate 2(하드 불변식), Gate 3(≥0.93 자동 병합), Gate 5(신규 생성)까지만 실행합니다. Gate 4 LLM 판정, 히트맵, 횡단 relation_judge, Jev 그림자 평가는 실행하지 않습니다."),
         output: tr("pipeline.neon.beat4.output", "병합 또는 신규 entity_id · 검증된 relations 엣지 · resolution_log"),
-        failClosed: tr("pipeline.neon.beat4.fail", "자기 루프 관계(A→A)와 도메인/범위 불일치(예: authored_by → Person|Org 외) 엣지는 적재 전에 차단됩니다. 서버/에이전트 모두 임계값 미만 저신뢰 병합을 허용하지 않습니다."),
+        failClosed: tr("pipeline.neon.beat4.fail", "자기 루프 관계(A→A)와 도메인/범위 불일치(예: authored_by → Person|Org 외) 엣지는 적재 전에 차단됩니다. 서버/에이전트 모두 임계값 미만 저신뢰 병합을 허용하지 않고, 별칭 제외가 있는 별칭과 같은 KB 다른 엔티티의 이름인 별칭을 더하지 않습니다."),
         accSummary: tr("pipeline.neon.beat4.acc_title", "세부 참조: 엔티티 해소 5관문 임계값 · 온톨로지 도메인 검증"),
         accLines: [
           tr("pipeline.neon.beat4.acc_1", "고정 임계값: sim_tier_auto_merge = 0.93, sim_tier_borderline = 0.72, MAX_JUDGE = 3, relational_candidates ≥ 0.70."),
@@ -156,8 +156,8 @@
         kindLabel: tr("pipeline.neon.kind.commit", "원자 트랜잭션 + 격리 후속"),
         pillText: tr("pipeline.neon.beat5.pill", "claire.db · Silvercord"),
         input: tr("pipeline.neon.beat5.input", "문서 본문, 정리본 HTML, 해소된 엔티티/관계, 단계별 model_lineage"),
-        apiAction: tr("pipeline.neon.beat5.api", "정본 SQLite(claire.db, kb_id 격리)에 FTS5 전문 검색 색인(언어별 형태소 지원)·3072d 벡터·model_lineage를 저장하고 /silvercord/{token} 열람 경로를 엽니다. 신규 1차 적재이고 개인 KB(CT10)면 백그라운드 classify_watch·expand-loop(깊이 1, expand_max=0)가 이어집니다."),
-        clientAction: tr("pipeline.neon.beat5.client", "_AtomicConnection 단일 트랜잭션으로 origin=agent_client 상태를 동기 커밋하고 /silvercord/{token}과 정본 색인을 즉시 완성합니다. classify_watch와 expand-loop 자동 확장은 실행하지 않습니다."),
+        apiAction: tr("pipeline.neon.beat5.api", "정본 SQLite(claire.db, kb_id 격리)에 FTS5 전문 검색 색인(언어별 형태소 지원)·3072d 벡터·model_lineage를 저장하고 /silvercord/{token} 열람 경로를 엽니다. 신규 1차 적재이고 개인 KB(CT10)면 백그라운드 classify_watch·expand-loop(깊이 1, expand_max=0)가 이어집니다. 커밋 뒤 의심 별칭은 교정 건으로 기록되고(모델 호출 없음), 서버의 일괄 점검이 나중에 확인합니다."),
+        clientAction: tr("pipeline.neon.beat5.client", "_AtomicConnection 단일 트랜잭션으로 origin=agent_client 상태를 동기 커밋하고 /silvercord/{token}과 정본 색인을 즉시 완성합니다. classify_watch와 expand-loop 자동 확장은 실행하지 않습니다. 의심 별칭은 API 모드와 같이 커밋 뒤 교정 건으로 기록됩니다."),
         output: tr("pipeline.neon.beat5.output", "검색·그래프 UI·/silvercord/{token}·MCP·ActivityPub 발행 가능 정본"),
         failClosed: tr("pipeline.neon.beat5.fail", "원문(raw_text)과 출처 메타는 절대 덮어쓰지 않는 불변 원칙(A1)을 지키며 텔레메트리는 정본 DB와 물리 분리(A4)됩니다. 공유 KB는 소유 계정 과금 방지를 위해 expand·refresh·recover 루프가 돌지 않습니다(CT10)."),
         accSummary: tr("pipeline.neon.beat5.acc_title", "세부 참조: 개인 KB 3종 루프(CT10) · 재처리 안전장치(before_store)"),
@@ -342,7 +342,7 @@
         var scoreStr = st.gateScore.toFixed(2);
         if (st.gateExact) {
           gHit = 1;
-          gDesc = tr("pipeline.neon.gate_desc.1", "Gate 1 통과: 정규화/별칭/약어 일치로 임베딩과 LLM 판정 없이 즉시 병합합니다.");
+          gDesc = tr("pipeline.neon.gate_desc.1", "Gate 1 통과: 정규화/별칭/약어 일치로 임베딩과 LLM 판정 없이 즉시 병합합니다. 별칭 제외가 있는 별칭이나, 다른 엔티티의 이름인 새 엔티티의 별칭으로는 일치하지 않습니다.");
         } else if (st.gateConflict) {
           gHit = 2;
           gDesc = tr("pipeline.neon.gate_desc.2", "Gate 2 차단: 버전 번호 충돌(예: v1 ↔ v2)로 후보에서 제거되어 신규 엔티티로 분리됩니다.");

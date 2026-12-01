@@ -8085,7 +8085,7 @@ def purge_document_cascade(
 
     # 5. 지식그래프 참조 무결성 수복
     if heal and progress_callback:
-        progress_callback("지식그래프 참조 무결성 수복 및 FTS 재구축 중...")
+        progress_callback("지식그래프 끊긴 참조 정리 및 FTS 재구축 중...")
 
     stats["graph_healed"] = heal_graph(conn, progress_callback=progress_callback, kb_id=kb_id) if heal else None
 

@@ -163,7 +163,7 @@ def cmd_doctor(args) -> int:
     try:
         do_heal = getattr(args, "heal", False) or getattr(args, "apply", False)
         if do_heal:
-            print("claire doctor: [Auto-Heal] Repair of the knowledge graph starts...", flush=True)
+            print("claire doctor: Broken reference cleanup of the knowledge graph starts...", flush=True)
             healed = dbm.heal_graph(conn, progress_callback=lambda msg: print(f"  {msg}", flush=True))
             print("=" * 50)
             print(f"• Dangling relations removed      : {healed['dangling_relations_removed']}")
@@ -173,7 +173,7 @@ def cmd_doctor(args) -> int:
             print(f"• Orphan embeddings removed       : {healed['orphan_embeddings_removed']}")
             print(f"• FTS index rebuilt               : {healed['fts_reindexed']}")
             print("=" * 50)
-            print("doctor: Repair is complete (Graph is fully healed!)")
+            print("doctor: Broken reference cleanup is complete.")
             return 0
 
         report = dbm.diagnose_graph(conn)
@@ -233,7 +233,7 @@ def cmd_doctor(args) -> int:
             return 0
         else:
             print("[!] Claire found integrity problems in the graph.")
-            print("    To repair them automatically, run this command:")
+            print("    To clean up the broken references, run this command:")
             print("    claire doctor --heal (or claire doctor --apply)")
             return 0
     finally:
@@ -487,7 +487,7 @@ def cmd_audit(args) -> int:
         # 1. 지식그래프 무결성 검사 및 자동 수복
         if check in ("graph", "integrity"):
             if do_heal:
-                print("claire audit: [Auto-Heal] Repair of the knowledge graph starts...", flush=True)
+                print("claire audit: Broken reference cleanup of the knowledge graph starts...", flush=True)
                 healed = dbm.heal_graph(conn, progress_callback=lambda msg: print(f"  {msg}", flush=True))
                 if getattr(args, "json", False):
                     print(json.dumps({"status": "healed", "details": healed}, ensure_ascii=False, indent=2))
@@ -500,7 +500,7 @@ def cmd_audit(args) -> int:
                 print(f"• Orphan embeddings removed       : {healed['orphan_embeddings_removed']}")
                 print(f"• FTS index rebuilt               : {healed['fts_reindexed']}")
                 print("=" * 50)
-                print("audit: Repair is complete (Graph is fully healed!)")
+                print("audit: Broken reference cleanup is complete.")
                 return 0
 
             report = dbm.diagnose_graph(conn)
@@ -523,7 +523,7 @@ def cmd_audit(args) -> int:
                 print("audit: OK (the knowledge graph has no integrity problem)")
                 return 0
             else:
-                print("[!] Claire found integrity problems in the graph. The option --heal repairs them.")
+                print("[!] Claire found integrity problems in the graph. The option --heal cleans up the broken references.")
                 return 1
 
         # 2. 오염 잔재 및 툼스톤 감사
@@ -574,7 +574,7 @@ def cmd_audit(args) -> int:
 
             print("claire audit: [all] Full audit of the knowledge graph and the system")
             print("=" * 60)
-            print(f"• Knowledge graph integrity: {'[✓] correct' if graph_rep['is_healthy'] else '[!] defects found (--check graph --heal repairs them)'}")
+            print(f"• Knowledge graph integrity: {'[✓] correct' if graph_rep['is_healthy'] else '[!] defects found (--check graph --heal cleans them up)'}")
             print(f"• Pollution and tombstones: {'[✓] clean' if resid_rep['clean'] else '[!] pollution residue found'}")
             print(f"• Tombstones              : {resid_rep['purged_tombstones_count']}")
             print(f"• Documents / entities    : {graph_rep['total_documents']} / {graph_rep['total_entities']}")
@@ -5785,7 +5785,7 @@ def build_parser() -> argparse.ArgumentParser:
             "Quick Reference:\n"
             "  claire ingest <url|text|file>      # Ingest document and extract knowledge graph\n"
             "  claire search <query>              # Hybrid search (BM25 + vectors + LLM summary)\n"
-            "  claire doctor --heal               # Diagnose and repair knowledge graph integrity\n"
+            "  claire doctor --heal               # Diagnose the graph and clean up broken references\n"
             "  claire health                      # Check system health status (JSON)\n"
             "  claire reprocess <target> --apply  # Reprocess summary, detail, graph, and format\n"
             "  claire queue status                # Inspect asynchronous processing queues\n"
@@ -5810,15 +5810,15 @@ def build_parser() -> argparse.ArgumentParser:
 
     doc_p = sub.add_parser(
         "doctor",
-        help="diagnose and auto-repair knowledge graph and database integrity",
-        description="Diagnose knowledge graph and DB integrity issues, with one-click auto-healing.",
+        help="diagnose knowledge graph and database integrity, and clean up broken references",
+        description="Diagnose knowledge graph and DB integrity issues. The option --heal does the broken reference cleanup.",
     )
     doc_p.add_argument(
         "--heal",
         "--apply",
         action="store_true",
         dest="heal",
-        help="auto-repair detected graph integrity issues (dangling relations, orphan entities, FTS sync)",
+        help="clean up the broken references that the diagnosis found (dangling relations, orphan entities, FTS sync)",
     )
     doc_p.add_argument(
         "--yes",
@@ -6758,7 +6758,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     pau = sub.add_parser(
         "audit",
-        help="comprehensive system audit: inspect knowledge graph integrity, residuals, and tombstones (auto-heal with --heal)",
+        help="comprehensive system audit: inspect knowledge graph integrity, residuals, and tombstones (broken reference cleanup with --heal)",
         description="Comprehensive audit of knowledge graph integrity, residual database records, disk files, and tombstones.",
     )
     pau.add_argument("target", nargs="?", default=None, help="search keyword, URL, share token, or ID to audit")
@@ -6769,7 +6769,7 @@ def build_parser() -> argparse.ArgumentParser:
         default="all",
         help="scope of audit: all (full system), graph (knowledge graph integrity), residuals (tombstones and disk storage), integrity, tombstone (default: all)",
     )
-    pau.add_argument("--heal", "--apply", action="store_true", dest="heal", help="auto-heal detected issues (orphan relations, ghost entities, FTS desync)")
+    pau.add_argument("--heal", "--apply", action="store_true", dest="heal", help="clean up the broken references that the audit found (orphan relations, ghost entities, FTS desync)")
     pau.add_argument("-t", "--theme", default=None, help="target theme ID, sequence number, or label")
     pau.add_argument("--json", action="store_true", help="output audit report in JSON format")
     pau.set_defaults(func=cmd_audit)
