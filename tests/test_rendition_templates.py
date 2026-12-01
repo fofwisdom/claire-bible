@@ -25,8 +25,8 @@ CASES = [(None, False, 1), (IMAGES, False, 1), (None, True, 2), (IMAGES, True, 2
 
 def test_the_set_has_the_three_owner_templates_with_versions() -> None:
     assert RENDITION_TEMPLATE_IDS == ("standard", "concise", "academic")
-    assert [rendition_template(template_id).version for template_id in RENDITION_TEMPLATE_IDS] == ["standard-v2", "concise-v2", "academic-v2"]
-    assert "abbreviations" in FIXED_RULES
+    assert [rendition_template(template_id).version for template_id in RENDITION_TEMPLATE_IDS] == ["standard-v3", "concise-v3", "academic-v3"]
+    assert {"abbreviations", "no_summary"} <= FIXED_RULES
     for template_id in RENDITION_TEMPLATE_IDS:
         template = rendition_template(template_id)
         assert template.id == template_id

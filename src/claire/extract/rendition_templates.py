@@ -4,8 +4,8 @@ A rendition template is a fixed instruction set for the body prompt of a renditi
 
 Structure (owner question, 2026-11-25: "기본 원칙을 공통으로 수용하고 템플릿으로서의 각 특성을 적용"):
 
-- ``CORE_RULES`` (공통 원칙): the 15 rules of the current body prompt, in their order, word for word. The test checks that a template without changes builds the current prompt ``prompts.render_detail_instructions_adoc`` exactly.
-- ``FIXED_RULES``: the core rules that no template replaces (AsciiDoc only, written style, quote rules, emphasis, names, abbreviations, no invented text, truncated sections, no author line). A template can only add lines to them.
+- ``CORE_RULES`` (공통 원칙): the 16 rules of the body prompt, in their order. The test checks that a template without changes (``academic``) has all core rules.
+- ``FIXED_RULES``: the core rules that no template replaces (AsciiDoc only, written style, quote rules, emphasis, names, abbreviations, no invented text, truncated sections, no author line, no summary). A template can only add lines to them.
 - ``TRAITS`` (특성): rule texts that more than one template uses instead of a core rule (no tables of the source, representative formulas only).
 - Each template has its scope sentence and its changes: replaced slots, added lines, omitted slots, inserted rules. The rules get their numbers when the template builds its instructions.
 
@@ -28,7 +28,7 @@ from .prompts import images_block_adoc
 
 RULES_HEADER = '작성 규칙(AsciiDoc 실용 가이드라인 및 단일 포맷 순수성 준수):\n'
 
-SLOT_ORDER: tuple[str, ...] = ('asciidoc', 'style', 'structure', 'quotes', 'code', 'notes', 'tables', 'emphasis', 'names', 'abbreviations', 'formulas', 'anchors', 'faithful', 'truncation', 'author_line')
+SLOT_ORDER: tuple[str, ...] = ('asciidoc', 'style', 'structure', 'quotes', 'code', 'notes', 'tables', 'emphasis', 'names', 'abbreviations', 'formulas', 'anchors', 'faithful', 'truncation', 'author_line', 'no_summary')
 
 # 공통 원칙: the rules of the current body prompt, word for word. "<<FIRST_SECTION>>" is the first section after the title.
 CORE_RULES: Mapping[str, str] = MappingProxyType({
@@ -47,9 +47,10 @@ CORE_RULES: Mapping[str, str] = MappingProxyType({
     'faithful': '[★ 원문 엄격 비례 및 환각/추측 절대 금지]\n    - 원문에 직접적으로 언급되지 않은 사실, 가상의 기술 스택/방법론, 임의의 수치나 결과, 근거 없는 배경 맥락은 절대 지어내지 마라.\n    - 원문 내용이 짧거나 제한적인 경우 억지로 분량을 부풀리지 말고 실제 기술된 사실에 엄격히 비례하여 충실하게 서술하라.',
     'truncation': '절단 섹션 상세 작성 배제(적재 정책): 원문을 절단하여 적재 및 상세 작성 시, 절단되어 내용이 유실된 섹션은 상세를 작성하지 않는다. 본문 중간이나 말미에서 텍스트가 끊겨 온전히 이어지지 않는 불완전한 섹션(잘린 문단, 미완성 소제목·조항 등)은 억지로 추론하거나 불완전하게 작성하지 말고 완전히 제외(생략)하며, 온전하게 보존된 섹션까지만 상세를 작성하라.',
     'author_line': '[★ 중요: 문서 레벨 서지 정보 및 저자 라인 표기 절대 금지]\n   - 문서 제목(`= 제목`) 바로 아래 행에 저자, 발표자, 소속 기관, 발행처, 유튜브 채널명 등의 부제/저자 라인을 일체 작성하지 마라.\n   - `= 제목` 직후에는 곧바로 <<FIRST_SECTION>>으로 시작하라.\n   - 저자·소속 정보는 온톨로지 지식 그래프의 영역이며 문서 본문에 기재하지 않는다.',
+    'no_summary': '요약 작성 배제(초록 중복 금지): 문서에는 초록이 따로 있으므로 본문에 요약을 쓰지 않는다. `== 요약`, `== 핵심 요약`, `== 한 줄 요약`, `== TL;DR` 같은 요약 섹션, 요약용 `[NOTE]`·`[TIP]` 블록, 문서 끝에서 전체 내용을 다시 정리하는 맺음 요약 문단을 작성하지 마라.',
 })
 
-FIXED_RULES: frozenset[str] = frozenset({"asciidoc", "style", "quotes", "emphasis", "names", "abbreviations", "faithful", "truncation", "author_line"})
+FIXED_RULES: frozenset[str] = frozenset({"asciidoc", "style", "quotes", "emphasis", "names", "abbreviations", "faithful", "truncation", "author_line", "no_summary"})
 
 DEFAULT_FIRST_SECTION = '목차/문서 속성(`:toc:`) 또는 본문 섹션(`== 개요`)'
 
@@ -163,13 +164,13 @@ class RenditionTemplate:
 RENDITION_TEMPLATES: dict[str, RenditionTemplate] = {
     "standard": RenditionTemplate(
         id="standard",
-        version="standard-v2",
+        version="standard-v3",
         intro=_standard_intro,
         replace={"tables": TRAITS["no_source_tables"], "formulas": TRAITS["representative_formulas"]},
     ),
     "concise": RenditionTemplate(
         id="concise",
-        version="concise-v2",
+        version="concise-v3",
         intro=_concise_intro,
         replace={
             "structure": '간결 구성: 아래 순서의 섹션으로 구성하라. 원문에 해당 내용이 없는 섹션은 만들지 마라. 하위 섹션은 `=== `까지만 쓴다. 단락은 빈 줄로 구분한다.\n   - `== 핵심`: 원문의 결론과 가장 중요한 주장 3~5개를 `* ` 불릿으로 쓴다. 불릿 하나는 한 문장이다.\n   - `== 내용`: 핵심 주장을 뒷받침하는 근거·방법·작동 원리를 짧은 문단 또는 `* ` 불릿으로 쓴다.\n   - `== 결과와 수치`: 실험 결과, 벤치마크, 비교 수치가 원문에 있을 때만 쓴다.\n   - `== 한계`: 원문이 스스로 밝힌 한계·전제·미해결 문제가 있을 때만 쓴다.',
@@ -187,7 +188,7 @@ RENDITION_TEMPLATES: dict[str, RenditionTemplate] = {
         first_section="본문 섹션(`== 핵심`)",
         image_hint="\n[간결 정리본의 그림 규칙] 아래 후보 중 내용 이해에 꼭 필요한 그림을 최대 두 개까지만 넣는다.\n",
     ),
-    "academic": RenditionTemplate(id="academic", version="academic-v2", intro=_standard_intro),
+    "academic": RenditionTemplate(id="academic", version="academic-v3", intro=_standard_intro),
 }
 
 RENDITION_TEMPLATE_IDS: tuple[str, ...] = tuple(RENDITION_TEMPLATES)
