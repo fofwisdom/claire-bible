@@ -55,21 +55,17 @@ test.describe('post controls of the User Home timeline', () => {
   // A request that the service worker sends does not go through page.route().
   test.use({ serviceWorkers: 'block' });
 
-  test('an account of this server likes, boosts, bookmarks, and quotes a post by its address', async ({ page }) => {
+  test('an account of this server replies, likes, boosts, bookmarks, and quotes a post by its address', async ({ page }) => {
     const errors = watchErrors(page);
     await page.setViewportSize({ width: 1400, height: 900 });
-    const own = { item_id: null, favourited: false, boosted: false, starred: false, own: true };
-    const sent = await openHome(page, { actor: true, states: { [ORIGIN + '/ap/objects/33']: own } });
+    const sent = await openHome(page, { actor: true, states: {} });
     const bar = id => page.locator(`.api-bar[data-api-object="${ORIGIN}/ap/objects/${id}"]`);
     const button = (id, action) => bar(id).locator(`[data-api-action="${action}"]`);
     await expect.poll(() => sent.filter(entry => entry.path === '/posts/states').length).toBeGreaterThan(0);
     expect(sent.find(entry => entry.path === '/posts/states').body.objects).toEqual([31, 32, 33].map(id => ORIGIN + '/ap/objects/' + id));
 
-    // An own post has no favourite, boost, and quote. A post whose author permits no quote has no quote.
-    await expect(button(33, 'favourite')).toBeDisabled();
-    await expect(button(33, 'boost')).toBeDisabled();
-    await expect(button(33, 'quote')).toBeDisabled();
-    await expect(button(33, 'bookmark')).toBeEnabled();
+    // Each post has the five controls. A post whose author permits no quote has no quote.
+    for (const action of ['reply', 'boost', 'favourite', 'quote', 'bookmark']) await expect(button(33, action)).toBeEnabled();
     await expect(button(32, 'quote')).toBeDisabled();
     await expect(button(32, 'favourite')).toBeEnabled();
 
@@ -87,14 +83,20 @@ test.describe('post controls of the User Home timeline', () => {
     await expect(button(31, 'favourite')).toHaveAttribute('aria-pressed', 'false');
     await expect(button(31, 'favourite').locator('[data-api-count]')).toHaveText('2');
 
-    // Quote: the dialog of the module sends a note with the item as quote_of.
+    // Quote and reply: the dialog of the module sends a note with the item as quote_of or in_reply_to.
+    const dialog = page.locator('dialog.api-compose');
     await button(31, 'quote').click();
-    const dialog = page.locator('dialog.api-quote');
     await expect(dialog).toBeVisible();
     await dialog.locator('textarea').fill('Worth a read.');
     await dialog.locator('button[type="submit"]').click();
     await expect(dialog).toBeHidden();
     await expect(bar(31).locator('.api-msg')).not.toBeEmpty();
+    await button(31, 'reply').click();
+    await expect(dialog).toBeVisible();
+    await expect(dialog.locator('textarea')).toHaveValue('');
+    await dialog.locator('textarea').fill('I agree.');
+    await dialog.locator('button[type="submit"]').click();
+    await expect(dialog).toBeHidden();
 
     expect(sent.filter(entry => entry.path !== '/posts/states')).toEqual([
       { method: 'POST', path: '/posts/item', body: { object: ORIGIN + '/ap/objects/31' } },
@@ -103,29 +105,61 @@ test.describe('post controls of the User Home timeline', () => {
       { method: 'PATCH', path: '/timeline/731', body: { starred: true } },
       { method: 'DELETE', path: '/timeline/731/favourite' },
       { method: 'POST', path: '/notes', body: { content: 'Worth a read.', quote_of: '731' } },
+      { method: 'POST', path: '/notes', body: { content: 'I agree.', in_reply_to: '731' } },
     ]);
     expect(errors).toEqual([]);
   });
 
-  test('a visitor without an account gets the dialog of the remote interaction and no bookmark', async ({ page }) => {
+  test('a visitor without an account gets the Activity Intents of the home server (FEP-3b86) and no bookmark', async ({ page }) => {
     const errors = watchErrors(page);
     await page.setViewportSize({ width: 1400, height: 900 });
+    const asked = [];
+    const prefix = 'https://social.example.org';
+    await page.route('**/api/federation/intents?**', route => {
+      const account = new URL(route.request().url()).searchParams.get('account');
+      asked.push(account);
+      if (account.includes('none')) return route.fulfill(json({ error: 'account_not_found' }, 404));
+      return route.fulfill(json({ account, host: 'social.example.org', intents: { Like: prefix + '/intents/like?id={object}&done={on-success}', Create: prefix + '/share{?inReplyTo,content}', Object: prefix + '/open?uri={object}' }, subscribe: prefix + '/authorize_interaction?uri={uri}' }));
+    });
     const sent = await openHome(page, null);
-    const bar = page.locator(`.api-bar[data-api-object="${ORIGIN}/ap/objects/31"]`);
+    const object = ORIGIN + '/ap/objects/31';
+    const encoded = encodeURIComponent(object);
+    const bar = page.locator(`.api-bar[data-api-object="${object}"]`);
     await expect(bar.locator('[data-api-action="bookmark"]')).toBeHidden();
-    await bar.locator('[data-api-action="boost"]').click();
-    const dialog = page.locator('dialog.api-remote');
-    await expect(dialog).toBeVisible();
-    await expect(dialog.locator('.api-address')).toHaveText(ORIGIN + '/ap/objects/31');
-    const open = dialog.locator('button[type="submit"]');
-    await expect(open).toBeDisabled();
-    await dialog.locator('input[name="domain"]').fill('https://mastodon.example/home');
-    await expect(open).toBeEnabled();
     // The test records the address in place of a new window: the server of the visitor does not exist.
-    await page.evaluate(() => { window.open = (url) => { window.__opened = url; return null; }; });
-    await open.click();
-    expect(await page.evaluate(() => window.__opened)).toBe('https://mastodon.example/authorize_interaction?uri=' + encodeURIComponent(ORIGIN + '/ap/objects/31'));
-    await expect(dialog).toBeHidden();
+    await page.evaluate(() => { window.__opened = []; window.open = (url) => { window.__opened.push(url); return null; }; });
+    const dialog = page.locator('dialog.api-remote');
+    const open = dialog.locator('button[type="submit"]');
+    const act = async (action, account) => {
+      await bar.locator(`[data-api-action="${action}"]`).click();
+      await expect(dialog).toBeVisible();
+      await expect(dialog.locator('.api-address')).toHaveText(object);
+      if (account !== undefined) await dialog.locator('input[name="account"]').fill(account);
+      await open.click();
+      await expect(dialog).toBeHidden();
+    };
+
+    await bar.locator('[data-api-action="favourite"]').click();
+    await expect(open).toBeDisabled();
+    await dialog.locator('button', { hasText: /닫기|Close/ }).click();
+    // The like has its intent. The boost has none on this server: the Object intent opens the post. The reply is Create with inReplyTo. The quote opens the post.
+    await act('favourite', '@ben@social.example.org');
+    // The dialog keeps the ID of the visitor.
+    await act('boost');
+    await act('reply');
+    await act('quote');
+    // An ID without a WebFinger document, and a domain only: the fixed path of the server.
+    await act('boost', '@none@other.example.org');
+    await act('boost', 'https://mastodon.example.org/home');
+    expect(await page.evaluate(() => window.__opened)).toEqual([
+      `${prefix}/intents/like?id=${encoded}&done=${encodeURIComponent('(close)')}`,
+      `${prefix}/open?uri=${encoded}`,
+      `${prefix}/share?inReplyTo=${encoded}`,
+      `${prefix}/open?uri=${encoded}`,
+      `https://other.example.org/authorize_interaction?uri=${encoded}`,
+      `https://mastodon.example.org/authorize_interaction?uri=${encoded}`,
+    ]);
+    expect(asked).toEqual(['@ben@social.example.org', '@ben@social.example.org', '@ben@social.example.org', '@ben@social.example.org', '@none@other.example.org']);
     // No request of an account goes out for a visitor: the answer of the home tells that the viewer has no account.
     expect(sent).toEqual([]);
     expect(errors).toEqual([]);

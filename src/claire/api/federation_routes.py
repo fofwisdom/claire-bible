@@ -1004,9 +1004,6 @@ def federation_internal_routes(settings: Any, *, now: Callable[[], float] = time
                 owner = None
             if not _is_actor(owner) or theme is None or not theme["is_public"] or document is None or document["hidden"]:
                 return missing
-            assert owner is not None
-            if kind == "like" and event.actor.iri == f"{origin}/ap/actors/{owner.public_id}":
-                return InboxEventResponse(decision="ignored", reply=None, reason=None)
         client = client_db.connect_client_existing(client_db.client_db_path(settings.db_file))
         try:
             if undo:
@@ -1025,13 +1022,6 @@ def federation_internal_routes(settings: Any, *, now: Callable[[], float] = time
             note = notes_store.get_note(client, public_id)
             if note is None or (not undo and (note.deleted_at is not None or note.account_id not in _actor_account_ids(store))):
                 return InboxEventResponse(decision="ignored", reply=None, reason="no_object")
-            if kind == "like" and not undo:
-                try:
-                    owner = store.get(note.account_id)
-                except accounts_store.AccountNotFound:
-                    owner = None
-                if owner is not None and event.actor.iri == f"{origin}/ap/actors/{owner.public_id}":
-                    return InboxEventResponse(decision="ignored", reply=None, reason=None)
             if undo:
                 client_store.remove_object_reaction(client, object_public_id=public_id, kind=kind, actor_iri=event.actor.iri)
             else:

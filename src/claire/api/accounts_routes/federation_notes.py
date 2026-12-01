@@ -246,9 +246,6 @@ def routes(ctx: AccountsContext) -> list[Route]:
                 if quoted_id is not None and quoted is None:
                     raise _Refused(404, "item_not_found")
                 if quoted is not None:
-                    # A quote of an own note needs no request to a remote server, and this unit has no local approval.
-                    if quoted.author_iri == f"{origin}/ap/actors/{account.public_id}":
-                        raise _Refused(409, "own_item")
                     if _blocked(conn, federation_store.iri_host(quoted.object_iri)) or _blocked(conn, federation_store.iri_host(quoted.author_iri)):
                         raise _Refused(400, "blocked_domain")
                 parent = None if parent_id is None else client_store.get_timeline_item(client, account_id, parent_id)
@@ -409,9 +406,6 @@ def routes(ctx: AccountsContext) -> list[Route]:
                     item = notes_store.item_flags(client, account_id, [item_id]).get(item_id)
                     if item is None:
                         raise _Refused(404, "item_not_found")
-                    # An own note has no favourite and no boost of its own account.
-                    if item["author_iri"] == f"{origin}/ap/actors/{account.public_id}":
-                        raise _Refused(409, "own_item")
                     if value and (_blocked(conn, federation_store.iri_host(item["object_iri"])) or _blocked(conn, federation_store.iri_host(item["author_iri"]))):
                         raise _Refused(400, "blocked_domain")
                     # Section 5.4 rule 4: the item records the state, and the task refers to the object. A repeated request changes nothing and makes no task.

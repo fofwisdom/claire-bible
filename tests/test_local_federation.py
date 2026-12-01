@@ -130,6 +130,21 @@ def test_e2e_two_accounts_of_one_server_follow_reply_like_boost_and_quote(tmp_pa
         assert quote.status_code == 201
         _run_tasks(a)
         assert rows("SELECT quote_state FROM federation_notes WHERE public_id=?", (int(quote.json()["note"]["id"]),)) == [("approved",)]
+
+        # 6. Alice likes, boosts, and quotes her own note: an own post has each interaction, through the same path (the loopback to her own inbox).
+        own_item = str(rows("SELECT id FROM federation_timeline_items WHERE account_id=? AND object_iri=?", (alice, note_iri))[0][0])
+        assert call(alice, "POST", f"/api/federation/timeline/{own_item}/favourite").json() == {"item_id": own_item, "favourited": True, "boosted": False}
+        assert call(alice, "POST", f"/api/federation/timeline/{own_item}/boost").json() == {"item_id": own_item, "favourited": True, "boosted": True}
+        own_quote = call(alice, "POST", "/api/federation/notes", {"content": "More on this", "quote_of": own_item})
+        assert own_quote.status_code == 201
+        _run_tasks(a)
+        assert sorted(rows("SELECT kind, actor_iri FROM federation_object_reactions WHERE object_public_id=?", (note_id,))) == [("announce", alice_actor), ("announce", erin_actor), ("like", alice_actor), ("like", erin_actor)]
+        assert rows("SELECT quote_state FROM federation_notes WHERE public_id=?", (int(own_quote.json()["note"]["id"]),)) == [("approved",)]
+        # The own note stays one item of the home stream of Alice, and the undo removes the reaction.
+        assert rows("SELECT COUNT(*) FROM federation_timeline_items WHERE account_id=? AND object_iri=?", (alice, note_iri)) == [(1,)]
+        assert call(alice, "DELETE", f"/api/federation/timeline/{own_item}/favourite").json()["favourited"] is False
+        _run_tasks(a)
+        assert sorted(rows("SELECT kind, actor_iri FROM federation_object_reactions WHERE object_public_id=?", (note_id,))) == [("announce", alice_actor), ("announce", erin_actor), ("like", erin_actor)]
     except BaseException:
         print("A:", a.stop()[-4000:])
         raise

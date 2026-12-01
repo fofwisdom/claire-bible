@@ -254,6 +254,8 @@ def test_route_policy_is_exact_method_path_matrix_with_explicit_head():
         "/ns/v1",
         "/ns/v2",
         "/sitemap.xml",
+        # Activity Intents of the home server of a visitor (FEP-3b86)
+        "/api/federation/intents",
         "/favicon.ico",
         "/favicon.svg",
         "/apple-touch-icon.png",

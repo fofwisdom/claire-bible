@@ -70,7 +70,7 @@ def test_visitor_interacts_with_posts_of_the_user_home(tmp_path: Path) -> None:
             answer = tc.post("/api/federation/posts/item", headers=headers, json={"object": address})
             assert answer.status_code == 200
             body = answer.json()
-            assert body == {"item_id": body["item_id"], "favourited": False, "boosted": False, "starred": False, "own": False}
+            assert body == {"item_id": body["item_id"], "favourited": False, "boosted": False, "starred": False}
             # A second request gives the same item.
             assert tc.post("/api/federation/posts/item", headers=headers, json={"object": address}).json()["item_id"] == body["item_id"]
             made[address] = body["item_id"]
@@ -88,8 +88,8 @@ def test_visitor_interacts_with_posts_of_the_user_home(tmp_path: Path) -> None:
         assert _tasks(settings, ADMIN_ID) == [("like", note["object_url"]), ("announce", article["object_url"]), ("quote_request", article["object_url"])]
 
         states = tc.post("/api/federation/posts/states", headers=headers, json={"objects": addresses}).json()["states"]
-        assert states[note["object_url"]] == {"item_id": made[note["object_url"]], "favourited": True, "boosted": False, "starred": True, "own": False}
-        assert states[article["object_url"]] == {"item_id": made[article["object_url"]], "favourited": False, "boosted": True, "starred": False, "own": False}
+        assert states[note["object_url"]] == {"item_id": made[note["object_url"]], "favourited": True, "boosted": False, "starred": True}
+        assert states[article["object_url"]] == {"item_id": made[article["object_url"]], "favourited": False, "boosted": True, "starred": False}
 
         # The bookmark is in the starred stream of the account, and the new items are not in the home stream.
         stream = tc.get("/api/federation/timeline?limit=20", headers=headers).json()
@@ -108,7 +108,7 @@ def test_visitor_interacts_with_posts_of_the_user_home(tmp_path: Path) -> None:
 
 
 def test_own_posts_and_posts_that_are_not_public(tmp_path: Path) -> None:
-    """The author gets ``own`` for each own post, with a bookmark and without a favourite or a boost. A document of a private knowledge base is not a post for another account."""
+    """An own post has each interaction of each other post. A document of a private knowledge base is not a post for another account."""
     settings, member_id = _prepare(tmp_path, is_public=False)
     app = server.create_app(settings, SimpleNamespace(provider=SimpleNamespace(name="stub")))
     author = _headers(_session(settings, member_id))
@@ -125,16 +125,68 @@ def test_own_posts_and_posts_that_are_not_public(tmp_path: Path) -> None:
 
     with TestClient(app, base_url=PUBLIC_URL) as tc:
         note = next(item for item in _timeline(tc) if item["kind"] == "Note")
-        states = tc.post("/api/federation/posts/states", headers=author, json={"objects": [note["object_url"], article_address]}).json()
-        assert states["actor"] is True
-        assert states["states"] == {address: {"item_id": None, "favourited": False, "boosted": False, "starred": False, "own": True} for address in (note["object_url"], article_address)}
-
         item = tc.post("/api/federation/posts/item", headers=author, json={"object": note["object_url"]}).json()
-        assert item["own"] is True
-        refused = tc.post(f"/api/federation/timeline/{item['item_id']}/favourite", headers=author)
-        assert (refused.status_code, refused.json()) == (409, {"error": "own_item"})
+        assert item == {"item_id": item["item_id"], "favourited": False, "boosted": False, "starred": False}
+        assert tc.post(f"/api/federation/timeline/{item['item_id']}/favourite", headers=author).json() == {"item_id": item["item_id"], "favourited": True, "boosted": False}
+        assert tc.post(f"/api/federation/timeline/{item['item_id']}/boost", headers=author).json() == {"item_id": item["item_id"], "favourited": True, "boosted": True}
         assert tc.patch(f"/api/federation/timeline/{item['item_id']}", headers=author, json={"starred": True}).json()["item"]["starred"] is True
+        quoted = tc.post("/api/federation/notes", headers=author, json={"content": "More on this.", "quote_of": item["item_id"]})
+        assert quoted.status_code == 201 and quoted.json()["note"]["quote"] == {"iri": note["object_url"], "state": "pending"}
+        assert _tasks(settings, member_id) == [("like", note["object_url"]), ("announce", note["object_url"]), ("quote_request", note["object_url"])]
 
         # The personal knowledge base is private: its document is not a public post.
         assert tc.post("/api/federation/posts/item", headers=visitor, json={"object": article_address}).status_code == 404
         assert tc.post("/api/federation/posts/item", headers=visitor, json={"object": note["object_url"]}).status_code == 200
+
+
+def test_activity_intents_of_the_home_server_of_a_visitor(tmp_path: Path, monkeypatch: Any) -> None:
+    """The public route reads the WebFinger document of a Fediverse ID and gives only the templates that are safe to open (FEP-3b86 Section 6.3)."""
+    from claire.federation import activity_intents
+
+    prefix = activity_intents.INTENT_PREFIX
+    document = {
+        "subject": "acct:ben@social.example.org",
+        "links": [
+            {"rel": "self", "type": "application/activity+json", "href": "https://social.example.org/users/ben"},
+            {"rel": prefix + "Like", "template": "https://social.example.org/intents/like?id={object}", "extra": 1},
+            {"rel": prefix + "Like", "template": "https://other.example.org/second?id={object}"},
+            {"rel": prefix + "Create", "template": "https://social.example.org/share?inReplyTo={inReplyTo}"},
+            {"rel": prefix + "Announce", "template": "http://social.example.org/boost?id={object}"},
+            {"rel": prefix + "Object", "template": "https://10.1.2.3/open?uri={object}"},
+            {"rel": prefix + "Follow", "template": "https://{object}/follow"},
+            {"rel": prefix + "Block", "template": "https://social.example.org/block?id={object}"},
+            {"rel": activity_intents.SUBSCRIBE_REL, "template": "https://social.example.org/authorize_interaction?uri={uri}"},
+            {"rel": prefix + "Object"},
+            "not a link",
+        ],
+    }
+    asked: list[str] = []
+
+    def _fetch(url: str) -> bytes:
+        asked.append(url)
+        if "missing" in url:
+            raise activity_intents.IntentLookupError("account_not_found")
+        import json
+
+        return json.dumps(document).encode()
+
+    monkeypatch.setattr(activity_intents, "_fetch", _fetch)
+    activity_intents._cache.clear()
+    expected = {
+        "account": "@Ben@social.example.org", "host": "social.example.org",
+        "intents": {"Like": "https://social.example.org/intents/like?id={object}", "Create": "https://social.example.org/share?inReplyTo={inReplyTo}"},
+        "subscribe": "https://social.example.org/authorize_interaction?uri={uri}",
+    }
+    settings, _member_id = _prepare(tmp_path)
+    app = server.create_app(settings, SimpleNamespace(provider=SimpleNamespace(name="stub")))
+    with TestClient(app, base_url=PUBLIC_URL) as tc:
+        # No session is necessary, and a second request uses the answer in memory.
+        for _ in range(2):
+            answer = tc.get("/api/federation/intents", params={"account": "@Ben@Social.Example.org"})
+            assert (answer.status_code, answer.json()) == (200, expected)
+        assert asked == ["https://social.example.org/.well-known/webfinger?resource=acct%3ABen%40social.example.org"]
+        assert tc.get("/api/federation/intents", params={"account": "missing@social.example.org"}).json() == {"error": "account_not_found"}
+        for bad in ("social.example.org", "ben@localhost", "ben@127.0.0.1", "ben@social.example.org/path", ""):
+            refused = tc.get("/api/federation/intents", params={"account": bad})
+            assert (refused.status_code, refused.json()) == (400, {"error": "invalid_account"}), bad
+        assert tc.post("/api/federation/intents", headers={"Origin": PUBLIC_URL}, json={}).status_code in (404, 405)

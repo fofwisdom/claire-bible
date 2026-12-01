@@ -161,7 +161,7 @@ On a narrow screen an open drawer or sheet gets `role="dialog"` and `aria-modal=
 | Element | Content | Source |
 | :--- | :--- | :--- |
 | `#home-ap-profile` (personal User Home only) | ActivityPub handle, display name, bio `summary`, follower/following/post counts, owner Note compose/profile edit buttons or visitor Follow dialog | `GET /home-profile` |
-| `#home-ap-timeline` (personal User Home only) | Concise `Timeline` (`타임라인`) feed with `All`/`Note`/`Article` filters and cursor pagination. Each post has the controls like, boost, quote, and bookmark of `ClaireApInteractions` (`src/bible/static/js/ap_interactions.js`; [`FEDERATION.md`](FEDERATION.md) Section 28) | `GET /home-timeline`, `POST /api/federation/posts/states` |
+| `#home-ap-timeline` (personal User Home only) | Concise `Timeline` (`타임라인`) feed with `All`/`Note`/`Article` filters and cursor pagination. Each post has the controls reply, boost, like, quote, and bookmark of `ClaireApInteractions` (`src/bible/static/js/ap_interactions.js`; [`FEDERATION.md`](FEDERATION.md) Section 28) | `GET /home-timeline`, `POST /api/federation/posts/states` |
 | `#home-facts` | Theme label, documents, entities, relations, time of the last ingestion | `GET /stats`; `fetched_at` of the first document row |
 | `#home-flow` (owner only) | Three links to `/syndication?stage=` with `collect`, `ingest`, or `publish`, with counts | `GET /api/feeds`, `GET /api/federation/following?limit=1`, `GET /api/federation/status`, `GET /api/federation/timeline?limit=1`, `GET /stats`. A route that fails gives no count. |
 | `#home-recent` | First five visible documents: source type, title, time, entity count | Document list; the entity count is the number of graph nodes whose `sources` has the document |

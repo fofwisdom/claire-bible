@@ -1528,7 +1528,7 @@ All routes are for the owner of the account, in both server modes. A note, an ed
 | `POST` | `/api/federation/notes` | Body: `content` (plain text), and optional `in_reply_to` (the ID of an item of the timeline) or `in_reply_to_object` (the address of a published object of this server, since phase E7d, or of a note of an account of this server that is not deleted, since 2026-11-26; Section 4.7), `summary` (content warning), `sensitive`, `language`. 201 `{"note", "item_id"}`. Errors: 400 `empty_content`, `content_too_long` (with `limit`), `summary_too_long`, `too_many_mentions`, `too_many_tags`, `invalid_language`, `invalid_mention`, `blocked_domain`; 404 `item_not_found`. |
 | `PATCH` | `/api/federation/notes/{note_id}` | Body: one or more of `content`, `summary`, `sensitive`, `language`. 200 `{"note"}`. 404 `note_not_found`. |
 | `DELETE` | `/api/federation/notes/{note_id}` | 200 `{"deleted": true, "id"}`. The account does not have to be an actor. 404 `note_not_found`. |
-| `POST`, `DELETE` | `/api/federation/timeline/{item_id}/favourite` | 200 `{"item_id", "favourited", "boosted"}`. 404 `item_not_found`, 409 `own_item`, 400 `blocked_domain`. |
+| `POST`, `DELETE` | `/api/federation/timeline/{item_id}/favourite` | 200 `{"item_id", "favourited", "boosted"}`. 404 `item_not_found`, 400 `blocked_domain`. An own post has the favourite and the boost too (Section 28.2 rule 6). |
 | `POST`, `DELETE` | `/api/federation/timeline/{item_id}/boost` | The same answer. |
 
 - `note`: `id`, `url` (the object ID), `in_reply_to`, `content` (the plain text), `summary`, `sensitive`, `language`, `tags`, `mentions` (handles, or the actor IRI of a mention without a handle), `published_at`, `updated_at`, `edited_at`, `likes`, `announces`.
@@ -1576,7 +1576,7 @@ Internal API (contract 1.6, prefix `/internal/federation/v1`):
 2. The activity ID is `{actor}#likes/{n}` or `{actor}#announces/{n}`; `n` is the ID of the `like` or `announce` task. The `Undo` has `{...}/undo` and the same `n`: Claire finds the last `like` or `announce` task of the same account and object. A favourite after an undo is a new activity.
 3. `Like` goes to the author of the object only. `Announce` is public and goes to the followers and the author.
 4. An item that is gone, or an author or object on a blocked domain, makes the task `rejected` (`item_removed`, `blocked_domain`) before the handoff. When a `like` or `announce` task is `rejected` (also by the sidecar: `actor_not_found`), the item loses the value.
-5. An own note has no favourite and no boost of its own account (409 `own_item`).
+5. An own post has the favourite and the boost, as each other post (since 2026-12-01; the refusal 409 `own_item` was a decision of an agent, not of the owner, and does not exist now). The `Like` and the `Announce` go to the own inbox through the loopback (Section 2.1).
 
 ### 25.5 Counters of Own Notes (Section 6.6 Rules 1, 3, and 4)
 
@@ -1622,7 +1622,7 @@ All routes of the owner are in both server modes (`ROUTE_POLICY`). A request or 
 
 | Method | Path | Answer |
 | :--- | :--- | :--- |
-| `POST` | `/api/federation/notes` | Two more fields. `quote_of`: the ID of an item of the timeline that the note quotes. `quote_policy`: `public` (default), `followers`, `manual`, or `nobody`. New errors: 400 `invalid_quote_policy`; 409 `own_item` (a quote of an own note); 404 `item_not_found` and 400 `blocked_domain` also apply to `quote_of`. |
+| `POST` | `/api/federation/notes` | Two more fields. `quote_of`: the ID of an item of the timeline that the note quotes. `quote_policy`: `public` (default), `followers`, `manual`, or `nobody`. New errors: 400 `invalid_quote_policy`; 404 `item_not_found` and 400 `blocked_domain` also apply to `quote_of`. |
 | `PATCH` | `/api/federation/notes/{note_id}` | One more field: `quote_policy`. A request with `quote_policy` only does not set `edited_at`. |
 | `GET` | `/api/federation/quotes` | `{"requests", "authorizations", "counts"}`. `requests`: the requests that wait for the owner. `authorizations`: the approved requests. 100 of each at most, newest first. `counts`: `pending` and `approved`, the numbers of all rows. |
 | `PATCH` | `/api/federation/quotes/{quote_id}` | Body `{"state"}`: `approved` (from `pending` or `refused`), `refused` (from `pending`), or `revoked` (from `approved`). 200 `{"quote"}`. 404 `quote_not_found`, 409 `invalid_state` (with `state`), 409 `not_actor`, 400 `invalid_request`, 409 `quote_always_permitted` (`refused` or `revoked` for a quote of a published document). Works for every federation actor regardless of `profile_public` (decision GD8, Section 3.1). |
@@ -1700,7 +1700,7 @@ Internal API (contract 1.7, prefix `/internal/federation/v1`):
 - A `Reject` from the author after an `Accept` also makes the quote `refused`. An `Accept` after a `Reject` makes it `approved`.
 - The owner can approve a refused request later. The owner cannot change a revoked authorization; the quoting actor must delete its post and ask again with a new one.
 - The quoting object of a request must be on the host of its actor. A server that keeps objects on another host than its actors gets `invalid_object` and no answer.
-- A quote of an own note is refused (409 `own_item`): this unit has no approval inside one server.
+- A quote of an own note works as each other quote since 2026-12-01: the `QuoteRequest` goes to the own inbox through the loopback, and the quote policy of the quoted note decides (Section 28.2 rule 6).
 - Claire does not fetch the quoting object. The owner sees its address and its actor, not its text.
 - Claire does not verify the authorization of a quote in an inbound post: the view shows a link to the quoted object for each inbound quote.
 - The rate limit of quote requests uses `mention_rate_per_hour`; there is no separate setting.
@@ -1774,45 +1774,55 @@ Tests: `tests/test_drfed_docker.py` (10 scenarios, only with `CB_DRFED_TEST=1`),
 
 ## 28. Interactions with a Post by Its Address (2026-12-01)
 
-Design: [`USER_HOME_ACTIVITYPUB_DESIGN.md`](../design/USER_HOME_ACTIVITYPUB_DESIGN.md) Section 5 (data graph, workflow graphs, decisions PI1 to PI9, other views). Data: no change of `client.db` and `claire.db`. Contract: no change of the internal API and of the sidecar.
+Design: [`USER_HOME_ACTIVITYPUB_DESIGN.md`](../design/USER_HOME_ACTIVITYPUB_DESIGN.md) Section 5 (data graph, workflow graphs, decisions, Activity Intents). Data: no change of `client.db` and `claire.db`. Contract: no change of the internal API and of the sidecar.
 
-Code: `src/claire/api/accounts_routes/post_interactions.py` (routes), `src/claire/store/federation_client.py` (`list_timeline`, `count_timeline`), `src/claire/api/server.py` (`_home_viewer`), `src/bible/static/js/ap_interactions.js` and `src/bible/static/css/ap_interactions.css` (the shared controls), `src/bible/static/js/user_home_ap.js` (the User Home uses them).
+Code: `src/claire/api/accounts_routes/post_interactions.py` (routes), `src/claire/federation/activity_intents.py` (WebFinger lookup of the intents), `src/claire/store/federation_client.py` (`list_timeline`, `count_timeline`), `src/claire/api/server.py` (`_home_viewer`), `src/bible/static/js/ap_interactions.js` and `src/bible/static/css/ap_interactions.css` (the shared controls), `src/bible/static/js/user_home_ap.js` (the User Home uses them).
 
 ### 28.1 Routes
 
-The two routes are for the owner of an account, in both server modes (`ROUTE_POLICY`: `_any`, `owner`). A caller without an account gets 404.
+| Method | Path | Access | Answer |
+| :--- | :--- | :--- | :--- |
+| `POST` | `/api/federation/posts/states` | owner of an account | Body `{"objects": [address, ...]}`, 100 addresses at most. 200 `{"actor", "states"}`. `actor`: the caller is an actor. `states`: one entry for each address that is an item of the caller: `item_id`, `favourited`, `boosted`, `starred`. An address without an entry has no state. The route makes no item. 400 `invalid_request`. |
+| `POST` | `/api/federation/posts/item` | owner of an account | Body `{"object": address}`. 200 with the keys of one state: the item of the caller for the address. 404 `object_not_found`, 400 `invalid_request`. The route needs no actor. |
+| `GET` | `/api/federation/intents` | public | Query `account` (`@user@host`, `user@host`, or `acct:user@host`). 200 `{"account", "host", "intents", "subscribe"}`. 400 `invalid_account`, 400 `blocked_domain`, 404 `account_not_found`. |
 
-| Method | Path | Answer |
-| :--- | :--- | :--- |
-| `POST` | `/api/federation/posts/states` | Body `{"objects": [address, ...]}`, 100 addresses at most. 200 `{"actor", "states"}`. `actor`: the caller is an actor. `states`: one entry for each address that is an item of the caller, or an own object of the caller without an item: `item_id` (a string, or `null`), `favourited`, `boosted`, `starred`, `own`. An address without an entry has no state. The route makes no item. 400 `invalid_request`. |
-| `POST` | `/api/federation/posts/item` | Body `{"object": address}`. 200 with the keys of one state: the item of the caller for the address. 404 `object_not_found`, 400 `invalid_request`. The route needs no actor. |
-
+- The two `POST` routes give 404 to a caller without an account (`ROUTE_POLICY`: `_any`, `owner`).
 - `GET /home-profile` has one more key: `viewer` = `{"account"}`. It is true when the request has a session of an account of this server. In the namespace of another account the principal is anonymous, thus the route reads the session cookie (`_directory_viewer_nav`). The data of the private-profile page (`#uh-bootstrap`) has the same key.
 
 ### 28.2 Rules
 
 1. An address that is an item of the caller gives that item, also an inbound post of another server.
 2. An address without an item gets one only when it is a public post of this server now: a published document object or a rendition object whose personal knowledge base is public and whose document is not hidden, or a note that is not deleted; the account of the post must be an actor. The item has the normal form of the 의견 tab (`Article` with the summary and the permalink, or `note_timeline_item`), `in_timeline` = 0, and `unread` = 0.
-3. The like and the boost are the routes of Section 25.4 with the item. The quote is `POST /api/federation/notes` with `quote_of` (Section 26.3). The activities, the refusals (`not_actor`, `own_item`, `blocked_domain`), and the tasks did not change.
-4. The bookmark is `PATCH /api/federation/timeline/{item_id}` with `starred`. It makes no task. A starred item stays through the retention run (Section 27.4).
-5. `list_timeline` with the filter `starred` gives the starred items also when `in_timeline` is 0, and `counts.starred` counts them. Thus a bookmark of a post of a User Home is in the starred stream of `/syndication`. The other streams did not change.
+3. The like and the boost are the routes of Section 25.4 with the item. The reply and the quote are `POST /api/federation/notes` with `in_reply_to` or `quote_of` (Sections 25.3 and 26.3). The activities and the tasks did not change.
+4. The bookmark (북마크) is `PATCH /api/federation/timeline/{item_id}` with `starred`. It makes no task. A bookmarked item stays through the retention run (Section 27.4).
+5. `list_timeline` with the filter `starred` gives the bookmarked items also when `in_timeline` is 0, and `counts.starred` counts them. Thus a bookmark of a post of a User Home is in the bookmark stream of `/syndication`. The other streams did not change.
+6. An own post has each interaction. The refusals 409 `own_item` of the favourite, the boost, and the quote routes do not exist now, and the inbox does not ignore a `Like` of the author of an object (a published document, a rendition object, or a note). The activities go to the own inbox through the loopback; the quote of an own note gets its `QuoteAuthorization` by the quote policy of the note. `tests/test_local_federation.py` confirms this with the real sidecar code.
 
-### 28.3 View
+### 28.3 Activity Intents of the Home Server of a Visitor (FEP-3b86)
 
-- `ClaireApInteractions.barHtml(post)` makes the bar: like, boost, and quote with their counts, and bookmark. Like, boost, and bookmark are toggle buttons with `aria-pressed`. The icons are `heart`, `repeat`, `quote`, and `bookmark` (new in `icons.js`).
-- An own post has like, boost, and quote off. A post with the quote policy `nobody` has quote off.
-- A viewer without an account (`viewer.account` false) has no bookmark, and each other control opens the dialog of the remote interaction: the domain of the server of the viewer, "Open on my server" (`https://{domain}/authorize_interaction?uri={address}`, a new window), "Copy post address", and a link to `/login`.
-- The quote opens the dialog of the module (text only; the note is public with the default quote policy), or the compose dialog that the page gave with `configure({compose})`.
+1. `activity_intents.lookup` reads `https://{host}/.well-known/webfinger?resource=acct:{user}@{host}` with the guarded HTTP client of the fetchers (the private network policy applies to the request and to each redirect; 3 redirects, 6 seconds, and 256 KiB at most). An answer stays in the memory of the process for 10 minutes. The lookup is in Claire, not in the sidecar: it reads a public JSON document for a visitor without an actor, and Claire has no request path to the sidecar.
+2. A link is used when it has `rel` and `template`; other properties are ignored. `intents` has the names `Like`, `Announce`, `Create`, `Object`, and `Follow` (`https://w3id.org/fep/3b86/<Name>`), the first link of each. `subscribe` is the template of `http://ostatus.org/schema/1.0/subscribe`.
+3. A template is used only when its address is `https`, its host is a DNS name with a dot, the host is not an IP address and not a local name, and the scheme and the host have no variable (FEP-3b86 Section 6.3). The module gives no other template to the page.
+4. The page fills the template (RFC 6570: `{name}`, `{?a,b}`, `{&a,b}`; each value percent-encoded; a name without a value gives an empty string) and opens only an `https` result in a new window. `on-success` and `on-cancel` are `(close)`.
+5. Sequence for one action (FEP-3b86 Section 7.2): the intent of the action (like: `Like` with `object`; boost: `Announce` with `object`; reply: `Create` when its template has `inReplyTo`), then `Object`, then the subscribe template with `uri`, then `https://{host}/authorize_interaction?uri=`. A quote has no intent: it uses `Object`.
+6. This server does not publish intents yet, and has no page for an intent address (design Section 5.8, open).
+
+### 28.4 View
+
+- `ClaireApInteractions.barHtml(post)` makes the bar: reply, boost, like, and quote, with the counts of boost, like, and quote, and bookmark. Boost, like, and bookmark are toggle buttons with `aria-pressed`. The icons are `comment`, `repeat`, `heart`, `quote`, and `bookmark` (new in `icons.js`).
+- A post with the quote policy `nobody` has quote off. An own post has all controls.
+- A viewer without an account (`viewer.account` false) has no bookmark, and each other control opens the dialog of the remote interaction: the Fediverse ID of the viewer (or the domain of the server), "Open on my server", "Copy post address", and a link to `/login`. The browser keeps the ID (`localStorage`, key `claire.fediverse_id`).
+- The reply and the quote open the dialog of the module (text only; the note is public with the default quote policy), or the compose dialog that the page gave with `configure({compose})`.
 - A like or a boost changes the count at once. An error shows as text in the bar (`post.msg.*`).
 - The module puts no content of a post into the page. The texts are the catalog keys `post.*` in English and Korean; the catalog of the private-profile page has the prefix `post.` too.
 - The workspace page is one inline bundle: `src/bible/web/pages.py` adds the two files to it.
-- Use from another page: design Section 5.5. Stage 1 of `/syndication` does not use the module yet.
+- `/syndication`: the items of stage 1 have quote, favourite, and boost for an own note too, and the labels of the star of an item and of a feed item are 북마크 (`synd.client.stream.starred`, `synd.client.action.star`, `synd.client.action.unstar`, `synd.feeds.scope.starred`). Stage 1 does not use the module yet (design Section 5.5).
 
-### 28.4 Differences from the Design and Limits
+### 28.5 Differences from the Design and Limits
 
-- The label of the control is 북마크 (`post.act.bookmark`), and the stream of `/syndication` has the label 별표 (`synd.client.stream.starred`) for the same record. The owner has not selected the one term (design Section 5.7 A1).
-- The owner of a User Home sees own posts only, thus the owner has the bookmark only there (design PI5 and A2).
-- The item of an own published document has the caller as the author; the like route refuses it with `own_item`.
-- The remote dialog was not tested with a real remote server. The sidecar was not run in this work: the Python tests confirm the tasks (`like`, `announce`, `quote_request`) that the sidecar tests of Sections 25 and 26 cover.
+- The identifiers of the bookmark are `starred` (the column, the routes, the filter). Only the labels changed.
+- The star of a document in the knowledge base view of `/syndication` (`synd.kb.*`, "별표(고정) 문서") is a different record (a pin of a document) and keeps its label.
+- The intents were not tested with a real server of another software. The tests use a document with the form of the examples of the FEP.
+- A viewer that gives a domain only gets the fixed path of Mastodon: the lookup of the `@application` actor of FEP-3b86 Section 3.6 is not implemented.
 
-Tests: `tests/test_post_interactions.py` (a real app: the two routes, the like, the boost, the quote, and the bookmark of a post of another account with their tasks, the starred stream, an own post, a document of a private knowledge base, `viewer`), `e2e/user_home_interactions.spec.js` (the controls in a browser for an account and for a visitor), the route matrix in `tests/test_route_surface_contract.py` and `tests/test_api_security.py`.
+Tests: `tests/test_post_interactions.py` (a real app: the routes, the like, the boost, the quote, and the bookmark of a post of another account and of an own post with their tasks, the bookmark stream, a document of a private knowledge base, `viewer`, the intents route with the template rules), `tests/test_local_federation.py` (the real sidecar code: like, boost, quote, and undo of an own note through the loopback), `tests/test_federation_opinions.py` (the inbox accepts the `Like` of the author), `e2e/user_home_interactions.spec.js` (the controls in a browser for an account and for a visitor with intents), `e2e/federation_compose.spec.js` (the controls of an own note in `/syndication`), the route matrix in `tests/test_route_surface_contract.py` and `tests/test_api_security.py`.

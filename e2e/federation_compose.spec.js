@@ -66,13 +66,13 @@ test.describe('compose controls of the federation client (FP4-9)', () => {
     const posts = page.locator('.synd-post');
     await expect(posts).toHaveCount(2);
 
-    // A post of a remote actor has reply, favourite, and boost. An own note has reply, edit, and delete, with its counters.
+    // Each post has reply, favourite, and boost. An own note has edit and delete too, with its counters.
     const remote = posts.nth(1);
     await expect(remote.locator('[data-note-reply], [data-item-favourite], [data-item-boost]')).toHaveCount(3);
     await expect(remote.locator('[data-note-edit], [data-note-delete]')).toHaveCount(0);
     const mine = posts.nth(0);
     await expect(mine.locator('[data-note-reply], [data-note-edit], [data-note-delete]')).toHaveCount(3);
-    await expect(mine.locator('[data-item-favourite], [data-item-boost]')).toHaveCount(0);
+    await expect(mine.locator('[data-item-favourite], [data-item-boost]')).toHaveCount(2);
     await expect(mine.locator('.synd-note-counters')).toHaveText('좋아요 2 · 부스트 1 · 인용 0 · 수정됨');
     // Without a quote request, the tree has no folder of quote requests.
     await expect(page.locator('#client-quotes-folder')).toBeHidden();
@@ -198,11 +198,11 @@ test.describe('compose controls of the federation client (FP4-9)', () => {
     const posts = page.locator('.synd-post');
     await expect(posts).toHaveCount(3);
 
-    // A post of a remote actor has the control "Quote" (a line icon with a name). An own note has no quote of its own account, and shows the number of its quotes.
+    // A post of a remote actor has the control "Quote" (a line icon with a name). An own note has the control too, and shows the number of its quotes.
     const remote = posts.nth(2);
     await expect(remote.locator('[data-note-quote] svg')).toHaveCount(1);
     await expect(remote.locator('[data-note-quote]')).toHaveAttribute('aria-label', '인용');
-    await expect(posts.nth(0).locator('[data-note-quote]')).toHaveCount(0);
+    await expect(posts.nth(0).locator('[data-note-quote]')).toHaveCount(1);
     await expect(posts.nth(0).locator('.synd-note-counters')).toHaveText('좋아요 0 · 부스트 0 · 인용 3');
     // A post that quotes has the badge.
     await expect(posts.nth(1).locator('.synd-post-meta')).toContainText('인용');

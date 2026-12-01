@@ -341,7 +341,7 @@ Reasons:
 
 1. The `Like` is the like of a post, as it is in ActivityPub (O5). The posts of this server are the published documents (whose object is the primary rendition) and the own notes. The account likes a remote post with the existing function (Section 25.4 of `FEDERATION.md`).
 2. A rendition that is not the primary rendition is not a post: no follower gets it. The page offers no like for it. An inbound `Like` of its object is stored as for each object (fact 6), and `likes.totalItems` shows it.
-3. The origin counts (`federation_object_reactions`) and shows `likes.totalItems` (R13). The author cannot like an own object; the origin ignores such a `Like`.
+3. The origin counts (`federation_object_reactions`) and shows `likes.totalItems` (R13). The author can like an own object, as each other actor (owner statement of 2026-12-01: an own post has each interaction; [`USER_HOME_ACTIVITYPUB_DESIGN.md`](USER_HOME_ACTIVITYPUB_DESIGN.md) Section 5.4 PI5).
 4. The `의견` tab shows the like control and the counts of likes and boosts of the post (Section 5.11 D rule 3). The rendition bar shows the +1 control (Section 5.12), not the like control.
 5. Likes are data for later decisions only; no reputation and no order reads them (O8, fact 16).
 6. Domain blocks and the rate limit of interactions apply to inbound `Like`.

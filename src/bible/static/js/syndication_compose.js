@@ -2,7 +2,7 @@
  *
  * Rules of this file:
  * - The owner writes plain text. The server makes the HTML of the note and sanitizes it. This file never puts note HTML into the page: the body of a note shows in the sandbox frame of the reader, as each other post.
- * - The controls of an item are reply, favourite, and boost. An own note has edit and delete in place of favourite and boost, and shows its counters.
+ * - The controls of an item are reply, quote, favourite, and boost. An own note has edit and delete too, and shows its counters.
  * - Each text is a catalog key (ClaireI18n). Each value from the server goes through esc().
  * - Quotes (FEP-044f, design Sections 5.4 rules 5 and 6 and 6.6 rule 5, unit FP4-9Q): an item has the control "Quote"; a post that quotes shows a link to the quoted post (the item of the timeline, or the address on its server), and an own note shows the state of its quote; the tree shows the quote requests of remote actors with approve, refuse, and revoke; the dialog sets the quote policy of a note. This file shows addresses of remote servers as text and as links only, never content of them.
  * - syndication_client.js gives the item actions a place (actionsHtml), sends the clicks of the client panel here (handleClick), and gives its list functions (init).
@@ -19,7 +19,7 @@
   const $ = (id) => document.getElementById(id);
 
   const AVAILABLE = cfg.authScope === "owner";
-  const KNOWN_ERRORS = ["not_actor", "empty_content", "content_too_long", "summary_too_long", "too_many_mentions", "too_many_tags", "invalid_language", "invalid_mention", "blocked_domain", "item_not_found", "note_not_found", "own_item", "invalid_quote_policy"];
+  const KNOWN_ERRORS = ["not_actor", "empty_content", "content_too_long", "summary_too_long", "too_many_mentions", "too_many_tags", "invalid_language", "invalid_mention", "blocked_domain", "item_not_found", "note_not_found", "invalid_quote_policy"];
   const QUOTE_ERRORS = ["quote_not_found", "invalid_state", "object_not_found", "quote_always_permitted"];
   const QUOTE_STATES = ["pending", "approved", "refused", "revoked"];
   // mode: "new", "reply", "quote", or "edit". item: the item of a reply, of a quote, or of an edit.
@@ -41,7 +41,6 @@
 
   function errorText(result) {
     const code = result.data && result.data.error;
-    if (code === "own_item" && S.mode === "quote") return tr("synd.compose.error.own_item_quote");
     if (QUOTE_ERRORS.includes(code)) return tr(`synd.quote.error.${code}`);
     if (KNOWN_ERRORS.includes(code)) return tr(`synd.compose.error.${code}`, { limit: (result.data && result.data.limit) || "" });
     return tr("synd.error.request", { error: String(code || `HTTP ${result.status}`) });
@@ -63,15 +62,14 @@
   function actionsHtml(item, mini) {
     if (!AVAILABLE || !item) return "";
     const parts = [plainButton("data-note-reply", item, "comment", "synd.compose.action.reply", mini)];
+    // Each post has quote, favourite, and boost, also an own note. An own note has edit and delete too, and shows its counters.
+    parts.push(plainButton("data-note-quote", item, "quote", "synd.compose.action.quote", mini));
+    parts.push(toggleButton("data-item-favourite", item, Boolean(item.favourited), "heart", "synd.compose.action.unfavourite", "synd.compose.action.favourite", mini));
+    parts.push(toggleButton("data-item-boost", item, Boolean(item.boosted), "repeat", "synd.compose.action.unboost", "synd.compose.action.boost", mini));
     if (item.note) {
       parts.push(plainButton("data-note-edit", item, "edit", "synd.compose.action.edit", mini));
       parts.push(plainButton("data-note-delete", item, "trash", "synd.compose.action.delete", mini));
       parts.push(`<span class="synd-note synd-note-counters">${esc(tr("synd.compose.counters", { likes: item.note.likes || 0, boosts: item.note.announces || 0 }))} · ${esc(tr("synd.quote.count", { count: item.note.quotes || 0 }))}${item.note.edited_at ? ` · ${esc(tr("synd.compose.edited"))}` : ""}</span>`);
-    } else {
-      // An own note has no quote of its own account (409 own_item).
-      parts.push(plainButton("data-note-quote", item, "quote", "synd.compose.action.quote", mini));
-      parts.push(toggleButton("data-item-favourite", item, Boolean(item.favourited), "heart", "synd.compose.action.unfavourite", "synd.compose.action.favourite", mini));
-      parts.push(toggleButton("data-item-boost", item, Boolean(item.boosted), "repeat", "synd.compose.action.unboost", "synd.compose.action.boost", mini));
     }
     return parts.join("");
   }

@@ -144,9 +144,8 @@ def test_e2e_quote_of_a_remote_object_becomes_approved_refused_and_revoked(env):
     assert sc.call("GET", f"/notes/{refused['note']['id']}").json()["quote"] is None
     assert _quote_state(env, waiting["item_id"])["state"] == "pending"
 
-    # Refusals of the route: an item that the caller does not have, an own note, and a blocked domain.
+    # Refusals of the route: an item that the caller does not have, and a blocked domain.
     assert c.request("POST", NOTES, session=env.beta_session, json={"content": "x", "quote_of": quoted_item}).json() == {"error": "item_not_found"}
-    assert c.request("POST", NOTES, session=env.alpha_session, json={"content": "x", "quote_of": item_id}).json() == {"error": "own_item"}
     assert c.request("POST", NOTES, session=env.alpha_session, json={"content": "x", "quote_policy": "everyone"}).json() == {"error": "invalid_quote_policy"}
     c.request("POST", "/api/admin/federation/domain-blocks", session=env.admin, json={"domain": "remote.example"})
     assert c.request("POST", NOTES, session=env.alpha_session, json={"content": "x", "quote_of": quoted_item}).json() == {"error": "blocked_domain"}

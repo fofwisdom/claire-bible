@@ -291,8 +291,9 @@ def test_rendition_replies_and_self_or_hidden_reactions(internal):  # noqa: F811
     def _inbox_like(actor_iri: str, target_iri: str, kind: str = "Like"):
         return internal.call({"method": "POST", "path": "/internal/federation/v1/inbox-events", "body": {"event_id": f"{actor_iri}#act/{kind}/{target_iri[-4:]}", "type": kind, "object_type": None, "recipient_public_id": None, "actor": {"iri": actor_iri, "inbox": f"{actor_iri}/inbox", "shared_inbox": None}, "object_iri": target_iri, "verified_by": "http-signature"}})
 
-    assert _inbox_like(ALICE_IRI, OBJECT).json() == {"decision": "ignored", "reply": None, "reason": None}
-    assert _inbox_like(ALICE_IRI, f"{ORIGIN}/ap/objects/{own_note_id}").json() == {"decision": "ignored", "reply": None, "reason": None}
+    # The author can like an own object and an own note, as each other actor.
+    assert _inbox_like(ALICE_IRI, OBJECT).json() == {"decision": "accepted", "reply": None, "reason": None}
+    assert _inbox_like(ALICE_IRI, f"{ORIGIN}/ap/objects/{own_note_id}").json() == {"decision": "accepted", "reply": None, "reason": None}
     assert _inbox_like(ALICE_IRI, OBJECT, kind="Announce").json() == {"decision": "accepted", "reply": None, "reason": None}
 
     # Hidden document rejects new reactions with no_object.

@@ -223,14 +223,16 @@ def test_e2e_favourite_and_boost_with_undo(env):
     assert _ack(env, again, result="rejected", error_code="actor_not_found")["status"] == "rejected"
     assert c.request("GET", path, session=env.alpha_session).json()["item"]["favourited"] is False
 
-    # Refusals: an item of another account and an own note. An account with a private profile follows Mastodon and Fedify defaults (decision GD7) and can boost, favourite, and undo.
+    # Refusal: an item of another account. An account with a private profile follows Mastodon and Fedify defaults (decision GD7) and can boost, favourite, and undo.
     assert c.request("POST", f"{path}/favourite", session=env.beta_session).json() == {"error": "item_not_found"}
     own = c.request("POST", NOTES, session=env.alpha_session, json={"content": "mine"}).json()["item_id"]
-    assert c.request("POST", f"{TIMELINE}/{own}/boost", session=env.alpha_session).json() == {"error": "own_item"}
+    # An own note has each interaction: the boost of an own note is a task as for each post.
+    assert c.request("POST", f"{TIMELINE}/{own}/boost", session=env.alpha_session).json() == {"item_id": own, "favourited": False, "boosted": True}
+    assert c.request("DELETE", f"{TIMELINE}/{own}/boost", session=env.alpha_session).json() == {"item_id": own, "favourited": False, "boosted": False}
     _db(env.settings, lambda conn: conn.execute("UPDATE accounts SET profile_public=0 WHERE id=?", (env.alpha,)))
     assert c.request("POST", f"{path}/boost", session=env.alpha_session).json() == {"item_id": item, "favourited": False, "boosted": True}
     assert c.request("POST", f"{path}/favourite", session=env.alpha_session).json() == {"item_id": item, "favourited": True, "boosted": True}
-    boost_task, like_task = [t for t in _tasks(env) if t["kind"] in ("announce", "like")]
+    boost_task, like_task = [t for t in _tasks(env) if t["kind"] in ("announce", "like")][-2:]
     _ack(env, boost_task)
     _ack(env, like_task)
     assert c.request("DELETE", f"{path}/favourite", session=env.alpha_session).json()["favourited"] is False

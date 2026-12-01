@@ -43,7 +43,7 @@ ANY = {"/providers", "/providers/test", "/providers/check", "/limits", "/ingest-
        # Outbound interactions (FP4-9)
        "/api/federation/notes", "/api/federation/notes/{note_id}", "/api/renditions/plus-one", "/api/federation/opinions/hide", "/api/federation/opinions/item", "/api/federation/objects/{object_id}/opinions", "/api/federation/timeline/{item_id}/favourite", "/api/federation/timeline/{item_id}/boost",
        # Interactions with a post by its address (User Home design Section 5)
-       "/api/federation/posts/states", "/api/federation/posts/item",
+       "/api/federation/posts/states", "/api/federation/posts/item", "/api/federation/intents",
        # Quotes (FP4-9Q)
        "/api/federation/quotes", "/api/federation/quotes/{quote_id}",
        # Account feeds (FP4-F1, FP4-F2)
