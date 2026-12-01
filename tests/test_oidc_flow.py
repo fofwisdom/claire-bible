@@ -740,8 +740,8 @@ def _keycloak_entry(**changes: Any) -> dict[str, Any]:
         display_name="Company Keycloak",
         client_id="mock-keycloak-client-id",
         issuer="https://keycloak.example.com/realms/claire",
-        reauth_max_age=None,
-        reauth_session=None,
+        reauth_max_age=0,
+        reauth_session="same",
         **changes,
     )
 
@@ -804,7 +804,7 @@ def test_admin_idp_put_needs_step_up(test_env):
         ([_entry(signup_claim="groups", signup_claim_values=["a"] * 21)], "invalid_signup_claim", 0),
         ([_entry(signup_claim="groups", signup_claim_values=["ok", ""])], "invalid_signup_claim", 0),
         ([_entry(signup_claim="groups", signup_claim_values="claire-users")], "invalid_signup_claim", 0),
-        ([_entry(unknown_field=5)], "invalid_request", 0),
+        ([_entry(tenant_id=5)], "invalid_request", 0),
         ([_entry(reauth_max_age=...)], "invalid_reauth", 0),
         ([_entry(reauth_session=...)], "invalid_reauth", 0),
         ([_entry(reauth_max_age=301)], "invalid_reauth", 0),

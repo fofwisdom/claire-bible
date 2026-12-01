@@ -1,4 +1,4 @@
-// E2E verification of Issue #1738 external MCP client approval and instant revocation on /account/mcp.
+// E2E verification of built-in OAuth 2.1 grant listing and revocation on /account/mcp.
 const { execFileSync, spawn } = require('node:child_process');
 const crypto = require('node:crypto');
 const fs = require('node:fs');
@@ -11,14 +11,30 @@ const { authenticateWithCookie, watchErrors, expectNoRawKeys } = require('./supp
 test.use({ serviceWorkers: 'block' });
 
 const REPO_ROOT = path.resolve(__dirname, '..');
-const PYTHON = process.env.CLAIRE_E2E_PYTHON || path.join(REPO_ROOT, '.venv', 'bin', 'python');
+function resolvePython() {
+  if (process.env.CLAIRE_E2E_PYTHON) return process.env.CLAIRE_E2E_PYTHON;
+  const localVenv = path.join(REPO_ROOT, '.venv', 'bin', 'python');
+  if (fs.existsSync(localVenv)) return localVenv;
+  try {
+    const commonDir = execFileSync('git', ['-C', REPO_ROOT, 'rev-parse', '--git-common-dir'], { encoding: 'utf8' }).trim();
+    if (commonDir) {
+      const mainVenv = path.resolve(REPO_ROOT, commonDir, '..', '.venv', 'bin', 'python');
+      if (fs.existsSync(mainVenv)) return mainVenv;
+    }
+  } catch {
+    // Ignore git resolution errors.
+  }
+  return localVenv;
+}
+const PYTHON = resolvePython();
 const SEED_SCRIPT = path.join(REPO_ROOT, 'e2e', 'seed_db.py');
 const OWNER_TOKEN = 'e2e-owner-token-0123456789abcdef';
-const TEST_CLIENT_ID = 'https://claude.ai/oauth/client.json';
+const TEST_CIMD_CLIENT_ID = 'https://claude.ai/oauth/client.json';
 
 let serverProc = null;
 let tmpDir = null;
 let origin = null;
+let dcrClientId = null;
 
 function freePort() {
   return new Promise((resolve, reject) => {
@@ -33,9 +49,9 @@ function freePort() {
 
 async function startIsolatedServer() {
   const port = await freePort();
-  tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'claire-mcp-rs-e2e-'));
+  tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'claire-mcp-grants-e2e-'));
   origin = `http://127.0.0.1:${port}`;
-  const dbPath = path.join(tmpDir, 'mcp_clients.db');
+  const dbPath = path.join(tmpDir, 'mcp_grants.db');
   const env = {
     ...process.env,
     PYTHONPATH: process.env.PYTHONPATH ? `src:${process.env.PYTHONPATH}` : 'src',
@@ -48,15 +64,24 @@ async function startIsolatedServer() {
     CLAIRE_PLUGINS_DIR: path.join(tmpDir, 'e2e-plugins'),
   };
   execFileSync(PYTHON, [SEED_SCRIPT], { cwd: REPO_ROOT, env, stdio: 'pipe' });
-  // Seed one pending_write third-party MCP client directly in the isolated database.
-  execFileSync(
+  // Seed one CIMD write grant and one DCR readonly grant in claire.db.
+  dcrClientId = execFileSync(
     PYTHON,
     [
       '-c',
-      `from claire.store import db, authorized_mcp_clients; c = db.connect(${JSON.stringify(dbPath)}); authorized_mcp_clients.record_or_check_client(c, account_id=1, client_id=${JSON.stringify(TEST_CLIENT_ID)}, display_name='Claude Desktop', requested_write=True, trusted_write=False); c.close()`,
+      [
+        'from claire.store import db',
+        `c = db.connect(${JSON.stringify(dbPath)})`,
+        `res = ${JSON.stringify(origin + '/mcp')}`,
+        `db.create_oauth_token(c, ${JSON.stringify(TEST_CIMD_CLIENT_ID)}, scope='write', client_name='Claude Desktop', resource=res, account_id=1)`,
+        `dcr = db.register_oauth_client(c, 'Local CLI', ['http://127.0.0.1:9999/cb'])`,
+        `db.create_oauth_token(c, dcr['client_id'], scope='readonly', client_name='Local CLI', resource=res, account_id=1)`,
+        'c.close()',
+        "print(dcr['client_id'])",
+      ].join('; '),
     ],
-    { cwd: REPO_ROOT, env, stdio: 'pipe' },
-  );
+    { cwd: REPO_ROOT, env, encoding: 'utf8' },
+  ).trim();
   const logs = [];
   serverProc = spawn(PYTHON, ['-m', 'claire_bible.cli', 'serve-api'], { cwd: REPO_ROOT, env, stdio: ['ignore', 'pipe', 'pipe'] });
   for (const stream of [serverProc.stdout, serverProc.stderr]) {
@@ -85,7 +110,7 @@ async function stopIsolatedServer() {
   });
 }
 
-test.describe.serial('Issue #1738 external MCP client registry on /account/mcp', () => {
+test.describe.serial('Built-in OAuth 2.1 grant management on /account/mcp', () => {
   test.beforeAll(async () => {
     test.setTimeout(60_000);
     await startIsolatedServer();
@@ -96,7 +121,7 @@ test.describe.serial('Issue #1738 external MCP client registry on /account/mcp',
     if (tmpDir) fs.rmSync(tmpDir, { recursive: true, force: true });
   });
 
-  test('renders pending_write client, approves write scope, and revokes access immediately', async ({ browser }) => {
+  test('renders OAuth grants card, revokes individual grant, and revokes all grants', async ({ browser }) => {
     const context = await browser.newContext({ baseURL: `${origin}/`, serviceWorkers: 'block', locale: 'en-US' });
     const page = await context.newPage();
     const errors = watchErrors(page);
@@ -105,32 +130,42 @@ test.describe.serial('Issue #1738 external MCP client registry on /account/mcp',
       await page.goto('/account/mcp', { waitUntil: 'domcontentloaded' });
       await expectNoRawKeys(page, '#console-main');
 
-      const card = page.locator('#pref-mcp-rs-clients-card');
+      const card = page.locator('#pref-mcp-grants-card');
       await expect(card).toBeVisible();
       // Console UI rule: no nested cards inside .console-subcard.
       expect(await card.locator('.console-subcard, .pref-card, .card').count()).toBe(0);
 
-      const row = card.locator(`tr[data-mcp-client-row="${TEST_CLIENT_ID}"]`);
-      await expect(row).toBeVisible();
-      await expect(row).toHaveAttribute('data-mcp-client-status', 'pending_write');
-      await expect(row.locator('[data-mcp-client-scope]')).toContainText('readonly');
+      const cimdRow = card.locator(`tr[data-oauth-client-id="${TEST_CIMD_CLIENT_ID}"]`);
+      const dcrRow = card.locator(`tr[data-oauth-client-id="${dcrClientId}"]`);
+      await expect(cimdRow).toBeVisible();
+      await expect(cimdRow).toContainText('Claude Desktop');
+      await expect(cimdRow).toContainText('write');
+      await expect(cimdRow).toContainText(`${origin}/mcp`);
+      await expect(dcrRow).toBeVisible();
+      await expect(dcrRow).toContainText('Local CLI');
+      await expect(dcrRow).toContainText('readonly');
 
-      const approvePromise = page.waitForResponse((r) => r.url().endsWith('/api/me/mcp/clients/approve') && r.request().method() === 'POST');
-      await row.locator(`[data-mcp-client-approve="${TEST_CLIENT_ID}"]`).click();
-      expect((await approvePromise).status()).toBe(200);
-      await expect(row).toHaveAttribute('data-mcp-client-status', 'active');
-      await expect(row.locator('[data-mcp-client-scope]')).toContainText('write');
-      await expect(row.locator(`[data-mcp-client-approve="${TEST_CLIENT_ID}"]`)).toHaveCount(0);
-
-      const revokePromise = page.waitForResponse((r) => new URL(r.url()).pathname === '/api/me/mcp/clients' && r.request().method() === 'DELETE');
-      await row.locator(`[data-mcp-client-revoke="${TEST_CLIENT_ID}"]`).click();
-      expect((await revokePromise).status()).toBe(200);
-      await expect(row).toHaveAttribute('data-mcp-client-status', 'revoked');
-      await expect(row.locator('[data-mcp-client-scope]')).toContainText('readonly');
+      const revokeOnePromise = page.waitForResponse((r) => new URL(r.url()).pathname === '/api/me/oauth/grants' && r.request().method() === 'DELETE');
+      await cimdRow.locator('[data-oauth-revoke-grant]').click();
+      expect((await revokeOnePromise).status()).toBe(200);
+      await expect(cimdRow).toHaveCount(0);
+      await expect(dcrRow).toBeVisible();
 
       // Reload confirms persistence in SQLite.
       await page.reload({ waitUntil: 'domcontentloaded' });
-      await expect(page.locator(`tr[data-mcp-client-row="${TEST_CLIENT_ID}"]`)).toHaveAttribute('data-mcp-client-status', 'revoked');
+      await expect(page.locator(`tr[data-oauth-client-id="${TEST_CIMD_CLIENT_ID}"]`)).toHaveCount(0);
+      await expect(page.locator(`tr[data-oauth-client-id="${dcrClientId}"]`)).toBeVisible();
+
+      const revokeAllBtn = page.locator('#pref-mcp-revoke-all');
+      await expect(revokeAllBtn).toBeEnabled();
+      const revokeAllPromise = page.waitForResponse((r) => new URL(r.url()).pathname === '/api/me/oauth/grants' && r.request().method() === 'DELETE');
+      await revokeAllBtn.click();
+      expect((await revokeAllPromise).status()).toBe(200);
+      await expect(page.locator('#pref-mcp-grants-tbody tr[data-oauth-grant-row]')).toHaveCount(0);
+      await expect(revokeAllBtn).toBeDisabled();
+
+      await page.reload({ waitUntil: 'domcontentloaded' });
+      await expect(page.locator('#pref-mcp-grants-tbody tr[data-oauth-grant-row]')).toHaveCount(0);
       expect(errors).toEqual([]);
     } finally {
       await context.close();

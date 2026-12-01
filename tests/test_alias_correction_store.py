@@ -63,7 +63,7 @@ def test_a_v62_database_gets_the_tables_and_the_initial_settings_and_keeps_its_d
     conn.close()
 
     conn = _db(path)
-    assert dbm.stored_schema_version(conn) == dbm.SCHEMA_VERSION == 63
+    assert dbm.stored_schema_version(conn) == dbm.SCHEMA_VERSION == 64
     assert set(TABLES) <= _tables(conn)
     settings = store.read_settings(conn)
     assert settings[store.KEY_SWEEP_ENABLED] is False

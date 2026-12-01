@@ -565,7 +565,6 @@
         if (window.ClaireTime && typeof window.ClaireTime.element === "function") {
           return window.ClaireTime.element(value, "dateTime");
         }
-        return document.createTextNode(new Date(value * 1000).toLocaleString());
       }
       return document.createTextNode("-");
     }

@@ -383,6 +383,6 @@ body[data-active-area] dialog.console-step-up h2 { margin: 0; font-size: 0.9375r
 body[data-active-area] dialog.console-step-up label { display: flex; flex-direction: column; gap: 0.3125rem; font-size: 0.78125rem; font-weight: 600; }
 body[data-active-area] dialog.console-step-up .console-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; }
 /* Step-up through an external IdP: an element that console_ui.js hides stays hidden, also when its class sets a display value (.console-field, .pref-btn, .console-actions). */
-[data-reauth-password][hidden], [data-reauth-idps][hidden] { display: none; }
+[data-reauth-password][hidden], [data-reauth-idps][hidden] { display: none !important; }
 /* The zone picker of the card "Time zone" (#settings-time-zone): hidden while the switch "Automatic" is on. */
 [data-time-zone-picker][hidden] { display: none; }

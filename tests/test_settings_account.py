@@ -287,15 +287,15 @@ def test_tokens_page_lists_only_callers_own_oauth_clients(env):
     issue_oauth_token(env.db_file, account_id=3, scope="readonly", client_id="https://bob.example/client.json", client_name="Bob Private Agent")
 
     assert env.client.get("/account/tokens", headers=env.alice, follow_redirects=False).status_code == 404
-    grants_resp = env.client.get("/api/v1/me/oauth/grants", headers=env.alice, follow_redirects=False)
-    assert grants_resp.status_code == 200
-    grant_clients = {g["client_id"] for g in grants_resp.json()["grants"]}
-    assert "https://alice.example/client.json" in grant_clients
-    assert "https://bob.example/client.json" not in grant_clients
+    for grants_path in ("/api/me/oauth/grants", "/api/v1/me/oauth/grants"):
+        grants_resp = env.client.get(grants_path, headers=env.alice, follow_redirects=False)
+        assert grants_resp.status_code == 200
+        grants = grants_resp.json()["grants"]
+        assert [g["client_id"] for g in grants] == ["https://alice.example/client.json"]
+        assert grants[0]["client_name"] == "Alice Desktop Agent"
     html = _get(env, "/account/mcp", env.alice).text
     assert 'id="pref-mcp-oauth-grants-host"' in html
-    assert "Alice Desktop Agent" in html
-    assert "https://alice.example/client.json" in html
+    assert 'data-console-host="mcp-oauth-grants"' in html
     assert "Bob Private Agent" not in html
     assert "https://bob.example/client.json" not in html
     assert "/admin/" not in html

@@ -107,7 +107,8 @@ def fake_accounts(monkeypatch):
         binding = SESSIONS.get(token)
         return binding if binding is not None and binding.scope in scopes else None
 
-    def validate_oauth_binding(_conn, token):
+    def validate_oauth_binding(_conn, token, *, expected_resource=None):
+        del expected_resource
         return OAUTH.get(token)
 
     monkeypatch.setattr(accounts_store.AccountStore, "get", get)

@@ -14,7 +14,22 @@ const { startMockIdp } = require('./support/mock_oidc_idp');
 test.use({ serviceWorkers: 'block' });
 
 const REPO_ROOT = path.resolve(__dirname, '..');
-const PYTHON = process.env.CLAIRE_E2E_PYTHON || path.join(REPO_ROOT, '.venv', 'bin', 'python');
+function resolvePython() {
+  if (process.env.CLAIRE_E2E_PYTHON) return process.env.CLAIRE_E2E_PYTHON;
+  const localVenv = path.join(REPO_ROOT, '.venv', 'bin', 'python');
+  if (fs.existsSync(localVenv)) return localVenv;
+  try {
+    const commonDir = execFileSync('git', ['-C', REPO_ROOT, 'rev-parse', '--git-common-dir'], { encoding: 'utf8' }).trim();
+    if (commonDir) {
+      const mainVenv = path.resolve(REPO_ROOT, commonDir, '..', '.venv', 'bin', 'python');
+      if (fs.existsSync(mainVenv)) return mainVenv;
+    }
+  } catch {
+    // Ignore git resolution errors.
+  }
+  return localVenv;
+}
+const PYTHON = resolvePython();
 const SEED_SCRIPT = path.join(REPO_ROOT, 'e2e', 'seed_db.py');
 const BOOTSTRAP_TOKEN = 'e2e-owner-token-0123456789abcdef';
 const SECRET = 'idp-console-secret-7f3a9c1e5b';
@@ -325,15 +340,15 @@ test.describe.serial('External IdP console pages', () => {
     await expect(card.locator('[data-idp-warning="signup_without_offline_access"]')).toHaveCount(0);
     await expect(card.locator('[data-idp-reauth]')).toContainText('max_age=0');
 
-    // A second entry with no linked account: the removal needs no confirmation.
-    // A GitHub entry has no step-up settings: the two fields go off with the type.
-    await page.locator('form[data-idp-add] select[name="type"]').selectOption('github');
-    await expect(page.locator('form[data-idp-add] input[name="reauth_max_age"]')).toBeDisabled();
-    await expect(page.locator('form[data-idp-add] select[name="reauth_session"]')).toBeDisabled();
-    expect((await addEntry(page, { id: 'spare', type: 'github', display_name: 'Spare', client_id: 'spare-client' })).status()).toBe(200);
+    // A second OIDC entry with no linked account: the removal needs no confirmation.
+    await expect(page.locator('form[data-idp-add] select[name="type"]')).toHaveValue('oidc');
+    await expect(page.locator('form[data-idp-add] select[name="type"] option')).toHaveCount(1);
+    await expect(page.locator('form[data-idp-add] input[name="reauth_max_age"]')).toBeEnabled();
+    await expect(page.locator('form[data-idp-add] select[name="reauth_session"]')).toBeEnabled();
+    expect((await addEntry(page, { id: 'spare', type: 'oidc', display_name: 'Spare', issuer: 'https://spare.idp.example', client_id: 'spare-client', reauth_max_age: '0', reauth_session: 'same' })).status()).toBe(200);
     const spare = entryCard(page, 'spare');
     await expect(spare).toBeVisible();
-    await expect(spare.locator('[data-idp-check]')).toHaveCount(0);
+    await expect(spare.locator('[data-idp-check]')).toHaveCount(1);
     expect((await saveOf(page, 'PUT', '/api/admin/idp', () => spare.locator('[data-idp-remove]').click())).status()).toBe(200);
     await expect(spare).toHaveCount(0);
     await expect(page.locator('dialog[open]')).toHaveCount(0);

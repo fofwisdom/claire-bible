@@ -116,7 +116,7 @@ test.describe.serial('account and admin email management UI', () => {
     if (tmpDir) fs.rmSync(tmpDir, { recursive: true, force: true });
   });
 
-  test('profile email update, admin email edit, cutover banner, and step-up reauth', async ({ browser }) => {
+  test('profile email update, admin email edit, and step-up reauth without Rauthy sync badges', async ({ browser }) => {
     test.setTimeout(90_000);
     const context = await browser.newContext({ baseURL: `${origin}/`, serviceWorkers: 'block', locale: 'ko-KR' });
     const page = await context.newPage();
@@ -146,17 +146,15 @@ test.describe.serial('account and admin email management UI', () => {
       expect((await okRespPromise).status()).toBe(200);
       await expect(emailForm.locator('[data-settings-result]')).toHaveAttribute('data-state', 'ok');
       await expect(page.locator('[data-account-field="email"] [data-account-email-value]')).toHaveText('admin.email@claire.test');
-      await expect(page.locator('[data-account-field="email"] [data-account-email-sync]')).toHaveAttribute('data-account-email-sync', 'local');
+      await expect(page.locator('[data-account-field="email"] [data-account-email-sync]')).toHaveCount(0);
 
       await page.reload({ waitUntil: 'domcontentloaded' });
       await expect(page.locator('[data-account-field="email"] [data-account-email-value]')).toHaveText('admin.email@claire.test');
 
-      // /admin/accounts shows cutover banner and allows inline admin email update.
+      // /admin/accounts omits retired Rauthy cutover banner and allows inline admin email update.
       await page.goto('/admin/accounts', { waitUntil: 'domcontentloaded' });
       await expectNoRawKeys(page, '#console-main');
-      const cutoverBanner = page.locator('#admin-accounts-cutover-banner');
-      await expect(cutoverBanner).toBeVisible();
-      await expect(cutoverBanner).toHaveAttribute('data-cutover-pending', 'true');
+      await expect(page.locator('#admin-accounts-cutover-banner')).toHaveCount(0);
 
       const adminEmailForm = page.locator('[data-admin-email-form]').first();
       await expect(adminEmailForm.locator('input[name="email"]')).toHaveValue('admin.email@claire.test');
