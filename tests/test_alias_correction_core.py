@@ -162,6 +162,23 @@ def test_the_rollback_does_not_add_an_alias_that_no_remaining_source_gave(conn: 
     assert store.excluded_norms(conn, 0, broadcom.id) == set()
 
 
+def test_the_rollback_adds_the_alias_back_when_a_source_does_not_name_the_entity(conn: sqlite3.Connection) -> None:
+    # A source whose resolution log does not name the entity (an agent client named it by its ID): what it gave is not known, thus the alias comes back.
+    _put(conn, "VMware", "Org")
+    _doc, _ = _ingest_doc(conn, [{"name": "Broadcom", "type": "Org", "aliases": ["AVGO"]}])
+    other_doc, _ = _ingest_doc(conn, [{"name": "Pure Storage", "type": "Org"}])
+    broadcom = dbm.find_entities_by_norm(conn, "broadcom", kb_id=0)[0]
+    broadcom.aliases = ["AVGO", "VMware"]
+    broadcom.sources = [*broadcom.sources, other_doc.id]
+    dbm.upsert_entity(conn, broadcom)
+    conn.commit()
+    case_id = ac.detect(conn, 0, [broadcom.id]).created[0]
+    res = ac.apply_case(conn, case_id, action="remove", actor=ACTOR, account_id=1)
+    rb = ac.rollback_action(conn, res.action_id, by=ACTOR)
+    assert rb.restored and rb.reason == "restored"
+    assert sorted(_entity(conn, broadcom.id).aliases) == ["AVGO", "VMware"]
+
+
 def test_move_adds_the_alias_to_the_target_and_the_rollback_takes_it_back(conn: sqlite3.Connection) -> None:
     broadcom = _put(conn, "Broadcom", "Org", ["VCF"])
     vcf = _put(conn, "VMware Cloud Foundation", "Tool")

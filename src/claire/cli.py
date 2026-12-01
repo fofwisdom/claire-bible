@@ -23,6 +23,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import sqlite3
 import sys
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -2198,6 +2199,8 @@ def cmd_alias_correction(args) -> int:
             return 0
     except ac.AliasCorrectionError as exc:
         return _fail(str(exc))
+    except sqlite3.OperationalError as exc:
+        return _fail(f"The database is busy or locked ({exc}). Try again when the ingest is complete.")
     finally:
         conn.close()
     return _fail(f"Unknown alias-correction action: {action}")

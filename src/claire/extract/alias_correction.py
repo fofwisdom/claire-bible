@@ -335,7 +335,7 @@ def _alias_suspect(ent: Entity, norm: str, lookup: _Lookup) -> Suspect | None:
 
 
 def _verify(conn: sqlite3.Connection, case: dict[str, Any], action: dict[str, Any], before_suspects: dict[str, Suspect | None]) -> list[str]:
-    """Section 7 "Verify": Detect again on X and Y for the alias of the action. Only a problem that the action made counts: a suspect that the entity had before the action, with the same class and no new other entity, is not a problem. Return the problems (empty: clean)."""
+    """Section 7 "Verify": Detect again on X and Y for the alias of the action. Only a problem that the action made counts: a suspect that the entity had before the action, with no new other entity, is not a problem (its class can change when the action removes another holder: a hidden version alias shows). Return the problems (empty: clean)."""
     kb_id = int(case["kb_id"])
     problems: list[str] = []
     names = action["before"].get("names") or {}
@@ -355,7 +355,7 @@ def _verify(conn: sqlite3.Connection, case: dict[str, Any], action: dict[str, An
         if action["action"] == "admit_alias" and eid == case["entity_id"] and suspect.case_class == "name_collision" and set(suspect.other_ids) <= set(case["other_ids"]):
             continue
         prior = before_suspects.get(eid)
-        if prior is not None and prior.case_class == suspect.case_class and set(suspect.other_ids) <= set(prior.other_ids):
+        if prior is not None and set(suspect.other_ids) <= set(prior.other_ids):
             continue
         problems.append(f"new {suspect.case_class} case on entity {eid} for alias {suspect.alias!r}")
     return problems
@@ -486,6 +486,8 @@ def _given_by_a_source(conn: sqlite3.Connection, kb_id: int, ent: Entity, norm: 
             continue
         found = given.get(ent.id)
         if found is None:
+            # The document is a source of the entity, but its resolution log does not name the entity (for example an agent client named the entity by its ID): what it gave is not known.
+            unknown = True
             continue
         if any(normalize_name(a) == norm for a in found[1]):
             return True
