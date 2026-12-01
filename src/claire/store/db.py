@@ -7241,7 +7241,7 @@ def heal_graph(
     }
 
     if progress_callback:
-        progress_callback("Broken reference cleanup: the source references of documents and entities, the relations, the entities, the embeddings, and the FTS index...")
+        progress_callback("Cleaning the source references of documents and entities...")
 
     doc_q = "SELECT id FROM documents"
     doc_p: list[Any] = []
@@ -7354,7 +7354,7 @@ def heal_graph(
             curr_p.append(kb_id)
         curr_entities = conn.execute(curr_entities_q, tuple(curr_p)).fetchall()
         if progress_callback:
-            progress_callback(f"FTS5 전문 검색 색인 일괄 재구축 중 ({len(curr_entities)}개 엔티티)...")
+            progress_callback(f"Rebuilding the FTS index ({len(curr_entities)} entities)...")
         if kb_id is not None:
             conn.execute("DELETE FROM entities_fts WHERE entity_id IN (SELECT id FROM entities WHERE kb_id=?)", (kb_id,))
         else:

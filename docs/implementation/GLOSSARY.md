@@ -257,7 +257,7 @@ HTTP API 및 시스템 접근 제어에 적용되는 역할과 자격 증명 용
 | 이 기능 | **별칭 교정** | Alias Correction | `claire.extract.alias_correction*`, `claire alias-correction` | 다른 것을 가리킬 수 있는 별칭을 찾아 Gemini Decisions에 묻고, 별칭을 제거·이전하거나 두 엔티티를 중복으로 판정한다. "셀프 힐링"은 요청의 말이고 화면 용어가 아니다 ([EXTRACTION.md](EXTRACTION.md) §4.7) |
 | 엔티티 하나의 의심 별칭 하나 | **교정 건** | Correction Case | `alias_correction_cases` | (지식 베이스, 엔티티, 별칭) 하나와 그 스냅숏·근거·답·상태. 분류는 `name_collision`, `shared_alias`, `version_alias` |
 | 별칭이 엔티티를 가리키지 않는다는 기록 | **별칭 제외** | Alias Exclusion | `alias_exclusions`, 동작 `exclude_alias` | 해소는 이 별칭으로 그 엔티티에 일치시키지 않고 그 별칭을 다시 더하지 않는다. "금지"·"차단"은 쓰지 않는다(도메인 차단 목록이 "차단"을 쓴다) |
-| 적재 때 다른 엔티티 이름인 별칭을 거르는 규칙 | **진입 검사** | Admission Check | `collision_other`, `rollback_payload.refused_aliases` | 병합과 신규 생성이 같은 지식 베이스의 다른 엔티티 이름인 별칭을 더하지 않고, Gate 1b가 그 별칭으로 일치시키지 않는다. 거른 별칭은 적재 뒤 `alias_present = 0`인 교정 건이 된다. 모델을 부르지 않는다 |
+| 적재 때 다른 엔티티 이름인 별칭을 거르는 규칙 | **진입 검사** | Admission Check | `collision_other`, `rollback_payload.refused_aliases` | 병합과 신규 생성이 같은 지식 베이스의 다른 엔티티 이름인 별칭을 더하지 않고, Gate 1b가 그 별칭으로 다른 후보를 일치시키지 않는다(그 이름의 엔티티와는 일치한다). 거른 별칭은 적재 뒤 `alias_present = 0`인 교정 건이 된다. 모델을 부르지 않는다 |
 | 별칭을 지우는 동작 | **별칭 제거** | Alias Removal | 동작 `remove_alias`, 제안 `remove` | 엔티티에서 별칭을 지우고 별칭 제외를 만든다 |
 | 별칭을 옮기는 동작 | **별칭 이전** | Alias Move | 동작 `move_alias`, 제안 `move` | 별칭을 다른 엔티티로 옮기고 원래 엔티티에 별칭 제외를 만든다 |
 | 진입 검사가 거른 별칭을 더하는 동작 | **별칭 인정** | Alias Admission | 동작 `admit_alias`, 제안 `admit` | 판정 `apply`만 더한다(역할 `propose`만, 자동 교정 없음). 되돌리면 지운다 |

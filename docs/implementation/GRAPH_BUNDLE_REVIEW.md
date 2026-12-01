@@ -37,7 +37,7 @@ This document tells what the code does now. Anchors are file paths and symbol na
 
 ### 2.2 Gate order in `resolve_or_create` [code]
 
-1. Gate 1, no embedding: normalized name, then each new alias, then acronym to full name (same type, `ACRONYM_MIN = 3`). Each hit must also pass `passes_hard_invariants`. A hit merges with score 1.0. These decisions have no `candidates` trace. Gate 1 does not match through an excluded alias of the candidate, and the alias step does not match through a new alias that is the name of another entity ([EXTRACTION.md](EXTRACTION.md) §4.7).
+1. Gate 1, no embedding: normalized name, then each new alias, then acronym to full name (same type, `ACRONYM_MIN = 3`). Each hit must also pass `passes_hard_invariants`. A hit merges with score 1.0. These decisions have no `candidates` trace. Gate 1 does not match through an excluded alias of the candidate, and the alias step does not match a candidate through a new alias that is the name of another entity ([EXTRACTION.md](EXTRACTION.md) §4.7).
 2. Candidate collection: one embedding, vector search (limit 16) and FTS (limit 8). Vector hits at or above the borderline threshold are candidates. Lower hits go to the relational or multi-hop candidate lists. FTS hits have no cosine score.
 3. Gate 2: `passes_hard_invariants` rejects a candidate (outcome `invariant_reject`).
 4. Gate 3: score at or above the auto threshold merges (outcome `auto_merge`, stage `high_confidence_vector`).

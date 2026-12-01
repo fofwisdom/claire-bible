@@ -6715,8 +6715,8 @@ def build_parser() -> argparse.ArgumentParser:
 
     ppg = sub.add_parser(
         "purge",
-        help="atomically purge legacy/corrupted documents with tombstones, disk unlink, graph healing & vacuum (default: dry-run, requires --apply)",
-        description="Atomically purge documents from database tables, unlink disk files, heal graph, and record tombstones.",
+        help="atomically purge legacy/corrupted documents with tombstones, disk unlink, broken reference cleanup & vacuum (default: dry-run, requires --apply)",
+        description="Atomically purge documents from database tables, unlink disk files, clean up broken references, and record tombstones.",
     )
     ppg.add_argument("target", nargs="?", default=None, help="target document ID, URL, permalink (/silvercord/token), or search keyword to purge")
     ppg.add_argument("-t", "--theme", default=None, help="target theme ID, sequence number, or label")
