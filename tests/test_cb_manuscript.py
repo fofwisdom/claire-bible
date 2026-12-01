@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
+import sqlite3
 import stat
 import subprocess
 import sys
@@ -327,9 +329,8 @@ def test_update_moves_the_old_log_files_and_two_runs_give_the_same_result(tmp_pa
         "claire/telegram.log": "new telegram line\n",
         "edge": "<dir>",
         "fedify": "<dir>",
-        "rauthy": "<dir>",
     }
-    for name in ("edge", "fedify", "rauthy"):
+    for name in ("edge", "fedify"):
         assert stat.S_IMODE((tmp_path / "var" / "log" / name).stat().st_mode) == 0o750
 
     # When the target has none of the names, data/logs is empty after the move and goes away.
@@ -739,8 +740,6 @@ def test_up_makes_the_mount_directories_of_the_sidecar_before_compose(tmp_path, 
 
     assert seen == {"fedify": True, "run": True}
     assert stat.S_IMODE((tmp_path / "data" / "fedify").stat().st_mode) & 0o077 == 0
-    assert (tmp_path / "data" / "rauthy").is_dir()
-    assert (tmp_path / "data" / "auth" / "rauthy").is_dir()
     # The service key file is made by `claire migrate`, not by cb-manuscript.
     assert not (tmp_path / "data" / "auth" / "fedify_service.key").exists()
 
@@ -1489,8 +1488,7 @@ def test_preflight_succeeds_without_anonymous_readonly_line(tmp_path, capsys):
     output = capsys.readouterr().out
     assert "anonymous readonly:" not in output
     assert "bot profile:" not in output
-    assert "rauthy host: auth.claire.example.test" in output
-    assert "auth status:" in output
+    assert "rauthy host:" not in output
     assert "profile: production" in output
 
 
@@ -1799,122 +1797,24 @@ def test_cb_manuscript_uses_only_python_stdlib():
     assert probe.returncode == 0, probe.stderr
 
 
-def test_resolve_rauthy_pub_url_and_compose_env_wiring(tmp_path, monkeypatch):
-    for key in ("CB_RAUTHY_PUB_URL", "CB_RAUTHY_SUBDOMAIN", "CLAIRE_SITE_DOMAIN", "CLAIRE_FQDN", "CB_API_BIND", "CB_RAUTHY_PORT", "CLAIRE_CLOUDFLARE_IPS_ONLY"):
+def test_compose_environment_edge_wiring_excludes_retired_rauthy_keys(tmp_path, monkeypatch):
+    for key in ("CLAIRE_FQDN", "CB_API_BIND", "CLAIRE_CLOUDFLARE_IPS_ONLY"):
         monkeypatch.delenv(key, raising=False)
-
-    assert cb._resolve_rauthy_pub_url({"CLAIRE_FQDN": "https://kb.example.org/"}, environment=cb.PRODUCTION) == "auth.kb.example.org"
-    assert cb._resolve_rauthy_pub_url({"CLAIRE_FQDN": "kb.example.org", "CLAIRE_SITE_DOMAIN": "example.org"}, environment=cb.PRODUCTION) == "auth.example.org"
-    assert cb._resolve_rauthy_pub_url({"CLAIRE_FQDN": "kb.example.org", "CB_RAUTHY_SUBDOMAIN": "sso"}, environment=cb.PRODUCTION) == "sso.kb.example.org"
-    assert cb._resolve_rauthy_pub_url({"CLAIRE_FQDN": "kb.example.org", "CB_RAUTHY_SUBDOMAIN": "login.other.org"}, environment=cb.PRODUCTION) == "login.other.org"
-    assert cb._resolve_rauthy_pub_url({"CB_RAUTHY_PUB_URL": "https://id.custom.org/"}, environment=cb.PRODUCTION) == "id.custom.org"
-    assert cb._resolve_rauthy_pub_url({"CB_API_BIND": "127.0.0.1", "CB_RAUTHY_PORT": "8081"}, environment=cb.DEVELOPMENT) == "127.0.0.1:8081"
 
     _write_layout(tmp_path, dev=False)
     env_path = tmp_path / ".env"
     env_path.write_text(env_path.read_text(encoding="utf-8") + "CB_RAUTHY=0\nCLAIRE_CLOUDFLARE_IPS_ONLY=1\n", encoding="utf-8")
     runtime = cb.load_runtime(cb.Layout(tmp_path))
-    assert runtime.rauthy_enabled is True
-    assert runtime.rauthy_pub_url == "auth.claire.example.com"
     compose_env = runtime.compose_environment()
-    assert compose_env["CLAIRE_EDGE_AUTH_HOST"] == "auth.claire.example.com"
-    assert compose_env["CLAIRE_EDGE_CF_ONLY"] == "1"
+    assert compose_env["CB_EDGE_APP_HOST"] == "claire.example.com"
+    assert "CLAIRE_EDGE_AUTH_HOST" not in compose_env
+    assert "CLAIRE_EDGE_CF_ONLY" not in compose_env
 
 
-def test_prepare_rauthy_mounts_reconciles_non_secrets_without_readding_scrubbed_password(tmp_path, monkeypatch):
-    import shutil
-
-    for key in list(os.environ):
-        if key.startswith(("CLAIRE_", "CB_")):
-            monkeypatch.delenv(key, raising=False)
-
-    repo_root = Path(__file__).resolve().parents[1]
-    (tmp_path / "ops" / "rauthy").mkdir(parents=True)
-    shutil.copy2(repo_root / "ops" / "rauthy" / "config.toml.template", tmp_path / "ops" / "rauthy" / "config.toml.template")
-    shutil.copy2(repo_root / "ops" / "rauthy" / "secrets.toml.template", tmp_path / "ops" / "rauthy" / "secrets.toml.template")
-    _write_layout(tmp_path, dev=False)
-    env_path = tmp_path / ".env"
-    env_path.write_text(env_path.read_text(encoding="utf-8").replace("CLAIRE_FQDN=claire.example.com", "CLAIRE_FQDN=https://kb.example.org/"), encoding="utf-8")
-
-    runtime = cb.load_runtime(cb.Layout(tmp_path))
-    cb._prepare_rauthy_mounts(runtime)
-
-    rauthy_auth = tmp_path / "data" / "auth" / "rauthy"
-    config_path = rauthy_auth / "config.toml"
-    secrets_path = rauthy_auth / "secrets.toml"
-    meta_path = rauthy_auth / "admin_bootstrap.json"
-    initial_secrets = secrets_path.read_text(encoding="utf-8")
-    config_text = config_path.read_text(encoding="utf-8")
-    assert "admin_email = 'bootstrap-pending@claire.invalid'" in config_text
-    assert "scheme = 'http'" in config_text
-    assert "pub_url = 'auth.kb.example.org'" in config_text
-    assert "trusted_proxies = ['10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16', '127.0.0.0/8']" in config_text
-    assert "rp_origin = 'https://auth.kb.example.org:443'" in config_text
-    assert "allowed_resources = ['https://kb.example.org/mcp']" in config_text
-    assert "password_plain = '" in config_text
-
-    # Simulate scrub by removing password_plain and admin_password, then update domain in .env.
-    scrubbed_lines = [line for line in config_text.splitlines(keepends=True) if not line.strip().startswith("password_plain")]
-    config_path.write_text("".join(scrubbed_lines), encoding="utf-8")
-    meta = json.loads(meta_path.read_text(encoding="utf-8"))
-    meta.pop("admin_password", None)
-    meta_path.write_text(json.dumps(meta, indent=2) + "\n", encoding="utf-8")
-
-    env_path.write_text(
-        env_path.read_text(encoding="utf-8").replace("CLAIRE_FQDN=https://kb.example.org/", "CLAIRE_FQDN=notes.example.net") + "CB_RAUTHY_SUBDOMAIN=sso\n",
-        encoding="utf-8",
-    )
-    runtime2 = cb.load_runtime(cb.Layout(tmp_path))
-    cb._prepare_rauthy_mounts(runtime2)
-
-    updated_config = config_path.read_text(encoding="utf-8")
-    assert "password_plain =" not in updated_config
-    assert "scheme = 'http'" in updated_config
-    assert "pub_url = 'sso.notes.example.net'" in updated_config
-    assert "trusted_proxies = ['10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16', '127.0.0.0/8']" in updated_config
-    assert "rp_id = 'sso.notes.example.net'" in updated_config
-    assert "rp_origin = 'https://sso.notes.example.net:443'" in updated_config
-    assert "allowed_resources = ['https://notes.example.net/mcp']" in updated_config
-    assert secrets_path.read_text(encoding="utf-8") == initial_secrets
-    updated_meta = json.loads(meta_path.read_text(encoding="utf-8"))
-    assert "admin_password" not in updated_meta
-    assert updated_meta["pub_url"] == "sso.notes.example.net"
-
-
-def test_rauthy_config_gets_the_utc_fallback_zone_in_the_section_that_rauthy_reads(tmp_path, monkeypatch):
-    # Rauthy 0.37.2 reads tz_fallback in [email.tz_fmt] and stops at an unknown key of a section ([email] tz_fallback, [logging] log_file).
-    import shutil
-    import tomllib
-
-    for key in list(os.environ):
-        if key.startswith(("CLAIRE_", "CB_")):
-            monkeypatch.delenv(key, raising=False)
-    repo_root = Path(__file__).resolve().parents[1]
-    (tmp_path / "ops" / "rauthy").mkdir(parents=True)
-    for name in ("config.toml.template", "secrets.toml.template"):
-        shutil.copy2(repo_root / "ops" / "rauthy" / name, tmp_path / "ops" / "rauthy" / name)
-    _write_layout(tmp_path, dev=False)
-    runtime = cb.load_runtime(cb.Layout(tmp_path))
-    cb._prepare_rauthy_mounts(runtime)
-    config_path = tmp_path / "data" / "auth" / "rauthy" / "config.toml"
-
-    def parsed() -> dict:
-        return tomllib.loads(config_path.read_text(encoding="utf-8"))
-
-    assert parsed()["email"] == {"tz_fmt": {"tz_fallback": "UTC"}}
-    assert set(parsed()["logging"]) == {"level", "level_database", "level_access"}
-
-    # The config of an existing server has no [email.tz_fmt]: the reconcile adds it, and a second run changes nothing.
-    text = config_path.read_text(encoding="utf-8")
-    start = text.index("[email.tz_fmt]")
-    end = text.index("\n[", start + 1) + 1
-    config_path.write_text(text[:start] + text[end:], encoding="utf-8")
-    assert "email" not in parsed()
-    cb._prepare_rauthy_mounts(runtime)
-    once = config_path.read_text(encoding="utf-8")
-    cb._prepare_rauthy_mounts(runtime)
-    assert config_path.read_text(encoding="utf-8") == once
-    assert parsed()["email"] == {"tz_fmt": {"tz_fallback": "UTC"}}
+def test_app_policy_registers_reset_password_and_removes_internal_auth():
+    assert "reset-password" in cb.APP_ONE_OFF_COMMANDS
+    for cmd in ("internal-auth-bootstrap", "internal-auth-cutover", "internal-auth-status", "internal-auth-sync"):
+        assert cmd not in cb.APP_GUARDED_COMMANDS
 
 
 def test_init_supports_noninteractive_flags_and_interactive_tty_prompts(tmp_path):
@@ -1923,27 +1823,25 @@ def test_init_supports_noninteractive_flags_and_interactive_tty_prompts(tmp_path
     (tmp_path / ".env.dev").unlink()
 
     rc = cb.main(
-        ["init", "--fqdn", "https://kb.example.org/", "--site-domain", "example.org", "--rauthy-subdomain", "sso", "--api-bind", "192.168.1.50", "--cloudflare-ips-only", "--non-interactive"],
+        ["init", "--fqdn", "https://kb.example.org/", "--site-domain", "example.org", "--api-bind", "192.168.1.50", "--cloudflare-ips-only", "--non-interactive"],
         root=tmp_path,
     )
     assert rc == 0
     env_values = cb.read_dotenv(tmp_path / ".env")
     assert env_values["CLAIRE_FQDN"] == "kb.example.org"
     assert env_values["CLAIRE_SITE_DOMAIN"] == "example.org"
-    assert env_values["CB_RAUTHY_SUBDOMAIN"] == "sso"
     assert env_values["CB_API_BIND"] == "192.168.1.50"
     assert env_values["CLAIRE_CLOUDFLARE_IPS_ONLY"] == "1"
     assert stat.S_IMODE((tmp_path / ".env").stat().st_mode) == 0o600
 
     # Interactive TTY mode prompts and writes updated values with 0600 permissions ('-' clears site_domain).
-    answers = iter(["wiki.example.net", "-", "auth", "127.0.0.1", "n"])
+    answers = iter(["wiki.example.net", "-", "127.0.0.1", "n"])
     with patch.object(cb, "_is_interactive_stdin", return_value=True):
         rc2 = cb.command_init(cb.Layout(tmp_path), input_func=lambda _prompt: next(answers))
     assert rc2 == 0
     env_values2 = cb.read_dotenv(tmp_path / ".env")
     assert env_values2["CLAIRE_FQDN"] == "wiki.example.net"
     assert env_values2["CLAIRE_SITE_DOMAIN"] == ""
-    assert env_values2["CB_RAUTHY_SUBDOMAIN"] == "auth"
     assert env_values2["CB_API_BIND"] == "127.0.0.1"
     assert env_values2["CLAIRE_CLOUDFLARE_IPS_ONLY"] == "0"
     assert stat.S_IMODE((tmp_path / ".env").stat().st_mode) == 0o600
@@ -1954,12 +1852,9 @@ def test_init_supports_noninteractive_flags_and_interactive_tty_prompts(tmp_path
     (
         (("CLAIRE_FQDN=claire.example.com",), "placeholder 'claire.example.com'"),
         (("CLAIRE_FQDN=kb.example.org", "CLAIRE_TRUSTED_PROXIES=10.0.0.1/8"), "CLAIRE_TRUSTED_PROXIES has an invalid CIDR"),
-        (("CLAIRE_FQDN=kb.example.org", "CLAIRE_OAUTH_ISSUER=http://auth.kb.example.org/auth/v1"), "CLAIRE_OAUTH_ISSUER in production must use https://"),
-        (("CLAIRE_FQDN=kb.example.org", "CB_RAUTHY_PUB_URL=kb.example.org"), "Rauthy host .* must differ from CLAIRE_FQDN"),
-        (("CLAIRE_FQDN=kb.example.org", "CLAIRE_SITE_DOMAIN=example.org", "CLAIRE_USERCONTENT_FQDN=auth.example.org"), "Rauthy host .* must differ from CLAIRE_USERCONTENT_FQDN"),
     ),
 )
-def test_preflight_validates_placeholder_proxies_issuer_and_rauthy_host(tmp_path, extra_lines, message):
+def test_preflight_validates_placeholder_fqdn_and_trusted_proxies(tmp_path, extra_lines, message):
     _write_layout(tmp_path, dev=False)
     env_path = tmp_path / ".env"
     base_lines = [line for line in env_path.read_text(encoding="utf-8").splitlines() if not line.startswith("CLAIRE_FQDN=")]
@@ -1970,241 +1865,148 @@ def test_preflight_validates_placeholder_proxies_issuer_and_rauthy_host(tmp_path
     assert rc == 2
 
 
-def test_preflight_reports_error_message_for_invalid_settings(tmp_path, capsys):
+def test_preflight_and_update_tolerate_retired_rauthy_env_keys_without_mutating_dotenv(tmp_path, capsys):
     _write_layout(tmp_path, dev=False)
     env_path = tmp_path / ".env"
-    env_path.write_text(
-        env_path.read_text(encoding="utf-8").replace("CLAIRE_FQDN=claire.example.com", "CLAIRE_FQDN=kb.example.org") + "CLAIRE_OAUTH_ISSUER=http://auth.kb.example.org/auth/v1\n",
-        encoding="utf-8",
+    legacy_block = (
+        "CB_RAUTHY_SUBDOMAIN=auth\n"
+        "CLAIRE_AUTH_OIDC_ONLY=1\n"
+        "CLAIRE_OAUTH_ISSUER=http://auth.kb.example.org/auth/v1\n"
+        "CLAIRE_ADMIN_BOOTSTRAP_CLAIM=groups\n"
+        "CLAIRE_ADMIN_BOOTSTRAP_GROUP=claire-admins\n"
     )
+    original_env = env_path.read_text(encoding="utf-8").replace("CLAIRE_FQDN=claire.example.com", "CLAIRE_FQDN=kb.example.org") + legacy_block
+    env_path.write_text(original_env, encoding="utf-8")
+
     with patch.object(cb.subprocess, "run", side_effect=_fake_success):
-        assert cb.main(["preflight"], root=tmp_path) == 2
-    assert "must use https://" in capsys.readouterr().err
+        assert cb.main(["preflight"], root=tmp_path) == 0
+    preflight_out = capsys.readouterr().out
+    assert "ignoring retired Rauthy/OIDC-cutover variable(s)" in preflight_out
+    assert "CLAIRE_AUTH_OIDC_ONLY" in preflight_out
+    assert env_path.read_text(encoding="utf-8") == original_env
+
+    with patch.object(cb.subprocess, "run", side_effect=_fake_success):
+        assert cb.main(["update", "--no-fetch"], root=tmp_path) == 0
+    update_out = capsys.readouterr().out
+    assert "ignoring retired Rauthy/OIDC-cutover variable(s)" in update_out
+    assert env_path.read_text(encoding="utf-8") == original_env
 
 
-def test_install_bootstraps_fresh_admin_writes_env_recreates_api_and_prints_summary(tmp_path, capsys):
+def test_install_starts_stack_without_rauthy_bootstrap_and_points_to_web_setup(tmp_path, capsys):
     _write_layout(tmp_path, dev=False)
     env_path = tmp_path / ".env"
-    env_path.write_text(
-        env_path.read_text(encoding="utf-8").replace("CLAIRE_FQDN=claire.example.com", "CLAIRE_FQDN=kb.example.org"),
-        encoding="utf-8",
-    )
+    original_env = env_path.read_text(encoding="utf-8").replace("CLAIRE_FQDN=claire.example.com", "CLAIRE_FQDN=kb.example.org")
+    env_path.write_text(original_env, encoding="utf-8")
 
-    def fake(argv, **_kwargs):
-        if argv[-2:] == ["internal-auth-status", "--json"]:
-            return _completed(argv, stdout=json.dumps({"status": "ok", "data": {"setup_required": True, "cutover_pending": False}}))
-        if "internal-auth-bootstrap" in argv:
-            return _completed(
-                argv,
-                stdout=json.dumps(
-                    {
-                        "status": "ok",
-                        "data": {
-                            "issuer": "https://auth.kb.example.org/auth/v1",
-                            "provider_id": "rauthy",
-                            "client_id": "claire",
-                            "admin_username": "owner",
-                            "admin_email": "owner@kb.example.org",
-                            "admin_password": "AutoGeneratedPass24Chars!",
-                            "status": "ok",
-                        },
-                    }
-                ),
-            )
-        return _completed(argv)
-
-    with patch.object(cb.subprocess, "run", side_effect=fake) as run:
-        rc = cb.main(
-            ["install", "--admin-username", "owner", "--admin-email", "owner@kb.example.org", "--admin-display-name", "Owner"],
-            root=tmp_path,
-        )
+    with patch.object(cb.subprocess, "run", side_effect=_fake_success) as run:
+        rc = cb.main(["install"], root=tmp_path)
     assert rc == 0
     assert (tmp_path / "certs").is_dir()
     commands = _commands(run)
-    boot_cmd = next(cmd for cmd in commands if "internal-auth-bootstrap" in cmd)
-    assert "--rauthy-url" in boot_cmd and "http://rauthy:8080" in boot_cmd
-    assert "--public-url" in boot_cmd and "https://kb.example.org" in boot_cmd
-    assert "--scrub-secrets" in boot_cmd
-    assert any(cmd[-3:] == ["--no-deps", "--wait", "--wait-timeout"] or ("up" in cmd and "api" in cmd and "--force-recreate" in cmd) for cmd in commands)
-    env_after = cb.read_dotenv(env_path)
-    assert env_after["CLAIRE_OAUTH_ISSUER"] == "https://auth.kb.example.org/auth/v1"
-    assert env_after["CLAIRE_AUTH_OIDC_ONLY"] == "1"
+    assert not any("internal-auth-bootstrap" in cmd for cmd in commands)
+    assert any(cmd[-2:] == ["claire", "migrate"] for cmd in commands)
+    assert any("up" in cmd and "--remove-orphans" in cmd for cmd in commands)
+    assert env_path.read_text(encoding="utf-8") == original_env
     out = capsys.readouterr().out
-    assert "https://kb.example.org" in out
-    assert "https://auth.kb.example.org" in out
-    assert "owner@kb.example.org" in out
-    assert "AutoGeneratedPass24Chars!" in out
-    assert "External Reverse Proxy Checklist" in out
+    assert "https://kb.example.org/setup" in out
 
 
-def test_update_preserves_oidc_only_and_prints_cutover_guidance(tmp_path, capsys):
+def test_transition_quiesces_and_resumes_orphan_rauthy_container(tmp_path):
     _write_layout(tmp_path, dev=False)
     env_path = tmp_path / ".env"
-    env_path.write_text(
-        env_path.read_text(encoding="utf-8").replace("CLAIRE_FQDN=claire.example.com", "CLAIRE_FQDN=kb.example.org") + "CLAIRE_AUTH_OIDC_ONLY=0\n",
-        encoding="utf-8",
-    )
+    env_path.write_text(env_path.read_text(encoding="utf-8").replace("CLAIRE_FQDN=claire.example.com", "CLAIRE_FQDN=kb.example.org"), encoding="utf-8")
+    runtime = cb.load_runtime(cb.Layout(tmp_path))
 
-    def fake(argv, **_kwargs):
-        if argv[-2:] == ["internal-auth-status", "--json"]:
-            return _completed(
-                argv,
-                stdout=json.dumps({"status": "ok", "data": {"setup_required": False, "active_accounts": 2, "missing_email_count": 1, "unlinked_count": 2, "cutover_pending": True}}),
-            )
+    # 1. Migration succeeds: orphan rauthy is stopped before migrate and removed by up --remove-orphans.
+    def fake_ok(argv, **_kwargs):
+        if argv[:2] == ["docker", "compose"] and "ps" in argv and "-q" in argv:
+            return _completed(argv, stdout="api-1\n")
+        if argv[:3] == ["docker", "ps", "-q"] and f"label=com.docker.compose.project={runtime.project}" in argv:
+            return _completed(argv, stdout="api-1\nrauthy-orphan-1\n")
         return _completed(argv)
 
-    with patch.object(cb.subprocess, "run", side_effect=fake):
-        rc = cb.main(["update", "--no-fetch"], root=tmp_path)
-    assert rc == 0
-    assert cb.read_dotenv(env_path)["CLAIRE_AUTH_OIDC_ONLY"] == "0"
-    out = capsys.readouterr().out
-    assert "auth-cutover" in out
-    assert "auth.kb.example.org" in out
+    with patch.object(cb.subprocess, "run", side_effect=fake_ok) as run_ok:
+        cb._transition(runtime)
+    cmds_ok = _commands(run_ok)
+    stop_orphan_idx = cmds_ok.index(["docker", "stop", "rauthy-orphan-1"])
+    migrate_idx = next(i for i, c in enumerate(cmds_ok) if c[-2:] == ["claire", "migrate"])
+    up_idx = next(i for i, c in enumerate(cmds_ok) if "up" in c and "--remove-orphans" in c)
+    assert stop_orphan_idx < migrate_idx < up_idx
 
-
-def test_auth_cutover_blocks_when_pending_and_converges_when_ready(tmp_path, capsys):
-    _write_layout(tmp_path, dev=False)
-    env_path = tmp_path / ".env"
-    env_path.write_text(
-        env_path.read_text(encoding="utf-8").replace("CLAIRE_FQDN=claire.example.com", "CLAIRE_FQDN=kb.example.org") + "CLAIRE_AUTH_OIDC_ONLY=0\n",
-        encoding="utf-8",
-    )
-    emails_file = tmp_path / "emails.json"
-    emails_file.write_text(json.dumps({"alice": "alice@kb.example.org"}), encoding="utf-8")
-
-    def fake_blocked(argv, **_kwargs):
-        return _completed(
-            argv,
-            returncode=4,
-            stdout=json.dumps({"status": "error", "data": {"cutover_ready": False, "pending_accounts": [{"account_id": 2, "username": "alice", "reason": "missing_email"}]}}),
-        )
-
-    with (
-        patch.object(cb, "_verify_public_oidc_discovery", return_value=None) as verify_pub,
-        patch.object(cb.subprocess, "run", side_effect=fake_blocked) as run_blocked,
-    ):
-        rc_blocked = cb.main(["auth-cutover", "--admin-email", "admin@kb.example.org"], root=tmp_path)
-    assert rc_blocked == 4
-    verify_pub.assert_called_once_with("https://auth.kb.example.org/auth/v1")
-    assert cb.read_dotenv(env_path)["CLAIRE_AUTH_OIDC_ONLY"] == "0"
-    assert not any("up" in cmd and "api" in cmd for cmd in _commands(run_blocked))
-    assert "alice" in capsys.readouterr().err
-
-    def fake_ready(argv, **_kwargs):
-        if "internal-auth-cutover" in argv:
-            return _completed(
-                argv,
-                stdout=json.dumps(
-                    {
-                        "status": "ok",
-                        "data": {
-                            "cutover_ready": True,
-                            "issuer": "https://auth.kb.example.org/auth/v1",
-                            "issued_credentials": [{"username": "alice", "email": "alice@kb.example.org", "password": "TempPass24Characters!"}],
-                        },
-                    }
-                ),
-            )
+    # 2. Migration fails: both compose and orphan rauthy containers are restarted.
+    def fake_fail(argv, **_kwargs):
+        if argv[:2] == ["docker", "compose"] and "ps" in argv and "-q" in argv:
+            return _completed(argv, stdout="api-1\n")
+        if argv[:3] == ["docker", "ps", "-q"] and f"label=com.docker.compose.project={runtime.project}" in argv:
+            return _completed(argv, stdout="api-1\nrauthy-orphan-1\n")
+        if argv[-2:] == ["claire", "migrate"]:
+            return _completed(argv, returncode=1)
         return _completed(argv)
 
-    with (
-        patch.object(cb, "_verify_public_oidc_discovery", return_value=None),
-        patch.object(cb.subprocess, "run", side_effect=fake_ready) as run_ready,
-    ):
-        rc_ready = cb.main(["auth-cutover", "--admin-email", "admin@kb.example.org", "--emails-json", str(emails_file), "--rotate-secret"], root=tmp_path)
-    assert rc_ready == 0
-    commands = _commands(run_ready)
-    cutover_cmd = next(cmd for cmd in commands if "internal-auth-cutover" in cmd)
-    assert f"{emails_file.resolve()}:/tmp/cb-cutover-emails.json:ro" in cutover_cmd
-    assert "--emails-json" in cutover_cmd and "/tmp/cb-cutover-emails.json" in cutover_cmd
-    assert "--rotate-secret" in cutover_cmd
-    assert "--scrub-secrets" in cutover_cmd
-    assert any("up" in cmd and "api" in cmd and "--force-recreate" in cmd for cmd in commands)
-    env_after = cb.read_dotenv(env_path)
-    assert env_after["CLAIRE_AUTH_OIDC_ONLY"] == "1"
-    assert env_after["CLAIRE_OAUTH_ISSUER"] == "https://auth.kb.example.org/auth/v1"
-    out = capsys.readouterr().out
-    assert "TempPass24Characters!" in out
+    with patch.object(cb.subprocess, "run", side_effect=fake_fail) as run_fail:
+        with pytest.raises(cb.CommandError):
+            cb._transition(runtime)
+    cmds_fail = _commands(run_fail)
+    assert ["docker", "start", "api-1", "rauthy-orphan-1"] in cmds_fail
 
 
-def test_auth_cutover_refuses_oidc_only_when_public_discovery_unreachable(tmp_path, capsys):
+def test_restore_ignores_legacy_rauthy_backup_metadata_with_notice(tmp_path, capsys):
     _write_layout(tmp_path, dev=False)
-    env_path = tmp_path / ".env"
-    env_path.write_text(
-        env_path.read_text(encoding="utf-8").replace("CLAIRE_FQDN=claire.example.com", "CLAIRE_FQDN=kb.example.org") + "CLAIRE_AUTH_OIDC_ONLY=0\n",
-        encoding="utf-8",
-    )
+    data_dir = tmp_path / "data"
+    data_dir.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(str(data_dir / "claire.db"))
+    conn.execute("CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT)")
+    conn.execute("INSERT INTO meta (key, value) VALUES ('schema_version', '64')")
+    conn.execute("INSERT INTO meta (key, value) VALUES ('schema_lineage', 'claire-main')")
+    conn.commit()
+    conn.close()
+    (tmp_path / "var" / "plugins").mkdir(parents=True, exist_ok=True)
+    schema_file = tmp_path / "src" / "claire" / "store" / "db.py"
+    schema_file.parent.mkdir(parents=True, exist_ok=True)
+    schema_file.write_text("SCHEMA_VERSION = 64\nSCHEMA_LINEAGE = 'claire-main'\n", encoding="utf-8")
 
-    with (
-        patch.object(cb.urllib.request, "urlopen", side_effect=cb.urllib.error.URLError("Name or service not known")),
-        patch.object(cb.subprocess, "run", return_value=_completed([])) as run_mock,
-    ):
-        rc = cb.main(["auth-cutover"], root=tmp_path)
-    assert rc != 0
-    err = capsys.readouterr().err
-    assert "auth.kb.example.org" in err
-    assert "CLAIRE_AUTH_OIDC_ONLY" in err
-    assert cb.read_dotenv(env_path)["CLAIRE_AUTH_OIDC_ONLY"] == "0"
-    commands = _commands(run_mock)
-    assert not any("internal-auth-cutover" in cmd for cmd in commands)
-    assert not any("up" in cmd and "api" in cmd for cmd in commands)
+    # Build a legacy backup directory containing manifest["rauthy"] metadata.
+    backup_dir = tmp_path / "backups" / "cb-20261130T120000Z"
+    payload = backup_dir / "payload"
+    (payload / "data" / "rauthy").mkdir(parents=True)
+    (payload / "plugins").mkdir(parents=True)
+    shutil.copy2(data_dir / "claire.db", payload / "data" / "claire.db")
+    hiqlite = payload / "data" / "rauthy" / "hiqlite-backup.sqlite"
+    hiqlite.write_bytes(b"legacy-hiqlite-bytes")
+    entries = cb._scan_payload(payload)
+    files = [e for e in entries if e["type"] == "file"]
+    manifest = {
+        "format_version": cb.BACKUP_FORMAT_VERSION,
+        "id": "cb-20261130T120000Z",
+        "kind": "manual",
+        "created_at": "2026-11-30T12:00:00.000Z",
+        "profile": "production",
+        "project": "claire-bible",
+        "cb_manuscript_version": cb.VERSION,
+        "components": ["data", "plugins"],
+        "database": {
+            "path": "data/claire.db",
+            "schema_version": 64,
+            "schema_lineage": "claire-main",
+            "quick_check": "ok",
+            "foreign_key_check": "ok",
+        },
+        "rauthy": {
+            "snapshot": "rauthy/hiqlite-backup.sqlite",
+            "sha256": cb._sha256(hiqlite),
+            "bytes": hiqlite.stat().st_size,
+        },
+        "entries": entries,
+        "totals": {"files": len(files), "bytes": sum(e["size"] for e in files if isinstance(e["size"], int))},
+    }
+    (backup_dir / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
 
-    # Dry-run warns about public discovery unreachability while still previewing accounts.
-    def fake_dry_run(argv, **_kwargs):
-        if "internal-auth-cutover" in argv:
-            return _completed(
-                argv,
-                stdout=json.dumps({"status": "ok", "data": {"cutover_ready": True, "issuer": "https://auth.kb.example.org/auth/v1", "would_provision": [{"username": "alice", "email": "alice@kb.example.org", "derived_from_handle": True}]}}),
-            )
-        return _completed(argv)
-
-    with (
-        patch.object(cb.urllib.request, "urlopen", side_effect=cb.urllib.error.URLError("Name or service not known")),
-        patch.object(cb.subprocess, "run", side_effect=fake_dry_run),
-    ):
-        rc_dry = cb.main(["auth-cutover", "--dry-run"], root=tmp_path)
-    assert rc_dry == 0
-    captured = capsys.readouterr()
-    assert "auth-cutover dry-run warning:" in captured.err
-    assert "alice@kb.example.org" in captured.out
-
-
-def test_auth_bootstrap_normalizes_rauthy_url_scheme_and_delegates(tmp_path):
-    _write_layout(tmp_path, dev=False)
-    env_path = tmp_path / ".env"
-    env_path.write_text(
-        env_path.read_text(encoding="utf-8").replace("CLAIRE_FQDN=claire.example.com", "CLAIRE_FQDN=kb.example.org"),
-        encoding="utf-8",
-    )
-
-    def fake(argv, **_kwargs):
-        return _completed(argv, stdout=json.dumps({"status": "ok", "data": {"issuer": "https://auth.kb.example.org/auth/v1", "provider_id": "rauthy", "client_id": "claire"}}))
-
-    with patch.object(cb.subprocess, "run", side_effect=fake) as run:
-        rc = cb.main(["auth-bootstrap", "--rauthy-url", "auth.kb.example.org/", "--write-env", "--scrub-secrets"], root=tmp_path)
+    with patch.object(cb.subprocess, "run", side_effect=_fake_success) as run:
+        rc = cb.main(["restore", str(backup_dir), "--yes"], root=tmp_path)
     assert rc == 0
-    cmd = next(c for c in _commands(run) if "internal-auth-bootstrap" in c)
-    assert cmd[cmd.index("--rauthy-url") + 1] == "https://auth.kb.example.org"
-    assert "--scrub-secrets" in cmd
-    assert cb.read_dotenv(env_path)["CLAIRE_AUTH_OIDC_ONLY"] == "1"
-
-
-def test_auth_sync_invokes_internal_auth_sync(tmp_path: Path):
-    _write_layout(tmp_path, dev=False)
-    env_path = tmp_path / ".env"
-    env_path.write_text(
-        env_path.read_text(encoding="utf-8").replace("CLAIRE_FQDN=claire.example.com", "CLAIRE_FQDN=kb.example.org"),
-        encoding="utf-8",
-    )
-
-    def fake(argv, **_kwargs):
-        return _completed(argv, stdout=json.dumps({"status": "ok", "issuer": "https://auth.kb.example.org/auth/v1", "client_id": "claire"}))
-
-    with patch.object(cb.subprocess, "run", side_effect=fake) as run:
-        rc = cb.main(["auth-sync", "--rauthy-url", "auth.kb.example.org/", "--client-id", "claire"], root=tmp_path)
-    assert rc == 0
-    cmd = next(c for c in _commands(run) if "internal-auth-sync" in c)
-    assert cmd[cmd.index("--rauthy-url") + 1] == "https://auth.kb.example.org"
-    assert cmd[cmd.index("--client-id") + 1] == "claire"
+    assert "ignoring legacy Rauthy component in backup archive" in capsys.readouterr().out
+    commands = _commands(run)
+    assert any(cmd[-2:] == ["claire", "migrate"] for cmd in commands)
+    assert not any("rauthy" in part for cmd in commands for part in cmd)
 
 

@@ -527,16 +527,6 @@ class Settings(BaseSettings):
         default="", alias="CLAIRE_PRIVATE_NETWORK_ALLOWLIST"
     )
 
-    # --- OAuth 2.1 Resource Server & OIDC-only D2 Cutover (RC1 / RC3) ---
-    oauth_issuer: str = Field(default="", alias="CLAIRE_OAUTH_ISSUER")
-    oauth_jwks_uri: str = Field(default="", alias="CLAIRE_OAUTH_JWKS_URI")
-    oauth_require_at_jwt_typ: bool = Field(default=True, alias="CLAIRE_OAUTH_REQUIRE_AT_JWT_TYP")
-    oauth_trusted_write_clients: str = Field(default="", alias="CLAIRE_OAUTH_TRUSTED_WRITE_CLIENTS")
-    oauth_service_accounts: str = Field(default="", alias="CLAIRE_OAUTH_SERVICE_ACCOUNTS")
-    auth_oidc_only: bool = Field(default=False, alias="CLAIRE_AUTH_OIDC_ONLY")
-    admin_bootstrap_claim: str = Field(default="groups", alias="CLAIRE_ADMIN_BOOTSTRAP_CLAIM")
-    admin_bootstrap_group: str = Field(default="claire-admins", alias="CLAIRE_ADMIN_BOOTSTRAP_GROUP")
-
 
     @field_validator("ui_lang", mode="before")
     @classmethod

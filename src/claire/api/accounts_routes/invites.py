@@ -99,7 +99,6 @@ def _render_invite_html(
     display_name_value: str | None = None,
     idp_links_html: str = "",
     notice: str = "",
-    oidc_only: bool = False,
 ) -> str:
     reserved_note = f"<p>{escape(t('auth.invite.reserved', username='@' + info.reserved_username))}</p>" if info.reserved_username else ""
     readonly_attr = ' readonly' if info.reserved_username else ''
@@ -108,22 +107,17 @@ def _render_invite_html(
     errors_html = error_list([error_message]) if error_message else ""
     notice_key = INVITE_NOTICE_KEYS.get(notice)
     notice_html = f'<p class="notice" role="status" data-invite-notice="{escape(notice)}">{escape(t(notice_key))}</p>' if notice_key else ""
-    if oidc_only:
-        local_form_html = ""
-        if not idp_links_html:
-            idp_links_html = f'<p class="notice" role="status">{escape(t("auth.invite.oidc_only_no_provider"))}</p>'
-    else:
-        local_form_html = (
-            f"<form method=\"POST\" action=\"/invite/{escape(code)}\">"
-            f"<label for=\"username\">USERNAME</label>"
-            f"<input id=\"username\" name=\"username\" type=\"text\" value=\"{val_username}\" required autocomplete=\"username\"{readonly_attr}>"
-            f"<label for=\"display_name\">{escape(t('auth.invite.display_name'))}</label>"
-            f"<input id=\"display_name\" name=\"display_name\" type=\"text\" value=\"{val_display_name}\" placeholder=\"{escape(t('auth.invite.display_name_placeholder'))}\" required autocomplete=\"name\">"
-            f"<label for=\"password\">{escape(t('auth.invite.password'))}</label>"
-            "<input id=\"password\" name=\"password\" type=\"password\" required autocomplete=\"new-password\" minlength=\"12\">"
-            f"<button type=\"submit\">{escape(t('auth.invite.submit'))}</button>"
-            "</form>"
-        )
+    local_form_html = (
+        f"<form method=\"POST\" action=\"/invite/{escape(code)}\">"
+        f"<label for=\"username\">USERNAME</label>"
+        f"<input id=\"username\" name=\"username\" type=\"text\" value=\"{val_username}\" required autocomplete=\"username\"{readonly_attr}>"
+        f"<label for=\"display_name\">{escape(t('auth.invite.display_name'))}</label>"
+        f"<input id=\"display_name\" name=\"display_name\" type=\"text\" value=\"{val_display_name}\" placeholder=\"{escape(t('auth.invite.display_name_placeholder'))}\" required autocomplete=\"name\">"
+        f"<label for=\"password\">{escape(t('auth.invite.password'))}</label>"
+        "<input id=\"password\" name=\"password\" type=\"password\" required autocomplete=\"new-password\" minlength=\"12\">"
+        f"<button type=\"submit\">{escape(t('auth.invite.submit'))}</button>"
+        "</form>"
+    )
     return (
         "<!doctype html>"
         f"<html lang=\"{get_locale()}\">"
@@ -259,15 +253,10 @@ def routes(ctx: AccountsContext) -> list[Route]:
 
         server_name = ctx.config.expected_authority or "Claire"
         idp_links_html = await asyncio.to_thread(_signup_idp_links_html, ctx, norm_code)
-        return HTMLResponse(_render_invite_html(info, server_name, norm_code, idp_links_html=idp_links_html, notice=request.query_params.get("notice", ""), oidc_only=ctx.config.auth_oidc_only), headers=html_headers)
+        return HTMLResponse(_render_invite_html(info, server_name, norm_code, idp_links_html=idp_links_html, notice=request.query_params.get("notice", "")), headers=html_headers)
 
     async def invite_post(request: Request) -> Response:
         if not await asyncio.to_thread(_is_network_mode, ctx):
-            return not_found()
-        if ctx.config.auth_oidc_only:
-            content_type_early = request.headers.get("content-type", "")
-            if "application/json" in content_type_early.lower() or _wants_json(request):
-                return json_error(404, "local_signup_disabled")
             return not_found()
 
         if not same_origin(request):

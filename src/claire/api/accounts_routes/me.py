@@ -50,33 +50,10 @@ ME_API_PATH = "/api/me"
 ME_PASSWORD_PATH = "/api/me/password"
 ME_USERNAME_PATH = "/api/me/username"
 ME_EMAIL_PATH = "/api/me/email"
-ME_SECURITY_RAUTHY_PATH = "/api/me/security/rauthy"
-ME_SECURITY_RAUTHY_PASSKEY_PATH = "/api/me/security/rauthy/passkeys/{name}"
 LOCALE_API_PATH = "/api/locale"
 ACCOUNT_PROFILE_PATH = "/account/profile"
 
 EMAIL_REASON_KEYS = {reason: f"auth.email.{reason}" for reason in ("empty", "invalid_syntax", "reserved_domain", "too_long")}
-
-
-def _rauthy_password_rejected_text(data_dir: Any) -> str:
-    """The text for a password that Rauthy refused, with the recorded password policy of this server when there is one."""
-    from ...accounts import rauthy_ops
-
-    text = t("console.settings.account.rauthy_password_rejected")
-    policy = rauthy_ops.load_recorded_rauthy_password_policy(data_dir)
-    if policy is None:
-        return text
-    summary = t(
-        "console.settings.account.rauthy_password_policy_summary",
-        length_min=policy["length_min"],
-        length_max=policy["length_max"],
-        lower=policy["include_lower_case"] or 0,
-        upper=policy["include_upper_case"] or 0,
-        digits=policy["include_digits"] or 0,
-        special=policy["include_special"] or 0,
-        recent=policy["not_recently_used"] or 0,
-    )
-    return f"{text} {summary}"
 
 
 def email_reason_text(reason: str | None) -> str:
@@ -92,7 +69,7 @@ def me_payload(ctx: AccountsContext, principal: Principal) -> dict[str, Any]:
     auth = open_auth_db(ctx)
     try:
         account = accounts_store.AccountStore(conn).get(principal.account_id)
-        has_pw = False if ctx.config.auth_oidc_only else auth_db.has_password(auth, account.id)
+        has_pw = auth_db.has_password(auth, account.id)
         get_email_fn = getattr(auth_db, "get_account_email", None)
         email_record = get_email_fn(auth, account.id) if get_email_fn is not None else None
     finally:
@@ -104,7 +81,6 @@ def me_payload(ctx: AccountsContext, principal: Principal) -> dict[str, Any]:
         "display_name": account.display_name,
         "summary": account.summary,
         "email": email_record.email if email_record is not None else None,
-        "email_rauthy_synced": bool(email_record.rauthy_synced) if email_record is not None else False,
         "role": account.role,
         "scope": principal.scope,
         "status": account.status,
@@ -145,15 +121,6 @@ def update_time_zone(ctx: AccountsContext, account_id: int, *, selected: tuple[b
         return before, effective_time_zone(account)
     finally:
         conn.close()
-
-
-def send_time_zone_to_rauthy(ctx: AccountsContext, account_id: int, time_zone: str | None) -> None:
-    """Send the effective zone of the account to Rauthy in a background thread (design Section 3.7). A failure does not undo the change in Claire: the next change or the next sign-in sends it again."""
-    from ...accounts import rauthy_ops
-
-    data_dir = ctx.data_dir or ctx.auth_db_file.parent.parent
-    rauthy_url = getattr(ctx.current_settings(), "rauthy_internal_url", None) or None
-    rauthy_ops.send_account_time_zone_in_background(auth_db_file=ctx.auth_db_file, data_dir=data_dir, account_id=account_id, time_zone=time_zone, rauthy_internal_url=rauthy_url)
 
 
 def update_display_name(ctx: AccountsContext, account_id: int, display_name: str) -> None:
@@ -302,14 +269,11 @@ def perform_username_change(ctx: AccountsContext, *, account_id: int, raw_userna
 
 @dataclass(frozen=True, slots=True)
 class EmailUpdateOutcome:
-    """Result of validating, syncing with Rauthy, and saving an account email address."""
+    """Result of validating and saving an account email address."""
 
-    kind: Literal["ok", "invalid_email", "not_active", "rauthy_error"]
+    kind: Literal["ok", "invalid_email", "not_active"]
     reason: str | None = None
     email: str = ""
-    rauthy_synced: bool = False
-    status_code: int = 200
-    error_code: str = ""
 
 
 def apply_account_email_update(
@@ -322,7 +286,7 @@ def apply_account_email_update(
     source: str,
     audit_action: str,
 ) -> EmailUpdateOutcome:
-    """Validate an email address, sync to Rauthy before writing auth.db, and persist account_emails + audit."""
+    """Validate an email address and persist account_emails + audit."""
     normalize_fn = getattr(auth_db, "normalize_and_validate_email", None)
     if normalize_fn is None:
         raise RuntimeError("auth_db.normalize_and_validate_email is unavailable")
@@ -334,36 +298,18 @@ def apply_account_email_update(
             return EmailUpdateOutcome("invalid_email", reason=str(getattr(exc, "reason", "invalid_syntax")))
         raise
 
-    from ...accounts import rauthy_ops
-
-    data_dir = ctx.data_dir or ctx.auth_db_file.parent.parent
-    rauthy_url = getattr(ctx.current_settings(), "rauthy_internal_url", None) or None
-    try:
-        synced = bool(
-            rauthy_ops.sync_account_email_to_rauthy(
-                data_dir=data_dir,
-                auth_conn=auth_conn,
-                account_id=target_account_id,
-                new_email=email,
-                rauthy_internal_url=rauthy_url,
-            )
-        )
-    except rauthy_ops.RauthyOpsError as exc:
-        status_code = 409 if exc.code == "email_already_in_use" else (exc.status_code or 502)
-        return EmailUpdateOutcome("rauthy_error", status_code=status_code, error_code=exc.code or "rauthy_error")
-
     set_email_fn = getattr(auth_db, "set_account_email", None)
     if set_email_fn is None:
         raise RuntimeError("auth_db.set_account_email is unavailable")
-    set_email_fn(auth_conn, target_account_id, email, source=source, rauthy_synced=synced)
+    set_email_fn(auth_conn, target_account_id, email, source=source, rauthy_synced=False)
     auth_db.record_admin_audit(
         auth_conn,
         actor_account_id=actor_account_id,
         action=audit_action,
         target_account_id=target_account_id,
-        detail={"rauthy_synced": synced},
+        detail={"source": source},
     )
-    return EmailUpdateOutcome("ok", email=email, rauthy_synced=synced)
+    return EmailUpdateOutcome("ok", email=email)
 
 
 def perform_self_email_update(ctx: AccountsContext, *, account_id: int, raw_email: str) -> EmailUpdateOutcome:
@@ -408,8 +354,6 @@ def perform_password_change(
     new_password: str,
     ip: str,
 ) -> PasswordChangeOutcome:
-    if ctx.config.auth_oidc_only:
-        return PasswordChangeOutcome("managed")
     conn = open_db(ctx)
     auth = open_auth_db(ctx)
     try:
@@ -521,9 +465,7 @@ def routes(ctx: AccountsContext) -> list[Route]:
         if principal.account_id is None:
             raise RuntimeError("/api/me requires an account principal")
         if selected_zone[0] or seen_zone is not None:
-            zone_before, zone_after = await asyncio.to_thread(update_time_zone, ctx, principal.account_id, selected=selected_zone, seen=seen_zone)
-            if zone_before != zone_after:
-                await asyncio.to_thread(send_time_zone_to_rauthy, ctx, principal.account_id, zone_after)
+            await asyncio.to_thread(update_time_zone, ctx, principal.account_id, selected=selected_zone, seen=seen_zone)
         # A change of ``profile_public`` needs no recent authentication (FEDERATION_GO_LIVE_DESIGN.md decision GD6; FD11 is withdrawn): the switch shows or hides the content of the account, and the account is an actor in the two states.
         if display_name is not None:
             await asyncio.to_thread(update_display_name, ctx, principal.account_id, display_name)
@@ -592,43 +534,6 @@ def routes(ctx: AccountsContext) -> list[Route]:
             return json_error(400, "invalid_request")
         keep_token = request_session_token(request, principal, secure_cookie=ctx.config.secure_cookie)
         account_id_val = principal.account_id
-
-        if ctx.config.auth_oidc_only:
-            from ...accounts import rauthy_ops
-
-            data_dir = ctx.data_dir or ctx.auth_db_file.parent.parent
-
-            def _apply_rauthy_password() -> tuple[int, dict[str, Any]]:
-                conn = open_db(ctx)
-                auth_conn = open_auth_db(ctx)
-                try:
-                    if not rauthy_ops.has_rauthy_account_management(data_dir, auth_conn, account_id_val):
-                        return 409, {"error": "password_managed_by_idp"}
-                    try:
-                        account = accounts_store.AccountStore(conn).get(account_id_val)
-                    except accounts_store.AccountNotFound:
-                        return 409, {"error": "account_not_active"}
-                    if account.status != "active":
-                        return 409, {"error": "account_not_active"}
-                    try:
-                        auth_db.check_password_policy(new, username=account.username)
-                    except auth_db.PasswordRejected as exc:
-                        return 400, {"error": "password_rejected", "reason": exc.reason, "message": password_reason_text(exc.reason)}
-                    try:
-                        rauthy_ops.sync_account_password_to_rauthy(data_dir=data_dir, auth_conn=auth_conn, account_id=account_id_val, new_password=new)
-                    except rauthy_ops.RauthyOpsError as exc:
-                        if exc.code == "password_rejected":
-                            return 400, {"error": "password_rejected", "reason": "policy", "message": _rauthy_password_rejected_text(data_dir)}
-                        return (exc.status_code or 502), {"error": exc.code}
-                    revoked = accounts_store.revoke_other_sessions(conn, account_id=account_id_val, keep_token=keep_token)
-                    auth_db.record_admin_audit(auth_conn, actor_account_id=account_id_val, action="account.password_change", target_account_id=account_id_val, detail={"rauthy_synced": True})
-                    return 200, {"ok": True, "rauthy_synced": True, "other_sessions_revoked": revoked}
-                finally:
-                    auth_conn.close()
-                    conn.close()
-
-            status_code, payload = await asyncio.to_thread(_apply_rauthy_password)
-            return JSONResponse(payload, status_code=status_code)
 
         outcome = await asyncio.to_thread(
             perform_password_change,
@@ -725,85 +630,14 @@ def routes(ctx: AccountsContext) -> list[Route]:
             )
         if outcome.kind == "not_active":
             return json_error(409, "account_not_active")
-        if outcome.kind == "rauthy_error":
-            return json_error(outcome.status_code, outcome.error_code)
         account_data = await asyncio.to_thread(me_payload, ctx, principal)
         return JSONResponse(
             {
                 "ok": True,
                 "email": outcome.email,
-                "rauthy_synced": outcome.rauthy_synced,
                 "account": account_data,
             }
         )
-
-    async def me_security_rauthy_get(request: Request) -> Response:
-        principal = request_principal(request)
-        if principal.account_id is None:
-            raise RuntimeError("/api/me/security/rauthy requires an account principal")
-        from ...accounts import rauthy_ops
-
-        data_dir = ctx.data_dir or ctx.auth_db_file.parent.parent
-        account_id_val = principal.account_id
-
-        def _load_status() -> dict[str, Any]:
-            auth_conn = open_auth_db(ctx)
-            try:
-                return rauthy_ops.get_rauthy_account_security_status(
-                    data_dir=data_dir,
-                    auth_conn=auth_conn,
-                    account_id=account_id_val,
-                    oauth_issuer=ctx.config.oauth_issuer,
-                    environment=ctx.config.environment,
-                )
-            finally:
-                auth_conn.close()
-
-        status_payload = await asyncio.to_thread(_load_status)
-        return JSONResponse(status_payload, headers={"Cache-Control": "no-store"})
-
-    async def me_security_rauthy_passkey_delete(request: Request) -> Response:
-        principal = request_principal(request)
-        denied = require_recent_auth(principal)
-        if denied is not None:
-            return denied
-        if not same_origin(request):
-            return forbidden()
-        if principal.account_id is None:
-            raise RuntimeError("/api/me/security/rauthy/passkeys requires an account principal")
-        from ...accounts import rauthy_ops
-
-        raw_name = str(request.path_params.get("name") or "")
-        data_dir = ctx.data_dir or ctx.auth_db_file.parent.parent
-        account_id_val = principal.account_id
-
-        def _delete_passkey() -> tuple[int, dict[str, Any]]:
-            auth_conn = open_auth_db(ctx)
-            try:
-                try:
-                    clean_name = rauthy_ops.delete_rauthy_account_passkey(
-                        data_dir=data_dir,
-                        auth_conn=auth_conn,
-                        account_id=account_id_val,
-                        passkey_name=raw_name,
-                    )
-                except rauthy_ops.RauthyOpsError as exc:
-                    return (exc.status_code or 502), {"error": exc.code}
-                auth_db.record_admin_audit(
-                    auth_conn,
-                    actor_account_id=account_id_val,
-                    action="account.passkey_delete",
-                    target_account_id=account_id_val,
-                    detail={"passkey_name": clean_name},
-                )
-                return 200, {"ok": True, "deleted": clean_name}
-            finally:
-                auth_conn.close()
-
-        status_code, payload = await asyncio.to_thread(_delete_passkey)
-        if status_code >= 400:
-            return json_error(status_code, str(payload.get("error") or "rauthy_error"))
-        return JSONResponse(payload, headers={"Cache-Control": "no-store"})
 
     return [
         Route(ME_PATH, me_page, methods=["GET"]),
@@ -812,7 +646,5 @@ def routes(ctx: AccountsContext) -> list[Route]:
         Route(ME_PASSWORD_PATH, me_password, methods=["POST"]),
         Route(ME_USERNAME_PATH, me_username, methods=["POST"]),
         Route(ME_EMAIL_PATH, me_email, methods=["POST"]),
-        Route(ME_SECURITY_RAUTHY_PATH, me_security_rauthy_get, methods=["GET"]),
-        Route(ME_SECURITY_RAUTHY_PASSKEY_PATH, me_security_rauthy_passkey_delete, methods=["DELETE"]),
         Route(LOCALE_API_PATH, locale_post, methods=["POST"]),
     ]

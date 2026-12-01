@@ -668,7 +668,7 @@ def _reauth_html(ctx: AccountsContext, account_id: int) -> str:
     auth = open_auth_db(ctx)
     try:
         # Password step-up is used only when local passwords are active and no trusted IdP entry manages sign-in.
-        options = reauth_options(auth, ctx.data_dir or ctx.auth_db_file.parent.parent, account_id, oidc_only=ctx.config.auth_oidc_only)
+        options = reauth_options(auth, ctx.data_dir or ctx.auth_db_file.parent.parent, account_id)
     finally:
         auth.close()
     has_pw = options["password"]

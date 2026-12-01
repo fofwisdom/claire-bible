@@ -5066,135 +5066,155 @@ def cmd_migrate(_args) -> int:
     )
     if failures:
         return 1
+
+    # Retire legacy Rauthy auth state idempotently and issue one-time recovery passwords when needed (BO8).
+    auth_conn = None
+    claire_conn = None
+    try:
+        auth_conn = auth_db.connect_auth_db(auth_db.auth_db_path(s.data_dir))
+        claire_conn = dbm.connect_existing(s.db_file)
+        retire_result = auth_db.retire_rauthy_auth_state(s.data_dir, auth_conn, claire_conn)
+    except Exception as exc:  # noqa: BLE001
+        print(f"migrate: rauthy retirement error: {exc}", file=sys.stderr)
+        return 1
+    finally:
+        if claire_conn is not None:
+            claire_conn.close()
+        if auth_conn is not None:
+            auth_conn.close()
+
+    recovery_passwords = retire_result.get("recovery_passwords") or []
+    if retire_result.get("rauthy_removed") or recovery_passwords:
+        print(f"rauthy_retired: removed={bool(retire_result.get('rauthy_removed'))} recovery_passwords={len(recovery_passwords)}")
+    if recovery_passwords:
+        print("=== ONE-TIME RECOVERY PASSWORDS (save now; shown once) ===")
+        for item in recovery_passwords:
+            print(f"  account_id={item['account_id']} username={item['username']} password={item['password']}")
+        print("===========================================================")
+
     return _migrate_plugin_store(s)
 
 
-def _resolve_internal_auth_public_url(args: Any, settings: Any) -> str:
-    raw = str(getattr(args, "public_url", None) or "").strip() or str(getattr(settings, "public_url", "") or "").strip()
-    return raw.rstrip("/")
+def _generate_policy_password(*, username: str | None, length: int = 24) -> str:
+    """Generate a random ASCII password that satisfies auth_db password policy."""
+    import secrets
+    import string
+
+    from .store import auth_db
+
+    alphabet = string.ascii_letters + string.digits + "!@#$%^&*()-_=+"
+    for _ in range(64):
+        candidate = "".join(secrets.choice(alphabet) for _ in range(length))
+        try:
+            auth_db.check_password_policy(candidate, username=username)
+            return candidate
+        except auth_db.PasswordRejected:
+            continue
+    raise RuntimeError("failed to generate policy-compliant password")
 
 
-def cmd_internal_auth_bootstrap(args) -> int:
-    """Provision Rauthy OIDC resources + admin user and complete initial setup in `claire.db` / `auth.db`."""
-    from urllib.parse import urlsplit
+def cmd_reset_password(args) -> int:
+    """Reset the local password for an account and revoke active sessions and OAuth tokens."""
+    import getpass
 
-    from .accounts import rauthy_ops
-    from .accounts.username_policy import server_reserved_labels
-
-    s = get_settings()
-    admin_email = str(getattr(args, "admin_email", None) or "").strip()
-    if not admin_email:
-        raise ValueError("--admin-email is required")
-    public_url = _resolve_internal_auth_public_url(args, s)
-    if not public_url:
-        raise ValueError("--public-url or CLAIRE_FQDN is required")
-    pub_netloc = urlsplit(public_url).netloc
-    server_reserved = server_reserved_labels([pub_netloc, s.effective_fqdn])
-
-    result = rauthy_ops.bootstrap_fresh_admin(
-        data_dir=s.data_dir,
-        db_file=s.db_file,
-        rauthy_url=str(getattr(args, "rauthy_url", None) or rauthy_ops.DEFAULT_RAUTHY_INTERNAL_URL),
-        public_url=public_url,
-        admin_username=getattr(args, "admin_username", None),
-        admin_email=admin_email,
-        admin_display_name=getattr(args, "admin_display_name", None),
-        admin_password=getattr(args, "admin_password", None),
-        provider_id=str(getattr(args, "provider_id", None) or rauthy_ops.DEFAULT_RAUTHY_PROVIDER_ID),
-        client_id=str(getattr(args, "client_id", None) or rauthy_ops.DEFAULT_RAUTHY_CLIENT_ID),
-        display_name=str(getattr(args, "display_name", None) or "Rauthy"),
-        admin_group=str(getattr(args, "admin_group", None) or rauthy_ops.DEFAULT_ADMIN_GROUP),
-        wait_seconds=int(getattr(args, "wait_seconds", 45)),
-        rotate_secret=bool(getattr(args, "rotate_secret", False)),
-        scrub_secrets=bool(getattr(args, "scrub_secrets", False)),
-        server_reserved=server_reserved,
-    )
-    if getattr(args, "json", False):
-        print(json.dumps(result, ensure_ascii=False, indent=2))
-    else:
-        print(f"internal-auth-bootstrap ready: provider={result['provider_id']} client={result['client_id']} issuer={result['issuer']} admin={result['admin_username']} <{result['admin_email']}>")
-    return 0
-
-
-def cmd_internal_auth_cutover(args) -> int:
-    """Cut over existing Claire accounts onto Rauthy OIDC with fail-closed email and identity checks."""
-    from .accounts import rauthy_ops
+    from .store import accounts as accounts_store
+    from .store import auth_db
 
     s = get_settings()
-    public_url = _resolve_internal_auth_public_url(args, s)
-    if not public_url:
-        raise ValueError("--public-url or CLAIRE_FQDN is required")
+    raw_username = str(getattr(args, "username", None) or "").strip()
+    if not raw_username:
+        print("reset-password: --username is required", file=sys.stderr)
+        return 1
 
-    emails_by_username: dict[str, str] | None = None
-    emails_json_path = getattr(args, "emails_json", None)
-    if emails_json_path:
-        raw_text = Path(emails_json_path).read_text(encoding="utf-8")
-        loaded = json.loads(raw_text)
-        if not isinstance(loaded, dict):
-            raise ValueError("--emails-json must contain a JSON object mapping username to email")
-        emails_by_username = {str(k): str(v) for k, v in loaded.items()}
+    generate = bool(getattr(args, "generate", False))
+    password_stdin = bool(getattr(args, "password_stdin", False))
+    keep_sessions = bool(getattr(args, "keep_sessions", False))
+    as_json = bool(getattr(args, "json", False))
 
-    result = rauthy_ops.cutover_existing_server(
-        data_dir=s.data_dir,
-        db_file=s.db_file,
-        rauthy_url=str(getattr(args, "rauthy_url", None) or rauthy_ops.DEFAULT_RAUTHY_INTERNAL_URL),
-        public_url=public_url,
-        admin_email=getattr(args, "admin_email", None),
-        emails_by_username=emails_by_username,
-        auto_fill_handle_emails=not bool(getattr(args, "no_auto_handle_emails", False)),
-        provider_id=str(getattr(args, "provider_id", None) or rauthy_ops.DEFAULT_RAUTHY_PROVIDER_ID),
-        client_id=str(getattr(args, "client_id", None) or rauthy_ops.DEFAULT_RAUTHY_CLIENT_ID),
-        display_name=str(getattr(args, "display_name", None) or "Rauthy"),
-        admin_group=str(getattr(args, "admin_group", None) or rauthy_ops.DEFAULT_ADMIN_GROUP),
-        wait_seconds=int(getattr(args, "wait_seconds", 45)),
-        rotate_secret=bool(getattr(args, "rotate_secret", False)),
-        dry_run=bool(getattr(args, "dry_run", False)),
-        scrub_secrets=bool(getattr(args, "scrub_secrets", False)),
-    )
-    if getattr(args, "json", False):
-        print(json.dumps(result, ensure_ascii=False, indent=2))
-    else:
-        if result.get("cutover_ready"):
-            print(f"internal-auth-cutover ready: issued={len(result.get('issued_credentials', []))} issuer={result.get('issuer', '')}")
+    if generate and password_stdin:
+        print("reset-password: use either --generate or --password-stdin, not both", file=sys.stderr)
+        return 1
+
+    conn = dbm.connect_existing(s.db_file)
+    auth_conn = auth_db.connect_auth_db(auth_db.auth_db_path(s.data_dir))
+    try:
+        store = accounts_store.AccountStore(conn)
+        account = store.find_by_username(raw_username)
+        if account is None:
+            print(f"reset-password: account not found: {raw_username}", file=sys.stderr)
+            return 1
+        if account.status in ("deleting", "purged"):
+            print(f"reset-password: account is not active/recoverable: status={account.status}", file=sys.stderr)
+            return 1
+
+        if generate:
+            new_password = _generate_policy_password(username=account.username)
+        elif password_stdin:
+            new_password = sys.stdin.readline().rstrip("\r\n")
+            if not new_password:
+                print("reset-password: empty password from stdin", file=sys.stderr)
+                return 1
+        elif sys.stdin.isatty():
+            first = getpass.getpass("New password: ")
+            second = getpass.getpass("Confirm new password: ")
+            if first != second:
+                print("reset-password: passwords do not match", file=sys.stderr)
+                return 1
+            new_password = first
         else:
-            pending = result.get("pending_accounts", [])
-            print(f"internal-auth-cutover pending: {len(pending)} account(s) still need email or Rauthy identity", file=sys.stderr)
-    return 0 if result.get("cutover_ready") else 1
+            print("reset-password: pass --generate or --password-stdin in non-interactive mode", file=sys.stderr)
+            return 1
 
+        try:
+            auth_db.set_password(auth_conn, account.id, new_password, username=account.username)
+        except auth_db.PasswordRejected as exc:
+            print(f"reset-password: password rejected ({exc.reason})", file=sys.stderr)
+            return 1
 
-def cmd_internal_auth_status(args) -> int:
-    """Report Claire setup state, account email coverage, IdP identity links, and cutover status."""
-    from .accounts import rauthy_ops
+        revoked_sessions = 0
+        revoked_oauth_tokens = 0
+        if not keep_sessions:
+            cur = conn.execute("DELETE FROM auth_sessions WHERE account_id=?", (account.id,))
+            conn.commit()
+            revoked_sessions = int(cur.rowcount)
+            revoked_oauth_tokens = int(dbm.revoke_account_oauth_grants(conn, account.id))
 
-    s = get_settings()
-    result = rauthy_ops.get_auth_cutover_status(
-        data_dir=s.data_dir,
-        db_file=s.db_file,
-        auth_oidc_only=s.auth_oidc_only,
-        oauth_issuer=s.oauth_issuer,
-    )
-    if getattr(args, "json", False):
-        print(json.dumps(result, ensure_ascii=False, indent=2))
+        auth_db.record_admin_audit(
+            auth_conn,
+            actor_account_id=0,
+            action="cli.reset_password",
+            target_account_id=account.id,
+            detail={
+                "source": "cli",
+                "generated": generate,
+                "kept_sessions": keep_sessions,
+                "revoked_sessions": revoked_sessions,
+                "revoked_oauth_tokens": revoked_oauth_tokens,
+            },
+        )
+    finally:
+        auth_conn.close()
+        conn.close()
+
+    if as_json:
+        payload: dict[str, Any] = {
+            "ok": True,
+            "account_id": account.id,
+            "username": account.username,
+            "kept_sessions": keep_sessions,
+            "revoked_sessions": revoked_sessions,
+            "revoked_oauth_tokens": revoked_oauth_tokens,
+        }
+        if generate:
+            payload["password"] = new_password
+        print(json.dumps(payload, ensure_ascii=False, indent=2))
     else:
-        print(f"setup_required={result['setup_required']} active_accounts={result['active_accounts']} missing_email={result['missing_email_count']} unlinked={result['unlinked_count']} auth_oidc_only={result['auth_oidc_only']} cutover_pending={result['cutover_pending']}")
-    return 0
-
-
-def cmd_internal_auth_sync(args) -> int:
-    """Apply Claire branding and the password policy of this server (the recorded policy, or the first-deployment default) to a running Rauthy instance."""
-    from .accounts import rauthy_ops
-
-    s = get_settings()
-    result = rauthy_ops.sync_rauthy_branding_and_policy(
-        data_dir=s.data_dir,
-        rauthy_url=str(getattr(args, "rauthy_url", None) or rauthy_ops.DEFAULT_RAUTHY_INTERNAL_URL),
-        client_id=str(getattr(args, "client_id", None) or rauthy_ops.DEFAULT_RAUTHY_CLIENT_ID),
-        wait_seconds=int(getattr(args, "wait_seconds", 30)),
-    )
-    if getattr(args, "json", False):
-        print(json.dumps(result, ensure_ascii=False, indent=2))
-    else:
-        print(f"internal-auth-sync ready: client={result['client_id']} issuer={result['issuer']}")
+        print(
+            f"reset-password complete: account_id={account.id} username={account.username} "
+            f"revoked_sessions={revoked_sessions} revoked_oauth_tokens={revoked_oauth_tokens}"
+        )
+        if generate:
+            print(f"one_time_password={new_password}")
     return 0
 
 
@@ -6977,66 +6997,18 @@ def build_parser() -> argparse.ArgumentParser:
     )
     pimp.set_defaults(func=cmd_import_graph)
 
-    piab = sub.add_parser(
-        "internal-auth-bootstrap",
-        help="bootstrap Rauthy OIDC provider and initial admin account",
-        description="Wait for Rauthy discovery, provision OIDC resources and the admin user, activate ADMIN_ACCOUNT_ID=1, and store account email and identity.",
+    prp = sub.add_parser(
+        "reset-password",
+        help="reset an account local password and revoke active sessions",
+        description="Set a new local scrypt password for an account, optionally generate a 24-character password, revoke active sessions and OAuth tokens unless --keep-sessions is passed, and write an admin_audit record.",
     )
-    piab.add_argument("--rauthy-url", default="http://rauthy:8080", help="internal Rauthy base URL (default: http://rauthy:8080)")
-    piab.add_argument("--public-url", default=None, help="Claire public origin URL (defaults to settings.public_url)")
-    piab.add_argument("--admin-username", default=None, help="initial admin username for setup_required servers")
-    piab.add_argument("--admin-email", default=None, help="real administrator email address")
-    piab.add_argument("--admin-display-name", default=None, help="administrator display name")
-    piab.add_argument("--admin-password", default=None, help="administrator password (auto-generated 24-char when omitted)")
-    piab.add_argument("--provider-id", default="rauthy", help="IdP entry ID (default: rauthy)")
-    piab.add_argument("--client-id", default="claire", help="Rauthy OIDC client ID (default: claire)")
-    piab.add_argument("--display-name", default="Rauthy", help="IdP display name (default: Rauthy)")
-    piab.add_argument("--admin-group", default="claire-admins", help="Rauthy admin bootstrap group (default: claire-admins)")
-    piab.add_argument("--wait-seconds", type=int, default=45, help="seconds to wait for Rauthy discovery (default: 45)")
-    piab.add_argument("--rotate-secret", action="store_true", help="rotate the Rauthy OIDC client secret")
-    piab.add_argument("--scrub-secrets", action="store_true", help="remove plaintext bootstrap passwords after completion")
-    piab.add_argument("--json", action="store_true", help="output bootstrap result in JSON format")
-    piab.set_defaults(func=cmd_internal_auth_bootstrap)
-
-    piac = sub.add_parser(
-        "internal-auth-cutover",
-        help="cut over existing Claire accounts to Rauthy OIDC",
-        description="Provision Rauthy OIDC resources and individual user accounts for existing Claire accounts, verify email and identity readiness, and audit cutover completion.",
-    )
-    piac.add_argument("--rauthy-url", default="http://rauthy:8080", help="internal Rauthy base URL (default: http://rauthy:8080)")
-    piac.add_argument("--public-url", default=None, help="Claire public origin URL (defaults to settings.public_url)")
-    piac.add_argument("--admin-email", default=None, help="optional override email for the admin account")
-    piac.add_argument("--emails-json", default=None, help="optional JSON file mapping username to email address override")
-    piac.add_argument("--no-auto-handle-emails", action="store_true", help="disable default <username>@<host> handle-format email auto-fill for accounts without stored emails")
-    piac.add_argument("--provider-id", default="rauthy", help="IdP entry ID (default: rauthy)")
-    piac.add_argument("--client-id", default="claire", help="Rauthy OIDC client ID (default: claire)")
-    piac.add_argument("--display-name", default="Rauthy", help="IdP display name (default: Rauthy)")
-    piac.add_argument("--admin-group", default="claire-admins", help="Rauthy admin bootstrap group (default: claire-admins)")
-    piac.add_argument("--wait-seconds", type=int, default=45, help="seconds to wait for Rauthy discovery (default: 45)")
-    piac.add_argument("--rotate-secret", action="store_true", help="rotate the Rauthy OIDC client secret")
-    piac.add_argument("--dry-run", action="store_true", help="inspect readiness without modifying Rauthy or databases")
-    piac.add_argument("--scrub-secrets", action="store_true", help="remove plaintext bootstrap passwords when cutover succeeds")
-    piac.add_argument("--json", action="store_true", help="output cutover report in JSON format")
-    piac.set_defaults(func=cmd_internal_auth_cutover)
-
-    pias = sub.add_parser(
-        "internal-auth-status",
-        help="inspect auth cutover and account email/identity status",
-        description="Report setup status, active account count, missing email accounts, unlinked accounts, OIDC-only configuration, and whether auth cutover is pending.",
-    )
-    pias.add_argument("--json", action="store_true", help="output auth status in JSON format")
-    pias.set_defaults(func=cmd_internal_auth_status)
-
-    piasy = sub.add_parser(
-        "internal-auth-sync",
-        help="sync Claire branding and password policy to Rauthy",
-        description="Apply Claire theme, logo, favicon, and password policy to a running Rauthy sidecar.",
-    )
-    piasy.add_argument("--rauthy-url", default="http://rauthy:8080", help="internal Rauthy base URL (default: http://rauthy:8080)")
-    piasy.add_argument("--client-id", default="claire", help="Rauthy OIDC client ID (default: claire)")
-    piasy.add_argument("--wait-seconds", type=int, default=30, help="seconds to wait for Rauthy discovery (default: 30)")
-    piasy.add_argument("--json", action="store_true", help="output sync summary in JSON format")
-    piasy.set_defaults(func=cmd_internal_auth_sync)
+    prp.add_argument("--username", required=True, help="target account username")
+    prp_mode = prp.add_mutually_exclusive_group()
+    prp_mode.add_argument("--generate", action="store_true", help="generate a 24-character policy-compliant random password")
+    prp_mode.add_argument("--password-stdin", action="store_true", help="read the new password from standard input")
+    prp.add_argument("--keep-sessions", action="store_true", help="do not revoke active auth_sessions or oauth_tokens")
+    prp.add_argument("--json", action="store_true", help="output reset summary in JSON format")
+    prp.set_defaults(func=cmd_reset_password)
 
     return p
 

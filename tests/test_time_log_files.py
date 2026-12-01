@@ -143,24 +143,22 @@ def _lines(path: Path, lines: list[str]) -> None:
     path.write_text("".join(line + "\n" for line in lines), encoding="utf-8")
 
 
-def test_bundle_collects_the_four_subdirectories(tmp_path: Path) -> None:
+def test_bundle_collects_the_three_subdirectories(tmp_path: Path) -> None:
     log_dir = tmp_path / "log"
     _lines(log_dir / "claire" / "api.log", ["api current 1", "api current 2"])
     _lines(log_dir / "claire" / "api.log.2026-11-29", ["api old 1", "api old 2", "api old 3"])
     _lines(log_dir / "claire" / "api.log.2026-11-28", ["api older day"])
     _lines(log_dir / "claire" / "telegram.log", ["GET https://x.example/a?token=tl7-secret-token&x=1"])
     _lines(log_dir / "claire" / "recover-loop.log.2026-11-29", ["loop of a stopped service"])
-    _lines(log_dir / "fedify" / "fedify.log", ["2026-11-30T13:00:00.000Z WARN  [fedify.sidecar] sidecar line"])
+    _lines(log_dir / "fedify" / "fedify.log", ["\x1b[2m2026-11-30T13:00:00.000Z\x1b[0m WARN  [fedify.sidecar] sidecar line"])
+    (log_dir / "fedify" / "fedify.log.2026-11-28.gz").write_bytes(b"\x1f\x8bcompressed")
     _lines(log_dir / "edge" / "error.log", ['2026/11/30 13:42:03 [error] 31#31: *7 upstream timed out, client: 203.0.113.9, request: "GET /share?s=tl7-share-secret HTTP/1.1"', "2026/11/30 13:42:04 [notice] 1#1: signal process started"])
-    _lines(log_dir / "rauthy" / "rauthy.log", ["\x1b[2m2026-11-30T02:42:59.215956Z\x1b[0m \x1b[32m INFO\x1b[0m rauthy: started"])
-    _lines(log_dir / "rauthy" / "rauthy.log.2026-11-29", ["rauthy old day"])
-    (log_dir / "rauthy" / "rauthy.log.2026-11-28.gz").write_bytes(b"\x1f\x8bcompressed")
-    (log_dir / "rauthy" / "archive.log.2026-11-20.gz").write_bytes(b"\x1f\x8bcompressed")
+    _lines(log_dir / "rauthy" / "rauthy.log", ["retired rauthy directory on disk is ignored"])
     _lines(log_dir / "other" / "x.log", ["not a subdirectory of the log directory"])
 
     collected = dict(collect_log_files(log_dir, max_lines=4))
 
-    assert sorted(collected) == ["claire/api.log", "claire/recover-loop.log", "claire/telegram.log", "edge/error.log", "fedify/fedify.log", "rauthy/rauthy.log"]
+    assert sorted(collected) == ["claire/api.log", "claire/recover-loop.log", "claire/telegram.log", "edge/error.log", "fedify/fedify.log"]
     # The current file has fewer lines than the limit: the newest dated file gives the lines before them.
     assert collected["claire/api.log"].splitlines() == ["api old 2", "api old 3", "api current 1", "api current 2"]
     assert collected["claire/recover-loop.log"] == "loop of a stopped service"
@@ -168,9 +166,8 @@ def test_bundle_collects_the_four_subdirectories(tmp_path: Path) -> None:
     edge = collected["edge/error.log"].splitlines()
     assert edge[0].startswith("2026-11-30T13:42:03.000Z [error] 31#31: *7 upstream timed out") and "tl7-share-secret" not in edge[0]
     assert edge[1] == "2026-11-30T13:42:04.000Z [notice] 1#1: signal process started"
-    assert collected["fedify/fedify.log"] == "2026-11-30T13:00:00.000Z WARN  [fedify.sidecar] sidecar line"
     # No color codes; a .gz file is not read.
-    assert collected["rauthy/rauthy.log"].splitlines() == ["rauthy old day", "2026-11-30T02:42:59.215956Z  INFO rauthy: started"]
+    assert collected["fedify/fedify.log"] == "2026-11-30T13:00:00.000Z WARN  [fedify.sidecar] sidecar line"
 
 
 @pytest.mark.parametrize("text", ["2026-11-30T13:04:33.215000+00:00", "2026-11-30T13:04:33.215Z"])

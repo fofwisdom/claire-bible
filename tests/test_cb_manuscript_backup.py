@@ -737,7 +737,7 @@ def test_backup_has_the_logs_only_with_the_option_and_restore_puts_them_back(tmp
     _write_layout(root, dev=False)
     _seed_storage(root)
     logs = root / "var" / "log"
-    for name in ("claire", "fedify", "edge", "rauthy"):
+    for name in ("claire", "fedify", "edge"):
         (logs / name).mkdir(parents=True, exist_ok=True)
     (logs / "claire" / "api.log").write_text("api before the backup\n", encoding="utf-8")
     (logs / "claire" / "api.log.2026-11-29").write_text("api of 2026-11-29\n", encoding="utf-8")

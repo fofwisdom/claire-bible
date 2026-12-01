@@ -157,7 +157,6 @@ def test_admin_accounts_api_and_single_mode_card(client, settings):
     assert admin["activated_at"] is not None
     assert set(admin) == {"public_id", "username", "email", "has_idp_identity", "status", "role", "created_at", "activated_at", "theme_count", "reputation", "moderated_kb_count", "sole_moderator"}
     assert (admin["reputation"], admin["moderated_kb_count"], admin["sole_moderator"]) == ("good", 0, False)
-    assert data["cutover_status"] == {"missing_email_count": 1, "unlinked_count": 1, "cutover_pending": True}
 
     page = client.request("GET", "/admin/accounts", session=token)
     assert page.status_code == 200
@@ -191,7 +190,6 @@ def test_me_read_and_display_name_update(client, settings):
         "username": USERNAME,
         "display_name": "관리자",
         "email": None,
-        "email_rauthy_synced": False,
         "role": "admin",
         "scope": "owner",
         "status": "active",

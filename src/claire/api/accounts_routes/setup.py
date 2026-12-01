@@ -93,19 +93,11 @@ async def setup_pending(request: Request, ctx: AccountsContext) -> bool:
 
 
 async def setup_redirect(request: Request, ctx: AccountsContext) -> Response | None:
-    """Redirect GET / to /setup for an authenticated pending admin, or to OIDC setup bootstrap in OIDC-only mode."""
+    """Redirect GET / to /setup for an authenticated pending admin."""
     if await setup_pending(request, ctx):
         response = RedirectResponse(SETUP_PATH, status_code=302)
         response.headers["Cache-Control"] = "no-store"
         return response
-    if ctx.config.auth_oidc_only:
-        status = await asyncio.to_thread(_account_status, ctx, accounts_store.ADMIN_ACCOUNT_ID)
-        if status == "setup_required":
-            data_dir = ctx.data_dir or ctx.auth_db_file.parent.parent
-            oidc_entries = [p for p in await asyncio.to_thread(auth_db.load_idp_providers, data_dir, include_secrets=False) if p.enabled and p.type == "oidc"]
-            if len(oidc_entries) == 1:
-                start_url = f"/auth/oidc/{quote(oidc_entries[0].id, safe='')}/start?purpose=setup"
-                return RedirectResponse(start_url, status_code=302, headers={"Cache-Control": "no-store"})
     return None
 
 
@@ -172,8 +164,7 @@ def perform_setup(
     password_confirm: str,
     acknowledged: bool,
 ) -> SetupOutcome:
-    """Validate inputs, activate the admin account (and store local password unless OIDC-only), rotate session, and log audit."""
-    oidc_only = ctx.config.auth_oidc_only
+    """Validate inputs, activate the admin account, store local password, rotate session, and log audit."""
     username, reasons = validate_setup_input(
         ctx,
         raw_username=raw_username,
@@ -181,19 +172,11 @@ def perform_setup(
         password=password,
         password_confirm=password_confirm,
         acknowledged=acknowledged,
-        require_password=not oidc_only,
+        require_password=True,
     )
     if reasons or username is None:
         return SetupOutcome("rejected", reasons=tuple(reasons))
     account_id = accounts_store.ADMIN_ACCOUNT_ID
-
-    if oidc_only:
-        check_auth = open_auth_db(ctx)
-        try:
-            if not auth_db.list_account_identities(check_auth, account_id=account_id):
-                return SetupOutcome("closed")
-        finally:
-            check_auth.close()
 
     conn = open_db(ctx)
     try:
@@ -208,24 +191,21 @@ def perform_setup(
             # 동시 확정에서 졌거나 이미 active다. 존재를 숨기는 404와 같다.
             return SetupOutcome("closed")
 
-        password_saved = not oidc_only
-        max_age = 43200.0 if oidc_only else None
+        password_saved = True
         old_nonce = accounts_store.session_nonce(conn, replace_token) if replace_token else None
         auth = open_auth_db(ctx)
         try:
-            if not oidc_only:
-                try:
-                    auth_db.set_password(auth, account_id, password, username=username)
-                except Exception:  # noqa: BLE001  # 입출력 오류. 확정은 되돌리지 않는다(모듈 설명)
-                    log.exception("setup: account %s activated but password could not be stored", account_id)
-                    password_saved = False
+            try:
+                auth_db.set_password(auth, account_id, password, username=username)
+            except Exception:  # noqa: BLE001  # 입출력 오류. 확정은 되돌리지 않는다(모듈 설명)
+                log.exception("setup: account %s activated but password could not be stored", account_id)
+                password_saved = False
             # Prevent session fixation by rotating the pre-setup session token.
             token = accounts_store.create_account_session(
                 conn,
                 account_id=account_id,
                 scope="owner",
                 replace_token=replace_token,
-                max_age_seconds=max_age,
             )
             new_nonce = accounts_store.session_nonce(conn, token)
             if old_nonce is not None and new_nonce is not None:
@@ -239,7 +219,6 @@ def perform_setup(
                     "channel": principal.channel,
                     "credential_id": principal.credential_id,
                     "password_saved": password_saved,
-                    "oidc_only": oidc_only,
                 },
             )
             mode = accounts_store.AccountStore(conn).server_mode()
@@ -248,7 +227,7 @@ def perform_setup(
             auth.close()
     finally:
         conn.close()
-    return SetupOutcome("ok" if (oidc_only or password_saved) else "password_failed", session_token=token, redirect_path=redirect_path)
+    return SetupOutcome("ok" if password_saved else "password_failed", session_token=token, redirect_path=redirect_path)
 
 
 def _reason_messages(reasons: tuple[str, ...] | list[str]) -> list[str]:
@@ -278,7 +257,6 @@ def _setup_page(
     display_name: str = "",
     reasons: tuple[str, ...] | list[str] = (),
     status_code: int = 200,
-    oidc_only: bool = False,
 ) -> Response:
     return render_template(
         "setup.html",
@@ -288,7 +266,7 @@ def _setup_page(
         },
         markup={
             "errors": error_list(_reason_messages(reasons)),
-            "password_fields_html": "" if oidc_only else _password_fields_html(),
+            "password_fields_html": _password_fields_html(),
         },
         status_code=status_code,
     )
@@ -298,7 +276,7 @@ def routes(ctx: AccountsContext) -> list[Route]:
     async def setup_get(request: Request) -> Response:
         if not await setup_pending(request, ctx):
             return not_found()
-        return _setup_page(oidc_only=ctx.config.auth_oidc_only)
+        return _setup_page()
 
     async def setup_post(request: Request) -> Response:
         if not await setup_pending(request, ctx):
@@ -307,7 +285,7 @@ def routes(ctx: AccountsContext) -> list[Route]:
         form = await request.form()
         fields = {k: form.get(k) for k in ("username", "display_name", "password", "password_confirm", "ack")}
         if any(v is not None and not isinstance(v, str) for v in fields.values()):
-            return _setup_page(status_code=400, oidc_only=ctx.config.auth_oidc_only)
+            return _setup_page(status_code=400)
         raw_username = fields["username"] or ""
         display_name = fields["display_name"] or ""
         outcome = await asyncio.to_thread(
@@ -323,7 +301,7 @@ def routes(ctx: AccountsContext) -> list[Route]:
         )
         if outcome.kind == "rejected":
             return _setup_page(
-                username=raw_username, display_name=display_name, reasons=outcome.reasons, status_code=400, oidc_only=ctx.config.auth_oidc_only
+                username=raw_username, display_name=display_name, reasons=outcome.reasons, status_code=400
             )
         if outcome.kind == "closed":
             return not_found()

@@ -717,6 +717,8 @@ def test_support_bundle_mcp_artifacts(tmp_path: Path):
     mcp_diag = _read_json(f"{root}/diagnostics/mcp.json")
     assert mcp_diag["mcp_runtime"]["transport"] == "streamable_http"
     assert mcp_diag["mcp_runtime"]["endpoint_path"] == "/mcp"
+    assert mcp_diag["oauth_config"]["authorization_servers"] == ["http://127.0.0.1:8765"]
+    assert mcp_diag["oauth_config"]["authorization_server_metadata"] == "http://127.0.0.1:8765/.well-known/oauth-authorization-server"
     assert len(mcp_diag["tools_registered"]) == 17
     tool_names = {t["name"] for t in mcp_diag["tools_registered"]}
     assert {"contrib_candidates", "contrib_submit"} <= tool_names
@@ -732,6 +734,7 @@ def test_support_bundle_mcp_artifacts(tmp_path: Path):
 
     expected_sha_prefix = hashlib.sha256("secret_bearer_token_xyz_999".encode("utf-8")).hexdigest()[:8]
     assert oauth_sum["token_inventory"][0]["token_sha256_prefix"] == expected_sha_prefix
+    assert oauth_sum["summary"]["revoked_tokens_count"] == 0
 
     assert "auth_requests" in oauth_sum
     assert len(oauth_sum["auth_requests"]) == 1

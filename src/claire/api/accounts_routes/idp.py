@@ -1,6 +1,6 @@
 """External Identity Provider (IdP) authentication and account routes (design §12, §13.3).
 
-This module implements OpenID Connect and GitHub OAuth authentication flows:
+This module implements OpenID Connect (OIDC) authentication flows:
 - GET /auth/oidc/{id}/start: Initiate login or invite-based signup.
 - GET /auth/oidc/{id}/callback: Exchange code, verify ID token, link or login.
 - POST /api/me/identities/oidc/{id}/start: Initiate account linking with step-up authentication.
@@ -16,6 +16,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import hashlib
+import hmac
 import json
 import logging
 import math
@@ -35,7 +36,6 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse, RedirectResponse, Response
 from starlette.routing import Route
 
-from ...accounts import rauthy_ops
 from ...accounts.invites import (
     InviteInactiveError,
     InviteNotFoundError,
@@ -44,7 +44,7 @@ from ...accounts.invites import (
 )
 from ...accounts.username_policy import UsernameRejected, validate_username
 from ...api.principal import Principal, request_principal
-from ...api.security import read_json_body
+from ...api.security import read_json_body, read_oauth_tx_cookie
 from ...store import accounts as accounts_store
 from ...store import auth_db
 from ...store import db as dbm
@@ -54,7 +54,6 @@ from ..oidc import (
     LOGOUT_TOKEN_IAT_WINDOW,
     LOGOUT_TOKEN_LEEWAY,
     ExternalIdentity,
-    GitHubAdapter,
     IdpProviderMeta,
     OidcClient,
     OidcDiscoveryError,
@@ -84,9 +83,10 @@ from .common import (
     validate_display_name,
 )
 from . import idp_status
-from .console_ui import console_actions, console_card, console_field, console_form_card, console_host, console_kv, console_notice, console_pill, console_result
+from .console_ui import console_card, console_host
 from .console import ADMIN_SPEC_BY_SLUG, _render_console_section
-from .me import email_reason_text, effective_time_zone, send_time_zone_to_rauthy
+from .login import safe_device_next
+from .me import email_reason_text
 
 log = logging.getLogger("claire.api.idp")
 
@@ -107,8 +107,12 @@ SIGNUP_PATH = "/auth/oidc/signup"
 SIGNUP_COOKIE_NAME = "claire_oidc_signup"
 
 
-def _encode_oidc_next_cookie(cookie_key: str, *, return_path: str = "") -> str | None:
-    """Encode a post-callback step-up return path bound to the OIDC state cookie key."""
+def _encode_oidc_next_cookie(cookie_key: str, *, tx_id: str = "", next_path: str = "", return_path: str = "") -> str | None:
+    """Encode a post-callback OAuth tx, /device next destination, or step-up return path bound to the OIDC state cookie key."""
+    if tx_id:
+        return f"{cookie_key}|tx:{tx_id}"
+    if next_path:
+        return f"{cookie_key}|next:{next_path}"
     if return_path:
         return f"{cookie_key}|return:{return_path}"
     return None
@@ -117,8 +121,6 @@ def _encode_oidc_next_cookie(cookie_key: str, *, return_path: str = "") -> str |
 # A step-up through the IdP returns only to a console page (completion design Section 12.3).
 REAUTH_RETURN_PREFIXES = ("/account/", "/admin/", "/settings/", "/moderation/", "/laboratory/", "/support/")
 REAUTH_RETURN_DEFAULT = "/account/security"
-# The page of the Rauthy admin gate: the next step of a failed `rauthy_gate` flow.
-RAUTHY_GATE_RETURN = "/admin/idp"
 
 
 def reauth_return_path(raw: Any) -> str:
@@ -136,6 +138,20 @@ def reauth_return_path(raw: Any) -> str:
     if not any(parts.path == prefix.rstrip("/") or parts.path.startswith(prefix) for prefix in REAUTH_RETURN_PREFIXES):
         return REAUTH_RETURN_DEFAULT
     return value
+
+
+def _decode_oidc_next_cookie(raw_value: str | None, cookie_key: str) -> tuple[str | None, str | None]:
+    """Decode (tx_id, next_path) from the OIDC next cookie only when its key prefix matches cookie_key."""
+    if not isinstance(raw_value, str) or not raw_value.startswith(f"{cookie_key}|"):
+        return None, None
+    payload = raw_value[len(cookie_key) + 1:]
+    if payload.startswith("tx:"):
+        tx_val = payload[3:].strip()
+        return (tx_val if tx_val and len(tx_val) <= 128 else None), None
+    if payload.startswith("next:"):
+        next_val = safe_device_next(payload[5:])
+        return None, (next_val or None)
+    return None, None
 
 
 def _decode_reauth_return(raw_value: str | None, cookie_key: str) -> str:
@@ -162,30 +178,6 @@ def _is_network_mode(ctx: AccountsContext) -> bool:
         conn.close()
 
 
-def _is_setup_required(ctx: AccountsContext) -> bool:
-    conn = open_db(ctx, readonly=True)
-    try:
-        return accounts_store.AccountStore(conn).get(accounts_store.ADMIN_ACCOUNT_ID).status == "setup_required"
-    except accounts_store.AccountNotFound:
-        return False
-    finally:
-        conn.close()
-
-
-def _matches_admin_bootstrap_claim(claims: Mapping[str, Any], *, claim_name: str, required_value: str) -> bool:
-    """Return True only when the verified ID token claims carry the required bootstrap claim or group value."""
-    name = claim_name.strip()
-    required = required_value.strip()
-    if not name or not required:
-        return False
-    value = claims.get(name)
-    if isinstance(value, str):
-        return value == required
-    if isinstance(value, (list, tuple, set)):
-        return any(isinstance(item, str) and item == required for item in value)
-    return False
-
-
 def _wants_json(request: Request) -> bool:
     if request.query_params.get("json") == "1":
         return True
@@ -205,8 +197,12 @@ def log_text(value: Any, limit: int = 500) -> str:
     return repr(str(value)[:limit])
 
 
-def login_next_step() -> tuple[str, str]:
-    """Return the sign-in page as a next step."""
+def login_next_step(*, tx_id: str | None = None, next_path: str | None = None) -> tuple[str, str]:
+    """Return the sign-in page as a next step while keeping tx or /device state."""
+    if tx_id:
+        return (f"/login?tx={quote(tx_id, safe='')}", "auth.idp.next.login")
+    if next_path:
+        return (f"/login?next={quote(next_path, safe='')}", "auth.idp.next.login")
     return NEXT_LOGIN
 
 
@@ -256,9 +252,9 @@ _OIDC_CLIENTS: dict[str, tuple[tuple[Any, ...], OidcClient]] = {}
 _OIDC_CLIENTS_LOCK = threading.Lock()
 
 
-def _client_cache_key(provider: IdpProviderMeta, internal_base_url: str | None = None) -> tuple[Any, ...]:
+def _client_cache_key(provider: IdpProviderMeta) -> tuple[Any, ...]:
     secret_hash = hashlib.sha256((provider.client_secret or "").encode("utf-8")).hexdigest()
-    return (provider.type, provider.display_name, provider.client_id, provider.enabled, provider.allow_signup, provider.issuer, provider.scopes, provider.hosted_domain, provider.tenant_id, secret_hash, internal_base_url)
+    return (provider.type, provider.display_name, provider.client_id, provider.enabled, provider.allow_signup, provider.issuer, provider.scopes, provider.tenant_id, secret_hash)
 
 
 def forget_auth_client(entry_id: str) -> None:
@@ -267,16 +263,14 @@ def forget_auth_client(entry_id: str) -> None:
         _OIDC_CLIENTS.pop(entry_id, None)
 
 
-def get_auth_client(provider: IdpProviderMeta, *, data_dir: Path | None = None) -> OidcClient | GitHubAdapter:
-    if provider.type == "github":
-        return GitHubAdapter(provider, client_secret=provider.client_secret or "")
-    internal_base_url = rauthy_ops.resolve_rauthy_internal_backchannel_url(data_dir, provider.issuer)
-    key = _client_cache_key(provider, internal_base_url)
+def get_auth_client(provider: IdpProviderMeta, *, data_dir: Path | None = None) -> OidcClient:
+    _ = data_dir
+    key = _client_cache_key(provider)
     with _OIDC_CLIENTS_LOCK:
         cached = _OIDC_CLIENTS.get(provider.id)
         if cached is not None and cached[0] == key:
             return cached[1]
-        client = OidcClient(provider, client_secret=provider.client_secret or "", internal_base_url=internal_base_url)
+        client = OidcClient(provider, client_secret=provider.client_secret or "")
         _OIDC_CLIENTS[provider.id] = (key, client)
         return client
 
@@ -413,7 +407,7 @@ def parse_idp_entries(items: list[Any], *, environment: str) -> list[IdpProvider
             raise IdpEntryError("duplicate_idp_id", index)
         seen.add(entry_id)
         entry_type = item.get("type")
-        if entry_type not in ("oidc", "github"):
+        if entry_type != "oidc":
             raise IdpEntryError("invalid_idp_type", index)
         display_name = item.get("display_name")
         if validate_display_name(display_name) is None or not display_name.strip():
@@ -422,16 +416,12 @@ def parse_idp_entries(items: list[Any], *, environment: str) -> list[IdpProvider
         if not isinstance(client_id, str) or not client_id or len(client_id) > IDP_CLIENT_ID_MAX_LENGTH:
             raise IdpEntryError("invalid_client_id", index)
         issuer = item.get("issuer")
-        if entry_type == "github":
-            if issuer not in (None, ""):
-                raise IdpEntryError("invalid_issuer", index)
-            issuer = ""
-        elif not isinstance(issuer, str) or not _valid_issuer(issuer, environment=environment):
+        if not isinstance(issuer, str) or not _valid_issuer(issuer, environment=environment):
             raise IdpEntryError("invalid_issuer", index)
         scopes = item.get("scopes")
         if not isinstance(scopes, list) or any(not isinstance(scope, str) or not scope or any(ch.isspace() for ch in scope) for scope in scopes):
             raise IdpEntryError("invalid_scopes", index)
-        if entry_type == "oidc" and "openid" not in scopes:
+        if "openid" not in scopes:
             raise IdpEntryError("invalid_scopes", index)
         enabled = item.get("enabled")
         allow_signup = item.get("allow_signup")
@@ -449,33 +439,26 @@ def parse_idp_entries(items: list[Any], *, environment: str) -> list[IdpProvider
             or not isinstance(signup_claim_values, list)
             or not (1 <= len(signup_claim_values) <= IDP_SIGNUP_CLAIM_MAX_VALUES)
             or any(not isinstance(value, str) or not value or len(value) > IDP_SIGNUP_CLAIM_VALUE_MAX_LENGTH for value in signup_claim_values)
-            # GitHub gives no ID token, so a claim filter on a `github` entry can match nobody.
-            or entry_type == "github"
         ):
             raise IdpEntryError("invalid_signup_claim", index)
-        hosted_domain = item.get("hosted_domain")
         tenant_id = item.get("tenant_id")
-        if not (hosted_domain is None or isinstance(hosted_domain, str)) or not (tenant_id is None or isinstance(tenant_id, str)):
+        if not (tenant_id is None or isinstance(tenant_id, str)):
             raise IdpEntryError("invalid_request", index)
-        # The step-up settings have no default (owner principle OP4): the administrator gives the two values for an `oidc` entry. A `github` entry has none.
+        # The step-up settings have no default (owner principle OP4): the administrator gives the two values for an `oidc` entry.
         reauth_max_age = item.get("reauth_max_age")
         reauth_session = item.get("reauth_session")
-        if entry_type == "github":
-            if reauth_max_age is not None or reauth_session is not None:
-                raise IdpEntryError("invalid_reauth", index)
-        elif not isinstance(reauth_max_age, int) or isinstance(reauth_max_age, bool) or not (0 <= reauth_max_age <= auth_db.IDP_REAUTH_MAX_AGE_LIMIT) or reauth_session not in auth_db.IDP_REAUTH_SESSION_MODES:
+        if not isinstance(reauth_max_age, int) or isinstance(reauth_max_age, bool) or not (0 <= reauth_max_age <= auth_db.IDP_REAUTH_MAX_AGE_LIMIT) or reauth_session not in auth_db.IDP_REAUTH_SESSION_MODES:
             raise IdpEntryError("invalid_reauth", index)
         entries.append(
             IdpProviderMeta(
                 id=entry_id,
-                type=entry_type,
+                type="oidc",
                 display_name=display_name,
                 client_id=client_id,
                 enabled=enabled,
                 allow_signup=allow_signup,
                 issuer=issuer,
                 scopes=tuple(scopes),
-                hosted_domain=hosted_domain or None,
                 tenant_id=tenant_id or None,
                 trusted_signup=trusted_signup,
                 signup_claim=signup_claim,
@@ -491,11 +474,8 @@ def idp_entry_warnings(entry: IdpProviderMeta, entries: list[IdpProviderMeta]) -
     """The warnings of one IdP entry for the administrator (completion design Section 8.2, owner principle OP6): Claire permits each of these configurations and tells the risk."""
     warnings: list[str] = []
     if entry.trusted_signup and entry.signup_claim is None:
-        # Each person that the IdP authenticates can make an account. With a public IdP or GitHub, that is each person.
+        # Each person that the IdP authenticates can make an account. With a public IdP, that is each person.
         warnings.append("trusted_no_filter")
-    if entry.trusted_signup and entry.type == "github":
-        # GitHub has no step-up: an account from this signup cannot confirm its identity again after the first 15 minutes.
-        warnings.append("trusted_github")
     if entry.trusted_signup and not entry.enabled:
         # The accounts that this entry manages cannot sign in while the entry is off.
         warnings.append("trusted_disabled")
@@ -543,7 +523,6 @@ def idp_entry_payload(entry: IdpProviderMeta, *, origin: str, linked: dict[str, 
         "warnings": idp_entry_warnings(entry, entries),
         "issuer": entry.issuer,
         "scopes": list(entry.scopes),
-        "hosted_domain": entry.hosted_domain,
         "tenant_id": entry.tenant_id,
         "secret_configured": entry.secret_configured,
         "linked_accounts": len(linked.get(auth_db.served_issuer(entry), set())),
@@ -583,53 +562,8 @@ def orphaned_idp_entries(old: list[IdpProviderMeta], new: list[IdpProviderMeta],
 _IDP_SAVE_LOCK = threading.Lock()
 
 
-# The fields of the Rauthy password policy form, in the order of the form.
-_PASSWORD_POLICY_FORM_FIELDS = ("length_min", "length_max", "include_lower_case", "include_upper_case", "include_digits", "include_special", "not_recently_used", "valid_days")
-_PASSWORD_POLICY_REQUIRED_FIELDS = ("length_min", "length_max")
-_PASSWORD_POLICY_HINT_FIELDS = ("not_recently_used", "valid_days")
-
-
-def _render_rauthy_password_policy_card(state: Mapping[str, Any]) -> str:
-    """The Rauthy password policy form of `/admin/idp`. An optional rule that is off shows 0. Without a recorded policy the form shows the first-deployment default and a notice."""
-    recorded = bool(state.get("recorded"))
-    shown = state.get("policy") if recorded else state.get("default")
-    shown = shown if isinstance(shown, Mapping) else {}
-    ranges = state["ranges"]
-    fields_html = ""
-    for field in _PASSWORD_POLICY_FORM_FIELDS:
-        low, high = ranges[field]
-        required = field in _PASSWORD_POLICY_REQUIRED_FIELDS
-        value = int(shown.get(field) or 0)
-        required_attr = " required" if required else ""
-        fields_html += console_field(
-            t(f"console.admin.rauthy_password_policy.field.{field}"),
-            f'<input type="number" name="{field}" class="pref-input" value="{value}" min="{low if required else 0}" max="{high}" step="1"{required_attr} inputmode="numeric" autocomplete="off"/>',
-            hint_html=escape(t(f"console.admin.rauthy_password_policy.hint.{field}")) if field in _PASSWORD_POLICY_HINT_FIELDS else "",
-        )
-    notice_attrs: dict[str, Any] = {"id": "admin-rauthy-password-policy-unrecorded"}
-    if recorded:
-        notice_attrs["hidden"] = True
-    body = (
-        console_notice(escape(t("console.admin.rauthy_password_policy.unrecorded")), tone="warn", attrs=notice_attrs)
-        + f'<div class="console-form-grid">{fields_html}</div>'
-        + console_actions(
-            f'<button type="submit" class="pref-btn pref-btn-accent">{escape(t("common.action.save"))}</button>'
-            f'<button type="button" class="pref-btn" id="admin-rauthy-password-policy-default">{escape(t("console.admin.rauthy_password_policy.fill_default"))}</button>'
-        )
-        + console_result(id="admin-rauthy-password-policy-result")
-    )
-    return console_form_card(
-        escape(t("console.admin.rauthy_password_policy.title")),
-        body,
-        id="admin-rauthy-password-policy",
-        icon="shield",
-        hint_html=escape(t("console.admin.rauthy_password_policy.card_hint")),
-        aria_label=t("console.admin.rauthy_password_policy.title"),
-    )
-
-
-def _render_admin_idp_section_html(*, rauthy_gate: Mapping[str, Any] | None = None, rauthy_password_policy: Mapping[str, Any] | None = None) -> str:
-    """The server part of `/admin/idp`: summary card, optional JIT Rauthy gate card, optional Rauthy password policy form, and IdP host."""
+def _render_admin_idp_section_html() -> str:
+    """The server part of `/admin/idp`: summary card and IdP host."""
     summary_card = console_card(
         escape(t("console.admin.idp.summary_title")),
         "",
@@ -638,40 +572,7 @@ def _render_admin_idp_section_html(*, rauthy_gate: Mapping[str, Any] | None = No
         hint_html=t_code("console.admin.idp.summary_hint", variable="CLAIRE_OIDC_<ID>_CLIENT_SECRET"),
         aria_label=t("console.admin.idp.summary_label"),
     )
-    gate_card = ""
-    if rauthy_gate and (rauthy_gate.get("available") or rauthy_gate.get("portal_host")):
-        is_open = bool(rauthy_gate.get("open"))
-        status_pill = console_pill(
-            t("console.admin.rauthy_gate.status_open") if is_open else t("console.admin.rauthy_gate.status_closed"),
-            tone="ok" if is_open else "neutral",
-        )
-        portal_host = str(rauthy_gate.get("portal_host") or "-")
-        gate_kv = console_kv(
-            [
-                {"label": t("console.admin.rauthy_gate.field_status"), "value_html": status_pill, "attrs": {"data-rauthy-gate-field": "status"}},
-                {"label": t("console.admin.rauthy_gate.field_expires"), "value": "-", "attrs": {"data-rauthy-gate-field": "expires"}},
-                {"label": t("console.admin.rauthy_gate.field_portal"), "value": portal_host, "attrs": {"data-rauthy-gate-field": "portal"}},
-            ]
-        )
-        close_hidden = "" if is_open else " hidden"
-        admin_url = str(rauthy_gate.get("admin_url") or "")
-        launch_attrs = f' href="{escape(admin_url)}"' if is_open and admin_url else " hidden"
-        gate_actions = console_actions(
-            f'<button type="button" class="pref-btn pref-btn-accent" id="admin-rauthy-gate-open">{escape(t("console.admin.rauthy_gate.open"))}</button>'
-            f'<a class="pref-btn" id="admin-rauthy-gate-launch"{launch_attrs} target="_blank" rel="noopener noreferrer">{escape(t("console.admin.rauthy_gate.launch"))}</a>'
-            f'<button type="button" class="pref-btn pref-btn-danger" id="admin-rauthy-gate-close"{close_hidden}>{escape(t("console.admin.rauthy_gate.close"))}</button>'
-            f'<button type="button" class="pref-btn" id="admin-rauthy-gate-refresh">{escape(t("console.common.refresh"))}</button>'
-        )
-        gate_card = console_card(
-            escape(t("console.admin.rauthy_gate.title")),
-            gate_kv + gate_actions + console_result(id="admin-rauthy-gate-result"),
-            id="admin-rauthy-gate",
-            icon="shield",
-            hint_html=escape(t("console.admin.rauthy_gate.hint")),
-            aria_label=t("console.admin.rauthy_gate.title"),
-        )
-    policy_card = _render_rauthy_password_policy_card(rauthy_password_policy) if rauthy_password_policy and rauthy_password_policy.get("available") else ""
-    return summary_card + gate_card + policy_card + console_host("admin-idp-host", loading_text=t("console.admin.idp.loading"), panel_host="admin:idp")
+    return summary_card + console_host("admin-idp-host", loading_text=t("console.admin.idp.loading"), panel_host="admin:idp")
 
 
 # The time limit of each request of the entry check (`POST /api/admin/idp/{id}/check`).
@@ -691,7 +592,6 @@ async def check_idp_entry(entry: IdpProviderMeta, *, environment: str) -> dict[s
     """
     report: dict[str, Any] = {"id": entry.id, "type": entry.type, "secret_configured": entry.secret_configured}
     if entry.type != "oidc":
-        # GitHub has no discovery document: the report has only the state of the secret.
         return report
     report["discovery"] = {"reachable": False, "error": None}
     configured = auth_db.issuer_key(entry.issuer or "")
@@ -777,9 +677,7 @@ async def rp_logout_url(ctx: AccountsContext, session_token: str, *, origin: str
     provider = await asyncio.to_thread(find_provider, ctx, record.provider_id, include_secrets=True)
     if provider is None or not provider.enabled or provider.type != "oidc":
         return None
-    client = get_auth_client(provider, data_dir=ctx.data_dir or ctx.auth_db_file.parent.parent)
-    if isinstance(client, GitHubAdapter):
-        return None
+    client = get_auth_client(provider)
     try:
         endpoint = await client.get_end_session_endpoint()
     except OidcError as exc:
@@ -855,20 +753,6 @@ def set_oidc_state_cookie(resp: Response, ctx: AccountsContext, cookie_key: str)
     resp.set_cookie(OIDC_COOKIE_NAME, cookie_key, max_age=int(OIDC_STATE_TTL), path=OIDC_COOKIE_PATH, httponly=True, samesite="lax", secure=ctx.config.secure_cookie)
 
 
-def set_oidc_gate_cookie(resp: Response, ctx: AccountsContext, cookie_key: str, gate_id: str) -> None:
-    """Bind the Rauthy admin gate of a `rauthy_gate` flow to the OIDC state cookie key (OIDC next cookie)."""
-    resp.set_cookie(OIDC_NEXT_COOKIE_NAME, f"{cookie_key}|gate:{gate_id}", max_age=int(OIDC_STATE_TTL), path=OIDC_COOKIE_PATH, httponly=True, samesite="lax", secure=ctx.config.secure_cookie)
-
-
-def _decode_gate_id(raw_value: str | None, cookie_key: str) -> str | None:
-    """The gate ID of a `rauthy_gate` flow from the OIDC next cookie, only when its key prefix matches `cookie_key`."""
-    prefix = f"{cookie_key}|gate:"
-    if not isinstance(raw_value, str) or not raw_value.startswith(prefix):
-        return None
-    gate_id = raw_value[len(prefix):]
-    return gate_id if gate_id and len(gate_id) <= 64 and all(ch.isalnum() or ch in "-_" for ch in gate_id) else None
-
-
 async def begin_oidc_authorization(request: Request, ctx: AccountsContext, provider: IdpProviderMeta, *, purpose: auth_db.OidcPurpose, invitation_id: int | None = None, account_id: int | None = None, extra_params: dict[str, str] | None = None) -> tuple[str, str]:
     """Build the authorization URL of one IdP flow, then save its state. Return the URL and the key of the state cookie. Raise `OidcError` when the IdP cannot give the authorization endpoint: then no state row stays."""
     verifier, challenge = generate_pkce_pair()
@@ -876,11 +760,8 @@ async def begin_oidc_authorization(request: Request, ctx: AccountsContext, provi
     nonce = secrets.token_urlsafe(32)
     cookie_key = secrets.token_urlsafe(32)
     redirect_uri = callback_url(request, ctx, provider.id)
-    client = get_auth_client(provider, data_dir=ctx.data_dir or ctx.auth_db_file.parent.parent)
-    if isinstance(client, GitHubAdapter):
-        auth_url = client.create_authorization_url(redirect_uri=redirect_uri, state=state)
-    else:
-        auth_url = await client.create_authorization_url(redirect_uri=redirect_uri, state=state, nonce=nonce, code_challenge=challenge, extra_params=extra_params)
+    client = get_auth_client(provider)
+    auth_url = await client.create_authorization_url(redirect_uri=redirect_uri, state=state, nonce=nonce, code_challenge=challenge, extra_params=extra_params)
     auth_conn = open_auth_db(ctx)
     try:
         auth_db.save_oidc_state(auth_conn, key=cookie_key, provider_id=provider.id, state=state, nonce=nonce, code_verifier=verifier, purpose=purpose, invitation_id=invitation_id, account_id=account_id, expires_at=time.time() + OIDC_STATE_TTL)
@@ -903,17 +784,12 @@ def routes(ctx: AccountsContext) -> list[Route]:
             return not_found()
 
         raw_invite = request.query_params.get("invite")
-        raw_purpose = (request.query_params.get("purpose") or "").strip().lower()
         purpose: auth_db.OidcPurpose = "login"
         invitation_id: int | None = None
         # The next step of a failure page: the page where the person started.
         next_step = NEXT_LOGIN
 
-        if raw_purpose == "setup":
-            if raw_invite or provider.type != "oidc" or not await asyncio.to_thread(_is_setup_required, ctx):
-                return not_found()
-            purpose = "setup"
-        elif raw_invite:
+        if raw_invite:
             is_net = await asyncio.to_thread(_is_network_mode, ctx)
             if not is_net:
                 return not_found()
@@ -948,15 +824,38 @@ def routes(ctx: AccountsContext) -> list[Route]:
             if not provider.allow_signup:
                 return idp_failure(request, 403, "signup_disabled_for_provider", "auth.idp.error.signup_disabled", next_step=next_step)
 
+        tx_param = (request.query_params.get("tx") or request.query_params.get("oauth_tx") or "").strip() if purpose == "login" else ""
+        next_path = safe_device_next(request.query_params.get("next")) if (purpose == "login" and not tx_param) else ""
+        if tx_param:
+            cookie_tx = read_oauth_tx_cookie(request.scope)
+            if not cookie_tx or not hmac.compare_digest(cookie_tx, tx_param):
+                return idp_failure(request, 400, "invalid_oauth_tx", "auth.login.oauth_tx_invalid", next_step=NEXT_LOGIN)
+
+            def _has_pending_tx() -> bool:
+                db_conn = open_db(ctx)
+                try:
+                    return dbm.get_oauth_pending_request(db_conn, tx_param) is not None
+                finally:
+                    db_conn.close()
+
+            if not await asyncio.to_thread(_has_pending_tx):
+                return idp_failure(request, 400, "invalid_oauth_tx", "auth.login.oauth_tx_invalid", next_step=NEXT_LOGIN)
+        if purpose == "login":
+            next_step = login_next_step(tx_id=tx_param, next_path=next_path)
+
         try:
             auth_url, cookie_key = await _begin_authorization(request, provider, purpose=purpose, invitation_id=invitation_id)
         except OidcError as exc:
             log.warning("IdP entry %s: the authorization request could not start: %s", provider.id, log_text(exc))
             return idp_failure(request, 502, "idp_unavailable", "auth.idp.error.unavailable", next_step=next_step)
 
+        next_cookie_val = _encode_oidc_next_cookie(cookie_key, tx_id=tx_param, next_path=next_path)
         resp = RedirectResponse(auth_url, status_code=302)
         _set_state_cookie(resp, cookie_key)
-        resp.delete_cookie(OIDC_NEXT_COOKIE_NAME, path=OIDC_COOKIE_PATH)
+        if next_cookie_val:
+            resp.set_cookie(OIDC_NEXT_COOKIE_NAME, next_cookie_val, max_age=int(OIDC_STATE_TTL), path=OIDC_COOKIE_PATH, httponly=True, samesite="lax", secure=ctx.config.secure_cookie)
+        else:
+            resp.delete_cookie(OIDC_NEXT_COOKIE_NAME, path=OIDC_COOKIE_PATH)
         return resp
 
     async def me_link_start(request: Request) -> Response:
@@ -1008,9 +907,6 @@ def routes(ctx: AccountsContext) -> list[Route]:
             # The session of the cookie is gone now, so its IdP record goes also: a late logout token for the old `sid` must not count a session that does not exist.
             auth_db.delete_idp_session(auth_conn, replaced_nonce)
         auth_db.record_idp_session(auth_conn, session_nonce=session_token, account_id=account_id, provider_id=provider.id, iss=iss, sub=sub, sid=sid, id_token=id_token, expires_at=now + IDP_SESSION_MAX_AGE_SECONDS, now=now)
-        if provider.id == rauthy_ops.DEFAULT_RAUTHY_PROVIDER_ID:
-            # TIME_AND_LOG_UNIFICATION_DESIGN.md Section 3.7: each sign-in through Rauthy sends the time zone of the account again, thus a send that failed before comes true.
-            send_time_zone_to_rauthy(ctx, account_id, effective_time_zone(accounts_store.AccountStore(conn).get(account_id)))
         return session_token
 
     def _signup_redirect(auth_conn: sqlite3.Connection, provider: IdpProviderMeta, identity: ExternalIdentity, *, invitation_id: int | None, id_token: str, grant_token: str | None) -> Response:
@@ -1123,16 +1019,15 @@ def routes(ctx: AccountsContext) -> list[Route]:
             if state_record.provider_id != provider.id:
                 return _fail(400, "provider_mismatch", "auth.idp.error.session", next_step=NEXT_LOGIN)
 
-            # The next step of a failure page: the page where the person started this flow.
-            next_step = login_next_step()
+            # The next step of a failure page: the page where the person started this flow. A sign-in keeps its OAuth `tx` or `/device` destination.
+            expected_tx, expected_next = _decode_oidc_next_cookie(raw_next_cookie, cookie_key)
+            next_step = login_next_step(tx_id=expected_tx, next_path=expected_next)
             reauth_return = REAUTH_RETURN_DEFAULT
             if state_record.purpose == "link":
                 next_step = NEXT_SECURITY
             elif state_record.purpose == "reauth":
                 reauth_return = _decode_reauth_return(raw_next_cookie, cookie_key)
                 next_step = (reauth_return, "auth.idp.next.console")
-            elif state_record.purpose == "rauthy_gate":
-                next_step = (RAUTHY_GATE_RETURN, "auth.idp.next.console")
             elif state_record.purpose == "signup" and state_record.invitation_id is not None:
                 inv_for_next = auth_db.get_invitation_by_id(auth_conn, state_record.invitation_id)
                 if inv_for_next is not None and inv_for_next.code:
@@ -1146,35 +1041,31 @@ def routes(ctx: AccountsContext) -> list[Route]:
                     if _wants_json(request):
                         return _fail(400, "idp_cancelled", "auth.idp.cancelled", next_step=next_step)
                     # A console page shows the result of a step-up from the `reauth` parameter; the other pages read `notice`.
-                    cancel_param = "reauth=cancelled" if state_record.purpose in ("reauth", "rauthy_gate") else "notice=idp_cancelled"
+                    cancel_param = "reauth=cancelled" if state_record.purpose == "reauth" else "notice=idp_cancelled"
                     return _clear_oidc_cookies(RedirectResponse(_with_query(next_step[0], cancel_param), status_code=303))
                 return _fail(400, "idp_error", "auth.idp.error.idp_error", next_step=next_step)
             if not query_code:
                 return _fail(400, "invalid_callback_parameters", "auth.idp.error.session", next_step=next_step)
 
             redirect_uri = callback_url(request, ctx, provider.id)
-            client = get_auth_client(provider, data_dir=ctx.data_dir or ctx.auth_db_file.parent.parent)
+            client = get_auth_client(provider)
 
-            # The ID token of this sign-in: the `id_token_hint` of a later RP-initiated logout. GitHub has none.
+            # The ID token of this sign-in: the `id_token_hint` of a later RP-initiated logout.
             id_token = ""
-            # The grant of this sign-in for the status check at the IdP (XA13): the offline refresh token, or the GitHub access token. None: this sign-in gave no such grant.
+            # The grant of this sign-in for the status check at the IdP (XA13): the offline refresh token. None: this sign-in gave no such grant.
             grant_token: str | None = None
             try:
-                if isinstance(client, GitHubAdapter):
-                    identity = await client.exchange_code_and_get_identity(code=query_code, redirect_uri=redirect_uri)
-                    grant_token = client.access_token
-                else:
-                    token_data = await client.exchange_code(
-                        code=query_code,
-                        redirect_uri=redirect_uri,
-                        code_verifier=state_record.code_verifier,
-                    )
-                    raw_id_token = token_data.get("id_token")
-                    if not isinstance(raw_id_token, str) or not raw_id_token:
-                        raise OidcVerificationError("Missing id_token in token response")
-                    identity = await client.verify_id_token(raw_id_token, expected_nonce=state_record.nonce)
-                    id_token = raw_id_token
-                    grant_token = idp_status.offline_grant_token(token_data, tuple(provider.scopes))
+                token_data = await client.exchange_code(
+                    code=query_code,
+                    redirect_uri=redirect_uri,
+                    code_verifier=state_record.code_verifier,
+                )
+                raw_id_token = token_data.get("id_token")
+                if not isinstance(raw_id_token, str) or not raw_id_token:
+                    raise OidcVerificationError("Missing id_token in token response")
+                identity = await client.verify_id_token(raw_id_token, expected_nonce=state_record.nonce)
+                id_token = raw_id_token
+                grant_token = idp_status.offline_grant_token(token_data, tuple(provider.scopes))
             except OidcUnsupportedAlgorithmError as exc:
                 # Authentik without a signing key signs with HS256 (finding XF8): the page tells the cause.
                 log.warning("IdP entry %s: the ID token has the algorithm %s, which Claire does not accept. Select a signing key (RS256 or ES256) in the IdP.", provider.id, log_text(exc.alg, 40))
@@ -1243,6 +1134,11 @@ def routes(ctx: AccountsContext) -> list[Route]:
                         return _no_offline_grant(next_step)
                     return _clear_oidc_cookies(_signup_redirect(auth_conn, provider, identity, invitation_id=None, id_token=id_token, grant_token=grant_token))
 
+                if expected_tx:
+                    cookie_tx = read_oauth_tx_cookie(request.scope)
+                    if not cookie_tx or not hmac.compare_digest(cookie_tx, expected_tx):
+                        return _fail(403, "invalid_oauth_tx", "auth.login.oauth_tx_invalid", next_step=NEXT_LOGIN)
+
                 conn = open_db(ctx)
                 try:
                     store = accounts_store.AccountStore(conn)
@@ -1273,6 +1169,14 @@ def routes(ctx: AccountsContext) -> list[Route]:
                     mode = store.server_mode()
                     redirect_path = account_home_path(mode, account.username)
                     status_code = 302
+                    if expected_tx:
+                        if not dbm.bind_oauth_pending_request_account(conn, expected_tx, account.id):
+                            return _fail(400, "invalid_oauth_tx", "auth.login.oauth_tx_invalid", next_step=NEXT_LOGIN)
+                        redirect_path = f"/oauth/authorize?tx={quote(expected_tx, safe='')}"
+                        status_code = 303
+                    elif expected_next:
+                        redirect_path = expected_next
+                        status_code = 303
 
                     auth_db.record_identity_login(auth_conn, iss=identity.iss, sub=identity.sub)
                     if existing.created_account and grant_token is not None:
@@ -1322,21 +1226,6 @@ def routes(ctx: AccountsContext) -> list[Route]:
                     idp_status.store_grant(ctx, auth_conn, account_id=state_record.account_id, provider_id=provider.id, iss=identity.iss, sub=identity.sub, token=grant_token)
                 return _clear_oidc_cookies(reauth_resp)
 
-            elif state_record.purpose == "rauthy_gate":
-                # The sign-in round trip after a JIT `rauthy_admin` grant (gate open). Rauthy copied the current roles into its browser session during this sign-in; now the browser goes to the gate handoff on the Rauthy host.
-                gate_id = _decode_gate_id(raw_next_cookie, cookie_key)
-                if state_record.account_id is None or gate_id is None or provider.id != rauthy_ops.DEFAULT_RAUTHY_PROVIDER_ID:
-                    return _fail(400, "missing_account_binding", "auth.idp.error.session", next_step=next_step)
-                existing = auth_db.find_account_identity(auth_conn, iss=identity.iss, sub=identity.sub)
-                if existing is None or existing.account_id != state_record.account_id:
-                    return _fail(403, "reauth_identity_mismatch", "auth.idp.error.reauth_identity", next_step=next_step)
-                from . import rauthy_gate
-
-                enter_url = rauthy_gate.reissue_enter_url(ctx, auth_conn, session_token=cookie_session_token(request, secure_cookie=ctx.config.secure_cookie), account_id=state_record.account_id, gate_id=gate_id)
-                if enter_url is None:
-                    return _fail(403, "rauthy_gate_not_open", "auth.idp.error.rauthy_gate", next_step=next_step)
-                return _clear_oidc_cookies(RedirectResponse(enter_url, status_code=303))
-
             elif state_record.purpose == "signup":
                 if state_record.invitation_id is None:
                     return _fail(400, "missing_invitation_binding", "auth.idp.error.session", next_step=NEXT_LOGIN)
@@ -1354,65 +1243,6 @@ def routes(ctx: AccountsContext) -> list[Route]:
                 if provider.type == "oidc" and grant_token is None:
                     return _no_offline_grant(next_step)
                 return _clear_oidc_cookies(_signup_redirect(auth_conn, provider, identity, invitation_id=state_record.invitation_id, id_token=id_token, grant_token=grant_token))
-
-            elif state_record.purpose == "setup":
-                if not await asyncio.to_thread(_is_setup_required, ctx):
-                    return _fail(404, "setup_closed", "auth.idp.error.session", next_step=NEXT_LOGIN)
-                if not _matches_admin_bootstrap_claim(
-                    identity.claims,
-                    claim_name=ctx.config.admin_bootstrap_claim,
-                    required_value=ctx.config.admin_bootstrap_group,
-                ):
-                    return _fail(403, "admin_bootstrap_denied", "auth.idp.error.admin_bootstrap_denied", next_step=NEXT_LOGIN)
-                if provider.type == "oidc" and grant_token is None:
-                    return _no_offline_grant(NEXT_LOGIN)
-
-                existing = auth_db.find_account_identity(auth_conn, iss=identity.iss, sub=identity.sub)
-                if existing is not None and existing.account_id != accounts_store.ADMIN_ACCOUNT_ID:
-                    return _fail(409, "identity_already_linked", "auth.idp.error.linked_to_other", next_step=NEXT_LOGIN)
-                if existing is None:
-                    try:
-                        auth_db.link_account_identity(
-                            auth_conn,
-                            iss=identity.iss,
-                            sub=identity.sub,
-                            account_id=accounts_store.ADMIN_ACCOUNT_ID,
-                            provider_id=provider.id,
-                            created_account=True,
-                        )
-                    except auth_db.IdentityAlreadyLinkedError:
-                        return _fail(409, "identity_already_linked", "auth.idp.error.linked_to_other", next_step=NEXT_LOGIN)
-
-                auth_db.record_identity_login(auth_conn, iss=identity.iss, sub=identity.sub)
-                if grant_token is not None:
-                    idp_status.store_grant(
-                        ctx,
-                        auth_conn,
-                        account_id=accounts_store.ADMIN_ACCOUNT_ID,
-                        provider_id=provider.id,
-                        iss=identity.iss,
-                        sub=identity.sub,
-                        token=grant_token,
-                    )
-                conn = open_db(ctx)
-                try:
-                    session_token = _issue_idp_session(
-                        conn,
-                        auth_conn,
-                        request,
-                        account_id=accounts_store.ADMIN_ACCOUNT_ID,
-                        provider=provider,
-                        iss=identity.iss,
-                        sub=identity.sub,
-                        sid=identity.sid,
-                        id_token=id_token,
-                    )
-                finally:
-                    conn.close()
-
-                resp = RedirectResponse("/setup", status_code=303)
-                set_session_cookie(resp, ctx, session_token)
-                return _clear_oidc_cookies(resp)
 
             else:
                 return _fail(400, "unsupported_purpose", "auth.idp.error.session", next_step=NEXT_LOGIN)
@@ -1631,7 +1461,7 @@ def routes(ctx: AccountsContext) -> list[Route]:
                 if signup_email is not None:
                     set_email_fn = getattr(auth_db, "set_account_email", None)
                     if set_email_fn is not None:
-                        set_email_fn(auth_conn, account_id, signup_email, source="oidc_signup", rauthy_synced=(entry_id == "rauthy"), allow_example_domains=(idp_email is not None))
+                        set_email_fn(auth_conn, account_id, signup_email, source="oidc_signup", rauthy_synced=False, allow_example_domains=(idp_email is not None))
                 # The audit record has the account ID and the IdP entry, never the USERNAME (rule K4 of `record_admin_audit`). The account exists now: an error of this write must not stop the sign-in of the person.
                 try:
                     auth_db.record_admin_audit(auth_conn, actor_account_id=account_id, action="identity.signup", target_account_id=account_id, detail={"provider": entry_id, "invitation": with_invitation})
@@ -1767,13 +1597,10 @@ def routes(ctx: AccountsContext) -> list[Route]:
         principal = request_principal(request)
         if not _is_admin(principal) or principal.account_id is None:
             return not_found()
-        from .rauthy_gate import gate_status_payload, password_policy_payload
 
         raw_theme = request.query_params.get("kb") if "kb" in request.query_params else None
         _entries, providers_payload, _origin = await asyncio.to_thread(_admin_entries, request)
-        rauthy_gate_state = await asyncio.to_thread(gate_status_payload, ctx, account_id=principal.account_id)
-        rauthy_password_policy_state = await asyncio.to_thread(password_policy_payload, ctx)
-        body_html = _render_admin_idp_section_html(rauthy_gate=rauthy_gate_state, rauthy_password_policy=rauthy_password_policy_state)
+        body_html = _render_admin_idp_section_html()
         return await asyncio.to_thread(
             _render_console_section,
             ctx,
@@ -1784,8 +1611,6 @@ def routes(ctx: AccountsContext) -> list[Route]:
             extra_bootstrap={
                 "idp_providers": providers_payload,
                 "idp_status_check": await asyncio.to_thread(idp_status.status_report, ctx),
-                "rauthy_gate": rauthy_gate_state,
-                "rauthy_password_policy": rauthy_password_policy_state,
             },
         )
 
@@ -1876,9 +1701,7 @@ def routes(ctx: AccountsContext) -> list[Route]:
         logout_token = form.get("logout_token")
         if not isinstance(logout_token, str) or not logout_token or len(logout_token) > LOGOUT_TOKEN_MAX_LENGTH:
             return _invalid()
-        client = get_auth_client(provider, data_dir=ctx.data_dir or ctx.auth_db_file.parent.parent)
-        if isinstance(client, GitHubAdapter):
-            return _invalid()
+        client = get_auth_client(provider)
         try:
             claims = await client.verify_logout_token(logout_token)
         except OidcError as exc:

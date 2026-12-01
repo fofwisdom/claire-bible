@@ -29,7 +29,6 @@ from .common import (
     escape,
     forbidden,
     format_ts_html,
-    icon_html,
     json_error,
     not_found,
     open_auth_db,
@@ -46,7 +45,6 @@ from .console_ui import (
     console_card,
     console_field,
     console_kv,
-    console_notice,
     console_pill,
     console_result,
     console_stat_row,
@@ -139,8 +137,8 @@ def account_summary(
     return res
 
 
-def list_account_summaries_and_cutover(ctx: AccountsContext) -> tuple[list[dict[str, Any]], dict[str, Any]]:
-    """Return account summaries plus auth cutover readiness counts across active accounts."""
+def list_account_summaries(ctx: AccountsContext) -> list[dict[str, Any]]:
+    """Return account summaries across all accounts."""
     conn = open_db(ctx)
     auth = open_auth_db(ctx)
     try:
@@ -149,17 +147,10 @@ def list_account_summaries_and_cutover(ctx: AccountsContext) -> tuple[list[dict[
         emails_by_id = list_emails_fn(auth) if list_emails_fn is not None else {}
         linked_ids = _linked_account_ids(auth)
         items: list[dict[str, Any]] = []
-        missing_email_count = 0
-        unlinked_count = 0
         for a in accounts:
             email_rec = emails_by_id.get(a.id)
             email_val = email_rec.email if email_rec is not None else None
             has_idp = a.id in linked_ids
-            if a.status == "active":
-                if email_val is None:
-                    missing_email_count += 1
-                if not has_idp:
-                    unlinked_count += 1
             items.append(
                 account_summary(
                     conn,
@@ -170,20 +161,10 @@ def list_account_summaries_and_cutover(ctx: AccountsContext) -> tuple[list[dict[
                     has_idp_identity=has_idp,
                 )
             )
-        cutover_status = {
-            "missing_email_count": missing_email_count,
-            "unlinked_count": unlinked_count,
-            "cutover_pending": missing_email_count > 0 or unlinked_count > 0,
-        }
-        return items, cutover_status
+        return items
     finally:
         auth.close()
         conn.close()
-
-
-def list_account_summaries(ctx: AccountsContext) -> list[dict[str, Any]]:
-    items, _cutover = list_account_summaries_and_cutover(ctx)
-    return items
 
 
 def build_signup_trace(ctx: AccountsContext) -> dict[str, Any]:
@@ -465,19 +446,7 @@ def _render_admin_accounts_html(
     retired: list[dict[str, Any]],
     tier_dict: dict[str, Any],
     signup_trace: dict[str, Any] | None = None,
-    cutover_status: dict[str, Any] | None = None,
 ) -> str:
-    cutover_banner = ""
-    if cutover_status and cutover_status.get("cutover_pending"):
-        missing_n = int(cutover_status.get("missing_email_count", 0))
-        unlinked_n = int(cutover_status.get("unlinked_count", 0))
-        banner_text = t("console.admin.accounts.cutover_pending_banner", missing=missing_n, unlinked=unlinked_n)
-        cutover_banner = console_notice(
-            f"{icon_html('warning')} <span>{escape(banner_text)}</span>",
-            tone="warn",
-            attrs={"id": "admin-accounts-cutover-banner", "data-cutover-pending": "true", "role": "status"},
-        )
-
     admin_items = [i for i in items if i["role"] == "admin"]
     member_items = [i for i in items if i["role"] != "admin"]
     cards = "".join(_admin_card(i) for i in admin_items)
@@ -684,7 +653,7 @@ def _render_admin_accounts_html(
         aria_label=t("console.admin.accounts.userdb.label"),
         attrs={"data-userdb-view": "admin"},
     )
-    return f"{cutover_banner}{cards}{members_section}{_render_signup_trace_section(signup_trace or {})}{retired_section}{userdb_section}{invites_link_section}"
+    return f"{cards}{members_section}{_render_signup_trace_section(signup_trace or {})}{retired_section}{userdb_section}{invites_link_section}"
 
 
 def routes(ctx: AccountsContext) -> list[Route]:
@@ -699,7 +668,7 @@ def routes(ctx: AccountsContext) -> list[Route]:
             from ...accounts import server_tier
             from .console import ADMIN_SPEC_BY_SLUG, _render_console_section
 
-            items, cutover_status = list_account_summaries_and_cutover(ctx)
+            items = list_account_summaries(ctx)
             signup_trace = build_signup_trace(ctx)
             conn = open_db(ctx)
             try:
@@ -716,7 +685,6 @@ def routes(ctx: AccountsContext) -> list[Route]:
                 retired=retired,
                 tier_dict=tier_dict,
                 signup_trace=signup_trace,
-                cutover_status=cutover_status,
             )
             return _render_console_section(
                 ctx,
@@ -731,8 +699,8 @@ def routes(ctx: AccountsContext) -> list[Route]:
     async def admin_accounts_api(request: Request) -> Response:
         if not is_admin(request_principal(request)):
             return not_found()
-        items, cutover_status = await asyncio.to_thread(list_account_summaries_and_cutover, ctx)
-        return JSONResponse({"accounts": items, "cutover_status": cutover_status})
+        items = await asyncio.to_thread(list_account_summaries, ctx)
+        return JSONResponse({"accounts": items})
 
     async def admin_accounts_signup_trace_api(request: Request) -> Response:
         if not is_admin(request_principal(request)):
@@ -1059,14 +1027,11 @@ def routes(ctx: AccountsContext) -> list[Route]:
                         "reason": outcome.reason,
                         "message": email_reason_text(outcome.reason),
                     }
-                if outcome.kind == "rauthy_error":
-                    return outcome.status_code, {"error": outcome.error_code}
                 return 200, {
                     "ok": True,
                     "public_id": str(target.public_id),
                     "account_id": target.id,
                     "email": outcome.email,
-                    "rauthy_synced": outcome.rauthy_synced,
                 }
             finally:
                 auth_conn.close()

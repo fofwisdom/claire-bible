@@ -20,11 +20,10 @@ from claire.api import server
 from claire.api.accounts_routes import console_syndication_panels as panels
 from claire.core.config import Settings
 from claire.store import accounts as accounts_store
-from claire.store import authorized_mcp_clients
 from claire.store import db as dbm
 from claire.store.secrets import reset_secret_service
 from claire.store.knowledge_base import KnowledgeBaseInfo, KnowledgeBaseManager
-from tests.auth_helpers import bearer_headers
+from tests.auth_helpers import bearer_headers, issue_oauth_token
 
 PUBLIC_URL = "http://127.0.0.1:8765"
 SECRET_ADMIN_USERNAME = "hidden_operator_p3b"
@@ -408,15 +407,9 @@ def test_settings_mcp_agent_onboarding_step_states_green_and_red(env):
         assert f'data-step="{step_idx}" data-ok="false"' in initial_html
     assert 'data-step="3"' not in initial_html
 
-    # Step 1: The account approves an MCP client for write scope (the authorization server is Rauthy; Claire keeps the client approval) -> marks Step 1 green!
+    # Step 1: The account grants an MCP OAuth client write scope -> marks Step 1 green!
     now = time.time()
-    conn = dbm.connect_existing(env.db_file)
-    try:
-        authorized_mcp_clients.record_or_check_client(conn, account_id=2, client_id="https://agent.example/cimd.json", display_name="Test Step 1 Client", requested_write=True, now=now)
-        assert authorized_mcp_clients.approve_client_write(conn, 2, "https://agent.example/cimd.json", now=now) is not None
-        conn.commit()
-    finally:
-        conn.close()
+    issue_oauth_token(env.db_file, account_id=2, scope="write", client_id="https://agent.example/cimd.json", client_name="Test Step 1 Client")
     s1_html = env.client.get("/account/mcp", headers={**env.alice_owner, "Accept-Language": "en"}).text
     assert "1 / 2 completed" in s1_html
     assert 'data-step="1" data-ok="true"' in s1_html

@@ -2,8 +2,8 @@
 
 Goal (owner refinement of XD3): when the IdP removes or suspends a person, each Claire service of the account that the IdP created stops.
 
-- Claire keeps the grant of the latest IdP sign-in of such an account, encrypted in auth.db (`idp_account_grants`): the offline refresh token of an `oidc` IdP entry, or the access token of a `github` entry.
-- A scheduler in the API process uses the grant every 15 minutes. `invalid_grant` (GitHub: 401) means that the IdP does not accept the person now: Claire suspends the account at once (owner principle OP1). Another failure changes no account.
+- Claire keeps the grant of the latest IdP sign-in of such an account, encrypted in auth.db (`idp_account_grants`): the offline refresh token of an `oidc` IdP entry.
+- A scheduler in the API process uses the grant every 15 minutes. `invalid_grant` means that the IdP does not accept the person now: Claire suspends the account at once (owner principle OP1). Another failure changes no account.
 - A logout token for such an account starts the same check at once.
 - The person returns by a new sign-in through the IdP (XA16, in `idp.py`).
 """
@@ -21,7 +21,7 @@ from ...store import accounts as accounts_store
 from ...store import auth_db
 from ...store import db as dbm
 from ...store.secrets import get_secret_service
-from ..oidc import GitHubAdapter, OidcDiscoveryError, OidcError, OidcInvalidGrantError, OidcTokenError
+from ..oidc import OidcDiscoveryError, OidcError, OidcInvalidGrantError, OidcTokenError
 from .common import AccountsContext, build_context, open_auth_db, open_db
 
 log = logging.getLogger("claire.api.idp_status")
@@ -161,9 +161,6 @@ async def _check_account_locked(ctx: AccountsContext, account_id: int, trigger: 
                 time.sleep(0.2)
 
     async def _use_grant() -> None:
-        if isinstance(client, GitHubAdapter):
-            await client.check_access_token(token)
-            return
         token_data = await client.refresh(token)
         new_token = token_data.get("refresh_token")
         if isinstance(new_token, str) and new_token and new_token != token:

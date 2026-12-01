@@ -483,84 +483,89 @@ def test_account_and_server_bundles_include_safe_federation_diagnostics(tmp_path
     assert srv_client["federation_quote_authorizations"] == {"by_state": {"pending": 1}}
 
 
-def test_support_bundle_collect_auth_idp_redacts_secrets_and_reports_findings(tmp_path: Path, monkeypatch):
-    import socket
-    import httpx
+def test_support_bundle_collect_auth_idp_reports_safe_oauth_and_oidc_counts(tmp_path: Path):
     from claire.ops import support_bundle_services as services
 
     now = time.time()
     db_file = tmp_path / "claire.db"
     conn = dbm.connect(db_file)
     dbm.init_db(conn)
+    secret_client = "super-secret-client-secret-777"
+    raw_token = "raw-oauth-access-token-secret-999"
+    raw_refresh = "raw-oauth-refresh-token-secret-888"
+    raw_code = "raw-oauth-code-secret-666"
+    raw_device = "raw-oauth-device-secret-555"
+    secret_pw_hash = "scrypt$super-secret-hash-444"
+    secret_client_oidc = "oidc-client-secret-333"
+
+    conn.execute(
+        "INSERT INTO oauth_clients (client_id, client_secret, client_name, redirect_uris, created_at) VALUES (?, ?, ?, ?, ?)",
+        ("cb_dcr_1", f"sha256:{'a' * 64}", "Test MCP Client", '["https://client.example/cb"]', now - 100),
+    )
+    conn.execute(
+        "INSERT INTO oauth_tokens (token, refresh_token, client_id, scope, granted_scope, token_family_id, created_at, expires_at, revoked_at, rotated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL)",
+        (f"sha256:{'b' * 64}", f"sha256:{'c' * 64}", "cb_dcr_1", "readonly", "readonly", "fam-1", now - 50, now + 3600),
+    )
+    conn.execute(
+        "INSERT INTO oauth_tokens (token, refresh_token, client_id, scope, granted_scope, token_family_id, created_at, expires_at, revoked_at, rotated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)",
+        (f"sha256:{'d' * 64}", f"sha256:{'e' * 64}", "cb_dcr_1", "write", "write", "fam-2", now - 500, now + 3600, now - 10),
+    )
+    conn.execute(
+        "INSERT INTO oauth_codes (code, client_id, redirect_uri, code_challenge, code_challenge_method, scope, granted_scope, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        (raw_code, "cb_dcr_1", "https://client.example/cb", "chall", "S256", "readonly", "readonly", now + 300),
+    )
+    conn.execute(
+        "INSERT INTO oauth_device_codes (device_code, user_code, client_id, scope, status, interval, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        (raw_device, "ABCD-EFGH", "cb_dcr_1", "readonly", "pending", 5, now - 10, now + 600),
+    )
+    conn.execute(
+        "INSERT INTO oauth_pending_requests (tx_id, client_id, redirect_uri, code_challenge, code_challenge_method, scope, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        ("tx-1", "cb_dcr_1", "https://client.example/cb", "chall", "S256", "readonly", now - 10, now + 600),
+    )
+    conn.commit()
     conn.close()
-
-    rauthy_dir = tmp_path / "auth" / "rauthy"
-    rauthy_dir.mkdir(parents=True)
-    secret_pw = "super-secret-rauthy-password-999"
-    secret_api = "super-secret-api-key-value-888"
-    secret_raft = "super-secret-raft-value-777"
-    owner_email = "private-owner@claire.example"
-
-    (rauthy_dir / "config.toml").write_text(
-        f"[bootstrap]\nadmin_email = '{owner_email}'\npassword_plain = '{secret_pw}'\n[server]\nadmin_button_hide = true\npub_url = 'auth.claire.example'\n",
-        encoding="utf-8",
-    )
-    (rauthy_dir / "secrets.toml").write_text(f"[cluster]\nsecret_raft = '{secret_raft}'\n", encoding="utf-8")
-    (rauthy_dir / "admin_bootstrap.json").write_text(
-        json.dumps({"admin_email": owner_email, "api_key_name": "claire-ops", "api_key_secret": secret_api, "pub_url": "auth.claire.example"}),
-        encoding="utf-8",
-    )
 
     aconn = auth_db.connect_auth_db(auth_db.auth_db_path(tmp_path))
     try:
         auth_db.save_idp_providers(
             tmp_path,
-            [auth_db.IdpProviderMeta(id="rauthy", type="oidc", display_name="Rauthy", client_id="claire", enabled=True, allow_signup=True, issuer="https://auth.claire.example/auth/v1", reauth_max_age=0, reauth_session="same")],
+            [
+                auth_db.IdpProviderMeta(id="keycloak", type="oidc", display_name="Keycloak", client_id="claire-kc", enabled=True, allow_signup=True, issuer="https://sso.example/realms/main"),
+                auth_db.IdpProviderMeta(id="disabled", type="oidc", display_name="Disabled", client_id="claire-dis", enabled=False, allow_signup=False, issuer="https://dis.example/"),
+            ],
         )
-        auth_db.create_rauthy_admin_gate(aconn, account_id=1, session_nonce="s1", rauthy_sub="usr-1", ttl_seconds=900.0, now=now)
+        aconn.execute(
+            "INSERT INTO account_passwords (account_id, algo, params, salt, hash, updated_at) VALUES (1, 'scrypt', '{}', X'00', ?, ?)",
+            (secret_pw_hash.encode("utf-8"), now),
+        )
+        aconn.execute("INSERT INTO account_identities (iss, sub, account_id, provider_id, created_account, linked_at, last_login_at) VALUES ('https://sso.example/realms/main', 'sub-1', 1, 'keycloak', 0, ?, ?)", (now, now))
+        aconn.commit()
     finally:
         aconn.close()
-
-    real_client_cls = httpx.Client
-    monkeypatch.setattr(socket, "getaddrinfo", lambda *_a, **_kw: (_ for _ in ()).throw(socket.gaierror(-3, "Temporary failure in name resolution")))
-    monkeypatch.setattr(httpx, "Client", lambda **_kw: real_client_cls(transport=httpx.MockTransport(lambda _r: (_ for _ in ()).throw(httpx.ConnectError("name resolution failed")))))
 
     stub: Any = StubSettings(db_file=db_file, data_dir=tmp_path)
     info = create_support_bundle(stub, days=1, now_epoch=now)
     members = _members(info.filepath)
     raw_auth_idp = members["diagnostics/auth_idp.json"].decode("utf-8")
-    for forbidden in (secret_pw, secret_api, secret_raft, owner_email):
+    for forbidden in (secret_client, raw_token, raw_refresh, raw_code, raw_device, secret_pw_hash, secret_client_oidc, "ABCD-EFGH", "https://sso.example", "claire-kc", "sub-1", "rauthy"):
         assert forbidden not in raw_auth_idp
 
     auth_idp = json.loads(raw_auth_idp)
     manifest = json.loads(members["manifest.json"])
     assert auth_idp["state"] == "present"
-    assert auth_idp["rauthy_idp_entry"]["present"] is True
-    assert auth_idp["rauthy_admin_gates"]["active"] == 1
-    assert auth_idp["rauthy_config"]["values"]["bootstrap"]["admin_email"] == "***REDACTED***"
-    assert auth_idp["rauthy_config"]["values"]["bootstrap"]["password_plain"] == "***REDACTED***"
-    expected_codes = {"RAUTHY_CONFIG_MISPLACED_KEY", "RAUTHY_INTERNAL_DNS_FAILED", "RAUTHY_DISCOVERY_UNREACHABLE"}
-    assert {f["code"] for f in auth_idp["findings"]} == expected_codes
-    assert set(manifest["auth_findings"]) == expected_codes
+    assert auth_idp["oidc_providers"] == {"present": True, "total": 2, "enabled": 1, "allow_signup": 1}
+    assert auth_idp["local_and_idp_counts"] == {"state": "present", "passwords": 1, "identities": 1, "emails": 0, "idp_sessions": 0}
+    assert auth_idp["oauth"] == {
+        "oauth_clients": 1,
+        "oauth_tokens": 2,
+        "active_oauth_tokens": 1,
+        "active_oauth_codes": 1,
+        "active_oauth_device_codes": 1,
+        "active_oauth_pending_requests": 1,
+    }
+    assert auth_idp["findings"] == []
+    assert manifest["auth_findings"] == []
 
-    # Direct healthy probe produces empty findings when [access].admin_button_hide is placed properly.
-    (rauthy_dir / "config.toml").write_text("[access]\nadmin_button_hide = true\n[server]\npub_url = 'auth.claire.example'\n", encoding="utf-8")
-    healthy_client = real_client_cls(
-        transport=httpx.MockTransport(
-            lambda req: httpx.Response(200, json={"issuer": "https://auth.claire.example/auth/v1"} if req.url.path.endswith("openid-configuration") else {"status": "ok"})
-        )
-    )
-    try:
-        report, warnings = services.collect_auth_idp(
-            StubSettings(db_file=db_file, data_dir=tmp_path),
-            now=now,
-            http_client=healthy_client,
-            resolver=lambda *_a, **_kw: [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("172.18.0.5", 8080))],
-        )
-        assert warnings == []
-        assert report["findings"] == []
-        assert report["rauthy_probe"]["dns"]["addresses"] == ["172.18.0.5"]
-        assert report["rauthy_probe"]["discovery"]["ok"] is True
-        assert report["rauthy_probe"]["health"]["ok"] is True
-    finally:
-        healthy_client.close()
+    report, warnings = services.collect_auth_idp(stub, now=now)
+    assert warnings == []
+    assert report == auth_idp

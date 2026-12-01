@@ -296,6 +296,10 @@ def test_route_policy_is_exact_method_path_matrix_with_explicit_head():
         "/openapi/v1.json",
         "/openapi.yaml",
         "/.well-known/oauth-protected-resource",
+        "/.well-known/oauth-protected-resource/mcp",
+        "/.well-known/oauth-authorization-server",
+        "/oauth/authorize",
+        "/device",
         "/login",
         "/invite/{code}",
         "/directory",
@@ -306,10 +310,14 @@ def test_route_policy_is_exact_method_path_matrix_with_explicit_head():
         "/auth/oidc/{id}/start",
         "/auth/oidc/{id}/callback",
         "/auth/oidc/signup",
-        "/_claire_gate/enter",
-        "/_claire_gate/check",
     }
     public_post = {
+        "/oauth/register",
+        "/oauth/authorize",
+        "/oauth/token",
+        "/oauth/revoke",
+        "/oauth/device_authorization",
+        "/device",
         "/login",
         "/logout",
         "/api/locale",
@@ -415,8 +423,8 @@ def test_route_policy_is_exact_method_path_matrix_with_explicit_head():
         "/api/me/password",
         "/api/me/username",
         "/api/me/email",
-        "/api/me/mcp/clients",
-        "/api/me/mcp/clients/approve",
+        "/api/me/oauth/grants",
+        "/api/v1/me/oauth/grants",
     }
     owner_methods = {
         ("PUT", "/api/me/pair-review/items/{item_id}/verdict"),
@@ -452,11 +460,8 @@ def test_route_policy_is_exact_method_path_matrix_with_explicit_head():
         ("GET", "/api/me/identities"),
         ("HEAD", "/api/me/identities"),
         ("DELETE", "/api/me/identities/oidc/{id}"),
-        ("GET", "/api/me/security/rauthy"),
-        ("HEAD", "/api/me/security/rauthy"),
-        ("DELETE", "/api/me/security/rauthy/passkeys/{name}"),
-        *((method, "/api/me/mcp/clients") for method in ("GET", "HEAD", "DELETE")),
-        ("POST", "/api/me/mcp/clients/approve"),
+        *((method, "/api/me/oauth/grants") for method in ("GET", "HEAD", "POST", "DELETE")),
+        *((method, "/api/v1/me/oauth/grants") for method in ("GET", "HEAD", "POST", "DELETE")),
         *((method, "/api/invites") for method in ("GET", "HEAD", "POST", "PATCH")),
         # 통합 콘솔 settings/ 영역 (D1–D3)
         *(
@@ -596,8 +601,6 @@ def test_route_policy_is_exact_method_path_matrix_with_explicit_head():
                 "/admin/federation",
                 "/admin/idp",
                 "/api/admin/idp",
-                "/api/admin/rauthy-gate",
-                "/api/admin/rauthy-password-policy",
             )
             for method in ("GET", "HEAD")
         ),
@@ -627,9 +630,6 @@ def test_route_policy_is_exact_method_path_matrix_with_explicit_head():
         ("PUT", "/api/admin/idp/{id}/secret"),
         ("DELETE", "/api/admin/idp/{id}/secret"),
         ("POST", "/api/admin/idp/{id}/check"),
-        ("POST", "/api/admin/rauthy-gate/open"),
-        ("POST", "/api/admin/rauthy-gate/close"),
-        ("PUT", "/api/admin/rauthy-password-policy"),
         # 통합 콘솔 admin/ 영역 (D1–D3)
         *(
             (method, path)
