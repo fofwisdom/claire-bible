@@ -176,7 +176,7 @@ Limits:
 3. robots `Disallow` 목록에 `/admin`, `/settings`, `/api`, `/@{username}/` 경로가 없다.
 4. sitemap 캐시는 문서를 숨겨도 지워지지 않고 TTL(기본 900초)을 기다린다. 한 테마의 오류와 공유 토큰 생성 중 `sqlite3.OperationalError`는 무시되어 일부만 담긴 sitemap이 정상처럼 보인다(C2).
 5. `KnowledgeBaseManager.get_kb(None)`은 관리자 기본 테마가 없으면 `is_personal` 테마나 테마 0으로 대체한다.
-6. MCP: `mcp_telemetry` does not record `client_id`, and there is no per-credential call rate limit (`API_AND_MCP_GUIDE.md`, `TELEMETRY.md`). (Built-in OAuth AS routes `/oauth/*` and `/api/me/oauth/grants` were retired in `RC4` in favor of pure Resource Server `#1738` client controls at `/api/me/mcp/clients`.)
+6. MCP: `mcp_telemetry` records `client_id` attribution (`oauth:<id>` / `api:<id>` / `env:*`), and per-credential MCP call rate limits are not enforced (`API_AND_MCP_GUIDE.md`, `TELEMETRY.md`). Built-in OAuth 2.1 Authorization Server routes (`/oauth/*`, `/.well-known/oauth-authorization-server`, `/device`, `/api/me/oauth/grants`, `/api/v1/me/oauth/grants`) are active under `BO1`–`BO9`; legacy Rauthy Resource Server routes and `/api/me/mcp/clients` are retired.
 
 ### 4.7 운영, 텔레메트리, 데이터 ([`TELEMETRY.md`](TELEMETRY.md), [`OPERATIONS.md`](OPERATIONS.md), [`FEDERATION.md`](FEDERATION.md))
 

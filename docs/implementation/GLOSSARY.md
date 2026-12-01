@@ -177,11 +177,11 @@ HTTP API 및 시스템 접근 제어에 적용되는 역할과 자격 증명 용
 | **스텔스 모드** | Stealth Mode (Fail-Closed) | 비인가자가 보호된 엔드포인트에 접근할 때 401/403 대신 404 Not Found를 반환하여 서비스의 실존 자체를 은폐하는 방어 규약. |
 | **세션 토큰** | Session Token (`cb_session`) | 쿠키 또는 `Authorization: Bearer <token>`으로 전달되는 서명된 HTTP 작업 세션 자격 증명. |
 | **부트스트랩 토큰** | Bootstrap Token | 초기 환경 설정 또는 텔레그램 일회용 링크를 통해 1회성 세션을 발급받기 위한 시드 자격 증명. |
-| **토큰 교환** | RFC 8693 Token Exchange | 계정에 귀속된 세션 토큰을 같은 계정의 `readonly` 액세스 토큰으로 교환하는 표준 프로토콜. 현재 구현 범위는 `API_AND_MCP_GUIDE.md` §2.5에 있다. |
-| **IdP 항목** | IdP entry (`IdpProviderMeta`, `data/auth/idp_providers.json`) | 관리자가 Claire에 설정한 외부 OpenID Connect·GitHub 신원 공급자 하나. 항목 ID가 콜백 경로 `/auth/oidc/{id}/callback`에 들어간다. LLM 공급자(`PROVIDERS.md`)와 구별하려고 "공급자"라고만 쓰지 않는다. [ACCOUNTS.md](ACCOUNTS.md) §10. |
+| **OAuth 2.1 권한 부여** | Built-in OAuth 2.1 AS (`oauth.py`, `oauth_cimd.py`) | 내장 OAuth 2.1 인가 서버가 PKCE(`S256`), CIMD, DCR, RFC 8707 `resource` 바인딩, Device Flow를 통해 발급하는 `sha256:` 저장 불투명 액세스·리프레시 토큰. 현재 구현 범위는 `API_AND_MCP_GUIDE.md` §2.5에 있다. |
+| **IdP 항목** | IdP entry (`IdpProviderMeta`, `data/auth/idp_providers.json`) | 관리자가 Claire에 설정한 외부 표준 OpenID Connect(`type="oidc"`) 신원 공급자 하나. 항목 ID가 콜백 경로 `/auth/oidc/{id}/callback`에 들어간다. LLM 공급자(`PROVIDERS.md`)와 구별하려고 "공급자"라고만 쓰지 않는다. [ACCOUNTS.md](ACCOUNTS.md) §10. |
 | **외부 신원** | External identity (`account_identities`) | 검증된 ID 토큰의 `(iss, sub)` 쌍. Claire는 IdP의 사람을 이 쌍으로만 식별하고, 이메일로 계정을 합치지 않는다. 외부 신원을 계정에 묶은 기록이 **연결**(link)이고, 계정을 만든 IdP 가입이 만든 연결이 **기원 연결**(`created_account = 1`)이다. |
 | **신뢰 가입** | Trusted signup (`trusted_signup`) | IdP 항목 단위 설정. 그 IdP가 인증한 사람이 첫 로그인에서 초대 없이 계정을 만든다. 클레임 필터(`signup_claim`, `signup_claim_values`)로 대상을 좁힐 수 있다. 이렇게 만든 계정은 그 IdP로만 로그인한다(IdP가 관리하는 계정). |
-| **IdP 상태 확인** | Status check at the IdP (`idp_status.py`, `idp_account_grants`) | IdP 가입으로 만든 계정의 사람을 IdP가 아직 받아들이는지 Claire가 15분마다 저장한 grant(offline refresh token, GitHub는 access token)로 IdP에 묻는 일. IdP가 grant를 거부하면(`invalid_grant`) 계정을 정지하고, 그 사람이 IdP로 다시 로그인하면 계정이 돌아온다. grant가 없어 물을 수 없는 계정이 **확인 밖 계정**이다. [ACCOUNTS.md](ACCOUNTS.md) §10. |
+| **IdP 상태 확인** | Status check at the IdP (`idp_status.py`, `idp_account_grants`) | IdP 가입으로 만든 계정의 사람을 IdP가 아직 받아들이는지 Claire가 15분마다 저장한 offline refresh token으로 IdP에 묻는 일. IdP가 grant를 거부하면(`invalid_grant`) 계정을 정지하고 active OAuth 토큰을 즉시 폐기하며(`XD3`), 그 사람이 IdP로 다시 로그인하면 계정이 돌아온다. grant가 없어 물을 수 없는 계정이 **확인 밖 계정**이다. [ACCOUNTS.md](ACCOUNTS.md) §10. |
 
 ---
 
