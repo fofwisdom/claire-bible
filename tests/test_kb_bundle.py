@@ -160,6 +160,10 @@ def test_the_alias_correction_cases_in_the_bundle_of_a_shared_knowledge_base_kee
             {"document_id": second["document"], "title": "HIDDEN TITLE", "extracted": {"name": "Seoul"}, "windows": ["hidden window"]},
         ]
         ac_store.set_case_build(conn, case_id, snapshot=snapshot, evidence=evidence, rule_version="r1")
+        # A move to an entity outside the bundle: its name, aliases, and sources must not go into the bundle.
+        before = {"aliases": {seoul: ["Hub"], mars: ["Red planet"]}, "names": {seoul: "Seoul", mars: "Mars"}, "sources": {seoul: [first["document"], second["document"]], mars: [second["document"]]}}
+        after = {"aliases": {seoul: [], mars: ["Red planet", "Hub"]}, "removed": ["Hub"], "added": {mars: "Hub"}, "exclusion": True}
+        ac_store.insert_action(conn, case_id=case_id, kb_id=kb_id, action="move_alias", entity_id=seoul, target_entity_id=mars, alias="Hub", before=before, after=after, actor="account:1", now=1.0)
         # A case whose holder is not in the bundle is not exported.
         assert ac_store.create_case(conn, kb_id=kb_id, entity_id=mars, alias="Red", norm_alias="red", alias_present=True, case_class="shared_alias", other_ids=[busan], detector_version="t1")
         conn.commit()
@@ -177,7 +181,11 @@ def test_the_alias_correction_cases_in_the_bundle_of_a_shared_knowledge_base_kee
         snap = json.loads(row["snapshot"])
         assert snap["other_keys"] == {"other_1": busan} and set(snap["others"]) == {"other_1"} and set(snap["fingerprint"]) == {seoul, busan}
         assert [e["document_id"] for e in json.loads(row["evidence"])] == [first["document"]]
-        blob = json.dumps([list(r) for r in rows], ensure_ascii=False)
-        assert mars not in blob and "Mars" not in blob and "HIDDEN TITLE" not in blob and second["document"] not in blob
+        actions = export.execute('SELECT target_entity_id, "before", "after" FROM review_alias_correction_actions').fetchall()
+        assert len(actions) == 1 and actions[0]["target_entity_id"] is None
+        assert json.loads(actions[0]["before"])["sources"] == {seoul: [first["document"]]}
+        assert json.loads(actions[0]["after"])["removed"] == ["Hub"]
+        blob = json.dumps([list(r) for r in rows] + [list(a) for a in actions], ensure_ascii=False)
+        assert mars not in blob and "Mars" not in blob and "Red planet" not in blob and "HIDDEN TITLE" not in blob and second["document"] not in blob
     finally:
         export.close()

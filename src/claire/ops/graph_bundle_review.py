@@ -909,6 +909,26 @@ def _other_ids_in_bundle(text: Any, entity_ids: set[str]) -> str | None:
     return json.dumps([e for e in items if str(e) in entity_ids], ensure_ascii=False)
 
 
+def _action_side_in_bundle(text: Any, entity_ids: set[str], document_ids: set[str]) -> str | None:
+    """The ``before`` or ``after`` of an action without the entities that are not in the bundle: each map keyed by entity ID keeps only bundle entities, and each list of sources keeps only bundle documents."""
+    try:
+        side = json.loads(text) if text is not None else None
+    except (TypeError, ValueError):
+        return None
+    if not isinstance(side, dict):
+        return None
+    out: dict[str, Any] = {}
+    for key, value in side.items():
+        if isinstance(value, dict):
+            kept = {k: v for k, v in value.items() if k in entity_ids}
+            if key == "sources":
+                kept = {k: [d for d in v if d in document_ids] if isinstance(v, list) else v for k, v in kept.items()}
+            out[key] = kept
+        else:
+            out[key] = value
+    return json.dumps(out, ensure_ascii=False)
+
+
 def _snapshot_in_bundle(text: Any, entity_ids: set[str]) -> str | None:
     """The snapshot of a case without the other entities (Y) that are not in the bundle: their entries in ``others``, ``other_keys``, and ``fingerprint`` go."""
     try:
@@ -962,7 +982,7 @@ def _export_alias_correction(
             case_ids,
         )]
     contributors: dict[int, int] = {}
-    pseudonymous = [(v[0], contributors.setdefault(int(v[1]), len(contributors) + 1), *v[2:]) for v in verdicts]
+    pseudonymous = [(v[0], contributors.setdefault(int(v[1]), len(contributors) + 1), v[2], v[3], v[4] if v[4] in entity_ids else None, v[5], v[6]) for v in verdicts]
 
     def _actor(value: Any) -> Any:
         if isinstance(value, str) and value.startswith("account:") and value[8:].isdigit():
@@ -970,6 +990,10 @@ def _export_alias_correction(
         return value
 
     for row in actions:
+        if row[5] is not None and row[5] not in entity_ids:
+            row[5] = None
+        row[7] = _action_side_in_bundle(row[7], entity_ids, document_ids)
+        row[8] = _action_side_in_bundle(row[8], entity_ids, document_ids)
         row[9] = _actor(row[9])
         row[12] = _actor(row[12])
     export_conn.executemany(f"INSERT INTO review_alias_correction_cases VALUES ({', '.join('?' for _ in _AC_CASE_COLUMNS)})", cases)

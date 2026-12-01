@@ -258,7 +258,7 @@ def routes(ctx: AccountsContext) -> list[Route]:
             return json_error(400, "invalid_request", fields=["kb"])
 
         def _prepare() -> Response | tuple[tuple[str, view.KbRow | None], Any, str, CreateFn | None]:
-            # Off the event loop: the scope, the stored settings, the live server settings, and the lock. Each error goes to the page here, not to a log of the thread.
+            # Off the event loop: the scope, the stored settings, and the live server settings. Each error goes to the page here, not to a log of the thread.
             conn = open_db(ctx, readonly=True)
             try:
                 scope = _kb_scope(conn, body["kb"], principal.account_id)
@@ -272,8 +272,6 @@ def routes(ctx: AccountsContext) -> list[Route]:
                 conn.close()
             settings = _current_settings(ctx)
             api_key, create = sweep_engine(settings)
-            if not acs.reserve_sweep():
-                return json_error(409, "sweep_running")
             return scope, settings, api_key, create
 
         prepared = await asyncio.to_thread(_prepare)
@@ -281,6 +279,9 @@ def routes(ctx: AccountsContext) -> list[Route]:
             return prepared
         scope, settings, api_key, create = prepared
         kb_ids = None if scope[1] is None else [scope[1].id]
+        # The lock is taken on the event loop (a non-blocking acquire): a cancel of the request between the reserve and the thread start cannot keep it.
+        if not acs.reserve_sweep():
+            return json_error(409, "sweep_running")
         try:
             await asyncio.to_thread(_audit, ctx, principal, AUDIT_SWEEP, {"kb": scope[0]})
             threading.Thread(target=_sweep_worker, args=(ctx, kb_ids, api_key, create, settings), name="alias-correction-sweep", daemon=True).start()
