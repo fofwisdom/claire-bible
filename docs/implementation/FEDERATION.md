@@ -814,19 +814,22 @@ Mounts of the `fedify` container (no other mount is permitted: `scripts/ci.sh` a
 | `CLAIRE_FEDIFY_DB` | `/data/fedify/fedify.db` | Sidecar database |
 | `CLAIRE_FEDIFY_HOST` | `0.0.0.0` | Listen address |
 | `CLAIRE_FEDIFY_PORT` | `8790` | Listen port |
+| `CLAIRE_FEDIFY_LOG_FILE` | None | Log file of the sidecar (`sidecar/fedify/src/log.ts`). Each log line also goes to this file. At the first line after 00:00 UTC, the file gets the name `<file>.<YYYY-MM-DD>` with the UTC day of its lines, and a new file starts. Without the variable, the sidecar writes no file and writes one `WARNING` line about it. A write error of the file goes to the standard error one time and does not stop the sidecar |
 
 ### 9.3 Image and Deno Permission Flags
 
-- Base image `denoland/deno:2.9.8`. The build caches the dependencies with the frozen lock file `deno.lock`. `deno.json` pins the Fedify minor version (`~2.4.6`, the latest release on JSR on 2026-11-22; `deno.lock` resolves all `@fedify` packages to 2.4.6).
+- Base image `denoland/deno:2.9.8`. The build caches the dependencies with the frozen lock file `deno.lock`. `deno.json` pins the Fedify minor version (`~2.4.6`, the latest release on JSR on 2026-11-22; `deno.lock` resolves all `@fedify` packages to 2.4.6). `deno.json` also pins `@logtape/logtape` (`~2.4.3`, the latest release on JSR on 2026-12-01) for the log configuration in `main.ts`; `deno.lock` resolves the LogTape dependency of Fedify to the same version.
 - The image keeps the license files of the npm dependencies in `/app/licenses/` and the file `/app/THIRD_PARTY_LICENSES.md`.
 - Command of the image:
 
 ```text
-deno run --frozen --cached-only --allow-net --allow-read=/data,/app --allow-write=/data/fedify,/data/run/federation.sock --allow-env=CLAIRE_FEDIFY_SOCKET,CLAIRE_FEDIFY_SERVICE_KEY_FILE,CLAIRE_FEDIFY_DB,CLAIRE_FEDIFY_HOST,CLAIRE_FEDIFY_PORT src/main.ts
+deno run --frozen --cached-only --allow-net --allow-read=/data,/app --allow-read=/logs --allow-write=/data/fedify,/data/run/federation.sock --allow-write=/logs --allow-env=CLAIRE_FEDIFY_SOCKET,CLAIRE_FEDIFY_SERVICE_KEY_FILE,CLAIRE_FEDIFY_DB,CLAIRE_FEDIFY_HOST,CLAIRE_FEDIFY_PORT,CLAIRE_FEDIFY_LOG_FILE src/main.ts
 ```
 
 - `--allow-net` has no host list in the image. Deno requires write access to a Unix socket to connect to it, so the socket path is in `--allow-write`.
 - The flags contain the default paths. A different `CLAIRE_FEDIFY_SOCKET` or `CLAIRE_FEDIFY_DB` value needs different flags.
+- `/logs` is the log directory of the sidecar. The daily change of the log file reads and renames the file, thus `/logs` has read and write permission. Deno adds the paths of two flags with the same name.
+- Each log line has the form `<time> <LEVEL> [<logger>] <message>` (time: RFC 3339 in UTC with `Z` and milliseconds; level: `INFO`, `WARNING`, or `ERROR`). The code of the sidecar writes with the logger `fedify.sidecar`. `main.ts` configures LogTape, the log library of Fedify: the records of the category `fedify` from level `warning` get the same form, with the category as the logger name.
 
 ### 9.4 Start Sequence
 

@@ -9,7 +9,8 @@ The sidecar is the ActivityPub protocol adapter of Claire Bible. Claire is canon
 | `src/internal_api.ts` | Signed client for the internal federation API of Claire, with sealed response shapes |
 | `src/sidecar.ts` | WebFinger, NodeInfo, actor documents, the server actor, and the public self-check |
 | `src/knowledge.ts`, `src/claire_context_v1.json` | Federation of shared knowledge: the local copy of the Claire context document, the collections `/ap/kb` and `/ap/themes`, and the reads of known servers ([`KNOWLEDGE_FEDERATION.md`](../../docs/implementation/KNOWLEDGE_FEDERATION.md) Section 10.6) |
-| `src/main.ts` | Entry point: database, Unix socket client, heartbeat, HTTP listener |
+| `src/main.ts` | Entry point: log, database, Unix socket client, heartbeat, HTTP listener |
+| `src/log.ts` | Log lines (`logInfo`, `logWarn`, `logError`), the daily log file of `CLAIRE_FEDIFY_LOG_FILE`, and the LogTape sink. The source uses no `console` |
 | `tests/` | Tests against the contract fixtures in `tests/fixtures/federation_contract/` of the repository |
 
 ## Commands

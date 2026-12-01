@@ -6,10 +6,12 @@
 //   CLAIRE_FEDIFY_DB                Sidecar database (cache and queue). Default: /data/fedify/fedify.db
 //   CLAIRE_FEDIFY_HOST              Listen address. Default: 0.0.0.0
 //   CLAIRE_FEDIFY_PORT              Listen port. Default: 8790
+//   CLAIRE_FEDIFY_LOG_FILE          Log file (src/log.ts). No default: without the variable the sidecar writes no log file and tells that in one WARNING line.
 //
 // Permission flags: --allow-net (public listener, deliveries, the socket, and the placeholder host claire.internal:80),
 // --allow-read for the service key file, --allow-read and --allow-write for the database directory and the socket path
-// (Deno requires write access to a Unix socket to connect to it), --allow-env for the variables above.
+// (Deno requires write access to a Unix socket to connect to it), --allow-read and --allow-write for the log directory
+// (the daily change of the log file reads and renames it), --allow-env for the variables above.
 
 import { DatabaseSync } from "node:sqlite";
 import { SqliteKvStore, SqliteMessageQueue } from "@fedify/sqlite";
@@ -21,6 +23,7 @@ import { CONTRACT_VERSION, InternalApi } from "./internal_api.ts";
 import { KNOWLEDGE_OUTBOX_BATCH, KNOWLEDGE_READ_BATCH } from "./knowledge.ts";
 import { resolvePublicHost } from "./probes.ts";
 import { OUTBOX_TASK_BATCH, Sidecar } from "./sidecar.ts";
+import { configureLogTape, logError, logInfo, openLogFileFromEnvironment } from "./log.ts";
 
 export const SIDECAR_VERSION = "0.1.0";
 const HEARTBEAT_SECONDS = 30;
@@ -56,6 +59,9 @@ function queueDepth(db: DatabaseSync): number {
 }
 
 if (import.meta.main) {
+  // The log comes first: each later line, also a line of Fedify, has the form of TIME_AND_LOG_UNIFICATION_DESIGN.md rule TR3.
+  openLogFileFromEnvironment();
+  configureLogTape();
   const socketPath = env("CLAIRE_FEDIFY_SOCKET", "/data/run/federation.sock");
   const key = Deno.readFileSync(env("CLAIRE_FEDIFY_SERVICE_KEY_FILE", "/data/auth/fedify_service.key"));
   const db = openDatabase(env("CLAIRE_FEDIFY_DB", "/data/fedify/fedify.db"));
@@ -88,7 +94,7 @@ if (import.meta.main) {
         traffic: sidecar.traffic(),
       });
     } catch (error) {
-      console.error(`heartbeat failed: ${(error as Error).message}`);
+      logError(`heartbeat failed: ${(error as Error).message}`);
     }
   };
 
@@ -105,7 +111,7 @@ if (import.meta.main) {
       // The outbound interactions (contract 1.6): notes, favourites, and boosts.
       while ((await sidecar.processInteractionTasks()) >= OUTBOX_TASK_BATCH);
     } catch (error) {
-      console.error(`outbox poll failed: ${(error as Error).name}: ${(error as Error).message}`);
+      logError(`outbox poll failed: ${(error as Error).name}: ${(error as Error).message}`);
     } finally {
       polling = false;
     }
@@ -125,7 +131,7 @@ if (import.meta.main) {
       // The fills of recent posts after a follow (contract 1.24) share this loop too.
       while ((await sidecar.processFillTasks()) >= FILL_TASK_BATCH);
     } catch (error) {
-      console.error(`context poll failed: ${(error as Error).name}: ${(error as Error).message}`);
+      logError(`context poll failed: ${(error as Error).name}: ${(error as Error).message}`);
     } finally {
       fetching = false;
     }
@@ -138,7 +144,7 @@ if (import.meta.main) {
     try {
       await sidecar.runKnowledgeReads();
     } catch (error) {
-      console.error(`knowledge read poll failed: ${(error as Error).name}: ${(error as Error).message}`);
+      logError(`knowledge read poll failed: ${(error as Error).name}: ${(error as Error).message}`);
     }
   };
   const initialKnowledgeReads = pollKnowledge();
@@ -149,7 +155,7 @@ if (import.meta.main) {
     try {
       await sidecar.runKnowledgeExchange();
     } catch (error) {
-      console.error(`knowledge exchange poll failed: ${(error as Error).name}: ${(error as Error).message}`);
+      logError(`knowledge exchange poll failed: ${(error as Error).name}: ${(error as Error).message}`);
     }
   };
   const initialKnowledgeExchange = pollKnowledgeExchange();
@@ -168,5 +174,7 @@ if (import.meta.main) {
   })();
   setInterval(beat, HEARTBEAT_SECONDS * 1000);
 
-  Deno.serve({ hostname: env("CLAIRE_FEDIFY_HOST", "0.0.0.0"), port: Number(env("CLAIRE_FEDIFY_PORT", "8790")) }, (request) => sidecar.handle(request));
+  // The start line of Deno has the same text, in the form of the other log lines.
+  const onListen = ({ hostname, port }: Deno.NetAddr) => logInfo(`Listening on http://${hostname}:${port}/`);
+  Deno.serve({ hostname: env("CLAIRE_FEDIFY_HOST", "0.0.0.0"), port: Number(env("CLAIRE_FEDIFY_PORT", "8790")), onListen }, (request) => sidecar.handle(request));
 }

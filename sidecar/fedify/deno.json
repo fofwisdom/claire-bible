@@ -3,10 +3,11 @@
   "imports": {
     "@fedify/fedify": "jsr:@fedify/fedify@~2.4.6",
     "@fedify/backfill": "jsr:@fedify/backfill@~2.4.6",
-    "@fedify/sqlite": "jsr:@fedify/sqlite@~2.4.6"
+    "@fedify/sqlite": "jsr:@fedify/sqlite@~2.4.6",
+    "@logtape/logtape": "jsr:@logtape/logtape@~2.4.3"
   },
   "tasks": {
-    "test": "deno test --frozen --allow-read=.,../../tests/fixtures tests/",
+    "test": "deno test --frozen --allow-read=.,../../tests/fixtures --allow-write=.test_tmp tests/",
     "check": "deno check --frozen src/main.ts tests/ e2e/"
   }
 }

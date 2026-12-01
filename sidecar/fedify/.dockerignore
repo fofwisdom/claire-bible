@@ -2,3 +2,4 @@ tests/
 README.md
 node_modules/
 .dockerignore
+.test_tmp/

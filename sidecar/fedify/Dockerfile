@@ -16,5 +16,6 @@ RUN deno cache --frozen src/main.ts \
 
 USER deno
 EXPOSE 8790
-# The process can use the network, the data directory, and the socket directory only.
-CMD ["run", "--frozen", "--cached-only", "--allow-net", "--allow-read=/data,/app", "--allow-write=/data/fedify,/data/run/federation.sock", "--allow-env=CLAIRE_FEDIFY_SOCKET,CLAIRE_FEDIFY_SERVICE_KEY_FILE,CLAIRE_FEDIFY_DB,CLAIRE_FEDIFY_HOST,CLAIRE_FEDIFY_PORT", "src/main.ts"]
+# The process can use the network, the data directory, the socket directory, and the log directory /logs only.
+# The log directory has its own flags: Deno adds the paths of two flags with the same name. The daily change of the log file (src/log.ts) reads and renames the file.
+CMD ["run", "--frozen", "--cached-only", "--allow-net", "--allow-read=/data,/app", "--allow-read=/logs", "--allow-write=/data/fedify,/data/run/federation.sock", "--allow-write=/logs", "--allow-env=CLAIRE_FEDIFY_SOCKET,CLAIRE_FEDIFY_SERVICE_KEY_FILE,CLAIRE_FEDIFY_DB,CLAIRE_FEDIFY_HOST,CLAIRE_FEDIFY_PORT,CLAIRE_FEDIFY_LOG_FILE", "src/main.ts"]

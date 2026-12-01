@@ -45,6 +45,7 @@ import { OBJECT_COLLECTION_PATH, type ObjectCollectionName, objectCollections, R
 import { renditionFields, withRenditionFields } from "./renditions.ts";
 import { OPINION_TASK_BATCH, processOpinionTasks } from "./opinions.ts";
 import { FILL_TASK_BATCH, processFillTasks } from "./fills.ts";
+import { logError, logWarn } from "./log.ts";
 
 // The USERNAME of the server actor. Claire reserves this word, so no account can have it.
 export const SERVER_ACTOR_USERNAME = "claire";
@@ -261,7 +262,7 @@ export class Sidecar {
     try {
       config = await this.config();
     } catch (error) {
-      console.error(`internal federation API is not available: ${(error as Error).name}: ${(error as Error).message}`);
+      logError(`internal federation API is not available: ${(error as Error).name}: ${(error as Error).message}`);
       return new Response("Service Unavailable", { status: 503, headers: { "content-type": "text/plain; charset=utf-8", "retry-after": "5" } });
     }
 
@@ -276,7 +277,7 @@ export class Sidecar {
       try {
         blocked = host !== null && await this.isBlocked(host);
       } catch (error) {
-        console.error(`internal federation API is not available: ${(error as Error).name}: ${(error as Error).message}`);
+        logError(`internal federation API is not available: ${(error as Error).name}: ${(error as Error).message}`);
         return text(503, "Service Unavailable", { "retry-after": "5" });
       }
     }
@@ -310,7 +311,7 @@ export class Sidecar {
       });
     } catch (error) {
       // For example: Claire stopped after the config was read. The sender tries again.
-      console.error(`request failed: ${(error as Error).name}: ${(error as Error).message}`);
+      logError(`request failed: ${(error as Error).name}: ${(error as Error).message}`);
       return text(503, "Service Unavailable", { "retry-after": "5" });
     }
     // A signed inbox request that Fedify refused (GF19 counts the requests that verified; this number shows the other ones).
@@ -432,7 +433,7 @@ export class Sidecar {
       const note = await this.#api.note(publicId);
       return note !== null && note.state === "found" ? note.record.url : null;
     } catch (error) {
-      console.error(`permalink of object ${publicId} is not available: ${(error as Error).name}: ${(error as Error).message}`);
+      logError(`permalink of object ${publicId} is not available: ${(error as Error).name}: ${(error as Error).message}`);
       return null;
     }
   }
@@ -595,7 +596,7 @@ export class Sidecar {
       return signer === null ? null : signer.href;
     } catch (error) {
       // The key could not be read. The request has no valid signature.
-      console.warn(`signature check failed: ${(error as Error).name}`);
+      logWarn(`signature check failed: ${(error as Error).name}`);
       if (signed) this.#traffic.inboundRejected();
       return null;
     }
@@ -617,10 +618,10 @@ export class Sidecar {
       const recipient = path === "/ap/inbox" ? null : `${config.canonical_origin}${path.slice(0, -"/inbox".length)}`;
       const result = await this.#api.knowledgeActivity({ activity, signer, verified_by: "http-signature", recipient });
       this.knowledgeCounters[result.decision] += 1;
-      if (result.decision !== "processed" && result.decision !== "duplicate") console.warn(`knowledge activity ${result.decision}: ${result.reason}`);
+      if (result.decision !== "processed" && result.decision !== "duplicate") logWarn(`knowledge activity ${result.decision}: ${result.reason}`);
       return new Response(null, { status: 202 });
     } catch (error) {
-      console.error(`internal federation API is not available: ${(error as Error).name}: ${(error as Error).message}`);
+      logError(`internal federation API is not available: ${(error as Error).name}: ${(error as Error).message}`);
       return text(503, "Service Unavailable", { "retry-after": "5" });
     }
   }
@@ -640,7 +641,7 @@ export class Sidecar {
       return new Response(request.method === "HEAD" ? null : JSON.stringify(document), { status: 200, headers: { "content-type": "application/activity+json", "cache-control": "private, no-store", vary: "Accept, Signature" } });
     } catch (error) {
       if (error instanceof InternalApiError && error.status === 400) return notFound();
-      console.error(`internal federation API is not available: ${(error as Error).name}: ${(error as Error).message}`);
+      logError(`internal federation API is not available: ${(error as Error).name}: ${(error as Error).message}`);
       return text(503, "Service Unavailable", { "retry-after": "5" });
     }
   }
@@ -656,7 +657,7 @@ export class Sidecar {
       return new Response(request.method === "HEAD" ? null : JSON.stringify(document), { status: 200, headers: { "content-type": "application/activity+json", "cache-control": "public, max-age=60" } });
     } catch (error) {
       if (error instanceof InternalApiError && error.status === 400) return notFound();
-      console.error(`internal federation API is not available: ${(error as Error).name}: ${(error as Error).message}`);
+      logError(`internal federation API is not available: ${(error as Error).name}: ${(error as Error).message}`);
       return text(503, "Service Unavailable", { "retry-after": "5" });
     }
   }
@@ -675,7 +676,7 @@ export class Sidecar {
     } catch (error) {
       // A query that Claire does not accept is a request that has no answer.
       if (error instanceof InternalApiError && error.status === 400) return notFound();
-      console.error(`internal federation API is not available: ${(error as Error).name}: ${(error as Error).message}`);
+      logError(`internal federation API is not available: ${(error as Error).name}: ${(error as Error).message}`);
       return text(503, "Service Unavailable", { "retry-after": "5" });
     }
   }
@@ -699,7 +700,7 @@ export class Sidecar {
     } catch (error) {
       // A query that Claire does not accept is a request that has no answer.
       if (error instanceof InternalApiError && error.status === 400) return notFound();
-      console.error(`internal federation API is not available: ${(error as Error).name}: ${(error as Error).message}`);
+      logError(`internal federation API is not available: ${(error as Error).name}: ${(error as Error).message}`);
       return text(503, "Service Unavailable", { "retry-after": "5" });
     }
   }
@@ -860,7 +861,7 @@ export class Sidecar {
         this.outboxCounters[await this.#handOff(ctx, task)] += 1;
       } catch (error) {
         this.outboxCounters.failed += 1;
-        console.error(`outbox task ${task.id} (${task.kind}) failed: ${(error as Error).name}: ${(error as Error).message}`);
+        logError(`outbox task ${task.id} (${task.kind}) failed: ${(error as Error).name}: ${(error as Error).message}`);
       }
     }
     return tasks.length;
@@ -868,7 +869,7 @@ export class Sidecar {
 
   async #handOff(ctx: Context<void>, task: OutboxTask): Promise<"handed_off" | "rejected"> {
     const reject = async (code: string): Promise<"rejected"> => {
-      console.warn(`outbox task ${task.id} (${task.kind}) rejected: ${code}`);
+      logWarn(`outbox task ${task.id} (${task.kind}) rejected: ${code}`);
       await this.#api.ackOutboxTask(task.id, "rejected", code);
       return "rejected";
     };
@@ -927,7 +928,7 @@ export class Sidecar {
         this.outboxCounters[await this.#handOffClient(ctx, task)] += 1;
       } catch (error) {
         this.outboxCounters.failed += 1;
-        console.error(`client task ${task.id} (${task.kind}) failed: ${(error as Error).name}: ${(error as Error).message}`);
+        logError(`client task ${task.id} (${task.kind}) failed: ${(error as Error).name}: ${(error as Error).message}`);
       }
     }
     return tasks.length;
@@ -945,7 +946,7 @@ export class Sidecar {
         this.outboxCounters[await handOffInteraction(deps, ctx, task)] += 1;
       } catch (error) {
         this.outboxCounters.failed += 1;
-        console.error(`interaction task ${task.id} (${task.kind}) failed: ${(error as Error).name}: ${(error as Error).message}`);
+        logError(`interaction task ${task.id} (${task.kind}) failed: ${(error as Error).name}: ${(error as Error).message}`);
       }
     }
     return tasks.length;
@@ -953,7 +954,7 @@ export class Sidecar {
 
   async #handOffClient(ctx: Context<void>, task: ClientTask): Promise<"handed_off" | "rejected"> {
     const reject = async (code: string): Promise<"rejected"> => {
-      console.warn(`client task ${task.id} (${task.kind}) rejected: ${code}`);
+      logWarn(`client task ${task.id} (${task.kind}) rejected: ${code}`);
       await this.#api.ackClientTask(task.id, "rejected", code);
       return "rejected";
     };
@@ -1022,7 +1023,7 @@ export class Sidecar {
     const type = getTypeId(activity).hash.slice(1) || getTypeId(activity).href;
     const drop = (why: string) => {
       this.counters.dropped += 1;
-      console.warn(`inbox activity ${type} dropped: ${why}`);
+      logWarn(`inbox activity ${type} dropped: ${why}`);
     };
     if (activity.id === null || activity.actorId === null) return drop("no activity ID or no actor");
     // Fedify verified the activity before this listener.
@@ -1056,7 +1057,7 @@ export class Sidecar {
     if (quote !== null) {
       const result = await this.#api.quoteEvent(quote);
       this.counters[result.decision] += 1;
-      if (result.decision !== "accepted") console.warn(`inbox activity ${type} ${result.decision}: ${result.reason}`);
+      if (result.decision !== "accepted") logWarn(`inbox activity ${type} ${result.decision}: ${result.reason}`);
       return;
     }
     const timeline = await this.#timelineEvent(ctx, activity, actor, objectType, objectIri, { event_id: activity.id.href, recipient_public_id: recipient, actor: remote, verified_by: verifiedBy });
@@ -1064,14 +1065,14 @@ export class Sidecar {
     if (timeline !== null) {
       const result = await this.#api.timelineEvent(timeline);
       this.counters[result.decision] += 1;
-      if (result.decision !== "accepted") console.warn(`inbox activity ${type} ${result.decision}: ${result.reason}`);
+      if (result.decision !== "accepted") logWarn(`inbox activity ${type} ${result.decision}: ${result.reason}`);
       for (const notice of result.notices) await this.#sendNotice(ctx, actor, timeline.object_iri, notice);
       return;
     }
     const event: InboxEvent = { event_id: activity.id.href, type, object_type: objectType, recipient_public_id: recipient, actor: remote, object_iri: objectIri, verified_by: verifiedBy };
     const decision: InboxDecision = await this.#api.inboxEvent(event);
     this.counters[decision.decision] += 1;
-    if (decision.decision !== "accepted") console.warn(`inbox activity ${type} ${decision.decision}: ${decision.reason}`);
+    if (decision.decision !== "accepted") logWarn(`inbox activity ${type} ${decision.decision}: ${decision.reason}`);
     if (!(activity instanceof Follow)) return;
 
     const followed = ctx.parseUri(activity.objectId);
@@ -1128,7 +1129,7 @@ export class Sidecar {
     if (type === null || (type === "Announce" && ownObject)) return null;
     const drop = (why: string): "dropped" => {
       this.counters.dropped += 1;
-      console.warn(`inbox activity ${type} dropped: ${why}`);
+      logWarn(`inbox activity ${type} dropped: ${why}`);
       return "dropped";
     };
     // An Update changes only an item that exists, and its object is in the activity. A Create or an Announce can need fetches: Claire says first if an account follows the actor (RS2, RS4).
@@ -1288,7 +1289,7 @@ export class Sidecar {
       .on(Activity, (ctx, activity) => this.#onActivity(ctx, activity))
       // Fetches of remote documents for the shared inbox are signed with the key of the server actor.
       .setSharedKeyDispatcher(() => ({ identifier: SERVER_ACTOR_ID }))
-      .onError((_ctx, error) => console.error(`inbox listener failed: ${error.name}: ${error.message}`));
+      .onError((_ctx, error) => logError(`inbox listener failed: ${error.name}: ${error.message}`));
 
     federation
       .setFollowersDispatcher("/ap/actors/{identifier}/followers", async (ctx, identifier) => {
