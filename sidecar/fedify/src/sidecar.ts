@@ -33,6 +33,7 @@ import { CONTEXT_TASK_BATCH, processContextTasks } from "./context.ts";
 import { classifyAnswer, deliveryFailureClass, deliveryMeterProvider, noAnswer, probeAnswer, SELF_CHECK_HEADER, SIDECAR_HEADER, TrafficCounters } from "./probes.ts";
 // Federation of shared knowledge (units KF1 to KF3).
 import { pinnedFetch } from "./pinned_fetch.ts";
+import { KeyAddressNotice } from "./key_address.ts";
 import { ACCOUNT_SIGNER_PREFIX, KB_ACTOR_PATH, KNOWLEDGE_COLLECTION_PATHS, type KnowledgeDeliveryCounters, type KnowledgeDeliveryDeps, knowledgeDocumentOf, KNOWLEDGE_OUTBOX_BATCH, KNOWLEDGE_READ_BATCH, type KnowledgeReadCounters, processKnowledgeOutbox, processKnowledgeReads, processRemoteReads, publicAddressCheck, SERVER_SIGNER } from "./knowledge.ts";
 import { actorProfile, actorType, isPost, isPublic, type LoadOptions, localMentions, noFetch, normalObject, type Post } from "./timeline.ts";
 // Outbound interactions (contract 1.6, unit FP4-9).
@@ -213,6 +214,8 @@ export class Sidecar {
   readonly #goneNotes = new Set<string>();
   #selfCheckKey: Promise<CryptoKeyPair> | null = null;
   readonly #probes = new Map<string, ProbeEntry>();
+  // The warning for a signed inbox request whose key host the address check refuses (key_address.ts).
+  readonly #keyAddressNotice = new KeyAddressNotice(() => this.#now());
   readonly #traffic = new TrafficCounters(() => this.#now());
   readonly #loops: HeartbeatLoops = {
     knowledge_reads: { running: false, progress_at: null, error: null, error_at: null },
@@ -244,10 +247,22 @@ export class Sidecar {
   async handle(request: Request): Promise<Response> {
     this.#recordProbe(request);
     const response = await this.#respond(request);
+    if (response.status === 401 && request.method === "POST" && INBOX_PATHS.test(new URL(request.url).pathname)) await this.#noticeKeyAddress(request.headers);
     const headers = new Headers(response.headers);
     headers.set(SIDECAR_HEADER, this.marker);
     headers.delete("set-cookie");
     return new Response(response.body, { status: response.status, statusText: response.statusText, headers });
+  }
+
+  // For a refused key address, Fedify writes only `Disallowed private URL: {key URL}` (fedify.utils.docloader). The warning adds the address that the DNS of this server gave and the repair: the operator must repair the DNS of the server (FEDERATION.md Section 4.3).
+  async #noticeKeyAddress(requestHeaders: Headers): Promise<void> {
+    try {
+      if ((await this.config()).allow_private_addresses) return;
+      const notice = await this.#keyAddressNotice.notice(requestHeaders);
+      if (notice !== null) logWarn(notice);
+    } catch {
+      // Without the config there is no notice. The answer does not change.
+    }
   }
 
   async #respond(request: Request): Promise<Response> {
