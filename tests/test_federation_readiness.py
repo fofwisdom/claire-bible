@@ -110,6 +110,8 @@ def _public_request(
             return federation_readiness.HttpResponse(status=200, headers={"content-type": vocabulary.CONTEXT_MEDIA_TYPE, "access-control-allow-origin": "*", **CLAIRE}, body=vocabulary.context_json().encode("utf-8"))
         if key == ("GET", "/ns/v2"):
             return federation_readiness.HttpResponse(status=200, headers={"content-type": vocabulary.CONTEXT_MEDIA_TYPE, "access-control-allow-origin": "*", **CLAIRE}, body=vocabulary.context_json_v2().encode("utf-8"))
+        if key == ("GET", "/ns/v3"):
+            return federation_readiness.HttpResponse(status=200, headers={"content-type": vocabulary.CONTEXT_MEDIA_TYPE, "access-control-allow-origin": "*", **CLAIRE}, body=vocabulary.context_json_v3().encode("utf-8"))
         if key == ("GET", "/ns"):
             return federation_readiness.HttpResponse(status=200, headers={"content-type": "text/html; charset=utf-8", **CLAIRE}, body=b"<!doctype html><title>Claire NS</title>")
         if key == ("GET", "/.well-known/nodeinfo"):

@@ -421,7 +421,7 @@ def test_e2e_ingest_refuses_a_collision_alias_and_the_case_is_corrected(conn: sq
         def __init__(self, ents: list[dict]) -> None:
             self._ents = ents
 
-        def extract(self, doc, ontology_block=None):
+        def extract(self, doc, ontology_block=None, **kwargs):
             return ExtractionResult(summary="s", entities=[ExtractedEntity(**e) for e in self._ents], relations=[])
 
     def fetch(title: str, text: str):

@@ -1,6 +1,6 @@
 # Knowledge Federation Implementation Reference
 
-Basis: 2026-11-22 (units KF0 to KF6, GL1 to GL3, owner decisions GD4 to GD8, and contract 1.15). Readers: agents who work on the federation of shared knowledge.
+Basis: 2026-12-02 (`337c0b39` working tree; initial 2026-11-22 units KF0 to KF6, GL1 to GL3, owner decisions GD4 to GD8, contract 1.15; Phase 1/2 worldview `/ns/v3`, `firewall_blocked`, and proposition sync). Readers: agents who work on the federation of shared knowledge.
 
 Design: [`KNOWLEDGE_FEDERATION_DESIGN.md`](../design/KNOWLEDGE_FEDERATION_DESIGN.md). This document tells what the code has now. The general federation (actors of accounts, publishing, remote reading) is in [`FEDERATION.md`](FEDERATION.md). The local shared knowledge bases are in [`THEMES.md`](THEMES.md) Sections 4.7 to 4.12.
 
@@ -14,7 +14,8 @@ Units KF0 to KF6 are implemented. KF0: the vocabulary, the JSON-LD context, the 
 | Builders and validators of each object and activity | Implemented |
 | Contract fixtures | Implemented |
 | Routes `/ns/v1` and `/ns` | Implemented (`server.py`: `ns_context_route`, `ns_vocabulary_route`) |
-| Route `/ns/v2` ([`DOCUMENT_RENDITIONS_AND_PUBLICATION_DESIGN.md`](../design/DOCUMENT_RENDITIONS_AND_PUBLICATION_DESIGN.md) phase E4a) | Implemented (`ns_context_v2_route`): the context of version 2 has each entry of version 1 and the terms of renditions and +1 (`TERMS_V2`). The vocabulary page shows the version of each term. |
+| Route `/ns/v2` ([`DOCUMENT_RENDITIONS_AND_PUBLICATION_DESIGN.md`](../design/DOCUMENT_RENDITIONS_AND_PUBLICATION_DESIGN.md) phase E4a) | Implemented (`ns_context_v2_route` in `src/claire/api/server.py`). Version 2 context has each entry of version 1 and the terms of renditions and +1 (`TERMS_V2`). The vocabulary page shows the version of each term. |
+| Route `/ns/v3` ([`WORLDVIEW_ISOLATION_AND_CONTAMINATION_CONTROL_DESIGN.md`](../design/WORLDVIEW_ISOLATION_AND_CONTAMINATION_CONTROL_DESIGN.md) §4.3) | Implemented (`ns_context_v3_route` in `src/claire/api/server.py`, `src/claire/federation/knowledge/vocabulary.py::CLAIRE_CONTEXT_V3`). It keeps `v1` and `v2` unchanged. It adds `TERMS_V3` (`claire:basedOn`, `claire:validFrom`, `claire:validTo`, `claire:fact`). `src/claire/federation/knowledge/vocabulary.py::wire_context_for` sends it only when needed. |
 | Activity kind `delete_rendition` ([`DOCUMENT_RENDITIONS_AND_PUBLICATION_DESIGN.md`](../design/DOCUMENT_RENDITIONS_AND_PUBLICATION_DESIGN.md) phase E5a) | Implemented: the `Delete` of a rendition object (`Tombstone`, `formerType` `Article`, `claire:template`, no reason code) that an account actor sends to the server actors that read its body. The validators take the context of version 2 in place of version 1 (`_check_context`). The handler removes the copy of the rendition when the actor is the account of the copy (phase E5b). |
 | Activity kinds `plus_one` and `undo_plus_one` ([`DOCUMENT_RENDITIONS_AND_PUBLICATION_DESIGN.md`](../design/DOCUMENT_RENDITIONS_AND_PUBLICATION_DESIGN.md) phase E9a) | Implemented: the type of a +1 is the array `["Activity", "claire:PlusOne"]` (the only type array of the contract), its `object` is the address of a rendition object, and each recipient is on the server of that object; the `Undo` embeds the mark. The journal stores the last type of a type array. Handlers: [FEDERATION.md](FEDERATION.md) §4.6. |
 | Read kinds `rendition_index`, `rendition_object`, `rendition_body`, `rendition_actor` in `kf_remote_reads` ([`DOCUMENT_RENDITIONS_AND_PUBLICATION_DESIGN.md`](../design/DOCUMENT_RENDITIONS_AND_PUBLICATION_DESIGN.md) phase E5b) | Implemented: the reads of the renditions of other servers use the read queue (`remote_documents.lease`, `record_result`); `federation.remote_renditions` adds them and gets their answers ([FEDERATION.md](FEDERATION.md) §4.6). These rows have an empty `kb_iri` and no `kb_id`. |
@@ -36,6 +37,7 @@ Since 2026-11-22 federation has no switch (owner decision GD4 of [`FEDERATION_GO
 | `src/claire/federation/knowledge/vocabulary.py` | Identifiers, the table `TERMS`, `context_document`, `vocabulary_page`, builders, validators. No database access and no network access. |
 | `src/bible/static/ns/v1.jsonld` | The context document of version 1. It is the text of `context_json()`. |
 | `src/bible/static/ns/v2.jsonld`, `sidecar/fedify/src/claire_context_v2.json` | The context document of version 2: the text of `context_json_v2()`. A test compares the two files with the function. |
+| `src/bible/static/ns/v3.jsonld`, `sidecar/fedify/src/claire_context_v3.json` | The context document of version 3: the text of `src/claire/federation/knowledge/vocabulary.py::context_json_v3`. `v1` and `v2` stay unchanged. |
 | `src/bible/static/ns/index.html` | The page of the vocabulary terms. It is the text of `vocabulary_page()`. Each term has an anchor. |
 | `tests/fixtures/knowledge_federation/` | The contract fixtures: `objects/`, `activities/`, `invalid/`. |
 | `tests/test_knowledge_federation_vocabulary.py` | The tests, and `write_fixtures()` that writes the fixture files from the builders. |
@@ -46,13 +48,13 @@ A test fails when one of the two static files is different from the output of th
 
 | Item | Value |
 | :--- | :--- |
-| Context IRI (`CLAIRE_CONTEXT`) | `https://w3id.org/claire-bible/ns/v1` |
+| Context IRIs (`CLAIRE_CONTEXT`, `CLAIRE_CONTEXT_V2`, `CLAIRE_CONTEXT_V3`) | `https://w3id.org/claire-bible/ns/v1`, `.../ns/v2`, `.../ns/v3` |
 | Namespace (`CLAIRE_NS`), prefix `claire` | `https://w3id.org/claire-bible/ns#` |
 | ActivityStreams context (`AS2_CONTEXT`) | `https://www.w3.org/ns/activitystreams` |
 | ForgeFed namespace (`FORGEFED_NS`) | `https://forgefed.org/ns#` |
-| Local paths | `/ns/v1` (context), `/ns` (page) |
+| Local paths | `/ns/v1`, `/ns/v2`, `/ns/v3` (`CONTEXT_V3_LOCAL_PATH`), `/ns` (page) |
 
-Each wire document has `"@context": ["https://www.w3.org/ns/activitystreams", "https://w3id.org/claire-bible/ns/v1"]`. Claire reads the compact names and uses no JSON-LD processor. Claire never gets the context from the network.
+Each wire document has `"@context": ["https://www.w3.org/ns/activitystreams", "<claire context IRI>"]`. `src/claire/federation/knowledge/vocabulary.py::wire_context_for` and `src/claire/federation/knowledge/vocabulary.py::with_context` select the context version. They send `WIRE_CONTEXT_V3` only when the payload has `v3` terms (`basedOn`, `validFrom`, `validTo`, `fact`). Else they send `WIRE_CONTEXT` (`v1`). Claire reads the compact names and uses no JSON-LD processor. Claire never gets the context from the network.
 
 ### 3.1 Terms
 
@@ -78,6 +80,8 @@ Each wire document has `"@context": ["https://www.w3.org/ns/activitystreams", "h
 | `claire:acceptsAutomatic` | Property | `…/ns#acceptsAutomatic` | Boolean in a `claire:KnowledgeBase`: its server accepts automatic contributions now (unit KF5) |
 | `capability` | Property | `https://forgefed.org/ns#capability` | IRI of a grant |
 | `claire:collaborator` | Value (role) | `…/ns#collaborator` | — |
+| `claire:basedOn` (`v3`) | Property (`TERMS_V3`) | `…/ns#basedOn` | Reference authority IDs (`wd:`, `isbn:`, `orcid:`) for a fictional entity. Used without identity merge. |
+| `claire:validFrom`, `claire:validTo`, `claire:fact` (`v3`) | Property (`TERMS_V3`) | `…/ns#validFrom`, … | Optional ISO 8601 relation time bounds and evidence text. |
 
 The standard terms come from ActivityStreams: `Group`, `Article`, `Object`, `Tombstone`, `Follow`, `Accept`, `Reject`, `Undo`, `Update`, `Delete`, `Offer`, and the properties in `AS2_TERMS`.
 
@@ -118,20 +122,20 @@ Builder: `build_document(doc, iris, extraction)`.
 
 ### 4.3 `claire:Extraction` (kind `extraction`)
 
-Builder: `build_extraction(result, authority_ids)`. The input is the stored extraction of the local merge job (`extractions.raw_response`). The builder adds `norm_name`.
+Builder: `build_extraction(result, authority_ids, *, based_on=None)`. The input is the stored extraction of the local merge job (`extractions.raw_response`). The builder adds `norm_name`.
 
 | Field | Rule |
 | :--- | :--- |
 | `summary` | Necessary plain text. It can be empty. |
 | `claire:keyClaims` | Necessary list of texts. |
-| `claire:entities` | Necessary JSON array. Each row: `name`, `type`, `norm_name`, `aliases`, `observations` (all necessary); `sameAs` (optional, a list of authority identifiers such as `wd:Q7259`, not empty); `proposed_type` (optional). |
-| `claire:relations` | Necessary JSON array. Each row: `source`, `target`, `type` (necessary); `proposed_type` (optional). `source` and `target` are names of entities of the same extraction. |
+| `claire:entities` | Necessary JSON array. Necessary keys: `name`, `type`, `norm_name`, `aliases`, `observations`. `"real"` KBs allow optional `sameAs`; `"fictional"` KBs forbid it. It is a non-empty list of authority IDs such as `wd:Q7259`. `basedOn` is optional under `/ns/v3` for reference IDs without merge. `proposed_type` is optional. |
+| `claire:relations` | Necessary JSON array. Necessary keys: `source`, `target`, `type`. `proposed_type` is optional. Under `/ns/v3`, `validFrom`, `validTo`, and `fact` are optional. `src/claire/federation/knowledge/vocabulary.py::_relation_time` accepts date-only `YYYY-MM-DD` and timezone-aware ISO-8601 strings by using `src/claire/store/temporal.py::normalize_utc_instant` (while AS2 timestamps still require explicit timezone offsets). `source` and `target` are entity names from the same extraction. |
 
-The rows of a JSON value are sealed: a key outside this list gives `unknown_field`. The wire form converts to the model `ExtractionResult` of the merge job without a change of key names.
+The rows of a JSON value follow sealed key sets (`_ENTITY_KEYS` and `_RELATION_KEYS_V3` under `v3`). Under `v1` and `v2`, they use `_ENTITY_KEYS_V1` and `_RELATION_KEYS`. A key outside this list gives `unknown_field`. The wire form converts to `ExtractionResult` without a change of key names.
 
 ### 4.4 `claire:Contribution` (kind `contribution`)
 
-Builder: `build_contribution(document=, attributed_to=, knowledge_base=, contribution_id=)`.
+Builder: `src/claire/federation/knowledge/vocabulary.py::build_contribution` (`document=`, `attributed_to=`, `knowledge_base=`, `contribution_id=`, `automatic=`, `knowledge_type=`).
 
 | Field | Rule |
 | :--- | :--- |
@@ -140,6 +144,7 @@ Builder: `build_contribution(document=, attributed_to=, knowledge_base=, contrib
 | `context` | Necessary: the IRI of the knowledge base actor. |
 | `claire:document` | Necessary: the `Article` with its extraction. Its `attributedTo` is the same actor. |
 | `claire:automatic` | Optional boolean (unit KF5). The builder writes `true` only for an automatic contribution (`automatic=True`); without it, the account selected the document itself. |
+| `claire:knowledgeType` | Optional (`real` or `fictional`): source worldview on contributions. Receivers use it to apply `check_worldview_firewall` and `fictional_same_as_forbidden`. |
 
 ## 5. Activities
 
@@ -173,7 +178,7 @@ An `Accept` whose `object` is a JSON object is `accept_follow`; an `Accept` whos
 | Code | Cause |
 | :--- | :--- |
 | `not_an_object` | The value is not a JSON object. |
-| `missing_context` | A top-level value has no `@context` array with the two context IRIs. |
+| `missing_context` | A top-level value has no `@context` array matching `WIRE_CONTEXT` (`v1`), `WIRE_CONTEXT_V2` (`v2`), or `WIRE_CONTEXT_V3` (`v3`). Checked by `src/claire/federation/knowledge/vocabulary.py::_check_context`. |
 | `missing_field` | A necessary field is absent. |
 | `invalid_field` | A field has a wrong JSON type or a wrong form. |
 | `unknown_field` | A row of a JSON value has a key outside the contract. |
@@ -188,6 +193,7 @@ An `Accept` whose `object` is a JSON object is `accept_follow`; an `Accept` whos
 | `invalid_knowledge_type`, `invalid_reason_code`, `invalid_role`, `invalid_content_hash` | The value is not in its list or its form. |
 | `signature_too_large` | A signature has more than 256 entities. |
 | `unknown_relation_entity` | A relation refers to a name that no entity of the extraction has. |
+| `fictional_same_as_forbidden` | A `"fictional"` KB or contribution extraction has `sameAs` on an entity (`src/claire/federation/knowledge/vocabulary.py::_check_extraction`, `src/claire/federation/knowledge/vocabulary.py::ERROR_CODES`). |
 
 Checks that are not in the validators, because they need data of the server: the signature of the sender, domain blocks, the scheme rule (`http` only in development, [`FEDERATION.md`](FEDERATION.md) Section 5.7), size limits, HTML sanitization, if the knowledge base exists, and if a grant is in effect.
 
@@ -195,7 +201,7 @@ Checks that are not in the validators, because they need data of the server: the
 
 ### 7.1 Routes
 
-The routes `/ns/v1` and `/ns` are implemented (design Section 9.1 rule 3): `GET /ns/v1` gives the text of `context_json()` with `Content-Type: application/ld+json` and `Access-Control-Allow-Origin: *`; `GET /ns` gives `vocabulary_page()`. No authentication, in each mode (there is no `federation` switch). No redirect on the server: the redirect (302) from `https://w3id.org/claire-bible/…` to `https://claire.bible/…` is on `w3id.org`.
+The server implements routes `/ns/v1`, `/ns/v2`, `/ns/v3` (`src/claire/federation/knowledge/vocabulary.py::CONTEXT_V3_LOCAL_PATH`), and `/ns` (design Section 9.1 rule 3). `GET /ns/v1`, `GET /ns/v2`, and `GET /ns/v3` return their context JSON. They use `Content-Type: application/ld+json` and `Access-Control-Allow-Origin: *`. `GET /ns` gives `vocabulary_page()`. No authentication, in each mode (there is no `federation` switch). No redirect on the server: the redirect (302) from `https://w3id.org/claire-bible/…` to `https://claire.bible/…` is on `w3id.org`.
 
 ### 7.2 Sidecar
 
@@ -400,6 +406,7 @@ The migration step v30 follows the rule of v29: it makes a table that is not the
 | `signature` | The JSON of `claire:signature` as it came, or `NULL`. |
 | `payload` | The JSON of the keys of the contract of the object (`remote_kbs.RECORD_KEYS`: it has the inbox and the other IRIs for unit KF3); no other key is stored (Section 14). `list_all` does not read it. |
 | `first_seen_at`, `seen_at`, `changed_at` | The first read with the record, the last read with it, and the last change of its content. |
+| `firewall_blocked` | `INTEGER NOT NULL DEFAULT 0`, added by `src/claire/federation/knowledge/remote_kbs.py::ensure_schema` and schema v65. `src/claire/federation/knowledge/remote_kbs.py::TABLES` stays at the v30 15-column tuple. This lets `init_db` keep live v64 rows before v65 adds `firewall_blocked`. It becomes sticky `1` when a remote KB flips `fictional -> real` on update (`_store`). `src/claire/federation/knowledge/remote_kbs.py::list_all` skips blocked rows by default (`include_blocked=False`). `src/claire/federation/knowledge/remote_kbs.py::view` includes `"firewall_blocked"`. |
 
 `kf_remote_kb_reads` (one row for each server that was leased for a read): `read_started_at` and `lease_until` (a read that did not end; a lease is 600 seconds), `last_read_at` (the last complete read), `stored_count`, `refused_count`, `refused_code` (the last read), `error_count`, `last_error`, `last_error_at`.
 
@@ -486,7 +493,7 @@ Design: Sections 9.2, 9.3, 10, and 11, with Sections 6, 13, and 14 for the contr
 - The collections answer only a signed request of a server actor (`access.collection_access`, KS1; each refusal is the same 404). `followers` and `outbox` give `totalItems` only. `documents` is an `OrderedCollection` with `first`; a page (`?page=true`, `&max_id=<contribution>`) has at most 20 items, the newest contribution first. An item has `id`, `type` `Article`, `name`, `url` (optional), `claire:contentHash`, `published`, and `updated` (optional), and no content (P3). The document path gives the `Article` of Section 4.2 with its `claire:extraction`.
 - A document leaves the server only when its contribution is `visible`, its document row is not hidden, and it has a stored extraction (KS5). `content` is the compiled HTML (or the render of the source text) after the `nh3` sanitizer; a reference that starts at the root of this server gets the origin. A relation whose source or target is not an entity of the extraction is not sent.
 - `attributedTo`: for a copy of a remote document, the credit that came; for a local document, the actor of the contributor whenever that account is a federation actor (`active` with a USERNAME, regardless of `profile_public`; decision GD8, [`FEDERATION.md`](FEDERATION.md) Section 3.1); else absent. `origin`: only for a copy of a remote document (the document that was copied). `claire:root`: the root that came for such a copy; for each other document its own `id`.
-- `sameAs` of an entity: none. Each authority identifier of this server came from another server, and this server does not send it onward (Section 14, KS4).
+- `sameAs` / `basedOn` and relation metadata: `src/claire/federation/knowledge/actors.py::_wire_extraction` leaves out all authority IDs on remote copies (`is_remote_copy`, keeping KS4). On local documents, it sends `sameAs` in `"real"` KBs and `basedOn` (under `/ns/v3`) in `"fictional"` KBs (`vocabulary.build_extraction`). The validator forbids `sameAs` in `"fictional"` KBs (`fictional_same_as_forbidden`). `_wire_extraction` also emits `validFrom`, `validTo`, and `fact` on relations under `/ns/v3` when present.
 
 ### 12.3 Tables (schema version 31)
 
@@ -536,14 +543,14 @@ Outbound activities (design Section 9.2 rule 3; the builders of Section 5):
 
 Curation across servers (design Section 11):
 
-- The sources of K are the remote knowledge bases that are members of an active theme that K is a member of (`remote_documents.sources_of`). A reviewer (capability `curate`) reads the list of documents of a source (`kind` `documents`: the root of `claire:documents`, then each page, at most 50 pages and 1000 documents; an item of another server is not stored; a complete read deletes the rows that it did not contain). The list is read again when it is older than 600 seconds (60 seconds after a failed read).
+- The sources of K are remote KBs in an active theme of K (`src/claire/federation/knowledge/remote_documents.py::sources_of`). `sources_of` leaves out `firewall_blocked` remote KBs. `src/claire/federation/knowledge/remote_documents.py::source_of` blocks `fictional -> real` transitions with 403 `worldview_firewall_blocked`. A reviewer (capability `curate`) reads the document list (`kind` `documents`: root of `claire:documents`, then each page). It reads at most 50 pages and 1000 documents. The server does not store items from another server. A complete read deletes rows not in the new list. The server reads the list again when it is older than 600 seconds (60 seconds after a failed read).
 - A curation request makes one read (`kind` `document`) for each selected document that is in the list. Checks before the read: K has a contribution of that document (`contribution_duplicate`) or removed it (`contribution_tombstoned`).
-- When the document comes: `vocabulary.validate_object` gives `document` with an extraction; its `id` is the one that was asked; limits (KS2): content 512 KiB, title 500 characters, 500 entities, 2000 relations. Then `contributions.curate_remote`: the duplicate and tombstone checks of a local curation (`canonical_url`, and the content hash that this server computes, Section 14), a hidden document row from the `Article` (`source_type` `federation`, the HTML after `sanitize_remote_html`, no source text and no files), an extraction row in the form of `ExtractionResult` (the authority identifiers in the key `same_as`), and a contribution with the origin `curation`, the state `merging`, `curator_account_id` and `approved_by_account_id` = the reviewer, and the remote columns. The moderation log gets `curate`. The merge job of Section 4.8 of [`THEMES.md`](THEMES.md) builds the graph without an LLM call.
+- When the document comes: `vocabulary.validate_object` gives `document` with an extraction; its `id` matches the requested ID. Limits (KS2): content 512 KiB, title 500 characters, 500 entities, 2000 relations. `_record_document` and `_record_recheck` fail with `worldview_firewall_blocked` if `source_kb.firewall_blocked` or `check_worldview_firewall` blocks it. Next, `src/claire/collaboration/contributions.py::curate_remote` checks `check_worldview_firewall` and runs local duplicate and tombstone checks (`canonical_url` and computed content hash, Section 14). It creates a hidden document row from the `Article` (`source_type` `federation`, sanitized HTML, no source text or files). `src/claire/collaboration/contributions.py::copy_remote_document` stores the extraction row and preserves `valid_from`, `valid_to`, and `fact`. `src/claire/collaboration/contributions.py::build_graph_from_extraction` also preserves `observation_metadata` and `evidence`. When the target KB is `"real"`, it puts wire `sameAs` in `same_as`. When `"fictional"`, it puts wire `sameAs` in `based_on`. Then it records a contribution with origin `curation`, state `merging`, `curator_account_id` and `approved_by_account_id` = reviewer, and remote columns. The moderation log gets `curate`. `build_graph_from_extraction` builds the graph without an LLM call. It writes observation and relation `propositions` plus `proposition_evidence`, enforces `src/claire/store/inference.py::validate_edge_for_commit`, and runs 1-hop `src/claire/store/inference.py::materialize_symmetry_for_edge` and `src/claire/store/inference.py::detect_and_tag_contradictions`. `src/claire/collaboration/contributions.py::fork_copy` clones active `propositions` and `proposition_evidence` and runs `detect_and_tag_contradictions`. See Section 4.8 of [`THEMES.md`](THEMES.md).
 - The route that takes the answer of the sidecar runs the merge jobs that wait, after its answer (Section 14).
 
 Revisions (design Section 10.2):
 
-- The handler of `update_document` calls `contributions.start_remote_revisions` for each copy whose `remote_source_iri` is the `id` of the object and whose `remote_source_kb_iri` is the actor. The rules are those of local revisions: no approval; a contribution with stopped updates and a closed one keep their version; the state stays (a hidden copy stays hidden); the same content makes no revision; the newest version wins. The checks and the limits of Section 14 apply first.
+- The handler of `update_document` calls `contributions.start_remote_revisions` for each copy matching `remote_source_iri` and `remote_source_kb_iri`. When `source_knowledge_type` fails `check_worldview_firewall` against a `"real"` target KB, it freezes the contribution (`updates_frozen=1`). It also writes `kb_moderation_log` (`action="contribution_stop_updates"`, `reason="wrong_knowledge_type"`). Else the rules are those of local revisions: no approval. A contribution with stopped updates or a closed state keeps its version. The state stays (a hidden copy stays hidden). The same content makes no revision, and the newest version wins. The checks and the limits of Section 14 apply first.
 - The handler makes rows only (a new hidden copy, a row of `kb_contribution_revisions`, a merge job). The route `POST /knowledge-activities` and the replay route run the merge jobs after the journal committed. A revision that a newer one closed keeps its copy until its job runs; the job then removes the copy (`_run_revision`).
 - Differences from local revisions: a contribution in `failed` or `pending` keeps its version (a remote copy is never `pending`).
 - A domain block stops the revisions (the journal refuses the actor); the copies stay (design Section 10.1 rule 3).
@@ -555,8 +562,8 @@ Removal at the origin (design Section 10.3, KD1):
 
 Entities across servers (design Section 10.4):
 
-- Each server resolves entities in its own merge job; no merge decision is received.
-- KD7: the merge job reads the authority identifiers of the received extraction (only the forms of Section 14). An entity of K with one of the identifiers, the same type, and a name or an alias that agrees (`entities.props.same_as`) is matched first: its name goes to the resolver, and the name of the extraction becomes an alias; else the keys decide. After the resolution the entity gets the identifiers only when it matched by them or is new. An entity gets identifiers only in this way: no function links an entity to an authority (later work).
+- Each server resolves entities in its own merge job; no merge decision arrives from another server.
+- KD7: the merge job reads authority identifiers from the received extraction (only the forms of Section 14). When target KB K has `"real"` worldview (`effective_worldview == "real"`), `same_as` matching runs first. An entity of K with a matching `entities.props["same_as"]` ID, the same type, and an agreeing name or alias wins. Its name goes to the resolver, and the extraction name becomes an alias. After resolution in `"real"` KBs, the entity stores `same_as` only when it matched by those IDs or is new. When target KB K has `"fictional"` worldview, `same_as` matching and `entities.props["same_as"]` storage never run (`Invariant W3`). Instead, the merge job stores received authority IDs (including wire `sameAs` and `basedOn`) only in `entities.props["based_on"]` without identity merge. No function links an entity to an authority outside this path (later work).
 
 ### 12.5 Internal Routes (the sidecar is the caller)
 
@@ -610,7 +617,7 @@ Code: `knowledge.ts` (`deliverKnowledgeTask`, `processKnowledgeOutbox`, `readRem
 ### 12.9 Interfaces for the Activities of Units KF4 and KF5
 
 - Outbound: `outbox.enqueue(conn, activity, signer=, recipients=, origin=, now=)` takes each activity of `vocabulary`. `Accept` with `result`, `Reject`, `Grant`, and `Revoke` have a knowledge base actor as the signer and need no change in the sidecar. An `Offer` has an account actor as the signer: `signingKey` of the sidecar knows only `server` and the number of a knowledge base, and `signer` has no value for an account actor (the sidecar has the keys of an account actor in `#keyPairs`).
-- Inbound: `journal.register_handler` for `offer_contribution`, `accept_offer`, `reject_offer`, `grant`, `revoke`. `contributions.copy_remote_document` makes the document and extraction rows of a received `claire:Contribution`; `kb_collab.add_contribution(remote=...)` keeps the remote credit.
+- Inbound: `journal.register_handler` for `offer_contribution`, `accept_offer`, `reject_offer`, `grant`, `revoke`. `src/claire/collaboration/contributions.py::copy_remote_document` makes the document and extraction rows of a received `claire:Contribution` (preserving `validFrom`, `validTo`, and `fact` for `build_graph_from_extraction`); `kb_collab.add_contribution(remote=...)` keeps the remote credit.
 - The read of one remote object: a row of `kf_remote_reads` (a new `kind`).
 - Unit KF4 implemented these interfaces (Section 13): the signer `account:{public ID}`, the handlers, the stores of offers and grants, the pending limits for each remote account and each domain (KS3), the credit "deleted account" after `Delete(Person)`, and the submission page for a remote target.
 
@@ -674,6 +681,7 @@ The sender (`offers.send`), in this sequence; each failed check records the targ
 | Check | Reason |
 | :--- | :--- |
 | The domain of the knowledge base is blocked, or the IRI is not one of another server | `blocked_domain` |
+| The remote KB is `firewall_blocked` or `check_worldview_firewall` blocks `document_worldview -> remote_kb.knowledge_type` | `wrong_knowledge_type` (`src/claire/federation/knowledge/offers.py::SKIP_REASONS`) |
 | The account is not a federation actor (`active` with a USERNAME; FEDERATION.md Section 3) | `not_a_federation_actor` |
 | An offer of the same document to the same knowledge base waits or was accepted | `contribution_duplicate` |
 | No grant in its term, and the offers of the account to that knowledge base that wait are at the pending limit of its reputation on this server | `pending_limit` |
@@ -690,6 +698,7 @@ The receiver (handler `offer_contribution`). The journal checked before: the dom
 | The limits of one document (KS2) | Refused `document_too_large`, `title_too_long`, `extraction_too_large` |
 | The offers of the registrable domain in the last 24 hours are at `remote_domain_daily_offers` (KS2) | Refused `daily_limit` |
 | The knowledge base is archived | `Reject` at once, reason `other` (`detail` `kb_archived`) |
+| Remote KB is `firewall_blocked` or `source_wv` violates `check_worldview_firewall` against target KB | `Reject` at once, reason `wrong_knowledge_type` (`src/claire/federation/knowledge/handlers.py::offer_contribution`) |
 | No grant in effect (or the reputation is `low`), and the pending contributions of the actor in the knowledge base are at the lower value of `remote_account_pending_limit` and the limit of its reputation (KS3) | `Reject` at once, reason `other` (`pending_limit`) |
 | The same, and the pending contributions of all actors of the registrable domain are at `remote_domain_pending_limit` (KS3) | `Reject` at once, reason `other` (`domain_pending_limit`) |
 | The knowledge base has a contribution of the same document (`origin` IRI, `canonical_url`, or `content_hash`) or removed it | `Reject` at once, reason `duplicate` (`contribution_duplicate`, `contribution_tombstoned`) |
@@ -921,8 +930,8 @@ Conditions (`auto_contribution.remote_state` and `run_account`): the switch `kb_
 
 | Item | Rule |
 | :--- | :--- |
-| Targets (`remote_targets`) | `memberships`: the remote knowledge bases that gave the account a grant in its term (`grants.kb_iris_in_effect`) and that have a record here. `themes`: the remote members (not excluded) of the themes of the rule (a merged theme is its target). `mutual`: none. A record of a blocked domain is no target. |
-| Score (`remote_candidates`) | The signature of the record (`remote_kbs.signature_rows`, design Section 12.3 rule 2); else the signature of a local theme that has the record as a member. No seed entities: they do not come to this server. The threshold is `auto_match_threshold`. |
+| Targets (`remote_targets`) | `memberships`: remote KBs that gave the account an active grant (`grants.kb_iris_in_effect`) and have a record here. `themes`: remote members (not `excluded`) of the rule themes (a merged theme uses its target). `mutual`: none. A record of a blocked domain or with `firewall_blocked` is not a target. |
+| Score (`remote_candidates`) | Returns `[]` if `firewall_blocked`. Filters out documents where `document_worldview != "real"` when `target_worldview == "real"`. Else it uses the signature of the record (`remote_kbs.signature_rows`, design Section 12.3 rule 2). If none, it uses the signature of a local theme with that record. No seed entities: they do not come to this server. The threshold is `auto_match_threshold`. |
 | Not candidates | The exclusions of a local target (hidden, "never contribute", pasted text, upload without `include_uploads`, no extraction), and each document with a row of `kf_outbound_offers` of the account for that knowledge base in any state, also from a submission (`offers.automatic_offered`). A row that was skipped or rejected with a reason of `offers.RETRY_REASONS` (`not_a_federation_actor`, `blocked_domain`, `pending_limit`, `knowledge_base_not_found`, `automatic_not_accepted`, `limit_reached`) does not count. The duplicate and tombstone checks are on the receiver. |
 | Mode | `approved` with a grant in its term (the receiver decides at the end: the reputation of the account there); `pending` without one; `closed` when the record says that the server accepts no automatic contributions (`remote_kbs.accepts_automatic` is False). A record without the key (a read before KF5) is not `closed`: the receiver decides. |
 | Limits | `auto_run_documents` for each run and target; the reputation level of the account on this server (`limited` fewer documents, `low` no run); for `pending`, the pending limit of the level minus the offers to that knowledge base that wait (`offers.pending_outbound`). |
@@ -995,7 +1004,7 @@ Privacy: `account` is `{"username", "display_name"}` for any account that is `ac
 ### 16.2 Follow State on the Public Theme Page and MCP Targets of Other Servers
 
 - `GET /themes/{number}/` (`theme_page_route`): `follows` true for the admin and for a reviewer (capability `review`) of a shared knowledge base of this server in the theme; then each remote member has `follow` (`outbox.follow_states`: `pending`, `accepted`, or null) and the answer has `Cache-Control: private, no-store`. Each other reader, also an anonymous one, gets `follows` false: the design gives the follow state to no public page (Section 9.2 rule 2 tells why a server follows, not who sees it). `renderThemeDetail` shows the column "Followed by this server" (`kb.pub.col_follow`, `kb.pub.follow.*`) only with `follows`.
-- MCP (`api/mcp_tools.py`): `contrib_candidates` takes `theme` (also the remote members of the theme), `kb`, or `remote_kb` (the record ID). A remote target has `remote` true, `remote_kb`, `server`, `url`, `mode` (`approved` with a grant in its term, else `pending`; a manual offer is not automatic, so `closed` does not apply) and the documents of `auto_contribution.remote_candidates`. `remote_state` (`auto_contribution.remote_state`) tells why no remote target is in the result. `contrib_submit` takes `document_ids` and `theme` or `remote_kb` (not together) and calls `contributions.submit_to_themes` as `POST /submissions` does (`grant_required` without a grant); the remote targets of the result come from `offers.outbound_view`. Reading: shared knowledge base design Section 9.9 rule 7 gives the account's agent the candidates "for a knowledge base or a theme", and federation design Section 12.3 rule 2 lets the rule have remote targets; thus the agent sees them.
+- MCP (`api/mcp_tools.py`): `contrib_candidates` takes `kb` (`"personal"` or external KB number), `theme`, or `remote_kb`. It leaves out `"real"` targets when the personal KB's `effective_knowledge_type` is `"fictional"`. It also leaves out `firewall_blocked` remote KBs. A remote target has `remote` true, `remote_kb`, `server`, `url`, `mode`, and `documents` (`auto_contribution.remote_candidates`). `mode` is `approved` with an active grant, else `pending` (a manual offer is never `closed`). `remote_state` (`auto_contribution.remote_state`) tells why no remote target is in the result. `contrib_submit` takes `document_ids` and `theme` or `remote_kb` (not together). It returns `worldview_firewall_blocked` when a request tries `fictional`/`mixed -> real`. It calls `contributions.submit_to_themes` like `POST /submissions` (`grant_required` without a grant). Remote targets in the result come from `offers.outbound_view`. Reading: shared KB design Section 9.9 rule 7 gives candidates for a KB or theme. Federation design Section 12.3 rule 2 lets the rule have remote targets, so the agent sees them.
 
 ### 16.3 Time of a Record (`updated`)
 
@@ -1047,7 +1056,7 @@ Design: Section 14.1, decisions KD10, KD11, KD13 (`PQ14: A`), KD14 (`PQ15: C`), 
 | GF14 | Required | Always | `/.well-known/nodeinfo`, `/nodeinfo/2.1`, and `/ap/actors/server` for each of the two media types of a read (`Application`, matching RSA `publicKeyPem` in `auth.db`); each answer comes from the sidecar of the heartbeat |
 | GF15 | Required | At least one shared KB | Lowest-number shared KB `/ap/kb/{number}` (`Group` + `claire:KnowledgeBase`, `claire:acceptsAutomatic` vs `kb_auto_contribution`, matching RSA `publicKeyPem` in `auth.db`) |
 | GF16 | Required | Always | Unsigned `GET` to `/ap/kb`, `/ap/themes`, and `/ap/kb/{number}/documents` returns HTTP `404` from the sidecar of the heartbeat (a 404 of Claire or of an intermediary fails) |
-| GF17 | Warning | Always | `GET /ns/v1` (200, `application/ld+json`, `Access-Control-Allow-Origin: *`, current context document) and `GET /ns` (200, `text/html`); never sets `report.passed` to false |
+| GF17 | Warning | Always | `GET /ns/v1`, `GET /ns/v2`, and `GET /ns/v3` return 200 (`application/ld+json`, `Access-Control-Allow-Origin: *`, current context JSON). `GET /ns` returns 200 (`text/html`). Never sets `report.passed` to false. |
 
 HTTP checks (`fetch_metadata`, `request_public_origin`) use `_system_ssl_context()` (default system CA paths plus `SSL_CERT_FILE`), `trust_env=False`, no redirects, and a 5-second per-request timeout; all active request checks (`GF7`, `GF10`, `GF14` to `GF17`) run concurrently under a shared 20-second deadline.
 

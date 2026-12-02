@@ -71,7 +71,7 @@ INBOUND_STATES: tuple[str, ...] = ("pending", "accepted", "rejected", "closed")
 # The time that an inbound row without a contribution stays after its answer.
 INBOUND_RETENTION_SECONDS = 30 * 86400.0
 # The reasons that a remote target gets no offer.
-SKIP_REASONS: tuple[str, ...] = ("not_a_federation_actor", "blocked_domain", "document_not_extracted", "document_too_large", "title_too_long", "extraction_too_large", "contribution_duplicate", "pending_limit", "knowledge_base_not_found", vocabulary.AUTOMATIC_NOT_ACCEPTED)
+SKIP_REASONS: tuple[str, ...] = ("not_a_federation_actor", "blocked_domain", "document_not_extracted", "document_too_large", "title_too_long", "extraction_too_large", "contribution_duplicate", "pending_limit", "knowledge_base_not_found", "wrong_knowledge_type", vocabulary.AUTOMATIC_NOT_ACCEPTED)
 # The reasons of a skipped target that can change before the next run of the automatic rule: such a row does not keep the document from that knowledge base. A ``Reject`` with ``vocabulary.AUTOMATIC_NOT_ACCEPTED`` or ``vocabulary.LIMIT_REACHED`` is the same: the other server can accept automatic contributions later, and its pending limits can have room later.
 RETRY_REASONS: tuple[str, ...] = ("not_a_federation_actor", "blocked_domain", "pending_limit", "knowledge_base_not_found", vocabulary.AUTOMATIC_NOT_ACCEPTED, vocabulary.LIMIT_REACHED)
 
@@ -176,7 +176,7 @@ def send(conn: sqlite3.Connection, *, account_id: int, source_kb_id: int, source
     The checks of the sender, in this sequence: a domain block (``blocked_domain``); the account is a federation actor (``not_a_federation_actor``: an account that is not ``active`` or has no USERNAME has no actor that can sign, design Section 12.1 rule 2); an offer of this document to this knowledge base that waits or was accepted (``contribution_duplicate``); the pending limit of the account (``pending_limit``); the document has an extraction (``document_not_extracted``); the limits of one document (KS2: the other server has the same limits). The offer carries the grant of the account for the knowledge base when it has one in its term (design Section 12.2 rule 2); the other server decides if the grant is in effect.
     ``automatic`` (unit KF5, design Section 12.3): the automatic rule of the account sends the offer. The ``claire:Contribution`` has ``claire:automatic``, and a target whose record says that its server accepts no automatic contributions is skipped first (``automatic_not_accepted``).
     """
-    from ...collaboration import contributions  # the import is here: ``contributions`` loads this module for a submission
+    from ...collaboration import contributions, worldview  # the import is here: ``contributions`` loads this module for a submission
 
     def _skipped(reason: str) -> dict[str, Any]:
         skip(conn, account_id=account_id, kb_iri=remote_kb.iri, domain=remote_kb.domain, source_kb_id=source_kb_id, source_document_id=source_document_id, submission_item_id=submission_item_id, automatic=automatic, reason=reason, now=now)
@@ -184,6 +184,8 @@ def send(conn: sqlite3.Connection, *, account_id: int, source_kb_id: int, source
 
     if access.remote_server_domain(remote_kb.iri, origin) is None or federation_store.blocking_domain(conn, remote_kb.domain) is not None:
         return _skipped("blocked_domain")
+    if getattr(remote_kb, "firewall_blocked", False):
+        return _skipped("wrong_knowledge_type")
     if automatic and remote_kbs.accepts_automatic(remote_kb) is False:
         return _skipped(vocabulary.AUTOMATIC_NOT_ACCEPTED)
     actor_iri = actors.account_actor_iri(conn, account_id, origin)
@@ -194,6 +196,14 @@ def send(conn: sqlite3.Connection, *, account_id: int, source_kb_id: int, source
     capability = grants.capability_for(conn, account_id=account_id, kb_iri=remote_kb.iri, now=now)
     if capability is None and pending_outbound(conn, account_id=account_id, kb_iri=remote_kb.iri) >= pending_limit:
         return _skipped("pending_limit")
+    try:
+        source_wv = worldview.document_worldview(conn, int(source_kb_id), source_document_id)
+    except KeyError:
+        return _skipped("document_not_extracted")
+    try:
+        worldview.check_worldview_firewall(source_wv, remote_kb.knowledge_type, operation="offer_send")
+    except worldview.WorldviewFirewallError:
+        return _skipped("wrong_knowledge_type")
     article = actors.personal_article(conn, kb_id=source_kb_id, document_id=source_document_id, actor_iri=actor_iri, origin=origin)
     if article is None:
         return _skipped("document_not_extracted")
@@ -201,7 +211,8 @@ def send(conn: sqlite3.Connection, *, account_id: int, source_kb_id: int, source
     if refusal is not None:
         return _skipped(refusal)
     offer_iri = f"{actor_iri}#offers/{secrets.token_hex(12)}"
-    contribution = vocabulary.build_contribution(document=article, attributed_to=actor_iri, knowledge_base=remote_kb.iri, contribution_id=None, automatic=automatic)
+    offer_kt = "fictional" if source_wv != "real" else "real"
+    contribution = vocabulary.build_contribution(document=article, attributed_to=actor_iri, knowledge_base=remote_kb.iri, contribution_id=None, automatic=automatic, knowledge_type=offer_kt)
     offer = vocabulary.build_offer(activity_id=offer_iri, contribution=contribution, capability=capability)
     public_id = int(conn.execute("SELECT public_id FROM accounts WHERE id=?", (int(account_id),)).fetchone()[0])
     outbox.enqueue(conn, offer, signer=account_signer(public_id), recipients=[remote_kb.iri], origin=origin, now=now)

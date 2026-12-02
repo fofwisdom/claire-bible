@@ -341,7 +341,7 @@ def test_existing_node_gets_linked_across_documents():
             self._ents = ents
             self._rels = rels or []
 
-        def extract(self, doc, ontology_block=None):
+        def extract(self, doc, ontology_block=None, **kwargs):
             return ExtractionResult(
                 summary="s",
                 entities=[ExtractedEntity(**e) for e in self._ents],
@@ -371,7 +371,7 @@ def test_relation_domain_range_rejection_and_proposal():
     vstore = VectorStore(conn, "brute")
 
     class P(MockProvider):
-        def extract(self, doc, ontology_block=None):
+        def extract(self, doc, ontology_block=None, **kwargs):
             return ExtractionResult(
                 summary="s",
                 entities=[

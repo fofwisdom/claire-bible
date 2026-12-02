@@ -25,13 +25,17 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable
 
+from . import worldview
 from ..extract.decision import EXTRACTED_NAME_KEY, Provenance
 from ..extract.provider import ExtractionResult
 from ..extract.resolver import _call_provider_embed, resolve_or_create
-from ..ontology.base import Relation, new_id
-from ..ontology.registry import classify_entity_type, classify_relation_type, validate_relation
+from ..ontology.base import Entity, Relation, new_id
+from ..ontology.registry import classify_entity_type, classify_relation_type
+from ..ontology.tbox import get_tbox
 from ..store import db as dbm
+from ..store import inference as tbox_inference
 from ..store import kb_collab
+from ..store.temporal import TemporalValidationError, try_normalize_utc_instant, validate_temporal_interval
 from ..store.vectors import EmbeddingModelMismatch, is_kb_active_space_eos, make_vector_store, read_embed_pin, read_kb_embedding_spaces, resolve_embed_identity
 
 log = logging.getLogger("claire.contributions")
@@ -55,6 +59,15 @@ class ContributionError(Exception):
         self.status = status
         self.code = code
         self.extra = extra
+
+
+def _check_firewall(conn: sqlite3.Connection, *, source_worldview: str, target_kb_id: int, operation: str) -> None:
+    """Enforce the unidirectional ``real -> fictional`` firewall against ``target_kb_id`` and translate refusals to ``ContributionError``."""
+    try:
+        target_worldview = worldview.effective_worldview(conn, int(target_kb_id))
+        worldview.check_worldview_firewall(source_worldview, target_worldview, operation=operation)
+    except worldview.WorldviewFirewallError as exc:
+        raise ContributionError(exc.status_code, exc.code, **exc.to_details()) from exc
 
 
 @dataclass(frozen=True, slots=True)
@@ -264,6 +277,8 @@ def _add_copy(
     source = conn.execute("SELECT canonical_url, content_hash FROM documents WHERE id=? AND kb_id=?", (source_document_id, int(source_kb_id))).fetchone()
     if source is None:
         raise ContributionError(404, "document_not_found")
+    source_wv = worldview.document_worldview(conn, int(source_kb_id), source_document_id)
+    _check_firewall(conn, source_worldview=source_wv, target_kb_id=int(kb_id), operation="curate" if origin == "curation" else "contribute")
     check_new_source(conn, kb_id, canonical_url=source["canonical_url"], content_hash=source["content_hash"])
     # The copy is hidden until the merge job completes: a document without a graph is not a visible contribution.
     target_id = copy_document(conn, source_document_id=source_document_id, source_kb_id=source_kb_id, target_kb_id=kb_id, hidden=True)
@@ -338,7 +353,7 @@ def pending_merge_jobs(conn: sqlite3.Connection, *, kb_id: int | None = None) ->
 # --- merge job (Section 9.1 step 3) ----------------------------------------------------------------------------------
 
 
-def _parse_extraction(raw_response: str) -> ExtractionResult:
+def _parse_extraction_with_raw(raw_response: str) -> tuple[ExtractionResult, list[dict[str, Any]], list[dict[str, Any]]]:
     try:
         data = json.loads(raw_response)
     except ValueError as exc:
@@ -346,9 +361,17 @@ def _parse_extraction(raw_response: str) -> ExtractionResult:
     if not isinstance(data, dict):
         raise ContributionError(409, "extraction_unreadable")
     try:
-        return ExtractionResult.model_validate({k: data[k] for k in ("summary", "key_claims", "entities", "relations") if k in data})
+        parsed = ExtractionResult.model_validate({k: data[k] for k in ("summary", "key_claims", "entities", "relations") if k in data})
     except Exception as exc:  # noqa: BLE001 - a validation error of the stored JSON
         raise ContributionError(409, "extraction_unreadable") from exc
+    raw_entities = [e if isinstance(e, dict) else {} for e in (data.get("entities") or [])] if isinstance(data.get("entities"), list) else []
+    raw_relations = [r if isinstance(r, dict) else {} for r in (data.get("relations") or [])] if isinstance(data.get("relations"), list) else []
+    return parsed, raw_entities, raw_relations
+
+
+def _parse_extraction(raw_response: str) -> ExtractionResult:
+    parsed, _, _ = _parse_extraction_with_raw(raw_response)
+    return parsed
 
 
 def build_graph_from_extraction(conn: sqlite3.Connection, provider: Any, settings: Any, *, kb_id: int, document_id: str, heartbeat: Callable[[], None] | None = None, decisions: list[Any] | None = None) -> tuple[int, int]:
@@ -358,10 +381,11 @@ def build_graph_from_extraction(conn: sqlite3.Connection, provider: Any, setting
     Return the counts of touched entities and of new relations. Each entity and each relation is its own commit (``upsert_entity``, ``upsert_relation``), so the function is not one transaction.
     The log of the entity decisions goes into ``documents.meta`` also when the function fails part-way, so that the rollback of the copy can undo the merges that were made. ``decisions``: the caller gets each decision in this list (also on a failure). ``heartbeat`` is called after each entity and each relation.
     """
-    extraction = conn.execute("SELECT raw_response FROM extractions WHERE document_id=? AND kb_id=? ORDER BY id DESC LIMIT 1", (document_id, int(kb_id))).fetchone()
+    extraction = conn.execute("SELECT id, raw_response FROM extractions WHERE document_id=? AND kb_id=? ORDER BY id DESC LIMIT 1", (document_id, int(kb_id))).fetchone()
     if extraction is None:
         raise ContributionError(409, "document_not_extracted")
-    result = _parse_extraction(str(extraction["raw_response"] or ""))
+    ext_id = int(extraction["id"]) if extraction["id"] is not None else None
+    result, raw_entities, raw_relations = _parse_extraction_with_raw(str(extraction["raw_response"] or ""))
     doc = dbm.get_document(conn, document_id, kb_id=kb_id)
     if doc is None:
         raise ContributionError(404, "document_not_found")
@@ -386,36 +410,98 @@ def build_graph_from_extraction(conn: sqlite3.Connection, provider: Any, setting
     vstore = make_vector_store(conn, "brute", kb_id=kb_id)
 
     name_to_id: dict[str, str] = {}
+    name_to_entities: dict[str, list[Entity]] = {}
     decisions = [] if decisions is None else decisions
-    # Authority identifiers of the entities of a copy from another server (federation design Section 10.4 rule 2, KD7). An extraction of this server has none.
-    same_as = _stored_authority_ids(str(extraction["raw_response"] or ""))
+    # Authority identifiers of the entities of a copy from another server (federation design Section 10.4 rule 2, KD7). In fictional KBs, authority IDs record non-identical ``based_on`` references and never merge via ``same_as`` (Invariant W3).
+    raw_extraction = str(extraction["raw_response"] or "")
+    same_as = _stored_authority_ids(raw_extraction)
+    based_on_map = _stored_based_on_ids(raw_extraction)
+    kb_wv = worldview.effective_worldview(conn, int(kb_id))
+    tbox = get_tbox()
+    has_propositions = conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='propositions' LIMIT 1").fetchone() is not None
     try:
-        for extracted in result.entities:
+        for idx, extracted in enumerate(result.entities):
+            raw_ent = raw_entities[idx] if idx < len(raw_entities) else {}
+            raw_obs_meta = raw_ent.get("observation_metadata")
+            obs_meta: list[Any] = raw_obs_meta if isinstance(raw_obs_meta, list) else []
+            raw_ent_ev = raw_ent.get("evidence")
+            ent_evidence: list[dict[str, Any]] = [sp for sp in raw_ent_ev if isinstance(sp, dict)] if isinstance(raw_ent_ev, list) else []
+            clean_obs: list[str] = []
+            seen_obs: set[str] = set()
+            for o in extracted.observations:
+                if isinstance(o, str) and o.strip() and o.strip() not in seen_obs:
+                    seen_obs.add(o.strip())
+                    clean_obs.append(o.strip())
+            for om in obs_meta:
+                if isinstance(om, dict) and isinstance(om.get("text"), str) and om["text"].strip() and om["text"].strip() not in seen_obs:
+                    seen_obs.add(om["text"].strip())
+                    clean_obs.append(om["text"].strip())
+
             etype, provisional = classify_entity_type(extracted.type)
-            authority = same_as.get(extracted.name, [])
-            # An entity of K with the same authority identifier, the same type, and a name or an alias that agrees is matched first: its name goes to the resolver, which then merges by the name; the name of the extraction becomes an alias. Without such an entity the keys decide, as for each other entity (federation design Section 10.4, KS4: an identifier of another server alone makes no merge).
-            matched_name = _entity_with_authority_id(conn, kb_id, authority, etype=etype, names=[extracted.name, *extracted.aliases]) if authority else None
+            if kb_wv == "real":
+                authority = same_as.get(extracted.name, [])
+                based_on = based_on_map.get(extracted.name, [])
+                # An entity of K with the same authority identifier, the same type, and a name or an alias that agrees is matched first: its name goes to the resolver, which then merges by the name; the name of the extraction becomes an alias. Without such an entity the keys decide, as for each other entity (federation design Section 10.4, KS4: an identifier of another server alone makes no merge).
+                matched_name = _entity_with_authority_id(conn, kb_id, authority, etype=etype, names=[extracted.name, *extracted.aliases]) if authority else None
+            else:
+                authority = []
+                based_on = authority_ids([*same_as.get(extracted.name, []), *based_on_map.get(extracted.name, [])])
+                matched_name = None
             embed_fn = None
             if has_embed and not active_eos:
-                def _embed(extracted=extracted, _model=eff_model):
+                def _embed(extracted=extracted, _model=eff_model, _obs=clean_obs):
                     from ..extract.frame import format_entity_frame
 
-                    return _call_provider_embed(provider, format_entity_frame(extracted), title=extracted.name, model=_model if _model and _model != pin.model else None)
+                    return _call_provider_embed(provider, format_entity_frame(extracted.model_copy(update={"observations": _obs})), title=extracted.name, model=_model if _model and _model != pin.model else None)
 
                 embed_fn = _embed
             try:
                 resolved = resolve_or_create(
                     conn, vstore,
-                    name=matched_name or extracted.name, etype=etype, aliases=extracted.aliases if matched_name is None else [*extracted.aliases, extracted.name], observations=extracted.observations,
+                    name=matched_name or extracted.name, etype=etype, aliases=extracted.aliases if matched_name is None else [*extracted.aliases, extracted.name], observations=clean_obs,
                     document_id=document_id, embed_fn=embed_fn, judge_fn=None, provisional=provisional, shadow=None,
                     kb_id=kb_id, embed_model=eff_model, embed_provider=eff_provider, provider=provider if has_embed else None,
+                    worldview=kb_wv,
                 )
             except EmbeddingModelMismatch as exc:
                 raise ContributionError(409, "embedding_model_unavailable") from exc
             name_to_id[extracted.name] = resolved.entity.id
+            ent_bucket = name_to_entities.setdefault(extracted.name, [])
+            if all(existing_e.id != resolved.entity.id for existing_e in ent_bucket):
+                ent_bucket.append(resolved.entity)
             # The identifiers go to the entity only when it matched by them or is new: a match by the name alone does not prove that the entity of K is the thing of the identifier.
-            if authority and (matched_name is not None or bool(getattr(resolved, "created", False))):
-                _add_authority_ids(conn, kb_id, resolved.entity.id, authority)
+            if kb_wv == "real" and authority and (matched_name is not None or bool(getattr(resolved, "created", False))):
+                _add_authority_ids(conn, kb_id, resolved.entity.id, authority, prop_key=_ENTITY_SAME_AS)
+            if based_on:
+                _add_authority_ids(conn, kb_id, resolved.entity.id, based_on, prop_key=_ENTITY_BASED_ON)
+            if has_propositions:
+                obs_entries: list[tuple[str, str | None, str | None, list[dict[str, Any]]]] = []
+                meta_obs_texts: set[str] = set()
+                for om in obs_meta:
+                    if not isinstance(om, dict):
+                        continue
+                    om_text = str(om.get("text") or "").strip()
+                    if not om_text:
+                        continue
+                    meta_obs_texts.add(om_text)
+                    try:
+                        om_vf, om_vt = validate_temporal_interval(om.get("valid_from"), om.get("valid_to"))
+                    except TemporalValidationError:
+                        om_vf, om_vt = None, None
+                    raw_om_ev = om.get("evidence")
+                    om_ev = [sp for sp in raw_om_ev if isinstance(sp, dict)] if isinstance(raw_om_ev, list) and raw_om_ev else ent_evidence
+                    obs_entries.append((om_text, om_vf, om_vt, om_ev))
+                for obs_text in clean_obs:
+                    if obs_text not in meta_obs_texts:
+                        obs_entries.append((obs_text, None, None, ent_evidence))
+                obs_prov = bool(provisional or resolved.entity.provisional or (extracted.proposed_type and str(extracted.proposed_type).strip()))
+                for obs_text, om_vf, om_vt, obs_spans in obs_entries:
+                    obs_prop = dbm.upsert_proposition(conn, kb_id=int(kb_id), subject_entity_id=resolved.entity.id, predicate="observation", object_entity_id=None, literal_text=obs_text, origin="asserted", provisional=obs_prov, confidence=1.0, valid_from=om_vf, valid_to=om_vt, commit=False)
+                    if obs_spans:
+                        for sp in obs_spans:
+                            dbm.add_proposition_evidence(conn, proposition_id=str(obs_prop["id"]), kb_id=int(kb_id), document_id=document_id, extraction_id=ext_id, quote=sp.get("quote"), span_start=sp.get("span_start", sp.get("start")), span_end=sp.get("span_end", sp.get("end")), commit=False)
+                    else:
+                        dbm.add_proposition_evidence(conn, proposition_id=str(obs_prop["id"]), kb_id=int(kb_id), document_id=document_id, extraction_id=ext_id, commit=False)
             if getattr(resolved, "decision", None) is not None:
                 if matched_name is not None and matched_name != extracted.name:
                     # The resolver got the name of the entity of K: the log keeps the name of the extracted entity, so that a rollback finds what this copy gave (``extract.decision.Provenance``).
@@ -432,21 +518,109 @@ def build_graph_from_extraction(conn: sqlite3.Connection, provider: Any, setting
             dbm.update_document_meta(conn, document_id, doc.meta, kb_id=kb_id)
             conn.commit()
 
+    def _pick_endpoint(raw_name: str, allowed_types: frozenset[str] | None) -> Entity | None:
+        cands = list(name_to_entities.get(raw_name, []))
+        if not cands and raw_name in name_to_id:
+            found = dbm.get_entity(conn, name_to_id[raw_name], kb_id=kb_id)
+            if found is not None:
+                cands = [found]
+        if not cands:
+            return None
+        if len(cands) > 1 and allowed_types is not None:
+            typed = [c for c in cands if (c_canon := tbox.canonical_class_name(c.type)) is not None and any(tbox.is_subclass_of(c_canon, allowed) for allowed in allowed_types)]
+            if typed:
+                return typed[0]
+        return cands[0]
+
     relations = 0
-    for extracted in result.relations:
-        source_id, target_id = name_to_id.get(extracted.source), name_to_id.get(extracted.target)
-        if not source_id or not target_id or source_id == target_id:
+    for idx, extracted in enumerate(result.relations):
+        raw_rel = raw_relations[idx] if idx < len(raw_relations) else {}
+        rtype, r_cls_prov = classify_relation_type(extracted.type)
+        rdef = tbox.get_relation(rtype)
+        source = _pick_endpoint(extracted.source, rdef.domain_types if rdef is not None else None)
+        target = _pick_endpoint(extracted.target, rdef.range_types if rdef is not None else None)
+        if source is None or target is None or source.id == target.id:
             continue
-        rtype, _ = classify_relation_type(extracted.type)
-        source, target = dbm.get_entity(conn, source_id, kb_id=kb_id), dbm.get_entity(conn, target_id, kb_id=kb_id)
-        verdict = validate_relation(rtype, source.type if source else "", target.type if target else "")
-        if not verdict.ok:
+        rel_prov = bool(r_cls_prov or (extracted.proposed_type and str(extracted.proposed_type).strip()))
+        raw_vf = raw_rel.get("valid_from") if raw_rel.get("valid_from") is not None else raw_rel.get("valid_at")
+        raw_vt = raw_rel.get("valid_to") if raw_rel.get("valid_to") is not None else raw_rel.get("invalid_at")
+        raw_fact = raw_rel.get("fact")
+        lit_fact = raw_fact.strip() if isinstance(raw_fact, str) and raw_fact.strip() else None
+        raw_conf = raw_rel.get("confidence")
+        conf = max(0.0, min(1.0, float(raw_conf))) if isinstance(raw_conf, (int, float)) and not isinstance(raw_conf, bool) else 1.0
+        try:
+            ev = tbox_inference.validate_edge_for_commit(
+                conn,
+                kb_id=int(kb_id),
+                source_id=source.id,
+                target_id=target.id,
+                rel_type=rtype,
+                source_type=source.type,
+                target_type=target.type,
+                provisional=rel_prov,
+                valid_from=raw_vf,
+                valid_to=raw_vt,
+                check_cycle=True,
+            )
+        except (TemporalValidationError, tbox_inference.TBoxValidationError):
             continue
+        props: dict[str, Any] = {}
+        if lit_fact:
+            props["fact"] = lit_fact
+        if ev.valid_from is not None:
+            props["valid_from"] = ev.valid_from
+        if ev.valid_to is not None:
+            props["valid_to"] = ev.valid_to
+        if isinstance(raw_rel.get("valid_at"), str) and raw_rel["valid_at"].strip():
+            props["valid_at"] = raw_rel["valid_at"].strip()
+        if isinstance(raw_rel.get("invalid_at"), str) and raw_rel["invalid_at"].strip():
+            props["invalid_at"] = raw_rel["invalid_at"].strip()
+        if extracted.proposed_type and str(extracted.proposed_type).strip():
+            props["proposed_type"] = str(extracted.proposed_type).strip()
+        raw_ev = raw_rel.get("evidence")
+        evidence_dicts = [
+            {
+                "document_id": document_id,
+                "extraction_id": ext_id,
+                "quote": sp.get("quote"),
+                "span_start": sp.get("span_start", sp.get("start")),
+                "span_end": sp.get("span_end", sp.get("end")),
+            }
+            for sp in (raw_ev if isinstance(raw_ev, list) else [])
+            if isinstance(sp, dict)
+        ]
         # A relation that is there gets this document as one more source and does not count.
-        if dbm.upsert_relation(conn, Relation(type=rtype, source_id=source_id, target_id=target_id, sources=[document_id], provisional=verdict.provisional), kb_id=kb_id):
+        if dbm.upsert_relation(
+            conn,
+            Relation(type=ev.canonical_type, source_id=source.id, target_id=target.id, props=props, sources=[document_id], confidence=conf, provisional=ev.provisional),
+            kb_id=int(kb_id),
+            origin="asserted",
+            valid_from=ev.valid_from,
+            valid_to=ev.valid_to,
+            literal_text=lit_fact,
+            extraction_id=ext_id,
+            evidence=evidence_dicts or None,
+            commit=False,
+        ):
             relations += 1
+        tbox_inference.materialize_symmetry_for_edge(
+            conn,
+            kb_id=int(kb_id),
+            source_id=source.id,
+            target_id=target.id,
+            rel_type=ev.canonical_type,
+            confidence=conf,
+            provisional=ev.provisional,
+            valid_from=ev.valid_from,
+            valid_to=ev.valid_to,
+            sources=[document_id],
+            commit=False,
+        )
         if heartbeat is not None:
             heartbeat()
+    if has_propositions and (result.relations or result.entities):
+        tbox_inference.detect_and_tag_contradictions(conn, kb_id=int(kb_id), dry_run=False, commit=False)
+    conn.commit()
     # Detect of the alias correction on the entities of this copy (ALIAS_CORRECTION_DESIGN.md Section 7). A failure only writes a warning.
     from ..ingest.pipeline import detect_alias_corrections_after_ingest
 
@@ -750,6 +924,7 @@ def start_revisions(conn: sqlite3.Connection, data_dir: Path, *, root_kb_id: int
     if root is None:
         return []
     content_hash = str(root["content_hash"] or "")
+    source_wv = worldview.document_worldview(conn, int(root_kb_id), root_document_id)
     jobs: list[int] = []
     for row in kb_collab.contributions_of_root(conn, root_document_id):
         if row["updates_frozen"] or row["state"] in ("removed", "rejected") or not row["document_id"]:
@@ -757,6 +932,16 @@ def start_revisions(conn: sqlite3.Connection, data_dir: Path, *, root_kb_id: int
         kb_id = int(row["kb_id"])
         old_copy = str(row["document_id"])
         public_id = int(row["public_id"])
+        try:
+            worldview.check_worldview_firewall(source_wv, worldview.effective_worldview(conn, kb_id), operation="revision")
+        except worldview.WorldviewFirewallError:
+            kb_collab.update_contribution(conn, public_id, updates_frozen=1)
+            stale = _waiting_revision_copies(conn, public_id)
+            kb_collab.log_moderation(conn, kb_id=kb_id, actor_account_id=None, action="contribution_stop_updates", target=str(public_id), reason="wrong_knowledge_type")
+            conn.commit()
+            for copy_id in stale:
+                _purge_copy(conn, data_dir, kb_id=kb_id, document_id=copy_id, tombstone=False, reason="contribution_revision_dropped")
+            continue
         current = conn.execute("SELECT content_hash FROM documents WHERE id=? AND kb_id=?", (row["document_id"], kb_id)).fetchone()
         same_as_copy = current is not None and str(current["content_hash"] or "") == content_hash
         # The revision that waits with this version, when the copy does not have it: it stays.
@@ -966,6 +1151,9 @@ def submit_to_themes(
         item_id = kb_collab.add_submission_item(conn, submission_public_id=submission, source_document_id=document_id, theme_id=item_theme, routed_by=routed_by, match_score=score)
         if item_theme is None:
             continue
+        doc_wv = worldview.document_worldview(conn, int(personal_kb_id), document_id)
+        theme_row = themes_store.get_theme(conn, int(item_theme))
+        theme_blocked = theme_row is not None and theme_row["knowledge_type"] == "real" and doc_wv != "real"
         targets: list[int] = []
         skipped: list[dict[str, Any]] = []
         for member in themes_store.theme_members(conn, item_theme):
@@ -977,6 +1165,9 @@ def submit_to_themes(
             if membership is not None and membership["state"] == "banned":
                 continue
             targets.append(kb_id)
+            if theme_blocked or (doc_wv != "real" and worldview.effective_worldview(conn, kb_id) == "real"):
+                skipped.append({"kb_id": kb_id, "reason": "wrong_knowledge_type"})
+                continue
             # With the reputation ``low`` the contribution of a collaborator or a moderator also waits for approval (Section 8.6). The admin has no reputation rule.
             reviewer = is_admin or (membership is not None and membership["state"] == "active" and membership["role"] in ("collaborator", "moderator") and not reputation.needs_approval(level))
             if not reviewer and kb_collab.pending_count(conn, kb_id=kb_id, account_id=account_id) >= pending_limit:
@@ -988,6 +1179,9 @@ def submit_to_themes(
                     approved=reviewer, pending=not reviewer, origin="bulk", submission_item_id=item_id, now=ts,
                 )
             except ContributionError as exc:
+                if exc.code == "worldview_firewall_blocked":
+                    skipped.append({"kb_id": kb_id, "reason": "wrong_knowledge_type"})
+                    continue
                 if exc.code not in ("contribution_duplicate", "contribution_tombstoned", "document_not_extracted"):
                     raise
                 skipped.append({"kb_id": kb_id, "reason": exc.code})
@@ -997,7 +1191,10 @@ def submit_to_themes(
             for member in themes_store.remote_members(conn, theme_id=int(item_theme)):
                 remote = remote_kbs.get(conn, int(member["remote_kb_id"]))
                 if remote is not None:
-                    offers.send(conn, account_id=account_id, source_kb_id=personal_kb_id, source_document_id=document_id, remote_kb=remote, submission_item_id=item_id, pending_limit=pending_limit, automatic=False, origin=origin, now=ts)
+                    if theme_blocked:
+                        offers.skip(conn, account_id=account_id, kb_iri=remote.iri, domain=remote.domain, source_kb_id=personal_kb_id, source_document_id=document_id, submission_item_id=item_id, automatic=False, reason="wrong_knowledge_type", now=ts)
+                    else:
+                        offers.send(conn, account_id=account_id, source_kb_id=personal_kb_id, source_document_id=document_id, remote_kb=remote, submission_item_id=item_id, pending_limit=pending_limit, automatic=False, origin=origin, now=ts)
     return submission
 
 
@@ -1062,6 +1259,7 @@ def curation_source(conn: sqlite3.Connection, *, kb_id: int, source_kb_id: int) 
         raise ContributionError(404, "source_not_found")
     if int(row["id"]) == int(kb_id):
         raise ContributionError(400, "source_invalid")
+    _check_firewall(conn, source_worldview=worldview.effective_worldview(conn, int(row["id"])), target_kb_id=int(kb_id), operation="curate")
     if not themes_store.share_a_theme(conn, int(kb_id), int(source_kb_id)):
         raise ContributionError(409, "source_not_in_theme")
     if row["is_personal"] and row["account_id"] is not None:
@@ -1118,32 +1316,51 @@ REMOTE_OBSERVATION_MAX = 2000
 # A revision whose time is more than this after the clock of this server is refused: an origin cannot stop each later revision with a time in the future.
 REMOTE_FUTURE_SECONDS = 86400.0
 # The authority identifiers that the merge job uses (federation design Section 10.4 rule 2, KD7): Wikidata, ISBN, ORCID. Another form is not stored. At most ``AUTHORITY_IDS_MAX`` for one entity.
-AUTHORITY_ID_FORMS = (re.compile(r"wd:Q[1-9][0-9]{0,11}"), re.compile(r"isbn:(?:97[89])?[0-9]{9}[0-9X]"), re.compile(r"orcid:[0-9]{4}-[0-9]{4}-[0-9]{4}-[0-9]{3}[0-9X]"))
-AUTHORITY_IDS_MAX = 10
-# The key of the stored extraction of a copy that keeps the authority identifiers of its entities: ``{entity name: [identifier, ...]}``. ``_parse_extraction`` does not read it.
+AUTHORITY_ID_FORMS = worldview.AUTHORITY_ID_FORMS
+AUTHORITY_IDS_MAX = worldview.AUTHORITY_IDS_MAX
+authority_ids = worldview.authority_ids
+# The keys of the stored extraction of a copy that keep authority identifiers: ``{entity name: [identifier, ...]}``. ``_parse_extraction`` does not read them.
 _SAME_AS_KEY = "same_as"
-# The key of ``entities.props`` with the authority identifiers of an entity.
+_BASED_ON_KEY = "based_on"
+# The keys of ``entities.props`` with the authority identifiers of an entity.
 _ENTITY_SAME_AS = "same_as"
+_ENTITY_BASED_ON = "based_on"
 
 
-def authority_ids(values: Any) -> list[str]:
-    """The identifiers of a ``sameAs`` value that have a form of ``AUTHORITY_ID_FORMS``, without duplicates, at most ``AUTHORITY_IDS_MAX``. Each other value is not used."""
-    out: list[str] = []
-    for value in values if isinstance(values, list) else []:
-        if isinstance(value, str) and value not in out and any(form.fullmatch(value) for form in AUTHORITY_ID_FORMS):
-            out.append(value)
-    return out[:AUTHORITY_IDS_MAX]
-
-
-def _stored_authority_ids(raw_response: str) -> dict[str, list[str]]:
+def _stored_entity_authority_map(raw_response: str, key: str) -> dict[str, list[str]]:
     try:
         data = json.loads(raw_response)
     except ValueError:
         return {}
-    value = data.get(_SAME_AS_KEY) if isinstance(data, dict) else None
-    if not isinstance(value, dict):
+    if not isinstance(data, dict):
         return {}
-    return {str(name): found for name, found in ((name, authority_ids(found)) for name, found in value.items()) if found}
+    out: dict[str, list[str]] = {}
+    top = data.get(key)
+    if isinstance(top, dict):
+        for name, values in top.items():
+            found = authority_ids(values)
+            if found:
+                out[str(name)] = found
+    entities = data.get("entities")
+    if isinstance(entities, list):
+        for entity in entities:
+            if not isinstance(entity, dict):
+                continue
+            name = entity.get("name")
+            if not isinstance(name, str) or not name:
+                continue
+            found = authority_ids(entity.get(key))
+            if found:
+                out[name] = authority_ids([*out.get(name, []), *found])
+    return out
+
+
+def _stored_authority_ids(raw_response: str) -> dict[str, list[str]]:
+    return _stored_entity_authority_map(raw_response, _SAME_AS_KEY)
+
+
+def _stored_based_on_ids(raw_response: str) -> dict[str, list[str]]:
+    return _stored_entity_authority_map(raw_response, _BASED_ON_KEY)
 
 
 def _entities_with_authority_ids(conn: sqlite3.Connection, kb_id: int) -> list[tuple[str, str, str, str, list[str], list[str]]]:
@@ -1162,7 +1379,9 @@ def _entities_with_authority_ids(conn: sqlite3.Connection, kb_id: int) -> list[t
 
 
 def _entity_with_authority_id(conn: sqlite3.Connection, kb_id: int, identifiers: list[str], *, etype: str, names: list[str]) -> str | None:
-    """The name of an entity of K that has one of the authority identifiers, the same type, and a name or an alias that agrees with one of ``names`` (the name and the aliases of the received entity), or None (the entity with the lowest ID when there is more than one). An identifier alone is no reason for a merge: the identifiers came from another server, and no merge decision is received (KS4)."""
+    """The name of an entity of K that has one of the authority identifiers, the same type, and a name or an alias that agrees with one of ``names`` (the name and the aliases of the received entity), or None (the entity with the lowest ID when there is more than one). Disabled in non-``real`` knowledge bases (Invariant W3)."""
+    if worldview.effective_worldview(conn, int(kb_id)) != "real":
+        return None
     from ..ontology.base import normalize_name
 
     wanted, keys = set(identifiers), {normalize_name(name) for name in names if name}
@@ -1172,8 +1391,15 @@ def _entity_with_authority_id(conn: sqlite3.Connection, kb_id: int, identifiers:
     return None
 
 
-def _add_authority_ids(conn: sqlite3.Connection, kb_id: int, entity_id: str, identifiers: list[str]) -> None:
+def _add_authority_ids(conn: sqlite3.Connection, kb_id: int, entity_id: str, identifiers: list[str], *, prop_key: str = _ENTITY_SAME_AS) -> None:
     """Add authority identifiers to an entity of K, at most ``AUTHORITY_IDS_MAX``. Commits, as each other step of the graph build."""
+    if prop_key not in (_ENTITY_SAME_AS, _ENTITY_BASED_ON):
+        raise ValueError(f"invalid authority property key: {prop_key!r}")
+    if prop_key == _ENTITY_SAME_AS and worldview.effective_worldview(conn, int(kb_id)) != "real":
+        return
+    clean = authority_ids(identifiers)
+    if not clean:
+        return
     row = conn.execute("SELECT props FROM entities WHERE id=? AND kb_id=?", (entity_id, int(kb_id))).fetchone()
     if row is None:
         return
@@ -1183,10 +1409,10 @@ def _add_authority_ids(conn: sqlite3.Connection, kb_id: int, entity_id: str, ide
         props = {}
     if not isinstance(props, dict):
         props = {}
-    current = props.get(_ENTITY_SAME_AS) if isinstance(props.get(_ENTITY_SAME_AS), list) else []
-    merged = sorted({str(v) for v in current} | set(identifiers))[:AUTHORITY_IDS_MAX]
+    current = props.get(prop_key) if isinstance(props.get(prop_key), list) else []
+    merged = sorted({str(v) for v in current} | set(clean))[:AUTHORITY_IDS_MAX]
     if merged != current:
-        props[_ENTITY_SAME_AS] = merged
+        props[prop_key] = merged
         conn.execute("UPDATE entities SET props=? WHERE id=? AND kb_id=?", (json.dumps(props, ensure_ascii=False), entity_id, int(kb_id)))
         conn.commit()
 
@@ -1260,19 +1486,54 @@ def _credit_and_root(article: dict[str, Any], sender: str) -> tuple[str | None, 
 def copy_remote_document(conn: sqlite3.Connection, *, article: dict[str, Any], sanitized_html: str, canonical_url: str | None, credit: str | None, root: str, target_kb_id: int, hidden: bool, now: float | None = None) -> str:
     """Make one ``documents`` row and its ``extractions`` row in ``target_kb_id`` from the ``Article`` of another server with its ``claire:Extraction``. No graph, no files, no commit.
 
-    The caller validated the ``Article`` (``vocabulary.validate_object`` gives ``document``, with the extraction) and its limits (``remote_article_refusal``). ``sanitized_html`` is ``remote_html(article)``; the content hash is ``remote_content_hash`` of it and of the extraction. ``canonical_url`` is the address of the copy: the ``url`` of the first copy, also for a revision. ``credit`` and ``root`` are those of ``_credit_and_root``. The stored extraction has the form of ``ExtractionResult``, so the merge job builds the graph without an LLM call; the authority identifiers of the entities (only the forms of ``AUTHORITY_ID_FORMS``) are in the key ``same_as``.
+    The caller validated the ``Article`` (``vocabulary.validate_object`` gives ``document``, with the extraction) and its limits (``remote_article_refusal``). ``sanitized_html`` is ``remote_html(article)``; the content hash is ``remote_content_hash`` of it and of the extraction. ``canonical_url`` is the address of the copy: the ``url`` of the first copy, also for a revision. ``credit`` and ``root`` are those of ``_credit_and_root``. The stored extraction has the form of ``ExtractionResult``, so the merge job builds the graph without an LLM call; in ``real`` knowledge bases authority identifiers go under ``same_as`` and ``based_on``, whereas in ``fictional`` knowledge bases all authority identifiers go under ``based_on`` and ``same_as`` stays empty.
     """
     from ..federation.knowledge import vocabulary
 
     ts = time.time() if now is None else now
     extraction = article[vocabulary.EXTRACTION_OF]
-    result = {
+    target_wv = worldview.effective_worldview(conn, int(target_kb_id))
+    same_as_out: dict[str, list[str]] = {}
+    based_on_out: dict[str, list[str]] = {}
+    for entity in extraction[vocabulary.ENTITIES]:
+        name = str(entity["name"])
+        found_same = authority_ids(entity.get("sameAs"))
+        found_based = authority_ids(entity.get("basedOn"))
+        if target_wv == "fictional":
+            combined = authority_ids([*found_based, *found_same])
+            if combined:
+                based_on_out[name] = combined
+        else:
+            if found_same:
+                same_as_out[name] = found_same
+            if found_based:
+                based_on_out[name] = found_based
+    def _remote_relation_entry(r: dict[str, Any]) -> dict[str, Any]:
+        entry: dict[str, Any] = {
+            "source": r["source"],
+            "target": r["target"],
+            "type": r["type"],
+            "proposed_type": r.get("proposed_type"),
+        }
+        if r.get("validFrom") is not None:
+            norm_vf = try_normalize_utc_instant(r.get("validFrom"))
+            entry["valid_from"] = norm_vf if norm_vf is not None else r.get("validFrom")
+        if r.get("validTo") is not None:
+            norm_vt = try_normalize_utc_instant(r.get("validTo"))
+            entry["valid_to"] = norm_vt if norm_vt is not None else r.get("validTo")
+        if isinstance(r.get("fact"), str) and r["fact"].strip():
+            entry["fact"] = r["fact"].strip()
+        return entry
+
+    result: dict[str, Any] = {
         "summary": extraction["summary"],
         "key_claims": list(extraction[vocabulary.KEY_CLAIMS]),
         "entities": [{"name": e["name"], "type": e["type"], "aliases": list(e["aliases"]), "observations": list(e["observations"]), "proposed_type": e.get("proposed_type")} for e in extraction[vocabulary.ENTITIES]],
-        "relations": [{"source": r["source"], "target": r["target"], "type": r["type"], "proposed_type": r.get("proposed_type")} for r in extraction[vocabulary.RELATIONS]],
-        _SAME_AS_KEY: {e["name"]: found for e in extraction[vocabulary.ENTITIES] if (found := authority_ids(e.get("sameAs")))},
+        "relations": [_remote_relation_entry(r) for r in extraction[vocabulary.RELATIONS]],
+        _SAME_AS_KEY: same_as_out if target_wv == "real" else {},
     }
+    if based_on_out:
+        result[_BASED_ON_KEY] = based_on_out
     target_id = new_id("doc")
     meta = {"federation": {"origin": article["id"], "root": root, "attributed_to": credit}}
     conn.execute(
@@ -1304,6 +1565,17 @@ def curate_remote(conn: sqlite3.Connection, *, kb_id: int, source_kb_iri: str, a
 
     ``article`` is the ``Article`` with its extraction that the sidecar read with a signed GET; the caller validated it. The credit is the actor of ``attributedTo`` and the root is ``claire:root`` when they are on the origin of ``source_kb_iri`` (``_credit_and_root``); ``origin`` of the copy is the ``id`` of the article. The duplicate and tombstone checks are those of a local curation, with the content hash that this server computes; a document that K has a contribution of gives ``contribution_duplicate``, and one that K removed gives ``contribution_tombstoned``.
     """
+    from ..federation.knowledge import remote_kbs, vocabulary
+
+    source_kb = remote_kbs.get_by_iri(conn, source_kb_iri)
+    target_wv = worldview.effective_worldview(conn, int(kb_id))
+    if source_kb is not None:
+        if source_kb.firewall_blocked and target_wv == "real":
+            raise ContributionError(403, "worldview_firewall_blocked", source_worldview="fictional", target_worldview="real", operation="curate_remote")
+        _check_firewall(conn, source_worldview=source_kb.knowledge_type, target_kb_id=int(kb_id), operation="curate_remote")
+    article_kt = article.get(vocabulary.KNOWLEDGE_TYPE)
+    if article_kt is not None:
+        _check_firewall(conn, source_worldview=str(article_kt), target_kb_id=int(kb_id), operation="curate_remote")
     ts = time.time() if now is None else now
     _known_remote_source(conn, kb_id, article)
     html = remote_html(article)
@@ -1323,7 +1595,7 @@ def curate_remote(conn: sqlite3.Connection, *, kb_id: int, source_kb_iri: str, a
     return row
 
 
-def contribute_remote(conn: sqlite3.Connection, *, kb_id: int, article: dict[str, Any], actor_iri: str, approved: bool, automatic: bool, now: float | None = None) -> dict[str, Any]:
+def contribute_remote(conn: sqlite3.Connection, *, kb_id: int, article: dict[str, Any], actor_iri: str, approved: bool, automatic: bool, source_knowledge_type: str | None = None, now: float | None = None) -> dict[str, Any]:
     """Make the contribution of an ``Offer`` of an account of another server in the shared knowledge base K (federation design Section 12.1 rule 3). No commit: a handler of the inbox journal calls this function.
 
     ``article`` is the ``Article`` of the ``claire:Contribution`` with its extraction; the caller validated it, its limits, and that it is the own document of ``actor_iri``. The credit is the remote actor; the root and the source are the document on the other server. The checks are those of a direct contribution, with the content hash that this server computes: a document that K has gives ``contribution_duplicate``, and one that K removed gives ``contribution_tombstoned``.
@@ -1332,6 +1604,9 @@ def contribute_remote(conn: sqlite3.Connection, *, kb_id: int, article: dict[str
     """
     from ..federation.knowledge import vocabulary
 
+    eff_source_wv = source_knowledge_type if source_knowledge_type is not None else article.get(vocabulary.KNOWLEDGE_TYPE)
+    if eff_source_wv is not None:
+        _check_firewall(conn, source_worldview=str(eff_source_wv), target_kb_id=int(kb_id), operation="offer_contribution")
     ts = time.time() if now is None else now
     _known_remote_source(conn, kb_id, article)
     # The HTML of another server goes through the sanitizer for remote HTML (no element that loads a resource) before it is stored (KS2).
@@ -1403,26 +1678,43 @@ def _revision_conflict(conn: sqlite3.Connection, kb_id: int, *, canonical_url: s
     return None
 
 
-def start_remote_revisions(conn: sqlite3.Connection, *, source_kb_iri: str, article: dict[str, Any], now: float | None = None) -> tuple[list[int], str | None]:
+def start_remote_revisions(conn: sqlite3.Connection, *, source_kb_iri: str, article: dict[str, Any], source_knowledge_type: str | None = None, now: float | None = None) -> tuple[list[int], str | None]:
     """The origin sent a revision of a document (``Update``, federation design Section 10.2): start the revision of each copy of that document on this server. No approval. No commit: a handler of the inbox journal calls this function. Return the IDs of the new merge jobs, and ``stale_revision`` when the document has copies and each one has a newer version of the origin (else None).
 
     The rules are those of ``start_revisions``: a contribution with stopped updates and a closed one keep their version; the state stays (a hidden copy stays hidden); the same content makes no revision; the newest version wins. Differences:
 
     - Only a copy from the knowledge base actor ``source_kb_iri`` changes.
-    - The order is the time of the origin (``remote_time``): a copy whose ``remote_updated_at`` is later than this time keeps its version, so an old ``Update`` that comes late changes nothing. The wire time has whole seconds, so a version of the same second is applied (the content hash decides if it is new).
+    - The order is the time of the origin (``remote_time``): a copy whose ``remote_updated_at`` is later than this time keeps its version, so an old ``Update`` that comes late changes nothing. The wire time has whole seconds, so a version of the same second as the copy can be newer (the content hash decides if it is new).
     - The copy keeps its first ``canonical_url`` and its credit and root; the content hash is the one that this server computes (``remote_content_hash``). The new version gets the duplicate and tombstone checks of a first copy: a document of K with that address or hash (not a document of the same contribution) closes the revision of that copy.
     - A revision that is closed here keeps its copy until its merge job removes it (``_run_revision``); a contribution in ``failed`` keeps its version until a retry completes its merge.
     """
+    from ..federation.knowledge import remote_kbs, vocabulary
+
     ts = time.time() if now is None else now
     version = remote_time(article)
     html = remote_html(article)
     content_hash = remote_content_hash(html, article)
+    remote_kb = remote_kbs.get_by_iri(conn, source_kb_iri)
+    source_wv = source_knowledge_type or (remote_kb.knowledge_type if remote_kb is not None else None) or article.get(vocabulary.KNOWLEDGE_TYPE)
+    firewall_blocked = bool(remote_kb is not None and remote_kb.firewall_blocked)
     jobs: list[int] = []
     copies = _open_remote_copies(conn, source_kb_iri=source_kb_iri, source_iri=str(article["id"]))
     # The time of the wire form has whole seconds: a version of the same second as the copy can be newer, so only an older time is refused.
     current_copies = [row for row in copies if row["remote_updated_at"] is None or version >= float(row["remote_updated_at"])]
     for row in current_copies:
         kb_id, public_id = int(row["kb_id"]), int(row["public_id"])
+        target_wv = worldview.effective_worldview(conn, kb_id)
+        incompatible = firewall_blocked and target_wv == "real"
+        if not incompatible and source_wv is not None:
+            try:
+                worldview.check_worldview_firewall(str(source_wv), target_wv, operation="remote_revision")
+            except worldview.WorldviewFirewallError:
+                incompatible = True
+        if incompatible:
+            kb_collab.update_contribution(conn, public_id, now=ts, updates_frozen=1)
+            _waiting_revision_copies(conn, public_id)
+            kb_collab.log_moderation(conn, kb_id=kb_id, actor_account_id=None, action="contribution_stop_updates", target=str(public_id), reason="wrong_knowledge_type", now=ts)
+            continue
         kb_collab.update_contribution(conn, public_id, now=ts, remote_updated_at=version)
         current = conn.execute("SELECT content_hash, canonical_url FROM documents WHERE id=? AND kb_id=?", (row["document_id"], kb_id)).fetchone()
         same_as_copy = current is not None and str(current["content_hash"] or "") == content_hash
@@ -1496,6 +1788,9 @@ def fork_copy(conn: sqlite3.Connection, data_dir: Path, *, source_kb_id: int, ta
 
     ts = time.time() if now is None else now
     source_kb_id, target_kb_id = int(source_kb_id), int(target_kb_id)
+    source_wv = worldview.effective_worldview(conn, source_kb_id)
+    target_wv = worldview.effective_worldview(conn, target_kb_id)
+    _check_firewall(conn, source_worldview=source_wv, target_kb_id=target_kb_id, operation="fork")
     data_dir = Path(data_dir)
     doc_map: dict[str, str] = {}
     for origin in kb_collab.list_contributions(conn, source_kb_id, state="visible"):
@@ -1517,6 +1812,7 @@ def fork_copy(conn: sqlite3.Connection, data_dir: Path, *, source_kb_id: int, ta
 
     entity_columns = _columns(conn, "entities")
     entity_map: dict[str, str] = {}
+    kept_obs_by_entity: dict[str, set[str]] = {}
     # What each copied document gave to each entity of S (its resolution log and its extraction). An entity of the fork keeps only these observations and aliases: a value that only a hidden document gave is not copied (Section 9.8 rule 5).
     provenance = Provenance(conn, source_kb_id)
     for row in conn.execute(f"SELECT {', '.join(entity_columns)} FROM entities WHERE kb_id=?", (source_kb_id,)).fetchall():
@@ -1529,7 +1825,25 @@ def fork_copy(conn: sqlite3.Connection, data_dir: Path, *, source_kb_id: int, ta
         observations, aliases = _json_strings(values["observations"]), _json_strings(values["aliases"])
         given_observations, given_aliases = _given_by_copies(provenance, str(values["id"]), values["sources"], doc_map)
         kept_observations = [o for o in observations if o in given_observations]
+        kept_obs_by_entity[copy_id] = set(kept_observations)
         kept_aliases = [a for a in aliases if a in given_aliases]
+        if target_wv == "fictional":
+            try:
+                ent_props = json.loads(values.get("props") or "{}")
+            except (TypeError, ValueError):
+                ent_props = {}
+            if not isinstance(ent_props, dict):
+                ent_props = {}
+            if _ENTITY_SAME_AS in ent_props or _ENTITY_BASED_ON in ent_props:
+                raw_based_on = ent_props.get(_ENTITY_BASED_ON)
+                raw_same_as = ent_props.get(_ENTITY_SAME_AS)
+                migrated = authority_ids([*(raw_based_on if isinstance(raw_based_on, list) else []), *(raw_same_as if isinstance(raw_same_as, list) else [])])
+                ent_props.pop(_ENTITY_SAME_AS, None)
+                if migrated:
+                    ent_props[_ENTITY_BASED_ON] = migrated
+                else:
+                    ent_props.pop(_ENTITY_BASED_ON, None)
+                values["props"] = json.dumps(ent_props, ensure_ascii=False)
         values.update({"id": copy_id, "kb_id": target_kb_id, "sources": json.dumps(sources), "observations": json.dumps(kept_observations, ensure_ascii=False), "aliases": json.dumps(kept_aliases, ensure_ascii=False)})
         conn.execute(f"INSERT INTO entities ({', '.join(entity_columns)}) VALUES ({', '.join('?' for _ in entity_columns)})", tuple(values[c] for c in entity_columns))
         if (kept_observations, kept_aliases) == (observations, aliases):
@@ -1549,15 +1863,128 @@ def fork_copy(conn: sqlite3.Connection, data_dir: Path, *, source_kb_id: int, ta
 
     relation_columns = _columns(conn, "relations")
     relations = 0
+    copied_rel_triples: set[tuple[str, str, str]] = set()
     for row in conn.execute(f"SELECT {', '.join(relation_columns)} FROM relations WHERE kb_id=?", (source_kb_id,)).fetchall():
         values = dict(zip(relation_columns, tuple(row)))
+        if values.get("superseded_at") is not None:
+            continue
         source_id, target_id = entity_map.get(str(values["source_id"])), entity_map.get(str(values["target_id"]))
         sources = _mapped_sources(values["sources"], doc_map)
         if source_id is None or target_id is None or not sources:
             continue
         values.update({"id": new_id("rel"), "kb_id": target_kb_id, "source_id": source_id, "target_id": target_id, "sources": json.dumps(sources)})
         conn.execute(f"INSERT INTO relations ({', '.join(relation_columns)}) VALUES ({', '.join('?' for _ in relation_columns)})", tuple(values[c] for c in relation_columns))
+        copied_rel_triples.add((source_id, str(values["type"]), target_id))
         relations += 1
+
+    if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='propositions' LIMIT 1").fetchone() is not None:
+        copied_ext_by_doc: dict[str, int] = {}
+        for new_doc_id in doc_map.values():
+            ext_row = conn.execute("SELECT id FROM extractions WHERE document_id=? AND kb_id=? ORDER BY id DESC LIMIT 1", (new_doc_id, target_kb_id)).fetchone()
+            if ext_row is not None:
+                copied_ext_by_doc[new_doc_id] = int(ext_row["id"])
+        source_rel_triples_with_props: set[tuple[str, str, str]] = set()
+        copied_rel_triples_with_props: set[tuple[str, str, str]] = set()
+        for prop_row in conn.execute("SELECT * FROM propositions WHERE kb_id=? AND superseded_at IS NULL ORDER BY recorded_at ASC, id ASC", (source_kb_id,)).fetchall():
+            new_subj = entity_map.get(str(prop_row["subject_entity_id"]))
+            if new_subj is None:
+                continue
+            old_obj = prop_row["object_entity_id"]
+            new_obj = entity_map.get(str(old_obj)) if old_obj is not None else None
+            if old_obj is not None and new_obj is None:
+                continue
+            is_rel_prop = new_obj is not None and str(prop_row["predicate"]) != "observation"
+            if is_rel_prop:
+                assert new_obj is not None
+                source_rel_triples_with_props.add((new_subj, str(prop_row["predicate"]), new_obj))
+            ev_rows = conn.execute("SELECT * FROM proposition_evidence WHERE proposition_id=? AND kb_id=? ORDER BY id ASC", (prop_row["id"], source_kb_id)).fetchall()
+            kept_ev: list[sqlite3.Row] = []
+            if ev_rows:
+                for evr in ev_rows:
+                    ev_doc = evr["document_id"]
+                    if ev_doc is not None and str(ev_doc) in doc_map:
+                        kept_ev.append(evr)
+                if not kept_ev:
+                    continue
+            elif old_obj is None and prop_row["predicate"] == "observation":
+                if str(prop_row["literal_text"] or "") not in kept_obs_by_entity.get(new_subj, set()):
+                    continue
+            elif new_obj is not None and (new_subj, str(prop_row["predicate"]), new_obj) not in copied_rel_triples:
+                continue
+            new_prop = dbm.upsert_proposition(
+                conn,
+                kb_id=target_kb_id,
+                subject_entity_id=new_subj,
+                predicate=str(prop_row["predicate"]),
+                object_entity_id=new_obj,
+                literal_text=prop_row["literal_text"],
+                origin=str(prop_row["origin"]),
+                rule_id=prop_row["rule_id"],
+                provisional=bool(prop_row["provisional"]),
+                confidence=float(prop_row["confidence"]),
+                valid_from=prop_row["valid_from"],
+                valid_to=prop_row["valid_to"],
+                recorded_at=float(prop_row["recorded_at"]),
+                commit=False,
+            )
+            if is_rel_prop:
+                assert new_obj is not None
+                copied_rel_triples_with_props.add((new_subj, str(prop_row["predicate"]), new_obj))
+            for evr in kept_ev:
+                mapped_doc = doc_map[str(evr["document_id"])]
+                dbm.add_proposition_evidence(
+                    conn,
+                    proposition_id=str(new_prop["id"]),
+                    kb_id=target_kb_id,
+                    document_id=mapped_doc,
+                    extraction_id=copied_ext_by_doc.get(mapped_doc),
+                    quote=evr["quote"],
+                    span_start=evr["span_start"],
+                    span_end=evr["span_end"],
+                    recorded_at=float(evr["recorded_at"]),
+                    commit=False,
+                )
+        _, pruned_rels = dbm._prune_invalidated_rule_inferred(conn, kb_id=target_kb_id)
+        relations = max(0, relations - int(pruned_rels or 0))
+        copied_rel_triples_with_props = {
+            (str(r[0]), str(r[1]), str(r[2]))
+            for r in conn.execute("SELECT DISTINCT subject_entity_id, predicate, object_entity_id FROM propositions WHERE kb_id=? AND superseded_at IS NULL AND object_entity_id IS NOT NULL AND predicate != 'observation'", (target_kb_id,)).fetchall()
+        }
+        tbox_inference.detect_and_tag_contradictions(conn, kb_id=target_kb_id, dry_run=False, commit=False)
+        for src_id, rel_type, tgt_id in copied_rel_triples:
+            if (src_id, rel_type, tgt_id) in copied_rel_triples_with_props:
+                dbm._sync_relation_from_active_propositions(conn, target_kb_id, src_id, rel_type, tgt_id)
+                rel_synced = conn.execute("SELECT id, props, valid_from, valid_to FROM relations WHERE kb_id=? AND type=? AND source_id=? AND target_id=?", (target_kb_id, rel_type, src_id, tgt_id)).fetchone()
+                if rel_synced is not None:
+                    try:
+                        rel_props = json.loads(rel_synced["props"] or "{}")
+                    except (TypeError, ValueError):
+                        rel_props = {}
+                    if isinstance(rel_props, dict) and any(k in rel_props for k in ("valid_from", "valid_to", "valid_at", "invalid_at")):
+                        synced_vf = rel_synced["valid_from"]
+                        synced_vt = rel_synced["valid_to"]
+                        updated_props = dict(rel_props)
+                        if synced_vf is None:
+                            updated_props.pop("valid_from", None)
+                            updated_props.pop("valid_at", None)
+                        else:
+                            if "valid_from" in updated_props or "valid_at" in updated_props:
+                                updated_props["valid_from"] = synced_vf
+                            if "valid_at" in updated_props and try_normalize_utc_instant(updated_props["valid_at"]) != synced_vf:
+                                updated_props.pop("valid_at", None)
+                        if synced_vt is None:
+                            updated_props.pop("valid_to", None)
+                            updated_props.pop("invalid_at", None)
+                        else:
+                            if "valid_to" in updated_props or "invalid_at" in updated_props:
+                                updated_props["valid_to"] = synced_vt
+                            if "invalid_at" in updated_props and try_normalize_utc_instant(updated_props["invalid_at"]) != synced_vt:
+                                updated_props.pop("invalid_at", None)
+                        if updated_props != rel_props:
+                            conn.execute("UPDATE relations SET props=? WHERE id=? AND kb_id=?", (json.dumps(updated_props, ensure_ascii=False), str(rel_synced["id"]), target_kb_id))
+            elif (src_id, rel_type, tgt_id) in source_rel_triples_with_props:
+                deleted = conn.execute("DELETE FROM relations WHERE kb_id=? AND type=? AND source_id=? AND target_id=?", (target_kb_id, rel_type, src_id, tgt_id)).rowcount
+                relations = max(0, relations - int(deleted or 0))
 
     # The log of the entity decisions of each copy points to the entities of the fork, so that a later purge of the copy can undo them. One walk of each log with the ID map: each string that is the ID of a copied entity (a value or a key, in each field of ``ResolutionDecision``) becomes the ID of its copy.
     for document_id, copy_id in doc_map.items():
@@ -1579,7 +2006,9 @@ def fork_copy(conn: sqlite3.Connection, data_dir: Path, *, source_kb_id: int, ta
         (source_kb_id, source_kb_id, source_kb_id, ts, target_kb_id),
     )
     for theme_id in themes_store.themes_of_kb(conn, source_kb_id):
-        themes_store.add_theme_member(conn, theme_id=theme_id, kb_id=target_kb_id, source="fork", now=ts)
+        theme = themes_store.get_theme(conn, int(theme_id))
+        if theme is not None and theme["knowledge_type"] == target_wv:
+            themes_store.add_theme_member(conn, theme_id=theme_id, kb_id=target_kb_id, source="fork", now=ts)
     conn.commit()
 
     # Step 2: the files, after the commit of the rows.

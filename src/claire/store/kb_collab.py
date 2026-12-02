@@ -1,6 +1,6 @@
 """Store of the collaboration in shared knowledge bases (SHARED_KNOWLEDGE_BASES_AND_THEMES_DESIGN.md Section 11.2, unit CT-1).
 
-Only this module reads and writes the tables ``kb_memberships``, ``kb_contributions``, ``kb_contribution_revisions``, ``kb_submissions``, ``kb_submission_items``, ``kb_auto_rules``, ``kb_auto_rule_themes``, ``kb_contribution_blocks``, ``kb_mutual_collaborations``, ``kb_moderation_log``, and ``account_reputation`` (store boundary RD27 R2).
+Only this module reads and writes the tables ``kb_memberships``, ``kb_contributions``, ``kb_contribution_revisions``, ``kb_submissions``, ``kb_submission_items``, ``kb_auto_rules``, ``kb_auto_rule_themes``, ``kb_contribution_blocks``, ``kb_mutual_collaborations``, ``kb_moderation_log``, ``kb_worldview_overrides``, and ``account_reputation`` (store boundary RD27 R2).
 
 The functions do not commit: the caller sets the transaction boundary.
 """
@@ -762,9 +762,11 @@ def take_campaign_day(conn: sqlite3.Connection, account_id: int, day: str) -> bo
 
 def roots_in_fictional_kbs(conn: sqlite3.Connection, account_id: int) -> set[str]:
     """The root documents that the account contributed to a shared knowledge base of the type ``fictional``, where the contribution is visible or approved."""
+    cols = {str(r[1]) for r in conn.execute("PRAGMA table_info(knowledge_bases)").fetchall()}
+    kt_expr = "COALESCE(k.effective_knowledge_type, k.knowledge_type)" if "effective_knowledge_type" in cols else "k.knowledge_type"
     rows = conn.execute(
-        "SELECT c.root_document_id FROM kb_contributions c JOIN knowledge_bases k ON k.id = c.kb_id "
-        "WHERE c.contributor_account_id=? AND k.knowledge_type='fictional' AND c.root_document_id IS NOT NULL AND (c.state='visible' OR c.approved_at IS NOT NULL) AND c.state NOT IN ('rejected', 'removed')",
+        f"SELECT c.root_document_id FROM kb_contributions c JOIN knowledge_bases k ON k.id = c.kb_id "
+        f"WHERE c.contributor_account_id=? AND {kt_expr}='fictional' AND c.root_document_id IS NOT NULL AND (c.state='visible' OR c.approved_at IS NOT NULL) AND c.state NOT IN ('rejected', 'removed')",
         (int(account_id),),
     ).fetchall()
     return {str(r[0]) for r in rows}
@@ -816,6 +818,48 @@ def list_moderation_log(conn: sqlite3.Connection, kb_id: int) -> list[dict[str, 
         dict(zip(keys, tuple(r)))
         for r in conn.execute(
             "SELECT id, kb_id, actor_account_id, action, target, reason, created_at FROM kb_moderation_log WHERE kb_id=? ORDER BY id",
+            (int(kb_id),),
+        ).fetchall()
+    ]
+
+
+def record_worldview_override(
+    conn: sqlite3.Connection,
+    *,
+    kb_id: int,
+    actor_account_id: int,
+    operation: str,
+    from_worldview: str,
+    to_worldview: str,
+    reason: str,
+    source_kb_id: int | None = None,
+    document_id: str | None = None,
+    now: float | None = None,
+) -> int:
+    """Insert one immutable row into ``kb_worldview_overrides`` without committing."""
+    if from_worldview not in KNOWLEDGE_TYPES or to_worldview not in KNOWLEDGE_TYPES:
+        raise ValueError(f"invalid override worldview transition: {from_worldview!r} -> {to_worldview!r}")
+    op = str(operation or "").strip()
+    if not op:
+        raise ValueError("override operation is required")
+    cleaned = str(reason or "").strip()
+    if not cleaned or len(cleaned) > 500:
+        raise ValueError("reason must be 1..500 characters")
+    ts = time.time() if now is None else float(now)
+    cur = conn.execute(
+        "INSERT INTO kb_worldview_overrides (kb_id, actor_account_id, operation, from_worldview, to_worldview, source_kb_id, document_id, reason, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        (int(kb_id), int(actor_account_id), op, from_worldview, to_worldview, int(source_kb_id) if source_kb_id is not None else None, document_id, cleaned, ts),
+    )
+    assert cur.lastrowid is not None
+    return int(cur.lastrowid)
+
+
+def list_worldview_overrides(conn: sqlite3.Connection, kb_id: int) -> list[dict[str, Any]]:
+    keys = ("id", "kb_id", "actor_account_id", "operation", "from_worldview", "to_worldview", "source_kb_id", "document_id", "reason", "created_at")
+    return [
+        dict(zip(keys, tuple(r)))
+        for r in conn.execute(
+            "SELECT id, kb_id, actor_account_id, operation, from_worldview, to_worldview, source_kb_id, document_id, reason, created_at FROM kb_worldview_overrides WHERE kb_id=? ORDER BY id",
             (int(kb_id),),
         ).fetchall()
     ]

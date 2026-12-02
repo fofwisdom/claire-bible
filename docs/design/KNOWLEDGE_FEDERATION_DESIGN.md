@@ -23,6 +23,8 @@
   - [`FEDERATION_REMOTE_READING_DESIGN.md`](FEDERATION_REMOTE_READING_DESIGN.md) (§4.2 ideas I1 and I2)
   - [`FEDERATION.md`](../implementation/FEDERATION.md) (server actor §4.2, inbox event contract §5.7, domain blocks, switch and readiness checks §7, Fedify version §9.3)
   - [`MULTI_ACCOUNT_NAMESPACE_AND_SINGLE_FQDN_DESIGN.md`](MULTI_ACCOUNT_NAMESPACE_AND_SINGLE_FQDN_DESIGN.md) (server modes §4, first admin setup §8.4, S9)
+  - [`WORLDVIEW_ISOLATION_AND_CONTAMINATION_CONTROL_DESIGN.md`](WORLDVIEW_ISOLATION_AND_CONTAMINATION_CONTROL_DESIGN.md) (Phase 1 amendment, `SCHEMA_VERSION = 65`: `CLAIRE_CONTEXT_V3`, `claire:basedOn` vs `sameAs`, unidirectional `real -> fictional` firewall)
+  - [`DECLARATIVE_TBOX_AND_RULE_INFERENCE_DESIGN.md`](DECLARATIVE_TBOX_AND_RULE_INFERENCE_DESIGN.md) (Phase 2 amendment, `SCHEMA_VERSION = 66`: relation temporal/fact keys in `CLAIRE_CONTEXT_V3`)
 
 Evidence tags follow [`PRINCIPLES.md`](../PRINCIPLES.md) F1: **[code]**, **[decision]**, **[proposal]**, **[external]**, **[unverified]**.
 
@@ -64,7 +66,7 @@ Production state (owner, 2026-11-16): the production server is in network mode, 
 | KD4 | PQ6: default of `kb_auto_contribution` | `off` (Section 14). |
 | KD5 | PQ7: knowledge bases as actors | Each shared knowledge base has a `Group` actor; holders and theme members follow it (Section 9.2). |
 | KD6 | PQ8: remote collaborators | `Grant` and `Revoke` of the ForgeFed pattern, only for contributions, no remote moderators (Section 12.2). |
-| KD7 | PQ9: authority identifiers | Entities carry authority identifiers in `sameAs` when they have them; the receiver matches them first; linking to an authority is later work (Section 10.4). |
+| KD7 | PQ9: authority identifiers | Entities carry authority identifiers in `sameAs` when they have them; the receiver matches them first; linking to an authority is later work (Section 10.4). *(Phase 1 amendment [`WORLDVIEW_ISOLATION_AND_CONTAMINATION_CONTROL_DESIGN.md`](WORLDVIEW_ISOLATION_AND_CONTAMINATION_CONTROL_DESIGN.md) §4: `sameAs` merging applies ONLY in `real` knowledge bases. `fictional` knowledge bases MUST send authority IDs in `claire:basedOn` under `CLAIRE_CONTEXT_V3` and MUST NOT merge entities by `sameAs`.)* |
 | KD8 | PQ13: domain block level "limit" | Yes, as a later step after the existing block (Section 6.3). |
 | KD9 | PQ2: the IRI of the JSON-LD context | Option B: the identifiers are under `https://w3id.org/claire-bible/` and redirect (302) to `https://claire.bible/`. The context is `https://w3id.org/claire-bible/ns/v1`; the vocabulary terms are `https://w3id.org/claire-bible/ns#…` (Sections 9.1, 16). |
 | KD10 | Order of the remaining checks (2026-11-18) | Before the remaining checks of the knowledge federation (a real exchange between two servers with real sidecars, the check of the JSON-LD context before it is hosted, the calibration of thresholds and limits), the readiness checks GF1 to GF7 must pass. The order of all steps is the acceptance path (Section 14.2). |
@@ -319,7 +321,7 @@ Single mode shows no root page (Section 15). The public account directory (rule 
 ### 9.1 Vocabulary
 
 1. Claire publishes one JSON-LD context for its types from the first version (B9). The context IRI is the same for all Claire servers: `https://w3id.org/claire-bible/ns/v1`; the vocabulary terms are `https://w3id.org/claire-bible/ns#…` (KD9). Each server also serves a copy at a local path. Claire servers read the compact names; they do not need a JSON-LD processor.
-2. **[proposal]** Claire never fetches the context over the network: the context document is part of the code. The document of `v1` never changes; new terms go to a new version.
+2. **[proposal]** Claire never fetches the context over the network: the context document is part of the code. The document of `v1` never changes; new terms go to a new version. *(Implemented `CLAIRE_CONTEXT_V2` at `/ns/v2` adds rendition and `+1` terms and stays immutable. Phase 1 and Phase 2 add `CLAIRE_CONTEXT_V3` at `https://w3id.org/claire-bible/ns/v3` (`/ns/v3`) with `claire:basedOn` and optional `validFrom`, `validTo`, and `fact` fields. Senders emit `v1` or `v2` when payloads omit `v3` terms, and emit `v3` when any `v3` term appears. Handlers thread outer context version and KB `knowledge_type` into `_check_extraction` and reject `fictional` `sameAs` with `fictional_same_as_forbidden`.)*
 3. **The target of the redirect.** `w3id.org` sends everything under `/claire-bible/` with 302 to the same path on `https://claire.bible/`. Thus the server on `claire.bible` serves the context document at `/ns/v1` (media type `application/ld+json`, header `Access-Control-Allow-Origin: *`) and a page of the vocabulary terms at `/ns`. Other Claire servers serve the same documents at the same local paths.
 4. **Registration (owner).** The owner adds the directory `ids/claire-bible/` to the repository `perma-id/w3id.org` with a pull request. Its guide asks that the target is live over HTTPS before the pull request. When `claire.bible` cannot be used (Section 16, review of PQ2), a new pull request changes the target; the identifiers stay.
 5. The vocabulary document is written for Claire only, in our own words (Section 4.2).
@@ -328,8 +330,8 @@ Single mode shows no root page (Section 15). The public account directory (rule 
 | :--- | :--- | :--- |
 | `claire:KnowledgeBase` | `Group` with a collection of documents (KD5) | A shared knowledge base: label, description, knowledge type, counts, signature, documents collection, `followers` |
 | Document | `Article` | Title, content, canonical URL, content hash, `attributedTo` (the actor with the credit), `origin` (the object it was copied from), `claire:root` (the root document) |
-| `claire:Extraction` | `Object` | Entities (keys `type` and `norm_name`, aliases, `sameAs` with authority identifiers) and relations of one document, so that the receiver builds its graph without an LLM call |
-| `claire:Contribution` | `Object` | A document with its extraction, offered to one shared knowledge base |
+| `claire:Extraction` | `Object` | Entities (keys `type` and `norm_name`, aliases, `sameAs` in `real` knowledge bases, `basedOn` under `CLAIRE_CONTEXT_V3` in `fictional` knowledge bases) and relations of one document, so the receiver builds its graph without an LLM call |
+| `claire:Contribution` | `Object` | A document with its extraction, offered to one shared knowledge base (optional `claire:knowledgeType` when known; optional for `v1`/`v2` peer compatibility) |
 
 ### 9.2 Knowledge Bases as Actors (KD5)
 
@@ -374,14 +376,14 @@ The holder hides the copy at once and puts it in its review queue with the reaso
 ### 10.4 Entities Across Servers
 
 1. Each server resolves entities in its own merge job (CT24). No server changes the graph of another server. Different results on different servers are normal.
-2. **Authority identifiers** (KD7). An entity can carry identifiers of an authority in `sameAs`: Wikidata (`wd:Q…`), ISBN, ORCID, and similar (I1, N1). The merge job of the receiver matches an entity with the same authority identifier first, then by keys. v1 sends an identifier only when the entity already has one; a function that links entities to an authority is later work.
+2. **Authority identifiers** (KD7). An entity can carry identifiers of an authority in `sameAs`: Wikidata (`wd:Q…`), ISBN, ORCID, and similar (I1, N1). The merge job of the receiver matches an entity with the same authority identifier first, then by keys. v1 sends an identifier only when the entity already has one; a function that links entities to an authority is later work. *(Phase 1 rule [`WORLDVIEW_ISOLATION_AND_CONTAMINATION_CONTROL_DESIGN.md`](WORLDVIEW_ISOLATION_AND_CONTAMINATION_CONTROL_DESIGN.md) §4: in `fictional` knowledge bases, real-world authority IDs MUST travel as `claire:basedOn` under `CLAIRE_CONTEXT_V3`. Receivers MUST NOT merge fictional entities with real entities via `sameAs`.)*
 3. Federation of merge decisions and links between duplicates are later work (owner direction).
 
 ---
 
 ## 11. Curation Across Servers
 
-1. A reviewer of a local shared knowledge base K opens a remote shared knowledge base S that is in a theme of K and selects documents.
+1. A reviewer of a local shared knowledge base K opens a remote shared knowledge base S that is in a theme of K and selects documents. *(Phase 1 firewall: curation MUST obey `real -> fictional` directionality. A `real` K MUST NOT curate from a `fictional` S. When remote S flips `fictional -> real` in `remote_kbs`, the receiver sets `firewall_blocked = 1` on S.)*
 2. This server reads the documents and their extractions with a signed GET and makes copies as in §9.7 of the shared knowledge base design, with the remote credit and `origin`.
 3. This server follows the knowledge base actor of S (Section 9.2) to receive revisions and removals.
 
@@ -392,7 +394,7 @@ The holder hides the copy at once and puts it in its review queue with the reaso
 ### 12.1 Contribution to a Shared Knowledge Base of Another Server (F1)
 
 1. An account of server A selects a shared knowledge base of server B, or a theme with knowledge bases of B. The flow of §9.1 and §9.2 of the shared knowledge base design applies, with these changes.
-2. The account actor of A sends `Offer` with the document and its extraction to the knowledge base actor of B. The account needs a handle (CT33).
+2. The account actor of A sends `Offer` with the document and its extraction to the knowledge base actor of B. The account needs a handle (CT33). *(Phase 1 firewall: `claire:Contribution` MAY carry `claire:knowledgeType`, and receivers verify source worldview via `remote_kbs`. B MUST reject `fictional -> real` offers with `Reject` reason `wrong_knowledge_type`.)*
 3. B makes a pending contribution with the remote actor as contributor. The answer can wait for its reviewers. B sends `Accept` with `result` (the IRI of the contribution on B) or `Reject` with the reason code. The submission page on A shows the decision.
 4. The credit on B is the remote actor. When B receives `Delete(Person)` for that actor, the credit becomes "deleted account" (CT7).
 5. B computes the reputation of the remote account only from the decisions of B.
@@ -409,7 +411,7 @@ The holder hides the copy at once and puts it in its review queue with the reaso
 ### 12.3 Automatic Contribution Across Servers
 
 1. Needs `kb_auto_contribution` `on` on both servers: on the sender for its accounts, on the receiver to accept.
-2. The rule of the account (shared knowledge base design §9.9) can include remote targets. The candidates use the signature of the remote knowledge base from the store of Section 8.1.
+2. The rule of the account (shared knowledge base design §9.9) can include remote targets. The candidates use the signature of the remote knowledge base from the store of Section 8.1. *(Phase 1 firewall: sender excludes `real` remote targets for `fictional` or mixed documents. Receiver rejects `fictional -> real` automatic offers.)*
 3. All limits and safety rules of §9.9 apply on the sender. The receiver applies its own pending limits for each remote account and each domain.
 
 ---
@@ -435,6 +437,7 @@ The holder hides the copy at once and puts it in its review queue with the reaso
 | KS7 | A domain block or a switch change by mistake or with a stolen token | Recent sign-in for each admin action; `admin_audit`. |
 | KS8 | A grant is used after it should end | End time of 6 months; `Revoke`; each use checks the grant (Section 12.2). |
 | KS9 | An activity is processed twice or lost | Inbox journal with idempotent processing (Section 13). |
+| KS10 | Fictional content or `sameAs` authority IDs contaminate a `real` knowledge base across servers | Unidirectional `real -> fictional` firewall blocks `Offer`, remote curation, and `remote_kbs` flips (`wrong_knowledge_type` rejection and `firewall_blocked` quarantine). `CLAIRE_CONTEXT_V3` separates `claire:basedOn` from `sameAs` ([`WORLDVIEW_ISOLATION_AND_CONTAMINATION_CONTROL_DESIGN.md`](WORLDVIEW_ISOLATION_AND_CONTAMINATION_CONTROL_DESIGN.md)). |
 
 | Switch (`server_settings`, all in `/admin/federation`) | Values | Default |
 | :--- | :--- | :--- |

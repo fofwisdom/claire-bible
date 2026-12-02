@@ -52,7 +52,7 @@ def test_v63_to_v64_migration_and_idempotency(tmp_path: Path) -> None:
     full_conn = dbm.connect(str(full_path))
     try:
         dbm.init_db(full_conn)
-        assert dbm.stored_schema_version(full_conn) == 64
+        assert dbm.stored_schema_version(full_conn) == dbm.SCHEMA_VERSION >= 64
         full_conn.execute("UPDATE meta SET value='63' WHERE key='schema_version'")
         for tbl in ("oauth_codes", "oauth_pending_requests", "oauth_tokens", "oauth_device_codes"):
             full_conn.execute(f"ALTER TABLE {tbl} DROP COLUMN resource")
@@ -68,7 +68,7 @@ def test_v63_to_v64_migration_and_idempotency(tmp_path: Path) -> None:
     upgraded = dbm.connect(str(full_path))
     try:
         dbm.init_db(upgraded)
-        assert dbm.stored_schema_version(upgraded) == 64
+        assert dbm.stored_schema_version(upgraded) == dbm.SCHEMA_VERSION >= 64
         assert upgraded.execute("SELECT COUNT(*) FROM oauth_codes").fetchone()[0] == 0
         rev_row = upgraded.execute("SELECT revoked_at FROM oauth_tokens WHERE token='raw-tok'").fetchone()
         assert rev_row is not None and rev_row["revoked_at"] is not None

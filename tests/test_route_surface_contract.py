@@ -57,7 +57,7 @@ ANY = {"/providers", "/providers/test", "/providers/check", "/limits", "/ingest-
        # Agent-driven client extraction routes (AE5)
        "/api/client-extraction/stage", "/api/client-extraction/sources", "/api/client-extraction/sources/{document_id}/claim", "/api/client-extraction/sources/{document_id}/renew", "/api/client-extraction/spec", "/api/client-extraction/sources/{document_id}", "/api/client-extraction/sources/{document_id}/submit"}
 SYSTEM = {
-    "/health", "/robots.txt", "/ns", "/ns/v1", "/ns/v2", "/sitemap.xml", "/favicon.ico", "/favicon.svg", "/apple-touch-icon.png",
+    "/health", "/robots.txt", "/ns", "/ns/v1", "/ns/v2", "/ns/v3", "/sitemap.xml", "/favicon.ico", "/favicon.svg", "/apple-touch-icon.png",
     "/apple-touch-icon-precomposed.png", "/manifest.json", "/site.webmanifest", "/browserconfig.xml",
     "/sw.js",
     "/icon", "/font", "/fonts/NotoSansKR-Regular.woff2", "/fonts/NotoSansKR-Bold.woff2",
@@ -111,7 +111,7 @@ SYSTEM = {
     "/api/me/pair-review/items", "/api/me/pair-review/items/{item_id}/verdict", "/api/me/pair-review/stats",
 }
 # The admin gives and removes the role ``moderator`` of a shared knowledge base (design Section 10.2), and reviews the shadow records of the same-subject source merge (EXPANSION.md §3.1).
-SYSTEM_KEYS = {*((m, "/api/admin/reputations") for m in ("GET", "HEAD")), ("PUT", "/api/admin/reputations/settings"), *((m, "/api/admin/expansion/shadow") for m in ("GET", "HEAD")), ("PUT", "/api/admin/expansion/shadow/{record_id}/verdict"), *((m, "/api/admin/pair-review/report") for m in ("GET", "HEAD")), ("PUT", "/api/admin/kb/{number}/moderators/{account}"), ("DELETE", "/api/admin/kb/{number}/moderators/{account}"), *((m, "/api/admin/themes") for m in ("GET", "HEAD", "POST")), ("PUT", "/api/admin/themes/settings"), ("POST", "/api/admin/themes/judge"), ("PATCH", "/api/admin/themes/{number}"), ("PUT", "/api/admin/themes/{number}/knowledge-bases/{kb}"), ("PUT", "/api/admin/themes/{number}/remote-knowledge-bases/{remote_id}"), ("POST", "/api/admin/themes/{number}/merge")}
+SYSTEM_KEYS = {*((m, "/api/admin/reputations") for m in ("GET", "HEAD")), ("PUT", "/api/admin/reputations/settings"), *((m, "/api/admin/expansion/shadow") for m in ("GET", "HEAD")), ("PUT", "/api/admin/expansion/shadow/{record_id}/verdict"), *((m, "/api/admin/pair-review/report") for m in ("GET", "HEAD")), ("PUT", "/api/admin/kb/{number}/moderators/{account}"), ("DELETE", "/api/admin/kb/{number}/moderators/{account}"), ("POST", "/api/admin/kb/{number}/worldview-override"), *((m, "/api/admin/themes") for m in ("GET", "HEAD", "POST")), ("PUT", "/api/admin/themes/settings"), ("POST", "/api/admin/themes/judge"), ("PATCH", "/api/admin/themes/{number}"), ("PUT", "/api/admin/themes/{number}/knowledge-bases/{kb}"), ("PUT", "/api/admin/themes/{number}/remote-knowledge-bases/{remote_id}"), ("POST", "/api/admin/themes/{number}/merge")}
 ADMIN_KEYS = {
     *((m, "/api/admin/auto-contribution") for m in ("GET", "HEAD", "PUT")),
     *((m, p) for p in ("/providers", "/limits", "/ingest-limits") for m in ("GET", "HEAD", "POST", "PATCH")),

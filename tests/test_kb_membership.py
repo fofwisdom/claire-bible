@@ -371,12 +371,15 @@ def test_moderator_and_admin_correct_the_knowledge_type(world) -> None:
     assert changed.json()["knowledge_base"]["knowledge_type"] == "fictional"
     assert _theme_rows(world) == (0, 0, 0)
 
-    # The admin, who is not a member, changes it back.
+    # The admin, who is not a member, needs an explicit override + reason + step-up session to move fictional -> real.
     _put_in_a_theme(world, "fictional")
-    restored = client.patch(f"{world.base}/", json={"knowledge_type": "real"}, headers=world.bearer["admin"])
+    blocked_restore = client.patch(f"{world.base}/", json={"knowledge_type": "real"}, headers=world.bearer["admin"])
+    assert blocked_restore.status_code == 409, blocked_restore.text
+    assert blocked_restore.json()["error"] == "worldview_override_required"
+    restored = world.session("admin", "PATCH", f"{world.base}/", json={"knowledge_type": "real", "worldview_override": True, "reason": "Wrong initial classification"})
     assert restored.status_code == 200, restored.text
     assert restored.json()["knowledge_base"]["knowledge_type"] == "real"
     assert _theme_rows(world) == (0, 0, 0)
     log = _log(world)
     assert (2, "settings", "knowledge_type") in log
-    assert (1, "settings", "knowledge_type") in log
+    assert (1, "worldview_override", "fictional->real") in log

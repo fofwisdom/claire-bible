@@ -8,8 +8,16 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
-
+from .tbox import (
+    CLASSES,
+    PROVISIONAL_TYPE_PATTERN,
+    RELATIONS,
+    TBOX_VERSION,
+    ValidationResult,
+    ancestors,
+    effective_disjoint_classes,
+    validate_relation as _tbox_validate_relation,
+)
 from .types import (
     ENTITY_DESCRIPTIONS,
     RELATION_DESCRIPTIONS,
@@ -20,13 +28,6 @@ from .types import (
 
 KNOWN_ENTITY_TYPES: set[str] = {t.value for t in EntityType}
 KNOWN_RELATION_TYPES: set[str] = {t.value for t in RelationType}
-
-
-@dataclass
-class ValidationResult:
-    ok: bool
-    provisional: bool
-    reason: str = ""
 
 
 def classify_entity_type(raw: str) -> tuple[str, bool]:
@@ -44,40 +45,9 @@ def classify_relation_type(raw: str) -> tuple[str, bool]:
     return raw.strip(), True
 
 
-def validate_relation(
-    rel_type: str, source_type: str, target_type: str
-) -> ValidationResult:
-    """관계의 domain/range 검증.
-
-    - 미지(provisional) 관계 타입: 통과시키되 provisional=True.
-    - 알려진 타입: domain/range 표로 검증. 위반이면 ok=False.
-    """
-    norm, provisional = classify_relation_type(rel_type)
-    if provisional:
-        return ValidationResult(ok=True, provisional=True, reason="unknown relation type")
-
-    rt = RelationType(norm)
-    domain, rng = RELATION_DOMAIN_RANGE[rt]
-
-    src_norm, src_prov = classify_entity_type(source_type)
-    tgt_norm, tgt_prov = classify_entity_type(target_type)
-
-    # provisional 엔티티 타입은 domain/range 검증을 건너뛴다(보수적으로 허용).
-    if domain is not None and not src_prov:
-        if EntityType(src_norm) not in domain:
-            return ValidationResult(
-                ok=False,
-                provisional=False,
-                reason=f"{norm}: source type {src_norm} not in domain",
-            )
-    if rng is not None and not tgt_prov:
-        if EntityType(tgt_norm) not in rng:
-            return ValidationResult(
-                ok=False,
-                provisional=False,
-                reason=f"{norm}: target type {tgt_norm} not in range",
-            )
-    return ValidationResult(ok=True, provisional=False)
+def validate_relation(rel_type: str, source_type: str, target_type: str) -> ValidationResult:
+    """관계의 domain/range 검증 (TBox subClassOf 확장 + provisional 허용)."""
+    return _tbox_validate_relation(rel_type, source_type, target_type)
 
 
 def ontology_prompt_block() -> str:
@@ -97,11 +67,8 @@ def ontology_prompt_block() -> str:
     return "\n".join(lines)
 
 
-PROVISIONAL_TYPE_PATTERN = r"^[a-z][a-z0-9_]{1,47}$"
-
-
 def export_ontology_spec() -> dict[str, object]:
-    """Return the active ontology types, domain/range rules, and provisional type constraints."""
+    """Return the active ontology types, TBox hierarchy/axioms, domain/range rules, and provisional type constraints."""
     entity_types = [{"name": t.value, "description": ENTITY_DESCRIPTIONS[t]} for t in EntityType]
     relation_types = []
     for t in RelationType:
@@ -114,10 +81,48 @@ def export_ontology_spec() -> dict[str, object]:
                 "ranges": sorted(r.value for r in (ranges or ())),
             }
         )
+    classes = {
+        name: {
+            "parent": cdef.parent,
+            "is_abstract": cdef.is_abstract,
+            "is_generic": cdef.is_generic,
+            "disjoint_with": sorted(effective_disjoint_classes(name)),
+            "description": cdef.description,
+        }
+        for name, cdef in CLASSES.items()
+    }
+    class_hierarchy = {
+        name: {
+            "parent": cdef.parent,
+            "ancestors": list(ancestors(name)),
+            "children": sorted(k for k, v in CLASSES.items() if v.parent == name),
+        }
+        for name, cdef in CLASSES.items()
+    }
+    relation_axioms = {
+        name: {
+            "parent": rdef.parent,
+            "domain_types": sorted(rdef.domain_types) if rdef.domain_types is not None else [],
+            "range_types": sorted(rdef.range_types) if rdef.range_types is not None else [],
+            "inverse_of": rdef.inverse_of,
+            "symmetric": rdef.symmetric,
+            "materialize_symmetry": rdef.materialize_symmetry,
+            "transitive": rdef.transitive,
+            "acyclic": rdef.acyclic,
+            "exclusive_temporal": rdef.exclusive_temporal,
+            "disjoint_with": sorted(rdef.disjoint_with),
+            "description": rdef.description,
+        }
+        for name, rdef in RELATIONS.items()
+    }
     return {
         "entity_types": entity_types,
         "relation_types": relation_types,
         "provisional_type_pattern": PROVISIONAL_TYPE_PATTERN,
         "catch_all_disallowed_as_dump": [EntityType.NOTE.value, RelationType.RELATED_TO.value],
         "prompt_block": ontology_prompt_block(),
+        "tbox_version": TBOX_VERSION,
+        "classes": classes,
+        "class_hierarchy": class_hierarchy,
+        "relation_axioms": relation_axioms,
     }

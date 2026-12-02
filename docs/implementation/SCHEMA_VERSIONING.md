@@ -51,8 +51,10 @@ v13은 사용자 기능을 더하지 않은 version이다. v9의 테이블, 컬�
 | 48 | 직전 version (아래 "v48" 절) | `CLAIRE_ANONYMOUS_READONLY` 퇴역: 개인 지식베이스 `knowledge_bases.is_public` 이관 |
 | 49–62 | 직전 version (아래 각 절. v59는 절이 없다) | 발행 문서 인용, 정리본과 +1(v50–v57), 문서 출처 키, IdP 세션 최대 수명, 정리본 작업 `rendition_jobs`(v59), MCP 클라이언트, 계정 시간대, 로그 보관 기간 |
 | 63 | 직전 version (아래 "v63" 절) | 별칭 교정: 교정 건, 질의, 판정, 동작 기록, 별칭 제외, 일괄 점검 테이블과 서버 설정 |
-| 64 | 현재 version (아래 "v64" 절) | 내장 OAuth 2.1 RFC 8707 `resource`·`client_name` 열 추가, 비해시(`sha256:` 미보유) 레거시 OAuth 토큰/코드/대기 요청 정리 |
-| 65 이상 | 미래 version | 현재 코드가 변경하지 않고 거부 |
+| 64 | 직전 version (아래 "v64" 절) | 내장 OAuth 2.1 RFC 8707 `resource`·`client_name` 열 추가, 비해시(`sha256:` 미보유) 레거시 OAuth 토큰/코드/대기 요청 정리 |
+| 65 | 직전 version (아래 "v65" 절) | 세계관 격리: `knowledge_bases.effective_knowledge_type`·`worldview_updated_at`, `documents.worldview_hint`, `kf_remote_knowledge_bases.firewall_blocked`, `kb_worldview_overrides` |
+| 66 | 현재 version (아래 "v66" 절) | 선언적 TBox·명제 테이블(`propositions`, `proposition_evidence`), `relations` 시간·출처 투영 열, 안전 업서트(`ON CONFLICT DO UPDATE`) |
+| 67 이상 | 미래 version | 현재 코드가 변경하지 않고 거부 |
 
 v12는 정본 DB에 진단 테이블을 추가해 관측성 저장소 분리 원칙(PRINCIPLES A4)을 위반했던 version이므로 영구 폐기한다(`RETIRED_SCHEMA_VERSIONS`).
 
@@ -574,7 +576,7 @@ Basis: [`TIME_AND_LOG_UNIFICATION_DESIGN.md`](../design/TIME_AND_LOG_UNIFICATION
 Basis: [`ALIAS_CORRECTION_DESIGN.md`](../design/ALIAS_CORRECTION_DESIGN.md) Sections 9, 11.3, 12.1, and 15, units AC1, AC2, and AC8 (2026-12-01).
 
 - **[code]** `SCHEMA_VERSION` became 63 with this step (it is 64 since v64). The schema script makes `alias_correction_cases` (one suspect alias of one entity; `alias_present` 1 for an alias on the entity, 0 for an alias that the admission check refused; one open case for each `(kb_id, entity_id, norm_alias)` by the partial unique index `idx_alias_correction_cases_open` on the statuses `open`, `asked`, `proposed`, and `engine_error:<type>`), `alias_correction_queries`, `alias_correction_verdicts` (one for each case and account), `alias_correction_actions` (the log: `remove_alias`, `move_alias`, `exclude_alias`, `admit_alias`, with `before` and `after` as JSON), `alias_exclusions` (primary key `(kb_id, entity_id, norm_alias)`), and `alias_correction_sweeps`. Each table with `kb_id` is deleted with its knowledge base (`ON DELETE CASCADE`); queries, verdicts, and actions are deleted with their case.
-- **[code]** `alias_exclusions` has no foreign key to `entities`: `upsert_entity` writes with `INSERT OR REPLACE`, and SQLite runs a cascade for the delete of a REPLACE. The trigger `alias_correction_entity_deleted` (`AFTER DELETE ON entities`) removes the exclusions of a deleted entity and sets its open cases to `stale`; its conditions start with `kb_id = OLD.kb_id`, so that they use the primary key of `alias_exclusions` and an index of `alias_correction_cases`. The v63 step makes the trigger, and drops and makes it again when its stored text is different (a development database with an older form). A delete trigger does not run for a REPLACE while `recursive_triggers` is off (the project does not set it), thus an upsert keeps the exclusions.
+- **[code]** At v63, `alias_exclusions` avoided a foreign key to `entities` because `upsert_entity` then used `INSERT OR REPLACE`. In SQLite, `REPLACE` deletes and inserts, which fires `ON DELETE CASCADE`. The trigger `alias_correction_entity_deleted` (`AFTER DELETE ON entities`) removes the exclusions of a deleted entity and marks its open cases `stale`. Its conditions start with `kb_id = OLD.kb_id` to use the primary key of `alias_exclusions` and an index of `alias_correction_cases`. The v63 step creates the trigger, and recreates it if the stored text differs. As of v66 (`Invariant T1`), `src/claire/store/db.py::upsert_entity` uses `INSERT ... ON CONFLICT(id) DO UPDATE SET`. Thus re-upserts keep delete triggers and cascades inactive, while real deletes still fire `alias_correction_entity_deleted`.
 - **[code]** `_migrate_v63_alias_correction` writes the initial server settings when a key is absent (`INSERT OR IGNORE`): `alias_correction.sweep_enabled` `0`, `alias_correction.sweep_interval_hours` `24`, `alias_correction.role.remove` and `alias_correction.role.move` `propose`, `alias_correction.required_streak.remove` and `alias_correction.required_streak.move` `10`. The thresholds (`t_same`, `t_keep`, `t_drop`, `t_c`) and the run caps (`run_cap.remove`, `run_cap.move`) get no value. A stored value stays. It runs at each start and changes no other row.
 - **[code]** Indexes: `idx_alias_correction_cases_entity` `(kb_id, entity_id, norm_alias)`, `idx_alias_correction_cases_status` `(kb_id, status)`, `idx_alias_correction_queries_case`, `idx_alias_correction_verdicts_account`, `idx_alias_correction_actions_case`, `idx_alias_correction_actions_kb` `(kb_id, applied_at)`, `idx_alias_exclusions_entity`. `alias_correction_queries.sweep_id` is set to NULL when its sweep row is deleted. The admission check at ingest reads `entities` with the existing index `idx_entities_kb_norm` `(kb_id, norm_name)`; v63 adds no index to `entities`.
 - **[code]** The data cleanup of a removed account (`_gc_account_disk_artifacts`) removes its rows of `alias_correction_verdicts`, next to `pair_review_verdicts`. `src/claire/store/alias_correction.py` reads and writes the rows and the settings (`read_settings` gives None for an absent key; a value out of its range raises `InvalidAliasCorrectionSetting`).
@@ -584,10 +586,44 @@ Basis: [`ALIAS_CORRECTION_DESIGN.md`](../design/ALIAS_CORRECTION_DESIGN.md) Sect
 
 Basis: [`BUILTIN_MCP_OAUTH21_AND_RAUTHY_RETIREMENT_DESIGN.md`](../design/BUILTIN_MCP_OAUTH21_AND_RAUTHY_RETIREMENT_DESIGN.md) Section 3.2, decision `BO3` (2026-12-01).
 
-- **[code]** `src/claire/store/db.py::SCHEMA_VERSION` is `64`. `src/claire/store/db.py::_migrate_v64_oauth_resource_and_hash` runs idempotently on startup:
+- **[code]** At v64, `src/claire/store/db.py::SCHEMA_VERSION` was `64` (now `66`; see "v66" below). `src/claire/store/db.py::_migrate_v64_oauth_resource_and_hash` runs idempotently on startup:
   - Adds `resource TEXT` to `oauth_codes`, `oauth_pending_requests`, `oauth_tokens`, and `oauth_device_codes`, and adds `client_name TEXT` to `oauth_codes` and `oauth_tokens`.
   - Deletes legacy unhashed rows (`NOT LIKE 'sha256:%'` or `NULL`) from `oauth_codes`, `oauth_pending_requests`, and `oauth_device_codes`.
   - Revokes any legacy `oauth_tokens` rows lacking `sha256:` prefixes on `token` or `refresh_token` (`revoked_at = COALESCE(revoked_at, now)`) so zero plaintext OAuth secrets remain valid in SQLite.
   - Keeps `authorized_mcp_clients` untouched as an inert table (`PRINCIPLES.md` A3).
 - **[code]** Graph-bundle exports (`src/claire/ops/graph_bundle.py`) exclude OAuth and session tables (`oauth_clients`, `oauth_codes`, `oauth_tokens`, `oauth_pending_requests`, `oauth_device_codes`, `auth_sessions`).
 - **[test]** `tests/test_schema_v64_oauth.py`, `tests/test_rauthy_retirement_migration.py`.
+
+## v65 (worldview isolation, firewall, and remote quarantine)
+
+Basis: [`WORLDVIEW_ISOLATION_AND_CONTAMINATION_CONTROL_DESIGN.md`](../design/WORLDVIEW_ISOLATION_AND_CONTAMINATION_CONTROL_DESIGN.md) Section 6 (2026-12-01).
+
+- **[code]** At v65, `src/claire/store/db.py::SCHEMA_VERSION` was `65` (now `66`; see "v66" below). `src/claire/store/db.py::_migrate_v65_worldview_isolation` runs idempotently on startup (`PRINCIPLES.md` A3):
+  - Adds `effective_knowledge_type TEXT CHECK (effective_knowledge_type IN ('real', 'fictional'))` and `worldview_updated_at REAL` to `knowledge_bases`.
+  - Adds `worldview_hint TEXT CHECK (worldview_hint IN ('real', 'fictional', 'mixed'))` to `documents`.
+  - Adds `firewall_blocked INTEGER NOT NULL DEFAULT 0` to `kf_remote_knowledge_bases`. `src/claire/federation/knowledge/remote_kbs.py::TABLES` stays at its v30 15-column signature. This lets `init_db` keep live v64 rows before v65 adds `firewall_blocked`.
+  - Creates `kb_worldview_overrides (id, kb_id, actor_account_id, operation, from_worldview, to_worldview, source_kb_id, document_id, reason, created_at)` (`ON DELETE CASCADE` on `kb_id`, `CHECK (length(trim(reason)) BETWEEN 1 AND 500)`). Also creates index `idx_kb_worldview_overrides_kb(kb_id, id)`.
+- **[code]** Backfill when `effective_knowledge_type IS NULL`: shared KBs get `knowledge_type`. Personal KBs get `'fictional'` if any visible document has `worldview_hint IN ('fictional', 'mixed')` or a `fictional` `kb_document_matches` row at or above `0.5`. Else personal KBs get `'real'`. `src/claire/store/db.py::_migrate_v28_convert_knowledge_bases` also sets `effective_knowledge_type` and `worldview_updated_at` on converted KBs.
+- **[code]** `src/claire/collaboration/worldview.py` and `src/claire/store/kb_collab.py` read and update `effective_knowledge_type`, `worldview_updated_at`, and `kb_worldview_overrides`.
+- **[test]** `tests/test_worldview_core.py`, `tests/test_migrate.py`.
+
+## v66 (declarative TBox propositions, evidence, and safe upserts)
+
+Basis: [`DECLARATIVE_TBOX_AND_RULE_INFERENCE_DESIGN.md`](../design/DECLARATIVE_TBOX_AND_RULE_INFERENCE_DESIGN.md) Section 5 (`2026-12-02`, `337c0b39` working tree).
+
+- **[code]** `src/claire/store/db.py::SCHEMA_VERSION` is `66`. `src/claire/store/db.py::_migrate_v66_tbox_propositions` runs idempotently on startup (`PRINCIPLES.md` A3). It adds no telemetry tables to `claire.db` (`PRINCIPLES.md` A4).
+- **[code]** Valid proposition origins are `src/claire/store/db.py::PROPOSITION_ORIGINS` (`asserted`, `rule_inferred`, `cross_linked`). `src/claire/store/db.py::deterministic_proposition_id` builds deterministic `"prop_" + sha256[:24]` IDs over the natural key.
+- **[code]** New tables, indexes, and triggers:
+  - Table `propositions` (`id`, `kb_id`, `subject_entity_id`, `predicate`, `object_entity_id`, `literal_text`, `origin`, `rule_id`, `provisional`, `confidence`, `valid_from`, `valid_to`, `recorded_at`, `superseded_at`, `contradiction_group_id`). Foreign keys use `ON DELETE CASCADE` on `knowledge_bases` and `entities`.
+  - Indexes on `propositions`: `idx_propositions_natural_key` (unique over `COALESCE`-normalized nullable columns), `idx_propositions_kb_subj`, `idx_propositions_kb_obj`, `idx_propositions_kb_pred`, and partial `idx_propositions_contradiction`.
+  - Table `proposition_evidence` (`id`, `proposition_id`, `kb_id`, `document_id`, `extraction_id`, `quote`, `span_start`, `span_end`, `recorded_at`). Foreign keys use `ON DELETE CASCADE` on `propositions` and `knowledge_bases`, and `ON DELETE SET NULL` on `documents` and `extractions`.
+  - Indexes on `proposition_evidence`: `idx_proposition_evidence_dedup` (unique over `COALESCE`-normalized columns), `idx_proposition_evidence_prop`, and `idx_proposition_evidence_doc`.
+  - `BEFORE DELETE` triggers `src/claire/store/db.py::PROPOSITION_EVIDENCE_DOCUMENT_DELETE_TRIGGER` and `src/claire/store/db.py::PROPOSITION_EVIDENCE_EXTRACTION_DELETE_TRIGGER` remove duplicate evidence rows before `ON DELETE SET NULL` fires.
+  - Projection columns added to `relations` when absent: `origin`, `rule_id`, `valid_from`, `valid_to`, `recorded_at`, and `superseded_at`, plus `idx_relations_kb_origin`.
+- **[code]** Non-destructive orphan-safe backfill: `_migrate_v66_tbox_propositions` joins `relations` against `knowledge_bases` and `entities` (`INNER JOIN`) to skip legacy orphan rows. It sanitizes temporal bounds with `src/claire/store/temporal.py::try_normalize_utc_instant` and backfills `r.sources` into `proposition_evidence`. It skips bare fallback rows when evidence exists. It also copies `entities.observations` into observation propositions (`predicate = 'observation'`, `object_entity_id = NULL`) with `INSERT OR IGNORE`. `entities.observations` stays intact.
+- **[code]** Safe upserts (`Invariant T1`): `src/claire/store/db.py::upsert_entity`, `src/claire/store/db.py::insert_document`, and `src/claire/ops/graph_bundle.py::import_graph_bundle` (`PRAGMA foreign_keys = ON`) use `INSERT ... ON CONFLICT(id) DO UPDATE SET`. They do not use `INSERT OR REPLACE`, so updates do not trigger `ON DELETE CASCADE` or `ON DELETE SET NULL` on `propositions` and `proposition_evidence`.
+- **[code]** Proposition and cleanup helpers in `src/claire/store/db.py`:
+  - `upsert_relation` uses `_merge_temporal_summary`, active-proposition envelope sync, and `rel.id` collision guards.
+  - Other proposition helpers: `upsert_proposition`, `add_proposition_evidence`, `list_entity_propositions`, `list_kb_propositions`, `supersede_proposition`, and `set_proposition_contradiction_group`.
+  - Cleanup helpers `_cleanup_document_proposition_evidence` and `_prune_invalidated_rule_inferred` run inside `reset_graph`, `merge_documents`, `rollback_document_graph_contributions`, `purge_document_cascade`, and `heal_graph`. `rollback_document_graph_contributions` (with `prune_orphans=True`), `purge_document_cascade`, and `heal_graph` also prune orphaned non-observation propositions whose relations or documents were deleted and refresh `src/claire/store/inference.py::detect_and_tag_contradictions` for affected knowledge bases.
+- **[test]** `tests/test_store_v66_propositions.py`, `tests/test_migrate.py`, `tests/test_knowledge_federation_kf3.py`.

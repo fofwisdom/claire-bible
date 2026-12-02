@@ -64,12 +64,31 @@
     var o = state.overview;
     if (!o) return CUI.card({ title: tr("console.js.admin.graph.overview"), icon: "chart", bodyHtml: '<p class="hint">' + esc(tr("console.common.loading")) + "</p>", split: false });
     var rows = o.knowledge_bases.map(function (k) {
-      return '<tr data-graph-kb="' + esc(k.kb) + '"><td><strong>' + esc(k.label) + '</strong> <code class="pref-mono">' + esc(k.kb) + "</code> " + CUI.pill(tr("console.js.admin.graph.kind." + k.kind), "neutral") + "</td><td>" + num(k.entities) + "</td><td>" + num(k.relations) + '</td><td data-graph-broken="' + esc(k.kb) + '">' + num(k.broken_references) + "</td><td>" + openCases(k.open_cases) + "</td><td>" + num(k.auto_corrections_7d) + "</td></tr>";
+      return '<tr data-graph-kb="' + esc(k.kb) + '"><td><strong>' + esc(k.label) + '</strong> <code class="pref-mono">' + esc(k.kb) + "</code> " + CUI.pill(tr("console.js.admin.graph.kind." + k.kind), "neutral") + "</td><td>" + num(k.entities) + "</td><td>" + num(k.relations) + '</td><td data-graph-broken="' + esc(k.kb) + '">' + num(k.broken_references) + "</td><td>" + openCases(k.open_cases) + '</td><td data-graph-contradictions="' + esc(k.kb) + '">' + num(k.contradictions || 0) + "</td><td>" + num(k.auto_corrections_7d) + "</td></tr>";
     }).join("");
     var op = o.other_personal;
-    rows += '<tr data-graph-kb="other-personal"><td>' + esc(tr("console.js.admin.graph.other_personal", { count: op.knowledge_bases })) + "</td><td>" + num(op.entities) + "</td><td>" + num(op.relations) + "</td><td>" + num(op.broken_references) + "</td><td>" + openCases(op.open_cases) + "</td><td>" + num(op.auto_corrections_7d) + "</td></tr>";
-    var headers = [tr("console.js.admin.graph.col.kb"), tr("console.js.admin.graph.col.entities"), tr("console.js.admin.graph.col.relations"), tr("console.js.admin.graph.col.broken"), tr("console.js.admin.graph.col.open_cases"), tr("console.js.admin.graph.col.auto_7d")];
+    rows += '<tr data-graph-kb="other-personal"><td>' + esc(tr("console.js.admin.graph.other_personal", { count: op.knowledge_bases })) + "</td><td>" + num(op.entities) + "</td><td>" + num(op.relations) + "</td><td>" + num(op.broken_references) + "</td><td>" + openCases(op.open_cases) + "</td><td>" + num(op.contradictions || 0) + "</td><td>" + num(op.auto_corrections_7d) + "</td></tr>";
+    var headers = [tr("console.js.admin.graph.col.kb"), tr("console.js.admin.graph.col.entities"), tr("console.js.admin.graph.col.relations"), tr("console.js.admin.graph.col.broken"), tr("console.js.admin.graph.col.open_cases"), tr("console.js.admin.graph.col.contradictions"), tr("console.js.admin.graph.col.auto_7d")];
     return CUI.card({ title: tr("console.js.admin.graph.overview"), icon: "chart", hint: tr("console.js.admin.graph.overview_hint"), bodyHtml: CUI.table({ headers: headers, bodyHtml: rows, ariaLabel: tr("console.js.admin.graph.overview") }), split: false, id: "admin-graph-overview" });
+  }
+
+  function contradictionsCard() {
+    var o = state.overview;
+    if (!o) return CUI.card({ title: tr("console.js.admin.graph.contradictions.title"), icon: "warning", bodyHtml: '<p class="hint">' + esc(tr("console.common.loading")) + "</p>", split: false, id: "admin-graph-contradictions" });
+    var groups = o.contradictions || [];
+    var body;
+    if (!groups.length) {
+      body = '<p class="hint" data-contradictions-empty>' + esc(tr("console.js.admin.graph.contradictions.none")) + "</p>";
+    } else {
+      var rows = groups.map(function (g) {
+        var propSummary = (g.propositions || []).map(function (p) {
+          return esc(p.subject) + " " + esc(p.predicate) + (p.object ? " -> " + esc(p.object) : (p.literal_text ? ": " + esc(p.literal_text) : ""));
+        }).join(" ; ");
+        return '<tr data-contradiction-group="' + esc(g.group_id) + '" data-contradiction-kb="' + esc(g.kb) + '"><td><strong>' + esc(g.kb_label) + '</strong> <code class="pref-mono">' + esc(g.kb) + '</code></td><td><code class="pref-mono">' + esc(g.group_id) + "</code></td><td>" + propSummary + "</td></tr>";
+      }).join("");
+      body = CUI.table({ headers: [tr("console.js.admin.graph.contradictions.col.kb"), tr("console.js.admin.graph.contradictions.col.group"), tr("console.js.admin.graph.contradictions.col.propositions")], bodyHtml: rows, ariaLabel: tr("console.js.admin.graph.contradictions.title") });
+    }
+    return CUI.card({ title: tr("console.js.admin.graph.contradictions.title"), icon: "warning", hint: tr("console.js.admin.graph.contradictions.hint"), bodyHtml: body, split: false, id: "admin-graph-contradictions" });
   }
 
   // --- 끊긴 참조 정리 ----------------------------------------------------------
@@ -402,7 +421,7 @@
     if (!topHost) return;
     var refCounts = document.getElementById("admin-graph-ref-counts");
     var kept = refCounts ? refCounts.innerHTML : "";
-    topHost.innerHTML = overviewCard() + cleanupCard() + settingsCard() + stateCard();
+    topHost.innerHTML = overviewCard() + contradictionsCard() + cleanupCard() + settingsCard() + stateCard();
     document.getElementById("admin-graph-ref-counts").innerHTML = kept;
     bindCleanup();
     bindSettings();
@@ -420,6 +439,8 @@
       if (r.ok) state.overview = r.data;
       var card = document.getElementById("admin-graph-overview");
       if (card && state.overview) card.outerHTML = overviewCard();
+      var contraCard = document.getElementById("admin-graph-contradictions");
+      if (contraCard && state.overview) contraCard.outerHTML = contradictionsCard();
       return r;
     });
   }

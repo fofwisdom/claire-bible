@@ -7,12 +7,14 @@ from __future__ import annotations
 
 import json
 import sqlite3
-from collections import Counter
+from collections import Counter, deque
 from pathlib import Path
 from typing import Any
 
 from ..ontology.label_language import display_label, display_names
 from . import db as dbm
+from .inference import unwitnessed_transitive_proposition_ids
+from .temporal import normalize_utc_instant, try_normalize_utc_instant
 
 
 def _is_web_url(url: str | None) -> bool:
@@ -73,7 +75,289 @@ def _excluded_document_ids(conn: sqlite3.Connection, *, include_hidden: bool, kb
     return dbm.hidden_document_ids(conn, kb_id=kb_id) | dbm.pending_document_ids(conn, kb_id=kb_id)
 
 
-def graph_json(conn: sqlite3.Connection, include_hidden: bool = True, kb_id: int | None = 0, entity_language: str | None = None) -> dict:
+def _entity_is_excluded(ent: Any, hidden_doc_ids: set[str]) -> bool:
+    """Return True iff an entity has non-empty sources and every source is in ``hidden_doc_ids``."""
+    if not hidden_doc_ids or ent is None:
+        return False
+    sources = ent.sources or []
+    return bool(sources) and not any(s not in hidden_doc_ids for s in sources)
+
+
+def _table_exists(conn: sqlite3.Connection, table_name: str) -> bool:
+    return conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=? LIMIT 1", (table_name,)).fetchone() is not None
+
+
+def _table_columns(conn: sqlite3.Connection, table_name: str) -> set[str]:
+    return {str(r[1]) for r in conn.execute(f"PRAGMA table_info({table_name})").fetchall()}
+
+
+def _instant_in_bounds(norm_as_of: str, valid_from: str | None, valid_to: str | None) -> bool:
+    return (valid_from is None or valid_from <= norm_as_of) and (valid_to is None or norm_as_of < valid_to)
+
+
+def _load_prop_evidence_docs(conn: sqlite3.Connection, prop_ids: list[str], *, kb_id: int | None) -> dict[str, set[str | None]]:
+    ev_docs_by_prop: dict[str, set[str | None]] = {}
+    if not prop_ids or not _table_exists(conn, "proposition_evidence"):
+        return ev_docs_by_prop
+    ev_cols = _table_columns(conn, "proposition_evidence")
+    ev_has_kb = kb_id is not None and "kb_id" in ev_cols
+    ev_kb_filter = " AND kb_id = ?" if ev_has_kb else ""
+    for start in range(0, len(prop_ids), 500):
+        part = prop_ids[start : start + 500]
+        ph = ",".join("?" for _ in part)
+        ev_params: list[Any] = list(part)
+        if kb_id is not None and ev_has_kb:
+            ev_params.append(int(kb_id))
+        for er in conn.execute(f"SELECT proposition_id, document_id FROM proposition_evidence WHERE proposition_id IN ({ph}){ev_kb_filter}", tuple(ev_params)).fetchall():
+            ev_docs_by_prop.setdefault(str(er["proposition_id"]), set()).add(str(er["document_id"]) if er["document_id"] is not None else None)
+    return ev_docs_by_prop
+
+
+def _unwitnessed_transitive_ids_for_kb(conn: sqlite3.Connection, *, kb_id: int | None, excluded_docs: set[str]) -> set[str]:
+    if not excluded_docs or not _table_exists(conn, "propositions"):
+        return set()
+    p_where = ["superseded_at IS NULL", "object_entity_id IS NOT NULL", "predicate != 'observation'"]
+    p_params: list[Any] = []
+    if kb_id is not None:
+        p_where.append("kb_id = ?")
+        p_params.append(int(kb_id))
+    p_rows = conn.execute(f"SELECT id, kb_id, subject_entity_id, predicate, object_entity_id, origin, rule_id, valid_from, valid_to FROM propositions WHERE {' AND '.join(p_where)} ORDER BY recorded_at ASC, id ASC", tuple(p_params)).fetchall()
+    if not any(str(pr["origin"] or "") == "rule_inferred" and pr["rule_id"] in ("RULE_TRANSITIVE_2HOP", "RULE_TRANSITIVE_3HOP") for pr in p_rows):
+        return set()
+    ev_docs_by_prop = _load_prop_evidence_docs(conn, [str(pr["id"]) for pr in p_rows], kb_id=kb_id)
+    rel_hidden_triples: set[tuple[int, str, str, str]] = set()
+    if _table_exists(conn, "relations"):
+        rel_cols = _table_columns(conn, "relations")
+        r_where: list[str] = []
+        r_params_list: list[Any] = []
+        if kb_id is not None and "kb_id" in rel_cols:
+            r_where.append("kb_id = ?")
+            r_params_list.append(int(kb_id))
+        if "superseded_at" in rel_cols:
+            r_where.append("superseded_at IS NULL")
+        r_sql = "SELECT " + ("kb_id" if "kb_id" in rel_cols else "0 AS kb_id") + ", source_id, type, target_id, sources FROM relations" + (f" WHERE {' AND '.join(r_where)}" if r_where else "")
+        for rr in conn.execute(r_sql, tuple(r_params_list)).fetchall():
+            try:
+                r_srcs = json.loads(rr["sources"] or "[]")
+            except (TypeError, ValueError):
+                r_srcs = []
+            if isinstance(r_srcs, list) and r_srcs and not any(str(s) not in excluded_docs for s in r_srcs):
+                rel_hidden_triples.add((int(rr["kb_id"] or 0), str(rr["source_id"]), str(rr["type"]), str(rr["target_id"])))
+    visible_props: list[dict[str, Any]] = []
+    for pr in p_rows:
+        pid = str(pr["id"])
+        ev_docs = ev_docs_by_prop.get(pid)
+        if ev_docs:
+            if not any(doc_id not in excluded_docs for doc_id in ev_docs):
+                continue
+        elif (int(pr["kb_id"]), str(pr["subject_entity_id"]), str(pr["predicate"]), str(pr["object_entity_id"])) in rel_hidden_triples:
+            continue
+        visible_props.append({
+            "id": pid,
+            "kb_id": int(pr["kb_id"]),
+            "subject_entity_id": str(pr["subject_entity_id"]),
+            "predicate": str(pr["predicate"]),
+            "object_entity_id": str(pr["object_entity_id"]),
+            "origin": str(pr["origin"] or "asserted"),
+            "rule_id": pr["rule_id"],
+            "valid_from": try_normalize_utc_instant(pr["valid_from"]),
+            "valid_to": try_normalize_utc_instant(pr["valid_to"]),
+        })
+    return unwitnessed_transitive_proposition_ids(visible_props)
+
+
+def active_relations(
+    conn: sqlite3.Connection,
+    *,
+    kb_id: int | None = None,
+    entity_id: str | None = None,
+    include_inferred: bool = True,
+    as_of: str | None = None,
+    include_hidden: bool = True,
+    hidden_doc_ids: set[str] | None = None,
+) -> list[dict[str, Any]]:
+    """Query active non-superseded relations with proposition provenance, temporal bounds, and contradiction_group_id."""
+    norm_as_of = normalize_utc_instant(as_of, field="as_of") if as_of is not None else None
+    excluded_docs = (hidden_doc_ids if hidden_doc_ids is not None else _excluded_document_ids(conn, include_hidden=False, kb_id=kb_id)) if not include_hidden else set()
+    rel_cols = _table_columns(conn, "relations")
+    where_parts: list[str] = []
+    params: list[Any] = []
+    if kb_id is not None:
+        where_parts.append("kb_id = ?")
+        params.append(int(kb_id))
+    if entity_id is not None:
+        where_parts.append("(source_id = ? OR target_id = ?)")
+        params.extend([entity_id, entity_id])
+    if "superseded_at" in rel_cols:
+        where_parts.append("superseded_at IS NULL")
+    where_sql = f" WHERE {' AND '.join(where_parts)}" if where_parts else ""
+    rows = conn.execute(f"SELECT * FROM relations{where_sql}", tuple(params)).fetchall()
+
+    hidden_rel_triples: set[tuple[int, str, str, str]] = set()
+    if excluded_docs:
+        for rr in rows:
+            try:
+                r_srcs = json.loads(rr["sources"] or "[]")
+            except (TypeError, ValueError):
+                r_srcs = []
+            if isinstance(r_srcs, list) and r_srcs and not any(str(s) not in excluded_docs for s in r_srcs):
+                r_kb = int(rr["kb_id"]) if "kb_id" in rel_cols and rr["kb_id"] is not None else 0
+                hidden_rel_triples.add((r_kb, str(rr["source_id"]), str(rr["type"]), str(rr["target_id"])))
+
+    prop_map: dict[tuple[int, str, str, str], list[dict[str, Any]]] = {}
+    if _table_exists(conn, "propositions"):
+        p_where = ["superseded_at IS NULL", "object_entity_id IS NOT NULL", "predicate != 'observation'"]
+        p_params: list[Any] = []
+        if kb_id is not None:
+            p_where.append("kb_id = ?")
+            p_params.append(int(kb_id))
+        if entity_id is not None:
+            p_where.append("(subject_entity_id = ? OR object_entity_id = ?)")
+            p_params.extend([entity_id, entity_id])
+        p_rows = conn.execute(
+            f"SELECT id, kb_id, subject_entity_id, predicate, object_entity_id, origin, rule_id, valid_from, valid_to, contradiction_group_id FROM propositions WHERE {' AND '.join(p_where)} ORDER BY recorded_at ASC, id ASC",
+            tuple(p_params),
+        ).fetchall()
+        ev_docs_by_prop = _load_prop_evidence_docs(conn, [str(pr["id"]) for pr in p_rows], kb_id=kb_id) if (excluded_docs and p_rows) else {}
+        staged_props: list[dict[str, Any]] = []
+        has_transitive_in_scope = False
+        for pr in p_rows:
+            pid = str(pr["id"])
+            ev_docs = ev_docs_by_prop.get(pid) if excluded_docs else None
+            key = (int(pr["kb_id"]), str(pr["subject_entity_id"]), str(pr["predicate"]), str(pr["object_entity_id"]))
+            if excluded_docs:
+                if ev_docs:
+                    excluded_by_hidden = not any(doc_id not in excluded_docs for doc_id in ev_docs)
+                else:
+                    excluded_by_hidden = key in hidden_rel_triples
+            else:
+                excluded_by_hidden = False
+            p_origin = str(pr["origin"] or "asserted")
+            p_rule_id = pr["rule_id"]
+            if p_origin == "rule_inferred" and p_rule_id in ("RULE_TRANSITIVE_2HOP", "RULE_TRANSITIVE_3HOP"):
+                has_transitive_in_scope = True
+            staged_props.append({
+                "id": pid,
+                "kb_id": int(pr["kb_id"]),
+                "subject_entity_id": str(pr["subject_entity_id"]),
+                "predicate": str(pr["predicate"]),
+                "object_entity_id": str(pr["object_entity_id"]),
+                "origin": p_origin,
+                "rule_id": p_rule_id,
+                "valid_from": try_normalize_utc_instant(pr["valid_from"]),
+                "valid_to": try_normalize_utc_instant(pr["valid_to"]),
+                "contradiction_group_id": pr["contradiction_group_id"],
+                "excluded_by_hidden": excluded_by_hidden,
+                "key": key,
+            })
+
+        invalid_trans_ids: set[str] = set()
+        if excluded_docs and include_inferred and has_transitive_in_scope:
+            if entity_id is None:
+                invalid_trans_ids = unwitnessed_transitive_proposition_ids([sp for sp in staged_props if not sp["excluded_by_hidden"]])
+            else:
+                invalid_trans_ids = _unwitnessed_transitive_ids_for_kb(conn, kb_id=kb_id, excluded_docs=excluded_docs)
+
+        for sp in staged_props:
+            if sp["id"] in invalid_trans_ids:
+                sp["excluded_by_hidden"] = True
+            prop_map.setdefault(sp["key"], []).append({
+                "origin": sp["origin"],
+                "rule_id": sp["rule_id"],
+                "valid_from": sp["valid_from"],
+                "valid_to": sp["valid_to"],
+                "contradiction_group_id": sp["contradiction_group_id"],
+                "excluded_by_hidden": sp["excluded_by_hidden"],
+            })
+
+    out: list[dict[str, Any]] = []
+    has_origin_col = "origin" in rel_cols
+    has_rule_col = "rule_id" in rel_cols
+    has_vf_col = "valid_from" in rel_cols
+    has_vt_col = "valid_to" in rel_cols
+
+    for r in rows:
+        try:
+            props = json.loads(r["props"] or "{}")
+        except (TypeError, ValueError):
+            props = {}
+        if not isinstance(props, dict):
+            props = {}
+        try:
+            sources = json.loads(r["sources"] or "[]")
+        except (TypeError, ValueError):
+            sources = []
+        if not isinstance(sources, list):
+            sources = []
+
+        if excluded_docs and sources:
+            visible_sources = [str(s) for s in sources if str(s) not in excluded_docs]
+            if not visible_sources:
+                continue
+        else:
+            visible_sources = [str(s) for s in sources]
+
+        r_kb_id = int(r["kb_id"]) if "kb_id" in rel_cols and r["kb_id"] is not None else 0
+        r_origin = str(r["origin"] or "asserted") if has_origin_col and r["origin"] else "asserted"
+        r_rule_id = r["rule_id"] if has_rule_col else None
+        raw_vf = r["valid_from"] if (has_vf_col and r["valid_from"] is not None) else (props.get("valid_from") if props.get("valid_from") is not None else props.get("valid_at"))
+        raw_vt = r["valid_to"] if (has_vt_col and r["valid_to"] is not None) else (props.get("valid_to") if props.get("valid_to") is not None else props.get("invalid_at"))
+        r_vf = try_normalize_utc_instant(raw_vf)
+        r_vt = try_normalize_utc_instant(raw_vt)
+
+        p_list = prop_map.get((r_kb_id, str(r["source_id"]), str(r["type"]), str(r["target_id"])))
+        if p_list:
+            matching = [
+                p
+                for p in p_list
+                if not p["excluded_by_hidden"]
+                and (include_inferred or p["origin"] != "rule_inferred")
+                and (norm_as_of is None or _instant_in_bounds(norm_as_of, p["valid_from"], p["valid_to"]))
+            ]
+            if not matching:
+                continue
+            eff_origin, eff_rule_id, eff_vf, eff_vt = dbm._compute_proposition_envelope(matching)
+            cg_id = next((p["contradiction_group_id"] for p in matching if p["contradiction_group_id"]), None)
+        else:
+            if not include_inferred and r_origin == "rule_inferred":
+                continue
+            if norm_as_of is not None and not _instant_in_bounds(norm_as_of, r_vf, r_vt):
+                continue
+            eff_origin = r_origin
+            eff_rule_id = None if eff_origin in ("asserted", "cross_linked") else r_rule_id
+            cg_id = None
+            eff_vf, eff_vt = r_vf, r_vt
+
+        out.append({
+            "id": str(r["id"]),
+            "kb_id": r_kb_id,
+            "type": str(r["type"]),
+            "source_id": str(r["source_id"]),
+            "target_id": str(r["target_id"]),
+            "props": props,
+            "sources": visible_sources,
+            "confidence": float(r["confidence"]) if r["confidence"] is not None else 1.0,
+            "provisional": bool(r["provisional"]),
+            "created_at": float(r["created_at"] or 0.0),
+            "origin": eff_origin,
+            "rule_id": eff_rule_id,
+            "inferred": eff_origin == "rule_inferred",
+            "valid_from": eff_vf,
+            "valid_to": eff_vt,
+            "contradiction_group_id": cg_id,
+        })
+    return out
+
+
+def graph_json(
+    conn: sqlite3.Connection,
+    include_hidden: bool = True,
+    kb_id: int | None = 0,
+    entity_language: str | None = None,
+    *,
+    include_inferred: bool = True,
+    as_of: str | None = None,
+) -> dict:
     """엔티티/관계를 vis.js network 형식(nodes/edges)으로. dangling edge 는 제외.
 
     각 노드에 degree(연결 수)를 실어 UI 가 degree-centrality 임계로 핵심 서브그래프만 표시할 수 있게 한다(전체 N개 렌더 → 큰 그래프의 가시성/스케일 문제 해소). include_hidden=False 면 숨김 문서 전용 엔티티 및 엣지를 제외한다.
@@ -81,8 +365,8 @@ def graph_json(conn: sqlite3.Connection, include_hidden: bool = True, kb_id: int
     entity_language is the entity language of the viewer (ontology.label_language). It selects the label of each node. None gives the stored main label.
     """
     ents = dbm.all_entities(conn, kb_id=kb_id)
-    rels = dbm.all_relations(conn, kb_id=kb_id)
     hidden_doc_ids = _excluded_document_ids(conn, include_hidden=include_hidden, kb_id=kb_id)
+    rels = active_relations(conn, kb_id=kb_id, include_inferred=include_inferred, as_of=as_of, include_hidden=include_hidden, hidden_doc_ids=hidden_doc_ids)
 
     visible_nodes = []
     visible_ent_ids = set()
@@ -115,14 +399,21 @@ def graph_json(conn: sqlite3.Connection, include_hidden: bool = True, kb_id: int
     edges = [
         {
             "id": f"e{i}",
-            "from": r.source_id,
-            "to": r.target_id,
-            "label": r.type,
+            "from": r["source_id"],
+            "to": r["target_id"],
+            "label": r["type"],
             "arrows": "to",
-            "dashes": r.provisional,
+            "dashes": bool(r["provisional"] or r["origin"] == "rule_inferred"),
+            "provisional": bool(r["provisional"]),
+            "origin": r["origin"],
+            "rule_id": r["rule_id"],
+            "inferred": bool(r["inferred"]),
+            "valid_from": r["valid_from"],
+            "valid_to": r["valid_to"],
+            "contradiction_group_id": r["contradiction_group_id"],
         }
         for i, r in enumerate(
-            r for r in rels if r.source_id in visible_ent_ids and r.target_id in visible_ent_ids
+            r for r in rels if r["source_id"] in visible_ent_ids and r["target_id"] in visible_ent_ids
         )
     ]
     deg: Counter = Counter()
@@ -199,6 +490,9 @@ def node_detail(
     kb_id: int | None = None,
     docs_brief: bool = False,
     entity_language: str | None = None,
+    *,
+    include_inferred: bool = True,
+    as_of: str | None = None,
 ) -> dict | None:
     """한 노드의 '쓸 수 있는 지식': 전체 observations + 소스 문서(제목·요약·URL) + 타입 있는 이웃. 패널에 그대로 펼친다. 없으면 None.
 
@@ -206,6 +500,7 @@ def node_detail(
 
     entity_language is the entity language of the viewer. ``name`` is then the label in that language and ``aliases`` has the other names (the stored main label first). The names of the neighbors follow the same rule.
     """
+    norm_as_of = normalize_utc_instant(as_of, field="as_of") if as_of is not None else None
     ent = dbm.get_entity(conn, entity_id, kb_id=kb_id)
     if ent is None:
         return None
@@ -217,9 +512,9 @@ def node_detail(
             return None
 
     neighbors = []
-    for r in dbm.neighbors(conn, entity_id, kb_id=kb_id):
-        out = r.source_id == entity_id
-        other = dbm.get_entity(conn, r.target_id if out else r.source_id, kb_id=kb_id)
+    for r in active_relations(conn, kb_id=kb_id, entity_id=entity_id, include_inferred=include_inferred, as_of=norm_as_of, include_hidden=include_hidden, hidden_doc_ids=hidden_doc_ids):
+        out = r["source_id"] == entity_id
+        other = dbm.get_entity(conn, r["target_id"] if out else r["source_id"], kb_id=kb_id)
         if other:
             if not include_hidden and hidden_doc_ids and other.sources:
                 if not any(s not in hidden_doc_ids for s in other.sources):
@@ -228,10 +523,66 @@ def node_detail(
                 "id": other.id,
                 "name": display_label(other.name, other.aliases, entity_language),
                 "type": other.type,
-                "rel": r.type,
+                "rel": r["type"],
                 "dir": "out" if out else "in",
-                "provisional": r.provisional,
+                "provisional": r["provisional"],
+                "inferred": r["inferred"],
+                "valid_from": r["valid_from"],
+                "valid_to": r["valid_to"],
+                "origin": r["origin"],
+                "rule_id": r["rule_id"],
+                "contradiction_group_id": r["contradiction_group_id"],
             })
+
+    excluded_cache: dict[str, bool] = {entity_id: False}
+
+    def _endpoint_excluded(eid: str | None) -> bool:
+        if not eid or include_hidden or not hidden_doc_ids:
+            return False
+        if eid not in excluded_cache:
+            endpoint_ent = dbm.get_entity(conn, eid, kb_id=kb_id)
+            excluded_cache[eid] = bool(endpoint_ent and endpoint_ent.sources and not any(s not in hidden_doc_ids for s in endpoint_ent.sources))
+        return excluded_cache[eid]
+
+    raw_props = dbm.list_entity_propositions(conn, entity_id, kb_id=kb_id, include_superseded=False, include_inferred=include_inferred, as_of=norm_as_of)
+    invalid_trans_ids: set[str] = set()
+    if not include_hidden and hidden_doc_ids and include_inferred and any(str(p.get("origin") or "") == "rule_inferred" and p.get("rule_id") in ("RULE_TRANSITIVE_2HOP", "RULE_TRANSITIVE_3HOP") for p in raw_props):
+        invalid_trans_ids = _unwitnessed_transitive_ids_for_kb(conn, kb_id=kb_id, excluded_docs=hidden_doc_ids)
+
+    propositions = []
+    for p in raw_props:
+        if str(p["id"]) in invalid_trans_ids:
+            continue
+        if _endpoint_excluded(p.get("subject_entity_id")) or _endpoint_excluded(p.get("object_entity_id")):
+            continue
+        raw_ev = p.get("evidence") or []
+        if not include_hidden and hidden_doc_ids and raw_ev:
+            visible_ev = [ev for ev in raw_ev if ev.get("document_id") not in hidden_doc_ids]
+            if not visible_ev:
+                continue
+        else:
+            visible_ev = raw_ev
+        propositions.append({
+            "id": str(p["id"]),
+            "predicate": str(p["predicate"]),
+            "object_entity_id": p.get("object_entity_id"),
+            "literal_text": p.get("literal_text"),
+            "origin": str(p["origin"]),
+            "rule_id": p.get("rule_id"),
+            "confidence": float(p.get("confidence", 1.0)),
+            "valid_from": p.get("valid_from"),
+            "valid_to": p.get("valid_to"),
+            "evidence": [
+                {
+                    "document_id": ev.get("document_id"),
+                    "quote": ev.get("quote"),
+                    "span_start": ev.get("span_start"),
+                    "span_end": ev.get("span_end"),
+                }
+                for ev in visible_ev
+            ],
+            "contradiction_group_id": p.get("contradiction_group_id"),
+        })
 
     documents = []
     for did in ent.sources:
@@ -272,8 +623,173 @@ def node_detail(
         "observations": ent.observations,
         "provisional": ent.provisional,
         "neighbors": neighbors,
+        "propositions": propositions,
         "documents": documents,
     }
+
+
+def graph_neighbors(
+    conn: sqlite3.Connection,
+    entity_ids: str | list[str],
+    exclude_ids: list[str] | None = None,
+    limit: int = 50,
+    kb_id: int | None = None,
+    *,
+    directed: bool = False,
+    include_inferred: bool = True,
+    as_of: str | None = None,
+    include_hidden: bool = True,
+) -> dict[str, Any]:
+    """Return deduplicated 1-hop neighbors of one or more seed entity IDs sorted by degree descending."""
+    norm_as_of = normalize_utc_instant(as_of, field="as_of") if as_of is not None else None
+    hidden_doc_ids = _excluded_document_ids(conn, include_hidden=include_hidden, kb_id=kb_id)
+    ent_cache: dict[str, Any] = {}
+
+    def _get_ent(eid: str) -> Any:
+        if eid not in ent_cache:
+            ent_cache[eid] = dbm.get_entity(conn, eid, kb_id=kb_id)
+        return ent_cache[eid]
+
+    def _is_excluded_id(eid: str) -> bool:
+        if include_hidden:
+            return False
+        ent = _get_ent(eid)
+        return ent is None or _entity_is_excluded(ent, hidden_doc_ids)
+
+    seeds = [entity_ids] if isinstance(entity_ids, str) else list(entity_ids)
+    seen_ids = set(seeds) | set(exclude_ids or [])
+    found: dict[str, dict[str, Any]] = {}
+    for seed in seeds:
+        if _is_excluded_id(seed):
+            continue
+        for r in active_relations(conn, kb_id=kb_id, entity_id=seed, include_inferred=include_inferred, as_of=norm_as_of, include_hidden=include_hidden, hidden_doc_ids=hidden_doc_ids):
+            out = r["source_id"] == seed
+            if directed and not out:
+                continue
+            other_id = r["target_id"] if out else r["source_id"]
+            if other_id in seen_ids or _is_excluded_id(other_id):
+                continue
+            entry = found.setdefault(other_id, {"id": other_id, "name": None, "type": None, "via": []})
+            entry["via"].append({
+                "from": seed,
+                "rel": r["type"],
+                "dir": "out" if out else "in",
+                "inferred": r["inferred"],
+                "valid_from": r["valid_from"],
+                "valid_to": r["valid_to"],
+            })
+    out_list = []
+    for oid, entry in found.items():
+        other = _get_ent(oid)
+        if other is None or (not include_hidden and _entity_is_excluded(other, hidden_doc_ids)):
+            continue
+        entry["name"] = other.name
+        entry["type"] = other.type
+        oid_rels = active_relations(conn, kb_id=kb_id, entity_id=oid, include_inferred=include_inferred, as_of=norm_as_of, include_hidden=include_hidden, hidden_doc_ids=hidden_doc_ids)
+        if not include_hidden:
+            oid_rels = [r for r in oid_rels if not _is_excluded_id(r["source_id"]) and not _is_excluded_id(r["target_id"])]
+        entry["degree"] = len(oid_rels)
+        out_list.append(entry)
+    out_list.sort(key=lambda x: x["degree"], reverse=True)
+    total = len(out_list)
+    out_list = out_list[:limit]
+    return {"neighbors": out_list, "truncated": total > len(out_list), "omitted": max(0, total - len(out_list))}
+
+
+def graph_path(
+    conn: sqlite3.Connection,
+    from_id: str,
+    to_id: str,
+    max_hops: int = 4,
+    kb_id: int | None = None,
+    *,
+    directed: bool = False,
+    include_inferred: bool = True,
+    as_of: str | None = None,
+    max_path_hops: int = 6,
+    max_visited: int = 2000,
+    include_hidden: bool = True,
+) -> dict[str, Any]:
+    """Find the shortest BFS path between two entities within max_hops (directed or undirected)."""
+    norm_as_of = normalize_utc_instant(as_of, field="as_of") if as_of is not None else None
+    max_hops = max(1, min(max_hops, max_path_hops))
+    hidden_doc_ids = _excluded_document_ids(conn, include_hidden=include_hidden, kb_id=kb_id)
+    ent_cache: dict[str, Any] = {}
+
+    def _get_ent(eid: str) -> Any:
+        if eid not in ent_cache:
+            ent_cache[eid] = dbm.get_entity(conn, eid, kb_id=kb_id)
+        return ent_cache[eid]
+
+    def _is_excluded_id(eid: str) -> bool:
+        if include_hidden:
+            return False
+        ent = _get_ent(eid)
+        return ent is None or _entity_is_excluded(ent, hidden_doc_ids)
+
+    if from_id == to_id:
+        ent = _get_ent(from_id)
+        if ent is None or (not include_hidden and _entity_is_excluded(ent, hidden_doc_ids)):
+            return {"found": False, "path": [], "relations": [], "reason": "from_id not found"}
+        return {"found": True, "path": [{"id": ent.id, "name": ent.name, "type": ent.type}], "relations": []}
+
+    if not include_hidden and (_is_excluded_id(from_id) or _is_excluded_id(to_id)):
+        return {"found": False, "path": [], "relations": [], "hops_tried": max_hops}
+
+    parent: dict[str, tuple[str, str, str, bool, str | None, str | None, str | None]] = {}
+    visited = {from_id}
+    q = deque([from_id])
+    depth = {from_id: 0}
+    visited_count = 0
+    while q:
+        cur = q.popleft()
+        if depth[cur] >= max_hops:
+            continue
+        for r in active_relations(conn, kb_id=kb_id, entity_id=cur, include_inferred=include_inferred, as_of=norm_as_of, include_hidden=include_hidden, hidden_doc_ids=hidden_doc_ids):
+            out = r["source_id"] == cur
+            if directed and not out:
+                continue
+            other_id = r["target_id"] if out else r["source_id"]
+            if other_id in visited or _is_excluded_id(other_id):
+                continue
+            visited.add(other_id)
+            parent[other_id] = (cur, r["type"], "out" if out else "in", bool(r["inferred"]), r["rule_id"], r["valid_from"], r["valid_to"])
+            depth[other_id] = depth[cur] + 1
+            if other_id == to_id:
+                q.clear()
+                break
+            q.append(other_id)
+            visited_count += 1
+            if visited_count > max_visited:
+                return {"found": False, "reason": "search space too large"}
+
+    if to_id not in parent and to_id != from_id:
+        return {"found": False, "hops_tried": max_hops}
+
+    chain = [to_id]
+    rels = []
+    cur = to_id
+    while cur != from_id:
+        prev, rel_type, direction, inferred, rule_id, vf, vt = parent[cur]
+        rels.append({
+            "type": rel_type,
+            "dir": direction,
+            "inferred": inferred,
+            "rule_id": rule_id,
+            "valid_from": vf,
+            "valid_to": vt,
+        })
+        chain.append(prev)
+        cur = prev
+    chain.reverse()
+    rels.reverse()
+    nodes = []
+    for nid in chain:
+        ent = _get_ent(nid)
+        if ent is None:
+            return {"found": False, "reason": "path node vanished"}
+        nodes.append({"id": ent.id, "name": ent.name, "type": ent.type})
+    return {"found": True, "path": nodes, "relations": rels}
 
 
 def document_detail(
@@ -581,11 +1097,15 @@ def synthesis_context(
     compact: bool = False,
     include_hidden: bool = True,
     kb_id: int | None = None,
+    *,
+    include_inferred: bool = True,
+    as_of: str | None = None,
 ) -> tuple[str, list[str]]:
     """선택 노드들의 지식(관찰·연결·출처요약)을 LLM 종합용 컨텍스트 텍스트로 조립.
 
     결정론적(LLM 없음) — 이 텍스트가 summarize_search 의 근거가 된다. (context, names). compact=True (MCP 용): 관찰은 앞 3개로 자르고 출처요약은 생략해 에이전트의 컨텍스트 윈도우를 아낀다(docs/design/MCP_SUPPORT.md 참고).
     """
+    norm_as_of = normalize_utc_instant(as_of, field="as_of") if as_of is not None else None
     blocks: list[str] = []
     names: list[str] = []
     hidden_doc_ids = _excluded_document_ids(conn, include_hidden=include_hidden, kb_id=kb_id)
@@ -604,14 +1124,22 @@ def synthesis_context(
             obs = ent.observations[:3] if compact else ent.observations
             parts.append("관찰: " + " ".join(obs))
         rels = []
-        for r in dbm.neighbors(conn, eid, kb_id=kb_id):
-            out = r.source_id == eid
-            other = dbm.get_entity(conn, r.target_id if out else r.source_id, kb_id=kb_id)
+        for r in active_relations(conn, kb_id=kb_id, entity_id=eid, include_inferred=include_inferred, as_of=norm_as_of, include_hidden=include_hidden, hidden_doc_ids=hidden_doc_ids):
+            out = r["source_id"] == eid
+            other = dbm.get_entity(conn, r["target_id"] if out else r["source_id"], kb_id=kb_id)
             if other:
                 if not include_hidden and hidden_doc_ids and other.sources:
                     if not any(s not in hidden_doc_ids for s in other.sources):
                         continue
-                rels.append(f"{r.type} {'→' if out else '←'} {other.name}")
+                tags: list[str] = []
+                if r["inferred"]:
+                    tags.append("inferred")
+                if r["contradiction_group_id"]:
+                    tags.append("conflict")
+                if r["valid_from"] or r["valid_to"]:
+                    tags.append(f"{r['valid_from'] or '..'}..{r['valid_to'] or '..'}")
+                tag_suffix = f" [{' '.join(tags)}]" if tags else ""
+                rels.append(f"{r['type']}{tag_suffix} {'→' if out else '←'} {other.name}")
         if rels:
             parts.append("연결: " + ", ".join(rels[:12]))
         if not compact:

@@ -20,6 +20,7 @@ from ..ontology.registry import ontology_prompt_block
 from .prompts import (
     _MERGED_DETAIL_MIN_CHARS,
     PROMPT_VERSION,
+    Worldview,
     classify_watch_prompt,
     clean_plain_summary,
     extract_fallback_prompt,
@@ -458,9 +459,10 @@ class GeminiProvider:
         ontology_block: str | None = None,
         *,
         effort: str | None = None,
+        worldview: Worldview = "real",
     ) -> ExtractionResult:
         block = ontology_block or ontology_prompt_block()
-        sys = extract_system_prompt(block)
+        sys = extract_system_prompt(block, worldview=worldview)
         body = _doc_to_prompt(doc)
 
         response_format = {
@@ -592,9 +594,9 @@ class GeminiProvider:
             out.append(self._finalize_embed_vector(emb_obj.values, prompt_fmt=prompt_fmt, dim=dim))
         return out
 
-    def summarize_search(self, query: str, context: str) -> str:
+    def summarize_search(self, query: str, context: str, *, worldview: Worldview = "real") -> str:
         """검색된 컨텍스트만 사용해 질의에 답한다(인용 포함, 환각 억제, 문어체)."""
-        prompt = summarize_search_prompt(query, context)
+        prompt = summarize_search_prompt(query, context, worldview=worldview)
         kwargs: dict[str, Any] = {"model": self._api_model(), "input": prompt, "store": False}
         gen_cfg = self._task_generation_config()
         if gen_cfg is not None:
@@ -766,11 +768,11 @@ class GeminiProvider:
             except Exception:  # noqa: BLE001
                 return {"watch": False, "interval_days": None, "reason": "판정 파싱 실패"}
 
-    def research(self, query: str, context: str) -> dict:
+    def research(self, query: str, context: str, *, worldview: Worldview = "real") -> dict:
         """맥락 고정 웹 조사(google_search grounding) → 한국어 보고서 + 출처.
 
         다의어 위험(사용자 요구): 키워드를 일반 의미가 아니라 **주어진 맥락 안에서의 의미로만** 해석하도록 강제하고, 맥락과 맞는 자료를 못 찾으면 지어내는 대신 INSUFFICIENT 를 선언하게 한다. 판정(judge_gate)은 별도 호출로 이중 방어."""
-        prompt = research_prompt(query, context)
+        prompt = research_prompt(query, context, worldview=worldview)
         interaction = self._call(lambda: self.client.interactions.create(
             model=self._api_model(),
             input=prompt,
@@ -782,11 +784,29 @@ class GeminiProvider:
         sources: list[dict] = _extract_sources(interaction)
         return {"report": report, "sources": sources}
 
-    def judge_gate(self, query: str, context: str, report: str) -> dict:
+    @staticmethod
+    def _coerce_judge_gate_result(raw_text: str, *, worldview: Worldview) -> dict:
+        try:
+            parsed_obj: Any = json.loads(raw_text)
+        except Exception:
+            parsed_obj = None
+        try:
+            judged = ResearchJudgement.model_validate_json(raw_text).model_dump()
+        except Exception:
+            if not isinstance(parsed_obj, dict):
+                raise
+            judged = ResearchJudgement(**parsed_obj).model_dump()
+        if worldview == "fictional":
+            has_explicit_bool = isinstance(parsed_obj, dict) and isinstance(parsed_obj.get("worldview_aligned"), bool)
+            if not has_explicit_bool:
+                judged["worldview_aligned"] = False
+        return judged
+
+    def judge_gate(self, query: str, context: str, report: str, *, worldview: Worldview = "real") -> dict:
         """조사 보고서가 '맥락 내 의미'와 일치하고 품질이 충분한지 별도 판정.
 
         research 호출과 분리된 fresh 호출(자기 채점 편향 완화). 판정 실패 시 0점 (fail-closed) — 불확실하면 그래프에 추가하지 않는다."""
-        prompt = judge_gate_prompt(query, context, report)
+        prompt = judge_gate_prompt(query, context, report, worldview=worldview)
         response_format = {
             "type": "text",
             "mime_type": "application/json",
@@ -802,20 +822,17 @@ class GeminiProvider:
                 store=False,
             ))
             raw_text = _extract_output_text(interaction)
-            return ResearchJudgement.model_validate_json(raw_text).model_dump()
+            return self._coerce_judge_gate_result(raw_text, worldview=worldview)
         except Exception as e:
             if _is_retryable(e) or _is_policy_error(e):
                 raise  # rate limit 은 위로 — 호출측이 오류로 안내(자동복구 루프와 정합)
             try:
-                import json
-
                 if interaction is not None:
                     raw_text = _extract_output_text(interaction)
-                    return ResearchJudgement(**json.loads(raw_text)).model_dump()
+                    return self._coerce_judge_gate_result(raw_text, worldview=worldview)
             except Exception:  # noqa: BLE001
                 pass
-            return {"relevance": 0.0, "quality": 0.0, "same_subject": False,
-                    "interpretation": "", "reason": f"판정 실패: {e}"}
+            return {"relevance": 0.0, "quality": 0.0, "same_subject": False, "worldview_aligned": False, "interpretation": "", "reason": f"판정 실패: {e}"}
 
     def select_followups(self, context: str, candidates: list[dict]) -> list[int]:
         """자동 확장 — 부모 문서 맥락에서 따라갈(파고들) 가치가 있는 링크를 선별."""
@@ -854,9 +871,9 @@ class GeminiProvider:
         n = len(candidates)
         return [i for i in sel.follow if isinstance(i, int) and 0 <= i < n]
 
-    def judge_same_entity(self, mc: MergeCandidate) -> bool:
-        """두 엔티티가 동일한 실세계 대상인지 LLM 으로 판정(borderline 후보에만)."""
-        prompt = judge_same_entity_prompt(mc)
+    def judge_same_entity(self, mc: MergeCandidate, *, worldview: Worldview = "real") -> bool:
+        """두 엔티티가 동일한 대상인지 LLM 으로 판정(borderline 후보에만)."""
+        prompt = judge_same_entity_prompt(mc, worldview=worldview)
         try:
             kwargs: dict[str, Any] = {"model": self._api_model(), "input": prompt, "store": False}
             gen_cfg = self._task_generation_config()
@@ -870,9 +887,9 @@ class GeminiProvider:
                 raise
             return False  # 판정 실패 시 보수적으로 분리(거짓 병합 방지)
 
-    def judge_relationship(self, rc: RelationCandidate) -> RelationJudgement:
+    def judge_relationship(self, rc: RelationCandidate, *, worldview: Worldview = "real") -> RelationJudgement:
         """두 엔티티 간의 유의미한 온톨로지 관계 성립 여부 및 방향/타입을 LLM으로 판정 (Phase 2)."""
-        prompt = judge_relationship_prompt(rc)
+        prompt = judge_relationship_prompt(rc, worldview=worldview)
         response_format = {
             "type": "text",
             "mime_type": "application/json",

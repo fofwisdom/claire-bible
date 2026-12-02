@@ -19,6 +19,9 @@ import time
 from collections.abc import Callable
 from typing import Any
 
+from ..collaboration import worldview as worldview_mod
+from ..collaboration.worldview import AUTHORITY_IDS_MAX, WORLDVIEWS, Worldview, authority_ids
+from ..ontology import tbox
 from ..ontology.base import Entity, normalize_name
 from ..store import alias_correction as alias_store
 from ..store import db as dbm
@@ -235,21 +238,32 @@ def _get_tier_thresholds() -> tuple[float, float, float, float, bool]:
 
 _VERSION_RE = re.compile(r"\b\d+(?:\.\d+)*\b")
 
-GENERIC_ENTITY_TYPES: set[str] = {"Concept", "Note"}
+GENERIC_ENTITY_TYPES: set[str] = {name for name in tbox.generic_class_names() if not tbox.is_abstract_class(name)}
 
 
 def is_type_compatible(type1: str, type2: str, provisional: bool = False) -> bool:
-    """온톨로지 타입 호환성 판정.
+    """TBox 기반 온톨로지 타입 호환성 판정."""
+    return tbox.are_classes_compatible(type1, type2, provisional=provisional)
 
-    1. 동일 타입은 항상 호환.
-    2. provisional 타입은 항상 호환.
-    3. Concept / Note 등 범용(generic) 타입은 모든 도메인 구체 타입과 상호 호환 (LLM 추출 시 범용 타입 부여 빈번).
-    """
-    if type1 == type2 or provisional:
-        return True
-    if type1 in GENERIC_ENTITY_TYPES or type2 in GENERIC_ENTITY_TYPES:
-        return True
-    return False
+
+def _refined_entity_type(cand_type: str, new_type: str | None) -> str | None:
+    if not new_type:
+        return None
+    eff_new = tbox.canonical_class_name(new_type)
+    if eff_new is None:
+        return None
+    eff_cand = tbox.canonical_class_name(cand_type) or cand_type.strip()
+    if eff_new == eff_cand:
+        return None
+    if tbox.is_disjoint_class(eff_cand, eff_new):
+        return None
+    if tbox.is_abstract_class(eff_new):
+        return None
+    if (tbox.is_generic_class(eff_cand) or tbox.is_abstract_class(eff_cand)) and not tbox.is_generic_class(eff_new):
+        return eff_new
+    if tbox.is_subclass_of(eff_new, eff_cand) and not tbox.is_generic_class(eff_new):
+        return eff_new
+    return None
 
 
 def passes_hard_invariants(
@@ -262,6 +276,10 @@ def passes_hard_invariants(
     """Gate 2: 온톨로지 불변식 및 절대 차단 검증. 위반 시 False 반환."""
     n1_norm = normalize_name(new_name)
     n2_norm = normalize_name(cand_name)
+
+    # 0) TBox 배반 클래스(disjoint_with)는 정규화 이름이 일치하거나 provisional=True 여도 절대 자동 병합하지 않는다.
+    if tbox.is_disjoint_class(new_type, cand_type):
+        return False
 
     # 1) 버전/릴리즈 토큰 충돌 검사 (예: vSphere 8.0 vs vSphere 7.0)
     v1 = _VERSION_RE.findall(new_name)
@@ -278,7 +296,7 @@ def passes_hard_invariants(
         if n1_norm != n2_norm:
             return False
 
-    # 3) 정규화 이름이 완전 일치하는 경우: 동일 실세계 엔티티에 대한 추출 타입 편차로 보고 통과
+    # 3) 정규화 이름이 완전 일치하는 경우: 비배반(non-disjoint) 추출 타입 편차는 동일 엔티티로 통과
     if n1_norm == n2_norm:
         return True
 
@@ -337,6 +355,55 @@ def _matches_through_alias(conn: sqlite3.Connection, kb_id: int, norm: str, cand
     return check_collision and collision_other(conn, kb_id, norm, cand.id) is not None
 
 
+def _resolve_worldview_for_kb(conn: sqlite3.Connection, kb_id: int, worldview: Worldview | None) -> Worldview:
+    if worldview is not None:
+        if worldview not in WORLDVIEWS:
+            raise ValueError(f"invalid worldview: {worldview!r}")
+        return worldview
+    try:
+        return worldview_mod.effective_worldview(conn, int(kb_id))
+    except KeyError:
+        return "real"
+
+
+def _normalize_authority_list(values: Any) -> list[str]:
+    if not isinstance(values, list):
+        return []
+    valid: list[str] = []
+    for item in values:
+        if isinstance(item, str):
+            checked = authority_ids([item])
+            if checked:
+                valid.append(checked[0])
+    return sorted(set(valid))[:AUTHORITY_IDS_MAX]
+
+
+def _sanitize_entity_props(existing_props: dict[str, Any] | None, incoming_props: dict[str, Any] | None, *, worldview: Worldview) -> tuple[dict[str, Any], bool]:
+    merged = dict(existing_props or {})
+    changed = False
+    if worldview != "real" and "same_as" in merged:
+        merged.pop("same_as", None)
+        changed = True
+    if incoming_props:
+        for k, v in incoming_props.items():
+            if k == "same_as":
+                if worldview != "real":
+                    continue
+                combined_sa = _normalize_authority_list([*_normalize_authority_list(merged.get("same_as")), *_normalize_authority_list(v)])
+                if combined_sa and combined_sa != merged.get("same_as"):
+                    merged["same_as"] = combined_sa
+                    changed = True
+            elif k == "based_on":
+                combined_bo = _normalize_authority_list([*_normalize_authority_list(merged.get("based_on")), *_normalize_authority_list(v)])
+                if combined_bo and combined_bo != merged.get("based_on"):
+                    merged["based_on"] = combined_bo
+                    changed = True
+            elif merged.get(k) != v:
+                merged[k] = v
+                changed = True
+    return merged, changed
+
+
 def _execute_reversible_merge(
     conn: sqlite3.Connection,
     cand: Entity,
@@ -350,16 +417,26 @@ def _execute_reversible_merge(
     score: float | None = None,
     reason: str = "",
     kb_id: int = 0,
+    props: dict[str, Any] | None = None,
+    worldview: Worldview | None = None,
 ) -> tuple[Entity, ResolutionDecision]:
     """엔티티를 안전하게 병합하고 롤백 페이로드가 포함된 ResolutionDecision을 생성."""
     changed = False
     prev_type: str | None = None
+    eff_wv = _resolve_worldview_for_kb(conn, kb_id, worldview)
 
-    # 범용 타입(Concept/Note)에서 구체 타입으로의 승격/정제
-    if new_type and cand.type in GENERIC_ENTITY_TYPES and new_type not in GENERIC_ENTITY_TYPES:
+    # TBox 계층/범용 타입에서 구체 비추상 하위 타입으로의 승격/정제
+    refined_type = _refined_entity_type(cand.type, new_type)
+    if refined_type is not None:
         prev_type = cand.type
-        cand.type = new_type
+        cand.type = refined_type
         changed = True
+
+    if props is not None or (eff_wv != "real" and "same_as" in (cand.props or {})):
+        merged_props, props_changed = _sanitize_entity_props(cand.props, props, worldview=eff_wv)
+        if props_changed:
+            cand.props = merged_props
+            changed = True
 
     added_aliases: list[str] = []
     # Exclusions come first (Section 9.3); then the admission check (Section 15 rule 2). The extracted name is never a collision.
@@ -445,11 +522,14 @@ def resolve_or_create(
     provider: Any = None,
     target_vec: list[float] | None = None,
     fail_on_target_error: bool = False,
+    props: dict[str, Any] | None = None,
+    worldview: Worldview | None = None,
 ) -> ResolutionResult:
     """기존 엔티티에 머지하거나 신규 생성 (5단계 Multi-Tier Safe Gating 적용). (entity, created?) 반환.
 
     shadow 가 주어지면 후보 루프 진입 시 같은 후보를 Jev 에 동시 질의해 결과를 판정 기록에만 남긴다 (판정 불관여).
     """
+    eff_wv = _resolve_worldview_for_kb(conn, kb_id, worldview)
     norm = normalize_name(name)
     tier_auto, tier_borderline, tier_relational, tier_multihop, adaptive_center = (
         _get_tier_thresholds()
@@ -467,7 +547,7 @@ def resolve_or_create(
             cand_m, dec = _execute_reversible_merge(
                 conn, cand, name, aliases + [name], observations, document_id,
                 new_type=etype, stage="exact_match", score=1.0, reason="Exact normalized name match",
-                kb_id=kb_id,
+                kb_id=kb_id, props=props, worldview=eff_wv,
             )
             if has_shadow_target and eff_provider is not None:
                 sync_entity_space_embeddings(conn, vstore, eff_provider, cand_m, kb_id=kb_id, write_active=True, fail_on_target_error=fail_on_target_error)
@@ -485,7 +565,7 @@ def resolve_or_create(
                 cand_m, dec = _execute_reversible_merge(
                     conn, cand, name, aliases + [name], observations, document_id,
                     new_type=etype, stage="alias_match", score=1.0, reason=f"Matched registered alias '{alias}'",
-                    kb_id=kb_id,
+                    kb_id=kb_id, props=props, worldview=eff_wv,
                 )
                 if has_shadow_target and eff_provider is not None:
                     sync_entity_space_embeddings(conn, vstore, eff_provider, cand_m, kb_id=kb_id, write_active=True, fail_on_target_error=fail_on_target_error)
@@ -509,7 +589,7 @@ def resolve_or_create(
                 cand_m, dec = _execute_reversible_merge(
                     conn, cand, name, aliases + [name], observations, document_id,
                     new_type=etype, stage="acronym_match", score=1.0, reason="Deterministic acronym match",
-                    kb_id=kb_id,
+                    kb_id=kb_id, props=props, worldview=eff_wv,
                 )
                 if has_shadow_target and eff_provider is not None:
                     sync_entity_space_embeddings(conn, vstore, eff_provider, cand_m, kb_id=kb_id, write_active=True, fail_on_target_error=fail_on_target_error)
@@ -616,7 +696,7 @@ def resolve_or_create(
                 conn, cand, name, aliases + [name], observations, document_id,
                 new_type=etype, stage="high_confidence_vector", score=score,
                 reason=f"Vector similarity {score:.4f} >= auto-merge threshold {tier_auto}",
-                kb_id=kb_id,
+                kb_id=kb_id, props=props, worldview=eff_wv,
             )
             if has_shadow_target and eff_provider is not None:
                 sync_entity_space_embeddings(conn, vstore, eff_provider, cand_m, kb_id=kb_id, write_active=True, fail_on_target_error=fail_on_target_error)
@@ -661,7 +741,7 @@ def resolve_or_create(
                         f"Judge confirmed SAME at score {score:.4f}" if from_vector
                         else "Judge confirmed SAME (FTS candidate, no vector score)"
                     ),
-                    kb_id=kb_id,
+                    kb_id=kb_id, props=props, worldview=eff_wv,
                 )
                 if has_shadow_target and eff_provider is not None:
                     sync_entity_space_embeddings(conn, vstore, eff_provider, cand_m, kb_id=kb_id, write_active=True, fail_on_target_error=fail_on_target_error)
@@ -689,10 +769,12 @@ def resolve_or_create(
             create_refused.append({"alias": a, "other_id": other})
         else:
             create_aliases.append(a)
+    create_props, _ = _sanitize_entity_props(None, props, worldview=eff_wv)
     ent = Entity(
         type=etype,
         name=name,
         aliases=create_aliases,
+        props=create_props,
         observations=list(dict.fromkeys(observations)),
         sources=[document_id],
         provisional=provisional,
@@ -725,10 +807,13 @@ def _merge(
     observations: list[str],
     document_id: str,
     kb_id: int = 0,
+    *,
+    props: dict[str, Any] | None = None,
+    worldview: Worldview | None = None,
 ) -> Entity:
     """하위 호환성을 위한 내부 헬퍼 (단일 엔티티 반환)."""
     cand_m, _ = _execute_reversible_merge(
-        conn, cand, cand.name, aliases, observations, document_id, stage="merge", kb_id=kb_id,
+        conn, cand, cand.name, aliases, observations, document_id, stage="merge", kb_id=kb_id, props=props, worldview=worldview,
     )
     return cand_m
 

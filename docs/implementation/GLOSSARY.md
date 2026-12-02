@@ -44,7 +44,7 @@
   - **경계 원칙**: `docmeta`는 외부 미가공 메타데이터(`rawmeta`)가 아니며, 원 저작물의 서지 정보(저자, 발행기관 등)는 `docmeta`에 혼입하지 않고 오직 온톨로지 지식 그래프의 전유물로 환원하여 관리한다.
 
 ### 1.3. 초록 (Summary / `documents.summary`, `ExtractionResult.summary`)
-- **옛 이름**: 2026-11-25 전에는 "요약"이라고 불렀다(소유자 결정). 문서의 이 항목을 "요약"이라고 쓰지 않는다. 검색 답변의 요약(`/search`, AI 지식 요약), 내용 경고의 요약, 화면이나 정책의 요약은 다른 개념이며 "요약"으로 남는다. 영어 이름과 코드 식별자는 `summary`이다. 카탈로그와 프롬프트는 바뀌었고(`extract-v9`), 다른 문서의 본문에는 옛 이름이 남아 있다.
+- **옛 이름**: 2026-11-25 전에는 "요약"이라고 불렀다(소유자 결정). 문서의 이 항목을 "요약"이라고 쓰지 않는다. 검색 답변의 요약(`/search`, AI 지식 요약), 내용 경고의 요약, 화면이나 정책의 요약은 다른 개념이며 "요약"으로 남는다. 영어 이름과 코드 식별자는 `summary`이다. 카탈로그와 프롬프트는 바뀌었고(`extract-v10`, `src/claire/extract/prompts.py::PROMPT_VERSION`), 다른 문서의 본문에는 옛 이름이 남아 있다.
 - **정의**: LLM이 원문의 핵심 명제, 주장, 결론을 간결하게 압축하여 추출한 에그제큐티브 서머리(Executive Summary).
 - **작성 규칙**:
   - **순수 평문(Plain Text)**: AsciiDoc이나 마크다운 서식(`==`, `**`, `[NOTE]`, 표 등)이 일체 배제되어야 한다.
@@ -72,6 +72,7 @@
 - **엔티티 (Entity / `entities` 테이블)**:
   - **정의**: 문서 본문에서 온톨로지 규칙에 따라 추출된 도메인 개념, 인물, 기술, 기관, 법령, 사건 등의 지식 실체.
   - **속성**: 고유 식별자(`id`), 정규화된 이름(`norm_name`), 타입(`type`), 관찰/주장 목록(`observations`), 출처 문서 ID(`sources`), 표준 온톨로지 외 임시 등록 여부(`provisional`).
+  - **정본 명제 투영**: 스키마 v66부터 각 관찰 문장은 `propositions`(`predicate = 'observation'`, `object_entity_id IS NULL`)와 `proposition_evidence`에 출처·구간·근거 span과 함께 저장되며, `entities.observations`는 호환 투영으로 유지된다(§1.16).
 - **노드 (Node / Graph Node)**:
   - **정의**: 엔티티가 지식 그래프(Knowledge Graph)의 위상 공간(Topology) 상에서 시각화된 정점(Vertex).
   - **속성**: 노드 크기, 색상, 좌표, 중심성(Centrality), 사용자 클릭 시 펼쳐지는 지식 패널 인터랙션을 담당.
@@ -84,14 +85,15 @@
 ### 1.6. 관계 (Relation) 및 링크 / 엣지 (Link / Edge)
 - **관계 (Relation / `relations` 테이블)**:
   - **정의**: 두 엔티티 사이의 의미적 연결을 표현하는 유향 온톨로지 술어 명제(예: `A -(depends_on)-> B`).
-  - **속성**: `source_id`, `target_id`, `type`, `confidence`, `provisional`.
+  - **속성**: `source_id`, `target_id`, `type`, `confidence`, `provisional`, `origin`(`asserted`·`rule_inferred`·`cross_linked`), `rule_id`, `valid_from`, `valid_to`, `recorded_at`, `superseded_at`.
+  - **정본 명제 투영**: 다중 출처·시간 구간을 가진 유향 관계는 `propositions`와 `proposition_evidence`가 정본이며, `relations`는 활성 요약 간선 투영을 유지한다(§1.16).
 - **링크 / 엣지 (Link / Edge)**:
-  - **정의**: 지식 그래프 상에서 두 노드를 시각적으로 연결하는 선이자 그래프 네트워크의 간선.
+  - **정의**: 지식 그래프 상에서 두 노드를 시각적으로 연결하는 선이자 그래프 네트워크의 간선. 단언 명제는 실선, 규칙 추론(`rule_inferred`) 또는 임시 관계(`provisional`)는 점선(`dashes`)으로 그린다.
 - **사용 규칙** (소유자 결정 2026-11-23): 엔티티 사이의 서술은 항상 **관계**라고 쓴다(관계 수, 관계순, 관계 없음). **링크**는 그래프 화면의 선에만 쓴다. 이 뜻으로 "연결"은 쓰지 않는다.
 
 ### 1.7. 지식 베이스 (Knowledge Base / `kb_id`)
 - **정의**: 상이한 도메인의 지식이 단일 지식 베이스에 혼합되어 RAG 검색 정밀도가 저하되거나 그래프가 오염되는 것을 방지하기 위한 논리적 완전 격리 단위. 계정마다 하나인 **개인 지식 베이스**와 소유자가 없는 **공유 지식 베이스**가 있다.
-- **구성**: 고유 시퀀스 번호(`seq`), 지식 베이스 식별자(`id`/`kb_id`), 표시 라벨, 설명, 아이콘, 공개 여부, GA4 측정 ID, 계정(`account_id`), 외부 번호(`number`), 지식 유형(`knowledge_type`, 공유 지식 베이스만), 파티셔닝(단일 `data/claire.db` 내 `kb_id` 컬럼 분리).
+- **구성**: 고유 시퀀스 번호(`seq`), 지식 베이스 식별자(`id`/`kb_id`), 표시 라벨, 설명, 아이콘, 공개 여부, GA4 측정 ID, 계정(`account_id`), 외부 번호(`number`), 명시 지식 유형(`knowledge_type`, 공유 지식 베이스만), 실효 지식 유형(`effective_knowledge_type`, `real` 또는 `fictional`), 파티셔닝(단일 `data/claire.db` 내 `kb_id` 컬럼 분리).
 - **옛 이름**: `claire.db` v27 전에는 지식 베이스를 "테마"라고 불렀다. 지식 베이스를 "테마"라고 쓰지 않는다.
 
 ### 1.8. 볼트 (Vault / `vault/`, 영구 제거됨)
@@ -101,10 +103,10 @@
 - **정의**: 같은 주제이고 지식 유형이 같은 지식 베이스의 묶음. 테마 판정이 지식 베이스를 테마에 넣고, 서버 관리자가 조정한다. 지식 유형이 다른 지식 베이스는 한 테마에 들어가지 않는다.
 - **구성**: 외부 번호(`number`), 라벨, 설명, 지식 유형(`knowledge_type`), 상태(`state`), 이 서버의 멤버(`theme_knowledge_bases`), 다른 서버의 멤버(`theme_remote_knowledge_bases`).
 
-### 1.10. 지식 유형 (Knowledge Type / `knowledge_type`)
-- **정의**: 공유 지식 베이스와 테마가 다루는 지식이 현실 세계의 지식인지 지어낸 세계의 지식인지를 나타내는 값. 값은 `real`(**현실**, Real world)과 `fictional`(**허구**, Fiction) 두 가지다. 개인 지식 베이스는 지식 유형이 없고, 테마 판정은 개인 지식 베이스를 `real`로 다룬다.
-- **변경**: 공유 지식 베이스의 중재자와 서버 관리자가 바꾼다. 바꾸면 그 지식 베이스는 지금의 테마에서 빠지고 다음 테마 판정이 새 지식 유형의 테마에 넣는다.
-- **식별자**: 저장소 `knowledge_bases.knowledge_type`, `themes.knowledge_type`; JSON 필드와 질의 매개변수 `knowledge_type`; 카탈로그 키 `kb.knowledge_type.*` (`label`, `real`, `fictional`).
+### 1.10. 지식 유형 (Knowledge Type / `knowledge_type` · `effective_knowledge_type`)
+- **정의**: 지식이 현실 세계의 지식(`real`, **현실**, Real world)인지 지어낸 세계의 지식(`fictional`, **허구**, Fiction)인지를 나타내는 세계관 경계 값이다. 공유 지식 베이스는 명시 `knowledge_type`과 `effective_knowledge_type`을 모두 가지며, 개인 지식 베이스는 `knowledge_type`이 NULL이지만 `effective_knowledge_type`(`src/claire/collaboration/worldview.py::effective_worldview`)을 가진다. 개인 지식 베이스에 허구/혼합 문서(`worldview_hint IN ('fictional', 'mixed')` 또는 `fictional` 테마 매치)가 들어가면 `effective_knowledge_type`은 단조롭게 `real -> fictional`로 승격된다(`recompute_personal_worldview`). 테마 판정은 개인 지식 베이스의 `effective_knowledge_type`을 따른다.
+- **단방향 방화벽 및 관리자 예외**: 공유 지식 베이스의 `real -> fictional` 전환, 포크, 기여, 큐레이션은 허용된다. 반대로 `fictional -> real`(또는 `mixed -> real`) 전환은 시스템 방화벽(`src/claire/collaboration/worldview.py::check_worldview_firewall`)이 차단한다(`403 worldview_firewall_blocked`). 공유 지식 베이스의 `fictional -> real` 예외 전환은 서버 관리자만 단계 인증과 사유(`reason`, 1–500자)를 갖추어 실행한다(`POST /api/admin/kb/{number}/worldview-override` 또는 관리자 `PATCH` `worldview_override=true`, `kb_worldview_overrides` 감사 기록). 바꾸면 그 지식 베이스는 호환되지 않는 테마에서 빠지고 다음 테마 판정이 새 지식 유형의 테마에 넣는다.
+- **식별자**: 저장소 `knowledge_bases.knowledge_type`, `knowledge_bases.effective_knowledge_type`, `themes.knowledge_type`, `documents.worldview_hint`, `kb_worldview_overrides`; JSON 필드와 질의 매개변수 `knowledge_type`, `effective_knowledge_type`; 카탈로그 키 `kb.knowledge_type.*` (`label`, `real`, `fictional`).
 - **쓰지 않는 이름**: "성격", 단독 "유형"·"type"(엔티티 유형, 출처 유형과 겹친다), 값 `real`의 "현실 세계"·"실제", 값 `fictional`의 "창작"·"가상".
 
 ---
@@ -165,6 +167,19 @@
 - **게시 (Post)**: 노트를 보내는 동작. 게시물(Post)은 타임라인 항목의 이름으로 남는다(§1.11). 영어 화면에서 노트를 보내는 동작은 "Post"다.
   - 쓰지 않는 이름: 노트에 "발행".
 
+### 1.15. 선언적 TBox (Declarative TBox)
+- 설계: [`DECLARATIVE_TBOX_AND_RULE_INFERENCE_DESIGN.md`](../design/DECLARATIVE_TBOX_AND_RULE_INFERENCE_DESIGN.md) §2. **상태**: 구현됨 (`src/claire/ontology/tbox.py::TBOX_VERSION` = `"tbox-v1"`).
+- **정의**: 평면 열거형(`EntityType`, `RelationType`)을 확장해 클래스 계층(`ClassDef`: `subClassOf`, `is_abstract`, `is_generic`, `disjoint_with`)과 관계 공리(`RelationDef`: `subPropertyOf`, 다중 `domain_types`·`range_types`, `inverse_of`, `symmetric`, `materialize_symmetry`, `transitive`, `acyclic`, `exclusive_temporal`, `disjoint_with`)를 선언하는 레지스트리(`TBoxRegistry`).
+
+### 1.16. 명제 및 명제 근거 (Proposition & Proposition Evidence)
+- 설계: [`DECLARATIVE_TBOX_AND_RULE_INFERENCE_DESIGN.md`](../design/DECLARATIVE_TBOX_AND_RULE_INFERENCE_DESIGN.md) §4–§5. **상태**: 구현됨 (`SCHEMA_VERSION = 66`, [`SCHEMA_VERSIONING.md`](SCHEMA_VERSIONING.md) v66).
+- **명제 (Proposition / `propositions`)**: 엔티티 관찰(`predicate = 'observation'`, `object_entity_id IS NULL`) 또는 유향 관계(`object_entity_id IS NOT NULL`)의 1급 사실 단위다. `origin`(`asserted`, `rule_inferred`, `cross_linked`), `rule_id`, 정규화 UTC 반열린 시간 유효 구간 `[valid_from, valid_to)`, `superseded_at`, `contradiction_group_id`를 갖는다.
+- **명제 근거 (Proposition Evidence / `proposition_evidence`)**: 각 명제를 뒷받침하는 출처 문서(`document_id`), 추출(`extraction_id`), 인용문(`quote`), 원문 문자 위치(`span_start`, `span_end`)를 기록한다.
+
+### 1.17. 결정론적 규칙 추론 및 모순 탐지 (Rule Inference & Contradiction Detection)
+- 설계: [`DECLARATIVE_TBOX_AND_RULE_INFERENCE_DESIGN.md`](../design/DECLARATIVE_TBOX_AND_RULE_INFERENCE_DESIGN.md) §3. **상태**: 구현됨 (`src/claire/ontology/inference.py`, `src/claire/store/inference.py`).
+- **정의**: LLM 호출 없이(`PRINCIPLES.md` A2, `Invariant T2`) 단일 `kb_id` 경계 안에서(`Invariant T4`, 기반 세계관 상속은 보류) 실행하는 4종 결정론적 규칙이다: `RULE_SYMMETRY`(대칭 구체화), 유한 홉 `RULE_TRANSITIVE`(`RULE_TRANSITIVE_2HOP`, `RULE_TRANSITIVE_3HOP`, 0.85 감쇠), `RULE_ACYCLIC`(순환 차단/탐지, `cites` 제외), `RULE_CONTRADICTION`(비대칭 역관계·서로소 관계·도메인/치역 불일치·배타적 시간 중첩에 `contra_<16hex>` `contradiction_group_id` 부여).
+
 ## 2. 보안, 권한 및 인증 세션 용어 (Security & Auth)
 
 HTTP API 및 시스템 접근 제어에 적용되는 역할과 자격 증명 용어이다.
@@ -173,10 +188,10 @@ HTTP API 및 시스템 접근 제어에 적용되는 역할과 자격 증명 용
 |---|---|---|
 | **소유자** | `owner` | 시스템의 모든 읽기·쓰기·재적재·관리자 설정을 수행할 수 있는 최상위 권한 등급. |
 | **기여자 / 읽기 전용** | `read` | 지식 그래프 탐색, 문서 목록 및 상세 조회만 허용되고 일체의 변경 작업이 차단된 권한 등급. |
-| **익명 접근** | `anonymous` | 인증되지 않은 일반 클라이언트 상태. `CLAIRE_ANONYMOUS_READONLY` 설정에 따라 `read`로 승격되거나 접근이 차단됨. |
+| **익명 접근** | `anonymous` | 인증되지 않은 상태. `knowledge_bases.is_public`과 문서 `hidden` 여부로 공개 읽기가 결정된다(구 `CLAIRE_ANONYMOUS_READONLY`는 v48에서 퇴역). |
 | **스텔스 모드** | Stealth Mode (Fail-Closed) | 비인가자가 보호된 엔드포인트에 접근할 때 401/403 대신 404 Not Found를 반환하여 서비스의 실존 자체를 은폐하는 방어 규약. |
-| **세션 토큰** | Session Token (`cb_session`) | 쿠키 또는 `Authorization: Bearer <token>`으로 전달되는 서명된 HTTP 작업 세션 자격 증명. |
-| **부트스트랩 토큰** | Bootstrap Token | 초기 환경 설정 또는 텔레그램 일회용 링크를 통해 1회성 세션을 발급받기 위한 시드 자격 증명. |
+| **세션 토큰** | Session Token (`claire_session` / `__Host-claire_session`) | Same-Origin 쿠키 또는 `Authorization: Bearer <token>`으로 전달되는 서명된 HTTP 작업 세션 자격 증명(`X-Session` 헤더는 `RC5`에서 제거됨). |
+| **부트스트랩 토큰 (퇴역)** | Bootstrap Token (Retired) | 구 초기 설정·텔레그램 일회용 링크 토큰(`claire auth`, `/?t=` 매직 링크)이며 `RC0`에서 퇴역·제거되었다. |
 | **OAuth 2.1 권한 부여** | Built-in OAuth 2.1 AS (`oauth.py`, `oauth_cimd.py`) | 내장 OAuth 2.1 인가 서버가 PKCE(`S256`), CIMD, DCR, RFC 8707 `resource` 바인딩, Device Flow를 통해 발급하는 `sha256:` 저장 불투명 액세스·리프레시 토큰. 현재 구현 범위는 `API_AND_MCP_GUIDE.md` §2.5에 있다. |
 | **IdP 항목** | IdP entry (`IdpProviderMeta`, `data/auth/idp_providers.json`) | 관리자가 Claire에 설정한 외부 표준 OpenID Connect(`type="oidc"`) 신원 공급자 하나. 항목 ID가 콜백 경로 `/auth/oidc/{id}/callback`에 들어간다. LLM 공급자(`PROVIDERS.md`)와 구별하려고 "공급자"라고만 쓰지 않는다. [ACCOUNTS.md](ACCOUNTS.md) §10. |
 | **외부 신원** | External identity (`account_identities`) | 검증된 ID 토큰의 `(iss, sub)` 쌍. Claire는 IdP의 사람을 이 쌍으로만 식별하고, 이메일로 계정을 합치지 않는다. 외부 신원을 계정에 묶은 기록이 **연결**(link)이고, 계정을 만든 IdP 가입이 만든 연결이 **기원 연결**(`created_account = 1`)이다. |
@@ -212,10 +227,10 @@ HTTP API 및 시스템 접근 제어에 적용되는 역할과 자격 증명 용
 | 의미 연결 | **관계** | Relation | `Relation`, `ExtractedRelation` | `relations` 테이블 |
 | 그래프 간선 | **링크 / 엣지** | Link / Edge | `edge`, `edges` (dict) | GraphView edge element |
 | 도메인 격리 | **지식 베이스** | Knowledge Base | `KnowledgeBaseInfo`, `KnowledgeBaseManager`, `kb_id` | `knowledge_bases` 테이블, `*.kb_id`. v27 전 이름은 "테마"이며 이 뜻으로 "테마"를 쓰지 않는다 |
-| 계정의 지식 베이스 | **개인 지식 베이스** | Personal Knowledge Base | `is_personal` | `knowledge_bases.is_personal = 1`. 지식 유형이 없다 |
-| 공동의 지식 베이스 | **공유 지식 베이스** | Shared Knowledge Base | `is_personal` | `knowledge_bases.is_personal = 0`. 소유자가 없고 항상 공개이며 지식 유형이 있다 |
+| 계정의 지식 베이스 | **개인 지식 베이스** | Personal Knowledge Base | `is_personal`, `effective_knowledge_type` | `knowledge_bases.is_personal = 1`. `knowledge_type`은 NULL이며, 실효 세계관은 `effective_knowledge_type`(`real` 기본, 허구/혼합 신호 시 `fictional`로 단조 승격)으로 관리된다 |
+| 공동의 지식 베이스 | **공유 지식 베이스** | Shared Knowledge Base | `is_personal` | `knowledge_bases.is_personal = 0`. 소유자가 없고 항상 공개이며 지식 유형(`knowledge_type`·`effective_knowledge_type`)이 있다 |
 | 지식 베이스의 묶음 | **테마** | Theme | `store/themes.py`, `collaboration/theme_judgement.py` | `themes`, `theme_knowledge_bases`, `theme_remote_knowledge_bases`. 주제와 지식 유형이 같은 지식 베이스의 묶음 (§1.9) |
-| 현실·허구 구분 | **지식 유형** | Knowledge Type | `knowledge_type` (JSON 필드, 질의 매개변수), 카탈로그 `kb.knowledge_type.*` | `knowledge_bases.knowledge_type`, `themes.knowledge_type`. "성격", 단독 "유형"·"type"은 쓰지 않는다 (§1.10) |
+| 현실·허구 구분 | **지식 유형** | Knowledge Type | `knowledge_type`, `effective_knowledge_type`, 카탈로그 `kb.knowledge_type.*` | `knowledge_bases.knowledge_type`, `knowledge_bases.effective_knowledge_type`, `themes.knowledge_type`. "성격", 단독 "유형"·"type"은 쓰지 않는다 (§1.10) |
 | 지식 유형 값 `real` | **현실** | Real world | `real` | "현실 세계", "실제"는 쓰지 않는다 |
 | 지식 유형 값 `fictional` | **허구** | Fiction | `fictional` | "창작", "가상"은 쓰지 않는다 |
 | 허구 테마에 맞는 개인 문서 | **허구로 보이는 문서** | Fiction-like Document | `fiction_like_documents` | 개인 지식 베이스의 문서 중 문서 매치가 지식 유형 `fictional`인 테마인 것. "창작물"은 쓰지 않는다 |
@@ -230,7 +245,7 @@ HTTP API 및 시스템 접근 제어에 적용되는 역할과 자격 증명 용
 | 자동 방식 | **자동 확장** | Automatic Expansion | `auto_expand`, `expand/automatic.py`, 원천값 `expand:<부모 id>` | LLM이 링크를 선별하고 확장 게이트를 통과한 링크를 독립 문서로 적재한다. 끄면 확장 제안이 남는다 |
 | 버튼 제안 방식 | **확장 제안** | Expansion Proposal | `expand/proposal.py`, 원천값 `expand-proposal` | 자동 확장이 꺼져 있을 때 텔레그램 버튼으로 후보 링크를 제안한다 |
 | 적재 관문 | **확장 게이트** | Expansion Gate | `expand/gate.py`, `judge_gate` | 관련성(0.7)·품질(0.6) 임계. 자동 확장과 맥락 조사가 함께 쓴다 |
-| 대상 조사 | **맥락 조사** | Contextual Research | `retrieval/research.py`, `contextual_research` | 사용자가 고른 대상을 맥락 안의 의미로 웹 조사한다. 링크 확장이 아니다 |
+| 대상 조사 | **맥락 조사** | Contextual Research | `src/claire/retrieval/research.py::contextual_research` | 사용자가 고른 대상을 맥락 안의 의미로 웹 조사한다. 링크 확장이 아니다. `fictional` KB에서는 `judge_gate`의 `worldview_aligned=True`와 명시적 `allow_fictional_web_ingest=True`가 모두 없으면 적재를 보류한다(`held_fictional_web_grounding`) |
 | watch 문서 | **주기 재확인** | Watch | `watch_enabled`, `watch_interval_days`, `refresh_queue` (reason `watch`) | 등록 문서를 주기마다 다시 가져온다. "주기 크롤링", "주기 갱신"은 옛 이름이다 |
 | 유사 문서 정리 | **근사 중복 병합** | Near-Duplicate Merge | `dedup-scan`, `dedup-merge`, `/dedup/*` | 본문 유사도로 찾은 중복 문서를 대표 문서로 합친다. 한 지식 베이스의 문서끼리만 비교한다. 엔티티가 아니라 문서를 합친다. 동일 주제 출처 병합과 다르다 |
 | 같은 주제 자식 문서 | **동일 주제 출처 병합** | Same-Subject Source Merge | `same_subject`, `same_subject_merge`, `same_subject_shadow` | 링크 확장의 자식 문서를 새 문서로 만들지 않고 부모 문서의 추가 출처로 붙인다. 지금은 꺼져 있고, 모드 `shadow`는 판정만 기록한다 ([EXPANSION.md](EXPANSION.md) §3) |
@@ -266,4 +281,10 @@ HTTP API 및 시스템 접근 제어에 적용되는 역할과 자격 증명 용
 | 사람 없이 적용하는 역할 | **자동 교정** | Automatic Correction | 역할 `auto`, 행위자 `engine:auto`, 알림 `alias_correction_auto` | 동작 분류(`remove`, `move`)가 이 역할이고 연속 확인 건수가 유지되는 동안 일괄 점검이 바로 적용한다 |
 | 사람을 기다리는 역할 | **제안** | Proposal | 역할 `propose` | 교정 건이 판정을 기다린다. 초기값이다 |
 | 자동 교정에 필요한 연속 정답 라벨 수 | **연속 확인 건수** | Required Streak | 설정 `alias_correction.required_streak.<분류>` | 그 동작 분류의 최근 N개 라벨(현재 모델)이 모두 정답이어야 한다. 초기값 10, `/admin/graph`에서 1~1,000 |
-| 열린 교정 건을 묻는 실행 | **일괄 점검** | Sweep | `run_sweep`, `alias_correction_sweeps`, `claire alias-correction sweep` | 서버 배치. 콘솔 단추, CLI, 켜져 있을 때 refresh 루프가 시작한다. 적재 중에는 돌지 않는다 |
+| 오픈 교정 건을 묻는 실행 | **일괄 점검** | Sweep | `run_sweep`, `alias_correction_sweeps`, `claire alias-correction sweep` | 서버 배치. 콘솔 단추, CLI, 켜져 있을 때 refresh 루프가 시작한다. 적재 중에는 돌지 않는다 |
+| 클래스·관계 계층과 공리 선언 | **선언적 TBox** | Declarative TBox | `TBoxRegistry`, `ClassDef`, `RelationDef`, `TBOX_VERSION` (`src/claire/ontology/tbox.py`) | flat 열거형을 확장한 16개 클래스 격자와 11개 관계 공리 (§1.15) |
+| 1급 관찰·관계 진술 단위 | **명제** | Proposition | `upsert_proposition`, `PropositionItem` | `propositions` 테이블 (`origin`, `rule_id`, `valid_from`, `valid_to`, `superseded_at`, `contradiction_group_id`) (§1.16) |
+| 명제의 문서·위치 근거 | **명제 근거** | Proposition Evidence | `add_proposition_evidence`, `PropositionEvidenceItem` | `proposition_evidence` 테이블 (`document_id`, `extraction_id`, `quote`, `span_start`, `span_end`) (§1.16) |
+| UTC 반열린 시간 유효 범위 | **시간 유효 구간** | Temporal Validity Interval | `normalize_utc_instant`, `validate_temporal_interval`, `instant_in_interval` (`src/claire/store/temporal.py`) | `[valid_from, valid_to)` 반열린 UTC ISO-8601 구간 (`YYYY-MM-DDTHH:MM:SSZ`) |
+| LLM 없는 결정론적 간선 생성·검증 | **규칙 추론** | Rule Inference | `reconcile_kb`, `materialize_symmetry_for_edge` (`src/claire/store/inference.py`) | `RULE_SYMMETRY`, `RULE_TRANSITIVE_2HOP`/`3HOP`, `RULE_ACYCLIC`, `RULE_CONTRADICTION` (§1.17) |
+| 공존 불가능한 활성 명제 묶음 | **모순 그룹** | Contradiction Group | `ContradictionRecord`, `deterministic_contradiction_group_id` (`src/claire/ontology/inference.py`) | `propositions.contradiction_group_id` (`contra_<16hex>`), `/admin/graph` 표시 |

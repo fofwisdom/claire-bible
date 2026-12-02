@@ -356,7 +356,7 @@ def test_layer2_layer3_gates_reject_invalid_payloads_with_zero_partial_writes(tm
     bad_evidence = [{"start": 0, "end": 10, "quote": "non matching"}, {"quote": "nonexistent sentence"}]
     res_ont = _run_submit(_valid_payload(entities=bad_entities, relations=bad_relations, evidence=bad_evidence))
     codes_ont = {e["code"] for e in res_ont["errors"]}
-    assert {"cross_kb_entity_reference", "hard_invariant_violation", "invalid_proposed_type", "ontology_domain_range_violation", "relation_self_loop", "source_span_mismatch", "source_quote_not_grounded"}.issubset(codes_ont)
+    assert {"cross_kb_entity_reference", "hard_invariant_violation", "invalid_proposed_type", "tbox_domain_violation", "relation_self_loop", "source_span_mismatch", "source_quote_not_grounded"}.issubset(codes_ont)
 
     # Confirm zero partial DB writes occurred across all failed gate runs.
     verify_conn = dbm.connect_existing(world.settings.db_file, readonly=True)

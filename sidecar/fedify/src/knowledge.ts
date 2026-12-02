@@ -12,16 +12,20 @@
 import type { DocumentLoader } from "@fedify/fedify";
 import { preloadedContexts, validatePublicUrl } from "jsr:@fedify/vocab-runtime@^2.4.6";
 import claireContext from "./claire_context_v1.json" with { type: "json" };
+import claireContextV3 from "./claire_context_v3.json" with { type: "json" };
 import { PrivateAddressError } from "./pinned_fetch.ts";
 import type { InternalApi, KbRead, KnowledgeOutboxTask, RemoteRead, ServerReadResult } from "./internal_api.ts";
 import { logWarn } from "./log.ts";
 
 export const CLAIRE_CONTEXT_IRI = "https://w3id.org/claire-bible/ns/v1";
 export const CLAIRE_CONTEXT_V2_IRI = "https://w3id.org/claire-bible/ns/v2";
+export const CLAIRE_CONTEXT_V3_IRI = "https://w3id.org/claire-bible/ns/v3";
 export const CLAIRE_CONTEXT_DOCUMENT: unknown = claireContext;
+export const CLAIRE_CONTEXT_V3_DOCUMENT: unknown = claireContextV3;
 
 // The loaders of Fedify look in this table first. The entry makes the Claire context a local document for each loader of this process.
 (preloadedContexts as Record<string, unknown>)[CLAIRE_CONTEXT_IRI] = CLAIRE_CONTEXT_DOCUMENT;
+(preloadedContexts as Record<string, unknown>)[CLAIRE_CONTEXT_V3_IRI] = CLAIRE_CONTEXT_V3_DOCUMENT;
 
 // The public paths of the collections of shared knowledge, and the name of each one in the internal API.
 export const KNOWLEDGE_COLLECTION_PATHS: ReadonlyMap<string, "kb" | "themes"> = new Map([["/ap/kb", "kb"], ["/ap/themes", "themes"]]);
@@ -79,8 +83,8 @@ export function publicAddressCheck(allowPrivate: boolean): (url: URL) => Promise
 export function isKnowledgeDocument(document: unknown): document is Record<string, unknown> {
   if (typeof document !== "object" || document === null || Array.isArray(document)) return false;
   const context = (document as Record<string, unknown>)["@context"];
-  // Version 2 (DOCUMENT_RENDITIONS_AND_PUBLICATION_DESIGN.md Section 5.5) has each term of version 1: the Delete of a rendition object has it.
-  return Array.isArray(context) && (context.includes(CLAIRE_CONTEXT_IRI) || context.includes(CLAIRE_CONTEXT_V2_IRI));
+  // Version 2 (DOCUMENT_RENDITIONS_AND_PUBLICATION_DESIGN.md Section 5.5) and version 3 (WORLDVIEW_ISOLATION_AND_CONTAMINATION_CONTROL_DESIGN.md Section 4.3) extend version 1.
+  return Array.isArray(context) && (context.includes(CLAIRE_CONTEXT_IRI) || context.includes(CLAIRE_CONTEXT_V2_IRI) || context.includes(CLAIRE_CONTEXT_V3_IRI));
 }
 
 // The JSON object of a request body when it is an activity of the knowledge federation, else null. The object is the parsed body: no key is added, removed, or changed.

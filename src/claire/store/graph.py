@@ -5,12 +5,19 @@ SQLite 백엔드와 연결되어 횡단형 엣지(Edge)의 검증, 생성, 중�
 
 from __future__ import annotations
 
-import json
 import sqlite3
+from collections.abc import Sequence
+from typing import Any
 
 from ..ontology.base import Entity, Relation
-from ..ontology.registry import validate_relation
+from ..ontology.tbox import canonical_relation_name
 from . import db as dbm
+from .inference import (
+    TBoxValidationError,
+    detect_and_tag_contradictions,
+    materialize_symmetry_for_edge,
+    validate_edge_for_commit,
+)
 
 
 class GraphStore:
@@ -30,77 +37,105 @@ class GraphStore:
         props: dict | None = None,
         sources: list[str] | None = None,
         provisional: bool = False,
+        origin: str = "asserted",
+        rule_id: str | None = None,
+        valid_from: str | None = None,
+        valid_to: str | None = None,
+        literal_text: str | None = None,
+        extraction_id: int | None = None,
+        evidence: Sequence[dict[str, Any]] | None = None,
+        materialize_symmetry: bool = True,
+        strict: bool = False,
+        commit: bool = True,
     ) -> Relation | None:
         """두 엔티티 사이에 엣지를 안전하게 추가하거나 갱신한다.
 
         - 자기 자신으로의 루프(source_id == target_id)는 거부한다.
         - 존재하지 않는 엔티티 ID는 거부한다.
-        - 온톨로지 도메인/레인지 제약을 검증한다.
-        - 이미 존재하는 동일 (type, source, target) 엣지는 sources와 confidence를 병합한다.
+        - 온톨로지 도메인/레인지 및 비순환(RULE_ACYCLIC) 제약을 검증한다.
+        - 이미 존재하는 동일 (type, source, target) 엣지는 upsert_relation 으로 병합하며 proposition/evidence, RULE_SYMMETRY, RULE_CONTRADICTION 을 함께 갱신한다.
         """
-        if not source_id or not target_id or source_id == target_id:
+        if not source_id or not target_id:
+            if strict:
+                raise ValueError("source_id and target_id are required")
             return None
 
         src = dbm.get_entity(self.conn, source_id, kb_id=self.kb_id)
         tgt = dbm.get_entity(self.conn, target_id, kb_id=self.kb_id)
         if src is None or tgt is None:
+            if strict:
+                raise ValueError(f"Entity not found for edge {source_id!r} -> {target_id!r} in kb_id={self.kb_id}")
             return None
 
-        vr = validate_relation(rel_type, src.type, tgt.type)
-        if not vr.ok and not provisional:
+        props_dict = dict(props or {})
+        raw_vf = valid_from if valid_from is not None else (props_dict.get("valid_from") if props_dict.get("valid_from") is not None else props_dict.get("valid_at"))
+        raw_vt = valid_to if valid_to is not None else (props_dict.get("valid_to") if props_dict.get("valid_to") is not None else props_dict.get("invalid_at"))
+
+        canon_rtype = canonical_relation_name(rel_type) or rel_type.strip()
+        existing = self.get_edge(source_id, target_id, canon_rtype) or (self.get_edge(source_id, target_id, rel_type) if canon_rtype != rel_type else None)
+        check_cycle = existing is None
+
+        try:
+            ev = validate_edge_for_commit(
+                self.conn,
+                kb_id=self.kb_id,
+                source_id=source_id,
+                target_id=target_id,
+                rel_type=rel_type,
+                source_type=src.type,
+                target_type=tgt.type,
+                provisional=provisional,
+                valid_from=raw_vf,
+                valid_to=raw_vt,
+                check_cycle=check_cycle,
+            )
+        except TBoxValidationError:
+            if strict:
+                raise
             return None
 
-        actual_provisional = vr.provisional or provisional
-
-        # 기존 동일 관계 확인
-        existing = self.get_edge(source_id, target_id, rel_type)
-        if existing is not None:
-            changed = False
-            new_sources = list(existing.sources)
-            if sources:
-                for s in sources:
-                    if s and s not in new_sources:
-                        new_sources.append(s)
-                        changed = True
-            new_conf = max(existing.confidence, confidence)
-            if new_conf != existing.confidence:
-                changed = True
-            merged_props = dict(existing.props)
-            if props:
-                for k, v in props.items():
-                    if merged_props.get(k) != v:
-                        merged_props[k] = v
-                        changed = True
-
-            if changed:
-                existing.sources = new_sources
-                existing.confidence = new_conf
-                existing.props = merged_props
-                self.conn.execute(
-                    "UPDATE relations SET confidence=?, sources=?, props=? WHERE id=? AND kb_id=?",
-                    (
-                        existing.confidence,
-                        json.dumps(existing.sources, ensure_ascii=False),
-                        json.dumps(existing.props, ensure_ascii=False),
-                        existing.id,
-                        self.kb_id,
-                    ),
-                )
-                self.conn.commit()
-            return existing
-
-        # 신규 생성
         rel = Relation(
-            type=rel_type,
+            type=ev.canonical_type,
             source_id=source_id,
             target_id=target_id,
-            props=props or {},
-            sources=sources or [],
+            props=props_dict,
+            sources=list(sources or []),
             confidence=confidence,
-            provisional=actual_provisional,
+            provisional=ev.provisional,
         )
-        dbm.upsert_relation(self.conn, rel, kb_id=self.kb_id)
-        return rel
+        dbm.upsert_relation(
+            self.conn,
+            rel,
+            kb_id=self.kb_id,
+            origin=origin,
+            rule_id=rule_id,
+            valid_from=ev.valid_from,
+            valid_to=ev.valid_to,
+            literal_text=literal_text,
+            extraction_id=extraction_id,
+            evidence=evidence,
+            commit=False,
+        )
+
+        if origin != "rule_inferred" and materialize_symmetry:
+            materialize_symmetry_for_edge(
+                self.conn,
+                kb_id=self.kb_id,
+                source_id=source_id,
+                target_id=target_id,
+                rel_type=ev.canonical_type,
+                confidence=confidence,
+                provisional=ev.provisional,
+                valid_from=ev.valid_from,
+                valid_to=ev.valid_to,
+                sources=sources,
+                commit=False,
+            )
+
+        detect_and_tag_contradictions(self.conn, kb_id=self.kb_id, dry_run=False, commit=False)
+        if commit:
+            self.conn.commit()
+        return self.get_edge(source_id, target_id, ev.canonical_type)
 
     def has_edge(
         self,

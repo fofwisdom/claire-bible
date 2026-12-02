@@ -352,7 +352,7 @@ def test_context_v2_has_each_entry_of_v1_and_the_terms_of_renditions() -> None:
 def test_vocabulary_page_file_has_each_term() -> None:
     page = (STATIC_NS / "index.html").read_text(encoding="utf-8")
     assert page == v.vocabulary_page()
-    for row in (*v.TERMS, *v.TERMS_V2):
+    for row in (*v.TERMS, *v.TERMS_V2, *v.TERMS_V3):
         assert f'id="{v.term_iri(row["term"]).rsplit("#", 1)[1]}"' in page
 
 
@@ -392,3 +392,5 @@ def test_e2e_server_serves_the_context_and_the_vocabulary_page(tmp_path) -> None
         assert page.status_code == 200 and page.headers["content-type"].startswith("text/html") and page.text == vocabulary.vocabulary_page()
         context_v2 = client.get("/ns/v2")
         assert context_v2.status_code == 200 and context_v2.headers["content-type"].startswith("application/ld+json") and context_v2.text == vocabulary.context_json_v2()
+        context_v3 = client.get("/ns/v3")
+        assert context_v3.status_code == 200 and context_v3.headers["content-type"].startswith("application/ld+json") and context_v3.text == vocabulary.context_json_v3()

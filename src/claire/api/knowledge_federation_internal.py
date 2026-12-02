@@ -390,7 +390,7 @@ def knowledge_internal_routes(settings: Any, *, now: Callable[[], float], origin
             conn.close()
         if document is None:
             return _not_found()
-        return _json(KbActorDocument(document={"@context": list(vocabulary.WIRE_CONTEXT), **document}))
+        return _json(KbActorDocument(document=vocabulary.with_context(document)))
 
     def outbox_tasks(request: Request) -> Response:
         limit = _limit(request, default=OUTBOX_TASKS_DEFAULT, maximum=OUTBOX_TASKS_MAX)

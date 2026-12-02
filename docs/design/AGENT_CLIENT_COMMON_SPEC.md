@@ -9,6 +9,8 @@
   - [`AGENT_DRIVEN_EXTRACTION_AND_EMBEDDING_DESIGN.md`](AGENT_DRIVEN_EXTRACTION_AND_EMBEDDING_DESIGN.md) (`AED1`–`AED11`, `AED3-rev`, 4-layer defense in Section 5.4)
   - [`MCP_SUPPORT.md`](MCP_SUPPORT.md) (17-tool `<domain>_<action>` server `"claire"`, Option A global registration)
   - [`PRINCIPLES.md`](../PRINCIPLES.md) (`A1`–`A4`, `B1`–`B4`, `C1`–`C5`, `G1`)
+  - [`WORLDVIEW_ISOLATION_AND_CONTAMINATION_CONTROL_DESIGN.md`](WORLDVIEW_ISOLATION_AND_CONTAMINATION_CONTROL_DESIGN.md) (Phase 1: worldview firewall, `based_on` vs `same_as`, worldview-scoped extraction spec)
+  - [`DECLARATIVE_TBOX_AND_RULE_INFERENCE_DESIGN.md`](DECLARATIVE_TBOX_AND_RULE_INFERENCE_DESIGN.md) (Phase 2: declarative TBox, deterministic rule checks, temporal validity reconciliation)
   - `agent_clients/`, `scripts/build_agent_marketplace.py`, `tests/test_agent_marketplace_build.py`
 
 ---
@@ -69,7 +71,7 @@ Every Claire Bible client plugin exposes the **unified `claire` workflow with th
 
 `claire:query` covers deterministic, zero-LLM read exploration (`kb_list`, `kb_overview`, `entity_search`, `entity_get`, `graph_neighbors`, `graph_path`, `graph_context`, `doc_list`, `doc_get`) enforcing `CT23` (`kb="personal"` or an 18-digit external `kb` ID from `kb_list()`).
 
-When the user asks to contribute personal documents to a shared KB, theme, or federated remote KB, `claire:query` uses `contrib_candidates` and `contrib_submit` (`write` scope required). On harnesses that support `allowed-tools` (`T19`), `contrib_candidates` and `contrib_submit` stay outside `allowed-tools` so contribution always prompts for explicit user confirmation.
+When the user asks to contribute personal documents to a shared KB, theme, or federated remote KB, `claire:query` uses `contrib_candidates` and `contrib_submit` (`write` scope required). On harnesses that support `allowed-tools` (`T19`), `contrib_candidates` and `contrib_submit` stay outside `allowed-tools` so contribution always prompts for explicit user confirmation. *(Phase 1 [`WORLDVIEW_ISOLATION_AND_CONTAMINATION_CONTROL_DESIGN.md`](WORLDVIEW_ISOLATION_AND_CONTAMINATION_CONTROL_DESIGN.md) §3: `contrib_candidates` and `contrib_submit` enforce the unidirectional `real -> fictional` firewall and block `fictional -> real` targets.)*
 
 ---
 
@@ -132,7 +134,7 @@ All first-party and third-party adapters MUST preserve all four defense layers d
    - Authentication uses OAuth 2.1 (`PKCE S256` or headless RFC 8628 `/device`) with `readonly` and step-up `write` scopes.
    - Server middleware confines `extract_*` writes strictly to the caller's personal KB (`kb="personal"` or omitted, rejecting shared KBs with `kb_ingest_by_contribution`).
 4. **Layer 4 — Server Validation and Atomic Commit Gates (`extract_submit`)**:
-   - Server enforces `ClientExtractionPayload` (`extra="forbid"`, `strict=True`), active `claim_token` lease, optimistic `expected_content_hash` check, `evaluate_summary_verdict` summary lint, AsciiDoc lint + `sanitize_rendered_detail` / `render_to_html`, ontology/hard-invariant checks, and atomic commit + Option B embedding.
+   - Server enforces `ClientExtractionPayload` (`extra="forbid"`, `strict=True`), active `claim_token` lease, optimistic `expected_content_hash` check, `evaluate_summary_verdict` summary lint, AsciiDoc lint + `sanitize_rendered_detail` / `render_to_html`, ontology/hard-invariant checks, and atomic commit + Option B embedding. *(Phase 1: enforces `based_on` vs `same_as` on `ClientExtractedEntity` and `ontology.worldview` in `extract_spec`. Phase 2 [`DECLARATIVE_TBOX_AND_RULE_INFERENCE_DESIGN.md`](DECLARATIVE_TBOX_AND_RULE_INFERENCE_DESIGN.md) §4.3: validates TBox axioms, DAG acyclicity, and UTC temporal bounds, mapping `valid_at`/`invalid_at` to `valid_from`/`valid_to`.)*
 
 ---
 

@@ -126,7 +126,18 @@ def compute(conn: sqlite3.Connection, account_id: int, *, now: float | None = No
         kb_id = int(personal[0])
         visible = {str(r[0]) for r in conn.execute("SELECT id FROM documents WHERE kb_id=? AND hidden=0", (kb_id,))}
         contributed = kb_collab.roots_in_fictional_kbs(conn, int(account_id))
-        fiction_like = sorted(d for d in themes_store.fiction_like_documents(conn, kb_id) if d in visible and d not in contributed)
+        doc_cols = {str(r[1]) for r in conn.execute("PRAGMA table_info(documents)").fetchall()}
+        hinted_fictional: set[str] = set()
+        if "worldview_hint" in doc_cols:
+            hinted_fictional = {
+                str(r[0])
+                for r in conn.execute(
+                    "SELECT id FROM documents WHERE kb_id=? AND hidden=0 AND worldview_hint IN ('fictional', 'mixed')",
+                    (kb_id,),
+                ).fetchall()
+            }
+        raw_fiction_like = themes_store.fiction_like_documents(conn, kb_id) | hinted_fictional
+        fiction_like = sorted(d for d in raw_fiction_like if d in visible and d not in contributed)
     share = len(fiction_like) / len(visible) if visible else 0.0
     since = ts - settings["reputation_window_days"] * 24 * 60 * 60
     decisions = [(row["kb_id"], row["approved"]) for row in kb_collab.decisions_of_account(conn, int(account_id), since=since, origins=OWN_ORIGINS, reasons=COUNTED_REASONS)]

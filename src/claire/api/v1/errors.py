@@ -15,6 +15,7 @@ from starlette.responses import JSONResponse, Response
 
 from ...accounts import provider_policy as policy
 from ...core.secret_scrub import scrub_text
+from ...store.temporal import TemporalValidationError
 from ..security import InvalidJSONBody, RequestBodyTooLarge, request_id as get_request_id
 from .schemas import ErrorDetail, ErrorEnvelope
 
@@ -161,6 +162,14 @@ def exception_to_v1_response(request: Request, exc: Exception) -> JSONResponse:
             message=remedy or exc.code,
             details=details,
         )
+    if isinstance(exc, TemporalValidationError):
+        return error_response(
+            request,
+            status_code=422,
+            code="invalid_temporal_interval",
+            message=str(exc),
+            details=exc.to_details(),
+        )
     if isinstance(exc, ValidationError):
         v1_exc = validation_error(exc)
         return error_response(
@@ -211,6 +220,7 @@ def v1_exception_handlers() -> dict[Any, Any]:
         HTTPException: _handle,
         InvalidJSONBody: _handle,
         RequestBodyTooLarge: _handle,
+        TemporalValidationError: _handle,
         ValidationError: _handle,
         policy.ProviderPolicyError: _handle,
     }

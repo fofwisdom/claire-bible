@@ -2,6 +2,7 @@
 
 - **Status**: Implemented (Phase 1 and Phase 2). Design principles only. Implemented: score tiers in entity resolution, entity frame embedding, task types, adaptive centering, rank fusion in search, the cross-document relation judge, and the `re-embed` and `link-relations` commands. Current behavior: [`EXTRACTION.md`](../implementation/EXTRACTION.md) §4.5, §5, and §6. Phase 3 (missing links over two hops) is now an idea: [`MISSING_LINK_DISCOVERY_IDEAS.md`](../ideas/MISSING_LINK_DISCOVERY_IDEAS.md) (owner, 2026-11-20).
 - **Date**: 2026-09-16 · restructured 2026-11-16
+- **Related Amendments**: [`WORLDVIEW_ISOLATION_AND_CONTAMINATION_CONTROL_DESIGN.md`](WORLDVIEW_ISOLATION_AND_CONTAMINATION_CONTROL_DESIGN.md) (Phase 1 `SCHEMA_VERSION = 65`), [`DECLARATIVE_TBOX_AND_RULE_INFERENCE_DESIGN.md`](DECLARATIVE_TBOX_AND_RULE_INFERENCE_DESIGN.md) (Phase 2 `SCHEMA_VERSION = 66`)
 
 ## Goal / problem
 
@@ -16,7 +17,7 @@ The graph must connect knowledge across documents, not only summarize one docume
 5. **Separate task types for documents, queries, and similarity.** Stored entity frames use the document type, search queries use the query type.
 6. **Adaptive centering against hubness.** Subtract the mean vector of the stored vectors and normalize again before cosine similarity. Reason: it removes much of the common background similarity at low cost.
 7. **Rank fusion for hybrid search.** Reciprocal rank fusion joins the FTS rank and the vector rank without weight tuning.
-8. **Cross-document edges come from a relation judge with cost caps.** The judge gives a relation type from the ontology, a direction, a reason, and a confidence. It is conservative, and the ontology domain and range checks still apply. Caps for each entity and for each document, and a check for existing edges, limit the calls. A command does the same for the whole knowledge base.
+8. **Cross-document edges come from a relation judge with cost caps.** The judge gives a relation type from the ontology, a direction, a reason, and a confidence. It is conservative, and the ontology domain and range checks still apply. Caps for each entity and for each document, and a check for existing edges, limit the calls. A command does the same for the whole knowledge base. *(Phase 1 amendment: `judge_relationship_prompt` uses KB worldview and omits `"established real-world facts"` in `fictional` knowledge bases. Phase 2 amendment: declarative TBox axioms and zero-LLM rules cover symmetry, transitivity, acyclicity, and contradictions. Latent-bridge LLM discovery stays in `docs/ideas/MISSING_LINK_DISCOVERY_IDEAS.md`.)*
 9. **The embedding model is a setting, and changing it needs a full re-embed.** Vectors of different models are not comparable.
 
 ## Rejected alternatives

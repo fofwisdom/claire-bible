@@ -14,7 +14,7 @@ import tempfile
 import threading
 import time
 from collections.abc import Callable
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from typing import Any, Literal
 
@@ -131,6 +131,8 @@ class KnowledgeBaseInfo:
     embed_model: str = ""
     active_space_id: str | None = None
     target_space_id: str | None = None
+    effective_knowledge_type: str | None = None
+    worldview_updated_at: float | None = None
 
     @property
     def knowledge_manager(self) -> str:
@@ -272,6 +274,11 @@ def _row_to_theme(row: Any, default_db_path: str) -> KnowledgeBaseInfo:
     tid = int(d.get("id", 0))
     is_def = bool(d.get("is_personal", tid == 0))
     db_p = str(d.get("db_path") or "").strip() or default_db_path
+    kt = d.get("knowledge_type")
+    raw_eff_kt = d.get("effective_knowledge_type")
+    eff_kt = str(raw_eff_kt) if raw_eff_kt in ("real", "fictional") else ("real" if is_def else (str(kt) if kt in ("real", "fictional") else None))
+    raw_wv_ts = d.get("worldview_updated_at")
+    wv_ts = float(raw_wv_ts) if raw_wv_ts is not None else None
     return KnowledgeBaseInfo(
         id=tid,
         seq=int(d.get("seq", tid)),
@@ -290,7 +297,7 @@ def _row_to_theme(row: Any, default_db_path: str) -> KnowledgeBaseInfo:
         # 열이 없는 행은 v15 이전 DB(관리자 것)다. v15 DB의 NULL은 이관 결함이므로 거부한다.
         account_id=_owner_account_id(d, "knowledge_bases table", allow_none=True),
         created_by_account_id=d.get("created_by_account_id"),
-        knowledge_type=d.get("knowledge_type"),
+        knowledge_type=kt,
         join_policy=str(d.get("join_policy") or "approval"),
         state=str(d.get("state") or "active"),
         archived_at=d.get("archived_at"),
@@ -302,6 +309,8 @@ def _row_to_theme(row: Any, default_db_path: str) -> KnowledgeBaseInfo:
         embed_model=str(d.get("embed_model") or "").strip(),
         active_space_id=str(d["active_space_id"]).strip() if d.get("active_space_id") else None,
         target_space_id=str(d["target_space_id"]).strip() if d.get("target_space_id") else None,
+        effective_knowledge_type=eff_kt,
+        worldview_updated_at=wv_ts,
     )
 
 
@@ -547,6 +556,8 @@ class KnowledgeBaseManager:
             "SELECT 1 FROM knowledge_bases WHERE number=?", (number,)
         ).fetchone() is not None:
             number = None
+        eff_kt = theme.effective_knowledge_type or ("real" if theme.is_personal else theme.knowledge_type)
+        wv_ts = theme.worldview_updated_at if theme.worldview_updated_at is not None else (theme.updated_at or time.time())
         conn.execute(
             """
             INSERT OR IGNORE INTO knowledge_bases (
@@ -554,8 +565,9 @@ class KnowledgeBaseManager:
                 is_personal, is_public,
                 fqdn, ga_measurement_id, sorcerer,
                 presentation_enabled, created_at, updated_at, account_id,
-                number, visibility_epoch, embed_provider, embed_model
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                number, visibility_epoch, embed_provider, embed_model,
+                effective_knowledge_type, worldview_updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 theme.id,
@@ -577,6 +589,8 @@ class KnowledgeBaseManager:
                 theme.visibility_epoch,
                 theme.embed_provider or None,
                 theme.embed_model or None,
+                eff_kt,
+                wv_ts,
             ),
         )
 
@@ -601,6 +615,8 @@ class KnowledgeBaseManager:
             created_at=now,
             updated_at=now,
             account_id=dbm.ADMIN_ACCOUNT_ID,
+            effective_knowledge_type="real",
+            worldview_updated_at=now,
         )
 
     def list_kbs(
@@ -807,6 +823,7 @@ class KnowledgeBaseManager:
 
         now = time.time()
         mgr = str(sorcerer or knowledge_manager or "").strip()
+        eff_kt = "real" if is_personal else knowledge_type
         theme = KnowledgeBaseInfo(
             id=seq,
             seq=seq,
@@ -826,6 +843,8 @@ class KnowledgeBaseManager:
             created_by_account_id=None if is_personal else account_id,
             knowledge_type=None if is_personal else knowledge_type,
             seed_entities=seeds,
+            effective_knowledge_type=eff_kt,
+            worldview_updated_at=now,
         )
 
         conn = dbm.connect(db_file)
@@ -840,8 +859,9 @@ class KnowledgeBaseManager:
                         is_personal, is_public,
                         fqdn, ga_measurement_id, sorcerer,
                         presentation_enabled, created_at, updated_at, account_id,
-                        number, visibility_epoch, created_by_account_id, knowledge_type, seed_entities
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        number, visibility_epoch, created_by_account_id, knowledge_type, seed_entities,
+                        effective_knowledge_type, worldview_updated_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         theme.id,
@@ -864,6 +884,8 @@ class KnowledgeBaseManager:
                         theme.created_by_account_id,
                         theme.knowledge_type,
                         json.dumps(list(theme.seed_entities), ensure_ascii=False),
+                        theme.effective_knowledge_type,
+                        theme.worldview_updated_at,
                     ),
                 )
 
@@ -919,10 +941,14 @@ class KnowledgeBaseManager:
         knowledge_type: str | None = None,
         seed_entities: Any = None,
         state: str | None = None,
+        allow_worldview_override: bool = False,
+        actor_account_id: int | None = None,
+        reason: str | None = None,
+        operation: str = "update_kb",
     ) -> KnowledgeBaseInfo:
         """지식 관리자: 테마 레이블, 설명, 아이콘, 공개 여부, GA ID, 지식 관리자 수정 (물리 폴더 경로는 절대 변경되지 않음).
 
-        Settings of a shared knowledge base only (design Section 10.1): ``join_policy`` (``open`` or ``approval``), ``knowledge_type``, ``seed_entities`` (at most 20 names), and ``state`` (``active`` or ``archived``). For a personal knowledge base each of them raises ``ValueError("kb_shared_only")``. A new knowledge type takes the knowledge base out of its themes: a theme has one type (CT18).
+        Settings of a shared knowledge base only (design Section 10.1): ``join_policy`` (``open`` or ``approval``), ``knowledge_type``, ``seed_entities`` (at most 20 names), and ``state`` (``active`` or ``archived``). For a personal knowledge base each of them raises ``ValueError("kb_shared_only")``. A new knowledge type takes the knowledge base out of its themes: a theme has one type (CT18). Transitions from ``fictional`` to ``real`` are blocked by the unidirectional worldview firewall unless ``allow_worldview_override=True`` with ``actor_account_id`` and a valid ``reason``.
 
         ``fqdn``은 폐지됐다(O5). 비어 있지 않으면 ``ValueError``, 빈 값은 아무것도 바꾸지 않는다. 기존 ``knowledge_bases.fqdn`` 열은 ``legacy_hosts``의 원본이므로 지우지 않는다(A3).
         """
@@ -940,69 +966,98 @@ class KnowledgeBaseManager:
             tid = target.id
 
         theme = self._themes[tid]
+        updated = replace(theme)
 
         if label is not None:
             cleaned_label = str(label).strip()
             if not cleaned_label:
                 raise ValueError("테마 레이블은 비어 있을 수 없습니다.")
             # 동일 계정의 다른 테마와 레이블 중복 검사
-            theme.label = cleaned_label
+            updated.label = cleaned_label
 
         if description is not None:
-            theme.description = str(description).strip()
+            updated.description = str(description).strip()
 
         if icon is not None:
-            theme.icon = str(icon).strip() or "📁"
+            updated.icon = str(icon).strip() or "📁"
 
         became_private = False
         if is_public is not None:
             new_public = bool(is_public)
-            if theme.is_shared and not new_public:
+            if updated.is_shared and not new_public:
                 raise ValueError("a shared knowledge base is always public")
-            if new_public != theme.is_public:
+            if new_public != updated.is_public:
                 became_private = not new_public
-                theme.is_public = new_public
+                updated.is_public = new_public
                 # §5.4: 테마가 비공개로 바뀌거나 공개 상태가 바뀌면 visibility_epoch를 올리고 CDN에서 무효화
-                theme.visibility_epoch += 1
-                try:
-                    from .media import trigger_cdn_invalidation
-                    trigger_cdn_invalidation([f"theme_{tid}"])
-                except Exception:
-                    pass
+                updated.visibility_epoch += 1
 
         if ga_measurement_id is not None:
-            theme.ga_measurement_id = validate_ga_measurement_id(ga_measurement_id)
+            updated.ga_measurement_id = validate_ga_measurement_id(ga_measurement_id)
 
         if knowledge_manager is not None and sorcerer is None:
             sorcerer = knowledge_manager
         if sorcerer is not None:
-            theme.sorcerer = str(sorcerer).strip()
+            updated.sorcerer = str(sorcerer).strip()
 
         if presentation_enabled is not None:
-            theme.presentation_enabled = bool(presentation_enabled)
+            updated.presentation_enabled = bool(presentation_enabled)
 
-        theme.updated_at = time.time()
+        updated.updated_at = time.time()
         type_changed = False
+        override_used = False
+        old_effective_raw = theme.effective_knowledge_type
+        old_effective = old_effective_raw or theme.knowledge_type or "real"
+        cleaned_reason: str | None = None
         if any(v is not None for v in (join_policy, knowledge_type, seed_entities, state)):
-            if not theme.is_shared:
+            if not updated.is_shared:
                 raise ValueError("kb_shared_only")
             if join_policy is not None:
                 if join_policy not in JOIN_POLICIES:
                     raise ValueError("join_policy_invalid")
-                theme.join_policy = join_policy
+                updated.join_policy = join_policy
             if knowledge_type is not None:
                 if knowledge_type not in _themes_store.KNOWLEDGE_TYPES:
                     raise ValueError("knowledge_type_invalid")
-                type_changed = knowledge_type != theme.knowledge_type
-                theme.knowledge_type = knowledge_type
+                old_knowledge_type = updated.knowledge_type
+                if knowledge_type != old_effective:
+                    from ..collaboration import worldview
+
+                    worldview.check_worldview_firewall(old_effective, knowledge_type, operation=operation, allow_override=allow_worldview_override)
+                    if old_effective == "fictional" and knowledge_type == "real":
+                        if actor_account_id is None:
+                            raise worldview.WorldviewFirewallError(
+                                "worldview_firewall_admin_only",
+                                status_code=403,
+                                source_worldview=old_effective,
+                                target_worldview=knowledge_type,
+                                operation=operation,
+                                message="admin actor_account_id is required for worldview override",
+                            )
+                        try:
+                            cleaned_reason = worldview.validate_override_reason(reason)
+                        except worldview.WorldviewFirewallError as exc:
+                            raise worldview.WorldviewFirewallError(
+                                exc.code,
+                                status_code=exc.status_code,
+                                source_worldview=old_effective,
+                                target_worldview=knowledge_type,
+                                operation=operation,
+                                message=str(exc),
+                            ) from None
+                        override_used = True
+                    updated.effective_knowledge_type = knowledge_type
+                    updated.worldview_updated_at = updated.updated_at
+                type_changed = (knowledge_type != old_knowledge_type) or (updated.effective_knowledge_type != old_effective_raw)
+                updated.knowledge_type = knowledge_type
             if seed_entities is not None:
-                theme.seed_entities = validate_seed_entities(seed_entities)
+                updated.seed_entities = validate_seed_entities(seed_entities)
             if state is not None:
                 if state not in KB_STATES:
                     raise ValueError("state_invalid")
-                if state != theme.state:
-                    theme.state = state
-                    theme.archived_at = theme.updated_at if state == "archived" else None
+                if state != updated.state:
+                    updated.state = state
+                    updated.archived_at = updated.updated_at if state == "archived" else None
 
         db_file = getattr(self.settings, "db_file", None) or Path("data/claire.db")
         conn = dbm.connect(db_file)
@@ -1021,6 +1076,8 @@ class KnowledgeBaseManager:
                     visibility_epoch = ?,
                     join_policy = ?,
                     knowledge_type = ?,
+                    effective_knowledge_type = ?,
+                    worldview_updated_at = ?,
                     seed_entities = ?,
                     state = ?,
                     archived_at = ?,
@@ -1028,39 +1085,66 @@ class KnowledgeBaseManager:
                 WHERE id = ?
                 """,
                 (
-                    theme.label,
-                    theme.description,
-                    theme.icon,
-                    int(theme.is_public),
-                    theme.fqdn,
-                    theme.ga_measurement_id,
-                    theme.sorcerer,
-                    int(theme.presentation_enabled),
-                    theme.visibility_epoch,
-                    theme.join_policy,
-                    theme.knowledge_type,
-                    json.dumps(list(theme.seed_entities), ensure_ascii=False),
-                    theme.state,
-                    theme.archived_at,
-                    theme.updated_at,
+                    updated.label,
+                    updated.description,
+                    updated.icon,
+                    int(updated.is_public),
+                    updated.fqdn,
+                    updated.ga_measurement_id,
+                    updated.sorcerer,
+                    int(updated.presentation_enabled),
+                    updated.visibility_epoch,
+                    updated.join_policy,
+                    updated.knowledge_type,
+                    updated.effective_knowledge_type,
+                    updated.worldview_updated_at,
+                    json.dumps(list(updated.seed_entities), ensure_ascii=False),
+                    updated.state,
+                    updated.archived_at,
+                    updated.updated_at,
                     tid,
                 ),
             )
             if type_changed:
                 # A theme has one knowledge type: the theme rows of the old type go, and the next judgement run places the knowledge base in themes of the new type.
                 _themes_store.delete_kb_rows(conn, tid)
+            if override_used:
+                from ..collaboration import worldview
+
+                assert actor_account_id is not None and cleaned_reason is not None and updated.knowledge_type is not None
+                worldview.record_worldview_override(
+                    conn,
+                    kb_id=tid,
+                    actor_account_id=actor_account_id,
+                    operation=operation,
+                    from_worldview=old_effective,
+                    to_worldview=updated.knowledge_type,
+                    reason=cleaned_reason,
+                    now=updated.updated_at,
+                )
             if became_private:
                 # Fedify 사이드카 설계 §9.4: 비공개 전환은 발행된 객체마다 Delete 작업을 만든다. visibility_epoch 증가와 같은 트랜잭션이다.
                 from . import federation as federation_store
 
-                federation_store.retract_objects(conn, kb_id=tid, now=theme.updated_at)
+                federation_store.retract_objects(conn, kb_id=tid, now=updated.updated_at)
             conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
         finally:
             conn.close()
 
+        self._themes[tid] = updated
+        if updated.is_public != theme.is_public:
+            try:
+                from .media import trigger_cdn_invalidation
+
+                trigger_cdn_invalidation([f"theme_{tid}"])
+            except Exception:
+                pass
         self._rebuild_fqdn_index()
-        log.info("테마 #%d 메타데이터 수정 완료 (레이블: %s, FQDN: %s)", tid, theme.label, theme.fqdn or "(없음)")
-        return theme
+        log.info("테마 #%d 메타데이터 수정 완료 (레이블: %s, FQDN: %s)", tid, updated.label, updated.fqdn or "(없음)")
+        return updated
 
     def delete_kb(self, kb_id: int | str, *, purge: bool = False) -> KnowledgeBaseInfo:
         """지식 관리자: 테마 삭제 (기본 테마 id 0은 삭제 불가)."""

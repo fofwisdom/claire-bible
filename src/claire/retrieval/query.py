@@ -10,10 +10,14 @@ from __future__ import annotations
 
 import sqlite3
 from dataclasses import dataclass, field
-from typing import Literal
+from typing import Any, Literal
 
+from ..collaboration.worldview import Worldview, effective_worldview
+from ..extract.provider import _accepts_kwarg
 from ..ontology.base import Entity
 from ..store import db as dbm
+from ..store.queries import _entity_is_excluded, _excluded_document_ids, active_relations
+from ..store.temporal import normalize_utc_instant
 from ..store.vectors import VectorStore, is_kb_active_space_eos, resolve_embed_identity
 
 # Reciprocal Rank Fusion 상수.
@@ -34,6 +38,7 @@ class SearchResult:
     hits: list[SearchHit] = field(default_factory=list)
     answer: str | None = None  # LLM 정리(있으면)
     citations: list[str] = field(default_factory=list)
+    worldview: Worldview | None = None
 
     def telegram_text(self) -> str:
         if not self.hits:
@@ -69,16 +74,42 @@ def search(
     mode: SearchMode = "hybrid",
     include_hidden: bool = True,
     kb_id: int | None = None,
+    as_of: str | None = None,
+    include_inferred: bool = True,
 ) -> SearchResult:
     if mode not in {"hybrid", "fts"}:
         raise ValueError(f"unsupported search mode: {mode}")
     if mode == "fts" and summarize:
         raise ValueError("fts search does not support summaries")
+    norm_as_of = normalize_utc_instant(as_of, field="as_of") if as_of is not None else None
 
-    res = SearchResult(query=query)
+    wv: Worldview | None = effective_worldview(conn, int(kb_id)) if kb_id is not None else None
+    res = SearchResult(query=query, worldview=wv)
+
+    hidden_doc_ids = _excluded_document_ids(conn, include_hidden=include_hidden, kb_id=kb_id)
+    ent_cache: dict[str, Entity | None] = {}
+
+    def _get_ent(eid: str) -> Entity | None:
+        if eid not in ent_cache:
+            ent_cache[eid] = dbm.get_entity(conn, eid, kb_id=kb_id)
+        return ent_cache[eid]
+
+    def _is_visible_ent(ent: Entity | None) -> bool:
+        return ent is not None and (include_hidden or not _entity_is_excluded(ent, hidden_doc_ids))
 
     # 1) FTS 후보
-    fts_ids = dbm.fts_search(conn, query, limit=20, kb_id=kb_id)
+    fts_limit = max(20, limit)
+    max_fts_limit = max(20000, limit * 10)
+    fts_ids = dbm.fts_search(conn, query, limit=fts_limit, kb_id=kb_id)
+    if not include_hidden and hidden_doc_ids and limit > 0:
+        while len(fts_ids) >= fts_limit and fts_limit < max_fts_limit:
+            if sum(1 for eid in fts_ids if _is_visible_ent(_get_ent(eid))) >= limit:
+                break
+            next_limit = min(fts_limit * 5, max_fts_limit)
+            if next_limit <= fts_limit:
+                break
+            fts_limit = next_limit
+            fts_ids = dbm.fts_search(conn, query, limit=fts_limit, kb_id=kb_id)
 
     # 2) 벡터 후보 (provider 가 임베딩 가능하고 active space가 EOS 퇴역이 아닐 때만)
     vec_ranked: list[tuple[str, float]] = []
@@ -94,7 +125,7 @@ def search(
                     qvec = provider.embed(query)
                 # 질의 임베딩 모델이 테마 고정 모델과 다르면 벡터 후보 없이 FTS 만 쓴다(§10.4).
                 qmodel = resolve_embed_identity(provider).model or None
-                vec_ranked = vstore.search(qvec, limit=20, kb_id=eff_kb_id, query_model=qmodel)
+                vec_ranked = vstore.search(qvec, limit=20, kb_id=eff_kb_id, query_model=qmodel) or []
             except Exception:  # noqa: BLE001
                 vec_ranked = []
 
@@ -108,14 +139,11 @@ def search(
     if not fused:
         return res
 
-    hidden_doc_ids = set() if include_hidden else dbm.hidden_document_ids(conn, kb_id=kb_id)
     ordered = sorted(fused.items(), key=lambda kv: kv[1], reverse=True)
     for eid, score in ordered:
-        ent = dbm.get_entity(conn, eid, kb_id=kb_id)
-        if ent:
-            if not include_hidden and hidden_doc_ids and ent.sources:
-                if not any(s not in hidden_doc_ids for s in ent.sources):
-                    continue
+        ent = _get_ent(eid)
+        if _is_visible_ent(ent):
+            assert ent is not None
             res.hits.append(SearchHit(entity=ent, score=score, via=via_map.get(eid, [])))
             if len(res.hits) >= limit:
                 break
@@ -127,13 +155,41 @@ def search(
         and res.hits
         and hasattr(provider, "summarize_search")
     ):
-        context = _build_context(conn, res.hits, include_hidden=include_hidden, kb_id=kb_id)
+        context = _build_context(
+            conn,
+            res.hits,
+            include_hidden=include_hidden,
+            kb_id=kb_id,
+            worldview=wv,
+            as_of=norm_as_of,
+            include_inferred=include_inferred,
+        )
         try:
-            answer = provider.summarize_search(query, context)
+            if wv is not None and _accepts_kwarg(provider.summarize_search, "worldview"):
+                summarize_fn: Any = provider.summarize_search
+                answer = summarize_fn(query, context, worldview=wv)
+            else:
+                answer = provider.summarize_search(query, context)
             res.answer = answer
         except Exception:  # noqa: BLE001
             res.answer = None
     return res
+
+
+def _has_observation_propositions(conn: sqlite3.Connection, entity_id: str, kb_id: int | None) -> bool:
+    if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='propositions' LIMIT 1").fetchone() is None:
+        return False
+    if kb_id is not None:
+        row = conn.execute(
+            "SELECT 1 FROM propositions WHERE kb_id = ? AND subject_entity_id = ? AND predicate = 'observation' LIMIT 1",
+            (int(kb_id), entity_id),
+        ).fetchone()
+    else:
+        row = conn.execute(
+            "SELECT 1 FROM propositions WHERE subject_entity_id = ? AND predicate = 'observation' LIMIT 1",
+            (entity_id,),
+        ).fetchone()
+    return row is not None
 
 
 def _build_context(
@@ -142,23 +198,60 @@ def _build_context(
     *,
     include_hidden: bool = True,
     kb_id: int | None = None,
+    worldview: Worldview | None = None,
+    as_of: str | None = None,
+    include_inferred: bool = True,
 ) -> str:
     """검색된 엔티티 + 1홉 이웃을 인용 가능한 텍스트 블록으로."""
+    norm_as_of = normalize_utc_instant(as_of, field="as_of") if as_of is not None else None
     lines = []
-    hidden_doc_ids = set() if include_hidden else dbm.hidden_document_ids(conn, kb_id=kb_id)
+    eff_wv = worldview if worldview is not None else (effective_worldview(conn, int(kb_id)) if kb_id is not None else None)
+    if eff_wv == "fictional":
+        lines.append("[WORLDVIEW: fictional] Treat all entities and relations below strictly within the fictional canon; do not import real-world facts.")
+    hidden_doc_ids = _excluded_document_ids(conn, include_hidden=include_hidden, kb_id=kb_id)
     for h in hits:
         e = h.entity
         lines.append(f"[{e.name}] (type={e.type})")
-        for o in e.observations[:4]:
-            lines.append(f"  - {o}")
+        if _has_observation_propositions(conn, e.id, kb_id):
+            obs_props = []
+            for p in dbm.list_entity_propositions(conn, e.id, kb_id=kb_id, include_superseded=False, include_inferred=include_inferred, as_of=norm_as_of, direction="subject"):
+                if p.get("predicate") != "observation" or not p.get("literal_text"):
+                    continue
+                raw_ev = p.get("evidence") or []
+                if not include_hidden and hidden_doc_ids and raw_ev and not any(ev.get("document_id") not in hidden_doc_ids for ev in raw_ev):
+                    continue
+                obs_props.append(p)
+            for p in obs_props[:4]:
+                tags: list[str] = []
+                if p.get("contradiction_group_id"):
+                    tags.append("[conflict]")
+                if p.get("valid_from") or p.get("valid_to"):
+                    tags.append(f"[{p.get('valid_from') or '..'}..{p.get('valid_to') or '..'}]")
+                suffix = f" {' '.join(tags)}" if tags else ""
+                lines.append(f"  - {p['literal_text']}{suffix}")
+        else:
+            for o in e.observations[:4]:
+                lines.append(f"  - {o}")
         # 1홉 이웃(관계)
-        for r in dbm.neighbors(conn, e.id, kb_id=kb_id)[:6]:
-            other_id = r.target_id if r.source_id == e.id else r.source_id
+        rel_emitted = 0
+        for r in active_relations(conn, kb_id=kb_id, entity_id=e.id, include_inferred=include_inferred, as_of=norm_as_of, include_hidden=include_hidden, hidden_doc_ids=hidden_doc_ids):
+            other_id = r["target_id"] if r["source_id"] == e.id else r["source_id"]
             other = dbm.get_entity(conn, other_id, kb_id=kb_id)
             if other:
                 if not include_hidden and hidden_doc_ids and other.sources:
                     if not any(s not in hidden_doc_ids for s in other.sources):
                         continue
-                arrow = "->" if r.source_id == e.id else "<-"
-                lines.append(f"  rel: {e.name} {arrow}{r.type}{arrow} {other.name}")
+                arrow = "->" if r["source_id"] == e.id else "<-"
+                tags = []
+                if r["inferred"]:
+                    tags.append("[inferred]")
+                if r["contradiction_group_id"]:
+                    tags.append("[conflict]")
+                if r["valid_from"] or r["valid_to"]:
+                    tags.append(f"[{r['valid_from'] or '..'}..{r['valid_to'] or '..'}]")
+                suffix = f" {' '.join(tags)}" if tags else ""
+                lines.append(f"  rel: {e.name} {arrow}{r['type']}{arrow} {other.name}{suffix}")
+                rel_emitted += 1
+                if rel_emitted >= 6:
+                    break
     return "\n".join(lines)

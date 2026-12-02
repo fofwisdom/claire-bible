@@ -130,6 +130,7 @@ APP_ONE_OFF_COMMANDS = {
     "dedup-scan",
     "dedup-merge",
     "recanonicalize",
+    "tbox-reconcile",
     "doc-title",
     "link-relations",
     "entity",
@@ -3955,7 +3956,7 @@ def _app_guard_reason(args: Sequence[str]) -> str | None:
     )
     if command == "dedup-merge" and applies:
         return "destructive maintenance command that deletes documents"
-    if command == "recanonicalize" and applies:
+    if command in {"recanonicalize", "tbox-reconcile"} and applies:
         return "maintenance command that modifies persistent data"
     if command in APP_ONE_OFF_COMMANDS:
         return None

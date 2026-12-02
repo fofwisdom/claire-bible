@@ -206,6 +206,12 @@ test('/moderation/oversight: a knowledge base without an active moderator is fir
       kbs[1].active_moderators = 1;
       return [{ ok: true }];
     }
+    if (path === '/api/admin/kb/102/worldview-override' && method === 'POST') {
+      const kb = kbs.find((k) => k.number === '102');
+      kb.knowledge_type = body.target_worldview;
+      kb.effective_knowledge_type = body.target_worldview;
+      return [{ ok: true, knowledge_base: kb }];
+    }
     return null;
   });
   await page.goto('/moderation/oversight', { waitUntil: 'domcontentloaded' });
@@ -256,19 +262,22 @@ test('/moderation/oversight: a knowledge base without an active moderator is fir
   await expect(rows.nth(2)).toContainText('Fantasy Lore');
   await expectNoRawKeys(page);
 
-  // Correct the knowledge type: the column has the name "지식 유형"; the dialog sends PATCH with "knowledge_type" only when the type changes.
+  // Correct the knowledge type: the column has the name "지식 유형"; for an admin fictional -> real transition, the dialog requires a reason and calls POST /api/admin/kb/102/worldview-override.
   await expect(host.locator('thead th').nth(1)).toHaveText('지식 유형');
   await expect(rows.nth(2).locator('td').nth(1)).toHaveText('허구');
   await rows.nth(2).locator('.claire-menu-trigger').click();
   await rows.nth(2).locator('[data-menu-action="change_type"]').click();
   const typeDlg = page.locator('dialog.claire-dlg[open]');
-  await expect(typeDlg.locator('.claire-note.warn')).toContainText('다음 테마 판정');
+  await expect(typeDlg.locator('.claire-note.warn').first()).toContainText('다음 테마 판정');
   await expect(typeDlg.locator('.claire-dlg-foot .claire-btn.pri')).toBeDisabled();
   await typeDlg.locator('input[name="kb_type_change"][value="real"]').locator('..').click();
+  await expect(typeDlg.locator('#kb-type-override-wrap .claire-note.warn')).toBeVisible();
+  await expect(typeDlg.locator('.claire-dlg-foot .claire-btn.pri')).toBeDisabled();
+  await typeDlg.locator('#kb-type-reason').fill('검증된 역사 자료로 확인됨');
   await expectNoRawKeys(page);
   await typeDlg.locator('.claire-dlg-foot .claire-btn.pri').click();
   await expect(typeDlg).toHaveCount(0);
-  expect(calls.filter((c) => c.method === 'PATCH').map((c) => [c.path, c.body])).toEqual([['/kb/102/', { knowledge_type: 'real' }]]);
+  expect(calls.filter((c) => c.method === 'POST' && c.path === '/api/admin/kb/102/worldview-override').map((c) => c.body)).toEqual([{ target_worldview: 'real', reason: '검증된 역사 자료로 확인됨' }]);
   await expect(rows.nth(2).locator('td').nth(1)).toHaveText('현실');
   expect(unknown).toEqual([]);
   expect(errors).toEqual([]);

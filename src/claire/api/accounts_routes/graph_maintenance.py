@@ -144,7 +144,8 @@ def routes(ctx: AccountsContext) -> list[Route]:
                 # One read of the document IDs and the entity IDs for all rows (not one scan of all entities for each knowledge base).
                 broken = dbm.heal_graph_dry_run_many(conn, [kb.id for kb in kbs] + others)
                 rows = [dict(kb.to_dict(), **view.kb_counts(conn, [kb.id], broken_by_kb=broken)) for kb in kbs]
-                return {"knowledge_bases": rows, "other_personal": dict(view.kb_counts(conn, others, broken_by_kb=broken), knowledge_bases=len(others))}
+                contradictions = view.kb_contradictions(conn, kbs)
+                return {"knowledge_bases": rows, "other_personal": dict(view.kb_counts(conn, others, broken_by_kb=broken), knowledge_bases=len(others)), "contradictions": contradictions}
             finally:
                 conn.close()
 

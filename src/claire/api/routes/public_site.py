@@ -59,6 +59,16 @@ def build_public_site_routes(
             headers={"Access-Control-Allow-Origin": "*", "Cache-Control": "public, max-age=86400"},
         )
 
+    async def ns_context_v3_route(_request: Request) -> Response:
+        """`GET /ns/v3`: JSON-LD context of version 3 (WORLDVIEW_ISOLATION_AND_CONTAMINATION_CONTROL_DESIGN.md Section 4.3): version 2 plus basedOn and relation temporal/fact terms."""
+        from ...federation.knowledge import vocabulary
+
+        return Response(
+            vocabulary.context_json_v3(),
+            media_type=vocabulary.CONTEXT_MEDIA_TYPE,
+            headers={"Access-Control-Allow-Origin": "*", "Cache-Control": "public, max-age=86400"},
+        )
+
     async def ns_vocabulary_route(_request: Request) -> Response:
         """`GET /ns`: vocabulary page with one anchor per term."""
         from ...federation.knowledge import vocabulary
@@ -352,6 +362,7 @@ def build_public_site_routes(
         Route("/ns", ns_vocabulary_route, methods=["GET"]),
         Route("/ns/v1", ns_context_route, methods=["GET"]),
         Route("/ns/v2", ns_context_v2_route, methods=["GET"]),
+        Route("/ns/v3", ns_context_v3_route, methods=["GET"]),
         Route("/sitemap.xml", sitemap_xml_route, methods=["GET"]),
         Route("/favicon.ico", favicon_ico_route, methods=["GET"]),
         Route("/favicon.svg", favicon_svg_route, methods=["GET"]),

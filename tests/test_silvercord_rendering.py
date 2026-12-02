@@ -994,3 +994,34 @@ def test_silvercord_usercontent_origin_frame_urls_and_estimated_height(tmp_path:
             conn.close()
         alice_rem = tc.get(rr["opinions_url"], headers={"Cookie": f"claire_session={alice_session}"}).json()
         assert alice_rem["actions"]["post"] is False and alice_rem["actions"]["remote_object"] is True
+
+
+def test_tier5_silvercord_graph_excludes_hidden_only_edges_between_visible_entities(tmp_path: Path) -> None:
+    s, env = _setup_network_env(tmp_path)
+    conn = dbm.connect_existing(env["db_file"])
+    try:
+        alice_session = accounts_store.create_account_session(conn, account_id=env["alice_id"], scope="owner")
+        conn.execute("INSERT INTO documents (id, kb_id, url, canonical_url, title, source_type, fetched_at, hidden, extraction_status) VALUES ('dv1', 10, 'https://example.com/dv1', 'https://example.com/dv1', 'Vis 1', 'web', 100.0, 0, 'extracted')")
+        conn.execute("INSERT INTO documents (id, kb_id, url, canonical_url, title, source_type, fetched_at, hidden, extraction_status) VALUES ('dv2', 10, 'https://example.com/dv2', 'https://example.com/dv2', 'Vis 2', 'web', 101.0, 0, 'extracted')")
+        conn.execute("INSERT INTO documents (id, kb_id, url, canonical_url, title, source_type, fetched_at, hidden, extraction_status) VALUES ('dh', 10, 'https://example.com/dh', 'https://example.com/dh', 'Hid', 'web', 102.0, 1, 'extracted')")
+        conn.execute("INSERT INTO entities (id, kb_id, type, name, norm_name, sources) VALUES ('e1', 10, 'Tool', 'NodeOne', 'nodeone', '[\"dv1\", \"dh\"]')")
+        conn.execute("INSERT INTO entities (id, kb_id, type, name, norm_name, sources) VALUES ('e2', 10, 'Tool', 'NodeTwo', 'nodetwo', '[\"dv2\", \"dh\"]')")
+        conn.execute("INSERT INTO relations (id, kb_id, type, source_id, target_id, sources, provisional, origin) VALUES ('r-f16-hid', 10, 'uses', 'e1', 'e2', '[\"dh\"]', 0, 'asserted')")
+        tok_dv1 = permalinks.ensure_document(conn, "dv1", 10)
+        conn.commit()
+    finally:
+        conn.close()
+
+    tc = TestClient(create_app(s), base_url=s.public_url, follow_redirects=False)
+    anon_resp = tc.get(f"/silvercord/{tok_dv1}/graph")
+    assert anon_resp.status_code == 200
+    anon_data = anon_resp.json()
+    assert [n["id"] for n in anon_data["ring1"]] == ["e1"]
+    assert anon_data["ring2"] == []
+    assert anon_data["edges"] == []
+
+    member_resp = tc.get(f"/silvercord/{tok_dv1}/graph", headers={"Cookie": f"claire_session={alice_session}"})
+    assert member_resp.status_code == 200
+    member_data = member_resp.json()
+    assert [n["id"] for n in member_data["ring2"]] == ["e2"]
+    assert member_data["edges"] == [{"from": "e1", "to": "e2", "rel": "uses", "provisional": False}]

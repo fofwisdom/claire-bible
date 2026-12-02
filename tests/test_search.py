@@ -97,7 +97,7 @@ def test_search_summarize_uses_provider_when_available():
     dbm.upsert_entity(conn, e)
 
     class P(MockProvider):
-        def summarize_search(self, query, context):
+        def summarize_search(self, query, context, **kwargs):
             return f"SUMMARY of {query}; ctx_has_claude={'Claude Code' in context}"
 
     res = search(conn, vstore, P(), "claude", summarize=True)

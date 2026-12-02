@@ -293,11 +293,12 @@ def _resolve_exportable_data_bundle_kb(ctx: AccountsContext, principal: Principa
         return None, 404, "theme_not_found"
     if _is_admin(principal):
         return theme, 200, ""
+    assert principal.account_id is not None
+    account_id = int(principal.account_id)
     if theme.is_personal:
-        return (theme, 200, "") if int(getattr(theme, "account_id", -1)) == int(principal.account_id) else (None, 404, "theme_not_found")
+        return (theme, 200, "") if int(getattr(theme, "account_id", -1)) == account_id else (None, 404, "theme_not_found")
     if theme.is_shared:
-        assert principal.account_id is not None
-        if theme.id in _moderated_shared_kb_ids(ctx, int(principal.account_id)):
+        if theme.id in _moderated_shared_kb_ids(ctx, account_id):
             return theme, 200, ""
         return None, 403, "kb_capability_required"
     return None, 404, "theme_not_found"
@@ -529,11 +530,12 @@ def routes(ctx: AccountsContext) -> list[Route]:
         s = _settings(ctx)
         admin = _is_admin(principal)
         assert principal.account_id is not None
+        account_id = int(principal.account_id)
         if admin:
             items = await asyncio.to_thread(lambda: list_all_graph_bundles(s.data_dir, public_url=str(s.public_url or "")))
         else:
-            items = await asyncio.to_thread(lambda: list_account_graph_bundles(s.data_dir, principal.account_id, public_url=str(s.public_url or "")))
-        groups = await asyncio.to_thread(_exportable_data_bundle_kbs, ctx, principal.account_id, admin_viewer=admin)
+            items = await asyncio.to_thread(lambda: list_account_graph_bundles(s.data_dir, account_id, public_url=str(s.public_url or "")))
+        groups = await asyncio.to_thread(_exportable_data_bundle_kbs, ctx, account_id, admin_viewer=admin)
         listed: list[Any] = []
         listed_ids: set[int] = set()
         for group_key in ("personal", "shared", "other_personal"):
@@ -627,7 +629,9 @@ def routes(ctx: AccountsContext) -> list[Route]:
         if _is_admin(principal):
             ok = await asyncio.to_thread(delete_graph_bundle, _settings(ctx).data_dir, bundle_id)
         else:
-            ok = await asyncio.to_thread(delete_account_graph_bundle, _settings(ctx).data_dir, principal.account_id, bundle_id)
+            assert principal.account_id is not None
+            account_id = int(principal.account_id)
+            ok = await asyncio.to_thread(delete_account_graph_bundle, _settings(ctx).data_dir, account_id, bundle_id)
         if not ok:
             return json_error(404, "bundle_not_found")
         return JSONResponse({"ok": True})

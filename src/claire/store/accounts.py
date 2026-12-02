@@ -192,12 +192,20 @@ def create_member_account(conn: sqlite3.Connection, *, username: str, display_na
         ids.insert_with_timestamp_id(conn, table="accounts", column="public_id", salt=salt, insert=_insert_account, now_ms=lambda: now_ms_val)
         account_id = account_holder["id"]
         kb_id = int(conn.execute("SELECT COALESCE(MAX(id), 0) + 1 FROM knowledge_bases").fetchone()[0])
+        kb_cols = dbm._column_names(conn, "knowledge_bases")
+        has_worldview_cols = {"effective_knowledge_type", "worldview_updated_at"} <= kb_cols
 
         def _insert_kb(candidate_number: int) -> None:
-            conn.execute(
-                "INSERT INTO knowledge_bases (id, seq, number, label, account_id, is_personal, is_public, created_at, updated_at, db_path) VALUES (?, ?, ?, 'General', ?, 1, 0, ?, ?, ?)",
-                (kb_id, kb_id, candidate_number, account_id, now_ts, now_ts, str(db_path)),
-            )
+            if has_worldview_cols:
+                conn.execute(
+                    "INSERT INTO knowledge_bases (id, seq, number, label, account_id, is_personal, is_public, effective_knowledge_type, worldview_updated_at, created_at, updated_at, db_path) VALUES (?, ?, ?, 'General', ?, 1, 0, 'real', ?, ?, ?, ?)",
+                    (kb_id, kb_id, candidate_number, account_id, now_ts, now_ts, now_ts, str(db_path)),
+                )
+            else:
+                conn.execute(
+                    "INSERT INTO knowledge_bases (id, seq, number, label, account_id, is_personal, is_public, created_at, updated_at, db_path) VALUES (?, ?, ?, 'General', ?, 1, 0, ?, ?, ?)",
+                    (kb_id, kb_id, candidate_number, account_id, now_ts, now_ts, str(db_path)),
+                )
 
         ids.insert_with_timestamp_id(conn, table="knowledge_bases", column="number", salt=salt, insert=_insert_kb, now_ms=lambda: now_ms_val + 1, is_taken=lambda n: themes_store.number_is_theme_number(conn, n))
         conn.commit()

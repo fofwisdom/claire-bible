@@ -737,7 +737,7 @@ def test_e2e_ingest_sweep_and_correction_of_a_version_alias(conn: sqlite3.Connec
         def __init__(self, ents: list[dict]) -> None:
             self._ents = ents
 
-        def extract(self, doc, ontology_block=None):
+        def extract(self, doc, ontology_block=None, **kwargs):
             # The raw response is the source of Provenance (the evidence of the sweep).
             return ExtractionResult(summary="s", entities=[ExtractedEntity(**e) for e in self._ents], relations=[], raw_response=json.dumps({"entities": self._ents}))
 

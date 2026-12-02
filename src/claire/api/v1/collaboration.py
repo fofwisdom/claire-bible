@@ -258,6 +258,8 @@ def _contribution_v1_error(exc: contributions.ContributionError, *, kb: Knowledg
             "document_id": str(exc.extra["document"]),
             "url": f"{origin}{kb_base_path(kb.number)}?doc={exc.extra['document']}",
         }
+    elif any(k in exc.extra for k in ("source_worldview", "target_worldview", "operation")):
+        details = {k: exc.extra[k] for k in ("source_worldview", "target_worldview", "operation") if k in exc.extra}
     return V1Error(exc.status, exc.code, exc.code, details=details)
 
 

@@ -4,20 +4,24 @@ from __future__ import annotations
 
 import asyncio
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 from starlette.datastructures import UploadFile
 from starlette.requests import Request
 from starlette.responses import JSONResponse
 
+from ...collaboration import worldview as worldview_mod
 from ...ingest import client_extraction as ce
 from ...store import db as dbm
 from ._context import (
     V1Context,
+    enforce_v1_auth_policy,
     kb_number_str,
     read_optional_v1_json_dict,
     read_v1_json_dict,
     reject_foreign_kb_input,
+    reject_retired_params,
+    resolve_kb,
     resolve_personal_kb_context,
 )
 from .errors import V1Error, v1_endpoint
@@ -74,8 +78,43 @@ def build_extraction_handlers(ctx: V1Context) -> dict[str, Any]:
 
     @v1_endpoint
     async def get_extraction_spec(request: Request) -> JSONResponse:
-        del request
-        spec = ce.get_extraction_spec()
+        enforce_v1_auth_policy(request)
+        reject_retired_params(request)
+        has_kb = "kb" in request.query_params
+        has_wv = "worldview" in request.query_params
+        raw_kb = request.query_params.get("kb")
+        raw_wv = request.query_params.get("worldview")
+        if has_wv and raw_wv not in worldview_mod.WORLDVIEWS:
+            try:
+                ce.get_extraction_spec(cast(Any, raw_wv))
+            except ce.ClientExtractionError as exc:
+                raise _extraction_v1_error(exc) from exc
+        if has_kb:
+            kb = resolve_kb(ctx, request, capability="read", kb_param=raw_kb or "")
+
+            def _read_kb_wv() -> worldview_mod.Worldview:
+                if ctx.settings.db_file.is_file():
+                    conn = dbm.connect_existing(ctx.settings.db_file, readonly=True)
+                    try:
+                        return worldview_mod.effective_worldview(conn, kb.id)
+                    except (KeyError, ValueError):
+                        pass
+                    finally:
+                        conn.close()
+                if kb.effective_knowledge_type == "fictional" or (kb.effective_knowledge_type is None and kb.knowledge_type == "fictional"):
+                    return "fictional"
+                return "real"
+
+            kb_wv = await asyncio.to_thread(_read_kb_wv)
+            if has_wv and raw_wv != kb_wv:
+                raise V1Error(400, "worldview_mismatch", f"Requested worldview {raw_wv!r} does not match knowledge base worldview {kb_wv!r}")
+            target_worldview: worldview_mod.Worldview = kb_wv
+        else:
+            target_worldview = raw_wv if (has_wv and raw_wv in worldview_mod.WORLDVIEWS) else "real"  # type: ignore[assignment]
+        try:
+            spec = ce.get_extraction_spec(target_worldview)
+        except ce.ClientExtractionError as exc:
+            raise _extraction_v1_error(exc) from exc
         payload = ExtractionSpecResponse.model_validate(spec)
         return JSONResponse(payload.model_dump())
 

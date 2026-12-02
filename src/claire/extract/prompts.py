@@ -5,11 +5,21 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal
 
 if TYPE_CHECKING:
     from ..ontology.base import Document
     from .provider import MergeCandidate, RelationCandidate
+
+Worldview = Literal["real", "fictional"]
+_WORLDVIEWS: tuple[Worldview, ...] = ("real", "fictional")
+
+
+def _validate_worldview(worldview: str) -> Worldview:
+    if worldview not in _WORLDVIEWS:
+        raise ValueError(f"invalid worldview: {worldview!r}")
+    return worldview  # type: ignore[return-value]
+
 
 # 추출 프롬프트 버전. _SYS 또는 핵심 추출 지침을 바꾸면 올린다.
 # v4: summary/observations/key_claims 및 주요 서술 출력에 문어체(서술체: ~한다/~이다/~함) 적용.
@@ -18,7 +28,8 @@ if TYPE_CHECKING:
 # v7: 복합 문서의 자막·Presentation 구성요소별 최소 예산 보장.
 # v8: executive summary 지침 강화 (단순 서문/도입부 요약 및 메타 소개문 금지, 본문 전체 핵심 실체·결론 압축).
 # v9: summary의 한국어 이름을 초록으로 바꿈 (owner, 2026-11-25).
-PROMPT_VERSION = "extract-v9"
+# v10: worldview-parameterized extraction, judge, and research prompts (Phase 1 worldview isolation).
+PROMPT_VERSION = "extract-v10"
 # 프레젠테이션 저작 프롬프트 버전
 PRESENTATION_PROMPT_VERSION = "pres-v2"
 
@@ -58,6 +69,38 @@ Rules:
   Use the relation types provided; only set `proposed_type` if none fits.
 - Do NOT invent facts not supported by the document.
 - STRICT PROPORTIONALITY & NO HALLUCINATION: Do NOT invent facts, methods, metrics, or claims not directly supported by the document. If the document is brief or lacks detail, keep your summary, key claims, and entity extraction strictly proportional to what is genuinely stated; NEVER extrapolate speculative architectures, unmentioned results, or fabricated facts.
+"""
+
+_SYS_FICTIONAL = """You extract a knowledge-graph fragment from a single source document for a
+fictional or narrative knowledge base (stories, games, literature, lore, and worldbuilding).
+
+{ontology}
+
+Rules:
+- LANGUAGE & STYLE: write `summary`, every `observations` item, and `key_claims` in Korean
+  (한국어) using formal/declarative written style (문어체 / 서술체: e.g. '~한다', '~이다', '~함' without conversational honorifics like '~합니다', '~해요'), REGARDLESS of the source document's language. Keep proper nouns, character/work/faction/place names, and canon terms in their original form — do NOT transliterate (e.g. original localized or canonical names stay as-is). Entity `name` and `aliases` stay in their canonical original form (usually the original language).
+- summary: 1-3 factual sentences in Korean written style (문어체: ~한다/~이다) providing a comprehensive executive summary (초록) in pure plain text ONLY (평문).
+  * Scope: You MUST summarize the entire document across its core narrative/lore subject, specific events/mechanisms/settings, and key outcomes/conclusions.
+  * NO Preface/Prologue: NEVER write an introductory preface (서문/머리말), teaser, or outline of what the document will discuss. Do NOT merely summarize the opening paragraphs, motivation, or background.
+  * NO Meta-phrasing: NEVER use introductory meta-phrases such as '이 글은/본 문서는 ~를 다룬다', '~에 대해 소개한다', '~의 배경을 살펴본다', or '~를 설명한다'. Write direct, substantive statements of what occurs, how the setting works, and what is established in the work.
+  * Plain text ONLY: Do NOT use any AsciiDoc or Markdown markup syntax (e.g. NEVER use headers like '= Title' or '== Section', block markers like '[NOTE]', tables '|===', links 'link:...', lists, bold/italic, or quote formatting).
+- entities: the key things this document is ABOUT (characters, people, factions, organizations, locations, items, artifacts, events, works, concepts...). Do NOT force narrative, game, or literary entities into software or tool types when a person, organization, work, or concept type fits better.
+  * Cross-lingual & Canonical Aliases: For proper nouns (characters, persons, organizations, factions, artifacts, concepts) in translated or localized documents (e.g., Korean text of a foreign or multilingual work), populate `aliases` with the standard English/original name, transliteration variants, and canonical full/short names when known from the text or fictional canon (e.g., extracting `name="마커스"` with `aliases=["Marcus"]`, `name="울리히"` with `aliases=["Ulrich"]`, `name="이니그마"` with `aliases=["Enigma"]`, `name="메디슨 포켓"` with `aliases=["Medicine Pocket"]`, `name="라플라스"` with `aliases=["Laplace", "Laplace Scientific Computing Center", "라플라스 연구 센터"]`).
+- FICTIONAL CANON GROUNDING: Extract ONLY statements, traits, and relationships grounded directly in the source document or the fictional work's canon. NEVER backfill biographies, historical facts, or attributes from external real-world memory (for example, if a fictional character shares a name with or is modeled on a real historical figure, extract only what the fictional context states).
+- TABLES & DATA MATRICES: When the document contains tables, stat blocks, or comparison matrices,
+  you MUST NOT omit or ignore the data inside tables. Extract entities (characters, items, stats,
+  factions, locations, events, attributes) and their relationships directly from table rows and columns.
+  Ensure accurate attribute/observation capture for each entity mentioned in tables.
+- Do NOT create an entity for the publishing platform, source wiki host, news aggregator, or
+  forum that merely HOSTS or links to this content (e.g. Fandom, Namuwiki, Reddit,
+  a Discourse forum, a personal blog). Include such a site ONLY if the
+  document is genuinely ABOUT that platform itself.
+- For each entity pick the single best `type` from the list. If truly none fits,
+  leave type as your best guess AND set `proposed_type` to a snake_case suggestion.
+- relations: typed edges between entities you listed (reference them by exact `name`).
+  Use the relation types provided; only set `proposed_type` if none fits.
+- Do NOT invent facts not supported by the document or fictional canon.
+- STRICT PROPORTIONALITY & NO HALLUCINATION: Do NOT invent facts, lore, metrics, or claims not directly supported by the document. If the document is brief or lacks detail, keep your summary, key claims, and entity extraction strictly proportional to what is genuinely stated; NEVER extrapolate unmentioned lore, real-world history, or fabricated facts.
 """
 
 
@@ -466,9 +509,11 @@ def _slice_component_content(
     return "\n\n".join(part.strip() for part in output if part.strip())
 
 
-def extract_system_prompt(ontology_block: str) -> str:
+def extract_system_prompt(ontology_block: str, *, worldview: Worldview = "real") -> str:
     """구조화 추출을 위한 시스템 프롬프트 반환."""
-    return _SYS.format(ontology=ontology_block)
+    wv = _validate_worldview(worldview)
+    template = _SYS_FICTIONAL if wv == "fictional" else _SYS
+    return template.format(ontology=ontology_block)
 
 
 def doc_to_prompt(doc: Document, *, full_content: bool = False) -> str:
@@ -534,11 +579,19 @@ def summarize_document_prompt(doc: Document) -> str:
     )
 
 
-def summarize_search_prompt(query: str, context: str) -> str:
+def summarize_search_prompt(query: str, context: str, *, worldview: Worldview = "real") -> str:
     """검색된 컨텍스트만 사용해 질의에 답하는 프롬프트(인용 포함, 환각 억제, 문어체)."""
+    wv = _validate_worldview(worldview)
+    wv_rule = (
+        "Treat all entities and claims strictly within the fictional canon described in the context; "
+        "do not import external real-world biographies or history unless explicitly stated in the context. "
+        if wv == "fictional"
+        else ""
+    )
     return (
         "You answer the user's query using ONLY the knowledge-base context below. "
         "Do not invent facts beyond it. Cite entities in [brackets]. "
+        f"{wv_rule}"
         "If the context is insufficient, say so plainly. "
         "Write the answer in Korean (한국어) using objective written style (문어체: ~한다/~이다, "
         "do not use conversational honorifics like ~합니다/~해요), but keep proper nouns, "
@@ -608,16 +661,18 @@ def build_extraction_prompt_bundle(
     merged: bool = False,
     scale: int = 1,
     focus: str | None = None,
+    worldview: Worldview = "real",
 ) -> dict[str, str]:
     """Return the canonical extraction and body prompt bundle for server and client extractors. ``template`` is a rendition template identifier (``rendition_templates``); there is no default template."""
     from .rendition_templates import rendition_template
 
+    wv = _validate_worldview(worldview)
     chosen = rendition_template(template)
     return {
         "template": chosen.id,
         "template_version": chosen.version,
         "prompt_version": PROMPT_VERSION,
-        "extract_system_prompt": extract_system_prompt(ontology_block),
+        "extract_system_prompt": extract_system_prompt(ontology_block, worldview=wv),
         "render_detail_prompt": chosen.build_instructions(images=images, merged=merged, scale=scale, focus=focus),
     }
 
@@ -829,8 +884,17 @@ def classify_watch_prompt(body: str) -> str:
     )
 
 
-def research_prompt(query: str, context: str) -> str:
+def research_prompt(query: str, context: str, *, worldview: Worldview = "real") -> str:
     """맥락 고정 웹 조사 프롬프트 (다의어 오염 방지, 문어체)."""
+    wv = _validate_worldview(worldview)
+    fictional_rule = (
+        "5. [허구 세계관 엄격 격리] 이 지식베이스는 허구/서사(fictional) 세계관이다. "
+        "반드시 해당 작품의 공식 설정·문서·로어(documented lore)로 확인되는 내용만 작성하라. "
+        "실세계 동명이인, 실존 역사 인물·사건·기관·전기 정보는 절대 가져오지 말며, "
+        "실세계 정보만 검색되면 INSUFFICIENT 라고 선언하라.\n"
+        if wv == "fictional"
+        else ""
+    )
     return (
         "당신은 개인 지식그래프를 확장하는 리서처다. 사용자가 아래 [맥락]의 자료를 "
         "읽다가 [조사 대상]에 대해 더 알고 싶어한다.\n\n"
@@ -845,13 +909,20 @@ def research_prompt(query: str, context: str) -> str:
         "작성하라 — 마크다운 소제목(#)·불릿(-)·표 금지. 대화형 경어체(~합니다) 금지. "
         "고유명사·제품/도구/모델명·기술 용어는 원문 형태 유지(음차 금지).\n"
         "4. 핵심 정의 → 맥락과의 관계 → 구체적 사실(수치·날짜·버전 등) 순으로, "
-        "지식그래프에 추출할 가치가 있는 내용 위주로 써라.\n\n"
+        "지식그래프에 추출할 가치가 있는 내용 위주로 써라.\n"
+        f"{fictional_rule}\n"
         f"[맥락]\n{context[:8000]}\n\n[조사 대상]\n{query}\n\n[보고서]"
     )
 
 
-def judge_gate_prompt(query: str, context: str, report: str) -> str:
+def judge_gate_prompt(query: str, context: str, report: str, *, worldview: Worldview = "real") -> str:
     """조사 보고서 품질 및 맥락 일치도 판정 프롬프트."""
+    wv = _validate_worldview(worldview)
+    worldview_rule = (
+        "- worldview_aligned(true/false): [보고서]가 [맥락]과 같은 허구 작품의 문서화된 설정(documented lore)만 다루며 실세계 동명이인·실존 역사·실세계 사실로 새지 않았을 때만 true. 실세계 사실이나 동명이인 혼입이 있으면 false.\n"
+        if wv == "fictional"
+        else "- worldview_aligned(true/false): [보고서]가 [맥락]과 동일한 실세계(real) 맥락 및 사실 범위에 정렬되어 있으면 true, 다른 세계관/허구 혼입이면 false.\n"
+    )
     return (
         "지식그래프 추가 게이트 심사. 사용자가 [맥락]을 읽다가 [조사 대상]을 조사해 "
         "[보고서]를 얻었다. 다음을 채점하라.\n"
@@ -876,6 +947,7 @@ def judge_gate_prompt(query: str, context: str, report: str) -> str:
         "  예2) false: '[맥락]=회사 자체 블로그의 특정 고객 사례 글(이미 1차 자료)' + "
         "'[보고서]=같은 회사의 제품 문서 / 홈페이지 / 저장소'(맥락의 원본이 아니라 "
         "형제 문서)\n"
+        f"{worldview_rule}"
         "- interpretation: 보고서가 [조사 대상]을 어떤 의미로 해석했는지 한 문장(한국어 문어체: ~임/~함/~다).\n"
         "- reason: 채점 근거 한두 문장(한국어 문어체: ~임/~함/~다).\n\n"
         f"[맥락]\n{context[:6000]}\n\n[조사 대상]\n{query}\n\n[보고서]\n{report[:8000]}"
@@ -904,8 +976,14 @@ def select_followups_prompt(context: str, candidates: list[dict]) -> str:
     )
 
 
-def judge_same_entity_prompt(mc: MergeCandidate) -> str:
+def judge_same_entity_prompt(mc: MergeCandidate, *, worldview: Worldview = "real") -> str:
     """두 엔티티의 동일성 판정 프롬프트."""
+    wv = _validate_worldview(worldview)
+    fictional_rule = (
+        "5. FICTIONAL VS REAL-WORLD MODELING: In a fictional worldview, a fictional character, group, place, or artifact modeled on or named after a real historical figure or real-world person (for example, fictional character '갑' vs a real historical figure) is DIFFERENT. Allow SAME ONLY when the context clearly treats both entries as one and the same character within the same fictional work.\n"
+        if wv == "fictional"
+        else ""
+    )
     return (
         "Decide if these two knowledge-base entries refer to the SAME underlying "
         "entity, concept, person, organization, character, or tool (including translations, "
@@ -919,7 +997,8 @@ def judge_same_entity_prompt(mc: MergeCandidate) -> str:
         "group, domain, or ecosystem (e.g., Docker vs Podman, Kafka vs Silver Wolf, Claude vs GPT-4).\n"
         f"3. SAME also means: {SAME_ENTITY_TRUE}\n"
         f"4. DIFFERENT also means: {SAME_ENTITY_FALSE} "
-        "(e.g., 'Windows 11' vs 'Windows', 'Gemini 3.5 Flash-Lite' vs 'Gemini 3.5 Flash', 'NIST AI RMF' vs 'NIST').\n\n"
+        "(e.g., 'Windows 11' vs 'Windows', 'Gemini 3.5 Flash-Lite' vs 'Gemini 3.5 Flash', 'NIST AI RMF' vs 'NIST').\n"
+        f"{fictional_rule}\n"
         f"A: name={mc.new_name!r} type={mc.new_type!r} aliases={mc.new_aliases}\n"
         f"   notes={' | '.join(mc.new_observations)[:400]}\n"
         f"B: name={mc.cand_name!r} type={mc.cand_type!r} aliases={mc.cand_aliases}\n"
@@ -928,24 +1007,45 @@ def judge_same_entity_prompt(mc: MergeCandidate) -> str:
     )
 
 
-def judge_relationship_prompt(rc: RelationCandidate) -> str:
+def judge_relationship_prompt(rc: RelationCandidate, *, worldview: Worldview = "real") -> str:
     """두 지식 그래프 엔티티 간의 유의미한 온톨로지 관계 판정 프롬프트 (Phase 2)."""
+    wv = _validate_worldview(worldview)
     ctx_block = f"[Context / Document]\n{rc.context.strip()}\n\n" if rc.context else ""
     obs_a = "\n".join(f"- {o}" for o in rc.entity_a_observations) or "- (none)"
     obs_b = "\n".join(f"- {o}" for o in rc.entity_b_observations) or "- (none)"
     aliases_a = ", ".join(rc.entity_a_aliases) or "(none)"
     aliases_b = ", ".join(rc.entity_b_aliases) or "(none)"
 
+    if wv == "fictional":
+        header = (
+            "You are an expert knowledge graph ontology validator analyzing two closely related "
+            "entities in a fictional or narrative knowledge base.\n\n"
+            "Your task: Decide if there is a DIRECT, CANONICAL, and MEANINGFUL relationship between "
+            "Entity A and Entity B strictly within the provided fictional context and observations. "
+            "Do NOT import real-world facts or real-world biographies unless explicitly stated in the context.\n\n"
+        )
+        precision_example = (
+            "(e.g. two unrelated characters, factions, or items should NOT be linked unless "
+            "the fictional context explicitly states a direct canonical connection)"
+        )
+    else:
+        header = (
+            "You are an expert knowledge graph ontology validator analyzing two closely related "
+            "entities in AI and software engineering.\n\n"
+            "Your task: Decide if there is a DIRECT, FACTUAL, and MEANINGFUL relationship between "
+            "Entity A and Entity B based on established real-world facts or the provided context.\n\n"
+        )
+        precision_example = (
+            "(e.g. two unrelated neural network libraries should NOT be linked unless "
+            "one explicitly competes with, is an alternative to, or uses the other)"
+        )
+
     return (
-        "You are an expert knowledge graph ontology validator analyzing two closely related "
-        "entities in AI and software engineering.\n\n"
-        "Your task: Decide if there is a DIRECT, FACTUAL, and MEANINGFUL relationship between "
-        "Entity A and Entity B based on established real-world facts or the provided context.\n\n"
+        f"{header}"
         "[Rules & Guidelines]\n"
         "1. HIGH PRECISION: Do NOT invent or guess relationships. If there is no clear direct connection "
         "between them, set `has_relation: false`. Mere co-occurrence or broad domain similarity does NOT "
-        "constitute a relation (e.g. two unrelated neural network libraries should NOT be linked unless "
-        "one explicitly competes with, is an alternative to, or uses the other).\n"
+        f"constitute a relation {precision_example}.\n"
         "2. Do NOT use `related_to` as a dumping ground for vague semantic similarity. Only choose an explicit, "
         "well-defined relation type:\n"
         "   - uses: source uses, depends on, or calls target.\n"

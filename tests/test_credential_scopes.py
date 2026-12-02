@@ -117,6 +117,7 @@ KB_ROUTES = [
     ("PATCH", "/members/{account}", "owner", "people"),
     ("GET|HEAD", "/moderation-log", "owner", "people"),
     ("DELETE|PUT", "/api/admin/kb/{number}/moderators/{account}", "owner", "moderators"),
+    ("POST", "/api/admin/kb/{number}/worldview-override", "owner", "settings"),
     ("POST", "/share", "readonly", "share"),
     ("DELETE", "/share", "write", "share"),
     ("POST", "/entities/{entity_id}/share", "readonly", "share"),
@@ -180,7 +181,7 @@ KB_ROUTES = [
     ("POST", "/api/v1/federation/retract", "write", "write"),
     ("POST", "/api/v1/feeds/items/{item_id}/ingest", "owner", "write"),
 ]
-STEP_UP_ROUTES = {("DELETE", "/"), ("DELETE", "/api/v1/kbs/{kb}"), ("PUT", "/api/admin/kb/{number}/moderators/{account}"), ("DELETE", "/api/admin/kb/{number}/moderators/{account}")}
+STEP_UP_ROUTES = {("DELETE", "/"), ("DELETE", "/api/v1/kbs/{kb}"), ("PUT", "/api/admin/kb/{number}/moderators/{account}"), ("DELETE", "/api/admin/kb/{number}/moderators/{account}"), ("POST", "/api/admin/kb/{number}/worldview-override")}
 
 
 def _mounted_keys(app) -> set[tuple[str, str]]:

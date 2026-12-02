@@ -1,6 +1,6 @@
 # 구현 상태: 알려진 제약 · 보류 결정 · 테스트 기준선
 
-기준일: 2026-11-16 (§4는 기준 커밋 d15ae8e0) · 대상 독자: 기능을 바꾸는 에이전트 · 근거 태그: [`PROVIDERS.md`](PROVIDERS.md)와 같다(`[코드]`, `[실측]`, `[결정]`, `[미검증]`)
+기준일: 2026-12-02 (§4는 `337c0b39` 작업 트리) · 대상 독자: 기능을 바꾸는 에이전트 · 근거 태그: [`PROVIDERS.md`](PROVIDERS.md)와 같다(`[코드]`, `[실측]`, `[결정]`, `[미검증]`)
 
 이 문서는 **치명적이지 않은** 구현 상태만 적는다. 버그는 아니지만 알고 시작해야 하는 제약, 소유자가 보류한 결정, 이미 실패하는 테스트가 대상이다. 작업 전에 해당 절만 읽으면 따로 분석하지 않고 착수할 수 있게 쓴다.
 
@@ -139,7 +139,7 @@ Limits:
 ### 4.2 추출과 링크 확장 ([`EXTRACTION.md`](EXTRACTION.md), [`EXPANSION.md`](EXPANSION.md))
 
 1. `diagnose_google_block` has no caller after the host-cli provider `AntigravityProvider` was deleted in `AE8` (2026-11-21). Note that `evaluate_summary_verdict` is called by `src/claire/ingest/client_extraction.py` (`_validate_summary`) during `agent_client` extraction validation.
-2. `multihop_candidates`는 엣지를 만들지 않는다(2홉 누락 링크는 구상: [`MISSING_LINK_DISCOVERY_IDEAS.md`](../ideas/MISSING_LINK_DISCOVERY_IDEAS.md)).
+2. `multihop_candidates`는 엣지를 만들지 않는다(2홉 누락 링크는 구상: [`MISSING_LINK_DISCOVERY_IDEAS.md`](../ideas/MISSING_LINK_DISCOVERY_IDEAS.md)). Phase 2의 선언적 TBox(`tbox-v1`), 명제 저장(`SCHEMA_VERSION = 66`, `propositions`·`proposition_evidence`), 결정론적 규칙 추론(`RULE_SYMMETRY`, 유한 `RULE_TRANSITIVE`, `RULE_ACYCLIC`, `RULE_CONTRADICTION`)은 각 `kb_id` 안에서 구현되었으나(`Invariant T4`, `PRINCIPLES.md` A2), **[결정] 기반 세계관(base-worldview) 교차 KB 상속은 후속 작업으로 명시적 보류 상태다.** (`[코드]`, 테스트: `tests/test_worldview_*.py`, `tests/test_tbox_*.py`, `tests/test_store_v66_propositions.py`, `tests/test_client_extraction_ae5.py`, `tests/test_cb_manuscript.py`.)
 3. 동일 주제 출처 병합 복원은 실패한 재추출이 이미 커밋한 엔티티를 남긴다.
 4. 선호 언어는 추출 요약·상세 출력 언어에 쓰이지 않는다. 출력은 항상 한국어다.
 
@@ -152,10 +152,11 @@ Limits:
    - (a) 서킷 차단기, 분당 요청 한도, 일괄 점검 잠금은 프로세스마다 따로다. API 프로세스(콘솔 "지금 점검"), `refresh-loop`(예약 점검), CLI가 같은 때에 일괄 점검을 돌릴 수 있다. 교정 건의 상태는 비교 후 쓰기로 지킨다.
    - (b) 예약 일괄 점검은 `refresh-loop` 안에서만 돈다(따로 서비스가 없다). `refresh-loop`가 돌지 않으면 예약 점검도 없다. 콘솔의 점검은 API 프로세스의 스레드에서 돈다. 프로세스가 도중에 끝나면 그 일괄 점검 행은 끝난 시각 없이 남는다 [미검증].
    - (c) 계정 백업은 교정 건, 동작 기록, 별칭 제외(`kb_id`가 있는 테이블)를 담지만 질의, 판정, 일괄 점검 기록은 담지 않는다([`ACCOUNTS.md`](ACCOUNTS.md) §14.5).
-   - (d) 연합 발신 페이로드는 저장된 추출(`extractions.raw_response`)을 쓴다. 따라서 별칭 제외나 진입 검사로 빠진 별칭과 옛 추출의 틀린 별칭이 다른 서버로 간다. 별칭 제외는 이 서버의 해소에서만 작동한다.
+   - (d) 연합 발신 페이로드는 저장된 추출(`extractions.raw_response`)을 쓴다. 따라서 별칭 제외나 진입 검사로 빠진 별칭과 옛 추출의 틀린 별칭이 다른 서버로 간다. 별칭 제외는 이 서버의 해소에서만 작동한다. (권위 식별자 송출은 `src/claire/federation/knowledge/actors.py::_wire_extraction`이 세계관별로 분리한다: `real` KB는 `sameAs`, `fictional` KB는 `/ns/v3` `basedOn`만 보내며 `fictional` KB의 `sameAs`는 금지된다.)
    - (e) 공유 지식 베이스의 협력자는 역량 `maintain`이 있어 API로 판정할 수 있지만, 패널은 `/moderation/kb/{n}`의 설정 탭(중재자와 관리자)에만 있다. 자동 교정 알림도 협력자에게 가지 않는다.
    - (f) 중복 판정은 엔티티 쌍 검토 항목만 만들고 병합하지 않는다(D5). 제외된 버전 별칭이 있어도 벡터 관문이 문서를 그 가족 엔티티로 보낼 수 있다. 다른 엔티티의 이름도 별칭도 아니고 버전 토큰도 없는 틀린 별칭은 찾지 못한다.
-   - 테스트 기준선 [실측] (2026-12-01, AC7 작업 트리): `PYTHONPATH=.:src uv run pytest -n 4 tests --ignore=tests/test_presentation.py` 4335 통과, 118 건너뜀, 실패 0. E2E `admin_graph.spec.js`, `public_about.spec.js`, `public_home.spec.js`, `support_pipeline.spec.js` 8개 통과. git worktree에서는 `e2e/node_modules`가 없으면 Playwright가 상위 폴더의 다른 버전을 읽어 "No tests found"로 끝난다.
+   - 테스트 기준선 [실측] (2026-12-01, AC7 작업 트리): `PYTHONPATH=.:src uv run pytest -n 4 tests --ignore=tests/test_presentation.py` 4335 통과, 118 건너뜀, 실패 0. E2E `admin_graph.spec.js`, `public_about.spec.js`, `public_home.spec.js`, `support_pipeline.spec.js` 8개 통과. Phase 1/2 단위·통합 회귀 스위트: `tests/test_worldview_*.py`, `tests/test_tbox_*.py`, `tests/test_store_v66_propositions.py`, `tests/test_client_extraction_ae5.py`, `tests/test_cb_manuscript.py`. git worktree에서는 `e2e/node_modules`가 없으면 Playwright가 상위 폴더의 다른 버전을 읽어 "No tests found"로 끝난다.
+5. **[code] `/admin/graph` contradiction view and `heal_graph` cleanup**: Active `contradiction_group_id` counts and groups are shown read-only in `#admin-graph-contradictions` (`content_kbs` scope only) on `/admin/graph` without erasing source text or raw facts (`PRINCIPLES.md` A1). When documents or relations are removed via `src/claire/store/db.py::purge_document_cascade`, `src/claire/store/db.py::rollback_document_graph_contributions`, or direct SQL `DELETE FROM documents` followed by `src/claire/store/db.py::heal_graph`, orphaned propositions whose backing relations or documents were deleted are pruned and `src/claire/store/inference.py::detect_and_tag_contradictions` refreshes surviving `contradiction_group_id` tags.
 
 ### 4.4 문서 형식과 프레젠테이션 ([`DOCUMENT_FORMAT.md`](DOCUMENT_FORMAT.md), [`PRESENTATION.md`](PRESENTATION.md))
 

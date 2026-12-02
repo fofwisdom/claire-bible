@@ -27,19 +27,22 @@ from pathlib import Path
 from typing import Any
 
 
+from ..collaboration import worldview
 from ..core.timefmt import parse_instant, utc_text
 from ..core.config import ROOT, Settings, get_settings
 from .graph_bundle_review import count_review_tables, export_review_evidence
 from ..core import ids
 from ..store import accounts as accounts_store
 from ..store import db as dbm
+from ..store import inference as tbox_inference
 from ..store import kb_collab
+from ..store.temporal import try_normalize_utc_instant
 
 logger = logging.getLogger(__name__)
 
 GRAPH_BUNDLE_TTL_SECONDS = 24 * 3600  # 86400 seconds (24 hours)
 _GRAPH_BUNDLE_TOKEN_PREFIX = "gb3_"
-GRAPH_BUNDLE_FORMAT_VERSION = 4  # 4: the table ``contributions`` and the manifest keys ``shared`` and ``contributions_count``. 3: the manifest key ``kb_id`` (claire.db version 27). 1 and 2 have ``theme_id``.
+GRAPH_BUNDLE_FORMAT_VERSION = 5  # 5: worldview metadata (``kb_metadata`` and manifest ``knowledge_type``/``effective_knowledge_type``). 4: ``contributions``. 3: ``kb_id``. 1-2: ``theme_id``.
 _BUNDLE_REGISTRY_DIRNAME = ".registry"
 _BUNDLE_REGISTRY_FORMAT_VERSION = 2  # 2: the key ``kb_id``. Version 1 sidecars have ``theme_id`` and stay readable.
 
@@ -90,6 +93,9 @@ class GraphBundleInfo:
     review: dict[str, Any] = field(default_factory=dict)
     shared: bool = False
     contributions_count: int = 0
+    bundle_version: int = GRAPH_BUNDLE_FORMAT_VERSION
+    knowledge_type: str | None = None
+    effective_knowledge_type: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         """Convert bundle info to a dictionary."""
@@ -109,6 +115,9 @@ class GraphBundleInfo:
             "review": dict(self.review),
             "shared": self.shared,
             "contributions_count": self.contributions_count,
+            "bundle_version": self.bundle_version,
+            "knowledge_type": self.knowledge_type,
+            "effective_knowledge_type": self.effective_knowledge_type,
         }
 
     @classmethod
@@ -131,6 +140,9 @@ class GraphBundleInfo:
             review=dict(value.get("review") or {}),
             shared=bool(value.get("shared", False)),
             contributions_count=int(value.get("contributions_count", 0)),
+            bundle_version=int(value.get("bundle_version", GRAPH_BUNDLE_FORMAT_VERSION)),
+            knowledge_type=value.get("knowledge_type"),
+            effective_knowledge_type=value.get("effective_knowledge_type"),
         )
 
 
@@ -495,6 +507,11 @@ def purge_expired_graph_bundles(
     return purged_count
 
 
+def _table_columns(conn: sqlite3.Connection, table_name: str) -> set[str]:
+    """Return column names for ``table_name`` in ``conn``."""
+    return {str(r[1]) for r in conn.execute(f"PRAGMA table_info({table_name})").fetchall()}
+
+
 def _shared_kb_scope(source_conn: sqlite3.Connection, kb_id: int) -> tuple[set[str], list[dict[str, Any]]] | None:
     """The visible content of a shared knowledge base, or None when ``kb_id`` is not a shared knowledge base.
 
@@ -515,6 +532,28 @@ def _shared_kb_scope(source_conn: sqlite3.Connection, kb_id: int) -> tuple[set[s
         document_ids.add(str(document_id))
         visible.append(contribution)
     return document_ids, visible
+
+
+def _parse_json_list(raw: Any) -> list[str]:
+    """Parse a JSON list of non-empty strings with safe fallback."""
+    if not raw:
+        return []
+    try:
+        parsed = json.loads(raw) if isinstance(raw, str) else raw
+    except (TypeError, ValueError):
+        return []
+    return [str(item) for item in parsed if isinstance(item, str) and item] if isinstance(parsed, list) else []
+
+
+def _parse_json_dict(raw: Any) -> dict[str, Any]:
+    """Parse a JSON object with safe fallback."""
+    if not raw:
+        return {}
+    try:
+        parsed = json.loads(raw) if isinstance(raw, str) else raw
+    except (TypeError, ValueError):
+        return {}
+    return dict(parsed) if isinstance(parsed, dict) else {}
 
 
 def _visible_sources(raw: Any, document_ids: set[str]) -> list[str]:
@@ -555,6 +594,31 @@ def _contribution_rows(source_conn: sqlite3.Connection, contributions: list[dict
     return rows
 
 
+def _read_source_kb_metadata(source_conn: sqlite3.Connection, kb_id: int) -> tuple[int, str | None, str]:
+    """Read KB worldview metadata from ``source_conn`` with safe legacy fixture fallback."""
+    tables = {r[0] for r in source_conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
+    if "knowledge_bases" not in tables:
+        return (1 if int(kb_id) == 0 else 0, None, "real")
+    cols = {r[1] for r in source_conn.execute("PRAGMA table_info(knowledge_bases)").fetchall()}
+    if "effective_knowledge_type" in cols:
+        row = source_conn.execute("SELECT is_personal, knowledge_type, effective_knowledge_type FROM knowledge_bases WHERE id=?", (int(kb_id),)).fetchone()
+    else:
+        row = source_conn.execute("SELECT is_personal, knowledge_type FROM knowledge_bases WHERE id=?", (int(kb_id),)).fetchone()
+    if row is None:
+        return (1 if int(kb_id) == 0 else 0, None, "real")
+    is_personal = int(row["is_personal"] or 0)
+    knowledge_type = row["knowledge_type"]
+    if "effective_knowledge_type" in cols and row["effective_knowledge_type"] in worldview.WORLDVIEWS:
+        effective_wv = str(row["effective_knowledge_type"])
+    elif is_personal == 1:
+        effective_wv = worldview.effective_worldview(source_conn, int(kb_id))
+    elif knowledge_type in worldview.WORLDVIEWS:
+        effective_wv = str(knowledge_type)
+    else:
+        effective_wv = "real"
+    return (is_personal, str(knowledge_type) if knowledge_type is not None else None, effective_wv)
+
+
 def create_graph_bundle(
     settings: Settings | Any | None = None,
     kb_id: int | str = 0,
@@ -576,7 +640,6 @@ def create_graph_bundle(
     # Purge expired bundles first
     purge_expired_graph_bundles(data_dir, now_epoch=now)
 
-    # Resolve theme id integer
     try:
         resolved_kb_id = int(kb_id)
     except (ValueError, TypeError):
@@ -586,9 +649,18 @@ def create_graph_bundle(
     raw_db_file = getattr(s, "db_file", None)
     db_file: Path | None = Path(raw_db_file) if raw_db_file is not None else None
     try:
-        from ..store.knowledge_base import get_kb_manager
+        from ..store.knowledge_base import KnowledgeBaseNotFound, get_kb_manager
+
         tm = get_kb_manager(s)
-        theme_info = tm.get_kb(resolved_kb_id)
+        kb_ref_str = str(kb_id).strip() if kb_id is not None else ""
+        if kb_ref_str:
+            try:
+                theme_info = tm.get_kb_by_reference(kb_ref_str)
+            except KnowledgeBaseNotFound:
+                theme_info = tm.get_kb(resolved_kb_id if kb_ref_str.isdigit() else kb_id)
+        else:
+            theme_info = tm.get_kb(0)
+        resolved_kb_id = int(theme_info.id)
         if db_file is None and getattr(theme_info, "db_path", ""):
             db_file = Path(theme_info.db_path)
         if account_id is None:
@@ -628,6 +700,7 @@ def create_graph_bundle(
     shared_scope = _shared_kb_scope(source_conn, resolved_kb_id)
     visible_ids: set[str] = shared_scope[0] if shared_scope is not None else set()
     contribution_rows = _contribution_rows(source_conn, shared_scope[1]) if shared_scope is not None else []
+    kb_is_personal, kb_knowledge_type, kb_effective_wv = _read_source_kb_metadata(source_conn, resolved_kb_id)
 
     with tempfile.TemporaryDirectory() as tmp_dir_str:
         tmp_dir = Path(tmp_dir_str)
@@ -666,7 +739,12 @@ def create_graph_bundle(
                 props TEXT,
                 sources TEXT,
                 provisional INTEGER DEFAULT 0,
-                created_at REAL
+                created_at REAL,
+                origin TEXT NOT NULL DEFAULT 'asserted',
+                rule_id TEXT,
+                valid_from TEXT,
+                valid_to TEXT,
+                recorded_at REAL
             );
             """
         )
@@ -710,28 +788,132 @@ def create_graph_bundle(
             );
             """
         )
+        export_conn.execute(
+            """
+            CREATE TABLE kb_metadata (
+                kb_id INTEGER PRIMARY KEY,
+                is_personal INTEGER NOT NULL,
+                knowledge_type TEXT,
+                effective_knowledge_type TEXT NOT NULL
+            );
+            """
+        )
+        export_conn.execute(
+            "INSERT INTO kb_metadata (kb_id, is_personal, knowledge_type, effective_knowledge_type) VALUES (?, ?, ?, ?)",
+            (resolved_kb_id, kb_is_personal, kb_knowledge_type, kb_effective_wv),
+        )
 
         # Discover tables in source database
         source_tables = {
             r[0] for r in source_conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
         }
 
+        exported_ent_obs: dict[str, set[str]] = {}
+        exported_rel_triples: set[tuple[str, str, str]] = set()
+        superseded_rel_triples: set[tuple[str, str, str]] = set()
+        has_prop_table = "propositions" in source_tables
+        has_ev_table = has_prop_table and ("proposition_evidence" in source_tables)
+        ev_by_prop: dict[str, list[sqlite3.Row]] = {}
+        if has_ev_table:
+            ev_cols = _table_columns(source_conn, "proposition_evidence")
+            ev_has_kb = "kb_id" in ev_cols
+            ev_query = "SELECT proposition_id, document_id, extraction_id, quote, span_start, span_end, recorded_at FROM proposition_evidence" + (" WHERE kb_id = ?" if ev_has_kb else "") + " ORDER BY id ASC"
+            ev_params = (resolved_kb_id,) if ev_has_kb else ()
+            for er in source_conn.execute(ev_query, ev_params):
+                ev_by_prop.setdefault(str(er["proposition_id"]), []).append(er)
+
+        active_obs_vis: dict[tuple[str, str], tuple[bool, bool]] = {}
+        all_obs_vis: dict[tuple[str, str], tuple[bool, bool]] = {}
+        if shared_scope is not None and has_prop_table:
+            obs_prop_cols = _table_columns(source_conn, "propositions")
+            obs_has_kb = "kb_id" in obs_prop_cols
+            obs_has_sup = "superseded_at" in obs_prop_cols
+            obs_q = "SELECT id, subject_entity_id, literal_text" + (", superseded_at" if obs_has_sup else "") + " FROM propositions WHERE predicate = 'observation'" + (" AND kb_id = ?" if obs_has_kb else "")
+            obs_p = (resolved_kb_id,) if obs_has_kb else ()
+            for op in source_conn.execute(obs_q, obs_p):
+                lit_norm = str(op["literal_text"] or "").strip()
+                if not lit_norm:
+                    continue
+                okey = (str(op["subject_entity_id"]), lit_norm)
+                op_ev = ev_by_prop.get(str(op["id"]), [])
+                has_any_ev = len(op_ev) > 0
+                has_vis_ev = any(e["document_id"] is not None and str(e["document_id"]) in visible_ids for e in op_ev)
+                prev_all = all_obs_vis.get(okey, (False, False))
+                all_obs_vis[okey] = (prev_all[0] or has_vis_ev, prev_all[1] or has_any_ev)
+                if not obs_has_sup or op["superseded_at"] is None:
+                    prev_act = active_obs_vis.get(okey, (False, False))
+                    active_obs_vis[okey] = (prev_act[0] or has_vis_ev, prev_act[1] or has_any_ev)
+
+        prov_cache: list[Any] = []
+
+        def _is_hidden_only_by_provenance(eid: str, obs_norm: str, kept_docs: list[str], all_docs: list[str]) -> bool:
+            if "extractions" not in source_tables:
+                return False
+            if not prov_cache:
+                from ..extract.decision import Provenance
+
+                prov_cache.append(Provenance(source_conn, resolved_kb_id))
+            prov = prov_cache[0]
+            for d in kept_docs:
+                given = prov.given(d)
+                if given is not None and eid in given and obs_norm in given[eid][0]:
+                    return False
+            for d in all_docs:
+                if d in visible_ids:
+                    continue
+                given = prov.given(d)
+                if given is not None and eid in given and obs_norm in given[eid][0]:
+                    return True
+            return False
+
         # Export entities
         if "entities" in source_tables:
-            src_cols = {r["name"] for r in source_conn.execute("PRAGMA table_info(entities)").fetchall()}
+            src_cols = _table_columns(source_conn, "entities")
             has_norm = "norm_name" in src_cols
             has_theme = "kb_id" in src_cols
             query = "SELECT * FROM entities WHERE kb_id = ?" if has_theme else "SELECT * FROM entities"
             params = (resolved_kb_id,) if has_theme else ()
             rows_ent = []
             for r in source_conn.execute(query, params):
+                eid = str(r["id"])
                 entity_sources = r["sources"] if "sources" in src_cols else None
+                all_ent_sources = _parse_json_list(entity_sources)
+                kept: list[str] = []
                 if shared_scope is not None:
                     # An entity of a shared knowledge base is in the bundle when one of its source documents is in it. Its sources keep only those documents.
                     kept = _visible_sources(entity_sources, visible_ids)
                     if not kept:
                         continue
                     entity_sources = json.dumps(kept)
+                raw_obs = r["observations"] if "observations" in src_cols else None
+                obs_set: set[str] = set()
+                if isinstance(raw_obs, str) and raw_obs.strip():
+                    try:
+                        parsed_obs = json.loads(raw_obs)
+                        if isinstance(parsed_obs, list):
+                            if shared_scope is not None:
+                                kept_obs: list[str] = []
+                                for item in parsed_obs:
+                                    if not isinstance(item, str) or not item.strip():
+                                        continue
+                                    obs_norm = item.strip()
+                                    vis_info = active_obs_vis.get((eid, obs_norm)) or all_obs_vis.get((eid, obs_norm))
+                                    if vis_info is not None:
+                                        has_vis_ev, has_any_ev = vis_info
+                                        if has_any_ev and not has_vis_ev:
+                                            continue
+                                        if not has_any_ev and _is_hidden_only_by_provenance(eid, obs_norm, kept, all_ent_sources):
+                                            continue
+                                    elif _is_hidden_only_by_provenance(eid, obs_norm, kept, all_ent_sources):
+                                        continue
+                                    kept_obs.append(item)
+                                raw_obs = json.dumps(kept_obs, ensure_ascii=False)
+                                obs_set = {item.strip() for item in kept_obs if item.strip()}
+                            else:
+                                obs_set = {item.strip() for item in parsed_obs if isinstance(item, str) and item.strip()}
+                    except (TypeError, ValueError):
+                        obs_set = set()
+                exported_ent_obs[eid] = obs_set
                 rows_ent.append((
                     r["id"],
                     r["type"],
@@ -739,7 +921,7 @@ def create_graph_bundle(
                     r["norm_name"] if has_norm else r["name"],
                     r["aliases"] if "aliases" in src_cols else None,
                     r["props"] if "props" in src_cols else None,
-                    r["observations"] if "observations" in src_cols else None,
+                    raw_obs,
                     entity_sources,
                     r["provisional"] if "provisional" in src_cols else 0,
                     r["created_at"] if "created_at" in src_cols else 0.0,
@@ -756,12 +938,24 @@ def create_graph_bundle(
             entities_count = len(rows_ent)
             entity_ids = {row[0] for row in rows_ent}
 
-        # Export relations
+        # Export relations (active only: never serialize superseded_at IS NOT NULL edges as active)
         if "relations" in source_tables:
-            src_cols = {r["name"] for r in source_conn.execute("PRAGMA table_info(relations)").fetchall()}
+            src_cols = _table_columns(source_conn, "relations")
             has_theme = "kb_id" in src_cols
-            query = "SELECT * FROM relations WHERE kb_id = ?" if has_theme else "SELECT * FROM relations"
-            params = (resolved_kb_id,) if has_theme else ()
+            has_superseded = "superseded_at" in src_cols
+            if has_superseded:
+                sup_q = "SELECT source_id, type, target_id FROM relations WHERE " + ("kb_id = ? AND superseded_at IS NOT NULL" if has_theme else "superseded_at IS NOT NULL")
+                sup_p = (resolved_kb_id,) if has_theme else ()
+                superseded_rel_triples = {(str(sr["source_id"]), str(sr["type"]), str(sr["target_id"])) for sr in source_conn.execute(sup_q, sup_p)}
+            rel_conds: list[str] = []
+            rel_params: list[Any] = []
+            if has_theme:
+                rel_conds.append("kb_id = ?")
+                rel_params.append(resolved_kb_id)
+            if has_superseded:
+                rel_conds.append("superseded_at IS NULL")
+            query = "SELECT * FROM relations" + (" WHERE " + " AND ".join(rel_conds) if rel_conds else "")
+            params = tuple(rel_params)
             rows_rel = []
             for r in source_conn.execute(query, params):
                 relation_sources = r["sources"] if "sources" in src_cols else None
@@ -771,6 +965,14 @@ def create_graph_bundle(
                     if not kept or r["source_id"] not in entity_ids or r["target_id"] not in entity_ids:
                         continue
                     relation_sources = json.dumps(kept)
+                rel_origin = str(r["origin"]) if ("origin" in src_cols and r["origin"] in dbm.PROPOSITION_ORIGINS) else "asserted"
+                rel_rule_id = r["rule_id"] if ("rule_id" in src_cols and rel_origin == "rule_inferred") else None
+                rel_vf = try_normalize_utc_instant(r["valid_from"]) if "valid_from" in src_cols else None
+                rel_vt = try_normalize_utc_instant(r["valid_to"]) if "valid_to" in src_cols else None
+                if rel_vf is not None and rel_vt is not None and rel_vf > rel_vt:
+                    rel_vf, rel_vt = None, None
+                created_val = r["created_at"] if "created_at" in src_cols else 0.0
+                rel_rec_at = r["recorded_at"] if ("recorded_at" in src_cols and r["recorded_at"] is not None) else created_val
                 rows_rel.append((
                     r["id"],
                     r["type"],
@@ -780,21 +982,28 @@ def create_graph_bundle(
                     r["props"] if "props" in src_cols else None,
                     relation_sources,
                     r["provisional"] if "provisional" in src_cols else 0,
-                    r["created_at"] if "created_at" in src_cols else 0.0,
+                    created_val,
+                    rel_origin,
+                    rel_rule_id,
+                    rel_vf,
+                    rel_vt,
+                    rel_rec_at,
                 ))
             export_conn.executemany(
                 """
                 INSERT INTO relations (
-                    id, type, source_id, target_id, confidence, props, sources, provisional, created_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    id, type, source_id, target_id, confidence, props, sources, provisional, created_at, origin, rule_id, valid_from, valid_to, recorded_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 rows_rel,
             )
             relations_count = len(rows_rel)
+            exported_rel_triples = {(str(row[2]), str(row[1]), str(row[3])) for row in rows_rel}
+            superseded_rel_triples -= exported_rel_triples
 
         # Export sanitized documents metadata (no raw_text)
         if "documents" in source_tables:
-            src_cols = {r["name"] for r in source_conn.execute("PRAGMA table_info(documents)").fetchall()}
+            src_cols = _table_columns(source_conn, "documents")
             has_created = "created_at" in src_cols
             has_fetched = "fetched_at" in src_cols
             has_theme = "kb_id" in src_cols
@@ -836,6 +1045,188 @@ def create_graph_bundle(
 
         export_conn.executemany("INSERT INTO contributions VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", contribution_rows)
 
+        # Export active KB-scoped v66 propositions and matching proposition_evidence when present in source DB
+        if "propositions" in source_tables:
+            export_conn.execute(
+                """
+                CREATE TABLE propositions (
+                    id TEXT PRIMARY KEY,
+                    subject_entity_id TEXT NOT NULL,
+                    predicate TEXT NOT NULL,
+                    object_entity_id TEXT,
+                    literal_text TEXT,
+                    origin TEXT NOT NULL,
+                    rule_id TEXT,
+                    provisional INTEGER NOT NULL DEFAULT 0,
+                    confidence REAL NOT NULL DEFAULT 1.0,
+                    valid_from TEXT,
+                    valid_to TEXT,
+                    recorded_at REAL NOT NULL,
+                    contradiction_group_id TEXT
+                );
+                """
+            )
+            export_conn.execute("CREATE INDEX IF NOT EXISTS idx_propositions_subj ON propositions(subject_entity_id);")
+            export_conn.execute("CREATE INDEX IF NOT EXISTS idx_propositions_obj ON propositions(object_entity_id);")
+
+            if has_ev_table:
+                export_conn.execute(
+                    """
+                    CREATE TABLE proposition_evidence (
+                        proposition_id TEXT NOT NULL,
+                        document_id TEXT,
+                        extraction_id INTEGER,
+                        quote TEXT,
+                        span_start INTEGER,
+                        span_end INTEGER,
+                        recorded_at REAL NOT NULL
+                    );
+                    """
+                )
+                export_conn.execute("CREATE INDEX IF NOT EXISTS idx_proposition_evidence_prop ON proposition_evidence(proposition_id);")
+
+            prop_cols = _table_columns(source_conn, "propositions")
+            prop_has_kb = "kb_id" in prop_cols
+            prop_has_sup = "superseded_at" in prop_cols
+            prop_conds: list[str] = []
+            prop_params: list[Any] = []
+            if prop_has_kb:
+                prop_conds.append("kb_id = ?")
+                prop_params.append(resolved_kb_id)
+            if prop_has_sup:
+                prop_conds.append("superseded_at IS NULL")
+            prop_query = "SELECT * FROM propositions" + (" WHERE " + " AND ".join(prop_conds) if prop_conds else "") + " ORDER BY recorded_at ASC, id ASC"
+
+            rows_prop: list[tuple[Any, ...]] = []
+            rows_ev: list[tuple[Any, ...]] = []
+            exported_rel_props_by_triple: dict[tuple[str, str, str], list[tuple[str, str | None, str | None, str | None]]] = {}
+            source_rel_triples_with_props: set[tuple[str, str, str]] = set()
+            pending_prop_entries: list[dict[str, Any]] = []
+            for p in source_conn.execute(prop_query, tuple(prop_params)):
+                pid = str(p["id"])
+                subj = str(p["subject_entity_id"])
+                pred = str(p["predicate"])
+                obj = str(p["object_entity_id"]) if p["object_entity_id"] is not None else None
+                if pred != "observation" and obj is not None:
+                    source_rel_triples_with_props.add((subj, pred, obj))
+                if subj not in entity_ids or (obj is not None and obj not in entity_ids):
+                    continue
+                if pred != "observation" and obj is not None:
+                    triple = (subj, pred, obj)
+                    if triple in superseded_rel_triples:
+                        continue
+                    if shared_scope is not None and triple not in exported_rel_triples:
+                        continue
+                all_ev = ev_by_prop.get(pid, [])
+                if shared_scope is not None:
+                    kept_ev = [e for e in all_ev if e["document_id"] is not None and str(e["document_id"]) in document_ids]
+                    if all_ev and not kept_ev:
+                        continue
+                    if pred == "observation" and not all_ev and str(p["literal_text"] or "").strip() not in exported_ent_obs.get(subj, set()):
+                        continue
+                else:
+                    kept_ev = [e for e in all_ev if e["document_id"] is None or str(e["document_id"]) in document_ids]
+                p_origin = str(p["origin"]) if ("origin" in prop_cols and p["origin"] in dbm.PROPOSITION_ORIGINS) else "asserted"
+                p_rule_id = p["rule_id"] if ("rule_id" in prop_cols and p_origin == "rule_inferred") else None
+                p_vf = try_normalize_utc_instant(p["valid_from"]) if "valid_from" in prop_cols else None
+                p_vt = try_normalize_utc_instant(p["valid_to"]) if "valid_to" in prop_cols else None
+                if p_vf is not None and p_vt is not None and p_vf > p_vt:
+                    p_vf, p_vt = None, None
+                is_rel = pred != "observation" and obj is not None
+                pending_prop_entries.append({
+                    "id": pid,
+                    "is_rel": is_rel,
+                    "subj": subj,
+                    "pred": pred,
+                    "obj": obj,
+                    "origin": p_origin,
+                    "rule_id": str(p_rule_id) if p_rule_id is not None else None,
+                    "vf": p_vf,
+                    "vt": p_vt,
+                    "prop_dict": {
+                        "id": pid,
+                        "kb_id": resolved_kb_id,
+                        "subject_entity_id": subj,
+                        "predicate": pred,
+                        "object_entity_id": obj,
+                        "origin": p_origin,
+                        "rule_id": p_rule_id,
+                        "valid_from": p_vf,
+                        "valid_to": p_vt,
+                    },
+                    "row": (
+                        pid,
+                        subj,
+                        pred,
+                        obj,
+                        p["literal_text"] if "literal_text" in prop_cols else None,
+                        p_origin,
+                        p_rule_id,
+                        p["provisional"] if "provisional" in prop_cols else 0,
+                        p["confidence"] if "confidence" in prop_cols else 1.0,
+                        p_vf,
+                        p_vt,
+                        p["recorded_at"] if ("recorded_at" in prop_cols and p["recorded_at"] is not None) else 0.0,
+                        p["contradiction_group_id"] if "contradiction_group_id" in prop_cols else None,
+                    ),
+                    "kept_ev": kept_ev,
+                })
+
+            invalid_trans_ids = tbox_inference.unwitnessed_transitive_proposition_ids([item["prop_dict"] for item in pending_prop_entries if item["is_rel"]]) if shared_scope is not None else set()
+
+            for item in pending_prop_entries:
+                if item["id"] in invalid_trans_ids:
+                    continue
+                if item["is_rel"]:
+                    exported_rel_props_by_triple.setdefault((item["subj"], item["pred"], item["obj"]), []).append((item["origin"], item["rule_id"], item["vf"], item["vt"]))
+                rows_prop.append(item["row"])
+                for e in item["kept_ev"]:
+                    rows_ev.append((
+                        item["id"],
+                        e["document_id"],
+                        e["extraction_id"],
+                        e["quote"],
+                        e["span_start"],
+                        e["span_end"],
+                        e["recorded_at"] if e["recorded_at"] is not None else 0.0,
+                    ))
+
+            export_conn.executemany("INSERT INTO propositions VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", rows_prop)
+            if has_ev_table and rows_ev:
+                export_conn.executemany("INSERT INTO proposition_evidence VALUES (?, ?, ?, ?, ?, ?, ?)", rows_ev)
+            if shared_scope is not None and exported_rel_triples:
+                for subj, pred, obj in sorted(exported_rel_triples):
+                    exp_props = exported_rel_props_by_triple.get((subj, pred, obj))
+                    if not exp_props:
+                        if (subj, pred, obj) in source_rel_triples_with_props:
+                            export_conn.execute("DELETE FROM relations WHERE type = ? AND source_id = ? AND target_id = ?", (pred, subj, obj))
+                            exported_rel_triples.discard((subj, pred, obj))
+                        continue
+                    has_asserted = any(item[0] == "asserted" for item in exp_props)
+                    has_cross_linked = any(item[0] == "cross_linked" for item in exp_props)
+                    first_rule = next((item[1] for item in exp_props if item[0] == "rule_inferred" and item[1] is not None), None)
+                    synced_origin = "asserted" if has_asserted else ("cross_linked" if has_cross_linked else "rule_inferred")
+                    synced_rule_id = None if synced_origin in ("asserted", "cross_linked") else first_rule
+                    env_vf: str | None = None
+                    env_vt: str | None = None
+                    has_unbounded_vf = False
+                    has_unbounded_vt = False
+                    for _, _, item_vf, item_vt in exp_props:
+                        if item_vf is None:
+                            has_unbounded_vf = True
+                        elif not has_unbounded_vf:
+                            env_vf = item_vf if env_vf is None else min(env_vf, item_vf)
+                        if item_vt is None:
+                            has_unbounded_vt = True
+                        elif not has_unbounded_vt:
+                            env_vt = item_vt if env_vt is None else max(env_vt, item_vt)
+                    synced_vf = None if has_unbounded_vf else env_vf
+                    synced_vt = None if has_unbounded_vt else env_vt
+                    if synced_vf is not None and synced_vt is not None and synced_vf > synced_vt:
+                        synced_vf, synced_vt = None, None
+                    export_conn.execute("UPDATE relations SET origin = ?, rule_id = ?, valid_from = ?, valid_to = ? WHERE type = ? AND source_id = ? AND target_id = ?", (synced_origin, synced_rule_id, synced_vf, synced_vt, pred, subj, obj))
+                relations_count = int(export_conn.execute("SELECT COUNT(*) FROM relations").fetchone()[0])
+
         # Review evidence for engine adoption reviews (TypeSafe AI Jev): baseline decisions, candidate pairs, judge telemetry
         review_summary = export_review_evidence(
             source_conn,
@@ -863,6 +1254,8 @@ def create_graph_bundle(
             "bundle_version": GRAPH_BUNDLE_FORMAT_VERSION,
             "bundle_id": bundle_id,
             "kb_id": resolved_kb_id,
+            "knowledge_type": kb_knowledge_type,
+            "effective_knowledge_type": kb_effective_wv,
             "created_at": utc_text(now),
             "created_at_epoch": now,
             "expires_at": utc_text(expires_at),
@@ -933,7 +1326,71 @@ def create_graph_bundle(
         review=review_summary,
         shared=shared_scope is not None,
         contributions_count=len(contribution_rows),
+        bundle_version=GRAPH_BUNDLE_FORMAT_VERSION,
+        knowledge_type=kb_knowledge_type,
+        effective_knowledge_type=kb_effective_wv,
     )
+
+
+def _normalize_fictional_entity_props(raw_props: Any) -> Any:
+    """Convert any ``same_as`` authority IDs to ``based_on`` for fictional target KBs (Invariant W3)."""
+    if raw_props is None:
+        return None
+    try:
+        parsed = json.loads(raw_props) if isinstance(raw_props, str) else raw_props
+    except (TypeError, ValueError):
+        return raw_props
+    if not isinstance(parsed, dict) or ("same_as" not in parsed and "based_on" not in parsed):
+        return raw_props
+    props = dict(parsed)
+    raw_based_on = props.get("based_on")
+    raw_same_as = props.get("same_as")
+    combined_inputs = [
+        *(raw_based_on if isinstance(raw_based_on, list) else []),
+        *(raw_same_as if isinstance(raw_same_as, list) else []),
+    ]
+    valid = [item for item in combined_inputs if isinstance(item, str) and worldview.authority_ids([item])]
+    migrated = sorted(set(valid))[:worldview.AUTHORITY_IDS_MAX]
+    props.pop("same_as", None)
+    if migrated:
+        props["based_on"] = migrated
+    else:
+        props.pop("based_on", None)
+    return json.dumps(props, ensure_ascii=False)
+
+
+def _merge_entity_props(cur_raw: Any, inc_raw: Any, *, target_effective_wv: str) -> str:
+    """Merge existing and incoming entity props dicts, preserving fictional same_as -> based_on normalization."""
+    cur_dict = _parse_json_dict(cur_raw)
+    inc_dict = _parse_json_dict(inc_raw)
+
+    def _merge_dicts(base: dict[str, Any], incoming: dict[str, Any]) -> dict[str, Any]:
+        out = dict(base)
+        for key, val in incoming.items():
+            if key in out and isinstance(out[key], dict) and isinstance(val, dict):
+                out[key] = _merge_dicts(out[key], val)
+            elif key in out and isinstance(out[key], list) and isinstance(val, list):
+                merged_list = list(out[key])
+                for item in val:
+                    if item not in merged_list:
+                        merged_list.append(item)
+                out[key] = merged_list
+            else:
+                out[key] = val
+        return out
+
+    merged = _merge_dicts(cur_dict, inc_dict)
+    if target_effective_wv == "fictional":
+        normalized = _normalize_fictional_entity_props(merged)
+        return normalized if isinstance(normalized, str) else json.dumps(merged, ensure_ascii=False)
+    for auth_key in ("same_as", "based_on"):
+        if isinstance(merged.get(auth_key), list):
+            deduped = sorted({str(item) for item in merged[auth_key] if isinstance(item, str) and item})[:worldview.AUTHORITY_IDS_MAX]
+            if deduped:
+                merged[auth_key] = deduped
+            else:
+                merged.pop(auth_key, None)
+    return json.dumps(merged, ensure_ascii=False)
 
 
 def import_graph_bundle(
@@ -947,6 +1404,7 @@ def import_graph_bundle(
         raise FileNotFoundError(f"Graph bundle archive not found at {bundle_path}")
 
     target_file = Path(target_db_path).resolve()
+    target_existed = target_file.exists() and target_file.stat().st_size > 0
     target_file.parent.mkdir(parents=True, exist_ok=True)
 
     with tempfile.TemporaryDirectory() as tmp_dir_str:
@@ -972,7 +1430,7 @@ def import_graph_bundle(
         # Each format version has its own key: 1 and 2 have ``theme_id``, 3 has ``kb_id``.
         manifest_kb_key = "kb_id" if int(manifest.get("bundle_version", 1)) >= 3 else "theme_id"
         bundle_kb_id = int(manifest.get(manifest_kb_key, 0))
-        dest_kb_id = target_kb_id if target_kb_id is not None else bundle_kb_id
+        dest_kb_id = int(target_kb_id) if target_kb_id is not None else bundle_kb_id
 
         # Verify checksum
         hasher = hashlib.sha256()
@@ -993,199 +1451,377 @@ def import_graph_bundle(
         # Open target db
         target_conn = sqlite3.connect(str(target_file))
         target_conn.row_factory = sqlite3.Row
+        target_conn.execute("PRAGMA foreign_keys = ON;")
 
-        # Ensure target database has standard schema
-        dbm.init_db(target_conn)
+        try:
+            export_tables = {r[0] for r in export_conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
+            meta_row = export_conn.execute("SELECT kb_id, is_personal, knowledge_type, effective_knowledge_type FROM kb_metadata LIMIT 1").fetchone() if "kb_metadata" in export_tables else None
+            manifest_ekt = manifest.get("effective_knowledge_type")
+            meta_ekt = meta_row["effective_knowledge_type"] if meta_row is not None else None
+            if manifest_ekt is not None and meta_ekt is not None and manifest_ekt != meta_ekt:
+                raise ValueError(f"Conflicting effective_knowledge_type between manifest ({manifest_ekt!r}) and kb_metadata ({meta_ekt!r})")
+            bundle_effective_wv = manifest_ekt if manifest_ekt is not None else meta_ekt
+            if bundle_effective_wv is not None and bundle_effective_wv not in worldview.WORLDVIEWS:
+                raise ValueError(f"Invalid effective_knowledge_type in bundle: {bundle_effective_wv!r}")
+            manifest_kt = manifest.get("knowledge_type")
+            bundle_kt = manifest_kt if manifest_kt is not None else (meta_row["knowledge_type"] if meta_row is not None else None)
+            if bundle_kt is not None and bundle_kt not in worldview.WORLDVIEWS:
+                raise ValueError(f"Invalid knowledge_type in bundle: {bundle_kt!r}")
+            bundle_is_personal = int(meta_row["is_personal"]) if meta_row is not None else (0 if manifest.get("shared") else (1 if dest_kb_id == 0 else 0))
 
-        # Inspect target columns
-        target_ent_cols = {r["name"] for r in target_conn.execute("PRAGMA table_info(entities)").fetchall()}
-        target_has_norm = "norm_name" in target_ent_cols
-        target_has_theme_ent = "kb_id" in target_ent_cols
+            if bundle_effective_wv is None and target_kb_id is None:
+                raise ValueError("Cannot import bundle without effective_knowledge_type: explicit target_kb_id is required")
 
-        target_rel_cols = {r["name"] for r in target_conn.execute("PRAGMA table_info(relations)").fetchall()}
-        target_has_theme_rel = "kb_id" in target_rel_cols
+            # Ensure target database has standard schema
+            dbm.init_db(target_conn)
 
-        target_doc_cols = {r["name"] for r in target_conn.execute("PRAGMA table_info(documents)").fetchall()}
-        target_has_theme_doc = "kb_id" in target_doc_cols
+            target_kb_row = target_conn.execute("SELECT id, is_personal, knowledge_type, effective_knowledge_type FROM knowledge_bases WHERE id=?", (dest_kb_id,)).fetchone()
+            target_effective_wv: str
+            if bundle_effective_wv is not None:
+                if target_existed and target_kb_row is not None:
+                    target_wv = worldview.effective_worldview(target_conn, dest_kb_id)
+                    worldview.check_worldview_firewall(bundle_effective_wv, target_wv, operation="import_graph_bundle")
+                    target_effective_wv = target_wv
+                elif target_kb_row is not None:
+                    target_conn.execute(
+                        "UPDATE knowledge_bases SET effective_knowledge_type=?, worldview_updated_at=? WHERE id=?",
+                        (bundle_effective_wv, time.time(), dest_kb_id),
+                    )
+                    target_effective_wv = bundle_effective_wv
+                else:
+                    now_ts = time.time()
+                    target_conn.execute(
+                        "INSERT INTO knowledge_bases (id, label, description, is_personal, is_public, knowledge_type, effective_knowledge_type, worldview_updated_at, created_at, updated_at) VALUES (?, ?, '', ?, 1, ?, ?, ?, ?, ?)",
+                        (dest_kb_id, f"Imported KB {dest_kb_id}", bundle_is_personal, bundle_kt, bundle_effective_wv, now_ts, now_ts, now_ts),
+                    )
+                    target_effective_wv = bundle_effective_wv
+            else:
+                if target_kb_row is None:
+                    raise ValueError(f"Cannot import bundle without effective_knowledge_type: target knowledge base {dest_kb_id} does not exist")
+                target_effective_wv = worldview.effective_worldview(target_conn, dest_kb_id)
 
-        # 1. Import entities
-        ent_rows = export_conn.execute("SELECT * FROM entities").fetchall()
-        entities_imported = 0
-        if ent_rows:
-            if target_has_theme_ent:
+            # Inspect target columns
+            target_ent_cols = {r["name"] for r in target_conn.execute("PRAGMA table_info(entities)").fetchall()}
+            target_has_norm = "norm_name" in target_ent_cols
+            target_has_theme_ent = "kb_id" in target_ent_cols
+
+            target_rel_cols = {r["name"] for r in target_conn.execute("PRAGMA table_info(relations)").fetchall()}
+            target_has_theme_rel = "kb_id" in target_rel_cols
+
+            target_doc_cols = {r["name"] for r in target_conn.execute("PRAGMA table_info(documents)").fetchall()}
+            target_has_theme_doc = "kb_id" in target_doc_cols
+
+            # 1. Import entities
+            ent_rows = export_conn.execute("SELECT * FROM entities").fetchall()
+            entities_imported = 0
+            if ent_rows:
+                target_has_fts = target_conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='entities_fts'").fetchone() is not None
+                fts_targets: list[tuple[str, str, list[str], list[str]]] = []
                 for r in ent_rows:
                     row_id = str(r["id"])
-                    existing = target_conn.execute("SELECT kb_id FROM entities WHERE id = ?", (row_id,)).fetchone()
-                    if existing is not None and int(existing[0]) != dest_kb_id:
-                        raise ValueError(f"Cannot import bundle: entity {row_id} already exists in another theme {existing[0]}")
-            batch_ent = []
-            for r in ent_rows:
-                norm_val = r["norm_name"] if ("norm_name" in r.keys() and r["norm_name"]) else r["name"]
-                batch_ent.append((
-                    r["id"],
-                    dest_kb_id,
-                    r["type"],
-                    r["name"],
-                    norm_val if target_has_norm else None,
-                    r["aliases"],
-                    r["props"],
-                    r["observations"],
-                    r["sources"],
-                    r["provisional"],
-                    r["created_at"],
-                    r["updated_at"],
-                ))
-            if target_has_theme_ent:
-                if target_has_norm:
-                    target_conn.executemany(
-                        """
-                        INSERT OR REPLACE INTO entities (
-                            id, kb_id, type, name, norm_name, aliases, props, observations, sources, provisional, created_at, updated_at
-                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                        """,
-                        batch_ent,
-                    )
-                else:
-                    target_conn.executemany(
-                        """
-                        INSERT OR REPLACE INTO entities (
-                            id, kb_id, type, name, aliases, props, observations, sources, provisional, created_at, updated_at
-                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                        """,
-                        [(b[0], b[1], b[2], b[3], b[5], b[6], b[7], b[8], b[9], b[10], b[11]) for b in batch_ent],
-                    )
-            else:
-                if target_has_norm:
-                    target_conn.executemany(
-                        """
-                        INSERT OR REPLACE INTO entities (
-                            id, type, name, norm_name, aliases, props, observations, sources, provisional, created_at, updated_at
-                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                        """,
-                        [(b[0], b[2], b[3], b[4], b[5], b[6], b[7], b[8], b[9], b[10], b[11]) for b in batch_ent],
-                    )
-                else:
-                    target_conn.executemany(
-                        """
-                        INSERT OR REPLACE INTO entities (
-                            id, type, name, aliases, props, observations, sources, provisional, created_at, updated_at
-                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                        """,
-                        [(b[0], b[2], b[3], b[5], b[6], b[7], b[8], b[9], b[10], b[11]) for b in batch_ent],
-                    )
-            entities_imported = len(batch_ent)
+                    existing = target_conn.execute("SELECT * FROM entities WHERE id = ?", (row_id,)).fetchone()
+                    if target_has_theme_ent and existing is not None and int(existing["kb_id"]) != dest_kb_id:
+                        raise ValueError(f"Cannot import bundle: entity {row_id} already exists in another theme {existing['kb_id']}")
+                    norm_val = r["norm_name"] if ("norm_name" in r.keys() and r["norm_name"]) else r["name"]
+                    if existing is not None:
+                        cur_sources = _parse_json_list(existing["sources"])
+                        inc_sources = _parse_json_list(r["sources"])
+                        merged_sources = [*cur_sources, *[s for s in inc_sources if s not in cur_sources]]
+                        cur_obs = _parse_json_list(existing["observations"])
+                        inc_obs = _parse_json_list(r["observations"])
+                        merged_obs = [*cur_obs, *[o for o in inc_obs if o not in cur_obs]]
+                        cur_aliases = _parse_json_list(existing["aliases"])
+                        inc_aliases = _parse_json_list(r["aliases"])
+                        merged_aliases = [*cur_aliases, *[a for a in inc_aliases if a not in cur_aliases]]
+                        merged_props = _merge_entity_props(existing["props"], r["props"], target_effective_wv=target_effective_wv)
+                        ex_prov = 1 if existing["provisional"] else 0
+                        inc_prov = 1 if r["provisional"] else 0
+                        merged_prov = 0 if (not ex_prov or not inc_prov) else 1
+                        merged_type = str(r["type"]) if (ex_prov and not inc_prov and r["type"]) else str(existing["type"] or r["type"])
+                        merged_name = str(existing["name"] or r["name"])
+                        merged_norm = str(existing["norm_name"] or norm_val) if (target_has_norm and "norm_name" in existing.keys()) else norm_val
+                        merged_created = existing["created_at"] if existing["created_at"] is not None else r["created_at"]
+                        ex_upd = float(existing["updated_at"]) if existing["updated_at"] is not None else 0.0
+                        inc_upd = float(r["updated_at"]) if r["updated_at"] is not None else 0.0
+                        merged_updated = max(ex_upd, inc_upd)
+                        upd_cols = ["type = ?", "name = ?", "aliases = ?", "props = ?", "observations = ?", "sources = ?", "provisional = ?", "created_at = ?", "updated_at = ?"]
+                        upd_vals: list[Any] = [merged_type, merged_name, json.dumps(merged_aliases, ensure_ascii=False), merged_props, json.dumps(merged_obs, ensure_ascii=False), json.dumps(merged_sources, ensure_ascii=False), merged_prov, merged_created, merged_updated]
+                        if target_has_norm:
+                            upd_cols.append("norm_name = ?")
+                            upd_vals.append(merged_norm)
+                        where_sql = "id = ? AND kb_id = ?" if target_has_theme_ent else "id = ?"
+                        upd_vals.append(row_id)
+                        if target_has_theme_ent:
+                            upd_vals.append(dest_kb_id)
+                        target_conn.execute(f"UPDATE entities SET {', '.join(upd_cols)} WHERE {where_sql}", tuple(upd_vals))
+                        fts_targets.append((row_id, merged_name, merged_aliases, merged_obs))
+                    else:
+                        props_val = _normalize_fictional_entity_props(r["props"]) if target_effective_wv == "fictional" else r["props"]
+                        if target_has_theme_ent:
+                            if target_has_norm:
+                                target_conn.execute(
+                                    "INSERT INTO entities (id, kb_id, type, name, norm_name, aliases, props, observations, sources, provisional, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                                    (row_id, dest_kb_id, r["type"], r["name"], norm_val, r["aliases"], props_val, r["observations"], r["sources"], r["provisional"], r["created_at"], r["updated_at"]),
+                                )
+                            else:
+                                target_conn.execute(
+                                    "INSERT INTO entities (id, kb_id, type, name, aliases, props, observations, sources, provisional, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                                    (row_id, dest_kb_id, r["type"], r["name"], r["aliases"], props_val, r["observations"], r["sources"], r["provisional"], r["created_at"], r["updated_at"]),
+                                )
+                        else:
+                            if target_has_norm:
+                                target_conn.execute(
+                                    "INSERT INTO entities (id, type, name, norm_name, aliases, props, observations, sources, provisional, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                                    (row_id, r["type"], r["name"], norm_val, r["aliases"], props_val, r["observations"], r["sources"], r["provisional"], r["created_at"], r["updated_at"]),
+                                )
+                            else:
+                                target_conn.execute(
+                                    "INSERT INTO entities (id, type, name, aliases, props, observations, sources, provisional, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                                    (row_id, r["type"], r["name"], r["aliases"], props_val, r["observations"], r["sources"], r["provisional"], r["created_at"], r["updated_at"]),
+                                )
+                        fts_targets.append((row_id, str(r["name"]), _parse_json_list(r["aliases"]), _parse_json_list(r["observations"])))
+                if target_has_fts and fts_targets:
+                    from ..retrieval.tokenizer import get_search_tokenizer
 
-        # 2. Import relations
-        rel_rows = export_conn.execute("SELECT * FROM relations").fetchall()
-        relations_imported = 0
-        if rel_rows:
-            if target_has_theme_rel:
+                    tokenizer = get_search_tokenizer()
+                    all_user_words: list[str] = []
+                    for _, ename, ealiases, _ in fts_targets:
+                        all_user_words.append(ename)
+                        all_user_words.extend(ealiases)
+                    tokenizer.add_user_words(all_user_words)
+                    for eid, ename, ealiases, eobs in fts_targets:
+                        raw_body = " \n".join(eobs) + " " + " ".join(ealiases)
+                        morph_tokens = tokenizer.extract_search_tokens(f"{ename} {raw_body}")
+                        body = f"{raw_body}\n{' '.join(morph_tokens)}" if morph_tokens else raw_body
+                        target_conn.execute("DELETE FROM entities_fts WHERE entity_id = ?", (eid,))
+                        target_conn.execute("INSERT INTO entities_fts(entity_id, name, body) VALUES (?, ?, ?)", (eid, ename, body))
+                entities_imported = len(ent_rows)
+
+            # 2. Import relations
+            rel_rows = export_conn.execute("SELECT * FROM relations").fetchall()
+            export_rel_cols = _table_columns(export_conn, "relations")
+            target_has_v66_rel = {"origin", "rule_id", "valid_from", "valid_to", "recorded_at"}.issubset(target_rel_cols)
+            target_has_sup_rel = "superseded_at" in target_rel_cols
+            relations_imported = 0
+            imported_rel_triples: list[tuple[str, str, str]] = []
+            if rel_rows:
                 for r in rel_rows:
                     row_id = str(r["id"])
-                    existing = target_conn.execute("SELECT kb_id FROM relations WHERE id = ?", (row_id,)).fetchone()
-                    if existing is not None and int(existing[0]) != dest_kb_id:
-                        raise ValueError(f"Cannot import bundle: relation {row_id} already exists in another theme {existing[0]}")
-            batch_rel = []
-            for r in rel_rows:
-                batch_rel.append((
-                    r["id"],
-                    dest_kb_id,
-                    r["type"],
-                    r["source_id"],
-                    r["target_id"],
-                    r["confidence"],
-                    r["props"],
-                    r["sources"],
-                    r["provisional"],
-                    r["created_at"],
-                ))
-            if target_has_theme_rel:
-                target_conn.executemany(
-                    """
-                    INSERT OR REPLACE INTO relations (
-                        id, kb_id, type, source_id, target_id, confidence, props, sources, provisional, created_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                    """,
-                    batch_rel,
-                )
-            else:
-                target_conn.executemany(
-                    """
-                    INSERT OR REPLACE INTO relations (
-                        id, type, source_id, target_id, confidence, props, sources, provisional, created_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-                    """,
-                    [(b[0], b[2], b[3], b[4], b[5], b[6], b[7], b[8], b[9]) for b in batch_rel],
-                )
-            relations_imported = len(batch_rel)
+                    r_type = str(r["type"])
+                    src_id = str(r["source_id"])
+                    tgt_id = str(r["target_id"])
+                    existing_by_id = target_conn.execute("SELECT * FROM relations WHERE id = ?", (row_id,)).fetchone()
+                    if target_has_theme_rel and existing_by_id is not None and int(existing_by_id["kb_id"]) != dest_kb_id:
+                        raise ValueError(f"Cannot import bundle: relation {row_id} already exists in another theme {existing_by_id['kb_id']}")
+                    if target_has_theme_rel:
+                        existing_by_triple = target_conn.execute("SELECT * FROM relations WHERE kb_id = ? AND type = ? AND source_id = ? AND target_id = ?", (dest_kb_id, r_type, src_id, tgt_id)).fetchone()
+                    else:
+                        existing_by_triple = target_conn.execute("SELECT * FROM relations WHERE type = ? AND source_id = ? AND target_id = ?", (r_type, src_id, tgt_id)).fetchone()
 
-        # 3. Import documents metadata
-        doc_rows = export_conn.execute("SELECT * FROM documents").fetchall()
-        documents_imported = 0
-        if doc_rows:
-            if target_has_theme_doc:
+                    rel_origin = str(r["origin"]) if ("origin" in export_rel_cols and r["origin"] in dbm.PROPOSITION_ORIGINS) else "asserted"
+                    rel_rule_id = r["rule_id"] if ("rule_id" in export_rel_cols and rel_origin == "rule_inferred") else None
+                    rel_vf = try_normalize_utc_instant(r["valid_from"]) if "valid_from" in export_rel_cols else None
+                    rel_vt = try_normalize_utc_instant(r["valid_to"]) if "valid_to" in export_rel_cols else None
+                    if rel_vf is not None and rel_vt is not None and rel_vf > rel_vt:
+                        rel_vf, rel_vt = None, None
+                    rel_conf = max(0.0, min(1.0, float(r["confidence"]))) if r["confidence"] is not None else 1.0
+                    rel_prov = 1 if r["provisional"] else 0
+                    rel_created_at = float(r["created_at"]) if r["created_at"] is not None else 0.0
+                    rel_rec_at = float(r["recorded_at"]) if ("recorded_at" in export_rel_cols and r["recorded_at"] is not None) else rel_created_at
+
+                    target_row = existing_by_triple if existing_by_triple is not None else existing_by_id
+                    if target_row is not None:
+                        cur_sources = _parse_json_list(target_row["sources"])
+                        inc_sources = _parse_json_list(r["sources"])
+                        merged_sources = json.dumps([*cur_sources, *[s for s in inc_sources if s not in cur_sources]], ensure_ascii=False)
+                        merged_props = json.dumps({**_parse_json_dict(target_row["props"]), **_parse_json_dict(r["props"])}, ensure_ascii=False)
+                        ex_conf = float(target_row["confidence"]) if target_row["confidence"] is not None else 0.0
+                        merged_conf = max(ex_conf, rel_conf)
+                        merged_prov = 0 if (not rel_prov or not int(target_row["provisional"] or 0)) else 1
+                        ex_origin = str(target_row["origin"] or "asserted") if "origin" in target_rel_cols else "asserted"
+                        if ex_origin not in dbm.PROPOSITION_ORIGINS:
+                            ex_origin = "asserted"
+                        merged_origin = "asserted" if (ex_origin == "asserted" or rel_origin == "asserted") else ("cross_linked" if (ex_origin == "cross_linked" or rel_origin == "cross_linked") else rel_origin)
+                        merged_rule_id = None if merged_origin in ("asserted", "cross_linked") else (rel_rule_id or (target_row["rule_id"] if "rule_id" in target_rel_cols else None))
+                        ex_vf = target_row["valid_from"] if "valid_from" in target_rel_cols else None
+                        ex_vt = target_row["valid_to"] if "valid_to" in target_rel_cols else None
+                        merged_vf, merged_vt, _, _ = dbm._merge_temporal_summary(ex_vf, ex_vt, rel_vf, rel_vt)
+                        merged_rec_at = target_row["recorded_at"] if ("recorded_at" in target_rel_cols and target_row["recorded_at"] is not None) else rel_rec_at
+                        update_cols = ["type = ?", "source_id = ?", "target_id = ?", "confidence = ?", "props = ?", "sources = ?", "provisional = ?"]
+                        update_vals: list[Any] = [r_type, src_id, tgt_id, merged_conf, merged_props, merged_sources, merged_prov]
+                        if target_has_v66_rel:
+                            update_cols.extend(["origin = ?", "rule_id = ?", "valid_from = ?", "valid_to = ?", "recorded_at = ?"])
+                            update_vals.extend([merged_origin, merged_rule_id, merged_vf, merged_vt, merged_rec_at])
+                        if target_has_sup_rel:
+                            update_cols.append("superseded_at = NULL")
+                        where_sql = "id = ? AND kb_id = ?" if target_has_theme_rel else "id = ?"
+                        update_vals.append(str(target_row["id"]))
+                        if target_has_theme_rel:
+                            update_vals.append(dest_kb_id)
+                        target_conn.execute(f"UPDATE relations SET {', '.join(update_cols)} WHERE {where_sql}", tuple(update_vals))
+                    elif target_has_theme_rel:
+                        if target_has_v66_rel:
+                            target_conn.execute(
+                                "INSERT INTO relations (id, kb_id, type, source_id, target_id, confidence, props, sources, provisional, created_at, origin, rule_id, valid_from, valid_to, recorded_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                                (row_id, dest_kb_id, r_type, src_id, tgt_id, rel_conf, r["props"], r["sources"], rel_prov, rel_created_at, rel_origin, rel_rule_id, rel_vf, rel_vt, rel_rec_at),
+                            )
+                        else:
+                            target_conn.execute(
+                                "INSERT INTO relations (id, kb_id, type, source_id, target_id, confidence, props, sources, provisional, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                                (row_id, dest_kb_id, r_type, src_id, tgt_id, rel_conf, r["props"], r["sources"], rel_prov, rel_created_at),
+                            )
+                    else:
+                        target_conn.execute(
+                            "INSERT INTO relations (id, type, source_id, target_id, confidence, props, sources, provisional, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                            (row_id, r_type, src_id, tgt_id, rel_conf, r["props"], r["sources"], rel_prov, rel_created_at),
+                        )
+                    imported_rel_triples.append((src_id, r_type, tgt_id))
+                    relations_imported += 1
+
+            # 3. Import documents metadata
+            doc_rows = export_conn.execute("SELECT * FROM documents").fetchall()
+            documents_imported = 0
+            if doc_rows:
+                if target_has_theme_doc:
+                    for r in doc_rows:
+                        row_id = str(r["id"])
+                        existing = target_conn.execute("SELECT kb_id FROM documents WHERE id = ?", (row_id,)).fetchone()
+                        if existing is not None and int(existing[0]) != dest_kb_id:
+                            raise ValueError(f"Cannot import bundle: document {row_id} already exists in another theme {existing[0]}")
+                batch_doc = []
                 for r in doc_rows:
-                    row_id = str(r["id"])
-                    existing = target_conn.execute("SELECT kb_id FROM documents WHERE id = ?", (row_id,)).fetchone()
-                    if existing is not None and int(existing[0]) != dest_kb_id:
-                        raise ValueError(f"Cannot import bundle: document {row_id} already exists in another theme {existing[0]}")
-            batch_doc = []
-            for r in doc_rows:
-                created_val = r["created_at"] or 0.0
-                batch_doc.append((
-                    r["id"],
-                    dest_kb_id,
-                    r["title"],
-                    r["url"],
-                    r["source_type"],
-                    created_val,
-                ))
-            if target_has_theme_doc:
-                if "fetched_at" in target_doc_cols:
-                    target_conn.executemany(
-                        """
-                        INSERT OR REPLACE INTO documents (
-                            id, kb_id, title, url, source_type, fetched_at
-                        ) VALUES (?, ?, ?, ?, ?, ?)
-                        """,
-                        batch_doc,
-                    )
+                    created_val = r["created_at"] or 0.0
+                    batch_doc.append((
+                        r["id"],
+                        dest_kb_id,
+                        r["title"],
+                        r["url"],
+                        r["source_type"],
+                        created_val,
+                    ))
+                if target_has_theme_doc:
+                    if "fetched_at" in target_doc_cols:
+                        target_conn.executemany(
+                            """
+                            INSERT INTO documents (
+                                id, kb_id, title, url, source_type, fetched_at
+                            ) VALUES (?, ?, ?, ?, ?, ?)
+                            ON CONFLICT(id) DO UPDATE SET
+                                kb_id=excluded.kb_id, title=excluded.title, url=excluded.url,
+                                source_type=excluded.source_type, fetched_at=excluded.fetched_at
+                            """,
+                            batch_doc,
+                        )
+                    else:
+                        target_conn.executemany(
+                            """
+                            INSERT INTO documents (
+                                id, kb_id, title, url, source_type, created_at
+                            ) VALUES (?, ?, ?, ?, ?, ?)
+                            ON CONFLICT(id) DO UPDATE SET
+                                kb_id=excluded.kb_id, title=excluded.title, url=excluded.url,
+                                source_type=excluded.source_type, created_at=excluded.created_at
+                            """,
+                            batch_doc,
+                        )
                 else:
-                    target_conn.executemany(
-                        """
-                        INSERT OR REPLACE INTO documents (
-                            id, kb_id, title, url, source_type, created_at
-                        ) VALUES (?, ?, ?, ?, ?, ?)
-                        """,
-                        batch_doc,
-                    )
-            else:
-                if "fetched_at" in target_doc_cols:
-                    target_conn.executemany(
-                        """
-                        INSERT OR REPLACE INTO documents (
-                            id, title, url, source_type, fetched_at
-                        ) VALUES (?, ?, ?, ?, ?)
-                        """,
-                        [(b[0], b[2], b[3], b[4], b[5]) for b in batch_doc],
-                    )
-                else:
-                    target_conn.executemany(
-                        """
-                        INSERT OR REPLACE INTO documents (
-                            id, title, url, source_type, created_at
-                        ) VALUES (?, ?, ?, ?, ?)
-                        """,
-                        [(b[0], b[2], b[3], b[4], b[5]) for b in batch_doc],
-                    )
-            documents_imported = len(batch_doc)
+                    if "fetched_at" in target_doc_cols:
+                        target_conn.executemany(
+                            """
+                            INSERT INTO documents (
+                                id, title, url, source_type, fetched_at
+                            ) VALUES (?, ?, ?, ?, ?)
+                            ON CONFLICT(id) DO UPDATE SET
+                                title=excluded.title, url=excluded.url,
+                                source_type=excluded.source_type, fetched_at=excluded.fetched_at
+                            """,
+                            [(b[0], b[2], b[3], b[4], b[5]) for b in batch_doc],
+                        )
+                    else:
+                        target_conn.executemany(
+                            """
+                            INSERT INTO documents (
+                                id, title, url, source_type, created_at
+                            ) VALUES (?, ?, ?, ?, ?)
+                            ON CONFLICT(id) DO UPDATE SET
+                                title=excluded.title, url=excluded.url,
+                                source_type=excluded.source_type, created_at=excluded.created_at
+                            """,
+                            [(b[0], b[2], b[3], b[4], b[5]) for b in batch_doc],
+                        )
+                documents_imported = len(batch_doc)
 
-        # review_* tables are bundle-only evidence, never merged into the target graph
-        review_tables = count_review_tables(export_conn)
+            # 4. Restore exported v66 propositions and matching evidence when present, then run TBox reconciliation/contradictions.
+            target_tables = {r[0] for r in target_conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
+            if "propositions" in export_tables and "propositions" in target_tables:
+                preexisting_prop_triples = {
+                    (str(r[0]), str(r[1]), str(r[2]))
+                    for r in target_conn.execute("SELECT DISTINCT subject_entity_id, predicate, object_entity_id FROM propositions WHERE kb_id = ? AND superseded_at IS NULL AND object_entity_id IS NOT NULL AND predicate != 'observation'", (dest_kb_id,)).fetchall()
+                }
+                export_prop_cols = _table_columns(export_conn, "propositions")
+                existing_ent_ids = {str(r[0]) for r in target_conn.execute("SELECT id FROM entities WHERE kb_id = ?", (dest_kb_id,)).fetchall()}
+                prop_id_map: dict[str, str] = {}
+                for p in export_conn.execute("SELECT * FROM propositions").fetchall():
+                    subj = str(p["subject_entity_id"])
+                    obj = str(p["object_entity_id"]) if p["object_entity_id"] is not None else None
+                    if subj not in existing_ent_ids or (obj is not None and obj not in existing_ent_ids):
+                        continue
+                    p_origin = str(p["origin"]) if ("origin" in export_prop_cols and p["origin"] in dbm.PROPOSITION_ORIGINS) else "asserted"
+                    p_rule_id = str(p["rule_id"]) if ("rule_id" in export_prop_cols and p_origin == "rule_inferred" and p["rule_id"] is not None) else None
+                    p_vf = try_normalize_utc_instant(p["valid_from"]) if "valid_from" in export_prop_cols else None
+                    p_vt = try_normalize_utc_instant(p["valid_to"]) if "valid_to" in export_prop_cols else None
+                    if p_vf is not None and p_vt is not None and p_vf > p_vt:
+                        p_vf, p_vt = None, None
+                    try:
+                        p_conf = float(p["confidence"] if ("confidence" in export_prop_cols and p["confidence"] is not None) else 1.0)
+                    except (TypeError, ValueError):
+                        p_conf = 1.0
+                    p_conf = max(0.0, min(1.0, p_conf))
+                    p_prov = bool(p["provisional"]) if "provisional" in export_prop_cols else False
+                    p_lit = p["literal_text"] if "literal_text" in export_prop_cols else None
+                    p_rec = float(p["recorded_at"]) if ("recorded_at" in export_prop_cols and p["recorded_at"] is not None) else time.time()
+                    restored = dbm.upsert_proposition(target_conn, kb_id=dest_kb_id, subject_entity_id=subj, predicate=str(p["predicate"]), object_entity_id=obj, literal_text=p_lit, origin=p_origin, rule_id=p_rule_id, provisional=p_prov, confidence=p_conf, valid_from=p_vf, valid_to=p_vt, recorded_at=p_rec, superseded_at=None, contradiction_group_id=None, commit=False)
+                    prop_id_map[str(p["id"])] = str(restored["id"])
 
-        target_conn.commit()
-        target_conn.close()
-        export_conn.close()
+                if "proposition_evidence" in export_tables and "proposition_evidence" in target_tables and prop_id_map:
+                    export_ev_cols = _table_columns(export_conn, "proposition_evidence")
+                    existing_doc_ids = {str(r[0]) for r in target_conn.execute("SELECT id FROM documents WHERE kb_id = ?", (dest_kb_id,)).fetchall()}
+                    for ev in export_conn.execute("SELECT * FROM proposition_evidence").fetchall():
+                        tgt_pid = prop_id_map.get(str(ev["proposition_id"]))
+                        if tgt_pid is None:
+                            continue
+                        doc_id = ev["document_id"] if "document_id" in export_ev_cols else None
+                        ext_id = ev["extraction_id"] if "extraction_id" in export_ev_cols else None
+                        quote = ev["quote"] if "quote" in export_ev_cols else None
+                        span_start = ev["span_start"] if "span_start" in export_ev_cols else None
+                        span_end = ev["span_end"] if "span_end" in export_ev_cols else None
+                        ev_rec = float(ev["recorded_at"]) if ("recorded_at" in export_ev_cols and ev["recorded_at"] is not None) else time.time()
+                        if doc_id is not None and str(doc_id) not in existing_doc_ids and quote is None and span_start is None and span_end is None:
+                            continue
+                        dbm.add_proposition_evidence(target_conn, proposition_id=tgt_pid, kb_id=dest_kb_id, document_id=doc_id, extraction_id=ext_id, quote=quote, span_start=span_start, span_end=span_end, recorded_at=ev_rec, commit=False)
+
+                if target_has_v66_rel and target_has_theme_rel and imported_rel_triples:
+                    for src_id, r_type, tgt_id in dict.fromkeys(imported_rel_triples):
+                        if target_existed and (src_id, r_type, tgt_id) not in preexisting_prop_triples:
+                            continue
+                        active_rows = target_conn.execute("SELECT valid_from, valid_to FROM propositions WHERE kb_id = ? AND subject_entity_id = ? AND predicate = ? AND object_entity_id = ? AND superseded_at IS NULL", (dest_kb_id, src_id, r_type, tgt_id)).fetchall()
+                        if active_rows:
+                            _, _, synced_vf, synced_vt = dbm._compute_proposition_envelope(active_rows)
+                            target_conn.execute("UPDATE relations SET valid_from = ?, valid_to = ? WHERE kb_id = ? AND type = ? AND source_id = ? AND target_id = ?", (synced_vf, synced_vt, dest_kb_id, r_type, src_id, tgt_id))
+
+            if "propositions" in target_tables:
+                tbox_inference.reconcile_kb(target_conn, kb_id=dest_kb_id, dry_run=False)
+
+            # review_* tables are bundle-only evidence, never merged into the target graph
+            review_tables = count_review_tables(export_conn)
+
+            target_conn.commit()
+        except Exception:
+            target_conn.rollback()
+            raise
+        finally:
+            target_conn.close()
+            export_conn.close()
 
     return {
         "bundle_id": manifest.get("bundle_id"),
@@ -1195,5 +1831,7 @@ def import_graph_bundle(
         "documents_count": documents_imported,
         "target_db_path": str(target_file),
         "bundle_version": manifest.get("bundle_version", 1),
+        "knowledge_type": bundle_kt,
+        "effective_knowledge_type": bundle_effective_wv,
         "review_tables": review_tables,
     }

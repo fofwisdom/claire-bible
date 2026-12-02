@@ -4,7 +4,7 @@
 - **Date**: 2026-12-01 (first version `e14ae3fd` as `ALIAS_SELF_REPAIR_DESIGN.md`; this version applies the owner answers of the same day)
 - **Owner request**: "별칭 오염을 LLM이 셀프 힐링하여 시도하는 기능을 만들고자 합니다. Decisions API 참조하여 워크플로우 그래프 및 데이터 그래프 통해 설계해보세요." Then (Q1): "각 기능을 서버 관리자 콘솔에서 한 번에 볼 수 있도록 기능을 이동 및 통합하세요. 각 기능의 표현도 Claude가 새롭게 정의하세요."
 - **Basis**: commit `752a3ed4`. Production build `c2fd1fd6`. Graph bundle `gb_20261201_035907_a3699a67` (knowledge base 0: 3,376 entities, 4,380 aliases, 486 documents). Support bundle `sb_20261201_035854_6e1f5cce`. AI Studio documentation of the Decisions API, read on 2026-12-01 (`/docs/decisions-api`, `/docs/models/gemini-decision-1`, `/api-reference/decisions/create-decision.md`, `/docs/rate-limits`, `/docs/pricing`, `/docs/logs-policy`). TypeSafe AI documentation, read on 2026-12-01 (`docs.typesafe.ai/models`, `/api/system-one.md`, `/api/errors.md`, `typesafe.ai/legal/data-processing`). Installed SDK `google-genai` 3.6.1.
-- **Related**: [`DECISION_STREAM_AND_HEATMAP_MATRIX_DESIGN.md`](DECISION_STREAM_AND_HEATMAP_MATRIX_DESIGN.md) (asymmetric risk, reversible write), [`JEV_SHADOW_EVALUATION_DESIGN.md`](JEV_SHADOW_EVALUATION_DESIGN.md), [`LABORATORY_DESIGN.md`](LABORATORY_DESIGN.md) (LB4), [`SHARED_KNOWLEDGE_BASES_AND_THEMES_DESIGN.md`](SHARED_KNOWLEDGE_BASES_AND_THEMES_DESIGN.md) Section 6 (capabilities), [`GRAPH_BUNDLE_REVIEW.md`](../implementation/GRAPH_BUNDLE_REVIEW.md) §2.4, §5.5, [`EXTRACTION.md`](../implementation/EXTRACTION.md) §4, [`GEMINI_DECISIONS_API_IDEAS.md`](../ideas/GEMINI_DECISIONS_API_IDEAS.md), [`REVERSIBLE_MERGE_IDEAS.md`](../ideas/REVERSIBLE_MERGE_IDEAS.md)
+- **Related**: [`DECISION_STREAM_AND_HEATMAP_MATRIX_DESIGN.md`](DECISION_STREAM_AND_HEATMAP_MATRIX_DESIGN.md) (asymmetric risk, reversible write), [`JEV_SHADOW_EVALUATION_DESIGN.md`](JEV_SHADOW_EVALUATION_DESIGN.md), [`LABORATORY_DESIGN.md`](LABORATORY_DESIGN.md) (LB4), [`SHARED_KNOWLEDGE_BASES_AND_THEMES_DESIGN.md`](SHARED_KNOWLEDGE_BASES_AND_THEMES_DESIGN.md) Section 6 (capabilities), [`WORLDVIEW_ISOLATION_AND_CONTAMINATION_CONTROL_DESIGN.md`](WORLDVIEW_ISOLATION_AND_CONTAMINATION_CONTROL_DESIGN.md) (Phase 1 `SCHEMA_VERSION = 65`: KB worldview scope, `based_on` vs `same_as`), [`DECLARATIVE_TBOX_AND_RULE_INFERENCE_DESIGN.md`](DECLARATIVE_TBOX_AND_RULE_INFERENCE_DESIGN.md) (Phase 2 `SCHEMA_VERSION = 66`: proposition provenance and `upsert_entity` safety), [`GRAPH_BUNDLE_REVIEW.md`](../implementation/GRAPH_BUNDLE_REVIEW.md) §2.4, §5.5, [`EXTRACTION.md`](../implementation/EXTRACTION.md) §4, [`GEMINI_DECISIONS_API_IDEAS.md`](../ideas/GEMINI_DECISIONS_API_IDEAS.md), [`REVERSIBLE_MERGE_IDEAS.md`](../ideas/REVERSIBLE_MERGE_IDEAS.md)
 
 ---
 
@@ -188,7 +188,7 @@ flowchart TD
 | Node | What it does | Model call |
 | :--- | :--- | :--- |
 | Detect | The rules of Section 6. After an ingest: only the entities that the document merged or created, after the ingest is complete; a failure does not fail the ingest. A sweep: all entities of the knowledge bases in the sweep. | No |
-| Build case | Reads X, each Y, the provenance of the alias (`Provenance` in `decision.py`), and the evidence (Section 8.1). Stores the snapshot in the case. A case whose X or Y changed after the snapshot becomes `stale`, and Detect makes a new case. | No |
+| Build case | Reads X, each Y, the provenance of the alias (`Provenance` in `decision.py`), and the evidence (Section 8.1). Stores the snapshot in the case. A case whose X or Y changed after the snapshot becomes `stale`, and Detect makes a new case. *(Phase 1 & Phase 2 note: alias cases stay inside one `kb_id` worldview and respect `based_on` vs `same_as`. Alias `Provenance` governs alias attribution, while `propositions` governs observations and relations.)* | No |
 | Ask | One request for each case, only in a sweep. Records the answers, the model, the tokens, and the latency. No retry in the same sweep. At most 100 requests a minute (below the free-tier limit of 200). | Yes |
 | Route | The decision table of Section 8.3. Deterministic. | No |
 | Role, streak, run cap, circuit | Section 10. | No |
@@ -345,7 +345,7 @@ erDiagram
     SERVER_SETTINGS ||--|| ALIAS_CORRECTION_SETTINGS : "roles, N, thresholds"
 ```
 
-Existing parts (no change): `entities` (`aliases` as JSON), `documents` (`meta.resolution_log`), `extractions` (`raw_response`), `pair_review_items`, `pair_review_verdicts`, `server_settings`. `ALIAS` is a value in `entities.aliases`, not a table.
+Existing parts (no change): `entities` (`aliases` as JSON), `documents` (`meta.resolution_log`), `extractions` (`raw_response`), `pair_review_items`, `pair_review_verdicts`, `server_settings`. `ALIAS` is a value in `entities.aliases`, not a table. *(Phase 2 note: [`DECLARATIVE_TBOX_AND_RULE_INFERENCE_DESIGN.md`](DECLARATIVE_TBOX_AND_RULE_INFERENCE_DESIGN.md) adds `propositions` and `proposition_evidence` and upgrades `upsert_entity` to `ON CONFLICT DO UPDATE`. Alias `Provenance` still reads `documents.meta.resolution_log` and `extractions.raw_response`.)*
 
 New tables in the knowledge database (the next schema version). The decision record of the resolver stays in the document metadata (`DECISION_STREAM_AND_HEATMAP_MATRIX_DESIGN.md` decision 2); a correction acts on entities of many documents, thus it has its own tables, as the pair review (v38). Each table with `kb_id` has `ON DELETE CASCADE` on it. `alias_correction_sweeps` has `kb_scope`, not `kb_id`: one sweep can cover all knowledge bases.
 
@@ -448,7 +448,7 @@ Rules [design]:
 - **Automatic correction from the start.** No labels exist yet.
 - **Alias correction in the laboratory.** The laboratory never changes the graph (LB4).
 - **Administrator access to the content of private personal knowledge bases.** It breaks the access matrix (Section 6.5 of the shared knowledge base design).
-- **A change of the stored extractions.** `extractions.raw_response` is the raw model response and the source of `Provenance`. The exclusion acts at resolution time.
+- **A change of the stored extractions.** `extractions.raw_response` is the raw model response and the source of `Provenance` *(for alias attribution; Phase 2 writes observations and relations into `propositions` without changing `extractions.raw_response`)*. The exclusion acts at resolution time.
 
 ## 17. Limits
 

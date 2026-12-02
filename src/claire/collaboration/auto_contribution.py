@@ -22,7 +22,7 @@ import sqlite3
 import time
 from typing import Any
 
-from . import contributions, reputation, theme_judgement
+from . import contributions, reputation, theme_judgement, worldview
 from ..core import ids
 from ..store import db as dbm
 from ..store import kb_collab
@@ -187,8 +187,9 @@ def candidates(conn: sqlite3.Connection, *, account_id: int, personal_kb_id: int
     if document_keys is None:
         document_keys = personal_document_keys(conn, personal_kb_id)
     done = kb_collab.documents_contributed_to(conn, kb_id, account_id)
+    target_wv = worldview.effective_worldview(conn, int(kb_id))
     out: list[dict[str, Any]] = []
-    for row, value in _over_threshold(conn, account_id=account_id, personal_kb_id=personal_kb_id, done=done, include_uploads=include_uploads, documents=documents, score=score, settings=settings, document_keys=document_keys):
+    for row, value in _over_threshold(conn, account_id=account_id, personal_kb_id=personal_kb_id, done=done, include_uploads=include_uploads, documents=documents, score=score, settings=settings, document_keys=document_keys, target_worldview=target_wv):
         if contributions.find_duplicate(conn, kb_id, canonical_url=row["canonical_url"], content_hash=row["content_hash"]) is not None:
             continue
         by_url = bool(row["canonical_url"])
@@ -199,7 +200,7 @@ def candidates(conn: sqlite3.Connection, *, account_id: int, personal_kb_id: int
     return out
 
 
-def _over_threshold(conn: sqlite3.Connection, *, account_id: int, personal_kb_id: int, done: set[str], include_uploads: bool, documents: list[str] | None, score: Any, settings: dict[str, float], document_keys: dict[str, set[tuple[str, str]]]) -> list[tuple[sqlite3.Row, float]]:
+def _over_threshold(conn: sqlite3.Connection, *, account_id: int, personal_kb_id: int, done: set[str], include_uploads: bool, documents: list[str] | None, score: Any, settings: dict[str, float], document_keys: dict[str, set[tuple[str, str]]], target_worldview: str | None = None) -> list[tuple[sqlite3.Row, float]]:
     """The visible documents of the personal knowledge base with a score at or over ``auto_match_threshold`` and a stored extraction, without the documents of ``done``, the documents with the flag "never contribute", the pasted texts, and (unless ``include_uploads``) the uploaded files. The checks of the target come after this step."""
     blocked = kb_collab.contribution_blocks(conn, account_id)
     sql = "SELECT id, title, url, canonical_url, content_hash, source_type FROM documents WHERE kb_id=? AND hidden=0 AND coalesce(extraction_status, 'extracted') != 'pending'"
@@ -216,6 +217,8 @@ def _over_threshold(conn: sqlite3.Connection, *, account_id: int, personal_kb_id
             continue
         if not str(row["url"] or "").strip() and not include_uploads:
             continue  # a document with no URL comes from an uploaded file
+        if target_worldview == "real" and worldview.document_worldview(conn, int(personal_kb_id), document_id) != "real":
+            continue
         value = score(document_keys.get(document_id, set()))
         if value < settings["auto_match_threshold"]:
             continue
@@ -256,7 +259,7 @@ def remote_targets(conn: sqlite3.Connection, account_id: int, rule: dict[str, An
                 record = remote_kbs.get(conn, int(member["remote_kb_id"]))
                 if record is not None:
                     found[record.id] = record
-    return [found[key] for key in sorted(found) if federation_store.blocking_domain(conn, found[key].domain) is None]
+    return [found[key] for key in sorted(found) if federation_store.blocking_domain(conn, found[key].domain) is None and not getattr(found[key], "firewall_blocked", False)]
 
 
 def _remote_scorer(conn: sqlite3.Connection, matcher: theme_judgement.DocumentMatcher, record: Any):
@@ -280,6 +283,8 @@ def remote_candidates(conn: sqlite3.Connection, *, account_id: int, personal_kb_
     """
     from ..federation.knowledge import offers
 
+    if getattr(record, "firewall_blocked", False):
+        return []
     matcher = matcher or theme_judgement.DocumentMatcher.load(conn)
     settings = settings or read_settings(conn)
     score = _remote_scorer(conn, matcher, record)
@@ -288,7 +293,7 @@ def remote_candidates(conn: sqlite3.Connection, *, account_id: int, personal_kb_
     if document_keys is None:
         document_keys = personal_document_keys(conn, personal_kb_id)
     done = offers.automatic_offered(conn, account_id=account_id, kb_iri=record.iri)
-    out = [{"document": str(row["id"]), "title": row["title"], "score": value} for row, value in _over_threshold(conn, account_id=account_id, personal_kb_id=personal_kb_id, done=done, include_uploads=include_uploads, documents=documents, score=score, settings=settings, document_keys=document_keys)]
+    out = [{"document": str(row["id"]), "title": row["title"], "score": value} for row, value in _over_threshold(conn, account_id=account_id, personal_kb_id=personal_kb_id, done=done, include_uploads=include_uploads, documents=documents, score=score, settings=settings, document_keys=document_keys, target_worldview=record.knowledge_type)]
     out.sort(key=lambda c: (-c["score"], c["document"]))
     return out
 
@@ -333,8 +338,17 @@ def plan(conn: sqlite3.Connection, account_id: int, rule: dict[str, Any], *, ori
 
     ts = time.time() if now is None else now
     for record in remote_targets(conn, account_id, rule, now=ts):
+        if getattr(record, "firewall_blocked", False):
+            continue
         target = {"remote_id": record.id, "kb_iri": record.iri, "server": record.domain, "label": record.label, "url": record.url}
         if remote_kbs.accepts_automatic(record) is False:
+            if record.knowledge_type == "real" and worldview.effective_worldview(conn, int(personal[0])) != "real":
+                has_real_doc = any(
+                    worldview.document_worldview(conn, int(personal[0]), str(r[0])) == "real"
+                    for r in conn.execute("SELECT id FROM documents WHERE kb_id=? AND hidden=0 AND coalesce(extraction_status, 'extracted') != 'pending'", (int(personal[0]),)).fetchall()
+                )
+                if not has_real_doc:
+                    continue
             out.append({**target, "mode": "closed", "documents": []})
             continue
         if document_keys is None:

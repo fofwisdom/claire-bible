@@ -26,7 +26,11 @@ from typing import Any
 
 import nh3
 
+from ...collaboration import contributions, worldview
 from ...core import ids
+from ...store.temporal import try_normalize_utc_instant
+from ...ontology.base import normalize_name
+from ...ontology.registry import classify_entity_type
 from ...store import accounts as accounts_store
 from ...store import federation as federation_store
 from ...store import kb_collab
@@ -303,7 +307,8 @@ def personal_article(conn: sqlite3.Connection, *, kb_id: int, document_id: str, 
     row = conn.execute("SELECT id, title, canonical_url, content_hash, raw_text, detail, detail_format, detail_html, fetched_at FROM documents WHERE id=? AND kb_id=? AND COALESCE(extraction_status, 'extracted')='extracted'", (document_id, int(kb_id))).fetchone()
     if row is None:
         return None
-    extraction = _wire_extraction(conn, int(kb_id), str(row["id"]))
+    doc_wv = worldview.document_worldview(conn, int(kb_id), str(row["id"]))
+    extraction = _wire_extraction(conn, int(kb_id), str(row["id"]), include_authority=True, kb_worldview="fictional" if doc_wv != "real" else "real")
     if extraction is None:
         return None
     iri = personal_document_iri(actor_iri, str(row["id"]))
@@ -324,7 +329,58 @@ def _content_html(row: sqlite3.Row, origin: str) -> str:
     return _ROOT_REFERENCE.sub(lambda match: f"{match.group(1)}{origin}/", nh3.clean(html))
 
 
-def _wire_extraction(conn: sqlite3.Connection, kb_id: int, document_id: str) -> dict[str, Any] | None:
+def _entity_authority_maps(conn: sqlite3.Connection, kb_id: int, document_id: str, entities: list[dict[str, Any]], *, kb_worldview: str) -> tuple[dict[str, list[str]], dict[str, list[str]]]:
+    """Read local entity authority IDs (``same_as`` / ``based_on``) for a local document, keeping ``sameAs`` strictly restricted to ``real`` knowledge bases."""
+    rows = conn.execute(
+        "SELECT type, norm_name, aliases, sources, props FROM entities WHERE kb_id=? AND sources LIKE ? AND (props LIKE ? OR props LIKE ?)",
+        (int(kb_id), f'%"{document_id}"%', '%"same_as"%', '%"based_on"%'),
+    ).fetchall()
+    if not rows:
+        return {}, {}
+    stored: list[tuple[str, set[str], list[str], list[str]]] = []
+    for row in rows:
+        try:
+            sources = json.loads(row["sources"] or "[]")
+            props = json.loads(row["props"] or "{}")
+            aliases = json.loads(row["aliases"] or "[]")
+        except (TypeError, ValueError):
+            continue
+        if not isinstance(sources, list) or document_id not in [str(s) for s in sources] or not isinstance(props, dict):
+            continue
+        same_as = contributions.authority_ids(props.get("same_as"))
+        based_on = contributions.authority_ids(props.get("based_on"))
+        if not same_as and not based_on:
+            continue
+        name_keys = {str(row["norm_name"])}
+        if isinstance(aliases, list):
+            name_keys.update(normalize_name(str(a)) for a in aliases if isinstance(a, str) and a)
+        stored.append((str(row["type"]), name_keys, same_as, based_on))
+    if not stored:
+        return {}, {}
+    same_as_map: dict[str, list[str]] = {}
+    based_on_map: dict[str, list[str]] = {}
+    for entity in entities:
+        name = entity["name"]
+        etype, _provisional = classify_entity_type(entity["type"])
+        ekeys = {normalize_name(name), *(normalize_name(a) for a in entity.get("aliases") or [] if isinstance(a, str) and a)}
+        matched = [entry for entry in stored if entry[0] == etype and (entry[1] & ekeys)] or [entry for entry in stored if entry[1] & ekeys]
+        if not matched:
+            continue
+        found_same = contributions.authority_ids([v for entry in matched for v in entry[2]])
+        found_based = contributions.authority_ids([v for entry in matched for v in entry[3]])
+        if kb_worldview == "real":
+            if found_same:
+                same_as_map[name] = found_same
+            if found_based:
+                based_on_map[name] = found_based
+        else:
+            combined = contributions.authority_ids([*found_based, *found_same])
+            if combined:
+                based_on_map[name] = combined
+    return same_as_map, based_on_map
+
+
+def _wire_extraction(conn: sqlite3.Connection, kb_id: int, document_id: str, *, include_authority: bool = False, kb_worldview: str | None = None) -> dict[str, Any] | None:
     """The ``claire:Extraction`` of a document from its stored extraction, or None when the document has no extraction that the wire contract can have. A relation whose source or target is not an entity of the extraction is not sent: the merge job does not use it."""
     row = conn.execute("SELECT raw_response FROM extractions WHERE document_id=? AND kb_id=? ORDER BY id DESC LIMIT 1", (document_id, int(kb_id))).fetchone()
     if row is None:
@@ -338,15 +394,40 @@ def _wire_extraction(conn: sqlite3.Connection, kb_id: int, document_id: str) -> 
     entities = [e for e in data.get("entities") or [] if isinstance(e, dict) and isinstance(e.get("name"), str) and e["name"].strip() and isinstance(e.get("type"), str) and e["type"].strip()]
     names = {e["name"] for e in entities}
     relations = [r for r in data.get("relations") or [] if isinstance(r, dict) and r.get("source") in names and r.get("target") in names]
+    def _wire_relation(r: dict[str, Any]) -> dict[str, Any]:
+        item: dict[str, Any] = {
+            "source": r["source"],
+            "target": r["target"],
+            "type": r.get("type"),
+            "proposed_type": r.get("proposed_type") or None,
+        }
+        raw_vf = r.get("valid_from") if r.get("valid_from") is not None else r.get("valid_at")
+        raw_vt = r.get("valid_to") if r.get("valid_to") is not None else r.get("invalid_at")
+        norm_vf = try_normalize_utc_instant(raw_vf)
+        norm_vt = try_normalize_utc_instant(raw_vt)
+        if norm_vf is not None:
+            item["validFrom"] = norm_vf
+        if norm_vt is not None:
+            item["validTo"] = norm_vt
+        raw_fact = r.get("fact")
+        if isinstance(raw_fact, str) and raw_fact.strip():
+            item["fact"] = raw_fact.strip()
+        return item
+
     result = {
         "summary": data.get("summary") if isinstance(data.get("summary"), str) else "",
         "key_claims": [c for c in data.get("key_claims") or [] if isinstance(c, str)],
         "entities": [{"name": e["name"], "type": e["type"], "aliases": [a for a in e.get("aliases") or [] if isinstance(a, str)], "observations": [o for o in e.get("observations") or [] if isinstance(o, str)], "proposed_type": e.get("proposed_type") or None} for e in entities],
-        "relations": [{"source": r["source"], "target": r["target"], "type": r.get("type"), "proposed_type": r.get("proposed_type") or None} for r in relations],
+        "relations": [_wire_relation(r) for r in relations],
     }
+    same_as_map: dict[str, list[str]] = {}
+    based_on_map: dict[str, list[str]] = {}
+    if include_authority:
+        eff_wv = kb_worldview or worldview.effective_worldview(conn, int(kb_id))
+        same_as_map, based_on_map = _entity_authority_maps(conn, int(kb_id), document_id, result["entities"], kb_worldview=eff_wv)
     try:
-        # No authority identifier goes to another server: each one that this server has came from another server (no function of this server links an entity to an authority, design Section 10.4 rule 2), and this server does not send onward a decision that it did not make (KS4).
-        return vocabulary.build_extraction(result, {})
+        # Remote copies never re-emit authority identifiers onward (KS4). Local documents emit ``sameAs`` in ``real`` KBs and ``basedOn`` in ``fictional`` KBs.
+        return vocabulary.build_extraction(result, same_as_map, based_on=based_on_map)
     except vocabulary.ContractError:
         return None
 
@@ -355,7 +436,7 @@ def _visible_document(conn: sqlite3.Connection, kb_id: int, contribution: dict[s
     if contribution["state"] != "visible" or not contribution["document_id"]:
         return None
     return conn.execute(
-        "SELECT id, title, canonical_url, content_hash, raw_text, detail, detail_format, detail_html FROM documents WHERE id=? AND kb_id=? AND COALESCE(hidden, 0)=0 AND COALESCE(extraction_status, 'extracted')='extracted'",
+        "SELECT id, title, canonical_url, content_hash, raw_text, detail, detail_format, detail_html, source_type FROM documents WHERE id=? AND kb_id=? AND COALESCE(hidden, 0)=0 AND COALESCE(extraction_status, 'extracted')='extracted'",
         (contribution["document_id"], int(kb_id)),
     ).fetchone()
 
@@ -375,7 +456,8 @@ def document_object(conn: sqlite3.Connection, kb: sqlite3.Row, contribution: dic
     row = _visible_document(conn, int(kb["id"]), contribution)
     if row is None:
         return None
-    extraction = _wire_extraction(conn, int(kb["id"]), str(row["id"]))
+    is_remote_copy = bool(contribution.get("remote_source_iri")) or str(row["source_type"] or "") == "federation"
+    extraction = _wire_extraction(conn, int(kb["id"]), str(row["id"]), include_authority=not is_remote_copy, kb_worldview=str(kb["knowledge_type"]))
     if extraction is None:
         return None
     iri = document_iri(origin, int(kb["number"]), int(contribution["public_id"]))

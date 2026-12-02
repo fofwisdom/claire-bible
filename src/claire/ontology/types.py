@@ -9,6 +9,9 @@ from __future__ import annotations
 
 from enum import Enum
 
+from .tbox import RELATIONS as _TBOX_RELATIONS
+from .tbox import is_subclass_of as _tbox_is_subclass_of
+
 
 class EntityType(str, Enum):
     TOOL = "Tool"
@@ -54,19 +57,26 @@ ENTITY_DESCRIPTIONS: dict[EntityType, str] = {
 }
 
 # 관계 타입의 domain(source 허용 타입) / range(target 허용 타입).
-# None = 모든 엔티티 타입 허용. registry 가 이 표로 관계 유효성을 검증한다.
+# None = 모든 엔티티 타입 허용. TBox 정의를 구체 EntityType 집합으로 전개한다.
+def _expand_tbox_types(type_names: frozenset[str] | None) -> set[EntityType] | None:
+    if type_names is None:
+        return None
+    expanded = {
+        et
+        for et in EntityType
+        if any(_tbox_is_subclass_of(et.value, allowed) for allowed in type_names)
+    }
+    if len(expanded) == len(EntityType):
+        return None
+    return expanded
+
+
 RELATION_DOMAIN_RANGE: dict[RelationType, tuple[set[EntityType] | None, set[EntityType] | None]] = {
-    RelationType.IMPLEMENTS: (None, None),
-    RelationType.ALTERNATIVE_TO: (None, None),
-    RelationType.COMPETES_WITH: (None, None),
-    RelationType.AUTHORED_BY: (None, {EntityType.PERSON, EntityType.ORG}),
-    RelationType.CITES: (None, None),
-    RelationType.PART_OF: (None, None),
-    RelationType.USES: (None, None),
-    RelationType.INTEGRATES_WITH: (None, None),
-    RelationType.IMPROVES: (None, None),
-    RelationType.DERIVED_FROM: (None, None),
-    RelationType.RELATED_TO: (None, None),
+    rt: (
+        _expand_tbox_types(_TBOX_RELATIONS[rt.value].domain_types),
+        _expand_tbox_types(_TBOX_RELATIONS[rt.value].range_types),
+    )
+    for rt in RelationType
 }
 
 RELATION_DESCRIPTIONS: dict[RelationType, str] = {

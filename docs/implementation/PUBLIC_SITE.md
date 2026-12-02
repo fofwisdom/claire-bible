@@ -1,6 +1,6 @@
 # Public Site: Robots, Sitemap, Page Metadata, and Analytics Tags
 
-Basis: 2026-11-27 · Readers: agents and operators that change what visitors, crawlers, and analytics see · Design principles: [`PUBLIC_SITE_CRAWLING_AND_INDEXING_DESIGN.md`](../design/PUBLIC_SITE_CRAWLING_AND_INDEXING_DESIGN.md), [`PUBLIC_ROOT_DIRECTORY_KB_DESIGN.md`](../design/PUBLIC_ROOT_DIRECTORY_KB_DESIGN.md) · Settings: [`ENVIRONMENT_VARIABLES.md`](ENVIRONMENT_VARIABLES.md) §2.12.1 · Theme boundary: [`THEMES.md`](THEMES.md)
+Basis: 2026-12-02 (`337c0b39` working tree; §1, §3, §4, and §6 updated for retired `CLAIRE_ANONYMOUS_READONLY` and `CLAIRE_MULTI_THEME`; §7 based on 2026-11-27) · Readers: agents and operators that change what visitors, crawlers, and analytics see · Design principles: [`PUBLIC_SITE_CRAWLING_AND_INDEXING_DESIGN.md`](../design/PUBLIC_SITE_CRAWLING_AND_INDEXING_DESIGN.md), [`PUBLIC_ROOT_DIRECTORY_KB_DESIGN.md`](../design/PUBLIC_ROOT_DIRECTORY_KB_DESIGN.md) · Settings: [`ENVIRONMENT_VARIABLES.md`](ENVIRONMENT_VARIABLES.md) §2.12.1 · Theme boundary: [`THEMES.md`](THEMES.md)
 
 This document tells what the code does now for anonymous visitors and crawlers: `/robots.txt`, `/sitemap.xml`, the metadata of the shared document page, and the Google Analytics 4 (GA4) tags. Evidence tags follow [`PRINCIPLES.md`](../PRINCIPLES.md) F1: [code], [measured], [decision], [unverified].
 
@@ -29,7 +29,7 @@ This document tells what the code does now for anonymous visitors and crawlers: 
 | `src/claire_bible/web/pages.py` | Request and database page assembly | `shared_html`, `render_graph_html`, `render_syndication_html` |
 | `src/claire/store/knowledge_base.py` | GA ID of a theme | `validate_ga_measurement_id`, `KnowledgeBaseManager.has_any_ga_enabled` |
 | `src/claire/api/namespace.py` | GA ID of the theme that the path pins | `NamespaceResolverMiddleware` |
-| `src/claire/core/config.py` | Settings | `robots_policy`, `block_ai_crawlers`, `sitemap_enabled`, `sitemap_cache_ttl`, `site_name`, `site_description`, `ga_measurement_id`, `anonymous_readonly` |
+| `src/claire/core/config.py` | Settings | `robots_policy`, `block_ai_crawlers`, `sitemap_enabled`, `sitemap_cache_ttl`, `site_name`, `site_description`, `ga_measurement_id` |
 
 Tests: `tests/test_crawling_and_sitemap.py`, `e2e/test_crawling_e2e.py`, `tests/test_google_analytics.py`, `tests/test_theme_fqdn.py`, `tests/test_public_about.py`, `tests/test_public_home.py`, `tests/test_public_directory.py`, `e2e/public_about.spec.js`, `e2e/public_home.spec.js`, `e2e/public_directory.spec.js`, `e2e/kb_public_pages.spec.js`.
 
@@ -47,9 +47,8 @@ Tests: `tests/test_crawling_and_sitemap.py`, `e2e/test_crawling_e2e.py`, `tests/
 **[code]** The handler gives `text/plain; charset=utf-8`.
 
 **[code] Block-all case.** The body is `User-agent: *` and `Disallow: /` when one of these is true:
-- `anonymous_readonly` is false (`CLAIRE_ANONYMOUS_READONLY=0`).
-- `robots_policy` is `disallow_all`. Any other value gives the public case.
-- In multi-theme mode, `KnowledgeBaseManager.get_kb_by_fqdn` finds a theme for the `Host` name, and that theme is not public. This index comes from the old `themes.fqdn` values. Because of §2, it matches only when an old theme host is also the app host.
+- `robots_policy` is `disallow_all`. Any other value gives the public case when `_public_sitemap_targets` returns at least one KB.
+- `_public_sitemap_targets` returns an empty list (`is_public = 1` matches no readable KB). Note: `v48` retired `CLAIRE_ANONYMOUS_READONLY`, so `knowledge_bases.is_public` and `accounts.profile_public` (in `network` mode) control public visibility.
 
 **[code] Public case.** The body has these parts:
 1. `User-agent: *` with `Allow` lines for `/$`, `/silvercord/`, `/static/`, `/images/`, `/p/images/`, `/fonts/`, `/favicon.*`.
@@ -63,15 +62,9 @@ Tests: `tests/test_crawling_and_sitemap.py`, `e2e/test_crawling_e2e.py`, `tests/
 
 ## 4. `/sitemap.xml` (`sitemap_xml_route`)
 
-**[code] Off cases.** The handler gives 404 when `sitemap_enabled` is false, when `anonymous_readonly` is false, or when the `Host` name matches a theme that is not public (the same index as §3).
+**[code] Off cases.** The handler gives 404 when `sitemap_enabled` is false or when `_public_sitemap_targets` returns an empty list. (Schema `v48` retired `CLAIRE_ANONYMOUS_READONLY`.)
 
-**[code] Which documents.**
-
-| Mode | Themes in the sitemap |
-| :--- | :--- |
-| Single theme mode (`CLAIRE_MULTI_THEME=0`) | Theme 0 |
-| Multi-theme mode, `Host` matches a theme | That theme |
-| Multi-theme mode, other `Host` | All themes with `is_public`, of all accounts (`KnowledgeBaseManager.list_kbs()`) |
+**[code] Which documents.** Multi-KB mode always runs (the server retired `CLAIRE_MULTI_THEME`). `_public_sitemap_targets` in `src/claire/api/routes/public_site.py` selects all public KBs (`is_public = 1`) from `KnowledgeBaseManager.list_kbs()`. In `network` mode, it omits personal KBs whose account has `profile_public = 0` or `status != 'active'`. When `theme_mgr` is `None`, it queries `knowledge_bases WHERE is_public = 1`.
 
 - **[code]** For each theme, `list_public_sitemap_documents(conn, kb_id=...)` reads the documents with `hidden = 0` and the address token of each one from the permalink registry ([`PERMALINKS.md`](PERMALINKS.md)).
 - **[code]** When a document has no row in the registry, the function makes one (no change of link access). Thus a sitemap request can write new `permalinks` rows. If the database is read-only (`sqlite3.OperationalError`), such a document is not in the result.
@@ -133,16 +126,15 @@ Tests: `tests/test_crawling_and_sitemap.py`, `e2e/test_crawling_e2e.py`, `tests/
 | Same pages without a theme context | `CLAIRE_GA_MEASUREMENT_ID` (`Settings.effective_ga_measurement_id`) |
 | Shared document page (`shared_html`) | `CLAIRE_GA_MEASUREMENT_ID` in all modes |
 
-- **[code]** The main page route gets a theme context in multi-theme mode and when the path pins a theme (`/themes/{number}/`).
+- **[code]** The main page route gets a KB context when the path pins a KB or theme (`/kb/{number}/`, `/themes/{number}/`). Multi-KB mode always runs (retired `CLAIRE_MULTI_THEME`).
 - **[code]** A theme ID must match `^(?:G|GTM)-[A-Z0-9]{4,20}$` (`validate_ga_measurement_id`). `POST /kb` and `PATCH /kb/{number}/` (or `PATCH /@{u}/`) take `ga_measurement_id`. An empty value clears it. The server ID only needs letters, digits, `_`, and `-` (`Settings._parse_ga_measurement_id`).
 - Tests: `tests/test_google_analytics.py` (`test_render_graph_html_theme_ga_no_fallback_to_global_settings`), `tests/test_theme_fqdn.py`.
 
 ### 6.3 CSP (`SafeAccessLogMiddleware._csp_for`)
 
-**[code]** The Google hosts are in `script-src` and `connect-src` only when a tag can be on the page:
-- Path pins a theme: allowed only when that theme has a GA ID (`NamespaceResolverMiddleware` puts the ID in the request state).
-- No pin, multi-theme mode: allowed when a theme has a GA ID (`has_any_ga_enabled`). Otherwise the CSP comes from the server ID.
-- No pin, single theme mode: allowed when the server ID or a theme GA ID is set.
+**[code]** The Google hosts appear in `script-src` and `connect-src` only when a tag can run on the page:
+- Path pins a KB or theme: `NamespaceResolverMiddleware` puts the ID in the request state. CSP allows Google hosts only when that KB has a GA ID.
+- No pin: CSP allows Google hosts when `Settings.ga_measurement_id` exists or `KnowledgeBaseManager.has_any_ga_enabled()` returns true.
 
 ### 6.4 Events
 

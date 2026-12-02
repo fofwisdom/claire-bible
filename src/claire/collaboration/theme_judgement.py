@@ -5,7 +5,7 @@ A theme is a collection of knowledge bases with the same subject and the same kn
 1. The signature of a knowledge base: its 256 entities with the highest weight (the count of visible source documents), with the keys ``(type, norm_name)`` of the entities and of their aliases.
 2. The weight of a key across the server (idf), for each knowledge type.
 3. The similarity of two knowledge bases: the weighted Jaccard of their tf-idf vectors, with the cosine of their entity embedding centroids as a second signal when the two use the same embedding model.
-4. Average-linkage clustering of the shared knowledge bases of one type. Public personal knowledge bases attach to ``real`` themes; they never make a theme.
+4. Average-linkage clustering of the shared knowledge bases of one type. Public personal knowledge bases attach to themes of their effective knowledge type; they never make a theme.
 5. The document match: the theme whose signature has the largest idf-weighted part of the keys of a document.
 6. Remote shared knowledge bases (KNOWLEDGE_FEDERATION_DESIGN.md Section 8.2): the signatures of the store ``knowledge_federation.remote_kbs`` take part. A remote knowledge base attaches to the local theme of its knowledge type with the highest average score with the local shared members, when that score is at least the threshold. It never makes a theme, and it does not change the clusters of the local knowledge bases: the idf of the clustering comes from the local signatures only, so that the data of another server cannot move a local knowledge base to another theme. The idf of the attachment comes from the local and the remote signatures of the type. A remote signature has no embedding centroid, so its similarity is the entity similarity.
 
@@ -27,6 +27,7 @@ from typing import Any
 from ..ontology.base import normalize_name
 from ..store import themes as themes_store
 from ..store.vectors import pack_vector, unpack_vector
+from . import worldview
 
 Key = tuple[str, str]  # (entity type, normal form of a name)
 
@@ -283,13 +284,18 @@ class RunReport:
 
 def _knowledge_bases(conn: sqlite3.Connection) -> list[dict[str, Any]]:
     """The knowledge bases that take part: each shared one, and each public personal one (Section 8.2 rules 1 and 5). A row that is neither kind is skipped."""
-    rows = conn.execute("SELECT id, is_personal, account_id, is_public, knowledge_type FROM knowledge_bases ORDER BY id").fetchall()
+    rows = conn.execute("SELECT id, is_personal, account_id, is_public, knowledge_type, effective_knowledge_type FROM knowledge_bases ORDER BY id").fetchall()
     out = []
     for row in rows:
         if row["is_personal"] and row["account_id"] is not None:
-            out.append({"id": int(row["id"]), "is_shared": False, "knowledge_type": "real", "is_public": bool(row["is_public"]), "account_id": int(row["account_id"])})
-        elif not row["is_personal"] and row["account_id"] is None and row["knowledge_type"] in themes_store.KNOWLEDGE_TYPES:
-            out.append({"id": int(row["id"]), "is_shared": True, "knowledge_type": str(row["knowledge_type"]), "is_public": True})
+            kb_type = row["effective_knowledge_type"] if row["effective_knowledge_type"] in themes_store.KNOWLEDGE_TYPES else worldview.effective_worldview(conn, int(row["id"]))
+            if kb_type == "real" and worldview.personal_has_fictional_hint(conn, int(row["id"])):
+                kb_type = "fictional"
+            out.append({"id": int(row["id"]), "is_shared": False, "knowledge_type": str(kb_type), "is_public": bool(row["is_public"]), "account_id": int(row["account_id"])})
+        elif not row["is_personal"] and row["account_id"] is None:
+            kb_type = row["effective_knowledge_type"] if row["effective_knowledge_type"] in themes_store.KNOWLEDGE_TYPES else row["knowledge_type"]
+            if kb_type in themes_store.KNOWLEDGE_TYPES:
+                out.append({"id": int(row["id"]), "is_shared": True, "knowledge_type": str(kb_type), "is_public": True})
     return out
 
 
@@ -332,6 +338,11 @@ def _visible_count(conn: sqlite3.Connection, kb_id: int) -> int:
     return int(conn.execute("SELECT COUNT(*) FROM documents WHERE kb_id=? AND COALESCE(hidden, 0)=0", (int(kb_id),)).fetchone()[0])
 
 
+def _fictional_hint_documents(conn: sqlite3.Connection, kb_id: int) -> set[str]:
+    """The visible documents of a knowledge base marked as ``fictional`` or ``mixed`` by ``worldview_hint``."""
+    return {str(r[0]) for r in conn.execute("SELECT id FROM documents WHERE kb_id=? AND COALESCE(hidden, 0)=0 AND worldview_hint IN ('fictional', 'mixed')", (int(kb_id),))}
+
+
 def _merge_target(themes: dict[int, dict[str, Any]], theme_id: int) -> int | None:
     """The theme that a merged theme points to at the end of its chain of ``merged_into_theme_id``. None: the chain has no end, or its end is not a theme."""
     seen: set[int] = set()
@@ -355,7 +366,10 @@ def _plan(conn: sqlite3.Connection, knowledge_bases: list[dict[str, Any]], setti
             plan.private.append(kb["id"])
             continue
         plan.visible_counts[kb["id"]] = _visible_count(conn, kb["id"])
-        exclude = set() if kb["is_shared"] else themes_store.fiction_like_documents(conn, kb["id"])
+        if kb["is_shared"] or kb["knowledge_type"] == "fictional":
+            exclude = set()
+        else:
+            exclude = themes_store.fiction_like_documents(conn, kb["id"]) | _fictional_hint_documents(conn, kb["id"])
         signature = compute_signature(conn, kb_id=kb["id"], knowledge_type=kb["knowledge_type"], is_shared=kb["is_shared"], exclude_documents=exclude)
         if signature is not None:
             plan.signatures[kb["id"]] = signature
@@ -429,8 +443,7 @@ def _plan(conn: sqlite3.Connection, knowledge_bases: list[dict[str, Any]], setti
                 label = "" if group_theme is not None else _label_of([signatures[k] for k in group])[0] or f"Theme of knowledge base {group[0]}"
                 plan.targets[target_index(group_theme, knowledge_type, label)].kb_ids.extend(group)
 
-    # 4. Public personal knowledge bases attach to each ``real`` theme where the average score with the shared members is at least the threshold (rule 5). The reputation ``low`` stops the attachment (Section 8.6).
-    idf_real = idf_by_type.get("real", {})
+    # 4. Public personal knowledge bases attach to each theme of their effective knowledge type where the average score with the shared members is at least the threshold (rule 5). The reputation ``low`` stops the attachment (Section 8.6).
     from . import reputation
 
     for signature in signatures.values():
@@ -439,10 +452,11 @@ def _plan(conn: sqlite3.Connection, knowledge_bases: list[dict[str, Any]], setti
         owner = by_id[signature.kb_id].get("account_id")
         if owner is not None and not reputation.attaches_to_themes(reputation.level(conn, int(owner), now=ts)):
             continue  # Section 8.6: with the reputation ``low`` the personal knowledge base has no theme attachment
+        idf_for_type = idf_by_type.get(signature.knowledge_type, {})
         for index, target in enumerate(plan.targets):
-            if target.knowledge_type != "real" or (target.theme_id, signature.kb_id) in excluded:
+            if target.knowledge_type != signature.knowledge_type or (target.theme_id, signature.kb_id) in excluded:
                 continue
-            average = sum(similarity(signature, signatures[k], idf_real) for k in target.kb_ids) / len(target.kb_ids)
+            average = sum(similarity(signature, signatures[k], idf_for_type) for k in target.kb_ids) / len(target.kb_ids)
             if average >= settings["theme_match_threshold"]:
                 plan.personal.append((index, signature.kb_id, average))
 
@@ -497,7 +511,10 @@ def _write_plan(conn: sqlite3.Connection, plan: _Plan, knowledge_bases: list[dic
         else:
             theme_ids.append(target.theme_id)
 
-    # 3. Memberships. Only the rows that the judgement can change are replaced: a pinned or excluded row stays, and a knowledge base without a signature keeps its rows.
+    # 3. Memberships. Only the rows that the judgement can change are replaced: a pinned or excluded row stays, and a knowledge base without a signature keeps its rows—except any membership or signature whose theme worldview disagrees with the KB's effective worldview is always pruned.
+    for kb in knowledge_bases:
+        themes_store.delete_mismatched_worldview_members(conn, kb["id"], kb["knowledge_type"])
+        themes_store.delete_mismatched_worldview_signatures(conn, kb["id"], kb["knowledge_type"])
     for kb_id in signatures:
         themes_store.delete_free_members_of_kb(conn, kb_id)
     for theme_id, target in zip(theme_ids, plan.targets):
@@ -559,9 +576,11 @@ def run_judgement(conn: sqlite3.Connection, *, now: float | None = None) -> RunR
     ts = time.time() if now is None else now
     settings = read_settings(conn)
     report = RunReport()
-    knowledge_bases = _knowledge_bases(conn)
-    plan = _plan(conn, knowledge_bases, settings, ts)
     try:
+        if worldview.sync_personal_worldviews_from_hints(conn, now=ts):
+            conn.commit()
+        knowledge_bases = _knowledge_bases(conn)
+        plan = _plan(conn, knowledge_bases, settings, ts)
         _write_plan(conn, plan, knowledge_bases, report, ts)
         conn.commit()
 
@@ -575,6 +594,10 @@ def run_judgement(conn: sqlite3.Connection, *, now: float | None = None) -> RunR
             for document_id, match in matches.items():
                 themes_store.save_document_match(conn, document_id=document_id, kb_id=kb["id"], theme_id=match.theme_id, knowledge_type=match.knowledge_type, score=match.score, now=ts)
                 report.document_matches += 1 if match.theme_id is not None else 0
+            new_worldview = worldview.recompute_personal_worldview(conn, kb["id"], now=ts)
+            if new_worldview != kb["knowledge_type"] or new_worldview == "fictional":
+                themes_store.delete_mismatched_worldview_members(conn, kb["id"], new_worldview)
+                themes_store.delete_mismatched_worldview_signatures(conn, kb["id"], new_worldview)
             conn.commit()
         conn.execute(
             "INSERT INTO server_settings (key, value, updated_at, updated_by) VALUES (?, ?, ?, NULL) ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at",
@@ -712,4 +735,9 @@ def match_document(conn: sqlite3.Connection, *, kb_id: int, document_id: str, no
     settings = read_settings(conn)
     match = DocumentMatcher.load(conn).match(document_keys(conn, kb_id, document_id), threshold=settings["document_match_threshold"])
     themes_store.save_document_match(conn, document_id=document_id, kb_id=kb_id, theme_id=match.theme_id, knowledge_type=match.knowledge_type, score=match.score, now=now)
+    row = conn.execute("SELECT is_personal FROM knowledge_bases WHERE id=?", (int(kb_id),)).fetchone()
+    if row is not None and int(row[0] or 0) == 1:
+        new_worldview = worldview.recompute_personal_worldview(conn, int(kb_id), now=now)
+        themes_store.delete_mismatched_worldview_members(conn, int(kb_id), new_worldview)
+        themes_store.delete_mismatched_worldview_signatures(conn, int(kb_id), new_worldview)
     return match

@@ -8,9 +8,13 @@ from typing import Any, Literal
 from starlette.requests import Request
 from starlette.responses import JSONResponse
 
+from ...extract.provider import _accepts_kwarg
 from ...ontology.label_language import display_label
+from ...retrieval.query import search as _retrieval_search
 from ...store import db as dbm, permalinks
 from ...store.queries import graph_json, node_detail
+from ...store.temporal import TemporalValidationError, normalize_utc_instant
+from ...store.vectors import make_vector_store
 from ..mcp_tools import graph_neighbors_impl, graph_path_impl
 from ..security import request_auth_scope
 from ._context import (
@@ -44,6 +48,8 @@ from .schemas import (
     GraphStats,
     NeighborEntityItem,
     NeighborViaItem,
+    PropositionEvidenceItem,
+    PropositionItem,
     SearchHitItem,
     SearchRequest,
     SearchResponse,
@@ -55,6 +61,27 @@ MAX_PATH_HOPS = 8
 
 def _direction(raw: Any) -> Literal["in", "out"]:
     return "out" if str(raw) == "out" else "in"
+
+
+def _parse_bool_query(request: Request, name: str, *, default: bool) -> bool:
+    raw = request.query_params.get(name)
+    if raw is None or not raw.strip():
+        return default
+    val = raw.strip().lower()
+    if val in ("true", "1", "yes"):
+        return True
+    if val in ("false", "0", "no"):
+        return False
+    raise V1Error(400, f"invalid_{name}", f"{name} must be a boolean")
+
+
+def _parse_as_of_query(request: Request) -> str | None:
+    raw = request.query_params.get("as_of")
+    if raw is None:
+        return None
+    if not raw.strip():
+        raise TemporalValidationError("as_of must not be empty", field="as_of")
+    return normalize_utc_instant(raw, field="as_of")
 
 
 def _parse_exclude_ids(request: Request) -> list[str]:
@@ -70,7 +97,7 @@ def _parse_exclude_ids(request: Request) -> list[str]:
 def _visible_entity_ids(conn: Any, kb_id: int, include_hidden: bool) -> set[str] | None:
     if include_hidden:
         return None
-    hidden_docs = dbm.hidden_document_ids(conn, kb_id=kb_id)
+    hidden_docs = dbm.hidden_document_ids(conn, kb_id=kb_id) | dbm.pending_document_ids(conn, kb_id=kb_id)
     if not hidden_docs:
         return None
     visible: set[str] = set()
@@ -87,11 +114,13 @@ def build_graph_handlers(ctx: V1Context) -> dict[str, Any]:
     async def search_kb(request: Request) -> JSONResponse:
         principal = enforce_v1_auth_policy(request)
         kb = resolve_kb(ctx, request, capability="read")
-        _, _, kb_svc = kb_runtime_context(ctx, request, kb)
+        _, kb_settings, kb_svc = kb_runtime_context(ctx, request, kb)
         body = await read_v1_json(request, SearchRequest)
         query = body.query.strip()
         if not query:
             raise V1Error(400, "invalid_query", "query is required")
+        norm_as_of = normalize_utc_instant(body.as_of, field="as_of") if body.as_of is not None else None
+        include_inferred = bool(body.include_inferred)
 
         scope = request_auth_scope(request) or principal.scope
         is_cross_account = (
@@ -121,14 +150,38 @@ def build_graph_handlers(ctx: V1Context) -> dict[str, Any]:
         else:
             raise V1Error(401, "authentication_required", "Authentication required")
 
-        result = await runner(
-            kb_svc.search,
-            query,
-            include_hidden=include_hidden,
-            limit=limit,
-            summarize=summarize,
-            mode=mode,
-        )
+        if norm_as_of is None and include_inferred:
+            result = await runner(
+                kb_svc.search,
+                query,
+                include_hidden=include_hidden,
+                limit=limit,
+                summarize=summarize,
+                mode=mode,
+            )
+        elif _accepts_kwarg(kb_svc.search, "as_of"):
+            result = await runner(
+                kb_svc.search,
+                query,
+                include_hidden=include_hidden,
+                limit=limit,
+                summarize=summarize,
+                mode=mode,
+                as_of=norm_as_of,
+                include_inferred=include_inferred,
+            )
+        else:
+            def _temporal_search() -> Any:
+                conn = dbm.connect_existing(kb_settings.db_file, readonly=True)
+                try:
+                    if mode == "fts":
+                        return _retrieval_search(conn, None, None, query, limit=limit, summarize=False, mode="fts", include_hidden=include_hidden, kb_id=kb.id, as_of=norm_as_of, include_inferred=include_inferred)
+                    vstore = make_vector_store(conn, "brute", kb_id=kb.id)
+                    return _retrieval_search(conn, vstore, getattr(kb_svc, "provider", None), query, limit=limit, summarize=summarize, mode="hybrid", include_hidden=include_hidden, kb_id=kb.id, as_of=norm_as_of, include_inferred=include_inferred)
+                finally:
+                    conn.close()
+
+            result = await runner(_temporal_search)
         hits = [
             SearchHitItem(
                 id=str(hit.entity.id),
@@ -154,11 +207,13 @@ def build_graph_handlers(ctx: V1Context) -> dict[str, Any]:
         _, kb_settings, _ = kb_runtime_context(ctx, request, kb)
         include_hidden = sees_hidden(ctx, request, kb)
         lang_kwargs = entity_language_kwargs(request)
+        include_inferred = _parse_bool_query(request, "include_inferred", default=True)
+        as_of = _parse_as_of_query(request)
 
         def _load() -> GraphResponse:
             conn = dbm.connect_existing(kb_settings.db_file, readonly=True)
             try:
-                raw = graph_json(conn, include_hidden=include_hidden, kb_id=kb.id, **lang_kwargs)
+                raw = graph_json(conn, include_hidden=include_hidden, kb_id=kb.id, include_inferred=include_inferred, as_of=as_of, **lang_kwargs)
             finally:
                 conn.close()
             entities = [
@@ -179,7 +234,13 @@ def build_graph_handlers(ctx: V1Context) -> dict[str, Any]:
                     source_id=str(e["from"]),
                     target_id=str(e["to"]),
                     type=str(e["label"]),
-                    provisional=bool(e.get("dashes", False)),
+                    provisional=bool(e.get("provisional", False)),
+                    origin=e.get("origin"),
+                    rule_id=e.get("rule_id"),
+                    inferred=bool(e.get("inferred", False)),
+                    valid_from=e.get("valid_from"),
+                    valid_to=e.get("valid_to"),
+                    contradiction_group_id=e.get("contradiction_group_id"),
                 )
                 for e in (raw.get("edges") or [])
             ]
@@ -212,6 +273,8 @@ def build_graph_handlers(ctx: V1Context) -> dict[str, Any]:
         include_hidden = sees_hidden(ctx, request, kb)
         mask_sources = hides_sources(ctx, request, kb)
         lang_kwargs = entity_language_kwargs(request)
+        include_inferred = _parse_bool_query(request, "include_inferred", default=True)
+        as_of = _parse_as_of_query(request)
 
         def _load() -> EntityDetailResponse | None:
             conn = dbm.connect_existing(kb_settings.db_file, readonly=True)
@@ -222,6 +285,8 @@ def build_graph_handlers(ctx: V1Context) -> dict[str, Any]:
                     include_hidden=include_hidden,
                     kb_id=kb.id,
                     docs_brief=(docs_mode == "brief"),
+                    include_inferred=include_inferred,
+                    as_of=as_of,
                     **lang_kwargs,
                 )
                 if rep is None:
@@ -254,8 +319,35 @@ def build_graph_handlers(ctx: V1Context) -> dict[str, Any]:
                     relation=str(n["rel"]),
                     direction=_direction(n["dir"]),
                     provisional=bool(n.get("provisional", False)),
+                    inferred=bool(n.get("inferred", False)),
+                    valid_from=n.get("valid_from"),
+                    valid_to=n.get("valid_to"),
                 )
                 for n in (rep.get("neighbors") or [])
+            ]
+            propositions = [
+                PropositionItem(
+                    id=str(p["id"]),
+                    predicate=str(p["predicate"]),
+                    object_entity_id=p.get("object_entity_id"),
+                    literal_text=p.get("literal_text"),
+                    origin=str(p["origin"]),
+                    rule_id=p.get("rule_id"),
+                    confidence=float(p.get("confidence", 1.0)),
+                    valid_from=p.get("valid_from"),
+                    valid_to=p.get("valid_to"),
+                    evidence=[
+                        PropositionEvidenceItem(
+                            document_id=ev.get("document_id"),
+                            quote=ev.get("quote"),
+                            span_start=ev.get("span_start"),
+                            span_end=ev.get("span_end"),
+                        )
+                        for ev in (p.get("evidence") or [])
+                    ],
+                    contradiction_group_id=p.get("contradiction_group_id"),
+                )
+                for p in (rep.get("propositions") or [])
             ]
             documents = [
                 EntitySourceDocument(
@@ -284,6 +376,7 @@ def build_graph_handlers(ctx: V1Context) -> dict[str, Any]:
                 permalink=permalink,
                 link_access=link_access_val,
                 relations=relations,
+                propositions=propositions,
                 documents=documents,
             )
 
@@ -306,6 +399,9 @@ def build_graph_handlers(ctx: V1Context) -> dict[str, Any]:
             raise V1Error(400, "invalid_limit", f"limit must be an integer between 1 and {MAX_NEIGHBORS_LIMIT}") from exc
         exclude_ids = _parse_exclude_ids(request)
         include_hidden = sees_hidden(ctx, request, kb)
+        directed = _parse_bool_query(request, "directed", default=False)
+        include_inferred = _parse_bool_query(request, "include_inferred", default=True)
+        as_of = _parse_as_of_query(request)
 
         def _load() -> EntityNeighborsResponse | None:
             conn = dbm.connect_existing(kb_settings.db_file, readonly=True)
@@ -326,6 +422,10 @@ def build_graph_handlers(ctx: V1Context) -> dict[str, Any]:
                     exclude_ids=hidden_exclude,
                     limit=limit,
                     kb_id=kb.id,
+                    directed=directed,
+                    include_inferred=include_inferred,
+                    as_of=as_of,
+                    include_hidden=include_hidden,
                 )
                 items: list[NeighborEntityItem] = []
                 for item in raw.get("neighbors") or []:
@@ -376,6 +476,9 @@ def build_graph_handlers(ctx: V1Context) -> dict[str, Any]:
         except ValueError as exc:
             raise V1Error(400, "invalid_max_hops", f"max_hops must be an integer between 1 and {MAX_PATH_HOPS}") from exc
         include_hidden = sees_hidden(ctx, request, kb)
+        directed = _parse_bool_query(request, "directed", default=False)
+        include_inferred = _parse_bool_query(request, "include_inferred", default=True)
+        as_of = _parse_as_of_query(request)
 
         def _load() -> GraphPathResponse:
             conn = dbm.connect_existing(kb_settings.db_file, readonly=True)
@@ -383,7 +486,17 @@ def build_graph_handlers(ctx: V1Context) -> dict[str, Any]:
                 visible = _visible_entity_ids(conn, kb.id, include_hidden)
                 if visible is not None and (from_entity_id not in visible or to_entity_id not in visible):
                     return GraphPathResponse(kb_number=kb_number_str(kb), found=False, reason="entity not found")
-                raw = graph_path_impl(conn, from_entity_id, to_entity_id, max_hops=max_hops, kb_id=kb.id)
+                raw = graph_path_impl(
+                    conn,
+                    from_entity_id,
+                    to_entity_id,
+                    max_hops=max_hops,
+                    kb_id=kb.id,
+                    directed=directed,
+                    include_inferred=include_inferred,
+                    as_of=as_of,
+                    include_hidden=include_hidden,
+                )
                 path_items: list[GraphPathEntityItem] = []
                 for step in raw.get("path") or []:
                     step_id = str(step["id"])
@@ -393,7 +506,14 @@ def build_graph_handlers(ctx: V1Context) -> dict[str, Any]:
                     label = display_label(ent.name, ent.aliases, principal.entity_language) if ent else str(step["name"])
                     path_items.append(GraphPathEntityItem(id=step_id, name=label, type=str(step["type"])))
                 rel_items = [
-                    GraphPathRelationItem(type=str(r["type"]), direction=_direction(r["dir"]))
+                    GraphPathRelationItem(
+                        type=str(r["type"]),
+                        direction=_direction(r["dir"]),
+                        inferred=bool(r.get("inferred", False)),
+                        rule_id=r.get("rule_id"),
+                        valid_from=r.get("valid_from"),
+                        valid_to=r.get("valid_to"),
+                    )
                     for r in (raw.get("relations") or [])
                 ]
                 return GraphPathResponse(

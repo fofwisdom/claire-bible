@@ -1,6 +1,6 @@
 # 그래프 엔진 구현 정본 (Graph Engine Implementation Reference)
 
-기준 커밋: `d15ae8e0` (2026-11-16; 처음 작성 `99f98e3`, 2026-10-31) · 대상 독자: 지식 그래프 화면을 고치거나 확장하는 에이전트 · 설계 원칙(왜 이렇게 만들었는가): [GRAPH_ENGINE_SHOPIFY_EDITIONS_ADOPTION_DESIGN.md](../design/GRAPH_ENGINE_SHOPIFY_EDITIONS_ADOPTION_DESIGN.md), 페이지 조립과 정적 자산: §15, [GRAPHVIEW_MODULARIZATION_AND_STATIC_ASSET_DESIGN.md](../design/GRAPHVIEW_MODULARIZATION_AND_STATIC_ASSET_DESIGN.md)
+기준 커밋: `337c0b39` 작업 트리 (2026-12-02; 처음 작성 `99f98e3`, 2026-10-31) · 대상 독자: 지식 그래프 화면을 고치거나 확장하는 에이전트 · 설계 원칙(왜 이렇게 만들었는가): [GRAPH_ENGINE_SHOPIFY_EDITIONS_ADOPTION_DESIGN.md](../design/GRAPH_ENGINE_SHOPIFY_EDITIONS_ADOPTION_DESIGN.md), [DECLARATIVE_TBOX_AND_RULE_INFERENCE_DESIGN.md](../design/DECLARATIVE_TBOX_AND_RULE_INFERENCE_DESIGN.md), 페이지 조립과 정적 자산: §15, [GRAPHVIEW_MODULARIZATION_AND_STATIC_ASSET_DESIGN.md](../design/GRAPHVIEW_MODULARIZATION_AND_STATIC_ASSET_DESIGN.md)
 
 이 문서는 **지금 코드가 무엇을 어디서 어떻게 하는지**를 적는다. 줄 번호는 금방 바뀌므로 파일 경로와 함수·상수 이름을 기준점으로 삼는다. 찾을 때는 `grep -n "<이름>" <파일>`을 쓴다. 각 항목에는 근거를 붙였다.
 
@@ -32,7 +32,9 @@
 | `src/bible/static/js/graph/renderers.js` | 렌더러와 무관한 프레임 버퍼, WebGPU(WGSL) 렌더러, Canvas2D 렌더러 | `Frame`, `NODE_STRIDE = 12`, `EDGE_STRIDE = 16`, `SHAPE_CIRCLE/RING/SQUARE`, `WebGPURenderer`, `Canvas2DRenderer` |
 | `src/bible/static/js/graph/network.js` | vis-network 호환 `Network`: 렌더 루프, 카메라, 입력, 선택, 라벨 오버레이, 백엔드 폴백 | `DEFAULT_OPTIONS`, `_tick`, `_draw`, `_drawOverlay`, `_fitNow`, `_fitInsets`, `_syncPackAspect`, `_setHover` |
 | `src/bible/static/js/app.js` | 워크스페이스. 데이터 적재, 필터, 검색, 경로, 팝업, 테마 연결, 홈 미니맵(`Simulation` 단독 사용) | `applyTopologicalStructure`, `applyView`, `nodeRadius`, `nodeFontSize`, `idleEdgeStyle`, `clusterMatches`, `NODE_POP_DELAY_MS`, `setupWheelZoom`, `computeHomeMiniLayout`, `drawHomeMiniMap` |
-| `src/claire/store/queries.py` | `/graph` 응답 생성 | `graph_json` |
+| `src/claire/store/queries.py` | `/graph`·`/node`·이웃·경로 응답 생성 및 시간·추론 필터링 | `active_relations`, `graph_json`, `node_detail`, `graph_neighbors`, `graph_path`, `synthesis_context` |
+| `src/claire/ontology/tbox.py`, `src/claire/ontology/inference.py` | 선언적 TBox 계층·공리 및 무상태 결정론적 규칙 엔진(LLM 호출 0) | `TBoxRegistry`, `TBoxValidationError`, `ContradictionRecord`, `find_cycle_in_adjacency`, `tarjan_sccs`, `deterministic_contradiction_group_id`, `compute_transitive_decay` |
+| `src/claire/store/inference.py`, `src/claire/store/temporal.py`, `src/claire/store/graph.py` | SQLite TBox 검증·대칭/추이 추론·모순 태깅·UTC 시간 구간 정규화 | `validate_edge_for_commit`, `materialize_symmetry_for_edge`, `detect_and_tag_contradictions`, `reconcile_kb`, `reconcile_all_kbs`, `normalize_utc_instant`, `GraphStore.add_edge` |
 | `src/bible/web/pages.py` | 정적 자산을 묶어 순수 HTML 번들 생성 | `_GRAPH_ENGINE_FILES`, `_build_standalone_graph_html`, `GRAPH_HTML`, `render_graph_page` |
 | `src/claire_bible/web/pages.py` | 요청·DB·로케일 데이터를 채워 페이지 조립 | `localize_page`, `render_graph_html`, `render_syndication_html`, `shared_html` |
 
@@ -42,9 +44,10 @@
 
 ## 2. 데이터 흐름: 서버에서 화면까지
 
-1. **[코드] `/graph`** (`store/queries.py` `graph_json`)
+1. **[코드] `/graph`** (`src/claire/store/queries.py::graph_json`)
    - 노드 필드: `id`, `label`, `group`(엔티티 타입), `sources`, `obs`(관찰 첫 줄, 최대 200자), `degree`, `created_at`(`entities.created_at`, 에포크 초).
-   - 엣지 필드: `id`(`e{순번}`, append-only), `from`, `to`, `label`(관계 타입), `arrows: "to"`, `dashes`(provisional 관계).
+   - 엣지 필드: `id`(`e{순번}`, append-only), `from`, `to`, `label`(관계 타입), `arrows: "to"`, `dashes` (`bool(provisional or origin == "rule_inferred")` — 단언 명제는 실선, 규칙 추론·임시 관계는 점선), `provisional`, `origin`, `rule_id`, `inferred`, `valid_from`, `valid_to`, `contradiction_group_id`.
+   - 필터링: `src/claire/store/queries.py::active_relations`가 `superseded_at IS NULL`, `include_inferred`, `include_hidden`(숨김·대기 문서 전용 관계 및 근거 제외), 반열린 구간 `[valid_from, valid_to)` 기준 `as_of`를 적용하고, 일치하는 활성 명제 집합에 대해 `src/claire/store/db.py::_compute_proposition_envelope`로 유효 `origin`·`rule_id`·시간 구간을 계산한다.
    - 그 밖에 `stats.max_degree`가 온다. 양끝 노드가 모두 보이는 관계만 내보낸다.
 2. **[코드] app.js 적재**: 첫 로드(`fetch('graph')` 콜백), `reloadThemeData`, `refreshGraph` 세 경로가 있다.
    - 노드마다 `size: nodeRadius(degree)`(3–9)와 `font.size: nodeFontSize(degree)`(11–18)를 붙인다.
@@ -59,6 +62,16 @@
 5. **[코드] 매 프레임**: 시뮬레이션 스텝 → `Frame`에 노드·엣지·패킷을 화면 좌표로 채움 → 렌더러 `draw(frame)` → 라벨 2D 캔버스(`_drawOverlay`).
 
 `DataSet.update`는 최상위 필드만 얕게 병합한다 [코드]. `color`, `font`, `orbit` 같은 객체는 통째로 바뀐다.
+
+### 2.1 선언적 TBox 규칙 추론 · 모순 탐지 · 시간 질의 (Phase 2)
+
+- **[코드] 불변식 `Invariant T2`·`Invariant T4`**: `src/claire/ontology/inference.py`는 LLM 호출을 전혀 하지 않고(`PRINCIPLES.md` A2) 다른 `claire.*` 모듈을 import하지 않는 순수 규칙 모듈이다(`TBoxValidationError`, `TBoxDomainViolationError`, `TBoxCycleDetectedError`, `TBoxSelfLoopError`, `ContradictionRecord`, `find_cycle_in_adjacency`, `tarjan_sccs`, `deterministic_contradiction_group_id`, `compute_transitive_decay`). SQLite 실행 계층인 `src/claire/store/inference.py`(`find_acyclic_path`, `check_acyclic`, `validate_edge_for_commit`, `materialize_symmetry_for_edge`, `detect_and_tag_contradictions`, `reconcile_kb`, `reconcile_all_kbs`)는 모든 규칙을 단일 `kb_id` 파티션 안에서만 실행한다(`Invariant T4`). **[결정]** 기반 세계관(base-worldview) 교차 KB 상속은 후속 작업으로 보류한다.
+- **[코드] 4종 결정론적 규칙**:
+  1. `RULE_SYMMETRY`: `symmetric`과 `materialize_symmetry`가 모두 참인 관계(`integrates_with`, `alternative_to`, `competes_with`)의 역방향 명제를 `origin = "rule_inferred"`, `rule_id = "RULE_SYMMETRY"`로 구체화한다(`related_to`는 `materialize_symmetry=False`로 읽기 시점에만 확장).
+  2. `RULE_TRANSITIVE`: `transitive=True`인 관계(`part_of`, `derived_from`)의 비-`RULE_TRANSITIVE_*` 기반 간선에 대해 유한 홉(`max_hops` 2~3, 기본 2)으로 2·3홉 추론(`RULE_TRANSITIVE_2HOP`, `RULE_TRANSITIVE_3HOP`)과 `0.85` 감쇠(`compute_transitive_decay`), 반열린 구간 교집합을 계산한다.
+  3. `RULE_ACYCLIC`: `acyclic=True` 관계(`part_of`, `improves`, `derived_from`, `implements`, `authored_by`, `uses`)의 `subPropertyOf` 자손·조상 가족(`acyclic_family`) 전체에서 역도달 경로(`v ->* u`)를 검사해 새 쓰기를 `422 tbox_cycle_detected`로 차단한다(`cites`는 `acyclic=False` 유지).
+  4. `RULE_CONTRADICTION`: 비대칭 역방향 충돌(`acyclic_cycle` / `asymmetric_reciprocal`), 서로소 관계(`disjoint_relation`), 서로소 클래스 도메인·치역 충돌(`disjoint_domain_range`), 배타적 시간 중첩(`exclusive_temporal` 반열린 구간 교집합)을 탐지해 `contra_<16hex>` 그룹 ID(`contradiction_group_id`)를 기록한다.
+- **[코드] 질의 및 UI 노출**: `src/claire/store/queries.py::node_detail`, `src/claire/store/queries.py::graph_neighbors`, `src/claire/store/queries.py::graph_path`, `src/claire/store/queries.py::synthesis_context`는 `directed`, `include_inferred`, `as_of`(`src/claire/store/temporal.py::normalize_utc_instant`) 및 숨김·미추출 노드 필터링을 지원한다. `/admin/graph` 콘솔(`src/claire/api/alias_correction_view.py::kb_contradictions`, `src/claire/api/accounts_routes/graph_maintenance.py::routes`, `src/bible/static/js/console_graph.js`)은 원문·원시 사실을 삭제하지 않고(`PRINCIPLES.md` A1) 활성 모순 그룹을 읽기 전용으로 표시한다.
 
 ---
 
@@ -104,7 +117,7 @@
 | :--- | :--- |
 | `from`, `to`, `id` | 연결 |
 | `color` | `{inherit, opacity, color}`. `inherit`이면 양끝 노드 타입색 그라디언트 |
-| `width`, `dashes`, `arrows`, `hidden` | 선 모양, 방향, 숨김 |
+| `width`, `dashes`, `arrows`, `hidden` | 선 모양(`dashes`는 `provisional` 또는 `origin == "rule_inferred"`), 방향, 숨김 |
 | `label`, `font.size` | 관계 라벨. `font.size > 0`인 엣지만 그린다 |
 | `length` | 숨은 앵커에 이어진 엣지(앵커 스프링)의 길이 |
 
@@ -307,13 +320,13 @@ e2e는 `e2e/playwright.config.js`의 webServer가 `data/e2e.db`를 시드하고 
 e2e 시드 데이터는 작아서 별 무리, 카메라, 라벨 문제를 재현하지 못한다. 운영 규모로 보려면 소유자에게 그래프 번들 링크(`/support/graph-bundle/…`)를 받는다. 토큰은 문서, 커밋, 로그에 남기지 않는다.
 
 1. 받은 `.tar.zst`를 빈 스크래치 디렉터리에 둔다. 가져오기 전에 압축 안의 경로를 확인한다(정상이면 `manifest.json`, `graph_export.db` 두 파일).
-2. 별도 DB로 가져온다. 기존 `data/` DB는 건드리지 않는다.
+2. 별도 DB로 가져온다. 기존 `data/` DB는 건드리지 않는다. (`v5` 번들은 `-t` 없이 바로 가져온다. `effective_knowledge_type`이 없는 `v1`–`v4` 번들은 기존 대상 KB를 가리키는 `-t <theme>`이 필요하다. [`GRAPH_BUNDLE_REVIEW.md`](GRAPH_BUNDLE_REVIEW.md) §6.1)
    ```bash
    uv run python -m claire_bible.cli import-graph <번들.tar.zst> --target-db <스크래치>/snapshot.db
    ```
 3. 그 DB로 개발 모드 서버를 띄운다(백그라운드).
    ```bash
-   CLAIRE_DB_PATH=<스크래치>/snapshot.db CLAIRE_INJECT_PORT=8767 CLAIRE_PUBLIC_URL=http://127.0.0.1:8767/ CLAIRE_ENVIRONMENT=development CLAIRE_INJECT_TOKEN=<개발용 토큰> uv run python -m claire_bible.cli serve-api
+   CLAIRE_DB_PATH=<스크래치>/snapshot.db CLAIRE_INJECT_PORT=8767 CLAIRE_PUBLIC_URL=http://127.0.0.1:8767/ CLAIRE_ENVIRONMENT=development uv run python -m claire_bible.cli serve-api
    ```
 4. 로컬 DB에는 운영에 없는 형식 안내 배너(`#format-warn-banner`)가 떠서 그래프 영역 높이가 줄어든다. 운영과 비교할 때는 이 배너를 숨기고 측정한다.
 

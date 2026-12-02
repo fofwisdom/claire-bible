@@ -8,7 +8,9 @@
 from __future__ import annotations
 
 import sqlite3
+from typing import Any
 
+from ..collaboration.worldview import effective_worldview
 from ..expand.gate import QUALITY_MIN, RELEVANCE_MIN
 from ..store import db as dbm
 
@@ -42,14 +44,15 @@ def build_context(conn: sqlite3.Connection, node_id: str | None = None,
 def contextual_research(settings, provider, *, query: str,
                         node_id: str | None = None,
                         doc_id: str | None = None,
-                        progress=None) -> dict:
+                        progress=None,
+                        allow_fictional_web_ingest: bool = False) -> dict:
     """조사→판정→(통과 시)적재 전체 흐름. 블로킹 — 호출측에서 스레드 오프로드.
 
     progress: Callable[[dict], None] | None — 단계 이벤트 {stage, msg} 를 실시간 전달 (API 가 NDJSON 스트림으로 UI 에 흘림). provider 내부의 rate limit 대기/재시도도 스레드-로컬 콜백(set_progress_callback)으로 같은 채널에 합류한다.
 
     반환 dict: {query, context_focus, report, sources, relevance, quality, interpretation, reason, added, verdict, ingest?} — 게이트 미달이어도 보고서는 반환해 사용자가 읽을 수 있게 한다(추가만 보류).
     """
-    from ..extract.provider import set_progress_callback
+    from ..extract.provider import _accepts_kwarg, set_progress_callback
 
     def _p(stage: str, msg: str) -> None:
         if progress:
@@ -68,6 +71,8 @@ def contextual_research(settings, provider, *, query: str,
     dbm.init_db(conn)
     set_progress_callback(lambda m: _p("llm", m))  # rate limit 대기 등 내부 이벤트
     try:
+        kb_id = int(getattr(settings, "kb_id", 0) or 0)
+        wv = effective_worldview(conn, kb_id)
         # 테마별 Settings 사본은 kb_id를 가진다(KnowledgeBaseManager._settings_for_theme_info)
         context, focus = build_context(conn, node_id, doc_id, kb_id=settings.kb_id)
         if not context:
@@ -75,11 +80,15 @@ def contextual_research(settings, provider, *, query: str,
         _p("context", f"맥락 구성 — {focus} ({len(context)}자)")
 
         _p("research", "웹 검색 + 조사 중(Gemini grounding)…")
-        r = provider.research(query, context)
+        if _accepts_kwarg(provider.research, "worldview"):
+            research_fn: Any = provider.research
+            r = research_fn(query, context, worldview=wv)
+        else:
+            r = provider.research(query, context)
         report = (r.get("report") or "").strip()
         sources = r.get("sources") or []
         base = {"query": query, "context_focus": focus, "report": report,
-                "sources": sources, "added": False}
+                "sources": sources, "added": False, "worldview": wv}
         if not report or report.splitlines()[0].strip().upper().startswith("INSUFFICIENT"):
             base["verdict"] = "조사 불충분 — 맥락과 일치하는 신뢰할 만한 자료를 찾지 못함"
             base.update({"relevance": 0.0, "quality": 0.0, "interpretation": "",
@@ -88,16 +97,26 @@ def contextual_research(settings, provider, *, query: str,
         _p("research", f"조사 완료 — 보고서 {len(report)}자 · 출처 {len(sources)}개")
 
         _p("judge", "판정 중 — 맥락 일치·품질 채점(별도 LLM 호출)…")
-        judge = provider.judge_gate(query, context, report)
+        if _accepts_kwarg(provider.judge_gate, "worldview"):
+            judge_fn: Any = provider.judge_gate
+            judge = judge_fn(query, context, report, worldview=wv)
+        else:
+            judge = provider.judge_gate(query, context, report)
         rel = float(judge.get("relevance") or 0.0)
         qual = float(judge.get("quality") or 0.0)
+        worldview_aligned = judge.get("worldview_aligned") if isinstance(judge, dict) else None
         base.update({"relevance": rel, "quality": qual,
+                     "worldview_aligned": worldview_aligned,
                      "interpretation": judge.get("interpretation", ""),
                      "reason": judge.get("reason", "")})
         _p("judge", f"판정 완료 — 맥락일치 {rel:.2f} · 품질 {qual:.2f}")
         if rel < RELEVANCE_MIN or qual < QUALITY_MIN:
             base["verdict"] = (f"보류 — 게이트 미달(맥락일치 {rel:.2f}/{RELEVANCE_MIN}, "
                                f"품질 {qual:.2f}/{QUALITY_MIN}). 그래프에 추가하지 않음")
+            return base
+        if wv == "fictional" and (worldview_aligned is not True or not allow_fictional_web_ingest):
+            base["added"] = False
+            base["verdict"] = "held_fictional_web_grounding"
             return base
 
         # 게이트 통과 → 일반 파이프라인으로 적재(추출·해소·관계·inbox 보존 공유).

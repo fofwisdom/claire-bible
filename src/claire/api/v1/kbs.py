@@ -10,7 +10,7 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse
 
 from ...accounts import provider_policy as policy
-from ...collaboration import auto_contribution, contributions
+from ...collaboration import auto_contribution, contributions, worldview
 from ...core import ids
 from ...federation.knowledge import remote_kbs
 from ...ingest.active import get_active_jobs, get_primary_active_job
@@ -33,6 +33,7 @@ from ._context import (
     public_origin,
     read_v1_json,
     reject_retired_params,
+    require_v1_step_up,
     resolve_kb,
 )
 from .errors import V1Error, v1_endpoint
@@ -103,11 +104,16 @@ def _kb_summary(
     principal = enforce_v1_auth_policy(request)
     include_hidden = (principal.account_id == kb.account_id) if kb.is_personal else (kb_decide(ctx, request, kb, "review") == "allow")
     t_stats = {"documents": 0, "entities": 0, "relations": 0}
+    eff_ktype: Literal["real", "fictional"] | None = None
     abs_db = ctx.theme_mgr.get_settings_for_kb(kb.id, ctx.settings).db_file
     if abs_db.is_file():
         conn = dbm.connect_existing(abs_db, readonly=True)
         try:
             t_stats = theme_summary(conn, include_hidden=include_hidden, kb_id=kb.id)
+            try:
+                eff_ktype = worldview.effective_worldview(conn, kb.id)
+            except (KeyError, ValueError):
+                eff_ktype = None
         finally:
             conn.close()
 
@@ -137,6 +143,11 @@ def _kb_summary(
 
     url = f"{origin}{kb_base_path(kb.number)}" if (kb.is_shared and kb.number is not None) else None
     ktype = kb.knowledge_type if kb.knowledge_type in ("real", "fictional") else None
+    if eff_ktype is None:
+        if kb.effective_knowledge_type in ("real", "fictional"):
+            eff_ktype = "fictional" if kb.effective_knowledge_type == "fictional" else "real"
+        else:
+            eff_ktype = "fictional" if ktype == "fictional" else "real"
     return KnowledgeBaseSummary(
         number=kb_number_str(kb),
         label=kb.label,
@@ -146,6 +157,7 @@ def _kb_summary(
         is_shared=bool(kb.is_shared),
         is_public=bool(kb.is_public),
         knowledge_type=ktype,  # type: ignore[arg-type]
+        effective_knowledge_type=eff_ktype,
         join_policy=kb.join_policy,
         state=kb.state,
         presentation_enabled=bool(kb.presentation_enabled),
@@ -391,20 +403,85 @@ def build_kb_handlers(ctx: V1Context) -> dict[str, Any]:
         principal = enforce_v1_auth_policy(request)
         kb = resolve_kb(ctx, request, capability="settings")
         body = await read_v1_json(request, UpdateKnowledgeBaseRequest)
-        if not body.model_fields_set:
-            raise V1Error(400, "invalid_request", "At least one updatable field is required")
+        worldview_override = bool(body.worldview_override)
+        reason = body.reason
         updates: dict[str, Any] = {}
         for field_name in body.model_fields_set:
+            if field_name in ("worldview_override", "reason"):
+                continue
             val = getattr(body, field_name)
             if val is None and field_name != "seed_entities":
                 raise V1Error(400, f"{field_name}_invalid", f"{field_name} must not be null")
             updates[field_name] = val
+        if not updates:
+            raise V1Error(400, "invalid_request", "At least one updatable field is required")
         if kb.is_shared and principal.server_role != "admin":
             refused = sorted(set(updates) & {"ga_measurement_id", "sorcerer", "presentation_enabled"})
             if refused:
                 raise V1Error(403, f"{refused[0]}_admin_only", f"{refused[0]} can only be changed by an admin")
+
+        def _read_old_effective() -> Literal["real", "fictional"]:
+            if ctx.settings.db_file.is_file():
+                conn = dbm.connect_existing(ctx.settings.db_file, readonly=True)
+                try:
+                    return worldview.effective_worldview(conn, kb.id)
+                except (KeyError, ValueError):
+                    pass
+                finally:
+                    conn.close()
+            if kb.effective_knowledge_type == "fictional" or (kb.effective_knowledge_type is None and kb.knowledge_type == "fictional"):
+                return "fictional"
+            return "real"
+
+        old_effective = await asyncio.to_thread(_read_old_effective)
+        if worldview_override and principal.server_role != "admin":
+            raise V1Error(
+                403,
+                "worldview_firewall_admin_only",
+                "Only a server administrator may override the worldview firewall",
+                details={"source_worldview": old_effective, "target_worldview": str(updates.get("knowledge_type") or old_effective), "operation": "update_kb"},
+            )
+        override_used = False
+        cleaned_reason: str | None = None
+        update_kwargs = dict(updates)
+        if kb.is_shared and old_effective == "fictional" and updates.get("knowledge_type") == "real":
+            if principal.server_role != "admin":
+                raise V1Error(
+                    403,
+                    "worldview_firewall_blocked",
+                    "Fictional knowledge bases cannot transition to real without an admin override",
+                    details={"source_worldview": "fictional", "target_worldview": "real", "operation": "update_kb"},
+                )
+            if not worldview_override:
+                raise V1Error(
+                    409,
+                    "worldview_override_required",
+                    "Transitioning a fictional knowledge base to real requires worldview_override=true and a non-empty reason",
+                    details={"source_worldview": "fictional", "target_worldview": "real", "operation": "update_kb"},
+                )
+            require_v1_step_up(principal)
+            try:
+                cleaned_reason = worldview.validate_override_reason(reason)
+            except worldview.WorldviewFirewallError as exc:
+                raise V1Error(
+                    exc.status_code,
+                    exc.code,
+                    str(exc),
+                    details={"source_worldview": "fictional", "target_worldview": "real", "operation": "update_kb"},
+                ) from exc
+            override_used = True
+            update_kwargs.update(
+                {
+                    "allow_worldview_override": True,
+                    "actor_account_id": int(principal.account_id) if principal.account_id is not None else None,
+                    "reason": cleaned_reason,
+                    "operation": "update_kb",
+                }
+            )
         try:
-            updated = await asyncio.to_thread(ctx.theme_mgr.update_kb, kb.id, **updates)
+            updated = await asyncio.to_thread(ctx.theme_mgr.update_kb, kb.id, **update_kwargs)
+        except worldview.WorldviewFirewallError as exc:
+            raise V1Error(exc.status_code, exc.code, str(exc), details=exc.to_details()) from exc
         except KeyError as exc:
             raise V1Error(404, "not_found", "Knowledge base not found") from exc
         except ValueError as exc:
@@ -413,13 +490,32 @@ def build_kb_handlers(ctx: V1Context) -> dict[str, Any]:
             def _log_mod() -> None:
                 conn = dbm.connect_existing(ctx.settings.db_file)
                 try:
-                    kb_collab.log_moderation(
-                        conn,
-                        kb_id=updated.id,
-                        actor_account_id=principal.account_id,
-                        action="settings",
-                        target=",".join(sorted(updates)),
-                    )
+                    if override_used:
+                        kb_collab.log_moderation(
+                            conn,
+                            kb_id=updated.id,
+                            actor_account_id=principal.account_id,
+                            action="worldview_override",
+                            target=f"{old_effective}->real",
+                            reason=cleaned_reason or "",
+                        )
+                        other_fields = sorted(set(updates) - {"knowledge_type"})
+                        if other_fields:
+                            kb_collab.log_moderation(
+                                conn,
+                                kb_id=updated.id,
+                                actor_account_id=principal.account_id,
+                                action="settings",
+                                target=",".join(other_fields),
+                            )
+                    else:
+                        kb_collab.log_moderation(
+                            conn,
+                            kb_id=updated.id,
+                            actor_account_id=principal.account_id,
+                            action="settings",
+                            target=",".join(sorted(updates)),
+                        )
                     conn.commit()
                     if "seed_entities" in updates:
                         made = auto_contribution.run_all(conn, origin=contributions.canonical_origin(ctx.settings))
@@ -431,6 +527,24 @@ def build_kb_handlers(ctx: V1Context) -> dict[str, Any]:
                             )
                 finally:
                     conn.close()
+                if override_used and principal.account_id is not None:
+                    auth_conn = auth_db.connect_auth_db(auth_db.auth_db_path(ctx.settings.data_dir))
+                    try:
+                        auth_db.record_admin_audit(
+                            auth_conn,
+                            actor_account_id=int(principal.account_id),
+                            action="kb_worldview_override",
+                            detail={
+                                "kb_id": updated.id,
+                                "kb_number": kb_number_str(updated),
+                                "from_worldview": old_effective,
+                                "to_worldview": "real",
+                                "operation": "update_kb",
+                                "reason": cleaned_reason,
+                            },
+                        )
+                    finally:
+                        auth_conn.close()
 
             await asyncio.to_thread(_log_mod)
         origin = public_origin(ctx, request)

@@ -25,6 +25,7 @@ from __future__ import annotations
 import sqlite3
 from typing import Any
 
+from ...collaboration import worldview
 from ...store import federation as federation_store
 from ...store import kb_collab
 from ...store import themes as themes_store
@@ -137,17 +138,41 @@ def get_read(conn: sqlite3.Connection, read_id: int) -> dict[str, Any] | None:
 
 
 def sources_of(conn: sqlite3.Connection, kb_id: int) -> list[remote_kbs.RemoteKnowledgeBase]:
-    """The remote knowledge bases that a reviewer of K can curate from: the members (not excluded) of each active theme that K is a member of (design Section 11 rule 1). A record of a blocked domain is not a source."""
+    """The remote knowledge bases that a reviewer of K can curate from: the members (not excluded) of each active theme that K is a member of (design Section 11 rule 1), filtered by the unidirectional ``real -> fictional`` firewall and ``firewall_blocked`` quarantine."""
+    try:
+        target_wv = worldview.effective_worldview(conn, int(kb_id))
+    except KeyError:
+        return []
     themes = set(themes_store.themes_of_kb(conn, int(kb_id)))
     wanted = {int(member["remote_kb_id"]) for member in themes_store.remote_members(conn) if int(member["theme_id"]) in themes}
-    return [record for record in remote_kbs.list_all(conn) if record.id in wanted]
+    out: list[remote_kbs.RemoteKnowledgeBase] = []
+    for record in remote_kbs.list_all(conn):
+        if record.id not in wanted or record.firewall_blocked:
+            continue
+        try:
+            worldview.check_worldview_firewall(record.knowledge_type, target_wv, operation="curate_remote")
+        except worldview.WorldviewFirewallError:
+            continue
+        out.append(record)
+    return out
 
 
 def source_of(conn: sqlite3.Connection, *, kb_id: int, remote_kb_id: int) -> remote_kbs.RemoteKnowledgeBase:
-    """The remote knowledge base S that a reviewer of K curates from. ``SourceError(404, "source_not_found")`` for no record (or a record of a blocked domain); ``SourceError(409, "source_not_in_theme")`` when S shares no active theme with K."""
+    """The remote knowledge base S that a reviewer of K curates from. ``SourceError(404, "source_not_found")`` for no record (or a record of a blocked domain); ``SourceError(403, "worldview_firewall_blocked")`` when ``firewall_blocked`` or ``fictional -> real``; ``SourceError(409, "source_not_in_theme")`` when S shares no active theme with K."""
     record = remote_kbs.get(conn, int(remote_kb_id))
     if record is None or federation_store.blocking_domain(conn, record.domain) is not None:
         raise SourceError(404, "source_not_found")
+    if record.firewall_blocked:
+        raise SourceError(403, "worldview_firewall_blocked")
+    try:
+        target_wv = worldview.effective_worldview(conn, int(kb_id))
+    except KeyError:
+        target_wv = None
+    if target_wv is not None:
+        try:
+            worldview.check_worldview_firewall(record.knowledge_type, target_wv, operation="curate_remote")
+        except worldview.WorldviewFirewallError:
+            raise SourceError(403, "worldview_firewall_blocked") from None
     if record.id not in {source.id for source in sources_of(conn, kb_id)}:
         raise SourceError(409, "source_not_in_theme")
     return record
@@ -355,8 +380,10 @@ def _record_document(conn: sqlite3.Connection, read: dict[str, Any], document: d
     """Make the copy of a curation from the document that the sidecar read. Return ``done`` or ``failed``; the row has the code of the refusal or the contribution."""
     from ...collaboration import contributions  # the import is here so that the store modules of this package do not load the contribution code
 
+    source_kb = remote_kbs.get_by_iri(conn, read["kb_iri"])
+    source_kt = source_kb.knowledge_type if source_kb is not None else None
     try:
-        kind = vocabulary.validate_object(document, top_level=True)
+        kind = vocabulary.validate_object(document, top_level=True, knowledge_type=source_kt)
     except vocabulary.ContractError as exc:
         _finish(conn, read["id"], status="failed", error_code=exc.code, now=now)
         return "failed"
@@ -374,6 +401,16 @@ def _record_document(conn: sqlite3.Connection, read: dict[str, Any], document: d
     if conn.execute("SELECT 1 FROM knowledge_bases WHERE id=? AND is_personal=0 AND account_id IS NULL AND state='active'", (read["kb_id"],)).fetchone() is None:
         _finish(conn, read["id"], status="failed", error_code="kb_not_available", now=now)
         return "failed"
+    if source_kb is not None:
+        target_wv = worldview.effective_worldview(conn, int(read["kb_id"]))
+        if source_kb.firewall_blocked:
+            _finish(conn, read["id"], status="failed", error_code="worldview_firewall_blocked", now=now)
+            return "failed"
+        try:
+            worldview.check_worldview_firewall(source_kb.knowledge_type, target_wv, operation="curate_remote")
+        except worldview.WorldviewFirewallError:
+            _finish(conn, read["id"], status="failed", error_code="worldview_firewall_blocked", now=now)
+            return "failed"
     conn.execute("SAVEPOINT kf_remote_curation")
     try:
         row = contributions.curate_remote(conn, kb_id=int(read["kb_id"]), source_kb_iri=read["kb_iri"], article=document, curator_account_id=read["account_id"], now=now)
@@ -398,8 +435,10 @@ def _record_recheck(conn: sqlite3.Connection, read: dict[str, Any], document: di
     if error is not None or document is None:
         _finish(conn, read["id"], status="failed", error_code=error or "document_unavailable", now=now)
         return "failed"
+    source_kb = remote_kbs.get_by_iri(conn, read["kb_iri"])
+    source_kt = source_kb.knowledge_type if source_kb is not None else None
     try:
-        kind = vocabulary.validate_object(document, top_level=True)
+        kind = vocabulary.validate_object(document, top_level=True, knowledge_type=source_kt)
     except vocabulary.ContractError as exc:
         _finish(conn, read["id"], status="failed", error_code=exc.code, now=now)
         return "failed"
@@ -412,7 +451,32 @@ def _record_recheck(conn: sqlite3.Connection, read: dict[str, Any], document: di
     if refusal is not None:
         _finish(conn, read["id"], status="failed", error_code=refusal, now=now)
         return "failed"
-    contributions.start_remote_revisions(conn, source_kb_iri=read["kb_iri"], article=document, now=now)
+    if source_kb is not None and source_kb.firewall_blocked:
+        _finish(conn, read["id"], status="failed", error_code="worldview_firewall_blocked", now=now)
+        return "failed"
+    if read.get("kb_id") is not None:
+        try:
+            target_wv = worldview.effective_worldview(conn, int(read["kb_id"]))
+        except KeyError:
+            _finish(conn, read["id"], status="failed", error_code="kb_not_available", now=now)
+            return "failed"
+        eff_source_kt = source_kt if source_kt is not None else document.get(vocabulary.KNOWLEDGE_TYPE)
+        if isinstance(eff_source_kt, str) and eff_source_kt:
+            try:
+                worldview.check_worldview_firewall(eff_source_kt, target_wv, operation="remote_revision")
+            except worldview.WorldviewFirewallError:
+                _finish(conn, read["id"], status="failed", error_code="worldview_firewall_blocked", now=now)
+                return "failed"
+    conn.execute("SAVEPOINT kf_remote_recheck")
+    try:
+        contributions.start_remote_revisions(conn, source_kb_iri=read["kb_iri"], article=document, source_knowledge_type=source_kt, now=now)
+    except (contributions.ContributionError, worldview.WorldviewFirewallError) as exc:
+        conn.execute("ROLLBACK TO SAVEPOINT kf_remote_recheck")
+        conn.execute("RELEASE SAVEPOINT kf_remote_recheck")
+        err_code = exc.code if hasattr(exc, "code") else "worldview_firewall_blocked"
+        _finish(conn, read["id"], status="failed", error_code=str(err_code), now=now)
+        return "failed"
+    conn.execute("RELEASE SAVEPOINT kf_remote_recheck")
     _finish(conn, read["id"], status="done", error_code=None, now=now)
     return "done"
 

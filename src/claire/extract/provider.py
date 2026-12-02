@@ -26,7 +26,7 @@ import inspect
 import re
 import threading
 import time
-from typing import Any, Protocol
+from typing import Any, Literal, Protocol
 
 from pydantic import BaseModel, Field
 
@@ -147,6 +147,7 @@ class ResearchJudgement(BaseModel):
     relevance: float
     quality: float
     same_subject: bool = True
+    worldview_aligned: bool = True
     interpretation: str = ""  # 맥락 내에서 키워드를 어떤 의미로 해석했는지(한 문장)
     reason: str = ""
 
@@ -175,19 +176,19 @@ class WatchClassification(BaseModel):
 class Provider(Protocol):
     name: str
 
-    def extract(self, doc: Document, ontology_block: str) -> ExtractionResult: ...
+    def extract(self, doc: Document, ontology_block: str, *, worldview: Literal["real", "fictional"] = "real") -> ExtractionResult: ...
 
     def embed(self, text: str, *, task_type: str | None = None, title: str | None = None, model: str | None = None, output_dimensionality: int | None = None) -> list[float]: ...
 
     def judge_same_entity(
-        self, mc: MergeCandidate, *, document_id: str | None = None
+        self, mc: MergeCandidate, *, document_id: str | None = None, worldview: Literal["real", "fictional"] = "real"
     ) -> bool: ...
 
     def judge_relationship(
-        self, rc: RelationCandidate, *, document_id: str | None = None
+        self, rc: RelationCandidate, *, document_id: str | None = None, worldview: Literal["real", "fictional"] = "real"
     ) -> RelationJudgement: ...
 
-    def summarize_search(self, query: str, context: str) -> str: ...
+    def summarize_search(self, query: str, context: str, *, worldview: Literal["real", "fictional"] = "real") -> str: ...
 
     def summarize_document(self, doc: Document, *, effort: str | None = None) -> str: ...
 
@@ -197,9 +198,9 @@ class Provider(Protocol):
 
     def classify_watch(self, doc: Document) -> dict: ...
 
-    def research(self, query: str, context: str) -> dict: ...
+    def research(self, query: str, context: str, *, worldview: Literal["real", "fictional"] = "real") -> dict: ...
 
-    def judge_gate(self, query: str, context: str, report: str) -> dict: ...
+    def judge_gate(self, query: str, context: str, report: str, *, worldview: Literal["real", "fictional"] = "real") -> dict: ...
 
     def select_followups(self, context: str, candidates: list[dict]) -> list[int]: ...
 
@@ -234,7 +235,7 @@ class MockProvider:
     name = "mock"
     EMBED_DIM = 64
 
-    def extract(self, doc: Document, ontology_block: str = "") -> ExtractionResult:
+    def extract(self, doc: Document, ontology_block: str = "", *, worldview: Literal["real", "fictional"] = "real") -> ExtractionResult:
         title = (doc.title or "").strip()
         text = doc.raw_text or ""
         entities: list[ExtractedEntity] = []
@@ -299,7 +300,7 @@ class MockProvider:
         return vals
 
     def judge_same_entity(
-        self, mc: MergeCandidate, *, document_id: str | None = None
+        self, mc: MergeCandidate, *, document_id: str | None = None, worldview: Literal["real", "fictional"] = "real"
     ) -> bool:
         """결정론적 휴리스틱(테스트용): 같은 타입 + 이름/별칭 토큰 포함관계면 동일체."""
         if mc.new_type and mc.cand_type and mc.new_type != mc.cand_type:
@@ -309,7 +310,7 @@ class MockProvider:
         return bool(names & new_names)
 
     def judge_relationship(
-        self, rc: RelationCandidate, *, document_id: str | None = None
+        self, rc: RelationCandidate, *, document_id: str | None = None, worldview: Literal["real", "fictional"] = "real"
     ) -> RelationJudgement:
         """결정론적 휴리스틱 / 테스트 훅 지원 (Phase 2)."""
         if hasattr(self, "_judge_rel_hook") and callable(self._judge_rel_hook):
@@ -367,7 +368,7 @@ class MockProvider:
 
         return RelationJudgement(has_relation=False, reason="No direct relationship found")
 
-    def summarize_search(self, query: str, context: str) -> str:
+    def summarize_search(self, query: str, context: str, *, worldview: Literal["real", "fictional"] = "real") -> str:
         """결정론적 stub — 종합/검색 경로를 mock 으로 테스트 가능하게(실제 정리는 Gemini).
 
         실제 종합 품질은 실 Gemini 로 검증한다. 여기선 query·context 가 흘러들어가 답으로 나오는지(파이프라인 연결)만 결정론적으로 보장한다."""
@@ -527,7 +528,7 @@ class MockProvider:
         return {"watch": watch, "interval_days": 1 if watch else None,
                 "reason": "키워드 매칭(mock)" if watch else "1회성으로 판단(mock)"}
 
-    def research(self, query: str, context: str) -> dict:
+    def research(self, query: str, context: str, *, worldview: Literal["real", "fictional"] = "real") -> dict:
         """결정론적 stub — 맥락 조사 파이프라인 연결용(실 조사는 Gemini+google_search).
 
         '조사불가' 포함 쿼리 → INSUFFICIENT(조사 실패 경로 테스트 훅)."""
@@ -536,7 +537,7 @@ class MockProvider:
         return {"report": f"[mock-research] {query} :: {context[:120]}",
                 "sources": [{"title": "mock source", "url": "https://example.com/mock"}]}
 
-    def judge_gate(self, query: str, context: str, report: str) -> dict:
+    def judge_gate(self, query: str, context: str, report: str, *, worldview: Literal["real", "fictional"] = "real") -> dict:
         """결정론적 stub — 저품질 판정(게이트 거절) 훅: query '모호' 또는 report '무관'.
 
         '무관' 훅은 자동 확장의 store 게이트(judge_gate 재사용) 거절 경로 테스트용. '별개주제' 훅은 게이트는 통과하되 same_subject=False(동일 주제 출처 병합 분기 테스트용, docs/implementation/EXPANSION.md §3.1) — 기본은 True(합쳐도 되는 케이스가 흔함을 모사)."""
@@ -544,6 +545,7 @@ class MockProvider:
         same_subject = "별개주제" not in report and "별개주제" not in context
         return {"relevance": 0.2 if low else 0.92, "quality": 0.2 if low else 0.85,
                 "same_subject": same_subject,
+                "worldview_aligned": (not low) if worldview == "real" else False,
                 "interpretation": f"[mock] '{query}' 를 맥락 내 의미로 해석",
                 "reason": "mock judge"}
 
@@ -1007,10 +1009,16 @@ class FeatureRoutedProvider:
             )
         return out
 
-    def extract(self, doc: Document, ontology_block: str = "", *, effort: str | None = None) -> ExtractionResult:
+    def extract(self, doc: Document, ontology_block: str = "", *, effort: str | None = None, worldview: Literal["real", "fictional"] = "real") -> ExtractionResult:
         def _invoke(p: Provider) -> ExtractionResult:
+            call_kwargs: dict[str, Any] = {}
             if effort is not None and _accepts_kwarg(p.extract, "effort"):
-                return p.extract(doc, ontology_block, effort=effort)
+                call_kwargs["effort"] = effort
+            if _accepts_kwarg(p.extract, "worldview"):
+                call_kwargs["worldview"] = worldview
+            if call_kwargs:
+                extract_fn: Any = p.extract
+                return extract_fn(doc, ontology_block, **call_kwargs)
             return p.extract(doc, ontology_block)
 
         return self._call_stage("extract_graph", _invoke, effort_override=effort, result_model_attr="model")
@@ -1074,18 +1082,30 @@ class FeatureRoutedProvider:
             return prov.embed_batch_job(items, task_type=task_type, titles=titles, model=model, output_dimensionality=output_dimensionality, poll_interval_s=poll_interval_s, timeout_s=timeout_s)
         return self.embed_many(items, task_type=task_type, titles=titles, model=model, output_dimensionality=output_dimensionality)
 
-    def judge_same_entity(self, mc: MergeCandidate, *, document_id: str | None = None) -> bool:
+    def judge_same_entity(self, mc: MergeCandidate, *, document_id: str | None = None, worldview: Literal["real", "fictional"] = "real") -> bool:
         def _invoke(p: Provider) -> bool:
+            call_kwargs: dict[str, Any] = {}
             if document_id is not None and _accepts_kwarg(p.judge_same_entity, "document_id"):
-                return p.judge_same_entity(mc, document_id=document_id)
+                call_kwargs["document_id"] = document_id
+            if _accepts_kwarg(p.judge_same_entity, "worldview"):
+                call_kwargs["worldview"] = worldview
+            if call_kwargs:
+                fn: Any = p.judge_same_entity
+                return fn(mc, **call_kwargs)
             return p.judge_same_entity(mc)
 
         return self._call_stage("entity_judge", _invoke)
 
-    def judge_relationship(self, rc: RelationCandidate, *, document_id: str | None = None) -> RelationJudgement:
+    def judge_relationship(self, rc: RelationCandidate, *, document_id: str | None = None, worldview: Literal["real", "fictional"] = "real") -> RelationJudgement:
         def _invoke(p: Provider) -> RelationJudgement:
+            call_kwargs: dict[str, Any] = {}
             if document_id is not None and _accepts_kwarg(p.judge_relationship, "document_id"):
-                return p.judge_relationship(rc, document_id=document_id)
+                call_kwargs["document_id"] = document_id
+            if _accepts_kwarg(p.judge_relationship, "worldview"):
+                call_kwargs["worldview"] = worldview
+            if call_kwargs:
+                fn: Any = p.judge_relationship
+                return fn(rc, **call_kwargs)
             return p.judge_relationship(rc)
 
         return self._call_stage("relation_judge", _invoke)
@@ -1101,17 +1121,35 @@ class FeatureRoutedProvider:
     def classify_watch(self, doc: Document) -> dict:
         return self._call_stage("classify", lambda p: p.classify_watch(doc))
 
-    def research(self, query: str, context: str) -> dict:
-        return self._call_stage("research", lambda p: p.research(query, context))
+    def research(self, query: str, context: str, *, worldview: Literal["real", "fictional"] = "real") -> dict:
+        def _invoke(p: Provider) -> dict:
+            if _accepts_kwarg(p.research, "worldview"):
+                fn: Any = p.research
+                return fn(query, context, worldview=worldview)
+            return p.research(query, context)
 
-    def judge_gate(self, query: str, context: str, report: str) -> dict:
-        return self._call_stage("research", lambda p: p.judge_gate(query, context, report))
+        return self._call_stage("research", _invoke)
+
+    def judge_gate(self, query: str, context: str, report: str, *, worldview: Literal["real", "fictional"] = "real") -> dict:
+        def _invoke(p: Provider) -> dict:
+            if _accepts_kwarg(p.judge_gate, "worldview"):
+                fn: Any = p.judge_gate
+                return fn(query, context, report, worldview=worldview)
+            return p.judge_gate(query, context, report)
+
+        return self._call_stage("research", _invoke)
 
     def select_followups(self, context: str, candidates: list[dict]) -> list[int]:
         return self._call_stage("research", lambda p: p.select_followups(context, candidates))
 
-    def summarize_search(self, query: str, context: str) -> str:
-        return self._call_stage("research", lambda p: p.summarize_search(query, context))
+    def summarize_search(self, query: str, context: str, *, worldview: Literal["real", "fictional"] = "real") -> str:
+        def _invoke(p: Provider) -> str:
+            if _accepts_kwarg(p.summarize_search, "worldview"):
+                fn: Any = p.summarize_search
+                return fn(query, context, worldview=worldview)
+            return p.summarize_search(query, context)
+
+        return self._call_stage("research", _invoke)
 
 
 def _build_direct_provider(settings) -> Provider:

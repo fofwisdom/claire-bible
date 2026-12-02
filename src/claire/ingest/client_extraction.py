@@ -19,6 +19,8 @@ from typing import Any
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
 from ..accounts.provider_policy import ProviderBudgetExceeded, ProviderKeyRejected, ProviderNotAllowed, ProviderNotConfigured
+from ..collaboration import worldview as worldview_mod
+from ..collaboration.worldview import AUTHORITY_ID_FORMS, AUTHORITY_IDS_MAX, WORLDVIEWS, Worldview, authority_ids
 from ..extract.decision import REFUSED_ALIASES_KEY, ResolutionDecision, attach_resolution_meta
 from ..extract.frame import format_entity_frame
 from ..extract.prompts import PROMPT_VERSION, build_extraction_prompt_bundle, clean_plain_summary, is_corrupted_summary, is_preface_summary, remove_leading_original_link, sanitize_rendered_detail
@@ -30,13 +32,16 @@ from ..ingest.fetchers.textfile import MAX_STAGE_FILE_BYTES, fetch_file_bytes
 from ..ingest.normalize import content_hash as compute_content_hash
 from ..ingest.pipeline import _auto_contribute_document, _download_doc_images, _fetch_settings_for_staging, _match_document_theme, _start_contribution_revisions, _store_required_doc_attachments, detect_alias_corrections_after_ingest, preserve_presentation_history, stage_raw
 from ..ingest.router import fetch as default_fetch
+from ..ontology import tbox
 from ..ontology.base import Entity, Relation, new_id, normalize_name
 from ..core.ports import get_document_renderer
 from ..ontology.registry import PROVISIONAL_TYPE_PATTERN, classify_entity_type, classify_relation_type, export_ontology_spec, validate_relation
 from ..store import alias_correction as alias_store
 from ..store import db as dbm
 from ..store import document_renditions as renditions_store
+from ..store import inference as tbox_inference
 from ..store.telemetry import evaluate_summary_verdict
+from ..store.temporal import TemporalValidationError, try_normalize_utc_instant, validate_temporal_interval
 from ..store.vectors import EmbedPin, is_kb_active_space_eos, make_vector_store, read_embed_pin, read_embedding_space, read_kb_embedding_spaces, resolve_embed_identity
 
 logger = logging.getLogger(__name__)
@@ -95,6 +100,17 @@ class ClientSourceSpan(BaseModel):
     end: int | None = None
 
 
+class ClientObservationMetadata(BaseModel):
+    """Strict Layer 2 observation metadata with optional temporal validity and grounding spans."""
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    text: str
+    valid_from: str | None = None
+    valid_to: str | None = None
+    evidence: list[ClientSourceSpan] | None = None
+
+
 class ClientExtractedEntity(BaseModel):
     """Strict Layer 2 entity model submitted by the external extraction client."""
 
@@ -104,8 +120,10 @@ class ClientExtractedEntity(BaseModel):
     type: str
     aliases: list[str] = Field(default_factory=list)
     observations: list[str] = Field(default_factory=list)
+    observation_metadata: list[ClientObservationMetadata] | None = None
     proposed_type: str | None = None
     entity_id: str | None = None
+    based_on: list[str] = Field(default_factory=list)
     evidence: list[ClientSourceSpan] | None = None
 
 
@@ -122,6 +140,8 @@ class ClientExtractedRelation(BaseModel):
     confidence: float = 0.9
     valid_at: str | None = None
     invalid_at: str | None = None
+    valid_from: str | None = None
+    valid_to: str | None = None
     source_id: str | None = None
     target_id: str | None = None
     evidence: list[ClientSourceSpan] | None = None
@@ -284,13 +304,16 @@ def requested_client_renditions(meta: Any) -> list[str]:
     return [t for t in ADDITIONAL_RENDITION_TEMPLATES if t in wanted]
 
 
-def get_extraction_spec() -> dict[str, Any]:
+def get_extraction_spec(kb_worldview: Worldview = "real") -> dict[str, Any]:
     """Return the deterministic extraction specification, canonical server prompts, ontology rules, and JSON schema.
 
     The body prompt is the prompt of the 대표 정리본 (rendition template ``standard``, DOCUMENT_RENDITIONS_AND_PUBLICATION_DESIGN.md Section 5.2 rules 5 and 6): ``prompt_template`` is the template identifier and ``template_version`` its version.
     """
+    if kb_worldview not in WORLDVIEWS:
+        raise ClientExtractionError(400, "invalid_worldview", f"Invalid worldview {kb_worldview!r}; expected one of {list(WORLDVIEWS)}.")
     ontology_spec = export_ontology_spec()
-    prompt_bundle = build_extraction_prompt_bundle(str(ontology_spec["prompt_block"]), template=PRIMARY_RENDITION_TEMPLATE)
+    ontology_spec["worldview"] = kb_worldview
+    prompt_bundle = build_extraction_prompt_bundle(str(ontology_spec["prompt_block"]), template=PRIMARY_RENDITION_TEMPLATE, worldview=kb_worldview)
     return {
         "schema_version": CLIENT_EXTRACTION_SCHEMA_VERSION,
         "prompt_version": prompt_bundle["prompt_version"],
@@ -1111,24 +1134,33 @@ def _validate_and_normalize_payload(
     existing_rows = conn.execute("SELECT id, type, name, norm_name, aliases, props, observations, sources, provisional FROM entities WHERE kb_id=?", (int(kb_id),)).fetchall()
     kb_entities_by_id: dict[str, Entity] = {}
     kb_entities_by_norm: dict[str, list[Entity]] = {}
+    seen_norm_ent: set[tuple[str, str]] = set()
     for er in existing_rows:
+        raw_props = er["props"] if "props" in er.keys() else "{}"
+        try:
+            parsed_props = json.loads(raw_props or "{}") if isinstance(raw_props, str) else dict(raw_props or {})
+        except ValueError:
+            parsed_props = {}
+        if not isinstance(parsed_props, dict):
+            parsed_props = {}
         ent = Entity(
             id=str(er["id"]),
             type=str(er["type"]),
             name=str(er["name"]),
             aliases=list(json.loads(er["aliases"] or "[]")),
+            props=parsed_props,
             observations=list(json.loads(er["observations"] or "[]")),
             sources=list(json.loads(er["sources"] or "[]")),
             provisional=bool(er["provisional"]),
         )
         kb_entities_by_id[ent.id] = ent
-        kb_entities_by_norm.setdefault(normalize_name(ent.name), []).append(ent)
-        for alias in ent.aliases:
-            anorm = normalize_name(alias)
-            if anorm:
-                kb_entities_by_norm.setdefault(anorm, []).append(ent)
+        for norm_val in [normalize_name(ent.name), *(normalize_name(alias) for alias in ent.aliases)]:
+            if norm_val and (norm_val, ent.id) not in seen_norm_ent:
+                seen_norm_ent.add((norm_val, ent.id))
+                kb_entities_by_norm.setdefault(norm_val, []).append(ent)
 
-    payload_by_norm: dict[str, tuple[int, str, str, bool]] = {}
+    payload_by_norm: dict[str, list[tuple[int, str, str, bool, str | None]]] = {}
+    payload_idx_to_kb_id: dict[int, str] = {}
     referenced_kb_entities: dict[str, Entity] = {}
     for idx, ee in enumerate(validated.entities):
         e_name = str(ee.name or "").strip()
@@ -1142,7 +1174,10 @@ def _validate_and_normalize_payload(
         eff_type, is_prov_type = classify_entity_type(ee.type)
         has_proposed = bool(ee.proposed_type and str(ee.proposed_type).strip())
         if is_prov_type:
-            errors.append({"field": f"entities[{idx}].type", "code": "unknown_entity_type", "message": f"Entity type {ee.type!r} is not a known seed EntityType; choose a valid EntityType and set proposed_type if needed."})
+            if tbox.is_abstract_class(ee.type):
+                errors.append({"field": f"entities[{idx}].type", "code": "tbox_abstract_class", "message": f"Entity type {ee.type!r} is an abstract TBox class; choose a concrete subclass."})
+            else:
+                errors.append({"field": f"entities[{idx}].type", "code": "unknown_entity_type", "message": f"Entity type {ee.type!r} is not a known seed EntityType; choose a valid EntityType and set proposed_type if needed."})
             continue
         if has_proposed and not _PROVISIONAL_TYPE_RE.match(str(ee.proposed_type).strip()):
             errors.append({"field": f"entities[{idx}].proposed_type", "code": "invalid_proposed_type", "message": "proposed_type must match lowercase snake_case ^[a-z][a-z0-9_]{1,47}$."})
@@ -1150,16 +1185,35 @@ def _validate_and_normalize_payload(
             obs_clean = str(obs or "").strip()
             if not obs_clean or len(obs_clean) > MAX_OBSERVATION_LEN:
                 errors.append({"field": f"entities[{idx}].observations[{o_idx}]", "code": "invalid_observation", "message": f"Observation must be 1..{MAX_OBSERVATION_LEN} characters."})
+        for om_idx, om in enumerate(ee.observation_metadata or []):
+            om_clean = str(om.text or "").strip()
+            if not om_clean or len(om_clean) > MAX_OBSERVATION_LEN:
+                errors.append({"field": f"entities[{idx}].observation_metadata[{om_idx}].text", "code": "invalid_observation", "message": f"Observation must be 1..{MAX_OBSERVATION_LEN} characters."})
+            try:
+                validate_temporal_interval(om.valid_from, om.valid_to)
+            except TemporalValidationError as exc:
+                errors.append({"field": f"entities[{idx}].observation_metadata[{om_idx}]", "code": exc.code, "message": str(exc)})
+            _validate_evidence_spans(om.evidence, field_prefix=f"entities[{idx}].observation_metadata[{om_idx}].evidence", raw_text=raw_text, normalized_raw_lower=normalized_raw_lower, errors=errors)
+
+        if len(ee.based_on) > AUTHORITY_IDS_MAX:
+            errors.append({"field": f"entities[{idx}].based_on", "code": "based_on_too_many", "message": f"based_on supports at most {AUTHORITY_IDS_MAX} authority IDs."})
+        for b_idx, bid in enumerate(ee.based_on):
+            b_str = str(bid or "").strip()
+            if not b_str or not any(form.fullmatch(b_str) for form in AUTHORITY_ID_FORMS):
+                errors.append({"field": f"entities[{idx}].based_on[{b_idx}]", "code": "invalid_based_on", "message": f"Invalid authority ID {bid!r}; expected wd:Q..., isbn:..., or orcid:...."})
 
         _validate_evidence_spans(ee.evidence, field_prefix=f"entities[{idx}].evidence", raw_text=raw_text, normalized_raw_lower=normalized_raw_lower, errors=errors)
 
+        ee_eid: str | None = None
         if ee.entity_id is not None:
             eid = str(ee.entity_id).strip()
             if not eid:
                 errors.append({"field": f"entities[{idx}].entity_id", "code": "invalid_entity_id", "message": "entity_id must not be blank when provided."})
             elif eid in kb_entities_by_id:
+                ee_eid = eid
                 cand = kb_entities_by_id[eid]
                 referenced_kb_entities[eid] = cand
+                payload_idx_to_kb_id[idx] = eid
                 if not is_type_compatible(eff_type, cand.type, provisional=has_proposed):
                     errors.append({"field": f"entities[{idx}]", "code": "incompatible_entity_type", "message": f"Entity {e_name!r} ({eff_type}) is type-incompatible with {cand.name!r} ({cand.type})."})
                 if not passes_hard_invariants(e_name, eff_type, cand.name, cand.type, provisional=has_proposed):
@@ -1170,15 +1224,47 @@ def _validate_and_normalize_payload(
                     errors.append({"field": f"entities[{idx}].entity_id", "code": "cross_kb_entity_reference", "message": f"Referenced entity_id {eid!r} belongs to another knowledge base."})
                 else:
                     errors.append({"field": f"entities[{idx}].entity_id", "code": "unknown_entity_reference", "message": f"Referenced entity_id {eid!r} does not exist in your personal knowledge base."})
+        else:
+            exact_kb_matches = [cand for cand in kb_entities_by_norm.get(e_norm, []) if normalize_name(cand.name) == e_norm and not tbox.is_disjoint_class(eff_type, cand.type) and passes_hard_invariants(e_name, eff_type, cand.name, cand.type, provisional=has_proposed)]
+            if len(exact_kb_matches) == 1:
+                payload_idx_to_kb_id[idx] = exact_kb_matches[0].id
+            elif not exact_kb_matches:
+                alias_kb_matches = [
+                    cand
+                    for cand in kb_entities_by_norm.get(e_norm, [])
+                    if not tbox.is_disjoint_class(eff_type, cand.type)
+                    and passes_hard_invariants(e_name, eff_type, cand.name, cand.type, provisional=has_proposed)
+                    and e_norm not in alias_store.excluded_norms(conn, int(kb_id), cand.id)
+                ]
+                if len(alias_kb_matches) == 1:
+                    payload_idx_to_kb_id[idx] = alias_kb_matches[0].id
+                else:
+                    submitted_alias_matches: dict[str, Entity] = {}
+                    for raw_alias in ee.aliases:
+                        a_str = str(raw_alias or "").strip()
+                        a_norm = normalize_name(a_str)
+                        if not a_norm:
+                            continue
+                        for cand in kb_entities_by_norm.get(a_norm, []):
+                            cand_name_norm = normalize_name(cand.name)
+                            if a_norm != cand_name_norm:
+                                if a_norm in alias_store.excluded_norms(conn, int(kb_id), cand.id):
+                                    continue
+                                if collision_other(conn, int(kb_id), a_norm, cand.id) is not None:
+                                    continue
+                            if passes_hard_invariants(a_str, eff_type, cand.name, cand.type, provisional=has_proposed) or passes_hard_invariants(e_name, eff_type, cand.name, cand.type, provisional=has_proposed):
+                                submitted_alias_matches[cand.id] = cand
+                    if len(submitted_alias_matches) == 1:
+                        payload_idx_to_kb_id[idx] = next(iter(submitted_alias_matches))
 
-        if e_norm in payload_by_norm:
-            prev_idx, prev_name, prev_type, prev_prov = payload_by_norm[e_norm]
+        for prev_idx, prev_name, prev_type, prev_prov, prev_eid in payload_by_norm.get(e_norm, []):
+            if ee_eid is None and prev_eid is None and tbox.is_disjoint_class(eff_type, prev_type):
+                continue
             if not is_type_compatible(eff_type, prev_type, provisional=has_proposed or prev_prov):
                 errors.append({"field": f"entities[{idx}]", "code": "duplicate_entity_type_conflict", "message": f"Entity {e_name!r} ({eff_type}) conflicts with entities[{prev_idx}] {prev_name!r} ({prev_type})."})
             if not passes_hard_invariants(e_name, eff_type, prev_name, prev_type, provisional=has_proposed or prev_prov):
                 errors.append({"field": f"entities[{idx}]", "code": "hard_invariant_violation", "message": f"Entity {e_name!r} violates hard invariants with entities[{prev_idx}] {prev_name!r}."})
-        else:
-            payload_by_norm[e_norm] = (idx, e_name, eff_type, has_proposed)
+        payload_by_norm.setdefault(e_norm, []).append((idx, e_name, eff_type, has_proposed, ee_eid))
 
         # Check aliases against KB entities and other payload entities for hard-invariant collisions.
         for a_idx, alias in enumerate(ee.aliases):
@@ -1190,17 +1276,21 @@ def _validate_and_normalize_payload(
             for cand in kb_entities_by_norm.get(a_norm, []):
                 if cand.sources == [document_id]:
                     continue
+                if ee_eid is None and a_norm == e_norm and tbox.is_disjoint_class(eff_type, cand.type):
+                    continue
                 if not passes_hard_invariants(e_name, eff_type, cand.name, cand.type, provisional=has_proposed):
                     errors.append({"field": f"entities[{idx}].aliases[{a_idx}]", "code": "hard_invariant_violation", "message": f"Alias {a_str!r} on {e_name!r} collides with existing entity {cand.name!r} violating hard invariants."})
                     break
         for cand in kb_entities_by_norm.get(e_norm, []):
             if cand.sources == [document_id]:
                 continue
+            if ee_eid is None and tbox.is_disjoint_class(eff_type, cand.type):
+                continue
             if not passes_hard_invariants(e_name, eff_type, cand.name, cand.type, provisional=has_proposed):
                 errors.append({"field": f"entities[{idx}]", "code": "hard_invariant_violation", "message": f"Entity {e_name!r} violates hard invariants against existing KB entity {cand.name!r}."})
                 break
 
-    def _resolve_endpoint(idx: int, side: str, name_val: str, id_val: str | None) -> tuple[str, str] | None:
+    def _resolve_endpoint(idx: int, side: str, name_val: str, id_val: str | None, allowed_types: frozenset[str] | None) -> tuple[tuple[str, str], str] | None:
         clean_name = str(name_val or "").strip()
         if id_val is not None:
             rid = str(id_val).strip()
@@ -1210,7 +1300,7 @@ def _validate_and_normalize_payload(
             if rid in kb_entities_by_id:
                 ent = kb_entities_by_id[rid]
                 referenced_kb_entities[rid] = ent
-                return normalize_name(ent.name), ent.type
+                return ("kb", rid), ent.type
             other = conn.execute("SELECT kb_id FROM entities WHERE id=?", (rid,)).fetchone()
             if other is not None:
                 errors.append({"field": f"relations[{idx}].{side}_id", "code": "cross_kb_entity_reference", "message": f"Relation {side}_id {rid!r} belongs to another knowledge base."})
@@ -1221,13 +1311,34 @@ def _validate_and_normalize_payload(
         if not norm_key:
             errors.append({"field": f"relations[{idx}].{side}", "code": "dangling_relation_endpoint", "message": f"Relation {side} must not be empty."})
             return None
-        if norm_key in payload_by_norm:
-            _, _, p_type, _ = payload_by_norm[norm_key]
-            return norm_key, p_type
-        kb_matches = kb_entities_by_norm.get(norm_key, [])
-        if kb_matches:
-            referenced_kb_entities[kb_matches[0].id] = kb_matches[0]
-            return norm_key, kb_matches[0].type
+
+        candidates: list[tuple[tuple[str, str], str, Entity | None, bool, int]] = []
+        for p_idx, _, p_type, _, p_eid in payload_by_norm.get(norm_key, []):
+            if p_eid and p_eid in kb_entities_by_id:
+                ident = ("kb", p_eid)
+                kb_cand: Entity | None = kb_entities_by_id[p_eid]
+            elif p_idx in payload_idx_to_kb_id:
+                mapped_id = payload_idx_to_kb_id[p_idx]
+                ident = ("kb", mapped_id)
+                kb_cand = kb_entities_by_id.get(mapped_id)
+            else:
+                ident = ("payload", str(p_idx))
+                kb_cand = None
+            candidates.append((ident, p_type, kb_cand, True, 0))
+        for cand in kb_entities_by_norm.get(norm_key, []):
+            candidates.append((("kb", cand.id), cand.type, cand, normalize_name(cand.name) == norm_key, 1))
+
+        if candidates:
+            if len(candidates) > 1 and allowed_types is not None:
+                typed = [c for c in candidates if (c_canon := tbox.canonical_class_name(c[1])) is not None and any(tbox.is_subclass_of(c_canon, allowed) for allowed in allowed_types)]
+                if typed:
+                    candidates = typed
+            candidates.sort(key=lambda item: (item[4], 0 if item[3] else 1))
+            chosen_ident, chosen_type, chosen_kb, _, _ = candidates[0]
+            if chosen_kb is not None:
+                referenced_kb_entities[chosen_kb.id] = chosen_kb
+            return chosen_ident, chosen_type
+
         other_id_row = conn.execute("SELECT kb_id FROM entities WHERE id=?", (clean_name,)).fetchone()
         if other_id_row is not None and int(other_id_row["kb_id"]) != int(kb_id):
             errors.append({"field": f"relations[{idx}].{side}", "code": "cross_kb_entity_reference", "message": f"Relation {side} {clean_name!r} references an entity in another knowledge base."})
@@ -1235,19 +1346,58 @@ def _validate_and_normalize_payload(
         errors.append({"field": f"relations[{idx}].{side}", "code": "dangling_relation_endpoint", "message": f"Relation {side} {clean_name!r} does not match any submitted or personal KB entity."})
         return None
 
+    candidate_edges: list[tuple[str, str, str, str | None, str | None]] = []
     for idx, rel in enumerate(validated.relations):
-        src_resolved = _resolve_endpoint(idx, "source", rel.source, rel.source_id)
-        tgt_resolved = _resolve_endpoint(idx, "target", rel.target, rel.target_id)
+        norm_rtype, r_is_prov = classify_relation_type(rel.type)
+        rdef = None if r_is_prov else tbox.get_relation(norm_rtype)
+        src_resolved = _resolve_endpoint(idx, "source", rel.source, rel.source_id, rdef.domain_types if rdef is not None else None)
+        tgt_resolved = _resolve_endpoint(idx, "target", rel.target, rel.target_id, rdef.range_types if rdef is not None else None)
+
+        if rel.valid_at is not None and rel.valid_from is not None:
+            va_norm = try_normalize_utc_instant(rel.valid_at)
+            vf_norm = try_normalize_utc_instant(rel.valid_from)
+            if (va_norm is not None and vf_norm is not None and va_norm != vf_norm) or ((va_norm is None or vf_norm is None) and rel.valid_at.strip() != rel.valid_from.strip()):
+                errors.append({"field": f"relations[{idx}].valid_from", "code": "validation_error", "message": "Conflicting valid_at and valid_from values."})
+        if rel.invalid_at is not None and rel.valid_to is not None:
+            ia_norm = try_normalize_utc_instant(rel.invalid_at)
+            vt_norm = try_normalize_utc_instant(rel.valid_to)
+            if (ia_norm is not None and vt_norm is not None and ia_norm != vt_norm) or ((ia_norm is None or vt_norm is None) and rel.invalid_at.strip() != rel.valid_to.strip()):
+                errors.append({"field": f"relations[{idx}].valid_to", "code": "validation_error", "message": "Conflicting invalid_at and valid_to values."})
+        eff_vf = rel.valid_from if rel.valid_from is not None else rel.valid_at
+        eff_vt = rel.valid_to if rel.valid_to is not None else rel.invalid_at
+        temporal_ok = True
+        norm_eff_vf: str | None = None
+        norm_eff_vt: str | None = None
+        try:
+            norm_eff_vf, norm_eff_vt = validate_temporal_interval(eff_vf, eff_vt)
+        except TemporalValidationError as exc:
+            temporal_ok = False
+            errors.append({"field": f"relations[{idx}]", "code": exc.code, "message": str(exc)})
+
         if src_resolved and tgt_resolved:
-            if (rel.source_id and rel.target_id and rel.source_id == rel.target_id) or (src_resolved[0] == tgt_resolved[0]):
+            src_ident, src_type = src_resolved
+            tgt_ident, tgt_type = tgt_resolved
+            is_self_loop = (rel.source_id and rel.target_id and rel.source_id.strip() == rel.target_id.strip()) or (src_ident == tgt_ident)
+            if is_self_loop:
                 errors.append({"field": f"relations[{idx}]", "code": "relation_self_loop", "message": f"Self-loop relation on {rel.source!r} is forbidden."})
-            norm_rtype, r_is_prov = classify_relation_type(rel.type)
+                if rdef is not None and rdef.acyclic:
+                    errors.append({"field": f"relations[{idx}]", "code": "tbox_cycle_detected", "message": f"Self-loop on acyclic relation {rdef.name!r} creates a cycle."})
             if r_is_prov:
                 errors.append({"field": f"relations[{idx}].type", "code": "unknown_relation_type", "message": f"Relation type {rel.type!r} is not a known seed RelationType."})
             else:
-                vr = validate_relation(norm_rtype, src_resolved[1], tgt_resolved[1])
+                vr = validate_relation(norm_rtype, src_type, tgt_type)
                 if not vr.ok:
-                    errors.append({"field": f"relations[{idx}]", "code": "ontology_domain_range_violation", "message": vr.reason})
+                    errors.append({"field": f"relations[{idx}]", "code": "tbox_domain_violation", "message": vr.reason})
+                elif not is_self_loop and rdef is not None and rdef.acyclic:
+                    src_node = src_ident[1] if src_ident[0] == "kb" else f"__payload_{src_ident[1]}"
+                    tgt_node = tgt_ident[1] if tgt_ident[0] == "kb" else f"__payload_{tgt_ident[1]}"
+                    cycle_vf = norm_eff_vf if temporal_ok else None
+                    cycle_vt = norm_eff_vt if temporal_ok else None
+                    cycle = tbox_inference.find_acyclic_path(conn, kb_id=int(kb_id), source_id=src_node, target_id=tgt_node, rel_type=norm_rtype, valid_from=cycle_vf, valid_to=cycle_vt, extra_edges=candidate_edges)
+                    if cycle is not None:
+                        errors.append({"field": f"relations[{idx}]", "code": "tbox_cycle_detected", "message": f"Cycle detected for acyclic relation {norm_rtype!r}."})
+                    else:
+                        candidate_edges.append((src_node, tgt_node, norm_rtype, cycle_vf, cycle_vt))
         if rel.proposed_type is not None and str(rel.proposed_type).strip():
             if not _PROVISIONAL_TYPE_RE.match(str(rel.proposed_type).strip()):
                 errors.append({"field": f"relations[{idx}].proposed_type", "code": "invalid_proposed_type", "message": "proposed_type must match lowercase snake_case ^[a-z][a-z0-9_]{1,47}$."})
@@ -1276,7 +1426,7 @@ def _select_embed_provider(theme_svc: Any, root_settings: Any, *, root_provider:
     return svc_provider
 
 
-def _build_merged_referenced_entity(conn: sqlite3.Connection, existing_ent: Entity, *, kb_id: int, clean_name: str, clean_aliases: list[str], clean_obs: list[str], doc_id: str, provisional: bool) -> tuple[Entity, list[dict[str, str]]]:
+def _build_merged_referenced_entity(conn: sqlite3.Connection, existing_ent: Entity, *, kb_id: int, clean_name: str, clean_aliases: list[str], clean_obs: list[str], doc_id: str, provisional: bool, clean_based_on: list[str] | None = None, worldview: Worldview = "real") -> tuple[Entity, list[dict[str, str]]]:
     """Merge the extraction into an entity that the agent named by ID. The alias rules are the rules of the resolver merge (ALIAS_CORRECTION_DESIGN.md Sections 9.3 and 15): an excluded alias is not added, and an alias that is the name of another entity of the knowledge base is refused. Return the entity and the refused aliases (``{"alias", "other_id"}``)."""
     excluded = alias_store.excluded_norms(conn, kb_id, existing_ent.id)
     merged_aliases = list(dict.fromkeys(existing_ent.aliases))
@@ -1296,12 +1446,21 @@ def _build_merged_referenced_entity(conn: sqlite3.Connection, existing_ent: Enti
         merged_aliases.remove(existing_ent.name)
     merged_obs = list(dict.fromkeys([*existing_ent.observations, *clean_obs]))
     merged_sources = list(dict.fromkeys([*existing_ent.sources, doc_id]))
+    merged_props = dict(existing_ent.props or {})
+    if worldview != "real":
+        merged_props.pop("same_as", None)
+    if clean_based_on:
+        existing_bo = [v for v in (merged_props.get("based_on") or []) if isinstance(v, str) and authority_ids([v])]
+        incoming_bo = [v for v in clean_based_on if isinstance(v, str) and authority_ids([v])]
+        merged_bo = sorted(set([*existing_bo, *incoming_bo]))[:AUTHORITY_IDS_MAX]
+        if merged_bo:
+            merged_props["based_on"] = merged_bo
     return Entity(
         id=existing_ent.id,
         type=existing_ent.type,
         name=existing_ent.name,
         aliases=merged_aliases,
-        props=dict(existing_ent.props),
+        props=merged_props,
         observations=merged_obs,
         sources=merged_sources,
         provisional=existing_ent.provisional or provisional,
@@ -1356,7 +1515,7 @@ def _precompute_entity_embeddings(
         eff_type, _ = classify_entity_type(ee.type)
         clean_name = ee.name.strip()
         clean_aliases = [a.strip() for a in ee.aliases if a.strip()]
-        clean_obs = [o.strip() for o in ee.observations if o.strip()]
+        clean_obs = list(dict.fromkeys([*(o.strip() for o in ee.observations if o.strip()), *(om.text.strip() for om in (ee.observation_metadata or []) if om.text.strip())]))
         provisional = bool(ee.proposed_type and ee.proposed_type.strip())
         if ee.entity_id and ee.entity_id.strip() in ref_map:
             preview_ent, _refused = _build_merged_referenced_entity(
@@ -1553,8 +1712,36 @@ def submit_client_extraction(
         atomic_conn.execute("DELETE FROM extractions WHERE document_id=? AND kb_id=?", (doc_id, int(kb_id)))
         atomic_conn.execute("DELETE FROM proposals WHERE document_id=? AND kb_id=?", (doc_id, int(kb_id)))
 
+        raw_response = {
+            "summary": cleaned_summary,
+            "key_claims": clean_claims,
+            "entities": [ee.model_dump() for ee in validated.entities],
+            "relations": [rr.model_dump() for rr in validated.relations],
+            "extraction_origin": "agent_client",
+            "client_id": claimed_by,
+            "oauth_client_id": resolved_oauth_client,
+            "model": cleaned_model,
+            "schema_version": validated.schema_version,
+            "prompt_version": PROMPT_VERSION,
+            "prompt_template": PRIMARY_RENDITION_TEMPLATE,
+            "template_version": rendition_template(PRIMARY_RENDITION_TEMPLATE).version,
+            "expected_content_hash": expected_content_hash,
+        }
+        dbm.log_extraction(
+            atomic_conn,
+            document_id=doc_id,
+            provider="agent_client",
+            model=recorded_model,
+            prompt_version=PROMPT_VERSION,
+            raw_response=json.dumps(raw_response, ensure_ascii=False),
+            kb_id=int(kb_id),
+        )
+        ext_row = atomic_conn.execute("SELECT id FROM extractions WHERE document_id=? AND kb_id=? ORDER BY id DESC LIMIT 1", (doc_id, int(kb_id))).fetchone()
+        ext_id = int(ext_row[0]) if ext_row is not None else None
+
+        kb_wv = worldview_mod.effective_worldview(atomic_conn, int(kb_id))
         referenced_for_upsert = dict(referenced_kb_entities)
-        resolved_by_norm: dict[str, Entity] = {}
+        resolved_by_norm: dict[str, list[Entity]] = {}
         resolved_by_id: dict[str, Entity] = {eid: ent for eid, ent in referenced_kb_entities.items() if dbm.get_entity(atomic_conn, eid, kb_id=int(kb_id)) is not None}
         entities_created = 0
         entities_linked = 0
@@ -1567,7 +1754,8 @@ def submit_client_extraction(
             eff_type, _ = classify_entity_type(ee.type)
             clean_name = ee.name.strip()
             clean_aliases = [a.strip() for a in ee.aliases if a.strip()]
-            clean_obs = [o.strip() for o in ee.observations if o.strip()]
+            clean_obs = list(dict.fromkeys([*(o.strip() for o in ee.observations if o.strip()), *(om.text.strip() for om in (ee.observation_metadata or []) if om.text.strip())]))
+            clean_based_on = sorted({b.strip() for b in ee.based_on if b.strip() and authority_ids([b.strip()])})[:AUTHORITY_IDS_MAX]
             provisional = bool(ee.proposed_type and ee.proposed_type.strip())
 
             pre_primary, pre_target = precomputed_vectors.get(idx, (None, None))
@@ -1582,6 +1770,8 @@ def submit_client_extraction(
                     clean_obs=clean_obs,
                     doc_id=doc_id,
                     provisional=provisional,
+                    clean_based_on=clean_based_on,
+                    worldview=kb_wv,
                 )
                 dbm.upsert_entity(atomic_conn, updated_ent, kb_id=int(kb_id))
                 sync_entity_space_embeddings(
@@ -1622,6 +1812,8 @@ def submit_client_extraction(
                     provider=embed_provider,
                     target_vec=pre_target,
                     fail_on_target_error=True,
+                    props={"based_on": clean_based_on} if clean_based_on else None,
+                    worldview=kb_wv,
                 )
                 ent = res.entity
                 if res.created:
@@ -1631,30 +1823,97 @@ def submit_client_extraction(
                 if res.decision is not None:
                     res_decisions.append(res.decision)
 
-            resolved_by_norm[normalize_name(clean_name)] = ent
-            resolved_by_norm[normalize_name(ent.name)] = ent
+            for norm_key_ent in dict.fromkeys([normalize_name(clean_name), normalize_name(ent.name)]):
+                if norm_key_ent:
+                    bucket = resolved_by_norm.setdefault(norm_key_ent, [])
+                    if all(item.id != ent.id for item in bucket):
+                        bucket.append(ent)
             resolved_by_id[ent.id] = ent
+
+            obs_entries: list[tuple[str, str | None, str | None, list[ClientSourceSpan] | None]] = []
+            meta_obs_texts: set[str] = set()
+            for om in ee.observation_metadata or []:
+                om_text = om.text.strip()
+                if not om_text:
+                    continue
+                meta_obs_texts.add(om_text)
+                try:
+                    om_vf, om_vt = validate_temporal_interval(om.valid_from, om.valid_to)
+                except TemporalValidationError as exc:
+                    raise ClientExtractionError(422, exc.code, str(exc)) from exc
+                obs_entries.append((om_text, om_vf, om_vt, om.evidence or ee.evidence))
+            for obs_text in clean_obs:
+                if obs_text not in meta_obs_texts:
+                    obs_entries.append((obs_text, None, None, ee.evidence))
+
+            for obs_text, om_vf, om_vt, obs_spans in obs_entries:
+                obs_prop = dbm.upsert_proposition(atomic_conn, kb_id=int(kb_id), subject_entity_id=ent.id, predicate="observation", object_entity_id=None, literal_text=obs_text, origin="asserted", provisional=provisional, confidence=1.0, valid_from=om_vf, valid_to=om_vt, recorded_at=commit_ts, commit=False)
+                if obs_spans:
+                    for sp in obs_spans:
+                        dbm.add_proposition_evidence(atomic_conn, proposition_id=str(obs_prop["id"]), kb_id=int(kb_id), document_id=doc_id, extraction_id=ext_id, quote=sp.quote, span_start=sp.start, span_end=sp.end, recorded_at=commit_ts, commit=False)
+                else:
+                    dbm.add_proposition_evidence(atomic_conn, proposition_id=str(obs_prop["id"]), kb_id=int(kb_id), document_id=doc_id, extraction_id=ext_id, recorded_at=commit_ts, commit=False)
 
             if provisional:
                 dbm.log_proposal(atomic_conn, "entity_type", str(ee.proposed_type).strip(), clean_name, document_id=doc_id, kb_id=int(kb_id))
                 proposals_logged += 1
 
+        def _pick_commit_endpoint(name_val: str, id_val: str | None, allowed_types: frozenset[str] | None) -> Entity | None:
+            if id_val:
+                rid = id_val.strip()
+                return resolved_by_id.get(rid) or dbm.get_entity(atomic_conn, rid, kb_id=int(kb_id))
+            nkey = normalize_name(name_val)
+            cands: list[Entity] = list(resolved_by_norm.get(nkey, []))
+            for kb_cand in dbm.find_entities_by_name_or_alias(atomic_conn, nkey, kb_id=int(kb_id)):
+                if all(existing.id != kb_cand.id for existing in cands):
+                    cands.append(kb_cand)
+            if not cands:
+                return None
+            if len(cands) > 1 and allowed_types is not None:
+                typed = [c for c in cands if (c_canon := tbox.canonical_class_name(c.type)) is not None and any(tbox.is_subclass_of(c_canon, allowed) for allowed in allowed_types)]
+                if typed:
+                    return typed[0]
+            return cands[0]
+
         relations_added = 0
         for rel in validated.relations:
-            src_ent = resolved_by_id.get(rel.source_id.strip()) if rel.source_id else resolved_by_norm.get(normalize_name(rel.source))
-            if src_ent is None:
-                matches = dbm.find_entities_by_name_or_alias(atomic_conn, normalize_name(rel.source), kb_id=int(kb_id))
-                src_ent = matches[0] if matches else None
-            tgt_ent = resolved_by_id.get(rel.target_id.strip()) if rel.target_id else resolved_by_norm.get(normalize_name(rel.target))
-            if tgt_ent is None:
-                matches = dbm.find_entities_by_name_or_alias(atomic_conn, normalize_name(rel.target), kb_id=int(kb_id))
-                tgt_ent = matches[0] if matches else None
+            norm_rtype, _ = classify_relation_type(rel.type)
+            rdef = tbox.get_relation(norm_rtype)
+            src_ent = _pick_commit_endpoint(rel.source, rel.source_id, rdef.domain_types if rdef is not None else None)
+            tgt_ent = _pick_commit_endpoint(rel.target, rel.target_id, rdef.range_types if rdef is not None else None)
             if src_ent is None or tgt_ent is None:
                 raise ClientExtractionError(422, "dangling_relation_endpoint", f"Unable to resolve relation endpoints for {rel.source!r} -> {rel.target!r}.")
-            norm_rtype, _ = classify_relation_type(rel.type)
+
+            eff_vf = rel.valid_from if rel.valid_from is not None else rel.valid_at
+            eff_vt = rel.valid_to if rel.valid_to is not None else rel.invalid_at
+            rel_prov = bool(rel.proposed_type and rel.proposed_type.strip())
+            try:
+                ev = tbox_inference.validate_edge_for_commit(
+                    atomic_conn,
+                    kb_id=int(kb_id),
+                    source_id=src_ent.id,
+                    target_id=tgt_ent.id,
+                    rel_type=norm_rtype,
+                    source_type=src_ent.type,
+                    target_type=tgt_ent.type,
+                    provisional=rel_prov,
+                    valid_from=eff_vf,
+                    valid_to=eff_vt,
+                    check_cycle=True,
+                )
+            except TemporalValidationError as exc:
+                raise ClientExtractionError(422, exc.code, str(exc)) from exc
+            except tbox_inference.TBoxValidationError as exc:
+                raise ClientExtractionError(exc.status_code, exc.code, str(exc)) from exc
+
             props: dict[str, Any] = {}
-            if rel.fact and rel.fact.strip():
-                props["fact"] = rel.fact.strip()
+            lit_fact = rel.fact.strip() if rel.fact and rel.fact.strip() else None
+            if lit_fact:
+                props["fact"] = lit_fact
+            if ev.valid_from is not None:
+                props["valid_from"] = ev.valid_from
+            if ev.valid_to is not None:
+                props["valid_to"] = ev.valid_to
             if rel.valid_at:
                 props["valid_at"] = rel.valid_at
             if rel.invalid_at:
@@ -1664,18 +1923,37 @@ def submit_client_extraction(
                 dbm.log_proposal(atomic_conn, "relation_type", rel.proposed_type.strip(), f"{src_ent.name} -> {tgt_ent.name}", document_id=doc_id, kb_id=int(kb_id))
                 proposals_logged += 1
 
+            evidence_dicts = [{"document_id": doc_id, "extraction_id": ext_id, "quote": sp.quote, "span_start": sp.start, "span_end": sp.end} for sp in (rel.evidence or [])]
             rel_obj = Relation(
                 id=new_id("r"),
-                type=norm_rtype,
+                type=ev.canonical_type,
                 source_id=src_ent.id,
                 target_id=tgt_ent.id,
                 props=props,
                 sources=[doc_id],
                 confidence=float(rel.confidence),
-                provisional=bool(rel.proposed_type and rel.proposed_type.strip()),
+                provisional=ev.provisional,
+                created_at=commit_ts,
             )
-            if dbm.upsert_relation(atomic_conn, rel_obj, kb_id=int(kb_id)):
+            if dbm.upsert_relation(atomic_conn, rel_obj, kb_id=int(kb_id), origin="asserted", valid_from=ev.valid_from, valid_to=ev.valid_to, literal_text=lit_fact, extraction_id=ext_id, evidence=evidence_dicts or None, commit=False):
                 relations_added += 1
+
+            tbox_inference.materialize_symmetry_for_edge(
+                atomic_conn,
+                kb_id=int(kb_id),
+                source_id=src_ent.id,
+                target_id=tgt_ent.id,
+                rel_type=ev.canonical_type,
+                confidence=float(rel.confidence),
+                provisional=ev.provisional,
+                valid_from=ev.valid_from,
+                valid_to=ev.valid_to,
+                sources=[doc_id],
+                commit=False,
+            )
+
+        if validated.relations or validated.entities:
+            tbox_inference.detect_and_tag_contradictions(atomic_conn, kb_id=int(kb_id), dry_run=False, commit=False)
 
         provenance = {
             "extraction_origin": "agent_client",
@@ -1689,30 +1967,6 @@ def submit_client_extraction(
             "expected_content_hash": expected_content_hash,
             "committed_at": commit_ts,
         }
-        raw_response = {
-            "summary": cleaned_summary,
-            "key_claims": clean_claims,
-            "entities": [ee.model_dump() for ee in validated.entities],
-            "relations": [rr.model_dump() for rr in validated.relations],
-            "extraction_origin": "agent_client",
-            "client_id": claimed_by,
-            "oauth_client_id": resolved_oauth_client,
-            "model": cleaned_model,
-            "schema_version": validated.schema_version,
-            "prompt_version": PROMPT_VERSION,
-            "prompt_template": PRIMARY_RENDITION_TEMPLATE,
-            "template_version": rendition_template(PRIMARY_RENDITION_TEMPLATE).version,
-            "expected_content_hash": expected_content_hash,
-        }
-        dbm.log_extraction(
-            atomic_conn,
-            document_id=doc_id,
-            provider="agent_client",
-            model=recorded_model,
-            prompt_version=PROMPT_VERSION,
-            raw_response=json.dumps(raw_response, ensure_ascii=False),
-            kb_id=int(kb_id),
-        )
 
         meta_patch: dict[str, Any] = {"extraction_origin": "agent_client", "client_extraction": provenance}
         if rendition_bodies:
@@ -1750,16 +2004,21 @@ def submit_client_extraction(
 
     # Non-fatal contribution and theme hooks run on an independent connection after atomic commit so they can never roll back or abort committed extraction writes.
     settings_for_hooks = kb_settings or root_settings
-    if settings_for_hooks is not None:
-        hook_conn = dbm.connect_existing(db_path)
-        try:
+    hook_conn = dbm.connect_existing(db_path)
+    try:
+        if settings_for_hooks is not None:
             _start_contribution_revisions(hook_conn, settings_for_hooks, kb_id=int(kb_id), document_id=doc_id)
             _match_document_theme(hook_conn, kb_id=int(kb_id), document_id=doc_id)
             _auto_contribute_document(hook_conn, settings_for_hooks, kb_id=int(kb_id), document_id=doc_id)
-        except Exception as exc:  # noqa: BLE001
-            logger.warning("post-commit contribution/theme hook warning for %s: %s", doc_id, exc)
-        finally:
-            hook_conn.close()
+        else:
+            row_kb = hook_conn.execute("SELECT is_personal FROM knowledge_bases WHERE id=?", (int(kb_id),)).fetchone()
+            if row_kb is not None and int(row_kb[0] or 0) == 1:
+                worldview_mod.recompute_personal_worldview(hook_conn, int(kb_id))
+                hook_conn.commit()
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("post-commit contribution/theme hook warning for %s: %s", doc_id, exc)
+    finally:
+        hook_conn.close()
 
     # Detect of the alias correction (ALIAS_CORRECTION_DESIGN.md Section 7): after the commit, on its own connection; a failure only writes a warning.
     try:

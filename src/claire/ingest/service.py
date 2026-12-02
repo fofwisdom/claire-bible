@@ -26,9 +26,10 @@ from ..accounts.provider_policy import (
     settings_for_context,
     validate_ingest_effort,
 )
+from ..collaboration import worldview as worldview_mod
 from ..core.config import Settings
 from ..ontology.base import Document
-from ..extract.provider import UnavailableProvider, get_provider
+from ..extract.provider import UnavailableProvider, _accepts_kwarg, get_provider
 from ..core.secret_scrub import scrub_exception, scrub_text
 from ..store import auth_db as _auth_db
 from ..retrieval.query import SearchMode
@@ -1447,7 +1448,13 @@ class IngestService:
                     if not summary or not summary.strip():
                         if doc and self.provider and getattr(self.provider, "name", "") not in ("fallback", "mock"):
                             try:
-                                ext_res = self.provider.extract(doc)
+                                if _accepts_kwarg(self.provider.extract, "worldview"):
+                                    doc_wv = worldview_mod.document_worldview(conn, self.kb_id, did)
+                                    prompt_wv = "fictional" if doc_wv in ("fictional", "mixed") else "real"
+                                    ext_fn: Any = self.provider.extract
+                                    ext_res = ext_fn(doc, worldview=prompt_wv)
+                                else:
+                                    ext_res = self.provider.extract(doc)
                                 summary = clean_plain_summary(ext_res.summary)
                             except Exception:
                                 summary = ""
@@ -1954,10 +1961,14 @@ class IngestService:
                                         # 요약만 단독 재추출 (엔티티/관계 보존)
                                         sum_started = time.perf_counter()
                                         try:
-                                            if effort is not None:
-                                                extract_res = self.provider.extract(doc, None, effort=effort)
-                                            else:
-                                                extract_res = self.provider.extract(doc, None)
+                                            ext_kwargs: dict[str, Any] = {}
+                                            if effort is not None and _accepts_kwarg(self.provider.extract, "effort"):
+                                                ext_kwargs["effort"] = effort
+                                            if _accepts_kwarg(self.provider.extract, "worldview"):
+                                                doc_wv = worldview_mod.document_worldview(conn, self.kb_id, did)
+                                                ext_kwargs["worldview"] = "fictional" if doc_wv in ("fictional", "mixed") else "real"
+                                            ext_fn_regen: Any = self.provider.extract
+                                            extract_res = ext_fn_regen(doc, None, **ext_kwargs)
                                         except TypeError:
                                             try:
                                                 extract_res = self.provider.extract(doc, None)

@@ -849,7 +849,7 @@ def _check_ns_documents(probes: _Probes | None) -> FederationReadinessItem:
     def fail_vocab(problem: str) -> FederationReadinessItem:
         return FederationReadinessItem(id="GF17", name=name, group="knowledge", level="warning", applies=True, passed=False, code="ns_vocabulary_failed", detail=f"GET /ns through the public origin: {problem}.", values={"problem": problem})
 
-    for path, expected_doc in (("/ns/v1", vocabulary.context_document()), ("/ns/v2", vocabulary.context_document_v2())):
+    for path, expected_doc in (("/ns/v1", vocabulary.context_document()), ("/ns/v2", vocabulary.context_document_v2()), ("/ns/v3", vocabulary.context_document_v3())):
         ctx_resp, answer = probes.send("GET", path, headers={"Accept": "application/ld+json, application/json"})
         if ctx_resp is None or answer.party != "claire":
             return _failed_item("GF17", name, "knowledge", "warning", path, answer, expected="claire", source="Claire")

@@ -3,7 +3,7 @@
 - **Document Identifier**: `DESIGN-API-V1-REFERENCE-20261124`
 - **Status**: Implemented (owner, 2026-11-24). Units `API-1` to `API-5` are implemented on top of [`LEGACY_ENV_AND_MANUAL_TOKEN_RETIREMENT_DESIGN.md`](LEGACY_ENV_AND_MANUAL_TOKEN_RETIREMENT_DESIGN.md); see [`API_AND_MCP_GUIDE.md`](../implementation/API_AND_MCP_GUIDE.md), [`API_HTTP_CONTRACT.md`](../implementation/API_HTTP_CONTRACT.md), and [`openapi.yaml`](../implementation/openapi.yaml) for current runtime behavior.
 - **Date**: 2026-11-24
-- **Related**: [`LEGACY_ENV_AND_MANUAL_TOKEN_RETIREMENT_DESIGN.md`](LEGACY_ENV_AND_MANUAL_TOKEN_RETIREMENT_DESIGN.md), [`PERMALINK_UNIFICATION_DESIGN.md`](PERMALINK_UNIFICATION_DESIGN.md), [`MCP_SUPPORT.md`](MCP_SUPPORT.md), [`AGENT_DRIVEN_EXTRACTION_AND_EMBEDDING_DESIGN.md`](AGENT_DRIVEN_EXTRACTION_AND_EMBEDDING_DESIGN.md), [`API_AND_MCP_GUIDE.md`](../implementation/API_AND_MCP_GUIDE.md), [`API_HTTP_CONTRACT.md`](../implementation/API_HTTP_CONTRACT.md), [`PRINCIPLES.md`](../PRINCIPLES.md)
+- **Related**: [`LEGACY_ENV_AND_MANUAL_TOKEN_RETIREMENT_DESIGN.md`](LEGACY_ENV_AND_MANUAL_TOKEN_RETIREMENT_DESIGN.md), [`PERMALINK_UNIFICATION_DESIGN.md`](PERMALINK_UNIFICATION_DESIGN.md), [`MCP_SUPPORT.md`](MCP_SUPPORT.md), [`AGENT_DRIVEN_EXTRACTION_AND_EMBEDDING_DESIGN.md`](AGENT_DRIVEN_EXTRACTION_AND_EMBEDDING_DESIGN.md), [`WORLDVIEW_ISOLATION_AND_CONTAMINATION_CONTROL_DESIGN.md`](WORLDVIEW_ISOLATION_AND_CONTAMINATION_CONTROL_DESIGN.md), [`DECLARATIVE_TBOX_AND_RULE_INFERENCE_DESIGN.md`](DECLARATIVE_TBOX_AND_RULE_INFERENCE_DESIGN.md), [`API_AND_MCP_GUIDE.md`](../implementation/API_AND_MCP_GUIDE.md), [`API_HTTP_CONTRACT.md`](../implementation/API_HTTP_CONTRACT.md), [`PRINCIPLES.md`](../PRINCIPLES.md)
 
 ## 1. Problem and Owner Decisions (2026-11-24)
 
@@ -67,7 +67,7 @@ Audit of the repository at the base commit shows these verified measurements:
 | `Knowledge Bases` | `GET /api/v1/kbs` | `read` | Replaces `GET /kb` JSON response with keyset pagination (`?joined=`, `?knowledge_type=`). |
 | `Knowledge Bases` | `POST /api/v1/kbs` | `owner` | Replaces `POST /kb` (`label`, `knowledge_type` required, optional `seed_entities`). |
 | `Knowledge Bases` | `GET /api/v1/kbs/{kb}` | `read` | Combines KB metadata and counts (absorbs `GET /stats`). |
-| `Knowledge Bases` | `PATCH /api/v1/kbs/{kb}` | `owner` (`settings`) | Replaces `PATCH /kb/{number}/` and personal `PATCH /@{u}/`. |
+| `Knowledge Bases` | `PATCH /api/v1/kbs/{kb}` | `owner` (`settings`) | Replaces `PATCH /kb/{number}/` and personal `PATCH /@{u}/`. *(Phase 1: allows `real -> fictional`; blocks `fictional -> real` with `403 worldview_firewall_blocked` or `409 worldview_override_required` unless admin step-up + `reason` + `worldview_override=true` passes.)* |
 | `Knowledge Bases` | `DELETE /api/v1/kbs/{kb}` | `admin` (step-up) | Replaces `DELETE /kb/{number}/`; dry-run by default (`?apply=true` required to execute, `PRINCIPLES.md` D3). |
 | `Knowledge Bases` | `GET /api/v1/themes` | `read` | Replaces `GET /themes` JSON collection. |
 | `Documents & Ingest` | `GET /api/v1/kbs/{kb}/documents` | `read` | Replaces `GET /documents` with `{cursor}`, `limit`, `q`, `pinned`, `hidden`, `detail` (no `?theme=`). |
@@ -79,12 +79,12 @@ Audit of the repository at the base commit shows these verified measurements:
 | `Documents & Ingest` | `POST /api/v1/kbs/personal/ingest` | `write` (`CT4`) | Replaces `POST /ingest`; `extraction_mode` required (`AED4-rev`). |
 | `Documents & Ingest` | `POST /api/v1/kbs/personal/ingest/stream` | `write` (`CT4`) | Replaces `POST /ingest-stream` (NDJSON progress stream). |
 | `Graph & Search` | `POST /api/v1/kbs/{kb}/search` | `read` | Replaces `POST /search` (hybrid/FTS; anonymous FTS-only capped at 20). |
-| `Graph & Search` | `GET /api/v1/kbs/{kb}/graph` | `read` | Replaces `GET /graph`; returns `entities[]` and `relations[]` using canonical terminology. |
-| `Graph & Search` | `GET /api/v1/kbs/{kb}/entities/{entity_id}` | `read` | Replaces `GET /node?id=` (`?docs=brief` supported). |
-| `Graph & Search` | `GET /api/v1/kbs/{kb}/entities/{entity_id}/neighbors` | `read` | 1-hop neighborhood slice (`exclude_ids`, `limit`). |
-| `Graph & Search` | `GET /api/v1/kbs/{kb}/graph/path` | `read` | Shortest undirected BFS path (`from_entity_id`, `to_entity_id`, `max_hops`). |
+| `Graph & Search` | `GET /api/v1/kbs/{kb}/graph` | `read` | Replaces `GET /graph`; returns `entities[]` and `relations[]` using canonical terminology. *(Phase 2: adds optional `origin`, `rule_id`, `inferred`, `valid_from`, `valid_to`, and `contradiction_group_id` on `GraphRelationItem`.)* |
+| `Graph & Search` | `GET /api/v1/kbs/{kb}/entities/{entity_id}` | `read` | Replaces `GET /node?id=` (`?docs=brief` supported). *(Phase 2: adds sealed `propositions[]`, `EntityRelationSummary` temporal/inference fields, and `proposition_evidence`.)* |
+| `Graph & Search` | `GET /api/v1/kbs/{kb}/entities/{entity_id}/neighbors` | `read` | 1-hop neighborhood slice (`exclude_ids`, `limit`). *(Phase 2: optional `include_inferred`, `directed`, and `as_of` filters.)* |
+| `Graph & Search` | `GET /api/v1/kbs/{kb}/graph/path` | `read` | Shortest undirected BFS path (`from_entity_id`, `to_entity_id`, `max_hops`). *(Phase 2: optional `directed`, `include_inferred`, and `as_of` filters.)* |
 | `Shared KB Collaboration` | `GET /api/v1/kbs/{kb}/contributions` | `read` | Replaces `GET /kb/{number}/contributions`. |
-| `Shared KB Collaboration` | `POST /api/v1/kbs/{kb}/contributions` | `write` (`contribute_direct`) | Replaces `POST /kb/{number}/contributions`. |
+| `Shared KB Collaboration` | `POST /api/v1/kbs/{kb}/contributions` | `write` (`contribute_direct`) | Replaces `POST /kb/{number}/contributions`. *(Phase 1: blocks `fictional -> real` contributions with `403 worldview_firewall_blocked`.)* |
 | `Shared KB Collaboration` | `PATCH /api/v1/kbs/{kb}/contributions/{number}` | `owner` (`review`) | Replaces `PATCH /kb/{number}/contributions/{contribution}`. |
 | `Shared KB Collaboration` | `DELETE /api/v1/kbs/{kb}/contributions/{number}` | `write` | Replaces `DELETE /kb/{number}/contributions/{contribution}`. |
 | `Shared KB Collaboration` | `POST /api/v1/kbs/{kb}/contributions/{number}/retry` | `write` | Replaces `POST /kb/{number}/contributions/{contribution}/retry`. |
@@ -93,13 +93,13 @@ Audit of the repository at the base commit shows these verified measurements:
 | `Shared KB Collaboration` | `POST /api/v1/kbs/{kb}/members` | `owner` | Replaces `POST /kb/{number}/membership`. |
 | `Shared KB Collaboration` | `DELETE /api/v1/kbs/{kb}/members` | `owner` | Replaces `DELETE /kb/{number}/membership`. |
 | `Shared KB Collaboration` | `PATCH /api/v1/kbs/{kb}/members/{account}` | `owner` (`people`) | Replaces `PATCH /kb/{number}/members/{account}`. |
-| `Client Extraction` | `GET /api/v1/extraction/spec` | `public` | Replaces `GET /api/client-extraction/spec`. |
+| `Client Extraction` | `GET /api/v1/extraction/spec` | `read` | Replaces `GET /api/client-extraction/spec`. *(Phase 1: the optional `kb` or `worldview` parameter selects worldview-scoped prompts and sets `ontology.worldview`. Phase 2: returns declarative TBox hierarchies and axioms in sealed `ExtractionSpecResponse.ontology`.)* |
 | `Client Extraction` | `POST /api/v1/extraction/stage` | `write` (`CT4`) | Replaces `POST /api/client-extraction/stage`. |
 | `Client Extraction` | `GET /api/v1/extraction/sources` | `write` (`CT4`) | Replaces `GET /api/client-extraction/sources`. |
 | `Client Extraction` | `GET /api/v1/extraction/sources/{document_id}` | `write` (`CT4`) | Replaces `GET /api/client-extraction/sources/{document_id}`. |
 | `Client Extraction` | `POST /api/v1/extraction/sources/{document_id}/claim` | `write` (`CT4`) | Replaces `POST /api/client-extraction/sources/{document_id}/claim`. |
 | `Client Extraction` | `POST /api/v1/extraction/sources/{document_id}/renew` | `write` (`CT4`) | Replaces `POST /api/client-extraction/sources/{document_id}/renew`. |
-| `Client Extraction` | `POST /api/v1/extraction/sources/{document_id}/submit` | `write` (`CT4`) | Replaces `POST /api/client-extraction/sources/{document_id}/submit`. |
+| `Client Extraction` | `POST /api/v1/extraction/sources/{document_id}/submit` | `write` (`CT4`) | Replaces `POST /api/client-extraction/sources/{document_id}/submit`. *(Phase 1: enforces `based_on` vs `same_as` under `ConfigDict(extra="forbid", strict=True)`. Phase 2: validates TBox domain/range, acyclicity, temporal bounds, and proposition evidence.)* |
 | `Federation & Feeds` | `GET /api/v1/federation/status` | `owner` | Replaces `GET /api/federation/status`. |
 | `Federation & Feeds` | `POST /api/v1/federation/publish` | `write` | Replaces `POST /api/federation/publish`. |
 | `Federation & Feeds` | `POST /api/v1/federation/retract` | `write` | Replaces `POST /api/federation/retract`. |

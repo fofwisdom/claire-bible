@@ -136,7 +136,7 @@ REFUSED_ALIASES_KEY = "refused_aliases"
 class Provenance:
     """What each document of one knowledge base gave to each entity: ``given(document_id)`` is ``{entity ID: (observations, aliases)}``, or None when the document has no resolution log or no extraction.
 
-    The resolution log of the document tells the entity of each extracted entity (a ``MERGE`` or a ``CREATE_NEW`` decision). The latest extraction of the document tells what that entity got: the observations, and the aliases with the name. The log entry names the extracted entity with ``rollback_payload["extracted"]``; else with ``ResolutionDecision.entity`` (the extracted entity of that name, or else the first one with that alias).
+    The resolution log of the document tells the entity of each extracted entity (a ``MERGE`` or a ``CREATE_NEW`` decision). Observations are read first from ``propositions`` + ``proposition_evidence`` and fall back to the latest extraction ``raw_response`` only for legacy unmigrated rows. The latest extraction of the document tells the aliases with the name. The log entry names the extracted entity with ``rollback_payload["extracted"]``; else with ``ResolutionDecision.entity`` (the extracted entity of that name, or else the first one with that alias).
     An entity of a decision whose extracted entity is not in the extraction is not in the result: what the document gave to it is not known. The result of each document is kept for the life of the object.
     """
 
@@ -147,6 +147,8 @@ class Provenance:
         # The extracted entity of each entity, and the aliases that the admission check refused, for each document (read with ``given``).
         self._extracted: dict[str, dict[str, dict[str, Any]]] = {}
         self._refused: dict[str, dict[str, set[str]]] = {}
+        self._relations: dict[tuple[str, bool], list[dict[str, Any]] | None] = {}
+        self._observations: dict[str, dict[str, list[dict[str, Any]]] | None] = {}
 
     def given(self, document_id: str) -> dict[str, tuple[set[str], set[str]]] | None:
         if document_id not in self._given:
@@ -162,6 +164,23 @@ class Provenance:
         """``{entity ID: the aliases that the admission check refused}`` of the document, for each entity in ``given``."""
         self.given(document_id)
         return self._refused.get(document_id, {})
+
+    def relations(self, document_id: str, *, include_inferred: bool = False) -> list[dict[str, Any]] | None:
+        """Return relation provenance records for a document, reading propositions + proposition_evidence first with legacy extractions fallback."""
+        key = (document_id, bool(include_inferred))
+        if key not in self._relations:
+            self._relations[key] = self._read_relations(document_id, include_inferred=bool(include_inferred))
+        return self._relations[key]
+
+    def observations(self, document_id: str) -> dict[str, list[dict[str, Any]]] | None:
+        """Return detailed per-entity observation provenance records for a document, reading propositions + proposition_evidence first with legacy fallback."""
+        if document_id not in self._observations:
+            self._observations[document_id] = self._read_observations(document_id)
+        return self._observations[document_id]
+
+    def _has_proposition_tables(self) -> bool:
+        rows = self.conn.execute("SELECT name FROM sqlite_master WHERE type='table' AND name IN ('propositions', 'proposition_evidence')").fetchall()
+        return len(rows) == 2
 
     def _read(self, document_id: str) -> dict[str, tuple[set[str], set[str]]] | None:
         import json
@@ -179,6 +198,20 @@ class Provenance:
         extracted = [e for e in (data.get("entities") if isinstance(data, dict) else None) or [] if isinstance(e, dict) and isinstance(e.get("name"), str)]
         if not decisions or not extracted:
             return None
+
+        obs_by_entity: dict[str, set[str]] = {}
+        has_obs_props = False
+        if self._has_proposition_tables():
+            obs_rows = self.conn.execute(
+                "SELECT DISTINCT p.subject_entity_id, p.literal_text FROM propositions p JOIN proposition_evidence pe ON pe.proposition_id = p.id "
+                "WHERE p.kb_id = ? AND pe.kb_id = ? AND pe.document_id = ? AND p.predicate = 'observation' AND p.origin = 'asserted' AND p.superseded_at IS NULL AND p.literal_text IS NOT NULL",
+                (self.kb_id, self.kb_id, document_id),
+            ).fetchall()
+            if obs_rows:
+                has_obs_props = True
+                for orow in obs_rows:
+                    obs_by_entity.setdefault(str(orow[0]), set()).add(str(orow[1]))
+
         result: dict[str, tuple[set[str], set[str]]] = {}
         extracted_of: dict[str, dict[str, Any]] = {}
         refused_of: dict[str, set[str]] = {}
@@ -193,7 +226,10 @@ class Provenance:
                 unknown.add(decision.target_entity_id)
                 continue
             observations, aliases = result.setdefault(decision.target_entity_id, (set(), set()))
-            observations.update(_strings(entity.get("observations")))
+            if has_obs_props:
+                observations.update(obs_by_entity.get(decision.target_entity_id, ()))
+            else:
+                observations.update(_strings(entity.get("observations")))
             # An alias that the admission check refused (``refused_aliases``, ALIAS_CORRECTION_DESIGN.md Section 15) was not given to the entity. An excluded alias (``excluded_aliases``) stays: the document gave it, and only the exclusion kept it out.
             refused = {r.get("alias") for r in payload.get(REFUSED_ALIASES_KEY) or [] if isinstance(r, dict)}
             aliases.update(a for a in _strings(entity.get("aliases")) if a not in refused)
@@ -207,6 +243,165 @@ class Provenance:
         self._extracted[document_id] = extracted_of
         self._refused[document_id] = refused_of
         return result
+
+    def _read_relations(self, document_id: str, *, include_inferred: bool = False) -> list[dict[str, Any]] | None:
+        import json
+        from ..store.temporal import try_normalize_utc_instant
+
+        if self._has_proposition_tables():
+            origin_filter = "" if include_inferred else " AND p.origin != 'rule_inferred'"
+            rows = self.conn.execute(
+                f"""
+                SELECT p.id, p.subject_entity_id, p.predicate, p.object_entity_id, p.literal_text, p.origin, p.rule_id, p.provisional, p.confidence, p.valid_from, p.valid_to, p.recorded_at, p.contradiction_group_id,
+                       pe.extraction_id, pe.quote, pe.span_start, pe.span_end
+                FROM propositions p
+                JOIN proposition_evidence pe ON pe.proposition_id = p.id
+                WHERE p.kb_id = ? AND pe.kb_id = ? AND pe.document_id = ?
+                  AND p.object_entity_id IS NOT NULL AND p.predicate != 'observation' AND p.superseded_at IS NULL{origin_filter}
+                ORDER BY p.recorded_at ASC, p.id ASC, pe.id ASC
+                """,
+                (self.kb_id, self.kb_id, document_id),
+            ).fetchall()
+            if rows:
+                grouped: dict[str, dict[str, Any]] = {}
+                ev_by_prop: dict[str, list[dict[str, Any]]] = {}
+                for r in rows:
+                    pid = str(r[0])
+                    if pid not in grouped:
+                        ev_list: list[dict[str, Any]] = []
+                        ev_by_prop[pid] = ev_list
+                        grouped[pid] = {
+                            "proposition_id": pid,
+                            "subject_entity_id": str(r[1]),
+                            "predicate": str(r[2]),
+                            "object_entity_id": str(r[3]),
+                            "literal_text": r[4],
+                            "origin": str(r[5]),
+                            "rule_id": r[6],
+                            "provisional": bool(r[7]),
+                            "confidence": float(r[8]),
+                            "valid_from": r[9],
+                            "valid_to": r[10],
+                            "recorded_at": float(r[11]),
+                            "contradiction_group_id": r[12],
+                            "evidence": ev_list,
+                        }
+                    ev_by_prop[pid].append({"document_id": document_id, "extraction_id": int(r[13]) if r[13] is not None else None, "quote": r[14], "span_start": int(r[15]) if r[15] is not None else None, "span_end": int(r[16]) if r[16] is not None else None})
+                return list(grouped.values())
+
+        extraction = self.conn.execute("SELECT raw_response FROM extractions WHERE document_id=? AND kb_id=? ORDER BY id DESC LIMIT 1", (document_id, self.kb_id)).fetchone()
+        if extraction is None:
+            return None
+        try:
+            data = json.loads(extraction[0] or "")
+        except (TypeError, ValueError):
+            return None
+        if not isinstance(data, dict) or not isinstance(data.get("relations"), list):
+            return None
+
+        name_to_id: dict[str, str] = {}
+        doc_row = self.conn.execute("SELECT meta FROM documents WHERE id=? AND kb_id=?", (document_id, self.kb_id)).fetchone()
+        if doc_row is not None and doc_row[0]:
+            try:
+                meta = json.loads(doc_row[0])
+            except (TypeError, ValueError):
+                meta = {}
+            for dec in get_resolution_log_from_meta(meta if isinstance(meta, dict) else None):
+                if dec.decision in ("MERGE", "CREATE_NEW") and dec.target_entity_id:
+                    payload = dec.rollback_payload if isinstance(dec.rollback_payload, dict) else {}
+                    ename = payload.get(EXTRACTED_NAME_KEY) or dec.entity
+                    if isinstance(ename, str) and ename:
+                        name_to_id.setdefault(ename, str(dec.target_entity_id))
+
+        out: list[dict[str, Any]] = []
+        for rel in data["relations"]:
+            if not isinstance(rel, dict):
+                continue
+            raw_vf = rel.get("valid_from") if rel.get("valid_from") is not None else rel.get("valid_at")
+            raw_vt = rel.get("valid_to") if rel.get("valid_to") is not None else rel.get("invalid_at")
+            vf = try_normalize_utc_instant(raw_vf) or (str(raw_vf) if isinstance(raw_vf, str) and raw_vf.strip() else None)
+            vt = try_normalize_utc_instant(raw_vt) or (str(raw_vt) if isinstance(raw_vt, str) and raw_vt.strip() else None)
+            src_name = rel.get("source")
+            tgt_name = rel.get("target")
+            out.append({
+                "proposition_id": None,
+                "subject_entity_id": rel.get("source_id") or (name_to_id.get(src_name) if isinstance(src_name, str) else None),
+                "predicate": str(rel.get("type") or ""),
+                "object_entity_id": rel.get("target_id") or (name_to_id.get(tgt_name) if isinstance(tgt_name, str) else None),
+                "source": src_name,
+                "target": tgt_name,
+                "literal_text": rel.get("fact"),
+                "origin": "asserted",
+                "rule_id": None,
+                "provisional": bool(rel.get("proposed_type")),
+                "confidence": float(rel.get("confidence", 0.9)) if rel.get("confidence") is not None else 0.9,
+                "valid_from": vf,
+                "valid_to": vt,
+                "contradiction_group_id": None,
+                "evidence": list(rel.get("evidence") or []) if isinstance(rel.get("evidence"), list) else [],
+            })
+        return out
+
+    def _read_observations(self, document_id: str) -> dict[str, list[dict[str, Any]]] | None:
+        if self._has_proposition_tables():
+            rows = self.conn.execute(
+                """
+                SELECT p.id, p.subject_entity_id, p.literal_text, p.origin, p.provisional, p.valid_from, p.valid_to, p.recorded_at,
+                       pe.extraction_id, pe.quote, pe.span_start, pe.span_end
+                FROM propositions p
+                JOIN proposition_evidence pe ON pe.proposition_id = p.id
+                WHERE p.kb_id = ? AND pe.kb_id = ? AND pe.document_id = ?
+                  AND p.predicate = 'observation' AND p.superseded_at IS NULL AND p.literal_text IS NOT NULL
+                ORDER BY p.recorded_at ASC, p.id ASC, pe.id ASC
+                """,
+                (self.kb_id, self.kb_id, document_id),
+            ).fetchall()
+            if rows:
+                by_ent: dict[str, dict[str, dict[str, Any]]] = {}
+                ev_by_pid: dict[str, list[dict[str, Any]]] = {}
+                for r in rows:
+                    pid = str(r[0])
+                    eid = str(r[1])
+                    ent_map = by_ent.setdefault(eid, {})
+                    if pid not in ent_map:
+                        ev_list: list[dict[str, Any]] = []
+                        ev_by_pid[pid] = ev_list
+                        ent_map[pid] = {
+                            "proposition_id": pid,
+                            "text": str(r[2]),
+                            "origin": str(r[3]),
+                            "provisional": bool(r[4]),
+                            "valid_from": r[5],
+                            "valid_to": r[6],
+                            "recorded_at": float(r[7]),
+                            "evidence": ev_list,
+                        }
+                    ev_by_pid[pid].append({"document_id": document_id, "extraction_id": int(r[8]) if r[8] is not None else None, "quote": r[9], "span_start": int(r[10]) if r[10] is not None else None, "span_end": int(r[11]) if r[11] is not None else None})
+                return {eid: list(ent_map.values()) for eid, ent_map in by_ent.items()}
+
+        given = self.given(document_id)
+        if given is None:
+            return None
+        from ..store.temporal import try_normalize_utc_instant
+
+        extracted_map = self._extracted.get(document_id, {})
+        out: dict[str, list[dict[str, Any]]] = {}
+        for eid, (obs_set, _) in given.items():
+            raw_ent = extracted_map.get(eid, {})
+            meta_by_text: dict[str, dict[str, Any]] = {}
+            for om in raw_ent.get("observation_metadata") or []:
+                if isinstance(om, dict) and isinstance(om.get("text"), str) and om["text"].strip():
+                    meta_by_text[om["text"].strip()] = om
+            items: list[dict[str, Any]] = []
+            for text in sorted(obs_set):
+                om = meta_by_text.get(text)
+                vf = try_normalize_utc_instant(om.get("valid_from")) if om else None
+                vt = try_normalize_utc_instant(om.get("valid_to")) if om else None
+                ev = list(om.get("evidence") or []) if om and isinstance(om.get("evidence"), list) else []
+                items.append({"proposition_id": None, "text": text, "origin": "asserted", "provisional": bool(raw_ent.get("proposed_type")), "valid_from": vf, "valid_to": vt, "evidence": ev})
+            if items:
+                out[eid] = items
+        return out
 
 
 def _strings(value: Any) -> list[str]:

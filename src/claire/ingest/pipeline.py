@@ -20,9 +20,12 @@ from pathlib import Path
 from typing import Any
 
 from ..accounts.provider_policy import ProviderPolicyError, context_of, split_gemini_model_and_effort
+from ..collaboration import worldview as worldview_mod
+from ..collaboration.worldview import Worldview
 from ..extract.provider import LineageCollector, Provider, RelationCandidate, _accepts_kwarg, emit_progress
 from ..extract.rendition_templates import ADDITIONAL_RENDITION_TEMPLATES, PRIMARY_RENDITION_TEMPLATE
 from ..extract.resolver import _call_provider_embed, resolve_or_create
+from ..ontology import tbox
 from ..ontology.base import Document, Entity, Relation
 from ..ontology.registry import (
     classify_entity_type,
@@ -31,7 +34,9 @@ from ..ontology.registry import (
 )
 from ..store import db as dbm
 from ..store import document_renditions as renditions_store
+from ..store import inference as tbox_inference
 from ..store.graph import GraphStore
+from ..store.temporal import TemporalValidationError
 from ..core.secret_scrub import scrub_exception, scrub_text
 from ..store.vectors import VectorStore, is_kb_active_space_eos, read_embed_pin, read_kb_embedding_spaces, resolve_embed_identity
 from .active import active_job, clear_active_ingest, clear_job_cancel_request, get_job_cancel_request, purge_active_matrix, set_active_ingest, update_active_ingest
@@ -1636,6 +1641,18 @@ def _extract_resolve_store_impl(
     if doc.meta.get("vlm_transcribed") and doc.meta.get("vlm_model"):
         lineage.record_stage(stage="vlm", requested_provider=str(doc.meta.get("vlm_provider") or "gemini"), requested_model=str(doc.meta.get("vlm_model") or ""), requested_effort="", final_provider=str(doc.meta.get("vlm_provider") or "gemini"), final_model=str(doc.meta.get("vlm_model") or ""), status="ok")
 
+    try:
+        kb_wv: Worldview = worldview_mod.effective_worldview(conn, int(tid))
+    except KeyError:
+        kb_wv = "real"
+    prompt_wv: Worldview = kb_wv
+    if getattr(doc, "id", None):
+        try:
+            doc_wv = worldview_mod.document_worldview(conn, int(tid), doc.id)
+            prompt_wv = "fictional" if doc_wv in ("fictional", "mixed") else "real"
+        except KeyError:
+            prompt_wv = kb_wv
+
     if on_progress:
         pname = getattr(provider, "name", "?")
         on_progress("LLM 초록 및 엔티티/관계 구조화 추출", f"provider={pname}, effort={eff}")
@@ -1644,10 +1661,13 @@ def _extract_resolve_store_impl(
 
     extract_started = time.perf_counter()
     try:
+        extract_kwargs: dict[str, Any] = {}
         if _accepts_kwarg(provider.extract, "effort"):
-            result = provider.extract(doc, None, effort=eff)  # type: ignore[arg-type]
-        else:
-            result = provider.extract(doc, None)  # type: ignore[arg-type]
+            extract_kwargs["effort"] = eff
+        if _accepts_kwarg(provider.extract, "worldview"):
+            extract_kwargs["worldview"] = prompt_wv
+        extract_fn: Any = provider.extract
+        result = extract_fn(doc, None, **extract_kwargs)
     except Exception as e:  # noqa: BLE001
         return False, error_text(e, prefix="extract failed: ")
     extract_ms = (time.perf_counter() - extract_started) * 1000.0
@@ -1701,6 +1721,7 @@ def _extract_resolve_store_impl(
         report.summary_rendered = True
 
     # [LLM tier] 모델 원본 출력 보관(후처리만 바꿔도 재호출 없이 재생).
+    ext_id: int | None = None
     if result.raw_response:
         dbm.log_extraction(
             conn, document_id=doc.id, provider=getattr(provider, "name", "?"),
@@ -1708,6 +1729,9 @@ def _extract_resolve_store_impl(
             raw_response=result.raw_response,
             kb_id=tid,
         )
+        ext_row = conn.execute("SELECT id FROM extractions WHERE document_id=? AND kb_id=? ORDER BY id DESC LIMIT 1", (doc.id, tid)).fetchone()
+        if ext_row is not None:
+            ext_id = int(ext_row[0])
 
     # 가독 렌더(detail) — 구조화 추출과 독립된 별도 LLM 호출. 그래프와 무관해
     # 실패해도 적재를 깨지 않는다(조용히 건너뜀). refresh/reextract 도 같은 경로라 갱신됨.
@@ -1769,8 +1793,13 @@ def _extract_resolve_store_impl(
             cand_name=cand.name, cand_type=cand.type,
             cand_aliases=cand.aliases, cand_observations=cand.observations,
         )
+        j_kwargs: dict[str, Any] = {}
+        if _accepts_kwarg(_judge_method, "document_id"):
+            j_kwargs["document_id"] = doc.id
+        if _accepts_kwarg(_judge_method, "worldview"):
+            j_kwargs["worldview"] = prompt_wv
         try:
-            return _judge_method(mc, document_id=doc.id)
+            return _judge_method(mc, **j_kwargs)
         except TypeError:
             return _judge_method(mc)
 
@@ -1790,6 +1819,7 @@ def _extract_resolve_store_impl(
     has_embed = bool(provider.has_embed_capability()) if hasattr(provider, "has_embed_capability") else True
 
     name_to_id: dict[str, str] = {}
+    name_to_entities: dict[str, list[Entity]] = {}
     touched_entities = []
     resolution_results = []
     total_entities = len(result.entities)
@@ -1852,10 +1882,18 @@ def _extract_resolve_store_impl(
             embed_model=eff_embed_model,
             embed_provider=eff_embed_provider,
             provider=provider if has_embed else None,
+            worldview=kb_wv,
         )
         ent, created = res.entity, res.created
         resolution_results.append(res)
         name_to_id[ee.name] = ent.id
+        ent_bucket = name_to_entities.setdefault(ee.name, [])
+        if all(existing_e.id != ent.id for existing_e in ent_bucket):
+            ent_bucket.append(ent)
+        obs_prov = bool(prov or (ee.proposed_type and str(ee.proposed_type).strip()))
+        for obs_text in dict.fromkeys(o.strip() for o in (ee.observations or []) if isinstance(o, str) and o.strip()):
+            obs_prop = dbm.upsert_proposition(conn, kb_id=tid, subject_entity_id=ent.id, predicate="observation", object_entity_id=None, literal_text=obs_text, origin="asserted", provisional=obs_prov, confidence=1.0, commit=False)
+            dbm.add_proposition_evidence(conn, proposition_id=str(obs_prop["id"]), kb_id=tid, document_id=doc.id, extraction_id=ext_id, commit=False)
         touched_entities.append(ent)
         if created:
             report.entities_created += 1
@@ -1947,29 +1985,47 @@ def _extract_resolve_store_impl(
         on_progress("관계(Relation) 검증 및 적재", f"총 {len(result.relations)}개 관계")
     emit_progress(f"관계(Relation) 검증 및 적재 ({len(result.relations)}개)")
 
+    def _pick_pipeline_entity(raw_name: str, allowed_types: frozenset[str] | None) -> Entity | None:
+        cands = list(name_to_entities.get(raw_name, []))
+        if not cands and raw_name in name_to_id:
+            found = dbm.get_entity(conn, name_to_id[raw_name], kb_id=tid)
+            if found is not None:
+                cands = [found]
+        if not cands:
+            return None
+        if len(cands) > 1 and allowed_types is not None:
+            typed = [c for c in cands if (c_canon := tbox.canonical_class_name(c.type)) is not None and any(tbox.is_subclass_of(c_canon, allowed) for allowed in allowed_types)]
+            if typed:
+                return typed[0]
+        return cands[0]
+
     for er in result.relations:
-        src_id = name_to_id.get(er.source)
-        tgt_id = name_to_id.get(er.target)
-        if not src_id or not tgt_id or src_id == tgt_id:
-            report.relations_rejected += 1
-            continue
         rtype, _ = classify_relation_type(er.type)
-        if er.proposed_type:
-            dbm.log_proposal(conn, "relation_type", er.proposed_type,
-                             context=f"{er.source}->{er.target}", document_id=doc.id, kb_id=tid)
-            report.proposals += 1
-        src = dbm.get_entity(conn, src_id, kb_id=tid)
-        tgt = dbm.get_entity(conn, tgt_id, kb_id=tid)
-        vr = validate_relation(rtype, src.type if src else "", tgt.type if tgt else "")
-        if not vr.ok:
+        rdef = tbox.get_relation(rtype)
+        src = _pick_pipeline_entity(er.source, rdef.domain_types if rdef is not None else None)
+        tgt = _pick_pipeline_entity(er.target, rdef.range_types if rdef is not None else None)
+        if src is None or tgt is None or src.id == tgt.id:
             report.relations_rejected += 1
             continue
-        rel = Relation(type=rtype, source_id=src_id, target_id=tgt_id,
-                       sources=[doc.id], provisional=vr.provisional)
-        before = dbm.counts(conn, kb_id=tid)["relations"]
-        dbm.upsert_relation(conn, rel, kb_id=tid)
-        if dbm.counts(conn, kb_id=tid)["relations"] > before:
+        rel_prov = bool(getattr(er, "proposed_type", None) and str(getattr(er, "proposed_type")).strip())
+        raw_fact = getattr(er, "fact", None)
+        norm_fact = raw_fact.strip() if isinstance(raw_fact, str) and raw_fact.strip() else None
+        raw_vf = getattr(er, "valid_from", None) if getattr(er, "valid_from", None) is not None else getattr(er, "valid_at", None)
+        raw_vt = getattr(er, "valid_to", None) if getattr(er, "valid_to", None) is not None else getattr(er, "invalid_at", None)
+        try:
+            ev = tbox_inference.validate_edge_for_commit(conn, kb_id=tid, source_id=src.id, target_id=tgt.id, rel_type=rtype, source_type=src.type, target_type=tgt.type, provisional=rel_prov, valid_from=raw_vf, valid_to=raw_vt, check_cycle=True)
+        except (TemporalValidationError, tbox_inference.TBoxValidationError):
+            report.relations_rejected += 1
+            continue
+        if er.proposed_type:
+            dbm.log_proposal(conn, "relation_type", er.proposed_type, context=f"{er.source}->{er.target}", document_id=doc.id, kb_id=tid)
+            report.proposals += 1
+        rel = Relation(type=ev.canonical_type, source_id=src.id, target_id=tgt.id, sources=[doc.id], provisional=ev.provisional)
+        if dbm.upsert_relation(conn, rel, kb_id=tid, origin="asserted", valid_from=ev.valid_from, valid_to=ev.valid_to, literal_text=norm_fact, extraction_id=ext_id, commit=True):
             report.relations_added += 1
+        tbox_inference.materialize_symmetry_for_edge(conn, kb_id=tid, source_id=src.id, target_id=tgt.id, rel_type=ev.canonical_type, confidence=rel.confidence, provisional=ev.provisional, valid_from=ev.valid_from, valid_to=ev.valid_to, sources=[doc.id], commit=False)
+    if result.relations or result.entities:
+        tbox_inference.detect_and_tag_contradictions(conn, kb_id=tid, dry_run=False, commit=False)
 
     # Phase 2: 지식 그래프 전역 관계(Edge) 자동 형성 파이프라인
     # ResolutionResult.relational_candidates를 소비하여 횡단형 엣지 수립
@@ -2039,8 +2095,13 @@ def _extract_resolve_store_impl(
                 ctx_mgr = bind_fn(lineage) if (has_provider_lineage and callable(bind_fn)) else contextlib.nullcontext()
                 with ctx_mgr:
                     try:
+                        r_kwargs: dict[str, Any] = {}
+                        if _accepts_kwarg(judge_rel_method, "document_id"):
+                            r_kwargs["document_id"] = doc.id
+                        if _accepts_kwarg(judge_rel_method, "worldview"):
+                            r_kwargs["worldview"] = prompt_wv
                         try:
-                            judgement = judge_rel_method(rc, document_id=doc.id)
+                            judgement = judge_rel_method(rc, **r_kwargs)
                         except TypeError:
                             judgement = judge_rel_method(rc)
                     except Exception:  # noqa: BLE001
@@ -2078,6 +2139,8 @@ def _extract_resolve_store_impl(
                         rtype,
                         confidence=judgement.confidence,
                         sources=[doc.id],
+                        origin="cross_linked",
+                        materialize_symmetry=(judgement.direction != "bidirectional"),
                     )
                     if added_rel is not None:
                         report.relations_added += 1
@@ -2092,6 +2155,8 @@ def _extract_resolve_store_impl(
                                 rtype,
                                 confidence=judgement.confidence,
                                 sources=[doc.id],
+                                origin="cross_linked",
+                                materialize_symmetry=True,
                             )
 
     if not has_provider_lineage:
@@ -2182,11 +2247,14 @@ def _match_document_theme(conn: sqlite3.Connection, *, kb_id: int, document_id: 
     """The theme match of a document of a personal knowledge base, after its extraction (SHARED_KNOWLEDGE_BASES_AND_THEMES_DESIGN.md Section 8.5 rule 7). It makes no LLM call. A failure here never fails the ingest."""
     try:
         row = conn.execute("SELECT is_personal FROM knowledge_bases WHERE id=?", (int(kb_id),)).fetchone()
-        if row is None or not row[0] or conn.execute("SELECT 1 FROM themes WHERE state='active' LIMIT 1").fetchone() is None:
+        if row is None or not row[0]:
             return
-        from ..collaboration import theme_judgement
+        if conn.execute("SELECT 1 FROM themes WHERE state='active' LIMIT 1").fetchone() is not None:
+            from ..collaboration import theme_judgement
 
-        theme_judgement.match_document(conn, kb_id=kb_id, document_id=document_id)
+            theme_judgement.match_document(conn, kb_id=kb_id, document_id=document_id)
+        else:
+            worldview_mod.recompute_personal_worldview(conn, int(kb_id))
         conn.commit()
     except Exception as exc:  # noqa: BLE001
         import logging

@@ -25,7 +25,7 @@ from __future__ import annotations
 from typing import Any
 from urllib.parse import urlsplit
 
-from ...collaboration import contributions, reputation
+from ...collaboration import contributions, reputation, worldview
 from ...notifications import events as notification_events
 from ...store import kb_collab
 from ...core import ids
@@ -116,10 +116,20 @@ def update_document(ctx: journal.HandlerContext, entry: journal.JournalEntry, ac
     """A revision from the origin (design Section 10.2). Refusals: ``not_following``; the limits of one document (KS2); ``invalid_time`` (the time of the revision is more than one day after now); ``revision_too_soon`` (a copy got a revision less than ``remote_revision_min_seconds`` ago); ``revision_budget`` (the knowledge base actors of the registrable domain gave ``remote_domain_daily_revisions`` revisions in 24 hours); ``stale_revision`` (each copy has a newer time of the origin: an old ``Update`` that came late)."""
     _followed(ctx, entry)
     article = activity["object"]
+    source_kb = remote_kbs.get_by_iri(ctx.conn, entry.actor)
+    source_wv = source_kb.knowledge_type if source_kb is not None else article.get(vocabulary.KNOWLEDGE_TYPE)
+    if source_wv is not None:
+        try:
+            context_version = vocabulary._check_context(activity)
+            vocabulary._check_extraction(article[vocabulary.EXTRACTION_OF], f"object.{vocabulary.EXTRACTION_OF}", context_version=context_version, knowledge_type=str(source_wv))
+        except vocabulary.ContractError as exc:
+            raise journal.HandlerRefusal(exc.code, exc.path) from None
+    if source_kb is not None and source_kb.firewall_blocked:
+        raise journal.HandlerRefusal("worldview_firewall_blocked")
     refusal = contributions.remote_article_refusal(article) or contributions.remote_revision_refusal(ctx.conn, source_kb_iri=entry.actor, article=article, quota=access.quota_domain(entry.actor_domain), now=ctx.now)
     if refusal is not None:
         raise journal.HandlerRefusal(refusal)
-    _jobs, refusal = contributions.start_remote_revisions(ctx.conn, source_kb_iri=entry.actor, article=article, now=ctx.now)
+    _jobs, refusal = contributions.start_remote_revisions(ctx.conn, source_kb_iri=entry.actor, article=article, source_knowledge_type=source_wv, now=ctx.now)
     if refusal is not None:
         raise journal.HandlerRefusal(refusal)
 
@@ -162,8 +172,17 @@ def offer_contribution(ctx: journal.HandlerContext, entry: journal.JournalEntry,
     if offers.daily_offers_of_domain(ctx.conn, quota, now=ctx.now) >= limits["remote_domain_daily_offers"]:
         raise journal.HandlerRefusal("daily_limit")
     capability = activity.get(vocabulary.CAPABILITY)
-    kb = ctx.conn.execute("SELECT id, state FROM knowledge_bases WHERE number=?", (number,)).fetchone()
+    kb = ctx.conn.execute("SELECT id, state, knowledge_type, effective_knowledge_type FROM knowledge_bases WHERE number=?", (number,)).fetchone()
     kb_id = int(kb["id"])
+    target_wv = worldview.effective_worldview(ctx.conn, kb_id)
+    remote_kb = remote_kbs.get_by_iri(ctx.conn, actor)
+    source_wv = activity["object"].get(vocabulary.KNOWLEDGE_TYPE) or (remote_kb.knowledge_type if remote_kb is not None else None)
+    if source_wv is not None:
+        try:
+            context_version = vocabulary._check_context(activity)
+            vocabulary._check_extraction(article[vocabulary.EXTRACTION_OF], f"object.{vocabulary.DOCUMENT}.{vocabulary.EXTRACTION_OF}", context_version=context_version, knowledge_type=str(source_wv))
+        except vocabulary.ContractError as exc:
+            raise journal.HandlerRefusal(exc.code, exc.path) from None
 
     def _reject(reason_code: str, detail: str) -> None:
         offers.answer_refusal(ctx.conn, offer_iri=entry.activity_iri, actor_iri=actor, domain=entry.actor_domain, kb_number=number, capability_iri=capability, reason_code=reason_code, detail=detail, origin=ctx.origin, now=ctx.now)
@@ -173,6 +192,13 @@ def offer_contribution(ctx: journal.HandlerContext, entry: journal.JournalEntry,
         return _reject(vocabulary.AUTOMATIC_NOT_ACCEPTED, "kb_auto_contribution_off")
     if kb["state"] != "active":
         return _reject("other", "kb_archived")
+    if remote_kb is not None and remote_kb.firewall_blocked:
+        return _reject("wrong_knowledge_type", "worldview_firewall_blocked")
+    if source_wv is not None:
+        try:
+            worldview.check_worldview_firewall(str(source_wv), target_wv, operation="offer_contribution")
+        except worldview.WorldviewFirewallError as exc:
+            return _reject("wrong_knowledge_type", exc.code)
     grant_valid = capability is not None and grants.valid(ctx.conn, str(capability), kb_number=number, actor_iri=actor, now=ctx.now)
     settings = reputation.read_settings(ctx.conn)
     level, _rate, _count = reputation.compute_remote(ctx.conn, actor, now=ctx.now, settings=settings)
@@ -185,8 +211,10 @@ def offer_contribution(ctx: journal.HandlerContext, entry: journal.JournalEntry,
         if kb_collab.count_pending_among(ctx.conn, offers.pending_contributions_of_domain(ctx.conn, quota)) >= limits["remote_domain_pending_limit"]:
             return _reject(vocabulary.LIMIT_REACHED, "domain_pending_limit")
     try:
-        row = contributions.contribute_remote(ctx.conn, kb_id=kb_id, article=article, actor_iri=actor, approved=approved, automatic=automatic, now=ctx.now)
+        row = contributions.contribute_remote(ctx.conn, kb_id=kb_id, article=article, actor_iri=actor, approved=approved, automatic=automatic, source_knowledge_type=source_wv, now=ctx.now)
     except contributions.ContributionError as exc:
+        if exc.code == "worldview_firewall_blocked":
+            return _reject("wrong_knowledge_type", exc.code)
         if exc.code not in ("contribution_duplicate", "contribution_tombstoned"):
             raise
         return _reject("duplicate", exc.code)

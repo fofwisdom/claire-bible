@@ -35,6 +35,7 @@
    * [3.18 그래프 번들 (`export-graph`, `import-graph`)](#318-그래프-번들-export-graph-import-graph)
    * [3.19 플러그인 (`plugin`)](#319-플러그인-plugin)
    * [3.20 별칭 교정 (`alias-correction`)](#320-별칭-교정-alias-correction)
+   * [3.21 TBox 규칙 재조정 (`tbox-reconcile`)](#321-tbox-규칙-재조정-tbox-reconcile)
 4. [미구현(Unimplemented) / 부분 구현 옵션 및 상태 명세](#4-미구현unimplemented--부분-구현-옵션-및-상태-명세)
 5. [참고문헌](#5-참고문헌)
 
@@ -221,6 +222,7 @@ Git 저장소 최신 커밋을 가져와 이미지를 다시 빌드하고, 실�
 | :--- | :--- | :--- | :--- |
 | `audit` | `./cb-manuscript app audit [<target>] [--check {all,graph,residuals}] [--heal] [--json]` | `uv run claire audit [...]` | **[통합 감사]** 지식그래프 무결성, 오염 잔재, 툼스톤 위반 전수 점검. `--heal`은 끊긴 참조 정리 |
 | `doctor` | `./cb-manuscript app doctor [--heal \| --apply] [--yes] [--json]` | `uv run claire doctor [...]` | 지식그래프 무결성(고아 노드/엣지, FTS 불일치) 진단. `--heal`은 끊긴 참조 정리 (`audit --check graph`의 별칭) |
+| `tbox-reconcile` | `./cb-manuscript app tbox-reconcile [--kb <kb>] [--max-hops {2\|3}] [--json]` / `./cb-manuscript app --advanced tbox-reconcile --apply [--kb <kb>] [--max-hops {2\|3}] [--yes] [--json]` | `uv run claire tbox-reconcile [...]` | 선언적 TBox 대칭(`RULE_SYMMETRY`)·유한 추이(`RULE_TRANSITIVE`) 추론 및 모순 태깅(`RULE_CONTRADICTION`) 실행. 기본은 읽기 전용 dry-run이며 호스트 `--apply`는 `--advanced` 필요(§3.21) |
 | `preflight` | `./cb-manuscript app preflight` | `uv run claire preflight` | 파이썬 환경, 설정값, Gemini API Key, sqlite-vec 모듈, DB 연결 사전 점검. Notes (not start blockers): a `TZ` value other than `UTC` in the process environment or in the env file has no effect and can be removed; when `CLAIRE_LOG_DIR` is not set, the process writes no log file |
 | `health` | `./cb-manuscript app health` | `uv run claire health` | DB, 큐(Queue), Inbox 상태를 담은 건강 진단 JSON 출력. 누적 에러 시 `degraded: true` 반환 (주의: 호스트 컨테이너 생존 확인은 `./cb-manuscript health`) |
 | `liveness` | `./cb-manuscript app liveness` | `uv run claire liveness` | 모든 활성 DB의 읽기 전용 접근·현재 스키마 확인 (Degraded 시 비정상 종료 안 함) |
@@ -233,9 +235,9 @@ Git 저장소 최신 커밋을 가져와 이미지를 다시 빌드하고, 실�
 | `federation prune` | `./cb-manuscript app federation prune [--apply] [--json]` | `uv run claire federation prune [...]` | 연합 클라이언트의 보존 기간 실행과 미디어 캐시 정리. 먼저 계정 보존 기간(계정 값과 서버 값 중 작은 값)을 넘긴 타임라인 항목을 지운다(별표·적재된 항목, 남는 항목의 부모, 자기 노트는 남긴다). 그다음 관리자 설정 `media_evict_days`(기본 30일) 동안 접근이 없는 항목과 어떤 타임라인 항목도 쓰지 않는 항목을 미디어 저장소의 파일과 함께 지운다. `api` 프로세스가 하루에 한 번 같은 일을 한다. `--apply`가 없으면 개수만 센다([`FEDERATION.md`](FEDERATION.md) §21.4) |
 | `feeds poll` | `./cb-manuscript app feeds poll [--account <ID>] [--feed <ID>] [--force] [--limit <N>] [--json]` | `uv run claire feeds poll [...]` | 계정 피드(RSS·Atom·JSON Feed)를 지금 폴링한다. 기본은 `api` 프로세스의 스케줄러처럼 폴링 시각이 된 피드만(최대 `--limit`, 기본 100) 조건부 `GET`으로 읽는다. `--force`는 시각 전이거나 백오프 중인 피드도 읽는다. 실패(429·5xx 등)는 백오프를 둔다([`FEDERATION.md`](FEDERATION.md) §15) |
 | `media migrate` | `./cb-manuscript app media migrate --to object-storage [--apply] [--dry-run] [--delete-source] [--json]` | `uv run claire media migrate [...]` | 로컬 미디어(`data/media`, `data/images`)를 오브젝트 스토리지 버킷으로 복사한다. 파일마다 올리고 다시 읽어 SHA-256을 비교하며, 같은 해시로 이미 있는 파일은 건너뛰므로 다시 실행할 수 있다. 기본은 dry-run이고 `--apply`가 실제로 복사한다. `--delete-source`는 모든 파일이 통과한 뒤에만 로컬 파일을 지우고, media 호스트(`CLAIRE_MEDIA_FQDN`)가 없으면 거부한다([`OPERATIONS.md`](OPERATIONS.md) "미디어 저장소") |
-| `migrate` | *(배포 시 install/update 단계에서 자동 실행)* | `uv run claire migrate` | 싱글 모드에서는 기본 DB, 멀티 테마 모드에서는 등록된 모든 DB를 현재 스키마 버전으로 초기화/업그레이드하고 버전과 `schema_lineage`를 검증 |
+| `migrate` | *(배포 시 install/update 단계에서 자동 실행)* | `uv run claire migrate` | 등록된 모든 활성 지식 베이스 DB를 현재 스키마 버전으로 초기화/업그레이드하고 버전과 `schema_lineage`를 검증 |
 
-`CLAIRE_MULTI_THEME=1`일 때 `migrate`는 레지스트리를 테마 ID 순서로 읽고 각 DB의 마이그레이션 결과를 개별 출력한다. 한 DB가 실패해도 나머지를 계속 점검하며, 하나라도 실패하면 최종 종료 코드는 `1`이다. `health`와 `liveness`는 DB를 생성하거나 마이그레이션하지 않고 읽기 전용 연결과 스키마 버전·계보를 검사한다. v12는 진단 행을 보존해 v11로 철회한 뒤 같은 실행에서 v13으로 승격한다. 손상된 `themes.json`도 기본 레지스트리로 덮어쓰지 않고 실패로 보고한다.[^multi-theme-operations]
+`migrate`는 항상 다중 지식 베이스 모드로 동작하며(`CLAIRE_MULTI_THEME`은 퇴역), `KnowledgeBaseManager.active_kb_settings`로 레지스트리를 ID 순서로 읽고 각 DB의 마이그레이션 결과를 개별 출력한다. 한 DB가 실패해도 나머지를 계속 점검하며, 하나라도 실패하면 최종 종료 코드는 `1`이다. `health`와 `liveness`는 DB를 생성하거나 마이그레이션하지 않고 읽기 전용 연결과 스키마 버전·계보를 검사한다. v12는 진단 행을 보존해 v11로 철회한 뒤 같은 실행에서 v13으로 승격한다. 손상된 `themes.json`도 기본 레지스트리로 덮어쓰지 않고 실패로 보고한다.[^multi-theme-operations]
 
 Before the knowledge database, `migrate` initializes or upgrades `data/auth/auth.db` and prints `auth_db schema_version=<AUTH_DB_SCHEMA_VERSION>` (currently `10`, preserving `account_emails` and inert `rauthy_admin_gates` per `PRINCIPLES.md` A3). On error, it stops with exit code `1` before touching the knowledge database. It then initializes `client.db`, creates or fixes `0600` permissions on `data/auth/fedify_service.key` and the internal bot service key (stopping with `migrate: internal service key error` and exit code `1` on invalid 32-byte key files; see [`FEDERATION.md`](FEDERATION.md) §5.2), migrates the knowledge database(s), and runs `src/claire/store/auth_db.py::retire_rauthy_auth_state` idempotently (`BO8`). If `retire_rauthy_auth_state` issues one-time 24-character recovery passwords for active accounts that lack both a local password and a non-Rauthy OIDC identity, `migrate` prints them once on stdout. The legacy `auth-bootstrap`, `auth-cutover`, `internal-auth-*` commands, and legacy Rauthy ops helpers are retired (`BO1`). Verification: `src/claire/cli.py::cmd_migrate`, `tests/test_login_flow.py::test_migrate_initializes_auth_db`, `tests/test_federation_internal.py::test_migrate_makes_the_service_key`, `tests/test_rauthy_retirement_migration.py`.
 
@@ -320,7 +322,7 @@ URL, 일반 텍스트, 또는 로컬 파일로부터 문서를 수집하고 지�
 ### 3.3 검색 및 질의 (Search)
 
 #### `search <query>`
-FTS5 전문 검색과 벡터 임베딩 코사인 유사도를 결합한 하이브리드 검색을 수행하고, LLM을 통해 인용 출처가 포함된 종합 답변을 생성한다.
+FTS5 전문 검색과 벡터 임베딩 코사인 유사도를 결합한 하이브리드 검색을 수행하고, LLM을 통해 인용 출처가 포함된 종합 답변을 생성한다. `src/claire/cli.py::cmd_search`는 대상 KB의 `kb_id`를 `src/claire/retrieval/query.py::search`에 전달해 `fictional` KB에서 `[WORLDVIEW: fictional]` 컨텍스트 프레이밍과 허구 세계관 요약 프롬프트를 적용한다.
 * **사용법**: `claire search "검색 질의어" [--no-summary] [--limit 10]`
 * **주요 옵션**:
   * `--no-summary`: LLM 종합 요약을 건너뛰고 랭킹된 원본 매칭 엔티티/문서 스니펫만 빠르게 반환.
@@ -378,7 +380,7 @@ FTS5 전문 검색과 벡터 임베딩 코사인 유사도를 결합한 하이�
   * `-c, --component {all,summary,detail,graph,format}`: 재생성 대상 컴포넌트 명시적 지정 (`detail` 지정 시 `--detail`과 동일).
   * `--summary`: 요약(summary) 재생성 (기본 대상). 지식그래프 노드/엣지는 100% 보존.
   * `--detail`: 상세(detail) 렌더링 텍스트 재생성.
-  * `--graph`: 엔티티와 관계 재추출 및 지식그래프 갱신. 문서의 기존 그래프 기여는 LLM 추출이 성공한 뒤에만 되돌린다(`extract_resolve_store`의 `before_store`). 추출이 실패하면 기존 그래프가 남고, 대상 결과에 `error`가 있다.
+  * `--graph`: 엔티티와 관계 재추출 및 지식그래프 갱신. 문서의 기존 그래프 기여는 LLM 추출이 성공한 뒤에만 되돌린다(`extract_resolve_store`의 `before_store`). 추출이 실패하면 기존 그래프가 남고, 대상 결과에 `error`가 있다. `src/claire/store/db.py::rollback_document_graph_contributions`, `src/claire/store/db.py::purge_document_cascade`, `src/claire/store/db.py::heal_graph`는 `src/claire/store/db.py::_cleanup_document_proposition_evidence` 및 `src/claire/store/db.py::_prune_invalidated_rule_inferred`로 해당 문서의 명제 근거와 무효화된 `rule_inferred` 명제를 함께 정리한다.
   * `--all`: 요약, 상세, 그래프 전체 동시 재생성.
   * `--corrupted`: AsciiDoc/마크업 문법 잔존으로 오염된 요약을 가진 문서를 전체 DB에서 자동 탐지.
   * `--tables`, `--has-tables`: 마크다운(`|...|`), AsciiDoc(`|===`), HTML(`<table>`) 표가 포함된 문서를 전체 DB에서 자동 탐지하여 일괄 대상으로 지정.
@@ -457,7 +459,7 @@ FTS5 전문 검색과 벡터 임베딩 코사인 유사도를 결합한 하이�
 
 #### `recompile-html`
 저장된 상세(`detail`) 본문으로부터 최신 AOT HTML 렌더러를 통해 `detail_html`을 사전 컴파일하여 데이터베이스를 갱신한다 (LLM API 호출 없음).
-멀티 테마 모드(`CLAIRE_MULTI_THEME=1`)에서는 기본적으로 등록된 모든 활성 테마 DB를 순회하며 컴파일한다. 특정 테마나 단건 문서를 지정하여 컴파일할 수도 있다.
+다중 지식 베이스 모드가 항상 활성화되어(`CLAIRE_MULTI_THEME` 퇴역) 기본적으로 등록된 모든 활성 지식 베이스를 순회하며 컴파일한다. 특정 테마나 단건 문서를 지정하여 컴파일할 수도 있다.
 * **사용법**:
   ```bash
   ./cb-manuscript app recompile-html                      # 모든 테마 DB의 문서 detail_html 일괄 재컴파일
@@ -479,7 +481,7 @@ FTS5 전문 검색과 벡터 임베딩 코사인 유사도를 결합한 하이�
   ```
 * **옵션**:
   * `--tables`, `--has-tables`: 표가 포함된 문서만 선별하여 재추출.
-  * `--no-rebuild`: 그래프 초기화(reset_graph) 없이 기존 그래프에 누적 추출.
+  * `--no-rebuild`: 그래프 초기화(reset_graph) 없이 기존 그래프에 누적 추출. (`reset_graph` 및 `purge_document_cascade`는 `propositions`·`proposition_evidence`와 무효화된 `rule_inferred` 명제도 함께 정리한다.)
 
 #### `re-embed`
 저장된 지식그래프 엔티티의 벡터 임베딩을 현재 임베딩 모델(기본 `gemini-embedding-2`, `3072d`)과 온톨로지 구조화 프레임(`format_entity_frame`)으로 재계산하거나, EOS 마이그레이션을 위한 그림자 백필(`--target-space`, `--mode batch`), 임계값 교정(`--calibrate`), 무중단 원자 전환(`--cutover`)을 실행한다. (`reembed` 별칭 지원, [EXTRACTION.md](EXTRACTION.md) §6 및 [PROVIDERS.md](PROVIDERS.md) §4.2 참조)
@@ -500,7 +502,7 @@ FTS5 전문 검색과 벡터 임베딩 코사인 유사도를 결합한 하이�
   * `--cutover` / `--no-cutover`: 목표 공간을 `active_space_id`로 원자 승격하거나 전환을 보류.
 
 #### `link-relations`
-기존에 축적된 지식베이스 전체 엔티티의 벡터 임베딩을 분석하여, 아직 연결되지 않은 엔티티 쌍 중 유사도 `[min_score, 0.93)` 대역에 위치한 후보군을 발굴하고 LLM 관계 판정기(`judge_relationship`)를 통해 전역 횡단 엣지(Edge)를 일괄 수립한다. ([EXTRACTION.md](EXTRACTION.md) §6 참조)
+기존에 축적된 지식베이스 전체 엔티티의 벡터 임베딩을 분석하여, 아직 연결되지 않은 엔티티 쌍 중 유사도 `[min_score, 0.93)` 대역에 위치한 후보군을 발굴하고 LLM 관계 판정기(`judge_relationship`)를 통해 전역 횡단 엣지(Edge)를 일괄 수립한다. `src/claire/cli.py::cmd_link_relations`는 `src/claire/collaboration/worldview.py::effective_worldview`로 판별한 `worldview`를 `judge_relationship`에 전달한다. ([EXTRACTION.md](EXTRACTION.md) §6 참조)
 * **사용법**:
   ```bash
   ./cb-manuscript app link-relations --dry-run             # 횡단 관계 판정 시뮬레이션 (DB 변경 없음)
@@ -610,10 +612,7 @@ FTS5 전문 검색과 벡터 임베딩 코사인 유사도를 결합한 하이�
 * `claire share <target> [--json]`: 특정 문서의 링크 공개를 켜고 고유 주소(`/silvercord/token`)와 주소 토큰을 출력. 문서의 주소 토큰은 하나이며 다시 실행해도 같다([`PERMALINKS.md`](PERMALINKS.md)).
 * `claire auth`: (`RC0`에서 퇴역) CLI 매직 로그인 링크·세션 발급 명령은 제거되었다.
 * `claire reset-password --username <name> [--generate | --password-stdin] [--keep-sessions] [--json]` (`src/claire/cli.py::cmd_reset_password`, host: `./cb-manuscript app reset-password ...`): Sets a new local `scrypt` password for an active or recoverable account (checking `validate_new_password`), revokes active `auth_sessions` and `oauth_tokens` unless `--keep-sessions` is passed, and writes an `admin_audit` record (`cli.reset_password`). With `--generate`, generates and prints a 24-character policy-compliant random password once.
-* `claire token [list|create|revoke]`: 독립 자격증명 파일(`data/auth/api_tokens.json`) 기반 레거시 API·MCP 상시 Bearer 토큰 관리 (`AE3`에서 지원 중단 예고, 별칭: `api-key`, `key`; 신규 클라이언트는 웹 콘솔 `/account/mcp`의 OAuth 2.1 권장).
-  * `claire token list [-a/--all] [--json]`: 발급된 토큰 목록 및 지원 중단 안내 출력 (별칭: `ls`). `-a` 지정 시 폐기·만료 토큰 포함.
-  * `claire token create <name> [--scope {owner,write,readonly}] [--expires-in DAYS] [--json]`: 상시 토큰 발급 (별칭: `new`, `add`). 기본값 `readonly`, 무기한 발급. 안내 예시 이름은 `"Agent Client"`를 쓰며 `mcp_client_config` JSON(`url` + `Authorization` 헤더)과 지원 중단 안내(`deprecated: true`)를 출력한다. `CLAIRE_MANUAL_TOKENS_RETIRED=1` 또는 `api_tokens.json` `"retired": true` 상태에서는 생성이 거부된다.
-  * `claire token revoke <target> [--json]`: 토큰 즉시 폐기 (별칭: `delete`, `rm`). `target`은 토큰 ID 또는 토큰 접두사/전체값. 폐기 즉시 모든 API/MCP 통신 차단.
+* `claire token`: (`ER7`·`BO1`에서 퇴역) 파일 기반 수동 토큰 CLI(`claire token [list|create|revoke]`, `data/auth/api_tokens.json`, `CLAIRE_MANUAL_TOKENS_RETIRED`)는 제거되었다. 신규 클라이언트는 웹 콘솔 `/account/mcp`의 OAuth 2.1 인가를 사용한다.
 * `claire serve-api`: Starlette + Uvicorn 기반 웹 인터페이스 및 REST API 서비스 실행.
 * `claire bot`: Telegram Long-polling 봇 서비스 실행.
 
@@ -727,7 +726,7 @@ FTS5 전문 검색과 벡터 임베딩 코사인 유사도를 결합한 하이�
   * `--apply`: 실제 삭제. 없으면 dry-run으로 계획(소각 예정 건수 포함)만 출력한다.
   * `--yes`, `-y`: `--purge --apply`의 확인 프롬프트 생략. 단독으로는 삭제하지 않는다.
 * **안전 장치**:
-  * 기본 테마 `0`은 dry-run 단계에서부터 거부되고 종료 코드 1을 반환한다. `CLAIRE_MULTI_THEME=1`이 아니어도 종료 코드 1이다.
+  * 기본 테마 `0`은 dry-run 단계에서부터 거부되고 종료 코드 1을 반환한다(`CLAIRE_MULTI_THEME`은 퇴역했으며 다중 지식 베이스 모드가 항상 활성 상태다).
   * `--purge`가 없으면 레지스트리에서만 제거되고 데이터 행은 남는다.
   * `--purge --apply`를 비대화형 환경에서 `--yes` 없이 실행하면 종료 코드 2로 거부한다.
 
@@ -956,8 +955,8 @@ The Telegram ingest reply has the same action as the inline button "Contribute t
 
 ### 3.18 그래프 번들 (`export-graph`, `import-graph`)
 
-* `claire export-graph [-t <theme>] [-o <path>] [--json]`: 엔티티·관계·정제된 문서 메타와 검토 증거(`review_*`)를 `.tar.zst` 번들로 만든다. 벡터와 비밀값은 넣지 않는다.
-* `claire import-graph <bundle> [-t <theme>] [--target-db <path>] [--json]`: 그래프 테이블만 가져온다. `review_*` 테이블은 적재하지 않는다.
+* `./cb-manuscript app export-graph [-t <theme>] [-o <path>] [--json]` (로컬 개발: `uv run claire export-graph ...`): 엔티티·관계·정제된 문서 메타와 검토 증거(`review_*`), KB 세계관 메타데이터(`kb_metadata` 테이블 및 `manifest.json`의 `knowledge_type`/`effective_knowledge_type`, format `v5`)를 `.tar.zst` 번들로 만든다. 벡터와 비밀값은 넣지 않는다.
+* `./cb-manuscript app import-graph <bundle> [-t <theme>] [--target-db <path>] [--json]` (로컬 개발: `uv run claire import-graph ...`, `src/claire/cli.py::cmd_import_graph`, `src/claire/ops/graph_bundle.py::import_graph_bundle`): 그래프 테이블만 가져온다(`review_*`·`contributions` 제외). `-t` 기본값은 `None`이다: `v5` 번들은 `-t` 없이 가져올 수 있고, `effective_knowledge_type`이 없는 `v1`–`v4` 번들은 기존 대상 KB를 가리키는 `-t`가 필수다(실패 시 fail-closed). `-t`는 `src/claire/cli.py::_resolve_graph_bundle_kb`로 공개 KB 번호(`>= 2^56`), 내부 ID, 레이블을 해석하며, 기존 KB로 가져올 때는 `check_worldview_firewall`(`fictional -> real` 차단)을 검사하고 대상 세계관이 `fictional`이면 `entities.props["same_as"]`를 `based_on`으로 정규화한다(`_normalize_fictional_entity_props`). `import_graph_bundle`은 `PRAGMA foreign_keys = ON`을 설정하고 `entities`, `relations`, `documents`에 `ON CONFLICT(id) DO UPDATE SET`(`Invariant T1`)을 사용해 기존 `propositions`·`proposition_evidence` 행이 재가져오기 중 보존된다.
 * 현재 동작: [GRAPH_BUNDLE_REVIEW.md](GRAPH_BUNDLE_REVIEW.md) §6.
 
 ### 3.19 플러그인 (`plugin`)
@@ -992,6 +991,24 @@ The Telegram ingest reply has the same action as the inline button "Contribute t
 | `claire alias-correction report [--json]` | 동작 분류와 모델마다 연속 확인 건수, 필요 수, 라벨, 정답·오답, 정밀도와 95% Wilson 하한; 제안 수, 엔진 상태 수, 토큰, 마지막 일괄 점검 |
 
 예약 일괄 점검: `claire refresh-loop`가 주기마다 `alias_correction.sweep_enabled`가 켜져 있고 마지막 전체 점검이 `sweep_interval_hours`보다 오래되었으면 모든 지식 베이스를 점검한다(트리거 `schedule`). 오류는 `[refresh] Alias correction sweep error: …` 한 줄이고 루프는 계속된다.
+
+### 3.21 TBox 규칙 재조정 (`tbox-reconcile`)
+
+**[코드]** `src/claire/cli.py::cmd_tbox_reconcile` runs deterministic TBox reconciliation (`src/claire/store/inference.py::reconcile_kb`, `src/claire/store/inference.py::reconcile_all_kbs`) with zero LLM calls (`Invariant T2`, `PRINCIPLES.md` A2). Each run processes every KB strictly inside its own `kb_id` partition (`Invariant T4`).
+
+* **실행 표면 (`[코드]`, `PRINCIPLES.md` C5, `ops/cb_manuscript.py::APP_ONE_OFF_COMMANDS`, `ops/cb_manuscript.py::_app_guard_reason`)**:
+  ```bash
+  ./cb-manuscript app tbox-reconcile [--kb <kb>] [--max-hops {2|3}] [--json]
+  ./cb-manuscript app --advanced tbox-reconcile --apply [--kb <kb>] [--max-hops {2|3}] [--yes] [--json]
+  uv run claire tbox-reconcile [--kb <kb>] [--apply | --dry-run] [--max-hops {2|3}] [--yes] [--json]
+  ```
+  - **[code]** On the host, `_app_guard_reason` blocks `tbox-reconcile --apply` as a maintenance command that modifies persistent data. Thus, `--apply` requires `./cb-manuscript app --advanced tbox-reconcile --apply ...`. Dry-run runs without `--advanced`.
+* **동작 및 옵션 (`[코드]`)**:
+  - **Default dry-run (`--dry-run`)**: **[code]** Opens the existing database read-only (`connect_existing(..., readonly=True)`) and checks `require_current_schema(conn)` (fails if missing or pre-`v66`). Writes nothing.
+  - **`--apply`**: **[code]** Uses `needs_init` gating so already-`v66` multi-KB databases do not re-run `init_db` across unrelated KBs. The command backfills unmirrored relation propositions and adds missing 1-hop `RULE_SYMMETRY` and bounded `RULE_TRANSITIVE` edges. It also tags or clears `contradiction_group_id` with `RULE_CONTRADICTION`.
+  - **`--kb <kb>`**: **[code]** Accepts `"personal"`, an external 18-digit KB number, an internal ID, or an exact label. Omit `--kb` to scan all KBs independently.
+  - **`--max-hops {2|3}`**: **[code]** Sets the transitivity hop limit (`2` default, `3` max).
+  - **`--yes`, `-y` / `--json`**: **[code]** Skips interactive prompts. With `--json`, prints `AgentOutput` wrapping `src/claire/ontology/inference.py::ReconcileSummary` (`backfilled_propositions`, `symmetry_added`, `transitive_added`, `contradictions_found`, `propositions_tagged`, `conflicts_cleared`, and `per_kb` `src/claire/ontology/inference.py::KBReconcileReport` items).
 
 ---
 

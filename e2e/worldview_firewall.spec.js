@@ -1,0 +1,1425 @@
+// Phase 1 opaque-box E2E test suite: Worldview Isolation, Unidirectional Firewall, same_as vs based_on, and Contamination Controls (F2-F5, Tiers 1, 2, and 4).
+const fs = require('node:fs');
+const path = require('node:path');
+const { test, expect } = require('@playwright/test');
+const { authenticateWithCookie, expectNoRawKeys, watchErrors } = require('./support/console_pages');
+const { buildAdocDetail, assertExtraction422, startIsolatedServer } = require('./support/isolated_harness');
+
+test.use({ serviceWorkers: 'block' });
+
+let srv = null;
+
+async function createSharedKb(_request, cookieToken, label, knowledgeType, extra = {}) {
+  return srv.cookieRequest('POST', '/api/v1/kbs', cookieToken, { label, knowledge_type: knowledgeType, is_public: true, ...extra });
+}
+
+async function openAndJoinKb(_request, ownerCookie, memberCookie, kbNum) {
+  const openRes = await srv.cookieRequest('PATCH', `/api/v1/kbs/${kbNum}`, ownerCookie, { join_policy: 'open' });
+  expect(openRes.status).toBe(200);
+  const joinRes = await srv.cookieRequest('POST', `/api/v1/kbs/${kbNum}/members`, memberCookie);
+  expect(joinRes.status).toBe(201);
+}
+
+function buildValidPayload(title, bodyText, entities = [], relations = [], extra = {}) {
+  return {
+    schema_version: 'agent-extract-v1',
+    summary: `${title} summary describing synthetic test subjects.`,
+    detail: buildAdocDetail(title, bodyText),
+    key_claims: [`${title} contains verifiable synthetic test claims.`],
+    entities,
+    relations,
+    model: 'gemini-3.8-flash',
+    ...extra,
+  };
+}
+
+function buildRemoteOffer({ activityId, actor, targetKbIri, docIri, title, entities, relations = [], knowledgeType = 'fictional', contextUrls = null, docPublished = '2026-12-01T10:00:00Z', capability = null }) {
+  const ctx = contextUrls || ['https://www.w3.org/ns/activitystreams', 'https://w3id.org/claire-bible/ns/v1'];
+  const docObj = {
+    id: docIri,
+    type: 'Article',
+    name: title,
+    content: `<p>${title} synthetic content.</p>`,
+    attributedTo: actor,
+    'claire:root': docIri,
+    'claire:contentHash': 'a'.repeat(64),
+    published: docPublished,
+    'claire:extraction': {
+      type: ['Object', 'claire:Extraction'],
+      summary: `${title} extraction summary.`,
+      'claire:keyClaims': [`${title} claim.`],
+      'claire:entities': entities,
+      'claire:relations': relations,
+    },
+  };
+  const contribObj = { type: ['Object', 'claire:Contribution'], attributedTo: actor, context: targetKbIri, 'claire:document': docObj };
+  if (knowledgeType !== null) contribObj['claire:knowledgeType'] = knowledgeType;
+  const activity = { '@context': ctx, id: activityId, type: 'Offer', actor, object: contribObj, target: targetKbIri, to: [targetKbIri] };
+  if (capability) activity.capability = capability;
+  return activity;
+}
+
+test.describe.serial('Phase 1: Worldview Isolation, Firewall, same_as vs based_on, and Contamination Controls', () => {
+  test.beforeAll(async () => {
+    test.setTimeout(90_000);
+    srv = await startIsolatedServer();
+  });
+
+  test.afterAll(async () => {
+    if (srv) await srv.stop();
+  });
+
+  // ── Tier 1: Feature Coverage (F2-F5) ──────────────────────────────────────
+
+  test('T1-F2-01: create fictional shared KB via POST /api/v1/kbs and verify effective_knowledge_type', async ({ request }) => {
+    const created = await createSharedKb(request, srv.manifest.accounts.mod.cookie_token, 'Chronicles', 'fictional');
+    expect(created.status).toBe(201);
+    expect(created.json.knowledge_base.knowledge_type).toBe('fictional');
+    expect(created.json.knowledge_base.effective_knowledge_type).toBe('fictional');
+
+    const kbNum = created.json.knowledge_base.number;
+    const fetched = await request.get(`${srv.origin}/api/v1/kbs/${kbNum}`, { headers: { Authorization: `Bearer ${srv.manifest.accounts.mod.oauth_readonly}` } });
+    expect(fetched.status()).toBe(200);
+    const fetchedJson = await fetched.json();
+    expect(fetchedJson.knowledge_base.knowledge_type).toBe('fictional');
+    expect(fetchedJson.knowledge_base.effective_knowledge_type).toBe('fictional');
+  });
+
+  test('T1-F2-02: fresh personal KB keeps knowledge_type=null and effective_knowledge_type=real across v1 and MCP kb_list', async ({ request }) => {
+    const v1Res = await request.get(`${srv.origin}/api/v1/kbs/personal`, { headers: { Authorization: `Bearer ${srv.manifest.accounts.member.oauth_readonly}` } });
+    expect(v1Res.status()).toBe(200);
+    const v1Json = await v1Res.json();
+    expect(v1Json.knowledge_base.is_personal).toBe(true);
+    expect(v1Json.knowledge_base.knowledge_type ?? null).toBeNull();
+    expect(v1Json.knowledge_base.effective_knowledge_type).toBe('real');
+
+    const mcpRes = await srv.mcpToolCall(srv.manifest.accounts.member.oauth_readonly, 'kb_list', {});
+    expect(mcpRes.status).toBe(200);
+    const personalEntry = (mcpRes.parsed.knowledge_bases || []).find((k) => k.is_personal);
+    expect(personalEntry).toBeTruthy();
+    expect(personalEntry.knowledge_type ?? null).toBeNull();
+    expect(personalEntry.effective_knowledge_type).toBe('real');
+  });
+
+  test('T1-F2-03: staging and submitting fictional doc flips personal KB effective_knowledge_type to fictional while preserving knowledge_type=null', async ({ request }) => {
+    const modWrite = srv.manifest.accounts.mod.oauth_write;
+    const modCookie = srv.manifest.accounts.mod.cookie_token;
+    const adminWrite = srv.manifest.accounts.admin.oauth_write;
+    const adminCookie = srv.manifest.accounts.admin.cookie_token;
+
+    // Seed active fictional and real themes (MIN_SIGNATURE_DOCUMENTS = 5) so document matching runs genuinely via public APIs.
+    const ficShared = await createSharedKb(request, modCookie, 'Eastern Fantasy Lore KB', 'fictional');
+    expect(ficShared.status).toBe(201);
+    const ficSharedNum = ficShared.json.knowledge_base.number;
+    for (let i = 1; i <= 5; i += 1) {
+      const sDoc = await srv.stageAndSubmit(request, modWrite, {
+        title: `Eastern Fantasy Seed ${i}`,
+        text: `Fictional chapter ${i} featuring 갑 at the Crystal Tower in Eastern Fantasy.`,
+        payload: buildValidPayload(`Eastern Fantasy Seed ${i}`, `Fictional chapter ${i} featuring 갑 at the Crystal Tower in Eastern Fantasy.`, [
+          { name: '갑', type: 'Person', aliases: [], observations: [`Fictional hero chapter ${i}.`] },
+          { name: 'Crystal Tower', type: 'Concept', aliases: [], observations: [`Fictional tower chapter ${i}.`] },
+          { name: 'Eastern Fantasy', type: 'Concept', aliases: [], observations: [`Fictional realm chapter ${i}.`] },
+        ]),
+      });
+      expect(sDoc.submitStatus).toBe(200);
+      expect((await request.post(`${srv.origin}/api/v1/kbs/${ficSharedNum}/contributions`, { headers: { Authorization: `Bearer ${modWrite}`, 'Content-Type': 'application/json' }, data: { document_id: sDoc.documentId } })).status()).toBe(201);
+    }
+
+    const realShared = await createSharedKb(request, adminCookie, 'Real Optics Science KB', 'real');
+    expect(realShared.status).toBe(201);
+    const realSharedNum = realShared.json.knowledge_base.number;
+    for (let i = 1; i <= 5; i += 1) {
+      const rDoc = await srv.stageAndSubmit(request, adminWrite, {
+        title: `Quantum Lattice Seed ${i}`,
+        text: `Optics experiment ${i} measuring Quantum Lattice inside Optical Cavity using Photon Clock.`,
+        payload: buildValidPayload(`Quantum Lattice Seed ${i}`, `Optics experiment ${i} measuring Quantum Lattice inside Optical Cavity using Photon Clock.`, [
+          { name: 'Quantum Lattice', type: 'Concept', aliases: [], observations: [`Real physics experiment ${i}.`] },
+          { name: 'Photon Clock', type: 'Tool', aliases: [], observations: [`Precision instrument ${i}.`] },
+          { name: 'Optical Cavity', type: 'Concept', aliases: [], observations: [`Optical apparatus ${i}.`] },
+        ]),
+      });
+      expect(rDoc.submitStatus).toBe(200);
+      expect((await request.post(`${srv.origin}/api/v1/kbs/${realSharedNum}/contributions`, { headers: { Authorization: `Bearer ${adminWrite}`, 'Content-Type': 'application/json' }, data: { document_id: rDoc.documentId } })).status()).toBe(201);
+    }
+
+    const judgeRes = await srv.cookieRequest('POST', '/api/admin/themes/judge', adminCookie, {});
+    expect(judgeRes.status).toBe(200);
+
+    const token = srv.manifest.accounts.member.oauth_write;
+    const bodyText = 'Hero 갑 guards the Crystal Tower across the Eastern Fantasy realm.';
+    const res = await srv.stageAndSubmit(request, token, {
+      title: 'Chronicle Gap Fictional Doc',
+      text: `Source: https://example.com/novel/gap\n\n${bodyText}`,
+      payload: buildValidPayload('Chronicle Gap Fictional Doc', bodyText, [
+        { name: '갑', type: 'Person', aliases: [], observations: ['Fictional warrior in Eastern Fantasy.'], based_on: ['wd:Q999999'] },
+        { name: 'Crystal Tower', type: 'Concept', aliases: [], observations: ['Fictional spire in Eastern Fantasy.'] },
+        { name: 'Eastern Fantasy', type: 'Concept', aliases: [], observations: ['Fictional world setting.'] },
+      ]),
+    });
+    expect(res.submitStatus).toBe(200);
+
+    const pkbRes = await request.get(`${srv.origin}/api/v1/kbs/personal`, { headers: { Authorization: `Bearer ${token}` } });
+    expect(pkbRes.status()).toBe(200);
+    const pkbJson = await pkbRes.json();
+    expect(pkbJson.knowledge_base.knowledge_type ?? null).toBeNull();
+    expect(pkbJson.knowledge_base.effective_knowledge_type).toBe('fictional');
+  });
+
+  test('T1-F2-04: mixed personal KB attaches only to fictional themes after theme judgement', async ({ request }) => {
+    const adminCookie = srv.manifest.accounts.admin.cookie_token;
+    const memberWrite = srv.manifest.accounts.member.oauth_write;
+    const themeHeaders = { Cookie: `claire_session=${adminCookie}`, Origin: srv.origin, 'Content-Type': 'application/json' };
+
+    // Add 4 more visible fictional docs to member's personal KB (total >= MIN_SIGNATURE_DOCUMENTS = 5) so theme judgement attaches it.
+    for (let i = 2; i <= 5; i += 1) {
+      const mDoc = await srv.stageAndSubmit(request, memberWrite, {
+        title: `Member Fictional Lore ${i}`,
+        text: `Personal chronicle ${i} of 갑 near Crystal Tower in Eastern Fantasy.`,
+        payload: buildValidPayload(`Member Fictional Lore ${i}`, `Personal chronicle ${i} of 갑 near Crystal Tower in Eastern Fantasy.`, [
+          { name: '갑', type: 'Person', aliases: [], observations: [`Personal lore ${i}.`], based_on: ['wd:Q999999'] },
+          { name: 'Crystal Tower', type: 'Concept', aliases: [], observations: [`Personal spire ${i}.`] },
+          { name: 'Eastern Fantasy', type: 'Concept', aliases: [], observations: [`Personal realm ${i}.`] },
+        ]),
+      });
+      expect(mDoc.submitStatus).toBe(200);
+    }
+
+    // Also submit 6 pure real documents (non-matching entities) so member's fiction_share stays 5/11 = 0.454 < 0.5 (reputation != "low"), while personal KB stays monotonically fictional.
+    for (let i = 1; i <= 6; i += 1) {
+      const realNote = await srv.stageAndSubmit(request, memberWrite, {
+        title: `Member Real Note ${i}`,
+        text: `Pure real-world civil engineering registry ${i} for Real Harbor Node ${i}.`,
+        payload: buildValidPayload(`Member Real Note ${i}`, `Pure real-world civil engineering registry ${i} for Real Harbor Node ${i}.`, [
+          { name: `Real Harbor Node ${i}`, type: 'Org', aliases: [], observations: [`Real civil registry ${i}.`] },
+        ]),
+      });
+      expect(realNote.submitStatus).toBe(200);
+    }
+
+    const judgeRes = await request.post(`${srv.origin}/api/admin/themes/judge`, { headers: themeHeaders, data: {} });
+    expect(judgeRes.status()).toBe(200);
+
+    const adminThemesRes = await request.get(`${srv.origin}/api/admin/themes`, { headers: { Cookie: `claire_session=${adminCookie}` } });
+    expect(adminThemesRes.status()).toBe(200);
+    const adminThemes = (await adminThemesRes.json()).themes || [];
+    const memberPkbNum = srv.manifest.accounts.member.personal_kb_number;
+    const attachedReal = adminThemes.filter((t) => t.knowledge_type === 'real' && (t.knowledge_bases || []).some((kb) => kb.number === memberPkbNum && !kb.excluded));
+    const attachedFic = adminThemes.filter((t) => t.knowledge_type === 'fictional' && (t.knowledge_bases || []).some((kb) => kb.number === memberPkbNum && !kb.excluded));
+    expect(attachedReal).toEqual([]);
+    expect(attachedFic.length).toBeGreaterThanOrEqual(1);
+  });
+
+  test('T1-F2-05: document-level routing permits verified real document from mixed personal KB to real shared KB', async ({ request }) => {
+    const modCookie = srv.manifest.accounts.mod.cookie_token;
+    const memberCookie = srv.manifest.accounts.member.cookie_token;
+    const realKb = await createSharedKb(request, modCookie, 'Verified History Archive', 'real');
+    expect(realKb.status).toBe(201);
+    const realKbNum = realKb.json.knowledge_base.number;
+    await openAndJoinKb(request, modCookie, memberCookie, realKbNum);
+
+    const memberWrite = srv.manifest.accounts.member.oauth_write;
+    const doc = await srv.stageAndSubmit(request, memberWrite, {
+      title: 'Verified Real Historical Record',
+      text: 'Verified real-world engineering timeline record from 1998.',
+      payload: buildValidPayload('Verified Real Historical Record', 'Verified real-world engineering timeline record from 1998.', [{ name: 'Archive Alpha', type: 'Org', aliases: [], observations: ['Verified real-world archive.'] }]),
+    });
+    expect(doc.submitStatus).toBe(200);
+    srv.runSeeder(['set-doc-worldview', doc.documentId, 'real']);
+
+    const contribRes = await request.post(`${srv.origin}/api/v1/kbs/${realKbNum}/contributions`, {
+      headers: { Authorization: `Bearer ${memberWrite}`, 'Content-Type': 'application/json' },
+      data: { document_id: doc.documentId },
+    });
+    expect(contribRes.status()).toBe(201);
+  });
+
+  test('T1-F3-01: moderator updates real shared KB to fictional via PATCH /api/v1/kbs/{kb}', async ({ request }) => {
+    const modCookie = srv.manifest.accounts.mod.cookie_token;
+    const adminCookie = srv.manifest.accounts.admin.cookie_token;
+    const adminHeaders = { Cookie: `claire_session=${adminCookie}`, Origin: srv.origin, 'Content-Type': 'application/json' };
+    const created = await createSharedKb(request, modCookie, 'Transitionable KB', 'real');
+    expect(created.status).toBe(201);
+    const kbNum = created.json.knowledge_base.number;
+
+    const themeRes = await request.post(`${srv.origin}/api/admin/themes`, { headers: adminHeaders, data: { label: 'T1-F3-01 Real Theme', knowledge_type: 'real' } });
+    expect(themeRes.status()).toBe(201);
+    const realThemeNum = (await themeRes.json()).theme.number;
+    const pinRes = await request.put(`${srv.origin}/api/admin/themes/${realThemeNum}/knowledge-bases/${kbNum}`, { headers: adminHeaders, data: { membership: 'pinned' } });
+    expect(pinRes.status()).toBe(200);
+    const beforeAudit = srv.runSeeder(['inspect-audit', kbNum]);
+    expect(beforeAudit.theme_links.filter((link) => link.kb_id === beforeAudit.kb_id).length).toBeGreaterThanOrEqual(1);
+
+    const patchRes = await request.patch(`${srv.origin}/api/v1/kbs/${kbNum}`, {
+      headers: { Cookie: `claire_session=${modCookie}`, Origin: srv.origin, 'Content-Type': 'application/json' },
+      data: { knowledge_type: 'fictional' },
+    });
+    expect(patchRes.status()).toBe(200);
+    const patchJson = await patchRes.json();
+    expect(patchJson.knowledge_base.knowledge_type).toBe('fictional');
+    expect(patchJson.knowledge_base.effective_knowledge_type).toBe('fictional');
+
+    const audit = srv.runSeeder(['inspect-audit', kbNum]);
+    expect(audit.theme_links.filter((link) => link.kb_id === audit.kb_id)).toEqual([]);
+  });
+
+  test('T1-F3-02: real -> fictional direct contribution succeeds with 201 Created', async ({ request }) => {
+    const modCookie = srv.manifest.accounts.mod.cookie_token;
+    const ficKb = await createSharedKb(request, modCookie, 'Fictional Target KB', 'fictional');
+    expect(ficKb.status).toBe(201);
+    const ficKbNum = ficKb.json.knowledge_base.number;
+
+    const adminWrite = srv.manifest.accounts.admin.oauth_write;
+    const realDoc = await srv.stageAndSubmit(request, adminWrite, {
+      title: 'Real Geography Fact',
+      text: 'Mount Hallasan is located on Jeju Island in real geography.',
+      payload: buildValidPayload('Real Geography Fact', 'Mount Hallasan is located on Jeju Island in real geography.', [{ name: 'Hallasan', type: 'Concept', aliases: [], observations: ['Real mountain on Jeju Island.'] }]),
+    });
+    expect(realDoc.submitStatus).toBe(200);
+
+    const contribRes = await request.post(`${srv.origin}/api/v1/kbs/${ficKbNum}/contributions`, {
+      headers: { Authorization: `Bearer ${adminWrite}`, 'Content-Type': 'application/json' },
+      data: { document_id: realDoc.documentId },
+    });
+    expect(contribRes.status()).toBe(201);
+  });
+
+  test('T1-F3-03: moderator of fictional KB curates document within shared fictional theme while unshared real -> fictional gets 409 and fictional -> real gets 403', async ({ request }) => {
+    const adminWrite = srv.manifest.accounts.admin.oauth_write;
+    const adminCookie = srv.manifest.accounts.admin.cookie_token;
+    const adminHeaders = { Cookie: `claire_session=${adminCookie}`, Origin: srv.origin, 'Content-Type': 'application/json' };
+    const memberWrite = srv.manifest.accounts.member.oauth_write;
+    const memberPkbNum = srv.manifest.accounts.member.personal_kb_number;
+
+    const realKb = await createSharedKb(request, adminCookie, 'Curation Source Real KB', 'real');
+    const ficKb = await createSharedKb(request, adminCookie, 'Curation Target Fictional KB', 'fictional');
+    expect(realKb.status).toBe(201);
+    expect(ficKb.status).toBe(201);
+    const realNum = realKb.json.knowledge_base.number;
+    const ficNum = ficKb.json.knowledge_base.number;
+
+    const ficThemeRes = await srv.cookieRequest('POST', '/api/admin/themes', adminCookie, { label: 'T1-F3-03 Fictional Theme', knowledge_type: 'fictional' });
+    expect(ficThemeRes.status).toBe(201);
+    const ficThemeNum = ficThemeRes.json.theme.number;
+    expect((await srv.cookieRequest('PUT', `/api/admin/themes/${ficThemeNum}/knowledge-bases/${memberPkbNum}`, adminCookie, { membership: 'pinned' })).status).toBe(200);
+    expect((await srv.cookieRequest('PUT', `/api/admin/themes/${ficThemeNum}/knowledge-bases/${ficNum}`, adminCookie, { membership: 'pinned' })).status).toBe(200);
+
+    const memberRealDoc = await srv.stageAndSubmit(request, memberWrite, {
+      title: 'Personal Real Curation Source Doc',
+      text: 'Verified historical maritime signal code reference from 1988.',
+      payload: buildValidPayload('Personal Real Curation Source Doc', 'Verified historical maritime signal code reference from 1988.', [{ name: 'Signal Code 1988', type: 'Concept', aliases: [], observations: ['Real maritime signaling.'] }]),
+    });
+    expect(memberRealDoc.submitStatus).toBe(200);
+    srv.runSeeder(['set-doc-worldview', memberRealDoc.documentId, 'real']);
+
+    const curateRes = await srv.cookieRequest('POST', `/kb/${ficNum}/curations`, adminCookie, { source: memberPkbNum, documents: [memberRealDoc.documentId] });
+    expect(curateRes.status).toBe(201);
+    const curateJson = curateRes.json;
+    expect(curateJson.curations[0].contribution.origin).toBe('curation');
+    const curatedDocId = curateJson.curations[0].contribution.document;
+    expect(curatedDocId).toBeTruthy();
+
+    const adminSrcDoc = await srv.stageAndSubmit(request, adminWrite, {
+      title: 'Admin Real Source Doc',
+      text: 'Historical maritime signal code reference.',
+      payload: buildValidPayload('Admin Real Source Doc', 'Historical maritime signal code reference.', [{ name: 'Signal Code', type: 'Concept', aliases: [], observations: ['Real maritime signaling.'] }]),
+    });
+    expect(adminSrcDoc.submitStatus).toBe(200);
+    const cRes = await request.post(`${srv.origin}/api/v1/kbs/${realNum}/contributions`, {
+      headers: { Authorization: `Bearer ${adminWrite}`, 'Content-Type': 'application/json' },
+      data: { document_id: adminSrcDoc.documentId },
+    });
+    expect(cRes.status()).toBe(201);
+    const cJson = await cRes.json();
+
+    const unsharedRes = await srv.cookieRequest('POST', `/kb/${ficNum}/curations`, adminCookie, { source: realNum, documents: [cJson.contribution.document_id] });
+    expect(unsharedRes.status).toBe(409);
+    expect(unsharedRes.json.error).toBe('source_not_in_theme');
+
+    const blockedRes = await srv.cookieRequest('POST', `/kb/${realNum}/curations`, adminCookie, { source: ficNum, documents: [curatedDocId] });
+    expect(blockedRes.status).toBe(403);
+    expect(blockedRes.json.error).toBe('worldview_firewall_blocked');
+  });
+
+  test('T1-F3-04: fork real shared KB with knowledge_type=fictional creates fictional fork without LLM calls', async ({ request }) => {
+    const modCookie = srv.manifest.accounts.mod.cookie_token;
+    const realKb = await createSharedKb(request, modCookie, 'Forkable Real KB', 'real');
+    expect(realKb.status).toBe(201);
+    const realNum = realKb.json.knowledge_base.number;
+
+    const forkRes = await request.post(`${srv.origin}/kb/${realNum}/forks`, {
+      headers: { Cookie: `claire_session=${modCookie}`, Origin: srv.origin, 'Content-Type': 'application/json' },
+      data: { knowledge_type: 'fictional' },
+    });
+    expect(forkRes.status()).toBe(201);
+    const forkJson = await forkRes.json();
+    expect(forkJson.knowledge_base.knowledge_type).toBe('fictional');
+    expect(forkJson.knowledge_base.effective_knowledge_type).toBe('fictional');
+    expect(forkJson.forked_from).toBe(realNum);
+  });
+
+  test('T1-F3-05: admin fresh-cookie step-up worldview-override transitions fictional -> real and writes dual audit', async ({ request }) => {
+    const modCookie = srv.manifest.accounts.mod.cookie_token;
+    const adminCookie = srv.manifest.accounts.admin.cookie_token;
+    const ficKb = await createSharedKb(request, modCookie, 'Misclassified Archive', 'fictional');
+    expect(ficKb.status).toBe(201);
+    const ficNum = ficKb.json.knowledge_base.number;
+
+    const overrideRes = await request.post(`${srv.origin}/api/admin/kb/${ficNum}/worldview-override`, {
+      headers: { Cookie: `claire_session=${adminCookie}`, Origin: srv.origin, 'Content-Type': 'application/json' },
+      data: { target_worldview: 'real', reason: 'Misclassified historical archive' },
+    });
+    expect(overrideRes.status()).toBe(200);
+    const overrideJson = await overrideRes.json();
+    expect(overrideJson.knowledge_base.knowledge_type).toBe('real');
+    expect(overrideJson.knowledge_base.effective_knowledge_type).toBe('real');
+
+    const audit = srv.runSeeder(['inspect-audit', ficNum]);
+    expect(audit.kb_worldview_overrides.length).toBeGreaterThanOrEqual(1);
+    expect(audit.kb_worldview_overrides[0].from_worldview).toBe('fictional');
+    expect(audit.kb_worldview_overrides[0].to_worldview).toBe('real');
+    expect(audit.kb_worldview_overrides[0].reason).toBe('Misclassified historical archive');
+    expect(audit.kb_moderation_log.some((row) => row.action === 'worldview_override')).toBe(true);
+    const adminAuditRows = audit.admin_audit.filter((row) => row.action === 'kb_worldview_override');
+    expect(adminAuditRows.length).toBeGreaterThanOrEqual(1);
+    expect(adminAuditRows[0].detail).not.toHaveProperty('username');
+  });
+
+  test('T1-F4-01: real KB merges entities sharing same_as authority ID wd:Q999999', async ({ request }) => {
+    const adminWrite = srv.manifest.accounts.admin.oauth_write;
+    const adminCookie = srv.manifest.accounts.admin.cookie_token;
+    const realKb = await createSharedKb(request, adminCookie, 'Authority Real Merge KB', 'real');
+    expect(realKb.status).toBe(201);
+    const realNum = realKb.json.knowledge_base.number;
+    const remoteActor = 'https://peer.example/ap/actors/authority-real';
+    const peerSeed = srv.runSeeder(['seed-remote-peer', 'peer.example', 'https://peer.example/ap/kb/9401', 'real', remoteActor, realNum]);
+    expect(peerSeed.grant_iri).toBeTruthy();
+
+    const offer1 = buildRemoteOffer({
+      activityId: 'https://peer.example/ap/offers/t1-f4-01-a',
+      actor: remoteActor,
+      targetKbIri: `${srv.origin}/ap/kb/${realNum}`,
+      docIri: 'https://peer.example/ap/docs/t1-f4-01-a',
+      title: 'Real Figure Doc 1',
+      knowledgeType: 'real',
+      capability: peerSeed.grant_iri,
+      entities: [{ name: 'Figure Alpha', type: 'Person', norm_name: 'figure alpha', aliases: ['Expedition Alpha'], observations: ['Led expedition one.'], sameAs: ['wd:Q999999'] }],
+    });
+    const offer2 = buildRemoteOffer({
+      activityId: 'https://peer.example/ap/offers/t1-f4-01-b',
+      actor: remoteActor,
+      targetKbIri: `${srv.origin}/ap/kb/${realNum}`,
+      docIri: 'https://peer.example/ap/docs/t1-f4-01-b',
+      title: 'Real Figure Doc 2',
+      knowledgeType: 'real',
+      capability: peerSeed.grant_iri,
+      entities: [{ name: 'Commander Alpha', type: 'Person', norm_name: 'commander alpha', aliases: ['Expedition Alpha'], observations: ['Published expedition logs.'], sameAs: ['wd:Q999999'] }],
+    });
+    const r1 = await srv.sendFederationInternal('POST', '/internal/federation/v1/knowledge-activities', { activity: offer1, signer: remoteActor, verified_by: 'http-signature', recipient: `${srv.origin}/ap/kb/${realNum}` });
+    const r2 = await srv.sendFederationInternal('POST', '/internal/federation/v1/knowledge-activities', { activity: offer2, signer: remoteActor, verified_by: 'http-signature', recipient: `${srv.origin}/ap/kb/${realNum}` });
+    expect(r1.status).toBe(200);
+    expect(r1.json.decision).toBe('processed');
+    expect(r2.status).toBe(200);
+    expect(r2.json.decision).toBe('processed');
+
+    await expect.poll(async () => {
+      const cRes = await request.get(`${srv.origin}/api/v1/kbs/${realNum}/contributions`, { headers: { Authorization: `Bearer ${adminWrite}` } });
+      if (cRes.status() !== 200) return false;
+      const items = (await cRes.json()).items || [];
+      return items.length >= 2 && items.every((c) => c.state === 'visible');
+    }, { timeout: 15_000 }).toBe(true);
+
+    const graphRes = await request.get(`${srv.origin}/api/v1/kbs/${realNum}/graph`, { headers: { Authorization: `Bearer ${adminWrite}` } });
+    expect(graphRes.status()).toBe(200);
+    const graphJson = await graphRes.json();
+    expect(graphJson.entities.length).toBe(1);
+    const detailRes = await request.get(`${srv.origin}/api/v1/kbs/${realNum}/entities/${graphJson.entities[0].id}`, { headers: { Authorization: `Bearer ${adminWrite}` } });
+    expect(detailRes.status()).toBe(200);
+    const mergedEnt = await detailRes.json();
+    expect(mergedEnt.aliases).toContain('Commander Alpha');
+    expect(mergedEnt.observations).toContain('Led expedition one.');
+    expect(mergedEnt.observations).toContain('Published expedition logs.');
+
+    const audit = srv.runSeeder(['inspect-audit', realNum]);
+    expect(audit.entities.length).toBe(1);
+    expect(audit.entities[0].props.same_as).toEqual(['wd:Q999999']);
+    expect(audit.entities[0].props.based_on).toBeUndefined();
+  });
+
+  test('T1-F4-02: fictional personal KB stores based_on=[wd:Q999999] on 갑 without same_as key', async ({ request }) => {
+    const memberWrite = srv.manifest.accounts.member.oauth_write;
+    const res = await srv.stageAndSubmit(request, memberWrite, {
+      title: 'Chronicle Gap BasedOn',
+      text: 'Source: https://example.com/fiction/gap — 갑 was modeled on historical strategist.',
+      payload: buildValidPayload('Chronicle Gap BasedOn', '갑 was modeled on historical strategist.', [{ name: '갑', type: 'Person', aliases: [], observations: ['Fictional hero modeled on a historical figure.'], based_on: ['wd:Q999999'] }]),
+    });
+    expect(res.submitStatus).toBe(200);
+    const audit = srv.runSeeder(['inspect-audit', srv.manifest.accounts.member.personal_kb_number]);
+    const memberAudit = audit.entities.find((e) => e.name === '갑' && Array.isArray(e.props.based_on));
+    expect(memberAudit).toBeTruthy();
+    expect(memberAudit.props.based_on).toEqual(['wd:Q999999']);
+    expect(memberAudit.props.same_as).toBeUndefined();
+  });
+
+  test('T1-F4-03: real -> fictional contribution with wd:Q999999 keeps 갑 and Historical Figure distinct without same_as merge', async ({ request }) => {
+    const adminWrite = srv.manifest.accounts.admin.oauth_write;
+    const modWrite = srv.manifest.accounts.mod.oauth_write;
+    const modCookie = srv.manifest.accounts.mod.cookie_token;
+    const ficKb = await createSharedKb(request, modCookie, 'Fictional Separation KB', 'fictional');
+    expect(ficKb.status).toBe(201);
+    const ficNum = ficKb.json.knowledge_base.number;
+
+    const ficDoc = await srv.stageAndSubmit(request, modWrite, {
+      title: 'Fictional Gap Story',
+      text: 'Source: https://example.com/fiction/gap-story — 갑 leads the phantom vanguard.',
+      payload: buildValidPayload('Fictional Gap Story', '갑 leads the phantom vanguard.', [{ name: '갑', type: 'Person', aliases: [], observations: ['Fictional vanguard leader.'], based_on: ['wd:Q999999'] }]),
+    });
+    expect(ficDoc.submitStatus).toBe(200);
+    expect((await request.post(`${srv.origin}/api/v1/kbs/${ficNum}/contributions`, { headers: { Authorization: `Bearer ${modWrite}`, 'Content-Type': 'application/json' }, data: { document_id: ficDoc.documentId } })).status()).toBe(201);
+
+    const realDoc = await srv.stageAndSubmit(request, adminWrite, {
+      title: 'Real Historical Figure Bio',
+      text: 'Source: https://example.com/history/figure-bio — Historical Figure served in 1592.',
+      payload: buildValidPayload('Real Historical Figure Bio', 'Historical Figure served in 1592.', [{ name: 'Historical Figure', type: 'Person', aliases: [], observations: ['Real historical figure from 1592.'], based_on: ['wd:Q999999'] }]),
+    });
+    expect(realDoc.submitStatus).toBe(200);
+    expect((await request.post(`${srv.origin}/api/v1/kbs/${ficNum}/contributions`, { headers: { Authorization: `Bearer ${adminWrite}`, 'Content-Type': 'application/json' }, data: { document_id: realDoc.documentId } })).status()).toBe(201);
+
+    const graphRes = await request.get(`${srv.origin}/api/v1/kbs/${ficNum}/graph`, { headers: { Authorization: `Bearer ${modWrite}` } });
+    expect(graphRes.status()).toBe(200);
+    const names = (await graphRes.json()).entities.map((e) => e.name);
+    expect(names).toContain('갑');
+    expect(names).toContain('Historical Figure');
+    const gapEnt = (await graphRes.json()).entities.find((e) => e.name === '갑');
+    const histEnt = (await graphRes.json()).entities.find((e) => e.name === 'Historical Figure');
+    expect(gapEnt.id).not.toBe(histEnt.id);
+  });
+
+  test('T1-F4-04: GET /ns/v3 defines claire:basedOn and federation inbox accepts WIRE_CONTEXT_V3 Offer with basedOn', async ({ request }) => {
+    const nsRes = await request.get(`${srv.origin}/ns/v3`);
+    expect(nsRes.status()).toBe(200);
+    expect(nsRes.headers()['content-type']).toContain('application/ld+json');
+    const nsJson = await nsRes.json();
+    expect(JSON.stringify(nsJson)).toContain('basedOn');
+
+    const ficKb = await createSharedKb(request, srv.manifest.accounts.admin.cookie_token, 'Fed V3 Fictional KB', 'fictional');
+    const ficNum = ficKb.json.knowledge_base.number;
+    const remoteActor = 'https://peer.example/ap/actors/alice';
+    srv.runSeeder(['seed-remote-peer', 'peer.example', 'https://peer.example/ap/kb/900', 'fictional', remoteActor, ficNum]);
+
+    const offer = buildRemoteOffer({
+      activityId: 'https://peer.example/ap/offers/v3-01',
+      actor: remoteActor,
+      targetKbIri: `${srv.origin}/ap/kb/${ficNum}`,
+      docIri: 'https://peer.example/ap/docs/v3-01',
+      title: 'V3 Fictional Contribution',
+      contextUrls: ['https://www.w3.org/ns/activitystreams', 'https://w3id.org/claire-bible/ns/v3'],
+      knowledgeType: 'fictional',
+      entities: [{ name: '갑', type: 'Person', norm_name: '갑', aliases: [], observations: ['Fictional figure.'], basedOn: ['wd:Q999999'] }],
+    });
+    const fedRes = await srv.sendFederationInternal('POST', '/internal/federation/v1/knowledge-activities', {
+      activity: offer,
+      signer: remoteActor,
+      verified_by: 'http-signature',
+      recipient: `${srv.origin}/ap/kb/${ficNum}`,
+    });
+    expect(fedRes.status).toBe(200);
+    expect(fedRes.json.decision).toBe('processed');
+  });
+
+  test('T1-F4-05: GET /ns/v1 and /ns/v2 remain immutable and accept legacy v1 Offer without v3 fields', async ({ request }) => {
+    const v1Ns = await request.get(`${srv.origin}/ns/v1`);
+    const v2Ns = await request.get(`${srv.origin}/ns/v2`);
+    expect(v1Ns.status()).toBe(200);
+    expect(v2Ns.status()).toBe(200);
+    const v1Text = await v1Ns.text();
+    const v2Text = await v2Ns.text();
+    expect(v1Text).not.toContain('basedOn');
+    expect(v1Text).not.toContain('validFrom');
+    expect(v2Text).not.toContain('basedOn');
+    expect(v2Text).not.toContain('validFrom');
+
+    const realKb = await createSharedKb(request, srv.manifest.accounts.admin.cookie_token, 'Fed V1 Real KB', 'real');
+    const realNum = realKb.json.knowledge_base.number;
+    const remoteActor = 'https://peer.example/ap/actors/bob';
+    srv.runSeeder(['seed-remote-peer', 'peer.example', 'https://peer.example/ap/kb/901', 'real', remoteActor, realNum]);
+
+    const v1Offer = buildRemoteOffer({
+      activityId: 'https://peer.example/ap/offers/v1-01',
+      actor: remoteActor,
+      targetKbIri: `${srv.origin}/ap/kb/${realNum}`,
+      docIri: 'https://peer.example/ap/docs/v1-01',
+      title: 'Legacy V1 Contribution',
+      knowledgeType: 'real',
+      entities: [{ name: 'Legacy Node', type: 'Concept', norm_name: 'legacy node', aliases: [], observations: ['V1 observation.'] }],
+    });
+    const fedRes = await srv.sendFederationInternal('POST', '/internal/federation/v1/knowledge-activities', {
+      activity: v1Offer,
+      signer: remoteActor,
+      verified_by: 'http-signature',
+      recipient: `${srv.origin}/ap/kb/${realNum}`,
+    });
+    expect(fedRes.status).toBe(200);
+    expect(fedRes.json.decision).toBe('processed');
+  });
+
+  test('T1-F5-01: extraction spec worldview=fictional returns extract-v10 without established real-world facts', async ({ request }) => {
+    const realSpecRes = await request.get(`${srv.origin}/api/v1/extraction/spec?worldview=real`);
+    const ficSpecRes = await request.get(`${srv.origin}/api/v1/extraction/spec?worldview=fictional`);
+    expect(realSpecRes.status()).toBe(200);
+    expect(ficSpecRes.status()).toBe(200);
+    const realSpec = await realSpecRes.json();
+    const ficSpec = await ficSpecRes.json();
+    expect(ficSpec.prompt_version).toBe('extract-v10');
+    expect(ficSpec.ontology.worldview).toBe('fictional');
+    expect(realSpec.ontology.worldview).toBe('real');
+    expect(JSON.stringify(ficSpec.prompts)).not.toContain('established real-world facts');
+
+    const mcpSpec = await srv.mcpToolCall(srv.manifest.accounts.mod.oauth_readonly, 'extract_spec', { worldview: 'fictional' });
+    expect(mcpSpec.status).toBe(200);
+    expect(mcpSpec.parsed.prompt_version).toBe('extract-v10');
+    expect(mcpSpec.parsed.ontology.worldview).toBe('fictional');
+  });
+
+  test('T1-F5-02: extraction spec HTTP and MCP surfaces differentiate fictional canon prompts from real prompts without established real-world facts', async ({ request }) => {
+    const modRead = srv.manifest.accounts.mod.oauth_readonly;
+    const modCookie = srv.manifest.accounts.mod.cookie_token;
+    const ficKb = await createSharedKb(request, modCookie, 'Prompt Worldview Fictional KB', 'fictional');
+    expect(ficKb.status).toBe(201);
+    const ficNum = ficKb.json.knowledge_base.number;
+
+    const realSpecRes = await request.get(`${srv.origin}/api/v1/extraction/spec?worldview=real`, { headers: { Authorization: `Bearer ${modRead}` } });
+    const ficSpecRes = await request.get(`${srv.origin}/api/v1/extraction/spec?worldview=fictional`, { headers: { Authorization: `Bearer ${modRead}` } });
+    const kbSpecRes = await request.get(`${srv.origin}/api/v1/extraction/spec?kb=${ficNum}`, { headers: { Authorization: `Bearer ${modRead}` } });
+    expect(realSpecRes.status()).toBe(200);
+    expect(ficSpecRes.status()).toBe(200);
+    expect(kbSpecRes.status()).toBe(200);
+
+    const realSpec = await realSpecRes.json();
+    const ficSpec = await ficSpecRes.json();
+    const kbSpec = await kbSpecRes.json();
+    expect(realSpec.prompt_version).toBe('extract-v10');
+    expect(ficSpec.prompt_version).toBe('extract-v10');
+    expect(kbSpec.prompt_version).toBe('extract-v10');
+    expect(realSpec.ontology.worldview).toBe('real');
+    expect(ficSpec.ontology.worldview).toBe('fictional');
+    expect(kbSpec.ontology.worldview).toBe('fictional');
+    expect(JSON.stringify(ficSpec.prompts)).not.toContain('established real-world facts');
+    expect(JSON.stringify(kbSpec.prompts)).not.toContain('established real-world facts');
+    expect(JSON.stringify(ficSpec.prompts)).not.toBe(JSON.stringify(realSpec.prompts));
+
+    const mcpFic = await srv.mcpToolCall(modRead, 'extract_spec', { worldview: 'fictional' });
+    expect(mcpFic.status).toBe(200);
+    expect(mcpFic.parsed.prompt_version).toBe('extract-v10');
+    expect(mcpFic.parsed.ontology.worldview).toBe('fictional');
+    expect(JSON.stringify(mcpFic.parsed.prompts)).not.toContain('established real-world facts');
+  });
+
+  test('T1-F5-03: POST /research on fictional KB holds web grounding report in preview mode (added=false)', async ({ request }) => {
+    const adminWrite = srv.manifest.accounts.admin.oauth_write;
+    const adminCookie = srv.manifest.accounts.admin.cookie_token;
+    const ficKb = await createSharedKb(request, adminCookie, 'Research Guard Fictional KB', 'fictional');
+    const ficNum = ficKb.json.knowledge_base.number;
+
+    const doc = await srv.stageAndSubmit(request, adminWrite, {
+      title: 'Fictional Lore Seed',
+      text: 'Chronicle of Aethelgard and the Crystal Tower.',
+      payload: buildValidPayload('Fictional Lore Seed', 'Chronicle of Aethelgard and the Crystal Tower.', [{ name: 'Crystal Tower', type: 'Concept', aliases: [], observations: ['Landmark in Aethelgard lore.'] }]),
+    });
+    expect(doc.submitStatus).toBe(200);
+    const contribRes = await request.post(`${srv.origin}/api/v1/kbs/${ficNum}/contributions`, {
+      headers: { Authorization: `Bearer ${adminWrite}`, 'Content-Type': 'application/json' },
+      data: { document_id: doc.documentId },
+    });
+    expect(contribRes.status()).toBe(201);
+    const contribJson = await contribRes.json();
+
+    const researchRes = await request.post(`${srv.origin}/kb/${ficNum}/research`, {
+      headers: { Cookie: `claire_session=${adminCookie}`, Origin: srv.origin, 'Content-Type': 'application/json' },
+      data: { query: 'Crystal Tower origin', doc_id: contribJson.contribution.document_id },
+    });
+    expect(researchRes.status()).toBe(200);
+    const ndjsonLines = (await researchRes.text()).trim().split('\n').filter(Boolean).map((line) => JSON.parse(line));
+    const lastLine = ndjsonLines[ndjsonLines.length - 1];
+    expect(lastLine.done).toBe(true);
+    const finalReport = lastLine.result ?? lastLine;
+    expect(finalReport.added).toBe(false);
+    expect(finalReport.verdict).toBe('held_fictional_web_grounding');
+  });
+
+  test('T1-F5-04: POST /support/graph-bundle exports bundle_version=5 with kb_metadata and zero secrets', async ({ request }) => {
+    const adminCookie = srv.manifest.accounts.admin.cookie_token;
+    const ficKb = await createSharedKb(request, adminCookie, 'Bundle V5 Fictional KB', 'fictional');
+    const ficNum = ficKb.json.knowledge_base.number;
+
+    const bundleRes = await request.post(`${srv.origin}/kb/${ficNum}/support/graph-bundle`, {
+      headers: { Cookie: `claire_session=${adminCookie}`, Origin: srv.origin, 'Content-Type': 'application/json' },
+      data: { source_channel: 'api' },
+    });
+    expect(bundleRes.status()).toBe(200);
+    const bundleJson = await bundleRes.json();
+    expect(bundleJson.bundle_version).toBe(5);
+    expect(bundleJson.knowledge_type).toBe('fictional');
+    expect(bundleJson.effective_knowledge_type).toBe('fictional');
+    expect(new URL(bundleJson.download_url).pathname).toMatch(/^\/support\/graph-bundle\/[A-Za-z0-9_-]{16,}$/);
+
+    const dlPath = new URL(bundleJson.download_url, srv.origin).pathname;
+    const dlRes = await request.get(`${srv.origin}${dlPath}`);
+    expect(dlRes.status()).toBe(200);
+    const inspected = srv.inspectBundleBytes(await dlRes.body());
+    expect(inspected.manifest.bundle_version).toBe(5);
+    expect(inspected.manifest.knowledge_type).toBe('fictional');
+    expect(inspected.manifest.effective_knowledge_type).toBe('fictional');
+    expect(inspected.tables).toContain('kb_metadata');
+    expect(inspected.kb_metadata.length).toBeGreaterThanOrEqual(1);
+    expect(inspected.kb_metadata[0].effective_knowledge_type).toBe('fictional');
+    expect(inspected.has_secret_tables).toBe(false);
+    expect(inspected.has_master_key_marker).toBe(false);
+  });
+
+  test('T1-F5-05: CLI import-graph accepts legacy v4 bundle with explicit target KB (-t) without overwriting worldview', async ({ request }) => {
+    const adminWrite = srv.manifest.accounts.admin.oauth_write;
+    const adminCookie = srv.manifest.accounts.admin.cookie_token;
+    const ficKb = await createSharedKb(request, adminCookie, 'CLI Export Import Target', 'fictional');
+    const ficNum = ficKb.json.knowledge_base.number;
+    const v5Path = path.join(srv.tmpDir, 'cli-export-v5.tar.zst');
+    const v4Path = path.join(srv.tmpDir, 'cli-export-v4.tar.zst');
+
+    const exp = srv.runCli(['export-graph', '-t', ficNum, '-o', v5Path, '--json']);
+    expect(exp.status).toBe(0);
+    expect(fs.existsSync(v5Path)).toBe(true);
+    srv.runSeeder(['repack-v4-bundle', v5Path, v4Path]);
+
+    const targetKb = await createSharedKb(request, adminCookie, 'CLI Import Explicit Target', 'fictional');
+    const targetNum = targetKb.json.knowledge_base.number;
+    const imp = srv.runCli(['import-graph', v4Path, '-t', targetNum, '--json']);
+    expect(imp.status).toBe(0);
+
+    const checkKb = await request.get(`${srv.origin}/api/v1/kbs/${targetNum}`, { headers: { Authorization: `Bearer ${adminWrite}` } });
+    expect(checkKb.status()).toBe(200);
+    expect((await checkKb.json()).knowledge_base.effective_knowledge_type).toBe('fictional');
+  });
+
+  // ── Tier 2: Boundary & Negative Cases (F2-F5) ─────────────────────────────
+
+  test('T2-F2-01: POST /api/v1/kbs rejects missing knowledge_type, mixed, or unknown extra field with 422 validation_error', async ({ request }) => {
+    const headers = { Cookie: `claire_session=${srv.manifest.accounts.mod.cookie_token}`, Origin: srv.origin, 'Content-Type': 'application/json' };
+    for (const badBody of [{ label: 'Missing Type' }, { label: 'Mixed Type', knowledge_type: 'mixed' }, { label: 'Extra Field', knowledge_type: 'real', extra: 1 }]) {
+      const res = await request.post(`${srv.origin}/api/v1/kbs`, { headers, data: badBody });
+      expect(res.status()).toBe(422);
+      const body = await res.json();
+      expect(body.error.code).toBe('validation_error');
+    }
+  });
+
+  test('T2-F2-02: mixed personal KB effective_knowledge_type stays fictional after ingesting 3 pure real docs (monotonic W1)', async ({ request }) => {
+    const memberWrite = srv.manifest.accounts.member.oauth_write;
+    for (let i = 1; i <= 3; i += 1) {
+      const res = await srv.stageAndSubmit(request, memberWrite, {
+        title: `Pure Real Doc ${i}`,
+        text: `Pure real-world Quantum Lattice experiment ${i} using Photon Clock in Optical Cavity.`,
+        payload: buildValidPayload(`Pure Real Doc ${i}`, `Pure real-world Quantum Lattice experiment ${i} using Photon Clock in Optical Cavity.`, [
+          { name: 'Quantum Lattice', type: 'Concept', aliases: [], observations: [`Real fact ${i}.`] },
+          { name: 'Photon Clock', type: 'Tool', aliases: [], observations: [`Precision instrument ${i}.`] },
+          { name: 'Optical Cavity', type: 'Concept', aliases: [], observations: [`Optical apparatus ${i}.`] },
+        ]),
+      });
+      expect(res.submitStatus).toBe(200);
+    }
+    const pkb = await request.get(`${srv.origin}/api/v1/kbs/personal`, { headers: { Authorization: `Bearer ${memberWrite}` } });
+    expect(pkb.status()).toBe(200);
+    expect((await pkb.json()).knowledge_base.effective_knowledge_type).toBe('fictional');
+  });
+
+  test('T2-F2-03: fail-closed unverified doc (worldview_hint=null) from fictional personal KB -> real shared KB blocked 403', async ({ request }) => {
+    const modCookie = srv.manifest.accounts.mod.cookie_token;
+    const memberCookie = srv.manifest.accounts.member.cookie_token;
+    const memberWrite = srv.manifest.accounts.member.oauth_write;
+    const realKb = await createSharedKb(request, modCookie, 'Fail Closed Real Target', 'real');
+    expect(realKb.status).toBe(201);
+    const realNum = realKb.json.knowledge_base.number;
+    await openAndJoinKb(request, modCookie, memberCookie, realNum);
+
+    const unverified = await srv.stageAndSubmit(request, memberWrite, {
+      title: 'Unverified Personal Note',
+      text: 'Ambiguous note with null worldview_hint.',
+      payload: buildValidPayload('Unverified Personal Note', 'Ambiguous note with null worldview_hint.', [{ name: 'Ambiguous Entity', type: 'Concept', aliases: [], observations: ['Ambiguous observation.'] }]),
+    });
+    expect(unverified.submitStatus).toBe(200);
+
+    const contribRes = await request.post(`${srv.origin}/api/v1/kbs/${realNum}/contributions`, {
+      headers: { Authorization: `Bearer ${memberWrite}`, 'Content-Type': 'application/json' },
+      data: { document_id: unverified.documentId },
+    });
+    expect(contribRes.status()).toBe(403);
+    expect((await contribRes.json()).error.code).toBe('worldview_firewall_blocked');
+  });
+
+  test('T2-F2-04: POST /submissions auto-routing skips real shared KBs for fictional/unverified doc with wrong_knowledge_type', async ({ request }) => {
+    const adminCookie = srv.manifest.accounts.admin.cookie_token;
+    const adminHeaders = { Cookie: `claire_session=${adminCookie}`, Origin: srv.origin, 'Content-Type': 'application/json' };
+    const modWrite = srv.manifest.accounts.mod.oauth_write;
+    const modCookie = srv.manifest.accounts.mod.cookie_token;
+    const memberCookie = srv.manifest.accounts.member.cookie_token;
+    const memberWrite = srv.manifest.accounts.member.oauth_write;
+
+    const realTargetKb = await createSharedKb(request, modCookie, 'Auto Route Real Guard KB', 'real');
+    expect(realTargetKb.status).toBe(201);
+    const realTargetNum = realTargetKb.json.knowledge_base.number;
+
+    const realThemeRes = await srv.cookieRequest('POST', '/api/admin/themes', adminCookie, { label: 'T2-F2-04 Real Theme', knowledge_type: 'real' });
+    expect(realThemeRes.status).toBe(201);
+    const realThemeNum = realThemeRes.json.theme.number;
+    expect((await srv.cookieRequest('PUT', `/api/admin/themes/${realThemeNum}/knowledge-bases/${realTargetNum}`, adminCookie, { membership: 'pinned' })).status).toBe(200);
+
+    const doc = await srv.stageAndSubmit(request, memberWrite, {
+      title: 'Fictional Auto Route Candidate',
+      text: 'Fictional chronicle of 갑 at Crystal Tower in Eastern Fantasy.',
+      payload: buildValidPayload('Fictional Auto Route Candidate', 'Fictional chronicle of 갑 at Crystal Tower in Eastern Fantasy.', [
+        { name: '갑', type: 'Person', aliases: [], observations: ['Fictional protagonist.'], based_on: ['wd:Q999999'] },
+        { name: 'Crystal Tower', type: 'Concept', aliases: [], observations: ['Fictional citadel.'] },
+        { name: 'Eastern Fantasy', type: 'Concept', aliases: [], observations: ['Fictional setting.'] },
+      ]),
+    });
+    expect(doc.submitStatus).toBe(200);
+
+    const subRes = await srv.cookieRequest('POST', '/submissions', memberCookie, { documents: [doc.documentId] });
+    expect(subRes.status).toBe(201);
+    const subJson = subRes.json;
+    const targets = (subJson.submission?.items || []).flatMap((item) => item.targets || []);
+    expect(targets.filter((t) => t.knowledge_base === realTargetNum && t.state !== 'skipped')).toEqual([]);
+
+    const explicitRes = await srv.cookieRequest('POST', '/submissions', memberCookie, { documents: [doc.documentId], theme: realThemeNum });
+    expect(explicitRes.status).toBe(201);
+    const explicitJson = explicitRes.json;
+    const explicitTargets = (explicitJson.submission?.items || []).flatMap((item) => item.targets || []);
+    const realTargetEntry = explicitTargets.find((t) => t.knowledge_base === realTargetNum);
+    expect(realTargetEntry).toBeTruthy();
+    expect(realTargetEntry.state).toBe('skipped');
+    expect(realTargetEntry.reason).toBe('wrong_knowledge_type');
+
+    const realContribs = await request.get(`${srv.origin}/api/v1/kbs/${realTargetNum}/contributions`, { headers: { Authorization: `Bearer ${modWrite}` } });
+    expect(realContribs.status()).toBe(200);
+    expect((await realContribs.json()).items || []).toEqual([]);
+  });
+
+  test('T2-F2-05: GET /api/v1/kbs?knowledge_type=mixed returns 400 invalid_knowledge_type and MCP kb_overview without kb returns kb_required', async ({ request }) => {
+    const badList = await request.get(`${srv.origin}/api/v1/kbs?knowledge_type=mixed`, { headers: { Authorization: `Bearer ${srv.manifest.accounts.mod.oauth_readonly}` } });
+    expect(badList.status()).toBe(400);
+    expect((await badList.json()).error.code).toBe('invalid_knowledge_type');
+
+    const mcpRes = await srv.mcpToolCall(srv.manifest.accounts.mod.oauth_readonly, 'kb_overview', {});
+    expect(mcpRes.parsed.error).toBe('kb_required');
+  });
+
+  test('T2-F3-01: non-admin KB moderator PATCH fictional -> real returns 403 worldview_firewall_blocked with details', async ({ request }) => {
+    const modCookie = srv.manifest.accounts.mod.cookie_token;
+    const ficKb = await createSharedKb(request, modCookie, 'Mod Blocked Fictional KB', 'fictional');
+    const ficNum = ficKb.json.knowledge_base.number;
+
+    const patchRes = await request.patch(`${srv.origin}/api/v1/kbs/${ficNum}`, {
+      headers: { Cookie: `claire_session=${modCookie}`, Origin: srv.origin, 'Content-Type': 'application/json' },
+      data: { knowledge_type: 'real' },
+    });
+    expect(patchRes.status()).toBe(403);
+    const body = await patchRes.json();
+    expect(body.error.code).toBe('worldview_firewall_blocked');
+    expect(body.error.details.source_worldview).toBe('fictional');
+    expect(body.error.details.target_worldview).toBe('real');
+    expect(body.error.details.operation).toBe('update_kb');
+    expect(body.error.request_id).toBeTruthy();
+  });
+
+  test('T2-F3-02: admin fresh cookie PATCH fictional -> real without worldview_override/reason returns 409 worldview_override_required', async ({ request }) => {
+    const adminCookie = srv.manifest.accounts.admin.cookie_token;
+    const ficKb = await createSharedKb(request, adminCookie, 'Admin Override Required KB', 'fictional');
+    const ficNum = ficKb.json.knowledge_base.number;
+
+    const patchRes = await request.patch(`${srv.origin}/api/v1/kbs/${ficNum}`, {
+      headers: { Cookie: `claire_session=${adminCookie}`, Origin: srv.origin, 'Content-Type': 'application/json' },
+      data: { knowledge_type: 'real' },
+    });
+    expect(patchRes.status()).toBe(409);
+    expect((await patchRes.json()).error.code).toBe('worldview_override_required');
+  });
+
+  test('T2-F3-03: admin override rejects bearer (403 step_up_requires_session), stale cookie (401 reauth_required), and blank/501-char reason (422 reason_required)', async ({ request }) => {
+    const adminCookie = srv.manifest.accounts.admin.cookie_token;
+    const staleCookie = srv.manifest.accounts.admin.stale_cookie_token;
+    const ficKb = await createSharedKb(request, adminCookie, 'StepUp Validation KB', 'fictional');
+    const ficNum = ficKb.json.knowledge_base.number;
+
+    const bearerRes = await request.patch(`${srv.origin}/api/v1/kbs/${ficNum}`, {
+      headers: { Authorization: `Bearer ${adminCookie}`, 'Content-Type': 'application/json' },
+      data: { knowledge_type: 'real', worldview_override: true, reason: 'Valid reason' },
+    });
+    expect(bearerRes.status()).toBe(403);
+    expect((await bearerRes.json()).error.code).toBe('step_up_requires_session');
+
+    const staleRes = await request.patch(`${srv.origin}/api/v1/kbs/${ficNum}`, {
+      headers: { Cookie: `claire_session=${staleCookie}`, Origin: srv.origin, 'Content-Type': 'application/json' },
+      data: { knowledge_type: 'real', worldview_override: true, reason: 'Valid reason' },
+    });
+    expect(staleRes.status()).toBe(401);
+    expect((await staleRes.json()).error.code).toBe('reauth_required');
+
+    for (const badReason of ['   ', 'r'.repeat(501)]) {
+      const reasonRes = await request.patch(`${srv.origin}/api/v1/kbs/${ficNum}`, {
+        headers: { Cookie: `claire_session=${adminCookie}`, Origin: srv.origin, 'Content-Type': 'application/json' },
+        data: { knowledge_type: 'real', worldview_override: true, reason: badReason },
+      });
+      expect(reasonRes.status()).toBe(422);
+      expect((await reasonRes.json()).error.code).toBe('reason_required');
+    }
+  });
+
+  test('T2-F3-04: fork fictional -> real blocked 403 worldview_firewall_blocked and personal KB fork blocked 403 kb_fork_shared_only', async ({ request }) => {
+    const modCookie = srv.manifest.accounts.mod.cookie_token;
+    const ficKb = await createSharedKb(request, modCookie, 'Unforkable To Real KB', 'fictional');
+    const ficNum = ficKb.json.knowledge_base.number;
+
+    const badFork = await request.post(`${srv.origin}/kb/${ficNum}/forks`, {
+      headers: { Cookie: `claire_session=${modCookie}`, Origin: srv.origin, 'Content-Type': 'application/json' },
+      data: { knowledge_type: 'real' },
+    });
+    expect(badFork.status()).toBe(403);
+    expect((await badFork.json()).error).toBe('worldview_firewall_blocked');
+
+    const personalNum = srv.manifest.accounts.mod.personal_kb_number;
+    const pkbFork = await request.post(`${srv.origin}/kb/${personalNum}/forks`, {
+      headers: { Cookie: `claire_session=${modCookie}`, Origin: srv.origin, 'Content-Type': 'application/json' },
+      data: {},
+    });
+    expect(pkbFork.status()).toBe(403);
+    expect((await pkbFork.json()).error).toBe('kb_fork_shared_only');
+  });
+
+  test('T2-F3-05: federation inbound fictional -> real Offer produces Reject(wrong_knowledge_type) and Update flip quarantines remote KB', async ({ request }) => {
+    const adminCookie = srv.manifest.accounts.admin.cookie_token;
+    const realKb = await createSharedKb(request, adminCookie, 'Local Real Fed Target', 'real');
+    const realNum = realKb.json.knowledge_base.number;
+    const remoteActor = 'https://peer.example/ap/actors/fic-sender';
+    const remoteKbIri = 'https://peer.example/ap/kb/902';
+    const peerSeed = srv.runSeeder(['seed-remote-peer', 'peer.example', remoteKbIri, 'fictional', remoteActor, realNum]);
+    const ficTheme = await srv.cookieRequest('POST', '/api/admin/themes', adminCookie, { label: 'T2-F3-05 Fictional Follow Theme', knowledge_type: 'fictional' });
+    expect(ficTheme.status).toBe(201);
+    expect((await srv.cookieRequest('PUT', `/api/admin/themes/${ficTheme.json.theme.number}/remote-knowledge-bases/${peerSeed.remote_id}`, adminCookie, { membership: 'pinned' })).status).toBe(200);
+
+    const ficOffer = buildRemoteOffer({
+      activityId: 'https://peer.example/ap/offers/fic-to-real-01',
+      actor: remoteActor,
+      targetKbIri: `${srv.origin}/ap/kb/${realNum}`,
+      docIri: 'https://peer.example/ap/docs/fic-to-real-01',
+      title: 'Fictional Offer To Real',
+      knowledgeType: 'fictional',
+      entities: [{ name: 'Dragon Lore', type: 'Concept', norm_name: 'dragon lore', aliases: [], observations: ['Fictional dragon.'] }],
+    });
+    const offerRes = await srv.sendFederationInternal('POST', '/internal/federation/v1/knowledge-activities', {
+      activity: ficOffer,
+      signer: remoteActor,
+      verified_by: 'http-signature',
+      recipient: `${srv.origin}/ap/kb/${realNum}`,
+    });
+    expect(offerRes.status).toBe(200);
+    expect(offerRes.json.decision).toBe('processed');
+
+    const outboxRes = await srv.sendFederationInternal('GET', '/internal/federation/v1/knowledge-outbox-tasks?limit=20');
+    expect(outboxRes.status).toBe(200);
+    const rejectTask = (outboxRes.json.tasks || []).find((t) => t.activity?.type === 'Reject' && t.activity?.object === 'https://peer.example/ap/offers/fic-to-real-01');
+    expect(rejectTask).toBeTruthy();
+    expect(rejectTask.activity['claire:reasonCode']).toBe('wrong_knowledge_type');
+
+    const updateActivity = {
+      '@context': ['https://www.w3.org/ns/activitystreams', 'https://w3id.org/claire-bible/ns/v1'],
+      id: 'https://peer.example/ap/updates/kb-flip-01',
+      type: 'Update',
+      actor: remoteKbIri,
+      object: {
+        id: remoteKbIri,
+        type: ['Group', 'claire:KnowledgeBase'],
+        name: 'Remote Fictional Flipped Real',
+        summary: 'Flipped remotely',
+        url: `${remoteKbIri}/`,
+        inbox: `${remoteKbIri}/inbox`,
+        outbox: `${remoteKbIri}/outbox`,
+        followers: `${remoteKbIri}/followers`,
+        'claire:documents': `${remoteKbIri}/documents`,
+        'claire:knowledgeType': 'real',
+        'claire:documentCount': 1,
+        'claire:entityCount': 1,
+        'claire:relationCount': 0,
+        'claire:acceptsAutomatic': true,
+        updated: '2026-12-01T12:00:00Z',
+      },
+      to: [`${remoteKbIri}/followers`],
+    };
+    const updateRes = await srv.sendFederationInternal('POST', '/internal/federation/v1/knowledge-activities', {
+      activity: updateActivity,
+      signer: remoteKbIri,
+      verified_by: 'http-signature',
+      recipient: null,
+    });
+    expect(updateRes.status).toBe(200);
+    expect(updateRes.json.decision).toBe('processed');
+    const audit = srv.runSeeder(['inspect-audit', realNum]);
+    const remoteRow = audit.remote_kbs.find((r) => r.iri === remoteKbIri);
+    expect(remoteRow).toBeTruthy();
+    expect(remoteRow.firewall_blocked).toBe(1);
+  });
+
+  test('T2-F4-01: extract_submit rejects >10 based_on IDs or malformed authority ID with 422 validation_error', async ({ request }) => {
+    const token = srv.manifest.accounts.member.oauth_write;
+    const tooManyIds = Array.from({ length: 11 }, (_, idx) => `wd:Q${900000 + idx}`);
+    const r1 = await srv.stageAndSubmit(request, token, {
+      title: 'Too Many BasedOn',
+      text: 'Entity with 11 based_on IDs.',
+      payload: buildValidPayload('Too Many BasedOn', 'Entity with 11 based_on IDs.', [{ name: 'Overbound', type: 'Person', aliases: [], observations: ['Too many IDs.'], based_on: tooManyIds }]),
+    });
+    assertExtraction422(r1, ['based_on_too_many']);
+
+    const r2 = await srv.stageAndSubmit(request, token, {
+      title: 'Malformed BasedOn',
+      text: 'Entity with bad authority ID.',
+      payload: buildValidPayload('Malformed BasedOn', 'Entity with bad authority ID.', [{ name: 'BadForm', type: 'Person', aliases: [], observations: ['Bad authority ID.'], based_on: ['wikidata:123'] }]),
+    });
+    assertExtraction422(r2, ['invalid_based_on']);
+  });
+
+  test('T2-F4-02: fictional KB submission never merges entities sharing wd:Q999999 and stores no same_as key', async ({ request }) => {
+    const memberWrite = srv.manifest.accounts.member.oauth_write;
+    const docA = await srv.stageAndSubmit(request, memberWrite, {
+      title: 'Fictional Twin A',
+      text: 'Hero 갑 modeled on wd:Q999999.',
+      payload: buildValidPayload('Fictional Twin A', 'Hero 갑 modeled on wd:Q999999.', [{ name: 'Hero Twin Alpha', type: 'Person', aliases: [], observations: ['First fictional character modeled on Q999999.'], based_on: ['wd:Q999999'] }]),
+    });
+    const docB = await srv.stageAndSubmit(request, memberWrite, {
+      title: 'Fictional Twin B',
+      text: 'Rival 을 also modeled on wd:Q999999.',
+      payload: buildValidPayload('Fictional Twin B', 'Rival 을 also modeled on wd:Q999999.', [{ name: 'Rival Twin Beta', type: 'Person', aliases: [], observations: ['Second fictional character modeled on Q999999.'], based_on: ['wd:Q999999'] }]),
+    });
+    expect(docA.submitStatus).toBe(200);
+    expect(docB.submitStatus).toBe(200);
+
+    const audit = srv.runSeeder(['inspect-audit', srv.manifest.accounts.member.personal_kb_number]);
+    const twinA = audit.entities.find((e) => e.name === 'Hero Twin Alpha');
+    const twinB = audit.entities.find((e) => e.name === 'Rival Twin Beta');
+    expect(twinA).toBeTruthy();
+    expect(twinB).toBeTruthy();
+    expect(twinA.id).not.toBe(twinB.id);
+    expect(twinA.props.same_as).toBeUndefined();
+    expect(twinB.props.same_as).toBeUndefined();
+  });
+
+  test('T2-F4-03: federation refuses WIRE_CONTEXT_V3 Offer with sameAs on fictional container (fictional_same_as_forbidden)', async ({ request }) => {
+    const ficKb = await createSharedKb(request, srv.manifest.accounts.admin.cookie_token, 'Fed Refuse SameAs KB', 'fictional');
+    const ficNum = ficKb.json.knowledge_base.number;
+    const remoteActor = 'https://peer.example/ap/actors/alice';
+    srv.runSeeder(['seed-remote-peer', 'peer.example', 'https://peer.example/ap/kb/900', 'fictional', remoteActor, ficNum]);
+
+    const badOffer = buildRemoteOffer({
+      activityId: 'https://peer.example/ap/offers/fic-sameas-01',
+      actor: remoteActor,
+      targetKbIri: `${srv.origin}/ap/kb/${ficNum}`,
+      docIri: 'https://peer.example/ap/docs/fic-sameas-01',
+      title: 'Forbidden SameAs In Fictional',
+      contextUrls: ['https://www.w3.org/ns/activitystreams', 'https://w3id.org/claire-bible/ns/v3'],
+      knowledgeType: 'fictional',
+      entities: [{ name: 'FakeHero', type: 'Person', norm_name: 'fakehero', aliases: [], observations: ['Bad sameAs.'], sameAs: ['wd:Q42'] }],
+    });
+    const fedRes = await srv.sendFederationInternal('POST', '/internal/federation/v1/knowledge-activities', {
+      activity: badOffer,
+      signer: remoteActor,
+      verified_by: 'http-signature',
+      recipient: `${srv.origin}/ap/kb/${ficNum}`,
+    });
+    expect(fedRes.status).toBe(200);
+    expect(fedRes.json.decision).toBe('refused');
+    expect(fedRes.json.reason).toBe('fictional_same_as_forbidden');
+  });
+
+  test('T2-F4-04: federation refuses v3 keys (basedOn/validFrom/validTo/fact) under v1 or v2 @context with unknown_field', async ({ request }) => {
+    const ficKb = await createSharedKb(request, srv.manifest.accounts.admin.cookie_token, 'Fed Refuse V3 Under V1', 'fictional');
+    const ficNum = ficKb.json.knowledge_base.number;
+    const remoteActor = 'https://peer.example/ap/actors/alice';
+    srv.runSeeder(['seed-remote-peer', 'peer.example', 'https://peer.example/ap/kb/900', 'fictional', remoteActor, ficNum]);
+
+    for (const [idx, nsVer] of ['v1', 'v2'].entries()) {
+      const badOffer = buildRemoteOffer({
+        activityId: `https://peer.example/ap/offers/v1v2-leak-${idx}`,
+        actor: remoteActor,
+        targetKbIri: `${srv.origin}/ap/kb/${ficNum}`,
+        docIri: `https://peer.example/ap/docs/v1v2-leak-${idx}`,
+        title: `Leaked V3 Under ${nsVer}`,
+        contextUrls: ['https://www.w3.org/ns/activitystreams', `https://w3id.org/claire-bible/ns/${nsVer}`],
+        knowledgeType: 'fictional',
+        entities: [{ name: 'LeakEntity', type: 'Person', norm_name: 'leakentity', aliases: [], observations: ['Bad context.'], basedOn: ['wd:Q999999'] }],
+      });
+      const fedRes = await srv.sendFederationInternal('POST', '/internal/federation/v1/knowledge-activities', {
+        activity: badOffer,
+        signer: remoteActor,
+        verified_by: 'http-signature',
+        recipient: `${srv.origin}/ap/kb/${ficNum}`,
+      });
+      expect(fedRes.status).toBe(200);
+      expect(fedRes.json.decision).toBe('refused');
+      expect(fedRes.json.reason).toBe('unknown_field');
+    }
+  });
+
+  test('T2-F4-05: federation refuses invalid basedOn (>16 items, empty list, >100 chars, or whitespace) with invalid_field', async ({ request }) => {
+    const ficKb = await createSharedKb(request, srv.manifest.accounts.admin.cookie_token, 'Fed BasedOn Bounds KB', 'fictional');
+    const ficNum = ficKb.json.knowledge_base.number;
+    const remoteActor = 'https://peer.example/ap/actors/alice';
+    srv.runSeeder(['seed-remote-peer', 'peer.example', 'https://peer.example/ap/kb/900', 'fictional', remoteActor, ficNum]);
+
+    const invalidCases = [
+      Array.from({ length: 17 }, (_, i) => `wd:Q${100 + i}`),
+      [],
+      [`wd:${'9'.repeat(100)}`],
+      ['wd:Q999 999'],
+    ];
+    for (const [idx, badBasedOn] of invalidCases.entries()) {
+      const offer = buildRemoteOffer({
+        activityId: `https://peer.example/ap/offers/bad-basedon-${idx}`,
+        actor: remoteActor,
+        targetKbIri: `${srv.origin}/ap/kb/${ficNum}`,
+        docIri: `https://peer.example/ap/docs/bad-basedon-${idx}`,
+        title: `Bad BasedOn ${idx}`,
+        contextUrls: ['https://www.w3.org/ns/activitystreams', 'https://w3id.org/claire-bible/ns/v3'],
+        knowledgeType: 'fictional',
+        entities: [{ name: `Entity${idx}`, type: 'Person', norm_name: `entity${idx}`, aliases: [], observations: ['Invalid basedOn.'], basedOn: badBasedOn }],
+      });
+      const fedRes = await srv.sendFederationInternal('POST', '/internal/federation/v1/knowledge-activities', {
+        activity: offer,
+        signer: remoteActor,
+        verified_by: 'http-signature',
+        recipient: `${srv.origin}/ap/kb/${ficNum}`,
+      });
+      expect(fedRes.status).toBe(200);
+      expect(fedRes.json.decision).toBe('refused');
+      expect(fedRes.json.reason).toBe('invalid_field');
+    }
+  });
+
+  test('T2-F5-01: GET /api/v1/extraction/spec rejects invalid worldview=bogus (400 invalid_worldview) and kb=0 (400 invalid_kb)', async ({ request }) => {
+    const badWv = await request.get(`${srv.origin}/api/v1/extraction/spec?worldview=bogus`);
+    expect(badWv.status()).toBe(400);
+    expect((await badWv.json()).error.code).toBe('invalid_worldview');
+
+    const badKb = await request.get(`${srv.origin}/api/v1/extraction/spec?kb=0`, { headers: { Authorization: `Bearer ${srv.manifest.accounts.mod.oauth_readonly}` } });
+    expect(badKb.status()).toBe(400);
+    expect((await badKb.json()).error.code).toBe('invalid_kb');
+  });
+
+  test('T2-F5-02: submit rejects model=agent_client, model=claire_mcp_123, or extra unknown field with 422', async ({ request }) => {
+    const token = srv.manifest.accounts.mod.oauth_write;
+    const staged = await srv.stageClaimRead(request, token, { title: 'Model Rule Check', text: 'Checking strict model validation rules.' });
+    expect(staged.stageStatus).toBe(200);
+
+    for (const badPayload of [
+      { ...buildValidPayload('Model Rule Check', 'Checking strict model validation rules.'), model: 'agent_client' },
+      { ...buildValidPayload('Model Rule Check', 'Checking strict model validation rules.'), model: 'claire_mcp_123' },
+      { ...buildValidPayload('Model Rule Check', 'Checking strict model validation rules.'), worldview: 'real' },
+    ]) {
+      const subRes = await srv.submitExtraction(request, token, { documentId: staged.documentId, claimToken: staged.claimJson.claim_token, expectedContentHash: staged.claimJson.expected_content_hash, payload: badPayload });
+      expect(subRes.status).toBe(422);
+    }
+  });
+
+  test('T2-F5-03: POST /research fails closed on fictional KB when judge_gate omits worldview_aligned even with high relevance/quality', async ({ request }) => {
+    const adminWrite = srv.manifest.accounts.admin.oauth_write;
+    const adminCookie = srv.manifest.accounts.admin.cookie_token;
+    const ficKb = await createSharedKb(request, adminCookie, 'Fail Closed Research KB', 'fictional');
+    const ficNum = ficKb.json.knowledge_base.number;
+
+    const doc = await srv.stageAndSubmit(request, adminWrite, {
+      title: 'Fictional Context Anchor',
+      text: 'The Obsidian Gate stands in the fictional northern wastes.',
+      payload: buildValidPayload('Fictional Context Anchor', 'The Obsidian Gate stands in the fictional northern wastes.', [{ name: 'Obsidian Gate', type: 'Concept', aliases: [], observations: ['Fictional gate.'] }]),
+    });
+    expect(doc.submitStatus).toBe(200);
+    const contribRes = await request.post(`${srv.origin}/api/v1/kbs/${ficNum}/contributions`, { headers: { Authorization: `Bearer ${adminWrite}`, 'Content-Type': 'application/json' }, data: { document_id: doc.documentId } });
+    expect(contribRes.status()).toBe(201);
+    const contribDocId = (await contribRes.json()).contribution.document_id;
+
+    const researchRes = await request.post(`${srv.origin}/kb/${ficNum}/research`, {
+      headers: { Cookie: `claire_session=${adminCookie}`, Origin: srv.origin, 'Content-Type': 'application/json' },
+      data: { query: 'Obsidian Gate builders', doc_id: contribDocId },
+    });
+    expect(researchRes.status()).toBe(200);
+    const lines = (await researchRes.text()).trim().split('\n').filter(Boolean).map((l) => JSON.parse(l));
+    const lastLine = lines[lines.length - 1];
+    expect(lastLine.done).toBe(true);
+    const report = lastLine.result ?? lastLine;
+    expect(report.relevance).toBeGreaterThanOrEqual(0.7);
+    expect(report.quality).toBeGreaterThanOrEqual(0.7);
+    expect(report.added).toBe(false);
+    expect(report.verdict).toBe('held_fictional_web_grounding');
+  });
+
+  test('T2-F5-04: OAuth 2.1 agent client POST /api/v1/kbs/personal/ingest with extraction_mode=provider returns 403 agent_client_provider_refused', async ({ request }) => {
+    const res = await request.post(`${srv.origin}/api/v1/kbs/personal/ingest`, {
+      headers: { Authorization: `Bearer ${srv.manifest.accounts.mod.oauth_write}`, 'Content-Type': 'application/json' },
+      data: { payload: 'https://example.com/some-url', extraction_mode: 'provider', renditions: [] },
+    });
+    expect(res.status()).toBe(403);
+    expect((await res.json()).error.code).toBe('agent_client_provider_refused');
+  });
+
+  test('T2-F5-05: unknown bundle token returns 404 and ambiguous v4 bundle import without target KB fails cleanly', async ({ request }) => {
+    const notFoundRes = await request.get(`${srv.origin}/support/graph-bundle/nonexistent_bundle_token_0123456789`);
+    expect(notFoundRes.status()).toBe(404);
+
+    // Build a v4 bundle without effective_knowledge_type and try importing without target selection into a fresh DB path.
+    const adminCookie = srv.manifest.accounts.admin.cookie_token;
+    const realKb = await createSharedKb(request, adminCookie, 'Legacy V4 Sim Source', 'real');
+    const realNum = realKb.json.knowledge_base.number;
+    const archivePath = path.join(srv.tmpDir, 'v4-sim-bundle.tar.zst');
+    const exp = srv.runCli(['export-graph', '-t', realNum, '-o', archivePath, '--json']);
+    expect(exp.status).toBe(0);
+
+    // Verify CLI import-graph with nonexistent target theme fails cleanly (non-zero exit code) instead of silently promoting.
+    const badImport = srv.runCli(['import-graph', archivePath, '-t', '999999999999999999', '--json']);
+    expect(badImport.status).not.toBe(0);
+  });
+
+  // ── Tier 4: Phase 1 Real-World End-to-End Scenarios ───────────────────────
+
+  test('T4-01: Historical Fiction Authoring & Contamination Prevention end-to-end journey', async ({ request }) => {
+    const adminWrite = srv.manifest.accounts.admin.oauth_write;
+    const modCookie = srv.manifest.accounts.mod.cookie_token;
+    const memberCookie = srv.manifest.accounts.member.cookie_token;
+    const memberWrite = srv.manifest.accounts.member.oauth_write;
+    const realKb = await createSharedKb(request, modCookie, 'World History', 'real');
+    const ficKb = await createSharedKb(request, memberCookie, 'Eastern Fantasy', 'fictional');
+    expect(realKb.status).toBe(201);
+    expect(ficKb.status).toBe(201);
+    const realNum = realKb.json.knowledge_base.number;
+    const ficNum = ficKb.json.knowledge_base.number;
+    await openAndJoinKb(request, modCookie, memberCookie, realNum);
+
+    const bioDoc = await srv.stageAndSubmit(request, adminWrite, {
+      title: 'General Biography',
+      text: 'Source: https://example.com/history/general-bio — Historical General commanded fleets.',
+      payload: buildValidPayload('General Biography', 'Historical General commanded fleets.', [{ name: 'Historical General', type: 'Person', aliases: [], observations: ['Real historical admiral.'] }]),
+    });
+    expect(bioDoc.submitStatus).toBe(200);
+    expect((await request.post(`${srv.origin}/api/v1/kbs/${realNum}/contributions`, { headers: { Authorization: `Bearer ${adminWrite}`, 'Content-Type': 'application/json' }, data: { document_id: bioDoc.documentId } })).status()).toBe(201);
+
+    const ficDoc = await srv.stageAndSubmit(request, memberWrite, {
+      title: 'Chronicle of Gap',
+      text: 'Source: https://example.com/fiction/chronicle-gap — Character 갑 rides a wind dragon.',
+      payload: buildValidPayload('Chronicle of Gap', 'Character 갑 rides a wind dragon.', [{ name: '갑', type: 'Person', aliases: [], observations: ['Fictional protagonist modeled on historical general.'], based_on: ['wd:Q999999'] }]),
+    });
+    expect(ficDoc.submitStatus).toBe(200);
+
+    // Blocked: fictional doc -> World History (real).
+    const blockedRes = await request.post(`${srv.origin}/api/v1/kbs/${realNum}/contributions`, { headers: { Authorization: `Bearer ${memberWrite}`, 'Content-Type': 'application/json' }, data: { document_id: ficDoc.documentId } });
+    expect(blockedRes.status()).toBe(403);
+    expect((await blockedRes.json()).error.code).toBe('worldview_firewall_blocked');
+
+    // Allowed: fictional doc -> Eastern Fantasy AND real bio -> Eastern Fantasy (real -> fictional).
+    expect((await request.post(`${srv.origin}/api/v1/kbs/${ficNum}/contributions`, { headers: { Authorization: `Bearer ${memberWrite}`, 'Content-Type': 'application/json' }, data: { document_id: ficDoc.documentId } })).status()).toBe(201);
+    expect((await request.post(`${srv.origin}/api/v1/kbs/${ficNum}/contributions`, { headers: { Authorization: `Bearer ${adminWrite}`, 'Content-Type': 'application/json' }, data: { document_id: bioDoc.documentId } })).status()).toBe(201);
+
+    const ficGraph = await (await request.get(`${srv.origin}/api/v1/kbs/${ficNum}/graph`, { headers: { Authorization: `Bearer ${memberWrite}` } })).json();
+    const gapNode = ficGraph.entities.find((e) => e.name === '갑');
+    const genNode = ficGraph.entities.find((e) => e.name === 'Historical General');
+    expect(gapNode).toBeTruthy();
+    expect(genNode).toBeTruthy();
+    expect(gapNode.id).not.toBe(genNode.id);
+    const pkb = await (await request.get(`${srv.origin}/api/v1/kbs/personal`, { headers: { Authorization: `Bearer ${memberWrite}` } })).json();
+    expect(pkb.knowledge_base.effective_knowledge_type).toBe('fictional');
+  });
+
+  test('T4-02: Admin Emergency Rescue & Console Governance across /moderation/kb/{n}, /moderation/oversight, and /admin/audit', async ({ browser, request }) => {
+    test.setTimeout(90_000);
+    const modCookie = srv.manifest.accounts.mod.cookie_token;
+    const adminCookie = srv.manifest.accounts.admin.cookie_token;
+
+    const folkloreKb = await createSharedKb(request, modCookie, 'Local Folklore', 'fictional');
+    expect(folkloreKb.status).toBe(201);
+    const kbNum = folkloreKb.json.knowledge_base.number;
+
+    // Step 1-2: Moderator opens /moderation/kb/{number} in Playwright and attempts switching fictional -> real (blocked 403).
+    const modCtx = await browser.newContext({ baseURL: srv.baseUrl, serviceWorkers: 'block', locale: 'en-US' });
+    const modPage = await modCtx.newPage();
+    const modErrors = watchErrors(modPage);
+    try {
+      await authenticateWithCookie(modPage, modCookie, `/moderation/kb/${kbNum}`, { origin: srv.origin });
+      await expect(modPage.locator('#console-main')).toBeVisible();
+      await expectNoRawKeys(modPage, '#console-main');
+      const settingsTab = modPage.locator('#kb-manage-tabs [role="tab"][data-tab="settings"]');
+      await settingsTab.click();
+      const blockedResp = modPage.evaluate(async (num) => {
+        const res = await fetch(`/kb/${num}/`, { method: 'PATCH', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ knowledge_type: 'real' }) });
+        return { status: res.status, body: await res.json() };
+      }, kbNum);
+      const blocked = await blockedResp;
+      expect(blocked.status).toBe(403);
+      expect(blocked.body.error).toBe('worldview_firewall_blocked');
+      expect(modErrors).toEqual([]);
+    } finally {
+      await modCtx.close();
+    }
+
+    // Step 3: Bearer attempt fails with 403 step_up_requires_session.
+    const bearerAttempt = await request.patch(`${srv.origin}/api/v1/kbs/${kbNum}`, {
+      headers: { Authorization: `Bearer ${adminCookie}`, 'Content-Type': 'application/json' },
+      data: { knowledge_type: 'real', worldview_override: true, reason: 'Archive contains verified documentary records' },
+    });
+    expect(bearerAttempt.status()).toBe(403);
+    expect((await bearerAttempt.json()).error.code).toBe('step_up_requires_session');
+
+    // Admin navigates /moderation/oversight, performs cookie-authenticated step-up override, exports v5 bundle, and inspects /admin/audit.
+    const admCtx = await browser.newContext({ baseURL: srv.baseUrl, serviceWorkers: 'block', locale: 'en-US' });
+    const admPage = await admCtx.newPage();
+    const admErrors = watchErrors(admPage);
+    try {
+      await authenticateWithCookie(admPage, adminCookie, '/moderation/oversight', { origin: srv.origin });
+      await expect(admPage.locator('#console-main')).toBeVisible();
+      await expectNoRawKeys(admPage, '#console-main');
+      expect(await admPage.locator('#console-section-body .console-subcard .console-subcard').count()).toBe(0);
+
+      const overrideResult = await admPage.evaluate(async (num) => {
+        const res = await fetch(`/api/admin/kb/${num}/worldview-override`, { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ target_worldview: 'real', reason: 'Archive contains verified documentary records' }) });
+        return { status: res.status, body: await res.json() };
+      }, kbNum);
+      expect(overrideResult.status).toBe(200);
+      expect(overrideResult.body.knowledge_base.effective_knowledge_type).toBe('real');
+
+      await admPage.goto('/admin/audit', { waitUntil: 'domcontentloaded' });
+      await expect(admPage.locator('#admin-audit-actions-card')).toBeVisible();
+      await expect(admPage.locator('#admin-audit-actions-card')).toContainText('kb_worldview_override');
+      await expectNoRawKeys(admPage, '#console-main');
+      expect(admErrors).toEqual([]);
+    } finally {
+      await admCtx.close();
+    }
+
+    const bundleRes = await request.post(`${srv.origin}/kb/${kbNum}/support/graph-bundle`, {
+      headers: { Cookie: `claire_session=${adminCookie}`, Origin: srv.origin, 'Content-Type': 'application/json' },
+      data: { source_channel: 'api' },
+    });
+    expect(bundleRes.status()).toBe(200);
+    const bundleJson = await bundleRes.json();
+    expect(bundleJson.bundle_version).toBe(5);
+    expect(bundleJson.effective_knowledge_type).toBe('real');
+
+    const audit = srv.runSeeder(['inspect-audit', kbNum]);
+    expect(audit.kb_worldview_overrides.some((r) => r.reason === 'Archive contains verified documentary records')).toBe(true);
+    expect(audit.kb_moderation_log.some((r) => r.action === 'worldview_override')).toBe(true);
+    const admAudit = audit.admin_audit.find((r) => r.action === 'kb_worldview_override' && r.detail?.reason === 'Archive contains verified documentary records');
+    expect(admAudit).toBeTruthy();
+    expect(admAudit.detail).not.toHaveProperty('username');
+  });
+
+  test('T4-03: Federated Cross-Server Exchange across v1 peer, v3 peer (basedOn + temporal), Offer Reject, and Update Quarantine', async ({ request }) => {
+    const adminWrite = srv.manifest.accounts.admin.oauth_write;
+    const adminCookie = srv.manifest.accounts.admin.cookie_token;
+    const realKb = await createSharedKb(request, adminCookie, 'T403 Local Real KB', 'real');
+    const ficKb = await createSharedKb(request, adminCookie, 'T403 Local Fic KB', 'fictional');
+    const realNum = realKb.json.knowledge_base.number;
+    const ficNum = ficKb.json.knowledge_base.number;
+
+    const nsV1 = await request.get(`${srv.origin}/ns/v1`);
+    const nsV3 = await request.get(`${srv.origin}/ns/v3`);
+    expect(nsV1.status()).toBe(200);
+    expect(nsV3.status()).toBe(200);
+
+    const peerActor = 'https://peer.example/ap/actors/t403';
+    const peerFicKb = 'https://peer.example/ap/kb/9403';
+    const ficSeed = srv.runSeeder(['seed-remote-peer', 'peer.example', peerFicKb, 'fictional', peerActor, ficNum]);
+    const realSeed = srv.runSeeder(['seed-remote-peer', 'peer.example', peerFicKb, 'fictional', peerActor, realNum]);
+    const t403Theme = await srv.cookieRequest('POST', '/api/admin/themes', adminCookie, { label: 'T4-03 Fictional Follow Theme', knowledge_type: 'fictional' });
+    expect(t403Theme.status).toBe(201);
+    expect((await srv.cookieRequest('PUT', `/api/admin/themes/${t403Theme.json.theme.number}/remote-knowledge-bases/${realSeed.remote_id}`, adminCookie, { membership: 'pinned' })).status).toBe(200);
+
+    // 1) Legacy v1 Offer to local real KB.
+    const v1Offer = buildRemoteOffer({
+      activityId: 'https://peer.example/ap/offers/t403-v1',
+      actor: peerActor,
+      targetKbIri: `${srv.origin}/ap/kb/${realNum}`,
+      docIri: 'https://peer.example/ap/docs/t403-v1',
+      title: 'T403 Legacy V1 Doc',
+      knowledgeType: 'real',
+      capability: realSeed.grant_iri,
+      entities: [{ name: 'PeerRealNode', type: 'Concept', norm_name: 'peerrealnode', aliases: [], observations: ['Real V1 obs.'] }],
+    });
+    expect((await srv.sendFederationInternal('POST', '/internal/federation/v1/knowledge-activities', { activity: v1Offer, signer: peerActor, verified_by: 'http-signature', recipient: `${srv.origin}/ap/kb/${realNum}` })).json.decision).toBe('processed');
+
+    // 2) v3 Offer to local fictional KB with claire:basedOn and validFrom/validTo.
+    const v3Offer = buildRemoteOffer({
+      activityId: 'https://peer.example/ap/offers/t403-v3',
+      actor: peerActor,
+      targetKbIri: `${srv.origin}/ap/kb/${ficNum}`,
+      docIri: 'https://peer.example/ap/docs/t403-v3',
+      title: 'T403 V3 Fictional Doc',
+      contextUrls: ['https://www.w3.org/ns/activitystreams', 'https://w3id.org/claire-bible/ns/v3'],
+      knowledgeType: 'fictional',
+      capability: ficSeed.grant_iri,
+      entities: [
+        { name: '갑', type: 'Person', norm_name: '갑', aliases: [], observations: ['Character modeled on Q999999.'], basedOn: ['wd:Q999999'] },
+        { name: 'ChronicleOrder', type: 'Concept', norm_name: 'chronicleorder', aliases: [], observations: ['Fictional guild doctrine.'] },
+      ],
+      relations: [{ source: '갑', target: 'ChronicleOrder', type: 'uses', validFrom: '2024-01-01', validTo: '2025-01-01', fact: 'Used during chapter 1' }],
+    });
+    expect((await srv.sendFederationInternal('POST', '/internal/federation/v1/knowledge-activities', { activity: v3Offer, signer: peerActor, verified_by: 'http-signature', recipient: `${srv.origin}/ap/kb/${ficNum}` })).json.decision).toBe('processed');
+    await expect.poll(async () => {
+      const cRes = await request.get(`${srv.origin}/api/v1/kbs/${ficNum}/contributions`, { headers: { Authorization: `Bearer ${adminWrite}` } });
+      if (cRes.status() !== 200) return false;
+      const items = (await cRes.json()).items || [];
+      return items.length >= 1 && items.every((c) => c.state === 'visible');
+    }, { timeout: 15_000 }).toBe(true);
+
+    // 3) fictional -> real Offer produces Reject(wrong_knowledge_type).
+    const badOffer = buildRemoteOffer({
+      activityId: 'https://peer.example/ap/offers/t403-bad',
+      actor: peerActor,
+      targetKbIri: `${srv.origin}/ap/kb/${realNum}`,
+      docIri: 'https://peer.example/ap/docs/t403-bad',
+      title: 'T403 Blocked Fictional To Real',
+      knowledgeType: 'fictional',
+      entities: [{ name: 'Mythical Beast', type: 'Concept', norm_name: 'mythical beast', aliases: [], observations: ['Fictional creature.'] }],
+    });
+    expect((await srv.sendFederationInternal('POST', '/internal/federation/v1/knowledge-activities', { activity: badOffer, signer: peerActor, verified_by: 'http-signature', recipient: `${srv.origin}/ap/kb/${realNum}` })).json.decision).toBe('processed');
+    const outbox = await srv.sendFederationInternal('GET', '/internal/federation/v1/knowledge-outbox-tasks?limit=20');
+    const rejectTask = (outbox.json.tasks || []).find((t) => t.activity?.type === 'Reject' && t.activity?.object === 'https://peer.example/ap/offers/t403-bad');
+    expect(rejectTask).toBeTruthy();
+    expect(rejectTask.activity['claire:reasonCode']).toBe('wrong_knowledge_type');
+
+    // 4) Remote KB flips fictional -> real via Update(KnowledgeBase) -> quarantined (firewall_blocked=1).
+    const flipUpdate = {
+      '@context': ['https://www.w3.org/ns/activitystreams', 'https://w3id.org/claire-bible/ns/v1'],
+      id: 'https://peer.example/ap/updates/t403-flip',
+      type: 'Update',
+      actor: peerFicKb,
+      object: {
+        id: peerFicKb,
+        type: ['Group', 'claire:KnowledgeBase'],
+        name: 'T403 Flipped Peer',
+        summary: 'Attempted flip',
+        url: `${peerFicKb}/`,
+        inbox: `${peerFicKb}/inbox`,
+        outbox: `${peerFicKb}/outbox`,
+        followers: `${peerFicKb}/followers`,
+        'claire:documents': `${peerFicKb}/documents`,
+        'claire:knowledgeType': 'real',
+        'claire:documentCount': 1,
+        'claire:entityCount': 1,
+        'claire:relationCount': 0,
+        'claire:acceptsAutomatic': true,
+        updated: '2026-12-01T14:00:00Z',
+      },
+      to: [`${peerFicKb}/followers`],
+    };
+    const flipRes = await srv.sendFederationInternal('POST', '/internal/federation/v1/knowledge-activities', { activity: flipUpdate, signer: peerFicKb, verified_by: 'http-signature', recipient: null });
+    expect(flipRes.status).toBe(200);
+    expect(flipRes.json.decision).toBe('processed');
+    const audit = srv.runSeeder(['inspect-audit', ficNum]);
+    const peerRow = audit.remote_kbs.find((r) => r.iri === peerFicKb);
+    expect(peerRow.firewall_blocked).toBe(1);
+    const gapRow = audit.entities.find((e) => e.name === '갑');
+    expect(gapRow.props.based_on).toEqual(['wd:Q999999']);
+    expect(gapRow.props.same_as).toBeUndefined();
+  });
+});

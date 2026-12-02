@@ -1044,7 +1044,7 @@
       // The knowledge type has its own dialog: a change takes the knowledge base out of its themes (design Section 8.1).
       var typeBtn = host.querySelector("#kb-type-btn");
       if (typeBtn) typeBtn.addEventListener("click", function () {
-        dlgs().openKnowledgeTypeDialog({ kbNumber: currentNum, kbLabel: view.kb.label, current: view.kb.knowledge_type, onChanged: function () { load(); } });
+        dlgs().openKnowledgeTypeDialog({ kbNumber: currentNum, kbLabel: view.kb.label, current: view.kb.effective_knowledge_type || view.kb.knowledge_type, isAdmin: isAdmin, onChanged: function () { load(); } });
       });
       var archiveBtn = host.querySelector("#kb-archive-btn");
       if (archiveBtn) archiveBtn.addEventListener("click", function () {

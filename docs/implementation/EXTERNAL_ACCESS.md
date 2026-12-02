@@ -221,13 +221,13 @@ Claire Bible은 시스템 소유자(Owner), 쓰기(Write), 읽기 전용(Readonl
 
 | 역할 (Scope) | 자격 증명 (토큰 / 헤더) | 기본 테마 (`seq=0`) | 추가 테마 (공개) | 추가 테마 (비공개) | 테마 관리 (생성/수정/삭제) |
 | :--- | :--- | :---: | :---: | :---: | :---: |
-| **시스템 관리자 (`owner`)** | DB 영구 토큰(`cb_...`) 또는 브라우저 세션 쿠키 (`claire auth`·텔레그램 `/web`은 `RC0`에서 퇴역, 레거시 `CLAIRE_INJECT_TOKEN` 자동 이관) | 읽기 / 쓰기 | 읽기 / 쓰기 | 읽기 / 쓰기 | 가능 (`define`, `update`, `delete`, `tokens`) |
-| **Write (`write`)** | An API token (`cb_...`) with the scope `write`: `claire token create <name> --scope write` | Personal knowledge base: read, ingest, regenerate, publish | Shared knowledge base: read, contributions | — | No |
-| **읽기 전용 (`readonly`)** | DB 영구 읽기전용 토큰(`cb_...`) (텔레그램 `/webro`는 `RC0`에서 퇴역, 레거시 `CLAIRE_READONLY_TOKEN` 자동 이관) | 읽기 전용 | 읽기 전용 | 읽기 전용 | 불가 |
+| **시스템 관리자 (`owner`)** | 내장 OAuth 2.1 `owner` 또는 브라우저 세션 쿠키 (`claire auth`·텔레그램 `/web`·`cb_...`·`CLAIRE_INJECT_TOKEN`은 퇴역) | 읽기 / 쓰기 | 읽기 / 쓰기 | 읽기 / 쓰기 | 가능 (`define`, `update`, `delete`, `/account/mcp`) |
+| **Write (`write`)** | OAuth 2.1 `write` 스코프 토큰 (`/oauth/authorize`·`/device`; `claire token create`는 퇴역) | Personal knowledge base: read, ingest, regenerate, publish | Shared knowledge base: read, contributions | — | No |
+| **읽기 전용 (`readonly`)** | OAuth 2.1 `readonly` 스코프 토큰 (텔레그램 `/webro`·`cb_...`·`CLAIRE_READONLY_TOKEN`은 퇴역) | 읽기 전용 | 읽기 전용 | 읽기 전용 | 불가 |
 | **익명 사용자 (`anonymous`)** | 자격증명 없음 (`knowledge_bases.is_public=1`) | 공개 읽기<br>(숨김 문서 제외) | 공개 읽기<br>(숨김 문서 제외) | **404 Not Found**<br>(존재 은닉) | 불가 |
 
 ### The scope `write`
-- **Issue**: `claire token create <name> --scope write`, the console page of tokens, or the Telegram command `/token create <name> write`. The Telegram command `/webco` and collaborator sessions are removed (SHARED_KNOWLEDGE_BASES_AND_THEMES_DESIGN.md Section 6.6).
+- **Issue**: Built-in OAuth 2.1 authorization (`/oauth/authorize` or `/device` with scope `write`, managed on `/account/mcp`). OAuth 2.1 replaces retired legacy `claire token create`, `/tokens`, `/token create`, `/webco`, and `collaborator` sessions (`BO1`, `ER7`, `SHARED_KNOWLEDGE_BASES_AND_THEMES_DESIGN.md` Section 6.6).
 - **Rights**: a `write` credential reads, ingests into the personal knowledge base of its account, regenerates there, and publishes. It gets 403 for review, curation, maintenance, settings, and each other decision of the person. Details: [`THEMES.md`](THEMES.md) §4.1.
 - **인증 헤더**: API 호출 시 `Authorization: Bearer <token>` 또는 Same-Origin 세션 쿠키(`Cookie: claire_session=...`)를 전달한다(공개 `X-Session` 헤더는 `RC5`에서 제거됨).
 - **Syndication UI (`/syndication`)**: 루트 전용 `_system("read")` 규칙이다. 1단계 시각 검토용 `public` 규칙은 해제했다([`ACCOUNTS.md`](ACCOUNTS.md) §11). 옛 `/prototype/syndication` 라우트는 지웠다(RD20). 이제 404이고, 예시 데이터만 쓰는 프로토타입은 `prototype` 역할 호스트가 준다(아래 "서브도메인 역할 호스트").
@@ -236,7 +236,7 @@ Claire Bible은 시스템 소유자(Owner), 쓰기(Write), 읽기 전용(Readonl
 
 ## 멀티 테마 웹/API 접근 정책 (Multi-Theme Access Policy)
 
-멀티 테마 모드(`CLAIRE_MULTI_THEME=1`)에서는 요청별로 대상 테마를 명시적으로 지정하여 `kb_id`로 파티셔닝된 지식 데이터를 조회 및 적재할 수 있다.
+다중 지식 베이스 모드는 항상 켜져 있으며(`CLAIRE_MULTI_THEME`은 퇴역), 요청별로 대상 지식 베이스를 명시적으로 지정하여 `kb_id`로 파티셔닝된 지식 데이터를 조회 및 적재할 수 있다.
 
 ### HTTP 요청 시 지식 베이스 지정 방식 (CT23)
 1. **경로**: `/themes/{number}/…`(네트워크 모드 `/@{u}/themes/{number}/…`). 고정이 없으면 계정의 개인 지식 베이스다.
@@ -259,7 +259,7 @@ Claire Bible은 시스템 소유자(Owner), 쓰기(Write), 읽기 전용(Readonl
 - **엔드포인트**: `POST /mcp` (Streamable / Stateless HTTP JSON-RPC)
 - **인증**:
   - **Built-in OAuth 2.1 Authorization Server (`BO1`–`BO9`, `src/claire/api/oauth.py`, `src/claire/api/oauth_cimd.py`)**: Serves RFC 9728 Protected Resource Metadata (`GET`/`HEAD /.well-known/oauth-protected-resource` and `/.well-known/oauth-protected-resource/mcp`), RFC 8414 Authorization Server Metadata (`/.well-known/oauth-authorization-server`), SSRF-safe CIMD (`client_id_metadata_document_supported: true`), RFC 7591 DCR (`/oauth/register`), PKCE `S256` + RFC 9207 `iss` + RFC 8707 `resource` binding (`/oauth/authorize`, `/oauth/token`), RFC 7009 `/oauth/revoke`, and RFC 8628 Device Flow (`/oauth/device_authorization`, `/device`). Access and refresh tokens are high-entropy opaque tokens stored strictly as `sha256:` digests in `claire.db::oauth_tokens`. Active grants are listed and revoked at `/account/mcp` via `/api/me/oauth/grants` (and `/api/v1/me/oauth/grants`), and `/account/mcp` also provides setup links for `CLAIRE_AGENT_MARKETPLACE_REPO` (`fofwisdom/claire-agents`).
-  - **상시 토큰 / 세션 (`Deprecated`, `AE3`)**: 기존 수동 Bearer 토큰(`cb_...`, `env:*`)은 `Deprecation: true` 및 `Link: </account/mcp>; rel="successor-version"` 헤더를 반환하며, `CLAIRE_MANUAL_TOKENS_RETIRED=1` 또는 `api_tokens.json` `retired: true` 시 중단된다. Same-Origin 쿠키 세션 및 Bearer 세션 토큰은 지원된다.
+  - **수동 정적 토큰 (`Retired`, `ER7`)**: 과거 수동 Bearer 토큰(`cb_...`, `CLAIRE_INJECT_TOKEN`, `CLAIRE_READONLY_TOKEN`, `api_tokens.json`, `claire token create`, `/tokens`)은 모두 퇴역·제거되었다(HTTP `404`). Same-Origin 쿠키 세션 및 OAuth 2.1 Bearer 토큰만 지원된다.
   - 미인증 또는 무효 토큰 요청 시 표준 MCP HTTP 사양(RFC 6750 / RFC 9728)에 따라 `401 Unauthorized` (`WWW-Authenticate: Bearer`) 반환.
 - **제공 툴셋 (17종, 서버 `"claire"` v0.2.0, `<domain>_<action>` + `ToolAnnotations`)**:
   - 읽기 9종(`kb` 필수 — `kb="personal"` 또는 `kb_list()`의 18자리 번호, `CT23`): `kb_list`, `kb_overview`, `entity_search`, `entity_get`, `graph_neighbors`, `graph_path`, `graph_context`, `doc_list`, `doc_get`
@@ -280,7 +280,7 @@ Claire Bible은 시스템 소유자(Owner), 쓰기(Write), 읽기 전용(Readonl
 }
 ```
 
-### Cursor (`.cursor/mcp.json`, OAuth 2.1 또는 레거시 토큰)
+### Cursor (`.cursor/mcp.json`, OAuth 2.1)
 
 ```json
 {

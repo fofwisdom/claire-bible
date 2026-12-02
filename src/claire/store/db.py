@@ -16,19 +16,20 @@ import secrets
 import shutil
 import sqlite3
 import time
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from pathlib import Path
 from typing import Any, TypeVar
 
 from ..core.ids import ID_SALT_BYTES, generate_id_salt, legacy_timestamp_id
 from ..ontology.base import Document, Entity, Relation
+from .temporal import TemporalValidationError, normalize_utc_instant, try_normalize_utc_instant, validate_temporal_interval
 
 T = TypeVar("T")
 
 DB_BUSY_TIMEOUT_MS = 30000
 DB_BUSY_TIMEOUT_SEC = 30.0
 
-SCHEMA_VERSION = 64
+SCHEMA_VERSION = 66
 SCHEMA_LINEAGE = "claire-bible/common"
 PAIR_REVIEW_BACKFILL_KEY = "pair_review_backfill_v38"
 RETIRED_SCHEMA_VERSIONS = frozenset({12})
@@ -36,7 +37,14 @@ _RETIRED_SUPPORT_SCHEMA_VERSION = 12
 _RETIRED_SUPPORT_RECOVERY_TARGET = 11
 DOCUMENT_EXTRACTION_STATUSES: frozenset[str] = frozenset({"pending", "extracted", "failed"})
 DEFAULT_STAGED_CLAIM_TTL_SECONDS: float = 300.0
+PROPOSITION_ORIGINS: frozenset[str] = frozenset({"asserted", "rule_inferred", "cross_linked"})
 logger = logging.getLogger(__name__)
+
+
+def deterministic_proposition_id(*, kb_id: int, subject_entity_id: str, predicate: str, object_entity_id: str | None = None, literal_text: str | None = None, valid_from: str | None = None, valid_to: str | None = None, origin: str = "asserted") -> str:
+    """Compute a deterministic SHA-256 proposition ID ('prop_' + 24 hex chars) over the canonical natural key."""
+    key_text = "\x1f".join((str(int(kb_id)), subject_entity_id, predicate, object_entity_id or "", literal_text or "", valid_from or "", valid_to or "", origin))
+    return "prop_" + hashlib.sha256(key_text.encode("utf-8")).hexdigest()[:24]
 
 # v15 이관이 만드는 관리자 계정(설계 §8.2–§8.4). `store.accounts.ADMIN_ACCOUNT_ID`가 이 값을 다시 내보낸다.
 ADMIN_ACCOUNT_ID = 1
@@ -63,6 +71,36 @@ _LOCAL_SUPPORT_V12_COLUMNS = {
 ALIAS_CORRECTION_ENTITY_DELETED_TRIGGER = """CREATE TRIGGER IF NOT EXISTS alias_correction_entity_deleted AFTER DELETE ON entities BEGIN
     DELETE FROM alias_exclusions WHERE kb_id = OLD.kb_id AND entity_id = OLD.id;
     UPDATE alias_correction_cases SET status = 'stale', updated_at = (julianday('now') - 2440587.5) * 86400.0 WHERE kb_id = OLD.kb_id AND entity_id = OLD.id AND (status IN ('open', 'asked', 'proposed') OR substr(status, 1, 13) = 'engine_error:');
+END;"""
+
+PROPOSITION_EVIDENCE_DOCUMENT_DELETE_TRIGGER = """CREATE TRIGGER IF NOT EXISTS proposition_evidence_before_delete_document BEFORE DELETE ON documents BEGIN
+    DELETE FROM proposition_evidence
+    WHERE document_id = OLD.id
+      AND EXISTS (
+          SELECT 1 FROM proposition_evidence AS pe
+          WHERE pe.id != proposition_evidence.id
+            AND pe.proposition_id = proposition_evidence.proposition_id
+            AND COALESCE(pe.document_id, '') = ''
+            AND COALESCE(pe.extraction_id, -1) = COALESCE(proposition_evidence.extraction_id, -1)
+            AND COALESCE(pe.span_start, -1) = COALESCE(proposition_evidence.span_start, -1)
+            AND COALESCE(pe.span_end, -1) = COALESCE(proposition_evidence.span_end, -1)
+            AND COALESCE(pe.quote, '') = COALESCE(proposition_evidence.quote, '')
+      );
+END;"""
+
+PROPOSITION_EVIDENCE_EXTRACTION_DELETE_TRIGGER = """CREATE TRIGGER IF NOT EXISTS proposition_evidence_before_delete_extraction BEFORE DELETE ON extractions BEGIN
+    DELETE FROM proposition_evidence
+    WHERE extraction_id = OLD.id
+      AND EXISTS (
+          SELECT 1 FROM proposition_evidence AS pe
+          WHERE pe.id != proposition_evidence.id
+            AND pe.proposition_id = proposition_evidence.proposition_id
+            AND COALESCE(pe.document_id, '') = COALESCE(proposition_evidence.document_id, '')
+            AND COALESCE(pe.extraction_id, -1) = -1
+            AND COALESCE(pe.span_start, -1) = COALESCE(proposition_evidence.span_start, -1)
+            AND COALESCE(pe.span_end, -1) = COALESCE(proposition_evidence.span_end, -1)
+            AND COALESCE(pe.quote, '') = COALESCE(proposition_evidence.quote, '')
+      );
 END;"""
 
 SCHEMA = """
@@ -152,6 +190,12 @@ CREATE TABLE IF NOT EXISTS relations (
     confidence REAL DEFAULT 1.0,
     provisional INTEGER DEFAULT 0,
     created_at REAL,
+    origin TEXT NOT NULL DEFAULT 'asserted' CHECK (origin IN ('asserted', 'rule_inferred', 'cross_linked')),
+    rule_id TEXT,
+    valid_from TEXT,
+    valid_to TEXT,
+    recorded_at REAL,
+    superseded_at REAL,
     UNIQUE(kb_id, type, source_id, target_id)
 );
 CREATE INDEX IF NOT EXISTS idx_relations_src ON relations(source_id);
@@ -628,7 +672,70 @@ CREATE INDEX IF NOT EXISTS idx_rendition_jobs_parent ON rendition_jobs(parent_in
 CREATE UNIQUE INDEX IF NOT EXISTS idx_rendition_jobs_active_doc_tpl
     ON rendition_jobs(kb_id, document_id, template)
     WHERE document_id IS NOT NULL AND status IN ('queued', 'running');
-"""
+
+CREATE TABLE IF NOT EXISTS propositions (
+    id TEXT PRIMARY KEY,
+    kb_id INTEGER NOT NULL DEFAULT 0 REFERENCES knowledge_bases(id) ON DELETE CASCADE,
+    subject_entity_id TEXT NOT NULL REFERENCES entities(id) ON DELETE CASCADE,
+    predicate TEXT NOT NULL,
+    object_entity_id TEXT REFERENCES entities(id) ON DELETE CASCADE,
+    literal_text TEXT,
+    origin TEXT NOT NULL CHECK (origin IN ('asserted', 'rule_inferred', 'cross_linked')),
+    rule_id TEXT,
+    provisional INTEGER NOT NULL DEFAULT 0,
+    confidence REAL NOT NULL DEFAULT 1.0 CHECK (confidence >= 0.0 AND confidence <= 1.0),
+    valid_from TEXT,
+    valid_to TEXT,
+    recorded_at REAL NOT NULL,
+    superseded_at REAL,
+    contradiction_group_id TEXT
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_propositions_natural_key
+    ON propositions(
+        kb_id,
+        subject_entity_id,
+        predicate,
+        COALESCE(object_entity_id, ''),
+        COALESCE(literal_text, ''),
+        COALESCE(valid_from, ''),
+        COALESCE(valid_to, ''),
+        origin
+    );
+CREATE INDEX IF NOT EXISTS idx_propositions_kb_subj
+    ON propositions(kb_id, subject_entity_id, superseded_at);
+CREATE INDEX IF NOT EXISTS idx_propositions_kb_obj
+    ON propositions(kb_id, object_entity_id, superseded_at);
+CREATE INDEX IF NOT EXISTS idx_propositions_kb_pred
+    ON propositions(kb_id, predicate, origin);
+CREATE INDEX IF NOT EXISTS idx_propositions_contradiction
+    ON propositions(kb_id, contradiction_group_id)
+    WHERE contradiction_group_id IS NOT NULL;
+
+CREATE TABLE IF NOT EXISTS proposition_evidence (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    proposition_id TEXT NOT NULL REFERENCES propositions(id) ON DELETE CASCADE,
+    kb_id INTEGER NOT NULL DEFAULT 0 REFERENCES knowledge_bases(id) ON DELETE CASCADE,
+    document_id TEXT REFERENCES documents(id) ON DELETE SET NULL,
+    extraction_id INTEGER REFERENCES extractions(id) ON DELETE SET NULL,
+    quote TEXT,
+    span_start INTEGER,
+    span_end INTEGER,
+    recorded_at REAL NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_proposition_evidence_dedup
+    ON proposition_evidence(
+        proposition_id,
+        COALESCE(document_id, ''),
+        COALESCE(extraction_id, -1),
+        COALESCE(span_start, -1),
+        COALESCE(span_end, -1),
+        COALESCE(quote, '')
+    );
+CREATE INDEX IF NOT EXISTS idx_proposition_evidence_prop
+    ON proposition_evidence(proposition_id);
+CREATE INDEX IF NOT EXISTS idx_proposition_evidence_doc
+    ON proposition_evidence(kb_id, document_id);
+""" + "\n" + PROPOSITION_EVIDENCE_DOCUMENT_DELETE_TRIGGER + "\n" + PROPOSITION_EVIDENCE_EXTRACTION_DELETE_TRIGGER + "\n"
 
 
 def checkpoint_database(src: str | Path, dest: str | Path) -> Path:
@@ -652,6 +759,9 @@ def reset_graph(conn: sqlite3.Connection, kb_id: int | None = None) -> None:
     문서/원본을 남기므로 재추출의 입력은 그대로다. 파괴적이라 호출 전 백업 권장 (CLI reextract 가 강제). FTS 는 트리거가 아니라 수동 관리라 함께 비운다.
     """
     if kb_id is not None:
+        for prop_tbl in ("proposition_evidence", "propositions"):
+            if _table_exists(conn, prop_tbl):
+                conn.execute(f"DELETE FROM {prop_tbl} WHERE kb_id=?", (kb_id,))
         conn.execute(
             "DELETE FROM entities_fts WHERE entity_id IN (SELECT id FROM entities WHERE kb_id=?)",
             (kb_id,),
@@ -659,6 +769,9 @@ def reset_graph(conn: sqlite3.Connection, kb_id: int | None = None) -> None:
         for tbl in ("entities", "relations", "embeddings", "extractions", "proposals"):
             conn.execute(f"DELETE FROM {tbl} WHERE kb_id=?", (kb_id,))
     else:
+        for prop_tbl in ("proposition_evidence", "propositions"):
+            if _table_exists(conn, prop_tbl):
+                conn.execute(f"DELETE FROM {prop_tbl}")
         for tbl in ("entities", "entities_fts", "relations", "embeddings",
                     "extractions", "proposals"):
             conn.execute(f"DELETE FROM {tbl}")
@@ -1150,6 +1263,8 @@ def _migrate(conn: sqlite3.Connection) -> None:
     _migrate_v62_log_retention_days(conn)
     _migrate_v63_alias_correction(conn)
     _migrate_v64_oauth_resource_and_hash(conn)
+    _migrate_v65_worldview_isolation(conn)
+    _migrate_v66_tbox_propositions(conn)
     _migrate_v33_knowledge_federation_limits(conn)
     _migrate_judged_counts(conn)
     _purge_markdown_bodies(conn)
@@ -2398,14 +2513,23 @@ def _migrate_v28_convert_knowledge_bases(conn: sqlite3.Connection) -> None:
         clock[0] += 1
         return clock[0]
 
+    kb_cols = _column_names(conn, "knowledge_bases")
+    has_worldview_cols = "effective_knowledge_type" in kb_cols and "worldview_updated_at" in kb_cols
+
     for row in rows:
         kb_id, owner = int(row[0]), int(row[1])
         conn.execute("SAVEPOINT v28_convert_kb")
         try:
-            conn.execute(
-                "UPDATE knowledge_bases SET created_by_account_id=?, account_id=NULL, is_public=1, join_policy='approval', state='active', knowledge_type='real' WHERE id=?",
-                (owner, kb_id),
-            )
+            if has_worldview_cols:
+                conn.execute(
+                    "UPDATE knowledge_bases SET created_by_account_id=?, account_id=NULL, is_public=1, join_policy='approval', state='active', knowledge_type='real', effective_knowledge_type=COALESCE(effective_knowledge_type, 'real'), worldview_updated_at=COALESCE(worldview_updated_at, ?) WHERE id=?",
+                    (owner, now, kb_id),
+                )
+            else:
+                conn.execute(
+                    "UPDATE knowledge_bases SET created_by_account_id=?, account_id=NULL, is_public=1, join_policy='approval', state='active', knowledge_type='real' WHERE id=?",
+                    (owner, kb_id),
+                )
             account = conn.execute("SELECT status FROM accounts WHERE id=?", (owner,)).fetchone()
             if account is not None and str(account[0]) in ("setup_required", "active", "suspended") and kb_collab.get_membership(conn, kb_id, owner) is None:
                 kb_collab.add_membership(conn, kb_id=kb_id, account_id=owner, role="moderator", state="active", now=now, now_ms=_next_ms())
@@ -2594,6 +2718,345 @@ def _migrate_v64_oauth_resource_and_hash(conn: sqlite3.Connection) -> None:
     if _table_exists(conn, "oauth_device_codes"):
         _ensure_column(conn, "oauth_device_codes", "resource", "TEXT")
         conn.execute("DELETE FROM oauth_device_codes WHERE device_code IS NULL OR device_code NOT LIKE 'sha256:%'")
+
+
+def _migrate_v65_worldview_isolation(conn: sqlite3.Connection) -> None:
+    """v65 (DESIGN-WORLDVIEW-ISOLATION-20261201 Section 6): add effective worldview columns, document worldview hints, remote KB firewall flag, and kb_worldview_overrides audit table. Idempotent (A3)."""
+    if _table_exists(conn, "knowledge_bases"):
+        _ensure_column(conn, "knowledge_bases", "effective_knowledge_type", "TEXT CHECK (effective_knowledge_type IN ('real', 'fictional'))")
+        _ensure_column(conn, "knowledge_bases", "worldview_updated_at", "REAL")
+    if _table_exists(conn, "documents"):
+        _ensure_column(conn, "documents", "worldview_hint", "TEXT CHECK (worldview_hint IN ('real', 'fictional', 'mixed'))")
+    if _table_exists(conn, "kf_remote_knowledge_bases"):
+        _ensure_column(conn, "kf_remote_knowledge_bases", "firewall_blocked", "INTEGER NOT NULL DEFAULT 0")
+
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS kb_worldview_overrides (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            kb_id INTEGER NOT NULL REFERENCES knowledge_bases(id) ON DELETE CASCADE,
+            actor_account_id INTEGER NOT NULL,
+            operation TEXT NOT NULL,
+            from_worldview TEXT NOT NULL CHECK (from_worldview IN ('real', 'fictional')),
+            to_worldview TEXT NOT NULL CHECK (to_worldview IN ('real', 'fictional')),
+            source_kb_id INTEGER,
+            document_id TEXT,
+            reason TEXT NOT NULL CHECK (length(trim(reason)) BETWEEN 1 AND 500),
+            created_at REAL NOT NULL
+        )
+        """
+    )
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_kb_worldview_overrides_kb ON kb_worldview_overrides(kb_id, id)")
+
+    if not _table_exists(conn, "knowledge_bases"):
+        return
+
+    threshold = 0.5
+    if _table_exists(conn, "server_settings"):
+        row = conn.execute("SELECT value FROM server_settings WHERE key='document_match_threshold'").fetchone()
+        if row is not None:
+            try:
+                parsed = float(row[0])
+                if 0.0 <= parsed <= 1.0:
+                    threshold = parsed
+            except (TypeError, ValueError):
+                pass
+
+    if _table_exists(conn, "documents") and _table_exists(conn, "kb_document_matches"):
+        tombstone_clause = "AND NOT EXISTS (SELECT 1 FROM purged_tombstones pt WHERE pt.id = d.id AND pt.kb_id = d.kb_id)" if _table_exists(conn, "purged_tombstones") else ""
+        conn.execute(
+            f"""
+            UPDATE knowledge_bases
+            SET effective_knowledge_type = CASE
+                WHEN COALESCE(is_personal, 0) = 0 THEN knowledge_type
+                WHEN EXISTS (
+                    SELECT 1
+                    FROM documents d
+                    LEFT JOIN kb_document_matches m
+                        ON m.document_id = d.id AND m.kb_id = d.kb_id
+                    WHERE d.kb_id = knowledge_bases.id
+                      AND COALESCE(d.hidden, 0) = 0
+                      {tombstone_clause}
+                      AND (
+                          d.worldview_hint IN ('fictional', 'mixed')
+                          OR (
+                              m.theme_id IS NOT NULL
+                              AND m.knowledge_type = 'fictional'
+                              AND (m.score IS NULL OR m.score >= ?)
+                          )
+                      )
+                ) THEN 'fictional'
+                ELSE 'real'
+            END
+            WHERE effective_knowledge_type IS NULL
+            """,
+            (threshold,),
+        )
+    elif _table_exists(conn, "documents"):
+        tombstone_clause = "AND NOT EXISTS (SELECT 1 FROM purged_tombstones pt WHERE pt.id = d.id AND pt.kb_id = d.kb_id)" if _table_exists(conn, "purged_tombstones") else ""
+        conn.execute(
+            f"""
+            UPDATE knowledge_bases
+            SET effective_knowledge_type = CASE
+                WHEN COALESCE(is_personal, 0) = 0 THEN knowledge_type
+                WHEN EXISTS (
+                    SELECT 1
+                    FROM documents d
+                    WHERE d.kb_id = knowledge_bases.id
+                      AND COALESCE(d.hidden, 0) = 0
+                      {tombstone_clause}
+                      AND d.worldview_hint IN ('fictional', 'mixed')
+                ) THEN 'fictional'
+                ELSE 'real'
+            END
+            WHERE effective_knowledge_type IS NULL
+            """
+        )
+    else:
+        conn.execute(
+            """
+            UPDATE knowledge_bases
+            SET effective_knowledge_type = CASE
+                WHEN COALESCE(is_personal, 0) = 0 THEN knowledge_type
+                ELSE 'real'
+            END
+            WHERE effective_knowledge_type IS NULL
+            """
+        )
+
+    conn.execute("UPDATE knowledge_bases SET worldview_updated_at = ? WHERE worldview_updated_at IS NULL", (time.time(),))
+
+
+def _migrate_v66_tbox_propositions(conn: sqlite3.Connection) -> None:
+    """v66 (DESIGN-TBOX-AND-RULE-INFERENCE-20261201 Section 5): create propositions and proposition_evidence tables/indexes, add projection columns to relations, and run idempotent orphan-safe backfill from relations and entities.observations (A3)."""
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS propositions (
+            id TEXT PRIMARY KEY,
+            kb_id INTEGER NOT NULL DEFAULT 0 REFERENCES knowledge_bases(id) ON DELETE CASCADE,
+            subject_entity_id TEXT NOT NULL REFERENCES entities(id) ON DELETE CASCADE,
+            predicate TEXT NOT NULL,
+            object_entity_id TEXT REFERENCES entities(id) ON DELETE CASCADE,
+            literal_text TEXT,
+            origin TEXT NOT NULL CHECK (origin IN ('asserted', 'rule_inferred', 'cross_linked')),
+            rule_id TEXT,
+            provisional INTEGER NOT NULL DEFAULT 0,
+            confidence REAL NOT NULL DEFAULT 1.0 CHECK (confidence >= 0.0 AND confidence <= 1.0),
+            valid_from TEXT,
+            valid_to TEXT,
+            recorded_at REAL NOT NULL,
+            superseded_at REAL,
+            contradiction_group_id TEXT
+        )
+        """
+    )
+    conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_propositions_natural_key ON propositions(kb_id, subject_entity_id, predicate, COALESCE(object_entity_id, ''), COALESCE(literal_text, ''), COALESCE(valid_from, ''), COALESCE(valid_to, ''), origin)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_propositions_kb_subj ON propositions(kb_id, subject_entity_id, superseded_at)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_propositions_kb_obj ON propositions(kb_id, object_entity_id, superseded_at)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_propositions_kb_pred ON propositions(kb_id, predicate, origin)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_propositions_contradiction ON propositions(kb_id, contradiction_group_id) WHERE contradiction_group_id IS NOT NULL")
+
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS proposition_evidence (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            proposition_id TEXT NOT NULL REFERENCES propositions(id) ON DELETE CASCADE,
+            kb_id INTEGER NOT NULL DEFAULT 0 REFERENCES knowledge_bases(id) ON DELETE CASCADE,
+            document_id TEXT REFERENCES documents(id) ON DELETE SET NULL,
+            extraction_id INTEGER REFERENCES extractions(id) ON DELETE SET NULL,
+            quote TEXT,
+            span_start INTEGER,
+            span_end INTEGER,
+            recorded_at REAL NOT NULL
+        )
+        """
+    )
+    conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_proposition_evidence_dedup ON proposition_evidence(proposition_id, COALESCE(document_id, ''), COALESCE(extraction_id, -1), COALESCE(span_start, -1), COALESCE(span_end, -1), COALESCE(quote, ''))")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_proposition_evidence_prop ON proposition_evidence(proposition_id)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_proposition_evidence_doc ON proposition_evidence(kb_id, document_id)")
+    if _table_exists(conn, "documents"):
+        conn.execute(PROPOSITION_EVIDENCE_DOCUMENT_DELETE_TRIGGER)
+    if _table_exists(conn, "extractions"):
+        conn.execute(PROPOSITION_EVIDENCE_EXTRACTION_DELETE_TRIGGER)
+
+    if _table_exists(conn, "relations"):
+        _ensure_column(conn, "relations", "origin", "TEXT NOT NULL DEFAULT 'asserted' CHECK (origin IN ('asserted', 'rule_inferred', 'cross_linked'))")
+        _ensure_column(conn, "relations", "rule_id", "TEXT")
+        _ensure_column(conn, "relations", "valid_from", "TEXT")
+        _ensure_column(conn, "relations", "valid_to", "TEXT")
+        _ensure_column(conn, "relations", "recorded_at", "REAL")
+        _ensure_column(conn, "relations", "superseded_at", "REAL")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_relations_kb_origin ON relations(kb_id, origin, superseded_at)")
+
+    if not _table_exists(conn, "knowledge_bases") or not _table_exists(conn, "entities"):
+        return
+
+    now = time.time()
+    existing_doc_ids = {str(r[0]) for r in conn.execute("SELECT id FROM documents").fetchall()} if _table_exists(conn, "documents") else set()
+
+    if _table_exists(conn, "relations"):
+        orphan_row = conn.execute(
+            """
+            SELECT COUNT(*) FROM relations r
+            WHERE NOT EXISTS (SELECT 1 FROM knowledge_bases kb WHERE kb.id = r.kb_id)
+               OR NOT EXISTS (SELECT 1 FROM entities s WHERE s.id = r.source_id AND s.kb_id = r.kb_id)
+               OR NOT EXISTS (SELECT 1 FROM entities t WHERE t.id = r.target_id AND t.kb_id = r.kb_id)
+            """
+        ).fetchone()
+        orphan_count = int(orphan_row[0]) if orphan_row is not None else 0
+        if orphan_count > 0:
+            logger.warning("Skipping %d orphan relation rows during v66 propositions backfill", orphan_count)
+
+        existing_rel_prop_keys = {
+            (int(pr[0]), str(pr[1]), str(pr[2]), str(pr[3]), str(pr[4]))
+            for pr in conn.execute("SELECT kb_id, subject_entity_id, predicate, object_entity_id, origin FROM propositions WHERE object_entity_id IS NOT NULL AND predicate != 'observation'").fetchall()
+        }
+
+        rel_rows = conn.execute(
+            """
+            SELECT r.id, r.kb_id, r.type, r.source_id, r.target_id, r.props, r.sources, r.confidence, r.provisional, r.created_at,
+                   r.origin, r.rule_id, r.valid_from, r.valid_to, r.recorded_at, r.superseded_at
+            FROM relations r
+            INNER JOIN knowledge_bases kb ON kb.id = r.kb_id
+            INNER JOIN entities s ON s.id = r.source_id AND s.kb_id = r.kb_id
+            INNER JOIN entities t ON t.id = r.target_id AND t.kb_id = r.kb_id
+            """
+        ).fetchall()
+
+        for r in rel_rows:
+            props_dict: dict[str, Any] = {}
+            if r["props"]:
+                try:
+                    parsed_props = json.loads(r["props"])
+                    if isinstance(parsed_props, dict):
+                        props_dict = parsed_props
+                except (TypeError, ValueError):
+                    props_dict = {}
+
+            raw_fact = props_dict.get("fact")
+            literal_text = raw_fact.strip() if isinstance(raw_fact, str) and raw_fact.strip() else None
+
+            raw_vf = r["valid_from"] if r["valid_from"] is not None else (props_dict.get("valid_from") if props_dict.get("valid_from") is not None else props_dict.get("valid_at"))
+            raw_vt = r["valid_to"] if r["valid_to"] is not None else (props_dict.get("valid_to") if props_dict.get("valid_to") is not None else props_dict.get("invalid_at"))
+            norm_vf = try_normalize_utc_instant(raw_vf)
+            norm_vt = try_normalize_utc_instant(raw_vt)
+            if raw_vf is not None and norm_vf is None:
+                logger.warning("Clearing malformed legacy valid_from %r on relation %s during v66 backfill", raw_vf, r["id"])
+            if raw_vt is not None and norm_vt is None:
+                logger.warning("Clearing malformed legacy valid_to %r on relation %s during v66 backfill", raw_vt, r["id"])
+            if norm_vf is not None and norm_vt is not None and norm_vf > norm_vt:
+                logger.warning("Clearing inverted legacy temporal interval (%s > %s) on relation %s during v66 backfill", norm_vf, norm_vt, r["id"])
+                norm_vf = None
+                norm_vt = None
+
+            rel_origin = str(r["origin"] or "asserted")
+            if rel_origin not in PROPOSITION_ORIGINS:
+                rel_origin = "asserted"
+            rel_rule_id = r["rule_id"] if rel_origin == "rule_inferred" else None
+
+            try:
+                conf = float(r["confidence"] if r["confidence"] is not None else 1.0)
+            except (TypeError, ValueError):
+                conf = 1.0
+            conf = max(0.0, min(1.0, conf))
+
+            rec_at = float(r["recorded_at"]) if r["recorded_at"] is not None else (float(r["created_at"]) if r["created_at"] is not None else now)
+            sup_at = float(r["superseded_at"]) if r["superseded_at"] is not None else None
+
+            rel_updates: list[str] = []
+            rel_params: list[Any] = []
+            if r["valid_from"] is None and norm_vf is not None:
+                rel_updates.append("valid_from = ?")
+                rel_params.append(norm_vf)
+            if r["valid_to"] is None and norm_vt is not None:
+                rel_updates.append("valid_to = ?")
+                rel_params.append(norm_vt)
+            if r["recorded_at"] is None:
+                rel_updates.append("recorded_at = ?")
+                rel_params.append(rec_at)
+            if rel_updates:
+                rel_params.append(r["id"])
+                conn.execute(f"UPDATE relations SET {', '.join(rel_updates)} WHERE id = ?", tuple(rel_params))
+
+            rel_prop_key = (int(r["kb_id"]), str(r["source_id"]), str(r["type"]), str(r["target_id"]), rel_origin)
+            if rel_prop_key in existing_rel_prop_keys:
+                continue
+            existing_rel_prop_keys.add(rel_prop_key)
+
+            prop_id = deterministic_proposition_id(kb_id=int(r["kb_id"]), subject_entity_id=str(r["source_id"]), predicate=str(r["type"]), object_entity_id=str(r["target_id"]), literal_text=literal_text, valid_from=norm_vf, valid_to=norm_vt, origin=rel_origin)
+            conn.execute(
+                """
+                INSERT OR IGNORE INTO propositions
+                (id, kb_id, subject_entity_id, predicate, object_entity_id, literal_text, origin, rule_id, provisional, confidence, valid_from, valid_to, recorded_at, superseded_at, contradiction_group_id)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)
+                """,
+                (prop_id, int(r["kb_id"]), str(r["source_id"]), str(r["type"]), str(r["target_id"]), literal_text, rel_origin, rel_rule_id, int(bool(r["provisional"])), conf, norm_vf, norm_vt, rec_at, sup_at),
+            )
+
+            sources_list: list[Any] = []
+            if r["sources"]:
+                try:
+                    parsed_sources = json.loads(r["sources"])
+                    if isinstance(parsed_sources, list):
+                        sources_list = parsed_sources
+                except (TypeError, ValueError):
+                    sources_list = []
+            for src in sources_list:
+                doc_id = str(src).strip() if isinstance(src, str) and src.strip() else None
+                if doc_id is None:
+                    continue
+                resolved_doc_id = doc_id if doc_id in existing_doc_ids else None
+                if resolved_doc_id is not None and conn.execute("SELECT 1 FROM proposition_evidence WHERE proposition_id = ? AND document_id = ? LIMIT 1", (prop_id, resolved_doc_id)).fetchone() is not None:
+                    continue
+                conn.execute(
+                    """
+                    INSERT OR IGNORE INTO proposition_evidence
+                    (proposition_id, kb_id, document_id, extraction_id, quote, span_start, span_end, recorded_at)
+                    VALUES (?, ?, ?, NULL, NULL, NULL, NULL, ?)
+                    """,
+                    (prop_id, int(r["kb_id"]), resolved_doc_id, rec_at),
+                )
+
+    existing_obs_keys = {
+        (int(pr[0]), str(pr[1]), str(pr[2]))
+        for pr in conn.execute("SELECT kb_id, subject_entity_id, literal_text FROM propositions WHERE predicate = 'observation' AND literal_text IS NOT NULL").fetchall()
+    }
+    ent_rows = conn.execute(
+        """
+        SELECT e.id, e.kb_id, e.observations, e.provisional, e.created_at, e.updated_at
+        FROM entities e
+        INNER JOIN knowledge_bases kb ON kb.id = e.kb_id
+        WHERE e.observations IS NOT NULL AND e.observations != '' AND e.observations != '[]'
+        """
+    ).fetchall()
+    for ent_row in ent_rows:
+        obs_list: list[Any] = []
+        try:
+            parsed_obs = json.loads(ent_row["observations"] or "[]")
+            if isinstance(parsed_obs, list):
+                obs_list = parsed_obs
+        except (TypeError, ValueError):
+            obs_list = []
+        rec_at = float(ent_row["created_at"]) if ent_row["created_at"] is not None else (float(ent_row["updated_at"]) if ent_row["updated_at"] is not None else now)
+        for obs in obs_list:
+            if not isinstance(obs, str):
+                continue
+            obs_text = obs.strip()
+            if not obs_text:
+                continue
+            obs_key = (int(ent_row["kb_id"]), str(ent_row["id"]), obs_text)
+            if obs_key in existing_obs_keys:
+                continue
+            existing_obs_keys.add(obs_key)
+            prop_id = deterministic_proposition_id(kb_id=int(ent_row["kb_id"]), subject_entity_id=str(ent_row["id"]), predicate="observation", object_entity_id=None, literal_text=obs_text, valid_from=None, valid_to=None, origin="asserted")
+            conn.execute(
+                """
+                INSERT OR IGNORE INTO propositions
+                (id, kb_id, subject_entity_id, predicate, object_entity_id, literal_text, origin, rule_id, provisional, confidence, valid_from, valid_to, recorded_at, superseded_at, contradiction_group_id)
+                VALUES (?, ?, ?, 'observation', NULL, ?, 'asserted', NULL, ?, 1.0, NULL, NULL, ?, NULL, NULL)
+                """,
+                (prop_id, int(ent_row["kb_id"]), str(ent_row["id"]), obs_text, int(bool(ent_row["provisional"])), rec_at),
+            )
 
 
 def _migrate_v60_authorized_mcp_clients(conn: sqlite3.Connection) -> None:
@@ -3443,10 +3906,30 @@ def insert_document(conn: sqlite3.Connection, doc: Document, kb_id: int = 0, *, 
     # The source key (DOCUMENT_RENDITIONS_AND_PUBLICATION_DESIGN.md Section 5.3): None for a document without a source identifier.
     key = source_key_of(doc.url, doc.canonical_url)
     conn.execute(
-        """INSERT OR REPLACE INTO documents
+        """INSERT INTO documents
         (id,kb_id,url,canonical_url,title,author,published_at,fetched_at,raw_text,
          source_type,content_hash,lang,partial,meta,minhash,seen,extraction_status,raw_chars,source_key,source_id_version)
-        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,0,?,?,?,?)""",
+        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,0,?,?,?,?)
+        ON CONFLICT(id) DO UPDATE SET
+            kb_id=excluded.kb_id,
+            url=excluded.url,
+            canonical_url=excluded.canonical_url,
+            title=excluded.title,
+            author=excluded.author,
+            published_at=excluded.published_at,
+            fetched_at=excluded.fetched_at,
+            raw_text=excluded.raw_text,
+            source_type=excluded.source_type,
+            content_hash=excluded.content_hash,
+            lang=excluded.lang,
+            partial=excluded.partial,
+            meta=excluded.meta,
+            minhash=excluded.minhash,
+            seen=excluded.seen,
+            extraction_status=excluded.extraction_status,
+            raw_chars=excluded.raw_chars,
+            source_key=excluded.source_key,
+            source_id_version=excluded.source_id_version""",
         (
             doc.id, kb_id, doc.url, doc.canonical_url, doc.title, doc.author,
             doc.published_at, doc.fetched_at, doc.raw_text, doc.source_type,
@@ -4099,10 +4582,22 @@ def upsert_entity(
 
     def _write() -> None:
         conn.execute(
-            """INSERT OR REPLACE INTO entities
+            """INSERT INTO entities
             (id,kb_id,type,name,norm_name,aliases,props,observations,sources,provisional,
              created_at,updated_at)
-            VALUES (?,?,?,?,?,?,?,?,?,?,?,?)""",
+            VALUES (?,?,?,?,?,?,?,?,?,?,?,?)
+            ON CONFLICT(id) DO UPDATE SET
+                kb_id=excluded.kb_id,
+                type=excluded.type,
+                name=excluded.name,
+                norm_name=excluded.norm_name,
+                aliases=excluded.aliases,
+                props=excluded.props,
+                observations=excluded.observations,
+                sources=excluded.sources,
+                provisional=excluded.provisional,
+                created_at=COALESCE(entities.created_at, excluded.created_at),
+                updated_at=excluded.updated_at""",
             (
                 ent.id, kb_id, ent.type, ent.name, ent.norm_name,
                 json.dumps(ent.aliases, ensure_ascii=False), json.dumps(ent.props, ensure_ascii=False),
@@ -4393,36 +4888,394 @@ def batch_select_primary_labels(
     }
 
 
-# --- relations ---
+# --- relations & propositions ---
 
-def upsert_relation(conn: sqlite3.Connection, rel: Relation, kb_id: int = 0) -> bool:
-    """Add one relation. Return True when the row is new. Commits.
 
-    A relation with the same ``(kb_id, type, source_id, target_id)`` stays as it is, but the source documents of ``rel`` go into its ``sources``: a relation that two documents state stays when one of them is purged.
-    """
-    added = conn.execute(
-        """INSERT OR IGNORE INTO relations
-        (id,kb_id,type,source_id,target_id,props,sources,confidence,provisional,created_at)
-        VALUES (?,?,?,?,?,?,?,?,?,?)""",
-        (
-            rel.id, kb_id, rel.type, rel.source_id, rel.target_id,
-            json.dumps(rel.props, ensure_ascii=False), json.dumps(rel.sources, ensure_ascii=False),
-            rel.confidence, int(rel.provisional), rel.created_at,
-        ),
-    ).rowcount == 1
-    if not added and rel.sources:
-        row = conn.execute("SELECT id, sources FROM relations WHERE kb_id=? AND type=? AND source_id=? AND target_id=?", (kb_id, rel.type, rel.source_id, rel.target_id)).fetchone()
-        if row is not None:
-            try:
-                current = json.loads(row[1] or "[]")
-            except ValueError:
-                current = []
-            if not isinstance(current, list):
-                current = []
-            missing = [s for s in rel.sources if s not in current]
-            if missing:
-                conn.execute("UPDATE relations SET sources=? WHERE id=? AND kb_id=?", (json.dumps([*current, *missing], ensure_ascii=False), row[0], kb_id))
-    conn.commit()
+def _proposition_row_to_dict(row: sqlite3.Row, evidence: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+    return {
+        "id": str(row["id"]),
+        "kb_id": int(row["kb_id"]),
+        "subject_entity_id": str(row["subject_entity_id"]),
+        "predicate": str(row["predicate"]),
+        "object_entity_id": str(row["object_entity_id"]) if row["object_entity_id"] is not None else None,
+        "literal_text": str(row["literal_text"]) if row["literal_text"] is not None else None,
+        "origin": str(row["origin"]),
+        "rule_id": str(row["rule_id"]) if row["rule_id"] is not None else None,
+        "provisional": bool(row["provisional"]),
+        "confidence": float(row["confidence"]),
+        "valid_from": str(row["valid_from"]) if row["valid_from"] is not None else None,
+        "valid_to": str(row["valid_to"]) if row["valid_to"] is not None else None,
+        "recorded_at": float(row["recorded_at"]),
+        "superseded_at": float(row["superseded_at"]) if row["superseded_at"] is not None else None,
+        "contradiction_group_id": str(row["contradiction_group_id"]) if row["contradiction_group_id"] is not None else None,
+        "evidence": list(evidence) if evidence is not None else [],
+    }
+
+
+def _hydrate_proposition_evidence(conn: sqlite3.Connection, prop_rows: Sequence[sqlite3.Row]) -> list[dict[str, Any]]:
+    if not prop_rows:
+        return []
+    prop_ids = [str(r["id"]) for r in prop_rows]
+    evidence_by_prop: dict[str, list[dict[str, Any]]] = {pid: [] for pid in prop_ids}
+    if _table_exists(conn, "proposition_evidence"):
+        unique_prop_ids = list(dict.fromkeys(prop_ids))
+        for start in range(0, len(unique_prop_ids), 500):
+            part = unique_prop_ids[start : start + 500]
+            placeholders = ",".join("?" for _ in part)
+            ev_rows = conn.execute(f"SELECT id, proposition_id, kb_id, document_id, extraction_id, quote, span_start, span_end, recorded_at FROM proposition_evidence WHERE proposition_id IN ({placeholders}) ORDER BY id ASC", tuple(part)).fetchall()
+            for ev in ev_rows:
+                pid = str(ev["proposition_id"])
+                evidence_by_prop.setdefault(pid, []).append({
+                    "id": int(ev["id"]),
+                    "proposition_id": pid,
+                    "kb_id": int(ev["kb_id"]),
+                    "document_id": str(ev["document_id"]) if ev["document_id"] is not None else None,
+                    "extraction_id": int(ev["extraction_id"]) if ev["extraction_id"] is not None else None,
+                    "quote": str(ev["quote"]) if ev["quote"] is not None else None,
+                    "span_start": int(ev["span_start"]) if ev["span_start"] is not None else None,
+                    "span_end": int(ev["span_end"]) if ev["span_end"] is not None else None,
+                    "recorded_at": float(ev["recorded_at"]),
+                })
+    return [_proposition_row_to_dict(r, evidence_by_prop.get(str(r["id"]), [])) for r in prop_rows]
+
+
+def upsert_proposition(conn: sqlite3.Connection, *, kb_id: int = 0, subject_entity_id: str, predicate: str, object_entity_id: str | None = None, literal_text: str | None = None, origin: str = "asserted", rule_id: str | None = None, provisional: bool = False, confidence: float = 1.0, valid_from: str | None = None, valid_to: str | None = None, recorded_at: float | None = None, superseded_at: float | None = None, contradiction_group_id: str | None = None, commit: bool = True) -> dict[str, Any]:
+    """Insert or update a canonical proposition row with normalized UTC temporal bounds and deterministic ID."""
+    if origin not in PROPOSITION_ORIGINS:
+        raise ValueError(f"invalid proposition origin: {origin!r}")
+    conf = float(confidence)
+    if not (0.0 <= conf <= 1.0):
+        raise ValueError(f"confidence must be between 0.0 and 1.0, got {confidence!r}")
+    norm_obj = object_entity_id.strip() if isinstance(object_entity_id, str) and object_entity_id.strip() else None
+    norm_lit = literal_text.strip() if isinstance(literal_text, str) and literal_text.strip() else None
+    norm_vf, norm_vt = validate_temporal_interval(valid_from, valid_to)
+    rec_at = float(recorded_at) if recorded_at is not None else time.time()
+    prop_id = deterministic_proposition_id(kb_id=int(kb_id), subject_entity_id=subject_entity_id, predicate=predicate, object_entity_id=norm_obj, literal_text=norm_lit, valid_from=norm_vf, valid_to=norm_vt, origin=origin)
+    conn.execute(
+        """
+        INSERT INTO propositions
+        (id, kb_id, subject_entity_id, predicate, object_entity_id, literal_text, origin, rule_id, provisional, confidence, valid_from, valid_to, recorded_at, superseded_at, contradiction_group_id)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(id) DO UPDATE SET
+            confidence = MAX(propositions.confidence, excluded.confidence),
+            provisional = CASE WHEN propositions.provisional = 0 OR excluded.provisional = 0 THEN 0 ELSE 1 END,
+            rule_id = COALESCE(excluded.rule_id, propositions.rule_id),
+            superseded_at = excluded.superseded_at,
+            contradiction_group_id = COALESCE(excluded.contradiction_group_id, propositions.contradiction_group_id)
+        """,
+        (prop_id, int(kb_id), subject_entity_id, predicate, norm_obj, norm_lit, origin, rule_id, int(bool(provisional)), conf, norm_vf, norm_vt, rec_at, superseded_at, contradiction_group_id),
+    )
+    if commit:
+        conn.commit()
+    row = conn.execute("SELECT * FROM propositions WHERE id = ?", (prop_id,)).fetchone()
+    if row is None:
+        raise RuntimeError(f"Failed to read back proposition {prop_id}")
+    return _hydrate_proposition_evidence(conn, [row])[0]
+
+
+def add_proposition_evidence(conn: sqlite3.Connection, *, proposition_id: str, kb_id: int = 0, document_id: str | None = None, extraction_id: int | None = None, quote: str | None = None, span_start: int | None = None, span_end: int | None = None, recorded_at: float | None = None, commit: bool = True) -> bool:
+    """Attach idempotent provenance evidence to a proposition. Returns True if a new row was inserted."""
+    resolved_doc_id: str | None = None
+    if isinstance(document_id, str) and document_id.strip():
+        doc_candidate = document_id.strip()
+        if conn.execute("SELECT 1 FROM documents WHERE id = ?", (doc_candidate,)).fetchone() is not None:
+            resolved_doc_id = doc_candidate
+    resolved_ext_id: int | None = None
+    if extraction_id is not None:
+        ext_candidate = int(extraction_id)
+        if conn.execute("SELECT 1 FROM extractions WHERE id = ?", (ext_candidate,)).fetchone() is not None:
+            resolved_ext_id = ext_candidate
+    norm_quote = quote if isinstance(quote, str) and quote != "" else None
+    rec_at = float(recorded_at) if recorded_at is not None else time.time()
+    cur = conn.execute(
+        """
+        INSERT OR IGNORE INTO proposition_evidence
+        (proposition_id, kb_id, document_id, extraction_id, quote, span_start, span_end, recorded_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        """,
+        (proposition_id, int(kb_id), resolved_doc_id, resolved_ext_id, norm_quote, span_start, span_end, rec_at),
+    )
+    if commit:
+        conn.commit()
+    return cur.rowcount == 1
+
+
+def list_entity_propositions(conn: sqlite3.Connection, entity_id: str, *, kb_id: int | None = None, include_superseded: bool = False, include_inferred: bool = True, as_of: str | None = None, direction: str = "all") -> list[dict[str, Any]]:
+    """Return propositions for an entity filtered by direction, KB, supersession, inference origin, and half-open [valid_from, valid_to) at as_of."""
+    if direction not in ("all", "subject", "object"):
+        raise ValueError(f"invalid proposition direction: {direction!r}")
+    norm_as_of = normalize_utc_instant(as_of, field="as_of") if as_of is not None else None
+    if not _table_exists(conn, "propositions"):
+        return []
+    conditions: list[str] = []
+    params: list[Any] = []
+    if direction == "subject":
+        conditions.append("subject_entity_id = ?")
+        params.append(entity_id)
+    elif direction == "object":
+        conditions.append("object_entity_id = ?")
+        params.append(entity_id)
+    else:
+        conditions.append("(subject_entity_id = ? OR object_entity_id = ?)")
+        params.extend([entity_id, entity_id])
+    if kb_id is not None:
+        conditions.append("kb_id = ?")
+        params.append(int(kb_id))
+    if not include_superseded:
+        conditions.append("superseded_at IS NULL")
+    if not include_inferred:
+        conditions.append("origin != 'rule_inferred'")
+    if norm_as_of is not None:
+        conditions.append("(valid_from IS NULL OR valid_from <= ?) AND (valid_to IS NULL OR ? < valid_to)")
+        params.extend([norm_as_of, norm_as_of])
+    sql = "SELECT * FROM propositions WHERE " + " AND ".join(conditions) + " ORDER BY recorded_at ASC, id ASC"
+    rows = conn.execute(sql, tuple(params)).fetchall()
+    return _hydrate_proposition_evidence(conn, rows)
+
+
+def list_kb_propositions(conn: sqlite3.Connection, kb_id: int, *, predicate: str | None = None, origin: str | None = None, include_superseded: bool = False, as_of: str | None = None, only_contradictions: bool = False) -> list[dict[str, Any]]:
+    """Return propositions in a single knowledge base (Invariant T4) with optional predicate/origin/temporal/contradiction filters."""
+    norm_as_of = normalize_utc_instant(as_of, field="as_of") if as_of is not None else None
+    if not _table_exists(conn, "propositions"):
+        return []
+    conditions: list[str] = ["kb_id = ?"]
+    params: list[Any] = [int(kb_id)]
+    if predicate is not None:
+        conditions.append("predicate = ?")
+        params.append(predicate)
+    if origin is not None:
+        conditions.append("origin = ?")
+        params.append(origin)
+    if not include_superseded:
+        conditions.append("superseded_at IS NULL")
+    if only_contradictions:
+        conditions.append("contradiction_group_id IS NOT NULL")
+    if norm_as_of is not None:
+        conditions.append("(valid_from IS NULL OR valid_from <= ?) AND (valid_to IS NULL OR ? < valid_to)")
+        params.extend([norm_as_of, norm_as_of])
+    sql = "SELECT * FROM propositions WHERE " + " AND ".join(conditions) + " ORDER BY recorded_at ASC, id ASC"
+    rows = conn.execute(sql, tuple(params)).fetchall()
+    return _hydrate_proposition_evidence(conn, rows)
+
+
+def supersede_proposition(conn: sqlite3.Connection, proposition_id: str, *, kb_id: int | None = None, superseded_at: float | None = None, commit: bool = True) -> bool:
+    """Mark a proposition as superseded at the given epoch timestamp."""
+    if not _table_exists(conn, "propositions"):
+        return False
+    ts = float(superseded_at) if superseded_at is not None else time.time()
+    sql = "UPDATE propositions SET superseded_at = COALESCE(superseded_at, ?) WHERE id = ?"
+    params: list[Any] = [ts, proposition_id]
+    if kb_id is not None:
+        sql += " AND kb_id = ?"
+        params.append(int(kb_id))
+    cur = conn.execute(sql, tuple(params))
+    if commit:
+        conn.commit()
+    return cur.rowcount > 0
+
+
+def set_proposition_contradiction_group(conn: sqlite3.Connection, proposition_ids: Sequence[str], contradiction_group_id: str | None, *, kb_id: int | None = None, commit: bool = True) -> int:
+    """Assign or clear contradiction_group_id across a sequence of proposition IDs."""
+    ids = list(dict.fromkeys(str(pid) for pid in proposition_ids if pid))
+    if not ids or not _table_exists(conn, "propositions"):
+        return 0
+    updated = 0
+    for start in range(0, len(ids), 500):
+        part = ids[start : start + 500]
+        placeholders = ",".join("?" for _ in part)
+        sql = f"UPDATE propositions SET contradiction_group_id = ? WHERE id IN ({placeholders})"
+        params: list[Any] = [contradiction_group_id, *part]
+        if kb_id is not None:
+            sql += " AND kb_id = ?"
+            params.append(int(kb_id))
+        updated += int(conn.execute(sql, tuple(params)).rowcount)
+    if commit:
+        conn.commit()
+    return updated
+
+
+def _merge_temporal_summary(existing_vf: object, existing_vt: object, norm_vf: str | None, norm_vt: str | None) -> tuple[str | None, str | None, str | None, str | None]:
+    """Return (merged_vf, merged_vt, prop_vf, prop_vt) keeping Invariant T3 and preserving existing bounds on untimed updates."""
+    ex_vf = try_normalize_utc_instant(existing_vf)
+    ex_vt = try_normalize_utc_instant(existing_vt)
+    if ex_vf is not None and ex_vt is not None and ex_vf > ex_vt:
+        ex_vf, ex_vt = None, None
+    if norm_vf is None and norm_vt is None:
+        return ex_vf, ex_vt, ex_vf, ex_vt
+    merged_vf = None if (ex_vf is None or norm_vf is None) else min(ex_vf, norm_vf)
+    merged_vt = None if (ex_vt is None or norm_vt is None) else max(ex_vt, norm_vt)
+    return merged_vf, merged_vt, norm_vf, norm_vt
+
+
+def _compute_proposition_envelope(active_rows: Sequence[sqlite3.Row | Mapping[str, Any]]) -> tuple[str, str | None, str | None, str | None]:
+    """Compute (origin, rule_id, valid_from, valid_to) envelope from surviving active propositions."""
+    env_vf: str | None = None
+    env_vt: str | None = None
+    has_unbounded_vf = False
+    has_unbounded_vt = False
+    has_asserted = False
+    has_cross_linked = False
+    first_rule_id: str | None = None
+    for ar in active_rows:
+        ar_keys = ar.keys() if hasattr(ar, "keys") else ()
+        if "origin" in ar_keys:
+            orig = str(ar["origin"] or "asserted")
+            if orig == "asserted":
+                has_asserted = True
+            elif orig == "cross_linked":
+                has_cross_linked = True
+            elif first_rule_id is None and "rule_id" in ar_keys and ar["rule_id"] is not None:
+                first_rule_id = str(ar["rule_id"])
+        ar_vf = try_normalize_utc_instant(ar["valid_from"])
+        ar_vt = try_normalize_utc_instant(ar["valid_to"])
+        if ar_vf is None:
+            has_unbounded_vf = True
+        elif not has_unbounded_vf:
+            env_vf = ar_vf if env_vf is None else min(env_vf, ar_vf)
+        if ar_vt is None:
+            has_unbounded_vt = True
+        elif not has_unbounded_vt:
+            env_vt = ar_vt if env_vt is None else max(env_vt, ar_vt)
+    synced_vf = None if has_unbounded_vf else env_vf
+    synced_vt = None if has_unbounded_vt else env_vt
+    if synced_vf is not None and synced_vt is not None and synced_vf > synced_vt:
+        synced_vf, synced_vt = None, None
+    synced_origin = "asserted" if has_asserted else ("cross_linked" if has_cross_linked else "rule_inferred")
+    synced_rule_id = None if synced_origin in ("asserted", "cross_linked") else first_rule_id
+    return synced_origin, synced_rule_id, synced_vf, synced_vt
+
+
+def _sync_relation_from_active_propositions(conn: sqlite3.Connection, kb_id: int, source_id: str, rel_type: str, target_id: str) -> None:
+    """Recompute surviving relation origin, rule_id, and temporal bounds from active propositions."""
+    if not _table_exists(conn, "relations") or not _table_exists(conn, "propositions"):
+        return
+    rel_cols = _column_names(conn, "relations")
+    if not {"valid_from", "valid_to", "origin", "rule_id"}.issubset(rel_cols):
+        return
+    rel_row = conn.execute("SELECT id FROM relations WHERE kb_id = ? AND type = ? AND source_id = ? AND target_id = ?", (int(kb_id), rel_type, source_id, target_id)).fetchone()
+    if rel_row is None:
+        return
+    active_rows = conn.execute("SELECT origin, rule_id, valid_from, valid_to FROM propositions WHERE kb_id = ? AND subject_entity_id = ? AND predicate = ? AND object_entity_id = ? AND superseded_at IS NULL", (int(kb_id), source_id, rel_type, target_id)).fetchall()
+    if not active_rows:
+        return
+    synced_origin, synced_rule_id, synced_vf, synced_vt = _compute_proposition_envelope(active_rows)
+    conn.execute("UPDATE relations SET origin = ?, rule_id = ?, valid_from = ?, valid_to = ? WHERE id = ? AND kb_id = ?", (synced_origin, synced_rule_id, synced_vf, synced_vt, str(rel_row["id"]), int(kb_id)))
+
+
+def upsert_relation(conn: sqlite3.Connection, rel: Relation, kb_id: int = 0, *, origin: str = "asserted", rule_id: str | None = None, valid_from: str | None = None, valid_to: str | None = None, literal_text: str | None = None, extraction_id: int | None = None, evidence: Sequence[dict[str, Any]] | None = None, commit: bool = True) -> bool:
+    """Add or update one relation and mirror its canonical proposition and evidence when endpoint entities exist. Return True when the relations row is new."""
+    if origin not in PROPOSITION_ORIGINS:
+        raise ValueError(f"invalid proposition origin: {origin!r}")
+    props_dict: dict[str, Any] = dict(rel.props or {})
+    raw_vf = valid_from if valid_from is not None else (props_dict.get("valid_from") if props_dict.get("valid_from") is not None else props_dict.get("valid_at"))
+    raw_vt = valid_to if valid_to is not None else (props_dict.get("valid_to") if props_dict.get("valid_to") is not None else props_dict.get("invalid_at"))
+    norm_vf, norm_vt = validate_temporal_interval(raw_vf, raw_vt)
+
+    raw_fact = literal_text if literal_text is not None else props_dict.get("fact")
+    lit_text = raw_fact.strip() if isinstance(raw_fact, str) and raw_fact.strip() else None
+    conf = max(0.0, min(1.0, float(rel.confidence)))
+    rec_at = float(rel.created_at) if rel.created_at else time.time()
+
+    row = conn.execute("SELECT id, props, sources, confidence, provisional, origin, rule_id, valid_from, valid_to FROM relations WHERE kb_id=? AND type=? AND source_id=? AND target_id=?", (kb_id, rel.type, rel.source_id, rel.target_id)).fetchone()
+    if row is None or str(row["id"]) != rel.id:
+        id_conflict = conn.execute("SELECT id, kb_id, type, source_id, target_id FROM relations WHERE id = ?", (rel.id,)).fetchone()
+        if id_conflict is not None:
+            raise ValueError(f"Relation id {rel.id!r} already exists for ({id_conflict['kb_id']}, {id_conflict['type']}, {id_conflict['source_id']}, {id_conflict['target_id']})")
+
+    added = False
+    if row is None:
+        cur = conn.execute(
+            """INSERT INTO relations
+            (id,kb_id,type,source_id,target_id,props,sources,confidence,provisional,created_at,origin,rule_id,valid_from,valid_to,recorded_at,superseded_at)
+            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,NULL)
+            ON CONFLICT(kb_id, type, source_id, target_id) DO NOTHING""",
+            (rel.id, kb_id, rel.type, rel.source_id, rel.target_id, json.dumps(props_dict, ensure_ascii=False), json.dumps(rel.sources, ensure_ascii=False), conf, int(rel.provisional), rel.created_at, origin, rule_id, norm_vf, norm_vt, rec_at),
+        )
+        added = cur.rowcount == 1
+        if not added:
+            row = conn.execute("SELECT id, props, sources, confidence, provisional, origin, rule_id, valid_from, valid_to FROM relations WHERE kb_id=? AND type=? AND source_id=? AND target_id=?", (kb_id, rel.type, rel.source_id, rel.target_id)).fetchone()
+
+    prop_vf = norm_vf
+    prop_vt = norm_vt
+    prop_lit = lit_text
+    if not added and row is not None:
+        try:
+            current_sources = json.loads(row["sources"] or "[]")
+        except ValueError:
+            current_sources = []
+        if not isinstance(current_sources, list):
+            current_sources = []
+        missing_sources = [s for s in (rel.sources or []) if s not in current_sources]
+        merged_sources = [*current_sources, *missing_sources]
+
+        try:
+            existing_props = json.loads(row["props"] or "{}")
+        except ValueError:
+            existing_props = {}
+        if not isinstance(existing_props, dict):
+            existing_props = {}
+        merged_props = {**existing_props, **props_dict}
+
+        existing_conf = float(row["confidence"]) if row["confidence"] is not None else 0.0
+        merged_conf = max(existing_conf, conf)
+        merged_prov = 0 if (not rel.provisional or not row["provisional"]) else 1
+        existing_origin = str(row["origin"] or "asserted")
+        merged_origin = "asserted" if (existing_origin == "asserted" or origin == "asserted") else ("cross_linked" if (existing_origin == "cross_linked" or origin == "cross_linked") else origin)
+        merged_rule_id = None if merged_origin in ("asserted", "cross_linked") else (rule_id or row["rule_id"])
+        merged_vf, merged_vt, prop_vf, prop_vt = _merge_temporal_summary(row["valid_from"], row["valid_to"], norm_vf, norm_vt)
+        if prop_lit is None and isinstance(existing_props.get("fact"), str) and str(existing_props.get("fact")).strip():
+            prop_lit = str(existing_props.get("fact")).strip()
+
+        conn.execute(
+            "UPDATE relations SET props=?, sources=?, confidence=?, provisional=?, origin=?, rule_id=?, valid_from=?, valid_to=?, superseded_at=NULL WHERE id=? AND kb_id=?",
+            (json.dumps(merged_props, ensure_ascii=False), json.dumps(merged_sources, ensure_ascii=False), merged_conf, merged_prov, merged_origin, merged_rule_id, merged_vf, merged_vt, row["id"], kb_id),
+        )
+
+    if _table_exists(conn, "propositions"):
+        kb_exists = conn.execute("SELECT 1 FROM knowledge_bases WHERE id=?", (kb_id,)).fetchone() is not None
+        src_exists = conn.execute("SELECT 1 FROM entities WHERE id=? AND kb_id=?", (rel.source_id, kb_id)).fetchone() is not None
+        tgt_exists = conn.execute("SELECT 1 FROM entities WHERE id=? AND kb_id=?", (rel.target_id, kb_id)).fetchone() is not None
+        if kb_exists and src_exists and tgt_exists:
+            prop = upsert_proposition(conn, kb_id=kb_id, subject_entity_id=rel.source_id, predicate=rel.type, object_entity_id=rel.target_id, literal_text=prop_lit, origin=origin, rule_id=rule_id, provisional=bool(rel.provisional), confidence=conf, valid_from=prop_vf, valid_to=prop_vt, recorded_at=rec_at, superseded_at=None, commit=False)
+            prop_id = str(prop["id"])
+            if origin in ("asserted", "cross_linked"):
+                if prop_vf is None and prop_vt is None:
+                    conn.execute(
+                        "UPDATE propositions SET superseded_at = COALESCE(superseded_at, ?), contradiction_group_id = NULL WHERE kb_id = ? AND subject_entity_id = ? AND predicate = ? AND object_entity_id = ? AND origin = 'rule_inferred' AND rule_id = 'RULE_SYMMETRY' AND superseded_at IS NULL",
+                        (rec_at, kb_id, rel.source_id, rel.type, rel.target_id),
+                    )
+                else:
+                    conn.execute(
+                        "UPDATE propositions SET superseded_at = COALESCE(superseded_at, ?), contradiction_group_id = NULL WHERE kb_id = ? AND subject_entity_id = ? AND predicate = ? AND object_entity_id = ? AND origin = 'rule_inferred' AND rule_id = 'RULE_SYMMETRY' AND superseded_at IS NULL AND COALESCE(valid_from, '') = COALESCE(?, '') AND COALESCE(valid_to, '') = COALESCE(?, '')",
+                        (rec_at, kb_id, rel.source_id, rel.type, rel.target_id, prop_vf, prop_vt),
+                    )
+            active_rows = conn.execute("SELECT valid_from, valid_to FROM propositions WHERE kb_id = ? AND subject_entity_id = ? AND predicate = ? AND object_entity_id = ? AND superseded_at IS NULL", (kb_id, rel.source_id, rel.type, rel.target_id)).fetchall()
+            if active_rows:
+                _, _, synced_vf, synced_vt = _compute_proposition_envelope(active_rows)
+                target_rel_id = rel.id if added else (str(row["id"]) if row is not None else rel.id)
+                conn.execute("UPDATE relations SET valid_from = ?, valid_to = ? WHERE id = ? AND kb_id = ?", (synced_vf, synced_vt, target_rel_id, kb_id))
+            seen_docs: set[str] = set()
+            if evidence:
+                for ev in evidence:
+                    doc_val = ev.get("document_id")
+                    ext_val = ev.get("extraction_id", extraction_id)
+                    quote_val = ev.get("quote")
+                    start_val = ev.get("span_start", ev.get("start"))
+                    end_val = ev.get("span_end", ev.get("end"))
+                    if isinstance(doc_val, str) and doc_val.strip():
+                        seen_docs.add(doc_val.strip())
+                    add_proposition_evidence(conn, proposition_id=prop_id, kb_id=kb_id, document_id=doc_val, extraction_id=ext_val, quote=quote_val, span_start=start_val, span_end=end_val, recorded_at=rec_at, commit=False)
+            for src_doc in rel.sources or []:
+                if isinstance(src_doc, str) and src_doc.strip() and src_doc.strip() not in seen_docs:
+                    doc_str = src_doc.strip()
+                    doc_exists = conn.execute("SELECT 1 FROM documents WHERE id=?", (doc_str,)).fetchone() is not None
+                    if doc_exists and extraction_id is None and conn.execute("SELECT 1 FROM proposition_evidence WHERE proposition_id = ? AND document_id = ? LIMIT 1", (prop_id, doc_str)).fetchone() is not None:
+                        continue
+                    if doc_exists or extraction_id is not None:
+                        add_proposition_evidence(conn, proposition_id=prop_id, kb_id=kb_id, document_id=doc_str if doc_exists else None, extraction_id=extraction_id, recorded_at=rec_at, commit=False)
+
+    if commit:
+        conn.commit()
     return added
 
 
@@ -7295,6 +8148,30 @@ def merge_documents(conn: sqlite3.Connection, keeper_id: str,
                     federation_store.sync_rendition_objects(conn, kb_id=keeper_kb_id, document_id=keeper_id, now=now)
         out["renditions_migrated"] = migrated
 
+        if _table_exists(conn, "proposition_evidence"):
+            ev_rows = conn.execute(f"SELECT id, proposition_id, extraction_id, quote, span_start, span_end FROM proposition_evidence WHERE document_id IN ({ph}){where_theme}", lo).fetchall()
+            repointed_ev = 0
+            for ev_r in ev_rows:
+                dup = conn.execute(
+                    """
+                    SELECT 1 FROM proposition_evidence
+                    WHERE proposition_id = ?
+                      AND COALESCE(document_id, '') = ?
+                      AND COALESCE(extraction_id, -1) = COALESCE(?, -1)
+                      AND COALESCE(span_start, -1) = COALESCE(?, -1)
+                      AND COALESCE(span_end, -1) = COALESCE(?, -1)
+                      AND COALESCE(quote, '') = COALESCE(?, '')
+                    LIMIT 1
+                    """,
+                    (ev_r["proposition_id"], keeper_id, ev_r["extraction_id"], ev_r["span_start"], ev_r["span_end"], ev_r["quote"]),
+                ).fetchone()
+                if dup is not None:
+                    conn.execute("DELETE FROM proposition_evidence WHERE id = ?", (ev_r["id"],))
+                else:
+                    conn.execute("UPDATE proposition_evidence SET document_id = ? WHERE id = ?", (keeper_id, ev_r["id"]))
+                    repointed_ev += 1
+            out["proposition_evidence_repointed"] = repointed_ev
+
         out["deleted"] = conn.execute(
             f"DELETE FROM documents WHERE id IN ({ph}){where_theme}", lo).rowcount
         # The permalinks of the losers become aliases of the permalink of the keeper (PERMALINK_UNIFICATION_DESIGN.md Section 7).
@@ -7789,19 +8666,114 @@ def heal_graph(
             healed["stale_relation_sources_cleaned"] += 1
 
     # 4. 고아/출처 소멸 관계 연쇄 삭제 (dangling relations & ungrounded relations)
-    del_rels_q = """
-        DELETE FROM relations
-        WHERE (source_id NOT IN (SELECT id FROM entities)
+    dang_cond = """
+        (source_id NOT IN (SELECT id FROM entities)
            OR target_id NOT IN (SELECT id FROM entities)
            OR sources = '[]'
            OR sources IS NULL)
     """
     del_rels_p: list[Any] = []
     if kb_id is not None:
-        del_rels_q += " AND kb_id = ?"
+        dang_cond += " AND kb_id = ?"
         del_rels_p.append(kb_id)
-    del_rels = conn.execute(del_rels_q, tuple(del_rels_p))
+    deleted_rel_triples = [
+        (int(r[0]), str(r[1]), str(r[2]), str(r[3]))
+        for r in conn.execute(f"SELECT kb_id, source_id, type, target_id FROM relations WHERE {dang_cond}", tuple(del_rels_p)).fetchall()
+    ]
+    del_rels = conn.execute(f"DELETE FROM relations WHERE {dang_cond}", tuple(del_rels_p))
     healed["dangling_relations_removed"] = del_rels.rowcount if del_rels.rowcount > 0 else 0
+
+    if _table_exists(conn, "proposition_evidence"):
+        ev_q = "SELECT DISTINCT document_id FROM proposition_evidence WHERE document_id IS NOT NULL AND document_id NOT IN (SELECT id FROM documents)"
+        ev_p: list[Any] = []
+        if kb_id is not None:
+            ev_q += " AND kb_id = ?"
+            ev_p.append(kb_id)
+        stale_ev_docs = [str(r[0]) for r in conn.execute(ev_q, tuple(ev_p)).fetchall()]
+        if stale_ev_docs:
+            _cleanup_document_proposition_evidence(conn, stale_ev_docs, kb_id=kb_id)
+
+    if _table_exists(conn, "propositions"):
+        has_ev_tbl = _table_exists(conn, "proposition_evidence")
+        orphan_prop_cond = "(subject_entity_id NOT IN (SELECT id FROM entities) OR (object_entity_id IS NOT NULL AND object_entity_id NOT IN (SELECT id FROM entities)))"
+        orphan_prop_p: list[Any] = []
+        if kb_id is not None:
+            orphan_prop_cond += " AND kb_id = ?"
+            orphan_prop_p.append(kb_id)
+        if has_ev_tbl:
+            conn.execute(f"DELETE FROM proposition_evidence WHERE proposition_id IN (SELECT id FROM propositions WHERE {orphan_prop_cond})", tuple(orphan_prop_p))
+        conn.execute(f"DELETE FROM propositions WHERE {orphan_prop_cond}", tuple(orphan_prop_p))
+
+        for r_kb_id, src_id, r_type, tgt_id in deleted_rel_triples:
+            stale_pids = [
+                str(r[0])
+                for r in conn.execute(
+                    """
+                    SELECT id FROM propositions
+                    WHERE kb_id = ? AND subject_entity_id = ? AND predicate = ? AND object_entity_id = ?
+                      AND superseded_at IS NULL
+                      AND NOT EXISTS (
+                          SELECT 1 FROM proposition_evidence pe
+                          INNER JOIN documents d ON d.id = pe.document_id
+                          WHERE pe.proposition_id = propositions.id
+                      )
+                    """,
+                    (r_kb_id, src_id, r_type, tgt_id),
+                ).fetchall()
+            ]
+            for start in range(0, len(stale_pids), 500):
+                part = stale_pids[start : start + 500]
+                ph = ",".join("?" for _ in part)
+                if has_ev_tbl:
+                    conn.execute(f"DELETE FROM proposition_evidence WHERE proposition_id IN ({ph}) AND kb_id = ?", (*part, r_kb_id))
+                conn.execute(f"DELETE FROM propositions WHERE id IN ({ph}) AND kb_id = ?", (*part, r_kb_id))
+
+        if has_ev_tbl:
+            dangling_doc_q = """
+                SELECT id, kb_id FROM propositions
+                WHERE superseded_at IS NULL
+                  AND object_entity_id IS NOT NULL
+                  AND predicate != 'observation'
+                  AND origin != 'rule_inferred'
+                  AND NOT EXISTS (
+                      SELECT 1 FROM relations r
+                      WHERE r.kb_id = propositions.kb_id
+                        AND r.source_id = propositions.subject_entity_id
+                        AND r.type = propositions.predicate
+                        AND r.target_id = propositions.object_entity_id
+                        AND r.superseded_at IS NULL
+                  )
+                  AND EXISTS (SELECT 1 FROM proposition_evidence pe WHERE pe.proposition_id = propositions.id AND pe.document_id IS NULL)
+                  AND NOT EXISTS (
+                      SELECT 1 FROM proposition_evidence pe
+                      INNER JOIN documents d ON d.id = pe.document_id
+                      WHERE pe.proposition_id = propositions.id
+                  )
+            """
+            dangling_doc_p: list[Any] = []
+            if kb_id is not None:
+                dangling_doc_q += " AND kb_id = ?"
+                dangling_doc_p.append(kb_id)
+            by_kb_pids: dict[int, list[str]] = {}
+            for r in conn.execute(dangling_doc_q, tuple(dangling_doc_p)).fetchall():
+                by_kb_pids.setdefault(int(r[1]), []).append(str(r[0]))
+            for r_kb_id, pids in by_kb_pids.items():
+                for start in range(0, len(pids), 500):
+                    part = pids[start : start + 500]
+                    ph = ",".join("?" for _ in part)
+                    conn.execute(f"DELETE FROM proposition_evidence WHERE proposition_id IN ({ph}) AND kb_id = ?", (*part, r_kb_id))
+                    conn.execute(f"DELETE FROM propositions WHERE id IN ({ph}) AND kb_id = ?", (*part, r_kb_id))
+
+    _prune_invalidated_rule_inferred(conn, kb_id=kb_id)
+    if _table_exists(conn, "propositions"):
+        from . import inference as tbox_inference
+
+        if kb_id is not None:
+            contra_kbs = [int(kb_id)] if conn.execute("SELECT 1 FROM knowledge_bases WHERE id=?", (int(kb_id),)).fetchone() is not None else []
+        else:
+            contra_kbs = [int(r[0]) for r in conn.execute("SELECT DISTINCT kb_id FROM propositions WHERE superseded_at IS NULL").fetchall()]
+        for kid in contra_kbs:
+            tbox_inference.detect_and_tag_contradictions(conn, kb_id=kid, dry_run=False, commit=False)
 
     # 5. 고아 임베딩 삭제
     del_emb_q = "DELETE FROM embeddings WHERE owner_id NOT IN (SELECT id FROM entities)"
@@ -8065,6 +9037,266 @@ def _sources_like_clause(
     return "(" + " OR ".join(clauses) + ")", params
 
 
+def _cleanup_document_proposition_evidence(conn: sqlite3.Connection, document_ids: Sequence[str], *, kb_id: int | None = None) -> int:
+    """Remove proposition_evidence rows tied to purged/rolled-back documents and prune orphaned propositions."""
+    ids = list(dict.fromkeys(str(did) for did in document_ids if did))
+    if not ids or not _table_exists(conn, "proposition_evidence"):
+        return 0
+    has_propositions = _table_exists(conn, "propositions")
+    affected_prop_ids: list[str] = []
+    seen_prop_ids: set[str] = set()
+    deleted_ev = 0
+    for start in range(0, len(ids), 500):
+        part = ids[start : start + 500]
+        ph = ",".join("?" for _ in part)
+        where = f"document_id IN ({ph})"
+        params: list[Any] = list(part)
+        if kb_id is not None:
+            where += " AND kb_id = ?"
+            params.append(int(kb_id))
+        if has_propositions:
+            for r in conn.execute(f"SELECT DISTINCT proposition_id FROM proposition_evidence WHERE {where}", tuple(params)).fetchall():
+                pid = str(r[0])
+                if pid not in seen_prop_ids:
+                    seen_prop_ids.add(pid)
+                    affected_prop_ids.append(pid)
+        deleted_ev += int(conn.execute(f"DELETE FROM proposition_evidence WHERE {where}", tuple(params)).rowcount)
+    if affected_prop_ids and has_propositions:
+        affected_rel_triples: list[tuple[int, str, str, str]] = []
+        seen_rel_triples: set[tuple[int, str, str, str]] = set()
+        for start in range(0, len(affected_prop_ids), 500):
+            ap_part = affected_prop_ids[start : start + 500]
+            ap_ph = ",".join("?" for _ in ap_part)
+            ap_params: list[Any] = list(ap_part)
+            kb_filter = ""
+            if kb_id is not None:
+                kb_filter = " AND kb_id = ?"
+                ap_params.append(int(kb_id))
+            triple_sql = f"SELECT DISTINCT kb_id, subject_entity_id, predicate, object_entity_id FROM propositions WHERE id IN ({ap_ph}) AND predicate != 'observation' AND object_entity_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM proposition_evidence pe WHERE pe.proposition_id = propositions.id){kb_filter}"
+            for trow in conn.execute(triple_sql, tuple(ap_params)).fetchall():
+                tkey = (int(trow[0]), str(trow[1]), str(trow[2]), str(trow[3]))
+                if tkey not in seen_rel_triples:
+                    seen_rel_triples.add(tkey)
+                    affected_rel_triples.append(tkey)
+            ap_sql = f"DELETE FROM propositions WHERE id IN ({ap_ph}) AND predicate != 'observation' AND NOT EXISTS (SELECT 1 FROM proposition_evidence pe WHERE pe.proposition_id = propositions.id){kb_filter}"
+            conn.execute(ap_sql, tuple(ap_params))
+        for p_kb, subj_id, pred, obj_id in affected_rel_triples:
+            _sync_relation_from_active_propositions(conn, p_kb, subj_id, pred, obj_id)
+
+        id_set = set(ids)
+        ent_cache: dict[tuple[int, str], tuple[bool, set[str]]] = {}
+        obs_to_delete: list[str] = []
+        for start in range(0, len(affected_prop_ids), 500):
+            ap_part = affected_prop_ids[start : start + 500]
+            ap_ph = ",".join("?" for _ in ap_part)
+            obs_sql = f"SELECT id, kb_id, subject_entity_id, literal_text, valid_from, valid_to FROM propositions WHERE id IN ({ap_ph}) AND predicate = 'observation' AND NOT EXISTS (SELECT 1 FROM proposition_evidence pe WHERE pe.proposition_id = propositions.id)"
+            obs_params: list[Any] = list(ap_part)
+            if kb_id is not None:
+                obs_sql += " AND kb_id = ?"
+                obs_params.append(int(kb_id))
+            for row in conn.execute(obs_sql, tuple(obs_params)).fetchall():
+                prop_id = str(row["id"])
+                if row["valid_from"] is not None or row["valid_to"] is not None:
+                    obs_to_delete.append(prop_id)
+                    continue
+                prop_kb = int(row["kb_id"])
+                subj_id = str(row["subject_entity_id"])
+                lit_norm = str(row["literal_text"] or "").strip()
+                if not lit_norm:
+                    obs_to_delete.append(prop_id)
+                    continue
+                cache_key = (prop_kb, subj_id)
+                cached = ent_cache.get(cache_key)
+                if cached is None:
+                    ent_row = conn.execute("SELECT observations, sources FROM entities WHERE id = ? AND kb_id = ?", (subj_id, prop_kb)).fetchone()
+                    if ent_row is None:
+                        cached = (False, set())
+                    else:
+                        try:
+                            parsed_sources = json.loads(ent_row["sources"] or "[]")
+                        except Exception:
+                            parsed_sources = []
+                        has_surviving_source = isinstance(parsed_sources, list) and any(isinstance(src, str) and src.strip() and src.strip() not in id_set for src in parsed_sources)
+                        try:
+                            parsed_obs = json.loads(ent_row["observations"] or "[]")
+                        except Exception:
+                            parsed_obs = []
+                        obs_set = {o.strip() for o in parsed_obs if isinstance(o, str) and o.strip()} if isinstance(parsed_obs, list) else set()
+                        cached = (has_surviving_source, obs_set)
+                    ent_cache[cache_key] = cached
+                has_surviving_source, obs_set = cached
+                if not has_surviving_source or lit_norm not in obs_set:
+                    obs_to_delete.append(prop_id)
+        for start in range(0, len(obs_to_delete), 500):
+            del_part = obs_to_delete[start : start + 500]
+            del_ph = ",".join("?" for _ in del_part)
+            del_sql = f"DELETE FROM propositions WHERE id IN ({del_ph})"
+            del_params: list[Any] = list(del_part)
+            if kb_id is not None:
+                del_sql += " AND kb_id = ?"
+                del_params.append(int(kb_id))
+            conn.execute(del_sql, tuple(del_params))
+    return deleted_ev
+
+
+def _prune_invalidated_rule_inferred(conn: sqlite3.Connection, *, kb_id: int | None = None) -> tuple[int, int]:
+    """Prune active RULE_SYMMETRY and RULE_TRANSITIVE_* propositions (and rule_inferred relations) whose premises no longer survive."""
+    if not _table_exists(conn, "propositions"):
+        return 0, 0
+
+    if kb_id is not None:
+        kb_ids = [int(kb_id)]
+    else:
+        kb_ids = [int(r[0]) for r in conn.execute("SELECT DISTINCT kb_id FROM propositions WHERE origin = 'rule_inferred' AND superseded_at IS NULL").fetchall()]
+    if not kb_ids:
+        return 0, 0
+
+    from ..ontology.tbox import get_tbox
+    from .temporal import intervals_overlap
+
+    reg = get_tbox()
+    has_evidence = _table_exists(conn, "proposition_evidence")
+    has_relations = _table_exists(conn, "relations")
+    rel_has_origin = has_relations and ("origin" in {str(r[1]) for r in conn.execute("PRAGMA table_info(relations)").fetchall()})
+    total_deleted_props = 0
+    total_deleted_rels = 0
+
+    for kid in kb_ids:
+        rows = conn.execute(
+            "SELECT id, subject_entity_id, predicate, object_entity_id, origin, rule_id, valid_from, valid_to FROM propositions WHERE kb_id = ? AND superseded_at IS NULL AND object_entity_id IS NOT NULL AND predicate != 'observation'",
+            (kid,),
+        ).fetchall()
+        if not rows:
+            continue
+
+        props: list[dict[str, Any]] = []
+        has_target_rules = False
+        for r in rows:
+            origin = str(r["origin"])
+            rule_id = str(r["rule_id"]) if r["rule_id"] is not None else None
+            if origin == "rule_inferred" and rule_id in ("RULE_SYMMETRY", "RULE_TRANSITIVE_2HOP", "RULE_TRANSITIVE_3HOP"):
+                has_target_rules = True
+            pred = str(r["predicate"])
+            props.append({
+                "id": str(r["id"]),
+                "subject_entity_id": str(r["subject_entity_id"]),
+                "predicate": pred,
+                "canon_pred": reg.canonical_relation_name(pred) or pred,
+                "object_entity_id": str(r["object_entity_id"]),
+                "origin": origin,
+                "rule_id": rule_id,
+                "vf": try_normalize_utc_instant(r["valid_from"]),
+                "vt": try_normalize_utc_instant(r["valid_to"]),
+            })
+        if not has_target_rules:
+            continue
+
+        asserted_by_triple: dict[tuple[str, str, str], list[tuple[str | None, str | None]]] = {}
+        for p in props:
+            if p["origin"] in ("asserted", "cross_linked"):
+                asserted_by_triple.setdefault((p["subject_entity_id"], p["canon_pred"], p["object_entity_id"]), []).append((p["vf"], p["vt"]))
+
+        invalid_sym_ids: set[str] = set()
+        invalid_props: list[dict[str, Any]] = []
+        for p in props:
+            if p["origin"] != "rule_inferred" or p["rule_id"] != "RULE_SYMMETRY":
+                continue
+            rdef = reg.get_relation(p["predicate"])
+            satisfied = False
+            if rdef is not None and rdef.symmetric and rdef.materialize_symmetry and p["subject_entity_id"] != p["object_entity_id"]:
+                expected_pred = rdef.inverse_of or rdef.name
+                for q_vf, q_vt in asserted_by_triple.get((p["object_entity_id"], expected_pred, p["subject_entity_id"]), ()):
+                    if (q_vf == p["vf"] and q_vt == p["vt"]) or (q_vf is None and q_vt is None):
+                        satisfied = True
+                        break
+            if not satisfied:
+                invalid_sym_ids.add(p["id"])
+                invalid_props.append(p)
+
+        trans_by_pred: dict[str, list[dict[str, Any]]] = {}
+        for p in props:
+            if p["origin"] == "rule_inferred" and p["rule_id"] in ("RULE_TRANSITIVE_2HOP", "RULE_TRANSITIVE_3HOP"):
+                trans_by_pred.setdefault(p["canon_pred"], []).append(p)
+
+        if trans_by_pred:
+            surviving_base = [p for p in props if p["id"] not in invalid_sym_ids and p["subject_entity_id"] != p["object_entity_id"] and not str(p["rule_id"] or "").startswith("RULE_TRANSITIVE_")]
+            for canon_pred, tlist in trans_by_pred.items():
+                rdef = reg.get_relation(canon_pred)
+                if rdef is None or not rdef.transitive:
+                    invalid_props.extend(tlist)
+                    continue
+                base_edges = [p for p in surviving_base if p["canon_pred"] == canon_pred]
+                out_edges: dict[str, list[dict[str, Any]]] = {}
+                for be in base_edges:
+                    out_edges.setdefault(be["subject_entity_id"], []).append(be)
+
+                valid_2hop: set[tuple[str, str, str | None, str | None]] = set()
+                two_hop_witnesses: list[tuple[str, str, str, str | None, str | None]] = []
+                for ab in base_edges:
+                    a = ab["subject_entity_id"]
+                    b = ab["object_entity_id"]
+                    for bc in out_edges.get(b, ()):
+                        c = bc["object_entity_id"]
+                        if c == a or c == b:
+                            continue
+                        if not intervals_overlap(ab["vf"], ab["vt"], bc["vf"], bc["vt"]):
+                            continue
+                        iv_from = ab["vf"] if bc["vf"] is None else (bc["vf"] if ab["vf"] is None else max(ab["vf"], bc["vf"]))
+                        iv_to = ab["vt"] if bc["vt"] is None else (bc["vt"] if ab["vt"] is None else min(ab["vt"], bc["vt"]))
+                        valid_2hop.add((a, c, iv_from, iv_to))
+                        two_hop_witnesses.append((a, b, c, iv_from, iv_to))
+
+                valid_3hop: set[tuple[str, str, str | None, str | None]] = set()
+                if any(tp["rule_id"] == "RULE_TRANSITIVE_3HOP" for tp in tlist):
+                    for a, b, c, vf2, vt2 in two_hop_witnesses:
+                        for cd in out_edges.get(c, ()):
+                            d = cd["object_entity_id"]
+                            if d in (a, b, c):
+                                continue
+                            if not intervals_overlap(vf2, vt2, cd["vf"], cd["vt"]):
+                                continue
+                            iv_from3 = vf2 if cd["vf"] is None else (cd["vf"] if vf2 is None else max(vf2, cd["vf"]))
+                            iv_to3 = vt2 if cd["vt"] is None else (cd["vt"] if vt2 is None else min(vt2, cd["vt"]))
+                            valid_3hop.add((a, d, iv_from3, iv_to3))
+
+                for tp in tlist:
+                    key = (tp["subject_entity_id"], tp["object_entity_id"], tp["vf"], tp["vt"])
+                    if tp["rule_id"] == "RULE_TRANSITIVE_2HOP":
+                        if key not in valid_2hop:
+                            invalid_props.append(tp)
+                    elif tp["rule_id"] == "RULE_TRANSITIVE_3HOP":
+                        if key not in valid_3hop:
+                            invalid_props.append(tp)
+
+        if not invalid_props:
+            continue
+
+        invalid_ids = list(dict.fromkeys(p["id"] for p in invalid_props))
+        for start in range(0, len(invalid_ids), 500):
+            part = invalid_ids[start : start + 500]
+            ph = ",".join("?" for _ in part)
+            if has_evidence:
+                conn.execute(f"DELETE FROM proposition_evidence WHERE proposition_id IN ({ph}) AND kb_id = ?", (*part, kid))
+            cur = conn.execute(f"DELETE FROM propositions WHERE id IN ({ph}) AND kb_id = ?", (*part, kid))
+            total_deleted_props += int(cur.rowcount or 0)
+
+        if rel_has_origin:
+            checked_triples: set[tuple[str, str, str]] = set()
+            for p in invalid_props:
+                triple = (p["subject_entity_id"], p["predicate"], p["object_entity_id"])
+                if triple in checked_triples:
+                    continue
+                checked_triples.add(triple)
+                still_active = conn.execute("SELECT 1 FROM propositions WHERE kb_id = ? AND subject_entity_id = ? AND predicate = ? AND object_entity_id = ? AND superseded_at IS NULL LIMIT 1", (kid, *triple)).fetchone()
+                if still_active is None:
+                    rcur = conn.execute("DELETE FROM relations WHERE kb_id = ? AND type = ? AND source_id = ? AND target_id = ? AND origin = 'rule_inferred'", (kid, triple[1], triple[0], triple[2]))
+                    total_deleted_rels += int(rcur.rowcount or 0)
+                else:
+                    _sync_relation_from_active_propositions(conn, kid, triple[0], triple[1], triple[2])
+
+    return total_deleted_props, total_deleted_rels
+
+
 def rollback_document_graph_contributions(
     conn: sqlite3.Connection,
     target_ids: list[str],
@@ -8080,17 +9312,31 @@ def rollback_document_graph_contributions(
     A ``MERGE`` decision gives back the state of the entity before the merge; a ``CREATE_NEW`` decision removes from the entity what the document gave, when another document merged into the entity later (``extract.decision.rollback_resolution``). A value that a document that stays also gave stays. ``rolled_back_merges`` counts the ``MERGE`` decisions.
     """
     if not target_ids:
-        return {"rolled_back_merges": 0, "pruned_entities": 0, "pruned_relations": 0}
+        return {"rolled_back_merges": 0, "pruned_entities": 0, "pruned_relations": 0, "pruned_proposition_evidence": 0}
 
     from ..extract.decision import Provenance, get_resolution_log_from_meta, rollback_resolution
 
     rolled_back_merges = 0
     pruned_entities = 0
     pruned_relations = 0
+    pruned_proposition_evidence = 0
     # The entities that a rollback changed: the rollback removes the document from ``sources``, so the prune step below finds such an entity by this set.
     rolled_back_entities: set[str] = set()
     # One record of what each document gave, for each knowledge base, for all documents of this call.
     prov_map: dict[int, Provenance] = provenance if provenance is not None else {}
+    affected_kb_ids: set[int] = {int(kb_id)} if kb_id is not None else set()
+    if kb_id is None:
+        ph_docs = ",".join("?" for _ in target_ids)
+        for r in conn.execute(f"SELECT DISTINCT kb_id FROM documents WHERE id IN ({ph_docs})", tuple(target_ids)).fetchall():
+            affected_kb_ids.add(int(r[0]))
+        if _table_exists(conn, "proposition_evidence"):
+            for r in conn.execute(f"SELECT DISTINCT kb_id FROM proposition_evidence WHERE document_id IN ({ph_docs})", tuple(target_ids)).fetchall():
+                affected_kb_ids.add(int(r[0]))
+        src_like_sql, src_like_p = _sources_like_clause(target_ids)
+        if src_like_sql:
+            for tbl in ("entities", "relations"):
+                for r in conn.execute(f"SELECT DISTINCT kb_id FROM {tbl} WHERE {src_like_sql}", tuple(src_like_p)).fetchall():
+                    affected_kb_ids.add(int(r[0]))
 
     for did in target_ids:
         doc_q = "SELECT meta, kb_id FROM documents WHERE id=?"
@@ -8099,14 +9345,17 @@ def rollback_document_graph_contributions(
             doc_q += " AND kb_id=?"
             doc_p.append(kb_id)
         row = conn.execute(doc_q, tuple(doc_p)).fetchone()
-        if not row or not row["meta"]:
+        if not row:
+            continue
+        doc_kb_id = int(row["kb_id"])
+        affected_kb_ids.add(doc_kb_id)
+        if not row["meta"]:
             continue
         try:
             meta = json.loads(row["meta"]) if isinstance(row["meta"], str) else row["meta"]
         except Exception:
             continue
         decisions = get_resolution_log_from_meta(meta)
-        doc_kb_id = int(row["kb_id"])
         given = prov_map.setdefault(doc_kb_id, Provenance(conn, doc_kb_id))
         for decision in reversed(decisions):
             if decision.decision in ("MERGE", "CREATE_NEW"):
@@ -8166,7 +9415,8 @@ def rollback_document_graph_contributions(
         if rel_like_sql:
             rel_conds.append(rel_like_sql)
             rel_p.extend(rel_like_p)
-        rel_q = "SELECT id, sources FROM relations" + (" WHERE " + " AND ".join(rel_conds) if rel_conds else "")
+        rel_q = "SELECT id, kb_id, source_id, type, target_id, sources FROM relations" + (" WHERE " + " AND ".join(rel_conds) if rel_conds else "")
+        deleted_rb_triples: list[tuple[int, str, str, str]] = []
         for r in conn.execute(rel_q, tuple(rel_p)).fetchall():
             try:
                 srcs = json.loads(r["sources"] or "[]")
@@ -8175,6 +9425,7 @@ def rollback_document_graph_contributions(
             remaining = [s for s in srcs if s not in target_set]
             if len(remaining) != len(srcs):
                 if not remaining:
+                    deleted_rb_triples.append((int(r["kb_id"]), str(r["source_id"]), str(r["type"]), str(r["target_id"])))
                     del_rel = "DELETE FROM relations WHERE id=?"
                     del_rel_p: list[Any] = [r["id"]]
                     if kb_id is not None:
@@ -8190,25 +9441,61 @@ def rollback_document_graph_contributions(
                         upd_rel_p.append(kb_id)
                     conn.execute(upd_rel, tuple(upd_rel_p))
 
-        del_dang = """
-            DELETE FROM relations
-            WHERE (source_id NOT IN (SELECT id FROM entities)
+        del_dang_cond = """
+            (source_id NOT IN (SELECT id FROM entities)
                OR target_id NOT IN (SELECT id FROM entities)
                OR sources = '[]'
                OR sources IS NULL)
         """
         del_dang_p: list[Any] = []
         if kb_id is not None:
-            del_dang += " AND kb_id=?"
+            del_dang_cond += " AND kb_id=?"
             del_dang_p.append(kb_id)
-        del_rels = conn.execute(del_dang, tuple(del_dang_p))
+        for r in conn.execute(f"SELECT kb_id, source_id, type, target_id FROM relations WHERE {del_dang_cond}", tuple(del_dang_p)).fetchall():
+            deleted_rb_triples.append((int(r[0]), str(r[1]), str(r[2]), str(r[3])))
+        del_rels = conn.execute(f"DELETE FROM relations WHERE {del_dang_cond}", tuple(del_dang_p))
         if del_rels.rowcount and del_rels.rowcount > 0:
             pruned_relations += del_rels.rowcount
+
+        pruned_proposition_evidence = _cleanup_document_proposition_evidence(conn, target_ids, kb_id=kb_id)
+        if deleted_rb_triples and _table_exists(conn, "propositions"):
+            has_ev_rb = _table_exists(conn, "proposition_evidence")
+            for r_kb_id, src_id, r_type, tgt_id in dict.fromkeys(deleted_rb_triples):
+                stale_pids = [
+                    str(r[0])
+                    for r in conn.execute(
+                        """
+                        SELECT id FROM propositions
+                        WHERE kb_id = ? AND subject_entity_id = ? AND predicate = ? AND object_entity_id = ?
+                          AND superseded_at IS NULL
+                          AND NOT EXISTS (
+                              SELECT 1 FROM proposition_evidence pe
+                              INNER JOIN documents d ON d.id = pe.document_id
+                              WHERE pe.proposition_id = propositions.id
+                          )
+                        """,
+                        (r_kb_id, src_id, r_type, tgt_id),
+                    ).fetchall()
+                ]
+                for start in range(0, len(stale_pids), 500):
+                    part = stale_pids[start : start + 500]
+                    ph = ",".join("?" for _ in part)
+                    if has_ev_rb:
+                        conn.execute(f"DELETE FROM proposition_evidence WHERE proposition_id IN ({ph}) AND kb_id = ?", (*part, r_kb_id))
+                    conn.execute(f"DELETE FROM propositions WHERE id IN ({ph}) AND kb_id = ?", (*part, r_kb_id))
+        _, pruned_rule_rels = _prune_invalidated_rule_inferred(conn, kb_id=kb_id)
+        pruned_relations += pruned_rule_rels
+        if _table_exists(conn, "propositions"):
+            from . import inference as tbox_inference
+
+            for kid in sorted(affected_kb_ids):
+                if conn.execute("SELECT 1 FROM knowledge_bases WHERE id=?", (kid,)).fetchone() is not None:
+                    tbox_inference.detect_and_tag_contradictions(conn, kb_id=kid, dry_run=False, commit=False)
 
         if commit:
             conn.commit()
 
-    return {"rolled_back_merges": rolled_back_merges, "pruned_entities": pruned_entities, "pruned_relations": pruned_relations}
+    return {"rolled_back_merges": rolled_back_merges, "pruned_entities": pruned_entities, "pruned_relations": pruned_relations, "pruned_proposition_evidence": pruned_proposition_evidence}
 
 
 def _collect_document_disk_files(data_dir: Path, matched_ids: list[str]) -> list[Path]:
@@ -8491,6 +9778,7 @@ def purge_document_cascade(
         stats["deleted_document_snapshots"] = conn.execute(
             f"DELETE FROM document_snapshots WHERE document_id IN ({ph_matched}){where_th}", matched_ids
         ).rowcount
+        stats["deleted_proposition_evidence"] = int(stats["graph_rollback"].get("pruned_proposition_evidence", 0)) + _cleanup_document_proposition_evidence(conn, matched_ids, kb_id=kb_id)
         stats["deleted_extractions"] = conn.execute(
             f"DELETE FROM extractions WHERE document_id IN ({ph_matched}){where_th}", matched_ids
         ).rowcount
@@ -8517,6 +9805,14 @@ def purge_document_cascade(
         for d in target_docs:
             by_theme.setdefault(int(d["kb_id"]), []).append(str(d["id"]))
         stats["federation_delete_tasks"] = sum(len(federation_store.retract_objects(conn, kb_id=tid_, document_ids=doc_ids, now=now)) for tid_, doc_ids in by_theme.items())
+        if not heal:
+            _prune_invalidated_rule_inferred(conn, kb_id=kb_id)
+            if _table_exists(conn, "propositions"):
+                from . import inference as tbox_inference
+
+                for tid_ in sorted(by_theme):
+                    if conn.execute("SELECT 1 FROM knowledge_bases WHERE id=?", (tid_,)).fetchone() is not None:
+                        tbox_inference.detect_and_tag_contradictions(conn, kb_id=tid_, dry_run=False, commit=False)
 
         conn.commit()
     except Exception:

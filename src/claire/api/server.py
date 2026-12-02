@@ -58,6 +58,7 @@ from ..collaboration import contributions
 from ..collaboration import theme_judgement
 from ..collaboration import reputation
 from ..collaboration import auto_contribution
+from ..collaboration import worldview
 from ..notifications import events as notification_events
 from ..accounts import kb_access
 from ..store import permalinks
@@ -87,6 +88,7 @@ from ..federation.knowledge import grants as kf_grants
 from ..federation.knowledge import offers as kf_offers
 from ..store import db as dbm
 from ..store.public_index import SqlitePublicIndexStore
+from ..store.temporal import TemporalValidationError, normalize_utc_instant
 from ..store.queries import theme_summary
 from ..store.legacy_hosts import SqliteLegacyHostDirectory
 from ..store.knowledge_base import KnowledgeBaseInfo, KnowledgeBaseManager, KnowledgeBaseNotFound, get_kb_manager
@@ -800,11 +802,16 @@ def create_app(
         include_hidden = (request_principal(request).account_id == kb.account_id) if kb.is_personal else _kb_decide(request, kb, "review") == "allow"
         t_stats = {"documents": 0, "entities": 0, "relations": 0}
         owner_display_name = ""
+        eff_kt: str | None = None
         abs_db = theme_mgr.get_settings_for_kb(kb.id, s).db_file
         if abs_db.is_file():
             conn = dbm.connect_existing(abs_db, readonly=True)
             try:
                 t_stats = theme_summary(conn, include_hidden=include_hidden, kb_id=kb.id)
+                try:
+                    eff_kt = worldview.effective_worldview(conn, kb.id)
+                except (KeyError, ValueError):
+                    eff_kt = None
                 if not (kb.sorcerer or "").strip() and kb.account_id is not None and abs_db == s.db_file:
                     row_owner = conn.execute("SELECT display_name FROM accounts WHERE id = ?", (kb.account_id,)).fetchone()
                     if row_owner is not None:
@@ -820,6 +827,10 @@ def create_app(
             finally:
                 conn_acc.close()
         item = _kb_public_dict(kb, settings_view=is_settings_view)
+        if eff_kt is not None:
+            item["effective_knowledge_type"] = eff_kt
+        elif item.get("effective_knowledge_type") not in ("real", "fictional"):
+            item["effective_knowledge_type"] = "fictional" if item.get("knowledge_type") == "fictional" else "real"
         eff_sorcerer = (kb.sorcerer or "").strip() or owner_display_name
         item["sorcerer"] = (kb.sorcerer or "").strip()
         item["effective_sorcerer"] = eff_sorcerer
@@ -1403,9 +1414,16 @@ def create_app(
             conn.close()
         _auto_run_all()
 
-    async def kb_settings_route(request: Request) -> JSONResponse:
+    async def kb_settings_route(request: Request) -> Response:
         """``PATCH /kb/{number}/`` and ``PATCH /@{u}/`` (``PATCH /`` under the prefix): change the settings of the knowledge base that the path selects. A shared one needs the capability ``settings``; a personal one takes its account."""
-        values = _kb_settings_from_body(await _json_object(request))
+        raw_body = await _json_object(request)
+        values = _kb_settings_from_body(raw_body)
+        worldview_override = raw_body.get("worldview_override", False)
+        if not isinstance(worldview_override, bool):
+            raise HTTPException(status_code=400, detail="worldview_override_invalid")
+        reason_raw = raw_body.get("reason")
+        if reason_raw is not None and not isinstance(reason_raw, str):
+            raise HTTPException(status_code=400, detail="reason_invalid")
         kb = _select_kb(request)
         principal = request_principal(request)
         if kb.is_shared and principal.server_role != "admin":
@@ -1413,8 +1431,79 @@ def create_app(
             refused = sorted(set(values) & {"ga_measurement_id", "sorcerer", "presentation_enabled"})
             if refused:
                 raise HTTPException(status_code=403, detail=f"{refused[0]}_admin_only")
+
+        def _read_old_effective() -> str:
+            if s.db_file.is_file():
+                conn = dbm.connect_existing(s.db_file, readonly=True)
+                try:
+                    return worldview.effective_worldview(conn, kb.id)
+                except (KeyError, ValueError):
+                    pass
+                finally:
+                    conn.close()
+            return kb.effective_knowledge_type or kb.knowledge_type or "real"
+
+        old_effective = await asyncio.to_thread(_read_old_effective)
+        if worldview_override and principal.server_role != "admin":
+            return JSONResponse(
+                {
+                    "error": "worldview_firewall_admin_only",
+                    "details": {
+                        "source_worldview": old_effective,
+                        "target_worldview": str(values.get("knowledge_type") or old_effective),
+                        "operation": "update_kb",
+                    },
+                },
+                status_code=403,
+            )
+        override_used = False
+        cleaned_reason: str | None = None
+        update_kwargs = dict(values)
+        is_fictional_to_real = kb.is_shared and "knowledge_type" in values and old_effective == "fictional" and values["knowledge_type"] == "real"
+        if is_fictional_to_real:
+            if principal.server_role != "admin":
+                return JSONResponse(
+                    {
+                        "error": "worldview_firewall_blocked",
+                        "details": {"source_worldview": "fictional", "target_worldview": "real", "operation": "update_kb"},
+                    },
+                    status_code=403,
+                )
+            if not worldview_override:
+                return JSONResponse(
+                    {
+                        "error": "worldview_override_required",
+                        "details": {"source_worldview": "fictional", "target_worldview": "real", "operation": "update_kb"},
+                    },
+                    status_code=409,
+                )
+            refused_step_up = step_up_response(principal)
+            if refused_step_up is not None:
+                return refused_step_up
+            try:
+                cleaned_reason = worldview.validate_override_reason(reason_raw)
+            except worldview.WorldviewFirewallError as exc:
+                return JSONResponse(
+                    {
+                        "error": exc.code,
+                        "message": str(exc),
+                        "details": {"source_worldview": "fictional", "target_worldview": "real", "operation": "update_kb"},
+                    },
+                    status_code=exc.status_code,
+                )
+            override_used = True
+            update_kwargs.update(
+                {
+                    "allow_worldview_override": True,
+                    "actor_account_id": int(principal.account_id) if principal.account_id is not None else None,
+                    "reason": cleaned_reason,
+                    "operation": "update_kb",
+                }
+            )
         try:
-            updated = await asyncio.to_thread(theme_mgr.update_kb, kb.id, **values)
+            updated = await asyncio.to_thread(theme_mgr.update_kb, kb.id, **update_kwargs)
+        except worldview.WorldviewFirewallError as fw_err:
+            return JSONResponse({"error": fw_err.code, "details": fw_err.to_details()}, status_code=fw_err.status_code)
         except KeyError as k_err:
             raise HTTPException(status_code=404, detail="theme not found") from k_err
         except ValueError as v_err:
@@ -1426,10 +1515,41 @@ def create_app(
             def _log() -> None:
                 conn = dbm.connect_existing(s.db_file)
                 try:
-                    kb_collab.log_moderation(conn, kb_id=updated.id, actor_account_id=principal.account_id, action="settings", target=",".join(sorted(values)))
+                    if override_used:
+                        kb_collab.log_moderation(
+                            conn,
+                            kb_id=updated.id,
+                            actor_account_id=principal.account_id,
+                            action="worldview_override",
+                            target=f"{old_effective}->real",
+                            reason=cleaned_reason or "",
+                        )
+                        other_fields = sorted(set(values) - {"knowledge_type"})
+                        if other_fields:
+                            kb_collab.log_moderation(conn, kb_id=updated.id, actor_account_id=principal.account_id, action="settings", target=",".join(other_fields))
+                    else:
+                        kb_collab.log_moderation(conn, kb_id=updated.id, actor_account_id=principal.account_id, action="settings", target=",".join(sorted(values)))
                     conn.commit()
                 finally:
                     conn.close()
+                if override_used and principal.account_id is not None:
+                    auth_conn = auth_db.connect_auth_db(auth_db.auth_db_path(s.data_dir))
+                    try:
+                        auth_db.record_admin_audit(
+                            auth_conn,
+                            actor_account_id=int(principal.account_id),
+                            action="kb_worldview_override",
+                            detail={
+                                "kb_id": updated.id,
+                                "kb_number": updated.to_dict()["number"],
+                                "from_worldview": old_effective,
+                                "to_worldview": "real",
+                                "operation": "update_kb",
+                                "reason": cleaned_reason,
+                            },
+                        )
+                    finally:
+                        auth_conn.close()
 
             await asyncio.to_thread(_log)
             if "seed_entities" in values:
@@ -1741,6 +1861,88 @@ def create_app(
 
         await asyncio.to_thread(_audit)
         return JSONResponse({"ok": True, "member": member})
+
+    async def admin_kb_worldview_override_route(request: Request) -> JSONResponse:
+        """``POST /api/admin/kb/{number}/worldview-override``: server admin step-up override transitioning a shared KB worldview with explicit reason and dual audit."""
+        principal = request_principal(request)
+        if principal.account_id is None:
+            raise HTTPException(status_code=401, detail="authentication required")
+        actor_id = int(principal.account_id)
+        try:
+            kb = theme_mgr.get_kb_by_reference(request.path_params.get("number"))
+        except KnowledgeBaseNotFound:
+            raise HTTPException(status_code=404, detail="theme not found") from None
+        if not kb.is_shared:
+            raise HTTPException(status_code=404, detail="theme not found")
+        _require_kb(request, kb, _request_capability(request))
+        body = await _json_object(request)
+        target_worldview = body.get("target_worldview")
+        if not isinstance(target_worldview, str) or target_worldview not in worldview.WORLDVIEWS:
+            raise HTTPException(status_code=400, detail="invalid_worldview")
+        try:
+            cleaned_reason = worldview.validate_override_reason(body.get("reason"))
+        except worldview.WorldviewFirewallError as exc:
+            return JSONResponse({"error": exc.code, "message": str(exc)}, status_code=exc.status_code)
+
+        def _read_old_effective() -> str:
+            if s.db_file.is_file():
+                conn = dbm.connect_existing(s.db_file, readonly=True)
+                try:
+                    return worldview.effective_worldview(conn, kb.id)
+                except (KeyError, ValueError):
+                    pass
+                finally:
+                    conn.close()
+            return kb.effective_knowledge_type or kb.knowledge_type or "real"
+
+        old_effective = await asyncio.to_thread(_read_old_effective)
+        try:
+            updated = await asyncio.to_thread(
+                theme_mgr.update_kb,
+                kb.id,
+                knowledge_type=target_worldview,
+                allow_worldview_override=True,
+                actor_account_id=actor_id,
+                reason=cleaned_reason,
+                operation="worldview_override",
+            )
+        except worldview.WorldviewFirewallError as exc:
+            return JSONResponse({"error": exc.code, "details": exc.to_details()}, status_code=exc.status_code)
+
+        def _audit() -> None:
+            conn = dbm.connect_existing(s.db_file)
+            try:
+                kb_collab.log_moderation(
+                    conn,
+                    kb_id=updated.id,
+                    actor_account_id=actor_id,
+                    action="worldview_override",
+                    target=f"{old_effective}->{target_worldview}",
+                    reason=cleaned_reason,
+                )
+                conn.commit()
+            finally:
+                conn.close()
+            auth_conn = auth_db.connect_auth_db(auth_db.auth_db_path(s.data_dir))
+            try:
+                auth_db.record_admin_audit(
+                    auth_conn,
+                    actor_account_id=actor_id,
+                    action="kb_worldview_override",
+                    detail={
+                        "kb_id": updated.id,
+                        "kb_number": updated.to_dict()["number"],
+                        "from_worldview": old_effective,
+                        "to_worldview": target_worldview,
+                        "operation": "worldview_override",
+                        "reason": cleaned_reason,
+                    },
+                )
+            finally:
+                auth_conn.close()
+
+        await asyncio.to_thread(_audit)
+        return JSONResponse({"ok": True, "knowledge_base": updated.to_dict()})
 
     # --- Contributions (SHARED_KNOWLEDGE_BASES_AND_THEMES_DESIGN.md Sections 9.1, 9.4 to 9.6) ---
 
@@ -2185,11 +2387,35 @@ def create_app(
         decision = _kb_decide(request, kb, "fork")
         if decision != "allow":
             raise HTTPException(status_code=403 if decision == "forbidden" else 404, detail="kb_capability_required" if decision == "forbidden" else "theme not found")
+        raw_bytes = await request.body()
+        body = {} if not raw_bytes else await _json_object(request)
+        req_kt = body.get("knowledge_type")
+        if "knowledge_type" in body and req_kt is not None:
+            if not isinstance(req_kt, str) or req_kt not in worldview.WORLDVIEWS:
+                return JSONResponse({"error": "knowledge_type_invalid"}, status_code=400)
+
+        def _read_source_wv() -> str:
+            if s.db_file.is_file():
+                conn = dbm.connect_existing(s.db_file, readonly=True)
+                try:
+                    return worldview.effective_worldview(conn, kb.id)
+                except (KeyError, ValueError):
+                    pass
+                finally:
+                    conn.close()
+            return kb.effective_knowledge_type or kb.knowledge_type or "real"
+
+        source_wv = await asyncio.to_thread(_read_source_wv)
+        target_kt = req_kt if ("knowledge_type" in body and req_kt is not None) else source_wv
+        try:
+            worldview.check_worldview_firewall(source_wv, target_kt, operation="fork")
+        except worldview.WorldviewFirewallError as exc:
+            return JSONResponse({"error": exc.code, "details": exc.to_details()}, status_code=exc.status_code)
         account_id = int(principal.account_id)
 
         def _fork() -> JSONResponse:
             try:
-                fork = theme_mgr.define_kb(f"{kb.label} (fork)", description=kb.description, icon=kb.icon, account_id=account_id, knowledge_type=kb.knowledge_type, seed_entities=list(kb.seed_entities) or None)
+                fork = theme_mgr.define_kb(f"{kb.label} (fork)", description=kb.description, icon=kb.icon, account_id=account_id, knowledge_type=target_kt, seed_entities=list(kb.seed_entities) or None)
             except ValueError as exc:
                 return JSONResponse({"error": str(exc)}, status_code=400)
             conn = dbm.connect_existing(s.db_file)
@@ -2197,6 +2423,15 @@ def create_app(
                 try:
                     counts = contributions.fork_copy(conn, Path(s.data_dir), source_kb_id=kb.id, target_kb_id=fork.id, account_id=account_id)
                     conn.commit()
+                except contributions.ContributionError as exc:
+                    conn.rollback()
+                    conn.close()
+                    theme_mgr.delete_kb(fork.id, purge=True)
+                    details = {k: exc.extra[k] for k in ("source_worldview", "target_worldview", "operation") if k in exc.extra}
+                    payload: dict[str, Any] = {"error": exc.code}
+                    if details:
+                        payload["details"] = details
+                    return JSONResponse(payload, status_code=exc.status)
                 except Exception as exc:  # noqa: BLE001 - a fork that did not complete must not stay as an empty knowledge base
                     conn.rollback()
                     _log_operation_failure(request, "kb fork", exc)
@@ -3807,7 +4042,7 @@ def create_app(
 
     async def do_search(request: Request) -> JSONResponse:
         body = await _json_object(request)
-        theme, _, theme_svc = _get_theme_ctx(request, body)
+        theme, theme_settings, theme_svc = _get_theme_ctx(request, body)
         query = str(body.get("query") or "").strip()
         if not query:
             raise HTTPException(status_code=400, detail="query required")
@@ -3850,17 +4085,50 @@ def create_app(
         else:
             raise HTTPException(status_code=401, detail="authentication required")
 
+        raw_as_of = body.get("as_of")
+        try:
+            norm_as_of = normalize_utc_instant(raw_as_of, field="as_of") if raw_as_of is not None else None
+        except TemporalValidationError as exc:
+            return JSONResponse({"error": "invalid_temporal_interval", "message": str(exc)}, status_code=422)
+        include_inferred = bool(body.get("include_inferred", True))
         search_kwargs: dict[str, Any] = {
             "limit": limit,
             "summarize": summarize,
             "mode": mode,
         }
-        result = await runner(
-            theme_svc.search,
-            query,
-            include_hidden=include_hidden,
-            **search_kwargs,
-        )
+        if norm_as_of is None and include_inferred:
+            result = await runner(
+                theme_svc.search,
+                query,
+                include_hidden=include_hidden,
+                **search_kwargs,
+            )
+        else:
+            from ..extract.provider import _accepts_kwarg
+            from ..retrieval.query import search as _retrieval_search
+            from ..store.vectors import make_vector_store
+
+            if _accepts_kwarg(theme_svc.search, "as_of"):
+                result = await runner(
+                    theme_svc.search,
+                    query,
+                    include_hidden=include_hidden,
+                    as_of=norm_as_of,
+                    include_inferred=include_inferred,
+                    **search_kwargs,
+                )
+            else:
+                def _temporal_legacy_search() -> Any:
+                    conn = dbm.connect_existing(theme_settings.db_file, readonly=True)
+                    try:
+                        if mode == "fts":
+                            return _retrieval_search(conn, None, None, query, limit=limit, summarize=False, mode="fts", include_hidden=include_hidden, kb_id=theme.id, as_of=norm_as_of, include_inferred=include_inferred)
+                        vstore = make_vector_store(conn, "brute", kb_id=theme.id)
+                        return _retrieval_search(conn, vstore, getattr(theme_svc, "provider", None), query, limit=limit, summarize=summarize, mode="hybrid", include_hidden=include_hidden, kb_id=theme.id, as_of=norm_as_of, include_inferred=include_inferred)
+                    finally:
+                        conn.close()
+
+                result = await runner(_temporal_legacy_search)
         return JSONResponse(
             {
                 "query": result.query,
@@ -3886,11 +4154,18 @@ def create_app(
 
         theme, theme_settings, _ = _get_theme_ctx(request)
         include_hidden = _sees_hidden(request, theme)
+        raw_inf = (request.query_params.get("include_inferred") or "").strip().lower()
+        include_inferred = raw_inf not in ("false", "0", "no")
+        raw_as_of = request.query_params.get("as_of")
+        try:
+            as_of = normalize_utc_instant(raw_as_of, field="as_of") if raw_as_of is not None else None
+        except TemporalValidationError as exc:
+            return JSONResponse({"error": "invalid_temporal_interval", "message": str(exc)}, status_code=422)
 
         def _graph() -> dict[str, Any]:
             conn = dbm.connect_existing(theme_settings.db_file, readonly=True)
             try:
-                g = graph_json(conn, include_hidden=include_hidden, kb_id=theme.id, **_entity_language_kwargs(request))
+                g = graph_json(conn, include_hidden=include_hidden, kb_id=theme.id, include_inferred=include_inferred, as_of=as_of, **_entity_language_kwargs(request))
                 g["kb_id"] = theme.id
                 g["theme_label"] = theme.label
                 return g
@@ -4750,6 +5025,15 @@ def create_app(
         # docs=brief: the source documents have no detail text (the WebUI sends it). The keyword is sent only in this mode, thus the default call does not change.
         detail_kwargs: dict[str, Any] = {"docs_brief": True} if request.query_params.get("docs", "") == "brief" else {}
         detail_kwargs.update(_entity_language_kwargs(request))
+        raw_inf = (request.query_params.get("include_inferred") or "").strip().lower()
+        if raw_inf in ("false", "0", "no"):
+            detail_kwargs["include_inferred"] = False
+        raw_as_of = request.query_params.get("as_of")
+        if raw_as_of is not None:
+            try:
+                detail_kwargs["as_of"] = normalize_utc_instant(raw_as_of, field="as_of")
+            except TemporalValidationError as exc:
+                return JSONResponse({"error": "invalid_temporal_interval", "message": str(exc)}, status_code=422)
 
         def _load() -> dict[str, Any] | None:
             conn = dbm.connect_existing(theme_settings.db_file, readonly=True)
@@ -5301,6 +5585,12 @@ def create_app(
             raise HTTPException(status_code=400, detail="query is too long")
         node_id = body.get("node_id") or None
         document_id = body.get("doc_id") or None
+        allow_fictional_kw: dict[str, Any] = {}
+        if "allow_fictional_web_ingest" in body:
+            raw_allow = body["allow_fictional_web_ingest"]
+            if not isinstance(raw_allow, bool):
+                raise HTTPException(status_code=400, detail="allow_fictional_web_ingest_invalid")
+            allow_fictional_kw["allow_fictional_web_ingest"] = raw_allow
         if document_id is not None:
             can_see_hidden = _sees_hidden(request, research_theme)
 
@@ -5352,6 +5642,7 @@ def create_app(
                     node_id=node_id,
                     doc_id=document_id,
                     progress=on_progress,
+                    **allow_fictional_kw,
                 )
             )
         except BaseException:
@@ -6176,13 +6467,13 @@ def create_app(
 
     def _build_silvercord_graph_payload(conn: sqlite3.Connection, *, found: permalinks.Permalink, kb: KnowledgeBaseInfo, doc_title: str, is_member: bool, readable_kb: bool, entity_language: str | None) -> dict[str, Any]:
         from ..ontology.label_language import display_names
-        from ..store.queries import _excluded_document_ids
+        from ..store.queries import _excluded_document_ids, active_relations
 
         include_hidden = is_member
         scope = "full" if (is_member or readable_kb) else "link_only"
         hidden_doc_ids = _excluded_document_ids(conn, include_hidden=include_hidden, kb_id=kb.id)
         all_ents = dbm.all_entities(conn, kb_id=kb.id)
-        all_rels = dbm.all_relations(conn, kb_id=kb.id)
+        all_rels = active_relations(conn, kb_id=kb.id, include_hidden=include_hidden, hidden_doc_ids=hidden_doc_ids)
 
         visible_ents_by_id: dict[str, Any] = {}
         visible_sources_by_id: dict[str, list[str]] = {}
@@ -6197,11 +6488,11 @@ def create_app(
                 visible_sources_by_id[ent.id] = sources
             visible_ents_by_id[ent.id] = ent
 
-        visible_rels = [rel for rel in all_rels if rel.source_id in visible_ents_by_id and rel.target_id in visible_ents_by_id]
+        visible_rels = [rel for rel in all_rels if rel["source_id"] in visible_ents_by_id and rel["target_id"] in visible_ents_by_id]
         degrees: Counter[str] = Counter()
         for rel in visible_rels:
-            degrees[rel.source_id] += 1
-            degrees[rel.target_id] += 1
+            degrees[rel["source_id"]] += 1
+            degrees[rel["target_id"]] += 1
 
         names_by_id = {eid: display_names(ent.name, ent.aliases or [], entity_language) for eid, ent in visible_ents_by_id.items()}
         doc_ent_ids = [eid for eid, srcs in visible_sources_by_id.items() if found.target in srcs]
@@ -6213,10 +6504,10 @@ def create_app(
 
         r2_connected: dict[str, set[str]] = {}
         for rel in visible_rels:
-            if rel.source_id in ring1_set and rel.target_id not in doc_ent_set:
-                r2_connected.setdefault(rel.target_id, set()).add(rel.source_id)
-            if rel.target_id in ring1_set and rel.source_id not in doc_ent_set:
-                r2_connected.setdefault(rel.source_id, set()).add(rel.target_id)
+            if rel["source_id"] in ring1_set and rel["target_id"] not in doc_ent_set:
+                r2_connected.setdefault(rel["target_id"], set()).add(rel["source_id"])
+            if rel["target_id"] in ring1_set and rel["source_id"] not in doc_ent_set:
+                r2_connected.setdefault(rel["source_id"], set()).add(rel["target_id"])
         r2_candidate_ids = sorted(r2_connected.keys(), key=lambda eid: (-degrees.get(eid, 0), names_by_id[eid][0].lower(), names_by_id[eid][0], eid))
         ring2_ids = r2_candidate_ids[:12]
         unshown_r2 = max(0, len(r2_candidate_ids) - 12)
@@ -6227,11 +6518,13 @@ def create_app(
 
         pair_edges: dict[tuple[str, str], dict[str, Any]] = {}
         for rel in visible_rels:
-            if rel.source_id in rendered_set and rel.target_id in rendered_set and rel.source_id != rel.target_id:
-                pair_key = (rel.source_id, rel.target_id) if rel.source_id < rel.target_id else (rel.target_id, rel.source_id)
+            src_id = rel["source_id"]
+            tgt_id = rel["target_id"]
+            if src_id in rendered_set and tgt_id in rendered_set and src_id != tgt_id:
+                pair_key = (src_id, tgt_id) if src_id < tgt_id else (tgt_id, src_id)
                 existing = pair_edges.get(pair_key)
-                if existing is None or (existing["provisional"] and not bool(rel.provisional)):
-                    pair_edges[pair_key] = {"from": id_map[rel.source_id], "to": id_map[rel.target_id], "rel": str(rel.type), "provisional": bool(rel.provisional)}
+                if existing is None or (existing["provisional"] and not bool(rel["provisional"])):
+                    pair_edges[pair_key] = {"from": id_map[src_id], "to": id_map[tgt_id], "rel": str(rel["type"]), "provisional": bool(rel["provisional"])}
 
         candidate_doc_ids: set[str] = set()
         for eid in doc_ent_ids:
@@ -7831,6 +8124,7 @@ def create_app(
         Route("/contributions/{number}/remove", kb_contribution_remove_route, methods=["POST"]),
         Route("/contributions/{number}/retry", kb_contribution_retry_route, methods=["POST"]),
         Route("/api/admin/kb/{number}/moderators/{account}", admin_kb_moderator_route, methods=["PUT", "DELETE"]),
+        Route("/api/admin/kb/{number}/worldview-override", admin_kb_worldview_override_route, methods=["POST"]),
         Route("/themes", themes_collection_route, methods=["GET", "HEAD"]),
         *build_providers_limits_routes(
             get_settings_fn=_get_current_settings,

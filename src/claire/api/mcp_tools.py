@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections import deque
+from collections import Counter
 from contextvars import ContextVar
 from pathlib import Path
 import sqlite3
@@ -14,18 +14,25 @@ from mcp.server.mcpserver import MCPServer
 from mcp.server.transport_security import TransportSecuritySettings
 from mcp.types import ToolAnnotations
 
+from ..collaboration import worldview as worldview_mod
 from ..core import ids
 from ..core.timefmt import parse_instant, utc_text
 from ..ontology.base import normalize_name
 from ..store import db as dbm
 from ..store.knowledge_base import KnowledgeBaseNotFound
 from ..store.queries import (
+    _entity_is_excluded,
+    _excluded_document_ids,
+    active_relations,
     document_detail,
     documents_list,
+    graph_neighbors as _queries_graph_neighbors,
+    graph_path as _queries_graph_path,
     node_detail,
     synthesis_context,
 )
 from ..store.telemetry import record_mcp_telemetry
+from ..store.temporal import TemporalValidationError
 from .principal import PRINCIPAL_STATE_KEY, Principal
 
 CLAIRE_MCP_VERSION = "0.2.0"
@@ -99,11 +106,11 @@ _MCP_TOOL_SPECS: tuple[dict[str, Any], ...] = (
         "name": "entity_get",
         "domain": "entity",
         "title": "Get Entity Details",
-        "description": "Return one entity with full observations, typed 1-hop neighbors, and up to 10 linked source documents.",
+        "description": "Return one entity with full observations, propositions, typed 1-hop neighbors, and up to 10 linked source documents.",
         "read_only": True,
         "scope": "readonly",
         "annotations": _READ_ANNOTATIONS,
-        "parameters": [_param("kb", "string", required=True), _param("entity_id", "string", required=True), _param("full", "boolean")],
+        "parameters": [_param("kb", "string", required=True), _param("entity_id", "string", required=True), _param("full", "boolean"), _param("include_inferred", "boolean"), _param("as_of", "string")],
     },
     {
         "name": "graph_neighbors",
@@ -113,17 +120,17 @@ _MCP_TOOL_SPECS: tuple[dict[str, Any], ...] = (
         "read_only": True,
         "scope": "readonly",
         "annotations": _READ_ANNOTATIONS,
-        "parameters": [_param("kb", "string", required=True), _param("entity_ids", "array", required=True), _param("exclude_ids", "array"), _param("limit", "integer")],
+        "parameters": [_param("kb", "string", required=True), _param("entity_ids", "array", required=True), _param("exclude_ids", "array"), _param("limit", "integer"), _param("directed", "boolean"), _param("include_inferred", "boolean"), _param("as_of", "string")],
     },
     {
         "name": "graph_path",
         "domain": "graph",
         "title": "Find Shortest Path",
-        "description": "Find the shortest undirected BFS path between two entity IDs within max_hops.",
+        "description": "Find the shortest directed or undirected BFS path between two entity IDs within max_hops.",
         "read_only": True,
         "scope": "readonly",
         "annotations": _READ_ANNOTATIONS,
-        "parameters": [_param("kb", "string", required=True), _param("from_id", "string", required=True), _param("to_id", "string", required=True), _param("max_hops", "integer")],
+        "parameters": [_param("kb", "string", required=True), _param("from_id", "string", required=True), _param("to_id", "string", required=True), _param("max_hops", "integer"), _param("directed", "boolean"), _param("include_inferred", "boolean"), _param("as_of", "string")],
     },
     {
         "name": "graph_context",
@@ -133,7 +140,7 @@ _MCP_TOOL_SPECS: tuple[dict[str, Any], ...] = (
         "read_only": True,
         "scope": "readonly",
         "annotations": _READ_ANNOTATIONS,
-        "parameters": [_param("kb", "string", required=True), _param("entity_ids", "array", required=True), _param("compact", "boolean")],
+        "parameters": [_param("kb", "string", required=True), _param("entity_ids", "array", required=True), _param("compact", "boolean"), _param("include_inferred", "boolean"), _param("as_of", "string")],
     },
     {
         "name": "doc_list",
@@ -183,7 +190,7 @@ _MCP_TOOL_SPECS: tuple[dict[str, Any], ...] = (
         "read_only": True,
         "scope": "readonly",
         "annotations": _READ_ANNOTATIONS,
-        "parameters": [],
+        "parameters": [_param("kb", "string"), _param("worldview", "string")],
     },
     {
         "name": "extract_stage",
@@ -291,17 +298,40 @@ def entity_search_impl(
     near_ids: list[str] | None = None,
     limit: int = 8,
     kb_id: int | None = None,
+    *,
+    include_hidden: bool = True,
 ) -> dict[str, Any]:
     """Run exact name/alias matching and FTS5 entity search with optional filters."""
+    hidden_doc_ids = _excluded_document_ids(conn, include_hidden=include_hidden, kb_id=kb_id)
+    ent_cache: dict[str, Any] = {}
+
+    def _get_ent(eid: str) -> Any:
+        if eid not in ent_cache:
+            ent_cache[eid] = dbm.get_entity(conn, eid, kb_id=kb_id)
+        return ent_cache[eid]
+
+    def _is_excluded_id(eid: str) -> bool:
+        if include_hidden:
+            return False
+        ent = _get_ent(eid)
+        return ent is None or _entity_is_excluded(ent, hidden_doc_ids)
+
     allowed_near: set[str] | None = None
     if near_ids:
-        allowed_near = set(near_ids)
+        allowed_near = set()
         for seed in near_ids:
-            for r in dbm.neighbors(conn, seed, kb_id=kb_id):
-                allowed_near.add(r.target_id)
-                allowed_near.add(r.source_id)
+            if not include_hidden and _is_excluded_id(seed):
+                continue
+            allowed_near.add(seed)
+            for r in active_relations(conn, kb_id=kb_id, entity_id=seed, include_hidden=include_hidden, hidden_doc_ids=hidden_doc_ids):
+                if not include_hidden and (_is_excluded_id(r["source_id"]) or _is_excluded_id(r["target_id"])):
+                    continue
+                allowed_near.add(r["target_id"])
+                allowed_near.add(r["source_id"])
 
     def _matches_filters(ent: Any) -> bool:
+        if not include_hidden and _entity_is_excluded(ent, hidden_doc_ids):
+            return False
         if entity_type and ent.type != entity_type:
             return False
         if allowed_near is not None and ent.id not in allowed_near:
@@ -313,10 +343,25 @@ def entity_search_impl(
 
     capped_limit = max(0, int(limit))
     headroom = max(capped_limit * 4, 20)
-    if entity_type or near_ids:
+    if entity_type or near_ids or not include_hidden:
         headroom = max(headroom, 200)
-    fts_ids = dbm.fts_search(conn, query, limit=headroom, kb_id=kb_id)
-    fts_ents = [e for e in (dbm.get_entity(conn, eid, kb_id=kb_id) for eid in fts_ids) if e and _matches_filters(e)]
+    has_filters = bool(entity_type or near_ids or (not include_hidden and hidden_doc_ids))
+    if allowed_near is not None and not allowed_near:
+        fts_ents: list[Any] = []
+    else:
+        cur_limit = headroom
+        max_headroom = max(20000, capped_limit * 10)
+        fts_ids = dbm.fts_search(conn, query, limit=cur_limit, kb_id=kb_id)
+        fts_ents = [e for e in (_get_ent(eid) for eid in fts_ids) if e and _matches_filters(e)]
+        if has_filters:
+            target_hits = capped_limit + 1
+            while len(fts_ids) >= cur_limit and len(fts_ents) < target_hits and cur_limit < max_headroom:
+                next_limit = min(cur_limit * 4, max_headroom)
+                if next_limit <= cur_limit:
+                    break
+                cur_limit = next_limit
+                fts_ids = dbm.fts_search(conn, query, limit=cur_limit, kb_id=kb_id)
+                fts_ents = [e for e in (_get_ent(eid) for eid in fts_ids) if e and _matches_filters(e)]
     total = len(fts_ents)
     capped_hits = fts_ents[:capped_limit]
     return {
@@ -333,32 +378,24 @@ def graph_neighbors_impl(
     exclude_ids: list[str] | None = None,
     limit: int = 50,
     kb_id: int | None = None,
+    *,
+    directed: bool = False,
+    include_inferred: bool = True,
+    as_of: str | None = None,
+    include_hidden: bool = True,
 ) -> dict[str, Any]:
     """Return deduplicated 1-hop neighbors of one or more seed entity IDs sorted by degree descending."""
-    seeds = [entity_ids] if isinstance(entity_ids, str) else list(entity_ids)
-    seen_ids = set(seeds) | set(exclude_ids or [])
-    found: dict[str, dict[str, Any]] = {}
-    for seed in seeds:
-        for r in dbm.neighbors(conn, seed, kb_id=kb_id):
-            out = r.source_id == seed
-            other_id = r.target_id if out else r.source_id
-            if other_id in seen_ids:
-                continue
-            entry = found.setdefault(other_id, {"id": other_id, "name": None, "type": None, "via": []})
-            entry["via"].append({"from": seed, "rel": r.type, "dir": "out" if out else "in"})
-    out_list = []
-    for oid, entry in found.items():
-        other = dbm.get_entity(conn, oid, kb_id=kb_id)
-        if other is None:
-            continue
-        entry["name"] = other.name
-        entry["type"] = other.type
-        entry["degree"] = len(dbm.neighbors(conn, oid, kb_id=kb_id))
-        out_list.append(entry)
-    out_list.sort(key=lambda x: x["degree"], reverse=True)
-    total = len(out_list)
-    out_list = out_list[:limit]
-    return {"neighbors": out_list, "truncated": total > len(out_list), "omitted": max(0, total - len(out_list))}
+    return _queries_graph_neighbors(
+        conn,
+        entity_ids,
+        exclude_ids=exclude_ids,
+        limit=limit,
+        kb_id=kb_id,
+        directed=directed,
+        include_inferred=include_inferred,
+        as_of=as_of,
+        include_hidden=include_hidden,
+    )
 
 
 def graph_path_impl(
@@ -367,60 +404,26 @@ def graph_path_impl(
     to_id: str,
     max_hops: int = 4,
     kb_id: int | None = None,
+    *,
+    directed: bool = False,
+    include_inferred: bool = True,
+    as_of: str | None = None,
+    include_hidden: bool = True,
 ) -> dict[str, Any]:
-    """Find the shortest undirected BFS path between two entities within max_hops."""
-    max_hops = max(1, min(max_hops, MAX_PATH_HOPS))
-    if from_id == to_id:
-        ent = dbm.get_entity(conn, from_id, kb_id=kb_id)
-        if ent is None:
-            return {"found": False, "reason": "from_id not found"}
-        return {"found": True, "path": [_entity_brief(ent)], "relations": []}
-
-    parent: dict[str, tuple[str, str, str]] = {}
-    visited = {from_id}
-    q = deque([from_id])
-    depth = {from_id: 0}
-    visited_count = 0
-    while q:
-        cur = q.popleft()
-        if depth[cur] >= max_hops:
-            continue
-        for r in dbm.neighbors(conn, cur, kb_id=kb_id):
-            out = r.source_id == cur
-            other_id = r.target_id if out else r.source_id
-            if other_id in visited:
-                continue
-            visited.add(other_id)
-            parent[other_id] = (cur, r.type, "out" if out else "in")
-            depth[other_id] = depth[cur] + 1
-            if other_id == to_id:
-                q.clear()
-                break
-            q.append(other_id)
-            visited_count += 1
-            if visited_count > _MAX_PATH_VISITED:
-                return {"found": False, "reason": "search space too large"}
-
-    if to_id not in parent and to_id != from_id:
-        return {"found": False, "hops_tried": max_hops}
-
-    chain = [to_id]
-    rels = []
-    cur = to_id
-    while cur != from_id:
-        prev, rel_type, direction = parent[cur]
-        rels.append({"type": rel_type, "dir": direction})
-        chain.append(prev)
-        cur = prev
-    chain.reverse()
-    rels.reverse()
-    nodes = []
-    for nid in chain:
-        ent = dbm.get_entity(conn, nid, kb_id=kb_id)
-        if ent is None:
-            return {"found": False, "reason": "path node vanished"}
-        nodes.append(_entity_brief(ent))
-    return {"found": True, "path": nodes, "relations": rels}
+    """Find the shortest directed or undirected BFS path between two entities within max_hops."""
+    return _queries_graph_path(
+        conn,
+        from_id,
+        to_id,
+        max_hops=max_hops,
+        kb_id=kb_id,
+        directed=directed,
+        include_inferred=include_inferred,
+        as_of=as_of,
+        max_path_hops=MAX_PATH_HOPS,
+        max_visited=_MAX_PATH_VISITED,
+        include_hidden=include_hidden,
+    )
 
 
 def graph_context_impl(
@@ -430,24 +433,88 @@ def graph_context_impl(
     kb_id: int | None = None,
     *,
     include_hidden: bool,
+    include_inferred: bool = True,
+    as_of: str | None = None,
 ) -> dict[str, Any]:
     """Assemble deterministic context text and entity list for up to 10 entities."""
     truncated = len(entity_ids) > MAX_CONTEXT_ENTITIES
     capped = entity_ids[:MAX_CONTEXT_ENTITIES]
-    text, names = synthesis_context(conn, capped, compact=compact, include_hidden=include_hidden, kb_id=kb_id)
+    text, names = synthesis_context(conn, capped, compact=compact, include_hidden=include_hidden, kb_id=kb_id, include_inferred=include_inferred, as_of=as_of)
     return {"context": text, "entities": names, "truncated": truncated, "omitted": max(0, len(entity_ids) - len(capped))}
 
 
-def kb_overview_impl(conn: sqlite3.Connection, *, include_stats: bool = True, kb_id: int | None = None) -> dict[str, Any]:
+def _visible_kb_counts(conn: sqlite3.Connection, *, kb_id: int | None, include_hidden: bool, hidden_doc_ids: set[str] | None = None, visible_ents: list[Any] | None = None, visible_rels: list[dict[str, Any]] | None = None) -> dict[str, int]:
+    """Return KB record counts with hidden and pending documents, entities, and relations excluded for non-reviewers."""
+    stats = dict(dbm.counts(conn, include_hidden=include_hidden, kb_id=kb_id))
+    if include_hidden:
+        return stats
+    excluded = hidden_doc_ids if hidden_doc_ids is not None else _excluded_document_ids(conn, include_hidden=False, kb_id=kb_id)
+    if not excluded:
+        return stats
+    if visible_ents is None:
+        visible_ents = [ent for ent in dbm.all_entities(conn, kb_id=kb_id) if not _entity_is_excluded(ent, excluded)]
+    if visible_rels is None:
+        visible_ent_ids = {ent.id for ent in visible_ents}
+        visible_rels = [r for r in active_relations(conn, kb_id=kb_id, include_hidden=False, hidden_doc_ids=hidden_doc_ids) if r["source_id"] in visible_ent_ids and r["target_id"] in visible_ent_ids]
+    stats["entities"] = len(visible_ents)
+    stats["relations"] = len(visible_rels)
+    return stats
+
+
+def kb_overview_impl(conn: sqlite3.Connection, *, include_stats: bool = True, kb_id: int | None = None, include_hidden: bool = True) -> dict[str, Any]:
     """Return entity type counts, source type counts, hubs, corroborated entities, and optional table stats."""
-    out: dict[str, Any] = {
-        "entity_types": [{"type": t, "count": n} for t, n in dbm.entity_type_counts(conn, kb_id=kb_id)],
-        "source_types": [{"source_type": t, "count": n} for t, n in dbm.source_type_counts(conn, kb_id=kb_id)],
-        "hubs": [{"name": n, "type": t, "degree": d} for n, t, d in dbm.top_connected_entities(conn, limit=10, kb_id=kb_id)],
-        "most_corroborated": [{"name": n, "type": t, "source_count": c} for n, t, c in dbm.most_merged_entities(conn, limit=10, kb_id=kb_id)],
-    }
+    hidden_doc_ids = _excluded_document_ids(conn, include_hidden=include_hidden, kb_id=kb_id)
+    if include_hidden or not hidden_doc_ids:
+        out: dict[str, Any] = {
+            "entity_types": [{"type": t, "count": n} for t, n in dbm.entity_type_counts(conn, kb_id=kb_id)],
+            "source_types": [{"source_type": t, "count": n} for t, n in dbm.source_type_counts(conn, kb_id=kb_id)],
+            "hubs": [{"name": n, "type": t, "degree": d} for n, t, d in dbm.top_connected_entities(conn, limit=10, kb_id=kb_id)],
+            "most_corroborated": [{"name": n, "type": t, "source_count": c} for n, t, c in dbm.most_merged_entities(conn, limit=10, kb_id=kb_id)],
+        }
+        visible_ents: list[Any] | None = None
+        visible_rels: list[dict[str, Any]] | None = None
+    else:
+        visible_ents = [ent for ent in dbm.all_entities(conn, kb_id=kb_id) if not _entity_is_excluded(ent, hidden_doc_ids)]
+        visible_ent_ids = {ent.id for ent in visible_ents}
+        visible_rels = [r for r in active_relations(conn, kb_id=kb_id, include_hidden=False, hidden_doc_ids=hidden_doc_ids) if r["source_id"] in visible_ent_ids and r["target_id"] in visible_ent_ids]
+        type_counts = Counter(ent.type for ent in visible_ents)
+        src_q = "SELECT source_type, COUNT(*) n FROM documents WHERE hidden=0 AND coalesce(extraction_status, 'extracted') != 'pending'"
+        src_params: list[Any] = []
+        if kb_id is not None:
+            src_q += " AND kb_id=?"
+            src_params.append(kb_id)
+        src_q += " GROUP BY source_type ORDER BY n DESC"
+        deg: Counter[str] = Counter()
+        for r in visible_rels:
+            deg[r["source_id"]] += 1
+            if r["target_id"] != r["source_id"]:
+                deg[r["target_id"]] += 1
+        hub_ents = sorted(visible_ents, key=lambda ent: (-deg.get(ent.id, 0), ent.name))[:10]
+        corroborated: list[tuple[str, str, int]] = []
+        for ent in visible_ents:
+            visible_sources = [src for src in (ent.sources or []) if src not in hidden_doc_ids]
+            if len(visible_sources) >= 2:
+                corroborated.append((ent.name, ent.type, len(visible_sources)))
+        corroborated.sort(key=lambda item: (-item[2], item[0]))
+        out = {
+            "entity_types": [{"type": t, "count": n} for t, n in sorted(type_counts.items(), key=lambda kv: (-kv[1], kv[0]))[:12]],
+            "source_types": [{"source_type": r["source_type"], "count": r["n"]} for r in conn.execute(src_q, tuple(src_params)).fetchall()],
+            "hubs": [{"name": ent.name, "type": ent.type, "degree": deg.get(ent.id, 0)} for ent in hub_ents],
+            "most_corroborated": [{"name": name, "type": typ, "source_count": cnt} for name, typ, cnt in corroborated[:10]],
+        }
+    target_kb_id = 0 if kb_id is None else int(kb_id)
+    try:
+        kb_row = conn.execute("SELECT knowledge_type FROM knowledge_bases WHERE id=?", (target_kb_id,)).fetchone()
+    except sqlite3.Error:
+        kb_row = None
+    if kb_row is not None:
+        out["knowledge_type"] = kb_row[0]
+        try:
+            out["effective_knowledge_type"] = worldview_mod.effective_worldview(conn, target_kb_id)
+        except (KeyError, ValueError, sqlite3.Error):
+            out["effective_knowledge_type"] = "fictional" if kb_row[0] == "fictional" else "real"
     if include_stats:
-        out["stats"] = dbm.counts(conn, kb_id=kb_id)
+        out["stats"] = _visible_kb_counts(conn, kb_id=kb_id, include_hidden=include_hidden, hidden_doc_ids=hidden_doc_ids, visible_ents=visible_ents, visible_rels=visible_rels)
     return out
 
 
@@ -461,9 +528,9 @@ def doc_get_impl(conn: sqlite3.Connection, document_id: str, kb_id: int | None =
     return rep
 
 
-def entity_get_impl(conn: sqlite3.Connection, entity_id: str, full: bool = False, kb_id: int | None = None, *, include_hidden: bool) -> dict[str, Any]:
-    """Return one entity with observations, neighbors, and up to 10 source documents."""
-    rep = node_detail(conn, entity_id, include_hidden=include_hidden, kb_id=kb_id)
+def entity_get_impl(conn: sqlite3.Connection, entity_id: str, full: bool = False, kb_id: int | None = None, *, include_hidden: bool, include_inferred: bool = True, as_of: str | None = None) -> dict[str, Any]:
+    """Return one entity with observations, propositions, neighbors, and up to 10 source documents."""
+    rep = node_detail(conn, entity_id, include_hidden=include_hidden, kb_id=kb_id, include_inferred=include_inferred, as_of=as_of)
     if rep is None:
         return {"error": "not_found"}
     rep = dict(rep)
@@ -822,7 +889,11 @@ def build_mcp_app(s: Any, theme_mgr: Any = None, *, theme_manager: Any = None, s
                 conn = _conn(0)
                 try:
                     row = conn.execute("SELECT number, label, state, knowledge_type FROM knowledge_bases WHERE id=0").fetchone()
-                    counts = dbm.counts(conn, include_hidden=True, kb_id=0)
+                    counts = _visible_kb_counts(conn, kb_id=0, include_hidden=True)
+                    try:
+                        eff_kt = worldview_mod.effective_worldview(conn, 0)
+                    except (KeyError, ValueError, sqlite3.Error):
+                        eff_kt = "fictional" if (row is not None and row["knowledge_type"] == "fictional") else "real"
                 finally:
                     conn.close()
                 kb_ref = ids.format_public_id(int(row["number"])) if row is not None and row["number"] is not None else None
@@ -834,6 +905,7 @@ def build_mcp_app(s: Any, theme_mgr: Any = None, *, theme_manager: Any = None, s
                     "is_shared": False,
                     "state": str(row["state"] or "active") if row is not None else "active",
                     "knowledge_type": row["knowledge_type"] if row is not None else None,
+                    "effective_knowledge_type": eff_kt,
                     "counts": counts,
                 }
                 return {"personal_kb": kb_ref, "knowledge_bases": [entry]}
@@ -841,28 +913,46 @@ def build_mcp_app(s: Any, theme_mgr: Any = None, *, theme_manager: Any = None, s
             items: list[dict[str, Any]] = []
             seen_ids: set[int] = set()
             personal_ref: str | None = None
-            for info in theme_mgr.list_selectable_kbs(account_id):
-                if info.id in seen_ids or info.number is None:
-                    continue
-                seen_ids.add(info.id)
-                kb_ref = ids.format_public_id(int(info.number))
-                if info.is_personal and info.account_id == account_id and personal_ref is None:
-                    personal_ref = kb_ref
-                conn = _conn(info.id)
-                try:
-                    counts = dbm.counts(conn, include_hidden=_sees_hidden(info.id), kb_id=info.id)
-                finally:
-                    conn.close()
-                items.append({
-                    "kb": kb_ref,
-                    "label": info.label,
-                    "kind": "shared" if info.is_shared else "personal",
-                    "is_personal": bool(info.is_personal),
-                    "is_shared": bool(info.is_shared),
-                    "state": info.state,
-                    "knowledge_type": info.knowledge_type,
-                    "counts": counts,
-                })
+            db_file = Path(getattr(s, "db_file", getattr(s, "db_path", "data/claire.db")))
+            reg_conn = dbm.connect_existing(db_file, readonly=True) if db_file.is_file() else None
+            try:
+                for info in theme_mgr.list_selectable_kbs(account_id):
+                    if info.id in seen_ids or info.number is None:
+                        continue
+                    seen_ids.add(info.id)
+                    kb_ref = ids.format_public_id(int(info.number))
+                    if info.is_personal and info.account_id == account_id and personal_ref is None:
+                        personal_ref = kb_ref
+                    eff_kt = None
+                    if reg_conn is not None:
+                        try:
+                            eff_kt = worldview_mod.effective_worldview(reg_conn, info.id)
+                        except (KeyError, ValueError, sqlite3.Error):
+                            eff_kt = None
+                    if eff_kt is None:
+                        if info.effective_knowledge_type in ("real", "fictional"):
+                            eff_kt = info.effective_knowledge_type
+                        else:
+                            eff_kt = "fictional" if info.knowledge_type == "fictional" else "real"
+                    conn = _conn(info.id)
+                    try:
+                        counts = _visible_kb_counts(conn, kb_id=info.id, include_hidden=_sees_hidden(info.id))
+                    finally:
+                        conn.close()
+                    items.append({
+                        "kb": kb_ref,
+                        "label": info.label,
+                        "kind": "shared" if info.is_shared else "personal",
+                        "is_personal": bool(info.is_personal),
+                        "is_shared": bool(info.is_shared),
+                        "state": info.state,
+                        "knowledge_type": info.knowledge_type,
+                        "effective_knowledge_type": eff_kt,
+                        "counts": counts,
+                    })
+            finally:
+                if reg_conn is not None:
+                    reg_conn.close()
             return {"personal_kb": personal_ref, "knowledge_bases": items}
 
         return _timed_call("kb_list", _work)
@@ -876,9 +966,24 @@ def build_mcp_app(s: Any, theme_mgr: Any = None, *, theme_manager: Any = None, s
         assert tid is not None
         conn = _conn(tid)
         try:
-            return _timed_call("kb_overview", kb_overview_impl, conn, include_stats=include_stats, kb_id=tid)
+            res = _timed_call("kb_overview", kb_overview_impl, conn, include_stats=include_stats, kb_id=tid, include_hidden=_sees_hidden(tid))
         finally:
             conn.close()
+        if "effective_knowledge_type" not in res:
+            db_file = Path(getattr(s, "db_file", getattr(s, "db_path", "data/claire.db")))
+            if db_file.is_file():
+                reg_conn = dbm.connect_existing(db_file, readonly=True)
+                try:
+                    kb_row = reg_conn.execute("SELECT knowledge_type FROM knowledge_bases WHERE id=?", (tid,)).fetchone()
+                    if kb_row is not None:
+                        res["knowledge_type"] = kb_row[0]
+                        try:
+                            res["effective_knowledge_type"] = worldview_mod.effective_worldview(reg_conn, tid)
+                        except (KeyError, ValueError, sqlite3.Error):
+                            res["effective_knowledge_type"] = "fictional" if kb_row[0] == "fictional" else "real"
+                finally:
+                    reg_conn.close()
+        return res
 
     @mcp.tool(**_tool_kwargs("entity_search"))
     async def entity_search(
@@ -895,20 +1000,28 @@ def build_mcp_app(s: Any, theme_mgr: Any = None, *, theme_manager: Any = None, s
         assert tid is not None
         conn = _conn(tid)
         try:
-            return _timed_call("entity_search", entity_search_impl, conn, query, entity_type, near_ids, limit, kb_id=tid)
+            return _timed_call("entity_search", entity_search_impl, conn, query, entity_type, near_ids, limit, kb_id=tid, include_hidden=_sees_hidden(tid))
         finally:
             conn.close()
 
     @mcp.tool(**_tool_kwargs("entity_get"))
-    async def entity_get(entity_id: str, full: bool = False, kb: str | int | None = None) -> dict[str, Any]:
-        """Return one entity with full observations, typed 1-hop neighbors, and up to 10 linked source documents."""
+    async def entity_get(
+        entity_id: str,
+        full: bool = False,
+        kb: str | int | None = None,
+        include_inferred: bool = True,
+        as_of: str | None = None,
+    ) -> dict[str, Any]:
+        """Return one entity with full observations, propositions, typed 1-hop neighbors, and up to 10 linked source documents."""
         tid, err = _resolve_read_kb(kb)
         if err is not None:
             return err
         assert tid is not None
         conn = _conn(tid)
         try:
-            return _timed_call("entity_get", entity_get_impl, conn, entity_id, full=full, kb_id=tid, include_hidden=_sees_hidden(tid))
+            return _timed_call("entity_get", entity_get_impl, conn, entity_id, full=full, kb_id=tid, include_hidden=_sees_hidden(tid), include_inferred=include_inferred, as_of=as_of)
+        except TemporalValidationError as exc:
+            return {"error": "invalid_temporal_interval", "message": str(exc), **exc.to_details()}
         finally:
             conn.close()
 
@@ -918,6 +1031,9 @@ def build_mcp_app(s: Any, theme_mgr: Any = None, *, theme_manager: Any = None, s
         exclude_ids: list[str] | None = None,
         limit: int = 50,
         kb: str | int | None = None,
+        directed: bool = False,
+        include_inferred: bool = True,
+        as_of: str | None = None,
     ) -> dict[str, Any]:
         """Return the deduplicated 1-hop neighbor union for one or more entity IDs, sorted by degree descending."""
         tid, err = _resolve_read_kb(kb)
@@ -926,25 +1042,43 @@ def build_mcp_app(s: Any, theme_mgr: Any = None, *, theme_manager: Any = None, s
         assert tid is not None
         conn = _conn(tid)
         try:
-            return _timed_call("graph_neighbors", graph_neighbors_impl, conn, entity_ids, exclude_ids, limit, kb_id=tid)
+            return _timed_call("graph_neighbors", graph_neighbors_impl, conn, entity_ids, exclude_ids, limit, kb_id=tid, directed=directed, include_inferred=include_inferred, as_of=as_of, include_hidden=_sees_hidden(tid))
+        except TemporalValidationError as exc:
+            return {"error": "invalid_temporal_interval", "message": str(exc), **exc.to_details()}
         finally:
             conn.close()
 
     @mcp.tool(**_tool_kwargs("graph_path"))
-    async def graph_path(from_id: str, to_id: str, max_hops: int = 4, kb: str | int | None = None) -> dict[str, Any]:
-        """Find the shortest undirected BFS path between two entity IDs within max_hops."""
+    async def graph_path(
+        from_id: str,
+        to_id: str,
+        max_hops: int = 4,
+        kb: str | int | None = None,
+        directed: bool = False,
+        include_inferred: bool = True,
+        as_of: str | None = None,
+    ) -> dict[str, Any]:
+        """Find the shortest directed or undirected BFS path between two entity IDs within max_hops."""
         tid, err = _resolve_read_kb(kb)
         if err is not None:
             return err
         assert tid is not None
         conn = _conn(tid)
         try:
-            return _timed_call("graph_path", graph_path_impl, conn, from_id, to_id, max_hops, kb_id=tid)
+            return _timed_call("graph_path", graph_path_impl, conn, from_id, to_id, max_hops, kb_id=tid, directed=directed, include_inferred=include_inferred, as_of=as_of, include_hidden=_sees_hidden(tid))
+        except TemporalValidationError as exc:
+            return {"error": "invalid_temporal_interval", "message": str(exc), **exc.to_details()}
         finally:
             conn.close()
 
     @mcp.tool(**_tool_kwargs("graph_context"))
-    async def graph_context(entity_ids: list[str], compact: bool = True, kb: str | int | None = None) -> dict[str, Any]:
+    async def graph_context(
+        entity_ids: list[str],
+        compact: bool = True,
+        kb: str | int | None = None,
+        include_inferred: bool = True,
+        as_of: str | None = None,
+    ) -> dict[str, Any]:
         """Assemble observations, relations, and source summaries deterministically for up to 10 entity IDs."""
         tid, err = _resolve_read_kb(kb)
         if err is not None:
@@ -952,7 +1086,9 @@ def build_mcp_app(s: Any, theme_mgr: Any = None, *, theme_manager: Any = None, s
         assert tid is not None
         conn = _conn(tid)
         try:
-            return _timed_call("graph_context", graph_context_impl, conn, entity_ids, compact, kb_id=tid, include_hidden=_sees_hidden(tid))
+            return _timed_call("graph_context", graph_context_impl, conn, entity_ids, compact, kb_id=tid, include_hidden=_sees_hidden(tid), include_inferred=include_inferred, as_of=as_of)
+        except TemporalValidationError as exc:
+            return {"error": "invalid_temporal_interval", "message": str(exc), **exc.to_details()}
         finally:
             conn.close()
 
@@ -996,7 +1132,8 @@ def build_mcp_app(s: Any, theme_mgr: Any = None, *, theme_manager: Any = None, s
     ) -> dict[str, Any]:
         """Score personal knowledge base documents that fit one shared KB, theme, or federated remote KB without LLM calls."""
         from ..collaboration import auto_contribution, contributions
-        from ..federation.knowledge import grants
+        from ..federation.knowledge import grants, remote_kbs
+        from ..store import federation as federation_store
         from ..store import themes as themes_store
 
         who = _personal_kb_of_principal()
@@ -1017,13 +1154,21 @@ def build_mcp_app(s: Any, theme_mgr: Any = None, *, theme_manager: Any = None, s
                         return {"error": "kb_not_found"}
                     records = [record]
                 elif kb is not None:
-                    try:
-                        target = theme_mgr.get_kb_by_reference(kb)
-                    except KnowledgeBaseNotFound:
-                        return {"error": "kb_not_found"}
-                    if not getattr(target, "is_shared", False):
-                        return {"error": "kb_not_found"}
-                    kb_ids = [target.id]
+                    if isinstance(kb, str) and kb.strip().lower() == "personal":
+                        kb_ids = [info.id for info in theme_mgr.list_shared_kbs() if info.state == "active"]
+                        records = [
+                            r
+                            for r in remote_kbs.list_all(conn)
+                            if not getattr(r, "firewall_blocked", False) and federation_store.blocking_domain(conn, r.domain) is None
+                        ]
+                    else:
+                        try:
+                            target = theme_mgr.get_kb_by_reference(kb)
+                        except KnowledgeBaseNotFound:
+                            return {"error": "kb_not_found"}
+                        if not getattr(target, "is_shared", False):
+                            return {"error": "kb_not_found"}
+                        kb_ids = [target.id]
                 else:
                     try:
                         row = themes_store.get_theme_by_number(conn, ids.parse_public_id(str(theme)))
@@ -1034,6 +1179,7 @@ def build_mcp_app(s: Any, theme_mgr: Any = None, *, theme_manager: Any = None, s
                     kb_ids = [int(m["kb_id"]) for m in themes_store.theme_members(conn, int(row["id"]))]
                     records = [r for r in (_remote_record(conn, int(m["remote_kb_id"])) for m in themes_store.remote_members(conn, theme_id=int(row["id"]))) if r is not None]
 
+                personal_wv = worldview_mod.effective_worldview(conn, personal_id)
                 targets = []
                 document_keys = auto_contribution.personal_document_keys(conn, personal_id)
                 for kb_id in kb_ids:
@@ -1043,13 +1189,20 @@ def build_mcp_app(s: Any, theme_mgr: Any = None, *, theme_manager: Any = None, s
                         continue
                     if not info.is_shared or info.state != "active":
                         continue
+                    target_wv = worldview_mod.effective_worldview(conn, kb_id)
                     found = auto_contribution.candidates(conn, account_id=account_id, personal_kb_id=personal_id, kb_id=kb_id, include_uploads=bool(include_uploads), document_keys=document_keys)
-                    targets.append({"kb": ids.format_public_id(info.number), "label": info.label, "remote": False, "documents": found})
+                    if target_wv == "real" and personal_wv != "real" and not found:
+                        continue
+                    targets.append({"kb": ids.format_public_id(info.number), "label": info.label, "remote": False, "effective_knowledge_type": target_wv, "documents": found})
                 remote_state = auto_contribution.remote_state(conn, account_id, contributions.canonical_origin(s)) if records else None
                 if remote_state == "on":
                     now = time.time()
                     for record in records:
+                        if getattr(record, "firewall_blocked", False):
+                            continue
                         found = auto_contribution.remote_candidates(conn, account_id=account_id, personal_kb_id=personal_id, record=record, include_uploads=bool(include_uploads), document_keys=document_keys)
+                        if record.knowledge_type == "real" and personal_wv != "real" and not found:
+                            continue
                         mode = "approved" if grants.capability_for(conn, account_id=account_id, kb_iri=record.iri, now=now) is not None else "pending"
                         targets.append({"kb": None, "label": record.label, "remote": True, "remote_kb": record.id, "server": record.domain, "url": record.url, "mode": mode, "documents": found})
                 result: dict[str, Any] = {"targets": targets}
@@ -1083,10 +1236,28 @@ def build_mcp_app(s: Any, theme_mgr: Any = None, *, theme_manager: Any = None, s
         origin = contributions.canonical_origin(s)
         if remote_kb is not None and origin is None:
             return {"error": "public_origin_missing"}
+        clean_docs = [d.strip() for d in document_ids]
 
         def _work() -> dict[str, Any]:
             conn = dbm.connect_existing(s.db_file)
             try:
+                for doc_id in clean_docs:
+                    if conn.execute("SELECT 1 FROM documents WHERE id=? AND kb_id=?", (doc_id, int(personal_id))).fetchone() is None:
+                        return {"error": "document_not_found", "document": doc_id}
+                if remote_kb is not None:
+                    record = _remote_record(conn, remote_kb)
+                    if record is None:
+                        return {"error": "kb_not_found"}
+                    if getattr(record, "firewall_blocked", False) or record.knowledge_type == "real":
+                        for doc_id in clean_docs:
+                            doc_wv = worldview_mod.document_worldview(conn, personal_id, doc_id)
+                            if doc_wv != "real":
+                                return {
+                                    "error": "worldview_firewall_blocked",
+                                    "source_worldview": doc_wv,
+                                    "target_worldview": "real",
+                                    "operation": "contrib_submit",
+                                }
                 theme_id = None
                 if theme is not None:
                     try:
@@ -1096,9 +1267,19 @@ def build_mcp_app(s: Any, theme_mgr: Any = None, *, theme_manager: Any = None, s
                     if row is None or row["state"] != "active":
                         return {"error": "kb_not_found"}
                     theme_id = int(row["id"])
+                    if row["knowledge_type"] == "real":
+                        for doc_id in clean_docs:
+                            doc_wv = worldview_mod.document_worldview(conn, personal_id, doc_id)
+                            if doc_wv != "real":
+                                return {
+                                    "error": "worldview_firewall_blocked",
+                                    "source_worldview": doc_wv,
+                                    "target_worldview": "real",
+                                    "operation": "contrib_submit",
+                                }
                 is_admin = conn.execute("SELECT role FROM accounts WHERE id=?", (account_id,)).fetchone()[0] == "admin"
                 try:
-                    number = contributions.submit_to_themes(conn, account_id=account_id, is_admin=is_admin, personal_kb_id=personal_id, documents=[d.strip() for d in document_ids], theme_id=theme_id, origin=origin, remote_kb_id=remote_kb)
+                    number = contributions.submit_to_themes(conn, account_id=account_id, is_admin=is_admin, personal_kb_id=personal_id, documents=clean_docs, theme_id=theme_id, origin=origin, remote_kb_id=remote_kb)
                 except contributions.ContributionError as exc:
                     conn.rollback()
                     return {"error": exc.code, **exc.extra}
@@ -1131,13 +1312,38 @@ def build_mcp_app(s: Any, theme_mgr: Any = None, *, theme_manager: Any = None, s
         return _timed_call("contrib_submit", _work)
 
     @mcp.tool(**_tool_kwargs("extract_spec"))
-    async def extract_spec() -> dict[str, Any]:
+    async def extract_spec(kb: str | int | None = None, worldview: str | None = None) -> dict[str, Any]:
         """Return canonical server extraction and detail-rendering prompts, active ontology types, relation domain/range constraints, AsciiDoc lint rules, and strict JSON payload schema."""
         principal = current_principal.get()
         if principal is None or principal.account_id is None:
             return {"error": "account_required"}
         from ..ingest import client_extraction as ce
 
+        has_kb = kb is not None and bool(str(kb).strip())
+        has_wv = worldview is not None
+        if has_wv and worldview not in worldview_mod.WORLDVIEWS:
+            return {"error": "invalid_worldview", "message": f"Invalid worldview {worldview!r}; expected one of {list(worldview_mod.WORLDVIEWS)}."}
+        if has_kb:
+            raw = str(kb).strip()
+            if raw.lower() != "personal" and (not raw.isascii() or not raw.isdigit() or raw[0] == "0"):
+                return {"error": "invalid_kb", "message": "kb must be 'personal' or an external knowledge base number."}
+            tid, err = _resolve_read_kb(raw)
+            if err is not None:
+                return err
+            assert tid is not None
+            db_file = Path(getattr(s, "db_file", getattr(s, "db_path", "data/claire.db")))
+            conn = dbm.connect_existing(db_file, readonly=True) if db_file.is_file() else _conn(tid)
+            try:
+                eff_wv = worldview_mod.effective_worldview(conn, tid)
+            except (KeyError, ValueError):
+                eff_wv = "real"
+            finally:
+                conn.close()
+            if has_wv and worldview != eff_wv:
+                return {"error": "worldview_mismatch", "message": f"Requested worldview {worldview!r} does not match knowledge base worldview {eff_wv!r}."}
+            return _timed_call("extract_spec", ce.get_extraction_spec, kb_worldview=eff_wv)
+        if has_wv and worldview is not None:
+            return _timed_call("extract_spec", ce.get_extraction_spec, kb_worldview=worldview)
         return _timed_call("extract_spec", ce.get_extraction_spec)
 
     @mcp.tool(**_tool_kwargs("extract_stage"))

@@ -425,6 +425,12 @@ paths:
             application/json:
               schema:
                 "$ref": "#/components/schemas/ErrorEnvelope"
+        "401":
+          description: "Authentication required or invalid credential."
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
         "403":
           description: "Insufficient scope or knowledge base capability."
           content:
@@ -433,6 +439,12 @@ paths:
                 "$ref": "#/components/schemas/ErrorEnvelope"
         "404":
           description: "Resource not found or inaccessible."
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+        "409":
+          description: "Resource state conflict."
           content:
             application/json:
               schema:
@@ -1163,6 +1175,12 @@ paths:
             application/json:
               schema:
                 "$ref": "#/components/schemas/ErrorEnvelope"
+        "422":
+          description: "Request payload failed schema validation."
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
       parameters:
         - name: kb
           in: path
@@ -1170,12 +1188,25 @@ paths:
           schema:
             type: string
           description: "Knowledge base selector: 'personal' for the authenticated caller's personal KB, or an 18-digit external KB number."
+        - name: include_inferred
+          in: query
+          required: false
+          schema:
+            type: boolean
+            default: true
+          description: "Include rule-inferred edges."
+        - name: as_of
+          in: query
+          required: false
+          schema:
+            type: string
+          description: "Optional ISO-8601 UTC/date instant for half-open [valid_from, valid_to) filtering."
   "/api/v1/kbs/{kb}/entities/{entity_id}":
     get:
       tags:
         - "Graph & Search"
       summary: "Get entity detail, relations, and source documents"
-      description: "Return entity observations, aliases, direct relations, source documents, and entity permalink."
+      description: "Return entity observations, propositions, aliases, direct relations, source documents, and entity permalink."
       operationId: v1GetEntity
       x-claire-access: read
       x-claire-surface: system
@@ -1204,6 +1235,12 @@ paths:
             application/json:
               schema:
                 "$ref": "#/components/schemas/ErrorEnvelope"
+        "422":
+          description: "Request payload failed schema validation."
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
       parameters:
         - name: kb
           in: path
@@ -1227,6 +1264,19 @@ paths:
               - brief
             default: full
           description: "Source document detail level."
+        - name: include_inferred
+          in: query
+          required: false
+          schema:
+            type: boolean
+            default: true
+          description: "Include rule-inferred propositions and relations."
+        - name: as_of
+          in: query
+          required: false
+          schema:
+            type: string
+          description: "Optional ISO-8601 UTC/date instant for half-open [valid_from, valid_to) filtering."
   "/api/v1/kbs/{kb}/entities/{entity_id}/neighbors":
     get:
       tags:
@@ -1261,6 +1311,12 @@ paths:
             application/json:
               schema:
                 "$ref": "#/components/schemas/ErrorEnvelope"
+        "422":
+          description: "Request payload failed schema validation."
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
       parameters:
         - name: kb
           in: path
@@ -1287,12 +1343,32 @@ paths:
             type: integer
             default: 50
           description: "Maximum neighbors to return (1-200)."
+        - name: directed
+          in: query
+          required: false
+          schema:
+            type: boolean
+            default: false
+          description: "Traverse only outgoing edges when true."
+        - name: include_inferred
+          in: query
+          required: false
+          schema:
+            type: boolean
+            default: true
+          description: "Include rule-inferred edges."
+        - name: as_of
+          in: query
+          required: false
+          schema:
+            type: string
+          description: "Optional ISO-8601 UTC/date instant for half-open [valid_from, valid_to) filtering."
   "/api/v1/kbs/{kb}/graph/path":
     get:
       tags:
         - "Graph & Search"
       summary: "Find shortest path between two entities"
-      description: "Find the shortest undirected BFS path between two entities within max_hops."
+      description: "Find the shortest directed or undirected BFS path between two entities within max_hops."
       operationId: v1GetGraphPath
       x-claire-access: read
       x-claire-surface: system
@@ -1317,6 +1393,12 @@ paths:
                 "$ref": "#/components/schemas/ErrorEnvelope"
         "404":
           description: "Resource not found or inaccessible."
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+        "422":
+          description: "Request payload failed schema validation."
           content:
             application/json:
               schema:
@@ -1347,6 +1429,26 @@ paths:
             type: integer
             default: 4
           description: "Maximum BFS hops (1-8)."
+        - name: directed
+          in: query
+          required: false
+          schema:
+            type: boolean
+            default: false
+          description: "Traverse only outgoing edges when true."
+        - name: include_inferred
+          in: query
+          required: false
+          schema:
+            type: boolean
+            default: true
+          description: "Include rule-inferred edges."
+        - name: as_of
+          in: query
+          required: false
+          schema:
+            type: string
+          description: "Optional ISO-8601 UTC/date instant for half-open [valid_from, valid_to) filtering."
   "/api/v1/kbs/{kb}/contributions":
     get:
       tags:
@@ -1952,10 +2054,14 @@ paths:
       summary: "Get client-driven extraction schema and ontology specification"
       description: "Return active ontology, AsciiDoc constraints, framing rules, and agent-extract-v1 JSON schema."
       operationId: v1GetExtractionSpec
-      x-claire-access: public
+      x-claire-access: read
       x-claire-surface: system
       x-claire-capability: "none"
-      security: []
+      security:
+        - OAuth2:
+            - readonly
+        - BearerAuth: []
+        - SessionCookie: []
       responses:
         "200":
           description: "Get client-driven extraction schema and ontology specification"
@@ -1963,6 +2069,34 @@ paths:
             application/json:
               schema:
                 "$ref": "#/components/schemas/ExtractionSpecResponse"
+        "400":
+          description: "Invalid request parameters or JSON body."
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+        "404":
+          description: "Resource not found or inaccessible."
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+      parameters:
+        - name: kb
+          in: query
+          required: false
+          schema:
+            type: string
+          description: "Optional knowledge base selector ('personal' or external KB number) for worldview-scoped prompts."
+        - name: worldview
+          in: query
+          required: false
+          schema:
+            type: string
+            enum:
+              - real
+              - fictional
+          description: "Optional explicit worldview selector."
   "/api/v1/extraction/stage":
     post:
       tags:
@@ -4688,6 +4822,11 @@ components:
             "$ref": "#/components/schemas/EntityRelationSummary"
           title: Relations
           type: array
+        propositions:
+          items:
+            "$ref": "#/components/schemas/PropositionItem"
+          title: Propositions
+          type: array
         documents:
           items:
             "$ref": "#/components/schemas/EntitySourceDocument"
@@ -4761,6 +4900,22 @@ components:
         provisional:
           title: Provisional
           type: boolean
+        inferred:
+          default: false
+          title: Inferred
+          type: boolean
+        valid_from:
+          anyOf:
+            - type: string
+            - type: "null"
+          default: null
+          title: "Valid From"
+        valid_to:
+          anyOf:
+            - type: string
+            - type: "null"
+          default: null
+          title: "Valid To"
       required:
         - id
         - name
@@ -6062,6 +6217,28 @@ components:
             - out
           title: Direction
           type: string
+        inferred:
+          default: false
+          title: Inferred
+          type: boolean
+        rule_id:
+          anyOf:
+            - type: string
+            - type: "null"
+          default: null
+          title: "Rule Id"
+        valid_from:
+          anyOf:
+            - type: string
+            - type: "null"
+          default: null
+          title: "Valid From"
+        valid_to:
+          anyOf:
+            - type: string
+            - type: "null"
+          default: null
+          title: "Valid To"
       required:
         - type
         - direction
@@ -6125,6 +6302,40 @@ components:
         provisional:
           title: Provisional
           type: boolean
+        origin:
+          anyOf:
+            - type: string
+            - type: "null"
+          default: null
+          title: Origin
+        rule_id:
+          anyOf:
+            - type: string
+            - type: "null"
+          default: null
+          title: "Rule Id"
+        inferred:
+          default: false
+          title: Inferred
+          type: boolean
+        valid_from:
+          anyOf:
+            - type: string
+            - type: "null"
+          default: null
+          title: "Valid From"
+        valid_to:
+          anyOf:
+            - type: string
+            - type: "null"
+          default: null
+          title: "Valid To"
+        contradiction_group_id:
+          anyOf:
+            - type: string
+            - type: "null"
+          default: null
+          title: "Contradiction Group Id"
       required:
         - id
         - source_id
@@ -6684,6 +6895,12 @@ components:
             - type: "null"
           default: null
           title: "Knowledge Type"
+        effective_knowledge_type:
+          enum:
+            - real
+            - fictional
+          title: "Effective Knowledge Type"
+          type: string
         join_policy:
           title: "Join Policy"
           type: string
@@ -6778,6 +6995,7 @@ components:
         - is_personal
         - is_shared
         - is_public
+        - effective_knowledge_type
         - join_policy
         - state
         - presentation_enabled
@@ -6966,6 +7184,100 @@ components:
         - direction
       title: NeighborViaItem
       type: object
+    PropositionEvidenceItem:
+      additionalProperties: false
+      description: "Source span evidence attached to a proposition."
+      properties:
+        document_id:
+          anyOf:
+            - type: string
+            - type: "null"
+          default: null
+          title: "Document Id"
+        quote:
+          anyOf:
+            - type: string
+            - type: "null"
+          default: null
+          title: Quote
+        span_start:
+          anyOf:
+            - type: integer
+            - type: "null"
+          default: null
+          title: "Span Start"
+        span_end:
+          anyOf:
+            - type: integer
+            - type: "null"
+          default: null
+          title: "Span End"
+      title: PropositionEvidenceItem
+      type: object
+    PropositionItem:
+      additionalProperties: false
+      description: "Canonical assertion or inferred proposition for an entity."
+      properties:
+        id:
+          title: Id
+          type: string
+        predicate:
+          title: Predicate
+          type: string
+        object_entity_id:
+          anyOf:
+            - type: string
+            - type: "null"
+          default: null
+          title: "Object Entity Id"
+        literal_text:
+          anyOf:
+            - type: string
+            - type: "null"
+          default: null
+          title: "Literal Text"
+        origin:
+          title: Origin
+          type: string
+        rule_id:
+          anyOf:
+            - type: string
+            - type: "null"
+          default: null
+          title: "Rule Id"
+        confidence:
+          title: Confidence
+          type: number
+        valid_from:
+          anyOf:
+            - type: string
+            - type: "null"
+          default: null
+          title: "Valid From"
+        valid_to:
+          anyOf:
+            - type: string
+            - type: "null"
+          default: null
+          title: "Valid To"
+        evidence:
+          items:
+            "$ref": "#/components/schemas/PropositionEvidenceItem"
+          title: Evidence
+          type: array
+        contradiction_group_id:
+          anyOf:
+            - type: string
+            - type: "null"
+          default: null
+          title: "Contradiction Group Id"
+      required:
+        - id
+        - predicate
+        - origin
+        - confidence
+      title: PropositionItem
+      type: object
     RemoveContributionRequest:
       additionalProperties: false
       description: "Request body for `POST /api/v1/kbs/{kb}/contributions/{number}/remove`."
@@ -7093,6 +7405,16 @@ components:
         summarize:
           default: true
           title: Summarize
+          type: boolean
+        as_of:
+          anyOf:
+            - type: string
+            - type: "null"
+          default: null
+          title: "As Of"
+        include_inferred:
+          default: true
+          title: "Include Inferred"
           type: boolean
       required:
         - query
@@ -7509,6 +7831,16 @@ components:
             - type: "null"
           default: null
           title: "Seed Entities"
+        reason:
+          anyOf:
+            - type: string
+            - type: "null"
+          default: null
+          title: Reason
+        worldview_override:
+          default: false
+          title: "Worldview Override"
+          type: boolean
       title: UpdateKnowledgeBaseRequest
       type: object
     UpdateMemberRequest:

@@ -708,13 +708,14 @@
     });
   }
 
-  // PATCH /kb/{number}/ with "knowledge_type" (the capability "settings": a moderator or the admin). A moderator or the admin corrects a wrong knowledge type with it. The server removes the theme rows of the knowledge base; the next judgement run places it in themes of the new type.
+  // PATCH /kb/{number}/ with "knowledge_type" (the capability "settings": a moderator or the admin), or POST /api/admin/kb/{number}/worldview-override for an admin fictional -> real override.
   function openKnowledgeTypeDialog(opts) {
     var kbNumber = opts && opts.kbNumber;
     var current = (opts && opts.current) === "fictional" ? "fictional" : "real";
+    var isAdmin = !!(opts && opts.isAdmin);
     var box = document.createElement("div");
     box.className = "claire-panel-inner";
-    box.innerHTML =
+    var html =
       '<fieldset class="claire-field" style="border:0;padding:0;margin:0"><legend class="claire-field-label">' + esc(t("kb.knowledge_type.label")) + "</legend>" +
       '  <div class="claire-chips">' +
       '    <label class="claire-chip"><input type="radio" name="kb_type_change" value="real"' + (current === "real" ? " checked" : "") + "/><span>" + esc(t("kb.knowledge_type.real")) + "</span></label>" +
@@ -722,10 +723,37 @@
       "  </div>" +
       "</fieldset>" +
       '<div class="claire-note warn"><span>' + esc(t("kb.knowledge_type.change_effect")) + "</span></div>";
+    if (isAdmin && current === "fictional") {
+      html +=
+        '<div id="kb-type-override-wrap" hidden>' +
+        '  <div class="claire-note warn"><span>' + esc(t("kb.knowledge_type.override_warn")) + "</span></div>" +
+        '  <div class="claire-field"><label class="claire-field-label" for="kb-type-reason">' + esc(t("kb.knowledge_type.override_reason")) + '</label><textarea id="kb-type-reason" class="claire-textarea" maxlength="500" rows="3"></textarea></div>' +
+        "</div>";
+    }
+    html += '<div id="kb-type-err" class="claire-note danger" role="alert" hidden></div>';
+    box.innerHTML = html;
+
+    var overrideWrap = box.querySelector("#kb-type-override-wrap");
+    var reasonEl = box.querySelector("#kb-type-reason");
+    var errEl = box.querySelector("#kb-type-err");
 
     function chosen() {
       var inp = box.querySelector('input[name="kb_type_change"]:checked');
       return inp ? inp.value : current;
+    }
+
+    function showErr(msg) {
+      if (!errEl) return;
+      errEl.textContent = msg || "";
+      errEl.hidden = !msg;
+    }
+
+    function syncState(submitBtn) {
+      var val = chosen();
+      var isAdminOverride = isAdmin && current === "fictional" && val === "real";
+      if (overrideWrap) overrideWrap.hidden = !isAdminOverride;
+      if (reasonEl) reasonEl.required = isAdminOverride;
+      if (submitBtn) submitBtn.disabled = val === current || (isAdminOverride && !(reasonEl && reasonEl.value.trim()));
     }
 
     return ui().openDialog({
@@ -734,17 +762,33 @@
       bodyEl: box,
       submitLabel: t("kb.knowledge_type.change_apply"),
       onOpen: function (_dlg, _b, submitBtn) {
-        if (submitBtn) submitBtn.disabled = true;
-        box.addEventListener("change", function () { if (submitBtn) submitBtn.disabled = chosen() === current; });
+        syncState(submitBtn);
+        box.addEventListener("change", function () { showErr(""); syncState(submitBtn); });
+        if (reasonEl) reasonEl.addEventListener("input", function () { showErr(""); syncState(submitBtn); });
       },
       onSubmit: function (_dlg, _b, submitBtn) {
+        showErr("");
         var value = chosen();
         if (value === current) return false;
+        var isAdminOverride = isAdmin && current === "fictional" && value === "real";
+        var url = "/kb/" + encodeURIComponent(kbNumber) + "/";
+        var reqOpts = { method: "PATCH", body: { knowledge_type: value } };
+        if (isAdminOverride) {
+          var reason = reasonEl ? reasonEl.value.trim() : "";
+          if (!reason || reason.length > 500) {
+            showErr(errText({ error: "reason_required" }));
+            return false;
+          }
+          url = "/api/admin/kb/" + encodeURIComponent(kbNumber) + "/worldview-override";
+          reqOpts = { method: "POST", body: { target_worldview: "real", reason: reason } };
+        }
         if (submitBtn) submitBtn.disabled = true;
-        return ui().request("/kb/" + encodeURIComponent(kbNumber) + "/", { method: "PATCH", body: { knowledge_type: value } }).then(function (res) {
+        return ui().request(url, reqOpts).then(function (res) {
           if (!res.ok) {
             if (submitBtn) submitBtn.disabled = false;
-            ui().toast(errText(res), "danger");
+            var msg = errText(res);
+            showErr(msg);
+            ui().toast(msg, "danger");
             return false;
           }
           ui().toast(t("kb.knowledge_type.change_done"), "ok");

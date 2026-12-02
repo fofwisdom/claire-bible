@@ -385,7 +385,7 @@ def test_rauthy_production_rollback_e2e_zero_lockout(tmp_path: Path, monkeypatch
     monkeypatch.setattr(cli, "get_settings", lambda: settings)
     assert cli.cmd_migrate(SimpleNamespace()) == 0
     migrate_out = capsys.readouterr().out
-    assert "schema_version=64" in migrate_out
+    assert f"schema_version={dbm.SCHEMA_VERSION}" in migrate_out
     assert "case_c_rauthy" in migrate_out
     assert "case_d_forgot" in migrate_out
 
@@ -407,7 +407,7 @@ def test_rauthy_production_rollback_e2e_zero_lockout(tmp_path: Path, monkeypatch
     # Verify DB convergence: v64, unhashed code deleted, unhashed token revoked, inert table kept, Keycloak kept.
     conn = dbm.connect_existing(settings.db_file, readonly=True)
     try:
-        assert dbm.stored_schema_version(conn) == 64
+        assert dbm.stored_schema_version(conn) == dbm.SCHEMA_VERSION >= 64
         assert conn.execute("SELECT COUNT(*) FROM oauth_codes WHERE code='raw_legacy_code'").fetchone()[0] == 0
         tok_row = conn.execute("SELECT revoked_at FROM oauth_tokens WHERE token='raw_legacy_access_token_12345'").fetchone()
         assert tok_row is not None and tok_row["revoked_at"] is not None

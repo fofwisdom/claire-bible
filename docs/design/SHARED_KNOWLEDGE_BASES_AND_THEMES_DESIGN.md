@@ -25,6 +25,8 @@
   - [`KNOWLEDGE_FEDERATION_DESIGN.md`](KNOWLEDGE_FEDERATION_DESIGN.md) (federation of shared knowledge between servers, idea I2)
   - [`PER_ACCOUNT_FEATURES_DESIGN.md`](PER_ACCOUNT_FEATURES_DESIGN.md) (account backup)
   - [`SCHEMA_VERSIONING.md`](../implementation/SCHEMA_VERSIONING.md)
+  - [`WORLDVIEW_ISOLATION_AND_CONTAMINATION_CONTROL_DESIGN.md`](WORLDVIEW_ISOLATION_AND_CONTAMINATION_CONTROL_DESIGN.md) (Phase 1 amendment, `SCHEMA_VERSION = 65`: mixed personal KB governance, unidirectional `real -> fictional` firewall, admin-only audited exception, `same_as` vs `based_on`)
+  - [`DECLARATIVE_TBOX_AND_RULE_INFERENCE_DESIGN.md`](DECLARATIVE_TBOX_AND_RULE_INFERENCE_DESIGN.md) (Phase 2 amendment, `SCHEMA_VERSION = 66`: declarative TBox, deterministic rule inference, proposition metadata)
 
 Evidence tags follow [`PRINCIPLES.md`](../PRINCIPLES.md) F1: **[code]**, **[decision]**, **[proposal]**, **[unverified]**.
 
@@ -82,13 +84,13 @@ Evidence tags follow [`PRINCIPLES.md`](../PRINCIPLES.md) F1: **[code]**, **[deci
 | CT9 | `/@{u}/kb` is the collection of the shared knowledge bases where `u` is an active member. |
 | CT10 | Watch, refresh, and expand run only in personal knowledge bases. Shared knowledge bases do not run these workers. A new version of a source document goes to its copies in shared knowledge bases automatically (CT20). |
 | CT11 | A theme is a collection of knowledge bases with the same subject. It is served at `/themes` and `/themes/{number}` with the collection contract (namespace design §7.4). The root page lists themes. |
-| CT12 | The founder selects the knowledge type (`real` or `fictional`) when it makes a shared knowledge base (OQ12). The server judges subjects only among knowledge bases of the same type, publishes the result automatically, and the admin adjusts it. |
+| CT12 | The founder selects the knowledge type (`real` or `fictional`) when it makes a shared knowledge base (OQ12). The server judges subjects only among knowledge bases of the same type, publishes the result automatically, and the admin adjusts it. *(Phase 1 amendment [`WORLDVIEW_ISOLATION_AND_CONTAMINATION_CONTROL_DESIGN.md`](WORLDVIEW_ISOLATION_AND_CONTAMINATION_CONTROL_DESIGN.md): systems govern mixed real and fictional content as `fictional`. An audited admin override permits the only `fictional -> real` change.)* |
 | CT13 | A contribution to a theme goes to all shared knowledge bases of the theme in one step. Membership is not necessary. Each contribution waits until a reviewer of that knowledge base approves it. |
-| CT14 | Reviewers curate documents from other knowledge bases of the same theme, attached public personal knowledge bases included. |
-| CT15 | Only a shared knowledge base can be forked, into a new shared knowledge base. A personal knowledge base is never forked as a whole; its public documents are available only by curation (CT14). |
+| CT14 | Reviewers curate documents from other knowledge bases of the same theme, attached public personal knowledge bases included. *(Phase 1 amendment: curation MUST obey the unidirectional `real -> fictional` firewall. A `fictional` or mixed source MUST NOT enter a `real` target.)* |
+| CT15 | Only a shared knowledge base can be forked, into a new shared knowledge base. A personal knowledge base is never forked as a whole; its public documents are available only by curation (CT14). *(Phase 1 amendment: a fork may keep its source type or move `real -> fictional`. The system blocks any `fictional -> real` fork.)* |
 | CT16 | Names do not confuse the management of themes with the management of knowledge bases (OQ9, OQ11): the registry becomes `knowledge_bases`; the partition column becomes `kb_id`; the name `themes` is used only for collections. |
 | CT17 | **Roles (OQ8, Rev. 4).** `collaborator` returns to its first meaning: a person who works with others on shared knowledge. It is a role in a shared knowledge base that a moderator gives, with a part of the rights of a moderator. It is no longer a credential scope. The personal knowledge base stays for the functions of the person. Section 6 has the role model. |
-| CT18 | **Knowledge type of a personal knowledge base (OQ13, OQ21).** A personal knowledge base has no knowledge type, and its owner cannot set one: the one personal knowledge base keeps all ingest of the account, and nothing makes sure that an account keeps fiction out of it. The judgement treats a personal knowledge base as `real`. A reputation of the account makes fiction in the personal knowledge base costly in the exchange. The numbers of Section 8.6 are the first admin settings. The account, the reviewers on the review page, and the admin see the level; it is not public. Each ingest shows a standing campaign message: fiction goes to a shared knowledge base of the type `fictional`. |
+| CT18 | **Knowledge type of a personal knowledge base (OQ13, OQ21).** A personal knowledge base has no knowledge type, and its owner cannot set one: the one personal knowledge base keeps all ingest of the account, and nothing makes sure that an account keeps fiction out of it. The judgement treats a personal knowledge base as `real`. A reputation of the account makes fiction in the personal knowledge base costly in the exchange. The numbers of Section 8.6 are the first admin settings. The account, the reviewers on the review page, and the admin see the level; it is not public. Each ingest shows a standing campaign message: fiction goes to a shared knowledge base of the type `fictional`. *(Phase 1 amendment [`WORLDVIEW_ISOLATION_AND_CONTAMINATION_CONTROL_DESIGN.md`](WORLDVIEW_ISOLATION_AND_CONTAMINATION_CONTROL_DESIGN.md) §2.2: `knowledge_bases.knowledge_type` stays `NULL` for personal knowledge bases. Meanwhile `effective_knowledge_type` tracks `'real'` or `'fictional'`. Systems govern mixed personal knowledge bases as `'fictional'` and block them from `'real'` themes or shared KBs.)* |
 | CT19 | **Copies and account purge (OQ14).** A copy made while its source was public stays when the source becomes private, when the owner deletes the source document, and when the owner purges its account. At the purge, the account can select to delete its activity records; this never changes the content of a knowledge base. Text that the account wrote and posted itself (for example replies, Section 13.6) is deleted. |
 | CT20 | **Revisions (OQ15).** A revision is automatic. It comes only from a new fetch of the same source by watch, refresh, or re-ingest; the account cannot change its content. The merge job applies it without approval. A reviewer can stop the updates of a contribution. |
 | CT21 | **Contribution without a theme (OQ16).** An account makes one decision: "contribute this document". It does not select a knowledge base and need not select a theme. The server selects the theme from the entities of the document and sends the contribution to the reviewers of the shared knowledge bases of that theme. The review page shows the decisions of the other reviewers. |
@@ -207,7 +209,7 @@ The rights of a request are the capabilities of the roles of the account, limite
 | `curate` | 404 | 403 | 403 | yes | yes | yes |
 | `maintain`: graph maintenance (`/dedup/*`, `/resolution/*`, `/entity/primary-label`), re-extraction, regeneration, presentations | 404 | 403 | 403 | yes | yes | yes |
 | `people`: decide join requests; ban and remove members and collaborators; give and remove `collaborator` | 404 | 403 | 403 | 403 | yes | yes |
-| `settings`: label, description, icon, seed entities, join policy, knowledge type, archive | 404 | 403 | 403 | 403 | yes | yes |
+| `settings`: label, description, icon, seed entities, join policy, knowledge type *(Phase 1: `fictional -> real` change blocked for moderators; admin-only audited override)*, archive | 404 | 403 | 403 | 403 | yes | yes |
 | `remove`: remove a contribution (purge and tombstone) | 404 | 403 | 403 | 403 | yes | yes |
 | `moderators`: give and remove `moderator` | 404 | 403 | 403 | 403 | 403 | yes |
 | `delete` K | 404 | 403 | 403 | 403 | 403 | yes |
@@ -327,8 +329,8 @@ The namespace middleware pins `/kb/{number}/` with `namespace_account_id = None`
 
 ### 8.1 Knowledge Type
 
-1. The founder selects the knowledge type when it makes a shared knowledge base (CT12). Moderators and the admin can change it later.
-2. A personal knowledge base has no knowledge type (`knowledge_type IS NULL`, CT18). No route sets it. The judgement treats it as `real`.
+1. The founder selects the knowledge type when it makes a shared knowledge base (CT12). Moderators and the admin can change it later. *(Phase 1 amendment [`WORLDVIEW_ISOLATION_AND_CONTAMINATION_CONTROL_DESIGN.md`](WORLDVIEW_ISOLATION_AND_CONTAMINATION_CONTROL_DESIGN.md) §3: `settings` allows `real -> fictional`. The system blocks `fictional -> real` (`403`/`409`) unless an admin passes `require_recent_auth`, `reason`, and dual audit.)*
+2. A personal knowledge base has no knowledge type (`knowledge_type IS NULL`, CT18). No route sets it. The judgement treats it as `real`. *(Phase 1 amendment: `effective_knowledge_type` governs personal knowledge bases and treats mixed or fictional-flagged bases as `fictional`.)*
 3. The migration gives `real` to converted shared knowledge bases and NULL to personal knowledge bases.
 
 ### 8.2 Subject Judgement
@@ -420,9 +422,9 @@ The account sees its level, its signals, and each fiction-like document that cou
 
 `POST /kb/{number}/contributions` with `{"document": "<public reference>"}`.
 
-1. Checks: the principal has `contribute_direct` in K (Section 6.2) and a scope that allows it (Section 6.6); K is `active`; the source document is in the personal knowledge base of the account and has a completed extraction (else 409 `document_not_extracted`); K has no contribution with the same `canonical_url` or `content_hash` (409 with its URL); K has no tombstone for the `canonical_url` (409).
+1. Checks: the principal has `contribute_direct` in K (Section 6.2) and a scope that allows it (Section 6.6); K is `active`; the source document is in the personal knowledge base of the account and has a completed extraction (else 409 `document_not_extracted`); the source passes the `real -> fictional` firewall against K ([`WORLDVIEW_ISOLATION_AND_CONTAMINATION_CONTROL_DESIGN.md`](WORLDVIEW_ISOLATION_AND_CONTAMINATION_CONTROL_DESIGN.md) §3, else `403 worldview_firewall_blocked`); K has no contribution with the same `canonical_url` or `content_hash` (409 with its URL); K has no tombstone for the `canonical_url` (409).
 2. One transaction: copy the `documents` row with a new ID into K, copy the latest `extractions` row, insert a contribution (`origin 'direct'`, root = the source document, state `merging`), insert a `contribution_merge` job. With the reputation `low`, the copy is hidden and the state is `pending` (Section 8.6).
-3. The merge job builds the graph of K from the copied extraction without an LLM call (CT24). Embeddings use the fixed embedding model of K and the provider of the server. State `visible` when the job completes, `failed` when it fails (the contributor or a reviewer can try again).
+3. The merge job builds the graph of K from the copied extraction without an LLM call (CT24). *(Phase 1 amendment: when K is `fictional`, authority IDs populate `based_on` only and never merge via `same_as`.)* Embeddings use the fixed embedding model of K and the provider of the server. State `visible` when the job completes, `failed` when it fails (the contributor or a reviewer can try again).
 
 **[unverified]** The pipeline can build the graph from a stored `raw_response`. **[unverified]** How the copy handles files in `data/raw` and `data/images` (copy or reference). Unit CT-4 checks both first.
 
@@ -431,7 +433,7 @@ The account sees its level, its signals, and each fiction-like document that cou
 1. `POST /submissions` with `{"documents": [...]}`, and optional `"theme": <number>`. At most 20 documents for each request (admin setting). The theme page sends its number.
 2. For each document, the theme is the theme of the request (`routed_by 'account'`), else the theme match (`routed_by 'server'`, Section 8.5).
 3. No theme: the item gets `theme_id = NULL`, and the response gives the code `no_theme` for the document with three actions: select a theme, contribute directly to a shared knowledge base where the account is a member (Section 9.1), or make a shared knowledge base.
-4. Targets: the shared knowledge bases of the theme in the state `active` where the account is not banned. The item keeps the target list.
+4. Targets: the shared knowledge bases of the theme in the state `active` where the account is not banned. The item keeps the target list. *(Phase 1 amendment: the server skips any target failing the `real -> fictional` firewall with reason `wrong_knowledge_type`.)*
 5. For each target K:
    - Duplicate or tombstone in K: skipped with the reason.
    - The account has the pending limit of its reputation in K (Section 8.6): skipped with the reason `pending_limit`.
@@ -462,7 +464,7 @@ The account sees its level, its signals, and each fiction-like document that cou
 ### 9.5 Revisions (CT10, CT20, CT26)
 
 1. Watch, refresh, and re-ingest fetch sources again only in personal knowledge bases. A revision starts when the `content_hash` of a root document D changes. Regenerate and a re-ingest with the same content make no revision. A document from an uploaded file or a pasted text has no new fetch and no revision. **[unverified]** `documents.content_hash` is the hash of the fetched source content; unit CT-4 checks it.
-2. The server finds the contributions with `root_document_id = D` and `updates_frozen = 0`, in each origin, also after the personal knowledge base of D becomes private (CT26).
+2. The server finds the contributions with `root_document_id = D` and `updates_frozen = 0`, in each origin, also after the personal knowledge base of D becomes private (CT26). *(Phase 1 amendment: when a revision changes D to `fictional` or `mixed`, revisions into `real` shared KBs halt and freeze.)*
 3. A visible or hidden contribution: the new version and its extraction are copied into K without graph; the merge job removes the graph sources of the old copy, merges the new copy, and points the contribution to it. No approval. The state stays (a hidden contribution stays hidden). A row in `kb_contribution_revisions` records it.
 4. A pending contribution: the new version replaces the pending copy. The reviewer reviews the latest version.
 5. When D is deleted or its account is purged, the copies keep their last version (CT19).
@@ -482,7 +484,7 @@ Each action writes a row in `kb_moderation_log`.
 
 ### 9.7 Curation (CT14)
 
-1. A reviewer of K opens another knowledge base S of a theme of K (shared, or an attached public personal knowledge base) and selects documents.
+1. A reviewer of K opens another knowledge base S of a theme of K (shared, or an attached public personal knowledge base) and selects documents. *(Phase 1 amendment: curation obeys the unidirectional `real -> fictional` firewall. A `real` target K MUST NOT curate from a `fictional` or mixed S.)*
 2. `POST /kb/{number}/curations` with `{"source": "<number of S>", "documents": [...]}`.
 3. Each document is copied into K as a contribution with `origin 'curation'`, `curator_account_id` = the reviewer, `source_kb_id` = S, and the credit: for a shared S, the contributor of the document in S; for a personal S, the owner of S. The root comes from the source: for a shared S, the root of the contribution in S; for a personal S, the document itself. The contribution is approved by the curator and becomes visible after the merge job.
 4. Only visible documents of S can be curated. Duplicate and tombstone checks are as in Section 9.1.
@@ -491,7 +493,7 @@ Each action writes a row in `kb_moderation_log`.
 ### 9.8 Fork (CT15)
 
 1. An active account forks a shared knowledge base: `POST /kb/{number}/forks`. With the number of a personal knowledge base, the request gets 403 with the code `kb_fork_shared_only` when the requester can read it, else 404.
-2. The fork is a new shared knowledge base: label "<source label> (fork)", the same knowledge type, the same embedding model, the same seed entities, `forked_from_kb_id`, `forked_at`. The account becomes founder and moderator.
+2. The fork is a new shared knowledge base: label "<source label> (fork)", the same knowledge type *(Phase 1 amendment: optional target `knowledge_type` allows `real -> fictional` forks and blocks `fictional -> real` with `403 worldview_firewall_blocked`)*, the same embedding model, the same seed entities, `forked_from_kb_id`, `forked_at`. The account becomes founder and moderator.
 3. The fork copies the visible documents with their extractions, entities, relations, embeddings, and FTS rows directly in one job. It makes no LLM call and no new embedding.
 4. Each copied document gets a contribution with `origin 'fork'`, `curator_account_id` = the account that forked, the credit and the root of the source contribution, and `approved_at` = the fork time.
 5. Hidden, pending, rejected, removed, and failed documents of the source are not copied.
@@ -507,7 +509,7 @@ Review of a contributor proposal (2026-11-16): "When a space about a subject app
    - `memberships`: the shared knowledge bases where the account is an active member, collaborator, or moderator;
    - `mutual`: the shared knowledge bases that a mutual collaborator founded (Section 9.10);
    - `themes`: the shared knowledge bases of the themes that the account follows for this rule.
-2. **Candidates.** For each target K: the visible documents of the personal knowledge base with a score with K (Section 8.5: the signature of K, else the theme signature, else the seed entities) at least `auto_match_threshold`. Not candidates: documents with the flag "never contribute"; documents from pasted text; documents from uploaded files unless the rule includes them; documents with a contribution in K in any state (a rejected or removed document never goes again to the same K); documents with a tombstone in K.
+2. **Candidates.** For each target K: the visible documents of the personal knowledge base with a score with K (Section 8.5: the signature of K, else the theme signature, else the seed entities) at least `auto_match_threshold`. Not candidates: documents with the flag "never contribute"; documents from pasted text; documents from uploaded files unless the rule includes them; documents failing the `real -> fictional` firewall against K ([`WORLDVIEW_ISOLATION_AND_CONTAMINATION_CONTROL_DESIGN.md`](WORLDVIEW_ISOLATION_AND_CONTAMINATION_CONTROL_DESIGN.md) §3); documents with a contribution in K in any state (a rejected or removed document never goes again to the same K); documents with a tombstone in K.
 3. **Path.** A candidate goes to K as a direct contribution when the account is a member (Section 9.1), with no approval when the account is a collaborator or a moderator, and as a pending contribution in all other cases. The origin is `auto`. The reputation rules apply (Section 8.6).
 4. **When.** After the extraction of a new document; when a new shared knowledge base gets a signature or seed entities; when a mutual collaboration starts; when the rule is turned on; and after each judgement run. Thus "a short wait" after a new space appears.
 5. **Limits.** At most 50 documents for each run and target (admin setting), and the pending limit of the reputation.
@@ -534,7 +536,7 @@ Review of the same proposal: "When friends agree, a new space gets their documen
 | Action | Who | Effect |
 | :--- | :--- | :--- |
 | Create (`POST /kb`) | Each active account (CT3), no limit | The founder selects the knowledge type (required) and can give up to 20 seed entities. State `active`, join policy `approval`. The founder becomes the first moderator (CT8). Mutual collaborators of the founder become collaborators (Section 9.10). |
-| Change settings (`PATCH /kb/{number}`) | Capability `settings` | Label, description, icon, seed entities, join policy, knowledge type |
+| Change settings (`PATCH /kb/{number}`) | Capability `settings` | Label, description, icon, seed entities, join policy, knowledge type *(Phase 1: `real -> fictional` allowed; `fictional -> real` blocked without admin step-up exception)* |
 | Archive, unarchive | Capability `settings` | `archived`: read-only; no join, no contribution, no merge job; contributions to a theme and automatic contributions do not target it |
 | Delete (`DELETE /kb/{number}`) | Admin only, step-up | Same as `delete_theme(purge=True)` today; dry-run first (PRINCIPLES D2, D3) |
 
@@ -766,7 +768,7 @@ CREATE INDEX IF NOT EXISTS idx_theme_knowledge_bases_kb ON theme_knowledge_bases
 
 CREATE TABLE IF NOT EXISTS kb_signatures (
     kb_id INTEGER PRIMARY KEY REFERENCES knowledge_bases(id) ON DELETE CASCADE,
-    knowledge_type TEXT NOT NULL,               -- 'real' for a personal knowledge base (CT18)
+    knowledge_type TEXT NOT NULL,               -- 'real' for a personal knowledge base (CT18); Phase 1 (v65): uses effective_knowledge_type
     embed_model TEXT NOT NULL DEFAULT '',
     entities TEXT NOT NULL,                     -- JSON: [[type, norm_name, weight], ...]
     centroid BLOB,                              -- NULL without embeddings
@@ -918,6 +920,7 @@ Each knowledge base keeps its fixed embedding model (namespace design §10.4). T
 | CS15 | A mutual collaborator misuses the collaborator role | Either account ends the mutual collaboration at once; moderators remove the role; a mutual collaboration never gives `people`, `settings`, or `remove` (Section 9.10). |
 | CS16 | A request goes to a wrong knowledge base by a default | Only the path or a required parameter selects a knowledge base (Section 5.2). Tests call each route without its reference and expect 400 or 404. |
 | CS17 | The focus injects instructions into the extraction | The focus is sealed (Section 13.7). |
+| CS18 | Fictional or mixed content enters a `real` knowledge base or merges via `same_as` | Unidirectional `real -> fictional` firewall (`403`/`409`), admin step-up exception with dual audit, `effective_knowledge_type` tracking, and `based_on` isolation ([`WORLDVIEW_ISOLATION_AND_CONTAMINATION_CONTROL_DESIGN.md`](WORLDVIEW_ISOLATION_AND_CONTAMINATION_CONTROL_DESIGN.md), `SCHEMA_VERSION = 65`). |
 
 ---
 

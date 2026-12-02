@@ -114,8 +114,9 @@ CREATE TABLE IF NOT EXISTS kf_remote_kb_reads (
 """
 
 _KB_COLUMNS = "id, iri, domain, url, label, description, knowledge_type, document_count, entity_count, relation_count, signature, payload, first_seen_at, seen_at, changed_at"
+_SELECT_KB_COLUMNS = f"{_KB_COLUMNS}, firewall_blocked"
 _READ_COLUMNS = "domain, read_started_at, lease_until, last_read_at, stored_count, refused_count, refused_code, error_count, last_error, last_error_at"
-# The columns that the code of this module reads, for each table. The migration (``store.db``) gives a table of a different form a new name and makes this one again.
+# The columns that the code of this module reads, for each table. The migration (``store.db``) gives a table of a different form a new name and makes this one again. Keep ``TABLES`` at the v30 15-column tuple so ``_migrate_v30_remote_knowledge_bases`` never retires live v64 rows before ``_migrate_v65_worldview_isolation`` adds ``firewall_blocked``.
 TABLES: dict[str, tuple[str, ...]] = {"kf_remote_knowledge_bases": tuple(_KB_COLUMNS.split(", ")), "kf_remote_kb_reads": tuple(_READ_COLUMNS.split(", "))}
 
 
@@ -136,6 +137,7 @@ class RemoteKnowledgeBase:
     first_seen_at: float
     seen_at: float
     changed_at: float
+    firewall_blocked: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -166,6 +168,9 @@ def ensure_schema(conn: sqlite3.Connection) -> None:
     for statement in SCHEMA.split(";"):
         if statement.strip():
             conn.execute(statement)
+    cols = {str(r[1]) for r in conn.execute("PRAGMA table_info(kf_remote_knowledge_bases)").fetchall()}
+    if cols and "firewall_blocked" not in cols:
+        conn.execute("ALTER TABLE kf_remote_knowledge_bases ADD COLUMN firewall_blocked INTEGER NOT NULL DEFAULT 0")
 
 
 def collection_url(domain: str, origin: str) -> str:
@@ -175,25 +180,43 @@ def collection_url(domain: str, origin: str) -> str:
 
 
 def _kb(row: sqlite3.Row | tuple) -> RemoteKnowledgeBase:
-    return RemoteKnowledgeBase(*tuple(row))
+    vals = tuple(row)
+    return RemoteKnowledgeBase(
+        int(vals[0]),
+        str(vals[1]),
+        str(vals[2]),
+        str(vals[3]),
+        str(vals[4]),
+        str(vals[5]),
+        str(vals[6]),
+        int(vals[7]),
+        int(vals[8]),
+        int(vals[9]),
+        None if vals[10] is None else str(vals[10]),
+        None if vals[11] is None else str(vals[11]),
+        float(vals[12]),
+        float(vals[13]),
+        float(vals[14]),
+        bool(vals[15]) if len(vals) > 15 else False,
+    )
 
 
 def get(conn: sqlite3.Connection, remote_kb_id: int) -> RemoteKnowledgeBase | None:
-    row = conn.execute(f"SELECT {_KB_COLUMNS} FROM kf_remote_knowledge_bases WHERE id=?", (int(remote_kb_id),)).fetchone()
+    row = conn.execute(f"SELECT {_SELECT_KB_COLUMNS} FROM kf_remote_knowledge_bases WHERE id=?", (int(remote_kb_id),)).fetchone()
     return None if row is None else _kb(row)
 
 
 def get_by_iri(conn: sqlite3.Connection, iri: str) -> RemoteKnowledgeBase | None:
-    row = conn.execute(f"SELECT {_KB_COLUMNS} FROM kf_remote_knowledge_bases WHERE iri=?", (iri,)).fetchone()
+    row = conn.execute(f"SELECT {_SELECT_KB_COLUMNS} FROM kf_remote_knowledge_bases WHERE iri=?", (iri,)).fetchone()
     return None if row is None else _kb(row)
 
 
 # The columns of ``list_all``: ``payload`` is not read (a list of all records is for the public pages and the judgement, which do not need it).
-_LIST_COLUMNS = _KB_COLUMNS.replace("payload", "NULL AS payload")
+_LIST_COLUMNS = _SELECT_KB_COLUMNS.replace("payload", "NULL AS payload")
 
 
-def list_all(conn: sqlite3.Connection, *, knowledge_type: str | None = None) -> list[RemoteKnowledgeBase]:
-    """Each remote knowledge base, the newest record first, without ``payload`` (None). A record of a blocked domain is not in the result (``purge_blocked`` deletes it; this check covers a block that another code path made)."""
+def list_all(conn: sqlite3.Connection, *, knowledge_type: str | None = None, include_blocked: bool = False) -> list[RemoteKnowledgeBase]:
+    """Each remote knowledge base, the newest record first, without ``payload`` (None). Records of blocked domains and ``firewall_blocked`` records are excluded by default."""
     sql, args = f"SELECT {_LIST_COLUMNS} FROM kf_remote_knowledge_bases", []
     if knowledge_type is not None:
         if knowledge_type not in vocabulary.KNOWLEDGE_TYPES:
@@ -202,11 +225,11 @@ def list_all(conn: sqlite3.Connection, *, knowledge_type: str | None = None) -> 
         args.append(knowledge_type)
     rows = [_kb(row) for row in conn.execute(sql + " ORDER BY first_seen_at DESC, id DESC", args).fetchall()]
     blocked = {domain: federation_store.blocking_domain(conn, domain) is not None for domain in {row.domain for row in rows}}
-    return [row for row in rows if not blocked[row.domain]]
+    return [row for row in rows if not blocked[row.domain] and (include_blocked or not row.firewall_blocked)]
 
 
 def list_of_domain(conn: sqlite3.Connection, domain: str) -> list[RemoteKnowledgeBase]:
-    return [_kb(row) for row in conn.execute(f"SELECT {_KB_COLUMNS} FROM kf_remote_knowledge_bases WHERE domain=? ORDER BY label, id", (domain,)).fetchall()]
+    return [_kb(row) for row in conn.execute(f"SELECT {_SELECT_KB_COLUMNS} FROM kf_remote_knowledge_bases WHERE domain=? ORDER BY label, id", (domain,)).fetchall()]
 
 
 def count_by_domain(conn: sqlite3.Connection) -> dict[str, int]:
@@ -383,9 +406,11 @@ def _store(conn: sqlite3.Connection, obj: dict[str, Any], domain: str, current: 
         return
     # ``claire:acceptsAutomatic`` is a state of the server, not of the content: its change is no reason for a new judgement run (``theme_judgement.run_is_due`` reads ``changed_at``).
     changed = now if _content(current.payload) != _content(payload) else current.changed_at
+    flipped_fictional_to_real = current.knowledge_type == "fictional" and obj[vocabulary.KNOWLEDGE_TYPE] == "real"
+    firewall_blocked = 1 if (current.firewall_blocked or flipped_fictional_to_real) else 0
     conn.execute(
-        "UPDATE kf_remote_knowledge_bases SET domain=?, url=?, label=?, description=?, knowledge_type=?, document_count=?, entity_count=?, relation_count=?, signature=?, payload=?, seen_at=?, changed_at=? WHERE id=?",
-        (*values, now, changed, current.id),
+        "UPDATE kf_remote_knowledge_bases SET domain=?, url=?, label=?, description=?, knowledge_type=?, document_count=?, entity_count=?, relation_count=?, signature=?, payload=?, seen_at=?, changed_at=?, firewall_blocked=? WHERE id=?",
+        (*values, now, changed, firewall_blocked, current.id),
     )
     if current.knowledge_type != obj[vocabulary.KNOWLEDGE_TYPE]:
         # A theme has one knowledge type: a record with a new type leaves its themes, as a local knowledge base does.
@@ -490,4 +515,5 @@ def view(kb: RemoteKnowledgeBase) -> dict[str, Any]:
         "entities": kb.entity_count,
         "relations": kb.relation_count,
         "first_seen_at": kb.first_seen_at,
+        "firewall_blocked": kb.firewall_blocked,
     }

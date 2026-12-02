@@ -1,7 +1,7 @@
 # Claire Bible REST API 및 MCP 연결 가이드 (통합 구현본)
 
 - **상태**: **구현 완료 (`/api/v1/*` 공개 REST API + 권한별 `/reference` Scalar 다중 문서 + M1 MCP 툴셋 + 내장 OAuth 2.1 인가 서버)**
-- **기준 커밋**: `754206c6` (`BUILTIN_MCP_OAUTH21_AND_RAUTHY_RETIREMENT_DESIGN.md` `BO1`–`BO9`, `API_V1_AND_REFERENCE_DESIGN.md` `AR1`–`AR10`, `LEGACY_ENV_AND_MANUAL_TOKEN_RETIREMENT_DESIGN.md` `ER1`–`ER9` 반영).
+- **기준 커밋**: `337c0b39` 작업 트리 (2026-12-02; `BUILTIN_MCP_OAUTH21_AND_RAUTHY_RETIREMENT_DESIGN.md` `BO1`–`BO9`, `API_V1_AND_REFERENCE_DESIGN.md` `AR1`–`AR10`, `LEGACY_ENV_AND_MANUAL_TOKEN_RETIREMENT_DESIGN.md` `ER1`–`ER9`, `DECLARATIVE_TBOX_AND_RULE_INFERENCE_DESIGN.md` Phase 2 반영).
 - **Design principles**: [`MCP_SUPPORT.md`](../design/MCP_SUPPORT.md) (decisions of MCP and OAuth, and the open proposals MP1 to MP4), [`BUILTIN_MCP_OAUTH21_AND_RAUTHY_RETIREMENT_DESIGN.md`](../design/BUILTIN_MCP_OAUTH21_AND_RAUTHY_RETIREMENT_DESIGN.md) (`BO1`–`BO9`)
 - **기준 프로토콜 및 사양**:
   - OpenAPI 3.1.0 ([`openapi.yaml`](openapi.yaml))
@@ -95,7 +95,19 @@ The scope `write` replaces `collaborator` (SHARED_KNOWLEDGE_BASES_AND_THEMES_DES
 - **지식베이스 선택 (`{kb}`)**: 경로 매개변수 `{kb}`는 `"personal"` 또는 18자리 외부 KB 번호만 허용한다(내부 정수 `kb_id` 및 `theme` 거부).
 - **통일 에러 엔벨로프**: `{"error": {"code": "<snake_case>", "message": "<text>", "request_id": "<id>", "details"?: {...}}}` (`404` 존재 은닉 유지). JSON 쓰기 요청은 `Content-Type: application/json` 필수(`415`/`400`).
 - **키셋 커서 페이지네이션**: `{"items": [...], "next_cursor": "<opaque>" | null, "total"?: <int>}`.
-- **전체 경로 목록**: `GET /api/v1/health`, `GET /api/v1/me`, `GET/POST /api/v1/kbs`, `GET/PATCH/DELETE /api/v1/kbs/{kb}`, `GET /api/v1/themes`, `POST /api/v1/kbs/personal/ingest(/stream)`, `GET /api/v1/kbs/{kb}/documents`, `GET/PATCH/DELETE /api/v1/kbs/{kb}/documents/{doc_id}`, `GET .../raw`, `GET .../export`, `POST /api/v1/kbs/{kb}/search`(익명 FTS-only 최대 20건), `GET /api/v1/kbs/{kb}/graph`, `GET /api/v1/kbs/{kb}/entities/{entity_id}(/neighbors)`, `GET /api/v1/kbs/{kb}/graph/path`, `GET/POST /api/v1/kbs/{kb}/contributions*`, `GET/POST/PATCH/DELETE /api/v1/kbs/{kb}/members*`, `GET/POST /api/v1/kbs/{kb}/alias-correction/*`(역량 `maintain`), `/api/v1/extraction/*`, `/api/v1/federation/*`, `/api/v1/feeds*`, `GET/POST/DELETE /api/v1/support/bundles*`. (상세 스키마: `GET /reference` 또는 [`openapi.yaml`](openapi.yaml))
+- **전체 경로 목록**: `GET /api/v1/health`, `GET /api/v1/me`, `GET/POST /api/v1/kbs`, `GET/PATCH/DELETE /api/v1/kbs/{kb}`, `GET /api/v1/themes`, `POST /api/v1/kbs/personal/ingest(/stream)`, `GET /api/v1/kbs/{kb}/documents`, `GET/PATCH/DELETE /api/v1/kbs/{kb}/documents/{doc_id}`, `GET .../raw`, `GET .../export`, `POST /api/v1/kbs/{kb}/search`(익명 FTS-only 최대 20건), `GET /api/v1/kbs/{kb}/graph`, `GET /api/v1/kbs/{kb}/entities/{entity_id}(/neighbors)`, `GET /api/v1/kbs/{kb}/graph/path`, `GET/POST /api/v1/kbs/{kb}/contributions*`, `GET/POST/PATCH/DELETE /api/v1/kbs/{kb}/members*`, `GET/POST /api/v1/kbs/{kb}/alias-correction/*`(역량 `maintain`), `/api/v1/extraction/*`, `/api/v1/federation/*`, `/api/v1/feeds*`, `GET/POST/DELETE /api/v1/support/bundles*`. (상세 스키마: `GET /reference` 또는 `src/claire/api/v1/reference.py::build_v1_openapi_yaml`과 일치하는 [`openapi.yaml`](openapi.yaml))
+- **TBox·시간·추론 질의 규약 (`/api/v1/*`, `src/claire/api/v1/graph.py::build_graph_handlers`, `src/claire/api/v1/router.py::V1_ROUTE_SPECS`)**:
+  - `include_inferred: bool = True` and `as_of: str | None = None` apply to `GET /api/v1/kbs/{kb}/graph`, `GET /api/v1/kbs/{kb}/entities/{entity_id}`, `GET /api/v1/kbs/{kb}/entities/{entity_id}/neighbors`, `GET /api/v1/kbs/{kb}/graph/path`, and `src/claire/api/v1/schemas.py::SearchRequest` (`POST /api/v1/kbs/{kb}/search`).
+  - `directed: bool = False` applies to `.../neighbors` and `.../graph/path`. Invalid `as_of` strings return HTTP `422 invalid_temporal_interval` from `src/claire/api/v1/errors.py::exception_to_v1_response`.
+  - `src/claire/api/v1/schemas.py` adds sealed `C4` response fields:
+    - `GraphRelationItem`: `origin`, `rule_id`, `inferred`, `valid_from`, `valid_to`, and `contradiction_group_id`.
+    - `EntityDetailResponse.propositions`: `PropositionItem` and `PropositionEvidenceItem`.
+    - `EntityRelationSummary`: `inferred`, `valid_from`, and `valid_to`.
+    - `GraphPathRelationItem`: `inferred`, `rule_id`, `valid_from`, and `valid_to`.
+- **세계관 격리·방화벽 규약 (`/api/v1/*`)**:
+  - `src/claire/api/v1/schemas.py::KnowledgeBaseSummary`는 모든 KB(개인·공유)의 실효 세계관 `effective_knowledge_type` (`"real"` | `"fictional"`)을 필수로 반환한다.
+  - `PATCH /api/v1/kbs/{kb}`(`src/claire/api/v1/schemas.py::UpdateKnowledgeBaseRequest`)는 `worldview_override: bool = False`와 `reason: str | null = None`을 받는다. `real -> fictional` 전환은 허용되고 `fictional -> real` 전환은 시스템 방화벽으로 차단된다(비관리자 `403 worldview_firewall_blocked` / `403 worldview_firewall_admin_only`, `worldview_override=true` 없는 관리자 요청 `409 worldview_override_required`, 빈 사유 `422 reason_required`, 관리자 step-up 세션 필수 + `kb_worldview_overrides`·`kb_moderation_log`·`admin_audit` 3중 감사 기록). `worldview_override`·`reason`만 있고 변경 필드가 없으면 `400 invalid_request`를 반환한다.
+  - `GET /api/v1/extraction/spec`은 접근 수준 `read`(`readonly` 스코프 허용)이며 선택 쿼리 매개변수 `?kb=`와 `?worldview=`(`real` | `fictional`)를 받는다(잘못된 값/불일치 시 `400 invalid_worldview`·`worldview_mismatch`·`invalid_kb`, 없는/비공개 KB는 `404 not_found`). (`src/claire/api/v1/kbs.py::build_kb_handlers`, `src/claire/api/v1/extraction.py::build_extraction_handlers`)
 
 ### 2.1 서비스 상태 및 신원 확인 (WebUI BFF)
 
@@ -140,13 +152,15 @@ curl -s -H "Authorization: Bearer <OAUTH_ACCESS_TOKEN>" \
 ### 2.2 지식 검색 및 조회 API (WebUI BFF; 공개 API는 `/api/v1/kbs/{kb}/*`)
 
 #### `POST /search` (Read)
-FTS5 전문 검색 및 하이브리드 지식 검색을 수행한다.
+FTS5 전문 검색 및 하이브리드 지식 검색을 수행한다 (`src/claire/retrieval/query.py::search`, `src/claire/api/server.py::create_app`).
 - **헤더**: `Content-Type: application/json`, 인증 헤더
 - **본문 필드**:
   - `query` (str, 필수): 검색 질의문
   - `limit` (int, 선택, 기본 8): 최대 반환 건수
   - `entity_type` (str, 선택): 특정 엔티티 타입 필터링
   - `near_ids` (list[str], 선택): 지정 엔티티 노드의 1홉 이웃 범위로 검색 공간 한정
+  - `include_inferred` (bool, optional, default `true`): Include `rule_inferred` relations in search context.
+  - `as_of` (str, optional): UTC ISO-8601 date or timestamp evaluated over half-open `[valid_from, valid_to)` bounds (`422 invalid_temporal_interval` on malformed input).
 - **호출 예시**:
 ```bash
 curl -s -X POST https://claire.example.com/search \
@@ -185,20 +199,24 @@ curl -s -H "Authorization: Bearer <OAUTH_ACCESS_TOKEN>" \
 ```
 
 #### `GET /graph` (Read)
-전체 또는 필터링된 온톨로지 지식 그래프 데이터(nodes, links)를 JSON으로 조회한다.
+전체 또는 필터링된 온톨로지 지식 그래프 데이터(nodes, links)를 JSON으로 조회한다 (`src/claire/store/queries.py::graph_json`, `src/claire/store/queries.py::active_relations`).
+- **Query parameters**: `include_inferred` (bool, optional, default `true`), `as_of` (ISO-8601 date/UTC string, optional; `422 invalid_temporal_interval` on error). Each link includes `dashes` (`bool(provisional or origin == "rule_inferred")`), `origin`, `rule_id`, `inferred`, `valid_from`, `valid_to`, and `contradiction_group_id`.
 ```bash
 curl -s -H "Authorization: Bearer <OAUTH_ACCESS_TOKEN>" \
      "https://claire.example.com/graph"
 ```
 
 #### `GET /node` (Read)
-특정 엔티티 노드의 상세 속성, 관찰(observations), 연결된 1홉 관계 및 소스 문서 목록을 조회한다.
-- **쿼리 파라미터**: `id` (str, 필수), `full` (bool, 선택, 기본 false), `docs` (선택, `brief`), `theme` (선택)
+특정 엔티티 노드의 상세 속성, 관찰(observations), 연결된 1홉 관계 및 소스 문서 목록을 조회한다 (`src/claire/store/queries.py::node_detail`).
+- **쿼리 파라미터**: `id` (str, 필수), `full` (bool, 선택, 기본 false), `docs` (선택, `brief`), `theme` (선택), `include_inferred` (bool, optional, default `true`), `as_of` (ISO-8601 date/UTC string, optional; `422 invalid_temporal_interval` on error). Response includes `propositions` with `evidence`.
 - `docs=brief`: 소스 문서마다 `id`, `title`, `url`, `summary`, `fetched_at`, `has_detail`, `source_type`, `has_raw_file`만 돌려준다(`detail`, `detail_format`, `detail_html` 제외). WebUI 상세 패널의 `출처 문서` 목록이 쓴다. 기본 응답은 바뀌지 않는다.
 ```bash
 curl -s -H "Authorization: Bearer <OAUTH_ACCESS_TOKEN>" \
      "https://claire.example.com/node?id=ent_oauth21_pkce"
 ```
+
+#### `POST /research` (Owner, NDJSON)
+선택한 노드(`node_id`) 또는 문서(`doc_id`) 맥락을 기준으로 웹 grounding 조사와 게이트 판정(`src/claire/retrieval/research.py::contextual_research`)을 수행한다. 선택 본문 필드 `allow_fictional_web_ingest` (`bool`, 기본 `false`, 비불리언 시 `400 allow_fictional_web_ingest_invalid`)를 받는다. `fictional` KB에서는 `judge_gate`의 `worldview_aligned=True`와 `allow_fictional_web_ingest=true`가 모두 충족될 때만 그래프에 적재하며, 아니면 보고서만 반환하고 적재를 보류한다(`verdict: "held_fictional_web_grounding"`).
 
 ---
 
@@ -296,9 +314,9 @@ Claire `api` embeds the OAuth 2.1 Authorization Server (`src/claire/api/oauth.py
 | `GET` | `/api/client-extraction/sources` | `write` | query `status` (기본 `"pending"`, `"all"` 허용), `limit` (기본 `50`) | 200 `{sources: [...], count}` |
 | `POST` | `/api/client-extraction/sources/{document_id}/claim` | `write` | 선택 JSON `{client_id?, lease_seconds?: float (기본 300.0)}` | 200 `{document_id, claim_token, lease_expires_at, content_hash, ...}` / 400 `invalid_lease_seconds` / 409 임대 충돌 |
 | `POST` | `/api/client-extraction/sources/{document_id}/renew` | `write` | JSON `{claim_token, lease_seconds?: float (기본 300.0)}` | 200 `{document_id, claim_token, lease_expires_at}` / 400 `invalid_lease_seconds` / 409 |
-| `GET` | `/api/client-extraction/spec` | `readonly` | 없음 | 200 `schema_version`, 활성 온톨로지 타입·domain/range 규칙·AsciiDoc/제출 스키마 명세 |
+| `GET` | `/api/client-extraction/spec` | `readonly` | Optional query `kb` (`"personal"` or external KB number) and `worldview` (`"real"` \| `"fictional"`). | 200: `schema_version`, `ontology.worldview`, TBox fields (`tbox_version`, `classes`, `class_hierarchy`, `relation_axioms`), worldview prompts, and payload spec. Errors: `400 invalid_kb`, `invalid_worldview`, `worldview_mismatch`; `403 kb_capability_required`; `404 kb_not_found`. |
 | `GET` | `/api/client-extraction/sources/{document_id}` | `write` | query `claim_token?`, `offset?`, `limit?` (기본 `32000`자), `line_offset?`, `line_limit?`, `full_content?` (`true` 기본) | 200 nonce-bound `<untrusted_source_document nonce="..." document_id="..." sha256="...">` 프레이밍 원문 조각 + `expected_content_hash` |
-| `POST` | `/api/client-extraction/sources/{document_id}/submit` | `write` | JSON `{claim_token, expected_content_hash \| content_hash, payload \| 인라인 필드, dry_run?: bool}` (`ConfigDict(extra="forbid", strict=True)`) | 200 `{ok: true, committed: !dry_run, extraction_origin: "agent_client", ...}` / 422 스키마·요약·AsciiDoc·온톨로지·근거 span 검증 실패 / 409 `content_hash_mismatch`·임대 불일치 |
+| `POST` | `/api/client-extraction/sources/{document_id}/submit` | `write` | JSON `{claim_token, expected_content_hash \| content_hash, payload \| 인라인 필드, dry_run?: bool}` (`ConfigDict(extra="forbid", strict=True)`); supports entity `observation_metadata` and relation `valid_from`/`valid_to` | 200 `{ok: true, committed: !dry_run, extraction_origin: "agent_client", ...}` / 422 (`tbox_abstract_class`, `tbox_domain_violation`, `tbox_cycle_detected`, `relation_self_loop`, `invalid_temporal_interval`, 요약·AsciiDoc·근거 span 검증 실패) / 409 `content_hash_mismatch`·임대 불일치 |
 
 ---
 
@@ -347,13 +365,13 @@ Claire `api` serves both OAuth 2.1 Authorization Server and Protected Resource r
 
 | 툴 이름 | 입력 파라미터 | 주요 역할 및 특징 |
 |---|---|---|
-| `kb_list` | (없음) | 호출자의 개인 지식베이스(`kb="personal"` / 18자리 번호)와 접근 가능한 공유 지식베이스 목록 및 역할 반환. |
-| `kb_overview` | `kb: str\|int`, `include_stats: bool = True` | 엔티티·원천 유형 분포, 주요 허브 노드, 교차 검증 엔티티 및 레코드 통계(`include_stats=True` 기본) 요약. |
-| `entity_search` | `kb: str\|int`, `query: str`, `entity_type: str?`, `near_ids: list[str]?`, `limit: int = 8` | 정확 이름·별칭 일치 및 FTS5 전문 랭킹 결합 검색 (`entity_type`, `near_ids` 1홉 필터 지원, LLM 호출 0). |
-| `entity_get` | `kb: str\|int`, `entity_id: str`, `full: bool = False` | 단일 노드 상세 정보(관찰 목록, 타입 1홉 이웃, 연결 문서 최대 10건) 조회. |
-| `graph_neighbors` | `kb: str\|int`, `entity_ids: list[str]\|str`, `exclude_ids: list[str]?`, `limit: int = 50` | **탐색의 핵심 단위**. 여러 노드의 중복 제거된 1홉 이웃을 `degree` 내림차순으로 합집합 조회 (`truncated`, `omitted` 반환). |
-| `graph_path` | `kb: str\|int`, `from_id: str`, `to_id: str`, `max_hops: int = 4` | 두 노드 사이의 최단 무방향 연결 경로(BFS) 탐색. |
-| `graph_context` | `kb: str\|int`, `entity_ids: list[str]`, `compact: bool = True` | 최대 10개 노드의 관찰, 관계, 출처 요약을 결정론적으로 종합 반환하는 **탐색 종료 단계 툴**. |
+| `kb_list` | (없음) | 호출자의 개인 지식베이스(`kb="personal"` / 18자리 번호)와 접근 가능한 공유 지식베이스 목록, 역할, DB 최신 `effective_knowledge_type` 반환 (`src/claire/api/mcp_tools.py::_visible_kb_counts`로 `kb_overview_impl`과 엔티티·관계 수 일치). |
+| `kb_overview` | `kb: str\|int`, `include_stats: bool = True` | 엔티티·원천 유형 분포, 주요 허브 노드, 교차 검증 엔티티, DB 최신 `knowledge_type`·`effective_knowledge_type`, 레코드 통계(`src/claire/api/mcp_tools.py::kb_overview_impl`) 요약. |
+| `entity_search` | `kb: str\|int`, `query: str`, `entity_type: str?`, `near_ids: list[str]?`, `limit: int = 8` | 정확 이름·별칭 일치 및 FTS5 전문 랭킹 결합 검색 (`src/claire/api/mcp_tools.py::entity_search_impl`: 숨김 엔티티 필터링용 FTS 여유 폭 확대 적용, LLM 호출 0). |
+| `entity_get` | `kb: str\|int`, `entity_id: str`, `full: bool = False`, `include_inferred: bool = True`, `as_of: str?` | 단일 노드 상세 정보(관찰 목록, 활성 `propositions`와 `evidence`, 타입 1홉 이웃, 연결 문서 최대 10건) 조회 (`src/claire/api/mcp_tools.py::entity_get_impl`; 잘못된 `as_of`는 `invalid_temporal_interval` 반환). |
+| `graph_neighbors` | `kb: str\|int`, `entity_ids: list[str]\|str`, `exclude_ids: list[str]?`, `limit: int = 50`, `directed: bool = False`, `include_inferred: bool = True`, `as_of: str?` | **탐색의 핵심 단위**. 여러 노드의 중복 제거된 1홉 이웃을 `degree` 내림차순으로 합집합 조회 (`src/claire/api/mcp_tools.py::graph_neighbors_impl`; `directed`, `include_inferred`, `as_of`, `invalid_temporal_interval` 지원). |
+| `graph_path` | `kb: str\|int`, `from_id: str`, `to_id: str`, `max_hops: int = 4`, `directed: bool = False`, `include_inferred: bool = True`, `as_of: str?` | 두 노드 사이의 최단 유향(`directed=true`) 또는 무향(`directed=false`) 연결 경로(BFS) 탐색 (`src/claire/api/mcp_tools.py::graph_path_impl`, `invalid_temporal_interval` 지원). |
+| `graph_context` | `kb: str\|int`, `entity_ids: list[str]`, `compact: bool = True`, `include_inferred: bool = True`, `as_of: str?` | 최대 10개 노드의 관찰, 관계, 출처 요약을 결정론적으로 종합 반환하는 **탐색 종료 단계 툴** (`src/claire/api/mcp_tools.py::graph_context_impl`, `invalid_temporal_interval` 지원). |
 | `doc_list` | `kb: str\|int`, `limit: int = 30`, `since: str?`, `query: str?` | 최신 가시 문서 목록 조회 (`limit` 최대 100 하드캡, `since`는 Unix 초·`YYYY-MM-DD`·RFC 3339이고 오프셋이 없으면 UTC(§1.8), 제목/URL 부분 검색). |
 | `doc_get` | `kb: str\|int`, `document_id: str` | 단일 문서 제목, 요약, 렌더링 본문, URL 및 메타데이터 조회 (`mark_seen` 부작용 없음, `fetched_at`은 `2026-11-30T13:04:33.215Z` 형식의 UTC 텍스트(§1.8)). |
 
@@ -361,19 +379,19 @@ Claire `api` serves both OAuth 2.1 Authorization Server and Protected Resource r
 
 | 툴 이름 | 입력 파라미터 | 스코프 / 제약 | 주요 역할 |
 |---|---|---|---|
-| `contrib_candidates` | `kb: str\|int?`, `theme: str\|int?`, `remote_kb: int?`, `include_uploads: bool = False` | 읽기 (`readonly`) | 개인 지식베이스의 문서 중 지정한 공유 지식베이스, 테마, 또는 원격 공유 지식베이스에 맞는 후보 점수 계산 (LLM 호출 0). |
-| `contrib_submit` | `document_ids: list[str]`, `theme: str\|int?`, `remote_kb: int?` | `write` | 개인 지식베이스의 문서를 테마 또는 원격 공유 지식베이스에 기여 제출. |
+| `contrib_candidates` | `kb: str\|int?`, `theme: str\|int?`, `remote_kb: int?`, `include_uploads: bool = False` | 읽기 (`readonly`) | 개인 지식베이스의 문서 중 지정한 공유 지식베이스(`kb="personal"` 포함), 테마, 또는 원격 공유 지식베이스에 맞는 후보 점수 계산 (개인 KB가 `fictional`이면 `real` 대상 및 `firewall_blocked` 원격 KB 제외, LLM 호출 0). |
+| `contrib_submit` | `document_ids: list[str]`, `theme: str\|int?`, `remote_kb: int?` | `write` | 개인 지식베이스의 문서를 테마 또는 원격 공유 지식베이스에 기여 제출 (`fictional`/`mixed -> real` 시 `worldview_firewall_blocked` 반환). |
 
 #### 3) 클라이언트 주도 추출 도구 (6종, `AE5` / `AED9`)
 
 | 툴 이름 | 입력 파라미터 | 스코프 / 제약 | 주요 역할 |
 |---|---|---|---|
-| `extract_spec` | (없음) | 읽기 (`readonly`) | `"agent-extract-v1"` 엄격 JSON 스키마, 활성 온톨로지 타입·domain/range 규칙, AsciiDoc 검증 규칙 반환. |
+| `extract_spec` | `kb: str\|int?`, `worldview: str?` | 읽기 (`readonly`) | `"agent-extract-v1"` 엄격 JSON 스키마, `ontology.worldview`·세계관별 정본 프롬프트(`prompts`), TBox 필드(`tbox_version`, `classes`, `class_hierarchy`, `relation_axioms`)·domain/range 규칙, AsciiDoc 검증 규칙 반환 (`invalid_worldview`, `worldview_mismatch`; 빈 `kb=""`는 생략으로 취급). |
 | `extract_stage` | `url?`, `text?`, `filename?`, `content_base64?`, `title?`, `source_type?`, `full_content: bool = True`, `renditions?` (`concise`·`academic`: 대표 정리본 외에 더 만들 정리본. `extract_read`가 `rendition_prompts`를 주고 `extract_submit`의 `payload.renditions`가 그 본문을 담는다), `kb?` | `write` (`CT4` 개인 KB, `openWorldHint: true`) | 서버 LLM 없이 URL, 일반 텍스트 또는 `content_base64` 파일(PDF·DOCX·ODT·HTML·MD·TXT·RST·ADOC)을 `pending` 상태로 스테이징. 에이전트 클라이언트의 요청은 서버 API를 쓰지 않으므로 `mode` 매개변수가 없다(AED4-rev). |
 | `extract_queue` | `status: str? = "pending"`, `limit: int = 50`, `kb?` | `write` (`CT4` 개인 KB) | 개인 지식베이스의 스테이징 대기 목록 조회. |
 | `extract_claim` | `document_id: str`, `claim_token: str?`, `client_id: str?`, `lease_seconds: float\|int = 300.0`, `kb?` | `write` (`CT4` 개인 KB) | 300초 기본 임대로 대기 문서를 선점(`client_id` 미지정 시 OAuth 클라이언트 자동 추론)하거나 `claim_token` 전달 시 기존 임대를 연장. |
 | `extract_read` | `document_id: str`, `claim_token: str?`, `offset: int = 0`, `limit: int?`, `full_content: bool = True`, `line_offset: int?`, `line_limit: int?`, `kb?` | `write` (`CT4` 개인 KB, 격리 서브에이전트 전용) | 난수 nonce가 포함된 `<untrusted_source_document nonce="..." document_id="..." sha256="...">` 태그로 감싼 원문 조각(기본 `32000`자 또는 줄 슬라이스)과 `expected_content_hash` 반환. |
-| `extract_submit` | `document_id: str`, `claim_token: str`, `expected_content_hash: str`, `payload: dict`, `dry_run: bool = False`, `kb?` | `write` (`CT4` 개인 KB) | `ConfigDict(extra="forbid", strict=True)`, 요약·AsciiDoc·근거 span·온톨로지 4계층 검증 및 옵션 B 서버 임베딩 계산 후 원자적 커밋(`extraction_origin = "agent_client"`). |
+| `extract_submit` | `document_id: str`, `claim_token: str`, `expected_content_hash: str`, `payload: dict`, `dry_run: bool = False`, `kb?` | `write` (`CT4` 개인 KB) | `ConfigDict(extra="forbid", strict=True)`, `observation_metadata`·`valid_from`/`valid_to`, 요약·AsciiDoc·근거 span·TBox(`tbox_abstract_class`, `tbox_domain_violation`, `tbox_cycle_detected`, `relation_self_loop`, `invalid_temporal_interval`) 4계층 검증(대상 KB `effective_worldview` 적용: `fictional`이면 `based_on` 저장 및 `same_as` 금지), `propositions`/`proposition_evidence`·1홉 `RULE_SYMMETRY`·`RULE_CONTRADICTION` 태깅, 옵션 B 서버 임베딩 계산 후 원자적 커밋(`extraction_origin = "agent_client"`) 및 개인 KB `recompute_personal_worldview` 갱신. |
 
 ---
 
@@ -488,7 +506,7 @@ curl -s -X POST https://claire.example.com/mcp \
 
 | HTTP 상태 코드 | 주요 원인 | 조치 사항 |
 |---|---|---|
-| `401 Unauthorized` | 유효하지 않거나 만료된 토큰 (`WWW-Authenticate` 반환) | 토큰 재확인 또는 OAuth / 텔레그램 재발급 |
+| `401 Unauthorized` | 유효하지 않거나 만료된 토큰 (`WWW-Authenticate` 반환) | 토큰 재확인 또는 OAuth 2.1 재인증(`/oauth/authorize`·`/device`) 및 `/account/mcp` 부여 확인 |
 | `403 Forbidden` | 자격증명 채널 다중 제공(Bearer + Cookie 등), 쓰기 권한 부족 | 인증 채널을 하나로 통일하거나 스코프 권한 확인 |
 | `404 Not Found` | 존재하지 않는 리소스, 또는 **비인증/비공개 지식베이스 스텔스 모드** | 지식베이스 `is_public` 설정 및 자격증명 확인 |
 | `413 Request Entity Too Large` | 요청 본문 크기가 1MB를 초과함 | 전송 페이로드 크기 축소 |

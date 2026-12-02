@@ -90,11 +90,15 @@ def _sum_counts(items: list[dict[str, int]]) -> dict[str, int]:
     return out
 
 
+def _propositions_table_exists(conn: sqlite3.Connection) -> bool:
+    return conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='propositions' LIMIT 1").fetchone() is not None
+
+
 def kb_counts(conn: sqlite3.Connection, kb_ids: list[int], *, now: float | None = None, broken_by_kb: dict[int, dict[str, int]] | None = None) -> dict[str, Any]:
-    """The counts of the card "개요" for a set of knowledge bases (one knowledge base, or the summed row of the other accounts): entities, relations, broken references (``heal_graph`` with ``dry_run``), open cases by class, and the automatic corrections of the last 7 days. ``broken_by_kb``: the result of ``db.heal_graph_dry_run_many`` for these knowledge bases, when the caller read it once for all rows."""
+    """The counts of the card "개요" for a set of knowledge bases (one knowledge base, or the summed row of the other accounts): entities, relations, broken references (``heal_graph`` with ``dry_run``), open cases by class, contradictions, and the automatic corrections of the last 7 days. ``broken_by_kb``: the result of ``db.heal_graph_dry_run_many`` for these knowledge bases, when the caller read it once for all rows."""
     ts = time.time() if now is None else float(now)
     if not kb_ids:
-        return {"entities": 0, "relations": 0, "broken_references": 0, "open_cases": {c: 0 for c in store.CASE_CLASSES}, "auto_corrections_7d": 0}
+        return {"entities": 0, "relations": 0, "broken_references": 0, "open_cases": {c: 0 for c in store.CASE_CLASSES}, "auto_corrections_7d": 0, "contradictions": 0}
     marks = ",".join("?" for _ in kb_ids)
     entities = int(conn.execute(f"SELECT COUNT(*) FROM entities WHERE kb_id IN ({marks})", kb_ids).fetchone()[0])
     relations = int(conn.execute(f"SELECT COUNT(*) FROM relations WHERE kb_id IN ({marks})", kb_ids).fetchone()[0])
@@ -105,13 +109,60 @@ def kb_counts(conn: sqlite3.Connection, kb_ids: list[int], *, now: float | None 
         f"SELECT COUNT(*) FROM alias_correction_actions WHERE kb_id IN ({marks}) AND actor=? AND applied_at>=?",
         (*kb_ids, acs.AUTO_ACTOR, ts - AUTO_WINDOW_SECONDS),
     ).fetchone()[0])
+    contradictions = 0
+    if _propositions_table_exists(conn):
+        contradictions = int(conn.execute(
+            f"SELECT COUNT(DISTINCT contradiction_group_id) FROM propositions WHERE kb_id IN ({marks}) AND superseded_at IS NULL AND contradiction_group_id IS NOT NULL",
+            kb_ids,
+        ).fetchone()[0])
     return {
         "entities": entities,
         "relations": relations,
         "broken_references": broken_reference_total(broken),
         "open_cases": store.class_counts(conn, kb_ids=kb_ids, open_only=True),
         "auto_corrections_7d": autos,
+        "contradictions": contradictions,
     }
+
+
+def kb_contradictions(conn: sqlite3.Connection, kbs: list[KbRow], *, limit: int = 50) -> list[dict[str, Any]]:
+    """Active contradiction groups across accessible knowledge bases (never private personal KBs of other accounts)."""
+    if not kbs or not _propositions_table_exists(conn):
+        return []
+    out: list[dict[str, Any]] = []
+    for kb in kbs:
+        props = dbm.list_kb_propositions(conn, kb.id, only_contradictions=True)
+        if not props:
+            continue
+        ent_names = {str(r["id"]): str(r["name"]) for r in conn.execute("SELECT id, name FROM entities WHERE kb_id = ?", (kb.id,)).fetchall()}
+        by_group: dict[str, list[dict[str, Any]]] = {}
+        for p in props:
+            cg_id = p.get("contradiction_group_id")
+            if not cg_id:
+                continue
+            by_group.setdefault(str(cg_id), []).append(p)
+        for cg_id, group_props in sorted(by_group.items()):
+            out.append({
+                "kb": kb.number,
+                "kb_label": kb.label,
+                "group_id": cg_id,
+                "propositions": [
+                    {
+                        "id": str(p["id"]),
+                        "subject": ent_names.get(str(p["subject_entity_id"]), str(p["subject_entity_id"])),
+                        "predicate": str(p["predicate"]),
+                        "object": ent_names.get(str(p["object_entity_id"]), str(p["object_entity_id"])) if p.get("object_entity_id") else None,
+                        "literal_text": p.get("literal_text"),
+                        "origin": str(p["origin"]),
+                        "valid_from": p.get("valid_from"),
+                        "valid_to": p.get("valid_to"),
+                    }
+                    for p in group_props
+                ],
+            })
+            if len(out) >= limit:
+                return out
+    return out
 
 
 # --- settings ----------------------------------------------------------------

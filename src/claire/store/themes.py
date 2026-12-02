@@ -109,16 +109,15 @@ def add_theme_member(
     pinned: bool = False,
     now: float | None = None,
 ) -> None:
-    """Put a knowledge base in a theme. The knowledge type of the knowledge base must be the one of the theme (a personal knowledge base counts as ``real``, CT18)."""
+    """Put a knowledge base in a theme. The effective knowledge type of the knowledge base must match the theme."""
     if source not in MEMBER_SOURCES:
         raise ValueError(f"invalid member source: {source!r}")
     theme = get_theme(conn, theme_id)
     if theme is None:
         raise KeyError(f"theme {theme_id} not found")
-    row = conn.execute("SELECT is_personal, knowledge_type FROM knowledge_bases WHERE id=?", (int(kb_id),)).fetchone()
-    if row is None:
+    if conn.execute("SELECT 1 FROM knowledge_bases WHERE id=?", (int(kb_id),)).fetchone() is None:
         raise KeyError(f"knowledge base {kb_id} not found")
-    knowledge_type = "real" if int(row[0] or 0) == 1 else row[1]
+    knowledge_type = knowledge_type_for_themes(conn, kb_id)
     if knowledge_type != theme["knowledge_type"]:
         raise ValueError("knowledge_type_mismatch")
     ts = time.time() if now is None else now
@@ -204,6 +203,16 @@ def delete_free_members_of_kb(conn: sqlite3.Connection, kb_id: int) -> int:
     return conn.execute("DELETE FROM theme_knowledge_bases WHERE kb_id=? AND pinned=0 AND excluded=0", (int(kb_id),)).rowcount
 
 
+def delete_mismatched_worldview_members(conn: sqlite3.Connection, kb_id: int, knowledge_type: str) -> int:
+    """Delete memberships of ``kb_id`` (including pinned or excluded rows) whose theme has a different knowledge type."""
+    if knowledge_type not in KNOWLEDGE_TYPES:
+        raise ValueError(f"invalid knowledge type: {knowledge_type!r}")
+    return conn.execute(
+        "DELETE FROM theme_knowledge_bases WHERE kb_id=? AND theme_id IN (SELECT id FROM themes WHERE knowledge_type != ?)",
+        (int(kb_id), knowledge_type),
+    ).rowcount
+
+
 def set_admin_member(conn: sqlite3.Connection, *, theme_id: int, kb_id: int, pinned: bool, excluded: bool) -> None:
     """An adjustment of the admin (design Section 8.3): pin a knowledge base to a theme, or exclude it from the theme. The two flags off deletes the row; the next run decides again."""
     if pinned and excluded:
@@ -233,6 +242,13 @@ def save_signature(conn: sqlite3.Connection, *, kb_id: int, knowledge_type: str,
 
 def delete_signature(conn: sqlite3.Connection, kb_id: int) -> None:
     conn.execute("DELETE FROM kb_signatures WHERE kb_id=?", (int(kb_id),))
+
+
+def delete_mismatched_worldview_signatures(conn: sqlite3.Connection, kb_id: int, knowledge_type: str) -> int:
+    """Delete stored signatures of ``kb_id`` whose knowledge type does not match ``knowledge_type``."""
+    if knowledge_type not in KNOWLEDGE_TYPES:
+        raise ValueError(f"invalid knowledge type: {knowledge_type!r}")
+    return conn.execute("DELETE FROM kb_signatures WHERE kb_id=? AND knowledge_type != ?", (int(kb_id), knowledge_type)).rowcount
 
 
 def load_signatures(conn: sqlite3.Connection) -> list[dict[str, Any]]:
@@ -301,12 +317,61 @@ def fiction_like_documents(conn: sqlite3.Connection, kb_id: int) -> set[str]:
     return {str(r[0]) for r in conn.execute("SELECT document_id FROM kb_document_matches WHERE kb_id=? AND knowledge_type='fictional' AND theme_id IS NOT NULL", (int(kb_id),))}
 
 
-def knowledge_type_for_themes(conn: sqlite3.Connection, kb_id: int) -> str | None:
-    """The knowledge type of a knowledge base for the themes: a personal knowledge base counts as ``real`` (CT18). None: no such knowledge base."""
-    row = conn.execute("SELECT is_personal, knowledge_type FROM knowledge_bases WHERE id=?", (int(kb_id),)).fetchone()
+def _table_exists(conn: sqlite3.Connection, table: str) -> bool:
+    return conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)).fetchone() is not None
+
+
+def _document_match_threshold(conn: sqlite3.Connection) -> float:
+    if not _table_exists(conn, "server_settings"):
+        return 0.5
+    row = conn.execute("SELECT value FROM server_settings WHERE key='document_match_threshold'").fetchone()
     if row is None:
-        return None
-    return "real" if int(row[0] or 0) == 1 else row[1]
+        return 0.5
+    try:
+        value = float(row[0])
+    except (TypeError, ValueError):
+        raise RuntimeError(f"server_settings.document_match_threshold is not a number: {row[0]!r}") from None
+    if not 0.0 <= value <= 1.0:
+        raise RuntimeError(f"server_settings.document_match_threshold is out of range: {value!r}")
+    return value
+
+
+def knowledge_type_for_themes(conn: sqlite3.Connection, kb_id: int) -> str | None:
+    """The effective knowledge type of a knowledge base for themes (DESIGN-WORLDVIEW-ISOLATION-20261201 Section 2.2). None: no such knowledge base."""
+    kb_cols = {str(r[1]) for r in conn.execute("PRAGMA table_info(knowledge_bases)").fetchall()}
+    if "effective_knowledge_type" in kb_cols:
+        row = conn.execute("SELECT is_personal, knowledge_type, effective_knowledge_type FROM knowledge_bases WHERE id=?", (int(kb_id),)).fetchone()
+        if row is None:
+            return None
+        is_personal, knowledge_type, effective = int(row[0] or 0), row[1], row[2]
+        if effective in KNOWLEDGE_TYPES:
+            return str(effective)
+    else:
+        row = conn.execute("SELECT is_personal, knowledge_type FROM knowledge_bases WHERE id=?", (int(kb_id),)).fetchone()
+        if row is None:
+            return None
+        is_personal, knowledge_type = int(row[0] or 0), row[1]
+
+    if is_personal == 1:
+        tombstone_clause = " AND NOT EXISTS (SELECT 1 FROM purged_tombstones pt WHERE pt.id = d.id AND pt.kb_id = d.kb_id)" if _table_exists(conn, "purged_tombstones") else ""
+        if _table_exists(conn, "documents"):
+            doc_cols = {str(r[1]) for r in conn.execute("PRAGMA table_info(documents)").fetchall()}
+            if "worldview_hint" in doc_cols:
+                if conn.execute(
+                    f"SELECT 1 FROM documents d WHERE d.kb_id=? AND COALESCE(d.hidden, 0)=0 AND d.worldview_hint IN ('fictional', 'mixed'){tombstone_clause} LIMIT 1",
+                    (int(kb_id),),
+                ).fetchone() is not None:
+                    return "fictional"
+        if _table_exists(conn, "kb_document_matches") and _table_exists(conn, "documents"):
+            threshold = _document_match_threshold(conn)
+            if conn.execute(
+                f"SELECT 1 FROM kb_document_matches m JOIN documents d ON d.id = m.document_id AND d.kb_id = m.kb_id "
+                f"WHERE m.kb_id=? AND COALESCE(d.hidden, 0)=0 AND m.theme_id IS NOT NULL AND m.knowledge_type='fictional' AND (m.score IS NULL OR m.score >= ?){tombstone_clause} LIMIT 1",
+                (int(kb_id), threshold),
+            ).fetchone() is not None:
+                return "fictional"
+        return "real"
+    return str(knowledge_type) if knowledge_type in KNOWLEDGE_TYPES else None
 
 
 def merge_themes(conn: sqlite3.Connection, *, source_id: int, target_id: int, now: float | None = None) -> None:

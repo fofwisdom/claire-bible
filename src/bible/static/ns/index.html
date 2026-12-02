@@ -9,7 +9,7 @@
 <body>
 <h1>Claire Bible vocabulary</h1>
 <p>Claire Bible servers use these terms when they exchange shared knowledge with ActivityPub. The terms are for Claire Bible only.</p>
-<p>Namespace: <code>https://w3id.org/claire-bible/ns#</code> (prefix <code>claire</code>). JSON-LD context: <a href="https://w3id.org/claire-bible/ns/v1"><code>https://w3id.org/claire-bible/ns/v1</code></a>. The context of version 1 does not change. A new term goes to a new version: version 2 (<a href="https://w3id.org/claire-bible/ns/v2"><code>https://w3id.org/claire-bible/ns/v2</code></a>) has the terms of version 1 and the terms of renditions and +1.</p>
+<p>Namespace: <code>https://w3id.org/claire-bible/ns#</code> (prefix <code>claire</code>). JSON-LD context: <a href="https://w3id.org/claire-bible/ns/v1"><code>https://w3id.org/claire-bible/ns/v1</code></a>. The context of version 1 does not change. A new term goes to a new version: version 2 (<a href="https://w3id.org/claire-bible/ns/v2"><code>https://w3id.org/claire-bible/ns/v2</code></a>) adds renditions and +1, and version 3 (<a href="https://w3id.org/claire-bible/ns/v3"><code>https://w3id.org/claire-bible/ns/v3</code></a>) adds <code>claire:basedOn</code> and relation temporal and fact terms.</p>
 <p>A document uses this context together with the ActivityStreams context <code>https://www.w3.org/ns/activitystreams</code>. The terms <code>Grant</code>, <code>Revoke</code>, and <code>capability</code> have the identifiers of the ForgeFed vocabulary (<code>https://forgefed.org/ns#</code>). Claire Bible claims no conformance to ForgeFed.</p>
 <h2>Types</h2>
 <table>
@@ -54,6 +54,10 @@
 <tr id="plusOnes"><td><code>claire:plusOnes</code></td><td><code>https://w3id.org/claire-bible/ns#plusOnes</code></td><td>v2</td><td>The collection of the +1 marks of a rendition, with &quot;totalItems&quot;, claire:servers, and claire:score.</td></tr>
 <tr id="servers"><td><code>claire:servers</code></td><td><code>https://w3id.org/claire-bible/ns#servers</code></td><td>v2</td><td>The number of servers of the accounts that gave a +1 to a rendition.</td></tr>
 <tr id="score"><td><code>claire:score</code></td><td><code>https://w3id.org/claire-bible/ns#score</code></td><td>v2</td><td>The +1 count of a rendition with the limit for one server.</td></tr>
+<tr id="basedOn"><td><code>claire:basedOn</code></td><td><code>https://w3id.org/claire-bible/ns#basedOn</code></td><td>v3</td><td>Reference authority identifiers (such as Wikidata, ISBN, or ORCID) for a fictional entity modeled on a real-world subject, without identity merge.</td></tr>
+<tr id="validFrom"><td><code>claire:validFrom</code></td><td><code>https://w3id.org/claire-bible/ns#validFrom</code></td><td>v3</td><td>Optional ISO 8601 timestamp with time zone stating when a relation becomes valid.</td></tr>
+<tr id="validTo"><td><code>claire:validTo</code></td><td><code>https://w3id.org/claire-bible/ns#validTo</code></td><td>v3</td><td>Optional ISO 8601 timestamp with time zone stating when a relation ceases to be valid.</td></tr>
+<tr id="fact"><td><code>claire:fact</code></td><td><code>https://w3id.org/claire-bible/ns#fact</code></td><td>v3</td><td>Optional proposition text grounding a relation in its source evidence.</td></tr>
 </table>
 <h2>Values</h2>
 <table>

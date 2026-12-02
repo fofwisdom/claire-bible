@@ -4768,12 +4768,13 @@ def cmd_search(args) -> int:
     s, theme = get_effective_settings(args)
     if theme:
         print(f"[{theme.icon} Theme to search: #{theme.id} - {theme.label}]")
+    kb_id = theme.id if theme else getattr(s, "kb_id", 0)
     conn = dbm.connect(s.db_file)
     dbm.init_db(conn)
     provider = get_provider(s)
-    vstore = make_vector_store(conn, "brute")
+    vstore = make_vector_store(conn, "brute", kb_id=kb_id)
     result = search(conn, vstore, provider, args.query,
-                    limit=args.limit, summarize=not args.no_summary)
+                    limit=args.limit, summarize=not args.no_summary, kb_id=kb_id)
     if result.answer:
         print(result.answer)
         print()
@@ -5481,7 +5482,15 @@ def cmd_link_relations(args) -> int:
         )
 
         try:
-            judgement = provider.judge_relationship(rc)
+            from .collaboration import worldview as worldview_mod
+            from .extract.provider import _accepts_kwarg
+
+            if _accepts_kwarg(provider.judge_relationship, "worldview"):
+                kb_wv = worldview_mod.effective_worldview(conn, int(svc.kb_id))
+                judge_fn: Any = provider.judge_relationship
+                judgement = judge_fn(rc, worldview=kb_wv)
+            else:
+                judgement = provider.judge_relationship(rc)
         except Exception as e:
             print(f"  [{i}/{len(candidates)}] {ent_a.name} ↔ {ent_b.name} judge error: {e}")
             continue
@@ -5690,6 +5699,18 @@ def cmd_providers(args) -> int:
     return 0
 
 
+def _resolve_graph_bundle_kb(tm: Any, theme_ref: Any) -> Any:
+    """Resolve a KB by public number (``>= 2^56``), internal ID, or label for bundle CLI commands."""
+    from .store.knowledge_base import KnowledgeBaseNotFound
+
+    if theme_ref is not None and str(theme_ref).strip() != "":
+        try:
+            return tm.get_kb_by_reference(theme_ref)
+        except KnowledgeBaseNotFound:
+            pass
+    return tm.get_kb(theme_ref, label_match="partial")
+
+
 def cmd_export_graph(args: Any) -> int:
     """Export knowledge graph topology to a compressed bundle."""
     from .ops.graph_bundle import create_graph_bundle
@@ -5697,11 +5718,21 @@ def cmd_export_graph(args: Any) -> int:
     s = get_settings()
     theme_ref = getattr(args, "theme", 0)
     output_path = getattr(args, "output", None)
+    kb_id: int | str = theme_ref
+
+    try:
+        from .store.knowledge_base import get_kb_manager
+
+        tm = get_kb_manager(s)
+        kb_id = _resolve_graph_bundle_kb(tm, theme_ref).id
+    except Exception as exc:
+        print(f"Error: failed to export graph bundle: {exc}", file=sys.stderr)
+        return 1
 
     try:
         info = create_graph_bundle(
             settings=s,
-            kb_id=theme_ref,
+            kb_id=kb_id,
             request_context={"channel": "cli"},
             output_path=output_path,
         )
@@ -5744,21 +5775,41 @@ def cmd_import_graph(args: Any) -> int:
 
     s = get_settings()
     bundle_path = getattr(args, "bundle_path", "")
-    theme_ref = getattr(args, "theme", 0)
+    theme_ref = getattr(args, "theme", None)
     target_db = getattr(args, "target_db", None)
+    target_kb_id: int | None = None
+    has_theme_ref = theme_ref is not None and str(theme_ref).strip() != ""
 
     if not target_db:
         target_db = s.db_file
-        try:
-            from .store.knowledge_base import get_kb_manager
+        if has_theme_ref:
+            try:
+                from .store.knowledge_base import get_kb_manager
 
-            tm = get_kb_manager(s)
-            tm.get_kb(theme_ref, label_match="partial")
-        except Exception as exc:
-            raise ValueError(f"Theme '{theme_ref}' is not found: {exc}") from exc
+                tm = get_kb_manager(s)
+                target_kb_id = _resolve_graph_bundle_kb(tm, theme_ref).id
+            except Exception as exc:
+                print(f"Error: failed to import graph bundle: {exc}", file=sys.stderr)
+                return 1
+    elif has_theme_ref:
+        ref_str = str(theme_ref).strip()
+        if ref_str.isdigit() and int(ref_str) < (1 << 56):
+            target_kb_id = int(ref_str)
+        elif Path(target_db).exists():
+            try:
+                from .store.knowledge_base import get_kb_manager
+
+                s_target = s.model_copy(update={"db_path": str(target_db)}) if hasattr(s, "model_copy") else s
+                target_kb_id = _resolve_graph_bundle_kb(get_kb_manager(s_target), theme_ref).id
+            except Exception as exc:
+                print(f"Error: failed to import graph bundle: {exc}", file=sys.stderr)
+                return 1
+        else:
+            print(f"Error: failed to import graph bundle: unknown theme reference {theme_ref!r}", file=sys.stderr)
+            return 1
 
     try:
-        result = import_graph_bundle(target_db_path=target_db, bundle_path=bundle_path)
+        result = import_graph_bundle(target_db_path=target_db, bundle_path=bundle_path, target_kb_id=target_kb_id)
     except Exception as exc:
         print(f"Error: failed to import graph bundle: {exc}", file=sys.stderr)
         return 1
@@ -5779,6 +5830,72 @@ def cmd_import_graph(args: Any) -> int:
     print("=" * 60)
     return 0
 
+
+
+def cmd_tbox_reconcile(args: Any) -> int:
+    """Run deterministic TBox symmetry, bounded transitivity, and contradiction reconciliation (default: dry-run)."""
+    from .store.inference import ReconcileSummary, reconcile_all_kbs, reconcile_kb
+    from .store.knowledge_base import KnowledgeBaseManager, KnowledgeBaseNotFound
+
+    apply = bool(getattr(args, "apply", False)) and not bool(getattr(args, "dry_run", False))
+    max_hops = int(getattr(args, "max_hops", 2))
+    if not (2 <= max_hops <= 3):
+        raise ValueError(f"--max-hops must be 2 or 3, got {max_hops}")
+
+    s = get_settings()
+    db_existed = s.db_file.is_file()
+    if not apply:
+        if not db_existed:
+            raise RuntimeError(f"Database not found: {s.db_file} (run 'claire migrate' or pass --apply first)")
+        conn = dbm.connect_existing(s.db_file, readonly=True)
+    else:
+        conn = dbm.connect(s.db_file)
+    try:
+        needs_init = apply and not (db_existed and dbm.stored_schema_version(conn) == dbm.SCHEMA_VERSION and dbm.stored_schema_lineage(conn) == dbm.SCHEMA_LINEAGE)
+        if apply:
+            if needs_init:
+                dbm.init_db(conn)
+        else:
+            dbm.require_current_schema(conn)
+        kb_ref = getattr(args, "kb", None)
+        if kb_ref is not None and str(kb_ref).strip() != "":
+            ref_str = str(kb_ref).strip()
+            tm = KnowledgeBaseManager(s, writable=needs_init)
+            try:
+                if ref_str.casefold() == "personal":
+                    target_kb = tm.personal_kb_for(dbm.ADMIN_ACCOUNT_ID)
+                else:
+                    try:
+                        target_kb = tm.get_kb_by_reference(ref_str)
+                    except KnowledgeBaseNotFound:
+                        target_kb = tm.get_kb(ref_str, label_match="exact")
+            except (KnowledgeBaseNotFound, KeyError) as exc:
+                raise ValueError(f"Knowledge base not found: {ref_str}") from exc
+            rep = reconcile_kb(conn, kb_id=target_kb.id, dry_run=not apply, max_hops=max_hops)
+            summary = ReconcileSummary(
+                dry_run=not apply,
+                applied=apply,
+                max_hops=max_hops,
+                kbs_scanned=1,
+                backfilled_propositions=rep.backfilled_propositions,
+                symmetry_added=rep.symmetry_added,
+                transitive_added=rep.transitive_added,
+                contradictions_found=rep.contradictions_found,
+                propositions_tagged=rep.propositions_tagged,
+                conflicts_cleared=rep.conflicts_cleared,
+                per_kb=[rep.to_dict()],
+            )
+        else:
+            summary = reconcile_all_kbs(conn, dry_run=not apply, max_hops=max_hops)
+    finally:
+        conn.close()
+
+    if getattr(args, "json", False):
+        print(json.dumps(summary.to_dict(), ensure_ascii=False))
+    else:
+        mode = "[applied]" if apply else "[dry-run; use --apply to materialize]"
+        print(f"{mode} TBox reconcile: kbs={summary.kbs_scanned} · backfilled={summary.backfilled_propositions} · symmetry={summary.symmetry_added} · transitive={summary.transitive_added} · contradictions={summary.contradictions_found} · tagged={summary.propositions_tagged} · cleared={summary.conflicts_cleared}")
+    return 0
 
 
 def _presentation_kb_query(s: Any) -> str:
@@ -6981,8 +7098,8 @@ def build_parser() -> argparse.ArgumentParser:
     pimp.add_argument(
         "-t",
         "--theme",
-        default=0,
-        help="target theme ID or sequence number (default: 0)",
+        default=None,
+        help="target theme ID, public KB number, or label (optional)",
     )
     pimp.add_argument(
         "--target-db",
@@ -7008,6 +7125,19 @@ def build_parser() -> argparse.ArgumentParser:
     prp.add_argument("--keep-sessions", action="store_true", help="do not revoke active auth_sessions or oauth_tokens")
     prp.add_argument("--json", action="store_true", help="output reset summary in JSON format")
     prp.set_defaults(func=cmd_reset_password)
+
+    ptbox = sub.add_parser(
+        "tbox-reconcile",
+        help="run deterministic TBox symmetry, bounded transitivity, and contradiction reconciliation (default: dry-run)",
+        description="Run deterministic zero-LLM TBox symmetry completion, bounded transitivity closure, and contradiction tagging (default: dry-run; pass --apply to materialize).",
+    )
+    ptbox.add_argument("--kb", default=None, help="target KB ('personal', external KB number, internal ID, or exact label; omit to scan all KBs)")
+    ptbox.add_argument("--apply", action="store_true", help="materialize inferences and contradiction tags (default: dry-run)")
+    ptbox.add_argument("--dry-run", action="store_true", help="simulate reconciliation without modifying database (default)")
+    ptbox.add_argument("--max-hops", type=int, default=2, help="maximum hop bound for RULE_TRANSITIVE (default: 2, max: 3)")
+    ptbox.add_argument("--yes", "-y", action="store_true", help="non-interactive confirmation flag (does not apply without --apply)")
+    ptbox.add_argument("--json", action="store_true", help="output AgentOutput JSON summary")
+    ptbox.set_defaults(func=cmd_tbox_reconcile)
 
     return p
 

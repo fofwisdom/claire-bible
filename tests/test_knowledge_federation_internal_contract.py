@@ -151,3 +151,5 @@ def test_the_sidecar_has_a_copy_of_the_context_document() -> None:
     assert SIDECAR_CONTEXT.read_text(encoding="utf-8") == vocabulary.context_json()
     # Version 2 (DOCUMENT_RENDITIONS_AND_PUBLICATION_DESIGN.md Section 5.5): the sidecar has its copy for the rendition objects.
     assert SIDECAR_CONTEXT.with_name("claire_context_v2.json").read_text(encoding="utf-8") == vocabulary.context_json_v2()
+    # Version 3 (WORLDVIEW_ISOLATION_AND_CONTAMINATION_CONTROL_DESIGN.md Section 4.3): the sidecar has its copy for basedOn and temporal/fact terms.
+    assert SIDECAR_CONTEXT.with_name("claire_context_v3.json").read_text(encoding="utf-8") == vocabulary.context_json_v3()

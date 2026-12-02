@@ -1860,7 +1860,7 @@
           }
         });
       } else if (act === "change_type") {
-        dlgs.openKnowledgeTypeDialog({ kbNumber: kbNum, kbLabel: kb.label, current: kb.knowledge_type, onChanged: function () { load(); } });
+        dlgs.openKnowledgeTypeDialog({ kbNumber: kbNum, kbLabel: kb.label, current: kb.effective_knowledge_type || kb.knowledge_type, isAdmin: true, onChanged: function () { load(); } });
       } else if (act === "retry_merge") {
         // POST /kb/{number}/contributions/{contribution}/retry for each failed contribution.
         Promise.all(failures(kb).map(function (c) {

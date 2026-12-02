@@ -866,6 +866,7 @@ def test_app_help_is_forwarded_to_claire(tmp_path, app_args):
         ("dedup-merge", "--apply"),
         ("dedup-merge", "--a"),
         ("recanonicalize", "--apply"),
+        ("tbox-reconcile", "--apply"),
     ),
 )
 def test_app_rejects_managed_or_unsafe_commands_by_default(
@@ -890,6 +891,7 @@ def test_app_rejects_managed_or_unsafe_commands_by_default(
         ("reextract", "--limit", "2"),
         ("dedup-merge", "--apply"),
         ("recanonicalize", "--apply"),
+        ("tbox-reconcile", "--apply"),
     ),
 )
 def test_app_advanced_override_runs_managed_or_unsafe_commands(
@@ -1004,6 +1006,15 @@ def test_app_allows_recanonicalize_dry_run_without_advanced_override(tmp_path):
         ) == 0
 
     assert run.call_args.args[0][-2:] == ["recanonicalize", "--dry-run"]
+
+
+def test_app_allows_tbox_reconcile_dry_run_without_advanced_override(tmp_path):
+    _write_layout(tmp_path, dev=False)
+
+    with patch.object(cb.subprocess, "run", side_effect=_fake_success) as run:
+        assert cb.main(["app", "tbox-reconcile", "--kb", "personal", "--json"], root=tmp_path) == 0
+
+    assert run.call_args.args[0][-4:] == ["tbox-reconcile", "--kb", "personal", "--json"]
 
 
 def test_install_orders_build_legacy_stop_migrate_up_and_health(tmp_path):

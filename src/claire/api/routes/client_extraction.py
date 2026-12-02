@@ -12,10 +12,14 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse
 from starlette.routing import Route
 
+from ...accounts import kb_access
+from ...collaboration import worldview as worldview_mod
+from ...core import ids
 from ...core.config import Settings
 from ...ingest.service import IngestService
-from ...store import db as dbm
-from ...store.knowledge_base import KnowledgeBaseInfo, KnowledgeBaseManager
+from ...store import db as dbm, kb_collab
+from ...store.knowledge_base import KnowledgeBaseInfo, KnowledgeBaseManager, KnowledgeBaseNotFound
+from ..namespace import request_namespace
 from ..principal import request_principal
 from . import read_json_object
 
@@ -286,8 +290,101 @@ def build_client_extraction_routes(
     async def client_extraction_spec_route(request: Request) -> JSONResponse:
         from ...ingest import client_extraction as ce
 
-        del request
-        return JSONResponse(ce.get_extraction_spec(), status_code=200)
+        has_kb = "kb" in request.query_params
+        has_wv = "worldview" in request.query_params
+        wv_param = request.query_params.get("worldview")
+        kb_param = request.query_params.get("kb")
+        if has_wv and wv_param not in worldview_mod.WORLDVIEWS:
+            try:
+                ce.get_extraction_spec(kb_worldview=cast(Any, wv_param))
+            except ce.ClientExtractionError as exc:
+                return JSONResponse(exc.to_response_dict(), status_code=exc.status_code)
+
+        if has_kb:
+            raw = (kb_param or "").strip()
+            principal = request_principal(request)
+            if raw.lower() == "personal":
+                if principal.account_id is None or principal.is_anonymous:
+                    return JSONResponse({"ok": False, "error": "kb_not_found", "message": "Knowledge base not found."}, status_code=404)
+                try:
+                    target_kb = theme_mgr.personal_kb_for(int(principal.account_id))
+                except KnowledgeBaseNotFound:
+                    return JSONResponse({"ok": False, "error": "kb_not_found", "message": "Knowledge base not found."}, status_code=404)
+            else:
+                if not raw or not raw.isascii() or not raw.isdigit() or raw[0] == "0":
+                    return JSONResponse({"ok": False, "error": "invalid_kb", "message": "kb must be 'personal' or an external knowledge base number."}, status_code=400)
+                try:
+                    num = ids.parse_public_id(raw)
+                except ValueError:
+                    return JSONResponse({"ok": False, "error": "invalid_kb", "message": "kb must be 'personal' or an external knowledge base number."}, status_code=400)
+                if num < ids.MIN_CURRENT_NUMBER:
+                    return JSONResponse({"ok": False, "error": "invalid_kb", "message": "Internal integer kb_id is not accepted; use 'personal' or an external knowledge base number."}, status_code=400)
+                try:
+                    target_kb = theme_mgr.get_kb_by_number(num)
+                except KnowledgeBaseNotFound:
+                    return JSONResponse({"ok": False, "error": "kb_not_found", "message": "Knowledge base not found."}, status_code=404)
+
+            def _check_access_and_wv() -> tuple[str, worldview_mod.Worldview]:
+                db_file = get_settings_fn().db_file
+                membership: tuple[str, str] | None = None
+                kb_wv: worldview_mod.Worldview | None = None
+                if db_file.is_file():
+                    conn = dbm.connect_existing(db_file, readonly=True)
+                    try:
+                        if target_kb.is_shared and principal.account_id is not None:
+                            row = kb_collab.get_membership(conn, target_kb.id, int(principal.account_id))
+                            if row is not None:
+                                membership = (str(row["role"]), str(row["state"]))
+                        try:
+                            kb_wv = worldview_mod.effective_worldview(conn, target_kb.id)
+                        except (KeyError, ValueError):
+                            kb_wv = None
+                    finally:
+                        conn.close()
+                scope = principal.scope if principal.scope in ("owner", "write", "readonly") else None
+                actor = kb_access.Actor(
+                    account_id=principal.account_id if scope is not None else None,
+                    scope=scope,
+                    is_admin=principal.server_role == "admin",
+                    membership=membership,
+                )
+                try:
+                    single_mode = request_namespace(request).mode == "single"
+                except Exception:
+                    single_mode = True
+                capability = kb_access.personal_capability("read") if target_kb.is_personal else "read"
+                decision = kb_access.decide(
+                    is_personal=target_kb.is_personal,
+                    owner_account_id=target_kb.account_id,
+                    is_public=target_kb.is_public,
+                    capability=capability,
+                    actor=actor,
+                    single_mode=single_mode,
+                    archived=target_kb.is_shared and target_kb.state == "archived",
+                )
+                if kb_wv is None:
+                    if target_kb.effective_knowledge_type == "fictional" or (target_kb.effective_knowledge_type is None and target_kb.knowledge_type == "fictional"):
+                        kb_wv = "fictional"
+                    else:
+                        kb_wv = "real"
+                return decision, kb_wv
+
+            decision, kb_wv = await asyncio.to_thread(_check_access_and_wv)
+            if decision == "not_found":
+                return JSONResponse({"ok": False, "error": "kb_not_found", "message": "Knowledge base not found."}, status_code=404)
+            if decision == "forbidden":
+                return JSONResponse({"ok": False, "error": "kb_capability_required", "message": "Insufficient knowledge base permissions."}, status_code=403)
+            if has_wv and wv_param != kb_wv:
+                return JSONResponse({"ok": False, "error": "worldview_mismatch", "message": f"Requested worldview {wv_param!r} does not match knowledge base worldview {kb_wv!r}."}, status_code=400)
+            target_worldview: worldview_mod.Worldview = kb_wv
+        else:
+            target_worldview = wv_param if (has_wv and wv_param in worldview_mod.WORLDVIEWS) else "real"  # type: ignore[assignment]
+
+        try:
+            spec = ce.get_extraction_spec(kb_worldview=target_worldview)
+        except ce.ClientExtractionError as exc:
+            return JSONResponse(exc.to_response_dict(), status_code=exc.status_code)
+        return JSONResponse(spec, status_code=200)
 
     async def client_extraction_get_source_route(request: Request) -> JSONResponse:
         from ...ingest import client_extraction as ce

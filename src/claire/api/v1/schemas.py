@@ -84,6 +84,7 @@ class KnowledgeBaseSummary(SealedModel):
     is_shared: bool
     is_public: bool
     knowledge_type: Literal["real", "fictional"] | None = None
+    effective_knowledge_type: Literal["real", "fictional"]
     join_policy: str
     state: str
     presentation_enabled: bool
@@ -141,6 +142,8 @@ class UpdateKnowledgeBaseRequest(InputModel):
     knowledge_type: Literal["real", "fictional"] | None = None
     state: str | None = None
     seed_entities: list[str] | None = None
+    reason: str | None = None
+    worldview_override: bool = False
 
 
 class KnowledgeBaseDetailResponse(SealedModel):
@@ -427,6 +430,8 @@ class SearchRequest(InputModel):
     limit: int = Field(default=8, ge=1, le=50)
     mode: Literal["hybrid", "semantic", "fts"] | None = None
     summarize: bool = True
+    as_of: str | None = None
+    include_inferred: bool = True
 
 
 class SearchHitItem(SealedModel):
@@ -469,6 +474,12 @@ class GraphRelationItem(SealedModel):
     target_id: str
     type: str
     provisional: bool
+    origin: str | None = None
+    rule_id: str | None = None
+    inferred: bool = False
+    valid_from: str | None = None
+    valid_to: str | None = None
+    contradiction_group_id: str | None = None
 
 
 class GraphStats(SealedModel):
@@ -488,6 +499,31 @@ class GraphResponse(SealedModel):
     stats: GraphStats
 
 
+class PropositionEvidenceItem(SealedModel):
+    """Source span evidence attached to a proposition."""
+
+    document_id: str | None = None
+    quote: str | None = None
+    span_start: int | None = None
+    span_end: int | None = None
+
+
+class PropositionItem(SealedModel):
+    """Canonical assertion or inferred proposition for an entity."""
+
+    id: str
+    predicate: str
+    object_entity_id: str | None = None
+    literal_text: str | None = None
+    origin: str
+    rule_id: str | None = None
+    confidence: float
+    valid_from: str | None = None
+    valid_to: str | None = None
+    evidence: list[PropositionEvidenceItem] = Field(default_factory=list)
+    contradiction_group_id: str | None = None
+
+
 class EntityRelationSummary(SealedModel):
     """Adjacent entity and relation descriptor for `GET /api/v1/kbs/{kb}/entities/{entity_id}`."""
 
@@ -497,6 +533,9 @@ class EntityRelationSummary(SealedModel):
     relation: str
     direction: Literal["in", "out"]
     provisional: bool
+    inferred: bool = False
+    valid_from: str | None = None
+    valid_to: str | None = None
 
 
 class EntitySourceDocument(SealedModel):
@@ -528,6 +567,7 @@ class EntityDetailResponse(SealedModel):
     permalink: str | None = None
     link_access: bool | None = None
     relations: list[EntityRelationSummary]
+    propositions: list[PropositionItem] = Field(default_factory=list)
     documents: list[EntitySourceDocument]
 
 
@@ -572,6 +612,10 @@ class GraphPathRelationItem(SealedModel):
 
     type: str
     direction: Literal["in", "out"]
+    inferred: bool = False
+    rule_id: str | None = None
+    valid_from: str | None = None
+    valid_to: str | None = None
 
 
 class GraphPathResponse(SealedModel):

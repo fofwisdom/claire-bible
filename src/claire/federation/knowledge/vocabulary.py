@@ -22,6 +22,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from ...ontology.base import normalize_name
+from ...store.temporal import TemporalValidationError, normalize_utc_instant
 
 __all__ = [
     "ACCEPTS_AUTOMATIC",
@@ -30,13 +31,17 @@ __all__ = [
     "AUTOMATIC_NOT_ACCEPTED",
     "AS2_CONTEXT",
     "AS2_TERMS",
+    "BASED_ON",
     "CLAIRE_CONTEXT",
     "CLAIRE_CONTEXT_V2",
+    "CLAIRE_CONTEXT_V3",
     "CLAIRE_NS",
     "CONTEXT_V2_LOCAL_PATH",
+    "CONTEXT_V3_LOCAL_PATH",
     "CONTEXT_LOCAL_PATH",
     "CONTEXT_MEDIA_TYPE",
     "ERROR_CODES",
+    "FACT",
     "FORGEFED_NS",
     "KNOWLEDGE_TYPES",
     "LIMIT_REACHED",
@@ -49,9 +54,13 @@ __all__ = [
     "ROLE_COLLABORATOR",
     "TERMS",
     "TERMS_V2",
+    "TERMS_V3",
+    "VALID_FROM",
+    "VALID_TO",
     "VOCABULARY_LOCAL_PATH",
     "WIRE_CONTEXT",
     "WIRE_CONTEXT_V2",
+    "WIRE_CONTEXT_V3",
     "ContractError",
     "build_accept_follow",
     "build_accept_offer",
@@ -74,8 +83,11 @@ __all__ = [
     "build_update_knowledge_base",
     "context_document",
     "context_document_v2",
+    "context_document_v3",
     "context_json",
     "context_json_v2",
+    "context_json_v3",
+    "context_v3_document",
     "is_content_hash",
     "is_iri",
     "iso_time",
@@ -83,6 +95,7 @@ __all__ = [
     "validate_activity",
     "validate_object",
     "vocabulary_page",
+    "wire_context_for",
     "with_context",
 ]
 
@@ -96,10 +109,14 @@ WIRE_CONTEXT = (AS2_CONTEXT, CLAIRE_CONTEXT)
 # Version 2 (DOCUMENT_RENDITIONS_AND_PUBLICATION_DESIGN.md Section 5.5): the terms of version 1 and the terms of renditions and +1. The document of version 1 does not change.
 CLAIRE_CONTEXT_V2 = "https://w3id.org/claire-bible/ns/v2"
 WIRE_CONTEXT_V2 = (AS2_CONTEXT, CLAIRE_CONTEXT_V2)
+# Version 3 (WORLDVIEW_ISOLATION_AND_CONTAMINATION_CONTROL_DESIGN.md Section 4.3, DECLARATIVE_TBOX_AND_RULE_INFERENCE_DESIGN.md): adds claire:basedOn and relation temporal/fact terms. Versions 1 and 2 remain immutable.
+CLAIRE_CONTEXT_V3 = "https://w3id.org/claire-bible/ns/v3"
+WIRE_CONTEXT_V3 = (AS2_CONTEXT, CLAIRE_CONTEXT_V3)
 
 # Each Claire server serves the documents at these local paths (Section 9.1 rules 1 and 3).
 CONTEXT_LOCAL_PATH = "/ns/v1"
 CONTEXT_V2_LOCAL_PATH = "/ns/v2"
+CONTEXT_V3_LOCAL_PATH = "/ns/v3"
 VOCABULARY_LOCAL_PATH = "/ns"
 CONTEXT_MEDIA_TYPE = "application/ld+json"
 
@@ -216,6 +233,20 @@ TERMS_V2: tuple[dict[str, Any], ...] = (
     {"term": SCORE, "kind": "property", "definition": {"@id": SCORE, "@type": _XSD_COUNT}, "text": "The +1 count of a rendition with the limit for one server."},
 )
 
+# Version 3: worldview authority separation (basedOn) and proposition temporal/fact terms.
+BASED_ON = "claire:basedOn"
+VALID_FROM = "claire:validFrom"
+VALID_TO = "claire:validTo"
+FACT = "claire:fact"
+_V3_RELATION_KEYS = ("validFrom", "validTo", "fact")
+
+TERMS_V3: tuple[dict[str, Any], ...] = (
+    {"term": BASED_ON, "kind": "property", "definition": {"@id": BASED_ON}, "text": "Reference authority identifiers (such as Wikidata, ISBN, or ORCID) for a fictional entity modeled on a real-world subject, without identity merge."},
+    {"term": VALID_FROM, "kind": "property", "definition": {"@id": VALID_FROM}, "text": "Optional ISO 8601 timestamp with time zone stating when a relation becomes valid."},
+    {"term": VALID_TO, "kind": "property", "definition": {"@id": VALID_TO}, "text": "Optional ISO 8601 timestamp with time zone stating when a relation ceases to be valid."},
+    {"term": FACT, "kind": "property", "definition": {"@id": FACT}, "text": "Optional proposition text grounding a relation in its source evidence."},
+)
+
 # The ActivityStreams 2.0 terms that the wire form uses. The ActivityStreams context defines them.
 AS2_TERMS = frozenset({
     "id", "type", "actor", "object", "target", "result", "context", "origin", "to", "name", "summary", "content", "url", "attributedTo", "published", "updated", "endTime", "inbox", "outbox", "followers", "formerType",
@@ -246,6 +277,7 @@ ERROR_CODES = (
     "invalid_content_hash",
     "signature_too_large",
     "unknown_relation_entity",  # A relation refers to a name that no entity of the extraction has.
+    "fictional_same_as_forbidden",  # A fictional knowledge base or contribution cannot carry sameAs authority identifiers.
 )
 
 
@@ -262,8 +294,8 @@ class ContractError(ValueError):
 
 
 def term_iri(term: str) -> str:
-    """Give the full IRI of a term of ``TERMS`` or ``TERMS_V2``."""
-    for row in (*TERMS, *TERMS_V2):
+    """Give the full IRI of a term of ``TERMS``, ``TERMS_V2``, or ``TERMS_V3``."""
+    for row in (*TERMS, *TERMS_V2, *TERMS_V3):
         if row["term"] == term:
             definition = row["definition"]
             if definition is None:
@@ -301,6 +333,23 @@ def context_json_v2() -> str:
     return json.dumps(context_document_v2(), indent=2, ensure_ascii=False) + "\n"
 
 
+def context_document_v3() -> dict[str, Any]:
+    """Give the context document of version 3: the entries of version 2 and the entries of ``TERMS_V3``. A document with this context needs no other Claire context."""
+    document = context_document_v2()
+    for row in TERMS_V3:
+        if row["definition"] is not None:
+            document["@context"][row["term"]] = row["definition"]
+    return document
+
+
+context_v3_document = context_document_v3
+
+
+def context_json_v3() -> str:
+    """Give the text of the file ``static/ns/v3.jsonld``: the body of ``/ns/v3``."""
+    return json.dumps(context_document_v3(), indent=2, ensure_ascii=False) + "\n"
+
+
 _KIND_TITLES = (("class", "Types"), ("property", "Properties"), ("individual", "Values"))
 
 
@@ -318,14 +367,14 @@ def vocabulary_page() -> str:
         "<body>",
         "<h1>Claire Bible vocabulary</h1>",
         "<p>Claire Bible servers use these terms when they exchange shared knowledge with ActivityPub. The terms are for Claire Bible only.</p>",
-        f"<p>Namespace: <code>{html.escape(CLAIRE_NS)}</code> (prefix <code>claire</code>). JSON-LD context: <a href=\"{html.escape(CLAIRE_CONTEXT)}\"><code>{html.escape(CLAIRE_CONTEXT)}</code></a>. The context of version 1 does not change. A new term goes to a new version: version 2 (<a href=\"{html.escape(CLAIRE_CONTEXT_V2)}\"><code>{html.escape(CLAIRE_CONTEXT_V2)}</code></a>) has the terms of version 1 and the terms of renditions and +1.</p>",
+        f"<p>Namespace: <code>{html.escape(CLAIRE_NS)}</code> (prefix <code>claire</code>). JSON-LD context: <a href=\"{html.escape(CLAIRE_CONTEXT)}\"><code>{html.escape(CLAIRE_CONTEXT)}</code></a>. The context of version 1 does not change. A new term goes to a new version: version 2 (<a href=\"{html.escape(CLAIRE_CONTEXT_V2)}\"><code>{html.escape(CLAIRE_CONTEXT_V2)}</code></a>) adds renditions and +1, and version 3 (<a href=\"{html.escape(CLAIRE_CONTEXT_V3)}\"><code>{html.escape(CLAIRE_CONTEXT_V3)}</code></a>) adds <code>claire:basedOn</code> and relation temporal and fact terms.</p>",
         f"<p>A document uses this context together with the ActivityStreams context <code>{html.escape(AS2_CONTEXT)}</code>. The terms <code>Grant</code>, <code>Revoke</code>, and <code>capability</code> have the identifiers of the ForgeFed vocabulary (<code>{html.escape(FORGEFED_NS)}</code>). Claire Bible claims no conformance to ForgeFed.</p>",
     ]
     for kind, title in _KIND_TITLES:
         parts.append(f"<h2>{title}</h2>")
         parts.append("<table>")
         parts.append("<tr><th>Term</th><th>Identifier</th>" + ("<th>Base type</th>" if kind == "class" else "") + "<th>Since</th><th>Definition</th></tr>")
-        for row, since in [*((r, "v1") for r in TERMS), *((r, "v2") for r in TERMS_V2)]:
+        for row, since in [*((r, "v1") for r in TERMS), *((r, "v2") for r in TERMS_V2), *((r, "v3") for r in TERMS_V3)]:
             if row["kind"] != kind:
                 continue
             iri = term_iri(row["term"])
@@ -419,6 +468,20 @@ def _time(obj: dict[str, Any], key: str, path: str) -> datetime:
     return _parse_time(_need(obj, key, path), _join(path, key))
 
 
+def _relation_time(obj: dict[str, Any], key: str, path: str) -> str:
+    value = _need(obj, key, path)
+    at = _join(path, key)
+    if not isinstance(value, str):
+        raise ContractError("invalid_time", at)
+    try:
+        norm = normalize_utc_instant(value, field=key)
+    except TemporalValidationError as exc:
+        raise ContractError("invalid_time", at) from exc
+    if norm is None:
+        raise ContractError("invalid_time", at)
+    return norm
+
+
 def _types(obj: dict[str, Any], path: str) -> tuple[str, ...]:
     value = _need(obj, "type", path)
     values = [value] if isinstance(value, str) else value
@@ -439,11 +502,15 @@ def _sealed(row: dict[str, Any], allowed: tuple[str, ...], path: str) -> None:
             raise ContractError("unknown_field", _join(path, str(key)))
 
 
-def _check_context(value: dict[str, Any]) -> None:
-    """The ``@context`` array has the ActivityStreams context and the Claire context of version 1 or of version 2 (version 2 has each term of version 1)."""
+def _check_context(value: dict[str, Any]) -> str:
+    """The ``@context`` array has the ActivityStreams context and one Claire context version (v1, v2, or v3)."""
     context = value.get("@context")
-    if not isinstance(context, list) or not any(all(iri in context for iri in wire) for wire in (WIRE_CONTEXT, WIRE_CONTEXT_V2)):
+    if not isinstance(context, list):
         raise ContractError("missing_context", "@context")
+    for version, wire in (("v3", WIRE_CONTEXT_V3), ("v2", WIRE_CONTEXT_V2), ("v1", WIRE_CONTEXT)):
+        if all(iri in context for iri in wire):
+            return version
+    raise ContractError("missing_context", "@context")
 
 
 def _iso(seconds: Any, path: str) -> str:
@@ -476,8 +543,10 @@ def iso_time(seconds: float) -> str:
 # ── Validators: objects ──────────────────────────────────────────────────────
 
 _SIGNATURE_KEYS = ("entities", "visible_documents", "computed_at")
-_ENTITY_KEYS = ("name", "type", "norm_name", "aliases", "observations", "sameAs", "proposed_type")
+_ENTITY_KEYS = ("name", "type", "norm_name", "aliases", "observations", "sameAs", "basedOn", "proposed_type")
+_ENTITY_KEYS_V1 = tuple(key for key in _ENTITY_KEYS if key != "basedOn")
 _RELATION_KEYS = ("source", "target", "type", "proposed_type")
+_RELATION_KEYS_V3 = (*_RELATION_KEYS, *_V3_RELATION_KEYS)
 _HASH = re.compile(r"[0-9a-f]{64}")
 
 
@@ -517,7 +586,12 @@ def _check_knowledge_base(obj: dict[str, Any], path: str) -> None:
         _time(obj, "updated", path)
 
 
-def _check_extraction(obj: dict[str, Any], path: str) -> None:
+def _check_authority_list(values: Any, path: str) -> None:
+    if not isinstance(values, list) or not values or len(values) > MAX_SAME_AS or not all(isinstance(v, str) and ":" in v and len(v) <= MAX_SAME_AS_LENGTH and not any(ch.isspace() for ch in v) for v in values):
+        raise ContractError("invalid_field", path)
+
+
+def _check_extraction(obj: dict[str, Any], path: str, *, context_version: str = "v1", knowledge_type: str | None = None) -> None:
     _text(obj, "summary", path, empty=True)
     _text_list(_need(obj, KEY_CLAIMS, path), _join(path, KEY_CLAIMS))
     entities = _need(obj, ENTITIES, path)
@@ -526,20 +600,24 @@ def _check_extraction(obj: dict[str, Any], path: str) -> None:
         raise ContractError("invalid_field", _join(path, ENTITIES))
     if not isinstance(relations, list):
         raise ContractError("invalid_field", _join(path, RELATIONS))
+    allowed_entity_keys = _ENTITY_KEYS if context_version == "v3" else _ENTITY_KEYS_V1
+    allowed_relation_keys = _RELATION_KEYS_V3 if context_version == "v3" else _RELATION_KEYS
     names: set[str] = set()
     for index, entity in enumerate(entities):
         at = f"{_join(path, ENTITIES)}.{index}"
         if not isinstance(entity, dict):
             raise ContractError("invalid_field", at)
-        _sealed(entity, _ENTITY_KEYS, at)
+        _sealed(entity, allowed_entity_keys, at)
         for key in ("name", "type", "norm_name"):
             _text(entity, key, at, empty=False)
         for key in ("aliases", "observations"):
             _text_list(_need(entity, key, at), _join(at, key))
         if "sameAs" in entity:
-            same_as = entity["sameAs"]
-            if not isinstance(same_as, list) or not same_as or len(same_as) > MAX_SAME_AS or not all(isinstance(v, str) and ":" in v and len(v) <= MAX_SAME_AS_LENGTH and not any(ch.isspace() for ch in v) for v in same_as):
-                raise ContractError("invalid_field", _join(at, "sameAs"))
+            if knowledge_type == "fictional":
+                raise ContractError("fictional_same_as_forbidden", _join(at, "sameAs"))
+            _check_authority_list(entity["sameAs"], _join(at, "sameAs"))
+        if "basedOn" in entity:
+            _check_authority_list(entity["basedOn"], _join(at, "basedOn"))
         if "proposed_type" in entity:
             _text(entity, "proposed_type", at, empty=False)
         names.add(entity["name"])
@@ -547,17 +625,23 @@ def _check_extraction(obj: dict[str, Any], path: str) -> None:
         at = f"{_join(path, RELATIONS)}.{index}"
         if not isinstance(relation, dict):
             raise ContractError("invalid_field", at)
-        _sealed(relation, _RELATION_KEYS, at)
+        _sealed(relation, allowed_relation_keys, at)
         for key in ("source", "target", "type"):
             _text(relation, key, at, empty=False)
         if "proposed_type" in relation:
             _text(relation, "proposed_type", at, empty=False)
+        valid_from = _relation_time(relation, "validFrom", at) if "validFrom" in relation else None
+        valid_to = _relation_time(relation, "validTo", at) if "validTo" in relation else None
+        if valid_from is not None and valid_to is not None and valid_to < valid_from:
+            raise ContractError("invalid_time", _join(at, "validTo"))
+        if "fact" in relation:
+            _text(relation, "fact", at, empty=False)
         for key in ("source", "target"):
             if relation[key] not in names:
                 raise ContractError("unknown_relation_entity", _join(at, key))
 
 
-def _check_document(obj: dict[str, Any], path: str, *, extraction_necessary: bool) -> None:
+def _check_document(obj: dict[str, Any], path: str, *, extraction_necessary: bool, context_version: str = "v1", knowledge_type: str | None = None) -> None:
     identifier = _iri(obj, "id", path)
     _text(obj, "name", path, empty=False)
     _text(obj, "content", path, empty=True)
@@ -580,22 +664,25 @@ def _check_document(obj: dict[str, Any], path: str, *, extraction_necessary: boo
             raise ContractError("invalid_field", at)
         if _object_kind(extraction, at) != "extraction":
             raise ContractError("unsupported_type", _join(at, "type"))
-        _check_extraction(extraction, at)
+        _check_extraction(extraction, at, context_version=context_version, knowledge_type=knowledge_type)
     elif extraction_necessary:
         raise ContractError("missing_field", _join(path, EXTRACTION_OF))
 
 
-def _check_contribution(obj: dict[str, Any], path: str) -> None:
+def _check_contribution(obj: dict[str, Any], path: str, *, context_version: str = "v1", knowledge_type: str | None = None) -> None:
     _optional_iri(obj, "id", path)
     actor = _iri(obj, "attributedTo", path)
     _iri(obj, "context", path)
+    if KNOWLEDGE_TYPE in obj and obj[KNOWLEDGE_TYPE] not in KNOWLEDGE_TYPES:
+        raise ContractError("invalid_knowledge_type", _join(path, KNOWLEDGE_TYPE))
+    eff_kt = "fictional" if "fictional" in (obj.get(KNOWLEDGE_TYPE), knowledge_type) else (obj.get(KNOWLEDGE_TYPE) or knowledge_type)
     at = _join(path, DOCUMENT)
     document = _need(obj, DOCUMENT, path)
     if not isinstance(document, dict):
         raise ContractError("invalid_field", at)
     if _object_kind(document, at) != "document":
         raise ContractError("unsupported_type", _join(at, "type"))
-    _check_document(document, at, extraction_necessary=True)
+    _check_document(document, at, extraction_necessary=True, context_version=context_version, knowledge_type=eff_kt)
     if document.get("attributedTo") != actor:
         raise ContractError("actor_mismatch", _join(at, "attributedTo"))
     if AUTOMATIC in obj and not isinstance(obj[AUTOMATIC], bool):
@@ -615,28 +702,28 @@ def _object_kind(obj: dict[str, Any], path: str) -> str:
     raise ContractError("unsupported_type", _join(path, "type"))
 
 
-def _validate_object(obj: dict[str, Any], path: str) -> str:
+def _validate_object(obj: dict[str, Any], path: str, *, context_version: str = "v1", knowledge_type: str | None = None) -> str:
     kind = _object_kind(obj, path)
     if kind == "knowledge_base":
         _check_knowledge_base(obj, path)
     elif kind == "extraction":
-        _check_extraction(obj, path)
+        _check_extraction(obj, path, context_version=context_version, knowledge_type=knowledge_type)
     elif kind == "contribution":
-        _check_contribution(obj, path)
+        _check_contribution(obj, path, context_version=context_version, knowledge_type=knowledge_type)
     else:
-        _check_document(obj, path, extraction_necessary=False)
+        _check_document(obj, path, extraction_necessary=False, context_version=context_version, knowledge_type=knowledge_type)
     return kind
 
 
-def validate_object(value: Any, *, top_level: bool) -> str:
+def validate_object(value: Any, *, top_level: bool, context_version: str | None = None, knowledge_type: str | None = None) -> str:
     """Check one object of the vocabulary and give its kind (one of ``OBJECT_KINDS``).
 
     ``top_level`` is true for a document that came alone (the answer of a GET): it must have the ``@context`` array. An object in an activity has no ``@context``. A key outside the contract has no effect, because other contexts can add terms (for example the keys of an actor). The rows of a JSON value (entity, relation, signature) are sealed: a key outside the contract is an error.
     """
     obj = _mapping(value, "")
-    if top_level:
-        _check_context(obj)
-    return _validate_object(obj, "")
+    detected = _check_context(obj) if top_level else "v1"
+    eff_version = detected if context_version is None else context_version
+    return _validate_object(obj, "", context_version=eff_version, knowledge_type=knowledge_type)
 
 
 # ── Validators: activities ───────────────────────────────────────────────────
@@ -715,13 +802,13 @@ def _tombstone(activity: dict[str, Any], actor: str) -> str:
     raise ContractError("unsupported_object", "object.formerType")
 
 
-def validate_activity(value: Any) -> str:
+def validate_activity(value: Any, *, knowledge_type: str | None = None) -> str:
     """Check one activity of Section 9.3 and give its kind (one of ``ACTIVITY_KINDS``).
 
     The checks are the ones that need only the activity: the form of each field, and the agreement of its fields (the actor, the server of each IRI, the recipient). The checks that need data of this server are not here: the signature of the sender, a domain block, if the knowledge base exists, and if a grant is in effect.
     """
     activity = _mapping(value, "")
-    _check_context(activity)
+    context_version = _check_context(activity)
     identifier = _iri(activity, "id", "")
     types = _types(activity, "")
     # A +1 has the base type first (DOCUMENT_RENDITIONS_AND_PUBLICATION_DESIGN.md Section 5.12 rule 5): software that does not know the Claire term reads an activity that it does not know.
@@ -785,7 +872,7 @@ def validate_activity(value: Any) -> str:
             _time(obj, "updated", "object")
             return "update_knowledge_base"
         if object_kind == "document":
-            _check_document(obj, "object", extraction_necessary=True)
+            _check_document(obj, "object", extraction_necessary=True, context_version=context_version, knowledge_type=knowledge_type)
             _same_server(obj["id"], actor, "object.id")
             return "update_document"
         raise ContractError("unsupported_object", "object.type")
@@ -799,7 +886,7 @@ def validate_activity(value: Any) -> str:
             raise ContractError("unsupported_object", "object.type") from exc
         if object_kind != "contribution":
             raise ContractError("unsupported_object", "object.type")
-        _check_contribution(obj, "object")
+        _check_contribution(obj, "object", context_version=context_version, knowledge_type=knowledge_type)
         if obj["attributedTo"] != actor:
             raise ContractError("actor_mismatch", "object.attributedTo")
         target = _iri(activity, "target", "")
@@ -828,9 +915,28 @@ def validate_activity(value: Any) -> str:
 # ── Builders: objects ────────────────────────────────────────────────────────
 
 
+def _uses_v3_terms(value: Any) -> bool:
+    if isinstance(value, list):
+        return any(_uses_v3_terms(item) for item in value)
+    if not isinstance(value, dict):
+        return False
+    entities = value.get(ENTITIES)
+    if isinstance(entities, list) and any(isinstance(e, dict) and "basedOn" in e for e in entities):
+        return True
+    relations = value.get(RELATIONS)
+    if isinstance(relations, list) and any(isinstance(r, dict) and any(key in r for key in _V3_RELATION_KEYS) for r in relations):
+        return True
+    return any(_uses_v3_terms(item) for key, item in value.items() if key not in ("@context", ENTITIES, RELATIONS, SIGNATURE))
+
+
+def wire_context_for(value: Any) -> tuple[str, ...]:
+    """Emit ``WIRE_CONTEXT_V3`` only when ``value`` includes v3 terms (``basedOn``, ``validFrom``, ``validTo``, ``fact``), preserving ``WIRE_CONTEXT`` for legacy compatibility."""
+    return WIRE_CONTEXT_V3 if _uses_v3_terms(value) else WIRE_CONTEXT
+
+
 def with_context(obj: dict[str, Any]) -> dict[str, Any]:
     """Give a copy of an object with the ``@context`` array first: the form of a document that goes alone."""
-    return {"@context": list(WIRE_CONTEXT), **{k: v for k, v in obj.items() if k != "@context"}}
+    return {"@context": list(wire_context_for(obj)), **{k: v for k, v in obj.items() if k != "@context"}}
 
 
 def build_knowledge_base(kb: dict[str, Any], iris: dict[str, str]) -> dict[str, Any]:
@@ -869,12 +975,14 @@ def build_knowledge_base(kb: dict[str, Any], iris: dict[str, str]) -> dict[str, 
     return obj
 
 
-def build_extraction(result: dict[str, Any], authority_ids: dict[str, list[str]]) -> dict[str, Any]:
+def build_extraction(result: dict[str, Any], authority_ids: dict[str, list[str]], *, based_on: dict[str, list[str]] | None = None) -> dict[str, Any]:
     """Make the ``claire:Extraction`` of one document.
 
     ``result``: the stored extraction (the JSON of ``extractions.raw_response``): ``summary``, ``key_claims``, ``entities`` (``name``, ``type``, ``aliases``, ``observations``, and ``proposed_type`` that can be absent or null), and ``relations`` (``source``, ``target``, ``type``, ``proposed_type``). The builder adds ``norm_name`` with the rule of this server (``normalize_name``).
-    ``authority_ids``: for the name of an entity, its identifiers at authorities (decision KD7). An entity that has no identifier is not in the dictionary and gets no ``sameAs``.
+    ``authority_ids``: for the name of an entity in a ``real`` knowledge base, its identifiers at authorities (decision KD7). An entity that has no identifier is not in the dictionary and gets no ``sameAs``.
+    ``based_on``: for the name of an entity, non-identical reference authority identifiers (emitted as ``basedOn`` under ``WIRE_CONTEXT_V3``).
     """
+    based_on = based_on or {}
     entities = []
     for index, entity in enumerate(_need(result, "entities", "result")):
         at = f"result.entities.{index}"
@@ -885,6 +993,8 @@ def build_extraction(result: dict[str, Any], authority_ids: dict[str, list[str]]
         row: dict[str, Any] = {"name": name, "type": _need(entity, "type", at), "norm_name": normalize_name(name), "aliases": list(_need(entity, "aliases", at)), "observations": list(_need(entity, "observations", at))}
         if name in authority_ids:
             row["sameAs"] = list(authority_ids[name])
+        if name in based_on and based_on[name]:
+            row["basedOn"] = list(based_on[name])
         if entity.get("proposed_type") is not None:
             row["proposed_type"] = entity["proposed_type"]
         entities.append(row)
@@ -895,9 +1005,12 @@ def build_extraction(result: dict[str, Any], authority_ids: dict[str, list[str]]
         row = {key: _need(relation, key, at) for key in ("source", "target", "type")}
         if relation.get("proposed_type") is not None:
             row["proposed_type"] = relation["proposed_type"]
+        for v3_key in _V3_RELATION_KEYS:
+            if relation.get(v3_key) is not None:
+                row[v3_key] = relation[v3_key]
         relations.append(row)
     obj = {"type": ["Object", EXTRACTION], "summary": _need(result, "summary", "result"), KEY_CLAIMS: list(_need(result, "key_claims", "result")), ENTITIES: entities, RELATIONS: relations}
-    _validate_object(obj, "")
+    _validate_object(obj, "", context_version="v3" if _uses_v3_terms(obj) else "v1")
     return obj
 
 
@@ -922,11 +1035,11 @@ def build_document(doc: dict[str, Any], iris: dict[str, str | None], extraction:
         obj["updated"] = _iso(doc["updated"], "doc.updated")
     if extraction is not None:
         obj[EXTRACTION_OF] = extraction
-    _validate_object(obj, "")
+    _validate_object(obj, "", context_version="v3" if _uses_v3_terms(obj) else "v1")
     return obj
 
 
-def build_contribution(*, document: dict[str, Any], attributed_to: str, knowledge_base: str, contribution_id: str | None, automatic: bool) -> dict[str, Any]:
+def build_contribution(*, document: dict[str, Any], attributed_to: str, knowledge_base: str, contribution_id: str | None, automatic: bool, knowledge_type: str | None = None) -> dict[str, Any]:
     """Make a ``claire:Contribution``: ``document`` (the result of ``build_document``, with its extraction) for the shared knowledge base ``knowledge_base``.
 
     ``attributed_to`` is the account actor that contributes; the document must have the same actor in ``attributedTo``. ``contribution_id`` is ``None`` in an offer (the target gives the IRI in ``result``); the target gives its own IRI when it serves the contribution.
@@ -936,7 +1049,9 @@ def build_contribution(*, document: dict[str, Any], attributed_to: str, knowledg
     obj.update({"type": ["Object", CONTRIBUTION], "attributedTo": attributed_to, "context": knowledge_base, DOCUMENT: document})
     if automatic:
         obj[AUTOMATIC] = True
-    _validate_object(obj, "")
+    if knowledge_type is not None:
+        obj[KNOWLEDGE_TYPE] = knowledge_type
+    _validate_object(obj, "", context_version="v3" if _uses_v3_terms(obj) else "v1")
     return obj
 
 
@@ -944,7 +1059,7 @@ def build_contribution(*, document: dict[str, Any], attributed_to: str, knowledg
 
 
 def _activity(fields: dict[str, Any]) -> dict[str, Any]:
-    activity = {"@context": list(WIRE_CONTEXT), **fields}
+    activity = {"@context": list(wire_context_for(fields)), **fields}
     validate_activity(activity)
     return activity
 
