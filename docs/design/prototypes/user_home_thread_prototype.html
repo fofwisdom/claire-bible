@@ -140,13 +140,13 @@ button { font: inherit; color: inherit; }
   <span class="pill pill-proto">프로토타입 · 예시 데이터</span>
   <span class="proto-group" data-group="reply"><span class="proto-group-label">Q1 답글 표시</span>
     <button type="button" data-v="now" aria-pressed="false">현재</button>
-    <button type="button" data-v="a" aria-pressed="true">A 원글 한 줄</button>
+    <button type="button" data-v="a" aria-pressed="false">A 원글 한 줄</button>
     <button type="button" data-v="b" aria-pressed="false">B 답글 탭 분리</button>
-    <button type="button" data-v="c" aria-pressed="false">C 받은 답글 미리보기</button>
+    <button type="button" data-v="c" aria-pressed="true">C 받은 답글 미리보기 (결정)</button>
   </span>
   <span class="proto-group" data-group="place"><span class="proto-group-label">Q2 글타래 위치</span>
-    <button type="button" data-v="inplace" aria-pressed="true">타임라인 자리</button>
-    <button type="button" data-v="side" aria-pressed="false">오른쪽 칸</button>
+    <button type="button" data-v="inplace" aria-pressed="false">타임라인 자리</button>
+    <button type="button" data-v="side" aria-pressed="true">오른쪽 칸 (결정)</button>
     <button type="button" data-v="page" aria-pressed="false">고유 주소 페이지</button>
   </span>
   <span class="proto-group" data-group="viewer"><span class="proto-group-label">보는 사람</span>
@@ -192,19 +192,20 @@ button { font: inherit; color: inherit; }
     </ul>
   </section>
   <section class="rv">
-    <h3><span class="pill pill-proto">검토용</span> 결정이 필요한 것</h3>
+    <h3><span class="pill pill-proto">검토용</span> 결정 (2026-12-02) — 설계: <code>docs/design/USER_HOME_REPLIES_AND_THREAD_DESIGN.md</code></h3>
     <ol>
-      <li><b>Q1 타임라인의 기본 답글 표시</b>. A: 내 답글 위에 「@누구 님에게 답글」과 원글 두 줄. B: 「게시물」 탭은 남에게 단 답글을 빼고(자기 글에 이어 쓴 글은 남김), 「게시물과 답글」 탭에서 A 모습으로 보임(Mastodon 공개 프로필의 탭 방식). C: A에 더해, 받은 답글의 수와 처음 두 개를 게시물 밑에 보임. <b>추천: A</b>. 이유: 지금 데이터(내 글 + 원글)로 거의 되고, 받은 답글은 글타래에서 봅니다. C는 노트의 받은 답글 데이터(Q4)가 먼저 필요합니다.</li>
-      <li><b>Q2 글타래 위치</b>. 타임라인 자리(발행 뷰처럼 목록 자리가 바뀜, 「← 타임라인」, 주소에 <code>?post=</code>) / 오른쪽 칸(넓은 화면에서 지식 베이스 칸 자리, 휴대폰은 타임라인 자리) / 고유 주소 페이지(<code>/silvercord/{token}</code>로 이동). <b>추천: 타임라인 자리</b>. 이유: 지난 결정(팝업 없이 목록 자리를 바꿈)과 같은 방식이고, 휴대폰과 넓은 화면이 같습니다. 고유 주소 페이지는 글타래 안의 「고유 주소 열기」로 갑니다.</li>
-      <li><b>Q3 다른 사람의 답글을 방문자에게도 보일까?</b> 의견 탭(문서)은 지금 방문자에게도 보입니다. 같은 규칙이면 「예」이고, 계정 주인은 하나씩 숨길 수 있습니다(지금 문서 의견의 숨기기).</li>
-      <li><b>Q4 노트의 받은 답글</b>: 의견 수집(<code>federation_opinions</code>, 사이드카 <code>walkPosts</code>)을 노트에도 쓸까? 이것이 없으면 노트 글타래의 아래쪽은 이 서버에 배달된 답글만 보입니다.</li>
+      <li><b>Q1: C</b>. 내 답글 위에 원글 한 줄, 게시물 밑에 받은 답글 처음 두 개와 「답글 N개 모두 보기 →」.</li>
+      <li><b>Q2: 오른쪽 칸</b>. 넓은 화면은 지식 베이스 칸 자리에 글타래, 휴대폰 폭은 타임라인 자리.</li>
+      <li><b>Q3: 답글 작성자가 정한 공개 범위를 따름</b>. 지금 Claire가 저장하는 답글은 공개와 조용한 공개(unlisted)뿐이라, 이 둘은 모두에게 보입니다. 팔로워 공개와 직접 메시지 답글은 지금 내용을 저장하지 않아 아무에게도 보이지 않습니다.</li>
+      <li><b>Q4: 답글 모으기는 모든 객체에 공통</b>. 문서뿐 아니라 노트도 다른 서버에서 답글을 모으고, 「찾는 중」 줄을 보입니다.</li>
+      <li><b>열린 질문 Q5</b>: 팔로워 공개 답글을 그 작성자의 팔로워인 이 서버 로그인 사용자에게, 직접 메시지 답글을 받는 계정에게 보일까요? 그러려면 「팔로워 공개 글과 직접 메시지는 다루지 않는다」(RD11)를 바꾸어 그 내용을 저장해야 합니다.</li>
     </ol>
   </section>
 </div>
 
 <script>
 (() => {
-  const S = { reply: "a", place: "inplace", viewer: "visitor", fetch: "done", width: "wide", theme: "light", tab: "posts", thread: null };
+  const S = { reply: "c", place: "side", viewer: "visitor", fetch: "done", width: "wide", theme: "light", tab: "posts", thread: null };
   const ME = { name: "FoW", handle: "@FoW@claire.bible", ava: "" };
   const P = {
     carol: { name: "Carol", handle: "@carol@mastodon.social", ava: "c1" },

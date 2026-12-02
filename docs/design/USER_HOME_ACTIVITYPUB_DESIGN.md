@@ -6,6 +6,7 @@
   - [Federation Implementation](../implementation/FEDERATION.md)
   - [Web UI Implementation](../implementation/WEBUI.md)
   - [Visual Prototype](prototypes/user_home_activitypub_prototype.html)
+  - [Replies and Threads on the User Home Timeline](USER_HOME_REPLIES_AND_THREAD_DESIGN.md) (decided 2026-12-02, not implemented)
 
 ## 1. Goals
 
