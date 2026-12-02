@@ -11,6 +11,14 @@
     "name": "간결",
     "summary": null,
     "content": "<p>간결</p><p><a href=\"https://claire.example.com/silvercord/sharetkn23456abc/renditions/concise\" rel=\"noopener noreferrer\">https://claire.example.com/silvercord/sharetkn23456abc/renditions/concise</a></p>",
+    "name_language": "ko",
+    "content_language": "ko",
+    "tags": [
+      {
+        "name": "#AlicePublic",
+        "href": "https://claire.example.com/tags/alicepublic"
+      }
+    ],
     "url": "https://claire.example.com/silvercord/sharetkn23456abc/renditions/concise",
     "published_at": 1800000330.0,
     "updated_at": 1800000330.0,

@@ -112,7 +112,9 @@ def test_the_record_of_a_withdrawn_object_is_a_mask_in_the_locale_of_the_account
         assert response.status_code == 200, number
         record = response.json()
         # The title of a withdrawn publication, the mask in place of the abstract, and the permalink, which stays.
+        expected_lang = "ko" if name == "발행을 취소했습니다" else "en"
         assert (record["name"], record["summary"], record["content"], record["url"]) == (name, mask, f'{mask}<p><a href="{url}" rel="noopener noreferrer">{url}</a></p>', url)
+        assert (record["name_language"], record["content_language"], record["tags"]) == (expected_lang, None, [])
         # No body and no source key: another Claire server does not show the object as a rendition.
         assert (record["body_hash"], record["source_key"], record["source_id_version"]) == (None, None, None)
         assert (record["updated_at"], record["published_at"]) == (WITHDRAWN_AT, before[number]["published_at"])

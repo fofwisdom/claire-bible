@@ -3,7 +3,7 @@
 
 import assert from "node:assert/strict";
 import { getDocumentLoader, MemoryKvStore, verifyRequest } from "@fedify/fedify";
-import { InternalApi } from "../src/internal_api.ts";
+import { CONTRACT_VERSION, ContractError, InternalApi } from "../src/internal_api.ts";
 import { Sidecar } from "../src/sidecar.ts";
 import { fakeClaire, fixture, KEY } from "./fixtures.ts";
 
@@ -87,9 +87,10 @@ Deno.test("a create task and a delete task become signed activities for the inbo
       replies: `${OBJECT_URL}/replies`,
       likes: { id: `${OBJECT_URL}/likes`, type: "Collection", totalItems: 0 },
       shares: { id: `${OBJECT_URL}/shares`, type: "Collection", totalItems: 0 },
+      tag: { type: "Hashtag", href: `${ORIGIN}/tags/alicepublic`, name: "#AlicePublic" },
     });
-    // v1 sends no tags and no attachments (design Section 9.1).
-    assert.ok(!("tag" in (create.object as object)) && !("attachment" in (create.object as object)));
+    assert.ok(!("attachment" in (create.object as object)));
+    assert.ok(!("nameMap" in (create.object as object)) && !("summaryMap" in (create.object as object)) && !("contentMap" in (create.object as object)));
 
     const deletes = sorted().filter((d) => d.body.type === "Delete");
     assert.equal(deletes.length, 2);
@@ -410,6 +411,92 @@ Deno.test("outbox pagination keeps https links when requests arrive over http be
     assert.equal(pageResp.status, 200);
     const page = await pageResp.json();
     assert.equal(page.partOf, `${ALICE_URL}/outbox`);
+  } finally {
+    restore();
+  }
+});
+
+Deno.test("an Article sets nameMap, summaryMap, contentMap, and Hashtag tags when present, and omits them when null or empty (contract 1.27)", async () => {
+  const { fake, sidecar, deliveries, setTasks, setFollowers, setAck, get, restore } = setup();
+  try {
+    setFollowers([(fixture("followers").response.items as unknown[])[1]]);
+    setTasks([task(7, "update")]);
+    setAck(7, "handed_off");
+    const summary = "<p>English abstract</p>";
+    const tags = [{ name: "#OpenSource", href: `${ORIGIN}/tags/opensource` }, { name: "#AI", href: `${ORIGIN}/tags/ai` }];
+    const base = fixture("object").response;
+    fake.overrides.set(`GET ${PREFIX}/objects/${OBJECT}`, { status: 200, response: { ...base, name: "한국어 제목", name_language: "ko", summary, content: "<p>English body</p>", content_language: "en", tags } });
+    await sidecar.processOutboxTasks();
+    const delivered = deliveries[0].body.object as Record<string, unknown>;
+    assert.equal(delivered.name, "한국어 제목");
+    assert.deepEqual(delivered.nameMap, { ko: "한국어 제목" });
+    assert.equal(delivered.summary, summary);
+    assert.deepEqual(delivered.summaryMap, { en: summary });
+    assert.equal(delivered.content, "<p>English body</p>");
+    assert.deepEqual(delivered.contentMap, { en: "<p>English body</p>" });
+    assert.deepEqual(delivered.tag, [{ type: "Hashtag", href: `${ORIGIN}/tags/opensource`, name: "#OpenSource" }, { type: "Hashtag", href: `${ORIGIN}/tags/ai`, name: "#AI" }]);
+
+    // The object path returns the same language maps and Hashtag tags.
+    const served = await (await get(OBJECT_URL)).json();
+    assert.deepEqual(served.nameMap, { ko: "한국어 제목" });
+    assert.deepEqual(served.summaryMap, { en: summary });
+    assert.deepEqual(served.contentMap, { en: "<p>English body</p>" });
+    assert.deepEqual(served.tag, [{ type: "Hashtag", href: `${ORIGIN}/tags/opensource`, name: "#OpenSource" }, { type: "Hashtag", href: `${ORIGIN}/tags/ai`, name: "#AI" }]);
+
+    // When name_language is set and content_language is null with a summary and one tag, only nameMap and the single Hashtag appear.
+    fake.overrides.set(`GET ${PREFIX}/objects/${OBJECT}`, { status: 200, response: { ...base, name: "제목", name_language: "ko", summary, content_language: null, tags: [{ name: "#Single", href: `${ORIGIN}/tags/single` }] } });
+    const partial = await (await get(OBJECT_URL)).json();
+    assert.deepEqual(partial.nameMap, { ko: "제목" });
+    assert.equal(partial.summary, summary);
+    assert.ok(!("summaryMap" in partial) && !("contentMap" in partial));
+    assert.deepEqual(partial.tag, { type: "Hashtag", href: `${ORIGIN}/tags/single`, name: "#Single" });
+
+    // When languages, summary, and tags are null or empty, the Article omits nameMap, summary, summaryMap, contentMap, and tag.
+    fake.overrides.set(`GET ${PREFIX}/objects/${OBJECT}`, { status: 200, response: { ...base, name_language: null, summary: null, content_language: null, tags: [] } });
+    await sidecar.processOutboxTasks();
+    const emptyDelivered = deliveries[1].body.object as Record<string, unknown>;
+    for (const field of ["nameMap", "summary", "summaryMap", "contentMap", "tag"]) {
+      assert.ok(!(field in emptyDelivered), `unexpected ${field} in delivered Article`);
+    }
+    const emptyServed = await (await get(OBJECT_URL)).json();
+    for (const field of ["nameMap", "summary", "summaryMap", "contentMap", "tag"]) {
+      assert.ok(!(field in emptyServed), `unexpected ${field} in served Article`);
+    }
+  } finally {
+    restore();
+  }
+});
+
+Deno.test("contract 1.27 object and config fixtures validate against the sealed shapes and build Article metadata", async () => {
+  const { fake, get, restore } = setup();
+  try {
+    const api = new InternalApi({ key: KEY, transport: fake.transport, now: () => fake.now });
+    const config = await api.config();
+    assert.equal(CONTRACT_VERSION, "1.27");
+    assert.equal(config.contract_version, "1.27");
+
+    const obj = await api.object(OBJECT);
+    assert.deepEqual(obj, { state: "found", record: fixture("object").response });
+
+    const renditionId = "816412345678901260";
+    const rendition = await api.object(renditionId);
+    assert.deepEqual(rendition, { state: "found", record: fixture("object_rendition").response });
+    const servedRendition = await (await get(`${ORIGIN}/ap/objects/${renditionId}`)).json();
+    assert.deepEqual(servedRendition.nameMap, { ko: "간결" });
+    assert.deepEqual(servedRendition.contentMap, { ko: fixture("object_rendition").response.content });
+    assert.ok(!("summaryMap" in servedRendition));
+    assert.deepEqual(servedRendition.tag, { type: "Hashtag", href: `${ORIGIN}/tags/alicepublic`, name: "#AlicePublic" });
+
+    // The object shape is sealed: missing or invalid contract 1.27 fields fail validation.
+    const base = fixture("object").response;
+    for (const bad of [{ ...base, name_language: 123 }, { ...base, content_language: 456 }, { ...base, tags: "not-a-list" }, { ...base, tags: [{ name: "#Tag" }] }, { ...base, tags: [{ name: "#Tag", href: `${ORIGIN}/tags/tag`, extra: 1 }] }]) {
+      fake.overrides.set(`GET ${PREFIX}/objects/${OBJECT}`, { status: 200, response: bad });
+      await assert.rejects(api.object(OBJECT), ContractError);
+    }
+    const withoutTags = { ...base };
+    delete (withoutTags as Record<string, unknown>).tags;
+    fake.overrides.set(`GET ${PREFIX}/objects/${OBJECT}`, { status: 200, response: withoutTags });
+    await assert.rejects(api.object(OBJECT), ContractError);
   } finally {
     restore();
   }

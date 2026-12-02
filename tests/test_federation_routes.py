@@ -789,7 +789,7 @@ def test_object_content_is_sanitized_and_a_document_without_compiled_html_is_ren
     assert (second["name"], second["url"]) == ("Second", None)
     # RD21: the object has the summary (here the title, because the document has no extraction) and the share link, never the body. The second document has no share, so it has no link.
     assert second["content"] == "<p>Second</p>" and "body" not in second["content"]
-    assert set(second) == {"public_id", "actor_public_id", "type", "name", "summary", "content", "url", "published_at", "updated_at", "likes", "shares", "rendition_of", "template", "template_version", "body_hash", "source_key", "source_id_version", "plus_ones", "plus_one_servers", "plus_one_score"}
+    assert set(second) == {"public_id", "actor_public_id", "type", "name", "summary", "content", "name_language", "content_language", "tags", "url", "published_at", "updated_at", "likes", "shares", "rendition_of", "template", "template_version", "body_hash", "source_key", "source_id_version", "plus_ones", "plus_one_servers", "plus_one_score"}
 
 
 def test_object_name_is_the_title_of_the_rendition_body_and_summary_is_the_escaped_abstract(internal):
@@ -804,13 +804,85 @@ def test_object_name_is_the_title_of_the_rendition_body_and_summary_is_the_escap
         conn.close()
     record = internal.get(f"/objects/{SECOND_OBJECT_ID}").json()
     assert record["name"] == "Rendition Title of Second"
+    assert (record["name_language"], record["content_language"]) == ("ko", "ko")
     assert record["summary"].startswith("<p>Skill &lt;demand&gt; &amp; supply word") and record["summary"].endswith("word…</p>")
     assert len(record["summary"].removeprefix("<p>").removesuffix("</p>").replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&")) <= 501
     # The content has the same abstract as its first paragraph.
     assert record["content"].startswith(record["summary"])
     # A document without a summary and without a body title keeps the document title and has no summary.
     first = internal.get(f"/objects/{OBJECT_ID}").json()
-    assert (first["name"], first["summary"]) == ("Published Title", None)
+    assert (first["name"], first["summary"], first["name_language"], first["content_language"]) == ("Published Title", None, None, None)
+    assert first["tags"] == [{"name": "#AlicePublic", "href": "https://claire.example.com/tags/alicepublic"}]
+
+
+def test_object_record_languages_from_stored_lang_and_meta(internal):
+    """Contract 1.27: fallback to ``documents.lang`` then ``meta['lang']`` when no rendition body heading exists, and ``content_language`` is ``ko`` whenever an extraction summary exists."""
+    conn = dbm.connect_existing(internal.settings.db_file)
+    try:
+        conn.execute("UPDATE documents SET lang='en' WHERE id='doc-published'")
+        conn.commit()
+    finally:
+        conn.close()
+    rec = internal.get(f"/objects/{OBJECT_ID}").json()
+    assert (rec["name_language"], rec["content_language"]) == ("en", "en")
+
+    conn = dbm.connect_existing(internal.settings.db_file)
+    try:
+        conn.execute("UPDATE documents SET lang=NULL, meta=? WHERE id='doc-published'", (json.dumps({"lang": "ja-JP"}),))
+        conn.commit()
+    finally:
+        conn.close()
+    rec = internal.get(f"/objects/{OBJECT_ID}").json()
+    assert (rec["name_language"], rec["content_language"]) == ("ja-JP", "ja-JP")
+
+    conn = dbm.connect_existing(internal.settings.db_file)
+    try:
+        conn.execute("UPDATE documents SET lang='not a valid tag', meta=NULL WHERE id='doc-published'")
+        conn.commit()
+    finally:
+        conn.close()
+    rec = internal.get(f"/objects/{OBJECT_ID}").json()
+    assert (rec["name_language"], rec["content_language"]) == (None, None)
+
+    conn = dbm.connect_existing(internal.settings.db_file)
+    try:
+        conn.execute("UPDATE documents SET lang='en' WHERE id='doc-published'")
+        conn.execute("INSERT INTO extractions (kb_id, document_id, provider, model, prompt_version, raw_response, created_at) VALUES (?, 'doc-published', 'gemini', 'm', 'v1', ?, 1.0)", (ALICE_THEME_ID, json.dumps({"summary": "한국어 초록."})))
+        conn.commit()
+    finally:
+        conn.close()
+    rec = internal.get(f"/objects/{OBJECT_ID}").json()
+    assert (rec["name_language"], rec["content_language"]) == ("en", "ko")
+
+
+def test_object_record_tags_collects_kb_themes_and_entities_with_dedup_and_cap(internal):
+    """Contract 1.27: tags combine non-default KB label, linked active themes, and document entities, NFKC-deduplicated and capped at ``ARTICLE_MAX_TAGS``."""
+    from claire.store import themes as themes_store
+
+    conn = dbm.connect_existing(internal.settings.db_file)
+    try:
+        conn.execute("UPDATE knowledge_bases SET label='General', effective_knowledge_type='real' WHERE id=?", (ALICE_THEME_ID,))
+        t1 = themes_store.create_theme(conn, label="Open Source", knowledge_type="real", now=1.0)
+        t2 = themes_store.create_theme(conn, label="open source", knowledge_type="real", now=2.0)
+        themes_store.add_theme_member(conn, theme_id=t1["id"], kb_id=ALICE_THEME_ID, source="created", now=1.0)
+        themes_store.add_theme_member(conn, theme_id=t2["id"], kb_id=ALICE_THEME_ID, source="created", now=2.0)
+        # Numeric-only and duplicate entity labels are skipped; 18 distinct entities test the 16-tag cap.
+        for idx, name in enumerate(["12345", "Open Source", "지식 그래프", *(f"Topic{i:02d}" for i in range(18))]):
+            conn.execute("INSERT INTO entities (id, kb_id, type, name, norm_name, sources, created_at, updated_at) VALUES (?, ?, 'concept', ?, ?, ?, 1.0, 1.0)", (f"ent-{idx}", ALICE_THEME_ID, name, name.lower(), json.dumps(["doc-published"])))
+        conn.commit()
+    finally:
+        conn.close()
+    rec = internal.get(f"/objects/{OBJECT_ID}").json()
+    assert len(rec["tags"]) == federation_routes.ARTICLE_MAX_TAGS == 16
+    assert rec["tags"][0] == {"name": "#OpenSource", "href": "https://claire.example.com/tags/opensource"}
+    assert rec["tags"][1] == {"name": "#지식그래프", "href": "https://claire.example.com/tags/%EC%A7%80%EC%8B%9D%EA%B7%B8%EB%9E%98%ED%94%84"}
+    assert all(tag["name"] != "#General" for tag in rec["tags"])
+    # Sealed validation enforces the 16-tag cap and language max_length.
+    valid_obj = fixture("object")["response"]
+    with pytest.raises(ValueError):
+        federation_routes.ObjectRecord.model_validate({**valid_obj, "tags": [{"name": f"#T{i}", "href": f"https://claire.example.com/tags/t{i}"} for i in range(17)]})
+    with pytest.raises(ValueError):
+        federation_routes.ObjectRecord.model_validate({**valid_obj, "name_language": "x" * 65})
 
 
 @pytest.mark.parametrize(

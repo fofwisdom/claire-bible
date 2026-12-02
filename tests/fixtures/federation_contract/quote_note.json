@@ -8,7 +8,7 @@
     "public_id": "816412345678901242",
     "actor_public_id": "116412345678901234",
     "type": "Note",
-    "content": "<p>Look at this</p><p class=\"quote-inline\">RE: <a href=\"https://remote.example/users/carol/notes/1\" rel=\"nofollow noopener noreferrer\">https://remote.example/users/carol/notes/1</a></p>",
+    "content": "<p>Look at this</p><p class=\"quote-inline\">RE: <a href=\"https://remote.example/users/carol/notes/1\" rel=\"nofollow noopener noreferrer\" target=\"_blank\">https://remote.example/users/carol/notes/1</a></p>",
     "summary": null,
     "sensitive": false,
     "language": "en",

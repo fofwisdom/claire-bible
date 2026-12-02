@@ -1,4 +1,4 @@
-// Inbox deliveries that are signed as Mastodon 5.0.0-rc.3 signs them (app/lib/request.rb, app/lib/http_signature_draft.rb, Linzer for RFC 9421), on the request path of production: the external reverse proxy terminates TLS, and the edge sends plain HTTP with the Host of the request to the sidecar.
+// Inbox deliveries signed with IETF draft-cavage-http-signatures and IETF RFC 9421 (per Mastodon public Security documentation at https://docs.joinmastodon.org/spec/security/), on the request path of production: the external reverse proxy terminates TLS, and the edge sends plain HTTP with the Host of the request to the sidecar.
 // The remote server is a key pair and an actor document in the form of a Mastodon 5.0 actor, in the stub of the global fetch.
 // The private-address tests show the probable cause of the 401 answers that netsphere.one (Mastodon 5.0.0-rc.3) got from claire.bible: the DNS of the network of claire.bible gives the private address 192.168.153.23 for netsphere.one, and the address check of Fedify refuses the key fetch. The tests use an IP literal: it gets the same refusal without DNS (the tests have no net permission, so Fedify does not resolve a name).
 
@@ -66,12 +66,12 @@ async function rsaSign(text: string): Promise<string> {
   return encodeBase64(await crypto.subtle.sign("RSASSA-PKCS1-v1_5", remoteKeys.privateKey, new TextEncoder().encode(text)));
 }
 
-// The headers of Request#set_common_headers! and of ActivityPub::DeliveryWorker::HEADERS, in the sequence of the Ruby hash.
+// Common HTTP delivery headers per Mastodon public Security documentation (https://docs.joinmastodon.org/spec/security/).
 function commonHeaders(date: string): [string, string][] {
   return [["User-Agent", "http.rb/5.3.1 (Mastodon/5.0.0-rc.3; +https://mastodon.example/)"], ["Host", HOST], ["Date", date], ["Accept-Encoding", "gzip"], ["Content-Type", AS2]];
 }
 
-// Request#perform_cavage_signed_request: Digest, and a Signature header of HttpSignatureDraft that covers each header except User-Agent, Accept-Encoding, and Accept, with (request-target) at the end.
+// IETF draft-cavage-http-signatures: Digest and Signature headers that cover Host, Date, Content-Type, Digest, and (request-target) per https://docs.joinmastodon.org/spec/security/.
 async function cavageHeaders(path: string, body: Uint8Array<ArrayBuffer>, date: string, remote = REMOTE): Promise<Headers> {
   const headers = [...commonHeaders(date), ["Digest", `SHA-256=${await sha256(body)}`]] as [string, string][];
   const covered = headers.filter(([name]) => !["User-Agent", "Accept-Encoding", "Accept"].includes(name));
@@ -81,7 +81,7 @@ async function cavageHeaders(path: string, body: Uint8Array<ArrayBuffer>, date: 
   return new Headers(headers);
 }
 
-// Request#perform_rfc9421_signed_request (the "double knock" after a 400 or 401): Content-Digest, and Linzer signs @method @target-uri content-digest with created and keyid.
+// IETF RFC 9421 ("double knock" after a 400 or 401): Content-Digest, Signature-Input, and Signature covering @method, @target-uri, and content-digest with created and keyid.
 async function rfc9421Headers(path: string, body: Uint8Array<ArrayBuffer>, date: string, created: number): Promise<Headers> {
   const headers = new Headers([...commonHeaders(date), ["content-digest", `sha-256=:${await sha256(body)}:`]]);
   const params = `("@method" "@target-uri" "content-digest");created=${created};keyid="${REMOTE}/users/FoW#main-key"`;

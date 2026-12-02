@@ -42,6 +42,7 @@ from ..store import document_renditions as renditions_store
 from ..store import plus_ones as plus_ones_store
 from ..extract.rendition_templates import PRIMARY_RENDITION_TEMPLATE
 from ..federation import media_proxy
+from ..federation import notes as notes_text
 from ..store import client_db
 from ..store import federation as federation_store
 from ..store import federation_client as client_store
@@ -49,6 +50,7 @@ from ..store import federation_fills as fills_store
 from ..store import federation_notes as notes_store
 from ..store import federation_opinions as opinions_store
 from ..store import federation_quotes as quotes_store
+from ..store import themes as themes_store
 from ..store.secrets import get_secret_service
 from ..i18n import catalog as i18n_catalog
 from ..i18n.resolver import resolve_bot_locale
@@ -56,12 +58,14 @@ from ..notifications import events as notification_events
 from .collections import parse_collection_query
 
 __all__ = [
+    "ARTICLE_MAX_TAGS",
     "CONTRACT_VERSION",
     "HEARTBEAT_FILE",
     "INBOX_BODY_LIMIT_BYTES",
     "OUTBOX_LEASE_SECONDS",
     "ActorOutboxResponse",
     "ObjectRecord",
+    "ObjectTag",
     "OutboxAckRequest",
     "OutboxAckResponse",
     "OutboxTasksResponse",
@@ -87,7 +91,8 @@ __all__ = [
 ]
 
 # ``major.minor``. Claire refuses a sidecar that has a different major version.
-CONTRACT_VERSION = "1.26"
+CONTRACT_VERSION = "1.27"
+ARTICLE_MAX_TAGS = 16
 SOFTWARE_NAME = "claire-bible"
 HEARTBEAT_FILE = Path("run") / "federation_heartbeat.json"
 SERVER_ACTOR_ID = "server"
@@ -576,6 +581,12 @@ class TimelineInterestResponse(_Sealed):
     context_depth: int
 
 
+class ObjectTag(_Sealed):
+    # ``#tag`` and its address (contract 1.27).
+    name: str
+    href: str
+
+
 class ObjectRecord(_Sealed):
     """The canonical form of one published object (design Section 9.1). The sidecar makes the ``Article`` from it."""
 
@@ -588,6 +599,10 @@ class ObjectRecord(_Sealed):
     summary: str | None
     # HTML after the ``nh3`` allowlist sanitizer.
     content: str
+    # Contract 1.27: BCP 47 language tags for ``name`` and ``summary``/``content`` (``None`` when unknown), and hashtags from Claire metadata.
+    name_language: str | None = Field(max_length=64)
+    content_language: str | None = Field(max_length=64)
+    tags: list[ObjectTag] = Field(max_length=ARTICLE_MAX_TAGS)
     # The public page of the document, or ``None`` when the document has no share page.
     url: str | None
     published_at: float
@@ -830,18 +845,88 @@ def _published_object_content(abstract: list[str], title: str, share_url: str | 
 WITHDRAWN_MASK_HTML = "<p>▒▒▒▒▒▒▒▒▒▒▒▒ ▒▒▒▒▒▒▒ ▒▒▒▒▒▒▒▒▒▒<br>▒▒▒▒▒ ▒▒▒▒▒▒▒▒ ▒▒▒▒▒▒</p>"
 
 
-def withdrawn_object_text(conn: Any, obj: Any, *, share_url: str | None, settings_lang: str | None) -> tuple[str, str, str]:
-    """``name``, ``summary``, and ``content`` of a withdrawn object (PV7). ``name`` is the catalog key ``federation.withdrawn.name`` in the locale of the account, else the server locale (``settings_lang``), else English: the rule of the automatic notice (FEDERATION.md Section 22.5 rule 4). ``summary`` is the mask, and ``content`` is the mask and then the link to the permalink, which stays."""
+def _withdrawn_locale(conn: Any, obj: Any, *, settings_lang: str | None) -> str:
+    """Return the resolved locale (``ko`` or ``en``) for a withdrawn object."""
     try:
         owner_locale = accounts_store.AccountStore(conn).get(obj.account_id).locale
     except accounts_store.AccountNotFound:
         owner_locale = None
-    name = i18n_catalog.t("federation.withdrawn.name", locale=resolve_bot_locale(owner_locale=owner_locale, language_code=None, settings_lang=settings_lang))
+    return resolve_bot_locale(owner_locale=owner_locale, language_code=None, settings_lang=settings_lang)
+
+
+def withdrawn_object_text(conn: Any, obj: Any, *, share_url: str | None, settings_lang: str | None) -> tuple[str, str, str]:
+    """``name``, ``summary``, and ``content`` of a withdrawn object (PV7). ``name`` is the catalog key ``federation.withdrawn.name`` in the locale of the account, else the server locale (``settings_lang``), else English: the rule of the automatic notice (FEDERATION.md Section 22.5 rule 4). ``summary`` is the mask, and ``content`` is the mask and then the link to the permalink, which stays."""
+    name = i18n_catalog.t("federation.withdrawn.name", locale=_withdrawn_locale(conn, obj, settings_lang=settings_lang))
     content = WITHDRAWN_MASK_HTML
     if share_url:
         link = _html.escape(share_url)
         content += f'<p><a href="{link}">{link}</a></p>'
     return name, WITHDRAWN_MASK_HTML, content
+
+
+def _document_language(document: Any) -> str | None:
+    """Return a valid BCP 47 language tag from ``documents.lang`` or ``documents.meta['lang']``, or ``None``."""
+    if document is None:
+        return None
+    keys = document.keys()
+    raw = document["lang"] if "lang" in keys else None
+    if isinstance(raw, str) and raw.strip():
+        normalized = notes_text.normalize_language(raw)
+        if normalized is not None:
+            return normalized
+    raw_meta = document["meta"] if "meta" in keys else None
+    if isinstance(raw_meta, str) and raw_meta.strip():
+        try:
+            parsed = json.loads(raw_meta)
+        except ValueError:
+            parsed = None
+        if isinstance(parsed, dict) and isinstance(parsed.get("lang"), str) and parsed["lang"].strip():
+            return notes_text.normalize_language(parsed["lang"])
+    return None
+
+
+def _published_object_languages(conn: Any, obj: Any, *, document: Any, body: str, summary: str | None, settings_lang: str | None) -> tuple[str | None, str | None]:
+    """Return ``(name_language, content_language)`` for a published or withdrawn object (contract 1.27)."""
+    if obj.withdrawn_at is not None:
+        return _withdrawn_locale(conn, obj, settings_lang=settings_lang), None
+    doc_lang = _document_language(document)
+    name_language = "ko" if renditions_store.body_title(body) else doc_lang
+    content_language = "ko" if summary is not None else name_language
+    return name_language, content_language
+
+
+def _published_object_tags(conn: Any, obj: Any, *, kb_label: str | None, origin: str) -> list[ObjectTag]:
+    """Return up to ``ARTICLE_MAX_TAGS`` deduplicated hashtags from KB label, linked themes, and document entities (contract 1.27)."""
+    if obj.withdrawn_at is not None:
+        return []
+    candidates: list[str] = []
+    clean_kb = str(kb_label or "").strip()
+    if clean_kb and clean_kb.lower() != "general":
+        candidates.append(clean_kb)
+    for theme_id in themes_store.themes_of_kb(conn, obj.kb_id):
+        theme_row = themes_store.get_theme(conn, theme_id)
+        if theme_row is not None:
+            clean_theme = str(theme_row.get("label") or "").strip()
+            if clean_theme:
+                candidates.append(clean_theme)
+    for ent in dbm.document_entities(conn, obj.document_id, kb_id=obj.kb_id):
+        clean_entity = str(ent.name or "").strip()
+        if clean_entity:
+            candidates.append(clean_entity)
+    tags: list[ObjectTag] = []
+    seen: set[str] = set()
+    for label in candidates:
+        tag = notes_text.label_to_hashtag(label)
+        if tag is None:
+            continue
+        key = notes_text.normalize_hashtag(tag)
+        if key in seen:
+            continue
+        seen.add(key)
+        tags.append(ObjectTag(name=f"#{tag}", href=notes_text.hashtag_href(origin, tag)))
+        if len(tags) >= ARTICLE_MAX_TAGS:
+            break
+    return tags
 
 
 def published_object_text(conn: Any, obj: Any, *, template: str, share_url: str | None, settings_lang: str | None) -> tuple[str, str | None, str]:
@@ -1680,7 +1765,7 @@ def federation_internal_routes(settings: Any, *, now: Callable[[], float] = time
             obj, rendition_object = owning
             account = store.get(obj.account_id)
             # The object is public while its account is an actor, its theme is public, and its document is not hidden (decision GD8). A rendition object is public with its document object.
-            theme = conn.execute("SELECT is_public FROM knowledge_bases WHERE id=?", (obj.kb_id,)).fetchone()
+            theme = conn.execute("SELECT is_public, label FROM knowledge_bases WHERE id=?", (obj.kb_id,)).fetchone()
             document = dbm.get_document_row(conn, obj.document_id, kb_id=obj.kb_id)
             if not _is_actor(account) or theme is None or not theme["is_public"] or document is None or document["hidden"]:
                 return _not_found()
@@ -1692,7 +1777,10 @@ def federation_internal_routes(settings: Any, *, now: Callable[[], float] = time
             address_token = permalinks.token_of(conn, "document", obj.document_id)
             share_url = None if address_token is None else permalinks.permalink_url(origin, address_token) + ("" if rendition_object is None else f"/renditions/{template}")
             body = rendition_body_text(document, rendition)
-            name, summary, html = published_object_text(conn, obj, template=template, share_url=share_url, settings_lang=getattr(settings, "ui_lang", None))
+            settings_lang = getattr(settings, "ui_lang", None)
+            name, summary, html = published_object_text(conn, obj, template=template, share_url=share_url, settings_lang=settings_lang)
+            name_language, content_language = _published_object_languages(conn, obj, document=document, body=body, summary=summary, settings_lang=settings_lang)
+            tags = _published_object_tags(conn, obj, kb_label=theme["label"], origin=origin)
             withdrawn = obj.withdrawn_at is not None
             client = _client()
             try:
@@ -1708,6 +1796,9 @@ def federation_internal_routes(settings: Any, *, now: Callable[[], float] = time
                 name=name,
                 summary=summary,
                 content=nh3.clean(html),
+                name_language=name_language,
+                content_language=content_language,
+                tags=tags,
                 url=share_url,
                 published_at=obj.published_at if rendition_object is None else rendition_object.created_at,
                 updated_at=obj.updated_at if rendition_object is None else rendition_object.updated_at,

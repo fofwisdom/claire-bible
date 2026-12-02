@@ -9,19 +9,23 @@ from __future__ import annotations
 
 import html
 import re
+import unicodedata
 from dataclasses import dataclass
-from urllib.parse import quote
+from urllib.parse import quote, urlsplit
 
 import nh3
 
 __all__ = [
+    "NOTE_HASHTAG_MAX_CHARS",
     "NOTE_MAX_MENTIONS",
     "NOTE_MAX_TAGS",
     "NOTE_SUMMARY_MAX_CHARS",
     "NoteTextError",
     "RenderedNote",
     "hashtag_href",
+    "label_to_hashtag",
     "normalize_handle",
+    "normalize_hashtag",
     "normalize_language",
     "normalize_text",
     "render_note",
@@ -31,15 +35,20 @@ __all__ = [
 NOTE_MAX_MENTIONS = 16
 NOTE_MAX_TAGS = 32
 NOTE_SUMMARY_MAX_CHARS = 500
+NOTE_HASHTAG_MAX_CHARS = 100
 
-_URL = r"https?://[^\s<>\"']+"
+_URL = r"(?<![A-Za-z0-9_])https?://[^\s<>\"']+"
 _MENTION = r"(?<![\w/@.])@[A-Za-z0-9_][A-Za-z0-9_.-]{0,63}@[A-Za-z0-9](?:[A-Za-z0-9.-]{0,251}[A-Za-z0-9])?"
-_HASHTAG = r"(?<![\w/&#])#\w{1,100}"
+_HASHTAG = r"(?<![\w/&#\uff03])[#\uff03]\w+"
 _TOKEN = re.compile(f"(?P<url>{_URL})|(?P<mention>{_MENTION})|(?P<tag>{_HASHTAG})")
 _LANGUAGE = re.compile(r"^[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8}){0,3}$")
 _HANDLE = re.compile(r"^@?([A-Za-z0-9_][A-Za-z0-9_.-]{0,63})@([A-Za-z0-9](?:[A-Za-z0-9.-]{0,251}[A-Za-z0-9])?)$")
+_PARAGRAPH_BREAK = re.compile(r"\n[ \t]*\n+")
+_WORD_RUNS = re.compile(r"[^\W_]+", re.UNICODE)
 # Characters that end a sentence after an address are not a part of the address.
-_URL_TRAILING = ".,;:!?)]}'\""
+_URL_TRAILING_SENTENCE = ".,;:!?'\""
+_URL_REL = "nofollow noopener noreferrer"
+_HASHTAG_REL = "tag nofollow noopener noreferrer"
 
 
 class NoteTextError(ValueError):
@@ -62,7 +71,7 @@ class RenderedNote:
 def normalize_text(text: str) -> str:
     """Line ends as ``\\n``, no control character except a line end and a tab, no space at the ends."""
     cleaned = text.replace("\r\n", "\n").replace("\r", "\n")
-    cleaned = "".join(ch for ch in cleaned if ch in "\n\t" or ord(ch) >= 32 and ord(ch) != 127)
+    cleaned = "".join(ch for ch in cleaned if ch in "\n\t" or (ord(ch) >= 32 and not (0x7F <= ord(ch) <= 0x9F)))
     return cleaned.strip()
 
 
@@ -78,9 +87,60 @@ def normalize_language(value: str) -> str | None:
     return text if _LANGUAGE.match(text) else None
 
 
+def normalize_hashtag(value: str) -> str:
+    """Normalize a hashtag name with Unicode NFKC and lowercase."""
+    return unicodedata.normalize("NFKC", value).lower()
+
+
+def label_to_hashtag(label: str, *, max_chars: int = 64) -> str | None:
+    """Convert a label to a valid hashtag name without ``#``, or ``None`` when it cannot make one."""
+    nfkc = unicodedata.normalize("NFKC", label)
+    words = _WORD_RUNS.findall(nfkc)
+    if not words:
+        return None
+    joined = words[0] if len(words) == 1 else "".join(word[0].upper() + word[1:] for word in words)
+    if not joined or not any(ch.isalpha() for ch in joined) or len(joined) > max_chars:
+        return None
+    return joined
+
+
 def hashtag_href(origin: str, tag: str) -> str:
     """The address of a hashtag in the HTML and in the ``Hashtag`` tag. Claire has no page for a hashtag yet: the address identifies the tag only."""
-    return f"{origin}/tags/{quote(tag.lower(), safe='')}"
+    return f"{origin}/tags/{quote(normalize_hashtag(tag), safe='')}"
+
+
+def _trim_url(token: str) -> str:
+    """Remove trailing sentence punctuation and unmatched closing brackets from a candidate address."""
+    while token:
+        last = token[-1]
+        if last in _URL_TRAILING_SENTENCE:
+            token = token[:-1]
+        elif last == ")" and token.count(")") > token.count("("):
+            token = token[:-1]
+        elif last == "]" and token.count("]") > token.count("["):
+            token = token[:-1]
+        elif last == "}" and token.count("}") > token.count("{"):
+            token = token[:-1]
+        else:
+            break
+    return token
+
+
+def _is_valid_url(token: str) -> bool:
+    """Return True when ``token`` is a valid ``http`` or ``https`` address with a dotted host."""
+    if "<" in token or ">" in token:
+        return False
+    try:
+        parsed = urlsplit(token)
+        _ = parsed.port
+    except ValueError:
+        return False
+    if parsed.scheme.lower() not in ("http", "https"):
+        return False
+    host = parsed.hostname
+    if not host or "." not in host or host.startswith(".") or host.endswith(".") or ".." in host:
+        return False
+    return True
 
 
 def _line_html(line: str, origin: str, mention_iris: dict[str, str | None], mentions: dict[str, None], tags: dict[str, str]) -> str:
@@ -90,14 +150,13 @@ def _line_html(line: str, origin: str, mention_iris: dict[str, str | None], ment
         token = match.group(0)
         end = match.end()
         if match.lastgroup == "url":
-            while token and token[-1] in _URL_TRAILING:
-                token = token[:-1]
-                end -= 1
-            if len(token) <= len("https://"):
+            trimmed = _trim_url(token)
+            if not _is_valid_url(trimmed):
                 continue
+            end = match.start() + len(trimmed)
             parts.append(html.escape(line[position : match.start()], quote=False))
-            address = html.escape(token, quote=True)
-            parts.append(f'<a href="{address}">{address}</a>')
+            address = html.escape(trimmed, quote=True)
+            parts.append(f'<a href="{address}" rel="{_URL_REL}" target="_blank">{address}</a>')
         elif match.lastgroup == "mention":
             handle = normalize_handle(token)
             if handle is None:
@@ -106,15 +165,15 @@ def _line_html(line: str, origin: str, mention_iris: dict[str, str | None], ment
             mentions.setdefault(handle, None)
             label = html.escape(handle, quote=False)
             iri = mention_iris.get(handle)
-            parts.append(f'<span class="h-card"><a href="{html.escape(iri, quote=True)}" class="u-url mention">{label}</a></span>' if iri else f'<span class="h-card">{label}</span>')
+            parts.append(f'<span class="h-card"><a href="{html.escape(iri, quote=True)}" class="u-url mention" rel="{_URL_REL}">{label}</a></span>' if iri else f'<span class="h-card">{label}</span>')
         else:
             name = token[1:]
-            # A number is not a hashtag (for example "#1").
-            if name.isdigit():
+            # A hashtag must have at least one alphabetic character and stay within the length limit.
+            if len(name) > NOTE_HASHTAG_MAX_CHARS or not any(ch.isalpha() for ch in name):
                 continue
             parts.append(html.escape(line[position : match.start()], quote=False))
-            tags.setdefault(name.lower(), name)
-            parts.append(f'<a href="{html.escape(hashtag_href(origin, name), quote=True)}" class="mention hashtag">#{html.escape(name, quote=False)}</a>')
+            tags.setdefault(normalize_hashtag(name), name)
+            parts.append(f'<a href="{html.escape(hashtag_href(origin, name), quote=True)}" class="mention hashtag" rel="{_HASHTAG_REL}">#{html.escape(name, quote=False)}</a>')
         position = end
     parts.append(html.escape(line[position:], quote=False))
     return "".join(parts)
@@ -136,7 +195,7 @@ def render_note(text: str, *, origin: str, mention_iris: dict[str, str | None] |
     mentions: dict[str, None] = {}
     tags: dict[str, str] = {}
     paragraphs = []
-    for block in re.split(r"\n{2,}", body):
+    for block in _PARAGRAPH_BREAK.split(body):
         lines = [_line_html(line, origin, known, mentions, tags) for line in block.split("\n")]
         paragraphs.append(f"<p>{'<br>'.join(lines)}</p>")
     if len(mentions) > NOTE_MAX_MENTIONS:
@@ -145,7 +204,7 @@ def render_note(text: str, *, origin: str, mention_iris: dict[str, str | None] |
         raise NoteTextError("too_many_tags")
     if quote_url:
         address = html.escape(quote_url, quote=True)
-        paragraphs.append(f'<p class="quote-inline">RE: <a href="{address}">{address}</a></p>')
-    # RS10: the allowlist has no element that loads a resource. nh3 adds the rel value to each link.
-    cleaned = nh3.clean("".join(paragraphs), tags={"p", "br", "a", "span"}, attributes={"a": {"href", "class"}, "span": {"class"}, "p": {"class"}}, url_schemes={"http", "https"}, link_rel="nofollow noopener noreferrer")
+        paragraphs.append(f'<p class="quote-inline">RE: <a href="{address}" rel="{_URL_REL}" target="_blank">{address}</a></p>')
+    # RS10: the allowlist has no element that loads a resource. Explicit rel values stay intact with link_rel=None.
+    cleaned = nh3.clean("".join(paragraphs), tags={"p", "br", "a", "span"}, attributes={"a": {"href", "class", "rel", "target"}, "span": {"class"}, "p": {"class"}}, url_schemes={"http", "https"}, link_rel=None)
     return RenderedNote(html=cleaned, mentions=tuple(mentions), tags=tuple(tags.values()))

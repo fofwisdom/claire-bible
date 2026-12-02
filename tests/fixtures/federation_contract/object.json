@@ -11,6 +11,14 @@
     "name": "Published Title",
     "summary": null,
     "content": "<p>Published Title</p><p><a href=\"https://claire.example.com/silvercord/sharetkn23456abc\" rel=\"noopener noreferrer\">https://claire.example.com/silvercord/sharetkn23456abc</a></p>",
+    "name_language": null,
+    "content_language": null,
+    "tags": [
+      {
+        "name": "#AlicePublic",
+        "href": "https://claire.example.com/tags/alicepublic"
+      }
+    ],
     "url": "https://claire.example.com/silvercord/sharetkn23456abc",
     "published_at": 1800000310.0,
     "updated_at": 1800000320.0,

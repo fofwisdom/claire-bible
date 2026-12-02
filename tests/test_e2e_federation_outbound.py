@@ -84,7 +84,8 @@ def test_e2e_reply_edit_and_delete_of_a_note(env):
     assert record["tags"] == [{"name": "#Claire", "href": f"{PUBLIC_URL}/tags/claire"}]
     # RS10: the HTML comes from plain text. The script is text, the known mention and the address are links, and the unknown mention is text.
     assert "<script>" not in record["content"] and "&lt;script&gt;" in record["content"]
-    assert f'<a href="{CAROL}" class="u-url mention"' in record["content"] and '<a href="https://example.org/a"' in record["content"]
+    assert f'<a href="{CAROL}" class="u-url mention"' in record["content"] and '<a href="https://example.org/a" rel="nofollow noopener noreferrer" target="_blank">https://example.org/a</a>' in record["content"]
+    assert 'class="mention hashtag" rel="tag nofollow noopener noreferrer"' in record["content"]
     assert '<span class="h-card">@dan@other.example</span>' in record["content"]
     # The sidecar resolved the second mention: Claire stores the actor and makes the link.
     assert _ack(env, task, mentions=[{"handle": "@dan@other.example", "iri": "https://other.example/users/dan"}])["status"] == "handed_off"
@@ -246,3 +247,58 @@ def test_e2e_favourite_and_boost_with_undo(env):
     _ack(env, like_task)
     assert c.request("DELETE", f"{path}/favourite", session=env.alpha_session).json()["favourited"] is False
     assert [(t["kind"], t["ref_id"]) for t in _tasks(env) if t["kind"] == "undo_like"] == [("undo_like", str(like_task["id"]))]
+
+
+def test_e2e_article_metadata_and_note_html_rendering(env):
+    """End-to-end verification for Contract 1.27 Article languages/tags and clean-room Note HTML rendering."""
+    import json
+    from claire.store import themes as themes_store
+
+    c, sc = env.client, env.sidecar
+    # Note HTML: balanced-paren URL, Unicode/fullwidth hashtag, numeric rejection, and XSS sanitization.
+    note_res = c.request(
+        "POST",
+        NOTES,
+        session=env.alpha_session,
+        json={"content": "See https://en.wikipedia.org/wiki/ActivityPub_(protocol). ＃OpenSource #지식그래프 #123 <img src=x onerror=alert(1)>"},
+    )
+    assert note_res.status_code == 201, note_res.text
+    note_rec = sc.call("GET", f"/notes/{note_res.json()['note']['id']}").json()
+    assert 'href="https://en.wikipedia.org/wiki/ActivityPub_(protocol)" rel="nofollow noopener noreferrer" target="_blank"' in note_rec["content"]
+    assert 'rel="tag nofollow noopener noreferrer"' in note_rec["content"]
+    assert "<img" not in note_rec["content"] and "&lt;img src=x onerror=alert(1)&gt;" in note_rec["content"]
+    assert note_rec["tags"] == [
+        {"name": "#OpenSource", "href": f"{PUBLIC_URL}/tags/opensource"},
+        {"name": "#지식그래프", "href": f"{PUBLIC_URL}/tags/%EC%A7%80%EC%8B%9D%EA%B7%B8%EB%9E%98%ED%94%84"},
+    ]
+
+    # Article metadata: KB label + linked theme + document entity + Korean rendition body title + extraction summary.
+    kb_number = 516412345678909999
+
+    def _seed_doc(conn) -> None:
+        conn.execute("INSERT INTO knowledge_bases (id, seq, label, is_personal, is_public, effective_knowledge_type, created_at, updated_at, account_id, number) VALUES (99, 99, 'Tech Notes', 1, 1, 'real', 1, 1, ?, ?)", (env.alpha, kb_number))
+        theme = themes_store.create_theme(conn, label="Fediverse", knowledge_type="real", now=1.0)
+        themes_store.add_theme_member(conn, theme_id=theme["id"], kb_id=99, source="created", now=1.0)
+        conn.execute("INSERT INTO documents (id, kb_id, title, lang, detail, detail_format, hidden, fetched_at) VALUES ('doc-meta-e2e', 99, 'English Source Title', 'en', '= 한국어 정리 제목\n\n== 본문\n\n내용.', 'adoc', 0, 1)")
+        conn.execute("INSERT INTO extractions (kb_id, document_id, provider, model, prompt_version, raw_response, created_at) VALUES (99, 'doc-meta-e2e', 'gemini', 'm', 'v1', ?, 1.0)", (json.dumps({"summary": "한국어 요약."}),))
+        conn.execute("INSERT INTO entities (id, kb_id, type, name, norm_name, sources, created_at, updated_at) VALUES ('ent-e2e-1', 99, 'concept', 'ActivityPub', 'activitypub', ?, 1.0, 1.0)", (json.dumps(["doc-meta-e2e"]),))
+        conn.commit()
+
+    _db(env.settings, _seed_doc)
+    pub = c.request("POST", "/api/federation/publish", session=env.alpha_session, json={"kb": str(kb_number), "document_id": "doc-meta-e2e"})
+    assert pub.status_code == 202, pub.text
+    object_id = pub.json()["object"]["id"]
+
+    article = sc.call("GET", f"/objects/{object_id}").json()
+    assert (article["name"], article["name_language"], article["content_language"]) == ("한국어 정리 제목", "ko", "ko")
+    assert article["tags"] == [
+        {"name": "#TechNotes", "href": f"{PUBLIC_URL}/tags/technotes"},
+        {"name": "#Fediverse", "href": f"{PUBLIC_URL}/tags/fediverse"},
+        {"name": "#ActivityPub", "href": f"{PUBLIC_URL}/tags/activitypub"},
+    ]
+
+    # Withdrawn Article clears content_language and tags, and keeps resolved locale as name_language.
+    wd = c.request("POST", "/api/federation/withdraw", session=env.alpha_session, json={"object_id": object_id})
+    assert wd.status_code == 202, wd.text
+    masked = sc.call("GET", f"/objects/{object_id}").json()
+    assert (masked["name_language"], masked["content_language"], masked["tags"]) == ("en", None, [])

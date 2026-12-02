@@ -12,7 +12,7 @@ Rev. 4, 2026-12-02. Status: implemented (PV1 to PV7) on main; the current state 
 
 1. The publish dialog `#modal-publish` (`src/bible/templates/syndication.html`, `openPublishModal` in `src/bible/static/js/syndication_live.js`) shows the document, the handle, the rendition chips, and one notice paragraph. It shows no preview ([`FEDERATION.md`](../implementation/FEDERATION.md) Section 7.7).
 2. The delivered object is an `Article` (`sidecar/fedify/src/sidecar.ts` `#article`): `name` (title), `content` (`_published_object_content` in `src/claire/api/federation_routes.py`: the summary cut at 500 characters as one paragraph, then a paragraph with the permalink), `url` (the permalink `/silvercord/{token}`), `published`, `updated`, `to` Public, `cc` followers. It has no `summary`. The body is never in the object.
-3. Mastodon (source on `main`, read 2026-12-02): `Article` is in `CONVERTED_TYPES` (`app/lib/activitypub/activity.rb`). For a converted type, `processed_text` (`app/lib/activitypub/parser/status_parser.rb`) is `<h2>name</h2>`, then `summary` if present, then the linkified `url`; `content` is not used, and `summary` is not a content warning (`processed_spoiler_text` is empty). The sanitizer changes `h1`–`h6` to `<p><strong>` (`lib/sanitize_ext/sanitize_config.rb`). Thus with the object of fact 2, a Mastodon user sees the title and the link only; the summary shows only in the link card.
+3. Mastodon (ActivityPub specification `docs.joinmastodon.org/spec/activitypub/`, W3C ActivityStreams 2.0, FEP-b2b8, and observed public behavior): Mastodon converts an `Article` object into a status post that shows `name`, `summary` (if present, not as a content warning), and the link to `url`; it ignores `content` and renders headings as bold paragraphs. Thus with the object of fact 2, a Mastodon user sees the title and the link only; the summary shows only in the link card.
 4. The link card comes from the Open Graph tags of the permalink page (`render_open_graph_tags` in `src/bible/web/metadata.py`): title 100 characters, description 220 characters, the preview image or the site icon.
 5. The Claire client treats each `summary` as a content warning: `_item_view` in `src/claire/api/accounts_routes/federation.py` (`warned = item.sensitive or bool(item.summary)`, the list text is empty) and `renderList` / `entryHtml` in `src/bible/static/js/syndication_client.js`. The item JSON already has `type` (`object_type`).
 6. `GET /api/federation/status` gives `followers.total` only (FEDERATION.md Section 7.5, `account_federation_status`).
@@ -171,7 +171,6 @@ The item action labels and the time labels in the previews use the existing keys
 
 ## 9. Sources
 
-- Mastodon `app/lib/activitypub/parser/status_parser.rb`: https://github.com/mastodon/mastodon/blob/main/app/lib/activitypub/parser/status_parser.rb
-- Mastodon `app/lib/activitypub/activity.rb`: https://github.com/mastodon/mastodon/blob/main/app/lib/activitypub/activity.rb
-- Mastodon `lib/sanitize_ext/sanitize_config.rb`: https://github.com/mastodon/mastodon/blob/main/lib/sanitize_ext/sanitize_config.rb
-- Mastodon `app/services/fetch_link_card_service.rb`: https://github.com/mastodon/mastodon/blob/main/app/services/fetch_link_card_service.rb
+- Mastodon ActivityPub specification: https://docs.joinmastodon.org/spec/activitypub/
+- W3C ActivityStreams Vocabulary: https://www.w3.org/TR/activitystreams-vocabulary/
+- FEP-b2b8 (Long-form Text): https://codeberg.org/fediverse/fep/src/branch/main/fep/b2b8/fep-b2b8.md

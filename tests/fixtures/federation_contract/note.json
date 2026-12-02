@@ -8,7 +8,7 @@
     "public_id": "816412345678901240",
     "actor_public_id": "116412345678901234",
     "type": "Note",
-    "content": "<p><span class=\"h-card\"><a href=\"https://remote.example/users/carol\" class=\"u-url mention\" rel=\"nofollow noopener noreferrer\">@carol@remote.example</a></span> Hello <a href=\"https://claire.example.com/tags/claire\" class=\"mention hashtag\" rel=\"nofollow noopener noreferrer\">#Claire</a> <span class=\"h-card\">@dan@other.example</span></p>",
+    "content": "<p><span class=\"h-card\"><a href=\"https://remote.example/users/carol\" class=\"u-url mention\" rel=\"nofollow noopener noreferrer\">@carol@remote.example</a></span> Hello <a href=\"https://claire.example.com/tags/claire\" class=\"mention hashtag\" rel=\"tag nofollow noopener noreferrer\">#Claire</a> <span class=\"h-card\">@dan@other.example</span></p>",
     "summary": "Greeting",
     "sensitive": true,
     "language": "en",
