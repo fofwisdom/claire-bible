@@ -1,6 +1,6 @@
 # Replies and Threads on the User Home Timeline (`USER_HOME_REPLIES_AND_THREAD_DESIGN`)
 
-Rev. 1, 2026-12-02. Status: decided, not implemented. Prototype: [`prototypes/user_home_thread_prototype.html`](prototypes/user_home_thread_prototype.html) (the buttons marked 「결정」 are the decided options). Parent design: [`USER_HOME_ACTIVITYPUB_DESIGN.md`](USER_HOME_ACTIVITYPUB_DESIGN.md).
+Rev. 2, 2026-12-02. Status: decided, not implemented. Prototype: [`prototypes/user_home_thread_prototype.html`](prototypes/user_home_thread_prototype.html) (the buttons marked 「결정」 are the decided options). Parent design: [`USER_HOME_ACTIVITYPUB_DESIGN.md`](USER_HOME_ACTIVITYPUB_DESIGN.md).
 
 ## 1. Owner request (2026-12-02)
 
@@ -10,8 +10,9 @@ Rev. 1, 2026-12-02. Status: decided, not implemented. Prototype: [`prototypes/us
   - Q2: 오른쪽 칸.
   - Q3: "다른 사람의 답글이 방문자에게 보이는지는 답글 작성자가 정한 공개 범위를 따릅니다."
   - Q4: "답글 모으기는 ActivityPub 구현 공통사항입니다. 답글 수집 찾는 중 화면도 마음에 드네요."
+  - Q5 (Rev. 2): "통상의 ActivityPub처럼 호환하면 됩니다. 저는 해당 항목에서 커스터마이즈한 사항을 인지하지 못하고 있습니다. 글타래 응답이 보는 사람마다 다름이 당연합니다."
 
-Q1 to Q4 came from agent questions that the owner answered. Implement what this document states, and do not extend it.
+Q1 to Q5 came from agent questions that the owner answered. Implement what this document states, and do not extend it.
 
 ## 2. Facts at the base commit (`a9d16e80`)
 
@@ -31,6 +32,7 @@ Q1 to Q4 came from agent questions that the owner answered. Implement what this 
 | RT2 | The thread opens in the right column (the place of the Knowledge Base column) when the container is at least 820 px wide; on a narrower container it replaces the timeline, with "← 타임라인". | Owner Q2 |
 | RT3 | A reply shows to a viewer only when the audience that its author chose includes that viewer. | Owner Q3 |
 | RT4 | The reply fetch (opinions) is a function of every own object, not only of documents: notes too. | Owner Q4 |
+| RT6 | Replies follow the audience rules of usual ActivityPub servers: a followers-only reply shows to a viewer that follows its author, a direct reply shows to the actors that it addresses, and the thread answer differs for each viewer. | Owner Q5 |
 | RT5 | The thread view shows the state of the fetch ("다른 서버에서 답글을 더 찾고 있습니다. 찾은 답글은 이 자리에 더해집니다.") while a fetch runs, as in the prototype. | Owner Q4 |
 
 ### 3.1 RT3 with the data of today, and the open part
@@ -44,7 +46,12 @@ What Claire stores now (fact 5) gives this result of RT3:
 | Followers only | the followers collection of the author, no `as:Public` | Nobody: Claire does not store the content |
 | Direct | mentioned actors only | Nobody: Claire does not store the content |
 
-**Open question for the owner (Q5).** RT3 can also mean: a followers-only reply shows to a signed-in viewer of this server that follows its author, and a direct reply shows to the accounts that it addresses (for example the author of the post). That needs a change of RD11 (fact 5): Claire must store the content and the audience of non-public replies, and the thread answer must differ for each viewer. This design does not do it until the owner decides. The stored audience of RT-U1 (Section 4.1) is the first part of either choice.
+**Owner decision Q5 (RT6).** Claire follows the usual ActivityPub behaviour: the result of the table above for public and quiet public replies stays, and Section 4.7 (RT-U6) adds followers-only and direct replies for the viewers that their audience includes. The owner did not know that RD11 left these posts out (fact 5).
+
+Scope of the change of RD11 (exactly this, nothing more):
+
+- Changes: a non-public post that replies to an own post (a note or a published object of an account of this server) and that reaches this server by delivery is stored with its content and its audience, and the thread answer and the timeline fields show it to the viewers of Section 4.7.
+- Does not change: the composition of followers-only posts and direct messages by accounts of this server, a direct message view of `/syndication`, the store of non-public posts that are not replies to own posts (they keep the count and the automatic notice of FEDERATION.md Section 22.5), and the fetch of non-public posts from other servers (a server actor cannot read them).
 
 ## 4. Design
 
@@ -121,6 +128,20 @@ What Claire stores now (fact 5) gives this result of RT3:
 
 Remove `home.timeline.reply_label` when the old box goes.
 
+### 4.7 RT-U6: Non-public replies for their audience (RT6)
+
+- Inbound: when a `Create` of a non-public post has `inReplyTo` = an own post, the sidecar sends it with content (not as the reduced event of Section 22.5), with `audience` `"followers"` (the followers collection of the author is in `to` or `cc`) or `"direct"` (else), and with `addressed`: the actor IDs of `to`, `cc`, and the `Mention` tags. Contract 1.27. Claire stores it as a reply opinion of the own post (`federation_opinions`) with `audience` and a new column `addressed_json` (`client.db`). The automatic notice of Section 22.5 is not sent for such a reply.
+- Who sees an entry:
+  - `public`, `quiet`: each viewer.
+  - `followers`: a signed-in viewer of this server whose account follows the author (an accepted follow in `federation_following`), or whose actor ID is in `addressed` (a reply usually addresses the author of the post).
+  - `direct`: a signed-in viewer whose actor ID is in `addressed`.
+  - No other viewer, also not an admin: this is the rule of usual ActivityPub servers (RT6).
+- The thread answer (`GET /@{username}/posts/{post_id}/thread`) and the timeline fields (`replies`, `reply_preview`) apply this rule for the viewer of the request. The answer is `Cache-Control: no-store, private` and `Vary: Cookie`. A viewer without a session gets only `public` and `quiet` entries, the same as before.
+- An entry with `audience` `followers` or `direct` has a mark in the view ("팔로워 공개", "멘션한 사람만"), so that the viewer knows that the reply is not public. The opinions page JSON of a document (의견 tab) applies the same rule.
+- The walk of the reply fetch (RT-U2) never gets non-public posts; only deliveries bring them.
+- Remote `Delete` and `Update` of such a reply change its row as for a public opinion.
+- Tests: pytest of the three audiences for an anonymous viewer, a follower of the author, an addressed account, the author of the post when it is not addressed, and an admin; the sidecar test that a non-public reply to an own post comes with content and `addressed`, and that a non-public post that is not such a reply still comes reduced.
+
 ## 5. Agent decisions (2026-12-02)
 
 | ID | Decision | Reason |
@@ -139,12 +160,14 @@ Remove `home.timeline.reply_label` when the old box goes.
 | RT-U2 | Opinions of notes, ancestors, purge, daily refresh, hide, delete of a note | pytest: a note keeps its opinions through `purge_gone_objects`; a deleted note loses them; `active_objects` includes a note; ancestors are not in counts and not in the 의견 tab; hide of a reply of a note. Real sidecar test (`tests/test_local_federation.py` pattern): a reply of another local account to a note is found by a fetch |
 | RT-U3 | `GET /@{username}/posts/{post_id}/thread` | pytest: 404 rules, tree order, ancestors with an unavailable parent, RT3 filter, hidden entries for owner and visitor, `refresh` running |
 | RT-U4 | Timeline fields | pytest: `replies`, `reply_preview` (two, oldest first, RT3), `reply_to` (own, other, unavailable) |
+| RT-U6 | Non-public replies for their audience (Section 4.7), contract 1.27, `client.db` `addressed_json` | See Section 4.7 |
 | RT-U5 | View | E2E (new spec, session name in `e2e/seed_db.py`): wide layout opens the thread in the right column and marks the post; narrow layout replaces the timeline; Esc, back, and reload with `?post=`; "모두 보기" and the parent line open the thread; fetch state line appears and new replies are added; owner hide; no console errors |
 
-Order: RT-U1, RT-U2, RT-U3, RT-U4, RT-U5. Q5 (Section 3.1) is not in these units.
+Order: RT-U1, RT-U2, RT-U3, RT-U4, RT-U5, RT-U6. RT-U6 needs RT-U1 (the stored audience).
 
 ## 7. Documents to update at implementation
 
-- `docs/implementation/FEDERATION.md`: Section 4.7 (opinions of notes, ancestors, purge), the contract version list (1.26), Section 28 (User Home timeline fields and the thread route).
+- `docs/implementation/FEDERATION.md`: Section 4.7 (opinions of notes, ancestors, purge, non-public replies), Section 22.5 (no automatic notice for a non-public reply to an own post), the contract version list (1.26, 1.27), Section 28 (User Home timeline fields and the thread route).
+- [`FEDERATION_REMOTE_READING_DESIGN.md`](FEDERATION_REMOTE_READING_DESIGN.md) Section 1.2: RD11 gets the exception of RT6.
 - [`USER_HOME_ACTIVITYPUB_DESIGN.md`](USER_HOME_ACTIVITYPUB_DESIGN.md) Section 5.6: the limit "no number of replies" ends.
 - `docs/implementation/WEBUI.md` if it lists the User Home views.
