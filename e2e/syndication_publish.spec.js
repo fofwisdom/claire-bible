@@ -17,16 +17,28 @@ const PREVIEW = {
   url: 'https://claire.example/silvercord/tokenabc',
   card: { title: 'Card Title', description: 'Card description.', image: '/icon?p=android-chrome-512x512.png', large: false },
   renditions: ['standard', 'concise'],
-  published: false
+  published: false,
+  object_id: null
 };
 
 function json(route, body, status) {
   return route.fulfill({ status: status || 200, contentType: 'application/json', body: JSON.stringify(body) });
 }
 
-async function mockFederation(page, published, publishRequests, publishStatus) {
+async function mockFederation(page, published, publishRequests, publishStatus, retractRequests) {
   await page.route('**/api/federation/status', route => json(route, STATUS));
-  await page.route('**/api/federation/publish-preview?**', route => json(route, PREVIEW));
+  // A document of the published list gets the preview of a published object.
+  await page.route('**/api/federation/publish-preview?**', route => {
+    const id = new URL(route.request().url()).searchParams.get('document_id');
+    const item = published.items.find(x => x.document_id === id);
+    return json(route, item ? Object.assign({}, PREVIEW, { published: true, object_id: item.id }) : PREVIEW);
+  });
+  await page.route('**/api/federation/retract', route => {
+    const body = route.request().postDataJSON();
+    if (retractRequests) retractRequests.push(body);
+    published.items = published.items.filter(x => x.id !== body.object_id);
+    return json(route, { retracted: true, object_id: body.object_id, task: { id: 2, kind: 'delete' } }, 202);
+  });
   await page.route('**/api/federation/timeline?**', route => json(route, { items: [], next_max_id: null, counts: { total: 0, unread: 0, starred: 0, mentions: 0, unread_mentions: 0, ingested: 0, published: published.items.length } }));
   await page.route('**/api/federation/objects?**', route => json(route, { total: published.items.length, items: published.items, next_max_id: null }));
   await page.route('**/api/federation/objects/*/opinions', route => json(route, { queued: false }, 202));
@@ -44,8 +56,9 @@ test.describe('publication and cross-theme dispatch of /syndication', () => {
     const errors = watchErrors(page);
     const published = { items: [] };
     const publishRequests = [];
+    const retractRequests = [];
     await page.setViewportSize({ width: 1500, height: 900 });
-    await mockFederation(page, published, publishRequests);
+    await mockFederation(page, published, publishRequests, null, retractRequests);
     await authenticateOwner(page, 'syndpub001');
 
     await page.goto('/syndication?stage=ingest', { waitUntil: 'domcontentloaded' });
@@ -138,7 +151,26 @@ test.describe('publication and cross-theme dispatch of /syndication', () => {
     await expect(page.locator('#headlines-container [data-published-badge]')).toHaveCount(0);
     await expect(page.locator('#pub-filter, [data-pub-filter]')).toHaveCount(0);
     await expect(page.locator('#stage-publish-counts')).toHaveText('발행됨 1');
-    await expect(reader.locator(`[data-reader-for="${key.second}"] [data-open-publish]`)).toHaveText(/발행 갱신/);
+    // A published document has no manual update. Its control is the retract: the view shows the post as it is now, the automatic update, and what a retract does.
+    const retractOpen = reader.locator(`[data-reader-for="${key.second}"] [data-open-publish]`);
+    await expect(retractOpen).toHaveText(/^\s*발행 취소\s*$/);
+    await page.locator(`#headlines-container [data-row-id="${key.second}"]`).click({ button: 'right' });
+    await expect(menu.locator('[data-art-cmd="publish"]')).toHaveText('발행 취소…');
+    await page.keyboard.press('Escape');
+    await retractOpen.click();
+    const retractView = page.locator(`#headlines-container [data-publish-view="${key.second}"][data-publish-mode="retract"]`);
+    await expect(retractView).toBeVisible();
+    await expect(retractView.locator('#synd-pv-title')).toHaveText(/^\s*발행 취소\s*$/);
+    await expect(retractView.locator('#btn-confirm-publish')).toHaveCount(0);
+    await expect(retractView).toContainText('자동으로 갱신');
+    await expect(retractView).toContainText('문서와 공개 주소는 그대로 남습니다');
+    await expect(retractView.locator('#btn-cancel-publish')).toHaveText('닫기');
+    await retractView.locator('#btn-confirm-retract').click();
+    await expect(retractView).toBeHidden();
+    expect(retractRequests).toEqual([{ object_id: '950' }]);
+    // Stage 3 has no published document now.
+    await expect(page.locator('#headlines-container [data-publish-empty]')).toBeVisible();
+    await expect(page.locator('#stage-publish-counts')).not.toContainText('발행됨 1');
 
     expect(errors).toEqual([]);
   });

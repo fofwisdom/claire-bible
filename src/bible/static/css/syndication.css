@@ -608,6 +608,9 @@ body[data-stage="collect"] .kb-only, body:not([data-stage="collect"]) .client-on
 .synd-pv-body { flex: 1; min-height: 0; overflow-y: auto; padding: 12px; display: flex; flex-direction: column; gap: 14px; }
 .synd-pv-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 12px; border-top: 1px solid var(--border); background: var(--bg); }
 .synd-pv-actions { display: inline-flex; gap: 8px; flex: none; }
+.synd-btn-danger { color: #cf222e; border-color: color-mix(in srgb, #cf222e 45%, var(--border)); }
+.synd-btn-danger:hover:not(:disabled) { background: color-mix(in srgb, #cf222e 10%, var(--bg)); }
+[data-theme="dark"] .synd-btn-danger { color: #f85149; border-color: color-mix(in srgb, #f85149 45%, var(--border)); }
 .synd-pv-muted { color: var(--muted); font-size: 11.5px; }
 .synd-pv-facts { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 5px 12px; margin: 0; font-size: 12.5px; }
 .synd-pv-facts dt { color: var(--muted); }

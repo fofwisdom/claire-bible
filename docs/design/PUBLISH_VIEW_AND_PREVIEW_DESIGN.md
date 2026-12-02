@@ -29,6 +29,7 @@ Rev. 3, 2026-12-02. Status: implemented (PV1 to PV5) on main; the current state 
 | PV-Q3 | Show the recipients ("팔로워 12명 · 서버 7곳")? | Yes. |
 | PV-Q4 | Split the notice into three lines (who sees it, what goes, removal) and state that the permalink shows the body? | Yes. |
 | PV5 | — (owner request, after Rev. 1) | The first line of a publication (`name`) is the title of the rendition (정리본 제목), not the document title. |
+| PV6 | — (owner request, 2026-12-02: "발행 취소를 찾을 수 없습니다. 발행 갱신 기능이 어떤 기능인지 알 수 없습니다. 정리본 재생성 시에는 자동으로 갱신하면 됩니다. 수동으로 갱신할 요소가 없습니다.") | No manual "발행 갱신". A published document has "발행 취소" (retract) in the reader, the menus, and the publish view. Updates are automatic. |
 
 PV-Q1 to PV-Q4 came from agent questions that the owner answered: implement what this document states, and do not extend them.
 

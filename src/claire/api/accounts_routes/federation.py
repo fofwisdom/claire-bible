@@ -636,6 +636,7 @@ def routes(ctx: AccountsContext) -> list[Route]:
                 origin = ctx.config.public_origin
                 detail = document_detail(conn, document_id, include_hidden=True, kb_id=kb_id) or {}
                 card = get_web_ui_renderer().link_preview_card(detail, base_url=origin)
+                published = federation_store.get_object_for_document(conn, kb_id=kb_id, document_id=document_id)
                 return 200, {
                     "name": name,
                     "summary": abstract or None,
@@ -643,7 +644,9 @@ def routes(ctx: AccountsContext) -> list[Route]:
                     "url": None if token is None else permalinks.permalink_url(origin, token),
                     "card": {"title": card["title"], "description": card["description"], "image": card["image"], "large": card["card"] == "summary_large_image"},
                     "renditions": [r.template for r in document_renditions.list_renditions(conn, document_id, kb_id)],
-                    "published": federation_store.get_object_for_document(conn, kb_id=kb_id, document_id=document_id) is not None,
+                    "published": published is not None,
+                    # The number of the object, for a retract (POST /api/federation/retract).
+                    "object_id": None if published is None else str(published.public_id),
                 }
             finally:
                 conn.close()

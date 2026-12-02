@@ -25,6 +25,7 @@
     "federation.status": "/api/federation/status",
     "federation.publish": "/api/federation/publish",
     "federation.publishPreview": "/api/federation/publish-preview",
+    "federation.retract": "/api/federation/retract",
     "syndication.dispatch": "/api/syndication/dispatch",
     "syndication.dispatches": "/api/syndication/dispatches",
     "ingest.create": "/ingest",

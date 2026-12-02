@@ -114,6 +114,7 @@
       "federation.status": "/api/federation/status",
       "federation.publish": "/api/federation/publish",
       "federation.publishPreview": "/api/federation/publish-preview",
+      "federation.retract": "/api/federation/retract",
       "syndication.dispatch": "/api/syndication/dispatch",
       "syndication.dispatches": "/api/syndication/dispatches",
       "ingest.create": "/ingest",
@@ -437,12 +438,13 @@
     return "";
   }
 
+  // The publish control of the reader. A published document has "발행 취소" (retract) in its place: the server sends the changes of a published document itself, so there is no manual update (owner, 2026-12-02).
   function publishButtonHtml(theme, doc) {
     const block = publishBlockKey(theme);
     if (block === null) return "";
-    const label = tr(isPublished(theme, doc) ? "synd.kb.publish.update_action" : "synd.kb.publish.action");
+    if (isPublished(theme, doc)) return `<button type="button" class="tt-btn" data-open-publish="${esc(doc.id)}" data-publish-mode="retract" title="${esc(tr("synd.kb.publish.retract_title"))}">${ic("megaphone")} ${esc(tr("synd.kb.publish.retract_action"))}</button>`;
     const title = block ? tr(block) : tr("synd.kb.publish.action_title");
-    return `<button type="button" class="tt-btn tt-btn-pri" data-open-publish="${esc(doc.id)}" title="${esc(title)}" ${block ? "disabled" : ""}>${ic("megaphone")} ${esc(label)}</button>`;
+    return `<button type="button" class="tt-btn tt-btn-pri" data-open-publish="${esc(doc.id)}" data-publish-mode="publish" title="${esc(title)}" ${block ? "disabled" : ""}>${ic("megaphone")} ${esc(tr("synd.kb.publish.action"))}</button>`;
   }
 
   function publishedBadgeHtml(theme, doc) {
@@ -803,7 +805,8 @@
     if (!doc) return false;
     const block = publishBlockKey(theme);
     if (block === null) return false;
-    if (block) { ticker(tr(block)); return false; }
+    // A retract is permitted also when a new publish is not (FEDERATION.md Section 7.6).
+    if (block && !isPublished(theme, doc)) { ticker(tr(block)); return false; }
     if (state.publishView && state.publishView.docId === docId) return true;
     const container = document.getElementById("headlines-container");
     const scrollTop = state.publishView ? state.publishView.scrollTop : (container ? container.scrollTop : 0);
@@ -902,14 +905,10 @@
     return `<img class="synd-pv-card-img ${large ? "is-large" : ""}" src="${esc(src)}" alt="" loading="lazy" referrerpolicy="no-referrer"/>`;
   }
 
-  function updateNoticeHtml(published) {
-    return published ? `<p class="synd-pv-flag">${esc(tr("synd.kb.publish.preview.update"))}</p>` : "";
-  }
-
   function previewMetaHtml(published) {
     const handle = actorStatus.handle;
     const name = handle.replace(/^@/, "").split("@")[0];
-    return `<div class="synd-pv-post-meta"><span class="synd-pv-avatar" aria-hidden="true"></span><span class="synd-pv-post-name"><b>${esc(name)}</b><span>${esc(handle)}</span></span><span class="synd-pv-post-time">${esc(tr(published ? "synd.kb.publish.preview.edited" : "synd.kb.publish.preview.now"))}</span></div>`;
+    return `<div class="synd-pv-post-meta"><span class="synd-pv-avatar" aria-hidden="true"></span><span class="synd-pv-post-name"><b>${esc(name)}</b><span>${esc(handle)}</span></span><span class="synd-pv-post-time">${esc(tr(published ? "synd.kb.publish.published_badge" : "synd.kb.publish.preview.now"))}</span></div>`;
   }
 
   // The abstract of the publish preview is plain text: two line breaks between paragraphs, one line break in a paragraph. Each paragraph becomes one <p>, a single line break becomes <br>.
@@ -920,8 +919,7 @@
   function previewOtherHtml(p) {
     const link = p.url ? `<p><a href="${esc(p.url)}" target="_blank" rel="noopener noreferrer">${esc(p.url.replace(/^https?:\/\//, ""))}</a></p>` : `<p class="synd-pv-muted">${esc(tr("synd.kb.publish.preview.url_pending"))}</p>`;
     const host = p.url ? new URL(p.url).host : window.location.host;
-    return `${updateNoticeHtml(p.published)}
-      <article class="synd-pv-post synd-pv-other" data-preview-post="other">
+    return `      <article class="synd-pv-post synd-pv-other" data-preview-post="other">
         ${previewMetaHtml(p.published)}
         <div class="synd-pv-post-body"><p><strong data-preview-name>${esc(p.name)}</strong></p>${p.summary ? `<div class="synd-pv-abstract" data-preview-summary>${previewParagraphsHtml(p.summary)}</div>` : ""}${link}</div>
         <div class="synd-pv-card ${p.card.large ? "" : "is-small"}">${cardImageHtml(p.card.image, p.card.large)}<span class="synd-pv-card-text"><span class="synd-pv-muted">${esc(host)}</span><b>${esc(p.card.title)}</b><span class="synd-pv-muted">${esc(p.card.description)}</span></span></div>
@@ -933,9 +931,8 @@
     const cut = p.summary && p.summary.endsWith("…") ? `<p class="synd-pv-caption">${esc(tr("synd.kb.publish.preview.cut"))}</p>` : "";
     // The list of the client view shows the plain text of the content in one block of three lines at most (usercontent.remote_item_text): the preview has the same form.
     const link = p.url ? ` <a href="${esc(p.url)}" target="_blank" rel="noopener noreferrer">${esc(p.url)}</a>` : "";
-    return `${updateNoticeHtml(p.published)}
-      <article class="synd-post synd-pv-post" data-preview-post="claire">
-        <div class="synd-post-meta"><span class="synd-post-author">${esc(actorStatus.handle.replace(/^@/, "").split("@")[0])}</span><span class="synd-post-handle">${esc(actorStatus.handle)}</span><span class="synd-post-time">${esc(tr(p.published ? "synd.kb.publish.preview.edited" : "synd.kb.publish.preview.now"))}</span></div>
+    return `      <article class="synd-post synd-pv-post" data-preview-post="claire">
+        <div class="synd-post-meta"><span class="synd-post-author">${esc(actorStatus.handle.replace(/^@/, "").split("@")[0])}</span><span class="synd-post-handle">${esc(actorStatus.handle)}</span><span class="synd-post-time">${esc(tr(p.published ? "synd.kb.publish.published_badge" : "synd.kb.publish.preview.now"))}</span></div>
         <div class="synd-post-title" data-preview-name>${esc(p.name)}</div>
         <div class="synd-post-text">${esc(String(p.text || "").replace(/\s*\n+\s*/g, " "))}${link}</div>
       </article>
@@ -963,7 +960,7 @@
   function publishViewHtml(theme, doc) {
     const view = state.publishView;
     const published = isPublished(theme, doc);
-    const actionKey = published ? "synd.kb.publish.update_action" : "synd.kb.publish.action";
+    const actionKey = published ? "synd.kb.publish.retract_action" : "synd.kb.publish.action";
     const c = followerCounts(view);
     const counts = { other: c.total ? tr("synd.kb.publish.preview.count", { count: c.other }) : "", claire: c.total ? tr("synd.kb.publish.preview.count", { count: c.claire }) : "", public: tr("synd.kb.publish.preview.anyone") };
     const tabs = PREVIEW_TABS.map((key) => {
@@ -971,7 +968,7 @@
       return `<button type="button" role="tab" class="synd-pv-tab" id="synd-pv-tab-${key}" aria-controls="synd-pv-pane" aria-selected="${on}" tabindex="${on ? 0 : -1}" data-publish-tab="${key}">${esc(tr(`synd.kb.publish.preview.${key}`))}${counts[key] ? ` <span class="synd-pv-muted">${esc(counts[key])}</span>` : ""}</button>`;
     }).join("");
     const templates = view.preview && Array.isArray(view.preview.renditions) ? view.preview.renditions : [];
-    return `<section class="synd-pv" role="region" aria-labelledby="synd-pv-title" data-publish-view="${esc(doc.id)}">
+    return `<section class="synd-pv" role="region" aria-labelledby="synd-pv-title" data-publish-view="${esc(doc.id)}" data-publish-mode="${published ? "retract" : "publish"}">
       <div class="synd-pv-head">
         <button type="button" class="tt-btn" data-close-publish>← ${esc(tr("synd.kb.publish.back"))}</button>
         <h2 id="synd-pv-title" tabindex="-1">${ic("megaphone")} ${esc(tr(actionKey))}</h2>
@@ -984,22 +981,24 @@
           <dt>${esc(tr("synd.kb.publish.renditions_label"))}</dt><dd id="publish-renditions"><span class="synd-publish-rendition-chips">${renditionChipsHtml(templates)}</span> <span class="synd-pv-muted">${esc(tr("synd.kb.publish.renditions_hint"))}</span></dd>
         </dl>
         <div>
-          <h3 class="synd-pv-label" id="synd-pv-preview-label">${esc(tr("synd.kb.publish.preview_label"))}</h3>
+          <h3 class="synd-pv-label" id="synd-pv-preview-label">${esc(tr(published ? "synd.kb.publish.preview_label_now" : "synd.kb.publish.preview_label"))}</h3>
           <div class="synd-pv-tabs" role="tablist" aria-labelledby="synd-pv-preview-label">${tabs}</div>
           <div class="synd-pv-pane" id="synd-pv-pane" role="tabpanel" aria-labelledby="synd-pv-tab-${view.tab}">${previewPaneHtml(view, doc)}</div>
         </div>
         <ul class="synd-pv-notice">
-          <li>${esc(tr("synd.kb.publish.notice.who"))}</li>
-          <li>${esc(tr("synd.kb.publish.notice.what"))}</li>
-          ${published ? `<li>${esc(tr("synd.kb.publish.notice.update"))}</li>` : ""}
-          <li>${esc(tr("synd.kb.publish.notice.remove"))}</li>
+          ${published
+            ? `<li>${esc(tr("synd.kb.publish.notice.auto_update"))}</li><li>${esc(tr("synd.kb.publish.notice.retract_effect"))}</li><li>${esc(tr("synd.kb.publish.notice.retract_keeps"))}</li>`
+            : `<li>${esc(tr("synd.kb.publish.notice.who"))}</li><li>${esc(tr("synd.kb.publish.notice.what"))}</li><li>${esc(tr("synd.kb.publish.notice.remove"))}</li>`}
         </ul>
       </div>
       <div class="synd-pv-foot">
         <span id="publish-msg" class="synd-pv-muted" role="status">${esc(view.message)}</span>
         <span class="synd-pv-actions">
-          <button type="button" class="tt-btn" id="btn-cancel-publish" data-close-publish>${esc(tr("common.action.cancel"))}</button>
-          <button type="button" class="tt-btn tt-btn-pri" id="btn-confirm-publish" ${view.sending ? "disabled" : ""}>${ic("megaphone")} ${esc(tr(actionKey))}</button>
+          ${published
+            ? `<button type="button" class="tt-btn" id="btn-cancel-publish" data-close-publish>${esc(tr("common.action.close"))}</button>
+          <button type="button" class="tt-btn synd-btn-danger" id="btn-confirm-retract" ${view.sending || !(view.preview && view.preview.object_id) ? "disabled" : ""}>${esc(tr("synd.kb.publish.retract_action"))}</button>`
+            : `<button type="button" class="tt-btn" id="btn-cancel-publish" data-close-publish>${esc(tr("common.action.cancel"))}</button>
+          <button type="button" class="tt-btn tt-btn-pri" id="btn-confirm-publish" ${view.sending ? "disabled" : ""}>${ic("megaphone")} ${esc(tr("synd.kb.publish.action"))}</button>`}
         </span>
       </div>
     </section>`;
@@ -1045,6 +1044,8 @@
     });
     const confirmBtn = document.getElementById("btn-confirm-publish");
     if (confirmBtn) confirmBtn.addEventListener("click", () => sendPublish(theme, doc));
+    const retractBtn = document.getElementById("btn-confirm-retract");
+    if (retractBtn) retractBtn.addEventListener("click", () => sendRetract(theme, doc));
   }
 
   async function sendPublish(theme, doc) {
@@ -1071,7 +1072,7 @@
       }
       state.publishedKeys.add(`${theme.id}:${doc.id}`);
       closePublishView();
-      ticker(tr(data.created ? "synd.kb.publish.created" : "synd.kb.publish.updated", { id: doc.id, handle: actorStatus.handle }));
+      ticker(tr("synd.kb.publish.created", { id: doc.id, handle: actorStatus.handle }));
       if (typeof bridge.onPublished === "function") bridge.onPublished();
     } catch (err) {
       if (state.publishView !== view) return;
@@ -1080,6 +1081,53 @@
       renderPublishView();
     }
   }
+
+  // Retract (POST /api/federation/retract): the object gets a tombstone, and the followers get a Delete. The object number comes from the preview.
+  async function sendRetract(theme, doc) {
+    const view = state.publishView;
+    if (!view || view.sending || !(view.preview && view.preview.object_id)) return;
+    view.sending = true;
+    view.message = tr("synd.kb.publish.retracting");
+    renderPublishView();
+    try {
+      const resp = await fetch(apiUrlFor("federation.retract"), {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Accept: "application/json" },
+        body: JSON.stringify({ object_id: view.preview.object_id })
+      });
+      const data = await resp.json().catch(() => ({}));
+      if (state.publishView !== view) return;
+      if (resp.status !== 202 || !data.retracted) {
+        view.sending = false;
+        view.message = tr("synd.kb.publish.retract_failed", { error: data.error || `HTTP ${resp.status}` });
+        ticker(view.message);
+        renderPublishView();
+        return;
+      }
+      state.publishedKeys.delete(`${theme.id}:${doc.id}`);
+      closePublishView();
+      ticker(tr("synd.kb.publish.retracted", { id: doc.id }));
+      if (typeof bridge.onPublished === "function") bridge.onPublished();
+    } catch (err) {
+      if (state.publishView !== view) return;
+      view.sending = false;
+      view.message = tr("synd.kb.network_error", { error: (err && err.message) || err });
+      renderPublishView();
+    }
+  }
+
+  // The publish command of the two menus has the name of what it opens for the document of the menu: "발행…" or "발행 취소…".
+  ["pop-article-actions", "pop-doc-context"].forEach((id) => {
+    const pop = document.getElementById(id);
+    if (!pop) return;
+    pop.addEventListener("beforetoggle", (e) => {
+      if (e.newState !== "open") return;
+      const theme = curTheme();
+      const doc = (theme.documents || []).find((x) => x.id === state.activeArticleMenuDocId);
+      const label = pop.querySelector('[data-art-cmd="publish"] [data-i18n]');
+      if (label) label.textContent = tr(doc && isPublished(theme, doc) ? "synd.kb.publish.retract_menu" : "synd.kb.publish.menu");
+    });
+  });
 
   function bindStreamAndReaderEvents() {
     document.querySelectorAll("[data-check-id]").forEach((chk) => {

@@ -474,14 +474,24 @@ def test_e2e_owner_publishes_a_document_from_the_syndication_publish_view(tmp_pa
                 assert rows("SELECT account_id, kb_id, document_id FROM federation_objects") == [(alpha, 11, "doc-a")]
                 assert rows("SELECT account_id, kind, status FROM federation_outbox") == [(alpha, "create", "pending")]
 
-                # A second publish is an update of the same object. The button and the row show the published state.
+                # A published document has no manual update: the button is "발행 취소", and the view has the retract control (owner, 2026-12-02).
                 page.locator("[data-row-id='doc-a'] [data-published-badge]").wait_for(state="visible")
-                assert publish_btn.inner_text().strip() == "발행 갱신"
+                assert publish_btn.inner_text().strip() == "발행 취소"
                 publish_btn.click()
-                with page.expect_response(lambda r: r.url.endswith("/api/federation/publish")) as published:
-                    page.locator("#btn-confirm-publish").click()
-                assert published.value.json()["created"] is False
-                assert [r[1] for r in rows("SELECT account_id, kind, status FROM federation_outbox")] == ["create", "update"]
+                view = page.locator("[data-publish-view='doc-a'][data-publish-mode='retract']")
+                view.wait_for(state="visible")
+                assert page.locator("#btn-confirm-publish").count() == 0
+                assert "자동으로 갱신" in view.inner_text()
+                retract_btn = page.locator("#btn-confirm-retract:not([disabled])")
+                retract_btn.wait_for(state="visible")
+                with page.expect_response(lambda r: r.url.endswith("/api/federation/retract")) as retracted:
+                    retract_btn.click()
+                assert retracted.value.status == 202 and retracted.value.json()["retracted"] is True
+                view.wait_for(state="hidden")
+                page.locator("[data-row-id='doc-a'] [data-published-badge]").wait_for(state="detached")
+                assert publish_btn.inner_text().strip() == "발행"
+                assert rows("SELECT COUNT(*) FROM federation_objects") == [(0,)]
+                assert [r[1] for r in rows("SELECT account_id, kind, status FROM federation_outbox")] == ["create", "delete"]
 
                 # A document of a private knowledge base cannot be published. After schema version 28 a knowledge base of one account is its personal knowledge base, so the test makes that one private (the row 12 is neither personal nor shared, and no route shows it).
                 c = dbm.connect_existing(settings.db_file)
@@ -595,6 +605,7 @@ def test_publish_preview_gives_what_a_publish_sends_and_changes_nothing(env):
     _publish(env)
     after = preview(f"kb={ALPHA_THEME}&document_id=doc-a").json()
     assert after["published"] is True and after["url"].startswith(f"{PUBLIC_URL}/silvercord/") and after["url"] == (data["url"] or after["url"])
+    assert data["object_id"] is None and after["object_id"] == str(_rows(env.settings, "SELECT public_id FROM federation_objects")[0][0])
     # Another account, another knowledge base, an unknown document, and a query outside the model.
     assert preview(f"kb={ALPHA_THEME}&document_id=doc-a", env.beta_session).json() == {"error": "theme_not_found"}
     assert preview(f"kb={ALPHA_THEME}&document_id=nope").json() == {"error": "document_not_found"}
