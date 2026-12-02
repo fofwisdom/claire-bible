@@ -160,7 +160,7 @@ Deno.test("the summary of the object record becomes the summary of the Article, 
     setFollowers([(fixture("followers").response.items as unknown[])[1]]);
     setTasks([task(7, "update")]);
     setAck(7, "handed_off");
-    const summary = "Skill &lt;demand&gt; &amp; supply";
+    const summary = "<p>Skill &lt;demand&gt; &amp; supply<br>second line</p><p>Next paragraph.</p>";
     fake.overrides.set(`GET ${PREFIX}/objects/${OBJECT}`, { status: 200, response: { ...fixture("object").response, name: "Rendition Title", summary } });
     await sidecar.processOutboxTasks();
     const article = deliveries[0].body.object as Record<string, unknown>;

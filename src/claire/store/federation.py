@@ -537,14 +537,30 @@ def publish_document(conn: sqlite3.Connection, *, account_id: int, kb_id: int, d
     return updated, add_outbox_task(conn, account_id=account_id, kind="update", object_public_id=existing.public_id, now=now), False
 
 
+def summary_paragraphs(text: str | None) -> list[str]:
+    """The paragraphs of a summary as plain text. A blank line (empty, or with only spaces) separates two paragraphs. In a paragraph, each run of spaces and tabs becomes one space, and a single line break stays as ``\n``. Empty when the text has no visible character. The object of a published document (``federation_routes.published_abstract_paragraphs``) and ``object_content_digest`` use this one rule."""
+    paragraphs: list[str] = []
+    lines: list[str] = []
+    for raw in (text or "").splitlines():
+        line = " ".join(raw.split())
+        if line:
+            lines.append(line)
+        elif lines:
+            paragraphs.append("\n".join(lines))
+            lines = []
+    if lines:
+        paragraphs.append("\n".join(lines))
+    return paragraphs
+
+
 def object_content_digest(conn: sqlite3.Connection, obj: FederationObject, *, now: float) -> str:
-    """The digest of the parts of a published document that are in its object (design Section 5.5): the first line (the title of the 대표 정리본 body, else the document title; PUBLISH_VIEW_AND_PREVIEW_DESIGN.md PV5), the summary (else that first line), and the token of the share page. The rest of the body is not a part."""
+    """The digest of the parts of a published document that are in its object (design Section 5.5): the first line (the title of the 대표 정리본 body, else the document title; PUBLISH_VIEW_AND_PREVIEW_DESIGN.md PV5), the summary in its paragraphs (``summary_paragraphs``; else that first line), and the token of the share page. The rest of the body is not a part. A change of the paragraph breaks or of the line breaks of the summary changes the digest."""
     from . import db as dbm
     from .document_renditions import published_title
 
     row = conn.execute("SELECT title, detail FROM documents WHERE id=? AND kb_id=?", (obj.document_id, obj.kb_id)).fetchone()
     name = published_title(row[0] if row else "", row[1] if row else "")
-    summary = " ".join((dbm.latest_extraction_summary(conn, obj.document_id, kb_id=obj.kb_id) or "").split()) or name
+    summary = "\n\n".join(summary_paragraphs(dbm.latest_extraction_summary(conn, obj.document_id, kb_id=obj.kb_id))) or name
     from . import permalinks
 
     token = permalinks.token_of(conn, "document", obj.document_id)

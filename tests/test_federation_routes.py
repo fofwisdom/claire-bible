@@ -775,7 +775,7 @@ def test_object_content_is_sanitized_and_a_document_without_compiled_html_is_ren
 
 
 def test_object_name_is_the_title_of_the_rendition_body_and_summary_is_the_escaped_abstract(internal):
-    """PUBLISH_VIEW_AND_PREVIEW_DESIGN.md PV5 and PV2 (contract 1.25): the first line is the ``= Title`` of the 대표 정리본 body, and ``summary`` is the abstract (cut at 500 characters) as escaped plain text."""
+    """PUBLISH_VIEW_AND_PREVIEW_DESIGN.md PV5 and PV2 (contract 1.25): the first line is the ``= Title`` of the 대표 정리본 body, and ``summary`` is the abstract (cut at 500 characters) as escaped HTML paragraphs."""
     abstract = "Skill <demand> & supply " + "word " * 120
     conn = dbm.connect_existing(internal.settings.db_file)
     try:
@@ -786,13 +786,39 @@ def test_object_name_is_the_title_of_the_rendition_body_and_summary_is_the_escap
         conn.close()
     record = internal.get(f"/objects/{SECOND_OBJECT_ID}").json()
     assert record["name"] == "Rendition Title of Second"
-    assert record["summary"].startswith("Skill &lt;demand&gt; &amp; supply word") and record["summary"].endswith("word…")
-    assert len(record["summary"].replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&")) <= 501
+    assert record["summary"].startswith("<p>Skill &lt;demand&gt; &amp; supply word") and record["summary"].endswith("word…</p>")
+    assert len(record["summary"].removeprefix("<p>").removesuffix("</p>").replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&")) <= 501
     # The content has the same abstract as its first paragraph.
-    assert record["content"].startswith("<p>" + record["summary"] + "</p>")
+    assert record["content"].startswith(record["summary"])
     # A document without a summary and without a body title keeps the document title and has no summary.
     first = internal.get(f"/objects/{OBJECT_ID}").json()
     assert (first["name"], first["summary"]) == ("Published Title", None)
+
+
+@pytest.mark.parametrize(
+    ("abstract", "summary_html"),
+    [
+        # A blank line (also one with only spaces) separates paragraphs; a single line break stays as <br>; runs of spaces collapse.
+        ("First  line of <one>\n  second\tline \n \nTwo & more.\n\n\n", "<p>First line of &lt;one&gt;<br>second line</p><p>Two &amp; more.</p>"),
+        # The 500-character limit falls in the second paragraph: the cut is at the end of a word, and the third paragraph is not sent.
+        ("a" * 300 + "\n\n" + "word " * 60 + "\n\nThird.", "<p>" + "a" * 300 + "</p><p>" + " ".join(["word"] * 40) + "…</p>"),
+    ],
+)
+def test_object_summary_and_content_keep_the_paragraphs_of_the_abstract(internal, monkeypatch, abstract, summary_html):
+    """Mastodon shows ``summary`` of an ``Article`` in place of ``content``, so the paragraphs of the abstract are ``<p>`` elements in ``summary`` and in ``content``. The test gives the summary text at the interface ``latest_extraction_summary``, because the summary cleaner of the extraction gives one paragraph now."""
+    monkeypatch.setattr(dbm, "latest_extraction_summary", lambda conn, document_id, kb_id=None: abstract if document_id == "doc-second" else None)
+    record = internal.get(f"/objects/{SECOND_OBJECT_ID}").json()
+    assert record["summary"] == summary_html
+    assert record["content"].startswith(summary_html)
+    # The digest of the object content sees the paragraph breaks, so that a change of them sends an update.
+    conn = dbm.connect_existing(internal.settings.db_file)
+    try:
+        obj = federation_store.get_object(conn, SECOND_OBJECT_ID)
+        before = federation_store.object_content_digest(conn, obj, now=float(NOW))
+        monkeypatch.setattr(dbm, "latest_extraction_summary", lambda conn, document_id, kb_id=None: " ".join(abstract.split()))
+        assert federation_store.object_content_digest(conn, obj, now=float(NOW)) != before
+    finally:
+        conn.close()
 
 
 @pytest.mark.parametrize(

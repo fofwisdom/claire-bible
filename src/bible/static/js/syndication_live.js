@@ -912,13 +912,18 @@
     return `<div class="synd-pv-post-meta"><span class="synd-pv-avatar" aria-hidden="true"></span><span class="synd-pv-post-name"><b>${esc(name)}</b><span>${esc(handle)}</span></span><span class="synd-pv-post-time">${esc(tr(published ? "synd.kb.publish.preview.edited" : "synd.kb.publish.preview.now"))}</span></div>`;
   }
 
+  // The abstract of the publish preview is plain text: two line breaks between paragraphs, one line break in a paragraph. Each paragraph becomes one <p>, a single line break becomes <br>.
+  function previewParagraphsHtml(text) {
+    return String(text || "").split("\n\n").filter(Boolean).map((paragraph) => `<p>${paragraph.split("\n").map(esc).join("<br>")}</p>`).join("");
+  }
+
   function previewOtherHtml(p) {
     const link = p.url ? `<p><a href="${esc(p.url)}" target="_blank" rel="noopener noreferrer">${esc(p.url.replace(/^https?:\/\//, ""))}</a></p>` : `<p class="synd-pv-muted">${esc(tr("synd.kb.publish.preview.url_pending"))}</p>`;
     const host = p.url ? new URL(p.url).host : window.location.host;
     return `${updateNoticeHtml(p.published)}
       <article class="synd-pv-post synd-pv-other" data-preview-post="other">
         ${previewMetaHtml(p.published)}
-        <div class="synd-pv-post-body"><p><strong data-preview-name>${esc(p.name)}</strong></p>${p.summary ? `<p data-preview-summary>${esc(p.summary)}</p>` : ""}${link}</div>
+        <div class="synd-pv-post-body"><p><strong data-preview-name>${esc(p.name)}</strong></p>${p.summary ? `<div class="synd-pv-abstract" data-preview-summary>${previewParagraphsHtml(p.summary)}</div>` : ""}${link}</div>
         <div class="synd-pv-card ${p.card.large ? "" : "is-small"}">${cardImageHtml(p.card.image, p.card.large)}<span class="synd-pv-card-text"><span class="synd-pv-muted">${esc(host)}</span><b>${esc(p.card.title)}</b><span class="synd-pv-muted">${esc(p.card.description)}</span></span></div>
       </article>
       <p class="synd-pv-caption">${esc(tr("synd.kb.publish.preview.other_caption"))}</p>`;
@@ -926,12 +931,13 @@
 
   function previewClaireHtml(p) {
     const cut = p.summary && p.summary.endsWith("…") ? `<p class="synd-pv-caption">${esc(tr("synd.kb.publish.preview.cut"))}</p>` : "";
-    const link = p.url ? `<br/><a href="${esc(p.url)}" target="_blank" rel="noopener noreferrer">${esc(p.url)}</a>` : "";
+    // The list of the client view shows the plain text of the content in one block of three lines at most (usercontent.remote_item_text): the preview has the same form.
+    const link = p.url ? ` <a href="${esc(p.url)}" target="_blank" rel="noopener noreferrer">${esc(p.url)}</a>` : "";
     return `${updateNoticeHtml(p.published)}
       <article class="synd-post synd-pv-post" data-preview-post="claire">
         <div class="synd-post-meta"><span class="synd-post-author">${esc(actorStatus.handle.replace(/^@/, "").split("@")[0])}</span><span class="synd-post-handle">${esc(actorStatus.handle)}</span><span class="synd-post-time">${esc(tr(p.published ? "synd.kb.publish.preview.edited" : "synd.kb.publish.preview.now"))}</span></div>
         <div class="synd-post-title" data-preview-name>${esc(p.name)}</div>
-        <div class="synd-post-text">${esc(p.text)}${link}</div>
+        <div class="synd-post-text">${esc(String(p.text || "").replace(/\s*\n+\s*/g, " "))}${link}</div>
       </article>
       ${cut}
       <div class="synd-pv-hint"><span>${esc(tr("synd.kb.publish.preview.claire_open"))}</span><span class="synd-publish-rendition-chips">${renditionChipsHtml(p.renditions || [])}</span></div>`;
@@ -941,7 +947,7 @@
     const url = p.url || tr("synd.kb.publish.preview.url_pending");
     return `<div class="synd-pv-page" data-preview-post="public">
         <div class="synd-pv-page-bar"><span class="synd-pv-page-url">${esc(url)}</span></div>
-        <div class="synd-pv-page-body"><b class="synd-pv-page-title">${esc(p.name)}</b><span class="synd-pv-muted">${esc(actorStatus.handle)}</span><span class="synd-publish-rendition-chips">${renditionChipsHtml(p.renditions || [])}</span>${p.summary ? `<span class="synd-pv-page-abstract">${esc(p.summary)}</span>` : ""}<span class="synd-pv-muted">${esc(doc.title)}</span></div>
+        <div class="synd-pv-page-body"><b class="synd-pv-page-title">${esc(p.name)}</b><span class="synd-pv-muted">${esc(actorStatus.handle)}</span><span class="synd-publish-rendition-chips">${renditionChipsHtml(p.renditions || [])}</span>${p.summary ? `<div class="synd-pv-page-abstract">${previewParagraphsHtml(p.summary)}</div>` : ""}<span class="synd-pv-muted">${esc(doc.title)}</span></div>
       </div>
       <p class="synd-pv-caption"><b>${esc(tr("synd.kb.publish.preview.public_caption"))}</b></p>`;
   }

@@ -1,6 +1,6 @@
 # Publish View and Publication Preview of `/syndication` (`PUBLISH_VIEW_AND_PREVIEW_DESIGN`)
 
-Rev. 2, 2026-12-02. Status: implemented (PV1 to PV5) on main; the current state is in [`FEDERATION.md`](../implementation/FEDERATION.md) Sections 4.4, 7.5, 7.6, 7.7, and 19. Prototype: [`prototypes/publish_preview_prototype.html`](prototypes/publish_preview_prototype.html).
+Rev. 3, 2026-12-02. Status: implemented (PV1 to PV5) on main; the current state is in [`FEDERATION.md`](../implementation/FEDERATION.md) Sections 4.4, 7.5, 7.6, 7.7, and 19. Prototype: [`prototypes/publish_preview_prototype.html`](prototypes/publish_preview_prototype.html).
 
 ## 1. Owner request (2026-12-02)
 
@@ -85,6 +85,7 @@ PV-Q1 to PV-Q4 came from agent questions that the owner answered: implement what
 - The title of a rendition is the level-0 heading (`= Title`) of its AsciiDoc body before other content. Comment lines (`//`) and attribute entries (`:name:`) before the heading are skipped. Its inline marks are removed (`clean_plain_summary`). Code: `document_renditions.body_title` and `published_title`.
 - `name` of the document object is the title of the 대표 정리본 body (`documents.detail`); `name` of a rendition object is the title of its own body. A body without such a heading gives the document title.
 - `content` uses the same first line when the document has no summary.
+- Rev. 3 (2026-12-02, owner report): `summary` is HTML, not plain text: each paragraph of the abstract in `<p>…</p>`, a single line break as `<br>` (`published_abstract_html`). Mastodon joins the title, `summary`, and the link of an `Article` and reads the result as HTML, so a plain `summary` became text outside a paragraph. `content` has the same paragraphs.
 - The content digest has the first line, and `dbm.set_document_detail` compares it, so a new title of the 대표 정리본 body sends an `Update` (agent decision PVA7).
 - The User Home timeline, the local timeline items, and the opinions view use the same first line (`federation_routes.published_object_text`).
 - The link card of other servers keeps the Open Graph title of the share page (the document title). PV5 changes only the first line of the post.
@@ -98,7 +99,7 @@ PV-Q1 to PV-Q4 came from agent questions that the owner answered: implement what
 | PVA3 | `publish={id}` in the query, back button closes the view. | A view that replaces the list is a navigation state; users expect "back" to return to the list. |
 | PVA4 | Two-panel layout hides the reader while the view is open. | The stream area is at most 48 % high in two-panel mode, too small for the previews; the reader shows the same document. |
 | PVA5 | PV4 is limited to the type `Article`. | That is the type Claire publishes; other types (for example `Page`) keep the current rule until there is a reason. |
-| PVA6 | A read-only route `GET /api/federation/publish-preview` gives the previews (Section 4.1 said "no new route"). | The first line (PV5), the cut abstract, and the link card must be the values that the server sends. A copy of these rules in the browser can drift; the route uses the same functions as the object path and the share page (`published_title`, `published_abstract`, `link_preview_card` through the renderer port). |
+| PVA6 | A read-only route `GET /api/federation/publish-preview` gives the previews (Section 4.1 said "no new route"). | The first line (PV5), the cut abstract, and the link card must be the values that the server sends. A copy of these rules in the browser can drift; the route uses the same functions as the object path and the share page (`published_title`, `published_abstract_paragraphs`, `link_preview_card` through the renderer port). |
 | PVA7 | A change of the rendition title sends an `Update`. The digest gets the first line, so each published object gets one `Update` at its next comparison. | The followers must see the same first line as the object path. |
 
 ## 6. Work units

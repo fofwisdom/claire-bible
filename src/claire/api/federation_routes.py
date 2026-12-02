@@ -515,7 +515,7 @@ class ObjectRecord(_Sealed):
     type: Literal["Article"]
     # Contract 1.25 (PUBLISH_VIEW_AND_PREVIEW_DESIGN.md PV5): the title of the rendition body, else the title of the document.
     name: str
-    # Contract 1.25 (PV2): the abstract as plain text with ``&``, ``<``, and ``>`` escaped, or ``None`` when the document has no summary. Mastodon shows it under the title of an ``Article``.
+    # Contract 1.25 (PV2): the abstract as HTML, or ``None`` when the document has no summary: each paragraph with ``&``, ``<``, and ``>`` escaped in ``<p>…</p>``, a single line break as ``<br>`` (``published_abstract_html``). Mastodon shows it under the title of an ``Article``; it does not read ``content`` of an ``Article``.
     summary: str | None
     # HTML after the ``nh3`` allowlist sanitizer.
     content: str
@@ -717,23 +717,40 @@ def rendition_body_text(document: Any, rendition: Any) -> str:
     return str(rendition.detail or "").strip()
 
 
-def published_abstract(summary: str | None) -> str:
-    """The abstract of a published object as plain text: the summary of the document with collapsed spaces, cut at the end of a word when it is longer than ``ARTICLE_SUMMARY_MAX_CHARS``, with "…". Empty when the document has no summary."""
-    text = " ".join((summary or "").split())
-    if len(text) > ARTICLE_SUMMARY_MAX_CHARS:
-        cut = text[:ARTICLE_SUMMARY_MAX_CHARS]
-        space = cut.rfind(" ")
-        text = (cut[:space] if space > ARTICLE_SUMMARY_MAX_CHARS // 2 else cut).rstrip() + "…"
-    return text
+def published_abstract_paragraphs(summary: str | None) -> list[str]:
+    """The abstract of a published object as a list of plain-text paragraphs: the paragraphs of the summary (``federation_store.summary_paragraphs``: a blank line separates paragraphs, a single line break stays as ``\n``). Empty when there is no summary.
 
-
-def _published_object_content(summary: str | None, title: str, share_url: str | None) -> str:
-    """Content of the object of a published document (RD21, FEDERATION_REMOTE_READING_DESIGN.md Section 5.5): the abstract (``published_abstract``) as one paragraph and the link to the share page. The body of the document is never in the object.
-
-    A document without a summary gives ``title`` (the ``name`` of the object). A title longer than ``ARTICLE_SUMMARY_MAX_CHARS`` is cut in the same way as a summary.
+    The visible characters of all paragraphs together are not more than ``ARTICLE_SUMMARY_MAX_CHARS``. A line break in a paragraph counts as one character; a paragraph break counts as none. In the paragraph where the limit falls, the text is cut at the end of a word and gets "…"; the later paragraphs are not in the list.
     """
-    text = published_abstract(summary) or published_abstract(title)
-    parts = [f"<p>{_html.escape(text, quote=False)}</p>"] if text else []
+    paragraphs = federation_store.summary_paragraphs(summary)
+    kept: list[str] = []
+    remaining = ARTICLE_SUMMARY_MAX_CHARS
+    for index, paragraph in enumerate(paragraphs):
+        if len(paragraph) <= remaining:
+            kept.append(paragraph)
+            remaining -= len(paragraph)
+            if remaining == 0 and index + 1 < len(paragraphs):
+                kept[-1] += "…"
+                break
+            continue
+        cut = paragraph[:remaining]
+        end = max(cut.rfind(" "), cut.rfind("\n"))
+        kept.append((cut[:end] if end > len(cut) // 2 else cut).rstrip() + "…")
+        break
+    return kept
+
+
+def published_abstract_html(paragraphs: list[str]) -> str:
+    """HTML of abstract paragraphs (``published_abstract_paragraphs``): each paragraph with ``&``, ``<``, and ``>`` escaped in ``<p>…</p>``, and each single line break as ``<br>``. Empty for an empty list."""
+    return "".join("<p>" + "<br>".join(_html.escape(line, quote=False) for line in paragraph.split("\n")) + "</p>" for paragraph in paragraphs)
+
+
+def _published_object_content(abstract: list[str], title: str, share_url: str | None) -> str:
+    """Content of the object of a published document (RD21, FEDERATION_REMOTE_READING_DESIGN.md Section 5.5): the abstract paragraphs (``published_abstract_html``) and then the link to the share page as one paragraph. The body of the document is never in the object.
+
+    A document without a summary gives ``title`` (the ``name`` of the object) as one paragraph. A title longer than ``ARTICLE_SUMMARY_MAX_CHARS`` is cut in the same way as a summary.
+    """
+    parts = [published_abstract_html(abstract or published_abstract_paragraphs(title))]
     if share_url:
         link = _html.escape(share_url)
         parts.append(f'<p><a href="{link}">{link}</a></p>')
@@ -741,13 +758,13 @@ def _published_object_content(summary: str | None, title: str, share_url: str | 
 
 
 def published_object_text(conn: Any, obj: Any, *, template: str, share_url: str | None) -> tuple[str, str | None, str]:
-    """``name``, ``summary``, and ``content`` of a published object (PUBLISH_VIEW_AND_PREVIEW_DESIGN.md PV2 and PV5). ``template`` selects the rendition body that gives the title. The object path, the local timeline items, and the opinions view use this one function, so that they agree with the delivery."""
+    """``name``, ``summary``, and ``content`` of a published object (PUBLISH_VIEW_AND_PREVIEW_DESIGN.md PV2 and PV5). ``template`` selects the rendition body that gives the title. ``summary`` is the HTML of the abstract paragraphs (``published_abstract_html``), or ``None`` when the document has no summary. The object path, the local timeline items, and the opinions view use this one function, so that they agree with the delivery."""
     document = dbm.get_document_row(conn, obj.document_id, kb_id=obj.kb_id)
     rendition = renditions_store.get_rendition(conn, obj.document_id, obj.kb_id, template)
     body = "" if document is None else rendition_body_text(document, rendition)
     name = renditions_store.published_title(None if document is None else document["title"], body)
-    abstract = published_abstract(dbm.latest_extraction_summary(conn, obj.document_id, kb_id=obj.kb_id))
-    return name, (_html.escape(abstract, quote=False) if abstract else None), _published_object_content(abstract, name, share_url)
+    abstract = published_abstract_paragraphs(dbm.latest_extraction_summary(conn, obj.document_id, kb_id=obj.kb_id))
+    return name, (published_abstract_html(abstract) or None), _published_object_content(abstract, name, share_url)
 
 
 def _json(model: BaseModel, status: int = 200) -> JSONResponse:

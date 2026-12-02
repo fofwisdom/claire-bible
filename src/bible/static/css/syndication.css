@@ -632,6 +632,9 @@ body[data-stage="collect"] .kb-only, body:not([data-stage="collect"]) .client-on
 .synd-pv-post-time { margin-left: auto; color: var(--muted); font-size: 12px; }
 .synd-pv-post-body p { margin: 0 0 8px; }
 .synd-pv-post-body p:last-child { margin-bottom: 0; }
+.synd-pv-abstract { margin: 0 0 8px; }
+.synd-pv-page-abstract p { margin: 0 0 6px; }
+.synd-pv-page-abstract p:last-child { margin-bottom: 0; }
 .synd-pv-post-body a, .synd-pv-post a { color: var(--accent); }
 .synd-pv-card { display: grid; border: 1px solid var(--border); border-radius: 8px; overflow: hidden; }
 .synd-pv-card.is-small { grid-template-columns: 88px minmax(0, 1fr); }

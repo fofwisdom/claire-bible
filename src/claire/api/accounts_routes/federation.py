@@ -630,7 +630,8 @@ def routes(ctx: AccountsContext) -> list[Route]:
                 if document is None:
                     return 404, {"error": "document_not_found"}
                 name = document_renditions.published_title(document["title"], document["detail"])
-                abstract = federation_routes.published_abstract(dbm.latest_extraction_summary(conn, document_id, kb_id=kb_id))
+                # Plain text: two line breaks between paragraphs, one line break for a single break in a paragraph. The publish view makes the paragraphs from it.
+                abstract = "\n\n".join(federation_routes.published_abstract_paragraphs(dbm.latest_extraction_summary(conn, document_id, kb_id=kb_id)))
                 token = permalinks.token_of(conn, "document", document_id)
                 origin = ctx.config.public_origin
                 detail = document_detail(conn, document_id, include_hidden=True, kb_id=kb_id) or {}
@@ -638,7 +639,7 @@ def routes(ctx: AccountsContext) -> list[Route]:
                 return 200, {
                     "name": name,
                     "summary": abstract or None,
-                    "text": abstract or federation_routes.published_abstract(name),
+                    "text": abstract or "\n\n".join(federation_routes.published_abstract_paragraphs(name)),
                     "url": None if token is None else permalinks.permalink_url(origin, token),
                     "card": {"title": card["title"], "description": card["description"], "image": card["image"], "large": card["card"] == "summary_large_image"},
                     "renditions": [r.template for r in document_renditions.list_renditions(conn, document_id, kb_id)],

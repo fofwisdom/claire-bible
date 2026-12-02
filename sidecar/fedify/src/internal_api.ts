@@ -333,7 +333,7 @@ export interface ObjectRecord {
   type: "Article";
   // Contract 1.25 (PUBLISH_VIEW_AND_PREVIEW_DESIGN.md PV5): the title of the rendition body, else the title of the document.
   name: string;
-  // Contract 1.25 (PV2): the abstract as escaped plain text, or null when the document has no summary.
+  // Contract 1.25 (PV2): the abstract as HTML paragraphs (<p>, <br>, escaped text), or null when the document has no summary.
   summary: string | null;
   content: string;
   url: string | null;
