@@ -37,7 +37,7 @@ _log = logging.getLogger("claire.federation.notes")
 
 
 class NoteMention(_Sealed):
-    """One mention of a note. ``handle`` is ``@name@host`` from the text, or ``None`` for the author of the parent of a reply that has no handle. ``iri`` is the actor IRI, or ``None`` until the sidecar resolves the handle."""
+    """One mention of a note. ``handle`` is ``@name@host`` from the text, or ``None`` for the author of the parent of a reply that has no handle (only a note from before 2026-12-02: since then the mentions are the handles of the text). ``iri`` is the actor IRI, or ``None`` until the sidecar resolves the handle."""
 
     handle: str | None
     iri: str | None
@@ -89,10 +89,10 @@ class InteractionQuote(_Sealed):
 class InteractionTaskItem(_Sealed):
     """One task of the outbound interactions (Section 5.2).
 
-    ``note``, ``update_note``: ``ref_id`` is the number of the note; the sidecar reads ``/notes/{ref_id}``. ``delete_note``: ``ref_id`` is the number of the deleted note, and ``recipients`` has the actors that got the note in addition to the followers.
+    ``note``, ``update_note``: ``ref_id`` is the number of the note; the sidecar reads ``/notes/{ref_id}``. For a reply, ``recipients`` has the author of the parent: the sidecar sends the activity to its inbox also when the note does not mention it, without a ``Mention`` tag and without an entry in ``cc`` (owner decision 2026-12-02); else ``recipients`` is empty. ``delete_note``: ``ref_id`` is the number of the deleted note, and ``recipients`` has the actors that got the note in addition to the followers.
     ``like``, ``announce``: ``object_iri`` is the remote object, ``recipients`` has its author, and ``ref_id`` is the number in the activity ID (``{actor}#likes/{ref_id}``, ``{actor}#announces/{ref_id}``). ``undo_like``, ``undo_announce``: ``ref_id`` is the number of the activity that is undone.
 
-    Quotes (contract 1.7, unit FP4-9Q). ``quote_request``: ``ref_id`` is the number of the quoting note, ``object_iri`` is the quoted object, and ``recipients`` has its author; the sidecar sends ``QuoteRequest`` and then ``Create`` of the note. Without ``object_iri`` (a blocked domain applies to the quoted object now) the sidecar sends the ``Create`` only. ``quote_authorize``, ``quote_reject``, ``quote_revoke``: ``ref_id`` is the number of the authorization (``/ap/quote-authorizations/{ref_id}``), ``object_iri`` is the own object that is quoted, ``recipients`` has the quoting actor, and ``quote`` has the request and the quoting object.
+    Quotes (contract 1.7, unit FP4-9Q). ``quote_request``: ``ref_id`` is the number of the quoting note, ``object_iri`` is the quoted object, and ``recipients`` has its author first, then the author of the parent of a reply; the sidecar sends ``QuoteRequest`` and then ``Create`` of the note. Without ``object_iri`` (a blocked domain applies to the quoted object now) the sidecar sends the ``Create`` only. ``quote_authorize``, ``quote_reject``, ``quote_revoke``: ``ref_id`` is the number of the authorization (``/ap/quote-authorizations/{ref_id}``), ``object_iri`` is the own object that is quoted, ``recipients`` has the quoting actor, and ``quote`` has the request and the quoting object.
     """
 
     id: int
@@ -180,6 +180,27 @@ def note_internal_routes(settings: Any, *, now: Callable[[], float], origin: Cal
         host = _remote_host(iri, origin())
         return host is None or federation_store.blocking_domain(conn, host) is not None
 
+    def _reply_author(conn: Any, client: Any, actors: dict[int, str], note: notes_store.Note) -> str | None:
+        """The actor IRI of the author of the parent of a reply, or ``None``. The note goes to the inbox of this author also when the note does not mention it (owner decision 2026-12-02): the author gets no ``Mention`` tag and is not in ``cc``.
+
+        The author is the author of the item of the account, else the account of this server that owns the published object or the note (a reply from the 의견 tab). The own actor and an actor on a blocked domain are not given.
+        """
+        parent = note.in_reply_to_iri
+        if parent is None:
+            return None
+        author = client_store.timeline_item_author(client, note.account_id, parent)
+        prefix = f"{origin()}/ap/objects/"
+        number = parent[len(prefix):] if parent.startswith(prefix) else ""
+        if author is None and number.isascii() and number.isdigit():
+            owning = federation_store.owning_object(conn, int(number))
+            parent_note = None if owning is not None else notes_store.get_note(client, int(number))
+            owner = owning[0].account_id if owning is not None else None if parent_note is None or parent_note.deleted_at is not None else parent_note.account_id
+            public_id = None if owner is None else actors.get(int(owner))
+            author = None if public_id is None else f"{origin()}/ap/actors/{public_id}"
+        if author is None or author == f"{origin()}/ap/actors/{actors.get(note.account_id)}" or _blocked(conn, author):
+            return None
+        return author
+
     def interaction_tasks(request: Request) -> Response:
         raw_limit = request.query_params.get("limit", str(OUTBOX_TASKS_DEFAULT))
         if not (raw_limit.isascii() and raw_limit.isdigit() and 1 <= int(raw_limit) <= OUTBOX_TASKS_MAX):
@@ -217,9 +238,13 @@ def note_internal_routes(settings: Any, *, now: Callable[[], float], origin: Cal
                         # The owner deleted the note before the sidecar took the task: the delete_note task follows.
                         refuse(task, "note_removed")
                         continue
+                    # The author of the parent of a reply gets the note also without a mention (owner decision 2026-12-02).
+                    reply_author = _reply_author(store.conn, client, actors, found)
                     if task.kind == "delete_note":
-                        # The author of a quoted object got the note too.
-                        recipients = list(dict.fromkeys(iri for iri in [*(m.get("iri") for m in found.mentions), found.audience_iri, found.quote_author_iri] if iri and not _blocked(store.conn, iri)))
+                        # The author of a quoted object and the author of the parent got the note too.
+                        recipients = list(dict.fromkeys(iri for iri in [*(m.get("iri") for m in found.mentions), found.audience_iri, found.quote_author_iri, reply_author] if iri and not _blocked(store.conn, iri)))
+                    elif reply_author is not None:
+                        recipients = [reply_author]
                     if task.kind == "quote_request":
                         if found.quote_of_iri is None or found.quote_author_iri is None:
                             refuse(task, "no_quote")
@@ -228,7 +253,8 @@ def note_internal_routes(settings: Any, *, now: Callable[[], float], origin: Cal
                             # A domain block came after the owner wrote the note: no request goes out, the quote is refused, and the note is sent with the link only.
                             client.execute("UPDATE federation_notes SET quote_state='refused' WHERE public_id=?", (found.public_id,))
                         else:
-                            object_iri, recipients = found.quote_of_iri, [found.quote_author_iri]
+                            # The first recipient is the author of the quoted object; the author of the parent of a reply follows.
+                            object_iri, recipients = found.quote_of_iri, list(dict.fromkeys([found.quote_author_iri, *recipients]))
                 else:
                     flags = {} if task.ref_id is None else notes_store.item_flags(client, task.account_id, [task.ref_id])
                     item = flags.get(task.ref_id) if task.ref_id is not None else None

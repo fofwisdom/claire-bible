@@ -106,10 +106,10 @@ def test_e2e_two_accounts_of_one_server_follow_reply_like_boost_and_quote(tmp_pa
         note_id = int(note.json()["note"]["id"])
         assert sorted(rows("SELECT kind, actor_iri FROM federation_object_reactions WHERE object_public_id=?", (note_id,))) == [("announce", erin_actor), ("like", erin_actor)]
 
-        # 4. From the 의견 tab of the document of Alice: Erin replies to the document (in_reply_to_object) and likes the post (the favourite of the item of the object). The reply mentions Alice, so its delivery gives her the item and the notification; the Like gives the count.
+        # 4. From the 의견 tab of the document of Alice: Erin replies to the document (in_reply_to_object) and likes the post (the favourite of the item of the object). The reply does not mention Alice (no handle in the text; owner decision 2026-12-02), but it goes to her inbox as the author of the parent, so its delivery gives her the item and the notification (decision O22); the Like gives the count.
         document_iri = f"{a.origin}/ap/objects/{document.public_id}"
         on_paper = call(erin, "POST", "/api/federation/notes", {"content": "On the paper", "in_reply_to_object": document_iri})
-        assert on_paper.status_code == 201
+        assert on_paper.status_code == 201 and on_paper.json()["note"]["mentions"] == []
         post_item = call(erin, "POST", "/api/federation/opinions/item", {"object": document_iri, "opinion": document_iri}).json()
         assert call(erin, "POST", f"/api/federation/timeline/{post_item['item_id']}/favourite").json()["favourited"] is True
         _run_tasks(a)

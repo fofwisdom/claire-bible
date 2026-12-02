@@ -75,9 +75,9 @@ def test_e2e_reply_edit_and_delete_of_a_note(env):
     object_iri = note["url"]
     assert object_iri == f"{PUBLIC_URL}/ap/objects/{note['id']}"
 
-    # Completion criterion (Claire side): the sidecar gets the note with the reply target and the mention of the author of the parent.
+    # Completion criterion (Claire side): the sidecar gets the note with the reply target and the mention of the author of the parent. The task gives the author of the parent as a recipient (owner decision 2026-12-02).
     [task] = _tasks(env)
-    assert (task["kind"], task["ref_id"], task["actor_public_id"], task["recipients"]) == ("note", note["id"], str(ALPHA_PUBLIC_ID), [])
+    assert (task["kind"], task["ref_id"], task["actor_public_id"], task["recipients"]) == ("note", note["id"], str(ALPHA_PUBLIC_ID), [CAROL])
     record = sc.call("GET", f"/notes/{note['id']}").json()
     assert (record["type"], record["in_reply_to"], record["summary"], record["sensitive"], record["language"], record["audience"]) == ("Note", PARENT, "A reply", True, "ko", None)
     assert record["mentions"] == [{"handle": "@carol@remote.example", "iri": CAROL}, {"handle": "@dan@other.example", "iri": None}]
@@ -108,14 +108,15 @@ def test_e2e_reply_edit_and_delete_of_a_note(env):
     assert _client_rows(env.settings, "SELECT mention FROM federation_timeline_items WHERE account_id=? AND object_iri=?", (env.alpha, answer)) == [(1,)]
     assert c.request("GET", f"{TIMELINE}/{own['id']}", session=env.alpha_session).json()["item"]["note"]["likes"] == 1
 
-    # Edit (rule 12): the text, the content warning, and the language change; the mention of the parent author stays; the task is update_note.
+    # Edit (rule 12): the text, the content warning, and the language change; the task is update_note. The new text has no handle: the note has no mention (owner decision 2026-12-02), and the author of the parent still gets the Update.
     res = c.request("PATCH", f"{NOTES}/{note['id']}", session=env.alpha_session, json={"content": "A new text #Other", "summary": None, "language": "en"})
     assert res.status_code == 200, res.text
     edited = res.json()["note"]
     assert (edited["content"], edited["summary"], edited["sensitive"], edited["language"], edited["tags"], edited["likes"]) == ("A new text #Other", None, False, "en", ["Other"], 1)
-    assert edited["edited_at"] is not None and edited["mentions"] == ["@carol@remote.example"]
+    assert edited["edited_at"] is not None and edited["mentions"] == []
     [task] = _tasks(env)
-    assert (task["kind"], task["ref_id"]) == ("update_note", note["id"])
+    assert (task["kind"], task["ref_id"], task["recipients"]) == ("update_note", note["id"], [CAROL])
+    assert sc.call("GET", f"/notes/{note['id']}").json()["mentions"] == []
     assert sc.call("GET", f"/notes/{note['id']}").json()["edited_at"] == edited["edited_at"]
     _ack(env, task)
     # A note of another account, and a field outside the model, are refused.
@@ -155,8 +156,16 @@ def test_e2e_new_note_group_reply_and_refusals(env):
     assert res.status_code == 201, res.text
     record = sc.call("GET", f"/notes/{res.json()['note']['id']}").json()
     assert (record["audience"], record["in_reply_to"]) == (GROUP, GROUP_POST)
-    # The author of the parent is a mention also when the text does not have the handle.
-    assert record["mentions"] == [{"handle": "@erin@forum.example", "iri": "https://forum.example/users/erin"}]
+    # Owner decision 2026-12-02: the text does not have the handle of the author of the parent, so the note has no mention. The task still gives the author as a recipient: the reply goes to its inbox without a Mention tag.
+    assert record["mentions"] == []
+    pending = _tasks(env)
+    assert [t["recipients"] for t in pending if t["ref_id"] == res.json()["note"]["id"]] == [["https://forum.example/users/erin"]]
+    for t in pending:
+        _ack(env, t)
+    # With the handle (the first chip of the compose dialog), the author is a mention with the IRI of the item.
+    res = c.request("POST", NOTES, session=env.alpha_session, json={"content": "@erin@forum.example\n\nTo the forum", "in_reply_to": _item_id(env, GROUP_POST)})
+    assert res.status_code == 201, res.text
+    assert sc.call("GET", f"/notes/{res.json()['note']['id']}").json()["mentions"] == [{"handle": "@erin@forum.example", "iri": "https://forum.example/users/erin"}]
 
     # Refusals: the length limit of the admin, an empty text, a language that is not a tag, an item of another account, and a mention on a blocked domain.
     c.request("PUT", "/api/admin/federation/reading", session=env.admin, json={"note_max_chars": 500})

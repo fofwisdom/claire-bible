@@ -99,7 +99,7 @@ def text_segments(html: str) -> list[list[dict[str, str]]]:
 
 
 def _body(html: str) -> dict[str, Any]:
-    """``text`` (the paragraphs of ``text_segments``) and ``lead_mentions``: a first paragraph with only mentions is a separate row of mentions, and ``text`` starts after it (``lead_mentions.split_lead_mentions``)."""
+    """``text`` (the paragraphs of ``text_segments``) and ``lead_mentions``: the mentions at the start of the first paragraph are a separate row of mentions, and ``text`` starts after them (``lead_mentions.split_lead_mentions``)."""
     mentions, rest = split_lead_mentions(html or "")
     return {"text": text_segments(rest), "lead_mentions": mentions}
 

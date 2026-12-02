@@ -244,7 +244,7 @@ def remote_item_text(raw_html: str, limit: int = 600) -> str:
 
 
 def remote_item_list_fields(raw_html: str, limit: int = 600) -> dict[str, Any]:
-    """The list fields of a post: ``text`` (plain text, as ``remote_item_text``) and ``lead_mentions`` (the leading mention row, ``federation.lead_mentions``). When the first paragraph has only mentions, ``text`` starts after that paragraph and ``lead_mentions`` has its mentions (``label``, ``href``); if not, ``lead_mentions`` is empty."""
+    """The list fields of a post: ``text`` (plain text, as ``remote_item_text``) and ``lead_mentions`` (the leading mention row, ``federation.lead_mentions``). When the first paragraph starts with mentions (also the usual reply form of Mastodon: the mentions and then the text in one paragraph), ``text`` starts after them and ``lead_mentions`` has them (``label``, ``href``); if not, ``lead_mentions`` is empty."""
     mentions, rest = split_lead_mentions(raw_html or "")
     return {"text": remote_item_text(rest, limit), "lead_mentions": mentions}
 
@@ -296,7 +296,7 @@ def remote_item_response(*, content_html: str, attachments: list[dict[str, Any]]
     lang = html.escape(language or "", quote=True)
     if media_source is None:
         media_url = None
-    # A first paragraph with only mentions shows as a row of mentions above the text (owner request 2026-12-02). The row goes through the same sanitizer as the post.
+    # The mentions at the start of the first paragraph show as a row of mentions above the text (owner request and decision 2026-12-02). The row goes through the same sanitizer as the post.
     mentions, rest = split_lead_mentions(content_html)
     body_html = lead_mentions_html(mentions, label=catalog_text("post.mention.row_label")) + rest if mentions else content_html
     page = (

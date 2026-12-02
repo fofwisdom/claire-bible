@@ -32,13 +32,31 @@ def test_the_mastodon_form_of_a_mention_paragraph_is_a_row() -> None:
     assert rest == "<p>Thank you</p>"
 
 
-def test_a_first_paragraph_with_other_words_or_without_text_after_it_stays() -> None:
-    inline = '<p><span class="h-card"><a href="https://m.example/@ann" class="u-url mention">@<span>ann</span></a></span> thank you</p><p>more</p>'
+def test_leading_mentions_before_text_in_one_paragraph_are_a_row() -> None:
+    # Owner decision 2026-12-02: the usual reply form of Mastodon. The text of the paragraph starts after the leading mentions; a mention in the middle stays in the text.
+    ann = '<span class="h-card" translate="no"><a href="https://m.example/@ann" class="u-url mention">@<span>ann</span></a></span>'
+    cy = '<span class="h-card"><a href="https://o.example/@cy" class="u-url mention">@<span>cy</span></a></span>'
+    mentions, rest = split_lead_mentions(f'<p>{ann} @bo@n.example <br>thank you, {cy}!</p><p>more</p>')
+    assert mentions == [{"label": "@ann", "href": "https://m.example/@ann"}, {"label": "@bo@n.example", "href": None}]
+    assert rest == f"<p>thank you, {cy}!</p><p>more</p>"
+    assert split_lead_mentions(f'<p class="x">{ann} {ann} hi</p>') == ([{"label": "@ann", "href": "https://m.example/@ann"}], '<p class="x">hi</p>')
+    # The same for the HTML of render_note when the handle and the text are on one line.
+    rendered = render_note("@carol@remote.example thank you @dan@other.example", origin="https://c.example", mention_iris={"@carol@remote.example": CAROL})
+    mentions, rest = split_lead_mentions(rendered.html)
+    assert mentions == [{"label": "@carol@remote.example", "href": CAROL}]
+    assert rest.startswith("<p>thank you") and "@dan@other.example" in rest
+    assert usercontent.remote_item_list_fields("<p>@ann@m.example hi</p>") == {"text": "hi", "lead_mentions": [{"label": "@ann@m.example", "href": None}]}
+
+
+def test_a_first_paragraph_without_leading_mentions_or_without_text_after_them_stays() -> None:
+    middle = '<p>thank you <a href="https://m.example/@ann" class="u-url mention">@ann</a></p><p>more</p>'
+    hashtag_first = '<p><a href="https://m.example/tags/x" class="mention hashtag">#x</a> <a href="https://m.example/@ann" class="u-url mention">@ann</a> hi</p>'
     only_row = '<p><a href="https://m.example/@ann" class="u-url mention">@ann</a></p>'
     hashtag = '<p><a href="https://m.example/tags/x" class="mention hashtag">#x</a></p><p>text</p>'
     script_link = '<p><a href="javascript:alert(1)">@ann</a></p><p>text</p>'
     emphasis = '<p><strong>@ann@m.example</strong></p><p>text</p>'
-    for source in (inline, only_row, hashtag, script_link, emphasis, "", "<div><p>@ann@m.example</p></div><p>x</p>"):
+    glued = ['<p>@ann@m.example\'s post</p>', "<p>@ann@m.example, hi</p>", '<p><a href="https://m.example/@ann" class="u-url mention">@ann</a>: hi</p>', "<p>@ann hi</p>"]
+    for source in (middle, hashtag_first, only_row, hashtag, script_link, emphasis, *glued, "", "<div><p>@ann@m.example</p></div><p>x</p>"):
         assert split_lead_mentions(source) == ([], source)
 
 
@@ -46,7 +64,7 @@ def test_list_fields_and_frame_page_show_the_row_apart() -> None:
     fields = usercontent.remote_item_list_fields(MASTODON_REPLY)
     assert fields == {"text": "Thank you", "lead_mentions": [{"label": "@ann", "href": "https://m.example/@ann"}, {"label": "@bo@n.example", "href": "https://n.example/users/bo"}]}
     assert usercontent.remote_item_list_fields("<p>@ann hi</p>") == {"text": "@ann hi", "lead_mentions": []}
-    page = usercontent.remote_item_response(content_html=MASTODON_REPLY, attachments=[], language="en", frame_ancestors="'self'").body.decode()
+    page = bytes(usercontent.remote_item_response(content_html=MASTODON_REPLY, attachments=[], language="en", frame_ancestors="'self'").body).decode()
     assert '<p class="cb-mention-row"' in page and 'class="cb-mention" href="https://m.example/@ann"' in page
     assert page.count("@<span>ann</span>") == 0 and "Thank you" in page
     # The row escapes each value.
@@ -112,3 +130,15 @@ def test_a_note_with_a_mention_line_renders_the_row_in_its_frame(env):
     page = env.client.request("GET", detail["render_url"], session=env.alpha_session)
     assert page.status_code == 200, page.text
     assert '<p class="cb-mention-row"' in page.text and f'href="{CAROL}"' in page.text and "Hello from Claire" in page.text
+
+
+def test_a_warned_item_has_its_lead_mentions_and_no_text(env):
+    # Owner decision 2026-12-02: the row shows above a closed content warning, so the item view gives lead_mentions also for a warned item.
+    response = env.client.request("POST", NOTES, session=env.alpha_session, json={"content": "@carol@remote.example\n\nHidden text", "summary": "Spoiler"})
+    assert response.status_code == 201, response.text
+    item_id = response.json()["item_id"]
+    items = env.client.request("GET", TIMELINE, session=env.alpha_session).json()["items"]
+    [item] = [entry for entry in items if entry["id"] == item_id]
+    assert (item["text"], item["summary"], item["lead_mentions"]) == ("", "Spoiler", [{"label": "@carol@remote.example", "href": CAROL}])
+    detail = env.client.request("GET", f"{TIMELINE}/{item_id}", session=env.alpha_session).json()["item"]
+    assert (detail["text"], detail["lead_mentions"]) == ("", [{"label": "@carol@remote.example", "href": CAROL}])

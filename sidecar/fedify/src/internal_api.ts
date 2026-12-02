@@ -393,9 +393,9 @@ export interface NoteRecord {
 export type NoteResult = { state: "found"; record: NoteRecord } | { state: "gone"; gone_at: number } | null;
 
 // One task of the outbound interactions (contract 1.6, unit FP4-9).
-// note, update_note: ref_id is the number of the note. delete_note: ref_id is the number of the deleted note, recipients are the actors that got the note in addition to the followers.
+// note, update_note: ref_id is the number of the note; for a reply, recipients has the author of the parent, who gets the activity also without a mention (owner decision 2026-12-02), else recipients is empty. delete_note: ref_id is the number of the deleted note, recipients are the actors that got the note in addition to the followers.
 // like, announce: object_iri is the remote object, recipients has its author, ref_id is the number in the activity ID. undo_like, undo_announce: ref_id is the number of the activity that is undone.
-// Quotes (contract 1.7, unit FP4-9Q). quote_request: ref_id is the number of the quoting note, object_iri is the quoted object (null: send the Create only), recipients has its author. quote_authorize, quote_reject, quote_revoke: ref_id is the number of the authorization, object_iri is the own object that is quoted, recipients has the quoting actor, and quote has the request and the quoting object.
+// Quotes (contract 1.7, unit FP4-9Q). quote_request: ref_id is the number of the quoting note, object_iri is the quoted object (null: send the Create only), recipients has its author first, then the author of the parent of a reply. quote_authorize, quote_reject, quote_revoke: ref_id is the number of the authorization, object_iri is the own object that is quoted, recipients has the quoting actor, and quote has the request and the quoting object.
 export interface InteractionTask {
   id: number;
   kind: "note" | "update_note" | "delete_note" | "like" | "undo_like" | "announce" | "undo_announce" | "quote_request" | "quote_authorize" | "quote_reject" | "quote_revoke";

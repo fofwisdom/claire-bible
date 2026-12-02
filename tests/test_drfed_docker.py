@@ -279,8 +279,8 @@ def test_reply_edit_favourite_boost_and_delete_arrive(stack, claire):
     item = claire.add_item(made["iri"], author, "<p>A note to answer.</p>")
     creates_before = len(claire.deliveries("Create", 1))
 
-    # Reply: Create(Note) with inReplyTo and a Mention of the author of the parent.
-    reply = claire.api("POST", "/api/federation/notes", {"content": "An answer from Claire #drfed", "in_reply_to": item, "summary": "test", "language": "en"})
+    # Reply: Create(Note) with inReplyTo and a Mention of the author of the parent. The content has the handle of the author (the first chip of the compose dialogs): the server adds no mention (owner decision 2026-12-02).
+    reply = claire.api("POST", "/api/federation/notes", {"content": f"{author.handle}\n\nAn answer from Claire #drfed", "in_reply_to": item, "summary": "test", "language": "en"})
     assert reply.status_code == 201, reply.text
     note = reply.json()["note"]
     create = _verified(claire.deliveries("Create", creates_before + 1)[-1], claire)

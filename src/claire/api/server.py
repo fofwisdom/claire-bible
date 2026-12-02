@@ -64,6 +64,7 @@ from ..accounts import kb_access
 from ..store import permalinks
 from ..store import document_renditions as renditions_store
 from ..federation import remote_renditions
+from ..federation.notes import normalize_handle as note_handle
 from ..extract.rendition_templates import ADDITIONAL_RENDITION_TEMPLATES, PRIMARY_RENDITION_TEMPLATE, RENDITION_TEMPLATE_IDS
 from ..accounts import user_home as user_home_mod
 from ..store import accounts as accounts_store
@@ -6417,14 +6418,16 @@ def create_app(
         origin = s.public_url.rstrip("/") if getattr(s, "public_url", "") else ""
         display_name = author.display_name or author.username
         excerpt = " ".join(str(note.summary or note.content_text or "").split())[:160]
-        # A first paragraph with only mentions shows as a row of mentions above the text (owner request 2026-12-02).
+        # The mentions at the start of the first paragraph show as a row of mentions above the text (owner request 2026-12-02), and above a closed content warning too (owner decision 2026-12-02).
         from ..federation.lead_mentions import lead_mentions_html, split_lead_mentions
 
         lead, rest = split_lead_mentions(note.content_html)
         # The row is made here with escaped values and http(s) addresses only; the rest of the note goes through nh3 as before.
-        body = f'<div class="ni-body">{lead_mentions_html(lead, label=_t("post.mention.row_label"))}{nh3.clean(rest if lead else note.content_html)}</div>'
+        row = lead_mentions_html(lead, label=_t("post.mention.row_label"))
+        body = f'<div class="ni-body">{nh3.clean(rest if lead else note.content_html)}</div>'
         if note.sensitive:
             body = f'<details class="ni-cw"><summary>{html.escape(_t("home.timeline.cw_prefix", summary=note.summary or ""))}</summary>{body}</details>'
+        body = row + body
         reply = ""
         if note.in_reply_to_iri:
             reply = f'<div class="ni-reply">{html.escape(_t("home.note_page.reply_to"))}: <a href="{html.escape(note.in_reply_to_iri, quote=True)}" rel="nofollow noopener noreferrer">{html.escape(note.in_reply_to_iri)}</a></div>'
@@ -6982,6 +6985,9 @@ def create_app(
                     view["actions"] = {
                         "item_url": opinion_actions.OPINION_ITEM_PATH, "notes_url": "/api/federation/notes",
                         "post": is_post and viewer.account_id != author_account_id,
+                        # The first mention chip of a reply to the object (owner decision 2026-12-02: the mentions of a note are the handles of its content). No chip for the own object.
+                        # ``None`` also when the value is not a valid handle (a development server whose authority has a port).
+                        "author_handle": None if viewer.account_id == author_account_id else next((note_handle(f"@{row[0]}@{runtime_cfg.expected_authority}") for row in conn.execute("SELECT username FROM accounts WHERE id=? AND username IS NOT NULL", (author_account_id,))), None),
                         "liked": bool(states.get(object_iri, {}).get("favourited")),
                         "states": {iri: value for iri, value in states.items() if iri != object_iri},
                     }
@@ -7092,6 +7098,8 @@ def create_app(
                         "item_url": opinion_actions.OPINION_ITEM_PATH,
                         "notes_url": "/api/federation/notes",
                         "post": copy.rendition_of is None,
+                        # The first mention chip of a reply to the object (owner decision 2026-12-02).
+                        "author_handle": None if not copy.account_handle else note_handle(copy.account_handle),
                         "liked": bool(states.get(copy.iri, {}).get("favourited")),
                         "states": {iri: value for iri, value in states.items() if iri != copy.iri},
                         "remote_object": True,

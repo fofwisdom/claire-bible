@@ -751,7 +751,8 @@ def test_the_page_lists_the_renditions_of_other_servers_and_the_frame_route_give
         conn.close()
     bob = _make_caller(test_client, s.public_url.rstrip("/"), bob_session)
     bob_op = bob("GET", sc["remote_renditions"][0]["opinions_url"]).json()
-    assert bob_op["actions"] == {"item_url": "/api/federation/opinions/item", "notes_url": "/api/federation/notes", "post": True, "liked": False, "states": {}, "remote_object": True}
+    # author_handle: the first mention chip of a reply to the object (owner decision 2026-12-02).
+    assert bob_op["actions"] == {"item_url": "/api/federation/opinions/item", "notes_url": "/api/federation/notes", "post": True, "liked": False, "states": {}, "remote_object": True, "author_handle": "@bob@b.example"}
     item_res = bob("POST", bob_op["actions"]["item_url"], json={"object": iri, "opinion": iri})
     assert item_res.status_code == 200
     assert bob("POST", f"/api/federation/timeline/{item_res.json()['item_id']}/favourite").json()["favourited"] is True
@@ -876,7 +877,8 @@ def test_the_opinions_route_gives_the_tree_the_counts_and_the_refresh_state(tmp_
     assert anon("GET", f"/silvercord/{token}/opinions").json()["actions"] is None
     assert alice("GET", f"/silvercord/{token}/opinions").json()["actions"]["post"] is False
     actions = bob("GET", f"/silvercord/{token}/opinions").json()["actions"]
-    assert actions == {"item_url": "/api/federation/opinions/item", "notes_url": "/api/federation/notes", "post": True, "liked": False, "states": {}}
+    # author_handle is null here: the authority of this test server has a port, so "@alice@127.0.0.1:8765" is not a handle (notes.normalize_handle).
+    assert actions == {"item_url": "/api/federation/opinions/item", "notes_url": "/api/federation/notes", "post": True, "liked": False, "states": {}, "author_handle": None}
     post_item = bob("POST", actions["item_url"], json={"object": object_iri, "opinion": object_iri}).json()
     assert bob("POST", f"/api/federation/timeline/{post_item['item_id']}/favourite").json()["favourited"] is True
     assert bob("GET", f"/silvercord/{token}/opinions").json()["actions"]["liked"] is True
@@ -893,11 +895,11 @@ def test_the_opinions_route_gives_the_tree_the_counts_and_the_refresh_state(tmp_
     assert bob("POST", f"/api/federation/timeline/{item.json()['item_id']}/favourite").json()["favourited"] is True
     assert bob("POST", actions["item_url"], json={"object": object_iri, "opinion": reply["object_iri"]}).json() == {"item_id": item.json()["item_id"], "favourited": True, "boosted": False}
     assert bob("GET", f"/silvercord/{token}/opinions").json()["actions"]["states"] == {reply["object_iri"]: {"favourited": True, "boosted": False}}
-    # A reply to the opinion (an item) and a reply to the object of the page (in_reply_to_object, which mentions the author of the object, so that the delivery reaches her); the tab shows both as replies of this server.
+    # A reply to the opinion (an item) and a reply to the object of the page (in_reply_to_object); the tab shows both as replies of this server. The text has no handle, so the reply mentions nobody (owner decision 2026-12-02); its task still gives the author of the object as a recipient, so that the delivery reaches her.
     assert bob("POST", actions["notes_url"], json={"content": "Bob answers Carol", "in_reply_to": item.json()["item_id"]}).status_code == 201
     on_paper = bob("POST", actions["notes_url"], json={"content": "Bob on the paper", "in_reply_to_object": object_iri})
     assert on_paper.status_code == 201
-    assert any(m.endswith(f"/ap/actors/{_public_of(env, 'alice')}") or m.startswith("@alice@") for m in on_paper.json()["note"]["mentions"])
+    assert on_paper.json()["note"]["mentions"] == []
     assert bob("POST", actions["notes_url"], json={"content": "x", "in_reply_to_object": "https://other.example/ap/objects/1"}).json()["error"] == "object_not_found"
     local = [(o["parent"], o["text"]) for o in anon("GET", f"/silvercord/{token}/opinions").json()["opinions"] if o["local"]]
     assert local == [(reply["object_iri"], [[{"text": "Bob answers Carol"}]]), (object_iri, [[{"text": "Bob on the paper"}]])]
@@ -958,14 +960,6 @@ def test_a_withdrawn_document_keeps_its_page_its_object_address_and_its_opinions
     # The +1 is a mark of a published rendition: the page has no control for it now, and the route refuses a new mark.
     assert _extract_docdata(page.text)["silvercord"]["renditions"][0]["plus"] is None
     assert bob("POST", "/api/renditions/plus-one", json={"token": token, "rendition": "standard", "on": True}).status_code == 404
-
-
-def _public_of(env: dict, name: str) -> int:
-    conn = dbm.connect_existing(env["db_file"])
-    try:
-        return int(conn.execute("SELECT public_id FROM accounts WHERE id=?", (env[f"{name}_id"],)).fetchone()[0])
-    finally:
-        conn.close()
 
 
 def test_silvercord_usercontent_origin_frame_urls_and_estimated_height(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

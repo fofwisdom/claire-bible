@@ -1,7 +1,8 @@
 // The mention field of the compose dialogs and the mention row of a post (owner request 2026-12-02; static/js/mention_field.js).
 // - The user selects the targets in a mention field above the text: a combobox with suggestions and removable chips (Enter or Tab selects, Backspace on an empty input removes the last chip, the arrow keys move in the list, Escape closes the list only).
 // - The content of the note is the mention line, two line breaks, and the text. An edit shows the mentions of the first paragraph as chips again.
-// - A post whose first paragraph has only mentions shows them as a row of chips above the text, and the text does not repeat them. A first paragraph with mentions and other words stays as it is.
+// - A post whose first paragraph starts with mentions shows them as a row of chips above the text, and the text does not repeat them. Since 2026-12-02 (owner decision) this includes the usual reply form of Mastodon (the mentions and then the text in one paragraph); a mention in the middle stays in the text, and the row stays visible above a closed content warning.
+// - The server adds no mention (owner decision 2026-12-02): a reply whose author chip the user removed sends no handle.
 // The server of this test directory is in single mode. This file answers the federation routes itself, as federation_compose.spec.js does. tests/test_federation_mention_row.py tests the suggestion route and the server helper with a real app.
 const { test, expect } = require('@playwright/test');
 const { authenticateOwner, watchErrors } = require('./support/console_pages');
@@ -42,8 +43,11 @@ test.describe('mention field and mention row', () => {
     const queries = [];
     await page.setViewportSize({ width: 1400, height: 900 });
     const own = item(8, { object_iri: ORIGIN + '/ap/objects/900', author: me, text: 'My note', lead_mentions: [{ label: '@carol@remote.example', href: carol.iri }], note: { id: '900', content: '@carol@remote.example\n\nMy note', summary: null, sensitive: false, language: 'en', edited_at: null, likes: 0, announces: 0, quotes: 0, quote_policy: 'public', quote: null } });
-    const items = [own, item(7)];
-    const counts = { total: 2, unread: 0, starred: 0, mentions: 0, unread_mentions: 0, ingested: 0, published: 0, private_messages: 0 };
+    // A post with a content warning: the server gives its lead_mentions and no text (owner decision 2026-12-02). An own note in the usual reply form of Mastodon: the edit gives back the chip and the text.
+    const warned = item(6, { summary: 'Spoiler', text: '', lead_mentions: [{ label: '@carol@remote.example', href: carol.iri }] });
+    const mastodonForm = item(5, { object_iri: ORIGIN + '/ap/objects/902', author: me, text: 'thanks a lot', lead_mentions: [{ label: '@carol@remote.example', href: carol.iri }], note: { id: '902', content: '@carol@remote.example thanks a lot', summary: null, sensitive: false, language: 'en', edited_at: null, likes: 0, announces: 0, quotes: 0, quote_policy: 'public', quote: null } });
+    const items = [own, item(7), warned, mastodonForm];
+    const counts = { total: 4, unread: 0, starred: 0, mentions: 0, unread_mentions: 0, ingested: 0, published: 0, private_messages: 0 };
     await page.route('**/api/federation/timeline?**', route => route.fulfill(json({ items, next_max_id: null, counts })));
     await page.route('**/api/federation/timeline/*', route => {
       const found = items.find(entry => entry.id === route.request().url().split('/').pop());
@@ -68,11 +72,15 @@ test.describe('mention field and mention row', () => {
     await authenticateOwner(page, 'mentionfld01');
     await page.goto('/syndication?stage=collect', { waitUntil: 'domcontentloaded' });
     const posts = page.locator('.synd-post');
-    await expect(posts).toHaveCount(2);
+    await expect(posts).toHaveCount(4);
     // The list: the lead mentions of a post are a row of chips above its text, and the text does not repeat them.
     await expect(posts.nth(0).locator('.mention-row .mention-chip')).toHaveText(['@carol@remote.example']);
     await expect(posts.nth(0).locator('.synd-post-text')).toHaveText('My note');
     await expect(posts.nth(1).locator('.mention-row')).toHaveCount(0);
+    // A warned post: the row stays visible above the warning.
+    await expect(posts.nth(2).locator('.mention-row .mention-chip')).toHaveText(['@carol@remote.example']);
+    await expect(posts.nth(2).locator('.synd-post-cw')).toContainText('Spoiler');
+    expect((await posts.nth(2).locator('.mention-row').boundingBox()).y).toBeLessThan((await posts.nth(2).locator('.synd-post-cw').boundingBox()).y);
 
     // A new note: the mention field is above the text, with the combobox pattern.
     await page.locator('#btn-note-new').click();
@@ -148,10 +156,37 @@ test.describe('mention field and mention row', () => {
     await page.locator('#note-compose-text').fill('My note, changed');
     await page.locator('#btn-note-compose').click();
     expect(sent.at(-1)).toEqual({ method: 'PATCH', body: { content: '@carol@remote.example\n\nMy note, changed', summary: null, language: 'en', quote_policy: 'public' } });
+
+    // Edit of a note in the usual reply form of Mastodon: the leading handle is a chip, the rest of the line is the text, and a save writes the form of the project.
+    await expect(dialog).not.toHaveAttribute('open', '');
+    await posts.nth(3).locator('[data-note-edit]').click();
+    await expect(field.locator('.mention-chip-label')).toHaveText(['@carol@remote.example']);
+    await expect(page.locator('#note-compose-text')).toHaveValue('thanks a lot');
+    await page.locator('#btn-note-compose').click();
+    expect(sent.at(-1)).toEqual({ method: 'PATCH', body: { content: '@carol@remote.example\n\nthanks a lot', summary: null, language: 'en', quote_policy: 'public' } });
+
+    // A reply starts with the author chip. When the user removes it, the content has no handle: the server adds no mention (owner decision 2026-12-02).
+    await expect(dialog).not.toHaveAttribute('open', '');
+    await posts.nth(1).locator('[data-note-reply]').click();
+    await expect(field.locator('.mention-chip-label')).toHaveText(['@carol@remote.example']);
+    await field.getByRole('button', { name: '@carol@remote.example 빼기' }).click();
+    await expect(field.locator('.mention-chip')).toHaveCount(0);
+    await page.locator('#note-compose-text').fill('No mention here');
+    await page.locator('#btn-note-compose').click();
+    await expect(dialog).not.toHaveAttribute('open', '');
+    expect(sent.at(-1)).toEqual({ method: 'POST', body: { content: 'No mention here', quote_policy: 'public', in_reply_to: '7' } });
+
+    // The reader of a warned post: the row (with links) is above the closed warning; the frame is not loaded.
+    await posts.nth(2).locator('.synd-post-author').click();
+    const reader = page.locator('#client-reader');
+    await expect(reader.locator('.synd-cw')).toBeVisible();
+    await expect(reader.locator('.synd-frame')).toHaveCount(0);
+    await expect(reader.locator('.mention-row a.mention-chip')).toHaveAttribute('href', carol.iri);
+    expect((await reader.locator('.mention-row').boundingBox()).y).toBeLessThan((await reader.locator('.synd-cw').boundingBox()).y);
     expect(errors).toEqual([]);
   });
 
-  test('User Home: a note with a mention line shows the row apart, a Mastodon reply stays as it is, and the new note dialog sends the mention line', async ({ page }) => {
+  test('User Home: a note with a mention line and a Mastodon reply show the row apart, a mention in the middle stays, a warned post shows the row while closed, and the new note dialog sends the mention line', async ({ page }) => {
     const errors = watchErrors(page);
     const sent = [];
     const queries = [];
@@ -161,6 +196,9 @@ test.describe('mention field and mention row', () => {
     const items = [
       post(41, '<p><span class="h-card"><a href="https://remote.example/users/carol" class="u-url mention">@<span>carol</span></a></span> <span class="h-card">@dan@other.example</span></p><p>Hello Carol and Dan</p>'),
       post(42, '<p><span class="h-card"><a href="https://remote.example/users/carol" class="u-url mention">@<span>carol</span></a></span> thank you</p><p>More</p>'),
+      post(43, '<p>thanks <span class="h-card"><a href="https://remote.example/users/carol" class="u-url mention">@<span>carol</span></a></span></p>'),
+      post(44, '<p><a href="https://remote.example/tags/x" class="mention hashtag">#x</a> <span class="h-card"><a href="https://remote.example/users/carol" class="u-url mention">@<span>carol</span></a></span> hi</p>'),
+      Object.assign(post(45, '<p><span class="h-card"><a href="https://remote.example/users/carol" class="u-url mention">@<span>carol</span></a></span> the secret</p>'), { sensitive: true, cw_summary: 'Spoiler' }),
     ];
     await page.route('**/home-profile', route => route.fulfill(json({ actor, viewer: { account: true }, kb_summary: { label: 'KB', is_public: true, documents: 1, entities: 0, relations: 0, last_ingest_at: null } })));
     await page.route('**/home-timeline?**', route => route.fulfill(json({ items, total: items.length, next_max_id: null })));
@@ -172,7 +210,7 @@ test.describe('mention field and mention row', () => {
     await mockSuggestions(page, queries);
     await authenticateOwner(page, 'mentionfld02');
     const posts = page.locator('#home-ap-timeline .uh-post');
-    await expect(posts).toHaveCount(2);
+    await expect(posts).toHaveCount(5);
 
     // The first paragraph has only mentions: a row of chips, a link for a mention with an address, and the body without the paragraph.
     const row = posts.nth(0).locator('.mention-row');
@@ -180,9 +218,22 @@ test.describe('mention field and mention row', () => {
     await expect(row.locator('a.mention-chip')).toHaveAttribute('href', 'https://remote.example/users/carol');
     await expect(row).toHaveAttribute('aria-label', '멘션');
     await expect(posts.nth(0).locator('.uh-post-body')).toHaveText('Hello Carol and Dan');
-    // Mentions and other words in the first paragraph: no row, and the body is as it was.
-    await expect(posts.nth(1).locator('.mention-row')).toHaveCount(0);
-    await expect(posts.nth(1).locator('.uh-post-body')).toContainText('@carol thank you');
+    // The usual reply form of Mastodon (owner decision 2026-12-02): the leading mention is a row, and the paragraph starts after it.
+    await expect(posts.nth(1).locator('.mention-row .mention-chip')).toHaveText(['@carol']);
+    await expect(posts.nth(1).locator('.uh-post-body p').first()).toHaveText('thank you');
+    // A mention in the middle, and a first paragraph that starts with a hashtag: no row, and the body is as it was.
+    await expect(posts.nth(2).locator('.mention-row')).toHaveCount(0);
+    await expect(posts.nth(2).locator('.uh-post-body')).toHaveText('thanks @carol');
+    await expect(posts.nth(3).locator('.mention-row')).toHaveCount(0);
+    await expect(posts.nth(3).locator('.uh-post-body')).toHaveText('#x @carol hi');
+    // A warned post: the row is visible above the closed warning, and the text is hidden.
+    const warned = posts.nth(4);
+    await expect(warned.locator('details.uh-cw')).not.toHaveAttribute('open', '');
+    await expect(warned.locator('.mention-row .mention-chip')).toHaveText(['@carol']);
+    await expect(warned.locator('.mention-row')).toBeVisible();
+    await expect(warned.locator('.uh-post-body')).toBeHidden();
+    await warned.locator('details.uh-cw summary').click();
+    await expect(warned.locator('.uh-post-body')).toHaveText('the secret');
 
     // The new note dialog of the User Home has the mention field above the text.
     await page.locator('#uh-new-note-btn').click();

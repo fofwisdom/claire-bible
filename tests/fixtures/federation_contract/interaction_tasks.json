@@ -12,7 +12,9 @@
         "actor_public_id": "116412345678901234",
         "ref_id": "816412345678901240",
         "object_iri": null,
-        "recipients": [],
+        "recipients": [
+          "https://remote.example/users/carol"
+        ],
         "quote": null,
         "created_at": 1800000371.0,
         "lease_until": 1800000700.0

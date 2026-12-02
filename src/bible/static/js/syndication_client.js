@@ -263,10 +263,10 @@
     return post && post.type !== "Article" ? post.summary || "" : "";
   }
 
-  // The first paragraph of a post with only mentions: the server gives them as lead_mentions, and text starts after them. They show as a row of chips above the text (mention_field.js, owner request 2026-12-02). In the list a chip is text, not a link: a click on a row selects the post.
-  function leadMentionsHtml(item) {
+  // The mentions at the start of the first paragraph of a post: the server gives them as lead_mentions, and text starts after them. They show as a row of chips above the text (mention_field.js, owner request 2026-12-02), and above a closed content warning too (owner decision 2026-12-02). In the list a chip is text, not a link: a click on a row selects the post. With links, the chips of the reader are links.
+  function leadMentionsHtml(item, links) {
     const MF = window.ClaireMentionField;
-    return MF && Array.isArray(item.lead_mentions) && item.lead_mentions.length ? MF.rowHtml(item.lead_mentions.map((mention) => ({ label: mention && mention.label })), tr) : "";
+    return MF && Array.isArray(item.lead_mentions) && item.lead_mentions.length ? MF.rowHtml(item.lead_mentions.map((mention) => ({ label: mention && mention.label, href: links ? mention && mention.href : null })), tr) : "";
   }
 
   function renderList() {
@@ -292,7 +292,7 @@
       const author = item.author || {};
       const boosted = item.announced_by ? `<div class="synd-post-boost">${ic("repeat")} ${esc(tr("synd.client.boosted_by", { name: authorName(item.announced_by) }))}</div>` : "";
       const body = warningText(item)
-        ? `<div class="synd-post-text synd-post-cw">${ic("warning")} ${esc(warningText(item))}</div>`
+        ? `${leadMentionsHtml(item)}<div class="synd-post-text synd-post-cw">${ic("warning")} ${esc(warningText(item))}</div>`
         : `${item.name ? `<div class="synd-post-title">${esc(item.name)}</div>` : ""}${leadMentionsHtml(item)}<div class="synd-post-text">${esc(item.text)}</div>`;
       return `<article class="synd-post ${item.unread ? "is-unread" : ""} ${String(C.selectedId) === String(item.id) ? "is-selected" : ""}" data-item-id="${esc(item.id)}" tabindex="0">
         ${boosted}
@@ -323,10 +323,10 @@
     const author = entry.author || {};
     const warned = entry.sensitive || Boolean(warningText(entry));
     const open = !warned || C.openWarnings.has(String(entry.id));
-    // Section 8 rule 4: an item with a content warning shows the summary first. The body loads after a click.
+    // Section 8 rule 4: an item with a content warning shows the summary first. The body loads after a click. The mention row stays above the closed warning (owner decision 2026-12-02); the open frame shows the row itself.
     const body = open
       ? frameHtml(entry)
-      : `<div class="synd-cw"><span>${ic("warning")} ${esc(warningText(entry) || tr("synd.client.sensitive"))}</span><button type="button" class="tt-btn" data-open-warning="${esc(entry.id)}">${esc(tr("synd.client.action.show_content"))}</button></div>`;
+      : `${leadMentionsHtml(entry, true)}<div class="synd-cw"><span>${ic("warning")} ${esc(warningText(entry) || tr("synd.client.sensitive"))}</span><button type="button" class="tt-btn" data-open-warning="${esc(entry.id)}">${esc(tr("synd.client.action.show_content"))}</button></div>`;
     const link = entry.url || entry.object_iri;
     return `<section class="synd-entry ${main ? "is-main" : ""}" data-entry-id="${esc(entry.id)}">
       <header class="synd-entry-head">

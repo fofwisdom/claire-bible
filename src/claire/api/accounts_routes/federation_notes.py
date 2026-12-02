@@ -139,7 +139,7 @@ def routes(ctx: AccountsContext) -> list[Route]:
         return host is not None and federation_store.blocking_domain(conn, host) is not None
 
     def _compose(conn: Any, client: Any, account: accounts_store.Account, *, text: str, parent_author: tuple[str, str | None] | None, old_mentions: list[dict[str, Any]], quote_url: str | None = None) -> tuple[note_text.RenderedNote, list[dict[str, Any]]]:
-        """Make the HTML and the mentions of a note. ``parent_author`` is the actor IRI and the handle of the author of the parent of a reply: it is a mention also when the text does not have its handle (Section 5.4 rule 1)."""
+        """Make the HTML and the mentions of a note. The mentions are exactly the handles in the text (the mention line and the text; owner decision 2026-12-02). ``parent_author`` is the actor IRI and the handle of the author of the parent of a reply: when the text has that handle, the mention gets that IRI. When the text does not have it, the author is not a mention; the reply still goes to its inbox (the ``recipients`` of the task, ``federation_note_routes``)."""
         own_actor = f"{origin}/ap/actors/{account.public_id}"
         own_handle = f"@{account.username}@{ctx.config.expected_authority}".lower()
         try:
@@ -156,8 +156,6 @@ def routes(ctx: AccountsContext) -> list[Route]:
             if parent_handle is not None and parent_handle in known:
                 known[parent_handle] = parent_author[0]
         mentions: list[dict[str, Any]] = [{"handle": handle, "iri": known[handle]} for handle in handles]
-        if parent_author is not None and parent_author[0] != own_actor and all(m["iri"] != parent_author[0] for m in mentions):
-            mentions.insert(0, {"handle": note_text.normalize_handle(parent_author[1] or ""), "iri": parent_author[0]})
         if len(mentions) > note_text.NOTE_MAX_MENTIONS:
             raise _Refused(400, "too_many_mentions")
         for mention in mentions:
@@ -262,7 +260,7 @@ def routes(ctx: AccountsContext) -> list[Route]:
                     raise _Refused(404, "object_not_found")
                 if parent is not None and (_blocked(conn, federation_store.iri_host(parent.object_iri)) or _blocked(conn, federation_store.iri_host(parent.author_iri))):
                     raise _Refused(400, "blocked_domain")
-                # The author of the parent is a mention of a reply (Section 5.4 rule 1), also for a reply to an object of this server (``in_reply_to_object``): the delivery of the note reaches the author, who gets the item and the notification as from another server (RD30).
+                # The author of the parent is a mention of a reply only when the text has its handle (the first chip of the compose dialogs; owner decision 2026-12-02). The note goes to the inbox of the author in all cases, also for a reply to an object of this server (``in_reply_to_object``): the author gets the item and the notification as from another server (RD30, decision O22; ``federation_note_routes``).
                 parent_author = None if parent is None else (parent.author_iri, parent.author.get("handle"))
                 owner_id = None if own_parent is None else _local_owner(conn, client, own_parent)
                 if owner_id is not None:
@@ -341,14 +339,9 @@ def routes(ctx: AccountsContext) -> list[Route]:
                     view = note_view(same_text, origin=origin, reactions=client_store.count_object_reactions(client, [note.public_id])[note.public_id], quotes=quotes_store.count_approved_quotes(client, [note.public_id])[note.public_id])
                     client.commit()
                     return 200, {"note": view}
-                # The author of the parent stays a mention of a reply.
+                # The mentions of the edit are the handles of the new text (owner decision 2026-12-02): the author of the parent stays a mention only when the text keeps its handle.
                 parent_iri = None if note.in_reply_to_iri is None else client_store.timeline_item_author(client, account_id, note.in_reply_to_iri)
-                parent_author = None
-                if parent_iri is not None:
-                    parent_author = (parent_iri, next((m.get("handle") for m in note.mentions if m.get("iri") == parent_iri), None))
-                else:
-                    kept = next((m for m in note.mentions if m.get("handle") is None and m.get("iri")), None)
-                    parent_author = None if kept is None else (kept["iri"], None)
+                parent_author = None if parent_iri is None else (parent_iri, next((m.get("handle") for m in note.mentions if m.get("iri") == parent_iri), None))
                 rendered, mentions = _compose(conn, client, account, text=fields["content"], parent_author=parent_author, old_mentions=note.mentions, quote_url=note.quote_of_iri)
                 changed = notes_store.update_note(client, note.public_id, content_text=fields["content"], content_html=rendered.html, mentions=mentions, summary=fields["summary"], sensitive=fields["sensitive"], language=fields["language"], tags=list(rendered.tags), now=when)
                 assert changed is not None

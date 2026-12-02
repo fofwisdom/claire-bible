@@ -56,14 +56,14 @@
     return htmlStr;
   }
 
-  // A post whose first paragraph has only mentions shows them as a row of chips above the text (mention_field.js, owner request 2026-12-02). The HTML is sanitized before.
+  // A post whose first paragraph starts with mentions shows them as a row of chips above the text (mention_field.js, owner request 2026-12-02). The HTML is sanitized before. Gives {row, body}: the caller puts the row above a content warning too (owner decision 2026-12-02).
   function postBodyHtml(safeHtml) {
     var MF = window.ClaireMentionField;
-    if (!MF) return '<div class="uh-post-body">' + safeHtml + "</div>";
+    if (!MF) return { row: "", body: '<div class="uh-post-body">' + safeHtml + "</div>" };
     var holder = document.createElement("template");
     holder.innerHTML = safeHtml;
     var lead = MF.splitHtml(holder.content);
-    return (lead.length ? MF.rowHtml(lead, tr) : "") + '<div class="uh-post-body">' + holder.innerHTML + "</div>";
+    return { row: lead.length ? MF.rowHtml(lead, tr) : "", body: '<div class="uh-post-body">' + holder.innerHTML + "</div>" };
   }
 
   function closeTopLayer(dlg) {
@@ -246,11 +246,12 @@
       var safeContent = postBodyHtml(sanitizeHtml(item.content_html));
       if (item.sensitive) {
         bodyHtml =
-          '<details class="uh-cw"><summary>'
+          safeContent.row
+          + '<details class="uh-cw"><summary>'
           + esc(tr("home.timeline.cw_prefix", { summary: item.cw_summary || "" }))
-          + "</summary>" + safeContent + "</details>";
+          + "</summary>" + safeContent.body + "</details>";
       } else {
-        bodyHtml = safeContent;
+        bodyHtml = safeContent.row + safeContent.body;
       }
     }
 

@@ -2,7 +2,7 @@
 //
 // Rules of this module:
 // - Claire is canonical. The HTML of a note comes from Claire, made from plain text and sanitized. The sidecar adds the addressing, the tags, and the language map.
-// - A note is public: `to` is the public collection, `cc` has the followers collection, the mentioned actors, and the group of the thread. A reply has `inReplyTo` and a Mention of the author of the parent (Section 5.4 rule 1).
+// - A note is public: `to` is the public collection, `cc` has the followers collection, the mentioned actors, and the group of the thread. A reply has `inReplyTo`. The Mention tags are the mentions of the content only; the author of the parent of a reply gets the activity in its inbox also without a mention (owner decision 2026-12-02, `recipients` of the task).
 // - A handle without an actor IRI is resolved with WebFinger. A handle that does not resolve, or an actor on a blocked domain, gets no tag and no delivery; the note is sent without it. The resolved actors go to Claire with the acknowledgement.
 // - With a language, the Note has `content` and `contentMap` (RT8).
 // - Each activity has a stable ID, so that a second handoff of the same task makes the same activity: {object}#create, {object}#updates/{ms}, {object}#delete, {actor}#likes/{n}, {actor}#announces/{n}, and {...}/undo for the Undo of the last two.
@@ -156,6 +156,13 @@ export async function handOffInteraction(deps: InteractionDeps, ctx: Context<voi
         await send([author], buildQuoteRequest(objectUri, actorUri, new URL(task.object_iri), author.id!, note), objectUri.href);
         direct.push(author);
       }
+    }
+    // The author of the parent of a reply (owner decision 2026-12-02): Claire gives it in `recipients` (after the author of the quoted object of a quote_request). It gets the activity also when the note does not mention it, without a Mention tag and without an entry in `cc`.
+    const quoted = task.kind === "quote_request" && task.object_iri !== null ? 1 : 0;
+    for (const iri of task.recipients.slice(quoted)) {
+      if (mentions.some((m) => m.iri === iri)) continue;
+      const actor = await lookup(iri);
+      if (actor !== null) direct.push(actor);
     }
     const activity = task.kind !== "update_note" ? new Create({ id: new URL("#create", objectUri), object: note, published: instant(record.published_at), ...addressing }) : new Update({ id: new URL(`#updates/${Math.round(record.updated_at * 1000)}`, objectUri), object: note, published: instant(record.updated_at), ...addressing });
     await send([...(await deps.deliveryRecipients(task.actor_public_id)), ...direct], activity, objectUri.href);

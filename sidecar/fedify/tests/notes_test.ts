@@ -160,6 +160,29 @@ Deno.test("an edited note becomes Update with updated, and a reply to a thread o
   }
 });
 
+Deno.test("a reply without a mention of the author of the parent goes to its inbox without a Mention tag and without an entry in cc", async () => {
+  const { fake, sidecar, deliveries, setTasks, setAck, setNote, setFollowers, urls, restore } = setup();
+  try {
+    // Owner decision 2026-12-02: the user removed the author chip. Claire gives the author of the parent in `recipients`.
+    setFollowers([]);
+    const content = '<p>Hello <a href="https://claire.example.com/tags/claire" class="mention hashtag" rel="nofollow noopener noreferrer">#Claire</a></p>';
+    setNote({ content, mentions: [] });
+    setTasks([task(22, "note", { recipients: [CAROL] })]);
+    setAck(22);
+    assert.equal(await sidecar.processInteractionTasks(), 1);
+    assert.deepEqual(fake.interactionAcks, [{ id: 22, result: "handed_off", error_code: null, mentions: [] }]);
+    assert.deepEqual(urls("Create"), ["https://remote.example/inbox"]);
+    const create = deliveries[0].body;
+    const note = create.object as Record<string, unknown>;
+    assert.equal(note.inReplyTo, PARENT);
+    assert.deepEqual(create.cc, `${ALICE_URL}/followers`);
+    assert.deepEqual(note.cc, `${ALICE_URL}/followers`);
+    assert.deepEqual(tags(note).filter((t) => t.type === "Mention"), []);
+  } finally {
+    restore();
+  }
+});
+
 Deno.test("a handle that does not resolve and an actor on a blocked domain get no tag and no delivery", async () => {
   const { fake, sidecar, deliveries, down, setTasks, setAck, setNote, setFollowers, urls, restore } = setup();
   try {
