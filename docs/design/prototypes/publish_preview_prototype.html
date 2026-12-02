@@ -1,0 +1,446 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8"/>
+<meta name="viewport" content="width=device-width, initial-scale=1"/>
+<meta name="robots" content="noindex, nofollow"/>
+<title>Claire Bible — 발행 미리보기 시각 프로토타입</title>
+<style>
+:root {
+  --bg: #ffffff; --fg: #1f2328; --muted: #656d76; --border: #d0d7de; --panel-bg: #f6f8fa; --chip-bg: #eaeef2;
+  --accent: #0969da; --pri: #1a7f37; --pri-fg: #ffffff; --ok: #1a7f37; --ok-bg: #dafbe1;
+  --warn: #9a6700; --warn-bg: #fff8c5; --proto: #7c3aed; --proto-bg: #f5f3ff; --remote: #8250df; --remote-bg: #fbefff;
+  --other-bg: #f3f4f8; --other-card: #ffffff; --other-fg: #282c37; --other-muted: #606984; --other-link: #4a5ed6;
+  --shade: rgba(31, 35, 40, .45);
+}
+[data-theme="dark"] {
+  --bg: #0e1116; --fg: #d7dbe0; --muted: #8b949e; --border: #2a2f37; --panel-bg: #10151c; --chip-bg: #1f2937;
+  --accent: #58a6ff; --pri: #238636; --pri-fg: #ffffff; --ok: #7ee787; --ok-bg: #0d351d;
+  --warn: #d29922; --warn-bg: #332300; --proto: #a78bfa; --proto-bg: #241c3d; --remote: #c297ff; --remote-bg: #2a193f;
+  --other-bg: #191b22; --other-card: #282c37; --other-fg: #e6e8f0; --other-muted: #9baec8; --other-link: #8c8dff;
+  --shade: rgba(0, 0, 0, .6);
+}
+*, *::before, *::after { box-sizing: border-box; }
+html, body { margin: 0; background: var(--panel-bg); color: var(--fg); font: 14px/1.6 system-ui, -apple-system, "Segoe UI", "Noto Sans KR", sans-serif; word-break: keep-all; overflow-wrap: anywhere; }
+button { font: inherit; color: inherit; }
+:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
+[hidden] { display: none !important; }
+.pill { display: inline-flex; align-items: center; gap: 4px; padding: 0 8px; border-radius: 999px; font-size: 11px; font-weight: 600; white-space: nowrap; border: 1px solid var(--border); background: var(--chip-bg); color: var(--muted); }
+.pill-proto { background: var(--proto-bg); color: var(--proto); border-color: color-mix(in srgb, var(--proto) 35%, transparent); }
+.pill-ok { background: var(--ok-bg); color: var(--ok); border-color: color-mix(in srgb, var(--ok) 35%, transparent); }
+.pill-warn { background: var(--warn-bg); color: var(--warn); border-color: color-mix(in srgb, var(--warn) 35%, transparent); }
+
+/* Prototype control bar (not part of the product) */
+.proto-bar { position: sticky; top: 0; z-index: 50; background: #1f2328; color: #f0f6fc; border-bottom: 1px solid #30363d; padding: 8px 14px; display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; font-size: 12.5px; }
+.proto-group { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 4px; }
+.proto-group-label { font-weight: 700; color: #8b949e; margin-right: 2px; }
+.proto-bar button { background: #2d333b; border: 1px solid #444c56; color: #cdd9e5; border-radius: 6px; padding: 3px 9px; font-size: 12px; cursor: pointer; min-height: 28px; }
+.proto-bar button[aria-pressed="true"] { background: #0969da; border-color: #388bfd; color: #fff; font-weight: 600; }
+
+.stage { position: relative; padding: 28px 16px 40px; background: var(--shade); min-height: 70vh; }
+.stage-note { max-width: 980px; margin: 0 auto 12px; color: #fff; font-size: 12px; opacity: .85; }
+
+/* Product dialog (mirrors #modal-publish of /syndication) */
+.dlg { max-width: 760px; margin: 0 auto; background: var(--bg); border: 1px solid var(--border); border-radius: 10px; box-shadow: 0 12px 40px rgba(0,0,0,.25); padding: 18px; display: flex; flex-direction: column; gap: 12px; }
+.dlg.is-wide { max-width: 1120px; }
+.dlg-head { display: flex; justify-content: space-between; align-items: center; }
+.dlg-head h2 { margin: 0; font-size: 16px; font-weight: 700; display: flex; gap: 6px; align-items: center; }
+.tt-btn { border: 1px solid var(--border); background: var(--bg); border-radius: 6px; padding: 4px 12px; cursor: pointer; font-size: 12.5px; font-weight: 600; min-height: 30px; }
+.tt-btn-pri { background: var(--pri); border-color: var(--pri); color: var(--pri-fg); }
+.dlg-doc { font-size: 12.5px; color: var(--muted); }
+.dlg-doc strong { color: var(--fg); }
+.dlg-doc code { font-size: 12px; }
+.dlg-row { font-size: 12.5px; display: flex; flex-wrap: wrap; gap: 4px 10px; align-items: center; }
+.dlg-row .k { color: var(--muted); }
+.dlg-foot { display: flex; justify-content: flex-end; gap: 8px; padding-top: 10px; border-top: 1px solid var(--border); }
+.dlg-notice { font-size: 11.5px; color: var(--muted); display: grid; gap: 3px; }
+.dlg-notice b { color: var(--fg); font-weight: 600; }
+.cols { display: grid; grid-template-columns: minmax(0, 300px) minmax(0, 1fr); gap: 18px; }
+.cols > .left { display: flex; flex-direction: column; gap: 12px; }
+.stack { display: grid; gap: 14px; }
+.stack-label { font-size: 12px; font-weight: 700; color: var(--muted); margin-bottom: 4px; display: flex; gap: 6px; align-items: center; }
+@media (max-width: 860px) { .cols { grid-template-columns: 1fr; } }
+
+.rend-chips { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; font-size: 12.5px; }
+.rend-chip { border: 1px solid var(--border); border-radius: 999px; padding: 0 10px; font-size: 12px; background: var(--chip-bg); }
+.rend-chip.is-primary { background: var(--ok-bg); color: var(--ok); border-color: color-mix(in srgb, var(--ok) 35%, transparent); font-weight: 600; }
+
+/* Tabs */
+.tabs { display: flex; gap: 2px; border-bottom: 1px solid var(--border); }
+.tab { border: 0; background: none; padding: 6px 12px; font-size: 12.5px; font-weight: 600; color: var(--muted); cursor: pointer; border-bottom: 2px solid transparent; margin-bottom: -1px; display: inline-flex; gap: 6px; align-items: center; }
+.tab[aria-selected="true"] { color: var(--fg); border-bottom-color: var(--accent); }
+.tab .cnt { font-weight: 500; font-size: 11px; color: var(--muted); }
+.pane { padding: 12px; background: var(--panel-bg); border: 1px solid var(--border); border-top: 0; border-radius: 0 0 8px 8px; display: grid; gap: 8px; }
+.pane-plain { padding: 12px; background: var(--panel-bg); border: 1px solid var(--border); border-radius: 8px; display: grid; gap: 8px; }
+.cap { font-size: 11.5px; color: var(--muted); }
+.cap b { color: var(--fg); }
+.flag { font-size: 11.5px; padding: 6px 8px; border-radius: 6px; background: var(--warn-bg); color: var(--warn); }
+
+/* Mock: other server (generic microblog look) */
+.ob { background: var(--other-bg); border-radius: 8px; padding: 10px; }
+/* Width of a timeline column */
+.ob-post, .synd-post, .reader-hint, .bw { max-width: 560px; width: 100%; justify-self: center; }
+.ob-post { background: var(--other-card); color: var(--other-fg); border-radius: 8px; padding: 12px 14px; display: grid; gap: 8px; font-size: 14px; line-height: 1.5; }
+.ob-meta { display: flex; gap: 10px; align-items: center; }
+.ob-ava { width: 40px; height: 40px; border-radius: 8px; background: linear-gradient(135deg, #6e7781, #2f81f7); flex: none; }
+.ob-name { font-weight: 700; }
+.ob-handle, .ob-time { color: var(--other-muted); font-size: 13px; }
+.ob-time { margin-left: auto; }
+.ob-body p { margin: 0 0 8px; }
+.ob-body a { color: var(--other-link); text-decoration: none; }
+.ob-card { border: 1px solid color-mix(in srgb, var(--other-muted) 35%, transparent); border-radius: 8px; overflow: hidden; display: grid; }
+.ob-card.is-small { grid-template-columns: 96px 1fr; }
+.ob-card-img { background: linear-gradient(135deg, #1f6feb 0%, #8250df 60%, #bf3989 100%); aspect-ratio: 1.91 / 1; display: grid; place-items: center; color: rgba(255,255,255,.85); font-size: 12px; }
+.ob-card.is-small .ob-card-img { aspect-ratio: 1; background: #24292f; }
+.ob-card-text { padding: 8px 12px; display: grid; gap: 2px; font-size: 13px; }
+.ob-card-host { color: var(--other-muted); font-size: 12px; }
+.ob-card-title { font-weight: 700; }
+.ob-card-desc { color: var(--other-muted); }
+.ob-actions { display: flex; gap: 26px; color: var(--other-muted); font-size: 13px; }
+
+/* Mock: Claire timeline */
+.synd-post { background: var(--bg); border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px; display: grid; gap: 4px; font-size: 13px; }
+.synd-post-meta { display: flex; gap: 8px; align-items: baseline; flex-wrap: wrap; }
+.synd-post-author { font-weight: 700; }
+.synd-post-handle, .synd-post-time { color: var(--muted); font-size: 12px; }
+.synd-post-time { margin-left: auto; }
+.synd-post-title { font-weight: 700; font-size: 14px; }
+.synd-post-text { color: var(--fg); }
+.synd-post-text a { color: var(--accent); }
+.synd-post-actions { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 4px; }
+.mini { border: 1px solid var(--border); border-radius: 6px; padding: 0 8px; font-size: 11.5px; background: var(--bg); color: var(--muted); }
+.reader-hint { font-size: 12px; display: grid; gap: 4px; border: 1px dashed var(--border); border-radius: 8px; padding: 8px 10px; background: var(--bg); }
+
+/* Mock: public address page */
+.bw { border: 1px solid var(--border); border-radius: 8px; overflow: hidden; background: var(--bg); }
+.bw-bar { display: flex; align-items: center; gap: 8px; padding: 6px 10px; background: var(--chip-bg); font-size: 12px; color: var(--muted); }
+.bw-dots { display: inline-flex; gap: 4px; }
+.bw-dots i { width: 8px; height: 8px; border-radius: 50%; background: var(--border); display: block; }
+.bw-url { flex: 1; background: var(--bg); border-radius: 999px; padding: 1px 10px; font-family: ui-monospace, monospace; font-size: 11.5px; }
+.bw-page { padding: 14px 18px; display: grid; gap: 8px; font-size: 13px; }
+.bw-title { font-size: 17px; font-weight: 800; line-height: 1.35; }
+.bw-sub { color: var(--muted); font-size: 12px; }
+.bw-abs { background: var(--panel-bg); border-left: 3px solid var(--ok); padding: 8px 10px; border-radius: 0 6px 6px 0; }
+.bw-body { display: grid; gap: 6px; }
+.bw-body i { display: block; height: 9px; border-radius: 4px; background: var(--chip-bg); }
+
+/* Reviewer area (not part of the product) */
+.review { max-width: 1120px; margin: 24px auto 60px; padding: 0 16px; display: grid; gap: 16px; }
+.rv { background: var(--bg); border: 1px solid var(--border); border-radius: 10px; padding: 14px 18px; }
+.rv h3 { margin: 0 0 8px; font-size: 14px; display: flex; gap: 8px; align-items: center; }
+.rv ul, .rv ol { margin: 0; padding-left: 20px; display: grid; gap: 6px; font-size: 13px; }
+.rv pre { margin: 0; background: var(--panel-bg); border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px; font-size: 12px; line-height: 1.5; overflow: auto; white-space: pre-wrap; }
+.rv code { font-size: 12px; }
+.rv .diff-add { background: var(--ok-bg); color: var(--ok); }
+.rv a { color: var(--accent); }
+</style>
+</head>
+<body>
+
+<div class="proto-bar" role="toolbar" aria-label="프로토타입 조작 (제품 화면이 아님)">
+  <span class="pill pill-proto">프로토타입 · 예시 데이터</span>
+  <span class="proto-group" data-group="layout"><span class="proto-group-label">시안</span>
+    <button type="button" data-v="tabs" aria-pressed="true">A 탭</button>
+    <button type="button" data-v="cols" aria-pressed="false">B 나란히</button>
+  </span>
+  <span class="proto-group" data-group="state"><span class="proto-group-label">상태</span>
+    <button type="button" data-v="new" aria-pressed="true">처음 발행</button>
+    <button type="button" data-v="update" aria-pressed="false">발행 갱신</button>
+  </span>
+  <span class="proto-group" data-group="abs"><span class="proto-group-label">초록</span>
+    <button type="button" data-v="short" aria-pressed="true">짧음</button>
+    <button type="button" data-v="long" aria-pressed="false">500자 넘음</button>
+    <button type="button" data-v="none" aria-pressed="false">없음</button>
+  </span>
+  <span class="proto-group" data-group="rend"><span class="proto-group-label">정리본</span>
+    <button type="button" data-v="one" aria-pressed="false">기본만</button>
+    <button type="button" data-v="three" aria-pressed="true">기본·간결·학술</button>
+  </span>
+  <span class="proto-group" data-group="img"><span class="proto-group-label">대표 이미지</span>
+    <button type="button" data-v="yes" aria-pressed="true">있음</button>
+    <button type="button" data-v="no" aria-pressed="false">없음</button>
+  </span>
+  <span class="proto-group" data-group="followers"><span class="proto-group-label">팔로워</span>
+    <button type="button" data-v="some" aria-pressed="true">있음</button>
+    <button type="button" data-v="zero" aria-pressed="false">0명</button>
+  </span>
+  <span class="proto-group" data-group="summary"><span class="proto-group-label">Q1 객체</span>
+    <button type="button" data-v="now" aria-pressed="true">현재</button>
+    <button type="button" data-v="add" aria-pressed="false">summary 추가안</button>
+  </span>
+  <span class="proto-group" data-group="theme"><span class="proto-group-label">테마</span>
+    <button type="button" data-v="light" aria-pressed="true">밝게</button>
+    <button type="button" data-v="dark" aria-pressed="false">어둡게</button>
+  </span>
+</div>
+
+<div class="stage">
+  <p class="stage-note">/syndication?stage=ingest 에서 「발행」을 누른 뒤의 대화상자입니다. 바깥 영역은 흐린 배경을 뜻합니다.</p>
+  <div id="dlg" class="dlg" role="dialog" aria-modal="true" aria-labelledby="dlg-title"></div>
+</div>
+
+<div class="review">
+  <section class="rv">
+    <h3><span class="pill pill-proto">검토용</span> 이 미리보기의 근거</h3>
+    <ul>
+      <li><b>보내는 객체.</b> 발행하면 팔로워의 서버로 <code>Create(Article)</code>이 갑니다. 필드: <code>name</code>(제목), <code>content</code>(초록 한 문단 + 공개 주소 링크 한 문단, 초록은 500자에서 낱말 끝으로 자르고 「…」), <code>url</code>(공개 주소 <code>/silvercord/{token}</code>), <code>to: Public</code>, <code>cc: 팔로워</code>. 본문은 없습니다. (<code>src/claire/api/federation_routes.py</code> <code>_published_object_content</code>, <code>sidecar/fedify/src/sidecar.ts</code> <code>#article</code>)</li>
+      <li><b>Mastodon의 표시 (원본 코드로 확인, 2026-12-02 main).</b> <code>Article</code>은 <code>CONVERTED_TYPES</code>에 들어 있어 <code>content</code>를 쓰지 않습니다. 글은 <code>&lt;h2&gt;name&lt;/h2&gt;</code> + <code>summary</code>(있으면) + <code>url</code> 링크로 만듭니다. <code>h2</code>는 굵은 문단으로 바뀝니다. 따라서 지금 객체로는 <b>초록이 글에 나오지 않고</b>, 그 서버가 공개 주소에서 읽은 링크 카드(<code>og:description</code>, 앞 220자)로만 보입니다.
+        출처: <a href="https://github.com/mastodon/mastodon/blob/main/app/lib/activitypub/parser/status_parser.rb">status_parser.rb</a> <code>processed_text</code>, <a href="https://github.com/mastodon/mastodon/blob/main/app/lib/activitypub/activity.rb">activity.rb</a> <code>CONVERTED_TYPES</code>, <a href="https://github.com/mastodon/mastodon/blob/main/lib/sanitize_ext/sanitize_config.rb">sanitize_config.rb</a>, <a href="https://github.com/mastodon/mastodon/blob/main/app/services/fetch_link_card_service.rb">fetch_link_card_service.rb</a>.</li>
+      <li><b>링크 카드.</b> 공개 주소 페이지의 Open Graph 태그에서 옵니다(<code>src/bible/web/metadata.py</code> <code>render_open_graph_tags</code>): 제목 100자, 설명 220자, 대표 이미지가 없으면 사이트 아이콘(<code>summary</code> 카드).</li>
+      <li><b>클레어바이블 서버.</b> 받은 글 목록은 <code>name</code>을 제목으로, <code>content</code>의 글을 본문으로 보입니다(<code>syndication_client.js</code> <code>renderList</code>). 열면 공개 주소 페이지를 격리 프레임으로 보이고, 정리본 고르기·+1·의견을 씁니다. 정리본 필드는 객체 주소에서만 읽힙니다(전달본에는 없음).</li>
+      <li><b>공개 주소.</b> 발행은 문서에 링크 공개와 주소 토큰을 만듭니다. 이 주소는 <b>로그인 없이 본문까지</b> 보입니다. 지금 대화상자의 「적재 본문은 전달하지 않습니다」는 맞는 말이지만, 본문이 비공개라고 읽힐 수 있습니다.</li>
+      <li><b>Mastodon 밖의 소프트웨어</b>(Misskey 계열 등)는 확인하지 않았습니다. 그래서 탭 이름은 「Mastodon 등」이고, 캡션에 차이가 있을 수 있다고 씁니다.</li>
+    </ul>
+  </section>
+
+  <section class="rv">
+    <h3><span class="pill pill-proto">검토용</span> 팔로워의 서버로 가는 Article (현재 조작 상태)</h3>
+    <pre id="json"></pre>
+  </section>
+
+  <section class="rv">
+    <h3><span class="pill pill-proto">검토용</span> 결정이 필요한 것</h3>
+    <ol>
+      <li><b>Q1 Mastodon에 초록을 보일까?</b> 객체에 <code>summary</code>(초록 평문)를 더하면 Mastodon은 제목 아래에 초록을 글로 보입니다(위 「Q1 객체 → summary 추가안」). 대가: 지금 클레어바이블 받은 글 목록은 <code>summary</code>를 내용 경고로 다룹니다. Article이면 내용 경고가 아니라 초록으로 보이도록 같이 고쳐야 합니다. Mastodon 밖의 소프트웨어는 <code>summary</code>를 내용 경고로 볼 수 있습니다(확인 안 됨).</li>
+      <li><b>Q2 시안</b> A(탭: 한 번에 한 곳)와 B(나란히: 세 곳을 한 화면에) 가운데 하나.</li>
+      <li><b>Q3 받는 곳 줄</b>(「팔로워 12명 · 서버 7곳」)을 둘까? 지금 <code>/api/federation/status</code>에는 이 값이 없어 응답 필드를 더해야 합니다. 팔로워가 0명이면 「공개 주소에서만 보입니다」로 바뀝니다.</li>
+      <li><b>Q4 안내문</b>을 지금의 한 문단 대신 세 줄(누가 보는가 / 무엇이 가는가 / 지울 때)로 나눌까? 「본문은 공개 주소에서 누구나 볼 수 있습니다」를 명시합니다.</li>
+    </ol>
+  </section>
+</div>
+
+<script>
+(() => {
+  const S = { layout: "tabs", state: "new", abs: "short", rend: "three", img: "yes", followers: "some", summary: "now", theme: "light", tab: "other" };
+
+  const ORIGIN = "https://claire.bible";
+  const DOC = {
+    id: "doc_363481c1e445",
+    title: "Degrees for GPTs: The Effects of Generative AI on Skill Demand and Supply - Research Dept. Working Paper No. 2642 - Dallas Fed",
+    token: "k7Qm2xR9vT",
+    objectId: "48213",
+    actorId: "731904415",
+    handle: "@FoW@claire.bible",
+    name: "FoW",
+  };
+  const ABS = {
+    short: "2022년 11월 ChatGPT 출시 이후 생성형 AI 노출도가 높은 직무에서 기술 수요와 학위 요구가 어떻게 바뀌었는지를 텍사스 대학 자료와 Lightcast 채용 공고로 분석한 댈러스 연준 연구 보고서입니다.",
+    long: "2022년 11월 ChatGPT 출시 이후 생성형 AI 노출도가 높은 직무에서 기술 수요와 학위 요구가 어떻게 바뀌었는지를 텍사스 대학 자료와 Lightcast 채용 공고로 분석한 댈러스 연준 연구 보고서입니다. 분석 결과 AI 노출도가 높은 직무의 채용 공고에서 학사 학위 요구 비율은 약 10% 줄었고, 같은 직무에서 데이터 분석·프롬프트 설계 같은 새 기술의 언급은 늘었습니다. 대학생은 AI 노출도가 높은 전공을 덜 고르고, 기술 습득형 단기 과정(upskilling)으로 옮겨 가는 경향을 보였습니다. 연구진은 이 변화가 학위의 신호 가치를 낮추고 기술 증명 중심의 채용으로 옮겨 가는 초기 신호일 수 있다고 봅니다. 다만 표본 기간이 짧고 지역이 텍사스에 한정되어 있어, 다른 주와 더 긴 기간의 자료로 같은 결과가 나오는지 확인이 필요하다고 덧붙입니다. 정책 측면에서는 대학 교육 과정의 재설계와 평생 학습 지원의 확대를 제안합니다. 부록에서는 직무별 AI 노출도 지표의 계산 방법과 채용 공고 표본의 구성, 그리고 학위 요구 문구를 찾는 규칙을 자세히 설명하고, 다른 노출도 지표를 써도 결과가 크게 바뀌지 않는다는 견고성 검정 결과를 함께 보입니다.",
+    none: "",
+  };
+  const TEMPLATES = { standard: "기본", concise: "간결", academic: "학술" };
+
+  const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+  const permalink = () => `${ORIGIN}/silvercord/${DOC.token}`;
+  const collapse = (s) => s.split(/\s+/).filter(Boolean).join(" ");
+
+  // The same cuts as the server code.
+  function cutArticle(text, max = 500) {
+    if (text.length <= max) return text;
+    const cut = text.slice(0, max);
+    const sp = cut.lastIndexOf(" ");
+    return (sp > max / 2 ? cut.slice(0, sp) : cut).trimEnd() + "…";
+  }
+  function cutPreview(text, max) {
+    if (text.length <= max) return text;
+    let cut = text.slice(0, max);
+    const sp = cut.lastIndexOf(" ");
+    if (sp > max * 0.75) cut = cut.slice(0, sp);
+    return cut.replace(/[ .,!?;:]+$/, "") + "…";
+  }
+  const abstractText = () => collapse(ABS[S.abs]);
+  const articleText = () => cutArticle(abstractText() || collapse(DOC.title));
+  const ogDesc = () => cutPreview(abstractText(), 220) || "Claire Bible에서 공유된 지식 문서입니다.";
+  const ogTitle = () => cutPreview(collapse(DOC.title), 100);
+  const templates = () => (S.rend === "one" ? ["standard"] : ["standard", "concise", "academic"]);
+  const isUpdate = () => S.state === "update";
+  const actionLabel = () => (isUpdate() ? "발행 갱신" : "발행");
+  const hasFollowers = () => S.followers === "some";
+  const summaryAdded = () => S.summary === "add" && Boolean(abstractText());
+
+  // --- Parts of the dialog ---------------------------------------------------
+
+  function recipientsRow() {
+    const text = hasFollowers()
+      ? `팔로워 12명 · 서버 7곳 <span class="cap">(그 가운데 클레어바이블 서버 2곳)</span>`
+      : `팔로워가 아직 없습니다. 공개 주소에서만 보입니다.`;
+    return `<div class="dlg-row"><span class="k">받는 곳</span><span>${text}</span><span class="pill pill-proto" title="Q3: 새 응답 필드가 필요합니다">Q3 제안</span></div>`;
+  }
+
+  function renditionsRow() {
+    const chips = templates().map((t) => `<span class="rend-chip ${t === "standard" ? "is-primary" : ""}">${esc(TEMPLATES[t])}</span>`).join("");
+    return `<div class="rend-chips"><span class="k" style="color:var(--muted)">정리본</span>${chips}<span class="cap">클레어바이블 서버에서 골라 볼 수 있습니다.</span></div>`;
+  }
+
+  function noticeBlock() {
+    const update = isUpdate() ? `<div>· <b>갱신</b>: 이미 받은 서버에서는 같은 글이 새 제목·초록으로 바뀝니다. 주소는 그대로입니다.</div>` : "";
+    return `<div class="dlg-notice">
+      <div>· <b>누가 보는가</b>: 누구나. 팔로워의 서버에는 바로 전달됩니다.</div>
+      <div>· <b>무엇이 가는가</b>: 제목, 초록, 공개 주소. 본문은 보내지 않지만, 공개 주소에서 누구나 본문까지 볼 수 있습니다.</div>
+      ${update}
+      <div>· <b>지울 때</b>: 철회하거나 테마를 비공개로 바꾸면 삭제를 요청합니다. 다른 서버의 삭제는 보장되지 않습니다.</div>
+      <span class="pill pill-proto" style="justify-self:start" title="Q4">Q4 제안: 한 문단을 세 줄로</span>
+    </div>`;
+  }
+
+  function updateFlag() {
+    return isUpdate() ? `<div class="flag">이미 받은 서버에서는 아래 모습으로 바뀝니다. 새 글로 다시 올라가지 않습니다.</div>` : "";
+  }
+
+  // --- Previews ----------------------------------------------------------------
+
+  function previewOther() {
+    const parts = [`<p><strong>${esc(DOC.title)}</strong></p>`];
+    if (summaryAdded()) parts.push(`<p>${esc(abstractText())}</p>`);
+    parts.push(`<p><a href="#" onclick="return false">${esc(permalink().replace(/^https:\/\//, ""))}</a></p>`);
+    const small = S.img === "no";
+    const card = `<div class="ob-card ${small ? "is-small" : ""}">
+        <div class="ob-card-img">${small ? "사이트 아이콘" : "대표 이미지"}</div>
+        <div class="ob-card-text"><span class="ob-card-host">claire.bible</span><span class="ob-card-title">${esc(ogTitle())}</span><span class="ob-card-desc">${esc(ogDesc())}</span></div>
+      </div>`;
+    const caption = summaryAdded()
+      ? `<b>summary 추가안</b>: 제목 아래에 초록 전문이 글로 보입니다. 링크 카드는 그대로 붙습니다.`
+      : `글에는 <b>제목과 링크만</b> 보입니다. 초록은 링크 카드 설명(앞 220자)으로만 보입니다.`;
+    return `${updateFlag()}
+      <div class="ob"><div class="ob-post" aria-label="다른 서버에서 보이는 모습">
+        <div class="ob-meta"><span class="ob-ava" aria-hidden="true"></span><div><div class="ob-name">${esc(DOC.name)}</div><div class="ob-handle">${esc(DOC.handle)}</div></div><span class="ob-time">${isUpdate() ? "3일 · 수정됨" : "방금"}</span></div>
+        <div class="ob-body">${parts.join("")}</div>
+        ${card}
+        <div class="ob-actions" aria-hidden="true"><span>↩ 답글</span><span>⟲ 부스트</span><span>☆ 좋아요</span><span>…</span></div>
+      </div></div>
+      <div class="cap">${caption} Mastodon 기준이며, 다른 소프트웨어는 모습이 다를 수 있습니다.</div>`;
+  }
+
+  function previewClaire() {
+    const text = esc(articleText());
+    const cut = S.abs === "long" ? `<div class="cap">초록이 500자를 넘어 낱말 끝에서 잘리고 「…」가 붙습니다.</div>` : "";
+    const cwFlag = summaryAdded() ? `<div class="flag">summary 추가안을 고르면 지금 코드는 초록을 내용 경고로 접어 보입니다. Article이면 초록으로 보이도록 같이 고쳐야 합니다.</div>` : "";
+    const chips = templates().map((t) => `<span class="rend-chip ${t === "standard" ? "is-primary" : ""}">${esc(TEMPLATES[t])}</span>`).join("");
+    return `${updateFlag()}${cwFlag}
+      <article class="synd-post" aria-label="클레어바이블 서버의 받은 글 목록에서 보이는 모습">
+        <div class="synd-post-meta"><span class="synd-post-author">${esc(DOC.name)}</span><span class="synd-post-handle">${esc(DOC.handle)}</span><span class="synd-post-time">${isUpdate() ? "3일 전" : "방금"}</span></div>
+        <div class="synd-post-title">${esc(DOC.title)}</div>
+        <div class="synd-post-text">${text}<br/><a href="#" onclick="return false">${esc(permalink())}</a></div>
+        <div class="synd-post-actions" aria-hidden="true"><span class="mini">☆</span><span class="mini">읽음으로</span><span class="mini">적재</span><span class="mini">좋아요</span><span class="mini">부스트</span><span class="mini">답글</span></div>
+      </article>
+      ${cut}
+      <div class="reader-hint"><b>열면</b><span>공개 주소 페이지를 그 서버 안에서 보입니다. 그 화면에서:</span>
+        <div class="rend-chips"><span class="cap">정리본 고르기</span>${chips}<span class="mini">+1</span><span class="mini">의견</span></div>
+      </div>`;
+  }
+
+  function previewPublic() {
+    const chips = templates().map((t) => `<span class="rend-chip ${t === "standard" ? "is-primary" : ""}">${esc(TEMPLATES[t])}</span>`).join("");
+    const abs = abstractText() ? `<div class="bw-abs">${esc(abstractText())}</div>` : "";
+    return `<div class="bw" aria-label="공개 주소 페이지">
+        <div class="bw-bar"><span class="bw-dots" aria-hidden="true"><i></i><i></i><i></i></span><span class="bw-url">${esc(permalink())}</span></div>
+        <div class="bw-page">
+          <div class="bw-title">${esc(DOC.title)}</div>
+          <div class="bw-sub">${esc(DOC.name)} · ${esc(DOC.handle)}</div>
+          <div class="rend-chips">${chips}</div>
+          ${abs}
+          <div class="bw-body" aria-hidden="true"><i style="width:96%"></i><i style="width:92%"></i><i style="width:98%"></i><i style="width:70%"></i><i style="width:94%"></i><i style="width:88%"></i></div>
+        </div>
+      </div>
+      <div class="cap"><b>로그인 없이 누구나 본문까지</b> 볼 수 있는 주소입니다. 다른 서버의 글과 링크 카드는 모두 이 주소로 옵니다.</div>`;
+  }
+
+  const PREVIEWS = [
+    { key: "other", label: "Mastodon 등", sub: () => (hasFollowers() ? "서버 5곳" : ""), render: previewOther },
+    { key: "claire", label: "클레어바이블 서버", sub: () => (hasFollowers() ? "서버 2곳" : ""), render: previewClaire },
+    { key: "public", label: "공개 주소", sub: () => "누구나", render: previewPublic },
+  ];
+
+  function previewTabs() {
+    const tabs = PREVIEWS.map((p) => `<button type="button" role="tab" class="tab" id="tab-${p.key}" aria-controls="pane" aria-selected="${S.tab === p.key}" tabindex="${S.tab === p.key ? 0 : -1}" data-tab="${p.key}">${esc(p.label)}${p.sub() ? ` <span class="cnt">${esc(p.sub())}</span>` : ""}</button>`).join("");
+    const active = PREVIEWS.find((p) => p.key === S.tab);
+    return `<div><div class="stack-label">어떻게 보이나</div><div class="tabs" role="tablist" aria-label="발행 미리보기">${tabs}</div>
+      <div class="pane" id="pane" role="tabpanel" aria-labelledby="tab-${active.key}">${active.render()}</div></div>`;
+  }
+
+  function previewStack() {
+    return `<div class="stack">${PREVIEWS.map((p) => `<div><div class="stack-label">${esc(p.label)}${p.sub() ? ` <span class="pill">${esc(p.sub())}</span>` : ""}</div><div class="pane-plain">${p.render()}</div></div>`).join("")}</div>`;
+  }
+
+  function header() {
+    return `<div class="dlg-head"><h2 id="dlg-title">📣 ${esc(actionLabel())}</h2><button type="button" class="tt-btn" aria-label="닫기">✕</button></div>
+      <div class="dlg-doc"><code>${esc(DOC.id)}</code> · <strong>${esc(DOC.title)}</strong></div>
+      <div class="dlg-row"><span class="k">발행하는 계정</span><b>${esc(DOC.handle)}</b></div>`;
+  }
+
+  function footer() {
+    return `<div class="dlg-foot"><button type="button" class="tt-btn">취소</button><button type="button" class="tt-btn tt-btn-pri">📣 ${esc(actionLabel())}</button></div>`;
+  }
+
+  // --- Reviewer JSON -----------------------------------------------------------
+
+  function articleJson() {
+    const now = "2026-12-02T09:14:07Z";
+    const contentHtml = `${articleText() ? `<p>${articleText()}</p>` : ""}<p><a href="${permalink()}">${permalink()}</a></p>`;
+    const obj = {
+      "@context": "https://www.w3.org/ns/activitystreams",
+      id: `${ORIGIN}/ap/objects/${DOC.objectId}`,
+      type: "Article",
+      attributedTo: `${ORIGIN}/ap/actors/${DOC.actorId}`,
+      name: DOC.title,
+      content: contentHtml,
+      url: permalink(),
+      published: isUpdate() ? "2026-11-29T02:40:11Z" : now,
+      updated: now,
+      to: ["https://www.w3.org/ns/activitystreams#Public"],
+      cc: [`${ORIGIN}/ap/actors/${DOC.actorId}/followers`],
+    };
+    let json = JSON.stringify(obj, null, 2);
+    if (summaryAdded()) json = json.replace(/(\n  "content": )/, `\n  "summary": ${JSON.stringify(abstractText())},$1`);
+    let html = esc(json);
+    if (summaryAdded()) html = html.replace(/(\n  &quot;summary&quot;: [^\n]*)/, '<span class="diff-add">$1</span>');
+    const activity = isUpdate() ? `Update · id ${ORIGIN}/ap/objects/${DOC.objectId}#updates/1764666847000` : `Create · id ${ORIGIN}/ap/objects/${DOC.objectId}#create`;
+    return `<b>${esc(activity)}</b>\n${html}\n\n<span style="color:var(--muted)">replies·likes·shares·interactionPolicy 생략. 정리본 필드(claire:)는 객체 주소에서만 보이고 전달본에는 없습니다.${hasFollowers() ? "" : "\n팔로워가 0명이면 이 활동은 아무 서버에도 가지 않습니다."}</span>`;
+  }
+
+  // --- Render ------------------------------------------------------------------
+
+  function render() {
+    document.documentElement.dataset.theme = S.theme;
+    const dlg = document.getElementById("dlg");
+    dlg.classList.toggle("is-wide", S.layout === "cols");
+    if (S.layout === "tabs") {
+      dlg.innerHTML = `${header()}${recipientsRow()}${renditionsRow()}${previewTabs()}${noticeBlock()}${footer()}`;
+    } else {
+      dlg.innerHTML = `${header()}<div class="cols"><div class="left">${recipientsRow()}${renditionsRow()}${noticeBlock()}</div>${previewStack()}</div>${footer()}`;
+    }
+    document.getElementById("json").innerHTML = articleJson();
+    document.querySelectorAll(".proto-group").forEach((g) => {
+      g.querySelectorAll("button").forEach((b) => b.setAttribute("aria-pressed", String(S[g.dataset.group] === b.dataset.v)));
+    });
+  }
+
+  document.querySelector(".proto-bar").addEventListener("click", (e) => {
+    const b = e.target.closest("button[data-v]");
+    if (!b) return;
+    S[b.closest(".proto-group").dataset.group] = b.dataset.v;
+    render();
+  });
+
+  const dlg = document.getElementById("dlg");
+  dlg.addEventListener("click", (e) => {
+    const t = e.target.closest("[data-tab]");
+    if (!t) return;
+    S.tab = t.dataset.tab;
+    render();
+    document.getElementById(`tab-${S.tab}`).focus();
+  });
+  dlg.addEventListener("keydown", (e) => {
+    if (!e.target.matches("[data-tab]") || !["ArrowLeft", "ArrowRight"].includes(e.key)) return;
+    const keys = PREVIEWS.map((p) => p.key);
+    const i = keys.indexOf(S.tab);
+    S.tab = keys[(i + (e.key === "ArrowRight" ? 1 : keys.length - 1)) % keys.length];
+    render();
+    document.getElementById(`tab-${S.tab}`).focus();
+  });
+
+  render();
+})();
+</script>
+</body>
+</html>
