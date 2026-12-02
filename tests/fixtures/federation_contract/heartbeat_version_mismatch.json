@@ -69,6 +69,13 @@
           },
           "last_success_at": null
         }
+      },
+      "diagnostics": {
+        "window_seconds": 86400,
+        "deliveries": [],
+        "inbound_rejections": [],
+        "inbound_rejected_by": [],
+        "inbound_decisions": []
       }
     }
   },

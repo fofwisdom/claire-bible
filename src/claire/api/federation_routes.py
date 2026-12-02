@@ -87,7 +87,7 @@ __all__ = [
 ]
 
 # ``major.minor``. Claire refuses a sidecar that has a different major version.
-CONTRACT_VERSION = "1.25"
+CONTRACT_VERSION = "1.26"
 SOFTWARE_NAME = "claire-bible"
 HEARTBEAT_FILE = Path("run") / "federation_heartbeat.json"
 SERVER_ACTOR_ID = "server"
@@ -261,6 +261,74 @@ class HeartbeatLoops(_Sealed):
     knowledge_exchange: LoopState
 
 
+_DiagHost = Annotated[str, Field(min_length=1, max_length=255)]
+_DiagType = Annotated[str, Field(min_length=1, max_length=64)]
+_DiagAddress = Annotated[str, Field(min_length=1, max_length=512)]
+_DiagReason = Annotated[str, Field(pattern=r"^[a-z0-9_:]{1,64}$")]
+InboxKind = Literal["shared", "personal", "kb"]
+SignatureForm = Literal["draft-cavage", "rfc9421"]
+
+
+class DeliveryRecord(_Sealed):
+    """One outbound inbox POST of the sidecar: one knock of one attempt (contract 1.26). ``status`` is the HTTP status, or ``None`` with ``error`` when no answer came. The addresses are of this server only."""
+
+    at: float
+    host: _DiagHost | None
+    inbox: Literal["shared", "personal"]
+    kind: Literal["account", "knowledge"]
+    type: _DiagType | None
+    activity_id: _DiagAddress | None
+    actor: _DiagAddress | None
+    object_id: _DiagAddress | None
+    signature: SignatureForm | None
+    status: Annotated[int, Field(ge=100, le=599)] | None
+    error: Literal["timeout", "dns", "tls", "connect", "not_permitted", "other"] | None
+    knock: Literal[1, 2]
+    attempt: int = Field(ge=1)
+
+
+class InboundRejection(_Sealed):
+    """One inbound request that failed the signature check of the sidecar (contract 1.26). ``inbox`` is ``None`` for a signed read."""
+
+    at: float
+    host: _DiagHost | None
+    inbox: InboxKind | None
+    type: _DiagType | None
+    reason: _DiagReason
+    signature: SignatureForm | None
+
+
+class InboundRejectionCount(_Sealed):
+    host: _DiagHost | None
+    reason: _DiagReason
+    type: _DiagType | None
+    count: int = Field(ge=1)
+    last_at: float
+
+
+class InboundDecisionRecord(_Sealed):
+    """One verified inbound activity that the sidecar dropped or blocked, or that Claire did not accept (contract 1.26). ``object_id`` is an address of this server only."""
+
+    at: float
+    host: _DiagHost | None
+    inbox: InboxKind | None
+    type: _DiagType | None
+    decision: Literal["dropped", "blocked", "rejected", "ignored", "refused", "failed"]
+    reason: _DiagReason | None
+    recipient: Annotated[str, Field(pattern=r"^[1-9][0-9]{0,18}$")] | None
+    object_id: _DiagAddress | None
+
+
+class Diagnostics(_Sealed):
+    """The delivery journal and the inbound records of the sidecar for the last ``window_seconds`` seconds, newest first, from the memory of the sidecar process (contract 1.26)."""
+
+    window_seconds: int = Field(ge=1)
+    deliveries: Annotated[list[DeliveryRecord], Field(max_length=500)]
+    inbound_rejections: Annotated[list[InboundRejection], Field(max_length=200)]
+    inbound_rejected_by: Annotated[list[InboundRejectionCount], Field(max_length=200)]
+    inbound_decisions: Annotated[list[InboundDecisionRecord], Field(max_length=200)]
+
+
 class HeartbeatRequest(_Sealed):
     contract_version: str = Field(pattern=r"^[0-9]{1,4}\.[0-9]{1,4}$")
     sidecar_version: str = Field(min_length=1, max_length=64)
@@ -272,6 +340,7 @@ class HeartbeatRequest(_Sealed):
     knowledge_self_check: KnowledgeSelfCheck
     loops: HeartbeatLoops
     traffic: Traffic
+    diagnostics: Diagnostics
 
 
 class HeartbeatResponse(_Sealed):

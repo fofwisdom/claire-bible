@@ -101,6 +101,7 @@ DOMAIN_BLOCK_NOTE_MAX_LENGTH = 200
 ACTOR_IRI_MAX_LENGTH = 2048
 
 _NO_STORE = {"Cache-Control": "no-store"}
+# The keys of the heartbeat in the admin status view. ``diagnostics`` (contract 1.26: the delivery journal and the inbound records, up to some hundred KiB) is not in the view: the Support Bundle reads it.
 _HEARTBEAT_KEYS = ("received_at", "contract_version", "sidecar_version", "queue_depth", "marker", "public_host", "self_check", "knowledge_self_check", "loops", "traffic")
 
 

@@ -333,9 +333,17 @@ def test_support_bundle_of_a_document_link_has_the_extraction_trail(env):
     try:
         dbm.log_extraction(conn, document_id="alpha-d1", provider="agent_client", model="", prompt_version="v1", raw_response=json.dumps({"extraction_origin": "agent_client", "client_id": "oauth:claire_mcp_x", "oauth_client_id": "claire_mcp_x", "model": None}), kb_id=env.theme_a)
         token = permalinks.ensure_document(conn, "alpha-d1", env.theme_a)
+        conn.execute("INSERT INTO federation_objects (public_id, account_id, kb_id, document_id, published_by_account_id, published_at, updated_at) VALUES (316412345678901234, ?, ?, 'alpha-d1', ?, ?, ?)", (env.a, env.theme_a, env.a, time.time(), time.time()))
         conn.commit()
     finally:
         conn.close()
+    # The delivery journal of the sidecar (contract 1.26): the Update of the published object, and the Create of another object.
+    journal = [
+        {"at": time.time() - 10, "host": "remote.example", "inbox": "shared", "kind": "account", "type": "Update", "activity_id": f"{PUBLIC_URL}/ap/objects/316412345678901234#updates/1800000000000", "actor": f"{PUBLIC_URL}/ap/actors/1", "object_id": f"{PUBLIC_URL}/ap/objects/316412345678901234", "signature": "rfc9421", "status": 202, "error": None, "knock": 1, "attempt": 1},
+        {"at": time.time() - 20, "host": "remote.example", "inbox": "shared", "kind": "account", "type": "Create", "activity_id": f"{PUBLIC_URL}/ap/objects/416412345678901234#create", "actor": f"{PUBLIC_URL}/ap/actors/1", "object_id": f"{PUBLIC_URL}/ap/objects/416412345678901234", "signature": "rfc9421", "status": 202, "error": None, "knock": 1, "attempt": 1},
+    ]
+    (Path(env.settings.data_dir) / "run").mkdir(parents=True, exist_ok=True)
+    (Path(env.settings.data_dir) / "run" / "federation_heartbeat.json").write_text(json.dumps({"received_at": time.time(), "diagnostics": {"window_seconds": 86400, "deliveries": journal, "inbound_rejections": [], "inbound_rejected_by": [], "inbound_decisions": []}}), encoding="utf-8")
     record_mcp_telemetry(env.settings.data_dir, client_id="oauth:claire_mcp_x", tool_name="extract_submit", kb_id=env.theme_a, document_id="alpha-d1", detail={"dry_run": True, "model_field": "absent", "ok": True, "warnings": ["model_missing"]})
     record_mcp_telemetry(env.settings.data_dir, client_id="oauth:claire_mcp_x", tool_name="extract_submit", kb_id=env.theme_a, document_id="alpha-d1", detail={"dry_run": False, "model_field": "absent", "ok": True, "committed": True, "recorded_model": None})
     record_mcp_telemetry(env.settings.data_dir, client_id="oauth:claire_mcp_x", tool_name="extract_submit", kb_id=env.theme_b, document_id="bravo-d1", detail={"dry_run": False})
@@ -349,6 +357,7 @@ def test_support_bundle_of_a_document_link_has_the_extraction_trail(env):
     assert trail["item_view"]["model_badge"] is None
     assert [c["detail"]["dry_run"] for c in trail["mcp_calls"]] == [True, False]
     assert {f["code"] for f in trail["findings"]} >= {"EXTRACTION_MODEL_MISSING", "SUBMIT_WITHOUT_MODEL", "MODEL_WARNING_NOT_ADDRESSED"}
+    assert [(d["type"], d["host"], d["status"]) for d in trail["federation"]["deliveries"]] == [("Update", "remote.example", 202)]
 
 
 def test_support_bundle_of_a_note_link_has_the_delivery_trail(env):

@@ -24,7 +24,7 @@
 // - Federation of shared knowledge (KNOWLEDGE_FEDERATION_DESIGN.md, units KF1 and KF2, knowledge.ts): an inbound activity whose @context has the Claire context goes to Claire as a knowledge activity, with its JSON as it came; it is not an inbox event and not a timeline event. Such an activity does not go through the inbox listener of Fedify: Fedify reads an activity into its own vocabulary, which has no Grant and no Revoke, and it does not keep the JSON of each type as it came. The sidecar verifies the HTTP signature of the request and gives Claire the body and the actor of the key; Claire keeps the activity in its inbox journal and makes each other check. The collections /ap/kb and /ap/themes answer a signed GET: the sidecar verifies the signature, and Claire decides and gives the document. A job reads the known servers and their /kb collections with the key of the server actor.
 // - A client task (contract 1.3, unit FP4-3) becomes Follow, Undo(Follow), or Reject(Follow). A Follow has the ID {actor}#follows/{following_id}; an Accept or a Reject of it is matched by that ID, and its object is never fetched (RT1). A follow of an actor on a blocked domain is not sent.
 
-import { type Context, createFederation, type Federation, generateCryptoKeyPair, importJwk, type InboxContext, type KvStore, type MessageQueue, signRequest, verifyRequest } from "@fedify/fedify";
+import { type Context, createFederation, type Federation, generateCryptoKeyPair, importJwk, type InboxContext, type KvStore, type MessageQueue, signRequest, verifyRequest, verifyRequestDetailed } from "@fedify/fedify";
 import { Accept, Activity, type Actor, Announce, Application, Article, Create, CryptographicKey, Delete, Endpoints, Follow, getTypeId, isActor, LanguageString, Mention, Note, Person, PUBLIC_COLLECTION, type Recipient, Reject, Tombstone, Undo, Update } from "@fedify/fedify/vocab";
 import { getUserAgent, preloadedContexts } from "jsr:@fedify/vocab-runtime@^2.4.6";
 import { type ActorRecord, type ClientTask, type HeartbeatLoops, type InboxDecision, type InboxEvent, InternalApiError, type KnowledgeActivityResult, type KnowledgeSelfCheck, type ProbeAnswer, type PublicSelfCheck, SERVER_ACTOR_ID, type ServerConfig, type InternalApi, type ObjectRecord, type OutboxTask, type ResolvedActor, type Traffic, type TimelineEvent, type TimelineNotice, type TimelineObject } from "./internal_api.ts";
@@ -47,6 +47,10 @@ import { renditionFields, withRenditionFields } from "./renditions.ts";
 import { OPINION_TASK_BATCH, processOpinionTasks } from "./opinions.ts";
 import { FILL_TASK_BATCH, processFillTasks } from "./fills.ts";
 import { logError, logWarn } from "./log.ts";
+// Diagnostic records of the federation traffic (contract 1.26).
+import { AsyncLocalStorage } from "node:async_hooks";
+import { FederationDiagnostics, type FedifyFailure, fedifyReason, keyFetchReason, keyIdHost, signatureForm, signatureHint } from "./diagnostics.ts";
+import type { InboundDecisionRecord, InboxKind } from "./internal_api.ts";
 
 // The USERNAME of the server actor. Claire reserves this word, so no account can have it.
 export const SERVER_ACTOR_USERNAME = "claire";
@@ -130,6 +134,26 @@ function actorHost(body: Uint8Array): string | null {
     return null;
   }
 }
+
+// The type and the ID of an activity document, or nulls. Only for the diagnostic records (contract 1.26): the values are not verified.
+function activityFields(body: Uint8Array | null): { type: string | null; id: string | null } {
+  try {
+    const document = body === null ? null : JSON.parse(new TextDecoder().decode(body));
+    return { type: typeof document?.type === "string" ? document.type.slice(0, 64) : null, id: typeof document?.id === "string" ? document.id.slice(0, 512) : null };
+  } catch {
+    return { type: null, id: null };
+  }
+}
+
+// The kind of an inbox path for the diagnostic records, or null for a path that is not an inbox.
+function inboxKindOf(path: string): InboxKind | null {
+  if (path === "/ap/inbox") return "shared";
+  if (!INBOX_PATHS.test(path)) return null;
+  return path.startsWith("/ap/kb/") ? "kb" : "personal";
+}
+
+// The reason of Fedify for the failed signature check of the inbox request of this async context (onUnverifiedActivity in #build, contract 1.26).
+const inboundFailure = new AsyncLocalStorage<{ failure: FedifyFailure | null }>();
 
 // Reads a request body of `limit` bytes at most. Returns null for a larger body.
 async function readLimited(request: Request, limit: number): Promise<Uint8Array<ArrayBuffer> | null> {
@@ -217,6 +241,8 @@ export class Sidecar {
   // The warning for a signed inbox request whose key host the address check refuses (key_address.ts).
   readonly #keyAddressNotice = new KeyAddressNotice(() => this.#now());
   readonly #traffic = new TrafficCounters(() => this.#now());
+  // The delivery journal and the inbound records of the heartbeat (contract 1.26). main.ts puts `diagnostics.wrap` around the global fetch.
+  readonly diagnostics = new FederationDiagnostics(() => this.#now());
   readonly #loops: HeartbeatLoops = {
     knowledge_reads: { running: false, progress_at: null, error: null, error_at: null },
     knowledge_exchange: { running: false, progress_at: null, error: null, error_at: null },
@@ -309,11 +335,12 @@ export class Sidecar {
     if (kbActor !== null) return await this.#knowledgeBaseActor(clean, config, kbActor);
     if (inbox && body !== null) {
       const activity = knowledgeDocumentOf(body);
-      if (activity !== null) return await this.#knowledgeInbox(clean, config, path, activity, blocked, body.byteLength);
+      if (activity !== null) return await this.#knowledgeInbox(clean, config, path, activity, blocked, body);
     }
     let response: Response;
+    const scope = { failure: null as FedifyFailure | null };
     try {
-      response = await this.#federationFor(config).fetch(clean, {
+      response = await inboundFailure.run(scope, () => this.#federationFor(config).fetch(clean, {
         contextData: undefined,
         onNotFound: notFound,
         // A request for an object ID that does not accept ActivityPub (a browser) goes to the permalink of the object, with 303: the object ID did not move, the server only selects a representation (PERMALINK_UNIFICATION_DESIGN.md U11).
@@ -323,7 +350,7 @@ export class Sidecar {
           if (permalink !== null) return new Response(null, { status: 303, headers: { location: permalink, vary: "Accept", "cache-control": "no-store" } });
           return text(406, "Not Acceptable", { vary: "Accept" });
         },
-      });
+      }));
     } catch (error) {
       // For example: Claire stopped after the config was read. The sender tries again.
       logError(`request failed: ${(error as Error).name}: ${(error as Error).message}`);
@@ -331,6 +358,7 @@ export class Sidecar {
     }
     // A signed inbox request that Fedify refused (GF19 counts the requests that verified; this number shows the other ones).
     if (inbox && response.status === 401 && (headers.has("signature") || headers.has("signature-input"))) this.#traffic.inboundRejected();
+    if (inbox && response.status === 401) await this.#recordInboundRejection(path, headers, body, scope.failure, response);
     // The 403 comes after the signature check of Fedify: a request without a valid signature gets 401 and learns nothing about the blocks (design Section 5.3).
     if (blocked && response.ok) {
       await response.body?.cancel();
@@ -347,6 +375,29 @@ export class Sidecar {
       }
     }
     return response;
+  }
+
+  // Records an inbox request that got 401 from Fedify (contract 1.26). The reason comes from Fedify (onUnverifiedActivity); for an invalid signature the sidecar checks the time and the digest. A 401 without a reason of Fedify is a check after the signature (for example: the signer is not the actor). The record never changes the answer.
+  async #recordInboundRejection(path: string, headers: Headers, body: Uint8Array | null, failure: FedifyFailure | null, response: Response): Promise<void> {
+    try {
+      let reason: string;
+      if (failure !== null) {
+        reason = fedifyReason(failure, failure.type === "invalidSignature" ? await signatureHint(headers, body, this.#now()) : null);
+      } else {
+        const answer = await response.clone().text();
+        reason = /do not match/.test(answer) ? "signer_actor_mismatch" : /same origin/.test(answer) ? "origin_mismatch" : /Integrity Proofs/.test(answer) ? "proof_invalid" : "unauthorized";
+      }
+      const fields = activityFields(body);
+      this.diagnostics.inboundRejected({ host: keyIdHost(headers) ?? (body === null ? null : actorHost(body)), inbox: inboxKindOf(path), type: fields.type, reason, signature: signatureForm(headers) }, fields.id);
+    } catch (error) {
+      logWarn(`inbound rejection record failed: ${(error as Error).name}`);
+    }
+  }
+
+  // Records a verified inbound activity that the sidecar dropped or blocked, or that Claire did not accept (contract 1.26). An object address is kept only when it is on this server.
+  #recordDecision(entry: Omit<InboundDecisionRecord, "at" | "object_id">, objectIri: string | null): void {
+    const origin = this.#config?.value.canonical_origin ?? null;
+    this.diagnostics.inboundDecision({ ...entry, object_id: origin !== null && objectIri !== null && objectIri.length <= 512 && objectIri.startsWith(`${origin}/`) ? objectIri : null });
   }
 
   async #getSelfCheckKey(): Promise<CryptoKeyPair> {
@@ -594,46 +645,61 @@ export class Sidecar {
 
   // The actor whose key made the valid HTTP signature of a request, or null when the request has no valid signature.
   // The key document must be on the server of its owner: the actor of a key on another server is not a signer. A request with a body must have its digest in the signature (Fedify requires this for the draft form; this function requires it for RFC 9421).
-  async #requestSigner(request: Request, config: ServerConfig): Promise<string | null> {
+  // `inbound` gives the diagnostic record of a failed check (contract 1.26): the inbox kind (null for a signed read), the activity type, and the body for the digest check.
+  async #requestSigner(request: Request, config: ServerConfig, inbound: { inbox: InboxKind | null; type: string | null; body: Uint8Array | null } = { inbox: null, type: null, body: null }): Promise<string | null> {
     const signatureInput = request.headers.get("signature-input");
     // A request without a signature header is not a rejected request: it is an unsigned read.
     const signed = signatureInput !== null || request.headers.has("signature");
+    const record = (reason: string) => this.diagnostics.inboundRejected({ host: keyIdHost(request.headers), inbox: inbound.inbox, type: inbound.type, reason, signature: signatureForm(request.headers) });
     if (request.method !== "GET" && request.method !== "HEAD" && signatureInput !== null && signatureInput.split("=(").length !== signatureInput.split('"content-digest"').length) {
       this.#traffic.inboundRejected();
+      record("digest_not_signed");
       return null;
     }
     try {
       const ctx = this.#federationFor(config).createContext(new URL(config.canonical_origin), undefined);
-      const key = await verifyRequest(request, { documentLoader: ctx.documentLoader, contextLoader: ctx.contextLoader, currentTime: instant(this.#now()) });
+      const result = await verifyRequestDetailed(request, { documentLoader: ctx.documentLoader, contextLoader: ctx.contextLoader, currentTime: instant(this.#now()) });
+      const key = result.verified ? result.key : null;
       const signer = key !== null && key.id !== null && key.ownerId !== null && key.id.origin === key.ownerId.origin ? key.ownerId : null;
       if (signer !== null) this.#traffic.inboundVerified(signer.hostname, new URL(config.canonical_origin).hostname);
-      else if (signed) this.#traffic.inboundRejected();
+      else if (signed) {
+        this.#traffic.inboundRejected();
+        record(result.verified ? "key_owner_mismatch" : fedifyReason(result.reason, result.reason.type === "invalidSignature" ? await signatureHint(request.headers, inbound.body, this.#now()) : null));
+      } else if (inbound.inbox !== null) record("no_signature");
       return signer === null ? null : signer.href;
     } catch (error) {
       // The key could not be read. The request has no valid signature.
-      logWarn(`signature check failed: ${(error as Error).name}`);
-      if (signed) this.#traffic.inboundRejected();
+      if (signed) {
+        this.#traffic.inboundRejected();
+        record(keyFetchReason(error));
+      } else logWarn(`signature check failed: ${(error as Error).name}`);
       return null;
     }
   }
 
   // One inbound activity of the knowledge federation (KNOWLEDGE_FEDERATION_DESIGN.md Section 13, unit KF1): the body as it came goes to Claire with the actor of the key. Claire writes it to its inbox journal before it processes it, and gives the same answer for a second delivery.
   // Answers: 401 without a valid signature, 403 for a blocked domain (after the signature check, as for the other inbox activities), 503 when Claire gave no answer (the sender tries again), else 202. The decision of Claire does not change the answer: a refusal is final, so the sender must not try again.
-  async #knowledgeInbox(request: Request, config: ServerConfig, path: string, activity: Record<string, unknown>, blocked: boolean, size: number): Promise<Response> {
-    const signer = await this.#requestSigner(request, config);
+  async #knowledgeInbox(request: Request, config: ServerConfig, path: string, activity: Record<string, unknown>, blocked: boolean, body: Uint8Array): Promise<Response> {
+    const type = typeof activity.type === "string" ? activity.type.slice(0, 64) : null;
+    const signer = await this.#requestSigner(request, config, { inbox: inboxKindOf(path), type, body });
     if (signer === null) return text(401, "Failed to verify the request signature.");
     // The request to Claire has the activity and the two actor addresses. Its body limit is the limit of an inbox body, so an activity near that limit cannot go to Claire, and a second delivery cannot change that.
-    if (size > config.limits.inbox_body_bytes - KNOWLEDGE_ENVELOPE_BYTES) return text(413, "Content Too Large");
+    if (body.byteLength > config.limits.inbox_body_bytes - KNOWLEDGE_ENVELOPE_BYTES) return text(413, "Content Too Large");
+    const decision = (value: InboundDecisionRecord["decision"], reason: string | null) => this.#recordDecision({ host: new URL(signer).hostname, inbox: inboxKindOf(path), type, decision: value, reason, recipient: /^\/ap\/actors\/([1-9][0-9]{0,18})\/inbox$/.exec(path)?.[1] ?? null }, null);
     try {
       if (blocked || await this.isBlocked(new URL(signer).hostname)) {
         this.counters.blocked += 1;
+        decision("blocked", "blocked_domain");
         return text(403, "Forbidden");
       }
       // The owner of the inbox: an actor path without `/inbox`, or null for the shared inbox.
       const recipient = path === "/ap/inbox" ? null : `${config.canonical_origin}${path.slice(0, -"/inbox".length)}`;
       const result = await this.#api.knowledgeActivity({ activity, signer, verified_by: "http-signature", recipient });
       this.knowledgeCounters[result.decision] += 1;
-      if (result.decision !== "processed" && result.decision !== "duplicate") logWarn(`knowledge activity ${result.decision}: ${result.reason}`);
+      if (result.decision !== "processed" && result.decision !== "duplicate") {
+        logWarn(`knowledge activity ${result.decision}: ${result.reason}`);
+        decision(result.decision, result.reason);
+      }
       return new Response(null, { status: 202 });
     } catch (error) {
       logError(`internal federation API is not available: ${(error as Error).name}: ${(error as Error).message}`);
@@ -747,8 +813,8 @@ export class Sidecar {
       },
       sign: (request: Request, privateKey: CryptoKey, keyId: URL) => signRequest(request, privateKey, keyId, { currentTime: instant(this.#now()) }),
       checkAddress: publicAddressCheck(config.allow_private_addresses),
-      // The POST of a delivery connects only to the address that it checked (DNS rebinding, KNOWLEDGE_FEDERATION.md Section 14.5). The development switch permits private addresses: then the global fetch is used.
-      fetch: config.allow_private_addresses ? undefined : pinnedFetch(),
+      // The POST of a delivery connects only to the address that it checked (DNS rebinding, KNOWLEDGE_FEDERATION.md Section 14.5). The development switch permits private addresses: then the global fetch is used. The delivery journal (contract 1.26) records each POST: the global fetch has the journal from main.ts.
+      fetch: config.allow_private_addresses ? undefined : this.diagnostics.wrap(pinnedFetch()),
       onDelivery: (outcome) => {
         if (outcome.result === "delivered") this.#traffic.deliverySucceeded();
         else if (outcome.error === "delivery_timeout") this.#traffic.deliveryFailed("timeout");
@@ -804,6 +870,7 @@ export class Sidecar {
       if (page === null) break;
       for (const item of page.items) {
         recipients.push({ id: new URL(item.actor_iri), inboxId: new URL(item.inbox_iri), endpoints: item.shared_inbox_iri === null ? null : { sharedInbox: new URL(item.shared_inbox_iri) } });
+        this.diagnostics.noteSharedInbox(item.shared_inbox_iri);
       }
       if (page.next_max_id === null) break;
       maxId = page.next_max_id;
@@ -1038,15 +1105,19 @@ export class Sidecar {
   // An error from the internal API or from the fetch of the remote actor goes to Fedify, and the inbox queue tries again.
   async #onActivity(ctx: InboxContext<void>, activity: Activity): Promise<void> {
     const type = getTypeId(activity).hash.slice(1) || getTypeId(activity).href;
+    // The diagnostic record of each result that is not `accepted` (contract 1.26).
+    const decide = (decision: InboundDecisionRecord["decision"], reason: string | null) => this.#recordDecision({ host: activity.actorId?.hostname ?? null, inbox: ctx.recipient === null ? "shared" : "personal", type, decision, reason, recipient: ctx.recipient !== null && PUBLIC_ID.test(ctx.recipient) ? ctx.recipient : null }, activity.objectId?.href ?? null);
     const drop = (why: string) => {
       this.counters.dropped += 1;
       logWarn(`inbox activity ${type} dropped: ${why}`);
+      decide("dropped", why);
     };
     if (activity.id === null || activity.actorId === null) return drop("no activity ID or no actor");
     // Fedify verified the activity before this listener.
     this.#traffic.inboundVerified(activity.actorId.hostname, new URL((await this.config()).canonical_origin).hostname);
     if (await this.isBlocked(activity.actorId.hostname)) {
       this.counters.blocked += 1;
+      decide("blocked", "blocked_domain");
       return;
     }
 
@@ -1067,6 +1138,7 @@ export class Sidecar {
     const document = await activity.toJsonLd({ contextLoader: ctx.contextLoader }) as Record<string, unknown>;
     const recipient = ctx.recipient !== null && PUBLIC_ID.test(ctx.recipient) ? ctx.recipient : null;
     const remote = { iri: actor.id.href, inbox: actor.inboxId.href, shared_inbox: actor.endpoints?.sharedInbox?.href ?? null };
+    this.diagnostics.noteSharedInbox(remote.shared_inbox);
     // Fedify verified the activity with one of the mechanisms that the activity has. The value names the strongest one that is present.
     const verifiedBy = "proof" in document ? "object-integrity-proof" : "signature" in document ? "ld-signature" : "http-signature";
     // Quotes (unit FP4-9Q): a QuoteRequest for an object of this server, and the answer to the quote request of an own note. Claire applies the quote policy and checks the authorization.
@@ -1074,7 +1146,10 @@ export class Sidecar {
     if (quote !== null) {
       const result = await this.#api.quoteEvent(quote);
       this.counters[result.decision] += 1;
-      if (result.decision !== "accepted") logWarn(`inbox activity ${type} ${result.decision}: ${result.reason}`);
+      if (result.decision !== "accepted") {
+        logWarn(`inbox activity ${type} ${result.decision}: ${result.reason}`);
+        decide(result.decision, result.reason);
+      }
       return;
     }
     const timeline = await this.#timelineEvent(ctx, activity, actor, objectType, objectIri, { event_id: activity.id.href, recipient_public_id: recipient, actor: remote, verified_by: verifiedBy });
@@ -1082,14 +1157,20 @@ export class Sidecar {
     if (timeline !== null) {
       const result = await this.#api.timelineEvent(timeline);
       this.counters[result.decision] += 1;
-      if (result.decision !== "accepted") logWarn(`inbox activity ${type} ${result.decision}: ${result.reason}`);
+      if (result.decision !== "accepted") {
+        logWarn(`inbox activity ${type} ${result.decision}: ${result.reason}`);
+        decide(result.decision, result.reason);
+      }
       for (const notice of result.notices) await this.#sendNotice(ctx, actor, timeline.object_iri, notice);
       return;
     }
     const event: InboxEvent = { event_id: activity.id.href, type, object_type: objectType, recipient_public_id: recipient, actor: remote, object_iri: objectIri, verified_by: verifiedBy };
     const decision: InboxDecision = await this.#api.inboxEvent(event);
     this.counters[decision.decision] += 1;
-    if (decision.decision !== "accepted") logWarn(`inbox activity ${type} ${decision.decision}: ${decision.reason}`);
+    if (decision.decision !== "accepted") {
+      logWarn(`inbox activity ${type} ${decision.decision}: ${decision.reason}`);
+      decide(decision.decision, decision.reason);
+    }
     if (!(activity instanceof Follow)) return;
 
     const followed = ctx.parseUri(activity.objectId);
@@ -1144,9 +1225,12 @@ export class Sidecar {
     if (activity instanceof Delete) return without("Delete", null);
     const type = activity instanceof Create ? "Create" : activity instanceof Update ? "Update" : activity instanceof Announce ? "Announce" : null;
     if (type === null || (type === "Announce" && ownObject)) return null;
+    // The diagnostic record of a drop (contract 1.26).
+    const decide = (decision: "dropped" | "blocked", reason: string) => this.#recordDecision({ host: new URL(base.actor.iri).hostname, inbox: ctx.recipient === null ? "shared" : "personal", type, decision, reason, recipient: base.recipient_public_id }, objectIri);
     const drop = (why: string): "dropped" => {
       this.counters.dropped += 1;
       logWarn(`inbox activity ${type} dropped: ${why}`);
+      decide("dropped", why);
       return "dropped";
     };
     // An Update changes only an item that exists, and its object is in the activity. A Create or an Announce can need fetches: Claire says first if an account follows the actor (RS2, RS4).
@@ -1162,6 +1246,7 @@ export class Sidecar {
     if (!followed && mentioned.length === 0 && !(inReplyTo !== null && inReplyTo.startsWith(`${origin}/`))) return null;
     if (await this.isBlocked(object.id.hostname)) {
       this.counters.blocked += 1;
+      decide("blocked", "blocked_object_domain");
       return "dropped";
     }
     if (!isPublic(object)) return { ...without(type, false), object_iri: object.id.href, mentioned, in_reply_to: inReplyTo };
@@ -1172,6 +1257,7 @@ export class Sidecar {
       if (object.attributionId === null) return drop("the announced object has no author");
       if (await this.isBlocked(object.attributionId.hostname)) {
         this.counters.blocked += 1;
+        decide("blocked", "blocked_author_domain");
         return "dropped";
       }
       author = await this.#authorProfile(object, load);
@@ -1265,7 +1351,13 @@ export class Sidecar {
     const meterProvider = deliveryMeterProvider((success) => {
       if (success) this.#traffic.deliverySucceeded();
     }) as NonNullable<Parameters<typeof createFederation<void>>[0]["meterProvider"]>;
-    const federation = createFederation<void>({ kv: this.#kv, queue: this.#queue, origin, allowPrivateAddress, meterProvider, onOutboxError: (error) => this.#traffic.deliveryFailed(deliveryFailureClass(error)) });
+    // The delivery journal (contract 1.26) gets the failures that came before the request from the error handler too.
+    const outboxError = (error: Error, activity: Activity | null) => {
+      this.#traffic.deliveryFailed(deliveryFailureClass(error));
+      const typeId = activity === null ? null : getTypeId(activity);
+      this.diagnostics.outboxError(error, activity === null ? null : { id: activity.id?.href ?? null, type: typeId === null ? null : typeId.hash.slice(1) || typeId.href, actor: activity.actorId?.href ?? null, object: activity.objectId?.href ?? null });
+    };
+    const federation = createFederation<void>({ kv: this.#kv, queue: this.#queue, origin, allowPrivateAddress, meterProvider, onOutboxError: outboxError });
     const inbox = (identifier: string) => new URL(`/ap/actors/${identifier}/inbox`, origin);
     const sharedInbox = new URL("/ap/inbox", origin);
 
@@ -1306,6 +1398,11 @@ export class Sidecar {
       .on(Activity, (ctx, activity) => this.#onActivity(ctx, activity))
       // Fetches of remote documents for the shared inbox are signed with the key of the server actor.
       .setSharedKeyDispatcher(() => ({ identifier: SERVER_ACTOR_ID }))
+      // The reason of a failed signature check goes to the diagnostic record of the request (#recordInboundRejection, contract 1.26). The answer stays 401.
+      .onUnverifiedActivity((_ctx, _activity, reason) => {
+        const scope = inboundFailure.getStore();
+        if (scope !== undefined) scope.failure = reason as FedifyFailure;
+      })
       .onError((_ctx, error) => logError(`inbox listener failed: ${error.name}: ${error.message}`));
 
     federation

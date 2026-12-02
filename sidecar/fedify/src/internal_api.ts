@@ -6,7 +6,7 @@
 //
 // Each response is checked against a sealed shape: an absent field, an extra field, or a wrong type is an error.
 
-export const CONTRACT_VERSION = "1.25";
+export const CONTRACT_VERSION = "1.26";
 export const INTERNAL_PREFIX = "/internal/federation/v1";
 export const TIMESTAMP_HEADER = "x-claire-timestamp";
 export const SIGNATURE_HEADER = "x-claire-signature";
@@ -117,6 +117,66 @@ export interface Traffic {
   deliveries: { succeeded: number; failed: Record<DeliveryFailureClass, number>; last_success_at: number | null };
 }
 
+// The diagnostic records of the federation traffic (contract 1.26, diagnostics.ts), from the memory of this process, newest first.
+export type InboxKind = "shared" | "personal" | "kb";
+export type SignatureForm = "draft-cavage" | "rfc9421";
+export type DeliveryError = "timeout" | "dns" | "tls" | "connect" | "not_permitted" | "other";
+
+// One outbound inbox POST: one knock of one attempt. `status` is the HTTP status, or null with `error` when no answer came.
+export interface DeliveryRecord {
+  at: number;
+  host: string | null;
+  inbox: "shared" | "personal";
+  kind: "account" | "knowledge";
+  type: string | null;
+  activity_id: string | null;
+  actor: string | null;
+  object_id: string | null;
+  signature: SignatureForm | null;
+  status: number | null;
+  error: DeliveryError | null;
+  knock: 1 | 2;
+  attempt: number;
+}
+
+// One inbound request that failed the signature check.
+export interface InboundRejection {
+  at: number;
+  host: string | null;
+  inbox: InboxKind | null;
+  type: string | null;
+  reason: string;
+  signature: SignatureForm | null;
+}
+
+export interface InboundRejectionCount {
+  host: string | null;
+  reason: string;
+  type: string | null;
+  count: number;
+  last_at: number;
+}
+
+// One verified inbound activity that the sidecar dropped or blocked, or that Claire did not accept.
+export interface InboundDecisionRecord {
+  at: number;
+  host: string | null;
+  inbox: InboxKind | null;
+  type: string | null;
+  decision: "dropped" | "blocked" | "rejected" | "ignored" | "refused" | "failed";
+  reason: string | null;
+  recipient: string | null;
+  object_id: string | null;
+}
+
+export interface Diagnostics {
+  window_seconds: number;
+  deliveries: DeliveryRecord[];
+  inbound_rejections: InboundRejection[];
+  inbound_rejected_by: InboundRejectionCount[];
+  inbound_decisions: InboundDecisionRecord[];
+}
+
 export interface LoopState {
   running: boolean;
   progress_at: number | null;
@@ -140,6 +200,7 @@ export interface Heartbeat {
   knowledge_self_check: KnowledgeSelfCheck;
   loops: HeartbeatLoops;
   traffic: Traffic;
+  diagnostics: Diagnostics;
 }
 
 export interface HeartbeatReply {

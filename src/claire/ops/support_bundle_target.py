@@ -298,9 +298,19 @@ def document_trail(settings: Any, conn: sqlite3.Connection, *, kb_id: int, docum
         "client_extraction": provenance,
         "extractions": extractions,
         "mcp_calls": calls,
-        "federation": _document_federation(conn, kb_id=int(kb_id), document_id=str(row[0])),
+        "federation": _with_deliveries(settings, _document_federation(conn, kb_id=int(kb_id), document_id=str(row[0]))),
         "findings": _document_findings(document, extractions, calls),
     }
+
+
+def _with_deliveries(settings: Any, federation: dict[str, Any]) -> dict[str, Any]:
+    """Adds ``deliveries``: the records of the delivery journal of the sidecar (contract 1.26, the last 24 hours) for the activities of the object, newest first. ``None`` when the heartbeat has no journal."""
+    from ..api.federation_routes import read_heartbeat
+    from .support_bundle_federation import object_deliveries
+
+    if "object" in federation:
+        federation["deliveries"] = object_deliveries(read_heartbeat(Path(settings.data_dir)), str(federation["object"]))
+    return federation
 
 
 def note_trail(settings: Any, *, account_id: int, public_id: int, now: float | None = None) -> dict[str, Any]:

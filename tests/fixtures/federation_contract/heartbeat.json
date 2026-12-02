@@ -3,7 +3,7 @@
     "method": "POST",
     "path": "/internal/federation/v1/heartbeat",
     "body": {
-      "contract_version": "1.25",
+      "contract_version": "1.26",
       "sidecar_version": "0.1.0",
       "queue_depth": 3,
       "marker": "5b1f6f0e-3c56-4d0a-9d55-0c1a2b3c4d5e",
@@ -89,11 +89,92 @@
           },
           "last_success_at": 1800000250.0
         }
+      },
+      "diagnostics": {
+        "window_seconds": 86400,
+        "deliveries": [
+          {
+            "at": 1800000250.5,
+            "host": "remote.example",
+            "inbox": "personal",
+            "kind": "account",
+            "type": "Accept",
+            "activity_id": "https://claire.example.com/ap/actors/116412345678901234#accepts/00112233445566778899aabbccddeeff",
+            "actor": "https://claire.example.com/ap/actors/116412345678901234",
+            "object_id": null,
+            "signature": "draft-cavage",
+            "status": 202,
+            "error": null,
+            "knock": 2,
+            "attempt": 1
+          },
+          {
+            "at": 1800000250.0,
+            "host": "remote.example",
+            "inbox": "personal",
+            "kind": "account",
+            "type": "Accept",
+            "activity_id": "https://claire.example.com/ap/actors/116412345678901234#accepts/00112233445566778899aabbccddeeff",
+            "actor": "https://claire.example.com/ap/actors/116412345678901234",
+            "object_id": null,
+            "signature": "rfc9421",
+            "status": 401,
+            "error": null,
+            "knock": 1,
+            "attempt": 1
+          },
+          {
+            "at": 1800000240.0,
+            "host": "slow.example",
+            "inbox": "shared",
+            "kind": "account",
+            "type": "Create",
+            "activity_id": "https://claire.example.com/ap/objects/316412345678901234#create",
+            "actor": "https://claire.example.com/ap/actors/116412345678901234",
+            "object_id": "https://claire.example.com/ap/objects/316412345678901234",
+            "signature": "rfc9421",
+            "status": null,
+            "error": "timeout",
+            "knock": 1,
+            "attempt": 2
+          }
+        ],
+        "inbound_rejections": [
+          {
+            "at": 1800000100.0,
+            "host": "remote.example",
+            "inbox": "personal",
+            "type": "Follow",
+            "reason": "key_fetch_failed:410",
+            "signature": "draft-cavage"
+          }
+        ],
+        "inbound_rejected_by": [
+          {
+            "host": "remote.example",
+            "reason": "key_fetch_failed:410",
+            "type": "Follow",
+            "count": 1,
+            "last_at": 1800000100.0
+          }
+        ],
+        "inbound_decisions": [
+          {
+            "at": 1800000200.0,
+            "host": "remote.example",
+            "inbox": "personal",
+            "type": "Follow",
+            "decision": "rejected",
+            "reason": "recipient_mismatch",
+            "recipient": "116412345678901234",
+            "object_id": "https://claire.example.com/ap/actors/116412345678901234"
+          }
+        ]
       }
     }
   },
   "status": 200,
   "response": {
-    "contract_version": "1.25"
+    "contract_version": "1.26"
   }
 }

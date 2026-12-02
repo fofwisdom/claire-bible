@@ -307,6 +307,16 @@ def _heartbeat_body(**changes) -> bytes:
     return json.dumps({key: value for key, value in body.items() if value is not ...}).encode("utf-8")
 
 
+def _diagnostics(**changes) -> dict:
+    """The diagnostic records of the heartbeat fixture (contract 1.26) with changed fields."""
+    return {**fixture("heartbeat")["request"]["body"]["diagnostics"], **changes}
+
+
+def _delivery(**changes) -> dict:
+    """The first delivery record of the heartbeat fixture with changed fields."""
+    return {**fixture("heartbeat")["request"]["body"]["diagnostics"]["deliveries"][0], **changes}
+
+
 _HEARTBEAT_1_12 = b'{"contract_version": "1.12", "sidecar_version": "0.1.0", "queue_depth": 3, "self_check": {"ok": true, "checked_at": 1.0}, "knowledge_self_check": {"checked_at": 1.0, "failed_paths": [], "signed": {"result": "ok"}}, "loops": {"knowledge_reads": {"running": false, "progress_at": 1.0, "error": null, "error_at": null}, "knowledge_exchange": {"running": false, "progress_at": 1.0, "error": null, "error_at": null}}}'
 
 
@@ -328,6 +338,14 @@ _HEARTBEAT_1_12 = b'{"contract_version": "1.12", "sidecar_version": "0.1.0", "qu
         _heartbeat_body(self_check={"ok": True, "checked_at": 1.0}),
         _heartbeat_body(self_check={"ok": False, "checked_at": 1.0, "answer": {"path": "/x", "problem": "not_routed", "party": "bad_party", "status": 404, "error": None, "via_cdn": None, "server": None, "media_type": None, "mitigation": None, "received": None}}),
         _heartbeat_body(public_host={"host": "claire.example.com", "addresses": [{"address": "203.0.113.5", "class": "public"}], "error": None}),
+        # The diagnostic records (contract 1.26) are sealed and bounded: a sidecar of contract 1.25 has none, a list has a maximum length, and a record has no free text.
+        _heartbeat_body(diagnostics=...),
+        _heartbeat_body(diagnostics=_diagnostics(deliveries=[_delivery()] * 501)),
+        _heartbeat_body(diagnostics=_diagnostics(deliveries=[_delivery(body="{}")])),
+        _heartbeat_body(diagnostics=_diagnostics(deliveries=[_delivery(status=0)])),
+        _heartbeat_body(diagnostics=_diagnostics(deliveries=[_delivery(activity_id="https://claire.example.com/" + "a" * 512)])),
+        _heartbeat_body(diagnostics=_diagnostics(inbound_rejections=[{**_diagnostics()["inbound_rejections"][0], "reason": "Key fetch failed: <html>"}])),
+        _heartbeat_body(diagnostics=_diagnostics(inbound_decisions=[{**_diagnostics()["inbound_decisions"][0], "recipient": "alice"}])),
     ],
 )
 def test_heartbeat_refuses_a_request_outside_the_model(internal, body):
@@ -814,6 +832,7 @@ def test_object_summary_and_content_keep_the_paragraphs_of_the_abstract(internal
     conn = dbm.connect_existing(internal.settings.db_file)
     try:
         obj = federation_store.get_object(conn, SECOND_OBJECT_ID)
+        assert obj is not None
         before = federation_store.object_content_digest(conn, obj, now=float(NOW))
         monkeypatch.setattr(dbm, "latest_extraction_summary", lambda conn, document_id, kb_id=None: " ".join(abstract.split()))
         assert federation_store.object_content_digest(conn, obj, now=float(NOW)) != before
