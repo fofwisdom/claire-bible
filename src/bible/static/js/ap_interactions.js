@@ -67,11 +67,11 @@
     return typeof value === "number" ? '<span class="api-count" data-api-count>' + esc(String(value)) + "</span>" : "";
   }
 
-  // The bar of one post. post: object_iri, and optional likes, announces, quotes (numbers), quote_policy, author (a name for the dialogs), author_handle (the first mention chip of a reply).
+  // The bar of one post. post: object_iri, and optional replies, likes, announces, quotes (numbers), quote_policy, author (a name for the dialogs), author_handle (the first mention chip of a reply).
   function barHtml(post) {
     var object = String(post.object_iri || "");
     if (!object) return "";
-    var counts = { favourite: post.likes, boost: post.announces, quote: post.quotes };
+    var counts = { reply: post.replies, favourite: post.likes, boost: post.announces, quote: post.quotes };
     var buttons = ACTIONS.map(function (action) {
       var spec = TOGGLES[action];
       var label = tr(spec ? spec[2] : PLAIN[action][1]);

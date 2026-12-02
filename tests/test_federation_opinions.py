@@ -23,10 +23,13 @@ OUTSIDE = "https://other.example/users/erin/notes/4"
 FIXTURES = ["opinion_tasks", "opinion_objects"]
 
 
-def post(iri: str, *, in_reply_to: str | None = None, quote: str | None = None, text: str = "A reply", published: float = NOW - 100.0) -> dict[str, Any]:
+def post(iri: str, *, in_reply_to: str | None = None, quote: str | None = None, text: str = "A reply", published: float = NOW - 100.0, role: str | None = None) -> dict[str, Any]:
     """A post in the normal form of the timeline (FEDERATION_REMOTE_READING_DESIGN.md Section 6.3)."""
     author = iri.rsplit("/notes/", 1)[0]
-    return {"object_iri": iri, "url": iri, "type": "Note", "author": {"iri": author, "name": author.rsplit("/", 1)[1].title(), "handle": f"@{author.rsplit('/', 1)[1]}@{author.split('/')[2]}"}, "name": None, "summary": None, "sensitive": False, "content_html": f"<p>{text} <a href=\"https://example.org/x\">link</a></p><script>x</script>", "language": "en", "published_at": published, "updated_at": None, "attachments": [], "context": None, "in_reply_to": in_reply_to, "quote": quote}
+    data: dict[str, Any] = {"object_iri": iri, "url": iri, "type": "Note", "author": {"iri": author, "name": author.rsplit("/", 1)[1].title(), "handle": f"@{author.rsplit('/', 1)[1]}@{author.split('/')[2]}"}, "name": None, "summary": None, "sensitive": False, "content_html": f"<p>{text} <a href=\"https://example.org/x\">link</a></p><script>x</script>", "language": "en", "published_at": published, "updated_at": None, "attachments": [], "context": None, "in_reply_to": in_reply_to, "quote": quote}
+    if role is not None:
+        data["role"] = role
+    return data
 
 
 def _client(internal):  # noqa: F811
@@ -475,3 +478,279 @@ def test_opinions_view_custom_frame_url_fn_and_remote_rendition_item_post(intern
         # Blocked domain opinion -> 400 blocked_domain.
         blk_op = http.post("/api/federation/opinions/item", json={"object": remote_iri, "opinion": "https://blocked.example/notes/99"}, headers=headers)
         assert (blk_op.status_code, blk_op.json()["error"]) == (400, "blocked_domain")
+
+
+def test_version_14_rebuilds_federation_opinions_idempotently_and_keeps_timeline_unchanged(tmp_path, monkeypatch) -> None:
+    """Contract 1.28 / client.db v14: expand ``federation_opinions.kind`` check to include ``ancestor`` without changing ``federation_timeline_items``."""
+    import sqlite3
+
+    path = tmp_path / "client.db"
+    with monkeypatch.context() as m:
+        m.setattr(client_db, "CLIENT_SCHEMA_VERSION", 13)
+        m.setattr(client_db, "_migrate_v14", lambda conn: None)
+        conn = client_db.connect_client_db(path)
+        try:
+            conn.execute("DROP TABLE federation_opinions")
+            conn.execute(
+                """
+                CREATE TABLE federation_opinions (
+                    object_iri TEXT NOT NULL,
+                    opinion_iri TEXT NOT NULL,
+                    parent_iri TEXT NOT NULL,
+                    kind TEXT NOT NULL CHECK (kind IN ('reply', 'quote')),
+                    source TEXT NOT NULL CHECK (source IN ('delivered', 'fetched')),
+                    author_iri TEXT NOT NULL,
+                    author_name TEXT,
+                    author_handle TEXT,
+                    url TEXT,
+                    content_html TEXT NOT NULL,
+                    attachments_json TEXT NOT NULL DEFAULT '[]',
+                    language TEXT,
+                    summary TEXT,
+                    sensitive INTEGER NOT NULL DEFAULT 0,
+                    published REAL,
+                    updated REAL,
+                    fetched_at REAL NOT NULL,
+                    hidden_at REAL,
+                    hidden_by INTEGER,
+                    PRIMARY KEY (object_iri, opinion_iri)
+                )
+                """
+            )
+            conn.execute("CREATE INDEX idx_federation_opinions_parent ON federation_opinions(object_iri, parent_iri)")
+            conn.execute("INSERT INTO federation_opinions (object_iri, opinion_iri, parent_iri, kind, source, author_iri, content_html, fetched_at) VALUES (?, ?, ?, 'reply', 'fetched', 'https://remote.example/users/carol', '<p>r</p>', 1.0)", (OBJECT, CAROL, OBJECT))
+            conn.execute("INSERT INTO federation_opinions (object_iri, opinion_iri, parent_iri, kind, source, author_iri, content_html, fetched_at) VALUES (?, ?, ?, 'quote', 'fetched', 'https://remote.example/users/dan', '<p>q</p>', 2.0)", (OBJECT, DAN_QUOTE, OBJECT))
+            conn.execute("INSERT INTO federation_timeline_items (account_id, object_iri, object_type, author_iri, author_json, content_html, received_at) VALUES (1, ?, 'Note', 'https://remote.example/users/carol', '{}', '<p>tl</p>', 1.0)", (CAROL,))
+            timeline_sql_before = conn.execute("SELECT sql FROM sqlite_master WHERE type='table' AND name='federation_timeline_items'").fetchone()[0]
+            try:
+                conn.execute("INSERT INTO federation_opinions (object_iri, opinion_iri, parent_iri, kind, source, author_iri, content_html, fetched_at) VALUES (?, 'https://remote.example/a/1', '', 'ancestor', 'fetched', 'https://remote.example/users/carol', '<p>a</p>', 3.0)", (OBJECT,))
+            except sqlite3.IntegrityError:
+                pass
+            else:
+                raise AssertionError("v13 schema must reject kind='ancestor'")
+            conn.commit()
+        finally:
+            conn.close()
+
+    for _ in range(2):
+        conn = client_db.connect_client_db(path)
+        try:
+            assert client_db.stored_client_version(conn) == 14 == client_db.CLIENT_SCHEMA_VERSION
+            opinions_sql = conn.execute("SELECT sql FROM sqlite_master WHERE type='table' AND name='federation_opinions'").fetchone()[0]
+            assert "'ancestor'" in opinions_sql
+            assert conn.execute("SELECT 1 FROM sqlite_master WHERE type='index' AND name='idx_federation_opinions_parent'").fetchone() is not None
+            assert conn.execute("SELECT sql FROM sqlite_master WHERE type='table' AND name='federation_timeline_items'").fetchone()[0] == timeline_sql_before
+            assert conn.execute("SELECT COUNT(*) FROM federation_timeline_items").fetchone()[0] == 1
+            assert [(o.opinion_iri, o.kind) for o in opinions_store.opinions_of(conn, OBJECT)] == [(CAROL, "reply"), (DAN_QUOTE, "quote")]
+        finally:
+            conn.close()
+
+    conn = client_db.connect_client_db(path)
+    try:
+        conn.execute("INSERT INTO federation_opinions (object_iri, opinion_iri, parent_iri, kind, source, author_iri, content_html, fetched_at) VALUES (?, 'https://remote.example/a/1', '', 'ancestor', 'fetched', 'https://remote.example/users/carol', '<p>a</p>', 3.0)", (OBJECT,))
+        assert [o.opinion_iri for o in opinions_store.ancestors_of(conn, OBJECT)] == ["https://remote.example/a/1"]
+    finally:
+        conn.close()
+
+
+def test_own_post_resolves_document_rendition_active_note_and_skips_deleted_note(internal):  # noqa: F811
+    from claire.store import document_renditions as renditions_store
+    from claire.store import federation as federation_store
+    from tests.test_federation_routes import ALICE_THEME_ID
+
+    conn = dbm.connect_existing(internal.settings.db_file)
+    try:
+        renditions_store.record_primary(conn, "doc-published", ALICE_THEME_ID, lineage={}, now=NOW - 100)
+        renditions_store.store_additional(conn, "doc-published", ALICE_THEME_ID, template="concise", detail="= 간결\n\nShort", lineage={}, now=NOW - 90)
+        conn.commit()
+        rendition = federation_store.rendition_objects_of(conn, OBJECT_ID)[0]
+        doc = need(federation_store.get_object(conn, OBJECT_ID))
+    finally:
+        conn.close()
+
+    note_id = 7301
+    deleted_note_id = 7302
+    client = _client(internal)
+    conn = dbm.connect_existing(internal.settings.db_file)
+    try:
+        client.execute("INSERT INTO federation_notes (public_id, account_id, content_text, content_html, published_at, updated_at) VALUES (?, ?, 'hello', '<p>hello</p>', ?, ?)", (note_id, internal.alice, NOW - 50, NOW - 50))
+        client.execute("INSERT INTO federation_notes (public_id, account_id, content_text, content_html, published_at, updated_at, deleted_at) VALUES (?, ?, '', '', ?, ?, ?)", (deleted_note_id, internal.alice, NOW - 60, NOW - 10, NOW - 10))
+        client.commit()
+        assert opinions_mod.own_post(conn, client, OBJECT_ID) == ("document", internal.alice, doc.published_at)
+        assert opinions_mod.own_post(conn, client, rendition.public_id) == ("rendition", internal.alice, rendition.created_at)
+        assert opinions_mod.own_post(conn, client, note_id) == ("note", internal.alice, NOW - 50)
+        assert opinions_mod.own_post(conn, client, deleted_note_id) is None
+        assert opinions_mod.own_post(conn, client, 999999) is None
+    finally:
+        conn.close()
+        client.close()
+
+
+def test_contract_128_ancestors_excluded_from_opinions_counts_tab_replies_and_cap(internal, monkeypatch):  # noqa: F811
+    from claire.api import federation_opinion_routes
+    from claire.federation.knowledge import known_servers
+
+    note_id = 7401
+    note_iri = f"{ORIGIN}/ap/objects/{note_id}"
+    anc_root = "https://remote.example/users/carol/notes/1"
+    anc_parent = "https://claire-peer.example/users/dan/notes/2"
+    reply_claire = "https://claire-peer.example/users/dan/notes/20"
+    reply_remote = "https://remote.example/users/carol/notes/21"
+    reply_under_anc = "https://remote.example/users/carol/notes/22"
+    quote_note = "https://remote.example/users/dan/notes/23"
+
+    conn = dbm.connect_existing(internal.settings.db_file)
+    try:
+        known_servers.note_server(conn, "claire-peer.example", source="admin", added_by=1, now=NOW)
+        known_servers.record_read(conn, "claire-peer.example", server_actor_iri="https://claire-peer.example/ap/actors/server", software_name="claire-bible", software_version="1.0", shared_kb_count=1, now=NOW)
+        conn.commit()
+    finally:
+        conn.close()
+
+    client = _client(internal)
+    try:
+        client.execute("INSERT INTO federation_notes (public_id, account_id, in_reply_to_iri, content_text, content_html, published_at, updated_at) VALUES (?, ?, ?, 'reply note', '<p>reply note</p>', ?, ?)", (note_id, internal.alice, anc_parent, NOW - 3600, NOW - 3600))
+        client.execute("INSERT INTO federation_timeline_items (account_id, object_iri, object_type, author_iri, author_json, content_html, in_reply_to_iri, received_at) VALUES (?, ?, 'Note', 'https://claire-peer.example/users/dan', '{}', '', ?, ?)", (internal.alice, reply_claire, note_iri, NOW - 100))
+        client.execute("INSERT INTO federation_quote_authorizations (account_id, object_public_id, quoting_object_iri, quoting_actor_iri, request_iri, state, created_at, updated_at) VALUES (?, ?, ?, 'https://remote.example/users/dan', 'https://remote.example/requests/7401', 'approved', ?, ?)", (internal.alice, note_id, quote_note, NOW - 90, NOW - 90))
+        assert opinions_store.request_fetch(client, note_iri, own=True, object_published=NOW - 3600, now=NOW - 10) is not None
+        client.commit()
+    finally:
+        client.close()
+
+    tasks_res = internal.get("/opinion-tasks?limit=2").json()
+    task = next(item for item in tasks_res["tasks"] if item["object_iri"] == note_iri)
+    federation_opinion_routes.OpinionTasksResponse.model_validate(tasks_res)
+    assert task["ancestor_start"] == anc_parent
+    assert task["start"] == [reply_claire]
+    assert task["quotes"] == [quote_note]
+
+    # Sealed validation rejects missing or invalid role on OpinionObject.
+    bad_obj = {**post(reply_claire, in_reply_to=note_iri)}
+    assert internal.call({"method": "POST", "path": "/internal/federation/v1/opinion-objects", "body": {"task_id": task["id"], "objects": [bad_obj], "gone": [], "done": False}}).status_code == 400
+    assert internal.call({"method": "POST", "path": "/internal/federation/v1/opinion-objects", "body": {"task_id": task["id"], "objects": [{**bad_obj, "role": "other"}], "gone": [], "done": False}}).status_code == 400
+
+    payload = {
+        "task_id": task["id"],
+        "objects": [
+            post(anc_root, in_reply_to=None, published=NOW - 500, role="ancestor"),
+            post(anc_parent, in_reply_to=anc_root, published=NOW - 400, role="ancestor"),
+            post(reply_claire, in_reply_to=note_iri, published=NOW - 100, role="opinion"),
+            post(reply_under_anc, in_reply_to=anc_parent, published=NOW - 80, role="opinion"),
+            post(quote_note, in_reply_to=None, published=NOW - 70, role="opinion"),
+        ],
+        "gone": [],
+        "done": True,
+    }
+    res = internal.call({"method": "POST", "path": "/internal/federation/v1/opinion-objects", "body": payload})
+    assert res.status_code == 200 and res.json() == {"decision": "accepted", "stored": 4}
+
+    client = _client(internal)
+    conn = dbm.connect_existing(internal.settings.db_file)
+    try:
+        # Ancestors are returned by ancestors_of and excluded from opinions_of, count_visible_opinions, and opinions_view.
+        ancs = opinions_store.ancestors_of(client, note_iri)
+        assert [(a.opinion_iri, a.parent_iri, a.kind) for a in ancs] == [(anc_root, "", "ancestor"), (anc_parent, anc_root, "ancestor")]
+        ops = opinions_store.opinions_of(client, note_iri, include_hidden=True)
+        assert [(o.opinion_iri, o.kind) for o in ops] == [(reply_claire, "reply"), (quote_note, "quote")]
+        assert opinions_store.count_visible_opinions(client, [note_id], origin=ORIGIN) == {note_id: 2}
+        assert opinions_store.count_visible_opinions(client, [note_id]) == {note_id: 2}
+
+        # Add a local reply to the note and verify origin_kind in opinions_view.
+        local_reply_id = 7402
+        client.execute("INSERT INTO federation_notes (public_id, account_id, in_reply_to_iri, content_text, content_html, published_at, updated_at) VALUES (?, ?, ?, 'local', '<p>local</p>', ?, ?)", (local_reply_id, internal.alice, note_iri, NOW - 50, NOW - 50))
+        client.commit()
+        view = opinions_mod.opinions_view(conn, client, object_iri=note_iri, object_public_id=note_id, origin=ORIGIN, actor_ids={internal.alice}, now=NOW)
+        assert [(item["iri"], item["origin_kind"]) for item in view["opinions"]] == [(reply_claire, "claire"), (quote_note, "remote"), (f"{ORIGIN}/ap/objects/{local_reply_id}", "local")]
+        assert view["counts"]["replies"] == 2 and view["counts"]["quotes"] == 1
+
+        # Ancestors do not count toward MAX_OPINIONS and still store even when opinions reach the cap.
+        monkeypatch.setattr(opinions_store, "MAX_OPINIONS", 2)
+        assert opinions_store.store_objects(client, note_iri, [post(reply_remote, in_reply_to=note_iri, role="opinion")], quoting=set(), delivered=set(), now=NOW) == 0
+        assert opinions_store.store_objects(client, note_iri, [post("https://remote.example/users/carol/notes/99", in_reply_to=None, role="ancestor")], quoting=set(), delivered=set(), now=NOW) == 1
+        assert len(opinions_store.ancestors_of(client, note_iri)) == 3
+    finally:
+        conn.close()
+        client.close()
+
+    # The ActivityPub replies collection excludes ancestors.
+    replies_doc = internal.get(f"/objects/{note_id}/collections/replies").json()["document"]
+    assert replies_doc["first"]["items"] == [f"{ORIGIN}/ap/objects/{local_reply_id}"]
+    assert internal.get(f"/objects/{note_id}/collections/replies?page=true").json()["document"]["items"] == [reply_claire]
+
+
+def test_note_purge_daily_refresh_hide_and_delete(internal):  # noqa: F811
+    from types import SimpleNamespace
+    from starlette.testclient import TestClient
+    from claire.api.server import create_app
+    from claire.federation import opinion_scheduler
+    from claire.store import accounts as accounts_store
+
+    active_note_id = 7601
+    deleted_note_id = 7602
+    standalone_note_id = 7603
+    active_iri = f"{ORIGIN}/ap/objects/{active_note_id}"
+    deleted_iri = f"{ORIGIN}/ap/objects/{deleted_note_id}"
+    standalone_iri = f"{ORIGIN}/ap/objects/{standalone_note_id}"
+
+    conn = dbm.connect_existing(internal.settings.db_file)
+    try:
+        alice_session = accounts_store.create_account_session(conn, account_id=internal.alice, scope="owner")
+        bob_session = accounts_store.create_account_session(conn, account_id=internal.bob, scope="owner")
+        admin_session = accounts_store.create_account_session(conn, account_id=1, scope="owner")
+        conn.commit()
+    finally:
+        conn.close()
+
+    client = _client(internal)
+    try:
+        client.execute("INSERT INTO federation_notes (public_id, account_id, in_reply_to_iri, content_text, content_html, published_at, updated_at) VALUES (?, ?, ?, 'active reply note', '<p>active</p>', ?, ?)", (active_note_id, internal.alice, CAROL, NOW - 3600, NOW - 3600))
+        client.execute("INSERT INTO federation_notes (public_id, account_id, content_text, content_html, published_at, updated_at, deleted_at) VALUES (?, ?, '', '', ?, ?, ?)", (deleted_note_id, internal.alice, NOW - 3600, NOW - 100, NOW - 100))
+        client.execute("INSERT INTO federation_notes (public_id, account_id, in_reply_to_iri, content_text, content_html, published_at, updated_at) VALUES (?, ?, NULL, 'standalone', '<p>standalone</p>', ?, ?)", (standalone_note_id, internal.alice, NOW - 3600, NOW - 3600))
+        opinions_store.store_objects(client, active_iri, [post(CAROL, in_reply_to=None, role="ancestor"), post(ERIN, in_reply_to=active_iri, role="opinion")], quoting=set(), delivered=set(), now=NOW - 100)
+        opinions_store.store_objects(client, deleted_iri, [post(ERIN, in_reply_to=deleted_iri, role="opinion")], quoting=set(), delivered=set(), now=NOW - 100)
+        client.execute("INSERT INTO federation_timeline_items (account_id, object_iri, object_type, author_iri, author_json, content_html, in_reply_to_iri, received_at) VALUES (?, ?, 'Note', 'https://other.example/users/erin', '{}', '', ?, ?)", (internal.alice, ERIN, active_iri, NOW - 50))
+        client.execute("INSERT INTO federation_object_reactions (object_public_id, kind, actor_iri, activity_iri, account_id, received_at) VALUES (?, 'like', 'https://remote.example/users/dan', 'https://remote.example/likes/7602', ?, ?)", (deleted_note_id, internal.alice, NOW - 50))
+        assert opinions_store.request_fetch(client, standalone_iri, own=True, object_published=NOW - 3600, now=NOW - 10) is not None
+        assert opinions_store.request_fetch(client, deleted_iri, own=True, object_published=NOW - 3600, now=NOW - 10) is not None
+        client.commit()
+    finally:
+        client.close()
+
+    # Non-reply own note and deleted own note give ancestor_start = None; published document gives ancestor_start = None.
+    tasks = internal.get("/opinion-tasks?limit=10").json()["tasks"]
+    assert next(t for t in tasks if t["object_iri"] == standalone_iri)["ancestor_start"] is None
+
+    # Purge keeps active note opinions/ancestors and removes deleted note opinions/fetch; daily refresh schedules active note only.
+    assert opinion_scheduler.run_once(internal.settings, now=NOW) == {"removed": 1, "refreshed": 1}
+    client = _client(internal)
+    try:
+        assert [o.opinion_iri for o in opinions_store.opinions_of(client, active_iri)] == [ERIN]
+        assert [a.opinion_iri for a in opinions_store.ancestors_of(client, active_iri)] == [CAROL]
+        assert opinions_store.opinions_of(client, deleted_iri) == []
+        assert opinions_store.get_fetch(client, deleted_iri) is None
+        assert need(opinions_store.get_fetch(client, active_iri)).own is True
+    finally:
+        client.close()
+
+    with TestClient(create_app(settings=internal.settings, service=SimpleNamespace(provider=SimpleNamespace(name="stub"))), base_url=ORIGIN, follow_redirects=False) as http:
+        alice_h = {"Cookie": f"__Host-claire_session={alice_session}", "Origin": ORIGIN}
+        bob_h = {"Cookie": f"__Host-claire_session={bob_session}", "Origin": ORIGIN}
+        admin_h = {"Cookie": f"__Host-claire_session={admin_session}", "Origin": ORIGIN}
+
+        # Note author and server admin can hide/unhide a reply on an own note; another account cannot; ancestors cannot be hidden.
+        assert http.post("/api/federation/opinions/hide", json={"object": active_iri, "opinion": ERIN, "hidden": True}, headers=bob_h).status_code == 404
+        assert http.post("/api/federation/opinions/hide", json={"object": active_iri, "opinion": CAROL, "hidden": True}, headers=alice_h).status_code == 404
+        assert http.post("/api/federation/opinions/hide", json={"object": active_iri, "opinion": ERIN, "hidden": True}, headers=alice_h).json() == {"hidden": True}
+        assert http.post("/api/federation/opinions/hide", json={"object": active_iri, "opinion": ERIN, "hidden": False}, headers=admin_h).json() == {"hidden": False}
+
+        # Deleting the own note deletes its opinions, ancestors, and fetch in the same transaction.
+        del_res = http.delete(f"/api/federation/notes/{active_note_id}", headers=alice_h)
+        assert del_res.status_code == 200 and del_res.json()["deleted"] is True
+
+    client = _client(internal)
+    try:
+        assert opinions_store.opinions_of(client, active_iri, include_hidden=True) == []
+        assert opinions_store.ancestors_of(client, active_iri) == []
+        assert opinions_store.get_fetch(client, active_iri) is None
+    finally:
+        client.close()

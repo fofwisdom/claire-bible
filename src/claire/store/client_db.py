@@ -47,7 +47,7 @@ __all__ = [
 logger = logging.getLogger(__name__)
 
 CLIENT_DB_FILENAME = "client.db"
-CLIENT_SCHEMA_VERSION = 13
+CLIENT_SCHEMA_VERSION = 14
 CLIENT_SCHEMA_LINEAGE = "claire-client"
 # FEDERATION_REMOTE_READING_DESIGN.md Section 5.2: the kinds of the client outbox. The publish kinds (create, update, delete, update_actor, delete_actor) stay in the publish outbox of claire.db.
 CLIENT_OUTBOX_KINDS: tuple[str, ...] = (
@@ -123,6 +123,7 @@ def init_client_db(conn: sqlite3.Connection) -> None:
     _migrate_v11(conn)
     _migrate_v12(conn)
     _migrate_v13(conn)
+    _migrate_v14(conn)
     conn.execute("INSERT INTO client_meta (key, value) VALUES ('schema_version', ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", (str(CLIENT_SCHEMA_VERSION),))
     conn.execute("INSERT INTO client_meta (key, value) VALUES ('schema_lineage', ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", (CLIENT_SCHEMA_LINEAGE,))
     conn.commit()
@@ -401,6 +402,45 @@ def _migrate_v6(conn: sqlite3.Connection) -> None:
         """
     )
     conn.execute("CREATE INDEX IF NOT EXISTS idx_federation_quote_authorizations_account ON federation_quote_authorizations(account_id, state, id)")
+
+
+def _migrate_v14(conn: sqlite3.Connection) -> None:
+    """v14 (USER_HOME_THREADS_DESIGN.md Section 3.1): add ``ancestor`` to ``federation_opinions.kind``. Idempotent."""
+    row = conn.execute("SELECT sql FROM sqlite_master WHERE type='table' AND name='federation_opinions'").fetchone()
+    if row is None or "'ancestor'" in str(row[0]):
+        return
+    cols = "object_iri, opinion_iri, parent_iri, kind, source, author_iri, author_name, author_handle, url, content_html, attachments_json, language, summary, sensitive, published, updated, fetched_at, hidden_at, hidden_by"
+    conn.execute("DROP TABLE IF EXISTS federation_opinions_v14_new")
+    conn.execute(
+        """
+        CREATE TABLE federation_opinions_v14_new (
+            object_iri TEXT NOT NULL,
+            opinion_iri TEXT NOT NULL,
+            parent_iri TEXT NOT NULL,
+            kind TEXT NOT NULL CHECK (kind IN ('reply', 'quote', 'ancestor')),
+            source TEXT NOT NULL CHECK (source IN ('delivered', 'fetched')),
+            author_iri TEXT NOT NULL,
+            author_name TEXT,
+            author_handle TEXT,
+            url TEXT,
+            content_html TEXT NOT NULL,
+            attachments_json TEXT NOT NULL DEFAULT '[]',
+            language TEXT,
+            summary TEXT,
+            sensitive INTEGER NOT NULL DEFAULT 0,
+            published REAL,
+            updated REAL,
+            fetched_at REAL NOT NULL,
+            hidden_at REAL,
+            hidden_by INTEGER,
+            PRIMARY KEY (object_iri, opinion_iri)
+        )
+        """
+    )
+    conn.execute(f"INSERT INTO federation_opinions_v14_new ({cols}) SELECT {cols} FROM federation_opinions")
+    conn.execute("DROP TABLE federation_opinions")
+    conn.execute("ALTER TABLE federation_opinions_v14_new RENAME TO federation_opinions")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_federation_opinions_parent ON federation_opinions(object_iri, parent_iri)")
 
 
 def _migrate_v13(conn: sqlite3.Connection) -> None:

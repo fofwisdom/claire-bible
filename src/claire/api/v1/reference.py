@@ -228,6 +228,8 @@ _ACCOUNT_HTML_PATHS: frozenset[str] = frozenset(
         "/image",
         "/home-profile",
         "/home-timeline",
+        "/posts/{post_id}/thread",
+        "/posts/{post_id}/thread/{key}",
         "/api/locale",
         "/mcp",
     }

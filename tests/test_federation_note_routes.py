@@ -192,3 +192,50 @@ def test_purge_of_an_account_deletes_its_notes_and_leaves_tombstones(tmp_path: P
         assert [r[0] for r in client.execute("SELECT public_id FROM federation_notes")] == [901]
     finally:
         client.close()
+
+
+def test_delete_note_removes_stored_opinions_and_ancestors_together(internal):  # noqa: F811
+    from types import SimpleNamespace
+    from starlette.testclient import TestClient
+    from claire.api.server import create_app
+    from claire.store import accounts as accounts_store
+    from claire.store import federation_opinions as opinions_store
+
+    note_id = 816412345678901299
+    note_iri = f"{ORIGIN}/ap/objects/{note_id}"
+    conn = dbm.connect_existing(internal.settings.db_file)
+    try:
+        alice_session = accounts_store.create_account_session(conn, account_id=internal.alice, scope="owner")
+        conn.commit()
+    finally:
+        conn.close()
+    client = client_db.connect_client_existing(client_db.client_db_path(internal.settings.db_file))
+    try:
+        client.execute("INSERT INTO federation_notes (public_id, account_id, in_reply_to_iri, content_text, content_html, published_at, updated_at) VALUES (?, ?, ?, 'hi', '<p>hi</p>', ?, ?)", (note_id, internal.alice, PARENT, NOW - 3600, NOW - 3600))
+        opinions_store.store_objects(
+            client,
+            note_iri,
+            [
+                {"object_iri": PARENT, "url": PARENT, "type": "Note", "author": {"iri": CAROL, "name": "Carol", "handle": "@carol@remote.example"}, "content_html": "<p>p</p>", "in_reply_to": None, "role": "ancestor"},
+                {"object_iri": f"{CAROL}/notes/88", "url": f"{CAROL}/notes/88", "type": "Note", "author": {"iri": CAROL, "name": "Carol", "handle": "@carol@remote.example"}, "content_html": "<p>r</p>", "in_reply_to": note_iri, "role": "opinion"},
+            ],
+            quoting=set(),
+            delivered=set(),
+            now=NOW,
+        )
+        opinions_store.request_fetch(client, note_iri, own=True, object_published=NOW - 3600, now=NOW)
+        client.commit()
+    finally:
+        client.close()
+
+    with TestClient(create_app(settings=internal.settings, service=SimpleNamespace(provider=SimpleNamespace(name="stub"))), base_url=ORIGIN, follow_redirects=False) as http:
+        res = http.delete(f"/api/federation/notes/{note_id}", headers={"Cookie": f"__Host-claire_session={alice_session}", "Origin": ORIGIN})
+        assert res.status_code == 200
+
+    client = client_db.connect_client_existing(client_db.client_db_path(internal.settings.db_file), readonly=True)
+    try:
+        assert opinions_store.opinions_of(client, note_iri, include_hidden=True) == []
+        assert opinions_store.ancestors_of(client, note_iri) == []
+        assert opinions_store.get_fetch(client, note_iri) is None
+    finally:
+        client.close()

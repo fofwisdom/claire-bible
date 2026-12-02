@@ -24,7 +24,8 @@
           "attachments": [],
           "context": null,
           "in_reply_to": "https://claire.example.com/ap/objects/816412345678901234",
-          "quote": null
+          "quote": null,
+          "role": "opinion"
         },
         {
           "object_iri": "https://other.example/users/erin/notes/3",
@@ -45,7 +46,8 @@
           "attachments": [],
           "context": null,
           "in_reply_to": "https://remote.example/users/carol/notes/9",
-          "quote": null
+          "quote": null,
+          "role": "opinion"
         },
         {
           "object_iri": "https://other.example/users/erin/notes/4",
@@ -66,7 +68,8 @@
           "attachments": [],
           "context": null,
           "in_reply_to": "https://other.example/x",
-          "quote": null
+          "quote": null,
+          "role": "opinion"
         },
         {
           "object_iri": "https://remote.example/users/dan/notes/5",
@@ -87,7 +90,8 @@
           "attachments": [],
           "context": null,
           "in_reply_to": null,
-          "quote": "https://claire.example.com/ap/objects/816412345678901234"
+          "quote": "https://claire.example.com/ap/objects/816412345678901234",
+          "role": "opinion"
         }
       ],
       "gone": [],

@@ -6,7 +6,7 @@
   - [Federation Implementation](../implementation/FEDERATION.md)
   - [Web UI Implementation](../implementation/WEBUI.md)
   - [Visual Prototype](prototypes/user_home_activitypub_prototype.html)
-  - [Replies and Threads on the User Home Timeline](USER_HOME_REPLIES_AND_THREAD_DESIGN.md) (decided 2026-12-02, not implemented)
+  - [User Home Timeline Replies and Thread View Design](USER_HOME_THREADS_DESIGN.md) (implemented 2026-12-03, replaces retired `USER_HOME_REPLIES_AND_THREAD_DESIGN.md`)
 
 ## 1. Goals
 
@@ -187,7 +187,6 @@ flowchart TD
 
 - A count of a post of another server is not available on a page of this server: the item has no counters of a remote object.
 - The identifiers of the bookmark are `starred`. Only the labels have the term 북마크.
-- The reply control shows no count: `GET /home-timeline` has no number of replies.
 
 ### 5.7 Other Views, with Data
 

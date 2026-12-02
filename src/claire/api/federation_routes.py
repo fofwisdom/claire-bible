@@ -91,7 +91,7 @@ __all__ = [
 ]
 
 # ``major.minor``. Claire refuses a sidecar that has a different major version.
-CONTRACT_VERSION = "1.27"
+CONTRACT_VERSION = "1.28"
 ARTICLE_MAX_TAGS = 16
 SOFTWARE_NAME = "claire-bible"
 HEARTBEAT_FILE = Path("run") / "federation_heartbeat.json"

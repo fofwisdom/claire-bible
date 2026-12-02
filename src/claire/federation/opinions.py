@@ -18,7 +18,7 @@ from ..store import federation_opinions as opinions_store
 from ..store import federation_quotes as quotes_store
 from .lead_mentions import split_lead_mentions
 
-__all__ = ["ACTIVE_SECONDS", "REFRESH_MAX_OBJECTS", "REFRESH_RETRY_SECONDS", "active_objects", "daily_refresh", "opinions_view", "purge_gone_objects", "text_segments"]
+__all__ = ["ACTIVE_SECONDS", "REFRESH_MAX_OBJECTS", "REFRESH_RETRY_SECONDS", "active_objects", "daily_refresh", "opinions_view", "own_post", "purge_gone_objects", "text_segments"]
 
 # The page asks again after this time while a fetch runs (Section 5.11 B6).
 REFRESH_RETRY_SECONDS = 3
@@ -120,7 +120,7 @@ def _local_replies(client: sqlite3.Connection, conn: sqlite3.Connection, parents
                 continue
             actor = f"{origin}/ap/actors/{row[0]}"
             out.append({
-                "iri": f"{origin}/ap/objects/{public_id}", "parent": str(parent), "kind": "reply", "local": True, "hideable": False,
+                "iri": f"{origin}/ap/objects/{public_id}", "parent": str(parent), "kind": "reply", "local": True, "origin_kind": "local", "hideable": False,
                 "author": {"iri": actor, "name": row[2] or row[1], "handle": f"@{row[1]}@{host}"},
                 "url": f"{origin}/ap/objects/{public_id}", "summary": note.summary, "sensitive": bool(note.sensitive), "language": note.language,
                 "published": note.published_at, **_body(note.content_html),
@@ -128,13 +128,31 @@ def _local_replies(client: sqlite3.Connection, conn: sqlite3.Connection, parents
     return out
 
 
+def own_post(conn: sqlite3.Connection, client: sqlite3.Connection, public_id: int) -> tuple[str, int, float] | None:
+    """Return ``(kind, account_id, published_at)`` for an own published document, rendition, or non-deleted note, or ``None``."""
+    owning = federation_store.owning_object(conn, public_id)
+    if owning is not None:
+        obj, rendition = owning
+        if rendition is not None:
+            return ("rendition", int(obj.account_id), float(rendition.created_at))
+        return ("document", int(obj.account_id), float(obj.published_at))
+    note = notes_store.get_note(client, public_id)
+    if note is not None and note.deleted_at is None:
+        return ("note", int(note.account_id), float(note.published_at))
+    return None
+
+
 def opinions_view(conn: sqlite3.Connection, client: sqlite3.Connection, *, object_iri: str, object_public_id: int | None, origin: str, actor_ids: set[int], now: float, moderator: bool = False, frame_base: str | None = None, frame_url_fn: Callable[[str], str] | None = None) -> dict[str, Any]:
     """The JSON of the 의견 tab of one own object. ``conn`` is ``claire.db`` and ``client`` is ``client.db``. A ``moderator`` (the author of the object or a server admin, Section 5.11 D5) also gets the hidden opinions, each with ``hidden`` true, so that the page can show them again. With ``frame_url_fn`` or ``frame_base`` (the path of the opinions route of the page), each remote opinion has ``frame_url``: its formatted body and attachments in a frame (Section 5.11 D2)."""
+    claire_hosts = {str(row[0]) for row in conn.execute("SELECT domain FROM kf_known_servers WHERE software_name='claire-bible'")}
     opinions: list[dict[str, Any]] = []
     for opinion in opinions_store.opinions_of(client, object_iri, include_hidden=moderator):
+        local = opinion.author_iri.startswith(f"{origin}/")
+        host = None if local else federation_store.iri_host(opinion.author_iri)
+        origin_kind = "local" if local else ("claire" if host in claire_hosts else "remote")
         opinions.append({
             # ``local``: the author is an account of this server (a badge only; RD30 gives the same controls). ``hideable``: a row of the opinions, which the author of the object can hide.
-            "iri": opinion.opinion_iri, "parent": opinion.parent_iri, "kind": opinion.kind, "local": opinion.author_iri.startswith(f"{origin}/"), "hideable": True, "hidden": opinion.hidden_at is not None,
+            "iri": opinion.opinion_iri, "parent": opinion.parent_iri, "kind": opinion.kind, "local": local, "origin_kind": origin_kind, "hideable": True, "hidden": opinion.hidden_at is not None,
             "author": {"iri": opinion.author_iri, "name": opinion.author_name, "handle": opinion.author_handle},
             "url": opinion.url or opinion.opinion_iri, "summary": opinion.summary, "sensitive": opinion.sensitive, "language": opinion.language,
             "published": opinion.published, **_body(opinion.content_html),
@@ -179,7 +197,7 @@ def purge_gone_objects(conn: sqlite3.Connection, client: sqlite3.Connection, *, 
     for object_iri in opinions_store.object_iris(client):
         if object_iri.startswith(prefix):
             number = object_iri[len(prefix):]
-            gone = not (number.isascii() and number.isdigit()) or federation_store.owning_object(conn, int(number)) is None
+            gone = not (number.isascii() and number.isdigit()) or own_post(conn, client, int(number)) is None
         else:
             gone = conn.execute("SELECT 1 FROM remote_renditions WHERE iri=?", (object_iri,)).fetchone() is None
         if gone:
@@ -206,11 +224,10 @@ def active_objects(conn: sqlite3.Connection, client: sqlite3.Connection, *, orig
         seen(int(number), float(at))
     out: list[tuple[str, float]] = []
     for number, _at in sorted(last.items(), key=lambda pair: (-pair[1], pair[0])):
-        owning = federation_store.owning_object(conn, number)
-        if owning is None:
+        post = own_post(conn, client, number)
+        if post is None:
             continue
-        document, rendition = owning
-        out.append((f"{prefix}{number}", rendition.created_at if rendition is not None else document.published_at))
+        out.append((f"{prefix}{number}", post[2]))
         if len(out) >= REFRESH_MAX_OBJECTS:
             break
     return out

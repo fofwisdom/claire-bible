@@ -9,7 +9,7 @@ The server actor signs the fetches: the result belongs to the object, not to an 
 from __future__ import annotations
 
 from collections.abc import Callable
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import Field, ValidationError
 from starlette.requests import Request
@@ -17,11 +17,12 @@ from starlette.responses import Response
 from starlette.routing import BaseRoute, Route
 
 from ..store import federation_client as client_store
+from ..store import federation_notes as notes_store
 from ..store import federation_opinions as opinions_store
 from ..store import federation_quotes as quotes_store
 from .federation_routes import TimelineObject, _error, _json, _remote_host, _Sealed
 
-__all__ = ["OPINION_MAX_DEPTH", "OPINION_TASKS_DEFAULT", "opinion_internal_routes"]
+__all__ = ["OPINION_MAX_DEPTH", "OPINION_TASKS_DEFAULT", "OpinionObject", "OpinionObjectsRequest", "OpinionObjectsResponse", "OpinionTaskItem", "OpinionTasksResponse", "opinion_internal_routes"]
 
 OPINION_TASKS_DEFAULT = 2
 OPINION_TASKS_MAX = 10
@@ -36,6 +37,7 @@ class OpinionTaskItem(_Sealed):
     own: bool
     start: list[str]
     quotes: list[str]
+    ancestor_start: str | None
     max_items: int = Field(ge=1)
     max_depth: int = Field(ge=1)
     lease_until: float
@@ -45,9 +47,13 @@ class OpinionTasksResponse(_Sealed):
     tasks: list[OpinionTaskItem]
 
 
+class OpinionObject(TimelineObject):
+    role: Literal["opinion", "ancestor"]
+
+
 class OpinionObjectsRequest(_Sealed):
     task_id: int
-    objects: list[TimelineObject] = Field(max_length=100)
+    objects: list[OpinionObject] = Field(max_length=100)
     gone: list[str] = Field(max_length=2 * _START_MAX)
     done: bool
 
@@ -83,6 +89,16 @@ def opinion_internal_routes(*, origin: Callable[[], str], now: Callable[[], floa
         start = _remote_unique([*client_store.received_reply_iris(client, object_iri), *(o.opinion_iri for o in known if o.kind == "reply")], canonical, set(quotes))
         return start[:_START_MAX], quotes[:_START_MAX]
 
+    def _ancestor_start(client: Any, object_iri: str) -> str | None:
+        """Return the ``in_reply_to_iri`` of a non-deleted own note, else ``None``."""
+        public_id = own_object_public_id(object_iri)
+        if public_id is None:
+            return None
+        note = notes_store.get_note(client, public_id)
+        if note is None or note.deleted_at is not None or not note.in_reply_to_iri:
+            return None
+        return note.in_reply_to_iri
+
     def opinion_tasks(request: Request) -> Response:
         raw = request.query_params.get("limit", str(OPINION_TASKS_DEFAULT))
         if set(request.query_params) - {"limit"} or not (raw.isascii() and raw.isdigit() and 1 <= int(raw) <= OPINION_TASKS_MAX):
@@ -92,7 +108,8 @@ def opinion_internal_routes(*, origin: Callable[[], str], now: Callable[[], floa
             items = []
             for fetch in opinions_store.lease(client, now=now(), limit=int(raw)):
                 start, quotes = _start(client, fetch.object_iri) if fetch.own else ([], [])
-                items.append(OpinionTaskItem(id=fetch.id, object_iri=fetch.object_iri, own=fetch.own, start=start, quotes=quotes, max_items=opinions_store.MAX_OPINIONS, max_depth=OPINION_MAX_DEPTH, lease_until=float(fetch.lease_until or 0.0)))
+                ancestor_start = _ancestor_start(client, fetch.object_iri) if fetch.own else None
+                items.append(OpinionTaskItem(id=fetch.id, object_iri=fetch.object_iri, own=fetch.own, start=start, quotes=quotes, ancestor_start=ancestor_start, max_items=opinions_store.MAX_OPINIONS, max_depth=OPINION_MAX_DEPTH, lease_until=float(fetch.lease_until or 0.0)))
             client.commit()
         finally:
             client.close()

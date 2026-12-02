@@ -27,6 +27,7 @@ from ...store import accounts as accounts_store
 from ...store import federation as federation_store
 from ...store import federation_client as client_store
 from ...store import federation_notes as notes_store
+from ...store import federation_opinions as opinions_store
 from ...store import federation_quotes as quotes_store
 from ...store import permalinks
 from ..principal import request_principal
@@ -374,7 +375,9 @@ def routes(ctx: AccountsContext) -> list[Route]:
                 _store, account = found
                 note = _own_note(client, account_id, request.path_params["note_id"])
                 # Section 5.4 rule 7: the row becomes the tombstone, the item goes, and the task sends Delete. One transaction.
-                notes_store.delete_note(client, note, actor_iri=f"{origin}/ap/actors/{account.public_id}", object_iri=f"{origin}/ap/objects/{note.public_id}", now=time.time())
+                object_iri = f"{origin}/ap/objects/{note.public_id}"
+                notes_store.delete_note(client, note, actor_iri=f"{origin}/ap/actors/{account.public_id}", object_iri=object_iri, now=time.time())
+                opinions_store.delete_for_object(client, object_iri)
                 client.commit()
                 return 200, {"deleted": True, "id": str(note.public_id)}
             finally:

@@ -26,6 +26,7 @@ __all__ = [
     "Fetch",
     "Opinion",
     "add_attachments_column",
+    "ancestors_of",
     "count_visible_opinions",
     "delete_for_object",
     "delete_opinion",
@@ -67,7 +68,7 @@ CREATE TABLE IF NOT EXISTS federation_opinions (
     object_iri TEXT NOT NULL,
     opinion_iri TEXT NOT NULL,
     parent_iri TEXT NOT NULL,
-    kind TEXT NOT NULL CHECK (kind IN ('reply', 'quote')),
+    kind TEXT NOT NULL CHECK (kind IN ('reply', 'quote', 'ancestor')),
     source TEXT NOT NULL CHECK (source IN ('delivered', 'fetched')),
     author_iri TEXT NOT NULL,
     author_name TEXT,
@@ -212,7 +213,13 @@ def _opinion(row: Any) -> Opinion:
 def opinions_of(conn: sqlite3.Connection, object_iri: str, *, include_hidden: bool = False) -> list[Opinion]:
     """The opinions of one object by time (the oldest first)."""
     hidden = "" if include_hidden else " AND hidden_at IS NULL"
-    rows = conn.execute(f"SELECT {_COLUMNS} FROM federation_opinions WHERE object_iri=?{hidden} ORDER BY COALESCE(published, fetched_at), opinion_iri", (object_iri,)).fetchall()
+    rows = conn.execute(f"SELECT {_COLUMNS} FROM federation_opinions WHERE object_iri=? AND kind!='ancestor'{hidden} ORDER BY COALESCE(published, fetched_at), opinion_iri", (object_iri,)).fetchall()
+    return [_opinion(row) for row in rows]
+
+
+def ancestors_of(conn: sqlite3.Connection, object_iri: str) -> list[Opinion]:
+    """Return the stored ancestor rows of one object by time (the oldest first)."""
+    rows = conn.execute(f"SELECT {_COLUMNS} FROM federation_opinions WHERE object_iri=? AND kind='ancestor' ORDER BY COALESCE(published, fetched_at), opinion_iri", (object_iri,)).fetchall()
     return [_opinion(row) for row in rows]
 
 
@@ -229,10 +236,10 @@ def count_visible_opinions(conn: sqlite3.Connection, object_public_ids: Sequence
         for start in range(0, len(iri_list), 500):
             part = iri_list[start : start + 500]
             marks = ",".join("?" for _ in part)
-            for object_iri, number in conn.execute(f"SELECT object_iri, COUNT(*) FROM federation_opinions WHERE hidden_at IS NULL AND object_iri IN ({marks}) GROUP BY object_iri", part):
+            for object_iri, number in conn.execute(f"SELECT object_iri, COUNT(*) FROM federation_opinions WHERE hidden_at IS NULL AND kind!='ancestor' AND object_iri IN ({marks}) GROUP BY object_iri", part):
                 counts[by_iri[str(object_iri)]] = int(number)
         return counts
-    for object_iri, number in conn.execute("SELECT object_iri, COUNT(*) FROM federation_opinions WHERE hidden_at IS NULL AND object_iri LIKE '%/ap/objects/%' GROUP BY object_iri"):
+    for object_iri, number in conn.execute("SELECT object_iri, COUNT(*) FROM federation_opinions WHERE hidden_at IS NULL AND kind!='ancestor' AND object_iri LIKE '%/ap/objects/%' GROUP BY object_iri"):
         tail = str(object_iri).rsplit("/ap/objects/", 1)[-1]
         if tail.isascii() and tail.isdigit():
             public_id = int(tail)
@@ -242,19 +249,22 @@ def count_visible_opinions(conn: sqlite3.Connection, object_public_ids: Sequence
 
 
 def store_objects(conn: sqlite3.Connection, object_iri: str, objects: list[dict[str, Any]], *, quoting: set[str], delivered: set[str], now: float) -> int:
-    """Store the posts of one fetch that are opinions of the object, and return the number of new rows. A post is an opinion when it replies to the object or to a reply opinion of the object (also one of the same list), or when it quotes the object (``quote``, or an address of ``quoting``: the quoting objects of the approved stamps). A reply to a quote post is not an opinion of the object (Section 5.11 B4). The other posts are not stored. The caller commits."""
+    """Store the posts of one fetch that are opinions or ancestors of the object, and return the number of new rows. A post is an opinion when it replies to the object or to a reply opinion of the object (also one of the same list), or when it quotes the object (``quote``, or an address of ``quoting``: the quoting objects of the approved stamps). A reply to a quote post is not an opinion of the object (Section 5.11 B4). Objects with ``role == 'ancestor'`` are stored as ``kind = 'ancestor'`` without counting toward ``MAX_OPINIONS`` or joining the reply frontier. The other posts are not stored. The caller commits."""
     rows = conn.execute("SELECT opinion_iri, kind FROM federation_opinions WHERE object_iri=?", (object_iri,)).fetchall()
     known = {str(row[0]) for row in rows}
     replies = {str(row[0]) for row in rows if row[1] == "reply"}
-    count = len(known)
+    count = sum(1 for row in rows if row[1] != "ancestor")
     pending = {str(obj["object_iri"]): obj for obj in objects}
     new = 0
     changed = True
     while changed and pending:
         changed = False
         for iri, obj in list(pending.items()):
+            role = obj.get("role") or "opinion"
             parent = obj.get("in_reply_to")
-            if obj.get("quote") == object_iri or iri in quoting:
+            if role == "ancestor":
+                kind, parent_iri = "ancestor", str(parent or "")
+            elif obj.get("quote") == object_iri or iri in quoting:
                 kind, parent_iri = "quote", object_iri
             elif parent == object_iri or parent in replies:
                 kind, parent_iri = "reply", str(parent)
@@ -262,7 +272,7 @@ def store_objects(conn: sqlite3.Connection, object_iri: str, objects: list[dict[
                 continue
             del pending[iri]
             changed = True
-            if iri not in known and count >= MAX_OPINIONS:
+            if kind != "ancestor" and iri not in known and count >= MAX_OPINIONS:
                 continue
             author = obj.get("author") or {}
             made = conn.execute(
@@ -277,7 +287,8 @@ def store_objects(conn: sqlite3.Connection, object_iri: str, objects: list[dict[
                 replies.discard(iri)
             if iri not in known:
                 known.add(iri)
-                count += 1
+                if kind != "ancestor":
+                    count += 1
                 new += int(bool(made))
     return new
 
@@ -287,14 +298,14 @@ def forget(conn: sqlite3.Connection, object_iri: str, opinion_iris: list[str]) -
     removed = 0
     for iri in opinion_iris:
         removed += conn.execute("DELETE FROM federation_opinions WHERE object_iri=? AND opinion_iri=?", (object_iri, iri)).rowcount
-        conn.execute("UPDATE federation_opinions SET parent_iri=? WHERE object_iri=? AND parent_iri=?", (object_iri, object_iri, iri))
+        conn.execute("UPDATE federation_opinions SET parent_iri=? WHERE object_iri=? AND parent_iri=? AND kind!='ancestor'", (object_iri, object_iri, iri))
     return removed
 
 
 def hide(conn: sqlite3.Connection, object_iri: str, opinion_iri: str, *, hidden_by: int | None, hidden: bool, now: float | None = None) -> bool:
     """Hide an opinion from the page and from the ``replies`` collection, or show it again (Section 5.11 D5). True when a row changed."""
     when = (time.time() if now is None else now) if hidden else None
-    return conn.execute("UPDATE federation_opinions SET hidden_at=?, hidden_by=? WHERE object_iri=? AND opinion_iri=?", (when, hidden_by if hidden else None, object_iri, opinion_iri)).rowcount > 0
+    return conn.execute("UPDATE federation_opinions SET hidden_at=?, hidden_by=? WHERE object_iri=? AND opinion_iri=? AND kind!='ancestor'", (when, hidden_by if hidden else None, object_iri, opinion_iri)).rowcount > 0
 
 
 def delete_for_object(conn: sqlite3.Connection, object_iri: str) -> int:

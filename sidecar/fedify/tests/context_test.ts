@@ -4,10 +4,10 @@
 import assert from "node:assert/strict";
 import { MemoryKvStore } from "@fedify/fedify";
 import { Announce, Collection, CollectionPage, Create, Note, type Object as ASObject, OrderedCollection, OrderedCollectionPage, Person, PUBLIC_COLLECTION } from "@fedify/fedify/vocab";
-import { fetchThread, objectBatches, OBJECTS_BATCH, requestLimit, walkPosts } from "../src/context.ts";
+import { fetchThread, objectBatches, OBJECTS_BATCH, requestLimit, walkAncestors, walkPosts } from "../src/context.ts";
 import { processOpinionTasks } from "../src/opinions.ts";
 import { processFillTasks, readActorPosts } from "../src/fills.ts";
-import { InternalApi, type TimelineObject } from "../src/internal_api.ts";
+import { InternalApi, type OpinionObject, type TimelineObject } from "../src/internal_api.ts";
 import { Sidecar } from "../src/sidecar.ts";
 import { fakeClaire, fixture, KEY } from "./fixtures.ts";
 
@@ -178,12 +178,12 @@ Deno.test("the opinions of an own object start from the known replies, read the 
     assert.deepEqual(parents, { "https://remote.example/notes/50": own, "https://other.example/notes/51": "https://remote.example/notes/50", "https://remote.example/notes/60": null });
 
     // The task: the lease of Claire, the walk, and one call with the posts, the gone start, and done.
-    fake.overrides.set(`GET ${PREFIX}/opinion-tasks?limit=2`, { status: 200, response: { tasks: [{ id: 7, object_iri: own, own: true, start: ["https://remote.example/notes/50", "https://remote.example/missing"], quotes: ["https://remote.example/notes/60"], max_items: 100, max_depth: 5, lease_until: fake.now + 300 }] } });
+    fake.overrides.set(`GET ${PREFIX}/opinion-tasks?limit=2`, { status: 200, response: { tasks: [{ id: 7, object_iri: own, own: true, start: ["https://remote.example/notes/50", "https://remote.example/missing"], quotes: ["https://remote.example/notes/60"], ancestor_start: null, max_items: 100, max_depth: 5, lease_until: fake.now + 300 }] } });
     const sent: unknown[] = [];
     const api = InternalApi.prototype;
     const original = api.opinionObjects;
-    api.opinionObjects = function (taskId: number, objects: TimelineObject[], gone: string[], done: boolean) {
-      sent.push({ taskId, iris: objects.map((o) => o.object_iri).sort(), gone, done });
+    api.opinionObjects = function (taskId: number, objects: OpinionObject[], gone: string[], done: boolean) {
+      sent.push({ taskId, roles: objects.map((o) => [o.object_iri, o.role]).sort((a, b) => a[0].localeCompare(b[0])), gone, done });
       return Promise.resolve({ decision: "accepted" as const, stored: objects.length });
     };
     try {
@@ -191,7 +191,7 @@ Deno.test("the opinions of an own object start from the known replies, read the 
     } finally {
       api.opinionObjects = original;
     }
-    assert.deepEqual(sent, [{ taskId: 7, iris: ["https://other.example/notes/51", "https://remote.example/notes/50", "https://remote.example/notes/60"], gone: ["https://remote.example/missing"], done: true }]);
+    assert.deepEqual(sent, [{ taskId: 7, roles: [["https://other.example/notes/51", "opinion"], ["https://remote.example/notes/50", "opinion"], ["https://remote.example/notes/60", "opinion"]], gone: ["https://remote.example/missing"], done: true }]);
   } finally {
     restore();
   }
@@ -242,12 +242,12 @@ Deno.test("the opinions of an object of another server start from the object at 
   try {
     await fixtureThread(add);
     const ctx = await sidecar.createContext();
-    fake.overrides.set(`GET ${PREFIX}/opinion-tasks?limit=2`, { status: 200, response: { tasks: [{ id: 8, object_iri: ROOT, own: false, start: [], quotes: [], max_items: 100, max_depth: 5, lease_until: fake.now + 300 }] } });
+    fake.overrides.set(`GET ${PREFIX}/opinion-tasks?limit=2`, { status: 200, response: { tasks: [{ id: 8, object_iri: ROOT, own: false, start: [], quotes: [], ancestor_start: null, max_items: 100, max_depth: 5, lease_until: fake.now + 300 }] } });
     const sent: unknown[] = [];
     const api = InternalApi.prototype;
     const original = api.opinionObjects;
-    api.opinionObjects = function (taskId: number, objects: TimelineObject[], gone: string[], done: boolean) {
-      sent.push({ taskId, iris: objects.map((o) => o.object_iri), gone, done });
+    api.opinionObjects = function (taskId: number, objects: OpinionObject[], gone: string[], done: boolean) {
+      sent.push({ taskId, roles: objects.map((o) => [o.object_iri, o.role]), gone, done });
       return Promise.resolve({ decision: "accepted" as const, stored: objects.length });
     };
     try {
@@ -256,7 +256,7 @@ Deno.test("the opinions of an object of another server start from the object at 
       api.opinionObjects = original;
     }
     // The object itself is not an opinion of itself; its reply is.
-    assert.deepEqual(sent, [{ taskId: 8, iris: ["https://remote.example/notes/41"], gone: [], done: true }]);
+    assert.deepEqual(sent, [{ taskId: 8, roles: [["https://remote.example/notes/41", "opinion"]], gone: [], done: true }]);
   } finally {
     restore();
   }
@@ -304,6 +304,120 @@ Deno.test("the request limit stops a fetch, and the objects go to Claire in part
     const large = { ...result[0], content_html: "x".repeat(60 * 1024) };
     assert.ok(objectBatches(Array.from({ length: 20 }, () => large)).every((part) => new TextEncoder().encode(JSON.stringify(part)).byteLength < 1024 * 1024));
     assert.deepEqual(objectBatches([]), []);
+  } finally {
+    restore();
+  }
+});
+
+Deno.test("walkAncestors follows inReplyTo up to Math.min(16, maxDepth) and enforces public, origin, blocked, loop, request, and deadline limits", async () => {
+  const { sidecar, add, documents, fetched, restore } = setup();
+  try {
+    const ctx = await sidecar.createContext();
+    const documentLoader = await ctx.getDocumentLoader({ identifier: "server" });
+    const opts = (overrides: Partial<Parameters<typeof walkAncestors>[1]> = {}) => ({
+      documentLoader,
+      contextLoader: ctx.contextLoader,
+      origin: ORIGIN,
+      isBlocked: (host: string) => Promise.resolve(host === "blocked.example"),
+      maxItems: 100,
+      maxDepth: 20,
+      ...overrides,
+    });
+
+    // Build an 18-level chain; walkAncestors caps at 16 levels even when maxDepth is 20, and respects smaller maxDepth.
+    for (let i = 1; i <= 18; i++) {
+      await add(note(`https://remote.example/chain/${i}`, DAN, i > 1 ? { replyTarget: new URL(`https://remote.example/chain/${i - 1}`) } : {}));
+    }
+    const capped = await walkAncestors("https://remote.example/chain/18", opts({ maxDepth: 20 }));
+    assert.equal(capped.length, 16);
+    assert.equal(capped[0].object_iri, "https://remote.example/chain/18");
+    assert.equal(capped[1].object_iri, "https://remote.example/chain/17");
+    assert.equal(capped[15].object_iri, "https://remote.example/chain/3");
+    const shallow = await walkAncestors("https://remote.example/chain/18", opts({ maxDepth: 2 }));
+    assert.deepEqual(shallow.map((o) => o.object_iri), ["https://remote.example/chain/18", "https://remote.example/chain/17"]);
+    assert.deepEqual(await walkAncestors("https://remote.example/chain/18", opts({ maxDepth: 0 })), []);
+
+    // Stops at non-public parent.
+    await add(new Note({ id: new URL("https://remote.example/priv/1"), attribution: new URL(DAN), content: "<p>followers only</p>", to: new URL(`${DAN}/followers`) }));
+    await add(note("https://remote.example/priv/2", ERIN, { replyTarget: new URL("https://remote.example/priv/1") }));
+    assert.deepEqual((await walkAncestors("https://remote.example/priv/2", opts())).map((o) => o.object_iri), ["https://remote.example/priv/2"]);
+
+    // Stops at blocked domain without fetching it.
+    await add(note("https://blocked.example/notes/1", "https://blocked.example/users/x"));
+    await add(note("https://remote.example/blk/2", ERIN, { replyTarget: new URL("https://blocked.example/notes/1") }));
+    fetched.length = 0;
+    assert.deepEqual((await walkAncestors("https://remote.example/blk/2", opts())).map((o) => o.object_iri), ["https://remote.example/blk/2"]);
+    assert.ok(!fetched.some((url) => url.includes("blocked.example")));
+
+    // Stops at missing (404) parent.
+    await add(note("https://remote.example/miss/2", ERIN, { replyTarget: new URL("https://remote.example/notes/missing") }));
+    assert.deepEqual((await walkAncestors("https://remote.example/miss/2", opts())).map((o) => o.object_iri), ["https://remote.example/miss/2"]);
+
+    // Stops on forged object ID and on author-origin mismatch.
+    await add(note("https://other.example/notes/forged", "https://other.example/users/zoe"), "https://remote.example/forged/1");
+    await add(note("https://remote.example/forged/2", ERIN, { replyTarget: new URL("https://remote.example/forged/1") }));
+    assert.deepEqual((await walkAncestors("https://remote.example/forged/2", opts())).map((o) => o.object_iri), ["https://remote.example/forged/2"]);
+    await add(note("https://remote.example/xorigin/1", "https://other.example/users/zoe"));
+    await add(note("https://remote.example/xorigin/2", ERIN, { replyTarget: new URL("https://remote.example/xorigin/1") }));
+    assert.deepEqual((await walkAncestors("https://remote.example/xorigin/2", opts())).map((o) => o.object_iri), ["https://remote.example/xorigin/2"]);
+
+    // Prevents cycles (A -> B -> A) via visited set.
+    await add(note("https://remote.example/loop/a", DAN, { replyTarget: new URL("https://remote.example/loop/b") }));
+    await add(note("https://remote.example/loop/b", ERIN, { replyTarget: new URL("https://remote.example/loop/a") }));
+    assert.deepEqual((await walkAncestors("https://remote.example/loop/a", opts())).map((o) => o.object_iri), ["https://remote.example/loop/a", "https://remote.example/loop/b"]);
+
+    // Respects deadline and requestLimit.
+    assert.deepEqual(await walkAncestors("https://remote.example/chain/18", opts({ deadline: Date.now() - 1 })), []);
+    for (let i = 1; i <= 16; i++) {
+      await add(note(`https://remote.example/req/${i}`, `https://remote.example/users/req${i}`, i > 1 ? { replyTarget: new URL(`https://remote.example/req/${i - 1}`) } : {}));
+    }
+    fetched.length = 0;
+    const limited = await walkAncestors("https://remote.example/req/16", opts({ maxItems: 1, maxDepth: 16 }));
+    assert.ok(limited.length < 16);
+    assert.ok(fetched.length <= requestLimit(1), `${fetched.length} requests`);
+    assert.ok(documents.size > 0);
+  } finally {
+    restore();
+  }
+});
+
+Deno.test("runOpinionTask emits role opinion for walkPosts and non-duplicate role ancestor for own notes", async () => {
+  const { fake, sidecar, add, restore } = setup();
+  try {
+    const ownNote = `${ORIGIN}/ap/objects/816412345678901240`;
+    // Parent chain of the own note: ancestor1 -> ancestor2. Also add a reply to the own note that overlaps with ancestor1 to verify deduplication.
+    await add(note("https://remote.example/anc/2", DAN));
+    await add(note("https://remote.example/anc/1", ERIN, { replyTarget: new URL("https://remote.example/anc/2") }));
+    await add(note("https://remote.example/rep/1", DAN, { replyTarget: new URL(ownNote), replies: new Collection({ id: new URL("https://remote.example/rep/1/replies"), items: [new URL("https://remote.example/anc/1")] }) }));
+    const ctx = await sidecar.createContext();
+    fake.overrides.set(`GET ${PREFIX}/opinion-tasks?limit=2`, {
+      status: 200,
+      response: {
+        tasks: [
+          { id: 9, object_iri: ownNote, own: true, start: ["https://remote.example/rep/1"], quotes: [], ancestor_start: "https://remote.example/anc/1", max_items: 100, max_depth: 16, lease_until: fake.now + 300 },
+          { id: 10, object_iri: ROOT, own: false, start: [], quotes: [], ancestor_start: "https://remote.example/anc/1", max_items: 100, max_depth: 16, lease_until: fake.now + 300 },
+        ],
+      },
+    });
+    await add(note(ROOT, DAN));
+    const sent: { taskId: number; objects: [string, string][]; gone: string[]; done: boolean }[] = [];
+    const api = InternalApi.prototype;
+    const original = api.opinionObjects;
+    api.opinionObjects = function (taskId: number, objects: OpinionObject[], gone: string[], done: boolean) {
+      sent.push({ taskId, objects: objects.map((o) => [o.object_iri, o.role]), gone, done });
+      return Promise.resolve({ decision: "accepted" as const, stored: objects.length });
+    };
+    try {
+      assert.equal(await processOpinionTasks({ api: new InternalApi({ key: KEY, transport: fake.transport, now: () => fake.now }), ctx, origin: ORIGIN, isBlocked: () => Promise.resolve(false), counters: sidecar.outboxCounters }), 2);
+    } finally {
+      api.opinionObjects = original;
+    }
+    // Task 9 (own: true): rep/1 and anc/1 are opinions (walked from rep/1); anc/2 is appended as ancestor without duplicating anc/1.
+    // Task 10 (own: false): ignores ancestor_start even if non-null.
+    assert.deepEqual(sent, [
+      { taskId: 9, objects: [["https://remote.example/rep/1", "opinion"], ["https://remote.example/anc/1", "opinion"], ["https://remote.example/anc/2", "ancestor"]], gone: [], done: true },
+      { taskId: 10, objects: [], gone: [], done: true },
+    ]);
   } finally {
     restore();
   }

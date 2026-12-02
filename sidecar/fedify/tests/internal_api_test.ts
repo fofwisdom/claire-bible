@@ -1,7 +1,7 @@
 // Internal API client against the shared contract fixtures (module interface between the sidecar and Claire).
 
 import assert from "node:assert/strict";
-import { type TimelineObject, ContractError, type InboxEvent, InternalApi, InternalApiError, type QuoteEvent, signRequest, type TimelineEvent } from "../src/internal_api.ts";
+import { type OpinionObject, type TimelineObject, ContractError, type InboxEvent, InternalApi, InternalApiError, type QuoteEvent, signRequest, type TimelineEvent } from "../src/internal_api.ts";
 import { fakeClaire, fixture, FIXTURE_DIR, fixtureNames, KEY, NOW } from "./fixtures.ts";
 
 function client(fake = fakeClaire(), now = NOW) {
@@ -190,12 +190,21 @@ Deno.test("the fills after a follow agree with the fixtures (contract 1.24)", as
   assert.deepEqual(fake.calls, ["GET /internal/federation/v1/fill-tasks?limit=2", "POST /internal/federation/v1/fill-objects"]);
 });
 
-Deno.test("the fetches of opinions agree with the fixtures (contract 1.23)", async () => {
+Deno.test("the fetches of opinions agree with the fixtures (contract 1.28)", async () => {
   const { api, fake } = client();
   assert.deepEqual(await api.opinionTasks(2), (fixture("opinion_tasks").response as { tasks: unknown }).tasks);
-  const body = fixture("opinion_objects").request.body as { task_id: number; objects: TimelineObject[]; gone: string[]; done: boolean };
+  const body = fixture("opinion_objects").request.body as { task_id: number; objects: OpinionObject[]; gone: string[]; done: boolean };
   assert.deepEqual(await api.opinionObjects(body.task_id, body.objects, body.gone, body.done), fixture("opinion_objects").response);
   assert.deepEqual(fake.calls, ["GET /internal/federation/v1/opinion-tasks?limit=2", "POST /internal/federation/v1/opinion-objects"]);
+
+  // The opinion task shape is sealed: missing or invalid ancestor_start fails validation.
+  const baseTask = (fixture("opinion_tasks").response as { tasks: Record<string, unknown>[] }).tasks[0];
+  fake.overrides.set("GET /internal/federation/v1/opinion-tasks?limit=2", { status: 200, response: { tasks: [{ ...baseTask, ancestor_start: 123 }] } });
+  await assert.rejects(api.opinionTasks(2), ContractError);
+  const withoutAncestorStart = { ...baseTask };
+  delete withoutAncestorStart.ancestor_start;
+  fake.overrides.set("GET /internal/federation/v1/opinion-tasks?limit=2", { status: 200, response: { tasks: [withoutAncestorStart] } });
+  await assert.rejects(api.opinionTasks(2), ContractError);
 });
 
 Deno.test("the source index agrees with the fixtures (contract 1.21)", async () => {

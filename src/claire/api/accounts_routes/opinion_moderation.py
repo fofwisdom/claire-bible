@@ -2,7 +2,7 @@
 
 ``POST /api/federation/opinions/hide`` with the JSON body ``{"object", "opinion", "hidden"}``:
 
-- ``object``: the address of an own published object (a document object or a rendition object).
+- ``object``: the address of an own published object (a document object, a rendition object, or a non-deleted note).
 - ``opinion``: the address of one opinion of that object.
 - ``hidden``: ``true`` hides the opinion from the page and from the ``replies`` collection; ``false`` shows it again.
 
@@ -19,7 +19,7 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 from starlette.routing import Route
 
-from ...store import federation as federation_store
+from ...federation import opinions as opinions_mod
 from ...store import federation_opinions as opinions_store
 from ..principal import request_principal
 from ..security import read_json_body
@@ -50,20 +50,18 @@ def routes(ctx: AccountsContext) -> list[Route]:
 
         def _execute() -> tuple[int, dict[str, Any]]:
             conn = open_db(ctx)
-            try:
-                owning = federation_store.owning_object(conn, int(number))
-            finally:
-                conn.close()
-            if owning is None or (owning[0].account_id != principal.account_id and principal.server_role != "admin"):
-                return 404, {"error": "opinion_not_found"}
             client = open_client_db(ctx)
             try:
+                post = opinions_mod.own_post(conn, client, int(number))
+                if post is None or (post[1] != principal.account_id and principal.server_role != "admin"):
+                    return 404, {"error": "opinion_not_found"}
                 if not opinions_store.hide(client, object_iri, opinion_iri, hidden_by=principal.account_id, hidden=hidden, now=time.time()):
                     return 404, {"error": "opinion_not_found"}
                 client.commit()
                 return 200, {"hidden": hidden}
             finally:
                 client.close()
+                conn.close()
 
         status, payload = await asyncio.to_thread(_execute)
         return JSONResponse(payload, status_code=status, headers=_NO_STORE)

@@ -6,8 +6,8 @@
 // - Claire decides which posts are opinions (a reply to the object or to an opinion, or a quote of the object) and applies the rules of a Create for each post.
 
 import type { Context } from "@fedify/fedify";
-import { objectBatches, TASK_SECONDS, walkPosts } from "./context.ts";
-import { type InternalApi, type OpinionTask, SERVER_ACTOR_ID } from "./internal_api.ts";
+import { objectBatches, TASK_SECONDS, walkAncestors, walkPosts } from "./context.ts";
+import { type InternalApi, type OpinionObject, type OpinionTask, SERVER_ACTOR_ID } from "./internal_api.ts";
 import { logError, logWarn } from "./log.ts";
 
 export const OPINION_TASK_BATCH = 2;
@@ -43,7 +43,19 @@ async function runOpinionTask(deps: OpinionTaskDeps, task: OpinionTask): Promise
   const deadline = Date.now() + TASK_SECONDS * 1000;
   const options = { documentLoader, contextLoader: deps.ctx.contextLoader, origin: deps.origin, isBlocked: deps.isBlocked, maxItems: task.max_items, maxDepth: task.max_depth, deadline };
   const result = task.own ? await walkPosts(task.start, options, true, task.quotes) : await walkPosts([task.object_iri], options, false);
-  const objects = result === "object_not_found" ? [] : result.objects;
+  const objects: OpinionObject[] = [];
+  const seen = new Set<string>();
+  for (const object of result === "object_not_found" ? [] : result.objects) {
+    seen.add(object.object_iri);
+    objects.push({ ...object, role: "opinion" });
+  }
+  if (task.own && task.ancestor_start !== null) {
+    for (const ancestor of await walkAncestors(task.ancestor_start, options)) {
+      if (seen.has(ancestor.object_iri)) continue;
+      seen.add(ancestor.object_iri);
+      objects.push({ ...ancestor, role: "ancestor" });
+    }
+  }
   const gone = result === "object_not_found" ? [] : result.gone;
   const batches = objectBatches(objects);
   if (batches.length === 0) batches.push([]);

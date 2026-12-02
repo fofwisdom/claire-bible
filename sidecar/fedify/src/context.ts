@@ -47,6 +47,26 @@ export interface WalkResult {
   gone: string[];
 }
 
+const MAX_ANCESTOR_DEPTH = 16;
+
+function parseUrl(raw: string): URL | null {
+  try {
+    return new URL(raw);
+  } catch {
+    return null;
+  }
+}
+
+async function resolveAuthor(authorId: URL, authors: Map<string, TimelineActor>, fetchActor: (id: URL) => Promise<ASObject | null>): Promise<TimelineActor> {
+  const cached = authors.get(authorId.href);
+  if (cached !== undefined) return cached;
+  const actor = await fetchActor(authorId);
+  // When the actor document is not available, the profile has the ID only.
+  const author = (isActor(actor) && actor.id?.href === authorId.href ? actorProfile(actor) : null) ?? { iri: authorId.href, name: null, handle: null };
+  authors.set(authorId.href, author);
+  return author;
+}
+
 // Walks from start posts with @fedify/backfill and gives the public posts that it found (DOCUMENT_RENDITIONS_AND_PUBLICATION_DESIGN.md Section 5.11 B4 and F).
 // Each start post is read from its origin; the walk reads the FEP-7888 `context` collection of each one and its reply tree, and merges the two (Section 5.11 F: Mastodon gives a `context` that is not a useful collection and a complete reply tree).
 // includeStarts: the start posts are in the result too (the opinions of an own object start from the replies that this server knows, and a second read refreshes them).
@@ -77,16 +97,9 @@ export async function walkPosts(startIris: string[], options: ThreadFetchOptions
     }
   };
 
-  const parse = (raw: string): URL | null => {
-    try {
-      return new URL(raw);
-    } catch {
-      return null;
-    }
-  };
   const seeds: ASObject[] = [];
   for (const raw of startIris) {
-    const start = parse(raw);
+    const start = parseUrl(raw);
     if (start === null) continue;
     const seed = await load(start);
     if (isPost(seed) && direct.has(start.href)) seeds.push(seed);
@@ -96,7 +109,7 @@ export async function walkPosts(startIris: string[], options: ThreadFetchOptions
   const found = new Map<string, URL>();
   if (includeStarts) for (const seed of seeds) if (seed.id !== null) found.set(seed.id.href, seed.id);
   for (const raw of readIris) {
-    const iri = parse(raw);
+    const iri = parseUrl(raw);
     if (iri === null || found.size >= options.maxItems) continue;
     if (isPost(await load(iri)) && direct.has(iri.href)) found.set(iri.href, iri);
   }
@@ -119,17 +132,52 @@ export async function walkPosts(startIris: string[], options: ThreadFetchOptions
     const authorId = post.attributionId;
     // The server of the object makes the statement about the author: an author on another origin is not accepted.
     if (authorId === null || authorId.origin !== id.origin) continue;
-    let author = authors.get(authorId.href);
-    if (author === undefined) {
-      const actor = direct.get(authorId.href) ?? await load(authorId);
-      // When the actor document is not available, the profile has the ID only.
-      author = (isActor(actor) && actor.id?.href === authorId.href ? actorProfile(actor) : null) ?? { iri: authorId.href, name: null, handle: null };
-      authors.set(authorId.href, author);
-    }
+    const author = await resolveAuthor(authorId, authors, (target) => Promise.resolve(direct.get(target.href) ?? null).then((cached) => cached ?? load(target)));
     const normal = await normalObject(post, author, { contextLoader: options.contextLoader });
     if (typeof normal !== "string") objects.push(normal);
   }
   return { objects, gone: gone.filter((iri) => startIris.includes(iri) || readIris.includes(iri)) };
+}
+
+// Walks the `inReplyTo` parent chain from `startIri`, up to `Math.min(16, options.maxDepth)` levels, for public posts only.
+export async function walkAncestors(startIri: string, options: ThreadFetchOptions): Promise<TimelineObject[]> {
+  const maxLevels = Math.min(MAX_ANCESTOR_DEPTH, options.maxDepth);
+  if (maxLevels <= 0) return [];
+  const maxRequests = requestLimit(options.maxItems);
+  let requests = 0;
+  const load = async (iri: URL): Promise<ASObject | null> => {
+    if (requests >= maxRequests || (options.deadline !== undefined && Date.now() > options.deadline)) return null;
+    if (iri.protocol !== "https:" && iri.protocol !== "http:") return null;
+    try {
+      if (await options.isBlocked(iri.hostname)) return null;
+      requests += 1;
+      const remote = await options.documentLoader(iri.href);
+      const object = await ASObject.fromJsonLd(remote.document, { documentLoader: options.documentLoader, contextLoader: options.contextLoader });
+      if (object.id === null || object.id.href !== iri.href || object.id.origin !== new URL(remote.documentUrl).origin) return null;
+      return object;
+    } catch {
+      return null;
+    }
+  };
+  const visited = new Set<string>();
+  const authors = new Map<string, TimelineActor>();
+  const ancestors: TimelineObject[] = [];
+  let current: string | null = startIri;
+  while (current !== null && ancestors.length < maxLevels) {
+    const iri = parseUrl(current);
+    if (iri === null || visited.has(iri.href)) break;
+    visited.add(iri.href);
+    const post = await load(iri);
+    if (!isPost(post) || post.id === null || !isPublic(post)) break;
+    const authorId = post.attributionId;
+    if (authorId === null || authorId.origin !== post.id.origin || await options.isBlocked(authorId.hostname)) break;
+    const author = await resolveAuthor(authorId, authors, load);
+    const normal = await normalObject(post, author, { contextLoader: options.contextLoader });
+    if (typeof normal === "string") break;
+    ancestors.push(normal);
+    current = normal.in_reply_to;
+  }
+  return ancestors;
 }
 
 // The thread of one remote post for the timeline of an account: the walk from that post, without the post itself.
@@ -139,9 +187,9 @@ export async function fetchThread(objectIri: string, options: ThreadFetchOptions
 }
 
 // The parts of a list of objects for `context-objects` requests: OBJECTS_BATCH objects and OBJECTS_BATCH_BYTES bytes at most in each part (one object can be larger than the byte limit; then it is alone).
-export function objectBatches(objects: TimelineObject[]): TimelineObject[][] {
-  const batches: TimelineObject[][] = [];
-  let current: TimelineObject[] = [];
+export function objectBatches<T extends TimelineObject>(objects: T[]): T[][] {
+  const batches: T[][] = [];
+  let current: T[] = [];
   let size = 0;
   for (const object of objects) {
     const bytes = new TextEncoder().encode(JSON.stringify(object)).byteLength;

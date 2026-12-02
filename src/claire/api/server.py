@@ -4403,6 +4403,9 @@ def create_app(
                 origin=runtime.public_origin,
                 limit=user_home_mod.TIMELINE_DEFAULT_LIMIT,
                 kind="note",
+                handle_host=runtime.expected_authority,
+                thread_prefix=request_namespace(request).prefix,
+                frame_url_fn_factory=_opinion_frame_url_fn,
             )
         finally:
             if client_conn is not None:
@@ -4534,6 +4537,15 @@ def create_app(
         except Exception:
             return None
 
+    def _open_optional_client() -> sqlite3.Connection | None:
+        cpath = client_db.client_db_path(s.db_file)
+        if not cpath.exists():
+            return None
+        try:
+            return client_db.connect_client_existing(cpath)
+        except Exception:
+            return None
+
     def _personal_kb_for_home(account_id: int) -> KnowledgeBaseInfo | None:
         try:
             return get_kb_manager(s).personal_kb_for(account_id)
@@ -4573,7 +4585,7 @@ def create_app(
                 client_conn.close()
             conn.close()
 
-    def _load_user_home_timeline(account_id: int, *, limit: int, max_id: int | None, kind: str | None) -> dict[str, Any] | None:
+    def _load_user_home_timeline(account_id: int, *, limit: int, max_id: int | None, kind: str | None, thread_prefix: str) -> dict[str, Any] | None:
         conn = dbm.connect_existing(s.db_file, readonly=True)
         client_conn = _open_optional_client_readonly()
         try:
@@ -4592,11 +4604,19 @@ def create_app(
                 limit=limit,
                 max_id=max_id,
                 kind=kind,
+                handle_host=runtime.expected_authority,
+                thread_prefix=thread_prefix,
+                frame_url_fn_factory=_opinion_frame_url_fn,
             )
         finally:
             if client_conn is not None:
                 client_conn.close()
             conn.close()
+
+    def _parse_home_post_id(raw: str) -> int | None:
+        if not (raw.isascii() and raw.isdigit() and raw[0] != "0" and len(raw) <= 19):
+            return None
+        return int(raw)
 
     async def home_profile_route(request: Request) -> Response:
         ns = request_namespace(request)
@@ -4625,10 +4645,121 @@ def create_app(
         kind = request.query_params.get("kind")
         if kind is not None and kind not in ("all", "note", "article"):
             return JSONResponse({"error": "invalid_kind"}, status_code=400, headers={"Cache-Control": "no-store"})
-        payload = await asyncio.to_thread(_load_user_home_timeline, ns.account_id, limit=limit, max_id=max_id, kind=kind)
+        payload = await asyncio.to_thread(_load_user_home_timeline, ns.account_id, limit=limit, max_id=max_id, kind=kind, thread_prefix=ns.prefix)
         if payload is None:
             return PlainTextResponse("Not Found", status_code=404)
         return JSONResponse(payload, headers={"Cache-Control": "no-store"})
+
+    async def home_thread_route(request: Request) -> Response:
+        ns = request_namespace(request)
+        if ns is None or ns.account_id is None or ns.pinned_kb_id is not None:
+            return PlainTextResponse("Not Found", status_code=404)
+        post_id = _parse_home_post_id(str(request.path_params.get("post_id", "")))
+        if post_id is None:
+            return PlainTextResponse("Not Found", status_code=404)
+        viewer = await resolve_optional_session_principal(runtime_cfg, request.scope)
+        account_id = ns.account_id
+        thread_prefix = ns.prefix
+
+        def _load() -> dict[str, Any] | None:
+            conn = dbm.connect_existing(s.db_file, readonly=True)
+            client_conn = _open_optional_client()
+            try:
+                try:
+                    account = accounts_store.AccountStore(conn).get(account_id)
+                except accounts_store.AccountNotFound:
+                    return None
+                if account.status != "active" or not account.username:
+                    return None
+                actor_ids = {int(row[0]) for row in conn.execute("SELECT id FROM accounts WHERE status='active' AND username IS NOT NULL")}
+                moderator = viewer is not None and viewer.scope == "owner" and (viewer.account_id == account.id or viewer.server_role == "admin")
+                object_iri = f"{runtime_cfg.public_origin}/ap/objects/{post_id}"
+                frame_url_fn = _opinion_frame_url_fn(object_iri)
+                frame_base = None if frame_url_fn is not None else f"{thread_prefix}/posts/{post_id}/thread"
+                thread = user_home_mod.build_user_home_thread(
+                    conn,
+                    client_conn,
+                    account=account,
+                    post_id=post_id,
+                    origin=runtime_cfg.public_origin,
+                    handle_host=runtime_cfg.expected_authority,
+                    actor_ids=actor_ids,
+                    moderator=moderator,
+                    frame_base=frame_base,
+                    frame_url_fn=frame_url_fn,
+                    thread_prefix=thread_prefix,
+                )
+                if thread is None:
+                    return None
+                if client_conn is not None and client_conn.in_transaction:
+                    client_conn.commit()
+                if client_conn is not None and viewer is not None and viewer.scope == "owner" and viewer.account_id is not None and viewer.account_id in actor_ids:
+                    from .accounts_routes import opinion_actions
+
+                    iris = [
+                        object_iri,
+                        *(r["iri"] for r in thread["replies"]),
+                        *(a["iri"] for a in thread["ancestors"] if a.get("state") == "available"),
+                    ]
+                    states = opinion_actions.item_states(client_conn, viewer.account_id, iris)
+                    thread["actions"] = {
+                        "item_url": opinion_actions.OPINION_ITEM_PATH,
+                        "notes_url": "/api/federation/notes",
+                        "post": viewer.account_id != account.id,
+                        "author_handle": None if viewer.account_id == account.id else note_handle(f"@{account.username}@{runtime_cfg.expected_authority}"),
+                        "liked": bool(states.get(object_iri, {}).get("favourited")),
+                        "states": {iri: value for iri, value in states.items() if iri != object_iri},
+                    }
+                return thread
+            finally:
+                if client_conn is not None:
+                    client_conn.close()
+                conn.close()
+
+        payload = await asyncio.to_thread(_load)
+        if payload is None:
+            return PlainTextResponse("Not Found", status_code=404)
+        return JSONResponse(payload, headers={"Cache-Control": "private, no-store", "Vary": "Cookie", "X-Robots-Tag": "noindex, nofollow", "Referrer-Policy": "strict-origin-when-cross-origin"})
+
+    async def home_thread_frame_route(request: Request) -> Response:
+        from . import usercontent
+
+        ns = request_namespace(request)
+        if ns is None or ns.account_id is None or ns.pinned_kb_id is not None:
+            return PlainTextResponse("Not Found", status_code=404)
+        post_id = _parse_home_post_id(str(request.path_params.get("post_id", "")))
+        key = str(request.path_params.get("key", ""))
+        if post_id is None or not re.fullmatch(r"[0-9a-f]{16}", key):
+            return PlainTextResponse("Not Found", status_code=404)
+        account_id = ns.account_id
+
+        def _load() -> Any:
+            conn = dbm.connect_existing(s.db_file, readonly=True)
+            client_conn = _open_optional_client_readonly()
+            try:
+                try:
+                    account = accounts_store.AccountStore(conn).get(account_id)
+                except accounts_store.AccountNotFound:
+                    return None
+                if account.status != "active" or not account.username:
+                    return None
+                return user_home_mod.load_user_home_thread_frame(
+                    conn,
+                    client_conn,
+                    account=account,
+                    post_id=post_id,
+                    key=key,
+                    origin=runtime_cfg.public_origin,
+                )
+            finally:
+                if client_conn is not None:
+                    client_conn.close()
+                conn.close()
+
+        opinion = await asyncio.to_thread(_load)
+        if opinion is None:
+            return PlainTextResponse("Not Found", status_code=404)
+        return usercontent.remote_item_response(content_html=opinion.content_html, attachments=opinion.attachments, language=opinion.language, frame_ancestors="'self'", extra_headers={"x-frame-options": "SAMEORIGIN", "x-robots-tag": "noindex, nofollow"})
 
     def _resolve_syndication_ui_context(request: Request) -> tuple[str, bool, KnowledgeBaseInfo | None]:
         try:
@@ -8087,6 +8218,8 @@ def create_app(
         Route("/whoami", whoami, methods=["GET"]),
         Route("/home-profile", home_profile_route, methods=["GET"]),
         Route("/home-timeline", home_timeline_route, methods=["GET"]),
+        Route("/posts/{post_id}/thread", home_thread_route, methods=["GET", "HEAD"]),
+        Route("/posts/{post_id}/thread/{key}", home_thread_frame_route, methods=["GET", "HEAD"]),
         Route("/stats", stats, methods=["GET"]),
         Route("/kb", kb_collection_route, methods=["GET", "HEAD"]),
         Route("/kb", kb_create_route, methods=["POST"]),

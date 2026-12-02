@@ -308,6 +308,8 @@ def test_route_policy_is_exact_method_path_matrix_with_explicit_head():
         "/about",
         "/home-profile",
         "/home-timeline",
+        "/posts/{post_id}/thread",
+        "/posts/{post_id}/thread/{key}",
         "/auth/oidc/{id}/start",
         "/auth/oidc/{id}/callback",
         "/auth/oidc/signup",

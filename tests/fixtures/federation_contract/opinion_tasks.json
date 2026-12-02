@@ -16,6 +16,7 @@
         "quotes": [
           "https://remote.example/users/dan/notes/5"
         ],
+        "ancestor_start": null,
         "max_items": 1000,
         "max_depth": 16,
         "lease_until": 1800000700.0

@@ -6,7 +6,7 @@
 //
 // Each response is checked against a sealed shape: an absent field, an extra field, or a wrong type is an error.
 
-export const CONTRACT_VERSION = "1.27";
+export const CONTRACT_VERSION = "1.28";
 export const INTERNAL_PREFIX = "/internal/federation/v1";
 export const TIMESTAMP_HEADER = "x-claire-timestamp";
 export const SIGNATURE_HEADER = "x-claire-signature";
@@ -349,15 +349,22 @@ export interface TimelineInterest {
 
 // One thread fetch task (contract 1.5, unit FP4-6): the sidecar reads the thread of object_iri with requests that the actor actor_public_id signs. max_items and max_depth are the limits of the task.
 // One fetch of the opinions of an object (contract 1.23, DOCUMENT_RENDITIONS_AND_PUBLICATION_DESIGN.md Section 5.11 B). own: an object of this server; then start has the replies and the quoting objects that Claire knows.
+// Contract 1.28 (USER_HOME_THREADS_DESIGN.md Section 3.3): ancestor_start is the parent IRI of an own note for ancestor fetch, or null.
 export interface OpinionTask {
   id: number;
   object_iri: string;
   own: boolean;
   start: string[];
   quotes: string[];
+  ancestor_start: string | null;
   max_items: number;
   max_depth: number;
   lease_until: number;
+}
+
+// One object that an opinion fetch gives to Claire (contract 1.28).
+export interface OpinionObject extends TimelineObject {
+  role: "opinion" | "ancestor";
 }
 
 // One fill of recent posts after a follow (contract 1.24, DOCUMENT_RENDITIONS_AND_PUBLICATION_DESIGN.md Section 5.13). actor_public_id: the account (its key signs the reads); actor_iri: the followed actor.
@@ -764,7 +771,7 @@ const timelineDecisionShape = sealed({
 });
 const timelineInterestShape = sealed({ followed: bool, context_fetch: oneOf("on", "off"), context_depth: int });
 const contextTasksShape = sealed({ tasks: list(sealed({ id: int, actor_public_id: str, object_iri: str, max_items: int, max_depth: int, created_at: num, lease_until: num })) });
-const opinionTasksShape = sealed({ tasks: list(sealed({ id: int, object_iri: str, own: bool, start: list(str), quotes: list(str), max_items: int, max_depth: int, lease_until: num })) });
+const opinionTasksShape = sealed({ tasks: list(sealed({ id: int, object_iri: str, own: bool, start: list(str), quotes: list(str), ancestor_start: nullable(str), max_items: int, max_depth: int, lease_until: num })) });
 const opinionObjectsShape = sealed({ decision: oneOf("accepted"), stored: int });
 const fillTasksShape = sealed({ tasks: list(sealed({ id: int, actor_public_id: str, actor_iri: str, max_items: int, lease_until: num })) });
 const fillObjectsShape = sealed({ decision: oneOf("accepted"), stored: int });
@@ -993,7 +1000,7 @@ export class InternalApi {
   }
 
   // Gives posts of one fetch of opinions to Claire, the start addresses that are gone, and done with the last call. null: Claire has no such fetch that waits.
-  async opinionObjects(taskId: number, objects: TimelineObject[], gone: string[], done: boolean): Promise<{ decision: "accepted"; stored: number } | null> {
+  async opinionObjects(taskId: number, objects: OpinionObject[], gone: string[], done: boolean): Promise<{ decision: "accepted"; stored: number } | null> {
     const value = await this.#call("POST", "/opinion-objects", { task_id: taskId, objects, gone, done });
     if (value === null) return null;
     opinionObjectsShape(value, "opinion_objects");

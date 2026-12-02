@@ -304,9 +304,9 @@ def test_e2e_user_home_proposal_b_mobile_tabs_note_compose_and_private_visitor(t
                 owner_page.goto(f"{base}/@alice_home/", wait_until="domcontentloaded")
                 owner_page.locator("#home-ap-profile .uh-bio").wait_for(state="visible", timeout=10000)
                 assert "Bio edited in E2E." in owner_page.locator("#home-ap-profile .uh-bio").inner_text()
-                assert owner_page.locator("#home-ap-timeline .uh-tl-title").is_visible()
+                owner_page.locator("#home-ap-timeline .uh-tl-title").wait_for(state="visible", timeout=10000)
                 assert owner_page.locator("#home-mobile-tabs").is_hidden()
-                assert owner_page.locator("#home-map").is_visible()
+                owner_page.locator("#home-map").wait_for(state="visible", timeout=10000)
                 assert owner_page.locator("#home-map-col-hubs").is_visible()
                 assert owner_page.locator("#home-map-col-bridges").is_visible()
 
