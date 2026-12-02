@@ -448,7 +448,8 @@
   function publishedBadgeHtml(theme, doc) {
     // Stage 3 shows only published documents: there the badge tells nothing.
     if (state.pubFilter === "published" || !isPublished(theme, doc)) return "";
-    return `<span class="tt-link-dot published" data-published-badge title="${esc(tr("synd.kb.publish.published_title"))}">${ic("megaphone")} ${esc(tr("synd.kb.publish.published_badge"))}</span>`;
+    // Icon only (owner, 2026-12-02). The title gives the tooltip, and role and aria-label give the name to assistive technology.
+    return `<span class="tt-link-dot published" data-published-badge role="img" title="${esc(tr("synd.kb.publish.published_title"))}" aria-label="${esc(tr("synd.kb.publish.published_badge"))}">${ic("megaphone")}</span>`;
   }
 
   function buildReaderHtml(doc) {

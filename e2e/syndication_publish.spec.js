@@ -64,7 +64,11 @@ test.describe('publication and cross-theme dispatch of /syndication', () => {
 
     // Each row of stage 2 is an ingested document: no row has the badge "ingested". Only the published document has the badge "published".
     await expect(page.locator('#headlines-container .tt-flat-row .tt-link-dot.linked')).toHaveCount(0);
-    await expect(page.locator(`#headlines-container [data-row-id="${key.second}"] [data-published-badge]`)).toHaveText('발행됨');
+    // The badge is an icon only: no text, and the name for assistive technology.
+    const badge = page.locator(`#headlines-container [data-row-id="${key.second}"] [data-published-badge]`);
+    await expect(badge).toHaveText('');
+    await expect(badge).toHaveAttribute('aria-label', '발행됨');
+    await expect(badge.locator('svg')).toHaveCount(1);
     await expect(page.locator('#headlines-container [data-published-badge]')).toHaveCount(1);
     // The quick dispatch button of a row has the icon of a theme folder, not the broadcast icon of feeds.
     // The markup of the icon as the browser writes it back (a parsed <path/> becomes <path></path>).
