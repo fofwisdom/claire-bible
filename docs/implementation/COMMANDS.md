@@ -1004,8 +1004,8 @@ The Telegram ingest reply has the same action as the inline button "Contribute t
   ```
   - **[code]** On the host, `_app_guard_reason` blocks `tbox-reconcile --apply` as a maintenance command that modifies persistent data. Thus, `--apply` requires `./cb-manuscript app --advanced tbox-reconcile --apply ...`. Dry-run runs without `--advanced`.
 * **동작 및 옵션 (`[코드]`)**:
-  - **Default dry-run (`--dry-run`)**: **[code]** Opens the existing database read-only (`connect_existing(..., readonly=True)`) and checks `require_current_schema(conn)` (fails if missing or pre-`v66`). Writes nothing.
-  - **`--apply`**: **[code]** Uses `needs_init` gating so already-`v66` multi-KB databases do not re-run `init_db` across unrelated KBs. The command backfills unmirrored relation propositions and adds missing 1-hop `RULE_SYMMETRY` and bounded `RULE_TRANSITIVE` edges. It also tags or clears `contradiction_group_id` with `RULE_CONTRADICTION`.
+  - **Default dry-run (`--dry-run`)**: **[code]** Opens the existing database read-only (`connect_existing(..., readonly=True)`) and checks `require_current_schema(conn)` (fails if missing or pre-`v67`). Writes nothing.
+  - **`--apply`**: **[code]** Uses `needs_init` gating so already-`v67` multi-KB databases do not re-run `init_db` across unrelated KBs. The command backfills unmirrored relation propositions and adds missing 1-hop `RULE_SYMMETRY` and bounded `RULE_TRANSITIVE` edges. It also tags or clears `contradiction_group_id` with `RULE_CONTRADICTION`.
   - **`--kb <kb>`**: **[code]** Accepts `"personal"`, an external 18-digit KB number, an internal ID, or an exact label. Omit `--kb` to scan all KBs independently.
   - **`--max-hops {2|3}`**: **[code]** Sets the transitivity hop limit (`2` default, `3` max).
   - **`--yes`, `-y` / `--json`**: **[code]** Skips interactive prompts. With `--json`, prints `AgentOutput` wrapping `src/claire/ontology/inference.py::ReconcileSummary` (`backfilled_propositions`, `symmetry_added`, `transitive_added`, `contradictions_found`, `propositions_tagged`, `conflicts_cleared`, and `per_kb` `src/claire/ontology/inference.py::KBReconcileReport` items).

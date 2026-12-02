@@ -25,7 +25,7 @@ function json(route, body, status) {
   return route.fulfill({ status: status || 200, contentType: 'application/json', body: JSON.stringify(body) });
 }
 
-async function mockFederation(page, published, publishRequests, publishStatus, retractRequests) {
+async function mockFederation(page, published, publishRequests, publishStatus, withdrawRequests) {
   await page.route('**/api/federation/status', route => json(route, STATUS));
   // A document of the published list gets the preview of a published object.
   await page.route('**/api/federation/publish-preview?**', route => {
@@ -33,11 +33,12 @@ async function mockFederation(page, published, publishRequests, publishStatus, r
     const item = published.items.find(x => x.document_id === id);
     return json(route, item ? Object.assign({}, PREVIEW, { published: true, object_id: item.id }) : PREVIEW);
   });
-  await page.route('**/api/federation/retract', route => {
+  // A withdraw (PUBLISH_VIEW_AND_PREVIEW_DESIGN.md PV7) is an edit: the object stays on the server, the task is an update, and the lists of published documents do not have the object.
+  await page.route('**/api/federation/withdraw', route => {
     const body = route.request().postDataJSON();
-    if (retractRequests) retractRequests.push(body);
+    if (withdrawRequests) withdrawRequests.push(body);
     published.items = published.items.filter(x => x.id !== body.object_id);
-    return json(route, { retracted: true, object_id: body.object_id, task: { id: 2, kind: 'delete' } }, 202);
+    return json(route, { withdrawn: true, object_id: body.object_id, task: { id: 2, kind: 'update' } }, 202);
   });
   await page.route('**/api/federation/timeline?**', route => json(route, { items: [], next_max_id: null, counts: { total: 0, unread: 0, starred: 0, mentions: 0, unread_mentions: 0, ingested: 0, published: published.items.length } }));
   await page.route('**/api/federation/objects?**', route => json(route, { total: published.items.length, items: published.items, next_max_id: null }));
@@ -56,9 +57,9 @@ test.describe('publication and cross-theme dispatch of /syndication', () => {
     const errors = watchErrors(page);
     const published = { items: [] };
     const publishRequests = [];
-    const retractRequests = [];
+    const withdrawRequests = [];
     await page.setViewportSize({ width: 1500, height: 900 });
-    await mockFederation(page, published, publishRequests, null, retractRequests);
+    await mockFederation(page, published, publishRequests, null, withdrawRequests);
     await authenticateOwner(page, 'syndpub001');
 
     await page.goto('/syndication?stage=ingest', { waitUntil: 'domcontentloaded' });
@@ -151,26 +152,32 @@ test.describe('publication and cross-theme dispatch of /syndication', () => {
     await expect(page.locator('#headlines-container [data-published-badge]')).toHaveCount(0);
     await expect(page.locator('#pub-filter, [data-pub-filter]')).toHaveCount(0);
     await expect(page.locator('#stage-publish-counts')).toHaveText('발행됨 1');
-    // A published document has no manual update. Its control is the retract: the view shows the post as it is now, the automatic update, and what a retract does.
-    const retractOpen = reader.locator(`[data-reader-for="${key.second}"] [data-open-publish]`);
-    await expect(retractOpen).toHaveText(/^\s*발행 취소\s*$/);
+    // A published document has no manual update. Its control is the withdraw: the view shows the post as it is now, the automatic update, and what a withdraw does (an edit to a masked post, not a deletion).
+    const withdrawOpen = reader.locator(`[data-reader-for="${key.second}"] [data-open-publish]`);
+    await expect(withdrawOpen).toHaveText(/^\s*발행 취소\s*$/);
     await page.locator(`#headlines-container [data-row-id="${key.second}"]`).click({ button: 'right' });
     await expect(menu.locator('[data-art-cmd="publish"]')).toHaveText('발행 취소…');
     await page.keyboard.press('Escape');
-    await retractOpen.click();
-    const retractView = page.locator(`#headlines-container [data-publish-view="${key.second}"][data-publish-mode="retract"]`);
-    await expect(retractView).toBeVisible();
-    await expect(retractView.locator('#synd-pv-title')).toHaveText(/^\s*발행 취소\s*$/);
-    await expect(retractView.locator('#btn-confirm-publish')).toHaveCount(0);
-    await expect(retractView).toContainText('자동으로 갱신');
-    await expect(retractView).toContainText('문서와 공개 주소는 그대로 남습니다');
-    await expect(retractView.locator('#btn-cancel-publish')).toHaveText('닫기');
-    await retractView.locator('#btn-confirm-retract').click();
-    await expect(retractView).toBeHidden();
-    expect(retractRequests).toEqual([{ object_id: '950' }]);
+    await withdrawOpen.click();
+    const withdrawView = page.locator(`#headlines-container [data-publish-view="${key.second}"][data-publish-mode="withdraw"]`);
+    await expect(withdrawView).toBeVisible();
+    await expect(withdrawView.locator('#synd-pv-title')).toHaveText(/^\s*발행 취소\s*$/);
+    await expect(withdrawView.locator('#btn-confirm-publish')).toHaveCount(0);
+    await expect(withdrawView).toContainText('자동으로 갱신');
+    await expect(withdrawView).toContainText('발행 취소: 받은 서버의 글이 「발행을 취소했습니다」와 가림 표시로 바뀝니다. 삭제가 아니므로 글에 달린 의견·좋아요·부스트는 그대로 남습니다.');
+    await expect(withdrawView).toContainText('문서와 공개 주소는 그대로 남습니다. 다시 발행하면 같은 글이 원래 내용으로 돌아옵니다.');
+    await expect(withdrawView.locator('#btn-cancel-publish')).toHaveText('닫기');
+    await withdrawView.locator('#btn-confirm-withdraw').click();
+    await expect(withdrawView).toBeHidden();
+    expect(withdrawRequests).toEqual([{ object_id: '950' }]);
     // Stage 3 has no published document now.
     await expect(page.locator('#headlines-container [data-publish-empty]')).toBeVisible();
     await expect(page.locator('#stage-publish-counts')).not.toContainText('발행됨 1');
+    // In stage 2 the withdrawn document shows as not published: its control is "발행" again, and a new publish goes to the publish route for the same document.
+    await page.locator('[data-stage-btn="ingest"]').click();
+    await page.locator(`#headlines-container [data-row-id="${key.second}"] [data-click-row]`).click();
+    await expect(reader.locator(`[data-reader-for="${key.second}"] [data-open-publish]`)).toHaveText(/^\s*발행\s*$/);
+    await expect(page.locator(`#headlines-container [data-row-id="${key.second}"] [data-published-badge]`)).toHaveCount(0);
 
     expect(errors).toEqual([]);
   });

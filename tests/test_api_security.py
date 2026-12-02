@@ -376,7 +376,7 @@ def test_route_policy_is_exact_method_path_matrix_with_explicit_head():
         "/api/syndication/dispatch",
         "/syndication/dispatch",
         "/api/federation/publish",
-        "/api/federation/retract",
+        "/api/federation/withdraw",
         "/api/client-extraction/stage",
         "/api/client-extraction/sources/{document_id}/claim",
         "/api/client-extraction/sources/{document_id}/renew",

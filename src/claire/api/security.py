@@ -776,12 +776,12 @@ ROUTE_POLICY: Mapping[RouteKey, RouteRule] = {
     ("GET", "/api/federation/followers"): _any("owner", "none"),
     ("HEAD", "/api/federation/followers"): _any("owner", "none"),
     ("DELETE", "/api/federation/followers"): _any("owner", "none"),
-    # Unit FP3-1: a publish or a retract causes an outbound activity. A ``readonly`` credential cannot call these routes (design Section 8.3 item 4).
+    # Unit FP3-1: a publish or a withdraw causes an outbound activity. A ``readonly`` credential cannot call these routes (design Section 8.3 item 4).
     ("POST", "/api/federation/publish"): _any("write", "write"),
     # PUBLISH_VIEW_AND_PREVIEW_DESIGN.md PV1: the preview of a publish is for the same callers and sends nothing.
     ("GET", "/api/federation/publish-preview"): _any("write", "none"),
     ("HEAD", "/api/federation/publish-preview"): _any("write", "none"),
-    ("POST", "/api/federation/retract"): _any("write", "write"),
+    ("POST", "/api/federation/withdraw"): _any("write", "write"),
     # Account feeds (FEDERATION_REMOTE_READING_DESIGN.md Section 1.3 rule 7, units FP4-F1 and FP4-F2): the owner of the account, in both modes (RD15).
     ("GET", "/api/feeds"): _any("owner", "none"),
     ("HEAD", "/api/feeds"): _any("owner", "none"),
@@ -1097,7 +1097,7 @@ ROUTE_POLICY: Mapping[RouteKey, RouteRule] = {
     ("GET", "/api/v1/federation/status"): _system("owner", "none"),
     ("HEAD", "/api/v1/federation/status"): _system("owner", "none"),
     ("POST", "/api/v1/federation/publish"): _system("write", "write"),
-    ("POST", "/api/v1/federation/retract"): _system("write", "write"),
+    ("POST", "/api/v1/federation/withdraw"): _system("write", "write"),
     ("GET", "/api/v1/feeds"): _system("owner", "none"),
     ("HEAD", "/api/v1/feeds"): _system("owner", "none"),
     ("POST", "/api/v1/feeds"): _system("owner", "none"),

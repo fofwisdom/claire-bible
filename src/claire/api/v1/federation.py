@@ -43,8 +43,8 @@ from .schemas import (
     FederationObjectSummary,
     FederationPublishRequest,
     FederationPublishResponse,
-    FederationRetractRequest,
-    FederationRetractResponse,
+    FederationWithdrawRequest,
+    FederationWithdrawResponse,
     FederationStatusResponse,
     FederationTaskSummary,
     FeedDetailResponse,
@@ -263,18 +263,18 @@ def build_federation_handlers(ctx: V1Context) -> dict[str, Any]:
         return JSONResponse(payload.model_dump(exclude_none=True), status_code=202)
 
     @v1_endpoint
-    async def federation_retract(request: Request) -> JSONResponse:
+    async def federation_withdraw(request: Request) -> JSONResponse:
         principal = enforce_v1_auth_policy(request)
         if principal.account_id is None or principal.scope not in ("owner", "write"):
             raise not_found_error("Not found")
         account_id = principal.account_id
-        body = await read_v1_json(request, FederationRetractRequest)
+        body = await read_v1_json(request, FederationWithdrawRequest)
         try:
             object_id = ids.parse_public_id(body.object_id)
         except ValueError as exc:
             raise V1Error(400, "invalid_request", "Invalid object_id") from exc
 
-        def _execute() -> FederationRetractResponse:
+        def _execute() -> FederationWithdrawResponse:
             conn = dbm.connect_existing(ctx.settings.db_file)
             try:
                 obj = federation_store.get_object(conn, object_id)
@@ -286,10 +286,13 @@ def build_federation_handlers(ctx: V1Context) -> dict[str, Any]:
                 ).fetchone()
                 if kb_row is None or kb_row["account_id"] != account_id or not kb_row["is_personal"]:
                     raise not_found_error("Object not found")
-                task = federation_store.retract_object(conn, obj, now=time.time())
+                # The object stays (PUBLISH_VIEW_AND_PREVIEW_DESIGN.md PV7). An object that is withdrawn gives the same answer as no object.
+                task = federation_store.withdraw_object(conn, obj, now=time.time())
                 conn.commit()
-                return FederationRetractResponse(
-                    retracted=True,
+                if task is None:
+                    raise not_found_error("Object not found")
+                return FederationWithdrawResponse(
+                    withdrawn=True,
                     object_id=str(obj.public_id),
                     task=FederationTaskSummary(id=int(task.id), kind=str(task.kind)),
                 )
@@ -590,7 +593,7 @@ def build_federation_handlers(ctx: V1Context) -> dict[str, Any]:
     return {
         "federation_status": federation_status,
         "federation_publish": federation_publish,
-        "federation_retract": federation_retract,
+        "federation_withdraw": federation_withdraw,
         "list_feeds": list_feeds,
         "create_feed": create_feed,
         "delete_feed": delete_feed,

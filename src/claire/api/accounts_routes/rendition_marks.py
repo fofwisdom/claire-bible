@@ -37,10 +37,10 @@ _NO_STORE = {"Cache-Control": "no-store"}
 _REFUSAL_STATUS = {"own_rendition": 409, "rate_limited": 429, "blocked_domain": 400}
 
 
-def local_rendition_object(conn: Any, *, kb_id: int, document_id: str, template: str) -> tuple[int, int] | None:
-    """The object of a rendition of a document of this server that is public now: (its number, the account of its author), or ``None``. The document object is the 대표 정리본."""
+def local_rendition_object(conn: Any, *, kb_id: int, document_id: str, template: str, include_withdrawn: bool) -> tuple[int, int] | None:
+    """The object of a rendition of a document of this server that is public now: (its number, the account of its author), or ``None``. The document object is the 대표 정리본. ``include_withdrawn`` selects the question (PUBLISH_VIEW_AND_PREVIEW_DESIGN.md PV7): true for "the object exists" (its ID and its opinions), false for "the rendition is published" (its +1 and its place in a list of renditions)."""
     obj = federation_store.get_object_for_document(conn, kb_id=kb_id, document_id=document_id)
-    if obj is None:
+    if obj is None or (obj.withdrawn_at is not None and not include_withdrawn):
         return None
     public = conn.execute(
         "SELECT 1 FROM documents d JOIN knowledge_bases k ON k.id = d.kb_id JOIN accounts a ON a.id = ? WHERE d.id=? AND d.kb_id=? AND COALESCE(d.hidden, 0)=0 AND k.is_public=1 AND a.status='active' AND a.username IS NOT NULL",
@@ -94,7 +94,8 @@ def routes(ctx: AccountsContext) -> list[Route]:
                 now = time.time()
                 try:
                     if rendition in RENDITION_TEMPLATE_IDS:
-                        target = local_rendition_object(conn, kb_id=kb_id, document_id=document_id, template=rendition)
+                        # A new +1 needs a published rendition; the account can take its +1 back from a withdrawn one too.
+                        target = local_rendition_object(conn, kb_id=kb_id, document_id=document_id, template=rendition, include_withdrawn=not on)
                         if target is None:
                             return 404, {"error": "rendition_not_found"}
                         public_id, author_account_id = target

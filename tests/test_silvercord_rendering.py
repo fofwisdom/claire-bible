@@ -903,6 +903,63 @@ def test_the_opinions_route_gives_the_tree_the_counts_and_the_refresh_state(tmp_
     assert local == [(reply["object_iri"], [[{"text": "Bob answers Carol"}]]), (object_iri, [[{"text": "Bob on the paper"}]])]
 
 
+def test_a_withdrawn_document_keeps_its_page_its_object_address_and_its_opinions(tmp_path: Path) -> None:
+    """PUBLISH_VIEW_AND_PREVIEW_DESIGN.md PV7: after a withdraw (발행 취소) the permalink page and its 의견 tab work as before, a new reply is accepted, and the +1 of a rendition waits for the next publish."""
+    import time as _time
+
+    from claire.store import document_renditions as renditions_store
+    from claire.store import federation as federation_store
+    from claire.store import federation_opinions as opinions_store
+
+    s, env = _setup_network_env(tmp_path)
+    conn = dbm.connect_existing(env["db_file"])
+    try:
+        conn.execute("UPDATE documents SET detail='= 기본\n\n본문.' WHERE id='doc1'")
+        renditions_store.record_primary(conn, "doc1", 10, lineage={}, now=1.0)
+        obj, _task, _made = federation_store.publish_document(conn, account_id=env["alice_id"], kb_id=10, document_id="doc1", published_by_account_id=env["alice_id"], salt=accounts_store.AccountStore(conn).id_salt(), now=_time.time() - 3600)
+        token = permalinks.ensure_document(conn, "doc1", 10)
+        bob_session = accounts_store.create_account_session(conn, account_id=env["bob_id"], scope="owner")
+        conn.commit()
+    finally:
+        conn.close()
+    origin = s.public_url.rstrip("/")
+    object_iri = f"{origin}/ap/objects/{obj.public_id}"
+    client = client_db.connect_client_db(client_db.client_db_path(env["db_file"]))
+    try:
+        reply = {"object_iri": "https://remote.example/users/carol/notes/9", "url": "https://remote.example/@carol/9", "type": "Note", "author": {"iri": "https://remote.example/users/carol", "name": "Carol", "handle": "@carol@remote.example"}, "name": None, "summary": None, "sensitive": False, "content_html": "<p>Good read</p>", "language": "en", "attachments": [], "context": None, "in_reply_to": object_iri, "quote": None, "published_at": 1800000000.0, "updated_at": None}
+        assert opinions_store.store_objects(client, object_iri, [reply], quoting=set(), delivered=set(), now=1800000001.0) == 1
+        client.commit()
+    finally:
+        client.close()
+    test_client = TestClient(create_app(s), base_url=s.public_url, follow_redirects=False)
+    anon, bob = _make_caller(test_client, origin), _make_caller(test_client, origin, bob_session)
+    assert _extract_docdata(anon("GET", f"/silvercord/{token}").text)["silvercord"]["renditions"][0]["plus"] is not None
+
+    conn = dbm.connect_existing(env["db_file"])
+    try:
+        assert need(federation_store.withdraw_object(conn, need(federation_store.get_object(conn, obj.public_id)), now=_time.time())).kind == "update"
+        conn.commit()
+    finally:
+        conn.close()
+
+    # The page of the document and the address of its object stay.
+    page = anon("GET", f"/silvercord/{token}")
+    assert page.status_code == 200
+    assert f'<link rel="alternate" type="application/activity+json" href="{origin}/ap/objects/{obj.public_id}"/>' in page.text
+    redirect = test_client.get(f"/silvercord/{token}", headers={"Accept": "application/activity+json"})
+    assert (redirect.status_code, redirect.headers["location"]) == (303, f"/ap/objects/{obj.public_id}")
+    # The opinions stay visible and usable: the tab lists them, and an account of this server can answer the post.
+    view = bob("GET", f"/silvercord/{token}/opinions").json()
+    assert (view["published"], view["object"], [o["iri"] for o in view["opinions"]], view["counts"]["replies"]) == (True, object_iri, [reply["object_iri"]], 1)
+    assert anon("GET", view["opinions"][0]["frame_url"]).status_code == 200
+    answered = bob("POST", view["actions"]["notes_url"], json={"content": "Bob on the withdrawn paper", "in_reply_to_object": object_iri})
+    assert answered.status_code == 201, answered.text
+    assert [o["text"] for o in anon("GET", f"/silvercord/{token}/opinions").json()["opinions"] if o["local"]] == [[[{"text": "Bob on the withdrawn paper"}]]]
+    # The +1 is a mark of a published rendition: the page has no control for it now, and the route refuses a new mark.
+    assert _extract_docdata(page.text)["silvercord"]["renditions"][0]["plus"] is None
+    assert bob("POST", "/api/renditions/plus-one", json={"token": token, "rendition": "standard", "on": True}).status_code == 404
+
+
 def _public_of(env: dict, name: str) -> int:
     conn = dbm.connect_existing(env["db_file"])
     try:

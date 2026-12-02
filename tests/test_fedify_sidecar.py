@@ -472,10 +472,11 @@ def test_e2e_published_document_arrives_at_a_test_inbox(tmp_path):
         store = accounts_store.AccountStore(conn)
         store.complete_setup(1, username="admin_kim", display_name="Admin Kim")
         store.set_setting("mode", "network", updated_by=1)
-        conn.execute("INSERT INTO accounts (public_id, username, role, status, display_name, profile_public, created_at, activated_at, updated_at) VALUES (?, 'alice', 'member', 'active', 'Alice Kim', 1, 0, 1800000100.5, 0)", (ALICE_PUBLIC_ID,))
+        # The account reads Korean: the title of its withdrawn publication is the Korean catalog text.
+        conn.execute("INSERT INTO accounts (public_id, username, role, status, display_name, profile_public, created_at, activated_at, updated_at, preferred_languages) VALUES (?, 'alice', 'member', 'active', 'Alice Kim', 1, 0, 1800000100.5, 0, 'ko')", (ALICE_PUBLIC_ID,))
         alice = store.find_by_username("alice").id
         conn.execute("INSERT INTO knowledge_bases (id, seq, label, is_personal, is_public, created_at, updated_at, account_id, number) VALUES (31, 31, 'alice public', 1, 1, 1, 1, ?, ?)", (alice, theme_number))
-        for doc_id, title in (("doc-1", "First Post"), ("doc-2", "Second Post")):
+        for doc_id, title in (("doc-1", "First Post"), ("doc-2", "Second Post"), ("doc-3", "Third Post")):
             # The body has Markdown marks and a script; RD21 keeps both out of the object.
             conn.execute("INSERT INTO documents (id, kb_id, title, detail, detail_format, detail_html, hidden, fetched_at) VALUES (?, 31, ?, ?, 'md', ?, 0, 1)", (doc_id, title, "Hello **world**\n\n<script>alert(1)</script>", "<p>Hello <strong>world</strong></p><script>alert(1)</script>"))
         # The first document has a rendition "concise": its publication makes the rendition object (DOCUMENT_RENDITIONS_AND_PUBLICATION_DESIGN.md phase E4b).
@@ -509,9 +510,23 @@ def test_e2e_published_document_arrives_at_a_test_inbox(tmp_path):
         second = public("/api/federation/publish", {"kb": str(theme_number), "document_id": "doc-2"})
         assert (first.status_code, second.status_code) == (202, 202), first.text + second.text
         object_id, gone_id = first.json()["object"]["id"], second.json()["object"]["id"]
-        assert public("/api/federation/retract", {"object_id": gone_id}).status_code == 202
+        # A retract is the removal of a privacy trigger (FEDERATION.md Section 8.5); no public route does it for one object, so the test calls the store function of the triggers.
+        conn = dbm.connect_existing(data_dir / "claire.db")
+        try:
+            gone_object = federation_store.get_object(conn, int(gone_id))
+            assert gone_object is not None
+            federation_store.retract_object(conn, gone_object, now=time.time())
+            conn.commit()
+        finally:
+            conn.close()
+        # The owner publishes the third document and withdraws it (발행 취소, PUBLISH_VIEW_AND_PREVIEW_DESIGN.md PV7): the object stays, and the followers get an Update.
+        third = public("/api/federation/publish", {"kb": str(theme_number), "document_id": "doc-3"})
+        assert third.status_code == 202, third.text
+        withdrawn_id = third.json()["object"]["id"]
+        withdrawn = public("/api/federation/withdraw", {"object_id": withdrawn_id})
+        assert (withdrawn.status_code, withdrawn.json()["task"]["kind"]) == (202, "update"), withdrawn.text
 
-        deno_env = {**_clean_env(), "CLAIRE_FEDIFY_SOCKET": str(sock_path), "CLAIRE_FEDIFY_SERVICE_KEY_FILE": str(service_key_path(data_dir)), "E2E_ACTOR": str(ALICE_PUBLIC_ID), "E2E_OBJECT": object_id, "E2E_GONE": gone_id}
+        deno_env = {**_clean_env(), "CLAIRE_FEDIFY_SOCKET": str(sock_path), "CLAIRE_FEDIFY_SERVICE_KEY_FILE": str(service_key_path(data_dir)), "E2E_ACTOR": str(ALICE_PUBLIC_ID), "E2E_OBJECT": object_id, "E2E_GONE": gone_id, "E2E_WITHDRAWN": withdrawn_id}
         command = [DENO, "test", "--frozen", f"--allow-net=claire.internal:80,unix:{sock_path}", "--allow-env", f"--allow-read={SIDECAR_DIR},{data_dir}", f"--allow-write={sock_path}", "e2e/publish_e2e.ts"]
         run = subprocess.run(command, cwd=SIDECAR_DIR, env=deno_env, capture_output=True, text=True, timeout=300)
         assert run.returncode == 0, run.stdout[-4000:] + run.stderr[-4000:]
@@ -522,9 +537,9 @@ def test_e2e_published_document_arrives_at_a_test_inbox(tmp_path):
             rows = [tuple(r) for r in conn.execute("SELECT kind, object_public_id, status, error_code FROM federation_outbox ORDER BY id")]
         finally:
             conn.close()
-        assert rows == [("create", int(object_id), "handed_off", None), ("create", int(gone_id), "rejected", "object_gone"), ("delete", int(gone_id), "handed_off", None)]
+        assert rows == [("create", int(object_id), "handed_off", None), ("create", int(gone_id), "rejected", "object_gone"), ("delete", int(gone_id), "handed_off", None), ("create", int(withdrawn_id), "handed_off", None), ("update", int(withdrawn_id), "handed_off", None)]
 
-        # Unit FP3-4: the owner makes the theme private and changes the display name. The sidecar sends Delete for the object and Update(Person).
+        # Unit FP3-4: the owner makes the theme private and changes the display name. The sidecar sends Delete for the published object and for the withdrawn object (a privacy trigger removes each object), and Update(Person).
         cookie = {"Cookie": f"claire_session={session}", "Origin": origin}
         private = httpx.patch(f"{origin}/@alice/", json={"is_public": False}, headers=cookie, timeout=10)
         assert private.status_code == 200, private.text
@@ -535,11 +550,11 @@ def test_e2e_published_document_arrives_at_a_test_inbox(tmp_path):
         assert run.returncode == 0, run.stdout[-4000:] + run.stderr[-4000:]
         conn = dbm.connect_existing(data_dir / "claire.db", readonly=True)
         try:
-            rows = [tuple(r) for r in conn.execute("SELECT kind, object_public_id, status FROM federation_outbox ORDER BY id")][3:]
+            rows = [tuple(r) for r in conn.execute("SELECT kind, object_public_id, status FROM federation_outbox ORDER BY id")][5:]
             assert conn.execute("SELECT is_public FROM knowledge_bases WHERE id=31").fetchone()[0] == 0
         finally:
             conn.close()
-        assert rows == [("delete", int(object_id), "handed_off"), ("update_actor", None, "handed_off")]
+        assert rows == [("delete", int(object_id), "handed_off"), ("delete", int(withdrawn_id), "handed_off"), ("update_actor", None, "handed_off")]
     except BaseException:
         print("claire output:", _stop(claire)[-3000:])
         raise

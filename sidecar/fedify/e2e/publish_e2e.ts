@@ -1,9 +1,9 @@
 // End-to-end publish (phase FP3 completion criterion of unit FP3-3): a document that was published on a real Claire process arrives at a test inbox with a valid signature.
 //
-// The Python test tests/test_fedify_sidecar.py starts Claire, publishes two documents through the public API, retracts one of them, and runs this file. It is not in tests/, because it needs a Claire process.
+// The Python test tests/test_fedify_sidecar.py starts Claire, publishes three documents through the public API, retracts the second one (the removal of a privacy trigger), withdraws the third one (the 발행 취소 of the owner, PUBLISH_VIEW_AND_PREVIEW_DESIGN.md PV7), and runs this file. It is not in tests/, because it needs a Claire process.
 // The remote server is in this process: it is a capture of deliveries, with the name remote.example (design Section 13, FS1 forbids a loopback address).
 //
-// Environment: CLAIRE_FEDIFY_SOCKET, CLAIRE_FEDIFY_SERVICE_KEY_FILE, E2E_ACTOR (public ID of the actor), E2E_OBJECT (public ID of the published object), E2E_GONE (public ID of the retracted object).
+// Environment: CLAIRE_FEDIFY_SOCKET, CLAIRE_FEDIFY_SERVICE_KEY_FILE, E2E_ACTOR (public ID of the actor), E2E_OBJECT (public ID of the published object), E2E_GONE (public ID of the retracted object), E2E_WITHDRAWN (public ID of the withdrawn object).
 
 import assert from "node:assert/strict";
 import { getDocumentLoader, MemoryKvStore, verifyRequest } from "@fedify/fedify";
@@ -17,6 +17,7 @@ Deno.test("a published document of a real Claire arrives at a test inbox with a 
   const actorId = Deno.env.get("E2E_ACTOR")!;
   const objectId = Deno.env.get("E2E_OBJECT")!;
   const goneId = Deno.env.get("E2E_GONE")!;
+  const withdrawnId = Deno.env.get("E2E_WITHDRAWN")!;
   const key = Deno.readFileSync(Deno.env.get("CLAIRE_FEDIFY_SERVICE_KEY_FILE")!);
   const realFetch = globalThis.fetch;
   const client = Deno.createHttpClient({ proxy: { transport: "unix", path: socketPath } });
@@ -27,6 +28,10 @@ Deno.test("a published document of a real Claire arrives at a test inbox with a 
   const actorUrl = `${origin}/ap/actors/${actorId}`;
   const objectUrl = `${origin}/ap/objects/${objectId}`;
   const goneUrl = `${origin}/ap/objects/${goneId}`;
+  const withdrawnUrl = `${origin}/ap/objects/${withdrawnId}`;
+  // The text of a withdrawn object: federation.withdrawn.name in the locale of the account (Korean here) and WITHDRAWN_MASK_HTML of Claire.
+  const withdrawnName = "발행을 취소했습니다";
+  const mask = "<p>▒▒▒▒▒▒▒▒▒▒▒▒ ▒▒▒▒▒▒▒ ▒▒▒▒▒▒▒▒▒▒<br>▒▒▒▒▒ ▒▒▒▒▒▒▒▒ ▒▒▒▒▒▒</p>";
 
   // The test inbox.
   const deliveries: { url: string; request: Request; body: Record<string, unknown> }[] = [];
@@ -39,13 +44,13 @@ Deno.test("a published document of a real Claire arrives at a test inbox with a 
   const get = (url: string) => sidecar.handle(new Request(url, { headers: { accept: AS2 } }));
 
   try {
-    // Three tasks: Create of the first document, Create of the second document (retracted, thus rejected), and Delete of the second document.
-    assert.equal(await sidecar.processOutboxTasks(), 3);
-    assert.deepEqual(sidecar.outboxCounters, { handed_off: 2, rejected: 1, failed: 0 });
+    // Five tasks: Create of the first document, Create of the second document (retracted, thus rejected), Delete of the second document, and Create and Update of the third document (withdrawn).
+    assert.equal(await sidecar.processOutboxTasks(), 5);
+    assert.deepEqual(sidecar.outboxCounters, { handed_off: 4, rejected: 1, failed: 0 });
 
-    // The follower on the blocked domain gets nothing. The other follower gets the two activities at its shared inbox.
-    assert.deepEqual(deliveries.map((d) => `${d.body.type} ${d.url}`), ["Create https://remote.example/inbox", "Delete https://remote.example/inbox"]);
-    const [create, del] = deliveries;
+    // The follower on the blocked domain gets nothing. The other follower gets the four activities at its shared inbox.
+    assert.deepEqual(deliveries.map((d) => `${d.body.type} ${d.url}`), ["Create https://remote.example/inbox", "Delete https://remote.example/inbox", "Create https://remote.example/inbox", "Update https://remote.example/inbox"]);
+    const [create, del, , withdraw] = deliveries;
     assert.equal(create.body.id, `${objectUrl}#create`);
     assert.equal(create.body.actor, actorUrl);
     assert.equal(create.body.to, "https://www.w3.org/ns/activitystreams#Public");
@@ -58,6 +63,13 @@ Deno.test("a published document of a real Claire arrives at a test inbox with a 
     assert.ok(article.content.startsWith("<p>First Post</p>") && article.content.includes(`href="${article.url}"`) && !article.content.includes("world") && !article.content.includes("<script"), article.content);
     assert.deepEqual(del.body.object, { id: goneUrl, type: "Tombstone" });
     assert.equal(del.body.id, `${goneUrl}#delete`);
+    // A withdraw is an edit (PV7): an Update of the same Article with the title of a withdrawn publication, the mask in place of its text, and the same permalink. No Delete goes out for it.
+    const masked = withdraw.body.object as Record<string, string>;
+    assert.ok(String(withdraw.body.id).startsWith(`${withdrawnUrl}#updates/`), String(withdraw.body.id));
+    assert.deepEqual([masked.id, masked.type, masked.attributedTo, masked.name, masked.summary], [withdrawnUrl, "Article", actorUrl, withdrawnName, mask]);
+    assert.ok(masked.url.startsWith(`${origin}/silvercord/`), masked.url);
+    assert.equal(masked.content, `${mask}<p><a href="${masked.url}" rel="noopener noreferrer">${masked.url}</a></p>`);
+    assert.ok(!JSON.stringify(withdraw.body).includes("Third Post"));
 
     // The signature is valid for the key in the actor document, which is the key that Claire keeps.
     const standard = getDocumentLoader();
@@ -71,7 +83,7 @@ Deno.test("a published document of a real Claire arrives at a test inbox with a 
 
     // Claire has the acknowledgements: no task is ready.
     assert.equal(await sidecar.processOutboxTasks(), 0);
-    assert.equal(deliveries.length, 2);
+    assert.equal(deliveries.length, 4);
 
     // The object path: the Article that was delivered, and a Tombstone for the retracted object.
     const fetched = await get(objectUrl);
@@ -101,8 +113,16 @@ Deno.test("a published document of a real Claire arrives at a test inbox with a 
     const gone = await get(goneUrl);
     assert.equal(gone.status, 410);
     assert.deepEqual([(await gone.json()).type], ["Tombstone"]);
+    // The withdrawn object exists at its ID with the mask and its collections; it offers no body and no rendition.
+    const kept = await get(withdrawnUrl);
+    assert.equal(kept.status, 200);
+    const keptDocument = await kept.json();
+    assert.deepEqual([keptDocument.id, keptDocument.type, keptDocument.name, keptDocument.summary, keptDocument.url], [withdrawnUrl, "Article", withdrawnName, mask, masked.url]);
+    assert.ok(!("claire:body" in keptDocument) && !("claire:bodyHash" in keptDocument) && !("claire:sourceKey" in keptDocument));
+    assert.equal((await get(`${withdrawnUrl}/replies`)).status, 200);
+    assert.deepEqual((await (await get(`${withdrawnUrl}/renditions`)).json()).orderedItems, []);
 
-    // The outbox collection has the public object only.
+    // The outbox collection has the published object only: not the retracted one and not the withdrawn one.
     const actor = await (await get(actorUrl)).json();
     assert.equal(actor.outbox, `${actorUrl}/outbox`);
     const outbox = await (await get(actor.outbox)).json();

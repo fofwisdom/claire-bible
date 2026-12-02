@@ -107,7 +107,8 @@ def collection_internal_routes(*, origin: Callable[[], str], open_store: Callabl
                 if obj is None:
                     return _not_found()
                 base = f"{origin()}/ap/objects/"
-                items = [f"{base}{public_id}"] + [f"{base}{r.public_id}" for r in federation_store.rendition_objects_of(store.conn, public_id)]
+                # A withdrawn object (PUBLISH_VIEW_AND_PREVIEW_DESIGN.md PV7) offers no rendition: its collection, which its record names, has no item.
+                items = [] if obj.withdrawn_at is not None else [f"{base}{public_id}"] + [f"{base}{r.public_id}" for r in federation_store.rendition_objects_of(store.conn, public_id)]
                 return _json(ObjectCollectionResponse(document=object_collections.renditions_collection(iri, items)))
             if name != "replies":
                 counts = client_store.count_object_reactions(client, [public_id])[public_id]
@@ -141,7 +142,8 @@ def collection_internal_routes(*, origin: Callable[[], str], open_store: Callabl
             if quoted_object(store.conn, client, public_id, actor_ids=actor_account_ids(store)) is None:
                 return _not_found()
             owning = federation_store.owning_object(store.conn, public_id)
-            if owning is None:
+            # The body of a withdrawn object is not offered (PUBLISH_VIEW_AND_PREVIEW_DESIGN.md PV7).
+            if owning is None or owning[0].withdrawn_at is not None:
                 return _not_found()
             obj, rendition_object = owning
             template = PRIMARY_RENDITION_TEMPLATE if rendition_object is None else rendition_object.template
@@ -167,7 +169,7 @@ def collection_internal_routes(*, origin: Callable[[], str], open_store: Callabl
         return _json(ObjectCollectionResponse(document=body))
 
     def source_index(request: Request) -> Response:
-        """``GET /sources/{source_key}?signer=...``: the source index of this server for the server actor of another Claire server (DOCUMENT_RENDITIONS_AND_PUBLICATION_DESIGN.md Section 5.4 rule 3, KS1): an ``OrderedCollection`` of the published rendition objects (document objects and rendition objects) of the documents with this source key. Each refusal is the same 404."""
+        """``GET /sources/{source_key}?signer=...``: the source index of this server for the server actor of another Claire server (DOCUMENT_RENDITIONS_AND_PUBLICATION_DESIGN.md Section 5.4 rule 3, KS1): an ``OrderedCollection`` of the published rendition objects (document objects and rendition objects) of the documents with this source key. A withdrawn object is not published and is not in the index. Each refusal is the same 404."""
         key = request.path_params["source_key"]
         query = request.query_params
         signer = query.get("signer")
@@ -183,7 +185,7 @@ def collection_internal_routes(*, origin: Callable[[], str], open_store: Callabl
                 return _not_found()
             actor_ids = actor_account_ids(store)
             rows = store.conn.execute(
-                "SELECT o.public_id FROM federation_objects o JOIN documents d ON d.id = o.document_id AND d.kb_id = o.kb_id WHERE d.source_key=? ORDER BY o.published_at DESC LIMIT ?",
+                "SELECT o.public_id FROM federation_objects o JOIN documents d ON d.id = o.document_id AND d.kb_id = o.kb_id WHERE d.source_key=? AND o.withdrawn_at IS NULL ORDER BY o.published_at DESC LIMIT ?",
                 (key, SOURCE_INDEX_DOCUMENTS_MAX),
             ).fetchall()
             items: list[str] = []

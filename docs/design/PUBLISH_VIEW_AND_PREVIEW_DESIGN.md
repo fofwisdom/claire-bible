@@ -1,6 +1,6 @@
 # Publish View and Publication Preview of `/syndication` (`PUBLISH_VIEW_AND_PREVIEW_DESIGN`)
 
-Rev. 3, 2026-12-02. Status: implemented (PV1 to PV5) on main; the current state is in [`FEDERATION.md`](../implementation/FEDERATION.md) Sections 4.4, 7.5, 7.6, 7.7, and 19. Prototype: [`prototypes/publish_preview_prototype.html`](prototypes/publish_preview_prototype.html).
+Rev. 4, 2026-12-02. Status: implemented (PV1 to PV7) on main; the current state is in [`FEDERATION.md`](../implementation/FEDERATION.md) Sections 4.4, 7.5, 7.6, 7.7, and 19. Prototype: [`prototypes/publish_preview_prototype.html`](prototypes/publish_preview_prototype.html).
 
 ## 1. Owner request (2026-12-02)
 
@@ -29,7 +29,8 @@ Rev. 3, 2026-12-02. Status: implemented (PV1 to PV5) on main; the current state 
 | PV-Q3 | Show the recipients ("팔로워 12명 · 서버 7곳")? | Yes. |
 | PV-Q4 | Split the notice into three lines (who sees it, what goes, removal) and state that the permalink shows the body? | Yes. |
 | PV5 | — (owner request, after Rev. 1) | The first line of a publication (`name`) is the title of the rendition (정리본 제목), not the document title. |
-| PV6 | — (owner request, 2026-12-02: "발행 취소를 찾을 수 없습니다. 발행 갱신 기능이 어떤 기능인지 알 수 없습니다. 정리본 재생성 시에는 자동으로 갱신하면 됩니다. 수동으로 갱신할 요소가 없습니다.") | No manual "발행 갱신". A published document has "발행 취소" (retract) in the reader, the menus, and the publish view. Updates are automatic. |
+| PV6 | — (owner request, 2026-12-02: "발행 취소를 찾을 수 없습니다. 발행 갱신 기능이 어떤 기능인지 알 수 없습니다. 정리본 재생성 시에는 자동으로 갱신하면 됩니다. 수동으로 갱신할 요소가 없습니다.") | No manual "발행 갱신". A published document has "발행 취소" in the reader, the menus, and the publish view. Updates are automatic. PV7 changed what "발행 취소" does: a withdraw, not a retract. |
+| PV7 | — (owner decision, 2026-12-02: "발행을 취소하여도 발행물에 기재된 의견 교환을 방해하거나 고아가 되면 안 됩니다. 발행 취소는 ActivityPub 삭제가 아닌 발행을 취소했다는 제목과 마스킹 처리된 듯한 느낌의 특수문자로 꾸며 기재하고 수정 처리만 합니다. 고유주소도 그대로 남습니다. 문서를 다시 발행하면 다시 ActivityPub에 첫 게시처럼 기재하여 수정합니다.") | "발행 취소" is an edit (`Update`), not an ActivityPub delete. The post gets a title that says the publication was withdrawn and a text of mask characters. The permalink stays. A new publish edits the same post to show what a first post shows. Section 4.6. |
 
 PV-Q1 to PV-Q4 came from agent questions that the owner answered: implement what this document states, and do not extend them.
 
@@ -91,6 +92,21 @@ PV-Q1 to PV-Q4 came from agent questions that the owner answered: implement what
 - The User Home timeline, the local timeline items, and the opinions view use the same first line (`federation_routes.published_object_text`).
 - The link card of other servers keeps the Open Graph title of the share page (the document title). PV5 changes only the first line of the post.
 
+### 4.6 PV7: 발행 취소 is a withdraw, not a retract (owner decision)
+
+Two concepts have two terms. A **withdraw** is the 발행 취소 of the owner: an edit, and the object stays. A **retract** is a removal with a `Delete` and a tombstone: only the privacy triggers do it (a theme becomes private, a document is purged or merged away, a theme is deleted, an account is purged; [`FEDERATION.md`](../implementation/FEDERATION.md) Section 8.5). PV7 does not change the privacy triggers: content that must not be public gets a real removal.
+
+Purpose: a withdraw must not disturb the exchange of opinions on the publication, and no opinion must lose the post that it answers.
+
+1. Data: `federation_objects.withdrawn_at` (`claire.db` version 67; NULL for a published object). The object row, the rendition object rows, the +1 marks, the reactions, the quote records, and the opinions stay.
+2. The delivery is an `Update` of the same `Article` (the `update` task). Its record, and the record of each rendition object: `name` is the catalog key `federation.withdrawn.name` ("발행을 취소했습니다", "Publication withdrawn") in the locale of the account, with the locale rule of the automatic notice; `summary` is one paragraph of mask characters (`<p>▒▒▒▒▒▒▒▒▒▒▒▒ ▒▒▒▒▒▒▒ ▒▒▒▒▒▒▒▒▒▒<br>▒▒▒▒▒ ▒▒▒▒▒▒▒▒ ▒▒▒▒▒▒</p>`); `content` is that paragraph and then the link paragraph to the permalink; `url`, `published`, and the counters do not change; `updated` is the time of the withdraw. The local views of the own object show the same text.
+3. A withdrawn object exists, but it is not a publication. "Exists": the object path, the permalink page and its 의견 tab, the `replies`, `likes`, `shares`, and +1 collections, inbound replies, likes, boosts, and quote requests, the fetch and the daily refresh of the opinions, and the hourly run (it keeps the opinions). "Is published" (a withdrawn object does not count): the outbox collection, the User Home timeline, the published list and the stage 3 count of `/syndication`, the publish preview (`published` false, `object_id` null), the source index, the `renditions` collection (no item), the body route (404; the readers of the body get the `Delete` of the knowledge outbox), the renditions of the same source on this server, and a new +1.
+4. A second withdraw changes nothing and makes no task. While the object is withdrawn, a change of the document or of its renditions sends nothing.
+5. A new publish of the document clears `withdrawn_at` and sends an `update` task: the same object ID and the same `published` time show the content of the document again, and the rendition objects match the renditions again.
+6. Routes: `POST /api/federation/withdraw` and `POST /api/v1/federation/withdraw` (body `{"object_id"}`; 202 `{"withdrawn": true, "object_id", "task": {"id", "kind": "update"}}`), with the caller rules of the old retract routes. The old routes `…/retract` do not exist.
+7. View: the Korean labels stay "발행 취소"; the English label is "Withdraw". The notice of the view of a published document tells that the post changes to "발행을 취소했습니다" with masked text, that its opinions, likes, and boosts stay, and that a new publish gives the same post its content back (`synd.kb.publish.notice.withdraw_effect`, `notice.withdraw_keeps`). After a withdraw the document shows as not published, with the button "발행".
+8. PV7 replaces these older rules for the 발행 취소 of the owner; they apply to a retract of a privacy trigger as before: "a retract of the object deletes its opinions" and "a retract deletes the +1 marks" ([`DOCUMENT_RENDITIONS_AND_PUBLICATION_DESIGN.md`](DOCUMENT_RENDITIONS_AND_PUBLICATION_DESIGN.md) Sections 5.11 C4 and 5.12 rule 14), and "a new publish makes a new object ID".
+
 ## 5. Agent decisions (2026-12-02)
 
 | ID | Decision | Reason |
@@ -140,7 +156,10 @@ Removed: `synd.kb.publish.public_note` and `synd.kb.publish.renditions_note`. Ad
 | `synd.kb.publish.notice.who` | 누가 보는가: 누구나. 팔로워의 서버에는 바로 전달됩니다. | Who sees it: anyone. Your followers' servers get it at once. |
 | `synd.kb.publish.notice.what` | 무엇이 가는가: 정리본 제목, 초록, 공개 주소. 본문은 보내지 않지만, 공개 주소에서 누구나 본문까지 볼 수 있습니다. | What goes out: the rendition title, the abstract, and the permalink. The full text is not sent, but anyone can read it at the permalink. |
 | `synd.kb.publish.notice.update` | 갱신: 이미 받은 서버에서는 같은 글이 새 정리본 제목·초록으로 바뀝니다. 주소는 그대로입니다. | Update: servers that have the post change its rendition title and abstract. The address stays. |
-| `synd.kb.publish.notice.remove` | 지울 때: 철회하거나 테마를 비공개로 바꾸면 삭제를 요청합니다. 다른 서버의 삭제는 보장되지 않습니다. | Removal: a retraction, or a change of the theme to private, requests deletion. Other servers do not always delete it. |
+| `synd.kb.publish.notice.remove` | 지울 때: 테마를 비공개로 바꾸거나 문서를 지우면 삭제를 요청합니다. 다른 서버의 삭제는 보장되지 않습니다. 발행 취소는 삭제가 아닙니다. | Removal: a change of the theme to private, or the removal of the document, requests deletion. Other servers do not always delete it. A withdraw is not a deletion. |
+| `synd.kb.publish.notice.withdraw_effect` (PV7) | 발행 취소: 받은 서버의 글이 「발행을 취소했습니다」와 가림 표시로 바뀝니다. 삭제가 아니므로 글에 달린 의견·좋아요·부스트는 그대로 남습니다. | Withdraw: on the servers that have the post, it changes to “Publication withdrawn” with masked text. This is not a deletion: the opinions, likes, and boosts of the post stay. |
+| `synd.kb.publish.notice.withdraw_keeps` (PV7) | 문서와 공개 주소는 그대로 남습니다. 다시 발행하면 같은 글이 원래 내용으로 돌아옵니다. | The document and its permalink stay. When you publish again, the same post gets its content back. |
+| `federation.withdrawn.name` (PV7) | 발행을 취소했습니다 | Publication withdrawn |
 
 The item action labels and the time labels in the previews use the existing keys of the client view.
 

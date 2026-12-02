@@ -58,7 +58,7 @@
 | 그래프 정비 (별칭 교정) | `GET /api/v1/kbs/{kb}/alias-correction/cases`, `POST /api/v1/kbs/{kb}/alias-correction/cases/{case_id}/verdict`, `POST /api/v1/kbs/{kb}/alias-correction/actions/{action_id}/rollback`, `POST .../confirm` (범위 `owner`, 역량 `maintain`) |
 | 협업 (기여·멤버십) | `GET`/`POST /api/v1/kbs/{kb}/contributions`, `GET`/`PATCH /api/v1/kbs/{kb}/contributions/{number}`, `POST .../retry`, `POST .../remove`, `GET`/`POST`/`DELETE /api/v1/kbs/{kb}/members`, `PATCH /api/v1/kbs/{kb}/members/{account}` |
 | 에이전트 추출 | `GET /api/v1/extraction/spec` (접근 `read`, 선택 `?kb=`·`?worldview=`), `POST /api/v1/extraction/stage`, `GET /api/v1/extraction/sources`, `GET /api/v1/extraction/sources/{document_id}`, `POST .../claim`, `POST .../renew`, `POST .../submit` |
-| 연합·피드·지원 번들 | `GET /api/v1/federation/status`, `POST /api/v1/federation/publish`, `POST /api/v1/federation/retract`, `GET`/`POST`/`DELETE /api/v1/feeds`, `GET`/`PATCH /api/v1/feeds/items`, `POST /api/v1/feeds/items/{item_id}/ingest`, `GET`/`POST /api/v1/support/bundles`, `DELETE /api/v1/support/bundles/{bundle_id}` |
+| 연합·피드·지원 번들 | `GET /api/v1/federation/status`, `POST /api/v1/federation/publish`, `POST /api/v1/federation/withdraw`, `GET`/`POST`/`DELETE /api/v1/feeds`, `GET`/`PATCH /api/v1/feeds/items`, `POST /api/v1/feeds/items/{item_id}/ingest`, `GET`/`POST /api/v1/support/bundles`, `DELETE /api/v1/support/bundles/{bundle_id}` |
 
 ## 2. 계정 경로 (P1)
 

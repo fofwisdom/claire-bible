@@ -432,7 +432,7 @@ def test_federation_and_feeds_endpoints(ext_world: _ExtWorld) -> None:
     assert r_status.json()["handle"] == "@alice@127.0.0.1:8765"
     assert r_status.json()["is_actor"] is True
 
-    # Publish personal public KB document and retract it.
+    # Publish personal public KB document, withdraw it (PUBLISH_VIEW_AND_PREVIEW_DESIGN.md PV7: the object stays), and publish it again: the same object.
     ext_world.client.cookies.clear()
     r_pub = ext_world.client.post(
         "/api/v1/federation/publish",
@@ -442,13 +442,23 @@ def test_federation_and_feeds_endpoints(ext_world: _ExtWorld) -> None:
     assert r_pub.status_code == 202
     obj_id = r_pub.json()["object"]["id"]
 
-    r_retract = ext_world.client.post(
-        "/api/v1/federation/retract",
+    r_withdraw = ext_world.client.post(
+        "/api/v1/federation/withdraw",
         json={"object_id": obj_id},
         headers=_bearer(ext_world.alice_oauth_write),
     )
-    assert r_retract.status_code == 202
-    assert r_retract.json()["retracted"] is True
+    assert r_withdraw.status_code == 202
+    assert r_withdraw.json() == {"withdrawn": True, "object_id": obj_id, "task": {"id": r_withdraw.json()["task"]["id"], "kind": "update"}}
+    # An object that is withdrawn gives the same answer as no object, and the old route does not exist.
+    for path in ("/api/v1/federation/withdraw", "/api/v1/federation/retract"):
+        assert ext_world.client.post(path, json={"object_id": obj_id}, headers=_bearer(ext_world.alice_oauth_write)).status_code == 404, path
+    r_again = ext_world.client.post(
+        "/api/v1/federation/publish",
+        json={"kb": "personal", "document_id": ext_world.alice_doc_id},
+        headers=_bearer(ext_world.alice_oauth_write),
+    )
+    assert r_again.status_code == 202
+    assert (r_again.json()["object"]["id"], r_again.json()["created"], r_again.json()["task"]["kind"]) == (obj_id, False, "update")
 
     # Feeds CRUD, items list/patch, and feed item ingest.
     r_feeds = ext_world.client.get("/api/v1/feeds", headers=_cookie(ext_world.alice_session))

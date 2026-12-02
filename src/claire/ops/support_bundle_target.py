@@ -227,7 +227,9 @@ def _document_federation(conn: sqlite3.Connection, *, kb_id: int, document_id: s
     tables = _tables(conn)
     if "federation_objects" not in tables:
         return {"published": False}
-    row = conn.execute("SELECT public_id, published_at, updated_at FROM federation_objects WHERE kb_id=? AND document_id=?", (int(kb_id), document_id)).fetchone()
+    # A withdrawn object (PUBLISH_VIEW_AND_PREVIEW_DESIGN.md PV7) is not published, but it exists: the report keeps its number and its tasks. A database from before version 67 has no such column.
+    has_withdrawn = any(column[1] == "withdrawn_at" for column in conn.execute("PRAGMA table_info(federation_objects)"))
+    row = conn.execute(f"SELECT public_id, published_at, updated_at, {'withdrawn_at' if has_withdrawn else 'NULL'} FROM federation_objects WHERE kb_id=? AND document_id=?", (int(kb_id), document_id)).fetchone()
     if row is None:
         return {"published": False}
     tasks = []
@@ -237,7 +239,7 @@ def _document_federation(conn: sqlite3.Connection, *, kb_id: int, document_id: s
             (int(row[0]), MAX_TASKS),
         ):
             tasks.append({"kind": task[0], "status": task[1], "error_code": task[2], "created_at": _iso(task[3]), "handed_off_at": _iso(task[4])})
-    return {"published": True, "object": ids.format_public_id(int(row[0])), "published_at": _iso(row[1]), "updated_at": _iso(row[2]), "outbox_tasks": tasks}
+    return {"published": row[3] is None, "object": ids.format_public_id(int(row[0])), "published_at": _iso(row[1]), "updated_at": _iso(row[2]), "withdrawn_at": _iso(row[3]), "outbox_tasks": tasks}
 
 
 def _document_findings(document: dict[str, Any], extractions: list[dict[str, Any]], calls: list[dict[str, Any]]) -> list[dict[str, str]]:

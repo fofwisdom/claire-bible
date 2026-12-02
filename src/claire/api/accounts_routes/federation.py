@@ -16,7 +16,7 @@ Account routes, for the owner of the account, in both server modes.
 Publishing routes, for a credential of the account with the scope `owner` or `write`, in both server modes (design Sections 8.3 item 4, 9.1 to 9.3).
 
 - ``POST /api/federation/publish``: publish one document of a public theme, or publish it again. The object row and the outbox task are in one transaction.
-- ``POST /api/federation/retract``: delete one published object. The tombstone, the row removal, and the ``delete`` task are in one transaction.
+- ``POST /api/federation/withdraw``: withdraw one published object (발행 취소, PUBLISH_VIEW_AND_PREVIEW_DESIGN.md PV7). The object stays; the mark ``withdrawn_at`` and the ``update`` task are in one transaction. A removal with a tombstone and a ``Delete`` (a retract) is only for the privacy triggers and has no route.
 
 The account of each task is the account of the caller, and the theme must be of that account. No route has a default account, and the admin cannot publish for a member (K5).
 
@@ -79,7 +79,7 @@ FEDERATION_FOLLOWERS_API_PATH = "/api/federation/followers"
 FEDERATION_PUBLISH_API_PATH = "/api/federation/publish"
 # PUBLISH_VIEW_AND_PREVIEW_DESIGN.md PV1: what a publish sends, for the publish view of /syndication.
 FEDERATION_PUBLISH_PREVIEW_API_PATH = "/api/federation/publish-preview"
-FEDERATION_RETRACT_API_PATH = "/api/federation/retract"
+FEDERATION_WITHDRAW_API_PATH = "/api/federation/withdraw"
 # FP4-2 (FEDERATION_REMOTE_READING_DESIGN.md Section 10): the reading settings of the server. The retention of received posts is a right of the server admin only (owner decision 2026-11-18): an account has no retention value.
 ADMIN_FEDERATION_READING_API_PATH = "/api/admin/federation/reading"
 # FP4-3 (FEDERATION_REMOTE_READING_DESIGN.md Sections 5.1 and 5.3): follows of the own account.
@@ -533,7 +533,7 @@ def routes(ctx: AccountsContext) -> list[Route]:
         return principal if principal.scope in ("owner", "write") and principal.account_id is not None else None
 
     def _own_theme(conn: Any, principal: Principal, *, kb_id: int | None = None, number: int | None = None) -> Any:
-        """Return the row of the personal knowledge base of the caller. A publish or a retract takes only documents of that knowledge base (SHARED_KNOWLEDGE_BASES_AND_THEMES_DESIGN.md Section 6.6 route review). All other conditions give ``None``, so that the response does not show that a knowledge base of a different account exists."""
+        """Return the row of the personal knowledge base of the caller. A publish or a withdraw takes only documents of that knowledge base (SHARED_KNOWLEDGE_BASES_AND_THEMES_DESIGN.md Section 6.6 route review). All other conditions give ``None``, so that the response does not show that a knowledge base of a different account exists."""
         if kb_id is not None:
             row = conn.execute("SELECT id, account_id, is_public, is_personal FROM knowledge_bases WHERE id=?", (kb_id,)).fetchone()
         else:
@@ -636,7 +636,9 @@ def routes(ctx: AccountsContext) -> list[Route]:
                 origin = ctx.config.public_origin
                 detail = document_detail(conn, document_id, include_hidden=True, kb_id=kb_id) or {}
                 card = get_web_ui_renderer().link_preview_card(detail, base_url=origin)
-                published = federation_store.get_object_for_document(conn, kb_id=kb_id, document_id=document_id)
+                obj = federation_store.get_object_for_document(conn, kb_id=kb_id, document_id=document_id)
+                # A withdrawn object is not a publication (PV7): the document shows as not published, and a publish gives the object its content again.
+                published = None if obj is None or obj.withdrawn_at is not None else obj
                 return 200, {
                     "name": name,
                     "summary": abstract or None,
@@ -645,7 +647,7 @@ def routes(ctx: AccountsContext) -> list[Route]:
                     "card": {"title": card["title"], "description": card["description"], "image": card["image"], "large": card["card"] == "summary_large_image"},
                     "renditions": [r.template for r in document_renditions.list_renditions(conn, document_id, kb_id)],
                     "published": published is not None,
-                    # The number of the object, for a retract (POST /api/federation/retract).
+                    # The number of the object, for a withdraw (POST /api/federation/withdraw).
                     "object_id": None if published is None else str(published.public_id),
                 }
             finally:
@@ -654,7 +656,8 @@ def routes(ctx: AccountsContext) -> list[Route]:
         status, data = await asyncio.to_thread(_execute)
         return JSONResponse(data, status_code=status, headers=_NO_STORE)
 
-    async def federation_retract_post(request: Request) -> Response:
+    async def federation_withdraw_post(request: Request) -> Response:
+        """``POST /api/federation/withdraw``: the 발행 취소 of the owner (PUBLISH_VIEW_AND_PREVIEW_DESIGN.md PV7). The object stays with ``withdrawn_at``, and the followers get an ``Update`` to the title of a withdrawn publication and a mask. An object that is withdrawn gives the same answer as no object: the route takes a published object."""
         principal = _publisher(request)
         if principal is None:
             return not_found()
@@ -674,12 +677,14 @@ def routes(ctx: AccountsContext) -> list[Route]:
                 if obj is None or obj.account_id != principal.account_id or _own_theme(conn, principal, kb_id=obj.kb_id) is None:
                     return 404, {"error": "object_not_found"}
                 try:
-                    task = federation_store.retract_object(conn, obj, now=time.time())
+                    task = federation_store.withdraw_object(conn, obj, now=time.time())
                     conn.commit()
                 except BaseException:
                     conn.rollback()
                     raise
-                return 202, {"retracted": True, "object_id": str(obj.public_id), "task": {"id": task.id, "kind": task.kind}}
+                if task is None:
+                    return 404, {"error": "object_not_found"}
+                return 202, {"withdrawn": True, "object_id": str(obj.public_id), "task": {"id": task.id, "kind": task.kind}}
             finally:
                 conn.close()
 
@@ -964,7 +969,7 @@ def routes(ctx: AccountsContext) -> list[Route]:
         Route(REMOTE_MEDIA_PATH + "/{url_hash}", remote_media_fallback, methods=["GET"]),
         Route(FEDERATION_PUBLISH_API_PATH, federation_publish_post, methods=["POST"]),
         Route(FEDERATION_PUBLISH_PREVIEW_API_PATH, federation_publish_preview_get, methods=["GET"]),
-        Route(FEDERATION_RETRACT_API_PATH, federation_retract_post, methods=["POST"]),
+        Route(FEDERATION_WITHDRAW_API_PATH, federation_withdraw_post, methods=["POST"]),
         Route(ADMIN_FEDERATION_API_PATH, admin_federation_get, methods=["GET"]),
         Route(ADMIN_FEDERATION_READING_API_PATH, admin_reading_get, methods=["GET"]),
         Route(ADMIN_FEDERATION_READING_API_PATH, admin_reading_put, methods=["PUT"]),

@@ -1,8 +1,8 @@
-// End-to-end lifecycle (phase FP3 completion criterion of unit FP3-4): a change of a theme to private on a real Claire process sends Delete for the published object, and a change of the display name sends Update(Person).
+// End-to-end lifecycle (phase FP3 completion criterion of unit FP3-4): a change of a theme to private on a real Claire process sends Delete for the published object and for the withdrawn object (a privacy trigger removes each object, PUBLISH_VIEW_AND_PREVIEW_DESIGN.md PV7), and a change of the display name sends Update(Person).
 //
 // The Python test tests/test_fedify_sidecar.py runs this file after e2e/publish_e2e.ts, on the same Claire process: it makes the theme private and changes the display name through the public API first.
 //
-// Environment: CLAIRE_FEDIFY_SOCKET, CLAIRE_FEDIFY_SERVICE_KEY_FILE, E2E_ACTOR (public ID of the actor), E2E_OBJECT (public ID of the object of the theme), E2E_NAME (the new display name).
+// Environment: CLAIRE_FEDIFY_SOCKET, CLAIRE_FEDIFY_SERVICE_KEY_FILE, E2E_ACTOR (public ID of the actor), E2E_OBJECT (public ID of the published object of the theme), E2E_WITHDRAWN (public ID of the withdrawn object of the theme), E2E_NAME (the new display name).
 
 import assert from "node:assert/strict";
 import { getDocumentLoader, MemoryKvStore, verifyRequest } from "@fedify/fedify";
@@ -15,6 +15,7 @@ Deno.test("a theme change to private sends Delete, and a new display name sends 
   const socketPath = Deno.env.get("CLAIRE_FEDIFY_SOCKET")!;
   const actorId = Deno.env.get("E2E_ACTOR")!;
   const objectId = Deno.env.get("E2E_OBJECT")!;
+  const withdrawnId = Deno.env.get("E2E_WITHDRAWN")!;
   const key = Deno.readFileSync(Deno.env.get("CLAIRE_FEDIFY_SERVICE_KEY_FILE")!);
   const realFetch = globalThis.fetch;
   const client = Deno.createHttpClient({ proxy: { transport: "unix", path: socketPath } });
@@ -23,6 +24,7 @@ Deno.test("a theme change to private sends Delete, and a new display name sends 
   const origin = (await sidecar.config()).canonical_origin;
   const actorUrl = `${origin}/ap/actors/${actorId}`;
   const objectUrl = `${origin}/ap/objects/${objectId}`;
+  const withdrawnUrl = `${origin}/ap/objects/${withdrawnId}`;
 
   const deliveries: { url: string; request: Request; body: Record<string, unknown> }[] = [];
   globalThis.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -34,11 +36,12 @@ Deno.test("a theme change to private sends Delete, and a new display name sends 
   const get = (url: string) => sidecar.handle(new Request(url, { headers: { accept: AS2 } }));
 
   try {
-    assert.equal(await sidecar.processOutboxTasks(), 2);
-    assert.deepEqual(sidecar.outboxCounters, { handed_off: 2, rejected: 0, failed: 0 });
-    assert.deepEqual(deliveries.map((d) => `${d.body.type} ${d.url}`), ["Delete https://remote.example/inbox", "Update https://remote.example/inbox"]);
-    const [del, update] = deliveries.map((d) => d.body);
+    assert.equal(await sidecar.processOutboxTasks(), 3);
+    assert.deepEqual(sidecar.outboxCounters, { handed_off: 3, rejected: 0, failed: 0 });
+    assert.deepEqual(deliveries.map((d) => `${d.body.type} ${d.url}`), ["Delete https://remote.example/inbox", "Delete https://remote.example/inbox", "Update https://remote.example/inbox"]);
+    const [del, delWithdrawn, update] = deliveries.map((d) => d.body);
     assert.deepEqual([del.id, del.actor, del.object], [`${objectUrl}#delete`, actorUrl, { id: objectUrl, type: "Tombstone" }]);
+    assert.deepEqual([delWithdrawn.id, delWithdrawn.actor, delWithdrawn.object], [`${withdrawnUrl}#delete`, actorUrl, { id: withdrawnUrl, type: "Tombstone" }]);
     const person = update.object as Record<string, unknown>;
     assert.deepEqual([update.actor, person.id, person.type, person.name], [actorUrl, actorUrl, "Person", Deno.env.get("E2E_NAME")]);
 
@@ -51,8 +54,9 @@ Deno.test("a theme change to private sends Delete, and a new display name sends 
       assert.equal((await verifyRequest(delivery.request, { documentLoader: remoteLoader, contextLoader: remoteLoader }))?.ownerId?.href, actorUrl);
     }
 
-    // The object is gone, and the outbox collection is empty.
+    // The two objects are gone, and the outbox collection is empty.
     assert.equal((await get(objectUrl)).status, 410);
+    assert.equal((await get(withdrawnUrl)).status, 410);
     assert.equal((await (await get(`${actorUrl}/outbox`)).json()).totalItems, 0);
     assert.equal((await (await get(actorUrl)).json()).name, Deno.env.get("E2E_NAME"));
   } finally {

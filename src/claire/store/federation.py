@@ -6,6 +6,7 @@ Tables of version 17: ``federation_followers``, ``federation_tombstones``, ``fed
 - A tombstone has no USERNAME and no foreign key to ``accounts``, because the row must stay after the purge.
 - A blocked domain is lowercase ASCII (punycode). A block of a domain also applies to its subdomains.
 - A published object is one document of one theme. Its ``public_id`` is the object ID and the outbox cursor. A deleted object is a tombstone, and its row is deleted in the same transaction.
+- Two operations end a publication, and they are different (PUBLISH_VIEW_AND_PREVIEW_DESIGN.md PV7). A **withdraw** (``withdraw_object``, the 발행 취소 of the owner) is an edit: the row stays with ``withdrawn_at``, the followers get an ``Update``, and a new publish gives the same object its content again. A **retract** (``retract_object``, the privacy triggers only) is a removal: a tombstone, no row, and a ``Delete``.
 - Each outbox task has an account. No function has a default account (design Section 8.3 item 5).
 - A task is ready when its status is ``pending`` and it has no lease that is in effect. A lease that the sidecar does not acknowledge ends at ``lease_until``, and the task is ready again.
 
@@ -68,6 +69,7 @@ __all__ = [
     "sync_rendition_objects",
     "update_follower_inboxes",
     "upsert_follower",
+    "withdraw_object",
 ]
 
 TombstoneKind = Literal["actor", "object"]
@@ -327,7 +329,7 @@ OutboxKind = Literal["create", "update", "delete", "update_actor", "delete_actor
 OutboxStatus = Literal["pending", "handed_off", "rejected"]
 
 _OBJECTS_TABLE = "federation_objects"
-_OBJECT_COLUMNS = "public_id, account_id, kb_id, document_id, published_by_account_id, published_at, updated_at"
+_OBJECT_COLUMNS = "public_id, account_id, kb_id, document_id, published_by_account_id, published_at, updated_at, withdrawn_at"
 # A published document is always quotable (DOCUMENT_RENDITIONS_AND_PUBLICATION_DESIGN.md Section 5.7, ``claire.db`` version 49): the policy is not data.
 DOCUMENT_QUOTE_POLICY = "public"
 _TASK_COLUMNS = "id, account_id, kind, object_public_id, status, lease_until, error_code, created_at, handed_off_at"
@@ -342,6 +344,8 @@ class FederationObject:
     published_by_account_id: int
     published_at: float
     updated_at: float
+    # The time of the withdraw (``claire.db`` version 67), or ``None`` for an object that is published now. A withdrawn object exists (its ID, its opinions, its reactions), but it is not published: no list has it and its body is not offered.
+    withdrawn_at: float | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -373,8 +377,8 @@ class OutboxTask:
 
 
 def _object(row: sqlite3.Row | tuple) -> FederationObject:
-    public_id, account_id, kb_id, document_id, published_by, published_at, updated_at = tuple(row)
-    return FederationObject(int(public_id), int(account_id), int(kb_id), str(document_id), int(published_by), float(published_at), float(updated_at))
+    public_id, account_id, kb_id, document_id, published_by, published_at, updated_at, withdrawn_at = tuple(row)
+    return FederationObject(int(public_id), int(account_id), int(kb_id), str(document_id), int(published_by), float(published_at), float(updated_at), None if withdrawn_at is None else float(withdrawn_at))
 
 
 def _task(row: sqlite3.Row | tuple) -> OutboxTask:
@@ -408,7 +412,7 @@ def rendition_objects_of(conn: sqlite3.Connection, parent_public_id: int) -> lis
 
 
 def owning_object(conn: sqlite3.Connection, public_id: int) -> tuple[FederationObject, RenditionObject | None] | None:
-    """The document object of a number of an own published object: (the document object, ``None``) for a document object, (its document object, the rendition object) for a rendition object, else ``None``."""
+    """The document object of a number of an own published object: (the document object, ``None``) for a document object, (its document object, the rendition object) for a rendition object, else ``None``. A withdrawn object is in the answer: it exists. A caller that needs a publication reads ``withdrawn_at``."""
     obj = get_object(conn, public_id)
     if obj is not None:
         return obj, None
@@ -434,12 +438,17 @@ def record_body_reader(conn: sqlite3.Connection, object_public_id: int, server_a
     )
 
 
+def _mark_readers_gone(conn: sqlite3.Connection, object_public_id: int, *, template: str, account_id: int, now: float) -> None:
+    """The body of the object is not offered from now: its readers get the mark that the knowledge outbox reads (one ``Delete`` to these readers only)."""
+    conn.execute("UPDATE federation_body_readers SET gone_at=?, template=?, account_id=? WHERE object_public_id=? AND gone_at IS NULL", (now, template, account_id, object_public_id))
+
+
 def _readers_gone(conn: sqlite3.Connection, object_public_id: int, *, template: str, account_id: int, now: float) -> None:
-    """The object is gone: its readers get the mark that the knowledge outbox reads (one ``Delete`` to these readers only), and its +1 marks go away (Section 5.12 rule 14)."""
+    """The object is gone: its readers get the mark of ``_mark_readers_gone``, and its +1 marks go away (Section 5.12 rule 14)."""
     from . import plus_ones
 
     plus_ones.delete_for_object(conn, object_public_id)
-    conn.execute("UPDATE federation_body_readers SET gone_at=?, template=?, account_id=? WHERE object_public_id=? AND gone_at IS NULL", (now, template, account_id, object_public_id))
+    _mark_readers_gone(conn, object_public_id, template=template, account_id=account_id, now=now)
 
 
 def gone_body_readers(conn: sqlite3.Connection) -> list[tuple[int, str, int, list[str]]]:
@@ -459,9 +468,9 @@ def _number_taken(conn: sqlite3.Connection, number: int) -> bool:
 
 
 def sync_rendition_objects(conn: sqlite3.Connection, *, kb_id: int, document_id: str, now: float) -> None:
-    """Make the rendition objects of a published document match its renditions (DOCUMENT_RENDITIONS_AND_PUBLICATION_DESIGN.md Section 5.5): a new rendition gets an object, a changed rendition changes ``updated_at``, and an object without its rendition gets a tombstone. A document that is not published has no rendition objects. No activity goes to followers (Section 5.4 rule 2: pull first). The caller commits."""
+    """Make the rendition objects of a published document match its renditions (DOCUMENT_RENDITIONS_AND_PUBLICATION_DESIGN.md Section 5.5): a new rendition gets an object, a changed rendition changes ``updated_at``, and an object without its rendition gets a tombstone. A document that is not published has no rendition objects. A withdrawn object keeps its rendition objects as they are; the next publish makes them match. No activity goes to followers (Section 5.4 rule 2: pull first). The caller commits."""
     obj = get_object_for_document(conn, kb_id=kb_id, document_id=document_id)
-    if obj is None:
+    if obj is None or obj.withdrawn_at is not None:
         return
     from ..extract.rendition_templates import PRIMARY_RENDITION_TEMPLATE
     from . import document_renditions as renditions_store
@@ -488,6 +497,7 @@ def sync_rendition_objects(conn: sqlite3.Connection, *, kb_id: int, document_id:
 
 
 def get_object_for_document(conn: sqlite3.Connection, *, kb_id: int, document_id: str) -> FederationObject | None:
+    """The object of a document, or ``None``. A withdrawn object is in the answer (``withdrawn_at``): the caller decides if it needs an object or a publication."""
     row = conn.execute(f"SELECT {_OBJECT_COLUMNS} FROM {_OBJECTS_TABLE} WHERE kb_id=? AND document_id=?", (kb_id, document_id)).fetchone()
     return None if row is None else _object(row)
 
@@ -511,6 +521,8 @@ def publish_document(conn: sqlite3.Connection, *, account_id: int, kb_id: int, d
     """Publish one document, or publish it again. Return the object, the task, and ``True`` when this call made the object.
 
     The first call makes the object row and a ``create`` task. A later call changes ``updated_at`` and makes an ``update`` task. The caller commits: the object row and the task row must be in one transaction (design Section 9.3 item 1).
+
+    A publish of a withdrawn object (PUBLISH_VIEW_AND_PREVIEW_DESIGN.md PV7) is such a later call: it clears ``withdrawn_at``, so the same object (the same ID, the same ``published_at``) shows its content again, and its rendition objects change with it.
     """
     existing = get_object_for_document(conn, kb_id=kb_id, document_id=document_id)
     if existing is None:
@@ -529,7 +541,10 @@ def publish_document(conn: sqlite3.Connection, *, account_id: int, kb_id: int, d
         return made, add_outbox_task(conn, account_id=account_id, kind="create", object_public_id=public_id, now=now), True
     if existing.account_id != account_id:
         raise ValueError("the object is of a different account")
-    conn.execute(f"UPDATE {_OBJECTS_TABLE} SET updated_at=? WHERE public_id=?", (now, existing.public_id))
+    conn.execute(f"UPDATE {_OBJECTS_TABLE} SET updated_at=?, withdrawn_at=NULL WHERE public_id=?", (now, existing.public_id))
+    if existing.withdrawn_at is not None:
+        # The record of each rendition object changes from the mask to its content.
+        conn.execute(f"UPDATE {_RENDITION_OBJECTS_TABLE} SET updated_at=? WHERE parent_public_id=?", (now, existing.public_id))
     updated = get_object(conn, existing.public_id)
     assert updated is not None
     _store_content_digest(conn, updated)
@@ -572,9 +587,9 @@ def _store_content_digest(conn: sqlite3.Connection, obj: FederationObject) -> No
 
 
 def sync_object_content(conn: sqlite3.Connection, *, kb_id: int, document_id: str, now: float) -> OutboxTask | None:
-    """Compare the object content of a published document with the content that the followers got last. A change of the first line, of the summary, or of the share link makes an ``update`` task (design Section 5.5 rule 5); another change of the body makes none. An object without a stored digest (from before ``claire.db`` version 23) only gets its digest (rule 7). The caller commits."""
+    """Compare the object content of a published document with the content that the followers got last. A change of the first line, of the summary, or of the share link makes an ``update`` task (design Section 5.5 rule 5); another change of the body makes none. An object without a stored digest (from before ``claire.db`` version 23) only gets its digest (rule 7). A withdrawn object shows no content of the document, so it gets no task; the next publish stores its digest. The caller commits."""
     obj = get_object_for_document(conn, kb_id=kb_id, document_id=document_id)
-    if obj is None:
+    if obj is None or obj.withdrawn_at is not None:
         return None
     digest = object_content_digest(conn, obj, now=now)
     stored = conn.execute(f"SELECT content_digest FROM {_OBJECTS_TABLE} WHERE public_id=?", (obj.public_id,)).fetchone()[0]
@@ -586,8 +601,26 @@ def sync_object_content(conn: sqlite3.Connection, *, kb_id: int, document_id: st
     return add_outbox_task(conn, account_id=obj.account_id, kind="update", object_public_id=obj.public_id, now=now)
 
 
+def withdraw_object(conn: sqlite3.Connection, obj: FederationObject, *, now: float) -> OutboxTask | None:
+    """Withdraw one published object (the 발행 취소 of the owner, PUBLISH_VIEW_AND_PREVIEW_DESIGN.md PV7): set ``withdrawn_at`` and make an ``update`` task. Return the task, or ``None`` for an object that is withdrawn (nothing changes). The caller commits: the changes must be in one transaction.
+
+    A withdraw is an edit, not a removal. The object row, the rendition object rows, the +1 marks, the reactions, and the opinions stay, and the object ID gives the object (its record has the title of a withdrawn publication and a mask in place of its text). The body is not offered while the object is withdrawn: the readers of each body get the mark for the ``Delete`` of the knowledge outbox, as for ``retract_object``.
+    """
+    if obj.withdrawn_at is not None:
+        return None
+    for rendition_object in rendition_objects_of(conn, obj.public_id):
+        _mark_readers_gone(conn, rendition_object.public_id, template=rendition_object.template, account_id=obj.account_id, now=now)
+    _mark_readers_gone(conn, obj.public_id, template="standard", account_id=obj.account_id, now=now)
+    # The record of each rendition object changes to the mask at this time.
+    conn.execute(f"UPDATE {_RENDITION_OBJECTS_TABLE} SET updated_at=? WHERE parent_public_id=?", (now, obj.public_id))
+    conn.execute(f"UPDATE {_OBJECTS_TABLE} SET withdrawn_at=?, updated_at=? WHERE public_id=?", (now, now, obj.public_id))
+    return add_outbox_task(conn, account_id=obj.account_id, kind="update", object_public_id=obj.public_id, now=now)
+
+
 def retract_object(conn: sqlite3.Connection, obj: FederationObject, *, now: float) -> OutboxTask:
     """Delete one published object: write its tombstone, delete its row, and make a ``delete`` task. The caller commits: the three changes must be in one transaction.
+
+    This is the removal of the privacy triggers (``retract_objects``). The 발행 취소 of the owner is ``withdraw_object``, which removes nothing. A withdrawn object is removed in the same way as a published one.
 
     The rendition objects of the document get their tombstones too. No ``Delete`` of a rendition object goes to followers, because no ``Create`` went to them (DOCUMENT_RENDITIONS_AND_PUBLICATION_DESIGN.md Section 5.4 rule 2); the delete list of the body readers comes with phase E5.
     """
@@ -603,7 +636,7 @@ def retract_object(conn: sqlite3.Connection, obj: FederationObject, *, now: floa
 
 
 def retract_objects(conn: sqlite3.Connection, *, kb_id: int, document_ids: list[str] | None = None, now: float) -> list[OutboxTask]:
-    """Delete the published objects of a theme, or of some documents of that theme, with ``retract_object``. Return the ``delete`` tasks.
+    """Delete the objects of a theme, or of some documents of that theme, with ``retract_object``: the published ones and the withdrawn ones. Return the ``delete`` tasks.
 
     This is the privacy trigger of design Section 9.4: the caller uses it in the transaction that makes the theme private, purges the documents, or deletes the theme. The caller commits.
     """
@@ -670,18 +703,20 @@ def requeue_handed_off_tasks(conn: sqlite3.Connection, *, since: float) -> int:
 
 
 _PUBLIC_THEMES_ONLY = " AND kb_id IN (SELECT id FROM knowledge_bases WHERE is_public=1)"
+# A withdrawn object is not published: no list and no count of published objects has it.
+_PUBLISHED_NOW = " AND withdrawn_at IS NULL"
 
 
 def count_objects(conn: sqlite3.Connection, account_id: int, *, public_themes_only: bool = False) -> int:
-    """Return the number of published objects of an account. ``public_themes_only`` leaves out the objects of a theme that is not public now."""
-    return int(conn.execute(f"SELECT COUNT(*) FROM {_OBJECTS_TABLE} WHERE account_id=?{_PUBLIC_THEMES_ONLY if public_themes_only else ''}", (account_id,)).fetchone()[0])
+    """Return the number of published objects of an account, without the withdrawn ones. ``public_themes_only`` leaves out the objects of a theme that is not public now."""
+    return int(conn.execute(f"SELECT COUNT(*) FROM {_OBJECTS_TABLE} WHERE account_id=?{_PUBLISHED_NOW}{_PUBLIC_THEMES_ONLY if public_themes_only else ''}", (account_id,)).fetchone()[0])
 
 
 def list_objects(conn: sqlite3.Connection, account_id: int, *, limit: int, max_id: int | None = None, min_id: int | None = None, since_id: int | None = None, public_themes_only: bool = False) -> list[FederationObject]:
-    """Return one cursor page of the published objects of an account, newest first. The cursors are those of ``list_followers``. ``public_themes_only`` leaves out the objects of a theme that is not public now."""
+    """Return one cursor page of the published objects of an account, newest first, without the withdrawn ones. The cursors are those of ``list_followers``. ``public_themes_only`` leaves out the objects of a theme that is not public now."""
     if limit < 1:
         raise ValueError("limit must be 1 or more")
-    sql = f"SELECT {_OBJECT_COLUMNS} FROM {_OBJECTS_TABLE} WHERE account_id=?{_PUBLIC_THEMES_ONLY if public_themes_only else ''}"
+    sql = f"SELECT {_OBJECT_COLUMNS} FROM {_OBJECTS_TABLE} WHERE account_id=?{_PUBLISHED_NOW}{_PUBLIC_THEMES_ONLY if public_themes_only else ''}"
     params: list[object] = [account_id]
     if max_id is not None:
         sql += " AND public_id < ?"

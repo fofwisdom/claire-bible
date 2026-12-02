@@ -265,9 +265,9 @@ def test_object_row_and_task_row_are_in_one_transaction(env, monkeypatch):
     object_id = _publish(env).json()["object"]["id"]
     with monkeypatch.context() as m:
         m.setattr(fed, "add_outbox_task", fail)
-        assert env.post("/api/federation/retract", {"object_id": object_id}, session_token=env.alpha_session).status_code == 500
-    # The retract changed nothing: the object stays and there is no tombstone.
-    assert len(_objects(env.settings)) == 1
+        assert env.post("/api/federation/withdraw", {"object_id": object_id}, session_token=env.alpha_session).status_code == 500
+    # The withdraw changed nothing: the object is published and its body readers have no mark.
+    assert _rows(env.settings, "SELECT COUNT(*), COUNT(withdrawn_at) FROM federation_objects") == [(1, 0)]
     assert _rows(env.settings, "SELECT COUNT(*) FROM federation_tombstones") == [(0,)]
 
 
@@ -345,37 +345,64 @@ def test_publish_refuses_a_body_outside_the_model(env, body):
     assert _tasks(env.settings) == []
 
 
-# --- POST /api/federation/retract ---
+# --- POST /api/federation/withdraw (PUBLISH_VIEW_AND_PREVIEW_DESIGN.md PV7) ---
 
 
-def test_retract_deletes_the_object_writes_a_tombstone_and_makes_a_delete_task(env):
-    object_id = _publish(env).json()["object"]["id"]
+def _preview(env, document_id: str = "doc-a") -> dict:
+    return env.client.get(f"/api/federation/publish-preview?kb={ALPHA_THEME}&document_id={document_id}", headers={"Cookie": f"claire_session={env.alpha_session}"}).json()
+
+
+def _published_ids(env) -> list[str]:
+    return [item["id"] for item in env.client.get("/api/federation/objects", headers={"Cookie": f"claire_session={env.alpha_session}"}).json()["items"]]
+
+
+def test_withdraw_keeps_the_object_and_makes_an_update_task_and_a_new_publish_restores_the_same_object(env):
+    published = _publish(env).json()["object"]
+    object_id = published["id"]
     other = _publish(env, "doc-b", BETA_THEME, session_token=env.beta_session).json()["object"]["id"]
 
     # An object of a different account gives the same answer as no object.
     for body in ({"object_id": other}, {"object_id": "999999999999999999"}):
-        refused = env.post("/api/federation/retract", body, session_token=env.alpha_session)
+        refused = env.post("/api/federation/withdraw", body, session_token=env.alpha_session)
         assert (refused.status_code, refused.json()) == (404, {"error": "object_not_found"})
-    assert env.post("/api/federation/retract", {"object_id": object_id}, session_token=env.admin_session).status_code == 404
-    assert env.post("/api/federation/retract", {"object_id": object_id}, session_token=env.session(env.alpha, "readonly")).status_code in (401, 403, 404)
-    assert len(_objects(env.settings)) == 2
+    assert env.post("/api/federation/withdraw", {"object_id": object_id}, session_token=env.admin_session).status_code == 404
+    assert env.post("/api/federation/withdraw", {"object_id": object_id}, session_token=env.session(env.alpha, "readonly")).status_code in (401, 403, 404)
+    assert _rows(env.settings, "SELECT COUNT(*), COUNT(withdrawn_at) FROM federation_objects") == [(2, 0)]
+    assert (_preview(env)["published"], _preview(env)["object_id"], _published_ids(env)) == (True, object_id, [object_id])
 
-    done = env.post("/api/federation/retract", {"object_id": object_id}, session_token=env.alpha_session)
+    done = env.post("/api/federation/withdraw", {"object_id": object_id}, session_token=env.alpha_session)
     assert done.status_code == 202, done.text
-    assert (done.json()["retracted"], done.json()["object_id"], done.json()["task"]["kind"]) == (True, object_id, "delete")
-    assert _objects(env.settings) == [(env.beta, 21, "doc-b", env.beta)]
-    assert _rows(env.settings, "SELECT public_id, kind FROM federation_tombstones") == [(int(object_id), "object")]
-    assert _tasks(env.settings)[-1] == (env.alpha, "delete", int(object_id), "pending")
-    assert env.post("/api/federation/retract", {"object_id": object_id}, session_token=env.alpha_session).status_code == 404
+    assert (done.json()["withdrawn"], done.json()["object_id"], done.json()["task"]["kind"]) == (True, object_id, "update")
+    # A withdraw is an edit: the row stays with the time of the withdraw, and there is no tombstone and no delete task.
+    assert _objects(env.settings) == [(env.alpha, 11, "doc-a", env.alpha), (env.beta, 21, "doc-b", env.beta)]
+    assert _rows(env.settings, "SELECT withdrawn_at IS NOT NULL, updated_at = withdrawn_at, published_at FROM federation_objects WHERE public_id=?", (int(object_id),)) == [(1, 1, published["published_at"])]
+    assert _rows(env.settings, "SELECT COUNT(*) FROM federation_tombstones") == [(0,)]
+    assert [task[1:3] for task in _tasks(env.settings) if task[0] == env.alpha] == [("create", int(object_id)), ("update", int(object_id))]
+    # The document shows as not published, and no list of published documents has the object.
+    assert (_preview(env)["published"], _preview(env)["object_id"], _published_ids(env)) == (False, None, [])
+    # A second withdraw changes nothing and makes no task: the route takes a published object.
+    again = env.post("/api/federation/withdraw", {"object_id": object_id}, session_token=env.alpha_session)
+    assert (again.status_code, again.json()) == (404, {"error": "object_not_found"})
+    assert len([task for task in _tasks(env.settings) if task[0] == env.alpha]) == 2
 
-    # A new publish of the same document makes a new object ID. The old ID stays a tombstone.
-    again = _publish(env).json()
-    assert again["created"] is True and again["object"]["id"] != object_id
+    # A new publish of the document gives the same object its content again: the same ID, the same time of publication, and an update task.
+    restored = _publish(env).json()
+    assert (restored["created"], restored["object"]["id"], restored["object"]["published_at"], restored["task"]["kind"]) == (False, object_id, published["published_at"], "update")
+    assert _rows(env.settings, "SELECT withdrawn_at FROM federation_objects WHERE public_id=?", (int(object_id),)) == [(None,)]
+    assert [task[1] for task in _tasks(env.settings) if task[0] == env.alpha] == ["create", "update", "update"]
+    assert (_preview(env)["published"], _preview(env)["object_id"], _published_ids(env)) == (True, object_id, [object_id])
+
+
+def test_the_old_retract_routes_do_not_exist(env):
+    object_id = _publish(env).json()["object"]["id"]
+    for path in ("/api/federation/retract", "/api/v1/federation/retract"):
+        assert env.post(path, {"object_id": object_id}, session_token=env.alpha_session).status_code == 404, path
+    assert _rows(env.settings, "SELECT COUNT(*), COUNT(withdrawn_at) FROM federation_objects") == [(1, 0)]
 
 
 @pytest.mark.parametrize("body", [{}, {"object_id": 5}, {"object_id": "abc"}, {"object_id": "01"}, {"object_id": "5", "theme": "1"}])
-def test_retract_refuses_a_body_outside_the_model(env, body):
-    response = env.post("/api/federation/retract", body, session_token=env.alpha_session)
+def test_withdraw_refuses_a_body_outside_the_model(env, body):
+    response = env.post("/api/federation/withdraw", body, session_token=env.alpha_session)
     assert (response.status_code, response.json()["error"]) == (400, "invalid_request")
 
 
@@ -384,7 +411,7 @@ def test_single_mode_has_no_publishing_routes(env):
     store = accounts_store.AccountStore(conn)
     store.set_setting("mode", "single", updated_by=1)
     conn.close()
-    for path, body in (("/api/federation/publish", {"kb": str(ALPHA_THEME), "document_id": "doc-a"}), ("/api/federation/retract", {"object_id": "5"})):
+    for path, body in (("/api/federation/publish", {"kb": str(ALPHA_THEME), "document_id": "doc-a"}), ("/api/federation/withdraw", {"object_id": "5"})):
         assert env.post(path, body, session_token=env.admin_session).status_code == 404
     assert _tasks(env.settings) == []
 
@@ -474,24 +501,30 @@ def test_e2e_owner_publishes_a_document_from_the_syndication_publish_view(tmp_pa
                 assert rows("SELECT account_id, kb_id, document_id FROM federation_objects") == [(alpha, 11, "doc-a")]
                 assert rows("SELECT account_id, kind, status FROM federation_outbox") == [(alpha, "create", "pending")]
 
-                # A published document has no manual update: the button is "발행 취소", and the view has the retract control (owner, 2026-12-02).
+                # A published document has no manual update: the button is "발행 취소", and the view has the withdraw control (owner, 2026-12-02).
                 page.locator("[data-row-id='doc-a'] [data-published-badge]").wait_for(state="visible")
                 assert publish_btn.inner_text().strip() == "발행 취소"
                 publish_btn.click()
-                view = page.locator("[data-publish-view='doc-a'][data-publish-mode='retract']")
+                view = page.locator("[data-publish-view='doc-a'][data-publish-mode='withdraw']")
                 view.wait_for(state="visible")
                 assert page.locator("#btn-confirm-publish").count() == 0
                 assert "자동으로 갱신" in view.inner_text()
-                retract_btn = page.locator("#btn-confirm-retract:not([disabled])")
-                retract_btn.wait_for(state="visible")
-                with page.expect_response(lambda r: r.url.endswith("/api/federation/retract")) as retracted:
-                    retract_btn.click()
-                assert retracted.value.status == 202 and retracted.value.json()["retracted"] is True
+                # PV7: the view says that a withdraw is an edit, not a deletion.
+                assert "삭제가 아니므로 글에 달린 의견·좋아요·부스트는 그대로 남습니다" in view.inner_text()
+                assert "다시 발행하면 같은 글이 원래 내용으로 돌아옵니다" in view.inner_text()
+                withdraw_btn = page.locator("#btn-confirm-withdraw:not([disabled])")
+                withdraw_btn.wait_for(state="visible")
+                with page.expect_response(lambda r: r.url.endswith("/api/federation/withdraw")) as withdrawn:
+                    withdraw_btn.click()
+                assert withdrawn.value.status == 202 and withdrawn.value.json()["withdrawn"] is True
                 view.wait_for(state="hidden")
                 page.locator("[data-row-id='doc-a'] [data-published-badge]").wait_for(state="detached")
                 assert publish_btn.inner_text().strip() == "발행"
-                assert rows("SELECT COUNT(*) FROM federation_objects") == [(0,)]
-                assert [r[1] for r in rows("SELECT account_id, kind, status FROM federation_outbox")] == ["create", "delete"]
+                # The object row stays with the time of the withdraw, and the followers get an Update, not a Delete.
+                object_rows = rows("SELECT public_id, withdrawn_at IS NOT NULL FROM federation_objects")
+                assert [r[1] for r in object_rows] == [1]
+                assert rows("SELECT COUNT(*) FROM federation_tombstones") == [(0,)]
+                assert [r[1] for r in rows("SELECT account_id, kind, status FROM federation_outbox")] == ["create", "update"]
 
                 # A document of a private knowledge base cannot be published. After schema version 28 a knowledge base of one account is its personal knowledge base, so the test makes that one private (the row 12 is neither personal nor shared, and no route shows it).
                 c = dbm.connect_existing(settings.db_file)
@@ -523,6 +556,20 @@ def test_e2e_owner_publishes_a_document_from_the_syndication_publish_view(tmp_pa
                 page.goto(f"{base}/syndication?theme={ALPHA_THEME}")
                 page.locator("[data-open-publish='doc-a']").wait_for(state="visible")
                 assert not page.locator("[data-open-publish='doc-a']").is_disabled()
+
+                # A new publish of the withdrawn document gives the same object its content again (PV7).
+                page.locator("[data-open-publish='doc-a']").click()
+                view = page.locator("[data-publish-view='doc-a'][data-publish-mode='publish']")
+                view.wait_for(state="visible")
+                with page.expect_response(lambda r: r.url.endswith("/api/federation/publish")) as republished:
+                    view.locator("#btn-confirm-publish").click()
+                assert republished.value.status == 202 and republished.value.json()["created"] is False
+                assert republished.value.json()["object"]["id"] == str(object_rows[0][0])
+                view.wait_for(state="hidden")
+                page.locator("[data-row-id='doc-a'] [data-published-badge]").wait_for(state="visible")
+                assert rows("SELECT public_id, withdrawn_at FROM federation_objects") == [(object_rows[0][0], None)]
+                # The tasks of the object; the change of the profile above made an ``update_actor`` task, which has no object.
+                assert [r[0] for r in rows("SELECT kind FROM federation_outbox WHERE object_public_id IS NOT NULL ORDER BY id")] == ["create", "update", "update"]
                 ctx.close()
             finally:
                 browser.close()

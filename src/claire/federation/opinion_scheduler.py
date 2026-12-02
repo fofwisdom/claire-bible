@@ -1,6 +1,6 @@
 """The scheduled work of the opinions of published objects (DOCUMENT_RENDITIONS_AND_PUBLICATION_DESIGN.md Section 5.11 C4 and E, phases E7c and E8).
 
-- Each run deletes the opinions and the fetch of each own object that is gone. A retract, a gone rendition, a private knowledge base, and an account purge all end in a gone object, so one rule covers all of them. Until the run, the routes give nothing for a gone object: the opinions route and the ``replies`` collection need a published object.
+- Each run deletes the opinions and the fetch of each own object that is gone. A retract (a privacy trigger: a private knowledge base, a removed document), a gone rendition, and an account purge all end in a gone object, so one rule covers all of them. A withdraw (the 발행 취소 of the owner, PUBLISH_VIEW_AND_PREVIEW_DESIGN.md PV7) removes no object: a withdrawn object keeps its opinions. Until the run, the routes give nothing for a gone object: the opinions route and the ``replies`` collection need an object.
 - One time each day (the time of the last refresh is ``opinions_refreshed_at`` in ``client_meta``), the run asks for a fetch of the opinions of each own object with activity in the last 7 days (``opinions.daily_refresh``). Mastodon fetches only when a person opens a post; this refresh keeps the 의견 tab current before the next visit.
 
 The task runs in the ``api`` process, as the media cleanup does.

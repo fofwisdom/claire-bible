@@ -6676,19 +6676,19 @@ def create_app(
             return await _workspace_view(request, kb, token=found.token, kind="document", target=found.target, readable=False)
 
         def _publication() -> tuple[int | None, float | None, str, str, int | None]:
-            # The published object of the document while its knowledge base is public (its public ID and the time of the publication), the account of a personal knowledge base (USERNAME, display name) for the citation tags, and the published object of the selected rendition.
+            # The published object of the document while its knowledge base is public (its public ID and the time of the publication), the account of a personal knowledge base (USERNAME, display name) for the citation tags, and the published object of the selected rendition. A withdrawn object (PUBLISH_VIEW_AND_PREVIEW_DESIGN.md PV7) exists, so its ID is in the answer; it is not a publication, so it gives no time.
             conn = dbm.connect_existing(s.db_file, readonly=True)
             try:
-                row = conn.execute("SELECT public_id, published_at FROM federation_objects WHERE kb_id=? AND document_id=?", (kb.id, found.target)).fetchone() if kb.is_public else None
+                row = conn.execute("SELECT public_id, CASE WHEN withdrawn_at IS NULL THEN published_at END FROM federation_objects WHERE kb_id=? AND document_id=?", (kb.id, found.target)).fetchone() if kb.is_public else None
                 account = conn.execute("SELECT username, display_name FROM accounts WHERE id=? AND status='active'", (kb.account_id,)).fetchone() if (kb.is_personal and kb.account_id is not None) else None
                 rendition_object_id: int | None = None
                 if rendition is not None:
                     from .accounts_routes import rendition_marks
 
-                    target = rendition_marks.local_rendition_object(conn, kb_id=kb.id, document_id=found.target, template=rendition)
+                    target = rendition_marks.local_rendition_object(conn, kb_id=kb.id, document_id=found.target, template=rendition, include_withdrawn=True)
                     if target is not None:
                         rendition_object_id = target[0]
-                return (None if row is None else int(row[0]), None if row is None else float(row[1]), str((account[0] if account else "") or ""), str((account[1] if account else "") or ""), rendition_object_id)
+                return (None if row is None else int(row[0]), None if row is None or row[1] is None else float(row[1]), str((account[0] if account else "") or ""), str((account[1] if account else "") or ""), rendition_object_id)
             finally:
                 conn.close()
 
@@ -6714,7 +6714,7 @@ def create_app(
                 others = conn.execute(
                     "SELECT d.id, d.kb_id, a.username, a.display_name FROM documents d JOIN federation_objects o ON o.kb_id = d.kb_id AND o.document_id = d.id "
                     "JOIN knowledge_bases k ON k.id = d.kb_id JOIN accounts a ON a.id = o.account_id "
-                    "WHERE d.source_key=? AND NOT (d.id=? AND d.kb_id=?) AND COALESCE(d.hidden, 0)=0 AND k.is_public=1 AND a.status='active' AND a.username IS NOT NULL "
+                    "WHERE d.source_key=? AND NOT (d.id=? AND d.kb_id=?) AND o.withdrawn_at IS NULL AND COALESCE(d.hidden, 0)=0 AND k.is_public=1 AND a.status='active' AND a.username IS NOT NULL "
                     "ORDER BY o.published_at DESC LIMIT ?",
                     (row[0], found.target, kb.id, SAME_SOURCE_DOCUMENTS_MAX),
                 ).fetchall()
@@ -6725,7 +6725,7 @@ def create_app(
                         continue
                     base = permalinks.permalink_path(token)
                     for r in renditions_store.list_renditions(conn, str(document_id), int(document_kb)):
-                        target = rendition_marks.local_rendition_object(conn, kb_id=int(document_kb), document_id=str(document_id), template=r.template)
+                        target = rendition_marks.local_rendition_object(conn, kb_id=int(document_kb), document_id=str(document_id), template=r.template, include_withdrawn=False)
                         items.append({"template": r.template, "version": r.template_version, "updated_at": r.updated_at, "primary": r.primary, "url": base + ("" if r.primary else f"/renditions/{r.template}"), "account": str(display_name or f"@{username}"), "plus": None if target is None else {"score": plus_ones.counts(conn, target[0])["score"]}})
                 return items
             finally:
@@ -6760,7 +6760,7 @@ def create_app(
                 viewer_actor = None if actor_row is None else f"{page_origin}/ap/actors/{actor_row[0]}"
                 marks: dict[str, dict[str, Any] | None] = {}
                 for r in renditions:
-                    target = rendition_marks.local_rendition_object(conn, kb_id=kb.id, document_id=found.target, template=r.template)
+                    target = rendition_marks.local_rendition_object(conn, kb_id=kb.id, document_id=found.target, template=r.template, include_withdrawn=False)
                     marks[r.template] = None if target is None else {"score": plus_ones.counts(conn, target[0])["score"], "mine": viewer_actor is not None and plus_ones.has_mark(conn, target[0], actor_iri=viewer_actor), "own": viewer_account == target[1]}
                 return marks, viewer_actor is not None
             finally:
@@ -6922,7 +6922,7 @@ def create_app(
         return _make
 
     async def permalink_opinions_route(request: Request) -> Response:
-        """``GET /silvercord/{token}/opinions`` and ``GET /silvercord/{token}/renditions/{template}/opinions``: the opinions of the object of the page, with the refresh state of its fetch (DOCUMENT_RENDITIONS_AND_PUBLICATION_DESIGN.md Sections 5.8 and 5.11 B and D, phase E7a). A request starts a fetch when the conditions of Section 5.11 B2 hold; anonymous visitors too, because the conditions are of the object. The access rules are the ones of the document; a document that is not published gives ``{"published": false}`` (Section 5.11 D6)."""
+        """``GET /silvercord/{token}/opinions`` and ``GET /silvercord/{token}/renditions/{template}/opinions``: the opinions of the object of the page, with the refresh state of its fetch (DOCUMENT_RENDITIONS_AND_PUBLICATION_DESIGN.md Sections 5.8 and 5.11 B and D, phase E7a). A request starts a fetch when the conditions of Section 5.11 B2 hold; anonymous visitors too, because the conditions are of the object. The access rules are the ones of the document; a document that is not published gives ``{"published": false}`` (Section 5.11 D6). A withdrawn object (PUBLISH_VIEW_AND_PREVIEW_DESIGN.md PV7) exists and keeps its opinions: the route gives them as for a published object."""
         from ..federation import opinions as opinions_mod
         from ..store import federation_opinions as opinions_store
         from .accounts_routes import opinion_actions, rendition_marks
@@ -6954,7 +6954,7 @@ def create_app(
             conn = dbm.connect_existing(s.db_file)
             client = client_db.connect_client_existing(client_db.client_db_path(s.db_file))
             try:
-                target = rendition_marks.local_rendition_object(conn, kb_id=kb.id, document_id=found.target, template=template or PRIMARY_RENDITION_TEMPLATE)
+                target = rendition_marks.local_rendition_object(conn, kb_id=kb.id, document_id=found.target, template=template or PRIMARY_RENDITION_TEMPLATE, include_withdrawn=True)
                 if target is None:
                     return {"published": False, "object": None, "opinions": [], "counts": None, "refresh": None}
                 public_id, author_account_id = target
@@ -7026,7 +7026,7 @@ def create_app(
         def _opinion() -> Any:
             conn = dbm.connect_existing(s.db_file, readonly=True)
             try:
-                target = rendition_marks.local_rendition_object(conn, kb_id=kb.id, document_id=found.target, template=template or PRIMARY_RENDITION_TEMPLATE)
+                target = rendition_marks.local_rendition_object(conn, kb_id=kb.id, document_id=found.target, template=template or PRIMARY_RENDITION_TEMPLATE, include_withdrawn=True)
             finally:
                 conn.close()
             if target is None:

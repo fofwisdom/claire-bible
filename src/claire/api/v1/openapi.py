@@ -45,7 +45,7 @@ TAG_DESCRIPTIONS: dict[str, str] = {
     "Shared KB Collaboration": "Direct contributions, review actions, and membership management for shared knowledge bases.",
     "Graph Maintenance": "Alias correction cases of one knowledge base: list, verdict, rollback, and confirm.",
     "Client Extraction": "Zero-LLM personal KB staging, lease claims, and verified extraction submission.",
-    "Federation & Feeds": "ActivityPub publishing/retraction and personal feed subscriptions and ingestion.",
+    "Federation & Feeds": "ActivityPub publishing/withdrawal and personal feed subscriptions and ingestion.",
     "Account & Support": "Account OAuth 2.1 grant management and diagnostic support bundles.",
 }
 

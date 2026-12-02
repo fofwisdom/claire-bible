@@ -114,7 +114,7 @@
       "federation.status": "/api/federation/status",
       "federation.publish": "/api/federation/publish",
       "federation.publishPreview": "/api/federation/publish-preview",
-      "federation.retract": "/api/federation/retract",
+      "federation.withdraw": "/api/federation/withdraw",
       "syndication.dispatch": "/api/syndication/dispatch",
       "syndication.dispatches": "/api/syndication/dispatches",
       "ingest.create": "/ingest",
@@ -438,11 +438,11 @@
     return "";
   }
 
-  // The publish control of the reader. A published document has "발행 취소" (retract) in its place: the server sends the changes of a published document itself, so there is no manual update (owner, 2026-12-02).
+  // The publish control of the reader. A published document has "발행 취소" (withdraw) in its place: the server sends the changes of a published document itself, so there is no manual update (owner, 2026-12-02).
   function publishButtonHtml(theme, doc) {
     const block = publishBlockKey(theme);
     if (block === null) return "";
-    if (isPublished(theme, doc)) return `<button type="button" class="tt-btn" data-open-publish="${esc(doc.id)}" data-publish-mode="retract" title="${esc(tr("synd.kb.publish.retract_title"))}">${ic("megaphone")} ${esc(tr("synd.kb.publish.retract_action"))}</button>`;
+    if (isPublished(theme, doc)) return `<button type="button" class="tt-btn" data-open-publish="${esc(doc.id)}" data-publish-mode="withdraw" title="${esc(tr("synd.kb.publish.withdraw_title"))}">${ic("megaphone")} ${esc(tr("synd.kb.publish.withdraw_action"))}</button>`;
     const title = block ? tr(block) : tr("synd.kb.publish.action_title");
     return `<button type="button" class="tt-btn tt-btn-pri" data-open-publish="${esc(doc.id)}" data-publish-mode="publish" title="${esc(title)}" ${block ? "disabled" : ""}>${ic("megaphone")} ${esc(tr("synd.kb.publish.action"))}</button>`;
   }
@@ -805,7 +805,7 @@
     if (!doc) return false;
     const block = publishBlockKey(theme);
     if (block === null) return false;
-    // A retract is permitted also when a new publish is not (FEDERATION.md Section 7.6).
+    // A withdraw is permitted also when a new publish is not (FEDERATION.md Section 7.6).
     if (block && !isPublished(theme, doc)) { ticker(tr(block)); return false; }
     if (state.publishView && state.publishView.docId === docId) return true;
     const container = document.getElementById("headlines-container");
@@ -960,7 +960,7 @@
   function publishViewHtml(theme, doc) {
     const view = state.publishView;
     const published = isPublished(theme, doc);
-    const actionKey = published ? "synd.kb.publish.retract_action" : "synd.kb.publish.action";
+    const actionKey = published ? "synd.kb.publish.withdraw_action" : "synd.kb.publish.action";
     const c = followerCounts(view);
     const counts = { other: c.total ? tr("synd.kb.publish.preview.count", { count: c.other }) : "", claire: c.total ? tr("synd.kb.publish.preview.count", { count: c.claire }) : "", public: tr("synd.kb.publish.preview.anyone") };
     const tabs = PREVIEW_TABS.map((key) => {
@@ -968,7 +968,7 @@
       return `<button type="button" role="tab" class="synd-pv-tab" id="synd-pv-tab-${key}" aria-controls="synd-pv-pane" aria-selected="${on}" tabindex="${on ? 0 : -1}" data-publish-tab="${key}">${esc(tr(`synd.kb.publish.preview.${key}`))}${counts[key] ? ` <span class="synd-pv-muted">${esc(counts[key])}</span>` : ""}</button>`;
     }).join("");
     const templates = view.preview && Array.isArray(view.preview.renditions) ? view.preview.renditions : [];
-    return `<section class="synd-pv" role="region" aria-labelledby="synd-pv-title" data-publish-view="${esc(doc.id)}" data-publish-mode="${published ? "retract" : "publish"}">
+    return `<section class="synd-pv" role="region" aria-labelledby="synd-pv-title" data-publish-view="${esc(doc.id)}" data-publish-mode="${published ? "withdraw" : "publish"}">
       <div class="synd-pv-head">
         <button type="button" class="tt-btn" data-close-publish>← ${esc(tr("synd.kb.publish.back"))}</button>
         <h2 id="synd-pv-title" tabindex="-1">${ic("megaphone")} ${esc(tr(actionKey))}</h2>
@@ -987,7 +987,7 @@
         </div>
         <ul class="synd-pv-notice">
           ${published
-            ? `<li>${esc(tr("synd.kb.publish.notice.auto_update"))}</li><li>${esc(tr("synd.kb.publish.notice.retract_effect"))}</li><li>${esc(tr("synd.kb.publish.notice.retract_keeps"))}</li>`
+            ? `<li>${esc(tr("synd.kb.publish.notice.auto_update"))}</li><li>${esc(tr("synd.kb.publish.notice.withdraw_effect"))}</li><li>${esc(tr("synd.kb.publish.notice.withdraw_keeps"))}</li>`
             : `<li>${esc(tr("synd.kb.publish.notice.who"))}</li><li>${esc(tr("synd.kb.publish.notice.what"))}</li><li>${esc(tr("synd.kb.publish.notice.remove"))}</li>`}
         </ul>
       </div>
@@ -996,7 +996,7 @@
         <span class="synd-pv-actions">
           ${published
             ? `<button type="button" class="tt-btn" id="btn-cancel-publish" data-close-publish>${esc(tr("common.action.close"))}</button>
-          <button type="button" class="tt-btn synd-btn-danger" id="btn-confirm-retract" ${view.sending || !(view.preview && view.preview.object_id) ? "disabled" : ""}>${esc(tr("synd.kb.publish.retract_action"))}</button>`
+          <button type="button" class="tt-btn synd-btn-danger" id="btn-confirm-withdraw" ${view.sending || !(view.preview && view.preview.object_id) ? "disabled" : ""}>${esc(tr("synd.kb.publish.withdraw_action"))}</button>`
             : `<button type="button" class="tt-btn" id="btn-cancel-publish" data-close-publish>${esc(tr("common.action.cancel"))}</button>
           <button type="button" class="tt-btn tt-btn-pri" id="btn-confirm-publish" ${view.sending ? "disabled" : ""}>${ic("megaphone")} ${esc(tr("synd.kb.publish.action"))}</button>`}
         </span>
@@ -1044,8 +1044,8 @@
     });
     const confirmBtn = document.getElementById("btn-confirm-publish");
     if (confirmBtn) confirmBtn.addEventListener("click", () => sendPublish(theme, doc));
-    const retractBtn = document.getElementById("btn-confirm-retract");
-    if (retractBtn) retractBtn.addEventListener("click", () => sendRetract(theme, doc));
+    const withdrawBtn = document.getElementById("btn-confirm-withdraw");
+    if (withdrawBtn) withdrawBtn.addEventListener("click", () => sendWithdraw(theme, doc));
   }
 
   async function sendPublish(theme, doc) {
@@ -1082,31 +1082,31 @@
     }
   }
 
-  // Retract (POST /api/federation/retract): the object gets a tombstone, and the followers get a Delete. The object number comes from the preview.
-  async function sendRetract(theme, doc) {
+  // Withdraw (POST /api/federation/withdraw, PUBLISH_VIEW_AND_PREVIEW_DESIGN.md PV7): the object stays, and the followers get an Update to the title of a withdrawn publication and a mask. The document shows as not published; a new publish gives the same object its content again. The object number comes from the preview.
+  async function sendWithdraw(theme, doc) {
     const view = state.publishView;
     if (!view || view.sending || !(view.preview && view.preview.object_id)) return;
     view.sending = true;
-    view.message = tr("synd.kb.publish.retracting");
+    view.message = tr("synd.kb.publish.withdrawing");
     renderPublishView();
     try {
-      const resp = await fetch(apiUrlFor("federation.retract"), {
+      const resp = await fetch(apiUrlFor("federation.withdraw"), {
         method: "POST",
         headers: { "Content-Type": "application/json", Accept: "application/json" },
         body: JSON.stringify({ object_id: view.preview.object_id })
       });
       const data = await resp.json().catch(() => ({}));
       if (state.publishView !== view) return;
-      if (resp.status !== 202 || !data.retracted) {
+      if (resp.status !== 202 || !data.withdrawn) {
         view.sending = false;
-        view.message = tr("synd.kb.publish.retract_failed", { error: data.error || `HTTP ${resp.status}` });
+        view.message = tr("synd.kb.publish.withdraw_failed", { error: data.error || `HTTP ${resp.status}` });
         ticker(view.message);
         renderPublishView();
         return;
       }
       state.publishedKeys.delete(`${theme.id}:${doc.id}`);
       closePublishView();
-      ticker(tr("synd.kb.publish.retracted", { id: doc.id }));
+      ticker(tr("synd.kb.publish.withdrawn", { id: doc.id }));
       if (typeof bridge.onPublished === "function") bridge.onPublished();
     } catch (err) {
       if (state.publishView !== view) return;
@@ -1125,7 +1125,7 @@
       const theme = curTheme();
       const doc = (theme.documents || []).find((x) => x.id === state.activeArticleMenuDocId);
       const label = pop.querySelector('[data-art-cmd="publish"] [data-i18n]');
-      if (label) label.textContent = tr(doc && isPublished(theme, doc) ? "synd.kb.publish.retract_menu" : "synd.kb.publish.menu");
+      if (label) label.textContent = tr(doc && isPublished(theme, doc) ? "synd.kb.publish.withdraw_menu" : "synd.kb.publish.menu");
     });
   });
 

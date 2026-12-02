@@ -289,13 +289,13 @@ Claire `api` embeds the OAuth 2.1 Authorization Server (`src/claire/api/oauth.py
 
 ### 2.7 연합 발행 API (`/api/federation/*`)
 
-네이티브 연합 액터로 개인 지식 베이스 문서를 발행하거나 철회한다. 세 경로 모두 싱글 모드와 네트워크 모드에서 동일하게 동작한다(`ALL_MODES`). `active` 상태이고 USERNAME이 있는 계정은 `profile_public`과 무관하게 모두 연합 액터이며(결정 GD5), 서버 전체 연합 스위치는 없다(결정 GD4). 결정 GD8(규칙 N1 철회)에 따라 노트 작성·편집·삭제, 좋아요, 부스트, 인용뿐 아니라 개인 지식 베이스 문서 발행(`POST /api/federation/publish`)도 `profile_public`에 구애받지 않고 활성 액터 상태와 대상 개인 지식 베이스·문서의 공개 여부(`theme.is_public`, `not document.hidden`)만으로 허용된다(`409 profile_private` 없음, [`FEDERATION.md`](FEDERATION.md) 3.1절). `/api/federation/status`의 `discoverable` 필드는 액터의 `Person.discoverable` 불리언(`bool(account.profile_public)`)을 나타낸다. 전체 규칙은 [`FEDERATION.md`](FEDERATION.md) 7.5–7.7절, 스키마는 [`openapi.yaml`](openapi.yaml)에 있다.
+네이티브 연합 액터로 개인 지식 베이스 문서를 발행하거나 발행을 취소한다. 세 경로 모두 싱글 모드와 네트워크 모드에서 동일하게 동작한다(`ALL_MODES`). `active` 상태이고 USERNAME이 있는 계정은 `profile_public`과 무관하게 모두 연합 액터이며(결정 GD5), 서버 전체 연합 스위치는 없다(결정 GD4). 결정 GD8(규칙 N1 철회)에 따라 노트 작성·편집·삭제, 좋아요, 부스트, 인용뿐 아니라 개인 지식 베이스 문서 발행(`POST /api/federation/publish`)도 `profile_public`에 구애받지 않고 활성 액터 상태와 대상 개인 지식 베이스·문서의 공개 여부(`theme.is_public`, `not document.hidden`)만으로 허용된다(`409 profile_private` 없음, [`FEDERATION.md`](FEDERATION.md) 3.1절). `/api/federation/status`의 `discoverable` 필드는 액터의 `Person.discoverable` 불리언(`bool(account.profile_public)`)을 나타낸다. 전체 규칙은 [`FEDERATION.md`](FEDERATION.md) 7.5–7.7절, 스키마는 [`openapi.yaml`](openapi.yaml)에 있다.
 
 | 메서드 | 경로 | 스코프 | 기능 |
 | :--- | :--- | :--- | :--- |
 | `GET` | `/api/federation/status` | `owner` | 핸들, 액터 상태, `discoverable`(액터의 `Person.discoverable` 불리언, `bool(profile_public)`), 팔로워 수, 대기 중인 작업 수 |
 | `POST` | `/api/federation/publish` | `write` | 본문 `{"kb": "<개인 지식 베이스 번호>", "document_id": "<문서 ID>"}`. 공개 개인 지식 베이스의 숨기지 않은 추출 완료 문서만 발행한다. 처음이면 `create`, 다시 호출하면 같은 객체의 `update` 작업을 만든다. 응답 202 |
-| `POST` | `/api/federation/retract` | `write` | 본문 `{"object_id": "<객체 ID>"}`. 객체를 지우고 팔로워에게 `Delete`를 요청한다. 응답 202 |
+| `POST` | `/api/federation/withdraw` | `write` | 발행 취소. 본문 `{"object_id": "<객체 ID>"}`. 객체를 지우지 않는다(ActivityPub `Delete`가 아니다): 객체에 발행 취소 시각을 적고, 팔로워에게 제목 「발행을 취소했습니다」와 가림 표시로 바뀐 글을 `Update`로 보낸다. 의견·좋아요·부스트·고유 주소는 그대로 남고, 같은 문서를 다시 발행하면 같은 객체가 원래 내용으로 돌아온다. 응답 202 `{"withdrawn": true, "object_id", "task": {"id", "kind": "update"}}`. 이미 발행 취소한 객체는 404 `object_not_found`. 옛 경로 `/api/federation/retract`는 없다(`FEDERATION.md` §7.6) |
 
 - 발행은 비동기다. 202는 Claire가 객체와 작업을 저장했다는 뜻이고, 사이드카가 5초 안에 작업을 가져가 팔로워의 서버로 전달한다.
 - 오류 코드: 400 `invalid_request`, 404 `theme_not_found`·`document_not_found`·`object_not_found`, 409 `not_an_actor`·`theme_not_public`·`document_not_public`·`document_not_extracted`·`document_has_no_body`.

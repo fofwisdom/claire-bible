@@ -294,14 +294,14 @@ def delete_rendition(ctx: journal.HandlerContext, entry: journal.JournalEntry, a
 
 
 def _own_rendition(ctx: journal.HandlerContext, iri: str) -> int:
-    """The number of an own rendition object that is public now (a document object is its 대표 정리본). Refusal ``not_a_rendition`` for each other address."""
+    """The number of an own rendition object that is public now (a document object is its 대표 정리본). Refusal ``not_a_rendition`` for each other address, and for a withdrawn object: it offers no rendition (PUBLISH_VIEW_AND_PREVIEW_DESIGN.md PV7)."""
     prefix = f"{ctx.origin}/ap/objects/"
     try:
         public_id = ids.parse_public_id(iri[len(prefix):]) if iri.startswith(prefix) else None
     except ValueError:
         public_id = None
     owning = None if public_id is None else federation_store.owning_object(ctx.conn, public_id)
-    if owning is None:
+    if owning is None or owning[0].withdrawn_at is not None:
         raise journal.HandlerRefusal("not_a_rendition")
     obj = owning[0]
     row = ctx.conn.execute(

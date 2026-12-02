@@ -513,7 +513,7 @@ class ObjectRecord(_Sealed):
     public_id: str
     actor_public_id: str
     type: Literal["Article"]
-    # Contract 1.25 (PUBLISH_VIEW_AND_PREVIEW_DESIGN.md PV5): the title of the rendition body, else the title of the document.
+    # Contract 1.25 (PUBLISH_VIEW_AND_PREVIEW_DESIGN.md PV5): the title of the rendition body, else the title of the document. A withdrawn object (PV7) has the title of a withdrawn publication, a mask in ``summary`` and ``content``, and no ``body_hash`` and no source key; the shape does not change.
     name: str
     # Contract 1.25 (PV2): the abstract as HTML, or ``None`` when the document has no summary: each paragraph with ``&``, ``<``, and ``>`` escaped in ``<p>…</p>``, a single line break as ``<br>`` (``published_abstract_html``). Mastodon shows it under the title of an ``Article``; it does not read ``content`` of an ``Article``.
     summary: str | None
@@ -757,8 +757,28 @@ def _published_object_content(abstract: list[str], title: str, share_url: str | 
     return "".join(parts)
 
 
-def published_object_text(conn: Any, obj: Any, *, template: str, share_url: str | None) -> tuple[str, str | None, str]:
-    """``name``, ``summary``, and ``content`` of a published object (PUBLISH_VIEW_AND_PREVIEW_DESIGN.md PV2 and PV5). ``template`` selects the rendition body that gives the title. ``summary`` is the HTML of the abstract paragraphs (``published_abstract_html``), or ``None`` when the document has no summary. The object path, the local timeline items, and the opinions view use this one function, so that they agree with the delivery."""
+# The text of a withdrawn object (PUBLISH_VIEW_AND_PREVIEW_DESIGN.md PV7): one paragraph of characters that look like a masked text. It has no part of the document.
+WITHDRAWN_MASK_HTML = "<p>▒▒▒▒▒▒▒▒▒▒▒▒ ▒▒▒▒▒▒▒ ▒▒▒▒▒▒▒▒▒▒<br>▒▒▒▒▒ ▒▒▒▒▒▒▒▒ ▒▒▒▒▒▒</p>"
+
+
+def withdrawn_object_text(conn: Any, obj: Any, *, share_url: str | None, settings_lang: str | None) -> tuple[str, str, str]:
+    """``name``, ``summary``, and ``content`` of a withdrawn object (PV7). ``name`` is the catalog key ``federation.withdrawn.name`` in the locale of the account, else the server locale (``settings_lang``), else English: the rule of the automatic notice (FEDERATION.md Section 22.5 rule 4). ``summary`` is the mask, and ``content`` is the mask and then the link to the permalink, which stays."""
+    try:
+        owner_locale = accounts_store.AccountStore(conn).get(obj.account_id).locale
+    except accounts_store.AccountNotFound:
+        owner_locale = None
+    name = i18n_catalog.t("federation.withdrawn.name", locale=resolve_bot_locale(owner_locale=owner_locale, language_code=None, settings_lang=settings_lang))
+    content = WITHDRAWN_MASK_HTML
+    if share_url:
+        link = _html.escape(share_url)
+        content += f'<p><a href="{link}">{link}</a></p>'
+    return name, WITHDRAWN_MASK_HTML, content
+
+
+def published_object_text(conn: Any, obj: Any, *, template: str, share_url: str | None, settings_lang: str | None) -> tuple[str, str | None, str]:
+    """``name``, ``summary``, and ``content`` of a published object (PUBLISH_VIEW_AND_PREVIEW_DESIGN.md PV2 and PV5). ``template`` selects the rendition body that gives the title. ``summary`` is the HTML of the abstract paragraphs (``published_abstract_html``), or ``None`` when the document has no summary. The object path, the local timeline items, and the opinions view use this one function, so that they agree with the delivery. A withdrawn object gives the text of ``withdrawn_object_text``; ``settings_lang`` is the server locale (``CLAIRE_LANG``) for its title."""
+    if obj.withdrawn_at is not None:
+        return withdrawn_object_text(conn, obj, share_url=share_url, settings_lang=settings_lang)
     document = dbm.get_document_row(conn, obj.document_id, kb_id=obj.kb_id)
     rendition = renditions_store.get_rendition(conn, obj.document_id, obj.kb_id, template)
     body = "" if document is None else rendition_body_text(document, rendition)
@@ -1603,7 +1623,8 @@ def federation_internal_routes(settings: Any, *, now: Callable[[], float] = time
             address_token = permalinks.token_of(conn, "document", obj.document_id)
             share_url = None if address_token is None else permalinks.permalink_url(origin, address_token) + ("" if rendition_object is None else f"/renditions/{template}")
             body = rendition_body_text(document, rendition)
-            name, summary, html = published_object_text(conn, obj, template=template, share_url=share_url)
+            name, summary, html = published_object_text(conn, obj, template=template, share_url=share_url, settings_lang=getattr(settings, "ui_lang", None))
+            withdrawn = obj.withdrawn_at is not None
             client = _client()
             try:
                 reactions = client_store.count_object_reactions(client, [public_id])[public_id]
@@ -1626,9 +1647,10 @@ def federation_internal_routes(settings: Any, *, now: Callable[[], float] = time
                 rendition_of=None if rendition_object is None else str(obj.public_id),
                 template=None if rendition is None else cast(Literal["standard", "concise", "academic"], rendition.template),
                 template_version=None if rendition is None else rendition.template_version,
-                body_hash=None if not body else hashlib.sha256(body.encode("utf-8")).hexdigest(),
-                source_key=source_key,
-                source_id_version=document["source_id_version"] if source_key else None,
+                # A withdrawn object (PV7) offers no body and is in no source index: another Claire server must not show it as a rendition.
+                body_hash=None if not body or withdrawn else hashlib.sha256(body.encode("utf-8")).hexdigest(),
+                source_key=None if withdrawn else source_key,
+                source_id_version=document["source_id_version"] if source_key and not withdrawn else None,
                 plus_ones=marks["total"],
                 plus_one_servers=marks["servers"],
                 plus_one_score=marks["score"],

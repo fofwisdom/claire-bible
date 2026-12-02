@@ -29,7 +29,7 @@ T = TypeVar("T")
 DB_BUSY_TIMEOUT_MS = 30000
 DB_BUSY_TIMEOUT_SEC = 30.0
 
-SCHEMA_VERSION = 66
+SCHEMA_VERSION = 67
 SCHEMA_LINEAGE = "claire-bible/common"
 PAIR_REVIEW_BACKFILL_KEY = "pair_review_backfill_v38"
 RETIRED_SCHEMA_VERSIONS = frozenset({12})
@@ -1265,6 +1265,7 @@ def _migrate(conn: sqlite3.Connection) -> None:
     _migrate_v64_oauth_resource_and_hash(conn)
     _migrate_v65_worldview_isolation(conn)
     _migrate_v66_tbox_propositions(conn)
+    _migrate_v67_object_withdrawn_at(conn)
     _migrate_v33_knowledge_federation_limits(conn)
     _migrate_judged_counts(conn)
     _purge_markdown_bodies(conn)
@@ -2651,6 +2652,12 @@ def _migrate_v23_object_content_digest(conn: sqlite3.Connection) -> None:
     """v23 (FEDERATION_REMOTE_READING_DESIGN.md Section 5.5 rule 5): ``federation_objects.content_digest`` is the digest of the summary and the share link that the followers got last. NULL for an object from before this version: the first comparison stores the digest and sends nothing (rule 7). Idempotent (A3)."""
     if _table_exists(conn, "federation_objects") and "content_digest" not in {row[1] for row in conn.execute("PRAGMA table_info(federation_objects)")}:
         conn.execute("ALTER TABLE federation_objects ADD COLUMN content_digest TEXT")
+
+
+def _migrate_v67_object_withdrawn_at(conn: sqlite3.Connection) -> None:
+    """v67 (SCHEMA_VERSIONING.md "v67", PUBLISH_VIEW_AND_PREVIEW_DESIGN.md PV7): ``federation_objects.withdrawn_at`` is the time of the withdraw of a published object (the 발행 취소 of the owner), or NULL for an object that is published now. The step adds the nullable column when it is absent and changes no row: each object from before this version is published. Idempotent; it runs at each start."""
+    if _table_exists(conn, "federation_objects"):
+        _ensure_column(conn, "federation_objects", "withdrawn_at", "REAL")
 
 
 def _migrate_v61_account_time_zone(conn: sqlite3.Connection) -> None:

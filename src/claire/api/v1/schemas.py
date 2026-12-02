@@ -1008,16 +1008,16 @@ class FederationPublishResponse(SealedModel):
     created: bool
 
 
-class FederationRetractRequest(InputModel):
-    """Request body for `POST /api/v1/federation/retract`."""
+class FederationWithdrawRequest(InputModel):
+    """Request body for `POST /api/v1/federation/withdraw`."""
 
     object_id: str = Field(min_length=1)
 
 
-class FederationRetractResponse(SealedModel):
-    """Response for `POST /api/v1/federation/retract`."""
+class FederationWithdrawResponse(SealedModel):
+    """Response for `POST /api/v1/federation/withdraw`."""
 
-    retracted: bool
+    withdrawn: bool
     object_id: str
     task: FederationTaskSummary
 

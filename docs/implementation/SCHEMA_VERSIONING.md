@@ -53,8 +53,9 @@ v13은 사용자 기능을 더하지 않은 version이다. v9의 테이블, 컬�
 | 63 | 직전 version (아래 "v63" 절) | 별칭 교정: 교정 건, 질의, 판정, 동작 기록, 별칭 제외, 일괄 점검 테이블과 서버 설정 |
 | 64 | 직전 version (아래 "v64" 절) | 내장 OAuth 2.1 RFC 8707 `resource`·`client_name` 열 추가, 비해시(`sha256:` 미보유) 레거시 OAuth 토큰/코드/대기 요청 정리 |
 | 65 | 직전 version (아래 "v65" 절) | 세계관 격리: `knowledge_bases.effective_knowledge_type`·`worldview_updated_at`, `documents.worldview_hint`, `kf_remote_knowledge_bases.firewall_blocked`, `kb_worldview_overrides` |
-| 66 | 현재 version (아래 "v66" 절) | 선언적 TBox·명제 테이블(`propositions`, `proposition_evidence`), `relations` 시간·출처 투영 열, 안전 업서트(`ON CONFLICT DO UPDATE`) |
-| 67 이상 | 미래 version | 현재 코드가 변경하지 않고 거부 |
+| 66 | 직전 version (아래 "v66" 절) | 선언적 TBox·명제 테이블(`propositions`, `proposition_evidence`), `relations` 시간·출처 투영 열, 안전 업서트(`ON CONFLICT DO UPDATE`) |
+| 67 | 현재 version (아래 "v67" 절) | 발행 취소 시각 `federation_objects.withdrawn_at` |
+| 68 이상 | 미래 version | 현재 코드가 변경하지 않고 거부 |
 
 v12는 정본 DB에 진단 테이블을 추가해 관측성 저장소 분리 원칙(PRINCIPLES A4)을 위반했던 version이므로 영구 폐기한다(`RETIRED_SCHEMA_VERSIONS`).
 
@@ -586,7 +587,7 @@ Basis: [`ALIAS_CORRECTION_DESIGN.md`](../design/ALIAS_CORRECTION_DESIGN.md) Sect
 
 Basis: [`BUILTIN_MCP_OAUTH21_AND_RAUTHY_RETIREMENT_DESIGN.md`](../design/BUILTIN_MCP_OAUTH21_AND_RAUTHY_RETIREMENT_DESIGN.md) Section 3.2, decision `BO3` (2026-12-01).
 
-- **[code]** At v64, `src/claire/store/db.py::SCHEMA_VERSION` was `64` (now `66`; see "v66" below). `src/claire/store/db.py::_migrate_v64_oauth_resource_and_hash` runs idempotently on startup:
+- **[code]** At v64, `src/claire/store/db.py::SCHEMA_VERSION` was `64` (now `67`; see "v67" below). `src/claire/store/db.py::_migrate_v64_oauth_resource_and_hash` runs idempotently on startup:
   - Adds `resource TEXT` to `oauth_codes`, `oauth_pending_requests`, `oauth_tokens`, and `oauth_device_codes`, and adds `client_name TEXT` to `oauth_codes` and `oauth_tokens`.
   - Deletes legacy unhashed rows (`NOT LIKE 'sha256:%'` or `NULL`) from `oauth_codes`, `oauth_pending_requests`, and `oauth_device_codes`.
   - Revokes any legacy `oauth_tokens` rows lacking `sha256:` prefixes on `token` or `refresh_token` (`revoked_at = COALESCE(revoked_at, now)`) so zero plaintext OAuth secrets remain valid in SQLite.
@@ -598,7 +599,7 @@ Basis: [`BUILTIN_MCP_OAUTH21_AND_RAUTHY_RETIREMENT_DESIGN.md`](../design/BUILTIN
 
 Basis: [`WORLDVIEW_ISOLATION_AND_CONTAMINATION_CONTROL_DESIGN.md`](../design/WORLDVIEW_ISOLATION_AND_CONTAMINATION_CONTROL_DESIGN.md) Section 6 (2026-12-01).
 
-- **[code]** At v65, `src/claire/store/db.py::SCHEMA_VERSION` was `65` (now `66`; see "v66" below). `src/claire/store/db.py::_migrate_v65_worldview_isolation` runs idempotently on startup (`PRINCIPLES.md` A3):
+- **[code]** At v65, `src/claire/store/db.py::SCHEMA_VERSION` was `65` (now `67`; see "v67" below). `src/claire/store/db.py::_migrate_v65_worldview_isolation` runs idempotently on startup (`PRINCIPLES.md` A3):
   - Adds `effective_knowledge_type TEXT CHECK (effective_knowledge_type IN ('real', 'fictional'))` and `worldview_updated_at REAL` to `knowledge_bases`.
   - Adds `worldview_hint TEXT CHECK (worldview_hint IN ('real', 'fictional', 'mixed'))` to `documents`.
   - Adds `firewall_blocked INTEGER NOT NULL DEFAULT 0` to `kf_remote_knowledge_bases`. `src/claire/federation/knowledge/remote_kbs.py::TABLES` stays at its v30 15-column signature. This lets `init_db` keep live v64 rows before v65 adds `firewall_blocked`.
@@ -611,7 +612,7 @@ Basis: [`WORLDVIEW_ISOLATION_AND_CONTAMINATION_CONTROL_DESIGN.md`](../design/WOR
 
 Basis: [`DECLARATIVE_TBOX_AND_RULE_INFERENCE_DESIGN.md`](../design/DECLARATIVE_TBOX_AND_RULE_INFERENCE_DESIGN.md) Section 5 (`2026-12-02`, `337c0b39` working tree).
 
-- **[code]** `src/claire/store/db.py::SCHEMA_VERSION` is `66`. `src/claire/store/db.py::_migrate_v66_tbox_propositions` runs idempotently on startup (`PRINCIPLES.md` A3). It adds no telemetry tables to `claire.db` (`PRINCIPLES.md` A4).
+- **[code]** At v66, `src/claire/store/db.py::SCHEMA_VERSION` was `66` (now `67`; see "v67" below). `src/claire/store/db.py::_migrate_v66_tbox_propositions` runs idempotently on startup (`PRINCIPLES.md` A3). It adds no telemetry tables to `claire.db` (`PRINCIPLES.md` A4).
 - **[code]** Valid proposition origins are `src/claire/store/db.py::PROPOSITION_ORIGINS` (`asserted`, `rule_inferred`, `cross_linked`). `src/claire/store/db.py::deterministic_proposition_id` builds deterministic `"prop_" + sha256[:24]` IDs over the natural key.
 - **[code]** New tables, indexes, and triggers:
   - Table `propositions` (`id`, `kb_id`, `subject_entity_id`, `predicate`, `object_entity_id`, `literal_text`, `origin`, `rule_id`, `provisional`, `confidence`, `valid_from`, `valid_to`, `recorded_at`, `superseded_at`, `contradiction_group_id`). Foreign keys use `ON DELETE CASCADE` on `knowledge_bases` and `entities`.
@@ -627,3 +628,12 @@ Basis: [`DECLARATIVE_TBOX_AND_RULE_INFERENCE_DESIGN.md`](../design/DECLARATIVE_T
   - Other proposition helpers: `upsert_proposition`, `add_proposition_evidence`, `list_entity_propositions`, `list_kb_propositions`, `supersede_proposition`, and `set_proposition_contradiction_group`.
   - Cleanup helpers `_cleanup_document_proposition_evidence` and `_prune_invalidated_rule_inferred` run inside `reset_graph`, `merge_documents`, `rollback_document_graph_contributions`, `purge_document_cascade`, and `heal_graph`. `rollback_document_graph_contributions` (with `prune_orphans=True`), `purge_document_cascade`, and `heal_graph` also prune orphaned non-observation propositions whose relations or documents were deleted and refresh `src/claire/store/inference.py::detect_and_tag_contradictions` for affected knowledge bases.
 - **[test]** `tests/test_store_v66_propositions.py`, `tests/test_migrate.py`, `tests/test_knowledge_federation_kf3.py`.
+
+## v67 (withdraw of a publication)
+
+Basis: [`PUBLISH_VIEW_AND_PREVIEW_DESIGN.md`](../design/PUBLISH_VIEW_AND_PREVIEW_DESIGN.md) PV7 (owner decision 2026-12-02).
+
+- **[code]** `src/claire/store/db.py::SCHEMA_VERSION` is `67`. `src/claire/store/db.py::_migrate_v67_object_withdrawn_at` adds the nullable column `federation_objects.withdrawn_at REAL` when it is absent. It runs at each start and changes no row: each object from before this version is published (`NULL`). The operator does nothing.
+- **[code]** `withdrawn_at` is the time of the withdraw of a published object (the 발행 취소 of the owner), or `NULL` for an object that is published now. `src/claire/store/federation.py::withdraw_object` sets it, `publish_document` clears it, and `FederationObject.withdrawn_at` has it. A withdrawn object keeps its row, its rendition objects, its +1 marks, and its opinions; `list_objects` and `count_objects` leave it out. `retract_object` (the privacy triggers) deletes the row as before ([`FEDERATION.md`](FEDERATION.md) Sections 4.4, 7.6, and 8.5).
+- **[code]** Columns of `federation_objects` now: `public_id`, `account_id`, `kb_id`, `document_id`, `published_by_account_id`, `published_at`, `updated_at`, `content_digest` (v23), `withdrawn_at` (v67).
+- **[test]** `tests/test_federation_withdraw.py` (`test_v66_database_gets_the_column_and_keeps_its_objects`).

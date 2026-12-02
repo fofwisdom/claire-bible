@@ -25,7 +25,7 @@ tags:
   - name: "Client Extraction"
     description: "Zero-LLM personal KB staging, lease claims, and verified extraction submission."
   - name: "Federation & Feeds"
-    description: "ActivityPub publishing/retraction and personal feed subscriptions and ingestion."
+    description: "ActivityPub publishing/withdrawal and personal feed subscriptions and ingestion."
   - name: "Account & Support"
     description: "Account OAuth 2.1 grant management and diagnostic support bundles."
   - name: "OAuth 2.1"
@@ -2622,13 +2622,13 @@ paths:
           application/json:
             schema:
               "$ref": "#/components/schemas/FederationPublishRequest"
-  "/api/v1/federation/retract":
+  "/api/v1/federation/withdraw":
     post:
       tags:
         - "Federation & Feeds"
-      summary: "Retract a published ActivityPub object"
-      description: "Delete a published object, record a tombstone, and enqueue Delete activity delivery."
-      operationId: v1FederationRetract
+      summary: "Withdraw a published ActivityPub object"
+      description: "Withdraw the publication of an object. The object, its permalink, and its opinions, likes, and boosts stay: followers get an Update that changes the post to a withdrawn title and masked text. A new publish of the document gives the same object its content again."
+      operationId: v1FederationWithdraw
       x-claire-access: write
       x-claire-surface: system
       x-claire-capability: write
@@ -2639,11 +2639,11 @@ paths:
         - SessionCookie: []
       responses:
         "202":
-          description: "Retract a published ActivityPub object"
+          description: "Withdraw a published ActivityPub object"
           content:
             application/json:
               schema:
-                "$ref": "#/components/schemas/FederationRetractResponse"
+                "$ref": "#/components/schemas/FederationWithdrawResponse"
         "400":
           description: "Invalid request parameters or JSON body."
           content:
@@ -2673,7 +2673,7 @@ paths:
         content:
           application/json:
             schema:
-              "$ref": "#/components/schemas/FederationRetractRequest"
+              "$ref": "#/components/schemas/FederationWithdrawRequest"
   "/api/v1/feeds":
     get:
       tags:
@@ -5753,36 +5753,6 @@ components:
         - created
       title: FederationPublishResponse
       type: object
-    FederationRetractRequest:
-      additionalProperties: false
-      description: "Request body for `POST /api/v1/federation/retract`."
-      properties:
-        object_id:
-          minLength: 1
-          title: "Object Id"
-          type: string
-      required:
-        - object_id
-      title: FederationRetractRequest
-      type: object
-    FederationRetractResponse:
-      additionalProperties: false
-      description: "Response for `POST /api/v1/federation/retract`."
-      properties:
-        retracted:
-          title: Retracted
-          type: boolean
-        object_id:
-          title: "Object Id"
-          type: string
-        task:
-          "$ref": "#/components/schemas/FederationTaskSummary"
-      required:
-        - retracted
-        - object_id
-        - task
-      title: FederationRetractResponse
-      type: object
     FederationStatusResponse:
       additionalProperties: false
       description: "Response for `GET /api/v1/federation/status`."
@@ -5839,6 +5809,36 @@ components:
         - id
         - kind
       title: FederationTaskSummary
+      type: object
+    FederationWithdrawRequest:
+      additionalProperties: false
+      description: "Request body for `POST /api/v1/federation/withdraw`."
+      properties:
+        object_id:
+          minLength: 1
+          title: "Object Id"
+          type: string
+      required:
+        - object_id
+      title: FederationWithdrawRequest
+      type: object
+    FederationWithdrawResponse:
+      additionalProperties: false
+      description: "Response for `POST /api/v1/federation/withdraw`."
+      properties:
+        withdrawn:
+          title: Withdrawn
+          type: boolean
+        object_id:
+          title: "Object Id"
+          type: string
+        task:
+          "$ref": "#/components/schemas/FederationTaskSummary"
+      required:
+        - withdrawn
+        - object_id
+        - task
+      title: FederationWithdrawResponse
       type: object
     FeedDetailResponse:
       additionalProperties: false

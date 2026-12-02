@@ -125,7 +125,7 @@ KB_ROUTES = [
     ("POST", "/api/federation/timeline/{item_id}/ingest", "owner", "write"),
     ("POST", "/api/feeds/items/{item_id}/ingest", "owner", "write"),
     ("POST", "/api/federation/publish", "write", "write"),
-    ("POST", "/api/federation/retract", "write", "write"),
+    ("POST", "/api/federation/withdraw", "write", "write"),
     ("POST", "/api/syndication/dispatch", "write", "write"),
     ("POST", "/ingest", "write", "write"),
     ("POST", "/ingest-stream", "write", "write"),
@@ -178,7 +178,7 @@ KB_ROUTES = [
     ("POST", "/api/v1/extraction/sources/{document_id}/renew", "write", "write"),
     ("POST", "/api/v1/extraction/sources/{document_id}/submit", "write", "write"),
     ("POST", "/api/v1/federation/publish", "write", "write"),
-    ("POST", "/api/v1/federation/retract", "write", "write"),
+    ("POST", "/api/v1/federation/withdraw", "write", "write"),
     ("POST", "/api/v1/feeds/items/{item_id}/ingest", "owner", "write"),
 ]
 STEP_UP_ROUTES = {("DELETE", "/"), ("DELETE", "/api/v1/kbs/{kb}"), ("PUT", "/api/admin/kb/{number}/moderators/{account}"), ("DELETE", "/api/admin/kb/{number}/moderators/{account}"), ("POST", "/api/admin/kb/{number}/worldview-override")}
@@ -226,7 +226,7 @@ def test_route_review_of_the_old_collaborator_level() -> None:
     for key in (("POST", "/document/presentation/generate"), ("POST", "/document/presentation/compose"), ("POST", "/document/presentation/compile"), ("PUT", "/document/presentation/adoc")):
         assert (policy[key].access, policy[key].capability) == ("owner", "maintain"), key
     assert (policy[("GET", "/document/raw")].access, policy[("GET", "/document/raw")].capability) == ("write", "read")
-    for path in ("/api/federation/publish", "/api/federation/retract", "/api/syndication/dispatch"):
+    for path in ("/api/federation/publish", "/api/federation/withdraw", "/api/syndication/dispatch"):
         assert (policy[("POST", path)].access, policy[("POST", path)].capability) == ("write", "write"), path
     with pytest.raises(ValueError):
         security._namespaced("owner", "not-a-capability")

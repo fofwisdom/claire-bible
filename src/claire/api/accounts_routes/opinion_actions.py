@@ -134,7 +134,7 @@ def routes(ctx: AccountsContext) -> list[Route]:
             url = None if token is None else permalinks.permalink_url(origin, token) + ("" if rendition is None else f"/renditions/{rendition.template}")
             published_at = obj.published_at if rendition is None else rendition.created_at
             updated_at = obj.updated_at if rendition is None else rendition.updated_at
-            title, summary, content_html = published_object_text(conn, obj, template=PRIMARY_RENDITION_TEMPLATE if rendition is None else rendition.template, share_url=url)
+            title, summary, content_html = published_object_text(conn, obj, template=PRIMARY_RENDITION_TEMPLATE if rendition is None else rendition.template, share_url=url, settings_lang=getattr(ctx.settings, "ui_lang", None))
             item: dict[str, Any] = {"object_iri": iri, "url": url, "type": "Article", "name": title, "summary": summary, "sensitive": False, "content_html": content_html, "language": None, "attachments": [], "context": None, "in_reply_to": None, "quote": None, "published_at": published_at, "updated_at": updated_at}
         else:
             note = notes_store.get_note(client, number)

@@ -102,7 +102,7 @@ Audit of the repository at the base commit shows these verified measurements:
 | `Client Extraction` | `POST /api/v1/extraction/sources/{document_id}/submit` | `write` (`CT4`) | Replaces `POST /api/client-extraction/sources/{document_id}/submit`. *(Phase 1: enforces `based_on` vs `same_as` under `ConfigDict(extra="forbid", strict=True)`. Phase 2: validates TBox domain/range, acyclicity, temporal bounds, and proposition evidence.)* |
 | `Federation & Feeds` | `GET /api/v1/federation/status` | `owner` | Replaces `GET /api/federation/status`. |
 | `Federation & Feeds` | `POST /api/v1/federation/publish` | `write` | Replaces `POST /api/federation/publish`. |
-| `Federation & Feeds` | `POST /api/v1/federation/retract` | `write` | Replaces `POST /api/federation/retract`. |
+| `Federation & Feeds` | `POST /api/v1/federation/withdraw` | `write` | Replaces `POST /api/federation/withdraw`. Until 2026-12-02 the two routes had the name `retract` and removed the object; PV7 of [`PUBLISH_VIEW_AND_PREVIEW_DESIGN.md`](PUBLISH_VIEW_AND_PREVIEW_DESIGN.md) made the 발행 취소 an edit that keeps the object. |
 | `Federation & Feeds` | `GET /api/v1/feeds` · `POST /api/v1/feeds` · `DELETE /api/v1/feeds` | `owner` | Replaces `/api/feeds` CRUD. |
 | `Federation & Feeds` | `GET /api/v1/feeds/items` · `PATCH /api/v1/feeds/items` | `owner` | Replaces `/api/feeds/items`. |
 | `Federation & Feeds` | `POST /api/v1/feeds/items/{item_id}/ingest` | `owner` / `write` | Replaces `/api/feeds/items/{item_id}/ingest`. |

@@ -191,14 +191,15 @@ def test_import_graph_bundle_preserves_propositions_and_enforces_fk(tmp_path: Pa
 
 
 def test_v66_schema_parity_and_idempotent_v65_migration(tmp_path: Path) -> None:
-    assert dbm.SCHEMA_VERSION == 66
+    # The step of version 66 is in each later version too.
+    assert dbm.SCHEMA_VERSION >= 66
     fresh_db = tmp_path / "fresh.db"
     upgraded_db = tmp_path / "upgraded.db"
 
     f_conn = dbm.connect(fresh_db)
     try:
         dbm.init_db(f_conn)
-        assert dbm.stored_schema_version(f_conn) == 66
+        assert dbm.stored_schema_version(f_conn) == dbm.SCHEMA_VERSION
         fresh_tables = {r[0] for r in f_conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
         fresh_indexes = {r[0] for r in f_conn.execute("SELECT name FROM sqlite_master WHERE type='index'").fetchall()}
         fresh_prop_triggers = [(str(r[0]), str(r[1])) for r in f_conn.execute("SELECT name, sql FROM sqlite_master WHERE type='trigger' AND name LIKE 'proposition_evidence_%' ORDER BY name").fetchall()]
@@ -253,7 +254,7 @@ def test_v66_schema_parity_and_idempotent_v65_migration(tmp_path: Path) -> None:
         c = dbm.connect(upgraded_db)
         try:
             dbm.init_db(c)
-            assert dbm.stored_schema_version(c) == 66
+            assert dbm.stored_schema_version(c) == dbm.SCHEMA_VERSION
             counts_per_run.append((c.execute("SELECT COUNT(*) FROM propositions").fetchone()[0], c.execute("SELECT COUNT(*) FROM proposition_evidence").fetchone()[0]))
         finally:
             c.close()

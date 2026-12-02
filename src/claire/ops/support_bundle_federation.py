@@ -181,7 +181,7 @@ def collect_account_federation(settings: Any, *, account_id: int, now: float, si
         "actor": {},
         "sidecar": sidecar_summary,
         "followers": {"total": 0},
-        "published_objects": {"total": 0},
+        "published_objects": {"total": 0, "withdrawn": 0},
         "outbox_tasks": {"by_kind_status": [], "recent_errors": []},
         "client_db": "absent",
     }
@@ -209,7 +209,10 @@ def collect_account_federation(settings: Any, *, account_id: int, now: float, si
         if "federation_followers" in tables:
             report["followers"] = {"total": int(claire.execute("SELECT COUNT(*) FROM federation_followers WHERE account_id=?", (account_id,)).fetchone()[0])}
         if "federation_objects" in tables:
-            report["published_objects"] = {"total": int(claire.execute("SELECT COUNT(*) FROM federation_objects WHERE account_id=?", (account_id,)).fetchone()[0])}
+            # ``total`` has each object row; ``withdrawn`` has the rows of a withdrawn publication (PUBLISH_VIEW_AND_PREVIEW_DESIGN.md PV7), which no list of published documents shows. A database from before version 67 has no such column.
+            has_withdrawn = any(row[1] == "withdrawn_at" for row in claire.execute("PRAGMA table_info(federation_objects)"))
+            total, withdrawn = claire.execute(f"SELECT COUNT(*), {'COUNT(withdrawn_at)' if has_withdrawn else '0'} FROM federation_objects WHERE account_id=?", (account_id,)).fetchone()
+            report["published_objects"] = {"total": int(total), "withdrawn": int(withdrawn)}
         if "federation_outbox" in tables:
             report["outbox_tasks"] = {
                 "by_kind_status": _group_status(claire, "federation_outbox", account_id),

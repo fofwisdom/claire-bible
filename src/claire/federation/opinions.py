@@ -173,7 +173,7 @@ def opinions_view(conn: sqlite3.Connection, client: sqlite3.Connection, *, objec
 
 
 def purge_gone_objects(conn: sqlite3.Connection, client: sqlite3.Connection, *, origin: str) -> int:
-    """Delete the opinions and the fetch of each object that is gone (Section 5.11 C4): an own object without its row (a retract, a gone rendition, a purge), and an object of another server that is not a cached rendition now (rule C2). Return the number of deleted opinions. The caller commits ``client``."""
+    """Delete the opinions and the fetch of each object that is gone (Section 5.11 C4): an own object without its row (a retract, a gone rendition, a purge), and an object of another server that is not a cached rendition now (rule C2). A withdrawn object (PUBLISH_VIEW_AND_PREVIEW_DESIGN.md PV7) has its row and keeps its opinions. Return the number of deleted opinions. The caller commits ``client``."""
     prefix = f"{origin.rstrip('/')}/ap/objects/"
     removed = 0
     for object_iri in opinions_store.object_iris(client):
@@ -188,7 +188,7 @@ def purge_gone_objects(conn: sqlite3.Connection, client: sqlite3.Connection, *, 
 
 
 def active_objects(conn: sqlite3.Connection, client: sqlite3.Connection, *, origin: str, now: float) -> list[tuple[str, float]]:
-    """The own published objects that got a delivered reply, a like, or a quote request in the last 7 days (Section 5.11 E), the newest activity first, ``REFRESH_MAX_OBJECTS`` at most: (the object address, the time of its publication)."""
+    """The own objects (published or withdrawn) that got a delivered reply, a like, or a quote request in the last 7 days (Section 5.11 E), the newest activity first, ``REFRESH_MAX_OBJECTS`` at most: (the object address, the time of its publication)."""
     since = now - ACTIVE_SECONDS
     prefix = f"{origin.rstrip('/')}/ap/objects/"
     last: dict[int, float] = {}

@@ -967,14 +967,23 @@ def test_e2e_publish_and_handoff_through_a_real_api_process(tmp_path):
             assert internal("POST", f"/outbox-tasks/{tasks[0]['id']}/ack", {"result": "handed_off", "error_code": None}).json()["status"] == "handed_off"
             assert [i["id"] for i in internal("GET", f"/actors/{ALICE_PUBLIC_ID}/outbox").json()["items"]] == [object_id]
 
-            # A second publish is an update of the same object. A retract gives a delete task and 410.
+            # A second publish is an update of the same object. A withdraw (PUBLISH_VIEW_AND_PREVIEW_DESIGN.md PV7) is an update too: the object stays, with a mask in place of its text and the same permalink.
             assert public("/api/federation/publish", {"kb": str(theme_number), "document_id": "doc-1"}).json()["task"]["kind"] == "update"
-            assert public("/api/federation/retract", {"object_id": object_id}).status_code == 202
+            withdrawn = public("/api/federation/withdraw", {"object_id": object_id})
+            assert (withdrawn.status_code, withdrawn.json()["withdrawn"], withdrawn.json()["task"]["kind"]) == (202, True, "update")
             kinds = [(t["kind"], t["object_public_id"]) for t in internal("GET", "/outbox-tasks").json()["tasks"]]
-            assert kinds == [("update", object_id), ("delete", object_id)]
-            gone = internal("GET", f"/objects/{object_id}")
-            assert gone.status_code == 410 and gone.json()["error"] == "gone"
+            assert kinds == [("update", object_id), ("update", object_id)]
+            masked = internal("GET", f"/objects/{object_id}")
+            assert masked.status_code == 200
+            assert (masked.json()["name"], masked.json()["summary"], masked.json()["url"], masked.json()["published_at"]) == ("Publication withdrawn", federation_routes.WITHDRAWN_MASK_HTML, record["url"], record["published_at"])
+            assert masked.json()["content"].startswith(federation_routes.WITHDRAWN_MASK_HTML) and f'href="{record["url"]}"' in masked.json()["content"] and "First Post" not in masked.text
             assert internal("GET", f"/actors/{ALICE_PUBLIC_ID}/outbox").json()["total"] == 0
+            # The permalink of the document stays, and a new publish gives the same object its content again.
+            assert httpx.get(record["url"], timeout=10, follow_redirects=True).status_code == 200
+            again = public("/api/federation/publish", {"kb": str(theme_number), "document_id": "doc-1"}).json()
+            assert (again["object"]["id"], again["created"], again["task"]["kind"]) == (object_id, False, "update")
+            assert internal("GET", f"/objects/{object_id}").json()["name"] == "First Post"
+            assert [i["id"] for i in internal("GET", f"/actors/{ALICE_PUBLIC_ID}/outbox").json()["items"]] == [object_id]
 
         # The public listener has no outbox path.
         assert httpx.get(f"{origin}{INTERNAL_PREFIX}/outbox-tasks", timeout=5).status_code == 404
