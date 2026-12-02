@@ -23,7 +23,6 @@ __all__ = [
     "NoteTextError",
     "RenderedNote",
     "hashtag_href",
-    "label_to_hashtag",
     "normalize_handle",
     "normalize_hashtag",
     "normalize_language",
@@ -44,7 +43,6 @@ _TOKEN = re.compile(f"(?P<url>{_URL})|(?P<mention>{_MENTION})|(?P<tag>{_HASHTAG}
 _LANGUAGE = re.compile(r"^[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8}){0,3}$")
 _HANDLE = re.compile(r"^@?([A-Za-z0-9_][A-Za-z0-9_.-]{0,63})@([A-Za-z0-9](?:[A-Za-z0-9.-]{0,251}[A-Za-z0-9])?)$")
 _PARAGRAPH_BREAK = re.compile(r"\n[ \t]*\n+")
-_WORD_RUNS = re.compile(r"[^\W_]+", re.UNICODE)
 # Characters that end a sentence after an address are not a part of the address.
 _URL_TRAILING_SENTENCE = ".,;:!?'\""
 _URL_REL = "nofollow noopener noreferrer"
@@ -90,18 +88,6 @@ def normalize_language(value: str) -> str | None:
 def normalize_hashtag(value: str) -> str:
     """Normalize a hashtag name with Unicode NFKC and lowercase."""
     return unicodedata.normalize("NFKC", value).lower()
-
-
-def label_to_hashtag(label: str, *, max_chars: int = 64) -> str | None:
-    """Convert a label to a valid hashtag name without ``#``, or ``None`` when it cannot make one."""
-    nfkc = unicodedata.normalize("NFKC", label)
-    words = _WORD_RUNS.findall(nfkc)
-    if not words:
-        return None
-    joined = words[0] if len(words) == 1 else "".join(word[0].upper() + word[1:] for word in words)
-    if not joined or not any(ch.isalpha() for ch in joined) or len(joined) > max_chars:
-        return None
-    return joined
 
 
 def hashtag_href(origin: str, tag: str) -> str:

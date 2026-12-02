@@ -29,7 +29,7 @@ T = TypeVar("T")
 DB_BUSY_TIMEOUT_MS = 30000
 DB_BUSY_TIMEOUT_SEC = 30.0
 
-SCHEMA_VERSION = 67
+SCHEMA_VERSION = 68
 SCHEMA_LINEAGE = "claire-bible/common"
 PAIR_REVIEW_BACKFILL_KEY = "pair_review_backfill_v38"
 RETIRED_SCHEMA_VERSIONS = frozenset({12})
@@ -1266,6 +1266,7 @@ def _migrate(conn: sqlite3.Connection) -> None:
     _migrate_v65_worldview_isolation(conn)
     _migrate_v66_tbox_propositions(conn)
     _migrate_v67_object_withdrawn_at(conn)
+    _migrate_v68_relations_unique_index(conn)
     _migrate_v33_knowledge_federation_limits(conn)
     _migrate_judged_counts(conn)
     _purge_markdown_bodies(conn)
@@ -2658,6 +2659,30 @@ def _migrate_v67_object_withdrawn_at(conn: sqlite3.Connection) -> None:
     """v67 (SCHEMA_VERSIONING.md "v67", PUBLISH_VIEW_AND_PREVIEW_DESIGN.md PV7): ``federation_objects.withdrawn_at`` is the time of the withdraw of a published object (the 발행 취소 of the owner), or NULL for an object that is published now. The step adds the nullable column when it is absent and changes no row: each object from before this version is published. Idempotent; it runs at each start."""
     if _table_exists(conn, "federation_objects"):
         _ensure_column(conn, "federation_objects", "withdrawn_at", "REAL")
+
+
+def _has_unique_index_on(conn: sqlite3.Connection, table: str, columns: tuple[str, ...]) -> bool:
+    """Return True when ``table`` has a non-partial UNIQUE index whose exact column set matches ``columns``."""
+    escaped_table = table.replace('"', '""')
+    expected = set(columns)
+    for row in conn.execute(f'PRAGMA index_list("{escaped_table}")').fetchall():
+        if int(row[2]) != 1 or int(row[4]) != 0:
+            continue
+        escaped_idx = str(row[1]).replace('"', '""')
+        col_names = [col[2] for col in conn.execute(f'PRAGMA index_info("{escaped_idx}")').fetchall()]
+        if len(col_names) == len(columns) and all(isinstance(c, str) for c in col_names) and set(col_names) == expected:
+            return True
+    return False
+
+
+def _migrate_v68_relations_unique_index(conn: sqlite3.Connection) -> None:
+    """v68 (SCHEMA_VERSIONING.md "v68"): add a unique index on ``relations(kb_id, type, source_id, target_id)`` when an upgraded pre-v14 table lacks one, so ``ON CONFLICT(kb_id, type, source_id, target_id)`` in ``upsert_relation`` matches a unique constraint."""
+    if not _table_exists(conn, "relations"):
+        return
+    if not {"kb_id", "type", "source_id", "target_id"}.issubset(_column_names(conn, "relations")):
+        return
+    if not _has_unique_index_on(conn, "relations", ("kb_id", "type", "source_id", "target_id")):
+        conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_relations_kb_triple ON relations(kb_id, type, source_id, target_id)")
 
 
 def _migrate_v61_account_time_zone(conn: sqlite3.Connection) -> None:

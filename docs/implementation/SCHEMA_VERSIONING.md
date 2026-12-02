@@ -54,8 +54,9 @@ v13은 사용자 기능을 더하지 않은 version이다. v9의 테이블, 컬�
 | 64 | 직전 version (아래 "v64" 절) | 내장 OAuth 2.1 RFC 8707 `resource`·`client_name` 열 추가, 비해시(`sha256:` 미보유) 레거시 OAuth 토큰/코드/대기 요청 정리 |
 | 65 | 직전 version (아래 "v65" 절) | 세계관 격리: `knowledge_bases.effective_knowledge_type`·`worldview_updated_at`, `documents.worldview_hint`, `kf_remote_knowledge_bases.firewall_blocked`, `kb_worldview_overrides` |
 | 66 | 직전 version (아래 "v66" 절) | 선언적 TBox·명제 테이블(`propositions`, `proposition_evidence`), `relations` 시간·출처 투영 열, 안전 업서트(`ON CONFLICT DO UPDATE`) |
-| 67 | 현재 version (아래 "v67" 절) | 발행 취소 시각 `federation_objects.withdrawn_at` |
-| 68 이상 | 미래 version | 현재 코드가 변경하지 않고 거부 |
+| 67 | 직전 version (아래 "v67" 절) | 발행 취소 시각 `federation_objects.withdrawn_at` |
+| 68 | 현재 version (아래 "v68" 절) | v14 이전 승격 DB의 `relations(kb_id, type, source_id, target_id)` 고유 인덱스 `idx_relations_kb_triple` 보장 |
+| 69 이상 | 미래 version | 현재 코드가 변경하지 않고 거부 |
 
 v12는 정본 DB에 진단 테이블을 추가해 관측성 저장소 분리 원칙(PRINCIPLES A4)을 위반했던 version이므로 영구 폐기한다(`RETIRED_SCHEMA_VERSIONS`).
 
@@ -633,7 +634,13 @@ Basis: [`DECLARATIVE_TBOX_AND_RULE_INFERENCE_DESIGN.md`](../design/DECLARATIVE_T
 
 Basis: [`PUBLISH_VIEW_AND_PREVIEW_DESIGN.md`](../design/PUBLISH_VIEW_AND_PREVIEW_DESIGN.md) PV7 (owner decision 2026-12-02).
 
-- **[code]** `src/claire/store/db.py::SCHEMA_VERSION` is `67`. `src/claire/store/db.py::_migrate_v67_object_withdrawn_at` adds the nullable column `federation_objects.withdrawn_at REAL` when it is absent. It runs at each start and changes no row: each object from before this version is published (`NULL`). The operator does nothing.
+- **[code]** `src/claire/store/db.py::SCHEMA_VERSION` was `67` (now `68`; see "v68" below). `src/claire/store/db.py::_migrate_v67_object_withdrawn_at` adds the nullable column `federation_objects.withdrawn_at REAL` when it is absent. It runs at each start and changes no row: each object from before this version is published (`NULL`). The operator does nothing.
 - **[code]** `withdrawn_at` is the time of the withdraw of a published object (the 발행 취소 of the owner), or `NULL` for an object that is published now. `src/claire/store/federation.py::withdraw_object` sets it, `publish_document` clears it, and `FederationObject.withdrawn_at` has it. A withdrawn object keeps its row, its rendition objects, its +1 marks, and its opinions; `list_objects` and `count_objects` leave it out. `retract_object` (the privacy triggers) deletes the row as before ([`FEDERATION.md`](FEDERATION.md) Sections 4.4, 7.6, and 8.5).
 - **[code]** Columns of `federation_objects` now: `public_id`, `account_id`, `kb_id`, `document_id`, `published_by_account_id`, `published_at`, `updated_at`, `content_digest` (v23), `withdrawn_at` (v67).
 - **[test]** `tests/test_federation_withdraw.py` (`test_v66_database_gets_the_column_and_keeps_its_objects`).
+
+## v68 (unique index on `relations` for upgraded pre-v14 databases)
+
+- **[code]** `src/claire/store/db.py::SCHEMA_VERSION` is `68`. `src/claire/store/db.py::_migrate_v68_relations_unique_index` runs idempotently on startup (`PRINCIPLES.md` A3).
+- **[code]** Databases created before schema v14 defined `relations` with `UNIQUE(type, source_id, target_id)` and received `kb_id` via `ALTER TABLE` without a unique constraint on `(kb_id, type, source_id, target_id)`. Because v66 changed `src/claire/store/db.py::upsert_relation` from `INSERT OR IGNORE` to `INSERT ... ON CONFLICT(kb_id, type, source_id, target_id) DO NOTHING`, upgraded pre-v14 databases raised `sqlite3.OperationalError: ON CONFLICT clause does not match any PRIMARY KEY or UNIQUE constraint`. `_migrate_v68_relations_unique_index` inspects `PRAGMA index_list` / `PRAGMA index_info` via `_has_unique_index_on` and creates `idx_relations_kb_triple` on `relations(kb_id, type, source_id, target_id)` when absent. Fresh v14+ databases already have the table-level `UNIQUE(kb_id, type, source_id, target_id)` constraint, so no redundant index is added.
+- **[test]** `tests/test_schema_v68_relations_unique.py`.

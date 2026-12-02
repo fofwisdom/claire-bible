@@ -291,14 +291,11 @@ def test_e2e_article_metadata_and_note_html_rendering(env):
 
     article = sc.call("GET", f"/objects/{object_id}").json()
     assert (article["name"], article["name_language"], article["content_language"]) == ("한국어 정리 제목", "ko", "ko")
-    assert article["tags"] == [
-        {"name": "#TechNotes", "href": f"{PUBLIC_URL}/tags/technotes"},
-        {"name": "#Fediverse", "href": f"{PUBLIC_URL}/tags/fediverse"},
-        {"name": "#ActivityPub", "href": f"{PUBLIC_URL}/tags/activitypub"},
-    ]
+    assert "tags" not in article
 
-    # Withdrawn Article clears content_language and tags, and keeps resolved locale as name_language.
+    # Withdrawn Article clears content_language, omits tags (FD8), and keeps resolved locale as name_language.
     wd = c.request("POST", "/api/federation/withdraw", session=env.alpha_session, json={"object_id": object_id})
     assert wd.status_code == 202, wd.text
     masked = sc.call("GET", f"/objects/{object_id}").json()
-    assert (masked["name_language"], masked["content_language"], masked["tags"]) == ("en", None, [])
+    assert (masked["name_language"], masked["content_language"]) == ("en", None)
+    assert "tags" not in masked

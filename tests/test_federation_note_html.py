@@ -11,7 +11,6 @@ from claire.federation.notes import (
     NOTE_MAX_TAGS,
     NoteTextError,
     hashtag_href,
-    label_to_hashtag,
     normalize_hashtag,
     normalize_language,
     normalize_text,
@@ -84,23 +83,11 @@ def test_unicode_hashtags_fullwidth_deduplication_and_boundaries() -> None:
 
 
 def test_hashtag_and_language_helpers() -> None:
-    """NFKC normalization, CamelCase label conversion, tag URLs, and BCP 47 checks work as specified."""
+    """NFKC normalization, tag URLs, and BCP 47 checks work as specified."""
     assert normalize_hashtag("Ｃｌａｉｒｅ") == "claire"
     assert normalize_hashtag("ﬁle") == "file"
     assert normalize_hashtag("한국어") == "한국어"
     assert hashtag_href(ORIGIN, "한국어") == "https://claire.example.com/tags/%ED%95%9C%EA%B5%AD%EC%96%B4"
-
-    assert label_to_hashtag("Claire") == "Claire"
-    assert label_to_hashtag("AI") == "AI"
-    assert label_to_hashtag("Open Source") == "OpenSource"
-    assert label_to_hashtag("AI research") == "AIResearch"
-    assert label_to_hashtag("open-source_guide") == "OpenSourceGuide"
-    assert label_to_hashtag("ＡＩ research") == "AIResearch"
-    assert label_to_hashtag("한국어 태그") == "한국어태그"
-    assert label_to_hashtag("") is None
-    assert label_to_hashtag("12345") is None
-    assert label_to_hashtag("---___") is None
-    assert label_to_hashtag("long word", max_chars=4) is None
 
     assert normalize_language(" ko-KR ") == "ko-KR"
     assert normalize_language("bad lang") is None

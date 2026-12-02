@@ -404,10 +404,9 @@ export interface ObjectRecord {
   // Contract 1.25 (PV2): the abstract as HTML paragraphs (<p>, <br>, escaped text), or null when the document has no summary.
   summary: string | null;
   content: string;
-  // Contract 1.27: the language of the title, the language of the summary and the content, and the hashtags of the document.
+  // Contract 1.27 (FD8 keeps Articles without hashtags): the language of the title, and the language of the summary and the content.
   name_language: string | null;
   content_language: string | null;
-  tags: { name: string; href: string }[];
   url: string | null;
   published_at: number;
   updated_at: number;
@@ -714,7 +713,7 @@ const outboxTasksShape = sealed({
 });
 const ackShape = sealed({ id: int, status: oneOf("pending", "handed_off", "rejected") });
 const quotePolicy = oneOf("public", "followers", "manual", "nobody");
-const objectShape = sealed({ public_id: str, actor_public_id: str, type: oneOf("Article"), name: str, summary: nullable(str), content: str, name_language: nullable(str), content_language: nullable(str), tags: list(sealed({ name: str, href: str })), url: nullable(str), published_at: num, updated_at: num, likes: int, shares: int, rendition_of: nullable(str), template: nullable(oneOf("standard", "concise", "academic")), template_version: nullable(str), body_hash: nullable(str), source_key: nullable(str), source_id_version: nullable(int), plus_ones: int, plus_one_servers: int, plus_one_score: int });
+const objectShape = sealed({ public_id: str, actor_public_id: str, type: oneOf("Article"), name: str, summary: nullable(str), content: str, name_language: nullable(str), content_language: nullable(str), url: nullable(str), published_at: num, updated_at: num, likes: int, shares: int, rendition_of: nullable(str), template: nullable(oneOf("standard", "concise", "academic")), template_version: nullable(str), body_hash: nullable(str), source_key: nullable(str), source_id_version: nullable(int), plus_ones: int, plus_one_servers: int, plus_one_score: int });
 const objectCollectionShape = sealed({ document: jsonObject });
 const goneShape = sealed({ error: oneOf("gone"), gone_at: num });
 const actorOutboxShape = sealed({ public_id: str, total: int, items: list(sealed({ id: str, published_at: num, updated_at: num })), next_max_id: nullable(str) });

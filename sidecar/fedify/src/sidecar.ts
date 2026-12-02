@@ -25,7 +25,7 @@
 // - A client task (contract 1.3, unit FP4-3) becomes Follow, Undo(Follow), or Reject(Follow). A Follow has the ID {actor}#follows/{following_id}; an Accept or a Reject of it is matched by that ID, and its object is never fetched (RT1). A follow of an actor on a blocked domain is not sent.
 
 import { type Context, createFederation, type Federation, generateCryptoKeyPair, importJwk, type InboxContext, type KvStore, type MessageQueue, signRequest, verifyRequest, verifyRequestDetailed } from "@fedify/fedify";
-import { Accept, Activity, type Actor, Announce, Application, Article, Create, CryptographicKey, Delete, Endpoints, Follow, getTypeId, Hashtag, isActor, LanguageString, Mention, Note, Person, PUBLIC_COLLECTION, type Recipient, Reject, Tombstone, Undo, Update } from "@fedify/fedify/vocab";
+import { Accept, Activity, type Actor, Announce, Application, Article, Create, CryptographicKey, Delete, Endpoints, Follow, getTypeId, isActor, LanguageString, Mention, Note, Person, PUBLIC_COLLECTION, type Recipient, Reject, Tombstone, Undo, Update } from "@fedify/fedify/vocab";
 import { getUserAgent, preloadedContexts } from "jsr:@fedify/vocab-runtime@^2.4.6";
 import { type ActorRecord, type ClientTask, type HeartbeatLoops, type InboxDecision, type InboxEvent, InternalApiError, type KnowledgeActivityResult, type KnowledgeSelfCheck, type ProbeAnswer, type PublicSelfCheck, SERVER_ACTOR_ID, type ServerConfig, type InternalApi, type ObjectRecord, type OutboxTask, type ResolvedActor, type Traffic, type TimelineEvent, type TimelineNotice, type TimelineObject } from "./internal_api.ts";
 import { CONTEXT_TASK_BATCH, processContextTasks } from "./context.ts";
@@ -923,7 +923,6 @@ export class Sidecar {
       // Mastodon shows the summary of an Article under its title, not as a content warning (PUBLISH_VIEW_AND_PREVIEW_DESIGN.md PV2).
       ...(record.summary === null ? {} : { summaries: record.content_language === null ? [record.summary] : [record.summary, new LanguageString(record.summary, record.content_language)] }),
       contents: record.content_language === null ? [record.content] : [record.content, new LanguageString(record.content, record.content_language)],
-      tags: record.tags.map((t) => new Hashtag({ href: new URL(t.href), name: t.name })),
       url: record.url === null ? null : new URL(record.url),
       published: instant(record.published_at),
       updated: instant(record.updated_at),

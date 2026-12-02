@@ -50,7 +50,6 @@ from ..store import federation_fills as fills_store
 from ..store import federation_notes as notes_store
 from ..store import federation_opinions as opinions_store
 from ..store import federation_quotes as quotes_store
-from ..store import themes as themes_store
 from ..store.secrets import get_secret_service
 from ..i18n import catalog as i18n_catalog
 from ..i18n.resolver import resolve_bot_locale
@@ -58,14 +57,12 @@ from ..notifications import events as notification_events
 from .collections import parse_collection_query
 
 __all__ = [
-    "ARTICLE_MAX_TAGS",
     "CONTRACT_VERSION",
     "HEARTBEAT_FILE",
     "INBOX_BODY_LIMIT_BYTES",
     "OUTBOX_LEASE_SECONDS",
     "ActorOutboxResponse",
     "ObjectRecord",
-    "ObjectTag",
     "OutboxAckRequest",
     "OutboxAckResponse",
     "OutboxTasksResponse",
@@ -92,7 +89,6 @@ __all__ = [
 
 # ``major.minor``. Claire refuses a sidecar that has a different major version.
 CONTRACT_VERSION = "1.28"
-ARTICLE_MAX_TAGS = 16
 SOFTWARE_NAME = "claire-bible"
 HEARTBEAT_FILE = Path("run") / "federation_heartbeat.json"
 SERVER_ACTOR_ID = "server"
@@ -581,12 +577,6 @@ class TimelineInterestResponse(_Sealed):
     context_depth: int
 
 
-class ObjectTag(_Sealed):
-    # ``#tag`` and its address (contract 1.27).
-    name: str
-    href: str
-
-
 class ObjectRecord(_Sealed):
     """The canonical form of one published object (design Section 9.1). The sidecar makes the ``Article`` from it."""
 
@@ -599,10 +589,9 @@ class ObjectRecord(_Sealed):
     summary: str | None
     # HTML after the ``nh3`` allowlist sanitizer.
     content: str
-    # Contract 1.27: BCP 47 language tags for ``name`` and ``summary``/``content`` (``None`` when unknown), and hashtags from Claire metadata.
+    # Contract 1.27 (FD8 keeps Articles without hashtags): BCP 47 language tags for ``name`` and ``summary``/``content`` (``None`` when unknown).
     name_language: str | None = Field(max_length=64)
     content_language: str | None = Field(max_length=64)
-    tags: list[ObjectTag] = Field(max_length=ARTICLE_MAX_TAGS)
     # The public page of the document, or ``None`` when the document has no share page.
     url: str | None
     published_at: float
@@ -893,40 +882,6 @@ def _published_object_languages(conn: Any, obj: Any, *, document: Any, body: str
     name_language = "ko" if renditions_store.body_title(body) else doc_lang
     content_language = "ko" if summary is not None else name_language
     return name_language, content_language
-
-
-def _published_object_tags(conn: Any, obj: Any, *, kb_label: str | None, origin: str) -> list[ObjectTag]:
-    """Return up to ``ARTICLE_MAX_TAGS`` deduplicated hashtags from KB label, linked themes, and document entities (contract 1.27)."""
-    if obj.withdrawn_at is not None:
-        return []
-    candidates: list[str] = []
-    clean_kb = str(kb_label or "").strip()
-    if clean_kb and clean_kb.lower() != "general":
-        candidates.append(clean_kb)
-    for theme_id in themes_store.themes_of_kb(conn, obj.kb_id):
-        theme_row = themes_store.get_theme(conn, theme_id)
-        if theme_row is not None:
-            clean_theme = str(theme_row.get("label") or "").strip()
-            if clean_theme:
-                candidates.append(clean_theme)
-    for ent in dbm.document_entities(conn, obj.document_id, kb_id=obj.kb_id):
-        clean_entity = str(ent.name or "").strip()
-        if clean_entity:
-            candidates.append(clean_entity)
-    tags: list[ObjectTag] = []
-    seen: set[str] = set()
-    for label in candidates:
-        tag = notes_text.label_to_hashtag(label)
-        if tag is None:
-            continue
-        key = notes_text.normalize_hashtag(tag)
-        if key in seen:
-            continue
-        seen.add(key)
-        tags.append(ObjectTag(name=f"#{tag}", href=notes_text.hashtag_href(origin, tag)))
-        if len(tags) >= ARTICLE_MAX_TAGS:
-            break
-    return tags
 
 
 def published_object_text(conn: Any, obj: Any, *, template: str, share_url: str | None, settings_lang: str | None) -> tuple[str, str | None, str]:
@@ -1765,7 +1720,7 @@ def federation_internal_routes(settings: Any, *, now: Callable[[], float] = time
             obj, rendition_object = owning
             account = store.get(obj.account_id)
             # The object is public while its account is an actor, its theme is public, and its document is not hidden (decision GD8). A rendition object is public with its document object.
-            theme = conn.execute("SELECT is_public, label FROM knowledge_bases WHERE id=?", (obj.kb_id,)).fetchone()
+            theme = conn.execute("SELECT is_public FROM knowledge_bases WHERE id=?", (obj.kb_id,)).fetchone()
             document = dbm.get_document_row(conn, obj.document_id, kb_id=obj.kb_id)
             if not _is_actor(account) or theme is None or not theme["is_public"] or document is None or document["hidden"]:
                 return _not_found()
@@ -1780,7 +1735,6 @@ def federation_internal_routes(settings: Any, *, now: Callable[[], float] = time
             settings_lang = getattr(settings, "ui_lang", None)
             name, summary, html = published_object_text(conn, obj, template=template, share_url=share_url, settings_lang=settings_lang)
             name_language, content_language = _published_object_languages(conn, obj, document=document, body=body, summary=summary, settings_lang=settings_lang)
-            tags = _published_object_tags(conn, obj, kb_label=theme["label"], origin=origin)
             withdrawn = obj.withdrawn_at is not None
             client = _client()
             try:
@@ -1798,7 +1752,6 @@ def federation_internal_routes(settings: Any, *, now: Callable[[], float] = time
                 content=nh3.clean(html),
                 name_language=name_language,
                 content_language=content_language,
-                tags=tags,
                 url=share_url,
                 published_at=obj.published_at if rendition_object is None else rendition_object.created_at,
                 updated_at=obj.updated_at if rendition_object is None else rendition_object.updated_at,

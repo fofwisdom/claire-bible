@@ -261,14 +261,13 @@ Deno.test("the object path gives the Note, a deleted note gives 410 with a Tombs
 
     const article = await (await get(`${ORIGIN}/ap/objects/816412345678901234`)).json();
     assert.equal(article.type, "Article");
-    assert.deepEqual(tags(article), [{ type: "Hashtag", href: `${ORIGIN}/tags/alicepublic`, name: "#AlicePublic" }]);
+    assert.ok(!("tag" in article));
     assert.ok(!("nameMap" in article) && !("summaryMap" in article) && !("contentMap" in article));
     const rendition = await (await get(`${ORIGIN}/ap/objects/816412345678901260`)).json();
     assert.equal(rendition.type, "Article");
     assert.deepEqual(rendition.nameMap, { ko: "간결" });
     assert.deepEqual(rendition.contentMap, { ko: fixture("object_rendition").response.content });
-    assert.ok(!("summaryMap" in rendition));
-    assert.deepEqual(tags(rendition), [{ type: "Hashtag", href: `${ORIGIN}/tags/alicepublic`, name: "#AlicePublic" }]);
+    assert.ok(!("summaryMap" in rendition) && !("tag" in rendition));
     const retracted = await get(`${ORIGIN}/ap/objects/816412345678901239`);
     assert.equal(retracted.status, 410);
     assert.equal((await retracted.json()).formerType, "Article");
@@ -278,23 +277,23 @@ Deno.test("the object path gives the Note, a deleted note gives 410 with a Tombs
   }
 });
 
-Deno.test("the object path sets Article nameMap, summaryMap, contentMap, and Hashtag tags when present, and omits them when null or empty (contract 1.27)", async () => {
+Deno.test("the object path sets Article nameMap, summaryMap, and contentMap when present, omits them when null, and emits no Hashtag tags (FD8)", async () => {
   const { fake, get, restore } = setup();
   try {
     const base = fixture("object").response;
     const summary = "<p>Summary paragraph</p>";
     fake.overrides.set(`GET ${PREFIX}/objects/816412345678901234`, {
       status: 200,
-      response: { ...base, name_language: "en", summary, content_language: "ko", tags: [{ name: "#Claire", href: `${ORIGIN}/tags/claire` }, { name: "#Fediverse", href: `${ORIGIN}/tags/fediverse` }] },
+      response: { ...base, name_language: "en", summary, content_language: "ko" },
     });
     const present = await (await get(`${ORIGIN}/ap/objects/816412345678901234`)).json();
     assert.deepEqual(present.nameMap, { en: base.name });
     assert.equal(present.summary, summary);
     assert.deepEqual(present.summaryMap, { ko: summary });
     assert.deepEqual(present.contentMap, { ko: base.content });
-    assert.deepEqual(tags(present), [{ type: "Hashtag", href: `${ORIGIN}/tags/claire`, name: "#Claire" }, { type: "Hashtag", href: `${ORIGIN}/tags/fediverse`, name: "#Fediverse" }]);
+    assert.ok(!("tag" in present));
 
-    fake.overrides.set(`GET ${PREFIX}/objects/816412345678901234`, { status: 200, response: { ...base, name_language: null, summary: null, content_language: null, tags: [] } });
+    fake.overrides.set(`GET ${PREFIX}/objects/816412345678901234`, { status: 200, response: { ...base, name_language: null, summary: null, content_language: null } });
     const empty = await (await get(`${ORIGIN}/ap/objects/816412345678901234`)).json();
     for (const field of ["nameMap", "summary", "summaryMap", "contentMap", "tag"]) {
       assert.ok(!(field in empty), `unexpected ${field} in Article`);

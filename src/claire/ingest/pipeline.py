@@ -1289,6 +1289,25 @@ def _ingest_core(
                 newly_created_doc=True,
             )
 
+        except Exception as exc:
+            err_msg = error_text(exc)
+            report.error = err_msg
+            try:
+                if conn.in_transaction:
+                    conn.rollback()
+            except Exception:  # noqa: BLE001
+                pass
+            if inbox_id is not None:
+                try:
+                    inbox_row = dbm.get_inbox(conn, inbox_id, kb_id=tid)
+                    if inbox_row is not None and str(inbox_row["status"] or "") in ("received", "pending"):
+                        dbm.update_inbox(conn, inbox_id, status="error", document_id=report.document_id or inbox_row["document_id"], error=err_msg, kb_id=tid)
+                except Exception as cleanup_exc:  # noqa: BLE001
+                    import logging
+
+                    logging.getLogger("claire.pipeline").warning("Failed to record raw_inbox error state for inbox#%s: %s", inbox_id, cleanup_exc)
+            raise
+
         finally:
             if (
                 inbox_id is not None
