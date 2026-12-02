@@ -56,6 +56,16 @@
     return htmlStr;
   }
 
+  // A post whose first paragraph has only mentions shows them as a row of chips above the text (mention_field.js, owner request 2026-12-02). The HTML is sanitized before.
+  function postBodyHtml(safeHtml) {
+    var MF = window.ClaireMentionField;
+    if (!MF) return '<div class="uh-post-body">' + safeHtml + "</div>";
+    var holder = document.createElement("template");
+    holder.innerHTML = safeHtml;
+    var lead = MF.splitHtml(holder.content);
+    return (lead.length ? MF.rowHtml(lead, tr) : "") + '<div class="uh-post-body">' + holder.innerHTML + "</div>";
+  }
+
   function closeTopLayer(dlg) {
     if (dlg && dlg.open && typeof dlg.close === "function") dlg.close();
   }
@@ -195,7 +205,9 @@
   // The controls of a post (Section 5 of the design): the shared module draws them. Without the module the post shows its counters only.
   function interactionsHtml(item, actor) {
     var api = window.ClaireApInteractions;
-    if (api) return api.barHtml({ object_iri: item.object_url, likes: item.likes || 0, announces: item.announces || 0, quotes: item.quotes || 0, quote_policy: item.quote_policy, author: actor.display_name || actor.handle || "" });
+    // The handle of the author is the first mention chip of a reply. The owner does not mention the own account.
+    var own = state.mode === "workspace" && currentAuthScope() === "owner";
+    if (api) return api.barHtml({ object_iri: item.object_url, likes: item.likes || 0, announces: item.announces || 0, quotes: item.quotes || 0, quote_policy: item.quote_policy, author: actor.display_name || actor.handle || "", author_handle: own ? "" : actor.handle || "" });
     return '<div class="uh-post-stats">'
       + '<span class="uh-post-stat">' + icon("heart") + esc(tr("home.timeline.likes", { count: item.likes || 0 })) + "</span>"
       + '<span class="uh-post-stat">' + icon("repeat") + esc(tr("home.timeline.boosts", { count: item.announces || 0 })) + "</span>"
@@ -231,7 +243,7 @@
         + "</div>"
         + "</div>";
     } else {
-      var safeContent = '<div class="uh-post-body">' + sanitizeHtml(item.content_html) + "</div>";
+      var safeContent = postBodyHtml(sanitizeHtml(item.content_html));
       if (item.sensitive) {
         bodyHtml =
           '<details class="uh-cw"><summary>'
@@ -518,17 +530,22 @@
     });
 
     var noteForm = document.getElementById("uh-note-form");
+    // The mention field above the text (mention_field.js): the content is the mention line, two line breaks, and the text.
+    var mentionHost = document.getElementById("uh-note-mentions");
+    var mentionField = noteForm && mentionHost && window.ClaireMentionField ? window.ClaireMentionField.create({ host: mentionHost, t: tr }) : null;
     if (noteForm) {
       noteForm.addEventListener("submit", function (e) {
         e.preventDefault();
+        if (mentionField && !mentionField.commit()) return;
         var msgEl = document.getElementById("uh-note-msg");
         var submitBtn = document.getElementById("uh-note-submit");
         var textEl = document.getElementById("uh-note-content");
         var cwEl = document.getElementById("uh-note-cw");
         var langEl = document.getElementById("uh-note-lang");
         var qpEl = document.getElementById("uh-note-quote-policy");
+        var text = textEl ? textEl.value : "";
         var payload = {
-          content: textEl ? textEl.value : "",
+          content: mentionField ? window.ClaireMentionField.composeContent(mentionField.handles(), text) : text,
           language: langEl ? langEl.value : "ko",
           quote_policy: qpEl ? qpEl.value : "public"
         };
@@ -554,6 +571,7 @@
             }
             if (msgEl) msgEl.textContent = tr("home.note_dlg.posted");
             noteForm.reset();
+            if (mentionField) mentionField.clear();
             closeTopLayer(document.getElementById("modal-home-note"));
             state.loadedKey = "";
             fetchWorkspaceHome(true);

@@ -67,7 +67,7 @@
     return typeof value === "number" ? '<span class="api-count" data-api-count>' + esc(String(value)) + "</span>" : "";
   }
 
-  // The bar of one post. post: object_iri, and optional likes, announces, quotes (numbers), quote_policy, author (a name for the dialogs).
+  // The bar of one post. post: object_iri, and optional likes, announces, quotes (numbers), quote_policy, author (a name for the dialogs), author_handle (the first mention chip of a reply).
   function barHtml(post) {
     var object = String(post.object_iri || "");
     if (!object) return "";
@@ -78,7 +78,7 @@
       return '<button type="button" class="api-btn" data-api-action="' + action + '"' + (spec ? ' aria-pressed="false"' : "") + ' title="' + esc(label) + '" aria-label="' + esc(label) + '">'
         + icon(spec ? spec[1] : PLAIN[action][0]) + countHtml(counts[action]) + "</button>";
     }).join("");
-    return '<div class="api-bar" data-api-object="' + esc(object) + '" data-api-quote-policy="' + esc(post.quote_policy || "public") + '" data-api-author="' + esc(post.author || "") + '">'
+    return '<div class="api-bar" data-api-object="' + esc(object) + '" data-api-quote-policy="' + esc(post.quote_policy || "public") + '" data-api-author="' + esc(post.author || "") + '" data-api-author-handle="' + esc(post.author_handle || "") + '">'
       + buttons + '<span class="api-msg" role="status"></span></div>';
   }
 
@@ -356,7 +356,9 @@
   }
 
   // The dialog of a reply or a quote, for a page that has no compose dialog of its own. The note is public. A quote waits for the answer of the author (FEP-044f).
-  function openCompose(mode, object, author) {
+  // The mention field (mention_field.js) is above the text: the content is the mention line, two line breaks, and the text. A reply starts with the author of the post as a chip (authorHandle).
+  function openCompose(mode, object, author, authorHandle) {
+    var MF = window.ClaireMentionField || null;
     if (!S.composeDialog) {
       var dlg = dialog("api-compose", "api-compose-title");
       var form = node("form", "api-dialog-body");
@@ -370,6 +372,8 @@
       text.rows = 5;
       text.required = true;
       label.appendChild(text);
+      var mentionHost = node("div", "api-field");
+      var mentions = MF ? MF.create({ host: mentionHost, t: tr }) : null;
       var error = node("p", "api-dialog-error");
       error.setAttribute("role", "alert");
       var row = node("div", "api-dialog-actions");
@@ -378,7 +382,7 @@
       var send = node("button", "api-dialog-btn pri");
       send.type = "submit";
       [cancel, send].forEach(function (el) { row.appendChild(el); });
-      [title, context, label, error, row].forEach(function (el) { form.appendChild(el); });
+      [title, context, mentionHost, label, error, row].forEach(function (el) { form.appendChild(el); });
       dlg.appendChild(form);
       cancel.addEventListener("click", function () { dlg.close(); });
       form.addEventListener("submit", function (event) {
@@ -386,17 +390,20 @@
         var target = dlg.dataset.object;
         var kind = dlg.dataset.mode;
         if (!text.value.trim()) { error.textContent = tr("post.compose.empty"); return; }
+        if (mentions && !mentions.commit()) return;
         send.disabled = true;
         error.textContent = "";
         ensureItem(target)
           .then(function (state) {
-            var body = { content: text.value };
+            var body = { content: mentions ? MF.composeContent(mentions.handles(), text.value) : text.value };
             body[kind === "reply" ? "in_reply_to" : "quote_of"] = String(state.item_id);
             return request("POST", NOTES_PATH, body);
           })
           .then(function (result) {
             if (!result.ok) return Promise.reject(result);
             text.value = "";
+            // The next dialog for this post starts again with the reply chip.
+            delete dlg.dataset.object;
             dlg.close();
             say(target, kind === "reply" ? "post.msg.reply_sent" : "post.msg.quote_sent");
             document.dispatchEvent(new CustomEvent("claire:post-interaction", { detail: { object: target, action: kind, state: stateOf(target), note: result.data.note || null } }));
@@ -404,10 +411,13 @@
           .catch(function (result) { error.textContent = tr(errorKey(result || {})); })
           .then(function () { send.disabled = false; });
       });
-      S.composeDialog = { dlg: dlg, title: title, context: context, text: text, error: error, send: send };
+      S.composeDialog = { dlg: dlg, title: title, context: context, text: text, error: error, send: send, mentions: mentions };
     }
     var C = S.composeDialog;
-    if (C.dlg.dataset.object !== object || C.dlg.dataset.mode !== mode) C.text.value = "";
+    if (C.dlg.dataset.object !== object || C.dlg.dataset.mode !== mode) {
+      C.text.value = "";
+      if (C.mentions) C.mentions.set(mode === "reply" && authorHandle ? [authorHandle] : []);
+    }
     C.dlg.dataset.object = object;
     C.dlg.dataset.mode = mode;
     C.title.textContent = tr(mode === "reply" ? "post.reply.title" : "post.quote.title");
@@ -430,9 +440,9 @@
       if (action !== "bookmark" && !S.actor) { say(object, "post.msg.not_actor"); return; }
       if (action === "quote" || action === "reply") {
         return ensureItem(object).then(function (state) {
-          var target = { mode: action, object_iri: object, item_id: state.item_id, author: bar.getAttribute("data-api-author") || "" };
+          var target = { mode: action, object_iri: object, item_id: state.item_id, author: bar.getAttribute("data-api-author") || "", author_handle: bar.getAttribute("data-api-author-handle") || "" };
           if (typeof S.compose === "function" && S.compose(target)) return;
-          openCompose(action, object, target.author);
+          openCompose(action, object, target.author, target.author_handle);
         });
       }
       return toggle(object, action);
@@ -452,7 +462,7 @@
     return true;
   }
 
-  // compose(target) of the page opens its own compose dialog and gives true. target: mode (reply or quote), object_iri, item_id, author.
+  // compose(target) of the page opens its own compose dialog and gives true. target: mode (reply or quote), object_iri, item_id, author, author_handle.
   function configure(options) {
     S.compose = options && typeof options.compose === "function" ? options.compose : null;
   }

@@ -5,6 +5,7 @@
  * - The controls of an item are reply, quote, favourite, and boost. An own note has edit and delete too, and shows its counters.
  * - Each text is a catalog key (ClaireI18n). Each value from the server goes through esc().
  * - Quotes (FEP-044f, design Sections 5.4 rules 5 and 6 and 6.6 rule 5, unit FP4-9Q): an item has the control "Quote"; a post that quotes shows a link to the quoted post (the item of the timeline, or the address on its server), and an own note shows the state of its quote; the tree shows the quote requests of remote actors with approve, refuse, and revoke; the dialog sets the quote policy of a note. This file shows addresses of remote servers as text and as links only, never content of them.
+ * - Mentions (owner request 2026-12-02): the dialog has the mention field of mention_field.js above the text. The content of the note is the mention line, two line breaks, and the text; an edit shows the mentions of the first paragraph as chips again. A reply starts with the author of the parent as a chip.
  * - syndication_client.js gives the item actions a place (actionsHtml), sends the clicks of the client panel here (handleClick), and gives its list functions (init).
  */
 (function () {
@@ -17,6 +18,9 @@
   const tr = (key, params) => I18n.t(key, params);
   const esc = (s) => String(s == null ? "" : s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
   const $ = (id) => document.getElementById(id);
+  const MF = window.ClaireMentionField || null;
+  // The mention field of the dialog (made in init).
+  let mentionField = null;
 
   const AVAILABLE = cfg.authScope === "owner";
   const KNOWN_ERRORS = ["not_actor", "empty_content", "content_too_long", "summary_too_long", "too_many_mentions", "too_many_tags", "invalid_language", "invalid_mention", "blocked_domain", "item_not_found", "note_not_found", "invalid_quote_policy"];
@@ -148,12 +152,18 @@
 
   // --- Dialog ---------------------------------------------------------------
 
-  function updateCount() {
-    const count = $("note-compose-count");
-    if (count) count.textContent = tr("synd.compose.count", { count: $("note-compose-text").value.length });
+  // The content that the route gets: the mention line and the text.
+  function composedContent() {
+    const text = $("note-compose-text").value;
+    return mentionField ? MF.composeContent(mentionField.handles(), text) : text;
   }
 
-  // options: { mode, item, text }. A reply starts with the handle of the author of the parent, as a remote server shows a mention.
+  function updateCount() {
+    const count = $("note-compose-count");
+    if (count) count.textContent = tr("synd.compose.count", { count: composedContent().length });
+  }
+
+  // options: { mode, item, text }. A reply starts with the author of the parent as a mention chip (or as the handle at the start of the text without the mention field), as a remote server shows a mention.
   function open(options) {
     const dialog = $("modal-note-compose");
     if (!AVAILABLE || !dialog) return false;
@@ -169,8 +179,13 @@
     context.textContent = mode === "reply" ? tr("synd.compose.reply_to", { name: author }) : mode === "quote" ? tr("synd.compose.quote_of", { name: author }) : "";
     context.hidden = mode !== "reply" && mode !== "quote";
     let text = (options && options.text) || "";
-    if (note) text = note.content || "";
-    else if (mode === "reply" && item && item.author && item.author.handle && !item.note) text = `${item.author.handle} `;
+    const parentHandle = mode === "reply" && item && item.author && item.author.handle && !item.note ? item.author.handle : "";
+    if (mentionField) {
+      const split = note ? MF.splitText(note.content || "") : null;
+      if (split) text = split.text;
+      mentionField.set(split ? split.handles : parentHandle ? [parentHandle] : []);
+    } else if (note) text = note.content || "";
+    else if (parentHandle) text = `${parentHandle} `;
     $("note-compose-text").value = text;
     $("note-compose-summary").value = note ? note.summary || "" : "";
     $("note-compose-language").value = note ? note.language || "" : "";
@@ -189,7 +204,8 @@
 
   async function submit() {
     if (S.busy) return;
-    const content = $("note-compose-text").value;
+    if (mentionField && !mentionField.commit()) return;
+    const content = composedContent();
     const summary = $("note-compose-summary").value.trim();
     const language = $("note-compose-language").value.trim();
     const policy = $("note-compose-quote-policy") ? $("note-compose-quote-policy").value : "";
@@ -263,6 +279,8 @@
 
   function init(given) {
     hooks = Object.assign(hooks, given || {});
+    const mentionHost = $("note-compose-mentions");
+    if (MF && mentionHost && AVAILABLE && !mentionField) mentionField = MF.create({ host: mentionHost, t: tr, onChange: () => { updateCount(); $("note-compose-msg").textContent = ""; } });
     const button = $("btn-note-new");
     if (button) {
       button.hidden = !AVAILABLE;

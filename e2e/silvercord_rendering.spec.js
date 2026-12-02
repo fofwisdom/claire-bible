@@ -450,13 +450,14 @@ test('a signed-in actor likes the post, likes and boosts an opinion, replies, qu
   await post.locator('.op-act-like').click();
   await expect(post.locator('.op-act-like')).toHaveAttribute('aria-pressed', 'false');
 
-  // A reply to the opinion: the dialog starts with the handle of the author.
+  // A reply to the opinion: the dialog starts with the author as a mention chip above the text; the content is the mention line, two line breaks, and the text.
   await post.locator('.op-act-reply').click();
   const dialog = page.locator('#op-compose-dialog');
   await expect(dialog).toBeVisible();
   await expect(dialog.locator('h2')).toHaveText('Carol에게 답글');
-  await expect(dialog.locator('textarea')).toHaveValue('@carol@remote.example ');
-  await dialog.locator('textarea').fill('@carol@remote.example Thanks');
+  await expect(dialog.locator('.mention-chip-label')).toHaveText(['@carol@remote.example']);
+  await expect(dialog.locator('textarea')).toHaveValue('');
+  await dialog.locator('textarea').fill('Thanks');
   await dialog.locator('.op-compose-send').click();
   await expect(dialog).toBeHidden();
   await expect(page.locator('#sc-live')).toHaveText('답글을 보냈습니다.');
@@ -466,7 +467,7 @@ test('a signed-in actor likes the post, likes and boosts an opinion, replies, qu
   await tab.locator('article').first().locator('.op-act-quote').click();
   await expect(dialog.locator('h2')).toHaveText('Carol의 의견 인용');
   await dialog.locator('textarea').fill('Worth a read');
-  await dialog.locator('input').fill('long');
+  await dialog.locator('input.op-compose-cw').fill('long');
   await dialog.locator('.op-compose-send').click();
   await expect(page.locator('#sc-live')).toHaveText('인용을 보냈습니다.');
   await tab.locator('.op-reply-object').click();
@@ -480,17 +481,18 @@ test('a signed-in actor likes the post, likes and boosts an opinion, replies, qu
   await expect(local.locator('.op-act-reply, .op-act-like, .op-act-boost, .op-act-quote')).toHaveCount(4);
   await local.locator('.op-act-reply').click();
   await expect(dialog.locator('h2')).toHaveText('Dora에게 답글');
-  await expect(dialog.locator('textarea')).toHaveValue('@dora@claire.example.com ');
-  await dialog.locator('textarea').fill('@dora@claire.example.com Agreed');
+  await expect(dialog.locator('.mention-chip-label')).toHaveText(['@dora@claire.example.com']);
+  await expect(dialog.locator('textarea')).toHaveValue('');
+  await dialog.locator('textarea').fill('Agreed');
   await dialog.locator('.op-compose-send').click();
   await expect(dialog).toBeHidden();
 
   const notes = sent.filter((line) => line.startsWith('POST /api/federation/notes')).map((line) => JSON.parse(line.slice('POST /api/federation/notes '.length)));
   expect(notes).toEqual([
-    { content: '@carol@remote.example Thanks', in_reply_to: '77' },
+    { content: '@carol@remote.example\n\nThanks', in_reply_to: '77' },
     { content: 'Worth a read', summary: 'long', sensitive: true, quote_of: '77' },
     { content: 'On the paper', in_reply_to_object: object },
-    { content: '@dora@claire.example.com Agreed', in_reply_to: '77' },
+    { content: '@dora@claire.example.com\n\nAgreed', in_reply_to: '77' },
   ]);
   // One item for the post, one for the opinion of carol, and one for the reply of this server.
   expect(sent.filter((line) => line.startsWith('POST /api/federation/opinions/item'))).toHaveLength(3);

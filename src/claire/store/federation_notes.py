@@ -32,6 +32,7 @@ __all__ = [
     "known_actor_iris",
     "lease_interaction_tasks",
     "list_notes",
+    "mention_candidates",
     "mark_note_deleted",
     "note_timeline_item",
     "original_task_id",
@@ -200,6 +201,45 @@ def known_actor_iris(conn: sqlite3.Connection, account_id: int, handles: list[st
                     found[handle] = str(author_iri)
                     break
     return found
+
+
+def mention_candidates(conn: sqlite3.Connection, account_id: int, *, follower_iris: set[str], item_limit: int = 500) -> list[dict[str, str]]:
+    """The actors that the account can mention, with a known handle, for the mention field of the compose dialogs (owner request 2026-12-02). Each entry has ``handle``, ``iri``, ``name``, and ``source``.
+
+    The sources, in this sequence: ``following`` (the follows of the account; the handle that the owner gave, else the handle of an item author with the same actor), ``follower`` (the actors of ``follower_iris``, from ``claire.db``, whose handle an item author gives), and ``timeline`` (the authors of the newest ``item_limit`` items of the account, newest first). An actor is in the list one time, with its first source. An actor without a known handle is not in the list.
+    """
+    authors: dict[str, tuple[str, str]] = {}
+    for author_iri, author_json in conn.execute("SELECT author_iri, author_json FROM federation_timeline_items WHERE account_id=? ORDER BY id DESC LIMIT ?", (account_id, item_limit)):
+        if str(author_iri) in authors:
+            continue
+        try:
+            author = json.loads(author_json)
+        except ValueError:
+            continue
+        handle = str(author.get("handle") or "") if isinstance(author, dict) else ""
+        if handle:
+            authors[str(author_iri)] = (handle, str(author.get("name") or ""))
+    out: dict[str, dict[str, str]] = {}
+
+    def _add(iri: str, handle: str, name: str, source: str) -> None:
+        handle = handle.strip()
+        handle = handle if handle.startswith("@") else f"@{handle}"
+        if iri not in out and handle.count("@") == 2:
+            out[iri] = {"handle": handle, "iri": iri, "name": name, "source": source}
+
+    for request, actor_iri, display_name in conn.execute("SELECT request, actor_iri, display_name FROM federation_following WHERE account_id=? AND actor_iri IS NOT NULL AND state IN ('accepted', 'pending') ORDER BY id DESC", (account_id,)):
+        iri = str(actor_iri)
+        given = str(request or "").strip()
+        known = authors.get(iri)
+        handle = given if not given.startswith(("http://", "https://")) else (known[0] if known else "")
+        if handle:
+            _add(iri, handle, str(display_name or (known[1] if known else "")), "following")
+    for iri in sorted(follower_iris):
+        if iri in authors:
+            _add(iri, authors[iri][0], authors[iri][1], "follower")
+    for iri, (handle, name) in authors.items():
+        _add(iri, handle, name, "timeline")
+    return list(out.values())
 
 
 def group_audience(conn: sqlite3.Connection, account_id: int, announced_by_iri: str | None) -> str | None:

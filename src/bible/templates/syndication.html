@@ -20,6 +20,7 @@
 <link rel="stylesheet" href="/static/css/theme.css"/>
 <link rel="stylesheet" href="/static/css/appbar.css"/>
 <link rel="stylesheet" href="/static/css/syndication.css"/>
+<link rel="stylesheet" href="/static/css/mention_field.css"/>
 </head>
 <body data-auth-scope="__AUTH_SCOPE__" data-app-tab="kb" data-stage="ingest" data-layout="three-panel" data-list-style="list">
 
@@ -209,6 +210,7 @@
         <button type="button" data-close-dialog="modal-note-compose" class="tt-btn" data-i18n-aria-label="common.action.cancel"><span data-icon="close"></span></button>
       </div>
       <p id="note-compose-context" class="synd-note" hidden></p>
+      <div id="note-compose-mentions"></div>
       <div>
         <label for="note-compose-text" data-i18n="synd.compose.text_label">Text</label>
         <textarea id="note-compose-text" class="synd-compose-text" rows="6" required data-i18n-placeholder="synd.compose.text_placeholder"></textarea>
@@ -277,6 +279,7 @@
   <script src="/static/js/ingest_dialogs.js"></script>
   <script src="/static/js/command_palette.js"></script>
   <script src="/static/js/syndication_live.js"></script>
+  <script src="/static/js/mention_field.js"></script>
   <script src="/static/js/syndication_compose.js"></script>
   <script src="/static/js/syndication_feeds.js"></script>
   <script src="/static/js/syndication_client.js"></script>

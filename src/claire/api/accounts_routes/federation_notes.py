@@ -6,6 +6,7 @@ For the owner of the account, in both server modes (KNOWLEDGE_FEDERATION_DESIGN.
 - ``PATCH /api/federation/notes/{note_id}``: change the text, the content warning, the language (Section 5.4 rule 12), or the quote policy.
 - ``DELETE /api/federation/notes/{note_id}``: delete an own note. The object path gives 410 from then on.
 - ``POST``, ``DELETE /api/federation/timeline/{item_id}/favourite`` and ``.../boost``: ``Like`` and ``Announce`` of the object of an item, and their ``Undo``.
+- ``GET /api/federation/mention-suggestions?q=``: the actors that the account can mention, for the mention field of the compose dialogs (owner request 2026-12-02): its follows, its followers, the authors of the items of its timeline, and the accounts of this server with a public profile. Only actors with a known handle; no network request.
 
 The owner gives plain text. ``federation_notes.render_note`` makes the HTML and sanitizes it (RS10). The note row, its timeline item, and its task are in one transaction of ``client.db``.
 """
@@ -35,6 +36,11 @@ from .console_federation_panels import actor_state
 
 FEDERATION_NOTES_API_PATH = "/api/federation/notes"
 FEDERATION_TIMELINE_API_PATH = "/api/federation/timeline"
+FEDERATION_MENTION_SUGGESTIONS_API_PATH = "/api/federation/mention-suggestions"
+# The mention field asks for a few suggestions for each typed text.
+_SUGGESTIONS_DEFAULT = 8
+_SUGGESTIONS_MAX = 20
+_SUGGESTION_QUERY_MAX = 256
 _NO_STORE = {"Cache-Control": "no-store"}
 _NOTE_FIELDS = {"content", "in_reply_to", "in_reply_to_object", "summary", "sensitive", "language", "quote_of", "quote_policy"}
 # The fields that only a new note can have.
@@ -422,7 +428,61 @@ def routes(ctx: AccountsContext) -> list[Route]:
 
         return handler
 
+    def _matches(entry: dict[str, str], query: str) -> bool:
+        if not query:
+            return True
+        name = entry["name"].lower()
+        return entry["handle"].lower().lstrip("@").startswith(query) or name.startswith(query) or any(word.startswith(query) for word in name.split())
+
+    async def mention_suggestions(request: Request) -> Response:
+        account_id = _owner_account_id(request)
+        if account_id is None:
+            return not_found()
+        raw_query = request.query_params.get("q", "")
+        raw_limit = request.query_params.get("limit", str(_SUGGESTIONS_DEFAULT))
+        if len(raw_query) > _SUGGESTION_QUERY_MAX or not (raw_limit.isascii() and raw_limit.isdigit() and 1 <= int(raw_limit) <= _SUGGESTIONS_MAX):
+            return json_error(400, "invalid_request")
+        query = raw_query.strip().lstrip("@").lower()
+        limit = int(raw_limit)
+
+        def _execute() -> tuple[int, dict[str, Any]] | None:
+            conn = open_db(ctx)
+            client = open_client_db(ctx)
+            try:
+                found = _actor(conn, account_id, need_actor=False)
+                if found is None:
+                    return None
+                _store, account = found
+                own_iri = f"{origin}/ap/actors/{account.public_id}"
+                followers = {str(row[0]) for row in conn.execute("SELECT actor_iri FROM federation_followers WHERE account_id=?", (account_id,))}
+                entries = notes_store.mention_candidates(client, account_id, follower_iris=followers)
+                known = {entry["iri"] for entry in entries}
+                # The accounts of this server: a follower of the account, or an account with a public profile (``profile_public`` controls discovery, Section 3.1).
+                for public_id, username, display_name, profile_public in conn.execute("SELECT public_id, username, display_name, profile_public FROM accounts WHERE status='active' AND username IS NOT NULL AND id<>? ORDER BY id", (account_id,)):
+                    iri = f"{origin}/ap/actors/{public_id}"
+                    if iri in known or not (iri in followers or profile_public):
+                        continue
+                    known.add(iri)
+                    entries.append({"handle": f"@{username}@{ctx.config.expected_authority}", "iri": iri, "name": str(display_name or username), "source": "follower" if iri in followers else "local"})
+                out: list[dict[str, str]] = []
+                for entry in entries:
+                    if len(out) >= limit:
+                        break
+                    if entry["iri"] == own_iri or not _matches(entry, query):
+                        continue
+                    handle = note_text.normalize_handle(entry["handle"])
+                    if handle is None or _blocked(conn, handle.rsplit("@", 1)[1]) or _blocked(conn, federation_store.iri_host(entry["iri"])):
+                        continue
+                    out.append({**entry, "handle": handle})
+                return 200, {"suggestions": out}
+            finally:
+                client.close()
+                conn.close()
+
+        return await _run(_execute)
+
     return [
+        Route(FEDERATION_MENTION_SUGGESTIONS_API_PATH, mention_suggestions, methods=["GET"]),
         Route(FEDERATION_NOTES_API_PATH, notes_post, methods=["POST"]),
         Route(FEDERATION_NOTES_API_PATH + "/{note_id}", notes_patch, methods=["PATCH"]),
         Route(FEDERATION_NOTES_API_PATH + "/{note_id}", notes_delete, methods=["DELETE"]),

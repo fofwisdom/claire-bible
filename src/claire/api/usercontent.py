@@ -38,6 +38,8 @@ from starlette.routing import Route
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from ..core.ports import get_document_renderer, get_web_ui_renderer
+from ..federation.lead_mentions import lead_mentions_html, split_lead_mentions
+from ..i18n.catalog import t as catalog_text
 from ..store import db as dbm
 from ..store.media import create_media_capability_token
 from ..store.secrets import SecretService, get_secret_service
@@ -48,6 +50,7 @@ __all__ = [
     "create_usercontent_app",
     "create_remote_token",
     "create_viewing_token",
+    "remote_item_list_fields",
     "remote_item_response",
     "remote_item_text",
     "sanitize_remote_html",
@@ -240,6 +243,12 @@ def remote_item_text(raw_html: str, limit: int = 600) -> str:
     return text if len(text) <= limit else text[: limit - 1].rstrip() + "…"
 
 
+def remote_item_list_fields(raw_html: str, limit: int = 600) -> dict[str, Any]:
+    """The list fields of a post: ``text`` (plain text, as ``remote_item_text``) and ``lead_mentions`` (the leading mention row, ``federation.lead_mentions``). When the first paragraph has only mentions, ``text`` starts after that paragraph and ``lead_mentions`` has its mentions (``label``, ``href``); if not, ``lead_mentions`` is empty."""
+    mentions, rest = split_lead_mentions(raw_html or "")
+    return {"text": remote_item_text(rest, limit), "lead_mentions": mentions}
+
+
 def _attachment_list(attachments: list[dict[str, Any]], media_url: MediaUrlFn | None = None) -> str:
     """The attachments of an item. With ``media_url``, an image, a video, or an audio attachment is an element with the address of the media proxy. Each attachment has a link to the remote server: the viewer contacts the remote server only by a click (RS3)."""
     from ..store.federation_media import attachment_kind
@@ -275,6 +284,7 @@ _REMOTE_STYLE = (
     "img,video{max-width:100%;height:auto;border-radius:6px}audio{width:100%}"
     ".cb-remote-attachments{margin:12px 0 0;padding:8px 0 0;border-top:1px solid #d0d7de;font-size:13px;list-style:none}.cb-remote-attachments li{margin:0 0 10px}.cb-remote-attachments small{color:#57606a}"
     ".cb-remote-attachment-link{display:block}"
+    ".cb-mention-row{display:flex;flex-wrap:wrap;gap:6px;margin:0 0 12px}.cb-mention{display:inline-block;padding:1px 10px;border:1px solid #d0d7de;border-radius:999px;background:#f6f8fa;color:#0969da;font-size:13px;line-height:1.6;text-decoration:none}"
 )
 
 
@@ -286,9 +296,12 @@ def remote_item_response(*, content_html: str, attachments: list[dict[str, Any]]
     lang = html.escape(language or "", quote=True)
     if media_source is None:
         media_url = None
+    # A first paragraph with only mentions shows as a row of mentions above the text (owner request 2026-12-02). The row goes through the same sanitizer as the post.
+    mentions, rest = split_lead_mentions(content_html)
+    body_html = lead_mentions_html(mentions, label=catalog_text("post.mention.row_label")) + rest if mentions else content_html
     page = (
         f'<!DOCTYPE html>\n<html lang="{lang}">\n<head>\n<meta charset="utf-8">\n<meta name="viewport" content="width=device-width, initial-scale=1">\n<meta name="referrer" content="no-referrer">\n'
-        f"<title>Remote post</title>\n<style>{_REMOTE_STYLE}</style>\n</head>\n<body>\n<article>{sanitize_remote_html(content_html, media_url)}</article>\n{_attachment_list(attachments, media_url)}\n</body>\n</html>"
+        f"<title>Remote post</title>\n<style>{_REMOTE_STYLE}</style>\n</head>\n<body>\n<article>{sanitize_remote_html(body_html, media_url)}</article>\n{_attachment_list(attachments, media_url)}\n</body>\n</html>"
     )
     media_policy = f" img-src {media_source}; media-src {media_source};" if media_source is not None else ""
     csp = f"default-src 'none';{media_policy} style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors {frame_ancestors}; sandbox allow-popups allow-popups-to-escape-sandbox"

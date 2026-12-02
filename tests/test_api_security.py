@@ -528,6 +528,7 @@ def test_route_policy_is_exact_method_path_matrix_with_explicit_head():
         # Outbound interactions (FP4-9)
         ("POST", "/api/federation/notes"),
         *((m, "/api/federation/notes/{note_id}") for m in ("PATCH", "DELETE")),
+        *((m, "/api/federation/mention-suggestions") for m in ("GET", "HEAD")),
         *((m, "/api/federation/timeline/{item_id}/favourite") for m in ("POST", "DELETE")),
         ("POST", "/api/renditions/plus-one"),
         ("POST", "/api/federation/opinions/hide"),

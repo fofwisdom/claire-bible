@@ -263,6 +263,12 @@
     return post && post.type !== "Article" ? post.summary || "" : "";
   }
 
+  // The first paragraph of a post with only mentions: the server gives them as lead_mentions, and text starts after them. They show as a row of chips above the text (mention_field.js, owner request 2026-12-02). In the list a chip is text, not a link: a click on a row selects the post.
+  function leadMentionsHtml(item) {
+    const MF = window.ClaireMentionField;
+    return MF && Array.isArray(item.lead_mentions) && item.lead_mentions.length ? MF.rowHtml(item.lead_mentions.map((mention) => ({ label: mention && mention.label })), tr) : "";
+  }
+
   function renderList() {
     const el = $("client-list");
     const notice = $("client-notice");
@@ -287,7 +293,7 @@
       const boosted = item.announced_by ? `<div class="synd-post-boost">${ic("repeat")} ${esc(tr("synd.client.boosted_by", { name: authorName(item.announced_by) }))}</div>` : "";
       const body = warningText(item)
         ? `<div class="synd-post-text synd-post-cw">${ic("warning")} ${esc(warningText(item))}</div>`
-        : `${item.name ? `<div class="synd-post-title">${esc(item.name)}</div>` : ""}<div class="synd-post-text">${esc(item.text)}</div>`;
+        : `${item.name ? `<div class="synd-post-title">${esc(item.name)}</div>` : ""}${leadMentionsHtml(item)}<div class="synd-post-text">${esc(item.text)}</div>`;
       return `<article class="synd-post ${item.unread ? "is-unread" : ""} ${String(C.selectedId) === String(item.id) ? "is-selected" : ""}" data-item-id="${esc(item.id)}" tabindex="0">
         ${boosted}
         <div class="synd-post-meta"><span class="synd-post-author">${esc(authorName(author))}</span><span class="synd-post-handle">${esc(author.handle || "")}</span><span class="synd-post-time">${esc(timeAgo(item.published_at || item.received_at))}</span>${itemBadges(item)}</div>

@@ -748,6 +748,9 @@ ROUTE_POLICY: Mapping[RouteKey, RouteRule] = {
     ("POST", "/api/federation/notes"): _any("owner", "none"),
     ("PATCH", "/api/federation/notes/{note_id}"): _any("owner", "none"),
     ("DELETE", "/api/federation/notes/{note_id}"): _any("owner", "none"),
+    # The mention field of the compose dialogs (owner request 2026-12-02): the actors that the account can mention.
+    ("GET", "/api/federation/mention-suggestions"): _any("owner", "none"),
+    ("HEAD", "/api/federation/mention-suggestions"): _any("owner", "none"),
     ("POST", "/api/renditions/plus-one"): _any("owner", "none"),
     ("POST", "/api/federation/opinions/hide"): _any("owner", "none"),
     ("POST", "/api/federation/opinions/item"): _any("owner", "none"),

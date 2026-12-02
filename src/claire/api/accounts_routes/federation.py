@@ -712,8 +712,8 @@ def routes(ctx: AccountsContext) -> list[Route]:
             "name": item.name,
             "summary": item.summary,
             "sensitive": item.sensitive,
-            # Plain text: the tags are removed on the server (Section 8 rule 1).
-            "text": "" if warned else usercontent.remote_item_text(item.content_html),
+            # Plain text: the tags are removed on the server (Section 8 rule 1). A first paragraph with only mentions is ``lead_mentions``, and ``text`` starts after it (FEDERATION.md Section 25.7).
+            **({"text": "", "lead_mentions": []} if warned else usercontent.remote_item_list_fields(item.content_html)),
             "language": item.language,
             "attachments": len(item.attachments),
             "in_reply_to": item.in_reply_to_iri,

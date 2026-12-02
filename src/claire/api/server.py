@@ -6417,7 +6417,12 @@ def create_app(
         origin = s.public_url.rstrip("/") if getattr(s, "public_url", "") else ""
         display_name = author.display_name or author.username
         excerpt = " ".join(str(note.summary or note.content_text or "").split())[:160]
-        body = f'<div class="ni-body">{nh3.clean(note.content_html)}</div>'
+        # A first paragraph with only mentions shows as a row of mentions above the text (owner request 2026-12-02).
+        from ..federation.lead_mentions import lead_mentions_html, split_lead_mentions
+
+        lead, rest = split_lead_mentions(note.content_html)
+        # The row is made here with escaped values and http(s) addresses only; the rest of the note goes through nh3 as before.
+        body = f'<div class="ni-body">{lead_mentions_html(lead, label=_t("post.mention.row_label"))}{nh3.clean(rest if lead else note.content_html)}</div>'
         if note.sensitive:
             body = f'<details class="ni-cw"><summary>{html.escape(_t("home.timeline.cw_prefix", summary=note.summary or ""))}</summary>{body}</details>'
         reply = ""

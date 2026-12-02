@@ -823,7 +823,7 @@ def test_the_opinions_route_gives_the_tree_the_counts_and_the_refresh_state(tmp_
     assert (view["published"], view["object"]) == (True, object_iri)
     assert view["counts"] == {"replies": 1, "quotes": 0, "likes": 0, "shares": 0}
     assert view["moderation"] is None
-    assert view["opinions"] == [{"iri": reply["object_iri"], "parent": object_iri, "kind": "reply", "local": False, "hideable": True, "hidden": False, "author": reply["author"], "url": "https://remote.example/@carol/9", "summary": "spoiler", "sensitive": True, "language": "en", "published": 1800000000.0, "text": [[{"text": "Good "}, {"text": "read", "href": "https://example.org/a"}]], "attachments": 1, "frame_url": f"/silvercord/{token}/opinions/{opinions_store.opinion_key(reply['object_iri'])}"}]
+    assert view["opinions"] == [{"iri": reply["object_iri"], "parent": object_iri, "kind": "reply", "local": False, "hideable": True, "hidden": False, "author": reply["author"], "url": "https://remote.example/@carol/9", "summary": "spoiler", "sensitive": True, "language": "en", "published": 1800000000.0, "text": [[{"text": "Good "}, {"text": "read", "href": "https://example.org/a"}]], "lead_mentions": [], "attachments": 1, "frame_url": f"/silvercord/{token}/opinions/{opinions_store.opinion_key(reply['object_iri'])}"}]
     # The object is older than five minutes and has no fetch: the request starts one, and the page sees it run.
     assert view["refresh"]["status"] == "running" and view["refresh"]["retry"] == 3
     assert anon("GET", f"/silvercord/{token}/opinions").json()["refresh"]["id"] == view["refresh"]["id"]

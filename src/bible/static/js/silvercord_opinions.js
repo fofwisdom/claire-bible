@@ -32,9 +32,11 @@
   }
 
   // The paragraphs of one post: each segment is {text} or {text, href}; a segment "\n" is a line break.
-  function bodyNode(opinion) {
+  // lead_mentions: the first paragraph of the post had only mentions (federation/lead_mentions.py). They show as a row of chips above the text (mention_field.js, owner request 2026-12-02).
+  function bodyNode(opinion, rtr) {
     var body = make("div", "op-post-body");
     if (opinion.language && LANG_RE.test(String(opinion.language))) body.lang = String(opinion.language);
+    if (Array.isArray(opinion.lead_mentions) && opinion.lead_mentions.length && window.ClaireMentionField) body.appendChild(window.ClaireMentionField.rowNode(opinion.lead_mentions, rtr));
     (Array.isArray(opinion.text) ? opinion.text : []).forEach(function (paragraph) {
       var p = make("p");
       (Array.isArray(paragraph) ? paragraph : []).forEach(function (segment) {
@@ -84,7 +86,7 @@
         meta.appendChild(make("span", "chip-pill", rtr("share.sc.op_hidden_badge")));
       }
       article.appendChild(meta);
-      var body = bodyNode(opinion);
+      var body = bodyNode(opinion, rtr);
       if (opinion.summary || opinion.sensitive) {
         // A content warning stays closed until the reader opens it (rule D3).
         var details = make("details", "op-cw");
@@ -185,6 +187,7 @@
     // One compose dialog for a reply to an opinion, a quote of an opinion, and a reply to the object of the page (rules D4 and D9). The notes route of the federation client makes the note.
     var composeDialog = null;
     var composeTarget = null;
+    var mentionField = null;
     function openCompose(target) {
       composeTarget = target;
       if (composeDialog === null) {
@@ -202,6 +205,9 @@
         text.required = true;
         text.rows = 5;
         textLabel.appendChild(text);
+        // The mention field above the text (mention_field.js): the content is the mention line, two line breaks, and the text.
+        var mentionHost = make("div", "op-compose-field");
+        mentionField = window.ClaireMentionField ? window.ClaireMentionField.create({ host: mentionHost, t: rtr }) : null;
         var cwLabel = make("label", "op-compose-field");
         cwLabel.appendChild(make("span", "", rtr("share.sc.op_compose_cw")));
         var cw = make("input", "op-compose-cw");
@@ -220,7 +226,7 @@
         send.type = "submit";
         row.appendChild(cancel);
         row.appendChild(send);
-        [title, textLabel, cwLabel, error, row].forEach(function (node) { form.appendChild(node); });
+        [title, mentionHost, textLabel, cwLabel, error, row].forEach(function (node) { form.appendChild(node); });
         form.addEventListener("submit", function (event) {
           event.preventDefault();
           submitCompose(text, cw, error, send);
@@ -232,7 +238,13 @@
       var name = author.name || author.handle || "";
       composeDialog.querySelector("#op-compose-title").textContent = target.kind === "object" ? rtr("share.sc.op_reply_object") : rtr(target.kind === "quote" ? "share.sc.op_compose_quote_title" : "share.sc.op_compose_reply_title", { name: name });
       var field = composeDialog.querySelector(".op-compose-text");
-      field.value = target.kind === "reply" && author.handle ? author.handle + " " : "";
+      // A reply starts with the author of the opinion as a mention chip (as the handle at the start of the text without the mention field).
+      if (mentionField) {
+        mentionField.set(target.kind === "reply" && author.handle ? [author.handle] : []);
+        field.value = "";
+      } else {
+        field.value = target.kind === "reply" && author.handle ? author.handle + " " : "";
+      }
       composeDialog.querySelector(".op-compose-cw").value = "";
       composeDialog.querySelector(".op-compose-error").hidden = true;
       composeDialog.showModal();
@@ -242,9 +254,10 @@
     function submitCompose(text, cw, error, send) {
       var target = composeTarget;
       if (!target || !text.value.trim()) return;
+      if (mentionField && !mentionField.commit()) return;
       send.disabled = true;
       error.hidden = true;
-      var body = { content: text.value };
+      var body = { content: mentionField ? window.ClaireMentionField.composeContent(mentionField.handles(), text.value) : text.value };
       if (cw.value.trim()) {
         body.summary = cw.value.trim();
         body.sensitive = true;

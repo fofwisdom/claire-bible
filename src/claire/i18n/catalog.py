@@ -49,8 +49,8 @@ CONSOLE_KEY_PREFIX = "console."
 CONSOLE_SCRIPT_KEY_PREFIX = "console.js."
 CONSOLE_ADMIN_SCRIPT_KEY_PREFIX = "console.js.admin."
 
-# The public share page (/p, share.html) has no workspace and no console: it gets only the keys of the document view.
-SHARE_KEY_PREFIXES = ("reader.", "share.", "rendition.")
+# The public share page (/p, share.html) has no workspace and no console: it gets only the keys of the document view, and the keys of the mention field of its compose dialog (static/js/mention_field.js).
+SHARE_KEY_PREFIXES = ("reader.", "share.", "rendition.", "post.mention.")
 # ``post.`` is the text of the controls of a post of an ActivityPub timeline (static/js/ap_interactions.js).
 PRIVATE_PROFILE_KEY_PREFIXES = ("home.", "post.")
 

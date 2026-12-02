@@ -92,29 +92,31 @@ test.describe('compose controls of the federation client (FP4-9)', () => {
     await expect(remote.locator('[data-item-favourite]')).toHaveAttribute('aria-pressed', 'false');
     expect(sent.map(s => `${s.method} ${s.path}`)).toEqual(['POST /timeline/7/favourite', 'POST /timeline/7/boost', 'DELETE /timeline/7/favourite']);
 
-    // Reply: the dialog starts with the handle of the author. An error of the route shows in the dialog.
+    // Reply: the dialog starts with the author as a mention chip above the text (owner request 2026-12-02). An error of the route shows in the dialog.
     await remote.locator('[data-note-reply]').click();
     const dialog = page.locator('#modal-note-compose');
     await expect(dialog).toHaveAttribute('open', '');
     await expect(page.locator('#modal-note-compose-title')).toHaveText('답글');
     await expect(page.locator('#note-compose-context')).toHaveText('Carol에게 답글');
-    await expect(page.locator('#note-compose-text')).toHaveValue('@carol@remote.example ');
-    await page.locator('#note-compose-text').fill('@carol@remote.example too long');
+    await expect(page.locator('#note-compose-mentions .mention-chip-label')).toHaveText(['@carol@remote.example']);
+    await expect(page.locator('#note-compose-text')).toHaveValue('');
+    await page.locator('#note-compose-text').fill('too long');
     await page.locator('#btn-note-compose').click();
     await expect(page.locator('#note-compose-msg')).toHaveText('본문이 너무 깁니다. 한도는 500자입니다.');
-    await page.locator('#note-compose-text').fill('@carol@remote.example Thank you #Claire');
+    await page.locator('#note-compose-text').fill('Thank you #Claire');
     await page.locator('#note-compose-summary').fill('A warning');
     await page.locator('#note-compose-language').fill('ko');
-    await expect(page.locator('#note-compose-count')).toHaveText('39자');
+    await expect(page.locator('#note-compose-count')).toHaveText('40자');
     await page.screenshot({ path: 'test-results/federation-compose.png' });
     await page.locator('#btn-note-compose').click();
     await expect(dialog).not.toHaveAttribute('open', '');
-    expect(sent.at(-1)).toEqual({ method: 'POST', path: '/notes', body: { content: '@carol@remote.example Thank you #Claire', summary: 'A warning', language: 'ko', quote_policy: 'public', in_reply_to: '7' } });
+    expect(sent.at(-1)).toEqual({ method: 'POST', path: '/notes', body: { content: '@carol@remote.example\n\nThank you #Claire', summary: 'A warning', language: 'ko', quote_policy: 'public', in_reply_to: '7' } });
 
     // New note: no reply target and no handle.
     await page.locator('#btn-note-new').click();
     await expect(page.locator('#modal-note-compose-title')).toHaveText('새 노트');
     await expect(page.locator('#note-compose-text')).toHaveValue('');
+    await expect(page.locator('#note-compose-mentions .mention-chip')).toHaveCount(0);
     await expect(page.locator('#note-compose-context')).toBeHidden();
     await page.locator('#note-compose-text').fill('Hello');
     await page.locator('#btn-note-compose').click();

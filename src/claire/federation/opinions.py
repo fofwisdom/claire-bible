@@ -16,6 +16,7 @@ from ..store import federation_client as client_store
 from ..store import federation_notes as notes_store
 from ..store import federation_opinions as opinions_store
 from ..store import federation_quotes as quotes_store
+from .lead_mentions import split_lead_mentions
 
 __all__ = ["ACTIVE_SECONDS", "REFRESH_MAX_OBJECTS", "REFRESH_RETRY_SECONDS", "active_objects", "daily_refresh", "opinions_view", "purge_gone_objects", "text_segments"]
 
@@ -97,6 +98,12 @@ def text_segments(html: str) -> list[list[dict[str, str]]]:
     return out
 
 
+def _body(html: str) -> dict[str, Any]:
+    """``text`` (the paragraphs of ``text_segments``) and ``lead_mentions``: a first paragraph with only mentions is a separate row of mentions, and ``text`` starts after it (``lead_mentions.split_lead_mentions``)."""
+    mentions, rest = split_lead_mentions(html or "")
+    return {"text": text_segments(rest), "lead_mentions": mentions}
+
+
 def _local_replies(client: sqlite3.Connection, conn: sqlite3.Connection, parents: list[str], origin: str, actor_ids: set[int]) -> list[dict[str, Any]]:
     """The replies of the accounts of this server (their own notes) to the object or to one of its opinions (``parents``), oldest first."""
     out = []
@@ -116,7 +123,7 @@ def _local_replies(client: sqlite3.Connection, conn: sqlite3.Connection, parents
                 "iri": f"{origin}/ap/objects/{public_id}", "parent": str(parent), "kind": "reply", "local": True, "hideable": False,
                 "author": {"iri": actor, "name": row[2] or row[1], "handle": f"@{row[1]}@{host}"},
                 "url": f"{origin}/ap/objects/{public_id}", "summary": note.summary, "sensitive": bool(note.sensitive), "language": note.language,
-                "published": note.published_at, "text": text_segments(note.content_html),
+                "published": note.published_at, **_body(note.content_html),
             })
     return out
 
@@ -130,7 +137,7 @@ def opinions_view(conn: sqlite3.Connection, client: sqlite3.Connection, *, objec
             "iri": opinion.opinion_iri, "parent": opinion.parent_iri, "kind": opinion.kind, "local": opinion.author_iri.startswith(f"{origin}/"), "hideable": True, "hidden": opinion.hidden_at is not None,
             "author": {"iri": opinion.author_iri, "name": opinion.author_name, "handle": opinion.author_handle},
             "url": opinion.url or opinion.opinion_iri, "summary": opinion.summary, "sensitive": opinion.sensitive, "language": opinion.language,
-            "published": opinion.published, "text": text_segments(opinion.content_html),
+            "published": opinion.published, **_body(opinion.content_html),
             "attachments": len(opinion.attachments),
             "frame_url": frame_url_fn(opinion.opinion_iri) if frame_url_fn is not None else (None if frame_base is None else f"{frame_base}/{opinions_store.opinion_key(opinion.opinion_iri)}"),
         })
