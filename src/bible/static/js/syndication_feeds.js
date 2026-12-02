@@ -457,10 +457,10 @@
   function openDocument(id, thenPublish) {
     const item = findItem(id);
     if (!item || !item.linked || !F.host) return;
-    // Stage 2 has the document also when it is not published yet. The publish dialog opens over it.
+    // Stage 2 has the document also when it is not published yet. The publish view opens in place of its list.
     F.host.setStage("ingest");
     bridge.showDocument(item.linked.kb_id, item.linked.document_id).then(() => {
-      if (thenPublish) bridge.openPublishModal(item.linked.document_id);
+      if (thenPublish) bridge.openPublishView(item.linked.document_id);
     });
   }
 

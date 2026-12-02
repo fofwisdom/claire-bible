@@ -12,7 +12,7 @@ import pytest
 import bible
 from bible.adoc import aot, markdown_export, media_transform
 from bible.slides import converter, hud, preprocessor, views
-from bible.web import chrome, favicon
+from bible.web import chrome, favicon, metadata
 from claire.core import (
     DocumentRendererPort,
     RendererNotConfiguredError,
@@ -89,6 +89,9 @@ class _FakeWebUIRenderer:
 
     def shared_html(self, doc: dict[str, Any], settings: Any = None, *, base_url: str = "", share_token: str = "", can_access_raw: bool = False) -> Any:
         return "<html/>"
+
+    def link_preview_card(self, doc: dict[str, Any], *, base_url: str = "") -> dict[str, str]:
+        return {"title": "", "description": "", "image": "", "card": "summary"}
 
 
 @pytest.fixture(autouse=True)
@@ -175,6 +178,7 @@ def test_real_render_modules_satisfy_port_protocols() -> None:
         render_graph_html = staticmethod(pages.render_graph_html)
         render_syndication_html = staticmethod(pages.render_syndication_html)
         shared_html = staticmethod(pages.shared_html)
+        link_preview_card = staticmethod(metadata.link_preview_card)
 
     doc_adapter = _RealDocumentAdapter()
     slide_adapter = _RealSlideAdapter()

@@ -1,6 +1,6 @@
 // Publication and cross-theme dispatch in the knowledge base view of /syndication (owner change list of 2026-12-01).
 // - The reader has no "collected source text" view: that view was made by an agent and is sealed.
-// - "Publish" (ActivityPub, a public object that also goes to the followers) and "Send to another theme" are two functions with two dialogs.
+// - "Publish" (ActivityPub, a public object that also goes to the followers) and "Send to another theme" are two functions. Publish opens the publish view in place of the document list, with no dialog (PUBLISH_VIEW_AND_PREVIEW_DESIGN.md PV1); dispatch has its dialog.
 // - Stage 2 lists all documents with no "ingested" badge on each row; a published document has the badge "published".
 // - Stage 3 lists only the published documents and has no filter.
 // - The two-panel layout keeps the header, the actions, and the text of the reader in one column.
@@ -9,19 +9,30 @@ const { test, expect } = require('@playwright/test');
 const { authenticateOwner, watchErrors } = require('./support/console_pages');
 
 const NOW = Math.floor(Date.now() / 1000);
-const STATUS = { handle: '@owner@claire.example', actor_id: 'https://claire.example/ap/actors/1', is_actor: true, actor_state: 'active', discoverable: true, followers: { total: 0 }, pending_tasks: 0 };
+const STATUS = { handle: '@owner@claire.example', actor_id: 'https://claire.example/ap/actors/1', is_actor: true, actor_state: 'active', discoverable: true, followers: { total: 3, servers: 2, claire_servers: 1 }, pending_tasks: 0 };
+const PREVIEW = {
+  name: 'Rendition Title of the Document',
+  summary: 'The abstract of the document.',
+  text: 'The abstract of the document.',
+  url: 'https://claire.example/silvercord/tokenabc',
+  card: { title: 'Card Title', description: 'Card description.', image: '/icon?p=android-chrome-512x512.png', large: false },
+  renditions: ['standard', 'concise'],
+  published: false
+};
 
 function json(route, body, status) {
   return route.fulfill({ status: status || 200, contentType: 'application/json', body: JSON.stringify(body) });
 }
 
-async function mockFederation(page, published, publishRequests) {
+async function mockFederation(page, published, publishRequests, publishStatus) {
   await page.route('**/api/federation/status', route => json(route, STATUS));
+  await page.route('**/api/federation/publish-preview?**', route => json(route, PREVIEW));
   await page.route('**/api/federation/timeline?**', route => json(route, { items: [], next_max_id: null, counts: { total: 0, unread: 0, starred: 0, mentions: 0, unread_mentions: 0, ingested: 0, published: published.items.length } }));
   await page.route('**/api/federation/objects?**', route => json(route, { total: published.items.length, items: published.items, next_max_id: null }));
   await page.route('**/api/federation/objects/*/opinions', route => json(route, { queued: false }, 202));
   await page.route('**/api/federation/publish', route => {
     publishRequests.push(route.request().postDataJSON());
+    if (publishStatus && publishStatus.fail) return json(route, { error: 'theme_not_public' }, 409);
     return json(route, { object: { id: '951', url: 'https://claire.example/ap/objects/951', published_at: NOW, updated_at: NOW }, task: { id: 1, kind: 'create' }, created: true }, 202);
   });
 }
@@ -85,27 +96,29 @@ test.describe('publication and cross-theme dispatch of /syndication', () => {
     await dispatchDialog.locator('#btn-cancel-dispatch').click();
     await expect(dispatchDialog).toBeHidden();
 
-    // The publish dialog is its own dialog. Its text has no protocol words for the user.
+    // Publish opens the publish view in place of the document list, not a dialog. Its text has no protocol words for the user.
     await reader.locator('[data-open-publish]').click();
-    const publishDialog = page.locator('#modal-publish');
-    await expect(publishDialog).toBeVisible();
-    await expect(page.locator('#modal-dispatch')).toBeHidden();
-    await expect(publishDialog.locator('#modal-publish-title')).toHaveText(/^\s*발행\s*$/);
-    await expect(publishDialog.locator('[data-publish-handle]')).toHaveText('@owner@claire.example');
-    await expect(publishDialog).not.toContainText('액터');
-    await expect(publishDialog).not.toContainText('Article');
+    const view = page.locator('#headlines-container [data-publish-view]');
+    await expect(view).toBeVisible();
+    await expect(page.locator('dialog[open]')).toHaveCount(0);
+    await expect(rows).toHaveCount(0);
+    await expect(view.locator('#synd-pv-title')).toHaveText(/^\s*발행\s*$/);
+    await expect(view.locator('[data-publish-handle]')).toHaveText('@owner@claire.example');
+    await expect(view).not.toContainText('액터');
+    await expect(view).not.toContainText('Article');
     // The publication is public, not only for the followers.
-    await expect(publishDialog).toContainText('누구나 볼 수 있고');
-    await expect(publishDialog).not.toContainText('팔로워에게 발행');
-    await publishDialog.locator('#btn-confirm-publish').click();
-    await expect(publishDialog).toBeHidden();
+    await expect(view).toContainText('누구나');
+    await expect(view).not.toContainText('팔로워에게 발행');
+    await view.locator('#btn-confirm-publish').click();
+    await expect(view).toBeHidden();
+    await expect(rows.first()).toBeVisible();
     expect(publishRequests).toEqual([{ kb: expect.any(String), document_id: key.first }]);
 
-    // The key "p" opens the publish dialog of the selected document.
+    // The key "p" opens the publish view of the selected document, and Escape closes it.
     await page.keyboard.press('p');
-    await expect(publishDialog).toBeVisible();
+    await expect(view).toBeVisible();
     await page.keyboard.press('Escape');
-    await expect(publishDialog).toBeHidden();
+    await expect(view).toBeHidden();
 
     // The context menu has the two functions as two commands.
     await page.locator(`#headlines-container [data-row-id="${key.first}"]`).click({ button: 'right' });
@@ -161,6 +174,87 @@ test.describe('publication and cross-theme dispatch of /syndication', () => {
       expect(Math.abs(part.right - box.header.right)).toBeLessThan(2);
     }
 
+    expect(errors).toEqual([]);
+  });
+
+  test('the publish view shows the recipients, three previews with the rendition title, and closes with Escape, back, and a failed publish stays', async ({ page }) => {
+    const errors = watchErrors(page);
+    const publishRequests = [];
+    const publishStatus = { fail: false };
+    await page.setViewportSize({ width: 1500, height: 900 });
+    await mockFederation(page, { items: [] }, publishRequests, publishStatus);
+    await authenticateOwner(page, 'syndpub003');
+
+    await page.goto('/syndication?stage=ingest', { waitUntil: 'domcontentloaded' });
+    const rows = page.locator('#headlines-container [data-row-id]');
+    await expect(rows.nth(2)).toBeVisible();
+    const third = await rows.nth(2).getAttribute('data-row-id');
+    await page.locator(`#headlines-container [data-row-id="${third}"] [data-click-row]`).click();
+    await page.locator('#headlines-container').evaluate(el => { el.scrollTop = 40; });
+    await page.locator('#reader-content [data-open-publish]').click();
+    const view = page.locator(`#headlines-container [data-publish-view="${third}"]`);
+    await expect(view).toBeVisible();
+    await expect(page).toHaveURL(new RegExp(`publish=${third}`));
+    await expect(page.locator('#synd-pv-title')).toBeFocused();
+    // The reader keeps the same document in the three-panel layout.
+    await expect(page.locator(`#reader-content [data-reader-for="${third}"]`)).toBeVisible();
+
+    // Recipients and renditions.
+    await expect(view.locator('[data-publish-recipients]')).toHaveText('팔로워 3명 · 서버 2곳 (그 가운데 클레어바이블 서버 1곳)');
+    await expect(view.locator('#publish-renditions [data-publish-rendition]')).toHaveCount(2);
+
+    // Three tabs with counts. The first line of each preview is the rendition title.
+    const tabs = view.locator('[role="tab"]');
+    await expect(tabs).toHaveText([/Mastodon 등\s*서버 1곳/, /클레어바이블 서버\s*서버 1곳/, /공개 주소\s*누구나/]);
+    const pane = view.locator('[role="tabpanel"]');
+    await expect(pane.locator('[data-preview-post="other"] [data-preview-name]')).toHaveText(PREVIEW.name);
+    await expect(pane.locator('[data-preview-summary]')).toHaveText(PREVIEW.summary);
+    await expect(pane).toContainText('Card description.');
+    await tabs.first().focus();
+    await page.keyboard.press('ArrowRight');
+    await expect(view.locator('#synd-pv-tab-claire')).toBeFocused();
+    await expect(view.locator('#synd-pv-tab-claire')).toHaveAttribute('aria-selected', 'true');
+    await expect(pane.locator('[data-preview-post="claire"] [data-preview-name]')).toHaveText(PREVIEW.name);
+    await page.keyboard.press('ArrowRight');
+    await expect(pane.locator('[data-preview-post="public"]')).toContainText(PREVIEW.url);
+    await expect(pane).toContainText('로그인 없이 누구나 본문까지');
+    await expect(view.locator('.synd-pv-notice li')).toHaveCount(3);
+
+    // Escape closes the view: the list, the selected row, and the scroll position come back.
+    await page.keyboard.press('Escape');
+    await expect(view).toBeHidden();
+    await expect(page).not.toHaveURL(/publish=/);
+    await expect(page.locator(`#headlines-container [data-row-id="${third}"]`)).toHaveClass(/is-selected/);
+    expect(await page.locator('#headlines-container').evaluate(el => el.scrollTop)).toBe(await page.locator('#headlines-container').evaluate(el => Math.min(40, el.scrollHeight - el.clientHeight)));
+
+    // The browser back button closes the view, and forward opens it again.
+    await page.locator('#reader-content [data-open-publish]').click();
+    await expect(view).toBeVisible();
+    await page.goBack();
+    await expect(view).toBeHidden();
+    await page.goForward();
+    await expect(view).toBeVisible();
+
+    // A reload with the parameter opens the view again.
+    await page.reload({ waitUntil: 'domcontentloaded' });
+    await expect(page.locator(`#headlines-container [data-publish-view="${third}"]`)).toBeVisible();
+
+    // A failed publish stays in the view with the error.
+    publishStatus.fail = true;
+    await page.locator('#btn-confirm-publish').click();
+    await expect(page.locator('#publish-msg')).toContainText('theme_not_public');
+    await expect(page.locator(`#headlines-container [data-publish-view="${third}"]`)).toBeVisible();
+    await expect(page.locator('#btn-confirm-publish')).toBeEnabled();
+
+    // The two-panel layout: the view takes the stream column and the reader is hidden while it is open.
+    await page.locator('#btn-toggle-layout').click();
+    await expect(page.locator('body')).toHaveAttribute('data-layout', 'two-panel');
+    await expect(page.locator('#pane-reader')).toBeHidden();
+    await page.locator('[data-close-publish]').first().click();
+    await expect(page.locator('#pane-reader')).toBeVisible();
+    await page.locator('#btn-toggle-layout').click();
+
+    expect(publishRequests.length).toBe(1);
     expect(errors).toEqual([]);
   });
 });

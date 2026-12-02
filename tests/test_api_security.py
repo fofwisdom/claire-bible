@@ -392,6 +392,9 @@ def test_route_policy_is_exact_method_path_matrix_with_explicit_head():
         ("HEAD", "/api/client-extraction/sources"),
         ("GET", "/api/client-extraction/sources/{document_id}"),
         ("HEAD", "/api/client-extraction/sources/{document_id}"),
+        # PUBLISH_VIEW_AND_PREVIEW_DESIGN.md PV1: the preview of a publish has the callers of the publish.
+        ("GET", "/api/federation/publish-preview"),
+        ("HEAD", "/api/federation/publish-preview"),
     }
     owner_post = {
         "/api/auto-rule/dry-run",

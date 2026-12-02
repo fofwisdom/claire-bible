@@ -113,6 +113,7 @@
     const basePaths = {
       "federation.status": "/api/federation/status",
       "federation.publish": "/api/federation/publish",
+      "federation.publishPreview": "/api/federation/publish-preview",
       "syndication.dispatch": "/api/syndication/dispatch",
       "syndication.dispatches": "/api/syndication/dispatches",
       "ingest.create": "/ingest",
@@ -216,7 +217,9 @@
     publishedKeys: new Set(),
     publishedLoaded: false,
     // The counters of each published document (FP4-8): "themeId:documentId" gives the text that the client script made from the catalog.
-    reactionLabels: {}
+    reactionLabels: {},
+    // The publish view that replaces the document list (PUBLISH_VIEW_AND_PREVIEW_DESIGN.md PV1), or null.
+    publishView: null
   };
 
   function reactionBadge(doc) {
@@ -555,6 +558,20 @@
       return;
     }
 
+    const pvDoc = state.publishView && String(state.publishView.themeId) === String(theme.id) ? (theme.documents || []).find((x) => x.id === state.publishView.docId) : null;
+    if (state.publishView && !pvDoc && theme.loaded && !state.loading) state.publishView = null;
+    document.body.toggleAttribute("data-publish-view", !!state.publishView);
+    container.classList.toggle("is-publish-view", !!state.publishView);
+    if (state.publishView) {
+      if (pvDoc) {
+        container.innerHTML = publishViewHtml(theme, pvDoc);
+        bindPublishViewEvents(theme, pvDoc);
+        readerPane.innerHTML = buildReaderHtml(pvDoc);
+        bindStreamAndReaderEvents();
+      }
+      return;
+    }
+
     const visible = getVisibleDocuments();
     if ((state.loading && !theme.loaded) || (state.pubFilter === "published" && !state.publishedLoaded)) {
       container.innerHTML = `<div style="padding:42px 20px;text-align:center;color:var(--muted);font-size:13px">${esc(tr("synd.kb.loading"))}</div>`;
@@ -643,6 +660,7 @@
       footer.textContent = tr("synd.kb.footer.summary", { id: theme.id, label: theme.label, documents: theme.documents.length, entities: theme.entities.length, dispatches: theme.dispatches.length });
     }
     bindStreamAndReaderEvents();
+    openPendingPublishView();
   }
 
   async function togglePinDocument(doc) {
@@ -681,7 +699,7 @@
       if (!resp.ok) return;
       const st = await resp.json();
       if (!st || typeof st !== "object") return;
-      actorStatus = { isActor: !!(st.is_actor && st.handle), handle: st.handle ? String(st.handle) : "", state: String(st.actor_state || "") };
+      actorStatus = { isActor: !!(st.is_actor && st.handle), handle: st.handle ? String(st.handle) : "", state: String(st.actor_state || ""), followers: st.followers || null };
       renderStreamAndReader();
     } catch (_) {}
   })();
@@ -762,89 +780,298 @@
     modal.showModal();
   }
 
-  // Public publication (ActivityPub, FEDERATION.md Section 7.6): the object is addressed to the public and delivered also to the followers. Only a document of the public personal knowledge base of the account can be published.
-  function openPublishModal(docId) {
+  // --- Publish view (PUBLISH_VIEW_AND_PREVIEW_DESIGN.md PV1) ---------------------------------------------
+  // Publication (ActivityPub, FEDERATION.md Section 7.6): the object is addressed to the public and delivered also to the followers. Only a document of the public personal knowledge base of the account can be published.
+  // The publish view replaces the document list of the stream column. It shows what the publish sends: the preview of GET /api/federation/publish-preview, and the followers of GET /api/federation/status.
+  const PUBLISH_PARAM = "publish";
+  const PREVIEW_TABS = ["other", "claire", "public"];
+  const RENDITION_ORDER = { standard: 0, concise: 1, academic: 2 };
+  // A document ID in the address when the page opens: the view opens when the documents and the federation state are known.
+  let pendingPublishId = new URLSearchParams(window.location.search).get(PUBLISH_PARAM);
+
+  function publishUrl(docId) {
+    const url = new URL(window.location.href);
+    if (docId) url.searchParams.set(PUBLISH_PARAM, docId); else url.searchParams.delete(PUBLISH_PARAM);
+    return url;
+  }
+
+  function openPublishView(docId, options) {
+    const opts = options || {};
     const theme = curTheme();
     const doc = (theme.documents || []).find((x) => x.id === docId);
-    if (!doc) return;
+    if (!doc) return false;
     const block = publishBlockKey(theme);
-    if (block === null) return;
-    if (block) { ticker(tr(block)); return; }
-    const modal = document.getElementById("modal-publish");
-    const body = document.getElementById("modal-publish-body");
-    if (!modal || !body) return;
-    const actionKey = isPublished(theme, doc) ? "synd.kb.publish.update_action" : "synd.kb.publish.action";
+    if (block === null) return false;
+    if (block) { ticker(tr(block)); return false; }
+    if (state.publishView && state.publishView.docId === docId) return true;
+    const container = document.getElementById("headlines-container");
+    const scrollTop = state.publishView ? state.publishView.scrollTop : (container ? container.scrollTop : 0);
+    state.publishView = { docId, themeId: theme.id, tab: "other", preview: null, previewError: "", followers: actorStatus.followers, sending: false, message: "", scrollTop };
+    state.selectedDocId = docId;
+    if (!opts.fromHistory) window.history.pushState({ claireSyndPublish: docId }, "", publishUrl(docId));
+    hydrateLiveDocument(doc);
+    renderAll();
+    const title = document.getElementById("synd-pv-title");
+    if (title) title.focus();
+    loadPublishPreview(theme, doc);
+    return true;
+  }
 
-    body.innerHTML = `
-      <div style="display:flex;justify-content:space-between;align-items:center">
-        <h2 id="modal-publish-title" style="margin:0;font-size:16px;font-weight:700">${ic("megaphone")} ${esc(tr(actionKey))}</h2>
-        <button type="button" id="btn-close-publish" class="tt-btn" aria-label="${esc(tr("common.action.close"))}">✕</button>
-      </div>
-      <div style="font-size:12.5px;color:var(--muted)"><code>${esc(doc.id)}</code> · <strong>${esc(doc.title)}</strong></div>
-      <div style="font-size:12.5px">${esc(tr("synd.kb.publish.target"))}: <b data-publish-handle>${esc(actorStatus.handle)}</b></div>
-      <div id="publish-renditions" class="synd-publish-renditions"></div>
-      <div style="font-size:11.5px;color:var(--muted)">${esc(tr("synd.kb.publish.public_note"))}</div>
-      <div id="publish-msg" style="font-size:12px;color:var(--muted)" role="status"></div>
-      <div style="display:flex;justify-content:flex-end;gap:8px;padding-top:10px;border-top:1px solid var(--border)">
-        <button type="button" id="btn-cancel-publish" class="tt-btn">${esc(tr("common.action.cancel"))}</button>
-        <button type="button" id="btn-confirm-publish" class="tt-btn tt-btn-pri">${ic("megaphone")} ${esc(tr(actionKey))}</button>
-      </div>
-    `;
-
-    const renditionsEl = document.getElementById("publish-renditions");
-    if (renditionsEl) {
-      const renderPublishRenditions = (templates) => {
-        if (!renditionsEl.isConnected) return;
-        const order = { standard: 0, concise: 1, academic: 2 };
-        const ordered = Array.from(new Set(templates)).sort((a, b) => (order[a] ?? 99) - (order[b] ?? 99));
-        const chips = ordered.map((tpl) => `<span class="synd-publish-rendition-chip ${tpl === "standard" ? "is-primary" : ""}" data-publish-rendition="${esc(tpl)}">${esc(tr(`rendition.template.${tpl}.label`))}</span>`).join("");
-        renditionsEl.innerHTML = `<div class="synd-publish-rendition-chips"><span class="synd-publish-rendition-label">${esc(tr("synd.kb.publish.renditions_label"))}:</span>${chips}</div><div class="synd-publish-rendition-note">${esc(tr("synd.kb.publish.renditions_note"))}</div>`;
-      };
-      renderPublishRenditions(["standard"]);
-      fetch(apiUrlFor("v1.documentRenditions", { kb: themeRefOf(theme.id), doc_id: doc.id }), { headers: { Accept: "application/json" } })
-        .then((resp) => (resp.ok ? resp.json() : null))
-        .then((data) => {
-          const listed = data && Array.isArray(data.renditions) ? data.renditions.map((r) => r && r.template).filter(Boolean) : [];
-          if (listed.length) renderPublishRenditions(listed);
-        })
-        .catch(() => {});
+  function closePublishView(options) {
+    const opts = options || {};
+    const view = state.publishView;
+    if (!view) return;
+    if (!opts.fromHistory) {
+      // The view that this page opened has its own history entry: "back" closes it (popstate). Else the address loses the parameter.
+      if (!opts.replace && window.history.state && window.history.state.claireSyndPublish === view.docId) { window.history.back(); return; }
+      window.history.replaceState(null, "", publishUrl(null));
     }
+    state.publishView = null;
+    renderAll();
+    const container = document.getElementById("headlines-container");
+    if (container) container.scrollTop = view.scrollTop;
+    const row = document.querySelector(`[data-row-id="${CSS.escape(view.docId)}"] .tt-row-check, [data-card-id="${CSS.escape(view.docId)}"] .tt-row-check`);
+    if (row) row.focus();
+  }
 
-    const closeBtn = document.getElementById("btn-close-publish");
-    const cancelBtn = document.getElementById("btn-cancel-publish");
-    const confirmBtn = document.getElementById("btn-confirm-publish");
-    if (closeBtn) closeBtn.addEventListener("click", () => modal.close());
-    if (cancelBtn) cancelBtn.addEventListener("click", () => modal.close());
-    if (confirmBtn) {
-      confirmBtn.addEventListener("click", async () => {
-        const msgEl = document.getElementById("publish-msg");
-        confirmBtn.disabled = true;
-        if (msgEl) msgEl.textContent = tr("synd.kb.publish.sending");
-        try {
-          const resp = await fetch(apiUrlFor("federation.publish"), {
-            method: "POST",
-            headers: { "Content-Type": "application/json", Accept: "application/json" },
-            body: JSON.stringify({ kb: themeRefOf(theme.id), document_id: doc.id })
-          });
-          const data = await resp.json().catch(() => ({}));
-          if (resp.status !== 202 || !data.object) {
-            const errText = data.error || `HTTP ${resp.status}`;
-            if (msgEl) msgEl.textContent = tr("synd.kb.publish.failed", { error: errText });
-            ticker(tr("synd.kb.publish.failed", { error: errText }));
-            confirmBtn.disabled = false;
-            return;
-          }
-          modal.close();
-          ticker(tr(data.created ? "synd.kb.publish.created" : "synd.kb.publish.updated", { id: doc.id, handle: actorStatus.handle }));
-          if (typeof bridge.onPublished === "function") bridge.onPublished();
-        } catch (err) {
-          if (msgEl) msgEl.textContent = tr("synd.kb.network_error", { error: err.message || err });
-          confirmBtn.disabled = false;
-        }
+  window.addEventListener("popstate", () => {
+    const wanted = new URLSearchParams(window.location.search).get(PUBLISH_PARAM);
+    if (wanted) {
+      if (!state.publishView || state.publishView.docId !== wanted) {
+        if (!openPublishView(wanted, { fromHistory: true })) window.history.replaceState(null, "", publishUrl(null));
+      }
+    } else if (state.publishView) {
+      closePublishView({ fromHistory: true });
+    }
+  });
+
+  // Opens the view of the address parameter when the documents of the theme and the federation state are known. A document that the view cannot open loses the parameter.
+  function openPendingPublishView() {
+    if (!pendingPublishId || actorStatus === null || !curTheme().loaded || state.loading) return;
+    const docId = pendingPublishId;
+    pendingPublishId = null;
+    if (document.body.getAttribute("data-stage") === "collect" || !openPublishView(docId, { fromHistory: true })) window.history.replaceState(null, "", publishUrl(null));
+  }
+
+  async function loadPublishPreview(theme, doc) {
+    const view = state.publishView;
+    try {
+      const [previewResp, statusResp] = await Promise.all([
+        fetch(apiUrlFor("federation.publishPreview", null, { kb: themeRefOf(theme.id), document_id: doc.id }), { headers: { Accept: "application/json" } }),
+        fetch(apiUrlFor("federation.status"), { headers: { Accept: "application/json" } })
+      ]);
+      if (state.publishView !== view) return;
+      const preview = await previewResp.json().catch(() => ({}));
+      if (previewResp.ok) view.preview = preview; else view.previewError = preview.error || `HTTP ${previewResp.status}`;
+      if (statusResp.ok) {
+        const st = await statusResp.json().catch(() => null);
+        if (st && st.followers) view.followers = st.followers;
+      }
+    } catch (err) {
+      if (state.publishView !== view) return;
+      view.previewError = String((err && err.message) || err);
+    }
+    renderPublishView();
+  }
+
+  function renditionChipsHtml(templates) {
+    const ordered = Array.from(new Set(templates.length ? templates : ["standard"])).sort((a, b) => (RENDITION_ORDER[a] ?? 99) - (RENDITION_ORDER[b] ?? 99));
+    return ordered.map((tpl) => `<span class="synd-publish-rendition-chip ${tpl === "standard" ? "is-primary" : ""}" data-publish-rendition="${esc(tpl)}">${esc(tr(`rendition.template.${tpl}.label`))}</span>`).join("");
+  }
+
+  function followerCounts(view) {
+    const f = view.followers || {};
+    const total = Number(f.total || 0);
+    const servers = Number(f.servers || 0);
+    const claire = Number(f.claire_servers || 0);
+    return { total, servers, claire, other: Math.max(0, servers - claire) };
+  }
+
+  function recipientsHtml(view) {
+    const c = followerCounts(view);
+    if (!c.total) return esc(tr("synd.kb.publish.recipients_none"));
+    const claire = c.claire ? ` <span class="synd-pv-muted">${esc(tr("synd.kb.publish.recipients_claire", { count: c.claire }))}</span>` : "";
+    return `${esc(tr("synd.kb.publish.recipients", { total: c.total, servers: c.servers }))}${claire}`;
+  }
+
+  // An image of the link card: this origin or https only (the page allows no other image source).
+  function cardImageHtml(src, large) {
+    const ok = src && (src.startsWith("https://") || src.startsWith(`${window.location.origin}/`) || src.startsWith("/"));
+    if (!ok) return `<span class="synd-pv-card-img ${large ? "is-large" : ""}" aria-hidden="true">${esc(tr("synd.kb.publish.preview.image"))}</span>`;
+    return `<img class="synd-pv-card-img ${large ? "is-large" : ""}" src="${esc(src)}" alt="" loading="lazy" referrerpolicy="no-referrer"/>`;
+  }
+
+  function updateNoticeHtml(published) {
+    return published ? `<p class="synd-pv-flag">${esc(tr("synd.kb.publish.preview.update"))}</p>` : "";
+  }
+
+  function previewMetaHtml(published) {
+    const handle = actorStatus.handle;
+    const name = handle.replace(/^@/, "").split("@")[0];
+    return `<div class="synd-pv-post-meta"><span class="synd-pv-avatar" aria-hidden="true"></span><span class="synd-pv-post-name"><b>${esc(name)}</b><span>${esc(handle)}</span></span><span class="synd-pv-post-time">${esc(tr(published ? "synd.kb.publish.preview.edited" : "synd.kb.publish.preview.now"))}</span></div>`;
+  }
+
+  function previewOtherHtml(p) {
+    const link = p.url ? `<p><a href="${esc(p.url)}" target="_blank" rel="noopener noreferrer">${esc(p.url.replace(/^https?:\/\//, ""))}</a></p>` : `<p class="synd-pv-muted">${esc(tr("synd.kb.publish.preview.url_pending"))}</p>`;
+    const host = p.url ? new URL(p.url).host : window.location.host;
+    return `${updateNoticeHtml(p.published)}
+      <article class="synd-pv-post synd-pv-other" data-preview-post="other">
+        ${previewMetaHtml(p.published)}
+        <div class="synd-pv-post-body"><p><strong data-preview-name>${esc(p.name)}</strong></p>${p.summary ? `<p data-preview-summary>${esc(p.summary)}</p>` : ""}${link}</div>
+        <div class="synd-pv-card ${p.card.large ? "" : "is-small"}">${cardImageHtml(p.card.image, p.card.large)}<span class="synd-pv-card-text"><span class="synd-pv-muted">${esc(host)}</span><b>${esc(p.card.title)}</b><span class="synd-pv-muted">${esc(p.card.description)}</span></span></div>
+      </article>
+      <p class="synd-pv-caption">${esc(tr("synd.kb.publish.preview.other_caption"))}</p>`;
+  }
+
+  function previewClaireHtml(p) {
+    const cut = p.summary && p.summary.endsWith("…") ? `<p class="synd-pv-caption">${esc(tr("synd.kb.publish.preview.cut"))}</p>` : "";
+    const link = p.url ? `<br/><a href="${esc(p.url)}" target="_blank" rel="noopener noreferrer">${esc(p.url)}</a>` : "";
+    return `${updateNoticeHtml(p.published)}
+      <article class="synd-post synd-pv-post" data-preview-post="claire">
+        <div class="synd-post-meta"><span class="synd-post-author">${esc(actorStatus.handle.replace(/^@/, "").split("@")[0])}</span><span class="synd-post-handle">${esc(actorStatus.handle)}</span><span class="synd-post-time">${esc(tr(p.published ? "synd.kb.publish.preview.edited" : "synd.kb.publish.preview.now"))}</span></div>
+        <div class="synd-post-title" data-preview-name>${esc(p.name)}</div>
+        <div class="synd-post-text">${esc(p.text)}${link}</div>
+      </article>
+      ${cut}
+      <div class="synd-pv-hint"><span>${esc(tr("synd.kb.publish.preview.claire_open"))}</span><span class="synd-publish-rendition-chips">${renditionChipsHtml(p.renditions || [])}</span></div>`;
+  }
+
+  function previewPublicHtml(p, doc) {
+    const url = p.url || tr("synd.kb.publish.preview.url_pending");
+    return `<div class="synd-pv-page" data-preview-post="public">
+        <div class="synd-pv-page-bar"><span class="synd-pv-page-url">${esc(url)}</span></div>
+        <div class="synd-pv-page-body"><b class="synd-pv-page-title">${esc(p.name)}</b><span class="synd-pv-muted">${esc(actorStatus.handle)}</span><span class="synd-publish-rendition-chips">${renditionChipsHtml(p.renditions || [])}</span>${p.summary ? `<span class="synd-pv-page-abstract">${esc(p.summary)}</span>` : ""}<span class="synd-pv-muted">${esc(doc.title)}</span></div>
+      </div>
+      <p class="synd-pv-caption"><b>${esc(tr("synd.kb.publish.preview.public_caption"))}</b></p>`;
+  }
+
+  function previewPaneHtml(view, doc) {
+    if (view.previewError) return `<p class="synd-pv-error" role="alert">${esc(tr("synd.kb.publish.preview_failed", { error: view.previewError }))}</p>`;
+    if (!view.preview) return `<p class="synd-pv-muted">${esc(tr("synd.kb.loading"))}</p>`;
+    if (view.tab === "claire") return previewClaireHtml(view.preview);
+    if (view.tab === "public") return previewPublicHtml(view.preview, doc);
+    return previewOtherHtml(view.preview);
+  }
+
+  function publishViewHtml(theme, doc) {
+    const view = state.publishView;
+    const published = isPublished(theme, doc);
+    const actionKey = published ? "synd.kb.publish.update_action" : "synd.kb.publish.action";
+    const c = followerCounts(view);
+    const counts = { other: c.total ? tr("synd.kb.publish.preview.count", { count: c.other }) : "", claire: c.total ? tr("synd.kb.publish.preview.count", { count: c.claire }) : "", public: tr("synd.kb.publish.preview.anyone") };
+    const tabs = PREVIEW_TABS.map((key) => {
+      const on = view.tab === key;
+      return `<button type="button" role="tab" class="synd-pv-tab" id="synd-pv-tab-${key}" aria-controls="synd-pv-pane" aria-selected="${on}" tabindex="${on ? 0 : -1}" data-publish-tab="${key}">${esc(tr(`synd.kb.publish.preview.${key}`))}${counts[key] ? ` <span class="synd-pv-muted">${esc(counts[key])}</span>` : ""}</button>`;
+    }).join("");
+    const templates = view.preview && Array.isArray(view.preview.renditions) ? view.preview.renditions : [];
+    return `<section class="synd-pv" role="region" aria-labelledby="synd-pv-title" data-publish-view="${esc(doc.id)}">
+      <div class="synd-pv-head">
+        <button type="button" class="tt-btn" data-close-publish>← ${esc(tr("synd.kb.publish.back"))}</button>
+        <h2 id="synd-pv-title" tabindex="-1">${ic("megaphone")} ${esc(tr(actionKey))}</h2>
+        <span class="synd-pv-doc" title="${esc(doc.title)}">${esc(doc.title)}</span>
+      </div>
+      <div class="synd-pv-body">
+        <dl class="synd-pv-facts">
+          <dt>${esc(tr("synd.kb.publish.target"))}</dt><dd><b data-publish-handle>${esc(actorStatus.handle)}</b></dd>
+          <dt>${esc(tr("synd.kb.publish.recipients_label"))}</dt><dd data-publish-recipients>${recipientsHtml(view)}</dd>
+          <dt>${esc(tr("synd.kb.publish.renditions_label"))}</dt><dd id="publish-renditions"><span class="synd-publish-rendition-chips">${renditionChipsHtml(templates)}</span> <span class="synd-pv-muted">${esc(tr("synd.kb.publish.renditions_hint"))}</span></dd>
+        </dl>
+        <div>
+          <h3 class="synd-pv-label" id="synd-pv-preview-label">${esc(tr("synd.kb.publish.preview_label"))}</h3>
+          <div class="synd-pv-tabs" role="tablist" aria-labelledby="synd-pv-preview-label">${tabs}</div>
+          <div class="synd-pv-pane" id="synd-pv-pane" role="tabpanel" aria-labelledby="synd-pv-tab-${view.tab}">${previewPaneHtml(view, doc)}</div>
+        </div>
+        <ul class="synd-pv-notice">
+          <li>${esc(tr("synd.kb.publish.notice.who"))}</li>
+          <li>${esc(tr("synd.kb.publish.notice.what"))}</li>
+          ${published ? `<li>${esc(tr("synd.kb.publish.notice.update"))}</li>` : ""}
+          <li>${esc(tr("synd.kb.publish.notice.remove"))}</li>
+        </ul>
+      </div>
+      <div class="synd-pv-foot">
+        <span id="publish-msg" class="synd-pv-muted" role="status">${esc(view.message)}</span>
+        <span class="synd-pv-actions">
+          <button type="button" class="tt-btn" id="btn-cancel-publish" data-close-publish>${esc(tr("common.action.cancel"))}</button>
+          <button type="button" class="tt-btn tt-btn-pri" id="btn-confirm-publish" ${view.sending ? "disabled" : ""}>${ic("megaphone")} ${esc(tr(actionKey))}</button>
+        </span>
+      </div>
+    </section>`;
+  }
+
+  // Renders the view again in place (tab change, preview arrival, status message) and keeps the focus on the same control.
+  function renderPublishView() {
+    const view = state.publishView;
+    const container = document.getElementById("headlines-container");
+    if (!view || !container) return;
+    const theme = curTheme();
+    const doc = (theme.documents || []).find((x) => x.id === view.docId);
+    if (!doc) return;
+    const focusedId = document.activeElement && document.activeElement.id;
+    container.innerHTML = publishViewHtml(theme, doc);
+    bindPublishViewEvents(theme, doc);
+    if (focusedId) {
+      const el = document.getElementById(focusedId);
+      if (el && container.contains(el)) el.focus();
+    }
+  }
+
+  function bindPublishViewEvents(theme, doc) {
+    const view = state.publishView;
+    document.querySelectorAll("[data-close-publish]").forEach((btn) => btn.addEventListener("click", () => closePublishView()));
+    document.querySelectorAll("[data-publish-tab]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        view.tab = btn.getAttribute("data-publish-tab");
+        renderPublishView();
+        const tab = document.getElementById(`synd-pv-tab-${view.tab}`);
+        if (tab) tab.focus();
       });
-    }
+      btn.addEventListener("keydown", (e) => {
+        if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(e.key)) return;
+        e.preventDefault();
+        const i = PREVIEW_TABS.indexOf(view.tab);
+        const next = e.key === "Home" ? 0 : e.key === "End" ? PREVIEW_TABS.length - 1 : (i + (e.key === "ArrowRight" ? 1 : PREVIEW_TABS.length - 1)) % PREVIEW_TABS.length;
+        view.tab = PREVIEW_TABS[next];
+        renderPublishView();
+        const tab = document.getElementById(`synd-pv-tab-${view.tab}`);
+        if (tab) tab.focus();
+      });
+    });
+    const confirmBtn = document.getElementById("btn-confirm-publish");
+    if (confirmBtn) confirmBtn.addEventListener("click", () => sendPublish(theme, doc));
+  }
 
-    modal.showModal();
+  async function sendPublish(theme, doc) {
+    const view = state.publishView;
+    if (!view || view.sending) return;
+    view.sending = true;
+    view.message = tr("synd.kb.publish.sending");
+    renderPublishView();
+    try {
+      const resp = await fetch(apiUrlFor("federation.publish"), {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Accept: "application/json" },
+        body: JSON.stringify({ kb: themeRefOf(theme.id), document_id: doc.id })
+      });
+      const data = await resp.json().catch(() => ({}));
+      if (state.publishView !== view) return;
+      if (resp.status !== 202 || !data.object) {
+        const errText = data.error || `HTTP ${resp.status}`;
+        view.sending = false;
+        view.message = tr("synd.kb.publish.failed", { error: errText });
+        ticker(view.message);
+        renderPublishView();
+        return;
+      }
+      state.publishedKeys.add(`${theme.id}:${doc.id}`);
+      closePublishView();
+      ticker(tr(data.created ? "synd.kb.publish.created" : "synd.kb.publish.updated", { id: doc.id, handle: actorStatus.handle }));
+      if (typeof bridge.onPublished === "function") bridge.onPublished();
+    } catch (err) {
+      if (state.publishView !== view) return;
+      view.sending = false;
+      view.message = tr("synd.kb.network_error", { error: (err && err.message) || err });
+      renderPublishView();
+    }
   }
 
   function bindStreamAndReaderEvents() {
@@ -876,7 +1103,7 @@
     document.querySelectorAll("[data-open-publish]").forEach((btn) => {
       btn.addEventListener("click", (e) => {
         e.stopPropagation();
-        openPublishModal(btn.getAttribute("data-open-publish"));
+        openPublishView(btn.getAttribute("data-open-publish"));
       });
     });
 
@@ -1128,7 +1355,7 @@
         else if (cmd === "toggle-unread") { markDocumentSeen(doc); renderAll(); }
         else if (cmd === "toggle-star") togglePinDocument(doc);
         else if (cmd === "dispatch") openDispatchModal(doc.id);
-        else if (cmd === "publish") openPublishModal(doc.id);
+        else if (cmd === "publish") openPublishView(doc.id);
         // MD-3: the Markdown export of a knowledge base document. The response is a file (Content-Disposition: attachment).
         else if (cmd === "export-md") window.location.assign(apiUrlFor("kb.documentExport", null, { id: doc.id, format: "markdown" }, state.themeId));
       });
@@ -1373,6 +1600,11 @@
       if (e.ctrlKey || e.metaKey || e.altKey) return;
       // The keys below are for the knowledge base view. The federation client view (stage 1) has its own keys.
       if (document.body.getAttribute("data-stage") === "collect") return;
+      // The publish view: Esc closes it, and the keys of the list do nothing while it is open.
+      if (state.publishView) {
+        if (e.key === "Escape") { e.preventDefault(); closePublishView(); }
+        return;
+      }
 
       if (e.key === "l" || e.key === "L") { cycleListStyle(); return; }
       if (e.key === "m" || e.key === "M") { toggleLayoutMode(); return; }
@@ -1391,7 +1623,7 @@
         renderAll();
       } else if (e.key === "p") {
         const cur = vis[idx >= 0 ? idx : 0];
-        if (cur) openPublishModal(cur.id);
+        if (cur) openPublishView(cur.id);
       } else if (e.key === "d") {
         const cur = vis[idx >= 0 ? idx : 0];
         if (cur) openDispatchModal(cur.id);
@@ -1412,6 +1644,7 @@
   }
 
   function selectTheme(themeKey) {
+    if (state.publishView) closePublishView({ replace: true });
     state.themeId = String(themeKey);
     const nextPrefs = loadPrefs(state.themeId);
     Object.keys(prefs).forEach((k) => { delete prefs[k]; });
@@ -1433,7 +1666,8 @@
     renderAll,
     reload: syncLiveThemeDb,
     openDispatchModal,
-    openPublishModal,
+    openPublishView,
+    closePublishView,
     // Shows one document of a theme in the knowledge base view.
     showDocument(themeKey, docId) {
       if (THEMES[String(themeKey)] && String(themeKey) !== String(state.themeId)) selectTheme(themeKey);

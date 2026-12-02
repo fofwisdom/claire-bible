@@ -87,7 +87,7 @@ __all__ = [
 ]
 
 # ``major.minor``. Claire refuses a sidecar that has a different major version.
-CONTRACT_VERSION = "1.24"
+CONTRACT_VERSION = "1.25"
 SOFTWARE_NAME = "claire-bible"
 HEARTBEAT_FILE = Path("run") / "federation_heartbeat.json"
 SERVER_ACTOR_ID = "server"
@@ -513,7 +513,10 @@ class ObjectRecord(_Sealed):
     public_id: str
     actor_public_id: str
     type: Literal["Article"]
+    # Contract 1.25 (PUBLISH_VIEW_AND_PREVIEW_DESIGN.md PV5): the title of the rendition body, else the title of the document.
     name: str
+    # Contract 1.25 (PV2): the abstract as plain text with ``&``, ``<``, and ``>`` escaped, or ``None`` when the document has no summary. Mastodon shows it under the title of an ``Article``.
+    summary: str | None
     # HTML after the ``nh3`` allowlist sanitizer.
     content: str
     # The public page of the document, or ``None`` when the document has no share page.
@@ -714,21 +717,37 @@ def rendition_body_text(document: Any, rendition: Any) -> str:
     return str(rendition.detail or "").strip()
 
 
-def _published_object_content(summary: str | None, title: str, share_url: str | None) -> str:
-    """Content of the object of a published document (RD21, FEDERATION_REMOTE_READING_DESIGN.md Section 5.5): the summary as one paragraph and the link to the share page. The body of the document is never in the object.
-
-    A document without a summary gives its title. A summary longer than ``ARTICLE_SUMMARY_MAX_CHARS`` is cut at the end of a word and gets "…".
-    """
-    text = " ".join((summary or "").split()) or " ".join((title or "").split())
+def published_abstract(summary: str | None) -> str:
+    """The abstract of a published object as plain text: the summary of the document with collapsed spaces, cut at the end of a word when it is longer than ``ARTICLE_SUMMARY_MAX_CHARS``, with "…". Empty when the document has no summary."""
+    text = " ".join((summary or "").split())
     if len(text) > ARTICLE_SUMMARY_MAX_CHARS:
         cut = text[:ARTICLE_SUMMARY_MAX_CHARS]
         space = cut.rfind(" ")
         text = (cut[:space] if space > ARTICLE_SUMMARY_MAX_CHARS // 2 else cut).rstrip() + "…"
+    return text
+
+
+def _published_object_content(summary: str | None, title: str, share_url: str | None) -> str:
+    """Content of the object of a published document (RD21, FEDERATION_REMOTE_READING_DESIGN.md Section 5.5): the abstract (``published_abstract``) as one paragraph and the link to the share page. The body of the document is never in the object.
+
+    A document without a summary gives ``title`` (the ``name`` of the object). A title longer than ``ARTICLE_SUMMARY_MAX_CHARS`` is cut in the same way as a summary.
+    """
+    text = published_abstract(summary) or published_abstract(title)
     parts = [f"<p>{_html.escape(text, quote=False)}</p>"] if text else []
     if share_url:
         link = _html.escape(share_url)
         parts.append(f'<p><a href="{link}">{link}</a></p>')
     return "".join(parts)
+
+
+def published_object_text(conn: Any, obj: Any, *, template: str, share_url: str | None) -> tuple[str, str | None, str]:
+    """``name``, ``summary``, and ``content`` of a published object (PUBLISH_VIEW_AND_PREVIEW_DESIGN.md PV2 and PV5). ``template`` selects the rendition body that gives the title. The object path, the local timeline items, and the opinions view use this one function, so that they agree with the delivery."""
+    document = dbm.get_document_row(conn, obj.document_id, kb_id=obj.kb_id)
+    rendition = renditions_store.get_rendition(conn, obj.document_id, obj.kb_id, template)
+    body = "" if document is None else rendition_body_text(document, rendition)
+    name = renditions_store.published_title(None if document is None else document["title"], body)
+    abstract = published_abstract(dbm.latest_extraction_summary(conn, obj.document_id, kb_id=obj.kb_id))
+    return name, (_html.escape(abstract, quote=False) if abstract else None), _published_object_content(abstract, name, share_url)
 
 
 def _json(model: BaseModel, status: int = 200) -> JSONResponse:
@@ -1566,8 +1585,8 @@ def federation_internal_routes(settings: Any, *, now: Callable[[], float] = time
             # The ``url`` of the object and the link of its content are the permalink of the document (PERMALINK_UNIFICATION_DESIGN.md U11); a rendition object has the sub-path of its rendition (DOCUMENT_RENDITIONS_AND_PUBLICATION_DESIGN.md Section 5.8).
             address_token = permalinks.token_of(conn, "document", obj.document_id)
             share_url = None if address_token is None else permalinks.permalink_url(origin, address_token) + ("" if rendition_object is None else f"/renditions/{template}")
-            html = _published_object_content(dbm.latest_extraction_summary(conn, obj.document_id, kb_id=obj.kb_id), document["title"] or "", share_url)
             body = rendition_body_text(document, rendition)
+            name, summary, html = published_object_text(conn, obj, template=template, share_url=share_url)
             client = _client()
             try:
                 reactions = client_store.count_object_reactions(client, [public_id])[public_id]
@@ -1579,7 +1598,8 @@ def federation_internal_routes(settings: Any, *, now: Callable[[], float] = time
                 public_id=str(public_id),
                 actor_public_id=str(account.public_id),
                 type="Article",
-                name=document["title"] or "",
+                name=name,
+                summary=summary,
                 content=nh3.clean(html),
                 url=share_url,
                 published_at=obj.published_at if rendition_object is None else rendition_object.created_at,

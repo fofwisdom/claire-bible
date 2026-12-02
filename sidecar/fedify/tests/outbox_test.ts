@@ -154,6 +154,27 @@ Deno.test("an update task becomes an Update whose ID has the time of the change"
   }
 });
 
+Deno.test("the summary of the object record becomes the summary of the Article, and a null summary gives no summary (contract 1.25)", async () => {
+  const { fake, sidecar, deliveries, setTasks, setFollowers, setAck, get, restore } = setup();
+  try {
+    setFollowers([(fixture("followers").response.items as unknown[])[1]]);
+    setTasks([task(7, "update")]);
+    setAck(7, "handed_off");
+    const summary = "Skill &lt;demand&gt; &amp; supply";
+    fake.overrides.set(`GET ${PREFIX}/objects/${OBJECT}`, { status: 200, response: { ...fixture("object").response, name: "Rendition Title", summary } });
+    await sidecar.processOutboxTasks();
+    const article = deliveries[0].body.object as Record<string, unknown>;
+    assert.deepEqual([article.name, article.summary], ["Rendition Title", summary]);
+    // The object path gives the same summary.
+    const served = await (await get(OBJECT_URL)).json();
+    assert.equal(served.summary, summary);
+    fake.overrides.set(`GET ${PREFIX}/objects/${OBJECT}`, { status: 200, response: { ...fixture("object").response } });
+    assert.ok(!("summary" in (await (await get(OBJECT_URL)).json())));
+  } finally {
+    restore();
+  }
+});
+
 Deno.test("a task whose object is not available is rejected and sends nothing", async () => {
   const { fake, sidecar, deliveries, setTasks, setAck, restore } = setup();
   try {

@@ -57,6 +57,14 @@ def actor_state(account: accounts_store.Account) -> ActorState:
     return "active"
 
 
+def _followers(ctx: AccountsContext, conn: sqlite3.Connection, account_id: int) -> dict[str, int]:
+    """The followers of the status: their number, and the numbers of their servers and of the Claire servers among them (PUBLISH_VIEW_AND_PREVIEW_DESIGN.md PV3)."""
+    from ..federation_routes import SOFTWARE_NAME
+
+    servers, claire_servers = federation_store.follower_servers(conn, account_id, own_host=federation_store.iri_host(ctx.config.public_origin), software_name=SOFTWARE_NAME)
+    return {"total": federation_store.count_followers(conn, account_id), "servers": servers, "claire_servers": claire_servers}
+
+
 def account_federation_status(ctx: AccountsContext, conn: sqlite3.Connection, account_id: int) -> dict[str, Any]:
     """Return the federation state of one account.
 
@@ -71,7 +79,7 @@ def account_federation_status(ctx: AccountsContext, conn: sqlite3.Connection, ac
         "is_actor": state == "active",
         "actor_state": state,
         "discoverable": bool(account.profile_public),
-        "followers": {"total": federation_store.count_followers(conn, account.id)},
+        "followers": _followers(ctx, conn, account.id),
         # Outbox tasks that the sidecar did not take or did not acknowledge.
         "pending_tasks": federation_store.count_pending_tasks(conn, account.id),
     }

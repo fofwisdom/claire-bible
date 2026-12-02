@@ -389,10 +389,10 @@ def test_single_mode_has_no_publishing_routes(env):
     assert _tasks(env.settings) == []
 
 
-# --- End to end: the native actor in the dialog of /syndication, in a real browser (unit FP3-5) ---
+# --- End to end: the publish view of /syndication, in a real browser (unit FP3-5, PUBLISH_VIEW_AND_PREVIEW_DESIGN.md PV1) ---
 
 
-def test_e2e_owner_publishes_a_document_from_the_syndication_dialog(tmp_path):
+def test_e2e_owner_publishes_a_document_from_the_syndication_publish_view(tmp_path):
     import socket
     import threading
 
@@ -450,24 +450,27 @@ def test_e2e_owner_publishes_a_document_from_the_syndication_dialog(tmp_path):
                 ctx.add_cookies([{"name": "claire_session", "value": owner, "url": base}])
                 page = ctx.new_page()
                 page.goto(f"{base}/syndication?theme={ALPHA_THEME}")
-                # The reader has its own publish button. The publish dialog is not the dialog of the cross-theme dispatch.
+                # The reader has its own publish button. It opens the publish view in place of the document list, not a dialog (PUBLISH_VIEW_AND_PREVIEW_DESIGN.md PV1).
                 publish_btn = page.locator("[data-open-publish='doc-a']")
                 publish_btn.click()
-                dialog = page.locator("#modal-publish")
-                dialog.wait_for(state="visible")
-                assert page.locator("#modal-dispatch").is_hidden()
-                # The dialog shows the handle of the account and the notice about remote copies.
-                assert dialog.locator("[data-publish-handle]").inner_text() == f"@member_alpha@127.0.0.1:{port}"
-                assert "보장되지 않습니다" in dialog.inner_text()
-                # The publication is public: the dialog does not say that it is only for the followers.
-                assert "누구나 볼 수 있고" in dialog.inner_text()
-                assert "팔로워에게 발행" not in dialog.inner_text()
-                assert "액터" not in dialog.inner_text()
+                view = page.locator("[data-publish-view='doc-a']")
+                view.wait_for(state="visible")
+                assert page.locator("dialog[open]").count() == 0
+                assert "publish=doc-a" in page.url
+                # The view shows the handle of the account, the first line of the preview, and the notice about remote copies.
+                assert view.locator("[data-publish-handle]").inner_text() == f"@member_alpha@127.0.0.1:{port}"
+                view.locator("[data-preview-name]").wait_for(state="visible")
+                assert view.locator("[data-preview-name]").inner_text() == "Title of doc-a"
+                assert "보장되지 않습니다" in view.inner_text()
+                assert "누구나" in view.inner_text()
+                assert "팔로워에게 발행" not in view.inner_text()
+                assert "액터" not in view.inner_text()
                 with page.expect_response(lambda r: r.url.endswith("/api/federation/publish")) as published:
-                    dialog.locator("#btn-confirm-publish").click()
+                    view.locator("#btn-confirm-publish").click()
                 assert published.value.status == 202
                 assert published.value.json()["created"] is True
-                dialog.wait_for(state="hidden")
+                view.wait_for(state="hidden")
+                assert "publish=" not in page.url
                 assert rows("SELECT account_id, kb_id, document_id FROM federation_objects") == [(alpha, 11, "doc-a")]
                 assert rows("SELECT account_id, kind, status FROM federation_outbox") == [(alpha, "create", "pending")]
 
@@ -548,3 +551,53 @@ def test_a_new_summary_or_share_link_makes_an_update_task_and_a_new_body_makes_n
         assert len(_tasks(env.settings)) == 3
     finally:
         conn.close()
+
+
+def test_a_new_title_of_the_body_makes_an_update_task_and_other_body_changes_make_none(env):
+    """PUBLISH_VIEW_AND_PREVIEW_DESIGN.md PV5: the first line of the object is the ``= Title`` of the 대표 정리본 body, so a body write with a new title sends an update."""
+    object_id = int(_publish(env).json()["object"]["id"])
+    create = (env.alpha, "create", object_id, "pending")
+    update = (env.alpha, "update", object_id, "pending")
+    conn = dbm.connect_existing(env.settings.db_file)
+    try:
+        dbm.set_document_detail(conn, "doc-a", "= Rendition Title\n\nBody text.", kb_id=11)
+        assert _tasks(env.settings) == [create, update]
+        # The same title with a different body sends nothing.
+        dbm.set_document_detail(conn, "doc-a", "= Rendition Title\n\nAnother body.", kb_id=11)
+        assert _tasks(env.settings) == [create, update]
+    finally:
+        conn.close()
+
+
+def test_publish_preview_gives_what_a_publish_sends_and_changes_nothing(env):
+    """PUBLISH_VIEW_AND_PREVIEW_DESIGN.md PV1: the first line, the abstract, the permalink, the link card, and the renditions, for the caller's own personal knowledge base only."""
+    conn = dbm.connect_existing(env.settings.db_file)
+    try:
+        conn.execute("UPDATE documents SET detail='= Rendition *Title*\n\nBody text.' WHERE id='doc-a'")
+        dbm.log_extraction(conn, document_id="doc-a", provider="mock", model="m", prompt_version="1", raw_response=json.dumps({"summary": "An abstract <of> the document."}), kb_id=11)
+        conn.commit()
+    finally:
+        conn.close()
+
+    def preview(query: str, session_token: str | None = None):
+        env.client.cookies.clear()
+        response = env.client.get(f"/api/federation/publish-preview?{query}", headers={"Cookie": f"claire_session={session_token or env.alpha_session}"})
+        env.client.cookies.clear()
+        return response
+
+    before = preview(f"kb={ALPHA_THEME}&document_id=doc-a")
+    assert before.status_code == 200 and before.headers["cache-control"] == "no-store"
+    data = before.json()
+    assert (data["name"], data["summary"], data["text"], data["published"]) == ("Rendition Title", "An abstract <of> the document.", "An abstract <of> the document.", False)
+    assert data["card"]["title"] == "Title of doc-a" and data["card"]["image"].endswith("/icon?p=android-chrome-512x512.png") and data["card"]["large"] is False
+    assert _objects(env.settings) == [] and _tasks(env.settings) == []
+    # After the publish the preview has the permalink, and it agrees with the object.
+    _publish(env)
+    after = preview(f"kb={ALPHA_THEME}&document_id=doc-a").json()
+    assert after["published"] is True and after["url"].startswith(f"{PUBLIC_URL}/silvercord/") and after["url"] == (data["url"] or after["url"])
+    # Another account, another knowledge base, an unknown document, and a query outside the model.
+    assert preview(f"kb={ALPHA_THEME}&document_id=doc-a", env.beta_session).json() == {"error": "theme_not_found"}
+    assert preview(f"kb={ALPHA_THEME}&document_id=nope").json() == {"error": "document_not_found"}
+    assert preview(f"kb={ALPHA_THEME}").status_code == 400
+    assert preview(f"kb=x&document_id=doc-a").status_code == 400
+    assert preview(f"kb={ALPHA_THEME}&document_id=doc-a", env.session(env.alpha, "readonly")).status_code in (403, 404)

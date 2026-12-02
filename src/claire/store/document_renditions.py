@@ -6,6 +6,7 @@ One document has at most one rendition for each rendition template. The body of 
 from __future__ import annotations
 
 import json
+import re
 import sqlite3
 import time
 from dataclasses import dataclass
@@ -13,9 +14,30 @@ from typing import Any
 
 from ..extract.rendition_templates import PRIMARY_RENDITION_TEMPLATE, RENDITION_TEMPLATE_IDS, rendition_template
 
-__all__ = ["Rendition", "delete_additional", "get_rendition", "list_renditions", "record_primary", "store_additional"]
+__all__ = ["Rendition", "body_title", "delete_additional", "get_rendition", "list_renditions", "published_title", "record_primary", "store_additional"]
 
 _COLUMNS = "document_id, kb_id, template, template_version, detail, detail_html, model_lineage, created_at, updated_at"
+
+
+_BODY_TITLE_RE = re.compile(r"^=(?!=)\s+(\S.*)$")
+
+
+def body_title(body: str | None) -> str:
+    """The title of an AsciiDoc rendition body as plain text: the level-0 heading (``= Title``) before the first other content, with its inline marks removed. Comment lines and attribute entries before the heading are skipped. Empty when the body has no such heading."""
+    from ..extract.prompts import clean_plain_summary
+
+    for raw in (body or "").splitlines():
+        line = raw.strip()
+        if not line or line.startswith("//") or re.match(r"^:[A-Za-z0-9_-]+:", line):
+            continue
+        match = _BODY_TITLE_RE.match(line)
+        return " ".join(clean_plain_summary(match.group(1)).split()) if match else ""
+    return ""
+
+
+def published_title(document_title: str | None, body: str | None) -> str:
+    """The first line (``name``) of a published object: the title of the rendition body, else the title of the document (PUBLISH_VIEW_AND_PREVIEW_DESIGN.md PV5)."""
+    return body_title(body) or " ".join(str(document_title or "").split())
 
 
 @dataclass(frozen=True, slots=True)

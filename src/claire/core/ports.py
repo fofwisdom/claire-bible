@@ -113,6 +113,10 @@ class WebUIRendererPort(Protocol):
         """Render the public shared document HTML."""
         ...
 
+    def link_preview_card(self, doc: dict[str, Any], *, base_url: str = "") -> dict[str, str]:
+        """Return ``title``, ``description``, ``image``, and ``card`` of the Open Graph tags of the shared document page of ``doc``."""
+        ...
+
 
 _LOCK = RLock()
 _document_renderer: DocumentRendererPort | None = None

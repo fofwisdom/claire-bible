@@ -838,6 +838,8 @@ export class Sidecar {
       ...objectCollections(id, record),
       attribution: ctx.getActorUri(record.actor_public_id),
       name: record.name,
+      // Mastodon shows the summary of an Article under its title, not as a content warning (PUBLISH_VIEW_AND_PREVIEW_DESIGN.md PV2).
+      ...(record.summary === null ? {} : { summary: record.summary }),
       content: record.content,
       url: record.url === null ? null : new URL(record.url),
       published: instant(record.published_at),

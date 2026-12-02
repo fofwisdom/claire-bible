@@ -18,6 +18,7 @@ from starlette.responses import JSONResponse, Response
 from starlette.routing import Route
 
 from ...federation import activity_intents
+from ...extract.rendition_templates import PRIMARY_RENDITION_TEMPLATE
 from ...store import accounts as accounts_store
 from ...store import db as dbm
 from ...store import federation as federation_store
@@ -60,7 +61,7 @@ def routes(ctx: AccountsContext) -> list[Route]:
         """The normal form of a public post of this server for ``upsert_timeline_item``, or ``None`` when the number is not a public post now."""
         owning = federation_store.owning_object(conn, number)
         if owning is not None:
-            from ..federation_routes import _published_object_content
+            from ..federation_routes import published_object_text
 
             obj, rendition = owning
             author = _account(conn, obj.account_id)
@@ -71,11 +72,10 @@ def routes(ctx: AccountsContext) -> list[Route]:
                 return None
             token = permalinks.token_of(conn, "document", obj.document_id)
             url = None if token is None else permalinks.permalink_url(origin, token) + ("" if rendition is None else f"/renditions/{rendition.template}")
-            title = str(document[0] or "")
             published_at = obj.published_at if rendition is None else rendition.created_at
             updated_at = obj.updated_at if rendition is None else rendition.updated_at
-            content_html = _published_object_content(dbm.latest_extraction_summary(conn, obj.document_id, kb_id=obj.kb_id), title, url)
-            return {"object_iri": object_iri, "url": url, "type": "Article", "author": _author(author), "name": title, "summary": None, "sensitive": False, "content_html": content_html, "language": None, "attachments": [], "context": None, "in_reply_to": None, "quote": None, "published_at": published_at, "updated_at": updated_at}
+            title, summary, content_html = published_object_text(conn, obj, template=PRIMARY_RENDITION_TEMPLATE if rendition is None else rendition.template, share_url=url)
+            return {"object_iri": object_iri, "url": url, "type": "Article", "author": _author(author), "name": title, "summary": summary, "sensitive": False, "content_html": content_html, "language": None, "attachments": [], "context": None, "in_reply_to": None, "quote": None, "published_at": published_at, "updated_at": updated_at}
         note = notes_store.get_note(client, number)
         if note is None or note.deleted_at is not None:
             return None

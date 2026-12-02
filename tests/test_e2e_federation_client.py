@@ -60,6 +60,20 @@ def env(tmp_path, request):
         yield env
 
 
+def test_e2e_the_summary_of_an_article_is_its_abstract_and_not_a_content_warning(env):
+    """PUBLISH_VIEW_AND_PREVIEW_DESIGN.md PV4: an ``Article`` with a summary keeps its text in the list; a sensitive ``Article`` and a ``Note`` with a summary keep the warning."""
+    for event in (
+        _event("Create", CAROL, _object(f"{CAROL}/articles/1", CAROL, type="Article", name="Rendition Title", summary="the abstract", content_html="<p>the abstract</p><p>link</p>")),
+        _event("Create", CAROL, _object(f"{CAROL}/articles/2", CAROL, type="Article", name="Hidden", summary="careful", sensitive=True, content_html="<p>hidden</p>")),
+    ):
+        assert env.sidecar.call("POST", "/timeline-events", event).json()["decision"] == "accepted"
+    items = {item["object_iri"]: item for item in _get(env, TIMELINE).json()["items"]}
+    article, sensitive, note = items[f"{CAROL}/articles/1"], items[f"{CAROL}/articles/2"], items[f"{CAROL}/notes/2"]
+    assert (article["type"], article["name"], article["summary"], article["text"]) == ("Article", "Rendition Title", "the abstract", "the abstract link")
+    assert (sensitive["type"], sensitive["text"]) == ("Article", "")
+    assert (note["type"], note["text"]) == ("Note", "")
+
+
 def _get(env, path: str, session: str | None = None):
     return env.client.request("GET", path, session=session or env.alpha_session)
 

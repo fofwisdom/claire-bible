@@ -11,6 +11,7 @@ import nh3
 
 from ..store import accounts as accounts_store
 from ..store import db as dbm
+from ..store.document_renditions import published_title
 from ..store import federation as federation_store
 from ..store import federation_client as client_store
 from ..store import federation_notes as notes_store
@@ -167,7 +168,8 @@ def build_user_home_timeline(
                 continue
             address_token = permalinks.token_of(conn, "document", raw_obj.document_id)
             share_url = None if address_token is None else permalinks.permalink_url(origin, address_token)
-            title = str(doc["title"] or "")
+            # The first line of a published object: the title of the 대표 정리본 body, else the document title (PUBLISH_VIEW_AND_PREVIEW_DESIGN.md PV5).
+            title = published_title(doc["title"], doc["detail"])
             excerpt = _article_excerpt(dbm.latest_extraction_summary(conn, raw_obj.document_id, kb_id=raw_obj.kb_id))
             summary_text = excerpt or title
             content_html = nh3.clean(f"<p>{html.escape(summary_text)}</p>") if summary_text else ""

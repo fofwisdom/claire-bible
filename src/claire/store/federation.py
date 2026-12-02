@@ -174,6 +174,26 @@ def count_followers(conn: sqlite3.Connection, account_id: int) -> int:
     return int(conn.execute(f"SELECT COUNT(*) FROM {_FOLLOWERS_TABLE} WHERE account_id=?", (account_id,)).fetchone()[0])
 
 
+def follower_servers(conn: sqlite3.Connection, account_id: int, *, own_host: str | None, software_name: str) -> tuple[int, int]:
+    """Count the servers of the followers that get a delivery (PUBLISH_VIEW_AND_PREVIEW_DESIGN.md PV3): ``(servers, claire_servers)``.
+
+    A server is the host of the follower actor. A follower is not counted when the host of its actor, its inbox, or its shared inbox is blocked: the sidecar sends it nothing (``Sidecar.deliveryRecipients``). A Claire server is this server (``own_host``: accounts of this server follow through the same path, RD30) or a known server (``kf_known_servers``) whose software is ``software_name``. A Claire server that this server does not know counts only as a server.
+    """
+    servers: set[str] = set()
+    for actor_iri, inbox_iri, shared_inbox_iri in conn.execute(f"SELECT actor_iri, inbox_iri, shared_inbox_iri FROM {_FOLLOWERS_TABLE} WHERE account_id=?", (account_id,)):
+        host = iri_host(str(actor_iri))
+        if host is None:
+            continue
+        hosts = {host, *(h for h in (iri_host(str(iri)) for iri in (inbox_iri, shared_inbox_iri) if iri) if h is not None)}
+        if any(blocking_domain(conn, h) is not None for h in hosts):
+            continue
+        servers.add(host)
+    known = {str(row[0]) for row in conn.execute("SELECT domain FROM kf_known_servers WHERE software_name=?", (software_name,))}
+    if own_host is not None:
+        known.add(own_host)
+    return len(servers), len(servers & known)
+
+
 def list_followers(conn: sqlite3.Connection, account_id: int, *, limit: int, max_id: int | None = None, min_id: int | None = None, since_id: int | None = None) -> list[Follower]:
     """Return one cursor page of followers, newest first.
 
@@ -518,15 +538,17 @@ def publish_document(conn: sqlite3.Connection, *, account_id: int, kb_id: int, d
 
 
 def object_content_digest(conn: sqlite3.Connection, obj: FederationObject, *, now: float) -> str:
-    """The digest of the parts of a published document that are in its object (design Section 5.5): the summary (else the title) and the token of the share page. The body is not a part."""
+    """The digest of the parts of a published document that are in its object (design Section 5.5): the first line (the title of the 대표 정리본 body, else the document title; PUBLISH_VIEW_AND_PREVIEW_DESIGN.md PV5), the summary (else that first line), and the token of the share page. The rest of the body is not a part."""
     from . import db as dbm
+    from .document_renditions import published_title
 
-    title = conn.execute("SELECT title FROM documents WHERE id=? AND kb_id=?", (obj.document_id, obj.kb_id)).fetchone()
-    summary = " ".join((dbm.latest_extraction_summary(conn, obj.document_id, kb_id=obj.kb_id) or "").split()) or " ".join(str((title[0] if title else "") or "").split())
+    row = conn.execute("SELECT title, detail FROM documents WHERE id=? AND kb_id=?", (obj.document_id, obj.kb_id)).fetchone()
+    name = published_title(row[0] if row else "", row[1] if row else "")
+    summary = " ".join((dbm.latest_extraction_summary(conn, obj.document_id, kb_id=obj.kb_id) or "").split()) or name
     from . import permalinks
 
     token = permalinks.token_of(conn, "document", obj.document_id)
-    return hashlib.sha256(f"{summary}\x00{token or ''}".encode("utf-8")).hexdigest()
+    return hashlib.sha256(f"{name}\x00{summary}\x00{token or ''}".encode("utf-8")).hexdigest()
 
 
 def _store_content_digest(conn: sqlite3.Connection, obj: FederationObject) -> None:
@@ -534,7 +556,7 @@ def _store_content_digest(conn: sqlite3.Connection, obj: FederationObject) -> No
 
 
 def sync_object_content(conn: sqlite3.Connection, *, kb_id: int, document_id: str, now: float) -> OutboxTask | None:
-    """Compare the object content of a published document with the content that the followers got last. A change of the summary or of the share link makes an ``update`` task (design Section 5.5 rule 5); a change of the body alone makes none. An object without a stored digest (from before ``claire.db`` version 23) only gets its digest (rule 7). The caller commits."""
+    """Compare the object content of a published document with the content that the followers got last. A change of the first line, of the summary, or of the share link makes an ``update`` task (design Section 5.5 rule 5); another change of the body makes none. An object without a stored digest (from before ``claire.db`` version 23) only gets its digest (rule 7). The caller commits."""
     obj = get_object_for_document(conn, kb_id=kb_id, document_id=document_id)
     if obj is None:
         return None

@@ -77,6 +77,8 @@ ADMIN_DOMAIN_BLOCKS_API_PATH = "/api/admin/federation/domain-blocks"
 FEDERATION_STATUS_API_PATH = "/api/federation/status"
 FEDERATION_FOLLOWERS_API_PATH = "/api/federation/followers"
 FEDERATION_PUBLISH_API_PATH = "/api/federation/publish"
+# PUBLISH_VIEW_AND_PREVIEW_DESIGN.md PV1: what a publish sends, for the publish view of /syndication.
+FEDERATION_PUBLISH_PREVIEW_API_PATH = "/api/federation/publish-preview"
 FEDERATION_RETRACT_API_PATH = "/api/federation/retract"
 # FP4-2 (FEDERATION_REMOTE_READING_DESIGN.md Section 10): the reading settings of the server. The retention of received posts is a right of the server admin only (owner decision 2026-11-18): an account has no retention value.
 ADMIN_FEDERATION_READING_API_PATH = "/api/admin/federation/reading"
@@ -600,6 +602,54 @@ def routes(ctx: AccountsContext) -> list[Route]:
             return not_found()
         return JSONResponse(result[1], status_code=result[0], headers=_NO_STORE)
 
+    async def federation_publish_preview_get(request: Request) -> Response:
+        """``GET /api/federation/publish-preview?kb=&document_id=``: the first line, the abstract, the permalink, the link card, and the renditions that a publish of the document sends (PUBLISH_VIEW_AND_PREVIEW_DESIGN.md PV1). The values come from the functions of the object path and of the share page. The route changes nothing: a document without a permalink gets ``url`` null, and the publish makes the permalink."""
+        principal = _publisher(request)
+        if principal is None:
+            return not_found()
+        document_id = request.query_params.get("document_id") or ""
+        if set(request.query_params) != {"kb", "document_id"} or len(document_id) > DOCUMENT_ID_MAX_LENGTH:
+            return json_error(400, "invalid_request", fields=["kb", "document_id"])
+        try:
+            number = ids.parse_public_id(request.query_params["kb"])
+        except ValueError:
+            return json_error(400, "invalid_request", fields=["kb", "document_id"])
+
+        def _execute() -> tuple[int, dict[str, Any]]:
+            from ...core.ports import get_web_ui_renderer
+            from ...store import document_renditions, permalinks
+            from ...store.queries import document_detail
+
+            conn = open_db(ctx)
+            try:
+                theme = _own_theme(conn, principal, number=number)
+                if theme is None:
+                    return 404, {"error": "theme_not_found"}
+                kb_id = int(theme["id"])
+                document = dbm.get_document_row(conn, document_id, kb_id=kb_id)
+                if document is None:
+                    return 404, {"error": "document_not_found"}
+                name = document_renditions.published_title(document["title"], document["detail"])
+                abstract = federation_routes.published_abstract(dbm.latest_extraction_summary(conn, document_id, kb_id=kb_id))
+                token = permalinks.token_of(conn, "document", document_id)
+                origin = ctx.config.public_origin
+                detail = document_detail(conn, document_id, include_hidden=True, kb_id=kb_id) or {}
+                card = get_web_ui_renderer().link_preview_card(detail, base_url=origin)
+                return 200, {
+                    "name": name,
+                    "summary": abstract or None,
+                    "text": abstract or federation_routes.published_abstract(name),
+                    "url": None if token is None else permalinks.permalink_url(origin, token),
+                    "card": {"title": card["title"], "description": card["description"], "image": card["image"], "large": card["card"] == "summary_large_image"},
+                    "renditions": [r.template for r in document_renditions.list_renditions(conn, document_id, kb_id)],
+                    "published": federation_store.get_object_for_document(conn, kb_id=kb_id, document_id=document_id) is not None,
+                }
+            finally:
+                conn.close()
+
+        status, data = await asyncio.to_thread(_execute)
+        return JSONResponse(data, status_code=status, headers=_NO_STORE)
+
     async def federation_retract_post(request: Request) -> Response:
         principal = _publisher(request)
         if principal is None:
@@ -646,8 +696,8 @@ def routes(ctx: AccountsContext) -> list[Route]:
         return f"{_usercontent_origin() or ''}{REMOTE_RENDER_PATH}/{item_id}?t={token}"
 
     def _item_view(item: Any, *, detail: bool = False, extras: dict[int, dict[str, Any]] | None = None) -> dict[str, Any]:
-        # Section 8 rule 4: an item with a content warning shows the summary first. Its text is not in the list.
-        warned = item.sensitive or bool(item.summary)
+        # Section 8 rule 4: an item with a content warning shows the summary first. Its text is not in the list. The summary of an ``Article`` is its abstract, not a warning (PUBLISH_VIEW_AND_PREVIEW_DESIGN.md PV4).
+        warned = item.sensitive or (bool(item.summary) and item.object_type != "Article")
         view = {
             "id": str(item.id),
             "object_iri": item.object_iri,
@@ -909,6 +959,7 @@ def routes(ctx: AccountsContext) -> list[Route]:
         Route(REMOTE_RENDER_PATH + "/{item_id}", remote_render_fallback, methods=["GET"]),
         Route(REMOTE_MEDIA_PATH + "/{url_hash}", remote_media_fallback, methods=["GET"]),
         Route(FEDERATION_PUBLISH_API_PATH, federation_publish_post, methods=["POST"]),
+        Route(FEDERATION_PUBLISH_PREVIEW_API_PATH, federation_publish_preview_get, methods=["GET"]),
         Route(FEDERATION_RETRACT_API_PATH, federation_retract_post, methods=["POST"]),
         Route(ADMIN_FEDERATION_API_PATH, admin_federation_get, methods=["GET"]),
         Route(ADMIN_FEDERATION_READING_API_PATH, admin_reading_get, methods=["GET"]),

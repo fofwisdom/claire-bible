@@ -186,7 +186,7 @@ def test_status_shows_the_handle_the_actor_id_and_the_condition_that_fails(env):
         "is_actor": True,
         "actor_state": "active",
         "discoverable": False,
-        "followers": {"total": 1},
+        "followers": {"total": 1, "servers": 1, "claire_servers": 0},
         "pending_tasks": 0,
     }
     assert active == {**private, "discoverable": True}
@@ -200,9 +200,30 @@ def test_status_counts_only_the_followers_of_the_caller(env):
     alpha = env.client.request("GET", STATUS_PATH, session=env.alpha_session).json()
     beta = env.client.request("GET", STATUS_PATH, session=env.beta_session).json()
 
-    assert alpha["followers"] == {"total": 2}
-    assert beta["followers"] == {"total": 1}
+    assert alpha["followers"] == {"total": 2, "servers": 2, "claire_servers": 0}
+    assert beta["followers"] == {"total": 1, "servers": 1, "claire_servers": 0}
     assert beta["handle"] == "@member_beta@127.0.0.1:8765"
+
+
+def test_status_counts_the_servers_of_the_followers_without_blocked_hosts_and_with_known_claire_servers(env):
+    """PUBLISH_VIEW_AND_PREVIEW_DESIGN.md PV3: one server for two followers on one host, no count for a follower on a blocked host or with a blocked shared inbox, and a Claire server when the host is a known server with the software of Claire or this server."""
+    _follow(env.settings, env.alpha, BOB, at=100.0)
+    _follow(env.settings, env.alpha, "https://remote.example/users/bob2", at=101.0)
+    _follow(env.settings, env.alpha, CAROL, at=102.0)
+    _follow(env.settings, env.alpha, DAVE, at=103.0)
+    _follow(env.settings, env.alpha, "https://blocked.example/users/eve", at=104.0)
+    _follow(env.settings, env.alpha, f"{PUBLIC_URL}/ap/actors/{BETA_PUBLIC_ID}", at=105.0)
+
+    def _prepare(conn) -> None:
+        federation_store.add_domain_block(conn, "blocked.example", created_by=1, now=106.0)
+        conn.execute("UPDATE federation_followers SET shared_inbox_iri='https://sub.blocked.example/inbox' WHERE actor_iri=?", (DAVE,))
+        conn.execute("INSERT INTO kf_known_servers (domain, source, created_at, last_contact_at, software_name, software_version) VALUES ('other.example', 'admin', 1, 1, 'claire-bible', '1.0'), ('remote.example', 'admin', 1, 1, 'mastodon', '4.5')")
+        conn.commit()
+
+    _db(env.settings, _prepare)
+    alpha = env.client.request("GET", STATUS_PATH, session=env.alpha_session).json()
+    # remote.example (2 followers), other.example (Claire), and this server (Claire). dave has a blocked shared inbox; eve is on a blocked host.
+    assert alpha["followers"] == {"total": 6, "servers": 3, "claire_servers": 2}
 
 
 def test_account_routes_refuse_a_principal_that_is_not_an_account_owner(env):

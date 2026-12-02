@@ -11,6 +11,7 @@ from typing import Any
 
 __all__ = [
     "extract_knowledge_node_tags",
+    "link_preview_card",
     "render_ga_tag",
     "render_open_graph_tags",
     "resolve_preview_image",
@@ -169,19 +170,23 @@ def extract_knowledge_node_tags(doc: dict) -> list[str]:
     return tags
 
 
+def link_preview_card(doc: dict, base_url: str = "") -> dict[str, str]:
+    """The title, description, image, and card type of the Open Graph tags of a shared document page. Other servers build their link card from these values. The publish view shows the same values (PUBLISH_VIEW_AND_PREVIEW_DESIGN.md PV1)."""
+    base = base_url.rstrip("/") if base_url else ""
+    raw_title = str((doc or {}).get("title") or "공유 문서").strip()
+    title = sanitize_preview_text(raw_title, max_chars=100) or "공유 문서"
+    raw_desc = (doc or {}).get("summary") or (doc or {}).get("detail") or ""
+    desc = sanitize_preview_text(raw_desc, max_chars=220) or "Claire Bible에서 공유된 지식 문서입니다."
+    image_url, card_type = resolve_preview_image(doc, base_url=base)
+    return {"title": title, "description": desc, "image": image_url, "card": card_type}
+
+
 def render_open_graph_tags(doc: dict, base_url: str = "", share_token: str = "", settings: Any = None, *, is_media: bool = False, is_media_source: Callable[[str], bool] | None = None) -> str:
     """Build Open Graph, Twitter Cards, and Schema.org JSON-LD metadata tags."""
     base = base_url.rstrip("/") if base_url else ""
 
-    raw_title = str((doc or {}).get("title") or "공유 문서").strip()
-    title = sanitize_preview_text(raw_title, max_chars=100) or "공유 문서"
-
-    raw_desc = (doc or {}).get("summary") or (doc or {}).get("detail") or ""
-    desc = sanitize_preview_text(raw_desc, max_chars=220)
-    if not desc:
-        desc = "Claire Bible에서 공유된 지식 문서입니다."
-
-    image_url, card_type = resolve_preview_image(doc, base_url=base)
+    card = link_preview_card(doc, base_url=base)
+    title, desc, image_url, card_type = card["title"], card["description"], card["image"], card["card"]
 
     author = str((doc or {}).get("author") or "").strip()
     src_type = str((doc or {}).get("source_type") or "").strip().lower()

@@ -7026,6 +7026,8 @@ def set_document_detail(
             "UPDATE document_presentations SET status='stale', updated_at=strftime('%s', 'now') WHERE document_id=? AND kb_id=?",
             (document_id, kb_id),
         )
+        # The title of the body is the first line of a published object (PUBLISH_VIEW_AND_PREVIEW_DESIGN.md PV5).
+        _sync_published_object(conn, kb_id, document_id)
     else:
         conn.execute(
             "UPDATE documents SET detail=?, detail_format=?, detail_html=? WHERE id=?",

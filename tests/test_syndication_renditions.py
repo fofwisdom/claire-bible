@@ -135,7 +135,7 @@ def test_e2e_syndication_serves_updated_scripts_styles_and_locale_keys(tmp_path:
         "synd.kb.renditions",
         "synd.kb.rendition_plus",
         "synd.kb.publish.renditions_label",
-        "synd.kb.publish.renditions_note",
+        "synd.kb.publish.renditions_hint",
         "synd.client.actor_fill_note",
         "synd.client.back_to_home",
     )

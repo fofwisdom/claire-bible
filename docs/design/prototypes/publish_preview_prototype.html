@@ -231,7 +231,7 @@ body[data-layout="two"][data-view="publish"] .reader { display: none; }
       <li>발행 뷰를 닫는 방법: 「← 목록」, 「취소」, <code>Esc</code>, 브라우저 뒤로 가기. 닫으면 목록과 선택한 행, 스크롤 위치가 그대로 돌아옵니다.</li>
       <li>「발행」이 성공하면 목록으로 돌아가고, 그 행에 「발행됨」이 붙고, 아래 알림 줄에 결과가 나옵니다. 실패하면 발행 뷰에 남고 아래 줄에 오류가 보입니다.</li>
       <li>2단 배치에서는 발행 뷰가 목록 자리 전체 높이를 쓰고, 읽기 창은 발행 뷰가 열린 동안 숨깁니다(같은 문서이므로).</li>
-      <li>결정 반영: Q1 객체에 <code>summary</code>(초록)를 더함 · Q2 탭 시안 · Q3 받는 곳 표시 · Q4 안내 세 줄.</li>
+      <li>결정 반영: Q1 객체에 <code>summary</code>(초록)를 더함 · Q2 탭 시안 · Q3 받는 곳 표시 · Q4 안내 세 줄 · PV5 첫 줄은 정리본 제목(링크 카드 제목은 공개 주소 페이지의 문서 제목 그대로).</li>
     </ul>
   </section>
   <section class="rv">
@@ -248,6 +248,8 @@ body[data-layout="two"][data-view="publish"] .reader { display: none; }
   const DOC = {
     id: "doc_363481c1e445",
     title: "Degrees for GPTs: The Effects of Generative AI on Skill Demand and Supply - Research Dept. Working Paper No. 2642 - Dallas Fed",
+    // PV5 (owner, 2026-12-02): the first line of a publication is the title of the rendition body (= Title), not the document title.
+    renditionTitle: "Degrees for GPTs: Generative AI가 기술 수요와 인적자본 투자에 미치는 영향",
     token: "k7Qm2xR9vT", objectId: "48213", actorId: "731904415", handle: "@FoW@claire.bible", name: "FoW",
   };
   const ROWS = [
@@ -288,7 +290,7 @@ body[data-layout="two"][data-view="publish"] .reader { display: none; }
     return cut.replace(/[ .,!?;:]+$/, "") + "…";
   }
   const abstractCut = () => (collapse(ABS[S.abs]) ? cutArticle(collapse(ABS[S.abs])) : "");
-  const contentText = () => abstractCut() || cutArticle(collapse(DOC.title));
+  const contentText = () => abstractCut() || cutArticle(collapse(DOC.renditionTitle));
   const ogDesc = () => cutPreview(collapse(ABS[S.abs]), 220) || "Claire Bible에서 공유된 지식 문서입니다.";
   const ogTitle = () => cutPreview(collapse(DOC.title), 100);
   const templates = () => (S.rend === "one" ? ["standard"] : ["standard", "concise", "academic"]);
@@ -329,7 +331,7 @@ body[data-layout="two"][data-view="publish"] .reader { display: none; }
   }
 
   function previewOther() {
-    const parts = [`<p><strong>${esc(DOC.title)}</strong></p>`];
+    const parts = [`<p><strong>${esc(DOC.renditionTitle)}</strong></p>`];
     if (abstractCut()) parts.push(`<p>${esc(abstractCut())}</p>`);
     parts.push(`<p><a href="#" onclick="return false">${esc(permalink().replace(/^https:\/\//, ""))}</a></p>`);
     const small = S.img === "no";
@@ -340,7 +342,7 @@ body[data-layout="two"][data-view="publish"] .reader { display: none; }
         <div class="ob-card ${small ? "is-small" : ""}"><div class="ob-card-img">${small ? "사이트 아이콘" : "대표 이미지"}</div><div class="ob-card-text"><span class="ob-card-host">claire.bible</span><span class="ob-card-title">${esc(ogTitle())}</span><span class="ob-card-desc">${esc(ogDesc())}</span></div></div>
         <div class="ob-actions" aria-hidden="true"><span>↩ 답글</span><span>⟲ 부스트</span><span>☆ 좋아요</span><span>…</span></div>
       </div>
-      <div class="cap">제목, 초록, 공개 주소 링크와 링크 카드가 보입니다. Mastodon 기준이며, 다른 소프트웨어는 모습이 다를 수 있습니다.</div>`;
+      <div class="cap">정리본 제목, 초록, 공개 주소 링크와 링크 카드가 보입니다. Mastodon 기준이며, 다른 소프트웨어는 모습이 다를 수 있습니다.</div>`;
   }
 
   function previewClaire() {
@@ -348,7 +350,7 @@ body[data-layout="two"][data-view="publish"] .reader { display: none; }
     return `${updateFlag()}
       <article class="synd-post" aria-label="클레어바이블 서버의 받은 글 목록에서 보이는 모습">
         <div class="synd-post-meta"><span class="synd-post-author">${esc(DOC.name)}</span><span class="synd-post-handle">${esc(DOC.handle)}</span><span class="synd-post-time">${isUpdate() ? "3일 전" : "방금"}</span></div>
-        <div class="synd-post-title">${esc(DOC.title)}</div>
+        <div class="synd-post-title">${esc(DOC.renditionTitle)}</div>
         <div class="synd-post-text">${esc(contentText())}<br/><a href="#" onclick="return false">${esc(permalink())}</a></div>
         <div class="synd-post-actions" aria-hidden="true"><span class="mini">☆</span><span class="mini">읽음으로</span><span class="mini">적재</span><span class="mini">좋아요</span><span class="mini">부스트</span><span class="mini">답글</span></div>
       </article>
@@ -360,7 +362,7 @@ body[data-layout="two"][data-view="publish"] .reader { display: none; }
     const abs = collapse(ABS[S.abs]);
     return `<div class="bw" aria-label="공개 주소 페이지">
         <div class="bw-bar"><span class="bw-dots" aria-hidden="true"><i></i><i></i><i></i></span><span class="bw-url">${esc(permalink())}</span></div>
-        <div class="bw-page"><div class="bw-title">${esc(DOC.title)}</div><div class="bw-sub">${esc(DOC.name)} · ${esc(DOC.handle)}</div><div class="rend-chips">${chipsHtml()}</div>${abs ? `<div class="bw-abs">${esc(abs)}</div>` : ""}<div class="lines" aria-hidden="true"><i style="width:96%"></i><i style="width:92%"></i><i style="width:98%"></i><i style="width:70%"></i></div></div>
+        <div class="bw-page"><div class="bw-title">${esc(DOC.renditionTitle)}</div><div class="bw-sub">${esc(DOC.name)} · ${esc(DOC.handle)}</div><div class="rend-chips">${chipsHtml()}</div>${abs ? `<div class="bw-abs">${esc(abs)}</div>` : ""}<div class="lines" aria-hidden="true"><i style="width:96%"></i><i style="width:92%"></i><i style="width:98%"></i><i style="width:70%"></i></div></div>
       </div>
       <div class="cap"><b>로그인 없이 누구나 본문까지</b> 볼 수 있는 주소입니다. 다른 서버의 글과 링크 카드는 모두 이 주소로 옵니다.</div>`;
   }
@@ -374,7 +376,7 @@ body[data-layout="two"][data-view="publish"] .reader { display: none; }
   function publishHtml() {
     const tabs = PREVIEWS.map((p) => `<button type="button" role="tab" class="tab" id="tab-${p.key}" aria-controls="pv-pane" aria-selected="${S.tab === p.key}" tabindex="${S.tab === p.key ? 0 : -1}" data-tab="${p.key}">${esc(p.label)}${p.sub() ? ` <span class="cnt">${esc(p.sub())}</span>` : ""}</button>`).join("");
     const active = PREVIEWS.find((p) => p.key === S.tab);
-    const updateLine = isUpdate() ? `<li>· <b>갱신</b>: 이미 받은 서버에서는 같은 글이 새 제목·초록으로 바뀝니다. 주소는 그대로입니다.</li>` : "";
+    const updateLine = isUpdate() ? `<li>· <b>갱신</b>: 이미 받은 서버에서는 같은 글이 새 정리본 제목·초록으로 바뀝니다. 주소는 그대로입니다.</li>` : "";
     return `<div class="pv" role="region" aria-labelledby="pv-title">
       <div class="pv-head"><button type="button" class="tt-btn" data-close-publish>← 목록</button><h2 id="pv-title">📣 ${esc(actionLabel())}</h2><span class="doc" title="${esc(DOC.title)}">${esc(DOC.title)}</span></div>
       <div class="pv-body">
@@ -386,7 +388,7 @@ body[data-layout="two"][data-view="publish"] .reader { display: none; }
         <div><div class="sec-label">어떻게 보이나</div><div class="tabs" role="tablist" aria-label="발행 미리보기">${tabs}</div><div class="pane" id="pv-pane" role="tabpanel" aria-labelledby="tab-${active.key}">${active.render()}</div></div>
         <ul class="notice">
           <li>· <b>누가 보는가</b>: 누구나. 팔로워의 서버에는 바로 전달됩니다.</li>
-          <li>· <b>무엇이 가는가</b>: 제목, 초록, 공개 주소. 본문은 보내지 않지만, 공개 주소에서 누구나 본문까지 볼 수 있습니다.</li>
+          <li>· <b>무엇이 가는가</b>: 정리본 제목, 초록, 공개 주소. 본문은 보내지 않지만, 공개 주소에서 누구나 본문까지 볼 수 있습니다.</li>
           ${updateLine}
           <li>· <b>지울 때</b>: 철회하거나 테마를 비공개로 바꾸면 삭제를 요청합니다. 다른 서버의 삭제는 보장되지 않습니다.</li>
         </ul>
@@ -404,7 +406,7 @@ body[data-layout="two"][data-view="publish"] .reader { display: none; }
       id: `${ORIGIN}/ap/objects/${DOC.objectId}`,
       type: "Article",
       attributedTo: `${ORIGIN}/ap/actors/${DOC.actorId}`,
-      name: DOC.title,
+      name: DOC.renditionTitle,
       ...(abstractCut() ? { summary: esc(abstractCut()) } : {}),
       content: `<p>${esc(contentText())}</p><p><a href="${permalink()}">${permalink()}</a></p>`,
       url: permalink(),

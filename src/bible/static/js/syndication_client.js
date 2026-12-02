@@ -88,6 +88,8 @@
 
   function setStage(stage, options) {
     if (!STAGES.includes(stage)) stage = "ingest";
+    // A change of the stage closes the publish view (PUBLISH_VIEW_AND_PREVIEW_DESIGN.md PV1).
+    if (stage !== C.stage && bridge.state.publishView) bridge.closePublishView({ replace: true });
     C.stage = stage;
     document.body.setAttribute("data-stage", stage);
     const client = stage === "collect";
@@ -256,6 +258,11 @@
     return badges.join("");
   }
 
+  // The summary of a post is its content warning, except for an Article: there it is the abstract (PUBLISH_VIEW_AND_PREVIEW_DESIGN.md PV4).
+  function warningText(post) {
+    return post && post.type !== "Article" ? post.summary || "" : "";
+  }
+
   function renderList() {
     const el = $("client-list");
     const notice = $("client-notice");
@@ -278,8 +285,8 @@
     const rows = C.items.map((item) => {
       const author = item.author || {};
       const boosted = item.announced_by ? `<div class="synd-post-boost">${ic("repeat")} ${esc(tr("synd.client.boosted_by", { name: authorName(item.announced_by) }))}</div>` : "";
-      const body = item.summary
-        ? `<div class="synd-post-text synd-post-cw">${ic("warning")} ${esc(item.summary)}</div>`
+      const body = warningText(item)
+        ? `<div class="synd-post-text synd-post-cw">${ic("warning")} ${esc(warningText(item))}</div>`
         : `${item.name ? `<div class="synd-post-title">${esc(item.name)}</div>` : ""}<div class="synd-post-text">${esc(item.text)}</div>`;
       return `<article class="synd-post ${item.unread ? "is-unread" : ""} ${String(C.selectedId) === String(item.id) ? "is-selected" : ""}" data-item-id="${esc(item.id)}" tabindex="0">
         ${boosted}
@@ -308,12 +315,12 @@
 
   function entryHtml(entry, main) {
     const author = entry.author || {};
-    const warned = entry.sensitive || Boolean(entry.summary);
+    const warned = entry.sensitive || Boolean(warningText(entry));
     const open = !warned || C.openWarnings.has(String(entry.id));
     // Section 8 rule 4: an item with a content warning shows the summary first. The body loads after a click.
     const body = open
       ? frameHtml(entry)
-      : `<div class="synd-cw"><span>${ic("warning")} ${esc(entry.summary || tr("synd.client.sensitive"))}</span><button type="button" class="tt-btn" data-open-warning="${esc(entry.id)}">${esc(tr("synd.client.action.show_content"))}</button></div>`;
+      : `<div class="synd-cw"><span>${ic("warning")} ${esc(warningText(entry) || tr("synd.client.sensitive"))}</span><button type="button" class="tt-btn" data-open-warning="${esc(entry.id)}">${esc(tr("synd.client.action.show_content"))}</button></div>`;
     const link = entry.url || entry.object_iri;
     return `<section class="synd-entry ${main ? "is-main" : ""}" data-entry-id="${esc(entry.id)}">
       <header class="synd-entry-head">
@@ -322,7 +329,7 @@
       </header>
       ${entry.name ? `<h3 class="synd-entry-title">${esc(entry.name)}</h3>` : ""}
       ${Compose ? `<div class="synd-entry-actions">${Compose.actionsHtml(entry, false)}</div>${Compose.quoteHtml(entry)}` : ""}
-      ${warned && open ? `<div class="synd-cw is-open">${ic("warning")} ${esc(entry.summary || tr("synd.client.sensitive"))}</div>` : ""}
+      ${warned && open ? `<div class="synd-cw is-open">${ic("warning")} ${esc(warningText(entry) || tr("synd.client.sensitive"))}</div>` : ""}
       ${body}
     </section>`;
   }
@@ -534,11 +541,11 @@
   function openDocument(id, thenPublish) {
     const item = findItem(id);
     if (!item || !item.linked) return;
-    // Stage 2 has the document also when it is not published yet. The publish dialog opens over it.
+    // Stage 2 has the document also when it is not published yet. The publish view opens in place of its list.
     setStage("ingest");
     bridge.showDocument(item.linked.kb_id, item.linked.document_id).then(() => {
-      // The publish dialog of the knowledge base (FP3-5), reached from the client.
-      if (thenPublish) bridge.openPublishModal(item.linked.document_id);
+      // The publish view of the knowledge base (PUBLISH_VIEW_AND_PREVIEW_DESIGN.md PV1), reached from the client.
+      if (thenPublish) bridge.openPublishView(item.linked.document_id);
     });
   }
 

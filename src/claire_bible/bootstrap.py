@@ -128,6 +128,11 @@ class _WebUIRendererAdapter:
     def shared_html(self, doc: dict[str, Any], settings: Any = None, *, base_url: str = "", share_token: str = "", can_access_raw: bool = False) -> Any:
         return pages.shared_html(doc, settings, base_url=base_url, share_token=share_token, can_access_raw=can_access_raw)
 
+    def link_preview_card(self, doc: dict[str, Any], *, base_url: str = "") -> dict[str, str]:
+        from bible.web.metadata import link_preview_card
+
+        return link_preview_card(doc, base_url=base_url)
+
 
 def configure(*, force: bool = False) -> None:
     """Bind all Bible and Claire-Bible adapters into Claire outbound ports."""

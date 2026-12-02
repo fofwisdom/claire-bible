@@ -771,7 +771,28 @@ def test_object_content_is_sanitized_and_a_document_without_compiled_html_is_ren
     assert (second["name"], second["url"]) == ("Second", None)
     # RD21: the object has the summary (here the title, because the document has no extraction) and the share link, never the body. The second document has no share, so it has no link.
     assert second["content"] == "<p>Second</p>" and "body" not in second["content"]
-    assert set(second) == {"public_id", "actor_public_id", "type", "name", "content", "url", "published_at", "updated_at", "likes", "shares", "rendition_of", "template", "template_version", "body_hash", "source_key", "source_id_version", "plus_ones", "plus_one_servers", "plus_one_score"}
+    assert set(second) == {"public_id", "actor_public_id", "type", "name", "summary", "content", "url", "published_at", "updated_at", "likes", "shares", "rendition_of", "template", "template_version", "body_hash", "source_key", "source_id_version", "plus_ones", "plus_one_servers", "plus_one_score"}
+
+
+def test_object_name_is_the_title_of_the_rendition_body_and_summary_is_the_escaped_abstract(internal):
+    """PUBLISH_VIEW_AND_PREVIEW_DESIGN.md PV5 and PV2 (contract 1.25): the first line is the ``= Title`` of the 대표 정리본 body, and ``summary`` is the abstract (cut at 500 characters) as escaped plain text."""
+    abstract = "Skill <demand> & supply " + "word " * 120
+    conn = dbm.connect_existing(internal.settings.db_file)
+    try:
+        conn.execute("UPDATE documents SET detail=? WHERE id='doc-second'", (":toc:\n= Rendition *Title* of Second\n\n== Part\n\nText.",))
+        conn.execute("INSERT INTO extractions (kb_id, document_id, provider, model, prompt_version, raw_response, created_at) VALUES (?, 'doc-second', 'gemini', 'm', 'v1', ?, 1.0)", (ALICE_THEME_ID, json.dumps({"summary": abstract})))
+        conn.commit()
+    finally:
+        conn.close()
+    record = internal.get(f"/objects/{SECOND_OBJECT_ID}").json()
+    assert record["name"] == "Rendition Title of Second"
+    assert record["summary"].startswith("Skill &lt;demand&gt; &amp; supply word") and record["summary"].endswith("word…")
+    assert len(record["summary"].replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&")) <= 501
+    # The content has the same abstract as its first paragraph.
+    assert record["content"].startswith("<p>" + record["summary"] + "</p>")
+    # A document without a summary and without a body title keeps the document title and has no summary.
+    first = internal.get(f"/objects/{OBJECT_ID}").json()
+    assert (first["name"], first["summary"]) == ("Published Title", None)
 
 
 @pytest.mark.parametrize(
