@@ -83,20 +83,21 @@ test.describe('post controls of the User Home timeline', () => {
     await expect(button(31, 'favourite')).toHaveAttribute('aria-pressed', 'false');
     await expect(button(31, 'favourite').locator('[data-api-count]')).toHaveText('2');
 
-    // Quote and reply: the dialog of the module sends a note with the item as quote_of or in_reply_to.
-    const dialog = page.locator('dialog.api-compose');
+    // Quote and reply: inline compose panel sends a note with the item as quote_of or in_reply_to (zero modal dialogs).
+    const panel = page.locator('.api-panel.api-compose');
     await button(31, 'quote').click();
-    await expect(dialog).toBeVisible();
-    await dialog.locator('textarea').fill('Worth a read.');
-    await dialog.locator('button[type="submit"]').click();
-    await expect(dialog).toBeHidden();
+    await expect(panel).toBeVisible();
+    await expect(page.locator('dialog[open]')).toHaveCount(0);
+    await panel.locator('textarea').fill('Worth a read.');
+    await panel.locator('button[type="submit"]').click();
+    await expect(panel).toBeHidden();
     await expect(bar(31).locator('.api-msg')).not.toBeEmpty();
     await button(31, 'reply').click();
-    await expect(dialog).toBeVisible();
-    await expect(dialog.locator('textarea')).toHaveValue('');
-    await dialog.locator('textarea').fill('I agree.');
-    await dialog.locator('button[type="submit"]').click();
-    await expect(dialog).toBeHidden();
+    await expect(panel).toBeVisible();
+    await expect(panel.locator('textarea')).toHaveValue('');
+    await panel.locator('textarea').fill('I agree.');
+    await panel.locator('button[type="submit"]').click();
+    await expect(panel).toBeHidden();
 
     expect(sent.filter(entry => entry.path !== '/posts/states')).toEqual([
       { method: 'POST', path: '/posts/item', body: { object: ORIGIN + '/ap/objects/31' } },
@@ -128,20 +129,21 @@ test.describe('post controls of the User Home timeline', () => {
     await expect(bar.locator('[data-api-action="bookmark"]')).toBeHidden();
     // The test records the address in place of a new window: the server of the visitor does not exist.
     await page.evaluate(() => { window.__opened = []; window.open = (url) => { window.__opened.push(url); return null; }; });
-    const dialog = page.locator('dialog.api-remote');
-    const open = dialog.locator('button[type="submit"]');
+    const panel = page.locator('.api-panel.api-remote');
+    const open = panel.locator('button[type="submit"]');
     const act = async (action, account) => {
       await bar.locator(`[data-api-action="${action}"]`).click();
-      await expect(dialog).toBeVisible();
-      await expect(dialog.locator('.api-address')).toHaveText(object);
-      if (account !== undefined) await dialog.locator('input[name="account"]').fill(account);
+      await expect(panel).toBeVisible();
+      await expect(page.locator('dialog[open]')).toHaveCount(0);
+      await expect(panel.locator('.api-address')).toHaveText(object);
+      if (account !== undefined) await panel.locator('input[name="account"]').fill(account);
       await open.click();
-      await expect(dialog).toBeHidden();
+      await expect(panel).toBeHidden();
     };
 
     await bar.locator('[data-api-action="favourite"]').click();
     await expect(open).toBeDisabled();
-    await dialog.locator('button', { hasText: /닫기|Close/ }).click();
+    await panel.locator('button', { hasText: /닫기|Close/ }).click();
     // The like has its intent. The boost has none on this server: the Object intent opens the post. The reply is Create with inReplyTo. The quote opens the post.
     await act('favourite', '@ben@social.example.org');
     // The dialog keeps the ID of the visitor.

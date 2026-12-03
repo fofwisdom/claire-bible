@@ -153,21 +153,18 @@ dialog.sc-sheet-dialog::backdrop { background: rgba(0, 0, 0, 0.45); overflow: hi
 .op-post.is-new { border-color: color-mix(in srgb, var(--accent) 55%, var(--border)); }
 .op-post.is-hidden { opacity: 0.7; border-style: dashed; }
 .op-post-actions { display: flex; flex-wrap: wrap; gap: 6px; }
-.op-post-actions .sc-btn, .op-like-post, .op-reply-object { min-height: 32px; }
+.op-object-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.op-post-actions .sc-btn, .op-object-actions .sc-btn, .op-like-post, .op-reply-object { min-height: 32px; }
 .op-root .sc-btn[aria-pressed="true"] { background: var(--active); border-color: var(--accent); color: var(--accent); }
-.op-reply-object { align-self: flex-start; }
-.op-compose-dialog { inline-size: min(560px, 94vw); padding: 0; border: 1px solid var(--border); border-radius: 10px; background: var(--card-bg); color: var(--fg); }
-.op-compose-dialog::backdrop { background: rgb(0 0 0 / 0.45); }
-.op-compose-form { display: flex; flex-direction: column; gap: 10px; padding: 14px; }
+.op-compose-panel { margin-top: 8px; border: 1px solid var(--border); border-radius: 8px; background: var(--panel-bg); color: var(--fg); }
+.op-compose-form { display: flex; flex-direction: column; gap: 10px; padding: 12px 14px; }
 .op-compose-field { display: flex; flex-direction: column; gap: 4px; font-size: 12.5px; color: var(--muted); }
-.op-compose-field textarea, .op-compose-field input { inline-size: 100%; padding: 8px 10px; border: 1px solid var(--border); border-radius: 6px; background: var(--panel-bg); color: var(--fg); font: inherit; font-size: 14px; }
+.op-compose-field textarea, .op-compose-field input { inline-size: 100%; padding: 8px 10px; border: 1px solid var(--border); border-radius: 6px; background: var(--card-bg); color: var(--fg); font: inherit; font-size: 14px; }
 .op-compose-buttons { display: flex; justify-content: flex-end; gap: 8px; }
-.op-frame-dialog { inline-size: min(760px, 94vw); block-size: min(80vh, 760px); padding: 0; border: 1px solid var(--border); border-radius: 10px; background: var(--card-bg); color: var(--fg); }
-.op-frame-dialog[open] { display: flex; flex-direction: column; }
-.op-frame-dialog::backdrop { background: rgb(0 0 0 / 0.45); }
-.op-frame-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 10px 14px; border-bottom: 1px solid var(--border); }
-.op-frame-title { margin: 0; font-size: 14px; font-weight: 700; }
-.op-frame { flex: 1 1 auto; inline-size: 100%; border: 0; }
+.op-frame-panel { margin-top: 8px; border: 1px solid var(--border); border-radius: 8px; background: var(--panel-bg); color: var(--fg); overflow: hidden; display: flex; flex-direction: column; }
+.op-frame-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 8px 12px; border-bottom: 1px solid var(--border); background: var(--card-bg); }
+.op-frame-title { margin: 0; font-size: 13.5px; font-weight: 700; }
+.op-frame { inline-size: 100%; min-block-size: 220px; block-size: 320px; resize: vertical; border: 0; background: var(--bg); }
 .op-post-meta { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; font-size: 12px; color: var(--muted); }
 .op-post-author { font-weight: 700; color: var(--fg); }
 .op-post-meta a { color: inherit; }

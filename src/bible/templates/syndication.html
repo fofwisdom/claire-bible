@@ -135,6 +135,45 @@
           <div id="client-list" class="tt-headlines"></div>
         </section>
         <aside id="client-reader-pane" class="synd-column tt-reader-pane" data-i18n-aria-label="synd.client.reader_label">
+          <!-- New note, reply, quote (FP4-9Q), and edit of an own note (design Section 5.4, FP4-9): inline panel above the reader. -->
+          <section id="panel-note-compose" class="synd-inline-compose" hidden aria-labelledby="panel-note-compose-title">
+            <form id="form-note-compose" class="synd-inline-compose-form">
+              <div class="synd-dialog-head">
+                <h2 id="panel-note-compose-title" data-i18n="synd.compose.title.new">New note</h2>
+                <button type="button" data-close-compose="1" class="tt-btn" data-i18n-aria-label="common.action.cancel"><span data-icon="close"></span></button>
+              </div>
+              <p id="note-compose-context" class="synd-note" hidden></p>
+              <div id="note-compose-mentions"></div>
+              <div>
+                <label for="note-compose-text" data-i18n="synd.compose.text_label">Text</label>
+                <textarea id="note-compose-text" class="synd-compose-text" rows="5" required data-i18n-placeholder="synd.compose.text_placeholder"></textarea>
+                <div id="note-compose-count" class="synd-note" aria-live="polite"></div>
+              </div>
+              <div>
+                <label for="note-compose-summary" data-i18n="synd.compose.summary_label">Content warning (optional)</label>
+                <input id="note-compose-summary" type="text" class="tt-search" maxlength="500" autocomplete="off" data-i18n-placeholder="synd.compose.summary_placeholder"/>
+              </div>
+              <div>
+                <label for="note-compose-language" data-i18n="synd.compose.language_label">Language (optional)</label>
+                <input id="note-compose-language" type="text" class="tt-search" maxlength="35" autocomplete="off" spellcheck="false" data-i18n-placeholder="synd.compose.language_placeholder"/>
+              </div>
+              <div>
+                <label for="note-compose-quote-policy" data-i18n="synd.quote.policy_label">Who can quote this note</label>
+                <select id="note-compose-quote-policy" class="tt-search">
+                  <option value="public" data-i18n="synd.quote.policy.public">All (automatic approval)</option>
+                  <option value="followers" data-i18n="synd.quote.policy.followers">Followers only</option>
+                  <option value="manual" data-i18n="synd.quote.policy.manual">I approve each request</option>
+                  <option value="nobody" data-i18n="synd.quote.policy.nobody">Nobody</option>
+                </select>
+              </div>
+              <p class="synd-note" data-i18n="synd.compose.note">A note is public. Your followers and the accounts that you mention get it.</p>
+              <div id="note-compose-msg" class="synd-note" role="status"></div>
+              <div class="synd-dialog-foot">
+                <button type="button" data-close-compose="1" class="tt-btn" data-i18n="common.action.cancel">Cancel</button>
+                <button type="submit" id="btn-note-compose" class="tt-btn tt-btn-pri" data-i18n="synd.compose.submit">Publish</button>
+              </div>
+            </form>
+          </section>
           <div id="client-reader"></div>
         </aside>
       </div>
@@ -198,46 +237,6 @@
       <div class="synd-dialog-foot">
         <button type="button" data-close-dialog="modal-item-ingest" class="tt-btn" data-i18n="common.action.cancel">Cancel</button>
         <button type="submit" id="btn-item-ingest" class="tt-btn tt-btn-pri" data-i18n="synd.ingest.submit">Take in</button>
-      </div>
-    </form>
-  </dialog>
-
-  <!-- New note, reply, quote (FP4-9Q), and edit of an own note (design Section 5.4, FP4-9). The owner gives plain text; the server makes the HTML. -->
-  <dialog id="modal-note-compose" closedby="any" aria-labelledby="modal-note-compose-title" class="synd-dialog">
-    <form id="form-note-compose" class="synd-dialog-form">
-      <div class="synd-dialog-head">
-        <h2 id="modal-note-compose-title" data-i18n="synd.compose.title.new">New note</h2>
-        <button type="button" data-close-dialog="modal-note-compose" class="tt-btn" data-i18n-aria-label="common.action.cancel"><span data-icon="close"></span></button>
-      </div>
-      <p id="note-compose-context" class="synd-note" hidden></p>
-      <div id="note-compose-mentions"></div>
-      <div>
-        <label for="note-compose-text" data-i18n="synd.compose.text_label">Text</label>
-        <textarea id="note-compose-text" class="synd-compose-text" rows="6" required data-i18n-placeholder="synd.compose.text_placeholder"></textarea>
-        <div id="note-compose-count" class="synd-note" aria-live="polite"></div>
-      </div>
-      <div>
-        <label for="note-compose-summary" data-i18n="synd.compose.summary_label">Content warning (optional)</label>
-        <input id="note-compose-summary" type="text" class="tt-search" maxlength="500" autocomplete="off" data-i18n-placeholder="synd.compose.summary_placeholder"/>
-      </div>
-      <div>
-        <label for="note-compose-language" data-i18n="synd.compose.language_label">Language (optional)</label>
-        <input id="note-compose-language" type="text" class="tt-search" maxlength="35" autocomplete="off" spellcheck="false" data-i18n-placeholder="synd.compose.language_placeholder"/>
-      </div>
-      <div>
-        <label for="note-compose-quote-policy" data-i18n="synd.quote.policy_label">Who can quote this note</label>
-        <select id="note-compose-quote-policy" class="tt-search">
-          <option value="public" data-i18n="synd.quote.policy.public">All (automatic approval)</option>
-          <option value="followers" data-i18n="synd.quote.policy.followers">Followers only</option>
-          <option value="manual" data-i18n="synd.quote.policy.manual">I approve each request</option>
-          <option value="nobody" data-i18n="synd.quote.policy.nobody">Nobody</option>
-        </select>
-      </div>
-      <p class="synd-note" data-i18n="synd.compose.note">A note is public. Your followers and the accounts that you mention get it.</p>
-      <div id="note-compose-msg" class="synd-note" role="status"></div>
-      <div class="synd-dialog-foot">
-        <button type="button" data-close-dialog="modal-note-compose" class="tt-btn" data-i18n="common.action.cancel">Cancel</button>
-        <button type="submit" id="btn-note-compose" class="tt-btn tt-btn-pri" data-i18n="synd.compose.submit">Publish</button>
       </div>
     </form>
   </dialog>

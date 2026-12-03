@@ -148,6 +148,43 @@
     <section id="homewrap" class="workspace-pane" data-i18n-aria-label="nav.home" tabindex="0">
       <div class="home-inner home-b-scope" data-user-home="0" data-mobile-tab="timeline">
         <div id="home-ap-profile" class="uh-profile-shell" data-i18n-aria-label="home.profile.aria" aria-label="${t:home.profile.aria}" hidden></div>
+        <section id="uh-inline-follow-panel" class="uh-inline-panel" hidden aria-labelledby="uh-inline-follow-title">
+          <div class="uh-inline-panel-head">
+            <h2 id="uh-inline-follow-title"><span data-icon="user-plus"></span> <span data-i18n="home.follow_dlg.title">${t:home.follow_dlg.title}</span></h2>
+            <button type="button" data-uh-close-panel="uh-inline-follow-panel" class="claire-dialog-close" data-i18n-aria-label="common.action.close" aria-label="${t:common.action.close}"><span data-icon="close"></span></button>
+          </div>
+          <div class="uh-inline-panel-body">
+            <div class="ingest-field"><span class="ingest-label" data-i18n="home.follow_dlg.handle">${t:home.follow_dlg.handle}</span><div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap"><code class="uh-handle-code" id="uh-follow-handle-val"></code><button type="button" class="uh-btn sm" id="uh-follow-copy-handle" data-i18n="home.profile.copy_handle">${t:home.profile.copy_handle}</button></div></div>
+            <div class="ingest-field"><span class="ingest-label" data-i18n="home.follow_dlg.actor_id">${t:home.follow_dlg.actor_id}</span><div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap"><code class="uh-handle-code" id="uh-follow-iri-val"></code><button type="button" class="uh-btn sm" id="uh-follow-copy-iri" data-i18n="home.follow_dlg.copy_iri">${t:home.follow_dlg.copy_iri}</button></div></div>
+            <div class="ingest-field"><label class="ingest-label" for="uh-remote-domain" data-i18n="home.follow_dlg.server_label">${t:home.follow_dlg.server_label}</label><input id="uh-remote-domain" type="text" value="mastodon.example" data-i18n-placeholder="home.follow_dlg.server_placeholder" placeholder="${t:home.follow_dlg.server_placeholder}"/></div>
+            <div class="ingest-field"><span class="ingest-label" data-i18n="home.follow_dlg.url_preview">${t:home.follow_dlg.url_preview}</span><code class="uh-handle-code" id="uh-remote-follow-url"></code></div>
+            <p class="claire-dialog-sub" data-i18n="home.follow_dlg.auto_accept">${t:home.follow_dlg.auto_accept}</p>
+            <div class="uh-inline-panel-foot">
+              <button type="button" class="uh-btn" data-uh-close-panel="uh-inline-follow-panel" data-i18n="common.action.close">${t:common.action.close}</button>
+              <button type="button" class="uh-btn ap" id="uh-follow-open-remote" data-i18n="home.follow_dlg.open">${t:home.follow_dlg.open}</button>
+            </div>
+          </div>
+        </section>
+        <section id="uh-inline-note-panel" class="uh-inline-panel" hidden aria-labelledby="uh-inline-note-title">
+          <form id="uh-note-form" class="uh-inline-panel-body">
+            <div class="uh-inline-panel-head">
+              <h2 id="uh-inline-note-title"><span data-icon="edit"></span> <span data-i18n="home.note_dlg.title">${t:home.note_dlg.title}</span></h2>
+              <button type="button" data-uh-close-panel="uh-inline-note-panel" class="claire-dialog-close" data-i18n-aria-label="common.action.close" aria-label="${t:common.action.close}"><span data-icon="close"></span></button>
+            </div>
+            <div class="ingest-field"><label class="ingest-label" for="uh-note-cw" data-i18n="home.note_dlg.cw_label">${t:home.note_dlg.cw_label}</label><input id="uh-note-cw" type="text" maxlength="140" data-i18n-placeholder="home.note_dlg.cw_placeholder" placeholder="${t:home.note_dlg.cw_placeholder}"/></div>
+            <div id="uh-note-mentions" class="ingest-field"></div>
+            <div class="ingest-field"><label class="ingest-label" for="uh-note-content" data-i18n="home.note_dlg.content_label">${t:home.note_dlg.content_label}</label><textarea id="uh-note-content" rows="4" maxlength="500" required data-i18n-placeholder="home.note_dlg.content_placeholder" placeholder="${t:home.note_dlg.content_placeholder}"></textarea></div>
+            <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px">
+              <div class="ingest-field"><label class="ingest-label" for="uh-note-lang" data-i18n="home.note_dlg.lang_label">${t:home.note_dlg.lang_label}</label><select id="uh-note-lang"><option value="ko">ko</option><option value="en">en</option></select></div>
+              <div class="ingest-field"><label class="ingest-label" for="uh-note-quote-policy" data-i18n="home.note_dlg.quote_label">${t:home.note_dlg.quote_label}</label><select id="uh-note-quote-policy"><option value="public" data-i18n="home.note_dlg.quote_public">${t:home.note_dlg.quote_public}</option><option value="followers" data-i18n="home.note_dlg.quote_followers">${t:home.note_dlg.quote_followers}</option><option value="manual" data-i18n="home.note_dlg.quote_manual">${t:home.note_dlg.quote_manual}</option><option value="nobody" data-i18n="home.note_dlg.quote_nobody">${t:home.note_dlg.quote_nobody}</option></select></div>
+            </div>
+            <p id="uh-note-msg" class="claire-dialog-msg" role="status" aria-live="polite"></p>
+            <div class="uh-inline-panel-foot">
+              <button type="button" class="uh-btn" data-uh-close-panel="uh-inline-note-panel" data-i18n="common.action.cancel">${t:common.action.cancel}</button>
+              <button type="submit" class="uh-btn pri" id="uh-note-submit" data-i18n="home.note_dlg.post">${t:home.note_dlg.post}</button>
+            </div>
+          </form>
+        </section>
         <nav class="home-flow" id="home-flow" data-i18n-aria-label="home.flow.label" hidden>
           <a class="home-flow-stage" id="home-flow-collect" href="/syndication?stage=collect" style="--stage:var(--stage-collect)"><b data-i18n="home.flow.collect">1 · Interaction</b><span class="home-flow-counts" id="home-flow-collect-counts"></span></a>
           <a class="home-flow-stage" id="home-flow-ingest" href="/syndication?stage=ingest" style="--stage:var(--stage-ingest)"><b data-i18n="home.flow.ingest">2 · Ingestion</b><span class="home-flow-counts" id="home-flow-ingest-counts"></span></a>
@@ -479,43 +516,6 @@
     </div>
     <div id="purge-modal-body"></div>
   </div>
-</dialog>
-<dialog id="modal-home-follow" closedby="any" aria-labelledby="modal-home-follow-title" class="claire-dialog uh-dialog">
-  <div class="claire-dialog-body">
-    <div class="claire-dialog-head">
-      <h2 id="modal-home-follow-title"><span data-icon="user-plus"></span> <span data-i18n="home.follow_dlg.title">${t:home.follow_dlg.title}</span></h2>
-      <button type="button" commandfor="modal-home-follow" command="close" class="claire-dialog-close" data-i18n-aria-label="common.action.close" aria-label="${t:common.action.close}"><span data-icon="close"></span></button>
-    </div>
-    <div class="ingest-field"><span class="ingest-label" data-i18n="home.follow_dlg.handle">${t:home.follow_dlg.handle}</span><div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap"><code class="uh-handle-code" id="uh-follow-handle-val"></code><button type="button" class="uh-btn sm" id="uh-follow-copy-handle" data-i18n="home.profile.copy_handle">${t:home.profile.copy_handle}</button></div></div>
-    <div class="ingest-field"><span class="ingest-label" data-i18n="home.follow_dlg.actor_id">${t:home.follow_dlg.actor_id}</span><div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap"><code class="uh-handle-code" id="uh-follow-iri-val"></code><button type="button" class="uh-btn sm" id="uh-follow-copy-iri" data-i18n="home.follow_dlg.copy_iri">${t:home.follow_dlg.copy_iri}</button></div></div>
-    <div class="ingest-field"><label class="ingest-label" for="uh-remote-domain" data-i18n="home.follow_dlg.server_label">${t:home.follow_dlg.server_label}</label><input id="uh-remote-domain" type="text" value="mastodon.example" data-i18n-placeholder="home.follow_dlg.server_placeholder" placeholder="${t:home.follow_dlg.server_placeholder}"/></div>
-    <div class="ingest-field"><span class="ingest-label" data-i18n="home.follow_dlg.url_preview">${t:home.follow_dlg.url_preview}</span><code class="uh-handle-code" id="uh-remote-follow-url"></code></div>
-    <p class="claire-dialog-sub" data-i18n="home.follow_dlg.auto_accept">${t:home.follow_dlg.auto_accept}</p>
-    <div class="claire-dialog-foot">
-      <button type="button" commandfor="modal-home-follow" command="close" data-i18n="common.action.close">${t:common.action.close}</button>
-      <button type="button" class="pri" id="uh-follow-open-remote" data-i18n="home.follow_dlg.open">${t:home.follow_dlg.open}</button>
-    </div>
-  </div>
-</dialog>
-<dialog id="modal-home-note" closedby="any" aria-labelledby="modal-home-note-title" class="claire-dialog uh-dialog">
-  <form id="uh-note-form" class="claire-dialog-form">
-    <div class="claire-dialog-head">
-      <h2 id="modal-home-note-title"><span data-icon="edit"></span> <span data-i18n="home.note_dlg.title">${t:home.note_dlg.title}</span></h2>
-      <button type="button" commandfor="modal-home-note" command="close" class="claire-dialog-close" data-i18n-aria-label="common.action.close" aria-label="${t:common.action.close}"><span data-icon="close"></span></button>
-    </div>
-    <div class="ingest-field"><label class="ingest-label" for="uh-note-cw" data-i18n="home.note_dlg.cw_label">${t:home.note_dlg.cw_label}</label><input id="uh-note-cw" type="text" maxlength="140" data-i18n-placeholder="home.note_dlg.cw_placeholder" placeholder="${t:home.note_dlg.cw_placeholder}"/></div>
-    <div id="uh-note-mentions" class="ingest-field"></div>
-    <div class="ingest-field"><label class="ingest-label" for="uh-note-content" data-i18n="home.note_dlg.content_label">${t:home.note_dlg.content_label}</label><textarea id="uh-note-content" rows="4" maxlength="500" required data-i18n-placeholder="home.note_dlg.content_placeholder" placeholder="${t:home.note_dlg.content_placeholder}"></textarea></div>
-    <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px">
-      <div class="ingest-field"><label class="ingest-label" for="uh-note-lang" data-i18n="home.note_dlg.lang_label">${t:home.note_dlg.lang_label}</label><select id="uh-note-lang"><option value="ko">ko</option><option value="en">en</option></select></div>
-      <div class="ingest-field"><label class="ingest-label" for="uh-note-quote-policy" data-i18n="home.note_dlg.quote_label">${t:home.note_dlg.quote_label}</label><select id="uh-note-quote-policy"><option value="public" data-i18n="home.note_dlg.quote_public">${t:home.note_dlg.quote_public}</option><option value="followers" data-i18n="home.note_dlg.quote_followers">${t:home.note_dlg.quote_followers}</option><option value="manual" data-i18n="home.note_dlg.quote_manual">${t:home.note_dlg.quote_manual}</option><option value="nobody" data-i18n="home.note_dlg.quote_nobody">${t:home.note_dlg.quote_nobody}</option></select></div>
-    </div>
-    <p id="uh-note-msg" class="claire-dialog-msg" role="status" aria-live="polite"></p>
-    <div class="claire-dialog-foot">
-      <button type="button" commandfor="modal-home-note" command="close" data-i18n="common.action.cancel">${t:common.action.cancel}</button>
-      <button type="submit" class="pri" id="uh-note-submit" data-i18n="home.note_dlg.post">${t:home.note_dlg.post}</button>
-    </div>
-  </form>
 </dialog>
 <script>
   window.__CLAIRE_CONFIG = {

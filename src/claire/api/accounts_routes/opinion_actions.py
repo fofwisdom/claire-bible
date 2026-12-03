@@ -39,12 +39,12 @@ _MAX_IRI = 2048
 
 
 def item_states(client: Any, account_id: int, iris: list[str]) -> dict[str, dict[str, bool]]:
-    """The favourite and the boost of the account for each address that is an item of its timeline (the page shows the pressed state of its controls)."""
+    """The favourite, boost, and bookmark state of the account for each address that is an item of its timeline."""
     out: dict[str, dict[str, bool]] = {}
     for start in range(0, len(iris), 500):
         part = iris[start:start + 500]
-        for iri, favourited, boosted in client.execute(f"SELECT object_iri, favourited, boosted FROM federation_timeline_items WHERE account_id=? AND object_iri IN ({', '.join('?' for _ in part)})", (account_id, *part)).fetchall():
-            out[str(iri)] = {"favourited": bool(favourited), "boosted": bool(boosted)}
+        for iri, favourited, boosted, starred in client.execute(f"SELECT object_iri, favourited, boosted, starred FROM federation_timeline_items WHERE account_id=? AND object_iri IN ({', '.join('?' for _ in part)})", (account_id, *part)).fetchall():
+            out[str(iri)] = {"favourited": bool(favourited), "boosted": bool(boosted), "starred": bool(starred)}
     return out
 
 
@@ -76,6 +76,14 @@ def routes(ctx: AccountsContext) -> list[Route]:
             return None
         row = conn.execute("SELECT 1 FROM knowledge_bases k JOIN documents d ON d.kb_id=k.id WHERE k.id=? AND k.is_public=1 AND d.id=? AND COALESCE(d.hidden, 0)=0", (obj.kb_id, obj.document_id)).fetchone()
         return None if row is None else (obj, rendition, author)
+
+    def _public_note_object(conn: Any, client: Any, number: int) -> tuple[notes_store.Note, accounts_store.Account] | None:
+        """Return a non-deleted public note and its active actor author, or ``None``."""
+        note = notes_store.get_note(client, number)
+        if note is None or note.deleted_at is not None:
+            return None
+        author = _actor(conn, note.account_id)
+        return None if author is None else (note, author)
 
     def _note_in_thread(client: Any, note: notes_store.Note, note_iri: str, *, visible_targets: set[str], hidden_targets: set[str]) -> bool:
         """Return true when ``note`` reaches ``visible_targets`` within 16 parent hops without cycles or hidden opinions."""
@@ -119,23 +127,27 @@ def routes(ctx: AccountsContext) -> list[Route]:
             return None
         return {"iri": str(r_iri), "account_iri": str(account_iri), "account_handle": account_handle, "account_name": account_name, "name": str(name), "url": url, "updated": updated, "body_html": str(body_html)}
 
-    def _local_item(conn: Any, client: Any, *, object_iri: str, target: tuple[federation_store.FederationObject, federation_store.RenditionObject | None, accounts_store.Account] | None, iri: str, visible_opinions: set[str], hidden_targets: set[str]) -> dict[str, Any] | None:
-        """Build a timeline item only for the public target object or a non-deleted local note in its visible thread."""
+    def _local_item(conn: Any, client: Any, *, object_iri: str, target: tuple[federation_store.FederationObject, federation_store.RenditionObject | None, accounts_store.Account] | None, note_target: tuple[notes_store.Note, accounts_store.Account] | None, iri: str, visible_opinions: set[str], hidden_targets: set[str]) -> dict[str, Any] | None:
+        """Build a timeline item only for the public target object (document, rendition, or note) or a non-deleted local note in its visible thread."""
         number = _number(iri)
         if number is None:
             return None
         if iri == object_iri:
-            if target is None:
-                return None
-            from ..federation_routes import published_object_text
+            if target is not None:
+                from ..federation_routes import published_object_text
 
-            obj, rendition, author = target
-            token = permalinks.token_of(conn, "document", obj.document_id)
-            url = None if token is None else permalinks.permalink_url(origin, token) + ("" if rendition is None else f"/renditions/{rendition.template}")
-            published_at = obj.published_at if rendition is None else rendition.created_at
-            updated_at = obj.updated_at if rendition is None else rendition.updated_at
-            title, summary, content_html = published_object_text(conn, obj, template=PRIMARY_RENDITION_TEMPLATE if rendition is None else rendition.template, share_url=url, settings_lang=getattr(ctx.settings, "ui_lang", None))
-            item: dict[str, Any] = {"object_iri": iri, "url": url, "type": "Article", "name": title, "summary": summary, "sensitive": False, "content_html": content_html, "language": None, "attachments": [], "context": None, "in_reply_to": None, "quote": None, "published_at": published_at, "updated_at": updated_at}
+                obj, rendition, author = target
+                token = permalinks.token_of(conn, "document", obj.document_id)
+                url = None if token is None else permalinks.permalink_url(origin, token) + ("" if rendition is None else f"/renditions/{rendition.template}")
+                published_at = obj.published_at if rendition is None else rendition.created_at
+                updated_at = obj.updated_at if rendition is None else rendition.updated_at
+                title, summary, content_html = published_object_text(conn, obj, template=PRIMARY_RENDITION_TEMPLATE if rendition is None else rendition.template, share_url=url, settings_lang=getattr(ctx.settings, "ui_lang", None))
+                item: dict[str, Any] = {"object_iri": iri, "url": url, "type": "Article", "name": title, "summary": summary, "sensitive": False, "content_html": content_html, "language": None, "attachments": [], "context": None, "in_reply_to": None, "quote": None, "published_at": published_at, "updated_at": updated_at}
+            elif note_target is not None:
+                note, author = note_target
+                item = notes_store.note_timeline_item(note, object_iri=iri, author={}, context_iri=None)
+            else:
+                return None
         else:
             note = notes_store.get_note(client, number)
             if note is None or note.deleted_at is not None:
@@ -146,6 +158,9 @@ def routes(ctx: AccountsContext) -> list[Route]:
             item = notes_store.note_timeline_item(note, object_iri=iri, author={}, context_iri=None)
         item["author"] = {"iri": f"{origin}/ap/actors/{author.public_id}", "name": author.display_name or None, "handle": f"@{author.username}@{ctx.config.expected_authority}"}
         return item
+
+    def _item_payload(row: Any) -> dict[str, Any]:
+        return {"item_id": str(row[0]), "favourited": bool(row[1]), "boosted": bool(row[2]), "starred": bool(row[3])}
 
     async def item_post(request: Request) -> Response:
         principal = request_principal(request)
@@ -166,9 +181,11 @@ def routes(ctx: AccountsContext) -> list[Route]:
                     return 409, {"error": "not_actor"}
                 now = time.time()
                 target = None if number is None else _public_document_object(conn, number)
-                remote_copy = None if target is not None else _valid_remote_rendition(conn, object_iri, now=now)
-                if target is None and remote_copy is None:
+                note_target = None if (number is None or target is not None) else _public_note_object(conn, client, number)
+                remote_copy = None if (target is not None or note_target is not None) else _valid_remote_rendition(conn, object_iri, now=now)
+                if target is None and note_target is None and remote_copy is None:
                     return 404, {"error": "opinion_not_found"}
+                query = "SELECT id, favourited, boosted, starred FROM federation_timeline_items WHERE account_id=? AND object_iri=?"
                 if remote_copy is not None and opinion_iri == object_iri:
                     ts = _parse_iso_timestamp(remote_copy["updated"])
                     item = {
@@ -178,9 +195,9 @@ def routes(ctx: AccountsContext) -> list[Route]:
                         "attachments": [], "context": None, "in_reply_to": None, "quote": None, "published_at": ts, "updated_at": ts,
                     }
                     client_store.upsert_timeline_item(client, account_id=account_id, item=item, announced_by=None, in_timeline=False, now=now)
-                    row = client.execute("SELECT id, favourited, boosted FROM federation_timeline_items WHERE account_id=? AND object_iri=?", (account_id, opinion_iri)).fetchone()
+                    row = client.execute(query, (account_id, opinion_iri)).fetchone()
                     client.commit()
-                    return 200, {"item_id": str(row[0]), "favourited": bool(row[1]), "boosted": bool(row[2])}
+                    return 200, _item_payload(row)
                 all_opinions = opinions_store.opinions_of(client, object_iri, include_hidden=True)
                 opinion = next((o for o in all_opinions if o.opinion_iri == opinion_iri), None)
                 if opinion is not None and opinion.hidden_at is not None:
@@ -189,13 +206,13 @@ def routes(ctx: AccountsContext) -> list[Route]:
                     # RD30: a note of this server in the thread, or the post of the page, is an item as a post of another server.
                     visible_opinions = {o.opinion_iri for o in all_opinions if o.hidden_at is None}
                     hidden_opinions = {o.opinion_iri for o in all_opinions if o.hidden_at is not None}
-                    local = _local_item(conn, client, object_iri=object_iri, target=target, iri=opinion_iri, visible_opinions=visible_opinions, hidden_targets=hidden_opinions)
+                    local = _local_item(conn, client, object_iri=object_iri, target=target, note_target=note_target, iri=opinion_iri, visible_opinions=visible_opinions, hidden_targets=hidden_opinions)
                     if local is None:
                         return 404, {"error": "opinion_not_found"}
                     client_store.upsert_timeline_item(client, account_id=account_id, item=local, announced_by=None, in_timeline=False, now=now)
-                    row = client.execute("SELECT id, favourited, boosted FROM federation_timeline_items WHERE account_id=? AND object_iri=?", (account_id, opinion_iri)).fetchone()
+                    row = client.execute(query, (account_id, opinion_iri)).fetchone()
                     client.commit()
-                    return 200, {"item_id": str(row[0]), "favourited": bool(row[1]), "boosted": bool(row[2])}
+                    return 200, _item_payload(row)
                 hosts = [federation_store.iri_host(iri) for iri in (opinion.opinion_iri, opinion.author_iri)]
                 if any(host is None or federation_store.blocking_domain(conn, host) is not None for host in hosts):
                     return 400, {"error": "blocked_domain"}
@@ -207,9 +224,9 @@ def routes(ctx: AccountsContext) -> list[Route]:
                     "quote": object_iri if opinion.kind == "quote" else None, "published_at": opinion.published, "updated_at": opinion.updated,
                 }
                 client_store.upsert_timeline_item(client, account_id=account_id, item=item, announced_by=None, in_timeline=False, now=now)
-                row = client.execute("SELECT id, favourited, boosted FROM federation_timeline_items WHERE account_id=? AND object_iri=?", (account_id, opinion.opinion_iri)).fetchone()
+                row = client.execute(query, (account_id, opinion.opinion_iri)).fetchone()
                 client.commit()
-                return 200, {"item_id": str(row[0]), "favourited": bool(row[1]), "boosted": bool(row[2])}
+                return 200, _item_payload(row)
             finally:
                 client.close()
                 conn.close()

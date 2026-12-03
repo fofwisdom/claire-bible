@@ -27,9 +27,9 @@
   const QUOTE_ERRORS = ["quote_not_found", "invalid_state", "object_not_found", "quote_always_permitted"];
   const QUOTE_STATES = ["pending", "approved", "refused", "revoked"];
   // mode: "new", "reply", "quote", or "edit". item: the item of a reply, of a quote, or of an edit.
-  const S = { mode: "new", item: null, busy: false };
+  const S = { mode: "new", item: null, busy: false, opener: null, confirmDeleteId: null };
   // The quote requests of remote actors: requests wait for the owner, authorizations are approved.
-  const Q = { requests: [], authorizations: [], pending: 0, busy: false };
+  const Q = { requests: [], authorizations: [], pending: 0, busy: false, confirmRevokeId: null };
   let hooks = { findItem: () => null, applyItem: () => {}, renderClient: () => {}, refresh: () => {}, removed: () => {}, ticker: () => {}, selectItem: () => {} };
 
   async function api(method, path, body) {
@@ -72,7 +72,11 @@
     parts.push(toggleButton("data-item-boost", item, Boolean(item.boosted), "repeat", "synd.compose.action.unboost", "synd.compose.action.boost", mini));
     if (item.note) {
       parts.push(plainButton("data-note-edit", item, "edit", "synd.compose.action.edit", mini));
-      parts.push(plainButton("data-note-delete", item, "trash", "synd.compose.action.delete", mini));
+      if (S.confirmDeleteId === String(item.id)) {
+        parts.push(`<span class="synd-inline-confirm"><span class="synd-note">${esc(tr("synd.compose.delete_confirm"))}</span><button type="button" class="tt-btn synd-mini tt-btn-pri" data-note-delete-confirm="${esc(item.id)}">${esc(tr("common.action.confirm"))}</button><button type="button" class="tt-btn synd-mini" data-note-delete-cancel="${esc(item.id)}">${esc(tr("common.action.cancel"))}</button></span>`);
+      } else {
+        parts.push(plainButton("data-note-delete", item, "trash", "synd.compose.action.delete", mini));
+      }
       parts.push(`<span class="synd-note synd-note-counters">${esc(tr("synd.compose.counters", { likes: item.note.likes || 0, boosts: item.note.announces || 0 }))} · ${esc(tr("synd.quote.count", { count: item.note.quotes || 0 }))}${item.note.edited_at ? ` · ${esc(tr("synd.compose.edited"))}` : ""}</span>`);
     }
     return parts.join("");
@@ -109,6 +113,8 @@
     // A quote of a published document cannot be refused or revoked (always quotable).
     const buttons = object.kind === "document"
       ? ""
+      : approved && Q.confirmRevokeId === String(entry.id)
+      ? `<span class="synd-inline-confirm"><span class="synd-note">${esc(tr("synd.quote.revoke_confirm"))}</span><button type="button" class="tt-btn synd-mini tt-btn-pri" data-quote-revoke-confirm="${esc(entry.id)}">${esc(tr("common.action.confirm"))}</button><button type="button" class="tt-btn synd-mini" data-quote-revoke-cancel="${esc(entry.id)}">${esc(tr("common.action.cancel"))}</button></span>`
       : approved
       ? `<button type="button" class="tt-btn synd-mini" data-quote-decide="${esc(entry.id)}" data-quote-decision="revoked">${ic("block")} ${esc(tr("synd.quote.action.revoke"))}</button>`
       : `<button type="button" class="tt-btn synd-mini tt-btn-pri" data-quote-decide="${esc(entry.id)}" data-quote-decision="approved">${ic("check-circle")} ${esc(tr("synd.quote.action.approve"))}</button><button type="button" class="tt-btn synd-mini" data-quote-decide="${esc(entry.id)}" data-quote-decision="refused">${ic("close")} ${esc(tr("synd.quote.action.refuse"))}</button>`;
@@ -141,16 +147,30 @@
     renderQuotes();
   }
 
-  async function decideQuote(id, state) {
+  async function decideQuote(id, state, confirmed) {
     if (!QUOTE_STATES.includes(state)) return;
-    if (state === "revoked" && !window.confirm(tr("synd.quote.revoke_confirm"))) return;
+    if (state === "revoked" && !confirmed) {
+      Q.confirmRevokeId = String(id);
+      renderQuotes();
+      return;
+    }
+    Q.confirmRevokeId = null;
     const result = await api("PATCH", `/api/federation/quotes/${encodeURIComponent(id)}`, { state });
     hooks.ticker(result.ok ? tr(`synd.quote.done.${state}`) : errorText(result));
     await loadQuotes();
     if (result.ok) hooks.refresh();
   }
 
-  // --- Dialog ---------------------------------------------------------------
+  // --- Inline Compose Panel -------------------------------------------------
+
+  function closePanel(restoreFocus) {
+    const panel = $("panel-note-compose");
+    if (!panel || panel.hidden) return;
+    panel.hidden = true;
+    const opener = S.opener;
+    S.opener = null;
+    if (restoreFocus && opener && opener.isConnected && typeof opener.focus === "function") opener.focus();
+  }
 
   // The content that the route gets: the mention line and the text.
   function composedContent() {
@@ -163,16 +183,17 @@
     if (count) count.textContent = tr("synd.compose.count", { count: composedContent().length });
   }
 
-  // options: { mode, item, text }. A reply starts with the author of the parent as a mention chip (or as the handle at the start of the text without the mention field), as a remote server shows a mention.
+  // options: { mode, item, text, opener }. A reply starts with the author of the parent as a mention chip (or as the handle at the start of the text without the mention field), as a remote server shows a mention.
   function open(options) {
-    const dialog = $("modal-note-compose");
-    if (!AVAILABLE || !dialog) return false;
+    const panel = $("panel-note-compose");
+    if (!AVAILABLE || !panel) return false;
     const mode = (options && options.mode) || "new";
     const item = (options && options.item) || null;
     S.mode = mode;
     S.item = item;
+    S.opener = (options && options.opener) || document.activeElement;
     const note = mode === "edit" && item ? item.note : null;
-    $("modal-note-compose-title").textContent = tr(`synd.compose.title.${mode}`);
+    $("panel-note-compose-title").textContent = tr(`synd.compose.title.${mode}`);
     $("btn-note-compose").textContent = tr(mode === "edit" ? "synd.compose.submit_edit" : "synd.compose.submit");
     const context = $("note-compose-context");
     const author = item && item.author ? (item.author.name || item.author.handle || item.author.iri || "") : "";
@@ -195,7 +216,9 @@
     $("note-compose-msg").textContent = "";
     $("btn-note-compose").disabled = false;
     updateCount();
-    dialog.showModal();
+    panel.hidden = false;
+    const readerPane = $("client-reader-pane");
+    if (readerPane && typeof readerPane.scrollTo === "function") readerPane.scrollTo({ top: 0 });
     const area = $("note-compose-text");
     area.focus();
     area.setSelectionRange(area.value.length, area.value.length);
@@ -233,15 +256,16 @@
     S.busy = false;
     button.disabled = false;
     if (!result.ok) { msg.textContent = errorText(result); return; }
-    $("modal-note-compose").close();
+    closePanel(false);
     hooks.ticker(tr(S.mode === "edit" ? "synd.compose.edited_done" : "synd.compose.sent"));
     hooks.refresh();
   }
 
   async function removeNote(item) {
-    if (!item || !item.note || !window.confirm(tr("synd.compose.delete_confirm"))) return;
+    if (!item || !item.note) return;
+    S.confirmDeleteId = null;
     const result = await api("DELETE", `/api/federation/notes/${encodeURIComponent(item.note.id)}`);
-    if (!result.ok) { hooks.ticker(errorText(result)); return; }
+    if (!result.ok) { hooks.ticker(errorText(result)); hooks.renderClient(); return; }
     hooks.ticker(tr("synd.compose.deleted"));
     hooks.removed(item.id);
   }
@@ -259,17 +283,23 @@
     if (!AVAILABLE) return false;
     const pick = (name) => { const el = e.target.closest(`[${name}]`); return el ? el.getAttribute(name) : null; };
     const reply = pick("data-note-reply");
-    if (reply) { open({ mode: "reply", item: hooks.findItem(reply) }); return true; }
+    if (reply) { open({ mode: "reply", item: hooks.findItem(reply), opener: e.target.closest("button") }); return true; }
     const quote = pick("data-note-quote");
-    if (quote) { open({ mode: "quote", item: hooks.findItem(quote) }); return true; }
+    if (quote) { open({ mode: "quote", item: hooks.findItem(quote), opener: e.target.closest("button") }); return true; }
     const quoted = pick("data-quote-open");
     if (quoted) { hooks.selectItem(quoted); return true; }
     const decide = e.target.closest("[data-quote-decide]");
-    if (decide) { decideQuote(decide.getAttribute("data-quote-decide"), decide.getAttribute("data-quote-decision")); return true; }
+    if (decide) { decideQuote(decide.getAttribute("data-quote-decide"), decide.getAttribute("data-quote-decision"), false); return true; }
+    const revokeConfirm = pick("data-quote-revoke-confirm");
+    if (revokeConfirm) { decideQuote(revokeConfirm, "revoked", true); return true; }
+    if (pick("data-quote-revoke-cancel")) { Q.confirmRevokeId = null; renderQuotes(); return true; }
     const edit = pick("data-note-edit");
-    if (edit) { open({ mode: "edit", item: hooks.findItem(edit) }); return true; }
+    if (edit) { open({ mode: "edit", item: hooks.findItem(edit), opener: e.target.closest("button") }); return true; }
     const del = pick("data-note-delete");
-    if (del) { removeNote(hooks.findItem(del)); return true; }
+    if (del) { S.confirmDeleteId = String(del); hooks.renderClient(); return true; }
+    const delConfirm = pick("data-note-delete-confirm");
+    if (delConfirm) { removeNote(hooks.findItem(delConfirm)); return true; }
+    if (pick("data-note-delete-cancel")) { S.confirmDeleteId = null; hooks.renderClient(); return true; }
     const favourite = pick("data-item-favourite");
     if (favourite) { toggle(hooks.findItem(favourite), "favourite", "favourited"); return true; }
     const boost = pick("data-item-boost");
@@ -284,7 +314,17 @@
     const button = $("btn-note-new");
     if (button) {
       button.hidden = !AVAILABLE;
-      button.addEventListener("click", () => open({ mode: "new" }));
+      button.addEventListener("click", () => open({ mode: "new", opener: button }));
+    }
+    const panel = $("panel-note-compose");
+    if (panel) {
+      panel.querySelectorAll("[data-close-compose]").forEach((el) => el.addEventListener("click", () => closePanel(true)));
+      panel.addEventListener("keydown", (e) => {
+        if (e.key === "Escape") {
+          e.preventDefault();
+          closePanel(true);
+        }
+      });
     }
     const form = $("form-note-compose");
     if (form) form.addEventListener("submit", (e) => { e.preventDefault(); submit(); });

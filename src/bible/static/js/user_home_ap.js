@@ -138,37 +138,32 @@
     return { row: lead.length ? MF.rowHtml(lead, tr) : "", body: '<div class="uh-post-body">' + holder.innerHTML + "</div>" };
   }
 
-  function closeTopLayer(dlg) {
-    if (dlg && dlg.open && typeof dlg.close === "function") dlg.close();
+  function panelControls(id) {
+    return Array.prototype.slice.call(document.querySelectorAll('[aria-controls="' + id + '"]'));
   }
 
-  function bindDialogPolyfills() {
-    if (!("commandForElement" in HTMLButtonElement.prototype)) {
-      document.addEventListener("click", function (e) {
-        var btn = e.target.closest("button[commandfor][command]");
-        if (!btn) return;
-        var target = document.getElementById(btn.getAttribute("commandfor"));
-        if (!target) return;
-        var cmd = btn.getAttribute("command");
-        if (cmd === "show-modal" && typeof target.showModal === "function") {
-          target.showModal();
-        } else if (cmd === "close" && target.tagName === "DIALOG") {
-          closeTopLayer(target);
-        }
-      });
+  function closeInlinePanel(id, restoreFocus) {
+    var panel = document.getElementById(id);
+    if (!panel || panel.hidden) return false;
+    panel.hidden = true;
+    var openers = panelControls(id);
+    openers.forEach(function (btn) { btn.setAttribute("aria-expanded", "false"); });
+    if (restoreFocus && openers[0] && typeof openers[0].focus === "function") openers[0].focus();
+    return true;
+  }
+
+  function openInlinePanel(id, focusId) {
+    var panel = document.getElementById(id);
+    if (!panel) return;
+    if (!panel.hidden) {
+      closeInlinePanel(id, true);
+      return;
     }
-    document.querySelectorAll("dialog.uh-dialog").forEach(function (dlg) {
-      if (dlg.dataset.uhBound === "1") return;
-      dlg.dataset.uhBound = "1";
-      if (!("closedBy" in HTMLDialogElement.prototype)) {
-        dlg.addEventListener("click", function (event) {
-          if (event.target !== dlg) return;
-          var rect = dlg.getBoundingClientRect();
-          var inside = rect.top <= event.clientY && event.clientY <= rect.top + rect.height && rect.left <= event.clientX && event.clientX <= rect.left + rect.width;
-          if (!inside) closeTopLayer(dlg);
-        });
-      }
-    });
+    closeInlinePanel(id === "uh-inline-note-panel" ? "uh-inline-follow-panel" : "uh-inline-note-panel", false);
+    panel.hidden = false;
+    panelControls(id).forEach(function (btn) { btn.setAttribute("aria-expanded", "true"); });
+    var focusEl = focusId ? document.getElementById(focusId) : null;
+    if (focusEl && typeof focusEl.focus === "function") focusEl.focus();
   }
 
   function avatarInitial(actor) {
@@ -203,9 +198,9 @@
           : '<span class="uh-chip warn">' + icon("lock") + esc(tr("home.profile.kb_private")) + "</span>")
       : "";
     var actions = isOwner
-      ? '<button type="button" class="uh-btn pri" id="uh-new-note-btn" commandfor="modal-home-note" command="show-modal">' + icon("edit") + esc(tr("home.profile.new_note")) + "</button>"
+      ? '<button type="button" class="uh-btn pri" id="uh-new-note-btn" aria-expanded="false" aria-controls="uh-inline-note-panel">' + icon("edit") + esc(tr("home.profile.new_note")) + "</button>"
         + '<a class="uh-btn" href="/account/profile">' + icon("settings") + esc(tr("home.profile.edit")) + "</a>"
-      : '<button type="button" class="uh-btn ap" id="uh-follow-btn" commandfor="modal-home-follow" command="show-modal">' + icon("user-plus") + esc(tr("home.profile.follow")) + "</button>";
+      : '<button type="button" class="uh-btn ap" id="uh-follow-btn" aria-expanded="false" aria-controls="uh-inline-follow-panel">' + icon("user-plus") + esc(tr("home.profile.follow")) + "</button>";
     var bioHtml = actor.summary
       ? '<p class="uh-bio">' + esc(actor.summary) + "</p>"
       : (isOwner ? '<p class="uh-bio-empty">' + esc(tr("home.profile.bio_empty")) + "</p>" : "");
@@ -1077,8 +1072,20 @@
         return;
       }
 
+      if (e.target.closest("#uh-new-note-btn")) {
+        openInlinePanel("uh-inline-note-panel", "uh-note-content");
+        return;
+      }
+
       if (e.target.closest("#uh-follow-btn")) {
         syncFollowDialog();
+        openInlinePanel("uh-inline-follow-panel", "uh-remote-domain");
+        return;
+      }
+
+      var closePanelBtn = e.target.closest("[data-uh-close-panel]");
+      if (closePanelBtn) {
+        closeInlinePanel(closePanelBtn.getAttribute("data-uh-close-panel"), true);
         return;
       }
 
@@ -1090,9 +1097,7 @@
             var old = copyLinkBtn.innerHTML;
             copyLinkBtn.textContent = tr("home.timeline.link_copied");
             setTimeout(function () { copyLinkBtn.innerHTML = old; }, 1500);
-          }).catch(function () { window.prompt(tr("home.timeline.copy_link"), link); });
-        } else {
-          window.prompt(tr("home.timeline.copy_link"), link);
+          }).catch(function () {});
         }
         return;
       }
@@ -1133,9 +1138,16 @@
         openThread(pid, { history: "push", focusTitle: true, originId: pid });
         return;
       }
-      if (e.key === "Escape" && state.threadPostId && !document.querySelector("dialog[open]")) {
-        e.preventDefault();
-        closeThread({ history: "push", restoreFocus: true });
+      if (e.key === "Escape") {
+        if (window.ClaireApInteractions && typeof window.ClaireApInteractions.hasOpenPanel === "function" && window.ClaireApInteractions.hasOpenPanel()) return;
+        if (closeInlinePanel("uh-inline-note-panel", true) || closeInlinePanel("uh-inline-follow-panel", true)) {
+          e.preventDefault();
+          return;
+        }
+        if (state.threadPostId && !document.querySelector("dialog[open]")) {
+          e.preventDefault();
+          closeThread({ history: "push", restoreFocus: true });
+        }
       }
     });
 
@@ -1211,7 +1223,7 @@
             if (msgEl) msgEl.textContent = tr("home.note_dlg.posted");
             noteForm.reset();
             if (mentionField) mentionField.clear();
-            closeTopLayer(document.getElementById("modal-home-note"));
+            closeInlinePanel("uh-inline-note-panel", true);
             state.loadedKey = "";
             fetchWorkspaceHome(true);
           })
@@ -1236,6 +1248,7 @@
     if (scope) scope.setAttribute("data-user-home", active ? "1" : "0");
     if (tabsWrap) tabsWrap.hidden = !active;
     if (!active) {
+      if (window.ClaireApInteractions && typeof window.ClaireApInteractions.closePanel === "function") window.ClaireApInteractions.closePanel(false);
       closeThread({ history: "none", restoreFocus: false });
       var p = document.getElementById("home-ap-profile");
       var t = document.getElementById("home-ap-timeline");
@@ -1248,8 +1261,11 @@
     var themeId = (theme && theme.id != null) ? theme.id : (window.activeThemeId || "0");
     var key = String(themeId) + ":" + currentAuthScope();
     if (!force && state.loadedKey === key && state.actor) {
-      renderProfileCard();
-      renderTimeline();
+      var timelineEl = document.getElementById("home-ap-timeline");
+      if (!timelineEl || !timelineEl.querySelector(".uh-tl-card")) {
+        renderProfileCard();
+        renderTimeline();
+      }
       return;
     }
     state.loadedKey = key;
@@ -1285,7 +1301,6 @@
 
   function refreshWorkspaceHome(theme) {
     state.mode = "workspace";
-    bindDialogPolyfills();
     bindMobileTabs();
     bindGlobalEvents();
     if (!isUserHomeWorkspace(theme)) {
@@ -1309,7 +1324,6 @@
       state.items = (data.timeline && data.timeline.items) || [];
       state.total = (data.timeline && typeof data.timeline.total === "number") ? data.timeline.total : state.items.length;
       state.nextMaxId = (data.timeline && data.timeline.next_max_id) || null;
-      bindDialogPolyfills();
       bindMobileTabs();
       bindGlobalEvents();
       setUserHomeActive(Boolean(state.actor));

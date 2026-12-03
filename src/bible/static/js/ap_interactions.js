@@ -27,7 +27,7 @@
   var INTENTS = { favourite: ["Like", "object"], boost: ["Announce", "object"], reply: ["Create", "inReplyTo"], quote: ["Object", "object"] };
 
   // viewer: "unknown" until the first answer of the states route, then "account" or "visitor".
-  var S = { viewer: "unknown", actor: false, states: {}, compose: null, pending: null, remoteDialog: null, composeDialog: null };
+  var S = { viewer: "unknown", actor: false, states: {}, compose: null, pending: null, openPanel: null };
 
   function tr(key, params) {
     if (window.ClaireI18n && typeof window.ClaireI18n.t === "function") return window.ClaireI18n.t(key, params);
@@ -110,7 +110,21 @@
   }
 
   function refresh(root) {
-    (root || document).querySelectorAll(".api-bar").forEach(syncBar);
+    var scope = root || document;
+    scope.querySelectorAll(".api-bar").forEach(syncBar);
+    if (S.openPanel && S.openPanel.node && !S.openPanel.node.isConnected) {
+      var matchingBar = Array.prototype.find.call(scope.querySelectorAll(".api-bar"), function (bar) {
+        return bar.getAttribute("data-api-object") === S.openPanel.object;
+      }) || barsOf(S.openPanel.object)[0];
+      if (matchingBar) {
+        matchingBar.insertAdjacentElement("afterend", S.openPanel.node);
+        S.openPanel.bar = matchingBar;
+        S.openPanel.trigger = matchingBar.querySelector('[data-api-action="' + S.openPanel.action + '"]');
+        if (S.openPanel.trigger) S.openPanel.trigger.setAttribute("aria-expanded", "true");
+      } else {
+        S.openPanel = null;
+      }
+    }
   }
 
   function barsOf(object) {
@@ -216,16 +230,17 @@
     });
   }
 
-  function dialog(className, labelId) {
-    var dlg = document.createElement("dialog");
-    dlg.className = "api-dialog " + className;
-    dlg.setAttribute("closedby", "any");
-    dlg.setAttribute("aria-labelledby", labelId);
-    if (!("closedBy" in HTMLDialogElement.prototype)) {
-      dlg.addEventListener("click", function (event) { if (event.target === dlg) dlg.close(); });
-    }
-    document.body.appendChild(dlg);
-    return dlg;
+  function closePanel(restoreFocus) {
+    if (!S.openPanel) return;
+    var active = S.openPanel;
+    S.openPanel = null;
+    if (active.trigger) active.trigger.setAttribute("aria-expanded", "false");
+    if (active.node && active.node.parentNode) active.node.parentNode.removeChild(active.node);
+    if (restoreFocus && active.trigger && active.trigger.isConnected && typeof active.trigger.focus === "function") active.trigger.focus();
+  }
+
+  function hasOpenPanel() {
+    return Boolean(S.openPanel && S.openPanel.node && S.openPanel.node.isConnected);
   }
 
   function node(tag, className, text) {
@@ -278,162 +293,153 @@
     try { window.localStorage.setItem(ID_STORAGE_KEY, value); } catch (_) { /* The browser gives no storage: the visitor types the ID again. */ }
   }
 
-  // The dialog of a visitor: the action opens on the home server of the visitor, where the account of the visitor does it.
-  function openRemote(object, action) {
-    if (!S.remoteDialog) {
-      var dlg = dialog("api-remote", "api-remote-title");
-      var form = node("form", "api-dialog-body");
-      var title = node("h2", "api-dialog-title", tr("post.remote.title"));
-      title.id = "api-remote-title";
-      var lead = node("p", "api-dialog-lead", tr("post.remote.lead"));
-      var label = node("label", "api-field");
-      label.appendChild(node("span", "", tr("post.remote.id_label")));
-      var input = node("input");
-      input.type = "text";
-      input.name = "account";
-      input.autocomplete = "off";
-      input.spellcheck = false;
-      input.placeholder = "@name@mastodon.example";
-      label.appendChild(input);
-      var address = node("code", "api-address");
-      var error = node("p", "api-dialog-error");
-      error.setAttribute("role", "alert");
-      var row = node("div", "api-dialog-actions");
-      var signIn = node("a", "api-link", tr("post.remote.sign_in"));
-      signIn.href = "/login";
-      var copy = node("button", "api-dialog-btn", tr("post.remote.copy"));
-      copy.type = "button";
-      var open = node("button", "api-dialog-btn pri", tr("post.remote.open"));
-      open.type = "submit";
-      var close = node("button", "api-dialog-btn", tr("post.dialog.close"));
-      close.type = "button";
-      [signIn, close, copy, open].forEach(function (el) { row.appendChild(el); });
-      [title, lead, label, address, error, row].forEach(function (el) { form.appendChild(el); });
-      dlg.appendChild(form);
-      var update = function () { open.disabled = !input.value.trim(); };
-      input.addEventListener("input", update);
-      close.addEventListener("click", function () { dlg.close(); });
-      copy.addEventListener("click", function () {
-        if (navigator.clipboard && navigator.clipboard.writeText) {
-          navigator.clipboard.writeText(dlg.dataset.object).then(function () { copy.textContent = tr("post.remote.copied"); }, function () {});
+  // Inline remote interaction panel for a visitor: opens beneath the post's action bar without a modal dialog.
+  function openRemote(bar, trigger, object, action) {
+    if (S.openPanel && S.openPanel.kind === "remote" && S.openPanel.bar === bar && S.openPanel.object === object && S.openPanel.action === action) {
+      closePanel(true);
+      return;
+    }
+    closePanel(false);
+    var panel = node("section", "api-panel api-remote");
+    panel.setAttribute("role", "region");
+    var titleId = "api-remote-title-" + String(Math.random()).slice(2, 8);
+    panel.setAttribute("aria-labelledby", titleId);
+    var form = node("form", "api-panel-body");
+    var title = node("h3", "api-panel-title", tr("post.remote.title"));
+    title.id = titleId;
+    var lead = node("p", "api-panel-lead", tr("post.remote.lead"));
+    var label = node("label", "api-field");
+    label.appendChild(node("span", "", tr("post.remote.id_label")));
+    var input = node("input");
+    input.type = "text";
+    input.name = "account";
+    input.autocomplete = "off";
+    input.spellcheck = false;
+    input.placeholder = "@name@mastodon.example";
+    input.value = storedId();
+    label.appendChild(input);
+    var address = node("code", "api-address", object);
+    var error = node("p", "api-panel-error");
+    error.setAttribute("role", "alert");
+    var row = node("div", "api-panel-actions");
+    var signIn = node("a", "api-link", tr("post.remote.sign_in"));
+    signIn.href = "/login";
+    var copy = node("button", "api-panel-btn", tr("post.remote.copy"));
+    copy.type = "button";
+    var open = node("button", "api-panel-btn pri", tr("post.remote.open"));
+    open.type = "submit";
+    var close = node("button", "api-panel-btn", tr("post.dialog.close"));
+    close.type = "button";
+    [signIn, close, copy, open].forEach(function (el) { row.appendChild(el); });
+    [title, lead, label, address, error, row].forEach(function (el) { form.appendChild(el); });
+    panel.appendChild(form);
+    var update = function () { open.disabled = !input.value.trim(); };
+    update();
+    input.addEventListener("input", update);
+    close.addEventListener("click", function () { closePanel(true); });
+    copy.addEventListener("click", function () {
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(object).then(function () { copy.textContent = tr("post.remote.copied"); }, function () {});
+      }
+    });
+    form.addEventListener("submit", function (event) {
+      event.preventDefault();
+      var typed = input.value.trim();
+      error.textContent = "";
+      // A full Fediverse ID gives the intents of its home server. A domain only gives the fixed path.
+      var full = typed.replace(/^acct:/i, "").replace(/^@/, "").indexOf("@") > 0;
+      var host = typed.replace(/^https?:\/\//i, "").replace(/[/?#].*$/, "").replace(/^.*@/, "");
+      var lookup = full ? request("GET", INTENTS_PATH + "?account=" + encodeURIComponent(typed)) : Promise.resolve({ ok: false, status: 0, data: {} });
+      open.disabled = true;
+      lookup.then(function (result) {
+        open.disabled = false;
+        if (full && !result.ok && result.data.error && result.data.error !== "account_not_found") {
+          error.textContent = tr(result.data.error === "blocked_domain" ? "post.msg.blocked_domain" : "post.remote.invalid");
+          return;
         }
+        var targetUrl = remoteAddress(result.ok ? result.data : null, host, action, object);
+        if (targetUrl === null) { error.textContent = tr("post.remote.invalid"); return; }
+        storeId(typed);
+        window.open(targetUrl, "_blank", "noopener,noreferrer");
+        closePanel(true);
       });
-      form.addEventListener("submit", function (event) {
-        event.preventDefault();
-        var typed = input.value.trim();
-        var target = dlg.dataset.object;
-        var kind = dlg.dataset.action;
-        error.textContent = "";
-        // A full Fediverse ID gives the intents of its home server. A domain only gives the fixed path.
-        var full = typed.replace(/^acct:/i, "").replace(/^@/, "").indexOf("@") > 0;
-        var host = typed.replace(/^https?:\/\//i, "").replace(/[/?#].*$/, "").replace(/^.*@/, "");
-        var lookup = full ? request("GET", INTENTS_PATH + "?account=" + encodeURIComponent(typed)) : Promise.resolve({ ok: false, status: 0, data: {} });
-        open.disabled = true;
-        lookup.then(function (result) {
-          open.disabled = false;
-          if (full && !result.ok && result.data.error && result.data.error !== "account_not_found") {
-            error.textContent = tr(result.data.error === "blocked_domain" ? "post.msg.blocked_domain" : "post.remote.invalid");
-            return;
-          }
-          var address = remoteAddress(result.ok ? result.data : null, host, kind, target);
-          if (address === null) { error.textContent = tr("post.remote.invalid"); return; }
-          storeId(typed);
-          window.open(address, "_blank", "noopener,noreferrer");
-          dlg.close();
-        });
-      });
-      S.remoteDialog = { dlg: dlg, address: address, copy: copy, input: input, error: error, update: update };
-    }
-    var R = S.remoteDialog;
-    R.dlg.dataset.object = object;
-    R.dlg.dataset.action = action;
-    R.address.textContent = object;
-    R.copy.textContent = tr("post.remote.copy");
-    R.error.textContent = "";
-    if (!R.input.value) R.input.value = storedId();
-    R.update();
-    R.dlg.showModal();
+    });
+    bar.insertAdjacentElement("afterend", panel);
+    if (trigger) trigger.setAttribute("aria-expanded", "true");
+    S.openPanel = { kind: "remote", node: panel, bar: bar, trigger: trigger, object: object, action: action };
+    input.focus();
   }
 
-  // The dialog of a reply or a quote, for a page that has no compose dialog of its own. The note is public. A quote waits for the answer of the author (FEP-044f).
-  // The mention field (mention_field.js) is above the text: the content is the mention line, two line breaks, and the text. A reply starts with the author of the post as a chip (authorHandle).
-  function openCompose(mode, object, author, authorHandle) {
+  // Inline compose panel for reply or quote, mounted directly beneath the post's action bar.
+  function openCompose(bar, trigger, mode, object, author, authorHandle) {
+    if (S.openPanel && S.openPanel.kind === "compose" && S.openPanel.bar === bar && S.openPanel.object === object && S.openPanel.action === mode) {
+      closePanel(true);
+      return;
+    }
+    closePanel(false);
     var MF = window.ClaireMentionField || null;
-    if (!S.composeDialog) {
-      var dlg = dialog("api-compose", "api-compose-title");
-      var form = node("form", "api-dialog-body");
-      var title = node("h2", "api-dialog-title");
-      title.id = "api-compose-title";
-      var context = node("p", "api-dialog-lead");
-      var label = node("label", "api-field");
-      label.appendChild(node("span", "", tr("post.compose.content_label")));
-      var text = node("textarea");
-      text.name = "content";
-      text.rows = 5;
-      text.required = true;
-      label.appendChild(text);
-      var mentionHost = node("div", "api-field");
-      var mentions = MF ? MF.create({ host: mentionHost, t: tr }) : null;
-      var error = node("p", "api-dialog-error");
-      error.setAttribute("role", "alert");
-      var row = node("div", "api-dialog-actions");
-      var cancel = node("button", "api-dialog-btn", tr("post.dialog.cancel"));
-      cancel.type = "button";
-      var send = node("button", "api-dialog-btn pri");
-      send.type = "submit";
-      [cancel, send].forEach(function (el) { row.appendChild(el); });
-      [title, context, mentionHost, label, error, row].forEach(function (el) { form.appendChild(el); });
-      dlg.appendChild(form);
-      cancel.addEventListener("click", function () { dlg.close(); });
-      form.addEventListener("submit", function (event) {
-        event.preventDefault();
-        var target = dlg.dataset.object;
-        var kind = dlg.dataset.mode;
-        if (!text.value.trim()) { error.textContent = tr("post.compose.empty"); return; }
-        if (mentions && !mentions.commit()) return;
-        send.disabled = true;
-        error.textContent = "";
-        ensureItem(target)
-          .then(function (state) {
-            var body = { content: mentions ? MF.composeContent(mentions.handles(), text.value) : text.value };
-            body[kind === "reply" ? "in_reply_to" : "quote_of"] = String(state.item_id);
-            return request("POST", NOTES_PATH, body);
-          })
-          .then(function (result) {
-            if (!result.ok) return Promise.reject(result);
-            text.value = "";
-            // The next dialog for this post starts again with the reply chip.
-            delete dlg.dataset.object;
-            dlg.close();
-            say(target, kind === "reply" ? "post.msg.reply_sent" : "post.msg.quote_sent");
-            document.dispatchEvent(new CustomEvent("claire:post-interaction", { detail: { object: target, action: kind, state: stateOf(target), note: result.data.note || null } }));
-          })
-          .catch(function (result) { error.textContent = tr(errorKey(result || {})); })
-          .then(function () { send.disabled = false; });
-      });
-      S.composeDialog = { dlg: dlg, title: title, context: context, text: text, error: error, send: send, mentions: mentions };
-    }
-    var C = S.composeDialog;
-    if (C.dlg.dataset.object !== object || C.dlg.dataset.mode !== mode) {
-      C.text.value = "";
-      if (C.mentions) C.mentions.set(mode === "reply" && authorHandle ? [authorHandle] : []);
-    }
-    C.dlg.dataset.object = object;
-    C.dlg.dataset.mode = mode;
-    C.title.textContent = tr(mode === "reply" ? "post.reply.title" : "post.quote.title");
-    C.send.textContent = tr(mode === "reply" ? "post.reply.send" : "post.quote.send");
-    C.context.textContent = author ? tr(mode === "reply" ? "post.reply.to" : "post.quote.of", { name: author }) : object;
-    C.error.textContent = "";
-    C.dlg.showModal();
-    C.text.focus();
+    var panel = node("section", "api-panel api-compose");
+    panel.setAttribute("role", "region");
+    var titleId = "api-compose-title-" + String(Math.random()).slice(2, 8);
+    panel.setAttribute("aria-labelledby", titleId);
+    var form = node("form", "api-panel-body");
+    var title = node("h3", "api-panel-title", tr(mode === "reply" ? "post.reply.title" : "post.quote.title"));
+    title.id = titleId;
+    var context = node("p", "api-panel-lead", author ? tr(mode === "reply" ? "post.reply.to" : "post.quote.of", { name: author }) : object);
+    var label = node("label", "api-field");
+    label.appendChild(node("span", "", tr("post.compose.content_label")));
+    var text = node("textarea");
+    text.name = "content";
+    text.rows = 4;
+    text.required = true;
+    label.appendChild(text);
+    var mentionHost = node("div", "api-field");
+    var mentions = MF ? MF.create({ host: mentionHost, t: tr }) : null;
+    if (mentions) mentions.set(mode === "reply" && authorHandle ? [authorHandle] : []);
+    var error = node("p", "api-panel-error");
+    error.setAttribute("role", "alert");
+    var row = node("div", "api-panel-actions");
+    var cancel = node("button", "api-panel-btn", tr("post.dialog.cancel"));
+    cancel.type = "button";
+    var send = node("button", "api-panel-btn pri", tr(mode === "reply" ? "post.reply.send" : "post.quote.send"));
+    send.type = "submit";
+    [cancel, send].forEach(function (el) { row.appendChild(el); });
+    [title, context, mentionHost, label, error, row].forEach(function (el) { form.appendChild(el); });
+    panel.appendChild(form);
+    cancel.addEventListener("click", function () { closePanel(true); });
+    form.addEventListener("submit", function (event) {
+      event.preventDefault();
+      if (!text.value.trim()) { error.textContent = tr("post.compose.empty"); return; }
+      if (mentions && !mentions.commit()) return;
+      send.disabled = true;
+      error.textContent = "";
+      ensureItem(object)
+        .then(function (state) {
+          var body = { content: mentions ? MF.composeContent(mentions.handles(), text.value) : text.value };
+          body[mode === "reply" ? "in_reply_to" : "quote_of"] = String(state.item_id);
+          return request("POST", NOTES_PATH, body);
+        })
+        .then(function (result) {
+          if (!result.ok) return Promise.reject(result);
+          closePanel(true);
+          say(object, mode === "reply" ? "post.msg.reply_sent" : "post.msg.quote_sent");
+          document.dispatchEvent(new CustomEvent("claire:post-interaction", { detail: { object: object, action: mode, state: stateOf(object), note: result.data.note || null } }));
+        })
+        .catch(function (result) { error.textContent = tr(errorKey(result || {})); })
+        .then(function () { send.disabled = false; });
+    });
+    bar.insertAdjacentElement("afterend", panel);
+    if (trigger) trigger.setAttribute("aria-expanded", "true");
+    S.openPanel = { kind: "compose", node: panel, bar: bar, trigger: trigger, object: object, action: mode };
+    text.focus();
   }
 
-  function act(bar, action) {
+  function act(bar, trigger, action) {
     var object = bar.getAttribute("data-api-object");
     say(object, "");
     return ready().then(function (viewer) {
       if (viewer === "visitor") {
-        if (action !== "bookmark") openRemote(object, action);
+        if (action !== "bookmark") openRemote(bar, trigger, object, action);
         return;
       }
       // The reply, the like, the boost, and the quote are activities of an actor. The bookmark needs no actor.
@@ -442,7 +448,7 @@
         return ensureItem(object).then(function (state) {
           var target = { mode: action, object_iri: object, item_id: state.item_id, author: bar.getAttribute("data-api-author") || "", author_handle: bar.getAttribute("data-api-author-handle") || "" };
           if (typeof S.compose === "function" && S.compose(target)) return;
-          openCompose(action, object, target.author, target.author_handle);
+          openCompose(bar, trigger, action, object, target.author, target.author_handle);
         });
       }
       return toggle(object, action);
@@ -458,14 +464,22 @@
     var bar = btn.closest(".api-bar");
     if (btn.disabled || bar.dataset.apiBusy === "1") return true;
     bar.dataset.apiBusy = "1";
-    act(bar, btn.getAttribute("data-api-action")).then(function () { delete bar.dataset.apiBusy; });
+    act(bar, btn, btn.getAttribute("data-api-action")).then(function () { delete bar.dataset.apiBusy; });
     return true;
   }
 
-  // compose(target) of the page opens its own compose dialog and gives true. target: mode (reply or quote), object_iri, item_id, author, author_handle.
+  document.addEventListener("keydown", function (event) {
+    if (event.key === "Escape" && hasOpenPanel()) {
+      event.preventDefault();
+      event.stopPropagation();
+      closePanel(true);
+    }
+  }, true);
+
+  // compose(target) of the page opens its own inline compose panel and gives true. target: mode (reply or quote), object_iri, item_id, author, author_handle.
   function configure(options) {
     S.compose = options && typeof options.compose === "function" ? options.compose : null;
   }
 
-  window.ClaireApInteractions = { barHtml: barHtml, load: load, seed: seed, refresh: refresh, handleClick: handleClick, configure: configure };
+  window.ClaireApInteractions = { barHtml: barHtml, load: load, seed: seed, refresh: refresh, handleClick: handleClick, configure: configure, closePanel: closePanel, hasOpenPanel: hasOpenPanel };
 })();

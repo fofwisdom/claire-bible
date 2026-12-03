@@ -752,7 +752,7 @@ def test_the_page_lists_the_renditions_of_other_servers_and_the_frame_route_give
     bob = _make_caller(test_client, s.public_url.rstrip("/"), bob_session)
     bob_op = bob("GET", sc["remote_renditions"][0]["opinions_url"]).json()
     # author_handle: the first mention chip of a reply to the object (owner decision 2026-12-02).
-    assert bob_op["actions"] == {"item_url": "/api/federation/opinions/item", "notes_url": "/api/federation/notes", "post": True, "liked": False, "states": {}, "remote_object": True, "author_handle": "@bob@b.example"}
+    assert bob_op["actions"] == {"item_url": "/api/federation/opinions/item", "notes_url": "/api/federation/notes", "post": True, "liked": False, "boosted": False, "starred": False, "states": {}, "remote_object": True, "author_handle": "@bob@b.example"}
     item_res = bob("POST", bob_op["actions"]["item_url"], json={"object": iri, "opinion": iri})
     assert item_res.status_code == 200
     assert bob("POST", f"/api/federation/timeline/{item_res.json()['item_id']}/favourite").json()["favourited"] is True
@@ -873,28 +873,33 @@ def test_the_opinions_route_gives_the_tree_the_counts_and_the_refresh_state(tmp_
     assert admin("POST", "/api/federation/opinions/hide", json={**hide, "hidden": False}).json() == {"hidden": False}
     assert [o["iri"] for o in anon("GET", f"/silvercord/{token}/opinions").json()["opinions"]] == [reply["object_iri"]]
 
-    # Phase E7d (Sections 5.6 rule 4 and 5.11 D4 and D9): the actions of a signed-in actor. The author has no like of an own post; a visitor has no actions. Since RD30 the like of the post is the favourite of the item of the object (a Like that the sidecar delivers, as to another server).
+    # Phase E7d + unified ActivityPub actions: both signed-in authors and other actors can reply, like, boost, quote, and bookmark; a visitor has no actions.
     assert anon("GET", f"/silvercord/{token}/opinions").json()["actions"] is None
-    assert alice("GET", f"/silvercord/{token}/opinions").json()["actions"]["post"] is False
+    alice_actions = alice("GET", f"/silvercord/{token}/opinions").json()["actions"]
+    assert alice_actions["post"] is True and alice_actions["author_handle"] is None
     actions = bob("GET", f"/silvercord/{token}/opinions").json()["actions"]
     # author_handle is null here: the authority of this test server has a port, so "@alice@127.0.0.1:8765" is not a handle (notes.normalize_handle).
-    assert actions == {"item_url": "/api/federation/opinions/item", "notes_url": "/api/federation/notes", "post": True, "liked": False, "states": {}, "author_handle": None}
+    assert actions == {"item_url": "/api/federation/opinions/item", "notes_url": "/api/federation/notes", "post": True, "liked": False, "boosted": False, "starred": False, "states": {}, "author_handle": None}
     post_item = bob("POST", actions["item_url"], json={"object": object_iri, "opinion": object_iri}).json()
     assert bob("POST", f"/api/federation/timeline/{post_item['item_id']}/favourite").json()["favourited"] is True
-    assert bob("GET", f"/silvercord/{token}/opinions").json()["actions"]["liked"] is True
+    assert bob("POST", f"/api/federation/timeline/{post_item['item_id']}/boost").json()["boosted"] is True
+    assert bob("PATCH", f"/api/federation/timeline/{post_item['item_id']}", json={"starred": True}).json()["item"]["starred"] is True
+    bob_obj_actions = bob("GET", f"/silvercord/{token}/opinions").json()["actions"]
+    assert (bob_obj_actions["liked"], bob_obj_actions["boosted"], bob_obj_actions["starred"]) == (True, True, True)
     # The favourite makes a like task for the sidecar, with the object and its author.
     client = client_db.connect_client_existing(client_db.client_db_path(env["db_file"]))
     try:
         assert [tuple(r) for r in client.execute("SELECT kind, target_iri FROM federation_client_outbox WHERE account_id=? AND kind='like'", (env["bob_id"],))] == [("like", object_iri)]
     finally:
         client.close()
-    # An opinion becomes an item of the timeline of bob (not in the home stream); the favourite of the federation client works on it.
+    # An opinion becomes an item of the timeline of bob (not in the home stream); favourite, boost, and bookmark work on it.
     item = bob("POST", actions["item_url"], json={"object": object_iri, "opinion": reply["object_iri"]})
     assert item.status_code == 200 and item.json()["favourited"] is False
     assert bob("POST", actions["item_url"], json={"object": object_iri, "opinion": "https://remote.example/none"}).status_code == 404
     assert bob("POST", f"/api/federation/timeline/{item.json()['item_id']}/favourite").json()["favourited"] is True
-    assert bob("POST", actions["item_url"], json={"object": object_iri, "opinion": reply["object_iri"]}).json() == {"item_id": item.json()["item_id"], "favourited": True, "boosted": False}
-    assert bob("GET", f"/silvercord/{token}/opinions").json()["actions"]["states"] == {reply["object_iri"]: {"favourited": True, "boosted": False}}
+    assert bob("PATCH", f"/api/federation/timeline/{item.json()['item_id']}", json={"starred": True}).json()["item"]["starred"] is True
+    assert bob("POST", actions["item_url"], json={"object": object_iri, "opinion": reply["object_iri"]}).json() == {"item_id": item.json()["item_id"], "favourited": True, "boosted": False, "starred": True}
+    assert bob("GET", f"/silvercord/{token}/opinions").json()["actions"]["states"] == {reply["object_iri"]: {"favourited": True, "boosted": False, "starred": True}}
     # A reply to the opinion (an item) and a reply to the object of the page (in_reply_to_object); the tab shows both as replies of this server. The text has no handle, so the reply mentions nobody (owner decision 2026-12-02); its task still gives the author of the object as a recipient, so that the delivery reaches her.
     assert bob("POST", actions["notes_url"], json={"content": "Bob answers Carol", "in_reply_to": item.json()["item_id"]}).status_code == 201
     on_paper = bob("POST", actions["notes_url"], json={"content": "Bob on the paper", "in_reply_to_object": object_iri})
@@ -1076,3 +1081,92 @@ def test_tier5_silvercord_graph_excludes_hidden_only_edges_between_visible_entit
     member_data = member_resp.json()
     assert [n["id"] for n in member_data["ring2"]] == ["e2"]
     assert member_data["edges"] == [{"from": "e1", "to": "e2", "rel": "uses", "provisional": False}]
+
+
+def test_note_silvercord_permalink_shows_opinions_frames_and_actions(tmp_path: Path) -> None:
+    """Note Silvercord permalinks (/silvercord/{token}) serve the unified 의견 tab, frames, and signed-in ActivityPub actions."""
+    import time as _time
+
+    from claire.store import federation_opinions as opinions_store
+
+    s, env = _setup_network_env(tmp_path)
+    note_id = 920001
+    origin = s.public_url.rstrip("/")
+    note_iri = f"{origin}/ap/objects/{note_id}"
+    now = _time.time()
+
+    client_conn = client_db.connect_client_db(client_db.client_db_path(env["db_file"]))
+    try:
+        client_db.init_client_db(client_conn)
+        client_conn.execute(
+            "INSERT INTO federation_notes (public_id, account_id, content_text, content_html, mentions_json, tags_json, published_at, updated_at) VALUES (?, ?, 'Own note body', '<p>Own note body</p>', '[]', '[]', ?, ?)",
+            (note_id, env["alice_id"], now - 600, now - 600),
+        )
+        reply = {
+            "object_iri": "https://remote.example/users/carol/notes/901",
+            "url": "https://remote.example/@carol/901",
+            "type": "Note",
+            "author": {"iri": "https://remote.example/users/carol", "name": "Carol", "handle": "@carol@remote.example"},
+            "name": None,
+            "summary": None,
+            "sensitive": False,
+            "content_html": "<p><strong>Reply</strong> to note</p>",
+            "language": "en",
+            "attachments": [],
+            "context": None,
+            "in_reply_to": note_iri,
+            "quote": None,
+            "published_at": now - 300,
+            "updated_at": None,
+        }
+        assert opinions_store.store_objects(client_conn, note_iri, [reply], quoting=set(), delivered={reply["object_iri"]}, now=now - 290) == 1
+        client_conn.commit()
+    finally:
+        client_conn.close()
+
+    conn = dbm.connect_existing(env["db_file"])
+    try:
+        alice_session = accounts_store.create_account_session(conn, account_id=env["alice_id"], scope="owner")
+        bob_session = accounts_store.create_account_session(conn, account_id=env["bob_id"], scope="owner")
+        tok_note = permalinks.ensure_note(conn, note_id, env["alice_id"])
+        conn.commit()
+    finally:
+        conn.close()
+
+    tc = TestClient(create_app(s), base_url=s.public_url, follow_redirects=False)
+    anon = _make_caller(tc, origin)
+    alice = _make_caller(tc, origin, alice_session)
+    bob = _make_caller(tc, origin, bob_session)
+
+    page = anon("GET", f"/silvercord/{tok_note}")
+    assert page.status_code == 200
+    assert 'data-opinions-auto="1"' in page.text
+    assert f'data-opinions-url="/silvercord/{tok_note}/opinions"' in page.text
+    assert '<script id="claire-i18n-catalog" type="application/json">' in page.text
+
+    # Visitor gets opinions and frame; rendition sub-paths remain 404 for notes.
+    anon_view = anon("GET", f"/silvercord/{tok_note}/opinions").json()
+    assert (anon_view["published"], anon_view["object"], anon_view["counts"]["replies"]) == (True, note_iri, 1)
+    assert anon_view["actions"] is None and anon_view["moderation"] is None
+    assert anon("GET", anon_view["opinions"][0]["frame_url"]).status_code == 200
+    assert anon("GET", f"/silvercord/{tok_note}/renditions/concise/opinions").status_code == 404
+
+    # Author gets moderation, and signed-in actors get full object + opinion actions including boost and bookmark.
+    alice_view = alice("GET", f"/silvercord/{tok_note}/opinions").json()
+    assert alice_view["moderation"] == {"url": "/api/federation/opinions/hide"}
+    assert alice_view["actions"]["post"] is True
+
+    bob_view = bob("GET", f"/silvercord/{tok_note}/opinions").json()
+    note_item = bob("POST", bob_view["actions"]["item_url"], json={"object": note_iri, "opinion": note_iri}).json()
+    assert bob("POST", f"/api/federation/timeline/{note_item['item_id']}/boost").json()["boosted"] is True
+    assert bob("PATCH", f"/api/federation/timeline/{note_item['item_id']}", json={"starred": True}).json()["item"]["starred"] is True
+    op_item = bob("POST", bob_view["actions"]["item_url"], json={"object": note_iri, "opinion": reply["object_iri"]}).json()
+    assert bob("POST", f"/api/federation/timeline/{op_item['item_id']}/favourite").json()["favourited"] is True
+    assert bob("POST", bob_view["actions"]["notes_url"], json={"content": "Bob reply on note", "in_reply_to": note_item["item_id"]}).status_code == 201
+    bob_after = bob("GET", f"/silvercord/{tok_note}/opinions").json()
+    assert (bob_after["actions"]["boosted"], bob_after["actions"]["starred"], bob_after["counts"]["replies"]) == (True, True, 2)
+
+    # Deleting the note returns 410 on opinions and frames.
+    assert alice("DELETE", f"/api/federation/notes/{note_id}").status_code == 200
+    assert anon("GET", f"/silvercord/{tok_note}/opinions").status_code == 410
+    assert anon("GET", anon_view["opinions"][0]["frame_url"]).status_code == 410

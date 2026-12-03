@@ -310,9 +310,9 @@ def test_e2e_user_home_proposal_b_mobile_tabs_note_compose_and_private_visitor(t
                 assert owner_page.locator("#home-map-col-hubs").is_visible()
                 assert owner_page.locator("#home-map-col-bridges").is_visible()
 
-                # 3. Compose a public Note from User Home modal (#uh-new-note-btn -> #modal-home-note).
+                # 3. Compose a public Note from User Home inline panel (#uh-new-note-btn -> #uh-inline-note-panel).
                 owner_page.locator("#uh-new-note-btn").click()
-                owner_page.locator("#modal-home-note").wait_for(state="visible", timeout=5000)
+                owner_page.locator("#uh-inline-note-panel").wait_for(state="visible", timeout=5000)
                 owner_page.locator("#uh-note-content").fill("Fresh E2E User Home Note!")
                 with owner_page.expect_response(lambda r: r.url.endswith("/api/federation/notes") and r.request.method == "POST") as note_post:
                     owner_page.locator("#uh-note-submit").click()

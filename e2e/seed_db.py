@@ -8,6 +8,7 @@ from pathlib import Path
 import claire_bible.bootstrap
 from claire.ontology.base import Document, Entity, Relation
 from claire.store import accounts as accounts_store
+from claire.store import client_db
 from claire.store import db as dbm
 
 claire_bible.bootstrap.configure()
@@ -153,6 +154,19 @@ def seed(db_path: Path) -> None:
             "INSERT OR REPLACE INTO permalinks(token, kind, kb_id, target, link_access, created_at) VALUES (?, 'document', 0, ?, 1, ?)",
             ("34567892abcdefgh", "doc-3", 1699999000),
         )
+        conn.execute(
+            "INSERT OR REPLACE INTO permalinks(token, kind, kb_id, account_id, target, link_access, created_at) VALUES (?, 'note', NULL, ?, ?, 1, ?)",
+            ("56789234abcdefgh", accounts_store.ADMIN_ACCOUNT_ID, "95001", 1700000000),
+        )
+        client = client_db.connect_client_db(client_db.client_db_path(db_path))
+        try:
+            client.execute(
+                "INSERT OR REPLACE INTO federation_notes (public_id, account_id, content_text, content_html, mentions_json, tags_json, published_at, updated_at) VALUES (?, ?, 'E2E sample note for Silvercord opinions.', '<p>E2E sample note for Silvercord opinions.</p>', '[]', '[]', ?, ?)",
+                (95001, accounts_store.ADMIN_ACCOUNT_ID, 1700000000.0, 1700000000.0),
+            )
+            client.commit()
+        finally:
+            client.close()
         conn.execute(
             "INSERT OR REPLACE INTO auth_sessions(nonce, session_token, approved, created_at, expires_at, scope) VALUES (?,?,1,?,?,?)",
             ("e2e-nonce", "e2e-owner-token-0123456789abcdef", 1700000000, 2500000000.0, "owner"),

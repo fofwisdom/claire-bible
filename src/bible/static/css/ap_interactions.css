@@ -1,4 +1,4 @@
-/* Controls of a post of an ActivityPub timeline (static/js/ap_interactions.js): the bar with favourite, boost, quote, and bookmark, and its two dialogs. The file uses the theme variables of the page only, so that each page that shows a timeline can load it. */
+/* Controls of a post of an ActivityPub timeline (static/js/ap_interactions.js): the bar with favourite, boost, quote, and bookmark, and inline reply/remote panels. The file uses the theme variables of the page only, so that each page that shows a timeline can load it. */
 .api-bar {
   display: inline-flex;
   align-items: center;
@@ -60,31 +60,26 @@
   color: var(--muted);
 }
 
-dialog.api-dialog {
-  inline-size: min(30rem, 94vw);
-  padding: 0;
+.api-panel {
+  margin-top: 0.5rem;
   border: 1px solid var(--border);
-  border-radius: 10px;
+  border-radius: 8px;
   background: var(--card-bg, Canvas);
   color: var(--fg, CanvasText);
 }
 
-dialog.api-dialog::backdrop {
-  background: rgb(0 0 0 / 0.45);
-}
-
-.api-dialog-body {
+.api-panel-body {
   display: grid;
   gap: 0.625rem;
-  padding: 1rem;
+  padding: 0.875rem;
 }
 
-.api-dialog-title {
+.api-panel-title {
   margin: 0;
-  font-size: 1rem;
+  font-size: 0.9375rem;
 }
 
-.api-dialog-lead {
+.api-panel-lead {
   margin: 0;
   font-size: 0.8125rem;
   color: var(--muted);
@@ -113,17 +108,17 @@ dialog.api-dialog::backdrop {
   overflow-wrap: anywhere;
 }
 
-.api-dialog-error:empty {
+.api-panel-error:empty {
   display: none;
 }
 
-.api-dialog-error {
+.api-panel-error {
   margin: 0;
   font-size: 0.8125rem;
   color: var(--danger, #c62828);
 }
 
-.api-dialog-actions {
+.api-panel-actions {
   display: flex;
   align-items: center;
   justify-content: flex-end;
@@ -136,7 +131,7 @@ dialog.api-dialog::backdrop {
   font-size: 0.8125rem;
 }
 
-.api-dialog-btn {
+.api-panel-btn {
   min-block-size: 1.9375rem;
   padding: 0.25rem 0.625rem;
   border: 1px solid var(--border);
@@ -149,13 +144,13 @@ dialog.api-dialog::backdrop {
   cursor: pointer;
 }
 
-.api-dialog-btn.pri {
+.api-panel-btn.pri {
   background: var(--btn-bg, var(--fg));
   color: var(--btn-fg, var(--card-bg));
   border-color: transparent;
 }
 
-.api-dialog-btn:disabled {
+.api-panel-btn:disabled {
   opacity: 0.5;
   cursor: default;
 }

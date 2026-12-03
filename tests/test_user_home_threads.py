@@ -676,7 +676,7 @@ def test_user_home_thread_dfs_ancestors_moderation_refresh_actions_and_frame(tmp
             "post": True,
             "author_handle": None,
             "liked": False,
-            "states": {r1["object_iri"]: {"favourited": True, "boosted": False}},
+            "states": {r1["object_iri"]: {"favourited": True, "boosted": False, "starred": False}},
         }
 
         # Owner (Alice) & Admin: moderation present, hidden reply included with r_hidden_child nested beneath it, counts still exclude hidden.

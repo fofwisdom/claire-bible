@@ -754,3 +754,93 @@ def test_note_purge_daily_refresh_hide_and_delete(internal):  # noqa: F811
         assert opinions_store.get_fetch(client, active_iri) is None
     finally:
         client.close()
+
+
+def test_delivered_reply_and_quote_immediately_store_update_and_clear_on_unpublish(internal):
+    """Delivered public replies/quotes to own posts or thread replies write ``federation_opinions`` at once, ``Update`` updates them, and non-public ``Update`` removes them (RD11)."""
+    note_id = 7701
+    note_iri = f"{ORIGIN}/ap/objects/{note_id}"
+    direct_reply = "https://remote.example/users/stranger/notes/901"
+    nested_reply = "https://remote.example/users/stranger2/notes/902"
+    direct_quote = "https://remote.example/users/stranger2/notes/903"
+
+    client = _client(internal)
+    try:
+        client.execute("INSERT INTO federation_notes (public_id, account_id, content_text, content_html, published_at, updated_at) VALUES (?, ?, 'My note', '<p>My note</p>', ?, ?)", (note_id, internal.alice, NOW - 10, NOW - 10))
+        client.commit()
+    finally:
+        client.close()
+
+    def _tl(type_: str, actor_iri: str, obj_iri: str, *, public: bool | None = True, in_reply_to: str | None = None, quote: str | None = None, content: str = "<p>Hi</p>", published_at: float = NOW, updated_at: float | None = None):
+        return {
+            "method": "POST",
+            "path": "/internal/federation/v1/timeline-events",
+            "body": {
+                "event_id": f"{actor_iri}#act/{type_}/{obj_iri.rsplit('/', 1)[-1]}",
+                "type": type_,
+                "recipient_public_id": None,
+                "actor": {"iri": actor_iri, "inbox": f"{actor_iri}/inbox", "shared_inbox": None},
+                "announced_by": None,
+                "object_iri": obj_iri,
+                "public": public,
+                "object": None if public is not True else {
+                    "object_iri": obj_iri,
+                    "url": obj_iri,
+                    "type": "Note",
+                    "author": {"iri": actor_iri, "name": "Stranger", "handle": "@s@remote.example"},
+                    "name": None,
+                    "summary": None,
+                    "sensitive": False,
+                    "content_html": content,
+                    "language": "en",
+                    "attachments": [],
+                    "context": None,
+                    "in_reply_to": in_reply_to,
+                    "quote": quote,
+                    "published_at": published_at,
+                    "updated_at": updated_at,
+                },
+                "parents": [],
+                "actor_type": "Person",
+                "mentioned": [],
+                "in_reply_to": in_reply_to,
+                "verified_by": "http-signature",
+            },
+        }
+
+    # Direct reply from non-followed stranger enters federation_opinions immediately as source='delivered'.
+    assert internal.call(_tl("Create", "https://remote.example/users/stranger", direct_reply, in_reply_to=note_iri, content="<p>First</p>", published_at=NOW + 1)).json()["decision"] == "accepted"
+    # Nested reply from unfollowed actor (no @mention, does not follow) to direct_reply also enters federation_opinions immediately.
+    nested_res = internal.call(_tl("Create", "https://remote.example/users/stranger2", nested_reply, in_reply_to=direct_reply, content="<p>Nested</p>", published_at=NOW + 2)).json()
+    assert nested_res == {"decision": "accepted", "reason": None, "items": 1, "notices": []}
+    # Quote from unfollowed actor also enters federation_opinions immediately.
+    assert internal.call(_tl("Create", "https://remote.example/users/stranger2", direct_quote, quote=OBJECT, content="<p>Quoting</p>", published_at=NOW + 3)).json()["decision"] == "accepted"
+
+    client = _client(internal)
+    try:
+        note_ops = opinions_store.opinions_of(client, note_iri)
+        assert [(o.opinion_iri, o.parent_iri, o.kind, o.source) for o in note_ops] == [
+            (direct_reply, note_iri, "reply", "delivered"),
+            (nested_reply, direct_reply, "reply", "delivered"),
+        ]
+        doc_ops = opinions_store.opinions_of(client, OBJECT)
+        assert any(o.opinion_iri == direct_quote and o.kind == "quote" and o.source == "delivered" for o in doc_ops)
+    finally:
+        client.close()
+
+    # Public Update updates stored opinion content; non-public Update removes it (RD11).
+    assert internal.call(_tl("Update", "https://remote.example/users/stranger2", nested_reply, in_reply_to=direct_reply, content="<p>Nested edited</p>", updated_at=NOW + 5)).json()["decision"] == "accepted"
+    client = _client(internal)
+    try:
+        edited = next(o for o in opinions_store.opinions_of(client, note_iri) if o.opinion_iri == nested_reply)
+        assert edited.content_html == "<p>Nested edited</p>"
+    finally:
+        client.close()
+
+    unpub = internal.call(_tl("Update", "https://remote.example/users/stranger2", nested_reply, public=False)).json()
+    assert (unpub["decision"], unpub["reason"], unpub["items"]) == ("ignored", "not_public", 1)
+    client = _client(internal)
+    try:
+        assert [o.opinion_iri for o in opinions_store.opinions_of(client, note_iri)] == [direct_reply]
+    finally:
+        client.close()

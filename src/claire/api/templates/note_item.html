@@ -1,6 +1,7 @@
 <!doctype html>
 <html lang="$lang"><head><meta charset="utf-8"/>
 <meta name="viewport" content="width=device-width, initial-scale=1"/>
+<meta name="color-scheme" content="light dark"/>
 <meta name="robots" content="index, follow"/>
 <title>$title</title>
 <meta name="description" content="$description"/>
@@ -11,12 +12,14 @@
 <meta property="og:url" content="$url"/>
 <link rel="canonical" href="$url"/>
 <link rel="alternate" type="application/activity+json" href="$object_url"/>
+<link rel="stylesheet" href="/static/css/theme.css"/>
+<link rel="stylesheet" href="/static/css/silvercord.css"/>
+<link rel="stylesheet" href="/static/css/mention_field.css"/>
 <style>
-:root{color-scheme:light dark;--bg:#ffffff;--fg:#1f2328;--muted:#57606a;--line:#d0d7de;--card:#f6f8fa;--accent:#0969da}
-@media (prefers-color-scheme: dark){:root{--bg:#0d1117;--fg:#e6edf3;--muted:#8b949e;--line:#30363d;--card:#161b22;--accent:#58a6ff}}
-body{margin:0;background:var(--bg);color:var(--fg);font:16px/1.65 system-ui,-apple-system,"Noto Sans KR",sans-serif}
-.ni-wrap{max-width:680px;margin:0 auto;padding:32px 20px 64px}
-.ni-post{border:1px solid var(--line);border-radius:12px;padding:20px 22px;background:var(--card)}
+html,body.note-item-page{height:auto;min-height:100vh;min-height:100dvh;overflow-x:clip;overflow-y:visible;display:block}
+body.note-item-page{margin:0;background:var(--bg);color:var(--fg);font:16px/1.65 system-ui,-apple-system,"Noto Sans KR",sans-serif}
+.ni-wrap{max-width:720px;margin:0 auto;padding:32px 20px 64px;display:flex;flex-direction:column;gap:24px}
+.ni-post{border:1px solid var(--border);border-radius:12px;padding:20px 22px;background:var(--card-bg)}
 .ni-author{display:flex;flex-wrap:wrap;align-items:baseline;gap:8px;margin-bottom:12px}
 .ni-author strong{font-size:1.05rem}
 .ni-author a,.ni-meta a,.ni-reply a{color:var(--accent);text-decoration:none}
@@ -25,10 +28,12 @@ body{margin:0;background:var(--bg);color:var(--fg);font:16px/1.65 system-ui,-app
 .ni-body p{margin:.4em 0}
 .ni-reply{color:var(--muted);font-size:.85rem;margin-bottom:10px;overflow-wrap:anywhere}
 .ni-meta{margin-top:14px;color:var(--muted);font-size:.85rem;display:flex;flex-wrap:wrap;gap:10px}
-.ni-chip{border:1px solid var(--line);border-radius:999px;padding:0 9px;font-size:.78rem}
+.ni-chip{border:1px solid var(--border);border-radius:999px;padding:0 9px;font-size:.78rem}
 details.ni-cw summary{cursor:pointer;color:var(--muted)}
 .cb-mention-row{display:flex;flex-wrap:wrap;gap:6px;margin:0 0 10px}
-.cb-mention{border:1px solid var(--line);border-radius:999px;padding:1px 10px;font-size:.85rem;color:var(--accent);text-decoration:none;background:var(--bg)}
+.cb-mention{border:1px solid var(--line,var(--border));border-radius:999px;padding:1px 10px;font-size:.85rem;color:var(--accent);text-decoration:none;background:var(--bg)}
+.ni-opinions{display:flex;flex-direction:column;gap:12px}
+.ni-opinions-title{margin:0;font-size:1.05rem;font-weight:700}
 </style>
 </head>
 <body class="note-item-page">
@@ -39,5 +44,16 @@ $reply
 $body
 <div class="ni-meta"><time datetime="$published_iso">$published_iso</time>$edited</div>
 </article>
+<section class="ni-opinions" aria-labelledby="ni-opinions-title">
+<h2 id="ni-opinions-title" class="ni-opinions-title">$opinions_title</h2>
+<div id="ni-opinions-root" data-opinions-auto="1" data-opinions-url="$opinions_url"></div>
+<div id="ni-live" class="sr-only" aria-live="polite"></div>
+</section>
 </main>
+<script id="claire-i18n-catalog" type="application/json">$i18n_catalog_json</script>
+<script src="/static/js/i18n.js"></script>
+<script src="/static/js/time.js"></script>
+<script src="/static/js/icons.js"></script>
+<script src="/static/js/mention_field.js"></script>
+<script src="/static/js/silvercord_opinions.js"></script>
 </body></html>

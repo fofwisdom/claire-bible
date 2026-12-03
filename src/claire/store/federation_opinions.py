@@ -41,6 +41,7 @@ __all__ = [
     "opinions_of",
     "request_fetch",
     "store_objects",
+    "update_opinion",
 ]
 
 # The conditions of a fetch (Section 5.11 B2): the last fetch is older than 15 minutes, and the object is older than 5 minutes.
@@ -306,6 +307,19 @@ def hide(conn: sqlite3.Connection, object_iri: str, opinion_iri: str, *, hidden_
     """Hide an opinion from the page and from the ``replies`` collection, or show it again (Section 5.11 D5). True when a row changed."""
     when = (time.time() if now is None else now) if hidden else None
     return conn.execute("UPDATE federation_opinions SET hidden_at=?, hidden_by=? WHERE object_iri=? AND opinion_iri=? AND kind!='ancestor'", (when, hidden_by if hidden else None, object_iri, opinion_iri)).rowcount > 0
+
+
+def update_opinion(conn: sqlite3.Connection, *, item: dict[str, Any], now: float) -> int:
+    """Update stored opinion rows when the remote author sends an ``Update``. The caller commits."""
+    opinion_iri = str(item.get("object_iri") or "")
+    author = item.get("author") or {}
+    author_iri = str(author.get("iri") or "")
+    if not opinion_iri or not author_iri:
+        return 0
+    return conn.execute(
+        "UPDATE federation_opinions SET author_name=?, author_handle=?, url=?, content_html=?, attachments_json=?, language=?, summary=?, sensitive=?, updated=?, fetched_at=? WHERE opinion_iri=? AND author_iri=? AND kind!='ancestor'",
+        (author.get("name"), author.get("handle"), item.get("url"), str(item.get("content_html") or ""), json.dumps(_attachments(item.get("attachments")), ensure_ascii=False), item.get("language"), item.get("summary"), int(bool(item.get("sensitive"))), item.get("updated_at"), now, opinion_iri, author_iri),
+    ).rowcount
 
 
 def delete_for_object(conn: sqlite3.Connection, object_iri: str) -> int:

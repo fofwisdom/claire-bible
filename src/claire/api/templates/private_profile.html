@@ -42,12 +42,48 @@
               </div>
             </div>
             <div class="uh-profile-actions">
-              <button type="button" class="uh-btn ap" id="uh-follow-btn" commandfor="modal-home-follow" command="show-modal">$follow_label</button>
+              <button type="button" class="uh-btn ap" id="uh-follow-btn" aria-expanded="false" aria-controls="uh-inline-follow-panel">$follow_label</button>
             </div>
           </div>
           $summary_block
         </div>
       </div>
+
+      <section id="uh-inline-follow-panel" class="uh-inline-panel" hidden aria-labelledby="uh-inline-follow-title">
+        <div class="uh-inline-panel-head">
+          <h2 id="uh-inline-follow-title">$follow_dlg_title</h2>
+          <button type="button" class="uh-btn sm" data-uh-close-panel="uh-inline-follow-panel">$close_label</button>
+        </div>
+        <div class="uh-inline-panel-body">
+          <div>
+            <div style="font-size:0.75rem;font-weight:700;margin-bottom:0.25rem">$follow_handle_label</div>
+            <div style="display:flex;gap:0.375rem;align-items:center;flex-wrap:wrap">
+              <code class="uh-handle-code" id="uh-follow-handle-val">$handle</code>
+              <button type="button" class="uh-btn sm" id="uh-follow-copy-handle">$copy_handle_label</button>
+            </div>
+          </div>
+          <div>
+            <div style="font-size:0.75rem;font-weight:700;margin-bottom:0.25rem">$follow_actor_label</div>
+            <div style="display:flex;gap:0.375rem;align-items:center;flex-wrap:wrap">
+              <code class="uh-handle-code" id="uh-follow-iri-val">$actor_url</code>
+              <button type="button" class="uh-btn sm" id="uh-follow-copy-iri">$copy_iri_label</button>
+            </div>
+          </div>
+          <div>
+            <label for="uh-remote-domain" style="display:block;font-size:0.75rem;font-weight:700;margin-bottom:0.25rem">$follow_server_label</label>
+            <input id="uh-remote-domain" type="text" value="mastodon.example" style="width:100%;padding:0.375rem 0.5rem;border:1px solid var(--border);border-radius:6px;background:var(--bg);color:var(--fg)"/>
+          </div>
+          <div>
+            <div style="font-size:0.75rem;font-weight:700;margin-bottom:0.25rem">$follow_preview_label</div>
+            <code class="uh-handle-code" id="uh-remote-follow-url"></code>
+          </div>
+          <p style="margin:0;font-size:0.75rem;color:var(--muted)">$follow_auto_accept</p>
+          <div class="uh-inline-panel-foot">
+            <button type="button" class="uh-btn" data-uh-close-panel="uh-inline-follow-panel">$close_label</button>
+            <button type="button" class="uh-btn ap" id="uh-follow-open-remote">$follow_open_label</button>
+          </div>
+        </div>
+      </section>
 
       <div id="home-mobile-tabs" class="uh-mobile-tabs-wrap">
         <div class="uh-tablist" role="tablist" focusgroup="tablist nomemory" aria-label="$tabs_aria">
@@ -85,42 +121,6 @@
         </div>
       </div>
     </main>
-
-    <dialog id="modal-home-follow" closedby="any" aria-labelledby="modal-home-follow-title" class="uh-dialog" style="width:min(34rem,94vw);padding:0;border:1px solid var(--border);border-radius:10px;background:var(--card-bg);color:var(--fg)">
-      <div style="padding:1rem;display:flex;flex-direction:column;gap:0.75rem">
-        <div style="display:flex;align-items:center;justify-content:space-between;gap:0.5rem">
-          <h2 id="modal-home-follow-title" style="margin:0;font-size:1rem">$follow_dlg_title</h2>
-          <button type="button" class="uh-btn sm" commandfor="modal-home-follow" command="close">$close_label</button>
-        </div>
-        <div>
-          <div style="font-size:0.75rem;font-weight:700;margin-bottom:0.25rem">$follow_handle_label</div>
-          <div style="display:flex;gap:0.375rem;align-items:center;flex-wrap:wrap">
-            <code class="uh-handle-code" id="uh-follow-handle-val">$handle</code>
-            <button type="button" class="uh-btn sm" id="uh-follow-copy-handle">$copy_handle_label</button>
-          </div>
-        </div>
-        <div>
-          <div style="font-size:0.75rem;font-weight:700;margin-bottom:0.25rem">$follow_actor_label</div>
-          <div style="display:flex;gap:0.375rem;align-items:center;flex-wrap:wrap">
-            <code class="uh-handle-code" id="uh-follow-iri-val">$actor_url</code>
-            <button type="button" class="uh-btn sm" id="uh-follow-copy-iri">$copy_iri_label</button>
-          </div>
-        </div>
-        <div>
-          <label for="uh-remote-domain" style="display:block;font-size:0.75rem;font-weight:700;margin-bottom:0.25rem">$follow_server_label</label>
-          <input id="uh-remote-domain" type="text" value="mastodon.example" style="width:100%;padding:0.375rem 0.5rem;border:1px solid var(--border);border-radius:6px;background:var(--bg);color:var(--fg)"/>
-        </div>
-        <div>
-          <div style="font-size:0.75rem;font-weight:700;margin-bottom:0.25rem">$follow_preview_label</div>
-          <code class="uh-handle-code" id="uh-remote-follow-url"></code>
-        </div>
-        <p style="margin:0;font-size:0.75rem;color:var(--muted)">$follow_auto_accept</p>
-        <div style="display:flex;justify-content:flex-end;gap:0.5rem">
-          <button type="button" class="uh-btn" commandfor="modal-home-follow" command="close">$close_label</button>
-          <button type="button" class="uh-btn ap" id="uh-follow-open-remote">$follow_open_label</button>
-        </div>
-      </div>
-    </dialog>
 
     <script id="uh-bootstrap" type="application/json">$bootstrap_json</script>
     <script src="/static/js/time.js"></script>

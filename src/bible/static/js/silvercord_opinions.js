@@ -60,6 +60,8 @@
     var live = opts.live;
     var reduceMotion = window.matchMedia ? window.matchMedia("(prefers-reduced-motion: reduce)") : null;
     var state = { started: false, phase: "loading", data: null, known: null, fresh: {}, polls: 0, timer: null, running: false, items: {} };
+    var composeState = null;
+    var frameState = null;
 
     function announce(text) {
       if (!live) return;
@@ -76,9 +78,12 @@
       var author = opinion.author || {};
       meta.appendChild(link(author.iri, "op-post-author", author.name || author.handle || author.iri || ""));
       if (author.handle) meta.appendChild(make("span", "op-post-handle", author.handle));
-      if (opinion.local) meta.appendChild(make("span", "chip-pill", rtr("share.sc.op_local_badge")));
+      var originKind = opinion.origin_kind || (opinion.local ? "local" : "");
+      if (originKind === "local") meta.appendChild(make("span", "chip-pill", rtr("share.sc.op_local_badge")));
+      else if (originKind === "claire") meta.appendChild(make("span", "chip-pill", rtr("share.sc.op_origin_claire")));
+      else if (originKind === "remote") meta.appendChild(make("span", "chip-pill", rtr("share.sc.op_origin_remote")));
       if (state.fresh[opinion.iri]) meta.appendChild(make("span", "op-new-mark", rtr("share.sc.op_new_mark")));
-      var timeEl = typeof opinion.published === "number" ? window.ClaireTime.element(opinion.published, "dateTime") : null;
+      var timeEl = typeof opinion.published === "number" && window.ClaireTime ? window.ClaireTime.element(opinion.published, "dateTime") : null;
       if (timeEl !== null) {
         var timeLink = link(opinion.url || opinion.iri, "op-post-time", "");
         timeLink.appendChild(timeEl);
@@ -103,15 +108,15 @@
       }
       var actions = make("div", "op-post-actions");
       // RD30: an opinion of an account of this server has the same controls as an opinion of another server.
-      if (!opinion.hidden && state.data && state.data.actions) clientButtons(opinion).forEach(function (btn) { actions.appendChild(btn); });
-      if (opinion.frame_url && /^(\/|https?:\/\/)/i.test(String(opinion.frame_url))) actions.appendChild(frameButton(opinion));
+      if (!opinion.hidden && state.data && state.data.actions) clientButtons(opinion, article).forEach(function (btn) { actions.appendChild(btn); });
+      if (opinion.frame_url && /^(\/|https?:\/\/)/i.test(String(opinion.frame_url))) actions.appendChild(frameButton(opinion, article));
       if (state.data && state.data.moderation && opinion.hideable) actions.appendChild(moderationButton(opinion));
       if (actions.childElementCount > 0) article.appendChild(actions);
       return article;
     }
 
-    function postJson(url, method, body) {
-      return fetch(url, { method: method, credentials: "same-origin", headers: { "Content-Type": "application/json", Accept: "application/json" }, body: body === null ? undefined : JSON.stringify(body) })
+    function postJson(reqUrl, method, body) {
+      return fetch(reqUrl, { method: method, credentials: "same-origin", headers: { "Content-Type": "application/json", Accept: "application/json" }, body: body === null ? undefined : JSON.stringify(body) })
         .then(function (resp) {
           return resp.json().catch(function () { return {}; }).then(function (answer) {
             if (!resp.ok) throw new Error(String((answer && answer.error) || resp.status));
@@ -120,12 +125,12 @@
         });
     }
 
-    // The opinion as an item of the timeline of the account (phase E7d): the functions of the federation client work on the item.
-    function ensureItem(opinion) {
-      var known = state.items[opinion.iri];
+    // The opinion or page object as an item of the timeline of the account (phase E7d): the functions of the federation client work on the item.
+    function ensureItem(targetObj) {
+      var known = state.items[targetObj.iri];
       if (known && known.item_id) return Promise.resolve(known);
-      return postJson(state.data.actions.item_url, "POST", { object: state.data.object, opinion: opinion.iri }).then(function (answer) {
-        state.items[opinion.iri] = answer;
+      return postJson(state.data.actions.item_url, "POST", { object: state.data.object, opinion: targetObj.iri }).then(function (answer) {
+        state.items[targetObj.iri] = answer;
         return answer;
       });
     }
@@ -134,15 +139,17 @@
       announce(rtr("share.sc.op_action_failed", { error: String((error && error.message) || error) }));
     }
 
-    // Reply, like, boost, and quote of one opinion (rule D4). Like and boost are toggle buttons with aria-pressed.
-    function clientButtons(opinion) {
+    // Reply, like, boost, quote, and bookmark of one opinion (rule D4).
+    function clientButtons(opinion, article) {
       var itemState = state.items[opinion.iri] || {};
       var reply = make("button", "sc-btn op-act-reply", rtr("share.sc.op_reply"));
       reply.type = "button";
-      reply.addEventListener("click", function () { openCompose({ kind: "reply", opinion: opinion }); });
+      reply.setAttribute("aria-expanded", "false");
+      reply.addEventListener("click", function () { openCompose({ kind: "reply", opinion: opinion, anchor: article, trigger: reply }); });
       var quote = make("button", "sc-btn op-act-quote", rtr("share.sc.op_quote"));
       quote.type = "button";
-      quote.addEventListener("click", function () { openCompose({ kind: "quote", opinion: opinion }); });
+      quote.setAttribute("aria-expanded", "false");
+      quote.addEventListener("click", function () { openCompose({ kind: "quote", opinion: opinion, anchor: article, trigger: quote }); });
       var toggles = [["favourited", "favourite", "share.sc.op_like", "op-act-like"], ["boosted", "boost", "share.sc.op_boost", "op-act-boost"]].map(function (spec) {
         var btn = make("button", "sc-btn " + spec[3], rtr(spec[2]));
         btn.type = "button";
@@ -162,173 +169,283 @@
         });
         return btn;
       });
-      return [reply, toggles[0], toggles[1], quote];
+      var bookmark = make("button", "sc-btn op-act-bookmark", rtr("share.sc.op_bookmark"));
+      bookmark.type = "button";
+      bookmark.setAttribute("aria-pressed", itemState.starred ? "true" : "false");
+      bookmark.addEventListener("click", function () {
+        bookmark.disabled = true;
+        ensureItem(opinion)
+          .then(function (item) { return postJson("/api/federation/timeline/" + encodeURIComponent(item.item_id), "PATCH", { starred: !Boolean(item.starred) }); })
+          .then(function (answer) {
+            var item = state.items[opinion.iri];
+            item.starred = Boolean(answer.item && answer.item.starred);
+            bookmark.setAttribute("aria-pressed", item.starred ? "true" : "false");
+          })
+          .catch(failed)
+          .then(function () { bookmark.disabled = false; });
+      });
+      return [reply, toggles[0], toggles[1], quote, bookmark];
     }
 
-    // The like of the post of the page (Section 5.6 rule 4): the favourite of the item of the object, as for each post (RD30). The count changes at once; the origin counts the delivered Like.
-    function likePostButton(data) {
+    // Object-level ActivityPub controls for the document, rendition, or note itself.
+    function objectActionsNode(data, topNode) {
+      var bar = make("div", "op-object-actions");
       var post = { iri: data.object };
-      var btn = make("button", "sc-btn op-like-post", rtr("share.sc.op_like_post"));
-      btn.type = "button";
-      btn.setAttribute("aria-pressed", data.actions.liked ? "true" : "false");
-      btn.addEventListener("click", function () {
-        btn.disabled = true;
+      var replyBtn = make("button", "sc-btn op-reply-object", rtr("share.sc.op_reply_object"));
+      replyBtn.type = "button";
+      replyBtn.setAttribute("aria-expanded", "false");
+      replyBtn.addEventListener("click", function () { openCompose({ kind: "object", opinion: null, anchor: topNode, trigger: replyBtn }); });
+      bar.appendChild(replyBtn);
+
+      if (data.actions.post) {
+        var likeBtn = make("button", "sc-btn op-like-post", rtr("share.sc.op_like_post"));
+        likeBtn.type = "button";
+        likeBtn.setAttribute("aria-pressed", data.actions.liked ? "true" : "false");
+        likeBtn.addEventListener("click", function () {
+          likeBtn.disabled = true;
+          ensureItem(post)
+            .then(function (item) { return postJson("/api/federation/timeline/" + encodeURIComponent(item.item_id) + "/favourite", data.actions.liked ? "DELETE" : "POST", null); })
+            .then(function (answer) {
+              var liked = Boolean(answer.favourited);
+              if (data.counts && liked !== data.actions.liked) data.counts.likes = Math.max(0, Number(data.counts.likes || 0) + (liked ? 1 : -1));
+              data.actions.liked = liked;
+              render();
+            })
+            .catch(function (error) {
+              likeBtn.disabled = false;
+              failed(error);
+            });
+        });
+        bar.appendChild(likeBtn);
+
+        var boostBtn = make("button", "sc-btn op-boost-post", rtr("share.sc.op_boost_post"));
+        boostBtn.type = "button";
+        boostBtn.setAttribute("aria-pressed", data.actions.boosted ? "true" : "false");
+        boostBtn.addEventListener("click", function () {
+          boostBtn.disabled = true;
+          ensureItem(post)
+            .then(function (item) { return postJson("/api/federation/timeline/" + encodeURIComponent(item.item_id) + "/boost", data.actions.boosted ? "DELETE" : "POST", null); })
+            .then(function (answer) {
+              var boosted = Boolean(answer.boosted);
+              if (data.counts && boosted !== data.actions.boosted) data.counts.shares = Math.max(0, Number(data.counts.shares || 0) + (boosted ? 1 : -1));
+              data.actions.boosted = boosted;
+              render();
+            })
+            .catch(function (error) {
+              boostBtn.disabled = false;
+              failed(error);
+            });
+        });
+        bar.appendChild(boostBtn);
+
+        var quoteBtn = make("button", "sc-btn op-quote-post", rtr("share.sc.op_quote_post"));
+        quoteBtn.type = "button";
+        quoteBtn.setAttribute("aria-expanded", "false");
+        quoteBtn.addEventListener("click", function () { openCompose({ kind: "object_quote", opinion: null, anchor: topNode, trigger: quoteBtn }); });
+        bar.appendChild(quoteBtn);
+      }
+
+      var bookmarkBtn = make("button", "sc-btn op-bookmark-post", rtr("share.sc.op_bookmark_post"));
+      bookmarkBtn.type = "button";
+      bookmarkBtn.setAttribute("aria-pressed", data.actions.starred ? "true" : "false");
+      bookmarkBtn.addEventListener("click", function () {
+        bookmarkBtn.disabled = true;
         ensureItem(post)
-          .then(function (item) { return postJson("/api/federation/timeline/" + encodeURIComponent(item.item_id) + "/favourite", data.actions.liked ? "DELETE" : "POST", null); })
+          .then(function (item) { return postJson("/api/federation/timeline/" + encodeURIComponent(item.item_id), "PATCH", { starred: !Boolean(data.actions.starred) }); })
           .then(function (answer) {
-            var liked = Boolean(answer.favourited);
-            if (data.counts && liked !== data.actions.liked) data.counts.likes = Math.max(0, Number(data.counts.likes || 0) + (liked ? 1 : -1));
-            data.actions.liked = liked;
-            render();
+            data.actions.starred = Boolean(answer.item && answer.item.starred);
+            bookmarkBtn.setAttribute("aria-pressed", data.actions.starred ? "true" : "false");
           })
-          .catch(function (error) {
-            btn.disabled = false;
-            failed(error);
-          });
+          .catch(failed)
+          .then(function () { bookmarkBtn.disabled = false; });
+      });
+      bar.appendChild(bookmarkBtn);
+      return bar;
+    }
+
+    // Inline compose panel replacing modal dialog: mounts inside the target opinion card or directly below .op-top.
+    function closeCompose(restoreFocus) {
+      if (!composeState) return;
+      var active = composeState;
+      composeState = null;
+      if (active.trigger) active.trigger.setAttribute("aria-expanded", "false");
+      if (active.panel && active.panel.parentNode) active.panel.parentNode.removeChild(active.panel);
+      if (restoreFocus && active.trigger && active.trigger.isConnected && typeof active.trigger.focus === "function") active.trigger.focus();
+    }
+
+    function openCompose(target) {
+      var targetIri = target.opinion ? String(target.opinion.iri || "") : "";
+      if (composeState && composeState.target.kind === target.kind && composeState.iri === targetIri && composeState.panel.isConnected) {
+        closeCompose(true);
+        return;
+      }
+      closeCompose(false);
+      var panel = make("section", "op-compose-panel");
+      panel.id = "op-compose-panel";
+      panel.setAttribute("role", "region");
+      var form = make("form", "op-compose-form");
+      var title = make("h3", "op-frame-title");
+      title.id = "op-compose-title";
+      panel.setAttribute("aria-labelledby", title.id);
+      var author = (target.opinion && target.opinion.author) || {};
+      var name = author.name || author.handle || "";
+      if (target.kind === "object") title.textContent = rtr("share.sc.op_reply_object");
+      else if (target.kind === "object_quote") title.textContent = rtr("share.sc.op_quote_post");
+      else title.textContent = rtr(target.kind === "quote" ? "share.sc.op_compose_quote_title" : "share.sc.op_compose_reply_title", { name: name });
+      var mentionHost = make("div", "op-compose-field");
+      var mentionField = window.ClaireMentionField ? window.ClaireMentionField.create({ host: mentionHost, t: rtr }) : null;
+      var textLabel = make("label", "op-compose-field");
+      textLabel.appendChild(make("span", "", rtr("share.sc.op_compose_text")));
+      var text = make("textarea", "op-compose-text");
+      text.name = "content";
+      text.required = true;
+      text.rows = 4;
+      textLabel.appendChild(text);
+      var replyHandle = target.kind === "reply" ? author.handle : target.kind === "object" ? (state.data.actions && state.data.actions.author_handle) : "";
+      if (mentionField) {
+        mentionField.set(replyHandle ? [replyHandle] : []);
+        text.value = "";
+      } else {
+        text.value = replyHandle ? replyHandle + " " : "";
+      }
+      var cwLabel = make("label", "op-compose-field");
+      cwLabel.appendChild(make("span", "", rtr("share.sc.op_compose_cw")));
+      var cw = make("input", "op-compose-cw");
+      cw.type = "text";
+      cw.name = "summary";
+      cw.maxLength = 500;
+      cwLabel.appendChild(cw);
+      var error = make("p", "op-alert op-compose-error");
+      error.setAttribute("role", "alert");
+      error.hidden = true;
+      var row = make("div", "op-compose-buttons");
+      var cancel = make("button", "sc-btn", rtr("share.sc.op_cancel"));
+      cancel.type = "button";
+      cancel.addEventListener("click", function () { closeCompose(true); });
+      var send = make("button", "sc-btn op-compose-send", rtr("share.sc.op_send"));
+      send.type = "submit";
+      row.appendChild(cancel);
+      row.appendChild(send);
+      [title, mentionHost, textLabel, cwLabel, error, row].forEach(function (node) { form.appendChild(node); });
+      panel.appendChild(form);
+      panel.addEventListener("keydown", function (event) {
+        if (event.key === "Escape") {
+          event.preventDefault();
+          event.stopPropagation();
+          closeCompose(true);
+        }
+      });
+      form.addEventListener("submit", function (event) {
+        event.preventDefault();
+        if (!text.value.trim()) return;
+        if (mentionField && !mentionField.commit()) return;
+        send.disabled = true;
+        error.hidden = true;
+        var body = { content: mentionField ? window.ClaireMentionField.composeContent(mentionField.handles(), text.value) : text.value };
+        if (cw.value.trim()) {
+          body.summary = cw.value.trim();
+          body.sensitive = true;
+        }
+        var isRemoteObject = Boolean(state.data.actions && state.data.actions.remote_object);
+        var ready = (target.kind === "object" && !isRemoteObject) ? Promise.resolve(null) : ensureItem(target.kind === "object" || target.kind === "object_quote" ? { iri: state.data.object } : target.opinion);
+        ready
+          .then(function (item) {
+            if (target.kind === "object" && !isRemoteObject) body.in_reply_to_object = state.data.object;
+            else if (target.kind === "quote" || target.kind === "object_quote") body.quote_of = item.item_id;
+            else body.in_reply_to = item.item_id;
+            return postJson(state.data.actions.notes_url, "POST", body);
+          })
+          .then(function () {
+            closeCompose(false);
+            announce(rtr(target.kind === "quote" || target.kind === "object_quote" ? "share.sc.op_sent_quote" : "share.sc.op_sent_reply"));
+            state.polls = 0;
+            load();
+          })
+          .catch(function (err) {
+            error.textContent = rtr("share.sc.op_action_failed", { error: String((err && err.message) || err) });
+            error.hidden = false;
+          })
+          .then(function () { send.disabled = false; });
+      });
+      if (target.kind === "object" || target.kind === "object_quote") {
+        target.anchor.insertAdjacentElement("afterend", panel);
+      } else {
+        target.anchor.appendChild(panel);
+      }
+      if (target.trigger) target.trigger.setAttribute("aria-expanded", "true");
+      composeState = { target: target, iri: targetIri, panel: panel, trigger: target.trigger };
+      text.focus();
+    }
+
+    // Inline expandable sandbox frame for formatted opinion body and attachments (replaces modal dialog).
+    function closeFrame(restoreFocus) {
+      if (!frameState) return;
+      var active = frameState;
+      frameState = null;
+      if (active.trigger) {
+        active.trigger.setAttribute("aria-expanded", "false");
+        active.trigger.textContent = rtr("share.sc.op_formatted");
+      }
+      if (active.iframe) active.iframe.removeAttribute("src");
+      if (active.panel && active.panel.parentNode) active.panel.parentNode.removeChild(active.panel);
+      if (restoreFocus && active.trigger && active.trigger.isConnected && typeof active.trigger.focus === "function") active.trigger.focus();
+    }
+
+    function frameButton(opinion, article) {
+      var btn = make("button", "sc-btn op-frame-open", rtr("share.sc.op_formatted"));
+      btn.type = "button";
+      btn.setAttribute("aria-expanded", "false");
+      btn.addEventListener("click", function () {
+        if (frameState && frameState.trigger === btn && frameState.panel.isConnected) {
+          closeFrame(true);
+          return;
+        }
+        closeFrame(false);
+        var panel = make("div", "op-frame-panel");
+        panel.id = "op-frame-panel";
+        var author = opinion.author || {};
+        var label = rtr("share.sc.op_frame_title", { name: author.name || author.handle || "" });
+        var head = make("div", "op-frame-head");
+        var title = make("h3", "op-frame-title", label);
+        var close = make("button", "sc-btn", rtr("share.sc.op_close"));
+        close.type = "button";
+        close.addEventListener("click", function () { closeFrame(true); });
+        head.appendChild(title);
+        head.appendChild(close);
+        var iframe = make("iframe", "op-frame");
+        iframe.setAttribute("sandbox", "allow-popups allow-popups-to-escape-sandbox");
+        iframe.setAttribute("referrerpolicy", "no-referrer");
+        iframe.title = label;
+        iframe.src = String(opinion.frame_url);
+        panel.appendChild(head);
+        panel.appendChild(iframe);
+        panel.addEventListener("keydown", function (event) {
+          if (event.key === "Escape") {
+            event.preventDefault();
+            event.stopPropagation();
+            closeFrame(true);
+          }
+        });
+        article.appendChild(panel);
+        btn.setAttribute("aria-expanded", "true");
+        btn.textContent = rtr("share.sc.op_hide_formatted");
+        frameState = { trigger: btn, panel: panel, iframe: iframe };
       });
       return btn;
     }
 
-    // One compose dialog for a reply to an opinion, a quote of an opinion, and a reply to the object of the page (rules D4 and D9). The notes route of the federation client makes the note.
-    var composeDialog = null;
-    var composeTarget = null;
-    var mentionField = null;
-    function openCompose(target) {
-      composeTarget = target;
-      if (composeDialog === null) {
-        composeDialog = make("dialog", "op-compose-dialog");
-        composeDialog.id = "op-compose-dialog";
-        composeDialog.setAttribute("closedby", "any");
-        var form = make("form", "op-compose-form");
-        var title = make("h2", "op-frame-title");
-        title.id = "op-compose-title";
-        composeDialog.setAttribute("aria-labelledby", title.id);
-        var textLabel = make("label", "op-compose-field");
-        textLabel.appendChild(make("span", "", rtr("share.sc.op_compose_text")));
-        var text = make("textarea", "op-compose-text");
-        text.name = "content";
-        text.required = true;
-        text.rows = 5;
-        textLabel.appendChild(text);
-        // The mention field above the text (mention_field.js): the content is the mention line, two line breaks, and the text.
-        var mentionHost = make("div", "op-compose-field");
-        mentionField = window.ClaireMentionField ? window.ClaireMentionField.create({ host: mentionHost, t: rtr }) : null;
-        var cwLabel = make("label", "op-compose-field");
-        cwLabel.appendChild(make("span", "", rtr("share.sc.op_compose_cw")));
-        var cw = make("input", "op-compose-cw");
-        cw.type = "text";
-        cw.name = "summary";
-        cw.maxLength = 500;
-        cwLabel.appendChild(cw);
-        var error = make("p", "op-alert op-compose-error");
-        error.setAttribute("role", "alert");
-        error.hidden = true;
-        var row = make("div", "op-compose-buttons");
-        var cancel = make("button", "sc-btn", rtr("share.sc.op_cancel"));
-        cancel.type = "button";
-        cancel.addEventListener("click", function () { composeDialog.close(); });
-        var send = make("button", "sc-btn op-compose-send", rtr("share.sc.op_send"));
-        send.type = "submit";
-        row.appendChild(cancel);
-        row.appendChild(send);
-        [title, mentionHost, textLabel, cwLabel, error, row].forEach(function (node) { form.appendChild(node); });
-        form.addEventListener("submit", function (event) {
-          event.preventDefault();
-          submitCompose(text, cw, error, send);
-        });
-        composeDialog.appendChild(form);
-        document.body.appendChild(composeDialog);
+    document.addEventListener("keydown", function (event) {
+      if (event.key !== "Escape") return;
+      if (composeState && composeState.panel && composeState.panel.isConnected) {
+        event.preventDefault();
+        event.stopPropagation();
+        closeCompose(true);
+      } else if (frameState && frameState.panel && frameState.panel.isConnected) {
+        event.preventDefault();
+        event.stopPropagation();
+        closeFrame(true);
       }
-      var author = (target.opinion && target.opinion.author) || {};
-      var name = author.name || author.handle || "";
-      composeDialog.querySelector("#op-compose-title").textContent = target.kind === "object" ? rtr("share.sc.op_reply_object") : rtr(target.kind === "quote" ? "share.sc.op_compose_quote_title" : "share.sc.op_compose_reply_title", { name: name });
-      var field = composeDialog.querySelector(".op-compose-text");
-      // A reply starts with the author of the opinion, or of the object of the page (actions.author_handle), as a mention chip (as the handle at the start of the text without the mention field). The mentions of a note are the handles of its content (owner decision 2026-12-02): the server adds no mention, so a removed chip means no mention.
-      var replyHandle = target.kind === "reply" ? author.handle : target.kind === "object" ? (state.data.actions && state.data.actions.author_handle) : "";
-      if (mentionField) {
-        mentionField.set(replyHandle ? [replyHandle] : []);
-        field.value = "";
-      } else {
-        field.value = replyHandle ? replyHandle + " " : "";
-      }
-      composeDialog.querySelector(".op-compose-cw").value = "";
-      composeDialog.querySelector(".op-compose-error").hidden = true;
-      composeDialog.showModal();
-      field.focus();
-    }
-
-    function submitCompose(text, cw, error, send) {
-      var target = composeTarget;
-      if (!target || !text.value.trim()) return;
-      if (mentionField && !mentionField.commit()) return;
-      send.disabled = true;
-      error.hidden = true;
-      var body = { content: mentionField ? window.ClaireMentionField.composeContent(mentionField.handles(), text.value) : text.value };
-      if (cw.value.trim()) {
-        body.summary = cw.value.trim();
-        body.sensitive = true;
-      }
-      var isRemoteObject = Boolean(state.data.actions && state.data.actions.remote_object);
-      var ready = (target.kind === "object" && !isRemoteObject) ? Promise.resolve(null) : ensureItem(target.kind === "object" ? { iri: state.data.object } : target.opinion);
-      ready
-        .then(function (item) {
-          if (target.kind === "object" && !isRemoteObject) body.in_reply_to_object = state.data.object;
-          else if (target.kind === "quote") body.quote_of = item.item_id;
-          else body.in_reply_to = item.item_id;
-          return postJson(state.data.actions.notes_url, "POST", body);
-        })
-        .then(function () {
-          composeDialog.close();
-          announce(rtr(target.kind === "quote" ? "share.sc.op_sent_quote" : "share.sc.op_sent_reply"));
-          // The reply of this server shows in the tree at once (the route lists the notes of this server).
-          state.polls = 0;
-          load();
-        })
-        .catch(function (err) {
-          error.textContent = rtr("share.sc.op_action_failed", { error: String((err && err.message) || err) });
-          error.hidden = false;
-        })
-        .then(function () { send.disabled = false; });
-    }
-
-    // "서식과 첨부 보기" (rule D2): the formatted body and the attachments of one opinion in a sandbox frame of this origin (no script, an opaque origin), in one modal dialog of the page.
-    var frameDialog = null;
-    function frameButton(opinion) {
-      var btn = make("button", "sc-btn op-frame-open", rtr("share.sc.op_formatted"));
-      btn.type = "button";
-      btn.addEventListener("click", function () { openFrame(opinion); });
-      return btn;
-    }
-    function openFrame(opinion) {
-      if (frameDialog === null) {
-        frameDialog = make("dialog", "op-frame-dialog");
-        frameDialog.id = "op-frame-dialog";
-        frameDialog.setAttribute("closedby", "any");
-        var head = make("div", "op-frame-head");
-        var title = make("h2", "op-frame-title");
-        title.id = "op-frame-title";
-        frameDialog.setAttribute("aria-labelledby", title.id);
-        var close = make("button", "sc-btn", rtr("share.sc.op_close"));
-        close.type = "button";
-        close.addEventListener("click", function () { frameDialog.close(); });
-        head.appendChild(title);
-        head.appendChild(close);
-        var frame = make("iframe", "op-frame");
-        frame.setAttribute("sandbox", "allow-popups allow-popups-to-escape-sandbox");
-        frame.setAttribute("referrerpolicy", "no-referrer");
-        frameDialog.appendChild(head);
-        frameDialog.appendChild(frame);
-        frameDialog.addEventListener("close", function () { frame.removeAttribute("src"); });
-        document.body.appendChild(frameDialog);
-      }
-      var author = opinion.author || {};
-      var label = rtr("share.sc.op_frame_title", { name: author.name || author.handle || "" });
-      frameDialog.querySelector(".op-frame-title").textContent = label;
-      var iframe = frameDialog.querySelector("iframe");
-      iframe.title = label;
-      iframe.src = String(opinion.frame_url);
-      frameDialog.showModal();
-    }
+    });
 
     // The author of the object and a server admin hide an opinion from the page, or show it again (rule D5).
     function moderationButton(opinion) {
@@ -425,15 +542,8 @@
     }
 
     function hintNode() {
+      if (state.data && state.data.actions) return null;
       var box = make("div", "op-reply-hint");
-      // A signed-in actor replies from this server (rule D9, second sentence).
-      if (state.data && state.data.actions) {
-        var replyObject = make("button", "sc-btn op-reply-object", rtr("share.sc.op_reply_object"));
-        replyObject.type = "button";
-        replyObject.addEventListener("click", function () { openCompose({ kind: "object", opinion: null }); });
-        box.appendChild(replyObject);
-        return box;
-      }
       box.appendChild(make("p", "", rtr("share.sc.op_reply_hint")));
       var row = make("div", "op-address-row");
       var address = (state.data && state.data.origin_url) || (window.location.origin + window.location.pathname);
@@ -451,6 +561,8 @@
     }
 
     function render() {
+      closeCompose(false);
+      closeFrame(false);
       var data = state.data;
       var box = make("div", "op-root");
       // The posts of other people are not indexed under this server (rule D7).
@@ -467,7 +579,7 @@
       if (data) {
         var top = make("div", "op-top");
         top.appendChild(countsNode(data.counts));
-        if (data.actions && data.actions.post) top.appendChild(likePostButton(data));
+        if (data.actions) top.appendChild(objectActionsNode(data, top));
         box.appendChild(top);
       }
       var status = statusNode();
@@ -505,7 +617,8 @@
           box.appendChild(group);
         }
         if (opinions.length === 0 && state.phase !== "loading" && state.phase !== "running") box.appendChild(make("p", "op-empty", rtr("share.sc.op_empty")));
-        box.appendChild(hintNode());
+        var hint = hintNode();
+        if (hint) box.appendChild(hint);
       }
       root.replaceChildren(box);
       deferThreads(box);
@@ -549,6 +662,7 @@
         var known = state.items[iri] || {};
         known.favourited = Boolean(states[iri].favourited);
         known.boosted = Boolean(states[iri].boosted);
+        known.starred = Boolean(states[iri].starred);
         state.items[iri] = known;
       });
       // The first answer replaces the loading text at once; a later answer with new opinions comes with the transition.
@@ -608,4 +722,20 @@
   }
 
   window.ClaireSilvercordOpinions = { create: create };
+
+  function bootAuto() {
+    document.querySelectorAll('[data-opinions-auto="1"][data-opinions-url]').forEach(function (el) {
+      if (el.dataset.opinionsMounted === "1") return;
+      el.dataset.opinionsMounted = "1";
+      var reqUrl = el.getAttribute("data-opinions-url");
+      var rtr = function (key, params) { return window.ClaireI18n && typeof window.ClaireI18n.t === "function" ? window.ClaireI18n.t(key, params) : key; };
+      create({ root: el, url: reqUrl, rtr: rtr, live: document.getElementById("ni-live") }).open();
+    });
+  }
+
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", bootAuto);
+  } else {
+    bootAuto();
+  }
 })();

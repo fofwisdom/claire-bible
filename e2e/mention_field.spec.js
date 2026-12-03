@@ -82,15 +82,16 @@ test.describe('mention field and mention row', () => {
     await expect(posts.nth(2).locator('.synd-post-cw')).toContainText('Spoiler');
     expect((await posts.nth(2).locator('.mention-row').boundingBox()).y).toBeLessThan((await posts.nth(2).locator('.synd-post-cw').boundingBox()).y);
 
-    // A new note: the mention field is above the text, with the combobox pattern.
+    // A new note: the mention field is above the text inside the inline compose panel, with the combobox pattern.
     await page.locator('#btn-note-new').click();
-    const dialog = page.locator('#modal-note-compose');
-    await expect(dialog).toHaveAttribute('open', '');
-    const field = dialog.locator('.mention-field');
+    const panel = page.locator('#panel-note-compose');
+    await expect(panel).toBeVisible();
+    await expect(page.locator('dialog[open]')).toHaveCount(0);
+    const field = panel.locator('.mention-field');
     const input = field.getByRole('combobox', { name: '멘션' });
     await expect(input).toHaveAttribute('aria-expanded', 'false');
     const box = await field.boundingBox();
-    const text = await dialog.locator('#note-compose-text').boundingBox();
+    const text = await panel.locator('#note-compose-text').boundingBox();
     expect(box.y).toBeLessThan(text.y);
 
     // Keyboard: the list opens with the suggestions; the arrow keys move the active option; Enter selects it.
@@ -113,12 +114,12 @@ test.describe('mention field and mention row', () => {
     await input.press('Backspace');
     await expect(field.locator('.mention-chip-label')).toHaveText(['@carol@remote.example']);
 
-    // Escape closes the list and not the dialog. A selected target is not a suggestion again.
+    // Escape closes the list and not the compose panel. A selected target is not a suggestion again.
     await input.fill('e');
     await expect(listbox.getByRole('option')).toHaveText([/@erin@forum\.example/]);
     await input.press('Escape');
     await expect(listbox).toBeHidden();
-    await expect(dialog).toHaveAttribute('open', '');
+    await expect(panel).toBeVisible();
     await input.fill('car');
     await expect(listbox).toBeHidden();
 
@@ -136,7 +137,7 @@ test.describe('mention field and mention row', () => {
     await page.locator('#note-compose-text').fill('Hello both');
     await page.screenshot({ path: 'test-results/mention-field.png' });
     await page.locator('#btn-note-compose').click();
-    await expect(dialog).not.toHaveAttribute('open', '');
+    await expect(panel).toBeHidden();
     expect(sent.at(-1)).toEqual({ method: 'POST', body: { content: '@erin@forum.example @carol@remote.example\n\nHello both', quote_policy: 'public' } });
 
     // Text in the field that is not a handle stops the send, with a message.
@@ -146,8 +147,9 @@ test.describe('mention field and mention row', () => {
     await page.locator('#note-compose-text').fill('Hello');
     await page.locator('#btn-note-compose').click();
     await expect(field.locator('.mention-field-msg')).toHaveText('전체 핸들(@이름@서버)을 입력하거나 추천에서 고르세요.');
-    await expect(dialog).toHaveAttribute('open', '');
-    await dialog.locator('[data-close-dialog="modal-note-compose"]').first().click();
+    await expect(panel).toBeVisible();
+    await panel.locator('[data-close-compose]').first().click();
+    await expect(panel).toBeHidden();
 
     // Edit: the mentions of the first paragraph are chips again, and the text field has the text only.
     await posts.nth(0).locator('[data-note-edit]').click();
@@ -158,7 +160,7 @@ test.describe('mention field and mention row', () => {
     expect(sent.at(-1)).toEqual({ method: 'PATCH', body: { content: '@carol@remote.example\n\nMy note, changed', summary: null, language: 'en', quote_policy: 'public' } });
 
     // Edit of a note in the usual reply form of Mastodon: the leading handle is a chip, the rest of the line is the text, and a save writes the form of the project.
-    await expect(dialog).not.toHaveAttribute('open', '');
+    await expect(panel).toBeHidden();
     await posts.nth(3).locator('[data-note-edit]').click();
     await expect(field.locator('.mention-chip-label')).toHaveText(['@carol@remote.example']);
     await expect(page.locator('#note-compose-text')).toHaveValue('thanks a lot');
@@ -166,14 +168,14 @@ test.describe('mention field and mention row', () => {
     expect(sent.at(-1)).toEqual({ method: 'PATCH', body: { content: '@carol@remote.example\n\nthanks a lot', summary: null, language: 'en', quote_policy: 'public' } });
 
     // A reply starts with the author chip. When the user removes it, the content has no handle: the server adds no mention (owner decision 2026-12-02).
-    await expect(dialog).not.toHaveAttribute('open', '');
+    await expect(panel).toBeHidden();
     await posts.nth(1).locator('[data-note-reply]').click();
     await expect(field.locator('.mention-chip-label')).toHaveText(['@carol@remote.example']);
     await field.getByRole('button', { name: '@carol@remote.example 빼기' }).click();
     await expect(field.locator('.mention-chip')).toHaveCount(0);
     await page.locator('#note-compose-text').fill('No mention here');
     await page.locator('#btn-note-compose').click();
-    await expect(dialog).not.toHaveAttribute('open', '');
+    await expect(panel).toBeHidden();
     expect(sent.at(-1)).toEqual({ method: 'POST', body: { content: 'No mention here', quote_policy: 'public', in_reply_to: '7' } });
 
     // The reader of a warned post: the row (with links) is above the closed warning; the frame is not loaded.
@@ -235,17 +237,18 @@ test.describe('mention field and mention row', () => {
     await warned.locator('details.uh-cw summary').click();
     await expect(warned.locator('.uh-post-body')).toHaveText('the secret');
 
-    // The new note dialog of the User Home has the mention field above the text.
+    // The new note inline panel of the User Home has the mention field above the text.
     await page.locator('#uh-new-note-btn').click();
-    const dialog = page.locator('#modal-home-note');
-    await expect(dialog).toBeVisible();
-    const input = dialog.getByRole('combobox', { name: '멘션' });
+    const panel = page.locator('#uh-inline-note-panel');
+    await expect(panel).toBeVisible();
+    await expect(page.locator('dialog[open]')).toHaveCount(0);
+    const input = panel.getByRole('combobox', { name: '멘션' });
     await input.fill('@dan@other.example');
     await input.press('Enter');
-    await expect(dialog.locator('.mention-chip-label')).toHaveText(['@dan@other.example']);
-    await dialog.locator('#uh-note-content').fill('Hi Dan');
-    await dialog.locator('#uh-note-submit').click();
-    await expect(dialog).toBeHidden();
+    await expect(panel.locator('.mention-chip-label')).toHaveText(['@dan@other.example']);
+    await panel.locator('#uh-note-content').fill('Hi Dan');
+    await panel.locator('#uh-note-submit').click();
+    await expect(panel).toBeHidden();
     expect(sent.at(-1).content).toBe('@dan@other.example\n\nHi Dan');
     expect(errors).toEqual([]);
   });

@@ -21,9 +21,10 @@ test.describe('compose controls of the federation client (FP4-9)', () => {
 
   test('FP4-9: reply, new note, edit, delete, favourite, and boost send the requests of the routes, and note text shows as characters', async ({ page }) => {
     const pageErrors = [];
+    const browserDialogs = [];
     const sent = [];
     page.on('pageerror', error => { if (!error.message.includes('Service worker is disabled because the context is sandboxed')) pageErrors.push(error.message); });
-    page.on('dialog', dialog => dialog.accept());
+    page.on('dialog', dialog => { browserDialogs.push(dialog.message()); dialog.dismiss(); });
     await page.setViewportSize({ width: 1400, height: 900 });
     // An own note with a script in its text, and a post of a remote actor.
     const own = item(8, { object_iri: 'http://127.0.0.1:8766/ap/objects/900', author: me, text: 'My note <img src=x onerror="window.__pwned = 1">', note: { id: '900', content: 'My note <img src=x onerror="window.__pwned = 1">', summary: null, sensitive: false, language: 'en', edited_at: NOW - 60, likes: 2, announces: 1, quotes: 0, quote_policy: 'public', quote: null } });
@@ -92,11 +93,12 @@ test.describe('compose controls of the federation client (FP4-9)', () => {
     await expect(remote.locator('[data-item-favourite]')).toHaveAttribute('aria-pressed', 'false');
     expect(sent.map(s => `${s.method} ${s.path}`)).toEqual(['POST /timeline/7/favourite', 'POST /timeline/7/boost', 'DELETE /timeline/7/favourite']);
 
-    // Reply: the dialog starts with the author as a mention chip above the text (owner request 2026-12-02). An error of the route shows in the dialog.
+    // Reply: the inline compose panel starts with the author as a mention chip above the text (zero modal dialogs). An error of the route shows in the panel.
     await remote.locator('[data-note-reply]').click();
-    const dialog = page.locator('#modal-note-compose');
-    await expect(dialog).toHaveAttribute('open', '');
-    await expect(page.locator('#modal-note-compose-title')).toHaveText('답글');
+    const panel = page.locator('#panel-note-compose');
+    await expect(panel).toBeVisible();
+    await expect(page.locator('dialog[open]')).toHaveCount(0);
+    await expect(page.locator('#panel-note-compose-title')).toHaveText('답글');
     await expect(page.locator('#note-compose-context')).toHaveText('Carol에게 답글');
     await expect(page.locator('#note-compose-mentions .mention-chip-label')).toHaveText(['@carol@remote.example']);
     await expect(page.locator('#note-compose-text')).toHaveValue('');
@@ -109,12 +111,12 @@ test.describe('compose controls of the federation client (FP4-9)', () => {
     await expect(page.locator('#note-compose-count')).toHaveText('40자');
     await page.screenshot({ path: 'test-results/federation-compose.png' });
     await page.locator('#btn-note-compose').click();
-    await expect(dialog).not.toHaveAttribute('open', '');
+    await expect(panel).toBeHidden();
     expect(sent.at(-1)).toEqual({ method: 'POST', path: '/notes', body: { content: '@carol@remote.example\n\nThank you #Claire', summary: 'A warning', language: 'ko', quote_policy: 'public', in_reply_to: '7' } });
 
     // New note: no reply target and no handle.
     await page.locator('#btn-note-new').click();
-    await expect(page.locator('#modal-note-compose-title')).toHaveText('새 노트');
+    await expect(page.locator('#panel-note-compose-title')).toHaveText('새 노트');
     await expect(page.locator('#note-compose-text')).toHaveValue('');
     await expect(page.locator('#note-compose-mentions .mention-chip')).toHaveCount(0);
     await expect(page.locator('#note-compose-context')).toBeHidden();
@@ -122,31 +124,35 @@ test.describe('compose controls of the federation client (FP4-9)', () => {
     await page.locator('#btn-note-compose').click();
     expect(sent.at(-1)).toEqual({ method: 'POST', path: '/notes', body: { content: 'Hello', quote_policy: 'public' } });
 
-    // Edit: the dialog has the plain text of the note. The reader has the same controls with their text.
+    // Edit: the inline compose panel has the plain text of the note. The reader has the same controls with their text.
     await posts.nth(0).locator('.synd-post-text').click();
     const entry = page.locator('#client-reader .synd-entry-actions');
     await expect(entry.locator('[data-note-edit]')).toContainText('수정');
     await entry.locator('[data-note-edit]').click();
-    await expect(page.locator('#modal-note-compose-title')).toHaveText('노트 수정');
+    await expect(page.locator('#panel-note-compose-title')).toHaveText('노트 수정');
     await expect(page.locator('#note-compose-text')).toHaveValue('My note <img src=x onerror="window.__pwned = 1">');
     await expect(page.locator('#note-compose-language')).toHaveValue('en');
     await page.locator('#note-compose-text').fill('My note, changed');
     await page.locator('#btn-note-compose').click();
     expect(sent.at(-1)).toEqual({ method: 'PATCH', path: '/notes/900', body: { content: 'My note, changed', summary: null, language: 'en', quote_policy: 'public' } });
 
-    // Delete: after the confirmation, the request, and the item goes from the list.
+    // Delete: inline two-step confirmation sends DELETE without browser confirm(), and the item goes from the list.
     await posts.nth(0).locator('[data-note-delete]').click();
+    await expect(posts.nth(0).locator('[data-note-delete-confirm]')).toBeVisible();
+    await posts.nth(0).locator('[data-note-delete-confirm]').click();
     await expect(posts).toHaveCount(1);
     expect(sent.at(-1).method + ' ' + sent.at(-1).path).toBe('DELETE /notes/900');
+    expect(browserDialogs).toEqual([]);
     expect(await page.evaluate(() => window.__pwned)).toBeUndefined();
     expect(pageErrors).toEqual([]);
   });
 
   test('FP4-9Q: quote of an item, quote state of a note, quote requests with approve, refuse, and revoke, and the quote policy of a note and of a published document', async ({ page }) => {
     const pageErrors = [];
+    const browserDialogs = [];
     const sent = [];
     page.on('pageerror', error => { if (!error.message.includes('Service worker is disabled because the context is sandboxed')) pageErrors.push(error.message); });
-    page.on('dialog', dialog => dialog.accept());
+    page.on('dialog', dialog => { browserDialogs.push(dialog.message()); dialog.dismiss(); });
     await page.setViewportSize({ width: 1400, height: 900 });
     const json = (body, status) => ({ status: status || 200, contentType: 'application/json', body: JSON.stringify(body) });
     // An own note whose quote waits for the author, a post of a remote actor that quotes item 7, and item 7.
@@ -210,11 +216,12 @@ test.describe('compose controls of the federation client (FP4-9)', () => {
     await expect(posts.nth(1).locator('.synd-post-meta')).toContainText('인용');
     await expect(posts.nth(2).locator('.synd-post-meta')).not.toContainText('인용');
 
-    // Quote: the dialog names the author, has no handle in the text, and sends the item and the quote policy.
+    // Quote: the inline compose panel names the author, has no handle in the text, and sends the item and the quote policy.
     await remote.locator('[data-note-quote]').click();
-    const dialog = page.locator('#modal-note-compose');
-    await expect(dialog).toHaveAttribute('open', '');
-    await expect(page.locator('#modal-note-compose-title')).toHaveText('인용');
+    const panel = page.locator('#panel-note-compose');
+    await expect(panel).toBeVisible();
+    await expect(page.locator('dialog[open]')).toHaveCount(0);
+    await expect(page.locator('#panel-note-compose-title')).toHaveText('인용');
     await expect(page.locator('#note-compose-context')).toHaveText('Carol의 글 인용');
     await expect(page.locator('#note-compose-text')).toHaveValue('');
     await expect(page.locator('#note-compose-quote-policy')).toHaveValue('public');
@@ -223,7 +230,7 @@ test.describe('compose controls of the federation client (FP4-9)', () => {
     await page.locator('#note-compose-quote-policy').selectOption('manual');
     await page.screenshot({ path: 'test-results/federation-quote.png' });
     await page.locator('#btn-note-compose').click();
-    await expect(dialog).not.toHaveAttribute('open', '');
+    await expect(panel).toBeHidden();
     expect(sent.at(-1)).toEqual({ method: 'POST', path: '/notes', body: { content: 'Look at this', quote_policy: 'manual', quote_of: '7' } });
 
     // The reader of an own note shows the quote state and a link to the quoted post on its server: the note has no item for it.
@@ -274,8 +281,11 @@ test.describe('compose controls of the federation client (FP4-9)', () => {
     await expect(page.locator('[data-quote-request="33"]')).toHaveCount(0);
     await expect(page.locator('#client-quotes-count')).toHaveText('');
     await page.locator('[data-quote-request="32"] [data-quote-decision="revoked"]').click();
+    await expect(page.locator('[data-quote-request="32"] [data-quote-revoke-confirm]')).toBeVisible();
+    await page.locator('[data-quote-request="32"] [data-quote-revoke-confirm]').click();
     await expect(page.locator('[data-quote-request="32"]')).toHaveCount(0);
     await expect(page.locator('#client-quotes .synd-quote-request')).toHaveCount(2);
+    expect(browserDialogs).toEqual([]);
     expect(sent.slice(-3)).toEqual([
       { method: 'PATCH', path: '/quotes/31', body: { state: 'approved' } },
       { method: 'PATCH', path: '/quotes/33', body: { state: 'refused' } },

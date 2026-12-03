@@ -43,6 +43,7 @@ from ..store import plus_ones as plus_ones_store
 from ..extract.rendition_templates import PRIMARY_RENDITION_TEMPLATE
 from ..federation import media_proxy
 from ..federation import notes as notes_text
+from ..federation import opinions as opinions_mod
 from ..store import client_db
 from ..store import federation as federation_store
 from ..store import federation_client as client_store
@@ -1283,6 +1284,34 @@ def federation_internal_routes(settings: Any, *, now: Callable[[], float] = time
             found.add(note_owner)
         return found & set(actor_ids)
 
+    def _record_delivered_opinions(store: accounts_store.AccountStore, client: Any, origin: str, obj: TimelineObject, item: dict[str, Any], delivered_at: float) -> int:
+        """Record a delivered public post immediately in ``federation_opinions`` when it replies to or quotes an own post."""
+        if obj.object_iri.startswith(f"{origin}/"):
+            return 0
+        reply_targets: list[str] = []
+        seen_targets: set[str] = set()
+        if obj.in_reply_to:
+            direct_id = _local_object_public_id(origin, obj.in_reply_to)
+            if direct_id is not None and opinions_mod.own_post(store.conn, client, direct_id) is not None:
+                reply_targets.append(obj.in_reply_to)
+                seen_targets.add(obj.in_reply_to)
+            for (root_iri,) in client.execute("SELECT DISTINCT object_iri FROM federation_opinions WHERE opinion_iri=? AND kind='reply'", (obj.in_reply_to,)).fetchall():
+                candidate = str(root_iri)
+                if candidate in seen_targets:
+                    continue
+                root_id = _local_object_public_id(origin, candidate)
+                if root_id is not None and opinions_mod.own_post(store.conn, client, root_id) is not None:
+                    reply_targets.append(candidate)
+                    seen_targets.add(candidate)
+        added = 0
+        for target_iri in reply_targets:
+            added += opinions_store.store_objects(client, target_iri, [item], quoting=set(), delivered={obj.object_iri}, now=delivered_at)
+        if obj.quote:
+            quote_id = _local_object_public_id(origin, obj.quote)
+            if quote_id is not None and opinions_mod.own_post(store.conn, client, quote_id) is not None:
+                added += opinions_store.store_objects(client, obj.quote, [item], quoting={obj.object_iri}, delivered={obj.object_iri}, now=delivered_at)
+        return added
+
     def _private_notices(store: accounts_store.AccountStore, client: Any, origin: str, event: TimelineEventRequest) -> list[TimelineNotice]:
         """The automatic notices for a non-public ``Create`` that mentions or addresses accounts (Section 6.2 rule 4). Claire stores the sender and the time only.
 
@@ -1338,7 +1367,7 @@ def federation_internal_routes(settings: Any, *, now: Callable[[], float] = time
             return answer("accepted", None, removed) if removed else answer("ignored", "no_item")
         if event.public is not True:
             # Claire has no visibility model for an object that is not public (Section 6.2 rule 2). An item that the author changed to not public goes.
-            removed = client_store.delete_timeline_items(client, event.object_iri, actor_iri) if event.type == "Update" else 0
+            removed = (client_store.delete_timeline_items(client, event.object_iri, actor_iri) + opinions_store.delete_opinion(client, event.object_iri, actor_iri)) if event.type == "Update" else 0
             return answer("ignored", "not_public", removed, _private_notices(store, client, origin, event) if event.type == "Create" else None)
         obj = event.object
         if obj is None or obj.object_iri != event.object_iri:
@@ -1350,9 +1379,12 @@ def federation_internal_routes(settings: Any, *, now: Callable[[], float] = time
             return answer("rejected", refusal)
         item = obj.model_dump(mode="json")
         if event.type == "Update":
-            changed = client_store.update_timeline_items(client, item=item, now=now())
-            return answer("accepted", None, changed) if changed else answer("ignored", "no_item")
+            timeline_changed = client_store.update_timeline_items(client, item=item, now=now())
+            opinion_changed = opinions_store.update_opinion(client, item=item, now=now())
+            changed = timeline_changed or opinion_changed
+            return answer("accepted", None, timeline_changed or (1 if opinion_changed else 0)) if changed else answer("ignored", "no_item")
 
+        delivered_opinions = _record_delivered_opinions(store, client, origin, obj, item, now()) if event.type == "Create" else 0
         # ``Create`` and ``Announce``: one item for each account that is an actor and follows the author or the announcer (Section 6.4).
         actor_ids = _actor_account_ids(store)
         followers = set(client_store.accounts_following_actor(client, actor_iri, actor_ids))
@@ -1360,7 +1392,7 @@ def federation_internal_routes(settings: Any, *, now: Callable[[], float] = time
         mentioned = _mentioned_accounts(store, origin, event, obj, actor_ids) if event.type == "Create" else set()
         accounts = sorted(followers | mentioned)
         if not accounts:
-            return answer("ignored", "not_followed")
+            return answer("accepted", None, delivered_opinions) if delivered_opinions else answer("ignored", "not_followed")
         rate = int(client_store.get_reading_settings(conn)["mention_rate_per_hour"])
         author_host = _peer_host(conn, obj.author.iri, origin)
         announced_by = None
@@ -1402,8 +1434,8 @@ def federation_internal_routes(settings: Any, *, now: Callable[[], float] = time
             # The label is the handle of the author when the object gives it: an actor of this server (RD30) has a number in its address, not a name.
             notification_events.ap_mention(settings.db_file, account_ids=new_mentions, actor_iri=obj.author.iri, actor_label=(obj.author.handle or "").lstrip("@") or None)
         if limited == len(accounts):
-            return answer("ignored", "rate_limited")
-        return answer("accepted", None, made)
+            return answer("accepted", None, delivered_opinions) if delivered_opinions else answer("ignored", "rate_limited")
+        return answer("accepted", None, made or delivered_opinions)
 
     async def timeline_event(request: Request) -> Response:
         try:

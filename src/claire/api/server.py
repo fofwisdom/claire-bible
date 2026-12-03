@@ -6562,10 +6562,13 @@ def create_app(
         reply = ""
         if note.in_reply_to_iri:
             reply = f'<div class="ni-reply">{html.escape(_t("home.note_page.reply_to"))}: <a href="{html.escape(note.in_reply_to_iri, quote=True)}" rel="nofollow noopener noreferrer">{html.escape(note.in_reply_to_iri)}</a></div>'
+        from ..i18n import browser_catalog_json
+
+        locale = get_locale()
         published_iso = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(float(note.published_at)))
         template_path = Path(__file__).resolve().parent / "templates" / "note_item.html"
         page = string.Template(template_path.read_text(encoding="utf-8")).safe_substitute(
-            lang=html.escape(get_locale(), quote=True),
+            lang=html.escape(locale, quote=True),
             title=html.escape(f"{display_name}: {excerpt[:80]}", quote=True),
             description=html.escape(excerpt, quote=True),
             url=html.escape(permalinks.permalink_url(origin, found.token) if origin else permalinks.permalink_path(found.token), quote=True),
@@ -6578,6 +6581,9 @@ def create_app(
             body=body,
             published_iso=published_iso,
             edited="" if note.edited_at is None else f'<span class="ni-chip">{html.escape(_t("home.timeline.edited"))}</span>',
+            opinions_title=html.escape(_t("share.sc.tab_opinions")),
+            opinions_url=html.escape(f"{permalinks.permalink_path(found.token)}/opinions", quote=True),
+            i18n_catalog_json=browser_catalog_json(locale, scope="share"),
         )
         return HTMLResponse(page, headers={"Referrer-Policy": "strict-origin-when-cross-origin"})
 
@@ -7055,22 +7061,88 @@ def create_app(
 
         return _make
 
+    def _opinions_actions_payload(client: Any, *, viewer: Any, actor_ids: set[int], object_iri: str, opinions: list[dict[str, Any]], is_post: bool, author_handle: str | None, remote_object: bool = False) -> dict[str, Any] | None:
+        from .accounts_routes import opinion_actions
+
+        if viewer is None or viewer.scope != "owner" or viewer.account_id is None or viewer.account_id not in actor_ids:
+            return None
+        states = opinion_actions.item_states(client, viewer.account_id, [object_iri, *(o["iri"] for o in opinions)])
+        obj_state = states.get(object_iri, {})
+        payload: dict[str, Any] = {
+            "item_url": opinion_actions.OPINION_ITEM_PATH,
+            "notes_url": "/api/federation/notes",
+            "post": is_post,
+            "author_handle": author_handle,
+            "liked": bool(obj_state.get("favourited")),
+            "boosted": bool(obj_state.get("boosted")),
+            "starred": bool(obj_state.get("starred")),
+            "states": {iri: value for iri, value in states.items() if iri != object_iri},
+        }
+        if remote_object:
+            payload["remote_object"] = True
+        return payload
+
     async def permalink_opinions_route(request: Request) -> Response:
-        """``GET /silvercord/{token}/opinions`` and ``GET /silvercord/{token}/renditions/{template}/opinions``: the opinions of the object of the page, with the refresh state of its fetch (DOCUMENT_RENDITIONS_AND_PUBLICATION_DESIGN.md Sections 5.8 and 5.11 B and D, phase E7a). A request starts a fetch when the conditions of Section 5.11 B2 hold; anonymous visitors too, because the conditions are of the object. The access rules are the ones of the document; a document that is not published gives ``{"published": false}`` (Section 5.11 D6). A withdrawn object (PUBLISH_VIEW_AND_PREVIEW_DESIGN.md PV7) exists and keeps its opinions: the route gives them as for a published object."""
+        """``GET /silvercord/{token}/opinions`` and ``GET /silvercord/{token}/renditions/{template}/opinions``: the opinions of the document or note of the page, with the refresh state of its fetch and ActivityPub interaction state."""
         from ..federation import opinions as opinions_mod
+        from ..store import federation_notes as notes_store
         from ..store import federation_opinions as opinions_store
-        from .accounts_routes import opinion_actions, rendition_marks
+        from .accounts_routes import rendition_marks
 
         token = str(request.path_params.get("token", ""))
         template = request.path_params.get("template")
         if not permalinks.plausible_token(token) or (template is not None and template not in RENDITION_TEMPLATE_IDS):
             return PlainTextResponse("Not Found", status_code=404)
         found, doc_meta, gone, pending = await asyncio.to_thread(_load_document_permalink, token, with_detail=False)
-        if found is None or found.kind != "document":
+        if found is None or found.kind not in ("document", "note"):
             return PlainTextResponse("Not Found", status_code=404)
         if found.alias is not None:
             return RedirectResponse(permalinks.permalink_path(found.token) + (f"/renditions/{template}" if template else "") + "/opinions", status_code=308)
-        if found.gone_at is not None or gone or doc_meta is None:
+        if found.gone_at is not None or gone:
+            return PlainTextResponse("Gone", status_code=410)
+        origin = s.public_url.rstrip("/") if getattr(s, "public_url", "") else _public_origin(request)
+        viewer = await resolve_optional_session_principal(runtime_cfg, request.scope)
+        headers = {"Cache-Control": "private, no-store", "X-Robots-Tag": "noindex, nofollow", "Referrer-Policy": "strict-origin-when-cross-origin", "Vary": "Cookie"}
+
+        if found.kind == "note":
+            if template is not None:
+                return PlainTextResponse("Not Found", status_code=404)
+
+            def _note_view() -> tuple[int, dict[str, Any] | None]:
+                conn = dbm.connect_existing(s.db_file)
+                client = client_db.connect_client_existing(client_db.client_db_path(s.db_file))
+                try:
+                    note = notes_store.get_note(client, int(found.target))
+                    if note is None:
+                        return 404, None
+                    if note.deleted_at is not None:
+                        return 410, None
+                    author_row = conn.execute("SELECT status, username FROM accounts WHERE id=?", (int(note.account_id),)).fetchone()
+                    if author_row is None or str(author_row[0]) != "active" or not author_row[1]:
+                        return 404, None
+                    object_iri = f"{origin}/ap/objects/{note.public_id}"
+                    if opinions_store.request_fetch(client, object_iri, own=True, object_published=float(note.published_at), now=time.time()) is not None:
+                        client.commit()
+                    actor_ids = {int(row[0]) for row in conn.execute("SELECT id FROM accounts WHERE status='active' AND username IS NOT NULL")}
+                    moderator = viewer is not None and viewer.scope == "owner" and (viewer.account_id == int(note.account_id) or viewer.server_role == "admin")
+                    frame_url_fn = _opinion_frame_url_fn(object_iri)
+                    view = opinions_mod.opinions_view(conn, client, object_iri=object_iri, object_public_id=int(note.public_id), origin=origin, actor_ids=actor_ids, now=time.time(), moderator=moderator, frame_base=None if frame_url_fn is not None else request.url.path, frame_url_fn=frame_url_fn)
+                    author_handle = None if (viewer is not None and viewer.account_id == int(note.account_id)) else note_handle(f"@{author_row[1]}@{runtime_cfg.expected_authority}")
+                    view["actions"] = _opinions_actions_payload(client, viewer=viewer, actor_ids=actor_ids, object_iri=object_iri, opinions=view["opinions"], is_post=True, author_handle=author_handle)
+                    view["origin_url"] = permalinks.permalink_url(origin, found.token)
+                    return 200, view
+                finally:
+                    client.close()
+                    conn.close()
+
+            status_code, note_view = await asyncio.to_thread(_note_view)
+            if status_code == 410:
+                return PlainTextResponse("Gone", status_code=410)
+            if status_code != 200 or note_view is None:
+                return PlainTextResponse("Not Found", status_code=404)
+            return JSONResponse(note_view, headers=headers)
+
+        if doc_meta is None:
             return PlainTextResponse("Gone", status_code=410)
         try:
             kb = theme_mgr.get_kb(int(found.kb_id or 0))
@@ -7081,8 +7153,6 @@ def create_app(
             return PlainTextResponse("Not Found", status_code=404)
         if not is_member and _kb_decide(request, kb, "read") != "allow" and not found.link_access:
             return PlainTextResponse("Not Found", status_code=404)
-        origin = s.public_url.rstrip("/") if getattr(s, "public_url", "") else _public_origin(request)
-        viewer = await resolve_optional_session_principal(runtime_cfg, request.scope)
 
         def _view() -> dict[str, Any]:
             conn = dbm.connect_existing(s.db_file)
@@ -7108,20 +7178,9 @@ def create_app(
                 moderator = viewer is not None and viewer.scope == "owner" and (viewer.account_id == author_account_id or viewer.server_role == "admin")
                 frame_url_fn = _opinion_frame_url_fn(object_iri)
                 view = opinions_mod.opinions_view(conn, client, object_iri=object_iri, object_public_id=public_id, origin=origin, actor_ids=actor_ids, now=time.time(), moderator=moderator, frame_base=None if frame_url_fn is not None else request.url.path, frame_url_fn=frame_url_fn)
-                # A signed-in account that is an actor gets the routes of its actions (Sections 5.6 rule 4 and 5.11 D4 and D9, phase E7d). Since RD30 each action uses the federation client: the like of the post is the favourite of the item of the object. Only a document object is a post with a like; the author does not like an own post.
-                view["actions"] = None
-                if viewer is not None and viewer.scope == "owner" and viewer.account_id is not None and viewer.account_id in actor_ids:
-                    is_post = template in (None, PRIMARY_RENDITION_TEMPLATE)
-                    states = opinion_actions.item_states(client, viewer.account_id, [object_iri, *(o["iri"] for o in view["opinions"])])
-                    view["actions"] = {
-                        "item_url": opinion_actions.OPINION_ITEM_PATH, "notes_url": "/api/federation/notes",
-                        "post": is_post and viewer.account_id != author_account_id,
-                        # The first mention chip of a reply to the object (owner decision 2026-12-02: the mentions of a note are the handles of its content). No chip for the own object.
-                        # ``None`` also when the value is not a valid handle (a development server whose authority has a port).
-                        "author_handle": None if viewer.account_id == author_account_id else next((note_handle(f"@{row[0]}@{runtime_cfg.expected_authority}") for row in conn.execute("SELECT username FROM accounts WHERE id=? AND username IS NOT NULL", (author_account_id,))), None),
-                        "liked": bool(states.get(object_iri, {}).get("favourited")),
-                        "states": {iri: value for iri, value in states.items() if iri != object_iri},
-                    }
+                is_post = template in (None, PRIMARY_RENDITION_TEMPLATE)
+                author_handle = None if (viewer is not None and viewer.account_id == author_account_id) else next((note_handle(f"@{row[0]}@{runtime_cfg.expected_authority}") for row in conn.execute("SELECT username FROM accounts WHERE id=? AND username IS NOT NULL", (author_account_id,))), None)
+                view["actions"] = _opinions_actions_payload(client, viewer=viewer, actor_ids=actor_ids, object_iri=object_iri, opinions=view["opinions"], is_post=is_post, author_handle=author_handle)
                 return view
             finally:
                 client.close()
@@ -7129,11 +7188,12 @@ def create_app(
 
         view = await asyncio.to_thread(_view)
         # The posts of other people are not indexed under this server (Section 5.11 D7).
-        return JSONResponse(view, headers={"Cache-Control": "private, no-store", "X-Robots-Tag": "noindex, nofollow", "Referrer-Policy": "strict-origin-when-cross-origin", "Vary": "Cookie"})
+        return JSONResponse(view, headers=headers)
 
     async def permalink_opinion_frame_route(request: Request) -> Response:
-        """``GET /silvercord/{token}/opinions/{key}`` and ``GET /silvercord/{token}/renditions/{template}/opinions/{key}``: the formatted body and the attachments of one opinion of the object of the page, as a page for a sandbox frame (DOCUMENT_RENDITIONS_AND_PUBLICATION_DESIGN.md Section 5.11 D2, phase E7e). ``{key}`` is ``federation_opinions.opinion_key`` of the opinion. The access rules are the ones of the document; a hidden opinion has no frame. The page has no script, no resource, and an opaque origin; an attachment is a link (no media proxy for a reader without an account)."""
+        """``GET /silvercord/{token}/opinions/{key}`` and ``GET /silvercord/{token}/renditions/{template}/opinions/{key}``: the formatted body and the attachments of one opinion of the document or note, as a page for a sandbox frame."""
         from . import usercontent
+        from ..store import federation_notes as notes_store
         from ..store import federation_opinions as opinions_store
         from .accounts_routes import rendition_marks
 
@@ -7143,11 +7203,44 @@ def create_app(
         if not permalinks.plausible_token(token) or not re.fullmatch(r"[0-9a-f]{16}", key) or (template is not None and template not in RENDITION_TEMPLATE_IDS):
             return PlainTextResponse("Not Found", status_code=404)
         found, doc_meta, gone, pending = await asyncio.to_thread(_load_document_permalink, token, with_detail=False)
-        if found is None or found.kind != "document":
+        if found is None or found.kind not in ("document", "note"):
             return PlainTextResponse("Not Found", status_code=404)
         if found.alias is not None:
             return RedirectResponse(permalinks.permalink_path(found.token) + (f"/renditions/{template}" if template else "") + f"/opinions/{key}", status_code=308)
-        if found.gone_at is not None or gone or doc_meta is None:
+        if found.gone_at is not None or gone:
+            return PlainTextResponse("Gone", status_code=410)
+        origin = s.public_url.rstrip("/") if getattr(s, "public_url", "") else _public_origin(request)
+
+        if found.kind == "note":
+            if template is not None:
+                return PlainTextResponse("Not Found", status_code=404)
+
+            def _note_opinion() -> tuple[int, Any]:
+                conn = dbm.connect_existing(s.db_file, readonly=True)
+                client = client_db.connect_client_existing(client_db.client_db_path(s.db_file))
+                try:
+                    note = notes_store.get_note(client, int(found.target))
+                    if note is None:
+                        return 404, None
+                    if note.deleted_at is not None:
+                        return 410, None
+                    author_row = conn.execute("SELECT status, username FROM accounts WHERE id=?", (int(note.account_id),)).fetchone()
+                    if author_row is None or str(author_row[0]) != "active" or not author_row[1]:
+                        return 404, None
+                    opinion = next((o for o in opinions_store.opinions_of(client, f"{origin}/ap/objects/{note.public_id}") if opinions_store.opinion_key(o.opinion_iri) == key), None)
+                    return (404, None) if opinion is None else (200, opinion)
+                finally:
+                    client.close()
+                    conn.close()
+
+            status_code, opinion = await asyncio.to_thread(_note_opinion)
+            if status_code == 410:
+                return PlainTextResponse("Gone", status_code=410)
+            if opinion is None:
+                return PlainTextResponse("Not Found", status_code=404)
+            return usercontent.remote_item_response(content_html=opinion.content_html, attachments=opinion.attachments, language=opinion.language, frame_ancestors="'self'", extra_headers={"x-frame-options": "SAMEORIGIN", "x-robots-tag": "noindex, nofollow"})
+
+        if doc_meta is None:
             return PlainTextResponse("Gone", status_code=410)
         try:
             kb = theme_mgr.get_kb(int(found.kb_id or 0))
@@ -7158,7 +7251,6 @@ def create_app(
             return PlainTextResponse("Not Found", status_code=404)
         if not is_member and _kb_decide(request, kb, "read") != "allow" and not found.link_access:
             return PlainTextResponse("Not Found", status_code=404)
-        origin = s.public_url.rstrip("/") if getattr(s, "public_url", "") else _public_origin(request)
 
         def _opinion() -> Any:
             conn = dbm.connect_existing(s.db_file, readonly=True)
@@ -7183,7 +7275,6 @@ def create_app(
         """``GET /silvercord/{token}/renditions/remote/{key}/opinions``: the opinions of a cached rendition of another Claire server, fetched from its origin (DOCUMENT_RENDITIONS_AND_PUBLICATION_DESIGN.md Section 5.11 C2). A request asks for a fetch with the conditions of rule B2 (the sidecar walks from the object at its origin)."""
         from ..federation import opinions as opinions_mod
         from ..store import federation_opinions as opinions_store
-        from .accounts_routes import opinion_actions
 
         token = str(request.path_params.get("token", ""))
         key = str(request.path_params.get("key", ""))
@@ -7222,19 +7313,8 @@ def create_app(
                 actor_ids = {int(r[0]) for r in conn.execute("SELECT id FROM accounts WHERE status='active' AND username IS NOT NULL")}
                 frame_url_fn = _opinion_frame_url_fn(copy.iri)
                 view = opinions_mod.opinions_view(conn, client, object_iri=copy.iri, object_public_id=None, origin=origin, actor_ids=actor_ids, now=time.time(), frame_base=None if frame_url_fn is not None else request.url.path, frame_url_fn=frame_url_fn)
-                view["actions"] = None
-                if viewer is not None and viewer.scope == "owner" and viewer.account_id is not None and viewer.account_id in actor_ids:
-                    states = opinion_actions.item_states(client, viewer.account_id, [copy.iri, *(o["iri"] for o in view["opinions"])])
-                    view["actions"] = {
-                        "item_url": opinion_actions.OPINION_ITEM_PATH,
-                        "notes_url": "/api/federation/notes",
-                        "post": copy.rendition_of is None,
-                        # The first mention chip of a reply to the object (owner decision 2026-12-02).
-                        "author_handle": None if not copy.account_handle else note_handle(copy.account_handle),
-                        "liked": bool(states.get(copy.iri, {}).get("favourited")),
-                        "states": {iri: value for iri, value in states.items() if iri != copy.iri},
-                        "remote_object": True,
-                    }
+                author_handle = None if not copy.account_handle else note_handle(copy.account_handle)
+                view["actions"] = _opinions_actions_payload(client, viewer=viewer, actor_ids=actor_ids, object_iri=copy.iri, opinions=view["opinions"], is_post=copy.rendition_of is None, author_handle=author_handle, remote_object=True)
                 view["origin_url"] = copy.url or copy.iri
                 return view
             finally:
