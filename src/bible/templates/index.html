@@ -75,6 +75,7 @@
 <link rel=stylesheet href=/static/css/shared_ui.css/>
 <link rel=stylesheet href=/static/css/workspace.css/>
 <link rel=stylesheet href=/static/css/reader.css/>
+<link rel=stylesheet href=/static/css/doc_view.css/>
 <link rel=stylesheet href=/static/css/user_home.css/>
 <link rel=stylesheet href=/static/css/ap_interactions.css/>
 <link rel=stylesheet href=/static/css/mention_field.css/>
@@ -431,6 +432,7 @@
               <button onclick="setReadFS(-2)" title="${t:ws.reader.font_smaller}" aria-label="${t:ws.reader.font_smaller}">A−</button>
               <button onclick="setReadFS(2)" title="${t:ws.reader.font_larger}" aria-label="${t:ws.reader.font_larger}">A+</button>
             </div>
+            <button type="button" id="rfontbtn" class="rfont" data-doc-font-toggle="1" onclick="toggleReadFont()" aria-pressed="false" title="${t:reader.font.toggle}" aria-label="${t:reader.font.toggle}">${t:reader.font.sans}</button>
             <button class="rshare" onclick="shareDoc()" title="${t:ws.reader.share}" aria-label="${t:ws.reader.share}"><span data-icon="link"></span></button>
             <button type="button" class="rctx" id="rctxbtn" hidden aria-controls="detailpane" onclick="openContextPanel()" title="${t:nav.context_open}" aria-label="${t:nav.context_open}"><svg class="lineicon" viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 3.5h11v9h-11zM10 3.5v9"/></svg></button>
           </div>
@@ -541,6 +543,7 @@
 <script src=/static/js/graph/renderers.js></script>
 <script src=/static/js/graph/network.js></script>
 <script src=/static/js/renderers/doc_content.js></script>
+<script src=/static/js/doc_view.js></script>
 <script src=/static/js/reader.js></script>
 <script src=/static/js/command_palette.js></script>
 <script src=/static/js/mention_field.js></script>

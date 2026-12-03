@@ -68,15 +68,19 @@ body:not([data-layout="two-panel"]) .tt-main-area { flex-direction: row; }
 body[data-layout="three-panel"] .tt-stream,
 body:not([data-layout="two-panel"]) .tt-stream { flex: 1.1; min-width: 320px; border-right: 1px solid var(--border); display: flex; flex-direction: column; overflow: hidden; background: var(--bg); }
 body[data-layout="three-panel"] .tt-reader-pane,
-body:not([data-layout="two-panel"]) .tt-reader-pane { flex: 1.4; min-width: 420px; max-width: 680px; border-left: 0; background: var(--bg); overflow-y: auto; display: block; }
+body:not([data-layout="two-panel"]) .tt-reader-pane { flex: 1.4; min-width: 420px; max-width: 780px; border-left: 0; background: var(--bg); overflow-y: auto; display: block; }
 
 /* Two-Panel Mode (Split Top/Bottom) */
 body[data-layout="two-panel"] .tt-main-area { flex-direction: column; }
 body[data-layout="two-panel"] .tt-stream { flex: 1; min-height: 180px; max-height: 48%; border-bottom: 1px solid var(--border); border-right: 0; display: flex; flex-direction: column; overflow: hidden; background: var(--bg); }
 body[data-layout="two-panel"] .tt-reader-pane { flex: 1.4; min-height: 240px; border-left: 0; background: var(--bg); overflow-y: auto; display: block; }
-/* The reader of the two-panel mode is as wide as the window. The header, the action bar, the text, and the entity bar of the document stay in one column of reading width. */
-body[data-layout="two-panel"] .tt-article-card { max-width: 920px; margin: 0 auto; border-top: 0; }
-body[data-layout="two-panel"] .tt-reader-body { max-width: none; }
+/* Unified Document View (DQ3=A): keep the two-panel reading column centered at 780px inside the wide pane. */
+body[data-layout="two-panel"] .tt-article-card { max-width: 780px; margin: 0 auto; border-top: 0; }
+
+/* Reader rail container (#pane-reader) holds cb-heading-rail without clipping scroll inside .synd-reader-scroll. */
+#pane-reader.tt-reader-pane { position: relative; display: flex; flex-direction: column; overflow: hidden; }
+#pane-reader .synd-reader-scroll { flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden; scrollbar-width: none; -ms-overflow-style: none; }
+#pane-reader .synd-reader-scroll::-webkit-scrollbar { display: none; }
 
 /* Left TT-RSS Tree */
 .tt-tree-hdr { display: flex; align-items: center; justify-content: space-between; padding: 3px 8px; font-size: 11px; font-weight: 700; color: var(--muted); text-transform: uppercase; letter-spacing: 0.03em; }
@@ -349,46 +353,23 @@ body[data-list-style="compact"] .cl-avatar { width: 22px; height: 22px; font-siz
 .tt-linklike { border: 0; background: transparent; padding: 0; color: var(--accent); font-size: 12px; font-weight: 600; cursor: pointer; }
 .tt-linklike:hover { text-decoration: underline; }
 
-/* Unified Article Reader */
-.tt-article-card { background: var(--card-bg); padding: 18px 26px 18px; border-top: 1px solid var(--border); }
-.tt-art-header { display: flex; flex-direction: column; gap: 8px; padding-bottom: 12px; border-bottom: 1px solid var(--border); }
+/* Unified Article Reader (inherits .doc-stage / .doc-shell / .doc-content / .doc-abstract-card from doc_view.css) */
+.tt-article-card { background: var(--card-bg); border-top: 1px solid var(--border); }
+.tt-art-header { display: flex; flex-direction: column; gap: 6px; padding-bottom: 10px; border-bottom: 1px solid var(--border); }
 .tt-art-title-row { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
-.tt-art-title { margin: 0; font-size: 20px; font-weight: 700; line-height: 1.38; color: var(--fg); }
 .tt-art-title a { color: inherit; text-decoration: none; }
 .tt-art-title a:hover { color: var(--accent); text-decoration: underline; }
 .tt-art-meta { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; font-size: 12px; color: var(--muted); }
 
-/* Unified Content Switcher Bar (Collected Original ⇄ Claire Ingested Body) */
-.tt-view-switcher { margin: 12px 0 14px; padding: 8px 10px; border-radius: 8px; border: 1px solid var(--border); background: var(--panel-bg); display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; }
+/* Host Action Strip */
+.tt-view-switcher { margin: 0 0 12px; padding: 7px 10px; border-radius: 8px; border: 1px solid var(--border); background: var(--panel-bg); display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; }
 .tt-seg { display: inline-flex; align-items: center; gap: 3px; background: var(--bg); padding: 3px; border-radius: 6px; border: 1px solid var(--border); }
 .tt-seg-btn { border: 0; background: transparent; color: var(--muted); padding: 5px 11px; border-radius: 4px; font-size: 12px; font-weight: 700; cursor: pointer; display: inline-flex; align-items: center; gap: 5px; }
 .tt-seg-btn:hover { color: var(--fg); background: var(--hover); }
 .tt-seg-btn.active { background: var(--accent); color: #ffffff; }
 
-/* Faithful Claire .doc-content Typography */
-.tt-reader-body { max-width: 78ch; --read-fs: 15px; }
-.tt-reader-body.font-serif .doc-content { font-family: 'Noto Serif KR', Georgia, 'Times New Roman', serif; }
-.doc-content { line-height: 1.78; font-size: var(--read-fs, 15px); color: var(--fg); word-break: keep-all; overflow-wrap: break-word; }
-.doc-content h1 { font-size: 1.45em; margin: 1em 0 0.45em; }
-.doc-content h2 { font-size: 1.24em; margin: 1.15em 0 0.45em; border-bottom: 1px solid var(--border); padding-bottom: 0.22em; }
-.doc-content h3 { font-size: 1.1em; margin: 1em 0 0.35em; }
-.doc-content p { margin: 0.68em 0; }
-.doc-content ul, .doc-content ol { margin: 0.55em 0; padding-left: 1.5em; }
-.doc-content li { margin: 0.28em 0; }
-.doc-content a { color: var(--accent); }
-.doc-content blockquote { margin: 0.85em 0; padding: 0.45em 1em; border-left: 3px solid var(--accent); background: var(--panel-bg); color: var(--fg); border-radius: 0 6px 6px 0; font-family: 'Noto Serif KR', Georgia, serif; }
-.doc-content code { background: var(--chip-bg); padding: 0.12em 0.38em; border-radius: 4px; font-size: 0.9em; font-family: 'D2Coding', monospace; }
-.doc-content pre { background: var(--panel-bg); border: 1px solid var(--border); border-radius: 6px; padding: 0.85em 1em; overflow-x: auto; font-size: 0.88em; }
-.doc-content pre code { background: transparent; padding: 0; }
-.doc-content table { border-collapse: collapse; margin: 0.85em 0; width: 100%; font-size: 0.92em; }
-.doc-content th, .doc-content td { border: 1px solid var(--border); padding: 0.45em 0.7em; text-align: left; }
-.doc-content th { background: var(--panel-bg); font-weight: 700; }
-.doc-content figure { margin: 1em 0; padding: 12px; border: 1px solid var(--border); border-radius: 8px; background: var(--panel-bg); text-align: center; }
-.doc-content figcaption { margin-top: 6px; font-size: 0.84em; color: var(--muted); }
-.tt-summary-callout { margin: 0 0 14px; padding: 10px 14px; border-left: 4px solid var(--accent2); border-radius: 6px; background: rgba(26, 127, 55, 0.08); font-size: 13.5px; line-height: 1.6; }
-
-/* TT-RSS Bottom Entity (= Tag) Bar */
-.tt-entity-bar { margin-top: 16px; padding-top: 10px; border-top: 1px dashed var(--border); display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; font-size: 12px; }
+/* TT-RSS Bottom Entity (= Tag) Bar & Stream Card Chips */
+.tt-entity-bar { margin-top: 20px; padding-top: 12px; border-top: 1px dashed var(--border); display: flex; flex-direction: column; gap: 8px; font-size: 12px; }
 .tt-entity-chip { display: inline-flex; align-items: center; gap: 4px; padding: 2px 8px; border-radius: 999px; font-size: 11.5px; font-weight: 600; border: 1px solid var(--border); background: var(--chip-bg); color: var(--fg); cursor: pointer; }
 .tt-entity-chip.resolved { border-color: rgba(9, 105, 218, 0.4); color: var(--accent); background: var(--active); }
 .tt-entity-chip.candidate { border-style: dashed; color: var(--muted); }
@@ -404,7 +385,8 @@ body[data-list-style="compact"] .cl-avatar { width: 22px; height: 22px; font-siz
   .tt-tabbar-accounts { display: none; }
   .tt-tab { padding: 0 10px; }
   .tt-workspace { flex-direction: column; overflow-y: auto; }
-  .tt-tree, .tt-stream, .tt-reader-pane { width: 100%; border-right: 0; border-left: 0; border-bottom: 1px solid var(--border); }
+  .tt-tree, .tt-stream, .tt-reader-pane { width: 100%; max-width: none; min-width: 0; border-right: 0; border-left: 0; border-bottom: 1px solid var(--border); }
+  #pane-reader.tt-reader-pane { min-height: 280px; }
 }
 .tt-btn[disabled] { opacity: 0.5; cursor: not-allowed; }
 
@@ -550,6 +532,8 @@ button.tt-link-dot.peer-dot:hover { background: rgba(26, 127, 55, 0.2); }
 .peer-where li { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 8px; }
 .peer-where a { color: var(--accent); text-decoration: none; overflow-wrap: anywhere; }
 .peer-where code { flex-basis: 100%; font-family: 'D2Coding', monospace; font-size: 11px; color: var(--muted); overflow-wrap: anywhere; }
+.tt-summary-callout.peer-retracted,
+.tt-summary-callout.peer-provenance { margin: 0 0 14px; padding: 10px 14px; border-left: 4px solid var(--accent2); border-radius: 6px; font-size: 13.5px; line-height: 1.6; }
 .tt-summary-callout.peer-retracted { border-left-color: #cf222e; background: rgba(207, 34, 46, 0.07); }
 .tt-summary-callout.peer-retracted ul { margin: 6px 0 0; padding-left: 18px; font-size: 12.5px; }
 .tt-summary-callout.peer-provenance { border-left-color: var(--accent); background: var(--panel-bg); font-size: 12.5px; margin-top: 10px; }
@@ -654,7 +638,8 @@ body[data-stage="collect"] .kb-only, body:not([data-stage="collect"]) .client-on
 .synd-pv-notice { margin: 0; padding-left: 18px; display: flex; flex-direction: column; gap: 3px; font-size: 12px; color: var(--muted); line-height: 1.5; }
 /* Two-panel layout: the publish view takes the full height, and the reader (the same document) is hidden while it is open. */
 body[data-layout="two-panel"][data-publish-view] .tt-stream { max-height: none; flex: 1; border-bottom: 0; }
-body[data-layout="two-panel"][data-publish-view] .tt-reader-pane { display: none; }
+body[data-layout="two-panel"][data-publish-view] .tt-reader-pane,
+body[data-layout="two-panel"][data-publish-view] #pane-reader { display: none; }
 /* Feed view (FP4-F3) */
 .synd-feed-form { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 4px; padding: 4px 8px 2px 18px; }
 .synd-feed-form input[type="text"] { width: 100%; min-width: 0; height: 26px; box-sizing: border-box; }

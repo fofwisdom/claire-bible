@@ -309,99 +309,27 @@
     return null;
   }
 
-  /* --- CSS Custom Highlight API for Document Body Entity Marks --- */
-  var activeMarkRanges = [];
-  var hoverMarkEntityId = null;
-  var markListenersBound = false;
-
-  function isAsciiAlnum(ch) {
-    if (!ch) return false;
-    var code = ch.charCodeAt(0);
-    return (code >= 48 && code <= 57) || (code >= 65 && code <= 90) || (code >= 97 && code <= 122);
-  }
-
-  function collectCandidates(ring1) {
-    var raw = [];
-    var totalNames = 0;
-    (ring1 || []).forEach(function (n) {
-      var names = [];
-      if (n.label) names.push(n.label);
-      else if (n.name) names.push(n.name);
-      if (Array.isArray(n.aliases)) {
-        n.aliases.forEach(function (a) { if (a && typeof a === "string") names.push(a); });
-      }
-      names.forEach(function (s) {
-        var trimmed = s.trim();
-        if (!trimmed) return;
-        totalNames += 1;
-        if (trimmed.length < 2) return;
-        var isShortAscii = trimmed.length <= 3 && /^[A-Za-z0-9]{2,3}$/.test(trimmed);
-        raw.push({
-          text: trimmed,
-          entityId: n.id,
-          isShortAscii: isShortAscii,
-          key: isShortAscii ? ("exact:" + trimmed) : ("lower:" + trimmed.toLowerCase())
-        });
-      });
-    });
-
-    if (totalNames > 300) return [];
-    var keyEntities = new Map();
-    raw.forEach(function (c) {
-      if (!keyEntities.has(c.key)) keyEntities.set(c.key, new Set());
-      keyEntities.get(c.key).add(c.entityId);
-    });
-
-    var valid = [];
-    var seen = new Set();
-    raw.forEach(function (c) {
-      var entSet = keyEntities.get(c.key);
-      if (entSet && entSet.size === 1) {
-        var pair = c.key + "|" + c.entityId;
-        if (!seen.has(pair)) {
-          seen.add(pair);
-          valid.push(c);
+  /* --- CSS Custom Highlight API for Document Body Entity Marks (delegated to ClaireDocView) --- */
+  var entityMarksCtrl = (window.ClaireDocView && typeof window.ClaireDocView.createEntityMarksController === "function")
+    ? window.ClaireDocView.createEntityMarksController({
+        t: rtrFn,
+        hoverTarget: panelDoc,
+        getLegendEl: function () { return document.getElementById("sc-mark-legend"); },
+        onHoverEntity: function (entityId) { setUnifiedHover(entityId); },
+        onClearHover: function () { clearUnifiedHover(); },
+        onClickEntity: function (entityId) {
+          state.selectedEntityId = entityId;
+          openGraphPanel();
         }
-      }
-    });
-    valid.sort(function (a, b) { return (b.text.length - a.text.length) || a.text.localeCompare(b.text); });
-    return valid;
-  }
-
-  function findMarkableTextNodes(root) {
-    var nodes = [];
-    if (!root || !document.createTreeWalker) return nodes;
-    var walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, {
-      acceptNode: function (node) {
-        if (!node.nodeValue || !node.nodeValue.trim()) return NodeFilter.FILTER_REJECT;
-        var p = node.parentElement;
-        if (!p) return NodeFilter.FILTER_REJECT;
-        if (p.closest("h1, h2, h3, h4, h5, h6, code, pre, a, .katex, .katex-display, script, style")) return NodeFilter.FILTER_REJECT;
-        if (!p.closest("p, li, td, th, blockquote")) return NodeFilter.FILTER_REJECT;
-        return NodeFilter.FILTER_ACCEPT;
-      }
-    });
-    var curr;
-    while ((curr = walker.nextNode())) nodes.push(curr);
-    return nodes;
-  }
+      })
+    : null;
 
   function setMarkHover(entityId) {
-    if (!entityId || typeof CSS === "undefined" || !CSS.highlights || typeof Highlight === "undefined") return;
-    var matching = [];
-    activeMarkRanges.forEach(function (item) {
-      if (item.entityId === entityId) matching.push(item.range);
-    });
-    if (matching.length > 0) {
-      CSS.highlights.set("claire-entity-hover", new Highlight(...matching));
-    } else {
-      CSS.highlights.delete("claire-entity-hover");
-    }
+    if (entityMarksCtrl) entityMarksCtrl.setHover(entityId);
   }
 
   function clearMarkHover() {
-    if (typeof CSS === "undefined" || !CSS.highlights) return;
-    CSS.highlights.delete("claire-entity-hover");
+    if (entityMarksCtrl) entityMarksCtrl.clearHover();
   }
 
   window.setReaderEntityMarkHover = setMarkHover;
@@ -433,136 +361,16 @@
     }
   }
 
-  function getCaretAtPoint(ev) {
-    if (document.caretPositionFromPoint) {
-      var pos = document.caretPositionFromPoint(ev.clientX, ev.clientY);
-      if (pos) return { node: pos.offsetNode, offset: pos.offset };
-    } else if (document.caretRangeFromPoint) {
-      var r = document.caretRangeFromPoint(ev.clientX, ev.clientY);
-      if (r) return { node: r.startContainer, offset: r.startOffset };
-    }
-    return null;
-  }
-
-  function markAtPoint(ev) {
-    if (!activeMarkRanges.length) return null;
-    var caret = getCaretAtPoint(ev);
-    if (!caret) return null;
-    for (var i = 0; i < activeMarkRanges.length; i++) {
-      var item = activeMarkRanges[i];
-      if (item.textNode !== caret.node || caret.offset < item.start || caret.offset > item.end) continue;
-      var rects = item.range.getClientRects();
-      for (var k = 0; k < rects.length; k++) {
-        var r = rects[k];
-        if (ev.clientX >= r.left - 1 && ev.clientX <= r.right + 1 && ev.clientY >= r.top - 1 && ev.clientY <= r.bottom + 1) return item;
-      }
-    }
-    return null;
-  }
-
-  function bindBodyMarkListeners() {
-    if (markListenersBound) return;
-    markListenersBound = true;
-    panelDoc.addEventListener("mousemove", function (ev) {
-      if (!activeMarkRanges.length) {
-        if (panelDoc.style.cursor === "pointer") panelDoc.style.cursor = "";
-        return;
-      }
-      var hit = markAtPoint(ev);
-      if (hit) {
-        panelDoc.style.cursor = "pointer";
-        if (hoverMarkEntityId !== hit.entityId) {
-          hoverMarkEntityId = hit.entityId;
-          setUnifiedHover(hit.entityId);
-        }
-      } else {
-        if (panelDoc.style.cursor === "pointer") panelDoc.style.cursor = "";
-        if (hoverMarkEntityId !== null) {
-          hoverMarkEntityId = null;
-          clearUnifiedHover();
-        }
-      }
-    });
-    panelDoc.addEventListener("mouseleave", function () {
-      if (panelDoc.style.cursor === "pointer") panelDoc.style.cursor = "";
-      if (hoverMarkEntityId !== null) {
-        hoverMarkEntityId = null;
-        clearUnifiedHover();
-      }
-    });
-    panelDoc.addEventListener("click", function (ev) {
-      if (!activeMarkRanges.length) return;
-      var sel = window.getSelection ? window.getSelection() : null;
-      if (sel && !sel.isCollapsed && sel.toString().trim().length > 0) return;
-      var hit = markAtPoint(ev);
-      if (hit) {
-        hoverMarkEntityId = null;
-        clearUnifiedHover();
-        state.selectedEntityId = hit.entityId;
-        openGraphPanel();
-      }
-    });
-  }
-
   function applySilvercordEntityMarks(data) {
-    if (typeof CSS === "undefined" || !CSS.highlights || typeof Highlight === "undefined") return;
-    activeMarkRanges = [];
-    hoverMarkEntityId = null;
-    CSS.highlights.delete("claire-entity");
-    CSS.highlights.delete("claire-entity-hover");
-
+    if (!entityMarksCtrl) return;
     var wrap = document.getElementById("wrap");
-    if (!wrap || (wrap.textContent || "").length > 400000) return;
-    var candidates = collectCandidates(data && data.ring1);
-    if (!candidates.length) return;
-
-    var roots = wrap.querySelectorAll(".doc-content");
-    if (!roots.length) return;
-
-    roots.forEach(function (root) {
-      var textNodes = findMarkableTextNodes(root);
-      textNodes.forEach(function (textNode) {
-        var content = textNode.nodeValue || "";
-        if (!content) return;
-        var lower = content.toLowerCase();
-        var intervals = [];
-        candidates.forEach(function (cand) {
-          var q = cand.isShortAscii ? cand.text : cand.text.toLowerCase();
-          var target = cand.isShortAscii ? content : lower;
-          var len = cand.text.length;
-          var pos = 0;
-          while (pos < target.length) {
-            var idx = target.indexOf(q, pos);
-            if (idx === -1) break;
-            var endIdx = idx + len;
-            pos = idx + 1;
-            if (isAsciiAlnum(cand.text[0]) && idx > 0 && isAsciiAlnum(content[idx - 1])) continue;
-            if (isAsciiAlnum(cand.text[len - 1]) && endIdx < content.length && isAsciiAlnum(content[endIdx])) continue;
-            var overlaps = false;
-            for (var k = 0; k < intervals.length; k++) {
-              if (Math.max(idx, intervals[k].start) < Math.min(endIdx, intervals[k].end)) {
-                overlaps = true;
-                break;
-              }
-            }
-            if (overlaps) continue;
-            intervals.push({ start: idx, end: endIdx });
-            try {
-              var range = new Range();
-              range.setStart(textNode, idx);
-              range.setEnd(textNode, endIdx);
-              activeMarkRanges.push({ range: range, entityId: cand.entityId, textNode: textNode, start: idx, end: endIdx });
-            } catch (_) {}
-          }
-        });
-      });
-    });
-
-    if (activeMarkRanges.length > 0) {
-      CSS.highlights.set("claire-entity", new Highlight(...activeMarkRanges.map(function (i) { return i.range; })));
-      bindBodyMarkListeners();
-    }
+    if (!wrap) return;
+    entityMarksCtrl.apply(wrap, data && data.ring1);
   }
+
+  window.reapplySilvercordEntityMarks = function () {
+    if (state.graphData) applySilvercordEntityMarks(state.graphData);
+  };
 
   /* --- Fallback Radial SVG Renderer (when local_graph.js is not yet merged) --- */
   function buildLocalGraphFallbackHtml(opts) {

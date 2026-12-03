@@ -17,9 +17,16 @@
 <script>
   (function(){ try{ var t=localStorage.getItem('claireTheme')||'light'; document.documentElement.setAttribute('data-theme', t); }catch(e){ document.documentElement.setAttribute('data-theme','light'); } })();
 </script>
+<link rel="preconnect" href="https://fonts.googleapis.com"/>
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin/>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Noto+Sans+KR:wght@400;500;700&family=Noto+Serif+KR:wght@400;700&display=swap"/>
+<link rel="stylesheet" href="https://unpkg.com/katex@0.16.11/dist/katex.min.css" integrity="sha384-nB0miv6/jRmo5UMMR1wu3Gz6NLsoTkbqJghGIsx//Rlm+ZU03BU6SQNC66uf4l5+" crossorigin="anonymous"/>
+<script src="https://unpkg.com/katex@0.16.11/dist/katex.min.js" integrity="sha384-7zkQWkzuo3B5mTepMUcHkMB5jZaolc2xDwL6VFqjFALcbeS9Ggm/Yr2r3Dy4lfFg" crossorigin="anonymous"></script>
+<script src="https://unpkg.com/katex@0.16.11/dist/contrib/auto-render.min.js" integrity="sha384-43gviWU0YVjaDtb/GhzOouOXtZMP/7XUzwPTstBeZFe/+rCMvRwr4yROQP43s0Xk" crossorigin="anonymous"></script>
 <link rel="stylesheet" href="/static/css/theme.css"/>
 <link rel="stylesheet" href="/static/css/appbar.css"/>
 <link rel="stylesheet" href="/static/css/syndication.css"/>
+<link rel="stylesheet" href="/static/css/doc_view.css"/>
 <link rel="stylesheet" href="/static/css/mention_field.css"/>
 </head>
 <body data-auth-scope="__AUTH_SCOPE__" data-app-tab="kb" data-stage="ingest" data-layout="three-panel" data-list-style="list">
@@ -203,7 +210,13 @@
         </section>
 
         <aside id="pane-reader" class="synd-column tt-reader-pane" data-i18n-aria-label="synd.kb.reader.label">
-          <div id="reader-content"></div>
+          <div id="reader-content" class="synd-reader-scroll"></div>
+          <aside class="cb-heading-rail" id="synd-rail" data-i18n-aria-label="ws.reader.rail">
+            <div class="cb-rail-track" id="synd-rail-track" data-i18n-title="ws.reader.rail_title">
+              <div class="cb-rail-fill" id="synd-rail-fill"></div>
+              <div class="cb-diamond-layer" id="synd-rail-diamonds"></div>
+            </div>
+          </aside>
         </aside>
       </div>
     </div>
@@ -250,6 +263,28 @@
 
   <!-- Publish a document publicly (ActivityPub: addressed to the public, delivered also to the followers). This function is independent of the cross-theme dispatch. -->
 
+  <div id="sttmodal" class="sttmodal" role="dialog" aria-modal="true" aria-labelledby="stttitle" style="display:none">
+    <div class="sttsheet" tabindex="-1">
+      <div class="stthead">
+        <div class="sttheading">
+          <h2 id="stttitle" data-i18n="share.stt_title">Speech transcription</h2>
+          <p class="sttdoctitle" id="sttdoctitle"></p>
+          <p class="sttmeta" id="sttmeta"></p>
+        </div>
+        <div class="stttools">
+          <button type="button" data-stt-copy="0" data-i18n-title="ws.stt.copy_text_title"><span data-icon="clipboard"></span> <span data-i18n="ws.stt.copy_text">Copy text</span></button>
+          <button type="button" data-stt-copy="1" data-i18n-title="ws.stt.copy_ts_title"><span data-icon="clock"></span> <span data-i18n="ws.stt.copy_ts">Copy with timestamps</span></button>
+        </div>
+        <button type="button" class="rclose sttclose" data-stt-close="1" data-i18n-title="ws.reader.close_title" data-i18n-aria-label="ws.stt.close">✕</button>
+      </div>
+      <div class="sttsearchbar">
+        <input id="sttq" data-i18n-placeholder="ws.stt.search"/>
+        <span id="sttcount" class="sttcount"></span>
+      </div>
+      <div id="sttbody" class="sttbody"></div>
+    </div>
+  </div>
+
   <script type="module">
     if (!("popover" in HTMLElement.prototype)) {
       import("https://unpkg.com/@oddbird/popover-polyfill@latest/dist/popover.min.js").catch(() => {});
@@ -277,6 +312,8 @@
   <script src="/static/js/appbar.js"></script>
   <script src="/static/js/ingest_dialogs.js"></script>
   <script src="/static/js/command_palette.js"></script>
+  <script src="/static/js/renderers/doc_content.js"></script>
+  <script src="/static/js/doc_view.js"></script>
   <script src="/static/js/syndication_live.js"></script>
   <script src="/static/js/mention_field.js"></script>
   <script src="/static/js/syndication_compose.js"></script>

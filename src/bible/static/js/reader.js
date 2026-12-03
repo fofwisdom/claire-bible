@@ -95,19 +95,42 @@ function setDescLines(v){
 }
 applyDescLines();
 
-// 읽기 글자 크기(A−/A+) — 브라우저에 기억. 팝업의 --read-fs 변수로 .doc-content 본문에 적용.
+// 읽기 글자 크기(A−/A+) 및 서체(고딕/명조) — ClaireDocView 와 동기화.
 let readFS = 16;
 try{ const v=parseInt(localStorage.getItem('claireReadFS')); if(v>=12 && v<=28) readFS=v; }catch(e){}
 function applyReadFS(){
-  const r=document.getElementById('reader'); if(r) r.style.setProperty('--read-fs', readFS+'px');
-  const v=document.getElementById('rfs'); if(v) v.textContent=readFS;
+  const stageEl = document.querySelector('#rbody .doc-stage');
+  const fsLabelEl = document.getElementById('rfs');
+  const fontBtnEl = document.getElementById('rfontbtn');
+  if(typeof ClaireDocView !== 'undefined' && ClaireDocView && typeof ClaireDocView.applyReadingPrefs === 'function'){
+    const prefs = ClaireDocView.applyReadingPrefs(stageEl, { t: rtr, fsLabelEl: fsLabelEl, fontBtnEl: fontBtnEl });
+    readFS = prefs.fontSize;
+  }
+  const r=document.getElementById('reader');
+  if(r){
+    r.style.setProperty('--read-fs', readFS+'px');
+    r.style.setProperty('--doc-fs', readFS+'px');
+  }
+  if(fsLabelEl) fsLabelEl.textContent=readFS;
 }
 function setReadFS(delta){
-  readFS = Math.max(12, Math.min(28, readFS + delta));
-  try{ localStorage.setItem('claireReadFS', readFS); }catch(e){}
+  if(typeof ClaireDocView !== 'undefined' && ClaireDocView && typeof ClaireDocView.adjustReadFS === 'function'){
+    readFS = ClaireDocView.adjustReadFS(delta);
+  } else {
+    readFS = Math.max(12, Math.min(28, readFS + delta));
+    try{ localStorage.setItem('claireReadFS', readFS); }catch(e){}
+  }
   applyReadFS();
   if(typeof updateReaderRail === 'function') updateReaderRail();
 }
+function toggleReadFont(){
+  if(typeof ClaireDocView !== 'undefined' && ClaireDocView && typeof ClaireDocView.toggleReadFont === 'function'){
+    ClaireDocView.toggleReadFont();
+  }
+  applyReadFS();
+  if(typeof updateReaderRail === 'function') updateReaderRail();
+}
+if(typeof document !== 'undefined') applyReadFS();
 
 // 중앙 읽기 — 좌측 문서의 '읽기' 버튼/노드 상세의 본문 보기 단추로 연다(nav 와 분리, 사용자 요구).
 let curReaderDoc=null;   // 현재 읽기 팝업의 문서 id(공유 링크 생성 대상)
@@ -148,6 +171,10 @@ function _scrollReaderTo(el, top, left, behavior){
 }
 
 function setupReaderAccessibleBlocks(container){
+  if(typeof ClaireDocView !== 'undefined' && ClaireDocView && typeof ClaireDocView.setupAccessibleBlocks === 'function'){
+    ClaireDocView.setupAccessibleBlocks(container, { t: rtr });
+    return;
+  }
   if(!container || typeof container.querySelectorAll !== 'function') return;
   const blocks = container.querySelectorAll('table, pre, .mathblock');
   blocks.forEach(el => {
@@ -485,10 +512,13 @@ function openReader(docId, pushHist=true){
 function docMetaHtml(dc){
   if(!dc) return '';
   const options = typeof arguments[1] === 'boolean' ? { showOrigin: arguments[1] } : (arguments[1] || {});
+  const canAccessRaw = (typeof canIngest === 'function' ? canIngest() : false) || Boolean(dc.can_access_raw);
+  if(typeof ClaireDocView !== 'undefined' && ClaireDocView && typeof ClaireDocView.renderDocMetaHtml === 'function'){
+    return ClaireDocView.renderDocMetaHtml(dc, Object.assign({ canAccessRaw: canAccessRaw, t: rtr, sttOnclick: 'openSttReader();return false;' }, options));
+  }
   const showOrigin = options.showOrigin !== false;
   const isWebUrl = u => !!u && /^https?:\/\//i.test(String(u).trim());
   const hasUrl = isWebUrl(dc.url);
-  const canAccessRaw = (typeof canIngest === 'function' ? canIngest() : false) || Boolean(dc.can_access_raw);
   const isTrunc = !!(dc.raw_truncated || (dc.meta && dc.meta.raw_truncated));
   const isAppTrunc = isTrunc && !!(dc.appendix_truncated || (dc.meta && dc.meta.appendix_truncated));
   const isRefTrunc = isTrunc && !!(dc.references_truncated || (dc.meta && dc.meta.references_truncated));
@@ -522,37 +552,12 @@ function docMetaHtml(dc){
   if(!showOrigin && !isTrunc && !isStt && !isCc && !isParserFallback && !hasPresentation && !isEncodingFlaw && !isScanned && !isVlm && !hasRawText && !totalChars) return '';
   let h='<p class=docmeta' + (charTip ? ' title="'+esc(charTip)+'"' : '') + '>';
   if(showOrigin){
-    if(hasUrl){
-      h+='<a href="'+esc(dc.url)+'" target=_blank rel=noopener>' + rtr("ws.node.open_source") + '</a>';
-      if(canAccessRaw && dc.has_raw_file){
-        h+=' <a href="/document/raw?id='+encodeURIComponent(dc.id)+'" target=_blank rel=noopener><span data-icon="doc"></span> ' + rtr("ws.node.open_raw") + '</a>';
-      }
-      if(isStt){
-        h+=' <a href="#" class="stt-link" onclick="openSttReader();return false;" title="' + rtr("reader.open_transcript_title") + '">' + rtr("ws.ctx.open_transcript") + '</a>';
-      }
-      if(hasPresentation){
-        h+=' <a href="'+esc(presentation.public_url)+'" target=_blank rel=noopener>↗ Presentation PDF</a>';
-      }
-    } else {
-      if(canAccessRaw && dc.has_raw_file){
-        h+='<a href="/document/raw?id='+encodeURIComponent(dc.id)+'" target=_blank rel=noopener><span data-icon="doc"></span> ' + rtr("ws.node.open_raw") + '</a>';
-        if(isStt){
-          h+=' <a href="#" class="stt-link" onclick="openSttReader();return false;" title="' + rtr("reader.open_transcript_title") + '">' + rtr("ws.ctx.open_transcript") + '</a>';
-        }
-        if(hasPresentation){
-          h+=' <a href="'+esc(presentation.public_url)+'" target=_blank rel=noopener>↗ Presentation PDF</a>';
-        }
-      } else {
-        if(isStt){
-          h+='<a href="#" class="stt-link" onclick="openSttReader();return false;" title="' + rtr("reader.open_transcript_title") + '">' + rtr("ws.ctx.open_transcript") + '</a>';
-        } else {
-          h+='<span></span>';
-        }
-        if(hasPresentation){
-          h+=' <a href="'+esc(presentation.public_url)+'" target=_blank rel=noopener>↗ Presentation PDF</a>';
-        }
-      }
-    }
+    const links=[];
+    if(hasUrl) links.push('<a href="'+esc(dc.url)+'" target=_blank rel=noopener>' + rtr("ws.node.open_source") + '</a>');
+    if(canAccessRaw && dc.has_raw_file) links.push('<a href="/document/raw?id='+encodeURIComponent(dc.id)+'" target=_blank rel=noopener><span data-icon="doc"></span> ' + rtr("ws.node.open_raw") + '</a>');
+    if(isStt) links.push('<a href="#" class="stt-link" onclick="openSttReader();return false;" title="' + rtr("reader.open_transcript_title") + '">' + rtr("ws.ctx.open_transcript") + '</a>');
+    if(hasPresentation) links.push('<a href="'+esc(presentation.public_url)+'" target=_blank rel=noopener>↗ Presentation PDF</a>');
+    h+=links.length?links.join(' '):'<span></span>';
   }
   let tags=[];
   if(isParserFallback){
@@ -600,19 +605,12 @@ function docMetaHtml(dc){
     const vlmModel = String((dc.vlm_model || (dc.meta && dc.meta.vlm_model)) || '').trim();
     const vlmLang = String((dc.vlm_language || (dc.meta && dc.meta.vlm_language)) || '').trim();
     let vlmLabel = rtr("reader.tag.vlm_label");
-    if(vlmCount > 0){
-      vlmLabel += ' (' + rtr('reader.tag.images', { count: vlmCount.toLocaleString() }) + ')';
-    }
+    if(vlmCount > 0) vlmLabel += ' (' + rtr('reader.tag.images', { count: vlmCount.toLocaleString() }) + ')';
     let vlmTip = vlmLang ? rtr('reader.tag.vlm_lang', { lang: vlmLang }) : rtr('reader.tag.vlm');
-    if(vlmCount > 0){
-      vlmTip += ' (' + rtr('reader.tag.images_transcribed', { count: vlmCount.toLocaleString() }) + ')';
-    }
-    if(vlmModel){
-      vlmTip += ' · ' + rtr('reader.tag.model', { model: vlmModel });
-    }
+    if(vlmCount > 0) vlmTip += ' (' + rtr('reader.tag.images_transcribed', { count: vlmCount.toLocaleString() }) + ')';
+    if(vlmModel) vlmTip += ' · ' + rtr('reader.tag.model', { model: vlmModel });
     tags.push('<span class="prov det focus-tag vlm-tag" title="'+esc(vlmTip)+'"><span data-icon="image"></span> '+esc(vlmLabel)+'</span>');
   }
-  // The reason of a cut source text. It is the hover text of the source badge; the badge has the two character counts (one notice, not two).
   let truncTip = '';
   if(isAppTrunc && isRefTrunc) truncTip = rtr("reader.trunc.appendix_references");
   else if(isRefTrunc) truncTip = rtr("reader.trunc.references");
@@ -624,28 +622,20 @@ function docMetaHtml(dc){
   const hasI18nT = typeof ClaireI18n !== 'undefined' && ClaireI18n && typeof ClaireI18n.t === 'function';
   if(isTrunc){
     let keptPartLabel = rtr('context.doc.source_kept_partial');
-    if(origChars > 0 && rawChars > 0){
-      keptPartLabel += ' (' + rtr('reader.chars_part', { raw: rawChars.toLocaleString(), orig: origChars.toLocaleString() }) + ')';
-    } else if(rawChars > 0){
-      keptPartLabel += ' (' + rtr('reader.chars', { count: rawChars.toLocaleString() }) + ')';
-    }
+    if(origChars > 0 && rawChars > 0) keptPartLabel += ' (' + rtr('reader.chars_part', { raw: rawChars.toLocaleString(), orig: origChars.toLocaleString() }) + ')';
+    else if(rawChars > 0) keptPartLabel += ' (' + rtr('reader.chars', { count: rawChars.toLocaleString() }) + ')';
     tags.push('<span class="prov det source-badge" data-source-badge="partial" data-trunc="'+esc(truncKind)+'" title="'+esc(truncTip)+'">'+esc(keptPartLabel)+'</span>');
   } else if(hasRawText){
-    const keptFullLabel = rtr('context.doc.source_kept');
-    tags.push('<span class="prov det source-badge" data-source-badge="full">'+esc(keptFullLabel)+'</span>');
+    tags.push('<span class="prov det source-badge" data-source-badge="full">'+esc(rtr('context.doc.source_kept'))+'</span>');
   }
-  // The model of the latest extraction, to the right of the source badge. A later ingestion with a different model changes it.
   const exModel = String(dc.extraction_model || '').trim(), exProvider = String(dc.extraction_provider || '').trim();
   const exModelLabel = exModel || (exProvider && exProvider !== 'agent_client' ? exProvider : '');
   if(exModelLabel){
     const modelTip = hasI18nT ? ClaireI18n.t('context.doc.model_tip') : '';
     tags.push('<span class="prov det model-badge" data-model-badge title="'+esc(modelTip)+'">'+esc(exModelLabel)+'</span>');
   }
-  if(tags.length){
-    h+='<span class="docmeta-tags">'+tags.join(' ')+'</span>';
-  } else if(!showOrigin){
-    return '';
-  }
+  if(tags.length) h+='<span class="docmeta-tags">'+tags.join(' ')+'</span>';
+  else if(!showOrigin) return '';
   h+='</p>';
   return h;
 }
@@ -655,6 +645,9 @@ function docBiblioHtml(dc){
 }
 function getDocMetaMessages(dc){
   if(!dc) return [];
+  if(typeof ClaireDocView !== 'undefined' && ClaireDocView && typeof ClaireDocView.getDocMetaMessages === 'function'){
+    return ClaireDocView.getDocMetaMessages(dc, { t: rtr });
+  }
   const messages = [];
   const isTrunc = !!(dc.raw_truncated || (dc.meta && dc.meta.raw_truncated));
   const isAppTrunc = isTrunc && !!(dc.appendix_truncated || (dc.meta && dc.meta.appendix_truncated));
@@ -674,7 +667,6 @@ function getDocMetaMessages(dc){
   const presentation = dc.presentation_pdf || (dc.meta && dc.meta.presentation_pdf) || {};
   const isWebUrl = u => !!u && /^https?:\/\//i.test(String(u).trim());
   const hasPresentation = presentation.status === 'available' && isWebUrl(presentation.public_url);
-
   if(isParserFallback){
     const reqName = parserRequested ? (parserRequested === 'pypdfium2' ? 'PyPDFium2' : (parserRequested === 'pypdf' ? 'PyPDF' : (parserRequested === 'docling' ? 'Docling' : parserRequested))) : 'PyPDFium2';
     const usedName = parserUsed ? (parserUsed === 'pypdfium2' ? 'PyPDFium2' : (parserUsed === 'pypdf' ? 'PyPDF' : (parserUsed === 'docling' ? 'Docling' : parserUsed))) : 'PyPDF';
@@ -685,9 +677,7 @@ function getDocMetaMessages(dc){
     const flawTxt = Array.isArray(encodingFlaws) && encodingFlaws.length ? encodingFlaws.join(', ') : rtr("reader.tag.encoding");
     messages.push(rtr('reader.tag.encoding_detail', { detail: flawTxt }));
   }
-  if(isScanned){
-    messages.push(rtr("reader.tag.scanned_tip"));
-  }
+  if(isScanned) messages.push(rtr("reader.tag.scanned_tip"));
   if(hasPresentation){
     const pdfChars = Number(presentation.raw_chars || 0);
     const pdfParser = String(presentation.parser_used || '').trim();
@@ -713,76 +703,94 @@ function getDocMetaMessages(dc){
     const vlmModel = String((dc.vlm_model || (dc.meta && dc.meta.vlm_model)) || '').trim();
     const vlmLang = String((dc.vlm_language || (dc.meta && dc.meta.vlm_language)) || '').trim();
     let msg = vlmLang ? rtr('reader.tag.vlm_lang', { lang: vlmLang }) : rtr('reader.tag.vlm');
-    if(vlmCount > 0){
-      msg += ' (' + rtr('reader.tag.images_transcribed', { count: vlmCount.toLocaleString() }) + ')';
-    }
-    if(vlmModel){
-      msg += ' · ' + rtr('reader.tag.model', { model: vlmModel });
-    }
+    if(vlmCount > 0) msg += ' (' + rtr('reader.tag.images_transcribed', { count: vlmCount.toLocaleString() }) + ')';
+    if(vlmModel) msg += ' · ' + rtr('reader.tag.model', { model: vlmModel });
     messages.push(msg);
   }
-  if(isAppTrunc && isRefTrunc){
-    const orig=(dc.orig_chars || (dc.meta && dc.meta.orig_chars)) || 0;
-    const raw=(dc.raw_chars || (dc.meta && dc.meta.raw_chars)) || 0;
-    let tip = rtr("reader.trunc.appendix_references");
-    if(orig > 0 && raw > 0){
-      tip+=' (' + rtr('reader.chars_cut', { orig: orig.toLocaleString(), raw: raw.toLocaleString() }) + ')';
-    } else if(raw > 0){
-      tip+=' (' + rtr('reader.chars', { count: raw.toLocaleString() }) + ')';
-    }
-    messages.push(tip);
-  } else if(isRefTrunc){
-    const orig=(dc.orig_chars || (dc.meta && dc.meta.orig_chars)) || 0;
-    const raw=(dc.raw_chars || (dc.meta && dc.meta.raw_chars)) || 0;
-    let tip = rtr("reader.trunc.references");
-    if(orig > 0 && raw > 0){
-      tip+=' (' + rtr('reader.chars_cut', { orig: orig.toLocaleString(), raw: raw.toLocaleString() }) + ')';
-    } else if(raw > 0){
-      tip+=' (' + rtr('reader.chars', { count: raw.toLocaleString() }) + ')';
-    }
-    messages.push(tip);
-  } else if(isAppTrunc){
-    const orig=(dc.orig_chars || (dc.meta && dc.meta.orig_chars)) || 0;
-    const raw=(dc.raw_chars || (dc.meta && dc.meta.raw_chars)) || 0;
-    let tip = rtr("reader.trunc.appendix");
-    if(orig > 0 && raw > 0){
-      tip+=' (' + rtr('reader.chars_cut', { orig: orig.toLocaleString(), raw: raw.toLocaleString() }) + ')';
-    } else if(raw > 0){
-      tip+=' (' + rtr('reader.chars', { count: raw.toLocaleString() }) + ')';
-    }
-    messages.push(tip);
-  } else if(isSttTrunc){
-    const orig=(dc.stt_orig_chars || (dc.meta && dc.meta.stt_orig_chars) || dc.orig_chars || (dc.meta && dc.meta.orig_chars)) || 0;
-    const raw=(dc.stt_raw_chars || (dc.meta && dc.meta.stt_raw_chars) || dc.raw_chars || (dc.meta && dc.meta.raw_chars)) || 0;
-    let tip = rtr("reader.trunc.stt");
-    if(orig > 0 && raw > 0){
-      tip += ' (' + rtr('reader.chars_cut', { orig: orig.toLocaleString(), raw: raw.toLocaleString() }) + ')';
-    } else if(raw > 0){
-      tip += ' (' + rtr('reader.chars', { count: raw.toLocaleString() }) + ')';
-    }
-    messages.push(tip);
-  } else if(isTrunc){
-    const orig=(dc.orig_chars || (dc.meta && dc.meta.orig_chars)) || 0;
-    const raw=(dc.raw_chars || (dc.meta && dc.meta.raw_chars)) || 0;
-    let tip = rtr("reader.trunc.limit");
-    if(orig > 0 && raw > 0){
-      tip+=' (' + rtr('reader.chars_cut', { orig: orig.toLocaleString(), raw: raw.toLocaleString() }) + ')';
-    } else if(raw > 0){
-      tip+=' (' + rtr('reader.chars', { count: raw.toLocaleString() }) + ')';
-    }
+  const orig=(dc.orig_chars || (dc.meta && dc.meta.orig_chars) || dc.stt_orig_chars || (dc.meta && dc.meta.stt_orig_chars)) || 0;
+  const raw=(dc.raw_chars || (dc.meta && dc.meta.raw_chars) || dc.stt_raw_chars || (dc.meta && dc.meta.stt_raw_chars)) || 0;
+  let tip = '';
+  if(isAppTrunc && isRefTrunc) tip = rtr("reader.trunc.appendix_references");
+  else if(isRefTrunc) tip = rtr("reader.trunc.references");
+  else if(isAppTrunc) tip = rtr("reader.trunc.appendix");
+  else if(isSttTrunc) tip = rtr("reader.trunc.stt");
+  else if(isTrunc) tip = rtr("reader.trunc.limit");
+  if(tip){
+    if(orig > 0 && raw > 0) tip += ' (' + rtr('reader.chars_cut', { orig: orig.toLocaleString(), raw: raw.toLocaleString() }) + ')';
+    else if(raw > 0) tip += ' (' + rtr('reader.chars', { count: raw.toLocaleString() }) + ')';
     messages.push(tip);
   }
   return messages;
 }
 function docMetaMessageHtml(dc){
   if(!dc) return '';
+  if(typeof ClaireDocView !== 'undefined' && ClaireDocView && typeof ClaireDocView.docMetaMessageHtml === 'function'){
+    return ClaireDocView.docMetaMessageHtml(dc, { t: rtr });
+  }
   const msgs = getDocMetaMessages(dc);
   if(!msgs.length) return '';
-  return '<div class="docmeta-message-box" style="margin:.4em 0 .6em;padding:6px 10px;background:var(--card-bg);border:1px solid var(--border);border-radius:5px;font-size:12px;color:var(--muted);line-height:1.45">' +
-    msgs.map(m => '<div>' + esc(m) + '</div>').join('') +
-    '</div>';
+  return '<div class="docmeta-message-box">' + msgs.map(m => '<div>' + esc(m) + '</div>').join('') + '</div>';
 }
+const wsActiveRenditionByDoc = new Map();
+let readerRailCtrl = null;
+let readerSttCtrl = null;
+let readerEntityMarksCtrl = null;
+
+function bindReaderRegenButtons(root, docId){
+  if(!root || typeof root.querySelectorAll !== 'function' || !docId) return;
+  root.querySelectorAll('.doc-regen-btn[data-regen-kind]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const kind = btn.getAttribute('data-regen-kind');
+      if(kind && typeof openRegen === 'function') openRegen(docId, kind);
+    });
+  });
+}
+
+function getWorkspaceRenditionView(dc){
+  const renditions = (dc && Array.isArray(dc.renditions)) ? dc.renditions : [];
+  const docId = (dc && dc.id) || '';
+  const preferred = docId ? wsActiveRenditionByDoc.get(docId) : null;
+  const activeEntry = (preferred && renditions.find(r => r && r.template === preferred)) || renditions.find(r => r && (r.is_primary || r.primary)) || renditions[0] || null;
+  if(docId && activeEntry && activeEntry.template) wsActiveRenditionByDoc.set(docId, activeEntry.template);
+  let viewDoc = dc;
+  if(activeEntry && !activeEntry.is_primary && !activeEntry.primary){
+    viewDoc = Object.assign({}, dc, {
+      detail: activeEntry.detail || '',
+      detail_format: activeEntry.detail_format || dc.detail_format || 'adoc',
+      detail_html: activeEntry.detail_html || ''
+    });
+  }
+  return { renditions: renditions, activeEntry: activeEntry, viewDoc: viewDoc };
+}
+
+async function addWorkspaceRendition(dc, template, addCtx){
+  if(!dc || !dc.id || !template) return;
+  const path = 'api/v1/kbs/personal/documents/' + encodeURIComponent(dc.id) + '/renditions';
+  const url = (typeof rootUrl === 'function') ? rootUrl(path) : ('/' + path);
+  const resp = await fetch(url, { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' }, body: JSON.stringify({ template: template }) });
+  const data = await resp.json().catch(() => null);
+  const item = data && data.rendition;
+  if(resp.ok && item && (item.state === 'made' || item.state === 'existing')){
+    wsActiveRenditionByDoc.set(dc.id, template);
+    const docResp = await fetch(readerApiEndpoint('kb.document', { id: dc.id }), { credentials: 'same-origin' });
+    const nextDc = await docResp.json().catch(() => null);
+    if(docResp.ok && nextDc && !nextDc.error){
+      if((typeof curReaderDoc !== 'undefined' && curReaderDoc === dc.id) || (typeof activeDoc !== 'undefined' && activeDoc === dc.id)){
+        renderReader(nextDc);
+        if(typeof activeDoc !== 'undefined' && activeDoc === dc.id && typeof renderDocPanel === 'function') renderDocPanel(nextDc);
+      }
+      return;
+    }
+    throw new Error('HTTP ' + docResp.status);
+  }
+  const err = (item && item.error) || (data && data.error && (data.error.message || data.error.code || data.error)) || String(resp.status);
+  if(addCtx && typeof addCtx.setStatus === 'function'){
+    addCtx.setStatus(rtr('reader.rendition.add_failed', { error: String(err) }), true);
+  }
+}
+
 function renderReader(dc){
+  if(!dc || typeof dc !== 'object') return;
   curReaderDocData=dc;
   if(dc && dc.title){
     document.title = dc.title + ' — Claire Bible';
@@ -791,6 +799,7 @@ function renderReader(dc){
   }
   setReaderTitle(dc.title||rtr("home.recent.untitled"), dc.source_type);
   let h='';
+  let matrixBannerHtml='';
 
   // Heatmap Matrix 대조 배너 검사 (확인할 때까지 표시)
   const matrixKey = 'doc_matrix_' + (dc.id || '');
@@ -807,46 +816,138 @@ function renderReader(dc){
       matData = dc.meta.heatmap_matrix;
     }
     if(matData && !isConfirmed && typeof renderMiniMatrixBannerHtml === 'function'){
-      h += renderMiniMatrixBannerHtml(dc.id, matData);
+      matrixBannerHtml = renderMiniMatrixBannerHtml(dc.id, matData);
     }
   } catch(_) {}
 
-  h+=docMetaHtml(dc);
-  const isStt = !!(dc.is_stt || (dc.meta && (dc.meta.is_stt || dc.meta.stt_applied || dc.meta.stt)));
-  const isSttTrunc = isStt && !!(dc.stt_truncated || (dc.meta && dc.meta.stt_truncated) || dc.raw_truncated || (dc.meta && dc.meta.raw_truncated));
-  if(isSttTrunc){
-    h+='<div class="stt-trunc-banner"><span data-icon="warning"></span> '+rtr('reader.banner.stt_trunc', { command: '<code>claire video-reprocess --doc-id '+esc(dc.id||'')+' --apply --full-content</code>' })+'</div>';
+  const body=document.getElementById('rbody');
+  if(!body) return;
+  const hasDocView = (typeof ClaireDocView !== 'undefined' && ClaireDocView && typeof ClaireDocView.renderBodyHtml === 'function');
+  if(hasDocView){
+    const canRegen = typeof canIngest === 'function' && canIngest();
+    const canWriteRend = typeof canWrite === 'function' && canWrite();
+    const { renditions, activeEntry, viewDoc } = getWorkspaceRenditionView(dc);
+    const bodyOpts = { t: rtr, canRegen: canRegen };
+    // UDV1: provenance metadata & origin links
+    h+=docMetaHtml(dc);
+    // UDV2: unconfirmed Heatmap Matrix banner
+    if(matrixBannerHtml) h+=matrixBannerHtml;
+    // UDV3: Abstract callout (DQ1=A) + STT truncation banner + extra sources
+    h+=ClaireDocView.renderAbstractHtml(viewDoc, bodyOpts);
+    const isStt = !!(dc.is_stt || (dc.meta && (dc.meta.is_stt || dc.meta.stt_applied || dc.meta.stt)));
+    const isSttTrunc = isStt && !!(dc.stt_truncated || (dc.meta && dc.meta.stt_truncated) || dc.raw_truncated || (dc.meta && dc.meta.raw_truncated));
+    if(isSttTrunc){
+      h+='<div class="stt-trunc-banner"><span data-icon="warning"></span> '+rtr('reader.banner.stt_trunc', { command: '<code>claire video-reprocess --doc-id '+esc(dc.id||'')+' --apply --full-content</code>' })+'</div>';
+    }
+    h+=extraSourcesHtml(dc);
+    // UDV4 & UDV5: inline rendition bar (DQ2=A) + canonical body (no legacy 상세 heading)
+    let bodyHtml = ClaireDocView.renderBodyHtml(viewDoc, bodyOpts);
+    if(!dc.summary && !viewDoc.detail_html){
+      bodyHtml = '<div class="doc-sec-head"><div class="doc-sec-label doc-rail-sec rsection">' + esc(rtr('reader.section.summary_detail')) + '</div></div>' + bodyHtml;
+    }
+    const missingRenditions = (canWriteRend && dc.can_add_renditions && Array.isArray(dc.missing_renditions)) ? dc.missing_renditions : [];
+    if(renditions.length > 0){
+      h+=ClaireDocView.renderRenditionSectionHtml({
+        t: rtr,
+        idPrefix: 'ws-',
+        selectId: 'ws-rendition-select',
+        addBtnId: 'ws-rendition-add-btn',
+        addPopoverId: 'ws-rendition-popover',
+        renditions: renditions,
+        activeTemplate: activeEntry ? activeEntry.template : '',
+        missingRenditions: missingRenditions,
+        canAdd: canWriteRend && Boolean(dc.can_add_renditions) && missingRenditions.length > 0,
+        hasAddHandler: true,
+        syncUrlQuery: false,
+        bodyHtml: bodyHtml
+      });
+    } else {
+      h+=bodyHtml;
+    }
+    body.innerHTML='<div class="doc-stage"><div class="doc-shell">'+h+'</div></div>';
+    applyReadFS();
+    body.scrollTop=0; body.scrollLeft=0;
+    bindReaderRegenButtons(body, dc.id);
+    if(renditions.length > 0){
+      ClaireDocView.bindRenditionBar(body, {
+        t: rtr,
+        idPrefix: 'ws-',
+        selectId: 'ws-rendition-select',
+        addBtnId: 'ws-rendition-add-btn',
+        addPopoverId: 'ws-rendition-popover',
+        renditions: renditions,
+        activeTemplate: activeEntry ? activeEntry.template : '',
+        missingRenditions: missingRenditions,
+        canAdd: canWriteRend && Boolean(dc.can_add_renditions) && missingRenditions.length > 0,
+        hasAddHandler: true,
+        syncUrlQuery: false,
+        onSelectLocal: (entry, ctx) => {
+          if(!entry || !entry.template) return;
+          wsActiveRenditionByDoc.set(dc.id, entry.template);
+          const nextDoc = Object.assign({}, dc, {
+            detail: entry.detail || '',
+            detail_format: entry.detail_format || dc.detail_format || 'adoc',
+            detail_html: entry.detail_html || ''
+          });
+          if(ctx && ctx.bodyEl){
+            let nextBodyHtml = ClaireDocView.renderBodyHtml(nextDoc, bodyOpts);
+            if(!dc.summary && !nextDoc.detail_html){
+              nextBodyHtml = '<div class="doc-sec-head"><div class="doc-sec-label doc-rail-sec rsection">' + esc(rtr('reader.section.summary_detail')) + '</div></div>' + nextBodyHtml;
+            }
+            ctx.bodyEl.innerHTML = nextBodyHtml;
+            ClaireDocView.enhanceDocumentBody(ctx.bodyEl, { t: rtr });
+            bindReaderRegenButtons(ctx.bodyEl, dc.id);
+            updateReaderRail();
+            if(typeof applyEntityMarks === 'function') applyEntityMarks(dc);
+          }
+        },
+        onAddRendition: async (template, addCtx) => {
+          await addWorkspaceRendition(dc, template, addCtx);
+        }
+      });
+    }
+    ClaireDocView.enhanceDocumentBody(body, { t: rtr });
+  } else {
+    if(matrixBannerHtml) h += matrixBannerHtml;
+    h+=docMetaHtml(dc);
+    const isStt = !!(dc.is_stt || (dc.meta && (dc.meta.is_stt || dc.meta.stt_applied || dc.meta.stt)));
+    const isSttTrunc = isStt && !!(dc.stt_truncated || (dc.meta && dc.meta.stt_truncated) || dc.raw_truncated || (dc.meta && dc.meta.raw_truncated));
+    if(isSttTrunc){
+      h+='<div class="stt-trunc-banner"><span data-icon="warning"></span> '+rtr('reader.banner.stt_trunc', { command: '<code>claire video-reprocess --doc-id '+esc(dc.id||'')+' --apply --full-content</code>' })+'</div>';
+    }
+    h+=extraSourcesHtml(dc);
+    if(dc.summary){
+      h+='<div class=rsection>' + rtr("reader.section.summary") + '</div><div class="doc-content">'+renderPlainText(dc.summary)+'</div>';
+    }else if(dc.detail_html){
+      h+='<div class=rsection>' + rtr("reader.section.summary") + '</div><div class="doc-content stt-trunc-banner" style="margin-top:.5em"><span data-icon="warning"></span> '+rtr('reader.banner.no_summary', { command: '<code>./cb-manuscript app regenerate '+esc(dc.id||'')+' --summary --apply</code>' })+
+        ((typeof canIngest === 'function' && canIngest()) ? '<div style="margin-top:6px"><button type="button" class="sec" style="font-size:12px;padding:3px 8px;cursor:pointer" onclick="openRegen('+jsArg(dc.id)+', \'summary\')"><span data-icon="repeat"></span> ' + rtr("reader.regen_summary") + '</button></div>' : '')+'</div>';
+    }
+    if(dc.detail_html){
+      const purifier=window.DOMPurify;
+      const cleanHtml=(purifier && typeof purifier.sanitize==='function')?purifier.sanitize(dc.detail_html, DOMPURIFY_OPTS):dc.detail_html;
+      h+='<div class="doc-content">'+cleanHtml+'</div>';
+    }else if(dc.summary){
+      h+='<div class="doc-content stt-trunc-banner" style="margin-top:.5em"><span data-icon="warning"></span> '+rtr('reader.banner.no_detail', { command: '<code>./cb-manuscript app regenerate '+esc(dc.id||'')+' --detail --apply</code>' })+
+        ((typeof canIngest === 'function' && canIngest()) ? '<div style="margin-top:6px"><button type="button" class="sec" style="font-size:12px;padding:3px 8px;cursor:pointer" onclick="openRegen('+jsArg(dc.id)+', \'detail\')"><span data-icon="repeat"></span> ' + rtr("reader.regen_detail") + '</button></div>' : '')+'</div>';
+    }
+    if(!dc.summary && !dc.detail_html){
+      h+='<div class=rsection>' + rtr("reader.section.summary_detail") + '</div><div class="doc-content stt-trunc-banner" style="margin-top:.5em"><span data-icon="warning"></span> '+rtr('reader.banner.no_both', { command: '<code>./cb-manuscript app regenerate '+esc(dc.id||'')+' --all --apply</code>' })+
+        ((typeof canIngest === 'function' && canIngest()) ? '<div style="margin-top:6px"><button type="button" class="sec" style="font-size:12px;padding:3px 8px;cursor:pointer" onclick="openRegen('+jsArg(dc.id)+', \'all\')"><span data-icon="repeat"></span> ' + rtr("reader.regen_all") + '</button></div>' : '')+'</div>';
+    }
+    body.innerHTML=h; body.scrollTop=0; body.scrollLeft=0;
+    applyMathRendering(body);
+    setupReaderAccessibleBlocks(body);
   }
-  h+=extraSourcesHtml(dc);
-  if(dc.summary){
-    h+='<div class=rsection>' + rtr("reader.section.summary") + '</div><div class="doc-content">'+renderPlainText(dc.summary)+'</div>';
-  }else if(dc.detail_html){
-    h+='<div class=rsection>' + rtr("reader.section.summary") + '</div><div class="doc-content stt-trunc-banner" style="margin-top:.5em"><span data-icon="warning"></span> '+rtr('reader.banner.no_summary', { command: '<code>./cb-manuscript app regenerate '+esc(dc.id||'')+' --summary --apply</code>' })+
-      ((typeof canIngest === 'function' && canIngest()) ? '<div style="margin-top:6px"><button type="button" class="sec" style="font-size:12px;padding:3px 8px;cursor:pointer" onclick="openRegen('+jsArg(dc.id)+', \'summary\')"><span data-icon="repeat"></span> ' + rtr("reader.regen_summary") + '</button></div>' : '')+'</div>';
-  }
-  if(dc.detail_html){
-    const purifier=window.DOMPurify;
-    const cleanHtml=(purifier && typeof purifier.sanitize==='function')?purifier.sanitize(dc.detail_html, DOMPURIFY_OPTS):dc.detail_html;
-    h+='<div class=rsection>' + rtr("reader.section.detail") + '</div><div class="doc-content">'+cleanHtml+'</div>';
-  }else if(dc.summary){
-    h+='<div class=rsection>' + rtr("reader.section.detail") + '</div><div class="doc-content stt-trunc-banner" style="margin-top:.5em"><span data-icon="warning"></span> '+rtr('reader.banner.no_detail', { command: '<code>./cb-manuscript app regenerate '+esc(dc.id||'')+' --detail --apply</code>' })+
-      ((typeof canIngest === 'function' && canIngest()) ? '<div style="margin-top:6px"><button type="button" class="sec" style="font-size:12px;padding:3px 8px;cursor:pointer" onclick="openRegen('+jsArg(dc.id)+', \'detail\')"><span data-icon="repeat"></span> ' + rtr("reader.regen_detail") + '</button></div>' : '')+'</div>';
-  }
-  if(!dc.summary && !dc.detail_html){
-    h+='<div class=rsection>' + rtr("reader.section.summary_detail") + '</div><div class="doc-content stt-trunc-banner" style="margin-top:.5em"><span data-icon="warning"></span> '+rtr('reader.banner.no_both', { command: '<code>./cb-manuscript app regenerate '+esc(dc.id||'')+' --all --apply</code>' })+
-      ((typeof canIngest === 'function' && canIngest()) ? '<div style="margin-top:6px"><button type="button" class="sec" style="font-size:12px;padding:3px 8px;cursor:pointer" onclick="openRegen('+jsArg(dc.id)+', \'all\')"><span data-icon="repeat"></span> ' + rtr("reader.regen_all") + '</button></div>' : '')+'</div>';
-  }
-  const body=document.getElementById('rbody'); body.innerHTML=h; body.scrollTop=0; body.scrollLeft=0;
-  applyMathRendering(body);
   document.getElementById('reader').setAttribute('aria-busy','false');
   updateReaderRail();
-  setupReaderAccessibleBlocks(body);
   if(typeof applyEntityMarks === 'function'){
     applyEntityMarks(dc);
   }
   if(typeof window !== 'undefined' && typeof window.requestAnimationFrame === 'function'){
     window.requestAnimationFrame(()=>{
-      if(body && typeof body.focus === 'function'){
+      const act = document.activeElement;
+      const inModal = act && typeof act.closest === 'function' && Boolean(act.closest('dialog, input, textarea, select'));
+      if(!inModal && body && typeof body.focus === 'function'){
         try{ body.focus({preventScroll:true}); }catch(_){ body.focus(); }
       }
     });
@@ -880,6 +981,28 @@ function updateReaderRail(){
   const fill = document.getElementById('rrail-fill');
   const diamonds = document.getElementById('rrail-diamonds');
   if(!rbody || !rail || !track || !fill || !diamonds) return;
+  if(typeof ClaireDocView !== 'undefined' && ClaireDocView && typeof ClaireDocView.attachHeadingRail === 'function'){
+    if(readerRailCtrl && readerRailCtrl._rbody === rbody && readerRailCtrl._rail === rail){
+      readerRailCtrl.update();
+    } else {
+      readerRailCtrl = ClaireDocView.attachHeadingRail({
+        scrollMode: 'container',
+        contentRoot: rbody,
+        scrollEl: rbody,
+        railEl: rail,
+        trackEl: track,
+        fillEl: fill,
+        diamondsEl: diamonds,
+        minTotalScroll: 0,
+        isActive: () => typeof centerView !== 'undefined' && centerView === 'reader'
+      });
+      if(readerRailCtrl){
+        readerRailCtrl._rbody = rbody;
+        readerRailCtrl._rail = rail;
+      }
+    }
+    return;
+  }
 
   const headingEls = rbody.querySelectorAll('.rsection, .doc-content h1, .doc-content h2, .doc-content h3, .doc-content h4');
   if(headingEls.length <= 1){
@@ -1074,57 +1197,26 @@ function updateReaderRail(){
 }
 
 // --- STT 전사 열기 모달 뷰어 제어 ---
-let curSttData = null;
-let curSttFilter = '';
+function getReaderSttCtrl(){
+  if(readerSttCtrl) return readerSttCtrl;
+  if(typeof ClaireDocView === 'undefined' || !ClaireDocView || typeof ClaireDocView.createSttModalController !== 'function') return null;
+  readerSttCtrl = ClaireDocView.createSttModalController({
+    t: rtr,
+    modalEl: typeof document !== 'undefined' ? document.getElementById('sttmodal') : null
+  });
+  return readerSttCtrl;
+}
 
 function openSttReader(docId){
   const did = docId || curReaderDoc || (curReaderDocData && curReaderDocData.id);
   if(!did && !curReaderDocData) return;
-
-  function _render(dc){
-    if(!dc) return;
-    curSttData = dc;
-    const modal = document.getElementById('sttmodal');
-    if(!modal) return;
-
-    if(!dc.is_stt && !(dc.meta && (dc.meta.is_stt || dc.meta.transcript_segments))){
-      alert(rtr("reader.stt.none"));
-      return;
-    }
-
-    const titleEl = document.getElementById('stttitle');
-    if(titleEl) titleEl.textContent = rtr('reader.stt.title', { title: dc.title || rtr('home.recent.untitled') });
-
-    const metaEl = document.getElementById('sttmeta');
-    let metaTxt = '';
-    const dur = (dc.meta && dc.meta.duration_sec) || dc.duration_sec || 0;
-    if(dur > 0){
-      const m = Math.floor(dur / 60);
-      const s = Math.floor(dur % 60);
-      metaTxt += rtr('reader.stt.duration', { minutes: m, seconds: s });
-    }
-    const segs = dc.transcript_segments || (dc.meta && dc.meta.transcript_segments) || [];
-    if(segs.length > 0){
-      metaTxt += (metaTxt ? ' · ' : '') + rtr('reader.stt.segments', { count: segs.length.toLocaleString() });
-    }
-    if(metaEl) metaEl.textContent = metaTxt;
-
-    const input = document.getElementById('sttq');
-    if(input) input.value = '';
-    curSttFilter = '';
-
-    renderSttLines();
-    modal.classList.add('open');
-    modal.style.display = 'flex';
-    document.body.classList.add('stt-modal-open');
-    if(input) requestAnimationFrame(()=>input.focus());
-  }
-
+  const ctrl = getReaderSttCtrl();
+  if(!ctrl) return;
   if(curReaderDocData && (!docId || curReaderDocData.id === docId) && (curReaderDocData.stt_transcript || curReaderDocData.transcript_segments)){
-    _render(curReaderDocData);
+    ctrl.open(curReaderDocData);
   } else {
     fetch(readerApiEndpoint('kb.document', { id: did })).then(r=>r.json()).then(dc=>{
-      _render(dc);
+      ctrl.open(dc);
     }).catch(e=>{
       alert(rtr('reader.stt.load_failed', { error: e }));
     });
@@ -1132,158 +1224,35 @@ function openSttReader(docId){
 }
 
 function closeSttReader(){
-  const modal = document.getElementById('sttmodal');
-  if(!modal) return;
-  modal.classList.remove('open');
-  modal.style.display = 'none';
-  document.body.classList.remove('stt-modal-open');
+  const ctrl = getReaderSttCtrl();
+  if(ctrl) ctrl.close();
 }
 
 function renderSttLines(){
-  const body = document.getElementById('sttbody');
-  const countEl = document.getElementById('sttcount');
-  if(!body || !curSttData) return;
-
-  const dc = curSttData;
-  let segs = dc.transcript_segments || (dc.meta && dc.meta.transcript_segments) || [];
-  let rawText = dc.stt_transcript || '';
-
-  let h = '';
-  const isTrunc = !!(dc.stt_truncated || (dc.meta && dc.meta.stt_truncated));
-  if(isTrunc){
-    h += '<div class="stt-trunc-banner"><span data-icon="warning"></span> ' + rtr('reader.stt.trunc_banner', { command: '<code>claire video-reprocess --doc-id ' + esc(dc.id||'') + ' --apply --full-content</code>' }) + '</div>';
-  }
-
-  const q = (curSttFilter || '').toLowerCase().trim();
-  let matchCount = 0;
-  let totalCount = 0;
-
-  if(segs && segs.length > 0){
-    totalCount = segs.length;
-    segs.forEach(s => {
-      const startF = s.start_sec != null ? s.start_sec : (s.start != null ? s.start : 0.0);
-      const totalSec = Math.floor(startF);
-      const hrs = Math.floor(totalSec / 3600);
-      const mins = Math.floor((totalSec % 3600) / 60);
-      const secs = totalSec % 60;
-      const ts = hrs > 0 ? (String(hrs).padStart(2,'0')+':'+String(mins).padStart(2,'0')+':'+String(secs).padStart(2,'0')) : (String(mins).padStart(2,'0')+':'+String(secs).padStart(2,'0'));
-      const txt = String(s.text || '');
-
-      const isMatch = !q || txt.toLowerCase().includes(q) || ts.includes(q);
-      if(isMatch){
-        matchCount++;
-        let dispTxt = esc(txt);
-        if(q){
-          let ltxt = txt.toLowerCase(), lq = q.toLowerCase();
-          let idx = 0, out = '';
-          while(true){
-            let next = ltxt.indexOf(lq, idx);
-            if(next === -1){ out += esc(txt.slice(idx)); break; }
-            out += esc(txt.slice(idx, next)) + '<mark>' + esc(txt.slice(next, next + q.length)) + '</mark>';
-            idx = next + q.length;
-          }
-          dispTxt = out;
-        }
-        h += '<div class="stt-line' + (q ? ' highlight' : '') + '">';
-        h += '<span class="stt-ts" title="' + rtr("reader.stt.copy_ts_title") + '" data-ts="' + esc(ts) + '" onclick="copyTimestamp(this.dataset.ts)">[' + esc(ts) + ']</span>';
-        h += '<span class="stt-text">' + dispTxt + '</span>';
-        h += '</div>';
-      }
-    });
-  } else if(rawText) {
-    const lines = rawText.split('\n');
-    totalCount = lines.length;
-    lines.forEach(line => {
-      const trimmed = line.trim();
-      if(!trimmed) return;
-      const isMatch = !q || trimmed.toLowerCase().includes(q);
-      if(isMatch){
-        matchCount++;
-        let dispTxt = esc(trimmed);
-        if(q){
-          let ltxt = trimmed.toLowerCase(), lq = q.toLowerCase();
-          let idx = 0, out = '';
-          while(true){
-            let next = ltxt.indexOf(lq, idx);
-            if(next === -1){ out += esc(trimmed.slice(idx)); break; }
-            out += esc(trimmed.slice(idx, next)) + '<mark>' + esc(trimmed.slice(next, next + q.length)) + '</mark>';
-            idx = next + q.length;
-          }
-          dispTxt = out;
-        }
-        h += '<div class="stt-line' + (q ? ' highlight' : '') + '"><span class="stt-text">' + dispTxt + '</span></div>';
-      }
-    });
-  } else {
-    h = '<p class="hint">' + rtr("reader.stt.empty") + '</p>';
-  }
-
-  body.innerHTML = h;
-  if(countEl){
-    if(q){
-      countEl.textContent = rtr('reader.stt.matches', { count: matchCount.toLocaleString(), total: totalCount.toLocaleString() });
-    } else {
-      countEl.textContent = totalCount > 0 ? rtr('reader.stt.items', { count: totalCount.toLocaleString() }) : '';
-    }
-  }
+  const ctrl = getReaderSttCtrl();
+  if(ctrl) ctrl.renderLines();
 }
 
 function filterSttLines(val){
-  curSttFilter = val;
-  renderSttLines();
+  const ctrl = getReaderSttCtrl();
+  if(ctrl) ctrl.filter(val);
 }
 
 function copyTimestamp(ts){
-  if(navigator.clipboard && navigator.clipboard.writeText){
-    navigator.clipboard.writeText('[' + ts + ']').catch(()=>{});
-  }
+  const ctrl = getReaderSttCtrl();
+  if(ctrl) ctrl.copyTimestamp(ts);
 }
 
 function copySttText(withTs){
-  if(!curSttData) return;
-  const dc = curSttData;
-  const segs = dc.transcript_segments || (dc.meta && dc.meta.transcript_segments) || [];
-  let out = '';
-  if(segs && segs.length > 0){
-    const lines = segs.map(s => {
-      const startF = s.start_sec != null ? s.start_sec : (s.start != null ? s.start : 0.0);
-      const totalSec = Math.floor(startF);
-      const hrs = Math.floor(totalSec / 3600);
-      const mins = Math.floor((totalSec % 3600) / 60);
-      const secs = totalSec % 60;
-      const ts = hrs > 0 ? (String(hrs).padStart(2,'0')+':'+String(mins).padStart(2,'0')+':'+String(secs).padStart(2,'0')) : (String(mins).padStart(2,'0')+':'+String(secs).padStart(2,'0'));
-      const txt = String(s.text || '').trim();
-      return withTs ? ('[' + ts + '] ' + txt) : txt;
-    });
-    out = lines.join('\n');
-  } else if(dc.stt_transcript) {
-    out = dc.stt_transcript;
-    if(!withTs){
-      out = out.replace(/^\[\d{1,2}:\d{2}(?::\d{2})?\]\s*/gm, '');
-    }
-  }
-  if(out){
-    navigator.clipboard.writeText(out).then(()=>{
-      alert(rtr("reader.stt.copied"));
-    }).catch(()=>{
-      alert(rtr("reader.copy_failed"));
-    });
-  }
+  const ctrl = getReaderSttCtrl();
+  if(ctrl) ctrl.copy(withTs);
 }
 
-if(typeof window !== 'undefined' && typeof window.addEventListener === 'function'){
-  window.addEventListener('keydown', function(e){
-    if(e.key === 'Escape'){
-      const m = document.getElementById('sttmodal');
-      if(m && m.classList.contains('open')){
-        e.stopPropagation();
-        closeSttReader();
-      }
-    }
-  });
-}
 // [동일 주제 출처 병합, docs/implementation/EXPANSION.md] 이 문서에 흡수된 부가 출처 목록(원문 링크 계보).
 function extraSourcesHtml(dc){
+  if(typeof ClaireDocView !== 'undefined' && ClaireDocView && typeof ClaireDocView.extraSourcesHtml === 'function'){
+    return ClaireDocView.extraSourcesHtml(dc, { t: rtr });
+  }
   const es=dc.extra_sources||[];
   if(!es.length) return '';
   return '<div class=rsection>'+rtr('reader.merged_sources', { count: es.length })+'</div><ul class=srclist>'+
@@ -1844,10 +1813,6 @@ function openDocPresentation(docId){
 }
 
 // --- Reader Text Entity Marks (HW-5) ---
-let readerActiveMarkRanges = [];
-let readerHoverMarkEntityId = null;
-let readerMarksInitializedListeners = false;
-
 function isEntityMarksExcluded(){
   if(typeof window === 'undefined') return true;
   if(window.location && window.location.search && (window.location.search.includes('s=') || window.location.pathname.startsWith('/p'))) return true;
@@ -1855,331 +1820,57 @@ function isEntityMarksExcluded(){
   return false;
 }
 
-function isAsciiAlphanumericChar(c){
-  if(!c) return false;
-  const code = c.charCodeAt(0);
-  return (code >= 48 && code <= 57) || // 0-9
-         (code >= 65 && code <= 90) || // A-Z
-         (code >= 97 && code <= 122);  // a-z
-}
-
-function collectEntityCandidates(dc){
-  if(!dc || !Array.isArray(dc.nodes)) return { candidates: [], totalCandidateNames: 0 };
-  const rawCandidates = [];
-  let totalCandidateNames = 0;
-
-  dc.nodes.forEach(n => {
-    const names = [];
-    // Only a name of the entity is a candidate. The identifier is not a name (PRINCIPLES.md C1).
-    if(n.label) names.push(n.label);
-    else if(n.name) names.push(n.name);
-    if(Array.isArray(n.aliases)){
-      n.aliases.forEach(a => { if(a && typeof a === 'string') names.push(a); });
-    }
-    names.forEach(nameStr => {
-      const trimmed = nameStr.trim();
-      if(!trimmed) return;
-      totalCandidateNames++;
-      if(trimmed.length < 2) return;
-      const isShortAscii = trimmed.length <= 3 && /^[A-Za-z0-9]{2,3}$/.test(trimmed);
-      rawCandidates.push({
-        text: trimmed,
-        entityId: n.id,
-        isShortAscii: isShortAscii,
-        key: isShortAscii ? ('exact:' + trimmed) : ('lower:' + trimmed.toLowerCase())
-      });
-    });
-  });
-
-  const keyEntities = new Map();
-  rawCandidates.forEach(cand => {
-    if(!keyEntities.has(cand.key)) keyEntities.set(cand.key, new Set());
-    keyEntities.get(cand.key).add(cand.entityId);
-  });
-
-  const validCandidates = [];
-  const seenPairs = new Set();
-  rawCandidates.forEach(cand => {
-    const entSet = keyEntities.get(cand.key);
-    if(entSet && entSet.size === 1){
-      const pair = cand.key + '|' + cand.entityId;
-      if(!seenPairs.has(pair)){
-        seenPairs.add(pair);
-        validCandidates.push(cand);
-      }
+function getReaderEntityMarksCtrl(){
+  if(readerEntityMarksCtrl) return readerEntityMarksCtrl;
+  if(typeof ClaireDocView === 'undefined' || !ClaireDocView || typeof ClaireDocView.createEntityMarksController !== 'function') return null;
+  readerEntityMarksCtrl = ClaireDocView.createEntityMarksController({
+    t: rtr,
+    getLegendEl: () => document.getElementById('rlegend'),
+    isExcluded: isEntityMarksExcluded,
+    respectPreference: true,
+    onHoverEntity: (entityId) => {
+      if(typeof window.setEntityHoverHighlight === 'function') window.setEntityHoverHighlight(entityId);
+      else if(readerEntityMarksCtrl) readerEntityMarksCtrl.setHover(entityId);
+    },
+    onClearHover: () => {
+      if(typeof window.clearEntityHoverHighlight === 'function') window.clearEntityHoverHighlight();
+      else if(readerEntityMarksCtrl) readerEntityMarksCtrl.clearHover();
+    },
+    onClickEntity: (entityId) => {
+      if(typeof selectDocEntity === 'function') selectDocEntity(entityId);
+      else if(typeof loadNode === 'function') loadNode(entityId, true, false);
     }
   });
-
-  validCandidates.sort((a, b) => (b.text.length - a.text.length) || a.text.localeCompare(b.text));
-
-  return { candidates: validCandidates, totalCandidateNames };
-}
-
-function findMarkableTextNodes(root){
-  const textNodes = [];
-  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, {
-    acceptNode: function(node){
-      if(!node.nodeValue || !node.nodeValue.trim()) return NodeFilter.FILTER_REJECT;
-      const parent = node.parentElement;
-      if(!parent) return NodeFilter.FILTER_REJECT;
-      if(parent.closest('h1, h2, h3, h4, h5, h6, code, pre, a, .katex, .katex-display, script, style')){
-        return NodeFilter.FILTER_REJECT;
-      }
-      if(!parent.closest('p, li, td, th')){
-        return NodeFilter.FILTER_REJECT;
-      }
-      return NodeFilter.FILTER_ACCEPT;
-    }
-  });
-  let curr;
-  while((curr = walker.nextNode())){
-    textNodes.push(curr);
-  }
-  return textNodes;
-}
-
-function updateReaderLegend(message, isVisible){
-  const el = document.getElementById('rlegend');
-  if(!el) return;
-  if(isVisible && message){
-    el.textContent = message;
-    el.classList.add('visible');
-  } else {
-    el.textContent = '';
-    el.classList.remove('visible');
-  }
+  return readerEntityMarksCtrl;
 }
 
 function clearEntityMarks(){
-  readerActiveMarkRanges = [];
-  readerHoverMarkEntityId = null;
+  const ctrl = getReaderEntityMarksCtrl();
+  if(ctrl){
+    ctrl.clear();
+    return;
+  }
   if(typeof CSS !== 'undefined' && CSS.highlights){
     CSS.highlights.delete('claire-entity');
     CSS.highlights.delete('claire-entity-hover');
   }
-  updateReaderLegend('', false);
 }
 
 function applyEntityMarks(dc){
-  if(isEntityMarksExcluded()) {
-    clearEntityMarks();
-    return;
-  }
+  const ctrl = getReaderEntityMarksCtrl();
   const body = document.getElementById('rbody');
-  if(!body) return;
-
-  if(typeof CSS === 'undefined' || !CSS.highlights){
-    const msg = rtr('reader.marks.unsupported');
-    updateReaderLegend(msg, true);
-    return;
-  }
-
-  readerActiveMarkRanges = [];
-  readerHoverMarkEntityId = null;
-  CSS.highlights.delete('claire-entity');
-  CSS.highlights.delete('claire-entity-hover');
-
-  let marksEnabled = true;
-  try{
-    if(typeof localStorage !== 'undefined' && localStorage.getItem('claireEntityMarks') === '0'){
-      marksEnabled = false;
-    }
-  }catch(_){}
-
-  if(!marksEnabled){
-    const msg = rtr('reader.marks.disabled');
-    updateReaderLegend(msg, true);
-    return;
-  }
-
-  const bodyText = body.textContent || '';
-  if(bodyText.length > 400000){
-    const msg = rtr('reader.marks.limits_exceeded');
-    updateReaderLegend(msg, true);
-    return;
-  }
-
-  const { candidates, totalCandidateNames } = collectEntityCandidates(dc);
-  if(totalCandidateNames > 300){
-    const msg = rtr('reader.marks.limits_exceeded');
-    updateReaderLegend(msg, true);
-    return;
-  }
-
-  if(!candidates.length){
-    updateReaderLegend('', false);
-    return;
-  }
-
-  const textNodes = findMarkableTextNodes(body);
-  textNodes.forEach(textNode => {
-    const content = textNode.nodeValue || '';
-    if(!content) return;
-    const lowerContent = content.toLowerCase();
-    const intervals = [];
-
-    candidates.forEach(cand => {
-      const candText = cand.text;
-      const candLen = candText.length;
-      const searchTarget = cand.isShortAscii ? content : lowerContent;
-      const query = cand.isShortAscii ? candText : candText.toLowerCase();
-      let searchIdx = 0;
-
-      while(searchIdx < searchTarget.length){
-        const idx = searchTarget.indexOf(query, searchIdx);
-        if(idx === -1) break;
-        const endIdx = idx + candLen;
-        searchIdx = idx + 1;
-
-        if(isAsciiAlphanumericChar(candText[0])){
-          if(idx > 0 && isAsciiAlphanumericChar(content[idx - 1])) continue;
-        }
-        if(isAsciiAlphanumericChar(candText[candLen - 1])){
-          if(endIdx < content.length && isAsciiAlphanumericChar(content[endIdx])) continue;
-        }
-
-        let overlaps = false;
-        for(let k = 0; k < intervals.length; k++){
-          const inv = intervals[k];
-          if(Math.max(idx, inv.start) < Math.min(endIdx, inv.end)){
-            overlaps = true;
-            break;
-          }
-        }
-        if(overlaps) continue;
-
-        intervals.push({ start: idx, end: endIdx });
-        try{
-          const range = new Range();
-          range.setStart(textNode, idx);
-          range.setEnd(textNode, endIdx);
-          readerActiveMarkRanges.push({
-            range: range,
-            entityId: cand.entityId,
-            textNode: textNode,
-            start: idx,
-            end: endIdx
-          });
-        }catch(_){}
-      }
-    });
-  });
-
-  if(readerActiveMarkRanges.length > 0){
-    const ranges = readerActiveMarkRanges.map(item => item.range);
-    const highlight = new Highlight(...ranges);
-    CSS.highlights.set('claire-entity', highlight);
-    const msg = rtr('reader.marks.legend');
-    updateReaderLegend(msg, true);
-  } else {
-    updateReaderLegend('', false);
-  }
-
-  setupReaderMarkListeners();
-}
-
-function getCaretPosition(e){
-  if(document.caretPositionFromPoint){
-    const pos = document.caretPositionFromPoint(e.clientX, e.clientY);
-    if(pos) return { node: pos.offsetNode, offset: pos.offset };
-  } else if(document.caretRangeFromPoint){
-    const r = document.caretRangeFromPoint(e.clientX, e.clientY);
-    if(r) return { node: r.startContainer, offset: r.startOffset };
-  }
-  return null;
-}
-
-// The mark at a pointer position, or null. The caret functions give the nearest character also for a point in the margin or after the end of a line, thus the point must be in the rectangle of the range.
-function readerMarkAtPoint(e){
-  if(!readerActiveMarkRanges.length) return null;
-  const caret = getCaretPosition(e);
-  if(!caret) return null;
-  for(let i = 0; i < readerActiveMarkRanges.length; i++){
-    const item = readerActiveMarkRanges[i];
-    if(item.textNode !== caret.node || caret.offset < item.start || caret.offset > item.end) continue;
-    const rects = item.range.getClientRects();
-    for(let k = 0; k < rects.length; k++){
-      const r = rects[k];
-      if(e.clientX >= r.left - 1 && e.clientX <= r.right + 1 && e.clientY >= r.top - 1 && e.clientY <= r.bottom + 1) return item;
-    }
-  }
-  return null;
-}
-
-function setupReaderMarkListeners(){
-  if(readerMarksInitializedListeners) return;
-  const body = document.getElementById('rbody');
-  if(!body) return;
-  readerMarksInitializedListeners = true;
-
-  body.addEventListener('mousemove', e => {
-    if(!readerActiveMarkRanges.length){
-      if(body.style.cursor === 'pointer') body.style.cursor = '';
-      return;
-    }
-    const hitItem = readerMarkAtPoint(e);
-    if(hitItem){
-      body.style.cursor = 'pointer';
-      if(readerHoverMarkEntityId !== hitItem.entityId){
-        readerHoverMarkEntityId = hitItem.entityId;
-        if(typeof window.setEntityHoverHighlight === 'function'){
-          window.setEntityHoverHighlight(hitItem.entityId);
-        }
-      }
-    } else {
-      if(body.style.cursor === 'pointer') body.style.cursor = '';
-      if(readerHoverMarkEntityId !== null){
-        readerHoverMarkEntityId = null;
-        if(typeof window.clearEntityHoverHighlight === 'function'){
-          window.clearEntityHoverHighlight();
-        }
-      }
-    }
-  });
-
-  body.addEventListener('mouseleave', () => {
-    if(body.style.cursor === 'pointer') body.style.cursor = '';
-    if(readerHoverMarkEntityId !== null){
-      readerHoverMarkEntityId = null;
-      if(typeof window.clearEntityHoverHighlight === 'function'){
-        window.clearEntityHoverHighlight();
-      }
-    }
-  });
-
-  body.addEventListener('click', e => {
-    if(!readerActiveMarkRanges.length) return;
-    const sel = window.getSelection();
-    if(sel && !sel.isCollapsed && sel.toString().trim().length > 0) return;
-
-    const hitItem = readerMarkAtPoint(e);
-    if(hitItem){
-      if(typeof selectDocEntity === 'function'){
-        selectDocEntity(hitItem.entityId);
-      } else if(typeof loadNode === 'function'){
-        loadNode(hitItem.entityId, true, false);
-      }
-    }
-  });
+  if(!ctrl || !body) return;
+  ctrl.apply(body, dc && Array.isArray(dc.nodes) ? dc.nodes : []);
 }
 
 function setReaderEntityMarkHover(entityId){
-  if(!entityId || typeof CSS === 'undefined' || !CSS.highlights) return;
-  const matchingRanges = [];
-  readerActiveMarkRanges.forEach(item => {
-    if(item.entityId === entityId) matchingRanges.push(item.range);
-  });
-  if(matchingRanges.length > 0){
-    const hoverHighlight = new Highlight(...matchingRanges);
-    CSS.highlights.set('claire-entity-hover', hoverHighlight);
-  } else {
-    CSS.highlights.delete('claire-entity-hover');
-  }
+  const ctrl = getReaderEntityMarksCtrl();
+  if(ctrl) ctrl.setHover(entityId);
 }
 
 function clearReaderEntityMarkHover(){
-  if(typeof CSS === 'undefined' || !CSS.highlights) return;
-  CSS.highlights.delete('claire-entity-hover');
+  const ctrl = getReaderEntityMarksCtrl();
+  if(ctrl) ctrl.clearHover();
 }
 
 // --- Global Export & Namespace ---
@@ -2192,6 +1883,7 @@ const ClaireReader = {
   closeReader,
   applyReadFS,
   setReadFS,
+  toggleReadFont,
   updateReaderRail,
   openSttReader,
   closeSttReader,
@@ -2228,6 +1920,7 @@ if (typeof window !== 'undefined') {
   window.closeReader = closeReader;
   window.applyReadFS = applyReadFS;
   window.setReadFS = setReadFS;
+  window.toggleReadFont = toggleReadFont;
   window.updateReaderRail = updateReaderRail;
   window.openSttReader = openSttReader;
   window.closeSttReader = closeSttReader;

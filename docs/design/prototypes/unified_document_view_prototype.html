@@ -1,0 +1,1256 @@
+<!doctype html>
+<html lang="ko" data-theme="light">
+<head>
+<meta charset="utf-8"/>
+<meta name="viewport" content="width=device-width, initial-scale=1"/>
+<meta name="robots" content="noindex, nofollow"/>
+<title>Claire Bible — 통합 문서 뷰 시각 프로토타입 (UNIFIED_DOCUMENT_VIEW_DESIGN)</title>
+<style>
+:root {
+  color-scheme: light dark;
+  --bg: #ffffff; --fg: #1f2328; --muted: #656d76; --bar-bg: #f6f8fa; --border: #d0d7de;
+  --panel-bg: #f6f8fa; --docs-bg: #f6f8fa; --accent: #0969da; --accent2: #1a7f37;
+  --chip-bg: #eaeef2; --hover: #eef1f4; --active: #ddf4ff; --card-bg: #ffffff;
+  --mark-bg: #fff8c5; --mark-fg: #633c01; --btn-bg: #1f883d; --btn-fg: #ffffff;
+  --sec-bg: #eaeef2; --sec-fg: #24292f; --rel: #9a6700; --shadow: rgba(31, 35, 40, .24);
+  --warn: #9a6700; --warn-bg: #fff8c5; --danger: #cf222e; --danger-bg: #ffebe9;
+  --remote: #8250df; --remote-bg: #fbefff; --proto: #7c3aed; --proto-bg: #f5f3ff;
+  --ok: #1a7f37; --ok-bg: #dafbe1;
+  --stage-collect: #8250df; --stage-ingest: #1a7f37; --stage-publish: #d97706;
+  --doc-fs: 16px;
+}
+[data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #0e1116; --fg: #d7dbe0; --muted: #8b949e; --bar-bg: #161b22; --border: #2a2f37;
+  --panel-bg: #10151c; --docs-bg: #10151c; --accent: #58a6ff; --accent2: #7ee787;
+  --chip-bg: #1f2937; --hover: #161b22; --active: #1f2937; --card-bg: #161b22;
+  --mark-bg: #4d3800; --mark-fg: #ffdf5d; --btn-bg: #238636; --btn-fg: #ffffff;
+  --sec-bg: #30363d; --sec-fg: #d7dbe0; --rel: #d29922; --shadow: rgba(1, 4, 9, .6);
+  --warn: #d29922; --warn-bg: #332300; --danger: #f85149; --danger-bg: #38161a;
+  --remote: #c297ff; --remote-bg: #2a193f; --proto: #a78bfa; --proto-bg: #241c3d;
+  --ok: #7ee787; --ok-bg: #0d351d;
+}
+*, *::before, *::after { box-sizing: border-box; }
+html, body { margin: 0; padding: 0; background: var(--panel-bg); color: var(--fg); font: 14px/1.55 system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans KR", Roboto, sans-serif; word-break: keep-all; overflow-wrap: break-word; }
+button, input, select, textarea { font: inherit; color: inherit; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+[hidden] { display: none !important; }
+.sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; border: 0; }
+.lineicon { width: 15px; height: 15px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; vertical-align: middle; }
+.lineicon-sm { width: 13px; height: 13px; }
+
+/* --- Prototype Control Chrome (Not part of product UI) --- */
+.proto-bar { position: sticky; top: 0; z-index: 90; background: #161b22; color: #f0f6fc; border-bottom: 1px solid #30363d; padding: 8px 14px; display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; font-size: 12px; }
+.proto-badge { display: inline-flex; align-items: center; gap: 5px; padding: 2px 8px; border-radius: 999px; background: #241c3d; color: #c4b5fd; border: 1px solid #4c1d95; font-weight: 700; font-size: 11px; white-space: nowrap; }
+.proto-group { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 4px; }
+.proto-lbl { color: #8b949e; font-weight: 700; margin-right: 2px; }
+.proto-bar button { background: #21262d; border: 1px solid #30363d; color: #c9d1d9; border-radius: 6px; padding: 3px 9px; font-size: 11.5px; cursor: pointer; min-height: 26px; display: inline-flex; align-items: center; gap: 4px; }
+.proto-bar button:hover { background: #30363d; }
+.proto-bar button[aria-pressed="true"] { background: #0969da; border-color: #388bfd; color: #ffffff; font-weight: 700; }
+.proto-subbar { background: var(--bar-bg); border-bottom: 1px solid var(--border); padding: 6px 14px; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 16px; font-size: 12px; color: var(--muted); }
+.proto-subbar strong { color: var(--fg); }
+.proto-subbar code { font-family: "D2Coding", "SFMono-Regular", Consolas, monospace; font-size: 11px; background: var(--chip-bg); padding: 1px 5px; border-radius: 4px; color: var(--fg); }
+
+.stage-wrap { padding: 14px; display: flex; justify-content: center; }
+.device-frame { width: 100%; max-width: 1360px; height: 820px; background: var(--bg); border: 1px solid var(--border); border-radius: 12px; box-shadow: 0 10px 30px var(--shadow); display: flex; flex-direction: column; overflow: hidden; position: relative; transition: max-width .2s ease; }
+.device-frame.is-mobile { max-width: 390px; height: 790px; border-radius: 24px; border-width: 2px; }
+
+/* --- Shared AppBar (Workspace & Syndication) --- */
+.appbar { height: 46px; flex: none; background: var(--bar-bg); border-bottom: 1px solid var(--border); padding: 0 12px; display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.appbar-left, .appbar-center, .appbar-right { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.appbar-brand { display: inline-flex; align-items: center; gap: 6px; font-weight: 700; font-size: 13.5px; color: var(--fg); white-space: nowrap; }
+.appbar-brand-dot { width: 18px; height: 18px; border-radius: 5px; background: color-mix(in srgb, var(--accent2) 20%, transparent); color: var(--accent2); display: inline-flex; align-items: center; justify-content: center; }
+.appbar-nav-link { padding: 4px 8px; border-radius: 5px; font-size: 12px; color: var(--muted); font-weight: 600; white-space: nowrap; }
+.appbar-nav-link.active { color: var(--fg); background: var(--hover); }
+.appbar-pill { display: inline-flex; align-items: center; gap: 5px; height: 28px; padding: 0 9px; border-radius: 6px; border: 1px solid var(--border); background: var(--card-bg); font-size: 12px; font-weight: 600; white-space: nowrap; }
+.appbar-tabs { display: inline-flex; align-items: center; gap: 2px; padding: 2px; border-radius: 6px; border: 1px solid var(--border); background: var(--sec-bg); }
+.appbar-tab { border: 0; background: transparent; color: var(--muted); font-size: 12px; font-weight: 600; padding: 4px 9px; border-radius: 4px; display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; cursor: pointer; }
+.appbar-tab.active { background: var(--accent); color: #fff; }
+.appbar-cta { height: 28px; padding: 0 10px; border-radius: 6px; border: 0; background: var(--btn-bg); color: var(--btn-fg); font-size: 12px; font-weight: 700; display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; }
+.appbar-icon-btn { width: 28px; height: 28px; border-radius: 6px; border: 1px solid var(--border); background: var(--card-bg); display: inline-flex; align-items: center; justify-content: center; cursor: pointer; color: var(--fg); }
+.appbar-icon-btn:hover { background: var(--hover); }
+.appbar-icon-btn[aria-expanded="true"] { background: var(--active); border-color: var(--accent); color: var(--accent); }
+.device-frame.is-mobile .hide-mobile { display: none !important; }
+
+/* --- Host Shell: Workspace --- */
+.ws-shell { flex: 1; min-height: 0; display: flex; overflow: hidden; }
+.ws-docs { width: 256px; flex: none; background: var(--docs-bg); border-right: 1px solid var(--border); display: flex; flex-direction: column; overflow: hidden; }
+.ws-docs-head { padding: 8px 10px; border-bottom: 1px solid var(--border); display: flex; align-items: center; justify-content: space-between; gap: 6px; font-size: 12px; }
+.ws-switch { display: inline-flex; border: 1px solid var(--border); border-radius: 6px; background: var(--bg); overflow: hidden; }
+.ws-switch span { padding: 2px 8px; font-size: 11.5px; font-weight: 700; }
+.ws-switch span.on { background: var(--accent2); color: #fff; }
+.ws-doc-search { padding: 6px 8px; border-bottom: 1px solid var(--border); }
+.ws-doc-search input { width: 100%; height: 28px; padding: 0 8px; border: 1px solid var(--border); border-radius: 5px; background: var(--bg); font-size: 12px; }
+.ws-doc-list { flex: 1; overflow-y: auto; padding: 6px; display: flex; flex-direction: column; gap: 3px; }
+.ws-doc-item { text-align: left; border: 1px solid transparent; background: transparent; border-radius: 6px; padding: 7px 8px; cursor: pointer; display: flex; flex-direction: column; gap: 2px; }
+.ws-doc-item:hover { background: var(--hover); }
+.ws-doc-item.active { background: var(--active); border-color: color-mix(in srgb, var(--accent) 40%, var(--border)); }
+.ws-doc-item-title { font-size: 12.5px; font-weight: 600; color: var(--fg); display: flex; justify-content: space-between; gap: 6px; }
+.ws-doc-item-meta { font-size: 11px; color: var(--muted); }
+.ws-center { flex: 1; min-width: 0; display: flex; flex-direction: column; overflow: hidden; background: var(--bg); position: relative; }
+.ws-reader-head { flex: none; height: 46px; padding: 0 14px; border-bottom: 1px solid var(--border); background: var(--bar-bg); display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.ws-reader-head h2 { margin: 0; font-size: 14.5px; font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ws-reader-head .rmeta { font-size: 11.5px; font-weight: 500; color: var(--muted); margin-left: 5px; }
+.ws-ctx { width: 320px; flex: none; background: var(--panel-bg); border-left: 1px solid var(--border); display: flex; flex-direction: column; overflow: hidden; }
+.ws-ctx-head { height: 46px; padding: 0 12px; border-bottom: 1px solid var(--border); background: var(--bar-bg); display: flex; align-items: center; justify-content: space-between; font-size: 13px; font-weight: 700; }
+.ws-ctx-body { flex: 1; overflow-y: auto; padding: 12px; display: flex; flex-direction: column; gap: 10px; }
+
+/* --- Host Shell: Syndication --- */
+.synd-stagebar { flex: none; display: grid; grid-template-columns: repeat(3, 1fr); border-bottom: 1px solid var(--border); background: var(--bar-bg); }
+.synd-stage { padding: 6px 10px; border: 0; border-right: 1px solid var(--border); border-top: 3px solid var(--stage); background: transparent; text-align: left; display: flex; flex-direction: column; gap: 1px; font-size: 11.5px; }
+.synd-stage:last-child { border-right: 0; }
+.synd-stage.on { background: color-mix(in srgb, var(--stage) 12%, var(--bg)); }
+.synd-stage b { font-size: 12px; }
+.synd-stage small { color: var(--muted); font-size: 11px; }
+.synd-toolbar { flex: none; height: 38px; padding: 0 10px; border-bottom: 1px solid var(--border); background: var(--card-bg); display: flex; align-items: center; gap: 6px; font-size: 12px; }
+.synd-toolbar-gap { flex: 1; }
+.tt-btn { display: inline-flex; align-items: center; gap: 4px; height: 28px; padding: 0 9px; border-radius: 5px; border: 1px solid var(--border); background: var(--card-bg); color: var(--fg); font-size: 12px; font-weight: 600; cursor: pointer; white-space: nowrap; }
+.tt-btn:hover { background: var(--hover); }
+.tt-btn-pri { background: var(--btn-bg); color: var(--btn-fg); border-color: transparent; }
+.tt-btn-pri:hover { background: var(--btn-bg); opacity: .92; }
+.synd-main { flex: 1; min-height: 0; display: flex; overflow: hidden; }
+.synd-tree { width: 210px; flex: none; background: var(--panel-bg); border-right: 1px solid var(--border); padding: 8px 6px; overflow-y: auto; display: flex; flex-direction: column; gap: 8px; font-size: 12px; }
+.synd-tree-sec { font-size: 10.5px; font-weight: 700; color: var(--muted); padding: 2px 8px; text-transform: uppercase; letter-spacing: .03em; }
+.synd-tree-item { display: flex; align-items: center; justify-content: space-between; padding: 4px 8px; border-radius: 5px; color: var(--fg); }
+.synd-tree-item.active { background: var(--active); color: var(--accent); font-weight: 700; }
+.synd-tree-pill { font-size: 11px; padding: 0 6px; border-radius: 999px; background: var(--chip-bg); color: var(--muted); }
+.synd-panes { flex: 1; min-width: 0; display: flex; overflow: hidden; }
+.synd-panes.two-panel { flex-direction: column; }
+.synd-stream { flex: 1; min-width: 260px; border-right: 1px solid var(--border); overflow-y: auto; background: var(--bg); }
+.synd-panes.two-panel .synd-stream { flex: none; height: 190px; border-right: 0; border-bottom: 1px solid var(--border); }
+.synd-row { height: 34px; padding: 0 10px; border-bottom: 1px solid var(--border); display: flex; align-items: center; gap: 7px; font-size: 12.5px; white-space: nowrap; overflow: hidden; }
+.synd-row.active { background: var(--active); font-weight: 700; }
+.synd-row-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.synd-row-pill { font-size: 10.5px; font-weight: 700; padding: 1px 6px; border-radius: 4px; border: 1px solid var(--border); background: var(--panel-bg); color: var(--fg); }
+.synd-reader-pane { flex: 1.45; min-width: 0; position: relative; display: flex; flex-direction: column; overflow: hidden; background: var(--bg); }
+
+/* --- Host Shell: Silvercord --- */
+.sc-bar { flex: none; min-height: 46px; background: var(--bar-bg); border-bottom: 1px solid var(--border); padding: 0 14px; display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); align-items: center; gap: 8px; }
+.device-frame.is-mobile .sc-bar { grid-template-columns: minmax(0, 1fr) auto; }
+.sc-bar-start { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.sc-kb-badge { font-size: 11.5px; color: var(--muted); background: var(--chip-bg); border: 1px solid var(--border); border-radius: 999px; padding: 1px 8px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.sc-tablist { display: inline-flex; gap: 2px; height: 46px; }
+.sc-tab { position: relative; border: 0; background: transparent; color: var(--muted); font-size: 13px; font-weight: 600; padding: 0 12px; display: inline-flex; align-items: center; gap: 5px; cursor: pointer; }
+.sc-tab[aria-selected="true"] { color: var(--accent); }
+.sc-tab[aria-selected="true"]::after { content: ""; position: absolute; inset: auto 0 0; border-bottom: 3px solid var(--accent); }
+.sc-bar-end { display: flex; align-items: center; justify-content: flex-end; gap: 6px; }
+.sc-body-layout { flex: 1; min-height: 0; display: flex; overflow: hidden; position: relative; }
+.sc-main-col { flex: 1; min-width: 0; position: relative; display: flex; flex-direction: column; overflow: hidden; background: var(--bg); }
+.sc-aside { width: 320px; flex: none; border-left: 1px solid var(--border); background: var(--panel-bg); display: flex; flex-direction: column; overflow: hidden; }
+.sc-mobile-sheet { position: absolute; inset: auto 0 54px 0; max-height: 62%; background: var(--panel-bg); border-top: 1px solid var(--border); border-radius: 14px 14px 0 0; box-shadow: 0 -10px 26px var(--shadow); z-index: 40; display: flex; flex-direction: column; overflow: hidden; }
+.sc-bottom-bar { flex: none; height: 54px; background: var(--bar-bg); border-top: 1px solid var(--border); padding: 4px 10px; display: none; align-items: center; gap: 8px; }
+.device-frame.is-mobile .sc-bottom-bar { display: flex; }
+.sc-bottom-bar .sc-tablist { flex: 1; height: 44px; display: grid; grid-template-columns: 1fr 1fr; }
+.sc-bottom-bar .sc-tab[aria-selected="true"]::after { inset: 0 0 auto; }
+
+/* Mobile bottom nav for Workspace */
+.ws-botnav { flex: none; height: 52px; background: var(--bar-bg); border-top: 1px solid var(--border); display: none; grid-template-columns: repeat(5, 1fr); }
+.device-frame.is-mobile .ws-botnav { display: grid; }
+.ws-botnav button { border: 0; background: transparent; color: var(--muted); font-size: 10.5px; font-weight: 600; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; cursor: pointer; }
+.ws-botnav button.active { color: var(--accent); }
+
+/* ============================================================================
+   UNIFIED DOCUMENT VIEW (doc_view.css)
+   One shared renderer across Workspace, Silvercord, and Syndication
+   ============================================================================ */
+.doc-scroll-area { flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden; position: relative; scrollbar-width: none; -ms-overflow-style: none; }
+.doc-scroll-area::-webkit-scrollbar { display: none; }
+.doc-stage { container-type: inline-size; container-name: doc-stage; width: 100%; }
+.doc-stage.font-serif .doc-content { font-family: "Noto Serif KR", Georgia, "Times New Roman", serif; }
+.doc-shell { max-width: 780px; margin: 0 auto; padding: 20px 44px 64px 24px; }
+.doc-stage.is-full-width .doc-shell { max-width: none; }
+@container doc-stage (max-width: 560px) {
+  .doc-shell { padding: 14px 36px 40px 14px; }
+}
+
+/* Shared typography controls (A− / A+ / 고딕·명조) */
+.doc-read-controls { display: inline-flex; align-items: center; gap: 4px; flex-wrap: wrap; }
+.doc-ctl-btn { height: 26px; padding: 0 8px; border-radius: 5px; border: 1px solid var(--border); background: var(--sec-bg); color: var(--sec-fg); font-size: 12px; font-weight: 600; cursor: pointer; display: inline-flex; align-items: center; justify-content: center; gap: 4px; white-space: nowrap; }
+.doc-ctl-btn:hover { background: var(--hover); }
+.doc-ctl-btn[aria-pressed="true"] { background: var(--active); border-color: var(--accent); color: var(--accent); }
+
+/* Zone 1: Header & Unified docMetaHtml */
+.doc-header { display: flex; flex-direction: column; gap: 6px; padding-bottom: 10px; border-bottom: 1px solid var(--border); margin-bottom: 12px; }
+.doc-title-row { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+.doc-title { margin: 0; font-size: 23px; font-weight: 700; line-height: 1.32; color: var(--fg); flex: 1; min-width: 200px; }
+@container doc-stage (max-width: 560px) { .doc-title { font-size: 19px; } }
+.doc-title .rmeta { font-size: 12px; font-weight: 500; color: var(--muted); margin-left: 6px; vertical-align: middle; }
+.doc-sub-context { font-size: 12px; color: var(--muted); display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; }
+.docmeta { color: var(--muted); font-size: 12px; margin: 2px 0 0; display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 6px 8px; }
+.docmeta a { color: var(--accent); text-decoration: none; font-weight: 500; }
+.docmeta a:hover { text-decoration: underline; }
+.docmeta-links { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 10px; }
+.docmeta-tags { display: inline-flex; align-items: center; gap: 6px; margin-left: auto; flex-wrap: wrap; }
+.docmeta .prov { display: inline-flex; align-items: center; gap: 4px; height: 22px; padding: 0 7px; border-radius: 4px; font: 11px/1 "D2Coding", "SFMono-Regular", Menlo, Consolas, monospace; white-space: nowrap; border: 1px solid var(--border); color: var(--muted); background: var(--sec-bg); }
+.docmeta .pres-tag { color: var(--accent); border-color: color-mix(in srgb, var(--accent) 40%, var(--border)); background: color-mix(in srgb, var(--accent) 8%, var(--card-bg)); text-decoration: none; }
+
+/* Zone 2: Optional Host Action Strip */
+.doc-host-strip { margin: 0 0 12px; padding: 7px 10px; border-radius: 8px; border: 1px solid var(--border); background: var(--panel-bg); display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; font-size: 12px; }
+.doc-pill-id { display: inline-flex; align-items: center; gap: 4px; font-size: 11px; font-weight: 700; padding: 2px 8px; border-radius: 999px; background: color-mix(in srgb, var(--accent2) 14%, transparent); color: var(--accent2); border: 1px solid color-mix(in srgb, var(--accent2) 32%, transparent); }
+.doc-pill-pub { display: inline-flex; align-items: center; gap: 4px; font-size: 11px; font-weight: 700; padding: 2px 8px; border-radius: 999px; background: color-mix(in srgb, var(--remote) 12%, transparent); color: var(--remote); border: 1px solid color-mix(in srgb, var(--remote) 32%, transparent); }
+
+/* Zone 3: Abstract (초록) */
+.doc-sec-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: 14px 0 6px; }
+.doc-sec-label { color: var(--muted); font-size: 11.5px; font-weight: 700; letter-spacing: .04em; text-transform: uppercase; display: inline-flex; align-items: center; gap: 5px; }
+.doc-sec-meta { font-size: 11.5px; color: var(--muted); }
+.doc-abstract-card { margin: 0 0 14px; padding: 11px 14px; border: 1px solid color-mix(in srgb, var(--accent2) 24%, var(--border)); border-left: 4px solid var(--accent2); border-radius: 6px; background: color-mix(in srgb, var(--accent2) 6%, var(--card-bg)); }
+.doc-abstract-card .doc-sec-head { margin: 0 0 6px; }
+.doc-abstract-card .doc-sec-label { color: var(--accent2); }
+.doc-abstract-plain { margin: 0 0 14px; }
+
+/* Zone 4: Unified Rendition (정리본) Bar */
+.doc-rendition-wrap { margin: 12px 0 14px; }
+.doc-rendition-sticky { flex: none; padding: 8px 14px; border-bottom: 1px solid var(--border); background: var(--bar-bg); z-index: 10; }
+.doc-rendition-sticky .doc-rendition-wrap { margin: 0 auto; max-width: 780px; }
+.doc-rendition-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.doc-rendition-select { min-width: min(100%, 270px); min-height: 34px; padding: 4px 10px; border: 1px solid var(--border); border-radius: 6px; background: var(--card-bg); color: var(--fg); font-size: 12.5px; font-weight: 600; cursor: pointer; }
+.doc-rendition-select, .doc-rendition-select::picker(select) { appearance: base-select; }
+.doc-rendition-select::picker(select) { border: 1px solid var(--border); border-radius: 8px; background: var(--card-bg); padding: 4px; box-shadow: 0 10px 26px var(--shadow); }
+.doc-rendition-select option { display: flex; align-items: center; gap: 7px; padding: 6px 8px; border-radius: 5px; font-size: 12.5px; }
+.doc-rendition-select option:checked { background: var(--active); font-weight: 700; }
+.doc-rendition-select selectedcontent { display: inline-flex; align-items: center; gap: 6px; }
+.doc-rendition-select selectedcontent .ro-meta { display: none; }
+.ro-badge { font-size: 10.5px; color: var(--accent); border: 1px solid color-mix(in srgb, var(--accent) 40%, transparent); background: color-mix(in srgb, var(--accent) 8%, transparent); border-radius: 999px; padding: 0 6px; font-weight: 600; }
+.ro-meta { font-size: 11px; color: var(--muted); margin-left: auto; }
+.doc-rendition-info { margin: 5px 0 0; font-size: 11.5px; color: var(--muted); display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.doc-plus-btn { min-height: 34px; padding: 0 10px; border-radius: 6px; border: 1px solid var(--border); background: var(--card-bg); color: var(--fg); font-size: 12.5px; font-weight: 700; cursor: pointer; display: inline-flex; align-items: center; gap: 6px; }
+.doc-plus-btn[aria-pressed="true"] { background: var(--active); border-color: var(--accent); color: var(--accent); }
+.doc-plus-count { background: var(--chip-bg); padding: 0 6px; border-radius: 999px; font-size: 11px; }
+.doc-add-wrap { position: relative; }
+.doc-add-popover { position: absolute; top: calc(100% + 6px); left: 0; z-index: 50; width: 270px; padding: 10px; border: 1px solid var(--border); border-radius: 8px; background: var(--card-bg); box-shadow: 0 12px 28px var(--shadow); display: flex; flex-direction: column; gap: 6px; }
+.doc-add-popover p { margin: 0 0 2px; font-size: 11.5px; color: var(--muted); }
+.doc-add-tpl { text-align: left; border: 1px solid var(--border); background: var(--sec-bg); border-radius: 6px; padding: 7px 9px; cursor: pointer; display: flex; flex-direction: column; gap: 2px; }
+.doc-add-tpl:hover { background: var(--hover); border-color: var(--accent); }
+.doc-add-tpl b { font-size: 12.5px; }
+.doc-add-tpl small { font-size: 11px; color: var(--muted); }
+.doc-remote-frame-sim { border: 1px solid color-mix(in srgb, var(--remote) 45%, var(--border)); border-left: 4px solid var(--remote); border-radius: 8px; background: var(--remote-bg); padding: 14px 16px; margin-top: 8px; }
+.doc-remote-frame-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 10px; font-size: 12px; color: var(--remote); font-weight: 700; }
+
+/* Zone 5: Canonical .doc-content Typography (Workspace Baseline + .sc-body-part fix) */
+.doc-content { line-height: 1.75; font-size: var(--doc-fs, 16px); color: var(--fg); word-break: keep-all; overflow-wrap: break-word; }
+.doc-content h1 { font-size: 1.5em; margin: .8em 0 .4em; }
+.doc-content h2 { font-size: 1.3em; margin: 1.15em 0 .4em; border-bottom: 1px solid var(--border); padding-bottom: .2em; }
+.doc-content h3 { font-size: 1.12em; margin: 1em 0 .35em; color: var(--fg); }
+.doc-content p { margin: .6em 0; }
+:is(.doc-content, .doc-content > .sc-body-part) > p { text-align: justify; text-align-last: start; text-justify: auto; text-indent: 1em; }
+:is(.doc-content, .doc-content > .sc-body-part) > p:has(> img:only-child) { text-indent: 0; }
+.doc-content ul, .doc-content ol { margin: .5em 0; padding-left: 1.5em; }
+.doc-content li { margin: .3em 0; }
+.doc-content a { color: var(--accent); }
+.doc-content mark { background: var(--mark-bg); color: var(--mark-fg); padding: 0 .15em; border-radius: 2px; }
+.doc-content code { background: var(--chip-bg); padding: .1em .35em; border-radius: 3px; font-size: .9em; font-family: "D2Coding", "SFMono-Regular", Menlo, Consolas, monospace; }
+.doc-content pre { background: var(--card-bg); border: 1px solid var(--border); border-radius: 6px; padding: .8em; overflow-x: auto; max-width: 100%; }
+.doc-content pre code { background: transparent; padding: 0; border-radius: 0; font-size: .88em; }
+.doc-content table { border-collapse: collapse; margin: .7em 0; width: 100%; font-size: .92em; }
+.doc-content th, .doc-content td { border: 1px solid var(--border); padding: .35em .65em; text-align: left; }
+.doc-content th { background: var(--chip-bg); font-weight: 600; }
+.doc-content .quoteblock { margin: 1em 0; padding: .6em 1.1em; border-left: 3px solid var(--accent); background: var(--card-bg); border-radius: 0 6px 6px 0; }
+.doc-content .quoteblock blockquote { margin: 0; padding: 0; border: 0; color: var(--fg); font-family: "Noto Serif KR", Georgia, serif; }
+.doc-content .quoteblock .attribution { margin-top: .35em; font-size: .85em; color: var(--muted); text-align: right; }
+.doc-content .admonitionblock { margin: 1em 0; border-left: 4px solid var(--accent); background: var(--card-bg); border: 1px solid var(--border); border-left-width: 4px; border-left-color: var(--accent); border-radius: 6px; padding: .6em 1em; }
+.doc-content .admonitionblock .title { font-weight: 700; margin-bottom: .25em; text-transform: uppercase; font-size: .8em; letter-spacing: .04em; color: var(--accent); }
+.doc-content .mathblock { margin: .9em 0; padding: .75em 1.1em; background: var(--card-bg); border: 1px solid var(--border); border-radius: 6px; text-align: center; overflow-x: auto; font-family: "Cambria Math", "STIX Two Math", Georgia, serif; font-size: 1.06em; }
+
+/* Interactive Entity Marks (Prototype simulation of ::highlight(claire-entity)) */
+.ent-mark { text-decoration: underline dotted var(--muted); text-underline-offset: 3px; cursor: pointer; border-radius: 2px; transition: background-color .1s ease; }
+.ent-mark.is-hover { text-decoration: underline solid var(--accent); text-underline-offset: 3px; background: var(--mark-bg); color: var(--mark-fg); }
+
+/* Zone 6: Document Footer (Entity Bar + Legend) */
+.doc-footer-entities { margin-top: 20px; padding-top: 12px; border-top: 1px dashed var(--border); display: flex; flex-direction: column; gap: 8px; font-size: 12px; }
+.doc-chip-row { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.doc-ent-chip { display: inline-flex; align-items: center; gap: 4px; padding: 2px 9px; border-radius: 999px; font-size: 11.5px; font-weight: 600; border: 1px solid color-mix(in srgb, var(--accent) 40%, var(--border)); background: var(--active); color: var(--accent); cursor: pointer; }
+.doc-ent-chip:hover, .doc-ent-chip.is-hover { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+.doc-tag-chip { display: inline-flex; align-items: center; padding: 2px 8px; border-radius: 999px; font-size: 11.5px; border: 1px dashed var(--border); background: var(--chip-bg); color: var(--muted); }
+.doc-mark-legend { margin-top: 12px; padding-top: 8px; border-top: 1px solid var(--border); font-size: 11px; color: var(--muted); }
+
+/* Elastic Diamond Heading Navigation Rail (cb-heading-rail) */
+.cb-heading-rail { position: absolute; right: 8px; top: 14px; bottom: 16px; width: 28px; display: flex; align-items: center; justify-content: center; z-index: 20; touch-action: none; user-select: none; }
+.cb-rail-track { position: relative; width: 3.5px; height: 100%; background: rgba(128, 128, 128, .22); border-radius: 9999px; cursor: pointer; transition: width .2s, background .2s; }
+.cb-heading-rail:hover .cb-rail-track, .cb-heading-rail.is-expanding .cb-rail-track { width: 5.5px; background: rgba(128, 128, 128, .42); }
+.cb-rail-fill { position: absolute; top: 0; left: 0; right: 0; height: 0%; background: var(--accent); border-radius: 9999px; pointer-events: none; box-shadow: 0 0 6px var(--accent); }
+.cb-diamond-layer { position: absolute; inset: 0; pointer-events: none; }
+.cb-diamond-marker { position: absolute; left: 50%; transform: translate(-50%, -50%); pointer-events: auto; cursor: pointer; z-index: 22; display: flex; align-items: center; justify-content: center; transition: top .22s cubic-bezier(.16, 1, .3, 1); }
+.cb-diamond-shape { width: 7.5px; height: 7.5px; transform: rotate(45deg); border-radius: 1.5px; background: var(--bg); border: 1.5px solid var(--muted); transition: transform .15s ease, background .15s ease; }
+.cb-marker-rsec .cb-diamond-shape, .cb-marker-h1 .cb-diamond-shape { width: 9px; height: 9px; border-color: var(--accent); background: var(--card-bg); }
+.cb-marker-h3 .cb-diamond-shape { width: 5.5px; height: 5.5px; opacity: .75; }
+.cb-diamond-marker:hover .cb-diamond-shape, .cb-diamond-marker.active .cb-diamond-shape { transform: rotate(45deg) scale(1.38); background: var(--accent); border-color: #fff; box-shadow: 0 0 8px var(--accent); }
+.cb-diamond-marker.scrub-focus .cb-diamond-shape { transform: rotate(45deg) scale(1.75); background: var(--accent2); border-color: #fff; box-shadow: 0 0 10px var(--accent2); }
+.cb-diamond-tooltip { position: absolute; right: 18px; background: var(--card-bg); border: 1px solid var(--border); border-left: 3px solid var(--accent); color: var(--fg); font-size: 11px; font-weight: 600; padding: 3px 8px; border-radius: 4px; white-space: nowrap; pointer-events: none; opacity: 0; transform: translateX(6px); transition: all .15s ease; box-shadow: 0 4px 12px var(--shadow); max-width: 210px; overflow: hidden; text-overflow: ellipsis; }
+.cb-diamond-marker:hover .cb-diamond-tooltip, .cb-diamond-marker.scrub-focus .cb-diamond-tooltip { opacity: 1; transform: translateX(0); }
+
+/* --- Local Radial SVG Graph Panel --- */
+.lg-subtabs { display: flex; gap: 4px; padding: 6px 12px 0; border-bottom: 1px solid var(--border); background: var(--panel-bg); }
+.lg-subtab { border: 0; background: transparent; padding: 6px 10px; font-size: 12px; font-weight: 700; color: var(--muted); border-bottom: 2px solid transparent; cursor: pointer; }
+.lg-subtab.on { color: var(--accent); border-bottom-color: var(--accent); }
+.lg-svg { width: 100%; max-width: 270px; display: block; margin: 4px auto; }
+.lg-node { cursor: pointer; }
+.lg-node text { font-size: 8.5px; fill: var(--fg); font-weight: 600; }
+.lg-node.is-hover circle { stroke: var(--accent); stroke-width: 2.5px; }
+.lg-edge { stroke: var(--border); stroke-width: 1; opacity: .85; }
+.lg-edge.is-hover { stroke: var(--accent); stroke-width: 2; opacity: 1; }
+.lg-row-list { display: flex; flex-direction: column; gap: 5px; }
+.lg-row { text-align: left; border: 1px solid var(--border); background: var(--card-bg); border-radius: 6px; padding: 6px 9px; font-size: 12px; display: flex; justify-content: space-between; align-items: center; cursor: pointer; }
+.lg-row:hover, .lg-row.is-hover { border-color: var(--accent); background: var(--active); }
+.lg-dot { width: 8px; height: 8px; border-radius: 50%; display: inline-block; margin-right: 6px; }
+
+/* --- Opinions Tab (Silvercord) --- */
+.op-box { border: 1px solid var(--border); border-radius: 8px; background: var(--card-bg); padding: 12px 14px; display: flex; flex-direction: column; gap: 8px; }
+.op-meta { font-size: 12px; color: var(--muted); display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.op-meta strong { color: var(--fg); }
+</style>
+</head>
+<body>
+
+<div class="proto-bar" role="region" aria-label="프로토타입 제어">
+  <span class="proto-badge">시각 프로토타입 · UNIFIED_DOCUMENT_VIEW_DESIGN</span>
+
+  <div class="proto-group" id="pg-host">
+    <span class="proto-lbl">뷰:</span>
+    <button type="button" data-host="workspace" aria-pressed="true">유저 홈 (워크스페이스)</button>
+    <button type="button" data-host="synd-3" aria-pressed="false">신디케이션 (3단)</button>
+    <button type="button" data-host="synd-2" aria-pressed="false">신디케이션 (2단)</button>
+    <button type="button" data-host="silvercord" aria-pressed="false">실버코드</button>
+  </div>
+
+  <div class="proto-group" id="pg-vp">
+    <span class="proto-lbl">화면:</span>
+    <button type="button" data-vp="desktop" aria-pressed="true">데스크톱</button>
+    <button type="button" data-vp="mobile" aria-pressed="false">모바일 (390px)</button>
+  </div>
+
+  <div class="proto-group" id="pg-theme">
+    <span class="proto-lbl">테마:</span>
+    <button type="button" data-theme-btn="light" aria-pressed="true">라이트</button>
+    <button type="button" data-theme-btn="dark" aria-pressed="false">다크</button>
+  </div>
+
+  <div class="proto-group" id="pg-panel">
+    <span class="proto-lbl">우측 패널:</span>
+    <button type="button" data-panel-btn="open" aria-pressed="true">열림</button>
+    <button type="button" data-panel-btn="closed" aria-pressed="false">닫힘</button>
+  </div>
+
+  <div class="proto-group" id="pg-dq1">
+    <span class="proto-lbl">DQ1 초록:</span>
+    <button type="button" data-dq1="callout" aria-pressed="true">콜아웃 카드</button>
+    <button type="button" data-dq1="plain" aria-pressed="false">플레인</button>
+  </div>
+
+  <div class="proto-group" id="pg-dq2">
+    <span class="proto-lbl">DQ2 정리본 바:</span>
+    <button type="button" data-dq2="inline" aria-pressed="true">초록 아래 인라인</button>
+    <button type="button" data-dq2="sticky" aria-pressed="false">상단 고정(Sticky)</button>
+  </div>
+
+  <div class="proto-group" id="pg-dq3">
+    <span class="proto-lbl">DQ3 읽기 폭:</span>
+    <button type="button" data-dq3="780" aria-pressed="true">중앙 780px</button>
+    <button type="button" data-dq3="full" aria-pressed="false">전폭</button>
+  </div>
+
+  <div class="proto-group" id="pg-dq4">
+    <span class="proto-lbl">DQ4 하단 엔티티 바:</span>
+    <button type="button" data-dq4="conditional" aria-pressed="true">조건부(패널 닫힘 시)</button>
+    <button type="button" data-dq4="synd-only" aria-pressed="false">신디케이션만</button>
+    <button type="button" data-dq4="always" aria-pressed="false">항상</button>
+  </div>
+</div>
+
+<div class="proto-subbar">
+  <div>
+    <strong>적용 중인 통합 기준:</strong>
+    텍스트 기준 <code>16px · line-height 1.75 · 양쪽정렬 + 1em 들여쓰기(.sc-body-part 포함) · --mark-bg</code> |
+    설정 동기화 <code>--doc-fs</code> + <code>고딕/명조</code> |
+    우측 마름모 레일 + 엔티티 점선 밑줄 상호 하이라이트
+  </div>
+  <div id="proto-state-readout"></div>
+</div>
+
+<div class="stage-wrap">
+  <div class="device-frame" id="device-frame"></div>
+</div>
+
+<script>
+(function () {
+  "use strict";
+
+  var ICONS = {
+    book: '<svg class="lineicon" viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 3.5A2 2 0 0 1 4.5 2H8v11.5H4.5a2 2 0 0 0-2 1.5zm11 0A2 2 0 0 0 11.5 2H8v11.5h3.5a2 2 0 0 1 2 1.5z"/></svg>',
+    doc: '<svg class="lineicon" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 2.5h5l3 3v8H4zM9 2.5v3h3M6 8.5h4M6 11h4"/></svg>',
+    graph: '<svg class="lineicon" viewBox="0 0 16 16" aria-hidden="true"><circle cx="4" cy="4" r="1.8"/><circle cx="12" cy="6" r="1.8"/><circle cx="7" cy="12" r="1.8"/><path d="M5.7 4.5 10.3 5.6M11 7.6 8.2 10.7M4.6 5.7 6.4 10.3"/></svg>',
+    comment: '<svg class="lineicon" viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 3.5h11v7.5H6.5l-3 2.5V11H2.5z"/></svg>',
+    edit: '<svg class="lineicon" viewBox="0 0 16 16" aria-hidden="true"><path d="m10.8 2.7 2.5 2.5L5.8 12.7H3.3v-2.5z"/></svg>',
+    link: '<svg class="lineicon" viewBox="0 0 16 16" aria-hidden="true"><path d="M6.5 9.5a3 3 0 0 0 4.2 0l2-2a3 3 0 0 0-4.2-4.2l-1 1M9.5 6.5a3 3 0 0 0-4.2 0l-2 2a3 3 0 0 0 4.2 4.2l1-1"/></svg>',
+    external: '<svg class="lineicon lineicon-sm" viewBox="0 0 16 16" aria-hidden="true"><path d="M6.5 3.5h6v6M12.5 3.5l-7 7M10.5 10v2.5h-7v-7H6"/></svg>',
+    panel: '<svg class="lineicon" viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 3.5h11v9h-11zM10 3.5v9"/></svg>',
+    sun: '<svg class="lineicon" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="3"/><path d="M8 1.5v1.5M8 13v1.5M1.5 8H3M13 8h1.5M3.4 3.4l1.1 1.1M11.5 11.5l1.1 1.1M12.6 3.4l-1.1 1.1M4.5 11.5l-1.1 1.1"/></svg>',
+    moon: '<svg class="lineicon" viewBox="0 0 16 16" aria-hidden="true"><path d="M12.8 10.2A5.5 5.5 0 0 1 5.8 3.2 5.5 5.5 0 1 0 12.8 10.2z"/></svg>',
+    plus: '<svg class="lineicon lineicon-sm" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 3v10M3 8h10"/></svg>',
+    megaphone: '<svg class="lineicon lineicon-sm" viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 6.5v3h2.2l4.8 2.5V4L4.7 6.5zM11.5 6a2.8 2.8 0 0 1 0 4M4.5 9.5l1 3.5"/></svg>',
+    folderArrow: '<svg class="lineicon lineicon-sm" viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 4h4l1.2 1.5h5.8v7h-11zM7 9.5h4M9.5 8l1.5 1.5-1.5 1.5"/></svg>',
+    close: '<svg class="lineicon" viewBox="0 0 16 16" aria-hidden="true"><path d="m4 4 8 8M12 4l-8 8"/></svg>',
+    home: '<svg class="lineicon" viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 8 8 3l5.5 5M4 7v6h3v-3.5h2V13h3V7"/></svg>',
+    list: '<svg class="lineicon" viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 4h11M2.5 8h11M2.5 12h11"/></svg>',
+    screen: '<svg class="lineicon lineicon-sm" viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 3.5h11v7h-11zM8 10.5v3M5.5 13.5h5"/></svg>',
+    layout2: '<svg class="lineicon lineicon-sm" viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 3h11v10h-11zM2.5 8h11"/></svg>',
+    layout3: '<svg class="lineicon lineicon-sm" viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 3h11v10h-11zM6 3v10M10 3v10"/></svg>',
+    check: '<svg class="lineicon lineicon-sm" viewBox="0 0 16 16" aria-hidden="true"><path d="m3 8.5 3.2 3.2L13 4.8"/></svg>'
+  };
+
+  var ENTITIES = [
+    { id: "e_anthropic", name: "Anthropic", group: "Org", color: "#9a6700", ring: 1, x: 0, y: -76 },
+    { id: "e_shaya", name: "Shaya", group: "Person", color: "#bc4c00", ring: 1, x: 54, y: -54 },
+    { id: "e_zdr", name: "ZDR", group: "Concept", color: "#cf222e", ring: 1, x: 76, y: 0 },
+    { id: "e_rsi", name: "RSI", group: "Concept", color: "#cf222e", ring: 1, x: 54, y: 54 },
+    { id: "e_openai", name: "OpenAI", group: "Org", color: "#9a6700", ring: 1, x: 0, y: 76 },
+    { id: "e_perplexity", name: "perplexity loss", group: "Concept", color: "#cf222e", ring: 1, x: -54, y: 54 },
+    { id: "e_dario", name: "Dario", group: "Person", color: "#bc4c00", ring: 1, x: -76, y: 0 },
+    { id: "e_sam", name: "Sam", group: "Person", color: "#bc4c00", ring: 1, x: -54, y: -54 },
+    { id: "e_rsp", name: "RSP", group: "Framework", color: "#8957e5", ring: 2, x: 112, y: -92 },
+    { id: "e_claude", name: "Claude Opus", group: "Model", color: "#bf3989", ring: 2, x: 122, y: 68 },
+    { id: "e_pac", name: "AI 안전 규제", group: "Concept", color: "#cf222e", ring: 2, x: -116, y: 74 }
+  ];
+
+  var EDGES = [
+    { from: "e_shaya", to: "e_anthropic" },
+    { from: "e_anthropic", to: "e_zdr" },
+    { from: "e_anthropic", to: "e_rsi" },
+    { from: "e_openai", to: "e_perplexity" },
+    { from: "e_dario", to: "e_anthropic" },
+    { from: "e_sam", to: "e_openai" },
+    { from: "e_zdr", to: "e_rsp" },
+    { from: "e_rsi", to: "e_claude" },
+    { from: "e_dario", to: "e_pac" }
+  ];
+
+  var DOC = {
+    id: "doc_fd4a722edaf3",
+    title: "A Letter to My Former Colleagues",
+    sourceType: "web",
+    kbLabel: "기본 지식베이스",
+    author: "Claire DB",
+    timeAgo: "10분 전",
+    url: "https://example.org/letter-to-colleagues",
+    model: "gemini-4-hydrogen-high",
+    tags: ["AI 안전", "Anthropic", "거버넌스"],
+    summary: "Anthropic의 초기 직원이자 컴퓨터 사용 강화학습 연구 및 연구 인프라 팀 리드를 맡았던 Shaya는 경쟁사보다 앞서야 한다는 이타적 명분이 오히려 안전 원칙 후퇴와 AI 경쟁 가속화로 이어지는 역설을 지적하며 퇴사를 결정했다. Anthropic은 최전선 유지라는 명분 아래 ZDR 철회 번복이나 일방적 개발 중단 공약 폐기 등 안전 정책을 양보하고 RSI 개발을 추진했으며, OpenAI의 perplexity loss 공개에도 경쟁사에 대한 불신으로 인해 실질적 협력이나 호응을 보이지 못했다. Shaya는 Dario와 Sam 등 각 연구소 구성원들이 경쟁사에 대한 냉소와 전략적 방어 태도를 거두고 선의를 바탕으로 신뢰를 구축하여 공동의 AI 안전 규제 및 속도 조절(pacing)에 나설 것을 촉구한다.",
+    renditions: {
+      standard: {
+        template: "standard",
+        label: "기본",
+        primary: true,
+        version: "standard v3",
+        account: "FoW",
+        date: "2026. 12. 3.",
+        plusScore: 4,
+        plusMine: false,
+        html: [
+          '<h2>퇴사 배경과 외부 시선에서 확인한 변화</h2>',
+          '<div class="sc-body-part">',
+          '<p>2024년 10월 초기 직원으로 Anthropic에 합류한 필자(Shaya)는 computer use 영역의 reinforcement learning (이하 RL) 연구로 시작해 내부 연구 인프라 팀을 이끄는 역할까지 수행했다. 그러나 글 작성 시점으로부터 약 3개월 전 Anthropic을 떠났다. Anthropic의 존재가 세상을 더 낫게 만들고 있다는 확신을 더 이상 유지하기 어려웠기 때문이다.</p>',
+          '<p>퇴사 이후 약 3개월 동안 필자는 Anthropic 외부 환경에 깊이 몸담으며 다른 연구소 직원들, AI 안전 분야 관계자들, 업계를 취재하는 언론인들과 수백 차례 대화를 나누었다. 이 과정에서 스스로도 놀랄 만큼 시각이 크게 변했고, 퇴사를 결심하게 만들었던 일부 의구심에 대한 확신은 오히려 더욱 강해졌다.</p>',
+          '</div>',
+          '<h2>이타적 사명감의 역설과 전략·안전 정책의 후퇴</h2>',
+          '<div class="sc-body-part">',
+          '<p>Anthropic은 분명한 선의의 전제 위에서 출발했다. AGI를 개발하는 주체가 그 위험성을 깊이 이해하고 위험 회피를 위해 막대한 비용을 기꺼이 감수할 수 있는 사람들이라면 세상이 더 나아질 것이라는 믿음이다. Anthropic은 이타적인 성향의 직원과 리더를 선발하며, Dario 역시 내면 깊이 세상을 향한 지대한 관심으로 움직인다는 점은 의심할 여지가 없다.</p>',
+          '<p>문제는 바로 그 믿음이 어떤 결과를 낳는가에 있다. Anthropic이 경쟁사보다 세상에 선한 영향을 미칠 가능성이 더 높다고 전제하면, <mark>Anthropic이 선두를 유지해야 한다는 강력한 이타적 명분이 성립한다.</mark> 그 결과 프론티어 지위를 지키기 위해 ZDR 철회 번복이나 일방적 개발 중단 공약 수정 같은 안전 정책의 양보가 정당화되고, RSI 개발 가속화로 이어졌다.</p>',
+          '<div class="quoteblock"><blockquote>“선의의 경쟁자라는 내적 확신이 클수록, 외부의 견제와 검증 장치를 타협하는 결정이 오히려 도덕적 의무처럼 포장된다.”</blockquote><div class="attribution">— Shaya, 전 동료들에게 보내는 편지</div></div>',
+          '</div>',
+          '<h2>경쟁 구도와 신뢰 회복을 위한 제언</h2>',
+          '<div class="sc-body-part">',
+          '<p>OpenAI가 <code>perplexity loss</code> 지표를 공개하며 투명성 논의를 제안했을 때도, 연구소 간 깊은 불신 때문에 실질적인 호응으로 이어지지 못했다. 필자는 Dario와 Sam을 포함한 각 연구소 구성원들이 전략적 냉소를 내려놓고 검증 가능한 공동 안전 기준을 세워야 한다고 강조한다.</p>',
+          '<div class="admonitionblock note"><div class="title">NOTE · 통합 서식 검증 블록</div><p style="margin:0;text-indent:0;text-align:left">이 안내 상자, 아래 코드 블록, 수식 블록, 표 및 형광펜 강조는 유저 홈(워크스페이스), 신디케이션, 실버코드 세 곳 모두에서 동일한 <code>doc_view.css</code> 규칙으로 렌더링된다.</p></div>',
+          '<pre><code>safety_pacing(t) = min(capability_step(t), verification_budget(t))</code></pre>',
+          '<div class="mathblock">P(alignment_verified) ≥ 1 − ε<sub>race</sub> · (Δcapability / Δaudit)</div>',
+          '<table><thead><tr><th>정책 항목</th><th>초기 공약</th><th>경쟁 심화 후 변화</th></tr></thead><tbody><tr><td>ZDR 및 데이터 정책</td><td>엄격한 비보존 원칙 유지</td><td>상업·경쟁 압력 하에 단계적 조정</td></tr><tr><td>일방적 개발 중단</td><td>임계 위험 시 단독 중단</td><td>경쟁사 동참 조건부로 후퇴</td></tr><tr><td>RSI 가속화</td><td>보수적 단계별 검증</td><td>프론티어 유지 우선순위로 재편</td></tr></tbody></table>',
+          '</div>'
+        ].join("")
+      },
+      concise: {
+        template: "concise",
+        label: "간결",
+        primary: false,
+        version: "concise v3",
+        account: "FoW",
+        date: "2026. 12. 3.",
+        plusScore: 2,
+        plusMine: true,
+        html: [
+          '<h2>핵심 문제 제기</h2>',
+          '<div class="sc-body-part">',
+          '<p>Anthropic의 초기 연구원 Shaya는 “선한 주체가 앞서야 한다”는 이타적 명분이 역설적으로 ZDR 정책 후퇴와 일방적 개발 중단 공약 폐기, 그리고 RSI 경쟁 가속을 정당화하는 기제로 작동했다고 진단한다.</p>',
+          '</div>',
+          '<h2>신뢰 기반 공동 안전 규범</h2>',
+          '<div class="sc-body-part">',
+          '<p>OpenAI의 <code>perplexity loss</code> 공개에도 상호 불신으로 협력이 좌초되었음을 지적하며, Dario와 Sam을 비롯한 연구소 리더들이 냉소적 방어 태도를 버리고 공동의 AI 안전 규제 및 속도 조절에 착수할 것을 촉구한다.</p>',
+          '</div>'
+        ].join("")
+      },
+      academic: {
+        template: "academic",
+        label: "학술",
+        primary: false,
+        version: "academic v3",
+        account: "FoW",
+        date: "2026. 12. 3.",
+        plusScore: 1,
+        plusMine: false,
+        html: [
+          '<h2>1. 조직 윤리와 레이스 역학의 모순</h2>',
+          '<div class="sc-body-part">',
+          '<p>본 서한은 프론티어 AI 연구소 내부의 도덕적 자기확신(moral self-licensing)이 어떻게 안전 제약 조건의 점진적 완화를 합리화하는지 내부자 관점에서 분석한다. 저자 Shaya는 RL 연구 및 인프라 리드 경험을 바탕으로 Anthropic의 의사결정 구조를 복기한다.</p>',
+          '</div>',
+          '<h2>2. 비협력 게임에서의 안전 신호 실패</h2>',
+          '<div class="sc-body-part">',
+          '<p>OpenAI의 <code>perplexity loss</code> 지표 공개 사례는 일방적 투명성 신호가 신뢰 부재 환경에서 전략적 의구심으로 해석될 때 협력이 붕괴함을 보여준다. <mark>단독 안전 공약은 경쟁 균형 아래에서 지속 가능하지 않으며, 다자간 검증 가능한 제도적 속도 조절이 필수적이다.</mark></p>',
+          '<div class="mathblock">U<sub>i</sub>(cooperate) &gt; U<sub>i</sub>(race) ⟺ Audit<sub>shared</sub> ≥ τ<sub>race</sub></div>',
+          '</div>'
+        ].join("")
+      },
+      "remote:r1": {
+        template: "concise",
+        label: "간결 · @editor@claire.example",
+        primary: false,
+        remote: true,
+        version: "concise v3",
+        account: "@editor@claire.example",
+        domain: "claire.example",
+        date: "2026. 12. 3.",
+        plusScore: 7,
+        plusMine: false,
+        html: '<p>타 Claire 서버(<code>claire.example</code>)의 격리된 샌드박스 프레임(<code>usercontent</code> 출처) 안에서 렌더링되는 <strong>간결</strong> 정리본입니다. 본문 서식과 <code>&lt;mark&gt;</code> 강조는 동일한 <code>doc_view.css</code> 규칙을 따르며, 실버코드 페이지 본문 영역 안에서 안전하게 교체됩니다.</p><p>Anthropic과 OpenAI 간의 경쟁 구도 속에서 Shaya가 제기한 이타적 명분의 역설과 Dario·Sam을 향한 공동 안전 규범 촉구 요지를 3개 문단으로 압축해 제공합니다.</p>'
+      }
+    }
+  };
+
+  var state = {
+    host: "workspace", // workspace | synd-3 | synd-2 | silvercord
+    viewport: "desktop", // desktop | mobile
+    theme: "light",
+    panelOpen: true,
+    dq1: "callout", // callout | plain
+    dq2: "inline", // inline | sticky
+    dq3: "780", // 780 | full
+    dq4: "conditional", // conditional | synd-only | always
+    readFS: 16,
+    readFont: "sans", // sans | serif
+    rendition: "standard",
+    addedAcademic: false,
+    addMenuOpen: false,
+    scTab: "doc", // doc | opinions
+    lgSubtab: "graph", // graph | entities
+    published: true,
+    hoverEntityId: null
+  };
+
+  var frame = document.getElementById("device-frame");
+  var readout = document.getElementById("proto-state-readout");
+  var activeRailDrag = null;
+
+  window.addEventListener("mousemove", function (e) {
+    if (activeRailDrag) activeRailDrag.scrub(e.clientY);
+  });
+  window.addEventListener("mouseup", function () {
+    if (activeRailDrag) activeRailDrag.end();
+  });
+
+  function esc(s) {
+    return String(s == null ? "" : s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
+  }
+
+  function decorateEntitiesHtml(htmlStr) {
+    var container = document.createElement("div");
+    container.innerHTML = htmlStr;
+    var sorted = ENTITIES.filter(function (e) { return e.ring === 1; }).sort(function (a, b) { return b.name.length - a.name.length; });
+    var walker = document.createTreeWalker(container, NodeFilter.SHOW_TEXT, {
+      acceptNode: function (node) {
+        if (!node.nodeValue || !node.nodeValue.trim()) return NodeFilter.FILTER_REJECT;
+        var p = node.parentElement;
+        if (!p || p.closest("h1, h2, h3, code, pre, a, .mathblock")) return NodeFilter.FILTER_REJECT;
+        return NodeFilter.FILTER_ACCEPT;
+      }
+    });
+    var nodes = [];
+    var n;
+    while ((n = walker.nextNode())) nodes.push(n);
+    nodes.forEach(function (tn) {
+      var text = tn.nodeValue;
+      var matches = [];
+      sorted.forEach(function (ent) {
+        var q = ent.name;
+        var idx = 0;
+        var lower = text.toLowerCase();
+        var ql = q.toLowerCase();
+        var exactAscii = /^[A-Za-z0-9]{2,3}$/.test(q);
+        var hay = exactAscii ? text : lower;
+        var needle = exactAscii ? q : ql;
+        while (idx < hay.length) {
+          var pos = hay.indexOf(needle, idx);
+          if (pos === -1) break;
+          var end = pos + q.length;
+          idx = pos + 1;
+          var prevOk = pos === 0 || !/[A-Za-z0-9]/.test(text[pos - 1]);
+          var nextOk = end >= text.length || !/[A-Za-z0-9]/.test(text[end]);
+          if (exactAscii && (!prevOk || !nextOk)) continue;
+          var overlap = matches.some(function (m) { return Math.max(pos, m.start) < Math.min(end, m.end); });
+          if (!overlap) matches.push({ start: pos, end: end, entityId: ent.id });
+        }
+      });
+      if (!matches.length) return;
+      matches.sort(function (a, b) { return a.start - b.start; });
+      var frag = document.createDocumentFragment();
+      var cur = 0;
+      matches.forEach(function (m) {
+        if (m.start > cur) frag.appendChild(document.createTextNode(text.slice(cur, m.start)));
+        var span = document.createElement("span");
+        span.className = "ent-mark";
+        span.setAttribute("data-ent-id", m.entityId);
+        span.textContent = text.slice(m.start, m.end);
+        frag.appendChild(span);
+        cur = m.end;
+      });
+      if (cur < text.length) frag.appendChild(document.createTextNode(text.slice(cur)));
+      tn.parentNode.replaceChild(frag, tn);
+    });
+    return container.innerHTML;
+  }
+
+  function renderReadControlsHtml() {
+    var serifOn = state.readFont === "serif";
+    return '<div class="doc-read-controls">' +
+      '<button type="button" class="doc-ctl-btn" data-fs-delta="-1" title="글자 작게">A−</button>' +
+      '<button type="button" class="doc-ctl-btn" data-fs-delta="1" title="글자 크게">A+</button>' +
+      '<button type="button" class="doc-ctl-btn" data-toggle-font="1" aria-pressed="' + (serifOn ? "true" : "false") + '" title="고딕/명조 전환">' + (serifOn ? "명조" : "고딕") + '</button>' +
+      '</div>';
+  }
+
+  function renderDocMetaHtml(isSilvercord) {
+    var linkLabel = isSilvercord ? "↗ 원문 열기" : "원문 링크 열기";
+    var badges = [
+      '<span class="prov" title="원문 전문이 보관되어 있습니다">원문 보존</span>',
+      '<span class="prov" title="최근 추출 모델">' + esc(DOC.model) + '</span>'
+    ];
+    if (isSilvercord) {
+      badges.unshift('<a class="prov pres-tag" href="#pres" onclick="return false;">' + ICONS.screen + ' 프레젠테이션</a>');
+    }
+    return '<div class="docmeta">' +
+      '<span class="docmeta-links"><a href="#source" onclick="return false;">' + esc(linkLabel) + ' ' + ICONS.external + '</a></span>' +
+      '<span class="docmeta-tags">' + badges.join("") + '</span>' +
+      '</div>';
+  }
+
+  function renderRenditionBarHtml(isSilvercord) {
+    var list = [DOC.renditions.standard, DOC.renditions.concise];
+    if (state.addedAcademic) list.push(DOC.renditions.academic);
+    var active = DOC.renditions[state.rendition] || DOC.renditions.standard;
+    var optionsHtml = '<optgroup label="이 문서의 정리본">';
+    list.forEach(function (r) {
+      optionsHtml += '<option value="' + esc(r.template) + '"' + (state.rendition === r.template ? " selected" : "") + '>' +
+        '<span>' + esc(r.label) + '</span>' +
+        (r.primary ? ' <span class="ro-badge">대표 정리본</span>' : '') +
+        ' <span class="ro-meta">' + esc(r.date) + '</span>' +
+        '</option>';
+    });
+    optionsHtml += '</optgroup>';
+    if (isSilvercord) {
+      var rem = DOC.renditions["remote:r1"];
+      optionsHtml += '<optgroup label="다른 서버의 정리본"><option value="remote:r1"' + (state.rendition === "remote:r1" ? " selected" : "") + '>' +
+        '<span>' + esc(rem.label) + '</span> <span class="ro-meta">' + esc(rem.date) + '</span>' +
+        '</option></optgroup>';
+    }
+
+    var plusHtml = "";
+    if (isSilvercord) {
+      plusHtml = '<button type="button" class="doc-plus-btn" id="btn-plus-one" aria-pressed="' + (active.plusMine ? "true" : "false") + '">' +
+        '<span>+1</span><span class="doc-plus-count">' + esc(active.plusScore) + '</span>' +
+        '</button>';
+    }
+
+    var addHtml = "";
+    if (!state.addedAcademic) {
+      addHtml = '<div class="doc-add-wrap">' +
+        '<button type="button" class="doc-ctl-btn" id="btn-add-rend" style="min-height:34px;padding:0 10px;background:var(--card-bg)" aria-expanded="' + (state.addMenuOpen ? "true" : "false") + '">' + ICONS.plus + ' 정리본 추가</button>' +
+        (state.addMenuOpen ? '<div class="doc-add-popover"><p>추가할 정리본 템플릿을 선택하세요. (본문 모델 호출)</p><button type="button" class="doc-add-tpl" id="btn-do-add-academic"><b>학술</b><small>수식·인용·논증을 빠짐없이 유지하는 정밀 정리본</small></button></div>' : '') +
+        '</div>';
+    }
+
+    var info = [active.label, active.version, active.account, active.date].filter(Boolean).join(" · ");
+    return '<div class="doc-rendition-wrap">' +
+      '<div class="doc-rendition-bar">' +
+      '<span class="doc-sec-label" style="margin-right:2px">정리본</span>' +
+      '<select class="doc-rendition-select" id="doc-rend-select" aria-label="정리본 선택"><button type="button"><selectedcontent></selectedcontent></button>' + optionsHtml + '</select>' +
+      plusHtml + addHtml +
+      '</div>' +
+      '<p class="doc-rendition-info">' + esc(info) + (active.remote ? ' · <a href="#origin" onclick="return false;" style="color:var(--accent)">원본 보기</a>' : '') + '</p>' +
+      '</div>';
+  }
+
+  function shouldShowFooterEntities() {
+    if (state.dq4 === "always") return true;
+    if (state.dq4 === "synd-only") return state.host === "synd-3" || state.host === "synd-2";
+    // conditional
+    if (state.host === "synd-3" || state.host === "synd-2") return true;
+    return !state.panelOpen;
+  }
+
+  function renderDocumentSurface(hostType) {
+    var isSynd = hostType === "synd-3" || hostType === "synd-2";
+    var isSilver = hostType === "silvercord";
+    var isWs = hostType === "workspace";
+    var activeRend = DOC.renditions[state.rendition] || DOC.renditions.standard;
+    var fontCls = state.readFont === "serif" ? " font-serif" : "";
+    var widthCls = state.dq3 === "full" ? " is-full-width" : "";
+
+    var headerActions = "";
+    if (isWs) {
+      headerActions = renderReadControlsHtml() +
+        '<button type="button" class="doc-ctl-btn" title="제목 편집">' + ICONS.edit + '</button>' +
+        '<button type="button" class="doc-ctl-btn" title="실버코드 링크">' + ICONS.link + '</button>';
+    } else if (isSynd) {
+      headerActions = renderReadControlsHtml() +
+        '<button type="button" class="doc-ctl-btn" title="더 보기">⋯</button>';
+    } else {
+      headerActions = renderReadControlsHtml();
+    }
+
+    var subContext = isSynd
+      ? '<div class="doc-sub-context"><strong>' + esc(DOC.kbLabel) + '</strong> · 작성자: ' + esc(DOC.author) + ' · ' + esc(DOC.timeAgo) + ' · 유형: <code>WEB</code></div>'
+      : '';
+
+    var hostStrip = "";
+    if (isSynd) {
+      hostStrip = '<div class="doc-host-strip">' +
+        '<div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">' +
+        '<span class="doc-pill-id">' + ICONS.link + ' ' + esc(DOC.id) + '</span>' +
+        (state.published ? '<span class="doc-pill-pub">' + ICONS.megaphone + ' 발행됨</span>' : '') +
+        '</div>' +
+        '<div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">' +
+        '<button type="button" class="tt-btn">' + ICONS.folderArrow + ' 다른 테마로 보내기…</button>' +
+        '<button type="button" class="tt-btn' + (state.published ? '' : ' tt-btn-pri') + '" id="btn-toggle-pub">' + ICONS.megaphone + ' ' + (state.published ? "발행 취소" : "발행…") + '</button>' +
+        '</div></div>';
+    }
+
+    var summaryDecorated = decorateEntitiesHtml('<p>' + esc(DOC.summary) + '</p>');
+    var abstractStats = '<span class="doc-sec-meta">연결 엔티티 8개 · 관계 9개</span>';
+    var abstractHtml = state.dq1 === "callout"
+      ? '<section class="doc-abstract-card" aria-label="초록"><div class="doc-sec-head"><span class="doc-sec-label">초록</span>' + abstractStats + '</div><div class="doc-content">' + summaryDecorated + '</div></section>'
+      : '<section class="doc-abstract-plain" aria-label="초록"><div class="doc-sec-head"><span class="doc-sec-label">초록</span>' + abstractStats + '</div><div class="doc-content">' + summaryDecorated + '</div></section>';
+
+    var inlineRenditionHtml = state.dq2 === "inline" ? renderRenditionBarHtml(isSilver) : "";
+    var stickyRenditionHtml = state.dq2 === "sticky" ? ('<div class="doc-rendition-sticky">' + renderRenditionBarHtml(isSilver) + '</div>') : "";
+
+    var bodyInner = "";
+    if (activeRend.remote) {
+      bodyInner = '<div class="doc-remote-frame-sim"><div class="doc-remote-frame-head"><span>외부 서버 격리 프레임 · ' + esc(activeRend.account) + '</span><span>sandbox</span></div><div class="doc-content">' + decorateEntitiesHtml(activeRend.html) + '</div></div>';
+    } else {
+      bodyInner = '<div class="doc-content">' + decorateEntitiesHtml(activeRend.html) + '</div>';
+    }
+
+    var footerEntitiesHtml = "";
+    if (shouldShowFooterEntities()) {
+      var chips = ENTITIES.filter(function (e) { return e.ring === 1; }).map(function (e) {
+        return '<button type="button" class="doc-ent-chip" data-ent-id="' + esc(e.id) + '">[[' + esc(e.name) + ']] <small style="opacity:.75">(' + esc(e.group) + ')</small></button>';
+      }).join("");
+      var tags = DOC.tags.map(function (t) { return '<span class="doc-tag-chip">#' + esc(t) + '</span>'; }).join("");
+      footerEntitiesHtml = '<footer class="doc-footer-entities">' +
+        '<div class="doc-chip-row"><span style="font-weight:700;color:var(--accent)">' + ICONS.link + ' 연결 엔티티:</span>' + chips + '</div>' +
+        '<div class="doc-chip-row"><span style="font-weight:700;color:var(--muted)">태그:</span>' + tags + '</div>' +
+        '</footer>';
+    }
+
+    var legendHtml = '<div class="doc-mark-legend">점선 밑줄 = 이 문서의 엔티티 이름과 일치하는 문자열 (마우스를 올리면 그래프·하단 칩과 동기화)</div>';
+
+    var scrollContent = '<div class="doc-stage' + fontCls + widthCls + '" style="--doc-fs:' + state.readFS + 'px">' +
+      '<div class="doc-shell">' +
+      '<header class="doc-header">' +
+      '<div class="doc-title-row"><h1 class="doc-title">' + esc(DOC.title) + '<span class="rmeta">' + esc(DOC.sourceType) + '</span></h1>' + headerActions + '</div>' +
+      subContext +
+      renderDocMetaHtml(isSilver) +
+      '</header>' +
+      hostStrip +
+      abstractHtml +
+      inlineRenditionHtml +
+      bodyInner +
+      footerEntitiesHtml +
+      legendHtml +
+      '</div></div>';
+
+    return { stickyBar: stickyRenditionHtml, scrollHtml: scrollContent };
+  }
+
+  function renderLocalGraphPanelHtml(showCloseBtn) {
+    var r1 = ENTITIES.filter(function (e) { return e.ring === 1; });
+    var r2 = ENTITIES.filter(function (e) { return e.ring === 2; });
+    var svg = '<svg class="lg-svg" viewBox="-155 -135 310 270" aria-label="문서 로컬 그래프">';
+    r1.forEach(function (n) {
+      svg += '<line class="lg-edge" data-ent-edge="' + esc(n.id) + '" x1="0" y1="0" x2="' + n.x + '" y2="' + n.y + '" />';
+    });
+    EDGES.forEach(function (ed) {
+      var a = ENTITIES.find(function (x) { return x.id === ed.from; });
+      var b = ENTITIES.find(function (x) { return x.id === ed.to; });
+      if (!a || !b) return;
+      svg += '<line class="lg-edge" data-ent-edge="' + esc(a.id) + '" data-ent-edge2="' + esc(b.id) + '" x1="' + a.x + '" y1="' + a.y + '" x2="' + b.x + '" y2="' + b.y + '" />';
+    });
+    svg += '<circle cx="0" cy="0" r="14" fill="var(--card-bg)" stroke="var(--accent)" stroke-width="1.8"/><text x="0" y="3" text-anchor="middle" font-size="8" font-weight="700" fill="var(--fg)">문서</text>';
+    ENTITIES.forEach(function (n) {
+      var rad = n.ring === 1 ? 6.5 : 5;
+      svg += '<g class="lg-node" data-ent-id="' + esc(n.id) + '" transform="translate(' + n.x + ',' + n.y + ')">' +
+        '<circle r="' + rad + '" fill="' + esc(n.color) + '" stroke="var(--bg)" stroke-width="1.4"/>' +
+        '<text y="' + (rad + 10) + '" text-anchor="middle">' + esc(n.name) + '</text>' +
+        '</g>';
+    });
+    svg += '</svg>';
+
+    var rows = r1.concat(r2).map(function (n) {
+      return '<button type="button" class="lg-row" data-ent-id="' + esc(n.id) + '"><span><span class="lg-dot" style="background:' + esc(n.color) + '"></span>' + esc(n.name) + '</span><span style="font-size:11px;color:var(--muted)">' + esc(n.group) + '</span></button>';
+    }).join("");
+
+    return '<div class="ws-ctx-head"><span>문맥 · 문서 그래프</span>' +
+      (showCloseBtn ? '<button type="button" class="appbar-icon-btn" id="btn-close-panel" title="패널 닫기">' + ICONS.close + '</button>' : '') +
+      '</div>' +
+      '<div class="lg-subtabs">' +
+      '<button type="button" class="lg-subtab' + (state.lgSubtab === "graph" ? " on" : "") + '" data-lg-sub="graph">연결</button>' +
+      '<button type="button" class="lg-subtab' + (state.lgSubtab === "entities" ? " on" : "") + '" data-lg-sub="entities">엔티티 (' + ENTITIES.length + ')</button>' +
+      '</div>' +
+      '<div class="ws-ctx-body">' +
+      (state.lgSubtab === "graph" ? (svg + '<div style="font-size:11.5px;color:var(--muted);text-align:center">노드 또는 본문 점선 밑줄에 마우스를 올리면 양방향 강조됩니다.</div>') : '<div class="lg-row-list">' + rows + '</div>') +
+      '</div>';
+  }
+
+  function renderOpinionsHtml() {
+    var widthCls = state.dq3 === "full" ? " is-full-width" : "";
+    return '<div class="doc-stage' + widthCls + '"><div class="doc-shell">' +
+      '<div class="doc-sec-head" style="margin-top:0"><span class="doc-sec-label">의견 · ActivityPub 글타래</span><span class="doc-sec-meta">공감 3 · 알리기 1</span></div>' +
+      '<div class="op-box" style="margin-bottom:10px">' +
+      '<div class="op-meta"><strong>@researcher@mastodon.example</strong><span>· 2시간 전 · 원격 의견</span></div>' +
+      '<div style="font-size:13.5px;line-height:1.6">이타적 사명감이 안전 기준의 타협으로 전도되는 역설은 AI 연구소 거버넌스 설계에서 핵심적으로 다뤄야 할 문제입니다.</div>' +
+      '</div>' +
+      '<div class="op-box">' +
+      '<div class="op-meta"><strong>@fow@claire.bible</strong><span>· 40분 전 · 로컬 답글</span></div>' +
+      '<div style="font-size:13.5px;line-height:1.6">문서의 <code>perplexity loss</code> 공개 사례처럼 검증 가능한 공동 기준이 없으면 일방적 투명성도 경쟁 압력 앞에서 유지되기 어렵습니다.</div>' +
+      '</div>' +
+      '</div></div>';
+  }
+
+  function renderRailInto(scrollArea) {
+    if (!scrollArea) return;
+    var oldRail = scrollArea.parentElement.querySelector(".cb-heading-rail");
+    if (oldRail) oldRail.remove();
+    var heads = Array.from(scrollArea.querySelectorAll(".doc-sec-label, .doc-content h1, .doc-content h2, .doc-content h3")).filter(function (el) {
+      return !el.closest(".doc-rendition-wrap");
+    });
+    if (heads.length < 2) return;
+
+    var rail = document.createElement("aside");
+    rail.className = "cb-heading-rail";
+    rail.setAttribute("aria-label", "제목 내비게이션 레일");
+    rail.innerHTML = '<div class="cb-rail-track"><div class="cb-rail-fill"></div><div class="cb-diamond-layer"></div></div>';
+    scrollArea.parentElement.appendChild(rail);
+
+    var track = rail.querySelector(".cb-rail-track");
+    var fill = rail.querySelector(".cb-rail-fill");
+    var layer = rail.querySelector(".cb-diamond-layer");
+
+    function getTop(el) {
+      return el.getBoundingClientRect().top - scrollArea.getBoundingClientRect().top + scrollArea.scrollTop;
+    }
+
+    var items = heads.map(function (el, idx) {
+      var tag = el.classList.contains("doc-sec-label") ? "rsec" : el.tagName.toLowerCase();
+      return { el: el, tag: tag, title: (el.textContent || "").trim(), pct: 0, expPct: 0 };
+    });
+
+    function compute() {
+      var maxScroll = Math.max(1, scrollArea.scrollHeight - scrollArea.clientHeight);
+      var cnt = items.length;
+      items.forEach(function (it, idx) {
+        var r = Math.max(0, Math.min(1, getTop(it.el) / maxScroll));
+        it.pct = r * 100;
+        var uni = cnt > 1 ? (idx / (cnt - 1)) * 92 + 4 : 50;
+        it.expPct = it.pct * 0.2 + uni * 0.8;
+      });
+    }
+
+    compute();
+    items.forEach(function (it, idx) {
+      var m = document.createElement("div");
+      m.className = "cb-diamond-marker cb-marker-" + it.tag;
+      m.style.top = it.pct + "%";
+      m.innerHTML = '<div class="cb-diamond-tooltip">' + esc(it.title) + '</div><div class="cb-diamond-shape"></div>';
+      m.addEventListener("click", function (ev) {
+        ev.stopPropagation();
+        scrollArea.scrollTo({ top: Math.max(0, getTop(it.el) - 12), behavior: "smooth" });
+      });
+      layer.appendChild(m);
+    });
+
+    function onScroll() {
+      var top = scrollArea.scrollTop;
+      var maxScroll = Math.max(0, scrollArea.scrollHeight - scrollArea.clientHeight);
+      var pct = maxScroll > 0 ? Math.min(100, Math.max(0, Math.round((top / maxScroll) * 100))) : 0;
+      fill.style.height = pct + "%";
+      var activeIdx = 0;
+      var thresh = top + 75;
+      for (var i = 0; i < items.length; i++) {
+        if (getTop(items[i].el) <= thresh) activeIdx = i;
+        else break;
+      }
+      layer.querySelectorAll(".cb-diamond-marker").forEach(function (m, i) {
+        m.classList.toggle("active", i === activeIdx);
+      });
+    }
+
+    scrollArea.addEventListener("scroll", onScroll, { passive: true });
+    onScroll();
+
+    var pressing = false;
+    var scrubIdx = -1;
+    function startExpand(y) {
+      pressing = true;
+      activeRailDrag = { scrub: scrub, end: endExpand };
+      rail.classList.add("is-expanding");
+      layer.querySelectorAll(".cb-diamond-marker").forEach(function (m, i) {
+        if (items[i]) m.style.top = items[i].expPct + "%";
+      });
+      scrub(y);
+    }
+    function scrub(y) {
+      if (!pressing) return;
+      var rect = track.getBoundingClientRect();
+      var p = Math.max(0, Math.min(1, (y - rect.top) / Math.max(1, rect.height))) * 100;
+      var best = 0;
+      var bestDiff = 999;
+      items.forEach(function (it, i) {
+        var d = Math.abs(it.expPct - p);
+        if (d < bestDiff) { bestDiff = d; best = i; }
+      });
+      scrubIdx = best;
+      layer.querySelectorAll(".cb-diamond-marker").forEach(function (m, i) {
+        m.classList.toggle("scrub-focus", i === scrubIdx);
+      });
+    }
+    function endExpand() {
+      if (!pressing) return;
+      pressing = false;
+      activeRailDrag = null;
+      rail.classList.remove("is-expanding");
+      if (scrubIdx >= 0 && items[scrubIdx]) {
+        scrollArea.scrollTo({ top: Math.max(0, getTop(items[scrubIdx].el) - 12), behavior: "smooth" });
+      }
+      layer.querySelectorAll(".cb-diamond-marker").forEach(function (m, i) {
+        m.classList.remove("scrub-focus");
+        if (items[i]) m.style.top = items[i].pct + "%";
+      });
+      scrubIdx = -1;
+    }
+    rail.addEventListener("mousedown", function (e) { e.preventDefault(); startExpand(e.clientY); });
+  }
+
+  function applyEntityHover(entId) {
+    state.hoverEntityId = entId || null;
+    frame.querySelectorAll("[data-ent-id]").forEach(function (el) {
+      el.classList.toggle("is-hover", Boolean(entId) && el.getAttribute("data-ent-id") === entId);
+    });
+    frame.querySelectorAll("[data-ent-edge]").forEach(function (el) {
+      var a = el.getAttribute("data-ent-edge");
+      var b = el.getAttribute("data-ent-edge2");
+      el.classList.toggle("is-hover", Boolean(entId) && (a === entId || b === entId));
+    });
+  }
+
+  function bindSurfaceEvents() {
+    frame.querySelectorAll("[data-fs-delta]").forEach(function (btn) {
+      btn.addEventListener("click", function () {
+        var delta = Number(btn.getAttribute("data-fs-delta"));
+        state.readFS = Math.max(12, Math.min(24, state.readFS + delta));
+        render();
+      });
+    });
+    frame.querySelectorAll("[data-toggle-font]").forEach(function (btn) {
+      btn.addEventListener("click", function () {
+        state.readFont = state.readFont === "serif" ? "sans" : "serif";
+        render();
+      });
+    });
+    var sel = frame.querySelector("#doc-rend-select");
+    if (sel) {
+      sel.addEventListener("change", function () {
+        state.rendition = sel.value || "standard";
+        render();
+      });
+    }
+    var addBtn = frame.querySelector("#btn-add-rend");
+    if (addBtn) {
+      addBtn.addEventListener("click", function (ev) {
+        ev.stopPropagation();
+        state.addMenuOpen = !state.addMenuOpen;
+        render();
+      });
+    }
+    var doAdd = frame.querySelector("#btn-do-add-academic");
+    if (doAdd) {
+      doAdd.addEventListener("click", function () {
+        state.addedAcademic = true;
+        state.addMenuOpen = false;
+        state.rendition = "academic";
+        render();
+      });
+    }
+    var plusBtn = frame.querySelector("#btn-plus-one");
+    if (plusBtn) {
+      plusBtn.addEventListener("click", function () {
+        var r = DOC.renditions[state.rendition] || DOC.renditions.standard;
+        r.plusMine = !r.plusMine;
+        r.plusScore += r.plusMine ? 1 : -1;
+        render();
+      });
+    }
+    var pubBtn = frame.querySelector("#btn-toggle-pub");
+    if (pubBtn) {
+      pubBtn.addEventListener("click", function () {
+        state.published = !state.published;
+        render();
+      });
+    }
+    var closePanelBtn = frame.querySelector("#btn-close-panel");
+    if (closePanelBtn) {
+      closePanelBtn.addEventListener("click", function () {
+        state.panelOpen = false;
+        syncProtoBar();
+        render();
+      });
+    }
+    frame.querySelectorAll("[data-toggle-panel]").forEach(function (togglePanelBtn) {
+      togglePanelBtn.addEventListener("click", function () {
+        state.panelOpen = !state.panelOpen;
+        syncProtoBar();
+        render();
+      });
+    });
+    frame.querySelectorAll("[data-lg-sub]").forEach(function (btn) {
+      btn.addEventListener("click", function () {
+        state.lgSubtab = btn.getAttribute("data-lg-sub");
+        render();
+      });
+    });
+    frame.querySelectorAll("[data-sc-tab]").forEach(function (btn) {
+      btn.addEventListener("click", function () {
+        state.scTab = btn.getAttribute("data-sc-tab");
+        render();
+      });
+    });
+    var themeBtn = frame.querySelector("#btn-sc-theme");
+    if (themeBtn) {
+      themeBtn.addEventListener("click", function () {
+        state.theme = state.theme === "dark" ? "light" : "dark";
+        document.documentElement.setAttribute("data-theme", state.theme);
+        syncProtoBar();
+        render();
+      });
+    }
+    var syndLayoutBtn = frame.querySelector("#btn-synd-layout");
+    if (syndLayoutBtn) {
+      syndLayoutBtn.addEventListener("click", function () {
+        state.host = state.host === "synd-3" ? "synd-2" : "synd-3";
+        syncProtoBar();
+        render();
+      });
+    }
+    frame.querySelectorAll("[data-ent-id]").forEach(function (el) {
+      el.addEventListener("mouseenter", function () {
+        applyEntityHover(el.getAttribute("data-ent-id"));
+      });
+      el.addEventListener("mouseleave", function () {
+        applyEntityHover(null);
+      });
+    });
+  }
+
+  function render() {
+    var isMob = state.viewport === "mobile";
+    frame.classList.toggle("is-mobile", isMob);
+    var docSurface = renderDocumentSurface(state.host);
+    var html = "";
+
+    if (state.host === "workspace") {
+      html += '<header class="appbar">' +
+        '<div class="appbar-left"><span class="appbar-brand"><span class="appbar-brand-dot">' + ICONS.book + '</span>Claire Bible</span>' +
+        '<span class="appbar-nav-link hide-mobile">홈</span><span class="appbar-nav-link hide-mobile">테마</span><span class="appbar-nav-link hide-mobile">디렉터리</span></div>' +
+        '<div class="appbar-center">' +
+        '<span class="appbar-pill hide-mobile">기본 지식베이스 ▾</span>' +
+        '<div class="appbar-tabs hide-mobile"><span class="appbar-tab">홈</span><span class="appbar-tab active">본문</span><span class="appbar-tab">그래프</span></div>' +
+        '</div>' +
+        '<div class="appbar-right">' +
+        '<span class="appbar-cta">' + ICONS.plus + ' 적재</span>' +
+        '<button type="button" class="appbar-icon-btn" data-toggle-panel="1" aria-expanded="' + (state.panelOpen ? "true" : "false") + '" title="문맥 패널 전환">' + ICONS.panel + '</button>' +
+        '</div></header>';
+
+      html += '<div class="ws-shell">';
+      if (!isMob) {
+        html += '<aside class="ws-docs">' +
+          '<div class="ws-docs-head"><div class="ws-switch"><span class="on">문서</span><span>엔티티</span></div><span style="color:var(--muted)">문서 31 / 474</span></div>' +
+          '<div class="ws-doc-search"><input type="text" value="" placeholder="제목·초록 필터" readonly/></div>' +
+          '<div class="ws-doc-list">' +
+          '<div class="ws-doc-item active"><div class="ws-doc-item-title"><span>A Letter to My Former Colleagues</span><span>web</span></div><div class="ws-doc-item-meta">2026-12-03</div></div>' +
+          '<div class="ws-doc-item"><div class="ws-doc-item-title"><span>The bug bounty website that tried to hack me</span><span>web</span></div><div class="ws-doc-item-meta">2026-12-02</div></div>' +
+          '<div class="ws-doc-item"><div class="ws-doc-item-title"><span>Degrees for GPTs: The Effects of Generative AI</span><span>pdf</span></div><div class="ws-doc-item-meta">2026-12-02</div></div>' +
+          '<div class="ws-doc-item"><div class="ws-doc-item-title"><span>VMware vDefend Is Now Available</span><span>web</span></div><div class="ws-doc-item-meta">2026-12-01</div></div>' +
+          '</div></aside>';
+      }
+      html += '<section class="ws-center">' +
+        docSurface.stickyBar +
+        '<div class="doc-scroll-area" id="doc-scroll-area">' + docSurface.scrollHtml + '</div>' +
+        '</section>';
+      if (state.panelOpen && !isMob) {
+        html += '<aside class="ws-ctx">' + renderLocalGraphPanelHtml(true) + '</aside>';
+      }
+      html += '</div>';
+      if (state.panelOpen && isMob) {
+        html += '<div class="sc-mobile-sheet">' + renderLocalGraphPanelHtml(true) + '</div>';
+      }
+      html += '<nav class="ws-botnav"><button type="button">' + ICONS.home + '<span>홈</span></button><button type="button">' + ICONS.list + '<span>목록</span></button><button type="button" class="active">' + ICONS.doc + '<span>본문</span></button><button type="button">' + ICONS.graph + '<span>그래프</span></button><button type="button" data-toggle-panel="1">' + ICONS.panel + '<span>문맥</span></button></nav>';
+
+    } else if (state.host === "synd-3" || state.host === "synd-2") {
+      var is2Pane = state.host === "synd-2";
+      html += '<header class="appbar">' +
+        '<div class="appbar-left"><span class="appbar-brand"><span class="appbar-brand-dot">' + ICONS.book + '</span>Claire Bible</span><span class="appbar-nav-link active hide-mobile">신디케이션</span></div>' +
+        '<div class="appbar-center"><span class="appbar-pill">기본 지식베이스 ▾</span><span class="hide-mobile" style="font-weight:700;font-size:12.5px">전체 적재 문서</span></div>' +
+        '<div class="appbar-right"><span class="appbar-cta">' + ICONS.plus + ' 적재</span></div>' +
+        '</header>';
+      html += '<nav class="synd-stagebar">' +
+        '<div class="synd-stage" style="--stage:var(--stage-collect)"><b>1 · 교류</b><small>연합 클라이언트</small></div>' +
+        '<div class="synd-stage on" style="--stage:var(--stage-ingest)"><b>2 · 적재</b><small>지식베이스 · 300</small></div>' +
+        '<div class="synd-stage" style="--stage:var(--stage-publish)"><b>3 · 발행</b><small>발행됨 1</small></div>' +
+        '</nav>';
+      html += '<div class="synd-toolbar">' +
+        '<span class="tt-btn hide-mobile">최신순 ▾</span><span class="tt-btn hide-mobile">' + ICONS.check + ' 읽음 처리</span><span class="synd-toolbar-gap"></span>' +
+        '<button type="button" class="tt-btn" id="btn-synd-layout">' + (is2Pane ? ICONS.layout2 : ICONS.layout3) + ' ' + (is2Pane ? "2단 분할" : "3단 분할") + '</button>' +
+        '</div>';
+      html += '<div class="synd-main">';
+      if (!isMob && !is2Pane) {
+        html += '<aside class="synd-tree">' +
+          '<div class="synd-tree-sec">스트림</div>' +
+          '<div class="synd-tree-item active"><span>전체 적재 문서</span><span class="synd-tree-pill">300</span></div>' +
+          '<div class="synd-tree-item"><span>안읽음 문서</span><span class="synd-tree-pill">0</span></div>' +
+          '<div class="synd-tree-item"><span>별표(고정)</span><span class="synd-tree-pill">8</span></div>' +
+          '<div class="synd-tree-sec" style="margin-top:6px">출처 유형</div>' +
+          '<div class="synd-tree-item"><span>WEB</span><span class="synd-tree-pill">182</span></div>' +
+          '<div class="synd-tree-item"><span>PDF</span><span class="synd-tree-pill">46</span></div>' +
+          '</aside>';
+      }
+      html += '<div class="synd-panes' + (is2Pane ? " two-panel" : "") + '">';
+      if (!isMob) {
+        html += '<section class="synd-stream">' +
+          '<div class="synd-row active"><span class="synd-row-title">A Letter to My Former Colleagues</span><span class="synd-row-pill">WEB</span><span style="font-size:11px;color:var(--muted)">10분 전</span></div>' +
+          '<div class="synd-row"><span class="synd-row-title">The bug bounty website that tried to hack me</span><span class="synd-row-pill">WEB</span><span style="font-size:11px;color:var(--muted)">19시간 전</span></div>' +
+          '<div class="synd-row"><span class="synd-row-title">Degrees for GPTs: The Effects of Generative AI</span><span class="synd-row-pill">PDF</span><span style="font-size:11px;color:var(--muted)">22시간 전</span></div>' +
+          '<div class="synd-row"><span class="synd-row-title">VMware vDefend Is Now Available</span><span class="synd-row-pill">WEB</span><span style="font-size:11px;color:var(--muted)">12. 1.</span></div>' +
+          '</section>';
+      }
+      html += '<section class="synd-reader-pane">' +
+        docSurface.stickyBar +
+        '<div class="doc-scroll-area" id="doc-scroll-area">' + docSurface.scrollHtml + '</div>' +
+        '</section></div></div>';
+
+    } else {
+      // Silvercord
+      html += '<header class="sc-bar">' +
+        '<div class="sc-bar-start"><span class="appbar-brand">' + ICONS.book + ' Claire Bible</span><span class="sc-kb-badge">' + esc(DOC.kbLabel) + '</span></div>' +
+        '<div class="sc-tablist hide-mobile" role="tablist">' +
+        '<button type="button" class="sc-tab" data-sc-tab="doc" aria-selected="' + (state.scTab === "doc" ? "true" : "false") + '">' + ICONS.doc + ' 본문</button>' +
+        '<button type="button" class="sc-tab" data-sc-tab="opinions" aria-selected="' + (state.scTab === "opinions" ? "true" : "false") + '">' + ICONS.comment + ' 의견</button>' +
+        '</div>' +
+        '<div class="sc-bar-end">' +
+        '<button type="button" class="appbar-icon-btn hide-mobile" style="width:auto;padding:0 9px;gap:5px;font-size:12px;font-weight:600" data-toggle-panel="1" aria-expanded="' + (state.panelOpen ? "true" : "false") + '">' + ICONS.graph + ' 문서 그래프 <span class="doc-plus-count">12</span></button>' +
+        '<span class="appbar-pill hide-mobile">' + ICONS.external + ' 워크스페이스</span>' +
+        '<button type="button" class="appbar-icon-btn" id="btn-sc-theme" title="테마 전환">' + (state.theme === "dark" ? ICONS.sun : ICONS.moon) + '</button>' +
+        '</div></header>';
+
+      html += '<div class="sc-body-layout"><main class="sc-main-col">';
+      if (state.scTab === "doc") {
+        html += docSurface.stickyBar + '<div class="doc-scroll-area" id="doc-scroll-area">' + docSurface.scrollHtml + '</div>';
+      } else {
+        html += '<div class="doc-scroll-area" id="doc-scroll-area">' + renderOpinionsHtml() + '</div>';
+      }
+      html += '</main>';
+      if (state.panelOpen && !isMob) {
+        html += '<aside class="sc-aside">' + renderLocalGraphPanelHtml(true) + '</aside>';
+      }
+      html += '</div>';
+      if (state.panelOpen && isMob) {
+        html += '<div class="sc-mobile-sheet">' + renderLocalGraphPanelHtml(true) + '</div>';
+      }
+      html += '<nav class="sc-bottom-bar"><div class="sc-tablist"><button type="button" class="sc-tab" data-sc-tab="doc" aria-selected="' + (state.scTab === "doc" ? "true" : "false") + '">' + ICONS.doc + ' 본문</button><button type="button" class="sc-tab" data-sc-tab="opinions" aria-selected="' + (state.scTab === "opinions" ? "true" : "false") + '">' + ICONS.comment + ' 의견</button></div><button type="button" class="tt-btn" data-toggle-panel="1">' + ICONS.graph + ' 그래프</button></nav>';
+    }
+
+    frame.innerHTML = html;
+    bindSurfaceEvents();
+    var scrollArea = frame.querySelector("#doc-scroll-area");
+    if (state.host !== "silvercord" || state.scTab === "doc") {
+      renderRailInto(scrollArea);
+    }
+    if (readout) {
+      readout.innerHTML = '<span>글꼴: <code>' + state.readFS + 'px · ' + (state.readFont === "serif" ? "명조" : "고딕") + '</code></span> · <span>정리본: <code>' + esc(state.rendition) + '</code></span>';
+    }
+  }
+
+  function syncProtoBar() {
+    document.querySelectorAll("[data-host]").forEach(function (b) { b.setAttribute("aria-pressed", b.getAttribute("data-host") === state.host ? "true" : "false"); });
+    document.querySelectorAll("[data-vp]").forEach(function (b) { b.setAttribute("aria-pressed", b.getAttribute("data-vp") === state.viewport ? "true" : "false"); });
+    document.querySelectorAll("[data-theme-btn]").forEach(function (b) { b.setAttribute("aria-pressed", b.getAttribute("data-theme-btn") === state.theme ? "true" : "false"); });
+    document.querySelectorAll("[data-panel-btn]").forEach(function (b) { b.setAttribute("aria-pressed", (b.getAttribute("data-panel-btn") === "open") === state.panelOpen ? "true" : "false"); });
+    document.querySelectorAll("[data-dq1]").forEach(function (b) { b.setAttribute("aria-pressed", b.getAttribute("data-dq1") === state.dq1 ? "true" : "false"); });
+    document.querySelectorAll("[data-dq2]").forEach(function (b) { b.setAttribute("aria-pressed", b.getAttribute("data-dq2") === state.dq2 ? "true" : "false"); });
+    document.querySelectorAll("[data-dq3]").forEach(function (b) { b.setAttribute("aria-pressed", b.getAttribute("data-dq3") === state.dq3 ? "true" : "false"); });
+    document.querySelectorAll("[data-dq4]").forEach(function (b) { b.setAttribute("aria-pressed", b.getAttribute("data-dq4") === state.dq4 ? "true" : "false"); });
+  }
+
+  document.querySelectorAll("[data-host]").forEach(function (b) {
+    b.addEventListener("click", function () {
+      state.host = b.getAttribute("data-host");
+      if (state.host !== "silvercord" && state.rendition.indexOf("remote:") === 0) state.rendition = "standard";
+      if (state.host === "silvercord") state.panelOpen = false;
+      syncProtoBar();
+      render();
+    });
+  });
+  document.querySelectorAll("[data-vp]").forEach(function (b) {
+    b.addEventListener("click", function () { state.viewport = b.getAttribute("data-vp"); syncProtoBar(); render(); });
+  });
+  document.querySelectorAll("[data-theme-btn]").forEach(function (b) {
+    b.addEventListener("click", function () {
+      state.theme = b.getAttribute("data-theme-btn");
+      document.documentElement.setAttribute("data-theme", state.theme);
+      syncProtoBar();
+      render();
+    });
+  });
+  document.querySelectorAll("[data-panel-btn]").forEach(function (b) {
+    b.addEventListener("click", function () { state.panelOpen = b.getAttribute("data-panel-btn") === "open"; syncProtoBar(); render(); });
+  });
+  document.querySelectorAll("[data-dq1]").forEach(function (b) {
+    b.addEventListener("click", function () { state.dq1 = b.getAttribute("data-dq1"); syncProtoBar(); render(); });
+  });
+  document.querySelectorAll("[data-dq2]").forEach(function (b) {
+    b.addEventListener("click", function () { state.dq2 = b.getAttribute("data-dq2"); syncProtoBar(); render(); });
+  });
+  document.querySelectorAll("[data-dq3]").forEach(function (b) {
+    b.addEventListener("click", function () { state.dq3 = b.getAttribute("data-dq3"); syncProtoBar(); render(); });
+  });
+  document.querySelectorAll("[data-dq4]").forEach(function (b) {
+    b.addEventListener("click", function () { state.dq4 = b.getAttribute("data-dq4"); syncProtoBar(); render(); });
+  });
+
+  document.addEventListener("click", function () {
+    if (state.addMenuOpen) {
+      state.addMenuOpen = false;
+      render();
+    }
+  });
+
+  syncProtoBar();
+  render();
+})();
+</script>
+</body>
+</html>

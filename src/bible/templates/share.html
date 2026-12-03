@@ -29,6 +29,7 @@
 <script src="https://unpkg.com/katex@0.16.11/dist/contrib/auto-render.min.js" integrity="sha384-43gviWU0YVjaDtb/GhzOouOXtZMP/7XUzwPTstBeZFe/+rCMvRwr4yROQP43s0Xk" crossorigin="anonymous"></script>
 <link rel=stylesheet href=/static/css/theme.css/>
 <link rel=stylesheet href=/static/css/reader.css/>
+<link rel=stylesheet href=/static/css/doc_view.css/>
 <link rel=stylesheet href=/static/css/local_graph.css/>
 <link rel=stylesheet href=/static/css/silvercord.css/>
 <link rel=stylesheet href=/static/css/mention_field.css/>
@@ -36,11 +37,13 @@
 html.shared-page, body.shared-page{height:auto;min-height:100vh;min-height:100dvh;overflow-x:hidden;overflow-y:auto;display:block;scrollbar-width:none;-ms-overflow-style:none}
 html.shared-page::-webkit-scrollbar, body.shared-page::-webkit-scrollbar{display:none}
 body.shared-page.stt-modal-open{overflow:hidden}
+html.shared-page #wrap{max-width:none;margin:0;padding:0}
 #srail{position:fixed}
 </style>
 <script>(function(){try{var t=localStorage.getItem('claireTheme');if(t==='dark'||t==='light')document.documentElement.setAttribute('data-theme',t);}catch(_){}})();</script>
 <script src=/static/js/time.js></script>
 <script src=/static/js/renderers/doc_content.js></script>
+<script src="/static/js/doc_view.js"></script>
 </head>
 <body class="shared-page"><!-- __SEMANTIC_FALLBACK__ -->
 <header class="sc-bar" id="sc-bar" hidden>
@@ -94,7 +97,7 @@ body.shared-page.stt-modal-open{overflow:hidden}
     <div class="cb-diamond-layer" id="srail-diamonds"></div>
   </div>
 </aside>
-<div id="sttmodal" class="sttmodal" role="dialog" aria-modal="true" aria-labelledby="stttitle" style="display:none" onclick="if(event.target===this)closeSttReader()">
+<div id="sttmodal" class="sttmodal" role="dialog" aria-modal="true" aria-labelledby="stttitle" style="display:none">
   <div class="sttsheet" tabindex="-1">
     <div class="stthead">
       <div class="sttheading">
@@ -103,13 +106,13 @@ body.shared-page.stt-modal-open{overflow:hidden}
         <p class="sttmeta" id="sttmeta"></p>
       </div>
       <div class="stttools">
-        <button onclick="copySttText(false)" title="${t:ws.stt.copy_text_title}"><span data-icon="clipboard"></span> ${t:ws.stt.copy_text}</button>
-        <button onclick="copySttText(true)" title="${t:ws.stt.copy_ts_title}"><span data-icon="clock"></span> ${t:ws.stt.copy_ts}</button>
+        <button type="button" data-stt-copy="0" title="${t:ws.stt.copy_text_title}"><span data-icon="clipboard"></span> ${t:ws.stt.copy_text}</button>
+        <button type="button" data-stt-copy="1" title="${t:ws.stt.copy_ts_title}"><span data-icon="clock"></span> ${t:ws.stt.copy_ts}</button>
       </div>
-      <button class="rclose sttclose" onclick="closeSttReader()" title="${t:ws.reader.close_title}" aria-label="${t:ws.stt.close}">✕</button>
+      <button type="button" class="rclose sttclose" data-stt-close="1" title="${t:ws.reader.close_title}" aria-label="${t:ws.stt.close}">✕</button>
     </div>
     <div class="sttsearchbar">
-      <input id="sttq" placeholder="${t:ws.stt.search}" oninput="filterSttLines(this.value)"/>
+      <input id="sttq" placeholder="${t:ws.stt.search}"/>
       <span id="sttcount" class="sttcount"></span>
     </div>
     <div id="sttbody" class="sttbody"></div>
@@ -125,319 +128,131 @@ function rtr(key, params){
   return params ? String(template).replace(/\{([a-zA-Z0-9_]+)\}/g, (m, name) => (params[name] != null ? String(params[name]) : m)) : template;
 }
 function docMetaHtml(dc){
-  if(!dc) return '';
-  const isWebUrl = u => !!u && /^https?:\/\//i.test(String(u).trim());
-  const hasUrl = isWebUrl(dc.url);
-  const isTrunc = !!(dc.raw_truncated || (dc.meta && dc.meta.raw_truncated));
-  const isAppTrunc = isTrunc && !!(dc.appendix_truncated || (dc.meta && dc.meta.appendix_truncated));
-  const isRefTrunc = isTrunc && !!(dc.references_truncated || (dc.meta && dc.meta.references_truncated));
-  const isParserFallback = !!(dc.pdf_parser_fallback || (dc.meta && dc.meta.pdf_parser_fallback));
-  const fallbackReason = (dc.pdf_parser_fallback_reason || (dc.meta && dc.meta.pdf_parser_fallback_reason) || rtr("reader.tag.parser_runtime_error"));
-  const parserRequested = (dc.pdf_parser_requested || (dc.meta && dc.meta.pdf_parser_requested) || '');
-  const parserUsed = (dc.pdf_parser_used || (dc.meta && dc.meta.pdf_parser_used) || '');
-  const isEncodingFlaw = !!(dc.pdf_encoding_flaw_detected || (dc.meta && dc.meta.pdf_encoding_flaw_detected));
-  const encodingFlaws = (dc.pdf_encoding_flaws || (dc.meta && dc.meta.pdf_encoding_flaws) || []);
-  const isScanned = !!(dc.pdf_is_scanned || (dc.meta && dc.meta.pdf_is_scanned));
-  const isStt = !!(dc.is_stt || (dc.meta && (dc.meta.is_stt || dc.meta.stt_applied || dc.meta.stt)));
-  const isSttTrunc = isStt && !!(dc.stt_truncated || (dc.meta && dc.meta.stt_truncated) || isTrunc);
-  const hasTranscript = !!(dc.has_transcript || (dc.meta && dc.meta.has_transcript));
-  const isCc = !isStt && (hasTranscript || !!(dc.meta && (dc.meta.caption_status === 'available' || (dc.meta.transcript_source && dc.meta.transcript_source !== 'stt'))));
-  const isVlm = !!(dc.vlm_transcribed || (dc.meta && dc.meta.vlm_transcribed));
-  const presentation = dc.presentation_pdf || (dc.meta && dc.meta.presentation_pdf) || {};
-  const hasPresentation = presentation.status === 'available' && isWebUrl(presentation.public_url);
-  const origChars = (dc.orig_chars || (dc.meta && dc.meta.orig_chars) || dc.stt_orig_chars || (dc.meta && dc.meta.stt_orig_chars)) || 0;
-  const rawChars = (dc.raw_chars || (dc.meta && dc.meta.raw_chars) || dc.stt_raw_chars || (dc.meta && dc.meta.stt_raw_chars)) || 0;
-  const fallbackChars = (dc.raw_text ? dc.raw_text.length : 0) || (dc.detail ? dc.detail.length : 0);
-  const totalChars = origChars || rawChars || fallbackChars;
-  let charTip = '';
-  if(origChars > 0 && rawChars > 0 && origChars !== rawChars){
-    charTip = rtr('reader.char_tip_cut', { orig: origChars.toLocaleString(), raw: rawChars.toLocaleString() });
-  } else if(totalChars > 0){
-    charTip = rtr('reader.char_tip', { count: totalChars.toLocaleString() });
-  }
-  const canAccessRaw = Boolean(dc.can_access_raw);
-  const hasRawLink = canAccessRaw && Boolean(dc.has_raw_file);
-  if(!hasUrl && !hasRawLink && !isTrunc && !isStt && !isCc && !isParserFallback && !hasPresentation && !isEncodingFlaw && !isScanned && !isVlm && !totalChars) return '';
-  let h='<p class=docmeta' + (charTip ? ' title="'+esc(charTip)+'"' : '') + '>';
-  if(hasUrl){
-    h+='<a href="'+esc(dc.url)+'" target=_blank rel=noopener>' + rtr("share.node_open_source") + '</a>';
-    if(canAccessRaw && dc.has_raw_file){
-      h+=' <a href="/document/raw?id='+encodeURIComponent(dc.id)+'" target=_blank rel=noopener><span data-icon="doc"></span> ' + rtr("share.node_open_raw") + '</a>';
-    }
-    if(isStt){
-      h+=' <a href="#" class="stt-link" onclick="openSttReader();return false;" title="' + rtr("reader.open_transcript_title") + '">' + rtr("share.ctx_open_transcript") + '</a>';
-    }
-    if(hasPresentation){
-      h+=' <a href="'+esc(presentation.public_url)+'" target=_blank rel=noopener>↗ Presentation PDF</a>';
-    }
-  } else {
-    if(canAccessRaw && dc.has_raw_file){
-      h+='<a href="/document/raw?id='+encodeURIComponent(dc.id)+'" target=_blank rel=noopener><span data-icon="doc"></span> ' + rtr("share.node_open_raw") + '</a>';
-      if(isStt){
-        h+=' <a href="#" class="stt-link" onclick="openSttReader();return false;" title="' + rtr("reader.open_transcript_title") + '">' + rtr("share.ctx_open_transcript") + '</a>';
-      }
-      if(hasPresentation){
-        h+=' <a href="'+esc(presentation.public_url)+'" target=_blank rel=noopener>↗ Presentation PDF</a>';
-      }
-    } else {
-      if(isStt){
-        h+='<a href="#" class="stt-link" onclick="openSttReader();return false;" title="' + rtr("reader.open_transcript_title") + '">' + rtr("share.ctx_open_transcript") + '</a>';
-      } else {
-        h+='<span></span>';
-      }
-      if(hasPresentation){
-        h+=' <a href="'+esc(presentation.public_url)+'" target=_blank rel=noopener>↗ Presentation PDF</a>';
-      }
-    }
-  }
-  let tags=[];
-  if(isParserFallback){
-    const reqName = parserRequested ? (parserRequested === 'pypdfium2' ? 'PyPDFium2' : (parserRequested === 'pypdf' ? 'PyPDF' : (parserRequested === 'docling' ? 'Docling' : parserRequested))) : 'PyPDFium2';
-    const usedName = parserUsed ? (parserUsed === 'pypdfium2' ? 'PyPDFium2' : (parserUsed === 'pypdf' ? 'PyPDF' : (parserUsed === 'docling' ? 'Docling' : parserUsed))) : 'PyPDF';
-    const fallbackTitle = rtr('reader.tag.parser_fallback', { requested: reqName, used: usedName });
-    tags.push('<span class="trunc-tag parser-fallback-tag" title="'+esc(rtr('reader.tag.fallback_reason', { reason: fallbackReason }))+'"><span data-icon="warning"></span> '+esc(fallbackTitle)+'</span>');
-  }
-  if(isEncodingFlaw){
-    const flawTxt = Array.isArray(encodingFlaws) && encodingFlaws.length ? encodingFlaws.join(', ') : rtr("reader.tag.encoding");
-    tags.push('<span class="trunc-tag encoding-flaw-tag" title="'+esc(rtr('reader.tag.encoding_detail', { detail: flawTxt }))+'"><span data-icon="warning"></span> ' + rtr("reader.tag.pdf_encoding") + '</span>');
-  }
-  if(isScanned){
-    tags.push('<span class="trunc-tag scanned-tag" title="' + rtr("reader.tag.scanned_tip") + '"><span data-icon="camera"></span> ' + rtr("reader.tag.scanned") + '</span>');
-  }
-  if(hasPresentation){
-    const pdfChars = Number(presentation.raw_chars || 0);
-    const pdfParser = String(presentation.parser_used || '').trim();
-    const artifactState = presentation.artifact_path ? rtr("reader.tag.artifact_kept") : rtr("reader.tag.artifact_unknown");
-    const bundleIcon = isStt ? '<span data-icon="mic"></span><span data-icon="doc"></span>' : '<span data-icon="captions"></span><span data-icon="doc"></span>';
-    const bundleType = isStt ? 'STT×PDF' : 'CC×PDF';
-    const pdfLabel = bundleIcon+' '+bundleType;
-    const bundleSource = rtr(isStt ? 'reader.tag.bundle_stt' : 'reader.tag.bundle_cc');
-    const metaParts = [];
-    if(pdfChars > 0) metaParts.push(rtr('reader.chars', { count: pdfChars.toLocaleString() }));
-    if(pdfParser) metaParts.push(pdfParser);
-    if(presentation.parser_fallback) metaParts.push(rtr("reader.tag.docling_fallback"));
-    const metaDetail = metaParts.length ? ' ('+metaParts.join(' · ')+')' : '';
-    const tip = rtr('reader.tag.bundle_tip', { source: bundleSource })+metaDetail+' · '+artifactState;
-    const tagClass = 'focus-tag' + (isStt ? ' stt-tag' : '');
-    tags.push('<span class="'+tagClass+'" title="'+esc(tip)+'">'+pdfLabel+'</span>');
-  }
-  if(isStt && !hasPresentation){
-    const sttLang = (dc.stt_language || (dc.meta && dc.meta.stt_language) || '').trim();
-    const tip = sttLang ? rtr('reader.tag.stt_lang', { lang: sttLang }) : rtr('reader.tag.stt');
-    tags.push('<span class="focus-tag stt-tag" title="'+esc(tip)+'"><span data-icon="mic"></span> STT</span>');
-  }
-  if(isCc && !hasPresentation){
-    const capLang = (dc.caption_language || (dc.meta && dc.meta.caption_language) || '').trim();
-    const tip = capLang ? rtr('reader.tag.cc_lang', { lang: capLang }) : rtr('reader.tag.cc');
-    tags.push('<span class="focus-tag cc-tag" title="'+esc(tip)+'"><span data-icon="captions"></span> CC</span>');
-  }
-  if(isVlm){
-    const vlmCount = Number((dc.vlm_images_count !== undefined ? dc.vlm_images_count : (dc.meta && dc.meta.vlm_images_count)) || 0);
-    const vlmModel = String((dc.vlm_model || (dc.meta && dc.meta.vlm_model)) || '').trim();
-    const vlmLang = String((dc.vlm_language || (dc.meta && dc.meta.vlm_language)) || '').trim();
-    let vlmLabel = rtr("reader.tag.vlm_label");
-    if(vlmCount > 0){
-      vlmLabel += ' (' + rtr('reader.tag.images', { count: vlmCount.toLocaleString() }) + ')';
-    }
-    let vlmTip = vlmLang ? rtr('reader.tag.vlm_lang', { lang: vlmLang }) : rtr('reader.tag.vlm');
-    if(vlmCount > 0){
-      vlmTip += ' (' + rtr('reader.tag.images_transcribed', { count: vlmCount.toLocaleString() }) + ')';
-    }
-    if(vlmModel){
-      vlmTip += ' · ' + rtr('reader.tag.model', { model: vlmModel });
-    }
-    tags.push('<span class="focus-tag vlm-tag" title="'+esc(vlmTip)+'"><span data-icon="image"></span> '+esc(vlmLabel)+'</span>');
-  }
-  if(isAppTrunc && isRefTrunc){
-    const orig=(dc.orig_chars || (dc.meta && dc.meta.orig_chars)) || 0;
-    const raw=(dc.raw_chars || (dc.meta && dc.meta.raw_chars)) || 0;
-    let tip = rtr("reader.trunc.appendix_references");
-    let label=rtr("share.trunc_appendix_references");
-    if(orig > 0 && raw > 0){
-      tip+=' (' + rtr('reader.chars_cut', { orig: orig.toLocaleString(), raw: raw.toLocaleString() }) + ')';
-      label+=' (' + rtr('reader.chars_part', { raw: raw.toLocaleString(), orig: orig.toLocaleString() }) + ')';
-    } else if(raw > 0){
-      label+=' (' + rtr('reader.chars', { count: raw.toLocaleString() }) + ')';
-    }
-    tags.push('<span class="trunc-tag trunc-appendix" title="'+esc(tip)+'"><span data-icon="scissors"></span> '+esc(label)+'</span>');
-  } else if(isRefTrunc){
-    const orig=(dc.orig_chars || (dc.meta && dc.meta.orig_chars)) || 0;
-    const raw=(dc.raw_chars || (dc.meta && dc.meta.raw_chars)) || 0;
-    let tip = rtr("reader.trunc.references");
-    let label=rtr("share.trunc_references");
-    if(orig > 0 && raw > 0){
-      tip+=' (' + rtr('reader.chars_cut', { orig: orig.toLocaleString(), raw: raw.toLocaleString() }) + ')';
-      label+=' (' + rtr('reader.chars_part', { raw: raw.toLocaleString(), orig: orig.toLocaleString() }) + ')';
-    } else if(raw > 0){
-      label+=' (' + rtr('reader.chars', { count: raw.toLocaleString() }) + ')';
-    }
-    tags.push('<span class="trunc-tag trunc-references" title="'+esc(tip)+'"><span data-icon="scissors"></span> '+esc(label)+'</span>');
-  } else if(isAppTrunc){
-    const orig=(dc.orig_chars || (dc.meta && dc.meta.orig_chars)) || 0;
-    const raw=(dc.raw_chars || (dc.meta && dc.meta.raw_chars)) || 0;
-    let tip = rtr("reader.trunc.appendix");
-    let label=rtr("share.trunc_part");
-    if(orig > 0 && raw > 0){
-      tip+=' (' + rtr('reader.chars_cut', { orig: orig.toLocaleString(), raw: raw.toLocaleString() }) + ')';
-      label+=' (' + rtr('reader.chars_part', { raw: raw.toLocaleString(), orig: orig.toLocaleString() }) + ')';
-    } else if(raw > 0){
-      label+=' (' + rtr('reader.chars', { count: raw.toLocaleString() }) + ')';
-    }
-    tags.push('<span class="trunc-tag trunc-appendix" title="'+esc(tip)+'"><span data-icon="scissors"></span> '+esc(label)+'</span>');
-  } else if(isSttTrunc){
-    const orig=(dc.stt_orig_chars || (dc.meta && dc.meta.stt_orig_chars) || dc.orig_chars || (dc.meta && dc.meta.orig_chars)) || 0;
-    const raw=(dc.stt_raw_chars || (dc.meta && dc.meta.stt_raw_chars) || dc.raw_chars || (dc.meta && dc.meta.raw_chars)) || 0;
-    let tip = rtr("reader.trunc.stt");
-    let label = rtr("share.trunc_stt");
-    if(orig > 0 && raw > 0){
-      tip += ' (' + rtr('reader.chars_cut', { orig: orig.toLocaleString(), raw: raw.toLocaleString() }) + ')';
-      label += ' (' + rtr('reader.chars_part', { raw: raw.toLocaleString(), orig: orig.toLocaleString() }) + ')';
-    } else if(raw > 0){
-      label += ' (' + rtr('reader.chars', { count: raw.toLocaleString() }) + ')';
-    }
-    tags.push('<span class="trunc-tag trunc-stt" title="'+esc(tip)+'"><span data-icon="scissors"></span> '+esc(label)+'</span>');
-  } else if(isTrunc){
-    const orig=(dc.orig_chars || (dc.meta && dc.meta.orig_chars)) || 0;
-    const raw=(dc.raw_chars || (dc.meta && dc.meta.raw_chars)) || 0;
-    let tip = rtr("reader.trunc.limit");
-    let label=rtr("share.trunc_part");
-    if(orig > 0 && raw > 0){
-      tip+=' (' + rtr('reader.chars_cut', { orig: orig.toLocaleString(), raw: raw.toLocaleString() }) + ')';
-      label+=' (' + rtr('reader.chars_part', { raw: raw.toLocaleString(), orig: orig.toLocaleString() }) + ')';
-    } else if(raw > 0){
-      label+=' (' + rtr('reader.chars', { count: raw.toLocaleString() }) + ')';
-    }
-    const tagClass = isAppTrunc ? 'trunc-tag trunc-appendix' : 'trunc-tag';
-    tags.push('<span class="'+tagClass+'" title="'+esc(tip)+'"><span data-icon="scissors"></span> '+esc(label)+'</span>');
-  }
-  if(tags.length){
-    h+='<span class="docmeta-tags">'+tags.join(' ')+'</span>';
-  }
-  h+='</p>';
-  return h;
+  const dv = (typeof window !== 'undefined' && window.ClaireDocView) || (typeof require === 'function' ? require(require('path').resolve(process.cwd(), 'src/bible/static/js/doc_view.js')) : null);
+  return dv ? dv.renderDocMetaHtml(dc, { t: rtr }) : '';
 }
-const docMetaHeaderHtml = docMetaHtml;
 function docBiblioHtml(dc){
   return '';
 }
-const dc=JSON.parse(document.getElementById('docdata').textContent||'{}');
+const dc = JSON.parse(document.getElementById('docdata').textContent || '{}');
+const docView = window.ClaireDocView;
 if(typeof window !== 'undefined'){ window.dc = dc; window.rtr = rtr; }
+
+const sttCtrl = (docView && typeof docView.createSttModalController === 'function') ? docView.createSttModalController({ t: rtr }) : null;
+function openSttReader(){
+  if(sttCtrl) sttCtrl.open(dc);
+  const modal = document.getElementById('sttmodal');
+  if(modal && modal.classList.contains('open') && document.body) document.body.classList.add('stt-modal-open');
+}
+function closeSttReader(){
+  if(sttCtrl) sttCtrl.close();
+  if(document.body) document.body.classList.remove('stt-modal-open');
+}
+if(typeof window !== 'undefined'){
+  window.openSttReader = openSttReader;
+  window.closeSttReader = closeSttReader;
+}
+
 const presToken = (typeof window !== 'undefined' && window.location) ? (new URLSearchParams(window.location.search).get('s') || '') : '';
 const presUrl = presToken ? ('/p/presentation?s=' + encodeURIComponent(presToken)) : ((dc && dc.id) ? ('/p/presentation?id=' + encodeURIComponent(dc.id)) : '');
-let h='';
-if(dc && dc.silvercord){
-  h+='<div class="sc-title-row"><h1>'+esc(dc.title||rtr("share.recent_untitled"))+(dc.source_type?' <span class=rmeta>'+esc(dc.source_type)+'</span>':'')+'</h1>';
-  if(dc.has_presentation && presUrl){
-    h+='<a class="focus-tag pres-tag" href="' + esc(presUrl) + '" target="_blank" rel="noopener" style="font-size:12px;padding:3px 10px;text-decoration:none" title="' + rtr("share.pres_title") + '"><span data-icon="screen"></span> ' + rtr("share.pres") + '</a>';
-  }
-  h+='</div>';
-} else {
-  h+='<div class="share-header-bar" style="display:flex;align-items:center;justify-content:space-between;margin-bottom:8px">';
-  h+='<div class=brand>' + rtr("share.brand") + '</div>';
-  if(dc && dc.has_presentation && presUrl){
-    h+='<a class="focus-tag pres-tag" href="' + esc(presUrl) + '" target="_blank" rel="noopener" style="font-size:12px;padding:3px 10px;text-decoration:none" title="' + rtr("share.pres_title") + '"><span data-icon="screen"></span> ' + rtr("share.pres") + '</a>';
-  }
-  h+='</div>';
-  h+='<h1>'+esc(dc.title||rtr("share.recent_untitled"))+(dc.source_type?' <span class=rmeta>'+esc(dc.source_type)+'</span>':'')+'</h1>';
-}
-h+=docMetaHtml(dc);
 const isStt = !!(dc.is_stt || (dc.meta && (dc.meta.is_stt || dc.meta.stt_applied || dc.meta.stt)));
 const isSttTrunc = isStt && !!(dc.stt_truncated || (dc.meta && dc.meta.stt_truncated) || dc.raw_truncated || (dc.meta && dc.meta.raw_truncated));
-if(isSttTrunc){
-  h+='<div class="stt-trunc-banner"><span data-icon="warning"></span> '+rtr('reader.banner.stt_trunc', { command: '<code>claire video-reprocess --doc-id '+esc(dc.id||'')+' --apply --full-content</code>' })+'</div>';
-}
-if((dc.extra_sources||[]).length){
-  h+='<div class=sec>'+rtr('reader.merged_sources', { count: dc.extra_sources.length })+'</div><ul class=srclist>'+
-    dc.extra_sources.map(s=>'<li><a href="'+esc(s.url||'')+'" target=_blank rel=noopener>'+
-      esc(s.title||s.url||'')+'</a></li>').join('')+'</ul>';
-}
-if(dc.summary){
-  h+='<div class=sec>' + rtr("reader.section.summary") + '</div><div class="doc-content">'+renderPlainText(dc.summary)+'</div>';
-}else if(dc.detail_html){
-  h+='<div class=sec>' + rtr("reader.section.summary") + '</div><div class="doc-content stt-trunc-banner" style="margin-top:.5em"><span data-icon="warning"></span> '+rtr('reader.banner.no_summary', { command: '<code>./cb-manuscript app regenerate '+esc(dc.id||'')+' --summary --apply</code>' })+'</div>';
-}
-// The renditions of the document (DOCUMENT_RENDITIONS_AND_PUBLICATION_DESIGN.md Section 5.10 rules 1, 9, 10): the rendition bar is the first element of the section "정리본".
 const scRend = (dc.silvercord && Array.isArray(dc.silvercord.renditions) && dc.silvercord.renditions.length) ? dc.silvercord : null;
-function renditionLabel(t){ return rtr('rendition.template.'+t+'.label'); }
-function renditionDate(ts){ return ts ? ClaireTime.date(Number(ts)) : ''; }
-function renditionVersion(v){ return v==='pre-template' ? rtr('reader.rendition.version_pre_template') : String(v||''); }
-// +1 of a rendition (Section 5.10 rule 2, Section 5.12): the count in the option text, and the control outside the picker. A rendition without an object (a document that is not published) has no +1.
-function plusOptionHtml(plus){
-  return plus ? ' <span class="ro-plus">'+esc(rtr('reader.rendition.plus_one_count', { count: plus.score }))+'<span class="sr-only">.</span></span>' : '';
+
+let h = '<div class="doc-stage" id="sc-doc-stage"><div class="doc-shell">';
+h += '<header class="doc-header">';
+if(!(dc && dc.silvercord)){
+  h += '<div class="share-header-bar" style="display:flex;align-items:center;justify-content:space-between;margin-bottom:4px"><div class="brand">' + rtr('share.brand') + '</div></div>';
 }
-function plusOneHtml(sc, plus){
-  if(!plus) return '';
-  const count = '<span class="sc-count-badge" id="sc-plus-one-count">'+esc(String(plus.score))+'</span>';
-  const control = sc.plus_one || {};
-  // The author sees the count as text; a reader that is an actor gets the toggle; a visitor gets the count and the sign-in link.
-  if(control.url && !plus.own) return '<button type="button" id="sc-plus-one" class="sc-btn sc-plus-btn" aria-pressed="'+(plus.mine?'true':'false')+'" aria-label="'+esc(rtr('reader.rendition.plus_one_label'))+'"><span aria-hidden="true">+1</span> '+count+'</button>';
-  let x = '<span class="sc-plus-text"><span aria-hidden="true">+1</span><span class="sr-only">'+esc(rtr('reader.rendition.plus_one_count', { count: plus.score }))+'</span> '+count+'</span>';
-  if(control.sign_in && !plus.own) x += ' <a class="sc-plus-signin" href="'+esc(control.sign_in)+'">'+esc(rtr('reader.rendition.plus_one_sign_in'))+'</a>';
-  return x;
+h += '<div class="doc-title-row">';
+h += '<h1 class="doc-title">' + esc(dc.title || rtr('share.recent_untitled')) + (dc.source_type ? ' <span class="rmeta">' + esc(dc.source_type) + '</span>' : '') + '</h1>';
+h += '<div class="sc-head-actions">';
+if(dc && dc.has_presentation && presUrl){
+  h += '<a class="focus-tag pres-tag" href="' + esc(presUrl) + '" target="_blank" rel="noopener" style="font-size:12px;padding:3px 10px;text-decoration:none" title="' + esc(rtr('share.pres_title')) + '"><span data-icon="screen"></span> ' + esc(rtr('share.pres')) + '</a>';
 }
-function renditionSectionHead(sc){
-  const sel = sc.renditions.find(r=>r.template===sc.rendition) || sc.renditions[0];
-  let x = '<div class="sec sc-rendition-sec"><label for="sc-rendition-select">'+rtr('reader.section.rendition')+'</label></div><div class="sc-rendition-bar">';
-  // A customizable select: the text of each option makes sense alone (a browser without it shows the plain text), and no option has a control inside.
-  x += '<select id="sc-rendition-select" class="sc-rendition-select" name="rendition"><button type="button"><selectedcontent></selectedcontent></button><optgroup label="'+esc(rtr('reader.rendition.group_document'))+'">';
-  sc.renditions.forEach(r=>{
-    x += '<option value="'+esc(r.url)+'" data-template="'+esc(r.template)+'"'+(r===sel?' selected':'')+'><span class="ro-title">'+esc(renditionLabel(r.template))+'<span class="sr-only">.</span></span>'
-      + (r.primary ? ' <span class="ro-badge">'+esc(rtr('reader.rendition.primary'))+'<span class="sr-only">.</span></span>' : '')
-      + plusOptionHtml(r.plus)
-      + ' <span class="ro-meta">'+esc(renditionDate(r.updated_at))+'</span></option>';
+if(docView && typeof docView.renderReadingControlsHtml === 'function'){
+  h += docView.renderReadingControlsHtml({ t: rtr });
+}
+h += '</div></div>';
+h += docMetaHtml(dc);
+h += '</header>';
+
+if(docView && typeof docView.renderAbstractHtml === 'function'){
+  h += docView.renderAbstractHtml(dc, { t: rtr });
+}
+if(isSttTrunc){
+  h += '<div class="stt-trunc-banner"><span data-icon="warning"></span> ' + rtr('reader.banner.stt_trunc', { command: '<code>claire video-reprocess --doc-id ' + esc(dc.id || '') + ' --apply --full-content</code>' }) + '</div>';
+}
+if(docView && typeof docView.extraSourcesHtml === 'function'){
+  h += docView.extraSourcesHtml(dc, { t: rtr });
+}
+
+const bodyHtml = docView && typeof docView.renderBodyHtml === 'function' ? docView.renderBodyHtml(dc, { t: rtr }) : '';
+if(scRend && docView && typeof docView.renderRenditionSectionHtml === 'function'){
+  h += docView.renderRenditionSectionHtml({ t: rtr, idPrefix: 'sc-', renditions: scRend.renditions, activeTemplate: scRend.rendition, sameSourceRenditions: scRend.same_source_renditions, remoteRenditions: scRend.remote_renditions, missingRenditions: scRend.missing_renditions, addUrl: scRend.add_rendition_url, canAdd: Boolean(scRend.add_rendition_url), renditionAccount: scRend.rendition_account || '', plusOne: scRend.plus_one, showPlusSlot: true, bodyHtml: bodyHtml });
+} else {
+  h += '<div id="sc-rendition-body" class="doc-rendition-body">' + bodyHtml + '</div>';
+}
+
+h += '<div id="sc-mark-legend" class="doc-mark-legend" role="status" aria-live="polite"></div>';
+h += '<div class="foot">' + rtr('share.foot') + '</div>';
+h += '</div></div>';
+
+const wrapEl = document.getElementById('wrap');
+wrapEl.innerHTML = h;
+
+let railCtrl = null;
+function updateSharedRail(){
+  if(railCtrl){
+    railCtrl.update();
+    return;
+  }
+  const railEl = document.getElementById('srail');
+  if(docView && typeof docView.attachHeadingRail === 'function' && wrapEl && railEl){
+    railCtrl = docView.attachHeadingRail({
+      scrollMode: 'window',
+      contentRoot: wrapEl,
+      railEl: railEl,
+      headingSelector: '.doc-rail-sec, .rsection, .sec, .doc-content h1, .doc-content h2, .doc-content h3, .doc-content h4',
+      minTotalScroll: 80,
+      isActive: function(){
+        return !document.body.classList.contains('sc-opinions-active') && !document.body.classList.contains('sc-dialog-open');
+      }
+    });
+  }
+}
+
+const stageEl = document.getElementById('sc-doc-stage');
+if(docView && typeof docView.bindReadingControls === 'function'){
+  docView.bindReadingControls(wrapEl, stageEl, { t: rtr, onChange: function(){ updateSharedRail(); } });
+}
+if(docView && typeof docView.enhanceDocumentBody === 'function'){
+  docView.enhanceDocumentBody(wrapEl, { t: rtr });
+}
+if(scRend && docView && typeof docView.bindRenditionBar === 'function'){
+  docView.bindRenditionBar(wrapEl, {
+    t: rtr,
+    idPrefix: 'sc-',
+    token: scRend.token,
+    renditions: scRend.renditions,
+    activeTemplate: scRend.rendition,
+    sameSourceRenditions: scRend.same_source_renditions,
+    remoteRenditions: scRend.remote_renditions,
+    missingRenditions: scRend.missing_renditions,
+    addUrl: scRend.add_rendition_url,
+    canAdd: Boolean(scRend.add_rendition_url),
+    renditionAccount: scRend.rendition_account || '',
+    plusOne: scRend.plus_one,
+    opinionsUrl: scRend.opinions_url,
+    prefetch: true,
+    syncUrlQuery: true,
+    onAfterBodySwap: function(bodyEl){
+      if(docView && typeof docView.setupAccessibleBlocks === 'function') docView.setupAccessibleBlocks(bodyEl, { t: rtr });
+      if(typeof window.reapplySilvercordEntityMarks === 'function') window.reapplySilvercordEntityMarks();
+      updateSharedRail();
+    }
   });
-  x += '</optgroup>';
-  const same = Array.isArray(sc.same_source_renditions) ? sc.same_source_renditions : [];
-  if(same.length){
-    // The published renditions of other documents of this server with the same source: the account is a part of the text of each option.
-    x += '<optgroup label="'+esc(rtr('reader.rendition.group_same_server'))+'">';
-    same.forEach(r=>{
-      x += '<option value="'+esc(r.url)+'" data-template="'+esc(r.template)+'" data-group="same-server"><span class="ro-title">'+esc(renditionLabel(r.template))+'<span class="sr-only">.</span></span>'
-        + ' <span class="ro-account">'+esc(r.account||'')+'<span class="sr-only">.</span></span>'
-        + (r.primary ? ' <span class="ro-badge">'+esc(rtr('reader.rendition.primary'))+'<span class="sr-only">.</span></span>' : '')
-        + plusOptionHtml(r.plus)
-        + ' <span class="ro-meta">'+esc(renditionDate(r.updated_at))+'</span></option>';
-    });
-    x += '</optgroup>';
-  }
-  const remote = Array.isArray(sc.remote_renditions) ? sc.remote_renditions : [];
-  if(remote.length){
-    // The published renditions of other Claire servers with the same source (the cache of this server). A choice changes the body area to a sandbox frame; the page does not navigate.
-    x += '<optgroup label="'+esc(rtr('reader.rendition.group_other_servers'))+'">';
-    remote.forEach(r=>{
-      x += '<option value="remote:'+esc(r.key)+'" data-template="'+esc(r.template)+'" data-group="other-servers"><span class="ro-title">'+esc(renditionLabel(r.template))+'<span class="sr-only">.</span></span>'
-        + ' <span class="ro-account">'+esc(r.account||'')+'<span class="sr-only">.</span></span>'
-        + plusOptionHtml(r.plus)
-        + ' <span class="ro-meta">'+esc(String(r.updated||'').slice(0,10))+'</span></option>';
-    });
-    x += '</optgroup>';
-  }
-  x += '</select><span id="sc-plus-one-slot" class="sc-plus-slot">'+plusOneHtml(sc, sel.plus)+'</span>';
-  if(sc.add_rendition_url && (sc.missing_renditions||[]).length){
-    x += '<button type="button" class="sc-btn" id="sc-rendition-add-btn" popovertarget="sc-rendition-add"><span data-icon="plus"></span> '+esc(rtr('reader.rendition.add'))+'</button>';
-    x += '<div id="sc-rendition-add" class="sc-rendition-add" popover><p class="sc-rendition-cost">'+esc(rtr('reader.rendition.add_cost'))+'</p><div class="sc-rendition-add-list">';
-    sc.missing_renditions.forEach(t=>{ x += '<button type="button" class="sc-btn" data-add-rendition="'+esc(t)+'"><span class="ro-title">'+esc(renditionLabel(t))+'</span> <span class="ro-meta">'+esc(rtr('rendition.template.'+t+'.desc'))+'</span></button>'; });
-    x += '</div></div>';
-  }
-  const info = [renditionLabel(sel.template), renditionVersion(sel.version), sc.rendition_account||'', renditionDate(sel.updated_at)].filter(Boolean).join(' · ');
-  x += '</div><p class="sc-rendition-info" id="sc-rendition-info">'+esc(info)+'</p><p id="sc-rendition-status" class="sc-rendition-status" role="status" aria-live="polite"></p>';
-  return x;
 }
-if(dc.detail_html){
-  const purifier=window.DOMPurify;
-  const cleanHtml=(purifier && typeof purifier.sanitize==='function')?purifier.sanitize(dc.detail_html, DOMPURIFY_OPTS):dc.detail_html;
-  h+=(scRend ? renditionSectionHead(scRend) + '<div id="sc-rendition-body"><div class="doc-content">'+cleanHtml+'</div></div>' : '<div class=sec>' + rtr("reader.section.detail") + '</div><div class="doc-content">'+cleanHtml+'</div>');
-}else if(dc.summary){
-  h+='<div class=sec>' + rtr("reader.section.detail") + '</div><div class="doc-content stt-trunc-banner" style="margin-top:.5em"><span data-icon="warning"></span> '+rtr('reader.banner.no_detail', { command: '<code>./cb-manuscript app regenerate '+esc(dc.id||'')+' --detail --apply</code>' })+'</div>';
-}
-if(!dc.summary && !dc.detail_html){
-  h+='<div class=sec>' + rtr("reader.section.summary_detail") + '</div><div class="doc-content stt-trunc-banner" style="margin-top:.5em"><span data-icon="warning"></span> '+rtr('reader.banner.no_both', { command: '<code>./cb-manuscript app regenerate '+esc(dc.id||'')+' --all --apply</code>' })+'</div>';
-}
-h+='<div class=foot>' + rtr("share.foot") + '</div>';
-document.getElementById('wrap').innerHTML=h;
-deferLongBody(document.getElementById('wrap'));
-if(scRend) bindRenditionBar(scRend);
-applyMathRendering(document.getElementById('wrap'));
 updateSharedRail();
 
 // silvercord.css opts in to cross-document view transitions for the change of a rendition. A page that does not opt in (the workspace) makes the browser abort the transition with an error, so the old page skips each transition whose destination is not a document or rendition page of Silvercord.
@@ -453,611 +268,6 @@ if(typeof window !== 'undefined' && typeof window.addEventListener === 'function
   });
 }
 
-// Long bodies (DOCUMENT_RENDITIONS_AND_PUBLICATION_DESIGN.md Section 5.10 rule 6): on a body with 3 or more h2 headings, the content after each h2 goes into a part. A part that starts below the first screen gets content-visibility: auto (silvercord.css), never a part on the first screen. The headings stay outside the parts, so the section rail and the find of the browser see them. This runs before the page keeps the local body and before silvercord.js makes the ranges of the entity marks.
-function deferLongBody(root){
-  if(!root || !root.querySelectorAll) return;
-  root.querySelectorAll('.doc-content').forEach((content)=>{
-    const heads = Array.from(content.children).filter((el)=>el.tagName === 'H2');
-    if(heads.length < 3) return;
-    heads.forEach((head)=>{
-      const part = document.createElement('div');
-      part.className = 'sc-body-part';
-      let next = head.nextElementSibling;
-      while(next && next.tagName !== 'H2' && next.tagName !== 'H1'){
-        const move = next;
-        next = next.nextElementSibling;
-        part.appendChild(move);
-      }
-      if(part.childElementCount) head.after(part);
-    });
-    const firstScreen = window.innerHeight || 800;
-    content.querySelectorAll(':scope > .sc-body-part').forEach((part)=>{
-      if(part.getBoundingClientRect().top > firstScreen) part.classList.add('is-deferred');
-    });
-  });
-}
-
-// Prefetch of the other renditions (Section 5.10 rule 5). The picker is a select, not links, so a document rule cannot match it: when the reader shows intent (focus on the picker, or the pointer on it for 200 ms, as the eagerness "moderate"), the page adds one list rule that prefetches the pages of the other renditions of this document. No prerender: a page can have the state of a session. Only where the browser has speculation rules.
-function prefetchRenditions(sc, select){
-  if(!select || !(window.HTMLScriptElement && typeof HTMLScriptElement.supports === 'function' && HTMLScriptElement.supports('speculationrules'))) return;
-  const here = window.location.pathname;
-  const urls = (sc.renditions || []).map((r)=>String(r.url || '')).filter((url)=>url.indexOf('/silvercord/') === 0 && url !== here && url.indexOf('/workspace') === -1);
-  if(!urls.length) return;
-  let done = false;
-  let timer = null;
-  const add = ()=>{
-    if(done) return;
-    done = true;
-    const rules = document.createElement('script');
-    rules.type = 'speculationrules';
-    rules.id = 'sc-rendition-prefetch';
-    rules.textContent = JSON.stringify({ prefetch: [{ urls: urls, eagerness: 'immediate' }] });
-    document.head.appendChild(rules);
-  };
-  select.addEventListener('focus', add);
-  select.addEventListener('pointerenter', ()=>{ timer = window.setTimeout(add, 200); });
-  select.addEventListener('pointerleave', ()=>{ if(timer !== null) window.clearTimeout(timer); });
-}
-
-// A local rendition is a page (Section 5.10 rule 3): the picker navigates, and the browser can animate the change with the cross-document view transition of silvercord.css.
-function bindRenditionBar(sc){
-  const select = document.getElementById('sc-rendition-select');
-  const bodyEl = document.getElementById('sc-rendition-body');
-  const infoEl = document.getElementById('sc-rendition-info');
-  const localBody = bodyEl ? bodyEl.innerHTML : '';
-  const localInfo = infoEl ? infoEl.innerHTML : '';
-  const remoteList = Array.isArray(sc.remote_renditions) ? sc.remote_renditions : [];
-  const plusSlot = document.getElementById('sc-plus-one-slot');
-  const localEntry = sc.renditions.find(r=>r.template===sc.rendition) || sc.renditions[0];
-  prefetchRenditions(sc, select);
-  // The rendition of the control: the template of this page, or "remote:{key}".
-  let plusTarget = { rendition: localEntry.template, plus: localEntry.plus };
-  function renderPlus(){
-    if(!plusSlot) return;
-    plusSlot.innerHTML = plusOneHtml(sc, plusTarget.plus);
-    const btn = document.getElementById('sc-plus-one');
-    if(btn) btn.addEventListener('click', togglePlus);
-  }
-  async function togglePlus(){
-    const btn = document.getElementById('sc-plus-one');
-    const status = document.getElementById('sc-rendition-status');
-    const target = plusTarget;
-    if(!btn || !target.plus) return;
-    const on = !target.plus.mine;
-    btn.disabled = true;
-    try{
-      const resp = await fetch(sc.plus_one.url, { method:'POST', credentials:'same-origin', headers:{ 'Content-Type':'application/json', 'Accept':'application/json' }, body: JSON.stringify({ token: sc.token, rendition: target.rendition, on: on }) });
-      const data = await resp.json().catch(()=>null);
-      if(resp.ok && data && typeof data.on === 'boolean'){
-        target.plus.mine = data.on;
-        target.plus.score = data.score;
-        if(status) status.textContent = '';
-      }else if(status){
-        status.textContent = rtr('reader.rendition.plus_one_failed', { error: String((data && data.error) || resp.status) });
-      }
-    }catch(_){
-      if(status) status.textContent = rtr('reader.rendition.plus_one_failed', { error: 'network_error' });
-    }
-    if(plusTarget === target) renderPlus();
-  }
-  renderPlus();
-  // A rendition of another server (Section 5.10 rule 4): the body area changes inside the page. The transition is scoped to the body area where the browser has element-scoped view transitions; else the change is at once, with no document transition, so that the bottom bar and the popovers stay on top.
-  function swapBody(update){
-    if(bodyEl && 'startViewTransition' in Element.prototype){
-      const transition = bodyEl.startViewTransition(()=>{ update(); });
-      transition.ready.catch(()=>{});
-    }else{
-      update();
-    }
-  }
-  // The 의견 tab follows the shown rendition (DOCUMENT_RENDITIONS_AND_PUBLICATION_DESIGN.md Section 5.11 C2): silvercord.js reads data-opinions-url at its start and the event after it.
-  function setOpinionsSource(url){
-    if(!url) return;
-    document.documentElement.dataset.opinionsUrl = url;
-    document.dispatchEvent(new CustomEvent('claire:opinions-source', { detail: { url: url } }));
-  }
-  function showRemote(key, push){
-    const r = remoteList.find(x=>x.key===key);
-    if(!r || !bodyEl) return false;
-    setOpinionsSource(r.opinions_url);
-    swapBody(()=>{
-      const title = rtr('reader.rendition.remote_frame_title', { account: r.account||r.domain, label: renditionLabel(r.template) });
-      const est = Number(r.estimated_height);
-      const hStyle = (Number.isFinite(est) && est > 0) ? ' style="height:'+Math.max(360, Math.min(900, Math.round(est)))+'px"' : '';
-      bodyEl.innerHTML = '<iframe class="sc-rendition-frame"'+hStyle+' sandbox="allow-popups allow-popups-to-escape-sandbox" referrerpolicy="no-referrer" title="'+esc(title)+'" src="'+esc(r.frame_url)+'"></iframe>';
-      if(infoEl){
-        const info = [renditionLabel(r.template), renditionVersion(r.version), r.account||'', String(r.updated||'').slice(0,10), r.domain].filter(Boolean).join(' · ');
-        infoEl.innerHTML = esc(info) + ' · <a href="'+esc(r.origin_url)+'" target="_blank" rel="noopener noreferrer">'+esc(rtr('reader.rendition.open_origin'))+'</a>';
-      }
-      if(typeof updateSharedRail === 'function') updateSharedRail();
-    });
-    plusTarget = { rendition: 'remote:' + r.key, plus: r.plus };
-    renderPlus();
-    if(push){
-      const url = new URL(window.location.href);
-      url.searchParams.set('rendition', key);
-      window.history.replaceState(null, '', url);
-    }
-    return true;
-  }
-  function showLocal(){
-    if(!bodyEl) return;
-    setOpinionsSource(sc.opinions_url);
-    swapBody(()=>{
-      bodyEl.innerHTML = localBody;
-      if(infoEl) infoEl.innerHTML = localInfo;
-      applyMathRendering(bodyEl);
-      if(typeof updateSharedRail === 'function') updateSharedRail();
-    });
-    plusTarget = { rendition: localEntry.template, plus: localEntry.plus };
-    renderPlus();
-    const url = new URL(window.location.href);
-    url.searchParams.delete('rendition');
-    window.history.replaceState(null, '', url);
-  }
-  const localValue = select ? select.value : '';
-  if(select) select.addEventListener('change', ()=>{
-    const value = select.value || '';
-    if(value.indexOf('remote:') === 0){ showRemote(value.slice(7), true); return; }
-    if(value === localValue){ showLocal(); return; }
-    if(value && value !== window.location.pathname) window.location.assign(value);
-  });
-  // The address keeps the choice of a rendition of another server (Section 5.8 rule 4).
-  const asked = new URLSearchParams(window.location.search).get('rendition');
-  if(asked && select && showRemote(asked, false)) select.value = 'remote:' + asked;
-  const status = document.getElementById('sc-rendition-status');
-  const base = '/silvercord/' + encodeURIComponent(sc.token);
-  document.querySelectorAll('[data-add-rendition]').forEach(btn=>btn.addEventListener('click', async ()=>{
-    const template = btn.getAttribute('data-add-rendition');
-    document.querySelectorAll('[data-add-rendition]').forEach(b=>{ b.disabled = true; });
-    const popover = document.getElementById('sc-rendition-add');
-    if(popover && typeof popover.hidePopover === 'function'){ try{ popover.hidePopover(); }catch(_){} }
-    if(status) status.textContent = rtr('reader.rendition.adding', { label: renditionLabel(template) });
-    try{
-      const resp = await fetch(sc.add_rendition_url, { method:'POST', credentials:'same-origin', headers:{ 'Content-Type':'application/json', 'Accept':'application/json' }, body: JSON.stringify({ template: template }) });
-      const data = await resp.json().catch(()=>null);
-      const item = data && data.rendition;
-      if(resp.ok && item && (item.state==='made' || item.state==='existing')){ window.location.assign(base + '/renditions/' + encodeURIComponent(template)); return; }
-      const err = (item && item.error) || (data && data.error && (data.error.code || data.error)) || resp.status;
-      if(status) status.textContent = rtr('reader.rendition.add_failed', { error: String(err) });
-    }catch(_){
-      if(status) status.textContent = rtr('reader.rendition.add_failed', { error: 'network_error' });
-    }
-    document.querySelectorAll('[data-add-rendition]').forEach(b=>{ b.disabled = false; });
-  }));
-}
-
-// --- Heading navigation rail of the share page ---
-function _sClsAdd(el, c){ if(el && el.classList && el.classList.add) el.classList.add(c); else if(el && el.className!==undefined && !el.className.includes(c)) el.className = (el.className+' '+c).trim(); }
-function _sClsRem(el, c){ if(el && el.classList && el.classList.remove) el.classList.remove(c); else if(el && el.className) el.className = el.className.replace(new RegExp('\\b'+c+'\\b','g'),'').trim(); }
-
-function _getScrollTop(){
-  return (typeof window !== 'undefined' && (window.scrollY || window.pageYOffset)) ||
-    (document.documentElement ? document.documentElement.scrollTop : 0) ||
-    (document.body ? document.body.scrollTop : 0) || 0;
-}
-
-function _getDocTotalScroll(){
-  const d = document.documentElement;
-  const b = document.body;
-  const sH = Math.max(
-    d ? d.scrollHeight : 0,
-    d ? d.offsetHeight : 0,
-    b ? b.scrollHeight : 0,
-    b ? b.offsetHeight : 0
-  );
-  return Math.max(0, sH - (window.innerHeight || 0));
-}
-
-function _getElDocTop(el){
-  if(!el || !el.getBoundingClientRect) return 0;
-  return el.getBoundingClientRect().top + _getScrollTop();
-}
-
-function updateSharedRail(){
-  const wrap = document.getElementById('wrap');
-  const rail = document.getElementById('srail');
-  const track = document.getElementById('srail-track');
-  const fill = document.getElementById('srail-fill');
-  const diamonds = document.getElementById('srail-diamonds');
-  if(!wrap || !rail || !track || !fill || !diamonds) return;
-
-  const docEl = (typeof document !== 'undefined' && document.documentElement) || null;
-  const headingEls = wrap.querySelectorAll ? wrap.querySelectorAll('.sec, .doc-content h1, .doc-content h2, .doc-content h3, .doc-content h4') : [];
-  const totalScroll = _getDocTotalScroll();
-
-  if(!docEl || headingEls.length <= 1 || totalScroll <= 80){
-    _sClsRem(rail, 'visible');
-    diamonds.innerHTML = '';
-    return;
-  }
-
-  _sClsAdd(rail, 'visible');
-  const railHeadings = Array.from(headingEls).map((el, idx) => {
-    let tag = 'h2';
-    const isSec = (el.classList && el.classList.contains) ? el.classList.contains('sec') : ((el.className || '').indexOf('sec') !== -1);
-    if(isSec) tag = 'rsec';
-    else if(el.tagName === 'H1') tag = 'h1';
-    else if(el.tagName === 'H2') tag = 'h2';
-    else if(el.tagName === 'H3') tag = 'h3';
-    else if(el.tagName === 'H4') tag = 'h4';
-
-    return {
-      el: el,
-      tag: tag,
-      title: el.innerText ? el.innerText.trim() : '',
-      percent: 0,
-      expandedPercent: 0
-    };
-  });
-
-  let isPressing = false;
-  let scrubIdx = -1;
-
-  function computePositions(){
-    const tScroll = _getDocTotalScroll();
-    const count = railHeadings.length;
-    railHeadings.forEach((item, idx) => {
-      let ratio = 0;
-      if(tScroll > 0){
-        const topOffset = _getElDocTop(item.el);
-        ratio = Math.max(0, Math.min(1, topOffset / tScroll));
-      } else {
-        ratio = count > 1 ? (idx / (count - 1)) : 0.5;
-      }
-      item.percent = ratio * 100;
-      const uniform = count > 1 ? (idx / (count - 1)) * 96 + 2 : 50;
-      item.expandedPercent = item.percent * 0.2 + uniform * 0.8;
-    });
-
-    const markers = diamonds.querySelectorAll ? diamonds.querySelectorAll('.cb-diamond-marker') : [];
-    markers.forEach((m, idx) => {
-      if(railHeadings[idx] && !isPressing){
-        m.style.top = railHeadings[idx].percent + '%';
-      }
-    });
-  }
-
-  computePositions();
-
-  diamonds.innerHTML = '';
-  railHeadings.forEach((item, idx) => {
-    const marker = document.createElement('div');
-    marker.className = 'cb-diamond-marker cb-marker-' + item.tag;
-    marker.style.top = item.percent + '%';
-    marker.dataset.index = idx;
-    marker.innerHTML = '<div class="cb-diamond-tooltip">' + esc(item.title) + '</div><div class="cb-diamond-shape"></div>';
-
-    marker.addEventListener('click', (e) => {
-      e.stopPropagation();
-      const topOffset = _getElDocTop(item.el);
-      window.scrollTo({ top: Math.max(0, topOffset - 16), behavior: 'smooth' });
-    });
-
-    diamonds.appendChild(marker);
-  });
-
-  function onWindowScroll(){
-    const top = _getScrollTop();
-    const tScroll = _getDocTotalScroll();
-    const ratio = tScroll > 0 ? top / tScroll : 0;
-    const pct = Math.min(100, Math.max(0, Math.round(ratio * 100)));
-    fill.style.height = pct + '%';
-
-    let activeIdx = 0;
-    const threshold = top + 90;
-    for(let i = 0; i < railHeadings.length; i++){
-      const itemTop = _getElDocTop(railHeadings[i].el);
-      if(itemTop <= threshold){
-        activeIdx = i;
-      } else {
-        break;
-      }
-    }
-
-    const markers = diamonds.querySelectorAll ? diamonds.querySelectorAll('.cb-diamond-marker') : [];
-    markers.forEach((m, i) => {
-      if(i === activeIdx){
-        _sClsAdd(m, 'active');
-      } else {
-        _sClsRem(m, 'active');
-      }
-    });
-  }
-
-  if(typeof window !== 'undefined' && window.addEventListener){
-    if(rail._onWindowScroll && window.removeEventListener){
-      window.removeEventListener('scroll', rail._onWindowScroll);
-    }
-    rail._onWindowScroll = onWindowScroll;
-    window.addEventListener('scroll', onWindowScroll, { passive: true });
-    onWindowScroll();
-  }
-
-  function startExpand(clientY){
-    isPressing = true;
-    _sClsAdd(rail, 'is-expanding');
-    const markers = diamonds.querySelectorAll ? diamonds.querySelectorAll('.cb-diamond-marker') : [];
-    markers.forEach((m, idx) => {
-      if(railHeadings[idx]){
-        m.style.top = railHeadings[idx].expandedPercent + '%';
-      }
-    });
-    updateScrubFocus(clientY);
-  }
-
-  function updateScrubFocus(clientY){
-    if(!isPressing) return;
-    const rect = track.getBoundingClientRect ? track.getBoundingClientRect() : { top: 0, height: 100 };
-    const relY = clientY - rect.top;
-    const ratio = Math.max(0, Math.min(1, relY / rect.height));
-    const curPct = ratio * 100;
-
-    let closestIdx = 0;
-    let minDiff = 999;
-    railHeadings.forEach((item, idx) => {
-      const diff = Math.abs(item.expandedPercent - curPct);
-      if(diff < minDiff){
-        minDiff = diff;
-        closestIdx = idx;
-      }
-    });
-    scrubIdx = closestIdx;
-
-    const markers = diamonds.querySelectorAll ? diamonds.querySelectorAll('.cb-diamond-marker') : [];
-    markers.forEach((m, idx) => {
-      if(idx === scrubIdx){
-        _sClsAdd(m, 'scrub-focus');
-      } else {
-        _sClsRem(m, 'scrub-focus');
-      }
-    });
-  }
-
-  function endExpand(){
-    if(!isPressing) return;
-    isPressing = false;
-    _sClsRem(rail, 'is-expanding');
-
-    if(scrubIdx >= 0 && railHeadings[scrubIdx]){
-      const topOffset = _getElDocTop(railHeadings[scrubIdx].el);
-      window.scrollTo({ top: Math.max(0, topOffset - 16), behavior: 'smooth' });
-    }
-
-    const markers = diamonds.querySelectorAll ? diamonds.querySelectorAll('.cb-diamond-marker') : [];
-    markers.forEach((m, idx) => {
-      _sClsRem(m, 'scrub-focus');
-      if(railHeadings[idx]){
-        m.style.top = railHeadings[idx].percent + '%';
-      }
-    });
-    scrubIdx = -1;
-  }
-
-  if(!rail._boundEvents){
-    rail._boundEvents = true;
-    rail.addEventListener('mousedown', (e) => {
-      e.preventDefault();
-      startExpand(e.clientY);
-    });
-    window.addEventListener('mousemove', (e) => {
-      if(isPressing) updateScrubFocus(e.clientY);
-    });
-    window.addEventListener('mouseup', () => {
-      endExpand();
-    });
-
-    rail.addEventListener('touchstart', (e) => {
-      if(e.touches.length > 0) startExpand(e.touches[0].clientY);
-    }, { passive: true });
-    window.addEventListener('touchmove', (e) => {
-      if(isPressing && e.touches.length > 0) updateScrubFocus(e.touches[0].clientY);
-    }, { passive: true });
-    window.addEventListener('touchend', () => {
-      endExpand();
-    });
-
-    window.addEventListener('resize', () => {
-      computePositions();
-      onWindowScroll();
-    });
-    window.addEventListener('load', () => {
-      computePositions();
-      onWindowScroll();
-    });
-  }
-}
-
-// --- Transcription (STT) modal of the share page ---
-let curSttData = dc;
-let curSttFilter = '';
-
-function openSttReader(docId){
-  const modal = document.getElementById('sttmodal');
-  if(!modal) return;
-  curSttData = dc;
-
-  if(!dc.is_stt && !(dc.meta && (dc.meta.is_stt || dc.meta.transcript_segments))){
-    alert(rtr("reader.stt.none"));
-    return;
-  }
-
-  const docTitleEl = document.getElementById('sttdoctitle');
-  if(docTitleEl) docTitleEl.textContent = dc.title || rtr("share.recent_untitled");
-
-  const metaEl = document.getElementById('sttmeta');
-  let metaTxt = '';
-  const dur = (dc.meta && dc.meta.duration_sec) || dc.duration_sec || 0;
-  if(dur > 0){
-    const m = Math.floor(dur / 60);
-    const s = Math.floor(dur % 60);
-    metaTxt += rtr('reader.stt.duration', { minutes: m, seconds: s });
-  }
-  const segs = dc.transcript_segments || (dc.meta && dc.meta.transcript_segments) || [];
-  if(segs.length > 0){
-    metaTxt += (metaTxt ? ' · ' : '') + rtr('reader.stt.segments', { count: segs.length.toLocaleString() });
-  }
-  if(metaEl) metaEl.textContent = metaTxt;
-
-  const input = document.getElementById('sttq');
-  if(input) input.value = '';
-  curSttFilter = '';
-
-  renderSttLines();
-  modal.classList.add('open');
-  modal.style.display = 'flex';
-  document.body.classList.add('stt-modal-open');
-  if(input) requestAnimationFrame(()=>input.focus());
-}
-
-function closeSttReader(){
-  const modal = document.getElementById('sttmodal');
-  if(!modal) return;
-  modal.classList.remove('open');
-  modal.style.display = 'none';
-  document.body.classList.remove('stt-modal-open');
-}
-
-function renderSttLines(){
-  const body = document.getElementById('sttbody');
-  const countEl = document.getElementById('sttcount');
-  if(!body || !curSttData) return;
-
-  let segs = dc.transcript_segments || (dc.meta && dc.meta.transcript_segments) || [];
-  let rawText = dc.stt_transcript || '';
-
-  let h = '';
-  const isTrunc = !!(dc.stt_truncated || (dc.meta && dc.meta.stt_truncated));
-  if(isTrunc){
-    h += '<div class="stt-trunc-banner"><span data-icon="warning"></span> ' + rtr('reader.stt.trunc_banner', { command: '<code>claire video-reprocess --doc-id ' + esc(dc.id||'') + ' --apply --full-content</code>' }) + '</div>';
-  }
-
-  const q = (curSttFilter || '').toLowerCase().trim();
-  let matchCount = 0;
-  let totalCount = 0;
-
-  if(segs && segs.length > 0){
-    totalCount = segs.length;
-    segs.forEach(s => {
-      const startF = s.start_sec != null ? s.start_sec : (s.start != null ? s.start : 0.0);
-      const totalSec = Math.floor(startF);
-      const hrs = Math.floor(totalSec / 3600);
-      const mins = Math.floor((totalSec % 3600) / 60);
-      const secs = totalSec % 60;
-      const ts = hrs > 0 ? (String(hrs).padStart(2,'0')+':'+String(mins).padStart(2,'0')+':'+String(secs).padStart(2,'0')) : (String(mins).padStart(2,'0')+':'+String(secs).padStart(2,'0'));
-      const txt = String(s.text || '');
-
-      const isMatch = !q || txt.toLowerCase().includes(q) || ts.includes(q);
-      if(isMatch){
-        matchCount++;
-        let dispTxt = esc(txt);
-        if(q){
-          let ltxt = txt.toLowerCase(), lq = q.toLowerCase();
-          let idx = 0, out = '';
-          while(true){
-            let next = ltxt.indexOf(lq, idx);
-            if(next === -1){ out += esc(txt.slice(idx)); break; }
-            out += esc(txt.slice(idx, next)) + '<mark>' + esc(txt.slice(next, next + q.length)) + '</mark>';
-            idx = next + q.length;
-          }
-          dispTxt = out;
-        }
-        h += '<div class="stt-line' + (q ? ' highlight' : '') + '">';
-        h += '<span class="stt-ts" title="' + rtr("reader.stt.copy_ts_title") + '" data-ts="' + esc(ts) + '" onclick="copyTimestamp(this.dataset.ts)">[' + esc(ts) + ']</span>';
-        h += '<span class="stt-text">' + dispTxt + '</span>';
-        h += '</div>';
-      }
-    });
-  } else if(rawText) {
-    const lines = rawText.split('\n');
-    totalCount = lines.length;
-    lines.forEach(line => {
-      const trimmed = line.trim();
-      if(!trimmed) return;
-      const isMatch = !q || trimmed.toLowerCase().includes(q);
-      if(isMatch){
-        matchCount++;
-        let dispTxt = esc(trimmed);
-        if(q){
-          let ltxt = trimmed.toLowerCase(), lq = q.toLowerCase();
-          let idx = 0, out = '';
-          while(true){
-            let next = ltxt.indexOf(lq, idx);
-            if(next === -1){ out += esc(trimmed.slice(idx)); break; }
-            out += esc(trimmed.slice(idx, next)) + '<mark>' + esc(trimmed.slice(next, next + q.length)) + '</mark>';
-            idx = next + q.length;
-          }
-          dispTxt = out;
-        }
-        h += '<div class="stt-line' + (q ? ' highlight' : '') + '"><span class="stt-text">' + dispTxt + '</span></div>';
-      }
-    });
-  } else {
-    h = '<p class="hint">' + rtr("reader.stt.empty") + '</p>';
-  }
-
-  body.innerHTML = h;
-  if(countEl){
-    if(q){
-      countEl.textContent = rtr('reader.stt.matches', { count: matchCount.toLocaleString(), total: totalCount.toLocaleString() });
-    } else {
-      countEl.textContent = totalCount > 0 ? rtr('reader.stt.items', { count: totalCount.toLocaleString() }) : '';
-    }
-  }
-}
-
-function filterSttLines(val){
-  curSttFilter = val;
-  renderSttLines();
-}
-
-function copyTimestamp(ts){
-  if(navigator.clipboard && navigator.clipboard.writeText){
-    navigator.clipboard.writeText('[' + ts + ']').catch(()=>{});
-  }
-}
-
-function copySttText(withTs){
-  let segs = dc.transcript_segments || (dc.meta && dc.meta.transcript_segments) || [];
-  let out = '';
-  if(segs && segs.length > 0){
-    const lines = segs.map(s => {
-      const startF = s.start_sec != null ? s.start_sec : (s.start != null ? s.start : 0.0);
-      const totalSec = Math.floor(startF);
-      const hrs = Math.floor(totalSec / 3600);
-      const mins = Math.floor((totalSec % 3600) / 60);
-      const secs = totalSec % 60;
-      const ts = hrs > 0 ? (String(hrs).padStart(2,'0')+':'+String(mins).padStart(2,'0')+':'+String(secs).padStart(2,'0')) : (String(mins).padStart(2,'0')+':'+String(secs).padStart(2,'0'));
-      const txt = String(s.text || '').trim();
-      return withTs ? ('[' + ts + '] ' + txt) : txt;
-    });
-    out = lines.join('\n');
-  } else if(dc.stt_transcript) {
-    out = dc.stt_transcript;
-    if(!withTs){
-      out = out.replace(/^\[\d{1,2}:\d{2}(?::\d{2})?\]\s*/gm, '');
-    }
-  }
-  if(out){
-    navigator.clipboard.writeText(out).then(()=>{
-      alert(rtr("reader.stt.copied"));
-    }).catch(()=>{
-      alert(rtr("reader.copy_failed"));
-    });
-  }
-}
-
-if(typeof window !== 'undefined' && typeof window.addEventListener === 'function'){
-  window.addEventListener('keydown', function(e){
-    if(e.key === 'Escape'){
-      const m = document.getElementById('sttmodal');
-      if(m && m.classList.contains('open')){
-        e.stopPropagation();
-        closeSttReader();
-      }
-    }
-  });
-}
 if(typeof window.gtag === 'function' && dc && dc.id){
   try{
     window.gtag('event', 'select_content', {

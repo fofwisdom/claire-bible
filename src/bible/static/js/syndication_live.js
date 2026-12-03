@@ -220,8 +220,30 @@
     // The counters of each published document (FP4-8): "themeId:documentId" gives the text that the client script made from the catalog.
     reactionLabels: {},
     // The publish view that replaces the document list (PUBLISH_VIEW_AND_PREVIEW_DESIGN.md PV1), or null.
-    publishView: null
+    publishView: null,
+    // Active rendition template per document ID (in-memory selection, UDV4 / DQ5=A).
+    activeRenditionByDoc: {}
   };
+
+  function syncReadingPrefsOnLoad() {
+    if (!window.ClaireDocView) return;
+    let hasGlobalFs = false;
+    let hasGlobalFont = false;
+    try {
+      hasGlobalFs = localStorage.getItem("claireReadFS") !== null;
+      hasGlobalFont = localStorage.getItem("claireReadFont") !== null;
+    } catch (_) {}
+    const slot = readSlot(state.themeId);
+    if (!hasGlobalFs && slot && slot.prefs && slot.prefs.readerFontSize != null) {
+      window.ClaireDocView.setReadFS(slot.prefs.readerFontSize);
+    }
+    if (!hasGlobalFont && slot && slot.prefs && slot.prefs.readerFont) {
+      window.ClaireDocView.setReadFont(slot.prefs.readerFont);
+    }
+    prefs.readerFontSize = window.ClaireDocView.getReadFS();
+    prefs.readerFont = window.ClaireDocView.getReadFont();
+  }
+  syncReadingPrefsOnLoad();
 
   function reactionBadge(doc) {
     const theme = curTheme();
@@ -235,28 +257,6 @@
 
   function curTheme() {
     return THEMES[state.themeId] || THEMES[Object.keys(THEMES)[0]];
-  }
-
-  function sanitizeContentHtml(html) {
-    if (!html) return "";
-    const purifier = window.DOMPurify;
-    if (purifier && typeof purifier.sanitize === "function") {
-      return purifier.sanitize(html, {
-        ALLOWED_TAGS: ["p", "br", "b", "i", "em", "strong", "a", "ul", "ol", "li", "h1", "h2", "h3", "h4", "h5", "h6", "blockquote", "code", "pre", "span", "div", "table", "thead", "tbody", "tr", "th", "td", "img", "figure", "figcaption", "hr", "sub", "sup"],
-        ALLOWED_ATTR: ["href", "src", "alt", "title", "class", "target", "rel", "width", "height"],
-        ALLOW_DATA_ATTR: false
-      });
-    }
-    const doc = new DOMParser().parseFromString(html, "text/html");
-    doc.querySelectorAll("script, iframe, object, embed, style, form, input, button, link").forEach((el) => el.remove());
-    doc.body.querySelectorAll("*").forEach((el) => {
-      for (const attr of Array.from(el.attributes)) {
-        if (attr.name.toLowerCase().startsWith("on") || attr.value.toLowerCase().startsWith("javascript:")) {
-          el.removeAttribute(attr.name);
-        }
-      }
-    });
-    return doc.body.innerHTML;
   }
 
   function ticker(msg) {
@@ -454,72 +454,317 @@
     return `<span class="tt-link-dot published" data-published-badge role="img" title="${esc(tr("synd.kb.publish.published_title"))}" aria-label="${esc(tr("synd.kb.publish.published_badge"))}">${ic("megaphone")}</span>`;
   }
 
+  const sttModalCtrl = window.ClaireDocView ? window.ClaireDocView.createSttModalController({ t: tr }) : null;
+  let syndRailCtrl = null;
+  let lastRenderedDocId = null;
+
+  function setChipHoverState(entityId) {
+    const readerPane = document.getElementById("reader-content");
+    if (!readerPane) return;
+    readerPane.querySelectorAll(".doc-ent-chip[data-ent-id]").forEach((chip) => {
+      chip.classList.toggle("is-hover", entityId !== null && chip.getAttribute("data-ent-id") === String(entityId));
+    });
+  }
+
+  const syndMarksCtrl = window.ClaireDocView ? window.ClaireDocView.createEntityMarksController({
+    t: tr,
+    getLegendEl: () => document.getElementById("synd-mark-legend"),
+    onHoverEntity: (entityId) => {
+      if (syndMarksCtrl) syndMarksCtrl.setHover(entityId);
+      setChipHoverState(entityId);
+    },
+    onClearHover: () => {
+      if (syndMarksCtrl) syndMarksCtrl.clearHover();
+      setChipHoverState(null);
+    },
+    onClickEntity: (entityId) => {
+      const theme = curTheme();
+      const doc = (theme && theme.documents || []).find((x) => x.id === state.selectedDocId);
+      const ent = doc && (doc.entities || []).find((e) => String(e.id) === String(entityId));
+      const chip = document.querySelector(`#reader-content .doc-ent-chip[data-ent-id="${CSS.escape(String(entityId))}"]`);
+      const entName = (ent && ent.name) || (chip ? chip.getAttribute("data-filter-entity") : "");
+      if (entName) {
+        state.treeSel = { kind: "entity", value: entName, label: `[[${entName}]]` };
+        renderAll();
+      }
+    }
+  }) : null;
+
+  function clearUnifiedReaderDecorations() {
+    if (syndRailCtrl) {
+      syndRailCtrl.destroy();
+      syndRailCtrl = null;
+    }
+    const railEl = document.getElementById("synd-rail");
+    if (railEl) railEl.classList.remove("visible");
+    if (syndMarksCtrl) syndMarksCtrl.clear();
+  }
+
+  function buildFullDocPayload(doc) {
+    if (!doc) return null;
+    const raw = doc.rawDoc && typeof doc.rawDoc === "object" ? doc.rawDoc : {};
+    const renditions = Array.isArray(doc.renditions) ? doc.renditions : (Array.isArray(raw.renditions) ? raw.renditions : []);
+    const activeTpl = state.activeRenditionByDoc[doc.id] || "";
+    const activeRend = (activeTpl && renditions.find((r) => r && r.template === activeTpl)) || renditions.find((r) => r && (r.is_primary || r.primary)) || renditions[0] || null;
+    const isPrimary = !activeRend || Boolean(activeRend.is_primary || activeRend.primary);
+    const activeDetailHtml = activeRend
+      ? ((activeRend.detail_html != null && activeRend.detail_html !== "") ? activeRend.detail_html : (activeRend.detail ? `<p>${esc(activeRend.detail)}</p>` : (isPrimary ? (doc.detail_html || raw.detail_html || doc.detailHtml || "") : "")))
+      : (doc.detail_html || raw.detail_html || doc.detailHtml || "");
+    const activeDetailText = activeRend && activeRend.detail != null ? activeRend.detail : (raw.detail || "");
+    return Object.assign({}, raw, {
+      id: doc.id,
+      title: doc.title || raw.title || doc.id,
+      url: raw.url !== undefined ? raw.url : (doc.url || null),
+      source_type: doc.sourceType || raw.source_type || "web",
+      summary: doc.summary != null ? doc.summary : (raw.summary || ""),
+      detail: activeDetailText,
+      detail_html: activeDetailHtml,
+      nodes: Array.isArray(doc.nodes) ? doc.nodes : (Array.isArray(raw.nodes) ? raw.nodes : []),
+      renditions: renditions,
+      missing_renditions: Array.isArray(doc.missing_renditions) ? doc.missing_renditions : (Array.isArray(raw.missing_renditions) ? raw.missing_renditions : []),
+      can_add_renditions: Boolean(doc.can_add_renditions || raw.can_add_renditions),
+      extraction_model: doc.extraction_model || raw.extraction_model || "",
+      extraction_provider: doc.extraction_provider || raw.extraction_provider || "",
+      raw_chars: doc.raw_chars != null ? doc.raw_chars : raw.raw_chars,
+      orig_chars: doc.orig_chars != null ? doc.orig_chars : raw.orig_chars,
+      raw_truncated: Boolean(doc.raw_truncated || raw.raw_truncated),
+      appendix_truncated: Boolean(doc.appendix_truncated || raw.appendix_truncated),
+      references_truncated: Boolean(doc.references_truncated || raw.references_truncated),
+      pdf_parser_requested: doc.pdf_parser_requested || raw.pdf_parser_requested,
+      pdf_parser_used: doc.pdf_parser_used || raw.pdf_parser_used,
+      pdf_parser_fallback: Boolean(doc.pdf_parser_fallback || raw.pdf_parser_fallback),
+      pdf_parser_fallback_reason: doc.pdf_parser_fallback_reason || raw.pdf_parser_fallback_reason,
+      pdf_encoding_flaw_detected: Boolean(doc.pdf_encoding_flaw_detected || raw.pdf_encoding_flaw_detected),
+      pdf_encoding_flaws: doc.pdf_encoding_flaws || raw.pdf_encoding_flaws || [],
+      pdf_is_scanned: Boolean(doc.pdf_is_scanned || raw.pdf_is_scanned),
+      is_stt: Boolean(doc.is_stt || raw.is_stt),
+      stt_truncated: Boolean(doc.stt_truncated || raw.stt_truncated),
+      stt_transcript: doc.stt_transcript || raw.stt_transcript || "",
+      transcript_segments: doc.transcript_segments || raw.transcript_segments || [],
+      stt_orig_chars: doc.stt_orig_chars != null ? doc.stt_orig_chars : raw.stt_orig_chars,
+      stt_raw_chars: doc.stt_raw_chars != null ? doc.stt_raw_chars : raw.stt_raw_chars,
+      stt_language: doc.stt_language || raw.stt_language,
+      has_transcript: Boolean(doc.has_transcript || raw.has_transcript),
+      transcript_source: doc.transcript_source || raw.transcript_source,
+      caption_status: doc.caption_status || raw.caption_status,
+      caption_language: doc.caption_language || raw.caption_language,
+      vlm_transcribed: Boolean(doc.vlm_transcribed || raw.vlm_transcribed),
+      vlm_images_count: doc.vlm_images_count != null ? doc.vlm_images_count : raw.vlm_images_count,
+      vlm_model: doc.vlm_model || raw.vlm_model,
+      vlm_language: doc.vlm_language || raw.vlm_language,
+      extra_sources: Array.isArray(doc.extra_sources) ? doc.extra_sources : (Array.isArray(raw.extra_sources) ? raw.extra_sources : []),
+      presentation_pdf: doc.presentation_pdf || raw.presentation_pdf || {},
+      has_raw_file: Boolean(doc.has_raw_file || raw.has_raw_file),
+      can_access_raw: Boolean(doc.can_access_raw || raw.can_access_raw) || cfg.authScope === "owner" || cfg.authScope === "write",
+      meta: doc.meta && typeof doc.meta === "object" ? doc.meta : (raw.meta || {})
+    });
+  }
+
   function buildReaderHtml(doc) {
     const theme = curTheme();
-    const fontCls = prefs.readerFont === "serif" ? "font-serif" : "";
+    const docView = window.ClaireDocView;
+    const fullDoc = buildFullDocPayload(doc);
+    const fs = docView ? docView.getReadFS() : (prefs.readerFontSize || 16);
+    const font = docView ? docView.getReadFont() : (prefs.readerFont || "sans");
+    const fontCls = font === "serif" ? " font-serif" : "";
 
-    const safeDetail = sanitizeContentHtml(doc.detailHtml || `<p>${esc(doc.summary || doc.title || "")}</p>`);
-    const syndNote = doc.syndicationMeta
-      ? ` · ${esc(tr("synd.kb.reader.cross_source", { theme: doc.syndicationMeta.source_kb_id, document: doc.syndicationMeta.source_document_id }))}`
+    const readControlsHtml = docView ? docView.renderReadingControlsHtml({ t: tr }) : "";
+    const rawHref = kbPath(state.themeId, `/document/raw?id=${encodeURIComponent(doc.id || "")}`);
+    const docMetaHtml = docView ? docView.renderDocMetaHtml(fullDoc, { t: tr, rawHref, sttOnclick: "return false;" }) : "";
+
+    const syndNote = doc.syndicationMeta ? ` · ${tr("synd.kb.reader.cross_source", { theme: doc.syndicationMeta.source_kb_id, document: doc.syndicationMeta.source_document_id })}` : "";
+    const abstractMeta = `${tr("synd.kb.reader.summary_meta", { time: doc.timeAgo, entities: doc.entityCount || 0, relations: doc.relationCount || 0 })}${syndNote}`;
+    const abstractHtml = docView ? docView.renderAbstractHtml(fullDoc, { t: tr, metaText: abstractMeta }) : "";
+
+    const isStt = Boolean(fullDoc.is_stt || (fullDoc.meta && (fullDoc.meta.is_stt || fullDoc.meta.stt_applied || fullDoc.meta.stt)));
+    const isSttTrunc = isStt && Boolean(fullDoc.stt_truncated || (fullDoc.meta && fullDoc.meta.stt_truncated) || fullDoc.raw_truncated || (fullDoc.meta && fullDoc.meta.raw_truncated));
+    const sttBannerHtml = isSttTrunc
+      ? `<div class="stt-trunc-banner">${ic("warning")} ${tr("reader.banner.stt_trunc", { command: `<code>claire video-reprocess --doc-id ${esc(doc.id || "")} --apply --full-content</code>` })}</div>`
       : "";
-    const bodySection = `<div class="tt-reader-body ${fontCls}" style="--read-fs:${prefs.readerFontSize}px">
-        <div class="tt-summary-callout"><strong>${ic("pin")} ${esc(tr("synd.kb.reader.summary_title", { id: doc.id }))}</strong> — ${esc(doc.summary || doc.title)}<div style="margin-top:4px;font-size:11.5px;color:var(--muted)">${esc(tr("synd.kb.reader.summary_meta", { time: doc.timeAgo, entities: doc.entityCount || 0, relations: doc.relationCount || 0 }))}${syndNote}</div></div>
-        <article class="doc-content">${safeDetail}</article>
-      </div>`;
+    const extraSourcesHtml = docView ? docView.extraSourcesHtml(fullDoc, { t: tr }) : "";
+
+    const bodyHtml = (!doc.hydrated && !fullDoc.detail_html)
+      ? `<div class="doc-content"><p style="color:var(--muted)">${esc(tr("common.status.loading"))}</p></div>`
+      : (docView ? docView.renderBodyHtml(fullDoc, { t: tr }) : `<div class="doc-content"><p>${esc(doc.summary || doc.title || "")}</p></div>`);
+    const renditions = Array.isArray(fullDoc.renditions) ? fullDoc.renditions : [];
+    const missingRenditions = Array.isArray(fullDoc.missing_renditions) ? fullDoc.missing_renditions : [];
+    const activeTpl = state.activeRenditionByDoc[doc.id] || ((renditions.find((r) => r && (r.is_primary || r.primary)) || renditions[0] || {}).template || "");
+    const kbRef = theme.isPersonal ? "personal" : themeRefOf(state.themeId);
+    const addUrl = apiUrlFor("v1.documentRenditions", { kb: kbRef, doc_id: doc.id });
+    const canAdd = Boolean(fullDoc.can_add_renditions) && cfg.authScope === "owner" && missingRenditions.length > 0;
+    const renditionAndBodyHtml = docView
+      ? docView.renderRenditionSectionHtml({ t: tr, idPrefix: "synd-", renditions, activeTemplate: activeTpl, missingRenditions, canAdd, addUrl, hasAddHandler: true, bodyHtml })
+      : bodyHtml;
 
     const entities = doc.entities || [];
-    const entChips = entities.map((ent) => `<button type="button" class="tt-entity-chip resolved" data-filter-entity="${esc(ent.name)}" title="${esc(tr("synd.kb.entity_filter_title"))}">[[${esc(ent.name)}]] <small style="opacity:0.8">(${esc(ent.type || "Concept")})</small></button>`).join("");
+    const entChips = entities.map((ent) => `<button type="button" class="doc-ent-chip tt-entity-chip resolved" data-filter-entity="${esc(ent.name)}"${ent.id ? ` data-ent-id="${esc(ent.id)}"` : ""} title="${esc(tr("synd.kb.entity_filter_title"))}">[[${esc(ent.name)}]] <small style="opacity:0.8">(${esc(ent.type || "Concept")})</small></button>`).join("");
     const sourceTags = doc.sourceTags || [];
-    const tagChips = sourceTags.map((tag) => `<span class="tt-entity-chip candidate">#${esc(tag)}</span>`).join("");
+    const tagChips = sourceTags.map((tag) => `<span class="doc-tag-chip tt-entity-chip candidate">#${esc(tag)}</span>`).join("");
 
-    const bottomMetaBar = `<footer class="tt-entity-bar" aria-label="${esc(tr("synd.kb.reader.meta_bar"))}">
-      <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+    const bottomMetaBar = `<footer class="doc-footer-entities tt-entity-bar" aria-label="${esc(tr("synd.kb.reader.meta_bar"))}">
+      <div class="doc-chip-row">
         <span style="font-weight:700;color:var(--accent)">${ic("link")} ${esc(tr("synd.kb.reader.entities_label"))}:</span>
         ${entChips || `<span style="color:var(--muted)">${esc(tr("synd.kb.reader.no_entities"))}</span>`}
       </div>
-      ${sourceTags.length ? `<div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-top:4px"><span style="font-weight:700;color:var(--muted)">${ic("tag")} ${esc(tr("synd.kb.reader.tags_label"))}:</span>${tagChips}</div>` : ""}
-    </footer>`;
+      ${sourceTags.length ? `<div class="doc-chip-row"><span style="font-weight:700;color:var(--muted)">${ic("tag")} ${esc(tr("synd.kb.reader.tags_label"))}:</span>${tagChips}</div>` : ""}
+    </footer>
+    <div id="synd-mark-legend" class="doc-mark-legend" aria-live="polite"></div>`;
 
     const dispatchBtn = hasOtherTheme()
       ? `<button type="button" class="tt-btn" data-open-dispatch="${esc(doc.id)}" title="${esc(tr("synd.kb.dispatch.action_title"))}">${ic("folder-arrow")} ${esc(tr("synd.kb.dispatch.action"))}</button>`
       : "";
 
-    return `<div class="tt-article-card" data-reader-for="${esc(doc.id)}">
-      <header class="tt-art-header">
-        <div class="tt-art-title-row">
-          <h2 class="tt-art-title"><a href="${esc(doc.url)}" target="_blank" rel="noopener noreferrer">${esc(doc.title)}</a></h2>
-          <div style="display:inline-flex;align-items:center;gap:4px;flex-shrink:0">
-            <button type="button" class="tt-btn" data-font-delta="-1" title="${esc(tr("synd.kb.reader.font_smaller"))}">A-</button>
-            <button type="button" class="tt-btn" data-font-delta="1" title="${esc(tr("synd.kb.reader.font_larger"))}">A+</button>
-            <button type="button" class="tt-btn" data-toggle-serif="1" title="${esc(tr("synd.kb.reader.font_toggle"))}">${esc(tr(prefs.readerFont === "serif" ? "synd.kb.reader.font_serif" : "synd.kb.reader.font_sans"))}</button>
-            <button type="button" class="tt-btn" popovertarget="pop-article-actions" data-art-menu-doc="${esc(doc.id)}" title="${esc(tr("synd.kb.reader.more_actions"))}">⋯</button>
+    const titleHtml = doc.url
+      ? `<a href="${esc(doc.url)}" target="_blank" rel="noopener noreferrer">${esc(doc.title)}</a>`
+      : esc(doc.title);
+
+    return `<div class="doc-stage${fontCls}" style="--doc-fs:${fs}px;--read-fs:${fs}px">
+      <div class="doc-shell tt-article-card" data-reader-for="${esc(doc.id)}">
+        <header class="doc-header tt-art-header">
+          <div class="doc-title-row">
+            <h1 class="doc-title tt-art-title">${titleHtml}<span class="rmeta">${esc(doc.sourceType || "web")}</span></h1>
+            <div style="display:inline-flex;align-items:center;gap:4px;flex-shrink:0">
+              ${readControlsHtml}
+              <button type="button" class="doc-ctl-btn" popovertarget="pop-article-actions" data-art-menu-doc="${esc(doc.id)}" title="${esc(tr("synd.kb.reader.more_actions"))}">⋯</button>
+            </div>
+          </div>
+          <div class="doc-sub-context tt-art-meta">
+            <span><strong>${esc(theme.label)}</strong> · ${esc(tr("synd.kb.reader.author"))}: ${esc(doc.author)} · ${esc(doc.timeAgo)} · ${esc(tr("synd.kb.reader.type"))}: <code>${esc((doc.sourceType || "web").toUpperCase())}</code></span>
+          </div>
+          ${docMetaHtml}
+        </header>
+
+        <div class="doc-host-strip tt-view-switcher" role="toolbar" aria-label="${esc(tr("synd.kb.reader.actions_label"))}">
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+            <span class="doc-pill-id">${ic("link")} ${esc(doc.id)}</span>
+            ${publishedBadgeHtml(theme, doc)}
+          </div>
+          <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+            ${dispatchBtn}
+            ${publishButtonHtml(theme, doc)}
           </div>
         </div>
-        <div class="tt-art-meta">
-          <span><strong>${esc(theme.label)}</strong> · ${esc(tr("synd.kb.reader.author"))}: ${esc(doc.author)} · ${esc(doc.timeAgo)} · ${esc(tr("synd.kb.reader.type"))}: <code>${esc((doc.sourceType || "web").toUpperCase())}</code></span>
-          <span style="display:inline-flex;gap:10px;align-items:center">
-            <a href="${esc(doc.url)}" target="_blank" rel="noopener noreferrer" style="color:var(--accent);text-decoration:none;font-weight:600">${esc(tr("synd.kb.reader.open_source"))} ↗</a>
-          </span>
-        </div>
-      </header>
 
-      <div class="tt-view-switcher" role="toolbar" aria-label="${esc(tr("synd.kb.reader.actions_label"))}">
-        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
-          <span class="tt-link-dot linked">${ic("link")} ${esc(doc.id)}</span>
-          ${publishedBadgeHtml(theme, doc)}
+        <div class="tt-reader-body" id="synd-reader-body">
+          ${abstractHtml}
+          ${sttBannerHtml}
+          ${extraSourcesHtml}
+          ${renditionAndBodyHtml}
         </div>
-        <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
-          ${dispatchBtn}
-          ${publishButtonHtml(theme, doc)}
-        </div>
+        ${bottomMetaBar}
       </div>
-
-      ${bodySection}
-      ${bottomMetaBar}
     </div>`;
   }
 
+  function mountUnifiedReader(readerPane, doc) {
+    if (!readerPane || !doc) return;
+    if (lastRenderedDocId !== doc.id) {
+      readerPane.scrollTop = 0;
+      lastRenderedDocId = doc.id;
+    }
+    if (window.ClaireIcons && typeof window.ClaireIcons.hydrate === "function") {
+      window.ClaireIcons.hydrate(readerPane);
+    }
+    const docView = window.ClaireDocView;
+    const fullDoc = buildFullDocPayload(doc);
+    const stageEl = readerPane.querySelector(".doc-stage");
+    const articleCard = readerPane.querySelector(".tt-article-card");
+
+    if (docView && articleCard && stageEl) {
+      docView.bindReadingControls(articleCard, stageEl, {
+        t: tr,
+        onChange: (st) => {
+          prefs.readerFontSize = st.fontSize;
+          prefs.readerFont = st.fontFamily;
+          savePrefs();
+          if (syndRailCtrl) syndRailCtrl.update();
+        }
+      });
+    }
+
+    if (docView) {
+      docView.enhanceDocumentBody(readerPane, { t: tr });
+    }
+
+    const renditions = Array.isArray(fullDoc.renditions) ? fullDoc.renditions : [];
+    const missingRenditions = Array.isArray(fullDoc.missing_renditions) ? fullDoc.missing_renditions : [];
+    const activeTpl = state.activeRenditionByDoc[doc.id] || ((renditions.find((r) => r && (r.is_primary || r.primary)) || renditions[0] || {}).template || "");
+    const kbRef = curTheme().isPersonal ? "personal" : themeRefOf(state.themeId);
+    const addUrl = apiUrlFor("v1.documentRenditions", { kb: kbRef, doc_id: doc.id });
+    if (docView && articleCard && renditions.length > 0) {
+      docView.bindRenditionBar(articleCard, {
+        t: tr,
+        idPrefix: "synd-",
+        renditions: renditions,
+        activeTemplate: activeTpl,
+        missingRenditions: missingRenditions,
+        canAdd: Boolean(fullDoc.can_add_renditions) && cfg.authScope === "owner" && missingRenditions.length > 0,
+        addUrl: addUrl,
+        hasAddHandler: true,
+        syncUrlQuery: false,
+        onSelectLocal: (entry, ctx) => {
+          if (!entry || !ctx || !ctx.bodyEl) return;
+          state.activeRenditionByDoc[doc.id] = entry.template;
+          const isPrimary = Boolean(entry.is_primary || entry.primary);
+          const nextHtml = (entry.detail_html != null && entry.detail_html !== "") ? entry.detail_html : (entry.detail ? `<p>${esc(entry.detail)}</p>` : (isPrimary ? (doc.detail_html || "") : ""));
+          const nextDoc = Object.assign({}, fullDoc, { detail_html: nextHtml, detail: entry.detail != null ? entry.detail : fullDoc.detail });
+          ctx.bodyEl.innerHTML = docView.renderBodyHtml(nextDoc, { t: tr });
+          docView.enhanceDocumentBody(ctx.bodyEl, { t: tr });
+          if (window.ClaireIcons && typeof window.ClaireIcons.hydrate === "function") window.ClaireIcons.hydrate(ctx.bodyEl);
+          if (syndRailCtrl) syndRailCtrl.update();
+          if (syndMarksCtrl) syndMarksCtrl.apply(articleCard, fullDoc.nodes || []);
+        },
+        onAdded: async (template) => {
+          state.activeRenditionByDoc[doc.id] = template;
+          await hydrateLiveDocument(doc, { force: true });
+        }
+      });
+    }
+
+    const railEl = document.getElementById("synd-rail");
+    if (docView && railEl) {
+      syndRailCtrl = docView.attachHeadingRail({
+        scrollMode: "container",
+        contentRoot: readerPane,
+        scrollEl: readerPane,
+        railEl: railEl,
+        isActive: () => Boolean(document.body.getAttribute("data-stage") !== "collect" && !state.publishView && state.selectedDocId)
+      });
+    }
+
+    if (syndMarksCtrl && articleCard) {
+      syndMarksCtrl.apply(articleCard, fullDoc.nodes || []);
+      readerPane.querySelectorAll(".doc-ent-chip[data-ent-id]").forEach((chip) => {
+        const entId = chip.getAttribute("data-ent-id");
+        chip.addEventListener("mouseenter", () => {
+          syndMarksCtrl.setHover(entId);
+          chip.classList.add("is-hover");
+        });
+        chip.addEventListener("mouseleave", () => {
+          syndMarksCtrl.clearHover();
+          chip.classList.remove("is-hover");
+        });
+        chip.addEventListener("focus", () => {
+          syndMarksCtrl.setHover(entId);
+          chip.classList.add("is-hover");
+        });
+        chip.addEventListener("blur", () => {
+          syndMarksCtrl.clearHover();
+          chip.classList.remove("is-hover");
+        });
+      });
+    }
+
+    readerPane.querySelectorAll("[data-doc-open-stt]").forEach((link) => {
+      link.addEventListener("click", (e) => {
+        e.preventDefault();
+        if (sttModalCtrl) sttModalCtrl.open(buildFullDocPayload(doc));
+      });
+    });
+  }
+
   function renderDispatchesStream(container, readerPane, theme) {
+    clearUnifiedReaderDecorations();
     const dispatches = theme.dispatches || [];
     if (!dispatches.length) {
       container.innerHTML = `<div style="padding:42px 20px;text-align:center;color:var(--muted);font-size:13px">${esc(tr("synd.kb.dispatch.history_empty"))}</div>`;
@@ -571,6 +816,7 @@
         bindPublishViewEvents(theme, pvDoc);
         readerPane.innerHTML = buildReaderHtml(pvDoc);
         bindStreamAndReaderEvents();
+        mountUnifiedReader(readerPane, pvDoc);
       }
       return;
     }
@@ -663,6 +909,8 @@
       footer.textContent = tr("synd.kb.footer.summary", { id: theme.id, label: theme.label, documents: theme.documents.length, entities: theme.entities.length, dispatches: theme.dispatches.length });
     }
     bindStreamAndReaderEvents();
+    if (selDoc) mountUnifiedReader(readerPane, selDoc);
+    else clearUnifiedReaderDecorations();
     openPendingPublishView();
   }
 
@@ -1184,23 +1432,6 @@
       });
     });
 
-    document.querySelectorAll("[data-font-delta]").forEach((btn) => {
-      btn.addEventListener("click", () => {
-        const delta = Number(btn.getAttribute("data-font-delta")) || 0;
-        prefs.readerFontSize = Math.min(22, Math.max(13, (prefs.readerFontSize || 15) + delta));
-        savePrefs();
-        renderStreamAndReader();
-      });
-    });
-
-    document.querySelectorAll("[data-toggle-serif]").forEach((btn) => {
-      btn.addEventListener("click", () => {
-        prefs.readerFont = prefs.readerFont === "serif" ? "sans" : "serif";
-        savePrefs();
-        renderStreamAndReader();
-      });
-    });
-
     document.querySelectorAll("[data-filter-entity]").forEach((btn) => {
       btn.addEventListener("click", () => {
         const entName = btn.getAttribute("data-filter-entity");
@@ -1216,25 +1447,76 @@
     });
   }
 
-  async function hydrateLiveDocument(doc) {
-    if (!doc || doc.hydrated) return;
+  async function hydrateLiveDocument(doc, opts) {
+    const force = Boolean(opts && opts.force);
+    if (!doc || (doc.hydrated && !force)) return;
     try {
       const resp = await fetch(apiUrlFor("kb.document", null, { id: doc.id }, state.themeId), { headers: { Accept: "application/json" } });
       if (!resp.ok) return;
       const d = await resp.json();
       doc.hydrated = true;
-      if (d.detail_html) doc.detailHtml = d.detail_html;
-      else if (d.detail || d.summary) doc.detailHtml = `<p>${esc(d.detail || d.summary)}</p>`;
+      doc.rawDoc = d;
+      if (typeof d.title === "string" && d.title) doc.title = d.title;
+      if (typeof d.url === "string" && d.url) doc.url = d.url;
+      if (typeof d.source_type === "string" && d.source_type) doc.sourceType = d.source_type;
+      if (typeof d.author === "string" && d.author) doc.author = d.author;
+      doc.summary = typeof d.summary === "string" ? d.summary : "";
+      if (d.detail_html) doc.detail_html = d.detail_html;
+      else if (d.detail) doc.detail_html = `<p>${esc(d.detail)}</p>`;
+      else doc.detail_html = "";
+      doc.detailHtml = doc.detail_html;
+      doc.nodes = Array.isArray(d.nodes) ? d.nodes : [];
+      doc.renditions = Array.isArray(d.renditions) ? d.renditions : [];
+      doc.missing_renditions = Array.isArray(d.missing_renditions) ? d.missing_renditions : [];
+      doc.can_add_renditions = Boolean(d.can_add_renditions);
+      doc.extraction_model = d.extraction_model || null;
+      doc.extraction_provider = d.extraction_provider || null;
+      doc.raw_chars = d.raw_chars;
+      doc.orig_chars = d.orig_chars;
+      doc.raw_truncated = Boolean(d.raw_truncated);
+      doc.appendix_truncated = Boolean(d.appendix_truncated);
+      doc.references_truncated = Boolean(d.references_truncated);
+      doc.pdf_parser_requested = d.pdf_parser_requested;
+      doc.pdf_parser_used = d.pdf_parser_used;
+      doc.pdf_parser_fallback = Boolean(d.pdf_parser_fallback);
+      doc.pdf_parser_fallback_reason = d.pdf_parser_fallback_reason;
+      doc.pdf_encoding_flaw_detected = Boolean(d.pdf_encoding_flaw_detected);
+      doc.pdf_encoding_flaws = Array.isArray(d.pdf_encoding_flaws) ? d.pdf_encoding_flaws : [];
+      doc.pdf_is_scanned = Boolean(d.pdf_is_scanned);
+      doc.is_stt = Boolean(d.is_stt);
+      doc.stt_truncated = Boolean(d.stt_truncated);
+      doc.stt_transcript = d.stt_transcript || "";
+      doc.transcript_segments = Array.isArray(d.transcript_segments) ? d.transcript_segments : [];
+      doc.stt_orig_chars = d.stt_orig_chars;
+      doc.stt_raw_chars = d.stt_raw_chars;
+      doc.stt_language = d.stt_language;
+      doc.has_transcript = Boolean(d.has_transcript);
+      doc.transcript_source = d.transcript_source;
+      doc.caption_status = d.caption_status;
+      doc.caption_language = d.caption_language;
+      doc.vlm_transcribed = Boolean(d.vlm_transcribed);
+      doc.vlm_images_count = d.vlm_images_count;
+      doc.vlm_model = d.vlm_model;
+      doc.vlm_language = d.vlm_language;
+      doc.extra_sources = Array.isArray(d.extra_sources) ? d.extra_sources : [];
+      doc.presentation_pdf = d.presentation_pdf || {};
+      doc.has_raw_file = Boolean(d.has_raw_file);
+      doc.can_access_raw = Boolean(d.can_access_raw) || cfg.authScope === "owner" || cfg.authScope === "write";
+      doc.meta = d.meta && typeof d.meta === "object" ? d.meta : {};
+
       if (Array.isArray(d.nodes) && d.nodes.length) {
         doc.entities = d.nodes.map((n) => ({
+          id: n.id,
+          label: String(n.label || n.name || n.id || "").trim(),
           name: String(n.label || n.name || n.id || "").trim(),
-          type: n.group || n.type || "Concept"
+          type: n.group || n.type || "Concept",
+          aliases: Array.isArray(n.aliases) ? n.aliases : []
         })).filter((e) => e.name);
         doc.entityCount = doc.entities.length;
       }
-      if (d.meta && typeof d.meta === "object") {
-        if (Array.isArray(d.meta.tags)) doc.sourceTags = d.meta.tags.map(String);
-        if (d.meta.syndication) doc.syndicationMeta = d.meta.syndication;
+      if (doc.meta) {
+        if (Array.isArray(doc.meta.tags)) doc.sourceTags = doc.meta.tags.map(String);
+        if (doc.meta.syndication) doc.syndicationMeta = doc.meta.syndication;
       }
       renderStreamAndReader();
     } catch (_) {}
@@ -1274,8 +1556,9 @@
           timeAgo: formatTimestamp(doc.fetched_at),
           unread: !doc.seen,
           starred: !!doc.pinned,
-          summary: doc.summary || doc.title || "",
-          detailHtml: doc.detail_html || `<p>${esc(doc.summary || doc.title || "")}</p>`,
+          summary: doc.summary || "",
+          detail_html: doc.detail_html || "",
+          detailHtml: doc.detail_html || "",
           entityCount: Number(doc.entity_count || 0),
           relationCount: Number(doc.relation_count || 0),
           entities: [],
@@ -1709,6 +1992,7 @@
     state.treeSel = { kind: "virtual", value: "all", label: tr("synd.kb.stream.all") };
     state.checkedIds.clear();
     state.selectedDocId = null;
+    syncReadingPrefsOnLoad();
   }
 
   // The interface for the federation client view (syndication_client.js, FP4-5). The client and the knowledge base are two views of this page (design Section 1.3 rule 3).

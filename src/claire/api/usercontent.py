@@ -621,9 +621,10 @@ def create_usercontent_app(
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{title_str}</title>
 <link rel="stylesheet" href="/static/css/reader.css">
+<link rel="stylesheet" href="/static/css/doc_view.css">
 </head>
 <body class="cb-static-render">
-<article class="cb-document-content">
+<article class="cb-document-content doc-content">
 {cleaned_body}
 </article>
 </body>
