@@ -169,6 +169,6 @@ def test_e2e_recompile_html_multi_theme_and_target_resolution(tmp_path, monkeypa
     rc_all = cli.cmd_recompile_html(args_all)
     assert rc_all == 0
     captured_all = capsys.readouterr()
-    assert "General" in captured_all.out
+    assert "Default knowledge base" in captured_all.out
     assert "R1999" in captured_all.out
     assert "AOT HTML compile of all themes done" in captured_all.out

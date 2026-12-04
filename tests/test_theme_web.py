@@ -77,7 +77,7 @@ def test_theme_web_single_kb_inlining_and_cls_prevention(tmp_path: Path):
     html = render_graph_html(s)
     assert "themeMode: 'multi'" in html
     assert 'id="theme-picker-wrap" title="Select the knowledge theme (change the database)" style="display:none"' in html
-    assert '기본 지식베이스' in html
+    assert 'Default knowledge base' in html
 
 
 def test_theme_web_multi_mode_inlining(tmp_path: Path):

@@ -40,6 +40,7 @@ from ..core.timefmt import utc_text
 from ..core import ids
 from ..core.config import Settings, get_settings
 from ..store import db as dbm
+from ..store.knowledge_base import kb_label
 
 logger = logging.getLogger(__name__)
 
@@ -395,7 +396,7 @@ def create_account_backup(
                     schema_version = dbm.stored_schema_version(src)
                     lineage_row = src.execute("SELECT value FROM meta WHERE key='schema_lineage'").fetchone()
                     theme_rows = src.execute(
-                        "SELECT id, number, label FROM knowledge_bases WHERE account_id=? ORDER BY id", (account_id,)
+                        "SELECT id, number, label, is_personal FROM knowledge_bases WHERE account_id=? ORDER BY id", (account_id,)
                     ).fetchall()
                     if not theme_rows:
                         raise AccountBackupError("this account owns no theme to back up")
@@ -410,7 +411,7 @@ def create_account_backup(
                             {
                                 "kb_id": kb_id,
                                 "theme": ids.format_public_id(number) if number is not None else str(kb_id),
-                                "label": str(row["label"]),
+                                "label": kb_label(str(row["label"] or ""), is_personal=bool(row["is_personal"])),
                                 "counts": counts,
                             }
                         )
@@ -680,8 +681,8 @@ def restore_account_backup(
                         if _is_personal_target(conn, alias, kb_id=kb_id, account_id=account_id):
                             restored.append(_restore_theme(conn, alias, kb_id=kb_id, account_id=account_id))
                         else:
-                            row = conn.execute(f"SELECT label FROM {alias}.knowledge_bases WHERE id=?", (kb_id,)).fetchone()
-                            skipped.append({"kb_id": kb_id, "label": None if row is None else str(row[0])})
+                            row = conn.execute(f"SELECT label, is_personal FROM {alias}.knowledge_bases WHERE id=?", (kb_id,)).fetchone()
+                            skipped.append({"kb_id": kb_id, "label": None if row is None else kb_label(str(row[0] or ""), is_personal=bool(row[1]))})
                     violations = conn.execute("PRAGMA foreign_key_check").fetchall()
                     if violations:
                         raise AccountBackupConflict(f"restore would break {len(violations)} foreign key references")
@@ -773,7 +774,8 @@ def _restore_theme(conn: sqlite3.Connection, bk: str, *, kb_id: int, account_id:
     except sqlite3.IntegrityError as exc:
         raise AccountBackupConflict(f"theme {kb_id} conflicts with an existing theme ({exc})") from None
     # The restored row is the personal knowledge base of the account (``_is_personal_target``).
-    conn.execute("UPDATE main.knowledge_bases SET account_id=?, is_personal=1 WHERE id=?", (account_id, kb_id))
+    # A personal knowledge base has no stored name (claire.db v69): a backup from before that version can have one.
+    conn.execute("UPDATE main.knowledge_bases SET account_id=?, is_personal=1, label='' WHERE id=?", (account_id, kb_id))
 
     counts: dict[str, int] = {}
     for table in backup_tables:
@@ -786,11 +788,11 @@ def _restore_theme(conn: sqlite3.Connection, bk: str, *, kb_id: int, account_id:
         counts[table] = int(cur.rowcount or 0)
     if has_fts and backup_has_fts:
         conn.execute(f"INSERT INTO main.entities_fts (entity_id, name, body) SELECT entity_id, name, body FROM {bk}.entities_fts")
-    label = conn.execute("SELECT label, number FROM main.knowledge_bases WHERE id=?", (kb_id,)).fetchone()
+    label = conn.execute("SELECT label, number, is_personal FROM main.knowledge_bases WHERE id=?", (kb_id,)).fetchone()
     return {
         "kb_id": kb_id,
         "theme": ids.format_public_id(label[1]) if label[1] is not None else str(kb_id),
-        "label": str(label[0]),
+        "label": kb_label(str(label[0] or ""), is_personal=bool(label[2])),
         "counts": counts,
     }
 

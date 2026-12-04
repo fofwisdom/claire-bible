@@ -158,8 +158,15 @@ def _setup_multi_account_network_env(tmp_path: Path):
         CLAIRE_ENVIRONMENT="development",
         CLAIRE_FQDN="127.0.0.1:8765",
     )
+    # The personal knowledge bases have one name, the interface text (2026-12-04): the tests find each of them by its number.
+    conn = dbm.connect_existing(db_file, readonly=True)
+    try:
+        admin_personal_number = int(conn.execute("SELECT number FROM knowledge_bases WHERE id=0").fetchone()[0])
+    finally:
+        conn.close()
     return s, {
         "db_file": db_file,
+        "personal_numbers": {"admin": ids.format_public_id(admin_personal_number), "alice": ids.format_public_id(num_alice_pub), "bob": ids.format_public_id(num_bob_pub)},
         "alice_id": alice_id,
         "bob_id": bob_id,
         "admin_session": admin_session,
@@ -231,26 +238,26 @@ def test_render_graph_html_account_isolation_owner(tmp_path: Path):
 
     # 1. Admin (account_id=1) view
     admin_html = render_graph_html(s, account_id=1, include_private=True)
-    assert "Admin Public Base" in admin_html
+    assert env["personal_numbers"]["admin"] in admin_html
     assert "Admin Secret Theme" in admin_html
-    assert "Alice Public Work" not in admin_html
+    assert env["personal_numbers"]["alice"] not in admin_html
     assert "Alice Secret Work" in admin_html  # a shared knowledge base after version 28: public, in each selector (CT5, CT6)
-    assert "Bob Public Work" not in admin_html
+    assert env["personal_numbers"]["bob"] not in admin_html
 
     # 2. Alice (account_id=2) view
     alice_html = render_graph_html(s, account_id=env["alice_id"], include_private=True)
-    assert "Alice Public Work" in alice_html
+    assert env["personal_numbers"]["alice"] in alice_html
     assert "Alice Collab Work" in alice_html
     assert "Alice Secret Work" in alice_html
-    assert "Admin Public Base" not in alice_html
+    assert env["personal_numbers"]["admin"] not in alice_html
     assert "Admin Secret Theme" in alice_html  # a shared knowledge base after version 28: public, in each selector (CT5, CT6)
-    assert "Bob Public Work" not in alice_html
+    assert env["personal_numbers"]["bob"] not in alice_html
 
     # 3. Bob (account_id=3) view
     bob_html = render_graph_html(s, account_id=env["bob_id"], include_private=True)
-    assert "Bob Public Work" in bob_html
+    assert env["personal_numbers"]["bob"] in bob_html
     assert "Bob Secret Work" in bob_html
-    assert "Alice Public Work" not in bob_html
+    assert env["personal_numbers"]["alice"] not in bob_html
     assert "Admin Secret Theme" in bob_html  # a shared knowledge base after version 28: public, in each selector (CT5, CT6)
 
 
@@ -263,10 +270,10 @@ def test_render_graph_html_account_isolation_collaborator(tmp_path: Path):
         account_id=env["alice_id"],
         include_private=False,
     )
-    assert "Alice Public Work" in alice_collab_html
+    assert env["personal_numbers"]["alice"] in alice_collab_html
     assert "Alice Collab Work" in alice_collab_html
     assert "Alice Secret Work" in alice_collab_html  # a shared knowledge base after version 28: public, in each selector (CT5, CT6)
-    assert "Admin Public Base" not in alice_collab_html
+    assert env["personal_numbers"]["admin"] not in alice_collab_html
 
 
 def test_render_graph_html_account_isolation_anonymous(tmp_path: Path):
@@ -278,11 +285,11 @@ def test_render_graph_html_account_isolation_anonymous(tmp_path: Path):
         account_id=env["alice_id"],
         include_private=False,
     )
-    assert "Alice Public Work" in alice_anon_html
+    assert env["personal_numbers"]["alice"] in alice_anon_html
     assert "Alice Collab Work" in alice_anon_html  # a shared knowledge base after version 28: public, in each selector (CT5, CT6)
     assert "Alice Secret Work" in alice_anon_html  # a shared knowledge base after version 28: public, in each selector (CT5, CT6)
-    assert "Admin Public Base" not in alice_anon_html
-    assert "Bob Public Work" not in alice_anon_html
+    assert env["personal_numbers"]["admin"] not in alice_anon_html
+    assert env["personal_numbers"]["bob"] not in alice_anon_html
 
 
 def test_render_graph_html_default_kb_when_only_kb0_exists(tmp_path: Path):
@@ -296,7 +303,7 @@ def test_render_graph_html_default_kb_when_only_kb0_exists(tmp_path: Path):
         CLAIRE_DB_PATH=str(db_file),
     )
     html = render_graph_html(s)
-    assert "기본 지식베이스" in html
+    assert "Default knowledge base" in html
 
 
 def test_render_graph_html_theme_param_account_fallback(tmp_path: Path):
@@ -306,7 +313,7 @@ def test_render_graph_html_theme_param_account_fallback(tmp_path: Path):
     alice_theme = tm.get_kb(10, include_private=True)
 
     html = render_graph_html(s, theme=alice_theme, account_id=None, include_private=True)
-    assert "Alice Public Work" in html
+    assert env["personal_numbers"]["alice"] in html
     assert "Admin Secret Theme" in html  # a shared knowledge base after version 28: public, in each selector (CT5, CT6)
 
 
@@ -411,9 +418,9 @@ def test_workspace_html_themes_bootstrap_owner(tmp_path: Path):
         res = client.get("/@alice/")
         assert res.status_code == 200
         html = res.text
-        assert "Alice Public Work" in html
+        assert env["personal_numbers"]["alice"] in html
         assert "Alice Secret Work" in html
-        assert "Bob Public Work" not in html
+        assert env["personal_numbers"]["bob"] not in html
         assert "Admin Secret Theme" in html  # a shared knowledge base after version 28: public, in each selector (CT5, CT6)
 
 
@@ -427,7 +434,7 @@ def test_workspace_html_themes_bootstrap_visitor(tmp_path: Path):
         res = client.get("/@alice/")
         assert res.status_code == 200
         html = res.text
-        assert "Alice Public Work" in html
+        assert env["personal_numbers"]["alice"] in html
         assert "Alice Secret Work" in html  # a shared knowledge base after version 28: public, in each selector (CT5, CT6)
         assert "Bob Secret Work" in html  # a shared knowledge base after version 28: public, in each selector (CT5, CT6)
         assert "Admin Secret Theme" in html  # a shared knowledge base after version 28: public, in each selector (CT5, CT6)
@@ -442,9 +449,9 @@ def test_workspace_html_themes_bootstrap_anonymous(tmp_path: Path):
         res = client.get("/@alice/")
         assert res.status_code == 200
         html = res.text
-        assert "Alice Public Work" in html
+        assert env["personal_numbers"]["alice"] in html
         assert "Alice Secret Work" in html  # a shared knowledge base after version 28: public, in each selector (CT5, CT6)
-        assert "Bob Public Work" not in html
+        assert env["personal_numbers"]["bob"] not in html
 
 
 # =========================================================================

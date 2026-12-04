@@ -995,15 +995,17 @@
     const gaEl = document.getElementById('editthemep-ga-' + themeId);
     const sorcererEl = document.getElementById('editthemep-sorcerer-' + themeId);
 
-    const label = ((labelEl || {}).value || '').trim();
-    if (!label) { alert(trKey("console.js.panels.themes.name_needed")); return; }
+    // A personal knowledge base has no name field (its name is interface text); only a shared one sends a label.
+    const label = labelEl ? labelEl.value.trim() : null;
+    if (labelEl && !label) { alert(trKey("console.js.panels.themes.name_needed")); return; }
     const description = ((descEl || {}).value || '').trim();
     const icon = ((iconEl || {}).value || '📁').trim() || '📁';
 
     const tObj = findTheme(themeId);
     const sendId = (tObj && tObj.number != null && String(tObj.number) !== '0') ? String(tObj.number) : String(themeId);  // the server takes only the number (CT23)
     const is_public = pubEl ? pubEl.checked : true;
-    const payload = { label, description, icon, is_public };
+    const payload = { description, icon, is_public };
+    if (label !== null) payload.label = label;
     if (sorcererEl !== null && sorcererEl !== undefined) {
       payload.sorcerer = sorcererEl.value.trim();
     }
@@ -1225,7 +1227,8 @@
       if (isOwner) {
         listHtml += `<div id="theme-edit-form-${themeKey}" style="display:none;margin-top:0.25rem;padding-top:0.625rem;border-top:1px dashed var(--border);flex-direction:column;gap:0.625rem;">`;
         listHtml += '<div class="console-form-grid">';
-        listHtml += uiField({ id: `editthemep-label-${themeKey}`, label: trKey("console.js.panels.themes.opt_label"), controlHtml: `<input id="editthemep-label-${themeKey}" class="pref-input" value="${esc(t.label)}"/>` });
+        // The name of a personal knowledge base is interface text and does not change: the form has no name field for it.
+        if (!t.is_personal) listHtml += uiField({ id: `editthemep-label-${themeKey}`, label: trKey("console.js.panels.themes.opt_label"), controlHtml: `<input id="editthemep-label-${themeKey}" class="pref-input" value="${esc(t.label)}"/>` });
         listHtml += uiField({ id: `editthemep-sorcerer-${themeKey}`, label: trKey("console.js.panels.themes.opt_manager"), controlHtml: `<input id="editthemep-sorcerer-${themeKey}" class="pref-input" placeholder="${esc(trKey("console.js.panels.themes.opt_manager"))}" value="${esc(rawMgr)}"/>` });
         listHtml += '</div>';
         listHtml += uiField({ id: `editthemep-desc-${themeKey}`, label: trKey("console.js.panels.col_description"), controlHtml: `<input id="editthemep-desc-${themeKey}" class="pref-input" value="${esc(t.description || '')}"/>` });

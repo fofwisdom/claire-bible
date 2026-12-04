@@ -849,7 +849,7 @@ def test_e2e_invitation_signup_and_login_flow(settings: _Settings):
         theme = conn.execute("SELECT id, number, label, is_personal FROM knowledge_bases WHERE account_id=?", (acc.id,)).fetchone()
         assert theme is not None
         assert theme["is_personal"] == 1
-        assert theme["label"] == "General"
+        assert theme["label"] == ""  # the name of a personal knowledge base is interface text (claire.db v69)
     finally:
         conn.close()
 
@@ -917,7 +917,7 @@ def test_concurrent_multi_use_invite_signup_no_500(settings: _Settings):
         assert len({int(r["id"]) for r in kb_rows}) == rounds * workers
         assert len({int(r["seq"]) for r in kb_rows}) == rounds * workers
         assert len({int(r["number"]) for r in kb_rows}) == rounds * workers
-        assert all(r["label"] == "General" and int(r["is_personal"]) == 1 for r in kb_rows)
+        assert all(r["label"] == "" and int(r["is_personal"]) == 1 for r in kb_rows)
     finally:
         conn.close()
 

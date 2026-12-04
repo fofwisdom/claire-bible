@@ -36,6 +36,7 @@ from ..store import db as dbm
 from ..store import document_renditions as renditions_store
 from ..store import inference as tbox_inference
 from ..store.graph import GraphStore
+from ..store.knowledge_base import personal_kb_label
 from ..store.temporal import TemporalValidationError
 from ..core.secret_scrub import scrub_exception, scrub_text
 from ..store.vectors import VectorStore, is_kb_active_space_eos, read_embed_pin, read_kb_embedding_spaces, resolve_embed_identity
@@ -735,7 +736,7 @@ def _ingest_core(
         fetch_fn = default_fetch
 
     tid = kb_id if kb_id is not None else getattr(conn, "kb_id", 0)
-    tlabel = theme_label or ("기본 지식베이스" if tid == 0 else "")
+    tlabel = theme_label or (personal_kb_label() if tid == 0 else "")
     job_settings = resolve_job_settings(settings, provider)
     ctx = provider_context if provider_context is not None else context_of(job_settings)
     del account_id

@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from typing import Protocol
 
 from ..core import ids
+from .knowledge_base import kb_label
 
 
 @dataclass(frozen=True, slots=True)
@@ -126,7 +127,7 @@ class SqlitePublicIndexStore:
                     PublicThemeSummary(
                         id=tr[0],
                         number=tr[1],
-                        label=tr[2],
+                        label=kb_label(str(tr[2] or ""), is_personal=bool(tr[3])),
                         is_personal=bool(tr[3]),
                         documents=int(tr[5]),
                     )

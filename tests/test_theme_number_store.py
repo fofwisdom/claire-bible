@@ -230,7 +230,8 @@ def test_theme_zero_is_read_from_db(tmp_path: Path) -> None:
 
     manager = KnowledgeBaseManager(base_settings=settings)
     t0 = manager.get_kb(0)
-    assert t0.label == "DB 레이블"
+    # A personal knowledge base shows the interface text, not the stored column (2026-12-04).
+    assert t0.label == "Default knowledge base"
     assert t0.number == row["number"] >= ids.MIN_CURRENT_NUMBER
     assert t0.visibility_epoch == 3
     assert t0.account_id == 1

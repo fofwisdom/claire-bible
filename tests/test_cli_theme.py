@@ -36,7 +36,7 @@ def test_cli_theme_list(cli_theme_env, capsys):
     assert ret == 0
     captured = capsys.readouterr().out
     assert "Claire Bible themes" in captured
-    assert "기본 지식베이스" in captured  # the label of the default theme is stored data
+    assert "Default knowledge base" in captured  # the name of a personal knowledge base is interface text
 
 
 def test_cli_theme_define_update_delete(cli_theme_env, capsys):

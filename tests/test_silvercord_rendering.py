@@ -117,7 +117,7 @@ def test_silvercord_html_headers_and_docdata_across_callers(tmp_path: Path) -> N
     docdata_anon = _extract_docdata(r_anon.text)
     assert docdata_anon["silvercord"] == {
         "token": tok_doc1,
-        "kb_label": "Alice Public Theme",
+        "kb_label": "Default knowledge base",  # a personal knowledge base: interface text (2026-12-04)
         "kb_public": True,
         "can_open_workspace": True,
         "workspace_url": f"/silvercord/{tok_doc1}/workspace",

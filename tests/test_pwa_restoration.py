@@ -124,6 +124,8 @@ def _setup_pwa_network_env(tmp_path: Path, *, anonymous_readonly: bool = True):
     )
     return s, {
         "db_file": db_file,
+        # The personal knowledge bases have one name, the interface text (2026-12-04): the tests find each of them by its number.
+        "personal_numbers": {"alice": ids.format_public_id(alice_theme_pub), "bob": ids.format_public_id(bob_theme_pub)},
         "alice_id": alice_id,
         "bob_id": bob_id,
         "admin_session": admin_session,
@@ -375,9 +377,9 @@ def test_m3_render_graph_html_theme_isolation(tmp_path: Path):
     assert res.status_code == 200
     html = res.text
     # Alice's theme should be present
-    assert "Alice Personal Theme" in html
+    assert ids_dict["personal_numbers"]["alice"] in html
     # Bob's private theme must be strictly excluded
-    assert "Bob Secret Theme" not in html
+    assert ids_dict["personal_numbers"]["bob"] not in html
 
 
 def test_m3_cross_account_document_fallback_isolation(tmp_path: Path):

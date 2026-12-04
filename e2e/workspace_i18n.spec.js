@@ -29,7 +29,7 @@ test('the workspace shows English text for an English browser', async ({ page })
   await expect(page.locator('#authstate')).toHaveCount(0);
   await expect(page.locator('#palettetrigger .palette-trigger-label')).toHaveText('Search · Go · Commands');
 
-  // The application bar, hamburger menu, ingest menu, and view controls: no Korean text (the theme name is account data and is not in these parts).
+  // The application bar, hamburger menu, ingest menu, and view controls: no Korean text (the name of the personal knowledge base is interface text, 2026-12-04).
   const texts = await controlTexts(page, '#centerhead, .appbar-end, #pop-hamburger-menu, #pop-ingest-menu, #listswitch');
   expect(texts.length).toBeGreaterThan(20);
   for (const text of texts) {

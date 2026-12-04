@@ -277,9 +277,9 @@ def test_e2e_fictional_shared_kb_and_admin_all_kb_data_bundles(journey, tmp_path
 
     # /support/bundles renders the fictional shared KB for Alice (moderator) and both Arcane Codex + Alice Garden (@alice_e2e) for Admin.
     alice_page = _call(env, "GET", "/support/bundles", alice).text
-    assert "Alice Garden" in alice_page and "Arcane Codex" in alice_page and ("Fiction" in alice_page or "허구" in alice_page)
+    assert "Default knowledge base" in alice_page and "Arcane Codex" in alice_page and ("Fiction" in alice_page or "허구" in alice_page)
     admin_page = _call(env, "GET", "/support/bundles", admin).text
-    assert "Arcane Codex" in admin_page and "Alice Garden (@alice_e2e)" in admin_page and "console_admin.js" not in admin_page
+    assert "Arcane Codex" in admin_page and "Default knowledge base (@alice_e2e)" in admin_page and "console_admin.js" not in admin_page
 
     # Alice creates a bundle for Arcane Codex.
     alice_res = _call(env, "POST", "/api/me/data-bundles", alice, json={"kb": fictional_kb["number"]})

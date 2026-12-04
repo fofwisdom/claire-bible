@@ -19,6 +19,7 @@ from ..extract import alias_correction_engine as engine
 from ..extract import alias_correction_sweep as acs
 from ..store import alias_correction as store
 from ..store import db as dbm
+from ..store.knowledge_base import kb_label
 
 # The keys of ``heal_graph`` that count broken references; ``fts_reindexed`` is the search index, not a broken reference.
 BROKEN_REFERENCE_KEYS = ("dangling_relations_removed", "stale_entity_sources_cleaned", "stale_relation_sources_cleaned", "ghost_entities_pruned", "orphan_embeddings_removed")
@@ -59,7 +60,7 @@ def _kb_rows(conn: sqlite3.Connection) -> list[KbRow]:
         number = ids.format_public_id(int(r["number"]))
         personal = bool(r["is_personal"])
         path = (f"/@{r['username']}/" if r["username"] else "/") if personal else f"/kb/{number}/"
-        out.append(KbRow(int(r["id"]), number, str(r["label"] or ""), personal, None if r["account_id"] is None else int(r["account_id"]), str(r["state"]), path))
+        out.append(KbRow(int(r["id"]), number, kb_label(str(r["label"] or ""), is_personal=personal), personal, None if r["account_id"] is None else int(r["account_id"]), str(r["state"]), path))
     return out
 
 

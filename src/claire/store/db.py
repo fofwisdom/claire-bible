@@ -29,7 +29,7 @@ T = TypeVar("T")
 DB_BUSY_TIMEOUT_MS = 30000
 DB_BUSY_TIMEOUT_SEC = 30.0
 
-SCHEMA_VERSION = 68
+SCHEMA_VERSION = 69
 SCHEMA_LINEAGE = "claire-bible/common"
 PAIR_REVIEW_BACKFILL_KEY = "pair_review_backfill_v38"
 RETIRED_SCHEMA_VERSIONS = frozenset({12})
@@ -1140,7 +1140,7 @@ def _migrate(conn: sqlite3.Connection) -> None:
     # v14: Insert default theme #0 into knowledge_bases if empty
     conn.execute(
         "INSERT OR IGNORE INTO knowledge_bases (id, seq, label, description, is_personal, is_public, created_at, updated_at) "
-        "VALUES (0, 0, '기본 지식베이스', '일반 수집 자료 및 기본 지식', 1, 1, unixepoch(), unixepoch())"
+        "VALUES (0, 0, '', '일반 수집 자료 및 기본 지식', 1, 1, unixepoch(), unixepoch())"
     )
 
     # v14: Composite indexes with kb_id
@@ -1267,6 +1267,7 @@ def _migrate(conn: sqlite3.Connection) -> None:
     _migrate_v66_tbox_propositions(conn)
     _migrate_v67_object_withdrawn_at(conn)
     _migrate_v68_relations_unique_index(conn)
+    _migrate_v69_personal_kb_label(conn)
     _migrate_v33_knowledge_federation_limits(conn)
     _migrate_judged_counts(conn)
     _purge_markdown_bodies(conn)
@@ -2685,6 +2686,15 @@ def _migrate_v68_relations_unique_index(conn: sqlite3.Connection) -> None:
         conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_relations_kb_triple ON relations(kb_id, type, source_id, target_id)")
 
 
+def _migrate_v69_personal_kb_label(conn: sqlite3.Connection) -> None:
+    """v69 (SCHEMA_VERSIONING.md "v69"): a personal knowledge base has no name of its own. Its name is interface text in the active locale (``knowledge_base.personal_kb_label``), and it does not change. The step clears ``knowledge_bases.label`` of each personal knowledge base: the Korean name of the first versions, "General" of a new member account, and each name that an owner gave before this version. Idempotent; it runs at each start."""
+    if not _table_exists(conn, "knowledge_bases"):
+        return
+    if not {"label", "is_personal"}.issubset(_column_names(conn, "knowledge_bases")):
+        return
+    conn.execute("UPDATE knowledge_bases SET label='' WHERE is_personal=1 AND label<>''")
+
+
 def _migrate_v61_account_time_zone(conn: sqlite3.Connection) -> None:
     """v61 (SCHEMA_VERSIONING.md "v61", TIME_AND_LOG_UNIFICATION_DESIGN.md Section 3.7): the time zone of an account. ``accounts.time_zone`` is the IANA name that the person selected (NULL: automatic). ``accounts.time_zone_seen`` is the IANA name that a browser of the account reported last (NULL: no report). No row gets a value. Idempotent; it runs at each start."""
     if _table_exists(conn, "accounts"):
@@ -3811,7 +3821,7 @@ def migrate_multi_db_to_single_db(
                 VALUES (?, ?, ?, '', ?, 1, unixepoch(), unixepoch(), ?)
                 """,
                 # v15 이전 물리 테마 DB는 관리자 것이다(§8.4-1).
-                (kb_id, seq, f"Theme {seq}" if seq != 0 else "기본 지식베이스", 1 if seq == 0 else 0,
+                (kb_id, seq, f"Theme {seq}" if seq != 0 else "", 1 if seq == 0 else 0,
                  ADMIN_ACCOUNT_ID),
             )
             conn.commit()

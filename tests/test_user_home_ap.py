@@ -221,7 +221,7 @@ def test_user_home_routes_and_private_kb_always_public_summary(tmp_path: Path) -
         assert prof.headers["cache-control"] == "no-store"
         pdata = prof.json()
         assert pdata["actor"]["handle"] == f"@alice_home@{HANDLE_HOST}"
-        assert pdata["kb_summary"]["label"] == "Alice Knowledge Base"
+        assert pdata["kb_summary"]["label"] == "Default knowledge base"  # interface text (2026-12-04)
         assert pdata["kb_summary"]["is_public"] is False
         assert pdata["kb_summary"]["documents"] == 2
 
@@ -241,7 +241,7 @@ def test_user_home_routes_and_private_kb_always_public_summary(tmp_path: Path) -
         assert 'data-profile-state="private"' in visitor_html.text
         assert "Exploring knowledge graphs." in visitor_html.text
         assert "Hello from ActivityPub Note!" in visitor_html.text
-        assert "Alice Knowledge Base" in visitor_html.text
+        assert "Default knowledge base" in visitor_html.text
         assert "Knowledge graph" not in visitor_html.text
         assert tc.get("/@alice_home/graph").status_code == 404
         assert tc.get("/@alice_home/documents").status_code == 404
@@ -372,7 +372,7 @@ def test_e2e_user_home_proposal_b_mobile_tabs_note_compose_and_private_visitor(t
                 assert anon_page.locator('[data-profile-state="private"]').is_visible()
                 assert "Bio edited in E2E." in anon_page.locator("#home-ap-profile").inner_text()
                 assert anon_page.locator("#uh-private-kb-summary").is_visible()
-                assert "Alice Knowledge Base" in anon_page.locator("#uh-private-kb-summary").inner_text()
+                assert "Default knowledge base" in anon_page.locator("#uh-private-kb-summary").inner_text()
                 assert "Fresh E2E User Home Note!" in anon_page.locator("#home-ap-timeline").inner_text()
                 assert "Alpha Graph Note" not in anon_page.content()
                 anon_ctx.close()

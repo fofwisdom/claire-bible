@@ -510,12 +510,12 @@ def test_account_kb_collection_and_old_account_themes_link_in_network_mode(tmp_p
             assert sorted((kb["label"], kb["role"]) for kb in data["knowledge_bases"]) == [("Cities", "moderator"), ("Rivers", "member")]
             assert data["id"] == f"{PUBLIC_URL}/@alice/kb"
             # The personal knowledge base of alice is public: each reader gets it.
-            assert data["personal_kb"]["label"] == "Alice home"
+            assert data["personal_kb"]["label"] == "Default knowledge base"  # interface text (2026-12-04)
         # A pending membership is not in the collection. The private personal knowledge base of bob only goes to bob.
         visitor = client.get("/@bob/kb", headers={**alice, "Accept": "application/json"}).json()
         assert ([kb["label"] for kb in visitor["knowledge_bases"]], visitor["personal_kb"]) == (["Rivers"], None)
         own = client.get("/@bob/kb", headers={**bob, "Accept": "application/json"}).json()
-        assert own["personal_kb"]["label"] == "Bob home"
+        assert own["personal_kb"]["label"] == "Default knowledge base"
         # /kb?joined=true at the root: the memberships of the requester.
         assert [kb["label"] for kb in client.get("/kb?joined=true", headers=bob).json()["knowledge_bases"]] == ["Rivers"]
         assert len(client.get("/kb", headers=bob).json()["knowledge_bases"]) == 2

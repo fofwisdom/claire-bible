@@ -198,12 +198,12 @@ def create_member_account(conn: sqlite3.Connection, *, username: str, display_na
         def _insert_kb(candidate_number: int) -> None:
             if has_worldview_cols:
                 conn.execute(
-                    "INSERT INTO knowledge_bases (id, seq, number, label, account_id, is_personal, is_public, effective_knowledge_type, worldview_updated_at, created_at, updated_at, db_path) VALUES (?, ?, ?, 'General', ?, 1, 0, 'real', ?, ?, ?, ?)",
+                    "INSERT INTO knowledge_bases (id, seq, number, label, account_id, is_personal, is_public, effective_knowledge_type, worldview_updated_at, created_at, updated_at, db_path) VALUES (?, ?, ?, '', ?, 1, 0, 'real', ?, ?, ?, ?)",
                     (kb_id, kb_id, candidate_number, account_id, now_ts, now_ts, now_ts, str(db_path)),
                 )
             else:
                 conn.execute(
-                    "INSERT INTO knowledge_bases (id, seq, number, label, account_id, is_personal, is_public, created_at, updated_at, db_path) VALUES (?, ?, ?, 'General', ?, 1, 0, ?, ?, ?)",
+                    "INSERT INTO knowledge_bases (id, seq, number, label, account_id, is_personal, is_public, created_at, updated_at, db_path) VALUES (?, ?, ?, '', ?, 1, 0, ?, ?, ?)",
                     (kb_id, kb_id, candidate_number, account_id, now_ts, now_ts, str(db_path)),
                 )
 

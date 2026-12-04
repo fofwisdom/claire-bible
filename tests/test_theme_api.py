@@ -72,7 +72,7 @@ def test_get_themes_anonymous_allowed(theme_app_client):
     themes = kb_list(client, headers=owner_headers)
     assert len(themes) >= 1
     assert themes[0]["id"] == 0
-    assert themes[0]["label"] == "기본 지식베이스"
+    assert themes[0]["label"] == "Default knowledge base"
     assert "stats" in themes[0]
 
 

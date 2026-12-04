@@ -128,7 +128,9 @@ def test_create_and_settings_of_a_shared_knowledge_base(world) -> None:
     manager.define_kb("Ann home", account_id=2, is_personal=True)
     personal = client.patch("/@ann/", json={"join_policy": "open"}, headers=world.bearer["ann"])
     assert (personal.status_code, personal.json()) == (400, {"error": "kb_shared_only"})
-    assert client.patch("/@ann/", json={"label": "Ann notes"}, headers=world.bearer["ann"]).json()["knowledge_base"]["label"] == "Ann notes"
+    # The name of a personal knowledge base is interface text and does not change (2026-12-04).
+    renamed = client.patch("/@ann/", json={"label": "Ann notes"}, headers=world.bearer["ann"])
+    assert (renamed.status_code, renamed.json()) == (400, {"error": "kb_shared_only"})
     assert client.patch("/@ann/", json={"label": "x"}, headers=world.bearer["ben"]).status_code == 404
     assert (2, "settings", "join_policy,knowledge_type,label,seed_entities") in _log(world)
 

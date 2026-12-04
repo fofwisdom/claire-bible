@@ -489,8 +489,9 @@ def test_data_bundles_support_fictional_shared_kb_for_moderator_and_all_kbs_for_
     page_b = c.request("GET", "/support/bundles", session=env.sb)
     assert page_b.status_code == 200
     assert "<optgroup" in page_b.text
-    assert "Bravo notes" in page_b.text and "Real Archive" in page_b.text
-    assert "Reverse: 1999" not in page_b.text and "Alpha notes" not in page_b.text and "/admin/" not in page_b.text
+    # Each personal knowledge base has the name "Default knowledge base" (interface text, 2026-12-04): the page shows which one by its number.
+    assert kb_number(env.settings, env.theme_b) in page_b.text and "Real Archive" in page_b.text
+    assert "Reverse: 1999" not in page_b.text and kb_number(env.settings, env.theme_a) not in page_b.text and "/admin/" not in page_b.text
 
     denied_shared = c.request("POST", "/api/me/data-bundles", session=env.sb, json={"kb": fic_kb["number"]})
     assert denied_shared.status_code == 403 and denied_shared.json()["error"] == "kb_capability_required"
@@ -501,7 +502,7 @@ def test_data_bundles_support_fictional_shared_kb_for_moderator_and_all_kbs_for_
     page_a = c.request("GET", "/support/bundles", session=env.sa)
     assert page_a.status_code == 200
     assert "<optgroup" in page_a.text and "Reverse: 1999" in page_a.text and ("Fiction" in page_a.text or "허구" in page_a.text)
-    assert "Real Archive" not in page_a.text and "Bravo notes" not in page_a.text
+    assert "Real Archive" not in page_a.text and kb_number(env.settings, env.theme_b) not in page_a.text
 
     made_fic = c.request("POST", "/api/me/data-bundles", session=env.sa, json={"kb": fic_kb["number"]})
     assert made_fic.status_code == 200, made_fic.text
@@ -526,7 +527,7 @@ def test_data_bundles_support_fictional_shared_kb_for_moderator_and_all_kbs_for_
 
     admin_page = c.request("GET", "/support/bundles", session=env.admin)
     assert admin_page.status_code == 200 and "console_admin.js" not in admin_page.text
-    for expected_text in ("Reverse: 1999", "Real Archive", "Alpha notes (@member_alpha)", "Bravo notes (@member_bravo)"):
+    for expected_text in ("Reverse: 1999", "Real Archive", "Default knowledge base (@member_alpha)", "Default knowledge base (@member_bravo)"):
         assert expected_text in admin_page.text
 
     admin_fic = c.request("POST", "/api/me/data-bundles", session=env.admin, json={"kb": fic_kb["number"]})

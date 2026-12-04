@@ -38,7 +38,7 @@ def test_theme_manager_always_multi_kb_supports_lifecycle(tmp_path):
     themes = manager.list_kbs()
     assert len(themes) == 1
     assert themes[0].id == 0
-    assert themes[0].label == "기본 지식베이스"
+    assert themes[0].label == "Default knowledge base"
     assert themes[0].sorcerer == ""
     assert themes[0].presentation_enabled is False
 
@@ -101,7 +101,7 @@ def test_default_theme_initialization(temp_theme_env):
     assert t0.id == 0
     assert t0.seq == 0
     assert t0.is_personal is True
-    assert t0.label == "기본 지식베이스"
+    assert t0.label == "Default knowledge base"
     assert "claire.db" in t0.db_path
 
 
@@ -151,9 +151,9 @@ def test_cannot_delete_default_theme(temp_theme_env):
     with pytest.raises(ValueError, match="기본 테마.*삭제할 수 없습니다"):
         manager.delete_kb("0")
 
-    # 3. 레이블 이름("기본 지식베이스")으로 삭제 시도 -> ValueError 차단
+    # 3. 레이블 이름(활성 locale의 UI 텍스트 "Default knowledge base")으로 삭제 시도 -> ValueError 차단
     with pytest.raises(ValueError, match="기본 테마.*삭제할 수 없습니다"):
-        manager.delete_kb("기본 지식베이스")
+        manager.delete_kb("Default knowledge base")
 
 
 def test_delete_and_purge_custom_theme(temp_theme_env):
@@ -201,10 +201,12 @@ def test_theme_update_all_options_and_by_label(temp_theme_env):
     assert by_name.description == "이름으로 찾아서 바꾼 설명"
     assert by_name.icon == "⚡"
 
-    # 3. 기본 테마(0)의 메타데이터 수정 가능 여부 검증
-    t0_updated = manager.update_kb(0, label="마스터 지식베이스", description="수정된 기본 설명", icon="📖")
+    # 3. 기본 테마(0)의 메타데이터 수정 가능 여부 검증. 개인 지식 베이스의 이름은 UI 텍스트이고 바뀌지 않는다(2026-12-04).
+    with pytest.raises(ValueError, match="kb_shared_only"):
+        manager.update_kb(0, label="마스터 지식베이스")
+    t0_updated = manager.update_kb(0, description="수정된 기본 설명", icon="📖")
     assert t0_updated.id == 0
-    assert t0_updated.label == "마스터 지식베이스"
+    assert t0_updated.label == "Default knowledge base"
     assert t0_updated.description == "수정된 기본 설명"
     assert t0_updated.icon == "📖"
 

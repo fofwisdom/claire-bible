@@ -202,6 +202,8 @@ def _setup_adversarial_network_env(tmp_path: Path, *, anonymous_readonly: bool =
     )
     return s, {
         "db_file": db_file,
+        # The personal knowledge bases have one name, the interface text (2026-12-04): the tests find each of them by its number.
+        "personal_numbers": {"alice": ids.format_public_id(num_alice_pub), "bob": ids.format_public_id(num_bob_pub)},
         "alice_id": alice_id,
         "bob_id": bob_id,
         "admin_session": admin_session,
@@ -743,15 +745,15 @@ def test_render_graph_html_adversarial_theme_isolation(tmp_path: Path):
 
     # 2. Alice owner view contains all Alice themes, zero Bob/Admin themes
     alice_owner_html = render_graph_html(s, account_id=env["alice_id"], include_private=True)
-    assert "Alice Public Base" in alice_owner_html
+    assert env["personal_numbers"]["alice"] in alice_owner_html
     assert "Alice Secret Project" in alice_owner_html
-    assert "Bob Public Base" not in alice_owner_html
+    assert env["personal_numbers"]["bob"] not in alice_owner_html
     assert "Bob Secret Project" in alice_owner_html  # a shared knowledge base after version 28
     assert "Admin Secret Theme" in alice_owner_html  # a shared knowledge base after version 28
 
     # 3. Anonymous view on Alice's workspace contains ONLY Alice's public theme
     alice_anon_html = render_graph_html(s, account_id=env["alice_id"], include_private=False)
-    assert "Alice Public Base" in alice_anon_html
+    assert env["personal_numbers"]["alice"] in alice_anon_html
     assert "Alice Secret Project" in alice_anon_html  # a shared knowledge base after version 28: public, in each selector
-    assert "Bob Public Base" not in alice_anon_html
+    assert env["personal_numbers"]["bob"] not in alice_anon_html
     assert "Admin Secret Theme" in alice_anon_html  # a shared knowledge base after version 28

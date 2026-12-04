@@ -94,10 +94,27 @@ class KnowledgeBaseNotFound(KeyError):
         return str(self.args[0])
 
 
+# A personal knowledge base has no name of its own: its name is interface text in the active locale (owner decision 2026-12-04). The stored ``knowledge_bases.label`` of a personal knowledge base is empty.
+PERSONAL_KB_LABEL_KEY = "kb.personal.label"
+
+
+def personal_kb_label() -> str:
+    """The name of each personal knowledge base: the catalog text of ``PERSONAL_KB_LABEL_KEY`` in the active locale."""
+    from ..i18n import t
+
+    return t(PERSONAL_KB_LABEL_KEY)
+
+
+def kb_label(label: str, *, is_personal: bool) -> str:
+    """The name to show for a knowledge base row: the interface text for a personal knowledge base, else the stored label."""
+    return personal_kb_label() if is_personal else label
+
+
 @dataclass
 class KnowledgeBaseInfo:
     id: int
     seq: int
+    # The stored label. For a personal knowledge base, reading ``label`` gives ``personal_kb_label()`` (see ``__getattribute__``).
     label: str
     description: str = ""
     icon: str = "📚"
@@ -133,6 +150,16 @@ class KnowledgeBaseInfo:
     target_space_id: str | None = None
     effective_knowledge_type: str | None = None
     worldview_updated_at: float | None = None
+
+    def __getattribute__(self, name: str) -> Any:
+        if name == "label" and object.__getattribute__(self, "is_personal"):
+            return personal_kb_label()
+        return object.__getattribute__(self, name)
+
+    @property
+    def stored_label(self) -> str:
+        """The value of the column ``knowledge_bases.label``: empty for a personal knowledge base."""
+        return "" if self.is_personal else object.__getattribute__(self, "label")
 
     @property
     def knowledge_manager(self) -> str:
@@ -572,7 +599,7 @@ class KnowledgeBaseManager:
             (
                 theme.id,
                 theme.seq,
-                theme.label,
+                theme.stored_label,
                 theme.description,
                 theme.icon,
                 db_path,
@@ -604,7 +631,7 @@ class KnowledgeBaseManager:
         return KnowledgeBaseInfo(
             id=0,
             seq=0,
-            label="기본 지식베이스",
+            label="",
             description="일반 수집 자료 및 기본 지식",
             icon="📚",
             db_path=str(db_path),
@@ -802,8 +829,9 @@ class KnowledgeBaseManager:
             if seed_entities is not None:
                 seeds = validate_seed_entities(seed_entities)
 
-        cleaned_label = str(label or "").strip()
-        if not cleaned_label:
+        # A personal knowledge base has no stored name (see ``personal_kb_label``).
+        cleaned_label = "" if is_personal else str(label or "").strip()
+        if not is_personal and not cleaned_label:
             raise ValueError("테마 레이블(이름)을 입력해야 합니다.")
 
         # O5: 테마 FQDN 입력은 폐지됐다. 매개변수는 호출부 정리 뒤 지운다.
@@ -866,7 +894,7 @@ class KnowledgeBaseManager:
                     (
                         theme.id,
                         theme.seq,
-                        theme.label,
+                        theme.stored_label,
                         theme.description,
                         theme.icon,
                         theme.db_path,
@@ -969,6 +997,9 @@ class KnowledgeBaseManager:
         updated = replace(theme)
 
         if label is not None:
+            # The name of a personal knowledge base is interface text and does not change (owner decision 2026-12-04).
+            if updated.is_personal:
+                raise ValueError("kb_shared_only")
             cleaned_label = str(label).strip()
             if not cleaned_label:
                 raise ValueError("테마 레이블은 비어 있을 수 없습니다.")
@@ -1085,7 +1116,7 @@ class KnowledgeBaseManager:
                 WHERE id = ?
                 """,
                 (
-                    updated.label,
+                    updated.stored_label,
                     updated.description,
                     updated.icon,
                     int(updated.is_public),
@@ -1441,7 +1472,7 @@ class KnowledgeBaseManager:
                     tid = m.get("kb_id", 0)
                     t_info = self._themes.get(tid)
                     m["kb_id"] = tid
-                    m["theme_label"] = t_info.label if t_info else ("기본 지식베이스" if (t_info and t_info.is_personal) or tid == 0 else f"테마 #{tid}")
+                    m["theme_label"] = t_info.label if t_info else (personal_kb_label() if tid == 0 else f"테마 #{tid}")
                     m["db_file"] = str(db_file)
 
                     mb = m.get("matched_by", "")

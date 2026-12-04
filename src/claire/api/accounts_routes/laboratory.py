@@ -21,6 +21,7 @@ from ...accounts import languages as languages_mod
 from ...i18n import interpolate, t
 from ...laboratory import runs as lab_runs
 from ...laboratory import stt_hints
+from ...store.knowledge_base import kb_label
 from ..principal import request_principal
 from ..security import read_json_body
 from .admin import is_admin
@@ -178,7 +179,7 @@ def _embedding_card(ctx: AccountsContext) -> str:
     conn = open_db(ctx)
     try:
         rows = conn.execute(
-            "SELECT number, label, active_space_id, target_space_id FROM knowledge_bases ORDER BY seq"
+            "SELECT number, label, active_space_id, target_space_id, is_personal FROM knowledge_bases ORDER BY seq"
         ).fetchall()
         spaces = {str(r[0]): (str(r[1]), str(r[2] or "")) for r in conn.execute("SELECT space_id, status, eos_date FROM embedding_spaces").fetchall()}
     finally:
@@ -186,7 +187,8 @@ def _embedding_card(ctx: AccountsContext) -> str:
     from ...core import ids
 
     trs: list[str] = []
-    for number, label, active, target in rows:
+    for number, stored_label, active, target, is_personal in rows:
+        label = kb_label(str(stored_label or ""), is_personal=bool(is_personal))
         status, eos = spaces.get(str(active or ""), ("", ""))
         state = console_pill(_k("embed.shadow"), tone="warn") if target and target != active else console_pill(_k("embed.single"), tone="neutral")
         eos_html = f' <span class="hint">{escape(_k("embed.eos", date=eos))}</span>' if eos else ""

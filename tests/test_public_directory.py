@@ -154,7 +154,7 @@ def test_public_index_store_queries_and_counters(tmp_path: Path):
         assert alice.public_themes == 1
         assert alice.public_documents == 2
         assert len(alice.themes) == 1
-        assert alice.themes[0].label == "Alice Public Theme"
+        assert alice.themes[0].label == "Default knowledge base"  # interface text (2026-12-04)
         assert alice.themes[0].documents == 2
 
         first_page = store.list_public_accounts(limit=1)
@@ -212,7 +212,7 @@ def test_accounts_json_and_html_negotiation(tmp_path: Path):
     assert "Public directory" in res_html.text
     assert "Alice In Wonderland" in res_html.text
     assert "@alice" in res_html.text
-    assert "Alice Public Theme" in res_html.text
+    assert "Default knowledge base" in res_html.text
     assert "Log in" in res_html.text
 
     res_dest_html = client.get("/directory", headers={"Sec-Fetch-Dest": "document"})

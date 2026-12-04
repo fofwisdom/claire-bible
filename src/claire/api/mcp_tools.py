@@ -19,7 +19,7 @@ from ..core import ids
 from ..core.timefmt import parse_instant, utc_text
 from ..ontology.base import normalize_name
 from ..store import db as dbm
-from ..store.knowledge_base import KnowledgeBaseNotFound
+from ..store.knowledge_base import KnowledgeBaseNotFound, kb_label, personal_kb_label
 from ..store.queries import (
     _entity_is_excluded,
     _excluded_document_ids,
@@ -888,7 +888,7 @@ def build_mcp_app(s: Any, theme_mgr: Any = None, *, theme_manager: Any = None, s
                     return {"personal_kb": None, "knowledge_bases": []}
                 conn = _conn(0)
                 try:
-                    row = conn.execute("SELECT number, label, state, knowledge_type FROM knowledge_bases WHERE id=0").fetchone()
+                    row = conn.execute("SELECT number, label, is_personal, state, knowledge_type FROM knowledge_bases WHERE id=0").fetchone()
                     counts = _visible_kb_counts(conn, kb_id=0, include_hidden=True)
                     try:
                         eff_kt = worldview_mod.effective_worldview(conn, 0)
@@ -899,7 +899,7 @@ def build_mcp_app(s: Any, theme_mgr: Any = None, *, theme_manager: Any = None, s
                 kb_ref = ids.format_public_id(int(row["number"])) if row is not None and row["number"] is not None else None
                 entry = {
                     "kb": kb_ref,
-                    "label": str(row["label"]) if row is not None else "Default Knowledge Base",
+                    "label": kb_label(str(row["label"] or ""), is_personal=bool(row["is_personal"])) if row is not None else personal_kb_label(),
                     "kind": "personal",
                     "is_personal": True,
                     "is_shared": False,

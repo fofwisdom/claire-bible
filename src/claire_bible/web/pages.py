@@ -176,11 +176,13 @@ def render_graph_html(settings: Any = None, *, include_private: bool = True, the
                 filtered = [t_item for t_item in owned if t_item.is_public and (not t_item.fqdn or t_item.is_personal)]
         themes_list = [t_item.to_dict() for t_item in filtered]
     else:
+        from claire.store.knowledge_base import personal_kb_label
+
         themes_list = [
             {
                 "id": 0,
                 "seq": 0,
-                "label": "기본 지식베이스",
+                "label": personal_kb_label(),
                 "description": "",
                 "icon": "🌐",
                 "db_path": "",

@@ -30,6 +30,7 @@ from ..ontology.inference import (
 from ..ontology.registry import validate_relation
 from ..ontology.tbox import get_tbox
 from . import db as dbm
+from .knowledge_base import kb_label as kb_label_text
 from .temporal import intervals_overlap, try_normalize_utc_instant, validate_temporal_interval
 
 __all__ = [
@@ -936,11 +937,11 @@ def reconcile_kb(conn: sqlite3.Connection, *, kb_id: int, dry_run: bool = True, 
     if not (2 <= hop_bound <= 3):
         raise ValueError(f"max_hops must be between 2 and 3, got {max_hops}")
 
-    kb_row = conn.execute("SELECT id, number, label FROM knowledge_bases WHERE id = ?", (int(kb_id),)).fetchone()
+    kb_row = conn.execute("SELECT id, number, label, is_personal FROM knowledge_bases WHERE id = ?", (int(kb_id),)).fetchone()
     if kb_row is None:
         raise ValueError(f"Knowledge base not found: {kb_id}")
     kb_number = ids.format_public_id(int(kb_row["number"])) if kb_row["number"] is not None else None
-    kb_label = str(kb_row["label"] or "")
+    kb_label = kb_label_text(str(kb_row["label"] or ""), is_personal=bool(kb_row["is_personal"]))
 
     if dry_run:
         return _reconcile_kb_impl(conn, kb_id=int(kb_id), kb_number=kb_number, kb_label=kb_label, dry_run=True, max_hops=hop_bound)

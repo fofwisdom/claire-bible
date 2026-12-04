@@ -182,7 +182,7 @@ def test_account_page_network_member_renders_controls_without_admin_markup(env):
         assert profile_only not in security, profile_only
     # 번들 내보내기 대상은 호출자 소유 테마뿐이다.
     bundles = _get(env, "/support/bundles", env.alice).text
-    assert "Alice Garden" in bundles and 'data-feature-form="data-bundle-create"' in bundles
+    assert "Default knowledge base" in bundles and 'data-feature-form="data-bundle-create"' in bundles
     for page in (html, security, bundles):
         # 불변식 3: 비관리자 응답에는 /admin/* 링크와 관리자 번들이 없다.
         assert "/admin/" not in page

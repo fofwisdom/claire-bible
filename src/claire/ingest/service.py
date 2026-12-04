@@ -34,7 +34,7 @@ from ..core.secret_scrub import scrub_exception, scrub_text
 from ..store import auth_db as _auth_db
 from ..retrieval.query import SearchMode
 from ..store import db as dbm
-from ..store.knowledge_base import KnowledgeBaseNotFound, get_kb_manager
+from ..store.knowledge_base import KnowledgeBaseNotFound, get_kb_manager, personal_kb_label
 from ..store.vectors import make_vector_store
 from .extraction_mode import available_extraction_modes, parse_extraction_mode
 from .fetchers.base import bound_fetch_settings
@@ -519,14 +519,14 @@ class IngestService:
             if theme and theme.label:
                 return theme.label
             if getattr(theme, "is_personal", False) or self.kb_id <= 0:
-                return "기본 지식베이스"
+                return personal_kb_label()
         except KnowledgeBaseNotFound:
             # 삭제된 테마를 테마 0의 레이블로 표시하거나 그대로 적재하지 않는다
             raise
         except Exception:
             pass
         if self.kb_id <= 0:
-            return "기본 지식베이스"
+            return personal_kb_label()
         return f"테마 #{self.kb_id}"
 
     def available_extraction_modes(self) -> list[str]:

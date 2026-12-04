@@ -20,6 +20,7 @@ from urllib.parse import urlsplit
 from ..core import ids
 from ..store import client_db
 from ..store import db as dbm
+from ..store.knowledge_base import kb_label
 from ..store import notifications as store
 from . import emit, kb_people_managers, kb_reviewers
 
@@ -116,10 +117,10 @@ def _open(db_file: Path | str) -> sqlite3.Connection:
 
 def _kb(conn: sqlite3.Connection, kb_id: int) -> tuple[str, str]:
     """The label and the number text of a knowledge base."""
-    row = conn.execute("SELECT label, number FROM knowledge_bases WHERE id=?", (int(kb_id),)).fetchone()
+    row = conn.execute("SELECT label, number, is_personal FROM knowledge_bases WHERE id=?", (int(kb_id),)).fetchone()
     if row is None or row[1] is None:
         raise LookupError(f"knowledge base {kb_id} has no number")
-    return str(row[0]), ids.format_public_id(int(row[1]))
+    return kb_label(str(row[0] or ""), is_personal=bool(row[2])), ids.format_public_id(int(row[1]))
 
 
 def _account_name(conn: sqlite3.Connection, account_id: int | None) -> str:

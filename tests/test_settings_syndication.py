@@ -223,7 +223,7 @@ def test_kb_query_scopes_section_to_the_personal_knowledge_base(env):
     assert resp.status_code == 200
     body = resp.text
     assert f'data-theme-ref="{ref}"' in body
-    assert 'data-theme-label="Alice Default"' in body
+    assert 'data-theme-label="Default knowledge base"' in body
     boot = _bootstrap(body)
     assert boot["syndication"]["theme_ref"] == ref
     assert boot["syndication"]["owned_theme_refs"] == [ref]
