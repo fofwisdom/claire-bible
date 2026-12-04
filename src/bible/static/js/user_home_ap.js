@@ -509,6 +509,16 @@
       if (e.target.closest(".home-b-kb")) setMobileTab("kb", false);
       else if (e.target.closest(".home-b-timeline")) setMobileTab("timeline", false);
     });
+    // In the two-column layout the tabs are not visible. The tab follows the panel that the person used last, so when the container becomes narrow (for example, when the context panel opens after a selection in the knowledge map), that panel stays visible.
+    ["focusin", "click"].forEach(function (type) {
+      scope.addEventListener(type, function (e) {
+        if (!(e.target instanceof Element) || e.target.closest("#home-mobile-tabs")) return;
+        var pane = e.target.closest(".home-b-kb, .home-b-timeline");
+        if (!pane) return;
+        var name = pane.classList.contains("home-b-kb") ? "kb" : "timeline";
+        if (state.mobileTab !== name) setMobileTab(name, false);
+      });
+    });
     if (!CSS.supports("animation-timeline", "scroll()")) {
       var first = tablist.firstElementChild;
       var last = tablist.lastElementChild;

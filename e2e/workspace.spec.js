@@ -2452,6 +2452,13 @@ test('narrow screen botnav switches views and opens list drawer and context bott
   expect(pageErrors).toEqual([]);
 });
 
+// User Home (data-user-home="1") shows two tabs when the home container is narrower than 820 px, and the timeline tab is first. The knowledge map lists are in the knowledge base tab.
+async function openHomeKnowledgeTab(page) {
+  await expect(page.locator('.home-b-scope')).toHaveAttribute('data-user-home', '1');
+  await page.locator('#home-tab-kb').click();
+  await expect(page.locator('#home-tab-kb')).toHaveAttribute('aria-selected', 'true');
+}
+
 test('home overview knowledge map lists, entity context selection, mini map, and owner maintenance card', async ({ page }) => {
   const pageErrors = [];
   page.on('pageerror', error => pageErrors.push(error.message));
@@ -2459,6 +2466,7 @@ test('home overview knowledge map lists, entity context selection, mini map, and
   await waitForClaire(page);
 
   await expect(page.locator('body')).toHaveAttribute('data-center-view', 'home');
+  await expect(page.locator('.home-b-scope')).toHaveAttribute('data-user-home', '1');
   await expect(page.locator('#home-map')).toBeVisible();
   await expect(page.locator('#home-decisions')).toBeHidden();
   await expect(page.locator('#home-maint')).toBeHidden();
@@ -2489,6 +2497,10 @@ test('home overview knowledge map lists, entity context selection, mini map, and
   await expect(page.locator('body')).toHaveAttribute('data-center-view', 'home');
   await expect(page.locator('body')).not.toHaveClass(/ctx-closed/);
   await expect(page.locator('#panel')).toContainText('허브 엔티티');
+  // The open context panel makes the home container narrow, so User Home shows its tabs. The knowledge base tab is selected because the person used that panel, and the mini map stays visible.
+  await expect(page.locator('#home-tab-kb')).toBeVisible();
+  await expect(page.locator('#home-tab-kb')).toHaveAttribute('aria-selected', 'true');
+  await expect(page.locator('#home-minimap')).toBeVisible();
 
   // Clicking the mini map opens the interactive graph view.
   await page.locator('#home-minimap').click();
@@ -3237,6 +3249,7 @@ test.describe('document context panel (HW-3)', () => {
     await page.locator('#botnav-home').click();
     await expect(page.locator('body')).toHaveAttribute('data-center-view', 'home');
     await expect(page.locator('body')).not.toHaveClass(/drawer-open/);
+    await openHomeKnowledgeTab(page);
 
     const homeMapHubRow = page.locator('#home-map-hubs-rows .home-map-row').first();
     await expect(homeMapHubRow).toBeVisible();
