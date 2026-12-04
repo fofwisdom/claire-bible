@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Run Playwright E2E tests as a detached background process with a hard time limit and a 2400 MiB memory limit. Writes state files so any terminal or session can inspect or stop the run. Supports systemd and docker runner back ends (CLAIRE_E2E_RUNNER).
+# Run Playwright E2E tests as a detached background process with a hard time limit. The docker runner also has a 2400 MiB memory limit; the systemd runner has no memory limit. Writes state files so any terminal or session can inspect or stop the run. Supports systemd and docker runner back ends (CLAIRE_E2E_RUNNER).
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
