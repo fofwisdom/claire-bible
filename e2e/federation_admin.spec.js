@@ -40,6 +40,20 @@ async function installApi(page, opts) {
   ];
   const olderRows = [journalEntry(12, 'processed', { activity_type: 'Update', kind: 'update_document', actor: 'https://b.example/ap/kb/901', recipient: null })];
 
+  if (options.reauth) {
+    // The seed owner has no password, so the step-up dialogs hide the password field (XI6). These tests answer POST /api/auth/reauth themselves: the page gets the step-up options of an account with a usable password.
+    await page.route((u) => u.pathname === '/admin/federation', async (route) => {
+      const response = await route.fetch();
+      const html = await response.text();
+      const pattern = /(<script id="console-bootstrap" type="application\/json">)([\s\S]*?)(<\/script>)/;
+      const match = html.match(pattern);
+      if (!match) throw new Error('console-bootstrap is missing on /admin/federation');
+      const bootstrap = JSON.parse(match[2]);
+      bootstrap.reauth = { password: true, idps: [] };
+      const json = JSON.stringify(bootstrap).replace(/</g, '\\u003c');
+      await route.fulfill({ response, body: html.replace(pattern, (_all, open, _body, close) => open + json + close) });
+    });
+  }
   await page.route((u) => u.pathname.startsWith('/api/admin/federation/') || u.pathname === '/api/admin/auto-contribution' || u.pathname === '/api/auth/reauth', async (route) => {
     const req = route.request();
     const url = new URL(req.url());

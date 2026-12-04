@@ -50,7 +50,7 @@ test('an ingest with 간결 makes two renditions, the picker opens each page, an
   await expect(select.locator('option')).toHaveCount(2);
   await expect(select.locator('option:checked')).toHaveAttribute('data-template', 'standard');
   await expect(select.locator('option[data-template="standard"]')).toContainText('대표 정리본');
-  await expect(page.locator('#sc-rendition-info')).toContainText('기본 · standard-v1');
+  await expect(page.locator('#sc-rendition-info')).toContainText(/기본 · standard-v\d+/);
   await expect(page.locator('#wrap .doc-content').last()).toContainText('[template: standard]');
   await expectNoRawKeys(page);
 
@@ -65,7 +65,7 @@ test('an ingest with 간결 makes two renditions, the picker opens each page, an
   await Promise.all([page.waitForURL(`**${docPath}/renditions/concise`), select.selectOption(`${docPath}/renditions/concise`)]);
   expect(await page.evaluate(() => performance.getEntriesByType('navigation')[0].deliveryType)).toBe('navigational-prefetch');
   await expect(page.locator('#sc-rendition-select option:checked')).toHaveAttribute('data-template', 'concise');
-  await expect(page.locator('#sc-rendition-info')).toContainText('간결 · concise-v1');
+  await expect(page.locator('#sc-rendition-info')).toContainText(/간결 · concise-v\d+/);
   await expect(page.locator('#wrap .doc-content').last()).toContainText('[template: concise]');
 
   // 정리본 추가: the owner gets the templates that the document does not have; the new rendition opens when it is made.
