@@ -96,6 +96,8 @@ class KnowledgeBaseNotFound(KeyError):
 
 # A personal knowledge base has no name of its own: its name is interface text in the active locale (owner decision 2026-12-04). The stored ``knowledge_bases.label`` of a personal knowledge base is empty.
 PERSONAL_KB_LABEL_KEY = "kb.personal.label"
+# The description of a personal knowledge base is interface text too, and it does not change (owner decision 2026-12-05).
+PERSONAL_KB_DESCRIPTION_KEY = "kb.personal.description"
 
 
 def personal_kb_label() -> str:
@@ -103,6 +105,13 @@ def personal_kb_label() -> str:
     from ..i18n import t
 
     return t(PERSONAL_KB_LABEL_KEY)
+
+
+def personal_kb_description() -> str:
+    """The description of each personal knowledge base: the catalog text of ``PERSONAL_KB_DESCRIPTION_KEY`` in the active locale."""
+    from ..i18n import t
+
+    return t(PERSONAL_KB_DESCRIPTION_KEY)
 
 
 def kb_label(label: str, *, is_personal: bool) -> str:
@@ -152,14 +161,19 @@ class KnowledgeBaseInfo:
     worldview_updated_at: float | None = None
 
     def __getattribute__(self, name: str) -> Any:
-        if name == "label" and object.__getattribute__(self, "is_personal"):
-            return personal_kb_label()
+        if name in ("label", "description") and object.__getattribute__(self, "is_personal"):
+            return personal_kb_label() if name == "label" else personal_kb_description()
         return object.__getattribute__(self, name)
 
     @property
     def stored_label(self) -> str:
         """The value of the column ``knowledge_bases.label``: empty for a personal knowledge base."""
         return "" if self.is_personal else object.__getattribute__(self, "label")
+
+    @property
+    def stored_description(self) -> str:
+        """The value of the column ``knowledge_bases.description``: empty for a personal knowledge base."""
+        return "" if self.is_personal else object.__getattribute__(self, "description")
 
     @property
     def knowledge_manager(self) -> str:
@@ -600,7 +614,7 @@ class KnowledgeBaseManager:
                 theme.id,
                 theme.seq,
                 theme.stored_label,
-                theme.description,
+                theme.stored_description,
                 theme.icon,
                 db_path,
                 int(theme.is_personal),
@@ -632,7 +646,7 @@ class KnowledgeBaseManager:
             id=0,
             seq=0,
             label="",
-            description="일반 수집 자료 및 기본 지식",
+            description="",
             icon="📚",
             db_path=str(db_path),
             is_personal=True,
@@ -895,7 +909,7 @@ class KnowledgeBaseManager:
                         theme.id,
                         theme.seq,
                         theme.stored_label,
-                        theme.description,
+                        theme.stored_description,
                         theme.icon,
                         theme.db_path,
                         int(theme.is_personal),
@@ -1007,6 +1021,9 @@ class KnowledgeBaseManager:
             updated.label = cleaned_label
 
         if description is not None:
+            # The description of a personal knowledge base is interface text and does not change (owner decision 2026-12-05).
+            if updated.is_personal:
+                raise ValueError("kb_shared_only")
             updated.description = str(description).strip()
 
         if icon is not None:
@@ -1117,7 +1134,7 @@ class KnowledgeBaseManager:
                 """,
                 (
                     updated.stored_label,
-                    updated.description,
+                    updated.stored_description,
                     updated.icon,
                     int(updated.is_public),
                     updated.fqdn,

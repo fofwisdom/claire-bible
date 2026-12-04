@@ -204,10 +204,12 @@ def test_theme_update_all_options_and_by_label(temp_theme_env):
     # 3. 기본 테마(0)의 메타데이터 수정 가능 여부 검증. 개인 지식 베이스의 이름은 UI 텍스트이고 바뀌지 않는다(2026-12-04).
     with pytest.raises(ValueError, match="kb_shared_only"):
         manager.update_kb(0, label="마스터 지식베이스")
-    t0_updated = manager.update_kb(0, description="수정된 기본 설명", icon="📖")
+    with pytest.raises(ValueError, match="kb_shared_only"):
+        manager.update_kb(0, description="수정된 기본 설명")
+    t0_updated = manager.update_kb(0, icon="📖")
     assert t0_updated.id == 0
     assert t0_updated.label == "Default knowledge base"
-    assert t0_updated.description == "수정된 기본 설명"
+    assert t0_updated.description == "General collected material and base knowledge"
     assert t0_updated.icon == "📖"
 
 

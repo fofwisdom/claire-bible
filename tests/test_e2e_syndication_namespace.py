@@ -222,8 +222,9 @@ def test_e2e_syndication_network_mode_isolation(p6_env):
         alice_headers = {"Authorization": f"Bearer {alice_token}"}
         res_root = client.get("/syndication", headers=alice_headers)
         assert res_root.status_code == 200
-        assert "Alice Theme" in res_root.text
-        assert "Bob Theme" not in res_root.text
+        # The name and the description of a personal knowledge base are interface text (2026-12-04, 2026-12-05): the page shows which one by its number.
+        assert str(alice_theme.number) in res_root.text
+        assert str(bob_theme.number) not in res_root.text
 
         assert client.get("/prototype/syndication", headers=alice_headers).status_code == 404
 

@@ -1004,8 +1004,9 @@
     const tObj = findTheme(themeId);
     const sendId = (tObj && tObj.number != null && String(tObj.number) !== '0') ? String(tObj.number) : String(themeId);  // the server takes only the number (CT23)
     const is_public = pubEl ? pubEl.checked : true;
-    const payload = { description, icon, is_public };
+    const payload = { icon, is_public };
     if (label !== null) payload.label = label;
+    if (descEl) payload.description = description;
     if (sorcererEl !== null && sorcererEl !== undefined) {
       payload.sorcerer = sorcererEl.value.trim();
     }
@@ -1231,7 +1232,8 @@
         if (!t.is_personal) listHtml += uiField({ id: `editthemep-label-${themeKey}`, label: trKey("console.js.panels.themes.opt_label"), controlHtml: `<input id="editthemep-label-${themeKey}" class="pref-input" value="${esc(t.label)}"/>` });
         listHtml += uiField({ id: `editthemep-sorcerer-${themeKey}`, label: trKey("console.js.panels.themes.opt_manager"), controlHtml: `<input id="editthemep-sorcerer-${themeKey}" class="pref-input" placeholder="${esc(trKey("console.js.panels.themes.opt_manager"))}" value="${esc(rawMgr)}"/>` });
         listHtml += '</div>';
-        listHtml += uiField({ id: `editthemep-desc-${themeKey}`, label: trKey("console.js.panels.col_description"), controlHtml: `<input id="editthemep-desc-${themeKey}" class="pref-input" value="${esc(t.description || '')}"/>` });
+        // The description of a personal knowledge base is interface text too.
+        if (!t.is_personal) listHtml += uiField({ id: `editthemep-desc-${themeKey}`, label: trKey("console.js.panels.col_description"), controlHtml: `<input id="editthemep-desc-${themeKey}" class="pref-input" value="${esc(t.description || '')}"/>` });
         if (t.legacy_hosts && t.legacy_hosts.length) {
           listHtml += uiNotice(`<span data-icon="globe"></span> ${esc(trKey("console.js.panels.themes.legacy_note"))} ${t.legacy_hosts.map(lh => esc(lh.host)).join(', ')}`, 'info');
         }

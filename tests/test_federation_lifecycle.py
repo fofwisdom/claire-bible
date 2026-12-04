@@ -141,8 +141,8 @@ def test_theme_change_to_private_makes_delete_tasks_with_the_visibility_epoch(en
     assert _new_tasks(env.settings) == [(env.alpha, "delete", env.objects["doc-a"], "pending", None), (env.alpha, "delete", env.objects["doc-b"], "pending", None)]
     assert _tombstones(env.settings) == {env.objects["doc-a"]: "object", env.objects["doc-b"]: "object"}
 
-    # A change that does not make the theme private makes no task: a description change, and the change back to public. (A personal knowledge base has no name to change.)
-    manager.update_kb(11, description="new description")
+    # A change that does not make the theme private makes no task: an icon change, and the change back to public. (The name and the description of a personal knowledge base do not change.)
+    manager.update_kb(11, icon="🗂")
     manager.update_kb(11, is_public=True)
     manager.update_kb(12, description="still public")
     assert len(_new_tasks(env.settings)) == 2

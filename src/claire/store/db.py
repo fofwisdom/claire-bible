@@ -1140,7 +1140,7 @@ def _migrate(conn: sqlite3.Connection) -> None:
     # v14: Insert default theme #0 into knowledge_bases if empty
     conn.execute(
         "INSERT OR IGNORE INTO knowledge_bases (id, seq, label, description, is_personal, is_public, created_at, updated_at) "
-        "VALUES (0, 0, '', '일반 수집 자료 및 기본 지식', 1, 1, unixepoch(), unixepoch())"
+        "VALUES (0, 0, '', '', 1, 1, unixepoch(), unixepoch())"
     )
 
     # v14: Composite indexes with kb_id
@@ -2687,11 +2687,13 @@ def _migrate_v68_relations_unique_index(conn: sqlite3.Connection) -> None:
 
 
 def _migrate_v69_personal_kb_label(conn: sqlite3.Connection) -> None:
-    """v69 (SCHEMA_VERSIONING.md "v69"): a personal knowledge base has no name of its own. Its name is interface text in the active locale (``knowledge_base.personal_kb_label``), and it does not change. The step clears ``knowledge_bases.label`` of each personal knowledge base: the Korean name of the first versions, "General" of a new member account, and each name that an owner gave before this version. Idempotent; it runs at each start."""
+    """v69 (SCHEMA_VERSIONING.md "v69"): a personal knowledge base has no name of its own. Its name is interface text in the active locale (``knowledge_base.personal_kb_label``), and it does not change. The step clears ``knowledge_bases.label`` of each personal knowledge base: the Korean name of the first versions, "General" of a new member account, and each name that an owner gave before this version. The description of a personal knowledge base is interface text too (``knowledge_base.personal_kb_description``), and the step clears it the same way. Idempotent; it runs at each start."""
     if not _table_exists(conn, "knowledge_bases"):
         return
     if not {"label", "is_personal"}.issubset(_column_names(conn, "knowledge_bases")):
         return
+    if "description" in _column_names(conn, "knowledge_bases"):
+        conn.execute("UPDATE knowledge_bases SET description='' WHERE is_personal=1 AND description<>''")
     conn.execute("UPDATE knowledge_bases SET label='' WHERE is_personal=1 AND label<>''")
 
 

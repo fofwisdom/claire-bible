@@ -3571,6 +3571,7 @@
   "profile.private.notice": "This account's personal knowledge base is private.",
   "profile.private.back_directory": "Browse public directory",
   "ws.ent.chip_degree": "relations ≥ {count}",
+  "kb.personal.description": "General collected material and base knowledge",
   "kb.personal.label": "Default knowledge base",
   "kb.ui.confirm": "Confirm",
   "kb.ui.loading": "Loading…",
