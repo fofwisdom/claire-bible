@@ -137,7 +137,7 @@ def test_graph_html_contains_truncation_ui_and_css():
     # The cut of the source text is one notice in the reader: the source badge has the counts, and its hover text has the reason.
     assert "reader.trunc.limit" in html
     assert 'data-source-badge="partial"' in html
-    assert '<span data-icon="mic"></span> STT' in html
+    assert 'iconHtml("mic") + " STT</span>' in html
     assert '<span data-icon="captions"></span> CC' in html
     assert "reader.tag.vlm_label" in html
     assert "reader.tag.stt" in html
@@ -168,14 +168,16 @@ def test_shared_html_contains_docmeta_ui_and_css():
     assert ".docmeta" in html
     assert ".docmeta-tags" in html
     assert ".trunc-tag" in html
-    assert ".trunc-tag.trunc-appendix" in html
+    # The shared page renders the meta line with ClaireDocView (doc_view.js): a cut appendix is the partial source badge with data-trunc="appendix".
+    assert 'data-trunc="' in html
+    assert 'isAppTrunc ? "appendix"' in html
     assert ".focus-tag" in html
     assert ".stt-tag" in html
     assert ".cc-tag" in html
     assert ".vlm-tag" in html
     assert "docMetaHtml" in html
     assert "share.trunc_part" in html
-    assert '<span data-icon="mic"></span> STT' in html
+    assert 'iconHtml("mic") + " STT</span>' in html
     assert "reader.tag.stt" in html
     assert "reader.trunc.appendix" in html
     assert "reader.trunc.limit" in html
@@ -337,7 +339,7 @@ def test_shared_html_contains_cc_docmeta_badge():
     }
     html = shared_html(doc)
     assert ".cc-tag" in html
-    assert '<span data-icon="captions"></span> CC' in html
+    assert 'iconHtml("captions") + " CC</span>' in html
     assert "reader.tag.cc" in html
     assert "reader.tag.cc_lang" in html
 

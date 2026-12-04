@@ -53,7 +53,9 @@ def test_queue_reasons() -> None:
     )
 
 
-def test_a_v37_database_gets_the_tables_and_one_fill_from_old_records(tmp_path: Path) -> None:
+def test_a_v37_database_gets_the_tables_and_one_fill_from_old_records(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # The document ID is random, and the random sample (50 in 1000) can add the second candidate. No sample keeps the count fixed.
+    monkeypatch.setattr(pair_review, "SAMPLE_PER_MILLE", 0)
     conn = _db(tmp_path)
     cand = Entity(type="Tool", name="Antrea", aliases=["Antrea CNI plugin"], observations=["a CNI plugin"], sources=["d0"])
     dbm.upsert_entity(conn, cand)

@@ -322,7 +322,7 @@ def test_e2e_switch_changes_the_profile_without_a_dialog(tmp_path):
                 assert toggle.is_checked() is False
 
                 # Toggling profile_public sends PATCH without step-up dialog and updates search indexing to index, follow.
-                with page.expect_response(lambda r: r.url.endswith("/api/me") and r.request.method == "PATCH") as patched:
+                with page.expect_response(lambda r: r.url.endswith("/api/me") and r.request.method == "PATCH" and "profile_public" in (r.request.post_data or "")) as patched:
                     toggle.click()
                 assert patched.value.status == 200
                 assert page.locator("dialog[data-step-up-dialog]").count() == 0
@@ -332,7 +332,7 @@ def test_e2e_switch_changes_the_profile_without_a_dialog(tmp_path):
                 anon_page.goto(f"{base}/@member_alpha/", wait_until="domcontentloaded")
                 assert anon_page.locator('meta[name="robots"]').get_attribute("content") == "index, follow"
 
-                with page.expect_response(lambda r: r.url.endswith("/api/me") and r.request.method == "PATCH") as patched:
+                with page.expect_response(lambda r: r.url.endswith("/api/me") and r.request.method == "PATCH" and "profile_public" in (r.request.post_data or "")) as patched:
                     toggle.click()
                 assert patched.value.status == 200
                 assert page.locator("dialog[data-step-up-dialog]").count() == 0

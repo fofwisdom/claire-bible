@@ -105,7 +105,7 @@ def test_e2e_hoyolab_article_vlm_ingestion(tmp_path: Path):
             assert detail["vlm_language"] == "ko"
             rendered_page = shared_html(detail)
             assert ".vlm-tag" in rendered_page
-            assert '<span data-icon="image"></span> ' in rendered_page and "reader.tag.vlm_label" in rendered_page
+            assert 'iconHtml("image") + " "' in rendered_page and "reader.tag.vlm_label" in rendered_page
             assert '"vlm_language": "ko"' in rendered_page
 
             import subprocess

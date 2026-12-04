@@ -296,7 +296,7 @@ def test_e2e_user_home_proposal_b_mobile_tabs_note_compose_and_private_visitor(t
                 owner_page.goto(f"{base}/account/profile", wait_until="domcontentloaded")
                 summary_box = owner_page.locator('#settings-summary [name="summary"]')
                 summary_box.fill("Bio edited in E2E.")
-                with owner_page.expect_response(lambda r: r.url.endswith("/api/me") and r.request.method == "PATCH") as me_patch:
+                with owner_page.expect_response(lambda r: r.url.endswith("/api/me") and r.request.method == "PATCH" and "summary" in (r.request.post_data or "")) as me_patch:
                     owner_page.locator('#settings-summary button[type="submit"]').click()
                 assert me_patch.value.status == 200
 

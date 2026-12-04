@@ -8,7 +8,7 @@ test.use({ serviceWorkers: 'block' });
 
 const OWNER_COOKIE_TOKEN = 'e2e-owner-token-0123456789abcdef';
 
-const SCREENSHOT_DIR = '/home/fow/.gemini/antigravity/brain/6725c485-1158-4b22-bf83-3686ff4618a3';
+const SCREENSHOT_DIR = path.join('test-results', 'unified-doc-view');
 const PUBLIC_DOC_TOKEN = '23456789abcdefgh';
 const PUBLIC_DOC_PATH = `/silvercord/${PUBLIC_DOC_TOKEN}`;
 const PUBLIC_DOC_GRAPH_PATH = `${PUBLIC_DOC_PATH}/graph`;

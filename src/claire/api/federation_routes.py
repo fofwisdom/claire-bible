@@ -54,6 +54,7 @@ from ..store import federation_quotes as quotes_store
 from ..store.secrets import get_secret_service
 from ..i18n import catalog as i18n_catalog
 from ..i18n.resolver import resolve_bot_locale
+from ..i18n.locales import LocaleCode
 from ..notifications import events as notification_events
 from .collections import parse_collection_query
 
@@ -835,7 +836,7 @@ def _published_object_content(abstract: list[str], title: str, share_url: str | 
 WITHDRAWN_MASK_HTML = "<p>▒▒▒▒▒▒▒▒▒▒▒▒ ▒▒▒▒▒▒▒ ▒▒▒▒▒▒▒▒▒▒<br>▒▒▒▒▒ ▒▒▒▒▒▒▒▒ ▒▒▒▒▒▒</p>"
 
 
-def _withdrawn_locale(conn: Any, obj: Any, *, settings_lang: str | None) -> str:
+def _withdrawn_locale(conn: Any, obj: Any, *, settings_lang: str | None) -> LocaleCode:
     """Return the resolved locale (``ko`` or ``en``) for a withdrawn object."""
     try:
         owner_locale = accounts_store.AccountStore(conn).get(obj.account_id).locale

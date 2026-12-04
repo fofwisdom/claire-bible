@@ -460,11 +460,7 @@
     if (typeof rootScope.ClaireTime !== "undefined" && rootScope.ClaireTime && typeof rootScope.ClaireTime.date === "function") {
       return rootScope.ClaireTime.date(Number(ts));
     }
-    try {
-      return new Date(Number(ts) * 1000).toISOString().slice(0, 10);
-    } catch (_) {
-      return "";
-    }
+    return "";
   }
 
   function renditionVersion(ver, opts) {

@@ -773,11 +773,11 @@
     var focusEl = host.querySelector(".uh-th-focus-slot");
     var headEl = host.querySelector(".uh-th-replies-head");
     var repliesEl = host.querySelector(".uh-th-replies");
-    if (statusSlot) statusSlot.innerHTML = "";
-    if (ancEl) ancEl.innerHTML = "";
+    if (statusSlot) statusSlot.replaceChildren();
+    if (ancEl) ancEl.replaceChildren();
     if (focusEl) focusEl.innerHTML = '<div class="uh-th-empty">' + esc(tr("home.timeline.loading")) + "</div>";
-    if (headEl) headEl.innerHTML = "";
-    if (repliesEl) repliesEl.innerHTML = "";
+    if (headEl) headEl.replaceChildren();
+    if (repliesEl) repliesEl.replaceChildren();
   }
 
   function focusMatchingThreadControl(container, selectorAttr, iri) {

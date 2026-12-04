@@ -162,3 +162,22 @@ def _clear_settings_cache_after_test() -> Iterator[None]:
     from claire.core.config import get_settings
 
     get_settings.cache_clear()
+
+
+@pytest.fixture(autouse=True)
+def _restore_root_log_handlers() -> Iterator[None]:
+    """A test that calls ``configure_process_logging`` must not leave its handler on the root logger. The handler writes to the ``sys.stderr`` of that test (the capture stream of pytest), and pytest closes the stream after the test. Each later log record of the same worker then fails with "I/O operation on closed file"."""
+    import logging
+
+    from claire.core import timefmt
+
+    root = logging.getLogger()
+    handlers = list(root.handlers)
+    level = root.level
+    configured = timefmt._configured_handler
+    yield
+    for handler in list(root.handlers):
+        if handler not in handlers:
+            root.removeHandler(handler)
+    root.setLevel(level)
+    timefmt._configured_handler = configured
