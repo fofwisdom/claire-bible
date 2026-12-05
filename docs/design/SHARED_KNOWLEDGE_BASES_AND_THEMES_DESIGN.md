@@ -207,7 +207,8 @@ The rights of a request are the capabilities of the roles of the account, limite
 | `fork` | 404 | yes | yes | yes | yes | yes |
 | `review`: approve, reject, hide, unhide, stop and restart updates | 404 | 403 | 403 | yes | yes | yes |
 | `curate` | 404 | 403 | 403 | yes | yes | yes |
-| `maintain`: graph maintenance (`/dedup/*`, `/resolution/*`, `/entity/primary-label`), re-extraction, regeneration, presentations | 404 | 403 | 403 | yes | yes | yes |
+| `maintain`: graph maintenance (`/resolution/*`, `/entity/primary-label`, alias correction), re-extraction, regeneration, presentations | 404 | 403 | 403 | yes | yes | yes |
+| `document_merge`: document merge proposals, sweep, human verdicts, and split (`/api/v1/kbs/{kb}/document-merges/*`) | 404 | 403 | 403 | 403 | yes | yes |
 | `people`: decide join requests; ban and remove members and collaborators; give and remove `collaborator` | 404 | 403 | 403 | 403 | yes | yes |
 | `settings`: label, description, icon, seed entities, join policy, knowledge type *(Phase 1: `fictional -> real` change blocked for moderators; admin-only audited override)*, archive | 404 | 403 | 403 | 403 | yes | yes |
 | `remove`: remove a contribution (purge and tombstone) | 404 | 403 | 403 | 403 | yes | yes |
@@ -221,6 +222,7 @@ Rules:
 3. A moderator cannot change another moderator. A collaborator cannot change any role.
 4. A collaborator must be an active member first. To remove the role makes it a member again.
 5. Each route declares one capability. One function decides it from the role, the reputation, and the scope.
+6. `document_merge` is granted only to moderators and the server administrator in shared knowledge bases (collaborators receive `403 kb_capability_required`), is blocked on archived shared knowledge bases (`403 kb_archived`), and maps to `settings` in personal knowledge bases (requiring the owner with `owner` credential scope).
 
 ### 6.3 Custom Roles: Judgement (CT29)
 
@@ -263,7 +265,7 @@ A scope limits what a credential does for its account. It never adds a capabilit
 | `write` | Read; ingest; publish and retract | Read; `contribute_direct`, `contribute_theme`, submissions, withdraw a pending contribution of the account | No |
 | `readonly` | Read (private included, as today) | Read | No |
 
-1. `write` replaces the credential scope `collaborator`. It is for the tools of the account: an AI agent, a script, a bot. It never has `join`, `fork`, `review`, `curate`, `maintain`, `people`, `settings`, `remove`, or role changes: these are decisions of the person.
+1. `write` replaces the credential scope `collaborator`. It is for the tools of the account: an AI agent, a script, a bot. It never has `join`, `fork`, `review`, `curate`, `maintain`, `document_merge`, `people`, `settings`, `remove`, or role changes: these are decisions of the person.
 2. Migration (auth.db next version, `claire.db` `auth_sessions`, `data/auth/api_tokens.json`): sessions with the scope `collaborator` end (they came from `/webco` links, CT27). API tokens with the scope `collaborator` become `readonly`, the smallest scope; the console lists them once with a notice. The environment token `CLAIRE_COLLABORATOR_TOKEN` is not read any more.
 3. OAuth tokens keep only `readonly` in this design. A `write` OAuth scope (for MCP agents, Section 9.9) is a separate change with its own consent text and a Telegram approval push (CT30).
 

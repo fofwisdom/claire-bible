@@ -1,6 +1,6 @@
 # Notifications and Web Push: Implementation Reference
 
-Basis: 2026-11-22 (units PN1 to PN6). Readers: agents that change the notifications, and operators.
+Basis: 2026-12-05 (units PN1 to PN6, plus DM4/DM5 document merge notifications). Readers: agents that change the notifications, and operators.
 
 Design principles: [`PWA_NOTIFICATION_DESIGN.md`](../design/PWA_NOTIFICATION_DESIGN.md). Terms: [`GLOSSARY.md`](GLOSSARY.md) (알림, 연계 요청, 웹 푸시 구독, 진입 주소).
 
@@ -13,7 +13,7 @@ A notification tells one account that a linkage request waits, and gives the ent
 | Function | State |
 | :--- | :--- |
 | Notification records, grouping, retention | Implemented (Section 3) |
-| Kinds and their events | Implemented: 20 kinds and the test kind (Section 4) |
+| Kinds and their events | Implemented: 22 kinds and the test kind (Section 4) |
 | Web Push: encryption, VAPID, sender, session binding | Implemented (Section 5). No test sends to a real push service; the owner makes that check on a server with a public HTTPS address. |
 | Bell of the application bar, `/account/notifications`, service worker | Implemented (Section 6) |
 | Events that the design does not cover | Not implemented (design Section 5, last table) |
@@ -74,6 +74,8 @@ Not in this function: the Telegram messages of `src/claire/ops/notify.py` (they 
 | `mutual_requested` | request | `mutual_collaborations_route` | The other account | `/settings/kb?tab=mem` | — |
 | `mutual_accepted` | answer | `mutual_collaboration_route` (`PUT`) | The requester | `/settings/kb?tab=mem` | — |
 | `alias_correction_auto` | notice | `alias_correction_sweep.notify_auto_correction`, after each automatic correction of a sweep (the action is committed; a failure is logged and never stops the sweep) | The owner of a personal knowledge base; `kb_people_managers` of a shared knowledge base | `/settings/kb?tab=personal&case={id}` (personal) or `/moderation/kb/{n}?tab=settings&case={id}` (shared): the tab of the alias correction panel, which opens the case ([`ALIAS_CORRECTION_DESIGN.md`](../design/ALIAS_CORRECTION_DESIGN.md) Section 10.2) | knowledge base |
+| `document_merge_proposed` | request | `src/claire/extract/document_merge_sweep.py::notify_proposals_created`, after a sweep commits one or more proposals (a failure is logged and never stops the sweep) | The owner of a personal knowledge base; `kb_people_managers` (moderators and server admin) of a shared knowledge base | `/settings/kb?tab=personal&proposal={id}` (personal) or `/moderation/kb/{n}?tab=merge&proposal={id}` (shared) | knowledge base |
+| `document_merge_changed` | notice (variants: `applied`, `split`, `member_purged`) | `src/claire/api/v1/document_merge.py::_after_merge_change` after commit of `applied` or `split` (`member_purged` variant is registered in `src/claire/notifications/__init__.py::KINDS` for automatic close notices) | The owner of a personal knowledge base; `kb_people_managers` (moderators and server admin) of a shared knowledge base (`actor_account_id` excluded) | `/settings/kb?tab=personal&merge={id}` (personal) or `/moderation/kb/{n}?tab=merge&merge={id}` (shared) | knowledge base |
 | `agent_source_staged` | request | `ingest.pipeline.ingest` when the result is a staged source | The owner of the personal knowledge base | `/account/mcp` | account |
 | `agent_extraction_done` | answer | `submit_client_extraction`, after the commit and the hooks | The owner of the personal knowledge base | The permalink of the document (`/silvercord/{token}`, [`PERMALINKS.md`](PERMALINKS.md)); the home of the account when the database cannot give a token | account |
 | `agent_write_grant` | notice | `oauth._maybe_notify_write_grant` (redirect flow and device flow) | The account | `/account/mcp` | — |
@@ -121,7 +123,7 @@ Rules of the events:
 - **Service worker** (`/sw.js`, file `static/js/sw.js`, scope `/`): network passthrough for requests as before. `push`: shows the notification (`tag` and `renotify`), sets the application badge to `unread`, and sends `{type: "claire-notification"}` to open pages. `notificationclick`: `POST /api/me/notifications/read`, then focus on a page that shows the entry address already, else `clients.openWindow`. An address that is not a path of this server becomes `/account/notifications`. `pushsubscriptionchange`: subscribes again and tells the server.
 - **Bell** (`#notifybtn`, `#pop-notify`): `appbar.js` starts it on a page that shows the sign-out control (`#menu-logout-form`), and when a page calls `ClaireAppBar.setLogoutVisible(true)`. The list request gives 404 for a caller that is not an owner; the bell then stays hidden. Refresh: page load, the page becomes visible, a message of the service worker, every 60 s while visible, and `ClaireAppBar.refreshNotifications()`. Each value goes into the page as a text node.
 - **`/account/notifications`** (console section `notifications`, group `workspace`): device state (`unsupported`, `denied`, `off`, `on`, `other_account`), "Turn on" (permission, `PushManager.subscribe` with the server key, `POST /api/me/push/subscriptions`), "Turn off", "Send a test notification", the device list, and the kind switches. The browser finds its own row by the digest `ref` (the first 16 hexadecimal characters of the SHA-256 of the endpoint); no API answer has an endpoint.
-- **Tab query**: `/settings/kb?tab=personal|subs|rule|rep|mem` and `/moderation/kb/{n}?tab=queue|content|curate|people|settings|log` (`console_kb.js`, `tabFromQuery`). A value that is not a tab of the page gives the first tab.
+- **Tab query**: `/settings/kb?tab=personal|subs|rule|rep|mem` and `/moderation/kb/{n}?tab=queue|content|curate|merge|people|settings|log` (`console_kb.js`, `tabFromQuery`). A value that is not a tab of the page gives the first tab.
 - The sign-out answer has `Clear-Site-Data: "storage"`: the browser removes the service worker and its subscription. The sender deletes the row of the session at its next send.
 
 ## 7. Routes

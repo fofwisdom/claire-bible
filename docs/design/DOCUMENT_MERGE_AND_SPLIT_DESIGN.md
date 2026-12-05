@@ -1,6 +1,6 @@
 # Document Merge and Split (문서 병합·분리)
 
-- **Status**: Proposal (revised 2026-12-05). Not implemented. Incorporates owner decisions on Q1 (no compilation extraction in v1), Q2 (moderator and server administrator only in shared KBs), Q3 (ingest Dedup 3 MinHash gate becomes candidate registration), and retirement of the user-home / workspace Decision Stream UI (backend preserved).
+- **Status**: Implemented, units DM1 to DM8 (2026-12-05). Incorporates owner decisions on Q1 (no compilation extraction in v1), Q2 (moderator and server administrator only in shared KBs), Q3 (ingest Dedup 3 MinHash gate becomes candidate registration), and retirement of the user-home / workspace Decision Stream UI (backend preserved).
 - **Date**: 2026-12-05
 - **Owner request**: "문서 간에 중복 적재 또는 분리되어 있어 병합이 필요해보이는 여러 문서를 판단하여 서버 관리자와 중재자에게 알리고 병합할 수 있는 기능. 인간이 병합 대상을 선택할 수 없지만, LLM이 적극 병합 대상을 제안한다. 잘못 병합했을 경우 시간의 흐름과 무관하게 역산하여 반드시 다시 분리할 수 있어야 한다. 온톨로지 관리론 등을 참고하고 설계 제안바랍니다."
 - **Basis**: commit `0bebaf3f`, `SCHEMA_VERSION = 69`.

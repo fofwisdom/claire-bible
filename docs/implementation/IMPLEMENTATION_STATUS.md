@@ -18,7 +18,7 @@
 
 | 대상 | 위치 |
 | :--- | :--- |
-| 홈 화면 (개요) | `renderHome()`, `renderHomeMap()`, `drawHomeMiniMap()`, `renderHomeDecisions()`, `renderHomeMaintenance()`, `loadHomeStats()`, `resolveHomeView()`, `enterHome()` (`src/bible/static/js/app.js`), `#homewrap` (`src/bible/templates/index.html`) |
+| 홈 화면 (개요) | `renderHome()`, `renderHomeMap()`, `drawHomeMiniMap()`, `renderHomeMaintenance()`, `loadHomeStats()`, `resolveHomeView()`, `enterHome()` (`src/bible/static/js/app.js`), `#homewrap` (`src/bible/templates/index.html`) |
 | 홈 단계 띠 (HW-8) | `renderHomeFlow()`, `paintHomeFlow()` (`src/bible/static/js/app.js`), `#home-flow` (`src/bible/templates/index.html`), `.home-flow` (`src/bible/static/css/workspace.css`). owner에게만 보이고 `GET /api/feeds`, `GET /api/federation/following?limit=1`, `GET /api/federation/status`, `GET /api/federation/timeline?limit=1`, `GET /stats`의 건수를 쓴다. 실패한 경로의 건수는 보이지 않는다 |
 | 목록 전환 및 접기/펼치기 | `listMode()`, `setListOverride()`, `syncListPane()`, `toggleListPane()`, 저장소 키 `claireListOpen` (`src/bible/static/js/app.js`), 호출: `setCenterView()` (`src/bible/static/js/reader.js`), `#listswitch` · `#listtoggle` |
 | 문맥 패널 (온디맨드) | `hasContext()`, `isContextOpen()`, `setContextUserOpen()`, `openContextPanel()`, `closeContextPanel()`, `contextOpenButton()`, `syncWorkspaceLayout()`, 저장소 키 `claireContextOpen` (`src/bible/static/js/app.js`), `#detailpane` · `#detailclose` (유일한 닫기) · 열기 단추 `#rctxbtn` · `#gctxbtn` · `#botnav-context` |
@@ -59,7 +59,7 @@
 3. 지식 맵의 「브리지」 목록은 문서가 0개인 엔티티를 넣지 않는다.
 4. 엔티티 마크의 클릭·호버 판정은 캐럿 위치와 범위 사각형을 함께 본다. 줄 끝 여백이나 문단 옆 여백은 마크로 판정하지 않는다. 마크 후보는 엔티티 이름과 별칭뿐이고 식별자는 후보가 아니다.
 5. 상단 바의 `/syndication` 링크(`#syndlink`)와 홈의 단계 띠(`#home-flow`)는 owner에게만 보인다. 띠의 세 링크는 `/syndication?stage=collect|ingest|publish`로 간다. 타임라인·안 읽음·멘션·게시 문서 수는 `/syndication` 단계 막대와 같은 값이다(FP4-5, `FEDERATION.md` 19절).
-6. 좁은 화면(≤720px)에서 뷰 전환은 하단 바(`#botnav`)에 있고, 명령 팔레트 단추는 상단 바의 둘째 줄에 남는다. 목록 필터(`#q`)는 목록 서랍 안에 있다. 하단 바에는 프레젠테이션과 의사결정 스트림 단추가 없다.
+6. 좁은 화면(≤720px)에서 뷰 전환은 하단 바(`#botnav`)에 있고, 명령 팔레트 단추는 상단 바의 둘째 줄에 남는다. 목록 필터(`#q`)는 목록 서랍 안에 있다. 하단 바에는 프레젠테이션 단추가 없다.
 7. 본문 상단의 태그는 모두 `.prov.det` 모양이다. 원문이 잘린 문서는 원문 배지 하나만 보이고(글자 수 포함), 잘린 이유는 배지의 툴팁과 `data-trunc`에 있다. 적재 모델 배지(`.model-badge`)는 원문 배지 오른쪽에 있고 값은 `GET /document`의 `extraction_model`(없으면 `extraction_provider`)이다. 공유 페이지는 원문 배지가 없어 기존 절단 태그를 유지한다.
 
 ### 1.5 Application bar of all pages [code]
@@ -90,9 +90,9 @@ Limits:
 
 ---
 
-## 2. 전역 비활성 기능 [결정]
+## 2. 전역 비활성·퇴역 UI 기능 [결정]
 
-발표(프레젠테이션) 토글과 의사결정 스트림의 30개 페이지는 전역으로 꺼져 있고, 없어질 수 있다. 두 기능의 E2E 테스트는 2026-11-13에 지웠다. 기능을 다시 개선할 때 테스트를 다시 추가한다.
+발표(프레젠테이션) 토글은 전역으로 꺼져 있고 없어질 수 있다(E2E 테스트는 2026-11-13에 제거됨). 사용자 홈(`#home-decisions`)과 작업 영역의 의사결정 스트림 UI(`#centertab-stream`, `#streamtabs`, `#streamwrap`) 및 레거시 `/dedup/*` UI(`#dedupbtn`, `#modal-dedup`)는 DM7(2026-12-05)에서 퇴역·제거되었다. 의사결정 스트림 백엔드(`src/claire/extract/decision.py`, `documents.meta["resolution_log"]`, `/resolution/decisions`, `/resolution/rollback`, `src/claire/ops/graph_bundle_review.py::_export_decisions_and_heatmaps`)와 히트맵 매트릭스 UI(`#matrixwrap`, `#matrix-table`)는 유지된다.
 
 ---
 
@@ -145,8 +145,8 @@ Limits:
 
 ### 4.3 판정 기록과 그래프 ([`GRAPH_BUNDLE_REVIEW.md`](GRAPH_BUNDLE_REVIEW.md), [`GRAPH_ENGINE.md`](GRAPH_ENGINE.md))
 
-1. 홈의 '최근 판정' 카드는 테마의 `decision_stream_enabled`가 참일 때만 보이는데, 이 필드를 넣는 서버 코드가 없어 항상 숨는다.
-2. `POST /resolution/rollback`(owner)은 동작하지만 UI 단추는 '테스트되지 않음'으로 꺼져 있다. 롤백 페이로드에는 관계 재연결과 흡수 엔티티 스냅샷이 없고, `merge_documents`는 진 문서를 물리 삭제한다.
+1. 홈의 `#home-decisions` 카드와 작업 영역의 의사결정 스트림 UI(`#centertab-stream`, `#streamtabs`, `#streamwrap`)는 퇴역했다. 백엔드(`src/claire/extract/decision.py`, `documents.meta["resolution_log"]`, `/resolution/decisions`, `/resolution/rollback`, `src/claire/ops/graph_bundle_review.py::_export_decisions_and_heatmaps`)와 히트맵 매트릭스는 유지된다.
+2. `POST /resolution/rollback`(owner)은 동작하지만 UI 단추는 없다. 롤백 페이로드에는 관계 재연결과 흡수 엔티티 스냅샷이 없다. 레거시 근사 중복 병합(`merge_documents`·`/dedup/*`)은 제거되었고, 스키마 `v70` 기반의 비파괴 문서 병합·분리(`src/claire/store/document_merge.py`, `claire doc-merge`, `/api/v1/kbs/{kb}/document-merges/*`, `/moderation/kb/{n}?tab=merge`, `/settings/kb?tab=personal`, `/admin/graph`)로 대체되었다.
 3. 그래프 엔진 보류: 서버 측 좌표 캐시, 수천 노드에서 호버·라벨 후보의 공간 격자(GRAPH_ENGINE.md §13).
 4. 별칭 교정([`ALIAS_CORRECTION_DESIGN.md`](../design/ALIAS_CORRECTION_DESIGN.md), AC1–AC8, 2026-12-01)은 구현되어 있다: 적재 때 별칭 제외와 진입 검사, 적재 뒤 Detect, 일괄 점검, 자동 교정, 중복 판정, `/admin/graph`, 교정 건 패널, CLI `claire alias-correction`. 일괄 점검 스위치의 초기값은 꺼짐이고 임계값과 실행 상한에는 값이 없다. 서버 관리자가 `/admin/graph`에서 정하기 전에는 Route가 모두 `unsure`이고 자동 교정이 없다. 제약:
    - (a) 서킷 차단기, 분당 요청 한도, 일괄 점검 잠금은 프로세스마다 따로다. API 프로세스(콘솔 "지금 점검"), `refresh-loop`(예약 점검), CLI가 같은 때에 일괄 점검을 돌릴 수 있다. 교정 건의 상태는 비교 후 쓰기로 지킨다.

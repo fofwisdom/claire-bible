@@ -3404,6 +3404,338 @@ paths:
           schema:
             type: integer
           description: "Action number."
+  "/api/v1/kbs/{kb}/document-merges/proposals":
+    get:
+      tags:
+        - "Graph Maintenance"
+      summary: "List document merge proposals of a KB"
+      description: "List document merge and split proposals for one knowledge base, filtered optionally by status."
+      operationId: v1ListDocumentMergeProposals
+      x-claire-access: owner
+      x-claire-surface: system
+      x-claire-capability: document_merge
+      security:
+        - BearerAuth: []
+        - SessionCookie: []
+      responses:
+        "200":
+          description: "List document merge proposals of a KB"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/DocumentMergeProposalListResponse"
+        "400":
+          description: "Invalid request parameters or JSON body."
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+        "403":
+          description: "Insufficient scope or knowledge base capability."
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+        "404":
+          description: "Resource not found or inaccessible."
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+      parameters:
+        - name: kb
+          in: path
+          required: true
+          schema:
+            type: string
+          description: "Knowledge base selector: 'personal' for the authenticated caller's personal KB, or an 18-digit external KB number."
+        - name: status
+          in: query
+          required: false
+          schema:
+            type: string
+            enum:
+              - open
+              - applied
+              - rejected
+              - invalid
+              - expired
+          description: "Filter proposals by status."
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            default: 50
+          description: "Maximum proposals to return (1-200)."
+  "/api/v1/kbs/{kb}/document-merges/proposals/{id}/verdict":
+    post:
+      tags:
+        - "Graph Maintenance"
+      summary: "Submit a human verdict on a document merge proposal"
+      description: "Apply, reject, or defer (unsure) an open document merge or split proposal. Requires a browser cookie session; bearer credentials receive 403 person_verdict_required."
+      operationId: v1DocumentMergeProposalVerdict
+      x-claire-access: owner
+      x-claire-surface: system
+      x-claire-capability: document_merge
+      security:
+        - BearerAuth: []
+        - SessionCookie: []
+      responses:
+        "200":
+          description: "Submit a human verdict on a document merge proposal"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/DocumentMergeVerdictResponse"
+        "400":
+          description: "Invalid request parameters or JSON body."
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+        "403":
+          description: "Insufficient scope or knowledge base capability."
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+        "404":
+          description: "Resource not found or inaccessible."
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+        "409":
+          description: "Resource state conflict."
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+        "422":
+          description: "Request payload failed schema validation."
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+      parameters:
+        - name: kb
+          in: path
+          required: true
+          schema:
+            type: string
+          description: "Knowledge base selector: 'personal' for the authenticated caller's personal KB, or an 18-digit external KB number."
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+          description: "Proposal ID."
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/DocumentMergeVerdictRequest"
+  "/api/v1/kbs/{kb}/document-merges":
+    get:
+      tags:
+        - "Graph Maintenance"
+      summary: "List document merges of a KB"
+      description: "List open or split document merges for one knowledge base."
+      operationId: v1ListDocumentMerges
+      x-claire-access: owner
+      x-claire-surface: system
+      x-claire-capability: document_merge
+      security:
+        - BearerAuth: []
+        - SessionCookie: []
+      responses:
+        "200":
+          description: "List document merges of a KB"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/DocumentMergeListResponse"
+        "400":
+          description: "Invalid request parameters or JSON body."
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+        "403":
+          description: "Insufficient scope or knowledge base capability."
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+        "404":
+          description: "Resource not found or inaccessible."
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+      parameters:
+        - name: kb
+          in: path
+          required: true
+          schema:
+            type: string
+          description: "Knowledge base selector: 'personal' for the authenticated caller's personal KB, or an 18-digit external KB number."
+        - name: state
+          in: query
+          required: false
+          schema:
+            type: string
+            enum:
+              - open
+              - split
+          description: "Filter merges by state."
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            default: 50
+          description: "Maximum merges to return (1-200)."
+  "/api/v1/kbs/{kb}/document-merges/{id}/split":
+    post:
+      tags:
+        - "Graph Maintenance"
+      summary: "Split an open document merge"
+      description: "Close an open document merge, restore member visibility, retire any compiled document, and record a merge exclusion. Requires a browser cookie session; bearer credentials receive 403 person_verdict_required."
+      operationId: v1DocumentMergeSplit
+      x-claire-access: owner
+      x-claire-surface: system
+      x-claire-capability: document_merge
+      security:
+        - BearerAuth: []
+        - SessionCookie: []
+      responses:
+        "200":
+          description: "Split an open document merge"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/DocumentMergeSplitResponse"
+        "400":
+          description: "Invalid request parameters or JSON body."
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+        "403":
+          description: "Insufficient scope or knowledge base capability."
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+        "404":
+          description: "Resource not found or inaccessible."
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+        "409":
+          description: "Resource state conflict."
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+        "422":
+          description: "Request payload failed schema validation."
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+      parameters:
+        - name: kb
+          in: path
+          required: true
+          schema:
+            type: string
+          description: "Knowledge base selector: 'personal' for the authenticated caller's personal KB, or an 18-digit external KB number."
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+          description: "Merge ID."
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/DocumentMergeSplitRequest"
+  "/api/v1/kbs/{kb}/document-merges/sweep":
+    post:
+      tags:
+        - "Graph Maintenance"
+      summary: "Trigger a document merge sweep for a KB"
+      description: "Evaluate open document merge candidates for one knowledge base."
+      operationId: v1DocumentMergeSweep
+      x-claire-access: owner
+      x-claire-surface: system
+      x-claire-capability: document_merge
+      security:
+        - BearerAuth: []
+        - SessionCookie: []
+      responses:
+        "200":
+          description: "Trigger a document merge sweep for a KB"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/DocumentMergeSweepResponse"
+        "400":
+          description: "Invalid request parameters or JSON body."
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+        "403":
+          description: "Insufficient scope or knowledge base capability."
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+        "404":
+          description: "Resource not found or inaccessible."
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+        "409":
+          description: "Resource state conflict."
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+        "422":
+          description: "Request payload failed schema validation."
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+        "503":
+          description: "Service unavailable."
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+      parameters:
+        - name: kb
+          in: path
+          required: true
+          schema:
+            type: string
+          description: "Knowledge base selector: 'personal' for the authenticated caller's personal KB, or an 18-digit external KB number."
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/DocumentMergeSweepRequest"
   "/.well-known/oauth-protected-resource":
     get:
       tags:
@@ -4578,6 +4910,15 @@ components:
           additionalProperties: true
           title: Meta
           type: object
+        member_count:
+          default: 1
+          title: "Member Count"
+          type: integer
+        merge:
+          anyOf:
+            - "$ref": "#/components/schemas/DocumentMergeInfo"
+            - type: "null"
+          default: null
       required:
         - id
         - kb_number
@@ -4677,6 +5018,15 @@ components:
         detail_format:
           title: "Detail Format"
           type: string
+        member_count:
+          default: 1
+          title: "Member Count"
+          type: integer
+        merge:
+          anyOf:
+            - "$ref": "#/components/schemas/DocumentMergeInfo"
+            - type: "null"
+          default: null
       required:
         - id
         - title
@@ -4712,6 +5062,646 @@ components:
         - next_cursor
         - total
       title: DocumentListResponse
+      type: object
+    DocumentMergeBanner:
+      additionalProperties: false
+      description: "Non-redirect banner target for a copy, part, or superseded compiled document."
+      properties:
+        kind:
+          enum:
+            - copy
+            - part
+            - superseded
+            - retired_split
+          title: Kind
+          type: string
+        obo:
+          anyOf:
+            - enum:
+                - replaced_by
+                - consider
+              type: string
+            - type: "null"
+          default: null
+          title: Obo
+        target:
+          anyOf:
+            - "$ref": "#/components/schemas/DocumentMergeRef"
+            - type: "null"
+          default: null
+      required:
+        - kind
+      title: DocumentMergeBanner
+      type: object
+    DocumentMergeDocBrief:
+      additionalProperties: false
+      description: "Summary of one document inside a merge proposal."
+      properties:
+        id:
+          title: Id
+          type: string
+        title:
+          title: Title
+          type: string
+        url:
+          anyOf:
+            - type: string
+            - type: "null"
+          default: null
+          title: Url
+        source_type:
+          anyOf:
+            - type: string
+            - type: "null"
+          default: null
+          title: "Source Type"
+        author:
+          anyOf:
+            - type: string
+            - type: "null"
+          default: null
+          title: Author
+        published_at:
+          anyOf:
+            - type: string
+            - type: "null"
+          default: null
+          title: "Published At"
+        fetched_at:
+          anyOf:
+            - type: number
+            - type: "null"
+          default: null
+          title: "Fetched At"
+        raw_chars:
+          default: 0
+          title: "Raw Chars"
+          type: integer
+        content_hash:
+          default: ""
+          title: "Content Hash"
+          type: string
+        hidden:
+          default: false
+          title: Hidden
+          type: boolean
+        partial:
+          default: false
+          title: Partial
+          type: boolean
+      required:
+        - id
+        - title
+      title: DocumentMergeDocBrief
+      type: object
+    DocumentMergeInfo:
+      additionalProperties: false
+      description: "Read-only document merge metadata exposed on document list and detail responses."
+      properties:
+        id:
+          title: Id
+          type: integer
+        kind:
+          enum:
+            - duplicate
+            - compilation
+          title: Kind
+          type: string
+        role:
+          enum:
+            - representative
+            - copy
+            - compiled
+            - part
+            - retired
+          title: Role
+          type: string
+        member_count:
+          title: "Member Count"
+          type: integer
+        representative:
+          anyOf:
+            - "$ref": "#/components/schemas/DocumentMergeRef"
+            - type: "null"
+          default: null
+        compiled_document:
+          anyOf:
+            - "$ref": "#/components/schemas/DocumentMergeRef"
+            - type: "null"
+          default: null
+        copies:
+          items:
+            "$ref": "#/components/schemas/claire__api__v1__schemas__DocumentMergeMemberItem"
+          title: Copies
+          type: array
+        parts:
+          items:
+            "$ref": "#/components/schemas/claire__api__v1__schemas__DocumentMergeMemberItem"
+          title: Parts
+          type: array
+        banner:
+          anyOf:
+            - "$ref": "#/components/schemas/DocumentMergeBanner"
+            - type: "null"
+          default: null
+        split_reason:
+          anyOf:
+            - type: string
+            - type: "null"
+          default: null
+          title: "Split Reason"
+        obo_relation:
+          anyOf:
+            - enum:
+                - replaced_by
+                - consider
+              type: string
+            - type: "null"
+          default: null
+          title: "Obo Relation"
+        successor_compiled_document:
+          anyOf:
+            - "$ref": "#/components/schemas/DocumentMergeRef"
+            - type: "null"
+          default: null
+      required:
+        - id
+        - kind
+        - role
+        - member_count
+      title: DocumentMergeInfo
+      type: object
+    DocumentMergeItem:
+      additionalProperties: false
+      description: "View of one open or split document merge."
+      properties:
+        id:
+          title: Id
+          type: integer
+        kb_number:
+          title: "Kb Number"
+          type: string
+        kind:
+          enum:
+            - duplicate
+            - compilation
+          title: Kind
+          type: string
+        state:
+          enum:
+            - open
+            - split
+          title: State
+          type: string
+        proposal_id:
+          anyOf:
+            - type: integer
+            - type: "null"
+          default: null
+          title: "Proposal Id"
+        representative_document_id:
+          anyOf:
+            - type: string
+            - type: "null"
+          default: null
+          title: "Representative Document Id"
+        compiled_document_id:
+          anyOf:
+            - type: string
+            - type: "null"
+          default: null
+          title: "Compiled Document Id"
+        applied_at:
+          title: "Applied At"
+          type: number
+        applied_by_me:
+          default: false
+          title: "Applied By Me"
+          type: boolean
+        split_at:
+          anyOf:
+            - type: number
+            - type: "null"
+          default: null
+          title: "Split At"
+        split_by_me:
+          default: false
+          title: "Split By Me"
+          type: boolean
+        split_reason:
+          anyOf:
+            - type: string
+            - type: "null"
+          default: null
+          title: "Split Reason"
+        supersedes:
+          anyOf:
+            - type: integer
+            - type: "null"
+          default: null
+          title: Supersedes
+        superseded_by:
+          anyOf:
+            - type: integer
+            - type: "null"
+          default: null
+          title: "Superseded By"
+        members:
+          items:
+            "$ref": "#/components/schemas/claire__api__v1__document_merge__DocumentMergeMemberItem"
+          title: Members
+          type: array
+      required:
+        - id
+        - kb_number
+        - kind
+        - state
+        - applied_at
+        - members
+      title: DocumentMergeItem
+      type: object
+    DocumentMergeListResponse:
+      additionalProperties: false
+      description: "Response for `GET /api/v1/kbs/{kb}/document-merges`."
+      properties:
+        kb_number:
+          title: "Kb Number"
+          type: string
+        merges:
+          items:
+            "$ref": "#/components/schemas/DocumentMergeItem"
+          title: Merges
+          type: array
+      required:
+        - kb_number
+        - merges
+      title: DocumentMergeListResponse
+      type: object
+    DocumentMergeOwnVerdict:
+      additionalProperties: false
+      description: "Latest verdict recorded by the authenticated caller on a proposal."
+      properties:
+        verdict:
+          enum:
+            - apply
+            - reject
+            - unsure
+          title: Verdict
+          type: string
+        note:
+          anyOf:
+            - type: string
+            - type: "null"
+          default: null
+          title: Note
+        created_at:
+          title: "Created At"
+          type: number
+      required:
+        - verdict
+        - created_at
+      title: DocumentMergeOwnVerdict
+      type: object
+    DocumentMergeProposalEffects:
+      additionalProperties: false
+      description: "Predicted effects shown before a person submits an apply verdict (Section 11.2)."
+      properties:
+        leaves_lists:
+          items:
+            type: string
+          title: "Leaves Lists"
+          type: array
+        representative_document_id:
+          anyOf:
+            - type: string
+            - type: "null"
+          default: null
+          title: "Representative Document Id"
+        compiled_title:
+          anyOf:
+            - type: string
+            - type: "null"
+          default: null
+          title: "Compiled Title"
+        federation_activity:
+          default: false
+          title: "Federation Activity"
+          type: boolean
+      required:
+        - leaves_lists
+      title: DocumentMergeProposalEffects
+      type: object
+    DocumentMergeProposalItem:
+      additionalProperties: false
+      description: "Detailed view of one document merge or split proposal."
+      properties:
+        id:
+          title: Id
+          type: integer
+        kb_number:
+          title: "Kb Number"
+          type: string
+        candidate_id:
+          anyOf:
+            - type: integer
+            - type: "null"
+          default: null
+          title: "Candidate Id"
+        kind:
+          enum:
+            - duplicate
+            - compilation
+            - split
+          title: Kind
+          type: string
+        status:
+          enum:
+            - open
+            - applied
+            - rejected
+            - invalid
+            - expired
+          title: Status
+          type: string
+        member_ids:
+          items:
+            type: string
+          title: "Member Ids"
+          type: array
+        members:
+          items:
+            "$ref": "#/components/schemas/DocumentMergeDocBrief"
+          title: Members
+          type: array
+        member_content_hashes:
+          additionalProperties:
+            type: string
+          title: "Member Content Hashes"
+          type: object
+        order:
+          anyOf:
+            - items:
+                type: string
+              type: array
+            - type: "null"
+          default: null
+          title: Order
+        title:
+          anyOf:
+            - type: string
+            - type: "null"
+          default: null
+          title: Title
+        merge_id:
+          anyOf:
+            - type: integer
+            - type: "null"
+          default: null
+          title: "Merge Id"
+        judgement:
+          additionalProperties: true
+          title: Judgement
+          type: object
+        signals:
+          anyOf:
+            - {}
+            - type: "null"
+          default: null
+          title: Signals
+        directional_relation:
+          anyOf:
+            - type: string
+            - type: "null"
+          default: null
+          title: "Directional Relation"
+        provider:
+          anyOf:
+            - type: string
+            - type: "null"
+          default: null
+          title: Provider
+        model:
+          anyOf:
+            - type: string
+            - type: "null"
+          default: null
+          title: Model
+        prompt_version:
+          anyOf:
+            - type: string
+            - type: "null"
+          default: null
+          title: "Prompt Version"
+        verdicts:
+          "$ref": "#/components/schemas/DocumentMergeVerdictsSummary"
+        effects:
+          anyOf:
+            - "$ref": "#/components/schemas/DocumentMergeProposalEffects"
+            - type: "null"
+          default: null
+        created_at:
+          title: "Created At"
+          type: number
+        decided_at:
+          anyOf:
+            - type: number
+            - type: "null"
+          default: null
+          title: "Decided At"
+      required:
+        - id
+        - kb_number
+        - kind
+        - status
+        - member_ids
+        - members
+        - member_content_hashes
+        - judgement
+        - verdicts
+        - created_at
+      title: DocumentMergeProposalItem
+      type: object
+    DocumentMergeProposalListResponse:
+      additionalProperties: false
+      description: "Response for `GET /api/v1/kbs/{kb}/document-merges/proposals`."
+      properties:
+        kb_number:
+          title: "Kb Number"
+          type: string
+        proposals:
+          items:
+            "$ref": "#/components/schemas/DocumentMergeProposalItem"
+          title: Proposals
+          type: array
+      required:
+        - kb_number
+        - proposals
+      title: DocumentMergeProposalListResponse
+      type: object
+    DocumentMergeRef:
+      additionalProperties: false
+      description: "Referenced representative, compiled, or successor document in merge metadata."
+      properties:
+        id:
+          title: Id
+          type: string
+        title:
+          title: Title
+          type: string
+        url:
+          anyOf:
+            - type: string
+            - type: "null"
+          default: null
+          title: Url
+        permalink:
+          anyOf:
+            - type: string
+            - type: "null"
+          default: null
+          title: Permalink
+      required:
+        - id
+        - title
+      title: DocumentMergeRef
+      type: object
+    DocumentMergeSplitRequest:
+      additionalProperties: false
+      description: "Request body for `POST /api/v1/kbs/{kb}/document-merges/{id}/split`."
+      properties:
+        reason:
+          default: ""
+          maxLength: 500
+          title: Reason
+          type: string
+      title: DocumentMergeSplitRequest
+      type: object
+    DocumentMergeSplitResponse:
+      additionalProperties: false
+      description: "Response for `POST /api/v1/kbs/{kb}/document-merges/{id}/split`."
+      properties:
+        merge:
+          "$ref": "#/components/schemas/DocumentMergeItem"
+        reason_note:
+          anyOf:
+            - type: string
+            - type: "null"
+          default: null
+          title: "Reason Note"
+      required:
+        - merge
+      title: DocumentMergeSplitResponse
+      type: object
+    DocumentMergeSweepRequest:
+      additionalProperties: false
+      description: "Optional request body for `POST /api/v1/kbs/{kb}/document-merges/sweep`."
+      properties:
+        dry_run:
+          default: false
+          title: "Dry Run"
+          type: boolean
+        limit:
+          anyOf:
+            - maximum: 500
+              minimum: 1
+              type: integer
+            - type: "null"
+          default: null
+          title: Limit
+      title: DocumentMergeSweepRequest
+      type: object
+    DocumentMergeSweepResponse:
+      additionalProperties: false
+      description: "Response for `POST /api/v1/kbs/{kb}/document-merges/sweep`."
+      properties:
+        kb_number:
+          title: "Kb Number"
+          type: string
+        dry_run:
+          title: "Dry Run"
+          type: boolean
+        result:
+          additionalProperties: true
+          title: Result
+          type: object
+      required:
+        - kb_number
+        - dry_run
+        - result
+      title: DocumentMergeSweepResponse
+      type: object
+    DocumentMergeVerdictRequest:
+      additionalProperties: false
+      description: "Request body for `POST /api/v1/kbs/{kb}/document-merges/proposals/{id}/verdict`. No member field is permitted."
+      properties:
+        verdict:
+          enum:
+            - apply
+            - reject
+            - unsure
+          title: Verdict
+          type: string
+        note:
+          anyOf:
+            - maxLength: 500
+              type: string
+            - type: "null"
+          default: null
+          title: Note
+      required:
+        - verdict
+      title: DocumentMergeVerdictRequest
+      type: object
+    DocumentMergeVerdictResponse:
+      additionalProperties: false
+      description: "Response for `POST /api/v1/kbs/{kb}/document-merges/proposals/{id}/verdict`."
+      properties:
+        proposal:
+          "$ref": "#/components/schemas/DocumentMergeProposalItem"
+        verdict:
+          enum:
+            - apply
+            - reject
+            - unsure
+          title: Verdict
+          type: string
+        status:
+          title: Status
+          type: string
+        merge:
+          anyOf:
+            - "$ref": "#/components/schemas/DocumentMergeItem"
+            - type: "null"
+          default: null
+        followup_candidate_id:
+          anyOf:
+            - type: integer
+            - type: "null"
+          default: null
+          title: "Followup Candidate Id"
+      required:
+        - proposal
+        - verdict
+        - status
+      title: DocumentMergeVerdictResponse
+      type: object
+    DocumentMergeVerdictsSummary:
+      additionalProperties: false
+      description: "Aggregated verdict counts and caller verdict for one proposal."
+      properties:
+        counts:
+          additionalProperties:
+            type: integer
+          title: Counts
+          type: object
+        own:
+          anyOf:
+            - "$ref": "#/components/schemas/DocumentMergeOwnVerdict"
+            - type: "null"
+          default: null
+      required:
+        - counts
+      title: DocumentMergeVerdictsSummary
       type: object
     DocumentRenditionItem:
       additionalProperties: false
@@ -7897,6 +8887,82 @@ components:
         - withdrawn
         - contribution_blocked
       title: WithdrawContributionResponse
+      type: object
+    claire__api__v1__document_merge__DocumentMergeMemberItem:
+      additionalProperties: false
+      description: "Member entry inside a recorded document merge."
+      properties:
+        document_id:
+          title: "Document Id"
+          type: string
+        position:
+          title: Position
+          type: integer
+        content_hash_at_apply:
+          title: "Content Hash At Apply"
+          type: string
+        title:
+          anyOf:
+            - type: string
+            - type: "null"
+          default: null
+          title: Title
+        url:
+          anyOf:
+            - type: string
+            - type: "null"
+          default: null
+          title: Url
+      required:
+        - document_id
+        - position
+        - content_hash_at_apply
+      title: DocumentMergeMemberItem
+      type: object
+    claire__api__v1__schemas__DocumentMergeMemberItem:
+      additionalProperties: false
+      description: "Copy or ordered part entry attached to merge view metadata."
+      properties:
+        id:
+          title: Id
+          type: string
+        title:
+          title: Title
+          type: string
+        url:
+          anyOf:
+            - type: string
+            - type: "null"
+          default: null
+          title: Url
+        permalink:
+          anyOf:
+            - type: string
+            - type: "null"
+          default: null
+          title: Permalink
+        source_type:
+          anyOf:
+            - type: string
+            - type: "null"
+          default: null
+          title: "Source Type"
+        fetched_at:
+          anyOf:
+            - type: number
+            - type: "null"
+          default: null
+          title: "Fetched At"
+        position:
+          anyOf:
+            - type: integer
+            - type: "null"
+          default: null
+          title: Position
+      required:
+        - id
+        - title
+      title: DocumentMergeMemberItem
       type: object
   securitySchemes:
     OAuth2:

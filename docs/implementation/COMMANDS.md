@@ -20,7 +20,7 @@
    * [3.4 재생성, 백필, 포맷 마이그레이션 및 복구](#34-재생성-백필-포맷-마이그레이션-및-복구)
    * [작업 진행률 및 중단 보고](#작업-진행률-및-중단-보고)
    * [3.5 자동 확장 (Expand)](#35-자동-확장-expand)
-   * [3.6 중복 정리 및 정규화 (Dedup & Canon)](#36-중복-정리-및-정규화-dedup--canon)
+   * [3.6 문서 병합 및 정규화 (Document Merge & Canon)](#36-문서-병합-및-정규화-document-merge--canon)
    * [3.7 감시 및 문서 관리 (Watch & Doc)](#37-감시-및-문서-관리-watch--doc)
    * [3.8 데이터 수명주기 및 오염 소각 (Lifecycle & Purge)](#38-데이터-수명주기-및-오염-소각-lifecycle--purge)
    * [3.9 관측성 및 문제 해결 (Observability, Telemetry & Support Bundle)](#39-관측성-및-문제-해결-observability-telemetry--support-bundle)
@@ -596,10 +596,13 @@ FTS5 전문 검색과 벡터 임베딩 코사인 유사도를 결합한 하이�
 
 ---
 
-### 3.6 중복 정리 및 정규화 (Dedup & Canon)
+### 3.6 문서 병합 및 정규화 (Document Merge & Canon)
 
-* `claire dedup-scan [--threshold 0.90] [--min-len 500] [-t <theme>]`: MinHash LSH 기반으로 내용이 유사한 근사 중복(Near-duplicate) 문서 클러스터 탐지 및 보고 (비파괴 진단). 한 지식 베이스의 문서만 비교한다 (`-t`가 없으면 설정의 지식 베이스). `dedup-merge`와 웹 `/dedup/scan`도 같다.
-* `claire dedup-merge [--threshold 0.90] [--min-len 500] [--apply] [--dry-run] [--yes] [-t <theme>]`: 탐지된 중복 문서를 대표 문서(Keeper)로 병합하고 지식그래프 엣지 통합 (기본: dry-run, 실행: `--apply`).
+* `claire doc-merge` (`src/claire/cli.py::cmd_doc_merge`, host: `./cb-manuscript app doc-merge ...`): Read-only inspection and LLM sweep commands for Document Merge and Split ([`DOCUMENT_MERGE_AND_SPLIT_DESIGN.md`](../design/DOCUMENT_MERGE_AND_SPLIT_DESIGN.md) Section 10.5). Verdicts and splits are person-only in the WebUI (`access="owner"`, cookie session); no CLI subcommand gives a verdict or splits a merge. All subcommands follow the `--json` (`AgentOutput`, `PRINCIPLES.md` C3) and `--yes`/`-y` contracts:
+  * `claire doc-merge candidates [-t <theme>] [--status {open|judged|closed|all}] [--detect] [--limit <N>] [--yes] [--json]`: List deterministic merge candidates for one knowledge base (`-t`) or all knowledge bases (`--status` default `open`, `--limit` default `50`, `0` = all). Pass `--detect` to run deterministic candidate detection (`src/claire/extract/document_merge.py::detect_candidates_for_kb`) before listing.
+  * `claire doc-merge sweep [-t <theme> | --all] [--dry-run] [--limit <N>] [--yes] [--json]`: Evaluate open merge candidates with the server LLM provider (`src/claire/extract/document_merge_sweep.py::run_sweep`, trigger `cli`). `--dry-run` counts open candidates and estimated model calls without calling the provider or modifying the database. `--limit` caps model calls (`>= 1`).
+  * `claire doc-merge proposals [-t <theme>] [--status {open|applied|rejected|invalid|expired}] [--kind {duplicate|compilation|split}] [--limit <N>] [--yes] [--json]`: List merge and split proposals (`--limit` default `50`, `0` = all).
+  * `claire doc-merge merges [-t <theme>] [--state {open|split}] [--limit <N>] [--yes] [--json]`: List open or split document merges (`--limit` default `50`, `0` = all).
 * `claire recanonicalize [--apply] [--dry-run]`: URL 정규화 규칙(ArXiv 버전 번호 통일 등)을 기존 문서에 재계산하여 일괄 갱신 (기본: dry-run, 실행: `--apply`).
 
 ---
@@ -1028,9 +1031,9 @@ The Telegram ingest reply has the same action as the inline button "Contribute t
   * `regenerate --summary`는 `extractions.raw_response`의 요약만 교체하므로 그래프 무결성에 영향이 없다.
   * `regenerate --detail`은 상세 렌더링 텍스트를 새로 작성하지만, 본문 변경에 따른 새로운 엔티티/관계의 자동 재추출은 수행하지 않는다. 본문 내용 변경에 따른 전체 그래프 갱신이 필요할 경우 `reextract`를 실행해야 한다.
 
-### 4.3 `claire doctor` (끊긴 참조 정리) vs `claire dedup-merge`
+### 4.3 `claire doctor` (끊긴 참조 정리) vs `claire doc-merge` / `reextract`
 * **결정론적 끊긴 참조 정리 (`doctor --heal`)**: 고아 관계 제거, 출처 배열 정제, 고아 엔티티 삭제, FTS 재구축 등 SQL/규칙 기반 정리는 100% 완전 자동 지원된다.
-* **의미론적 개체 통합 (LLM Semantic Merge)**: 표기가 약간 다른 동일 인물/개체(예: `Antigravity`와 `Google Antigravity`)의 의미론적 병합은 `doctor --heal`의 범위가 아니며, `dedup-merge`(문서 병합) 또는 재추출(`reextract`) 파이프라인에서 수행된다. 별칭 교정(§3.20)은 두 엔티티를 중복으로 판정해 엔티티 쌍 검토 항목을 만들 뿐 병합하지 않는다.
+* **문서 병합과 개체 통합**: 문서 간 중복·합본 통합은 `claire doc-merge` 및 웹 콘솔의 비파괴 문서 병합·분리 파이프라인(`document_merges`)에서 사람 판정으로 수행한다(구 `dedup-scan`·`dedup-merge`는 제거됨). 표기가 약간 다른 동일 인물/개체(예: `Antigravity`와 `Google Antigravity`)의 의미론적 병합은 `doctor --heal`의 범위가 아니며 재추출(`reextract`) 파이프라인에서 수행된다. 별칭 교정(§3.20)은 두 엔티티를 중복으로 판정해 엔티티 쌍 검토 항목을 만들 뿐 병합하지 않는다.
 
 ### 4.4 `sqlite-vec` 벡터 확장 모듈
 * `sqlite-vec` 바이너리 확장이 호스트 환경에서 로드 가능한 경우(`probe_sqlite_vec` OK) 네이티브 벡터 인덱스를 사용한다.

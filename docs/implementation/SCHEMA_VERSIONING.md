@@ -56,8 +56,9 @@ v13은 사용자 기능을 더하지 않은 version이다. v9의 테이블, 컬�
 | 66 | 직전 version (아래 "v66" 절) | 선언적 TBox·명제 테이블(`propositions`, `proposition_evidence`), `relations` 시간·출처 투영 열, 안전 업서트(`ON CONFLICT DO UPDATE`) |
 | 67 | 직전 version (아래 "v67" 절) | 발행 취소 시각 `federation_objects.withdrawn_at` |
 | 68 | 직전 version (아래 "v68" 절) | v14 이전 승격 DB의 `relations(kb_id, type, source_id, target_id)` 고유 인덱스 `idx_relations_kb_triple` 보장 |
-| 69 | 현재 version (아래 "v69" 절) | 개인 지식 베이스의 저장된 이름과 설명(`knowledge_bases.label`, `description`)을 비움: 둘 다 UI 텍스트 |
-| 70 이상 | 미래 version | 현재 코드가 변경하지 않고 거부 |
+| 69 | 직전 version (아래 "v69" 절) | 개인 지식 베이스의 저장된 이름과 설명(`knowledge_bases.label`, `description`)을 비움: 둘 다 UI 텍스트 |
+| 70 | 현재 version (아래 "v70" 절) | 문서 병합·분리 테이블(`document_merge_candidates`, `document_merge_proposals`, `document_merge_verdicts`, `document_merges`, `document_merge_members`, `document_merge_exclusions`), 캐시 `document_merge_state`, LSH 밴드 색인 `document_minhash_bands`, 점검 실행 `document_merge_runs` |
+| 71 이상 | 미래 version | 현재 코드가 변경하지 않고 거부 |
 
 v12는 정본 DB에 진단 테이블을 추가해 관측성 저장소 분리 원칙(PRINCIPLES A4)을 위반했던 version이므로 영구 폐기한다(`RETIRED_SCHEMA_VERSIONS`).
 
@@ -648,6 +649,24 @@ Basis: [`PUBLISH_VIEW_AND_PREVIEW_DESIGN.md`](../design/PUBLISH_VIEW_AND_PREVIEW
 
 ## v69 (no stored name and description for a personal knowledge base)
 
-- **[code]** `src/claire/store/db.py::SCHEMA_VERSION` is `69`. `src/claire/store/db.py::_migrate_v69_personal_kb_label` runs idempotently at each start: it sets `label` and `description` to `''` for each row with `is_personal=1`. The operator does nothing.
+- **[code]** `src/claire/store/db.py::SCHEMA_VERSION` was `69` (now `70`; see "v70" below). `src/claire/store/db.py::_migrate_v69_personal_kb_label` runs idempotently at each start: it sets `label` and `description` to `''` for each row with `is_personal=1`. The operator does nothing.
 - **[code]** Owner decision 2026-12-04: the name of a personal knowledge base is interface text (catalog key `kb.personal.label`) and does not change. Before this version the rows had the Korean name of the first versions (theme 0), "General" (each member signup), or a name that the owner gave. The step clears each of them; a shared knowledge base keeps its name. Owner decision 2026-12-05: the description of a personal knowledge base is interface text too (catalog key `kb.personal.description`), and the step clears it the same way. Details: [`THEMES.md`](THEMES.md) Section 4 (the two kinds of knowledge bases).
 - **[test]** `tests/test_personal_kb_label.py`.
+
+## v70 (document merge, split, LSH band index, and sweep runs)
+
+Basis: [`DOCUMENT_MERGE_AND_SPLIT_DESIGN.md`](../design/DOCUMENT_MERGE_AND_SPLIT_DESIGN.md) Section 18 (`2026-12-05`).
+
+- **[code]** `src/claire/store/db.py::SCHEMA_VERSION` is `70`. `src/claire/store/db.py::_migrate_v70_document_merge` calls `src/claire/store/document_merge.py::ensure_schema` idempotently on startup (`PRINCIPLES.md` A3). The migration creates empty tables and indexes; LSH bands are populated on ingest/sync or via `src/claire/extract/document_merge.py::backfill_minhash_bands`. The operator does nothing.
+- **[code]** Tables and indexes added by `src/claire/store/document_merge.py::SCHEMA`:
+  - `document_merge_candidates` (`id`, `kb_id`, `set_key`, `member_ids`, `signals`, `parent_proposal_id`, `status` in `'open'|'judged'|'closed'`, `close_reason`, `created_at`, `updated_at`), with unique partial index `idx_doc_merge_candidates_open_set` on `(kb_id, set_key) WHERE status = 'open'`, plus `idx_doc_merge_candidates_kb_status` and `idx_doc_merge_candidates_parent`.
+  - `document_merge_proposals` (`id`, `kb_id`, `candidate_id`, `kind` in `'duplicate'|'compilation'|'split'`, `member_ids`, `member_content_hashes`, `"order"`, `title`, `merge_id`, `judgement`, `directional_relation`, `provider`, `model`, `prompt_version`, `status` in `'open'|'applied'|'rejected'|'invalid'|'expired'`, `created_at`, `decided_at`), with `idx_doc_merge_proposals_kb_status` and `idx_doc_merge_proposals_candidate`.
+  - `document_merge_verdicts` (`proposal_id`, `account_id`, `verdict` in `'apply'|'reject'|'unsure'`, `note` up to 500 characters, `created_at`), `PRIMARY KEY (proposal_id, account_id)` and `idx_doc_merge_verdicts_account`.
+  - `document_merges` (`id`, `kb_id`, `kind` in `'duplicate'|'compilation'`, `proposal_id`, `representative_document_id`, `compiled_document_id`, `applied_at`, `applied_by`, `split_at`, `split_by`, `split_reason` in `'person'|'proposal'|'member_purged'|'superseded'`, `supersedes`), with `idx_doc_merges_kb_open`, `idx_doc_merges_rep`, `idx_doc_merges_compiled`, and `idx_doc_merges_supersedes`.
+  - `document_merge_members` (`merge_id`, `document_id`, `position`, `content_hash_at_apply`), `PRIMARY KEY (merge_id, document_id)` and `idx_doc_merge_members_doc`.
+  - `document_merge_exclusions` (`id`, `kb_id`, `set_key`, `member_ids`, `content_hashes`, `source` in `'reject'|'split'`, `created_at`), with `idx_doc_merge_exclusions_kb_set`.
+  - `document_merge_state` (`document_id PRIMARY KEY`, `kb_id`, `merge_id`, `role` in `'representative'|'copy'|'compiled'|'part'|'retired'`), with `idx_doc_merge_state_kb_role` and `idx_doc_merge_state_merge`. Deterministic cache rebuilt exclusively from `document_merges` and `document_merge_members` by `src/claire/store/document_merge.py::rebuild_document_merge_state` (`M2`, `M3`).
+  - `document_minhash_bands` (`kb_id`, `band_index`, `band_hash`, `document_id`), `PRIMARY KEY (kb_id, band_index, band_hash, document_id)`, with `idx_doc_minhash_bands_lookup` and `idx_doc_minhash_bands_doc`.
+  - `document_merge_runs` (`id`, `trigger` in `'schedule'|'admin'|'cli'|'api'|'manual'`, `kb_scope`, `status` in `'running'|'done'|'error'|'cooldown'`, `consecutive_errors`, `cooldown_until`, `started_at`, `finished_at`), with `idx_doc_merge_runs_started`.
+- **[code]** Diagnostic separation (`PRINCIPLES.md` A4) and synthetic `compilation` type: invalid/failed LLM judgement diagnostics, token counts, and latency metrics are stored in `telemetry.db` (`src/claire/store/telemetry.py::record_document_merge_telemetry`), never in `claire.db`. Synthetic `source_type='compilation'` (`src/claire/ingest/source_types.py`) is excluded from raw-text hash mismatch and `raw_char_budget` truncation audits in `src/claire/store/db.py`, and logical quota counting (`src/claire/accounts/server_tier.py::check_document_quota`) excludes `copy`, `part`, and `retired` rows in `document_merge_state`.
+- **[test]** `tests/test_document_merge_store.py`, `tests/test_migrate.py`.

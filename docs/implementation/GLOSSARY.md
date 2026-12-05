@@ -247,9 +247,9 @@ HTTP API 및 시스템 접근 제어에 적용되는 역할과 자격 증명 용
 | 적재 관문 | **확장 게이트** | Expansion Gate | `expand/gate.py`, `judge_gate` | 관련성(0.7)·품질(0.6) 임계. 자동 확장과 맥락 조사가 함께 쓴다 |
 | 대상 조사 | **맥락 조사** | Contextual Research | `src/claire/retrieval/research.py::contextual_research` | 사용자가 고른 대상을 맥락 안의 의미로 웹 조사한다. 링크 확장이 아니다. `fictional` KB에서는 `judge_gate`의 `worldview_aligned=True`와 명시적 `allow_fictional_web_ingest=True`가 모두 없으면 적재를 보류한다(`held_fictional_web_grounding`) |
 | watch 문서 | **주기 재확인** | Watch | `watch_enabled`, `watch_interval_days`, `refresh_queue` (reason `watch`) | 등록 문서를 주기마다 다시 가져온다. "주기 크롤링", "주기 갱신"은 옛 이름이다 |
-| 유사 문서 정리 | **근사 중복 병합** | Near-Duplicate Merge | `dedup-scan`, `dedup-merge`, `/dedup/*` | 본문 유사도로 찾은 중복 문서를 대표 문서로 합친다. 한 지식 베이스의 문서끼리만 비교한다. 엔티티가 아니라 문서를 합친다. 동일 주제 출처 병합과 다르다 |
+| 유사 문서 정리 (폐기됨) | **근사 중복 병합 (폐기됨)** | Near-Duplicate Merge (Retired) | `dedup-scan`, `dedup-merge`, `/dedup/*` | 제거됨 (영구 폐기). **문서 병합**(`document_merge`, `doc-merge`)으로 대체 ([`DOCUMENT_MERGE_AND_SPLIT_DESIGN.md`](../design/DOCUMENT_MERGE_AND_SPLIT_DESIGN.md) §12.1) |
 | 같은 주제 자식 문서 | **동일 주제 출처 병합** | Same-Subject Source Merge | `same_subject`, `same_subject_merge`, `same_subject_shadow` | 링크 확장의 자식 문서를 새 문서로 만들지 않고 부모 문서의 추가 출처로 붙인다. 지금은 꺼져 있고, 모드 `shadow`는 판정만 기록한다 ([EXPANSION.md](EXPANSION.md) §3) |
-| 해소 판정 감사 | **판단 기록 스트림** | Decision Stream | `ResolutionDecision` | `documents.meta.resolution_log` ([GRAPH_BUNDLE_REVIEW.md](GRAPH_BUNDLE_REVIEW.md)) |
+| 해소 판정 감사 | **판단 기록 스트림** | Decision Stream | `ResolutionDecision` | `documents.meta.resolution_log` ([GRAPH_BUNDLE_REVIEW.md](GRAPH_BUNDLE_REVIEW.md)). 사용자 홈·작업 영역 UI는 퇴역했고 백엔드와 히트맵 매트릭스는 유지된다 |
 | 기능 추가 단위 | **플러그인** | Plugin | `plugin_host`, `claire.plugin_sdk`, `claire plugin` | `plugin.toml`이 있는 폴더 하나. 코어 파일을 고치지 않고 기능을 더한다. 서버 관리자가 플러그인 폴더에 설치한다. "이용자 플러그인"은 쓰지 않는다 ([INGESTION.md](INGESTION.md) §2.2) |
 | 서버 관리자의 설치 위치 | **플러그인 폴더** | Plugin Folder | `CLAIRE_PLUGINS_DIR`, `plugin_folder()` | 호스트 `CB_PLUGINS_DIR`(기본 `./var/plugins`), 컨테이너 `/app/var/plugins`(읽기 전용). 데이터 폴더 밖이다 |
 | 릴리스에 포함된 플러그인 | **프로젝트 플러그인** | Project Plugin | `ORIGIN_PROJECT`, 발행자 `claire` | 프로젝트 플러그인 폴더 `<app root>/plugins`와 `plugins/project.lock`에 있다. 출처 값 `project`(플러그인 폴더의 것은 `plugin_folder`) |
@@ -267,7 +267,7 @@ HTTP API 및 시스템 접근 제어에 적용되는 역할과 자격 증명 용
 | Jev shadow 쌍을 사람이 판정 | **엔티티 쌍 검토** | Entity Pair Review | `pair_review_items`, `pair_review_verdicts`, `/api/me/pair-review` | 정보가 있는 shadow 쌍과 별칭 교정의 중복 판정(사유 `alias_collision`)을 대기열에 넣고, 그 지식 베이스를 읽을 수 있는 계정이 판정한다. 판정 2개 이상, 2/3 이상 일치가 합의 라벨이다. 중복 판정 항목은 Jev 수치에 넣지 않는다 ([GRAPH_BUNDLE_REVIEW.md](GRAPH_BUNDLE_REVIEW.md) §5.5) |
 | 제3 엔진의 미리 낸 답 | **사전 라벨** | Pre-label | `prelabel_*`, `decisions_prelabel` | Gemini Decisions API의 확률. 라벨로 세지 않고 사람 판정과 비교만 한다. 10건 중 3건은 판정 전까지 숨긴다 |
 | 동일 엔티티 기준 | **동일 엔티티 규칙** | Same-Entity Rule | `same_entity_rule.py`, `SAME_ENTITY_RULE_VERSION` | LLM 판정, Jev, 사전 라벨, 사람 판정이 함께 쓰는 한 기준. 버전·에디션·제품과 회사·넓은 개념과 좁은 개념은 다른 것이다 |
-| 그래프를 바꾸는 정비 작업의 콘솔 | **그래프 정비** | Graph Maintenance | `graph_maintenance.py`, `console_graph.js`, 역량 `maintain` | `/admin/graph`, `/api/admin/graph/*`. 서버 관리자가 끊긴 참조 정리, 별칭 교정, 엔티티 쌍 검토 현황, 근사 중복 병합을 한곳에서 보고 실행한다. 실험실(`/laboratory`)은 측정만 하고 그래프를 바꾸지 않는다 ([ACCOUNTS.md](ACCOUNTS.md)) |
+| 그래프를 바꾸는 정비 작업의 콘솔 | **그래프 정비** | Graph Maintenance | `graph_maintenance.py`, `console_graph.js`, 역량 `maintain` | `/admin/graph`, `/api/admin/graph/*`. 서버 관리자가 끊긴 참조 정리, 별칭 교정, 엔티티 쌍 검토 현황, 문서 병합을 한곳에서 보고 실행한다. 실험실(`/laboratory`)은 측정만 하고 그래프를 바꾸지 않는다 ([ACCOUNTS.md](ACCOUNTS.md)) |
 | `heal_graph` | **끊긴 참조 정리** | Broken Reference Cleanup | `heal_graph` (코드 이름 유지, `dry_run`), `claire doctor --heal`, `claire audit --check graph --heal` | 없는 엔티티를 가리키는 관계, 없는 문서를 가리키는 출처, 출처 없는 엔티티, 엔티티 없는 임베딩을 지우고 엔티티 검색 색인을 다시 만든다. 내용을 판단하지 않는다. "지식그래프 수복"은 옛 이름이다 |
 | 이 기능 | **별칭 교정** | Alias Correction | `claire.extract.alias_correction*`, `claire alias-correction` | 다른 것을 가리킬 수 있는 별칭을 찾아 Gemini Decisions에 묻고, 별칭을 제거·이전하거나 두 엔티티를 중복으로 판정한다. "셀프 힐링"은 요청의 말이고 화면 용어가 아니다 ([EXTRACTION.md](EXTRACTION.md) §4.7) |
 | 엔티티 하나의 의심 별칭 하나 | **교정 건** | Correction Case | `alias_correction_cases` | (지식 베이스, 엔티티, 별칭) 하나와 그 스냅숏·근거·답·상태. 분류는 `name_collision`, `shared_alias`, `version_alias` |
@@ -277,7 +277,7 @@ HTTP API 및 시스템 접근 제어에 적용되는 역할과 자격 증명 용
 | 별칭을 옮기는 동작 | **별칭 이전** | Alias Move | 동작 `move_alias`, 제안 `move` | 별칭을 다른 엔티티로 옮기고 원래 엔티티에 별칭 제외를 만든다 |
 | 진입 검사가 거른 별칭을 더하는 동작 | **별칭 인정** | Alias Admission | 동작 `admit_alias`, 제안 `admit` | 판정 `apply`만 더한다(역할 `propose`만, 자동 교정 없음). 되돌리면 지운다 |
 | 두 엔티티가 한 대상이라는 판정 | **중복 판정** | Duplicate Judgement | 제안 `duplicate` | 엔티티 쌍 검토 항목(사유 `alias_collision`)이 된다. 병합하지 않는다 |
-| 교정 건에 대한 사람의 결정 | **판정** | Verdict | `alias_correction_verdicts` | `apply`, `reject`, `unsure`, 그리고 자동 교정의 `confirm`. 엔티티 쌍 검토와 같은 말이다 |
+| 교정 건·병합 제안에 대한 사람의 결정 | **판정** | Verdict | `alias_correction_verdicts`, `document_merge_verdicts` | `apply`, `reject`, `unsure`, 그리고 자동 교정의 `confirm`. 엔티티 쌍 검토·별칭 교정·문서 병합에서 같은 말로 쓴다 |
 | 사람 없이 적용하는 역할 | **자동 교정** | Automatic Correction | 역할 `auto`, 행위자 `engine:auto`, 알림 `alias_correction_auto` | 동작 분류(`remove`, `move`)가 이 역할이고 연속 확인 건수가 유지되는 동안 일괄 점검이 바로 적용한다 |
 | 사람을 기다리는 역할 | **제안** | Proposal | 역할 `propose` | 교정 건이 판정을 기다린다. 초기값이다 |
 | 자동 교정에 필요한 연속 정답 라벨 수 | **연속 확인 건수** | Required Streak | 설정 `alias_correction.required_streak.<분류>` | 그 동작 분류의 최근 N개 라벨(현재 모델)이 모두 정답이어야 한다. 초기값 10, `/admin/graph`에서 1~1,000 |
@@ -288,3 +288,15 @@ HTTP API 및 시스템 접근 제어에 적용되는 역할과 자격 증명 용
 | UTC 반열린 시간 유효 범위 | **시간 유효 구간** | Temporal Validity Interval | `normalize_utc_instant`, `validate_temporal_interval`, `instant_in_interval` (`src/claire/store/temporal.py`) | `[valid_from, valid_to)` 반열린 UTC ISO-8601 구간 (`YYYY-MM-DDTHH:MM:SSZ`) |
 | LLM 없는 결정론적 간선 생성·검증 | **규칙 추론** | Rule Inference | `reconcile_kb`, `materialize_symmetry_for_edge` (`src/claire/store/inference.py`) | `RULE_SYMMETRY`, `RULE_TRANSITIVE_2HOP`/`3HOP`, `RULE_ACYCLIC`, `RULE_CONTRADICTION` (§1.17) |
 | 공존 불가능한 활성 명제 묶음 | **모순 그룹** | Contradiction Group | `ContradictionRecord`, `deterministic_contradiction_group_id` (`src/claire/ontology/inference.py`) | `propositions.contradiction_group_id` (`contra_<16hex>`), `/admin/graph` 표시 |
+| 같은 KB 문서의 비파괴 통합 기능 | **문서 병합** | Document Merge | `document_merge`, `doc-merge` | 기록된 단언(`document_merges`, `document_merge_members`)으로 한 지식 베이스의 둘 이상 문서를 하나의 단위로 보인다. 구성 문서의 저장 데이터를 바꾸지 않는다. 엔티티 병합·테마 병합·기여 병합과 다르다 |
+| 중복 적재 병합 종류 | **복본 병합** | Duplicate Merge | kind `duplicate` | 내용이 같은 문서들의 병합. 결정론적 규칙으로 고른 대표 문서 하나만 목록에 보인다 |
+| 복본 병합에서 보이는 문서 | **대표 문서** | Representative | `representative_document_id`, role `representative` | 적용 시점의 결정론적 보존 규칙(비숨김 우선, 비부분 우선, 최장 원문, 최조 적재 시각, ID 사전순)으로 선택된 문서 |
+| 복본 병합의 나머지 구성 문서 | **복본** | Copy | role `copy` | 복본 병합에서 대표 문서가 아닌 구성 문서. 고유 주소로 계속 읽을 수 있으며 목록에서는 대표 문서로 접힌다 |
+| 분할 문서 병합 종류 | **합본 병합** | Compilation Merge | kind `compilation` | 한 저작물의 순서 있는 부분 문서들을 묶는 병합. 새 합본 문서를 만들어 목록에 보인다(v1에서는 그래프 추출 없음) |
+| 합본 병합이 만든 새 문서 | **합본** | Compiled Document | `compiled_document_id`, `source_type='compilation'`, role `compiled` | 부분 문서들의 원문을 순서대로 이어 만든 캐시 문서. 분리하면 은퇴(`retired`)한다 |
+| 합본 병합의 구성 문서 | **부분 문서** | Part | role `part` | 합본 병합에 속한 개별 순서 문서. 고유 주소로 계속 읽을 수 있으며 목록에서는 합본으로 접힌다 |
+| 병합 되돌리기 동작 | **문서 분리** | Document Split | action `split`, `split_reason` | 열린 병합을 닫고 합본을 은퇴시키며 구성 문서를 다시 별도 문서로 보인다 |
+| LLM이 만든 병합·분리 제안 | **병합 제안** | Merge Proposal | `document_merge_proposals` | LLM 판정과 인용 검증을 통과한 제안(`duplicate`, `compilation`, `split`). 사람 세션 판정을 기다린다 |
+| 결정론적 신호로 모은 후보 | **병합 후보** | Merge Candidate | `document_merge_candidates` | 적재·갱신·탐지 때 결정론적 신호로 등록한 후보 집합. 모델 호출 전 불변식 검사를 거친다 |
+| 동일 집합 재제안 방지 기록 | **병합 제외** | Merge Exclusion | `document_merge_exclusions` | `reject` 판정 또는 `person`/`proposal` 분리가 남기는 제외 기록. 구성 문서 내용 해시가 바뀌기 전까지 같은 집합을 다시 제안하지 않는다 |
+| 열린 후보를 LLM에 묻는 실행 | **병합 점검** | Merge Sweep | `doc-merge sweep`, `document_merge_runs` | 지식 베이스의 열린 병합 후보를 검사해 제안을 만드는 배치 실행. 적재 중에는 돌지 않는다 |
