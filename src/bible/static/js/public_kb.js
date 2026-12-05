@@ -294,7 +294,9 @@
           columns: [
             { label: t("kb.dlg.col_document"), render: function (c) {
               var title = esc(c.title || c.document || "—");
+              var mergeCount = Number(c.member_count) || 0;
               return (c.state === "visible" ? '<a href="' + esc(kbHref(kbNum) + "?doc=" + encodeURIComponent(c.document)) + '"><strong>' + title + "</strong></a>" : "<strong>" + title + "</strong>") +
+                (mergeCount > 1 ? ' <span class="claire-tag doc-merge-badge" data-merge-badge="1" data-merge-count="' + esc(String(mergeCount)) + '">' + esc(t("kb.pub.doc_merge_badge", { count: mergeCount })) + "</span>" : "") +
                 (c.state !== "visible" ? ' <span class="claire-tag warn">' + esc(dlgs().stateLabel(c.state)) + "</span>" : "");
             } },
             // The contributor: an account of this server, or the actor of an account of another server (the credit of a copy, federation design Section 10.1), as on the review page. Only an account that is gone is "deleted account".

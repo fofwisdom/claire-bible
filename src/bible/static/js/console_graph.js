@@ -390,7 +390,7 @@
     var rows = DM_KINDS.map(function (k) {
       var item = kinds[k] || {};
       var totalLabels = item.labels != null ? item.labels : ((item.correct || 0) + (item.wrong || 0));
-      return '<tr data-dm-report="' + esc(k) + '"><td>' + esc(tr("console.doc_merge.kind." + k)) + "</td><td>" + num(totalLabels) + "</td><td>" + num(item.correct || 0) + " / " + num(item.wrong || 0) + "</td><td>" + esc(item.precision == null ? "—" : Number(item.precision).toFixed(4)) + "</td><td>" + esc(item.precision_low95 == null ? "—" : Number(item.precision_low95).toFixed(4)) + "</td><td>" + num(item.open || 0) + " / " + num(item.invalid || 0) + "</td></tr>";
+      return '<tr data-dm-report="' + esc(k) + '"><td>' + esc(tr("console.js.doc_merge.kind." + k)) + "</td><td>" + num(totalLabels) + "</td><td>" + num(item.correct || 0) + " / " + num(item.wrong || 0) + "</td><td>" + esc(item.precision == null ? "—" : Number(item.precision).toFixed(4)) + "</td><td>" + esc(item.precision_low95 == null ? "—" : Number(item.precision_low95).toFixed(4)) + "</td><td>" + num(item.open || 0) + " / " + num(item.invalid || 0) + "</td></tr>";
     }).join("");
     var headers = [
       tr("console.js.admin.graph.dm.col.kind"),

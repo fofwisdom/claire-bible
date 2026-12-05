@@ -3740,13 +3740,17 @@ function docItemHtml(dc){
     ? '<button type="button" class="dochide-btn'+(hid?' hidden-on':'')+'" title="'+(hid?tr("ws.list.unhide"):tr("ws.list.hide"))+'" aria-label="'+(hid?tr("ws.list.unhide"):tr("ws.list.hide"))+'" onclick="event.stopPropagation();toggleHide('+jsArg(dc.id)+','+(!hid)+')"><span data-icon="'+(hid?'eye':'eye-off')+'"></span></button>'
     : '';
   const rail = canWrite() ? '<span class="docitem-rail">'+pinBtn+hideBtn+'</span>' : pinBtn;
+  const mergeCount = Number(dc.member_count) || 0;
+  const mergeBadge = mergeCount > 1
+    ? '<span class="doc-merge-badge" data-merge-badge="1" data-merge-count="' + esc(String(mergeCount)) + '">' + esc(tr("ws.doc_merge.badge", { count: mergeCount })) + '</span>'
+    : '';
   return '<div class="docitem'+(dc.id===activeDoc?' active':'')+(unread?' unread':'')+(hid?' hidden-doc':'')+
     '" onclick="selectDoc('+jsArg(dc.id)+')">'+
     '<div class=doctitle-line>'+
     rail+
     (watching?'<span class=wbadge title="' + tr("ws.list.watch") + '"><span data-icon="restore"></span></span>':'')+
     (unread?'<span class=ubadge title="' + tr("ws.list.unread") + '">●</span>':'')+
-    '<b>'+esc(dc.title)+'</b><span class=st>'+esc(dc.source_type||'')+'</span>'+
+    '<b>'+esc(dc.title)+'</b>'+mergeBadge+'<span class=st>'+esc(dc.source_type||'')+'</span>'+
     '</div>'+
     (dc.summary?'<p>'+esc(dc.summary.slice(0,110))+'</p>':'')+'</div>';
 }

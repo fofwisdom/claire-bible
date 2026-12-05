@@ -47,9 +47,9 @@
 
   function errorText(r) {
     var code = errorCode(r);
-    var key = "console.doc_merge.err." + code;
+    var key = "console.js.doc_merge.err." + code;
     var text = tr(key);
-    return text !== key ? text : tr("console.doc_merge.failed", { error: code });
+    return text !== key ? text : tr("console.js.doc_merge.failed", { error: code });
   }
 
   function bootstrap() {
@@ -67,13 +67,13 @@
   function v1Base(kb) { return "/api/v1/kbs/" + encodeURIComponent(kb) + "/document-merges"; }
 
   function kindLabel(kind) {
-    var key = "console.doc_merge.kind." + kind;
+    var key = "console.js.doc_merge.kind." + kind;
     var text = tr(key);
     return text !== key ? text : String(kind || "—");
   }
 
   function proposalStatusLabel(status) {
-    var key = "console.doc_merge.proposal_status." + status;
+    var key = "console.js.doc_merge.proposal_status." + status;
     var text = tr(key);
     return text !== key ? text : String(status || "—");
   }
@@ -86,7 +86,7 @@
   }
 
   function mergeStateLabel(state) {
-    var key = "console.doc_merge.merge_state." + state;
+    var key = "console.js.doc_merge.merge_state." + state;
     var text = tr(key);
     return text !== key ? text : String(state || "—");
   }
@@ -96,20 +96,20 @@
   }
 
   function relationLabel(rel) {
-    var key = "console.doc_merge.relation." + rel;
+    var key = "console.js.doc_merge.relation." + rel;
     var text = tr(key);
     return text !== key ? text : String(rel || "—");
   }
 
   function splitReasonLabel(reason) {
     if (!reason) return "—";
-    var key = "console.doc_merge.split_reason." + reason;
+    var key = "console.js.doc_merge.split_reason." + reason;
     var text = tr(key);
     return text !== key ? text : String(reason);
   }
 
   function signalLabel(sig) {
-    var key = "console.doc_merge.signal." + sig;
+    var key = "console.js.doc_merge.signal." + sig;
     var text = tr(key);
     return text !== key ? text : String(sig);
   }
@@ -125,8 +125,8 @@
 
   function docDatesText(doc) {
     var parts = [];
-    if (doc.published_at) parts.push(tr("console.doc_merge.date_published", { date: doc.published_at }));
-    if (doc.fetched_at) parts.push(tr("console.doc_merge.date_fetched", { date: when(doc.fetched_at) }));
+    if (doc.published_at) parts.push(tr("console.js.doc_merge.date_published", { date: doc.published_at }));
+    if (doc.fetched_at) parts.push(tr("console.js.doc_merge.date_fetched", { date: when(doc.fetched_at) }));
     return parts.join(" · ") || "—";
   }
 
@@ -265,15 +265,15 @@
 
   Panel.prototype.proposalsListCardHtml = function () {
     var self = this;
-    var filterOpts = [["", tr("console.doc_merge.filter.all")]].concat(PROPOSAL_STATUSES.map(function (s) { return [s, proposalStatusLabel(s)]; }));
-    var filterField = CUI.field({ label: tr("console.doc_merge.filter.proposal_status"), controlHtml: this.selectHtml("data-dm-proposal-filter", this.filters.proposalStatus, filterOpts) });
+    var filterOpts = [["", tr("console.js.doc_merge.filter.all")]].concat(PROPOSAL_STATUSES.map(function (s) { return [s, proposalStatusLabel(s)]; }));
+    var filterField = CUI.field({ label: tr("console.js.doc_merge.filter.proposal_status"), controlHtml: this.selectHtml("data-dm-proposal-filter", this.filters.proposalStatus, filterOpts) });
     var tableOrEmpty;
     if (!this.proposals.length) {
-      tableOrEmpty = '<p class="hint" data-dm-proposals-empty>' + esc(tr("console.doc_merge.proposals.empty")) + "</p>";
+      tableOrEmpty = '<p class="hint" data-dm-proposals-empty>' + esc(tr("console.js.doc_merge.proposals.empty")) + "</p>";
     } else {
       var rows = this.proposals.map(function (p) {
         var summary = p.title ? "<strong>" + esc(p.title) + "</strong> " : "";
-        var docCount = tr("console.doc_merge.member_count", { count: (p.member_ids || []).length });
+        var docCount = tr("console.js.doc_merge.member_count", { count: (p.member_ids || []).length });
         var firstTitle = (p.members && p.members[0] && p.members[0].title) ? p.members[0].title : ((p.member_ids || [])[0] || "—");
         var summaryHtml = summary + esc(firstTitle) + ' <span class="hint">(' + esc(docCount) + ")</span>";
         var cur = self.currentProposal && self.currentProposal.id === p.id ? ' aria-current="true"' : "";
@@ -283,21 +283,21 @@
           summaryHtml,
           CUI.pill(proposalStatusLabel(p.status), proposalStatusTone(p.status)),
           esc(when(p.created_at)),
-          CUI.btn(tr("console.doc_merge.open"), { sm: true, attrs: { "data-dm-open-proposal": p.id } })
+          CUI.btn(tr("console.js.doc_merge.open"), { sm: true, attrs: { "data-dm-open-proposal": p.id } })
         ];
         return '<tr data-dm-proposal-row="' + esc(p.id) + '"' + cur + "><td>" + cells.join("</td><td>") + "</td></tr>";
       }).join("");
       tableOrEmpty = CUI.table({
-        headers: [tr("console.doc_merge.col.id"), tr("console.doc_merge.col.kind"), tr("console.doc_merge.col.summary"), tr("console.doc_merge.col.status"), tr("console.doc_merge.col.created"), tr("console.doc_merge.col.actions")],
+        headers: [tr("console.js.doc_merge.col.id"), tr("console.js.doc_merge.col.kind"), tr("console.js.doc_merge.col.summary"), tr("console.js.doc_merge.col.status"), tr("console.js.doc_merge.col.created"), tr("console.js.doc_merge.col.actions")],
         bodyHtml: rows,
-        ariaLabel: tr("console.doc_merge.proposals.title")
+        ariaLabel: tr("console.js.doc_merge.proposals.title")
       });
     }
-    var reloadBtn = CUI.btn(tr("console.doc_merge.reload"), { sm: true, attrs: { "data-dm-reload": true } });
+    var reloadBtn = CUI.btn(tr("console.js.doc_merge.reload"), { sm: true, attrs: { "data-dm-reload": true } });
     return CUI.card({
-      title: tr("console.doc_merge.proposals.title"),
+      title: tr("console.js.doc_merge.proposals.title"),
       icon: "merge",
-      hint: tr("console.doc_merge.proposals.hint"),
+      hint: tr("console.js.doc_merge.proposals.hint"),
       bodyHtml: '<div class="console-form-grid">' + filterField + "</div>" + this.messageHtml() + tableOrEmpty,
       actionsHtml: reloadBtn,
       split: false,
@@ -310,40 +310,40 @@
     var j = p.judgement || {};
     var verdictCounts = (p.verdicts && p.verdicts.counts) || {};
     var verdictSummary = Object.keys(verdictCounts).map(function (k) {
-      return tr("console.doc_merge.verdict." + k) + " " + verdictCounts[k];
+      return tr("console.js.doc_merge.verdict." + k) + " " + verdictCounts[k];
     }).join(", ") || "—";
     var ownVerdict = p.verdicts && p.verdicts.own
-      ? tr("console.doc_merge.verdict." + p.verdicts.own.verdict) + (p.verdicts.own.note ? " (" + p.verdicts.own.note + ")" : "")
+      ? tr("console.js.doc_merge.verdict." + p.verdicts.own.verdict) + (p.verdicts.own.note ? " (" + p.verdicts.own.note + ")" : "")
       : "—";
 
     var kvRows = [
-      { label: tr("console.doc_merge.col.kind"), valueHtml: CUI.pill(kindLabel(p.kind), "neutral") },
-      { label: tr("console.doc_merge.col.status"), valueHtml: CUI.pill(proposalStatusLabel(p.status), proposalStatusTone(p.status), "", { "data-dm-proposal-status": p.status }) },
-      { label: tr("console.doc_merge.col.created"), value: when(p.created_at) },
-      { label: tr("console.doc_merge.col.decided"), value: when(p.decided_at) },
-      { label: tr("console.doc_merge.col.model"), value: [p.provider, p.model].filter(Boolean).join(" / ") || "—" },
-      { label: tr("console.doc_merge.verdicts"), value: verdictSummary },
-      { label: tr("console.doc_merge.own_verdict"), value: ownVerdict }
+      { label: tr("console.js.doc_merge.col.kind"), valueHtml: CUI.pill(kindLabel(p.kind), "neutral") },
+      { label: tr("console.js.doc_merge.col.status"), valueHtml: CUI.pill(proposalStatusLabel(p.status), proposalStatusTone(p.status), "", { "data-dm-proposal-status": p.status }) },
+      { label: tr("console.js.doc_merge.col.created"), value: when(p.created_at) },
+      { label: tr("console.js.doc_merge.col.decided"), value: when(p.decided_at) },
+      { label: tr("console.js.doc_merge.col.model"), value: [p.provider, p.model].filter(Boolean).join(" / ") || "—" },
+      { label: tr("console.js.doc_merge.verdicts"), value: verdictSummary },
+      { label: tr("console.js.doc_merge.own_verdict"), value: ownVerdict }
     ];
     if (p.kind === "compilation") {
-      kvRows.push({ label: tr("console.doc_merge.proposed_title"), value: p.title || "—" });
+      kvRows.push({ label: tr("console.js.doc_merge.proposed_title"), value: p.title || "—" });
     }
     if (p.merge_id != null) {
-      kvRows.push({ label: tr("console.doc_merge.target_merge"), valueHtml: CUI.btn("#" + p.merge_id, { sm: true, attrs: { "data-dm-jump-merge": p.merge_id } }) });
+      kvRows.push({ label: tr("console.js.doc_merge.target_merge"), valueHtml: CUI.btn("#" + p.merge_id, { sm: true, attrs: { "data-dm-jump-merge": p.merge_id } }) });
     }
 
     // 1. Members table (NO checkboxes and NO representative selection control — R1).
     var memberRows = members.map(function (m) {
       var titleHtml = "<strong>" + esc(m.title || m.id) + '</strong> <code class="pref-mono">' + esc(m.id) + "</code>";
-      if (m.hidden) titleHtml += " " + CUI.pill(tr("console.doc_merge.doc_hidden"), "warn");
-      if (m.partial) titleHtml += " " + CUI.pill(tr("console.doc_merge.doc_partial"), "neutral");
-      return "<tr><td>" + titleHtml + "</td><td>" + safeUrlHtml(m.url) + "</td><td>" + esc(docDatesText(m)) + "</td><td>" + esc(tr("console.doc_merge.chars", { count: num(m.raw_chars) })) + "</td></tr>";
+      if (m.hidden) titleHtml += " " + CUI.pill(tr("console.js.doc_merge.doc_hidden"), "warn");
+      if (m.partial) titleHtml += " " + CUI.pill(tr("console.js.doc_merge.doc_partial"), "neutral");
+      return "<tr><td>" + titleHtml + "</td><td>" + safeUrlHtml(m.url) + "</td><td>" + esc(docDatesText(m)) + "</td><td>" + esc(tr("console.js.doc_merge.chars", { count: num(m.raw_chars) })) + "</td></tr>";
     }).join("");
-    var membersSection = "<h3>" + esc(tr("console.doc_merge.section.members")) + "</h3>" +
+    var membersSection = "<h3>" + esc(tr("console.js.doc_merge.section.members")) + "</h3>" +
       CUI.table({
-        headers: [tr("console.doc_merge.col.doc"), tr("console.doc_merge.col.url"), tr("console.doc_merge.col.dates"), tr("console.doc_merge.col.length")],
+        headers: [tr("console.js.doc_merge.col.doc"), tr("console.js.doc_merge.col.url"), tr("console.js.doc_merge.col.dates"), tr("console.js.doc_merge.col.length")],
         bodyHtml: memberRows,
-        ariaLabel: tr("console.doc_merge.section.members")
+        ariaLabel: tr("console.js.doc_merge.section.members")
       });
 
     // Compilation order (when kind is compilation).
@@ -352,17 +352,17 @@
       var orderItems = p.order.map(function (docId) {
         return "<li><strong>" + esc(docLabelById(members, docId)) + '</strong> <code class="pref-mono">' + esc(docId) + "</code></li>";
       }).join("");
-      orderSection = "<h3>" + esc(tr("console.doc_merge.section.order")) + '</h3><ol class="console-steps">' + orderItems + "</ol>";
+      orderSection = "<h3>" + esc(tr("console.js.doc_merge.section.order")) + '</h3><ol class="console-steps">' + orderItems + "</ol>";
     }
 
     // 2. Deterministic signals.
     var sigList = extractSignalsList(p.signals);
     var sigHtml;
     if (!sigList.length && !(p.signals && typeof p.signals === "object" && p.signals.details && p.signals.details.length)) {
-      sigHtml = '<p class="hint">' + esc(tr("console.doc_merge.signals_none")) + "</p>";
+      sigHtml = '<p class="hint">' + esc(tr("console.js.doc_merge.signals_none")) + "</p>";
     } else {
       var sigPills = sigList.map(function (s) { return CUI.pill(signalLabel(s), s === "signals_failed" ? "warn" : "neutral"); }).join(" ");
-      var scoreLine = (p.signals && p.signals.max_score != null) ? '<p class="hint">' + esc(tr("console.doc_merge.signal_max_score", { score: Number(p.signals.max_score).toFixed(2) })) + "</p>" : "";
+      var scoreLine = (p.signals && p.signals.max_score != null) ? '<p class="hint">' + esc(tr("console.js.doc_merge.signal_max_score", { score: Number(p.signals.max_score).toFixed(2) })) + "</p>" : "";
       var detailList = "";
       if (p.signals && Array.isArray(p.signals.details) && p.signals.details.length) {
         var detailRows = p.signals.details.map(function (d) {
@@ -371,14 +371,14 @@
           return "<tr><td>" + esc(pair) + "</td><td>" + esc(pairSigs) + "</td><td>" + esc(d.weight != null ? Number(d.weight).toFixed(2) : "—") + "</td></tr>";
         }).join("");
         detailList = CUI.table({
-          headers: [tr("console.doc_merge.col.pair"), tr("console.doc_merge.col.signals"), tr("console.doc_merge.col.weight")],
+          headers: [tr("console.js.doc_merge.col.pair"), tr("console.js.doc_merge.col.signals"), tr("console.js.doc_merge.col.weight")],
           bodyHtml: detailRows,
-          ariaLabel: tr("console.doc_merge.section.signals")
+          ariaLabel: tr("console.js.doc_merge.section.signals")
         });
       }
       sigHtml = (sigPills ? '<div class="console-actions">' + sigPills + "</div>" : "") + scoreLine + detailList;
     }
-    var signalsSection = "<h3>" + esc(tr("console.doc_merge.section.signals")) + "</h3>" + sigHtml;
+    var signalsSection = "<h3>" + esc(tr("console.js.doc_merge.section.signals")) + "</h3>" + sigHtml;
 
     // 3. LLM relation, confidence, rationale, and verified quotes side-by-side.
     var qMap = quotesMap(j);
@@ -386,44 +386,44 @@
       var qs = Array.isArray(qMap[docId]) ? qMap[docId] : [];
       var qBody = qs.length
         ? qs.map(function (qText) { return "<blockquote>" + esc(qText) + "</blockquote>"; }).join("")
-        : '<p class="hint">' + esc(tr("console.doc_merge.no_quotes")) + "</p>";
+        : '<p class="hint">' + esc(tr("console.js.doc_merge.no_quotes")) + "</p>";
       return '<div><p><strong>' + esc(docLabelById(members, docId)) + '</strong> <code class="pref-mono">' + esc(docId) + "</code></p>" + qBody + "</div>";
     }).join("");
-    var llmSection = "<h3>" + esc(tr("console.doc_merge.section.llm")) + "</h3>" +
+    var llmSection = "<h3>" + esc(tr("console.js.doc_merge.section.llm")) + "</h3>" +
       CUI.kv([
-        { label: tr("console.doc_merge.llm.relation"), value: j.relation ? relationLabel(j.relation) : "—" },
-        { label: tr("console.doc_merge.llm.confidence"), value: pct(j.confidence) },
-        { label: tr("console.doc_merge.llm.rationale"), value: j.rationale || "—" }
+        { label: tr("console.js.doc_merge.llm.relation"), value: j.relation ? relationLabel(j.relation) : "—" },
+        { label: tr("console.js.doc_merge.llm.confidence"), value: pct(j.confidence) },
+        { label: tr("console.js.doc_merge.llm.rationale"), value: j.rationale || "—" }
       ]) +
-      "<h3>" + esc(tr("console.doc_merge.section.quotes")) + '</h3><div class="console-form-grid" data-dm-quotes-grid>' + quoteCols + "</div>";
+      "<h3>" + esc(tr("console.js.doc_merge.section.quotes")) + '</h3><div class="console-form-grid" data-dm-quotes-grid>' + quoteCols + "</div>";
 
     // 4. Implications before verdict (apply effects).
     var effectsSection = "";
     if (p.effects) {
       var leaves = (p.effects.leaves_lists || []).map(function (id) {
         return docLabelById(members, id) + " (" + id + ")";
-      }).join(", ") || tr("console.doc_merge.effects.leaves_none");
+      }).join(", ") || tr("console.js.doc_merge.effects.leaves_none");
       var effectRows = [
-        { label: tr("console.doc_merge.effects.leaves_lists"), value: leaves }
+        { label: tr("console.js.doc_merge.effects.leaves_lists"), value: leaves }
       ];
       if (p.effects.representative_document_id) {
         effectRows.push({
-          label: tr("console.doc_merge.effects.representative"),
+          label: tr("console.js.doc_merge.effects.representative"),
           value: docLabelById(members, p.effects.representative_document_id) + " (" + p.effects.representative_document_id + ")"
         });
       }
       if (p.effects.compiled_title) {
-        effectRows.push({ label: tr("console.doc_merge.effects.compiled_doc"), value: p.effects.compiled_title });
+        effectRows.push({ label: tr("console.js.doc_merge.effects.compiled_doc"), value: p.effects.compiled_title });
       }
       if (p.kind === "split" && p.merge_id != null) {
-        effectRows.push({ label: tr("console.doc_merge.effects.split_merge"), value: "#" + p.merge_id });
+        effectRows.push({ label: tr("console.js.doc_merge.effects.split_merge"), value: "#" + p.merge_id });
       }
       effectRows.push({
-        label: tr("console.doc_merge.effects.federation"),
-        value: p.effects.federation_activity ? tr("console.doc_merge.effects.federation_yes") : tr("console.doc_merge.effects.federation_no")
+        label: tr("console.js.doc_merge.effects.federation"),
+        value: p.effects.federation_activity ? tr("console.js.doc_merge.effects.federation_yes") : tr("console.js.doc_merge.effects.federation_no")
       });
-      effectsSection = "<h3>" + esc(tr("console.doc_merge.section.effects")) + "</h3>" +
-        CUI.notice(esc(tr("console.doc_merge.effects.hint")), "info", "", { "data-dm-effects-notice": p.id }) +
+      effectsSection = "<h3>" + esc(tr("console.js.doc_merge.section.effects")) + "</h3>" +
+        CUI.notice(esc(tr("console.js.doc_merge.effects.hint")), "info", "", { "data-dm-effects-notice": p.id }) +
         CUI.kv(effectRows, { "data-dm-effects": p.id });
     }
 
@@ -431,21 +431,21 @@
     var controlsSection = "";
     if (p.status === "open") {
       var noteField = CUI.field({
-        label: tr("console.doc_merge.field.note"),
-        controlHtml: '<input class="pref-input" data-dm-note maxlength="500" autocomplete="off" placeholder="' + esc(tr("console.doc_merge.field.note_placeholder")) + '">'
+        label: tr("console.js.doc_merge.field.note"),
+        controlHtml: '<input class="pref-input" data-dm-note maxlength="500" autocomplete="off" placeholder="' + esc(tr("console.js.doc_merge.field.note_placeholder")) + '">'
       });
       var verdictBtns =
-        CUI.btn(tr("console.doc_merge.btn.apply"), { variant: "accent", attrs: { "data-dm-verdict": "apply" } }) +
-        CUI.btn(tr("console.doc_merge.btn.reject"), { attrs: { "data-dm-verdict": "reject" } }) +
-        CUI.btn(tr("console.doc_merge.btn.unsure"), { attrs: { "data-dm-verdict": "unsure" } });
-      controlsSection = "<h3>" + esc(tr("console.doc_merge.section.verdict")) + "</h3>" +
+        CUI.btn(tr("console.js.doc_merge.btn.apply"), { variant: "accent", attrs: { "data-dm-verdict": "apply" } }) +
+        CUI.btn(tr("console.js.doc_merge.btn.reject"), { attrs: { "data-dm-verdict": "reject" } }) +
+        CUI.btn(tr("console.js.doc_merge.btn.unsure"), { attrs: { "data-dm-verdict": "unsure" } });
+      controlsSection = "<h3>" + esc(tr("console.js.doc_merge.section.verdict")) + "</h3>" +
         '<div class="console-form-grid">' + noteField + "</div>" +
         CUI.actions(verdictBtns + CUI.result("", { "data-dm-verdict-result": p.id }));
     }
 
-    var closeBtn = CUI.btn(tr("console.doc_merge.close"), { sm: true, attrs: { "data-dm-close-proposal": true } });
+    var closeBtn = CUI.btn(tr("console.js.doc_merge.close"), { sm: true, attrs: { "data-dm-close-proposal": true } });
     return CUI.card({
-      title: tr("console.doc_merge.proposal_view_title", { id: p.id }),
+      title: tr("console.js.doc_merge.proposal_view_title", { id: p.id }),
       icon: "search",
       bodyHtml: CUI.kv(kvRows) + membersSection + orderSection + signalsSection + llmSection + effectsSection + controlsSection,
       actionsHtml: closeBtn,
@@ -456,14 +456,14 @@
 
   Panel.prototype.mergesListCardHtml = function () {
     var self = this;
-    var filterOpts = [["", tr("console.doc_merge.filter.all")]].concat(MERGE_STATES.map(function (s) { return [s, mergeStateLabel(s)]; }));
-    var filterField = CUI.field({ label: tr("console.doc_merge.filter.merge_state"), controlHtml: this.selectHtml("data-dm-merge-filter", this.filters.mergeState, filterOpts) });
+    var filterOpts = [["", tr("console.js.doc_merge.filter.all")]].concat(MERGE_STATES.map(function (s) { return [s, mergeStateLabel(s)]; }));
+    var filterField = CUI.field({ label: tr("console.js.doc_merge.filter.merge_state"), controlHtml: this.selectHtml("data-dm-merge-filter", this.filters.mergeState, filterOpts) });
     var tableOrEmpty;
     if (!this.merges.length) {
-      tableOrEmpty = '<p class="hint" data-dm-merges-empty>' + esc(tr("console.doc_merge.merges.empty")) + "</p>";
+      tableOrEmpty = '<p class="hint" data-dm-merges-empty>' + esc(tr("console.js.doc_merge.merges.empty")) + "</p>";
     } else {
       var rows = this.merges.map(function (m) {
-        var docCount = tr("console.doc_merge.member_count", { count: (m.members || []).length });
+        var docCount = tr("console.js.doc_merge.member_count", { count: (m.members || []).length });
         var firstTitle = (m.members && m.members[0] && m.members[0].title) ? m.members[0].title : ((m.members && m.members[0] && m.members[0].document_id) || "—");
         var summaryHtml = esc(firstTitle) + ' <span class="hint">(' + esc(docCount) + ")</span>";
         var cur = self.currentMerge && self.currentMerge.id === m.id ? ' aria-current="true"' : "";
@@ -473,20 +473,20 @@
           summaryHtml,
           CUI.pill(mergeStateLabel(m.state), mergeStateTone(m.state)),
           esc(when(m.applied_at)),
-          CUI.btn(tr("console.doc_merge.open"), { sm: true, attrs: { "data-dm-open-merge": m.id } })
+          CUI.btn(tr("console.js.doc_merge.open"), { sm: true, attrs: { "data-dm-open-merge": m.id } })
         ];
         return '<tr data-dm-merge-row="' + esc(m.id) + '"' + cur + "><td>" + cells.join("</td><td>") + "</td></tr>";
       }).join("");
       tableOrEmpty = CUI.table({
-        headers: [tr("console.doc_merge.col.id"), tr("console.doc_merge.col.kind"), tr("console.doc_merge.col.members"), tr("console.doc_merge.col.state"), tr("console.doc_merge.col.applied_at"), tr("console.doc_merge.col.actions")],
+        headers: [tr("console.js.doc_merge.col.id"), tr("console.js.doc_merge.col.kind"), tr("console.js.doc_merge.col.members"), tr("console.js.doc_merge.col.state"), tr("console.js.doc_merge.col.applied_at"), tr("console.js.doc_merge.col.actions")],
         bodyHtml: rows,
-        ariaLabel: tr("console.doc_merge.merges.title")
+        ariaLabel: tr("console.js.doc_merge.merges.title")
       });
     }
     return CUI.card({
-      title: tr("console.doc_merge.merges.title"),
+      title: tr("console.js.doc_merge.merges.title"),
       icon: "layers",
-      hint: tr("console.doc_merge.merges.hint"),
+      hint: tr("console.js.doc_merge.merges.hint"),
       bodyHtml: '<div class="console-form-grid">' + filterField + "</div>" + tableOrEmpty,
       split: false,
       attrs: { "data-dm-merges-card": this.scope }
@@ -494,36 +494,36 @@
   };
 
   Panel.prototype.mergeDetailCardHtml = function (m) {
-    var appliedBy = m.applied_by_me ? tr("console.doc_merge.actor_you") : tr("console.doc_merge.actor_manager");
+    var appliedBy = m.applied_by_me ? tr("console.js.doc_merge.actor_you") : tr("console.js.doc_merge.actor_manager");
     var proposalLinkHtml = m.proposal_id != null
       ? CUI.btn("#" + m.proposal_id, { sm: true, attrs: { "data-dm-jump-proposal": m.proposal_id } })
       : "—";
     var chainParts = [];
     if (m.supersedes != null) {
-      chainParts.push(tr("console.doc_merge.chain.supersedes", { id: m.supersedes }) + " " + CUI.btn("#" + m.supersedes, { sm: true, attrs: { "data-dm-jump-merge": m.supersedes } }));
+      chainParts.push(tr("console.js.doc_merge.chain.supersedes", { id: m.supersedes }) + " " + CUI.btn("#" + m.supersedes, { sm: true, attrs: { "data-dm-jump-merge": m.supersedes } }));
     }
     if (m.superseded_by != null) {
-      chainParts.push(tr("console.doc_merge.chain.superseded_by", { id: m.superseded_by }) + " " + CUI.btn("#" + m.superseded_by, { sm: true, attrs: { "data-dm-jump-merge": m.superseded_by } }));
+      chainParts.push(tr("console.js.doc_merge.chain.superseded_by", { id: m.superseded_by }) + " " + CUI.btn("#" + m.superseded_by, { sm: true, attrs: { "data-dm-jump-merge": m.superseded_by } }));
     }
     var chainHtml = chainParts.length ? chainParts.join(" · ") : "—";
 
     var kvRows = [
-      { label: tr("console.doc_merge.col.kind"), valueHtml: CUI.pill(kindLabel(m.kind), "neutral") },
-      { label: tr("console.doc_merge.col.state"), valueHtml: CUI.pill(mergeStateLabel(m.state), mergeStateTone(m.state), "", { "data-dm-merge-state": m.state }) },
-      { label: tr("console.doc_merge.col.applied_by"), value: appliedBy },
-      { label: tr("console.doc_merge.col.applied_at"), value: when(m.applied_at) },
-      { label: tr("console.doc_merge.col.proposal"), valueHtml: proposalLinkHtml },
-      { label: tr("console.doc_merge.col.chain"), valueHtml: chainHtml }
+      { label: tr("console.js.doc_merge.col.kind"), valueHtml: CUI.pill(kindLabel(m.kind), "neutral") },
+      { label: tr("console.js.doc_merge.col.state"), valueHtml: CUI.pill(mergeStateLabel(m.state), mergeStateTone(m.state), "", { "data-dm-merge-state": m.state }) },
+      { label: tr("console.js.doc_merge.col.applied_by"), value: appliedBy },
+      { label: tr("console.js.doc_merge.col.applied_at"), value: when(m.applied_at) },
+      { label: tr("console.js.doc_merge.col.proposal"), valueHtml: proposalLinkHtml },
+      { label: tr("console.js.doc_merge.col.chain"), valueHtml: chainHtml }
     ];
     if (m.representative_document_id) {
-      kvRows.push({ label: tr("console.doc_merge.effects.representative"), valueHtml: '<code class="pref-mono">' + esc(m.representative_document_id) + "</code>" });
+      kvRows.push({ label: tr("console.js.doc_merge.effects.representative"), valueHtml: '<code class="pref-mono">' + esc(m.representative_document_id) + "</code>" });
     }
     if (m.compiled_document_id) {
-      kvRows.push({ label: tr("console.doc_merge.effects.compiled_doc"), valueHtml: '<code class="pref-mono">' + esc(m.compiled_document_id) + "</code>" });
+      kvRows.push({ label: tr("console.js.doc_merge.effects.compiled_doc"), valueHtml: '<code class="pref-mono">' + esc(m.compiled_document_id) + "</code>" });
     }
     if (m.state === "split") {
-      kvRows.push({ label: tr("console.doc_merge.col.split_at"), value: when(m.split_at) });
-      kvRows.push({ label: tr("console.doc_merge.col.split_reason"), value: splitReasonLabel(m.split_reason) });
+      kvRows.push({ label: tr("console.js.doc_merge.col.split_at"), value: when(m.split_at) });
+      kvRows.push({ label: tr("console.js.doc_merge.col.split_reason"), value: splitReasonLabel(m.split_reason) });
     }
 
     var memberRows = (m.members || []).map(function (mem) {
@@ -531,30 +531,30 @@
       if (m.kind === "compilation") roleKey = "part";
       else if (m.representative_document_id === mem.document_id) roleKey = "representative";
       else roleKey = "copy";
-      return "<tr><td>" + esc(mem.position + 1) + "</td><td><strong>" + esc(mem.title || mem.document_id) + '</strong> <code class="pref-mono">' + esc(mem.document_id) + "</code></td><td>" + safeUrlHtml(mem.url) + "</td><td>" + CUI.pill(tr("console.doc_merge.role." + roleKey), roleKey === "representative" ? "ok" : "neutral") + "</td></tr>";
+      return "<tr><td>" + esc(mem.position + 1) + "</td><td><strong>" + esc(mem.title || mem.document_id) + '</strong> <code class="pref-mono">' + esc(mem.document_id) + "</code></td><td>" + safeUrlHtml(mem.url) + "</td><td>" + CUI.pill(tr("console.js.doc_merge.role." + roleKey), roleKey === "representative" ? "ok" : "neutral") + "</td></tr>";
     }).join("");
-    var membersSection = "<h3>" + esc(tr("console.doc_merge.section.members")) + "</h3>" +
+    var membersSection = "<h3>" + esc(tr("console.js.doc_merge.section.members")) + "</h3>" +
       CUI.table({
-        headers: [tr("console.doc_merge.col.position"), tr("console.doc_merge.col.doc"), tr("console.doc_merge.col.url"), tr("console.doc_merge.col.role")],
+        headers: [tr("console.js.doc_merge.col.position"), tr("console.js.doc_merge.col.doc"), tr("console.js.doc_merge.col.url"), tr("console.js.doc_merge.col.role")],
         bodyHtml: memberRows,
-        ariaLabel: tr("console.doc_merge.section.members")
+        ariaLabel: tr("console.js.doc_merge.section.members")
       });
 
     var splitSection = "";
     if (m.state === "open") {
       var reasonField = CUI.field({
-        label: tr("console.doc_merge.field.split_reason"),
-        controlHtml: '<input class="pref-input" data-dm-split-reason maxlength="500" autocomplete="off" placeholder="' + esc(tr("console.doc_merge.field.split_reason_placeholder")) + '">'
+        label: tr("console.js.doc_merge.field.split_reason"),
+        controlHtml: '<input class="pref-input" data-dm-split-reason maxlength="500" autocomplete="off" placeholder="' + esc(tr("console.js.doc_merge.field.split_reason_placeholder")) + '">'
       });
-      splitSection = "<h3>" + esc(tr("console.doc_merge.section.split")) + "</h3>" +
-        '<p class="hint">' + esc(tr("console.doc_merge.split.hint")) + "</p>" +
+      splitSection = "<h3>" + esc(tr("console.js.doc_merge.section.split")) + "</h3>" +
+        '<p class="hint">' + esc(tr("console.js.doc_merge.split.hint")) + "</p>" +
         '<div class="console-form-grid">' + reasonField + "</div>" +
-        CUI.actions(CUI.btn(tr("console.doc_merge.btn.split"), { variant: "danger", attrs: { "data-dm-split": m.id } }) + CUI.result("", { "data-dm-split-result": m.id }));
+        CUI.actions(CUI.btn(tr("console.js.doc_merge.btn.split"), { variant: "danger", attrs: { "data-dm-split": m.id } }) + CUI.result("", { "data-dm-split-result": m.id }));
     }
 
-    var closeBtn = CUI.btn(tr("console.doc_merge.close"), { sm: true, attrs: { "data-dm-close-merge": true } });
+    var closeBtn = CUI.btn(tr("console.js.doc_merge.close"), { sm: true, attrs: { "data-dm-close-merge": true } });
     return CUI.card({
-      title: tr("console.doc_merge.merge_view_title", { id: m.id }),
+      title: tr("console.js.doc_merge.merge_view_title", { id: m.id }),
       icon: "doc",
       bodyHtml: CUI.kv(kvRows) + membersSection + splitSection,
       actionsHtml: closeBtn,
@@ -694,7 +694,7 @@
           }
           self.currentProposal = r.data && r.data.proposal ? r.data.proposal : null;
           if (r.data && r.data.merge) self.currentMerge = r.data.merge;
-          self.message = { tone: "ok", text: tr("console.doc_merge.done." + verdict) };
+          self.message = { tone: "ok", text: tr("console.js.doc_merge.done." + verdict) };
           self.load();
         });
         return;
@@ -712,7 +712,7 @@
             return;
           }
           self.currentMerge = r.data && r.data.merge ? r.data.merge : null;
-          self.message = { tone: "ok", text: tr("console.doc_merge.done.split") };
+          self.message = { tone: "ok", text: tr("console.js.doc_merge.done.split") };
           self.load();
         });
       }
