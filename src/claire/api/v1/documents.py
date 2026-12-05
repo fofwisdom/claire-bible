@@ -54,6 +54,7 @@ from .schemas import (
     DocumentEntityItem,
     DocumentListItem,
     DocumentListResponse,
+    DocumentMergeInfo,
     DocumentRenditionItem,
     DocumentRenditionsResponse,
     IngestRequest,
@@ -231,6 +232,8 @@ def build_document_handlers(ctx: V1Context) -> dict[str, Any]:
                         has_presentation=bool(d.get("has_presentation")),
                         has_detail=bool(d.get("has_detail")),
                         detail_format=str(d.get("detail_format") or "adoc"),
+                        member_count=int(d.get("member_count") or 1),
+                        merge=DocumentMergeInfo.model_validate(d["merge"]) if d.get("merge") is not None else None,
                     )
                     for d in docs
                 ]
@@ -311,6 +314,8 @@ def build_document_handlers(ctx: V1Context) -> dict[str, Any]:
                 extraction_model=rep.get("extraction_model"),
                 raw_truncated=bool(rep.get("raw_truncated", False)),
                 meta=dict(rep.get("meta") or {}),
+                member_count=int(rep.get("member_count") or 1),
+                merge=DocumentMergeInfo.model_validate(rep["merge"]) if rep.get("merge") is not None else None,
             )
 
         result = await asyncio.to_thread(_load)

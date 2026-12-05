@@ -195,6 +195,52 @@ class ThemeListResponse(SealedModel):
     total: int
 
 
+class DocumentMergeRef(SealedModel):
+    """Referenced representative, compiled, or successor document in merge metadata."""
+
+    id: str
+    title: str
+    url: str | None = None
+    permalink: str | None = None
+
+
+class DocumentMergeMemberItem(SealedModel):
+    """Copy or ordered part entry attached to merge view metadata."""
+
+    id: str
+    title: str
+    url: str | None = None
+    permalink: str | None = None
+    source_type: str | None = None
+    fetched_at: float | None = None
+    position: int | None = None
+
+
+class DocumentMergeBanner(SealedModel):
+    """Non-redirect banner target for a copy, part, or superseded compiled document."""
+
+    kind: Literal["copy", "part", "superseded", "retired_split"]
+    obo: Literal["replaced_by", "consider"] | None = None
+    target: DocumentMergeRef | None = None
+
+
+class DocumentMergeInfo(SealedModel):
+    """Read-only document merge metadata exposed on document list and detail responses."""
+
+    id: int
+    kind: Literal["duplicate", "compilation"]
+    role: Literal["representative", "copy", "compiled", "part", "retired"]
+    member_count: int
+    representative: DocumentMergeRef | None = None
+    compiled_document: DocumentMergeRef | None = None
+    copies: list[DocumentMergeMemberItem] = Field(default_factory=list)
+    parts: list[DocumentMergeMemberItem] = Field(default_factory=list)
+    banner: DocumentMergeBanner | None = None
+    split_reason: str | None = None
+    obo_relation: Literal["replaced_by", "consider"] | None = None
+    successor_compiled_document: DocumentMergeRef | None = None
+
+
 class DocumentListItem(SealedModel):
     """Summary entry for one document in `GET /api/v1/kbs/{kb}/documents`."""
 
@@ -211,6 +257,8 @@ class DocumentListItem(SealedModel):
     has_presentation: bool
     has_detail: bool
     detail_format: str
+    member_count: int = 1
+    merge: DocumentMergeInfo | None = None
 
 
 class DocumentListResponse(SealedModel):
@@ -261,6 +309,8 @@ class DocumentDetailResponse(SealedModel):
     extraction_model: str | None = None
     raw_truncated: bool = False
     meta: dict[str, Any] = Field(default_factory=dict)
+    member_count: int = 1
+    merge: DocumentMergeInfo | None = None
 
 
 class UpdateDocumentRequest(InputModel):

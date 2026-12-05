@@ -23,6 +23,7 @@ from ..store import federation_opinions as opinions_store
 from ..store import federation_quotes as quotes_store
 from ..store import permalinks
 from ..store.knowledge_base import KnowledgeBaseInfo
+from ..store.queries import document_merge_metadata, documents_count
 
 __all__ = [
     "TIMELINE_DEFAULT_LIMIT",
@@ -129,6 +130,30 @@ def _note_permalink(conn: sqlite3.Connection, origin: str, public_id: int, accou
     return None if token is None else permalinks.permalink_url(origin, token)
 
 
+def _has_merge_state_table(conn: sqlite3.Connection) -> bool:
+    return conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='document_merge_state' LIMIT 1").fetchone() is not None
+
+
+def _is_folded_merge_role(conn: sqlite3.Connection, document_id: str, *, has_dms: bool) -> bool:
+    if not has_dms:
+        return False
+    row = conn.execute("SELECT role FROM document_merge_state WHERE document_id = ?", (str(document_id),)).fetchone()
+    return row is not None and str(row[0]) in ("copy", "part", "retired")
+
+
+def _count_visible_articles(conn: sqlite3.Connection, account_id: int, *, has_dms: bool) -> int:
+    dms_join = " LEFT JOIN document_merge_state dms ON dms.document_id = fo.document_id" if has_dms else ""
+    dms_filter = " AND (dms.role IS NULL OR dms.role NOT IN ('copy', 'part', 'retired'))" if has_dms else ""
+    row = conn.execute(
+        f"SELECT COUNT(*) FROM federation_objects fo "
+        f"JOIN knowledge_bases kb ON kb.id = fo.kb_id "
+        f"JOIN documents d ON d.id = fo.document_id AND d.kb_id = fo.kb_id{dms_join} "
+        f"WHERE fo.account_id = ? AND fo.withdrawn_at IS NULL AND kb.is_public = 1 AND COALESCE(d.hidden, 0) = 0{dms_filter}",
+        (int(account_id),),
+    ).fetchone()
+    return int(row[0]) if row and row[0] is not None else 0
+
+
 def _article_excerpt(raw: str | None) -> str:
     collapsed = " ".join((raw or "").split())
     if len(collapsed) <= _ARTICLE_SUMMARY_MAX_CHARS:
@@ -173,15 +198,19 @@ def build_user_home_profile(
     kb_summary: dict[str, Any] | None = None
     if personal_kb is not None:
         counts = dbm.counts(conn, include_hidden=False, kb_id=personal_kb.id)
+        logical_docs = documents_count(conn, include_hidden=False, kb_id=personal_kb.id)
+        has_dms = _has_merge_state_table(conn)
+        dms_join = " LEFT JOIN document_merge_state dms ON dms.document_id = d.id" if has_dms else ""
+        dms_filter = " AND (dms.role IS NULL OR dms.role NOT IN ('copy', 'part', 'retired'))" if has_dms else ""
         last_row = conn.execute(
-            "SELECT MAX(fetched_at) FROM documents WHERE kb_id=? AND COALESCE(hidden, 0)=0",
+            f"SELECT MAX(d.fetched_at) FROM documents d{dms_join} WHERE d.kb_id=? AND COALESCE(d.hidden, 0)=0{dms_filter}",
             (personal_kb.id,),
         ).fetchone()
         last_ingest_at = float(last_row[0]) if last_row and last_row[0] is not None else None
         kb_summary = {
             "label": personal_kb.label,
             "is_public": bool(personal_kb.is_public),
-            "documents": int(counts.get("documents", 0)),
+            "documents": int(logical_docs),
             "entities": int(counts.get("entities", 0)),
             "relations": int(counts.get("relations", 0)),
             "last_ingest_at": last_ingest_at,
@@ -205,6 +234,7 @@ def _render_article_item(
     excerpt = _article_excerpt(dbm.latest_extraction_summary(conn, raw_obj.document_id, kb_id=raw_obj.kb_id))
     summary_text = excerpt or title
     content_html = nh3.clean(f"<p>{html.escape(summary_text)}</p>") if summary_text else ""
+    merge_meta, member_count = document_merge_metadata(conn, raw_obj.document_id, include_hidden=False, kb_id=raw_obj.kb_id, include_members=True)
     return {
         "id": str(public_id),
         "kind": "Article",
@@ -215,6 +245,8 @@ def _render_article_item(
         "share_url": share_url,
         "document_id": str(raw_obj.document_id),
         "source_type": str(doc["source_type"] or ""),
+        "member_count": member_count,
+        "merge": merge_meta,
         "published_at": raw_obj.published_at,
         "updated_at": raw_obj.updated_at,
         "edited_at": None,
@@ -665,17 +697,33 @@ def build_user_home_timeline(
     norm_kind = kind if kind in ("note", "article") else "all"
     _ = time.time() if now is None else now
 
+    has_dms = _has_merge_state_table(conn)
     articles: list[federation_store.FederationObject] = []
     article_total = 0
     if norm_kind in ("all", "article"):
-        article_total = federation_store.count_objects(conn, account.id, public_themes_only=True)
-        articles = federation_store.list_objects(
-            conn,
-            account.id,
-            limit=clamped_limit + 1,
-            max_id=max_id,
-            public_themes_only=True,
-        )
+        article_total = _count_visible_articles(conn, account.id, has_dms=has_dms)
+        cursor_max_id = max_id
+        batch_size = max(clamped_limit + 1, 20)
+        while len(articles) < clamped_limit + 1:
+            batch = federation_store.list_objects(
+                conn,
+                account.id,
+                limit=batch_size,
+                max_id=cursor_max_id,
+                public_themes_only=True,
+            )
+            if not batch:
+                break
+            for obj in batch:
+                cursor_max_id = obj.public_id
+                doc = dbm.get_document_row(conn, obj.document_id, kb_id=obj.kb_id)
+                if doc is None or doc["hidden"] or _is_folded_merge_role(conn, obj.document_id, has_dms=has_dms):
+                    continue
+                articles.append(obj)
+                if len(articles) >= clamped_limit + 1:
+                    break
+            if len(batch) < batch_size:
+                break
 
     notes: list[notes_store.Note] = []
     note_total = 0

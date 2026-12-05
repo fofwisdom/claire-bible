@@ -25,9 +25,12 @@ from ..store.queries import (
     _excluded_document_ids,
     active_relations,
     document_detail,
+    documents_count,
     documents_list,
     graph_neighbors as _queries_graph_neighbors,
     graph_path as _queries_graph_path,
+    logical_corroborated_entities,
+    logical_source_type_counts,
     node_detail,
     synthesis_context,
 )
@@ -446,6 +449,7 @@ def graph_context_impl(
 def _visible_kb_counts(conn: sqlite3.Connection, *, kb_id: int | None, include_hidden: bool, hidden_doc_ids: set[str] | None = None, visible_ents: list[Any] | None = None, visible_rels: list[dict[str, Any]] | None = None) -> dict[str, int]:
     """Return KB record counts with hidden and pending documents, entities, and relations excluded for non-reviewers."""
     stats = dict(dbm.counts(conn, include_hidden=include_hidden, kb_id=kb_id))
+    stats["documents"] = documents_count(conn, include_hidden=include_hidden, kb_id=kb_id)
     if include_hidden:
         return stats
     excluded = hidden_doc_ids if hidden_doc_ids is not None else _excluded_document_ids(conn, include_hidden=False, kb_id=kb_id)
@@ -467,9 +471,9 @@ def kb_overview_impl(conn: sqlite3.Connection, *, include_stats: bool = True, kb
     if include_hidden or not hidden_doc_ids:
         out: dict[str, Any] = {
             "entity_types": [{"type": t, "count": n} for t, n in dbm.entity_type_counts(conn, kb_id=kb_id)],
-            "source_types": [{"source_type": t, "count": n} for t, n in dbm.source_type_counts(conn, kb_id=kb_id)],
+            "source_types": logical_source_type_counts(conn, include_hidden=include_hidden, kb_id=kb_id),
             "hubs": [{"name": n, "type": t, "degree": d} for n, t, d in dbm.top_connected_entities(conn, limit=10, kb_id=kb_id)],
-            "most_corroborated": [{"name": n, "type": t, "source_count": c} for n, t, c in dbm.most_merged_entities(conn, limit=10, kb_id=kb_id)],
+            "most_corroborated": logical_corroborated_entities(conn, limit=10, include_hidden=include_hidden, kb_id=kb_id),
         }
         visible_ents: list[Any] | None = None
         visible_rels: list[dict[str, Any]] | None = None
@@ -478,29 +482,17 @@ def kb_overview_impl(conn: sqlite3.Connection, *, include_stats: bool = True, kb
         visible_ent_ids = {ent.id for ent in visible_ents}
         visible_rels = [r for r in active_relations(conn, kb_id=kb_id, include_hidden=False, hidden_doc_ids=hidden_doc_ids) if r["source_id"] in visible_ent_ids and r["target_id"] in visible_ent_ids]
         type_counts = Counter(ent.type for ent in visible_ents)
-        src_q = "SELECT source_type, COUNT(*) n FROM documents WHERE hidden=0 AND coalesce(extraction_status, 'extracted') != 'pending'"
-        src_params: list[Any] = []
-        if kb_id is not None:
-            src_q += " AND kb_id=?"
-            src_params.append(kb_id)
-        src_q += " GROUP BY source_type ORDER BY n DESC"
         deg: Counter[str] = Counter()
         for r in visible_rels:
             deg[r["source_id"]] += 1
             if r["target_id"] != r["source_id"]:
                 deg[r["target_id"]] += 1
         hub_ents = sorted(visible_ents, key=lambda ent: (-deg.get(ent.id, 0), ent.name))[:10]
-        corroborated: list[tuple[str, str, int]] = []
-        for ent in visible_ents:
-            visible_sources = [src for src in (ent.sources or []) if src not in hidden_doc_ids]
-            if len(visible_sources) >= 2:
-                corroborated.append((ent.name, ent.type, len(visible_sources)))
-        corroborated.sort(key=lambda item: (-item[2], item[0]))
         out = {
             "entity_types": [{"type": t, "count": n} for t, n in sorted(type_counts.items(), key=lambda kv: (-kv[1], kv[0]))[:12]],
-            "source_types": [{"source_type": r["source_type"], "count": r["n"]} for r in conn.execute(src_q, tuple(src_params)).fetchall()],
+            "source_types": logical_source_type_counts(conn, include_hidden=False, kb_id=kb_id),
             "hubs": [{"name": ent.name, "type": ent.type, "degree": deg.get(ent.id, 0)} for ent in hub_ents],
-            "most_corroborated": [{"name": name, "type": typ, "source_count": cnt} for name, typ, cnt in corroborated[:10]],
+            "most_corroborated": logical_corroborated_entities(conn, limit=10, include_hidden=False, kb_id=kb_id),
         }
     target_kb_id = 0 if kb_id is None else int(kb_id)
     try:
@@ -525,6 +517,12 @@ def doc_get_impl(conn: sqlite3.Connection, document_id: str, kb_id: int | None =
         return {"error": "not_found"}
     rep = dict(rep)
     rep["fetched_at"] = _iso_utc(rep.get("fetched_at"))
+    if isinstance(rep.get("merge"), dict):
+        merge = dict(rep["merge"])
+        for list_key in ("copies", "parts"):
+            if isinstance(merge.get(list_key), list):
+                merge[list_key] = [{**m, "fetched_at": _iso_utc(m.get("fetched_at"))} if isinstance(m, dict) else m for m in merge[list_key]]
+        rep["merge"] = merge
     return rep
 
 
@@ -564,7 +562,7 @@ def doc_list_impl(
     except ValueError:
         return {"error": "since must be Unix seconds, YYYY-MM-DD, or RFC 3339 (a value without an offset is UTC)", "got": since}
     items = documents_list(conn, limit=limit, since=since_ts, query=query, kb_id=kb_id)
-    total = dbm.documents_count(conn, since=since_ts, query=query, include_hidden=False, kb_id=kb_id)
+    total = documents_count(conn, since=since_ts, query=query, include_hidden=False, kb_id=kb_id)
     for d in items:
         d["fetched_at"] = _iso_utc(d.get("fetched_at"))
     return {"documents": items, "truncated": total > len(items), "omitted": max(0, total - len(items))}

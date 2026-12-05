@@ -13,6 +13,7 @@ from typing import Any
 
 from ..ontology.label_language import display_label, display_names
 from . import db as dbm
+from . import permalinks
 from .inference import unwitnessed_transitive_proposition_ids
 from .temporal import normalize_utc_instant, try_normalize_utc_instant
 
@@ -30,7 +31,7 @@ def _is_web_url(url: str | None) -> bool:
 def documents_with_hidden_source(conn: sqlite3.Connection, *, account_id: int, kb_id: int, document_ids: list[str]) -> set[str]:
     """The documents of a personal knowledge base whose source a reader other than the account must not see.
 
-    Empty when the account set ``accounts.personal_source_public`` to 1. Else each document, except a document with a visible contribution in a shared knowledge base (``kb_contributions.state`` = ``visible``, with this document as its source or its root): the contribution made its source public.
+    Empty when the account set ``accounts.personal_source_public`` to 1. Else each document, except a document with a visible contribution in a shared knowledge base (``kb_contributions.state`` = ``visible``, with this document as its source or its root): the contribution made its source public. For a compiled document, any part with a hidden source keeps the compiled document source hidden.
     """
     ids = list(dict.fromkeys(str(i) for i in document_ids if i))
     if not ids:
@@ -48,6 +49,28 @@ def documents_with_hidden_source(conn: sqlite3.Connection, *, account_id: int, k
             (int(kb_id), *part, int(kb_id), *part),
         ).fetchall()
         public.update(str(r[0]) for r in rows if r[0] is not None)
+    if public and _has_merge_tables(conn):
+        public_list = sorted(public)
+        marks = ",".join("?" * len(public_list))
+        comp_rows = conn.execute(
+            f"SELECT DISTINCT m.compiled_document_id, mm.document_id FROM document_merges m JOIN document_merge_members mm ON mm.merge_id = m.id WHERE m.kb_id = ? AND m.kind = 'compilation' AND m.compiled_document_id IN ({marks})",
+            (int(kb_id), *public_list),
+        ).fetchall()
+        if comp_rows:
+            part_ids = list({str(r["document_id"]) for r in comp_rows})
+            part_public: set[str] = set()
+            for start in range(0, len(part_ids), 400):
+                chunk = part_ids[start : start + 400]
+                p_marks = ",".join("?" * len(chunk))
+                p_rows = conn.execute(
+                    f"SELECT source_document_id FROM kb_contributions WHERE state='visible' AND source_kb_id=? AND source_document_id IN ({p_marks}) "
+                    f"UNION SELECT root_document_id FROM kb_contributions WHERE state='visible' AND root_kb_id=? AND root_document_id IN ({p_marks})",
+                    (int(kb_id), *chunk, int(kb_id), *chunk),
+                ).fetchall()
+                part_public.update(str(r[0]) for r in p_rows if r[0] is not None)
+            for cr in comp_rows:
+                if str(cr["document_id"]) not in part_public:
+                    public.discard(str(cr["compiled_document_id"]))
     return set(ids) - public
 
 
@@ -59,12 +82,43 @@ def _drop_url_keys(value: Any) -> Any:
     return value
 
 
+def _mask_merge_urls(merge: dict[str, Any]) -> dict[str, Any]:
+    """Set ``url`` to None on merge document references and member lists after URL key removal."""
+    out = dict(merge)
+    for key in ("representative", "compiled_document", "successor_compiled_document"):
+        if isinstance(out.get(key), dict):
+            ref = dict(out[key])
+            ref["url"] = None
+            out[key] = ref
+    if isinstance(out.get("banner"), dict):
+        banner = dict(out["banner"])
+        if isinstance(banner.get("target"), dict):
+            target = dict(banner["target"])
+            target["url"] = None
+            banner["target"] = target
+        out["banner"] = banner
+    for list_key in ("copies", "parts"):
+        if isinstance(out.get(list_key), list):
+            masked_items = []
+            for item in out[list_key]:
+                if isinstance(item, dict):
+                    item_copy = dict(item)
+                    item_copy["url"] = None
+                    masked_items.append(item_copy)
+                else:
+                    masked_items.append(item)
+            out[list_key] = masked_items
+    return out
+
+
 def hide_document_source(document: dict[str, Any]) -> dict[str, Any]:
     """Remove the source of one document of a response (the link "open source"): ``url`` becomes None, ``extra_sources`` becomes empty, and each other key with "url" in its name goes, at each level (for example ``meta.effective_url`` and ``presentation_pdf.public_url``). The document text stays."""
     out = _drop_url_keys(document)
     out["url"] = None
     if "extra_sources" in document:
         out["extra_sources"] = []
+    if isinstance(out.get("merge"), dict):
+        out["merge"] = _mask_merge_urls(out["merge"])
     return out
 
 
@@ -89,6 +143,333 @@ def _table_exists(conn: sqlite3.Connection, table_name: str) -> bool:
 
 def _table_columns(conn: sqlite3.Connection, table_name: str) -> set[str]:
     return {str(r[1]) for r in conn.execute(f"PRAGMA table_info({table_name})").fetchall()}
+
+
+def _has_merge_tables(conn: sqlite3.Connection) -> bool:
+    return _table_exists(conn, "document_merge_state") and _table_exists(conn, "document_merges") and _table_exists(conn, "document_merge_members")
+
+
+def _logical_doc_map(conn: sqlite3.Connection, *, kb_id: int | None = None, include_hidden: bool = True, hidden_doc_ids: set[str] | None = None) -> dict[str, str]:
+    """Map copy and part document IDs to their open representative or compiled document ID."""
+    if not _has_merge_tables(conn):
+        return {}
+    excluded = hidden_doc_ids if (not include_hidden and hidden_doc_ids is not None) else (_excluded_document_ids(conn, include_hidden=False, kb_id=kb_id) if not include_hidden else set())
+    sql = "SELECT s.document_id, s.role, m.representative_document_id, m.compiled_document_id FROM document_merge_state s JOIN document_merges m ON m.id = s.merge_id WHERE m.split_at IS NULL AND s.role IN ('copy', 'part')"
+    params: list[Any] = []
+    if kb_id is not None:
+        sql += " AND s.kb_id = ?"
+        params.append(int(kb_id))
+    mapping: dict[str, str] = {}
+    for r in conn.execute(sql, tuple(params)).fetchall():
+        doc_id = str(r["document_id"])
+        role = str(r["role"])
+        target = str(r["representative_document_id"] or "") if role == "copy" else str(r["compiled_document_id"] or "")
+        if not target:
+            continue
+        if not include_hidden and target in excluded:
+            continue
+        mapping[doc_id] = target
+    return mapping
+
+
+def collapse_document_ids(conn: sqlite3.Connection, doc_ids: list[str], *, kb_id: int | None = None, include_hidden: bool = True, hidden_doc_ids: set[str] | None = None, doc_map: dict[str, str] | None = None) -> list[str]:
+    """Collapse open merge members into unique logical document IDs in original order."""
+    excluded = hidden_doc_ids if (not include_hidden and hidden_doc_ids is not None) else (_excluded_document_ids(conn, include_hidden=False, kb_id=kb_id) if not include_hidden else set())
+    mapping = _logical_doc_map(conn, kb_id=kb_id, include_hidden=include_hidden, hidden_doc_ids=excluded) if doc_map is None else doc_map
+    seen: set[str] = set()
+    out: list[str] = []
+    for raw_id in doc_ids:
+        did = str(raw_id)
+        if not include_hidden and did in excluded:
+            continue
+        logical_id = mapping.get(did, did)
+        if not include_hidden and logical_id in excluded:
+            continue
+        if logical_id not in seen:
+            seen.add(logical_id)
+            out.append(logical_id)
+    return out
+
+
+def entity_support_count(conn: sqlite3.Connection, entity_id: str, *, include_hidden: bool = True, kb_id: int | None = None) -> int:
+    """Return the logical source support count for one entity with open merge members collapsed."""
+    ent = dbm.get_entity(conn, entity_id, kb_id=kb_id)
+    if ent is None:
+        return 0
+    return len(collapse_document_ids(conn, list(ent.sources or []), kb_id=kb_id, include_hidden=include_hidden))
+
+
+def proposition_evidence_counts(conn: sqlite3.Connection, prop_ids: list[str], *, include_hidden: bool = True, kb_id: int | None = None) -> dict[str, int]:
+    """Return logical proposition_evidence counts with open merge members collapsed into one unit."""
+    counts = {str(pid): 0 for pid in prop_ids}
+    if not prop_ids or not _table_exists(conn, "proposition_evidence"):
+        return counts
+    excluded = _excluded_document_ids(conn, include_hidden=include_hidden, kb_id=kb_id)
+    mapping = _logical_doc_map(conn, kb_id=kb_id, include_hidden=include_hidden, hidden_doc_ids=excluded)
+    ev_docs = _load_prop_evidence_docs(conn, prop_ids, kb_id=kb_id)
+    for pid in prop_ids:
+        raw_docs = ev_docs.get(str(pid), set())
+        logical_units: set[str] = set()
+        null_count = 0
+        for did in raw_docs:
+            if did is None:
+                null_count += 1
+                continue
+            if not include_hidden and did in excluded:
+                continue
+            logical_id = mapping.get(did, did)
+            if not include_hidden and logical_id in excluded:
+                continue
+            logical_units.add(logical_id)
+        counts[str(pid)] = len(logical_units) + null_count
+    return counts
+
+
+def logical_source_type_counts(conn: sqlite3.Connection, *, include_hidden: bool = True, kb_id: int | None = None) -> list[dict[str, Any]]:
+    """Return document counts by source_type for visible logical units only."""
+    has_dms = _has_merge_tables(conn)
+    join_sql = " LEFT JOIN document_merge_state dms ON dms.document_id = d.id" if has_dms else ""
+    where: list[str] = []
+    params: list[Any] = []
+    if has_dms:
+        where.append("(dms.role IS NULL OR dms.role IN ('representative', 'compiled'))")
+    if kb_id is not None:
+        where.append("d.kb_id = ?")
+        params.append(int(kb_id))
+    if not include_hidden:
+        where.append("coalesce(d.hidden, 0) = 0")
+        where.append("coalesce(d.extraction_status, 'extracted') != 'pending'")
+    where_sql = f" WHERE {' AND '.join(where)}" if where else ""
+    rows = conn.execute(f"SELECT d.source_type, COUNT(*) AS n FROM documents d{join_sql}{where_sql} GROUP BY d.source_type ORDER BY n DESC", tuple(params)).fetchall()
+    return [{"source_type": r["source_type"], "count": int(r["n"])} for r in rows]
+
+
+def logical_corroborated_entities(conn: sqlite3.Connection, *, limit: int = 10, include_hidden: bool = True, kb_id: int | None = None) -> list[dict[str, Any]]:
+    """Return entities supported by at least two distinct logical documents."""
+    excluded = _excluded_document_ids(conn, include_hidden=include_hidden, kb_id=kb_id)
+    mapping = _logical_doc_map(conn, kb_id=kb_id, include_hidden=include_hidden, hidden_doc_ids=excluded)
+    corroborated: list[tuple[str, str, int]] = []
+    for ent in dbm.all_entities(conn, kb_id=kb_id):
+        if not include_hidden and _entity_is_excluded(ent, excluded):
+            continue
+        logical_sources = collapse_document_ids(conn, list(ent.sources or []), kb_id=kb_id, include_hidden=include_hidden, hidden_doc_ids=excluded, doc_map=mapping)
+        if len(logical_sources) >= 2:
+            corroborated.append((ent.name, ent.type, len(logical_sources)))
+    corroborated.sort(key=lambda item: (-item[2], item[0]))
+    return [{"name": name, "type": typ, "source_count": cnt} for name, typ, cnt in corroborated[: max(0, int(limit))]]
+
+
+def _token_map_for_docs(conn: sqlite3.Connection, doc_ids: list[str]) -> dict[str, str]:
+    clean = [str(d) for d in dict.fromkeys(doc_ids) if d]
+    if not clean or not _table_exists(conn, "permalinks"):
+        return {}
+    return permalinks.tokens_of(conn, "document", clean)
+
+
+def _doc_ref_dict(row: sqlite3.Row | None, tokens: dict[str, str]) -> dict[str, Any] | None:
+    if row is None:
+        return None
+    doc_id = str(row["id"])
+    tok = tokens.get(doc_id)
+    return {
+        "id": doc_id,
+        "title": str(row["title"] or "(제목 없음)"),
+        "url": row["url"] if _is_web_url(row["url"]) else None,
+        "permalink": permalinks.permalink_path(tok) if tok else None,
+    }
+
+
+def _member_item_dict(row: sqlite3.Row, tokens: dict[str, str], *, include_position: bool) -> dict[str, Any]:
+    doc_id = str(row["id"])
+    tok = tokens.get(doc_id)
+    return {
+        "id": doc_id,
+        "title": str(row["title"] or "(제목 없음)"),
+        "url": row["url"] if _is_web_url(row["url"]) else None,
+        "permalink": permalinks.permalink_path(tok) if tok else None,
+        "source_type": row["source_type"],
+        "fetched_at": float(row["fetched_at"]) if row["fetched_at"] is not None else None,
+        "position": int(row["position"]) if include_position and row["position"] is not None else None,
+    }
+
+
+def _is_row_visible(row: sqlite3.Row | None, *, include_hidden: bool) -> bool:
+    if row is None:
+        return False
+    if include_hidden:
+        return True
+    status = str(row["extraction_status"] or "extracted") if "extraction_status" in row.keys() else "extracted"
+    return not bool(row["hidden"]) and status != "pending"
+
+
+def _resolve_successor_compiled_doc(conn: sqlite3.Connection, merge_id: int) -> sqlite3.Row | None:
+    """Follow the supersedes chain from a retired compilation merge to its active compiled document."""
+    cur_id = int(merge_id)
+    seen: set[int] = {cur_id}
+    latest_row = None
+    for _ in range(32):
+        nxt = conn.execute("SELECT id, kind, compiled_document_id, split_at, split_reason FROM document_merges WHERE supersedes = ? ORDER BY id DESC LIMIT 1", (cur_id,)).fetchone()
+        if nxt is None:
+            break
+        nxt_id = int(nxt["id"])
+        if nxt_id in seen:
+            break
+        seen.add(nxt_id)
+        latest_row = nxt
+        if nxt["split_at"] is None or str(nxt["split_reason"] or "") != "superseded":
+            break
+        cur_id = nxt_id
+    if latest_row is None or latest_row["split_at"] is not None or not latest_row["compiled_document_id"]:
+        return None
+    return conn.execute("SELECT id, kb_id, title, url, source_type, fetched_at, hidden, coalesce(extraction_status, 'extracted') AS extraction_status FROM documents WHERE id = ?", (str(latest_row["compiled_document_id"]),)).fetchone()
+
+
+def document_merge_metadata(conn: sqlite3.Connection, document_id: str, *, include_hidden: bool = True, kb_id: int | None = None, include_members: bool = True) -> tuple[dict[str, Any] | None, int]:
+    """Return ``(merge_metadata_or_none, member_count)`` for one document without modifying merge state."""
+    if not _has_merge_tables(conn):
+        return None, 1
+    sql = "SELECT s.merge_id, s.role, m.kind, m.kb_id, m.representative_document_id, m.compiled_document_id, m.split_at, m.split_reason FROM document_merge_state s JOIN document_merges m ON m.id = s.merge_id WHERE s.document_id = ?"
+    params: list[Any] = [str(document_id)]
+    if kb_id is not None:
+        sql += " AND s.kb_id = ?"
+        params.append(int(kb_id))
+    state_row = conn.execute(sql, tuple(params)).fetchone()
+    if state_row is None:
+        return None, 1
+
+    merge_id = int(state_row["merge_id"])
+    role = str(state_row["role"])
+    kind = str(state_row["kind"])
+    member_rows = conn.execute(
+        "SELECT mm.position, d.id, d.kb_id, d.title, d.url, d.source_type, d.fetched_at, d.hidden, coalesce(d.extraction_status, 'extracted') AS extraction_status "
+        "FROM document_merge_members mm JOIN documents d ON d.id = mm.document_id WHERE mm.merge_id = ? ORDER BY mm.position ASC, mm.document_id ASC",
+        (merge_id,),
+    ).fetchall()
+    member_count = len(member_rows)
+    visible_members = [r for r in member_rows if _is_row_visible(r, include_hidden=include_hidden)]
+
+    rep_id = str(state_row["representative_document_id"] or "") if state_row["representative_document_id"] else None
+    comp_id = str(state_row["compiled_document_id"] or "") if state_row["compiled_document_id"] else None
+    rep_row = conn.execute("SELECT id, kb_id, title, url, source_type, fetched_at, hidden, coalesce(extraction_status, 'extracted') AS extraction_status FROM documents WHERE id = ?", (rep_id,)).fetchone() if rep_id else None
+    comp_row = conn.execute("SELECT id, kb_id, title, url, source_type, fetched_at, hidden, coalesce(extraction_status, 'extracted') AS extraction_status FROM documents WHERE id = ?", (comp_id,)).fetchone() if comp_id else None
+    split_reason = str(state_row["split_reason"]) if state_row["split_reason"] is not None else None
+    succ_row = _resolve_successor_compiled_doc(conn, merge_id) if (role == "retired" and split_reason == "superseded") else None
+
+    token_targets = [str(r["id"]) for r in visible_members]
+    for extra in (rep_row, comp_row, succ_row):
+        if extra is not None and _is_row_visible(extra, include_hidden=include_hidden):
+            token_targets.append(str(extra["id"]))
+    tokens = _token_map_for_docs(conn, token_targets)
+
+    rep_ref = _doc_ref_dict(rep_row, tokens) if _is_row_visible(rep_row, include_hidden=include_hidden) else None
+    comp_ref = _doc_ref_dict(comp_row, tokens) if _is_row_visible(comp_row, include_hidden=include_hidden) else None
+    succ_ref = _doc_ref_dict(succ_row, tokens) if _is_row_visible(succ_row, include_hidden=include_hidden) else None
+
+    copies: list[dict[str, Any]] = []
+    parts: list[dict[str, Any]] = []
+    banner: dict[str, Any] | None = None
+    obo_relation: str | None = None
+
+    if kind == "duplicate":
+        if include_members and role == "representative":
+            copies = [_member_item_dict(r, tokens, include_position=False) for r in visible_members if str(r["id"]) != rep_id]
+        if role == "copy" and rep_ref is not None:
+            banner = {"kind": "copy", "obo": None, "target": rep_ref}
+    elif role == "retired":
+        if include_members:
+            parts = [_member_item_dict(r, tokens, include_position=True) for r in visible_members]
+        if split_reason == "superseded":
+            obo_relation = "replaced_by"
+            if succ_ref is not None:
+                banner = {"kind": "superseded", "obo": "replaced_by", "target": succ_ref}
+        else:
+            obo_relation = "consider"
+            banner = {"kind": "retired_split", "obo": "consider", "target": None}
+    else:
+        if include_members and role == "compiled":
+            parts = [_member_item_dict(r, tokens, include_position=True) for r in visible_members]
+        if role == "part" and comp_ref is not None:
+            banner = {"kind": "part", "obo": None, "target": comp_ref}
+
+    return {
+        "id": merge_id,
+        "kind": kind,
+        "role": role,
+        "member_count": member_count,
+        "representative": rep_ref,
+        "compiled_document": comp_ref,
+        "copies": copies,
+        "parts": parts,
+        "banner": banner,
+        "split_reason": split_reason,
+        "obo_relation": obo_relation,
+        "successor_compiled_document": succ_ref,
+    }, member_count
+
+
+def _batch_list_merge_metadata(conn: sqlite3.Connection, rows: list[sqlite3.Row], *, kb_id: int | None = None) -> dict[str, tuple[dict[str, Any], int]]:
+    """Build list-level merge metadata and member counts for shown document rows in batch."""
+    if not rows or not _has_merge_tables(conn):
+        return {}
+    doc_ids = [str(r["id"]) for r in rows]
+    rows_by_id = {str(r["id"]): r for r in rows}
+    state_map: dict[str, sqlite3.Row] = {}
+    merge_ids: set[int] = set()
+    for start in range(0, len(doc_ids), 400):
+        chunk = doc_ids[start : start + 400]
+        marks = ",".join("?" for _ in chunk)
+        sql = f"SELECT s.document_id, s.merge_id, s.role, m.kind FROM document_merge_state s JOIN document_merges m ON m.id = s.merge_id WHERE s.document_id IN ({marks})"
+        params: list[Any] = list(chunk)
+        if kb_id is not None:
+            sql += " AND s.kb_id = ?"
+            params.append(int(kb_id))
+        for sr in conn.execute(sql, tuple(params)).fetchall():
+            state_map[str(sr["document_id"])] = sr
+            merge_ids.add(int(sr["merge_id"]))
+    if not state_map:
+        return {}
+
+    counts_by_merge: dict[int, int] = {}
+    merge_list = sorted(merge_ids)
+    for start in range(0, len(merge_list), 400):
+        chunk = merge_list[start : start + 400]
+        marks = ",".join("?" for _ in chunk)
+        for cr in conn.execute(f"SELECT merge_id, COUNT(*) AS cnt FROM document_merge_members WHERE merge_id IN ({marks}) GROUP BY merge_id", tuple(chunk)).fetchall():
+            counts_by_merge[int(cr["merge_id"])] = int(cr["cnt"])
+
+    tokens = _token_map_for_docs(conn, list(state_map.keys()))
+    out: dict[str, tuple[dict[str, Any], int]] = {}
+    for doc_id, sr in state_map.items():
+        merge_id = int(sr["merge_id"])
+        role = str(sr["role"])
+        kind = str(sr["kind"])
+        member_count = counts_by_merge.get(merge_id, 1)
+        doc_row = rows_by_id[doc_id]
+        tok = tokens.get(doc_id)
+        ref = {
+            "id": doc_id,
+            "title": str(doc_row["title"] or "(제목 없음)"),
+            "url": doc_row["url"] if _is_web_url(doc_row["url"]) else None,
+            "permalink": permalinks.permalink_path(tok) if tok else None,
+        }
+        out[doc_id] = (
+            {
+                "id": merge_id,
+                "kind": kind,
+                "role": role,
+                "member_count": member_count,
+                "representative": ref if kind == "duplicate" else None,
+                "compiled_document": ref if kind == "compilation" else None,
+                "copies": [],
+                "parts": [],
+                "banner": None,
+                "split_reason": None,
+                "obo_relation": None,
+                "successor_compiled_document": None,
+            },
+            member_count,
+        )
+    return out
 
 
 def _instant_in_bounds(norm_as_of: str, valid_from: str | None, valid_to: str | None) -> bool:
@@ -275,6 +656,7 @@ def active_relations(
     has_rule_col = "rule_id" in rel_cols
     has_vf_col = "valid_from" in rel_cols
     has_vt_col = "valid_to" in rel_cols
+    doc_map = _logical_doc_map(conn, kb_id=kb_id, include_hidden=include_hidden, hidden_doc_ids=excluded_docs)
 
     for r in rows:
         try:
@@ -296,6 +678,7 @@ def active_relations(
                 continue
         else:
             visible_sources = [str(s) for s in sources]
+        visible_sources = collapse_document_ids(conn, visible_sources, kb_id=kb_id, include_hidden=include_hidden, hidden_doc_ids=excluded_docs, doc_map=doc_map)
 
         r_kb_id = int(r["kb_id"]) if "kb_id" in rel_cols and r["kb_id"] is not None else 0
         r_origin = str(r["origin"] or "asserted") if has_origin_col and r["origin"] else "asserted"
@@ -366,6 +749,7 @@ def graph_json(
     """
     ents = dbm.all_entities(conn, kb_id=kb_id)
     hidden_doc_ids = _excluded_document_ids(conn, include_hidden=include_hidden, kb_id=kb_id)
+    doc_map = _logical_doc_map(conn, kb_id=kb_id, include_hidden=include_hidden, hidden_doc_ids=hidden_doc_ids)
     rels = active_relations(conn, kb_id=kb_id, include_inferred=include_inferred, as_of=as_of, include_hidden=include_hidden, hidden_doc_ids=hidden_doc_ids)
 
     visible_nodes = []
@@ -383,6 +767,8 @@ def graph_json(
                 node_sources = sources
         else:
             node_sources = sources
+        if node_sources:
+            node_sources = collapse_document_ids(conn, list(node_sources), kb_id=kb_id, include_hidden=include_hidden, hidden_doc_ids=hidden_doc_ids, doc_map=doc_map)
 
         visible_ent_ids.add(e.id)
         visible_nodes.append({
@@ -549,6 +935,7 @@ def node_detail(
     if not include_hidden and hidden_doc_ids and include_inferred and any(str(p.get("origin") or "") == "rule_inferred" and p.get("rule_id") in ("RULE_TRANSITIVE_2HOP", "RULE_TRANSITIVE_3HOP") for p in raw_props):
         invalid_trans_ids = _unwitnessed_transitive_ids_for_kb(conn, kb_id=kb_id, excluded_docs=hidden_doc_ids)
 
+    doc_map = _logical_doc_map(conn, kb_id=kb_id, include_hidden=include_hidden, hidden_doc_ids=hidden_doc_ids)
     propositions = []
     for p in raw_props:
         if str(p["id"]) in invalid_trans_ids:
@@ -562,6 +949,26 @@ def node_detail(
                 continue
         else:
             visible_ev = raw_ev
+        collapsed_ev = []
+        seen_ev_docs: set[str] = set()
+        for ev in visible_ev:
+            ev_doc_id = ev.get("document_id")
+            if ev_doc_id is not None:
+                logical_ev_doc = doc_map.get(str(ev_doc_id), str(ev_doc_id))
+                if not include_hidden and logical_ev_doc in hidden_doc_ids:
+                    continue
+                if logical_ev_doc in seen_ev_docs:
+                    continue
+                seen_ev_docs.add(logical_ev_doc)
+                ev_doc_id = logical_ev_doc
+            collapsed_ev.append({
+                "document_id": ev_doc_id,
+                "quote": ev.get("quote"),
+                "span_start": ev.get("span_start"),
+                "span_end": ev.get("span_end"),
+            })
+        if not include_hidden and hidden_doc_ids and raw_ev and not collapsed_ev:
+            continue
         propositions.append({
             "id": str(p["id"]),
             "predicate": str(p["predicate"]),
@@ -572,22 +979,13 @@ def node_detail(
             "confidence": float(p.get("confidence", 1.0)),
             "valid_from": p.get("valid_from"),
             "valid_to": p.get("valid_to"),
-            "evidence": [
-                {
-                    "document_id": ev.get("document_id"),
-                    "quote": ev.get("quote"),
-                    "span_start": ev.get("span_start"),
-                    "span_end": ev.get("span_end"),
-                }
-                for ev in visible_ev
-            ],
+            "evidence": collapsed_ev,
             "contradiction_group_id": p.get("contradiction_group_id"),
         })
 
+    collapsed_sources = collapse_document_ids(conn, list(ent.sources or []), kb_id=kb_id, include_hidden=include_hidden, hidden_doc_ids=hidden_doc_ids, doc_map=doc_map)
     documents = []
-    for did in ent.sources:
-        if not include_hidden and did in hidden_doc_ids:
-            continue
+    for did in collapsed_sources:
         row = dbm.get_document_row(conn, did, kb_id=kb_id)
         if row and docs_brief:
             documents.append({
@@ -897,6 +1295,8 @@ def document_detail(
                 clean_pdfs.append(p)
         meta_dict["presentation_pdfs"] = clean_pdfs
 
+    merge_meta, member_count = document_merge_metadata(conn, document_id, include_hidden=include_hidden, kb_id=kb_id, include_members=True)
+
     return {
         "id": document_id,
         "title": row["title"] or "(제목 없음)",
@@ -955,6 +1355,8 @@ def document_detail(
         "extraction_provider": extraction_provider,
         "extraction_model": extraction_model,
         "meta": meta_dict,
+        "member_count": member_count,
+        "merge": merge_meta,
     }
 
 
@@ -991,6 +1393,125 @@ DOCUMENTS_MAX_LIMIT = 300
 DOCUMENTS_MAX_IDS = 100
 
 
+def _doc_query_clause(alias: str) -> str:
+    return f"({alias}.title LIKE ? OR {alias}.url LIKE ?)"
+
+
+def _doc_text_clause(alias: str) -> str:
+    return f"({alias}.title LIKE ? ESCAPE '\\' OR EXISTS (SELECT 1 FROM extractions e WHERE e.id = (SELECT max(e2.id) FROM extractions e2 WHERE e2.document_id = {alias}.id AND e2.kb_id = {alias}.kb_id) AND CASE WHEN json_valid(e.raw_response) THEN json_extract(e.raw_response, '$.summary') END LIKE ? ESCAPE '\\'))"
+
+
+def _documents_folded_filter(
+    conn: sqlite3.Connection,
+    since: float | None,
+    query: str | None,
+    include_hidden: bool = True,
+    kb_id: int | None = None,
+    *,
+    before: tuple[float | None, str] | None = None,
+    pinned: bool | None = None,
+    hidden: bool | None = None,
+    ids: list[str] | None = None,
+    text: str | None = None,
+    detail: str | None = None,
+    detail_format: str | None = None,
+) -> tuple[str, str, list[Any]]:
+    """Build SQL JOIN and WHERE clauses that fold open merges and search across open merge members."""
+    has_dms = _has_merge_tables(conn)
+    join_sql = " LEFT JOIN document_merge_state dms ON dms.document_id = d.id" if has_dms else ""
+    where: list[str] = []
+    params: list[Any] = []
+    if has_dms:
+        where.append("(dms.role IS NULL OR dms.role IN ('representative', 'compiled'))")
+    if kb_id is not None:
+        where.append("d.kb_id = ?")
+        params.append(kb_id)
+    if not include_hidden:
+        where.append("d.hidden = 0")
+        where.append("coalesce(d.extraction_status, 'extracted') != 'pending'")
+    if since is not None:
+        where.append("d.fetched_at >= ?")
+        params.append(since)
+    member_vis = "" if include_hidden else " AND md.hidden = 0 AND coalesce(md.extraction_status, 'extracted') != 'pending'"
+    if query:
+        like = f"%{query}%"
+        if has_dms:
+            where.append(f"({_doc_query_clause('d')} OR (dms.merge_id IS NOT NULL AND EXISTS (SELECT 1 FROM document_merge_members mm JOIN documents md ON md.id = mm.document_id WHERE mm.merge_id = dms.merge_id{member_vis} AND {_doc_query_clause('md')})))")
+            params.extend([like, like, like, like])
+        else:
+            where.append(_doc_query_clause("d"))
+            params.extend([like, like])
+    if pinned is not None:
+        where.append("coalesce(d.pinned, 0) = ?")
+        params.append(1 if pinned else 0)
+    if hidden is not None:
+        where.append("coalesce(d.hidden, 0) = ?")
+        params.append(1 if hidden else 0)
+    if ids is not None:
+        where.append(f"d.id IN ({','.join('?' for _ in ids)})" if ids else "0")
+        params.extend(ids)
+    if text:
+        like = "%" + text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
+        if has_dms:
+            where.append(f"({_doc_text_clause('d')} OR (dms.merge_id IS NOT NULL AND EXISTS (SELECT 1 FROM document_merge_members mm JOIN documents md ON md.id = mm.document_id WHERE mm.merge_id = dms.merge_id{member_vis} AND {_doc_text_clause('md')})))")
+            params.extend([like, like, like, like])
+        else:
+            where.append(_doc_text_clause("d"))
+            params.extend([like, like])
+    if detail == "missing":
+        where.append("(d.detail IS NULL OR trim(d.detail) = '')")
+    elif detail == "mismatched":
+        where.append("(d.detail IS NOT NULL AND trim(d.detail) != '' AND lower(coalesce(d.detail_format, 'adoc')) != ?)")
+        params.append((detail_format or "adoc").lower())
+    if before is not None:
+        before_ts, before_id = before
+        if before_ts is None:
+            where.append("(d.fetched_at IS NULL AND d.id < ?)")
+            params.append(before_id)
+        else:
+            where.append("(d.fetched_at < ? OR (d.fetched_at = ? AND d.id < ?) OR d.fetched_at IS NULL)")
+            params.extend([before_ts, before_ts, before_id])
+    where_sql = f"WHERE {' AND '.join(where)}" if where else ""
+    return join_sql, where_sql, params
+
+
+def documents_timeline(
+    conn: sqlite3.Connection,
+    limit: int = 300,
+    *,
+    since: float | None = None,
+    query: str | None = None,
+    include_hidden: bool = True,
+    kb_id: int | None = None,
+    **filters: Any,
+) -> list[sqlite3.Row]:
+    """List visible logical documents ordered by fetched_at descending then id descending."""
+    join_sql, where_sql, params = _documents_folded_filter(conn, since, query, include_hidden=include_hidden, kb_id=kb_id, **filters)
+    params.append(limit)
+    return conn.execute(
+        f"SELECT d.id, d.title, d.url, d.source_type, d.fetched_at, d.seen, d.watch_enabled, "
+        f"d.pinned, d.hidden, coalesce(d.extraction_status, 'extracted') AS extraction_status, "
+        f"(d.detail IS NOT NULL AND trim(d.detail) != '') AS has_detail, "
+        f"coalesce(d.detail_format, 'adoc') AS detail_format FROM documents d{join_sql} {where_sql} "
+        f"ORDER BY d.fetched_at DESC, d.id DESC LIMIT ?",
+        params,
+    ).fetchall()
+
+
+def documents_count(
+    conn: sqlite3.Connection,
+    *,
+    since: float | None = None,
+    query: str | None = None,
+    include_hidden: bool = True,
+    kb_id: int | None = None,
+    **filters: Any,
+) -> int:
+    """Count visible logical documents matching the folded timeline filters."""
+    join_sql, where_sql, params = _documents_folded_filter(conn, since, query, include_hidden=include_hidden, kb_id=kb_id, **filters)
+    return int(conn.execute(f"SELECT COUNT(*) c FROM documents d{join_sql} {where_sql}", params).fetchone()["c"])
+
+
 def documents_page(
     conn: sqlite3.Connection,
     limit: int = DOCUMENTS_DEFAULT_LIMIT,
@@ -1017,7 +1538,7 @@ def documents_page(
     return {
         "documents": docs,
         "next_before": dbm.encode_documents_cursor(docs[-1]["fetched_at"], docs[-1]["id"]) if (has_more and docs) else None,
-        "total": dbm.documents_count(conn, include_hidden=include_hidden, kb_id=kb_id, **filters),
+        "total": documents_count(conn, include_hidden=include_hidden, kb_id=kb_id, **filters),
     }
 
 
@@ -1032,7 +1553,7 @@ def documents_list(
 ) -> list[dict]:
     """좌측 문서 패널용 — 최신순 문서(제목·요약·출처타입·시각).
 
-    The keywords before, pinned, hidden, ids, text, detail, and detail_format go to dbm.documents_timeline() (GET /documents, unit LP-5).
+    The keywords before, pinned, hidden, ids, text, detail, and detail_format go to documents_timeline() (GET /documents, unit LP-5).
     """
     filters = {k: kwargs[k] for k in DOCUMENT_LIST_FILTERS if kwargs.get(k) is not None}
     if "since" in kwargs:
@@ -1061,8 +1582,7 @@ def documents_list(
     except Exception:
         pass
 
-    out = []
-    for r in dbm.documents_timeline(
+    rows = documents_timeline(
         conn,
         limit,
         since=since_filter,
@@ -1070,9 +1590,14 @@ def documents_list(
         include_hidden=include_hidden,
         kb_id=kb_id,
         **filters,
-    ):
+    )
+    merge_by_id = _batch_list_merge_metadata(conn, rows, kb_id=kb_id)
+
+    out = []
+    for r in rows:
         doc_id = r["id"]
         has_pres = (doc_id in ready_presentations) or (Path("data/presentations") / f"{doc_id}.html").is_file()
+        merge_info = merge_by_id.get(str(doc_id))
         out.append({
             "id": doc_id,
             "title": r["title"] or "(제목 없음)",
@@ -1087,6 +1612,8 @@ def documents_list(
             "has_presentation": bool(has_pres),
             "has_detail": bool(r["has_detail"]) if "has_detail" in r.keys() else False,
             "detail_format": r["detail_format"] if "detail_format" in r.keys() else "adoc",
+            "member_count": merge_info[1] if merge_info is not None else 1,
+            "merge": merge_info[0] if merge_info is not None else None,
         })
     return out
 
@@ -1143,9 +1670,8 @@ def synthesis_context(
         if rels:
             parts.append("연결: " + ", ".join(rels[:12]))
         if not compact:
-            for did in ent.sources:
-                if not include_hidden and did in hidden_doc_ids:
-                    continue
+            doc_map = _logical_doc_map(conn, kb_id=kb_id, include_hidden=include_hidden, hidden_doc_ids=hidden_doc_ids)
+            for did in collapse_document_ids(conn, list(ent.sources or []), kb_id=kb_id, include_hidden=include_hidden, hidden_doc_ids=hidden_doc_ids, doc_map=doc_map):
                 summ = dbm.latest_extraction_summary(conn, did, kb_id=kb_id)
                 if summ:
                     parts.append(f"출처 초록: {summ}")
@@ -1177,16 +1703,7 @@ def synthesize(
 
 def theme_summary(conn: sqlite3.Connection, include_hidden: bool = True, kb_id: int | None = 0) -> dict[str, int]:
     """테마 DB의 기본 지표 요약(문서 수, 엔티티 수, 관계 수)."""
-    where_parts: list[str] = []
-    params: list[Any] = []
-    if kb_id is not None:
-        where_parts.append("kb_id = ?")
-        params.append(kb_id)
-    if not include_hidden:
-        where_parts.append("coalesce(hidden, 0) = 0")
-        where_parts.append("coalesce(extraction_status, 'extracted') != 'pending'")
-    where_clause = f" WHERE {' AND '.join(where_parts)}" if where_parts else ""
-    doc_count = conn.execute(f"SELECT count(*) FROM documents{where_clause}", params).fetchone()[0]
+    doc_count = documents_count(conn, include_hidden=include_hidden, kb_id=kb_id)
 
     ent_sql = "SELECT count(*) FROM entities"
     ent_params: list[Any] = []

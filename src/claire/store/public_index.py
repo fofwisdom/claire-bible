@@ -60,6 +60,9 @@ class SqlitePublicIndexStore:
     def __init__(self, conn: sqlite3.Connection) -> None:
         self._conn = conn
 
+    def _has_merge_state_table(self) -> bool:
+        return self._conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='document_merge_state' LIMIT 1").fetchone() is not None
+
     def list_public_accounts(
         self,
         *,
@@ -69,15 +72,18 @@ class SqlitePublicIndexStore:
         since_id: int | None = None,
         include_themes: bool = True,
     ) -> list[PublicAccountSummary]:
-        query = """
+        has_dms = self._has_merge_state_table()
+        dms_join = " LEFT JOIN document_merge_state dms ON dms.document_id = d.id" if has_dms else ""
+        dms_filter = " AND (dms.role IS NULL OR dms.role NOT IN ('copy', 'part', 'retired'))" if has_dms else ""
+        query = f"""
             SELECT a.id, a.public_id, a.username, a.display_name,
                    COALESCE(c.public_themes, (
                        SELECT COUNT(DISTINCT t.id) FROM knowledge_bases t WHERE t.account_id = a.id AND t.is_public = 1
                    )) as public_themes,
                    COALESCE(c.public_documents, (
                        SELECT COUNT(DISTINCT d.id) FROM knowledge_bases t
-                       JOIN documents d ON t.id = d.kb_id
-                       WHERE t.account_id = a.id AND t.is_public = 1 AND COALESCE(d.hidden, 0) = 0
+                       JOIN documents d ON t.id = d.kb_id{dms_join}
+                       WHERE t.account_id = a.id AND t.is_public = 1 AND COALESCE(d.hidden, 0) = 0{dms_filter}
                    )) as public_documents,
                    a.created_at
             FROM accounts a
@@ -111,9 +117,9 @@ class SqlitePublicIndexStore:
             placeholders = ",".join("?" for _ in acc_ids)
             theme_query = f"""
                 SELECT t.id, t.number, t.label, t.is_personal, t.account_id,
-                       COUNT(DISTINCT CASE WHEN d.id IS NOT NULL AND COALESCE(d.hidden, 0) = 0 THEN d.id END) as docs_count
+                       COUNT(DISTINCT CASE WHEN d.id IS NOT NULL AND COALESCE(d.hidden, 0) = 0{dms_filter} THEN d.id END) as docs_count
                 FROM knowledge_bases t
-                LEFT JOIN documents d ON t.id = d.kb_id
+                LEFT JOIN documents d ON t.id = d.kb_id{dms_join}
                 WHERE t.account_id IN ({placeholders}) AND t.is_public = 1
                 GROUP BY t.id
                 ORDER BY t.is_personal DESC, t.id ASC
@@ -156,12 +162,15 @@ class SqlitePublicIndexStore:
 
     def refresh_counters_for_account(self, account_id: int) -> tuple[int, int]:
         now = time.time()
+        has_dms = self._has_merge_state_table()
+        dms_join = " LEFT JOIN document_merge_state dms ON dms.document_id = d.id" if has_dms else ""
+        dms_filter = " AND (dms.role IS NULL OR dms.role NOT IN ('copy', 'part', 'retired'))" if has_dms else ""
         cur = self._conn.execute(
-            """
+            f"""
             SELECT COUNT(DISTINCT t.id) as themes_count,
-                   COUNT(DISTINCT CASE WHEN d.id IS NOT NULL AND COALESCE(d.hidden, 0) = 0 THEN d.id END) as docs_count
+                   COUNT(DISTINCT CASE WHEN d.id IS NOT NULL AND COALESCE(d.hidden, 0) = 0{dms_filter} THEN d.id END) as docs_count
             FROM knowledge_bases t
-            LEFT JOIN documents d ON t.id = d.kb_id
+            LEFT JOIN documents d ON t.id = d.kb_id{dms_join}
             WHERE t.account_id = ? AND t.is_public = 1
             """,
             (account_id,),
