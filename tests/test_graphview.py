@@ -126,8 +126,8 @@ def test_graph_html_self_contained_markers():
     assert 'id="netsearch"' in GRAPH_HTML and 'id="barsearch"' in GRAPH_HTML  # 헤더 통합 검색창
     assert "synthSet" in GRAPH_HTML and "addToSynth" in GRAPH_HTML      # 종합 수집(inspect와 분리)
     assert 'id="authstate"' not in GRAPH_HTML and 'id="hamburger-btn"' in GRAPH_HTML and 'id="pop-hamburger-menu"' in GRAPH_HTML and "setAccessScope" in GRAPH_HTML
-    assert 'id="dedupbtn"' in GRAPH_HTML and 'onclick="openDedup()"' in GRAPH_HTML and 'menu-danger-sep' in GRAPH_HTML
-    assert 'id="purgebtn"' in GRAPH_HTML and 'onclick="openPurge()"' in GRAPH_HTML and 'id="modal-dedup"' in GRAPH_HTML and 'id="modal-purge"' in GRAPH_HTML
+    assert 'id="dedupbtn"' not in GRAPH_HTML and 'openDedup' not in GRAPH_HTML and 'menu-danger-sep' in GRAPH_HTML
+    assert 'id="purgebtn"' in GRAPH_HTML and 'onclick="openPurge()"' in GRAPH_HTML and 'id="modal-dedup"' not in GRAPH_HTML and 'id="modal-purge"' in GRAPH_HTML
     assert '<body class="ro ctx-closed" data-auth-scope="unknown" data-active-pane="graph" data-center-view="home">' in GRAPH_HTML
     assert "let AUTH_SCOPE='unknown';" in GRAPH_HTML
     assert "let READONLY=true;" in GRAPH_HTML
@@ -158,9 +158,6 @@ def test_graph_html_self_contained_markers():
         "async function doResearch(){\n  if(!canWrite()) return;",
         "function openIngest(){\n  if(!canIngest()) return;",
         "async function runIngest(){\n  if(!canIngest()) return;",
-        "async function openDedup(){\n  if(!canWrite()) return;",
-        "function renderDedup(d){\n  if(!canWrite()) return;",
-        "async function runDedupMerge(ci){\n  if(!canWrite()) return;",
         "function toggleShowHidden(){ if(!canWrite()) return;",
         "async function togglePin(id, val){\n  if(!canWrite()) return false;",
         "async function toggleHide(id, val){\n  if(!canWrite()) return false;",
@@ -178,7 +175,7 @@ def test_graph_html_self_contained_markers():
         "    renderChips();\n"
         "    // owner 전용 동적 UI를 네트워크 재조회보다 먼저 제거한다."
     ) in GRAPH_HTML
-    assert GRAPH_HTML.count("r.status===401||r.status===404") >= 10
+    assert GRAPH_HTML.count("r.status===401||r.status===404") >= 9
     assert GRAPH_HTML.index("if(r.status===429)") < GRAPH_HTML.index(
         "let d={}; try{ d=await r.json(); }catch(_){}",
         GRAPH_HTML.index("async function semanticSearch"),
@@ -233,7 +230,7 @@ def test_graph_html_self_contained_markers():
     assert GRAPH_HTML.count("if(!r.ok)") >= 2                          # 503 등 비-NDJSON 오류 처리
     assert "renderResearchResult" in GRAPH_HTML                         # 진행/결과 렌더 분리
     assert "borderWidth: lit?3:1" in GRAPH_HTML                         # 강조(문서/검색) 흰 테두리
-    assert "d.checkpoint" in GRAPH_HTML and "ws.dedup.checkpoint" in GRAPH_HTML
+    assert "ws.dedup.checkpoint" not in GRAPH_HTML
     # 모바일 탭 및 데스크톱 롤오버 요약 팝업과 상세/읽기 뷰 오픈 시 가림 방지
     assert "body.detail-open #nodepop" in GRAPH_HTML and "body.reader-open #nodepop" in GRAPH_HTML
     assert "function canShowNodePop(id)" in GRAPH_HTML
@@ -281,7 +278,8 @@ def test_right_menu_graph_section_markers():
     assert 'data-icon="rss"' in GRAPH_HTML[GRAPH_HTML.index('id="menusyndlink"'):GRAPH_HTML.index('id="moderationlinkbtn"')]
     assert 'id="centertab-graph"' in GRAPH_HTML
     assert 'id="centertab-reader"' in GRAPH_HTML
-    assert 'id="centertab-stream"' in GRAPH_HTML
+    assert 'id="centertab-stream"' not in GRAPH_HTML
+    assert 'id="streamtabs"' not in GRAPH_HTML
     assert "openDocGraph" in GRAPH_HTML
 
 
@@ -314,7 +312,7 @@ def test_stat_location_and_center_view_right_menu_modes():
     assert '.center-tabs' in GRAPH_HTML
     assert '#centertab-graph' in GRAPH_HTML
     assert '#centertab-reader' in GRAPH_HTML
-    assert '#centertab-stream' in GRAPH_HTML
+    assert '#centertab-stream' not in GRAPH_HTML
     assert '#netsearch{padding:8px 18px;border-bottom:1px solid var(--border)' in GRAPH_HTML
     # The tools of the reader head: redit < rzoom < rshare < rctx. The context button is in the place of the old close button.
     redit_pos = GRAPH_HTML.index('class="redit"')
@@ -693,11 +691,10 @@ def test_doclist_desclines_toolbar():
 
 
 def test_decision_stream_timestamp_uses_claire_time():
-    """The decision stream time and the date groups of the document list use ClaireTime (TIME_AND_LOG_UNIFICATION_DESIGN.md Section 3.6): the zone of the account and the interface language, with no own date function."""
+    """The date groups of the document list use ClaireTime (TIME_AND_LOG_UNIFICATION_DESIGN.md Section 3.6): the zone of the account and the interface language, with no own date function."""
     from claire_bible.web.pages import GRAPH_HTML
 
     assert "window.ClaireTime = {" in GRAPH_HTML
-    assert "ClaireTime.html(seconds, 'dateTime')" in GRAPH_HTML
     assert "return ClaireTime.dayKey(ts);" in GRAPH_HTML
     assert "formatDecisionTimestamp" not in GRAPH_HTML and "getBrowserTimezoneInfo" not in GRAPH_HTML
     assert "getHours()" not in GRAPH_HTML
@@ -1038,27 +1035,24 @@ def test_default_graph_view_and_stream_tabs_separation():
     assert "document.title = HOME_TITLE;" in r_home_fn
     assert "function resetHome(){" in r_home_fn
 
-    # 4. 홈/본문/그래프/프레젠테이션 뷰 내비게이션(#centertabs)과 의사결정 스트림(#streamtabs)의 구조적 분리
+    # 4. Verify the center navigation tabs (#centertabs) and verify that the retired Decision Stream UI is absent.
     assert '<nav id="centertabs" class="center-tabs"' in GRAPH_HTML
-    assert '<nav id="streamtabs" class="center-tabs stream-tabs"' in GRAPH_HTML
+    assert '<nav id="streamtabs"' not in GRAPH_HTML
+    assert 'id="centertab-stream"' not in GRAPH_HTML
+    assert 'id="streamwrap"' not in GRAPH_HTML
+    assert 'id="home-decisions"' not in GRAPH_HTML
 
     c_start = GRAPH_HTML.index('<nav id="centertabs"')
-    c_end = GRAPH_HTML.index('</nav><nav id="streamtabs"')
+    c_end = GRAPH_HTML.index('</nav>', c_start)
     centertabs_content = GRAPH_HTML[c_start:c_end]
 
-    # centertabs 에는 홈, 본문, 그래프, 프레젠테이션 순서로 위치
+    # centertabs contains home, reader, graph, and presentation in order.
     assert 'id="centertab-home"' in centertabs_content
     assert 'id="centertab-reader"' in centertabs_content
     assert 'id="centertab-graph"' in centertabs_content
     assert 'id="centertab-presentation"' in centertabs_content
     assert centertabs_content.index('id="centertab-home"') < centertabs_content.index('id="centertab-reader"') < centertabs_content.index('id="centertab-graph"') < centertabs_content.index('id="centertab-presentation"')
     assert 'id="centertab-stream"' not in centertabs_content
-
-    # streamtabs 에 의사결정 스트림 탭이 분리 배치됨
-    s_start = GRAPH_HTML.index('<nav id="streamtabs"')
-    s_end = GRAPH_HTML.index('<div class="appbar-end" id="viewoptions">', s_start)
-    streamtabs_content = GRAPH_HTML[s_start:s_end]
-    assert 'id="centertab-stream"' in streamtabs_content
 
 
 def test_docmeta_message_html_and_red_box_removal():
@@ -1129,7 +1123,7 @@ def test_mobile_view_improvements_and_drawer_navigation():
     """
     from claire_bible.web.pages import GRAPH_HTML
 
-    # 1. 센터 탭 그룹은 한 줄에 모두 담김 (mobile-doclist-btn, centertabs[reader, graph, presentation], streamtabs[stream])
+    # 1. All center tab buttons stay on one line (mobile-doclist-btn, centertabs[reader, graph, presentation]), with no streamtabs.
     g_start = GRAPH_HTML.index('<div class="center-tab-group"')
     g_end = GRAPH_HTML.index('<div class="appbar-end" id="viewoptions">', g_start)
     g_tabs = GRAPH_HTML[g_start:g_end]
@@ -1137,9 +1131,10 @@ def test_mobile_view_improvements_and_drawer_navigation():
     assert 'id="centertab-reader"' in g_tabs
     assert 'id="centertab-graph"' in g_tabs
     assert 'id="centertab-presentation"' in g_tabs
-    assert 'id="centertab-stream"' in g_tabs
-    # mobile-doclist-btn 은 센터 탭 중 가장 왼쪽에 위치
-    assert g_tabs.index('id="mobile-doclist-btn"') < g_tabs.index('id="centertab-reader"') < g_tabs.index('id="centertab-graph"') < g_tabs.index('id="centertab-presentation"') < g_tabs.index('id="centertab-stream"')
+    assert 'id="centertab-stream"' not in g_tabs
+    assert 'id="streamtabs"' not in g_tabs
+    # mobile-doclist-btn stays at the left end of the center tabs.
+    assert g_tabs.index('id="mobile-doclist-btn"') < g_tabs.index('id="centertab-reader"') < g_tabs.index('id="centertab-graph"') < g_tabs.index('id="centertab-presentation"')
     # 모바일에서 센터 탭은 한 줄 nowrap 으로 유지
     assert "flex-wrap:nowrap;" in GRAPH_HTML
 

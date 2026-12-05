@@ -305,12 +305,6 @@ function isPresentationEnabledForActiveTheme(){
   return Boolean(current && current.presentation_enabled === true);
 }
 
-function isDecisionStreamEnabledForActiveTheme(){
-  if(!availableThemes || !availableThemes.length) return false;
-  const current = findTheme(activeThemeId) || availableThemes[0];
-  return Boolean(current && current.decision_stream_enabled === true);
-}
-
 function syncPresentationFeatureUI(){
   const isPresEnabled = isPresentationEnabledForActiveTheme();
   const presTab = document.getElementById('centertab-presentation');
@@ -1824,9 +1818,6 @@ fetch(apiUrl('stats')).then(r => r.ok ? r.json() : null).then(d => {
     }
     renderHome();
     showOtherThemeJobBanner(d);
-    if(centerView === 'stream' && typeof renderDecisionStreamCenter === 'function'){
-      renderDecisionStreamCenter(false);
-    }
   } else {
     homeStats = d || homeStats;
     initGraph();
@@ -1834,17 +1825,11 @@ fetch(apiUrl('stats')).then(r => r.ok ? r.json() : null).then(d => {
       setCenterView('reader');
     }
     renderHome();
-    if(centerView === 'stream' && typeof renderDecisionStreamCenter === 'function'){
-      renderDecisionStreamCenter(false);
-    }
   }
 }).catch(() => {
   initGraph();
   if(shouldDefaultToReader(null)){
     setCenterView('reader');
-  }
-  if(centerView === 'stream' && typeof renderDecisionStreamCenter === 'function'){
-    renderDecisionStreamCenter(false);
   }
 });
 
@@ -2469,8 +2454,7 @@ async function runIngest(){
           renderHeatmapMatrix(ev.matrix, null, true);
           continue;
         }
-        if(ev.stage === 'decision' && typeof addDecisionStreamCard === 'function'){
-          addDecisionStreamCard(ev);
+        if(ev.stage === 'decision'){
           continue;
         }
         const cleanMsg = (ev.msg||'').replace(/^[•*-]\s*/, '');
@@ -2688,8 +2672,7 @@ async function runReingest(){
           renderHeatmapMatrix(ev.matrix, null, true);
           continue;
         }
-        if(ev.stage === 'decision' && typeof addDecisionStreamCard === 'function'){
-          addDecisionStreamCard(ev);
+        if(ev.stage === 'decision'){
           continue;
         }
         const cleanMsg = (ev.msg||'').replace(/^[•*-]\s*/, '');
@@ -3142,76 +3125,6 @@ async function runPurgeCheck(isDryRun){
   }
 }
 
-// --- 중복 문서 정리: 근사중복 클러스터를 찾아(/dedup/scan) 유지문서를 골라 병합(/dedup/merge) ---
-// 병합 직전 정본은 서버가 내부 checkpoint로 보존한다(파괴적 작업 안전장치).
-// keeper(유지) 외 문서는 참조(엔티티/관계 sources 등)를 keeper 로 재배치한 뒤 삭제.
-let dedupClusters=[];
-function dedupTargetHost(){ return document.getElementById('dedup-modal-body') || panel; }
-async function openDedup(){
-  if(!canWrite()) return;
-  if(window.ClaireAppBar) window.ClaireAppBar.closePopovers();
-  const host = dedupTargetHost();
-  const dlg = document.getElementById('modal-dedup');
-  host.innerHTML='<p class="al">' + tr("ws.dedup.checking") + ' '+
-    '<small>' + tr("ws.dedup.slow_hint") + '</small></p>';
-  if(dlg){ if(!dlg.open) dlg.showModal(); } else openDetailPane();
-  let d;
-  try{
-    const r=await fetch(apiUrl('dedup/scan'),{method:'POST'});
-    if(r.status===401||r.status===404){ expireWriteAccess();
-      host.innerHTML='<p class=hint>' + tr("ws.common.session_expired") + '</p>'; return; }
-    d=await r.json();
-  }catch(e){ host.innerHTML='<p class=hint>' + tr("ws.dedup.failed") + ' '+esc(String(e))+'</p>'; return; }
-  renderDedup(d);
-}
-function renderDedup(d){
-  if(!canWrite()) return;
-  const host = dedupTargetHost();
-  if(d.error){ host.innerHTML='<p class=hint>' + tr("ws.common.error_prefix") + ' '+esc(d.error)+'</p>'; return; }
-  dedupClusters=d.clusters||[];
-  let h='<p class=al>'+tr('ws.dedup.counts', { docs: d.documents||0, clusters: dedupClusters.length })+'</p>';
-  if(!dedupClusters.length){ h+='<p class=al>' + tr("ws.dedup.none") + '</p>'; host.innerHTML=h; return; }
-  h+='<p class=al><small>' + tr("ws.dedup.intro") + '</small></p>';
-  dedupClusters.forEach((c,ci)=>{
-    h+='<div class=doc><p class=al>'+tr('ws.dedup.similarity')+' '+(c.score!=null?(+c.score).toFixed(2):'-')+'</p>';
-    c.docs.forEach(dc=>{
-      h+='<label style="display:block;margin:.3em 0">'+
-        '<input type=radio name="keep'+ci+'" value="'+esc(dc.id)+'"'+(dc.id===c.keeper?' checked':'')+'> '+
-        '<b>'+esc(dc.title||tr('home.recent.untitled'))+'</b> <small class=al>'+tr('ws.dedup.chars', { count: dc.len||0 })+'</small>'+
-        (isWebUrl(dc.url)?'<br><small class=al style="margin-left:1.5em;word-break:break-all">'+esc(dc.url)+'</small>':'')+
-        '</label>';
-    });
-    h+='<button class=readbtn onclick="runDedupMerge('+ci+')">' + tr("ws.dedup.merge") + '</button></div>';
-  });
-  host.innerHTML=h;
-}
-async function runDedupMerge(ci){
-  if(!canWrite()) return;
-  const host = dedupTargetHost();
-  const c=dedupClusters[ci]; if(!c) return;
-  const sel=document.querySelector('input[name="keep'+ci+'"]:checked');
-  const keeper=sel?sel.value:c.keeper;
-  const losers=c.docs.map(x=>x.id).filter(id=>id!==keeper);
-  if(!losers.length){ alert(tr("ws.dedup.nothing")); return; }
-  if(!confirm(tr('ws.dedup.merge_confirm', { count: losers.length }))) return;
-  host.innerHTML='<p class=al>' + tr("ws.dedup.merging_detail") + '</p>';
-  try{
-    const r=await fetch(apiUrl('dedup/merge'),{method:'POST',headers:{'Content-Type':'application/json'},
-      body:JSON.stringify({keeper:keeper, losers:losers})});
-    if(r.status===401||r.status===404){ expireWriteAccess();
-      host.innerHTML='<p class=hint>' + tr("ws.common.session_expired") + '</p>'; return; }
-    const d=await r.json();
-    if(!canWrite()) return;
-    if(d.error){ host.innerHTML='<p class=hint>' + tr("ws.common.error_prefix") + ' '+esc(d.error)+'</p>'; return; }
-    let h='<h3><span data-icon="check-circle"></span> ' + tr("ws.dedup.done") + '</h3>';
-    h+='<p class=al>'+tr('ws.dedup.merged', { docs: d.deleted||0, entities: d.entities_repointed||0, relations: d.relations_repointed||0 })+'</p>';
-    if(d.checkpoint) h+='<p class=al><small>'+esc(tr('ws.dedup.checkpoint', { path: d.checkpoint }))+'</small></p>';
-    h+='<p><a href="#" onclick="openDedup();return false">' + tr("ws.dedup.again") + '</a></p>';
-    host.innerHTML=h;
-    refreshGraph();   // 문서목록·그래프(병합으로 줄어든 sources) 갱신
-  }catch(e){ host.innerHTML='<p class=hint>' + tr("ws.common.request_failed") + ' '+esc(String(e))+'</p>'; }
-}
-
 
 // 조사로 그래프가 늘어난 뒤 새로고침 없이 신규 노드/엣지·문서목록을 반영.
 // 엣지 id 는 rowid 순 enumerate(append-only)라 기존 id 는 안정 — 신규만 add.
@@ -3244,7 +3157,6 @@ function refreshGraph(){
       if(staleEdgeIds.length) allEdges.remove(staleEdgeIds);
     }
     homeMiniCacheKey = '';
-    homeDecisionsCacheKey = '';
     const fslider = document.getElementById('fslider');
     if(fslider && d.stats) fslider.max = d.stats.max_degree;
     updateDegPresets();
@@ -4849,8 +4761,6 @@ function resetWorkspaceState(){
   }
   const qclear = document.getElementById('qclear');
   if(qclear) qclear.style.display = 'none';
-  streamSearchQuery = '';
-  { const sq = document.getElementById('streamq'); if(sq) sq.value = ''; }
   updateSearchModeUI();
   clearTimeout(searchDebounce);
 
@@ -5372,9 +5282,6 @@ function renderDocSourceTab(dc, ns){
   } else {
     h += '<p class="al">' + esc(tr('context.doc.no_resolution')) + '</p>';
   }
-  if(resLog.length || dc.has_decision_stream){
-    h += '<button type="button" class="home-card-link ctx-stream-link" onclick="setCenterView(\'stream\')">' + esc(tr('context.doc.open_stream')) + '</button>';
-  }
   h += '</section>';
   return h;
 }
@@ -5701,10 +5608,8 @@ function setAccessScope(scope, reason){
   }
   loadSharedKbBar();
   const canPurge = canWrite() && !KB_PIN_RE.test(API_BASE);
-  ['synthbtn', 'dedupbtn'].forEach(function(id){
-    const el = document.getElementById(id);
-    if(el) el.hidden = !canWrite();
-  });
+  const synthBtn = document.getElementById('synthbtn');
+  if(synthBtn) synthBtn.hidden = !canWrite();
   const purgeBtn = document.getElementById('purgebtn');
   if(purgeBtn) purgeBtn.hidden = !canPurge;
   const dangerSep = document.querySelector('#graph-section .menu-danger-sep');
@@ -6063,25 +5968,15 @@ replaceAppHistory({ pane: activePane || 'graph', modal: getActiveModalName() });
 
 // 읽기전용 디버그 핸들(테스트/Playwright 검증용 — closure 상태 관찰). 부작용 없음.
 
-// --- Home view (design Section 5, units HW-1 & HW-2): facts, recent ingestion, knowledge map, recent decisions, maintenance ---
+// --- Home view (design Section 5, units HW-1 & HW-2): facts, recent ingestion, knowledge map, maintenance ---
 // Rule: a card shows only stored facts. When its source is absent, the card is hidden.
 let homeStats = null, homeStatsSeq = 0;
 let homeMiniCacheKey = '', homeMiniLayout = null;
-let homeDecisionsCacheKey = '', homeDecisionsData = [], homeDecisionsSeq = 0;
 function homeEntityCount(docId){
   if(!allNodes) return null;
   let n = 0;
   allNodes.forEach(node => { if((node.sources || []).includes(docId)) n++; });
   return n;
-}
-function resolutionStageBadge(stage, score){
-  const s = String(stage || '');
-  const scoreStr = (score !== undefined && score !== null && Number.isFinite(Number(score))) ? ' ' + Number(score).toFixed(2) : '';
-  if(s === 'exact_match' || s === 'alias_match' || s === 'acronym_match') return '<span class="prov det">' + esc(tr('stage.rule')) + '</span>';
-  if(s === 'high_confidence_vector') return '<span class="prov model">' + esc(tr('stage.vector') + scoreStr) + '</span>';
-  if(s === 'borderline_llm_judge') return '<span class="prov model">' + esc(tr('stage.llm') + scoreStr) + '</span>';
-  if(s === 'no_match') return '<span class="prov det">' + esc(tr('stage.new_entity')) + '</span>';
-  return s ? '<span>' + esc(s) + '</span>' : '';
 }
 function buildHomeMiniTopo(realNodes){
   const n = realNodes.length;
@@ -6293,43 +6188,6 @@ function renderGraphInsights(){
 }
 window.renderGraphInsights = renderGraphInsights;
 window.getGraphInsightLists = getGraphInsightLists;
-function paintHomeDecisions(){
-  const card = document.getElementById('home-decisions'), list = document.getElementById('home-decisions-list');
-  if(!card || !list) return;
-  if(!isDecisionStreamEnabledForActiveTheme() || !homeDecisionsData.length){
-    card.hidden = true;
-    list.replaceChildren();
-    return;
-  }
-  card.hidden = false;
-  list.innerHTML = homeDecisionsData.slice(0, 4).map(dec => {
-    const title = dec.candidate ? (String(dec.entity || '') + ' → ' + String(dec.candidate)) : String(dec.entity || '');
-    const entId = dec.target_entity_id || dec.source_entity_id || '';
-    const sub = [dec.timestamp ? dayOf(dec.timestamp) : '', dec.document_title || ''].filter(Boolean).join(' · ');
-    const attr = entId ? (' data-home-ent="' + esc(entId) + '"') : '';
-    return '<button type="button" class="home-row" role="listitem"' + attr + (entId ? (' onmouseenter="setEntityHoverHighlight(' + jsArg(entId) + ')" onmouseleave="clearEntityHoverHighlight()"') : '') + '><span class="home-row-main"><span class="home-row-title">' + esc(title) + '</span><span class="home-row-sub">' + esc(sub) + '</span></span>' + resolutionStageBadge(dec.stage, dec.score) + '</button>';
-  }).join('');
-}
-function renderHomeDecisions(){
-  const card = document.getElementById('home-decisions'); if(!card) return;
-  if(!isDecisionStreamEnabledForActiveTheme()){ card.hidden = true; return; }
-  const key = String(activeThemeId || '0');
-  if(homeDecisionsCacheKey === key){
-    paintHomeDecisions();
-    return;
-  }
-  homeDecisionsCacheKey = key;
-  const seq = ++homeDecisionsSeq;
-  fetch(apiUrl('resolution/decisions?limit=4'), {cache: 'no-store'}).then(r => r.ok ? r.json() : null).then(d => {
-    if(seq !== homeDecisionsSeq) return;
-    homeDecisionsData = (d && Array.isArray(d.decisions)) ? d.decisions.slice(0, 4) : [];
-    if(centerView === 'home') paintHomeDecisions();
-  }).catch(() => {
-    if(seq !== homeDecisionsSeq) return;
-    homeDecisionsData = [];
-    if(centerView === 'home') paintHomeDecisions();
-  });
-}
 function renderHomeMaintenance(){
   const card = document.getElementById('home-maint'), list = document.getElementById('home-maint-list');
   if(!card || !list) return;
@@ -6400,7 +6258,6 @@ function renderHome(){
     }).join('');
   }
   renderHomeMap();
-  renderHomeDecisions();
   renderHomeThemes();
   renderHomeMaintenance();
   renderHomeFlow();
@@ -6559,7 +6416,7 @@ window.claireDebug = {
 };
 
 // ============================================================================
-// --- Heatmap Matrix & Decision Stream UI/UX Integration (Phase 1) ---
+// --- Heatmap Matrix UI/UX Integration (Phase 1) ---
 // ============================================================================
 
 let currentMatrixData = null;
@@ -6949,28 +6806,6 @@ function updateMatrixProgress(msg){
   }
 }
 
-function addDecisionStreamCard(ev){
-  if(!ev) return;
-  if(!Array.isArray(cachedDecisions)) cachedDecisions = [];
-  cachedDecisions.unshift({
-    stage: ev.stage || 'gating',
-    entity: ev.entity || '',
-    candidate: ev.candidate || null,
-    score: ev.score,
-    decision: ev.decision || 'MERGE',
-    reason: ev.reason || '',
-    document_id: ev.document_id || (activeIngest ? 'live' : null),
-    document_title: ev.document_title || tr("ws.cockpit.live"),
-    timestamp: Math.floor(Date.now() / 1000)
-  });
-  if(typeof centerView !== 'undefined' && centerView === 'stream'){
-    renderDecisionStreamCenter(false);
-  }
-  if(document.querySelector('.decision-filter-bar') && document.getElementById('drawerscroll')){
-    renderDecisionStreamPanel();
-  }
-}
-
 function getMatrixCellVisual(score, autoMergeThresh, borderlineThresh){
   autoMergeThresh = (autoMergeThresh !== undefined && autoMergeThresh !== null) ? Number(autoMergeThresh) : 0.93;
   borderlineThresh = (borderlineThresh !== undefined && borderlineThresh !== null) ? Number(borderlineThresh) : 0.72;
@@ -7221,260 +7056,6 @@ function inspectMatrixCell(rName, cName, score, tierLabel){
   if(typeof setGraphNotice === 'function') setGraphNotice(rName + ' ↔ ' + cName + ': ' + Number(score).toFixed(3));
 }
 
-// ============================================================================
-// --- Global Decision Stream (지식 엔티티 상태 전이 및 해소 감사 로그) ---
-// ============================================================================
-
-let currentDecisionFilter = 'ALL';
-let cachedDecisions = [];
-let displayedStreamLimit = 30;
-let isFetchingDecisions = false;
-let streamSearchQuery = '';
-
-function getFilteredDecisions(){
-  if(!Array.isArray(cachedDecisions)) return [];
-  let list = cachedDecisions;
-  if(currentDecisionFilter === 'MERGE') list = list.filter(d => d.decision === 'MERGE');
-  else if(currentDecisionFilter === 'CREATE_NEW') list = list.filter(d => d.decision === 'CREATE_NEW');
-  else if(currentDecisionFilter === 'ROLLED_BACK') list = list.filter(d => d.decision === 'ROLLED_BACK' || d.rolled_back);
-
-  if(streamSearchQuery){
-    const sq = streamSearchQuery;
-    list = list.filter(d => {
-      const entityMatch = (d.entity_name || d.name || '').toLowerCase().includes(sq);
-      const reasonMatch = (d.reason || '').toLowerCase().includes(sq);
-      const typeMatch = (d.entity_type || d.type || '').toLowerCase().includes(sq);
-      const docMatch = (d.document_id || '').toLowerCase().includes(sq);
-      return entityMatch || reasonMatch || typeMatch || docMatch;
-    });
-  }
-  return list;
-}
-
-function filterDecisionStreamByQuery(q){
-  streamSearchQuery = (q || '').trim().toLowerCase();
-  displayedStreamLimit = 30;
-  const container = document.getElementById('stream-scroll-container');
-  if(container) container.scrollTop = 0;
-  if(typeof renderDecisionStreamCenter === 'function'){
-    renderDecisionStreamCenter(false);
-  }
-}
-window.filterDecisionStreamByQuery = filterDecisionStreamByQuery;
-
-async function openDecisionStream(){
-  setCenterView('stream');
-}
-
-function filterDecisionStream(filter){
-  currentDecisionFilter = filter;
-  displayedStreamLimit = 30;
-  if(typeof centerView !== 'undefined' && centerView === 'stream'){
-    renderDecisionStreamCenter(false);
-  } else {
-    renderDecisionStreamPanel();
-  }
-}
-
-function filterDecisionStreamCenter(filter){
-  currentDecisionFilter = filter;
-  displayedStreamLimit = 30;
-  const container = document.getElementById('stream-scroll-container');
-  if(container) container.scrollTop = 0;
-  renderDecisionStreamCenter(false);
-}
-
-function handleStreamScroll(el){
-  if(!el) return;
-  if(el.scrollHeight - el.scrollTop - el.clientHeight < 50){
-    loadMoreStreamItems();
-  }
-}
-
-function loadMoreStreamItems(){
-  const filtered = getFilteredDecisions();
-  if(displayedStreamLimit < filtered.length){
-    displayedStreamLimit += 10;
-    renderDecisionStreamCenter(true);
-  }
-}
-
-function closeStreamView(){
-  if(activeDoc){
-    setCenterView('reader');
-  } else {
-    setCenterView('graph');
-  }
-}
-
-// A decision time is Unix seconds or milliseconds (older records), or a date text. ClaireTime formats it in the zone of the account (time.js).
-function decisionSeconds(ts){
-  if(!ts) return null;
-  const num = Number(ts);
-  if(!isNaN(num) && num > 0) return num > 1e11 ? num / 1000 : num;
-  const ms = Date.parse(String(ts));
-  return isNaN(ms) ? null : ms / 1000;
-}
-
-function renderDecisionCardHtml(dec){
-  const isMerge = dec.decision === 'MERGE';
-  const isRolledBack = dec.decision === 'ROLLED_BACK' || dec.rolled_back;
-
-  let badgeClass = 'badge-new';
-  let badgeLabel = tr("ws.stream.kind_create");
-  if(isMerge){
-    badgeClass = 'badge-merge';
-    badgeLabel = tr("ws.stream.kind_merge");
-  } else if(isRolledBack){
-    badgeClass = 'badge-rollback';
-    badgeLabel = tr("ws.stream.kind_revert");
-  } else if(dec.decision === 'CROSS_LINK'){
-    badgeClass = 'badge-cross';
-    badgeLabel = tr("ws.stream.kind_relation");
-  }
-
-  const scoreText = (dec.score !== undefined && dec.score !== null) ? ' · ' + tr('ws.dedup.similarity') + ' ' + Number(dec.score).toFixed(3) : '';
-  const candText = dec.candidate ? ' ↔ ' + tr('ws.stream.candidate') + ' [' + esc(dec.candidate) + ']' : '';
-
-  let html = '<div class="decision-card">';
-  html += '<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">';
-  html += '<div style="display:flex;align-items:center;gap:8px">';
-  html += '<strong style="font-size:14px;color:var(--fg)"><span data-icon="tag"></span> ' + esc(dec.entity || '') + '</strong>';
-  html += '<span class="decision-badge ' + badgeClass + '">' + esc(badgeLabel) + '</span>';
-  html += '</div>';
-  if(dec.timestamp){
-    const seconds = decisionSeconds(dec.timestamp);
-    if(seconds !== null){
-      html += '<span style="font-size:11px;color:var(--muted);font-family:var(--font-mono, monospace)">' + ClaireTime.html(seconds, 'dateTime') + '</span>';
-    }
-  }
-  html += '</div>';
-
-  html += '<div class="decision-card-body">';
-  html += '<div style="display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin-bottom:6px">';
-  html += '<span class="decision-stage-tag">' + esc(dec.stage || 'gating') + '</span>';
-  if(candText || scoreText){
-    html += '<span style="color:var(--fg);font-weight:500">' + esc(candText + scoreText) + '</span>';
-  }
-  html += '</div>';
-
-  if(dec.reason){
-    html += '<div style="padding:8px 10px;background:var(--bg);border-left:3px solid var(--accent,#0284c7);border-radius:4px;font-size:12px;color:var(--fg);line-height:1.45;margin-bottom:8px">';
-    html += '<span style="margin-right:4px"><span data-icon="info"></span></span>' + esc(dec.reason);
-    html += '</div>';
-  }
-
-  html += '<div style="display:flex;justify-content:space-between;align-items:center;padding-top:6px;border-top:1px dashed var(--border);font-size:11.5px;color:var(--muted)">';
-  if(dec.document_id){
-    html += '<span><span data-icon="doc"></span> ' + tr('ws.stream.source') + ' <a href="javascript:void(0)" onclick="selectDoc(' + jsArg(dec.document_id) + ');setCenterView(\'reader\')" style="color:var(--accent,#0284c7);text-decoration:underline">' + esc(dec.document_title || dec.document_id) + '</a></span>';
-  } else {
-    html += '<span></span>';
-  }
-  if(isMerge && !isRolledBack){
-    html += '<button type="button" class="sec" disabled title="' + tr("ws.stream.rollback_off_title") + '" style="font-size:11px;padding:3px 8px;color:var(--muted);border-color:var(--border);opacity:0.5;cursor:not-allowed;">' + tr("ws.stream.rollback_disabled") + '</button>';
-  }
-  html += '</div>';
-  html += '</div>';
-  html += '</div>';
-  return html;
-}
-
-async function renderDecisionStreamCenter(appendOnly){
-  const listEl = document.getElementById('stream-card-list');
-  const statEl = document.getElementById('stream-count-stat');
-  const sentinelEl = document.getElementById('stream-scroll-sentinel');
-  if(!listEl) return;
-
-  if(!cachedDecisions.length && !isFetchingDecisions){
-    isFetchingDecisions = true;
-    if(listEl && !appendOnly) listEl.innerHTML = '<p class="hint" style="padding:40px;text-align:center">' + tr("ws.stream.loading_records") + '</p>';
-    try {
-      const r = await fetch(apiUrl('resolution/decisions?limit=500'));
-      if(r.ok){
-        const data = await r.json();
-        cachedDecisions = data.decisions || [];
-      } else {
-        cachedDecisions = [];
-        if(Array.isArray(allDocs)){
-          allDocs.forEach(d => {
-            const rlog = (d.meta && d.meta.resolution_log) || [];
-            rlog.forEach(item => {
-              cachedDecisions.push({
-                ...item,
-                document_id: d.id,
-                document_title: d.title || d.id,
-                document_fetched_at: d.fetched_at || 0
-              });
-            });
-          });
-        }
-      }
-    } catch(_) {
-      cachedDecisions = [];
-    } finally {
-      isFetchingDecisions = false;
-    }
-  }
-
-  const filtered = getFilteredDecisions();
-  const total = filtered.length;
-  const visible = filtered.slice(0, displayedStreamLimit);
-
-  if(statEl){
-    statEl.textContent = tr('ws.stream.shown', { shown: visible.length, total: total });
-  }
-
-  const fBar = document.getElementById('stream-filter-bar');
-  if(fBar){
-    const totalCount = cachedDecisions.length;
-    const mergeCount = cachedDecisions.filter(d => d.decision === 'MERGE').length;
-    const newCount = cachedDecisions.filter(d => d.decision === 'CREATE_NEW').length;
-    const rollbackCount = cachedDecisions.filter(d => d.decision === 'ROLLED_BACK' || d.rolled_back).length;
-    fBar.innerHTML = '<button type="button" class="sec' + (currentDecisionFilter==='ALL'?' active':'') + '" onclick="filterDecisionStreamCenter(\'ALL\')">' + tr("ws.stream.all") + ' (' + totalCount + ')</button>' +
-      '<button type="button" class="sec' + (currentDecisionFilter==='MERGE'?' active':'') + '" onclick="filterDecisionStreamCenter(\'MERGE\')">' + tr("ws.stream.merge") + ' (' + mergeCount + ')</button>' +
-      '<button type="button" class="sec' + (currentDecisionFilter==='CREATE_NEW'?' active':'') + '" onclick="filterDecisionStreamCenter(\'CREATE_NEW\')">' + tr("ws.stream.new") + ' (' + newCount + ')</button>' +
-      '<button type="button" class="sec' + (currentDecisionFilter==='ROLLED_BACK'?' active':'') + '" onclick="filterDecisionStreamCenter(\'ROLLED_BACK\')">' + tr("ws.stream.rolled_back") + ' (' + rollbackCount + ')</button>';
-  }
-
-  if(!visible.length){
-    listEl.innerHTML = '<p class="hint" style="padding:40px;text-align:center">' + tr("ws.stream.empty") + '</p>';
-    if(sentinelEl) sentinelEl.textContent = '';
-    return;
-  }
-
-  listEl.innerHTML = visible.map(d => renderDecisionCardHtml(d)).join('');
-
-  if(sentinelEl){
-    if(visible.length < total){
-      sentinelEl.innerHTML = '<span>' + tr('ws.stream.scroll_more', { count: total - visible.length }) + '</span>';
-    } else {
-      sentinelEl.innerHTML = '<span>' + tr('ws.stream.all_seen', { count: total }) + '</span>';
-    }
-  }
-}
-
-function renderDecisionStreamPanel(){
-  const totalCount = cachedDecisions.length;
-  let filtered = getFilteredDecisions();
-  let ph = '<div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px">';
-  ph += '<h2><span data-icon="list"></span> ' + tr("ws.view.stream") + '</h2>';
-  ph += '<span style="font-size:11px;color:var(--muted)">' + tr('ws.stream.total', { count: totalCount }) + '</span>';
-  ph += '</div>';
-  ph += '<p class="al"><small>' + tr("ws.stream.intro") + '</small></p>';
-
-  if(!filtered.length){
-    ph += '<p class="hint" style="padding:16px 0;text-align:center">' + tr("ws.stream.empty") + '</p>';
-  } else {
-    ph += '<div style="display:flex;flex-direction:column;gap:10px">';
-    filtered.slice(0, 30).forEach(dec => {
-      ph += renderDecisionCardHtml(dec);
-    });
-    ph += '</div>';
-  }
-
-  if(typeof panel !== 'undefined' && panel) panel.innerHTML = ph;
-}
-
 function openHeatmapMatrix(docId){
   const targetId = docId || activeDoc || curReaderDoc;
   let mat = null;
@@ -7518,11 +7099,6 @@ function openHeatmapMatrix(docId){
     msgEl.innerHTML = '<span data-icon="check-circle"></span> <strong>' + tr("ws.cockpit.compare_done") + '</strong> ' + tr("ws.cockpit.compare_done_detail");
   }
   setCenterView('matrix');
-}
-
-async function triggerRollback(docId, entity){
-  alert(tr("ws.stream.rollback_off_hint"));
-  return;
 }
 
 function renderMiniMatrixBannerHtml(docId, mat){
@@ -7612,7 +7188,6 @@ window.handleActiveIngestState = handleActiveIngestState;
 window.handleActiveIngestCompleted = handleActiveIngestCompleted;
 window.initIngestMatrixView = initIngestMatrixView;
 window.updateMatrixProgress = updateMatrixProgress;
-window.addDecisionStreamCard = addDecisionStreamCard;
 window.getMatrixCellVisual = getMatrixCellVisual;
 window.renderHeatmapMatrix = renderHeatmapMatrix;
 window.completeIngestMatrixView = completeIngestMatrixView;
@@ -7620,15 +7195,7 @@ window.triggerMatrixWave = triggerMatrixWave;
 window.closeMatrixView = closeMatrixView;
 window.confirmMatrixView = confirmMatrixView;
 window.openMatrixTargetDoc = openMatrixTargetDoc;
-window.openDecisionStream = openDecisionStream;
-window.filterDecisionStream = filterDecisionStream;
-window.filterDecisionStreamCenter = filterDecisionStreamCenter;
-window.renderDecisionStreamCenter = renderDecisionStreamCenter;
-window.handleStreamScroll = handleStreamScroll;
-window.loadMoreStreamItems = loadMoreStreamItems;
-window.closeStreamView = closeStreamView;
 window.openHeatmapMatrix = openHeatmapMatrix;
-window.triggerRollback = triggerRollback;
 window.renderMiniMatrixBannerHtml = renderMiniMatrixBannerHtml;
 window.confirmPurgeMatrix = confirmPurgeMatrix;
 window.openDocDrawer = openDocDrawer;

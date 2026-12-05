@@ -219,7 +219,6 @@
   body:not([data-auth-scope="owner"]) #purgebtn,
   body:not([data-auth-scope="owner"]) #synthbtn,
   body:not([data-auth-scope="owner"]) #synthchips,
-  body:not([data-auth-scope="owner"]) #dedupbtn,
   body:not([data-auth-scope="owner"]) #presentation-download-btn,
   body:not([data-auth-scope="owner"]) .redit{display:none!important}
 
@@ -397,7 +396,7 @@
       padding-bottom:calc(52px + env(safe-area-inset-bottom))}
     .workspace-pane,#centerwrap{grid-area:1/1;visibility:hidden!important;pointer-events:none}
     body[data-active-pane="docs"] #docs{visibility:visible!important;pointer-events:auto}
-    body[data-active-pane="graph"] #centerwrap, body[data-active-pane="graph"] #netwrap, body[data-active-pane="graph"] #matrixwrap, body[data-active-pane="graph"] #streamwrap, body[data-active-pane="graph"] #presentationwrap, body[data-center-view="home"] #centerwrap, body[data-center-view="home"] #homewrap, body[data-center-view="matrix"] #centerwrap, body[data-center-view="matrix"] #matrixwrap, body[data-center-view="stream"] #centerwrap, body[data-center-view="stream"] #streamwrap, body[data-center-view="presentation"] #centerwrap, body[data-center-view="presentation"] #presentationwrap, body[data-center-view="reader"] #centerwrap, body[data-center-view="reader"] #reader, body.reader-open #centerwrap, body.reader-open #reader{visibility:visible!important;pointer-events:auto}
+    body[data-active-pane="graph"] #centerwrap, body[data-active-pane="graph"] #netwrap, body[data-active-pane="graph"] #matrixwrap, body[data-active-pane="graph"] #presentationwrap, body[data-center-view="home"] #centerwrap, body[data-center-view="home"] #homewrap, body[data-center-view="matrix"] #centerwrap, body[data-center-view="matrix"] #matrixwrap, body[data-center-view="presentation"] #centerwrap, body[data-center-view="presentation"] #presentationwrap, body[data-center-view="reader"] #centerwrap, body[data-center-view="reader"] #reader, body.reader-open #centerwrap, body.reader-open #reader{visibility:visible!important;pointer-events:auto}
     #docs{
       position:fixed!important;
       top:0!important;left:0!important;bottom:0!important;
@@ -630,8 +629,6 @@
   .list-filter #barsearch:focus-within{border-color:var(--accent);box-shadow:0 0 0 2px rgba(2,132,199,.18)}
   .list-filter input#q{flex:1;min-width:0;height:100%;padding:0;border:0;background:transparent;color:var(--fg);font-size:12.5px;outline:none}
   .list-filter input#q::-webkit-search-cancel-button{display:none}
-  .stream-filter-input{flex:1 1 180px;max-width:320px;height:28px;box-sizing:border-box;margin:0 12px}
-  .stream-filter-input::-webkit-search-cancel-button{display:none}
   /* Home view */
   #homewrap{width:100%;height:100%;overflow:auto;background:var(--bar-bg);container-type:inline-size;container-name:home}
   .home-inner{max-width:1080px;margin:0 auto;padding:18px 22px 40px}
@@ -710,7 +707,6 @@
   .ctx-kv dd{margin:0;color:var(--fg);text-align:right;font-family:'D2Coding','D2 Coding','SFMono-Regular',Menlo,Monaco,Consolas,'Liberation Mono',monospace;word-break:break-word}
   .ctx-source-links{display:flex;flex-wrap:wrap;gap:8px;font-size:12px;margin:4px 0}
   .ctx-source-extra{margin-top:6px}
-  .ctx-stream-link{align-self:flex-start;margin-top:4px}
   /* Local Graph in Links tab (HW-4); .ctx-local-graph* rules live in local_graph.css */
   #ctx-local-graph-slot{display:flex;flex-direction:column;align-items:center;width:100%}
   /* Context panel graph insight lists (HW-6) */
@@ -724,7 +720,7 @@
   @container home (min-width:680px){.home-map-body{grid-template-columns:220px minmax(0,1fr)}}
   @container home (min-width:820px){
     .home-cards{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}
-    .home-mapcard,.home-span2,#home-recent:has(+ #home-decisions[hidden]){grid-column:1 / -1}
+    .home-mapcard,.home-span2,#home-recent{grid-column:1 / -1}
   }
   /* Wide screens: the list pane and the context panel have a width only when they are open. */
   @media (min-width:1101px){
@@ -742,7 +738,7 @@
     #centertab-group .center-tab-btn .btn-label{display:none}
   }
   @media (max-width:1280px){
-    #centertab-presentation .btn-label,#centertab-stream .btn-label,.bar-ingest-btn .btn-label{display:none}
+    #centertab-presentation .btn-label,.bar-ingest-btn .btn-label{display:none}
   }
   /* Narrow screens: view navigation moves to #botnav at the bottom. */
   @media (max-width:720px){

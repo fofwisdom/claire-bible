@@ -86,9 +86,6 @@ def _build_standalone_graph_html() -> str:
         '<button id="centertab-reader" type="button" class="center-tab-btn" onclick="setCenterView(\'reader\')" title="${t:ws.view.reader_title}" aria-label="${t:ws.view.reader}"><span class="btn-icon"><svg class="lineicon" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 2.5h5l3 3v8H4zM9 2.5v3h3M6 8.5h4M6 11h4"/></svg></span> <span class="btn-label">${t:ws.view.reader}</span></button>'
         '<button id="centertab-graph" type="button" class="center-tab-btn" onclick="setCenterView(\'graph\')" title="${t:ws.view.graph_title}" aria-label="${t:nav.graph}"><span class="btn-icon"><svg class="lineicon" viewBox="0 0 16 16" aria-hidden="true"><circle cx="4" cy="4" r="1.8"/><circle cx="12" cy="6" r="1.8"/><circle cx="7" cy="12" r="1.8"/><path d="M5.7 4.5 10.3 5.6M11 7.6 8.2 10.7M4.6 5.7 6.4 10.3"/></svg></span> <span class="btn-label">${t:nav.graph}</span></button>'
         '<button id="centertab-presentation" type="button" class="center-tab-btn" onclick="setCenterView(\'presentation\')" title="${t:ws.view.presentation_title}" aria-label="${t:ws.view.presentation}"><span class="btn-icon"><svg class="lineicon" viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 3.5h11v7h-11zM8 10.5v3M5.5 13.5h5"/></svg></span> <span class="btn-label">${t:ws.view.presentation}</span></button>'
-        "</nav>"
-        '<nav id="streamtabs" class="center-tabs stream-tabs" aria-label="${t:ws.view.stream_nav}">'
-        '<button id="centertab-stream" type="button" class="center-tab-btn" onclick="setCenterView(\'stream\')" title="${t:ws.view.stream_title}" aria-label="${t:ws.view.stream}"><span class="btn-icon"><svg class="lineicon" viewBox="0 0 16 16" aria-hidden="true"><path d="M3 4h10M3 8h10M3 12h6"/></svg></span> <span class="btn-label">${t:ws.view.stream}</span></button>'
         "</nav></div>"
     )
     ws_hamburger_extra = (
@@ -98,7 +95,6 @@ def _build_standalone_graph_html() -> str:
         '<div class="app-menu-sec-title" id="menu-section-title">${t:ws.menu.section_title}</div>'
         '<button type="button" id="pathbtn" onclick="togglePathMode()" title="${t:ws.menu.path_title}" aria-label="${t:ws.menu.path}"><span class="btn-icon" data-icon="link"></span> <span class="btn-label">${t:ws.menu.path}</span></button>'
         '<button type="button" id="synthbtn" onclick="synth()" title="${t:ws.menu.synth} (0)" hidden><span class="btn-icon" data-icon="puzzle"></span> <span class="btn-label">${t:ws.menu.synth} (0)</span></button>'
-        '<button type="button" id="dedupbtn" onclick="openDedup()" title="${t:ws.menu.dedup_title}" aria-label="${t:ws.menu.dedup}" hidden><span class="btn-icon" data-icon="merge"></span> <span class="btn-label">${t:ws.menu.dedup}</span></button>'
         '<hr class="app-menu-sep menu-danger-sep" hidden/>'
         '<button type="button" id="purgebtn" class="app-menu-danger" onclick="openPurge()" title="${t:ws.menu.purge_title}" aria-label="${t:ws.menu.purge}" hidden><span class="btn-icon" data-icon="flame"></span> <span class="btn-label">${t:ws.menu.purge}</span></button>'
         "</div>"

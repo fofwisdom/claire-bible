@@ -689,12 +689,13 @@ def test_presentation_hud_and_layout():
 
     index_html = re.sub(r"<script\b.*?</script>", "", GRAPH_HTML, flags=re.S)
 
-    # Header tabs order: reader -> graph -> presentation -> stream
+    # Header tabs order: reader -> graph -> presentation, and retired stream tab is absent
     idx_reader = index_html.index('id="centertab-reader"')
     idx_graph = index_html.index('id="centertab-graph"')
     idx_presentation = index_html.index('id="centertab-presentation"')
-    idx_stream = index_html.index('id="centertab-stream"')
-    assert idx_reader < idx_graph < idx_presentation < idx_stream
+    assert idx_reader < idx_graph < idx_presentation
+    assert 'id="centertab-stream"' not in index_html
+    assert 'id="streamtabs"' not in index_html
 
     # presentationwrap container exists
     assert 'id="presentationwrap"' in index_html

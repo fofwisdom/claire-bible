@@ -335,8 +335,8 @@ function setCenterView(mode){
       resumeGraphAfterIngest();
     }
   }
-  const nextView = (mode==='graph' ? 'graph' : (mode==='matrix' ? 'matrix' : (mode==='stream' ? 'stream' : (mode==='presentation' ? 'presentation' : (mode==='home' ? 'home' : 'reader')))));
-  if(mode === 'matrix' || mode === 'graph' || mode === 'stream' || mode === 'presentation' || mode === 'reader' || mode === 'home'){
+  const nextView = (mode==='graph' ? 'graph' : (mode==='matrix' ? 'matrix' : (mode==='presentation' ? 'presentation' : (mode==='home' ? 'home' : 'reader'))));
+  if(mode === 'matrix' || mode === 'graph' || mode === 'presentation' || mode === 'reader' || mode === 'home'){
     activePane = 'graph';
     document.body.dataset.activePane = 'graph';
   }
@@ -359,9 +359,9 @@ function setCenterView(mode){
   if(typeof syncListPane === 'function') syncListPane();
   updateCenterSearchMode(centerView);
   const mt = document.getElementById('menu-section-title');
-  if(mt){ mt.textContent = (centerView==='graph' ? rtr("reader.menu.graph") : (centerView==='matrix' ? rtr("reader.menu.matrix") : (centerView==='stream' ? rtr("ws.view.stream") : (centerView==='presentation' ? rtr("ws.view.presentation") : rtr("ws.menu.section_title"))))); }
+  if(mt){ mt.textContent = (centerView==='graph' ? rtr("reader.menu.graph") : (centerView==='matrix' ? rtr("reader.menu.matrix") : (centerView==='presentation' ? rtr("ws.view.presentation") : rtr("ws.menu.section_title")))); }
   // The view buttons are a navigation, not a tab list: the active one has aria-current.
-  ['home','reader','graph','presentation','stream'].forEach(name => {
+  ['home','reader','graph','presentation'].forEach(name => {
     const btn = document.getElementById('centertab-' + name);
     if(!btn) return;
     btn.classList.toggle('active', centerView === name);
@@ -407,11 +407,6 @@ function setCenterView(mode){
   }
   if(centerView==='presentation'){
     updatePresentationView();
-  }
-  if(centerView==='stream'){
-    if(typeof renderDecisionStreamCenter === 'function'){
-      renderDecisionStreamCenter();
-    }
   }
   if(centerView==='graph'){
     graphCamera = null;

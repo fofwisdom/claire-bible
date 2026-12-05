@@ -212,10 +212,6 @@
             <header><h2 id="home-recent-title" data-i18n="home.recent.title">Recent ingestion</h2></header>
             <div id="home-recent-list" role="list"></div>
           </section>
-          <section class="home-card" id="home-decisions" aria-labelledby="home-decisions-title" hidden>
-            <header><h2 id="home-decisions-title" data-i18n="home.decisions.header">Recent decisions</h2></header>
-            <div id="home-decisions-list" role="list"></div>
-          </section>
           <section class="home-card home-mapcard" id="home-map" aria-labelledby="home-map-title" hidden>
             <header>
               <h2 id="home-map-title" data-i18n="home.map.header">Knowledge map</h2>
@@ -374,23 +370,6 @@
         </div>
       </div>
     </section>
-    <section id="streamwrap" class="workspace-pane" role="region" aria-label="${t:ws.view.stream}">
-      <div class="stream-toolbar">
-        <div class="stream-filter-bar" id="stream-filter-bar">
-          <button type="button" class="sec active" data-filter="ALL" onclick="filterDecisionStreamCenter('ALL')">${t:ws.stream.all}</button>
-          <button type="button" class="sec" data-filter="MERGE" onclick="filterDecisionStreamCenter('MERGE')">${t:ws.stream.merge}</button>
-          <button type="button" class="sec" data-filter="CREATE_NEW" onclick="filterDecisionStreamCenter('CREATE_NEW')">${t:ws.stream.new}</button>
-          <button type="button" class="sec" data-filter="ROLLED_BACK" onclick="filterDecisionStreamCenter('ROLLED_BACK')">${t:ws.stream.rolled_back}</button>
-        </div>
-        <label class="sr-only" for="streamq" data-i18n="stream.filter.label">Decision stream filter</label>
-        <input id="streamq" type="search" class="stream-filter-input" autocomplete="off" data-i18n-placeholder="stream.filter.placeholder" oninput="filterDecisionStreamByQuery(this.value)"/>
-        <div class="stream-count-stat" id="stream-count-stat">${t:ws.stream.loading}</div>
-      </div>
-      <div id="stream-scroll-container" class="stream-scroll-container" onscroll="handleStreamScroll(this)">
-        <div id="stream-card-list" class="stream-card-list"></div>
-        <div id="stream-scroll-sentinel" class="stream-scroll-sentinel" style="padding:16px;text-align:center;color:var(--muted);font-size:12px"></div>
-      </div>
-    </section>
     <section id="presentationwrap" class="workspace-pane" role="region" aria-label="${t:ws.view.presentation}">
       <div class="head presentation-head" id="presentationhead">
         <h1 id="presentation-title">${t:ws.reader.select_doc}</h1>
@@ -501,15 +480,6 @@
 <div id="nodepop"></div>
 <!-- __COMMON_CMDPALETTE__ -->
 <!-- __COMMON_INGEST_MODALS__ -->
-<dialog id="modal-dedup" closedby="any" aria-labelledby="modal-dedup-title" class="claire-dialog claire-dialog-wide">
-  <div class="claire-dialog-body">
-    <div class="claire-dialog-head">
-      <h2 id="modal-dedup-title"><span data-icon="merge"></span> <span data-i18n="ws.dedup.title">${t:ws.dedup.title}</span></h2>
-      <button type="button" data-close-dialog="modal-dedup" class="claire-dialog-close" data-i18n-aria-label="common.action.close" aria-label="${t:common.action.close}"><span data-icon="close"></span></button>
-    </div>
-    <div id="dedup-modal-body"></div>
-  </div>
-</dialog>
 <dialog id="modal-purge" closedby="any" aria-labelledby="modal-purge-title" class="claire-dialog">
   <div class="claire-dialog-body">
     <div class="claire-dialog-head">
