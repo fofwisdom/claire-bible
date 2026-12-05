@@ -33,7 +33,8 @@ def cli_db(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
         dbm.init_db(conn)
         dbm.insert_document(conn, Document(id="doc_c1", url="https://example.org/1", title="Doc 1", raw_text="First doc text.", fetched_at=1.0, content_hash="h1"), kb_id=0)
         dbm.insert_document(conn, Document(id="doc_c2", url="https://example.org/2", title="Doc 2", raw_text="Second doc text.", fetched_at=2.0, content_hash="h2"), kb_id=0)
-        cand_id = dm_store.create_candidate(conn, kb_id=0, member_ids=["doc_c1", "doc_c2"], signals=["minhash"])
+        cand_id = dm_store.create_candidate(conn, kb_id=0, member_ids=["doc_c1", "doc_c2"], signals={"kind": "duplicate", "signals": ["minhash"]})
+        assert cand_id is not None
         prop_id = dm_store.create_proposal(
             conn,
             kb_id=0,
@@ -46,10 +47,14 @@ def cli_db(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
             model="mock-v1",
             prompt_version="dm-v1",
         )
-        # Keep candidate open as well for dry-run sweep counting by adding another candidate.
-        dbm.insert_document(conn, Document(id="doc_c3", url="https://example.org/3", title="Doc 3", raw_text="Third doc text.", fetched_at=3.0, content_hash="h3"), kb_id=0)
-        dm_store.create_candidate(conn, kb_id=0, member_ids=["doc_c1", "doc_c3"], signals=["title_author"])
+        dm_store.set_candidate_status(conn, cand_id, "judged", expect="open")
         dm_store.apply_merge(conn, proposal_id=prop_id, actor_account_id=1)
+        # Add two eligible open candidates (one open-merge expansion and one unmerged pair) for dry-run sweep counting.
+        dbm.insert_document(conn, Document(id="doc_c3", url="https://example.org/3", title="Doc 3", raw_text="Third doc text.", fetched_at=3.0, content_hash="h3"), kb_id=0)
+        dbm.insert_document(conn, Document(id="doc_c4", url="https://example.org/4", title="Doc 4", raw_text="Fourth doc text.", fetched_at=4.0, content_hash="h4"), kb_id=0)
+        dbm.insert_document(conn, Document(id="doc_c5", url="https://example.org/5", title="Doc 5", raw_text="Fifth doc text.", fetched_at=5.0, content_hash="h5"), kb_id=0)
+        dm_store.create_candidate(conn, kb_id=0, member_ids=["doc_c1", "doc_c2", "doc_c3"], signals={"kind": "duplicate", "signals": ["title_author"]})
+        dm_store.create_candidate(conn, kb_id=0, member_ids=["doc_c4", "doc_c5"], signals={"kind": "duplicate", "signals": ["minhash"]})
         conn.commit()
     finally:
         conn.close()
