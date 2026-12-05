@@ -85,6 +85,26 @@ CREATE TABLE IF NOT EXISTS db_lock_telemetry (
 );
 CREATE INDEX IF NOT EXISTS idx_db_lock_time ON db_lock_telemetry(timestamp);
 CREATE INDEX IF NOT EXISTS idx_db_lock_outcome ON db_lock_telemetry(outcome);
+
+CREATE TABLE IF NOT EXISTS document_merge_calls (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    timestamp REAL NOT NULL,
+    kb_id INTEGER,
+    candidate_id INTEGER,
+    provider TEXT NOT NULL,
+    model TEXT,
+    status TEXT NOT NULL,
+    relation TEXT,
+    confidence REAL,
+    input_tokens INTEGER NOT NULL DEFAULT 0,
+    output_tokens INTEGER NOT NULL DEFAULT 0,
+    latency_ms INTEGER NOT NULL DEFAULT 0,
+    failure_reason TEXT,
+    diagnostics_json TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_doc_merge_calls_time ON document_merge_calls(timestamp);
+CREATE INDEX IF NOT EXISTS idx_doc_merge_calls_status ON document_merge_calls(status);
+CREATE INDEX IF NOT EXISTS idx_doc_merge_calls_candidate ON document_merge_calls(kb_id, candidate_id);
 """
 
 DB_LOCK_THRESHOLDS: dict[str, int] = {
@@ -655,7 +675,8 @@ def prune_old_telemetry(data_dir: Path | str | None, retention_days: int = 14) -
             cur1 = conn.execute("DELETE FROM provider_telemetry WHERE timestamp < ?", (cutoff,))
             cur2 = conn.execute("DELETE FROM mcp_telemetry WHERE timestamp < ?", (cutoff,))
             cur3 = conn.execute("DELETE FROM db_lock_telemetry WHERE timestamp < ?", (cutoff,))
-            deleted = cur1.rowcount + cur2.rowcount + cur3.rowcount
+            cur4 = conn.execute("DELETE FROM document_merge_calls WHERE timestamp < ?", (cutoff,))
+            deleted = cur1.rowcount + cur2.rowcount + cur3.rowcount + cur4.rowcount
             conn.commit()
             return deleted
         finally:
@@ -939,5 +960,124 @@ def summarize_db_lock_health(
         "thresholds": dict(DB_LOCK_THRESHOLDS),
         "recent_events": recent_events,
     }
+
+
+def record_document_merge_telemetry(
+    data_dir: Path | str | None,
+    *,
+    kb_id: int | None = None,
+    candidate_id: int | None = None,
+    provider: str,
+    model: str | None = None,
+    status: str,
+    relation: str | None = None,
+    confidence: float | None = None,
+    input_tokens: int = 0,
+    output_tokens: int = 0,
+    latency_ms: int = 0,
+    failure_reason: str | None = None,
+    diagnostics: dict[str, Any] | None = None,
+    timestamp: float | None = None,
+) -> None:
+    """Record one document merge LLM judgement call or failure diagnostic into telemetry.db (fire-and-forget, PRINCIPLES A4)."""
+    if data_dir is None:
+        return
+    from ..core.secret_scrub import scrub_text
+
+    ts = time.time() if timestamp is None else float(timestamp)
+    db_path = get_telemetry_db_path(data_dir)
+    safe_reason = scrub_text(failure_reason)[:1000] if failure_reason else None
+    diag_payload: str | None = None
+    if diagnostics:
+        raw_diag = json.dumps(diagnostics, ensure_ascii=False, sort_keys=True)
+        diag_payload = scrub_text(raw_diag)[:4000]
+    try:
+        conn = connect_telemetry(db_path)
+        try:
+            conn.execute(
+                "INSERT INTO document_merge_calls (timestamp, kb_id, candidate_id, provider, model, status, relation, confidence, input_tokens, output_tokens, latency_ms, failure_reason, diagnostics_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    ts,
+                    int(kb_id) if kb_id is not None else None,
+                    int(candidate_id) if candidate_id is not None else None,
+                    str(provider or "unknown")[:64],
+                    str(model or "")[:128],
+                    str(status or "error")[:64],
+                    str(relation)[:32] if relation else None,
+                    float(confidence) if confidence is not None else None,
+                    max(0, int(input_tokens)),
+                    max(0, int(output_tokens)),
+                    max(0, int(latency_ms)),
+                    safe_reason,
+                    diag_payload,
+                ),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("Failed to record document merge telemetry in %s (non-fatal): %s", db_path, exc)
+
+
+def query_document_merge_telemetry(
+    data_dir: Path | str | None,
+    *,
+    limit: int = 50,
+    kb_id: int | None = None,
+    candidate_id: int | None = None,
+    status: str | None = None,
+    failed_only: bool = False,
+    since: float | str | None = None,
+) -> list[dict[str, Any]]:
+    """Return recent document merge judgement telemetry rows from telemetry.db."""
+    if data_dir is None:
+        return []
+    db_path = get_telemetry_db_path(data_dir)
+    if not db_path.is_file():
+        return []
+
+    conditions: list[str] = []
+    params: list[Any] = []
+    if kb_id is not None:
+        conditions.append("kb_id = ?")
+        params.append(int(kb_id))
+    if candidate_id is not None:
+        conditions.append("candidate_id = ?")
+        params.append(int(candidate_id))
+    if status:
+        conditions.append("status = ?")
+        params.append(status)
+    if failed_only:
+        conditions.append("status != 'valid'")
+    if since is not None:
+        conditions.append("timestamp >= ?")
+        params.append(parse_instant(since))
+
+    where_clause = f"WHERE {' AND '.join(conditions)}" if conditions else ""
+    query = f"SELECT * FROM document_merge_calls {where_clause} ORDER BY id DESC LIMIT ?"
+    params.append(max(1, int(limit)))
+
+    try:
+        conn = connect_telemetry(db_path)
+        try:
+            rows = conn.execute(query, params).fetchall()
+            out: list[dict[str, Any]] = []
+            for row in rows:
+                item = dict(row)
+                raw_diag = item.get("diagnostics_json")
+                if isinstance(raw_diag, str) and raw_diag:
+                    try:
+                        item["diagnostics"] = json.loads(raw_diag)
+                    except ValueError:
+                        item["diagnostics"] = {"unreadable": True}
+                else:
+                    item["diagnostics"] = None
+                out.append(item)
+            return out
+        finally:
+            conn.close()
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("Failed to query document merge telemetry from %s: %s", db_path, exc)
+        return []
 
 

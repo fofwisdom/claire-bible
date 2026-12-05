@@ -19,6 +19,7 @@ ExtractionResult 스키마 (provider 가 채워야 할 계약):
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
 import hashlib
@@ -31,6 +32,14 @@ from typing import Any, Literal, Protocol
 from pydantic import BaseModel, Field
 
 from ..ontology.base import Document
+from .document_merge_engine import (
+    DocumentMergeCandidateDoc,
+    DocumentMergeEvidence,
+    DocumentMergeJudgement,
+    normalize_candidate_docs,
+    normalize_for_quote_match,
+    sanitize_title,
+)
 from .rendition_templates import rendition_template
 
 
@@ -219,6 +228,18 @@ class Provider(Protocol):
         transition: str = "slide",
         effort: str | None = None,
     ) -> str: ...
+
+    def judge_document_merge(
+        self,
+        candidates: Sequence[Any],
+        *,
+        candidate_kind: str = "unknown",
+        signals: dict[str, Any] | list[str] | None = None,
+        rejected_member_ids: Sequence[str] | None = None,
+        rejected_note: str | None = None,
+        effort: str | None = None,
+        nonce: str | None = None,
+    ) -> DocumentMergeJudgement: ...
 
 
 # --- mock provider ---
@@ -581,6 +602,74 @@ class MockProvider:
             title=title,
         )
 
+    def judge_document_merge(
+        self,
+        candidates: Sequence[Any],
+        *,
+        candidate_kind: str = "unknown",
+        signals: dict[str, Any] | list[str] | None = None,
+        rejected_member_ids: Sequence[str] | None = None,
+        rejected_note: str | None = None,
+        effort: str | None = None,
+        nonce: str | None = None,
+    ) -> DocumentMergeJudgement:
+        """Return a deterministic document merge judgement for pipeline and contract testing."""
+        if hasattr(self, "_judge_document_merge_hook") and callable(self._judge_document_merge_hook):
+            return self._judge_document_merge_hook(candidates, candidate_kind=candidate_kind, signals=signals, rejected_member_ids=rejected_member_ids, rejected_note=rejected_note, effort=effort, nonce=nonce)
+
+        docs = normalize_candidate_docs(candidates)
+        if not docs:
+            raise ValueError("candidates must contain at least one document")
+        target_docs: list[DocumentMergeCandidateDoc] = list(docs[:-1]) if (rejected_member_ids is not None and len(docs) > 2) else list(docs)
+
+        def _quote_for(doc: DocumentMergeCandidateDoc) -> str:
+            norm_raw = normalize_for_quote_match(doc.raw_text)
+            if not norm_raw:
+                return ""
+            norm_title = normalize_for_quote_match(doc.title)
+            body = norm_raw
+            if norm_title and norm_raw.casefold().startswith(norm_title.casefold()) and len(norm_raw) > len(norm_title) + 1:
+                candidate_body = norm_raw[len(norm_title):].strip(" :-–—\n\t")
+                if len(candidate_body) >= min(24, len(norm_raw)):
+                    body = candidate_body
+            return body[:120]
+
+        evidence = [DocumentMergeEvidence(document_id=d.document_id, quotes=[_quote_for(d)]) for d in target_docs]
+        member_ids = [d.document_id for d in target_docs]
+
+        hashes = {d.content_hash for d in target_docs if d.content_hash}
+        texts = {normalize_for_quote_match(d.raw_text) for d in target_docs if d.raw_text}
+        if len(target_docs) >= 2 and ((len(hashes) == 1 and all(d.content_hash for d in target_docs)) or (len(texts) == 1 and all(d.raw_text for d in target_docs))):
+            return DocumentMergeJudgement(
+                relation="duplicate",
+                confidence=0.95,
+                members=member_ids,
+                rationale="Candidate documents share identical normalized text or content hash.",
+                evidence=evidence,
+            )
+
+        seq_re = re.compile(r"(?:\bpart\s*\d+|\bchapter\s*\d+|\bpage\s*\d+|\(\d+\)|#\d+|제\s*\d+\s*[부편장])", re.IGNORECASE)
+        has_seq = any(seq_re.search(f"{d.title} {d.url}") for d in target_docs)
+        if len(target_docs) >= 2 and (candidate_kind == "compilation" or has_seq):
+            base_title = sanitize_title(target_docs[0].title or target_docs[0].document_id) or target_docs[0].document_id
+            return DocumentMergeJudgement(
+                relation="compilation",
+                confidence=0.9,
+                members=member_ids,
+                order=list(member_ids),
+                title=sanitize_title(f"Compilation: {base_title}"),
+                rationale="Candidate documents represent sequential parts of a single work.",
+                evidence=evidence,
+            )
+
+        return DocumentMergeJudgement(
+            relation="different",
+            confidence=0.85,
+            members=member_ids,
+            rationale="Candidate documents contain distinct content.",
+            evidence=evidence,
+        )
+
 
 
 class UnavailableProvider:
@@ -595,6 +684,24 @@ class UnavailableProvider:
     def __init__(self, reason: str, *, error: Exception | None = None) -> None:
         self.reason = reason
         self.error = error
+
+    def judge_document_merge(
+        self,
+        candidates: Sequence[Any],
+        *,
+        candidate_kind: str = "unknown",
+        signals: dict[str, Any] | list[str] | None = None,
+        rejected_member_ids: Sequence[str] | None = None,
+        rejected_note: str | None = None,
+        effort: str | None = None,
+        nonce: str | None = None,
+    ) -> DocumentMergeJudgement:
+        """Fail closed without fallback when no LLM provider is available (PRINCIPLES C2)."""
+        if self.error is not None:
+            raise_policy_error(self.error)
+        from ..core.config import ProviderUnavailableError
+
+        raise ProviderUnavailableError(f"LLM 프로바이더를 쓸 수 없다: {self.reason}")
 
     def __getattr__(self, attr: str):
         if attr.startswith("__"):
@@ -1150,6 +1257,36 @@ class FeatureRoutedProvider:
             return p.summarize_search(query, context)
 
         return self._call_stage("research", _invoke)
+
+    def judge_document_merge(
+        self,
+        candidates: Sequence[Any],
+        *,
+        candidate_kind: str = "unknown",
+        signals: dict[str, Any] | list[str] | None = None,
+        rejected_member_ids: Sequence[str] | None = None,
+        rejected_note: str | None = None,
+        effort: str | None = None,
+        nonce: str | None = None,
+    ) -> DocumentMergeJudgement:
+        """Dispatch document merge judgement through the entity_judge routing slot."""
+        def _invoke(p: Provider) -> DocumentMergeJudgement:
+            call_kwargs: dict[str, Any] = {}
+            if _accepts_kwarg(p.judge_document_merge, "candidate_kind"):
+                call_kwargs["candidate_kind"] = candidate_kind
+            if _accepts_kwarg(p.judge_document_merge, "signals"):
+                call_kwargs["signals"] = signals
+            if rejected_member_ids is not None and _accepts_kwarg(p.judge_document_merge, "rejected_member_ids"):
+                call_kwargs["rejected_member_ids"] = rejected_member_ids
+            if rejected_note is not None and _accepts_kwarg(p.judge_document_merge, "rejected_note"):
+                call_kwargs["rejected_note"] = rejected_note
+            if effort is not None and _accepts_kwarg(p.judge_document_merge, "effort"):
+                call_kwargs["effort"] = effort
+            if nonce is not None and _accepts_kwarg(p.judge_document_merge, "nonce"):
+                call_kwargs["nonce"] = nonce
+            return p.judge_document_merge(candidates, **call_kwargs)
+
+        return self._call_stage("entity_judge", _invoke, effort_override=effort)
 
 
 def _build_direct_provider(settings) -> Provider:

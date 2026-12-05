@@ -8,6 +8,7 @@ rate limit(429)/서버오류(5xx) 보호: 모든 호출은 _call() 을 거쳐 �
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 import json
 import math
 import re
@@ -17,6 +18,11 @@ from typing import Any
 
 from ..ontology.base import Document
 from ..ontology.registry import ontology_prompt_block
+from .document_merge_engine import (
+    DocumentMergeJudgement,
+    build_document_merge_prompt,
+    record_last_judge_usage,
+)
 from .prompts import (
     _MERGED_DETAIL_MIN_CHARS,
     PROMPT_VERSION,
@@ -918,6 +924,50 @@ class GeminiProvider:
             except Exception:  # noqa: BLE001
                 pass
             return RelationJudgement(has_relation=False, reason="Evaluation failed or unavailable")
+
+    def judge_document_merge(
+        self,
+        candidates: Sequence[Any],
+        *,
+        candidate_kind: str = "unknown",
+        signals: dict[str, Any] | list[str] | None = None,
+        rejected_member_ids: Sequence[str] | None = None,
+        rejected_note: str | None = None,
+        effort: str | None = None,
+        nonce: str | None = None,
+    ) -> DocumentMergeJudgement:
+        """Classify candidate documents for merge or split using sealed JSON schema output without fallback."""
+        prompt = build_document_merge_prompt(
+            candidates,
+            candidate_kind=candidate_kind,
+            signals=signals,
+            rejected_member_ids=rejected_member_ids,
+            rejected_note=rejected_note,
+            nonce=nonce,
+        )
+        response_format = {
+            "type": "text",
+            "mime_type": "application/json",
+            "schema": DocumentMergeJudgement.model_json_schema(),
+        }
+        gen_cfg = self._build_generation_config(extra={"temperature": 0.0}, effort=effort) if effort is not None else self._task_generation_config({"temperature": 0.0})
+        kwargs: dict[str, Any] = {
+            "model": self._api_model(),
+            "input": prompt.user_prompt,
+            "system_instruction": prompt.system_instruction,
+            "response_format": response_format,
+            "store": False,
+        }
+        if gen_cfg is not None:
+            kwargs["generation_config"] = gen_cfg
+        interaction = self._call(lambda: self.client.interactions.create(**kwargs))
+        raw_text = _extract_output_text(interaction).strip()
+        tin, tout = _usage_tokens(interaction)
+        record_last_judge_usage(model=self.model, input_tokens=tin, output_tokens=tout, raw_output=raw_text)
+        payload_text = raw_text
+        if payload_text.startswith("```"):
+            payload_text = re.sub(r"^```(?:json)?", "", payload_text).strip().rstrip("`").strip()
+        return DocumentMergeJudgement.model_validate_json(payload_text)
 
 
 def _images_block(images: list[dict]) -> str:
