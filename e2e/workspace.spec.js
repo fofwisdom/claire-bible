@@ -125,8 +125,7 @@ test('tablet and desktop layouts do not squeeze the graph into three fixed colum
   await page.locator('#hamburger-btn').click();
   await expect(page.locator('#pop-hamburger-menu')).toBeVisible();
   await expect(page.locator('#synthbtn')).toBeHidden();
-  await expect(page.locator('#dedupbtn')).toHaveCount(1);
-  await expect(page.locator('#dedupbtn')).toBeHidden();
+  await expect(page.locator('#dedupbtn')).toHaveCount(0);
   await expect(page.locator('#purgebtn')).toHaveCount(1);
   await expect(page.locator('#purgebtn')).toBeHidden();
   await expect(page.locator('#menu-logout-form')).toBeHidden();
@@ -813,25 +812,16 @@ test('provider management lives in the admin console and the root topbar shows o
   expect(pageErrors).toEqual([]);
 });
 
-test('decision stream and heatmap matrix are separate features with proper audit stream and matrix confirm', async ({ page }) => {
+test('retired decision stream UI is absent and heatmap matrix opens with banner and confirm', async ({ page }) => {
   const pageErrors = [];
   page.on('pageerror', error => pageErrors.push(error.message));
   await page.setViewportSize({ width: 1400, height: 900 });
   await waitForClaire(page);
 
-  // 1. Verify center tab button for Decision Stream is present in common header
-  const streamTabBtn = page.locator('#centertab-stream');
-  await expect(streamTabBtn).toBeVisible();
-  await expect(streamTabBtn).toContainText('의사결정 스트림');
-
-  // 2. Click the Decision Stream tab button to open global audit stream in center view
-  await streamTabBtn.click();
-
-  // 3. Verify streamwrap opens as center view with Decision Stream header, filter bar, and cards
-  const streamWrap = page.locator('#streamwrap');
-  await expect(streamWrap).toBeVisible();
-  await expect(streamWrap).toHaveAttribute('aria-label', '의사결정 스트림');
-  await expect(streamWrap.locator('#stream-filter-bar')).toBeVisible();
+  // 1. Verify retired Decision Stream UI elements are absent per Section 12.2
+  await expect(page.locator('#centertab-stream')).toHaveCount(0);
+  await expect(page.locator('#streamtabs')).toHaveCount(0);
+  await expect(page.locator('#streamwrap')).toHaveCount(0);
 
   // 4. Open doc-2 in reader by clicking its item in document list
   const doc2Item = page.locator('#doclist .docitem').filter({ hasText: '테스트 문서 2' });
@@ -1386,8 +1376,8 @@ test('brand logo click restores default home state (degree, center view, title, 
   await page.locator('#centertab-graph').click();
   await page.locator('#q').fill('Anthropic');
   await page.locator('.deg-preset-btn[data-deg="5"]').click();
-  await page.locator('#centertab-stream').click();
-  await expect(page.locator('body')).toHaveAttribute('data-center-view', 'stream');
+  await page.locator('#centertab-reader').click();
+  await expect(page.locator('body')).toHaveAttribute('data-center-view', 'reader');
 
   // 3. Click brand logo anchor
   const brand = page.locator('a.brand');
@@ -1724,8 +1714,8 @@ test.describe('document list with server pages', () => {
     await expect.poll(() => page.locator('#doclist').evaluate(el => el.scrollTop)).toBe(0);
     await expect(page.locator('#listtopbtn')).toBeHidden();
 
-    // The stream view keeps the document list and its rendered rows.
-    await page.evaluate(() => setCenterView('stream'));
+    // Switching back to home keeps the document list and its rendered rows.
+    await page.evaluate(() => setCenterView('home'));
     await expect(page.locator('#docs')).toHaveAttribute('data-list', 'docs');
     await expect(page.locator('#doclist')).toBeVisible();
     await expect(items).toHaveCount(68);
@@ -2468,7 +2458,7 @@ test('home overview knowledge map lists, entity context selection, mini map, and
   await expect(page.locator('body')).toHaveAttribute('data-center-view', 'home');
   await expect(page.locator('.home-b-scope')).toHaveAttribute('data-user-home', '1');
   await expect(page.locator('#home-map')).toBeVisible();
-  await expect(page.locator('#home-decisions')).toBeHidden();
+  await expect(page.locator('#home-decisions')).toHaveCount(0);
   await expect(page.locator('#home-maint')).toBeHidden();
   await expect(page.locator('#format-warn-banner')).toBeHidden();
 
@@ -2615,7 +2605,7 @@ test.describe('document context panel (HW-3)', () => {
     await page.locator('#panel .backlink').click();
     await expect(tablist).toBeVisible();
 
-    // 4. Verify Source badge (full and partial), resolution stage classes, and decision stream link on doc-2
+    // 4. Verify Source badge (full and partial) and resolution stage classes on doc-2 (retired decision stream link is absent)
     let doc2Mode = 'full';
     let doc2Provider = 'gemini';
     let doc2Model = 'gemini-test-1';
@@ -2695,9 +2685,8 @@ test.describe('document context panel (HW-3)', () => {
     await expect(page.locator('#reader .docmeta .trunc-references')).toHaveCount(0);
     await expect(page.locator('#reader .docmeta').getByText('4,800 / 12,000')).toHaveCount(1);
 
-    // Decision stream link in Source tab switches to stream view
-    await tabPanel.locator('.ctx-stream-link').click();
-    await expect(page.locator('body')).toHaveAttribute('data-center-view', 'stream');
+    // Retired decision stream link in Source tab is absent
+    await expect(tabPanel.locator('.ctx-stream-link')).toHaveCount(0);
 
     expect(pageErrors).toEqual([]);
   });
@@ -3483,12 +3472,12 @@ test('WebUI purge menu and command palette dry-run and purge a document for owne
   await authenticateWithCookie(page, 'e2e-purgedoc1-token-0123456789abc', '/');
   await expect.poll(() => page.evaluate(() => window.claireDebug?.authScope)).toBe('owner');
 
-  // 1. Open doc-1 in reader, then open hamburger menu and check #dedupbtn / #purgebtn.
+  // 1. Open doc-1 in reader, then open hamburger menu and check retired #dedupbtn absence and #purgebtn visibility.
   await page.locator('#doclist .docitem').filter({ hasText: '테스트 문서 1' }).first().click();
   await expect(page.locator('body')).toHaveAttribute('data-center-view', 'reader');
   await page.locator('#hamburger-btn').click();
   await expect(page.locator('#pop-hamburger-menu')).toBeVisible();
-  await expect(page.locator('#dedupbtn')).toBeVisible();
+  await expect(page.locator('#dedupbtn')).toHaveCount(0);
   await expect(page.locator('#purgebtn')).toBeVisible();
 
   // 2. Click #purgebtn -> #modal-purge opens with #purgetarget pre-filled with doc-1.
