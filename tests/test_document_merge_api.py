@@ -341,15 +341,21 @@ def test_admin_graph_document_merge_routes_and_personal_privacy(env: Any, monkey
         assert client.get(f"/api/admin/graph/document-merge/proposals?kb={ALICE_NUMBER}", headers=env.admin_cookie).status_code == 404
         assert client.post("/api/admin/graph/document-merge/sweep", headers=env.admin_cookie, json={"kb": ALICE_NUMBER}).status_code == 404
 
-        # Stub document_merge_sweep to test 202 and 409 sweep_running.
+        # Stub document_merge_sweep to test 202, 409 sweep_running, and last_run redaction.
         stub_sweep: Any = ModuleType("claire.extract.document_merge_sweep")
         stub_sweep.reserve_sweep = lambda: False
         stub_sweep.release_reserved_sweep = lambda: None
         stub_sweep.sweep_is_running = lambda: True
-        stub_sweep.report = lambda conn: {"last_sweep": None}
+        stub_sweep.report = lambda conn: {"last_run": {"id": 9, "kb_scope": str(ALICE_KB), "status": "done"}}
         monkeypatch.setitem(sys.modules, "claire.extract.document_merge_sweep", stub_sweep)
         busy = client.post("/api/admin/graph/document-merge/sweep", headers=env.admin_cookie, json={"kb": SHARED_NUMBER})
         assert busy.status_code == 409 and busy.json()["error"] == "sweep_running"
+
+        redacted_rep = client.get("/api/admin/graph/document-merge/report", headers=env.admin_cookie)
+        assert redacted_rep.status_code == 200
+        redacted_json = redacted_rep.json()
+        assert "last_run" not in redacted_json
+        assert redacted_json["last_sweep"]["scope"] == {"all": False, "knowledge_bases": [], "other_personal": 1}
 
 
 def test_v1_sweep_with_stub_module(env: Any, monkeypatch: pytest.MonkeyPatch) -> None:

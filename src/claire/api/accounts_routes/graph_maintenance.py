@@ -65,43 +65,42 @@ _NO_STORE: Final = {"Cache-Control": "no-store"}
 _DM_SETTINGS_PREFIX: Final = "document_merge."
 _DM_DEFAULT_SETTINGS: Final[dict[str, Any]] = {
     "sweep_enabled": False,
-    "sweep_interval_hours": 24.0,
+    "sweep_interval_hours": 24,
     "max_calls_per_run": 50,
     "confidence_threshold": 0.8,
     "minhash_threshold": 0.8,
-    "minhash_min_len": 200,
+    "minhash_min_len": 100,
     "entity_jaccard_threshold": 0.5,
-    "entity_min_shared": 3,
-    "embed_cosine_threshold": 0.85,
+    "entity_min_shared": 2,
+    "embed_cosine_threshold": 0.88,
     "embed_top_k": 5,
-    "date_window_days": 7,
-    "consecutive_window_seconds": 86400,
+    "date_window_days": 7.0,
+    "consecutive_window_seconds": 3600.0,
     "max_duplicate_cluster": 8,
     "max_compilation_cluster": 20,
 }
 _DM_SETTING_RANGES: Final[dict[str, tuple[float, float] | tuple[int, int] | list[str]]] = {
-    "sweep_interval_hours": (1, 168),
-    "max_calls_per_run": (1, 500),
+    "sweep_interval_hours": (1, 8760),
+    "max_calls_per_run": (1, 10000),
     "confidence_threshold": (0.0, 1.0),
     "minhash_threshold": (0.0, 1.0),
     "minhash_min_len": (0, 100000),
     "entity_jaccard_threshold": (0.0, 1.0),
     "entity_min_shared": (1, 100),
     "embed_cosine_threshold": (0.0, 1.0),
-    "embed_top_k": (1, 50),
-    "date_window_days": (0, 365),
-    "consecutive_window_seconds": (60, 2592000),
-    "max_duplicate_cluster": (2, 50),
-    "max_compilation_cluster": (2, 100),
+    "embed_top_k": (1, 100),
+    "date_window_days": (0.0, 365.0),
+    "consecutive_window_seconds": (0.0, 2592000.0),
+    "max_duplicate_cluster": (2, 100),
+    "max_compilation_cluster": (2, 200),
 }
 _DM_BOOL_SETTINGS: Final[frozenset[str]] = frozenset({"sweep_enabled"})
 _DM_INT_SETTINGS: Final[frozenset[str]] = frozenset({
+    "sweep_interval_hours",
     "max_calls_per_run",
     "minhash_min_len",
     "entity_min_shared",
     "embed_top_k",
-    "date_window_days",
-    "consecutive_window_seconds",
     "max_duplicate_cluster",
     "max_compilation_cluster",
 })
@@ -246,6 +245,19 @@ def _dm_read_settings_fallback(conn: Any) -> dict[str, Any]:
     return out
 
 
+def _dm_ranges_from_module(mod: Any | None) -> dict[str, list[Any]]:
+    merged: dict[str, tuple[Any, Any] | list[Any]] = dict(_DM_SETTING_RANGES)
+    if mod is not None:
+        for attr in ("SETTING_RANGES", "INT_RANGES", "FLOAT_RANGES"):
+            raw = getattr(mod, attr, None)
+            if isinstance(raw, dict):
+                for k, v in raw.items():
+                    short = str(k).removeprefix(_DM_SETTINGS_PREFIX)
+                    if isinstance(v, (tuple, list)) and len(v) == 2:
+                        merged[short] = (v[0], v[1])
+    return {k: [v[0], v[1]] for k, v in merged.items() if isinstance(v, (tuple, list)) and len(v) == 2}
+
+
 def _dm_settings_view(conn: Any) -> dict[str, Any]:
     mod = _dm_extract_module()
     if mod is not None and hasattr(mod, "read_settings"):
@@ -255,7 +267,7 @@ def _dm_settings_view(conn: Any) -> dict[str, Any]:
         settings = _dm_read_settings_fallback(conn)
     return {
         "settings": settings,
-        "ranges": {k: [v[0], v[1]] for k, v in _DM_SETTING_RANGES.items()},
+        "ranges": _dm_ranges_from_module(mod),
     }
 
 
@@ -580,18 +592,33 @@ def routes(ctx: AccountsContext) -> list[Route]:
         body = await read_json_body(request)
         if not isinstance(body, dict) or not body:
             return json_error(400, "invalid_request")
-        parsed_updates: dict[str, Any] = {}
-        for name, value in body.items():
-            short_name = str(name)
-            try:
-                parsed_updates[short_name] = _dm_parse_setting(short_name, value)
-            except ValueError as exc:
-                return json_error(400, "invalid_setting", field=short_name, detail=str(exc))
+        mod = _dm_extract_module()
+        raw_updates = {str(name): value for name, value in body.items()}
+        if mod is not None and hasattr(mod, "parse_setting"):
+            parsed_updates: dict[str, Any] = {}
+            for short_name, value in raw_updates.items():
+                key = _DM_SETTINGS_PREFIX + short_name
+                if hasattr(mod, "SETTING_KEYS") and key not in mod.SETTING_KEYS:
+                    return json_error(400, "invalid_setting", field=short_name, detail="unknown setting")
+                try:
+                    parsed_updates[short_name] = mod.parse_setting(key, value)
+                except Exception as exc:
+                    if type(exc).__name__ in ("InvalidDocumentMergeSetting", "ValueError"):
+                        return json_error(400, "invalid_setting", field=short_name, detail=str(exc))
+                    raise
+        elif mod is not None and hasattr(mod, "update_settings"):
+            parsed_updates = raw_updates
+        else:
+            parsed_updates = {}
+            for short_name, value in raw_updates.items():
+                try:
+                    parsed_updates[short_name] = _dm_parse_setting(short_name, value)
+                except ValueError as exc:
+                    return json_error(400, "invalid_setting", field=short_name, detail=str(exc))
 
         def _write() -> dict[str, Any]:
             conn = open_db(ctx)
             try:
-                mod = _dm_extract_module()
                 if mod is not None and hasattr(mod, "update_settings"):
                     mod.update_settings(conn, parsed_updates, updated_by=principal.account_id)
                 else:
@@ -614,7 +641,7 @@ def routes(ctx: AccountsContext) -> list[Route]:
         try:
             return JSONResponse(await asyncio.to_thread(_write), headers=_NO_STORE)
         except Exception as exc:
-            if type(exc).__name__ == "InvalidDocumentMergeSetting":
+            if type(exc).__name__ in ("InvalidDocumentMergeSetting", "ValueError"):
                 return json_error(400, "invalid_setting", detail=str(exc))
             raise
 
@@ -680,7 +707,10 @@ def routes(ctx: AccountsContext) -> list[Route]:
                 if sweep_mod is not None and hasattr(sweep_mod, "report"):
                     base = dict(sweep_mod.report(conn))
                 running = bool(sweep_mod.sweep_is_running()) if sweep_mod is not None and hasattr(sweep_mod, "sweep_is_running") else False
-                last = base.get("last_sweep")
+                last = base.pop("last_sweep", None)
+                last_run_raw = base.pop("last_run", None)
+                if not isinstance(last, dict) and isinstance(last_run_raw, dict):
+                    last = dict(last_run_raw)
                 if not isinstance(last, dict):
                     latest = dm_store.latest_run(conn)
                     if latest is not None:
