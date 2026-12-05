@@ -17,10 +17,7 @@ Decision = Literal["allow", "forbidden", "not_found"]
 Scope = Literal["owner", "write", "readonly"]
 
 # Capabilities of a shared knowledge base (Section 6.2).
-SHARED_CAPABILITIES = (
-    "read", "join", "contribute_direct", "contribute_theme", "fork", "review", "curate", "maintain",
-    "people", "settings", "remove", "moderators", "delete",
-)
+SHARED_CAPABILITIES = ("read", "join", "contribute_direct", "contribute_theme", "fork", "review", "curate", "maintain", "document_merge", "people", "settings", "remove", "moderators", "delete")
 # ``share``: make a share link of a document. It is not in the table of Section 6.2: each account that reads a shared knowledge base has it (not a banned one); in a personal knowledge base only its account has it. Each scope has it, as before this design.
 SHARE = "share"
 # Capabilities of a personal knowledge base (Section 6.5): the owner has all rights; nobody else writes.
@@ -31,12 +28,12 @@ NO_KB = "none"
 ROUTE_CAPABILITIES = frozenset({NO_KB, "write", SHARE, *SHARED_CAPABILITIES})
 
 # The capabilities that an archived shared knowledge base refuses (Section 10.1: read-only).
-ARCHIVED_BLOCKED = frozenset({"contribute_direct", "contribute_theme", "review", "curate", "maintain", "remove"})
+ARCHIVED_BLOCKED = frozenset({"contribute_direct", "contribute_theme", "review", "curate", "maintain", "document_merge", "remove"})
 
 _NON_MEMBER = frozenset({"read", "join", "contribute_theme", "fork"})
 _MEMBER = _NON_MEMBER | {"contribute_direct"}
 _COLLABORATOR = _MEMBER | {"review", "curate", "maintain"}
-_MODERATOR = _COLLABORATOR | {"people", "settings", "remove"}
+_MODERATOR = _COLLABORATOR | {"document_merge", "people", "settings", "remove"}
 _ADMIN = frozenset(SHARED_CAPABILITIES)
 _BANNED = frozenset({"read", "fork"})
 # Section 6.6: a scope limits the capabilities of the account; it never adds one. ``write`` is for the tools of the account; the decisions of the person stay with ``owner``.
@@ -81,7 +78,7 @@ def shared_capabilities(actor: Actor) -> frozenset[str]:
 
 
 # Route capabilities that are decisions about the knowledge base itself. In a personal knowledge base they need ``settings``.
-_PERSONAL_SETTINGS = frozenset({"settings", "delete", "people", "moderators", "join", "fork"})
+_PERSONAL_SETTINGS = frozenset({"settings", "delete", "people", "moderators", "join", "fork", "document_merge"})
 
 
 def personal_capability(route_capability: str) -> str:

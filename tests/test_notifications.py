@@ -412,7 +412,7 @@ def test_agent_and_activitypub_events(world):
     assert got["ap_private_message"].params["actor"] == "social.example"  # a numeric path part is not a name
     assert got["ap_quote_request"].target_path == "/syndication?stage=collect" and got["kf_grant"].params == {"kb": "other.example", "variant": "given"}
     assert [n.kind for n in _rows(world, "cho")] == ["ap_mention"]
-    assert set(got) | {"kb_join_request", "kb_join_approved", "kb_contribution_pending", "kb_contribution_decided", "kb_role_given", "mutual_requested", "mutual_accepted", "kf_contribution_pending", "alias_correction_auto", "test"} == set(notifications.KINDS)
+    assert set(got) | {"kb_join_request", "kb_join_approved", "kb_contribution_pending", "kb_contribution_decided", "kb_role_given", "mutual_requested", "mutual_accepted", "kf_contribution_pending", "alias_correction_auto", "document_merge_proposed", "document_merge_changed", "test"} == set(notifications.KINDS)
 
 
 def test_alias_correction_auto_goes_to_the_editors_of_the_knowledge_base(world):

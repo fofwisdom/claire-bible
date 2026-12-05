@@ -62,6 +62,8 @@ KINDS: Final[dict[str, Kind]] = {
         Kind("mutual_requested", "platform", "request"),
         Kind("mutual_accepted", "platform", "answer"),
         Kind("alias_correction_auto", "platform", "notice"),
+        Kind("document_merge_proposed", "platform", "request"),
+        Kind("document_merge_changed", "platform", "notice", ("applied", "split", "member_purged")),
         Kind("agent_source_staged", "agent", "request"),
         Kind("agent_extraction_done", "agent", "answer"),
         Kind("agent_write_grant", "agent", "notice"),

@@ -199,6 +199,7 @@ def test_capability_matrix_of_a_shared_knowledge_base() -> None:
         "review":            (n, f, f, a, a, a),
         "curate":            (n, f, f, a, a, a),
         "maintain":          (n, f, f, a, a, a),
+        "document_merge":    (n, f, f, f, a, a),
         "people":            (n, f, f, f, a, a),
         "settings":          (n, f, f, f, a, a),
         "remove":            (n, f, f, f, a, a),
