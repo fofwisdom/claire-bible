@@ -27,7 +27,7 @@ import inspect
 import re
 import threading
 import time
-from typing import Any, Literal, Protocol
+from typing import Any, Literal, Protocol, cast
 
 from pydantic import BaseModel, Field
 
@@ -614,8 +614,12 @@ class MockProvider:
         nonce: str | None = None,
     ) -> DocumentMergeJudgement:
         """Return a deterministic document merge judgement for pipeline and contract testing."""
-        if hasattr(self, "_judge_document_merge_hook") and callable(self._judge_document_merge_hook):
-            return self._judge_document_merge_hook(candidates, candidate_kind=candidate_kind, signals=signals, rejected_member_ids=rejected_member_ids, rejected_note=rejected_note, effort=effort, nonce=nonce)
+        hook = getattr(self, "_judge_document_merge_hook", None)
+        if callable(hook):
+            return cast(
+                DocumentMergeJudgement,
+                hook(candidates, candidate_kind=candidate_kind, signals=signals, rejected_member_ids=rejected_member_ids, rejected_note=rejected_note, effort=effort, nonce=nonce),
+            )
 
         docs = normalize_candidate_docs(candidates)
         if not docs:
