@@ -1,4 +1,4 @@
-"""The near-duplicate scan compares the documents of one knowledge base only (``IngestService.dedup_scan``, used by ``/dedup/scan``, ``claire dedup-scan``, and ``dedup-merge``)."""
+"""Candidate detection compares only documents of one knowledge base (``detect_candidates_for_kb`` and ``IngestService.scan_merge_candidates``)."""
 
 from __future__ import annotations
 
@@ -8,19 +8,26 @@ from pathlib import Path
 import pytest
 
 from claire.core.config import Settings
+from claire.extract.document_merge import detect_candidates_for_kb
+from claire.ingest.normalize import minhash_signature
 from claire.ingest.service import IngestService
 from claire.ontology.base import Document
 from claire.store import db as dbm
+from claire.store import document_merge as store_dm
 
 KB1, KB2 = 0, 7
-# Signatures of 10 positions: A~B 0.9, B~C 0.9, A~C 0.8 (below the threshold 0.9).
-SIG_A = list(range(1, 11))
-SIG_B = list(range(1, 10)) + [99]
-SIG_C = list(range(1, 9)) + [98, 99]
+BASE_WORDS = [f"token_{i:03d}" for i in range(60)]
+TEXT_A = " ".join(BASE_WORDS)
+TEXT_B = " ".join(BASE_WORDS[:-2] + ["variant_b1", "variant_b2"])
+TEXT_C = " ".join([f"other_{i:03d}" for i in range(60)])
+SIG_A = minhash_signature(f"doc_a {TEXT_A}")
+SIG_B = minhash_signature(f"doc_b {TEXT_B}")
+SIG_C = minhash_signature(f"doc_c {TEXT_C}")
 
 
 @pytest.fixture
 def settings(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Settings:
+    """Create isolated database and seed documents across two knowledge bases."""
     monkeypatch.setenv("CLAIRE_DB_PATH", str(tmp_path / "claire.db"))
     monkeypatch.setenv("CLAIRE_VAULT_PATH", str(tmp_path / "vault"))
     monkeypatch.setenv("CLAIRE_PROVIDER", "mock")
@@ -32,8 +39,8 @@ def settings(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Settings:
             "INSERT INTO knowledge_bases (id, seq, number, label, description, icon, is_personal, is_public, account_id, created_at, updated_at, state, knowledge_type) VALUES (?, ?, ?, 'Other', '', 'KB', 0, 1, NULL, 1, 1, 'active', 'real')",
             (KB2, KB2, (1 << 56) | KB2),
         )
-        for doc_id, kb_id, sig, fetched in (("doc_a", KB1, SIG_A, 1.0), ("doc_b", KB2, SIG_B, 2.0), ("doc_c", KB1, SIG_C, 3.0)):
-            dbm.insert_document(conn, Document(id=doc_id, url=f"https://example.org/{doc_id}", title=doc_id, raw_text=f"text of {doc_id} " * 10, fetched_at=fetched, content_hash=doc_id), kb_id=kb_id)
+        for doc_id, kb_id, text, sig, fetched in (("doc_a", KB1, TEXT_A, SIG_A, 1.0), ("doc_b", KB2, TEXT_B, SIG_B, 2.0), ("doc_c", KB1, TEXT_C, SIG_C, 3.0)):
+            dbm.insert_document(conn, Document(id=doc_id, url=f"https://example.org/{doc_id}", canonical_url=f"https://example.org/{doc_id}", title=doc_id, raw_text=text, fetched_at=fetched, content_hash=f"hash_{doc_id}"), kb_id=kb_id)
             dbm.set_document_minhash(conn, doc_id, json.dumps(sig), kb_id=kb_id)
         conn.commit()
     finally:
@@ -41,22 +48,36 @@ def settings(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Settings:
     return s
 
 
-def test_a_document_of_another_knowledge_base_never_joins_two_documents_into_a_cluster(settings: Settings) -> None:
-    kb1 = IngestService(settings, kb_id=KB1).dedup_scan(threshold=0.9, min_len=1)
-    assert kb1 == {"documents": 2, "clusters": []}
-    assert IngestService(settings, kb_id=KB2).dedup_scan(threshold=0.9, min_len=1) == {"documents": 1, "clusters": []}
-    plan = IngestService(settings, kb_id=KB1).dedup_merge(threshold=0.9, min_len=1)
-    assert plan["clusters"] == [] and plan["merged"] == 0
+def test_cross_kb_near_duplicates_never_form_candidate(settings: Settings) -> None:
+    """Verify documents in another knowledge base never merge into a candidate set."""
+    out_kb1 = IngestService(settings, kb_id=KB1).scan_merge_candidates()
+    assert out_kb1["documents_scanned"] == 2
+    assert out_kb1["created"] == []
 
+    out_kb2 = IngestService(settings, kb_id=KB2).scan_merge_candidates()
+    assert out_kb2["documents_scanned"] == 1
+    assert out_kb2["created"] == []
 
-def test_two_near_duplicates_of_one_knowledge_base_still_make_a_cluster(settings: Settings) -> None:
-    conn = dbm.connect(settings.db_file)
+    conn = dbm.connect_existing(settings.db_file, readonly=True)
     try:
-        dbm.insert_document(conn, Document(id="doc_d", url="https://example.org/doc_d", title="doc_d", raw_text="text of doc_d " * 10, fetched_at=4.0, content_hash="doc_d"), kb_id=KB1)
-        dbm.set_document_minhash(conn, "doc_d", json.dumps(SIG_A), kb_id=KB1)
-        conn.commit()
+        assert store_dm.list_candidates(conn, open_only=True) == []
     finally:
         conn.close()
-    out = IngestService(settings, kb_id=KB1).dedup_scan(threshold=0.9, min_len=1)
-    assert out["documents"] == 3
-    assert [sorted(c["ids"]) for c in out["clusters"]] == [["doc_a", "doc_d"]] and out["clusters"][0]["score"] == 1.0
+
+
+def test_same_kb_near_duplicates_create_isolated_candidate(settings: Settings) -> None:
+    """Verify near-duplicates inside one knowledge base create a candidate scoped to that knowledge base."""
+    conn = dbm.connect(settings.db_file)
+    try:
+        dbm.insert_document(conn, Document(id="doc_d", url="https://example.org/doc_d", canonical_url="https://example.org/doc_d", title="doc_d", raw_text=TEXT_A, fetched_at=4.0, content_hash="hash_doc_d"), kb_id=KB1)
+        dbm.set_document_minhash(conn, "doc_d", json.dumps(SIG_A), kb_id=KB1)
+        conn.commit()
+        det = detect_candidates_for_kb(conn, KB1)
+        assert len(det.created) == 1
+        cands_kb1 = store_dm.list_candidates(conn, kb_id=KB1, open_only=True)
+        cands_kb2 = store_dm.list_candidates(conn, kb_id=KB2, open_only=True)
+        assert len(cands_kb1) == 1
+        assert sorted(cands_kb1[0]["member_ids"]) == ["doc_a", "doc_d"]
+        assert cands_kb2 == []
+    finally:
+        conn.close()

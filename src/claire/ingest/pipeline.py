@@ -695,6 +695,7 @@ def _complete_server_extraction(
 
     rj_store.promote_parent_jobs(conn, kb_id=tid, parent_inbox_id=inbox_id, document_id=doc.id)
     conn.commit()
+    _run_document_merge_candidate_check(conn, kb_id=tid, document_id=doc.id, inbox_id=inbox_id, is_revision=(not newly_created_doc and bool(report.updated)))
     return report
 
 
@@ -1037,6 +1038,7 @@ def _ingest_core(
                     report.extraction_status = "pending"
                     report.message = STAGED_INGEST_MESSAGE
                     dbm.update_inbox(conn, inbox_id, status="staged", document_id=existing, kb_id=tid)
+                    _run_document_merge_candidate_check(conn, kb_id=tid, document_id=existing, inbox_id=inbox_id, is_revision=True)
                     return report
                 if same_canonical and _presentation_state(doc.meta or {}) != old_presentation_state:
                     dbm.update_document_meta(conn, existing, doc.meta, kb_id=tid)
@@ -1152,6 +1154,7 @@ def _ingest_core(
                     report.extraction_status = "pending"
                     report.message = STAGED_INGEST_MESSAGE
                     dbm.update_inbox(conn, inbox_id, status="staged", document_id=same_url, kb_id=tid)
+                    _run_document_merge_candidate_check(conn, kb_id=tid, document_id=same_url, inbox_id=inbox_id, is_revision=True)
                     return report
                 if provider is None or vstore is None:
                     raise RuntimeError("provider and vstore are required for server extraction")
@@ -1177,55 +1180,7 @@ def _ingest_core(
                     newly_created_doc=False,
                 )
 
-            # Dedup 3: near-duplicate MinHash check.
-            near = dbm.near_duplicate_document(conn, doc, kb_id=tid)
-            if near:
-                near_id, score = near
-                near_row = dbm.get_document_row(conn, near_id, kb_id=tid)
-                near_status = str(near_row["extraction_status"] or "extracted") if near_row is not None and "extraction_status" in near_row.keys() else "extracted"
-                if stage_only and force:
-                    if near_row is not None:
-                        try:
-                            old_near_meta = json.loads(near_row["meta"] or "{}")
-                        except Exception:
-                            old_near_meta = {}
-                        preserve_presentation_history(old_near_meta, doc)
-                    if not _store_doc_attachments_or_report(conn, inbox_id, doc, near_id, data_dir, report, kb_id=tid):
-                        return report
-                    doc.meta["renditions_stale"] = True
-                    dbm.update_document_content(
-                        conn, near_id, title=doc.title, raw_text=doc.raw_text,
-                        content_hash=doc.content_hash, fetched_at=doc.fetched_at,
-                        source_type=doc.source_type, partial=doc.partial, meta=doc.meta, kb_id=tid,
-                        extraction_status="pending",
-                        raw_chars=raw_chars_val,
-                        clear_claim=True,
-                    )
-                    if data_dir is not None:
-                        try:
-                            from ..store.raw import save_artifact
-
-                            save_artifact(data_dir, near_id, doc.raw_text)
-                        except Exception:  # noqa: BLE001
-                            pass
-                    _download_doc_images(conn, doc, data_dir, kb_id=tid)
-                    report.document_id = near_id
-                    report.updated = True
-                    report.duplicate = False
-                    report.staged = True
-                    report.extraction_status = "pending"
-                    report.message = STAGED_INGEST_MESSAGE
-                    dbm.update_inbox(conn, inbox_id, status="staged", document_id=near_id, kb_id=tid)
-                    return report
-                report.document_id = near_id
-                report.duplicate = True
-                report.extraction_status = near_status
-                if near_status == "pending":
-                    report.staged = True
-                    report.message = STAGED_INGEST_MESSAGE
-                dbm.update_inbox(conn, inbox_id, status="duplicate", document_id=near_id, kb_id=tid)
-                return report
-
+            # Dedup 3 (Q3): near-duplicate ingest proceeds normally and registers a merge candidate after ingest.
             if not stage_only:
                 emit_progress("구조화 추출·그래프 적재 중…")
             if ctx is not None and not getattr(ctx, "is_admin", True):
@@ -1264,6 +1219,7 @@ def _ingest_core(
                 report.extraction_status = "pending"
                 report.message = STAGED_INGEST_MESSAGE
                 dbm.update_inbox(conn, inbox_id, status="staged", document_id=doc.id, kb_id=tid)
+                _run_document_merge_candidate_check(conn, kb_id=tid, document_id=doc.id, inbox_id=inbox_id, is_revision=False)
                 return report
 
             if provider is None or vstore is None:
@@ -2219,6 +2175,21 @@ def _extract_resolve_store_impl(
         _auto_contribute_document(conn, settings, kb_id=tid, document_id=doc.id)
 
     return True, None
+
+
+def _run_document_merge_candidate_check(conn: sqlite3.Connection, *, kb_id: int, document_id: str, inbox_id: int | None, is_revision: bool) -> None:
+    """Run non-fatal deterministic merge candidate detection after ingest or revision."""
+    import logging
+
+    if conn.in_transaction:
+        logging.getLogger("claire.document_merge").warning("document merge candidate check for %s did not run: open transaction", document_id)
+        return
+    from ..extract.document_merge import post_ingest_candidate_check, post_revision_candidate_check
+
+    if is_revision:
+        post_revision_candidate_check(conn, kb_id=kb_id, document_id=document_id, inbox_id=inbox_id)
+    else:
+        post_ingest_candidate_check(conn, kb_id=kb_id, document_id=document_id, inbox_id=inbox_id)
 
 
 def detect_alias_corrections_after_ingest(conn: sqlite3.Connection, *, kb_id: int, document_id: str, decisions: list[Any], extra_entity_ids: list[str] | None = None) -> None:

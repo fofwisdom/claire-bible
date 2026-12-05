@@ -7,8 +7,6 @@ from pathlib import Path
 import pytest
 
 from claire.cli import build_parser
-from claire.core.config import Settings
-from claire.ingest.service import IngestService
 from claire.ontology.base import Document, Entity, Relation
 from claire.store import db as dbm
 
@@ -46,72 +44,6 @@ def test_internal_checkpoint_snapshot_is_restorable(tmp_path):
     assert snap_counts["documents"] == 1 and snap_counts["entities"] == 2
     assert snap_counts["relations"] == 1
     assert ent is not None and ent.name == "Foo"
-
-
-def _service(monkeypatch, tmp_path):
-    monkeypatch.setenv("CLAIRE_DB_PATH", str(tmp_path / "claire.db"))
-    monkeypatch.setenv("CLAIRE_VAULT_PATH", str(tmp_path / "vault"))
-    monkeypatch.setenv("CLAIRE_PROVIDER", "mock")
-    settings = Settings()
-    _seed(settings.db_file)
-    conn = dbm.connect(settings.db_file)
-    dbm.insert_document(
-        conn,
-        Document(
-            id="d2",
-            url="https://x/2",
-            raw_text="second",
-            source_type="web",
-            content_hash="h2",
-        ),
-    )
-    conn.close()
-    return settings, IngestService(settings)
-
-
-def test_web_merge_requires_and_returns_internal_checkpoint(monkeypatch, tmp_path):
-    settings, service = _service(monkeypatch, tmp_path)
-
-    result = service.merge_one_cluster("d1", ["d2"])
-
-    checkpoint = Path(result["checkpoint"])
-    assert checkpoint.parent == settings.data_dir / "checkpoints"
-    assert checkpoint.name.startswith("pre-webmerge-")
-    assert checkpoint.suffix == ".db"
-    assert "backup" not in result
-
-    snap = dbm.connect(checkpoint)
-    try:
-        assert dbm.get_document_row(snap, "d1") is not None
-        assert dbm.get_document_row(snap, "d2") is not None
-    finally:
-        snap.close()
-    live = dbm.connect(settings.db_file)
-    try:
-        assert dbm.get_document_row(live, "d1") is not None
-        assert dbm.get_document_row(live, "d2") is None
-    finally:
-        live.close()
-
-
-def test_web_merge_does_not_mutate_when_checkpoint_fails(
-    monkeypatch, tmp_path
-):
-    settings, service = _service(monkeypatch, tmp_path)
-
-    def fail_checkpoint(_src, _dest):
-        raise OSError("checkpoint unavailable")
-
-    monkeypatch.setattr(dbm, "checkpoint_database", fail_checkpoint)
-    with pytest.raises(OSError, match="checkpoint unavailable"):
-        service.merge_one_cluster("d1", ["d2"])
-
-    live = dbm.connect(settings.db_file)
-    try:
-        assert dbm.get_document_row(live, "d1") is not None
-        assert dbm.get_document_row(live, "d2") is not None
-    finally:
-        live.close()
 
 
 def test_application_cli_has_no_operational_backup_surface():

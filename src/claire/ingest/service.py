@@ -2120,6 +2120,7 @@ class IngestService:
         근사 중복 게이트(dedup ③)가 기존 문서와도 비교하려면 모든 문서에 서명이 있어야 한다. 신규 적재는 자동 저장되지만 v6 이전 문서는 비어 있어 1회 백필이 필요하다. 그래프/추출/Gemini 호출 없음. 반환: {docs, filled}."""
         import json as _json
 
+        from ..extract.document_merge import sync_document_minhash_and_bands
         from .normalize import minhash_signature
 
         conn = dbm.connect(self.s.db_file)
@@ -2134,109 +2135,23 @@ class IngestService:
                 sig = minhash_signature((doc.title or "") + " " + (doc.raw_text or ""))
                 dbm.set_document_minhash(conn, did, _json.dumps(sig) if sig else None, kb_id=self.kb_id)
                 if sig:
+                    sync_document_minhash_and_bands(conn, did, kb_id=self.kb_id, minhash_json=_json.dumps(sig))
+                    conn.commit()
                     out["filled"] += 1
             return out
         finally:
             conn.close()
 
-    def dedup_scan(self, *, threshold: float = 0.90, min_len: int = 500) -> dict:
-        """[진단·비파괴] 기존 문서 중 근사 중복 클러스터를 보고만 한다(병합 안 함).
+    def scan_merge_candidates(self) -> dict[str, Any]:
+        """Run deterministic candidate detection across this knowledge base (no model calls)."""
+        from ..extract.document_merge import detect_candidates_for_kb
 
-        먼저 minhash 를 백필한 뒤, 임계 이상으로 묶이는 문서쌍을 모아 클러스터로 반환. 실제 정리(엔티티 sources 재배치 + 중복 문서 삭제)는 파괴적이라 별도 결정/명령으로 남긴다. 반환: {documents, clusters:[{ids, urls, score}...]}.
-
-        The candidates are the documents of this knowledge base (``self.kb_id``) only: a document of another knowledge base never joins two documents of this one into a cluster, and ``documents`` counts this knowledge base."""
-        import json as _json
-
-        from .normalize import minhash_estimate
-
-        self.backfill_minhashes()
         conn = dbm.connect(self.s.db_file)
         dbm.init_db(conn)
         try:
-            rows = conn.execute(
-                "SELECT id, canonical_url, title, length(raw_text) ln, minhash "
-                "FROM documents WHERE minhash IS NOT NULL AND partial=0 "
-                "AND length(raw_text) >= ? AND kb_id = ? ORDER BY fetched_at", (min_len, self.kb_id)
-            ).fetchall()
-            sigs = []
-            for r in rows:
-                try:
-                    sigs.append((r, _json.loads(r["minhash"])))
-                except (TypeError, ValueError):
-                    continue
-            # union-find 로 임계 이상 쌍을 클러스터링.
-            parent = {r["id"]: r["id"] for r, _ in sigs}
-
-            def find(x):
-                while parent[x] != x:
-                    parent[x] = parent[parent[x]]
-                    x = parent[x]
-                return x
-
-            pair_scores: dict[tuple[str, str], float] = {}
-            for i in range(len(sigs)):
-                ri, si = sigs[i]
-                for j in range(i + 1, len(sigs)):
-                    rj, sj = sigs[j]
-                    score = minhash_estimate(si, sj)
-                    if score >= threshold:
-                        pair_scores[(ri["id"], rj["id"])] = score
-                        parent[find(ri["id"])] = find(rj["id"])
-            groups: dict[str, list] = {}
-            meta = {r["id"]: r for r, _ in sigs}
-            for r, _ in sigs:
-                groups.setdefault(find(r["id"]), []).append(r["id"])
-            clusters = []
-            for ids in groups.values():
-                if len(ids) < 2:
-                    continue
-                best = max((s for (a, b), s in pair_scores.items()
-                            if a in ids and b in ids), default=0.0)
-                clusters.append({
-                    "ids": ids,
-                    "urls": [meta[i]["canonical_url"] for i in ids],
-                    "titles": [(meta[i]["title"] or "")[:60] for i in ids],
-                    "score": round(best, 3),
-                })
-            clusters.sort(key=lambda c: c["score"], reverse=True)
-            return {"documents": len(sigs), "clusters": clusters}
+            return detect_candidates_for_kb(conn, self.kb_id).to_dict()
         finally:
             conn.close()
-
-    def merge_one_cluster(self, keeper: str, losers: list[str]) -> dict:
-        """[웹 UI 단일 클러스터 병합] keeper 로 losers 를 합치고 loser 의 artifact 도 정리.
-
-        dedup_merge 가 '스캔으로 찾은 모든 클러스터'를 한 번에 처리하는 데 비해, 이건 웹에서 사용자가 클러스터/유지문서를 골라 1건만 병합하는 통로. **파괴적**이므로 병합 직전 정본을 내부 checkpoint(VACUUM INTO)로 저장한다. checkpoint 생성에 실패하면 병합을 시작하지 않는다. 이는 cb-manuscript가 관리하는 운영 백업과 별개다. 반환: db.merge_documents 결과 + {checkpoint: 경로|None}."""
-        import time as _time
-
-        losers = [d for d in losers if d and d != keeper]
-        if not losers:
-            return {"merged": 0, "deleted": 0, "checkpoint": None}
-        from ..core.timefmt import utc_file_stamp
-
-        ts = utc_file_stamp(_time.time())
-        nonce = _time.time_ns() % 1_000_000_000
-        dest = (
-            self.s.data_dir
-            / "checkpoints"
-            / f"pre-webmerge-{ts}-{nonce:09d}.db"
-        )
-        checkpoint_path = str(dbm.checkpoint_database(self.s.db_file, dest))
-        conn = dbm.connect(self.s.db_file)
-        dbm.init_db(conn)
-        try:
-            res = dbm.merge_documents(conn, keeper, losers, kb_id=self.kb_id)
-        finally:
-            conn.close()
-        from ..store.raw import remove_artifact
-
-        for d in losers:                       # keeper 로 옮긴 loser 의 원문 artifact 정리
-            try:
-                remove_artifact(self.s.data_dir, d)
-            except Exception:  # noqa: BLE001
-                pass
-        res["checkpoint"] = checkpoint_path
-        return res
 
     def recanonicalize_documents(self, *, apply: bool = True) -> dict:
         """기존 문서의 canonical_url 을 현재 규칙으로 재계산 — **비파괴**(URL 열만 갱신).
@@ -2265,46 +2180,6 @@ class IngestService:
             if apply:
                 conn.commit()
             return out
-        finally:
-            conn.close()
-
-    def dedup_merge(self, *, threshold: float = 0.90, min_len: int = 500,
-                    apply: bool = False) -> dict:
-        """근사중복 클러스터를 각각 1개 문서로 병합. **apply=False 면 계획만(비파괴)**.
-
-        keeper 선정 = 가장 긴 본문(가장 완전) → 동률이면 최초 적재(first-seen). 나머지는 loser 로 keeper 에 참조 재배치 후 삭제(db.merge_documents). apply=True 면 loser 의 artifact 파일도 정리한다. **파괴적이므로 호출자가 복구 계획을 책임진다.** 반환:
-        {clusters:[{keeper, losers, ...}], merged}."""
-        scan = self.dedup_scan(threshold=threshold, min_len=min_len)
-        conn = dbm.connect(self.s.db_file)
-        dbm.init_db(conn)
-        plans: list[dict] = []
-        try:
-            for c in scan["clusters"]:
-                rows = {r["id"]: r for r in (
-                    dbm.get_document_row(conn, did, kb_id=self.kb_id) for did in c["ids"]) if r}
-                if len(rows) < 2:
-                    continue
-                # keeper = 최장 본문, 동률이면 최초 적재(fetched_at 작은 쪽).
-                def _key(did):
-                    r = rows[did]
-                    return (len(r["raw_text"] or ""), -(r["fetched_at"] or 0.0))
-                keeper = max(rows, key=_key)
-                losers = [d for d in rows if d != keeper]
-                plan = {"keeper": keeper, "losers": losers, "score": c["score"],
-                        "keeper_url": rows[keeper]["canonical_url"],
-                        "loser_urls": [rows[d]["canonical_url"] for d in losers]}
-                if apply:
-                    res = dbm.merge_documents(conn, keeper, losers, kb_id=self.kb_id)
-                    plan["result"] = res
-                    from ..store.raw import remove_artifact
-
-                    for d in losers:
-                        try:
-                            remove_artifact(self.s.data_dir, d)
-                        except Exception:  # noqa: BLE001
-                            pass
-                plans.append(plan)
-            return {"clusters": plans, "merged": len(plans), "applied": apply}
         finally:
             conn.close()
 
