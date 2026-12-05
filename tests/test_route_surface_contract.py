@@ -86,6 +86,7 @@ SYSTEM = {
     # The graph maintenance (ALIAS_CORRECTION_DESIGN.md Section 12.2): the server administrator only.
     "/admin/graph", "/api/admin/graph/overview", "/api/admin/graph/references", "/api/admin/graph/references/cleanup",
     "/api/admin/alias-correction/settings", "/api/admin/alias-correction/sweep", "/api/admin/alias-correction/report", "/api/admin/alias-correction/cases",
+    "/api/admin/graph/document-merge/settings", "/api/admin/graph/document-merge/sweep", "/api/admin/graph/document-merge/report", "/api/admin/graph/document-merge/proposals",
     # The laboratory (LABORATORY_DESIGN.md): the server administrator only.
     "/laboratory", "/laboratory/measurements", "/laboratory/shadows", "/api/admin/laboratory/runs", "/api/admin/laboratory/runs/{run_id}", "/api/admin/laboratory/stt-hints",
     "/admin/plugins", "/api/admin/plugins", "/api/admin/plugins/{id}",
@@ -160,6 +161,9 @@ ADMIN_KEYS = {
     ("POST", "/api/admin/graph/references/cleanup"),
     ("PUT", "/api/admin/alias-correction/settings"),
     ("POST", "/api/admin/alias-correction/sweep"),
+    *((m, p) for p in ("/api/admin/graph/document-merge/settings", "/api/admin/graph/document-merge/report", "/api/admin/graph/document-merge/proposals") for m in ("GET", "HEAD")),
+    ("PUT", "/api/admin/graph/document-merge/settings"),
+    ("POST", "/api/admin/graph/document-merge/sweep"),
     *((m, p) for p in ("/admin/plugins", "/api/admin/plugins") for m in ("GET", "HEAD")),
     ("PUT", "/api/admin/plugins/{id}"),
     ("DELETE", "/api/admin/plugins/{id}"),

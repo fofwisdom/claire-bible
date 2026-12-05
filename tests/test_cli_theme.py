@@ -197,7 +197,7 @@ def test_get_effective_settings_doc_target_auto_resolve(cli_theme_env):
 
 
 def test_cli_subparsers_accept_theme_flag(cli_theme_env):
-    """subparsers(regenerate, summary-regenerate, doc-title, dedup-merge, recanonicalize, purge)가 -t/--theme을 지원하는지 검증."""
+    """subparsers(regenerate, summary-regenerate, doc-title, doc-merge, recanonicalize, purge) support -t/--theme."""
     parser = cli.build_parser()
 
     # 1. regenerate
@@ -214,8 +214,10 @@ def test_cli_subparsers_accept_theme_flag(cli_theme_env):
     assert args.theme == "1"
     assert args.title == "새 제목"
 
-    # 4. dedup-merge
-    args = parser.parse_args(["dedup-merge", "-t", "1"])
+    # 4. doc-merge candidates & sweep
+    args = parser.parse_args(["doc-merge", "candidates", "-t", "1"])
+    assert args.theme == "1"
+    args = parser.parse_args(["doc-merge", "sweep", "-t", "1", "--dry-run"])
     assert args.theme == "1"
 
     # 5. recanonicalize
@@ -276,9 +278,9 @@ def test_cli_theme_dispatch_commands(cli_theme_env, capsys, monkeypatch):
     out = capsys.readouterr().out
     assert "dry-run" in out or "Documents" in out
 
-    # 4. dedup-merge with -t 1 (dry-run)
-    ret = cli.main(["dedup-merge", "-t", "1"])
-    assert ret == 0
+    # 4. doc-merge candidates & sweep with -t 1 (dry-run)
+    assert cli.main(["doc-merge", "candidates", "-t", "1"]) == 0
+    assert cli.main(["doc-merge", "sweep", "-t", "1", "--dry-run"]) == 0
 
 
 def test_cli_theme_reset(cli_theme_env, capsys, monkeypatch):

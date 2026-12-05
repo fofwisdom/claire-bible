@@ -63,8 +63,6 @@ KB_ROUTES = [
     ("POST", "/document/pin", "owner", "curate"),
     ("POST", "/document/title", "owner", "curate"),
     ("DELETE", "/", "owner", "delete"),
-    ("POST", "/dedup/merge", "owner", "maintain"),
-    ("POST", "/dedup/scan", "owner", "maintain"),
     ("PUT", "/document/presentation/adoc", "owner", "maintain"),
     ("POST", "/document/presentation/compile", "owner", "maintain"),
     ("POST", "/document/presentation/compose", "owner", "maintain"),
@@ -171,6 +169,11 @@ KB_ROUTES = [
     ("POST", "/api/v1/kbs/{kb}/alias-correction/cases/{case_id}/verdict", "owner", "maintain"),
     ("POST", "/api/v1/kbs/{kb}/alias-correction/actions/{action_id}/rollback", "owner", "maintain"),
     ("POST", "/api/v1/kbs/{kb}/alias-correction/actions/{action_id}/confirm", "owner", "maintain"),
+    ("GET|HEAD", "/api/v1/kbs/{kb}/document-merges/proposals", "owner", "document_merge"),
+    ("POST", "/api/v1/kbs/{kb}/document-merges/proposals/{id}/verdict", "owner", "document_merge"),
+    ("GET|HEAD", "/api/v1/kbs/{kb}/document-merges", "owner", "document_merge"),
+    ("POST", "/api/v1/kbs/{kb}/document-merges/{id}/split", "owner", "document_merge"),
+    ("POST", "/api/v1/kbs/{kb}/document-merges/sweep", "owner", "document_merge"),
     ("POST", "/api/v1/extraction/stage", "write", "write"),
     ("GET|HEAD", "/api/v1/extraction/sources", "write", "write"),
     ("GET|HEAD", "/api/v1/extraction/sources/{document_id}", "write", "write"),
@@ -268,7 +271,7 @@ def test_e2e_write_token_ingests_into_the_personal_knowledge_base_and_gets_403_f
         for method, path, body in (
             ("POST", f"/kb/{shared['number']}/document/hide", {"id": document_id, "hidden": True}),
             ("POST", f"/kb/{shared['number']}/document/pin", {"id": document_id, "pinned": True}),
-            ("POST", f"/kb/{shared['number']}/dedup/merge", {"keep": "a", "merge": "b"}),
+            ("POST", f"/kb/{shared['number']}/entity/primary-label", {"id": "e1", "name": "x"}),
             ("POST", f"/kb/{shared['number']}/document/purge", {"id": document_id}),
             ("PATCH", f"/kb/{shared['number']}/", {"label": "x"}),
             ("DELETE", f"/kb/{shared['number']}/", None),
@@ -296,7 +299,7 @@ def test_write_scope_contributes_and_has_no_role_or_review_capability() -> None:
         actor = kb_access.Actor(account_id=5, scope="write", membership=membership)
         assert kb_access.shared_capabilities(actor) == {"read", "contribute_direct", "contribute_theme", "share"}
     admin = kb_access.Actor(account_id=1, scope="write", is_admin=True)
-    for capability in ("join", "fork", "review", "curate", "maintain", "people", "settings", "remove", "moderators", "delete"):
+    for capability in ("join", "fork", "review", "curate", "maintain", "document_merge", "people", "settings", "remove", "moderators", "delete"):
         assert kb_access.decide(is_personal=False, owner_account_id=None, is_public=True, capability=capability, actor=admin) == "forbidden"
     # A non-member with ``write`` contributes to a theme, not directly (Section 6.2).
     outsider = kb_access.Actor(account_id=5, scope="write")

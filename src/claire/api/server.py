@@ -157,6 +157,172 @@ _LEGACY_PREFS_ACCOUNT_TABS = {
 _sitemap_cache: dict[str, tuple[float, str, bytes]] = {}
 
 
+def _load_document_merge_view(
+    conn: sqlite3.Connection,
+    *,
+    document_id: str,
+    kb: KnowledgeBaseInfo,
+    is_member: bool,
+    hides_sources: bool,
+) -> dict[str, Any] | None:
+    """Build permalink merge view metadata (Section 8.2/8.3) for ``document_id`` without redirecting."""
+    from ..store.queries import documents_with_hidden_source
+
+    state_row = conn.execute(
+        "SELECT merge_id, role FROM document_merge_state WHERE document_id=? AND kb_id=?",
+        (document_id, kb.id),
+    ).fetchone()
+    if state_row is None:
+        return None
+    merge_id = int(state_row["merge_id"])
+    role = str(state_row["role"])
+    merge_row = conn.execute(
+        "SELECT id, kind, representative_document_id, compiled_document_id, split_at, split_reason FROM document_merges WHERE id=?",
+        (merge_id,),
+    ).fetchone()
+    if merge_row is None:
+        return None
+    kind = str(merge_row["kind"])
+    split_reason = str(merge_row["split_reason"]) if merge_row["split_reason"] else None
+
+    member_rows = conn.execute(
+        "SELECT mm.document_id, mm.position, d.title, d.url, d.hidden FROM document_merge_members mm LEFT JOIN documents d ON d.id = mm.document_id WHERE mm.merge_id=? ORDER BY mm.position ASC, mm.document_id ASC",
+        (merge_id,),
+    ).fetchall()
+    all_member_ids = [str(r["document_id"]) for r in member_rows]
+    hidden_source_ids: set[str] = set()
+    if hides_sources and kb.account_id is not None and all_member_ids:
+        hidden_source_ids = documents_with_hidden_source(conn, account_id=int(kb.account_id), kb_id=kb.id, document_ids=all_member_ids)
+
+    def _doc_ref(target_id: str, title: str | None) -> dict[str, Any]:
+        tok = permalinks.ensure_document(conn, target_id, kb.id)
+        return {"id": target_id, "title": str(title or "(제목 없음)"), "permalink": permalinks.permalink_path(tok)}
+
+    representative: dict[str, Any] | None = None
+    compiled_document: dict[str, Any] | None = None
+    successor: dict[str, Any] | None = None
+    copies: list[dict[str, Any]] = []
+    parts: list[dict[str, Any]] = []
+    obo_relation: str | None = None
+
+    if role == "copy" and merge_row["representative_document_id"]:
+        rep_id = str(merge_row["representative_document_id"])
+        rep_row = conn.execute("SELECT id, title, hidden FROM documents WHERE id=? AND kb_id=?", (rep_id, kb.id)).fetchone()
+        if rep_row is not None and (is_member or not bool(rep_row["hidden"])):
+            representative = _doc_ref(rep_id, rep_row["title"])
+    elif role == "part" and merge_row["compiled_document_id"]:
+        comp_id = str(merge_row["compiled_document_id"])
+        comp_row = conn.execute("SELECT id, title, hidden FROM documents WHERE id=? AND kb_id=?", (comp_id, kb.id)).fetchone()
+        if comp_row is not None and (is_member or not bool(comp_row["hidden"])):
+            compiled_document = _doc_ref(comp_id, comp_row["title"])
+    elif role == "representative":
+        for row in member_rows:
+            mid = str(row["document_id"])
+            if mid == document_id or (not is_member and bool(row["hidden"])):
+                continue
+            if row["title"] is None and row["url"] is None:
+                continue
+            url_val = None if mid in hidden_source_ids else (str(row["url"]) if row["url"] else None)
+            copies.append({**_doc_ref(mid, row["title"]), "url": url_val})
+    elif role in ("compiled", "retired"):
+        for row in member_rows:
+            mid = str(row["document_id"])
+            if not is_member and bool(row["hidden"]):
+                continue
+            if row["title"] is None and row["url"] is None:
+                continue
+            url_val = None if mid in hidden_source_ids else (str(row["url"]) if row["url"] else None)
+            parts.append({**_doc_ref(mid, row["title"]), "position": int(row["position"]), "url": url_val})
+        if role == "retired":
+            if split_reason == "superseded":
+                succ_row = conn.execute(
+                    "SELECT id, compiled_document_id FROM document_merges WHERE supersedes=? ORDER BY id DESC LIMIT 1",
+                    (merge_id,),
+                ).fetchone()
+                if succ_row is not None and succ_row["compiled_document_id"]:
+                    succ_id = str(succ_row["compiled_document_id"])
+                    succ_doc = conn.execute("SELECT id, title, hidden FROM documents WHERE id=? AND kb_id=?", (succ_id, kb.id)).fetchone()
+                    if succ_doc is not None and (is_member or not bool(succ_doc["hidden"])):
+                        successor = {**_doc_ref(succ_id, succ_doc["title"]), "obo_relation": "replaced_by"}
+                        obo_relation = "replaced_by"
+            if obo_relation is None:
+                obo_relation = "consider"
+
+    conn.commit()
+    return {
+        "id": merge_id,
+        "kind": kind,
+        "role": role,
+        "split_reason": split_reason,
+        "obo_relation": obo_relation,
+        "representative": representative,
+        "compiled_document": compiled_document,
+        "successor": successor,
+        "copies": copies,
+        "parts": parts,
+        "member_count": len(all_member_ids),
+    }
+
+
+def _render_document_merge_html(merge_view: dict[str, Any] | None) -> str:
+    """Render server HTML banners and member lists for merged, compiled, and retired documents (Section 8.2)."""
+    if not merge_view:
+        return ""
+    merge_id = int(merge_view["id"])
+    role = str(merge_view["role"])
+    if role == "copy":
+        rep = merge_view.get("representative")
+        if not rep:
+            return ""
+        href = html.escape(str(rep["permalink"]), quote=True)
+        title = html.escape(str(rep["title"]), quote=True)
+        return f'<aside class="sc-merge-banner" data-merge-role="copy" data-merge-id="{merge_id}" role="note"><span>Duplicate copy. Representative document: </span><a href="{href}">{title}</a></aside>'
+    if role == "part":
+        comp = merge_view.get("compiled_document")
+        if not comp:
+            return ""
+        href = html.escape(str(comp["permalink"]), quote=True)
+        title = html.escape(str(comp["title"]), quote=True)
+        return f'<aside class="sc-merge-banner" data-merge-role="part" data-merge-id="{merge_id}" role="note"><span>Part of compiled document: </span><a href="{href}">{title}</a></aside>'
+    if role == "representative":
+        copies = merge_view.get("copies") or []
+        if not copies:
+            return ""
+        items = "".join(
+            f'<li><a href="{html.escape(str(c["permalink"]), quote=True)}">{html.escape(str(c["title"]), quote=True)}</a></li>'
+            for c in copies
+        )
+        return f'<section class="sc-merge-section" data-merge-role="representative" data-merge-id="{merge_id}"><h2>Copies ({len(copies)})</h2><ul>{items}</ul></section>'
+    if role == "compiled":
+        parts = merge_view.get("parts") or []
+        if not parts:
+            return ""
+        rows = "".join(
+            f'<tr><td>{int(p["position"]) + 1}</td><td><a href="{html.escape(str(p["permalink"]), quote=True)}">{html.escape(str(p["title"]), quote=True)}</a></td>'
+            + (f'<td>{html.escape(str(p["url"]), quote=True)}</td>' if p.get("url") else "<td></td>")
+            + "</tr>"
+            for p in parts
+        )
+        return f'<section class="sc-merge-section" data-merge-role="compiled" data-merge-id="{merge_id}"><h2>Parts ({len(parts)})</h2><table class="sc-merge-parts"><tbody>{rows}</tbody></table></section>'
+    if role == "retired":
+        obo = str(merge_view.get("obo_relation") or "consider")
+        parts = merge_view.get("parts") or []
+        parts_items = "".join(
+            f'<li><a href="{html.escape(str(p["permalink"]), quote=True)}">{html.escape(str(p["title"]), quote=True)}</a></li>'
+            for p in parts
+        )
+        parts_html = f'<section class="sc-merge-section" data-merge-role="retired-parts" data-merge-id="{merge_id}"><h2>Parts ({len(parts)})</h2><ol>{parts_items}</ol></section>' if parts else ""
+        if obo == "replaced_by" and merge_view.get("successor"):
+            succ = merge_view["successor"]
+            href = html.escape(str(succ["permalink"]), quote=True)
+            title = html.escape(str(succ["title"]), quote=True)
+            banner = f'<aside class="sc-merge-banner" data-merge-role="retired" data-obo-relation="replaced_by" data-merge-id="{merge_id}" role="note"><span>This compilation was superseded (replaced_by): </span><a href="{href}">{title}</a></aside>'
+            return banner + parts_html
+        banner = f'<aside class="sc-merge-banner" data-merge-role="retired" data-obo-relation="consider" data-merge-id="{merge_id}" role="note"><span>This compilation was split. Consider the former parts below.</span></aside>'
+        return banner + parts_html
+    return ""
+
+
 def _entity_language_kwargs(request: Request) -> dict[str, Any]:
     """Keyword for the query functions that select entity labels: the entity language of the account of the request. Empty when the account has none (and for an anonymous visitor), thus those calls do not change."""
     language = request_principal(request).entity_language
@@ -6227,48 +6393,6 @@ def create_app(
 
         return StreamingResponse(stream(), media_type="application/x-ndjson")
 
-    async def dedup_scan_route(request: Request) -> JSONResponse:
-        from ..store.queries import dedup_clusters
-
-        theme, theme_settings, theme_svc = _get_theme_ctx(request)
-
-        def _scan() -> dict[str, Any]:
-            scan = theme_svc.dedup_scan()
-            conn = dbm.connect_existing(theme_settings.db_file, readonly=True)
-            try:
-                res = dedup_clusters(conn, scan, kb_id=theme.id)
-                if theme.id != 0:
-                    res["kb_id"] = theme.id
-                    res["theme_label"] = theme.label
-                return res
-            finally:
-                conn.close()
-
-        return JSONResponse(await _run_expensive(_scan))
-
-    async def dedup_merge_route(request: Request) -> JSONResponse:
-        body = await _json_object(request)
-        theme, _, theme_svc = _get_theme_ctx(request, body)
-        keeper = str(body.get("keeper") or "").strip()
-        losers = [str(item) for item in (body.get("losers") or []) if item]
-        if not keeper or not losers:
-            raise HTTPException(status_code=400, detail="keeper and losers required")
-        try:
-            result = await _run_expensive(
-                theme_svc.merge_one_cluster,
-                keeper,
-                losers,
-            )
-        except HTTPException:
-            raise
-        except Exception as exc:  # noqa: BLE001
-            _log_operation_failure(request, "dedup merge", exc)
-            return JSONResponse(
-                {"error": "dedup merge failed"},
-                status_code=500,
-            )
-        return JSONResponse(result)
-
     async def entity_primary_label_route(request: Request) -> JSONResponse:
         body = await _json_object(request)
         theme, theme_settings, _ = _get_theme_ctx(request, body)
@@ -6996,7 +7120,36 @@ def create_app(
         if selected is not None:
             doc_for_page["detail"] = selected.detail or ""
             doc_for_page["detail_html"] = selected.detail_html or ""
+
+        viewer_hides_sources = bool(
+            kb.is_personal
+            and kb.account_id is not None
+            and not (viewer_principal is not None and viewer_principal.account_id == kb.account_id and viewer_principal.scope != "anonymous")
+        )
+
+        def _merge_view() -> dict[str, Any] | None:
+            if not (is_member or readable_kb):
+                return None
+            conn = dbm.connect_existing(s.db_file)
+            try:
+                return _load_document_merge_view(
+                    conn,
+                    document_id=found.target,
+                    kb=kb,
+                    is_member=is_member,
+                    hides_sources=viewer_hides_sources,
+                )
+            finally:
+                conn.close()
+
+        merge_view = await asyncio.to_thread(_merge_view)
+        if merge_view is not None:
+            doc_for_page["merge"] = merge_view
+
         page = get_web_ui_renderer().shared_html(doc_for_page, s, base_url=base_url, share_token=found.token, can_access_raw=False)
+        merge_html = _render_document_merge_html(merge_view)
+        if merge_html:
+            page = page.replace('<div class="wrap" id="wrap"></div>', f'{merge_html}<div class="wrap" id="wrap"></div>', 1)
         headers = {"Referrer-Policy": "strict-origin-when-cross-origin", "Vary": "Accept, Cookie"}
         if viewer_principal is not None or is_member or not readable_kb:
             headers["Cache-Control"] = "private, no-store"
@@ -8401,8 +8554,6 @@ def create_app(
         Route("/document/presentation/adoc", document_presentation_adoc_route, methods=["GET", "PUT"]),
         Route("/synthesize", synthesize_route, methods=["POST"]),
         Route("/research", research_route, methods=["POST"]),
-        Route("/dedup/scan", dedup_scan_route, methods=["POST"]),
-        Route("/dedup/merge", dedup_merge_route, methods=["POST"]),
         Route("/entity/primary-label", entity_primary_label_route, methods=["POST"]),
         Route("/resolution/rollback", rollback_resolution_route, methods=["POST"]),
         Route("/resolution/decisions", resolution_decisions_route, methods=["GET"]),

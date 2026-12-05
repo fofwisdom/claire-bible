@@ -12,10 +12,10 @@ Command Groups:
   Presentations:         presentation
   Reprocess & Backfill:  reprocess, regenerate, summary-regenerate, reextract, backfill-detail, backfill-summary, backfill-images, recompile-html, video-reprocess
   Formats & Truncation:  format-status, format-migrate, artifact-migrate, truncation-status, truncation-backfill, stt-scan, stt-backfill, media
-  Queues & Workers:      queue, replay-failed, recover-run, refresh-mark, refresh-run, expand-run, expand-shadow, pair-review, alias-correction
+  Queues & Workers:      queue, replay-failed, recover-run, refresh-mark, refresh-run, expand-run, expand-shadow, pair-review, alias-correction, doc-merge
   Document Management:   doc, doc-title, watch, share, auth
   Graph & Entities:      link-relations, re-embed, entity, export-graph, import-graph
-  Deduplication & Purge: dedup-scan, recanonicalize, dedup-merge, purge, audit
+  Maintenance & Purge:   recanonicalize, purge, audit
 """
 
 from __future__ import annotations
@@ -4670,34 +4670,181 @@ def cmd_feeds(args) -> int:
     return 0
 
 
-def cmd_dedup_scan(args) -> int:
-    """[진단·비파괴] 근사 중복(near-duplicate) 클러스터를 보고만 한다(병합 안 함).
+def cmd_doc_merge(args: Any) -> int:
+    """List document merge candidates, run sweeps, and list proposals or merges (read-only/sweep only; no verdicts or splits)."""
+    import importlib
 
-    minhash 백필 후 임계 이상으로 묶이는 문서쌍을 클러스터로 출력. content_hash· canonical_url 을 비껴간 "같은 글 다른 입구"(arxiv 버전 접미사 등)를 찾는다.
-    """
-    from .ingest.service import IngestService
+    from .store import document_merge as dm_store
 
     s, theme = get_effective_settings(args)
-    if theme:
-        print(f"[{theme.icon} Theme: #{theme.id} - {theme.label}]")
-    svc = IngestService(s)
-    out = svc.dedup_scan(threshold=args.threshold, min_len=args.min_len)
-    print(f"Documents examined {out['documents']} · near-duplicate clusters {len(out['clusters'])} "
-          f"(threshold {args.threshold}, minimum length {args.min_len})")
-    for i, c in enumerate(out["clusters"], 1):
-        print(f"\n[{i}] similarity {c['score']} · {len(c['ids'])} documents")
-        for did, url, title in zip(c["ids"], c["urls"], c["titles"]):
-            print(f"    {did}  {url or '(no url)'}  | {title}")
-    if not out["clusters"]:
-        print("No near duplicates.")
-    return 0
+    action = str(args.dm_action)
+    as_json = bool(getattr(args, "json", False))
+    dry_run = bool(getattr(args, "dry_run", False))
+    detect_flag = bool(getattr(args, "detect", False))
+    needs_write = (action == "candidates" and detect_flag) or (action == "sweep" and not dry_run)
+
+    if not needs_write and not s.db_file.is_file():
+        raise RuntimeError(f"Database not found: {s.db_file}")
+
+    conn = dbm.connect(s.db_file) if needs_write else dbm.connect_existing(s.db_file, readonly=True)
+    try:
+        if needs_write and not s.db_file.is_file():
+            dbm.init_db(conn)
+        else:
+            dbm.require_current_schema(conn)
+
+        kb_ids: list[int] | None = [int(theme.id)] if theme is not None else None
+
+        if action == "candidates":
+            limit = int(getattr(args, "limit", 50))
+            if limit < 0:
+                raise ValueError("--limit must be 0 or greater")
+            status_val = getattr(args, "status", "open")
+            status_filter = None if status_val == "all" else status_val
+            detected_report: list[dict[str, Any]] | None = None
+            if detect_flag:
+                try:
+                    dm_ext = importlib.import_module("claire.extract.document_merge")
+                except ModuleNotFoundError as exc:
+                    raise RuntimeError("Document merge candidate detector is not available") from exc
+                target_kbs = kb_ids if kb_ids is not None else [int(r[0]) for r in conn.execute("SELECT id FROM knowledge_bases ORDER BY id").fetchall()]
+                detected_report = []
+                for kid in target_kbs:
+                    res = dm_ext.detect_candidates_for_kb(conn, kid)
+                    detected_report.append(res.to_dict() if hasattr(res, "to_dict") else {"kb_id": kid, "created": len(res.created), "skipped": res.skipped})
+                conn.commit()
+            if kb_ids is not None:
+                rows: list[dict[str, Any]] = []
+                for kid in kb_ids:
+                    rows.extend(dm_store.list_candidates(conn, kb_id=kid, status=status_filter, limit=limit or None))
+            else:
+                rows = dm_store.list_candidates(conn, kb_id=None, status=status_filter, limit=limit or None)
+            if limit > 0:
+                rows = rows[:limit]
+            payload: dict[str, Any] = {"kb_ids": kb_ids, "status": status_val, "candidates": rows}
+            if detected_report is not None:
+                payload["detected"] = detected_report
+            if as_json:
+                print(json.dumps(payload, ensure_ascii=False))
+            else:
+                print(f"Document merge candidates: {len(rows)} ({status_val}).")
+                for c in rows:
+                    print(f"  #{c['id']} kb={c['kb_id']} status={c['status']} members={len(c['member_ids'])}")
+            return 0
+
+        if action == "sweep":
+            limit_arg = getattr(args, "limit", None)
+            if limit_arg is not None and int(limit_arg) < 1:
+                raise ValueError("--limit must be 1 or more")
+            sweep_mod: Any | None = None
+            try:
+                sweep_mod = importlib.import_module("claire.extract.document_merge_sweep")
+            except ModuleNotFoundError as exc:
+                if exc.name not in ("claire.extract.document_merge_sweep", "claire.extract.document_merge"):
+                    raise
+            if sweep_mod is None:
+                if not dry_run:
+                    raise RuntimeError("Document merge sweep engine is not available")
+                target_kbs = kb_ids if kb_ids is not None else [int(r[0]) for r in conn.execute("SELECT id FROM knowledge_bases ORDER BY id").fetchall()]
+                open_count = sum(len(dm_store.list_candidates(conn, kb_id=kid, open_only=True)) for kid in target_kbs)
+                est_calls = min(open_count, int(limit_arg)) if limit_arg is not None else open_count
+                payload = {
+                    "trigger": "cli",
+                    "kb_ids": kb_ids,
+                    "dry_run": True,
+                    "open_candidates": open_count,
+                    "estimated_calls": est_calls,
+                    "model_calls": 0,
+                }
+            else:
+                if dry_run:
+                    res = sweep_mod.run_sweep(
+                        conn,
+                        trigger="cli",
+                        kb_ids=kb_ids,
+                        limit=limit_arg,
+                        data_dir=getattr(s, "data_dir", None),
+                        dry_run=True,
+                    )
+                else:
+                    from .extract.provider import get_provider
+
+                    provider = get_provider(s)
+                    res = sweep_mod.run_sweep(
+                        conn,
+                        trigger="cli",
+                        kb_ids=kb_ids,
+                        provider=provider,
+                        limit=limit_arg,
+                        data_dir=getattr(s, "data_dir", None),
+                        dry_run=False,
+                    )
+                payload = res.to_dict() if hasattr(res, "to_dict") else dict(res)
+            if as_json:
+                print(json.dumps(payload, ensure_ascii=False))
+            else:
+                if dry_run:
+                    print(f"[dry-run] Document merge sweep: open_candidates={payload.get('open_candidates', 0)}, estimated_calls={payload.get('estimated_calls', 0)}")
+                else:
+                    print(f"Document merge sweep complete: evaluated={payload.get('evaluated', 0)}, proposals_created={payload.get('proposals_created', 0)}, model_calls={payload.get('model_calls', 0)}")
+            return 0
+
+        if action == "proposals":
+            limit = int(getattr(args, "limit", 50))
+            if limit < 0:
+                raise ValueError("--limit must be 0 or greater")
+            status_val = getattr(args, "status", None)
+            kind_val = getattr(args, "kind", None)
+            if kb_ids is not None:
+                rows = []
+                for kid in kb_ids:
+                    rows.extend(dm_store.list_proposals(conn, kb_id=kid, status=status_val, kind=kind_val, limit=limit or None))
+                rows.sort(key=lambda r: (float(r["created_at"]), int(r["id"])), reverse=True)
+            else:
+                rows = dm_store.list_proposals(conn, kb_id=None, status=status_val, kind=kind_val, limit=limit or None)
+            if limit > 0:
+                rows = rows[:limit]
+            payload = {"kb_ids": kb_ids, "status": status_val, "kind": kind_val, "proposals": rows}
+            if as_json:
+                print(json.dumps(payload, ensure_ascii=False))
+            else:
+                print(f"Document merge proposals: {len(rows)}.")
+                for p in rows:
+                    print(f"  #{p['id']} kb={p['kb_id']} kind={p['kind']} status={p['status']} members={len(p['member_ids'])}")
+            return 0
+
+        if action == "merges":
+            limit = int(getattr(args, "limit", 50))
+            if limit < 0:
+                raise ValueError("--limit must be 0 or greater")
+            state_val = getattr(args, "state", None)
+            open_only = True if state_val == "open" else (False if state_val == "split" else None)
+            if kb_ids is not None:
+                rows = []
+                for kid in kb_ids:
+                    rows.extend(dm_store.list_merges(conn, kb_id=kid, open_only=open_only, limit=limit or None))
+                rows.sort(key=lambda r: (float(r["applied_at"]), int(r["id"])), reverse=True)
+            else:
+                rows = dm_store.list_merges(conn, kb_id=None, open_only=open_only, limit=limit or None)
+            if limit > 0:
+                rows = rows[:limit]
+            payload = {"kb_ids": kb_ids, "state": state_val, "merges": rows}
+            if as_json:
+                print(json.dumps(payload, ensure_ascii=False))
+            else:
+                print(f"Document merges: {len(rows)}.")
+                for m in rows:
+                    state = "open" if m["split_at"] is None else f"split ({m['split_reason']})"
+                    print(f"  #{m['id']} kb={m['kb_id']} kind={m['kind']} state={state} members={len(m['members'])}")
+            return 0
+    finally:
+        conn.close()
+
+    raise ValueError(f"Unknown doc-merge action: {action}")
 
 
 def cmd_recanonicalize(args) -> int:
-    """기존 문서 canonical_url 을 현재 규칙으로 재계산(기본: dry-run, --apply 로 적용).
-
-    --apply 로 실제 DB에 반영. 같은 자료의 변형이 같은 canonical 로 수렴 → 이후 dedup-merge 가 깨끗한 URL 을 keeper 로 남긴다.
-    """
+    """Recompute canonical_url for existing documents (default: dry-run, --apply to update)."""
     from .ingest.service import IngestService
 
     s, theme = get_effective_settings(args)
@@ -4710,53 +4857,6 @@ def cmd_recanonicalize(args) -> int:
     print(f"{mode}: documents {out['docs']} · changed {out['changed']}")
     for sm in out["samples"]:
         print(f"    {sm['id']}  {sm['from']}  →  {sm['to']}")
-    return 0
-
-
-def cmd_dedup_merge(args) -> int:
-    """근사중복 클러스터를 각각 1개로 병합. 기본은 **계획만(dry-run)**, --apply 로 실행.
-
-    keeper = 최장 본문(동률이면 최초 적재). loser 참조는 keeper 로 재배치 후 삭제.
-    """
-    from .ingest.service import IngestService
-
-    s, theme = get_effective_settings(args)
-    if theme:
-        print(f"[{theme.icon} Theme: #{theme.id} - {theme.label}]")
-    svc = IngestService(s)
-    apply = getattr(args, "apply", False)
-    confirmed = getattr(args, "yes", False)
-
-    if apply and not confirmed:
-        if sys.stdin.isatty():
-            try:
-                answer = input("\nMerge and delete the duplicate documents permanently? [y/N]: ").strip().lower()
-            except (EOFError, KeyboardInterrupt):
-                print("\nThe merge is cancelled.")
-                return 0
-            if answer not in ("y", "yes"):
-                print("The merge is cancelled.")
-                return 0
-        else:
-            print("\nIn a non-interactive environment, add the option --yes (-y):")
-            print("  claire dedup-merge --apply --yes")
-            return 2
-
-    out = svc.dedup_merge(threshold=args.threshold, min_len=args.min_len, apply=apply)
-    mode = "merged" if out["applied"] else "plan (dry-run; use --apply to run)"
-    print(f"{mode}: {out['merged']} clusters")
-    for i, c in enumerate(out["clusters"], 1):
-        print(f"\n[{i}] similarity {c['score']}")
-        print(f"    keeper {c['keeper']}  {c['keeper_url']}")
-        for d, u in zip(c["losers"], c["loser_urls"]):
-            print(f"    delete loser  {d}  {u}")
-        if "result" in c:
-            r = c["result"]
-            print(f"    → moved entities {r.get('entities_repointed',0)} · "
-                  f"relations {r.get('relations_repointed',0)} · inbox {r.get('inbox',0)} · "
-                  f"deleted {r.get('deleted',0)}")
-    if not out["clusters"]:
-        print("No near duplicate to merge.")
     return 0
 
 
@@ -6814,17 +6914,41 @@ def build_parser() -> argparse.ArgumentParser:
     pfeeds_poll.add_argument("--json", action="store_true", help="output the result in JSON format")
     pfeeds_poll.set_defaults(func=cmd_feeds)
 
-    pds = sub.add_parser(
-        "dedup-scan",
-        help="detect and report near-duplicate document clusters (MinHash LSH, non-destructive)",
-        description="Detect and report clusters of near-duplicate documents using MinHash LSH without modifying data.",
+    pdm = sub.add_parser(
+        "doc-merge",
+        help="inspect document merge candidates, proposals, merges, and run sweeps",
+        description="Document merge read and sweep commands: list candidates, run sweeps (--dry-run supported), list proposals, and list merges. Verdicts and splits are person-only via the WebUI.",
     )
-    pds.add_argument("--threshold", type=float, default=0.90,
-                     help="estimated Jaccard similarity threshold between 0.0 and 1.0 (default: 0.90)")
-    pds.add_argument("--min-len", type=int, default=500, dest="min_len",
-                     help="minimum document text length for comparison to avoid false positives (default: 500)")
-    pds.add_argument("-t", "--theme", default=None, help="target theme ID, sequence number, or label (the scan compares the documents of this knowledge base only)")
-    pds.set_defaults(func=cmd_dedup_scan)
+    pdm_sub = pdm.add_subparsers(dest="dm_action", required=True)
+    pdm_cand = pdm_sub.add_parser("candidates", help="list document merge candidates", description="List document merge candidates for one knowledge base or all knowledge bases.")
+    pdm_cand.add_argument("-t", "--theme", default=None, help="target theme ID, sequence number, or label (default: all knowledge bases)")
+    pdm_cand.add_argument("--status", default="open", choices=["open", "judged", "closed", "all"], help="filter candidates by status (default: open)")
+    pdm_cand.add_argument("--detect", action="store_true", help="run deterministic candidate detection before listing")
+    pdm_cand.add_argument("--limit", type=int, default=50, help="maximum candidates to show (0 = all, default: 50)")
+    pdm_cand.add_argument("--yes", "-y", action="store_true", help="non-interactive confirmation flag")
+    pdm_cand.add_argument("--json", action="store_true", help="output AgentOutput JSON summary")
+    pdm_sweep = pdm_sub.add_parser("sweep", help="run or simulate a document merge sweep", description="Evaluate open document merge candidates with the server LLM provider (or simulate with --dry-run).")
+    pdm_sweep_scope = pdm_sweep.add_mutually_exclusive_group()
+    pdm_sweep_scope.add_argument("-t", "--theme", default=None, help="target theme ID, sequence number, or label")
+    pdm_sweep_scope.add_argument("--all", action="store_true", help="sweep all knowledge bases")
+    pdm_sweep.add_argument("--dry-run", action="store_true", help="count open candidates and estimated model calls without calling the provider")
+    pdm_sweep.add_argument("--limit", type=int, default=None, help="maximum model calls in this sweep")
+    pdm_sweep.add_argument("--yes", "-y", action="store_true", help="non-interactive confirmation flag")
+    pdm_sweep.add_argument("--json", action="store_true", help="output AgentOutput JSON summary")
+    pdm_prop = pdm_sub.add_parser("proposals", help="list document merge proposals", description="List document merge and split proposals.")
+    pdm_prop.add_argument("-t", "--theme", default=None, help="target theme ID, sequence number, or label (default: all knowledge bases)")
+    pdm_prop.add_argument("--status", default=None, choices=["open", "applied", "rejected", "invalid", "expired"], help="filter proposals by status")
+    pdm_prop.add_argument("--kind", default=None, choices=["duplicate", "compilation", "split"], help="filter proposals by kind")
+    pdm_prop.add_argument("--limit", type=int, default=50, help="maximum proposals to show (0 = all, default: 50)")
+    pdm_prop.add_argument("--yes", "-y", action="store_true", help="non-interactive confirmation flag")
+    pdm_prop.add_argument("--json", action="store_true", help="output AgentOutput JSON summary")
+    pdm_merges = pdm_sub.add_parser("merges", help="list document merges", description="List open or split document merges.")
+    pdm_merges.add_argument("-t", "--theme", default=None, help="target theme ID, sequence number, or label (default: all knowledge bases)")
+    pdm_merges.add_argument("--state", default=None, choices=["open", "split"], help="filter merges by state")
+    pdm_merges.add_argument("--limit", type=int, default=50, help="maximum merges to show (0 = all, default: 50)")
+    pdm_merges.add_argument("--yes", "-y", action="store_true", help="non-interactive confirmation flag")
+    pdm_merges.add_argument("--json", action="store_true", help="output AgentOutput JSON summary")
+    pdm.set_defaults(func=cmd_doc_merge)
 
     prc2 = sub.add_parser(
         "recanonicalize",
@@ -6835,19 +6959,6 @@ def build_parser() -> argparse.ArgumentParser:
     prc2.add_argument("--dry-run", action="store_true", help="simulate URL recalculation without modifying database (default)")
     prc2.add_argument("-t", "--theme", default=None, help="target theme ID, sequence number, or label")
     prc2.set_defaults(func=cmd_recanonicalize)
-
-    pdm = sub.add_parser(
-        "dedup-merge",
-        help="merge near-duplicate document clusters into single representative documents (default: dry-run, requires --apply)",
-        description="Merge detected near-duplicate clusters into single keeper documents and consolidate knowledge graph edges.",
-    )
-    pdm.add_argument("--threshold", type=float, default=0.90, help="estimated Jaccard similarity threshold (default: 0.90)")
-    pdm.add_argument("--min-len", type=int, default=500, dest="min_len", help="minimum document length for comparison (default: 500)")
-    pdm.add_argument("--apply", action="store_true", help="apply actual cluster merge and deletion (destructive, default: dry-run)")
-    pdm.add_argument("--dry-run", action="store_true", help="simulate cluster merge without modifying database (default)")
-    pdm.add_argument("--yes", "-y", action="store_true", help="confirm merge operation without interactive prompt")
-    pdm.add_argument("-t", "--theme", default=None, help="target theme ID, sequence number, or label")
-    pdm.set_defaults(func=cmd_dedup_merge)
 
     ppg = sub.add_parser(
         "purge",

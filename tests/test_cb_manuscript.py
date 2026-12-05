@@ -863,8 +863,6 @@ def test_app_help_is_forwarded_to_claire(tmp_path, app_args):
         ("refresh-loop",),
         ("expand-loop",),
         ("reextract",),
-        ("dedup-merge", "--apply"),
-        ("dedup-merge", "--a"),
         ("recanonicalize", "--apply"),
         ("tbox-reconcile", "--apply"),
     ),
@@ -889,7 +887,6 @@ def test_app_rejects_managed_or_unsafe_commands_by_default(
         ("migrate",),
         ("serve-api",),
         ("reextract", "--limit", "2"),
-        ("dedup-merge", "--apply"),
         ("recanonicalize", "--apply"),
         ("tbox-reconcile", "--apply"),
     ),
@@ -980,19 +977,25 @@ def test_app_rejects_lock_contention_before_subprocess(tmp_path):
     run.assert_not_called()
 
 
-def test_app_allows_non_applying_dedup_plan_without_advanced_override(tmp_path):
+def test_app_allows_doc_merge_without_advanced_override(tmp_path):
     _write_layout(tmp_path, dev=False)
 
     with patch.object(cb.subprocess, "run", side_effect=_fake_success) as run:
         assert cb.main(
-            ["app", "dedup-merge", "--threshold", "0.95"],
+            ["app", "doc-merge", "sweep", "--dry-run", "--json"],
             root=tmp_path,
         ) == 0
 
-    assert run.call_args.args[0][-3:] == [
-        "dedup-merge",
-        "--threshold",
-        "0.95",
+    assert run.call_args.args[0][-5:] == [
+        "doc-merge",
+        "sweep",
+        "--dry-run",
+        "--json",
+    ] or run.call_args.args[0][-4:] == [
+        "doc-merge",
+        "sweep",
+        "--dry-run",
+        "--json",
     ]
 
 

@@ -152,18 +152,17 @@ def test_recanonicalize_option_standardization():
     assert args_apply.apply is True
 
 
-def test_dedup_merge_option_standardization():
+def test_doc_merge_option_standardization():
     parser = cli.build_parser()
 
-    # Default is dry-run
-    args_default = parser.parse_args(["dedup-merge"])
-    assert args_default.apply is False
-    assert args_default.yes is False
+    args_sweep = parser.parse_args(["doc-merge", "sweep", "--dry-run", "--json"])
+    assert args_sweep.dm_action == "sweep"
+    assert args_sweep.dry_run is True
+    assert args_sweep.json is True
 
-    # --apply -y
-    args_apply_y = parser.parse_args(["dedup-merge", "--apply", "-y"])
-    assert args_apply_y.apply is True
-    assert args_apply_y.yes is True
+    for retired in (["dedup-scan"], ["dedup-merge"]):
+        with pytest.raises(SystemExit):
+            parser.parse_args(retired)
 
 
 def test_cb_manuscript_backup_restore_flags(tmp_path):

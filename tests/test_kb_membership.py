@@ -150,7 +150,8 @@ def test_archived_knowledge_base_is_read_only(world) -> None:
     assert client.get(f"{world.base}/documents").status_code == 200
     # No join and no maintenance; a member can leave; the moderator can unarchive.
     assert client.post(f"{world.base}/membership", headers=world.bearer["cho"]).json() == {"error": "kb_archived"}
-    assert client.post(f"{world.base}/dedup/merge", json={"keep": "a", "merge": "b"}, headers=world.bearer["ann"]).json() == {"error": "kb_archived"}
+    assert client.post(f"{world.base}/document/hide", json={"id": "a", "hidden": True}, headers=world.bearer["ann"]).json() == {"error": "kb_archived"}
+    assert client.post(f"/api/v1/kbs/{world.kb['number']}/document-merges/sweep", headers=world.bearer["ann"]).json()["error"]["code"] == "kb_archived"
     assert client.delete(f"{world.base}/membership", headers=world.bearer["ben"]).status_code == 200
     _set(world, state="active")
     assert client.post(f"{world.base}/membership", headers=world.bearer["cho"]).status_code == 201

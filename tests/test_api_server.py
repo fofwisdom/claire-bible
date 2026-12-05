@@ -303,30 +303,11 @@ def test_legacy_dedup_route_is_absent(client: TestClient) -> None:
     assert response.status_code == 404
 
 
-def test_owner_dedup_scan_post_reaches_service(
+def test_retired_dedup_routes_return_404(
     client: TestClient,
-    service: StubService,
-    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from claire.store import queries as store_queries
-
-    kb_ids: list[int | None] = []
-
-    def fake_dedup_clusters(_conn: Any, scan: dict[str, Any], kb_id: int | None = None) -> dict[str, Any]:
-        kb_ids.append(kb_id)
-        return {"clusters": [], "scan": scan}
-
-    monkeypatch.setattr(store_queries, "dedup_clusters", fake_dedup_clusters)
-
-    response = client.post("/dedup/scan", headers=OWNER_HEADERS)
-
-    assert response.status_code == 200
-    assert response.json() == {
-        "clusters": [],
-        "scan": {"scan": "stub"},
-    }
-    assert service.dedup_scan_calls == 1
-    assert kb_ids == [REQUEST_THEME_ID]
+    assert client.post("/dedup/scan", headers=OWNER_HEADERS).status_code == 404
+    assert client.post("/dedup/merge", headers=OWNER_HEADERS, json={"keeper": "a", "losers": ["b"]}).status_code == 404
 
 
 @pytest.mark.parametrize(

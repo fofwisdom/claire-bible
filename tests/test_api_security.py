@@ -90,7 +90,7 @@ def _inner_app() -> Starlette:
             Route("/search", _endpoint, methods=["POST"]),
             Route("/ingest", _endpoint, methods=["POST"]),
             Route("/document/seen", _endpoint, methods=["POST"]),
-            Route("/dedup/scan", _endpoint, methods=["POST"]),
+            Route("/document/hide", _endpoint, methods=["POST"]),
             Route("/share", _endpoint, methods=["POST"]),
         ]
     )
@@ -412,8 +412,6 @@ def test_route_policy_is_exact_method_path_matrix_with_explicit_head():
         "/purge",
         "/synthesize",
         "/research",
-        "/dedup/scan",
-        "/dedup/merge",
         "/entity/primary-label",
         "/support/graph-bundle",
         "/kb",
@@ -663,6 +661,9 @@ def test_route_policy_is_exact_method_path_matrix_with_explicit_head():
                 "/api/admin/alias-correction/settings",
                 "/api/admin/alias-correction/report",
                 "/api/admin/alias-correction/cases",
+                "/api/admin/graph/document-merge/settings",
+                "/api/admin/graph/document-merge/report",
+                "/api/admin/graph/document-merge/proposals",
                 "/admin/plugins",
                 "/api/admin/plugins",
             )
@@ -674,6 +675,8 @@ def test_route_policy_is_exact_method_path_matrix_with_explicit_head():
         ("POST", "/api/admin/graph/references/cleanup"),
         ("PUT", "/api/admin/alias-correction/settings"),
         ("POST", "/api/admin/alias-correction/sweep"),
+        ("PUT", "/api/admin/graph/document-merge/settings"),
+        ("POST", "/api/admin/graph/document-merge/sweep"),
         ("PUT", "/api/admin/plugins/{id}"),
         ("DELETE", "/api/admin/plugins/{id}"),
         ("GET", "/openapi/admin.json"),
@@ -792,7 +795,10 @@ async def test_public_read_and_owner_route_policy(tmp_path):
     ).status == 200
     assert (
         await _call(app, "/dedup/scan", method="POST", headers=owner_headers)
-    ).status == 200
+    ).status == 404
+    assert (
+        await _call(app, "/dedup/merge", method="POST", headers=owner_headers)
+    ).status == 404
     assert (
         await _call(app, "/graph", headers=[("X-Token", OWNER_TOKEN)])
     ).status == 404
@@ -1458,14 +1464,14 @@ async def test_chunked_body_limit_and_bodyless_route_policy(tmp_path):
     )
     assert bodyless.status == 400
 
-    dedup_body = await _call(
+    bodyless_get = await _call(
         app,
-        "/dedup/scan",
-        method="POST",
+        "/graph",
+        method="GET",
         headers=[*auth, ("Content-Length", "2")],
         body=b"{}",
     )
-    assert dedup_body.status == 400
+    assert bodyless_get.status == 400
 
     chunked = await _call(
         app,

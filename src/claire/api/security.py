@@ -590,8 +590,6 @@ ROUTE_POLICY: Mapping[RouteKey, RouteRule] = {
     # The two routes read the graph and call the LLM of the requester; they write no document.
     ("POST", "/synthesize"): _namespaced("owner", "read"),
     ("POST", "/research"): _namespaced("owner", "read"),
-    ("POST", "/dedup/scan"): _namespaced("owner", "maintain"),
-    ("POST", "/dedup/merge"): _namespaced("owner", "maintain"),
     ("POST", "/entity/primary-label"): _namespaced("owner", "maintain"),
     ("POST", "/resolution/rollback"): _namespaced("owner", "maintain"),
     ("POST", "/share"): _namespaced("read", "share"),
@@ -933,6 +931,14 @@ ROUTE_POLICY: Mapping[RouteKey, RouteRule] = {
     ("HEAD", "/api/admin/alias-correction/report"): _system("admin", "none"),
     ("GET", "/api/admin/alias-correction/cases"): _system("admin", "none"),
     ("HEAD", "/api/admin/alias-correction/cases"): _system("admin", "none"),
+    ("GET", "/api/admin/graph/document-merge/settings"): _system("admin", "none"),
+    ("HEAD", "/api/admin/graph/document-merge/settings"): _system("admin", "none"),
+    ("PUT", "/api/admin/graph/document-merge/settings"): _system("admin", "none"),
+    ("POST", "/api/admin/graph/document-merge/sweep"): _system("admin", "none"),
+    ("GET", "/api/admin/graph/document-merge/report"): _system("admin", "none"),
+    ("HEAD", "/api/admin/graph/document-merge/report"): _system("admin", "none"),
+    ("GET", "/api/admin/graph/document-merge/proposals"): _system("admin", "none"),
+    ("HEAD", "/api/admin/graph/document-merge/proposals"): _system("admin", "none"),
     ("GET", "/admin/storage"): _system("admin", "none"),
     ("HEAD", "/admin/storage"): _system("admin", "none"),
     ("GET", "/api/admin/storage"): _system("admin", "none"),
@@ -1124,6 +1130,13 @@ ROUTE_POLICY: Mapping[RouteKey, RouteRule] = {
     ("POST", "/api/v1/kbs/{kb}/alias-correction/cases/{case_id}/verdict"): _system("owner", "maintain"),
     ("POST", "/api/v1/kbs/{kb}/alias-correction/actions/{action_id}/rollback"): _system("owner", "maintain"),
     ("POST", "/api/v1/kbs/{kb}/alias-correction/actions/{action_id}/confirm"): _system("owner", "maintain"),
+    ("GET", "/api/v1/kbs/{kb}/document-merges/proposals"): _system("owner", "document_merge"),
+    ("HEAD", "/api/v1/kbs/{kb}/document-merges/proposals"): _system("owner", "document_merge"),
+    ("POST", "/api/v1/kbs/{kb}/document-merges/proposals/{id}/verdict"): _system("owner", "document_merge"),
+    ("GET", "/api/v1/kbs/{kb}/document-merges"): _system("owner", "document_merge"),
+    ("HEAD", "/api/v1/kbs/{kb}/document-merges"): _system("owner", "document_merge"),
+    ("POST", "/api/v1/kbs/{kb}/document-merges/{id}/split"): _system("owner", "document_merge"),
+    ("POST", "/api/v1/kbs/{kb}/document-merges/sweep"): _system("owner", "document_merge"),
 }
 
 
@@ -1980,9 +1993,7 @@ class BodyLimitMiddleware:
                 )
                 return
 
-        bodyless = scope["method"] in {"GET", "HEAD", "OPTIONS"} or (
-            scope["method"] == "POST" and scope.get("path") == "/dedup/scan"
-        )
+        bodyless = scope["method"] in {"GET", "HEAD", "OPTIONS"}
         if bodyless and (transfer_encodings or length > 0):
             await _send_response(
                 PlainTextResponse("Bad Request", status_code=400), scope, receive, send

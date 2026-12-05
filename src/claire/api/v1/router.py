@@ -12,6 +12,17 @@ from ..security import AccessLevel, RouteKey, RouteRule, _system
 from ._context import V1Context
 from .alias_correction import build_alias_correction_handlers
 from .collaboration import build_collaboration_handlers
+from .document_merge import (
+    DocumentMergeListResponse,
+    DocumentMergeProposalListResponse,
+    DocumentMergeSplitRequest,
+    DocumentMergeSplitResponse,
+    DocumentMergeSweepRequest,
+    DocumentMergeSweepResponse,
+    DocumentMergeVerdictRequest,
+    DocumentMergeVerdictResponse,
+    build_document_merge_handlers,
+)
 from .documents import build_document_handlers
 from .extraction import build_extraction_handlers
 from .federation import build_federation_handlers
@@ -1087,6 +1098,87 @@ V1_ROUTE_SPECS: tuple[V1RouteSpec, ...] = (
         params=(_KB_PARAM, V1ParamSpec("action_id", "path", True, "Action number.", "integer")),
         extra_statuses=(403, 404, 409),
     ),
+    V1RouteSpec(
+        method="GET",
+        path="/api/v1/kbs/{kb}/document-merges/proposals",
+        handler_key="list_document_merge_proposals",
+        operation_id="v1ListDocumentMergeProposals",
+        tag="Graph Maintenance",
+        summary="List document merge proposals of a KB",
+        description="List document merge and split proposals for one knowledge base, filtered optionally by status.",
+        access="owner",
+        capability="document_merge",
+        response_model=DocumentMergeProposalListResponse,
+        params=(
+            _KB_PARAM,
+            V1ParamSpec("status", "query", False, "Filter proposals by status.", "string", ("open", "applied", "rejected", "invalid", "expired")),
+            V1ParamSpec("limit", "query", False, "Maximum proposals to return (1-200).", "integer", default=50),
+        ),
+        extra_statuses=(400, 403, 404),
+    ),
+    V1RouteSpec(
+        method="POST",
+        path="/api/v1/kbs/{kb}/document-merges/proposals/{id}/verdict",
+        handler_key="document_merge_proposal_verdict",
+        operation_id="v1DocumentMergeProposalVerdict",
+        tag="Graph Maintenance",
+        summary="Submit a human verdict on a document merge proposal",
+        description="Apply, reject, or defer (unsure) an open document merge or split proposal. Requires a browser cookie session; bearer credentials receive 403 person_verdict_required.",
+        access="owner",
+        capability="document_merge",
+        request_model=DocumentMergeVerdictRequest,
+        response_model=DocumentMergeVerdictResponse,
+        params=(_KB_PARAM, V1ParamSpec("id", "path", True, "Proposal ID.", "integer")),
+        extra_statuses=(400, 403, 404, 409, 422),
+    ),
+    V1RouteSpec(
+        method="GET",
+        path="/api/v1/kbs/{kb}/document-merges",
+        handler_key="list_document_merges",
+        operation_id="v1ListDocumentMerges",
+        tag="Graph Maintenance",
+        summary="List document merges of a KB",
+        description="List open or split document merges for one knowledge base.",
+        access="owner",
+        capability="document_merge",
+        response_model=DocumentMergeListResponse,
+        params=(
+            _KB_PARAM,
+            V1ParamSpec("state", "query", False, "Filter merges by state.", "string", ("open", "split")),
+            V1ParamSpec("limit", "query", False, "Maximum merges to return (1-200).", "integer", default=50),
+        ),
+        extra_statuses=(400, 403, 404),
+    ),
+    V1RouteSpec(
+        method="POST",
+        path="/api/v1/kbs/{kb}/document-merges/{id}/split",
+        handler_key="document_merge_split",
+        operation_id="v1DocumentMergeSplit",
+        tag="Graph Maintenance",
+        summary="Split an open document merge",
+        description="Close an open document merge, restore member visibility, retire any compiled document, and record a merge exclusion. Requires a browser cookie session; bearer credentials receive 403 person_verdict_required.",
+        access="owner",
+        capability="document_merge",
+        request_model=DocumentMergeSplitRequest,
+        response_model=DocumentMergeSplitResponse,
+        params=(_KB_PARAM, V1ParamSpec("id", "path", True, "Merge ID.", "integer")),
+        extra_statuses=(400, 403, 404, 409, 422),
+    ),
+    V1RouteSpec(
+        method="POST",
+        path="/api/v1/kbs/{kb}/document-merges/sweep",
+        handler_key="document_merge_sweep",
+        operation_id="v1DocumentMergeSweep",
+        tag="Graph Maintenance",
+        summary="Trigger a document merge sweep for a KB",
+        description="Evaluate open document merge candidates for one knowledge base.",
+        access="owner",
+        capability="document_merge",
+        request_model=DocumentMergeSweepRequest,
+        response_model=DocumentMergeSweepResponse,
+        params=(_KB_PARAM,),
+        extra_statuses=(400, 403, 404, 409, 422, 503),
+    ),
 )
 
 
@@ -1129,6 +1221,7 @@ def build_v1_routes(
     handlers.update(build_federation_handlers(ctx))
     handlers.update(build_support_handlers(ctx))
     handlers.update(build_alias_correction_handlers(ctx))
+    handlers.update(build_document_merge_handlers(ctx))
 
     routes: list[Route] = []
     for spec in V1_ROUTE_SPECS:
