@@ -207,8 +207,24 @@ def usage_hooks_for(ctx: ProviderContext, *, auth_db_path: Path | str) -> "Usage
 
 
 def account_document_count(conn: sqlite3.Connection, account_id: int) -> int:
+    """Count logical document units owned by ``account_id``, excluding merged copies, parts, and retired compiled rows."""
+    has_merge_state = conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='document_merge_state'"
+    ).fetchone() is not None
+    if not has_merge_state:
+        row = conn.execute(
+            "SELECT COUNT(*) FROM documents WHERE kb_id IN (SELECT id FROM knowledge_bases WHERE account_id=?)",
+            (account_id,),
+        ).fetchone()
+        return int(row[0])
     row = conn.execute(
-        "SELECT COUNT(*) FROM documents WHERE kb_id IN (SELECT id FROM knowledge_bases WHERE account_id=?)",
+        """
+        SELECT COUNT(*)
+        FROM documents d
+        LEFT JOIN document_merge_state s ON s.document_id = d.id
+        WHERE d.kb_id IN (SELECT id FROM knowledge_bases WHERE account_id=?)
+          AND COALESCE(s.role, '') NOT IN ('copy', 'part', 'retired')
+        """,
         (account_id,),
     ).fetchone()
     return int(row[0])

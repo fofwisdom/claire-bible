@@ -29,7 +29,7 @@ T = TypeVar("T")
 DB_BUSY_TIMEOUT_MS = 30000
 DB_BUSY_TIMEOUT_SEC = 30.0
 
-SCHEMA_VERSION = 69
+SCHEMA_VERSION = 70
 SCHEMA_LINEAGE = "claire-bible/common"
 PAIR_REVIEW_BACKFILL_KEY = "pair_review_backfill_v38"
 RETIRED_SCHEMA_VERSIONS = frozenset({12})
@@ -1268,6 +1268,7 @@ def _migrate(conn: sqlite3.Connection) -> None:
     _migrate_v67_object_withdrawn_at(conn)
     _migrate_v68_relations_unique_index(conn)
     _migrate_v69_personal_kb_label(conn)
+    _migrate_v70_document_merge(conn)
     _migrate_v33_knowledge_federation_limits(conn)
     _migrate_judged_counts(conn)
     _purge_markdown_bodies(conn)
@@ -2695,6 +2696,13 @@ def _migrate_v69_personal_kb_label(conn: sqlite3.Connection) -> None:
     if "description" in _column_names(conn, "knowledge_bases"):
         conn.execute("UPDATE knowledge_bases SET description='' WHERE is_personal=1 AND description<>''")
     conn.execute("UPDATE knowledge_bases SET label='' WHERE is_personal=1 AND label<>''")
+
+
+def _migrate_v70_document_merge(conn: sqlite3.Connection) -> None:
+    """v70 (DOCUMENT_MERGE_AND_SPLIT_DESIGN.md Section 18): create the document merge tables and indexes idempotently."""
+    from . import document_merge
+
+    document_merge.ensure_schema(conn)
 
 
 def _migrate_v61_account_time_zone(conn: sqlite3.Connection) -> None:
@@ -4321,6 +4329,10 @@ def set_document_hidden(conn: sqlite3.Connection, document_id: str, hidden: bool
     else:
         cur = conn.execute(
             "UPDATE documents SET hidden=? WHERE id=?", (1 if hidden else 0, document_id))
+    if cur.rowcount > 0 and _table_exists(conn, "document_merges"):
+        from . import document_merge
+
+        document_merge.handle_member_hidden_change(conn, document_id, hidden, kb_id=kb_id)
     conn.commit()
     return cur.rowcount > 0
 
@@ -8094,142 +8106,6 @@ def set_document_minhash(conn: sqlite3.Connection, doc_id: str, sig_json: str | 
     conn.commit()
 
 
-def _repoint_sources_json(conn: sqlite3.Connection, table: str,
-                          keeper_id: str, losers: set[str],
-                          kb_id: int | None = None) -> int:
-    """entities/relations 의 sources(JSON 배열)에서 loser id 를 keeper 로 치환·dedupe.
-
-    근사중복 문서 병합 시 호출. 순서 보존하며 중복 제거. 변경된 행 수 반환.
-    """
-    changed = 0
-    q = f"SELECT id, sources FROM {table}"
-    params: list[Any] = []
-    if kb_id is not None:
-        q += " WHERE kb_id=?"
-        params.append(kb_id)
-    for r in conn.execute(q, tuple(params)).fetchall():
-        try:
-            srcs = json.loads(r["sources"] or "[]")
-        except (TypeError, ValueError):
-            continue
-        if not any(s in losers for s in srcs):
-            continue
-        new: list[str] = []
-        for s in srcs:
-            s2 = keeper_id if s in losers else s
-            if s2 not in new:
-                new.append(s2)
-        upd = f"UPDATE {table} SET sources=? WHERE id=?"
-        upd_params: list[Any] = [json.dumps(new), r["id"]]
-        if kb_id is not None:
-            upd += " AND kb_id=?"
-            upd_params.append(kb_id)
-        conn.execute(upd, tuple(upd_params))
-        changed += 1
-    return changed
-
-
-def merge_documents(conn: sqlite3.Connection, keeper_id: str,
-                    loser_ids: list[str], kb_id: int | None = None) -> dict:
-    """[파괴적] 근사중복 문서를 keeper 로 합치고 loser 문서 행을 삭제한다.
-
-    데이터 보존: 삭제 전에 loser 를 가리키는 **모든 참조**(엔티티/관계 sources, proposals·extractions·raw_inbox 의 document_id)를 keeper 로 재배치한다. 큐 (refresh/expand)는 document_id UNIQUE 제약이 있어 loser 행은 삭제(전이적 작업이라 재생성 가능). 단일 트랜잭션으로 원자 처리. 반환: 재배치/삭제 카운트.
-    """
-    losers = {x for x in loser_ids if x and x != keeper_id}
-    if not losers:
-        return {"keeper": keeper_id, "losers": [], "deleted": 0, "renditions_migrated": 0}
-    ph = ",".join("?" * len(losers))
-    lo = list(losers)
-    out = {"keeper": keeper_id, "losers": lo}
-    try:
-        from ..extract.rendition_templates import PRIMARY_RENDITION_TEMPLATE
-        from . import federation as federation_store
-        from . import permalinks
-
-        now = time.time()
-        out["entities_repointed"] = _repoint_sources_json(conn, "entities", keeper_id, losers, kb_id=kb_id)
-        out["relations_repointed"] = _repoint_sources_json(conn, "relations", keeper_id, losers, kb_id=kb_id)
-        where_theme = f" AND kb_id={kb_id}" if kb_id is not None else ""
-        out["proposals"] = conn.execute(
-            f"UPDATE proposals SET document_id=? WHERE document_id IN ({ph}){where_theme}",
-            (keeper_id, *lo)).rowcount
-        out["extractions"] = conn.execute(
-            f"UPDATE extractions SET document_id=? WHERE document_id IN ({ph}){where_theme}",
-            (keeper_id, *lo)).rowcount
-        out["inbox"] = conn.execute(
-            f"UPDATE raw_inbox SET document_id=? WHERE document_id IN ({ph}){where_theme}",
-            (keeper_id, *lo)).rowcount
-        conn.execute(f"DELETE FROM refresh_queue WHERE document_id IN ({ph}){where_theme}", lo)
-        conn.execute(f"DELETE FROM expand_queue WHERE document_id IN ({ph}){where_theme}", lo)
-        for col in ("parent_document_id", "child_document_id"):
-            conn.execute(
-                f"UPDATE same_subject_shadow SET {col}=? WHERE {col} IN ({ph}){where_theme}",
-                (keeper_id, *lo))
-
-        # Retract published losers and move missing additional renditions before deleting loser document rows (cascade deletes remaining loser renditions).
-        keeper_row = conn.execute("SELECT kb_id FROM documents WHERE id=?", (keeper_id,)).fetchone()
-        loser_rows = conn.execute(f"SELECT id, kb_id FROM documents WHERE id IN ({ph}){where_theme}", lo).fetchall()
-        losers_by_kb: dict[int, list[str]] = {}
-        for lr in loser_rows:
-            losers_by_kb.setdefault(int(lr[1]), []).append(str(lr[0]))
-        for l_kb, l_ids in losers_by_kb.items():
-            federation_store.retract_objects(conn, kb_id=l_kb, document_ids=l_ids, now=now)
-
-        migrated = 0
-        if keeper_row is not None:
-            keeper_kb_id = int(keeper_row[0])
-            same_kb_losers = losers_by_kb.get(keeper_kb_id, [])
-            if same_kb_losers:
-                l_ph = ",".join("?" * len(same_kb_losers))
-                existing_templates = {str(r[0]) for r in conn.execute("SELECT template FROM document_renditions WHERE document_id=? AND kb_id=?", (keeper_id, keeper_kb_id)).fetchall()}
-                cand_rows = conn.execute(f"SELECT template, template_version, detail, detail_html, model_lineage, created_at, updated_at FROM document_renditions WHERE document_id IN ({l_ph}) AND kb_id=? AND template != ? ORDER BY updated_at DESC", (*same_kb_losers, keeper_kb_id, PRIMARY_RENDITION_TEMPLATE)).fetchall()
-                for cr in cand_rows:
-                    tpl = str(cr[0])
-                    if tpl in existing_templates:
-                        continue
-                    conn.execute("INSERT INTO document_renditions (document_id, kb_id, template, template_version, detail, detail_html, model_lineage, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)", (keeper_id, keeper_kb_id, tpl, str(cr[1]), cr[2], cr[3], str(cr[4] or "{}"), float(cr[5]), float(cr[6])))
-                    existing_templates.add(tpl)
-                    migrated += 1
-                if migrated > 0:
-                    federation_store.sync_rendition_objects(conn, kb_id=keeper_kb_id, document_id=keeper_id, now=now)
-        out["renditions_migrated"] = migrated
-
-        if _table_exists(conn, "proposition_evidence"):
-            ev_rows = conn.execute(f"SELECT id, proposition_id, extraction_id, quote, span_start, span_end FROM proposition_evidence WHERE document_id IN ({ph}){where_theme}", lo).fetchall()
-            repointed_ev = 0
-            for ev_r in ev_rows:
-                dup = conn.execute(
-                    """
-                    SELECT 1 FROM proposition_evidence
-                    WHERE proposition_id = ?
-                      AND COALESCE(document_id, '') = ?
-                      AND COALESCE(extraction_id, -1) = COALESCE(?, -1)
-                      AND COALESCE(span_start, -1) = COALESCE(?, -1)
-                      AND COALESCE(span_end, -1) = COALESCE(?, -1)
-                      AND COALESCE(quote, '') = COALESCE(?, '')
-                    LIMIT 1
-                    """,
-                    (ev_r["proposition_id"], keeper_id, ev_r["extraction_id"], ev_r["span_start"], ev_r["span_end"], ev_r["quote"]),
-                ).fetchone()
-                if dup is not None:
-                    conn.execute("DELETE FROM proposition_evidence WHERE id = ?", (ev_r["id"],))
-                else:
-                    conn.execute("UPDATE proposition_evidence SET document_id = ? WHERE id = ?", (keeper_id, ev_r["id"]))
-                    repointed_ev += 1
-            out["proposition_evidence_repointed"] = repointed_ev
-
-        out["deleted"] = conn.execute(
-            f"DELETE FROM documents WHERE id IN ({ph}){where_theme}", lo).rowcount
-        # The permalinks of the losers become aliases of the permalink of the keeper (PERMALINK_UNIFICATION_DESIGN.md Section 7).
-        if keeper_row is not None:
-            permalinks.merge_documents(conn, keeper_id, list(lo), kb_id=int(keeper_row[0]))
-        conn.commit()
-    except Exception:
-        conn.rollback()
-        raise
-    return out
-
-
 # --- search ---
 
 def _fts_query(query: str) -> str:
@@ -9834,6 +9710,12 @@ def purge_document_cascade(
         stats["deleted_raw_inbox"] = conn.execute(
             f"DELETE FROM raw_inbox WHERE document_id IN ({ph_matched}){where_th}", matched_ids
         ).rowcount
+        if _table_exists(conn, "document_merges"):
+            from . import document_merge
+
+            stats["document_merge_transitions"] = document_merge.handle_member_purge(conn, matched_ids, reason=reason, kb_id=kb_id, now=now)
+        if _table_exists(conn, "document_minhash_bands"):
+            conn.execute(f"DELETE FROM document_minhash_bands WHERE document_id IN ({ph_matched}){where_th}", matched_ids)
         stats["deleted_documents"] = conn.execute(
             f"DELETE FROM documents WHERE id IN ({ph_matched}){where_th}", matched_ids
         ).rowcount
@@ -10100,9 +9982,13 @@ def scan_truncation_status(
         raw_len = len(raw_text)
         src_type = r["source_type"] or "web"
 
-        # 1. content_hash 재계산
-        from ..ingest.source_types import BODY_ONLY_HASH_SOURCE_TYPES
+        from ..ingest.source_types import BODY_ONLY_HASH_SOURCE_TYPES, is_synthetic_source_type
 
+        if is_synthetic_source_type(src_type):
+            intact_count += 1
+            continue
+
+        # 1. content_hash 재계산
         if src_type in BODY_ONLY_HASH_SOURCE_TYPES:
             calc_hash = content_hash(raw_text)
         else:
@@ -10199,7 +10085,10 @@ def backfill_truncation_metadata(
             raw_text = r["raw_text"] or ""
             src_type = r["source_type"] or "web"
 
-            from ..ingest.source_types import BODY_ONLY_HASH_SOURCE_TYPES
+            from ..ingest.source_types import BODY_ONLY_HASH_SOURCE_TYPES, is_synthetic_source_type
+
+            if is_synthetic_source_type(src_type):
+                continue
 
             if src_type in BODY_ONLY_HASH_SOURCE_TYPES:
                 calc_hash = content_hash(raw_text)

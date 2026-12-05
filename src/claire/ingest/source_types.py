@@ -7,7 +7,9 @@ Core code branches only on these values. A plugin that gives audio or video uses
 
 from __future__ import annotations
 
-CORE_SOURCE_TYPES: tuple[str, ...] = ("web", "video", "pdf", "odt", "docx", "text", "file", "custom")
+SYNTHETIC_SOURCE_TYPES: tuple[str, ...] = ("compilation",)
+
+CORE_SOURCE_TYPES: tuple[str, ...] = ("web", "video", "pdf", "odt", "docx", "text", "file", "custom", *SYNTHETIC_SOURCE_TYPES)
 
 # Stored documents of the YouTube plugin (claire.youtube). Frozen: no new value joins this list.
 LEGACY_MEDIA_SOURCE_TYPES: tuple[str, ...] = ("youtube",)
@@ -20,3 +22,8 @@ BODY_ONLY_HASH_SOURCE_TYPES: tuple[str, ...] = (*LEGACY_MEDIA_SOURCE_TYPES, "tex
 
 def is_media_source_type(source_type: str | None) -> bool:
     return (source_type or "") in MEDIA_SOURCE_TYPES
+
+
+def is_synthetic_source_type(source_type: str | None) -> bool:
+    """Return True when ``source_type`` is a synthetic core type such as ``compilation``."""
+    return (source_type or "") in SYNTHETIC_SOURCE_TYPES

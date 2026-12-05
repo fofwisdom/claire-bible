@@ -33,6 +33,7 @@ from ..ontology.base import Entity, Relation, new_id
 from ..ontology.registry import classify_entity_type, classify_relation_type
 from ..ontology.tbox import get_tbox
 from ..store import db as dbm
+from ..store import document_merge
 from ..store import inference as tbox_inference
 from ..store import kb_collab
 from ..store.temporal import TemporalValidationError, try_normalize_utc_instant, validate_temporal_interval
@@ -869,6 +870,8 @@ def set_hidden(conn: sqlite3.Connection, *, kb_id: int, contribution: int, accou
     if row["state"] != expected:
         raise ContributionError(409, "contribution_not_visible" if hidden else "contribution_not_hidden")
     conn.execute("UPDATE documents SET hidden=? WHERE id=? AND kb_id=?", (1 if hidden else 0, row["document_id"], int(kb_id)))
+    if row["document_id"]:
+        document_merge.handle_member_hidden_change(conn, str(row["document_id"]), hidden, kb_id=int(kb_id))
     changes: dict[str, Any] = {"state": "hidden" if hidden else "visible"}
     if not hidden and row["origin_removed_at"] is not None and row["origin_decided_at"] is None:
         # The decision "show again" for a copy whose origin removed the document (federation design Section 10.3): the copy leaves the review queue.
@@ -1038,6 +1041,8 @@ def _run_revision(conn: sqlite3.Connection, provider: Any, settings: Any, *, row
         return MergeResult(str(current["state"]) if current is not None else "removed", "revision_superseded")
     state = str((kb_collab.get_contribution(conn, public_id) or row)["state"])
     conn.execute("UPDATE documents SET hidden=? WHERE id=? AND kb_id=?", (1 if state == "hidden" else 0, new_copy, kb_id))
+    if old_copy:
+        document_merge.handle_contribution_revision(conn, str(old_copy), new_copy, kb_id=kb_id, now=ts)
     _finish_job(conn, job_id)
     conn.commit()
     if old_copy:

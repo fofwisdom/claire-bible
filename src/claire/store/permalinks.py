@@ -258,22 +258,6 @@ def mark_gone(conn: sqlite3.Connection, kind: Kind, target: str | int, *, now: f
     conn.execute("UPDATE permalinks SET gone_at=COALESCE(gone_at, ?) WHERE kind=? AND target=? AND alias_of IS NULL", (time.time() if now is None else now, kind, str(target)))
 
 
-def merge_documents(conn: sqlite3.Connection, keeper_id: str, loser_ids: list[str], *, kb_id: int) -> None:
-    """After a near-duplicate merge: the tokens of the losers become aliases of the token of the keeper, and the keeper gets the highest link access of the group (design Section 7). The caller commits."""
-    keeper_token = ensure_document(conn, keeper_id, kb_id)
-    shared = link_access(conn, "document", keeper_id)
-    for loser in loser_ids:
-        loser_token = token_of(conn, "document", loser)
-        if loser_token is None or loser_token == keeper_token:
-            continue
-        shared = shared or link_access(conn, "document", loser)
-        # Aliases of the loser now point to the keeper, and then the loser.
-        conn.execute("UPDATE permalinks SET alias_of=? WHERE alias_of=?", (keeper_token, loser_token))
-        conn.execute("UPDATE permalinks SET alias_of=?, link_access=0 WHERE token=?", (keeper_token, loser_token))
-    if shared:
-        set_link_access(conn, "document", keeper_id, True)
-
-
 def adopt_share_tokens(conn: sqlite3.Connection, rows: list, *, now: float | None = None) -> None:
     """Take the rows of an old ``doc_shares`` table into the registry. A row is ``(token, document_id, created_at, expires_at)``.
 
