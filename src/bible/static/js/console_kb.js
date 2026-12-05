@@ -41,9 +41,11 @@
   // The contributor withdraws a contribution while it is not approved and not closed (design Section 9.4; DELETE /kb/{number}/contributions/{contribution}).
   function canWithdraw(c) { return !!c && !c.approved && c.state !== "rejected" && c.state !== "removed"; }
 
-  // The alias correction panel (console_alias_correction.js, ALIAS_CORRECTION_DESIGN.md Sections 11.1 and 11.4) shows in one tab only. The server renders its host in a hidden park ([data-ac-park]). Each draw of the tabs moves that node, with its state, into the slot of its tab; before a new draw the node goes back to the park.
+  // The alias correction panel (console_alias_correction.js, ALIAS_CORRECTION_DESIGN.md Sections 11.1 and 11.4) and the document merge panel (console_document_merge.js, DOCUMENT_MERGE_AND_SPLIT_DESIGN.md Section 11) each show in one tab only. The server renders their hosts in hidden parks ([data-ac-park], [data-dm-park]). Each draw of the tabs moves those nodes into their tab slots; before a new draw they go back to the park.
   var ALIAS_PERSONAL = "settings-kb-alias-host";
   var ALIAS_SHARED = "settings-kb-manage-alias-host";
+  var DM_PERSONAL = "settings-kb-doc-merge-host";
+  var DM_SHARED = "settings-kb-manage-doc-merge-host";
   function aliasSlot(hostId) { return '<div data-ac-slot="' + esc(hostId) + '"></div>'; }
   function parkAliasPanel(hostId) {
     var panel = document.getElementById(hostId);
@@ -53,6 +55,17 @@
   function placeAliasPanel(scope, hostId) {
     var panel = document.getElementById(hostId);
     var slot = scope.querySelector('[data-ac-slot="' + hostId + '"]');
+    if (panel && slot) slot.appendChild(panel);
+  }
+  function dmSlot(hostId) { return '<div data-dm-slot="' + esc(hostId) + '"></div>'; }
+  function parkDmPanel(hostId) {
+    var panel = document.getElementById(hostId);
+    var park = document.querySelector('[data-dm-park="' + hostId + '"]');
+    if (panel && park && panel.parentNode !== park) park.appendChild(panel);
+  }
+  function placeDmPanel(scope, hostId) {
+    var panel = document.getElementById(hostId);
+    var slot = scope.querySelector('[data-dm-slot="' + hostId + '"]');
     if (panel && slot) slot.appendChild(panel);
   }
 
@@ -145,7 +158,7 @@
       return h;
     }
 
-    function buildPersonalTabWithAlias(loadError) { return buildPersonalTab(loadError) + aliasSlot(ALIAS_PERSONAL); }
+    function buildPersonalTabWithAlias(loadError) { return buildPersonalTab(loadError) + aliasSlot(ALIAS_PERSONAL) + dmSlot(DM_PERSONAL); }
 
     function buildSubsTab() {
       var rows = [];
@@ -373,6 +386,7 @@
 
     function draw(loadError) {
       parkAliasPanel(ALIAS_PERSONAL);
+      parkDmPanel(DM_PERSONAL);
       host.innerHTML = ui().renderTabs({
         id: "settings-kb-tabs",
         ariaLabel: t("console.js.kb.title"),
@@ -387,6 +401,7 @@
       });
       ui().enhance(host);
       placeAliasPanel(host, ALIAS_PERSONAL);
+      placeDmPanel(host, DM_PERSONAL);
       on("#settings-kb-tabs", "claire:tabchange", function (_el, ev) { activeTab = ev.detail.tab; });
 
       on("#kb-create-btn", "click", function () { dlgs().openCreateKbDialog({ onCreated: function () { loadAll(); } }); });
@@ -484,10 +499,20 @@
     loadAll();
   }
 
+  function defaultManageTab() {
+    try {
+      var q = new URLSearchParams(root.location.search);
+      if (q.has("proposal") || q.has("merge")) return "merge";
+    } catch (_) {
+      return "queue";
+    }
+    return "queue";
+  }
+
   function renderSettingsKbManage(host, bs) {
     var currentNum = String((bs && bs.kb_number) || "");
     var isAdmin = !!(bs && bs.is_admin);
-    var activeTab = tabFromQuery(["queue", "content", "curate", "people", "settings", "log"], "queue");
+    var activeTab = tabFromQuery(["queue", "content", "curate", "merge", "people", "settings", "log"], defaultManageTab());
     var selectedPending = null;
     var selectedSource = "";
     var bound = false;
@@ -498,6 +523,7 @@
 
     function showNone(res) {
       parkAliasPanel(ALIAS_SHARED);
+      parkDmPanel(DM_SHARED);
       host.innerHTML = '<section class="console-subcard claire-card"><p class="hint claire-hint">' + esc(!res || res.ok ? t("console.js.kb.no_managed_kbs") : ui().errorText(res)) + "</p>" +
         '<div class="console-actions claire-actions"><a class="pref-btn claire-btn" href="/themes">' + esc(t("kb.pub.nav_themes")) + '</a><a class="pref-btn claire-btn sec" href="/settings/kb">' + esc(t("kb.pub.nav_settings")) + "</a></div></section>";
     }
@@ -843,17 +869,22 @@
             '<label class="console-field claire-field" for="kb-remote-collab-actor" style="flex:1;min-width:260px">' + esc(t("console.js.kb.remote_collab_actor")) + '<input id="kb-remote-collab-actor" class="pref-input claire-input" type="url" maxlength="2048" placeholder="https://example.org/ap/actors/…" required/></label>' +
             '<button type="submit" class="pref-btn pref-btn-accent claire-btn pri">' + esc(t("console.js.kb.remote_collab_give")) + "</button></form>" +
           '<div id="kb-remote-collab-list"><p class="hint claire-hint">' + esc(t("kb.ui.loading")) + "</p></div></section>";
+        if (!archived) tabs.push({ id: "merge", label: t("console.js.kb.tab_merge"), icon: "merge", html: dmSlot(DM_SHARED) });
         tabs.push({ id: "people", label: t("console.js.kb.tab_people"), icon: "users", html: people });
         tabs.push({ id: "settings", label: t("console.js.kb.tab_settings"), icon: "settings", html: settings });
         tabs.push({ id: "log", label: t("console.js.kb.tab_log"), icon: "doc", html: '<section class="console-subcard claire-card no-split" id="kb-log-host"><p class="hint claire-hint">' + esc(t("kb.ui.loading")) + "</p></section>" });
       }
 
       parkAliasPanel(ALIAS_SHARED);
-      host.innerHTML = head + ui().renderTabs({ id: "kb-manage-tabs", ariaLabel: kb.label || currentNum, active: activeTab, tabs: tabs });
+      parkDmPanel(DM_SHARED);
+      var shownTab = tabs.some(function (tb) { return tb.id === activeTab; }) ? activeTab : tabs[0].id;
+      host.innerHTML = head + ui().renderTabs({ id: "kb-manage-tabs", ariaLabel: kb.label || currentNum, active: shownTab, tabs: tabs });
       ui().enhance(host);
       placeAliasPanel(host, ALIAS_SHARED);
-      // The selector can change the knowledge base of the page: the panel follows it.
+      placeDmPanel(host, DM_SHARED);
+      // The selector can change the knowledge base of the page: the panels follow it.
       document.dispatchEvent(new CustomEvent("claire:alias-correction-kb", { detail: { kb: String(currentNum) } }));
+      if (isMod && !archived) document.dispatchEvent(new CustomEvent("claire:document-merge-kb", { detail: { kb: String(currentNum) } }));
       if (view.sources) drawCuration();
       drawLog();
       drawRemoteGrants();

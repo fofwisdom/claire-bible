@@ -1,5 +1,5 @@
-/* The console section /admin/graph (그래프 정비, ALIAS_CORRECTION_DESIGN.md Section 11.2): the cards 개요, 끊긴 참조 정리, 별칭 교정 (settings, state and "지금 점검", report), 엔티티 쌍 검토 현황, and 근사 중복 병합.
- * The case list and the case view are in console_alias_correction.js. Each text is a catalog key.
+/* The console section /admin/graph (그래프 정비, ALIAS_CORRECTION_DESIGN.md Section 11.2, DOCUMENT_MERGE_AND_SPLIT_DESIGN.md Section 11.1): the cards 개요, 끊긴 참조 정리, 별칭 교정 (settings, state and "지금 점검", report), 엔티티 쌍 검토 현황, and 문서 병합.
+ * The alias correction case list and view are in console_alias_correction.js. Each text is a catalog key.
  */
 (function (root) {
   "use strict";
@@ -11,6 +11,16 @@
   var CLASSES = ["name_collision", "shared_alias", "version_alias"];
   var ACTION_CLASSES = ["remove", "move"];
   var THRESHOLDS = ["t_same", "t_keep", "t_drop", "t_c"];
+  var DM_INT_SETTINGS = ["sweep_interval_hours", "max_calls_per_run", "minhash_min_len", "entity_min_shared", "embed_top_k", "max_duplicate_cluster", "max_compilation_cluster"];
+  var DM_FLOAT_SETTINGS = [
+    ["confidence_threshold", 0.01],
+    ["minhash_threshold", 0.01],
+    ["entity_jaccard_threshold", 0.01],
+    ["embed_cosine_threshold", 0.01],
+    ["date_window_days", 0.5],
+    ["consecutive_window_seconds", 1]
+  ];
+  var DM_KINDS = ["duplicate", "compilation", "split"];
   var REF_KEYS = ["dangling_relations_removed", "stale_entity_sources_cleaned", "stale_relation_sources_cleaned", "ghost_entities_pruned", "orphan_embeddings_removed", "fts_reindexed"];
 
   function tr(key, params) { return root.ClaireI18n.t(key, params); }
@@ -54,7 +64,7 @@
     return root.ClaireUi.openDialog({ title: title, icon: "warning", bodyHtml: '<p>' + esc(text) + "</p>", submitLabel: submitLabel, danger: true });
   }
 
-  var state = { overview: null, settings: null, report: null, pair: null, polling: false };
+  var state = { overview: null, settings: null, report: null, pair: null, dmSettings: null, dmReport: null, polling: false, dmPolling: false };
 
   // --- 개요 -------------------------------------------------------------------
 
@@ -341,75 +351,205 @@
     return CUI.card({ title: tr("console.js.admin.graph.pair.title"), icon: "users", hint: tr("console.js.admin.graph.pair.hint"), bodyHtml: body, split: false, id: "admin-graph-pair" });
   }
 
-  // --- 근사 중복 병합 ------------------------------------------------------------
+  // --- 문서 병합 ----------------------------------------------------------------
 
-  function dedupCard() {
-    var kbs = state.overview ? state.overview.knowledge_bases : [];
-    var body = CUI.field({ label: tr("console.js.admin.graph.kb"), controlHtml: '<select class="pref-input" id="admin-graph-dedup-kb">' + kbOptions(kbs, false, kbs.length ? kbs[0].kb : "") + "</select>" }) +
-      CUI.actions(CUI.btn(tr("console.js.admin.graph.dedup.scan"), { id: "admin-graph-dedup-scan", disabled: !kbs.length }) + CUI.result("admin-graph-dedup-result")) +
-      '<div id="admin-graph-dedup-clusters"></div>';
-    return CUI.card({ title: tr("console.js.admin.graph.dedup.title"), icon: "merge", hint: tr("console.js.admin.graph.dedup.hint"), bodyHtml: body, split: false, id: "admin-graph-dedup" });
+  function dmNumberInput(name, value, attrs) {
+    var a = Object.assign({ "class": "pref-input", type: "number", name: name, "data-dm-setting": name, value: value == null ? "" : value }, attrs || {});
+    return "<input" + Object.keys(a).map(function (k) { return " " + k + '="' + esc(a[k]) + '"'; }).join("") + ">";
   }
 
-  function selectedKb(id) {
-    var value = document.getElementById(id).value;
-    return (state.overview ? state.overview.knowledge_bases : []).filter(function (k) { return k.kb === value; })[0] || null;
+  function dmSweepStateHtml(rep, kbs) {
+    var html = "";
+    if (!rep) {
+      html += '<p class="hint">' + esc(tr("console.common.loading")) + "</p>";
+    } else {
+      var last = rep.last_sweep;
+      var circuit = rep.circuit || {};
+      var rows = [
+        { label: tr("console.js.admin.graph.dm.running"), valueHtml: CUI.pill(tr(rep.running ? "console.js.admin.graph.ac.running_yes" : "console.js.admin.graph.ac.running_no"), rep.running ? "warn" : "neutral", "", { "data-dm-running": rep.running ? "1" : "0" }) },
+        { label: tr("console.js.admin.graph.dm.circuit"), valueHtml: CUI.pill(tr(circuit.open ? "console.js.admin.graph.dm.circuit_open" : "console.js.admin.graph.ac.circuit_closed"), circuit.open ? "danger" : "ok") }
+      ];
+      if (last) {
+        rows.push({ label: tr("console.js.admin.graph.dm.last_sweep"), valueHtml: '<span data-dm-last-sweep="' + esc(last.id) + '">#' + esc(last.id) + " · " + esc(last.trigger || "—") + " · " + esc(scopeText(last)) + "</span>" });
+        rows.push({ label: tr("console.js.admin.graph.ac.started"), value: when(last.started_at) });
+        rows.push({ label: tr("console.js.admin.graph.ac.finished"), value: last.finished_at ? when(last.finished_at) : tr("console.js.admin.graph.ac.not_finished") });
+        if (last.status) rows.push({ label: tr("console.common.status"), value: last.status });
+      } else {
+        rows.push({ label: tr("console.js.admin.graph.dm.last_sweep"), valueHtml: '<span data-dm-last-sweep="none">' + esc(tr("console.js.admin.graph.ac.no_sweep")) + "</span>" });
+      }
+      html += CUI.kv(rows);
+    }
+    html += CUI.field({ label: tr("console.js.admin.graph.kb"), controlHtml: '<select class="pref-input" id="admin-graph-dm-sweep-kb">' + kbOptions(kbs, true, "all") + "</select>" });
+    html += CUI.actions(CUI.btn(tr("console.js.admin.graph.dm.sweep_now"), { id: "admin-graph-dm-sweep", variant: "accent", disabled: !!(rep && rep.running) }) + CUI.result("admin-graph-dm-sweep-result"));
+    return "<h3>" + esc(tr("console.js.admin.graph.dm.sweep_section")) + "</h3>" + html;
   }
 
-  function clustersHtml(data) {
-    var clusters = (data && data.clusters) || [];
-    if (!clusters.length) return '<p class="hint" data-dedup-empty>' + esc(tr("console.js.admin.graph.dedup.none")) + "</p>";
-    return clusters.map(function (c, i) {
-      var rows = c.docs.map(function (d) {
-        return "<tr><td><input type=\"radio\" name=\"dedup-keeper-" + i + "\" value=\"" + esc(d.id) + "\"" + (d.id === c.keeper ? " checked" : "") + ' aria-label="' + esc(tr("console.js.admin.graph.dedup.keeper")) + '"></td><td>' + esc(d.title) + '</td><td><code class="pref-mono">' + esc(d.id) + "</code></td><td>" + num(d.len) + "</td></tr>";
-      }).join("");
-      return "<h3>" + esc(tr("console.js.admin.graph.dedup.cluster", { n: i + 1, score: c.score == null ? "—" : Number(c.score).toFixed(2) })) + "</h3>" +
-        CUI.table({ headers: [tr("console.js.admin.graph.dedup.keeper"), tr("console.js.admin.graph.dedup.col.title"), tr("console.js.admin.graph.dedup.col.id"), tr("console.js.admin.graph.dedup.col.len")], bodyHtml: rows }) +
-        CUI.actions(CUI.btn(tr("console.js.admin.graph.dedup.merge"), { variant: "danger", sm: true, attrs: { "data-dedup-merge": i } }));
+  function dmReportHtml(rep) {
+    if (!rep) return "<h3>" + esc(tr("console.js.admin.graph.dm.report_section")) + '</h3><p class="hint">' + esc(tr("console.common.loading")) + "</p>";
+    var kinds = rep.kinds || rep.labels || {};
+    var rows = DM_KINDS.map(function (k) {
+      var item = kinds[k] || {};
+      var totalLabels = item.labels != null ? item.labels : ((item.correct || 0) + (item.wrong || 0));
+      return '<tr data-dm-report="' + esc(k) + '"><td>' + esc(tr("console.doc_merge.kind." + k)) + "</td><td>" + num(totalLabels) + "</td><td>" + num(item.correct || 0) + " / " + num(item.wrong || 0) + "</td><td>" + esc(item.precision == null ? "—" : Number(item.precision).toFixed(4)) + "</td><td>" + esc(item.precision_low95 == null ? "—" : Number(item.precision_low95).toFixed(4)) + "</td><td>" + num(item.open || 0) + " / " + num(item.invalid || 0) + "</td></tr>";
     }).join("");
+    var headers = [
+      tr("console.js.admin.graph.dm.col.kind"),
+      tr("console.js.admin.graph.ac.col.labels"),
+      tr("console.js.admin.graph.ac.col.correct_wrong"),
+      tr("console.js.admin.graph.ac.col.precision"),
+      tr("console.js.admin.graph.ac.col.low95"),
+      tr("console.js.admin.graph.dm.col.open_invalid")
+    ];
+    return "<h3>" + esc(tr("console.js.admin.graph.dm.report_section")) + "</h3>" +
+      CUI.table({ headers: headers, bodyHtml: rows, ariaLabel: tr("console.js.admin.graph.dm.report_section") });
   }
 
-  function bindDedup() {
-    var scan = document.getElementById("admin-graph-dedup-scan");
-    var out = document.getElementById("admin-graph-dedup-result");
-    var box = document.getElementById("admin-graph-dedup-clusters");
-    var last = null;
-    var lastKb = null;
-    scan.addEventListener("click", function () {
-      var kb = selectedKb("admin-graph-dedup-kb");
-      if (!kb) return;
-      scan.disabled = true;
-      show(out, "busy", tr("console.js.admin.graph.working"));
-      // POST /dedup/scan has no body (a body is refused).
-      request("POST", kb.path + "dedup/scan").then(function (r) {
-        scan.disabled = false;
-        if (!r.ok) { show(out, "error", errorText(r)); return; }
-        last = r.data;
-        lastKb = kb;
-        show(out, "ok", tr("console.js.admin.graph.dedup.found", { count: (r.data.clusters || []).length, documents: num(r.data.documents) }));
-        box.innerHTML = clustersHtml(r.data);
+  function dmCountsHtml(rep) {
+    if (!rep) return "<h3>" + esc(tr("console.js.admin.graph.dm.counts_section")) + '</h3><p class="hint">' + esc(tr("console.common.loading")) + "</p>";
+    var kbs = rep.knowledge_bases || [];
+    var rows = kbs.map(function (k) {
+      return '<tr data-dm-kb="' + esc(k.kb) + '"><td><strong>' + esc(k.label) + '</strong> <code class="pref-mono">' + esc(k.kb) + "</code> " + CUI.pill(tr("console.js.admin.graph.kind." + k.kind), "neutral") + "</td><td>" + num(k.open_candidates) + "</td><td>" + num(k.open_proposals) + "</td><td>" + num(k.open_merges) + "</td><td>" + num(k.split_merges) + "</td></tr>";
+    }).join("");
+    var op = rep.other_personal || {};
+    rows += '<tr data-dm-kb="other-personal"><td>' + esc(tr("console.js.admin.graph.other_personal", { count: op.knowledge_bases || 0 })) + "</td><td>" + num(op.open_candidates || 0) + "</td><td>" + num(op.open_proposals || 0) + "</td><td>" + num(op.open_merges || 0) + "</td><td>" + num(op.split_merges || 0) + "</td></tr>";
+    var headers = [
+      tr("console.js.admin.graph.col.kb"),
+      tr("console.js.admin.graph.dm.col.open_candidates"),
+      tr("console.js.admin.graph.dm.col.open_proposals"),
+      tr("console.js.admin.graph.dm.col.open_merges"),
+      tr("console.js.admin.graph.dm.col.split_merges")
+    ];
+    return "<h3>" + esc(tr("console.js.admin.graph.dm.counts_section")) + "</h3>" +
+      CUI.table({ headers: headers, bodyHtml: rows, ariaLabel: tr("console.js.admin.graph.dm.counts_section") });
+  }
+
+  function dmSettingsHtml() {
+    var data = state.dmSettings;
+    if (!data) return "<h3>" + esc(tr("console.js.admin.graph.dm.settings_section")) + '</h3><p class="hint">' + esc(tr("console.common.loading")) + "</p>";
+    var s = data.settings || {};
+    var r = data.ranges || {};
+    var toggle = CUI.toggleRow({
+      id: "admin-graph-dm-sweep-enabled",
+      label: tr("console.js.admin.graph.ac.sweep_enabled"),
+      desc: tr("console.js.admin.graph.dm.sweep_enabled_hint"),
+      checked: !!s.sweep_enabled,
+      attrs: { "data-dm-setting": "sweep_enabled" }
+    });
+    var grid = "";
+    DM_INT_SETTINGS.forEach(function (name) {
+      var bounds = r[name] || [0, 100000];
+      grid += CUI.field({
+        label: tr("console.js.admin.graph.dm.setting." + name),
+        controlHtml: dmNumberInput(name, s[name], { min: bounds[0], max: bounds[1], step: 1, required: "required" })
       });
     });
-    box.addEventListener("click", function (ev) {
-      var btn = ev.target.closest("[data-dedup-merge]");
-      if (!btn || !last || !lastKb) return;
-      var i = Number(btn.getAttribute("data-dedup-merge"));
-      var cluster = last.clusters[i];
-      var checked = box.querySelector('input[name="dedup-keeper-' + i + '"]:checked');
-      var keeper = checked ? checked.value : cluster.keeper;
-      var losers = cluster.docs.map(function (d) { return d.id; }).filter(function (id) { return id !== keeper; });
-      confirmDialog(tr("console.js.admin.graph.dedup.confirm_title"), tr("console.js.admin.graph.dedup.confirm_text", { count: losers.length }), tr("console.js.admin.graph.dedup.merge")).then(function (rv) {
-        if (rv !== "confirm") return;
-        btn.disabled = true;
-        request("POST", lastKb.path + "dedup/merge", { keeper: keeper, losers: losers }).then(function (r) {
-          if (!r.ok) { btn.disabled = false; show(out, "error", errorText(r)); return; }
-          show(out, "ok", tr("console.js.admin.graph.dedup.merged", { count: losers.length }));
-          last.clusters.splice(i, 1);
-          box.innerHTML = clustersHtml(last);
-          loadOverview();
+    DM_FLOAT_SETTINGS.forEach(function (pair) {
+      var name = pair[0];
+      var step = pair[1];
+      var bounds = r[name] || [0, 1];
+      grid += CUI.field({
+        label: tr("console.js.admin.graph.dm.setting." + name),
+        controlHtml: dmNumberInput(name, s[name], { min: bounds[0], max: bounds[1], step: step, required: "required" })
+      });
+    });
+    return "<h3>" + esc(tr("console.js.admin.graph.dm.settings_section")) + "</h3>" +
+      '<form id="admin-graph-dm-settings-form">' + toggle + '<div class="console-form-grid">' + grid + "</div>" +
+      CUI.actions(CUI.btn(tr("console.js.admin.graph.ac.save"), { type: "submit", variant: "accent", id: "admin-graph-dm-save" }) + CUI.result("admin-graph-dm-settings-result")) +
+      "</form>";
+  }
+
+  function docMergeCard() {
+    var rep = state.dmReport;
+    var kbs = state.overview ? state.overview.knowledge_bases : [];
+    var body = dmSweepStateHtml(rep, kbs) + dmReportHtml(rep) + dmCountsHtml(rep) + dmSettingsHtml();
+    return CUI.card({
+      title: tr("console.js.admin.graph.dm.title"),
+      icon: "merge",
+      hint: tr("console.js.admin.graph.dm.hint"),
+      bodyHtml: body,
+      split: false,
+      id: "admin-graph-doc-merge"
+    });
+  }
+
+  function pollDocMergeSweep(before) {
+    if (state.dmPolling) return;
+    state.dmPolling = true;
+    var deadline = Date.now() + POLL_LIMIT_MS;
+    function out() { return document.getElementById("admin-graph-dm-sweep-result"); }
+    var tick = function () {
+      request("GET", "/api/admin/graph/document-merge/report").then(function (r) {
+        if (!r.ok && r.status) {
+          state.dmPolling = false;
+          show(out(), "error", errorText(r));
+          return;
+        }
+        var rep = r.ok ? r.data : null;
+        var last = rep && rep.last_sweep;
+        if (rep && !rep.running) {
+          state.dmPolling = false;
+          state.dmReport = rep;
+          renderBottom();
+          if (last && last.id > before && last.finished_at) {
+            show(out(), "ok", tr("console.js.admin.graph.dm.sweep_done", { id: last.id }));
+            document.dispatchEvent(new CustomEvent("claire:document-merge-changed"));
+            loadOverview();
+          } else {
+            show(out(), "error", tr("console.js.admin.graph.ac.sweep_failed"));
+          }
+          return;
+        }
+        if (Date.now() >= deadline) {
+          state.dmPolling = false;
+          show(out(), "error", tr("console.js.admin.graph.ac.sweep_timeout", { minutes: Math.round(POLL_LIMIT_MS / 60000) }));
+          return;
+        }
+        root.setTimeout(tick, POLL_MS);
+      });
+    };
+    root.setTimeout(tick, POLL_MS);
+  }
+
+  function bindDocMerge() {
+    var form = document.getElementById("admin-graph-dm-settings-form");
+    if (form) {
+      form.addEventListener("submit", function (ev) {
+        ev.preventDefault();
+        if (!form.reportValidity()) return;
+        var out = document.getElementById("admin-graph-dm-settings-result");
+        var current = (state.dmSettings && state.dmSettings.settings) || {};
+        var body = {};
+        Array.prototype.forEach.call(form.querySelectorAll("[data-dm-setting]"), function (el) {
+          var name = el.getAttribute("data-dm-setting");
+          var value;
+          if (name === "sweep_enabled") value = el.checked;
+          else if (DM_INT_SETTINGS.indexOf(name) >= 0) value = parseInt(el.value, 10);
+          else value = Number(el.value);
+          if (value !== current[name]) body[name] = value;
+        });
+        if (!Object.keys(body).length) { show(out, "ok", tr("console.js.admin.graph.ac.nochange")); return; }
+        show(out, "busy", tr("console.js.common.saving"));
+        request("PUT", "/api/admin/graph/document-merge/settings", body).then(function (r) {
+          if (!r.ok) { show(out, "error", errorText(r) + (r.data && r.data.field ? " (" + r.data.field + ")" : "")); return; }
+          state.dmSettings = r.data;
+          show(out, "ok", tr("console.js.admin.graph.ac.saved"));
         });
       });
-    });
+    }
+    var btn = document.getElementById("admin-graph-dm-sweep");
+    if (btn) {
+      btn.addEventListener("click", function () {
+        var out = document.getElementById("admin-graph-dm-sweep-result");
+        var before = state.dmReport && state.dmReport.last_sweep ? state.dmReport.last_sweep.id : 0;
+        btn.disabled = true;
+        show(out, "busy", tr("console.js.admin.graph.ac.sweep_started"));
+        request("POST", "/api/admin/graph/document-merge/sweep", { kb: document.getElementById("admin-graph-dm-sweep-kb").value }).then(function (r) {
+          if (!r.ok) { btn.disabled = false; show(out, "error", errorText(r)); return; }
+          if (r.data && r.data.no_key) show(out, "busy", tr("console.js.admin.graph.dm.sweep_no_key"));
+          pollDocMergeSweep(before);
+        });
+      });
+    }
   }
 
   // --- render and load -----------------------------------------------------------
@@ -430,8 +570,8 @@
 
   function renderBottom() {
     if (!bottomHost) return;
-    bottomHost.innerHTML = reportCard() + pairCard() + dedupCard();
-    bindDedup();
+    bottomHost.innerHTML = reportCard() + pairCard() + docMergeCard();
+    bindDocMerge();
   }
 
   function loadOverview() {
@@ -462,22 +602,34 @@
       request("GET", "/api/admin/graph/overview"),
       request("GET", "/api/admin/alias-correction/settings"),
       request("GET", "/api/admin/alias-correction/report"),
-      request("GET", "/api/admin/pair-review/report")
+      request("GET", "/api/admin/pair-review/report"),
+      request("GET", "/api/admin/graph/document-merge/settings"),
+      request("GET", "/api/admin/graph/document-merge/report")
     ]).then(function (all) {
       if (all[0].ok) state.overview = all[0].data;
       if (all[1].ok) state.settings = all[1].data;
       if (all[2].ok) state.report = all[2].data;
       state.pair = all[3].ok ? all[3].data : { error: errorText(all[3]) };
+      if (all[4].ok) state.dmSettings = all[4].data;
+      if (all[5].ok) state.dmReport = all[5].data;
       renderTop();
       renderBottom();
       if (!all[1].ok) {
         var card = document.getElementById("admin-graph-ac-settings");
         if (card) card.insertAdjacentHTML("beforeend", CUI.notice(esc(errorText(all[1])), "danger"));
       }
+      if (!all[4].ok) {
+        var dmCard = document.getElementById("admin-graph-doc-merge");
+        if (dmCard) dmCard.insertAdjacentHTML("beforeend", CUI.notice(esc(errorText(all[4])), "danger"));
+      }
       if (state.report && state.report.running) {
         // An unfinished last row is the running sweep; else the running sweep has no row yet.
         var last = state.report.last_sweep;
         pollSweep(last ? (last.finished_at ? last.id : last.id - 1) : 0);
+      }
+      if (state.dmReport && state.dmReport.running) {
+        var dmLast = state.dmReport.last_sweep;
+        pollDocMergeSweep(dmLast ? (dmLast.finished_at ? dmLast.id : dmLast.id - 1) : 0);
       }
     });
   }
