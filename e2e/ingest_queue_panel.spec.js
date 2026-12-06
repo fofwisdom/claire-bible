@@ -344,15 +344,15 @@ test('ingest queue panel supports Option A ledger, Option C compact persistence,
   await expect(page.locator('#queue-count')).toHaveText('5');
   await expect(page.locator('#queue-live-dot')).toBeVisible();
 
-  // Verify #queuebtn sits to the right of #notifybtn and to the left of #homelinkbtn.
+  // Verify #queuebtn sits to the right of #notifybtn and to the left of #hamburger-btn.
   const barOrder = await page.evaluate(() => {
     const notify = document.getElementById('notifybtn').getBoundingClientRect();
     const queue = document.getElementById('queuebtn').getBoundingClientRect();
-    const home = document.getElementById('homelinkbtn').getBoundingClientRect();
-    return { notifyRight: Math.round(notify.right), queueLeft: Math.round(queue.left), queueRight: Math.round(queue.right), homeLeft: Math.round(home.left) };
+    const menu = document.getElementById('hamburger-btn').getBoundingClientRect();
+    return { notifyRight: Math.round(notify.right), queueLeft: Math.round(queue.left), queueRight: Math.round(queue.right), menuLeft: Math.round(menu.left) };
   });
   expect(barOrder.queueLeft).toBeGreaterThanOrEqual(barOrder.notifyRight);
-  expect(barOrder.homeLeft).toBeGreaterThanOrEqual(barOrder.queueRight);
+  expect(barOrder.menuLeft).toBeGreaterThanOrEqual(barOrder.queueRight);
 
   // Open #pop-queue from #queuebtn and verify Option A (ledger) is the default view.
   await queueBtn.click();

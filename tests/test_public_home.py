@@ -254,15 +254,21 @@ def test_public_home_get_head_etag_and_calm_observatory(tmp_path: Path, monkeypa
     assert 'id="home-top"' not in html
     assert "claire-pubnav" not in html
 
-    # Shared 4-item public appbar with / active and /themes, /directory, /about linked; /kb and /reference excluded.
+    # Shared public appbar with brand linking to / (active), primary nav /themes, /directory, /about linked; /kb and /reference excluded.
     appbar_match = re.search(r'<header class="appbar".*?</header>', html, re.S)
     assert appbar_match is not None
     appbar_html = appbar_match.group(0)
-    assert 'href="/" aria-current="page"' in appbar_html
-    assert 'href="/themes"' in appbar_html
-    assert 'href="/directory"' in appbar_html
-    assert 'href="/about"' in appbar_html
+    assert '<a class="brand" href="/" id="appbar-brand" aria-current="page"' in appbar_html
+    pub_nav_match = re.search(r'<nav class="pub-appbar-nav".*?</nav>', appbar_html, re.S)
+    assert pub_nav_match is not None
+    pub_nav_html = pub_nav_match.group(0)
+    assert 'href="/"' not in pub_nav_html
+    assert 'href="/themes"' in pub_nav_html
+    assert 'href="/directory"' in pub_nav_html
+    assert 'href="/about"' in pub_nav_html
     assert 'href="/login"' in appbar_html
+    assert 'id="homelinkbtn"' not in appbar_html
+    assert 'id="syndlink"' not in appbar_html
     assert 'href="/kb"' not in appbar_html
     assert 'href="/reference"' not in appbar_html
 

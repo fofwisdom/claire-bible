@@ -1,4 +1,4 @@
-// Network-mode root / Calm Federated Observatory, 4-item appbar, peer hovercards, and unified navigation on an isolated server instance.
+// Network-mode root / Calm Federated Observatory, 3-item appbar, peer hovercards, and unified navigation on an isolated server instance.
 const { execFileSync, spawn } = require('node:child_process');
 const fs = require('node:fs');
 const net = require('node:net');
@@ -178,7 +178,7 @@ test.afterAll(async () => {
   }
 });
 
-test('network-mode / renders Calm Federated Observatory, peer hovercard, 4-item appbar, and unified navigation', async ({ browser }) => {
+test('network-mode / renders Calm Federated Observatory, peer hovercard, 3-item appbar, and unified navigation', async ({ browser }) => {
   const context = await browser.newContext({ baseURL: isolatedBaseUrl, serviceWorkers: 'block', locale: 'ko-KR' });
   const page = await context.newPage();
   const errors = watchErrors(page);
@@ -188,8 +188,8 @@ test('network-mode / renders Calm Federated Observatory, peer hovercard, 4-item 
 
     await expect(page.locator('html')).toHaveAttribute('data-theme', 'light');
     const navLinks = page.locator('header.appbar .pub-appbar-nav a');
-    await expect(navLinks).toHaveCount(4);
-    await expect(page.locator('header.appbar .pub-appbar-nav a[href="/"][aria-current="page"]')).toBeVisible();
+    await expect(navLinks).toHaveCount(3);
+    await expect(page.locator('header.appbar a.brand[href="/"][aria-current="page"]')).toBeVisible();
     await expect(page.locator('header.appbar .pub-appbar-nav a[href="/themes"]')).toBeVisible();
     await expect(page.locator('header.appbar .pub-appbar-nav a[href="/directory"]')).toBeVisible();
     await expect(page.locator('header.appbar .pub-appbar-nav a[href="/about"]')).toBeVisible();
@@ -282,7 +282,7 @@ test('network-mode / renders Calm Federated Observatory, peer hovercard, 4-item 
     await expect(page.locator('header.appbar .pub-appbar-nav a[href="/about"][aria-current="page"]')).toBeVisible();
     await expect(page.locator('#about-top')).toBeVisible();
 
-    await page.locator('header.appbar .pub-appbar-nav a[href="/"]').click();
+    await page.locator('header.appbar a.brand[href="/"]').click();
     await expect(page).toHaveURL(/\/$/);
     await expect(page.locator('#home-observatory')).toBeVisible();
 
@@ -292,7 +292,7 @@ test('network-mode / renders Calm Federated Observatory, peer hovercard, 4-item 
   }
 });
 
-test('network-mode / renders workspace CTA and authenticated appbar controls when signed in', async ({ browser }) => {
+test('network-mode / renders workspace CTA and matches workspace header bar geometry and navigation when signed in', async ({ browser }) => {
   const context = await browser.newContext({ baseURL: isolatedBaseUrl, serviceWorkers: 'block', locale: 'ko-KR' });
   await context.addCookies([{ name: 'claire_session', value: ownerSessionToken, url: isolatedBaseUrl }]);
   const page = await context.newPage();
@@ -304,11 +304,49 @@ test('network-mode / renders workspace CTA and authenticated appbar controls whe
     const workspaceCta = page.locator('.obs-ws-cta[href="/@curator_ada/"]');
     await expect(workspaceCta).toBeVisible();
     await expect(workspaceCta).toContainText('내 작업 공간');
-    await expect(page.locator('#homelinkbtn')).toHaveAttribute('href', '/@curator_ada/');
+    await expect(page.locator('#homelinkbtn')).toHaveCount(0);
+    await expect(page.locator('#syndlink')).toHaveCount(0);
     await expect(page.locator('header.appbar a[href="/login"]')).toHaveCount(0);
+    await expect(page.locator('#centertab-home')).toHaveAttribute('href', '/@curator_ada/');
+    await expect(page.locator('#centertab-reader')).toHaveAttribute('href', '/@curator_ada/?view=reader');
+    await expect(page.locator('#centertab-graph')).toHaveAttribute('href', '/@curator_ada/?view=graph');
+    await expect(page.locator('#centertab-syndication')).toHaveAttribute('href', '/syndication');
+    await expect(page.locator('#addbtn')).toBeVisible();
     await expect(page.locator('#pop-hamburger-menu #menu-logout-form[action="/logout"]')).toBeAttached();
     await expect(page.locator('#pop-hamburger-menu #menu-logout-form[action="/logout"]')).not.toHaveAttribute('hidden', '');
     await expectNoHomeRawKeys(page);
+
+    const measureHeader = () => page.evaluate(() => {
+      const bar = document.querySelector('header.appbar');
+      const barRect = bar.getBoundingClientRect();
+      const brand = bar.querySelector('a.brand');
+      const brandStyle = getComputedStyle(brand);
+      const tab = bar.querySelector('#centertab-home');
+      const tabStyle = getComputedStyle(tab);
+      return {
+        height: Math.round(barRect.height),
+        background: getComputedStyle(bar).backgroundColor,
+        brandFontSize: brandStyle.fontSize,
+        brandFontWeight: brandStyle.fontWeight,
+        brandColor: brandStyle.color,
+        tabHeight: Math.round(tab.getBoundingClientRect().height),
+        tabFontSize: tabStyle.fontSize,
+      };
+    });
+    const publicBarMetrics = await measureHeader();
+
+    // Clicking #centertab-graph from / opens workspace directly in graph view.
+    await page.locator('#centertab-graph').click();
+    await expect(page).toHaveURL(/\/@curator_ada\/\?view=graph$/);
+    await expect(page.locator('body')).toHaveAttribute('data-center-view', 'graph');
+    await expect(page.locator('header.appbar a.brand')).toHaveAttribute('href', '/');
+    const wsBarMetrics = await measureHeader();
+    expect(wsBarMetrics).toEqual(publicBarMetrics);
+
+    // Clicking brand logo from workspace returns to root /.
+    await page.locator('#appbar-brand').click();
+    await expect(page).toHaveURL(/\/$/);
+    await expect(page.locator('#home-observatory')).toBeVisible();
     expect(errors).toEqual([]);
   } finally {
     await context.close();

@@ -42,6 +42,8 @@
 
   <!-- View toolbar: the controls of the list of this page. The application bar has no input field. -->
   <div class="synd-toolbar" role="toolbar" data-i18n-aria-label="synd.toolbar.label">
+    <span id="active-stream-title" class="synd-stream-title kb-only" data-i18n="synd.kb.stream.all">All ingested documents</span>
+    <span id="client-stream-title" class="synd-stream-title client-only"></span>
     <span id="selected-count-label" class="tt-sel-count kb-only" aria-live="polite"></span>
     <input id="stream-search" type="search" class="tt-search kb-only" data-i18n-placeholder="synd.kb.search.placeholder" data-i18n-aria-label="synd.kb.search.label"/>
     <button type="button" class="tt-btn kb-only" popovertarget="pop-sort"><span id="btn-sort-label" data-i18n="synd.kb.sort.newest">Newest</span> ▾</button>

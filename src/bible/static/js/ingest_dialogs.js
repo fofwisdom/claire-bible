@@ -386,6 +386,177 @@
 
   var bound = false;
 
+  function refreshStandaloneStats() {
+    return fetch("/stats", { cache: "no-store", credentials: "same-origin", headers: { "Accept": "application/json" } }).then(function (r) {
+      return r.ok ? r.json() : null;
+    }).then(function (d) {
+      if (!d) return;
+      if (Array.isArray(d.extraction_modes)) renderExtractionGrids(d.extraction_modes, true);
+      if (d.ingest_effort) renderEffortGrids(d.ingest_effort);
+    }).catch(function () {});
+  }
+
+  function createStandaloneHandlers() {
+    return {
+      openIngest: function () {
+        openIngestDialog({ effortSpec: currentEffortSpec, extractionModes: currentExtractionModes });
+        refreshStandaloneStats();
+      },
+      submitIngest: function () {
+        var payloadEl = byId("ingin");
+        var submitBtn = byId("btn-submit-ingest");
+        var payload = payloadEl ? payloadEl.value.trim() : "";
+        if (!payload) return Promise.resolve();
+        var extractionMode = selectedExtractionMode("ingest-extraction");
+        var toClient = extractionMode === "client";
+        var amountChoice = document.querySelector('input[name="ingest-amount"]:checked');
+        var effortChoice = document.querySelector('input[name="ingest-effort"]:checked');
+        var renditions = selectedRenditions();
+        var bodyObj = { payload: payload, full_content: !toClient && !!(amountChoice && amountChoice.value === "full"), extraction_mode: extractionMode, renditions: renditions, async_renditions: true };
+        if (!toClient && effortChoice && effortChoice.value) bodyObj.effort = effortChoice.value;
+        if (submitBtn) submitBtn.disabled = true;
+        showMsg("ingest-modal-msg", translate("synd.kb.ingest.sending", null, "Ingesting..."), false);
+        return fetch("/ingest", {
+          method: "POST",
+          credentials: "same-origin",
+          headers: { "Content-Type": "application/json", "Accept": "application/json" },
+          body: JSON.stringify(bodyObj)
+        }).then(function (resp) {
+          return resp.json().catch(function () { return {}; }).then(function (data) {
+            if (!resp.ok || data.error) {
+              showMsg("ingest-modal-msg", translate("synd.kb.ingest.failed", { error: data.detail || data.error || resp.status }, "Failed"), true);
+              return;
+            }
+            var noticesHtml = ingestNoticesHtml(data);
+            var noticesEl = byId("ingest-notices");
+            var baseMsg = data.staged ? translate("synd.ingest.staged", { id: data.document_id || "" }, "Staged") : translate("synd.kb.ingest.completed", { id: data.document_id || "" }, "Done");
+            if (payloadEl) payloadEl.value = "";
+            if (noticesHtml && noticesEl) {
+              noticesEl.innerHTML = noticesHtml;
+              showMsg("ingest-modal-msg", baseMsg, false);
+            } else {
+              closeDialog("modal-ingest");
+            }
+          });
+        }).catch(function (err) {
+          showMsg("ingest-modal-msg", translate("synd.kb.ingest.failed", { error: err && err.message ? err.message : String(err) }, "Failed"), true);
+        }).finally(function () {
+          if (submitBtn) submitBtn.disabled = false;
+        });
+      },
+      openReingest: function () {
+        openReingestDialog({ effortSpec: currentEffortSpec });
+        refreshStandaloneStats();
+      },
+      submitReingest: function () {
+        var targetEl = byId("reingtarget");
+        var untombEl = byId("reinguntombstone");
+        var submitBtn = byId("btn-submit-reingest");
+        var target = targetEl ? targetEl.value.trim() : "";
+        if (!target) return Promise.resolve();
+        var amountChoice = document.querySelector('input[name="reingest-amount"]:checked');
+        var effortChoice = document.querySelector('input[name="reingest-effort"]:checked');
+        var bodyObj = { target: target, full_content: !!(amountChoice && amountChoice.value === "full"), untombstone: !!(untombEl && untombEl.checked) };
+        if (effortChoice && effortChoice.value) bodyObj.effort = effortChoice.value;
+        if (submitBtn) submitBtn.disabled = true;
+        showMsg("reingest-modal-msg", translate("ws.reingest.starting", null, "Re-ingesting..."), false);
+        return fetch("/reingest", {
+          method: "POST",
+          credentials: "same-origin",
+          headers: { "Content-Type": "application/json", "Accept": "application/json" },
+          body: JSON.stringify(bodyObj)
+        }).then(function (resp) {
+          return resp.json().catch(function () { return {}; }).then(function (data) {
+            if (!resp.ok || data.error) {
+              showMsg("reingest-modal-msg", translate("ws.reingest.failed", null, "Failed") + " " + String(data.detail || data.error || resp.status), true);
+              return;
+            }
+            closeDialog("modal-reingest");
+          });
+        }).catch(function (err) {
+          showMsg("reingest-modal-msg", translate("ws.reingest.failed", null, "Failed") + " " + String(err && err.message ? err.message : err), true);
+        }).finally(function () {
+          if (submitBtn) submitBtn.disabled = false;
+        });
+      },
+      openRegen: function () {
+        openRegenDialog({ effortSpec: currentEffortSpec });
+        refreshStandaloneStats();
+      },
+      submitRegen: function (isDryRun) {
+        var targetEl = byId("regentarget");
+        var refetchEl = byId("regenrefetch");
+        var resDiv = byId("regenresult");
+        var submitBtn = byId("btn-submit-regen");
+        var compChoice = document.querySelector('input[name="regen-comp"]:checked');
+        var effortChoice = document.querySelector('input[name="regen-effort"]:checked');
+        var target = targetEl ? targetEl.value.trim() : "";
+        var component = compChoice ? compChoice.value : "all";
+        if (!target) return Promise.resolve();
+        if (isDryRun && resDiv) {
+          resDiv.replaceChildren();
+          var loadingP = document.createElement("p");
+          loadingP.className = "claire-dialog-sub";
+          loadingP.textContent = translate("ws.regen.analyzing", null, "Analyzing...");
+          resDiv.appendChild(loadingP);
+        }
+        if (!isDryRun && submitBtn) submitBtn.disabled = true;
+        var bodyObj = { target: target, component: component, dry_run: !!isDryRun, refetch: !!(refetchEl && refetchEl.checked) };
+        if (effortChoice && effortChoice.value) bodyObj.effort = effortChoice.value;
+        return fetch("/regenerate", {
+          method: "POST",
+          credentials: "same-origin",
+          headers: { "Content-Type": "application/json", "Accept": "application/json" },
+          body: JSON.stringify(bodyObj)
+        }).then(function (resp) {
+          return resp.json().catch(function () { return {}; }).then(function (data) {
+            if (!resp.ok || data.error) {
+              var errText = translate(isDryRun ? "ws.common.dry_run_failed" : "ws.regen.failed", null, "Failed") + " " + String(data.detail || data.error || resp.status);
+              if (isDryRun && resDiv) {
+                resDiv.replaceChildren();
+                var errP = document.createElement("p");
+                errP.className = "claire-dialog-msg";
+                errP.setAttribute("data-state", "error");
+                errP.textContent = errText;
+                resDiv.appendChild(errP);
+              } else {
+                showMsg("regen-modal-msg", errText, true);
+              }
+              return;
+            }
+            if (isDryRun) {
+              var tgts = data.targets || [];
+              if (resDiv) {
+                var items = tgts.map(function (t) {
+                  return "<li><b>" + escHtml(t.title || t.document_id) + "</b> <small>(" + escHtml(t.document_id) + ")</small></li>";
+                }).join("");
+                resDiv.innerHTML = '<div style="padding:10px;background:var(--card-bg);border:1px solid var(--border);border-radius:6px"><p class="claire-dialog-sub">' + escHtml(translate("ws.regen.dry_counts", { count: data.count || tgts.length, component: component }, String(tgts.length))) + "</p>" + (items ? '<ul style="margin:6px 0;padding-left:18px;font-size:12px">' + items + "</ul>" : "") + "</div>";
+              }
+              return;
+            }
+            closeDialog("modal-regen");
+          });
+        }).catch(function (err) {
+          showMsg("regen-modal-msg", translate("ws.regen.failed", null, "Failed") + " " + String(err && err.message ? err.message : err), true);
+        }).finally(function () {
+          if (!isDryRun && submitBtn) submitBtn.disabled = false;
+        });
+      }
+    };
+  }
+
+  function installStandaloneFallback() {
+    if (handlers !== null) return;
+    if (!byId("addbtn") || !byId("modal-ingest")) return;
+    window.ClaireIngestDialogs.init(createStandaloneHandlers());
+  }
+
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", installStandaloneFallback);
+  } else {
+    window.setTimeout(installStandaloneFallback, 0);
+  }
+
   window.ClaireIngestDialogs = {
     init: function (cfg) {
       handlers = cfg || {};

@@ -1643,6 +1643,16 @@
       });
     }
     document.querySelectorAll(".appbar [commandfor][command='toggle-popover']").forEach(bindPopoverMenu);
+    document.querySelectorAll("select[data-appbar-kb-nav]").forEach(function (sel) {
+      if (sel.dataset.appbarKbBound === "1") return;
+      sel.dataset.appbarKbBound = "1";
+      sel.addEventListener("change", function () {
+        var next = String(sel.value || "");
+        if (next.charAt(0) === "/" && next.charAt(1) !== "/") {
+          window.location.assign(next);
+        }
+      });
+    });
     installClosedByFallback();
     // A page that shows the sign-out control has a signed-in person.
     if (logoutShown()) {
@@ -1725,8 +1735,8 @@
       if (el) el.hidden = !visible;
     },
     setSyndicationVisible: function (visible) {
-      var link = document.getElementById("syndlink");
-      if (link) link.hidden = !visible;
+      var tab = document.getElementById("centertab-syndication");
+      if (tab) tab.hidden = !visible;
       var menuLink = document.getElementById("menusyndlink");
       if (menuLink) menuLink.hidden = !visible;
     }

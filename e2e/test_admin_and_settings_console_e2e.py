@@ -227,10 +227,13 @@ def test_admin_root_topbar_console_icon_and_no_drawer_manage_panels(console_e2e,
     assert 'id="manage-section"' not in html
     for gone in ("providermanagebtn", "limitmanagebtn", "thememanagebtn", "tokenmanagebtn", "openProviderManager", "openLimitManager", "openThemeManager", "openTokenManager", "ClaireManagePanels"):
         assert gone not in html, gone
-    # 우측 상단 공통 아이콘 순서는 오른쪽 끝부터 햄버거, 신디케이션, 유저홈이며 콘솔 단추는 햄버거 메뉴 안에 있다.
+    # 신디케이션 탭은 중앙 탭에 있고 #homelinkbtn/#syndlink는 제거되었으며 우측 끝은 + 적재 -> 알림 -> 대기열 -> 햄버거 순이다. 콘솔 단추는 햄버거 메뉴 안에 있다.
     topbar = html[html.index('<div class="appbar-end" id="viewoptions">'):html.index('</header>')]
     assert 'id="authstate"' not in html
-    assert topbar.index('id="homelinkbtn"') < topbar.index('id="syndlink"') < topbar.index('id="hamburger-btn"')
+    assert 'id="homelinkbtn"' not in html
+    assert 'id="syndlink"' not in html
+    assert 'id="centertab-syndication"' in html
+    assert topbar.index('id="addbtn"') < topbar.index('id="notifybtn"') < topbar.index('id="queuebtn"') < topbar.index('id="hamburger-btn"')
     assert topbar.index('id="pop-hamburger-menu"') < topbar.index('id="consolelinkbtn"') < topbar.index('action="/logout"')
 
     who = _get(env, f"/@{ADMIN_USERNAME}/whoami", env.admin)
@@ -373,7 +376,7 @@ def test_member_isolation_in_network_mode(console_e2e):
             for slug2, section_path in MEMBER_OWNER_SECTIONS:
                 assert f'href="{section_path}"' in sidebar, (path, slug2)
         assert "Bob Console Secret" not in body, path
-        assert "Admin Console Vault" not in body, path
+        assert "Admin Console Vault" not in body.split("</header>", 1)[1], path
 
     for path, status, target in (
         ("/moderation", 302, "/moderation/kb"),

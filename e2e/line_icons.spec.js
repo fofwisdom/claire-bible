@@ -14,9 +14,9 @@ test.describe('line icons', () => {
     await expect(page.locator('#panel-kb')).toBeVisible();
 
     // Markup with `data-icon` gets an inline SVG that uses the text color.
-    const syndIcon = page.locator('#syndlink svg.lineicon');
+    const syndIcon = page.locator('#centertab-syndication svg.lineicon');
     await expect(syndIcon).toBeVisible();
-    expect(await syndIcon.evaluate(el => getComputedStyle(el).stroke)).toBe(await page.locator('#syndlink').evaluate(el => getComputedStyle(el).color));
+    expect(await syndIcon.evaluate(el => getComputedStyle(el).stroke)).toBe(await page.locator('#centertab-syndication').evaluate(el => getComputedStyle(el).color));
     expect(await syndIcon.evaluate(el => getComputedStyle(el).fill)).toBe('none');
 
     // The light and dark switch inside the hamburger menu changes its icon through the `data-icon` attribute on its inner icon span.
@@ -36,7 +36,7 @@ test.describe('line icons', () => {
 
     await page.locator('#hamburger-btn').click();
     await expect(page.locator('#menu-pref-link svg.lineicon')).toBeVisible();
-    for (const selector of ['#syndlink', '#homelinkbtn', '#hamburger-btn', '#pop-hamburger-menu']) {
+    for (const selector of ['#centertab-syndication', '#queuebtn', '#hamburger-btn', '#pop-hamburger-menu']) {
       const texts = await page.locator(selector).evaluateAll(nodes => nodes.map(node => node.textContent));
       for (const text of texts) expect(text).not.toMatch(EMOJI);
     }

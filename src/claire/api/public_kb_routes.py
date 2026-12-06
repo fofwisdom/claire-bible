@@ -15,7 +15,7 @@ from ..core.ports import get_web_ui_renderer
 from ..i18n import catalog as i18n_catalog, t
 from ..store import accounts as accounts_store
 from .accounts_routes.admin import is_admin
-from .accounts_routes.common import AccountsContext, escape, open_db, render_template
+from .accounts_routes.common import AccountsContext, escape, open_db, render_template, selectable_kb_nav_items
 from .principal import request_principal
 from .security import read_session_cookie
 
@@ -55,6 +55,7 @@ def _caller_context(request: Request, ctx: AccountsContext) -> dict[str, Any]:
     finally:
         conn.close()
     return {
+        "account_id": account_id,
         "is_authenticated": is_auth,
         "is_admin": admin,
         "scope": scope,
@@ -64,30 +65,37 @@ def _caller_context(request: Request, ctx: AccountsContext) -> dict[str, Any]:
     }
 
 
-def public_appbar_html(request: Request, ctx: AccountsContext, *, active: str = "") -> str:
-    """Build the shared public application bar with top-level navigation links (Home, Themes, Directory, About)."""
+def public_appbar_html(request: Request, ctx: AccountsContext, *, active: str = "", kb_ref: str = "") -> str:
+    """Build the shared public application bar with top-level navigation links (Themes, Directory, About)."""
     caller = _caller_context(request, ctx)
-    end_extra_html = "" if caller["is_authenticated"] else f'<a href="/login" class="bar-icon-btn">{escape(t("directory.login"))}</a>'
+    is_auth = bool(caller["is_authenticated"])
+    can_write = is_auth and caller["scope"] in {"owner", "write"}
+    end_extra_html = "" if is_auth else f'<a href="/login" class="bar-icon-btn">{escape(t("directory.login"))}</a>'
+    kb_picker_items = selectable_kb_nav_items(ctx, account_id=caller["account_id"], home_href=caller["home_href"]) if is_auth else []
+    kb_picker_selected = f"/kb/{kb_ref}/" if kb_ref else caller["home_href"]
     return get_web_ui_renderer().render_appbar_html(
         bar_id="public-bar",
-        brand_id="brand-home",
-        brand_href="/",
+        brand_id="appbar-brand",
         primary_nav_active=active,
         show_primary_nav=True,
         center_id="public-bar-center",
+        kb_picker_items=kb_picker_items,
+        kb_picker_selected=kb_picker_selected,
+        center_tabs_mode="links" if is_auth else "",
+        center_tabs_active="",
+        workspace_href=caller["home_href"],
         end_id="public-bar-end",
         end_extra_html=end_extra_html,
-        ingest_enabled=False,
-        home_href=caller["home_href"],
-        synd_href="/syndication" if caller["is_authenticated"] else "",
-        synd_hidden=not caller["is_authenticated"],
-        moderation_href="/moderation" if caller["is_authenticated"] else "",
-        moderation_hidden=not caller["is_authenticated"],
-        console_href=caller["console_href"] if caller["is_authenticated"] else "/account",
+        ingest_enabled=can_write,
+        synd_href="/syndication" if can_write else "",
+        synd_hidden=not can_write,
+        moderation_href="/moderation" if can_write else "",
+        moderation_hidden=not can_write,
+        console_href=caller["console_href"] if is_auth else "/account",
         console_icon="wrench" if caller["is_admin"] else "settings",
-        console_hidden=not caller["is_authenticated"],
-        show_logout=caller["is_authenticated"],
-        logout_hidden=not caller["is_authenticated"],
+        console_hidden=not is_auth,
+        show_logout=is_auth,
+        logout_hidden=not is_auth,
     )
 
 
@@ -114,7 +122,7 @@ def render_public_kb_page(
     }
     bootstrap_json = json.dumps(bootstrap, ensure_ascii=False).replace("<", "\\u003c").replace(">", "\\u003e").replace("&", "\\u0026")
     active_nav = "themes" if view in ("themes_list", "theme_detail", "kb_detail") else ""
-    appbar_html = public_appbar_html(request, ctx, active=active_nav)
+    appbar_html = public_appbar_html(request, ctx, active=active_nav, kb_ref=(ref or "") if view == "kb_detail" else "")
     footer_links_html = (
         f'<a href="/">{escape(t("kb.pub.nav_home"))}</a>'
         f'<a href="/themes">{escape(t("kb.pub.nav_themes"))}</a>'

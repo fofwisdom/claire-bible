@@ -143,8 +143,10 @@ test('mobile viewport uses single-node drawer without duplicate links or horizon
   expect(layout.navLinks).toBe(layout.uniqueNavHrefs);
 
   await expect(page.locator('#palettetrigger')).toBeVisible();
-  await expect(page.locator('#homelinkbtn')).toBeVisible();
-  await expect(page.locator('#syndlink')).toBeVisible();
+  await expect(page.locator('#homelinkbtn')).toHaveCount(0);
+  await expect(page.locator('#syndlink')).toHaveCount(0);
+  await expect(page.locator('#centertab-syndication')).toBeVisible();
+  await expect(page.locator('#addbtn')).toBeVisible();
   await expect(page.locator('#hamburger-btn')).toBeVisible();
   await expect(page.locator('#console-mob-menu')).toBeVisible();
   await expect(page.locator('#console-sidebar')).toBeHidden();

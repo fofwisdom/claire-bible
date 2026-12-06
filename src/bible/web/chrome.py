@@ -2,41 +2,131 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from html import escape
 from pathlib import Path
 
 _PARTIALS_DIR = Path(__file__).resolve().parent.parent / "templates" / "partials"
+
+_CENTER_TAB_ICONS = {
+    "home": '<svg class="lineicon" viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 8 8 3l5.5 5M4 7v6h3v-3.5h2V13h3V7"/></svg>',
+    "reader": '<svg class="lineicon" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 2.5h5l3 3v8H4zM9 2.5v3h3M6 8.5h4M6 11h4"/></svg>',
+    "graph": '<svg class="lineicon" viewBox="0 0 16 16" aria-hidden="true"><circle cx="4" cy="4" r="1.8"/><circle cx="12" cy="6" r="1.8"/><circle cx="7" cy="12" r="1.8"/><path d="M5.7 4.5 10.3 5.6M11 7.6 8.2 10.7M4.6 5.7 6.4 10.3"/></svg>',
+    "presentation": '<svg class="lineicon" viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 3.5h11v7h-11zM8 10.5v3M5.5 13.5h5"/></svg>',
+    "syndication": '<svg class="lineicon" viewBox="0 0 16 16" aria-hidden="true"><circle cx="4" cy="12" r="1.2"/><path d="M3 7.5A5.5 5.5 0 0 1 8.5 13M3 3.5A9.5 9.5 0 0 1 12.5 13"/></svg>',
+}
 
 
 def _read_partial(filename: str) -> str:
     return (_PARTIALS_DIR / filename).read_text(encoding="utf-8")
 
 
+def _with_view_query(base_href: str, view: str) -> str:
+    sep = "&" if "?" in base_href else "?"
+    return f"{base_href}{sep}view={view}"
+
+
+def render_center_tabs_html(
+    *,
+    mode: str,
+    workspace_href: str = "/",
+    synd_href: str = "/syndication",
+    synd_hidden: bool = False,
+    active: str = "",
+) -> str:
+    """Build the unified center navigation tabs (`#centertabs`) for workspace or cross-page links."""
+    if not mode:
+        return ""
+    safe_synd_href = escape(synd_href or "/syndication", quote=True)
+    synd_hid_attr = " hidden" if synd_hidden else ""
+    synd_cur_attr = ' aria-current="page"' if active == "syndication" else ""
+    synd_link = (
+        f'<a id="centertab-syndication" class="center-tab-btn" href="{safe_synd_href}"{synd_hid_attr}{synd_cur_attr}'
+        ' data-i18n-title="nav.syndication" data-i18n-aria-label="nav.topbar.syndication" title="${t:nav.syndication}" aria-label="${t:nav.topbar.syndication}">'
+        f'<span class="btn-icon">{_CENTER_TAB_ICONS["syndication"]}</span>'
+        ' <span class="btn-label" data-i18n="nav.topbar.syndication">${t:nav.topbar.syndication}</span></a>'
+    )
+    if mode == "workspace":
+        return (
+            '<div class="center-tab-group" id="centertab-group">'
+            '<button id="mobile-doclist-btn" type="button" class="mobile-doclist-btn" onclick="openDocDrawer()" title="${t:ws.list.open}" aria-label="${t:nav.list}"><span class="btn-icon" data-icon="list"></span> <span class="btn-label">${t:nav.list}</span></button>'
+            '<nav id="centertabs" class="center-tabs" data-i18n-aria-label="nav.views">'
+            f'<button id="centertab-home" type="button" class="center-tab-btn" aria-current="page" onclick="enterHome({{reason:\'nav\'}})" data-i18n-title="nav.home"><span class="btn-icon">{_CENTER_TAB_ICONS["home"]}</span> <span class="btn-label" data-i18n="nav.home">${{t:nav.home}}</span></button>'
+            f'<button id="centertab-reader" type="button" class="center-tab-btn" onclick="setCenterView(\'reader\')" title="${{t:ws.view.reader_title}}" aria-label="${{t:ws.view.reader}}"><span class="btn-icon">{_CENTER_TAB_ICONS["reader"]}</span> <span class="btn-label">${{t:ws.view.reader}}</span></button>'
+            f'<button id="centertab-graph" type="button" class="center-tab-btn" onclick="setCenterView(\'graph\')" title="${{t:ws.view.graph_title}}" aria-label="${{t:nav.graph}}"><span class="btn-icon">{_CENTER_TAB_ICONS["graph"]}</span> <span class="btn-label">${{t:nav.graph}}</span></button>'
+            f'<button id="centertab-presentation" type="button" class="center-tab-btn" onclick="setCenterView(\'presentation\')" title="${{t:ws.view.presentation_title}}" aria-label="${{t:ws.view.presentation}}"><span class="btn-icon">{_CENTER_TAB_ICONS["presentation"]}</span> <span class="btn-label">${{t:ws.view.presentation}}</span></button>'
+            f"{synd_link}"
+            "</nav></div>"
+        )
+    if mode == "links":
+        home_href = escape(workspace_href or "/", quote=True)
+        reader_href = escape(_with_view_query(workspace_href or "/", "reader"), quote=True)
+        graph_href = escape(_with_view_query(workspace_href or "/", "graph"), quote=True)
+        home_cur = ' aria-current="page"' if active == "home" else ""
+        reader_cur = ' aria-current="page"' if active == "reader" else ""
+        graph_cur = ' aria-current="page"' if active == "graph" else ""
+        return (
+            '<div class="center-tab-group" id="centertab-group">'
+            '<nav id="centertabs" class="center-tabs" data-i18n-aria-label="nav.views">'
+            f'<a id="centertab-home" class="center-tab-btn" href="{home_href}"{home_cur} data-i18n-title="nav.home" title="${{t:nav.home}}" aria-label="${{t:nav.home}}"><span class="btn-icon">{_CENTER_TAB_ICONS["home"]}</span> <span class="btn-label" data-i18n="nav.home">${{t:nav.home}}</span></a>'
+            f'<a id="centertab-reader" class="center-tab-btn" href="{reader_href}"{reader_cur} data-i18n-title="ws.view.reader_title" data-i18n-aria-label="ws.view.reader" title="${{t:ws.view.reader_title}}" aria-label="${{t:ws.view.reader}}"><span class="btn-icon">{_CENTER_TAB_ICONS["reader"]}</span> <span class="btn-label" data-i18n="ws.view.reader">${{t:ws.view.reader}}</span></a>'
+            f'<a id="centertab-graph" class="center-tab-btn" href="{graph_href}"{graph_cur} data-i18n-title="ws.view.graph_title" data-i18n-aria-label="nav.graph" title="${{t:ws.view.graph_title}}" aria-label="${{t:nav.graph}}"><span class="btn-icon">{_CENTER_TAB_ICONS["graph"]}</span> <span class="btn-label" data-i18n="nav.graph">${{t:nav.graph}}</span></a>'
+            f"{synd_link}"
+            "</nav></div>"
+        )
+    raise ValueError(f"Unknown center_tabs_mode: {mode!r}")
+
+
+def render_kb_picker_nav_html(
+    items: Sequence[tuple[str, str, str]],
+    *,
+    selected_href: str = "",
+) -> str:
+    """Build the unified navigation-based KB selector (`.theme-picker-wrap`) when >1 KB is selectable."""
+    if len(items) <= 1:
+        return ""
+    selected = next((item for item in items if item[0] == selected_href), items[0])
+    sel_icon = escape(selected[1] or "")
+    options_html = "".join(
+        f'<option value="{escape(href, quote=True)}"'
+        + (" selected" if href == selected[0] else "")
+        + f">{escape(label)}</option>"
+        for href, _icon, label in items
+    )
+    return (
+        '<div class="theme-picker-wrap" id="theme-picker-wrap" data-i18n-title="ws.bar.theme_title" title="${t:ws.bar.theme_title}">'
+        '<label for="theme-select" class="sr-only" data-i18n="nav.theme_select">${t:nav.theme_select}</label>'
+        '<div class="theme-select-control">'
+        f'<span class="theme-icon" id="theme-curr-icon" aria-hidden="true">{sel_icon}</span>'
+        f'<select id="theme-select" class="theme-select" data-appbar-kb-nav data-i18n-title="ws.bar.theme_title" data-i18n-aria-label="nav.theme_select" title="${{t:ws.bar.theme_title}}" aria-label="${{t:nav.theme_select}}">{options_html}</select>'
+        '<span class="theme-caret" aria-hidden="true">▾</span>'
+        "</div></div>"
+    )
+
+
 def render_appbar_html(
     *,
     bar_id: str = "bar",
     brand_id: str = "appbar-brand",
-    brand_href: str = "/",
-    brand_onclick: str = "",
     brand_title_key: str = "nav.brand_home",
     primary_nav_active: str = "",
     show_primary_nav: bool = True,
     brand_extra_html: str = "",
     center_id: str = "appbar-center",
     kb_picker_html: str = "",
+    kb_picker_items: Sequence[tuple[str, str, str]] = (),
+    kb_picker_selected: str = "",
+    center_tabs_mode: str = "",
+    center_tabs_active: str = "",
+    workspace_href: str = "/",
     center_extra_html: str = "",
     end_id: str = "appbar-end",
     ingest_enabled: bool = False,
     ingest_hidden: bool = False,
     ingest_btn_class: str = "",
     end_extra_html: str = "",
-    home_href: str = "/",
-    home_onclick: str = "",
-    home_current: bool = False,
     synd_href: str = "/syndication",
-    synd_current: bool = False,
     synd_hidden: bool = False,
-    synd_extra_attrs: str = "",
     hamburger_extra_html: str = "",
     moderation_href: str = "/moderation",
     moderation_label_key: str = "nav.topbar.moderation",
@@ -86,7 +176,7 @@ def render_appbar_html(
         account_items.append('<hr class="app-menu-sep" id="menu-account-sep"/>')
 
     menu_synd_hid = " hidden" if synd_hidden else ""
-    menu_synd_cur = ' aria-current="page"' if synd_current else ""
+    menu_synd_cur = ' aria-current="page"' if center_tabs_active == "syndication" else ""
     account_items.append(
         f'<a id="menusyndlink" class="app-menu-item" href="{escape(synd_href, quote=True)}"'
         ' data-i18n-title="nav.syndication" title="${t:nav.syndication}"'
@@ -130,7 +220,6 @@ def render_appbar_html(
     primary_nav_html = ""
     if show_primary_nav:
         nav_items = (
-            ("home", "/", "kb.pub.nav_home"),
             ("themes", "/themes", "kb.pub.nav_themes"),
             ("directory", "/directory", "kb.pub.nav_accounts"),
             ("about", "/about", "nav.about"),
@@ -141,27 +230,30 @@ def render_appbar_html(
         )
         primary_nav_html = f'<nav class="pub-appbar-nav" aria-label="${{t:kb.pub.nav_label}}">{nav_links}</nav>'
 
+    center_tabs_html = render_center_tabs_html(
+        mode=center_tabs_mode,
+        workspace_href=workspace_href,
+        synd_href=synd_href,
+        synd_hidden=synd_hidden,
+        active=center_tabs_active,
+    )
+
+    resolved_kb_picker_html = kb_picker_html or (render_kb_picker_nav_html(kb_picker_items, selected_href=kb_picker_selected) if kb_picker_items else "")
+
     replacements = {
         "__APPBAR_ID__": escape(bar_id, quote=True),
         "__BRAND_ID__": escape(brand_id, quote=True),
-        "__BRAND_HREF__": escape(brand_href, quote=True),
-        "__BRAND_ONCLICK_ATTR__": f' onclick="{brand_onclick}"' if brand_onclick else "",
+        "__BRAND_CURRENT_ATTR__": ' aria-current="page"' if primary_nav_active == "home" else "",
         "__BRAND_TITLE_KEY__": escape(brand_title_key, quote=True),
         "__PRIMARY_NAV_HTML__": primary_nav_html,
         "__BRAND_EXTRA_HTML__": brand_extra_html,
         "__CENTER_ID__": escape(center_id, quote=True),
-        "__KB_PICKER_HTML__": kb_picker_html,
+        "__KB_PICKER_HTML__": resolved_kb_picker_html,
+        "__CENTER_TABS_HTML__": center_tabs_html,
         "__CENTER_EXTRA_HTML__": center_extra_html,
         "__END_ID__": escape(end_id, quote=True),
         "__INGEST_CONTROL_HTML__": ingest_html,
         "__END_EXTRA_HTML__": end_extra_html,
-        "__HOME_HREF__": escape(home_href, quote=True),
-        "__HOME_ONCLICK_ATTR__": f' onclick="{home_onclick}"' if home_onclick else "",
-        "__HOME_CURRENT_ATTR__": ' aria-current="page"' if home_current else "",
-        "__SYND_HREF__": escape(synd_href, quote=True),
-        "__SYND_HIDDEN_ATTR__": " hidden" if synd_hidden else "",
-        "__SYND_CURRENT_ATTR__": ' aria-current="page"' if synd_current else "",
-        "__SYND_EXTRA_ATTRS__": f" {synd_extra_attrs.strip()}" if synd_extra_attrs.strip() else "",
         "__HAMBURGER_EXTRA_HTML__": hamburger_extra_html,
         "__HAMBURGER_ACCOUNT_HTML__": "\n".join(account_items),
     }
@@ -183,6 +275,8 @@ def render_ingest_modals_html() -> str:
 
 __all__ = [
     "render_appbar_html",
+    "render_center_tabs_html",
     "render_cmdpalette_html",
     "render_ingest_modals_html",
+    "render_kb_picker_nav_html",
 ]

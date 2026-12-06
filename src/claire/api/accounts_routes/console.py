@@ -44,6 +44,7 @@ from .common import (
     prototype_note,
     t_code,
     render_template,
+    selectable_kb_nav_items,
 )
 from .console_federation_panels import settings_federation_body
 from .console_syndication_panels import SYNDICATION_SECTION_SLUGS, SettingsSectionRender, build_syndication_section
@@ -580,16 +581,18 @@ def _build_theme_selector_html(
         return ""
     options: list[str] = []
     selected_id = selected_theme.id if selected_theme is not None else None
+    sel_icon = selected_theme.icon if (selected_theme is not None and selected_theme.icon) else owned_themes[0].icon
     for theme in owned_themes:
         ref = ids.format_public_id(theme.number) if theme.number is not None else str(theme.id)
         sel = " selected" if theme.id == selected_id else ""
-        options.append(f'<option value="{escape(ref)}"{sel}>{escape(theme.icon)} {escape(theme.label)}</option>')
+        options.append(f'<option value="{escape(ref)}"{sel}>{escape(theme.label)}</option>')
     # The same theme picker as in the application bar of the workspace (static/css/appbar.css).
     label = escape(t("nav.theme_select"))
     return (
         '<div class="theme-picker-wrap">'
         f'<label for="console-theme-select" class="sr-only">{label}</label>'
         '<div class="theme-select-control">'
+        f'<span class="theme-icon" aria-hidden="true">{escape(sel_icon or "📚")}</span>'
         f'<select id="console-theme-select" class="theme-select" aria-label="{label}">{"".join(options)}</select>'
         '<span class="theme-caret" aria-hidden="true">▾</span>'
         "</div></div>"
@@ -1763,17 +1766,20 @@ def _render_console_section(
     is_moderation_area = spec.area == "moderation"
     brand_icon = "shield" if is_moderation_area else "settings"
     brand_title_key = "nav.topbar.moderation" if is_moderation_area else "nav.topbar.console"
+    kb_picker_items = [] if theme_selector_html else selectable_kb_nav_items(ctx, account_id=principal.account_id, home_href=graph_href)
     common_appbar_html = get_web_ui_renderer().render_appbar_html(
         bar_id="console-bar",
-        brand_id="console-back-graph",
-        brand_href=graph_href,
+        brand_id="appbar-brand",
         brand_extra_html="",
         center_id="console-bar-center",
         kb_picker_html=theme_selector_html,
-        center_extra_html=f'<span class="appbar-title console-brand"><span data-icon="{brand_icon}"></span> ${{t:{brand_title_key}}}</span><span class="console-badge" id="console-scope-badge">{escape(scope_badge)}</span>',
+        kb_picker_items=kb_picker_items,
+        kb_picker_selected=graph_href,
+        center_tabs_mode="links",
+        center_tabs_active="",
+        workspace_href=graph_href,
         end_id="console-bar-end",
-        ingest_enabled=False,
-        home_href=graph_href,
+        ingest_enabled=True,
         synd_href=syndication_href,
         moderation_href="/moderation",
         moderation_current=is_moderation_area,

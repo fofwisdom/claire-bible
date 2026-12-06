@@ -17,6 +17,7 @@ import unicodedata
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -24,10 +25,12 @@ from starlette.requests import Request
 from starlette.responses import HTMLResponse, JSONResponse, PlainTextResponse, Response
 
 from ...accounts.username_policy import server_reserved_labels
+from ...core import ids
 from ...core.ports import get_web_ui_renderer
 from ...i18n import SUPPORTED_LOCALES, browser_catalog_json, get_locale, interpolate, t
 from ...i18n.catalog import BrowserCatalogScope
 from ...store import auth_db
+from ...store.knowledge_base import KnowledgeBaseManager
 from ...store.secrets import get_secret_service
 from ...store import client_db
 from ...store import db as dbm
@@ -395,6 +398,30 @@ def locale_switch_html(return_path: str) -> str:
     return f'<form class="locale-switch" method="post" action="/api/locale" aria-label="{label}"><input type="hidden" name="next" value="{escape(return_path)}">{buttons}</form>'
 
 
+def selectable_kb_nav_items(ctx: AccountsContext, *, account_id: int | None, home_href: str) -> list[tuple[str, str, str]]:
+    """Return ``(href, icon, label)`` tuples for selectable KBs of ``account_id`` when more than one exists."""
+    if account_id is None:
+        return []
+    data_dir = ctx.data_dir if ctx.data_dir is not None else ctx.db_file.parent
+    mgr = KnowledgeBaseManager(SimpleNamespace(db_file=ctx.db_file, db_path=str(ctx.db_file), data_dir=data_dir))
+    kbs = mgr.list_selectable_kbs(account_id)
+    if len(kbs) <= 1:
+        return []
+    items: list[tuple[str, str, str]] = []
+    for kb in kbs:
+        if not kb.is_public and kb.account_id != account_id:
+            continue
+        if kb.is_personal:
+            href = home_href or "/"
+        elif kb.number is not None:
+            href = f"/kb/{ids.format_public_id(kb.number)}/"
+        else:
+            continue
+        label = kb.label if kb.is_public else f"{kb.label} {t('ws.bar.private_suffix')}"
+        items.append((href, kb.icon or "📚", label))
+    return items if len(items) > 1 else []
+
+
 def render_template(
     name: str,
     *,
@@ -442,15 +469,15 @@ def render_template(
             brand_key = "nav.topbar.moderation" if is_moderation_area else "nav.topbar.console"
             appbar_raw = web_ui.render_appbar_html(
                 bar_id="console-bar",
-                brand_id="console-back-graph",
-                brand_href=graph_href,
+                brand_id="appbar-brand",
                 brand_extra_html="",
                 center_id="console-bar-center",
                 kb_picker_html=mk.get("theme_selector_html", ""),
-                center_extra_html=f'<span class="appbar-title console-brand"><span data-icon="{brand_icon}"></span> ${{t:{brand_key}}}</span><span class="console-badge" id="console-scope-badge">{scope_badge_escaped}</span>',
+                center_tabs_mode="links",
+                center_tabs_active="",
+                workspace_href=graph_href,
                 end_id="console-bar-end",
-                ingest_enabled=False,
-                home_href=graph_href,
+                ingest_enabled=True,
                 synd_href=synd_href,
                 moderation_href="/moderation",
                 moderation_current=is_moderation_area,

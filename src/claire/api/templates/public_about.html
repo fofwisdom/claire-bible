@@ -10,6 +10,7 @@
   (function(){ try{ var t=localStorage.getItem('claireTheme')||'light'; document.documentElement.setAttribute('data-theme', t); }catch(e){ document.documentElement.setAttribute('data-theme','light'); } })();
 </script>
 $i18n_bootstrap_html
+<script src="/static/js/api_endpoints.js"></script>
 <link rel="stylesheet" href="/static/css/theme.css"/>
 <link rel="stylesheet" href="/static/css/appbar.css"/>
 <link rel="stylesheet" href="/static/css/shared_ui.css"/>
@@ -94,10 +95,13 @@ $i18n_bootstrap_html
   <div class="about-footer-links">$footer_links_html</div>
 </footer>
 <!-- __COMMON_CMDPALETTE__ -->
+<!-- __COMMON_INGEST_MODALS__ -->
 <script src="/static/js/time.js"></script>
 <script src="/static/js/icons.js" defer></script>
 <script src="/static/js/appbar.js" defer></script>
 <script src="/static/js/command_palette.js" defer></script>
+<script src="/static/js/shared_ui.js" defer></script>
+<script src="/static/js/ingest_dialogs.js" defer></script>
 <script src="/static/js/pipeline_flow.js" defer></script>
 </body>
 </html>

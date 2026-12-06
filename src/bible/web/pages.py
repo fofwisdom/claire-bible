@@ -78,16 +78,6 @@ def _build_standalone_graph_html() -> str:
         '<span class="theme-plain-label" id="theme-plain-label">__THEME_PLAIN_LABEL__</span>'
         "</div></div>"
     )
-    ws_center_extra = (
-        '<div class="center-tab-group" id="centertab-group">'
-        '<button id="mobile-doclist-btn" type="button" class="mobile-doclist-btn" onclick="openDocDrawer()" title="${t:ws.list.open}" aria-label="${t:nav.list}"><span class="btn-icon" data-icon="list"></span> <span class="btn-label">${t:nav.list}</span></button>'
-        '<nav id="centertabs" class="center-tabs" data-i18n-aria-label="nav.views">'
-        '<button id="centertab-home" type="button" class="center-tab-btn" aria-current="page" onclick="enterHome({reason:\'nav\'})" data-i18n-title="nav.home"><span class="btn-icon"><svg class="lineicon" viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 8 8 3l5.5 5M4 7v6h3v-3.5h2V13h3V7"/></svg></span> <span class="btn-label" data-i18n="nav.home">${t:nav.home}</span></button>'
-        '<button id="centertab-reader" type="button" class="center-tab-btn" onclick="setCenterView(\'reader\')" title="${t:ws.view.reader_title}" aria-label="${t:ws.view.reader}"><span class="btn-icon"><svg class="lineicon" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 2.5h5l3 3v8H4zM9 2.5v3h3M6 8.5h4M6 11h4"/></svg></span> <span class="btn-label">${t:ws.view.reader}</span></button>'
-        '<button id="centertab-graph" type="button" class="center-tab-btn" onclick="setCenterView(\'graph\')" title="${t:ws.view.graph_title}" aria-label="${t:nav.graph}"><span class="btn-icon"><svg class="lineicon" viewBox="0 0 16 16" aria-hidden="true"><circle cx="4" cy="4" r="1.8"/><circle cx="12" cy="6" r="1.8"/><circle cx="7" cy="12" r="1.8"/><path d="M5.7 4.5 10.3 5.6M11 7.6 8.2 10.7M4.6 5.7 6.4 10.3"/></svg></span> <span class="btn-label">${t:nav.graph}</span></button>'
-        '<button id="centertab-presentation" type="button" class="center-tab-btn" onclick="setCenterView(\'presentation\')" title="${t:ws.view.presentation_title}" aria-label="${t:ws.view.presentation}"><span class="btn-icon"><svg class="lineicon" viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 3.5h11v7h-11zM8 10.5v3M5.5 13.5h5"/></svg></span> <span class="btn-label">${t:ws.view.presentation}</span></button>'
-        "</nav></div>"
-    )
     ws_hamburger_extra = (
         '<button type="button" id="palettebtn" onclick="openCommandPaletteFromMenu()" data-i18n-title="nav.palette.open_title" data-i18n-aria-label="nav.palette.open"><span class="btn-icon" data-icon="search"></span> <span class="app-menu-label" data-i18n="nav.palette.open">${t:nav.palette.open}</span><kbd class="app-menu-kbd">/</kbd></button>'
         '<div id="graph-section" class="app-menu-sec" aria-label="${t:ws.menu.graph_tools}">'
@@ -102,19 +92,15 @@ def _build_standalone_graph_html() -> str:
     ws_appbar = chrome.render_appbar_html(
         bar_id="bar",
         brand_id="appbar-brand",
-        brand_href="./",
-        brand_onclick="if(!event.ctrlKey&&!event.metaKey&&event.button===0){event.preventDefault();enterHome({reason:'brand'});}",
-        brand_title_key="ws.bar.brand_title",
+        brand_title_key="nav.brand_home",
         brand_extra_html="",
         center_id="centerhead",
         kb_picker_html=ws_kb_picker,
-        center_extra_html=ws_center_extra,
+        center_tabs_mode="workspace",
+        center_tabs_active="home",
         end_id="viewoptions",
         ingest_enabled=True,
         ingest_hidden=True,
-        home_href="./",
-        home_onclick="if(!event.ctrlKey&&!event.metaKey&&event.button===0){event.preventDefault();enterHome({reason:'nav'});}",
-        home_current=True,
         synd_href="/syndication",
         synd_hidden=True,
         hamburger_extra_html=ws_hamburger_extra,
@@ -127,7 +113,6 @@ def _build_standalone_graph_html() -> str:
         show_logout=True,
         logout_hidden=True,
     )
-    ws_appbar = ws_appbar.replace('<div class="appbar-palette-slot">', '<div id="netsearch" class="appbar-palette-slot">')
     index_tmpl = (
         index_tmpl.replace("<!-- __COMMON_APPBAR__ -->", ws_appbar)
         .replace("<!-- __COMMON_CMDPALETTE__ -->", chrome.render_cmdpalette_html())
@@ -214,10 +199,6 @@ def _build_standalone_syndication_html() -> str:
         '<span class="theme-caret" aria-hidden="true">▾</span>'
         "</div></div>"
     )
-    synd_center_extra = (
-        '<span id="active-stream-title" class="appbar-title kb-only" data-i18n="synd.kb.stream.all">All ingested documents</span>'
-        '<span id="client-stream-title" class="appbar-title client-only"></span>'
-    )
     synd_end_extra = (
         '<button type="button" id="btn-note-new" class="bar-ingest-btn client-only" data-i18n-title="synd.compose.new_note_title" hidden>'
         '<span data-icon="edit"></span> <span class="btn-label" data-i18n="synd.compose.new_note">${t:synd.compose.new_note}</span>'
@@ -243,19 +224,19 @@ def _build_standalone_syndication_html() -> str:
     synd_appbar = chrome.render_appbar_html(
         bar_id="synd-bar",
         brand_id="appbar-brand",
-        brand_href="/",
         brand_title_key="nav.brand_home",
         brand_extra_html="",
         center_id="synd-center",
         kb_picker_html=synd_kb_picker,
-        center_extra_html=synd_center_extra,
+        center_tabs_mode="links",
+        center_tabs_active="syndication",
+        workspace_href="__SYND_WORKSPACE_HOME__",
         end_id="synd-end",
         ingest_enabled=True,
         ingest_btn_class="kb-only",
         end_extra_html=synd_end_extra,
-        home_href="/",
         synd_href="/syndication",
-        synd_current=True,
+        synd_hidden=False,
         hamburger_extra_html=synd_hamburger_extra,
         moderation_href="/moderation",
         moderation_hidden=False,
@@ -415,11 +396,7 @@ def render_syndication_page(bundle_html: str, *, base_url: str, repo: str, ga_ta
         .replace("__CLAIRE_STORAGE_KEY__", storage_key)
         .replace("<!-- __I18N_CATALOG__ -->", f'<script id="claire-i18n-catalog" type="application/json">{catalog_json}</script>')
     )
-    if home_url:
-        rendered = rendered.replace('href="/" id="appbar-brand"', f'href="{home_url}" id="appbar-brand"').replace(
-            'id="homelinkbtn" class="bar-icon-btn" href="/"',
-            f'id="homelinkbtn" class="bar-icon-btn" href="{home_url}"',
-        )
+    rendered = rendered.replace("__SYND_WORKSPACE_HOME__", home_url or "/")
     if is_admin_viewer:
         rendered = rendered.replace(
             '<a id="consolelinkbtn" class="app-menu-item" href="/settings/reader"',

@@ -97,7 +97,19 @@ function isPwaOrMobileLaunch() {
   }
 }
 
+function requestedUrlView() {
+  try {
+    var v = (new URLSearchParams(window.location.search).get('view') || '').trim().toLowerCase();
+    return (v === 'home' || v === 'reader' || v === 'graph') ? v : '';
+  } catch (_) {
+    return '';
+  }
+}
+
 function shouldDefaultToReader(stats) {
+  var urlView = requestedUrlView();
+  if (urlView === 'reader') return true;
+  if (urlView === 'graph' || urlView === 'home') return false;
   if (OPEN_ITEM.kind === 'entity') return false;
   var hasActiveIngest = false;
   if (stats && Array.isArray(stats.jobs)) {
@@ -120,8 +132,10 @@ function switchView(mode) {
 }
 
 var initialDefaultToReader = shouldDefaultToReader(null);
-// The first view is the home overview (design HD1). A launch on a narrow screen or as an installed application starts in the reader, and a link to a node starts in the graph.
+// The first view is the home overview (design HD1). An explicit ?view= query takes precedence, followed by a narrow/installed reader default or a link to a node.
 function initialCenterView(){
+  var urlView = requestedUrlView();
+  if(urlView) return urlView;
   if(initialDefaultToReader) return 'reader';
   if(OPEN_ITEM.kind === 'entity') return 'graph';
   return 'home';
@@ -5963,8 +5977,10 @@ const ClaireStatusBanner = (function(){
 // documents와 /whoami를 병렬로 읽되, scope가 확정되기 전 렌더는 항상 read-only다.
 syncThemeBtn();   // 저장된 테마에 맞춰 달/해 아이콘 동기화(테마 자체는 head 인라인에서 선적용)
 fetchThemes();    // 지식 관리자가 정의한 테마 목록을 조회하여 셀렉터 구성
-if(initialDefaultToReader && typeof setCenterView === 'function'){
-  setCenterView('reader');
+const bootView = initialCenterView();
+if(bootView !== 'home' && typeof setCenterView === 'function'){
+  centerView = 'home';
+  setCenterView(bootView);
 }
 loadThemeDocuments();
 fetch(apiUrl('whoami')).then(r=>{ if(!r.ok) throw new Error('whoami failed'); return r.json(); }).then(d=>{

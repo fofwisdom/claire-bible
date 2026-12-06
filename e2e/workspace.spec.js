@@ -772,9 +772,13 @@ test('provider management lives in the admin console and the root topbar shows o
     () => page.evaluate(() => window.claireDebug?.stabilized),
   ).toBe(true);
 
-  // 3. The admin owner sees the appbar-end icons left to right (#queuebtn -> #homelinkbtn -> #syndlink -> #hamburger-btn) and finds the console icon inside the hamburger menu
+  // 3. The admin owner sees #centertab-syndication, the appbar-end icons left to right (#addbtn -> #queuebtn -> #hamburger-btn) without #homelinkbtn/#syndlink, and finds the console icon inside the hamburger menu
+  await expect(page.locator('#homelinkbtn')).toHaveCount(0);
+  await expect(page.locator('#syndlink')).toHaveCount(0);
+  await expect(page.locator('#centertab-syndication')).toBeVisible();
+  await expect(page.locator('#addbtn')).toBeVisible();
   await expect(page.locator('#queuebtn')).toBeVisible();
-  const endOrder = await page.evaluate(() => ['#queuebtn', '#homelinkbtn', '#syndlink', '#hamburger-btn'].map((s) => document.querySelector(s).getBoundingClientRect().left));
+  const endOrder = await page.evaluate(() => ['#addbtn', '#queuebtn', '#hamburger-btn'].map((s) => document.querySelector(s).getBoundingClientRect().left));
   for (let i = 1; i < endOrder.length; i += 1) {
     expect(endOrder[i]).toBeGreaterThan(endOrder[i - 1]);
   }
@@ -1379,10 +1383,11 @@ test('brand logo click restores default home state (degree, center view, title, 
   await page.locator('#centertab-reader').click();
   await expect(page.locator('body')).toHaveAttribute('data-center-view', 'reader');
 
-  // 3. Click brand logo anchor
+  // 3. Click brand logo anchor (navigates to "/", which in single mode redirects to workspace root and resets boot state)
   const brand = page.locator('a.brand');
   await expect(brand).toBeVisible();
-  await brand.click();
+  await Promise.all([page.waitForNavigation({ waitUntil: 'domcontentloaded' }), brand.click()]);
+  await expect.poll(() => page.evaluate(() => window.claireDebug?.stabilized)).toBe(true);
 
   // 4. Verify restored state identical to boot
   await expect(page.locator('body')).toHaveAttribute('data-center-view', 'home');
@@ -1392,6 +1397,7 @@ test('brand logo click restores default home state (degree, center view, title, 
   expect(restoredDeg).toBe(initialDeg);
   await expect(page.locator('#q')).toHaveValue('');
   expect(page.url()).toBe(initialUrl);
+  await page.unrouteAll({ behavior: 'ignoreErrors' });
   expect(pageErrors).toEqual([]);
 });
 

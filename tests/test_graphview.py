@@ -123,7 +123,7 @@ def test_graph_html_self_contained_markers():
     assert "semanticSearch" in GRAPH_HTML and 'id="q"' in GRAPH_HTML    # 검색 입력창 및 비동기 검색
     assert "cancelServerSearch" in GRAPH_HTML and "currentSearchSeq" in GRAPH_HTML  # 비동기 검색 경쟁 방지
     assert "mode:searchMode" in GRAPH_HTML  # FTS / Hybrid 명시적 모드 전달
-    assert 'id="netsearch"' in GRAPH_HTML and 'id="barsearch"' in GRAPH_HTML  # 헤더 통합 검색창
+    assert 'class="appbar-palette-slot"' in GRAPH_HTML and 'id="palettetrigger"' in GRAPH_HTML and 'id="barsearch"' in GRAPH_HTML  # 헤더 팔레트 트리거 및 목록 필터
     assert "synthSet" in GRAPH_HTML and "addToSynth" in GRAPH_HTML      # 종합 수집(inspect와 분리)
     assert 'id="authstate"' not in GRAPH_HTML and 'id="hamburger-btn"' in GRAPH_HTML and 'id="pop-hamburger-menu"' in GRAPH_HTML and "setAccessScope" in GRAPH_HTML
     assert 'id="dedupbtn"' not in GRAPH_HTML and 'openDedup' not in GRAPH_HTML and 'menu-danger-sep' in GRAPH_HTML
@@ -259,7 +259,8 @@ def test_right_menu_compact_icon_mode_markers():
     picker_pos = GRAPH_HTML.index('id="theme-picker-wrap"')
     assert nav_pos < palette_pos < picker_pos
     nav_slice = GRAPH_HTML[nav_pos:palette_pos]
-    assert nav_slice.index('href="/"') < nav_slice.index('href="/themes"') < nav_slice.index('href="/directory"') < nav_slice.index('href="/about"')
+    assert nav_slice.index('href="/themes"') < nav_slice.index('href="/directory"') < nav_slice.index('href="/about"')
+    assert 'href="/"' not in nav_slice
 
 
 def test_right_menu_graph_section_markers():
@@ -271,13 +272,14 @@ def test_right_menu_graph_section_markers():
     assert ".app-menu-sec-title{" in GRAPH_HTML
     assert 'id="addbtn"' in GRAPH_HTML and 'id="pop-ingest-menu"' in GRAPH_HTML
     assert 'id="modal-ingest"' in GRAPH_HTML and 'id="modal-reingest"' in GRAPH_HTML and 'id="modal-regen"' in GRAPH_HTML
-    assert GRAPH_HTML.index('id="notifybtn"') < GRAPH_HTML.index('id="queuebtn"') < GRAPH_HTML.index('id="homelinkbtn"') < GRAPH_HTML.index('id="syndlink"') < GRAPH_HTML.index('id="hamburger-btn"')
-    assert 'data-icon="layers"' in GRAPH_HTML[GRAPH_HTML.index('id="queuebtn"'):GRAPH_HTML.index('id="homelinkbtn"')]
-    assert 'data-icon="rss"' in GRAPH_HTML[GRAPH_HTML.index('id="syndlink"'):GRAPH_HTML.index('id="hamburger-btn"')]
+    assert 'id="homelinkbtn"' not in GRAPH_HTML and 'id="syndlink"' not in GRAPH_HTML
+    assert GRAPH_HTML.index('id="notifybtn"') < GRAPH_HTML.index('id="queuebtn"') < GRAPH_HTML.index('id="hamburger-btn"')
+    assert 'data-icon="layers"' in GRAPH_HTML[GRAPH_HTML.index('id="queuebtn"'):GRAPH_HTML.index('id="hamburger-btn"')]
     assert GRAPH_HTML.index('id="pop-hamburger-menu"') < GRAPH_HTML.index('id="themebtn"') < GRAPH_HTML.index('id="menusyndlink"')
     assert 'data-icon="rss"' in GRAPH_HTML[GRAPH_HTML.index('id="menusyndlink"'):GRAPH_HTML.index('id="moderationlinkbtn"')]
     assert 'id="centertab-graph"' in GRAPH_HTML
     assert 'id="centertab-reader"' in GRAPH_HTML
+    assert 'id="centertab-syndication"' in GRAPH_HTML
     assert 'id="centertab-stream"' not in GRAPH_HTML
     assert 'id="streamtabs"' not in GRAPH_HTML
     assert "openDocGraph" in GRAPH_HTML
@@ -313,7 +315,8 @@ def test_stat_location_and_center_view_right_menu_modes():
     assert '#centertab-graph' in GRAPH_HTML
     assert '#centertab-reader' in GRAPH_HTML
     assert '#centertab-stream' not in GRAPH_HTML
-    assert '#netsearch{padding:8px 18px;border-bottom:1px solid var(--border)' in GRAPH_HTML
+    assert '.appbar-palette-slot{display:flex;align-items:center;' in GRAPH_HTML
+    assert 'id="netsearch"' not in GRAPH_HTML
     # The tools of the reader head: redit < rzoom < rshare < rctx. The context button is in the place of the old close button.
     redit_pos = GRAPH_HTML.index('class="redit"')
     rzoom_pos = GRAPH_HTML.index('class="rzoom"')
@@ -544,9 +547,9 @@ def test_render_graph_html_default():
     html = render_graph_html()
     assert "https://github.com/fofwisdom/claire-bible" in html
     assert "fofwisdom/claire-bible" in html
-    assert '<a class="brand"' in html
-    assert 'onclick="if(!event.ctrlKey&&!event.metaKey&&event.button===0){event.preventDefault();enterHome({reason:\'brand\'});}"' in html
-    assert 'title="Claire Bible home (knowledge graph)"' in html
+    assert '<a class="brand" href="/" id="appbar-brand"' in html
+    assert 'onclick=' not in html[html.index('<a class="brand"'):html.index('</a>', html.index('<a class="brand"'))]
+    assert 'title="Claire Bible home"' in html
     assert 'function resetHome()' in html
     assert 'function enterHome(' in html
     assert 'id="repolink"' in html
@@ -666,8 +669,8 @@ def test_unified_search_ui_components():
     assert 'id="sem"' not in GRAPH_HTML
     assert 'toggleAdvSearch' not in GRAPH_HTML
 
-    # 헤더 통합 검색창 핵심 컴포넌트 검증
-    assert 'id="netsearch"' in GRAPH_HTML
+    # 헤더 커맨드 팔레트 및 목록 필터 핵심 컴포넌트 검증
+    assert 'class="appbar-palette-slot"' in GRAPH_HTML
     assert 'id="barsearch"' in GRAPH_HTML
     assert 'id="q"' in GRAPH_HTML
     assert 'id="palettetrigger"' in GRAPH_HTML  # the header has the button of the command palette; the filter is in the list pane
@@ -967,7 +970,7 @@ def test_common_header_height_and_component_synchronization():
     # 2. 중앙 헤더 내 검색창(#barsearch)과 탭 컨트롤(.center-tabs)이 34px 높이와 6px 반경으로 상호 동기화됨
     # The rule of the palette button is in appbar.css (one application bar for all pages).
     assert ".palette-trigger{display:flex;align-items:center;position:relative;flex:1 1 130px;min-width:96px;width:100%;max-width:260px;height:34px;box-sizing:border-box;background:var(--panel-bg);border:1px solid var(--border);border-radius:6px;" in GRAPH_HTML
-    assert ".center-tabs{\n    display:inline-flex;align-items:center;gap:2px;\n    height:34px;box-sizing:border-box;\n    background:var(--sec-bg);padding:2px;border-radius:6px;" in GRAPH_HTML
+    assert ".center-tabs{display:inline-flex;align-items:center;gap:2px;height:34px;box-sizing:border-box;background:var(--sec-bg);padding:2px;border-radius:6px;" in GRAPH_HTML
 
     # 3. 우측 상세 닫기 버튼(#detailclose)도 34px 정사각 및 6px 반경으로 일치함
     assert "#detailclose{height:34px;width:34px;min-height:34px;min-width:34px;box-sizing:border-box;" in GRAPH_HTML
@@ -1024,8 +1027,9 @@ def test_default_graph_view_and_stream_tabs_separation():
     assert '<body class="ro ctx-closed" data-auth-scope="unknown" data-active-pane="graph" data-center-view="home">' in GRAPH_HTML
     assert 'id="centertab-home" type="button" class="center-tab-btn" aria-current="page"' in GRAPH_HTML
 
-    # 2. 로고(brand) 클릭 시 홈 보기 복원
-    assert 'title="${t:ws.bar.brand_title}"' in GRAPH_HTML
+    # 2. 로고(brand)는 루트("/")로 연결
+    assert '<a class="brand" href="/" id="appbar-brand"' in GRAPH_HTML
+    assert 'title="${t:nav.brand_home}"' in GRAPH_HTML
 
     # 3. enterHome() 및 resetHome() 호출 시 홈 뷰로 복원
     r_home_start = GRAPH_HTML.index("async function enterHome(")
@@ -1051,7 +1055,8 @@ def test_default_graph_view_and_stream_tabs_separation():
     assert 'id="centertab-reader"' in centertabs_content
     assert 'id="centertab-graph"' in centertabs_content
     assert 'id="centertab-presentation"' in centertabs_content
-    assert centertabs_content.index('id="centertab-home"') < centertabs_content.index('id="centertab-reader"') < centertabs_content.index('id="centertab-graph"') < centertabs_content.index('id="centertab-presentation"')
+    assert 'id="centertab-syndication"' in centertabs_content
+    assert centertabs_content.index('id="centertab-home"') < centertabs_content.index('id="centertab-reader"') < centertabs_content.index('id="centertab-graph"') < centertabs_content.index('id="centertab-presentation"') < centertabs_content.index('id="centertab-syndication"')
     assert 'id="centertab-stream"' not in centertabs_content
 
 
@@ -1144,7 +1149,7 @@ def test_mobile_view_improvements_and_drawer_navigation():
     assert 'id="graphdocpick"' in GRAPH_HTML
 
     # 3. 모바일 전용 본문 목록 버튼 스타일 (데스크톱 숨김, 모바일 표시)
-    assert ".mobile-doclist-btn{\n    display:none!important;" in GRAPH_HTML
+    assert ".mobile-doclist-btn{display:none!important;" in GRAPH_HTML
     assert ".mobile-doclist-btn{\n      display:inline-flex!important;\n" in GRAPH_HTML
 
     # 4. 본문 목록 팝업 드로어 형태 (왼쪽 슬라이드, translateX) 및 닫기 버튼

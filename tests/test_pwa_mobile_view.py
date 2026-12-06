@@ -296,16 +296,17 @@ def test_syndication_excluded_from_manifests():
 
 
 def _assert_workspace_syndication_rule(html: str) -> None:
-    """Rule of docs/implementation/WEBUI.md §2: the workspace links to /syndication only from the application bar (one link, hidden until the script shows it to the owner) and from the stage strip of the home view. The workspace has no syndication view."""
+    """Rule of docs/implementation/WEBUI.md §2: the workspace links to /syndication only from the center tabs / hamburger menu (hidden until the script shows them to the owner) and from the stage strip of the home view. The workspace has no syndication view."""
     links = re.findall(r'<a\b[^>]*href="/syndication[^"]*"[^>]*>', html)
-    bar_links = [tag for tag in links if 'id="syndlink"' in tag]
+    bar_links = [tag for tag in links if 'id="centertab-syndication"' in tag]
     assert len(bar_links) == 1
     assert " hidden" in bar_links[0]
     menu_links = [tag for tag in links if 'id="menusyndlink"' in tag]
     assert len(menu_links) == 1
     assert " hidden" in menu_links[0]
-    assert all('id="syndlink"' in tag or 'id="menusyndlink"' in tag or 'class="home-flow-stage"' in tag for tag in links)
-    assert 'id="centertab-syndication"' not in html
+    assert all('id="centertab-syndication"' in tag or 'id="menusyndlink"' in tag or 'class="home-flow-stage"' in tag for tag in links)
+    assert 'id="syndlink"' not in html
+    assert 'id="homelinkbtn"' not in html
     assert 'id="syndication-tab"' not in html
     assert 'class="syndication"' not in html
     bottom_bar = re.search(r'<nav id="botnav".*?</nav>', html, re.S)

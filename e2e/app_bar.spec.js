@@ -1,14 +1,17 @@
 const { test, expect } = require('@playwright/test');
 const { authenticateWithCookie } = require('./support/console_pages');
 
-// Application bar (docs/implementation/WEBUI.md §2): the workspace, /syndication, and the console have one bar with the same structure and rules.
+// Application bar (docs/implementation/WEBUI.md §2): workspace, /syndication, console, and public pages share one unified bar structure and styling.
 // Each test sets its own seeded session cookie directly (e2e/seed_db.py).
 const login = (page, n) => authenticateWithCookie(page, `e2e-appbar${n}-token-0123456789abcde`, '/');
 const PAGES = [
-  { name: 'workspace', path: '/', currentPattern: /^\/@e2eadmin\/$/ },  // single mode: "/" gives 302 to /@{username}/ (KNOWLEDGE_FEDERATION_DESIGN.md Section 15)
-  { name: 'syndication', path: '/syndication', currentPattern: /^\/syndication$/ },
+  { name: 'workspace', path: '/', expectCenterActive: 'centertab-home' },
+  { name: 'syndication', path: '/syndication', currentPattern: /^\/syndication$/, expectCenterActive: 'centertab-syndication' },
   { name: 'console', path: '/settings/reader', currentPattern: /^\/(?:admin|settings)$/ },
   { name: 'admin', path: '/admin/server', currentPattern: /^\/(?:admin|settings)$/ },
+  { name: 'themes', path: '/themes' },
+  { name: 'directory', path: '/directory' },
+  { name: 'about', path: '/about' },
 ];
 
 async function barFacts(page) {
@@ -16,6 +19,7 @@ async function barFacts(page) {
     const bar = document.querySelector('header.appbar');
     const style = getComputedStyle(bar);
     const brand = bar.querySelector('.bar-brand-group a.brand');
+    const brandStyle = brand ? getComputedStyle(brand) : null;
     const navLinks = Array.from(bar.querySelectorAll('.pub-appbar-nav a')).map((a) => ({
       href: new URL(a.href).pathname,
       text: a.textContent.trim(),
@@ -23,8 +27,15 @@ async function barFacts(page) {
     }));
     const paletteEl = bar.querySelector('.appbar-center #palettetrigger');
     const pickerEl = bar.querySelector('.appbar-center .theme-picker-wrap');
-    const current = bar.querySelector('.appbar-end a[aria-current="page"]');
-    const visibleEndOrder = ['#queuebtn', '#homelinkbtn', '#syndlink', '#hamburger-btn'].map((sel) => {
+    const centerTabs = Array.from(bar.querySelectorAll('#centertabs .center-tab-btn')).filter((el) => !el.hidden).map((el) => ({
+      id: el.id,
+      visible: getComputedStyle(el).display !== 'none' && el.getBoundingClientRect().width > 0,
+      ariaCurrent: el.getAttribute('aria-current'),
+      href: el.tagName === 'A' ? new URL(el.href).pathname : null,
+      left: Math.round(el.getBoundingClientRect().left),
+    }));
+    const current = bar.querySelector('.appbar-end a[aria-current="page"], #centertabs a[aria-current="page"]');
+    const visibleEndOrder = ['#addbtn', '#queuebtn', '#hamburger-btn'].map((sel) => {
       const el = bar.querySelector(`.appbar-end ${sel}`);
       if (!el || el.hidden) return null;
       const r = el.getBoundingClientRect();
@@ -39,20 +50,24 @@ async function barFacts(page) {
       brandText: brand ? brand.textContent.trim() : null,
       brandPath: brand ? new URL(brand.href).pathname : null,
       brandLeft: brand ? Math.round(brand.getBoundingClientRect().left) : -1,
+      brandFontSize: brandStyle ? brandStyle.fontSize : null,
+      brandFontWeight: brandStyle ? brandStyle.fontWeight : null,
+      brandColor: brandStyle ? brandStyle.color : null,
       navLinks,
       paletteLeft: paletteEl ? Math.round(paletteEl.getBoundingClientRect().left) : -1,
       pickerLeft: pickerEl && getComputedStyle(pickerEl).display !== 'none' ? Math.round(pickerEl.getBoundingClientRect().left) : null,
+      centerTabs,
+      centerSyndIcon: !!bar.querySelector('#centertab-syndication .btn-icon svg.lineicon'),
       listToggleCount: document.querySelectorAll('#listtoggle').length,
       paletteVisible: !!paletteEl && getComputedStyle(paletteEl).display !== 'none',
       authStateCount: document.querySelectorAll('#authstate').length,
       visibleTopLogout,
       visibleEndOrder,
       notifyLeft,
-      syndicationLinks: bar.querySelectorAll('.appbar-end > a[href^="/syndication"]').length,
-      syndIcon: bar.querySelector('.appbar-end #syndlink')?.getAttribute('data-icon') || null,
+      endSyndicationLinks: bar.querySelectorAll('.appbar-end > a#syndlink, .appbar-end > a[href^="/syndication"]').length,
       queueIcon: bar.querySelector('.appbar-end #queuebtn [data-icon]')?.getAttribute('data-icon') || null,
       menuSyndIcon: document.querySelector('#pop-hamburger-menu #menusyndlink [data-icon]')?.getAttribute('data-icon') || null,
-      homeLinks: bar.querySelectorAll('.appbar-end > a#homelinkbtn').length,
+      homeLinks: bar.querySelectorAll('#homelinkbtn').length,
       hamburgerConsoleLinks: bar.querySelectorAll('#pop-hamburger-menu a#consolelinkbtn').length,
       hamburgerLogoutForms: bar.querySelectorAll('#pop-hamburger-menu form[action="/logout"]').length,
       topThemeSwitchCount: bar.querySelectorAll('.appbar-end > #themebtn').length,
@@ -63,24 +78,22 @@ async function barFacts(page) {
   });
 }
 
-test('the three pages share one app bar, palette trigger, right-to-left icons, hamburger menu, and ingest popups', async ({ page }) => {
+test('all pages share one unified app bar, center tabs, right-to-left icons, hamburger menu, and ingest popups', async ({ page }) => {
   await page.setViewportSize({ width: 1360, height: 800 });
   await login(page, 1);
-  await expect(page.locator('#syndlink')).toBeVisible();
+  await expect(page.locator('#centertab-syndication')).toBeVisible();
   await expect(page.locator('#queuebtn')).toBeVisible();
   const facts = [];
   for (const target of PAGES) {
     await page.goto(target.path, { waitUntil: 'domcontentloaded' });
     await expect(page.locator('header.appbar')).toHaveCount(1);
-    await expect(page.locator('#syndlink')).toBeVisible();
+    await expect(page.locator('#centertab-syndication')).toBeVisible();
     await expect(page.locator('#queuebtn')).toBeVisible();
     const fact = await barFacts(page);
     expect(fact.brandText, target.name).toBe('Claire Bible');
-    // In single mode the workspace is at /@{username}/ (KNOWLEDGE_FEDERATION_DESIGN.md Section 15): its brand goes to the home of its knowledge base. The other pages link to "/", which gives 302 to the same place.
-    expect(fact.brandPath, target.name).toBe(target.name === 'workspace' ? '/@e2eadmin/' : '/');
+    expect(fact.brandPath, target.name).toBe('/');
     expect(fact.listToggleCount, target.name).toBe(0);
     expect(fact.navLinks.map((n) => [n.href, n.text]), target.name).toEqual([
-      ['/', '홈'],
       ['/themes', '테마'],
       ['/directory', '디렉터리'],
       ['/about', '소개'],
@@ -91,24 +104,34 @@ test('the three pages share one app bar, palette trigger, right-to-left icons, h
       expect(leftPositions[i], `${target.name} left-to-right order[${i}]`).toBeGreaterThan(leftPositions[i - 1]);
     }
     expect(fact.paletteVisible, target.name).toBe(true);
+    const baseCenterTabs = fact.centerTabs.filter((t) => t.id !== 'centertab-presentation');
+    expect(baseCenterTabs.map((t) => t.id), target.name).toEqual(['centertab-home', 'centertab-reader', 'centertab-graph', 'centertab-syndication']);
+    expect(baseCenterTabs.every((t) => t.visible), target.name).toBe(true);
+    expect(fact.centerSyndIcon, target.name).toBe(true);
+    if (target.expectCenterActive) {
+      const activeTab = fact.centerTabs.find((t) => t.id === target.expectCenterActive);
+      expect(activeTab?.ariaCurrent, target.name).toBe('page');
+    }
     expect(fact.authStateCount, target.name).toBe(0);
     expect(fact.visibleTopLogout, target.name).toBe(0);
-    expect(fact.homeLinks, target.name).toBe(1);
-    expect(fact.syndicationLinks, target.name).toBe(1);
-    expect(fact.syndIcon, target.name).toBe('rss');
+    expect(fact.homeLinks, target.name).toBe(0);
+    expect(fact.endSyndicationLinks, target.name).toBe(0);
     expect(fact.queueIcon, target.name).toBe('layers');
     expect(fact.menuSyndIcon, target.name).toBe('rss');
     expect(fact.hamburgerConsoleLinks, target.name).toBe(1);
     expect(fact.hamburgerLogoutForms, target.name).toBe(1);
     expect(fact.topThemeSwitchCount, target.name).toBe(0);
     expect(fact.menuThemeSwitch, target.name).toBe(true);
-    expect(fact.currentPath, target.name).toMatch(target.currentPattern);
+    if (target.currentPattern) {
+      expect(fact.currentPath, target.name).toMatch(target.currentPattern);
+    }
     expect(fact.inputs, target.name).toBe(0);
 
-    // Order from left to right along .appbar-end: (notifybtn ->) queuebtn -> homelinkbtn -> syndlink -> hamburger-btn (rightmost).
+    // Order from left to right along .appbar-end: addbtn -> (notifybtn ->) queuebtn -> hamburger-btn (rightmost).
     expect(fact.visibleEndOrder.every((item) => item && item.width > 0), target.name).toBe(true);
     if (fact.notifyLeft !== null) {
-      expect(fact.visibleEndOrder[0].left, `${target.name} #queuebtn right of #notifybtn`).toBeGreaterThan(fact.notifyLeft);
+      expect(fact.notifyLeft, `${target.name} #notifybtn right of #addbtn`).toBeGreaterThan(fact.visibleEndOrder[0].left);
+      expect(fact.visibleEndOrder[1].left, `${target.name} #queuebtn right of #notifybtn`).toBeGreaterThan(fact.notifyLeft);
     }
     for (let i = 1; i < fact.visibleEndOrder.length; i += 1) {
       expect(fact.visibleEndOrder[i].left, `${target.name} ${fact.visibleEndOrder[i].sel}`).toBeGreaterThan(fact.visibleEndOrder[i - 1].left);
@@ -137,11 +160,14 @@ test('the three pages share one app bar, palette trigger, right-to-left icons, h
 
     facts.push(fact);
   }
-  expect(new Set(facts.map((fact) => fact.height)).size, JSON.stringify(facts.map((fact) => fact.height))).toBe(1);
+  expect(new Set(facts.map((fact) => fact.height)).size, JSON.stringify(facts.map((fact) => [fact.brandText, fact.height]))).toBe(1);
   expect(new Set(facts.map((fact) => fact.background)).size).toBe(1);
+  expect(new Set(facts.map((fact) => fact.brandFontSize)).size, JSON.stringify(facts.map((fact) => fact.brandFontSize))).toBe(1);
+  expect(new Set(facts.map((fact) => fact.brandFontWeight)).size, JSON.stringify(facts.map((fact) => fact.brandFontWeight))).toBe(1);
+  expect(new Set(facts.map((fact) => fact.brandColor)).size, JSON.stringify(facts.map((fact) => fact.brandColor))).toBe(1);
 
-  // Ingest button opens the shared dropdown and opens modal popups identically on / and /syndication.
-  for (const path of ['/', '/syndication']) {
+  // Ingest button opens the shared dropdown and opens modal popups identically across workspace, /syndication, /settings/reader, and /themes.
+  for (const path of ['/', '/syndication', '/settings/reader', '/themes']) {
     await page.goto(path, { waitUntil: 'domcontentloaded' });
     await expect(page.locator('#addbtn')).toBeVisible();
     await page.locator('#addbtn').click();
@@ -150,18 +176,19 @@ test('the three pages share one app bar, palette trigger, right-to-left icons, h
     await expect(page.locator('dialog#modal-ingest')).toBeVisible();
     await page.keyboard.press('Escape');
     await expect(page.locator('dialog#modal-ingest')).toBeHidden();
+    if (path === '/' || path === '/syndication') {
+      await page.locator('#addbtn').click();
+      await page.locator('#ingest-opt-reingest').click();
+      await expect(page.locator('dialog#modal-reingest')).toBeVisible();
+      await page.keyboard.press('Escape');
+      await expect(page.locator('dialog#modal-reingest')).toBeHidden();
 
-    await page.locator('#addbtn').click();
-    await page.locator('#ingest-opt-reingest').click();
-    await expect(page.locator('dialog#modal-reingest')).toBeVisible();
-    await page.keyboard.press('Escape');
-    await expect(page.locator('dialog#modal-reingest')).toBeHidden();
-
-    await page.locator('#addbtn').click();
-    await page.locator('#ingest-opt-regen').click();
-    await expect(page.locator('dialog#modal-regen')).toBeVisible();
-    await page.keyboard.press('Escape');
-    await expect(page.locator('dialog#modal-regen')).toBeHidden();
+      await page.locator('#addbtn').click();
+      await page.locator('#ingest-opt-regen').click();
+      await expect(page.locator('dialog#modal-regen')).toBeVisible();
+      await page.keyboard.press('Escape');
+      await expect(page.locator('dialog#modal-regen')).toBeHidden();
+    }
   }
 });
 
@@ -181,9 +208,9 @@ test('the light and dark switch of one page applies to the other pages', async (
   }
 });
 
-test('a narrow screen keeps top bar controls accessible without overflow across all three pages', async ({ page }) => {
+test('a narrow screen keeps top bar controls accessible without overflow across all surfaces', async ({ page }) => {
   await login(page, 3);
-  await expect(page.locator('#syndlink')).toBeVisible();
+  await expect(page.locator('#centertab-syndication')).toBeVisible();
   await expect(page.locator('#queuebtn')).toBeVisible();
   for (const vp of [{ width: 900, height: 800 }, { width: 375, height: 812 }]) {
     await page.setViewportSize(vp);
@@ -191,11 +218,15 @@ test('a narrow screen keeps top bar controls accessible without overflow across 
       await page.goto(target.path, { waitUntil: 'domcontentloaded' });
       await expect(page.locator('header.appbar a.brand')).toBeVisible();
       await expect(page.locator('#listtoggle')).toHaveCount(0);
-      await expect(page.locator('header.appbar .pub-appbar-nav a')).toHaveCount(4);
+      await expect(page.locator('#homelinkbtn')).toHaveCount(0);
+      await expect(page.locator('#syndlink')).toHaveCount(0);
+      await expect(page.locator('header.appbar .pub-appbar-nav a')).toHaveCount(3);
       await expect(page.locator('#palettetrigger')).toBeVisible();
+      if (target.name !== 'workspace' || vp.width > 720) {
+        await expect(page.locator('#centertab-syndication')).toBeVisible();
+      }
+      await expect(page.locator('#addbtn')).toBeVisible();
       await expect(page.locator('#queuebtn')).toBeVisible();
-      await expect(page.locator('#homelinkbtn')).toBeVisible();
-      await expect(page.locator('#syndlink')).toBeVisible();
       await expect(page.locator('#hamburger-btn')).toBeVisible();
       const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
       expect(overflow, `${target.name} ${vp.width}x${vp.height}`).toBeLessThanOrEqual(0);
