@@ -27,6 +27,7 @@
   - [`SCHEMA_VERSIONING.md`](../implementation/SCHEMA_VERSIONING.md)
   - [`WORLDVIEW_ISOLATION_AND_CONTAMINATION_CONTROL_DESIGN.md`](WORLDVIEW_ISOLATION_AND_CONTAMINATION_CONTROL_DESIGN.md) (Phase 1 amendment, `SCHEMA_VERSION = 65`: mixed personal KB governance, unidirectional `real -> fictional` firewall, admin-only audited exception, `same_as` vs `based_on`)
   - [`DECLARATIVE_TBOX_AND_RULE_INFERENCE_DESIGN.md`](DECLARATIVE_TBOX_AND_RULE_INFERENCE_DESIGN.md) (Phase 2 amendment, `SCHEMA_VERSION = 66`: declarative TBox, deterministic rule inference, proposition metadata)
+  - [`CROSS_LAYER_WORLDVIEW_BRIDGE_AND_25D_VISUALIZATION_DESIGN.md`](CROSS_LAYER_WORLDVIEW_BRIDGE_AND_25D_VISUALIZATION_DESIGN.md) (Phase 3 amendment, `SCHEMA_VERSION = 71`: Theme-anchored downstream layer subscriptions, per-theme preferred shared KB pins, non-contaminating Mention bridges, and 2.5D visualization)
 
 Evidence tags follow [`PRINCIPLES.md`](../PRINCIPLES.md) F1: **[code]**, **[decision]**, **[proposal]**, **[unverified]**.
 

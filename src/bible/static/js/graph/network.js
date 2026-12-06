@@ -12,7 +12,7 @@
   const {
     clamp, lerp, approach, easeInOutCubic, parseColor, mixColor, cssColor, hashUnit,
     Emitter, Simulation, Frame, WebGPURenderer, Canvas2DRenderer,
-    MODE_ACTIVE, MODE_STATIC, SHAPE_CIRCLE, SHAPE_RING, SHAPE_SQUARE,
+    MODE_ACTIVE, MODE_STATIC, MODE_REMOTE, ELEVATION_TILT, SHAPE_CIRCLE, SHAPE_RING, SHAPE_SQUARE,
   } = CG;
 
   const DEFAULT_OPTIONS = {
@@ -38,6 +38,12 @@
       maxZoom: 5,
       fitMaxZoom: 1.6,
       fitAvoid: [],             // 그래프 위에 겹친 컨트롤(요소·선택자). 카메라 맞춤과 별 무리 비율이 이 영역을 피한다
+      elevationMode: false,     // 2.5D elevated layer planes (off by default for 100% 2D compatibility)
+      tiltAngle: ELEVATION_TILT || 0.58,
+      layerGapPx: 120,
+      layerFocus: null,
+      layerVisibility: null,
+      worldviewColors: { real: '#0969da', fictional: '#bf3989' },
     },
     simulation: {},
   };
@@ -79,6 +85,10 @@
       this.frame = new Frame();
       this.cam = { x: 0, y: 0, scale: 1 };
       this.camAnim = null;
+      this.tilt = this.options.renderer.elevationMode ? (this.options.renderer.tiltAngle || 0.58) : 0;
+      this._diveShiftZ = 0;
+      this._diveAnim = null;
+      this._projectedPlanes = [];
       this.W = 0; this.H = 0; this.dpr = 1;
       this.renderer = null;
       this.backend = null;
@@ -299,9 +309,10 @@
     _nodeFlags(it){
       const fixed = !!it.fixed && (it.fixed === true || !!it.fixed.x || !!it.fixed.y);
       const anchor = !!(it.hidden && fixed);
+      const layerZ = it.layerZ != null && Number.isFinite(+it.layerZ) ? +it.layerZ : 0;
       return {
-        fixed, anchor,
-        eligible: !anchor && it.physics !== false && !fixed,
+        fixed, anchor, layerZ,
+        eligible: layerZ === 0 && !anchor && it.physics !== false && !fixed,
         radius: Math.max(0.5, +(it.size != null ? it.size : this.options.nodes.size) || 4),
       };
     }
@@ -319,6 +330,7 @@
         if(i === undefined || !item) return true;
         const f = this._nodeFlags(item);
         if(!!topo.eligible[i] !== f.eligible || !!topo.anchor[i] !== f.anchor) return true;
+        if(topo.layerZ && topo.layerZ[i] !== f.layerZ) return true;
         if(Math.abs(topo.radius[i] - f.radius) > 1e-3) return true;
         const ob = this._orbitOf(item);
         if(ob ? topo.orbitBand[i] !== ob[0] || topo.orbitIndex[i] !== ob[1] || topo.orbitSide[i] !== ob[2] : topo.orbitBand[i] >= 0) return true;
@@ -351,6 +363,10 @@
       const fixedX = new Float64Array(n).fill(NaN), fixedY = new Float64Array(n).fill(NaN);
       const initX = new Float64Array(n).fill(NaN), initY = new Float64Array(n).fill(NaN);
       const orbitBand = new Int8Array(n).fill(-1), orbitIndex = new Float64Array(n), orbitSide = new Int8Array(n);
+      const layerZ = new Float32Array(n);
+      const layerKey = new Array(n);
+      const portalTarget = new Int32Array(n).fill(-1);
+      const portalTargets = Array.from({ length: n }, () => []);
       let fresh = 0;
       items.forEach((it, i) => {
         const f = this._nodeFlags(it);
@@ -359,15 +375,17 @@
         hidden[i] = it.hidden ? 1 : 0;
         anchor[i] = f.anchor ? 1 : 0;
         eligible[i] = f.eligible ? 1 : 0;
+        layerZ[i] = f.layerZ;
+        layerKey[i] = it.layerKey || ('z:' + f.layerZ);
         const hasPos = Number.isFinite(it.x) && Number.isFinite(it.y);
         if(hasPos && (f.fixed || it.physics === false)){ fixedX[i] = it.x; fixedY[i] = it.y; }
         else if(hasPos){ initX[i] = it.x; initY[i] = it.y; }
         const ob = this._orbitOf(it);
-        if(ob){ orbitBand[i] = ob[0]; orbitIndex[i] = ob[1]; orbitSide[i] = ob[2]; }
+        if(ob && f.layerZ === 0){ orbitBand[i] = ob[0]; orbitIndex[i] = ob[1]; orbitSide[i] = ob[2]; }
         if(!this._index.has(it.id)) fresh++;
       });
       const edgeItems = this.edges ? this.edges.get() : [];
-      const ea = [], eb = [], eItems = [], eIds = [], springs = [];
+      const ea = [], eb = [], eItems = [], eIds = [], springs = [], remoteEdges = [];
       const adj = Array.from({ length: n }, () => []);
       const neighbors = new Map(), incident = new Map();
       const link = (map, k, v) => { let s = map.get(k); if(!s){ s = []; map.set(k, s); } s.push(v); };
@@ -381,7 +399,20 @@
           continue;
         }
         ea.push(a); eb.push(b); eItems.push(e); eIds.push(e.id);
-        if(a !== b){ adj[a].push(b); adj[b].push(a); }
+        const isCrossLayer = !!(e.isBridge || layerZ[a] !== layerZ[b]);
+        if(isCrossLayer){
+          if(layerZ[a] === 0 && layerZ[b] !== 0){
+            portalTargets[b].push(a);
+            if(portalTarget[b] < 0) portalTarget[b] = a;
+          } else if(layerZ[b] === 0 && layerZ[a] !== 0){
+            portalTargets[a].push(b);
+            if(portalTarget[a] < 0) portalTarget[a] = b;
+          }
+        } else if(layerZ[a] !== 0 && layerZ[b] !== 0){
+          if(a !== b) remoteEdges.push([a, b]);
+        } else if(a !== b){
+          adj[a].push(b); adj[b].push(a);
+        }
       }
       const adjStart = new Int32Array(n + 1);
       for(let i = 0; i < n; i++) adjStart[i + 1] = adjStart[i] + adj[i].length;
@@ -397,7 +428,7 @@
       if(prevRing.length === n) this._ringAnim.set(prevRing);
       for(const id of [...this.selectedNodes]) if(!index.has(id)) this.selectedNodes.delete(id);
       if(this.hovered >= n) this.hovered = -1;
-      this.sim.setTopology({ ids, group, radius, eligible, anchor, hidden, fixedX, fixedY, initX, initY, adjStart, adjList, springs, orbitBand, orbitIndex, orbitSide });
+      this.sim.setTopology({ ids, group, radius, eligible, anchor, hidden, fixedX, fixedY, initX, initY, adjStart, adjList, springs, orbitBand, orbitIndex, orbitSide, layerZ, layerKey, portalTarget, portalTargets, remoteEdges });
       // 신장 숲에 속한 엣지(tether)인지 — 대기 상태에서 교차 관계는 흐리게 그려 별 구조를 살린다.
       const parent = this.sim.h ? this.sim.h.parent : null;
       this._edgeTree = Uint8Array.from(ea, (a, k) => parent && (parent[eb[k]] === a || parent[a] === eb[k]) ? 1 : 0);
@@ -454,6 +485,8 @@
       }
       this._decayPointerVelocity(dt);
       this._updateCamera(t);
+      const tiltMoving = this._updateTilt(dt);
+      const diveMoving = this._updateDive(t);
       const easing = this._updateFocus(dt);
       this._trackStability(dt, simulating);
       if(visible && this.renderer){
@@ -464,10 +497,51 @@
           this._setHover(this._hitNode(this._pointerScreen.x, this._pointerScreen.y, 4), this._pointerScreen);
         }
       }
-      const busy = this.camAnim || this.dragging >= 0 || this._panning || this._pinch || easing ||
+      const busy = this.camAnim || this.dragging >= 0 || this._panning || this._pinch || easing || tiltMoving || diveMoving ||
         this._stabilizePending || this.pointerWorld || (simulating && this.sim.meanSpeed > 0.5);
       const animated = visible && ambient && this._ids.length > 0;
       if(visible && (busy || animated)) this._wake();
+    }
+    _updateTilt(dt){
+      const want = this.options.renderer.elevationMode ? (this.options.renderer.tiltAngle || 0.58) : 0;
+      const reduced = !!(this._reducedMQ && this._reducedMQ.matches);
+      if(reduced){
+        if(this.tilt !== want){ this.tilt = want; }
+        return false;
+      }
+      if(Math.abs(want - this.tilt) < 0.0005){
+        this.tilt = want;
+        return false;
+      }
+      this.tilt += (want - this.tilt) * approach(10, dt);
+      return true;
+    }
+    _updateDive(t){
+      const d = this._diveAnim;
+      if(!d) return false;
+      const k = easeInOutCubic((now() - d.t0) / d.duration);
+      this._diveShiftZ = lerp(d.from, d.to, k);
+      if(k >= 1){
+        this._diveAnim = null;
+        if(d.resolve) d.resolve();
+        return false;
+      }
+      return true;
+    }
+    diveToLayer(targetZ, duration){
+      const z = +targetZ || 0;
+      const reduced = !!(this._reducedMQ && this._reducedMQ.matches);
+      const dur = reduced ? 0 : (duration != null ? +duration : 320);
+      if(dur <= 0 || this.W <= 0){
+        this._diveAnim = null;
+        this._diveShiftZ = -z;
+        this._wake();
+        return Promise.resolve();
+      }
+      return new Promise(resolve => {
+        this._diveAnim = { from: this._diveShiftZ, to: -z, t0: now(), duration: dur, resolve };
+        this._wake();
+      });
     }
     _simIO(ambient){
       return {
@@ -505,9 +579,19 @@
     // --- 스타일 해석 ---
     _refreshTheme(){
       // 라벨 halo 는 컨테이너 실제 배경을 우선한다(테마 전환 뒤에도 옛 strokeColor 가 남지 않게).
-      const bg = getComputedStyle(this.container).backgroundColor;
+      const cs = getComputedStyle(this.container);
+      const bg = cs.backgroundColor;
       const stroke = this.options.edges.font && this.options.edges.font.strokeColor;
       this._haloColor = bg && bg !== 'rgba(0, 0, 0, 0)' && bg !== 'transparent' ? bg : (stroke || '#ffffff');
+      const docCs = typeof getComputedStyle === 'function' ? getComputedStyle(document.documentElement) : cs;
+      const tok = (name, fb) => { const v = docCs.getPropertyValue(name); return v && v.trim() ? v.trim() : fb; };
+      this._planeTheme = {
+        realColor: parseColor(tok('--accent', this.options.renderer.worldviewColors && this.options.renderer.worldviewColors.real || '#0969da')),
+        fictionalColor: parseColor(tok('--fic', this.options.renderer.worldviewColors && this.options.renderer.worldviewColors.fictional || '#bf3989')),
+        borderColor: parseColor(tok('--border', '#d0d7de')),
+        badgeBg: tok('--card-bg', '#ffffff'),
+        badgeFg: tok('--fg', '#1f2328'),
+      };
     }
     _nodeColor(item){
       const c = item.color;
@@ -549,13 +633,57 @@
     // --- 프레임 생성 + 그리기 ---
     _toScreenX(x){ return (x - this.cam.x) * this.cam.scale + this.W / 2; }
     _toScreenY(y){ return (y - this.cam.y) * this.cam.scale + this.H / 2; }
+    _project(wx, wy, wz){
+      const z = wz || 0;
+      const dx = wx - this.cam.x;
+      const dy = wy - this.cam.y;
+      const s = this.cam.scale;
+      const tilt = this.tilt;
+      if(tilt === 0 && z === 0){
+        return { x: this.W / 2 + dx * s, y: this.H / 2 + dy * s, p: 1 };
+      }
+      const sinT = Math.sin(tilt);
+      const cosT = Math.cos(tilt);
+      const gap = (this.options.renderer.layerGapPx || 120) * clamp(s, 0.35, 1.5);
+      const dz = z * gap * sinT;
+      const p = clamp(1.0 + (dy * sinT * 0.00045) + z * 0.05, 0.72, 1.28);
+      return {
+        x: this.W / 2 + dx * s * p,
+        y: this.H / 2 + dy * s * cosT * p - dz,
+        p,
+      };
+    }
+    _isLayerVisible(item){
+      const z = item.layerZ != null ? +item.layerZ : 0;
+      if(z === 0) return true;
+      if(!this.options.renderer.elevationMode && this.tilt <= 0.001) return false;
+      const vis = this.options.renderer.layerVisibility;
+      if(vis && item.layerKey && vis[item.layerKey] === false) return false;
+      if(vis && vis[String(z)] === false) return false;
+      return true;
+    }
     _rendered(i){
       const m = this.sim.mode[i];
-      return (m === MODE_ACTIVE || m === MODE_STATIC) && !this._items[i].hidden;
+      const item = this._items[i];
+      return (m === MODE_ACTIVE || m === MODE_STATIC || m === MODE_REMOTE) && !item.hidden && this._isLayerVisible(item);
     }
     _nodeAlpha(i){
       const item = this._items[i];
+      const z = item.layerZ != null ? +item.layerZ : 0;
+      if(z !== 0){
+        let a = item.opacity != null ? +item.opacity : 0.65;
+        const hoveredConnected = this.hovered >= 0 && this.focusSet && this.focusSet.has(i);
+        const selectedConnected = this.selectedNodes.has(this._ids[i]) || (this.hoverId != null && (this._neighbors.get(this.hoverId) || []).includes(this._ids[i]));
+        if(i === this.hovered || hoveredConnected || selectedConnected) a = Math.max(a, 0.95);
+        const focusZ = this.options.renderer.layerFocus;
+        if(focusZ != null && z !== focusZ && i !== this.hovered && !hoveredConnected) a *= 0.45;
+        return clamp(a, 0, 1);
+      }
       let a = item.opacity != null ? +item.opacity : 1;
+      const focusZ = this.options.renderer.layerFocus;
+      if(this.options.renderer.elevationMode && focusZ != null && focusZ !== 0 && i !== this.hovered && !this.selectedNodes.has(this._ids[i])){
+        a *= 0.55;
+      }
       if(this.focusAmount > 0 && this.focusSet && !this.focusSet.has(i)) a *= lerp(1, this.options.renderer.contextAlpha, this.focusAmount);
       return clamp(a, 0, 1);
     }
@@ -563,18 +691,39 @@
       const frame = this.frame, sim = this.sim, opts = this.options;
       const W = this.W, H = this.H, n = this._ids.length;
       frame.reset();
+      this._projectedPlanes = [];
+      const is25D = !!(opts.renderer.elevationMode || this.tilt > 0.001);
       if(!this._screen || this._screen.sx.length !== n){
-        this._screen = { sx: new Float32Array(n), sy: new Float32Array(n), sr: new Float32Array(n), alpha: new Float32Array(n), colour: new Array(n) };
+        this._screen = { sx: new Float32Array(n), sy: new Float32Array(n), sr: new Float32Array(n), alpha: new Float32Array(n), layerZ: new Float32Array(n), colour: new Array(n) };
       }
-      const { sx, sy, sr, alpha, colour } = this._screen;
+      const { sx, sy, sr, alpha, layerZ, colour } = this._screen;
       alpha.fill(0);
       for(let i = 0; i < n; i++){
         if(!this._rendered(i)) continue;
-        sx[i] = this._toScreenX(sim.x[i]); sy[i] = this._toScreenY(sim.y[i]);
-        sr[i] = this._screenRadius(sim.radius[i]);
+        const item = this._items[i];
+        const z = item.layerZ != null ? +item.layerZ : 0;
+        layerZ[i] = z;
+        if(is25D){
+          const pr = this._project(sim.x[i], sim.y[i], z + this._diveShiftZ);
+          sx[i] = pr.x; sy[i] = pr.y;
+          sr[i] = this._screenRadius(sim.radius[i]) * clamp(pr.p, 0.8, 1.15);
+        } else {
+          sx[i] = this._toScreenX(sim.x[i]); sy[i] = this._toScreenY(sim.y[i]);
+          sr[i] = this._screenRadius(sim.radius[i]);
+        }
         alpha[i] = this._nodeAlpha(i);
-        colour[i] = this._nodeColor(this._items[i]);
+        colour[i] = this._nodeColor(item);
       }
+      if(!is25D){
+        this._drawFlat2D(time, frame, W, H, n, sx, sy, sr, alpha, colour);
+      } else {
+        this._drawElevated25D(time, frame, W, H, n, sx, sy, sr, alpha, layerZ, colour);
+      }
+      this.renderer.draw(frame);
+      this._drawOverlay();
+    }
+    _drawFlat2D(time, frame, W, H, n, sx, sy, sr, alpha, colour){
+      const opts = this.options;
       const ambient = this._ambient();
       const flowOn = ambient && opts.renderer.flowSpeed > 0;
       const edgeDefaults = opts.edges;
@@ -585,7 +734,7 @@
       this._visibleEdges = [];
       for(let k = 0; k < this._edgeItems.length; k++){
         const e = this._edgeItems[k], a = this._edgeA[k], b = this._edgeB[k];
-        if(e.hidden || !this._rendered(a) || !this._rendered(b)) continue;
+        if(e.hidden || e.isBridge || !this._rendered(a) || !this._rendered(b)) continue;
         const x0 = sx[a], y0 = sy[a], x1 = sx[b], y1 = sy[b];
         if((x0 < 0 && x1 < 0) || (x0 > W && x1 > W) || (y0 < 0 && y1 < 0) || (y0 > H && y1 > H)) continue;
         const c = e.color && typeof e.color === 'object' ? e.color : null;
@@ -599,7 +748,6 @@
         let c0, c1;
         const hot = this.focusAmount > 0 && this.hovered >= 0 && (a === this.hovered || b === this.hovered);
         if(hot && c && c.inherit){
-          // 호버한 노드의 관계는 강조색으로 밝힌다(Shopify 의 초록 스포크).
           const hi = parseColor(edgeDefaults.color && edgeDefaults.color.highlight);
           c0 = mixColor(colour[a], hi, this.focusAmount); c1 = mixColor(colour[b], hi, this.focusAmount);
           a0 = lerp(a0, Math.max(a0, 0.9), this.focusAmount);
@@ -612,7 +760,6 @@
         frame.pushEdge(x0, y0, x1, y1, Math.max(0.5, width), e.dashes ? 4 : 0, c0, a0, c1, a0);
         this._visibleEdges.push(k);
         if(flowOn && a !== b && a0 > 0.05){
-          // 흐름 패킷: 관계 방향(from → to)으로 흐르는 점. 위상은 엣지 id 해시로 흩는다.
           const t = (time * opts.renderer.flowSpeed + hashUnit(e.id, 41)) % 1;
           packets.push(lerp(x0, x1, t), lerp(y0, y1, t), hot ? 1.5 : 1.1, k, Math.min(1, a0 * 1.6 + 0.08));
         }
@@ -637,12 +784,225 @@
           const hc = item.color && item.color.hover && item.color.hover.border ? parseColor(item.color.hover.border) : colour[i];
           frame.pushNode(x, y, r + 2 + ring * 2.5, SHAPE_RING, hc, ring, 1.2);
         } else if(this.focusAmount > 0.01 && this.focusSet && this.focusSet.has(i)){
-          // 호버한 노드의 이웃은 속이 빈 고리로 짚어 준다(어디로 이어지는지 한눈에).
           frame.pushNode(x, y, r + 2.2, SHAPE_RING, ringColour, this.focusAmount * 0.9, 1);
         }
       }
-      this.renderer.draw(frame);
-      this._drawOverlay();
+    }
+    _pushNodeMarks(frame, i, sx, sy, sr, alpha, colour, ringColour, forceCircle){
+      const x = sx[i], y = sy[i], r = sr[i];
+      if(x < -r - 8 || x > this.W + r + 8 || y < -r - 8 || y > this.H + r + 8) return;
+      const item = this._items[i];
+      const shape = (!forceCircle && this._isHub(i)) ? SHAPE_SQUARE : SHAPE_CIRCLE;
+      frame.pushNode(x, y, r, shape, colour[i], alpha[i], 0);
+      const ring = this._ringAnim[i];
+      const lit = (+item.borderWidth || 0) >= 2 || this.selectedNodes.has(this._ids[i]);
+      if(lit){
+        frame.pushNode(x, y, r + 2.6, SHAPE_RING, this._nodeBorder(item), Math.min(1, alpha[i] + 0.2), this.selectedNodes.has(this._ids[i]) ? 1.6 : 1.25);
+      }
+      if(ring > 0.01){
+        const hc = item.color && item.color.hover && item.color.hover.border ? parseColor(item.color.hover.border) : colour[i];
+        frame.pushNode(x, y, r + 2 + ring * 2.5, SHAPE_RING, hc, ring, 1.2);
+      } else if(this.focusAmount > 0.01 && this.focusSet && this.focusSet.has(i)){
+        frame.pushNode(x, y, r + 2.2, SHAPE_RING, ringColour, this.focusAmount * 0.9, 1);
+      }
+    }
+    _drawElevated25D(time, frame, W, H, n, sx, sy, sr, alpha, layerZ, colour){
+      const sim = this.sim, opts = this.options;
+      const ambient = this._ambient();
+      const flowOn = ambient && opts.renderer.flowSpeed > 0;
+      const edgeDefaults = opts.edges;
+      const defaultEdgeColor = parseColor(edgeDefaults.color && edgeDefaults.color.color);
+      const widthScale = opts.renderer.edgeWidthScale;
+      const ringColour = parseColor(opts.nodes.font.color);
+      const pTheme = this._planeTheme || { realColor: [0.04, 0.41, 0.85, 1], fictionalColor: [0.75, 0.22, 0.54, 1], borderColor: [0.8, 0.84, 0.88, 1] };
+      this._visibleEdges = [];
+
+      // Collect visible remote plane groups (keyed by layerKey) and primary nodes.
+      const planeMap = new Map();
+      const primaryNodes = [];
+      for(let i = 0; i < n; i++){
+        if(!this._rendered(i) || alpha[i] <= 0.004) continue;
+        const z = layerZ[i];
+        if(z === 0){ primaryNodes.push(i); continue; }
+        const item = this._items[i];
+        const key = item.layerKey || ('z:' + z);
+        let pl = planeMap.get(key);
+        if(!pl){
+          pl = {
+            key, z,
+            effZ: z + this._diveShiftZ,
+            worldview: item.worldview || (z < 0 ? 'fictional' : 'real'),
+            themeLabel: item.themeLabel || item.kbLabel || '',
+            nodes: [],
+            edges: [],
+            minX: Infinity, maxX: -Infinity, minY: Infinity, maxY: -Infinity,
+          };
+          planeMap.set(key, pl);
+        }
+        pl.nodes.push(i);
+        pl.minX = Math.min(pl.minX, sim.x[i]); pl.maxX = Math.max(pl.maxX, sim.x[i]);
+        pl.minY = Math.min(pl.minY, sim.y[i]); pl.maxY = Math.max(pl.maxY, sim.y[i]);
+      }
+
+      // Compute projected isometric bounding parallelograms for each active remote plane.
+      for(const pl of planeMap.values()){
+        const cx = (pl.minX + pl.maxX) / 2, cy = (pl.minY + pl.maxY) / 2;
+        const halfW = Math.max(90, (pl.maxX - pl.minX) / 2 + 54);
+        const halfH = Math.max(70, (pl.maxY - pl.minY) / 2 + 44);
+        const wx0 = cx - halfW, wx1 = cx + halfW, wy0 = cy - halfH, wy1 = cy + halfH;
+        pl.corners = [
+          this._project(wx0, wy0, pl.effZ),
+          this._project(wx1, wy0, pl.effZ),
+          this._project(wx1, wy1, pl.effZ),
+          this._project(wx0, wy1, pl.effZ),
+        ];
+        pl.focused = opts.renderer.layerFocus != null && pl.z === opts.renderer.layerFocus;
+        pl.accentColor = pl.worldview === 'fictional' ? pTheme.fictionalColor : pTheme.realColor;
+        this._projectedPlanes.push(pl);
+      }
+
+      const lowerPlanes = [...planeMap.values()].filter(p => p.z < 0).sort((a, b) => a.z - b.z);
+      const upperPlanes = [...planeMap.values()].filter(p => p.z > 0).sort((a, b) => a.z - b.z);
+
+      // Partition edges into lower remote intra-layer, lower oblique bridges, primary, upper oblique bridges, upper remote intra-layer.
+      const primaryEdges = [], lowerBridges = [], upperBridges = [];
+      for(let k = 0; k < this._edgeItems.length; k++){
+        const e = this._edgeItems[k], a = this._edgeA[k], b = this._edgeB[k];
+        if(e.hidden || !this._rendered(a) || !this._rendered(b)) continue;
+        const za = layerZ[a], zb = layerZ[b];
+        if(e.isBridge || za !== zb){
+          const rz = za !== 0 ? za : zb;
+          if(rz < 0) lowerBridges.push(k);
+          else upperBridges.push(k);
+        } else if(za === 0){
+          primaryEdges.push(k);
+        } else {
+          const item = this._items[a];
+          const pl = planeMap.get(item.layerKey || ('z:' + za));
+          if(pl) pl.edges.push(k);
+        }
+      }
+
+      const drawRemotePlanePass = pl => {
+        const pass = frame.beginPass();
+        const borderCol = mixColor(pTheme.borderColor, pl.accentColor, pl.focused ? 0.65 : 0.35);
+        const borderAlpha = pl.focused ? 0.55 : 0.28;
+        const c = pl.corners;
+        for(let q = 0; q < 4; q++){
+          const p0 = c[q], p1 = c[(q + 1) % 4];
+          frame.pushEdge(p0.x, p0.y, p1.x, p1.y, pl.focused ? 1.4 : 1.0, 0, borderCol, borderAlpha, borderCol, borderAlpha);
+        }
+        const remPackets = [];
+        for(const k of pl.edges){
+          const e = this._edgeItems[k], a = this._edgeA[k], b = this._edgeB[k];
+          const x0 = sx[a], y0 = sy[a], x1 = sx[b], y1 = sy[b];
+          if((x0 < 0 && x1 < 0) || (x0 > W && x1 > W) || (y0 < 0 && y1 < 0) || (y0 > H && y1 > H)) continue;
+          const ec = e.color && typeof e.color === 'object' ? e.color : null;
+          const baseOp = ec && ec.opacity != null ? +ec.opacity : 0.6;
+          const a0 = clamp(baseOp * 0.45 * Math.min(alpha[a], alpha[b]), 0, 1);
+          if(a0 <= 0.004) continue;
+          const col = mixColor(colour[a], colour[b], 0.5);
+          frame.pushEdge(x0, y0, x1, y1, Math.max(0.5, 0.9 * widthScale), 0, colour[a], a0, colour[b], a0);
+          this._visibleEdges.push(k);
+          if(flowOn && a !== b && a0 > 0.05){
+            const t = (time * opts.renderer.flowSpeed + hashUnit(e.id, 41)) % 1;
+            remPackets.push(lerp(x0, x1, t), lerp(y0, y1, t), col, Math.min(1, a0 * 1.4 + 0.05));
+          }
+        }
+        for(let p = 0; p < remPackets.length; p += 4){
+          frame.pushNode(remPackets[p], remPackets[p + 1], 1.0, SHAPE_CIRCLE, mixColor(remPackets[p + 2], [1, 1, 1, 1], 0.25), remPackets[p + 3], 0);
+        }
+        for(const i of pl.nodes){
+          this._pushNodeMarks(frame, i, sx, sy, sr, alpha, colour, ringColour, true);
+        }
+        frame.endPass(pass);
+      };
+
+      const drawBridgePass = bridgeIndices => {
+        if(!bridgeIndices.length) return;
+        const pass = frame.beginPass();
+        const bPackets = [];
+        for(const k of bridgeIndices){
+          const e = this._edgeItems[k], a = this._edgeA[k], b = this._edgeB[k];
+          const x0 = sx[a], y0 = sy[a], x1 = sx[b], y1 = sy[b];
+          if((x0 < 0 && x1 < 0) || (x0 > W && x1 > W) || (y0 < 0 && y1 < 0) || (y0 > H && y1 > H)) continue;
+          const meta = e.bridgeMeta || {};
+          const srcWv = meta.sourceWorldview || (layerZ[a] < 0 ? 'fictional' : 'real');
+          const tgtWv = meta.targetWorldview || (layerZ[b] < 0 ? 'fictional' : 'real');
+          const c0 = srcWv === 'fictional' ? pTheme.fictionalColor : pTheme.realColor;
+          const c1 = tgtWv === 'fictional' ? pTheme.fictionalColor : pTheme.realColor;
+          const hot = this.selectedEdges.has(e.id) || (this.hovered >= 0 && (a === this.hovered || b === this.hovered)) || this.selectedNodes.has(this._ids[a]) || this.selectedNodes.has(this._ids[b]);
+          const a0 = hot ? 0.95 : 0.72;
+          const width = hot ? 2.2 : 1.5;
+          frame.pushEdge(x0, y0, x1, y1, width, 6, c0, a0, c1, a0);
+          this._visibleEdges.push(k);
+          if(flowOn && a !== b){
+            const t = (time * (opts.renderer.flowSpeed * 1.15) + hashUnit(e.id, 41)) % 1;
+            const pc = mixColor(c0, c1, t);
+            bPackets.push(lerp(x0, x1, t), lerp(y0, y1, t), hot ? 2.1 : 1.6, mixColor(pc, [1, 1, 1, 1], 0.3), Math.min(1, a0 + 0.15));
+          }
+        }
+        for(let p = 0; p < bPackets.length; p += 5){
+          frame.pushNode(bPackets[p], bPackets[p + 1], bPackets[p + 2], SHAPE_CIRCLE, bPackets[p + 3], bPackets[p + 4], 0);
+        }
+        frame.endPass(pass);
+      };
+
+      // Pass 1: Lower remote planes (z < 0, farthest to nearest)
+      for(const pl of lowerPlanes) drawRemotePlanePass(pl);
+
+      // Pass 2: Lower oblique 3D bridge beams (z < 0 <-> z = 0)
+      drawBridgePass(lowerBridges);
+
+      // Pass 3: Primary active plane (z = 0)
+      const primaryPass = frame.beginPass();
+      const priPackets = [];
+      for(const k of primaryEdges){
+        const e = this._edgeItems[k], a = this._edgeA[k], b = this._edgeB[k];
+        const x0 = sx[a], y0 = sy[a], x1 = sx[b], y1 = sy[b];
+        if((x0 < 0 && x1 < 0) || (x0 > W && x1 > W) || (y0 < 0 && y1 < 0) || (y0 > H && y1 > H)) continue;
+        const c = e.color && typeof e.color === 'object' ? e.color : null;
+        const opacity = c && c.opacity != null ? +c.opacity : (edgeDefaults.color.opacity != null ? +edgeDefaults.color.opacity : 1);
+        let a0 = opacity * Math.min(alpha[a], alpha[b]);
+        if(this.focusAmount > 0 && this.hovered >= 0 && a !== this.hovered && b !== this.hovered){
+          a0 *= lerp(1, opts.renderer.contextAlpha * 0.6, this.focusAmount);
+        }
+        const width = (e.width != null ? +e.width : edgeDefaults.width) * widthScale;
+        if(a0 <= 0.004 || width <= 0) continue;
+        let c0, c1;
+        const hot = this.focusAmount > 0 && this.hovered >= 0 && (a === this.hovered || b === this.hovered);
+        if(hot && c && c.inherit){
+          const hi = parseColor(edgeDefaults.color && edgeDefaults.color.highlight);
+          c0 = mixColor(colour[a], hi, this.focusAmount); c1 = mixColor(colour[b], hi, this.focusAmount);
+          a0 = lerp(a0, Math.max(a0, 0.9), this.focusAmount);
+        }
+        else if(c && c.inherit){
+          c0 = colour[a]; c1 = colour[b];
+          if(!this._edgeTree[k]) a0 *= opts.renderer.crossEdgeAlpha;
+        }
+        else { c0 = c1 = c && c.color ? parseColor(c.color) : (typeof e.color === 'string' ? parseColor(e.color) : defaultEdgeColor); }
+        frame.pushEdge(x0, y0, x1, y1, Math.max(0.5, width), e.dashes ? 4 : 0, c0, a0, c1, a0);
+        this._visibleEdges.push(k);
+        if(flowOn && a !== b && a0 > 0.05){
+          const t = (time * opts.renderer.flowSpeed + hashUnit(e.id, 41)) % 1;
+          priPackets.push(lerp(x0, x1, t), lerp(y0, y1, t), hot ? 1.5 : 1.1, k, Math.min(1, a0 * 1.6 + 0.08));
+        }
+      }
+      for(let p = 0; p < priPackets.length; p += 5){
+        const k = priPackets[p + 3], e = this._edgeItems[k];
+        const c = e.color && typeof e.color === 'object' && !e.color.inherit && e.color.color ? parseColor(e.color.color) : mixColor(colour[this._edgeA[k]], colour[this._edgeB[k]], 0.5);
+        frame.pushNode(priPackets[p], priPackets[p + 1], priPackets[p + 2], SHAPE_CIRCLE, mixColor(c, [1, 1, 1, 1], 0.25), priPackets[p + 4], 0);
+      }
+      for(const i of primaryNodes){
+        this._pushNodeMarks(frame, i, sx, sy, sr, alpha, colour, ringColour, false);
+      }
+      frame.endPass(primaryPass);
+
+      // Pass 4: Upper oblique 3D bridge beams (z = 0 <-> z > 0)
+      drawBridgePass(upperBridges);
+
+      // Pass 5: Upper remote planes (z > 0, nearest to farthest)
+      for(const pl of upperPlanes) drawRemotePlanePass(pl);
     }
 
     _measureText(ctx, text, font){
@@ -661,6 +1021,57 @@
       ctx.setTransform(1, 0, 0, 1, 0, 0);
       ctx.clearRect(0, 0, this.labelCanvas.width, this.labelCanvas.height);
       ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
+      if(this._projectedPlanes && this._projectedPlanes.length){
+        const pTheme = this._planeTheme || { badgeBg: '#ffffff', badgeFg: '#1f2328' };
+        const sortedPlanes = this._projectedPlanes.slice().sort((a, b) => a.z - b.z);
+        for(const pl of sortedPlanes){
+          const c = pl.corners;
+          if(!c || c.length < 4) continue;
+          ctx.save();
+          ctx.beginPath();
+          for(let q = 0; q < 4; q++){
+            const prev = c[(q + 3) % 4], cur = c[q], next = c[(q + 1) % 4];
+            const vx0 = prev.x - cur.x, vy0 = prev.y - cur.y, d0 = Math.hypot(vx0, vy0) || 1;
+            const vx1 = next.x - cur.x, vy1 = next.y - cur.y, d1 = Math.hypot(vx1, vy1) || 1;
+            const rad = Math.min(12, d0 * 0.25, d1 * 0.25);
+            const sx0 = cur.x + vx0 / d0 * rad, sy0 = cur.y + vy0 / d0 * rad;
+            const sx1 = cur.x + vx1 / d1 * rad, sy1 = cur.y + vy1 / d1 * rad;
+            if(q === 0) ctx.moveTo(sx0, sy0);
+            else ctx.lineTo(sx0, sy0);
+            ctx.quadraticCurveTo(cur.x, cur.y, sx1, sy1);
+          }
+          ctx.closePath();
+          ctx.fillStyle = cssColor(pl.accentColor, pl.focused ? 0.11 : 0.06);
+          ctx.fill();
+          const tag = (pl.themeLabel ? pl.themeLabel + ' · ' : '') + pl.worldview + ' (z=' + (pl.z > 0 ? '+' + pl.z : pl.z) + ')';
+          ctx.font = '600 10.5px ' + family;
+          const tw = this._measureText(ctx, tag, ctx.font);
+          const bw = tw + 10, bh = 18;
+          const onScreen = c[1].x > 4 && c[0].x < this.W - 4 && c[2].y > 4 && c[0].y < this.H - 4;
+          const isLower = pl.z < 0;
+          const rawBx = (isLower ? c[3].x : c[0].x) + 8;
+          const rawBy = isLower ? (c[3].y - bh - 8) : (c[0].y + 8);
+          const maxBx = Math.max(8, Math.min((isLower ? c[2].x : c[1].x) - bw - 8, this.W - bw - 8));
+          const maxBy = Math.max(8, Math.min(c[3].y - bh - 8, this.H - bh - 8));
+          const bx = clamp(rawBx, 8, maxBx);
+          const by = clamp(rawBy, 8, maxBy);
+          if(onScreen && bx + bw > 4 && bx < this.W - 4 && by + bh > 4 && by < this.H - 4){
+            ctx.globalAlpha = pl.focused ? 0.92 : 0.78;
+            ctx.fillStyle = pTheme.badgeBg;
+            ctx.beginPath();
+            if(ctx.roundRect) ctx.roundRect(bx, by, bw, bh, 4);
+            else ctx.rect(bx, by, bw, bh);
+            ctx.fill();
+            ctx.strokeStyle = cssColor(pl.accentColor, 0.45);
+            ctx.lineWidth = 1;
+            ctx.stroke();
+            ctx.fillStyle = cssColor(pl.accentColor, 1);
+            ctx.textBaseline = 'middle';
+            ctx.fillText(tag, bx + 5, by + bh / 2);
+          }
+          ctx.restore();
+        }
+      }
       const halo = this._haloColor;
       // 강조된 엣지에는 방향을 알리는 작은 화살촉을 그린다(감속 모션에서도 방향이 보이게).
       for(const k of this._visibleEdges){
@@ -701,12 +1112,14 @@
         if(!fs || !item.label) continue;
         if(sx[i] < -40 || sx[i] > this.W + 40 || sy[i] < -20 || sy[i] > this.H + 20) continue;
         const hub = this._isHub(i);
+        const remoteAnchor = !!item.isRemoteAnchor;
         const deg = item.degree != null ? +item.degree : this.sim.childCount(i);
         const lit = (+item.borderWidth || 0) >= 2;
         const selected = this.selectedNodes.has(this._ids[i]);
         const near = !!(hoverNeighbors && hoverNeighbors.has(i));
-        if(!detail && !hub && !lit && !selected && !near && i !== this.hovered) continue;
+        if(!detail && !hub && !remoteAnchor && !lit && !selected && !near && i !== this.hovered) continue;
         let pri = deg * 10 + fs;
+        if(remoteAnchor) pri += 5e5;
         if(hub) pri += 1e6;
         if(near) pri += 5e6;
         if(lit) pri += 1e7;
@@ -809,14 +1222,21 @@
     _pointerPayload(p){ return { DOM: { x: p.x, y: p.y }, canvas: this.DOMtoCanvas(p) }; }
     _hitNode(x, y, slop){
       if(!this._screen) return -1;
-      const { sx, sy, sr } = this._screen;
-      let best = -1, bestD = Infinity;
+      const { sx, sy, sr, layerZ } = this._screen;
+      let bestPrimary = -1, bestPrimaryD = Infinity;
+      let bestRemote = -1, bestRemoteD = Infinity;
       for(let i = 0; i < this._ids.length; i++){
         if(!this._rendered(i) || i >= sx.length) continue;
         const d = Math.hypot(sx[i] - x, sy[i] - y) - sr[i];
-        if(d <= slop && d < bestD){ bestD = d; best = i; }
+        if(d > slop) continue;
+        const z = layerZ ? layerZ[i] : 0;
+        if(z === 0){
+          if(d < bestPrimaryD){ bestPrimaryD = d; bestPrimary = i; }
+        } else if(this.options.renderer.elevationMode || this.tilt > 0.001){
+          if(d < bestRemoteD){ bestRemoteD = d; bestRemote = i; }
+        }
       }
-      return best;
+      return bestPrimary >= 0 ? bestPrimary : bestRemote;
     }
     _hitEdge(x, y){
       if(!this._screen || !this._visibleEdges) return null;
@@ -911,8 +1331,9 @@
             const w = this.DOMtoCanvas(p);
             this.sim.dragTo(this.dragging, w.x + press.offset[0], w.y + press.offset[1], t - press.lastT);
           } else if(this._panning){
+            const ky = Math.cos(this.tilt || 0) || 1;
             this.cam.x -= (p.x - press.px) / this.cam.scale;
-            this.cam.y -= (p.y - press.py) / this.cam.scale;
+            this.cam.y -= (p.y - press.py) / (this.cam.scale * ky);
             press.px = p.x; press.py = p.y;
           }
           press.lastT = t;
@@ -1084,7 +1505,14 @@
     _fitTarget(ids){
       const list = [];
       if(ids && ids.length){ for(const id of ids){ const i = this._index.get(id); if(i !== undefined) list.push(i); } }
-      else for(let i = 0; i < this._ids.length; i++) if(this._rendered(i)) list.push(i);
+      else {
+        for(let i = 0; i < this._ids.length; i++){
+          if(!this._rendered(i)) continue;
+          const it = this._items[i];
+          if(!it.layerZ || +it.layerZ === 0) list.push(i);
+        }
+        if(!list.length) for(let i = 0; i < this._ids.length; i++) if(this._rendered(i)) list.push(i);
+      }
       return list;
     }
     _fitNow(list, animation, opts){
@@ -1131,8 +1559,34 @@
     }
     getScale(){ return this.cam.scale; }
     getViewPosition(){ return { x: this.cam.x, y: this.cam.y }; }
-    DOMtoCanvas(p){ return { x: (p.x - this.W / 2) / this.cam.scale + this.cam.x, y: (p.y - this.H / 2) / this.cam.scale + this.cam.y }; }
-    canvasToDOM(p){ return { x: (p.x - this.cam.x) * this.cam.scale + this.W / 2, y: (p.y - this.cam.y) * this.cam.scale + this.H / 2 }; }
+    DOMtoCanvas(pt){
+      const s = this.cam.scale || 1;
+      const u = pt.x - this.W / 2;
+      const v = pt.y - this.H / 2;
+      const tilt = this.tilt;
+      if(!tilt){
+        return { x: u / s + this.cam.x, y: v / s + this.cam.y };
+      }
+      const cosT = Math.cos(tilt) || 1e-4;
+      const alpha = Math.sin(tilt) * 0.00045;
+      const target = v / (s * cosT);
+      let dy;
+      if(alpha <= 1e-9){
+        dy = target;
+      } else {
+        const dyMin = -0.28 / alpha;
+        const dyMax = 0.28 / alpha;
+        if(target <= dyMin * 0.72) dy = target / 0.72;
+        else if(target >= dyMax * 1.28) dy = target / 1.28;
+        else dy = (-1 + Math.sqrt(Math.max(0, 1 + 4 * alpha * target))) / (2 * alpha);
+      }
+      const p = clamp(1.0 + dy * alpha, 0.72, 1.28);
+      return { x: this.cam.x + u / (s * p), y: this.cam.y + dy };
+    }
+    canvasToDOM(pt){
+      const pr = this._project(pt.x, pt.y, pt.z || 0);
+      return { x: pr.x, y: pr.y };
+    }
     getPosition(id){
       const i = this._index.get(id);
       return i === undefined ? { x: 0, y: 0 } : { x: this.sim.x[i], y: this.sim.y[i] };
@@ -1168,6 +1622,9 @@
       delete rest.groups;
       this.options = deepMerge(this.options, rest);
       if(opts.simulation) Object.assign(this.sim.settings, opts.simulation);
+      if(opts.renderer && 'elevationMode' in opts.renderer && this._reducedMQ && this._reducedMQ.matches){
+        this.tilt = this.options.renderer.elevationMode ? (this.options.renderer.tiltAngle || 0.58) : 0;
+      }
       this._refreshTheme();
       this._wake();
     }

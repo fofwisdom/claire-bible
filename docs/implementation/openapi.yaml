@@ -1146,7 +1146,7 @@ paths:
       tags:
         - "Graph & Search"
       summary: "Get knowledge graph entities and relations"
-      description: "Return canonical entities, relations, and summary statistics for the knowledge base graph."
+      description: "Return canonical entities, relations, and summary statistics for the knowledge base graph, plus bounded remote reference layers and bridges when layers=1."
       operationId: v1GetGraph
       x-claire-access: read
       x-claire-surface: system
@@ -1201,12 +1201,33 @@ paths:
           schema:
             type: string
           description: "Optional ISO-8601 UTC/date instant for half-open [valid_from, valid_to) filtering."
+        - name: layers
+          in: query
+          required: false
+          schema:
+            type: integer
+            default: 0
+          description: "Set 1 to include bounded remote reference layers and cross-layer bridges."
+        - name: max_remote_layers
+          in: query
+          required: false
+          schema:
+            type: integer
+            default: 3
+          description: "Maximum remote layers when layers=1 (1-5)."
+        - name: max_remote_nodes
+          in: query
+          required: false
+          schema:
+            type: integer
+            default: 48
+          description: "Maximum nodes per remote layer when layers=1 (1-100)."
   "/api/v1/kbs/{kb}/entities/{entity_id}":
     get:
       tags:
         - "Graph & Search"
       summary: "Get entity detail, relations, and source documents"
-      description: "Return entity observations, propositions, aliases, direct relations, source documents, and entity permalink."
+      description: "Return entity observations, propositions, aliases, direct relations, source documents, entity permalink, and optional read-only cross-layer bridges."
       operationId: v1GetEntity
       x-claire-access: read
       x-claire-surface: system
@@ -1277,6 +1298,13 @@ paths:
           schema:
             type: string
           description: "Optional ISO-8601 UTC/date instant for half-open [valid_from, valid_to) filtering."
+        - name: include_bridges
+          in: query
+          required: false
+          schema:
+            type: boolean
+            default: false
+          description: "Include read-only cross-layer bridge metadata."
   "/api/v1/kbs/{kb}/entities/{entity_id}/neighbors":
     get:
       tags:
@@ -3736,6 +3764,671 @@ paths:
           application/json:
             schema:
               "$ref": "#/components/schemas/DocumentMergeSweepRequest"
+  "/api/v1/kbs/{kb}/layers":
+    get:
+      tags:
+        - "Graph & Search"
+      summary: "List reference layer subscriptions and available themes"
+      description: "List theme-anchored layer subscriptions, deterministic canonical KB resolutions, and active public themes for a knowledge base."
+      operationId: v1ListLayers
+      x-claire-access: read
+      x-claire-surface: system
+      x-claire-capability: read
+      security:
+        - OAuth2:
+            - readonly
+        - BearerAuth: []
+        - SessionCookie: []
+      responses:
+        "200":
+          description: "List reference layer subscriptions and available themes"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/LayerSubscriptionListResponse"
+        "400":
+          description: "Invalid request parameters or JSON body."
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+        "403":
+          description: "Insufficient scope or knowledge base capability."
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+        "404":
+          description: "Resource not found or inaccessible."
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+      parameters:
+        - name: kb
+          in: path
+          required: true
+          schema:
+            type: string
+          description: "Knowledge base selector: 'personal' for the authenticated caller's personal KB, or an 18-digit external KB number."
+    post:
+      tags:
+        - "Graph & Search"
+      summary: "Subscribe a knowledge base to a reference layer theme"
+      description: "Subscribe a knowledge base to an active theme with optional preferred local shared KB pin."
+      operationId: v1CreateLayer
+      x-claire-access: owner
+      x-claire-surface: system
+      x-claire-capability: curate
+      security:
+        - BearerAuth: []
+        - SessionCookie: []
+      responses:
+        "201":
+          description: "Subscribe a knowledge base to a reference layer theme"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/LayerSubscriptionDetailResponse"
+        "400":
+          description: "Invalid request parameters or JSON body."
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+        "401":
+          description: "Authentication required or invalid credential."
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+        "403":
+          description: "Insufficient scope or knowledge base capability."
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+        "404":
+          description: "Resource not found or inaccessible."
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+        "409":
+          description: "Resource state conflict."
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+        "422":
+          description: "Request payload failed schema validation."
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+      parameters:
+        - name: kb
+          in: path
+          required: true
+          schema:
+            type: string
+          description: "Knowledge base selector: 'personal' for the authenticated caller's personal KB, or an 18-digit external KB number."
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/CreateLayerSubscriptionRequest"
+  "/api/v1/kbs/{kb}/layers/{theme_number}":
+    patch:
+      tags:
+        - "Graph & Search"
+      summary: "Update a reference layer subscription"
+      description: "Update preferred_kb_number, mode, or auto_ground_ingest on an existing layer subscription."
+      operationId: v1UpdateLayer
+      x-claire-access: owner
+      x-claire-surface: system
+      x-claire-capability: curate
+      security:
+        - BearerAuth: []
+        - SessionCookie: []
+      responses:
+        "200":
+          description: "Update a reference layer subscription"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/LayerSubscriptionDetailResponse"
+        "400":
+          description: "Invalid request parameters or JSON body."
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+        "401":
+          description: "Authentication required or invalid credential."
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+        "403":
+          description: "Insufficient scope or knowledge base capability."
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+        "404":
+          description: "Resource not found or inaccessible."
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+        "422":
+          description: "Request payload failed schema validation."
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+      parameters:
+        - name: kb
+          in: path
+          required: true
+          schema:
+            type: string
+          description: "Knowledge base selector: 'personal' for the authenticated caller's personal KB, or an 18-digit external KB number."
+        - name: theme_number
+          in: path
+          required: true
+          schema:
+            type: string
+          description: "External 18-digit target theme number."
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/UpdateLayerSubscriptionRequest"
+    delete:
+      tags:
+        - "Graph & Search"
+      summary: "Unsubscribe a knowledge base from a reference layer theme"
+      description: "Remove a layer subscription and either mark active bridges stale or purge them."
+      operationId: v1DeleteLayer
+      x-claire-access: owner
+      x-claire-surface: system
+      x-claire-capability: curate
+      security:
+        - BearerAuth: []
+        - SessionCookie: []
+      responses:
+        "200":
+          description: "Unsubscribe a knowledge base from a reference layer theme"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/DeleteLayerSubscriptionResponse"
+        "400":
+          description: "Invalid request parameters or JSON body."
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+        "401":
+          description: "Authentication required or invalid credential."
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+        "403":
+          description: "Insufficient scope or knowledge base capability."
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+        "404":
+          description: "Resource not found or inaccessible."
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+      parameters:
+        - name: kb
+          in: path
+          required: true
+          schema:
+            type: string
+          description: "Knowledge base selector: 'personal' for the authenticated caller's personal KB, or an 18-digit external KB number."
+        - name: theme_number
+          in: path
+          required: true
+          schema:
+            type: string
+          description: "External 18-digit target theme number."
+        - name: purge_bridges
+          in: query
+          required: false
+          schema:
+            type: boolean
+            default: false
+          description: "Delete bridges for this theme instead of marking stale."
+  "/api/v1/kbs/{kb}/bridges":
+    get:
+      tags:
+        - "Graph & Search"
+      summary: "List cross-layer bridges for a knowledge base"
+      description: "List non-contaminating cross-layer bridges filtered optionally by entity_id, target_theme, bridge_kind, or status."
+      operationId: v1ListBridges
+      x-claire-access: read
+      x-claire-surface: system
+      x-claire-capability: read
+      security:
+        - OAuth2:
+            - readonly
+        - BearerAuth: []
+        - SessionCookie: []
+      responses:
+        "200":
+          description: "List cross-layer bridges for a knowledge base"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/BridgeListResponse"
+        "400":
+          description: "Invalid request parameters or JSON body."
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+        "403":
+          description: "Insufficient scope or knowledge base capability."
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+        "404":
+          description: "Resource not found or inaccessible."
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+        "422":
+          description: "Request payload failed schema validation."
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+      parameters:
+        - name: kb
+          in: path
+          required: true
+          schema:
+            type: string
+          description: "Knowledge base selector: 'personal' for the authenticated caller's personal KB, or an 18-digit external KB number."
+        - name: entity_id
+          in: query
+          required: false
+          schema:
+            type: string
+          description: "Filter by source entity ID."
+        - name: target_theme
+          in: query
+          required: false
+          schema:
+            type: string
+          description: "Filter by external target theme number."
+        - name: bridge_kind
+          in: query
+          required: false
+          schema:
+            type: string
+            enum:
+              - about_work
+              - discusses_fictional
+              - based_on_real
+              - same_subject_cross_layer
+              - canon_variant_of
+          description: "Filter by bridge kind."
+        - name: status
+          in: query
+          required: false
+          schema:
+            type: string
+            enum:
+              - active
+              - stale
+              - rejected
+          description: "Filter by bridge status."
+    post:
+      tags:
+        - "Graph & Search"
+      summary: "Create a manual cross-layer bridge"
+      description: "Create a read-only cross-layer bridge after enforcing worldview matrix and CB7 TBox homonym compatibility checks."
+      operationId: v1CreateBridge
+      x-claire-access: owner
+      x-claire-surface: system
+      x-claire-capability: curate
+      security:
+        - BearerAuth: []
+        - SessionCookie: []
+      responses:
+        "201":
+          description: "Create a manual cross-layer bridge"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/BridgeDetailResponse"
+        "400":
+          description: "Invalid request parameters or JSON body."
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+        "401":
+          description: "Authentication required or invalid credential."
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+        "403":
+          description: "Insufficient scope or knowledge base capability."
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+        "404":
+          description: "Resource not found or inaccessible."
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+        "422":
+          description: "Request payload failed schema validation."
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+      parameters:
+        - name: kb
+          in: path
+          required: true
+          schema:
+            type: string
+          description: "Knowledge base selector: 'personal' for the authenticated caller's personal KB, or an 18-digit external KB number."
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/CreateBridgeRequest"
+  "/api/v1/kbs/{kb}/bridges/{bridge_id}":
+    delete:
+      tags:
+        - "Graph & Search"
+      summary: "Delete or reject a cross-layer bridge"
+      description: "Delete a cross-layer bridge, or mark it rejected when reject=true."
+      operationId: v1DeleteBridge
+      x-claire-access: owner
+      x-claire-surface: system
+      x-claire-capability: curate
+      security:
+        - BearerAuth: []
+        - SessionCookie: []
+      responses:
+        "200":
+          description: "Delete or reject a cross-layer bridge"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/DeleteBridgeResponse"
+        "400":
+          description: "Invalid request parameters or JSON body."
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+        "401":
+          description: "Authentication required or invalid credential."
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+        "403":
+          description: "Insufficient scope or knowledge base capability."
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+        "404":
+          description: "Resource not found or inaccessible."
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+      parameters:
+        - name: kb
+          in: path
+          required: true
+          schema:
+            type: string
+          description: "Knowledge base selector: 'personal' for the authenticated caller's personal KB, or an 18-digit external KB number."
+        - name: bridge_id
+          in: path
+          required: true
+          schema:
+            type: string
+          description: "Cross-layer bridge identifier."
+        - name: reject
+          in: query
+          required: false
+          schema:
+            type: boolean
+            default: false
+          description: "Mark bridge rejected instead of deleting."
+  "/api/v1/kbs/{kb}/bridge-suggestions":
+    get:
+      tags:
+        - "Graph & Search"
+      summary: "List post-ingest cross-layer bridge suggestions"
+      description: "List deterministic pending, accepted, or dismissed cross-layer bridge suggestions."
+      operationId: v1ListBridgeSuggestions
+      x-claire-access: read
+      x-claire-surface: system
+      x-claire-capability: read
+      security:
+        - OAuth2:
+            - readonly
+        - BearerAuth: []
+        - SessionCookie: []
+      responses:
+        "200":
+          description: "List post-ingest cross-layer bridge suggestions"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/BridgeSuggestionListResponse"
+        "400":
+          description: "Invalid request parameters or JSON body."
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+        "403":
+          description: "Insufficient scope or knowledge base capability."
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+        "404":
+          description: "Resource not found or inaccessible."
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+        "422":
+          description: "Request payload failed schema validation."
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+      parameters:
+        - name: kb
+          in: path
+          required: true
+          schema:
+            type: string
+          description: "Knowledge base selector: 'personal' for the authenticated caller's personal KB, or an 18-digit external KB number."
+        - name: status
+          in: query
+          required: false
+          schema:
+            type: string
+            enum:
+              - pending
+              - accepted
+              - dismissed
+              - all
+            default: pending
+          description: "Filter by suggestion status ('pending', 'accepted', 'dismissed', or 'all')."
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            default: 50
+          description: "Maximum suggestions to return (1-200)."
+  "/api/v1/kbs/{kb}/bridge-suggestions/{id}/accept":
+    post:
+      tags:
+        - "Graph & Search"
+      summary: "Accept a cross-layer bridge suggestion"
+      description: "Accept a pending bridge suggestion, optionally subscribing to the target theme, and create an active cross-layer bridge."
+      operationId: v1AcceptBridgeSuggestion
+      x-claire-access: owner
+      x-claire-surface: system
+      x-claire-capability: curate
+      security:
+        - BearerAuth: []
+        - SessionCookie: []
+      responses:
+        "200":
+          description: "Accept a cross-layer bridge suggestion"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/AcceptBridgeSuggestionResponse"
+        "400":
+          description: "Invalid request parameters or JSON body."
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+        "401":
+          description: "Authentication required or invalid credential."
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+        "403":
+          description: "Insufficient scope or knowledge base capability."
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+        "404":
+          description: "Resource not found or inaccessible."
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+        "409":
+          description: "Resource state conflict."
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+        "422":
+          description: "Request payload failed schema validation."
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+      parameters:
+        - name: kb
+          in: path
+          required: true
+          schema:
+            type: string
+          description: "Knowledge base selector: 'personal' for the authenticated caller's personal KB, or an 18-digit external KB number."
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+          description: "Cross-layer bridge suggestion integer identifier."
+        - name: subscribe
+          in: query
+          required: false
+          schema:
+            type: boolean
+            default: true
+          description: "Auto-subscribe to the target theme when accepting."
+  "/api/v1/kbs/{kb}/bridge-suggestions/{id}/dismiss":
+    post:
+      tags:
+        - "Graph & Search"
+      summary: "Dismiss a cross-layer bridge suggestion"
+      description: "Mark a pending cross-layer bridge suggestion as dismissed."
+      operationId: v1DismissBridgeSuggestion
+      x-claire-access: owner
+      x-claire-surface: system
+      x-claire-capability: curate
+      security:
+        - BearerAuth: []
+        - SessionCookie: []
+      responses:
+        "200":
+          description: "Dismiss a cross-layer bridge suggestion"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/DismissBridgeSuggestionResponse"
+        "400":
+          description: "Invalid request parameters or JSON body."
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+        "401":
+          description: "Authentication required or invalid credential."
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+        "403":
+          description: "Insufficient scope or knowledge base capability."
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+        "404":
+          description: "Resource not found or inaccessible."
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+      parameters:
+        - name: kb
+          in: path
+          required: true
+          schema:
+            type: string
+          description: "Knowledge base selector: 'personal' for the authenticated caller's personal KB, or an 18-digit external KB number."
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+          description: "Cross-layer bridge suggestion integer identifier."
   "/.well-known/oauth-protected-resource":
     get:
       tags:
@@ -4171,6 +4864,25 @@ paths:
               type: object
 components:
   schemas:
+    AcceptBridgeSuggestionResponse:
+      additionalProperties: false
+      description: "Response for `POST /api/v1/kbs/{kb}/bridge-suggestions/{id}/accept`."
+      properties:
+        kb_number:
+          anyOf:
+            - type: string
+            - type: "null"
+          title: "Kb Number"
+        suggestion:
+          "$ref": "#/components/schemas/BridgeSuggestionItem"
+        bridge:
+          "$ref": "#/components/schemas/CrossLayerBridgeItem"
+      required:
+        - kb_number
+        - suggestion
+        - bridge
+      title: AcceptBridgeSuggestionResponse
+      type: object
     AccountRefSummary:
       additionalProperties: false
       description: "Public account reference without private internals."
@@ -4287,6 +4999,223 @@ components:
       required:
         - verdict
       title: AliasCorrectionVerdictRequest
+      type: object
+    AvailableLayerThemeItem:
+      additionalProperties: false
+      description: "Active public theme available for downstream layer subscription."
+      properties:
+        theme_number:
+          title: "Theme Number"
+          type: string
+        label:
+          title: Label
+          type: string
+        description:
+          title: Description
+          type: string
+        knowledge_type:
+          enum:
+            - real
+            - fictional
+          title: "Knowledge Type"
+          type: string
+        state:
+          title: State
+          type: string
+        canonical_kb_number:
+          anyOf:
+            - type: string
+            - type: "null"
+          default: null
+          title: "Canonical Kb Number"
+        canonical_kb_label:
+          default: ""
+          title: "Canonical Kb Label"
+          type: string
+        subscribed:
+          title: Subscribed
+          type: boolean
+        candidate_kbs:
+          items:
+            "$ref": "#/components/schemas/LayerCandidateKbItem"
+          title: "Candidate Kbs"
+          type: array
+      required:
+        - theme_number
+        - label
+        - description
+        - knowledge_type
+        - state
+        - subscribed
+      title: AvailableLayerThemeItem
+      type: object
+    BridgeDetailResponse:
+      additionalProperties: false
+      description: "Response for `POST /api/v1/kbs/{kb}/bridges`."
+      properties:
+        kb_number:
+          anyOf:
+            - type: string
+            - type: "null"
+          title: "Kb Number"
+        bridge:
+          "$ref": "#/components/schemas/CrossLayerBridgeItem"
+      required:
+        - kb_number
+        - bridge
+      title: BridgeDetailResponse
+      type: object
+    BridgeListResponse:
+      additionalProperties: false
+      description: "Response for `GET /api/v1/kbs/{kb}/bridges`."
+      properties:
+        kb_number:
+          anyOf:
+            - type: string
+            - type: "null"
+          title: "Kb Number"
+        items:
+          items:
+            "$ref": "#/components/schemas/CrossLayerBridgeItem"
+          title: Items
+          type: array
+        total:
+          title: Total
+          type: integer
+      required:
+        - kb_number
+        - items
+        - total
+      title: BridgeListResponse
+      type: object
+    BridgeSuggestionItem:
+      additionalProperties: false
+      description: "Pending, accepted, or dismissed post-ingest cross-layer bridge suggestion."
+      properties:
+        id:
+          title: Id
+          type: integer
+        source_entity_id:
+          title: "Source Entity Id"
+          type: string
+        source_entity_name:
+          title: "Source Entity Name"
+          type: string
+        source_entity_type:
+          title: "Source Entity Type"
+          type: string
+        source_document_id:
+          anyOf:
+            - type: string
+            - type: "null"
+          default: null
+          title: "Source Document Id"
+        target_theme_number:
+          anyOf:
+            - type: string
+            - type: "null"
+          default: null
+          title: "Target Theme Number"
+        target_theme_label:
+          title: "Target Theme Label"
+          type: string
+        target_worldview:
+          enum:
+            - real
+            - fictional
+          title: "Target Worldview"
+          type: string
+        target_kb_number:
+          anyOf:
+            - type: string
+            - type: "null"
+          default: null
+          title: "Target Kb Number"
+        target_kb_label:
+          default: ""
+          title: "Target Kb Label"
+          type: string
+        target_entity_id:
+          title: "Target Entity Id"
+          type: string
+        target_name:
+          title: "Target Name"
+          type: string
+        target_norm_name:
+          title: "Target Norm Name"
+          type: string
+        target_entity_type:
+          title: "Target Entity Type"
+          type: string
+        target_summary:
+          default: ""
+          title: "Target Summary"
+          type: string
+        proposed_bridge_kind:
+          enum:
+            - about_work
+            - discusses_fictional
+            - based_on_real
+            - same_subject_cross_layer
+            - canon_variant_of
+          title: "Proposed Bridge Kind"
+          type: string
+        score:
+          title: Score
+          type: number
+        status:
+          enum:
+            - pending
+            - accepted
+            - dismissed
+          title: Status
+          type: string
+        created_at:
+          title: "Created At"
+          type: number
+        updated_at:
+          title: "Updated At"
+          type: number
+      required:
+        - id
+        - source_entity_id
+        - source_entity_name
+        - source_entity_type
+        - target_theme_label
+        - target_worldview
+        - target_entity_id
+        - target_name
+        - target_norm_name
+        - target_entity_type
+        - proposed_bridge_kind
+        - score
+        - status
+        - created_at
+        - updated_at
+      title: BridgeSuggestionItem
+      type: object
+    BridgeSuggestionListResponse:
+      additionalProperties: false
+      description: "Response for `GET /api/v1/kbs/{kb}/bridge-suggestions`."
+      properties:
+        kb_number:
+          anyOf:
+            - type: string
+            - type: "null"
+          title: "Kb Number"
+        items:
+          items:
+            "$ref": "#/components/schemas/BridgeSuggestionItem"
+          title: Items
+          type: array
+        total:
+          title: Total
+          type: integer
+      required:
+        - kb_number
+        - items
+        - total
+      title: BridgeSuggestionListResponse
       type: object
     ContributionDetailResponse:
       additionalProperties: false
@@ -4528,6 +5457,62 @@ components:
         - contributed_at
       title: ContributionSummary
       type: object
+    CreateBridgeRequest:
+      additionalProperties: false
+      description: "Request body for `POST /api/v1/kbs/{kb}/bridges`."
+      properties:
+        source_entity_id:
+          minLength: 1
+          title: "Source Entity Id"
+          type: string
+        target_theme_number:
+          minLength: 1
+          title: "Target Theme Number"
+          type: string
+        target_entity_id:
+          anyOf:
+            - type: string
+            - type: "null"
+          default: null
+          title: "Target Entity Id"
+        target_name:
+          anyOf:
+            - type: string
+            - type: "null"
+          default: null
+          title: "Target Name"
+        bridge_kind:
+          enum:
+            - about_work
+            - discusses_fictional
+            - based_on_real
+            - same_subject_cross_layer
+            - canon_variant_of
+          title: "Bridge Kind"
+          type: string
+        source_document_id:
+          anyOf:
+            - type: string
+            - type: "null"
+          default: null
+          title: "Source Document Id"
+        confidence:
+          default: 1.0
+          maximum: 1.0
+          minimum: 0.0
+          title: Confidence
+          type: number
+        rationale:
+          default: ""
+          maxLength: 500
+          title: Rationale
+          type: string
+      required:
+        - source_entity_id
+        - target_theme_number
+        - bridge_kind
+      title: CreateBridgeRequest
+      type: object
     CreateContributionRequest:
       additionalProperties: false
       description: "Request body for `POST /api/v1/kbs/{kb}/contributions`."
@@ -4613,6 +5598,35 @@ components:
         - knowledge_type
       title: CreateKnowledgeBaseRequest
       type: object
+    CreateLayerSubscriptionRequest:
+      additionalProperties: false
+      description: "Request body for `POST /api/v1/kbs/{kb}/layers`."
+      properties:
+        target_theme_number:
+          minLength: 1
+          title: "Target Theme Number"
+          type: string
+        preferred_kb_number:
+          anyOf:
+            - type: string
+            - type: "null"
+          default: null
+          title: "Preferred Kb Number"
+        mode:
+          default: active
+          enum:
+            - active
+            - paused
+          title: Mode
+          type: string
+        auto_ground_ingest:
+          default: true
+          title: "Auto Ground Ingest"
+          type: boolean
+      required:
+        - target_theme_number
+      title: CreateLayerSubscriptionRequest
+      type: object
     CreateSupportBundleRequest:
       additionalProperties: false
       description: "Request body for `POST /api/v1/support/bundles`."
@@ -4636,6 +5650,161 @@ components:
       required:
         - scope
       title: CreateSupportBundleRequest
+      type: object
+    CrossLayerBridgeItem:
+      additionalProperties: false
+      description: "Read-only cross-layer bridge record."
+      properties:
+        id:
+          title: Id
+          type: string
+        source_entity_id:
+          title: "Source Entity Id"
+          type: string
+        source_entity_name:
+          title: "Source Entity Name"
+          type: string
+        source_entity_type:
+          title: "Source Entity Type"
+          type: string
+        source_document_id:
+          anyOf:
+            - type: string
+            - type: "null"
+          default: null
+          title: "Source Document Id"
+        source_worldview:
+          enum:
+            - real
+            - fictional
+          title: "Source Worldview"
+          type: string
+        target_theme_number:
+          anyOf:
+            - type: string
+            - type: "null"
+          default: null
+          title: "Target Theme Number"
+        target_theme_label:
+          title: "Target Theme Label"
+          type: string
+        target_worldview:
+          enum:
+            - real
+            - fictional
+          title: "Target Worldview"
+          type: string
+        canonical_kb_number:
+          anyOf:
+            - type: string
+            - type: "null"
+          default: null
+          title: "Canonical Kb Number"
+        canonical_kb_label:
+          default: ""
+          title: "Canonical Kb Label"
+          type: string
+        target_entity_id:
+          anyOf:
+            - type: string
+            - type: "null"
+          default: null
+          title: "Target Entity Id"
+        target_name:
+          title: "Target Name"
+          type: string
+        target_norm_name:
+          title: "Target Norm Name"
+          type: string
+        target_entity_type:
+          title: "Target Entity Type"
+          type: string
+        target_summary:
+          default: ""
+          title: "Target Summary"
+          type: string
+        bridge_kind:
+          enum:
+            - about_work
+            - discusses_fictional
+            - based_on_real
+            - same_subject_cross_layer
+            - canon_variant_of
+          title: "Bridge Kind"
+          type: string
+        origin:
+          enum:
+            - ingest_grounded
+            - manual
+            - suggestion_accepted
+          title: Origin
+          type: string
+        status:
+          enum:
+            - active
+            - stale
+            - rejected
+          title: Status
+          type: string
+        confidence:
+          title: Confidence
+          type: number
+        rationale:
+          default: ""
+          title: Rationale
+          type: string
+        created_at:
+          title: "Created At"
+          type: number
+        updated_at:
+          title: "Updated At"
+          type: number
+      required:
+        - id
+        - source_entity_id
+        - source_entity_name
+        - source_entity_type
+        - source_worldview
+        - target_theme_label
+        - target_worldview
+        - target_name
+        - target_norm_name
+        - target_entity_type
+        - bridge_kind
+        - origin
+        - status
+        - confidence
+        - created_at
+        - updated_at
+      title: CrossLayerBridgeItem
+      type: object
+    DeleteBridgeResponse:
+      additionalProperties: false
+      description: "Response for `DELETE /api/v1/kbs/{kb}/bridges/{bridge_id}`."
+      properties:
+        kb_number:
+          anyOf:
+            - type: string
+            - type: "null"
+          title: "Kb Number"
+        bridge_id:
+          title: "Bridge Id"
+          type: string
+        deleted:
+          title: Deleted
+          type: boolean
+        status:
+          enum:
+            - deleted
+            - rejected
+          title: Status
+          type: string
+      required:
+        - kb_number
+        - bridge_id
+        - deleted
+        - status
+      title: DeleteBridgeResponse
       type: object
     DeleteDocumentResponse:
       additionalProperties: false
@@ -4746,6 +5915,31 @@ components:
         - would_delete
       title: DeleteKnowledgeBaseResponse
       type: object
+    DeleteLayerSubscriptionResponse:
+      additionalProperties: false
+      description: "Response for `DELETE /api/v1/kbs/{kb}/layers/{theme}`."
+      properties:
+        kb_number:
+          anyOf:
+            - type: string
+            - type: "null"
+          title: "Kb Number"
+        theme_number:
+          title: "Theme Number"
+          type: string
+        deleted:
+          title: Deleted
+          type: boolean
+        bridges_purged:
+          default: false
+          title: "Bridges Purged"
+          type: boolean
+      required:
+        - kb_number
+        - theme_number
+        - deleted
+      title: DeleteLayerSubscriptionResponse
+      type: object
     DeleteRenditionResponse:
       additionalProperties: false
       description: "Response for `DELETE /api/v1/kbs/{kb}/documents/{doc_id}/renditions/{template}`."
@@ -4785,6 +5979,22 @@ components:
         - bundle_id
         - deleted
       title: DeleteSupportBundleResponse
+      type: object
+    DismissBridgeSuggestionResponse:
+      additionalProperties: false
+      description: "Response for `POST /api/v1/kbs/{kb}/bridge-suggestions/{id}/dismiss`."
+      properties:
+        kb_number:
+          anyOf:
+            - type: string
+            - type: "null"
+          title: "Kb Number"
+        suggestion:
+          "$ref": "#/components/schemas/BridgeSuggestionItem"
+      required:
+        - kb_number
+        - suggestion
+      title: DismissBridgeSuggestionResponse
       type: object
     DocumentDetailResponse:
       additionalProperties: false
@@ -5764,6 +6974,107 @@ components:
         - kb_number
       title: DocumentRenditionsResponse
       type: object
+    EntityBridgeItem:
+      additionalProperties: false
+      description: "Read-only cross-layer bridge metadata attached to `GET /api/v1/kbs/{kb}/entities/{entity_id}?include_bridges=true`."
+      properties:
+        id:
+          title: Id
+          type: string
+        bridge_kind:
+          enum:
+            - about_work
+            - discusses_fictional
+            - based_on_real
+            - same_subject_cross_layer
+            - canon_variant_of
+          title: "Bridge Kind"
+          type: string
+        origin:
+          enum:
+            - ingest_grounded
+            - manual
+            - suggestion_accepted
+          title: Origin
+          type: string
+        status:
+          enum:
+            - active
+            - stale
+            - rejected
+          title: Status
+          type: string
+        confidence:
+          title: Confidence
+          type: number
+        rationale:
+          default: ""
+          title: Rationale
+          type: string
+        source_worldview:
+          enum:
+            - real
+            - fictional
+          title: "Source Worldview"
+          type: string
+        target_theme_number:
+          anyOf:
+            - type: string
+            - type: "null"
+          default: null
+          title: "Target Theme Number"
+        target_theme_label:
+          title: "Target Theme Label"
+          type: string
+        target_worldview:
+          enum:
+            - real
+            - fictional
+          title: "Target Worldview"
+          type: string
+        canonical_kb_number:
+          anyOf:
+            - type: string
+            - type: "null"
+          default: null
+          title: "Canonical Kb Number"
+        canonical_kb_label:
+          default: ""
+          title: "Canonical Kb Label"
+          type: string
+        target_entity_id:
+          anyOf:
+            - type: string
+            - type: "null"
+          default: null
+          title: "Target Entity Id"
+        target_name:
+          title: "Target Name"
+          type: string
+        target_norm_name:
+          title: "Target Norm Name"
+          type: string
+        target_entity_type:
+          title: "Target Entity Type"
+          type: string
+        target_summary:
+          default: ""
+          title: "Target Summary"
+          type: string
+      required:
+        - id
+        - bridge_kind
+        - origin
+        - status
+        - confidence
+        - source_worldview
+        - target_theme_label
+        - target_worldview
+        - target_name
+        - target_norm_name
+        - target_entity_type
+      title: EntityBridgeItem
+      type: object
     EntityDetailResponse:
       additionalProperties: false
       description: "Response for `GET /api/v1/kbs/{kb}/entities/{entity_id}`."
@@ -5822,6 +7133,14 @@ components:
             "$ref": "#/components/schemas/EntitySourceDocument"
           title: Documents
           type: array
+        bridges:
+          anyOf:
+            - items:
+                "$ref": "#/components/schemas/EntityBridgeItem"
+              type: array
+            - type: "null"
+          default: null
+          title: Bridges
       required:
         - id
         - kb_number
@@ -7136,6 +8455,125 @@ components:
         - created_at
       title: FeedSummary
       type: object
+    GraphBridgeItem:
+      additionalProperties: false
+      description: "Cross-layer bridge pointer returned when `layers=1`."
+      properties:
+        id:
+          title: Id
+          type: string
+        source_entity_id:
+          title: "Source Entity Id"
+          type: string
+        source_document_id:
+          anyOf:
+            - type: string
+            - type: "null"
+          default: null
+          title: "Source Document Id"
+        source_worldview:
+          enum:
+            - real
+            - fictional
+          title: "Source Worldview"
+          type: string
+        target_theme_number:
+          anyOf:
+            - type: string
+            - type: "null"
+          default: null
+          title: "Target Theme Number"
+        target_theme_label:
+          title: "Target Theme Label"
+          type: string
+        target_worldview:
+          enum:
+            - real
+            - fictional
+          title: "Target Worldview"
+          type: string
+        resolved_target_kb_number:
+          anyOf:
+            - type: string
+            - type: "null"
+          default: null
+          title: "Resolved Target Kb Number"
+        resolved_target_entity_id:
+          anyOf:
+            - type: string
+            - type: "null"
+          default: null
+          title: "Resolved Target Entity Id"
+        target_name:
+          title: "Target Name"
+          type: string
+        target_norm_name:
+          title: "Target Norm Name"
+          type: string
+        target_entity_type:
+          title: "Target Entity Type"
+          type: string
+        target_summary:
+          default: ""
+          title: "Target Summary"
+          type: string
+        bridge_kind:
+          enum:
+            - about_work
+            - discusses_fictional
+            - based_on_real
+            - same_subject_cross_layer
+            - canon_variant_of
+          title: "Bridge Kind"
+          type: string
+        origin:
+          enum:
+            - ingest_grounded
+            - manual
+            - suggestion_accepted
+          title: Origin
+          type: string
+        status:
+          enum:
+            - active
+            - stale
+            - rejected
+          title: Status
+          type: string
+        confidence:
+          title: Confidence
+          type: number
+        rationale:
+          default: ""
+          title: Rationale
+          type: string
+        layer_z:
+          title: "Layer Z"
+          type: integer
+        created_at:
+          title: "Created At"
+          type: number
+        updated_at:
+          title: "Updated At"
+          type: number
+      required:
+        - id
+        - source_entity_id
+        - source_worldview
+        - target_theme_label
+        - target_worldview
+        - target_name
+        - target_norm_name
+        - target_entity_type
+        - bridge_kind
+        - origin
+        - status
+        - confidence
+        - layer_z
+        - created_at
+        - updated_at
+      title: GraphBridgeItem
+      type: object
     GraphEntityItem:
       additionalProperties: false
       description: "Canonical entity vertex in `GET /api/v1/kbs/{kb}/graph`."
@@ -7334,6 +8772,129 @@ components:
         - provisional
       title: GraphRelationItem
       type: object
+    GraphRemoteEntity:
+      additionalProperties: false
+      description: "Portal entity vertex on a remote reference layer plane in `GET /api/v1/kbs/{kb}/graph?layers=1`."
+      properties:
+        id:
+          title: Id
+          type: string
+        name:
+          title: Name
+          type: string
+        type:
+          title: Type
+          type: string
+        layer_z:
+          title: "Layer Z"
+          type: integer
+        is_anchor:
+          title: "Is Anchor"
+          type: boolean
+        anchor_entity_id:
+          title: "Anchor Entity Id"
+          type: string
+        observation_preview:
+          default: ""
+          title: "Observation Preview"
+          type: string
+      required:
+        - id
+        - name
+        - type
+        - layer_z
+        - is_anchor
+        - anchor_entity_id
+      title: GraphRemoteEntity
+      type: object
+    GraphRemoteLayer:
+      additionalProperties: false
+      description: "Elevated remote reference layer plane returned when `layers=1`."
+      properties:
+        theme_number:
+          anyOf:
+            - type: string
+            - type: "null"
+          default: null
+          title: "Theme Number"
+        theme_label:
+          title: "Theme Label"
+          type: string
+        knowledge_type:
+          enum:
+            - real
+            - fictional
+          title: "Knowledge Type"
+          type: string
+        worldview:
+          enum:
+            - real
+            - fictional
+          title: Worldview
+          type: string
+        z:
+          title: Z
+          type: integer
+        canonical_kb_number:
+          anyOf:
+            - type: string
+            - type: "null"
+          default: null
+          title: "Canonical Kb Number"
+        canonical_kb_label:
+          default: ""
+          title: "Canonical Kb Label"
+          type: string
+        resolved_kb_number:
+          anyOf:
+            - type: string
+            - type: "null"
+          default: null
+          title: "Resolved Kb Number"
+        resolved_kb_label:
+          default: ""
+          title: "Resolved Kb Label"
+          type: string
+        nodes:
+          items:
+            "$ref": "#/components/schemas/GraphRemoteEntity"
+          title: Nodes
+          type: array
+        edges:
+          items:
+            "$ref": "#/components/schemas/GraphRemoteRelation"
+          title: Edges
+          type: array
+      required:
+        - theme_label
+        - knowledge_type
+        - worldview
+        - z
+      title: GraphRemoteLayer
+      type: object
+    GraphRemoteRelation:
+      additionalProperties: false
+      description: "Intra-layer relation between portal entities on one remote layer plane."
+      properties:
+        id:
+          title: Id
+          type: string
+        source_id:
+          title: "Source Id"
+          type: string
+        target_id:
+          title: "Target Id"
+          type: string
+        type:
+          title: Type
+          type: string
+      required:
+        - id
+        - source_id
+        - target_id
+        - type
+      title: GraphRemoteRelation
+      type: object
     GraphResponse:
       additionalProperties: false
       description: "Response for `GET /api/v1/kbs/{kb}/graph`."
@@ -7355,6 +8916,22 @@ components:
           type: array
         stats:
           "$ref": "#/components/schemas/GraphStats"
+        layers:
+          anyOf:
+            - items:
+                "$ref": "#/components/schemas/GraphRemoteLayer"
+              type: array
+            - type: "null"
+          default: null
+          title: Layers
+        bridges:
+          anyOf:
+            - items:
+                "$ref": "#/components/schemas/GraphBridgeItem"
+              type: array
+            - type: "null"
+          default: null
+          title: Bridges
       required:
         - kb_number
         - entities
@@ -7993,6 +9570,138 @@ components:
         - created_at
         - updated_at
       title: KnowledgeBaseSummary
+      type: object
+    LayerCandidateKbItem:
+      additionalProperties: false
+      description: "Active local shared KB member eligible as a preferred provider within a theme."
+      properties:
+        kb_number:
+          anyOf:
+            - type: string
+            - type: "null"
+          default: null
+          title: "Kb Number"
+        label:
+          title: Label
+          type: string
+        is_theme_canonical:
+          default: false
+          title: "Is Theme Canonical"
+          type: boolean
+      required:
+        - label
+      title: LayerCandidateKbItem
+      type: object
+    LayerSubscriptionDetailResponse:
+      additionalProperties: false
+      description: "Response for `POST /api/v1/kbs/{kb}/layers` and `PATCH /api/v1/kbs/{kb}/layers/{theme}`."
+      properties:
+        kb_number:
+          anyOf:
+            - type: string
+            - type: "null"
+          title: "Kb Number"
+        subscription:
+          "$ref": "#/components/schemas/LayerSubscriptionItem"
+      required:
+        - kb_number
+        - subscription
+      title: LayerSubscriptionDetailResponse
+      type: object
+    LayerSubscriptionItem:
+      additionalProperties: false
+      description: "Subscribed theme layer with deterministic CB8 canonical KB resolution."
+      properties:
+        theme_number:
+          title: "Theme Number"
+          type: string
+        theme_label:
+          title: "Theme Label"
+          type: string
+        knowledge_type:
+          enum:
+            - real
+            - fictional
+          title: "Knowledge Type"
+          type: string
+        theme_state:
+          title: "Theme State"
+          type: string
+        preferred_kb_number:
+          anyOf:
+            - type: string
+            - type: "null"
+          default: null
+          title: "Preferred Kb Number"
+        canonical_kb_number:
+          anyOf:
+            - type: string
+            - type: "null"
+          default: null
+          title: "Canonical Kb Number"
+        canonical_kb_label:
+          default: ""
+          title: "Canonical Kb Label"
+          type: string
+        resolution_source:
+          title: "Resolution Source"
+          type: string
+        mode:
+          enum:
+            - active
+            - paused
+            - stale
+          title: Mode
+          type: string
+        auto_ground_ingest:
+          title: "Auto Ground Ingest"
+          type: boolean
+        created_at:
+          title: "Created At"
+          type: number
+        updated_at:
+          title: "Updated At"
+          type: number
+      required:
+        - theme_number
+        - theme_label
+        - knowledge_type
+        - theme_state
+        - resolution_source
+        - mode
+        - auto_ground_ingest
+        - created_at
+        - updated_at
+      title: LayerSubscriptionItem
+      type: object
+    LayerSubscriptionListResponse:
+      additionalProperties: false
+      description: "Response for `GET /api/v1/kbs/{kb}/layers`."
+      properties:
+        kb_number:
+          anyOf:
+            - type: string
+            - type: "null"
+          title: "Kb Number"
+        max_subscriptions:
+          title: "Max Subscriptions"
+          type: integer
+        subscriptions:
+          items:
+            "$ref": "#/components/schemas/LayerSubscriptionItem"
+          title: Subscriptions
+          type: array
+        available_themes:
+          items:
+            "$ref": "#/components/schemas/AvailableLayerThemeItem"
+          title: "Available Themes"
+          type: array
+      required:
+        - kb_number
+        - max_subscriptions
+        - subscriptions
+        - available_themes
+      title: LayerSubscriptionListResponse
       type: object
     LeaveMemberResponse:
       additionalProperties: false
@@ -8832,6 +10541,33 @@ components:
           title: "Worldview Override"
           type: boolean
       title: UpdateKnowledgeBaseRequest
+      type: object
+    UpdateLayerSubscriptionRequest:
+      additionalProperties: false
+      description: "Request body for `PATCH /api/v1/kbs/{kb}/layers/{theme}`."
+      properties:
+        preferred_kb_number:
+          anyOf:
+            - type: string
+            - type: "null"
+          default: null
+          title: "Preferred Kb Number"
+        mode:
+          anyOf:
+            - enum:
+                - active
+                - paused
+              type: string
+            - type: "null"
+          default: null
+          title: Mode
+        auto_ground_ingest:
+          anyOf:
+            - type: boolean
+            - type: "null"
+          default: null
+          title: "Auto Ground Ingest"
+      title: UpdateLayerSubscriptionRequest
       type: object
     UpdateMemberRequest:
       additionalProperties: false

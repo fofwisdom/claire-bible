@@ -119,8 +119,8 @@ def _make_proposal(
 def test_v70_migration_idempotency_and_removals(tmp_path):
     conn = _setup_db(tmp_path)
     try:
-        assert dbm.SCHEMA_VERSION == 70
-        assert dbm.stored_schema_version(conn) == 70
+        assert dbm.SCHEMA_VERSION >= 70
+        assert dbm.stored_schema_version(conn) == dbm.SCHEMA_VERSION
         expected_tables = {
             "document_merge_candidates",
             "document_merge_proposals",
@@ -160,7 +160,7 @@ def test_v70_migration_idempotency_and_removals(tmp_path):
         merge = dm.apply_merge(conn, proposal_id=pid, actor_account_id=1)
 
         dbm.init_db(conn)
-        assert dbm.stored_schema_version(conn) == 70
+        assert dbm.stored_schema_version(conn) == dbm.SCHEMA_VERSION >= 70
         assert dm.get_merge(conn, merge["id"]) is not None
 
         # Legacy destructive merge helpers are removed; compilation source_type is registered.

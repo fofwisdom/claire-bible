@@ -23,8 +23,19 @@
       this.edges = new Float32Array(EDGE_STRIDE * 512);
       this.nodeCount = 0;
       this.edgeCount = 0;
+      this.passes = [];
     }
-    reset(){ this.nodeCount = 0; this.edgeCount = 0; }
+    reset(){ this.nodeCount = 0; this.edgeCount = 0; this.passes.length = 0; }
+    beginPass(){
+      const pass = { edgeStart: this.edgeCount, edgeCount: 0, nodeStart: this.nodeCount, nodeCount: 0 };
+      this.passes.push(pass);
+      return pass;
+    }
+    endPass(pass){
+      if(!pass) return;
+      pass.edgeCount = this.edgeCount - pass.edgeStart;
+      pass.nodeCount = this.nodeCount - pass.nodeStart;
+    }
     pushNode(x, y, r, shape, c, alpha, ring){
       if((this.nodeCount + 1) * NODE_STRIDE > this.nodes.length){
         const next = new Float32Array(this.nodes.length * 2); next.set(this.nodes); this.nodes = next;
@@ -272,15 +283,30 @@ fn nodeFragment(input: NodeOut) -> @location(0) vec4f {
         }],
       });
       pass.setBindGroup(0, this.bindGroup);
-      if(frame.edgeCount){
-        pass.setPipeline(this.edgePipeline);
-        pass.setVertexBuffer(0, this.edgeBuffer);
-        pass.draw(6, frame.edgeCount);
-      }
-      if(frame.nodeCount){
-        pass.setPipeline(this.nodePipeline);
-        pass.setVertexBuffer(0, this.nodeBuffer);
-        pass.draw(6, frame.nodeCount);
+      if(frame.passes && frame.passes.length){
+        for(const p of frame.passes){
+          if(p.edgeCount){
+            pass.setPipeline(this.edgePipeline);
+            pass.setVertexBuffer(0, this.edgeBuffer);
+            pass.draw(6, p.edgeCount, 0, p.edgeStart);
+          }
+          if(p.nodeCount){
+            pass.setPipeline(this.nodePipeline);
+            pass.setVertexBuffer(0, this.nodeBuffer);
+            pass.draw(6, p.nodeCount, 0, p.nodeStart);
+          }
+        }
+      } else {
+        if(frame.edgeCount){
+          pass.setPipeline(this.edgePipeline);
+          pass.setVertexBuffer(0, this.edgeBuffer);
+          pass.draw(6, frame.edgeCount);
+        }
+        if(frame.nodeCount){
+          pass.setPipeline(this.nodePipeline);
+          pass.setVertexBuffer(0, this.nodeBuffer);
+          pass.draw(6, frame.nodeCount);
+        }
       }
       pass.end();
       device.queue.submit([encoder.finish()]);
@@ -317,21 +343,31 @@ fn nodeFragment(input: NodeOut) -> @location(0) vec4f {
       ctx.setTransform(1, 0, 0, 1, 0, 0);
       ctx.clearRect(0, 0, this.canvas.width, this.canvas.height);
       ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
-      this._drawEdges(ctx, frame);
-      this._drawNodes(ctx, frame);
+      if(frame.passes && frame.passes.length){
+        for(const p of frame.passes){
+          if(p.edgeCount) this._drawEdges(ctx, frame, p.edgeStart, p.edgeStart + p.edgeCount);
+          if(p.nodeCount) this._drawNodes(ctx, frame, p.nodeStart, p.nodeStart + p.nodeCount);
+        }
+      } else {
+        this._drawEdges(ctx, frame, 0, frame.edgeCount);
+        this._drawNodes(ctx, frame, 0, frame.nodeCount);
+      }
     }
-    _drawEdges(ctx, frame){
+    _drawEdges(ctx, frame, edgeStart, edgeEnd){
       const E = frame.edges, batches = this._batches;
       batches.clear();
+      const start = edgeStart || 0;
+      const end = edgeEnd != null ? edgeEnd : frame.edgeCount;
       const gradientBudget = frame.edgeCount > 1500 ? 0 : Infinity;
       let gradients = 0;
       ctx.lineCap = 'butt';
-      for(let k = 0; k < frame.edgeCount; k++){
+      for(let k = start; k < end; k++){
         const o = k * EDGE_STRIDE;
         const a0 = E[o + 11], a1 = E[o + 15];
         if(a0 <= 0.002 && a1 <= 0.002) continue;
         const same = Math.abs(E[o + 8] - E[o + 12]) + Math.abs(E[o + 9] - E[o + 13]) + Math.abs(E[o + 10] - E[o + 14]) + Math.abs(a0 - a1) < 0.01;
-        if(!same && gradients < gradientBudget){
+        const isDashedGradient = E[o + 5] > 0 && !same;
+        if(!same && (gradients < gradientBudget || isDashedGradient)){
           gradients++;
           const g = ctx.createLinearGradient(E[o], E[o + 1], E[o + 2], E[o + 3]);
           g.addColorStop(0, cssColor([E[o + 8], E[o + 9], E[o + 10]], a0));
@@ -361,12 +397,14 @@ fn nodeFragment(input: NodeOut) -> @location(0) vec4f {
       }
       ctx.setLineDash([]);
     }
-    _drawNodes(ctx, frame){
+    _drawNodes(ctx, frame, nodeStart, nodeEnd){
       // 프레임 순서(패킷 → 노드 → 고리)를 지키면서 연속한 같은 스타일끼리만 묶는다.
       const N = frame.nodes;
+      const start = nodeStart || 0;
+      const end = nodeEnd != null ? nodeEnd : frame.nodeCount;
       let key = '', open = false, stroke = false;
       const flush = () => { if(!open) return; if(stroke) ctx.stroke(); else ctx.fill(); open = false; };
-      for(let k = 0; k < frame.nodeCount; k++){
+      for(let k = start; k < end; k++){
         const o = k * NODE_STRIDE;
         const r = N[o + 2], shape = N[o + 3], alpha = N[o + 7];
         if(r <= 0 || alpha <= 0.002) continue;

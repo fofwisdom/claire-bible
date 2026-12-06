@@ -719,7 +719,7 @@ def test_support_bundle_mcp_artifacts(tmp_path: Path):
     assert mcp_diag["mcp_runtime"]["endpoint_path"] == "/mcp"
     assert mcp_diag["oauth_config"]["authorization_servers"] == ["http://127.0.0.1:8765"]
     assert mcp_diag["oauth_config"]["authorization_server_metadata"] == "http://127.0.0.1:8765/.well-known/oauth-authorization-server"
-    assert len(mcp_diag["tools_registered"]) == 17
+    assert len(mcp_diag["tools_registered"]) == 19
     tool_names = {t["name"] for t in mcp_diag["tools_registered"]}
     assert {"contrib_candidates", "contrib_submit"} <= tool_names
     assert {"extract_stage", "extract_queue", "extract_claim", "extract_spec", "extract_read", "extract_submit"} <= tool_names

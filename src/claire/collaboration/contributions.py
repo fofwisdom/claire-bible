@@ -47,7 +47,8 @@ STALE_JOB_SECONDS = 15 * 60
 # Reason codes for reject and remove (design Section 9.3 rule 3).
 REASON_CODES = ("off_subject", "wrong_knowledge_type", "duplicate", "low_quality", "spam", "other")
 # Keys of ``documents.meta`` that are results of the work in the source knowledge base. The copy does not take them: K makes its own.
-_SOURCE_ONLY_META = ("focus", "resolution_log", "heatmap_matrix", "syndication", "model_lineage")
+_SOURCE_ONLY_META = ("focus", "resolution_log", "heatmap_matrix", "syndication", "model_lineage", "cross_layer_bridges", "bridge_targets", "cross_layer_bridge_suggestions")
+_BRIDGE_PAYLOAD_KEYS = frozenset({"cross_layer_bridges", "bridge_targets", "cross_layer_bridge_suggestions"})
 # Columns of ``documents`` that the copy does not take from the source.
 _COPY_OVERRIDES = {"seen": 1, "watch_enabled": 0, "watch_interval": None, "last_watched_at": None, "watch_reason": None, "pinned": 0, "extraction_status": "extracted", "claim_token": None, "lease_expires_at": None, "claimed_by_client_id": None}
 
@@ -80,6 +81,42 @@ class MergeResult:
 
 
 # --- copy ------------------------------------------------------------------------------------------------------------
+
+
+def strip_cross_layer_bridges(payload: Any) -> Any:
+    """Return a copy of an extraction, document, contribution, or Offer payload without personal cross-layer bridges."""
+    if isinstance(payload, list):
+        return [strip_cross_layer_bridges(item) for item in payload]
+    if not isinstance(payload, dict):
+        return payload
+    cleaned: dict[str, Any] = {}
+    for key, value in payload.items():
+        if key in _BRIDGE_PAYLOAD_KEYS:
+            continue
+        if key in ("entities", "claire:entities") and isinstance(value, list):
+            cleaned[key] = [
+                {ek: ev for ek, ev in item.items() if ek not in _BRIDGE_PAYLOAD_KEYS} if isinstance(item, dict) else item
+                for item in value
+            ]
+        elif key in ("meta", "object", "claire:document", "claire:extraction") and isinstance(value, dict):
+            cleaned[key] = strip_cross_layer_bridges(value)
+        else:
+            cleaned[key] = value
+    return cleaned
+
+
+def _strip_bridges_from_raw_response(raw_response: str) -> str:
+    """Strip personal cross-layer bridge fields from a stored extraction JSON string before copying into another knowledge base."""
+    try:
+        parsed = json.loads(raw_response)
+    except (TypeError, ValueError):
+        return raw_response
+    if not isinstance(parsed, dict):
+        return raw_response
+    cleaned = strip_cross_layer_bridges(parsed)
+    if cleaned == parsed:
+        return raw_response
+    return json.dumps(cleaned, ensure_ascii=False)
 
 
 def _document_columns(conn: sqlite3.Connection) -> list[str]:
@@ -116,9 +153,10 @@ def copy_document(conn: sqlite3.Connection, *, source_document_id: str, source_k
     values.update(_COPY_OVERRIDES)
     values.update({"id": target_id, "kb_id": int(target_kb_id), "hidden": 1 if hidden else 0, "meta": json.dumps(meta, ensure_ascii=False)})
     conn.execute(f"INSERT INTO documents ({', '.join(columns)}) VALUES ({', '.join('?' for _ in columns)})", tuple(values[c] for c in columns))
+    cleaned_raw_response = _strip_bridges_from_raw_response(str(extraction["raw_response"]))
     conn.execute(
         "INSERT INTO extractions (kb_id, document_id, provider, model, prompt_version, raw_response, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
-        (int(target_kb_id), target_id, extraction["provider"], extraction["model"], extraction["prompt_version"], extraction["raw_response"], time.time()),
+        (int(target_kb_id), target_id, extraction["provider"], extraction["model"], extraction["prompt_version"], cleaned_raw_response, time.time()),
     )
     if str(values.get("detail") or "").strip():
         from ..extract.rendition_templates import PRIMARY_RENDITION_TEMPLATE
@@ -361,6 +399,7 @@ def _parse_extraction_with_raw(raw_response: str) -> tuple[ExtractionResult, lis
         raise ContributionError(409, "extraction_unreadable") from exc
     if not isinstance(data, dict):
         raise ContributionError(409, "extraction_unreadable")
+    data = strip_cross_layer_bridges(data)
     try:
         parsed = ExtractionResult.model_validate({k: data[k] for k in ("summary", "key_claims", "entities", "relations") if k in data})
     except Exception as exc:  # noqa: BLE001 - a validation error of the stored JSON

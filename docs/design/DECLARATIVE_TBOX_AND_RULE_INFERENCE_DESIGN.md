@@ -6,6 +6,7 @@
 - **Principles**: [`PRINCIPLES.md`](../PRINCIPLES.md) (`A1`–`A4`, `B4`, `C1`–`C4`, `F1`–`F3`, `G1`–`G2`).
 - **Related Documents**:
   - [`WORLDVIEW_ISOLATION_AND_CONTAMINATION_CONTROL_DESIGN.md`](WORLDVIEW_ISOLATION_AND_CONTAMINATION_CONTROL_DESIGN.md) (Phase 1, `SCHEMA_VERSION = 64 -> 65`)
+  - [`CROSS_LAYER_WORLDVIEW_BRIDGE_AND_25D_VISUALIZATION_DESIGN.md`](CROSS_LAYER_WORLDVIEW_BRIDGE_AND_25D_VISUALIZATION_DESIGN.md) (Phase 3, `SCHEMA_VERSION = 70 -> 71`: Theme-anchored downstream reference layers, Mention bridges, and 2.5D visualization)
   - [`CROSS_TYPE_ENTITY_RESOLUTION_AND_VLM_LOCALIZATION_DESIGN.md`](CROSS_TYPE_ENTITY_RESOLUTION_AND_VLM_LOCALIZATION_DESIGN.md)
   - [`KNOWLEDGE_GRAPH_LINKING_AND_CALIBRATION_DESIGN.md`](KNOWLEDGE_GRAPH_LINKING_AND_CALIBRATION_DESIGN.md)
   - [`HOME_OVERVIEW_AND_CONTEXT_PANEL_DESIGN.md`](HOME_OVERVIEW_AND_CONTEXT_PANEL_DESIGN.md) (solid for facts, dashed for inferences)
@@ -29,6 +30,7 @@ Phase 2 upgrades this structure into a declarative TBox, a deterministic rule in
 1. **Base-worldview inheritance stays deferred (`[decision]`)**:
    - Follow-up work covers cross-KB inheritance of real-world TBox or ABox facts into a `fictional` knowledge base.
    - Every inference rule in Phase 2 MUST run strictly inside one `kb_id` partition.
+   - Read-only cross-layer bridges (`cross_layer_bridges`) are specified separately in [`CROSS_LAYER_WORLDVIEW_BRIDGE_AND_25D_VISUALIZATION_DESIGN.md`](CROSS_LAYER_WORLDVIEW_BRIDGE_AND_25D_VISUALIZATION_DESIGN.md); they keep intra-KB TBox inference inside one `kb_id` while full defeasible base-worldview inheritance remains deferred. `[proposal]`
 2. **Latent LLM bridge-node discovery stays out of scope (`AGENTS.md`)**:
    - [`MISSING_LINK_DISCOVERY_IDEAS.md`](../ideas/MISSING_LINK_DISCOVERY_IDEAS.md) describes unapproved ideas for probabilistic or LLM-based latent bridge discovery.
    - Phase 2 implements only deterministic, zero-LLM TBox rules (`PRINCIPLES.md` `A2`).

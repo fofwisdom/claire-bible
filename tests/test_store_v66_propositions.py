@@ -139,7 +139,7 @@ def test_invariant_t1_safe_upserts_and_real_deletes(tmp_path: Path) -> None:
 
 
 def test_import_graph_bundle_preserves_propositions_and_enforces_fk(tmp_path: Path) -> None:
-    assert GRAPH_BUNDLE_FORMAT_VERSION == 5
+    assert GRAPH_BUNDLE_FORMAT_VERSION == 6
     (tmp_path / "src_data").mkdir(exist_ok=True)
     src_db = tmp_path / "src_data" / "src.db"
     dst_db = tmp_path / "dst.db"

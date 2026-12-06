@@ -1323,3 +1323,50 @@ def test_document_detail_gives_provider_and_model_of_latest_extraction():
     assert after["extraction_provider"] == "gemini"
     assert after["extraction_model"] == "model-new"
     assert after["detail"] == before["detail"] and after["detail_html"] == before["detail_html"]
+
+
+def test_25d_elevation_graph_engine_and_workspace_ux_markers():
+    """Verify CL5 2.5D elevation engine contracts, ABI preservation, and workspace UX markers in GRAPH_HTML."""
+    from claire_bible.web.pages import GRAPH_HTML
+
+    # 1. Zero external JS libraries and 16x16 inline currentColor icon (G1, G2).
+    assert '"layers-25d":' in GRAPH_HTML
+    assert "vis-network.min.js" not in GRAPH_HTML
+
+    # 2. Renderer stride ABI intact (NODE_STRIDE = 12, EDGE_STRIDE = 16) and pass-aware parity.
+    assert "const NODE_STRIDE = 12;" in GRAPH_HTML
+    assert "const EDGE_STRIDE = 16;" in GRAPH_HTML
+    assert "beginPass(){" in GRAPH_HTML
+    assert "pass.draw(6, p.edgeCount, 0, p.edgeStart)" in GRAPH_HTML
+    assert "this._drawEdges(ctx, frame, p.edgeStart, p.edgeStart + p.edgeCount)" in GRAPH_HTML
+
+    # 3. Network defaults to 2D (elevationMode: false), supports _project, DOMtoCanvas inversion, and z-aware _hitNode.
+    assert "elevationMode: false," in GRAPH_HTML
+    assert "tiltAngle: ELEVATION_TILT || 0.58," in GRAPH_HTML
+    assert "_project(wx, wy, wz){" in GRAPH_HTML
+    assert "DOMtoCanvas(pt){" in GRAPH_HTML
+    assert "diveToLayer(targetZ, duration){" in GRAPH_HTML
+
+    # 4. Simulation keeps primary buildHierarchy/packStars isolated and places aligned portal subgraphs.
+    assert "const MODE_OFF = 0, MODE_ACTIVE = 1, MODE_STATIC = 2, MODE_ANCHOR = 3, MODE_REMOTE = 4;" in GRAPH_HTML
+    assert "_buildPortalSubgraphs(){" in GRAPH_HTML
+    assert "_placePortalSubgraphs(){" in GRAPH_HTML
+    assert "portalRadius: CG.PORTAL_SATELLITE_RADIUS || 46," in GRAPH_HTML
+    assert "portalMaxSatellites: CG.PORTAL_MAX_SATELLITES || 6," in GRAPH_HTML
+    assert "maxRemoteNodes: CG.MAX_REMOTE_NODES || 48," in GRAPH_HTML
+
+    # 5. Workspace UX: v1 layers=1 fetch, 2D/2.5D toggle, Layer Stack Legend with native switch, L/[/] shortcuts, and Cross-Layer Card with Dive button.
+    assert "layers=1&max_remote_layers=3&max_remote_nodes=48" in GRAPH_HTML
+    assert 'btn.id = \'layer25d-btn\'' in GRAPH_HTML or "btn.id = 'layer25d-btn'" in GRAPH_HTML
+    assert "stack.id = 'layerstack'" in GRAPH_HTML
+    assert '<input type="checkbox" switch' in GRAPH_HTML
+    assert "e.key === 'l' || e.key === 'L'" in GRAPH_HTML
+    assert "cycleLayerFocus(-1)" in GRAPH_HTML and "cycleLayerFocus(1)" in GRAPH_HTML
+    assert "renderCrossLayerCardHtml" in GRAPH_HTML
+    assert "diveIntoLayer" in GRAPH_HTML
+    assert "pref-btn pref-btn-accent" in GRAPH_HTML
+    assert "var(--error)" not in GRAPH_HTML
+    from pathlib import Path
+    app_js = (Path(__file__).resolve().parents[1] / "src" / "bible" / "static" / "js" / "app.js").read_text(encoding="utf-8")
+    assert "claire-switch" not in app_js
+

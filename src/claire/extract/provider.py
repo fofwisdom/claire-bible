@@ -29,9 +29,10 @@ import threading
 import time
 from typing import Any, Literal, Protocol, cast
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 from ..ontology.base import Document
+from ..ontology.bridges import MAX_BRIDGE_TARGETS_PER_ENTITY
 from .document_merge_engine import (
     DocumentMergeCandidateDoc,
     DocumentMergeEvidence,
@@ -43,12 +44,29 @@ from .document_merge_engine import (
 from .rendition_templates import rendition_template
 
 
+class BridgeTargetSpec(BaseModel):
+    """Read-only cross-layer bridge target emitted during extraction."""
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    bridge_kind: Literal[
+        "about_work",
+        "discusses_fictional",
+        "based_on_real",
+        "same_subject_cross_layer",
+        "canon_variant_of",
+    ]
+    target_theme_number: str
+    target_entity_id: str
+
+
 class ExtractedEntity(BaseModel):
     name: str
     type: str
     aliases: list[str] = Field(default_factory=list)
     observations: list[str] = Field(default_factory=list)
     proposed_type: str | None = None
+    bridge_targets: list[BridgeTargetSpec] = Field(default_factory=list, max_length=MAX_BRIDGE_TARGETS_PER_ENTITY)
 
 
 class ExtractedRelation(BaseModel):
@@ -185,7 +203,7 @@ class WatchClassification(BaseModel):
 class Provider(Protocol):
     name: str
 
-    def extract(self, doc: Document, ontology_block: str, *, worldview: Literal["real", "fictional"] = "real") -> ExtractionResult: ...
+    def extract(self, doc: Document, ontology_block: str, *, worldview: Literal["real", "fictional"] = "real", reference_lexicon: str = "") -> ExtractionResult: ...
 
     def embed(self, text: str, *, task_type: str | None = None, title: str | None = None, model: str | None = None, output_dimensionality: int | None = None) -> list[float]: ...
 
@@ -256,7 +274,7 @@ class MockProvider:
     name = "mock"
     EMBED_DIM = 64
 
-    def extract(self, doc: Document, ontology_block: str = "", *, worldview: Literal["real", "fictional"] = "real") -> ExtractionResult:
+    def extract(self, doc: Document, ontology_block: str = "", *, worldview: Literal["real", "fictional"] = "real", reference_lexicon: str = "") -> ExtractionResult:
         title = (doc.title or "").strip()
         text = doc.raw_text or ""
         entities: list[ExtractedEntity] = []
@@ -1120,13 +1138,15 @@ class FeatureRoutedProvider:
             )
         return out
 
-    def extract(self, doc: Document, ontology_block: str = "", *, effort: str | None = None, worldview: Literal["real", "fictional"] = "real") -> ExtractionResult:
+    def extract(self, doc: Document, ontology_block: str = "", *, effort: str | None = None, worldview: Literal["real", "fictional"] = "real", reference_lexicon: str = "") -> ExtractionResult:
         def _invoke(p: Provider) -> ExtractionResult:
             call_kwargs: dict[str, Any] = {}
             if effort is not None and _accepts_kwarg(p.extract, "effort"):
                 call_kwargs["effort"] = effort
             if _accepts_kwarg(p.extract, "worldview"):
                 call_kwargs["worldview"] = worldview
+            if reference_lexicon and _accepts_kwarg(p.extract, "reference_lexicon"):
+                call_kwargs["reference_lexicon"] = reference_lexicon
             if call_kwargs:
                 extract_fn: Any = p.extract
                 return extract_fn(doc, ontology_block, **call_kwargs)

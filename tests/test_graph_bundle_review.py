@@ -20,7 +20,7 @@ from compression import zstd
 
 import claire.ops.graph_bundle_review as review_mod
 from claire.extract.provider import MockProvider
-from claire.ops.graph_bundle import create_graph_bundle, import_graph_bundle
+from claire.ops.graph_bundle import GRAPH_BUNDLE_FORMAT_VERSION, create_graph_bundle, import_graph_bundle
 from claire.ontology.base import Entity
 from claire.store import db as dbm
 from claire.store.telemetry import connect_telemetry, get_telemetry_db_path
@@ -207,7 +207,7 @@ def _meta(conn: sqlite3.Connection, key: str) -> Any:
 
 def test_manifest_v2_and_checksum_cover_review_tables(exported: dict[str, Any]) -> None:
     manifest = exported["manifest"]
-    assert manifest["bundle_version"] == 5
+    assert manifest["bundle_version"] == GRAPH_BUNDLE_FORMAT_VERSION
     review = manifest["review"]
     assert review["schema_version"] == 5
     assert review["shadow_decisions"] == 1
@@ -361,7 +361,7 @@ def test_no_secrets_or_raw_text_in_bundle(exported: dict[str, Any]) -> None:
 def test_import_skips_review_tables(exported: dict[str, Any]) -> None:
     target = exported["tmp"] / "target.db"
     result = import_graph_bundle(target, exported["info"].filepath)
-    assert result["bundle_version"] == 5
+    assert result["bundle_version"] == GRAPH_BUNDLE_FORMAT_VERSION
     assert result["review_tables"]["review_decisions"] == 2
     assert result["entities_count"] == 6
     conn = sqlite3.connect(str(target))

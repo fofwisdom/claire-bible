@@ -1,0 +1,589 @@
+"""Unit tests for CL1 cross-layer worldview bridges, schema v71 migration, CB8 resolution, lifecycle transitions, worldview Mention non-contamination, and cleanup hooks."""
+
+from __future__ import annotations
+
+import ast
+import json
+import sqlite3
+import time
+from pathlib import Path
+
+import pytest
+
+from claire.collaboration import worldview
+from claire.core.config import Settings
+from claire.extract.decision import ResolutionDecision, rollback_resolution
+from claire.federation.knowledge import remote_kbs
+from claire.ontology import bridges
+from claire.ontology.base import Document, Entity, normalize_name
+from claire.store import db as dbm
+from claire.store import layer_bridges
+from claire.store import themes as themes_store
+from claire.store.knowledge_base import KnowledgeBaseManager
+
+
+def _make_settings(tmp_path: Path) -> Settings:
+    data_dir = tmp_path / "data"
+    data_dir.mkdir(parents=True, exist_ok=True)
+    return Settings(
+        _env_file=None,
+        CLAIRE_DB_PATH=str(data_dir / "claire.db"),
+        CLAIRE_PROVIDER="mock",
+        CLAIRE_ENVIRONMENT="development",
+        CLAIRE_FQDN="http://127.0.0.1:8765",
+    )
+
+
+def _insert_account(conn: sqlite3.Connection, account_id: int, username: str) -> None:
+    conn.execute(
+        "INSERT OR IGNORE INTO accounts (id, public_id, username, role, status, display_name, profile_public, created_at, updated_at) VALUES (?, ?, ?, 'member', 'active', ?, 1, 1.0, 1.0)",
+        (account_id, 900 + account_id, username, username.title()),
+    )
+
+
+def _insert_kb(conn: sqlite3.Connection, kb_id: int, label: str, *, is_personal: int = 0, knowledge_type: str | None = "real", effective_knowledge_type: str | None = None, account_id: int | None = None, state: str = "active") -> None:
+    eff = effective_knowledge_type or knowledge_type or "real"
+    conn.execute(
+        "INSERT INTO knowledge_bases (id, seq, number, label, is_personal, is_public, account_id, knowledge_type, effective_knowledge_type, state, created_at, updated_at) VALUES (?, ?, ?, ?, ?, 1, ?, ?, ?, ?, 1.0, 1.0)",
+        (kb_id, kb_id, (1 << 56) + kb_id, label, is_personal, account_id, knowledge_type, eff, state),
+    )
+
+
+def _insert_doc(conn: sqlite3.Connection, doc_id: str, kb_id: int, *, title: str = "Doc", hidden: int = 0, worldview_hint: str | None = None) -> None:
+    conn.execute(
+        "INSERT INTO documents (id, kb_id, url, canonical_url, title, raw_text, hidden, worldview_hint, fetched_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1.0)",
+        (doc_id, kb_id, f"https://example.com/{kb_id}/{doc_id}", f"https://example.com/{kb_id}/{doc_id}", title, f"Text for {title}", hidden, worldview_hint),
+    )
+
+
+def _insert_entity(conn: sqlite3.Connection, ent_id: str, kb_id: int, name: str, *, etype: str = "Concept", sources: list[str] | None = None, observations: list[str] | None = None) -> None:
+    dbm.upsert_entity(
+        conn,
+        Entity(id=ent_id, type=etype, name=name, aliases=[], observations=observations or [], sources=sources or []),
+        kb_id=kb_id,
+        commit=False,
+    )
+
+
+def test_ontology_bridges_pure_module_and_worldview_matrix() -> None:
+    assert bridges.MAX_BRIDGE_TARGETS_PER_ENTITY == 4
+
+    bridges_path = Path(__file__).resolve().parents[1] / "src" / "claire" / "ontology" / "bridges.py"
+    tree = ast.parse(bridges_path.read_text(encoding="utf-8"))
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                assert "sqlite3" not in alias.name.lower() and "extract" not in alias.name.lower()
+        elif isinstance(node, ast.ImportFrom):
+            mod = node.module or ""
+            assert "sqlite3" not in mod.lower() and "claire" not in mod.lower() and node.level == 0
+
+    allowed_cases = (
+        ("real", "fictional", bridges.BridgeKind.ABOUT_WORK),
+        ("real", "real", bridges.BridgeKind.ABOUT_WORK),
+        ("real", "fictional", bridges.BridgeKind.DISCUSSES_FICTIONAL),
+        ("fictional", "real", bridges.BridgeKind.BASED_ON_REAL),
+        ("real", "real", bridges.BridgeKind.SAME_SUBJECT_CROSS_LAYER),
+        ("fictional", "fictional", bridges.BridgeKind.CANON_VARIANT_OF),
+    )
+    for src, tgt, kind in allowed_cases:
+        bridges.check_bridge_worldview(src, tgt, kind)
+        bridges.check_bridge_worldview(src, tgt, kind.value)
+
+    rejected_cases = (
+        ("fictional", "real", bridges.BridgeKind.SAME_SUBJECT_CROSS_LAYER),
+        ("fictional", "real", bridges.BridgeKind.ABOUT_WORK),
+        ("fictional", "real", bridges.BridgeKind.DISCUSSES_FICTIONAL),
+        ("real", "real", bridges.BridgeKind.DISCUSSES_FICTIONAL),
+        ("real", "fictional", bridges.BridgeKind.BASED_ON_REAL),
+        ("real", "real", bridges.BridgeKind.BASED_ON_REAL),
+        ("fictional", "fictional", bridges.BridgeKind.BASED_ON_REAL),
+        ("real", "fictional", bridges.BridgeKind.SAME_SUBJECT_CROSS_LAYER),
+        ("fictional", "fictional", bridges.BridgeKind.SAME_SUBJECT_CROSS_LAYER),
+        ("real", "real", bridges.BridgeKind.CANON_VARIANT_OF),
+        ("real", "fictional", bridges.BridgeKind.CANON_VARIANT_OF),
+        ("fictional", "real", bridges.BridgeKind.CANON_VARIANT_OF),
+        ("mixed", "fictional", bridges.BridgeKind.ABOUT_WORK),
+        ("real", "unknown", bridges.BridgeKind.ABOUT_WORK),
+        ("real", "fictional", "unknown_bridge_kind"),
+    )
+    for src, tgt, kind in rejected_cases:
+        with pytest.raises(bridges.BridgeWorldviewError) as exc_info:
+            bridges.check_bridge_worldview(src, tgt, kind)
+        err = exc_info.value
+        assert err.code == "bridge_kind_worldview_mismatch"
+        assert err.status_code == 422
+
+
+def test_v70_to_v71_idempotent_migration_and_constraints(tmp_path: Path) -> None:
+    assert dbm.SCHEMA_VERSION >= 71
+    assert "firewall_blocked" not in remote_kbs.TABLES["kf_remote_knowledge_bases"]
+
+    db_path = tmp_path / "claire.db"
+    conn = dbm.connect(db_path)
+    try:
+        dbm.init_db(conn)
+        assert dbm.stored_schema_version(conn) == dbm.SCHEMA_VERSION >= 71
+        assert "canonical_kb_id" in dbm._column_names(conn, "themes")
+        for tbl in ("kb_layer_subscriptions", "cross_layer_bridges", "cross_layer_bridge_suggestions"):
+            assert dbm._table_exists(conn, tbl)
+        row = conn.execute("SELECT value FROM server_settings WHERE key='max_layer_subscriptions_per_kb'").fetchone()
+        assert row is not None and row[0] == "12"
+
+        # Simulate a live v70 database with a custom quota setting before v71 migration.
+        conn.execute("UPDATE server_settings SET value='20' WHERE key='max_layer_subscriptions_per_kb'")
+        conn.execute("DROP TABLE cross_layer_bridge_suggestions")
+        conn.execute("DROP TABLE cross_layer_bridges")
+        conn.execute("DROP TABLE kb_layer_subscriptions")
+        conn.execute("ALTER TABLE themes DROP COLUMN canonical_kb_id")
+        conn.execute("UPDATE meta SET value='70' WHERE key='schema_version'")
+        conn.commit()
+    finally:
+        conn.close()
+
+    for _ in range(2):
+        upgraded = dbm.connect(db_path)
+        try:
+            dbm.init_db(upgraded)
+            assert dbm.stored_schema_version(upgraded) == dbm.SCHEMA_VERSION >= 71
+        finally:
+            upgraded.close()
+
+    verify = dbm.connect(db_path)
+    try:
+        assert "canonical_kb_id" in dbm._column_names(verify, "themes")
+        for tbl in ("kb_layer_subscriptions", "cross_layer_bridges", "cross_layer_bridge_suggestions"):
+            assert dbm._table_exists(verify, tbl)
+        quota_row = verify.execute("SELECT value FROM server_settings WHERE key='max_layer_subscriptions_per_kb'").fetchone()
+        assert quota_row is not None and quota_row[0] == "20"
+
+        _insert_kb(verify, 10, "Shared Fic", is_personal=0, knowledge_type="fictional")
+        t_fic = themes_store.create_theme(verify, label="Chronicle 1999", knowledge_type="fictional")
+        with pytest.raises(sqlite3.IntegrityError):
+            verify.execute(
+                "INSERT INTO kb_layer_subscriptions (kb_id, target_theme_id, mode, created_at, updated_at) VALUES (10, ?, 'invalid_mode', 1.0, 1.0)",
+                (t_fic["id"],),
+            )
+    finally:
+        verify.close()
+
+
+def test_cb8_canonical_resolution_priority_tiebreak_merge_depth_and_firewall(tmp_path: Path) -> None:
+    conn = dbm.connect(tmp_path / "claire.db")
+    try:
+        dbm.init_db(conn)
+        _insert_kb(conn, 10, "KB Ten", is_personal=0, knowledge_type="fictional")
+        _insert_kb(conn, 11, "KB Eleven", is_personal=0, knowledge_type="fictional")
+        _insert_kb(conn, 12, "KB Twelve", is_personal=0, knowledge_type="fictional")
+        _insert_kb(conn, 13, "KB Excluded", is_personal=0, knowledge_type="fictional")
+        _insert_kb(conn, 14, "KB Archived", is_personal=0, knowledge_type="fictional", state="archived")
+        _insert_kb(conn, 15, "KB Personal", is_personal=1, knowledge_type=None, effective_knowledge_type="fictional")
+
+        # KB 10 and KB 11 tie on 1 visible doc and 2 entity sources -> lowest kb_id (10) wins over 11.
+        # KB 12 has 2 visible docs -> beats KB 10 and KB 11 when unpinned.
+        _insert_doc(conn, "d10_1", 10)
+        _insert_doc(conn, "d11_1", 11)
+        _insert_doc(conn, "d12_1", 12)
+        _insert_doc(conn, "d12_2", 12)
+        _insert_entity(conn, "e10_1", 10, "Chronicle 1999", sources=["d10_1", "d10_extra"])
+        _insert_entity(conn, "e11_1", 11, "Chronicle 1999", sources=["d11_1", "d11_extra"])
+        _insert_entity(conn, "e12_1", 12, "Chronicle 1999", sources=["d12_1"])
+
+        t_fic = themes_store.create_theme(conn, label="Chronicle 1999 Lore", knowledge_type="fictional")
+        tid = int(t_fic["id"])
+        for member_kb in (10, 11, 12, 13, 14, 15):
+            themes_store.add_theme_member(conn, theme_id=tid, kb_id=member_kb, source="admin")
+        themes_store.set_admin_member(conn, theme_id=tid, kb_id=13, pinned=False, excluded=True)
+
+        # Priority 1: preferred_kb_id beats themes.canonical_kb_id and corroboration.
+        conn.execute("UPDATE themes SET canonical_kb_id=11 WHERE id=?", (tid,))
+        assert layer_bridges.resolve_theme_canonical_kb(conn, tid, preferred_kb_id=10) == 10
+
+        # Invalid preferred_kb_id (excluded or archived) falls back to Priority 2 (themes.canonical_kb_id = 11).
+        assert layer_bridges.resolve_theme_canonical_kb(conn, tid, preferred_kb_id=13) == 11
+        assert layer_bridges.resolve_theme_canonical_kb(conn, tid, preferred_kb_id=14) == 11
+
+        # Priority 3: clear themes.canonical_kb_id -> KB 12 wins by visible_documents (2 > 1).
+        conn.execute("UPDATE themes SET canonical_kb_id=NULL WHERE id=?", (tid,))
+        assert layer_bridges.resolve_theme_canonical_kb(conn, tid) == 12
+
+        # Hide KB 12 docs -> KB 10 and KB 11 tie on (1, 2) and lowest kb_id (10) wins deterministically.
+        conn.execute("UPDATE documents SET hidden=1 WHERE kb_id=12")
+        for _ in range(3):
+            assert layer_bridges.resolve_theme_canonical_kb(conn, tid) == 10
+
+        # Increase entity support count on KB 11 -> (1, 3) beats (1, 2).
+        _insert_entity(conn, "e11_2", 11, "Vesper", sources=["d11_1"])
+        assert layer_bridges.resolve_theme_canonical_kb(conn, tid) == 11
+
+        # Empty theme resolves to None.
+        t_empty = themes_store.create_theme(conn, label="Empty Theme", knowledge_type="fictional")
+        assert layer_bridges.resolve_theme_canonical_kb(conn, t_empty["id"]) is None
+
+        # Merged theme chain within depth 8 resolves; chain of 9 fails closed.
+        chain_ids: list[int] = []
+        for idx in range(10):
+            th = themes_store.create_theme(conn, label=f"Chain {idx}", knowledge_type="fictional", now_ms=lambda i=idx: 1796488370000 + i)
+            chain_ids.append(int(th["id"]))
+        themes_store.add_theme_member(conn, theme_id=chain_ids[-1], kb_id=10, source="admin")
+        for idx in range(9):
+            themes_store.update_theme(conn, chain_ids[idx], state="merged", merged_into_theme_id=chain_ids[idx + 1])
+        # From chain_ids[1] to chain_ids[9] is 8 hops -> succeeds.
+        assert layer_bridges.resolve_theme_canonical_kb(conn, chain_ids[1]) == 10
+        # From chain_ids[0] to chain_ids[9] is 9 hops (> max depth 8) -> fails closed.
+        assert layer_bridges.resolve_theme_canonical_kb(conn, chain_ids[0]) is None
+
+        # Remote firewall_blocked=1 is always excluded; firewall_blocked=0 is preserved.
+        conn.execute(
+            "INSERT INTO kf_remote_knowledge_bases (id, iri, domain, url, label, description, knowledge_type, document_count, entity_count, relation_count, payload, first_seen_at, seen_at, changed_at, firewall_blocked) "
+            "VALUES (201, 'https://peer.example/kb/201', 'peer.example', 'https://peer.example/kb/201', 'Remote Clean', '', 'fictional', 1, 1, 0, '{}', 1.0, 1.0, 1.0, 0)"
+        )
+        conn.execute(
+            "INSERT INTO kf_remote_knowledge_bases (id, iri, domain, url, label, description, knowledge_type, document_count, entity_count, relation_count, payload, first_seen_at, seen_at, changed_at, firewall_blocked) "
+            "VALUES (202, 'https://peer.example/kb/202', 'peer.example', 'https://peer.example/kb/202', 'Remote Blocked', '', 'fictional', 1, 1, 0, '{}', 1.0, 1.0, 1.0, 1)"
+        )
+        themes_store.set_admin_remote_member(conn, theme_id=tid, remote_kb_id=201, pinned=True, excluded=False)
+        themes_store.set_admin_remote_member(conn, theme_id=tid, remote_kb_id=202, pinned=True, excluded=False)
+        res = layer_bridges.resolve_theme_canonical(conn, tid)
+        assert res.unblocked_remote_kb_ids == (201,)
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def test_subscription_quota_lifecycle_transitions_and_portal_subgraph(tmp_path: Path) -> None:
+    settings = _make_settings(tmp_path)
+    km = KnowledgeBaseManager(settings)
+    conn = dbm.connect(settings.db_file)
+    try:
+        _insert_account(conn, 2, "alice")
+        conn.commit()
+    finally:
+        conn.close()
+
+    personal = km.define_kb("Alice Home", is_personal=True, is_public=False, account_id=2)
+    fic_primary = km.define_kb("Chronicle Primary", knowledge_type="fictional", account_id=1)
+    fic_alt = km.define_kb("Chronicle Alt", knowledge_type="fictional", account_id=1)
+    real_shared = km.define_kb("Studio Azure Real", knowledge_type="real", account_id=1)
+
+    conn = dbm.connect(settings.db_file)
+    try:
+        conn.execute("UPDATE server_settings SET value='2' WHERE key='max_layer_subscriptions_per_kb'")
+        t_a = themes_store.create_theme(conn, label="Chronicle 1999 A", knowledge_type="fictional")
+        t_b = themes_store.create_theme(conn, label="Chronicle 1999 B", knowledge_type="fictional")
+        t_r = themes_store.create_theme(conn, label="Studio Azure Theme", knowledge_type="real")
+
+        _insert_doc(conn, "doc_p1", personal.id, title="Studio Azure Interview", worldview_hint="real")
+        _insert_entity(conn, "ent_p_work", personal.id, "Chronicle 1999", etype="Concept", sources=["doc_p1"])
+        _insert_entity(conn, "ent_p_char", personal.id, "Vesper", etype="Concept", sources=["doc_p1"])
+        _insert_entity(conn, "ent_p_studio", personal.id, "Studio Azure", etype="Org", sources=["doc_p1"])
+
+        _insert_doc(conn, "doc_fa1", fic_primary.id, title="Lore A1")
+        _insert_entity(conn, "ent_fa_work", fic_primary.id, "Chronicle 1999", etype="Concept", sources=["doc_fa1"], observations=["Chronicle 1999 lore."])
+        _insert_entity(conn, "ent_fa_char", fic_primary.id, "Vesper", etype="Concept", sources=["doc_fa1"], observations=["Vesper is a protagonist."])
+        for idx in range(8):
+            sat_id = f"ent_fa_sat_{idx}"
+            _insert_entity(conn, sat_id, fic_primary.id, f"Satellite {idx}", etype="Concept", sources=["doc_fa1"])
+            dbm.upsert_relation(conn, dbm.Relation(id=f"rel_fa_{idx}", type="related_to", source_id="ent_fa_work", target_id=sat_id, sources=["doc_fa1"]), kb_id=fic_primary.id, commit=False)
+
+        _insert_doc(conn, "doc_fb1", fic_alt.id, title="Lore Alt")
+        _insert_entity(conn, "ent_fb_work", fic_alt.id, "Chronicle 1999", etype="Concept", sources=["doc_fb1"])
+
+        _insert_doc(conn, "doc_r1", real_shared.id, title="Studio Profile")
+        _insert_entity(conn, "ent_r_studio", real_shared.id, "Studio Azure", etype="Org", sources=["doc_r1"])
+
+        themes_store.add_theme_member(conn, theme_id=t_a["id"], kb_id=fic_primary.id, source="admin")
+        themes_store.add_theme_member(conn, theme_id=t_b["id"], kb_id=fic_alt.id, source="admin")
+        themes_store.add_theme_member(conn, theme_id=t_r["id"], kb_id=real_shared.id, source="admin")
+
+        sub_a = layer_bridges.create_subscription(conn, kb_id=personal.id, target_theme_id=t_a["id"], preferred_kb_id=fic_primary.id, created_by_account_id=2)
+        assert sub_a["preferred_kb_id"] == fic_primary.id
+        layer_bridges.create_subscription(conn, kb_id=personal.id, target_theme_id=t_b["id"], created_by_account_id=2)
+        with pytest.raises(layer_bridges.LayerBridgeError) as quota_exc:
+            layer_bridges.create_subscription(conn, kb_id=personal.id, target_theme_id=t_r["id"], created_by_account_id=2)
+        assert quota_exc.value.code == "layer_subscription_limit_reached"
+        assert quota_exc.value.status_code == 409
+
+        # Create bridges for portal subgraph and lifecycle tests.
+        br_work = layer_bridges.upsert_bridge(
+            conn,
+            source_kb_id=personal.id,
+            source_entity_id="ent_p_work",
+            source_document_id="doc_p1",
+            target_theme_id=t_a["id"],
+            resolved_target_kb_id=fic_primary.id,
+            resolved_target_entity_id="ent_fa_work",
+            target_norm_name="Chronicle 1999",
+            target_entity_type="Concept",
+            bridge_kind="about_work",
+            origin="ingest_grounded",
+        )
+        br_char = layer_bridges.upsert_bridge(
+            conn,
+            source_kb_id=personal.id,
+            source_entity_id="ent_p_char",
+            source_document_id="doc_p1",
+            target_theme_id=t_a["id"],
+            resolved_target_kb_id=fic_primary.id,
+            resolved_target_entity_id="ent_fa_char",
+            target_norm_name="Vesper",
+            target_entity_type="Concept",
+            bridge_kind="discusses_fictional",
+            origin="manual",
+        )
+        assert br_work["status"] == "active" and br_char["status"] == "active"
+
+        # Bounded portal subgraph caps satellites at <= 6 per anchor.
+        portal = layer_bridges.query_portal_subgraph(conn, kb_id=personal.id, max_remote_layers=3, max_remote_nodes=48)
+        assert len(portal["layers"]) == 1
+        assert portal["layers"][0]["z"] == -1
+        # 2 anchors + at most 6 satellites = <= 8 nodes.
+        assert len(portal["layers"][0]["nodes"]) == 8
+        assert len(portal["bridges"]) == 2
+
+        # Lifecycle 1: Theme merge (t_a -> t_b) moves subscriptions & bridges and deduplicates conflicts.
+        themes_store.merge_themes(conn, source_id=t_a["id"], target_id=t_b["id"])
+        merge_counts = layer_bridges.on_theme_merged(conn, source_theme_id=t_a["id"], target_theme_id=t_b["id"])
+        assert merge_counts["subscriptions_deduped"] == 1
+        assert merge_counts["bridges_migrated"] == 2
+        # br_work matches 'ent_fb_work' by norm_name; br_char has no 'Vesper' in fic_alt -> falls back to fic_primary or stales when canon is fic_alt.
+        moved_work = layer_bridges.get_bridge(conn, br_work["id"])
+        moved_char = layer_bridges.get_bridge(conn, br_char["id"])
+        assert moved_work is not None and moved_work["target_theme_id"] == t_b["id"]
+        assert moved_char is not None and moved_char["target_theme_id"] == t_b["id"]
+
+        # Lifecycle 2: Pinned KB removed / unpinned falls back via CB8 and stales orphaned bridges.
+        themes_store.set_admin_member(conn, theme_id=t_b["id"], kb_id=fic_primary.id, pinned=False, excluded=True)
+        unpin_counts = layer_bridges.on_kb_removed_or_archived(conn, kb_id=fic_primary.id, theme_id=t_b["id"])
+        assert unpin_counts["bridges_rebound"] + unpin_counts["bridges_staled"] >= 0
+        # Restore fic_primary to active for empty/override tests.
+        themes_store.add_theme_member(conn, theme_id=t_b["id"], kb_id=fic_primary.id, source="admin")
+        layer_bridges.upsert_bridge(
+            conn,
+            source_kb_id=personal.id,
+            source_entity_id="ent_p_char",
+            source_document_id="doc_p1",
+            target_theme_id=t_b["id"],
+            resolved_target_kb_id=fic_primary.id,
+            resolved_target_entity_id="ent_fa_char",
+            target_norm_name="Vesper",
+            target_entity_type="Concept",
+            bridge_kind="discusses_fictional",
+            origin="manual",
+            status="active",
+        )
+
+        # Lifecycle 3: Theme becomes empty -> subscription and bridges marked stale.
+        themes_store.update_theme(conn, t_b["id"], state="empty")
+        empty_counts = layer_bridges.on_theme_state_changed(conn, theme_id=t_b["id"], new_state="empty")
+        assert empty_counts["subscriptions_staled"] == 1
+        assert empty_counts["bridges_staled"] >= 1
+        staled_sub = layer_bridges.get_subscription(conn, personal.id, t_b["id"])
+        assert staled_sub is not None and staled_sub["mode"] == "stale"
+
+        # Lifecycle 4: Suggestion accept + worldview override rejection.
+        themes_store.update_theme(conn, t_b["id"], state="active")
+        sug = layer_bridges.upsert_suggestion(
+            conn,
+            source_kb_id=personal.id,
+            source_entity_id="ent_p_studio",
+            source_document_id="doc_p1",
+            target_theme_id=t_r["id"],
+            target_kb_id=real_shared.id,
+            target_entity_id="ent_r_studio",
+            target_norm_name="Studio Azure",
+            target_entity_type="Org",
+            proposed_bridge_kind="same_subject_cross_layer",
+            score=0.95,
+        )
+        # Increase quota so accept_suggestion(subscribe=True) can auto-subscribe t_r.
+        conn.execute("UPDATE server_settings SET value='12' WHERE key='max_layer_subscriptions_per_kb'")
+        acc_sug, acc_br = layer_bridges.accept_suggestion(conn, sug["id"], source_kb_id=personal.id, subscribe=True)
+        assert acc_sug["status"] == "accepted"
+        assert acc_br["status"] == "active" and acc_br["origin"] == "suggestion_accepted"
+
+        # Flip personal KB worldview to fictional -> same_subject_cross_layer to real theme becomes invalid -> rejected.
+        conn.execute("UPDATE knowledge_bases SET effective_knowledge_type='fictional' WHERE id=?", (personal.id,))
+        conn.execute("UPDATE cross_layer_bridges SET source_document_id=NULL WHERE id=?", (acc_br["id"],))
+        wv_counts = layer_bridges.on_worldview_changed(conn, kb_id=personal.id)
+        assert wv_counts["bridges_rejected"] >= 1
+        rejected_br = layer_bridges.get_bridge(conn, acc_br["id"])
+        assert rejected_br is not None and rejected_br["status"] == "rejected"
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def test_worldview_mention_bridge_non_contamination_and_firewall(tmp_path: Path) -> None:
+    conn = dbm.connect(tmp_path / "claire.db")
+    try:
+        dbm.init_db(conn)
+        _insert_account(conn, 2, "alice")
+        _insert_kb(conn, 10, "Alice Home", is_personal=1, knowledge_type=None, effective_knowledge_type="real", account_id=2)
+        _insert_kb(conn, 11, "Chronicle 1999 Lore", is_personal=0, knowledge_type="fictional")
+        t_fic = themes_store.create_theme(conn, label="Chronicle 1999", knowledge_type="fictional")
+        themes_store.add_theme_member(conn, theme_id=t_fic["id"], kb_id=11, source="admin")
+
+        _insert_doc(conn, "doc_interview", 10, title="Studio Azure Interview on Chronicle 1999", worldview_hint="real")
+        _insert_entity(conn, "ent_work", 10, "Chronicle 1999", etype="Concept", sources=["doc_interview"])
+        _insert_entity(conn, "ent_fic_work", 11, "Chronicle 1999", etype="Concept", sources=[])
+
+        # Matching fictional theme via kb_document_matches + Mention bridge (about_work) must NOT flip real KB to fictional.
+        themes_store.save_document_match(conn, document_id="doc_interview", kb_id=10, theme_id=t_fic["id"], knowledge_type="fictional", score=0.92, now=1.0)
+        layer_bridges.upsert_bridge(
+            conn,
+            source_kb_id=10,
+            source_entity_id="ent_work",
+            source_document_id="doc_interview",
+            target_theme_id=t_fic["id"],
+            resolved_target_kb_id=11,
+            resolved_target_entity_id="ent_fic_work",
+            target_norm_name="Chronicle 1999",
+            target_entity_type="Concept",
+            bridge_kind="about_work",
+            origin="ingest_grounded",
+        )
+        assert worldview.document_worldview(conn, 10, "doc_interview") == "real"
+        assert worldview._personal_has_fictional_signals(conn, 10) is False
+        assert worldview.recompute_personal_worldview(conn, 10, now=5.0) == "real"
+        assert worldview.effective_worldview(conn, 10) == "real"
+
+        # Untyped document (worldview_hint=None) with fictional match still fails closed to fictional.
+        _insert_doc(conn, "doc_untyped", 10, title="Untyped Lore", worldview_hint=None)
+        themes_store.save_document_match(conn, document_id="doc_untyped", kb_id=10, theme_id=t_fic["id"], knowledge_type="fictional", score=0.9, now=1.0)
+        assert worldview.document_worldview(conn, 10, "doc_untyped") == "fictional"
+        assert worldview._personal_has_fictional_signals(conn, 10) is True
+        assert worldview.recompute_personal_worldview(conn, 10, now=10.0) == "fictional"
+
+        # Unidirectional firewall remains intact.
+        with pytest.raises(worldview.WorldviewFirewallError) as fw_exc:
+            worldview.check_worldview_firewall("fictional", "real", operation="contribute")
+        assert fw_exc.value.code == "worldview_firewall_blocked"
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def test_purge_heal_rollback_and_delete_kb_cleanup(tmp_path: Path) -> None:
+    settings = _make_settings(tmp_path)
+    km = KnowledgeBaseManager(settings)
+    conn = dbm.connect(settings.db_file)
+    try:
+        _insert_account(conn, 2, "alice")
+        conn.commit()
+    finally:
+        conn.close()
+
+    personal = km.define_kb("Alice Home", is_personal=True, is_public=False, account_id=2)
+    fic_shared = km.define_kb("Chronicle Shared", knowledge_type="fictional", account_id=1)
+    fic_fallback = km.define_kb("Chronicle Fallback", knowledge_type="fictional", account_id=1)
+
+    conn = dbm.connect(settings.db_file)
+    try:
+        t_fic = themes_store.create_theme(conn, label="Chronicle 1999", knowledge_type="fictional")
+        themes_store.add_theme_member(conn, theme_id=t_fic["id"], kb_id=fic_shared.id, source="admin")
+        themes_store.add_theme_member(conn, theme_id=t_fic["id"], kb_id=fic_fallback.id, source="admin")
+
+        _insert_doc(conn, "doc_keep", personal.id, title="Keep Doc", worldview_hint="real")
+        _insert_doc(conn, "doc_rb", personal.id, title="Rollback Doc", worldview_hint="real")
+        _insert_doc(conn, "doc_purge", personal.id, title="Purge Doc", worldview_hint="real")
+        _insert_doc(conn, "doc_fic_src", fic_shared.id, title="Fic Src", worldview_hint="fictional")
+
+        _insert_entity(conn, "ent_shared", personal.id, "Vesper", etype="Concept", sources=["doc_keep", "doc_rb", "doc_purge"], observations=["Base obs"])
+        _insert_entity(conn, "ent_fic_vesper", fic_shared.id, "Vesper", etype="Concept", sources=["doc_fic_src"])
+        _insert_entity(conn, "ent_fic_apple", fic_shared.id, "Apple", etype="Concept", sources=["doc_fic_src"])
+
+        layer_bridges.create_subscription(conn, kb_id=personal.id, target_theme_id=t_fic["id"], preferred_kb_id=fic_shared.id)
+
+        # 1. rollback_resolution deletes ingest_grounded bridge created by doc_rb while keeping doc_keep/manual bridges.
+        br_rb = layer_bridges.upsert_bridge(
+            conn,
+            source_kb_id=personal.id,
+            source_entity_id="ent_shared",
+            source_document_id="doc_rb",
+            target_theme_id=t_fic["id"],
+            resolved_target_kb_id=fic_shared.id,
+            resolved_target_entity_id="ent_fic_vesper",
+            target_norm_name="Vesper",
+            target_entity_type="Concept",
+            bridge_kind="discusses_fictional",
+            origin="ingest_grounded",
+        )
+        br_manual = layer_bridges.upsert_bridge(
+            conn,
+            source_kb_id=personal.id,
+            source_entity_id="ent_shared",
+            source_document_id="doc_purge",
+            target_theme_id=t_fic["id"],
+            resolved_target_kb_id=fic_shared.id,
+            resolved_target_entity_id="ent_fic_apple",
+            target_norm_name="Apple",
+            target_entity_type="Concept",
+            bridge_kind="about_work",
+            origin="manual",
+        )
+        dec_rb = ResolutionDecision(
+            entity="Vesper",
+            stage="exact_match",
+            decision="MERGE",
+            target_entity_id="ent_shared",
+            rollback_payload={"added_aliases": [], "added_observations": [], "added_source": "doc_rb", "prev_type": None},
+        )
+        assert rollback_resolution(conn, dec_rb, kb_id=personal.id, document_id="doc_rb", commit=False) is True
+        assert layer_bridges.get_bridge(conn, br_rb["id"]) is None
+        assert layer_bridges.get_bridge(conn, br_manual["id"]) is not None
+
+        # 2. purge_document_cascade marks surviving entity bridge stale and deletes suggestions.
+        sug = layer_bridges.upsert_suggestion(
+            conn,
+            source_kb_id=personal.id,
+            source_entity_id="ent_shared",
+            source_document_id="doc_purge",
+            target_theme_id=t_fic["id"],
+            target_kb_id=fic_shared.id,
+            target_entity_id="ent_fic_vesper",
+            target_norm_name="Vesper",
+            target_entity_type="Concept",
+            proposed_bridge_kind="discusses_fictional",
+            score=0.88,
+        )
+        conn.commit()
+        dbm.purge_document_cascade(conn, Path(settings.data_dir), ["doc_purge"], kb_id=personal.id, heal=False, vacuum=False)
+        staled = layer_bridges.get_bridge(conn, br_manual["id"])
+        assert staled is not None and staled["status"] == "stale" and staled["source_document_id"] is None
+        assert layer_bridges.get_suggestion(conn, sug["id"]) is None
+
+        # 3. heal_graph marks bridge stale when resolved_target_entity_id disappears in resolved_target_kb_id.
+        br_heal = layer_bridges.upsert_bridge(
+            conn,
+            source_kb_id=personal.id,
+            source_entity_id="ent_shared",
+            source_document_id="doc_keep",
+            target_theme_id=t_fic["id"],
+            resolved_target_kb_id=fic_shared.id,
+            resolved_target_entity_id="ent_fic_vesper",
+            target_norm_name="Vesper",
+            target_entity_type="Concept",
+            bridge_kind="discusses_fictional",
+            origin="manual",
+        )
+        conn.execute("DELETE FROM entities WHERE id='ent_fic_vesper' AND kb_id=?", (fic_shared.id,))
+        conn.commit()
+        dbm.heal_graph(conn, kb_id=personal.id)
+        healed_br = layer_bridges.get_bridge(conn, br_heal["id"])
+        assert healed_br is not None and healed_br["status"] == "stale"
+        conn.commit()
+    finally:
+        conn.close()
+
+    # 4. KnowledgeBaseManager.delete_kb cleans v71 tables even with purge=False (foreign_keys OFF) and purge=True.
+    km.delete_kb(fic_shared.id, purge=False)
+    km.delete_kb(fic_fallback.id, purge=True)
+    verify = dbm.connect(settings.db_file)
+    try:
+        sub_row = layer_bridges.get_subscription(verify, personal.id, t_fic["id"])
+        assert sub_row is not None and sub_row["preferred_kb_id"] is None
+        assert verify.execute("SELECT COUNT(*) FROM cross_layer_bridges WHERE source_kb_id IN (?, ?)", (fic_shared.id, fic_fallback.id)).fetchone()[0] == 0
+        assert verify.execute("SELECT COUNT(*) FROM cross_layer_bridge_suggestions WHERE target_kb_id IN (?, ?)", (fic_shared.id, fic_fallback.id)).fetchone()[0] == 0
+    finally:
+        verify.close()

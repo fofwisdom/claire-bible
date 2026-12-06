@@ -303,7 +303,7 @@ def test_settings_mcp_client_bundles_panel_is_localized(env, monkeypatch: pytest
     assert 'id="pref-mcp-marketplace-git" class="pref-mono">https://github.com/fofwisdom/claire-agents.git<' in en_resp.text
     assert 'href="https://github.com/fofwisdom/claire-agents/releases"' in en_resp.text
     en_boot = _bootstrap(en_resp.text)
-    assert len(en_boot["syndication"]["mcp_tools"]) == 17
+    assert len(en_boot["syndication"]["mcp_tools"]) == 19
     assert en_boot["syndication"]["agent_marketplace"] == {
         "repo": "fofwisdom/claire-agents",
         "git_url": "https://github.com/fofwisdom/claire-agents.git",

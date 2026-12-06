@@ -1137,6 +1137,19 @@ ROUTE_POLICY: Mapping[RouteKey, RouteRule] = {
     ("HEAD", "/api/v1/kbs/{kb}/document-merges"): _system("owner", "document_merge"),
     ("POST", "/api/v1/kbs/{kb}/document-merges/{id}/split"): _system("owner", "document_merge"),
     ("POST", "/api/v1/kbs/{kb}/document-merges/sweep"): _system("owner", "document_merge"),
+    ("GET", "/api/v1/kbs/{kb}/layers"): _system("read", "read"),
+    ("HEAD", "/api/v1/kbs/{kb}/layers"): _system("read", "read"),
+    ("POST", "/api/v1/kbs/{kb}/layers"): _system("owner", "curate"),
+    ("PATCH", "/api/v1/kbs/{kb}/layers/{theme_number}"): _system("owner", "curate"),
+    ("DELETE", "/api/v1/kbs/{kb}/layers/{theme_number}"): _system("owner", "curate"),
+    ("GET", "/api/v1/kbs/{kb}/bridges"): _system("read", "read"),
+    ("HEAD", "/api/v1/kbs/{kb}/bridges"): _system("read", "read"),
+    ("POST", "/api/v1/kbs/{kb}/bridges"): _system("owner", "curate"),
+    ("DELETE", "/api/v1/kbs/{kb}/bridges/{bridge_id}"): _system("owner", "curate"),
+    ("GET", "/api/v1/kbs/{kb}/bridge-suggestions"): _system("read", "read"),
+    ("HEAD", "/api/v1/kbs/{kb}/bridge-suggestions"): _system("read", "read"),
+    ("POST", "/api/v1/kbs/{kb}/bridge-suggestions/{id}/accept"): _system("owner", "curate"),
+    ("POST", "/api/v1/kbs/{kb}/bridge-suggestions/{id}/dismiss"): _system("owner", "curate"),
 }
 
 

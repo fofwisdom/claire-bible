@@ -14,6 +14,7 @@
   - [`KNOWLEDGE_GRAPH_LINKING_AND_CALIBRATION_DESIGN.md`](KNOWLEDGE_GRAPH_LINKING_AND_CALIBRATION_DESIGN.md)
   - [`ALIAS_CORRECTION_DESIGN.md`](ALIAS_CORRECTION_DESIGN.md)
   - [`DECLARATIVE_TBOX_AND_RULE_INFERENCE_DESIGN.md`](DECLARATIVE_TBOX_AND_RULE_INFERENCE_DESIGN.md) (Phase 2, `SCHEMA_VERSION = 65 -> 66`)
+  - [`CROSS_LAYER_WORLDVIEW_BRIDGE_AND_25D_VISUALIZATION_DESIGN.md`](CROSS_LAYER_WORLDVIEW_BRIDGE_AND_25D_VISUALIZATION_DESIGN.md) (Phase 3, `SCHEMA_VERSION = 70 -> 71`: Theme-anchored downstream reference layers, Mention bridges, and 2.5D visualization)
 
 Evidence tags follow [`PRINCIPLES.md`](../PRINCIPLES.md) `F1`: `[code]`, `[measured]`, `[decision]`, `[proposal]`.
 
@@ -81,6 +82,8 @@ Phase 1 reconciles `CT18` with `knowledge_bases.effective_knowledge_type` (`'rea
      - If `D.worldview_hint IN ('fictional', 'mixed')` OR `kb_document_matches` classifies `D` as `fictional`, the firewall MUST block `D -> K`.
      - If `P.effective_knowledge_type = 'fictional'` and `D.worldview_hint IS NULL`, the firewall MUST fail closed (`C1`). It blocks `D -> K` until the user verifies `D` as `real` or routes it to a `fictional` KB.
      - For whole-KB actions (theme attachment of `P` or bulk curation from `P`), the system MUST read `P.effective_knowledge_type`. A mixed (`'fictional'`) personal knowledge base attaches ONLY to `fictional` themes and CANNOT supply curations to `real` shared knowledge bases.
+5. **Read-only cross-layer Mention bridges (`DESIGN-CROSS-LAYER-BRIDGE-20261206`)**:
+   - When a document carries explicit `worldview_hint = 'real'` (for example, a real-world industry interview about a fictional work) and links to a `fictional` theme solely through non-copying Mention bridges (`about_work` or `discusses_fictional` in [`CROSS_LAYER_WORLDVIEW_BRIDGE_AND_25D_VISUALIZATION_DESIGN.md`](CROSS_LAYER_WORLDVIEW_BRIDGE_AND_25D_VISUALIZATION_DESIGN.md) §4.3), `effective_knowledge_type` stays `'real'`. `[proposal]`
 
 ---
 

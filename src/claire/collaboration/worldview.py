@@ -134,6 +134,20 @@ def _has_fictional_document_match(conn: sqlite3.Connection, kb_id: int, document
     args: list[Any] = [int(kb_id), threshold]
     if _table_exists(conn, "purged_tombstones"):
         sql += " AND NOT EXISTS (SELECT 1 FROM purged_tombstones pt WHERE pt.id = d.id AND pt.kb_id = d.kb_id)"
+    # DESIGN-CROSS-LAYER-BRIDGE-20261206 Section 4.3: explicit worldview_hint='real' with Mention bridges does not promote a real document or personal KB to fictional.
+    if _table_exists(conn, "cross_layer_bridges") and "worldview_hint" in _column_names(conn, "documents"):
+        sql += (
+            " AND NOT ("
+            "COALESCE(d.worldview_hint, '') = 'real' "
+            "AND EXISTS ("
+            "SELECT 1 FROM cross_layer_bridges b "
+            "WHERE b.source_kb_id = d.kb_id "
+            "AND b.source_document_id = d.id "
+            "AND b.status IN ('active', 'stale') "
+            "AND b.bridge_kind IN ('about_work', 'discusses_fictional')"
+            ")"
+            ")"
+        )
     if document_id is not None:
         sql += " AND d.id = ?"
         args.append(document_id)

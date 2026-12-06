@@ -1,0 +1,538 @@
+"""Deterministic read-only reference lexicon builder, pre-commit bridge validation, and post-ingest suggestion scanner (zero LLM calls)."""
+
+from __future__ import annotations
+
+import json
+import re
+import sqlite3
+from dataclasses import dataclass
+from typing import Any
+
+from ..core import ids
+from ..ontology import tbox
+from ..ontology.base import normalize_name
+from ..ontology.bridges import (
+    BridgeKind,
+    BridgeWorldviewError,
+    MENTION_BRIDGE_KINDS,
+    check_bridge_worldview,
+    is_mention_bridge,
+    parse_bridge_kind,
+)
+from ..store import db as dbm
+from ..store import layer_bridges
+from . import worldview as worldview_mod
+
+MAX_LEXICON_ENTRIES = 60
+MAX_LEXICON_CHARS = 6000
+MAX_LEXICON_SUMMARY_CHARS = 140
+MAX_SOURCE_TEXT_WINDOW = 8000
+MIN_SUGGESTION_NAME_LEN = 3
+_MAX_DISPLAY_ALIASES = 8
+
+_TOKEN_RE = re.compile(r"[0-9a-zA-Z가-힣_\-]+")
+_ASCII_TOKEN_RE = re.compile(r"^[0-9a-zA-Z_\-]+$")
+
+
+class BridgeTargetValidationError(ValueError):
+    """Raised when an extracted cross-layer bridge target fails deterministic validation."""
+
+    def __init__(self, code: str, *, status_code: int = 422, message: str | None = None) -> None:
+        self.code = code
+        self.status_code = int(status_code)
+        self.message = message or code
+        super().__init__(self.message)
+
+
+@dataclass(frozen=True, slots=True)
+class ValidatedBridgeTarget:
+    """Deterministic pre-commit resolution result for one extracted bridge target."""
+
+    target_theme_id: int
+    resolved_target_kb_id: int
+    resolved_target_entity_id: str
+    target_norm_name: str
+    target_entity_type: str
+    bridge_kind: BridgeKind
+
+
+def _table_exists(conn: sqlite3.Connection, table: str) -> bool:
+    return conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=? LIMIT 1", (table,)).fetchone() is not None
+
+
+def _column_names(conn: sqlite3.Connection, table: str) -> set[str]:
+    return {str(r[1]) for r in conn.execute(f"PRAGMA table_info({table})").fetchall()}
+
+
+def _loads_list(raw: Any) -> list[Any]:
+    if not raw:
+        return []
+    try:
+        parsed = json.loads(raw) if isinstance(raw, str) else raw
+    except (TypeError, ValueError):
+        return []
+    return parsed if isinstance(parsed, list) else []
+
+
+def _loads_dict(raw: Any) -> dict[str, Any]:
+    if not raw:
+        return {}
+    try:
+        parsed = json.loads(raw) if isinstance(raw, str) else raw
+    except (TypeError, ValueError):
+        return {}
+    return parsed if isinstance(parsed, dict) else {}
+
+
+def _single_line(text: str) -> str:
+    return " ".join(str(text or "").split()).strip()
+
+
+def _neutralize_lexicon_tags(text: str) -> str:
+    return re.sub(r"<(\s*/?\s*reference_layer_lexicon)\b", r"&lt;\1", text, flags=re.IGNORECASE)
+
+
+def _tokenize(text: str) -> set[str]:
+    return {tok.casefold() for tok in _TOKEN_RE.findall(text or "") if tok}
+
+
+def _phrase_in_text(norm_phrase: str, doc_casefold: str, doc_tokens: set[str]) -> bool:
+    if not norm_phrase or len(norm_phrase) < 2:
+        return False
+    if _ASCII_TOKEN_RE.fullmatch(norm_phrase) and len(norm_phrase) <= 4:
+        return norm_phrase in doc_tokens
+    return norm_phrase in doc_casefold
+
+
+def _hidden_doc_ids_for_kb(conn: sqlite3.Connection, kb_id: int) -> set[str]:
+    hidden = dbm.hidden_document_ids(conn, kb_id=int(kb_id)) | dbm.pending_document_ids(conn, kb_id=int(kb_id))
+    if _table_exists(conn, "purged_tombstones"):
+        rows = conn.execute("SELECT id FROM purged_tombstones WHERE kb_id=?", (int(kb_id),)).fetchall()
+        hidden |= {str(r[0]) for r in rows}
+    return hidden
+
+
+def _visible_source_count(sources_raw: Any, hidden_docs: set[str]) -> tuple[bool, int]:
+    sources = _loads_list(sources_raw)
+    if not sources:
+        return True, 0
+    visible = [str(src) for src in sources if str(src) not in hidden_docs]
+    if not visible:
+        return False, 0
+    return True, len(visible)
+
+
+def _hint_snippet(observations_raw: Any, props_raw: Any) -> str:
+    props = _loads_dict(props_raw)
+    summary = _single_line(str(props.get("summary") or ""))
+    candidate = summary
+    if not candidate:
+        for item in _loads_list(observations_raw):
+            text = _single_line(str(item))
+            if text:
+                candidate = text
+                break
+    if not candidate:
+        return ""
+    if len(candidate) > MAX_LEXICON_SUMMARY_CHARS:
+        return candidate[: MAX_LEXICON_SUMMARY_CHARS - 3].rstrip() + "..."
+    return candidate
+
+
+def _is_work_like_type(entity_type: str) -> bool:
+    canon = tbox.canonical_class_name(entity_type) or entity_type.strip()
+    return tbox.is_subclass_of(canon, "Work") or canon in ("Work", "Publication", "SoftwareArtifact", "Article", "Paper", "Tool", "Framework", "Model", "Repo")
+
+
+def is_bridge_class_compatible(source_type: str, target_type: str, bridge_kind: str | BridgeKind) -> bool:
+    """Check TBox compatibility and CB7 homonym guard for a cross-layer bridge."""
+    kind = parse_bridge_kind(bridge_kind)
+    if tbox.is_disjoint_class(source_type, target_type):
+        return False
+    if tbox.are_classes_compatible(source_type, target_type):
+        return True
+    if kind in MENTION_BRIDGE_KINDS:
+        src_cf = source_type.strip().casefold()
+        tgt_cf = target_type.strip().casefold()
+        if src_cf in ("person", "character") and tgt_cf in ("person", "character"):
+            return True
+        if kind == BridgeKind.ABOUT_WORK and _is_work_like_type(source_type) and _is_work_like_type(target_type):
+            return True
+    return False
+
+
+def build_reference_lexicon(conn: sqlite3.Connection, kb_id: int, title: str | None = None, raw_text: str | None = None) -> str:
+    """Build a bounded read-only reference lexicon from active subscribed themes (CB6, CB8)."""
+    if not _table_exists(conn, "kb_layer_subscriptions") or not _table_exists(conn, "themes") or not _table_exists(conn, "entities"):
+        return ""
+    subs = layer_bridges.list_subscriptions(conn, int(kb_id), mode="active", auto_ground_only=True)
+    if not subs:
+        return ""
+
+    doc_window = f"{title or ''}\n{(raw_text or '')[:MAX_SOURCE_TEXT_WINDOW]}"
+    doc_casefold = " ".join(doc_window.casefold().split())
+    doc_tokens = _tokenize(doc_casefold)
+
+    candidates: list[tuple[int, int, str, str, str]] = []
+    seen_keys: set[tuple[int, int, str]] = set()
+    hidden_cache: dict[int, set[str]] = {}
+
+    for sub in subs:
+        res = layer_bridges.resolve_theme_canonical(conn, int(sub["target_theme_id"]), preferred_kb_id=sub["preferred_kb_id"])
+        if res.resolved_theme_id is None or res.theme_state != "active" or res.canonical_kb_id is None:
+            continue
+        target_kb_id = int(res.canonical_kb_id)
+        if target_kb_id == int(kb_id):
+            continue
+        hidden_docs = hidden_cache.setdefault(target_kb_id, _hidden_doc_ids_for_kb(conn, target_kb_id))
+        theme_num_str = ids.format_public_id(int(res.theme_number)) if res.theme_number is not None else str(res.resolved_theme_id)
+        worldview = str(res.theme_knowledge_type or "real")
+
+        ent_rows = conn.execute(
+            "SELECT id, type, name, norm_name, aliases, props, observations, sources FROM entities WHERE kb_id=? ORDER BY id ASC",
+            (target_kb_id,),
+        ).fetchall()
+        for er in ent_rows:
+            ent_id = str(er["id"])
+            key = (int(res.resolved_theme_id), target_kb_id, ent_id)
+            if key in seen_keys:
+                continue
+            visible, support_count = _visible_source_count(er["sources"], hidden_docs)
+            if not visible:
+                continue
+            seen_keys.add(key)
+
+            clean_name = _single_line(str(er["name"] or ""))
+            if not clean_name:
+                continue
+            etype = _single_line(str(er["type"] or "Concept"))
+            raw_aliases = _loads_list(er["aliases"])
+            clean_aliases = []
+            seen_alias_cf: set[str] = {clean_name.casefold()}
+            for a in raw_aliases:
+                ca = _single_line(str(a or ""))
+                if ca and ca.casefold() not in seen_alias_cf:
+                    seen_alias_cf.add(ca.casefold())
+                    clean_aliases.append(ca)
+
+            overlap_score = 0
+            variants = [clean_name, *clean_aliases]
+            matched_tokens: set[str] = set()
+            for var in variants:
+                norm_var = normalize_name(var)
+                if not norm_var:
+                    continue
+                if _phrase_in_text(norm_var, doc_casefold, doc_tokens):
+                    overlap_score += 3
+                matched_tokens |= (_tokenize(norm_var) & doc_tokens)
+            overlap_score += len(matched_tokens)
+
+            alias_part = f" (aliases: {', '.join(clean_aliases[:_MAX_DISPLAY_ALIASES])})" if clean_aliases else ""
+            snippet = _hint_snippet(er["observations"], er["props"])
+            head = f"[theme:{theme_num_str}|{worldview}|kb:{target_kb_id}|ent:{ent_id}|type:{etype}] {clean_name}{alias_part}"
+            raw_line = f"{head} — {snippet}" if snippet else head
+            line = _neutralize_lexicon_tags(raw_line)
+            candidates.append((overlap_score, support_count, theme_num_str, ent_id, line))
+
+    if not candidates:
+        return ""
+
+    candidates.sort(key=lambda item: (-item[0], -item[1], item[2], item[3]))
+
+    lines: list[str] = []
+    total_chars = 0
+    for _, _, _, _, line in candidates:
+        if len(lines) >= MAX_LEXICON_ENTRIES:
+            break
+        added = len(line) + (1 if lines else 0)
+        if total_chars + added > MAX_LEXICON_CHARS:
+            if not lines:
+                lines.append(line[:MAX_LEXICON_CHARS])
+            break
+        lines.append(line)
+        total_chars += added
+    return "\n".join(lines)
+
+
+def _resolve_source_worldview(conn: sqlite3.Connection, kb_id: int, bridge_kind: BridgeKind, source_document_id: str | None, source_worldview_hint: str | None) -> str:
+    kb_row = conn.execute("SELECT is_personal FROM knowledge_bases WHERE id=?", (int(kb_id),)).fetchone()
+    is_personal = int(kb_row[0] or 0) if kb_row is not None else 0
+    hint = source_worldview_hint
+    if hint is None and source_document_id is not None and "worldview_hint" in _column_names(conn, "documents"):
+        drow = conn.execute("SELECT worldview_hint FROM documents WHERE id=? AND kb_id=?", (source_document_id, int(kb_id))).fetchone()
+        if drow is not None:
+            hint = drow[0]
+    if is_personal == 1 and hint == "real" and is_mention_bridge(bridge_kind):
+        return "real"
+    if source_document_id is not None:
+        try:
+            return worldview_mod.document_worldview(conn, int(kb_id), source_document_id)
+        except KeyError:
+            pass
+    if hint in ("real", "fictional", "mixed"):
+        return str(hint)
+    return worldview_mod.effective_worldview(conn, int(kb_id))
+
+
+def validate_bridge_target(
+    conn: sqlite3.Connection,
+    *,
+    kb_id: int,
+    source_entity_type: str,
+    bridge_kind: str,
+    target_theme_number: str,
+    target_entity_id: str,
+    source_document_id: str | None = None,
+    source_worldview_hint: str | None = None,
+) -> ValidatedBridgeTarget:
+    """Validate one extracted cross-layer bridge target deterministically before DB commit."""
+    try:
+        kind = parse_bridge_kind(bridge_kind)
+    except BridgeWorldviewError as exc:
+        raise BridgeTargetValidationError("bridge_kind_worldview_mismatch", status_code=422, message=str(exc)) from None
+
+    raw_num = str(target_theme_number or "").strip()
+    try:
+        parsed_num = ids.parse_public_id(raw_num)
+    except (TypeError, ValueError):
+        raise BridgeTargetValidationError("bridge_target_not_subscribed", status_code=422, message=f"Invalid target_theme_number: {target_theme_number!r}") from None
+
+    if not _table_exists(conn, "themes") or not _table_exists(conn, "kb_layer_subscriptions"):
+        raise BridgeTargetValidationError("bridge_target_not_subscribed", status_code=422, message="Theme subscriptions are not initialized.")
+
+    trow = conn.execute("SELECT id FROM themes WHERE number=?", (int(parsed_num),)).fetchone()
+    if trow is None:
+        raise BridgeTargetValidationError("bridge_target_not_subscribed", status_code=422, message=f"Theme {raw_num!r} is not subscribed.")
+    requested_theme_id = int(trow[0])
+    theme = layer_bridges.resolve_active_theme(conn, requested_theme_id)
+    if theme is None or theme["state"] != "active":
+        raise BridgeTargetValidationError("bridge_target_not_subscribed", status_code=422, message=f"Theme {raw_num!r} is not active.")
+
+    resolved_theme_id = int(theme["id"])
+    sub = layer_bridges.get_subscription(conn, int(kb_id), resolved_theme_id)
+    if sub is None and requested_theme_id != resolved_theme_id:
+        sub = layer_bridges.get_subscription(conn, int(kb_id), requested_theme_id)
+    if sub is None or sub["mode"] != "active":
+        raise BridgeTargetValidationError("bridge_target_not_subscribed", status_code=422, message=f"Knowledge base {kb_id} does not have an active subscription to theme {raw_num!r}.")
+
+    canon = layer_bridges.resolve_theme_canonical(conn, resolved_theme_id, preferred_kb_id=sub["preferred_kb_id"])
+    if canon.canonical_kb_id is None:
+        raise BridgeTargetValidationError("bridge_target_not_found", status_code=422, message=f"Theme {raw_num!r} has no active canonical knowledge base.")
+    target_kb_id = int(canon.canonical_kb_id)
+
+    clean_ent_id = str(target_entity_id or "").strip()
+    if not clean_ent_id:
+        raise BridgeTargetValidationError("bridge_target_not_found", status_code=422, message="target_entity_id must not be empty.")
+    ent_row = conn.execute(
+        "SELECT id, type, name, norm_name, sources FROM entities WHERE id=? AND kb_id=?",
+        (clean_ent_id, target_kb_id),
+    ).fetchone()
+    if ent_row is None:
+        raise BridgeTargetValidationError("bridge_target_not_found", status_code=422, message=f"Target entity {clean_ent_id!r} was not found in canonical knowledge base {target_kb_id}.")
+    hidden_docs = _hidden_doc_ids_for_kb(conn, target_kb_id)
+    visible, _ = _visible_source_count(ent_row["sources"], hidden_docs)
+    if not visible:
+        raise BridgeTargetValidationError("bridge_target_not_found", status_code=422, message=f"Target entity {clean_ent_id!r} is not backed by visible documents in canonical knowledge base {target_kb_id}.")
+
+    source_wv = _resolve_source_worldview(conn, int(kb_id), kind, source_document_id, source_worldview_hint)
+    target_wv = str(theme["knowledge_type"])
+    try:
+        check_bridge_worldview(source_wv, target_wv, kind)
+    except BridgeWorldviewError as exc:
+        raise BridgeTargetValidationError("bridge_kind_worldview_mismatch", status_code=422, message=str(exc)) from None
+
+    target_etype = str(ent_row["type"])
+    if not is_bridge_class_compatible(source_entity_type, target_etype, kind):
+        raise BridgeTargetValidationError(
+            "bridge_homonym_disjoint_blocked",
+            status_code=422,
+            message=f"Bridge blocked by CB7 TBox compatibility guard: {source_entity_type!r} -> {target_etype!r} ({kind.value}).",
+        )
+
+    target_norm = str(ent_row["norm_name"] or normalize_name(str(ent_row["name"] or "")) or clean_ent_id)
+    return ValidatedBridgeTarget(
+        target_theme_id=resolved_theme_id,
+        resolved_target_kb_id=target_kb_id,
+        resolved_target_entity_id=clean_ent_id,
+        target_norm_name=target_norm,
+        target_entity_type=target_etype,
+        bridge_kind=kind,
+    )
+
+
+def detect_bridge_suggestions(conn: sqlite3.Connection, *, kb_id: int, document_id: str) -> list[dict[str, Any]]:
+    """Scan unbridged entities of a committed document against unsubscribed active public themes (CB6, CB7; zero LLM calls)."""
+    required_tables = ("documents", "entities", "themes", "theme_knowledge_bases", "kb_layer_subscriptions", "cross_layer_bridges", "cross_layer_bridge_suggestions")
+    if any(not _table_exists(conn, tbl) for tbl in required_tables):
+        return []
+
+    doc_cols = _column_names(conn, "documents")
+    hint_expr = "worldview_hint" if "worldview_hint" in doc_cols else "NULL AS worldview_hint"
+    drow = conn.execute(
+        f"SELECT id, title, raw_text, COALESCE(hidden, 0) AS hidden, COALESCE(extraction_status, 'extracted') AS extraction_status, {hint_expr} FROM documents WHERE id=? AND kb_id=?",
+        (document_id, int(kb_id)),
+    ).fetchone()
+    if drow is None or int(drow["hidden"] or 0) != 0 or str(drow["extraction_status"]) == "pending":
+        return []
+    if _table_exists(conn, "purged_tombstones") and conn.execute("SELECT 1 FROM purged_tombstones WHERE id=? AND kb_id=?", (document_id, int(kb_id))).fetchone() is not None:
+        return []
+
+    kb_row = conn.execute("SELECT is_personal FROM knowledge_bases WHERE id=?", (int(kb_id),)).fetchone()
+    if kb_row is None:
+        return []
+    is_personal = int(kb_row[0] or 0)
+    doc_hint = drow["worldview_hint"]
+
+    doc_entities: list[dict[str, Any]] = []
+    doc_entity_norms: set[str] = set()
+    for er in conn.execute("SELECT id, type, name, norm_name, aliases, sources FROM entities WHERE kb_id=? ORDER BY id ASC", (int(kb_id),)).fetchall():
+        sources = [str(s) for s in _loads_list(er["sources"])]
+        if document_id not in sources:
+            continue
+        aliases = [str(a) for a in _loads_list(er["aliases"]) if str(a).strip()]
+        norms = [n for n in [normalize_name(str(er["name"] or "")), *(normalize_name(a) for a in aliases)] if len(n) >= MIN_SUGGESTION_NAME_LEN]
+        doc_entity_norms.update(norms)
+        doc_entities.append({"id": str(er["id"]), "type": str(er["type"]), "name": str(er["name"]), "norm_name": str(er["norm_name"] or ""), "norms": norms})
+
+    if not doc_entities:
+        return []
+
+    bridged_entity_ids = {
+        str(r[0])
+        for r in conn.execute("SELECT DISTINCT source_entity_id FROM cross_layer_bridges WHERE source_kb_id=? AND status='active'", (int(kb_id),)).fetchall()
+    }
+    unbridged = [ent for ent in doc_entities if ent["id"] not in bridged_entity_ids and ent["norms"]]
+    if not unbridged:
+        return []
+
+    doc_window = f"{drow['title'] or ''}\n{str(drow['raw_text'] or '')[:MAX_SOURCE_TEXT_WINDOW]}"
+    doc_casefold = " ".join(doc_window.casefold().split())
+    doc_tokens = _tokenize(doc_casefold)
+
+    subscribed_theme_ids: set[int] = set()
+    for srow in conn.execute("SELECT target_theme_id FROM kb_layer_subscriptions WHERE kb_id=?", (int(kb_id),)).fetchall():
+        tid = int(srow[0])
+        subscribed_theme_ids.add(tid)
+        active = layer_bridges.resolve_active_theme(conn, tid)
+        if active is not None:
+            subscribed_theme_ids.add(int(active["id"]))
+
+    matched_theme_ids: set[int] = set()
+    if _table_exists(conn, "kb_document_matches"):
+        for mrow in conn.execute("SELECT theme_id FROM kb_document_matches WHERE kb_id=? AND document_id=? AND theme_id IS NOT NULL", (int(kb_id), document_id)).fetchall():
+            matched_theme_ids.add(int(mrow[0]))
+
+    doc_wv = worldview_mod.document_worldview(conn, int(kb_id), document_id)
+    theme_rows = conn.execute("SELECT id, label, knowledge_type, top_entities FROM themes WHERE state='active' ORDER BY id ASC").fetchall()
+    hidden_cache: dict[int, set[str]] = {}
+    created_or_updated: list[dict[str, Any]] = []
+
+    for trow in theme_rows:
+        theme_id = int(trow["id"])
+        if theme_id in subscribed_theme_ids:
+            continue
+        res = layer_bridges.resolve_theme_canonical(conn, theme_id)
+        if res.resolved_theme_id is None or res.theme_state != "active" or res.canonical_kb_id is None:
+            continue
+        target_kb_id = int(res.canonical_kb_id)
+        if target_kb_id == int(kb_id):
+            continue
+        tkb_row = conn.execute("SELECT is_public, is_personal, state FROM knowledge_bases WHERE id=?", (target_kb_id,)).fetchone()
+        if tkb_row is None or int(tkb_row[0] or 0) != 1 or int(tkb_row[1] or 0) != 0 or str(tkb_row[2] or "active") != "active":
+            continue
+
+        target_wv = str(trow["knowledge_type"])
+        source_wv = "real" if (is_personal == 1 and doc_hint == "real" and target_wv == "fictional") else doc_wv
+        if source_wv == "mixed":
+            continue
+
+        hidden_docs = hidden_cache.setdefault(target_kb_id, _hidden_doc_ids_for_kb(conn, target_kb_id))
+        target_entities: list[dict[str, Any]] = []
+        norm_to_targets: dict[str, list[dict[str, Any]]] = {}
+        doc_matched_target_ids: set[str] = set()
+
+        for ter in conn.execute("SELECT id, type, name, norm_name, aliases, sources FROM entities WHERE kb_id=? ORDER BY id ASC", (target_kb_id,)).fetchall():
+            visible, _ = _visible_source_count(ter["sources"], hidden_docs)
+            if not visible:
+                continue
+            t_aliases = [str(a) for a in _loads_list(ter["aliases"]) if str(a).strip()]
+            t_norms = [n for n in [normalize_name(str(ter["name"] or "")), *(normalize_name(a) for a in t_aliases)] if len(n) >= MIN_SUGGESTION_NAME_LEN]
+            if not t_norms:
+                continue
+            t_info = {
+                "id": str(ter["id"]),
+                "type": str(ter["type"]),
+                "name": str(ter["name"]),
+                "norm_name": str(ter["norm_name"] or t_norms[0]),
+                "norms": t_norms,
+            }
+            target_entities.append(t_info)
+            for nv in t_norms:
+                norm_to_targets.setdefault(nv, []).append(t_info)
+                if nv in doc_entity_norms or _phrase_in_text(nv, doc_casefold, doc_tokens):
+                    doc_matched_target_ids.add(t_info["id"])
+
+        if not target_entities:
+            continue
+
+        theme_terms: set[str] = set()
+        raw_label = str(trow["label"] or "")
+        for part in [raw_label, *re.split(r"[·,/|]+", raw_label), *(str(x) for x in _loads_list(trow["top_entities"]))]:
+            norm_part = normalize_name(part)
+            if len(norm_part) >= MIN_SUGGESTION_NAME_LEN:
+                theme_terms.add(norm_part)
+        doc_matching_theme_terms = {term for term in theme_terms if term in doc_entity_norms or _phrase_in_text(term, doc_casefold, doc_tokens)}
+        has_doc_match_signal = theme_id in matched_theme_ids
+
+        for src_ent in unbridged:
+            matched_targets: dict[str, tuple[dict[str, Any], bool]] = {}
+            for s_norm in src_ent["norms"]:
+                for t_info in norm_to_targets.get(s_norm, []):
+                    exact_name = s_norm == normalize_name(t_info["name"])
+                    prev = matched_targets.get(t_info["id"])
+                    matched_targets[t_info["id"]] = (t_info, exact_name or (prev[1] if prev else False))
+
+            for t_id, (t_info, exact_name) in matched_targets.items():
+                other_entity_signals = len(doc_matched_target_ids - {t_id})
+                other_theme_signals = len(doc_matching_theme_terms - set(src_ent["norms"]))
+                cooccurrence_signals = other_entity_signals + other_theme_signals + (1 if has_doc_match_signal else 0)
+                if cooccurrence_signals < 1:
+                    continue
+
+                if source_wv == "real" and target_wv == "fictional":
+                    proposed_kind = BridgeKind.ABOUT_WORK if _is_work_like_type(t_info["type"]) else BridgeKind.DISCUSSES_FICTIONAL
+                elif source_wv == "real" and target_wv == "real":
+                    proposed_kind = BridgeKind.SAME_SUBJECT_CROSS_LAYER
+                elif source_wv == "fictional" and target_wv == "real":
+                    proposed_kind = BridgeKind.BASED_ON_REAL
+                elif source_wv == "fictional" and target_wv == "fictional":
+                    proposed_kind = BridgeKind.CANON_VARIANT_OF
+                else:
+                    continue
+
+                try:
+                    check_bridge_worldview(source_wv, target_wv, proposed_kind)
+                except BridgeWorldviewError:
+                    continue
+
+                if not is_bridge_class_compatible(src_ent["type"], t_info["type"], proposed_kind):
+                    continue
+
+                score = min(1.0, 0.5 + (0.25 if exact_name else 0.1) + 0.08 * min(3, cooccurrence_signals))
+                sug = layer_bridges.upsert_suggestion(
+                    conn,
+                    source_kb_id=int(kb_id),
+                    source_entity_id=src_ent["id"],
+                    source_document_id=document_id,
+                    target_theme_id=theme_id,
+                    target_kb_id=target_kb_id,
+                    target_entity_id=t_id,
+                    target_norm_name=t_info["norm_name"],
+                    target_entity_type=t_info["type"],
+                    proposed_bridge_kind=proposed_kind,
+                    score=score,
+                    status="pending",
+                )
+                created_or_updated.append(sug)
+
+    return created_or_updated

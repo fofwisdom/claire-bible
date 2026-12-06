@@ -20,6 +20,7 @@ import sqlite3
 import tarfile
 import tempfile
 import time
+import uuid
 from compression import zstd
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -32,6 +33,8 @@ from ..core.timefmt import parse_instant, utc_text
 from ..core.config import ROOT, Settings, get_settings
 from .graph_bundle_review import count_review_tables, export_review_evidence
 from ..core import ids
+from ..ontology.base import normalize_name
+from ..ontology.bridges import BRIDGE_ORIGINS, BRIDGE_STATUSES, SUBSCRIPTION_MODES, BridgeWorldviewError, check_bridge_worldview, is_mention_bridge, parse_bridge_kind
 from ..store import accounts as accounts_store
 from ..store import db as dbm
 from ..store import inference as tbox_inference
@@ -42,7 +45,7 @@ logger = logging.getLogger(__name__)
 
 GRAPH_BUNDLE_TTL_SECONDS = 24 * 3600  # 86400 seconds (24 hours)
 _GRAPH_BUNDLE_TOKEN_PREFIX = "gb3_"
-GRAPH_BUNDLE_FORMAT_VERSION = 5  # 5: worldview metadata (``kb_metadata`` and manifest ``knowledge_type``/``effective_knowledge_type``). 4: ``contributions``. 3: ``kb_id``. 1-2: ``theme_id``.
+GRAPH_BUNDLE_FORMAT_VERSION = 6  # 6: cross-layer subscriptions and bridges (``kb_layer_subscriptions``, ``cross_layer_bridges``). 5: worldview metadata (``kb_metadata`` and manifest ``knowledge_type``/``effective_knowledge_type``). 4: ``contributions``. 3: ``kb_id``. 1-2: ``theme_id``.
 _BUNDLE_REGISTRY_DIRNAME = ".registry"
 _BUNDLE_REGISTRY_FORMAT_VERSION = 2  # 2: the key ``kb_id``. Version 1 sidecars have ``theme_id`` and stay readable.
 
@@ -1227,6 +1230,118 @@ def create_graph_bundle(
                     export_conn.execute("UPDATE relations SET origin = ?, rule_id = ?, valid_from = ?, valid_to = ? WHERE type = ? AND source_id = ? AND target_id = ?", (synced_origin, synced_rule_id, synced_vf, synced_vt, pred, subj, obj))
                 relations_count = int(export_conn.execute("SELECT COUNT(*) FROM relations").fetchone()[0])
 
+        # Export v6 cross-layer subscriptions and bridges without internal account IDs or tokens (B4)
+        has_themes_table = "themes" in source_tables
+        if "kb_layer_subscriptions" in source_tables:
+            export_conn.execute(
+                """
+                CREATE TABLE kb_layer_subscriptions (
+                    id INTEGER PRIMARY KEY,
+                    kb_id INTEGER NOT NULL,
+                    target_theme_id INTEGER NOT NULL,
+                    target_theme_number INTEGER,
+                    target_theme_label TEXT,
+                    target_theme_knowledge_type TEXT,
+                    preferred_kb_id INTEGER,
+                    mode TEXT NOT NULL,
+                    auto_ground_ingest INTEGER NOT NULL,
+                    created_at REAL NOT NULL,
+                    updated_at REAL NOT NULL
+                );
+                """
+            )
+            sub_cols = _table_columns(source_conn, "kb_layer_subscriptions")
+            if has_themes_table:
+                sub_sql = "SELECT s.*, t.number AS target_theme_number, t.label AS target_theme_label, t.knowledge_type AS target_theme_knowledge_type FROM kb_layer_subscriptions s LEFT JOIN themes t ON t.id = s.target_theme_id WHERE s.kb_id = ? ORDER BY s.id ASC"
+            else:
+                sub_sql = "SELECT s.*, NULL AS target_theme_number, NULL AS target_theme_label, NULL AS target_theme_knowledge_type FROM kb_layer_subscriptions s WHERE s.kb_id = ? ORDER BY s.id ASC"
+            sub_rows: list[tuple[Any, ...]] = []
+            for sr in source_conn.execute(sub_sql, (resolved_kb_id,)):
+                sub_mode = str(sr["mode"]) if ("mode" in sub_cols and sr["mode"] in SUBSCRIPTION_MODES) else "active"
+                sub_auto = 1 if ("auto_ground_ingest" in sub_cols and int(sr["auto_ground_ingest"] or 0)) else 0
+                sub_rows.append((
+                    int(sr["id"]),
+                    resolved_kb_id,
+                    int(sr["target_theme_id"]),
+                    int(sr["target_theme_number"]) if sr["target_theme_number"] is not None else None,
+                    str(sr["target_theme_label"]) if sr["target_theme_label"] is not None else None,
+                    str(sr["target_theme_knowledge_type"]) if sr["target_theme_knowledge_type"] is not None else None,
+                    int(sr["preferred_kb_id"]) if sr["preferred_kb_id"] is not None else None,
+                    sub_mode,
+                    sub_auto,
+                    float(sr["created_at"]) if sr["created_at"] is not None else now,
+                    float(sr["updated_at"]) if sr["updated_at"] is not None else now,
+                ))
+            if sub_rows:
+                export_conn.executemany("INSERT INTO kb_layer_subscriptions VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", sub_rows)
+
+        if "cross_layer_bridges" in source_tables:
+            export_conn.execute(
+                """
+                CREATE TABLE cross_layer_bridges (
+                    id TEXT PRIMARY KEY,
+                    source_kb_id INTEGER NOT NULL,
+                    source_entity_id TEXT NOT NULL,
+                    source_document_id TEXT,
+                    target_theme_id INTEGER NOT NULL,
+                    target_theme_number INTEGER,
+                    target_theme_label TEXT,
+                    target_theme_knowledge_type TEXT,
+                    resolved_target_kb_id INTEGER,
+                    resolved_target_entity_id TEXT,
+                    target_norm_name TEXT NOT NULL,
+                    target_entity_type TEXT NOT NULL,
+                    bridge_kind TEXT NOT NULL,
+                    origin TEXT NOT NULL,
+                    status TEXT NOT NULL,
+                    confidence REAL NOT NULL,
+                    rationale TEXT NOT NULL,
+                    created_at REAL NOT NULL,
+                    updated_at REAL NOT NULL
+                );
+                """
+            )
+            if has_themes_table:
+                br_sql = "SELECT b.*, t.number AS target_theme_number, t.label AS target_theme_label, t.knowledge_type AS target_theme_knowledge_type FROM cross_layer_bridges b LEFT JOIN themes t ON t.id = b.target_theme_id WHERE b.source_kb_id = ? ORDER BY b.created_at ASC, b.id ASC"
+            else:
+                br_sql = "SELECT b.*, NULL AS target_theme_number, NULL AS target_theme_label, NULL AS target_theme_knowledge_type FROM cross_layer_bridges b WHERE b.source_kb_id = ? ORDER BY b.created_at ASC, b.id ASC"
+            br_rows: list[tuple[Any, ...]] = []
+            for br in source_conn.execute(br_sql, (resolved_kb_id,)):
+                src_ent = str(br["source_entity_id"])
+                if src_ent not in entity_ids:
+                    continue
+                src_doc = str(br["source_document_id"]) if br["source_document_id"] is not None else None
+                if shared_scope is not None and src_doc is not None and src_doc not in document_ids:
+                    continue
+                if src_doc is not None and src_doc not in document_ids:
+                    src_doc = None
+                br_status = str(br["status"])
+                if br_status == "rejected":
+                    continue
+                br_rows.append((
+                    str(br["id"]),
+                    resolved_kb_id,
+                    src_ent,
+                    src_doc,
+                    int(br["target_theme_id"]),
+                    int(br["target_theme_number"]) if br["target_theme_number"] is not None else None,
+                    str(br["target_theme_label"]) if br["target_theme_label"] is not None else None,
+                    str(br["target_theme_knowledge_type"]) if br["target_theme_knowledge_type"] is not None else None,
+                    int(br["resolved_target_kb_id"]) if br["resolved_target_kb_id"] is not None else None,
+                    str(br["resolved_target_entity_id"]) if br["resolved_target_entity_id"] is not None else None,
+                    str(br["target_norm_name"]),
+                    str(br["target_entity_type"]),
+                    str(br["bridge_kind"]),
+                    str(br["origin"]),
+                    br_status,
+                    float(br["confidence"]) if br["confidence"] is not None else 1.0,
+                    str(br["rationale"] or ""),
+                    float(br["created_at"]) if br["created_at"] is not None else now,
+                    float(br["updated_at"]) if br["updated_at"] is not None else now,
+                ))
+            if br_rows:
+                export_conn.executemany("INSERT INTO cross_layer_bridges VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", br_rows)
+
         # Review evidence for engine adoption reviews (TypeSafe AI Jev): baseline decisions, candidate pairs, judge telemetry
         review_summary = export_review_evidence(
             source_conn,
@@ -1812,6 +1927,177 @@ def import_graph_bundle(
             if "propositions" in target_tables:
                 tbox_inference.reconcile_kb(target_conn, kb_id=dest_kb_id, dry_run=False)
 
+            subscriptions_imported = 0
+            bridges_imported = 0
+            bridges_scrubbed = 0
+            now_import = time.time()
+
+            def _resolve_or_ensure_import_theme(
+                *,
+                exp_theme_id: int | None,
+                exp_theme_number: int | None,
+                exp_theme_label: str | None,
+                exp_theme_kt: str | None,
+            ) -> tuple[int, str] | None:
+                if "themes" not in target_tables:
+                    return None
+                if exp_theme_number is not None:
+                    row_num = target_conn.execute("SELECT id, knowledge_type FROM themes WHERE number = ?", (int(exp_theme_number),)).fetchone()
+                    if row_num is not None:
+                        return int(row_num["id"]), str(row_num["knowledge_type"])
+                elif exp_theme_id is not None:
+                    row_id = target_conn.execute("SELECT id, knowledge_type FROM themes WHERE id = ?", (int(exp_theme_id),)).fetchone()
+                    if row_id is not None:
+                        if exp_theme_kt is None or str(row_id["knowledge_type"]) == exp_theme_kt:
+                            return int(row_id["id"]), str(row_id["knowledge_type"])
+                if exp_theme_kt not in worldview.WORLDVIEWS:
+                    return None
+                theme_number = int(exp_theme_number) if exp_theme_number is not None else ids.timestamp_id("themes", salt=accounts_store.AccountStore(target_conn).id_salt(), unix_ms=time.time_ns() // 1_000_000)
+                theme_label = (str(exp_theme_label).strip() if exp_theme_label else "") or f"Imported Theme {exp_theme_id or theme_number}"
+                id_taken = exp_theme_id is not None and target_conn.execute("SELECT 1 FROM themes WHERE id = ?", (int(exp_theme_id),)).fetchone() is not None
+                if exp_theme_id is not None and not id_taken:
+                    target_conn.execute(
+                        "INSERT INTO themes (id, number, label, description, knowledge_type, state, created_at, updated_at) VALUES (?, ?, ?, '', ?, 'active', ?, ?)",
+                        (int(exp_theme_id), theme_number, theme_label, exp_theme_kt, now_import, now_import),
+                    )
+                    return int(exp_theme_id), str(exp_theme_kt)
+                cur = target_conn.execute(
+                    "INSERT INTO themes (number, label, description, knowledge_type, state, created_at, updated_at) VALUES (?, ?, '', ?, 'active', ?, ?)",
+                    (theme_number, theme_label, exp_theme_kt, now_import, now_import),
+                )
+                assert cur.lastrowid is not None
+                return int(cur.lastrowid), str(exp_theme_kt)
+
+            if "kb_layer_subscriptions" in export_tables and "kb_layer_subscriptions" in target_tables:
+                exp_sub_cols = _table_columns(export_conn, "kb_layer_subscriptions")
+                for sr in export_conn.execute("SELECT * FROM kb_layer_subscriptions").fetchall():
+                    resolved_theme = _resolve_or_ensure_import_theme(
+                        exp_theme_id=int(sr["target_theme_id"]) if sr["target_theme_id"] is not None else None,
+                        exp_theme_number=int(sr["target_theme_number"]) if ("target_theme_number" in exp_sub_cols and sr["target_theme_number"] is not None) else None,
+                        exp_theme_label=str(sr["target_theme_label"]) if ("target_theme_label" in exp_sub_cols and sr["target_theme_label"] is not None) else None,
+                        exp_theme_kt=str(sr["target_theme_knowledge_type"]) if ("target_theme_knowledge_type" in exp_sub_cols and sr["target_theme_knowledge_type"] is not None) else None,
+                    )
+                    if resolved_theme is None:
+                        continue
+                    tgt_theme_id, _ = resolved_theme
+                    pref_kb_id = int(sr["preferred_kb_id"]) if ("preferred_kb_id" in exp_sub_cols and sr["preferred_kb_id"] is not None) else None
+                    if pref_kb_id is not None and target_conn.execute("SELECT 1 FROM knowledge_bases WHERE id = ?", (pref_kb_id,)).fetchone() is None:
+                        pref_kb_id = None
+                    sub_mode = str(sr["mode"]) if ("mode" in exp_sub_cols and sr["mode"] in SUBSCRIPTION_MODES) else "active"
+                    sub_auto = 1 if ("auto_ground_ingest" in exp_sub_cols and int(sr["auto_ground_ingest"] or 0)) else 0
+                    sub_created = float(sr["created_at"]) if ("created_at" in exp_sub_cols and sr["created_at"] is not None) else now_import
+                    sub_updated = float(sr["updated_at"]) if ("updated_at" in exp_sub_cols and sr["updated_at"] is not None) else now_import
+                    # Internal account IDs are never exported or restored (B4).
+                    target_conn.execute(
+                        """
+                        INSERT INTO kb_layer_subscriptions (kb_id, target_theme_id, preferred_kb_id, mode, auto_ground_ingest, created_by_account_id, created_at, updated_at)
+                        VALUES (?, ?, ?, ?, ?, NULL, ?, ?)
+                        ON CONFLICT(kb_id, target_theme_id) DO UPDATE SET
+                            preferred_kb_id=excluded.preferred_kb_id,
+                            mode=excluded.mode,
+                            auto_ground_ingest=excluded.auto_ground_ingest,
+                            updated_at=excluded.updated_at
+                        """,
+                        (dest_kb_id, tgt_theme_id, pref_kb_id, sub_mode, sub_auto, sub_created, sub_updated),
+                    )
+                    subscriptions_imported += 1
+
+            if "cross_layer_bridges" in export_tables and "cross_layer_bridges" in target_tables:
+                exp_br_cols = _table_columns(export_conn, "cross_layer_bridges")
+                kb_ent_ids = {str(r[0]) for r in target_conn.execute("SELECT id FROM entities WHERE kb_id = ?", (dest_kb_id,)).fetchall()}
+                kb_doc_ids = {str(r[0]) for r in target_conn.execute("SELECT id FROM documents WHERE kb_id = ?", (dest_kb_id,)).fetchall()}
+                target_kb_meta = target_conn.execute("SELECT is_personal FROM knowledge_bases WHERE id = ?", (dest_kb_id,)).fetchone()
+                dest_is_personal = bool(target_kb_meta is not None and int(target_kb_meta["is_personal"] or 0) == 1)
+                doc_hints: dict[str, str | None] = {}
+                if dest_is_personal and "worldview_hint" in target_doc_cols:
+                    for drow in target_conn.execute("SELECT id, worldview_hint FROM documents WHERE kb_id = ?", (dest_kb_id,)).fetchall():
+                        doc_hints[str(drow["id"])] = str(drow["worldview_hint"]) if drow["worldview_hint"] is not None else None
+
+                for br in export_conn.execute("SELECT * FROM cross_layer_bridges").fetchall():
+                    src_ent_id = str(br["source_entity_id"])
+                    if src_ent_id not in kb_ent_ids:
+                        bridges_scrubbed += 1
+                        continue
+                    src_doc_id = str(br["source_document_id"]) if ("source_document_id" in exp_br_cols and br["source_document_id"] is not None) else None
+                    if src_doc_id is not None and src_doc_id not in kb_doc_ids:
+                        src_doc_id = None
+
+                    br_origin = str(br["origin"]) if "origin" in exp_br_cols else "manual"
+                    br_status = str(br["status"]) if "status" in exp_br_cols else "active"
+                    if br_origin not in BRIDGE_ORIGINS or br_status not in BRIDGE_STATUSES or br_status == "rejected":
+                        bridges_scrubbed += 1
+                        continue
+
+                    try:
+                        kind = parse_bridge_kind(str(br["bridge_kind"]))
+                    except BridgeWorldviewError:
+                        bridges_scrubbed += 1
+                        continue
+
+                    resolved_theme = _resolve_or_ensure_import_theme(
+                        exp_theme_id=int(br["target_theme_id"]) if br["target_theme_id"] is not None else None,
+                        exp_theme_number=int(br["target_theme_number"]) if ("target_theme_number" in exp_br_cols and br["target_theme_number"] is not None) else None,
+                        exp_theme_label=str(br["target_theme_label"]) if ("target_theme_label" in exp_br_cols and br["target_theme_label"] is not None) else None,
+                        exp_theme_kt=str(br["target_theme_knowledge_type"]) if ("target_theme_knowledge_type" in exp_br_cols and br["target_theme_knowledge_type"] is not None) else None,
+                    )
+                    if resolved_theme is None:
+                        bridges_scrubbed += 1
+                        continue
+                    tgt_theme_id, tgt_theme_kt = resolved_theme
+
+                    source_wv = target_effective_wv
+                    if dest_is_personal and src_doc_id is not None and doc_hints.get(src_doc_id) == "real" and is_mention_bridge(kind):
+                        source_wv = "real"
+                    try:
+                        check_bridge_worldview(source_wv, tgt_theme_kt, kind)
+                    except BridgeWorldviewError:
+                        bridges_scrubbed += 1
+                        continue
+
+                    res_kb_id = int(br["resolved_target_kb_id"]) if ("resolved_target_kb_id" in exp_br_cols and br["resolved_target_kb_id"] is not None) else None
+                    if res_kb_id is not None and target_conn.execute("SELECT 1 FROM knowledge_bases WHERE id = ?", (res_kb_id,)).fetchone() is None:
+                        res_kb_id = None
+                    res_ent_id = str(br["resolved_target_entity_id"]) if ("resolved_target_entity_id" in exp_br_cols and br["resolved_target_entity_id"] is not None) else None
+                    tgt_norm = normalize_name(str(br["target_norm_name"])) or str(br["target_norm_name"]).strip().casefold()
+                    tgt_etype = str(br["target_entity_type"])
+                    try:
+                        br_conf = max(0.0, min(1.0, float(br["confidence"]))) if ("confidence" in exp_br_cols and br["confidence"] is not None) else 1.0
+                    except (TypeError, ValueError):
+                        br_conf = 1.0
+                    br_rationale = str(br["rationale"] or "") if "rationale" in exp_br_cols else ""
+                    br_created = float(br["created_at"]) if ("created_at" in exp_br_cols and br["created_at"] is not None) else now_import
+                    br_updated = float(br["updated_at"]) if ("updated_at" in exp_br_cols and br["updated_at"] is not None) else now_import
+
+                    dedup_key = res_ent_id if res_ent_id is not None else tgt_norm
+                    existing_br = target_conn.execute(
+                        "SELECT id FROM cross_layer_bridges WHERE source_kb_id=? AND source_entity_id=? AND target_theme_id=? AND COALESCE(resolved_target_entity_id, target_norm_name)=? AND bridge_kind=?",
+                        (dest_kb_id, src_ent_id, tgt_theme_id, dedup_key, kind.value),
+                    ).fetchone()
+                    if existing_br is not None:
+                        target_conn.execute(
+                            "UPDATE cross_layer_bridges SET source_document_id=COALESCE(?, source_document_id), resolved_target_kb_id=?, resolved_target_entity_id=?, target_norm_name=?, target_entity_type=?, origin=?, status=?, confidence=?, rationale=?, updated_at=? WHERE id=?",
+                            (src_doc_id, res_kb_id, res_ent_id, tgt_norm, tgt_etype, br_origin, br_status, br_conf, br_rationale, br_updated, str(existing_br["id"])),
+                        )
+                    else:
+                        br_id = str(br["id"])
+                        collision = target_conn.execute("SELECT source_kb_id FROM cross_layer_bridges WHERE id=?", (br_id,)).fetchone()
+                        if collision is not None:
+                            if int(collision["source_kb_id"]) != dest_kb_id:
+                                br_id = f"brg_{uuid.uuid4().hex[:12]}"
+                            else:
+                                target_conn.execute("DELETE FROM cross_layer_bridges WHERE id=?", (br_id,))
+                        target_conn.execute(
+                            """
+                            INSERT INTO cross_layer_bridges (
+                                id, source_kb_id, source_entity_id, source_document_id, target_theme_id,
+                                resolved_target_kb_id, resolved_target_entity_id, target_norm_name, target_entity_type,
+                                bridge_kind, origin, status, confidence, rationale, created_at, updated_at
+                            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                            """,
+                            (br_id, dest_kb_id, src_ent_id, src_doc_id, tgt_theme_id, res_kb_id, res_ent_id, tgt_norm, tgt_etype, kind.value, br_origin, br_status, br_conf, br_rationale, br_created, br_updated),
+                        )
+                    bridges_imported += 1
+
             # review_* tables are bundle-only evidence, never merged into the target graph
             review_tables = count_review_tables(export_conn)
 
@@ -1829,6 +2115,9 @@ def import_graph_bundle(
         "entities_count": entities_imported,
         "relations_count": relations_imported,
         "documents_count": documents_imported,
+        "subscriptions_count": subscriptions_imported,
+        "bridges_count": bridges_imported,
+        "bridges_scrubbed": bridges_scrubbed,
         "target_db_path": str(target_file),
         "bundle_version": manifest.get("bundle_version", 1),
         "knowledge_type": bundle_kt,

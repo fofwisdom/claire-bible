@@ -661,6 +661,16 @@ def rollback_resolution(
 
     changed = _apply_rollback_to_entity(conn, decision, cand, entity_kb_id, document_id=document_id, gone=gone, provenance=provenance)
 
+    rollback_doc_id = document_id or (payload.get("added_source") if isinstance(payload, dict) else None)
+    bridges_deleted = 0
+    if isinstance(rollback_doc_id, str) and rollback_doc_id:
+        has_bridges = conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='cross_layer_bridges'").fetchone() is not None
+        if has_bridges:
+            bridges_deleted = conn.execute(
+                "DELETE FROM cross_layer_bridges WHERE source_kb_id=? AND source_entity_id=? AND source_document_id=? AND origin='ingest_grounded'",
+                (entity_kb_id, target_id, rollback_doc_id),
+            ).rowcount
+
     if changed:
         precomputed_fts_body: str | None = None
         if precomputed_fts and target_id in precomputed_fts:
@@ -668,6 +678,10 @@ def rollback_resolution(
             if entry_updated_at == orig_updated_at:
                 precomputed_fts_body = entry_body
         dbm.upsert_entity(conn, cand, kb_id=entity_kb_id, commit=commit, precomputed_fts_body=precomputed_fts_body)
+        return True
+    if bridges_deleted > 0:
+        if commit:
+            conn.commit()
         return True
     return False
 

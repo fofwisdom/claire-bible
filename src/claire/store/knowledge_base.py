@@ -1156,6 +1156,13 @@ class KnowledgeBaseManager:
             if type_changed:
                 # A theme has one knowledge type: the theme rows of the old type go, and the next judgement run places the knowledge base in themes of the new type.
                 _themes_store.delete_kb_rows(conn, tid)
+                from . import layer_bridges as _layer_bridges
+
+                _layer_bridges.on_worldview_changed(conn, kb_id=tid, now=updated.updated_at)
+            if updated.state == "archived" and theme.state != "archived":
+                from . import layer_bridges as _layer_bridges
+
+                _layer_bridges.on_kb_removed_or_archived(conn, kb_id=tid, now=updated.updated_at)
             if override_used:
                 from ..collaboration import worldview
 
@@ -1215,9 +1222,23 @@ class KnowledgeBaseManager:
         try:
             # Fedify 사이드카 설계 §9.4: 테마 삭제는 발행된 객체마다 tombstone과 Delete 작업을 만든다. 테마 행 삭제와 같은 트랜잭션이다(행 삭제가 federation_objects를 연쇄 삭제하기 전).
             from . import federation as federation_store
+            from . import layer_bridges as _layer_bridges
+
+            def _cleanup_layer_bridge_rows() -> None:
+                _layer_bridges.on_kb_removed_or_archived(conn, kb_id=tid)
+                for sql, params in (
+                    ("DELETE FROM cross_layer_bridge_suggestions WHERE source_kb_id = ? OR target_kb_id = ?", (tid, tid)),
+                    ("DELETE FROM cross_layer_bridges WHERE source_kb_id = ?", (tid,)),
+                    ("DELETE FROM kb_layer_subscriptions WHERE kb_id = ?", (tid,)),
+                ):
+                    try:
+                        conn.execute(sql, params)
+                    except sqlite3.OperationalError:
+                        pass
 
             if purge:
                 dbm.reset_graph(conn, kb_id=tid)
+                _cleanup_layer_bridge_rows()
                 federation_store.retract_objects(conn, kb_id=tid, now=time.time())
                 for tbl in (
                     "documents",
@@ -1248,6 +1269,7 @@ class KnowledgeBaseManager:
             else:
                 # The PRAGMA has no effect in a transaction, so it comes before the first write.
                 conn.execute("PRAGMA foreign_keys = OFF;")
+                _cleanup_layer_bridge_rows()
                 federation_store.retract_objects(conn, kb_id=tid, now=time.time())
                 conn.execute("DELETE FROM knowledge_bases WHERE id = ?", (tid,))
                 conn.commit()

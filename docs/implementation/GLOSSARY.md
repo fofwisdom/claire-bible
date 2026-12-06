@@ -44,7 +44,7 @@
   - **경계 원칙**: `docmeta`는 외부 미가공 메타데이터(`rawmeta`)가 아니며, 원 저작물의 서지 정보(저자, 발행기관 등)는 `docmeta`에 혼입하지 않고 오직 온톨로지 지식 그래프의 전유물로 환원하여 관리한다.
 
 ### 1.3. 초록 (Summary / `documents.summary`, `ExtractionResult.summary`)
-- **옛 이름**: 2026-11-25 전에는 "요약"이라고 불렀다(소유자 결정). 문서의 이 항목을 "요약"이라고 쓰지 않는다. 검색 답변의 요약(`/search`, AI 지식 요약), 내용 경고의 요약, 화면이나 정책의 요약은 다른 개념이며 "요약"으로 남는다. 영어 이름과 코드 식별자는 `summary`이다. 카탈로그와 프롬프트는 바뀌었고(`extract-v10`, `src/claire/extract/prompts.py::PROMPT_VERSION`), 다른 문서의 본문에는 옛 이름이 남아 있다.
+- **옛 이름**: 2026-11-25 전에는 "요약"이라고 불렀다(소유자 결정). 문서의 이 항목을 "요약"이라고 쓰지 않는다. 검색 답변의 요약(`/search`, AI 지식 요약), 내용 경고의 요약, 화면이나 정책의 요약은 다른 개념이며 "요약"으로 남는다. 영어 이름과 코드 식별자는 `summary`이다. 카탈로그와 프롬프트는 바뀌었고(`extract-v11`, `src/claire/extract/prompts.py::PROMPT_VERSION`), 다른 문서의 본문에는 옛 이름이 남아 있다.
 - **정의**: LLM이 원문의 핵심 명제, 주장, 결론을 간결하게 압축하여 추출한 에그제큐티브 서머리(Executive Summary).
 - **작성 규칙**:
   - **순수 평문(Plain Text)**: AsciiDoc이나 마크다운 서식(`==`, `**`, `[NOTE]`, 표 등)이 일체 배제되어야 한다.
@@ -179,6 +179,13 @@
 ### 1.17. 결정론적 규칙 추론 및 모순 탐지 (Rule Inference & Contradiction Detection)
 - 설계: [`DECLARATIVE_TBOX_AND_RULE_INFERENCE_DESIGN.md`](../design/DECLARATIVE_TBOX_AND_RULE_INFERENCE_DESIGN.md) §3. **상태**: 구현됨 (`src/claire/ontology/inference.py`, `src/claire/store/inference.py`).
 - **정의**: LLM 호출 없이(`PRINCIPLES.md` A2, `Invariant T2`) 단일 `kb_id` 경계 안에서(`Invariant T4`, 기반 세계관 상속은 보류) 실행하는 4종 결정론적 규칙이다: `RULE_SYMMETRY`(대칭 구체화), 유한 홉 `RULE_TRANSITIVE`(`RULE_TRANSITIVE_2HOP`, `RULE_TRANSITIVE_3HOP`, 0.85 감쇠), `RULE_ACYCLIC`(순환 차단/탐지, `cites` 제외), `RULE_CONTRADICTION`(비대칭 역관계·서로소 관계·도메인/치역 불일치·배타적 시간 중첩에 `contra_<16hex>` `contradiction_group_id` 부여).
+
+### 1.18. 교차 레이어 브리지 및 테마 정본 레이어 (Cross-Layer Bridge & Theme Canonical Layer)
+- 설계: [`CROSS_LAYER_WORLDVIEW_BRIDGE_AND_25D_VISUALIZATION_DESIGN.md`](../design/CROSS_LAYER_WORLDVIEW_BRIDGE_AND_25D_VISUALIZATION_DESIGN.md). **상태**: 구현됨 (`SCHEMA_VERSION = 71`, [`SCHEMA_VERSIONING.md`](SCHEMA_VERSIONING.md) v71).
+- **레이어 구독 (Layer Subscription / `kb_layer_subscriptions`)**: 한 지식 베이스가 활성 `Theme`을 참조 레이어로 구독하는 설정(선택 핀 `preferred_kb_id`, 한도 `max_layer_subscriptions_per_kb` 기본 12).
+- **테마 정본 KB (Canonical Theme KB / `themes.canonical_kb_id`, `resolve_theme_canonical_kb`)**: 구독자의 `preferred_kb_id`, 테마의 `canonical_kb_id`, 활성 공유 KB의 `(visible_documents, total_entity_sources, -kb_id)` 순위로 결정되는 읽기 전용 참조 대상 KB (`src/claire/store/layer_bridges.py::resolve_theme_canonical_kb`).
+- **교차 레이어 브리지 (Cross-Layer Bridge / `cross_layer_bridges`, `BridgeKind`)**: `relations`·`propositions`와 분리된 비오염 읽기 전용 포인터 (`about_work`, `discusses_fictional`, `based_on_real`, `same_subject_cross_layer`, `canon_variant_of`). `about_work`·`discusses_fictional` Mention 브리지와 `worldview_hint == 'real'`을 함께 가진 문서는 `real` 개인 KB를 `fictional`로 승격하지 않는다.
+- **2.5D 고도 보기 (2.5D Elevation View / `elevationMode`)**: `z = 0` 기본 평면 위아래로 참조 레이어 평면(`z < 0` 허구, `z > 0` 현실)과 사선 브리지 빔을 투영하는 그래프 시각화 모드 (`src/bible/static/js/graph/network.js`, `src/bible/static/js/graph/simulation.js`).
 
 ## 2. 보안, 권한 및 인증 세션 용어 (Security & Auth)
 

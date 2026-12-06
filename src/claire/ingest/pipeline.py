@@ -20,6 +20,7 @@ from pathlib import Path
 from typing import Any
 
 from ..accounts.provider_policy import ProviderPolicyError, context_of, split_gemini_model_and_effort
+from ..collaboration import layer_lexicon
 from ..collaboration import worldview as worldview_mod
 from ..collaboration.worldview import Worldview
 from ..extract.provider import LineageCollector, Provider, RelationCandidate, _accepts_kwarg, emit_progress
@@ -27,6 +28,7 @@ from ..extract.rendition_templates import ADDITIONAL_RENDITION_TEMPLATES, PRIMAR
 from ..extract.resolver import _call_provider_embed, resolve_or_create
 from ..ontology import tbox
 from ..ontology.base import Document, Entity, Relation
+from ..ontology.bridges import MAX_BRIDGE_TARGETS_PER_ENTITY
 from ..ontology.registry import (
     classify_entity_type,
     classify_relation_type,
@@ -35,6 +37,7 @@ from ..ontology.registry import (
 from ..store import db as dbm
 from ..store import document_renditions as renditions_store
 from ..store import inference as tbox_inference
+from ..store import layer_bridges
 from ..store.graph import GraphStore
 from ..store.knowledge_base import personal_kb_label
 from ..store.temporal import TemporalValidationError
@@ -1629,6 +1632,8 @@ def _extract_resolve_store_impl(
         except KeyError:
             prompt_wv = kb_wv
 
+    reference_lexicon = layer_lexicon.build_reference_lexicon(conn, int(tid), title=doc.title, raw_text=doc.raw_text)
+
     if on_progress:
         pname = getattr(provider, "name", "?")
         on_progress("LLM 초록 및 엔티티/관계 구조화 추출", f"provider={pname}, effort={eff}")
@@ -1642,11 +1647,41 @@ def _extract_resolve_store_impl(
             extract_kwargs["effort"] = eff
         if _accepts_kwarg(provider.extract, "worldview"):
             extract_kwargs["worldview"] = prompt_wv
+        if reference_lexicon and _accepts_kwarg(provider.extract, "reference_lexicon"):
+            extract_kwargs["reference_lexicon"] = reference_lexicon
         extract_fn: Any = provider.extract
         result = extract_fn(doc, None, **extract_kwargs)
     except Exception as e:  # noqa: BLE001
         return False, error_text(e, prefix="extract failed: ")
     extract_ms = (time.perf_counter() - extract_started) * 1000.0
+
+    validated_bridge_targets: dict[int, list[layer_lexicon.ValidatedBridgeTarget]] = {}
+    doc_id_for_bridge = getattr(doc, "id", None)
+    doc_hint_for_bridge = (doc.meta or {}).get("worldview_hint") if isinstance(getattr(doc, "meta", None), dict) else None
+    for idx_bt, ee in enumerate(result.entities):
+        raw_targets = list(getattr(ee, "bridge_targets", None) or [])
+        if not raw_targets:
+            continue
+        if len(raw_targets) > MAX_BRIDGE_TARGETS_PER_ENTITY:
+            return False, f"422 bridge_targets_too_many: entity {ee.name!r} has more than {MAX_BRIDGE_TARGETS_PER_ENTITY} bridge_targets"
+        ee_type, _ = classify_entity_type(ee.type)
+        validated_list: list[layer_lexicon.ValidatedBridgeTarget] = []
+        for bt in raw_targets:
+            try:
+                vbt = layer_lexicon.validate_bridge_target(
+                    conn,
+                    kb_id=int(tid),
+                    source_entity_type=ee_type,
+                    bridge_kind=str(bt.bridge_kind),
+                    target_theme_number=str(bt.target_theme_number),
+                    target_entity_id=str(bt.target_entity_id),
+                    source_document_id=doc_id_for_bridge,
+                    source_worldview_hint=doc_hint_for_bridge,
+                )
+            except layer_lexicon.BridgeTargetValidationError as exc:
+                return False, f"{exc.status_code} {exc.code}: {exc.message}"
+            validated_list.append(vbt)
+        validated_bridge_targets[idx_bt] = validated_list
     if not has_provider_lineage:
         p_name = str(getattr(provider, "name", "?") or "?")
         raw_res_model = getattr(result, "model", "")
@@ -1796,6 +1831,7 @@ def _extract_resolve_store_impl(
 
     name_to_id: dict[str, str] = {}
     name_to_entities: dict[str, list[Entity]] = {}
+    resolved_entity_by_idx: dict[int, Entity] = {}
     touched_entities = []
     resolution_results = []
     total_entities = len(result.entities)
@@ -1862,6 +1898,7 @@ def _extract_resolve_store_impl(
         )
         ent, created = res.entity, res.created
         resolution_results.append(res)
+        resolved_entity_by_idx[idx_e - 1] = ent
         name_to_id[ee.name] = ent.id
         ent_bucket = name_to_entities.setdefault(ee.name, [])
         if all(existing_e.id != ent.id for existing_e in ent_bucket):
@@ -2164,6 +2201,29 @@ def _extract_resolve_store_impl(
         if cancel_check is not None and cancel_check() is not None:
             _flush_partial_decisions()
             return False, "__cancelled__"
+        for idx_bt, targets in validated_bridge_targets.items():
+            resolved_ent = resolved_entity_by_idx.get(idx_bt)
+            if resolved_ent is None:
+                continue
+            for vbt in targets:
+                if not layer_lexicon.is_bridge_class_compatible(resolved_ent.type, vbt.target_entity_type, vbt.bridge_kind):
+                    conn.rollback()
+                    return False, f"422 bridge_homonym_disjoint_blocked: resolved entity {resolved_ent.name!r} ({resolved_ent.type}) is incompatible with target type {vbt.target_entity_type!r}"
+                layer_bridges.upsert_bridge(
+                    conn,
+                    source_kb_id=int(tid),
+                    source_entity_id=resolved_ent.id,
+                    source_document_id=doc.id,
+                    target_theme_id=vbt.target_theme_id,
+                    resolved_target_kb_id=vbt.resolved_target_kb_id,
+                    resolved_target_entity_id=vbt.resolved_target_entity_id,
+                    target_norm_name=vbt.target_norm_name,
+                    target_entity_type=vbt.target_entity_type,
+                    bridge_kind=vbt.bridge_kind,
+                    origin="ingest_grounded",
+                    status="active",
+                    confidence=1.0,
+                )
         dbm.update_document_meta(conn, doc.id, doc.meta, kb_id=tid)
         _start_contribution_revisions(conn, settings, kb_id=tid, document_id=doc.id)
         _match_document_theme(conn, kb_id=tid, document_id=doc.id)
@@ -2172,9 +2232,28 @@ def _extract_resolve_store_impl(
         report.notices = notices_for_ingest(conn, kb_id=tid, document_id=doc.id)
         conn.commit()
         detect_alias_corrections_after_ingest(conn, kb_id=tid, document_id=doc.id, decisions=decisions)
+        _detect_bridge_suggestions_after_ingest(conn, kb_id=int(tid), document_id=doc.id)
         _auto_contribute_document(conn, settings, kb_id=tid, document_id=doc.id)
 
     return True, None
+
+
+def _detect_bridge_suggestions_after_ingest(conn: sqlite3.Connection, *, kb_id: int, document_id: str) -> None:
+    """Run non-fatal post-commit bridge suggestion scan with zero LLM calls."""
+    import logging
+
+    if conn.in_transaction:
+        logging.getLogger("claire.layer_lexicon").warning("bridge suggestion scan for %s did not run: open transaction", document_id)
+        return
+    try:
+        layer_lexicon.detect_bridge_suggestions(conn, kb_id=int(kb_id), document_id=document_id)
+        conn.commit()
+    except Exception as exc:  # noqa: BLE001
+        try:
+            conn.rollback()
+        except Exception:  # noqa: BLE001
+            pass
+        logging.getLogger("claire.layer_lexicon").warning("bridge suggestion scan for %s failed: %s: %s", document_id, type(exc).__name__, exc)
 
 
 def _run_document_merge_candidate_check(conn: sqlite3.Connection, *, kb_id: int, document_id: str, inbox_id: int | None, is_revision: bool) -> None:

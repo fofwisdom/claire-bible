@@ -14,11 +14,12 @@ import secrets
 import sqlite3
 import time
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
 from ..accounts.provider_policy import ProviderBudgetExceeded, ProviderKeyRejected, ProviderNotAllowed, ProviderNotConfigured
+from ..collaboration import layer_lexicon
 from ..collaboration import worldview as worldview_mod
 from ..collaboration.worldview import AUTHORITY_ID_FORMS, AUTHORITY_IDS_MAX, WORLDVIEWS, Worldview, authority_ids
 from ..extract.decision import REFUSED_ALIASES_KEY, ResolutionDecision, attach_resolution_meta
@@ -34,12 +35,14 @@ from ..ingest.pipeline import _auto_contribute_document, _download_doc_images, _
 from ..ingest.router import fetch as default_fetch
 from ..ontology import tbox
 from ..ontology.base import Entity, Relation, new_id, normalize_name
+from ..ontology.bridges import MAX_BRIDGE_TARGETS_PER_ENTITY
 from ..core.ports import get_document_renderer
 from ..ontology.registry import PROVISIONAL_TYPE_PATTERN, classify_entity_type, classify_relation_type, export_ontology_spec, validate_relation
 from ..store import alias_correction as alias_store
 from ..store import db as dbm
 from ..store import document_renditions as renditions_store
 from ..store import inference as tbox_inference
+from ..store import layer_bridges
 from ..store.telemetry import evaluate_summary_verdict
 from ..store.temporal import TemporalValidationError, try_normalize_utc_instant, validate_temporal_interval
 from ..store.vectors import EmbedPin, is_kb_active_space_eos, make_vector_store, read_embed_pin, read_embedding_space, read_kb_embedding_spaces, resolve_embed_identity
@@ -111,6 +114,22 @@ class ClientObservationMetadata(BaseModel):
     evidence: list[ClientSourceSpan] | None = None
 
 
+class ClientBridgeTargetSpec(BaseModel):
+    """Strict Layer 2 cross-layer bridge target submitted by the external extraction client."""
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    bridge_kind: Literal[
+        "about_work",
+        "discusses_fictional",
+        "based_on_real",
+        "same_subject_cross_layer",
+        "canon_variant_of",
+    ]
+    target_theme_number: str
+    target_entity_id: str
+
+
 class ClientExtractedEntity(BaseModel):
     """Strict Layer 2 entity model submitted by the external extraction client."""
 
@@ -124,6 +143,7 @@ class ClientExtractedEntity(BaseModel):
     proposed_type: str | None = None
     entity_id: str | None = None
     based_on: list[str] = Field(default_factory=list)
+    bridge_targets: list[ClientBridgeTargetSpec] = Field(default_factory=list, max_length=MAX_BRIDGE_TARGETS_PER_ENTITY)
     evidence: list[ClientSourceSpan] | None = None
 
 
@@ -916,6 +936,12 @@ def get_staged_source(
         result.update(line_meta)
     staged_meta = staged.get("meta") if isinstance(staged.get("meta"), dict) else {}
     if eff_offset == 0 and (line_offset or 0) == 0:
+        result["reference_lexicon"] = layer_lexicon.build_reference_lexicon(
+            conn,
+            int(kb_id),
+            title=staged.get("title"),
+            raw_text=str(staged.get("raw_text") or ""),
+        )
         meta_images = staged_meta.get("images") or []
         meta_focus = str(staged_meta.get("focus") or "").strip() or None
         is_merged = bool(staged_meta.get("extra_sources"))
@@ -1289,6 +1315,21 @@ def _validate_and_normalize_payload(
             if not passes_hard_invariants(e_name, eff_type, cand.name, cand.type, provisional=has_proposed):
                 errors.append({"field": f"entities[{idx}]", "code": "hard_invariant_violation", "message": f"Entity {e_name!r} violates hard invariants against existing KB entity {cand.name!r}."})
                 break
+
+        effective_bridge_src_type = kb_entities_by_id[ee_eid].type if ee_eid and ee_eid in kb_entities_by_id else eff_type
+        for b_idx, bt in enumerate(ee.bridge_targets):
+            try:
+                layer_lexicon.validate_bridge_target(
+                    conn,
+                    kb_id=int(kb_id),
+                    source_entity_type=effective_bridge_src_type,
+                    bridge_kind=bt.bridge_kind,
+                    target_theme_number=bt.target_theme_number,
+                    target_entity_id=bt.target_entity_id,
+                    source_document_id=document_id,
+                )
+            except layer_lexicon.BridgeTargetValidationError as exc:
+                errors.append({"field": f"entities[{idx}].bridge_targets[{b_idx}]", "code": exc.code, "message": exc.message})
 
     def _resolve_endpoint(idx: int, side: str, name_val: str, id_val: str | None, allowed_types: frozenset[str] | None) -> tuple[tuple[str, str], str] | None:
         clean_name = str(name_val or "").strip()
@@ -1749,6 +1790,7 @@ def submit_client_extraction(
         referenced_updated_ids: list[str] = []
         alias_hook_decisions: list[ResolutionDecision] = []
         proposals_logged = 0
+        resolved_entity_by_idx: dict[int, Entity] = {}
 
         for idx, ee in enumerate(validated.entities):
             eff_type, _ = classify_entity_type(ee.type)
@@ -1829,6 +1871,7 @@ def submit_client_extraction(
                     if all(item.id != ent.id for item in bucket):
                         bucket.append(ent)
             resolved_by_id[ent.id] = ent
+            resolved_entity_by_idx[idx] = ent
 
             obs_entries: list[tuple[str, str | None, str | None, list[ClientSourceSpan] | None]] = []
             meta_obs_texts: set[str] = set()
@@ -1857,6 +1900,40 @@ def submit_client_extraction(
             if provisional:
                 dbm.log_proposal(atomic_conn, "entity_type", str(ee.proposed_type).strip(), clean_name, document_id=doc_id, kb_id=int(kb_id))
                 proposals_logged += 1
+
+        for idx, ee in enumerate(validated.entities):
+            if not ee.bridge_targets:
+                continue
+            resolved_ent = resolved_entity_by_idx[idx]
+            for bt in ee.bridge_targets:
+                try:
+                    vbt = layer_lexicon.validate_bridge_target(
+                        atomic_conn,
+                        kb_id=int(kb_id),
+                        source_entity_type=resolved_ent.type,
+                        bridge_kind=bt.bridge_kind,
+                        target_theme_number=bt.target_theme_number,
+                        target_entity_id=bt.target_entity_id,
+                        source_document_id=doc_id,
+                    )
+                except layer_lexicon.BridgeTargetValidationError as exc:
+                    raise ClientExtractionError(exc.status_code, exc.code, exc.message) from exc
+                layer_bridges.upsert_bridge(
+                    atomic_conn,
+                    source_kb_id=int(kb_id),
+                    source_entity_id=resolved_ent.id,
+                    source_document_id=doc_id,
+                    target_theme_id=vbt.target_theme_id,
+                    resolved_target_kb_id=vbt.resolved_target_kb_id,
+                    resolved_target_entity_id=vbt.resolved_target_entity_id,
+                    target_norm_name=vbt.target_norm_name,
+                    target_entity_type=vbt.target_entity_type,
+                    bridge_kind=vbt.bridge_kind,
+                    origin="ingest_grounded",
+                    status="active",
+                    confidence=1.0,
+                    now=commit_ts,
+                )
 
         def _pick_commit_endpoint(name_val: str, id_val: str | None, allowed_types: frozenset[str] | None) -> Entity | None:
             if id_val:
@@ -2015,6 +2092,12 @@ def submit_client_extraction(
             if row_kb is not None and int(row_kb[0] or 0) == 1:
                 worldview_mod.recompute_personal_worldview(hook_conn, int(kb_id))
                 hook_conn.commit()
+        try:
+            layer_lexicon.detect_bridge_suggestions(hook_conn, kb_id=int(kb_id), document_id=doc_id)
+            hook_conn.commit()
+        except Exception as exc:  # noqa: BLE001
+            hook_conn.rollback()
+            logger.warning("post-commit bridge suggestion scan warning for %s: %s", doc_id, exc)
     except Exception as exc:  # noqa: BLE001
         logger.warning("post-commit contribution/theme hook warning for %s: %s", doc_id, exc)
     finally:

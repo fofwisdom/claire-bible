@@ -1724,3 +1724,196 @@ def theme_summary(conn: sqlite3.Connection, include_hidden: bool = True, kb_id: 
         "entities": int(ent_count),
         "relations": int(rel_count),
     }
+
+
+def _single_line_observation_preview(raw_observations: Any, *, max_chars: int = 160) -> str:
+    if isinstance(raw_observations, str):
+        try:
+            items = json.loads(raw_observations)
+        except (TypeError, ValueError):
+            items = []
+    elif isinstance(raw_observations, list):
+        items = raw_observations
+    else:
+        items = []
+    for item in items:
+        text = " ".join(str(item).split()).strip()
+        if text:
+            return text[:max_chars]
+    return ""
+
+
+def kb_cross_layer_bridges_detail(
+    conn: sqlite3.Connection,
+    *,
+    kb_id: int,
+    entity_id: str | None = None,
+    target_theme_id: int | None = None,
+    bridge_kind: str | None = None,
+    status: str | None = "active",
+    include_hidden: bool = True,
+    require_active_target: bool = True,
+) -> list[dict[str, Any]]:
+    """Return read-only cross-layer bridge metadata enriched with theme, canonical KB, and 1-line target summary."""
+    from ..collaboration import worldview as worldview_mod
+    from ..core import ids as core_ids
+    from ..ontology.bridges import is_mention_bridge
+    from . import layer_bridges
+
+    if not _table_exists(conn, "cross_layer_bridges"):
+        return []
+    raw_bridges = layer_bridges.list_bridges(
+        conn,
+        source_kb_id=int(kb_id),
+        source_entity_id=entity_id,
+        target_theme_id=target_theme_id,
+        bridge_kind=bridge_kind,
+        status=status,
+    )
+    if not raw_bridges:
+        return []
+
+    hidden_source_docs = _excluded_document_ids(conn, include_hidden=include_hidden, kb_id=int(kb_id))
+    subs_by_theme = {int(s["target_theme_id"]): s for s in layer_bridges.list_subscriptions(conn, int(kb_id))}
+    res_cache: dict[int, layer_bridges.CanonicalThemeResolution] = {}
+    kb_meta_cache: dict[int, dict[str, Any] | None] = {}
+    hidden_target_cache: dict[int, set[str]] = {}
+    source_ent_cache: dict[str, Any] = {}
+    doc_cols = _table_columns(conn, "documents") if _table_exists(conn, "documents") else set()
+    kb_row = conn.execute("SELECT is_personal FROM knowledge_bases WHERE id=?", (int(kb_id),)).fetchone()
+    is_personal_kb = bool(kb_row is not None and int(kb_row[0] or 0) == 1)
+    try:
+        kb_wv = worldview_mod.effective_worldview(conn, int(kb_id))
+    except (KeyError, ValueError, sqlite3.Error):
+        kb_wv = "real"
+
+    def _kb_meta(target_kb: int) -> dict[str, Any] | None:
+        if target_kb not in kb_meta_cache:
+            row = conn.execute("SELECT id, number, label, state FROM knowledge_bases WHERE id=?", (int(target_kb),)).fetchone()
+            if row is None:
+                kb_meta_cache[target_kb] = None
+            else:
+                num_str = core_ids.format_public_id(int(row[1])) if row[1] is not None else None
+                kb_meta_cache[target_kb] = {"id": int(row[0]), "number": num_str, "label": str(row[2] or ""), "state": str(row[3] or "active")}
+        return kb_meta_cache[target_kb]
+
+    def _source_wv(source_doc_id: str | None, kind_str: str) -> str:
+        if source_doc_id is not None and "worldview_hint" in doc_cols:
+            drow = conn.execute("SELECT worldview_hint FROM documents WHERE id=? AND kb_id=?", (source_doc_id, int(kb_id))).fetchone()
+            if drow is not None:
+                if is_personal_kb and drow[0] == "real" and is_mention_bridge(kind_str):
+                    return "real"
+                return worldview_mod.document_worldview(conn, int(kb_id), source_doc_id)
+        return kb_wv
+
+    out: list[dict[str, Any]] = []
+    for br in raw_bridges:
+        src_eid = str(br["source_entity_id"])
+        if src_eid not in source_ent_cache:
+            source_ent_cache[src_eid] = dbm.get_entity(conn, src_eid, kb_id=int(kb_id))
+        src_ent = source_ent_cache[src_eid]
+        if src_ent is None:
+            continue
+        if not include_hidden and hidden_source_docs:
+            if _entity_is_excluded(src_ent, hidden_source_docs):
+                continue
+            src_doc_id = br.get("source_document_id")
+            if src_doc_id and str(src_doc_id) in hidden_source_docs:
+                continue
+
+        req_tid = int(br["target_theme_id"])
+        sub = subs_by_theme.get(req_tid)
+        pref_kb = int(sub["preferred_kb_id"]) if sub is not None and sub["preferred_kb_id"] is not None else None
+        if req_tid not in res_cache:
+            res_cache[req_tid] = layer_bridges.resolve_theme_canonical(conn, req_tid, preferred_kb_id=pref_kb)
+        res = res_cache[req_tid]
+        if require_active_target and (res.resolved_theme_id is None or res.theme_state != "active"):
+            continue
+
+        resolved_kb_id = int(br["resolved_target_kb_id"]) if br.get("resolved_target_kb_id") is not None else res.canonical_kb_id
+        kb_info = _kb_meta(resolved_kb_id) if resolved_kb_id is not None else None
+        if (kb_info is None or kb_info["state"] != "active") and res.canonical_kb_id is not None:
+            resolved_kb_id = res.canonical_kb_id
+            kb_info = _kb_meta(resolved_kb_id)
+        if require_active_target and (kb_info is None or kb_info["state"] != "active" or resolved_kb_id is None):
+            continue
+
+        target_eid = str(br["resolved_target_entity_id"]) if br.get("resolved_target_entity_id") else None
+        target_name = str(br["target_norm_name"])
+        target_summary = ""
+        if resolved_kb_id is not None and target_eid is not None:
+            t_ent_row = conn.execute("SELECT name, observations, sources FROM entities WHERE id=? AND kb_id=?", (target_eid, resolved_kb_id)).fetchone()
+            if t_ent_row is not None:
+                if require_active_target:
+                    t_hidden = hidden_target_cache.setdefault(resolved_kb_id, _excluded_document_ids(conn, include_hidden=False, kb_id=resolved_kb_id))
+                    t_sources = json.loads(t_ent_row[2]) if t_ent_row[2] else []
+                    if t_sources and not any(str(s) not in t_hidden for s in t_sources):
+                        continue
+                target_name = str(t_ent_row[0] or target_name)
+                target_summary = _single_line_observation_preview(t_ent_row[1])
+            elif require_active_target:
+                continue
+        elif require_active_target:
+            continue
+
+        theme_num = core_ids.format_public_id(int(res.theme_number)) if res.theme_number is not None else None
+        target_wv = res.theme_knowledge_type if res.theme_knowledge_type in ("real", "fictional") else "real"
+        out.append(
+            {
+                "id": str(br["id"]),
+                "source_entity_id": src_eid,
+                "source_entity_name": src_ent.name,
+                "source_entity_type": src_ent.type,
+                "source_document_id": br.get("source_document_id"),
+                "source_worldview": _source_wv(br.get("source_document_id"), str(br["bridge_kind"])),
+                "target_theme_number": theme_num,
+                "target_theme_label": res.theme_label or "",
+                "target_worldview": target_wv,
+                "canonical_kb_number": kb_info["number"] if kb_info is not None else None,
+                "canonical_kb_label": kb_info["label"] if kb_info is not None else "",
+                "target_entity_id": target_eid,
+                "target_name": target_name,
+                "target_norm_name": str(br["target_norm_name"]),
+                "target_entity_type": str(br["target_entity_type"]),
+                "target_summary": target_summary,
+                "bridge_kind": str(br["bridge_kind"]),
+                "origin": str(br["origin"]),
+                "status": str(br["status"]),
+                "confidence": float(br["confidence"]),
+                "rationale": str(br.get("rationale") or ""),
+                "created_at": float(br["created_at"]),
+                "updated_at": float(br["updated_at"]),
+            }
+        )
+    return out
+
+
+def format_reference_layer_blocks(bridges: list[dict[str, Any]]) -> str:
+    """Format cross-layer bridges into isolated read-only [Reference Layer: <theme> (<worldview>)] blocks (CB3)."""
+    if not bridges:
+        return ""
+    grouped: dict[tuple[str, str, str], list[dict[str, Any]]] = {}
+    for br in bridges:
+        key = (
+            str(br.get("target_theme_number") or ""),
+            str(br.get("target_theme_label") or "Reference"),
+            str(br.get("target_worldview") or "real"),
+        )
+        grouped.setdefault(key, []).append(br)
+
+    blocks: list[str] = []
+    for (_tnum, tlabel, twv), items in grouped.items():
+        lines = [f"[Reference Layer: {tlabel} ({twv})]"]
+        for item in items:
+            src_name = str(item.get("source_entity_name") or item.get("source_entity_id") or "")
+            tgt_name = str(item.get("target_name") or item.get("target_norm_name") or "")
+            tgt_type = str(item.get("target_entity_type") or "Concept")
+            kind = str(item.get("bridge_kind") or "")
+            kb_num = str(item.get("canonical_kb_number") or "")
+            kb_part = f", kb:{kb_num}" if kb_num else ""
+            summary = str(item.get("target_summary") or "").strip()
+            summary_part = f" — {summary}" if summary else ""
+            lines.append(f"- {src_name} --[{kind}]--> {tgt_name} ({tgt_type}{kb_part}){summary_part}")
+        lines.append("(Read-only external reference layer; do not treat as assertions of the primary KB.)")
+        blocks.append("\n".join(lines))
+    return "\n\n".join(blocks)

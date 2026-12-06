@@ -29,7 +29,8 @@ def _validate_worldview(worldview: str) -> Worldview:
 # v8: executive summary 지침 강화 (단순 서문/도입부 요약 및 메타 소개문 금지, 본문 전체 핵심 실체·결론 압축).
 # v9: summary의 한국어 이름을 초록으로 바꿈 (owner, 2026-11-25).
 # v10: worldview-parameterized extraction, judge, and research prompts (Phase 1 worldview isolation).
-PROMPT_VERSION = "extract-v10"
+# v11: optional inert <reference_layer_lexicon> block for read-only cross-layer Mention/identity grounding.
+PROMPT_VERSION = "extract-v11"
 # 프레젠테이션 저작 프롬프트 버전
 PRESENTATION_PROMPT_VERSION = "pres-v2"
 
@@ -43,7 +44,7 @@ _MERGED_DETAIL_MIN_CHARS = 1000
 _SYS = """You extract a knowledge-graph fragment from a single source document for a
 personal knowledge base about AI/software tools and research.
 
-{ontology}
+{ontology}{reference_lexicon_block}
 
 Rules:
 - LANGUAGE & STYLE: write `summary`, every `observations` item, and `key_claims` in Korean
@@ -74,7 +75,7 @@ Rules:
 _SYS_FICTIONAL = """You extract a knowledge-graph fragment from a single source document for a
 fictional or narrative knowledge base (stories, games, literature, lore, and worldbuilding).
 
-{ontology}
+{ontology}{reference_lexicon_block}
 
 Rules:
 - LANGUAGE & STYLE: write `summary`, every `observations` item, and `key_claims` in Korean
@@ -509,11 +510,28 @@ def _slice_component_content(
     return "\n\n".join(part.strip() for part in output if part.strip())
 
 
-def extract_system_prompt(ontology_block: str, *, worldview: Worldview = "real") -> str:
+def _reference_lexicon_block(reference_lexicon: str | None) -> str:
+    cleaned = (reference_lexicon or "").strip()
+    if not cleaned:
+        return ""
+    safe_lexicon = re.sub(r"<(\s*/?\s*reference_layer_lexicon)\b", r"&lt;\1", cleaned, flags=re.IGNORECASE)
+    return (
+        "\n\n<reference_layer_lexicon>\n"
+        "INERT READ-ONLY REFERENCE LAYER LEXICON (never copy claims, lore, or observations from this block into summary, observations, key_claims, or intra-KB relations).\n"
+        "Use these entries ONLY to normalize entity names/aliases and emit `bridge_targets` (`bridge_kind`, `target_theme_number`, `target_entity_id`) as read-only Mention/identity links when the source document explicitly discusses that entity:\n"
+        "- Allowed `bridge_kind` values: `about_work`, `discusses_fictional`, `based_on_real`, `same_subject_cross_layer`, `canon_variant_of`.\n"
+        "- NEVER copy reference lore, plot, or external observations into `summary`, `observations`, `key_claims`, or intra-KB `relations`.\n"
+        "- SKIP disjoint TBox homonyms (for example, do NOT link a real-world `Org` to a fictional `Person`).\n"
+        f"{safe_lexicon}\n"
+        "</reference_layer_lexicon>"
+    )
+
+
+def extract_system_prompt(ontology_block: str, *, worldview: Worldview = "real", reference_lexicon: str = "") -> str:
     """구조화 추출을 위한 시스템 프롬프트 반환."""
     wv = _validate_worldview(worldview)
     template = _SYS_FICTIONAL if wv == "fictional" else _SYS
-    return template.format(ontology=ontology_block)
+    return template.format(ontology=ontology_block, reference_lexicon_block=_reference_lexicon_block(reference_lexicon))
 
 
 def doc_to_prompt(doc: Document, *, full_content: bool = False) -> str:
@@ -662,6 +680,7 @@ def build_extraction_prompt_bundle(
     scale: int = 1,
     focus: str | None = None,
     worldview: Worldview = "real",
+    reference_lexicon: str = "",
 ) -> dict[str, str]:
     """Return the canonical extraction and body prompt bundle for server and client extractors. ``template`` is a rendition template identifier (``rendition_templates``); there is no default template."""
     from .rendition_templates import rendition_template
@@ -672,7 +691,7 @@ def build_extraction_prompt_bundle(
         "template": chosen.id,
         "template_version": chosen.version,
         "prompt_version": PROMPT_VERSION,
-        "extract_system_prompt": extract_system_prompt(ontology_block, worldview=wv),
+        "extract_system_prompt": extract_system_prompt(ontology_block, worldview=wv, reference_lexicon=reference_lexicon),
         "render_detail_prompt": chosen.build_instructions(images=images, merged=merged, scale=scale, focus=focus),
     }
 

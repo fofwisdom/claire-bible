@@ -1,4 +1,4 @@
-"""MCP (Model Context Protocol) server exposing 17 orthogonal tools across kb, entity, graph, doc, contrib, and extract domains."""
+"""MCP (Model Context Protocol) server exposing 19 orthogonal tools across kb, entity, graph, doc, contrib, and extract domains."""
 
 from __future__ import annotations
 
@@ -18,7 +18,7 @@ from ..collaboration import worldview as worldview_mod
 from ..core import ids
 from ..core.timefmt import parse_instant, utc_text
 from ..ontology.base import normalize_name
-from ..store import db as dbm
+from ..store import db as dbm, layer_bridges, themes as themes_store
 from ..store.knowledge_base import KnowledgeBaseNotFound, kb_label, personal_kb_label
 from ..store.queries import (
     _entity_is_excluded,
@@ -27,8 +27,10 @@ from ..store.queries import (
     document_detail,
     documents_count,
     documents_list,
+    format_reference_layer_blocks,
     graph_neighbors as _queries_graph_neighbors,
     graph_path as _queries_graph_path,
+    kb_cross_layer_bridges_detail,
     logical_corroborated_entities,
     logical_source_type_counts,
     node_detail,
@@ -96,6 +98,26 @@ _MCP_TOOL_SPECS: tuple[dict[str, Any], ...] = (
         "parameters": [_param("kb", "string", required=True), _param("include_stats", "boolean")],
     },
     {
+        "name": "layer_list",
+        "domain": "kb",
+        "title": "List Reference Layers",
+        "description": "List subscribed reference layers, deterministic canonical knowledge bases, and active public themes for a knowledge base.",
+        "read_only": True,
+        "scope": "readonly",
+        "annotations": _READ_ANNOTATIONS,
+        "parameters": [_param("kb", "string", required=True)],
+    },
+    {
+        "name": "bridge_list",
+        "domain": "entity",
+        "title": "List Cross-Layer Bridges",
+        "description": "List active read-only cross-layer bridges for a knowledge base, optionally filtered to one entity.",
+        "read_only": True,
+        "scope": "readonly",
+        "annotations": _READ_ANNOTATIONS,
+        "parameters": [_param("kb", "string", required=True), _param("entity_id", "string")],
+    },
+    {
         "name": "entity_search",
         "domain": "entity",
         "title": "Search Entities",
@@ -113,7 +135,7 @@ _MCP_TOOL_SPECS: tuple[dict[str, Any], ...] = (
         "read_only": True,
         "scope": "readonly",
         "annotations": _READ_ANNOTATIONS,
-        "parameters": [_param("kb", "string", required=True), _param("entity_id", "string", required=True), _param("full", "boolean"), _param("include_inferred", "boolean"), _param("as_of", "string")],
+        "parameters": [_param("kb", "string", required=True), _param("entity_id", "string", required=True), _param("full", "boolean"), _param("include_inferred", "boolean"), _param("as_of", "string"), _param("include_bridges", "boolean")],
     },
     {
         "name": "graph_neighbors",
@@ -143,7 +165,7 @@ _MCP_TOOL_SPECS: tuple[dict[str, Any], ...] = (
         "read_only": True,
         "scope": "readonly",
         "annotations": _READ_ANNOTATIONS,
-        "parameters": [_param("kb", "string", required=True), _param("entity_ids", "array", required=True), _param("compact", "boolean"), _param("include_inferred", "boolean"), _param("as_of", "string")],
+        "parameters": [_param("kb", "string", required=True), _param("entity_ids", "array", required=True), _param("compact", "boolean"), _param("include_inferred", "boolean"), _param("as_of", "string"), _param("include_bridges", "boolean")],
     },
     {
         "name": "doc_list",
@@ -438,12 +460,32 @@ def graph_context_impl(
     include_hidden: bool,
     include_inferred: bool = True,
     as_of: str | None = None,
+    include_bridges: bool = False,
 ) -> dict[str, Any]:
     """Assemble deterministic context text and entity list for up to 10 entities."""
     truncated = len(entity_ids) > MAX_CONTEXT_ENTITIES
     capped = entity_ids[:MAX_CONTEXT_ENTITIES]
     text, names = synthesis_context(conn, capped, compact=compact, include_hidden=include_hidden, kb_id=kb_id, include_inferred=include_inferred, as_of=as_of)
-    return {"context": text, "entities": names, "truncated": truncated, "omitted": max(0, len(entity_ids) - len(capped))}
+    out: dict[str, Any] = {"context": text, "entities": names, "truncated": truncated, "omitted": max(0, len(entity_ids) - len(capped))}
+    if include_bridges:
+        target_kb = 0 if kb_id is None else int(kb_id)
+        capped_set = set(capped)
+        bridges = [
+            br
+            for br in kb_cross_layer_bridges_detail(
+                conn,
+                kb_id=target_kb,
+                status="active",
+                include_hidden=include_hidden,
+                require_active_target=True,
+            )
+            if br["source_entity_id"] in capped_set
+        ]
+        ref_text = format_reference_layer_blocks(bridges)
+        if ref_text:
+            out["context"] = f"{text}\n\n{ref_text}" if text else ref_text
+        out["bridges"] = bridges
+    return out
 
 
 def _visible_kb_counts(conn: sqlite3.Connection, *, kb_id: int | None, include_hidden: bool, hidden_doc_ids: set[str] | None = None, visible_ents: list[Any] | None = None, visible_rels: list[dict[str, Any]] | None = None) -> dict[str, int]:
@@ -526,7 +568,7 @@ def doc_get_impl(conn: sqlite3.Connection, document_id: str, kb_id: int | None =
     return rep
 
 
-def entity_get_impl(conn: sqlite3.Connection, entity_id: str, full: bool = False, kb_id: int | None = None, *, include_hidden: bool, include_inferred: bool = True, as_of: str | None = None) -> dict[str, Any]:
+def entity_get_impl(conn: sqlite3.Connection, entity_id: str, full: bool = False, kb_id: int | None = None, *, include_hidden: bool, include_inferred: bool = True, as_of: str | None = None, include_bridges: bool = False) -> dict[str, Any]:
     """Return one entity with observations, propositions, neighbors, and up to 10 source documents."""
     rep = node_detail(conn, entity_id, include_hidden=include_hidden, kb_id=kb_id, include_inferred=include_inferred, as_of=as_of)
     if rep is None:
@@ -545,7 +587,110 @@ def entity_get_impl(conn: sqlite3.Connection, entity_id: str, full: bool = False
     rep["documents"] = out
     rep["documents_truncated"] = total > len(out)
     rep["documents_omitted"] = max(0, total - len(out))
+    if include_bridges:
+        target_kb = 0 if kb_id is None else int(kb_id)
+        bridges = kb_cross_layer_bridges_detail(
+            conn,
+            kb_id=target_kb,
+            entity_id=entity_id,
+            status="active",
+            include_hidden=include_hidden,
+            require_active_target=True,
+        )
+        rep["bridges"] = bridges
+        rep["reference_layers_text"] = format_reference_layer_blocks(bridges)
     return rep
+
+
+def _kb_meta_for_mcp(conn: sqlite3.Connection, kb_id: int | None, cache: dict[int, dict[str, Any] | None]) -> dict[str, Any] | None:
+    if kb_id is None:
+        return None
+    key = int(kb_id)
+    if key not in cache:
+        row = conn.execute("SELECT number, label FROM knowledge_bases WHERE id=?", (key,)).fetchone()
+        if row is None:
+            cache[key] = None
+        else:
+            cache[key] = {
+                "number": ids.format_public_id(int(row[0])) if row[0] is not None else None,
+                "label": str(row[1] or ""),
+            }
+    return cache[key]
+
+
+def layer_list_impl(conn: sqlite3.Connection, *, kb_id: int, kb_ref: str | None = None) -> dict[str, Any]:
+    """List layer subscriptions, canonical KB resolutions, and active themes for kb_id."""
+    kb_cache: dict[int, dict[str, Any] | None] = {}
+    subs_raw = layer_bridges.list_subscriptions(conn, int(kb_id))
+    subscriptions: list[dict[str, Any]] = []
+    subscribed_theme_ids: set[int] = set()
+    for sub in subs_raw:
+        subscribed_theme_ids.add(int(sub["target_theme_id"]))
+        pref_id = int(sub["preferred_kb_id"]) if sub.get("preferred_kb_id") is not None else None
+        res = layer_bridges.resolve_theme_canonical(conn, int(sub["target_theme_id"]), preferred_kb_id=pref_id)
+        pref_meta = _kb_meta_for_mcp(conn, pref_id, kb_cache)
+        canon_meta = _kb_meta_for_mcp(conn, res.canonical_kb_id, kb_cache)
+        subscriptions.append(
+            {
+                "theme_number": ids.format_public_id(int(res.theme_number)) if res.theme_number is not None else None,
+                "theme_label": res.theme_label or "",
+                "knowledge_type": res.theme_knowledge_type,
+                "theme_state": res.theme_state,
+                "preferred_kb_number": pref_meta["number"] if pref_meta is not None else None,
+                "canonical_kb_number": canon_meta["number"] if canon_meta is not None else None,
+                "canonical_kb_label": canon_meta["label"] if canon_meta is not None else "",
+                "resolution_source": res.resolution_source,
+                "mode": sub["mode"],
+                "auto_ground_ingest": bool(sub.get("auto_ground_ingest")),
+                "created_at": float(sub["created_at"]),
+                "updated_at": float(sub["updated_at"]),
+            }
+        )
+    available_themes: list[dict[str, Any]] = []
+    for th in sorted((t for t in themes_store.list_themes(conn) if t.get("state") == "active"), key=lambda t: int(t["number"]), reverse=True):
+        tid = int(th["id"])
+        res = layer_bridges.resolve_theme_canonical(conn, tid)
+        canon_meta = _kb_meta_for_mcp(conn, res.canonical_kb_id, kb_cache)
+        available_themes.append(
+            {
+                "theme_number": ids.format_public_id(int(th["number"])),
+                "label": str(th["label"]),
+                "description": str(th.get("description") or ""),
+                "knowledge_type": th["knowledge_type"],
+                "canonical_kb_number": canon_meta["number"] if canon_meta is not None else None,
+                "canonical_kb_label": canon_meta["label"] if canon_meta is not None else "",
+                "subscribed": tid in subscribed_theme_ids,
+            }
+        )
+    kb_meta = _kb_meta_for_mcp(conn, int(kb_id), kb_cache)
+    return {
+        "kb": kb_ref if kb_ref is not None else (kb_meta["number"] if kb_meta is not None else None),
+        "max_subscriptions": layer_bridges.max_layer_subscriptions_per_kb(conn),
+        "subscriptions": subscriptions,
+        "available_themes": available_themes,
+    }
+
+
+def bridge_list_impl(conn: sqlite3.Connection, *, kb_id: int, entity_id: str | None = None, include_hidden: bool = True, kb_ref: str | None = None) -> dict[str, Any]:
+    """List active read-only cross-layer bridges for kb_id with optional entity filter."""
+    clean_eid = entity_id.strip() if entity_id is not None and entity_id.strip() else None
+    bridges = kb_cross_layer_bridges_detail(
+        conn,
+        kb_id=int(kb_id),
+        entity_id=clean_eid,
+        status="active",
+        include_hidden=include_hidden,
+        require_active_target=True,
+    )
+    kb_cache: dict[int, dict[str, Any] | None] = {}
+    kb_meta = _kb_meta_for_mcp(conn, int(kb_id), kb_cache)
+    return {
+        "kb": kb_ref if kb_ref is not None else (kb_meta["number"] if kb_meta is not None else None),
+        "entity_id": clean_eid,
+        "bridges": bridges,
+        "reference_layers_text": format_reference_layer_blocks(bridges),
+        "total": len(bridges),
+    }
 
 
 def doc_list_impl(
@@ -569,7 +714,7 @@ def doc_list_impl(
 
 
 def get_mcp_tools_metadata() -> list[dict[str, Any]]:
-    """Return metadata for the 17 registered MCP tools from the shared specification."""
+    """Return metadata for the 19 registered MCP tools from the shared specification."""
     return [
         {
             "name": spec["name"],
@@ -983,6 +1128,32 @@ def build_mcp_app(s: Any, theme_mgr: Any = None, *, theme_manager: Any = None, s
                     reg_conn.close()
         return res
 
+    @mcp.tool(**_tool_kwargs("layer_list"))
+    async def layer_list(kb: str | int | None = None) -> dict[str, Any]:
+        """List subscribed reference layers, deterministic canonical knowledge bases, and active public themes for a knowledge base."""
+        tid, err = _resolve_read_kb(kb)
+        if err is not None:
+            return err
+        assert tid is not None
+        conn = _conn(tid)
+        try:
+            return _timed_call("layer_list", layer_list_impl, conn, kb_id=tid)
+        finally:
+            conn.close()
+
+    @mcp.tool(**_tool_kwargs("bridge_list"))
+    async def bridge_list(kb: str | int | None = None, entity_id: str | None = None) -> dict[str, Any]:
+        """List active read-only cross-layer bridges for a knowledge base, optionally filtered to one entity."""
+        tid, err = _resolve_read_kb(kb)
+        if err is not None:
+            return err
+        assert tid is not None
+        conn = _conn(tid)
+        try:
+            return _timed_call("bridge_list", bridge_list_impl, conn, kb_id=tid, entity_id=entity_id, include_hidden=_sees_hidden(tid))
+        finally:
+            conn.close()
+
     @mcp.tool(**_tool_kwargs("entity_search"))
     async def entity_search(
         query: str,
@@ -1009,6 +1180,7 @@ def build_mcp_app(s: Any, theme_mgr: Any = None, *, theme_manager: Any = None, s
         kb: str | int | None = None,
         include_inferred: bool = True,
         as_of: str | None = None,
+        include_bridges: bool = False,
     ) -> dict[str, Any]:
         """Return one entity with full observations, propositions, typed 1-hop neighbors, and up to 10 linked source documents."""
         tid, err = _resolve_read_kb(kb)
@@ -1017,7 +1189,7 @@ def build_mcp_app(s: Any, theme_mgr: Any = None, *, theme_manager: Any = None, s
         assert tid is not None
         conn = _conn(tid)
         try:
-            return _timed_call("entity_get", entity_get_impl, conn, entity_id, full=full, kb_id=tid, include_hidden=_sees_hidden(tid), include_inferred=include_inferred, as_of=as_of)
+            return _timed_call("entity_get", entity_get_impl, conn, entity_id, full=full, kb_id=tid, include_hidden=_sees_hidden(tid), include_inferred=include_inferred, as_of=as_of, include_bridges=include_bridges)
         except TemporalValidationError as exc:
             return {"error": "invalid_temporal_interval", "message": str(exc), **exc.to_details()}
         finally:
@@ -1076,6 +1248,7 @@ def build_mcp_app(s: Any, theme_mgr: Any = None, *, theme_manager: Any = None, s
         kb: str | int | None = None,
         include_inferred: bool = True,
         as_of: str | None = None,
+        include_bridges: bool = False,
     ) -> dict[str, Any]:
         """Assemble observations, relations, and source summaries deterministically for up to 10 entity IDs."""
         tid, err = _resolve_read_kb(kb)
@@ -1084,7 +1257,7 @@ def build_mcp_app(s: Any, theme_mgr: Any = None, *, theme_manager: Any = None, s
         assert tid is not None
         conn = _conn(tid)
         try:
-            return _timed_call("graph_context", graph_context_impl, conn, entity_ids, compact, kb_id=tid, include_hidden=_sees_hidden(tid), include_inferred=include_inferred, as_of=as_of)
+            return _timed_call("graph_context", graph_context_impl, conn, entity_ids, compact, kb_id=tid, include_hidden=_sees_hidden(tid), include_inferred=include_inferred, as_of=as_of, include_bridges=include_bridges)
         except TemporalValidationError as exc:
             return {"error": "invalid_temporal_interval", "message": str(exc), **exc.to_details()}
         finally:

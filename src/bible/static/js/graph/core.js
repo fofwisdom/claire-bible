@@ -169,10 +169,17 @@
     }
   }
 
+  const ELEVATION_TILT = 0.58;
+  const MAX_REMOTE_LAYERS = 3;
+  const MAX_REMOTE_NODES = 48;
+  const PORTAL_SATELLITE_RADIUS = 46;
+  const PORTAL_MAX_SATELLITES = 6;
+
   Object.assign(CG, {
     clamp, lerp, smoothstep, easeInOutCubic, easeOutCubic, approach,
     hash32, hashUnit, hashSigned,
     parseColor, mixColor, cssColor,
     Emitter, DataSet,
+    ELEVATION_TILT, MAX_REMOTE_LAYERS, MAX_REMOTE_NODES, PORTAL_SATELLITE_RADIUS, PORTAL_MAX_SATELLITES,
   });
 })(window);

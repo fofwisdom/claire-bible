@@ -16,8 +16,8 @@
   const CG = global.ClaireGraph;
   const { clamp, approach, hash32, hashSigned, hashUnit } = CG;
 
-  // 노드 참여 방식: 숨김(off) / 시뮬레이션(active) / 고정 장애물(static) / 숨은 고정 앵커(anchor)
-  const MODE_OFF = 0, MODE_ACTIVE = 1, MODE_STATIC = 2, MODE_ANCHOR = 3;
+  // Node participation modes: off / active / static / anchor / remote portal (z != 0)
+  const MODE_OFF = 0, MODE_ACTIVE = 1, MODE_STATIC = 2, MODE_ANCHOR = 3, MODE_REMOTE = 4;
 
   const SIM_DEFAULTS = {
     hubShare: 0.6,          // 허브 수 ≈ √N × hubShare
@@ -61,6 +61,9 @@
     orbitSpacing: 24,       // 궤도 위 고립 노드 간격
     pairSpacing: 36,        // 궤도 위 2노드 쌍 간격
     warmupSteps: 160, warmupBudgetMs: 45,
+    maxRemoteNodes: CG.MAX_REMOTE_NODES || 48,
+    portalRadius: CG.PORTAL_SATELLITE_RADIUS || 46,
+    portalMaxSatellites: CG.PORTAL_MAX_SATELLITES || 6,
   };
 
   // --- 균일 격자 공간 해시: 충돌·근접 질의를 O(n) 으로 ---
@@ -250,6 +253,7 @@
       this.grid = new SpatialGrid();
       this.springs = [];
       this.visibleRoots = [];
+      this.portalGroups = [];
       this.h = null;
     }
 
@@ -260,6 +264,11 @@
       const n = this.n = topo.ids.length;
       this.ids = topo.ids;
       this.topo = topo;
+      this.layerZ = topo.layerZ || new Float32Array(n);
+      this.layerKey = topo.layerKey || new Array(n).fill('z:0');
+      this.portalTarget = topo.portalTarget || new Int32Array(n).fill(-1);
+      this.portalTargets = topo.portalTargets || null;
+      this.remoteEdges = topo.remoteEdges || [];
       this.x = new Float64Array(n); this.y = new Float64Array(n);
       this.vx = new Float64Array(n); this.vy = new Float64Array(n);
       this.fx = new Float64Array(n); this.fy = new Float64Array(n);
@@ -298,6 +307,7 @@
       for(const sp of this.springs) this.pulled[sp.b] = 1;
       this.setHidden(topo.hidden);
       this._seedLayout(placed);
+      this._placePortalSubgraphs();
     }
 
     // 숨김만 바뀔 때(연결 수 필터·격리 보기 등) — 계층은 유지하고 참여 모드·유효 부모·고리 반경만 갱신.
@@ -306,7 +316,9 @@
       if(!h) return;
       for(let i = 0; i < n; i++){
         const fixed = Number.isFinite(topo.fixedX[i]);
-        if(topo.anchor[i]) this.mode[i] = MODE_ANCHOR;
+        const isRemote = this.layerZ && this.layerZ[i] !== 0;
+        if(isRemote) this.mode[i] = hidden[i] ? MODE_OFF : MODE_REMOTE;
+        else if(topo.anchor[i]) this.mode[i] = MODE_ANCHOR;
         else if(hidden[i]) this.mode[i] = MODE_OFF;
         else if(fixed || !topo.eligible[i]) this.mode[i] = MODE_STATIC;
         else this.mode[i] = MODE_ACTIVE;
@@ -333,6 +345,8 @@
       const home = packStars(bySize, r => visExt[r] * s.starOverlap, h.affOf, r => String(this.ids[r]), s);
       for(const [r, [x, y]] of home){ this.homeX[r] = x; this.homeY[r] = y; }
       this._placeOrbits();
+      this._buildPortalSubgraphs();
+      this._placePortalSubgraphs();
     }
 
     // 바깥 궤도(app 의 orbit 띠): 고립·2노드 쌍을 별 무리 경계 상자 바로 바깥 타원에 둔다. 띠 0 은
@@ -417,9 +431,154 @@
       }
       // 계층 밖 노드(자유·앵커 없는 static 제외)는 원점 근처 결정적 위치에 둔다.
       for(let i = 0; i < this.n; i++){
-        if(placed[i] || h.depth[i] >= 0 || (this.topo.orbitBand && this.topo.orbitBand[i] >= 0)) continue;
+        if(placed[i] || h.depth[i] >= 0 || (this.topo.orbitBand && this.topo.orbitBand[i] >= 0) || (this.layerZ && this.layerZ[i] !== 0)) continue;
         const a = hashSigned(this.ids[i], 3) * Math.PI, r = 40 + Math.abs(hashSigned(this.ids[i], 5)) * 80;
         this.x[i] = Math.cos(a) * r; this.y[i] = Math.sin(a) * r;
+      }
+      this._placePortalSubgraphs();
+    }
+
+    // Build isolated portal anchor and 1-hop satellite groups for each remote layer (z != 0).
+    // Primary z = 0 buildHierarchy and packStars stay isolated from remote nodes.
+    _buildPortalSubgraphs(){
+      const groups = [];
+      const n = this.n;
+      if(!this.layerZ || !n){ this.portalGroups = groups; return; }
+      const s = this.settings;
+      const maxPerLayer = Math.max(1, s.maxRemoteNodes || 48);
+      const maxSats = Math.max(0, s.portalMaxSatellites != null ? s.portalMaxSatellites : 6);
+      const byLayer = new Map();
+      for(let i = 0; i < n; i++){
+        if(this.mode[i] !== MODE_REMOTE) continue;
+        const key = (this.layerKey && this.layerKey[i]) || ('z:' + this.layerZ[i]);
+        let bucket = byLayer.get(key);
+        if(!bucket){ bucket = []; byLayer.set(key, bucket); }
+        bucket.push(i);
+      }
+      if(!byLayer.size){ this.portalGroups = groups; return; }
+      const remAdj = new Map();
+      const addAdj = (u, v) => {
+        let list = remAdj.get(u);
+        if(!list){ list = []; remAdj.set(u, list); }
+        list.push(v);
+      };
+      for(const pair of this.remoteEdges || []){
+        const a = pair[0], b = pair[1];
+        if(a === b || this.mode[a] !== MODE_REMOTE || this.mode[b] !== MODE_REMOTE) continue;
+        const ka = (this.layerKey && this.layerKey[a]) || ('z:' + this.layerZ[a]);
+        const kb = (this.layerKey && this.layerKey[b]) || ('z:' + this.layerZ[b]);
+        if(ka !== kb) continue;
+        addAdj(a, b);
+        addAdj(b, a);
+      }
+      for(const [layerKey, nodes] of byLayer){
+        const anchors = [];
+        for(const i of nodes){
+          const targets = this.portalTargets && this.portalTargets[i];
+          if((targets && targets.length) || this.portalTarget[i] >= 0) anchors.push(i);
+        }
+        anchors.sort((a, b) => {
+          const da = (remAdj.get(a) || []).length;
+          const db = (remAdj.get(b) || []).length;
+          return (db - da) || (hash32(this.ids[a], 51) - hash32(this.ids[b], 51));
+        });
+        const assigned = new Set();
+        const acceptedAnchors = [];
+        for(const a of anchors){
+          if(assigned.size >= maxPerLayer){ this.mode[a] = MODE_OFF; continue; }
+          assigned.add(a);
+          acceptedAnchors.push(a);
+        }
+        // Group co-located anchors sharing the same primary target so they do not stack on one pixel.
+        const coSlots = new Map();
+        for(const a of acceptedAnchors){
+          const targets = this.portalTargets && this.portalTargets[a] && this.portalTargets[a].length ? this.portalTargets[a] : [this.portalTarget[a]];
+          const slotKey = targets.join(',');
+          let slotList = coSlots.get(slotKey);
+          if(!slotList){ slotList = []; coSlots.set(slotKey, slotList); }
+          slotList.push(a);
+        }
+        for(const a of acceptedAnchors){
+          const targets = this.portalTargets && this.portalTargets[a] && this.portalTargets[a].length ? this.portalTargets[a] : [this.portalTarget[a]];
+          const slotKey = targets.join(',');
+          const slotList = coSlots.get(slotKey) || [a];
+          const slotIdx = slotList.indexOf(a);
+          const nbs = (remAdj.get(a) || []).slice().sort((u, v) => hash32(this.ids[u], 67) - hash32(this.ids[v], 67));
+          const satellites = [];
+          for(const nb of nbs){
+            if(satellites.length >= maxSats || assigned.size >= maxPerLayer) break;
+            if(assigned.has(nb)) continue;
+            assigned.add(nb);
+            satellites.push(nb);
+          }
+          groups.push({
+            layerKey,
+            anchor: a,
+            targets: targets.filter(t => t >= 0 && t < n),
+            coIndex: slotIdx,
+            coCount: slotList.length,
+            satellites,
+          });
+        }
+        // Place any orphan remote nodes not attached to an accepted anchor within the layer budget, and cull nodes beyond maxRemoteNodes.
+        for(const i of nodes){
+          if(assigned.has(i)) continue;
+          if(assigned.size < maxPerLayer && !acceptedAnchors.length){
+            assigned.add(i);
+            groups.push({ layerKey, anchor: i, targets: [], coIndex: assigned.size - 1, coCount: 1, satellites: [], orphan: true });
+          } else {
+            this.mode[i] = MODE_OFF;
+          }
+        }
+      }
+      this.portalGroups = groups;
+    }
+
+    // Place each remote anchor at (x_primary_counterpart, y_primary_counterpart) and its 1-hop satellites on a ring of radius 46.
+    _placePortalSubgraphs(){
+      if(!this.portalGroups || !this.portalGroups.length) return;
+      const rSat = this.settings.portalRadius || 46;
+      const fixedX = this.topo && this.topo.fixedX;
+      const fixedY = this.topo && this.topo.fixedY;
+      for(const g of this.portalGroups){
+        const a = g.anchor;
+        if(this.mode[a] !== MODE_REMOTE) continue;
+        let ax = 0, ay = 0;
+        if(g.targets.length){
+          for(const t of g.targets){ ax += this.x[t]; ay += this.y[t]; }
+          ax /= g.targets.length;
+          ay /= g.targets.length;
+          if(g.coCount > 1){
+            const coAng = (g.coIndex / g.coCount) * Math.PI * 2;
+            ax += Math.cos(coAng) * 20;
+            ay += Math.sin(coAng) * 20;
+          }
+        } else {
+          const ang = hashSigned(this.ids[a], 83) * Math.PI;
+          const rad = 60 + Math.abs(hashSigned(this.ids[a], 89)) * 90;
+          ax = Math.cos(ang) * rad;
+          ay = Math.sin(ang) * rad;
+        }
+        if(!fixedX || !Number.isFinite(fixedX[a])){
+          this.x[a] = ax;
+          this.y[a] = ay;
+        } else {
+          ax = this.x[a];
+          ay = this.y[a];
+        }
+        this.vx[a] = 0; this.vy[a] = 0;
+        const sats = g.satellites;
+        if(!sats.length) continue;
+        const baseAngle = hashUnit(this.ids[a], 73) * Math.PI * 2;
+        for(let j = 0; j < sats.length; j++){
+          const sat = sats[j];
+          if(this.mode[sat] !== MODE_REMOTE) continue;
+          if(fixedX && fixedY && Number.isFinite(fixedX[sat]) && Number.isFinite(fixedY[sat])) continue;
+          const ang = baseAngle + (j / sats.length) * Math.PI * 2;
+          this.x[sat] = ax + Math.cos(ang) * rSat;
+          this.y[sat] = ay + Math.sin(ang) * rSat;
+          this.vx[sat] = 0; this.vy[sat] = 0;
+        }
       }
     }
 
@@ -436,6 +595,7 @@
         this.x[i] += dx[r]; this.y[i] += dy[r];
         this.vx[i] = 0; this.vy[i] = 0;
       }
+      this._placePortalSubgraphs();
     }
 
     // 화면에 그리기 전에 미리 시뮬레이션을 돌려 정돈된 상태로 첫 프레임을 낸다(예산 제한).
@@ -447,6 +607,7 @@
         if(performance.now() - t0 > s.warmupBudgetMs) break;
       }
       this.vx.fill(0); this.vy.fill(0);
+      this._placePortalSubgraphs();
     }
 
     step(dt, io){
@@ -468,6 +629,7 @@
       this._integrate(dt, io);
       this._projectTethers(dt, io);
       this._collide(io);
+      this._placePortalSubgraphs();
       return this.meanSpeed;
     }
 
@@ -706,5 +868,5 @@
     childCount(i){ return this.h ? this.h.children[i].length : 0; }
   }
 
-  Object.assign(CG, { Simulation, SpatialGrid, SIM_DEFAULTS, MODE_OFF, MODE_ACTIVE, MODE_STATIC, MODE_ANCHOR });
+  Object.assign(CG, { Simulation, SpatialGrid, SIM_DEFAULTS, MODE_OFF, MODE_ACTIVE, MODE_STATIC, MODE_ANCHOR, MODE_REMOTE });
 })(window);

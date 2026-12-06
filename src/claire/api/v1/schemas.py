@@ -540,6 +540,73 @@ class GraphStats(SealedModel):
     max_degree: int
 
 
+BridgeKindLiteral = Literal["about_work", "discusses_fictional", "based_on_real", "same_subject_cross_layer", "canon_variant_of"]
+WorldviewLiteral = Literal["real", "fictional"]
+
+
+class GraphRemoteEntity(SealedModel):
+    """Portal entity vertex on a remote reference layer plane in `GET /api/v1/kbs/{kb}/graph?layers=1`."""
+
+    id: str
+    name: str
+    type: str
+    layer_z: int
+    is_anchor: bool
+    anchor_entity_id: str
+    observation_preview: str = ""
+
+
+class GraphRemoteRelation(SealedModel):
+    """Intra-layer relation between portal entities on one remote layer plane."""
+
+    id: str
+    source_id: str
+    target_id: str
+    type: str
+
+
+class GraphRemoteLayer(SealedModel):
+    """Elevated remote reference layer plane returned when `layers=1`."""
+
+    theme_number: str | None = None
+    theme_label: str
+    knowledge_type: WorldviewLiteral
+    worldview: WorldviewLiteral
+    z: int
+    canonical_kb_number: str | None = None
+    canonical_kb_label: str = ""
+    resolved_kb_number: str | None = None
+    resolved_kb_label: str = ""
+    nodes: list[GraphRemoteEntity] = Field(default_factory=list)
+    edges: list[GraphRemoteRelation] = Field(default_factory=list)
+
+
+class GraphBridgeItem(SealedModel):
+    """Cross-layer bridge pointer returned when `layers=1`."""
+
+    id: str
+    source_entity_id: str
+    source_document_id: str | None = None
+    source_worldview: WorldviewLiteral
+    target_theme_number: str | None = None
+    target_theme_label: str
+    target_worldview: WorldviewLiteral
+    resolved_target_kb_number: str | None = None
+    resolved_target_entity_id: str | None = None
+    target_name: str
+    target_norm_name: str
+    target_entity_type: str
+    target_summary: str = ""
+    bridge_kind: BridgeKindLiteral
+    origin: Literal["ingest_grounded", "manual", "suggestion_accepted"]
+    status: Literal["active", "stale", "rejected"]
+    confidence: float
+    rationale: str = ""
+    layer_z: int
+    created_at: float
+    updated_at: float
+
+
 class GraphResponse(SealedModel):
     """Response for `GET /api/v1/kbs/{kb}/graph`."""
 
@@ -547,6 +614,8 @@ class GraphResponse(SealedModel):
     entities: list[GraphEntityItem]
     relations: list[GraphRelationItem]
     stats: GraphStats
+    layers: list[GraphRemoteLayer] | None = None
+    bridges: list[GraphBridgeItem] | None = None
 
 
 class PropositionEvidenceItem(SealedModel):
@@ -604,6 +673,28 @@ class EntitySourceDocument(SealedModel):
     detail_html: str | None = None
 
 
+class EntityBridgeItem(SealedModel):
+    """Read-only cross-layer bridge metadata attached to `GET /api/v1/kbs/{kb}/entities/{entity_id}?include_bridges=true`."""
+
+    id: str
+    bridge_kind: BridgeKindLiteral
+    origin: Literal["ingest_grounded", "manual", "suggestion_accepted"]
+    status: Literal["active", "stale", "rejected"]
+    confidence: float
+    rationale: str = ""
+    source_worldview: WorldviewLiteral
+    target_theme_number: str | None = None
+    target_theme_label: str
+    target_worldview: WorldviewLiteral
+    canonical_kb_number: str | None = None
+    canonical_kb_label: str = ""
+    target_entity_id: str | None = None
+    target_name: str
+    target_norm_name: str
+    target_entity_type: str
+    target_summary: str = ""
+
+
 class EntityDetailResponse(SealedModel):
     """Response for `GET /api/v1/kbs/{kb}/entities/{entity_id}`."""
 
@@ -619,6 +710,7 @@ class EntityDetailResponse(SealedModel):
     relations: list[EntityRelationSummary]
     propositions: list[PropositionItem] = Field(default_factory=list)
     documents: list[EntitySourceDocument]
+    bridges: list[EntityBridgeItem] | None = None
 
 
 class NeighborViaItem(SealedModel):
@@ -1265,3 +1357,203 @@ class AliasCorrectionResultResponse(SealedModel):
 
     case: dict[str, Any]
     result: dict[str, Any]
+
+
+class LayerCandidateKbItem(SealedModel):
+    """Active local shared KB member eligible as a preferred provider within a theme."""
+
+    kb_number: str | None = None
+    label: str
+    is_theme_canonical: bool = False
+
+
+class AvailableLayerThemeItem(SealedModel):
+    """Active public theme available for downstream layer subscription."""
+
+    theme_number: str
+    label: str
+    description: str
+    knowledge_type: WorldviewLiteral
+    state: str
+    canonical_kb_number: str | None = None
+    canonical_kb_label: str = ""
+    subscribed: bool
+    candidate_kbs: list[LayerCandidateKbItem] = Field(default_factory=list)
+
+
+class LayerSubscriptionItem(SealedModel):
+    """Subscribed theme layer with deterministic CB8 canonical KB resolution."""
+
+    theme_number: str
+    theme_label: str
+    knowledge_type: WorldviewLiteral
+    theme_state: str
+    preferred_kb_number: str | None = None
+    canonical_kb_number: str | None = None
+    canonical_kb_label: str = ""
+    resolution_source: str
+    mode: Literal["active", "paused", "stale"]
+    auto_ground_ingest: bool
+    created_at: float
+    updated_at: float
+
+
+class LayerSubscriptionListResponse(SealedModel):
+    """Response for `GET /api/v1/kbs/{kb}/layers`."""
+
+    kb_number: str | None
+    max_subscriptions: int
+    subscriptions: list[LayerSubscriptionItem]
+    available_themes: list[AvailableLayerThemeItem]
+
+
+class CreateLayerSubscriptionRequest(InputModel):
+    """Request body for `POST /api/v1/kbs/{kb}/layers`."""
+
+    target_theme_number: str = Field(min_length=1)
+    preferred_kb_number: str | None = None
+    mode: Literal["active", "paused"] = "active"
+    auto_ground_ingest: bool = True
+
+
+class UpdateLayerSubscriptionRequest(InputModel):
+    """Request body for `PATCH /api/v1/kbs/{kb}/layers/{theme}`."""
+
+    preferred_kb_number: str | None = None
+    mode: Literal["active", "paused"] | None = None
+    auto_ground_ingest: bool | None = None
+
+
+class LayerSubscriptionDetailResponse(SealedModel):
+    """Response for `POST /api/v1/kbs/{kb}/layers` and `PATCH /api/v1/kbs/{kb}/layers/{theme}`."""
+
+    kb_number: str | None
+    subscription: LayerSubscriptionItem
+
+
+class DeleteLayerSubscriptionResponse(SealedModel):
+    """Response for `DELETE /api/v1/kbs/{kb}/layers/{theme}`."""
+
+    kb_number: str | None
+    theme_number: str
+    deleted: bool
+    bridges_purged: bool = False
+
+
+class CrossLayerBridgeItem(SealedModel):
+    """Read-only cross-layer bridge record."""
+
+    id: str
+    source_entity_id: str
+    source_entity_name: str
+    source_entity_type: str
+    source_document_id: str | None = None
+    source_worldview: WorldviewLiteral
+    target_theme_number: str | None = None
+    target_theme_label: str
+    target_worldview: WorldviewLiteral
+    canonical_kb_number: str | None = None
+    canonical_kb_label: str = ""
+    target_entity_id: str | None = None
+    target_name: str
+    target_norm_name: str
+    target_entity_type: str
+    target_summary: str = ""
+    bridge_kind: BridgeKindLiteral
+    origin: Literal["ingest_grounded", "manual", "suggestion_accepted"]
+    status: Literal["active", "stale", "rejected"]
+    confidence: float
+    rationale: str = ""
+    created_at: float
+    updated_at: float
+
+
+class BridgeListResponse(SealedModel):
+    """Response for `GET /api/v1/kbs/{kb}/bridges`."""
+
+    kb_number: str | None
+    items: list[CrossLayerBridgeItem]
+    total: int
+
+
+class CreateBridgeRequest(InputModel):
+    """Request body for `POST /api/v1/kbs/{kb}/bridges`."""
+
+    source_entity_id: str = Field(min_length=1)
+    target_theme_number: str = Field(min_length=1)
+    target_entity_id: str | None = None
+    target_name: str | None = None
+    bridge_kind: BridgeKindLiteral
+    source_document_id: str | None = None
+    confidence: float = Field(default=1.0, ge=0.0, le=1.0)
+    rationale: str = Field(default="", max_length=500)
+
+
+class BridgeDetailResponse(SealedModel):
+    """Response for `POST /api/v1/kbs/{kb}/bridges`."""
+
+    kb_number: str | None
+    bridge: CrossLayerBridgeItem
+
+
+class DeleteBridgeResponse(SealedModel):
+    """Response for `DELETE /api/v1/kbs/{kb}/bridges/{bridge_id}`."""
+
+    kb_number: str | None
+    bridge_id: str
+    deleted: bool
+    status: Literal["deleted", "rejected"]
+
+
+class BridgeSuggestionItem(SealedModel):
+    """Pending, accepted, or dismissed post-ingest cross-layer bridge suggestion."""
+
+    id: int
+    source_entity_id: str
+    source_entity_name: str
+    source_entity_type: str
+    source_document_id: str | None = None
+    target_theme_number: str | None = None
+    target_theme_label: str
+    target_worldview: WorldviewLiteral
+    target_kb_number: str | None = None
+    target_kb_label: str = ""
+    target_entity_id: str
+    target_name: str
+    target_norm_name: str
+    target_entity_type: str
+    target_summary: str = ""
+    proposed_bridge_kind: BridgeKindLiteral
+    score: float
+    status: Literal["pending", "accepted", "dismissed"]
+    created_at: float
+    updated_at: float
+
+
+class BridgeSuggestionListResponse(SealedModel):
+    """Response for `GET /api/v1/kbs/{kb}/bridge-suggestions`."""
+
+    kb_number: str | None
+    items: list[BridgeSuggestionItem]
+    total: int
+
+
+class AcceptBridgeSuggestionRequest(InputModel):
+    """Optional JSON request body for `POST /api/v1/kbs/{kb}/bridge-suggestions/{id}/accept`."""
+
+    subscribe: bool = True
+
+
+class AcceptBridgeSuggestionResponse(SealedModel):
+    """Response for `POST /api/v1/kbs/{kb}/bridge-suggestions/{id}/accept`."""
+
+    kb_number: str | None
+    suggestion: BridgeSuggestionItem
+    bridge: CrossLayerBridgeItem
+
+
+class DismissBridgeSuggestionResponse(SealedModel):
+    """Response for `POST /api/v1/kbs/{kb}/bridge-suggestions/{id}/dismiss`."""
+
+    kb_number: str | None
+    suggestion: BridgeSuggestionItem

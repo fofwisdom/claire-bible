@@ -195,9 +195,11 @@ def test_mcp_owner_bearer_tools_list_and_call(tmp_path: Path) -> None:
         assert resp.status_code == 200
         body = resp.json()
         names = {t["name"] for t in body["result"]["tools"]}
-        assert len(names) == 17 and {
+        assert len(names) == 19 and {
             "kb_list",
             "kb_overview",
+            "layer_list",
+            "bridge_list",
             "entity_search",
             "entity_get",
             "graph_neighbors",

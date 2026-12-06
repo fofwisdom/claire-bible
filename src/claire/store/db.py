@@ -29,7 +29,7 @@ T = TypeVar("T")
 DB_BUSY_TIMEOUT_MS = 30000
 DB_BUSY_TIMEOUT_SEC = 30.0
 
-SCHEMA_VERSION = 70
+SCHEMA_VERSION = 71
 SCHEMA_LINEAGE = "claire-bible/common"
 PAIR_REVIEW_BACKFILL_KEY = "pair_review_backfill_v38"
 RETIRED_SCHEMA_VERSIONS = frozenset({12})
@@ -762,6 +762,9 @@ def reset_graph(conn: sqlite3.Connection, kb_id: int | None = None) -> None:
         for prop_tbl in ("proposition_evidence", "propositions"):
             if _table_exists(conn, prop_tbl):
                 conn.execute(f"DELETE FROM {prop_tbl} WHERE kb_id=?", (kb_id,))
+        for bridge_tbl in ("cross_layer_bridge_suggestions", "cross_layer_bridges"):
+            if _table_exists(conn, bridge_tbl):
+                conn.execute(f"DELETE FROM {bridge_tbl} WHERE source_kb_id=?", (kb_id,))
         conn.execute(
             "DELETE FROM entities_fts WHERE entity_id IN (SELECT id FROM entities WHERE kb_id=?)",
             (kb_id,),
@@ -772,6 +775,9 @@ def reset_graph(conn: sqlite3.Connection, kb_id: int | None = None) -> None:
         for prop_tbl in ("proposition_evidence", "propositions"):
             if _table_exists(conn, prop_tbl):
                 conn.execute(f"DELETE FROM {prop_tbl}")
+        for bridge_tbl in ("cross_layer_bridge_suggestions", "cross_layer_bridges"):
+            if _table_exists(conn, bridge_tbl):
+                conn.execute(f"DELETE FROM {bridge_tbl}")
         for tbl in ("entities", "entities_fts", "relations", "embeddings",
                     "extractions", "proposals"):
             conn.execute(f"DELETE FROM {tbl}")
@@ -1269,6 +1275,7 @@ def _migrate(conn: sqlite3.Connection) -> None:
     _migrate_v68_relations_unique_index(conn)
     _migrate_v69_personal_kb_label(conn)
     _migrate_v70_document_merge(conn)
+    _migrate_v71_cross_layer_bridges(conn)
     _migrate_v33_knowledge_federation_limits(conn)
     _migrate_judged_counts(conn)
     _purge_markdown_bodies(conn)
@@ -2564,6 +2571,8 @@ def _migrate_v28_convert_knowledge_bases(conn: sqlite3.Connection) -> None:
 
 # v27 (SHARED_KNOWLEDGE_BASES_AND_THEMES_DESIGN.md Section 5.1, 12.1): names only, no change of behavior.
 _V27_COLUMN_RENAMES = (("theme_id", "kb_id"), ("target_theme_id", "target_kb_id"))
+_V27_SKIP_TABLES = frozenset({"kb_layer_subscriptions", "cross_layer_bridges", "cross_layer_bridge_suggestions"})
+_V27_SKIP_INDEXES = frozenset({"idx_kb_layer_subscriptions_theme", "idx_cross_layer_bridges_theme"})
 _V27_STATE_FILES = ("active_ingest.json",)
 _V27_STATE_DIRS = ("active_jobs",)
 
@@ -2585,6 +2594,8 @@ def _migrate_v27_kb_names(conn: sqlite3.Connection) -> None:
                 conn.execute("ALTER TABLE knowledge_bases RENAME COLUMN is_default TO is_personal")
         tables = [r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'").fetchall()]
         for table in tables:
+            if table in _V27_SKIP_TABLES:
+                continue
             cols = _v27_columns(conn, table)
             for old, new in _V27_COLUMN_RENAMES:
                 if old in cols and new not in cols:
@@ -2596,6 +2607,8 @@ def _migrate_v27_kb_names(conn: sqlite3.Connection) -> None:
             ).fetchall()
         ]
         for name in old_indexes:
+            if name in _V27_SKIP_INDEXES:
+                continue
             conn.execute(f'DROP INDEX IF EXISTS "{name}"')
         if own_tx:
             conn.commit()
@@ -2703,6 +2716,87 @@ def _migrate_v70_document_merge(conn: sqlite3.Connection) -> None:
     from . import document_merge
 
     document_merge.ensure_schema(conn)
+
+
+def _migrate_v71_cross_layer_bridges(conn: sqlite3.Connection) -> None:
+    """v71 (DESIGN-CROSS-LAYER-BRIDGE-20261206 Section 5): add themes.canonical_kb_id, layer subscription, bridge, and suggestion tables, and default quota setting idempotently."""
+    if _table_exists(conn, "themes"):
+        _ensure_column(conn, "themes", "canonical_kb_id", "INTEGER REFERENCES knowledge_bases(id) ON DELETE SET NULL")
+
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS kb_layer_subscriptions (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            kb_id INTEGER NOT NULL REFERENCES knowledge_bases(id) ON DELETE CASCADE,
+            target_theme_id INTEGER NOT NULL REFERENCES themes(id) ON DELETE CASCADE,
+            preferred_kb_id INTEGER REFERENCES knowledge_bases(id) ON DELETE SET NULL,
+            mode TEXT NOT NULL DEFAULT 'active' CHECK (mode IN ('active', 'paused', 'stale')),
+            auto_ground_ingest INTEGER NOT NULL DEFAULT 1 CHECK (auto_ground_ingest IN (0, 1)),
+            created_by_account_id INTEGER,
+            created_at REAL NOT NULL,
+            updated_at REAL NOT NULL,
+            UNIQUE(kb_id, target_theme_id)
+        )
+        """
+    )
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_kb_layer_subscriptions_kb ON kb_layer_subscriptions(kb_id, mode)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_kb_layer_subscriptions_theme ON kb_layer_subscriptions(target_theme_id)")
+
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS cross_layer_bridges (
+            id TEXT PRIMARY KEY,
+            source_kb_id INTEGER NOT NULL REFERENCES knowledge_bases(id) ON DELETE CASCADE,
+            source_entity_id TEXT NOT NULL REFERENCES entities(id) ON DELETE CASCADE,
+            source_document_id TEXT REFERENCES documents(id) ON DELETE SET NULL,
+            target_theme_id INTEGER NOT NULL REFERENCES themes(id) ON DELETE CASCADE,
+            resolved_target_kb_id INTEGER REFERENCES knowledge_bases(id) ON DELETE SET NULL,
+            resolved_target_entity_id TEXT,
+            target_norm_name TEXT NOT NULL,
+            target_entity_type TEXT NOT NULL,
+            bridge_kind TEXT NOT NULL CHECK (bridge_kind IN ('about_work', 'discusses_fictional', 'based_on_real', 'same_subject_cross_layer', 'canon_variant_of')),
+            origin TEXT NOT NULL CHECK (origin IN ('ingest_grounded', 'manual', 'suggestion_accepted')),
+            status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'stale', 'rejected')),
+            confidence REAL NOT NULL DEFAULT 1.0 CHECK (confidence >= 0.0 AND confidence <= 1.0),
+            rationale TEXT NOT NULL DEFAULT '',
+            created_at REAL NOT NULL,
+            updated_at REAL NOT NULL
+        )
+        """
+    )
+    conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_cross_layer_bridges_unique ON cross_layer_bridges(source_kb_id, source_entity_id, target_theme_id, COALESCE(resolved_target_entity_id, target_norm_name), bridge_kind)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_cross_layer_bridges_source ON cross_layer_bridges(source_kb_id, source_entity_id, status)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_cross_layer_bridges_theme ON cross_layer_bridges(target_theme_id, resolved_target_kb_id, status)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_cross_layer_bridges_doc ON cross_layer_bridges(source_kb_id, source_document_id)")
+
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS cross_layer_bridge_suggestions (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            source_kb_id INTEGER NOT NULL REFERENCES knowledge_bases(id) ON DELETE CASCADE,
+            source_entity_id TEXT NOT NULL REFERENCES entities(id) ON DELETE CASCADE,
+            source_document_id TEXT REFERENCES documents(id) ON DELETE CASCADE,
+            target_theme_id INTEGER NOT NULL REFERENCES themes(id) ON DELETE CASCADE,
+            target_kb_id INTEGER NOT NULL REFERENCES knowledge_bases(id) ON DELETE CASCADE,
+            target_entity_id TEXT NOT NULL,
+            target_norm_name TEXT NOT NULL,
+            target_entity_type TEXT NOT NULL,
+            proposed_bridge_kind TEXT NOT NULL CHECK (proposed_bridge_kind IN ('about_work', 'discusses_fictional', 'based_on_real', 'same_subject_cross_layer', 'canon_variant_of')),
+            score REAL NOT NULL CHECK (score >= 0.0 AND score <= 1.0),
+            status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'accepted', 'dismissed')),
+            created_at REAL NOT NULL,
+            updated_at REAL NOT NULL
+        )
+        """
+    )
+    conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_cross_layer_suggestions_unique ON cross_layer_bridge_suggestions(source_kb_id, source_entity_id, target_theme_id, target_entity_id, proposed_bridge_kind)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_cross_layer_suggestions_kb_status ON cross_layer_bridge_suggestions(source_kb_id, status, score DESC)")
+
+    if _table_exists(conn, "server_settings"):
+        conn.execute(
+            "INSERT OR IGNORE INTO server_settings (key, value, updated_at, updated_by) VALUES ('max_layer_subscriptions_per_kb', '12', ?, NULL)",
+            (time.time(),),
+        )
 
 
 def _migrate_v61_account_time_zone(conn: sqlite3.Connection) -> None:
@@ -8706,6 +8800,42 @@ def heal_graph(
     del_emb = conn.execute(del_emb_q, tuple(del_emb_p))
     healed["orphan_embeddings_removed"] = del_emb.rowcount if del_emb.rowcount > 0 else 0
 
+    # 5b. Clean orphan cross-layer bridges and mark stale targets.
+    if _table_exists(conn, "cross_layer_bridges"):
+        has_themes = _table_exists(conn, "themes")
+        missing_cond = "source_entity_id NOT IN (SELECT id FROM entities)"
+        if has_themes:
+            missing_cond = f"({missing_cond} OR target_theme_id NOT IN (SELECT id FROM themes))"
+        del_br_p: list[Any] = []
+        if kb_id is not None:
+            missing_cond += " AND source_kb_id = ?"
+            del_br_p.append(kb_id)
+        conn.execute(f"DELETE FROM cross_layer_bridges WHERE {missing_cond}", tuple(del_br_p))
+
+        stale_cond = (
+            "status = 'active' AND resolved_target_kb_id IS NOT NULL AND resolved_target_entity_id IS NOT NULL "
+            "AND NOT EXISTS (SELECT 1 FROM entities e WHERE e.id = cross_layer_bridges.resolved_target_entity_id AND e.kb_id = cross_layer_bridges.resolved_target_kb_id)"
+        )
+        stale_p: list[Any] = [time.time()]
+        if kb_id is not None:
+            stale_cond += " AND (source_kb_id = ? OR resolved_target_kb_id = ?)"
+            stale_p.extend((kb_id, kb_id))
+        conn.execute(f"UPDATE cross_layer_bridges SET status = 'stale', updated_at = ? WHERE {stale_cond}", tuple(stale_p))
+
+    if _table_exists(conn, "cross_layer_bridge_suggestions"):
+        has_themes = _table_exists(conn, "themes")
+        sug_cond = (
+            "(source_entity_id NOT IN (SELECT id FROM entities) "
+            "OR NOT EXISTS (SELECT 1 FROM entities e WHERE e.id = cross_layer_bridge_suggestions.target_entity_id AND e.kb_id = cross_layer_bridge_suggestions.target_kb_id)"
+            + (" OR target_theme_id NOT IN (SELECT id FROM themes)" if has_themes else "")
+            + ")"
+        )
+        sug_p: list[Any] = []
+        if kb_id is not None:
+            sug_cond += " AND (source_kb_id = ? OR target_kb_id = ?)"
+            sug_p.extend((kb_id, kb_id))
+        conn.execute(f"DELETE FROM cross_layer_bridge_suggestions WHERE {sug_cond}", tuple(sug_p))
+
     # 6. FTS 재색인 (kb_id=None 일 때 전체 rebuild, kb_id 지정 시 해당 테마 entity FTS 갱신)
     has_fts = conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='entities_fts'").fetchone()
     if has_fts:
@@ -9716,6 +9846,25 @@ def purge_document_cascade(
             stats["document_merge_transitions"] = document_merge.handle_member_purge(conn, matched_ids, reason=reason, kb_id=kb_id, now=now)
         if _table_exists(conn, "document_minhash_bands"):
             conn.execute(f"DELETE FROM document_minhash_bands WHERE document_id IN ({ph_matched}){where_th}", matched_ids)
+        where_src_kb = f" AND source_kb_id = {kb_id}" if kb_id is not None else ""
+        if _table_exists(conn, "cross_layer_bridge_suggestions"):
+            stats["deleted_cross_layer_bridge_suggestions"] = conn.execute(
+                f"DELETE FROM cross_layer_bridge_suggestions WHERE source_document_id IN ({ph_matched}){where_src_kb}",
+                matched_ids,
+            ).rowcount
+            if not heal:
+                conn.execute(
+                    f"DELETE FROM cross_layer_bridge_suggestions WHERE source_entity_id NOT IN (SELECT id FROM entities){where_src_kb}"
+                )
+        if _table_exists(conn, "cross_layer_bridges"):
+            stats["staled_cross_layer_bridges"] = conn.execute(
+                f"UPDATE cross_layer_bridges SET status='stale', source_document_id=NULL, updated_at=? WHERE source_document_id IN ({ph_matched}){where_src_kb} AND status != 'rejected'",
+                (now, *matched_ids),
+            ).rowcount
+            if not heal:
+                conn.execute(
+                    f"DELETE FROM cross_layer_bridges WHERE source_entity_id NOT IN (SELECT id FROM entities){where_src_kb}"
+                )
         stats["deleted_documents"] = conn.execute(
             f"DELETE FROM documents WHERE id IN ({ph_matched}){where_th}", matched_ids
         ).rowcount

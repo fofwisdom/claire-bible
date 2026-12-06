@@ -466,9 +466,10 @@ class GeminiProvider:
         *,
         effort: str | None = None,
         worldview: Worldview = "real",
+        reference_lexicon: str = "",
     ) -> ExtractionResult:
         block = ontology_block or ontology_prompt_block()
-        sys = extract_system_prompt(block, worldview=worldview)
+        sys = extract_system_prompt(block, worldview=worldview, reference_lexicon=reference_lexicon)
         body = _doc_to_prompt(doc)
 
         response_format = {

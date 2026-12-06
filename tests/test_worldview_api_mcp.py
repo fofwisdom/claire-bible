@@ -20,6 +20,7 @@ from claire.api.v1.schemas import ExtractionSpecResponse, KnowledgeBaseSummary, 
 from claire.collaboration import worldview
 from claire.core import ids
 from claire.core.config import Settings
+from claire.extract.prompts import PROMPT_VERSION
 from claire.federation.knowledge import remote_kbs
 from claire.ingest import client_extraction as ce
 from claire.ontology.base import Document, Entity
@@ -443,7 +444,7 @@ def test_v1_and_legacy_extraction_spec_kb_and_worldview_selection(wv_world: _Wor
         r_def = w.client.get(prefix)
         assert r_def.status_code == 200, r_def.text
         assert r_def.json()["ontology"]["worldview"] == "real"
-        assert r_def.json()["prompt_version"] == "extract-v10"
+        assert r_def.json()["prompt_version"] == PROMPT_VERSION
 
         # Explicit fictional worldview -> fictional prompt without real-world memory backfill
         r_fic = w.client.get(f"{prefix}?worldview=fictional")

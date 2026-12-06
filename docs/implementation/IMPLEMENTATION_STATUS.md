@@ -1,6 +1,6 @@
 # 구현 상태: 알려진 제약 · 보류 결정 · 테스트 기준선
 
-기준일: 2026-12-02 (§4는 `337c0b39` 작업 트리) · 대상 독자: 기능을 바꾸는 에이전트 · 근거 태그: [`PROVIDERS.md`](PROVIDERS.md)와 같다(`[코드]`, `[실측]`, `[결정]`, `[미검증]`)
+기준일: 2026-12-06 (Phase 3 교차 레이어 브리지·2.5D 반영) · 대상 독자: 기능을 바꾸는 에이전트 · 근거 태그: [`PROVIDERS.md`](PROVIDERS.md)와 같다(`[코드]`, `[실측]`, `[결정]`, `[미검증]`)
 
 이 문서는 **치명적이지 않은** 구현 상태만 적는다. 버그는 아니지만 알고 시작해야 하는 제약, 소유자가 보류한 결정, 이미 실패하는 테스트가 대상이다. 작업 전에 해당 절만 읽으면 따로 분석하지 않고 착수할 수 있게 쓴다.
 
@@ -139,7 +139,7 @@ Limits:
 ### 4.2 추출과 링크 확장 ([`EXTRACTION.md`](EXTRACTION.md), [`EXPANSION.md`](EXPANSION.md))
 
 1. `diagnose_google_block` has no caller after the host-cli provider `AntigravityProvider` was deleted in `AE8` (2026-11-21). Note that `evaluate_summary_verdict` is called by `src/claire/ingest/client_extraction.py` (`_validate_summary`) during `agent_client` extraction validation.
-2. `multihop_candidates`는 엣지를 만들지 않는다(2홉 누락 링크는 구상: [`MISSING_LINK_DISCOVERY_IDEAS.md`](../ideas/MISSING_LINK_DISCOVERY_IDEAS.md)). Phase 2의 선언적 TBox(`tbox-v1`), 명제 저장(`SCHEMA_VERSION = 66`, `propositions`·`proposition_evidence`), 결정론적 규칙 추론(`RULE_SYMMETRY`, 유한 `RULE_TRANSITIVE`, `RULE_ACYCLIC`, `RULE_CONTRADICTION`)은 각 `kb_id` 안에서 구현되었으나(`Invariant T4`, `PRINCIPLES.md` A2), **[결정] 기반 세계관(base-worldview) 교차 KB 상속은 후속 작업으로 명시적 보류 상태다.** (`[코드]`, 테스트: `tests/test_worldview_*.py`, `tests/test_tbox_*.py`, `tests/test_store_v66_propositions.py`, `tests/test_client_extraction_ae5.py`, `tests/test_cb_manuscript.py`.)
+2. `multihop_candidates`는 엣지를 만들지 않는다(2홉 누락 링크는 구상: [`MISSING_LINK_DISCOVERY_IDEAS.md`](../ideas/MISSING_LINK_DISCOVERY_IDEAS.md)). Phase 2의 선언적 TBox(`tbox-v1`), 명제 저장(`SCHEMA_VERSION = 66`, `propositions`·`proposition_evidence`), 결정론적 규칙 추론(`RULE_SYMMETRY`, 유한 `RULE_TRANSITIVE`, `RULE_ACYCLIC`, `RULE_CONTRADICTION`)은 각 `kb_id` 안에서 구현되었으나(`Invariant T4`, `PRINCIPLES.md` A2), Phase 3 교차 레이어 브리지(`SCHEMA_VERSION = 71`, `src/claire/ontology/bridges.py`, `src/claire/store/layer_bridges.py`, `src/claire/collaboration/layer_lexicon.py`, `extract-v11`)는 비오염 읽기 전용 포인터와 bounded `<reference_layer_lexicon>` 그라운딩만 제공하며 **[결정] 기반 세계관(base-worldview) 교차 KB 추론 상속은 실행하지 않는다(`CB5`, `Invariant L4`).** (`[코드]`, 테스트: `tests/test_worldview_*.py`, `tests/test_tbox_*.py`, `tests/test_cross_layer_*.py`, `tests/test_store_v66_propositions.py`, `tests/test_client_extraction_ae5.py`, `tests/test_cb_manuscript.py`.)
 3. 동일 주제 출처 병합 복원은 실패한 재추출이 이미 커밋한 엔티티를 남긴다.
 4. 선호 언어는 추출 요약·상세 출력 언어에 쓰이지 않는다. 출력은 항상 한국어다.
 
@@ -147,7 +147,7 @@ Limits:
 
 1. 홈의 `#home-decisions` 카드와 작업 영역의 의사결정 스트림 UI(`#centertab-stream`, `#streamtabs`, `#streamwrap`)는 퇴역했다. 백엔드(`src/claire/extract/decision.py`, `documents.meta["resolution_log"]`, `/resolution/decisions`, `/resolution/rollback`, `src/claire/ops/graph_bundle_review.py::_export_decisions_and_heatmaps`)와 히트맵 매트릭스는 유지된다.
 2. `POST /resolution/rollback`(owner)은 동작하지만 UI 단추는 없다. 롤백 페이로드에는 관계 재연결과 흡수 엔티티 스냅샷이 없다. 레거시 근사 중복 병합(`merge_documents`·`/dedup/*`)은 제거되었고, 스키마 `v70` 기반의 비파괴 문서 병합·분리(`src/claire/store/document_merge.py`, `claire doc-merge`, `/api/v1/kbs/{kb}/document-merges/*`, `/moderation/kb/{n}?tab=merge`, `/settings/kb?tab=personal`, `/admin/graph`)로 대체되었다.
-3. 그래프 엔진 보류: 서버 측 좌표 캐시, 수천 노드에서 호버·라벨 후보의 공간 격자(GRAPH_ENGINE.md §13).
+3. 그래프 엔진 보류: 서버 측 좌표 캐시, 수천 노드에서 호버·라벨 후보의 공간 격자(GRAPH_ENGINE.md §13). 2.5D 고도 모드(`elevationMode`, `layers=1` 포털 서브그래프, Layer Stack Legend, Cross-Layer Card 및 Dive)는 구현되었으며 기본값 `elevationMode = false`를 유지한다(`GRAPH_ENGINE.md` §2.2).
 4. 별칭 교정([`ALIAS_CORRECTION_DESIGN.md`](../design/ALIAS_CORRECTION_DESIGN.md), AC1–AC8, 2026-12-01)은 구현되어 있다: 적재 때 별칭 제외와 진입 검사, 적재 뒤 Detect, 일괄 점검, 자동 교정, 중복 판정, `/admin/graph`, 교정 건 패널, CLI `claire alias-correction`. 일괄 점검 스위치의 초기값은 꺼짐이고 임계값과 실행 상한에는 값이 없다. 서버 관리자가 `/admin/graph`에서 정하기 전에는 Route가 모두 `unsure`이고 자동 교정이 없다. 제약:
    - (a) 서킷 차단기, 분당 요청 한도, 일괄 점검 잠금은 프로세스마다 따로다. API 프로세스(콘솔 "지금 점검"), `refresh-loop`(예약 점검), CLI가 같은 때에 일괄 점검을 돌릴 수 있다. 교정 건의 상태는 비교 후 쓰기로 지킨다.
    - (b) 예약 일괄 점검은 `refresh-loop` 안에서만 돈다(따로 서비스가 없다). `refresh-loop`가 돌지 않으면 예약 점검도 없다. 콘솔의 점검은 API 프로세스의 스레드에서 돈다. 프로세스가 도중에 끝나면 그 일괄 점검 행은 끝난 시각 없이 남는다 [미검증].
@@ -177,7 +177,7 @@ Limits:
 3. robots `Disallow` 목록에 `/admin`, `/settings`, `/api`, `/@{username}/` 경로가 없다.
 4. sitemap 캐시는 문서를 숨겨도 지워지지 않고 TTL(기본 900초)을 기다린다. 한 테마의 오류와 공유 토큰 생성 중 `sqlite3.OperationalError`는 무시되어 일부만 담긴 sitemap이 정상처럼 보인다(C2).
 5. `KnowledgeBaseManager.get_kb(None)`은 관리자 기본 테마가 없으면 `is_personal` 테마나 테마 0으로 대체한다.
-6. MCP: `mcp_telemetry` records `client_id` attribution (`oauth:<id>` / `api:<id>` / `env:*`), and per-credential MCP call rate limits are not enforced (`API_AND_MCP_GUIDE.md`, `TELEMETRY.md`). Built-in OAuth 2.1 Authorization Server routes (`/oauth/*`, `/.well-known/oauth-authorization-server`, `/device`, `/api/me/oauth/grants`, `/api/v1/me/oauth/grants`) are active under `BO1`–`BO9`; legacy Rauthy Resource Server routes and `/api/me/mcp/clients` are retired.
+6. MCP: `mcp_telemetry` records `client_id` attribution (`oauth:<id>` / `api:<id>` / `env:*`), and per-credential MCP call rate limits are not enforced (`API_AND_MCP_GUIDE.md`, `TELEMETRY.md`). Built-in OAuth 2.1 Authorization Server routes (`/oauth/*`, `/.well-known/oauth-authorization-server`, `/device`, `/api/me/oauth/grants`, `/api/v1/me/oauth/grants`) are active under `BO1`–`BO9`; legacy Rauthy Resource Server routes and `/api/me/mcp/clients` are retired. All 19 MCP tools (including `layer_list`, `bridge_list`, and `include_bridges` on `entity_get`/`graph_context`) read SQLite without calling an LLM (`API_AND_MCP_GUIDE.md` §3.2).
 
 ### 4.7 운영, 텔레메트리, 데이터 ([`TELEMETRY.md`](TELEMETRY.md), [`OPERATIONS.md`](OPERATIONS.md), [`FEDERATION.md`](FEDERATION.md))
 

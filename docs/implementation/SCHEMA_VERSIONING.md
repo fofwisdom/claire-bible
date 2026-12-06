@@ -57,8 +57,9 @@ v13은 사용자 기능을 더하지 않은 version이다. v9의 테이블, 컬�
 | 67 | 직전 version (아래 "v67" 절) | 발행 취소 시각 `federation_objects.withdrawn_at` |
 | 68 | 직전 version (아래 "v68" 절) | v14 이전 승격 DB의 `relations(kb_id, type, source_id, target_id)` 고유 인덱스 `idx_relations_kb_triple` 보장 |
 | 69 | 직전 version (아래 "v69" 절) | 개인 지식 베이스의 저장된 이름과 설명(`knowledge_bases.label`, `description`)을 비움: 둘 다 UI 텍스트 |
-| 70 | 현재 version (아래 "v70" 절) | 문서 병합·분리 테이블(`document_merge_candidates`, `document_merge_proposals`, `document_merge_verdicts`, `document_merges`, `document_merge_members`, `document_merge_exclusions`), 캐시 `document_merge_state`, LSH 밴드 색인 `document_minhash_bands`, 점검 실행 `document_merge_runs` |
-| 71 이상 | 미래 version | 현재 코드가 변경하지 않고 거부 |
+| 70 | 직전 version (아래 "v70" 절) | 문서 병합·분리 테이블(`document_merge_candidates`, `document_merge_proposals`, `document_merge_verdicts`, `document_merges`, `document_merge_members`, `document_merge_exclusions`), 캐시 `document_merge_state`, LSH 밴드 색인 `document_minhash_bands`, 점검 실행 `document_merge_runs` |
+| 71 | 현재 version (아래 "v71" 절) | 교차 레이어 세계관 브리지(`themes.canonical_kb_id`, `kb_layer_subscriptions`, `cross_layer_bridges`, `cross_layer_bridge_suggestions`, `server_settings.max_layer_subscriptions_per_kb`) |
+| 72 이상 | 미래 version | 현재 코드가 변경하지 않고 거부 |
 
 v12는 정본 DB에 진단 테이블을 추가해 관측성 저장소 분리 원칙(PRINCIPLES A4)을 위반했던 version이므로 영구 폐기한다(`RETIRED_SCHEMA_VERSIONS`).
 
@@ -657,7 +658,7 @@ Basis: [`PUBLISH_VIEW_AND_PREVIEW_DESIGN.md`](../design/PUBLISH_VIEW_AND_PREVIEW
 
 Basis: [`DOCUMENT_MERGE_AND_SPLIT_DESIGN.md`](../design/DOCUMENT_MERGE_AND_SPLIT_DESIGN.md) Section 18 (`2026-12-05`).
 
-- **[code]** `src/claire/store/db.py::SCHEMA_VERSION` is `70`. `src/claire/store/db.py::_migrate_v70_document_merge` calls `src/claire/store/document_merge.py::ensure_schema` idempotently on startup (`PRINCIPLES.md` A3). The migration creates empty tables and indexes; LSH bands are populated on ingest/sync or via `src/claire/extract/document_merge.py::backfill_minhash_bands`. The operator does nothing.
+- **[code]** `src/claire/store/db.py::SCHEMA_VERSION` was `70` (now `71`; see "v71" below). `src/claire/store/db.py::_migrate_v70_document_merge` calls `src/claire/store/document_merge.py::ensure_schema` idempotently on startup (`PRINCIPLES.md` A3). The migration creates empty tables and indexes; LSH bands are populated on ingest/sync or via `src/claire/extract/document_merge.py::backfill_minhash_bands`. The operator does nothing.
 - **[code]** Tables and indexes added by `src/claire/store/document_merge.py::SCHEMA`:
   - `document_merge_candidates` (`id`, `kb_id`, `set_key`, `member_ids`, `signals`, `parent_proposal_id`, `status` in `'open'|'judged'|'closed'`, `close_reason`, `created_at`, `updated_at`), with unique partial index `idx_doc_merge_candidates_open_set` on `(kb_id, set_key) WHERE status = 'open'`, plus `idx_doc_merge_candidates_kb_status` and `idx_doc_merge_candidates_parent`.
   - `document_merge_proposals` (`id`, `kb_id`, `candidate_id`, `kind` in `'duplicate'|'compilation'|'split'`, `member_ids`, `member_content_hashes`, `"order"`, `title`, `merge_id`, `judgement`, `directional_relation`, `provider`, `model`, `prompt_version`, `status` in `'open'|'applied'|'rejected'|'invalid'|'expired'`, `created_at`, `decided_at`), with `idx_doc_merge_proposals_kb_status` and `idx_doc_merge_proposals_candidate`.
@@ -670,3 +671,17 @@ Basis: [`DOCUMENT_MERGE_AND_SPLIT_DESIGN.md`](../design/DOCUMENT_MERGE_AND_SPLIT
   - `document_merge_runs` (`id`, `trigger` in `'schedule'|'admin'|'cli'|'api'|'manual'`, `kb_scope`, `status` in `'running'|'done'|'error'|'cooldown'`, `consecutive_errors`, `cooldown_until`, `started_at`, `finished_at`), with `idx_doc_merge_runs_started`.
 - **[code]** Diagnostic separation (`PRINCIPLES.md` A4) and synthetic `compilation` type: invalid/failed LLM judgement diagnostics, token counts, and latency metrics are stored in `telemetry.db` (`src/claire/store/telemetry.py::record_document_merge_telemetry`), never in `claire.db`. Synthetic `source_type='compilation'` (`src/claire/ingest/source_types.py`) is excluded from raw-text hash mismatch and `raw_char_budget` truncation audits in `src/claire/store/db.py`, and logical quota counting (`src/claire/accounts/server_tier.py::check_document_quota`) excludes `copy`, `part`, and `retired` rows in `document_merge_state`.
 - **[test]** `tests/test_document_merge_store.py`, `tests/test_migrate.py`.
+
+## v71 (cross-layer worldview bridges, theme canonical layers, and layer subscriptions)
+
+Basis: [`CROSS_LAYER_WORLDVIEW_BRIDGE_AND_25D_VISUALIZATION_DESIGN.md`](../design/CROSS_LAYER_WORLDVIEW_BRIDGE_AND_25D_VISUALIZATION_DESIGN.md) Section 5 (`2026-12-06`).
+
+- **[code]** `src/claire/store/db.py::SCHEMA_VERSION` is `71`. `src/claire/store/db.py::_migrate_v71_cross_layer_bridges` runs idempotently on startup (`PRINCIPLES.md` A3):
+  - Adds nullable `canonical_kb_id INTEGER REFERENCES knowledge_bases(id) ON DELETE SET NULL` to `themes` when absent (`_ensure_column`).
+  - Creates `kb_layer_subscriptions` (`id`, `kb_id`, `target_theme_id`, `preferred_kb_id`, `mode` in `'active'|'paused'|'stale'`, `auto_ground_ingest` in `0|1`, `created_by_account_id`, `created_at`, `updated_at`, `UNIQUE(kb_id, target_theme_id)`) with indexes `idx_kb_layer_subscriptions_kb` and `idx_kb_layer_subscriptions_theme`.
+  - Creates `cross_layer_bridges` (`id`, `source_kb_id`, `source_entity_id`, `source_document_id`, `target_theme_id`, `resolved_target_kb_id`, `resolved_target_entity_id`, `target_norm_name`, `target_entity_type`, `bridge_kind`, `origin`, `status`, `confidence`, `rationale`, `created_at`, `updated_at`) with unique index `idx_cross_layer_bridges_unique` over `(source_kb_id, source_entity_id, target_theme_id, COALESCE(resolved_target_entity_id, target_norm_name), bridge_kind)` and lookup indexes `idx_cross_layer_bridges_source`, `idx_cross_layer_bridges_theme`, and `idx_cross_layer_bridges_doc`.
+  - Creates `cross_layer_bridge_suggestions` (`id`, `source_kb_id`, `source_entity_id`, `source_document_id`, `target_theme_id`, `target_kb_id`, `target_entity_id`, `target_norm_name`, `target_entity_type`, `proposed_bridge_kind`, `score`, `status` in `'pending'|'accepted'|'dismissed'`, `created_at`, `updated_at`) with unique index `idx_cross_layer_suggestions_unique` and `idx_cross_layer_suggestions_kb_status`.
+  - Inserts default `server_settings['max_layer_subscriptions_per_kb'] = '12'` via `INSERT OR IGNORE` (preserving custom operator values).
+- **[code]** Preserves `src/claire/federation/knowledge/remote_kbs.py::TABLES` at the v30 15-column tuple.
+- **[code]** Cleanup hooks: `src/claire/store/db.py::purge_document_cascade` deletes matching `cross_layer_bridge_suggestions` and marks surviving bridges with purged `source_document_id` as `'stale'`; `src/claire/store/db.py::heal_graph` deletes bridges referencing missing entities or missing `target_theme_id` and marks bridges `'stale'` when `resolved_target_entity_id` is absent in `resolved_target_kb_id`; `src/claire/store/knowledge_base.py::KnowledgeBaseManager.delete_kb` cleans v71 tables in both `purge=True` and `purge=False`; `src/claire/extract/decision.py::rollback_resolution` deletes `ingest_grounded` bridges created solely by the rolled-back `source_document_id`.
+- **[test]** `tests/test_cross_layer_bridges_core.py`, `tests/test_migrate.py`.

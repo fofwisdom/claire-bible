@@ -219,7 +219,7 @@ def test_openapi_3_1_generation_parity_and_system_pyyaml_validity() -> None:
     assert "GraphResponse" in schema_names
     assert not any("Node" in name or "Link" in name for name in schema_names)
     graph_props = set(spec["components"]["schemas"]["GraphResponse"]["properties"].keys())
-    assert graph_props == {"kb_number", "entities", "relations", "stats"}
+    assert graph_props == {"kb_number", "entities", "relations", "stats", "layers", "bridges"}
 
     # Verify zero-dependency YAML serializer produces valid YAML matching JSON using system PyYAML.
     json_text = generate_v1_openapi_json()

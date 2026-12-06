@@ -143,7 +143,7 @@ def tempfile_dir():
 
 
 def test_extract_v10_worldview_prompts_and_fail_closed():
-    assert PROMPT_VERSION == "extract-v10"
+    assert PROMPT_VERSION == "extract-v11"
 
     real_sys = extract_system_prompt("{ontology}", worldview="real")
     fic_sys = extract_system_prompt("{ontology}", worldview="fictional")
@@ -176,7 +176,7 @@ def test_extract_v10_worldview_prompts_and_fail_closed():
     assert "worldview_aligned" in fic_gate
 
     bundle_fic = build_extraction_prompt_bundle(ontology_prompt_block(), template="standard", worldview="fictional")
-    assert bundle_fic["prompt_version"] == "extract-v10"
+    assert bundle_fic["prompt_version"] == PROMPT_VERSION
     assert "FICTIONAL CANON GROUNDING" in bundle_fic["extract_system_prompt"]
 
     bad_mixed: Any = "mixed"
@@ -581,7 +581,7 @@ def test_query_worldview_metadata_and_readonly_safety(tmp_path: Path):
 
 
 def test_graph_bundle_v5_v4_compat_firewall_and_cli(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]):
-    assert GRAPH_BUNDLE_FORMAT_VERSION == 5
+    assert GRAPH_BUNDLE_FORMAT_VERSION == 6
     s = _make_settings(tmp_path)
     conn = dbm.connect(s.db_file)
     dbm.init_db(conn)
@@ -600,15 +600,15 @@ def test_graph_bundle_v5_v4_compat_firewall_and_cli(tmp_path: Path, monkeypatch:
     conn.commit()
     conn.close()
 
-    # Export v5 using public KB number
+    # Export v6 using public KB number
     assert fic_kb.number is not None
     info = create_graph_bundle(s, kb_id=fic_kb.number)
     assert info.kb_id == fic_kb.id
-    assert info.bundle_version == 5
+    assert info.bundle_version == GRAPH_BUNDLE_FORMAT_VERSION
     assert info.knowledge_type == "fictional"
     assert info.effective_knowledge_type == "fictional"
     d = info.to_dict()
-    assert d["bundle_version"] == 5 and d["knowledge_type"] == "fictional" and d["effective_knowledge_type"] == "fictional"
+    assert d["bundle_version"] == GRAPH_BUNDLE_FORMAT_VERSION and d["knowledge_type"] == "fictional" and d["effective_knowledge_type"] == "fictional"
     assert GraphBundleInfo.from_dict(d).effective_knowledge_type == "fictional"
 
     # Inspect archive manifest.json & kb_metadata
@@ -617,7 +617,7 @@ def test_graph_bundle_v5_v4_compat_firewall_and_cli(tmp_path: Path, monkeypatch:
     with tarfile.open(fileobj=zstd.ZstdFile(info.filepath, "rb"), mode="r|") as tar:
         tar.extractall(path=extracted_dir, filter="data")
     manifest = json.loads(next(extracted_dir.rglob("manifest.json")).read_text(encoding="utf-8"))
-    assert manifest["bundle_version"] == 5
+    assert manifest["bundle_version"] == GRAPH_BUNDLE_FORMAT_VERSION
     assert manifest["knowledge_type"] == "fictional"
     assert manifest["effective_knowledge_type"] == "fictional"
     exp_conn = sqlite3.connect(str(next(extracted_dir.rglob("graph_export.db"))))
@@ -651,7 +651,7 @@ def test_graph_bundle_v5_v4_compat_firewall_and_cli(tmp_path: Path, monkeypatch:
     cli_out = tmp_path / "cli_out.tar.zst"
     assert cmd_export_graph(parser.parse_args(["export-graph", "-t", str(fic_kb.number), "-o", str(cli_out), "--json"])) == 0
     cli_exp_json = json.loads(capsys.readouterr().out)
-    assert cli_exp_json["bundle_version"] == 5 and cli_exp_json["effective_knowledge_type"] == "fictional"
+    assert cli_exp_json["bundle_version"] == GRAPH_BUNDLE_FORMAT_VERSION and cli_exp_json["effective_knowledge_type"] == "fictional"
 
     # CLI import v4 into existing fictional KB by public number preserves fictional worldview
     assert cmd_import_graph(parser.parse_args(["import-graph", str(v4_bundle), "-t", str(fic_kb.number), "--json"])) == 0

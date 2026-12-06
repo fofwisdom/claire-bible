@@ -402,9 +402,8 @@ async function loadThemeDocuments(){
 async function reloadThemeData(resetCamera = true){
   try{
     // fetch('graph')
-    const r = await fetch(apiUrl('graph'));
-    if(!r.ok) throw new Error('graph fetch failed: HTTP ' + r.status);
-    const d = await r.json();
+    const rawPayload = await fetchGraphPayload();
+    const d = normalizeGraphPayload(rawPayload);
     if(net && allNodes && allEdges){
       const rawNodes = ((d && d.nodes) || []).map(n => ({
         ...n,
@@ -413,7 +412,9 @@ async function reloadThemeData(resetCamera = true){
       }));
       const rawEdges = (d && d.edges) || [];
       applyTopologicalStructure(rawNodes, rawEdges);
-      const totalCount = rawNodes.length;
+      const primaryNodes = rawNodes.filter(n => !n.isRemote);
+      const primaryEdges = rawEdges.filter(e => !e.isBridge && !e.isRemoteEdge);
+      const totalCount = primaryNodes.length;
       let initialDeg = 0;
       if(totalCount >= 200){
         initialDeg = 2;
@@ -428,9 +429,10 @@ async function reloadThemeData(resetCamera = true){
       const fmin = document.getElementById('fmin');
       if(fmin) fmin.textContent = initialDeg;
       updateDegPresets();
-      allTypes = [...new Set(rawNodes.map(n => n.group))].sort();
-      allRelTypes = [...new Set(rawEdges.map(e => e.label).filter(Boolean))].sort();
+      allTypes = [...new Set(primaryNodes.map(n => n.group))].sort();
+      allRelTypes = [...new Set(primaryEdges.map(e => e.label).filter(Boolean))].sort();
       renderLegend();
+      renderLayerStackLegend();
 
       allNodes.clear();
       allEdges.clear();
@@ -1493,7 +1495,7 @@ function resetGraphCamera(){
   if(!net || !allNodes) return;
   const ids=[];
   allNodes.forEach(n=>{
-    if(!n.hidden && !(typeof n.id==='string' && n.id.indexOf('cl_')===0)) ids.push(n.id);
+    if(!n.hidden && !n.isRemote && !(typeof n.id==='string' && n.id.indexOf('cl_')===0)) ids.push(n.id);
   });
   if(ids.length) net.fit({nodes:ids,animation:graphAnimation(true)});
 }
@@ -1507,8 +1509,10 @@ function initGraph(onComplete){
     if(onComplete) onComplete();
     return;
   }
+  ensureLayer25DControls();
   // fetch('graph')
-  fetch(apiUrl('graph')).then(r=>{ if(!r.ok) throw new Error('graph fetch HTTP '+r.status); return r.json(); }).then(d=>{
+  fetchGraphPayload().then(rawPayload=>{
+    const d = normalizeGraphPayload(rawPayload);
     graphInitialized = true;
   const G = window.ClaireGraph;
   if(G && G.DataSet && G.Network){
@@ -1522,7 +1526,9 @@ function initGraph(onComplete){
     allNodes = new G.DataSet(rawNodes);
     allEdges = new G.DataSet(rawEdges);
     if(!d || !d.nodes || !d.nodes.length){ graphStabilized=true; }
-    const totalCount = rawNodes.length;
+    const primaryNodes = rawNodes.filter(n => !n.isRemote);
+    const primaryEdges = rawEdges.filter(e => !e.isBridge && !e.isRemoteEdge);
+    const totalCount = primaryNodes.length;
     let initialDeg = 0;
     if(totalCount >= 800){
       initialDeg = 5;
@@ -1539,9 +1545,10 @@ function initGraph(onComplete){
     const fmin = document.getElementById('fmin');
     if(fmin) fmin.textContent = initialDeg;
     updateDegPresets();
-    allTypes=[...new Set(rawNodes.map(n=>n.group))].sort();
-    allRelTypes=[...new Set(((d && d.edges) || []).map(e=>e.label).filter(Boolean))].sort();
+    allTypes=[...new Set(primaryNodes.map(n=>n.group))].sort();
+    allRelTypes=[...new Set(primaryEdges.map(e=>e.label).filter(Boolean))].sort();
     renderLegend();
+    renderLayerStackLegend();
     const th=T();
     const netBg = (typeof getComputedStyle==='function'?getComputedStyle(document.documentElement).getPropertyValue('--net-bg').trim():'')||'#ffffff';
     // 엔진이 허브-스포크 계층 물리·안정화·궤도 회전·흐름 패킷을 스스로 관리한다(별도 settle 타이머 불필요).
@@ -1677,7 +1684,12 @@ function initGraph(onComplete){
         if(isMobile){
           // 모바일: 탭 시 마우스 롤오버 요약 팝업 표시 및 노드 선택
           // 이미 팝업이 떠 있는 동일 노드를 다시 탭하면 상세 서랍을 열어준다
-          if(selectedNodeId === id && nodepop && nodepop.style.display !== 'none'){
+          const clickedObj = allNodes && allNodes.get(id);
+          if(clickedObj && clickedObj.isRemote){
+            hideNodePop();
+            selectedNodeId=id;
+            openCrossLayerCard({ node: clickedObj, bridges: bridgeByNodeId.get(id) || [] });
+          } else if(selectedNodeId === id && nodepop && nodepop.style.display !== 'none'){
             hideNodePop();
             openDetailPane();
           } else {
@@ -1688,8 +1700,13 @@ function initGraph(onComplete){
         } else {
           hideNodePop();
           selectedNodeId=id;
-          loadNode(id, true);
-          openDetailPane();
+          const clickedObj = allNodes && allNodes.get(id);
+          if(clickedObj && clickedObj.isRemote){
+            openCrossLayerCard({ node: clickedObj, bridges: bridgeByNodeId.get(id) || [] });
+          } else {
+            loadNode(id, true);
+            openDetailPane();
+          }
         }
       }
     });
@@ -1721,7 +1738,13 @@ function initGraph(onComplete){
       clearHoverHighlight();
       hideNodePop();
     });   // 드래그/줌 중엔 팝업 숨김(커서를 따라다니지 않게)
-    net.on('selectEdge', p=>{ selectedEdgeIds=new Set(p.edges||[]); applyView(); });
+    net.on('selectEdge', p=>{
+      selectedEdgeIds=new Set(p.edges||[]);
+      applyView();
+      if(p && Array.isArray(p.edges) && p.edges.length === 1 && bridgeByEdgeId.has(p.edges[0])){
+        openCrossLayerCard({ bridge: bridgeByEdgeId.get(p.edges[0]) });
+      }
+    });
     net.on('deselectEdge', ()=>{ selectedEdgeIds.clear(); applyView(); });
     let zoomDebounceTimer = null;
     net.on('zoom', ()=>{
@@ -1864,6 +1887,16 @@ function clearSelections(){
 }
 document.addEventListener('keydown', e=>{
   if(handleReaderKey(e)) return;
+  if(centerView === 'graph' && !e.ctrlKey && !e.metaKey && !e.altKey){
+    const ae = document.activeElement;
+    const tag = ae && ae.tagName ? ae.tagName.toLowerCase() : '';
+    const typing = tag === 'input' || tag === 'textarea' || tag === 'select' || (ae && ae.isContentEditable);
+    if(!typing){
+      if(e.key === 'l' || e.key === 'L'){ e.preventDefault(); toggle25DMode(); return; }
+      if(e.key === '['){ e.preventDefault(); cycleLayerFocus(-1); return; }
+      if(e.key === ']'){ e.preventDefault(); cycleLayerFocus(1); return; }
+    }
+  }
   if(e.key!=='Escape') return;
   const nodeMenu = document.getElementById('node-manage-menu');
   if(nodeMenu && nodeMenu.style.display !== 'none'){
@@ -2168,6 +2201,13 @@ function renderPanel(d){
     h+='<h3>'+tr('ws.node.source_docs', { count: srcDocs.length })+'</h3>';
     if(srcDocs.length > LIST_PAGE) h+='<input id="srcfilter" class="srcfilter" type="search" placeholder="' + tr("ws.node.src_filter_placeholder") + '" aria-label="' + tr("ws.node.src_filter") + '" autocomplete="off"/>';
     h+='<div id="srclist" class="srclist" role="list"></div>';
+  }
+  const nodeBridges = (Array.isArray(d.bridges) && d.bridges.length) ? d.bridges : (bridgeByNodeId.get(d.id) || []);
+  if(nodeBridges.length){
+    h += '<h3>' + esc(tr('ws.graph.cross_layer_bridges')) + '</h3>';
+    for(const b of nodeBridges){
+      h += renderCrossLayerCardHtml({ bridge: b });
+    }
   }
   panel.innerHTML=h;
   mountSourceList(srcDocs);
@@ -3131,14 +3171,15 @@ async function runPurgeCheck(isDryRun){
 function refreshGraph(){
   if(graphSuspended) return;
   // fetch('graph')
-  fetch(apiUrl('graph')).then(r=>r.json()).then(d=>{
+  fetchGraphPayload().then(rawPayload=>{
+    const d = normalizeGraphPayload(rawPayload);
     if(graphSuspended) return;
     if(d && d.nodes && d.edges) applyTopologicalStructure(d.nodes, d.edges);
     const changed=[], added=[];
     d.nodes.forEach(n=>{
       const r = nodeRadius(n.degree), fs = nodeFontSize(n.degree);
       if(allNodes && allNodes.get(n.id))
-        changed.push({id:n.id, degree:n.degree, size:r, font:{size:fs}, sources:n.sources, obs:n.obs, created_at:n.created_at, ...(n.physics===false?{orbit:n.orbit,physics:false}:{orbit:null,physics:true})});
+        changed.push({id:n.id, degree:n.degree, size:r, font:{size:fs}, sources:n.sources, obs:n.obs, created_at:n.created_at, layerZ:n.layerZ||0, layerKey:n.layerKey||null, isRemote:!!n.isRemote, isRemoteAnchor:!!n.isRemoteAnchor, worldview:n.worldview||null, themeLabel:n.themeLabel||'', themeNumber:n.themeNumber||'', kbNumber:n.kbNumber||'', kbLabel:n.kbLabel||'', entityId:n.entityId||n.id, ...(n.physics===false?{orbit:n.orbit||null,physics:false}:{orbit:null,physics:true})});
       else if(allNodes)
         added.push({...n, size:r, font:{size:fs}});
     });
@@ -3151,7 +3192,10 @@ function refreshGraph(){
       if(selectedNodeId && !freshNodeIds.has(selectedNodeId)) selectedNodeId = null;
     }
     if(allEdges){
-      d.edges.forEach(e=>{ if(!allEdges.get(e.id)) allEdges.add(e); });
+      d.edges.forEach(e=>{
+        if(!allEdges.get(e.id)) allEdges.add(e);
+        else if(e.isBridge) allEdges.update({id:e.id, bridgeMeta:e.bridgeMeta});
+      });
       const freshEdgeIds = new Set(d.edges.map(e => e.id));
       const staleEdgeIds = allEdges.getIds().filter(id => !(Array.isArray(clusterEdges) && clusterEdges.includes(id)) && !freshEdgeIds.has(id));
       if(staleEdgeIds.length) allEdges.remove(staleEdgeIds);
@@ -3160,6 +3204,7 @@ function refreshGraph(){
     const fslider = document.getElementById('fslider');
     if(fslider && d.stats) fslider.max = d.stats.max_degree;
     updateDegPresets();
+    renderLayerStackLegend();
     applyView();
     if(centerView === 'graph' && !selectedNodeId && typeof renderGraphInsights === 'function'){
       renderGraphInsights();
@@ -3388,14 +3433,16 @@ function nodeFontSize(deg){
 
 function applyTopologicalStructure(nodes, edges){
   if(!Array.isArray(nodes)) return;
+  const primaryNodes = nodes.filter(n => !n.isRemote);
+  const primaryIdSet = new Set(primaryNodes.map(n => n.id));
   const degMap = new Map();
   const adj = new Map();
-  nodes.forEach(n => {
+  primaryNodes.forEach(n => {
     degMap.set(n.id, n.degree || 0);
     adj.set(n.id, new Set());
   });
   (edges || []).forEach(e => {
-    if(adj.has(e.from) && adj.has(e.to)){
+    if(!e.isBridge && !e.isRemoteEdge && primaryIdSet.has(e.from) && primaryIdSet.has(e.to)){
       adj.get(e.from).add(e.to);
       adj.get(e.to).add(e.from);
     }
@@ -3405,7 +3452,7 @@ function applyTopologicalStructure(nodes, edges){
   const dyadPairs = [];
   const visitedDyads = new Set();
 
-  nodes.forEach(n => {
+  primaryNodes.forEach(n => {
     const deg = degMap.get(n.id) || 0;
     if(deg === 0){
       isolatedNodes.push(n);
@@ -3490,11 +3537,17 @@ function nodeViewContext(){
 }
 // True when the graph hides this node: it is not in the isolation set, or its degree is below the #degctl threshold.
 function isNodeHiddenByView(n, ctx){
+  if(n.isRemote){
+    if(!layerMode25D) return true;
+    if(n.layerKey && layerVisibility[n.layerKey] === false) return true;
+    return false;
+  }
   if(ctx.isolatedSet) return !ctx.isolatedSet.has(n.id);
   return n.degree < curMinDeg;
 }
 // True when the emphasis filters (path, selected document, search) include this node. The graph dims a node that does not match.
 function isNodeMatchedByView(n, ctx){
+  if(n.isRemote) return true;
   if(ctx.pathActive) return pathNodes.has(n.id);   // 경로 모드: 경로 노드만 강조(다른 필터보다 우선)
   let match = true;
   if(activeDoc) match = match && (n.sources||[]).includes(activeDoc);
@@ -3503,6 +3556,7 @@ function isNodeMatchedByView(n, ctx){
 }
 // One predicate for the graph and the entity list: the graph shows this node and no filter dims it.
 function isNodeListed(n, ctx){
+  if(n.isRemote) return false;
   if(typeof n.id==='string' && n.id.indexOf('cl_')===0) return false;
   ctx = ctx || nodeViewContext();
   return !isNodeHiddenByView(n, ctx) && isNodeMatchedByView(n, ctx);
@@ -3531,6 +3585,13 @@ function applyView(){
   allNodes.forEach(n=>{
     if(typeof n.id==='string' && n.id.indexOf('cl_')===0) return;  // 검색 중앙 앵커는 안 건드림(숨김 유지)
     if(isNodeHiddenByView(n, viewCtx)){ nodeUpdates.push({id:n.id, hidden:true}); return; }
+    if(n.isRemote){
+      const rc = TYPE_COLORS[n.group]||'#8b949e';
+      const rRad = nodeRadius(n.degree);
+      const rFs = nodeFontSize(n.degree);
+      nodeUpdates.push({id:n.id, hidden:false, size:rRad, opacity:0.65, borderWidth: selectedNodeId===n.id?2:1, font:{size:rFs, color:th.nodeFont}, color:{background:rc, border:selectedNodeId===n.id?th.lit:th.nodeBorder, highlight:{background:rc, border:th.lit}, hover:{background:rc, border:th.lit}}});
+      return;
+    }
     const match = isNodeMatchedByView(n, viewCtx);
     // 강조(문서 선택·검색·경로) 매치 노드는 흰 굵은 테두리 — dim 만으론 안 띄어서(피드백).
     // 노드별 color 가 group 색을 덮으므로 background/highlight 를 같이 명시해 유지한다.
@@ -3597,6 +3658,11 @@ function applyView(){
     if(typeof e.id==='string' && e.id.indexOf('cl_')===0) return;  // 임시 클러스터 spring 엣지는 안 건드림(물리 유지)
     const f=allNodes.get(e.from), t=allNodes.get(e.to);
     let visible = !!(f && t && !f.hidden && !t.hidden);
+    if(e.isBridge || e.isRemoteEdge){
+      if(!layerMode25D) visible = false;
+      edgeUpdates.push({id:e.id, hidden: !visible});
+      return;
+    }
     if(relFilter && !relFilter.has(e.label)) visible=false;       // 관계 타입 필터
     const onPath = !!(pathEdges && pathEdges.has(e.id));          // 경로 엣지 강조
     const incident = !!(selectedNodeId && (e.from===selectedNodeId || e.to===selectedNodeId));
@@ -3651,8 +3717,9 @@ function applyView(){
   });
   if(edgeUpdates.length) allEdges.update(edgeUpdates);  // 1회 배치
   // The graph status is in span.graphstat: the document list hides it (it is not about the documents). A document status overwrites the span.
+  const primaryTotal = allNodes.get({filter: n => !n.isRemote && !(typeof n.id==='string' && n.id.indexOf('cl_')===0)}).length;
   document.getElementById('stat').innerHTML = '<span class="graphstat">' +
-    tr('ws.graph.status_shown', { shown: shown, total: allNodes.length })
+    tr('ws.graph.status_shown', { shown: shown, total: primaryTotal })
     + (isolatedSet ? ' · <span data-icon="search"></span> ' + tr('ws.graph.status_isolated', { count: isolatedSet.size }) : '')
     + (curMinDeg>0 && !isolatedSet ? ' · ' + tr('ws.graph.status_degree', { count: curMinDeg }) : '')
     + (relFilter ? ' · ' + tr('ws.graph.status_relations', { shown: relFilter.size, total: allRelTypes.length }) : '')
@@ -6048,7 +6115,7 @@ function drawHomeMiniMap(){
   const canvas = document.getElementById('home-minimap-canvas');
   if(!wrap || !canvas || !allNodes) return;
   const realNodes = [];
-  allNodes.forEach(n => { if(n && !(typeof n.id === 'string' && n.id.indexOf('cl_') === 0)) realNodes.push(n); });
+  allNodes.forEach(n => { if(n && !n.isRemote && !(typeof n.id === 'string' && n.id.indexOf('cl_') === 0)) realNodes.push(n); });
   if(!realNodes.length) return;
   const layout = computeHomeMiniLayout(realNodes);
   if(!layout || !layout.points.length) return;
@@ -6117,7 +6184,7 @@ function drawHomeMiniMap(){
 // Extract the three insight lists from graph nodes.
 function getGraphInsightLists(){
   const realNodes = [];
-  if(allNodes) allNodes.forEach(n => { if(n && !(typeof n.id === 'string' && n.id.indexOf('cl_') === 0)) realNodes.push(n); });
+  if(allNodes) allNodes.forEach(n => { if(n && !n.isRemote && !(typeof n.id === 'string' && n.id.indexOf('cl_') === 0)) realNodes.push(n); });
   if(!realNodes.length) return null;
   const byLabel = (a, b) => String(a.label || a.id || '').localeCompare(String(b.label || b.id || ''));
   const hubs = [...realNodes].sort((a, b) => ((b.degree || 0) - (a.degree || 0)) || byLabel(a, b)).slice(0, 5);
@@ -6373,8 +6440,15 @@ window.claireDebug = {
     return allNodes.getIds().filter(id=>{
       const n=allNodes.get(id);
       return n && !n.hidden && !(typeof id==='string' && id.indexOf('cl_')===0);
-    }).map(id=>({id:id,...net.canvasToDOM(net.getPosition(id))}));
+    }).map(id=>{
+      const n=allNodes.get(id), pos=net.getPosition(id);
+      return {id:id, isRemote:!!n.isRemote, layerZ:n.layerZ||0, ...net.canvasToDOM({x:pos.x, y:pos.y, z:n.layerZ||0})};
+    });
   },
+  get elevationMode(){ return layerMode25D; },
+  get tilt(){ return net ? net.tilt : 0; },
+  get layerStack(){ return layerStackData; },
+  get bridges(){ return bridgeDataList; },
   get scale(){ return net ? net.getScale() : null; },
   get graphRenderer(){ return net ? net.rendererInfo : null; },
   get viewpos(){ return net ? net.getViewPosition() : null; },
@@ -7283,7 +7357,7 @@ if(window.ClaireCommandPalette){
       const data = await fetchDocuments(sp);
       return (data && data.documents) || [];
     },
-    getEntities: () => (allNodes && typeof allNodes.get === 'function') ? allNodes.get() : (Array.isArray(allNodes) ? allNodes : []),
+    getEntities: () => (allNodes && typeof allNodes.get === 'function') ? allNodes.get({filter: n => !n.isRemote}) : (Array.isArray(allNodes) ? allNodes : []),
     onSelectDocument: d => {
       if(!d || !d.id) return;
       openReader(d.id);
@@ -7295,5 +7369,472 @@ if(window.ClaireCommandPalette){
     }
   });
 }
+
+// --- 2.5D Elevation Layer Mode & Cross-Layer Workspace UX ---
+let layerMode25D = false;
+let layerStackData = [];
+let bridgeDataList = [];
+let bridgeByEdgeId = new Map();
+let bridgeByNodeId = new Map();
+let layerVisibility = {};
+let activeLayerFocusZ = null;
+
+function ensure25DStyles(){
+  if(document.getElementById('claire-25d-styles')) return;
+  const st = document.createElement('style');
+  st.id = 'claire-25d-styles';
+  st.textContent = [
+    '#layer25d-btn{display:inline-flex;align-items:center;justify-content:center;padding:0;}',
+    '#layer25d-btn[aria-pressed="true"]{background:var(--accent);color:#fff;border-color:var(--accent);opacity:1;}',
+    '#layer25d-btn .lineicon{width:16px;height:16px;}',
+    '#layerstack{position:absolute;left:14px;top:40px;z-index:5;width:min(248px,calc(100vw - 110px));background:var(--card-bg);border:1px solid var(--border);border-radius:8px;padding:8px 10px;box-shadow:0 4px 16px var(--shadow);font-size:12px;color:var(--fg);}',
+    '#layerstack[hidden]{display:none!important;}',
+    '.layerstack-head{display:flex;align-items:center;justify-content:space-between;gap:6px;margin-bottom:6px;padding-bottom:5px;border-bottom:1px solid var(--border);}',
+    '.layerstack-title{font-weight:700;font-size:12px;display:inline-flex;align-items:center;gap:5px;}',
+    '.layerstack-hint{font-size:10.5px;color:var(--muted);}',
+    '.layerstack-list{display:flex;flex-direction:column;gap:5px;}',
+    '.layerstack-row{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:3px 4px;border-radius:6px;border:1px solid transparent;}',
+    '.layerstack-row.focused{background:var(--active);border-color:var(--accent);}',
+    '.layerstack-focus-btn{flex:1;min-width:0;display:flex;align-items:center;gap:6px;background:none;border:0;padding:0;color:inherit;text-align:left;cursor:pointer;font-size:12px;}',
+    '.layerstack-z{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:10.5px;font-weight:700;padding:1px 5px;border-radius:4px;background:var(--chip-bg);color:var(--sec-fg);flex:none;}',
+    '.layerstack-wv{font-size:10px;font-weight:600;padding:1px 5px;border-radius:999px;flex:none;}',
+    '.layerstack-wv.real{background:var(--active);color:var(--accent);}',
+    '.layerstack-wv.fictional{background:var(--fic-bg);color:var(--fic);}',
+    '.layerstack-label{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0;}',
+    '#layerstack input[type="checkbox"][switch]{appearance:none;-webkit-appearance:none;position:relative;width:2rem;height:1.1rem;border-radius:999px;background:var(--border);border:1px solid var(--border);margin:0;cursor:pointer;flex-shrink:0;transition:background-color 0.16s ease,border-color 0.16s ease;}',
+    '#layerstack input[type="checkbox"][switch]::before{content:"";position:absolute;top:0.1rem;left:0.1rem;width:0.78rem;height:0.78rem;border-radius:50%;background:var(--bg);box-shadow:0 1px 2px rgba(0,0,0,0.22);transition:transform 0.16s ease;}',
+    '#layerstack input[type="checkbox"][switch]:checked{background:var(--accent);border-color:var(--accent);}',
+    '#layerstack input[type="checkbox"][switch]:checked::before{transform:translateX(0.9rem);}',
+    '#layerstack input[type="checkbox"][switch]:disabled{opacity:0.6;cursor:default;}',
+    '@media (prefers-reduced-motion: reduce){#layerstack input[type="checkbox"][switch],#layerstack input[type="checkbox"][switch]::before{transition:none;}}',
+    '#panel .console-subcard.cross-layer-card{border:1px solid var(--border);border-radius:8px;padding:10px 12px;margin:8px 0;background:var(--card-bg);}',
+    '#panel .cross-layer-head{display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap;margin-bottom:6px;}',
+    '#panel .cross-layer-title{font-weight:700;font-size:13px;display:inline-flex;align-items:center;gap:5px;margin:0;}',
+    '#panel .cross-layer-pills{display:inline-flex;align-items:center;gap:4px;flex-wrap:wrap;}',
+    '#panel .pref-pill{display:inline-flex;align-items:center;padding:1px 7px;border-radius:999px;font-size:10.5px;font-weight:600;border:1px solid var(--border);background:var(--chip-bg);color:var(--sec-fg);}',
+    '#panel .pref-pill[data-wv="fictional"]{background:var(--fic-bg);color:var(--fic);border-color:var(--fic);}',
+    '#panel .pref-pill[data-wv="real"]{background:var(--active);color:var(--accent);border-color:var(--accent);}',
+    '#panel .console-kv{display:grid;grid-template-columns:auto 1fr;gap:4px 10px;margin:6px 0 10px;font-size:12px;}',
+    '#panel .console-kv dt{color:var(--muted);font-weight:600;}',
+    '#panel .console-kv dd{margin:0;min-width:0;overflow-wrap:anywhere;}',
+    '#panel .pref-btn{display:inline-flex;align-items:center;justify-content:center;gap:5px;padding:6px 12px;border-radius:6px;border:1px solid var(--border);background:var(--sec-bg);color:var(--sec-fg);font-size:12px;font-weight:600;cursor:pointer;text-decoration:none;}',
+    '#panel .pref-btn-accent{border-color:transparent;background:var(--accent);color:#fff;}',
+    '#panel .pref-btn-accent:hover:not(:disabled){filter:brightness(1.06);}',
+  ].join('\n');
+  document.head.appendChild(st);
+}
+
+function ensureLayer25DControls(){
+  ensure25DStyles();
+  const zoomctl = document.getElementById('zoomctl');
+  if(zoomctl && !document.getElementById('layer25d-btn')){
+    const btn = document.createElement('button');
+    btn.id = 'layer25d-btn';
+    btn.type = 'button';
+    btn.setAttribute('aria-pressed', layerMode25D ? 'true' : 'false');
+    const lbl = tr('ws.graph.layers_25d_toggle');
+    btn.title = lbl;
+    btn.setAttribute('aria-label', lbl);
+    const iconHtml = (window.ClaireIcons && window.ClaireIcons.svg('layers-25d')) || '';
+    btn.innerHTML = iconHtml;
+    btn.addEventListener('click', toggle25DMode);
+    zoomctl.prepend(btn);
+  }
+  const netwrap = document.getElementById('netwrap');
+  if(netwrap && !document.getElementById('layerstack')){
+    const stack = document.createElement('div');
+    stack.id = 'layerstack';
+    stack.hidden = !layerMode25D;
+    stack.setAttribute('role', 'region');
+    stack.setAttribute('aria-label', tr('ws.graph.layer_stack'));
+    netwrap.appendChild(stack);
+  }
+}
+
+async function fetchGraphPayload(){
+  if(layerMode25D){
+    const kbNum = typeof currentKbNumber === 'function' ? currentKbNumber() : '';
+    const kbRef = kbNum || ((AUTH_SCOPE !== 'anonymous' && AUTH_SCOPE !== 'unknown') ? 'personal' : '');
+    if(kbRef){
+      const v1Url = rootUrl('api/v1/kbs/' + encodeURIComponent(kbRef) + '/graph?layers=1&max_remote_layers=3&max_remote_nodes=48');
+      try{
+        const vr = await fetch(v1Url);
+        if(vr.ok) return await vr.json();
+      }catch(_){}
+    }
+  }
+  const r = await fetch(apiUrl('graph'));
+  if(!r.ok) throw new Error('graph fetch HTTP ' + r.status);
+  return await r.json();
+}
+
+function normalizeGraphPayload(d){
+  const raw = d || {};
+  const primaryNodesRaw = Array.isArray(raw.nodes) ? raw.nodes : (Array.isArray(raw.entities) ? raw.entities : []);
+  const primaryEdgesRaw = Array.isArray(raw.edges) ? raw.edges : (Array.isArray(raw.relations) ? raw.relations : []);
+  const nodes = [];
+  const edges = [];
+  const primaryIdSet = new Set();
+
+  for(const n of primaryNodesRaw){
+    if(!n || n.id == null) continue;
+    const z = n.layerZ != null ? +n.layerZ : (n.layer_z != null ? +n.layer_z : 0);
+    const item = {
+      id: n.id,
+      label: n.label != null ? n.label : (n.name || ''),
+      group: n.group != null ? n.group : (n.type || 'Concept'),
+      sources: Array.isArray(n.sources) ? n.sources : [],
+      obs: n.obs != null ? n.obs : (n.observation_preview || ''),
+      created_at: n.created_at,
+      degree: n.degree != null ? +n.degree : 0,
+      layerZ: z,
+      isRemote: z !== 0,
+    };
+    if(z === 0) primaryIdSet.add(item.id);
+    nodes.push(item);
+  }
+
+  for(const e of primaryEdgesRaw){
+    if(!e) continue;
+    const fromId = e.from != null ? e.from : e.source_id;
+    const toId = e.to != null ? e.to : e.target_id;
+    if(fromId == null || toId == null) continue;
+    edges.push({
+      id: e.id || (fromId + '->' + toId + ':' + (e.label || e.type || '')),
+      from: fromId,
+      to: toId,
+      label: e.label != null ? e.label : (e.type || ''),
+      provisional: Boolean(e.provisional),
+      inferred: Boolean(e.inferred),
+      isBridge: Boolean(e.isBridge),
+      isRemoteEdge: Boolean(e.isRemoteEdge),
+    });
+  }
+
+  const curThemeObj = typeof findTheme === 'function' ? findTheme(activeThemeId) : null;
+  const primaryLayerEntry = {
+    layerKey: 'z:0',
+    z: 0,
+    worldview: (curThemeObj && curThemeObj.knowledge_type) || 'real',
+    themeLabel: (curThemeObj && curThemeObj.label) || tr('ws.graph.primary_layer'),
+    themeNumber: '',
+    kbNumber: typeof currentKbNumber === 'function' ? currentKbNumber() : '',
+    isPrimary: true,
+    nodeCount: primaryIdSet.size,
+  };
+  const nextLayers = [primaryLayerEntry];
+  const layerMap = new Map();
+  const remoteNodeByEntityKey = new Map();
+  const existingNodeIds = new Set(nodes.map(n => n.id));
+
+  const rawLayers = Array.isArray(raw.layers) ? raw.layers.slice(0, 3) : [];
+  for(const L of rawLayers){
+    if(!L) continue;
+    const wv = L.worldview || L.knowledge_type || 'fictional';
+    const z = L.z != null ? +L.z : (L.layer_z != null ? +L.layer_z : (wv === 'fictional' ? -1 : 1));
+    if(z === 0) continue;
+    const themeNum = L.theme_number != null ? String(L.theme_number) : (L.theme_id != null ? String(L.theme_id) : '');
+    const kbNum = L.resolved_kb_number != null ? String(L.resolved_kb_number) : (L.kb_number != null ? String(L.kb_number) : (L.resolved_kb_id != null ? String(L.resolved_kb_id) : ''));
+    const layerKey = 'z:' + z + ':' + (themeNum || kbNum || L.id || nextLayers.length);
+    if(!(layerKey in layerVisibility)) layerVisibility[layerKey] = true;
+    const layerInfo = {
+      layerKey,
+      z,
+      worldview: wv,
+      themeLabel: L.theme_label || L.label || (themeNum ? '#' + themeNum : layerKey),
+      themeNumber: themeNum,
+      kbNumber: kbNum,
+      kbLabel: L.resolved_kb_label || L.kb_label || '',
+      isPrimary: false,
+      nodeCount: 0,
+    };
+    nextLayers.push(layerInfo);
+    layerMap.set(layerKey, layerInfo);
+    if(themeNum) layerMap.set('theme:' + themeNum, layerInfo);
+    if(L.theme_id != null) layerMap.set('theme_id:' + L.theme_id, layerInfo);
+
+    const lNodes = Array.isArray(L.nodes) ? L.nodes : (Array.isArray(L.entities) ? L.entities : []);
+    const localToGlobalId = new Map();
+    for(const rn of lNodes.slice(0, 48)){
+      if(!rn || rn.id == null) continue;
+      const rawId = String(rn.id);
+      const nid = existingNodeIds.has(rawId) ? (layerKey + ':' + rawId) : rawId;
+      existingNodeIds.add(nid);
+      localToGlobalId.set(rawId, nid);
+      const rNode = {
+        id: nid,
+        entityId: rawId,
+        label: rn.label != null ? rn.label : (rn.name || rawId),
+        group: rn.group != null ? rn.group : (rn.type || 'Concept'),
+        sources: Array.isArray(rn.sources) ? rn.sources : [],
+        obs: rn.obs != null ? rn.obs : (rn.observation_preview || rn.summary || ''),
+        degree: rn.degree != null ? +rn.degree : 1,
+        layerZ: z,
+        layerKey,
+        worldview: wv,
+        themeLabel: layerInfo.themeLabel,
+        themeNumber: themeNum,
+        kbNumber: kbNum,
+        kbLabel: layerInfo.kbLabel,
+        isRemote: true,
+        isRemoteAnchor: Boolean(rn.is_anchor || rn.isAnchor),
+        physics: false,
+      };
+      nodes.push(rNode);
+      layerInfo.nodeCount++;
+      remoteNodeByEntityKey.set(layerKey + '|' + rawId, rNode);
+      if(themeNum) remoteNodeByEntityKey.set('theme:' + themeNum + '|' + rawId, rNode);
+    }
+
+    const lEdges = Array.isArray(L.edges) ? L.edges : (Array.isArray(L.relations) ? L.relations : []);
+    for(const re of lEdges){
+      if(!re) continue;
+      const rawF = String(re.from != null ? re.from : re.source_id);
+      const rawT = String(re.to != null ? re.to : re.target_id);
+      const gf = localToGlobalId.get(rawF);
+      const gt = localToGlobalId.get(rawT);
+      if(!gf || !gt) continue;
+      edges.push({
+        id: 'rem:' + layerKey + ':' + (re.id || (gf + '->' + gt)),
+        from: gf,
+        to: gt,
+        label: re.label != null ? re.label : (re.type || ''),
+        isRemoteEdge: true,
+        layerZ: z,
+        layerKey,
+      });
+    }
+  }
+
+  bridgeDataList = [];
+  bridgeByEdgeId = new Map();
+  bridgeByNodeId = new Map();
+  const addNodeBridge = (nid, meta) => {
+    let list = bridgeByNodeId.get(nid);
+    if(!list){ list = []; bridgeByNodeId.set(nid, list); }
+    list.push(meta);
+  };
+
+  const rawBridges = Array.isArray(raw.bridges) ? raw.bridges : [];
+  for(const b of rawBridges){
+    if(!b) continue;
+    const srcId = b.source_entity_id != null ? String(b.source_entity_id) : (b.from != null ? String(b.from) : '');
+    if(!srcId || !primaryIdSet.has(srcId)) continue;
+    const rawTgtId = String(b.resolved_target_entity_id || b.target_entity_id || b.to || b.target_norm_name || b.id || '');
+    const tThemeNum = b.target_theme_number != null ? String(b.target_theme_number) : (b.target_theme_id != null ? String(b.target_theme_id) : '');
+    const lInfo = (tThemeNum && (layerMap.get('theme:' + tThemeNum) || layerMap.get('theme_id:' + tThemeNum))) || nextLayers.find(l => !l.isPrimary);
+    if(!lInfo) continue;
+    let tgtNode = remoteNodeByEntityKey.get(lInfo.layerKey + '|' + rawTgtId) || (tThemeNum ? remoteNodeByEntityKey.get('theme:' + tThemeNum + '|' + rawTgtId) : null);
+    if(!tgtNode && lInfo.nodeCount < 48){
+      const nid = existingNodeIds.has(rawTgtId) ? (lInfo.layerKey + ':' + rawTgtId) : rawTgtId;
+      existingNodeIds.add(nid);
+      tgtNode = {
+        id: nid,
+        entityId: rawTgtId,
+        label: b.target_name || b.target_norm_name || rawTgtId,
+        group: b.target_entity_type || 'Concept',
+        sources: [],
+        obs: b.target_summary || b.summary || '',
+        degree: 1,
+        layerZ: lInfo.z,
+        layerKey: lInfo.layerKey,
+        worldview: b.target_worldview || lInfo.worldview,
+        themeLabel: b.target_theme_label || lInfo.themeLabel,
+        themeNumber: tThemeNum || lInfo.themeNumber,
+        kbNumber: String(b.resolved_target_kb_number || b.target_kb_number || lInfo.kbNumber || ''),
+        kbLabel: lInfo.kbLabel || '',
+        isRemote: true,
+        isRemoteAnchor: true,
+        physics: false,
+      };
+      nodes.push(tgtNode);
+      lInfo.nodeCount++;
+      remoteNodeByEntityKey.set(lInfo.layerKey + '|' + rawTgtId, tgtNode);
+    }
+    if(!tgtNode) continue;
+    tgtNode.isRemoteAnchor = true;
+    const edgeId = 'bridge:' + (b.id || (srcId + '->' + tgtNode.id));
+    const bridgeMeta = {
+      id: edgeId,
+      bridgeId: b.id || edgeId,
+      sourceEntityId: srcId,
+      targetNodeId: tgtNode.id,
+      targetEntityId: tgtNode.entityId || rawTgtId,
+      targetName: tgtNode.label,
+      targetType: tgtNode.group,
+      targetZ: lInfo.z,
+      layerKey: lInfo.layerKey,
+      sourceWorldview: b.source_worldview || primaryLayerEntry.worldview,
+      targetWorldview: b.target_worldview || lInfo.worldview,
+      themeLabel: b.target_theme_label || lInfo.themeLabel,
+      themeNumber: tThemeNum || lInfo.themeNumber,
+      kbNumber: String(b.resolved_target_kb_number || b.target_kb_number || lInfo.kbNumber || ''),
+      kbLabel: lInfo.kbLabel || '',
+      bridgeKind: b.bridge_kind || b.kind || 'about_work',
+      summary: b.target_summary || b.summary || tgtNode.obs || '',
+      rationale: b.rationale || '',
+    };
+    bridgeDataList.push(bridgeMeta);
+    bridgeByEdgeId.set(edgeId, bridgeMeta);
+    addNodeBridge(srcId, bridgeMeta);
+    addNodeBridge(tgtNode.id, bridgeMeta);
+    edges.push({
+      id: edgeId,
+      from: srcId,
+      to: tgtNode.id,
+      label: bridgeMeta.bridgeKind,
+      isBridge: true,
+      dashes: true,
+      bridgeMeta,
+    });
+  }
+
+  layerStackData = nextLayers.sort((a, b) => b.z - a.z);
+  return { nodes, edges, stats: raw.stats || { entities: primaryIdSet.size, relations: primaryEdgesRaw.length, max_degree: 0 }, layers: layerStackData, bridges: bridgeDataList };
+}
+
+function renderLayerStackLegend(){
+  const stack = document.getElementById('layerstack');
+  if(!stack) return;
+  stack.hidden = !layerMode25D;
+  if(!layerMode25D){
+    stack.replaceChildren();
+    return;
+  }
+  const layers = layerStackData.length ? layerStackData : [{ layerKey: 'z:0', z: 0, worldview: 'real', themeLabel: tr('ws.graph.primary_layer'), isPrimary: true }];
+  let h = '<div class="layerstack-head"><span class="layerstack-title">' + ((window.ClaireIcons && window.ClaireIcons.svg('layers-25d')) || '') + '<span>' + esc(tr('ws.graph.layer_stack')) + '</span></span>';
+  if(activeLayerFocusZ !== null){
+    h += '<button type="button" class="reltog" onclick="setLayerFocus(null)">' + esc(tr('ws.graph.layer_all')) + '</button>';
+  } else {
+    h += '<span class="layerstack-hint">' + esc(tr('ws.graph.layer_focus_hint')) + '</span>';
+  }
+  h += '</div><div class="layerstack-list" role="list">';
+  for(const L of layers){
+    const zTag = L.z > 0 ? ('+' + L.z) : String(L.z);
+    const wv = L.worldview === 'fictional' ? 'fictional' : 'real';
+    const wvLabel = tr(wv === 'fictional' ? 'ws.graph.worldview_fictional' : 'ws.graph.worldview_real');
+    const focused = activeLayerFocusZ === L.z;
+    const checked = L.isPrimary || layerVisibility[L.layerKey] !== false;
+    h += '<div class="layerstack-row' + (focused ? ' focused' : '') + '" role="listitem">';
+    h += '<button type="button" class="layerstack-focus-btn" onclick="setLayerFocus(' + Number(L.z) + ')" aria-pressed="' + (focused ? 'true' : 'false') + '">';
+    h += '<span class="layerstack-z">z=' + esc(zTag) + '</span>';
+    h += '<span class="layerstack-wv ' + wv + '">' + esc(wvLabel) + '</span>';
+    h += '<span class="layerstack-label">' + esc(L.themeLabel || '') + '</span>';
+    h += '</button>';
+    h += '<input type="checkbox" switch data-layer-key="' + esc(L.layerKey) + '" aria-label="' + esc(tr('ws.graph.layer_toggle_aria', { label: L.themeLabel || zTag })) + '"' + (checked ? ' checked' : '') + (L.isPrimary ? ' disabled' : '') + '/>';
+    h += '</div>';
+  }
+  h += '</div>';
+  if(layers.length <= 1){
+    h += '<p class="layerstack-hint" style="margin:6px 0 0">' + esc(tr('ws.graph.layer_stack_empty')) + '</p>';
+  }
+  stack.innerHTML = h;
+  stack.querySelectorAll('input[type="checkbox"][switch][data-layer-key]').forEach(sw => {
+    sw.addEventListener('change', () => {
+      const key = sw.getAttribute('data-layer-key');
+      if(!key || key === 'z:0') return;
+      layerVisibility[key] = sw.checked;
+      if(net) net.setOptions({ renderer: { layerVisibility: Object.assign({}, layerVisibility) } });
+      applyView();
+    });
+  });
+}
+
+function setLayerFocus(z){
+  if(z === null || activeLayerFocusZ === z){
+    activeLayerFocusZ = null;
+  } else {
+    activeLayerFocusZ = +z;
+  }
+  if(net) net.setOptions({ renderer: { layerFocus: activeLayerFocusZ } });
+  renderLayerStackLegend();
+}
+
+function cycleLayerFocus(dir){
+  if(!layerMode25D) return;
+  const zs = [...new Set(layerStackData.map(l => l.z))].sort((a, b) => a - b);
+  if(!zs.length) return;
+  const seq = [null, ...zs];
+  const curIdx = seq.indexOf(activeLayerFocusZ);
+  const nextIdx = curIdx < 0 ? 0 : (curIdx + dir + seq.length) % seq.length;
+  activeLayerFocusZ = seq[nextIdx];
+  if(net) net.setOptions({ renderer: { layerFocus: activeLayerFocusZ } });
+  renderLayerStackLegend();
+}
+
+function toggle25DMode(){
+  ensureLayer25DControls();
+  layerMode25D = !layerMode25D;
+  if(!layerMode25D) activeLayerFocusZ = null;
+  const btn = document.getElementById('layer25d-btn');
+  if(btn){
+    btn.setAttribute('aria-pressed', layerMode25D ? 'true' : 'false');
+  }
+  if(net){
+    net.setOptions({ renderer: { elevationMode: layerMode25D, layerVisibility: Object.assign({}, layerVisibility), layerFocus: activeLayerFocusZ } });
+  }
+  renderLayerStackLegend();
+  if(graphInitialized) refreshGraph();
+}
+
+function renderCrossLayerCardHtml(opts){
+  const node = opts && opts.node;
+  const bridge = (opts && opts.bridge) || (opts && Array.isArray(opts.bridges) && opts.bridges[0]) || null;
+  const wv = (bridge && bridge.targetWorldview) || (node && node.worldview) || 'fictional';
+  const wvLabel = tr(wv === 'fictional' ? 'ws.graph.worldview_fictional' : 'ws.graph.worldview_real');
+  const title = (node && node.label) || (bridge && bridge.targetName) || tr('ws.graph.cross_layer_title');
+  const themeLabel = (bridge && bridge.themeLabel) || (node && node.themeLabel) || '-';
+  const kbNum = (bridge && bridge.kbNumber) || (node && node.kbNumber) || '';
+  const themeNum = (bridge && bridge.themeNumber) || (node && node.themeNumber) || '';
+  const targetZ = (bridge && bridge.targetZ != null) ? bridge.targetZ : (node && node.layerZ != null ? node.layerZ : -1);
+  const summary = (bridge && bridge.summary) || (node && node.obs) || tr('ws.graph.cross_layer_no_summary');
+  const kbBadge = kbNum ? ('#' + kbNum) : ((node && node.kbLabel) || '-');
+  let h = '<section class="console-subcard cross-layer-card">';
+  h += '<div class="cross-layer-head"><h3 class="cross-layer-title">' + ((window.ClaireIcons && window.ClaireIcons.svg('layers-25d')) || '') + '<span>' + esc(title) + '</span></h3>';
+  h += '<span class="cross-layer-pills"><span class="pref-pill">' + esc(tr('ws.graph.cross_layer_readonly')) + '</span><span class="pref-pill" data-wv="' + esc(wv) + '">' + esc(wvLabel) + '</span></span></div>';
+  h += '<dl class="console-kv">';
+  h += '<dt>' + esc(tr('ws.graph.cross_layer_theme')) + '</dt><dd>' + esc(themeLabel) + '</dd>';
+  h += '<dt>' + esc(tr('ws.graph.cross_layer_kb')) + '</dt><dd><span class="pref-pill">' + esc(kbBadge) + '</span></dd>';
+  if(bridge && bridge.bridgeKind){
+    h += '<dt>' + esc(tr('ws.graph.cross_layer_kind')) + '</dt><dd>' + esc(bridge.bridgeKind) + '</dd>';
+  }
+  h += '<dt>' + esc(tr('ws.graph.cross_layer_summary')) + '</dt><dd>' + esc(summary) + '</dd>';
+  h += '</dl>';
+  h += '<div class="console-actions"><button type="button" class="pref-btn pref-btn-accent" onclick="diveIntoLayer(' + jsArg(kbNum) + ',' + jsArg(themeNum) + ',' + Number(targetZ) + ')">' + ((window.ClaireIcons && window.ClaireIcons.svg('layers-25d')) || '') + '<span>' + esc(tr('ws.graph.dive_into_layer')) + '</span></button></div>';
+  h += '</section>';
+  return h;
+}
+
+function openCrossLayerCard(opts){
+  const p = document.getElementById('panel');
+  if(!p) return;
+  currentNodeData = null;
+  contextPinned = true;
+  p.innerHTML = renderCrossLayerCardHtml(opts);
+  openDetailPane();
+}
+
+async function diveIntoLayer(kbNumber, themeNumber, targetZ){
+  if(net && typeof net.diveToLayer === 'function'){
+    try{ await net.diveToLayer(targetZ || 0, 320); }catch(_){}
+  }
+  let targetKey = /^[1-9]\d*$/.test(String(kbNumber || '')) ? String(kbNumber) : '';
+  if(!targetKey && themeNumber && typeof findTheme === 'function'){
+    const found = findTheme(themeNumber);
+    if(found) targetKey = getThemeKey(found);
+  }
+  if(typeof window.ClaireDiveHandler === 'function'){
+    window.ClaireDiveHandler({ kbNumber: targetKey, themeNumber: String(themeNumber || ''), targetZ: Number(targetZ || 0) });
+    return;
+  }
+  if(targetKey){
+    window.location.assign(kbHomePath(targetKey));
+  }
+}
+
+window.toggle25DMode = toggle25DMode;
+window.setLayerFocus = setLayerFocus;
+window.cycleLayerFocus = cycleLayerFocus;
+window.diveIntoLayer = diveIntoLayer;
 
 

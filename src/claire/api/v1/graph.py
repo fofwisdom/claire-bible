@@ -8,11 +8,14 @@ from typing import Any, Literal
 from starlette.requests import Request
 from starlette.responses import JSONResponse
 
+from ...collaboration import worldview as worldview_mod
 from ...extract.provider import _accepts_kwarg
+from ...ontology.bridges import is_mention_bridge
 from ...ontology.label_language import display_label
 from ...retrieval.query import search as _retrieval_search
-from ...store import db as dbm, permalinks
-from ...store.queries import graph_json, node_detail
+from ...store import db as dbm, layer_bridges, permalinks
+from ...store.knowledge_base import KnowledgeBaseInfo
+from ...store.queries import graph_json, kb_cross_layer_bridges_detail, node_detail
 from ...store.temporal import TemporalValidationError, normalize_utc_instant
 from ...store.vectors import make_vector_store
 from ..mcp_tools import graph_neighbors_impl, graph_path_impl
@@ -35,15 +38,20 @@ from ._context import (
 from .errors import V1Error, not_found_error, v1_endpoint
 from .pagination import parse_limit
 from .schemas import (
+    EntityBridgeItem,
     EntityDetailResponse,
     EntityNeighborsResponse,
     EntityRelationSummary,
     EntitySourceDocument,
+    GraphBridgeItem,
     GraphEntityItem,
     GraphPathEntityItem,
     GraphPathRelationItem,
     GraphPathResponse,
     GraphRelationItem,
+    GraphRemoteEntity,
+    GraphRemoteLayer,
+    GraphRemoteRelation,
     GraphResponse,
     GraphStats,
     NeighborEntityItem,
@@ -57,10 +65,37 @@ from .schemas import (
 
 MAX_NEIGHBORS_LIMIT = 200
 MAX_PATH_HOPS = 8
+MAX_REMOTE_LAYERS_CAP = 5
+MAX_REMOTE_NODES_CAP = 100
 
 
 def _direction(raw: Any) -> Literal["in", "out"]:
     return "out" if str(raw) == "out" else "in"
+
+
+def _can_view_kb_bridges(ctx: V1Context, request: Request, kb: KnowledgeBaseInfo) -> bool:
+    del ctx
+    if not kb.is_personal:
+        return True
+    principal = enforce_v1_auth_policy(request)
+    return (
+        principal.account_id is not None
+        and kb.account_id is not None
+        and int(principal.account_id) == int(kb.account_id)
+        and request_auth_scope(request) != "anonymous"
+    )
+
+
+def _parse_layers_flag(request: Request) -> bool:
+    raw = request.query_params.get("layers")
+    if raw is None or not raw.strip():
+        return False
+    val = raw.strip().lower()
+    if val in ("1", "true"):
+        return True
+    if val in ("0", "false"):
+        return False
+    raise V1Error(400, "invalid_layers", "layers must be 0 or 1")
 
 
 def _parse_bool_query(request: Request, name: str, *, default: bool) -> bool:
@@ -209,56 +244,178 @@ def build_graph_handlers(ctx: V1Context) -> dict[str, Any]:
         lang_kwargs = entity_language_kwargs(request)
         include_inferred = _parse_bool_query(request, "include_inferred", default=True)
         as_of = _parse_as_of_query(request)
+        include_layers = _parse_layers_flag(request)
+        try:
+            max_remote_layers = parse_limit(request.query_params.get("max_remote_layers"), default=3, minimum=1, maximum=MAX_REMOTE_LAYERS_CAP)
+        except ValueError as exc:
+            raise V1Error(400, "invalid_max_remote_layers", f"max_remote_layers must be an integer between 1 and {MAX_REMOTE_LAYERS_CAP}") from exc
+        try:
+            max_remote_nodes = parse_limit(request.query_params.get("max_remote_nodes"), default=48, minimum=1, maximum=MAX_REMOTE_NODES_CAP)
+        except ValueError as exc:
+            raise V1Error(400, "invalid_max_remote_nodes", f"max_remote_nodes must be an integer between 1 and {MAX_REMOTE_NODES_CAP}") from exc
+        can_view_bridges = _can_view_kb_bridges(ctx, request, kb)
 
         def _load() -> GraphResponse:
             conn = dbm.connect_existing(kb_settings.db_file, readonly=True)
             try:
                 raw = graph_json(conn, include_hidden=include_hidden, kb_id=kb.id, include_inferred=include_inferred, as_of=as_of, **lang_kwargs)
+                entities = [
+                    GraphEntityItem(
+                        id=str(n["id"]),
+                        name=str(n["label"]),
+                        type=str(n["group"]),
+                        sources=[str(s) for s in (n.get("sources") or [])],
+                        observation_preview=str(n.get("obs") or ""),
+                        created_at=float(n["created_at"]) if n.get("created_at") is not None else None,
+                        degree=int(n.get("degree") or 0),
+                    )
+                    for n in (raw.get("nodes") or [])
+                ]
+                relations = [
+                    GraphRelationItem(
+                        id=str(e["id"]),
+                        source_id=str(e["from"]),
+                        target_id=str(e["to"]),
+                        type=str(e["label"]),
+                        provisional=bool(e.get("provisional", False)),
+                        origin=e.get("origin"),
+                        rule_id=e.get("rule_id"),
+                        inferred=bool(e.get("inferred", False)),
+                        valid_from=e.get("valid_from"),
+                        valid_to=e.get("valid_to"),
+                        contradiction_group_id=e.get("contradiction_group_id"),
+                    )
+                    for e in (raw.get("edges") or [])
+                ]
+                raw_stats = raw.get("stats") or {}
+                stats = GraphStats(
+                    entities=int(raw_stats.get("entities", len(entities))),
+                    relations=int(raw_stats.get("relations", len(relations))),
+                    max_degree=int(raw_stats.get("max_degree", 0)),
+                )
+                layers_out: list[GraphRemoteLayer] | None = None
+                bridges_out: list[GraphBridgeItem] | None = None
+                if include_layers:
+                    if can_view_bridges:
+                        portal = layer_bridges.query_portal_subgraph(
+                            conn,
+                            kb_id=kb.id,
+                            max_remote_layers=max_remote_layers,
+                            max_remote_nodes=max_remote_nodes,
+                            visible_source_entity_ids={ent.id for ent in entities},
+                            include_hidden=include_hidden,
+                        )
+                        node_lookup: dict[tuple[str, str], dict[str, Any]] = {}
+                        layers_out = []
+                        for layer in portal.get("layers") or []:
+                            wv: Literal["real", "fictional"] = "fictional" if layer.get("knowledge_type") == "fictional" else "real"
+                            theme_num = layer.get("theme_number")
+                            canon_num = layer.get("canonical_kb_number")
+                            canon_lbl = str(layer.get("canonical_kb_label") or "")
+                            r_nodes = []
+                            for rn in layer.get("nodes") or []:
+                                r_nodes.append(
+                                    GraphRemoteEntity(
+                                        id=str(rn["id"]),
+                                        name=str(rn["name"]),
+                                        type=str(rn["type"]),
+                                        layer_z=int(rn["layer_z"]),
+                                        is_anchor=bool(rn["is_anchor"]),
+                                        anchor_entity_id=str(rn["anchor_entity_id"]),
+                                        observation_preview=str(rn.get("observation_preview") or ""),
+                                    )
+                                )
+                                node_lookup[(str(theme_num or ""), str(rn["id"]))] = rn
+                            r_edges = [
+                                GraphRemoteRelation(
+                                    id=str(re["id"]),
+                                    source_id=str(re["source_id"]),
+                                    target_id=str(re["target_id"]),
+                                    type=str(re["type"]),
+                                )
+                                for re in (layer.get("edges") or [])
+                            ]
+                            layers_out.append(
+                                GraphRemoteLayer(
+                                    theme_number=theme_num,
+                                    theme_label=str(layer.get("theme_label") or ""),
+                                    knowledge_type=wv,
+                                    worldview=wv,
+                                    z=int(layer["z"]),
+                                    canonical_kb_number=canon_num,
+                                    canonical_kb_label=canon_lbl,
+                                    resolved_kb_number=canon_num,
+                                    resolved_kb_label=canon_lbl,
+                                    nodes=r_nodes,
+                                    edges=r_edges,
+                                )
+                            )
+                        try:
+                            base_wv: Literal["real", "fictional"] = worldview_mod.effective_worldview(conn, kb.id)
+                        except (KeyError, ValueError):
+                            base_wv = "fictional" if kb.effective_knowledge_type == "fictional" else "real"
+                        bridges_out = []
+                        for br in portal.get("bridges") or []:
+                            t_num = br.get("target_theme_number")
+                            t_eid = str(br.get("resolved_target_entity_id") or "")
+                            r_node = node_lookup.get((str(t_num or ""), t_eid))
+                            src_wv: Literal["real", "fictional"] = base_wv
+                            src_doc_id = br.get("source_document_id")
+                            if src_doc_id:
+                                drow = conn.execute("SELECT worldview_hint FROM documents WHERE id=? AND kb_id=?", (str(src_doc_id), kb.id)).fetchone()
+                                if drow is not None and kb.is_personal and drow[0] == "real" and is_mention_bridge(str(br["bridge_kind"])):
+                                    src_wv = "real"
+                                else:
+                                    try:
+                                        doc_wv = worldview_mod.document_worldview(conn, kb.id, str(src_doc_id))
+                                        src_wv = "fictional" if doc_wv != "real" else "real"
+                                    except (KeyError, ValueError):
+                                        src_wv = base_wv
+                            bridges_out.append(
+                                GraphBridgeItem(
+                                    id=str(br["id"]),
+                                    source_entity_id=str(br["source_entity_id"]),
+                                    source_document_id=br.get("source_document_id"),
+                                    source_worldview=src_wv,
+                                    target_theme_number=t_num,
+                                    target_theme_label=str(br.get("target_theme_label") or ""),
+                                    target_worldview="fictional" if br.get("target_worldview") == "fictional" else "real",
+                                    resolved_target_kb_number=br.get("resolved_target_kb_number"),
+                                    resolved_target_entity_id=br.get("resolved_target_entity_id"),
+                                    target_name=str(r_node["name"]) if r_node is not None else str(br["target_norm_name"]),
+                                    target_norm_name=str(br["target_norm_name"]),
+                                    target_entity_type=str(br["target_entity_type"]),
+                                    target_summary=str(r_node.get("observation_preview") or "") if r_node is not None else "",
+                                    bridge_kind=br["bridge_kind"],
+                                    origin=br["origin"],
+                                    status=br["status"],
+                                    confidence=float(br["confidence"]),
+                                    rationale=str(br.get("rationale") or ""),
+                                    layer_z=int(br["layer_z"]),
+                                    created_at=float(br["created_at"]),
+                                    updated_at=float(br["updated_at"]),
+                                )
+                            )
+                    else:
+                        layers_out = []
+                        bridges_out = []
+                return GraphResponse(
+                    kb_number=kb_number_str(kb),
+                    entities=entities,
+                    relations=relations,
+                    stats=stats,
+                    layers=layers_out,
+                    bridges=bridges_out,
+                )
             finally:
                 conn.close()
-            entities = [
-                GraphEntityItem(
-                    id=str(n["id"]),
-                    name=str(n["label"]),
-                    type=str(n["group"]),
-                    sources=[str(s) for s in (n.get("sources") or [])],
-                    observation_preview=str(n.get("obs") or ""),
-                    created_at=float(n["created_at"]) if n.get("created_at") is not None else None,
-                    degree=int(n.get("degree") or 0),
-                )
-                for n in (raw.get("nodes") or [])
-            ]
-            relations = [
-                GraphRelationItem(
-                    id=str(e["id"]),
-                    source_id=str(e["from"]),
-                    target_id=str(e["to"]),
-                    type=str(e["label"]),
-                    provisional=bool(e.get("provisional", False)),
-                    origin=e.get("origin"),
-                    rule_id=e.get("rule_id"),
-                    inferred=bool(e.get("inferred", False)),
-                    valid_from=e.get("valid_from"),
-                    valid_to=e.get("valid_to"),
-                    contradiction_group_id=e.get("contradiction_group_id"),
-                )
-                for e in (raw.get("edges") or [])
-            ]
-            raw_stats = raw.get("stats") or {}
-            stats = GraphStats(
-                entities=int(raw_stats.get("entities", len(entities))),
-                relations=int(raw_stats.get("relations", len(relations))),
-                max_degree=int(raw_stats.get("max_degree", 0)),
-            )
-            return GraphResponse(
-                kb_number=kb_number_str(kb),
-                entities=entities,
-                relations=relations,
-                stats=stats,
-            )
 
         payload = await asyncio.to_thread(_load)
-        return JSONResponse(payload.model_dump())
+        data = payload.model_dump()
+        if not include_layers:
+            data.pop("layers", None)
+            data.pop("bridges", None)
+        return JSONResponse(data)
 
     @v1_endpoint
     async def get_entity(request: Request) -> JSONResponse:
@@ -275,8 +432,11 @@ def build_graph_handlers(ctx: V1Context) -> dict[str, Any]:
         lang_kwargs = entity_language_kwargs(request)
         include_inferred = _parse_bool_query(request, "include_inferred", default=True)
         as_of = _parse_as_of_query(request)
+        include_bridges = _parse_bool_query(request, "include_bridges", default=False)
+        can_view_bridges = _can_view_kb_bridges(ctx, request, kb)
 
         def _load() -> EntityDetailResponse | None:
+            bridges_list: list[EntityBridgeItem] | None = None
             conn = dbm.connect_existing(kb_settings.db_file, readonly=True)
             try:
                 rep = node_detail(
@@ -293,6 +453,40 @@ def build_graph_handlers(ctx: V1Context) -> dict[str, Any]:
                     return None
                 if mask_sources and isinstance(rep.get("documents"), list):
                     rep["documents"] = apply_source_rule(conn, kb, rep["documents"])
+                if include_bridges:
+                    if can_view_bridges:
+                        raw_bridges = kb_cross_layer_bridges_detail(
+                            conn,
+                            kb_id=kb.id,
+                            entity_id=entity_id,
+                            status="active",
+                            include_hidden=include_hidden,
+                            require_active_target=True,
+                        )
+                        bridges_list = [
+                            EntityBridgeItem(
+                                id=item["id"],
+                                bridge_kind=item["bridge_kind"],
+                                origin=item["origin"],
+                                status=item["status"],
+                                confidence=item["confidence"],
+                                rationale=item["rationale"],
+                                source_worldview=item["source_worldview"],
+                                target_theme_number=item["target_theme_number"],
+                                target_theme_label=item["target_theme_label"],
+                                target_worldview=item["target_worldview"],
+                                canonical_kb_number=item["canonical_kb_number"],
+                                canonical_kb_label=item["canonical_kb_label"],
+                                target_entity_id=item["target_entity_id"],
+                                target_name=item["target_name"],
+                                target_norm_name=item["target_norm_name"],
+                                target_entity_type=item["target_entity_type"],
+                                target_summary=item["target_summary"],
+                            )
+                            for item in raw_bridges
+                        ]
+                    else:
+                        bridges_list = []
             finally:
                 conn.close()
 
@@ -378,6 +572,7 @@ def build_graph_handlers(ctx: V1Context) -> dict[str, Any]:
                 relations=relations,
                 propositions=propositions,
                 documents=documents,
+                bridges=bridges_list,
             )
 
         payload = await asyncio.to_thread(_load)
