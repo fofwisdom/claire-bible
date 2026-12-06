@@ -5863,5 +5863,18 @@
   "ws.graph.cross_layer_summary": "Summary",
   "ws.graph.cross_layer_no_summary": "No summary available.",
   "ws.graph.dive_into_layer": "Dive into layer",
-  "ws.graph.cross_layer_bridges": "Cross-layer bridges"
+  "ws.graph.cross_layer_bridges": "Cross-layer bridges",
+  "kb.pub.open_reader": "Open reader",
+  "kb.pub.open_graph": "Open graph",
+  "ws.theme.workspace_badge": "Theme workspace",
+  "ws.theme.back_overview": "Theme overview",
+  "ws.theme.kb_filter_label": "Filter by shared knowledge base",
+  "ws.theme.kb_filter_all": "All shared knowledge bases ({count})",
+  "ws.theme.kb_filter_item": "{label} ({count})",
+  "ws.theme.readonly_source_prefix": "Read-only theme view · Source:",
+  "ws.theme.open_source_kb": "Open source knowledge base",
+  "ws.kb.remove_contrib": "Remove contribution",
+  "ws.kb.select_doc_to_remove": "Select a document before removing its contribution.",
+  "ws.kb.doc_merge_link": "Document merge",
+  "ws.kb.moderation_link": "Moderation"
 }

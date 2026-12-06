@@ -20,7 +20,7 @@ from ...ops.health import liveness_report
 from ...store import auth_db, db as dbm, kb_collab, themes as themes_store
 from ...store.knowledge_base import KnowledgeBaseInfo, embed_mismatch
 from ...store.legacy_hosts import SqliteLegacyHostDirectory
-from ...store.queries import theme_summary
+from ...store.queries import theme_documents_list, theme_graph_payload, theme_summary
 from ...store.vectors import resolve_embed_identity
 from ..namespace import kb_base_path, request_namespace
 from ..security import request_auth_scope
@@ -50,7 +50,14 @@ from .schemas import (
     LegacyHostEntry,
     MeResponse,
     ServerModeInfo,
+    ThemeDocumentItem,
+    ThemeDocumentListResponse,
+    ThemeGraphEdgeItem,
+    ThemeGraphEntityItem,
+    ThemeGraphResponse,
+    ThemeGraphStats,
     ThemeListResponse,
+    ThemeMemberKbSummary,
     ThemeSummary,
     UpdateKnowledgeBaseRequest,
 )
@@ -669,6 +676,89 @@ def build_kb_handlers(ctx: V1Context) -> dict[str, Any]:
         payload = await asyncio.to_thread(_build)
         return JSONResponse(payload.model_dump())
 
+    @v1_endpoint
+    async def list_theme_documents(request: Request) -> JSONResponse:
+        enforce_v1_auth_policy(request)
+        reject_retired_params(request)
+        params = request.query_params
+        raw_theme = str(request.path_params.get("theme_number") or "").strip()
+        try:
+            theme_num_int = ids.parse_public_id(raw_theme)
+        except ValueError as exc:
+            raise V1Error(404, "theme_not_found", "Theme not found") from exc
+        kb_filter = (params.get("kb") or "").strip() or None
+        q = (params.get("q") or "").strip()
+        if len(q) > 200:
+            raise V1Error(400, "invalid_query", "q must be 200 characters or less")
+        try:
+            limit = parse_limit(params.get("limit"), default=50, minimum=1, maximum=300)
+        except ValueError as exc:
+            raise V1Error(400, "invalid_limit", "limit must be an integer between 1 and 300") from exc
+        before = (params.get("before") or "").strip() or None
+        if before:
+            try:
+                dbm.decode_documents_cursor(before)
+            except ValueError as exc:
+                raise V1Error(400, "invalid_cursor", "before must be <fetched_at>:<id>") from exc
+
+        def _build() -> ThemeDocumentListResponse | None:
+            conn = dbm.connect_existing(ctx.settings.db_file, readonly=True)
+            try:
+                theme = themes_store.get_theme_by_number(conn, theme_num_int)
+                if theme is None or str(theme["state"] or "") != "active":
+                    return None
+                data = theme_documents_list(conn, int(theme["id"]), q=q, kb_number=kb_filter, limit=limit, before=before)
+                num_str = ids.format_public_id(int(theme["number"]))
+                ktype: Literal["real", "fictional"] = "fictional" if str(theme["knowledge_type"] or "") == "fictional" else "real"
+                members = [ThemeMemberKbSummary(kb_number=m["kb_number"], label=m["label"], description=m["description"], knowledge_type=m["knowledge_type"], documents=m["documents"], entities=m["entities"], url=m["url"]) for m in data["knowledge_bases"]]
+                docs = [ThemeDocumentItem(**d) for d in data["documents"]]
+                return ThemeDocumentListResponse(theme_number=num_str, theme_label=str(theme["label"]), knowledge_type=ktype, documents=docs, total=int(data["total"]), next_before=data["next_before"], knowledge_bases=members)
+            finally:
+                conn.close()
+
+        payload = await asyncio.to_thread(_build)
+        if payload is None:
+            raise V1Error(404, "theme_not_found", "Theme not found")
+        return JSONResponse(payload.model_dump())
+
+    @v1_endpoint
+    async def get_theme_graph(request: Request) -> JSONResponse:
+        enforce_v1_auth_policy(request)
+        reject_retired_params(request)
+        params = request.query_params
+        raw_theme = str(request.path_params.get("theme_number") or "").strip()
+        try:
+            theme_num_int = ids.parse_public_id(raw_theme)
+        except ValueError as exc:
+            raise V1Error(404, "theme_not_found", "Theme not found") from exc
+        kb_filter = (params.get("kb") or "").strip() or None
+        try:
+            max_nodes = parse_limit(params.get("max_nodes"), default=600, minimum=1, maximum=1200)
+        except ValueError as exc:
+            raise V1Error(400, "invalid_max_nodes", "max_nodes must be an integer between 1 and 1200") from exc
+
+        def _build() -> ThemeGraphResponse | None:
+            conn = dbm.connect_existing(ctx.settings.db_file, readonly=True)
+            try:
+                theme = themes_store.get_theme_by_number(conn, theme_num_int)
+                if theme is None or str(theme["state"] or "") != "active":
+                    return None
+                data = theme_graph_payload(conn, int(theme["id"]), kb_number=kb_filter, max_nodes=max_nodes)
+                num_str = ids.format_public_id(int(theme["number"]))
+                ktype: Literal["real", "fictional"] = "fictional" if str(theme["knowledge_type"] or "") == "fictional" else "real"
+                members = [ThemeMemberKbSummary(kb_number=m["kb_number"], label=m["label"], description=m["description"], knowledge_type=m["knowledge_type"], documents=m["documents"], entities=m["entities"], url=m["url"]) for m in data["knowledge_bases"]]
+                nodes = [ThemeGraphEntityItem(**n) for n in data["nodes"]]
+                edges = [ThemeGraphEdgeItem(**e) for e in data["edges"]]
+                stats = ThemeGraphStats(**data["stats"])
+                return ThemeGraphResponse(theme_number=num_str, theme_label=str(theme["label"]), knowledge_type=ktype, nodes=nodes, edges=edges, stats=stats, knowledge_bases=members)
+            finally:
+                conn.close()
+
+        payload = await asyncio.to_thread(_build)
+        if payload is None:
+            raise V1Error(404, "theme_not_found", "Theme not found")
+        return JSONResponse(payload.model_dump())
+
     return {
         "health": health,
         "me": me,
@@ -678,4 +768,6 @@ def build_kb_handlers(ctx: V1Context) -> dict[str, Any]:
         "update_kb": update_kb,
         "delete_kb": delete_kb,
         "list_themes": list_themes,
+        "list_theme_documents": list_theme_documents,
+        "get_theme_graph": get_theme_graph,
     }

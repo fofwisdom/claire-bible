@@ -1917,3 +1917,239 @@ def format_reference_layer_blocks(bridges: list[dict[str, Any]]) -> str:
         lines.append("(Read-only external reference layer; do not treat as assertions of the primary KB.)")
         blocks.append("\n".join(lines))
     return "\n\n".join(blocks)
+
+
+def theme_member_shared_kbs(conn: sqlite3.Connection, theme_id: int) -> list[dict[str, Any]]:
+    """Return active non-excluded shared KBs that belong to ``theme_id`` with visible document and entity counts."""
+    from ..core import ids as core_ids
+
+    if not _table_exists(conn, "theme_knowledge_bases"):
+        return []
+    rows = conn.execute(
+        "SELECT kb.id, kb.number, kb.label, coalesce(kb.description, '') AS description, kb.knowledge_type "
+        "FROM theme_knowledge_bases tk "
+        "JOIN knowledge_bases kb ON kb.id = tk.kb_id "
+        "JOIN themes t ON t.id = tk.theme_id "
+        "WHERE tk.theme_id = ? AND tk.excluded = 0 AND kb.is_personal = 0 AND kb.state = 'active' AND kb.knowledge_type = t.knowledge_type",
+        (int(theme_id),),
+    ).fetchall()
+    members: list[dict[str, Any]] = []
+    for row in rows:
+        kb_id = int(row["id"])
+        raw_num = row["number"]
+        kb_num = core_ids.format_public_id(int(raw_num)) if raw_num is not None else str(kb_id)
+        doc_count = int(
+            conn.execute(
+                "SELECT COUNT(*) FROM documents WHERE kb_id = ? AND hidden = 0 AND coalesce(extraction_status, 'extracted') != 'pending'",
+                (kb_id,),
+            ).fetchone()[0]
+        )
+        ent_count = int(conn.execute("SELECT COUNT(*) FROM entities WHERE kb_id = ?", (kb_id,)).fetchone()[0])
+        ktype = "fictional" if str(row["knowledge_type"] or "") == "fictional" else "real"
+        members.append(
+            {
+                "id": kb_id,
+                "kb_number": kb_num,
+                "label": str(row["label"] or ""),
+                "description": str(row["description"] or ""),
+                "knowledge_type": ktype,
+                "documents": doc_count,
+                "entities": ent_count,
+                "url": f"/kb/{kb_num}/",
+            }
+        )
+    members.sort(key=lambda m: (-int(m["documents"]), -int(m["entities"]), int(m["id"])))
+    return members
+
+
+def theme_documents_list(
+    conn: sqlite3.Connection,
+    theme_id: int,
+    *,
+    q: str = "",
+    kb_number: str | None = None,
+    limit: int = 50,
+    before: str | None = None,
+) -> dict[str, Any]:
+    """Return paginated visible documents aggregated across active local shared KBs of ``theme_id``."""
+    members = theme_member_shared_kbs(conn, theme_id)
+    cleaned_kb = str(kb_number or "").strip() or None
+    target_members = [m for m in members if cleaned_kb is None or m["kb_number"] == cleaned_kb]
+    if not target_members:
+        return {"documents": [], "total": 0, "next_before": None, "knowledge_bases": members}
+
+    member_by_id = {int(m["id"]): m for m in target_members}
+    kb_ids = sorted(member_by_id)
+    kb_marks = ",".join("?" for _ in kb_ids)
+
+    has_dms = _has_merge_tables(conn)
+    join_sql = " LEFT JOIN document_merge_state dms ON dms.document_id = d.id" if has_dms else ""
+    base_where = [f"d.kb_id IN ({kb_marks})", "d.hidden = 0", "coalesce(d.extraction_status, 'extracted') != 'pending'"]
+    base_params: list[Any] = list(kb_ids)
+    if has_dms:
+        base_where.append("(dms.role IS NULL OR dms.role IN ('representative', 'compiled'))")
+
+    cleaned_q = str(q or "").strip()
+    if cleaned_q:
+        esc_like = "%" + cleaned_q.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
+        if has_dms:
+            member_vis = " AND md.hidden = 0 AND coalesce(md.extraction_status, 'extracted') != 'pending'"
+            base_where.append(f"({_doc_text_clause('d')} OR (dms.merge_id IS NOT NULL AND EXISTS (SELECT 1 FROM document_merge_members mm JOIN documents md ON md.id = mm.document_id WHERE mm.merge_id = dms.merge_id{member_vis} AND {_doc_text_clause('md')})))")
+            base_params.extend([esc_like, esc_like, esc_like, esc_like])
+        else:
+            base_where.append(_doc_text_clause("d"))
+            base_params.extend([esc_like, esc_like])
+
+    total_where_sql = "WHERE " + " AND ".join(base_where)
+    total = int(conn.execute(f"SELECT COUNT(*) c FROM documents d{join_sql} {total_where_sql}", base_params).fetchone()["c"])
+
+    page_where = list(base_where)
+    page_params = list(base_params)
+    if before:
+        before_ts, before_id = dbm.decode_documents_cursor(before)
+        if before_ts is None:
+            page_where.append("(d.fetched_at IS NULL AND d.id < ?)")
+            page_params.append(before_id)
+        else:
+            page_where.append("(d.fetched_at < ? OR (d.fetched_at = ? AND d.id < ?) OR d.fetched_at IS NULL)")
+            page_params.extend([before_ts, before_ts, before_id])
+
+    bounded_limit = max(1, min(int(limit), DOCUMENTS_MAX_LIMIT))
+    page_where_sql = "WHERE " + " AND ".join(page_where)
+    page_params.append(bounded_limit + 1)
+    rows = conn.execute(
+        f"SELECT d.id, d.kb_id, d.title, d.url, d.source_type, d.fetched_at, (d.detail IS NOT NULL AND trim(d.detail) != '') AS has_detail, coalesce(d.detail_format, 'adoc') AS detail_format FROM documents d{join_sql} {page_where_sql} ORDER BY d.fetched_at DESC, d.id DESC LIMIT ?",
+        page_params,
+    ).fetchall()
+
+    has_more = len(rows) > bounded_limit
+    rows = rows[:bounded_limit]
+    merge_by_id = _batch_list_merge_metadata(conn, rows, kb_id=None)
+
+    documents: list[dict[str, Any]] = []
+    for r in rows:
+        doc_id = str(r["id"])
+        row_kb_id = int(r["kb_id"])
+        kb_meta = member_by_id.get(row_kb_id)
+        if kb_meta is None:
+            continue
+        merge_info = merge_by_id.get(doc_id)
+        documents.append(
+            {
+                "id": doc_id,
+                "title": str(r["title"] or "(제목 없음)"),
+                "url": r["url"] if _is_web_url(r["url"]) else None,
+                "source_type": r["source_type"],
+                "fetched_at": r["fetched_at"],
+                "summary": dbm.latest_extraction_summary(conn, doc_id, kb_id=row_kb_id) or "",
+                "member_count": int(merge_info[1]) if merge_info is not None else 1,
+                "pinned": 0,
+                "hidden": 0,
+                "kb_number": kb_meta["kb_number"],
+                "kb_label": kb_meta["label"],
+                "kb_url": kb_meta["url"],
+                "has_detail": bool(r["has_detail"]),
+                "detail_format": str(r["detail_format"] or "adoc"),
+            }
+        )
+    next_before = dbm.encode_documents_cursor(documents[-1]["fetched_at"], documents[-1]["id"]) if (has_more and documents) else None
+    return {"documents": documents, "total": total, "next_before": next_before, "knowledge_bases": members}
+
+
+def theme_graph_payload(
+    conn: sqlite3.Connection,
+    theme_id: int,
+    *,
+    kb_number: str | None = None,
+    max_nodes: int = 600,
+    max_edges: int = 1800,
+) -> dict[str, Any]:
+    """Return read-only aggregated entity graph across active local shared KBs of ``theme_id``."""
+    members = theme_member_shared_kbs(conn, theme_id)
+    cleaned_kb = str(kb_number or "").strip() or None
+    target_members = [m for m in members if cleaned_kb is None or m["kb_number"] == cleaned_kb]
+    if not target_members:
+        return {
+            "nodes": [],
+            "edges": [],
+            "stats": {"nodes": 0, "edges": 0, "documents": 0, "max_degree": 0, "knowledge_bases": 0},
+            "knowledge_bases": members,
+        }
+
+    per_kb_nodes: list[tuple[dict[str, Any], list[dict[str, Any]]]] = []
+    raw_edges: list[dict[str, Any]] = []
+    total_docs = 0
+    for member in target_members:
+        kb_id = int(member["id"])
+        total_docs += int(member["documents"])
+        g = graph_json(conn, include_hidden=False, kb_id=kb_id)
+        nodes_for_kb: list[dict[str, Any]] = []
+        for n in g.get("nodes") or []:
+            node_copy = dict(n)
+            node_copy["kb_number"] = member["kb_number"]
+            node_copy["kb_label"] = member["label"]
+            node_copy["kb_url"] = member["url"]
+            nodes_for_kb.append(node_copy)
+        per_kb_nodes.append((member, nodes_for_kb))
+        for e in g.get("edges") or []:
+            raw_edges.append(
+                {
+                    "id": f"t{kb_id}_{e['id']}",
+                    "source_id": str(e["from"]),
+                    "target_id": str(e["to"]),
+                    "label": str(e["label"]),
+                    "provisional": bool(e.get("provisional")),
+                    "origin": e.get("origin"),
+                    "rule_id": e.get("rule_id"),
+                    "inferred": bool(e.get("inferred")),
+                    "valid_from": e.get("valid_from"),
+                    "valid_to": e.get("valid_to"),
+                    "contradiction_group_id": e.get("contradiction_group_id"),
+                    "kb_number": member["kb_number"],
+                }
+            )
+
+    bounded_nodes = max(1, min(int(max_nodes), 1200))
+    bounded_edges = max(0, min(int(max_edges), 3600))
+    non_empty = [(m, nl) for m, nl in per_kb_nodes if nl]
+    selected_nodes: list[dict[str, Any]] = []
+    if non_empty:
+        total_raw = sum(len(nl) for _, nl in non_empty)
+        if total_raw <= bounded_nodes:
+            for _, nl in non_empty:
+                selected_nodes.extend(nl)
+        else:
+            # Allocate a balanced per-KB node floor before ranking leftovers so smaller member KBs remain visible.
+            base_share = max(1, bounded_nodes // len(non_empty))
+            leftover: list[dict[str, Any]] = []
+            for _, nl in non_empty:
+                ranked = sorted(nl, key=lambda n: (-int(n.get("degree") or 0), -len(n.get("sources") or []), str(n["id"])))
+                selected_nodes.extend(ranked[:base_share])
+                leftover.extend(ranked[base_share:])
+            if len(selected_nodes) < bounded_nodes and leftover:
+                leftover.sort(key=lambda n: (-int(n.get("degree") or 0), -len(n.get("sources") or []), str(n["id"])))
+                selected_nodes.extend(leftover[: bounded_nodes - len(selected_nodes)])
+            selected_nodes = selected_nodes[:bounded_nodes]
+
+    selected_ids = {str(n["id"]) for n in selected_nodes}
+    edges = [e for e in raw_edges if e["source_id"] in selected_ids and e["target_id"] in selected_ids][:bounded_edges]
+    deg: Counter[str] = Counter()
+    for e in edges:
+        deg[e["source_id"]] += 1
+        deg[e["target_id"]] += 1
+    for n in selected_nodes:
+        n["degree"] = deg.get(str(n["id"]), 0)
+    max_degree = max((int(n["degree"]) for n in selected_nodes), default=0)
+
+    return {
+        "nodes": selected_nodes,
+        "edges": edges,
+        "stats": {
+            "nodes": len(selected_nodes),
+            "edges": len(edges),
+            "documents": total_docs,
+            "max_degree": max_degree,
+            "knowledge_bases": len(target_members),
+        },
+        "knowledge_bases": members,
+    }

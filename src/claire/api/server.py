@@ -878,6 +878,26 @@ def create_app(
             relation = "delegate"
         is_admin = bool(principal.server_role == "admin" and principal.scope == "owner" and principal.account_id is not None)
         answer: dict[str, Any] = {"scope": scope, "server": {"mode": namespace.mode}, "relation": relation, "is_admin": is_admin}
+        if namespace.pinned_kb_id is not None:
+            def _shared_whoami() -> dict[str, Any]:
+                kb = theme_mgr.get_kb(namespace.pinned_kb_id)
+                actor = _kb_actor(request, kb)
+                caps = sorted(c for c in ("read", "review", "curate", "maintain", "document_merge", "remove", "settings", "people", "contribute_direct") if _kb_decide(request, kb, c) == "allow")
+                active_role = actor.membership[0] if (actor.membership is not None and actor.membership[1] == "active") else None
+                return {
+                    "kb_kind": "shared",
+                    "kb_number": ids.format_public_id(kb.number) if kb.number is not None else None,
+                    "kb_archived": kb.state == "archived",
+                    "kb_capabilities": caps,
+                    "kb_role": active_role,
+                }
+
+            try:
+                answer.update(await asyncio.to_thread(_shared_whoami))
+            except KnowledgeBaseNotFound:
+                raise HTTPException(status_code=404, detail="theme not found") from None
+        else:
+            answer["kb_kind"] = "personal"
         if request.scope.get("claire.permalink_dispatch"):
             # Only for the permalink route (PERMALINK_UNIFICATION_DESIGN.md Section 6 rule 4): ``member`` is true for the account of the personal knowledge base of the path and for an active member of its shared knowledge base.
             try:
@@ -3054,6 +3074,44 @@ def create_app(
             raise HTTPException(status_code=404, detail="theme not found")
         if not collections.wants_html(request):
             return JSONResponse(view, headers={"Cache-Control": "private, no-store"} if view["follows"] else None)
+        if request.query_params.get("view", "").strip().lower() in ("reader", "graph"):
+            def _render_theme_workspace() -> str:
+                caller = public_kb_routes._caller_context(request, account_routes.context)
+                storage_key = str(caller.get("storage_key") or "anon")
+                html_text = get_web_ui_renderer().render_graph_html(
+                    s,
+                    include_private=bool(caller["is_authenticated"]),
+                    theme=None,
+                    host=request.headers.get("host"),
+                    request=request,
+                    bootstrap={
+                        "api-base": f"/themes/{view['number']}/",
+                        "root-base": "/",
+                        "storage-key": storage_key,
+                    },
+                    account_id=caller["account_id"] or 1,
+                )
+                meta_payload = {
+                    "number": view["number"],
+                    "label": view["label"],
+                    "description": view["description"],
+                    "knowledge_type": view["knowledge_type"],
+                    "shared_knowledge_bases": view["shared_knowledge_bases"],
+                    "is_authenticated": bool(caller["is_authenticated"]),
+                    "is_admin": bool(caller["is_admin"]),
+                    "scope": caller["scope"],
+                    "home_href": caller["home_href"],
+                }
+                meta_json = json.dumps(meta_payload, ensure_ascii=False).replace("<", "\\u003c").replace(">", "\\u003e").replace("&", "\\u0026")
+                meta_tag = f'<meta name="claire-theme-workspace" content="{html.escape(meta_json, quote=True)}"/>'
+                title_escaped = html.escape(str(view["label"] or ""))
+                html_text = re.sub(r"<title>.*?</title>", lambda _m: f"<title>{title_escaped}</title>", html_text, count=1, flags=re.S)
+                if "</head>" in html_text:
+                    html_text = html_text.replace("</head>", f"{meta_tag}\n</head>", 1)
+                return html_text
+
+            workspace_html = await asyncio.to_thread(_render_theme_workspace)
+            return HTMLResponse(workspace_html, headers={"Vary": "Cookie, Authorization, Sec-Fetch-Dest, Accept", "Referrer-Policy": accounts_common.FORM_PAGE_REFERRER_POLICY})
         return await asyncio.to_thread(_public_page, request, view="theme_detail", title=view["label"], ref=view["number"])
 
     def _admin_themes_payload(conn: sqlite3.Connection, *, origin: str) -> dict[str, Any]:
@@ -4347,7 +4405,7 @@ def create_app(
         response.headers["Vary"] = "Cookie, Authorization, Sec-Fetch-Dest, Accept"
         return response
 
-    _WORKSPACE_LINK_PARAMS = ("doc", "node")
+    _WORKSPACE_LINK_PARAMS = ("doc", "node", "view")
 
     async def _shared_kb_root(request: Request) -> Response | None:
         """``GET /kb/{number}/``: the root of a shared knowledge base (design Section 7).
@@ -4470,12 +4528,20 @@ def create_app(
 
         scope = request_auth_scope(request)
         principal = request_principal(request)
-        account_id = ns.account_id if (ns is not None and ns.account_id is not None) else 1
-        if ns is not None and ns.mode == "network" and principal.account_id != account_id:
-            visible_scope = "anonymous"
+        if ns is not None and ns.pinned_kb_id is not None:
+            if principal.account_id is not None:
+                account_id = principal.account_id
+                include_private = scope in {"owner", "write", "readonly"}
+            else:
+                account_id = 1
+                include_private = False
         else:
-            visible_scope = scope
-        include_private = visible_scope in {"owner", "write", "readonly"}
+            account_id = ns.account_id if (ns is not None and ns.account_id is not None) else 1
+            if ns is not None and ns.mode == "network" and principal.account_id != account_id:
+                visible_scope = "anonymous"
+            else:
+                visible_scope = scope
+            include_private = visible_scope in {"owner", "write", "readonly"}
         theme = None
 
         try:
@@ -5283,10 +5349,10 @@ def create_app(
                 filters["detail"] = detail
                 filters["detail_format"] = render_format
             if "id" in params:
-                ids = [v for v in params.getlist("id") if v]
-                if len(ids) > DOCUMENTS_MAX_IDS:
+                doc_id_filters = [v for v in params.getlist("id") if v]
+                if len(doc_id_filters) > DOCUMENTS_MAX_IDS:
                     raise ValueError(f"id can be given {DOCUMENTS_MAX_IDS} times or less")
-                filters["ids"] = ids
+                filters["ids"] = doc_id_filters
         except ValueError as exc:
             return JSONResponse({"error": str(exc)}, status_code=400)
 
@@ -5297,6 +5363,27 @@ def create_app(
                 page = documents_page(conn, limit, before=before, include_hidden=include_hidden, kb_id=theme.id, list_func=documents_list, **filters)
                 if hides_sources:
                     page["documents"] = _apply_source_rule(conn, theme, page["documents"])
+                if theme.is_shared and page["documents"]:
+                    kb_num = ids.format_public_id(theme.number) if theme.number is not None else None
+                    doc_ids = [str(d["id"]) for d in page["documents"] if d.get("id")]
+                    contrib_by_doc: dict[str, tuple[str, str]] = {}
+                    if doc_ids:
+                        marks = ",".join("?" for _ in doc_ids)
+                        for row in conn.execute(
+                            f"SELECT document_id, public_id, state FROM kb_contributions WHERE kb_id=? AND document_id IN ({marks})",
+                            (theme.id, *doc_ids),
+                        ).fetchall():
+                            contrib_by_doc[str(row["document_id"])] = (
+                                ids.format_public_id(int(row["public_id"])),
+                                str(row["state"] or ""),
+                            )
+                    for doc in page["documents"]:
+                        if kb_num is not None:
+                            doc["kb_number"] = kb_num
+                        c_info = contrib_by_doc.get(str(doc.get("id") or ""))
+                        if c_info is not None:
+                            doc["contribution_number"] = c_info[0]
+                            doc["contribution_state"] = c_info[1]
                 return {
                     "documents": page["documents"],
                     "format_status": format_status,
@@ -5457,8 +5544,8 @@ def create_app(
         # A hidden document (also the copy of a pending or hidden contribution) is for the account of a personal knowledge base and for the reviewers of a shared one (design Sections 6.2, 9.4, 9.6).
         include_hidden = _sees_hidden(request, theme)
         hides_sources = _hides_sources(request, theme)
-        # Only the owner of a personal knowledge base can add renditions via POST /api/v1/kbs/{kb}/documents/{doc_id}/renditions.
-        can_add_renditions = bool(theme.is_personal and request_auth_scope(request) == "owner" and _kb_decide(request, theme, "curate") == "allow")
+        # Callers with owner scope and curate capability can add renditions via POST /api/v1/kbs/{kb}/documents/{doc_id}/renditions.
+        can_add_renditions = bool(request_auth_scope(request) == "owner" and _kb_decide(request, theme, "curate") == "allow")
 
         def _load(settings: Settings, t_info: KnowledgeBaseInfo) -> dict[str, Any] | None:
             conn = dbm.connect_existing(settings.db_file, readonly=True)
@@ -5470,6 +5557,13 @@ def create_app(
                 if rep is not None:
                     rep["kb_id"] = t_info.id
                     rep["theme_label"] = t_info.label
+                    if t_info.is_shared:
+                        if t_info.number is not None:
+                            rep["kb_number"] = ids.format_public_id(t_info.number)
+                        contrib_row = kb_collab.get_contribution_for_document(conn, t_info.id, document_id)
+                        if contrib_row is not None:
+                            rep["contribution_number"] = ids.format_public_id(int(contrib_row["public_id"]))
+                            rep["contribution_state"] = str(contrib_row["state"] or "")
                     listed_renditions = renditions_store.list_renditions(conn, document_id, t_info.id)
                     by_template = {r.template: r for r in listed_renditions}
                     std_row = by_template.get(PRIMARY_RENDITION_TEMPLATE)

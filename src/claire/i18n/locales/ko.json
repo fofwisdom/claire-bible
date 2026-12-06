@@ -5863,5 +5863,18 @@
   "ws.graph.cross_layer_summary": "요약",
   "ws.graph.cross_layer_no_summary": "요약이 없습니다.",
   "ws.graph.dive_into_layer": "계층으로 들어가기",
-  "ws.graph.cross_layer_bridges": "교차 계층 브리지"
+  "ws.graph.cross_layer_bridges": "교차 계층 브리지",
+  "kb.pub.open_reader": "읽기 화면 열기",
+  "kb.pub.open_graph": "그래프 열기",
+  "ws.theme.workspace_badge": "테마 작업영역",
+  "ws.theme.back_overview": "테마 개요",
+  "ws.theme.kb_filter_label": "공유 지식 베이스 필터",
+  "ws.theme.kb_filter_all": "모든 공유 지식 베이스 ({count})",
+  "ws.theme.kb_filter_item": "{label} ({count})",
+  "ws.theme.readonly_source_prefix": "읽기 전용 테마 보기 · 출처:",
+  "ws.theme.open_source_kb": "원본 지식 베이스 열기",
+  "ws.kb.remove_contrib": "기여 제거",
+  "ws.kb.select_doc_to_remove": "기여를 제거할 문서를 먼저 선택하십시오.",
+  "ws.kb.doc_merge_link": "문서 병합",
+  "ws.kb.moderation_link": "검토 및 관리"
 }

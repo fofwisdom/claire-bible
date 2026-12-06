@@ -175,6 +175,8 @@
         (th.description ? '<p class="obs-subtitle claire-page-sub">' + esc(th.description) + "</p>" : "") +
         '<p class="obs-subtitle claire-page-sub">' + esc(t("themes.counts_federated", { knowledge_bases: th.shared_knowledge_bases || 0, remote: th.remote_knowledge_bases || 0, contributions: th.visible_contributions || 0 })) + "</p></div>";
       h += '<div class="obs-page-head-actions claire-actions">';
+      h += '<a class="claire-btn sec" href="' + esc(themeHref(th.number || ref) + "?view=reader") + '">' + ui().icon("book") + " " + esc(t("kb.pub.open_reader")) + "</a>";
+      h += '<a class="claire-btn sec" href="' + esc(themeHref(th.number || ref) + "?view=graph") + '">' + ui().icon("graph") + " " + esc(t("kb.pub.open_graph")) + "</a>";
       if (bs.is_authenticated) {
         h += '<button type="button" class="claire-btn pri" id="th-contrib-btn">' + ui().icon("merge") + " " + esc(t("campaign.contribute_action")) + "</button>";
         h += '<button type="button" class="claire-btn sec" id="th-make-kb-btn">' + ui().icon("plus") + " " + esc(t("kb.pub.theme_make_kb")) + "</button>";
@@ -275,6 +277,8 @@
           "</h1>" + (kb.description ? '<p class="obs-subtitle claire-page-sub">' + esc(kb.description) + "</p>" : "") +
           '<p class="obs-subtitle claire-page-sub">' + esc(t("kb.dlg.col_docs")) + ": " + esc((kb.stats && kb.stats.documents) || 0) + " · " + esc(t("kb.dlg.col_entities")) + ": " + esc((kb.stats && kb.stats.entities) || 0) + "</p></div>";
         h += '<div class="obs-page-head-actions claire-actions">';
+        h += '<a class="claire-btn sec" href="' + esc(kbHref(kbNum) + "?view=reader") + '">' + ui().icon("book") + " " + esc(t("kb.pub.open_reader")) + "</a>";
+        h += '<a class="claire-btn sec" href="' + esc(kbHref(kbNum) + "?view=graph") + '">' + ui().icon("graph") + " " + esc(t("kb.pub.open_graph")) + "</a>";
         if (bs.is_authenticated) h += dlgs().kbActionsHtml(kb, { isAdmin: !!bs.is_admin });
         else h += '<a class="claire-btn pri" href="' + esc(loginHref()) + '">' + esc(t("kb.pub.login_to_act")) + "</a>";
         h += "</div></header>";

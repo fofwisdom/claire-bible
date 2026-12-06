@@ -48,10 +48,15 @@ def _caller_context(request: Request, ctx: AccountsContext) -> dict[str, Any]:
                         scope = binding.scope
                         is_auth = True
                         admin = account.role == "admin"
-        if is_auth and mode == "network" and account_id is not None:
-            username = store.get(account_id).username
-            if username:
-                home_href = f"/@{username}/"
+        storage_key = "anon"
+        if is_auth and account_id is not None:
+            try:
+                account_obj = store.get(account_id)
+                storage_key = f"a{account_obj.public_id}"
+                if mode == "network" and account_obj.username:
+                    home_href = f"/@{account_obj.username}/"
+            except accounts_store.AccountNotFound:
+                pass
     finally:
         conn.close()
     return {
@@ -62,10 +67,11 @@ def _caller_context(request: Request, ctx: AccountsContext) -> dict[str, Any]:
         "home_href": home_href,
         "console_href": "/admin" if admin else "/account",
         "mode": mode,
+        "storage_key": storage_key,
     }
 
 
-def public_appbar_html(request: Request, ctx: AccountsContext, *, active: str = "", kb_ref: str = "") -> str:
+def public_appbar_html(request: Request, ctx: AccountsContext, *, active: str = "", kb_ref: str = "", theme_ref: str = "") -> str:
     """Build the shared public application bar with top-level navigation links (Themes, Directory, About)."""
     caller = _caller_context(request, ctx)
     is_auth = bool(caller["is_authenticated"])
@@ -73,6 +79,18 @@ def public_appbar_html(request: Request, ctx: AccountsContext, *, active: str = 
     end_extra_html = "" if is_auth else f'<a href="/login" class="bar-icon-btn">{escape(t("directory.login"))}</a>'
     kb_picker_items = selectable_kb_nav_items(ctx, account_id=caller["account_id"], home_href=caller["home_href"]) if is_auth else []
     kb_picker_selected = f"/kb/{kb_ref}/" if kb_ref else caller["home_href"]
+    if kb_ref:
+        workspace_href = f"/kb/{kb_ref}/"
+        center_tabs_mode = "links"
+        center_tabs_active = "home"
+    elif theme_ref:
+        workspace_href = f"/themes/{theme_ref}/"
+        center_tabs_mode = "links"
+        center_tabs_active = "home"
+    else:
+        workspace_href = caller["home_href"]
+        center_tabs_mode = "links" if is_auth else ""
+        center_tabs_active = ""
     return get_web_ui_renderer().render_appbar_html(
         bar_id="public-bar",
         brand_id="appbar-brand",
@@ -81,9 +99,9 @@ def public_appbar_html(request: Request, ctx: AccountsContext, *, active: str = 
         center_id="public-bar-center",
         kb_picker_items=kb_picker_items,
         kb_picker_selected=kb_picker_selected,
-        center_tabs_mode="links" if is_auth else "",
-        center_tabs_active="",
-        workspace_href=caller["home_href"],
+        center_tabs_mode=center_tabs_mode,
+        center_tabs_active=center_tabs_active,
+        workspace_href=workspace_href,
         end_id="public-bar-end",
         end_extra_html=end_extra_html,
         ingest_enabled=can_write,
@@ -122,7 +140,7 @@ def render_public_kb_page(
     }
     bootstrap_json = json.dumps(bootstrap, ensure_ascii=False).replace("<", "\\u003c").replace(">", "\\u003e").replace("&", "\\u0026")
     active_nav = "themes" if view in ("themes_list", "theme_detail", "kb_detail") else ""
-    appbar_html = public_appbar_html(request, ctx, active=active_nav, kb_ref=(ref or "") if view == "kb_detail" else "")
+    appbar_html = public_appbar_html(request, ctx, active=active_nav, kb_ref=(ref or "") if view == "kb_detail" else "", theme_ref=(ref or "") if view == "theme_detail" else "")
     footer_links_html = (
         f'<a href="/">{escape(t("kb.pub.nav_home"))}</a>'
         f'<a href="/themes">{escape(t("kb.pub.nav_themes"))}</a>'

@@ -1557,3 +1557,100 @@ class DismissBridgeSuggestionResponse(SealedModel):
 
     kb_number: str | None
     suggestion: BridgeSuggestionItem
+
+
+class ThemeMemberKbSummary(SealedModel):
+    """Summary of an active local shared KB belonging to a theme."""
+
+    kb_number: str
+    label: str
+    description: str = ""
+    knowledge_type: WorldviewLiteral
+    documents: int
+    entities: int
+    url: str
+
+
+class ThemeDocumentItem(SealedModel):
+    """Visible document summary entry inside an aggregated theme workspace."""
+
+    id: str
+    title: str
+    summary: str = ""
+    source_type: str | None = None
+    url: str | None = None
+    fetched_at: float | None = None
+    kb_number: str
+    kb_label: str
+    kb_url: str
+    member_count: int = 1
+    pinned: int = 0
+    hidden: int = 0
+    has_detail: bool = False
+    detail_format: str = "adoc"
+
+
+class ThemeDocumentListResponse(SealedModel):
+    """Paginated response for `GET /api/v1/themes/{theme_number}/documents`."""
+
+    theme_number: str
+    theme_label: str
+    knowledge_type: WorldviewLiteral
+    documents: list[ThemeDocumentItem]
+    total: int
+    next_before: str | None = None
+    knowledge_bases: list[ThemeMemberKbSummary]
+
+
+class ThemeGraphEntityItem(SealedModel):
+    """Entity vertex in an aggregated theme graph."""
+
+    id: str
+    label: str
+    group: str
+    sources: list[str]
+    obs: str = ""
+    degree: int
+    created_at: float | None = None
+    kb_number: str
+    kb_label: str
+    kb_url: str
+
+
+class ThemeGraphEdgeItem(SealedModel):
+    """Intra-KB directed edge inside an aggregated theme graph."""
+
+    id: str
+    source_id: str
+    target_id: str
+    label: str
+    provisional: bool = False
+    origin: str | None = None
+    rule_id: str | None = None
+    inferred: bool = False
+    valid_from: str | None = None
+    valid_to: str | None = None
+    contradiction_group_id: str | None = None
+    kb_number: str
+
+
+class ThemeGraphStats(SealedModel):
+    """Summary counts for an aggregated theme graph."""
+
+    nodes: int
+    edges: int
+    documents: int
+    max_degree: int
+    knowledge_bases: int
+
+
+class ThemeGraphResponse(SealedModel):
+    """Response for `GET /api/v1/themes/{theme_number}/graph`."""
+
+    theme_number: str
+    theme_label: str
+    knowledge_type: WorldviewLiteral
+    nodes: list[ThemeGraphEntityItem]
+    edges: list[ThemeGraphEdgeItem]
+    stats: ThemeGraphStats
+    knowledge_bases: list[ThemeMemberKbSummary]

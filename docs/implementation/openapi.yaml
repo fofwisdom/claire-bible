@@ -243,6 +243,126 @@ paths:
             type: integer
             default: 50
           description: "Maximum items per page (1-100)."
+  "/api/v1/themes/{theme_number}/documents":
+    get:
+      tags:
+        - "Knowledge Bases"
+      summary: "List aggregated visible documents of a theme"
+      description: "Return visible documents aggregated across active local shared knowledge bases belonging to a theme, with optional member KB filter and keyset pagination."
+      operationId: v1ListThemeDocuments
+      x-claire-access: read
+      x-claire-surface: system
+      x-claire-capability: "none"
+      security:
+        - OAuth2:
+            - readonly
+        - BearerAuth: []
+        - SessionCookie: []
+      responses:
+        "200":
+          description: "List aggregated visible documents of a theme"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ThemeDocumentListResponse"
+        "400":
+          description: "Invalid request parameters or JSON body."
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+        "404":
+          description: "Resource not found or inaccessible."
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+      parameters:
+        - name: theme_number
+          in: path
+          required: true
+          schema:
+            type: string
+          description: "External 18-digit target theme number."
+        - name: kb
+          in: query
+          required: false
+          schema:
+            type: string
+          description: "Optional member shared KB number filter."
+        - name: q
+          in: query
+          required: false
+          schema:
+            type: string
+          description: "Optional title or summary search query."
+        - name: before
+          in: query
+          required: false
+          schema:
+            type: string
+          description: "Opaque keyset pagination cursor (<fetched_at>:<id>)."
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            default: 50
+          description: "Maximum items per page (1-300)."
+  "/api/v1/themes/{theme_number}/graph":
+    get:
+      tags:
+        - "Knowledge Bases"
+      summary: "Get aggregated graph of a theme"
+      description: "Return a bounded read-only graph aggregating entities and intra-KB relations across active local shared knowledge bases belonging to a theme."
+      operationId: v1GetThemeGraph
+      x-claire-access: read
+      x-claire-surface: system
+      x-claire-capability: "none"
+      security:
+        - OAuth2:
+            - readonly
+        - BearerAuth: []
+        - SessionCookie: []
+      responses:
+        "200":
+          description: "Get aggregated graph of a theme"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ThemeGraphResponse"
+        "400":
+          description: "Invalid request parameters or JSON body."
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+        "404":
+          description: "Resource not found or inaccessible."
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+      parameters:
+        - name: theme_number
+          in: path
+          required: true
+          schema:
+            type: string
+          description: "External 18-digit target theme number."
+        - name: kb
+          in: query
+          required: false
+          schema:
+            type: string
+          description: "Optional member shared KB number filter."
+        - name: max_nodes
+          in: query
+          required: false
+          schema:
+            type: integer
+            default: 600
+          description: "Maximum nodes returned across theme member KBs (1-1200)."
   "/api/v1/kbs/personal/ingest":
     post:
       tags:
@@ -10282,6 +10402,305 @@ components:
         - scope
       title: SupportBundleSummary
       type: object
+    ThemeDocumentItem:
+      additionalProperties: false
+      description: "Visible document summary entry inside an aggregated theme workspace."
+      properties:
+        id:
+          title: Id
+          type: string
+        title:
+          title: Title
+          type: string
+        summary:
+          default: ""
+          title: Summary
+          type: string
+        source_type:
+          anyOf:
+            - type: string
+            - type: "null"
+          default: null
+          title: "Source Type"
+        url:
+          anyOf:
+            - type: string
+            - type: "null"
+          default: null
+          title: Url
+        fetched_at:
+          anyOf:
+            - type: number
+            - type: "null"
+          default: null
+          title: "Fetched At"
+        kb_number:
+          title: "Kb Number"
+          type: string
+        kb_label:
+          title: "Kb Label"
+          type: string
+        kb_url:
+          title: "Kb Url"
+          type: string
+        member_count:
+          default: 1
+          title: "Member Count"
+          type: integer
+        pinned:
+          default: 0
+          title: Pinned
+          type: integer
+        hidden:
+          default: 0
+          title: Hidden
+          type: integer
+        has_detail:
+          default: false
+          title: "Has Detail"
+          type: boolean
+        detail_format:
+          default: adoc
+          title: "Detail Format"
+          type: string
+      required:
+        - id
+        - title
+        - kb_number
+        - kb_label
+        - kb_url
+      title: ThemeDocumentItem
+      type: object
+    ThemeDocumentListResponse:
+      additionalProperties: false
+      description: "Paginated response for `GET /api/v1/themes/{theme_number}/documents`."
+      properties:
+        theme_number:
+          title: "Theme Number"
+          type: string
+        theme_label:
+          title: "Theme Label"
+          type: string
+        knowledge_type:
+          enum:
+            - real
+            - fictional
+          title: "Knowledge Type"
+          type: string
+        documents:
+          items:
+            "$ref": "#/components/schemas/ThemeDocumentItem"
+          title: Documents
+          type: array
+        total:
+          title: Total
+          type: integer
+        next_before:
+          anyOf:
+            - type: string
+            - type: "null"
+          default: null
+          title: "Next Before"
+        knowledge_bases:
+          items:
+            "$ref": "#/components/schemas/ThemeMemberKbSummary"
+          title: "Knowledge Bases"
+          type: array
+      required:
+        - theme_number
+        - theme_label
+        - knowledge_type
+        - documents
+        - total
+        - knowledge_bases
+      title: ThemeDocumentListResponse
+      type: object
+    ThemeGraphEdgeItem:
+      additionalProperties: false
+      description: "Intra-KB directed edge inside an aggregated theme graph."
+      properties:
+        id:
+          title: Id
+          type: string
+        source_id:
+          title: "Source Id"
+          type: string
+        target_id:
+          title: "Target Id"
+          type: string
+        label:
+          title: Label
+          type: string
+        provisional:
+          default: false
+          title: Provisional
+          type: boolean
+        origin:
+          anyOf:
+            - type: string
+            - type: "null"
+          default: null
+          title: Origin
+        rule_id:
+          anyOf:
+            - type: string
+            - type: "null"
+          default: null
+          title: "Rule Id"
+        inferred:
+          default: false
+          title: Inferred
+          type: boolean
+        valid_from:
+          anyOf:
+            - type: string
+            - type: "null"
+          default: null
+          title: "Valid From"
+        valid_to:
+          anyOf:
+            - type: string
+            - type: "null"
+          default: null
+          title: "Valid To"
+        contradiction_group_id:
+          anyOf:
+            - type: string
+            - type: "null"
+          default: null
+          title: "Contradiction Group Id"
+        kb_number:
+          title: "Kb Number"
+          type: string
+      required:
+        - id
+        - source_id
+        - target_id
+        - label
+        - kb_number
+      title: ThemeGraphEdgeItem
+      type: object
+    ThemeGraphEntityItem:
+      additionalProperties: false
+      description: "Entity vertex in an aggregated theme graph."
+      properties:
+        id:
+          title: Id
+          type: string
+        label:
+          title: Label
+          type: string
+        group:
+          title: Group
+          type: string
+        sources:
+          items:
+            type: string
+          title: Sources
+          type: array
+        obs:
+          default: ""
+          title: Obs
+          type: string
+        degree:
+          title: Degree
+          type: integer
+        created_at:
+          anyOf:
+            - type: number
+            - type: "null"
+          default: null
+          title: "Created At"
+        kb_number:
+          title: "Kb Number"
+          type: string
+        kb_label:
+          title: "Kb Label"
+          type: string
+        kb_url:
+          title: "Kb Url"
+          type: string
+      required:
+        - id
+        - label
+        - group
+        - sources
+        - degree
+        - kb_number
+        - kb_label
+        - kb_url
+      title: ThemeGraphEntityItem
+      type: object
+    ThemeGraphResponse:
+      additionalProperties: false
+      description: "Response for `GET /api/v1/themes/{theme_number}/graph`."
+      properties:
+        theme_number:
+          title: "Theme Number"
+          type: string
+        theme_label:
+          title: "Theme Label"
+          type: string
+        knowledge_type:
+          enum:
+            - real
+            - fictional
+          title: "Knowledge Type"
+          type: string
+        nodes:
+          items:
+            "$ref": "#/components/schemas/ThemeGraphEntityItem"
+          title: Nodes
+          type: array
+        edges:
+          items:
+            "$ref": "#/components/schemas/ThemeGraphEdgeItem"
+          title: Edges
+          type: array
+        stats:
+          "$ref": "#/components/schemas/ThemeGraphStats"
+        knowledge_bases:
+          items:
+            "$ref": "#/components/schemas/ThemeMemberKbSummary"
+          title: "Knowledge Bases"
+          type: array
+      required:
+        - theme_number
+        - theme_label
+        - knowledge_type
+        - nodes
+        - edges
+        - stats
+        - knowledge_bases
+      title: ThemeGraphResponse
+      type: object
+    ThemeGraphStats:
+      additionalProperties: false
+      description: "Summary counts for an aggregated theme graph."
+      properties:
+        nodes:
+          title: Nodes
+          type: integer
+        edges:
+          title: Edges
+          type: integer
+        documents:
+          title: Documents
+          type: integer
+        max_degree:
+          title: "Max Degree"
+          type: integer
+        knowledge_bases:
+          title: "Knowledge Bases"
+          type: integer
+      required:
+        - nodes
+        - edges
+        - documents
+        - max_degree
+        - knowledge_bases
+      title: ThemeGraphStats
+      type: object
     ThemeListResponse:
       additionalProperties: false
       description: "Paginated response for `GET /api/v1/themes`."
@@ -10304,6 +10723,44 @@ components:
         - next_cursor
         - total
       title: ThemeListResponse
+      type: object
+    ThemeMemberKbSummary:
+      additionalProperties: false
+      description: "Summary of an active local shared KB belonging to a theme."
+      properties:
+        kb_number:
+          title: "Kb Number"
+          type: string
+        label:
+          title: Label
+          type: string
+        description:
+          default: ""
+          title: Description
+          type: string
+        knowledge_type:
+          enum:
+            - real
+            - fictional
+          title: "Knowledge Type"
+          type: string
+        documents:
+          title: Documents
+          type: integer
+        entities:
+          title: Entities
+          type: integer
+        url:
+          title: Url
+          type: string
+      required:
+        - kb_number
+        - label
+        - knowledge_type
+        - documents
+        - entities
+        - url
+      title: ThemeMemberKbSummary
       type: object
     ThemeSummary:
       additionalProperties: false

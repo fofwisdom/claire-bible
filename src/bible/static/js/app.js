@@ -23,6 +23,16 @@ const OPEN_ITEM = (function(){
   if(cut <= 0) return {kind: '', id: ''};
   return {kind: raw.slice(0, cut), id: raw.slice(cut + 1)};
 })();
+const THEME_WORKSPACE = (function(){
+  const el = document.querySelector('meta[name="claire-theme-workspace"]');
+  if(!el || !el.content) return null;
+  try{
+    const parsed = JSON.parse(el.content);
+    return (parsed && parsed.number) ? parsed : null;
+  }catch(_){
+    return null;
+  }
+})();
 
 function apiUrl(path) {
   const p = (path || '').startsWith('/') ? path.slice(1) : (path || '');
@@ -100,7 +110,7 @@ function isPwaOrMobileLaunch() {
 function requestedUrlView() {
   try {
     var v = (new URLSearchParams(window.location.search).get('view') || '').trim().toLowerCase();
-    return (v === 'home' || v === 'reader' || v === 'graph') ? v : '';
+    return (v === 'home' || v === 'reader' || v === 'graph' || v === 'presentation') ? v : '';
   } catch (_) {
     return '';
   }
@@ -109,7 +119,7 @@ function requestedUrlView() {
 function shouldDefaultToReader(stats) {
   var urlView = requestedUrlView();
   if (urlView === 'reader') return true;
-  if (urlView === 'graph' || urlView === 'home') return false;
+  if (urlView === 'graph' || urlView === 'home' || urlView === 'presentation') return false;
   if (OPEN_ITEM.kind === 'entity') return false;
   var hasActiveIngest = false;
   if (stats && Array.isArray(stats.jobs)) {
@@ -208,12 +218,18 @@ function findTheme(themeRef){
 
 // Design Sections 5.2 and 7: the path selects the knowledge base. API_BASE is "/kb/<number>/" when the page path pins a shared knowledge base; else it is the path of a personal knowledge base.
 const KB_PIN_RE = /^\/kb\/(\d+)\/$/;
+let KB_KIND = THEME_WORKSPACE ? 'theme' : (KB_PIN_RE.test(API_BASE) ? 'shared' : 'personal');
+const KB_CAPS = new Set();
+let KB_ARCHIVED = false;
+let themeMemberKbs = (THEME_WORKSPACE && Array.isArray(THEME_WORKSPACE.shared_knowledge_bases)) ? THEME_WORKSPACE.shared_knowledge_bases : [];
+let themeKbFilter = '';
 let activeThemeId = (function(){
   const m = API_BASE.match(KB_PIN_RE);
   return m ? m[1] : '0';
 })();
 // The number of the knowledge base of this page, for routes without a namespace that need the parameter ``kb`` (design Section 5.2 rule 2).
 function currentKbNumber(){
+  if(typeof isThemeWorkspace === 'function' && isThemeWorkspace()) return '';
   const t = (typeof findTheme === 'function') ? findTheme(activeThemeId) : null;
   const n = t && t.number != null ? String(t.number) : '';
   return /^[1-9]\d*$/.test(n) ? n : '';
@@ -231,6 +247,10 @@ function kbHomePath(themeKey){
 
 
 async function fetchThemes(){
+  if(THEME_WORKSPACE){
+    renderThemeSelector();
+    return;
+  }
   if(!isMultiThemeEnabled()){
     // 싱글 테마 모드: 추가 네트워크 왕복(RTT) 완전 배제 (0 RTT & 0 CLS)
     renderThemeSelector();
@@ -265,6 +285,16 @@ function renderThemeSelector(){
   const plainIcon = document.getElementById('theme-plain-icon');
   const plainLabel = document.getElementById('theme-plain-label');
   if(!sel) return;
+  if(THEME_WORKSPACE){
+    if(wrap){ wrap.style.display = 'inline-flex'; wrap.title = THEME_WORKSPACE.label || ''; }
+    if(ctrl) ctrl.style.display = 'none';
+    if(plainDisplay) plainDisplay.style.display = 'inline-flex';
+    if(plainIcon) plainIcon.textContent = '';
+    if(plainLabel) plainLabel.textContent = THEME_WORKSPACE.label || '';
+    updateDrawerManager(null);
+    syncPresentationFeatureUI();
+    return;
+  }
 
   if(!availableThemes || !availableThemes.length){
     availableThemes = [{id: 0, seq: 0, number: '0', label: tr("ws.bar.theme_default"), description: tr("ws.bar.theme_default_desc"), icon: '📚', is_personal: true}];
@@ -314,6 +344,7 @@ function updateDrawerManager(currentTheme){
 }
 
 function isPresentationEnabledForActiveTheme(){
+  if(THEME_WORKSPACE) return false;
   if(!availableThemes || !availableThemes.length) return false;
   const current = findTheme(activeThemeId) || availableThemes[0];
   return Boolean(current && current.presentation_enabled === true);
@@ -372,6 +403,7 @@ async function loadThemeDocuments(){
     applyDocPage(main, d);
     rebuildAllDocs();
     renderDocs(document.getElementById('docq') ? document.getElementById('docq').value : '');
+    if(activeDoc && typeof renderEnts === 'function') renderEnts();
     if(d && d.format_status){
       window.currentFormatStatus = d.format_status;
       if(typeof renderHome === 'function' && centerView === 'home') renderHome();
@@ -673,10 +705,84 @@ const paneTabs = {
 const panel = document.getElementById('panel');
 function canWrite(){ return AUTH_SCOPE==='owner'; }
 function canIngest(){ return AUTH_SCOPE==='owner' || AUTH_SCOPE==='write'; }
+function isThemeWorkspace(){ return KB_KIND === 'theme' && Boolean(THEME_WORKSPACE); }
+function isSharedWorkspace(){ return KB_KIND === 'shared'; }
+function canReview(){
+  if(isThemeWorkspace()) return false;
+  if(isSharedWorkspace()) return !KB_ARCHIVED && canWrite() && KB_CAPS.has('review');
+  return canWrite();
+}
+function canCurate(){
+  if(isThemeWorkspace()) return false;
+  if(isSharedWorkspace()) return !KB_ARCHIVED && canWrite() && KB_CAPS.has('curate');
+  return canWrite();
+}
+function canMaintain(){
+  if(isThemeWorkspace()) return false;
+  if(isSharedWorkspace()) return !KB_ARCHIVED && canIngest() && KB_CAPS.has('maintain');
+  return canIngest();
+}
+function canRemove(){
+  if(isThemeWorkspace()) return false;
+  if(isSharedWorkspace()) return !KB_ARCHIVED && canWrite() && KB_CAPS.has('remove');
+  return canWrite();
+}
+function canDocumentMerge(){
+  if(isThemeWorkspace()) return false;
+  if(isSharedWorkspace()) return !KB_ARCHIVED && canWrite() && KB_CAPS.has('document_merge');
+  return false;
+}
+function canDirectIngest(){
+  if(isThemeWorkspace() || isSharedWorkspace()) return false;
+  return canIngest();
+}
+window.isThemeWorkspace = isThemeWorkspace;
+window.isSharedWorkspace = isSharedWorkspace;
+window.canReview = canReview;
+window.canCurate = canCurate;
+window.canMaintain = canMaintain;
+window.canRemove = canRemove;
+window.canDocumentMerge = canDocumentMerge;
+window.canDirectIngest = canDirectIngest;
+
+function themeSourceKbBannerHtml(kbNumber, kbLabel, suffixQuery){
+  if(!isThemeWorkspace() || !kbNumber) return '';
+  const href = rootUrl('kb/' + encodeURIComponent(kbNumber) + '/' + (suffixQuery || ''));
+  const label = kbLabel || ('#' + kbNumber);
+  return '<div class="claire-note theme-source-banner" data-theme-source-kb="' + esc(String(kbNumber)) + '">' +
+    '<span>' + esc(tr('ws.theme.readonly_source_prefix')) + ' <strong>' + esc(label) + '</strong></span> ' +
+    '<a class="claire-btn claire-btn-sm sec" href="' + esc(href) + '">' + esc(tr('ws.theme.open_source_kb')) + '</a>' +
+    '</div>';
+}
+window.themeSourceKbBannerHtml = themeSourceKbBannerHtml;
+
+function findThemeDocMeta(docId){
+  if(!docId) return null;
+  const fromMap = (typeof docById !== 'undefined' && docById) ? docById.get(docId) : null;
+  if(fromMap && fromMap.kb_number) return fromMap;
+  if(Array.isArray(allDocs)){
+    const found = allDocs.find(d => d && d.id === docId && d.kb_number);
+    if(found) return found;
+  }
+  if(typeof curReaderDocData !== 'undefined' && curReaderDocData && curReaderDocData.id === docId && curReaderDocData.kb_number){
+    return curReaderDocData;
+  }
+  if(Array.isArray(srcDocsAll)){
+    const fromSrc = srcDocsAll.find(d => d && d.id === docId && d.kb_number);
+    if(fromSrc) return fromSrc;
+  }
+  if(currentNodeData && currentNodeData.kb_number && Array.isArray(currentNodeData.documents)){
+    const hit = currentNodeData.documents.find(d => d && d.id === docId);
+    if(hit) return { id: docId, kb_number: currentNodeData.kb_number, kb_label: currentNodeData.kb_label || '' };
+  }
+  return null;
+}
+window.findThemeDocMeta = findThemeDocMeta;
+
 // 함수로 둔 이유: READONLY 는 /whoami 가 비동기로 확정하므로, 호출 시점 기준으로
 // 종합 안내 줄을 넣을지 뺄지 판단해야 한다(고정 문자열이면 초기 로드 시점 값에 박제됨).
 function personalKbCardHtml(){
-  if(!canWrite()) return '';
+  if(!canWrite() || isThemeWorkspace()) return '';
   return '<div class="claire-card" id="ctx-personal-kb-card" style="margin-top:12px"><div class="claire-card-head"><h3><span data-icon="folder"></span> ' + esc(tr('ws.kb.personal_kb_title')) + '</h3><a class="claire-btn claire-btn-sm" href="/settings/kb">' + esc(tr('ws.kb.personal_kb_manage')) + '</a></div></div>';
 }
 function defaultHint(){
@@ -729,7 +835,11 @@ function showNodePop(id, x, y){
   nodepop.innerHTML=head+(n.obs?'<div class=po>'+esc(n.obs)+'</div>':'')+foot;
   nodepop.style.display='block';
   positionPop(px, py);                  // 표시 후(폭/높이 확정) 화면 밖으로 안 나가게 배치
-  fetch(apiUrl('node?id='+encodeURIComponent(id)+'&docs=brief')).then(r=>r.json()).then(d=>{
+  if(isThemeWorkspace() && !n.kb_number) return;
+  const nodePopUrl = (isThemeWorkspace() && n.kb_number)
+    ? rootUrl('kb/' + encodeURIComponent(n.kb_number) + '/node?id=' + encodeURIComponent(id) + '&docs=brief')
+    : apiUrl('node?id=' + encodeURIComponent(id) + '&docs=brief');
+  fetch(nodePopUrl).then(r=>r.json()).then(d=>{
     if(!canShowNodePop(id) || popReqId!==id || nodepop.style.display==='none' || !d || d.error) return;  // 이미 떠났거나 상세 열렸으면 무시
     const obs=(d.observations||[]).slice(0,3);   // 관찰 최대 3개(설명이 너무 적던 문제)
     const base=head + obs.map(o=>'<div class=po>'+esc((o||'').slice(0,200))+'</div>').join('');
@@ -1828,47 +1938,54 @@ function resumeGraphAfterIngest(){
 }
 
 // 초기 구동 검사: 적재 진행 중이면 그래프를 표시하거나 계산하지 않고 즉시 대조 매트릭스로 진입
-fetch(apiUrl('stats')).then(r => r.ok ? r.json() : null).then(d => {
-  applyEffortSpecFromStats(d);
-  if(d && d.active_ingest && d.active_ingest.heatmap_matrix){
-    const docId = (d.active_ingest.result && d.active_ingest.result.document_id) || d.active_ingest.heatmap_matrix.document_id || null;
-    if(docId){
-      try {
-        sessionStorage.setItem('doc_matrix_' + docId, JSON.stringify(d.active_ingest.heatmap_matrix));
-      } catch(_) {}
-    }
-    window.latestHeatmapMatrix = d.active_ingest.heatmap_matrix;
-    window.latestHeatmapDocId = docId;
-    window.latestHeatmapDocTitle = d.active_ingest.title || '';
-  }
-  const view = resolveHomeView(d, activeThemeId);
-  if(view === 'job'){
-    suspendGraphForIngest();
-    setCenterView('matrix');
-    processActiveJobsStats(d);
-    startFastIngestPolling();
-  } else if(view === 'home+banner'){
-    homeStats = d || homeStats;
-    initGraph();
-    if(shouldDefaultToReader(d)){
-      setCenterView('reader');
-    }
-    renderHome();
-    showOtherThemeJobBanner(d);
-  } else {
-    homeStats = d || homeStats;
-    initGraph();
-    if(shouldDefaultToReader(d)){
-      setCenterView('reader');
-    }
-    renderHome();
-  }
-}).catch(() => {
+if(isThemeWorkspace()){
   initGraph();
   if(shouldDefaultToReader(null)){
     setCenterView('reader');
   }
-});
+} else {
+  fetch(apiUrl('stats')).then(r => r.ok ? r.json() : null).then(d => {
+    applyEffortSpecFromStats(d);
+    if(d && d.active_ingest && d.active_ingest.heatmap_matrix){
+      const docId = (d.active_ingest.result && d.active_ingest.result.document_id) || d.active_ingest.heatmap_matrix.document_id || null;
+      if(docId){
+        try {
+          sessionStorage.setItem('doc_matrix_' + docId, JSON.stringify(d.active_ingest.heatmap_matrix));
+        } catch(_) {}
+      }
+      window.latestHeatmapMatrix = d.active_ingest.heatmap_matrix;
+      window.latestHeatmapDocId = docId;
+      window.latestHeatmapDocTitle = d.active_ingest.title || '';
+    }
+    const view = resolveHomeView(d, activeThemeId);
+    if(view === 'job'){
+      suspendGraphForIngest();
+      setCenterView('matrix');
+      processActiveJobsStats(d);
+      startFastIngestPolling();
+    } else if(view === 'home+banner'){
+      homeStats = d || homeStats;
+      initGraph();
+      if(shouldDefaultToReader(d)){
+        setCenterView('reader');
+      }
+      renderHome();
+      showOtherThemeJobBanner(d);
+    } else {
+      homeStats = d || homeStats;
+      initGraph();
+      if(shouldDefaultToReader(d)){
+        setCenterView('reader');
+      }
+      renderHome();
+    }
+  }).catch(() => {
+    initGraph();
+    if(shouldDefaultToReader(null)){
+      setCenterView('reader');
+    }
+  });
+}
 
 // 검색 강조(highlightSet)와 inspect(selectedNodeId)를 vis 시각 선택으로 복원.
 // hover/blur·빈클릭으로 vis 가 선택을 비워도 검색 결과 선택이 사라지지 않게 한다(이슈4).
@@ -2070,8 +2187,32 @@ function loadNode(id, hidePop=true){
   if(typeof drawHomeMiniMap === 'function' && centerView === 'home') drawHomeMiniMap();
   // Only the response of the last request is used. A late response for an earlier node must not replace the panel.
   const seq = ++nodeLoadSeq;
-  fetch(apiUrl('node?id='+encodeURIComponent(id)+'&docs=brief')).then(r=>r.json()).then(d=>{
+  const nodeObj = (allNodes && typeof allNodes.get === 'function') ? allNodes.get(id) : null;
+  const themeKbNum = isThemeWorkspace() ? String((nodeObj && nodeObj.kb_number) || '') : '';
+  const themeKbLabel = isThemeWorkspace() ? String((nodeObj && nodeObj.kb_label) || '') : '';
+  if(isThemeWorkspace() && !themeKbNum){
+    currentNodeData = null;
+    panel.innerHTML = '<p class=hint>' + tr("ws.node.not_found") + '</p>';
+    setEntityRowDetail(id, {error: true});
+    return;
+  }
+  const nodeUrl = themeKbNum
+    ? rootUrl('kb/' + encodeURIComponent(themeKbNum) + '/node?id=' + encodeURIComponent(id) + '&docs=brief')
+    : apiUrl('node?id=' + encodeURIComponent(id) + '&docs=brief');
+  fetch(nodeUrl).then(r=>r.json()).then(d=>{
     if(seq !== nodeLoadSeq) return;
+    if(d && themeKbNum){
+      d.kb_number = d.kb_number || themeKbNum;
+      d.kb_label = d.kb_label || themeKbLabel;
+      if(Array.isArray(d.documents)){
+        d.documents.forEach(srcDoc => {
+          if(srcDoc && !srcDoc.kb_number){
+            srcDoc.kb_number = themeKbNum;
+            srcDoc.kb_label = themeKbLabel;
+          }
+        });
+      }
+    }
     renderPanel(d); setEntityRowDetail(id, d);
   }).catch(()=>{
     if(seq !== nodeLoadSeq) return;
@@ -2161,6 +2302,9 @@ function renderPanel(d){
   const returnDocId = (centerView === 'reader') ? ((typeof curReaderDoc !== 'undefined' && curReaderDoc) || activeDoc) : null;
   const showBackLink = Boolean(returnDocId);
   let h = showBackLink ? ('<button type="button" class="backlink" onclick="loadDocPanel(' + jsArg(returnDocId) + ', true)" aria-label="' + tr("ws.node.back_to_doc_label") + '">' + tr("ws.node.back_to_doc") + '</button>') : '';
+  if(isThemeWorkspace() && d.kb_number){
+    h += themeSourceKbBannerHtml(d.kb_number, d.kb_label, '?view=graph');
+  }
   // The node header (name, type, action buttons) stays in view while the panel scrolls.
   h+='<div class="nodehead">';
   h+='<h2>'+esc(d.name)+' <small>'+esc(d.type)+(d.provisional?' <span data-icon="warning"></span>provisional':'')+'</small></h2>';
@@ -2171,20 +2315,20 @@ function renderPanel(d){
   // The address of the entity (/entity/{token}): copy it, and in a knowledge base that is not public, set link access.
   if(d.address && d.address.path){
     h+='<button type="button" class="sec" id="node-copy-link-btn" data-entity-path="' + esc(d.address.path) + '" onclick="copyEntityLink(this)" title="' + tr("ws.node.copy_link_title") + '"><span data-icon="link"></span> ' + tr("ws.node.copy_link") + '</button>';
-    if(!d.address.kb_public && canIngest()){
+    if(!d.address.kb_public && (canDirectIngest() || canCurate())){
       h+='<button type="button" class="sec' + (d.address.link_access ? ' active' : '') + '" id="node-link-access-btn" aria-pressed="' + (d.address.link_access ? 'true' : 'false') + '" data-entity-id="' + esc(d.id) + '" data-link-access="' + (d.address.link_access ? '1' : '0') + '" onclick="toggleEntityLinkAccess(this)" title="' + tr("ws.node.link_access_title") + '">' + tr(d.address.link_access ? "ws.node.link_access_on" : "ws.node.link_access_off") + '</button>';
     }
   }
-  if(canWrite()){
+  if(canWrite() && !isThemeWorkspace()){
     h+='<button class="sec" onclick="addToSynth('+jsArg(d.id)+')">'+(inSet?tr("ws.node.in_synth"):'<span data-icon="plus"></span> ' + tr("ws.node.add_synth"))+'</button>';
-    if(d.aliases && d.aliases.length){
-      h+='<div class="node-manage-dropdown">';
-      h+='<button type="button" class="sec node-manage-btn" id="node-manage-btn" aria-haspopup="true" aria-expanded="false" onclick="toggleNodeManageMenu(event)"><span data-icon="settings"></span> ' + tr("ws.node.manage") + '</button>';
-      h+='<div class="node-manage-menu" id="node-manage-menu" style="display:none">';
-      h+='<button type="button" class="node-manage-item" id="node-manage-alias-btn" onclick="startAliasSelectMode()"><span data-icon="tag"></span> ' + tr("ws.node.primary_alias") + '</button>';
-      h+='</div>';
-      h+='</div>';
-    }
+  }
+  if(canMaintain() && d.aliases && d.aliases.length){
+    h+='<div class="node-manage-dropdown">';
+    h+='<button type="button" class="sec node-manage-btn" id="node-manage-btn" aria-haspopup="true" aria-expanded="false" onclick="toggleNodeManageMenu(event)"><span data-icon="settings"></span> ' + tr("ws.node.manage") + '</button>';
+    h+='<div class="node-manage-menu" id="node-manage-menu" style="display:none">';
+    h+='<button type="button" class="node-manage-item" id="node-manage-alias-btn" onclick="startAliasSelectMode()"><span data-icon="tag"></span> ' + tr("ws.node.primary_alias") + '</button>';
+    h+='</div>';
+    h+='</div>';
   }
   h+='</div></div>';
   // 관찰/주장 and 연결 are in the entity list row only. This button shows that row.
@@ -2236,7 +2380,7 @@ function renderPanel(d){
 }
 
 async function promoteEntityAlias(entityId, chosenAlias){
-  if(!canWrite() || !entityId || !chosenAlias) return;
+  if(!canMaintain() || !entityId || !chosenAlias) return;
   if(!confirm(tr('ws.node.alias_promote_confirm', { alias: chosenAlias }))) return;
   try{
     const r = await fetch(apiUrl('entity/primary-label'), {
@@ -2397,6 +2541,7 @@ async function refreshIngestEffortSpec(){
 
 function openIngest(){
   if(!canIngest()) return;
+  if(!canDirectIngest()) return;
   if(activeIngest && activeIngest.running){
     renderIngestStatus();
     return;
@@ -2409,6 +2554,7 @@ function openIngest(){
 }
 async function runIngest(){
   if(!canIngest()) return;
+  if(!canDirectIngest()) return;
   if(activeIngest && activeIngest.running){
     alert(tr("ws.ingest.busy"));
     renderIngestStatus();
@@ -2609,7 +2755,7 @@ function renderIngestResult(d){
 
 // --- 자료 재적재 (Reingest) 및 소각 (Purge) ---
 function openReingest(){
-  if(!canIngest()) return;
+  if(!canDirectIngest()) return;
   if(activeIngest && activeIngest.running){
     renderIngestStatus();
     return;
@@ -2629,7 +2775,7 @@ function openReingest(){
 }
 
 async function runReingest(){
-  if(!canIngest()) return;
+  if(!canDirectIngest()) return;
   if(activeIngest && activeIngest.running){
     alert(tr("ws.reingest.busy"));
     renderIngestStatus();
@@ -2767,7 +2913,7 @@ async function runReingest(){
 
 // --- 문서 컴포넌트 재생성 (Regenerate) ---
 function openRegen(docIdOverride, compOverride){
-  if(!canIngest()) return;
+  if(!canMaintain()) return;
   if(activeIngest && activeIngest.running){
     renderIngestStatus();
     return;
@@ -2789,7 +2935,7 @@ function openRegen(docIdOverride, compOverride){
 }
 
 async function runRegen(isDryRun){
-  if(!canIngest()) return;
+  if(!canMaintain()) return;
   if(!isDryRun && activeIngest && activeIngest.running){
     alert(tr("ws.regen.busy"));
     renderIngestStatus();
@@ -3010,8 +3156,93 @@ async function runRegen(isDryRun){
   }
 }
 
+async function openSharedDocRemove(docOrId){
+  if(!isSharedWorkspace() || !canRemove()) return;
+  const kbNumber = currentKbNumber();
+  if(!kbNumber) return;
+  let docId = '';
+  let contribNumber = '';
+  if(docOrId && typeof docOrId === 'object'){
+    docId = String(docOrId.id || '');
+    contribNumber = String(docOrId.contribution_number || '');
+  } else if(docOrId != null){
+    docId = String(docOrId);
+  }
+  if(!docId){
+    docId = String(activeDoc || (typeof curReaderDoc !== 'undefined' && curReaderDoc) || (curReaderDocData && curReaderDocData.id) || '');
+  }
+  if(!docId){
+    if(window.ClaireUi && typeof window.ClaireUi.toast === 'function') window.ClaireUi.toast(tr('ws.kb.select_doc_to_remove'), 'warn');
+    else alert(tr('ws.kb.select_doc_to_remove'));
+    return;
+  }
+  if(!contribNumber && curReaderDocData && curReaderDocData.id === docId && curReaderDocData.contribution_number){
+    contribNumber = String(curReaderDocData.contribution_number);
+  }
+  if(!contribNumber){
+    const cached = docById.get(docId);
+    if(cached && cached.contribution_number) contribNumber = String(cached.contribution_number);
+  }
+  if(!contribNumber){
+    try{
+      const r = await fetch(rootUrl('kb/' + encodeURIComponent(kbNumber) + '/document?id=' + encodeURIComponent(docId)));
+      if(r.ok){
+        const dc = await r.json();
+        if(dc && dc.contribution_number) contribNumber = String(dc.contribution_number);
+      }
+    }catch(_){}
+  }
+  if(!contribNumber){
+    if(window.ClaireUi && typeof window.ClaireUi.toast === 'function') window.ClaireUi.toast(tr('kb.err.contribution_not_found'), 'danger');
+    else alert(tr('kb.err.contribution_not_found'));
+    return;
+  }
+  const dlgs = window.ClaireKbDialogs;
+  if(!dlgs || typeof dlgs.openRemoveContributionDialog !== 'function') return;
+  dlgs.openRemoveContributionDialog({
+    kbNumber: kbNumber,
+    contribNumber: contribNumber,
+    onRemoved: async function(){
+      docById.delete(docId);
+      if(docMainPager && Array.isArray(docMainPager.items)){
+        const before = docMainPager.items.length;
+        docMainPager.items = docMainPager.items.filter(x => x.id !== docId);
+        if(typeof docMainPager.total === 'number') docMainPager.total = Math.max(0, docMainPager.total - (before - docMainPager.items.length));
+      }
+      if(docFilterPager && Array.isArray(docFilterPager.items)){
+        const beforeF = docFilterPager.items.length;
+        docFilterPager.items = docFilterPager.items.filter(x => x.id !== docId);
+        if(typeof docFilterPager.total === 'number') docFilterPager.total = Math.max(0, docFilterPager.total - (beforeF - docFilterPager.items.length));
+      }
+      rebuildAllDocs();
+      const docqEl = document.getElementById('docq');
+      renderDocs(docqEl ? docqEl.value : '');
+      const openDocId = activeDoc || (typeof curReaderDoc !== 'undefined' ? curReaderDoc : null);
+      if(curReaderDocData && curReaderDocData.id === docId) curReaderDocData = null;
+      if(openDocId === docId){
+        activeDoc = null;
+        if(typeof curReaderDoc !== 'undefined') curReaderDoc = null;
+        curReaderDocData = null;
+        if(typeof curDocPanelData !== 'undefined') curDocPanelData = null;
+        const rEl = document.getElementById('reader');
+        if(rEl && rEl.classList.contains('open') && typeof closeReader === 'function') closeReader(false, false);
+        else if(centerView === 'reader' || centerView === 'presentation') setCenterView('graph');
+        if(panel) panel.innerHTML = defaultHint();
+      }
+      loadSharedKbBar();
+      await Promise.all([reloadThemeData(true), loadThemeDocuments()]);
+    }
+  });
+}
+window.openSharedDocRemove = openSharedDocRemove;
+
 function openPurge(){
-  if(AUTH_SCOPE !== 'owner'){
+  if(isThemeWorkspace()) return;
+  if(isSharedWorkspace()){
+    openSharedDocRemove(activeDoc || (typeof curReaderDoc !== 'undefined' ? curReaderDoc : null) || curReaderDocData);
+    return;
+  }
+  if(!canRemove()){
     alert(tr("ws.purge.owner_only"));
     return;
   }
@@ -3056,7 +3287,7 @@ function openPurge(){
 }
 
 async function runPurgeCheck(isDryRun){
-  if(AUTH_SCOPE !== 'owner'){
+  if(isThemeWorkspace() || isSharedWorkspace() || !canRemove()){
     alert(tr("ws.purge.owner_only"));
     return;
   }
@@ -3193,7 +3424,7 @@ function refreshGraph(){
     d.nodes.forEach(n=>{
       const r = nodeRadius(n.degree), fs = nodeFontSize(n.degree);
       if(allNodes && allNodes.get(n.id))
-        changed.push({id:n.id, degree:n.degree, size:r, font:{size:fs}, sources:n.sources, obs:n.obs, created_at:n.created_at, layerZ:n.layerZ||0, layerKey:n.layerKey||null, isRemote:!!n.isRemote, isRemoteAnchor:!!n.isRemoteAnchor, worldview:n.worldview||null, themeLabel:n.themeLabel||'', themeNumber:n.themeNumber||'', kbNumber:n.kbNumber||'', kbLabel:n.kbLabel||'', entityId:n.entityId||n.id, ...(n.physics===false?{orbit:n.orbit||null,physics:false}:{orbit:null,physics:true})});
+        changed.push({id:n.id, degree:n.degree, size:r, font:{size:fs}, sources:n.sources, obs:n.obs, created_at:n.created_at, kb_number:n.kb_number||'', kb_label:n.kb_label||'', kb_url:n.kb_url||'', layerZ:n.layerZ||0, layerKey:n.layerKey||null, isRemote:!!n.isRemote, isRemoteAnchor:!!n.isRemoteAnchor, worldview:n.worldview||null, themeLabel:n.themeLabel||'', themeNumber:n.themeNumber||'', kbNumber:n.kbNumber||'', kbLabel:n.kbLabel||'', entityId:n.entityId||n.id, ...(n.physics===false?{orbit:n.orbit||null,physics:false}:{orbit:null,physics:true})});
       else if(allNodes)
         added.push({...n, size:r, font:{size:fs}});
     });
@@ -3309,6 +3540,7 @@ function handleActiveIngestCompleted(activeInfo){
 
 let lastStatsSig = null;
 async function pollForUpdates(){
+  if(isThemeWorkspace()) return;
   try{
     const r = await fetch(apiUrl('stats'));
     if(!r.ok){ scheduleNextPoll(); return; }
@@ -3814,16 +4046,20 @@ function dayOf(ts){ if(!ts) return tr("ws.list.no_date");
 // 클릭=문서 열기, 제목 좌측의 별표 단추는 stopPropagation으로 즐겨찾기 토글.
 function docItemHtml(dc){
   const unread = dc.seen===0, watching = dc.watch===1, pinned = dc.pinned===1, hid = dc.hidden===1;
-  const pinBtn = canWrite()
+  const allowPin = canCurate(), allowHide = canReview();
+  const pinBtn = allowPin
     ? '<button type="button" class="docpin-btn'+(pinned?' pinned':'')+'" title="'+(pinned?tr("ws.list.unpin"):tr("ws.list.pin"))+'" aria-label="'+(pinned?tr("ws.list.unpin"):tr("ws.list.pin"))+'" onclick="event.stopPropagation();togglePin('+jsArg(dc.id)+','+(!pinned)+')">'+'<span data-icon="star"'+(pinned?' class="filled"':'')+'></span>'+'</button>'
     : (pinned ? '<span class="docpin-icon pinned" title="' + tr("ws.list.pinned") + '"><span data-icon="star" class="filled"></span></span>' : '');
-  const hideBtn = canWrite()
+  const hideBtn = allowHide
     ? '<button type="button" class="dochide-btn'+(hid?' hidden-on':'')+'" title="'+(hid?tr("ws.list.unhide"):tr("ws.list.hide"))+'" aria-label="'+(hid?tr("ws.list.unhide"):tr("ws.list.hide"))+'" onclick="event.stopPropagation();toggleHide('+jsArg(dc.id)+','+(!hid)+')"><span data-icon="'+(hid?'eye':'eye-off')+'"></span></button>'
     : '';
-  const rail = canWrite() ? '<span class="docitem-rail">'+pinBtn+hideBtn+'</span>' : pinBtn;
+  const rail = (allowPin || allowHide) ? '<span class="docitem-rail">'+pinBtn+hideBtn+'</span>' : pinBtn;
   const mergeCount = Number(dc.member_count) || 0;
   const mergeBadge = mergeCount > 1
     ? '<span class="doc-merge-badge" data-merge-badge="1" data-merge-count="' + esc(String(mergeCount)) + '">' + esc(tr("ws.doc_merge.badge", { count: mergeCount })) + '</span>'
+    : '';
+  const kbBadge = (isThemeWorkspace() && dc.kb_label)
+    ? '<span class="doc-merge-badge theme-kb-badge" data-theme-kb-badge="' + esc(String(dc.kb_number || '')) + '">' + esc(dc.kb_label) + '</span>'
     : '';
   return '<div class="docitem'+(dc.id===activeDoc?' active':'')+(unread?' unread':'')+(hid?' hidden-doc':'')+
     '" onclick="selectDoc('+jsArg(dc.id)+')">'+
@@ -3831,18 +4067,89 @@ function docItemHtml(dc){
     rail+
     (watching?'<span class=wbadge title="' + tr("ws.list.watch") + '"><span data-icon="restore"></span></span>':'')+
     (unread?'<span class=ubadge title="' + tr("ws.list.unread") + '">●</span>':'')+
-    '<b>'+esc(dc.title)+'</b>'+mergeBadge+'<span class=st>'+esc(dc.source_type||'')+'</span>'+
+    '<b>'+esc(dc.title)+'</b>'+kbBadge+mergeBadge+'<span class=st>'+esc(dc.source_type||'')+'</span>'+
     '</div>'+
     (dc.summary?'<p>'+esc(dc.summary.slice(0,110))+'</p>':'')+'</div>';
+}
+
+// --- Theme workspace bar (aggregate view over a theme's active shared KBs) ---
+function selectThemeKbFilter(kbNumber){
+  if(!isThemeWorkspace()) return;
+  const next = String(kbNumber || '').trim();
+  if(next === themeKbFilter) return;
+  if(activeDoc){
+    const cur = docById.get(activeDoc);
+    if(next && cur && String(cur.kb_number || '') !== next){
+      activeDoc = null;
+      if(typeof curReaderDoc !== 'undefined') curReaderDoc = null;
+      curReaderDocData = null;
+      highlightSet = null;
+    }
+  }
+  themeKbFilter = next;
+  loadThemeWorkspaceBar();
+  loadThemeDocuments();
+  if(graphInitialized) reloadThemeData(true);
+  else initGraph();
+}
+window.selectThemeKbFilter = selectThemeKbFilter;
+
+function loadThemeWorkspaceBar(){
+  const bar = document.getElementById('shared-kb-bar');
+  if(!bar) return;
+  if(!isThemeWorkspace()){
+    bar.hidden = true;
+    bar.replaceChildren();
+    return;
+  }
+  const tw = THEME_WORKSPACE;
+  const members = Array.isArray(themeMemberKbs) ? themeMemberKbs : [];
+  const totalDocs = members.reduce((acc, m) => acc + (Number(m && m.documents) || 0), 0);
+  const ktype = tw.knowledge_type === 'fictional' ? 'fictional' : 'real';
+  const overviewHref = rootUrl('themes/' + encodeURIComponent(tw.number) + '/');
+  let h = '<div class="shared-kb-bar-head">' +
+    '<span class="claire-tag ' + (ktype === 'fictional' ? 'fic' : 'acc') + '" data-theme-badge="1">' + esc(tw.label || tr('ws.theme.workspace_badge')) + '</span>' +
+    '<span class="claire-tag">' + esc(tr(ktype === 'fictional' ? 'kb.knowledge_type.fictional' : 'kb.knowledge_type.real')) + '</span>' +
+    '<a class="claire-btn claire-btn-sm sec" id="theme-overview-link" href="' + esc(overviewHref) + '">' + esc(tr('ws.theme.back_overview')) + '</a>' +
+    '</div>';
+  if(members.length){
+    h += '<div class="theme-kb-filter-row" style="display:flex;flex-direction:column;gap:4px">' +
+      '<select id="theme-kb-filter" class="claire-select" aria-label="' + esc(tr('ws.theme.kb_filter_label')) + '">' +
+      '<option value=""' + (!themeKbFilter ? ' selected' : '') + '>' + esc(tr('ws.theme.kb_filter_all', { count: totalDocs })) + '</option>' +
+      members.map(m => {
+        const num = String(m.kb_number || '');
+        const count = Number(m.documents) || 0;
+        return '<option value="' + esc(num) + '"' + (themeKbFilter === num ? ' selected' : '') + '>' + esc(tr('ws.theme.kb_filter_item', { label: m.label || ('#' + num), count: count })) + '</option>';
+      }).join('') +
+      '</select>' +
+      '<div class="claire-tags" role="group" aria-label="' + esc(tr('ws.theme.kb_filter_label')) + '">' +
+      '<button type="button" class="qc-chip-btn" data-theme-kb-chip="" aria-pressed="' + (!themeKbFilter ? 'true' : 'false') + '">' + esc(tr('ws.theme.kb_filter_all', { count: totalDocs })) + '</button>' +
+      members.map(m => {
+        const num = String(m.kb_number || '');
+        const count = Number(m.documents) || 0;
+        const active = themeKbFilter === num;
+        return '<button type="button" class="qc-chip-btn" data-theme-kb-chip="' + esc(num) + '" aria-pressed="' + (active ? 'true' : 'false') + '">' + esc(tr('ws.theme.kb_filter_item', { label: m.label || ('#' + num), count: count })) + '</button>';
+      }).join('') +
+      '</div></div>';
+  }
+  bar.innerHTML = h;
+  bar.hidden = false;
+  if(window.ClaireUi && typeof window.ClaireUi.enhance === 'function') window.ClaireUi.enhance(bar);
+  const sel = bar.querySelector('#theme-kb-filter');
+  if(sel) sel.addEventListener('change', function(){ selectThemeKbFilter(sel.value); });
+  bar.querySelectorAll('[data-theme-kb-chip]').forEach(btn => {
+    btn.addEventListener('click', function(){ selectThemeKbFilter(btn.getAttribute('data-theme-kb-chip') || ''); });
+  });
 }
 
 // --- Shared knowledge base bar (shared knowledge base design Section 10.3) ---
 // The workspace of a shared knowledge base ("/kb/<number>/") shows the actions of the account on it: join or leave, direct contribution of a document of the personal knowledge base, fork, and the link to the review page. The buttons and the dialogs are those of kb_dialogs.js.
 let sharedKbBarRequest = 0;
 function sharedKbBarActive(){
-  return KB_PIN_RE.test(API_BASE) && (AUTH_SCOPE === 'owner' || AUTH_SCOPE === 'write' || AUTH_SCOPE === 'readonly');
+  return !isThemeWorkspace() && KB_PIN_RE.test(API_BASE) && (AUTH_SCOPE === 'owner' || AUTH_SCOPE === 'write' || AUTH_SCOPE === 'readonly');
 }
 function loadSharedKbBar(){
+  if(isThemeWorkspace()){ loadThemeWorkspaceBar(); return; }
   const bar = document.getElementById('shared-kb-bar');
   if(!bar) return;
   const request = ++sharedKbBarRequest;
@@ -3855,11 +4162,19 @@ function loadSharedKbBar(){
     const kb = res.ok && res.data ? res.data.knowledge_base : null;
     if(!kb || kb.is_personal || !sharedKbBarActive()){ bar.hidden = true; bar.replaceChildren(); return; }
     const membership = dlgs.membershipOf(kb);
-    const stateTag = membership.role
+    const archived = KB_ARCHIVED || kb.state === 'archived';
+    const stateTag = (membership.role
       ? '<span class="claire-tag ok">' + esc(tr('kb.role.' + membership.role)) + '</span>'
-      : (membership.state ? '<span class="claire-tag ' + (membership.state === 'banned' ? 'danger' : 'warn') + '">' + esc(tr('kb.member_state.' + membership.state)) + '</span>' : '');
+      : (membership.state ? '<span class="claire-tag ' + (membership.state === 'banned' ? 'danger' : 'warn') + '">' + esc(tr('kb.member_state.' + membership.state)) + '</span>' : '')) +
+      (archived ? '<span class="claire-tag warn">' + esc(dlgs.stateLabel('archived')) + '</span>' : '');
+    let quickLinks = '';
+    if(canDocumentMerge()){
+      quickLinks += '<a class="claire-btn claire-btn-sm sec" id="shared-kb-docmerge-link" href="' + esc(rootUrl('moderation/kb/' + encodeURIComponent(kb.number) + '#merge')) + '">' + ui.icon('merge') + ' ' + esc(tr('ws.kb.doc_merge_link')) + '</a>';
+    } else if(KB_CAPS.has('people') && !IS_ADMIN && membership.role !== 'moderator' && membership.role !== 'collaborator'){
+      quickLinks += '<a class="claire-btn claire-btn-sm sec" id="shared-kb-moderation-link" href="' + esc(rootUrl('moderation/kb/' + encodeURIComponent(kb.number))) + '">' + esc(tr('ws.kb.moderation_link')) + '</a>';
+    }
     bar.innerHTML = '<div class="shared-kb-bar-head"><span class="claire-tag ' + (kb.knowledge_type === 'fictional' ? 'fic' : 'acc') + '">' + esc(tr('ws.kb.shared_kb_badge')) + '</span>' + stateTag + '</div>' +
-      '<div class="claire-actions">' + dlgs.kbActionsHtml(kb, { isAdmin: IS_ADMIN, small: true }) + '</div>' + dlgs.kbMembershipNoteHtml(kb);
+      '<div class="claire-actions">' + dlgs.kbActionsHtml(kb, { isAdmin: IS_ADMIN, small: true }) + quickLinks + '</div>' + dlgs.kbMembershipNoteHtml(kb);
     bar.hidden = false;
     if(typeof ui.enhance === 'function') ui.enhance(bar);
     dlgs.bindKbActions(bar, kb, {
@@ -3870,7 +4185,7 @@ function loadSharedKbBar(){
   });
 }
 let showHidden = false;
-function toggleShowHidden(){ if(!canWrite()) return; showHidden=!showHidden; renderDocs(); }
+function toggleShowHidden(){ if(!canWrite()) return; if(!canReview()) return; showHidden=!showHidden; renderDocs(); }
 
 function onDocqInput(v){
   docSearchActive = true;
@@ -3963,6 +4278,10 @@ async function doDocServerSearch(q){
     clearServerSearch();
     return;
   }
+  if(isThemeWorkspace()){
+    onDocqInput(q);
+    return;
+  }
   cancelServerSearch();
   const seq = ++currentSearchSeq;
   let abortController = null;
@@ -4035,7 +4354,7 @@ async function doDocServerSearch(q){
   const queryLower = q.toLowerCase();
   if(allDocs && allDocs.length){
     allDocs.forEach(dc => {
-      if(dc.hidden === 1 && !canWrite()) return;
+      if(dc.hidden === 1 && !canReview()) return;
       const score = docScoreMap.get(dc.id);
       const titleMatch = (dc.title || '').toLowerCase().includes(queryLower);
       const summaryMatch = (dc.summary || '').toLowerCase().includes(queryLower);
@@ -4171,6 +4490,31 @@ function docPagerParams(p){
   return sp;
 }
 async function fetchDocuments(sp){
+  if(isThemeWorkspace()){
+    const reqIds = sp.getAll('id').filter(Boolean);
+    const tsp = new URLSearchParams();
+    if(themeKbFilter) tsp.set('kb', themeKbFilter);
+    if(reqIds.length){
+      tsp.set('limit', '300');
+    } else {
+      if(sp.get('q')) tsp.set('q', sp.get('q'));
+      if(sp.get('before')) tsp.set('before', sp.get('before'));
+      if(sp.get('limit')) tsp.set('limit', sp.get('limit'));
+    }
+    const qs = tsp.toString();
+    const r = await fetch(rootUrl('api/v1/themes/' + encodeURIComponent(THEME_WORKSPACE.number) + '/documents' + (qs ? '?' + qs : '')));
+    if(!r.ok) throw new Error('theme documents fetch failed: HTTP ' + r.status);
+    const data = await r.json();
+    if(data && Array.isArray(data.knowledge_bases)){
+      themeMemberKbs = data.knowledge_bases;
+      loadThemeWorkspaceBar();
+    }
+    if(reqIds.length && data && Array.isArray(data.documents)){
+      const wanted = new Set(reqIds);
+      return Object.assign({}, data, { documents: data.documents.filter(d => d && wanted.has(d.id)) });
+    }
+    return data;
+  }
   const r = await fetch(apiUrl('documents?' + sp.toString()));
   if(!r.ok) throw new Error('documents fetch failed: HTTP ' + r.status);
   return r.json();
@@ -4205,6 +4549,7 @@ function loadDocPage(p){
 // The pinned documents and the hidden documents (the server gives no hidden document to an anonymous session). A maximum of 300 each.
 // seq: the docRefreshSeq of the refresh that calls this function. A response that comes after a newer refresh started does not change the data.
 async function loadDocSideLists(seq){
+  if(isThemeWorkspace()) return;
   const main = docMainPager;
   const res = await Promise.allSettled([fetchDocuments(new URLSearchParams({pinned: '1'})), fetchDocuments(new URLSearchParams({hidden: '1'}))]);
   if(main !== docMainPager || (seq !== undefined && seq !== docRefreshSeq)) return;
@@ -4718,7 +5063,7 @@ function renderDocs(filter){
   const sh=document.getElementById('showhidden');
   const hl=document.getElementById('hiddenlist');
   // readonly 는 숨기기/해제 버튼이 없어 이 구간이 눌러도 소용없는 관리용 UI — 아예 숨김.
-  if(!canWrite() || !hiddenDocs.length){
+  if(!canReview() || !hiddenDocs.length){
     if(sh){ sh.style.display='none'; sh.setAttribute('aria-expanded', 'false'); }
     if(hl){ hl.replaceChildren(); hl.style.display='none'; }
   }else{
@@ -4767,6 +5112,7 @@ function filterDocsByFormatMismatch(){
 // 즐겨찾기/숨기기 토글 — 낙관적 갱신(즉시 반영) 후 서버 반영, 실패하면 되돌림.
 async function togglePin(id, val){
   if(!canWrite()) return false;
+  if(!canCurate()) return false;
   const d=allDocs.find(x=>x.id===id); if(d){ d.pinned = val?1:0; docListPlace(d); }
   renderDocs(document.getElementById('docq').value);
   try{
@@ -4787,6 +5133,7 @@ function syncPanelHideState(id, val){
 }
 async function toggleHide(id, val){
   if(!canWrite()) return false;
+  if(!canReview()) return false;
   // 숨기는 방향(val=true)만 컨펌 — 오클릭 방지(사용자 지적) + 되돌리는 방법을 그 자리에서
   // 안내(어디서 다시 꺼내는지 몰라 헤매지 않게). 숨김 해제(val=false)는 안전한 방향이라
   // 컨펌 없이 즉시. 반환값 = 실제로 적용됐는지(컨펌 취소 시 false — 호출측 버튼 갱신 판단용).
@@ -4807,6 +5154,7 @@ async function toggleHide(id, val){
 // 상세 패널의 숨기기 체크박스 — toggleHide 결과(컨펌 취소 여부)를 보고 체크박스 및 라벨 갱신.
 async function panelToggleHide(id, val){
   if(!canWrite()) return;
+  if(!canReview()) return;
   const ok = await toggleHide(id, val);
   const chk = document.getElementById('panelhidechk');
   const lbl = document.getElementById('panelhidelabel');
@@ -4959,6 +5307,10 @@ function hideOtherThemeJobBanner(){
 // True while the home entry resets the workspace. closeReader() then does not change the view to the graph, thus the view goes from the reader to the home view in one step.
 let homeEntryActive = false;
 async function enterHome({reason = 'brand'} = {}){
+  if(isThemeWorkspace()){
+    window.location.assign(rootUrl('themes/' + encodeURIComponent(THEME_WORKSPACE.number) + '/'));
+    return;
+  }
   homeEntryActive = true;
   try{ resetWorkspaceState(); } finally { homeEntryActive = false; }
   // The home view shows at once. A job of this theme changes it to the job view after the stats arrive.
@@ -5058,7 +5410,7 @@ function setActiveDoc(id){
 }
 
 // 좌측 문서 선택 시 우측 패널: 문서 요약 + 상세 + '이 문서의 노드' 버튼.
-function loadDocPanel(id, focusTab = false){
+async function loadDocPanel(id, focusTab = false){
   selectedNodeId = null;
   currentNodeData = null;
   if(isolatedNodeId) clearNodeIsolation();
@@ -5082,9 +5434,30 @@ function loadDocPanel(id, focusTab = false){
     return;
   }
   panel.innerHTML='<p class=hint>' + tr("ws.reader.loading") + '</p>';
-  fetch(apiUrl('document?id='+encodeURIComponent(id))).then(r=>r.json()).then(dc=>{
+  let docUrl = apiUrl('document?id='+encodeURIComponent(id));
+  let themeKbNum = '';
+  let themeKbLabel = '';
+  if(isThemeWorkspace()){
+    let meta = findThemeDocMeta(id);
+    if((!meta || !meta.kb_number) && typeof ensureDocLoaded === 'function'){
+      try{ await ensureDocLoaded(id); }catch(_){}
+      meta = findThemeDocMeta(id);
+    }
+    themeKbNum = (meta && meta.kb_number) ? String(meta.kb_number) : '';
+    themeKbLabel = (meta && meta.kb_label) ? String(meta.kb_label) : '';
+    if(!themeKbNum){
+      panel.innerHTML='<p class=hint>' + tr("ws.reader.not_found") + '</p>';
+      return;
+    }
+    docUrl = rootUrl('kb/' + encodeURIComponent(themeKbNum) + '/document?id=' + encodeURIComponent(id));
+  }
+  fetch(docUrl).then(r=>r.json()).then(dc=>{
     if(activeDoc!==id && (typeof curReaderDoc === 'undefined' || curReaderDoc !== id)) return;
     if(!dc || dc.error){ panel.innerHTML='<p class=hint>' + tr("ws.reader.not_found") + '</p>'; return; }
+    if(themeKbNum){
+      dc.kb_number = dc.kb_number || themeKbNum;
+      dc.kb_label = dc.kb_label || themeKbLabel;
+    }
     curReaderDocData=dc;
     const docInAll = allDocs && allDocs.find(d => d.id === id);
     if(docInAll && dc.has_presentation !== undefined){
@@ -5424,13 +5797,30 @@ function renderDocPanel(dc){
   curDocPanelData=dc;
   const tab=DOC_CTX_TABS.includes(activeDocCtxTab)?activeDocCtxTab:'links';
   activeDocCtxTab=tab;
-  let h='<div class="ctx-doc-head"><h2>'+esc(dc.title)+' <small>'+esc(dc.source_type||'')+'</small></h2>';
-  if(canWrite()){
+  let h='';
+  if(isThemeWorkspace() && dc.kb_number){
+    h+=themeSourceKbBannerHtml(dc.kb_number, dc.kb_label, '?doc=' + encodeURIComponent(dc.id));
+  }
+  h+='<div class="ctx-doc-head"><h2>'+esc(dc.title)+' <small>'+esc(dc.source_type||'')+'</small></h2>';
+  if(canReview()){
     h+='<div class=dochide-row><label class=dochide-label>'+
       '<input type="checkbox" id="panelhidechk" '+(dc.hidden===1?'checked':'')+
       ' onchange="panelToggleHide('+jsArg(dc.id)+',this.checked)">'+
       '<span id="panelhidelabel">'+(dc.hidden===1?tr("ws.list.hidden_done"):tr("ws.list.hide"))+'</span>'+
       '</label></div>';
+  }
+  if(isSharedWorkspace() && (canRemove() || canDocumentMerge() || KB_CAPS.has('people'))){
+    const kbNum = currentKbNumber();
+    h+='<div class="claire-actions" style="margin:.4em 0">';
+    if(canRemove()){
+      h+='<button type="button" class="claire-btn claire-btn-sm danger" id="ctx-remove-contrib-btn" onclick="openSharedDocRemove(' + jsArg(dc.id) + ')"><span data-icon="trash"></span> ' + esc(tr('ws.kb.remove_contrib')) + '</button>';
+    }
+    if(kbNum && canDocumentMerge()){
+      h+='<a class="claire-btn claire-btn-sm sec" href="' + esc(rootUrl('moderation/kb/' + encodeURIComponent(kbNum) + '#merge')) + '"><span data-icon="merge"></span> ' + esc(tr('ws.kb.doc_merge_link')) + '</a>';
+    } else if(kbNum && KB_CAPS.has('people')){
+      h+='<a class="claire-btn claire-btn-sm sec" href="' + esc(rootUrl('moderation/kb/' + encodeURIComponent(kbNum))) + '">' + esc(tr('ws.kb.moderation_link')) + '</a>';
+    }
+    h+='</div>';
   }
   h+='</div>';
 
@@ -5676,29 +6066,52 @@ function setAccessScope(scope, reason){
   document.body.dataset.authScope=AUTH_SCOPE;
   document.body.classList.toggle('ro', READONLY);
   const addBtn = document.getElementById('addbtn');
-  if(addBtn) addBtn.hidden = !canIngest();
+  if(addBtn) addBtn.hidden = !canDirectIngest();
   // 관리·설정 기능은 콘솔(/admin/*, /account/*, /settings/*)에 있다. 햄버거 메뉴의 콘솔 항목으로 이동한다.
   if(window.ClaireAppBar){
+    const themeAuthed = isThemeWorkspace() && Boolean(THEME_WORKSPACE.is_authenticated);
+    const showConsole = isThemeWorkspace() ? themeAuthed : canWrite();
+    const showSynd = isThemeWorkspace() ? (themeAuthed && (THEME_WORKSPACE.scope === 'owner' || THEME_WORKSPACE.scope === 'write')) : canWrite();
     window.ClaireAppBar.setConsoleLink({
-      visible: canWrite(),
+      visible: showConsole,
       href: IS_ADMIN ? '/admin' : '/account',
       label: IS_ADMIN ? tr("ws.bar.admin_console") : tr("ws.bar.my_settings"),
       icon: IS_ADMIN ? 'wrench' : 'settings'
     });
     if(typeof window.ClaireAppBar.setModerationVisible === 'function'){
-      window.ClaireAppBar.setModerationVisible(canWrite());
+      window.ClaireAppBar.setModerationVisible(showConsole);
     }
-    window.ClaireAppBar.setLogoutVisible(AUTH_SCOPE === 'owner' || AUTH_SCOPE === 'write' || AUTH_SCOPE === 'readonly');
-    window.ClaireAppBar.setSyndicationVisible(canWrite());
+    window.ClaireAppBar.setLogoutVisible(isThemeWorkspace() ? themeAuthed : (AUTH_SCOPE === 'owner' || AUTH_SCOPE === 'write' || AUTH_SCOPE === 'readonly'));
+    window.ClaireAppBar.setSyndicationVisible(showSynd);
   }
   loadSharedKbBar();
-  const canPurge = canWrite() && !KB_PIN_RE.test(API_BASE);
+  const canPurge = canRemove();
   const synthBtn = document.getElementById('synthbtn');
-  if(synthBtn) synthBtn.hidden = !canWrite();
+  if(synthBtn) synthBtn.hidden = isThemeWorkspace() || !canWrite();
   const purgeBtn = document.getElementById('purgebtn');
-  if(purgeBtn) purgeBtn.hidden = !canPurge;
+  if(purgeBtn){
+    purgeBtn.hidden = !canPurge;
+    const pLbl = purgeBtn.querySelector('.btn-label');
+    if(pLbl) pLbl.textContent = tr(isSharedWorkspace() ? 'ws.kb.remove_contrib' : 'ws.menu.purge');
+    purgeBtn.title = tr(isSharedWorkspace() ? 'ws.kb.remove_contrib' : 'ws.menu.purge_title');
+    purgeBtn.setAttribute('aria-label', tr(isSharedWorkspace() ? 'ws.kb.remove_contrib' : 'ws.menu.purge'));
+  }
   const dangerSep = document.querySelector('#graph-section .menu-danger-sep');
   if(dangerSep) dangerSep.hidden = !canPurge;
+  const reditBtn = document.getElementById('reditbtn');
+  if(reditBtn){
+    const allowEdit = canCurate();
+    reditBtn.hidden = !allowEdit;
+    reditBtn.style.display = allowEdit ? '' : 'none';
+  }
+  if(isThemeWorkspace()){
+    const presTab = document.getElementById('centertab-presentation');
+    if(presTab) presTab.style.display = 'none';
+    const l25Btn = document.getElementById('layer25d-btn');
+    if(l25Btn){ l25Btn.hidden = true; l25Btn.style.display = 'none'; }
+    const lStack = document.getElementById('layerstack');
+    if(lStack){ lStack.hidden = true; lStack.replaceChildren(); }
+  }
   if(!canWrite()){
     synthSet.clear();
     showHidden=false;
@@ -5718,7 +6131,7 @@ function setAccessScope(scope, reason){
   if(typeof renderReader === 'function' && curReaderDocData && (activeDoc === curReaderDocData.id || (typeof curReaderDoc !== 'undefined' && curReaderDoc === curReaderDocData.id))){
     renderReader(curReaderDocData);
   }
-  if(canIngest()) refreshIngestEffortSpec();
+  if(!isThemeWorkspace() && (canDirectIngest() || canMaintain())) refreshIngestEffortSpec();
 }
 function expireWriteAccess(){
   IS_ADMIN = false;
@@ -5746,6 +6159,7 @@ async function synth(){
 }
 async function semanticSearch(q){
   q=(q||'').trim(); if(!q) return;
+  if(isThemeWorkspace()){ hl(q); return; }
   cancelServerSearch();
   const seq = ++currentSearchSeq;
   let abortController = null;
@@ -5983,14 +6397,41 @@ if(bootView !== 'home' && typeof setCenterView === 'function'){
   setCenterView(bootView);
 }
 loadThemeDocuments();
-fetch(apiUrl('whoami')).then(r=>{ if(!r.ok) throw new Error('whoami failed'); return r.json(); }).then(d=>{
-  IS_ADMIN = d.is_admin === true;
-  var effectiveScope = (d.relation === 'visitor' || d.relation !== 'owner') ? (d.scope === 'anonymous' ? 'anonymous' : 'readonly') : (d.scope || 'readonly');
-  setAccessScope(effectiveScope); // replaces setAccessScope(d.scope) with relation-checked effectiveScope
-}).catch(()=>{
-  IS_ADMIN = false;
-  setAccessScope('unknown','failed');
-});
+if(isThemeWorkspace()){
+  IS_ADMIN = Boolean(THEME_WORKSPACE.is_admin);
+  KB_CAPS.clear();
+  KB_ARCHIVED = false;
+  const effectiveScope = THEME_WORKSPACE.is_authenticated ? 'readonly' : 'anonymous';
+  setAccessScope(effectiveScope);
+} else {
+  fetch(apiUrl('whoami')).then(r=>{ if(!r.ok) throw new Error('whoami failed'); return r.json(); }).then(d=>{
+    IS_ADMIN = d.is_admin === true;
+    KB_CAPS.clear();
+    if(Array.isArray(d.kb_capabilities)){
+      d.kb_capabilities.forEach(c => { if(c) KB_CAPS.add(String(c)); });
+    }
+    KB_ARCHIVED = d.kb_archived === true;
+    if(d.kb_kind === 'shared' || d.kb_kind === 'personal') KB_KIND = d.kb_kind;
+    if(isSharedWorkspace()){
+      const hasSharedWrite = !KB_ARCHIVED && (KB_CAPS.has('review') || KB_CAPS.has('curate') || KB_CAPS.has('maintain') || KB_CAPS.has('remove') || KB_CAPS.has('document_merge') || KB_CAPS.has('settings') || KB_CAPS.has('people'));
+      const hasSharedIngest = !KB_ARCHIVED && KB_CAPS.has('contribute_direct');
+      let sharedScope = d.scope === 'anonymous' ? 'anonymous' : 'readonly';
+      if(sharedScope !== 'anonymous'){
+        if(hasSharedWrite) sharedScope = d.scope || 'readonly';
+        else if(hasSharedIngest) sharedScope = (d.scope === 'owner' || d.scope === 'write') ? 'write' : 'readonly';
+      }
+      setAccessScope(sharedScope);
+    } else {
+      var effectiveScope = (d.relation === 'visitor' || d.relation !== 'owner') ? (d.scope === 'anonymous' ? 'anonymous' : 'readonly') : (d.scope || 'readonly');
+      setAccessScope(effectiveScope); // replaces setAccessScope(d.scope) with relation-checked effectiveScope
+    }
+  }).catch(()=>{
+    IS_ADMIN = false;
+    KB_CAPS.clear();
+    KB_ARCHIVED = false;
+    setAccessScope('unknown','failed');
+  });
+}
 
 // --- 브라우저 히스토리 (뒤로가기 / 앞으로가기) 내비게이션 핸들러 ---
 window.addEventListener('popstate', e => {
@@ -7343,12 +7784,14 @@ if(window.ClaireCommandPalette){
       const cmds = [
         {id: 'home', icon: '⌂', iconName: 'home', label: tr('nav.palette.cmd_home'), keywords: 'home overview', run: () => enterHome({reason: 'nav'})},
         {id: 'graph', icon: '›', iconName: 'graph', label: tr('nav.palette.cmd_graph'), keywords: 'graph map', run: () => setCenterView('graph')},
-        {id: 'ingest', icon: '+', iconName: 'plus', label: tr('nav.palette.cmd_ingest'), keywords: 'ingest add url text', run: () => openIngest()},
         {id: 'light', icon: '›', iconName: 'sun', label: tr('nav.palette.cmd_theme_light'), keywords: 'light theme', run: () => { if(curTheme() !== 'light') toggleTheme(); }},
         {id: 'dark', icon: '›', iconName: 'moon', label: tr('nav.palette.cmd_theme_dark'), keywords: 'dark theme', run: () => { if(curTheme() !== 'dark') toggleTheme(); }}
       ];
-      if(canWrite() && !KB_PIN_RE.test(API_BASE)){
-        cmds.push({id: 'purge', icon: '!', iconName: 'flame', label: tr('ws.purge.title'), keywords: 'purge delete remove 소각 삭제', run: () => openPurge()});
+      if(canDirectIngest()){
+        cmds.splice(2, 0, {id: 'ingest', icon: '+', iconName: 'plus', label: tr('nav.palette.cmd_ingest'), keywords: 'ingest add url text', run: () => openIngest()});
+      }
+      if(canRemove()){
+        cmds.push({id: 'purge', icon: '!', iconName: isSharedWorkspace() ? 'trash' : 'flame', label: tr(isSharedWorkspace() ? 'ws.kb.remove_contrib' : 'ws.purge.title'), keywords: 'purge delete remove contribution 소각 삭제 제거', run: () => openPurge()});
       }
       return cmds;
     },
@@ -7442,6 +7885,13 @@ function ensure25DStyles(){
 
 function ensureLayer25DControls(){
   ensure25DStyles();
+  if(isThemeWorkspace()){
+    const oldBtn = document.getElementById('layer25d-btn');
+    if(oldBtn){ oldBtn.hidden = true; oldBtn.style.display = 'none'; }
+    const oldStack = document.getElementById('layerstack');
+    if(oldStack){ oldStack.hidden = true; oldStack.replaceChildren(); }
+    return;
+  }
   const zoomctl = document.getElementById('zoomctl');
   if(zoomctl && !document.getElementById('layer25d-btn')){
     const btn = document.createElement('button');
@@ -7468,6 +7918,17 @@ function ensureLayer25DControls(){
 }
 
 async function fetchGraphPayload(){
+  if(isThemeWorkspace()){
+    const url = rootUrl('api/v1/themes/' + encodeURIComponent(THEME_WORKSPACE.number) + '/graph' + (themeKbFilter ? '?kb=' + encodeURIComponent(themeKbFilter) : ''));
+    const r = await fetch(url);
+    if(!r.ok) throw new Error('theme graph fetch HTTP ' + r.status);
+    const data = await r.json();
+    if(data && Array.isArray(data.knowledge_bases)){
+      themeMemberKbs = data.knowledge_bases;
+      loadThemeWorkspaceBar();
+    }
+    return data;
+  }
   if(layerMode25D){
     const kbNum = typeof currentKbNumber === 'function' ? currentKbNumber() : '';
     const kbRef = kbNum || ((AUTH_SCOPE !== 'anonymous' && AUTH_SCOPE !== 'unknown') ? 'personal' : '');
@@ -7503,6 +7964,9 @@ function normalizeGraphPayload(d){
       obs: n.obs != null ? n.obs : (n.observation_preview || ''),
       created_at: n.created_at,
       degree: n.degree != null ? +n.degree : 0,
+      kb_number: n.kb_number != null ? String(n.kb_number) : (n.kbNumber != null ? String(n.kbNumber) : ''),
+      kb_label: n.kb_label != null ? String(n.kb_label) : (n.kbLabel != null ? String(n.kbLabel) : ''),
+      kb_url: n.kb_url != null ? String(n.kb_url) : (n.kbUrl != null ? String(n.kbUrl) : ''),
       layerZ: z,
       isRemote: z !== 0,
     };
@@ -7779,6 +8243,7 @@ function cycleLayerFocus(dir){
 }
 
 function toggle25DMode(){
+  if(isThemeWorkspace()) return;
   ensureLayer25DControls();
   layerMode25D = !layerMode25D;
   if(!layerMode25D) activeLayerFocusZ = null;

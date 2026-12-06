@@ -302,6 +302,7 @@ function handleReaderKey(e){
 }
 async function markDocumentSeen(docId){
   if(!canWrite()) return;
+  if(typeof canReview === 'function' && !canReview()) return;
   try{
     const priority = (typeof window !== 'undefined' && window.ClaireApi && typeof window.ClaireApi.priorityOf === 'function') ? window.ClaireApi.priorityOf('kb.documentSeen') : 'low';
     const fetchOpts = {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({id:docId})};
@@ -354,6 +355,20 @@ function setCenterView(mode){
   }
   centerView = nextView;
   document.body.dataset.centerView = centerView;
+  if(typeof window !== 'undefined' && window.history && typeof window.history.replaceState === 'function'){
+    const isThemeOrKbRoute = (typeof isThemeWorkspace === 'function' && isThemeWorkspace()) || (typeof KB_PIN_RE !== 'undefined' && KB_PIN_RE.test(API_BASE));
+    if(isThemeOrKbRoute){
+      try{
+        const curUrl = new URL(window.location.href);
+        if(centerView === 'graph' || centerView === 'reader' || centerView === 'presentation'){
+          curUrl.searchParams.set('view', centerView);
+        } else {
+          curUrl.searchParams.delete('view');
+        }
+        window.history.replaceState(window.history.state, document.title, curUrl.pathname + (curUrl.search ? curUrl.search : '') + curUrl.hash);
+      }catch(_){}
+    }
+  }
   // The list goes back to the list of the view. A selection of the user stays only until the next change of the view.
   if(typeof listOverride !== 'undefined') listOverride = null;
   if(typeof syncListPane === 'function') syncListPane();
@@ -488,17 +503,41 @@ function openReader(docId, pushHist=true){
       if(!ids.length) resetGraphCamera(); else cameraToNodes(ids);
     }});
   }
-  fetch(readerApiEndpoint('kb.document', { id: docId })).then(x=>x.json()).then(dc=>{
+  const isTheme = typeof isThemeWorkspace === 'function' && isThemeWorkspace();
+  let meta = isTheme && typeof findThemeDocMeta === 'function' ? findThemeDocMeta(docId) : null;
+  const doLoadDoc = async () => {
+    if(isTheme && (!meta || !meta.kb_number) && typeof ensureDocLoaded === 'function'){
+      try{ await ensureDocLoaded(docId); }catch(_){}
+      meta = typeof findThemeDocMeta === 'function' ? findThemeDocMeta(docId) : null;
+    }
+    const themeKbNum = (isTheme && meta && meta.kb_number) ? String(meta.kb_number) : '';
+    const themeKbLabel = (isTheme && meta && meta.kb_label) ? String(meta.kb_label) : '';
+    if(isTheme && !themeKbNum){
+      document.getElementById('rbody').innerHTML='<p class=hint>' + rtr("ws.reader.not_found") + '</p>';
+      r.setAttribute('aria-busy','false');
+      if(activeDoc===docId && panel) panel.innerHTML='<p class=hint>' + rtr("ws.reader.not_found") + '</p>';
+      return;
+    }
+    const resp = isTheme
+      ? await fetch((typeof rootUrl === 'function' ? rootUrl : (p => '/' + String(p || '').replace(/^\/+/, '')))('kb/' + encodeURIComponent(themeKbNum) + '/document?id=' + encodeURIComponent(docId)))
+      : await fetch(readerApiEndpoint('kb.document', { id: docId }));
+    const dc = await resp.json();
+    if(activeDoc !== docId && curReaderDoc !== docId) return;
     if(!dc || dc.error){
       document.getElementById('rbody').innerHTML='<p class=hint>' + rtr("ws.reader.not_found") + '</p>';
       r.setAttribute('aria-busy','false');
       if(activeDoc===docId && panel) panel.innerHTML='<p class=hint>' + rtr("ws.reader.not_found") + '</p>';
       return;
     }
+    if(themeKbNum){
+      dc.kb_number = dc.kb_number || themeKbNum;
+      dc.kb_label = dc.kb_label || themeKbLabel;
+    }
     renderReader(dc);
     if(activeDoc===docId) renderDocPanel(dc);
     markDocumentSeen(docId);
-  }).catch(()=>{
+  };
+  doLoadDoc().catch(()=>{
     document.getElementById('rbody').innerHTML='<p class=hint>' + rtr("ws.reader.load_failed") + '</p>';
     r.setAttribute('aria-busy','false');
     if(activeDoc===docId && panel) panel.innerHTML='<p class=hint>' + rtr("ws.reader.load_failed") + '</p>';
@@ -760,7 +799,10 @@ function getWorkspaceRenditionView(dc){
 
 async function addWorkspaceRendition(dc, template, addCtx){
   if(!dc || !dc.id || !template) return;
-  const path = 'api/v1/kbs/personal/documents/' + encodeURIComponent(dc.id) + '/renditions';
+  const allowRend = (typeof canCurate === 'function') ? canCurate() : (typeof canWrite === 'function' && canWrite());
+  if(!allowRend) return;
+  const kbRef = (typeof isSharedWorkspace === 'function' && isSharedWorkspace() && typeof currentKbNumber === 'function' && currentKbNumber()) ? currentKbNumber() : 'personal';
+  const path = 'api/v1/kbs/' + encodeURIComponent(kbRef) + '/documents/' + encodeURIComponent(dc.id) + '/renditions';
   const url = (typeof rootUrl === 'function') ? rootUrl(path) : ('/' + path);
   const resp = await fetch(url, { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' }, body: JSON.stringify({ template: template }) });
   const data = await resp.json().catch(() => null);
@@ -793,7 +835,38 @@ function renderReader(dc){
     document.title = rtr('reader.doc_title');
   }
   setReaderTitle(dc.title||rtr("home.recent.untitled"), dc.source_type);
+  const reditBtn = document.getElementById('reditbtn');
+  if(reditBtn){
+    const allowTitleEdit = (typeof canCurate === 'function') ? canCurate() : (typeof canWrite === 'function' && canWrite());
+    reditBtn.hidden = !allowTitleEdit;
+    reditBtn.style.display = allowTitleEdit ? '' : 'none';
+  }
+  const rtools = document.querySelector('#reader .head .rtools');
+  let rRemoveBtn = document.getElementById('rremovebtn');
+  const showRemoveBtn = (typeof isSharedWorkspace === 'function' && isSharedWorkspace()) && (typeof canRemove === 'function' && canRemove());
+  if(rtools && !rRemoveBtn && showRemoveBtn){
+    rRemoveBtn = document.createElement('button');
+    rRemoveBtn.type = 'button';
+    rRemoveBtn.id = 'rremovebtn';
+    rRemoveBtn.className = 'rremove app-menu-danger';
+    rRemoveBtn.title = rtr('ws.kb.remove_contrib');
+    rRemoveBtn.setAttribute('aria-label', rtr('ws.kb.remove_contrib'));
+    rRemoveBtn.innerHTML = (window.ClaireIcons && window.ClaireIcons.svg('trash')) || '<span data-icon="trash"></span>';
+    rRemoveBtn.addEventListener('click', () => {
+      if(typeof openSharedDocRemove === 'function') openSharedDocRemove(curReaderDocData || curReaderDoc);
+    });
+    const ctxBtn = document.getElementById('rctxbtn');
+    if(ctxBtn && ctxBtn.parentNode === rtools) rtools.insertBefore(rRemoveBtn, ctxBtn);
+    else rtools.appendChild(rRemoveBtn);
+  }
+  if(rRemoveBtn){
+    rRemoveBtn.hidden = !showRemoveBtn;
+    rRemoveBtn.style.display = showRemoveBtn ? '' : 'none';
+  }
   let h='';
+  if(typeof isThemeWorkspace === 'function' && isThemeWorkspace() && dc.kb_number && typeof themeSourceKbBannerHtml === 'function'){
+    h += themeSourceKbBannerHtml(dc.kb_number, dc.kb_label, '?doc=' + encodeURIComponent(dc.id));
+  }
   let matrixBannerHtml='';
 
   // Heatmap Matrix 대조 배너 검사 (확인할 때까지 표시)
@@ -819,8 +892,8 @@ function renderReader(dc){
   if(!body) return;
   const hasDocView = (typeof ClaireDocView !== 'undefined' && ClaireDocView && typeof ClaireDocView.renderBodyHtml === 'function');
   if(hasDocView){
-    const canRegen = typeof canIngest === 'function' && canIngest();
-    const canWriteRend = typeof canWrite === 'function' && canWrite();
+    const canRegen = (typeof canMaintain === 'function') ? canMaintain() : (typeof canIngest === 'function' && canIngest());
+    const canWriteRend = (typeof canCurate === 'function') ? canCurate() : (typeof canWrite === 'function' && canWrite());
     const { renditions, activeEntry, viewDoc } = getWorkspaceRenditionView(dc);
     const bodyOpts = { t: rtr, canRegen: canRegen };
     // UDV1: provenance metadata & origin links
@@ -911,11 +984,12 @@ function renderReader(dc){
       h+='<div class="stt-trunc-banner"><span data-icon="warning"></span> '+rtr('reader.banner.stt_trunc', { command: '<code>claire video-reprocess --doc-id '+esc(dc.id||'')+' --apply --full-content</code>' })+'</div>';
     }
     h+=extraSourcesHtml(dc);
+    const canFallbackRegen = (typeof canMaintain === 'function') ? canMaintain() : (typeof canIngest === 'function' && canIngest());
     if(dc.summary){
       h+='<div class=rsection>' + rtr("reader.section.summary") + '</div><div class="doc-content">'+renderPlainText(dc.summary)+'</div>';
     }else if(dc.detail_html){
       h+='<div class=rsection>' + rtr("reader.section.summary") + '</div><div class="doc-content stt-trunc-banner" style="margin-top:.5em"><span data-icon="warning"></span> '+rtr('reader.banner.no_summary', { command: '<code>./cb-manuscript app regenerate '+esc(dc.id||'')+' --summary --apply</code>' })+
-        ((typeof canIngest === 'function' && canIngest()) ? '<div style="margin-top:6px"><button type="button" class="sec" style="font-size:12px;padding:3px 8px;cursor:pointer" onclick="openRegen('+jsArg(dc.id)+', \'summary\')"><span data-icon="repeat"></span> ' + rtr("reader.regen_summary") + '</button></div>' : '')+'</div>';
+        (canFallbackRegen ? '<div style="margin-top:6px"><button type="button" class="sec" style="font-size:12px;padding:3px 8px;cursor:pointer" onclick="openRegen('+jsArg(dc.id)+', \'summary\')"><span data-icon="repeat"></span> ' + rtr("reader.regen_summary") + '</button></div>' : '')+'</div>';
     }
     if(dc.detail_html){
       const purifier=window.DOMPurify;
@@ -923,11 +997,11 @@ function renderReader(dc){
       h+='<div class="doc-content">'+cleanHtml+'</div>';
     }else if(dc.summary){
       h+='<div class="doc-content stt-trunc-banner" style="margin-top:.5em"><span data-icon="warning"></span> '+rtr('reader.banner.no_detail', { command: '<code>./cb-manuscript app regenerate '+esc(dc.id||'')+' --detail --apply</code>' })+
-        ((typeof canIngest === 'function' && canIngest()) ? '<div style="margin-top:6px"><button type="button" class="sec" style="font-size:12px;padding:3px 8px;cursor:pointer" onclick="openRegen('+jsArg(dc.id)+', \'detail\')"><span data-icon="repeat"></span> ' + rtr("reader.regen_detail") + '</button></div>' : '')+'</div>';
+        (canFallbackRegen ? '<div style="margin-top:6px"><button type="button" class="sec" style="font-size:12px;padding:3px 8px;cursor:pointer" onclick="openRegen('+jsArg(dc.id)+', \'detail\')"><span data-icon="repeat"></span> ' + rtr("reader.regen_detail") + '</button></div>' : '')+'</div>';
     }
     if(!dc.summary && !dc.detail_html){
       h+='<div class=rsection>' + rtr("reader.section.summary_detail") + '</div><div class="doc-content stt-trunc-banner" style="margin-top:.5em"><span data-icon="warning"></span> '+rtr('reader.banner.no_both', { command: '<code>./cb-manuscript app regenerate '+esc(dc.id||'')+' --all --apply</code>' })+
-        ((typeof canIngest === 'function' && canIngest()) ? '<div style="margin-top:6px"><button type="button" class="sec" style="font-size:12px;padding:3px 8px;cursor:pointer" onclick="openRegen('+jsArg(dc.id)+', \'all\')"><span data-icon="repeat"></span> ' + rtr("reader.regen_all") + '</button></div>' : '')+'</div>';
+        (canFallbackRegen ? '<div style="margin-top:6px"><button type="button" class="sec" style="font-size:12px;padding:3px 8px;cursor:pointer" onclick="openRegen('+jsArg(dc.id)+', \'all\')"><span data-icon="repeat"></span> ' + rtr("reader.regen_all") + '</button></div>' : '')+'</div>';
     }
     body.innerHTML=h; body.scrollTop=0; body.scrollLeft=0;
     applyMathRendering(body);
@@ -1209,6 +1283,16 @@ function openSttReader(docId){
   if(!ctrl) return;
   if(curReaderDocData && (!docId || curReaderDocData.id === docId) && (curReaderDocData.stt_transcript || curReaderDocData.transcript_segments)){
     ctrl.open(curReaderDocData);
+  } else if(typeof isThemeWorkspace === 'function' && isThemeWorkspace()){
+    const meta = (typeof findThemeDocMeta === 'function') ? findThemeDocMeta(did) : null;
+    const kbNum = (meta && meta.kb_number) ? String(meta.kb_number) : '';
+    if(!kbNum){ alert(rtr('reader.stt.load_failed', { error: rtr('ws.reader.not_found') })); return; }
+    const docUrl = (typeof rootUrl === 'function' ? rootUrl : (p => '/' + String(p || '').replace(/^\/+/, '')))('kb/' + encodeURIComponent(kbNum) + '/document?id=' + encodeURIComponent(did));
+    fetch(docUrl).then(r=>r.json()).then(dc=>{
+      ctrl.open(dc);
+    }).catch(e=>{
+      alert(rtr('reader.stt.load_failed', { error: e }));
+    });
   } else {
     fetch(readerApiEndpoint('kb.document', { id: did })).then(r=>r.json()).then(dc=>{
       ctrl.open(dc);
@@ -1294,7 +1378,8 @@ function closeReader(focus=false){
 // --- 문서 공유 핫링크 — 세션 토큰(nginx 통과)과 별개의, 이 문서만 여는 읽기전용 링크 ---
 // POST /share sets link access of the document and gives its permalink (/silvercord/{token}).
 async function editDocTitle(){
-  if(!canWrite() || !curReaderDoc) return;
+  const allowTitleEdit = (typeof canCurate === 'function') ? canCurate() : canWrite();
+  if(!allowTitleEdit || !curReaderDoc) return;
   const current = (curReaderDocData && curReaderDocData.title && curReaderDocData.title !== rtr('home.recent.untitled')) ? curReaderDocData.title : '';
   const newTitle = prompt(rtr("reader.new_title"), current);
   if(newTitle === null) return;
@@ -1334,8 +1419,12 @@ async function shareDoc(){
   if(!sb) return;
   sb.className='sharebox on'; sb.innerHTML='<span class=pt>' + rtr("reader.share.making") + '</span>';
   try{
-    const r=await fetch(readerApiEndpoint('kb.share'),{method:'POST',headers:{'Content-Type':'application/json'},
-      body:JSON.stringify({doc_id:curReaderDoc})});
+    const shareUrl = (typeof isThemeWorkspace === 'function' && isThemeWorkspace() && curReaderDocData && curReaderDocData.kb_number)
+      ? (typeof rootUrl === 'function' ? rootUrl : (p => '/' + String(p || '').replace(/^\/+/, '')))('kb/' + encodeURIComponent(curReaderDocData.kb_number) + '/share')
+      : readerApiEndpoint('kb.share');
+    const r = (typeof isThemeWorkspace === 'function' && isThemeWorkspace() && curReaderDocData && curReaderDocData.kb_number)
+      ? await fetch(shareUrl, {method:'POST',headers:{'Content-Type':'application/json'}, body:JSON.stringify({doc_id:curReaderDoc})})
+      : await fetch(readerApiEndpoint('kb.share'),{method:'POST',headers:{'Content-Type':'application/json'}, body:JSON.stringify({doc_id:curReaderDoc})});
     if(r.status===401||r.status===404){
       if(typeof canWrite === 'function' && canWrite()){
         if(typeof expireWriteAccess === 'function') expireWriteAccess();
@@ -1440,7 +1529,8 @@ function updatePresentationView(docId){
     if(emptyTitle) emptyTitle.textContent = rtr("reader.pres.not_made");
     if(emptyMsg) emptyMsg.textContent = rtr("reader.pres.can_make");
     if(genBtn){
-      genBtn.style.display = (typeof canWrite === 'function' && canWrite()) ? 'inline-block' : 'none';
+      const canGenPres = (typeof canMaintain === 'function') ? canMaintain() : (typeof canWrite === 'function' && canWrite());
+      genBtn.style.display = canGenPres ? 'inline-block' : 'none';
       genBtn.textContent = rtr("ws.presentation.generate");
       genBtn.disabled = false;
     }
@@ -1703,6 +1793,8 @@ function _onPresentationReady(targetId){
 }
 
 async function generatePresentationForCurrentDoc(){
+  const canGenPres = (typeof canMaintain === 'function') ? canMaintain() : (typeof canWrite === 'function' && canWrite());
+  if(!canGenPres) return;
   if(typeof isPresentationEnabledForActiveTheme === 'function' && !isPresentationEnabledForActiveTheme()){
     alert(rtr("reader.pres.off_db"));
     return;

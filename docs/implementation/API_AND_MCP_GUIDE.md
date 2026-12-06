@@ -95,7 +95,10 @@ The scope `write` replaces `collaborator` (SHARED_KNOWLEDGE_BASES_AND_THEMES_DES
 - **지식베이스 선택 (`{kb}`)**: 경로 매개변수 `{kb}`는 `"personal"` 또는 18자리 외부 KB 번호만 허용한다(내부 정수 `kb_id` 및 `theme` 거부).
 - **통일 에러 엔벨로프**: `{"error": {"code": "<snake_case>", "message": "<text>", "request_id": "<id>", "details"?: {...}}}` (`404` 존재 은닉 유지). JSON 쓰기 요청은 `Content-Type: application/json` 필수(`415`/`400`).
 - **키셋 커서 페이지네이션**: `{"items": [...], "next_cursor": "<opaque>" | null, "total"?: <int>}`.
-- **전체 경로 목록**: `GET /api/v1/health`, `GET /api/v1/me`, `GET/POST /api/v1/kbs`, `GET/PATCH/DELETE /api/v1/kbs/{kb}`, `GET /api/v1/themes`, `POST /api/v1/kbs/personal/ingest(/stream)`, `GET /api/v1/kbs/{kb}/documents`, `GET/PATCH/DELETE /api/v1/kbs/{kb}/documents/{doc_id}`, `GET .../raw`, `GET .../export`, `POST /api/v1/kbs/{kb}/search`(익명 FTS-only 최대 20건), `GET /api/v1/kbs/{kb}/graph`, `GET /api/v1/kbs/{kb}/entities/{entity_id}(/neighbors)`, `GET /api/v1/kbs/{kb}/graph/path`, `GET/POST /api/v1/kbs/{kb}/layers`, `PATCH/DELETE /api/v1/kbs/{kb}/layers/{theme_number}`, `GET/POST /api/v1/kbs/{kb}/bridges`, `DELETE /api/v1/kbs/{kb}/bridges/{bridge_id}`, `GET /api/v1/kbs/{kb}/bridge-suggestions`, `POST /api/v1/kbs/{kb}/bridge-suggestions/{id}/accept`, `POST /api/v1/kbs/{kb}/bridge-suggestions/{id}/dismiss`, `GET/POST /api/v1/kbs/{kb}/contributions*`, `GET/POST/PATCH/DELETE /api/v1/kbs/{kb}/members*`, `GET/POST /api/v1/kbs/{kb}/alias-correction/*`(역량 `maintain`), `/api/v1/extraction/*`, `/api/v1/federation/*`, `/api/v1/feeds*`, `GET/POST/DELETE /api/v1/support/bundles*`. (상세 스키마: `GET /reference` 또는 `src/claire/api/v1/reference.py::build_v1_openapi_yaml`과 일치하는 [`openapi.yaml`](openapi.yaml))
+- **전체 경로 목록**: `GET /api/v1/health`, `GET /api/v1/me`, `GET/POST /api/v1/kbs`, `GET/PATCH/DELETE /api/v1/kbs/{kb}`, `GET /api/v1/themes`, `GET /api/v1/themes/{theme_number}/documents`, `GET /api/v1/themes/{theme_number}/graph`, `POST /api/v1/kbs/personal/ingest(/stream)`, `GET /api/v1/kbs/{kb}/documents`, `GET/PATCH/DELETE /api/v1/kbs/{kb}/documents/{doc_id}`, `GET .../raw`, `GET .../export`, `POST /api/v1/kbs/{kb}/search`(익명 FTS-only 최대 20건), `GET /api/v1/kbs/{kb}/graph`, `GET /api/v1/kbs/{kb}/entities/{entity_id}(/neighbors)`, `GET /api/v1/kbs/{kb}/graph/path`, `GET/POST /api/v1/kbs/{kb}/layers`, `PATCH/DELETE /api/v1/kbs/{kb}/layers/{theme_number}`, `GET/POST /api/v1/kbs/{kb}/bridges`, `DELETE /api/v1/kbs/{kb}/bridges/{bridge_id}`, `GET /api/v1/kbs/{kb}/bridge-suggestions`, `POST /api/v1/kbs/{kb}/bridge-suggestions/{id}/accept`, `POST /api/v1/kbs/{kb}/bridge-suggestions/{id}/dismiss`, `GET/POST /api/v1/kbs/{kb}/contributions*`, `GET/POST/PATCH/DELETE /api/v1/kbs/{kb}/members*`, `GET/POST /api/v1/kbs/{kb}/alias-correction/*`(역량 `maintain`), `/api/v1/extraction/*`, `/api/v1/federation/*`, `/api/v1/feeds*`, `GET/POST/DELETE /api/v1/support/bundles*`. (상세 스키마: `GET /reference` 또는 `src/claire/api/v1/reference.py::build_v1_openapi_yaml`과 일치하는 [`openapi.yaml`](openapi.yaml))
+- **테마 집계 워크스페이스 API (`/api/v1/themes/{theme_number}/*`, `src/claire/api/v1/kbs.py::build_kb_handlers`)**:
+  - `GET /api/v1/themes/{theme_number}/documents` (`src/claire/api/v1/schemas.py::ThemeDocumentListResponse`, `src/claire/store/queries.py::theme_documents_list`): 활성 테마에 속한 활성·비제외 로컬 공유 지식베이스(`src/claire/store/queries.py::theme_member_shared_kbs`)의 공개 문서를 집계해 키셋 페이지네이션으로 반환한다(숨김·미추출·아카이브·제외·개인 KB 문서는 제외). 쿼리 매개변수: `kb`(소속 공유 KB 번호 필터), `q`(최대 200자), `limit`(1–300, 기본 50), `before`(`<fetched_at>:<id>` 커서). 비활성(`empty`/`merged`) 또는 없는 테마 번호는 `404 theme_not_found`를 반환한다. (HTML BFF 경로 `/themes/{number}/documents`는 404를 유지하며, HTML 워크스페이스는 `/themes/{number}/?view=reader|graph`로 진입한다.)
+  - `GET /api/v1/themes/{theme_number}/graph` (`src/claire/api/v1/schemas.py::ThemeGraphResponse`, `src/claire/store/queries.py::theme_graph_payload`): 활성 테마의 활성·비제외 로컬 공유 지식베이스에서 읽기 전용 엔티티 그래프를 집계해 반환한다. 쿼리 매개변수: `kb`(공유 KB 번호 필터), `max_nodes`(1–1200, 기본 600, 소속 KB 간 균형 하한 배분 적용). 각 노드는 `kb_number`, `kb_label`, `kb_url`을 포함한다.
 - **교차 레이어·2.5D 포털 규약 (`/api/v1/*`, `src/claire/api/v1/layers.py::build_layer_handlers`, `src/claire/api/v1/graph.py::build_graph_handlers`)**:
   - `GET/POST/PATCH/DELETE /api/v1/kbs/{kb}/layers*`, `/bridges*`, `/bridge-suggestions*`는 `B1` 가시성(익명·타인에게 비공개 개인 KB 은닉 `404`), 쓰기 시 `curate`/소유자 권한(`403 kb_capability_required`), 구독 한도(`max_layer_subscriptions_per_kb`, `409 layer_subscription_limit_reached`), `check_bridge_worldview` (`422 bridge_kind_worldview_mismatch`), `CB7` 동음이의어 분리(`422 bridge_homonym_disjoint_blocked`)를 강제한다.
   - `GET /api/v1/kbs/{kb}/graph`는 `layers=0|1`(기본 `0`), `max_remote_layers`(1–5, 기본 `3`), `max_remote_nodes`(1–100, 기본 `48`)를 받아 `layers=1`일 때 `GraphResponse.layers`(`GraphRemoteLayer`)와 `GraphResponse.bridges`(`GraphBridgeItem`)를 반환한다.
@@ -126,7 +129,7 @@ curl -s https://claire.example.com/health
 ```
 
 #### `GET /whoami` (Read)
-현재 요청에 적용된 인증 스코프, 서버 모드, 네임스페이스와의 관계(`owner`·`delegate`·`visitor`), 관리자 여부를 확인한다. `is_admin`은 관리자 계정의 owner 자격증명일 때만 `true`다. 응답에 USERNAME은 없다.
+현재 요청에 적용된 인증 스코프, 서버 모드, 네임스페이스와의 관계(`owner`·`delegate`·`visitor`), 관리자 여부를 확인한다. `is_admin`은 관리자 계정의 owner 자격증명일 때만 `true`다. 응답에 USERNAME은 없다. 개인 네임스페이스에서는 `"kb_kind": "personal"`을 포함하며, 공유 지식베이스 경로(`/kb/{number}/whoami`)에서는 `"kb_kind": "shared"`, `"kb_number"`, `"kb_archived"`, `"kb_capabilities"`(`read`, `review`, `curate`, `maintain`, `document_merge`, `remove`, `settings`, `people`, `contribute_direct` 중 허용 목록), 활성 `"kb_role"`(`"member"` | `"collaborator"` | `"moderator"` | `null`)을 함께 반환한다.
 ```bash
 curl -s -H "Authorization: Bearer <TOKEN>" https://claire.example.com/whoami
 ```
@@ -184,7 +187,8 @@ curl -s -X POST https://claire.example.com/search \
   - `detail` (`missing`|`mismatched`, 선택): 상세 본문이 없거나 렌더링 포맷이 다른 문서
   - `id` (str, 선택, 반복 가능, 100개 이하): 지정한 문서만 조회
   - `theme` (str/int, 선택): 대상 테마 ID 또는 라벨
-- **응답 필드**: `documents`, `format_status`, `kb_id`, `theme_label`, `next_before`(다음 페이지 커서, 마지막 페이지면 `null`), `total`(커서를 뺀 필터 일치 건수)
+- **응답 필드**: `documents`, `format_status`, `kb_id`, `theme_label`, `next_before`(다음 페이지 커서, 마지막 페이지면 `null`), `total`(커서를 뺀 필터 일치 건수). 공유 지식베이스(`/kb/{number}/documents`)에서는 각 문서 항목에 `kb_number`와(연결된 기여가 있을 때 배치 조회로) `contribution_number`, `contribution_state`가 함께 포함된다.
+- **CT4 경계(공유 지식베이스)**: 공유 지식베이스 경로에서는 직접 적재(`POST /kb/{number}/ingest`)가 `403 kb_ingest_by_contribution`, 직접 소각(`POST /kb/{number}/document/purge`)이 `403 kb_remove_by_contribution`으로 차단된다. 공유 지식베이스 문서 제거는 사유 코드 기반 `POST /kb/{number}/contributions/{contribution}/remove`를 사용한다.
 - 잘못된 값은 `400`과 고정 오류 문구를 돌려준다. `anonymous` 범위는 어떤 페이지와 필터에서도 숨김 문서를 받지 않고, `total`에도 세지 않는다.
 - MCP 도구 `documents`의 인자(`limit`, `since`, `query`)는 이 HTTP 경로와 다르다.
 ```bash
@@ -196,7 +200,7 @@ curl -s -H "Authorization: Bearer <OAUTH_ACCESS_TOKEN>" \
 ```
 
 #### `GET /document` (Read)
-문서 1건의 상세 정보(원문 URL, 제목, 요약, 상세 본문, docmeta 등)를 조회한다.
+문서 1건의 상세 정보(원문 URL, 제목, 요약, 상세 본문, docmeta 등)를 조회한다. 공유 지식베이스(`/kb/{number}/document`)에서는 `kb_number`와(연결된 기여가 있을 때) `contribution_number`, `contribution_state`를 포함하며, `can_add_renditions`는 `owner` 스코프 및 해당 KB의 `curate` 역량(`POST /api/v1/kbs/{kb}/documents/{doc_id}/renditions` 권한과 동일)에 따라 계산된다.
 - **쿼리 파라미터**: `id` (str, 필수, 문서 식별자), `theme` (선택)
 ```bash
 curl -s -H "Authorization: Bearer <OAUTH_ACCESS_TOKEN>" \
