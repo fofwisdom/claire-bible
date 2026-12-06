@@ -1,4 +1,4 @@
-"""The HTML pages of the public views: the shared knowledge bases (``/kb/{number}/``) and the themes (``/themes``, ``/themes/{number}/``).
+"""The HTML pages of the public theme views (``/themes``, ``/themes/{number}/``) and shared public application bar.
 
 This module mounts no route. The routes of ``server.py`` own these paths and call ``render_public_kb_page`` when the request wants HTML (content negotiation of the namespace design Section 6.5); they give JSON to other requests.
 """
@@ -19,7 +19,7 @@ from .accounts_routes.common import AccountsContext, escape, open_db, render_tem
 from .principal import request_principal
 from .security import read_session_cookie
 
-PUBLIC_VIEWS = ("kb_detail", "themes_list", "theme_detail")
+PUBLIC_VIEWS = ("themes_list", "theme_detail")
 
 
 def _caller_context(request: Request, ctx: AccountsContext) -> dict[str, Any]:
@@ -71,19 +71,15 @@ def _caller_context(request: Request, ctx: AccountsContext) -> dict[str, Any]:
     }
 
 
-def public_appbar_html(request: Request, ctx: AccountsContext, *, active: str = "", kb_ref: str = "", theme_ref: str = "") -> str:
+def public_appbar_html(request: Request, ctx: AccountsContext, *, active: str = "", theme_ref: str = "") -> str:
     """Build the shared public application bar with top-level navigation links (Themes, Directory, About)."""
     caller = _caller_context(request, ctx)
     is_auth = bool(caller["is_authenticated"])
     can_write = is_auth and caller["scope"] in {"owner", "write"}
     end_extra_html = "" if is_auth else f'<a href="/login" class="bar-icon-btn">{escape(t("directory.login"))}</a>'
     kb_picker_items = selectable_kb_nav_items(ctx, account_id=caller["account_id"], home_href=caller["home_href"]) if is_auth else []
-    kb_picker_selected = f"/kb/{kb_ref}/" if kb_ref else caller["home_href"]
-    if kb_ref:
-        workspace_href = f"/kb/{kb_ref}/"
-        center_tabs_mode = "links"
-        center_tabs_active = "home"
-    elif theme_ref:
+    kb_picker_selected = caller["home_href"]
+    if theme_ref:
         workspace_href = f"/themes/{theme_ref}/"
         center_tabs_mode = "links"
         center_tabs_active = "home"
@@ -125,7 +121,7 @@ def render_public_kb_page(
     ref: str | None = None,
     ctx: AccountsContext,
 ) -> Response:
-    """The HTML page of the public views of shared knowledge bases and themes. ``view`` is one of ``PUBLIC_VIEWS``; ``ref`` is the number of the knowledge base or the theme of a detail view. The page script gets the data from the JSON form of the same path."""
+    """The HTML page of the public views of themes. ``view`` is one of ``PUBLIC_VIEWS``; ``ref`` is the number of the theme of a detail view. The page script gets the data from the JSON form of the same path."""
     if view not in PUBLIC_VIEWS:
         raise ValueError(f"unknown public view: {view!r}")
     caller = _caller_context(request, ctx)
@@ -139,8 +135,8 @@ def render_public_kb_page(
         "mode": caller["mode"],
     }
     bootstrap_json = json.dumps(bootstrap, ensure_ascii=False).replace("<", "\\u003c").replace(">", "\\u003e").replace("&", "\\u0026")
-    active_nav = "themes" if view in ("themes_list", "theme_detail", "kb_detail") else ""
-    appbar_html = public_appbar_html(request, ctx, active=active_nav, kb_ref=(ref or "") if view == "kb_detail" else "", theme_ref=(ref or "") if view == "theme_detail" else "")
+    active_nav = "themes" if view in ("themes_list", "theme_detail") else ""
+    appbar_html = public_appbar_html(request, ctx, active=active_nav, theme_ref=(ref or "") if view == "theme_detail" else "")
     footer_links_html = (
         f'<a href="/">{escape(t("kb.pub.nav_home"))}</a>'
         f'<a href="/themes">{escape(t("kb.pub.nav_themes"))}</a>'

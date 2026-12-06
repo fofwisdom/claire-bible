@@ -4142,47 +4142,110 @@ function loadThemeWorkspaceBar(){
   });
 }
 
-// --- Shared knowledge base bar (shared knowledge base design Section 10.3) ---
+// --- Shared knowledge base bar and home cards (shared knowledge base design Section 10.3) ---
 // The workspace of a shared knowledge base ("/kb/<number>/") shows the actions of the account on it: join or leave, direct contribution of a document of the personal knowledge base, fork, and the link to the review page. The buttons and the dialogs are those of kb_dialogs.js.
-let sharedKbBarRequest = 0;
+let sharedKbCache = { number: '', kb: null, members: [], loaded: false, promise: null, seq: 0 };
+function currentSharedKbNumber(){
+  if(isThemeWorkspace() || !isSharedWorkspace()) return '';
+  const m = API_BASE.match(KB_PIN_RE);
+  return m ? m[1] : '';
+}
+function resetSharedKbCache(){
+  sharedKbCache = { number: '', kb: null, members: [], loaded: false, promise: null, seq: sharedKbCache.seq + 1 };
+}
 function sharedKbBarActive(){
   return !isThemeWorkspace() && KB_PIN_RE.test(API_BASE) && (AUTH_SCOPE === 'owner' || AUTH_SCOPE === 'write' || AUTH_SCOPE === 'readonly');
 }
-function loadSharedKbBar(){
+function sharedKbRoleStateTagHtml(membership, archived, dlgs){
+  const roleOrState = membership.role
+    ? '<span class="claire-tag ok">' + esc(tr('kb.role.' + membership.role)) + '</span>'
+    : (membership.state ? '<span class="claire-tag ' + (membership.state === 'banned' ? 'danger' : 'warn') + '">' + esc(tr('kb.member_state.' + membership.state)) + '</span>' : '');
+  const archTag = archived ? '<span class="claire-tag warn">' + esc(dlgs.stateLabel('archived')) + '</span>' : '';
+  return roleOrState + archTag;
+}
+function sharedKbQuickLinksHtml(kb, membership, small){
+  const ui = window.ClaireUi;
+  if(!kb || !ui) return '';
+  const sizeCls = small ? ' claire-btn-sm' : '';
+  const idPrefix = small ? 'shared-kb-' : 'home-shared-';
+  if(canDocumentMerge()){
+    return '<a class="claire-btn' + sizeCls + ' sec" id="' + idPrefix + 'docmerge-link" href="' + esc(rootUrl('moderation/kb/' + encodeURIComponent(kb.number) + '#merge')) + '">' + ui.icon('merge') + ' ' + esc(tr('ws.kb.doc_merge_link')) + '</a>';
+  }
+  if(KB_CAPS.has('people') && !IS_ADMIN && membership.role !== 'moderator' && membership.role !== 'collaborator'){
+    return '<a class="claire-btn' + sizeCls + ' sec" id="' + idPrefix + 'moderation-link" href="' + esc(rootUrl('moderation/kb/' + encodeURIComponent(kb.number))) + '">' + esc(tr('ws.kb.moderation_link')) + '</a>';
+  }
+  return '';
+}
+function fetchSharedKbBundle(force){
+  const ui = window.ClaireUi;
+  const number = currentSharedKbNumber();
+  if(!number || !ui){
+    resetSharedKbCache();
+    return Promise.resolve(null);
+  }
+  if(!force && sharedKbCache.number === number && sharedKbCache.loaded) return Promise.resolve(sharedKbCache);
+  if(!force && sharedKbCache.number === number && sharedKbCache.promise) return sharedKbCache.promise;
+  const seq = ++sharedKbCache.seq;
+  sharedKbCache.number = number;
+  // GET /kb/{number}/ with "Accept: application/json": {"knowledge_base": {...}} with ``role`` and ``membership_state`` of the requester.
+  const reqOpts = { cache: 'no-store' };
+  const p = Promise.all([
+    ui.request(ROOT_BASE + 'kb/' + encodeURIComponent(number) + '/', reqOpts),
+    ui.request(ROOT_BASE + 'kb/' + encodeURIComponent(number) + '/members', reqOpts)
+  ]).then(([kbRes, membersRes]) => {
+    if(seq !== sharedKbCache.seq) return sharedKbCache;
+    const kb = kbRes && kbRes.ok && kbRes.data ? kbRes.data.knowledge_base : null;
+    const members = (membersRes && membersRes.ok && membersRes.data && Array.isArray(membersRes.data.members)) ? membersRes.data.members : [];
+    sharedKbCache.kb = kb;
+    sharedKbCache.members = members;
+    sharedKbCache.loaded = Boolean(kb);
+    sharedKbCache.promise = null;
+    return sharedKbCache;
+  }).catch(() => {
+    if(seq === sharedKbCache.seq) sharedKbCache.promise = null;
+    return null;
+  });
+  sharedKbCache.promise = p;
+  return p;
+}
+function refreshSharedKbAll(force){
+  return fetchSharedKbBundle(Boolean(force)).then(() => {
+    paintSharedKbBar();
+    paintSharedKbHomeCards();
+  });
+}
+function paintSharedKbBar(){
+  const bar = document.getElementById('shared-kb-bar');
+  if(!bar) return;
+  const dlgs = window.ClaireKbDialogs, ui = window.ClaireUi;
+  const kb = sharedKbCache.kb;
+  if(!sharedKbBarActive() || !dlgs || !ui || !kb || kb.is_personal){ bar.hidden = true; bar.replaceChildren(); return; }
+  const membership = dlgs.membershipOf(kb);
+  const archived = KB_ARCHIVED || kb.state === 'archived';
+  const stateTag = sharedKbRoleStateTagHtml(membership, archived, dlgs);
+  const quickLinks = sharedKbQuickLinksHtml(kb, membership, true);
+  bar.innerHTML = '<div class="shared-kb-bar-head"><span class="claire-tag ' + (kb.knowledge_type === 'fictional' ? 'fic' : 'acc') + '">' + esc(tr('ws.kb.shared_kb_badge')) + '</span>' + stateTag + '</div>' +
+    '<div class="claire-actions">' + dlgs.kbActionsHtml(kb, { isAdmin: IS_ADMIN, small: true }) + quickLinks + '</div>' + dlgs.kbMembershipNoteHtml(kb);
+  bar.hidden = false;
+  if(typeof ui.enhance === 'function') ui.enhance(bar);
+  dlgs.bindKbActions(bar, kb, {
+    homeHref: kbHomePath('0'),
+    onChanged: function(){ refreshSharedKbAll(true); },
+    onForked: function(fork){ if(fork && fork.number) window.location.assign(kbHomePath(String(fork.number))); }
+  });
+}
+function loadSharedKbBar(force){
   if(isThemeWorkspace()){ loadThemeWorkspaceBar(); return; }
   const bar = document.getElementById('shared-kb-bar');
   if(!bar) return;
-  const request = ++sharedKbBarRequest;
   const dlgs = window.ClaireKbDialogs, ui = window.ClaireUi;
   if(!sharedKbBarActive() || !dlgs || !ui){ bar.hidden = true; bar.replaceChildren(); return; }
-  const number = API_BASE.match(KB_PIN_RE)[1];
-  // GET /kb/{number}/ with "Accept: application/json": {"knowledge_base": {...}} with ``role`` and ``membership_state`` of the requester.
-  ui.request(ROOT_BASE + 'kb/' + encodeURIComponent(number) + '/').then(res => {
-    if(request !== sharedKbBarRequest) return;
-    const kb = res.ok && res.data ? res.data.knowledge_base : null;
-    if(!kb || kb.is_personal || !sharedKbBarActive()){ bar.hidden = true; bar.replaceChildren(); return; }
-    const membership = dlgs.membershipOf(kb);
-    const archived = KB_ARCHIVED || kb.state === 'archived';
-    const stateTag = (membership.role
-      ? '<span class="claire-tag ok">' + esc(tr('kb.role.' + membership.role)) + '</span>'
-      : (membership.state ? '<span class="claire-tag ' + (membership.state === 'banned' ? 'danger' : 'warn') + '">' + esc(tr('kb.member_state.' + membership.state)) + '</span>' : '')) +
-      (archived ? '<span class="claire-tag warn">' + esc(dlgs.stateLabel('archived')) + '</span>' : '');
-    let quickLinks = '';
-    if(canDocumentMerge()){
-      quickLinks += '<a class="claire-btn claire-btn-sm sec" id="shared-kb-docmerge-link" href="' + esc(rootUrl('moderation/kb/' + encodeURIComponent(kb.number) + '#merge')) + '">' + ui.icon('merge') + ' ' + esc(tr('ws.kb.doc_merge_link')) + '</a>';
-    } else if(KB_CAPS.has('people') && !IS_ADMIN && membership.role !== 'moderator' && membership.role !== 'collaborator'){
-      quickLinks += '<a class="claire-btn claire-btn-sm sec" id="shared-kb-moderation-link" href="' + esc(rootUrl('moderation/kb/' + encodeURIComponent(kb.number))) + '">' + esc(tr('ws.kb.moderation_link')) + '</a>';
-    }
-    bar.innerHTML = '<div class="shared-kb-bar-head"><span class="claire-tag ' + (kb.knowledge_type === 'fictional' ? 'fic' : 'acc') + '">' + esc(tr('ws.kb.shared_kb_badge')) + '</span>' + stateTag + '</div>' +
-      '<div class="claire-actions">' + dlgs.kbActionsHtml(kb, { isAdmin: IS_ADMIN, small: true }) + quickLinks + '</div>' + dlgs.kbMembershipNoteHtml(kb);
-    bar.hidden = false;
-    if(typeof ui.enhance === 'function') ui.enhance(bar);
-    dlgs.bindKbActions(bar, kb, {
-      homeHref: kbHomePath('0'),
-      onChanged: function(){ loadSharedKbBar(); },
-      onForked: function(fork){ if(fork && fork.number) window.location.assign(kbHomePath(String(fork.number))); }
-    });
-  });
+  const number = currentSharedKbNumber();
+  if(!force && sharedKbCache.number === number && sharedKbCache.loaded){
+    paintSharedKbBar();
+    return;
+  }
+  fetchSharedKbBundle(Boolean(force)).then(() => { paintSharedKbBar(); });
 }
 let showHidden = false;
 function toggleShowHidden(){ if(!canWrite()) return; if(!canReview()) return; showHidden=!showHidden; renderDocs(); }
@@ -5610,7 +5673,7 @@ function renderLocalGraphHtml(dc){
   const unshownR2 = Math.max(0, r2CandidatesCount - 12);
   const totalUnshown = unshownR1 + unshownR2;
   return window.ClaireLocalGraph.renderSvg({
-    docTitle: dc.title || 'Document',
+    docTitle: dc.title || tr('home.recent.untitled'),
     r1: r1,
     r2: r2,
     edges: graphEdges,
@@ -5680,7 +5743,7 @@ function renderDocSourceTab(dc, ns){
   if(isWebUrl(dc.url)) links.push('<a href="' + esc(dc.url) + '" target="_blank" rel="noopener">' + tr("ws.node.open_source") + '</a>');
   if(canAccessRaw && dc.has_raw_file) links.push('<a href="' + apiUrl('document/raw?id=' + encodeURIComponent(dc.id)) + '" target="_blank" rel="noopener"><span data-icon="doc"></span> ' + tr("ws.node.open_raw") + '</a>');
   if(isStt) links.push('<a href="#" class="stt-link" onclick="openSttReader();return false;">' + tr("ws.ctx.open_transcript") + '</a>');
-  if(hasPresentation) links.push('<a href="' + esc(presentation.public_url) + '" target="_blank" rel="noopener">↗ Presentation PDF</a>');
+  if(hasPresentation) links.push('<a href="' + esc(presentation.public_url) + '" target="_blank" rel="noopener">' + esc(tr('ws.node.open_presentation_pdf')) + '</a>');
   if(links.length) h += '<div class="ctx-source-links">' + links.join(' ') + '</div>';
 
   h += '<dl class="ctx-kv">';
@@ -6411,7 +6474,7 @@ if(isThemeWorkspace()){
       d.kb_capabilities.forEach(c => { if(c) KB_CAPS.add(String(c)); });
     }
     KB_ARCHIVED = d.kb_archived === true;
-    if(d.kb_kind === 'shared' || d.kb_kind === 'personal') KB_KIND = d.kb_kind;
+    if(d.kb_kind === 'shared' || (d.kb_kind === 'personal' && !KB_PIN_RE.test(API_BASE))) KB_KIND = d.kb_kind;
     if(isSharedWorkspace()){
       const hasSharedWrite = !KB_ARCHIVED && (KB_CAPS.has('review') || KB_CAPS.has('curate') || KB_CAPS.has('maintain') || KB_CAPS.has('remove') || KB_CAPS.has('document_merge') || KB_CAPS.has('settings') || KB_CAPS.has('people'));
       const hasSharedIngest = !KB_ARCHIVED && KB_CAPS.has('contribute_direct');
@@ -6762,18 +6825,149 @@ function renderHomeThemes(){
     paint(homeThemesCache);
   }).catch(() => {});
 }
+function hideSharedKbHomeCards(){
+  const tagsEl = document.getElementById('home-kb-tags');
+  if(tagsEl){ tagsEl.hidden = true; tagsEl.replaceChildren(); }
+  const descEl = document.getElementById('home-kb-desc');
+  if(descEl){ descEl.hidden = true; descEl.textContent = ''; }
+  const manageCard = document.getElementById('home-shared-manage');
+  const manageBody = document.getElementById('home-shared-manage-body');
+  if(manageCard) manageCard.hidden = true;
+  if(manageBody) manageBody.replaceChildren();
+  const membersCard = document.getElementById('home-shared-members');
+  const membersList = document.getElementById('home-shared-members-list');
+  if(membersCard) membersCard.hidden = true;
+  if(membersList) membersList.replaceChildren();
+}
+function renderSharedManageCard(kb, dlgs, ui){
+  const card = document.getElementById('home-shared-manage');
+  const titleEl = document.getElementById('home-shared-manage-title');
+  const bodyEl = document.getElementById('home-shared-manage-body');
+  if(!card || !bodyEl) return;
+  if(AUTH_SCOPE === 'unknown'){ card.hidden = true; bodyEl.replaceChildren(); return; }
+  const hasManage = IS_ADMIN || KB_CAPS.has('review') || KB_CAPS.has('people') || KB_CAPS.has('settings');
+  if(titleEl) titleEl.textContent = tr(hasManage ? 'home.shared.manage_title' : 'home.shared.actions_title');
+  const isAuthed = AUTH_SCOPE === 'owner' || AUTH_SCOPE === 'write' || AUTH_SCOPE === 'readonly';
+  let h = '';
+  if(isAuthed){
+    const membership = dlgs.membershipOf(kb);
+    const actionsHtml = dlgs.kbActionsHtml(kb, { isAdmin: IS_ADMIN }) + sharedKbQuickLinksHtml(kb, membership, false);
+    h += '<div class="claire-actions">' + actionsHtml + '</div>' + dlgs.kbMembershipNoteHtml(kb);
+  } else {
+    const loginHref = rootUrl('login?next=' + encodeURIComponent(window.location.pathname + window.location.search));
+    h += '<div class="claire-actions"><a class="claire-btn pri" href="' + esc(loginHref) + '">' + esc(tr('kb.pub.login_to_act')) + '</a></div>';
+  }
+  h += '<div class="claire-note"><span>' + esc(tr('kb.pub.kb_ingest_blocked_desc')) + '</span></div>';
+  bodyEl.innerHTML = h;
+  card.hidden = false;
+  if(typeof ui.enhance === 'function') ui.enhance(bodyEl);
+  if(isAuthed){
+    dlgs.bindKbActions(bodyEl, kb, {
+      homeHref: kbHomePath('0'),
+      onChanged: function(){ refreshSharedKbAll(true); },
+      onForked: function(fork){ if(fork && fork.number) window.location.assign(kbHomePath(String(fork.number))); }
+    });
+  }
+}
+function renderSharedMembersCard(members){
+  const card = document.getElementById('home-shared-members');
+  const titleEl = document.getElementById('home-shared-members-title');
+  const listEl = document.getElementById('home-shared-members-list');
+  if(!card || !listEl) return;
+  if(titleEl) titleEl.textContent = tr('kb.pub.kb_members_roles');
+  const rows = Array.isArray(members) ? members : [];
+  if(!rows.length){
+    listEl.removeAttribute('role');
+    listEl.innerHTML = '<p class="claire-hint home-shared-empty">' + esc(tr('home.shared.members_empty')) + '</p>';
+    card.hidden = false;
+    return;
+  }
+  listEl.setAttribute('role', 'list');
+  listEl.innerHTML = rows.map(m => {
+    const nameHtml = m.username
+      ? '<a class="home-shared-member-link" href="' + esc(rootUrl('@' + encodeURIComponent(m.username) + '/')) + '">' + esc(m.display_name || ('@' + m.username)) + '</a>' +
+        (m.display_name && m.display_name !== m.username ? ' <span class="home-shared-member-handle">@' + esc(m.username) + '</span>' : '')
+      : '<span>' + esc(m.display_name || m.account || '') + '</span>';
+    const tagKey = m.state === 'active' ? ('kb.role.' + (m.role || 'member')) : ('kb.member_state.' + (m.state || 'pending'));
+    const tagCls = m.state === 'banned' ? ' danger' : (m.state && m.state !== 'active' ? ' warn' : '');
+    return '<div class="home-shared-member-row" role="listitem"><span class="home-shared-member-who">' + nameHtml + '</span><span class="claire-tag' + tagCls + '">' + esc(tr(tagKey)) + '</span></div>';
+  }).join('');
+  card.hidden = false;
+}
+function paintSharedKbHomeCards(){
+  const dlgs = window.ClaireKbDialogs, ui = window.ClaireUi;
+  const kb = sharedKbCache.kb;
+  if(!isSharedWorkspace() || isThemeWorkspace() || !dlgs || !ui || !kb || kb.is_personal){
+    hideSharedKbHomeCards();
+    return;
+  }
+  const labelEl = document.getElementById('home-theme-label');
+  if(labelEl && !labelEl.textContent) labelEl.textContent = (homeStats && homeStats.theme_label) || kb.label || '';
+  const tagsEl = document.getElementById('home-kb-tags');
+  if(tagsEl){
+    const membership = dlgs.membershipOf(kb);
+    const archived = KB_ARCHIVED || kb.state === 'archived';
+    const policyTag = kb.join_policy ? '<span class="claire-tag">' + esc(tr('kb.join_policy.' + kb.join_policy)) + '</span>' : '';
+    tagsEl.innerHTML = '<span class="claire-tag">' + esc(tr('ws.kb.shared_kb_badge')) + '</span>' +
+      dlgs.knowledgeTypeTag(kb.knowledge_type) +
+      policyTag +
+      sharedKbRoleStateTagHtml(membership, archived, dlgs);
+    tagsEl.hidden = false;
+  }
+  const descEl = document.getElementById('home-kb-desc');
+  if(descEl){
+    const desc = (kb.description || '').trim();
+    descEl.textContent = desc;
+    descEl.hidden = !desc;
+  }
+  renderSharedManageCard(kb, dlgs, ui);
+  renderSharedMembersCard(sharedKbCache.members);
+}
+function loadSharedKbHomeCards(force){
+  if(!isSharedWorkspace() || isThemeWorkspace()){
+    hideSharedKbHomeCards();
+    return Promise.resolve(null);
+  }
+  return fetchSharedKbBundle(Boolean(force)).then(data => {
+    paintSharedKbHomeCards();
+    return data;
+  });
+}
+function renderSharedKbHomeCards(){
+  if(!isSharedWorkspace() || isThemeWorkspace()){
+    hideSharedKbHomeCards();
+    return;
+  }
+  const number = currentSharedKbNumber();
+  if(!number){
+    hideSharedKbHomeCards();
+    return;
+  }
+  if(sharedKbCache.number === number && sharedKbCache.loaded){
+    paintSharedKbHomeCards();
+    return;
+  }
+  loadSharedKbHomeCards(false);
+}
 function renderHome(){
   const wrap = document.getElementById('homewrap'); if(!wrap) return;
   const theme = (typeof findTheme === 'function') ? findTheme(activeThemeId) : null;
+  const sharedKb = isSharedWorkspace() ? sharedKbCache.kb : null;
   const label = document.getElementById('home-theme-label');
-  if(label) label.textContent = (homeStats && homeStats.theme_label) || (theme && theme.label) || '';
+  if(label) label.textContent = (homeStats && homeStats.theme_label) || (sharedKb && sharedKb.label) || (theme && theme.label) || '';
   const docs = (allDocs || []).filter(d => d.hidden !== 1);
   const facts = document.getElementById('home-facts');
   if(facts){
     const parts = [];
     if(homeStats && homeStats.documents != null) parts.push(tr('home.facts', {documents: homeStats.documents, entities: homeStats.entities, relations: homeStats.relations}));
-    if(docs.length && docs[0].fetched_at) parts.push(tr('home.facts.last_ingest', {time: dayOf(docs[0].fetched_at)}));
+    if(docs.length && docs[0].fetched_at) parts.push(tr(isSharedWorkspace() ? 'home.facts.last_contribution' : 'home.facts.last_ingest', {time: dayOf(docs[0].fetched_at)}));
     facts.textContent = parts.join(' · ');
+  }
+  const recentTitle = document.getElementById('home-recent-title');
+  if(recentTitle){
+    const recentKey = isSharedWorkspace() ? 'home.recent.title_shared' : 'home.recent.title';
+    recentTitle.setAttribute('data-i18n', recentKey);
+    recentTitle.textContent = tr(recentKey);
   }
   const card = document.getElementById('home-recent'), list = document.getElementById('home-recent-list');
   if(card && list){
@@ -6789,6 +6983,7 @@ function renderHome(){
   renderHomeThemes();
   renderHomeMaintenance();
   renderHomeFlow();
+  renderSharedKbHomeCards();
   if(window.ClaireUserHome && typeof window.ClaireUserHome.refreshWorkspaceHome === 'function'){
     window.ClaireUserHome.refreshWorkspaceHome(theme);
   }
@@ -6798,7 +6993,7 @@ function renderHome(){
 let homeFlowData = null, homeFlowKey = '', homeFlowSeq = 0;
 function paintHomeFlow(){
   const nav = document.getElementById('home-flow'); if(!nav) return;
-  if(AUTH_SCOPE !== 'owner'){ nav.hidden = true; return; }
+  if(isSharedWorkspace() || isThemeWorkspace() || AUTH_SCOPE !== 'owner'){ nav.hidden = true; return; }
   nav.hidden = false;
   const d = homeFlowData || {};
   const set = (id, parts) => { const el = document.getElementById(id); if(el) el.textContent = parts.filter(Boolean).join(' · '); };
@@ -6826,7 +7021,7 @@ function paintHomeFlow(){
 }
 function renderHomeFlow(){
   const nav = document.getElementById('home-flow'); if(!nav) return;
-  if(AUTH_SCOPE !== 'owner'){ nav.hidden = true; return; }
+  if(isSharedWorkspace() || isThemeWorkspace() || AUTH_SCOPE !== 'owner'){ nav.hidden = true; return; }
   paintHomeFlow();
   const key = String(activeThemeId || '0');
   if(homeFlowKey === key) return;

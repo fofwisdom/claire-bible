@@ -1,12 +1,13 @@
 const { test, expect } = require('@playwright/test');
-const { authenticateOwner, watchErrors, expectNoRawKeys, kbItem, contribution, installJsonApi } = require('./support/console_pages');
+const { authenticateOwner, json, watchErrors, expectNoRawKeys, kbItem, contribution, installJsonApi } = require('./support/console_pages');
 
 test.use({ serviceWorkers: 'block' });
 
-// The public pages of public_kb.js: /kb, /kb/{number}/, /themes, and /themes/{number}/. The JSON answers have the shapes of api/server.py: "_collection_response" with "_kb_collection_item" (GET /kb), "themes_collection_route" (GET /themes), "_theme_view" (GET /themes/{number}/), "_contribution_view" (GET /kb/{number}/contributions), and "_member_view" (GET /kb/{number}/members).
-// The E2E server runs in single mode and its database has no shared/extra theme seeded. Thus "/kb/101/" (a shared knowledge base) and "/themes/202/" (a theme) get 404 from it. The spec gives the HTML page of "/kb" or "/themes" (from the server) with the bootstrap of the detail view ("render_public_kb_page": "view" and "ref"); the page script then does the same requests as on a server in network mode.
+// The public pages of public_kb.js (/themes, /themes/{number}/) and the shared KB Common Workspace Home (/kb/{number}/). The JSON answers have the shapes of api/server.py: "_collection_response" with "_kb_collection_item" (GET /kb), "themes_collection_route" (GET /themes), "_theme_view" (GET /themes/{number}/), and "_member_view" (GET /kb/{number}/members).
+// The E2E server runs in single mode and its database has no shared/extra theme seeded. Thus "/kb/101/" (a shared knowledge base) and "/themes/202/" (a theme) get 404 from it. For "/themes/202/" this spec gives the HTML page of "/themes" with the bootstrap of "theme_detail"; for "/kb/101/" it gives the Common Workspace Home HTML of "/@e2eadmin/" with the pinned API base "/kb/101/" and the JSON endpoints of the workspace.
 
 const ORIGIN = 'http://127.0.0.1:8766';
+const ADMIN_BASE = '/@e2eadmin/';
 
 // The theme 202 with a shared knowledge base of this server, a shared knowledge base of the server b.example (no number, the origin link "url", and "remote_id"), and a public personal knowledge base of an account with the reputation level "limited".
 const THEME_202 = { number: '202', url: ORIGIN + '/themes/202/', label: 'Dragons · Elves', description: 'Dragons, Elves', knowledge_type: 'fictional', state: 'active', top_entities: ['Dragon', 'Elf'], shared_knowledge_bases: 1, remote_knowledge_bases: 1, visible_contributions: 3, last_activity_at: 1700000000, knowledge_bases: [
@@ -40,6 +41,49 @@ async function servePublicView(page, path, fromPath, view, ref) {
     const html = (await res.text()).replace(/"view": "[a-z_]+", "ref": ""/, '"view": "' + view + '", "ref": "' + ref + '"');
     expect(html).toContain('"view": "' + view + '", "ref": "' + ref + '"');
     return route.fulfill({ status: 200, contentType: 'text/html; charset=utf-8', body: html });
+  });
+}
+
+// Serve the Common Workspace Home HTML of /@e2eadmin/ at /kb/101/ and answer the workspace JSON routes.
+async function serveSharedKbHome(page, state, signedIn) {
+  await page.route((u) => u.pathname.startsWith('/kb/101/'), async (route) => {
+    const req = route.request();
+    const url = new URL(req.url());
+    if (req.resourceType() === 'document') {
+      const res = await route.fetch({ url: new URL(ADMIN_BASE + url.search, url).toString() });
+      expect(res.status()).toBe(200);
+      const html = (await res.text()).replace(/(<meta name="claire-api-base" content=")[^"]*(")/, '$1/kb/101/$2');
+      expect(html).toContain('<meta name="claire-api-base" content="/kb/101/"');
+      return route.fulfill({ status: 200, contentType: 'text/html; charset=utf-8', body: html });
+    }
+    if (url.pathname === '/kb/101/whoami') {
+      return json(route, signedIn
+        ? { scope: 'owner', server: { mode: 'network' }, relation: 'owner', is_admin: true, kb_kind: 'shared', kb_number: '101', kb_archived: false, kb_capabilities: ['read', 'review', 'curate', 'maintain', 'document_merge', 'remove', 'settings', 'people', 'contribute_direct'], kb_role: 'moderator' }
+        : { scope: 'anonymous', server: { mode: 'network' }, relation: 'visitor', is_admin: false, kb_kind: 'shared', kb_number: '101', kb_archived: false, kb_capabilities: ['read'], kb_role: null });
+    }
+    if (url.pathname === '/kb/101/stats') {
+      const kb = state.kbs[0];
+      return json(route, { documents: kb.stats.documents, entities: kb.stats.entities, relations: kb.stats.relations, kb_id: 101, theme_label: kb.label, active_jobs: [] });
+    }
+    if (url.pathname === '/kb/101/documents') {
+      const docs = state.contributions.map((c) => ({ id: c.document, title: c.title, source_type: 'web', fetched_at: 1700000000, hidden: c.state === 'hidden' ? 1 : 0, pinned: 0 }));
+      return json(route, { documents: docs, format_status: null, kb_id: 101, theme_label: state.kbs[0].label, next_before: null, total: docs.length });
+    }
+    if (url.pathname === '/kb/101/graph') {
+      return json(route, {
+        nodes: [
+          { id: 'ent-1', label: 'Railway Act', group: 'Concept', obs: 'Act', degree: 1, sources: ['copy-1'], created_at: 1700000000 },
+          { id: 'ent-2', label: 'Steam Rail', group: 'Tool', obs: 'Rail', degree: 1, sources: ['copy-1', 'copy-2'], created_at: 1700000000 }
+        ],
+        edges: [{ id: 'e-1', from: 'ent-1', to: 'ent-2', label: 'related_to' }],
+        types: ['Concept', 'Tool'],
+        rel_types: ['related_to'],
+        stats: { entities: 2, relations: 1, max_degree: 1 },
+        kb_id: 101,
+        theme_label: state.kbs[0].label
+      });
+    }
+    return route.fallback();
   });
 }
 
@@ -88,9 +132,9 @@ function makeState(signedIn) {
       ...(signedIn ? [contribution(9004, { document: 'copy-4', title: 'Hidden Draft', state: 'hidden', contributor: { account: '5550001', display_name: 'Bob' } })] : [])
     ],
     members: [
-      { number: '101001', account: '1000001', display_name: 'E2E Admin', role: 'moderator', state: 'active', requested_at: 1700000000, decided_at: 1700000000 },
-      { number: '101002', account: '5550001', display_name: 'Bob', role: 'member', state: 'active', requested_at: 1700000100, decided_at: 1700000200 },
-      ...(signedIn ? [{ number: '101003', account: '5550002', display_name: 'Carol', role: 'member', state: 'pending', requested_at: 1700000300, decided_at: null }] : [])
+      { number: '101001', account: '1000001', username: 'e2eadmin', display_name: 'E2E Admin', role: 'moderator', state: 'active', requested_at: 1700000000, decided_at: 1700000000 },
+      { number: '101002', account: '5550001', username: 'bob', display_name: 'Bob', role: 'member', state: 'active', requested_at: 1700000100, decided_at: 1700000200 },
+      ...(signedIn ? [{ number: '101003', account: '5550002', username: 'carol', display_name: 'Carol', role: 'member', state: 'pending', requested_at: 1700000300, decided_at: null }] : [])
     ]
   };
   if (!signedIn) state.contributions = state.contributions.map(publicView);
@@ -119,49 +163,48 @@ test('/kb HTML redirects to /themes with zero /kb links and zero .obs-view-switc
   expect(errors).toEqual([]);
 });
 
-test('/kb/101/ and the themes as the admin: the actions, the members, the contributions with a contributor of another server, and a theme with a knowledge base of another server', async ({ page }) => {
+test('/kb/101/ Common Workspace Home and the themes as the admin: the actions, the members, the contributions, and a theme with a knowledge base of another server', async ({ page }) => {
   await page.setViewportSize({ width: 1360, height: 900 });
   const errors = watchErrors(page);
   await authenticateOwner(page, 'kbpublic2');
-  const { unknown } = await installPublicApi(page, makeState(true));
-  await servePublicView(page, '/kb/101/', '/themes', 'kb_detail', '101');
+  const state = makeState(true);
+  const { unknown } = await installPublicApi(page, state);
+  await serveSharedKbHome(page, state, true);
   await servePublicView(page, '/themes/202/', '/themes', 'theme_detail', '202');
 
   await page.goto('/kb/101/', { waitUntil: 'domcontentloaded' });
-  const root = page.locator('#public-kb-root');
-  await expect(root.locator('h1')).toContainText('Modern History');
-  await expect(root.locator('h1 .claire-tag.ok')).toHaveText('모더레이터');
-  await expect(root.locator('.claire-crumb a[href="/themes"]')).toBeVisible();
-  // A moderator: direct contribution, leave, fork, and the link to the review page; no join control.
-  await expect(root.locator('[data-kb-act="direct"]')).toBeVisible();
-  await expect(root.locator('[data-kb-act="leave"]')).toHaveText('탈퇴');
-  await expect(root.locator('[data-kb-act="fork"]')).toBeVisible();
-  await expect(root.locator('[data-kb-act="join"]')).toHaveCount(0);
-  await expect(root.locator('a[href="/moderation/kb/101"]')).toHaveText('심사와 관리');
-  await expect(root).toContainText('공유 지식 베이스에는 기여로만 문서를 넣습니다.');
-  // The members: the role of an active member, the state of a join request.
-  const members = root.locator('.claire-list-col .claire-list-item-row');
+  const home = page.locator('#homewrap');
+  await expect(home).toBeVisible();
+  await expect(page.locator('#public-kb-root')).toHaveCount(0);
+  await expect(page.locator('#home-flow')).toBeHidden();
+  await expect(page.locator('#home-theme-label')).toHaveText('Modern History');
+  await expect(page.locator('#home-kb-tags .claire-tag.ok')).toHaveText('중재자');
+  await expect(page.locator('#home-kb-desc')).toHaveText('History of the 19th century');
+  await expect(page.locator('#home-recent-title')).toHaveText('최근 기여');
+  // A moderator: direct contribution, leave, fork, and the links to the review and document merge pages; no join control.
+  const manage = page.locator('#home-shared-manage');
+  await expect(manage).toBeVisible();
+  await expect(page.locator('#home-shared-manage-title')).toHaveText('중재자 및 관리');
+  await expect(manage.locator('[data-kb-act="direct"]')).toBeVisible();
+  await expect(manage.locator('[data-kb-act="leave"]')).toHaveText('탈퇴');
+  await expect(manage.locator('[data-kb-act="fork"]')).toBeVisible();
+  await expect(manage.locator('[data-kb-act="join"]')).toHaveCount(0);
+  await expect(manage.locator('a[href="/moderation/kb/101"]')).toHaveText('심사와 관리');
+  await expect(manage.locator('a[href="/moderation/kb/101#merge"]')).toBeVisible();
+  await expect(manage).toContainText('공유 지식 베이스에는 기여로만 문서를 넣습니다.');
+  // The members: @username link when present, the role of an active member, and the state of a join request.
+  const members = page.locator('#home-shared-members .home-shared-member-row');
   await expect(members).toHaveCount(3);
-  await expect(members.nth(0)).toContainText('E2E Admin');
-  await expect(members.nth(0).locator('.claire-tag')).toHaveText('모더레이터');
+  await expect(members.nth(0).locator('a[href="/@e2eadmin/"]')).toHaveText('E2E Admin');
+  await expect(members.nth(0).locator('.claire-tag')).toHaveText('중재자');
   await expect(members.nth(2).locator('.claire-tag')).toHaveText('가입 요청');
-  // The contributions: a visible one links to the document in the workspace; a hidden one has its state and no link.
-  const docs = root.locator('.claire-detail-col tbody tr');
-  await expect(docs).toHaveCount(4);
-  await expect(docs.nth(0).locator('a[href="/kb/101/?doc=copy-1"]')).toHaveText('Railway Act 1844');
-  await expect(docs.nth(0)).toContainText('Bob');
-  await expect(docs.nth(0)).toContainText('직접 기여');
-  await expect(docs.nth(1)).toContainText('E2E Admin');
-  await expect(docs.nth(1)).toContainText('선별');
-  // The contributor of another server shows as its actor, not as a deleted account.
-  await expect(docs.nth(2)).toContainText('https://b.example/users/erin');
-  await expect(docs.nth(2)).not.toContainText('삭제된 계정');
-  await expect(docs.nth(3).locator('a')).toHaveCount(0);
-  await expect(docs.nth(3).locator('.claire-tag.warn')).toHaveText('숨김');
-  await expectNoRawKeys(page);
+  await expect(page.locator('#home-map')).toBeVisible();
+  await expect(page.locator('#home-themes')).toBeVisible();
+  await expectNoRawKeys(page, '#homewrap');
 
   // The themes: the active ones only, with Observatory header, peer pills, and counts (zero /kb links or view switcher).
   await page.goto('/themes', { waitUntil: 'domcontentloaded' });
+  const root = page.locator('#public-kb-root');
   await expect(page.locator('header.appbar .pub-appbar-nav a[href="/themes"][aria-current="page"]')).toBeVisible();
   await expect(root.locator('.claire-pubnav')).toHaveCount(0);
   await expect(root.locator('.obs-page-head')).toBeVisible();
@@ -198,9 +241,10 @@ test('/kb/101/ and the themes as the admin: the actions, the members, the contri
   await expect(root.locator('#pub-th-create-kb')).toBeVisible();
   await expectNoRawKeys(page);
 
-  // The theme 202: the counts, the shared knowledge base of this server with the fork, the one of b.example with the link to its origin and its server, and the personal one with the mark "limited".
+  // The theme 202: the counts, zero legacy open_reader/open_graph header buttons, the shared knowledge base of this server with the fork, the one of b.example with the link to its origin and its server, and the personal one with the mark "limited".
   await page.goto('/themes/202/', { waitUntil: 'domcontentloaded' });
   await expect(root.locator('h1')).toContainText('Dragons · Elves');
+  await expect(root.locator('a[href="/themes/202/?view=reader"], a[href="/themes/202/?view=graph"]')).toHaveCount(0);
   await expect(root.locator('.claire-page-sub').last()).toHaveText('이 서버의 공유 지식 베이스 1개, 다른 서버 1개, 기여 3건');
   await expect(root.locator('.claire-tags').first()).toHaveText('DragonElf');
   await expect(root.locator('#th-contrib-btn')).toContainText('이 테마에 기여');
@@ -232,20 +276,25 @@ test('/kb/101/ and the themes as the admin: the actions, the members, the contri
 test('the public pages without a sign-in: the link to the sign-in in place of the actions, and the link to the origin of a remote knowledge base', async ({ page }) => {
   await page.setViewportSize({ width: 1360, height: 900 });
   const errors = watchErrors(page);
-  const { unknown } = await installPublicApi(page, makeState(false));
-  await servePublicView(page, '/kb/101/', '/kb', 'kb_detail', '101');
+  const state = makeState(false);
+  const { unknown } = await installPublicApi(page, state);
+  await serveSharedKbHome(page, state, false);
   await servePublicView(page, '/themes/202/', '/themes', 'theme_detail', '202');
 
   await page.goto('/kb/101/', { waitUntil: 'domcontentloaded' });
-  const root = page.locator('#public-kb-root');
-  await expect(root.locator('h1')).toContainText('Modern History');
-  await expect(root.locator('a.claire-btn[href="/login?next=%2Fkb%2F101%2F"]')).toHaveText('로그인하고 참여');
-  await expect(root.locator('[data-kb-act]')).toHaveCount(0);
-  await expect(root.locator('.claire-detail-col tbody tr')).toHaveCount(3);
-  await expectNoRawKeys(page);
+  await expect(page.locator('#homewrap')).toBeVisible();
+  await expect(page.locator('#home-flow')).toBeHidden();
+  await expect(page.locator('#home-theme-label')).toHaveText('Modern History');
+  await expect(page.locator('#home-shared-manage-title')).toHaveText('공유 지식 베이스 참여');
+  await expect(page.locator('#home-shared-manage a.claire-btn[href="/login?next=%2Fkb%2F101%2F"]')).toHaveText('로그인하고 참여');
+  await expect(page.locator('#home-shared-manage [data-kb-act]')).toHaveCount(0);
+  await expect(page.locator('#home-shared-members .home-shared-member-row')).toHaveCount(2);
+  await expectNoRawKeys(page, '#homewrap');
 
   await page.goto('/themes/202/', { waitUntil: 'domcontentloaded' });
+  const root = page.locator('#public-kb-root');
   await expect(root.locator('h1')).toContainText('Dragons · Elves');
+  await expect(root.locator('a[href="/themes/202/?view=reader"], a[href="/themes/202/?view=graph"]')).toHaveCount(0);
   await expect(root.locator('a.claire-btn[href="/login?next=%2Fthemes%2F202%2F"]')).toHaveText('로그인하고 참여');
   await expect(root.locator('#th-contrib-btn, #th-make-kb-btn, [data-fork-kb]')).toHaveCount(0);
   await expect(root.locator('#th-remote-kbs a[href="https://b.example/kb/77/"]')).toHaveAttribute('rel', 'noopener noreferrer');

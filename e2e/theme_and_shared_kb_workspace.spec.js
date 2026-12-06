@@ -5,7 +5,7 @@ const { authenticateWithCookie, watchErrors, expectNoRawKeys } = require('./supp
 
 test.use({ serviceWorkers: 'block' });
 
-const SCREENSHOT_DIR = '/home/fow/.gemini/antigravity/brain/5e6850e8-c632-478e-ab34-0bfa90a91448';
+const SCREENSHOT_DIR = '/home/fow/.gemini/antigravity/brain/1852a497-b8ef-4e61-adc6-f4f0c76650e9';
 
 function buildPayload(title, bodyText, entities = [], relations = [], extra = {}) {
   return {
@@ -176,15 +176,15 @@ test.describe.serial('Wave 2: Theme & Shared KB Workspace + Document Management'
     const errors = watchErrors(page);
     await page.setViewportSize({ width: 1280, height: 820 });
 
-    // Start on the public theme detail overview page and verify header view links.
+    // Start on the public theme detail overview page and verify legacy reader/graph header buttons were removed.
     await authenticateWithCookie(page, memberCookie, `${srv.origin}/themes/${themeNum}/`, { origin: srv.origin });
-    const readerHeaderLink = page.locator(`a[href="/themes/${themeNum}/?view=reader"]`);
-    const graphHeaderLink = page.locator(`a[href="/themes/${themeNum}/?view=graph"]`);
-    await expect(readerHeaderLink).toBeVisible();
-    await expect(graphHeaderLink).toBeVisible();
+    await expect(page.locator('#public-kb-root h1')).toContainText('Harbor Archipelago');
+    await expect(page.locator(`#public-kb-root a[href="/themes/${themeNum}/?view=reader"], #public-kb-root a[href="/themes/${themeNum}/?view=graph"]`)).toHaveCount(0);
+    await expect(page.locator('#th-contrib-btn')).toBeVisible();
+    await expect(page.locator('#th-make-kb-btn')).toBeVisible();
 
-    // Enter Theme Reader view via the overview header link.
-    await readerHeaderLink.click();
+    // Enter Theme Reader view via the unified appbar Reader tab.
+    await page.locator('#centertab-reader').click();
     await expect(page).toHaveURL(new RegExp(`/themes/${themeNum}/\\?view=reader$`));
 
     await expect(page.locator('#shared-kb-bar [data-theme-badge="1"]')).toBeVisible();
@@ -295,24 +295,53 @@ test.describe.serial('Wave 2: Theme & Shared KB Workspace + Document Management'
     const errors = watchErrors(page);
     await page.setViewportSize({ width: 1280, height: 820 });
 
-    // Open public KB A detail page as moderator and verify header view links.
+    // Open KB A directly as moderator and verify Common Workspace Home (#homewrap) renders without #home-flow.
     await authenticateWithCookie(page, modCookie, `${srv.origin}/kb/${kbANum}/`, { origin: srv.origin });
-    const kbReaderLink = page.locator(`a[href="/kb/${kbANum}/?view=reader"]`);
-    const kbGraphLink = page.locator(`a[href="/kb/${kbANum}/?view=graph"]`);
-    await expect(kbReaderLink).toBeVisible();
-    await expect(kbGraphLink).toBeVisible();
+    await expect(page.locator('#homewrap')).toBeVisible();
+    await expect(page.locator('#centertab-home')).toHaveAttribute('aria-current', 'page');
+    await expect(page.locator('#home-flow')).toBeHidden();
+    await expect(page.locator('#home-theme-label')).toHaveText('Sunlit Harbor Lore');
+    await expect(page.locator('#home-kb-tags .claire-tag.ok')).toHaveText('중재자');
+    await expect(page.locator('#home-recent-title')).toHaveText('최근 기여');
+    await expect(page.locator('#home-recent-list .home-row')).toHaveCount(2);
 
-    await kbReaderLink.click();
+    const manageCard = page.locator('#home-shared-manage');
+    await expect(manageCard).toBeVisible();
+    await expect(page.locator('#home-shared-manage-title')).toHaveText('중재자 및 관리');
+    await expect(manageCard.locator('[data-kb-act="direct"]')).toBeVisible();
+    await expect(manageCard.locator('[data-kb-act="leave"]')).toBeVisible();
+    await expect(manageCard.locator('[data-kb-act="fork"]')).toBeVisible();
+    await expect(manageCard.locator(`a[href="/moderation/kb/${kbANum}"]`)).toBeVisible();
+
+    const membersCard = page.locator('#home-shared-members');
+    await expect(membersCard).toBeVisible();
+    await expect(membersCard.locator('.home-shared-member-row .claire-tag', { hasText: '중재자' })).toHaveCount(1);
+    await expect(page.locator('#home-map')).toBeVisible();
+    await expect(page.locator('#home-themes')).toBeVisible();
+    await expectNoRawKeys(page, '#homewrap');
+
+    // Capture full-window light and dark theme screenshots of the Shared KB Common Home interface.
+    await ensureTheme(page, 'light');
+    await page.screenshot({ path: path.join(SCREENSHOT_DIR, 'shared_kb_home_light.png') });
+    await ensureTheme(page, 'dark');
+    await page.screenshot({ path: path.join(SCREENSHOT_DIR, 'shared_kb_home_dark.png') });
+    await ensureTheme(page, 'light');
+
+    // Switch between Reader, Graph, and Home center tabs and verify ?view= query sync.
+    await page.locator('#centertab-reader').click();
     await expect(page).toHaveURL(new RegExp(`/kb/${kbANum}/\\?view=reader$`));
     const docItems = page.locator('#doclist .docitem');
     await expect(docItems).toHaveCount(2);
     await expect.poll(() => page.evaluate(() => window.claireDebug?.canWrite)).toBe(true);
 
-    // Switch between Graph and Reader tabs and verify ?view= query sync.
     await page.locator('#centertab-graph').click();
     await expect(page).toHaveURL(new RegExp(`/kb/${kbANum}/\\?view=graph$`));
     await expect(page.locator('#netwrap')).toBeVisible();
     await expect.poll(() => page.evaluate(() => window.claireDebug?.stabilized)).toBe(true);
+
+    await page.locator('#centertab-home').click();
+    await expect(page.locator('#homewrap')).toBeVisible();
+    await expect(page.locator('#home-flow')).toBeHidden();
 
     await page.locator('#centertab-reader').click();
     await expect(page).toHaveURL(new RegExp(`/kb/${kbANum}/\\?view=reader$`));

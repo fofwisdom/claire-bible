@@ -61,6 +61,10 @@ test('the shared knowledge base bar of the workspace: join request, withdraw, jo
   const { calls } = await installBarApi(page, kb);
   await page.goto('/kb/101/', { waitUntil: 'domcontentloaded' });
   const bar = page.locator('#shared-kb-bar');
+  await expect(page.locator('#homewrap')).toBeVisible();
+  await expect(page.locator('#home-flow')).toBeHidden();
+  await expect(page.locator('#home-shared-manage')).toBeVisible();
+  await expect(page.locator('#home-shared-members')).toBeVisible();
   await expect(bar).toBeVisible();
   await page.locator('#hamburger-btn').click();
   await expect(page.locator('#pop-hamburger-menu')).toBeVisible();
@@ -88,7 +92,7 @@ test('the shared knowledge base bar of the workspace: join request, withdraw, jo
   await expect(bar.locator('[data-kb-act="leave"]')).toHaveText('가입 요청 철회');
   expect(calls.find((c) => c.method === 'POST' && c.path === '/kb/101/membership').body).toEqual({});
   await expect(bar.locator('.shared-kb-bar-head .claire-tag.warn')).toHaveText('가입 요청');
-  await expect(bar.locator('.claire-note')).toContainText('모더레이터의 승인을 기다리고 있습니다');
+  await expect(bar.locator('.claire-note')).toContainText('중재자의 승인을 기다리고 있습니다');
   await expect(bar.locator('[data-kb-act="join"], [data-kb-act="direct"]')).toHaveCount(0);
 
   // Withdraw: DELETE; the join control is back. The join policy is now "open": the control is "join".

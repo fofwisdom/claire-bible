@@ -177,7 +177,6 @@ def test_public_kb_and_themes_paths_give_html_to_a_browser_and_json_to_an_api_cl
     assert (kb_redir_q.status_code, kb_redir_q.headers["location"]) == (308, "/themes?knowledge_type=real")
 
     for path, view in (
-        (f"/kb/{numbers.kb}/", 'data-public-view="kb_detail"'),
         ("/themes", 'data-public-view="themes_list"'),
         (f"/themes/{numbers.theme}/", 'data-public-view="theme_detail"'),
     ):
@@ -191,6 +190,15 @@ def test_public_kb_and_themes_paths_give_html_to_a_browser_and_json_to_an_api_cl
         assert "shared_ui.js" in resp.text and "public_kb.js" in resp.text
         assert "console_admin.js" not in resp.text
 
+    # Bare GET /kb/{number}/ HTML renders the Common Workspace Home (GRAPH_HTML).
+    kb_home = client.get(f"/kb/{numbers.kb}/", headers=html_hdr)
+    assert kb_home.status_code == 200
+    assert kb_home.headers["content-type"].startswith("text/html") and "Accept" in kb_home.headers["vary"]
+    assert "data-public-view" not in kb_home.text
+    for marker in ('id="homewrap"', 'id="home-shared-manage"', 'id="home-shared-members"', 'id="bar"', 'id="palettetrigger"', 'id="hamburger-btn"', f'content="/kb/{numbers.kb}/"'):
+        assert marker in kb_home.text, marker
+    assert "console_admin.js" not in kb_home.text
+
     # The JSON form of the same paths.
     kb_list = client.get("/kb", headers=json_hdr).json()
     assert [kb["number"] for kb in kb_list["knowledge_bases"]] == [numbers.kb]
@@ -200,9 +208,6 @@ def test_public_kb_and_themes_paths_give_html_to_a_browser_and_json_to_an_api_cl
     assert [t["number"] for t in client.get("/themes", headers=json_hdr).json()["themes"]] == [numbers.theme]
     assert client.get(f"/themes/{numbers.theme}/", headers=json_hdr).json()["label"] == "Korean geography"
 
-    # The page shows the number and the label of the knowledge base; the script gets the rest from the JSON form.
-    detail = client.get(f"/kb/{numbers.kb}/", headers=html_hdr).text
-    assert "<title>Team Korea" in detail and f'"ref": "{numbers.kb}"' in detail
     # A link into the content of the shared knowledge base redirects to its permalink workspace, and a missing document returns 404.
     link_res = client.get(f"/kb/{numbers.kb}/?doc=doc_1", headers=html_hdr)
     assert link_res.status_code == 308 and link_res.headers["location"].startswith("/silvercord/")

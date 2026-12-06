@@ -204,7 +204,9 @@
             <div class="uh-kb-summary-card" id="home-kb-summary">
               <div class="uh-kb-summary-head">
                 <h1 id="home-theme-label"></h1>
+                <div id="home-kb-tags" class="claire-tags home-kb-tags" hidden></div>
               </div>
+              <p id="home-kb-desc" class="home-kb-desc" hidden></p>
               <p id="home-facts" class="home-facts" role="status" aria-live="polite"></p>
             </div>
             <div class="home-cards">
@@ -237,6 +239,14 @@
                 </div>
               </div>
             </div>
+          </section>
+          <section class="home-card" id="home-shared-manage" aria-labelledby="home-shared-manage-title" hidden>
+            <header><h2 id="home-shared-manage-title"></h2></header>
+            <div id="home-shared-manage-body" class="home-shared-manage-body"></div>
+          </section>
+          <section class="home-card" id="home-shared-members" aria-labelledby="home-shared-members-title" hidden>
+            <header><h2 id="home-shared-members-title" data-i18n="kb.pub.kb_members_roles">${t:kb.pub.kb_members_roles}</h2></header>
+            <div id="home-shared-members-list" class="home-shared-members-list" role="list"></div>
           </section>
           <section class="home-card" id="home-themes" aria-labelledby="home-themes-title" hidden>
             <header>

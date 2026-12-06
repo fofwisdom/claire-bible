@@ -1,4 +1,4 @@
-/* Public views of the shared knowledge bases and the themes: /kb/{number}/, /themes, /themes/{number}/ (SHARED_KNOWLEDGE_BASES_AND_THEMES_DESIGN.md Sections 7 and 8.4). The data comes from the JSON form of the routes of docs/implementation/API_HTTP_CONTRACT.md. */
+/* Public views of the themes: /themes, /themes/{number}/ (SHARED_KNOWLEDGE_BASES_AND_THEMES_DESIGN.md Sections 7 and 8.4). The data comes from the JSON form of the routes of docs/implementation/API_HTTP_CONTRACT.md. */
 (function (root) {
   "use strict";
 
@@ -175,8 +175,6 @@
         (th.description ? '<p class="obs-subtitle claire-page-sub">' + esc(th.description) + "</p>" : "") +
         '<p class="obs-subtitle claire-page-sub">' + esc(t("themes.counts_federated", { knowledge_bases: th.shared_knowledge_bases || 0, remote: th.remote_knowledge_bases || 0, contributions: th.visible_contributions || 0 })) + "</p></div>";
       h += '<div class="obs-page-head-actions claire-actions">';
-      h += '<a class="claire-btn sec" href="' + esc(themeHref(th.number || ref) + "?view=reader") + '">' + ui().icon("book") + " " + esc(t("kb.pub.open_reader")) + "</a>";
-      h += '<a class="claire-btn sec" href="' + esc(themeHref(th.number || ref) + "?view=graph") + '">' + ui().icon("graph") + " " + esc(t("kb.pub.open_graph")) + "</a>";
       if (bs.is_authenticated) {
         h += '<button type="button" class="claire-btn pri" id="th-contrib-btn">' + ui().icon("merge") + " " + esc(t("campaign.contribute_action")) + "</button>";
         h += '<button type="button" class="claire-btn sec" id="th-make-kb-btn">' + ui().icon("plus") + " " + esc(t("kb.pub.theme_make_kb")) + "</button>";
@@ -249,82 +247,6 @@
     });
   }
 
-  // The page of one shared knowledge base. The data: GET /kb/{number}/ as JSON ({"knowledge_base": {...}} with "role" and "membership_state" of the requester), GET /kb/{number}/members, and GET /kb/{number}/contributions (each contribution has its "title").
-  function renderKbDetail(host, bs, kbNum) {
-    function load() {
-      Promise.all([
-        ui().request(kbHref(kbNum)),
-        ui().request(kbHref(kbNum) + "contributions"),
-        ui().request(kbHref(kbNum) + "members")
-      ]).then(function (all) {
-        var kb = (all[0].ok && all[0].data && all[0].data.knowledge_base) || null;
-        var h = publicNavHtml("themes");
-        h += '<div class="claire-crumb"><a href="/themes">' + esc(t("kb.pub.theme_back")) + "</a><span>/</span><span>" + esc(kbNum) + "</span></div>";
-        if (!kb) {
-          host.innerHTML = h + '<div class="claire-note warn"><span>' + esc(all[0].ok ? t("kb.err.kb_not_found") : ui().errorText(all[0])) + "</span></div>";
-          return;
-        }
-        var contributions = (all[1].ok && all[1].data && all[1].data.contributions) || [];
-        var members = (all[2].ok && all[2].data && all[2].data.members) || [];
-        // "membership_state" keeps a join request and a ban after a reload; "role" is the role of an active membership.
-        var role = dlgs().membershipOf(kb).role;
-        var archived = kb.state === "archived";
-
-        h += '<section class="claire-card"><header class="obs-page-head"><div><h1>' + esc(kb.label) + " " + knowledgeTypeTag(kb.knowledge_type) +
-          ' <span class="claire-tag">' + esc(t("kb.join_policy." + kb.join_policy)) + "</span>" +
-          (role ? ' <span class="claire-tag ok">' + esc(t("kb.role." + role)) + "</span>" : "") +
-          (archived ? ' <span class="claire-tag warn">' + esc(dlgs().stateLabel("archived")) + "</span>" : "") +
-          "</h1>" + (kb.description ? '<p class="obs-subtitle claire-page-sub">' + esc(kb.description) + "</p>" : "") +
-          '<p class="obs-subtitle claire-page-sub">' + esc(t("kb.dlg.col_docs")) + ": " + esc((kb.stats && kb.stats.documents) || 0) + " · " + esc(t("kb.dlg.col_entities")) + ": " + esc((kb.stats && kb.stats.entities) || 0) + "</p></div>";
-        h += '<div class="obs-page-head-actions claire-actions">';
-        h += '<a class="claire-btn sec" href="' + esc(kbHref(kbNum) + "?view=reader") + '">' + ui().icon("book") + " " + esc(t("kb.pub.open_reader")) + "</a>";
-        h += '<a class="claire-btn sec" href="' + esc(kbHref(kbNum) + "?view=graph") + '">' + ui().icon("graph") + " " + esc(t("kb.pub.open_graph")) + "</a>";
-        if (bs.is_authenticated) h += dlgs().kbActionsHtml(kb, { isAdmin: !!bs.is_admin });
-        else h += '<a class="claire-btn pri" href="' + esc(loginHref()) + '">' + esc(t("kb.pub.login_to_act")) + "</a>";
-        h += "</div></header>";
-        if (bs.is_authenticated) h += dlgs().kbMembershipNoteHtml(kb);
-        h += '<div class="claire-note"><span>' + esc(t("kb.pub.kb_ingest_blocked_desc")) + "</span></div></section>";
-
-        h += '<div class="claire-split"><div class="claire-list-col">';
-        h += '<section class="claire-card"><div class="claire-card-head"><h3>' + esc(t("kb.pub.kb_members_roles")) + "</h3></div>";
-        h += members.length ? members.map(function (m) {
-          return '<div class="claire-list-item-row" style="font-size:12.5px"><span>' + (m.username ? '<a href="/@' + esc(encodeURIComponent(m.username)) + '/">' + esc(m.display_name || m.username) + "</a>" : esc(m.display_name || m.account)) + '</span><span class="claire-tag">' + esc(t(m.state === "active" ? "kb.role." + m.role : "kb.member_state." + m.state)) + "</span></div>";
-        }).join("") : '<p class="claire-hint">' + esc(t("kb.ui.empty_list")) + "</p>";
-        h += "</section></div>";
-
-        h += '<div class="claire-detail-col"><section class="claire-card"><div class="claire-card-head"><h2>' + esc(t("kb.pub.kb_docs")) + "</h2></div>";
-        h += ui().renderTable({
-          caption: t("kb.pub.kb_docs"),
-          columns: [
-            { label: t("kb.dlg.col_document"), render: function (c) {
-              var title = esc(c.title || c.document || "—");
-              var mergeCount = Number(c.member_count) || 0;
-              return (c.state === "visible" ? '<a href="' + esc(kbHref(kbNum) + "?doc=" + encodeURIComponent(c.document)) + '"><strong>' + title + "</strong></a>" : "<strong>" + title + "</strong>") +
-                (mergeCount > 1 ? ' <span class="claire-tag doc-merge-badge" data-merge-badge="1" data-merge-count="' + esc(String(mergeCount)) + '">' + esc(t("kb.pub.doc_merge_badge", { count: mergeCount })) + "</span>" : "") +
-                (c.state !== "visible" ? ' <span class="claire-tag warn">' + esc(dlgs().stateLabel(c.state)) + "</span>" : "");
-            } },
-            // The contributor: an account of this server, or the actor of an account of another server (the credit of a copy, federation design Section 10.1), as on the review page. Only an account that is gone is "deleted account".
-            { label: t("kb.dlg.col_contributor"), render: function (c) { return esc((c.contributor && (c.contributor.display_name || c.contributor.account)) || (c.remote && c.remote.credit) || t("kb.pub.contributor_gone")); } },
-            { label: t("kb.pub.col_origin"), render: function (c) { return esc(t("kb.origin." + c.origin)); } }
-          ],
-          rows: contributions
-        });
-        h += "</section></div></div>";
-
-        host.innerHTML = h;
-        ui().enhance(host);
-
-        dlgs().bindKbActions(host, kb, {
-          homeHref: bs.home_href,
-          onChanged: function () { load(); },
-          onForked: function (fork) { if (fork && fork.number) window.location.assign(kbHref(fork.number)); }
-        });
-      });
-    }
-
-    load();
-  }
-
   function boot() {
     var homeShowcase = document.getElementById("public-home-showcase");
     if (homeShowcase) renderHomeShowcase(homeShowcase);
@@ -335,7 +257,6 @@
     var bs = parseBootstrap() || {};
     if (bs.view === "theme_detail" && bs.ref) renderThemeDetail(rootEl, bs, bs.ref);
     else if (bs.view === "themes_list") renderThemesList(rootEl, bs);
-    else if (bs.view === "kb_detail" && bs.ref) renderKbDetail(rootEl, bs, bs.ref);
   }
 
   if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", boot);

@@ -626,7 +626,21 @@
   #homewrap{width:100%;height:100%;overflow:auto;background:var(--bar-bg);container-type:inline-size;container-name:home}
   .home-inner{max-width:1080px;margin:0 auto;padding:18px 22px 40px}
   #home-theme-label{margin:0;font-size:20px;letter-spacing:-.01em}
+  #home-kb-summary .home-kb-tags{margin-left:auto}
+  #home-kb-summary .home-kb-tags[hidden]{display:none}
+  .home-kb-desc{margin:0;color:var(--muted);font-size:13px;line-height:1.5}
+  .home-kb-desc[hidden]{display:none}
   .home-facts{margin:2px 0 14px;color:var(--muted);font-size:12.5px;min-height:1.5em}
+  #home-shared-manage[hidden],#home-shared-members[hidden]{display:none}
+  .home-shared-manage-body{display:flex;flex-direction:column;gap:10px;padding:12px}
+  .home-shared-members-list{display:flex;flex-direction:column}
+  .home-shared-member-row{display:flex;align-items:center;justify-content:space-between;gap:8px;min-height:36px;padding:7px 12px;border-bottom:1px solid var(--border);font-size:12.5px}
+  .home-shared-member-row:last-child{border-bottom:0}
+  .home-shared-member-who{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .home-shared-member-link{color:var(--accent);font-weight:600;text-decoration:none}
+  .home-shared-member-link:hover{text-decoration:underline}
+  .home-shared-member-handle{color:var(--muted);font-size:11.5px}
+  .home-shared-empty{margin:0;padding:12px}
   /* Stage strip (unit HW-8): the three stages of /syndication stay on a single row on both mobile and desktop; spacing scales up via the container query below. */
   #homewrap{--stage-collect:#8250df;--stage-ingest:#1a7f37;--stage-publish:#bc4c00}
   [data-theme="dark"] #homewrap{--stage-collect:#d2a8ff;--stage-ingest:#7ee787;--stage-publish:#ffa657}

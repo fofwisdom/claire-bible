@@ -437,13 +437,13 @@ def test_single_mode_shows_the_admin_username_only_on_the_account_page_and_not_i
 
     who_admin = client.get("/whoami", headers=console_env.admin_owner)
     assert who_admin.status_code == 200
-    assert who_admin.json() == {"scope": "owner", "server": {"mode": "single"}, "relation": "owner", "is_admin": True}
+    assert who_admin.json() == {"scope": "owner", "server": {"mode": "single"}, "relation": "owner", "is_admin": True, "kb_kind": "personal"}
     assert SECRET_ADMIN_USERNAME not in who_admin.text
 
     _set_mode(console_env.db_file, "network")
     who_alice = client.get(f"/@{MEMBER_USERNAME}/whoami", headers=console_env.alice_owner)
     assert who_alice.status_code == 200
-    assert who_alice.json() == {"scope": "owner", "server": {"mode": "network"}, "relation": "owner", "is_admin": False}
+    assert who_alice.json() == {"scope": "owner", "server": {"mode": "network"}, "relation": "owner", "is_admin": False, "kb_kind": "personal"}
 
 
 def test_admin_mcp_telemetry_api_io_and_validation(console_env):

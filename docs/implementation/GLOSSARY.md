@@ -195,6 +195,7 @@ HTTP API 및 시스템 접근 제어에 적용되는 역할과 자격 증명 용
 |---|---|---|
 | **소유자** | `owner` | 시스템의 모든 읽기·쓰기·재적재·관리자 설정을 수행할 수 있는 최상위 권한 등급. |
 | **기여자 / 읽기 전용** | `read` | 지식 그래프 탐색, 문서 목록 및 상세 조회만 허용되고 일체의 변경 작업이 차단된 권한 등급. |
+| **중재자 · 중재** | `moderator` (`kb.role.moderator`), `moderation` (`/moderation/*`) | 공유 지식 베이스의 구성원·설정·기여 심사와 중재 기록을 관리하는 역할(`moderator`)과 해당 활동(`moderation`). 이 역할과 활동은 항상 "중재자"·"중재"라고 쓴다. |
 | **익명 접근** | `anonymous` | 인증되지 않은 상태. `knowledge_bases.is_public`과 문서 `hidden` 여부로 공개 읽기가 결정된다(구 `CLAIRE_ANONYMOUS_READONLY`는 v48에서 퇴역). |
 | **스텔스 모드** | Stealth Mode (Fail-Closed) | 비인가자가 보호된 엔드포인트에 접근할 때 401/403 대신 404 Not Found를 반환하여 서비스의 실존 자체를 은폐하는 방어 규약. |
 | **세션 토큰** | Session Token (`claire_session` / `__Host-claire_session`) | Same-Origin 쿠키 또는 `Authorization: Bearer <token>`으로 전달되는 서명된 HTTP 작업 세션 자격 증명(`X-Session` 헤더는 `RC5`에서 제거됨). |

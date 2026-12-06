@@ -590,7 +590,7 @@ function docMetaHtml(dc){
     if(hasUrl) links.push('<a href="'+esc(dc.url)+'" target=_blank rel=noopener>' + rtr("ws.node.open_source") + '</a>');
     if(canAccessRaw && dc.has_raw_file) links.push('<a href="/document/raw?id='+encodeURIComponent(dc.id)+'" target=_blank rel=noopener><span data-icon="doc"></span> ' + rtr("ws.node.open_raw") + '</a>');
     if(isStt) links.push('<a href="#" class="stt-link" onclick="openSttReader();return false;" title="' + rtr("reader.open_transcript_title") + '">' + rtr("ws.ctx.open_transcript") + '</a>');
-    if(hasPresentation) links.push('<a href="'+esc(presentation.public_url)+'" target=_blank rel=noopener>↗ Presentation PDF</a>');
+    if(hasPresentation) links.push('<a href="'+esc(presentation.public_url)+'" target=_blank rel=noopener>' + esc(rtr('ws.node.open_presentation_pdf')) + '</a>');
     h+=links.length?links.join(' '):'<span></span>';
   }
   let tags=[];

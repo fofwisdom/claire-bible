@@ -4405,15 +4405,8 @@ def create_app(
         response.headers["Vary"] = "Cookie, Authorization, Sec-Fetch-Dest, Accept"
         return response
 
-    _WORKSPACE_LINK_PARAMS = ("doc", "node", "view")
-
     async def _shared_kb_root(request: Request) -> Response | None:
-        """``GET /kb/{number}/``: the root of a shared knowledge base (design Section 7).
-
-        1. A request that wants HTML, or one that does not ask for JSON: the page of the knowledge base (members, contributions, actions).
-        2. A request with ``Accept: application/json`` that does not want HTML: ``{"knowledge_base": {...}}``, the same item as in the collection ``GET /kb``.
-        3. A link into the content (``?doc=`` or ``?node=``): ``None``; the caller gives the workspace, which shows the document or the node.
-        """
+        """``GET /kb/{number}/``: return ``{"knowledge_base": ...}`` for JSON requests, or ``None`` so ``graph_ui`` renders the workspace home or redirects ``?doc=``/``?node=``."""
         kb, _, _ = _get_theme_ctx(request)
         wants_html = collections.wants_html(request)
         if not wants_html and "application/json" in request.headers.get("accept", "").lower():
@@ -4430,9 +4423,7 @@ def create_app(
                 return _kb_collection_item(request, kb, role=role, origin=_public_origin(request), membership_state=_membership_states(principal.account_id).get(kb.id))
 
             return JSONResponse({"knowledge_base": await asyncio.to_thread(_item)}, headers={"Vary": "Cookie, Authorization, Sec-Fetch-Dest, Accept"})
-        if any(name in request.query_params for name in _WORKSPACE_LINK_PARAMS):
-            return None
-        return await asyncio.to_thread(_public_page, request, view="kb_detail", title=kb.label, ref=ids.format_public_id(kb.number))
+        return None
 
     async def graph_ui(request: Request) -> Response:
         setup_redirect = await account_routes.setup_redirect(request)
@@ -4594,6 +4585,8 @@ def create_app(
         )
         # The profile page of a federation actor points to the actor ID (Fedify sidecar design Section 5.1 rule 2). The path has no content negotiation.
         headers: dict[str, str] = {"Referrer-Policy": accounts_common.FORM_PAGE_REFERRER_POLICY}
+        if ns is not None and ns.account_id is None and ns.pinned_kb_id is not None:
+            headers["Vary"] = "Cookie, Authorization, Sec-Fetch-Dest, Accept"
         if ns is not None and ns.username is not None and ns.pinned_kb_id is None:
             actor_url, is_profile_public = await asyncio.to_thread(_profile_actor_info, account_id)
             if actor_url is not None:

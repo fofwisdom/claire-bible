@@ -317,10 +317,18 @@ def test_shared_kb_workspace_routing_and_selector(workspace_env) -> None:
     num = env.numbers
     html_hdr = {"Accept": "text/html"}
 
-    # Bare /kb/{number}/ returns kb_detail.
+    # Bare /kb/{number}/ HTML renders the Common Workspace Home (GRAPH_HTML); Accept: application/json returns {"knowledge_base": ...}.
     bare = client.get(f"/kb/{num.kb1}/", headers=html_hdr)
     assert bare.status_code == 200
-    assert 'data-public-view="kb_detail"' in bare.text
+    assert "data-public-view" not in bare.text
+    for marker in ('id="homewrap"', 'id="home-shared-manage"', 'id="home-shared-members"', 'id="bar"'):
+        assert marker in bare.text, marker
+    bare_insp = _inspect_html(bare.text)
+    assert bare_insp.meta["claire-api-base"] == f"/kb/{num.kb1}/"
+    assert num.alice_personal not in bare.text
+    kb_json = client.get(f"/kb/{num.kb1}/", headers={"Accept": "application/json"})
+    assert kb_json.status_code == 200
+    assert kb_json.json()["knowledge_base"]["number"] == num.kb1
 
     # ?view=reader|graph|presentation|home enter graph_ui workspace.
     for mode in ("reader", "graph", "presentation", "home"):
@@ -491,18 +499,25 @@ def test_appbar_center_tabs_scoping(workspace_env) -> None:
     assert signed_insp.centertab_hrefs["centertab-graph"] == "/@alice/?view=graph"
     assert signed_insp.centertab_hidden["centertab-syndication"] is False
 
-    # Detail pages (/kb/{number}/ and /themes/{number}/) scope center tabs to the KB or theme for both anonymous and signed-in viewers.
-    for path, expected_base in ((f"/kb/{num.kb1}/", f"/kb/{num.kb1}/"), (f"/themes/{num.theme}/", f"/themes/{num.theme}/")):
-        anon_insp = _inspect_html(client.get(path, headers=html_hdr).text)
-        assert anon_insp.centertab_hrefs["centertab-home"] == expected_base
-        assert anon_insp.centertab_current["centertab-home"] == "page"
-        assert anon_insp.centertab_hrefs["centertab-reader"] == f"{expected_base}?view=reader"
-        assert anon_insp.centertab_hrefs["centertab-graph"] == f"{expected_base}?view=graph"
-        assert anon_insp.centertab_hidden["centertab-syndication"] is True
+    # Theme detail (/themes/{number}/) scopes link center tabs to the theme for both anonymous and signed-in viewers.
+    theme_base = f"/themes/{num.theme}/"
+    anon_insp = _inspect_html(client.get(theme_base, headers=html_hdr).text)
+    assert anon_insp.centertab_hrefs["centertab-home"] == theme_base
+    assert anon_insp.centertab_current["centertab-home"] == "page"
+    assert anon_insp.centertab_hrefs["centertab-reader"] == f"{theme_base}?view=reader"
+    assert anon_insp.centertab_hrefs["centertab-graph"] == f"{theme_base}?view=graph"
+    assert anon_insp.centertab_hidden["centertab-syndication"] is True
 
-        auth_insp = _inspect_html(client.get(path, headers={**env.headers["alice"], **html_hdr}).text)
-        assert auth_insp.centertab_hrefs["centertab-home"] == expected_base
-        assert auth_insp.centertab_current["centertab-home"] == "page"
-        assert auth_insp.centertab_hrefs["centertab-reader"] == f"{expected_base}?view=reader"
-        assert auth_insp.centertab_hrefs["centertab-graph"] == f"{expected_base}?view=graph"
-        assert auth_insp.centertab_hidden["centertab-syndication"] is False
+    auth_insp = _inspect_html(client.get(theme_base, headers={**env.headers["alice"], **html_hdr}).text)
+    assert auth_insp.centertab_hrefs["centertab-home"] == theme_base
+    assert auth_insp.centertab_current["centertab-home"] == "page"
+    assert auth_insp.centertab_hrefs["centertab-reader"] == f"{theme_base}?view=reader"
+    assert auth_insp.centertab_hrefs["centertab-graph"] == f"{theme_base}?view=graph"
+    assert auth_insp.centertab_hidden["centertab-syndication"] is False
+
+    # Shared KB (/kb/{number}/) renders workspace center tabs with #centertab-home active.
+    for hdrs in (html_hdr, {**env.headers["alice"], **html_hdr}):
+        kb_insp = _inspect_html(client.get(f"/kb/{num.kb1}/", headers=hdrs).text)
+        assert kb_insp.centertab_current["centertab-home"] == "page"
+        assert {"centertab-home", "centertab-reader", "centertab-graph", "centertab-presentation", "centertab-syndication"}.issubset(kb_insp.centertab_current)
+        assert kb_insp.centertab_hrefs["centertab-syndication"] == "/syndication"
