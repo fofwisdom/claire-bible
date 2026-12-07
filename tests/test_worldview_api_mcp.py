@@ -873,3 +873,147 @@ def test_ns_v3_context_and_ui_locale_keys_present(wv_world: _World) -> None:
             "console.js.kb.log_action.worldview_override",
         ):
             assert key in data and data[key].strip()
+
+
+def test_document_worldview_hint_patch_legacy_reasons_and_documents_list(wv_world: _World) -> None:
+    w = wv_world
+    conn = dbm.connect_existing(w.settings.db_file)
+    try:
+        worldview.recompute_personal_worldview(conn, w.alice_personal_id)
+        _seed_doc(conn, kb_id=w.alice_personal_id, doc_id="doc_unh_v1_0005", title="Second Unhinted Note", url="https://example.com/unhinted-v1", worldview_hint=None, entity_name="Optics", entity_id="ent_unh_0000005")
+        conn.commit()
+    finally:
+        conn.close()
+
+    # 1. GET /documents returns worldview_hint per document and effective_knowledge_type on personal KB only.
+    w.client.cookies.clear()
+    r_pers_docs = w.client.get("/documents", headers=_cookie(w.alice_session_fresh))
+    assert r_pers_docs.status_code == 200, r_pers_docs.text
+    pers_body = r_pers_docs.json()
+    assert pers_body["effective_knowledge_type"] == "fictional"
+    by_id = {d["id"]: d for d in pers_body["documents"]}
+    assert by_id[w.doc_alice_real_id]["worldview_hint"] == "real"
+    assert by_id[w.doc_alice_fic_id]["worldview_hint"] == "fictional"
+    assert by_id[w.doc_alice_mixed_id]["worldview_hint"] == "mixed"
+    assert by_id[w.doc_alice_unhinted_id]["worldview_hint"] is None
+
+    r_shared_docs = w.client.get(f"/kb/{w.shared_real_number}/documents", headers=_cookie(w.alice_session_fresh))
+    assert r_shared_docs.status_code == 200, r_shared_docs.text
+    assert "effective_knowledge_type" not in r_shared_docs.json()
+
+    # 2. Legacy POST /kb/{number}/contributions returns worldview_reason on 403 worldview_firewall_blocked.
+    r_leg_unh = w.client.post(f"/kb/{w.shared_real_number}/contributions", json={"document": w.doc_alice_unhinted_id}, headers=_cookie(w.alice_session_fresh))
+    assert r_leg_unh.status_code == 403, r_leg_unh.text
+    leg_unh_body = r_leg_unh.json()
+    assert leg_unh_body["error"] == "worldview_firewall_blocked"
+    assert leg_unh_body["source_worldview"] == "fictional"
+    assert leg_unh_body["target_worldview"] == "real"
+    assert leg_unh_body["operation"] == "contribute"
+    assert leg_unh_body["worldview_reason"] == "unverified_personal_document"
+
+    r_leg_fic = w.client.post(f"/kb/{w.shared_real_number}/contributions", json={"document": w.doc_alice_fic_id}, headers=_cookie(w.alice_session_fresh))
+    assert r_leg_fic.status_code == 403, r_leg_fic.text
+    assert r_leg_fic.json()["worldview_reason"] == "document_worldview_hint"
+
+    # v1 POST /api/v1/kbs/{kb}/contributions keeps details strictly 3 keys.
+    w.client.cookies.clear()
+    r_v1_unh = w.client.post(f"/api/v1/kbs/{w.shared_real_number}/contributions", json={"document_id": "doc_unh_v1_0005"}, headers=_bearer(w.alice_oauth_write))
+    assert r_v1_unh.status_code == 403, r_v1_unh.text
+    assert r_v1_unh.json()["error"]["details"] == {"source_worldview": "fictional", "target_worldview": "real", "operation": "contribute"}
+
+    # MCP contrib_submit includes worldview_reason == "unverified_personal_document" for unhinted doc.
+    mcp_unh = _mcp(w.client, w.alice_oauth_write, "contrib_submit", {"document_ids": [w.doc_alice_unhinted_id], "theme": w.real_theme_number})
+    assert mcp_unh["error"] == "worldview_firewall_blocked"
+    assert mcp_unh["worldview_reason"] == "unverified_personal_document"
+
+    # 3. Shared KB PATCH worldview_hint returns 403 kb_personal_only.
+    r_shared_patch = w.client.patch(f"/api/v1/kbs/{w.shared_real_number}/documents/doc_shared_real_1", json={"worldview_hint": "fictional"}, headers=_cookie(w.alice_session_fresh))
+    assert r_shared_patch.status_code == 403, r_shared_patch.text
+    assert r_shared_patch.json()["error"]["code"] == "kb_personal_only"
+
+    # 4. PATCH /api/v1/kbs/personal/documents/{doc_id} worldview_hint='real' unblocks BOTH legacy and v1 contributions while keeping personal KB fictional (W1).
+    r_patch_leg = w.client.patch(f"/api/v1/kbs/personal/documents/{w.doc_alice_unhinted_id}", json={"worldview_hint": "real"}, headers=_cookie(w.alice_session_fresh))
+    assert r_patch_leg.status_code == 200, r_patch_leg.text
+    assert r_patch_leg.json()["worldview_hint"] == "real"
+    assert r_patch_leg.json()["effective_worldview"] == "real"
+
+    r_leg_ok = w.client.post(f"/kb/{w.shared_real_number}/contributions", json={"document": w.doc_alice_unhinted_id}, headers=_cookie(w.alice_session_fresh))
+    assert r_leg_ok.status_code == 201, r_leg_ok.text
+
+    w.client.cookies.clear()
+    r_patch_v1 = w.client.patch("/api/v1/kbs/personal/documents/doc_unh_v1_0005", json={"worldview_hint": "real"}, headers=_cookie(w.alice_session_fresh))
+    assert r_patch_v1.status_code == 200, r_patch_v1.text
+    assert r_patch_v1.json()["worldview_hint"] == "real"
+    assert r_patch_v1.json()["effective_worldview"] == "real"
+
+    w.client.cookies.clear()
+    r_v1_ok = w.client.post(f"/api/v1/kbs/{w.shared_real_number}/contributions", json={"document_id": "doc_unh_v1_0005"}, headers=_bearer(w.alice_oauth_write))
+    assert r_v1_ok.status_code == 201, r_v1_ok.text
+
+    r_pkb_after = w.client.get("/api/v1/kbs/personal", headers=_bearer(w.alice_oauth_readonly))
+    assert r_pkb_after.status_code == 200
+    assert r_pkb_after.json()["knowledge_base"]["effective_knowledge_type"] == "fictional"
+
+
+def test_http_e2e_unverified_personal_doc_verify_as_real_and_contribute(wv_world: _World) -> None:
+    w = wv_world
+    conn = dbm.connect_existing(w.settings.db_file)
+    try:
+        worldview.recompute_personal_worldview(conn, w.alice_personal_id)
+        conn.commit()
+    finally:
+        conn.close()
+
+    # Step 1: Stage, claim, and submit a brand-new unhinted document in Alice's mixed personal KB.
+    staged = _mcp(w.client, w.alice_oauth_write, "extract_stage", {"text": "Real-world distributed systems benchmark report from 2026.", "title": "Distributed Benchmark 2026"})
+    doc_id = staged["document_id"]
+    claimed = _mcp(w.client, w.alice_oauth_write, "extract_claim", {"document_id": doc_id})
+    payload = {
+        "schema_version": "agent-extract-v1",
+        "model": "gemini-3.8-flash",
+        "summary": "Benchmark report comparing consensus latency across three clusters.",
+        "detail": "= Distributed Benchmark 2026\n\n== Results\n\nLatency stayed under 4ms.",
+        "key_claims": ["Consensus latency stayed under 4ms."],
+        "entities": [{"name": "Consensus Benchmark", "type": "Concept", "observations": ["Real-world benchmark."], "aliases": []}],
+        "relations": [],
+    }
+    submitted = _mcp(w.client, w.alice_oauth_write, "extract_submit", {"document_id": doc_id, "claim_token": claimed["claim_token"], "expected_content_hash": claimed["expected_content_hash"], "payload": payload, "dry_run": False})
+    assert submitted["ok"] is True and submitted["committed"] is True
+
+    # Step 2: GET /documents shows worldview_hint=None and effective_knowledge_type='fictional'.
+    w.client.cookies.clear()
+    docs_before = w.client.get("/documents", headers=_cookie(w.alice_session_fresh))
+    assert docs_before.status_code == 200
+    assert docs_before.json()["effective_knowledge_type"] == "fictional"
+    doc_item_before = next(d for d in docs_before.json()["documents"] if d["id"] == doc_id)
+    assert doc_item_before["worldview_hint"] is None
+
+    # Step 3: Direct contribution to real shared KB is blocked with unverified_personal_document.
+    blocked = w.client.post(f"/kb/{w.shared_real_number}/contributions", json={"document": doc_id}, headers=_cookie(w.alice_session_fresh))
+    assert blocked.status_code == 403
+    assert blocked.json()["error"] == "worldview_firewall_blocked"
+    assert blocked.json()["worldview_reason"] == "unverified_personal_document"
+
+    # Step 4: User verifies document as real via PATCH /api/v1/kbs/personal/documents/{doc_id}.
+    patched = w.client.patch(f"/api/v1/kbs/personal/documents/{doc_id}", json={"worldview_hint": "real"}, headers=_cookie(w.alice_session_fresh))
+    assert patched.status_code == 200, patched.text
+    assert patched.json()["worldview_hint"] == "real"
+    assert patched.json()["effective_worldview"] == "real"
+
+    # Step 5: GET /documents and GET /api/v1/kbs/personal/documents/{doc_id} reflect the verified real hint.
+    docs_after = w.client.get("/documents", headers=_cookie(w.alice_session_fresh))
+    assert docs_after.status_code == 200
+    assert docs_after.json()["effective_knowledge_type"] == "fictional"
+    doc_item_after = next(d for d in docs_after.json()["documents"] if d["id"] == doc_id)
+    assert doc_item_after["worldview_hint"] == "real"
+
+    w.client.cookies.clear()
+    detail_after = w.client.get(f"/api/v1/kbs/personal/documents/{doc_id}", headers=_bearer(w.alice_oauth_readonly))
+    assert detail_after.status_code == 200
+    assert detail_after.json()["worldview_hint"] == "real"
+    assert detail_after.json()["effective_worldview"] == "real"
+
+    # Step 6: Retry direct contribution -> succeeds with 201 Created.
+    succeeded = w.client.post(f"/kb/{w.shared_real_number}/contributions", json={"document": doc_id}, headers=_cookie(w.alice_session_fresh))
+    assert succeeded.status_code == 201, succeeded.text
+    assert succeeded.json()["contribution"]["document"] is not None

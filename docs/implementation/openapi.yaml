@@ -6240,6 +6240,26 @@ components:
           additionalProperties: true
           title: Meta
           type: object
+        worldview_hint:
+          anyOf:
+            - enum:
+                - real
+                - fictional
+                - mixed
+              type: string
+            - type: "null"
+          default: null
+          title: "Worldview Hint"
+        effective_worldview:
+          anyOf:
+            - enum:
+                - real
+                - fictional
+                - mixed
+              type: string
+            - type: "null"
+          default: null
+          title: "Effective Worldview"
         member_count:
           default: 1
           title: "Member Count"
@@ -6348,6 +6368,16 @@ components:
         detail_format:
           title: "Detail Format"
           type: string
+        worldview_hint:
+          anyOf:
+            - enum:
+                - real
+                - fictional
+                - mixed
+              type: string
+            - type: "null"
+          default: null
+          title: "Worldview Hint"
         member_count:
           default: 1
           title: "Member Count"
@@ -10832,6 +10862,16 @@ components:
             - type: "null"
           default: null
           title: Seen
+        worldview_hint:
+          anyOf:
+            - enum:
+                - real
+                - fictional
+                - mixed
+              type: string
+            - type: "null"
+          default: null
+          title: "Worldview Hint"
       title: UpdateDocumentRequest
       type: object
     UpdateDocumentResponse:
@@ -10861,6 +10901,26 @@ components:
         seen:
           title: Seen
           type: boolean
+        worldview_hint:
+          anyOf:
+            - enum:
+                - real
+                - fictional
+                - mixed
+              type: string
+            - type: "null"
+          default: null
+          title: "Worldview Hint"
+        effective_worldview:
+          anyOf:
+            - enum:
+                - real
+                - fictional
+                - mixed
+              type: string
+            - type: "null"
+          default: null
+          title: "Effective Worldview"
       required:
         - id
         - kb_number

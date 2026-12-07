@@ -220,8 +220,8 @@ def effective_worldview(conn: sqlite3.Connection, kb_id: int) -> Worldview:
     raise ValueError(f"knowledge base {kb_id} has invalid knowledge_type: {knowledge_type!r}")
 
 
-def document_worldview(conn: sqlite3.Connection, kb_id: int, document_id: str) -> DocumentWorldview:
-    """Resolve the worldview of a document within a knowledge base (Design Section 2.2 rule 4)."""
+def explain_document_worldview(conn: sqlite3.Connection, kb_id: int, document_id: str) -> tuple[DocumentWorldview, str]:
+    """Resolve the worldview and deterministic explanation reason of a document within a knowledge base (Design Section 2.2 rule 4)."""
     kb_row = conn.execute("SELECT is_personal FROM knowledge_bases WHERE id=?", (int(kb_id),)).fetchone()
     if kb_row is None:
         raise KeyError(f"knowledge base {kb_id} not found")
@@ -238,27 +238,32 @@ def document_worldview(conn: sqlite3.Connection, kb_id: int, document_id: str) -
 
     kb_wv = effective_worldview(conn, int(kb_id))
     if hint == "mixed":
-        return "mixed"
+        return "mixed", "document_worldview_hint"
     if hint == "fictional":
-        return "fictional"
+        return "fictional", "document_worldview_hint"
     if hint is not None and hint != "real":
-        return "fictional"
+        return "fictional", "document_worldview_hint"
 
     is_personal = int(kb_row[0] or 0)
     if is_personal == 0:
         if kb_wv == "fictional":
-            return "fictional"
+            return "fictional", "source_kb_fictional"
         if _has_fictional_document_match(conn, int(kb_id), document_id):
-            return "fictional"
-        return "real"
+            return "fictional", "fictional_theme_match"
+        return "real", "real"
 
     if _has_fictional_document_match(conn, int(kb_id), document_id):
-        return "fictional"
+        return "fictional", "fictional_theme_match"
     if hint == "real":
-        return "real"
+        return "real", "real"
     if kb_wv == "fictional":
-        return "fictional"
-    return "real"
+        return "fictional", "unverified_personal_document"
+    return "real", "real"
+
+
+def document_worldview(conn: sqlite3.Connection, kb_id: int, document_id: str) -> DocumentWorldview:
+    """Resolve the worldview of a document within a knowledge base (Design Section 2.2 rule 4)."""
+    return explain_document_worldview(conn, kb_id, document_id)[0]
 
 
 def _prune_mismatched_worldview_theme_data(conn: sqlite3.Connection, kb_id: int, target: Worldview) -> None:

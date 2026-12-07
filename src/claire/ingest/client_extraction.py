@@ -182,6 +182,7 @@ class ClientExtractionPayload(BaseModel):
     schema_version: str = CLIENT_EXTRACTION_SCHEMA_VERSION
     summary: str
     detail: str
+    worldview_hint: Literal["real", "fictional", "mixed"] | None = None
     key_claims: list[str] = Field(default_factory=list)
     entities: list[ClientExtractedEntity] = Field(default_factory=list)
     relations: list[ClientExtractedRelation] = Field(default_factory=list)
@@ -1764,6 +1765,13 @@ def submit_client_extraction(
             "template_version": rendition_template(PRIMARY_RENDITION_TEMPLATE).version,
             "expected_content_hash": expected_content_hash,
         }
+        if validated.worldview_hint is not None:
+            raw_response["worldview_hint"] = validated.worldview_hint
+            if "worldview_hint" in dbm._column_names(atomic_conn, "documents"):
+                kb_personal_row = atomic_conn.execute("SELECT is_personal FROM knowledge_bases WHERE id=?", (int(kb_id),)).fetchone()
+                doc_hint_row = atomic_conn.execute("SELECT worldview_hint FROM documents WHERE id=? AND kb_id=?", (doc_id, int(kb_id))).fetchone()
+                if kb_personal_row is not None and int(kb_personal_row[0] or 0) == 1 and doc_hint_row is not None and doc_hint_row[0] is None:
+                    dbm.set_document_worldview_hint(atomic_conn, doc_id, validated.worldview_hint, kb_id=int(kb_id), commit=False)
         dbm.log_extraction(
             atomic_conn,
             document_id=doc_id,

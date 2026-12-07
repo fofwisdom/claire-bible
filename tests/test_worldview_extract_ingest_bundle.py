@@ -143,7 +143,11 @@ def tempfile_dir():
 
 
 def test_extract_v10_worldview_prompts_and_fail_closed():
-    assert PROMPT_VERSION == "extract-v11"
+    assert PROMPT_VERSION == "extract-v12"
+    schema = ExtractionResult.extraction_json_schema()
+    assert "worldview_hint" in schema["required"]
+    assert "worldview_hint" in schema["properties"]
+    assert MockProvider().extract(Document(id="d_mock_wv", title="T", raw_text="Body", source_type="text", content_hash="h_mock_wv")).worldview_hint is None
 
     real_sys = extract_system_prompt("{ontology}", worldview="real")
     fic_sys = extract_system_prompt("{ontology}", worldview="fictional")
@@ -801,3 +805,131 @@ def test_reconcile_kb_backfills_observations_idempotently_and_preserves_supersed
         assert repeat_rep.backfilled_propositions == 0
     finally:
         conn.close()
+
+
+def test_pipeline_persists_worldview_hint_on_personal_kbs_and_unblocks_direct_contribution(tmp_path: Path) -> None:
+    from claire.collaboration import contributions, worldview as worldview_mod
+    from claire.ingest.pipeline import IngestReport, _extract_resolve_store_impl
+
+    s = _make_settings(tmp_path)
+    conn = dbm.connect(s.db_file)
+    try:
+        dbm.init_db(conn)
+        km = KnowledgeBaseManager(s)
+        shared_real = km.define_kb("Shared Real Target", account_id=1, is_personal=False, knowledge_type="real")
+
+        class _HintProvider(MockProvider):
+            def __init__(self, hint: str | None) -> None:
+                super().__init__()
+                self._hint = hint
+
+            def extract(self, doc: Document, ontology_block: str = "", *, worldview: Worldview = "real", reference_lexicon: str = "") -> ExtractionResult:
+                res = super().extract(doc, ontology_block, worldview=worldview, reference_lexicon=reference_lexicon)
+                return res.model_copy(update={"worldview_hint": self._hint})
+
+        personal_vstore = VectorStore(conn, "brute", kb_id=0)
+        shared_vstore = VectorStore(conn, "brute", kb_id=shared_real.id)
+
+        def _doc_hint(doc_id: str, kb_id: int) -> str | None:
+            row = dbm.get_document_row(conn, doc_id, kb_id=kb_id)
+            assert row is not None
+            return row["worldview_hint"]
+
+        # 1. Personal KB with NULL worldview_hint persists result.worldview_hint='fictional' and promotes KB to 'fictional'.
+        doc_fic = Document(id="doc_wv_fic", url="https://example.com/wv-fic", canonical_url="https://example.com/wv-fic", title="Dragon Saga", raw_text="A fictional dragon lore chronicle.", source_type="web", content_hash="h_wv_fic")
+        dbm.insert_document(conn, doc_fic, kb_id=0, extraction_status="pending", raw_chars=len(doc_fic.raw_text))
+        conn.commit()
+        ok, err = _extract_resolve_store_impl(conn, _HintProvider("fictional"), personal_vstore, doc_fic, IngestReport(document_id=doc_fic.id, title=doc_fic.title or ""), kb_id=0, settings=s)
+        assert ok is True and err is None
+        assert _doc_hint(doc_fic.id, 0) == "fictional"
+        assert effective_worldview(conn, 0) == "fictional"
+
+        # 2. Personal KB preserves an already-set worldview_hint without overwriting.
+        doc_preset = Document(id="doc_wv_preset", url="https://example.com/wv-preset", canonical_url="https://example.com/wv-preset", title="Preset Real Doc", raw_text="Already classified real article.", source_type="web", content_hash="h_wv_preset")
+        dbm.insert_document(conn, doc_preset, kb_id=0, extraction_status="pending", raw_chars=len(doc_preset.raw_text))
+        dbm.set_document_worldview_hint(conn, doc_preset.id, "real", kb_id=0)
+        ok2, err2 = _extract_resolve_store_impl(conn, _HintProvider("fictional"), personal_vstore, doc_preset, IngestReport(document_id=doc_preset.id, title=doc_preset.title or ""), kb_id=0, settings=s)
+        assert ok2 is True and err2 is None
+        assert _doc_hint(doc_preset.id, 0) == "real"
+
+        # 3. Shared KB does NOT write documents.worldview_hint even when provider returns a hint.
+        doc_shared = Document(id="doc_wv_shared", url="https://example.com/wv-shared", canonical_url="https://example.com/wv-shared", title="Shared Doc", raw_text="Shared KB factual note.", source_type="web", content_hash="h_wv_shared")
+        dbm.insert_document(conn, doc_shared, kb_id=shared_real.id, extraction_status="pending", raw_chars=len(doc_shared.raw_text))
+        conn.commit()
+        ok3, err3 = _extract_resolve_store_impl(conn, _HintProvider("fictional"), shared_vstore, doc_shared, IngestReport(document_id=doc_shared.id, title=doc_shared.title or ""), kb_id=shared_real.id, settings=s)
+        assert ok3 is True and err3 is None
+        assert _doc_hint(doc_shared.id, shared_real.id) is None
+
+        # 4. Real doc extracted in a mixed (effective='fictional') personal KB persists worldview_hint='real' and can be contributed directly to a real shared KB.
+        doc_real = Document(id="doc_wv_real", url="https://example.com/wv-real", canonical_url="https://example.com/wv-real", title="Real Engineering Guide", raw_text="Real-world PostgreSQL indexing guide.", source_type="web", content_hash="h_wv_real")
+        dbm.insert_document(conn, doc_real, kb_id=0, raw_chars=len(doc_real.raw_text))
+        conn.commit()
+        ok4, err4 = _extract_resolve_store_impl(conn, _HintProvider("real"), personal_vstore, doc_real, IngestReport(document_id=doc_real.id, title=doc_real.title or ""), kb_id=0, settings=s)
+        assert ok4 is True and err4 is None
+        assert _doc_hint(doc_real.id, 0) == "real"
+        assert effective_worldview(conn, 0) == "fictional"
+        assert worldview_mod.explain_document_worldview(conn, 0, doc_real.id) == ("real", "real")
+
+        contrib = contributions.contribute_direct(conn, kb_id=shared_real.id, source_kb_id=0, source_document_id=doc_real.id, contributor_account_id=1, approved=True)
+        conn.commit()
+        assert contrib["source_document_id"] == doc_real.id
+        assert contrib["kb_id"] == shared_real.id
+    finally:
+        conn.close()
+
+
+def test_client_extraction_optional_worldview_hint_persistence(tmp_path: Path) -> None:
+    # Sealed schema accepts valid worldview_hint values and rejects invalid ones.
+    for valid_hint in ("real", "fictional", "mixed", None):
+        parsed = ce.ClientExtractionPayload.model_validate({**_valid_client_payload(), "worldview_hint": valid_hint})
+        assert parsed.worldview_hint == valid_hint
+    with pytest.raises(ValidationError):
+        ce.ClientExtractionPayload.model_validate({**_valid_client_payload(), "worldview_hint": "invalid"})
+
+    s = _make_settings(tmp_path)
+    conn = dbm.connect(s.db_file)
+    dbm.init_db(conn)
+    km = KnowledgeBaseManager(s)
+    shared_real = km.define_kb("Client Shared Real", account_id=1, is_personal=False, knowledge_type="real")
+
+    # Stage 3 docs: personal unhinted -> real, personal preset -> preserved, personal unhinted -> fictional (promotes KB), shared -> not written.
+    def _prep_doc(kb_id: int, doc_id: str, token: str, *, preset_hint: str | None = None) -> str:
+        raw_text = f"Sample body for {doc_id}"
+        doc = Document(id=doc_id, url=f"https://example.com/{doc_id}", canonical_url=f"https://example.com/{doc_id}", title=f"Title {doc_id}", raw_text=raw_text, source_type="web", content_hash=f"hash_{doc_id}")
+        dbm.insert_document(conn, doc, kb_id=kb_id, extraction_status="pending", raw_chars=len(raw_text))
+        conn.execute("UPDATE documents SET worldview_hint=?, claim_token=?, lease_expires_at=?, claimed_by_client_id=? WHERE id=? AND kb_id=?", (preset_hint, token, time.time() + 300, "client_wv", doc_id, kb_id))
+        return f"hash_{doc_id}"
+
+    h_p_real = _prep_doc(0, "ce_p_real", "tok_p_real")
+    h_p_preset = _prep_doc(0, "ce_p_preset", "tok_p_preset", preset_hint="real")
+    h_p_fic = _prep_doc(0, "ce_p_fic", "tok_p_fic")
+    h_shared = _prep_doc(shared_real.id, "ce_shared", "tok_shared")
+    conn.commit()
+    conn.close()
+
+    r_real = ce.submit_client_extraction(s.db_file, kb_id=0, account_id=1, document_id="ce_p_real", claim_token="tok_p_real", expected_content_hash=h_p_real, payload={**_valid_client_payload(), "worldview_hint": "real"}, dry_run=False, root_settings=s)
+    assert r_real["committed"] is True
+
+    r_preset = ce.submit_client_extraction(s.db_file, kb_id=0, account_id=1, document_id="ce_p_preset", claim_token="tok_p_preset", expected_content_hash=h_p_preset, payload={**_valid_client_payload(), "worldview_hint": "fictional"}, dry_run=False, root_settings=s)
+    assert r_preset["committed"] is True
+
+    r_fic = ce.submit_client_extraction(s.db_file, kb_id=0, account_id=1, document_id="ce_p_fic", claim_token="tok_p_fic", expected_content_hash=h_p_fic, payload={**_valid_client_payload(), "worldview_hint": "fictional"}, dry_run=False, root_settings=s)
+    assert r_fic["committed"] is True
+
+    r_shared = ce.submit_client_extraction(s.db_file, kb_id=shared_real.id, account_id=1, document_id="ce_shared", claim_token="tok_shared", expected_content_hash=h_shared, payload={**_valid_client_payload(), "worldview_hint": "fictional"}, dry_run=False, root_settings=s)
+    assert r_shared["committed"] is True
+
+    chk = dbm.connect_existing(s.db_file, readonly=True)
+    try:
+        def _chk_hint(doc_id: str, kb_id: int) -> str | None:
+            row = dbm.get_document_row(chk, doc_id, kb_id=kb_id)
+            assert row is not None
+            return row["worldview_hint"]
+
+        assert _chk_hint("ce_p_real", 0) == "real"
+        assert _chk_hint("ce_p_preset", 0) == "real"
+        assert _chk_hint("ce_p_fic", 0) == "fictional"
+        assert effective_worldview(chk, 0) == "fictional"
+        assert _chk_hint("ce_shared", shared_real.id) is None
+    finally:
+        chk.close()

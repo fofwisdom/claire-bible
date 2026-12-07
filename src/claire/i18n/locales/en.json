@@ -3575,6 +3575,7 @@
   "kb.knowledge_type.label": "Knowledge type",
   "kb.knowledge_type.real": "Real world",
   "kb.knowledge_type.fictional": "Fiction",
+  "kb.knowledge_type.mixed": "Mixed",
   "kb.knowledge_type.change": "Change the knowledge type",
   "kb.knowledge_type.change_title": "Change the knowledge type: {label}",
   "kb.knowledge_type.change_apply": "Change",
@@ -3910,6 +3911,8 @@
   "kb.err.join_policy_invalid": "The join policy is not valid.",
   "kb.err.knowledge_type_invalid": "The knowledge type is not valid.",
   "kb.err.worldview_firewall_blocked": "Fictional knowledge bases cannot move to real world.",
+  "kb.err.worldview_document_unverified": "Your personal knowledge base contains fictional content. Verify unclassified documents as real world before contributing them to a real-world knowledge base.",
+  "kb.err.worldview_document_fictional": "Documents with a fictional or mixed worldview cannot be contributed to a real-world knowledge base.",
   "kb.err.worldview_override_required": "Administrator override confirmation and a reason are required to move a fictional knowledge base to real world.",
   "kb.err.worldview_firewall_admin_only": "Only a server administrator may override the worldview firewall.",
   "kb.err.reason_required": "Enter a reason between 1 and 500 characters.",
@@ -4018,6 +4021,8 @@
   "kb.dlg.doc_search_empty": "No document agrees with the search text.",
   "kb.dlg.doc_count": "The list shows {shown} of {total} documents.",
   "kb.dlg.doc_more": "Show more documents",
+  "kb.dlg.verify_real_and_retry": "Verify as real world and retry",
+  "kb.dlg.worldview_unverified": "Unverified",
   "kb.dlg.result_title": "Result of the contribution",
   "kb.dlg.result_no_theme": "No theme",
   "kb.dlg.result_no_target": "No shared knowledge base in the theme",
@@ -6066,5 +6071,9 @@
   "ws.graph.edge_proof_sources": "Supporting sources",
   "ws.graph.edge_proof_no_sources": "No source documents attached.",
   "ws.graph.edge_proof_close": "Close",
-  "ws.graph.layers_manage_link": "Manage layers & bridges ↗"
+  "ws.graph.layers_manage_link": "Manage layers & bridges ↗",
+  "ws.doc.worldview_label": "Document worldview",
+  "ws.doc.worldview_unset": "Unverified (follows KB)",
+  "ws.doc.worldview_updated": "Document worldview updated.",
+  "ws.doc.worldview_update_failed": "Failed to update document worldview: {reason}"
 }

@@ -2137,6 +2137,10 @@ def create_app(
 
     def _contribution_error(exc: contributions.ContributionError, *, kb: KnowledgeBaseInfo, origin: str) -> JSONResponse:
         body: dict[str, Any] = {"error": exc.code}
+        if exc.code == "worldview_firewall_blocked":
+            for key in ("source_worldview", "target_worldview", "operation", "worldview_reason"):
+                if key in exc.extra and exc.extra[key] is not None:
+                    body[key] = exc.extra[key]
         if "document" in exc.extra and exc.extra.get("visible"):
             # Design Section 9.1: a duplicate gets 409 with the URL of the document that K has. A duplicate that is hidden (a pending or hidden contribution, Section 9.4) gives only the code.
             body["url"] = f"{origin}{kb_base_path(kb.number)}?doc={exc.extra['document']}"
@@ -5437,7 +5441,7 @@ def create_app(
                         if c_info is not None:
                             doc["contribution_number"] = c_info[0]
                             doc["contribution_state"] = c_info[1]
-                return {
+                out_payload: dict[str, Any] = {
                     "documents": page["documents"],
                     "format_status": format_status,
                     "kb_id": theme.id,
@@ -5445,6 +5449,9 @@ def create_app(
                     "next_before": page["next_before"],
                     "total": page["total"],
                 }
+                if theme.is_personal:
+                    out_payload["effective_knowledge_type"] = worldview.effective_worldview(conn, theme.id)
+                return out_payload
             finally:
                 conn.close()
 

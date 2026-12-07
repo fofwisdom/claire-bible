@@ -1,6 +1,6 @@
 # 구현 상태: 알려진 제약 · 보류 결정 · 테스트 기준선
 
-기준일: 2026-12-06 (Phase 3 교차 레이어 브리지·2.5D 반영) · 대상 독자: 기능을 바꾸는 에이전트 · 근거 태그: [`PROVIDERS.md`](PROVIDERS.md)와 같다(`[코드]`, `[실측]`, `[결정]`, `[미검증]`)
+기준일: 2026-12-07 (Phase 3 교차 레이어 브리지·2.5D 및 `extract-v12` 문서 세계관 분류 반영) · 대상 독자: 기능을 바꾸는 에이전트 · 근거 태그: [`PROVIDERS.md`](PROVIDERS.md)와 같다(`[코드]`, `[실측]`, `[결정]`, `[미검증]`)
 
 이 문서는 **치명적이지 않은** 구현 상태만 적는다. 버그는 아니지만 알고 시작해야 하는 제약, 소유자가 보류한 결정, 이미 실패하는 테스트가 대상이다. 작업 전에 해당 절만 읽으면 따로 분석하지 않고 착수할 수 있게 쓴다.
 
@@ -139,7 +139,7 @@ Limits:
 ### 4.2 추출과 링크 확장 ([`EXTRACTION.md`](EXTRACTION.md), [`EXPANSION.md`](EXPANSION.md))
 
 1. `diagnose_google_block` has no caller after the host-cli provider `AntigravityProvider` was deleted in `AE8` (2026-11-21). Note that `evaluate_summary_verdict` is called by `src/claire/ingest/client_extraction.py` (`_validate_summary`) during `agent_client` extraction validation.
-2. `multihop_candidates`는 엣지를 만들지 않는다(2홉 누락 링크는 구상: [`MISSING_LINK_DISCOVERY_IDEAS.md`](../ideas/MISSING_LINK_DISCOVERY_IDEAS.md)). Phase 2의 선언적 TBox(`tbox-v1`), 명제 저장(`SCHEMA_VERSION = 66`, `propositions`·`proposition_evidence`), 결정론적 규칙 추론(`RULE_SYMMETRY`, 유한 `RULE_TRANSITIVE`, `RULE_ACYCLIC`, `RULE_CONTRADICTION`)은 각 `kb_id` 안에서 구현되었으나(`Invariant T4`, `PRINCIPLES.md` A2), Phase 3 교차 레이어 브리지(`SCHEMA_VERSION = 71`, `src/claire/ontology/bridges.py`, `src/claire/store/layer_bridges.py`, `src/claire/collaboration/layer_lexicon.py`, `extract-v11`)는 비오염 읽기 전용 포인터와 bounded `<reference_layer_lexicon>` 그라운딩만 제공하며 **[결정] 기반 세계관(base-worldview) 교차 KB 추론 상속은 실행하지 않는다(`CB5`, `Invariant L4`).** (`[코드]`, 테스트: `tests/test_worldview_*.py`, `tests/test_tbox_*.py`, `tests/test_cross_layer_*.py`, `tests/test_store_v66_propositions.py`, `tests/test_client_extraction_ae5.py`, `tests/test_cb_manuscript.py`.)
+2. `multihop_candidates`는 엣지를 만들지 않는다(2홉 누락 링크는 구상: [`MISSING_LINK_DISCOVERY_IDEAS.md`](../ideas/MISSING_LINK_DISCOVERY_IDEAS.md)). Phase 2의 선언적 TBox(`tbox-v1`), 명제 저장(`SCHEMA_VERSION = 66`, `propositions`·`proposition_evidence`), 결정론적 규칙 추론(`RULE_SYMMETRY`, 유한 `RULE_TRANSITIVE`, `RULE_ACYCLIC`, `RULE_CONTRADICTION`)은 각 `kb_id` 안에서 구현되었으나(`Invariant T4`, `PRINCIPLES.md` A2), Phase 3 교차 레이어 브리지(`SCHEMA_VERSION = 71`, `src/claire/ontology/bridges.py`, `src/claire/store/layer_bridges.py`, `src/claire/collaboration/layer_lexicon.py`, `extract-v12`)는 비오염 읽기 전용 포인터와 bounded `<reference_layer_lexicon>` 그라운딩만 제공하며 **[결정] 기반 세계관(base-worldview) 교차 KB 추론 상속은 실행하지 않는다(`CB5`, `Invariant L4`).** `extract-v12`는 추출 시 문서 단위 `worldview_hint`(`real` | `fictional` | `mixed`)를 산출하고 개인 KB에서 `documents.worldview_hint IS NULL`일 때만 기록한다(`src/claire/store/db.py::set_document_worldview_hint`). 기존에 미분류(`NULL`)로 남은 개인 문서가 `fictional` 승격 개인 KB에 있으면 `src/claire/collaboration/worldview.py::explain_document_worldview`가 `unverified_personal_document`로 차단하며, 소유자가 `PATCH /api/v1/kbs/personal/documents/{doc_id}`·`claire doc --worldview`·UI로 `real` 확인하면 `real` 공유 KB 기여가 열린다(개인 KB `effective_knowledge_type`은 단조 유지, Invariant W1). (`[코드]`, 테스트: `tests/test_worldview_*.py`, `tests/test_tbox_*.py`, `tests/test_cross_layer_*.py`, `tests/test_store_v66_propositions.py`, `tests/test_client_extraction_ae5.py`, `tests/test_cb_manuscript.py`.)
 3. 동일 주제 출처 병합 복원은 실패한 재추출이 이미 커밋한 엔티티를 남긴다.
 4. 선호 언어는 추출 요약·상세 출력 언어에 쓰이지 않는다. 출력은 항상 한국어다.
 

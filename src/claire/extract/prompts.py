@@ -30,7 +30,8 @@ def _validate_worldview(worldview: str) -> Worldview:
 # v9: summary의 한국어 이름을 초록으로 바꿈 (owner, 2026-11-25).
 # v10: worldview-parameterized extraction, judge, and research prompts (Phase 1 worldview isolation).
 # v11: optional inert <reference_layer_lexicon> block for read-only cross-layer Mention/identity grounding.
-PROMPT_VERSION = "extract-v11"
+# v12: per-document worldview_hint ('real' | 'fictional' | 'mixed') classification during extraction.
+PROMPT_VERSION = "extract-v12"
 # 프레젠테이션 저작 프롬프트 버전
 PRESENTATION_PROMPT_VERSION = "pres-v2"
 
@@ -70,6 +71,10 @@ Rules:
   Use the relation types provided; only set `proposed_type` if none fits.
 - Do NOT invent facts not supported by the document.
 - STRICT PROPORTIONALITY & NO HALLUCINATION: Do NOT invent facts, methods, metrics, or claims not directly supported by the document. If the document is brief or lacks detail, keep your summary, key claims, and entity extraction strictly proportional to what is genuinely stated; NEVER extrapolate speculative architectures, unmentioned results, or fabricated facts.
+- worldview_hint: classify strictly from this document's own primary subject matter, regardless of the host knowledge base's worldview:
+  * "real": real-world subjects (history, food, science, tech, real people/orgs/events, or real-world interviews, production commentary, or reviews discussing a fictional work from outside the fiction).
+  * "fictional": in-universe fictional lore, plot, characters, items, places, or worldbuilding.
+  * "mixed": primary content substantially blends in-universe fictional canon claims and real-world facts that cannot be separated.
 """
 
 _SYS_FICTIONAL = """You extract a knowledge-graph fragment from a single source document for a
@@ -102,6 +107,10 @@ Rules:
   Use the relation types provided; only set `proposed_type` if none fits.
 - Do NOT invent facts not supported by the document or fictional canon.
 - STRICT PROPORTIONALITY & NO HALLUCINATION: Do NOT invent facts, lore, metrics, or claims not directly supported by the document. If the document is brief or lacks detail, keep your summary, key claims, and entity extraction strictly proportional to what is genuinely stated; NEVER extrapolate unmentioned lore, real-world history, or fabricated facts.
+- worldview_hint: classify strictly from this document's own primary subject matter, regardless of the host knowledge base's worldview:
+  * "real": real-world subjects (history, food, science, tech, real people/orgs/events, or real-world interviews, production commentary, or reviews discussing a fictional work from outside the fiction).
+  * "fictional": in-universe fictional lore, plot, characters, items, places, or worldbuilding.
+  * "mixed": primary content substantially blends in-universe fictional canon claims and real-world facts that cannot be separated.
 """
 
 
@@ -576,7 +585,7 @@ def extract_fallback_prompt(sys: str, body: str) -> str:
     return (
         sys
         + "\n\nReturn ONLY valid JSON matching this shape:\n"
-        + '{"summary":str,"key_claims":[str],'
+        + '{"summary":str,"worldview_hint":"real"|"fictional"|"mixed","key_claims":[str],'
         '"entities":[{"name":str,"type":str,"aliases":[str],'
         '"observations":[str],"proposed_type":str|null}],'
         '"relations":[{"source":str,"target":str,"type":str,"proposed_type":str|null}]}'

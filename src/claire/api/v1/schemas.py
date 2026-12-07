@@ -257,6 +257,7 @@ class DocumentListItem(SealedModel):
     has_presentation: bool
     has_detail: bool
     detail_format: str
+    worldview_hint: Literal["real", "fictional", "mixed"] | None = None
     member_count: int = 1
     merge: DocumentMergeInfo | None = None
 
@@ -309,6 +310,8 @@ class DocumentDetailResponse(SealedModel):
     extraction_model: str | None = None
     raw_truncated: bool = False
     meta: dict[str, Any] = Field(default_factory=dict)
+    worldview_hint: Literal["real", "fictional", "mixed"] | None = None
+    effective_worldview: Literal["real", "fictional", "mixed"] | None = None
     member_count: int = 1
     merge: DocumentMergeInfo | None = None
 
@@ -320,6 +323,7 @@ class UpdateDocumentRequest(InputModel):
     pinned: bool | None = None
     hidden: bool | None = None
     seen: bool | None = None
+    worldview_hint: Literal["real", "fictional", "mixed"] | None = None
 
 
 class UpdateDocumentResponse(SealedModel):
@@ -331,6 +335,8 @@ class UpdateDocumentResponse(SealedModel):
     pinned: bool
     hidden: bool
     seen: bool
+    worldview_hint: Literal["real", "fictional", "mixed"] | None = None
+    effective_worldview: Literal["real", "fictional", "mixed"] | None = None
 
 
 class DeleteDocumentResponse(SealedModel):

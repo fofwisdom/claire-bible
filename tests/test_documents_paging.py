@@ -127,7 +127,7 @@ def test_get_documents_default_response_is_unchanged_plus_additive_fields(tmp_pa
     conn.close()
     with TestClient(create_app(settings), base_url=settings.public_url) as client:
         body = client.get("/documents", headers=owner_headers).json()
-        assert set(body) == {"documents", "format_status", "kb_id", "theme_label", "next_before", "total"}
+        assert set(body) == {"documents", "format_status", "kb_id", "theme_label", "next_before", "total", "effective_knowledge_type"}
         assert body["documents"] == expected_owner
         assert [d["id"] for d in body["documents"]] == order
         assert body["next_before"] is None and body["total"] == 10

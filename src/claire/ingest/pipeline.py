@@ -1665,9 +1665,23 @@ def _extract_resolve_store_impl(
         return False, error_text(e, prefix="extract failed: ")
     extract_ms = (time.perf_counter() - extract_started) * 1000.0
 
+    doc_hint_for_bridge = (doc.meta or {}).get("worldview_hint") if isinstance(getattr(doc, "meta", None), dict) else None
+    extracted_hint = getattr(result, "worldview_hint", None)
+    if getattr(doc, "id", None) and extracted_hint in ("real", "fictional", "mixed") and "worldview_hint" in dbm._column_names(conn, "documents"):
+        kb_personal_row = conn.execute("SELECT is_personal FROM knowledge_bases WHERE id=?", (int(tid),)).fetchone()
+        doc_hint_row = conn.execute("SELECT worldview_hint FROM documents WHERE id=? AND kb_id=?", (doc.id, int(tid))).fetchone()
+        if kb_personal_row is not None and int(kb_personal_row[0] or 0) == 1 and doc_hint_row is not None and doc_hint_row[0] is None:
+            if dbm.set_document_worldview_hint(conn, doc.id, extracted_hint, kb_id=int(tid), commit=False):
+                doc_hint_for_bridge = doc_hint_for_bridge or extracted_hint
+                try:
+                    kb_wv = worldview_mod.effective_worldview(conn, int(tid))
+                    doc_wv = worldview_mod.document_worldview(conn, int(tid), doc.id)
+                    prompt_wv = "fictional" if doc_wv in ("fictional", "mixed") else "real"
+                except KeyError:
+                    pass
+
     validated_bridge_targets: dict[int, list[layer_lexicon.ValidatedBridgeTarget]] = {}
     doc_id_for_bridge = getattr(doc, "id", None)
-    doc_hint_for_bridge = (doc.meta or {}).get("worldview_hint") if isinstance(getattr(doc, "meta", None), dict) else None
     for idx_bt, ee in enumerate(result.entities):
         raw_targets = list(getattr(ee, "bridge_targets", None) or [])
         if not raw_targets:

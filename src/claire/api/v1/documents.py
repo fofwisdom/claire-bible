@@ -232,6 +232,7 @@ def build_document_handlers(ctx: V1Context) -> dict[str, Any]:
                         has_presentation=bool(d.get("has_presentation")),
                         has_detail=bool(d.get("has_detail")),
                         detail_format=str(d.get("detail_format") or "adoc"),
+                        worldview_hint=d.get("worldview_hint"),
                         member_count=int(d.get("member_count") or 1),
                         merge=DocumentMergeInfo.model_validate(d["merge"]) if d.get("merge") is not None else None,
                     )
@@ -314,6 +315,8 @@ def build_document_handlers(ctx: V1Context) -> dict[str, Any]:
                 extraction_model=rep.get("extraction_model"),
                 raw_truncated=bool(rep.get("raw_truncated", False)),
                 meta=dict(rep.get("meta") or {}),
+                worldview_hint=rep.get("worldview_hint"),
+                effective_worldview=rep.get("effective_worldview"),
                 member_count=int(rep.get("member_count") or 1),
                 merge=DocumentMergeInfo.model_validate(rep["merge"]) if rep.get("merge") is not None else None,
             )
@@ -474,12 +477,16 @@ def build_document_handlers(ctx: V1Context) -> dict[str, Any]:
             raise V1Error(400, "invalid_document_id", "Document id is required")
         body = await read_v1_json(request, UpdateDocumentRequest)
         if not body.model_fields_set:
-            raise V1Error(400, "invalid_request", "At least one field (title, pinned, hidden, seen) is required")
+            raise V1Error(400, "invalid_request", "At least one field (title, pinned, hidden, seen, worldview_hint) is required")
         for bool_field in ("pinned", "hidden", "seen"):
             if bool_field in body.model_fields_set and getattr(body, bool_field) is None:
                 raise V1Error(400, f"invalid_{bool_field}", f"{bool_field} must be a boolean")
+        if "worldview_hint" in body.model_fields_set and kb.is_shared:
+            raise V1Error(403, "kb_personal_only", "Document worldview_hint can only be edited in a personal knowledge base")
 
         def _apply() -> UpdateDocumentResponse | None:
+            from ...collaboration import worldview as worldview_mod
+
             conn = dbm.connect_existing(kb_settings.db_file)
             try:
                 row = dbm.get_document_row(conn, doc_id, kb_id=kb.id)
@@ -510,8 +517,12 @@ def build_document_handlers(ctx: V1Context) -> dict[str, Any]:
                             dbm.set_document_hidden(conn, doc_id, body.hidden, kb_id=kb.id)
                     else:
                         dbm.set_document_hidden(conn, doc_id, body.hidden, kb_id=kb.id)
+                if "worldview_hint" in body.model_fields_set:
+                    dbm.set_document_worldview_hint(conn, doc_id, body.worldview_hint, kb_id=kb.id)
                 updated_row = dbm.get_document_row(conn, doc_id, kb_id=kb.id)
                 assert updated_row is not None
+                updated_hint = updated_row["worldview_hint"] if "worldview_hint" in updated_row.keys() else None
+                eff_wv = worldview_mod.document_worldview(conn, kb.id, doc_id)
                 return UpdateDocumentResponse(
                     id=doc_id,
                     kb_number=kb_number_str(kb),
@@ -519,6 +530,8 @@ def build_document_handlers(ctx: V1Context) -> dict[str, Any]:
                     pinned=bool(updated_row["pinned"]),
                     hidden=bool(updated_row["hidden"]),
                     seen=bool(updated_row["seen"]),
+                    worldview_hint=updated_hint,
+                    effective_worldview=eff_wv,
                 )
             except contributions.ContributionError as exc:
                 raise V1Error(exc.status, exc.code, exc.code) from exc

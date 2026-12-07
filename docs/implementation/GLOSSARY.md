@@ -44,7 +44,7 @@
   - **경계 원칙**: `docmeta`는 외부 미가공 메타데이터(`rawmeta`)가 아니며, 원 저작물의 서지 정보(저자, 발행기관 등)는 `docmeta`에 혼입하지 않고 오직 온톨로지 지식 그래프의 전유물로 환원하여 관리한다.
 
 ### 1.3. 초록 (Summary / `documents.summary`, `ExtractionResult.summary`)
-- **옛 이름**: 2026-11-25 전에는 "요약"이라고 불렀다(소유자 결정). 문서의 이 항목을 "요약"이라고 쓰지 않는다. 검색 답변의 요약(`/search`, AI 지식 요약), 내용 경고의 요약, 화면이나 정책의 요약은 다른 개념이며 "요약"으로 남는다. 영어 이름과 코드 식별자는 `summary`이다. 카탈로그와 프롬프트는 바뀌었고(`extract-v11`, `src/claire/extract/prompts.py::PROMPT_VERSION`), 다른 문서의 본문에는 옛 이름이 남아 있다.
+- **옛 이름**: 2026-11-25 전에는 "요약"이라고 불렀다(소유자 결정). 문서의 이 항목을 "요약"이라고 쓰지 않는다. 검색 답변의 요약(`/search`, AI 지식 요약), 내용 경고의 요약, 화면이나 정책의 요약은 다른 개념이며 "요약"으로 남는다. 영어 이름과 코드 식별자는 `summary`이다. 카탈로그와 프롬프트는 바뀌었고(`extract-v12`, `src/claire/extract/prompts.py::PROMPT_VERSION`), 다른 문서의 본문에는 옛 이름이 남아 있다.
 - **정의**: LLM이 원문의 핵심 명제, 주장, 결론을 간결하게 압축하여 추출한 에그제큐티브 서머리(Executive Summary).
 - **작성 규칙**:
   - **순수 평문(Plain Text)**: AsciiDoc이나 마크다운 서식(`==`, `**`, `[NOTE]`, 표 등)이 일체 배제되어야 한다.
@@ -104,9 +104,9 @@
 - **구성**: 외부 번호(`number`), 라벨, 설명, 지식 유형(`knowledge_type`), 상태(`state`), 이 서버의 멤버(`theme_knowledge_bases`), 다른 서버의 멤버(`theme_remote_knowledge_bases`).
 
 ### 1.10. 지식 유형 (Knowledge Type / `knowledge_type` · `effective_knowledge_type`)
-- **정의**: 지식이 현실 세계의 지식(`real`, **현실**, Real world)인지 지어낸 세계의 지식(`fictional`, **허구**, Fiction)인지를 나타내는 세계관 경계 값이다. 공유 지식 베이스는 명시 `knowledge_type`과 `effective_knowledge_type`을 모두 가지며, 개인 지식 베이스는 `knowledge_type`이 NULL이지만 `effective_knowledge_type`(`src/claire/collaboration/worldview.py::effective_worldview`)을 가진다. 개인 지식 베이스에 허구/혼합 문서(`worldview_hint IN ('fictional', 'mixed')` 또는 `fictional` 테마 매치)가 들어가면 `effective_knowledge_type`은 단조롭게 `real -> fictional`로 승격된다(`recompute_personal_worldview`). 테마 판정은 개인 지식 베이스의 `effective_knowledge_type`을 따른다.
+- **정의**: 지식이 현실 세계의 지식(`real`, **현실**, Real world)인지 지어낸 세계의 지식(`fictional`, **허구**, Fiction)인지를 나타내는 세계관 경계 값이다. 공유 지식 베이스는 명시 `knowledge_type`과 `effective_knowledge_type`을 모두 가지며, 개인 지식 베이스는 `knowledge_type`이 NULL이지만 `effective_knowledge_type`(`src/claire/collaboration/worldview.py::effective_worldview`)을 가진다. 개인 지식 베이스의 문서는 추출 시(`extract-v12`) 또는 소유자 확인(`src/claire/store/db.py::set_document_worldview_hint`, `PATCH /api/v1/kbs/personal/documents/{doc_id}`, `claire doc --worldview`)으로 문서 세계관 힌트(`documents.worldview_hint`: `real`, `fictional`, `mixed`, 또는 미분류 `NULL`)를 가질 수 있다. 개인 지식 베이스에 허구/혼합 문서(`worldview_hint IN ('fictional', 'mixed')` 또는 `fictional` 테마 매치)가 들어가면 `effective_knowledge_type`은 단조롭게 `real -> fictional`로 승격된다(`src/claire/collaboration/worldview.py::recompute_personal_worldview`, 불변식 W1). `src/claire/collaboration/worldview.py::explain_document_worldview`는 문서의 실효 세계관과 결정론적 사유(`real`, `document_worldview_hint`, `fictional_theme_match`, `unverified_personal_document`, `source_kb_fictional`)를 반환하며, `fictional`로 승격된 개인 지식 베이스의 미분류 문서는 `real`로 확인되기 전까지 안전하게 차단된다(`unverified_personal_document`). 테마 판정은 개인 지식 베이스의 `effective_knowledge_type`을 따른다.
 - **단방향 방화벽 및 관리자 예외**: 공유 지식 베이스의 `real -> fictional` 전환, 포크, 기여, 큐레이션은 허용된다. 반대로 `fictional -> real`(또는 `mixed -> real`) 전환은 시스템 방화벽(`src/claire/collaboration/worldview.py::check_worldview_firewall`)이 차단한다(`403 worldview_firewall_blocked`). 공유 지식 베이스의 `fictional -> real` 예외 전환은 서버 관리자만 단계 인증과 사유(`reason`, 1–500자)를 갖추어 실행한다(`POST /api/admin/kb/{number}/worldview-override` 또는 관리자 `PATCH` `worldview_override=true`, `kb_worldview_overrides` 감사 기록). 바꾸면 그 지식 베이스는 호환되지 않는 테마에서 빠지고 다음 테마 판정이 새 지식 유형의 테마에 넣는다.
-- **식별자**: 저장소 `knowledge_bases.knowledge_type`, `knowledge_bases.effective_knowledge_type`, `themes.knowledge_type`, `documents.worldview_hint`, `kb_worldview_overrides`; JSON 필드와 질의 매개변수 `knowledge_type`, `effective_knowledge_type`; 카탈로그 키 `kb.knowledge_type.*` (`label`, `real`, `fictional`).
+- **식별자**: 저장소 `knowledge_bases.knowledge_type`, `knowledge_bases.effective_knowledge_type`, `themes.knowledge_type`, `documents.worldview_hint`, `kb_worldview_overrides`; JSON 필드와 질의 매개변수 `knowledge_type`, `effective_knowledge_type`, `worldview_hint`, `effective_worldview`, `worldview_reason`; 카탈로그 키 `kb.knowledge_type.*` (`label`, `real`, `fictional`, `mixed`).
 - **쓰지 않는 이름**: "성격", 단독 "유형"·"type"(엔티티 유형, 출처 유형과 겹친다), 값 `real`의 "현실 세계"·"실제", 값 `fictional`의 "창작"·"가상".
 
 ---
@@ -241,6 +241,8 @@ HTTP API 및 시스템 접근 제어에 적용되는 역할과 자격 증명 용
 | 현실·허구 구분 | **지식 유형** | Knowledge Type | `knowledge_type`, `effective_knowledge_type`, 카탈로그 `kb.knowledge_type.*` | `knowledge_bases.knowledge_type`, `knowledge_bases.effective_knowledge_type`, `themes.knowledge_type`. "성격", 단독 "유형"·"type"은 쓰지 않는다 (§1.10) |
 | 지식 유형 값 `real` | **현실** | Real world | `real` | "현실 세계", "실제"는 쓰지 않는다 |
 | 지식 유형 값 `fictional` | **허구** | Fiction | `fictional` | "창작", "가상"은 쓰지 않는다 |
+| 문서 세계관 힌트 | **문서 세계관** | Document Worldview Hint | `worldview_hint`, `set_document_worldview_hint`, `explain_document_worldview` | `documents.worldview_hint` (`real` \| `fictional` \| `mixed` \| `NULL`). `extract-v12` 자동 분류 또는 개인 KB 소유자 확인으로 기록한다 (§1.10) |
+| 문서 세계관 값 `mixed` | **혼합** | Mixed | `mixed` | 현실 사실과 허구 정전이 분리 불가능하게 섞인 문서 힌트 값. `real` 공유 KB 기여 시 방화벽이 차단한다 (§1.10) |
 | 허구 테마에 맞는 개인 문서 | **허구로 보이는 문서** | Fiction-like Document | `fiction_like_documents` | 개인 지식 베이스의 문서 중 문서 매치가 지식 유형 `fictional`인 테마인 것. "창작물"은 쓰지 않는다 |
 | 평판의 허구 비율 | **허구 문서 비율** | Fiction Share | `fiction_share`, `reputation_fiction_share_*` | 허구로 보이는 문서 수 / 개인 지식 베이스의 공개 문서 수 |
 | 운영 단위 | **서버** | Server | `ServerMode`, `server_mode()`, `claire server check`, 서버 액터 `/ap/actors/server` | `server_settings` 테이블 (v25 전 이름 `instance_settings`). Claire 설치 하나를 Mastodon 문서([Mastodon 101](https://github.com/mastodon/blog/blob/master/content/posts/2018-08-21_Mastodon-101/index.md))처럼 "서버"라고 부른다. "인스턴스"는 쓰지 않는다 |

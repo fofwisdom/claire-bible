@@ -14,6 +14,14 @@
     return '<span class="claire-tag ' + (knowledgeType === "fictional" ? "fic" : "acc") + '">' + esc(t(knowledgeType === "fictional" ? "kb.knowledge_type.fictional" : "kb.knowledge_type.real")) + "</span>";
   }
 
+  function documentWorldviewTag(hint, kbEffectiveType) {
+    if (hint === "real") return '<span class="claire-tag acc">' + esc(t("kb.knowledge_type.real")) + "</span>";
+    if (hint === "fictional") return '<span class="claire-tag fic">' + esc(t("kb.knowledge_type.fictional")) + "</span>";
+    if (hint === "mixed") return '<span class="claire-tag fic">' + esc(t("kb.knowledge_type.mixed")) + "</span>";
+    if (!hint && kbEffectiveType === "fictional") return '<span class="claire-tag warn">' + esc(t("kb.dlg.worldview_unverified")) + "</span>";
+    return "";
+  }
+
   function stateLabel(state) {
     var key = "kb.state." + state;
     var text = t(key);
@@ -30,26 +38,27 @@
     var base = (homeHref || "/") + "documents";
     var docs = [];
     var picked = {};
+    var docMeta = {};
     var nextBefore = null;
     var total = null;
     var query = "";
     var serial = 0;
     var timer = null;
-    box.innerHTML = '<div class="claire-field"><label class="claire-field-label" for="kb-doc-search">' + esc(t("kb.dlg.doc_search")) + '</label><input id="kb-doc-search" type="search" class="claire-input" maxlength="200" autocomplete="off"/></div>' +
-      '<div data-doc-list><p class="claire-hint">' + esc(t("kb.ui.loading")) + "</p></div>";
+    var kbEffectiveType = null;
+    box.innerHTML = '<div class="claire-field"><label class="claire-field-label" for="kb-doc-search">' + esc(t("kb.dlg.doc_search")) + '</label><input id="kb-doc-search" type="search" class="claire-input" maxlength="200" autocomplete="off"/></div><div data-doc-list><p class="claire-hint">' + esc(t("kb.ui.loading")) + "</p></div>";
     var searchInput = box.querySelector("#kb-doc-search");
     var listBox = box.querySelector("[data-doc-list]");
 
-    function rowHtml(id, title, checked) {
-      return '<label class="claire-srow"><input type="checkbox" name="doc" value="' + esc(id) + '"' + (checked ? " checked" : "") + '/><span class="claire-srow-info"><strong>' + esc(title || id) + "</strong></span></label>";
+    function rowHtml(id, title, checked, worldviewHint) {
+      var tag = documentWorldviewTag(worldviewHint, kbEffectiveType);
+      return '<label class="claire-srow"><input type="checkbox" name="doc" value="' + esc(id) + '"' + (checked ? " checked" : "") + '/><span class="claire-srow-info"><strong>' + esc(title || id) + "</strong>" + (tag ? " " + tag : "") + "</span></label>";
     }
 
     function draw(failure) {
       var inPage = {};
       docs.forEach(function (d) { inPage[String(d.id)] = true; });
       // The selected documents that the current search does not show come first.
-      var rows = Object.keys(picked).filter(function (id) { return !inPage[id]; }).map(function (id) { return rowHtml(id, picked[id], true); })
-        .concat(docs.map(function (d) { return rowHtml(d.id, d.title, Object.prototype.hasOwnProperty.call(picked, String(d.id))); }));
+      var rows = Object.keys(picked).filter(function (id) { return !inPage[id]; }).map(function (id) { return rowHtml(id, picked[id].title, true, picked[id].worldview_hint); }).concat(docs.map(function (d) { return rowHtml(d.id, d.title, Object.prototype.hasOwnProperty.call(picked, String(d.id)), d.worldview_hint || null); }));
       var h = "";
       if (failure) h += '<div class="claire-note warn">' + esc(errText(failure)) + "</div>";
       if (rows.length) h += '<fieldset class="claire-field" style="border:0;padding:0;margin:0;max-height:260px;overflow:auto"><legend class="claire-field-label">' + esc(t("kb.dlg.pick_documents")) + "</legend>" + rows.join("") + "</fieldset>";
@@ -74,6 +83,8 @@
           return;
         }
         var page = (res.data && res.data.documents) || [];
+        kbEffectiveType = (res.data && res.data.effective_knowledge_type) || null;
+        page.forEach(function (d) { docMeta[String(d.id)] = { title: d.title || String(d.id), worldview_hint: d.worldview_hint || null }; });
         docs = more ? docs.concat(page) : page;
         nextBefore = (res.data && res.data.next_before) || null;
         total = res.data && typeof res.data.total === "number" ? res.data.total : null;
@@ -81,12 +92,23 @@
       });
     }
 
+    function setWorldviewHint(docId, hint) {
+      var key = String(docId);
+      var normalized = hint || null;
+      docs.forEach(function (d) { if (String(d.id) === key) d.worldview_hint = normalized; });
+      if (docMeta[key]) docMeta[key].worldview_hint = normalized;
+      if (picked[key]) picked[key].worldview_hint = normalized;
+      draw(null);
+    }
+
     listBox.addEventListener("change", function (ev) {
       var input = ev.target;
       if (!input || input.name !== "doc") return;
       if (input.checked) {
+        var meta = docMeta[String(input.value)];
         var label = input.closest("label");
-        picked[input.value] = label ? label.textContent : input.value;
+        var strong = label && label.querySelector("strong");
+        picked[input.value] = meta ? { title: meta.title, worldview_hint: meta.worldview_hint } : { title: strong ? strong.textContent : (label ? label.textContent : input.value), worldview_hint: null };
       } else {
         delete picked[input.value];
       }
@@ -115,7 +137,7 @@
       ev.preventDefault();
       search();
     });
-    return load(false);
+    return { ready: load(false), setWorldviewHint: setWorldviewHint };
   }
 
   function selectedDocuments(opts, box) {
@@ -220,6 +242,7 @@
     var remoteBox = box.querySelector("#claire-remote-kb-list");
     var directResult = box.querySelector("#claire-direct-result");
     var msgBox = box.querySelector("#claire-direct-msg");
+    var docChoices = null;
 
     var createBtn = document.createElement("button");
     createBtn.type = "button";
@@ -234,21 +257,81 @@
         return;
       }
       button.disabled = true;
+      msgBox.replaceChildren();
       msgBox.hidden = true;
       var failures = [];
+      var unverifiedIds = [];
       var chain = Promise.resolve();
       documents.forEach(function (documentId) {
         chain = chain.then(function () {
           return ui().request("/kb/" + encodeURIComponent(kbNumber) + "/contributions", { method: "POST", body: { document: documentId } }).then(function (res) {
-            if (!res.ok) failures.push(documentId + ": " + errText(res));
-            else if (res.data && res.data.contribution && res.data.contribution.state === "failed") failures.push(documentId + ": " + errText({ error: res.data.contribution.reason }));
+            if (!res.ok) {
+              var msg = errText(res);
+              if (res.data && res.data.error === "worldview_firewall_blocked") {
+                var reason = res.data.worldview_reason;
+                if (reason === "unverified_personal_document") {
+                  msg = t("kb.err.worldview_document_unverified");
+                  unverifiedIds.push(documentId);
+                } else if (reason === "document_worldview_hint" || reason === "fictional_theme_match") {
+                  msg = t("kb.err.worldview_document_fictional");
+                }
+              }
+              failures.push(documentId + ": " + msg);
+            } else if (res.data && res.data.contribution && res.data.contribution.state === "failed") {
+              failures.push(documentId + ": " + errText({ error: res.data.contribution.reason }));
+            }
           });
         });
       });
       chain.then(function () {
         button.disabled = false;
         if (failures.length) {
-          msgBox.textContent = failures.join(" · ");
+          msgBox.replaceChildren();
+          var textSpan = document.createElement("span");
+          textSpan.textContent = failures.join(" · ");
+          msgBox.appendChild(textSpan);
+          if (unverifiedIds.length > 0) {
+            var verifyBtn = document.createElement("button");
+            verifyBtn.type = "button";
+            verifyBtn.className = "claire-btn pri claire-btn-sm";
+            verifyBtn.setAttribute("data-verify-real-retry", "1");
+            verifyBtn.textContent = t("kb.dlg.verify_real_and_retry");
+            verifyBtn.addEventListener("click", function () {
+              verifyBtn.disabled = true;
+              button.disabled = true;
+              var verifyErrs = [];
+              var vChain = Promise.resolve();
+              unverifiedIds.forEach(function (docId) {
+                vChain = vChain.then(function () {
+                  return ui().request("/api/v1/kbs/personal/documents/" + encodeURIComponent(docId), { method: "PATCH", body: { worldview_hint: "real" } }).then(function (vRes) {
+                    if (!vRes.ok) {
+                      verifyErrs.push(docId + ": " + errText(vRes));
+                      return;
+                    }
+                    if (docChoices) {
+                      docChoices.setWorldviewHint(docId, "real");
+                    } else if (opts.documentId && String(opts.documentId) === String(docId)) {
+                      docBox.innerHTML = '<div class="claire-srow"><div class="claire-srow-info"><strong>' + esc(opts.documentTitle || opts.documentId) + "</strong> " + documentWorldviewTag("real", null) + "</div></div>";
+                    }
+                  });
+                });
+              });
+              vChain.then(function () {
+                if (verifyErrs.length) {
+                  verifyBtn.disabled = false;
+                  button.disabled = false;
+                  msgBox.replaceChildren();
+                  var errSpan = document.createElement("span");
+                  errSpan.textContent = verifyErrs.join(" · ");
+                  msgBox.appendChild(errSpan);
+                  msgBox.hidden = false;
+                  return;
+                }
+                contribute(kbNumber, button, dlg);
+              });
+            });
+            msgBox.appendChild(verifyBtn);
+          }
           msgBox.hidden = false;
         }
         if (failures.length < documents.length) {
@@ -313,7 +396,7 @@
           openCreateKbDialog({ onCreated: function () { if (opts.onSubmitted) opts.onSubmitted(); } });
         });
         if (opts.documentId) docBox.innerHTML = '<div class="claire-srow"><div class="claire-srow-info"><strong>' + esc(opts.documentTitle || opts.documentId) + "</strong></div></div>";
-        else loadDocumentChoices(docBox, opts.homeHref);
+        else docChoices = loadDocumentChoices(docBox, opts.homeHref);
         if (opts.kbNumber) return;
         ui().request("/api/kb/remote-grants").then(function (res) { if (res.ok && res.data) drawRemoteTargets(res.data.grants); });
         ui().request("/kb?joined=true").then(function (res) {
@@ -860,6 +943,7 @@
   root.ClaireKbDialogs = {
     REASON_CODES: REASON_CODES,
     knowledgeTypeTag: knowledgeTypeTag,
+    documentWorldviewTag: documentWorldviewTag,
     stateLabel: stateLabel,
     seedList: seedList,
     membershipOf: membershipOf,

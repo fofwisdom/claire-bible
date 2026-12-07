@@ -3575,6 +3575,7 @@
   "kb.knowledge_type.label": "지식 유형",
   "kb.knowledge_type.real": "현실",
   "kb.knowledge_type.fictional": "허구",
+  "kb.knowledge_type.mixed": "혼합",
   "kb.knowledge_type.change": "지식 유형 바꾸기",
   "kb.knowledge_type.change_title": "지식 유형 바꾸기: {label}",
   "kb.knowledge_type.change_apply": "바꾸기",
@@ -3910,6 +3911,8 @@
   "kb.err.join_policy_invalid": "가입 정책이 올바르지 않습니다.",
   "kb.err.knowledge_type_invalid": "지식 유형이 올바르지 않습니다.",
   "kb.err.worldview_firewall_blocked": "허구 지식 베이스는 현실로 옮길 수 없습니다.",
+  "kb.err.worldview_document_unverified": "개인 지식 베이스에 허구 콘텐츠가 포함되어 있어, 미분류 문서를 현실 지식 베이스에 기여하려면 먼저 현실 문서로 확인해야 합니다.",
+  "kb.err.worldview_document_fictional": "허구 또는 혼합 세계관 문서는 현실 지식 베이스에 기여할 수 없습니다.",
   "kb.err.worldview_override_required": "허구 지식 베이스를 현실로 옮기려면 관리자 예외 확인과 사유가 필요합니다.",
   "kb.err.worldview_firewall_admin_only": "서버 관리자만 세계관 방화벽 예외 전환을 수행할 수 있습니다.",
   "kb.err.reason_required": "1자 이상 500자 이하의 사유를 입력하세요.",
@@ -4018,6 +4021,8 @@
   "kb.dlg.doc_search_empty": "검색어에 맞는 문서가 없습니다.",
   "kb.dlg.doc_count": "문서 {total}개 중 {shown}개를 표시합니다.",
   "kb.dlg.doc_more": "문서 더 보기",
+  "kb.dlg.verify_real_and_retry": "현실 문서로 확인 후 다시 시도",
+  "kb.dlg.worldview_unverified": "미분류",
   "kb.dlg.result_title": "기여 결과",
   "kb.dlg.result_no_theme": "테마 없음",
   "kb.dlg.result_no_target": "테마에 공유 지식 베이스 없음",
@@ -6066,5 +6071,9 @@
   "ws.graph.edge_proof_sources": "근거 출처 문서",
   "ws.graph.edge_proof_no_sources": "연결된 출처 문서가 없습니다.",
   "ws.graph.edge_proof_close": "닫기",
-  "ws.graph.layers_manage_link": "계층 · 브리지 관리 ↗"
+  "ws.graph.layers_manage_link": "계층 · 브리지 관리 ↗",
+  "ws.doc.worldview_label": "문서 세계관",
+  "ws.doc.worldview_unset": "미분류 (지식 베이스 기준)",
+  "ws.doc.worldview_updated": "문서 세계관을 저장했습니다.",
+  "ws.doc.worldview_update_failed": "문서 세계관 저장에 실패했습니다: {reason}"
 }

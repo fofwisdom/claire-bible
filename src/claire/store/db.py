@@ -4440,11 +4440,12 @@ def documents_timeline(
     since/query 는 MCP `documents` 툴이 "전체를 다 훑지 않고 좁혀서 찾을" 수 있게 추가된 선택적 필터(기본 None, 기존 웹 UI 호출은 동작 그대로). include_hidden=False 면 hidden=0 인 공개 문서만 조회한다. filters: the keyword filters of _documents_filter() (before, pinned, hidden, ids, text, detail, detail_format)."""
     where_sql, params = _documents_filter(since, query, include_hidden=include_hidden, kb_id=kb_id, **filters)
     params.append(limit)
+    wv_col = "worldview_hint" if "worldview_hint" in _column_names(conn, "documents") else "NULL AS worldview_hint"
     return conn.execute(
         f"SELECT id, title, url, source_type, fetched_at, seen, watch_enabled, "
         f"pinned, hidden, coalesce(extraction_status, 'extracted') AS extraction_status, "
         f"(detail IS NOT NULL AND trim(detail) != '') AS has_detail, "
-        f"coalesce(detail_format, 'adoc') AS detail_format FROM documents {where_sql} "
+        f"coalesce(detail_format, 'adoc') AS detail_format, {wv_col} FROM documents {where_sql} "
         f"{DOCUMENTS_ORDER_SQL} LIMIT ?",
         params,
     ).fetchall()
@@ -4539,6 +4540,33 @@ def set_document_title(conn: sqlite3.Connection, document_id: str, title: str | 
             (clean_title, sig_json, document_id),
         )
     conn.commit()
+    return cur.rowcount > 0
+
+
+def set_document_worldview_hint(conn: sqlite3.Connection, document_id: str, worldview_hint: str | None, kb_id: int | None = None, *, commit: bool = True) -> bool:
+    """Update ``documents.worldview_hint`` (``'real'``, ``'fictional'``, ``'mixed'``, or ``None``) and promote personal KB monotonically if needed."""
+    if worldview_hint is not None and worldview_hint not in ("real", "fictional", "mixed"):
+        raise ValueError("invalid_worldview_hint")
+    if "worldview_hint" not in _column_names(conn, "documents"):
+        return False
+
+    if kb_id is None:
+        row = conn.execute("SELECT kb_id FROM documents WHERE id=?", (document_id,)).fetchone()
+        if row is None:
+            return False
+        resolved_kb_id = int(row["kb_id"])
+    else:
+        resolved_kb_id = int(kb_id)
+
+    cur = conn.execute("UPDATE documents SET worldview_hint=? WHERE id=? AND kb_id=?", (worldview_hint, document_id, resolved_kb_id))
+    if cur.rowcount > 0 and worldview_hint in ("fictional", "mixed") and _table_exists(conn, "knowledge_bases"):
+        kb_row = conn.execute("SELECT is_personal FROM knowledge_bases WHERE id=?", (resolved_kb_id,)).fetchone()
+        if kb_row is not None and int(kb_row[0] or 0) == 1:
+            from ..collaboration import worldview as worldview_mod
+
+            worldview_mod.recompute_personal_worldview(conn, resolved_kb_id)
+    if commit:
+        conn.commit()
     return cur.rowcount > 0
 
 

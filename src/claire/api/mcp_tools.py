@@ -1421,13 +1421,14 @@ def build_mcp_app(s: Any, theme_mgr: Any = None, *, theme_manager: Any = None, s
                         return {"error": "kb_not_found"}
                     if getattr(record, "firewall_blocked", False) or record.knowledge_type == "real":
                         for doc_id in clean_docs:
-                            doc_wv = worldview_mod.document_worldview(conn, personal_id, doc_id)
+                            doc_wv, wv_reason = worldview_mod.explain_document_worldview(conn, personal_id, doc_id)
                             if doc_wv != "real":
                                 return {
                                     "error": "worldview_firewall_blocked",
                                     "source_worldview": doc_wv,
                                     "target_worldview": "real",
                                     "operation": "contrib_submit",
+                                    "worldview_reason": wv_reason,
                                 }
                 theme_id = None
                 if theme is not None:
@@ -1440,13 +1441,14 @@ def build_mcp_app(s: Any, theme_mgr: Any = None, *, theme_manager: Any = None, s
                     theme_id = int(row["id"])
                     if row["knowledge_type"] == "real":
                         for doc_id in clean_docs:
-                            doc_wv = worldview_mod.document_worldview(conn, personal_id, doc_id)
+                            doc_wv, wv_reason = worldview_mod.explain_document_worldview(conn, personal_id, doc_id)
                             if doc_wv != "real":
                                 return {
                                     "error": "worldview_firewall_blocked",
                                     "source_worldview": doc_wv,
                                     "target_worldview": "real",
                                     "operation": "contrib_submit",
+                                    "worldview_reason": wv_reason,
                                 }
                 is_admin = conn.execute("SELECT role FROM accounts WHERE id=?", (account_id,)).fetchone()[0] == "admin"
                 try:

@@ -86,6 +86,10 @@ class ExtractionResult(BaseModel):
             "or background-only outline."
         ),
     )
+    worldview_hint: Literal["real", "fictional", "mixed"] | None = Field(
+        default=None,
+        description="Document worldview classification based strictly on this document's own primary subject matter: 'real' for real-world facts, history, science, food, tech, or real-world interviews/reviews about a fictional work; 'fictional' for in-universe fictional lore, plot, characters, or worldbuilding; 'mixed' when both are inextricably blended as primary content.",
+    )
     key_claims: list[str] = Field(default_factory=list)
     entities: list[ExtractedEntity] = Field(default_factory=list)
     relations: list[ExtractedRelation] = Field(default_factory=list)
@@ -96,9 +100,9 @@ class ExtractionResult(BaseModel):
 
     @classmethod
     def extraction_json_schema(cls) -> dict:
-        """LLM 구조화 추출에 전달할 JSON Schema (summary, entities, relations 필수화)."""
+        """LLM 구조화 추출에 전달할 JSON Schema (summary, worldview_hint, entities, relations 필수화)."""
         schema = cls.model_json_schema()
-        schema["required"] = ["summary", "entities", "relations"]
+        schema["required"] = ["summary", "worldview_hint", "entities", "relations"]
         # 내부 관리용 메타데이터 필드는 LLM 스키마에 노출하지 않음
         props = schema.get("properties", {})
         for meta_field in ("raw_response", "model", "prompt_version"):

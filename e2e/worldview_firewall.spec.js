@@ -562,21 +562,21 @@ test.describe.serial('Phase 1: Worldview Isolation, Firewall, same_as vs based_o
     expect(fedRes.json.decision).toBe('processed');
   });
 
-  test('T1-F5-01: extraction spec worldview=fictional returns extract-v10 without established real-world facts', async ({ request }) => {
+  test('T1-F5-01: extraction spec worldview=fictional returns extract-v12 without established real-world facts', async ({ request }) => {
     const realSpecRes = await request.get(`${srv.origin}/api/v1/extraction/spec?worldview=real`);
     const ficSpecRes = await request.get(`${srv.origin}/api/v1/extraction/spec?worldview=fictional`);
     expect(realSpecRes.status()).toBe(200);
     expect(ficSpecRes.status()).toBe(200);
     const realSpec = await realSpecRes.json();
     const ficSpec = await ficSpecRes.json();
-    expect(ficSpec.prompt_version).toBe('extract-v10');
+    expect(ficSpec.prompt_version).toBe('extract-v12');
     expect(ficSpec.ontology.worldview).toBe('fictional');
     expect(realSpec.ontology.worldview).toBe('real');
     expect(JSON.stringify(ficSpec.prompts)).not.toContain('established real-world facts');
 
     const mcpSpec = await srv.mcpToolCall(srv.manifest.accounts.mod.oauth_readonly, 'extract_spec', { worldview: 'fictional' });
     expect(mcpSpec.status).toBe(200);
-    expect(mcpSpec.parsed.prompt_version).toBe('extract-v10');
+    expect(mcpSpec.parsed.prompt_version).toBe('extract-v12');
     expect(mcpSpec.parsed.ontology.worldview).toBe('fictional');
   });
 
@@ -597,9 +597,9 @@ test.describe.serial('Phase 1: Worldview Isolation, Firewall, same_as vs based_o
     const realSpec = await realSpecRes.json();
     const ficSpec = await ficSpecRes.json();
     const kbSpec = await kbSpecRes.json();
-    expect(realSpec.prompt_version).toBe('extract-v10');
-    expect(ficSpec.prompt_version).toBe('extract-v10');
-    expect(kbSpec.prompt_version).toBe('extract-v10');
+    expect(realSpec.prompt_version).toBe('extract-v12');
+    expect(ficSpec.prompt_version).toBe('extract-v12');
+    expect(kbSpec.prompt_version).toBe('extract-v12');
     expect(realSpec.ontology.worldview).toBe('real');
     expect(ficSpec.ontology.worldview).toBe('fictional');
     expect(kbSpec.ontology.worldview).toBe('fictional');
@@ -609,7 +609,7 @@ test.describe.serial('Phase 1: Worldview Isolation, Firewall, same_as vs based_o
 
     const mcpFic = await srv.mcpToolCall(modRead, 'extract_spec', { worldview: 'fictional' });
     expect(mcpFic.status).toBe(200);
-    expect(mcpFic.parsed.prompt_version).toBe('extract-v10');
+    expect(mcpFic.parsed.prompt_version).toBe('extract-v12');
     expect(mcpFic.parsed.ontology.worldview).toBe('fictional');
     expect(JSON.stringify(mcpFic.parsed.prompts)).not.toContain('established real-world facts');
   });
@@ -1421,5 +1421,101 @@ test.describe.serial('Phase 1: Worldview Isolation, Firewall, same_as vs based_o
     const gapRow = audit.entities.find((e) => e.name === '갑');
     expect(gapRow.props.based_on).toEqual(['wd:Q999999']);
     expect(gapRow.props.same_as).toBeUndefined();
+  });
+
+  test('T4-04: direct contribution of unverified personal doc in mixed personal KB is blocked with unverified guidance, verified as real via dialog PATCH, and succeeds (201)', async ({ browser, request }) => {
+    test.setTimeout(90_000);
+    const modCookie = srv.manifest.accounts.mod.cookie_token;
+    const memberCookie = srv.manifest.accounts.member.cookie_token;
+    const memberWrite = srv.manifest.accounts.member.oauth_write;
+    const memberRead = srv.manifest.accounts.member.oauth_readonly;
+
+    // Ensure member's personal KB is mixed (effective_knowledge_type === 'fictional') even if this test is run standalone.
+    const pkbBefore = await (await request.get(`${srv.origin}/api/v1/kbs/personal`, { headers: { Authorization: `Bearer ${memberRead}` } })).json();
+    if (pkbBefore.knowledge_base.effective_knowledge_type !== 'fictional') {
+      const seedFic = await srv.stageAndSubmit(request, memberWrite, {
+        title: 'T404 Seed Fictional Lore',
+        text: 'Fictional guild charter of Starspire.',
+        payload: buildValidPayload('T404 Seed Fictional Lore', 'Fictional guild charter of Starspire.', [{ name: 'Starspire Guild', type: 'Org', aliases: [], observations: ['Fictional guild.'] }], [], { worldview_hint: 'fictional' }),
+      });
+      expect(seedFic.submitStatus).toBe(200);
+    }
+
+    const realKb = await createSharedKb(request, modCookie, 'T404 Direct Verify Real KB', 'real');
+    expect(realKb.status).toBe(201);
+    const realNum = realKb.json.knowledge_base.number;
+    await openAndJoinKb(request, modCookie, memberCookie, realNum);
+
+    // Stage and submit an unverified personal document (worldview_hint omitted -> null).
+    const unverified = await srv.stageAndSubmit(request, memberWrite, {
+      title: 'T404 Unverified Real Field Note',
+      text: 'Verified real-world oceanographic buoy calibration report for 2026.',
+      payload: buildValidPayload('T404 Unverified Real Field Note', 'Verified real-world oceanographic buoy calibration report for 2026.', [{ name: 'Buoy Array 2026', type: 'Concept', aliases: [], observations: ['Real-world calibration note.'] }]),
+    });
+    expect(unverified.submitStatus).toBe(200);
+
+    // Legacy GET /documents exposes effective_knowledge_type='fictional' and worldview_hint=null.
+    const docsRes = await srv.cookieRequest('GET', '/documents', memberCookie);
+    expect(docsRes.status).toBe(200);
+    expect(docsRes.json.effective_knowledge_type).toBe('fictional');
+    const unvEntry = (docsRes.json.documents || []).find((d) => d.id === unverified.documentId);
+    expect(unvEntry).toBeTruthy();
+    expect(unvEntry.worldview_hint ?? null).toBeNull();
+
+    // Legacy POST /kb/{number}/contributions returns 403 worldview_firewall_blocked + worldview_reason='unverified_personal_document'.
+    const blockedRes = await srv.cookieRequest('POST', `/kb/${realNum}/contributions`, memberCookie, { document: unverified.documentId });
+    expect(blockedRes.status).toBe(403);
+    expect(blockedRes.json.error).toBe('worldview_firewall_blocked');
+    expect(blockedRes.json.worldview_reason).toBe('unverified_personal_document');
+
+    // Browser E2E: open shared KB workspace, launch direct contribution dialog, see unverified guidance, click verify-as-real-and-retry, and confirm PATCH 200 + POST 201.
+    const ctx = await browser.newContext({ baseURL: srv.baseUrl, serviceWorkers: 'block', locale: 'en-US' });
+    const page = await ctx.newPage();
+    const errors = watchErrors(page);
+    try {
+      await authenticateWithCookie(page, memberCookie, `/kb/${realNum}/`, { origin: srv.origin });
+      const directBtn = page.locator('[data-kb-act="direct"]').first();
+      await expect(directBtn).toBeVisible({ timeout: 20_000 });
+      await directBtn.click();
+
+      const dlg = page.locator('dialog.claire-dlg[open]');
+      await expect(dlg).toBeVisible();
+      const docCheckbox = dlg.locator(`input[name="doc"][value="${unverified.documentId}"]`);
+      await expect(docCheckbox).toBeVisible({ timeout: 15_000 });
+      await expect(docCheckbox.locator('xpath=ancestor::label[1]')).toContainText('Unverified');
+      await docCheckbox.check();
+
+      const submitBtn = dlg.locator('.claire-dlg-foot .claire-btn.pri');
+      const blockedRespPromise = page.waitForResponse((res) => res.url().includes(`/kb/${realNum}/contributions`) && res.request().method() === 'POST');
+      await submitBtn.click();
+      expect((await blockedRespPromise).status()).toBe(403);
+
+      const msgBox = dlg.locator('#claire-direct-msg');
+      await expect(msgBox).toBeVisible();
+      await expect(msgBox).toContainText('Verify unclassified documents as real world');
+      const verifyBtn = msgBox.locator('button[data-verify-real-retry="1"]');
+      await expect(verifyBtn).toBeVisible();
+      await expectNoRawKeys(page, 'dialog.claire-dlg[open]');
+
+      const patchRespPromise = page.waitForResponse((res) => res.url().includes(`/api/v1/kbs/personal/documents/${unverified.documentId}`) && res.request().method() === 'PATCH');
+      const retryContribPromise = page.waitForResponse((res) => res.url().includes(`/kb/${realNum}/contributions`) && res.request().method() === 'POST');
+      await verifyBtn.click();
+      expect((await patchRespPromise).status()).toBe(200);
+      expect((await retryContribPromise).status()).toBe(201);
+      await expect(dlg).toBeHidden({ timeout: 15_000 });
+      expect(errors).toEqual([]);
+    } finally {
+      await ctx.close();
+    }
+
+    // Confirm persisted document worldview_hint='real' and monotonic personal KB effective_knowledge_type='fictional' (Invariant W1).
+    const docDetail = await request.get(`${srv.origin}/api/v1/kbs/personal/documents/${unverified.documentId}`, { headers: { Authorization: `Bearer ${memberRead}` } });
+    expect(docDetail.status()).toBe(200);
+    const docDetailJson = await docDetail.json();
+    expect(docDetailJson.worldview_hint).toBe('real');
+    expect(docDetailJson.effective_worldview).toBe('real');
+
+    const pkbAfter = await (await request.get(`${srv.origin}/api/v1/kbs/personal`, { headers: { Authorization: `Bearer ${memberRead}` } })).json();
+    expect(pkbAfter.knowledge_base.effective_knowledge_type).toBe('fictional');
   });
 });

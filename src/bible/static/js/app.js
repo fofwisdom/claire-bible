@@ -5302,6 +5302,41 @@ async function panelToggleHide(id, val){
   if(chk) chk.checked = !!val;
   if(lbl) lbl.textContent = val ? tr("ws.list.hidden_done") : tr("ws.list.hide");
 }
+async function panelUpdateWorldview(docId, rawVal){
+  if(!canCurate() || isSharedWorkspace() || isThemeWorkspace()) return false;
+  const nextHint = (rawVal === 'real' || rawVal === 'fictional' || rawVal === 'mixed') ? rawVal : null;
+  const docEntry = Array.isArray(allDocs) ? allDocs.find(x => x && x.id === docId) : null;
+  const prevHint = (curReaderDocData && curReaderDocData.id === docId && curReaderDocData.worldview_hint !== undefined) ? curReaderDocData.worldview_hint : (docEntry && docEntry.worldview_hint !== undefined ? docEntry.worldview_hint : null);
+  const prevVal = (prevHint === 'real' || prevHint === 'fictional' || prevHint === 'mixed') ? prevHint : '';
+  const sel = document.getElementById('panelworldview');
+  if(sel) sel.disabled = true;
+  const req = window.ClaireUi && typeof window.ClaireUi.request === 'function' ? window.ClaireUi.request : null;
+  const res = req ? await req(rootUrl('api/v1/kbs/personal/documents/' + encodeURIComponent(docId)), { method: 'PATCH', body: { worldview_hint: nextHint } }) : { ok: false, status: 0, data: null, error: 'unavailable' };
+  if(sel) sel.disabled = false;
+  if(!res || !res.ok){
+    if(sel) sel.value = prevVal;
+    const reason = (window.ClaireUi && typeof window.ClaireUi.errorText === 'function') ? window.ClaireUi.errorText(res) : String((res && res.error) || 'error');
+    if(window.ClaireUi && typeof window.ClaireUi.toast === 'function') window.ClaireUi.toast(tr('ws.doc.worldview_update_failed', { reason: reason }), 'danger');
+    return false;
+  }
+  const savedHint = (res.data && Object.prototype.hasOwnProperty.call(res.data, 'worldview_hint')) ? res.data.worldview_hint : nextHint;
+  const savedEffective = (res.data && Object.prototype.hasOwnProperty.call(res.data, 'effective_worldview')) ? res.data.effective_worldview : undefined;
+  if(curReaderDocData && curReaderDocData.id === docId){
+    curReaderDocData.worldview_hint = savedHint;
+    if(savedEffective !== undefined) curReaderDocData.effective_worldview = savedEffective;
+  }
+  if(curDocPanelData && curDocPanelData.id === docId){
+    curDocPanelData.worldview_hint = savedHint;
+    if(savedEffective !== undefined) curDocPanelData.effective_worldview = savedEffective;
+  }
+  if(docEntry){
+    docEntry.worldview_hint = savedHint;
+    if(savedEffective !== undefined) docEntry.effective_worldview = savedEffective;
+  }
+  if(sel) sel.value = (savedHint === 'real' || savedHint === 'fictional' || savedHint === 'mixed') ? savedHint : '';
+  if(window.ClaireUi && typeof window.ClaireUi.toast === 'function') window.ClaireUi.toast(tr('ws.doc.worldview_updated'), 'ok');
+  return true;
+}
 function resetWorkspaceState(){
   cancelServerSearch();
   currentSearchSeq++;
@@ -5945,6 +5980,10 @@ function renderDocPanel(dc){
       ' onchange="panelToggleHide('+jsArg(dc.id)+',this.checked)">'+
       '<span id="panelhidelabel">'+(dc.hidden===1?tr("ws.list.hidden_done"):tr("ws.list.hide"))+'</span>'+
       '</label></div>';
+  }
+  if(!isSharedWorkspace() && !isThemeWorkspace() && canCurate()){
+    const wv = (dc.worldview_hint === 'real' || dc.worldview_hint === 'fictional' || dc.worldview_hint === 'mixed') ? dc.worldview_hint : '';
+    h+='<div class="dochide-row docworldview-row"><label class="dochide-label" for="panelworldview">'+esc(tr('ws.doc.worldview_label'))+'</label><select id="panelworldview" class="docworldview-select" onchange="panelUpdateWorldview('+jsArg(dc.id)+',this.value)"><option value=""'+(wv===''?' selected':'')+'>'+esc(tr('ws.doc.worldview_unset'))+'</option><option value="real"'+(wv==='real'?' selected':'')+'>'+esc(tr('kb.knowledge_type.real'))+'</option><option value="fictional"'+(wv==='fictional'?' selected':'')+'>'+esc(tr('kb.knowledge_type.fictional'))+'</option><option value="mixed"'+(wv==='mixed'?' selected':'')+'>'+esc(tr('kb.knowledge_type.mixed'))+'</option></select></div>';
   }
   if(isSharedWorkspace() && (canRemove() || canDocumentMerge() || KB_CAPS.has('people'))){
     const kbNum = currentKbNumber();

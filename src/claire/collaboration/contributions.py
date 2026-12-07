@@ -63,13 +63,16 @@ class ContributionError(Exception):
         self.extra = extra
 
 
-def _check_firewall(conn: sqlite3.Connection, *, source_worldview: str, target_kb_id: int, operation: str) -> None:
+def _check_firewall(conn: sqlite3.Connection, *, source_worldview: str, target_kb_id: int, operation: str, extra: dict[str, Any] | None = None) -> None:
     """Enforce the unidirectional ``real -> fictional`` firewall against ``target_kb_id`` and translate refusals to ``ContributionError``."""
     try:
         target_worldview = worldview.effective_worldview(conn, int(target_kb_id))
         worldview.check_worldview_firewall(source_worldview, target_worldview, operation=operation)
     except worldview.WorldviewFirewallError as exc:
-        raise ContributionError(exc.status_code, exc.code, **exc.to_details()) from exc
+        details = exc.to_details()
+        if extra:
+            details.update(extra)
+        raise ContributionError(exc.status_code, exc.code, **details) from exc
 
 
 @dataclass(frozen=True, slots=True)
@@ -316,8 +319,8 @@ def _add_copy(
     source = conn.execute("SELECT canonical_url, content_hash FROM documents WHERE id=? AND kb_id=?", (source_document_id, int(source_kb_id))).fetchone()
     if source is None:
         raise ContributionError(404, "document_not_found")
-    source_wv = worldview.document_worldview(conn, int(source_kb_id), source_document_id)
-    _check_firewall(conn, source_worldview=source_wv, target_kb_id=int(kb_id), operation="curate" if origin == "curation" else "contribute")
+    source_wv, wv_reason = worldview.explain_document_worldview(conn, int(source_kb_id), source_document_id)
+    _check_firewall(conn, source_worldview=source_wv, target_kb_id=int(kb_id), operation="curate" if origin == "curation" else "contribute", extra={"worldview_reason": wv_reason})
     check_new_source(conn, kb_id, canonical_url=source["canonical_url"], content_hash=source["content_hash"])
     # The copy is hidden until the merge job completes: a document without a graph is not a visible contribution.
     target_id = copy_document(conn, source_document_id=source_document_id, source_kb_id=source_kb_id, target_kb_id=kb_id, hidden=True)

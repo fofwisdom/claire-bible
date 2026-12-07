@@ -4522,6 +4522,19 @@ def cmd_doc(args) -> int:
             dbm.set_document_seen(conn, doc_id, False)
             updates["seen"] = False
 
+        wv_arg = getattr(args, "worldview", None)
+        if wv_arg is not None:
+            kb_row = conn.execute("SELECT d.kb_id, kb.is_personal FROM documents d JOIN knowledge_bases kb ON kb.id = d.kb_id WHERE d.id=?", (doc_id,)).fetchone()
+            if kb_row is None or int(kb_row["is_personal"] or 0) != 1:
+                if getattr(args, "json", False):
+                    print(json.dumps({"error": "kb_personal_only"}, ensure_ascii=False))
+                else:
+                    print("[!] Document worldview_hint can only be edited in a personal knowledge base.", file=sys.stderr)
+                return 2
+            next_hint = None if wv_arg == "clear" else str(wv_arg)
+            dbm.set_document_worldview_hint(conn, doc_id, next_hint, kb_id=int(kb_row["kb_id"]))
+            updates["worldview_hint"] = next_hint
+
         updated_row = dbm.get_document_row(conn, doc_id)
         data = {
             "document_id": doc_id,
@@ -4529,6 +4542,7 @@ def cmd_doc(args) -> int:
             "pinned": bool(updated_row["pinned"]) if updated_row and "pinned" in updated_row.keys() else False,
             "hidden": bool(updated_row["hidden"]) if updated_row and "hidden" in updated_row.keys() else False,
             "seen": bool(updated_row["seen"]) if updated_row and "seen" in updated_row.keys() else False,
+            "worldview_hint": updated_row["worldview_hint"] if updated_row and "worldview_hint" in updated_row.keys() else None,
             "applied_updates": updates,
         }
 
@@ -4542,6 +4556,7 @@ def cmd_doc(args) -> int:
         print(f"• Pinned         : {'[✓] pinned' if data['pinned'] else 'not pinned'}")
         print(f"• Hidden         : {'[!] hidden' if data['hidden'] else 'visible'}")
         print(f"• Seen           : {'[✓] seen' if data['seen'] else 'not seen'}")
+        print(f"• Worldview      : {data['worldview_hint'] or 'unset'}")
         print("=" * 60)
         return 0
     finally:
@@ -7001,6 +7016,7 @@ def build_parser() -> argparse.ArgumentParser:
     pdoc_seen = pdoc.add_mutually_exclusive_group()
     pdoc_seen.add_argument("--seen", action="store_true", help="mark document as seen/read")
     pdoc_seen.add_argument("--unseen", action="store_true", help="mark document as unseen/unread")
+    pdoc.add_argument("--worldview", default=None, choices=("real", "fictional", "mixed", "clear"), help="set or clear personal document worldview_hint")
     pdoc.add_argument("-t", "--theme", default=None, help="target theme ID, sequence number, or label")
     pdoc.add_argument("--json", action="store_true", help="output result in JSON format")
     pdoc.set_defaults(func=cmd_doc)

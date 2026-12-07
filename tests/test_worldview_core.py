@@ -621,3 +621,98 @@ def test_update_kb_type_changed_and_create_member_account_worldview_init(tmp_pat
         assert (row["effective_knowledge_type"], row["worldview_updated_at"]) == ("real", 500.0)
     finally:
         conn.close()
+
+
+def test_explain_document_worldview_all_five_reasons(tmp_path: Path) -> None:
+    conn = dbm.connect(tmp_path / "claire.db")
+    try:
+        dbm.init_db(conn)
+        _insert_account(conn, 2, "alice")
+        _insert_account(conn, 3, "bob")
+        conn.execute("INSERT INTO knowledge_bases (id, seq, label, is_personal, is_public, account_id, knowledge_type, effective_knowledge_type, state, created_at, updated_at) VALUES (10, 10, 'Shared Real', 0, 1, NULL, 'real', 'real', 'active', 1, 1)")
+        conn.execute("INSERT INTO knowledge_bases (id, seq, label, is_personal, is_public, account_id, knowledge_type, effective_knowledge_type, state, created_at, updated_at) VALUES (11, 11, 'Shared Fic', 0, 1, NULL, 'fictional', 'fictional', 'active', 1, 1)")
+        conn.execute("INSERT INTO knowledge_bases (id, seq, label, is_personal, is_public, account_id, effective_knowledge_type, state, created_at, updated_at) VALUES (12, 12, 'Personal Real', 1, 1, 2, 'real', 'active', 1, 1)")
+        conn.execute("INSERT INTO knowledge_bases (id, seq, label, is_personal, is_public, account_id, effective_knowledge_type, state, created_at, updated_at) VALUES (13, 13, 'Personal Fic', 1, 1, 3, 'fictional', 'active', 1, 1)")
+
+        _insert_doc(conn, "s_real_unhinted", 10, worldview_hint=None)
+        _insert_doc(conn, "s_real_mixed", 10, worldview_hint="mixed")
+        _insert_doc(conn, "s_real_matched", 10, worldview_hint=None)
+        themes_store.save_document_match(conn, document_id="s_real_matched", kb_id=10, theme_id=88, knowledge_type="fictional", score=0.75, now=1.0)
+        _insert_doc(conn, "s_fic_unhinted", 11, worldview_hint=None)
+        _insert_doc(conn, "s_fic_real_hint", 11, worldview_hint="real")
+        _insert_doc(conn, "p_real_unhinted", 12, worldview_hint=None)
+        _insert_doc(conn, "p_fic_unhinted", 13, worldview_hint=None)
+        _insert_doc(conn, "p_fic_real_hint", 13, worldview_hint="real")
+        _insert_doc(conn, "p_fic_fic_hint", 13, worldview_hint="fictional")
+        _insert_doc(conn, "p_fic_mixed_hint", 13, worldview_hint="mixed")
+        _insert_doc(conn, "p_fic_real_matched", 13, worldview_hint="real")
+        themes_store.save_document_match(conn, document_id="p_fic_real_matched", kb_id=13, theme_id=88, knowledge_type="fictional", score=0.75, now=1.0)
+        conn.commit()
+
+        # 1. "real"
+        assert worldview.explain_document_worldview(conn, 10, "s_real_unhinted") == ("real", "real")
+        assert worldview.explain_document_worldview(conn, 12, "p_real_unhinted") == ("real", "real")
+        assert worldview.explain_document_worldview(conn, 13, "p_fic_real_hint") == ("real", "real")
+        # 2. "document_worldview_hint"
+        assert worldview.explain_document_worldview(conn, 13, "p_fic_fic_hint") == ("fictional", "document_worldview_hint")
+        assert worldview.explain_document_worldview(conn, 13, "p_fic_mixed_hint") == ("mixed", "document_worldview_hint")
+        assert worldview.explain_document_worldview(conn, 10, "s_real_mixed") == ("mixed", "document_worldview_hint")
+        # 3. "fictional_theme_match"
+        assert worldview.explain_document_worldview(conn, 10, "s_real_matched") == ("fictional", "fictional_theme_match")
+        assert worldview.explain_document_worldview(conn, 13, "p_fic_real_matched") == ("fictional", "fictional_theme_match")
+        # 4. "unverified_personal_document"
+        assert worldview.explain_document_worldview(conn, 13, "p_fic_unhinted") == ("fictional", "unverified_personal_document")
+        # 5. "source_kb_fictional"
+        assert worldview.explain_document_worldview(conn, 11, "s_fic_unhinted") == ("fictional", "source_kb_fictional")
+        assert worldview.explain_document_worldview(conn, 11, "s_fic_real_hint") == ("fictional", "source_kb_fictional")
+
+        with pytest.raises(KeyError):
+            worldview.explain_document_worldview(conn, 9999, "s_real_unhinted")
+        with pytest.raises(KeyError):
+            worldview.explain_document_worldview(conn, 12, "missing_doc")
+    finally:
+        conn.close()
+
+
+def test_set_document_worldview_hint_validation_and_w1_monotonicity(tmp_path: Path) -> None:
+    conn = dbm.connect(tmp_path / "claire.db")
+    try:
+        dbm.init_db(conn)
+        _insert_account(conn, 2, "alice")
+        _insert_account(conn, 3, "bob")
+        conn.execute("INSERT INTO knowledge_bases (id, seq, label, is_personal, is_public, account_id, effective_knowledge_type, state, created_at, updated_at) VALUES (12, 12, 'Alice Personal', 1, 1, 2, 'real', 'active', 1, 1)")
+        conn.execute("INSERT INTO knowledge_bases (id, seq, label, is_personal, is_public, account_id, effective_knowledge_type, state, created_at, updated_at) VALUES (13, 13, 'Bob Personal', 1, 1, 3, 'real', 'active', 1, 1)")
+        _insert_doc(conn, "a_doc_1", 12, worldview_hint=None)
+        _insert_doc(conn, "a_doc_2", 12, worldview_hint=None)
+        _insert_doc(conn, "b_doc_1", 13, worldview_hint=None)
+        conn.commit()
+
+        # Invalid hint values are rejected without mutating DB state.
+        for bad_hint in ("invalid", "", "REAL", "fiction"):
+            with pytest.raises(ValueError, match="invalid_worldview_hint"):
+                dbm.set_document_worldview_hint(conn, "a_doc_1", bad_hint, kb_id=12)
+
+        assert dbm.set_document_worldview_hint(conn, "missing_doc", "real") is False
+
+        # Setting 'real' keeps a real personal KB at 'real'.
+        assert dbm.set_document_worldview_hint(conn, "a_doc_1", "real", kb_id=12) is True
+        assert worldview.effective_worldview(conn, 12) == "real"
+
+        # Setting 'fictional' promotes personal KB monotonically to 'fictional'.
+        assert dbm.set_document_worldview_hint(conn, "a_doc_2", "fictional", kb_id=12) is True
+        assert worldview.effective_worldview(conn, 12) == "fictional"
+
+        # Setting 'mixed' (with kb_id=None lookup) also promotes personal KB monotonically to 'fictional'.
+        assert dbm.set_document_worldview_hint(conn, "b_doc_1", "mixed") is True
+        assert worldview.effective_worldview(conn, 13) == "fictional"
+
+        # Invariant W1: setting 'real' or clearing to None NEVER downgrades personal KB from 'fictional' back to 'real'.
+        assert dbm.set_document_worldview_hint(conn, "a_doc_2", "real", kb_id=12) is True
+        assert worldview.effective_worldview(conn, 12) == "fictional"
+        assert worldview.explain_document_worldview(conn, 12, "a_doc_2") == ("real", "real")
+
+        assert dbm.set_document_worldview_hint(conn, "a_doc_2", None, kb_id=12) is True
+        assert worldview.effective_worldview(conn, 12) == "fictional"
+        assert worldview.explain_document_worldview(conn, 12, "a_doc_2") == ("fictional", "unverified_personal_document")
+    finally:
+        conn.close()

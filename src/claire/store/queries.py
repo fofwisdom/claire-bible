@@ -1296,12 +1296,24 @@ def document_detail(
         meta_dict["presentation_pdfs"] = clean_pdfs
 
     merge_meta, member_count = document_merge_metadata(conn, document_id, include_hidden=include_hidden, kb_id=kb_id, include_members=True)
+    row_keys = set(row.keys())
+    wv_hint = row["worldview_hint"] if "worldview_hint" in row_keys else None
+    eff_wv: str | None = None
+    if kb_id is not None:
+        try:
+            from ..collaboration import worldview as worldview_mod
+
+            eff_wv = worldview_mod.document_worldview(conn, int(kb_id), document_id)
+        except KeyError:
+            eff_wv = None
 
     return {
         "id": document_id,
         "title": row["title"] or "(제목 없음)",
         "url": row["url"] if _is_web_url(row["url"]) else None,
         "source_type": row["source_type"],
+        "worldview_hint": wv_hint,
+        "effective_worldview": eff_wv,
         "summary": dbm.latest_extraction_summary(conn, document_id, kb_id=kb_id) or "",
         "detail": dbm.get_document_detail(conn, document_id, kb_id=kb_id) or "",
         "detail_format": dbm.get_document_detail_format(conn, document_id, kb_id=kb_id),
@@ -1488,11 +1500,12 @@ def documents_timeline(
     """List visible logical documents ordered by fetched_at descending then id descending."""
     join_sql, where_sql, params = _documents_folded_filter(conn, since, query, include_hidden=include_hidden, kb_id=kb_id, **filters)
     params.append(limit)
+    wv_col = "d.worldview_hint" if "worldview_hint" in dbm._column_names(conn, "documents") else "NULL AS worldview_hint"
     return conn.execute(
         f"SELECT d.id, d.title, d.url, d.source_type, d.fetched_at, d.seen, d.watch_enabled, "
         f"d.pinned, d.hidden, coalesce(d.extraction_status, 'extracted') AS extraction_status, "
         f"(d.detail IS NOT NULL AND trim(d.detail) != '') AS has_detail, "
-        f"coalesce(d.detail_format, 'adoc') AS detail_format FROM documents d{join_sql} {where_sql} "
+        f"coalesce(d.detail_format, 'adoc') AS detail_format, {wv_col} FROM documents d{join_sql} {where_sql} "
         f"ORDER BY d.fetched_at DESC, d.id DESC LIMIT ?",
         params,
     ).fetchall()
@@ -1612,6 +1625,7 @@ def documents_list(
             "has_presentation": bool(has_pres),
             "has_detail": bool(r["has_detail"]) if "has_detail" in r.keys() else False,
             "detail_format": r["detail_format"] if "detail_format" in r.keys() else "adoc",
+            "worldview_hint": r["worldview_hint"] if "worldview_hint" in r.keys() else None,
             "member_count": merge_info[1] if merge_info is not None else 1,
             "merge": merge_info[0] if merge_info is not None else None,
         })
