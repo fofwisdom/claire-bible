@@ -502,7 +502,7 @@ def test_ingest_into_a_knowledge_base_pinned_to_another_model_keeps_vectors(tmp_
             self.models.append(model)
             return [0.6, 0.8]
 
-    settings = Settings(_env_file=None, db_path=str(db_file), vault_path=str(tmp_path / "vault"), data_dir=str(tmp_path / "data"), provider="mock")
+    settings = Settings(_env_file=None, db_path=str(db_file), provider="mock")
     service = IngestService(settings=settings)
     provider = _Provider()
     service.provider = provider

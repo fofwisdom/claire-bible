@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from typing import Any
 
 import pytest
 from starlette.testclient import TestClient
@@ -404,7 +405,8 @@ def test_settings_embed_model_has_no_source(tmp_path: Path, monkeypatch):
     """EMD1: no environment variable and no keyword sets the embedding model of the settings."""
     monkeypatch.setenv("CLAIRE_GEMINI_EMBED_MODEL", "gemini-embedding-2")
     monkeypatch.setenv("GEMINI_EMBED_MODEL", "gemini-embedding-2")
-    s = Settings(_env_file=None, CLAIRE_DATA_DIR=str(tmp_path), gemini_embed_model="gemini-embedding-2")
+    extra_kwargs: dict[str, Any] = {"gemini_embed_model": "gemini-embedding-2"}
+    s = Settings(_env_file=None, db_path=str(tmp_path / "claire.db"), **extra_kwargs)
     assert s.gemini_embed_model == "gemini-embedding-001"
     assert s.model_copy(update={"gemini_embed_model": "gemini-embedding-2"}).gemini_embed_model == "gemini-embedding-001"
 

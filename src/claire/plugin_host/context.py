@@ -21,7 +21,7 @@ class RegisteredEntry:
     name: str
     priority: int
     hosts: tuple[str, ...]
-    cls: type
+    cls: type[Any]
     plugin_id: str | None
 
     def key(self) -> tuple[str, str, int, tuple[str, ...]]:
@@ -50,7 +50,7 @@ class PluginContext:
 
     # --- registration ----------------------------------------------------------------
 
-    def _add(self, kind: str, cls: type, name: str, priority: int, hosts: tuple[str, ...] | list[str]) -> None:
+    def _add(self, kind: str, cls: type[Any], name: str, priority: int, hosts: tuple[str, ...] | list[str]) -> None:
         hosts_t = tuple(hosts)
         if not hosts_t:
             raise ValueError(f"{self.plugin_id}: entry {name!r} needs hosts")

@@ -670,6 +670,7 @@ def test_judge_calls_of_one_decision_run_at_the_same_time(monkeypatch):
     )
 
     assert res.created is True
+    assert res.decision is not None and res.decision.candidates is not None
     assert [(c["id"], c["outcome"]) for c in res.decision.candidates] == [(c.id, "judge_different") for c in cands]
     assert all(c["judge_ms"] >= 0.0 for c in res.decision.candidates)
     assert len(threads) == 3 and all(t.startswith("entity-judge") for t in threads)
@@ -692,6 +693,7 @@ def test_parallel_judge_gives_the_decision_of_the_calls_in_sequence(monkeypatch)
     )
 
     assert res.entity.id == cands[1].id
+    assert res.decision is not None and res.decision.candidates is not None
     assert res.decision.stage == "borderline_llm_judge"
     assert [c["outcome"] for c in res.decision.candidates] == ["judge_different", "judge_same", "not_reached"]
     assert res.relational_candidates == [(cands[0].id, pytest.approx(0.85, abs=1e-4))]

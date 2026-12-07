@@ -305,7 +305,7 @@ def _member_settings() -> Settings:
     from claire.accounts import provider_policy as pp
     from claire.accounts.server_tier import ServerTier
 
-    base = Settings(_env_file=None, CLAIRE_PROVIDER="gemini", GEMINI_API_KEY=SERVER_KEY, gemini_model="gemini-test", gemini_embed_model="gemini-embedding-001", CLAIRE_ENVIRONMENT="development")
+    base = Settings(_env_file=None, CLAIRE_PROVIDER="gemini", GEMINI_API_KEY=SERVER_KEY, gemini_model="gemini-test", CLAIRE_ENVIRONMENT="development")
     ctx = pp.ProviderContext(
         account_id=7, is_admin=False, source="byok", provider="gemini", model="gemini-test", embed_model="gemini-embedding-001", effort="medium",
         credential_key="byok:abcd1234", tier=ServerTier(), api_key=MEMBER_KEY,
