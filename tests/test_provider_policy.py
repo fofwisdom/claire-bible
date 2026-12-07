@@ -365,7 +365,7 @@ def test_provider_context_is_not_read_from_env(tmp_path, monkeypatch):
 def test_member_settings_copy(tmp_path):
     s = _member_settings(tmp_path, ctx=_ctx("tier", features=("vlm",), max_effort="low", api_key=ADMIN_KEY),
                          enable_jev=True, jev_api_key="jev-secret-123456", pdf_paper_effort="high")
-    assert s.provider == "gemini" and s.gemini_model == "gemini-test" and s.gemini_embed_model == "embed-test"
+    assert s.provider == "gemini" and s.gemini_model == "gemini-test" and s.gemini_embed_model == "gemini-embedding-001"
     assert s.gemini_effort == "low" and s.pdf_paper_effort == "low"
     assert s.enable_jev is False and not s.jev_api_key
     assert s.enable_video_transcription is False and s.vlm_provider == "gemini"

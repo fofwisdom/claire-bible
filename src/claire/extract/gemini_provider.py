@@ -92,7 +92,6 @@ _KEY_REJECTED_MARKERS = ("api key not valid", "api_key_invalid", "permission_den
 GEMINI_EMBED_DEFAULT_DIM = 3072
 GEMINI_EMBED_V1_CHAR_BUDGET = 8000
 GEMINI_EMBED_V2_CHAR_BUDGET = 24000
-ACTIVE_GEMINI_EMBED_MODELS = ("gemini-embedding-2", "gemini-embedding-001")
 RETIRED_GEMINI_EMBED_MODELS = frozenset({"gemini-embedding-2-preview", "embedding-2-preview", "text-embedding-004", "embedding-001", "embedding-gecko-001", "gemini-embedding-exp", "gemini-embedding-exp-03-07"})
 _BATCH_SUCCEEDED_STATES = frozenset({"JOB_STATE_SUCCEEDED", "SUCCEEDED"})
 _BATCH_FAILED_STATES = frozenset({"JOB_STATE_FAILED", "JOB_STATE_CANCELLED", "JOB_STATE_CANCELLING", "JOB_STATE_EXPIRED", "FAILED", "CANCELLED", "EXPIRED"})

@@ -378,35 +378,35 @@ def test_provider_capability_checks_and_locks(tmp_path: Path, monkeypatch):
     assert caps_gem_ok["can_save"] is True
 
 
-def test_server_scope_locks_embedding_selection_and_documents_purpose(tmp_path: Path):
-    """Verify server_scope defaults to gemini-embedding-2, allows active Gemini embed models, rejects retired/non-Gemini models, and exposes EOS lifecycle metadata."""
-    pm = ProviderManager(data_dir=tmp_path / "data", auto_migrate=False)
+def test_embedding_model_is_fixed_and_old_values_are_ignored(tmp_path: Path):
+    """EMD1: the embedding model is gemini-embedding-001. A stored value, a request field, a feature route, and the old environment variable do not change it, with no error."""
+    data = tmp_path / "data"
+    data.mkdir()
+    (data / "providers.json").write_text(json.dumps({"version": 2, "active_provider": "mock", "providers": {"gemini": {"model": "gemini-3.8-flash-medium", "embed_model": "gemini-embedding-2"}}, "feature_routing": {"embed": {"provider": "gemini", "model": "gemini-embedding-2", "effort": ""}}}), encoding="utf-8")
+    pm = ProviderManager(data_dir=data, auto_migrate=False)
 
-    sanitized_default = pm.get_sanitized_config()
-    assert sanitized_default["providers"]["gemini"]["embed_model"] == "gemini-embedding-2"
-    avail_emb = [m["id"] for m in sanitized_default["providers"]["gemini"]["available_embed_models"]]
-    assert "gemini-embedding-2" in avail_emb and "gemini-embedding-001" in avail_emb
-    assert "gemini-embedding-2-preview" not in avail_emb
+    sanitized = pm.get_sanitized_config()
+    assert "embed_model" not in sanitized["providers"]["gemini"] and "available_embed_models" not in sanitized["providers"]["gemini"]
+    assert sanitized["feature_routing"]["embed"] == {"provider": "inherit", "model": "", "effort": ""}
+    lifecycle = sanitized["lineage_summary"]["embedding_lifecycle"]
+    assert (lifecycle["active_model"], lifecycle["active_space_id"], lifecycle["eos_date"]) == ("gemini-embedding-001", "google:gemini-embedding-001:3072:v1_param", "2028-05-14")
+    assert sanitized["lineage_summary"]["effective_slots"]["embed"]["model"] in ("mock", "gemini-embedding-001")
+    assert "gemini_embed_model" not in pm.get_settings_dict()
 
-    lifecycle = sanitized_default["lineage_summary"]["embedding_lifecycle"]
-    assert lifecycle["active_model"] == "gemini-embedding-2"
-    assert lifecycle["output_dimensionality"] == 3072
-    assert lifecycle["eos_date"] is None
+    # A request with the old fields is accepted and the fields are ignored; the save drops the stored values.
+    pm.update_config({"providers": {"gemini": {"embed_model": "gemini-embedding-2-preview"}}, "feature_routing": {"embed": {"provider": "mock", "model": "text-embedding-004"}}})
+    stored = json.loads((data / "providers.json").read_text(encoding="utf-8"))
+    assert "embed_model" not in stored["providers"]["gemini"]
+    assert stored["feature_routing"]["embed"] == {"provider": "inherit", "model": "", "effort": ""}
 
-    # Allow switching between active Gemini embedding models at server scope.
-    updated_v1 = pm.update_config({"providers": {"gemini": {"embed_model": "gemini-embedding-001"}}}, server_scope=True)
-    assert updated_v1["providers"]["gemini"]["embed_model"] == "gemini-embedding-001"
-    assert updated_v1["lineage_summary"]["embedding_lifecycle"]["eos_date"] == "2028-05-14"
-    assert "2028-05-14" in updated_v1["lineage_summary"]["embedding_lifecycle"]["eos_warning"]
 
-    with pytest.raises(ValueError):
-        pm.update_config({"providers": {"gemini": {"embed_model": "gemini-embedding-2-preview"}}}, server_scope=True)
-
-    with pytest.raises(ValueError):
-        pm.update_config({"feature_routing": {"embed": {"provider": "gemini", "model": "text-embedding-004"}}}, server_scope=True)
-
-    with pytest.raises(ValueError):
-        pm.update_config({"feature_routing": {"embed": {"provider": "mock", "model": ""}}}, server_scope=True)
+def test_settings_embed_model_has_no_source(tmp_path: Path, monkeypatch):
+    """EMD1: no environment variable and no keyword sets the embedding model of the settings."""
+    monkeypatch.setenv("CLAIRE_GEMINI_EMBED_MODEL", "gemini-embedding-2")
+    monkeypatch.setenv("GEMINI_EMBED_MODEL", "gemini-embedding-2")
+    s = Settings(_env_file=None, CLAIRE_DATA_DIR=str(tmp_path), gemini_embed_model="gemini-embedding-2")
+    assert s.gemini_embed_model == "gemini-embedding-001"
+    assert s.model_copy(update={"gemini_embed_model": "gemini-embedding-2"}).gemini_embed_model == "gemini-embedding-001"
 
 
 def test_gemini_enumerated_effort_models_probe_and_sync(tmp_path: Path, monkeypatch):

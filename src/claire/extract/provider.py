@@ -789,7 +789,9 @@ def _accepts_kwarg(fn: Any, kw: str) -> bool:
 def _provider_default_model(settings: Any, provider_name: str, slot: str) -> str:
     if provider_name == "gemini":
         if slot == "embed":
-            return str(getattr(settings, "gemini_embed_model", "gemini-embedding-2") or "gemini-embedding-2")
+            from ..core.config import EMBED_MODEL
+
+            return EMBED_MODEL
         return str(getattr(settings, "gemini_model", "") or "")
     if provider_name == "mock":
         return "mock-embed-64d" if slot == "embed" else "mock"
@@ -806,10 +808,11 @@ def _resolve_slot_spec(settings: Any, slot: str) -> tuple[str, str, str]:
     from ..accounts.provider_policy import UNREGISTERED, classify_provider, context_of, split_gemini_model_and_effort
 
     routes = getattr(settings, "feature_routing", None) or {}
-    entry = dict(routes.get(slot) or {}) if isinstance(routes, dict) else {}
+    # The slot "embed" has no route and no account preference: the embedding model is fixed (EMD1).
+    entry = dict(routes.get(slot) or {}) if isinstance(routes, dict) and slot != "embed" else {}
     ctx = context_of(settings)
     member_explicit_provider = False
-    if ctx is not None and not ctx.is_admin:
+    if ctx is not None and not ctx.is_admin and slot != "embed":
         fm = getattr(ctx, "feature_models", None) or {}
         if isinstance(fm, dict) and isinstance(fm.get(slot), dict):
             m_slot = fm[slot]
@@ -843,7 +846,7 @@ def _has_feature_routing_override(settings: Any) -> bool:
     if isinstance(routes, dict):
         for slot in FEATURE_SLOTS:
             entry = routes.get(slot)
-            if not isinstance(entry, dict):
+            if slot == "embed" or not isinstance(entry, dict):
                 continue
             prov = str(entry.get("provider") or "inherit").strip().lower()
             mod = str(entry.get("model") or "").strip()
@@ -853,7 +856,7 @@ def _has_feature_routing_override(settings: Any) -> bool:
     ctx = context_of(settings)
     if ctx is not None and not ctx.is_admin:
         fm = getattr(ctx, "feature_models", None) or {}
-        if isinstance(fm, dict) and any(isinstance(v, dict) and any(v.get(k) for k in ("provider", "model", "effort")) for v in fm.values()):
+        if isinstance(fm, dict) and any(isinstance(v, dict) and any(v.get(k) for k in ("provider", "model", "effort")) for slot, v in fm.items() if slot != "embed"):
             return True
     return False
 
@@ -863,11 +866,8 @@ def _clone_settings_for_slot(settings: Any, *, slot: str, target_provider: str, 
     if target_provider and target_provider not in ("unavailable", "none"):
         updates["provider"] = target_provider
     if target_model:
-        if target_provider == "gemini":
-            if slot == "embed":
-                updates["gemini_embed_model"] = target_model
-            else:
-                updates["gemini_model"] = target_model
+        if target_provider == "gemini" and slot != "embed":
+            updates["gemini_model"] = target_model
     if target_effort:
         if target_provider == "gemini":
             updates["gemini_effort"] = target_effort

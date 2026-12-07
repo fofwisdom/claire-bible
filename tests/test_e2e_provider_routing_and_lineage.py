@@ -187,6 +187,9 @@ def test_e2e_admin_routing_lineage_and_member_byok_baseline_flow(tmp_path: Path)
         assert policy["admin_defaults"]["render_detail"]["model"] == "gemini-3.8-flash"
         assert "gemini-4-argon-high" in policy["allowed_models"]
         assert "gemini-4-argon" not in policy["allowed_models"]
+        # EMD1: the embedding model of a key is the fixed model; the answer has no list of embedding models.
+        assert policy["admin_defaults"]["embed"]["model"] == "gemini-embedding-001"
+        assert "allowed_embed_models" not in policy
 
         # 3. Member is rejected for mock and for an unknown model. A model below the administrator default is accepted: the administrator values are only defaults.
         bad_mock = client.put("/api/me/provider-keys", headers=member_headers, json={"provider": "mock", "api_key": BYOK_CANARY})
@@ -227,8 +230,12 @@ def test_e2e_admin_routing_lineage_and_member_byok_baseline_flow(tmp_path: Path)
         model_only = client.patch("/api/me/provider-keys", headers=member_headers, json={"provider": "gemini", "model": "gemini-3.8-flash-low"})
         assert model_only.status_code == 200, model_only.text
         assert model_only.json()["model_prefs"] == {"model": "gemini-3.8-flash-low", "effort": "low"}
+        # EMD1: a preference for the slot "embed" is ignored with no error.
+        embed_pref = client.patch("/api/me/provider-keys", headers=member_headers, json={"provider": "gemini", "model": "gemini-3.8-flash-low", "feature_models": {"embed": {"model": "gemini-embedding-2"}, "summarize": {"model": "gemini-4-argon-high"}}})
+        assert embed_pref.status_code == 200, embed_pref.text
+        assert embed_pref.json()["model_prefs"]["feature_models"] == {"summarize": {"provider": "gemini", "model": "gemini-4-argon-high", "effort": "high"}}
         assert "gemini-3.8-flash-low" in client.get("/account/providers", headers={"Cookie": f"claire_session={member_sess}"}).text
-        assert client.patch("/api/me/provider-keys", headers=member_headers, json={"provider": "gemini", "model": ""}).json()["model_prefs"] == {}
+        assert client.patch("/api/me/provider-keys", headers=member_headers, json={"provider": "gemini", "model": "", "feature_models": {}}).json()["model_prefs"] == {}
         assert client.patch("/api/me/provider-keys", headers=admin_cookie_headers, json={"provider": "gemini", "model": ""}).status_code == 404
 
         # 5. Without any seal in the process memory (as in the Telegram bot process), the key can be decrypted.

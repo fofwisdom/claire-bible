@@ -18,7 +18,8 @@ from pathlib import Path
 from typing import Any
 
 from ..accounts.provider_policy import FEATURE_SLOTS, enumerate_gemini_model_variants, split_gemini_model_and_effort
-from .config import ROOT
+from ..store.vectors import DEFAULT_EMBED_EOS_DATES
+from .config import EMBED_MODEL, EMBED_SPACE_ID, ROOT
 
 log = logging.getLogger("claire.provider")
 
@@ -38,31 +39,6 @@ DEFAULT_GEMINI_BASE_MODELS: tuple[str, ...] = (
 )
 
 DEFAULT_GEMINI_MODELS: tuple[str, ...] = tuple(enumerate_gemini_model_variants(DEFAULT_GEMINI_BASE_MODELS))
-
-DEFAULT_GEMINI_EMBED_MODELS: tuple[str, ...] = ("gemini-embedding-2", "gemini-embedding-001")
-
-GEMINI_EMBED_LIFECYCLE_CATALOG: dict[str, dict[str, Any]] = {
-    "gemini-embedding-2": {
-        "model": "gemini-embedding-2",
-        "space_id": "google:gemini-embedding-2:3072:v2_prompt",
-        "dim": 3072,
-        "prompt_format_version": "v2_prompt",
-        "status": "active",
-        "eos_date": None,
-        "label": "gemini-embedding-2 (3072d · GA Recommended)",
-    },
-    "gemini-embedding-001": {
-        "model": "gemini-embedding-001",
-        "space_id": "google:gemini-embedding-001:3072:v1_param",
-        "dim": 3072,
-        "prompt_format_version": "v1_param",
-        "status": "deprecated",
-        "eos_date": "2028-05-14",
-        "label": "gemini-embedding-001 (3072d · Legacy, EOS 2028-05-14)",
-    },
-}
-
-_RETIRED_GEMINI_EMBED_MODELS: frozenset[str] = frozenset({"gemini-embedding-2-preview", "embedding-2-preview", "text-embedding-004", "embedding-001", "embedding-gecko-001", "gemini-embedding-exp", "gemini-embedding-exp-03-07"})
 
 _GEMINI_DISCOVERED_MODELS: list[str] = []
 
@@ -155,7 +131,6 @@ DEFAULT_PROVIDERS_CONFIG: dict[str, Any] = {
             "api_key": "",
             "model": "gemini-3.1-flash-lite-medium",
             "effort": "medium",
-            "embed_model": "gemini-embedding-2",
             "embed_task_type": "SEMANTIC_SIMILARITY",
             "min_interval": 4.0,
             "max_retries": 5,
@@ -185,7 +160,6 @@ MIGRATED_ENV_VARS: set[str] = {
     "GEMINI_API_KEY",
     "CLAIRE_GEMINI_MODEL",
     "CLAIRE_GEMINI_EFFORT",
-    "CLAIRE_GEMINI_EMBED_MODEL",
     "CLAIRE_GEMINI_MIN_INTERVAL",
     "CLAIRE_GEMINI_MAX_RETRIES",
     # Jev
@@ -212,12 +186,10 @@ def discover_gemini_models(api_key: str = "", *, force_refresh: bool = False) ->
     clean_key = str(api_key or "").strip()
     default_base = list_gemini_base_models()
     default_variants = enumerate_gemini_model_variants(default_base)
-    default_emb = list(DEFAULT_GEMINI_EMBED_MODELS)
     if not clean_key or "••" in clean_key:
         return {
             "models": [{"id": m} for m in default_variants],
             "base_models": list(default_base),
-            "embed_models": [{"id": m} for m in default_emb],
             "source": "default",
             "error": None,
         }
@@ -234,7 +206,6 @@ def discover_gemini_models(api_key: str = "", *, force_refresh: bool = False) ->
 
         client = genai.Client(api_key=clean_key)
         gen_base_ids: list[str] = []
-        emb_ids: list[str] = []
         for item in client.models.list():
             raw_name = str(getattr(item, "name", "") or "").strip()
             mid = raw_name.removeprefix("models/").strip()
@@ -243,24 +214,19 @@ def discover_gemini_models(api_key: str = "", *, force_refresh: bool = False) ->
             actions = [str(a) for a in (getattr(item, "supported_actions", None) or getattr(item, "supported_generation_methods", None) or [])]
             low = mid.lower()
             if "embedContent" in actions or "embedding" in low:
-                if mid.startswith("gemini-embedding") and low not in _RETIRED_GEMINI_EMBED_MODELS and not low.endswith("-preview") and mid not in emb_ids:
-                    emb_ids.append(mid)
-            elif "generateContent" in actions and mid.startswith("gemini-"):
+                continue
+            if "generateContent" in actions and mid.startswith("gemini-"):
                 if not any(skip in low for skip in ("embedding", "imagen", "veo", "aqa", "tts", "audio")) and mid not in gen_base_ids:
                     gen_base_ids.append(mid)
 
         for m in default_base:
             if m not in gen_base_ids:
                 gen_base_ids.append(m)
-        for em in default_emb:
-            if em not in emb_ids:
-                emb_ids.append(em)
 
         gen_variants = enumerate_gemini_model_variants(gen_base_ids)
         res = {
             "models": [{"id": m} for m in gen_variants],
             "base_models": list(gen_base_ids),
-            "embed_models": [{"id": m} for m in emb_ids],
             "source": "api",
             "error": None,
         }
@@ -270,7 +236,6 @@ def discover_gemini_models(api_key: str = "", *, force_refresh: bool = False) ->
         return {
             "models": [{"id": m} for m in default_variants],
             "base_models": list(default_base),
-            "embed_models": [{"id": m} for m in default_emb],
             "source": "default",
             "error": f"{type(exc).__name__}: {exc}",
         }
@@ -398,6 +363,8 @@ class ProviderManager:
                 for prov_name, prov_defaults in cfg["providers"].items():
                     if prov_name in raw_providers and isinstance(raw_providers[prov_name], dict):
                         prov_defaults.update(raw_providers[prov_name])
+                # The embedding model is fixed (EMD1): an old stored value is ignored and the next save drops it.
+                cfg["providers"]["gemini"].pop("embed_model", None)
                 # A provider block that this version does not know (for example a retired provider) stays in the file as data. No code reads it.
                 for prov_name, prov_val in raw_providers.items():
                     if prov_name not in cfg["providers"] and isinstance(prov_val, dict):
@@ -448,7 +415,6 @@ class ProviderManager:
             g["api_key"] = "••••••••" if g["has_api_key"] else ""
             gem_disc = discover_gemini_models(key)
             g["available_models"] = gem_disc["models"]
-            g["available_embed_models"] = gem_disc["embed_models"]
             g["models_source"] = gem_disc["source"]
             if gem_disc.get("error"):
                 g["models_error"] = gem_disc["error"]
@@ -477,7 +443,8 @@ class ProviderManager:
             return out
         for slot in FEATURE_SLOTS:
             entry = raw_routing.get(slot)
-            if not isinstance(entry, dict):
+            # The slot "embed" has no route: the embedding model is fixed (EMD1). An old stored route is ignored.
+            if slot == "embed" or not isinstance(entry, dict):
                 continue
             prov = str(entry.get("provider") or "inherit").strip().lower() or "inherit"
             model = str(entry.get("model") or "").strip()
@@ -498,7 +465,7 @@ class ProviderManager:
         def _base_model(prov_name: str, slot: str) -> tuple[str, str]:
             if prov_name == "gemini":
                 if slot == "embed":
-                    return str(providers.get("gemini", {}).get("embed_model") or "gemini-embedding-2"), ""
+                    return EMBED_MODEL, ""
                 gem_m = str(providers.get("gemini", {}).get("model") or "")
                 _, gem_embedded_eff = split_gemini_model_and_effort(gem_m)
                 return gem_m, gem_embedded_eff or str(providers.get("gemini", {}).get("effort") or "")
@@ -566,29 +533,15 @@ class ProviderManager:
             except Exception as exc:
                 log.debug("lineage summary db read skipped: %s", exc)
 
-        eff_embed_model = str(providers.get("gemini", {}).get("embed_model") or "gemini-embedding-2").strip() or "gemini-embedding-2"
-        embed_meta = GEMINI_EMBED_LIFECYCLE_CATALOG.get(eff_embed_model) or {
-            "model": eff_embed_model,
-            "space_id": f"google:{eff_embed_model}:3072:v2_prompt",
-            "dim": 3072,
-            "prompt_format_version": "v2_prompt",
-            "status": "active",
-            "eos_date": None,
-        }
-        eos_date = embed_meta.get("eos_date")
-        eos_warning = f"'{eff_embed_model}' 모델은 {eos_date} 서비스 종료(EOS) 예정입니다. 'gemini-embedding-2' (3072d)로 그림자 백필 전환을 권장합니다." if eos_date else ""
-
         return {
             "effective_slots": effective_slots,
             "jev": jev_stats,
             "fallbacks": list(REMOVED_FALLBACK_CATALOG),
             "embedding_lifecycle": {
-                "active_model": eff_embed_model,
-                "active_space_id": embed_meta["space_id"],
+                "active_model": EMBED_MODEL,
+                "active_space_id": EMBED_SPACE_ID,
                 "output_dimensionality": 3072,
-                "eos_date": eos_date,
-                "eos_warning": eos_warning,
-                "supported_models": list(GEMINI_EMBED_LIFECYCLE_CATALOG.values()),
+                "eos_date": DEFAULT_EMBED_EOS_DATES.get(EMBED_MODEL),
             },
             "recent_documents": recent_docs,
             "extraction_models": extraction_models,
@@ -631,14 +584,12 @@ class ProviderManager:
                         if "model" in inc_data:
                             allowed_gem = _allowed_gemini_models(gem_disc_check)
                             _validate_provider_model("gemini", "모델", str(inc_data["model"]).strip(), allowed_gem)
-                        if "embed_model" in inc_data:
-                            allowed_emb = {m["id"] for m in gem_disc_check["embed_models"]} | set(DEFAULT_GEMINI_EMBED_MODELS)
-                            _validate_provider_model("gemini", "임베딩 모델", str(inc_data["embed_model"]).strip(), allowed_emb)
                         if "embed_task_type" in inc_data:
                             _validate_provider_model("gemini", "임베딩 task_type", str(inc_data["embed_task_type"]).strip(), set(ALLOWED_EMBED_TASK_TYPES))
 
                 for k, v in inc_data.items():
-                    if k in ("api_key", "has_api_key", "clear_api_key", "available_models", "available_embed_models", "models_source", "models_error"):
+                    # "embed_model" is ignored: the embedding model is fixed (EMD1).
+                    if k in ("api_key", "has_api_key", "clear_api_key", "available_models", "models_source", "models_error", "embed_model"):
                         continue
                     if name == "jev" and k in RETIRED_JEV_KEYS:
                         continue
@@ -654,6 +605,9 @@ class ProviderManager:
             for slot, raw_slot in payload["feature_routing"].items():
                 if slot not in FEATURE_SLOTS:
                     raise ValueError(f"지원되지 않는 feature_routing 슬롯입니다: '{slot}'")
+                # The slot "embed" has no route (EMD1): a request for it is ignored.
+                if slot == "embed":
+                    continue
                 if not isinstance(raw_slot, dict):
                     raise ValueError(f"feature_routing['{slot}'] 값은 객체여야 합니다.")
                 prov = str(raw_slot.get("provider") or curr_routing[slot].get("provider") or "inherit").strip().lower()
@@ -666,12 +620,10 @@ class ProviderManager:
                     if eff_prov == "gemini":
                         gem_key_slot = str(curr_providers.get("gemini", {}).get("api_key") or "").strip()
                         gem_disc_slot = discover_gemini_models(gem_key_slot)
-                        allowed = ({m["id"] for m in gem_disc_slot["embed_models"]} | set(DEFAULT_GEMINI_EMBED_MODELS)) if slot == "embed" else _allowed_gemini_models(gem_disc_slot)
-                        _validate_provider_model("gemini", f"{slot} 모델", model, allowed)
-                        if slot != "embed":
-                            _, slot_gem_effort = split_gemini_model_and_effort(model)
-                            if slot_gem_effort:
-                                effort = slot_gem_effort
+                        _validate_provider_model("gemini", f"{slot} 모델", model, _allowed_gemini_models(gem_disc_slot))
+                        _, slot_gem_effort = split_gemini_model_and_effort(model)
+                        if slot_gem_effort:
+                            effort = slot_gem_effort
                 curr_routing[slot] = {"provider": prov, "model": model, "effort": effort}
             merged["feature_routing"] = curr_routing
 
@@ -688,10 +640,8 @@ class ProviderManager:
         gem_key = str(gemini.get("api_key") or "").strip()
         gem_has_key = bool(gem_key)
         gem_model = str(gemini.get("model") or "").strip()
-        gem_embed = str(gemini.get("embed_model") or "").strip()
         gem_disc = discover_gemini_models(gem_key, force_refresh=live)
         gem_model_ids = _allowed_gemini_models(gem_disc)
-        gem_embed_ids = [m["id"] for m in gem_disc["embed_models"]]
 
         # Google AI Studio (Gemini) capability evaluation
         gem_lock: str | None = None
@@ -700,8 +650,6 @@ class ProviderManager:
             gem_lock = "Google AI Studio API Key가 설정되지 않아 활성화할 수 없습니다."
         elif gem_model not in gem_model_ids:
             gem_lock = f"선택한 Google AI Studio 모델('{gem_model}')이 지원 목록에 없습니다."
-        elif gem_embed not in set(gem_embed_ids):
-            gem_lock = f"선택한 Google AI Studio 임베딩 모델('{gem_embed}')이 지원 목록에 없습니다."
         elif live:
             ok, _tok, err = _probe_gemini_model(gem_key, gem_model)
             gem_live_ok = ok
@@ -717,7 +665,6 @@ class ProviderManager:
                 "models_source": gem_disc["source"],
                 "models_error": gem_disc.get("error"),
                 "available_models": gem_disc["models"],
-                "available_embed_models": gem_disc["embed_models"],
             },
             "mock": {
                 "selectable": True,
@@ -737,8 +684,6 @@ class ProviderManager:
         warnings: list[str] = []
         if active == "mock":
             warnings.append(provider_caps["mock"]["advisory"])
-        if gem_embed == "gemini-embedding-001":
-            warnings.append("Gemini 임베딩 모델 'gemini-embedding-001'은 2028-05-14 서비스 종료(EOS) 예정입니다. 'gemini-embedding-2' (3072d)로 그림자 백필 전환을 권장합니다.")
 
         stt_enabled = stt.get("enabled", True) is not False
         stt_prov = "gemini"
@@ -767,23 +712,8 @@ class ProviderManager:
         merged = self._merge_payload(base, candidate, validate_models=False) if candidate else base
         return self._evaluate_capabilities(merged, live=live)
 
-    def update_config(self, payload: dict[str, Any], *, server_scope: bool = False) -> dict[str, Any]:
+    def update_config(self, payload: dict[str, Any]) -> dict[str, Any]:
         """Validate candidate provider settings against runtime capabilities, persist, and return sanitized config."""
-        if server_scope:
-            active_embed_models = set(DEFAULT_GEMINI_EMBED_MODELS)
-            gem_in = (payload.get("providers") or {}).get("gemini") if isinstance(payload.get("providers"), dict) else None
-            if isinstance(gem_in, dict) and "embed_model" in gem_in:
-                req_embed_model = str(gem_in.get("embed_model") or "").strip()
-                if req_embed_model and req_embed_model not in active_embed_models:
-                    raise ValueError(f"서버 공용 벡터 임베딩 모델은 활성 Google AI Studio 임베딩 모델({', '.join(DEFAULT_GEMINI_EMBED_MODELS)})만 선택할 수 있습니다: {req_embed_model!r}")
-            fr_in = payload.get("feature_routing")
-            if isinstance(fr_in, dict):
-                for slot_key, item in fr_in.items():
-                    if slot_key == "embed" and isinstance(item, dict):
-                        emb_prov = str(item.get("provider") or "inherit").strip().lower()
-                        emb_model = str(item.get("model") or "").strip()
-                        if emb_prov not in ("", "inherit", "gemini") or (emb_model and emb_model not in active_embed_models):
-                            raise ValueError(f"서버 공용 벡터 임베딩은 Google AI Studio 활성 임베딩 모델({', '.join(DEFAULT_GEMINI_EMBED_MODELS)})만 허용됩니다.")
         current = self.get_config()
         merged = self._merge_payload(current, payload, validate_models=True)
         # Only a change of the main provider checks it: a save of another part (a model, STT, the key removal) does not stop at a main provider without a key. The status view of /admin/providers shows that state.
@@ -816,8 +746,6 @@ class ProviderManager:
             out["gemini_model"] = gemini["model"]
         if gemini.get("effort"):
             out["gemini_effort"] = gemini["effort"]
-        if gemini.get("embed_model"):
-            out["gemini_embed_model"] = gemini["embed_model"]
         if gemini.get("embed_task_type"):
             out["embed_task_type"] = str(gemini["embed_task_type"])
         if gemini.get("min_interval") is not None:
@@ -888,8 +816,6 @@ class ProviderManager:
             provs["gemini"]["model"] = collected["CLAIRE_GEMINI_MODEL"].strip()
         if "CLAIRE_GEMINI_EFFORT" in collected and collected["CLAIRE_GEMINI_EFFORT"].strip():
             provs["gemini"]["effort"] = collected["CLAIRE_GEMINI_EFFORT"].strip()
-        if "CLAIRE_GEMINI_EMBED_MODEL" in collected and collected["CLAIRE_GEMINI_EMBED_MODEL"].strip():
-            provs["gemini"]["embed_model"] = collected["CLAIRE_GEMINI_EMBED_MODEL"].strip()
         if "CLAIRE_GEMINI_MIN_INTERVAL" in collected:
             try:
                 provs["gemini"]["min_interval"] = float(collected["CLAIRE_GEMINI_MIN_INTERVAL"])
@@ -981,7 +907,6 @@ class ProviderManager:
                     "details": {
                         "total_tokens": total_tokens,
                         "models": disc["models"],
-                        "embed_models": disc["embed_models"],
                         "models_source": disc["source"],
                         "models_error": disc.get("error"),
                     },
@@ -992,7 +917,6 @@ class ProviderManager:
                 "error": f"Google AI Studio API 연결 실패: {err}",
                 "details": {
                     "models": disc["models"],
-                    "embed_models": disc["embed_models"],
                     "models_source": disc["source"],
                 },
             }

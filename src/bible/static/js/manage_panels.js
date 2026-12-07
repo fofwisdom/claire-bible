@@ -366,7 +366,7 @@
       : trKey('console.js.panels.providers.eff.members_tier', { model: tier.model || eff.model || '-', effort: tier.max_effort || '-' });
     const rows = [
       ['text', trKey('console.js.panels.providers.view.feature.text') + ' · ' + slotLabel('research'), `${esc(providerName)}${code(eff.model)}${textSub}`, statePill(textState)],
-      ['embed', trKey('console.js.panels.providers.eff.embed'), `${code(eff.embed_model)}<div class="hint">${esc(trKey('console.js.panels.providers.eff.embed_sub'))}</div>`, statePill(eff.api_key_set || effProv === 'mock' ? 'ok' : 'broken')],
+      ['embed', trKey('console.js.panels.providers.eff.embed'), `${code(eff.embed_model)} ${uiPill(trKey('console.js.panels.providers.fixed'), 'neutral')}<div class="hint">${esc(trKey('console.js.panels.providers.eff.embed_sub'))}</div>`, statePill(eff.api_key_set || effProv === 'mock' ? 'ok' : 'broken')],
       ['stt', trKey('console.js.panels.providers.view.feature.stt'), `Google AI Studio ${code(stt.model)} ${uiPill(trKey('console.js.panels.providers.fixed'), 'neutral')}<div class="hint">${esc(trKey('console.js.panels.providers.eff.stt_sub', { language: sttLanguageText(stt.order) }))}</div>`, statePill(sttState)],
       ['vlm', trKey('console.js.panels.providers.view.feature.vlm'), `${code(vlm.model)}<div class="hint">${esc(trKey('console.js.panels.providers.eff.vlm_sub'))}</div>`, statePill(vlmState)],
       ['jev', trKey('console.js.panels.providers.eff.jev'), esc(trKey('console.js.panels.providers.eff.jev_sub')), statePill(eff.jev_enabled ? 'on' : 'off')],
@@ -419,12 +419,6 @@
     const gem = ((cfg.providers || {}).gemini) || {};
     const ids = modelIds(gem.available_models);
     const routing = cfg.feature_routing || {};
-    const embedIds = Array.from(new Set(['gemini-embedding-2', 'gemini-embedding-001'].concat((gem.available_embed_models || []).map(x => (typeof x === 'string' ? x : String((x && x.id) || '')))).filter(x => x && x !== 'gemini-embedding-2-preview')));
-    const embedLabel = m => (m === 'gemini-embedding-2' ? `${m} (${trKey('console.js.panels.providers.model.embed_recommended')})` : (m === 'gemini-embedding-001' ? `${m} (${trKey('console.js.panels.providers.model.embed_eos')})` : m));
-    const curEmbed = String(gem.embed_model || 'gemini-embedding-2');
-    let embedSel = '<select id="prov-gemini-embed-model" name="prov-gemini-embed-model" class="pref-select">';
-    for (const m of embedIds) embedSel += `<option value="${esc(m)}"${m === curEmbed ? ' selected' : ''}>${esc(embedLabel(m))}</option>`;
-    embedSel += '</select>';
     let slotRows = '';
     for (const slot of PROVIDER_SLOTS) {
       const r = routing[slot] || {};
@@ -434,7 +428,6 @@
     return uiCard({
       tag: 'form', id: 'prov-model-form', icon: 'bolt', title: trKey('console.js.panels.providers.model.title'), split: false, attrs: { 'data-prov-form': 'model' },
       bodyHtml: uiField({ id: 'prov-gemini-model', label: trKey('console.js.panels.providers.model.main'), controlHtml: modelSelectHtml('prov-gemini-model', ids, gem.model || '', null), hint: trKey('console.js.panels.providers.model.main_hint') })
-        + uiField({ id: 'prov-gemini-embed-model', label: trKey('console.js.panels.providers.model.embed'), controlHtml: embedSel, hint: trKey('console.js.panels.providers.model.embed_hint') })
         + routingHtml
         + actionsWithStatus(submitBtn(trKey('console.js.panels.providers.model.save'), 'save', 'accent'))
     });
@@ -581,7 +574,7 @@
         const m = val(`prov-route-${slot}-model`);
         routing[slot] = { provider: 'inherit', model: m, effort: m ? splitGeminiModelEffort(m).effort : '' };
       }
-      return { providers: { gemini: { model: val('prov-gemini-model'), embed_model: val('prov-gemini-embed-model') } }, feature_routing: routing };
+      return { providers: { gemini: { model: val('prov-gemini-model') } }, feature_routing: routing };
     }
     if (kind === 'stt') return { providers: { stt: { enabled: checked('prov-stt-enabled'), language: val('prov-stt-lang').trim() } } };
     if (kind === 'advanced') {

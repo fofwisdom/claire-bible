@@ -14,6 +14,8 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final, Literal, Protocol
 
+from ..core.config import EMBED_MODEL
+
 if TYPE_CHECKING:
     from claire.core.config import Settings
     from claire.store.secrets import SecretService
@@ -369,28 +371,23 @@ def byok_context(
     prefs = _load_member_model_prefs(int(account_id), settings=settings, auth_db_path=auth_db_path, provider=provider)
     admin_base_model = str(getattr(settings, "gemini_model", "") or "")
     admin_base_effort = str(getattr(settings, "gemini_effort", "medium") or "medium")
-    admin_base_embed = str(getattr(settings, "gemini_embed_model", "gemini-embedding-001") or "gemini-embedding-001")
     # The account selects any allowed model and effort. The administrator values are only the defaults (no baseline).
     resolved_model = str(prefs.get("model") or admin_base_model)
     resolved_effort = str(prefs.get("effort") or admin_base_effort)
     feature_models: dict[str, dict[str, str]] = {}
     raw_fm = prefs.get("feature_models") if isinstance(prefs.get("feature_models"), dict) else {}
     admin_routing = getattr(settings, "feature_routing", None) or {}
-    resolved_embed = admin_base_embed
     for slot in FEATURE_SLOTS:
-        if slot in ADMIN_ONLY_FEATURES:
+        # The slot "embed" has no account preference: the embedding model is fixed (EMD1). A stored preference is ignored.
+        if slot in ADMIN_ONLY_FEATURES or slot == "embed":
             continue
         slot_admin = admin_routing.get(slot, {}) if isinstance(admin_routing, dict) else {}
-        s_admin_m = str(slot_admin.get("model") or (admin_base_embed if slot == "embed" else admin_base_model) or "")
-        s_admin_e = str(slot_admin.get("effort") or ("" if slot == "embed" else admin_base_effort) or "")
+        s_admin_m = str(slot_admin.get("model") or admin_base_model or "")
+        s_admin_e = str(slot_admin.get("effort") or admin_base_effort or "")
         slot_user = raw_fm.get(slot, {}) if isinstance(raw_fm.get(slot), dict) else {}
-        cm = str(slot_user.get("model") or (resolved_embed if slot == "embed" else resolved_model) or s_admin_m)
-        ce = str(slot_user.get("effort") or ("" if slot == "embed" else resolved_effort) or s_admin_e)
-        if slot == "embed":
-            resolved_embed = cm or admin_base_embed
-            if slot_user:
-                feature_models[slot] = {"provider": provider, "model": resolved_embed, "effort": ""}
-        elif slot_user:
+        cm = str(slot_user.get("model") or resolved_model or s_admin_m)
+        ce = str(slot_user.get("effort") or resolved_effort or s_admin_e)
+        if slot_user:
             feature_models[slot] = {"provider": provider, "model": cm, "effort": ce}
     return ProviderContext(
         account_id=int(account_id),
@@ -398,7 +395,7 @@ def byok_context(
         source="byok",
         provider=provider,
         model=resolved_model or admin_base_model,
-        embed_model=resolved_embed or admin_base_embed,
+        embed_model=EMBED_MODEL,
         effort=resolved_effort or admin_base_effort,
         credential_key=f"byok:{fingerprint}",
         tier=tier,
@@ -524,7 +521,7 @@ def _load_member_key(
 def settings_for_context(settings: "Settings", ctx: ProviderContext) -> "Settings":
     """``settings`` 사본에 컨텍스트를 입힌다. 기존 팩토리(``get_provider`` 등)가 이 사본만 받아도 정책을 지키게 한다.
 
-    멤버 컨텍스트 사본: ``provider``·``gemini_api_key``·``gemini_model``·``gemini_embed_model``·effort를 컨텍스트 값으로,
+    멤버 컨텍스트 사본: ``provider``·``gemini_api_key``·``gemini_model``·effort를 컨텍스트 값으로,
     ``enable_jev=False`` (서버 관리자 계정의 개인 키 컨텍스트는 서버 Jev 설정을 유지한다: Jev shadow, owner decision 2026-11-20),
     STT·VLM 프로바이더는 해당 기능이 허용될 때만 ``gemini`` 아니면 사용 불가, ``provider_context=ctx``.
     관리자 컨텍스트는 ``provider_context=ctx``만 붙인다.
@@ -546,7 +543,6 @@ def settings_for_context(settings: "Settings", ctx: ProviderContext) -> "Setting
         "provider": provider,
         "gemini_api_key": api_key,
         "gemini_model": ctx.model,
-        "gemini_embed_model": ctx.embed_model,
         "gemini_effort": effort,
         "telegram_bot_token": "",
         "vlm_provider": "gemini" if vlm_ok else "none",

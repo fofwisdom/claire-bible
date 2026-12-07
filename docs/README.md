@@ -18,7 +18,7 @@ docs/
 │   ├── DATA_STORE_LAYOUT_DESIGN.md        # RD27 구현(client.db), DS-3 미구현
 │   ├── DOCUMENT_RENDITIONS_AND_PUBLICATION_DESIGN.md  # 발행 문서의 정리본(기본·간결·학술)·Claire 서버 간 정리본 교환과 +1·초록만 연합·인용 항상 허용·다른 서버 의견 끌어오기(Mastodon replies 구조)·팔로우 후 최근 글 채우기·/silvercord/{token}/renditions/{template}·게시→발행 용어, Rev. 11(+1 점수의 서버당 상한 1,000·선택기는 템플릿 순·대표 정리본은 항상 기본·기본과 간결은 원문 표 없음과 대표 공식만·템플릿은 공통 원칙+특성 구조, O8 보류), 용어집 1.13·1.14에 용어 반영, 구현: 템플릿 문안(→ EXTRACTION.md §2.2)과 요약→초록(→ GLOSSARY.md §1.3), Silvercord 화면 시각 프로토타입 design/prototypes/document_renditions_prototype.html, attributionDomains는 구상(ideas/ATTRIBUTION_DOMAINS_IDEAS.md)
 │   ├── DECISIONS_SHADOW_DESIGN.md         # Gemini Decisions shadow: 엔티티 판정(plain·context)과 관계 판정, 관계 판정 기록, 모든 계정의 작업, DS1–DS11·DSH0–DSH7 구현(→ GRAPH_BUNDLE_REVIEW.md §2.5·§5.6·§6.2), 평가 실행은 14일 뒤
-│   ├── EMBEDDING_MODEL_CHANGE_DESIGN.md   # 임베딩 모델 고정(EMD1: gemini-embedding-001, 서버 관리자 선택 제거, EMW1–EMW7 미구현), 임베딩 사용처 U1–U7과 gemini-embedding-2 영향, 모델 변경 검토 단계 R0–R7(미착수)
+│   ├── EMBEDDING_MODEL_CHANGE_DESIGN.md   # 임베딩 모델 고정(EMD1: gemini-embedding-001, 서버 관리자 선택 제거, EMW1–EMW7 구현 2026-12-07), 임베딩 사용처 U1–U7과 gemini-embedding-2 영향, 모델 변경 검토 단계 R0–R7(미착수)
 │   ├── EXPANSION_DESIGN.md
 │   ├── FEDERATION_REMOTE_READING_DESIGN.md  # FP4 구현 완료, 남은 계획 D1·D2·D4(RD12 보류)·피드 자동 적재·아이디어 I1–I3, 시각 프로토타입은 design/prototypes/, 수집 원문 보기는 구상(ideas/SOURCE_TEXT_VIEW_IDEAS.md)
 │   ├── FEDERATION_GO_LIVE_DESIGN.md       # 운영 서버 연합 가동: GL1–GL3 구현(→ implementation/FEDERATION.md §7.2·§10.1), GL4(L0–L6)는 소유자 단계, 결정 GD1–GD7 확정(→ §3.1·§7.1·§8.1)

@@ -18,7 +18,7 @@ from ..ontology.base import Entity
 from ..store import db as dbm
 from ..store.queries import _entity_is_excluded, _excluded_document_ids, active_relations
 from ..store.temporal import normalize_utc_instant
-from ..store.vectors import VectorStore, is_kb_active_space_eos, resolve_embed_identity
+from ..store.vectors import VectorStore, is_kb_active_space_eos, kb_embed_pin, resolve_embed_identity
 
 # Reciprocal Rank Fusion 상수.
 RRF_K = 60
@@ -119,12 +119,19 @@ def search(
         eff_kb_id = kb_id if kb_id is not None else getattr(vstore, "kb_id", None)
         if not is_kb_active_space_eos(conn, eff_kb_id):
             try:
+                # The query uses the model of the active space of the knowledge base, not the model of the provider (EMD1 rule 3).
+                base_pin = resolve_embed_identity(provider)
+                kb_pin = kb_embed_pin(conn, eff_kb_id, base_pin)
+                embed_kwargs: dict[str, Any] = {"task_type": "RETRIEVAL_QUERY"}
+                if kb_pin.model and kb_pin.model != base_pin.model:
+                    embed_kwargs["model"] = kb_pin.model
                 try:
-                    qvec = provider.embed(query, task_type="RETRIEVAL_QUERY")
+                    qvec = provider.embed(query, **embed_kwargs)
+                    qmodel = kb_pin.model or None
                 except TypeError:
                     qvec = provider.embed(query)
-                # 질의 임베딩 모델이 테마 고정 모델과 다르면 벡터 후보 없이 FTS 만 쓴다(§10.4).
-                qmodel = resolve_embed_identity(provider).model or None
+                    qmodel = base_pin.model or None
+                # When the query model is not the pinned model of the knowledge base, the search has no vector candidates and uses FTS only (§10.4).
                 vec_ranked = vstore.search(qvec, limit=20, kb_id=eff_kb_id, query_model=qmodel) or []
             except Exception:  # noqa: BLE001
                 vec_ranked = []

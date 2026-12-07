@@ -37,7 +37,7 @@ from ..store import document_merge
 from ..store import inference as tbox_inference
 from ..store import kb_collab
 from ..store.temporal import TemporalValidationError, try_normalize_utc_instant, validate_temporal_interval
-from ..store.vectors import EmbeddingModelMismatch, is_kb_active_space_eos, make_vector_store, read_embed_pin, read_kb_embedding_spaces, resolve_embed_identity
+from ..store.vectors import EmbeddingModelMismatch, is_kb_active_space_eos, kb_embed_pin, make_vector_store, read_embed_pin, resolve_embed_identity
 
 log = logging.getLogger("claire.contributions")
 
@@ -437,16 +437,11 @@ def build_graph_from_extraction(conn: sqlite3.Connection, provider: Any, setting
     has_embed = bool(provider.has_embed_capability()) if hasattr(provider, "has_embed_capability") else True
     pin = resolve_embed_identity(provider, settings)
     fixed = read_embed_pin(conn, kb_id)
-    active_sid, target_sid = read_kb_embedding_spaces(conn, kb_id)
     active_eos = is_kb_active_space_eos(conn, kb_id)
-    target_matches_pin = bool(target_sid and pin.model and f":{pin.model}:" in target_sid)
-    if has_embed and fixed is not None and fixed.model and fixed.model != pin.model and not active_eos and not target_matches_pin:
+    # The model comes from the active space of the knowledge base, not from the provider (EMD1 rule 3). Only a provider that cannot make vectors of the pin is refused.
+    eff_provider, eff_model = kb_embed_pin(conn, kb_id, pin)
+    if has_embed and fixed is not None and fixed.model and fixed.model != eff_model and not active_eos:
         raise ContributionError(409, "embedding_model_unavailable", model=fixed.model)
-    eff_model = pin.model
-    eff_provider = pin.provider
-    if fixed is not None and fixed.model and fixed.model != pin.model and target_matches_pin and not active_eos:
-        eff_model = fixed.model
-        eff_provider = fixed.provider or pin.provider
     vstore = make_vector_store(conn, "brute", kb_id=kb_id)
 
     name_to_id: dict[str, str] = {}

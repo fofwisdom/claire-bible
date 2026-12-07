@@ -1,6 +1,6 @@
 # Embedding Model: Fixed Model, and the Review of the Change from `gemini-embedding-001` to `gemini-embedding-2`
 
-- **Status**: Design. Not implemented. Owner decision `EMD1` (2026-12-07): the embedding model is fixed. The review steps of the change (§7) are not done, and the change has no owner decision.
+- **Status**: Part one (§5, `EMD1`) implemented on 2026-12-07 as `EMW1`–`EMW7`; current state in [`PROVIDERS.md`](../implementation/PROVIDERS.md) §4.2. Part two: design; the review steps of the change (§7) are not done, and the change has no owner decision.
 - **Date**: 2026-12-07
 - **Basis**: commits `00ce6215` and `40ad6ddc`. Code reading of the embedding paths (no run). Gemini API documents read on 2026-12-07.
 - **Related**: [`AGENT_DRIVEN_EXTRACTION_AND_EMBEDDING_DESIGN.md`](AGENT_DRIVEN_EXTRACTION_AND_EMBEDDING_DESIGN.md) §7 (`AED6`, `AED7`, `AED10`, `AED11`, `AE6a`–`AE6d`), [`KNOWLEDGE_GRAPH_LINKING_AND_CALIBRATION_DESIGN.md`](KNOWLEDGE_GRAPH_LINKING_AND_CALIBRATION_DESIGN.md), [`PROVIDERS.md`](../implementation/PROVIDERS.md) §4.2, [`EXTRACTION.md`](../implementation/EXTRACTION.md) §5, [`COMMANDS.md`](../implementation/COMMANDS.md) (`re-embed`), [`JEV_EVALUATION.md`](../implementation/JEV_EVALUATION.md)

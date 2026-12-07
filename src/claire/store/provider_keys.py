@@ -400,9 +400,15 @@ def get_key_model_prefs(conn: sqlite3.Connection, *, account_id: int, provider: 
         return {}
     try:
         parsed = json.loads(str(row[0]))
-        return parsed if isinstance(parsed, dict) else {}
     except Exception:
         return {}
+    if not isinstance(parsed, dict):
+        return {}
+    # A stored preference for the slot "embed" is ignored: the embedding model is fixed (EMD1).
+    fm = parsed.get("feature_models")
+    if isinstance(fm, dict) and "embed" in fm:
+        parsed["feature_models"] = {slot: value for slot, value in fm.items() if slot != "embed"}
+    return parsed
 
 
 def set_key_model_prefs(conn: sqlite3.Connection, *, account_id: int, provider: str, model_prefs: dict[str, Any]) -> bool:

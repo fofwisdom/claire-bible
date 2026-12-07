@@ -29,6 +29,7 @@ from ...accounts.provider_policy import (
     MEMBER_KEY_PROVIDERS,
     split_gemini_model_and_effort,
 )
+from ...core.config import EMBED_MODEL
 from ...i18n import t
 from ...core.secret_scrub import register_secret, scrub_text
 from ...store import accounts as accounts_store
@@ -110,7 +111,7 @@ def _admin_defaults(ctx: AccountsContext) -> dict[str, dict[str, str]]:
         pdata = providers.get(pname, {}) if isinstance(providers, dict) else {}
         if pname == "gemini":
             if slot == "embed":
-                return str(pdata.get("embed_model") or getattr(ctx.settings, "gemini_embed_model", "gemini-embedding-2") or "gemini-embedding-2"), ""
+                return EMBED_MODEL, ""
             gem_m = str(pdata.get("model") or getattr(ctx.settings, "gemini_model", "") or "")
             _, gem_embedded_eff = split_gemini_model_and_effort(gem_m)
             return gem_m, gem_embedded_eff or str(pdata.get("effort") or getattr(ctx.settings, "gemini_effort", "medium") or "medium")
@@ -133,10 +134,9 @@ def _admin_defaults(ctx: AccountsContext) -> dict[str, dict[str, str]]:
 
 def _validate_byok_prefs(payload: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any] | None]:
     """Validate the optional model preferences of a key: a known model and a known effort. There is no administrator baseline (owner decision 2026-11-19)."""
-    from ...core.provider_manager import DEFAULT_GEMINI_EMBED_MODELS, list_gemini_base_models, list_gemini_models
+    from ...core.provider_manager import list_gemini_base_models, list_gemini_models
 
     allowed_gen = set(list_gemini_models()) | set(list_gemini_base_models())
-    allowed_embed = set(DEFAULT_GEMINI_EMBED_MODELS)
     prefs: dict[str, Any] = {}
 
     if "model" in payload or "effort" in payload:
@@ -161,25 +161,27 @@ def _validate_byok_prefs(payload: dict[str, Any]) -> tuple[dict[str, Any], dict[
             return {}, {"code": "invalid_request", "fields": ["feature_models"]}
         fm_out: dict[str, dict[str, str]] = {}
         for slot, cfg in raw_fm.items():
+            # The slot "embed" is ignored: the embedding model is fixed (EMD1).
+            if slot == "embed":
+                continue
             if slot not in FEATURE_SLOTS or slot in ADMIN_ONLY_FEATURES:
                 return {}, {"code": "unsupported_feature", "slot": str(slot)}
             if not isinstance(cfg, dict):
                 return {}, {"code": "invalid_request", "fields": [f"feature_models.{slot}"]}
             m = str(cfg.get("model") or "").strip()
             e = str(cfg.get("effort") or "").strip().lower()
-            allowed = allowed_embed if slot == "embed" else allowed_gen
-            if m and m not in allowed:
+            if m and m not in allowed_gen:
                 return {}, {"code": "unsupported_model", "slot": slot, "model": m}
             if e and e not in EFFORT_ORDER:
                 return {}, {"code": "unsupported_effort", "slot": slot, "effort": e}
             embedded_slot_eff = ""
-            if m and slot != "embed":
+            if m:
                 _, embedded_slot_eff = split_gemini_model_and_effort(m)
                 if embedded_slot_eff and e and e != embedded_slot_eff:
                     return {}, {"code": "unsupported_effort", "slot": slot, "effort": e}
             if not m and not e:
                 continue
-            fm_out[slot] = {"provider": "gemini", "model": m, "effort": "" if slot == "embed" else (embedded_slot_eff or e)}
+            fm_out[slot] = {"provider": "gemini", "model": m, "effort": embedded_slot_eff or e}
         if fm_out:
             prefs["feature_models"] = fm_out
 
@@ -386,14 +388,13 @@ def routes(ctx: AccountsContext) -> list[Route]:
         items = await asyncio.to_thread(list_meta, ctx, principal.account_id)
         payload: dict[str, Any] = {"keys": items}
         if str(request.query_params.get("include_policy") or "").lower() in ("1", "true", "yes"):
-            from ...core.provider_manager import DEFAULT_GEMINI_EMBED_MODELS, list_gemini_models
+            from ...core.provider_manager import list_gemini_models
 
             defaults = await asyncio.to_thread(_admin_defaults, ctx)
             prefs = await asyncio.to_thread(get_member_prefs, ctx, principal.account_id)
             payload["model_policy"] = {
                 "admin_defaults": defaults,
                 "allowed_models": list_gemini_models(),
-                "allowed_embed_models": list(DEFAULT_GEMINI_EMBED_MODELS),
                 "effort_order": list(EFFORT_ORDER),
                 "model_prefs": prefs,
             }

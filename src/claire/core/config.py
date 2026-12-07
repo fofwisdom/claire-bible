@@ -11,7 +11,7 @@ import shutil
 from collections.abc import Mapping
 from functools import lru_cache
 from pathlib import Path
-from typing import Any
+from typing import Any, Final
 
 from pydantic import Field, PrivateAttr, field_validator, model_validator
 from pydantic_settings import (
@@ -94,8 +94,12 @@ class _ProvidersJsonSettingsSource(PydanticBaseSettingsSource):
             return {}
 
 
+# The embedding model of the server is fixed (owner decision EMD1, EMBEDDING_MODEL_CHANGE_DESIGN.md §5). No setting, stored value, or request selects a different model. A change of the model is a change of these constants in a release.
+EMBED_MODEL: Final = "gemini-embedding-001"
+EMBED_SPACE_ID: Final = "google:gemini-embedding-001:3072:v1_param"
+
 # The model of each provider comes from the Web UI (providers.json) only. The old variables are read one time by ``ProviderManager.migrate_from_env_if_needed``.
-MODEL_FIELDS = ("gemini_model", "gemini_embed_model", "jev_model", "stt_model")
+MODEL_FIELDS = ("gemini_model", "jev_model", "stt_model")
 # The preferred languages come from the database (the server default language, ``server_settings.default_languages``) and from the account of a job (``settings_for_context``). Schema v46 reads the old variable ``CLAIRE_PREFERRED_LANGUAGES`` one time (ACCOUNT_PREFERRED_LANGUAGES_DESIGN.md P3).
 DATABASE_FIELDS = ("preferred_languages",)
 
@@ -283,6 +287,11 @@ class Settings(BaseSettings):
     _server_gemini_api_key: str | None = PrivateAttr(default=None)
 
     @property
+    def gemini_embed_model(self) -> str:
+        """The fixed embedding model of the server (EMD1). It is not a field: no source sets it."""
+        return EMBED_MODEL
+
+    @property
     def server_gemini_api_key(self) -> str:
         """The Gemini key of the server. The settings copy of a member job has the key of the member in ``gemini_api_key`` and keeps the server key here (DECISIONS_SHADOW_DESIGN.md DS4)."""
         if self._server_gemini_api_key is not None:
@@ -320,7 +329,6 @@ class Settings(BaseSettings):
     # The model fields have no environment variable: the Web UI (providers.json) sets the models. ``_WithoutModelFields`` removes them from the environment sources.
     gemini_model: str = Field(default="gemini-3.1-flash-lite-medium")
     gemini_effort: str = Field(default="medium", alias="CLAIRE_GEMINI_EFFORT")
-    gemini_embed_model: str = Field(default="gemini-embedding-2")
     embed_task_type: str = Field(
         default="SEMANTIC_SIMILARITY", alias="CLAIRE_EMBED_TASK_TYPE"
     )

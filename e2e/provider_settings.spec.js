@@ -15,7 +15,7 @@ async function expectStatusNextToButton(form, button, text) {
   await expect(status).toBeInViewport();
 }
 
-test('admin providers: what applies now, fixed STT, and a result next to the button of each form', async ({ page }) => {
+test('admin providers: what applies now, fixed STT and embedding model, and a result next to the button of each form', async ({ page }) => {
   test.setTimeout(60_000);
   const pageErrors = [];
   page.on('pageerror', err => pageErrors.push(err.message));
@@ -40,6 +40,10 @@ test('admin providers: what applies now, fixed STT, and a result next to the but
   await expect(effective.locator('[data-prov-effective="stt"]')).toContainText('gemini-3.5-transcribe');
   await expect(effective.locator('[data-prov-effective="stt"]')).toContainText('고정');
   await expect(effective.locator('[data-prov-effective="members"] a[href="/admin/server#server-tier"]')).toBeVisible();
+  // The embedding model is fixed (owner decision EMD1): the status card shows it with the mark "fixed", and no form has a control for it.
+  await expect(effective.locator('[data-prov-effective="embed"]')).toContainText('gemini-embedding-001');
+  await expect(effective.locator('[data-prov-effective="embed"]')).toContainText('고정');
+  await expect(page.locator('#prov-gemini-embed-model, #prov-route-embed-model, select[name*="embed"]')).toHaveCount(0);
   // Removed: the lineage diagram, the routing rows of STT and VLM, the STT provider choice, and the server tier card (it is on /admin/server).
   for (const gone of ['#prov-lineage-svg', '#prov-lineage-visualizer-card', '#prov-member-tier-card', '#prov-route-stt-model', '#prov-route-vlm-model', '#prov-stt-prov', '#prov-save-btn']) {
     await expect(page.locator(gone)).toHaveCount(0);

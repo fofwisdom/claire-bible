@@ -45,7 +45,7 @@ from ..store import inference as tbox_inference
 from ..store import layer_bridges
 from ..store.telemetry import evaluate_summary_verdict
 from ..store.temporal import TemporalValidationError, try_normalize_utc_instant, validate_temporal_interval
-from ..store.vectors import EmbedPin, is_kb_active_space_eos, make_vector_store, read_embed_pin, read_embedding_space, read_kb_embedding_spaces, resolve_embed_identity
+from ..store.vectors import EmbedPin, is_kb_active_space_eos, kb_embed_pin, make_vector_store, read_embedding_space, read_kb_embedding_spaces, resolve_embed_identity
 
 logger = logging.getLogger(__name__)
 
@@ -1525,12 +1525,8 @@ def _precompute_entity_embeddings(
         raise ClientExtractionError(503, "provider_unavailable", "Configured provider has no embedding capability.")
 
     embed_pin = resolve_embed_identity(embed_provider, kb_settings)
-    kb_pin = read_embed_pin(conn, kb_id)
-    eff_embed_model = embed_pin.model
-    eff_embed_provider = embed_pin.provider
-    if kb_pin is not None and not getattr(kb_pin, "is_legacy_empty", True):
-        eff_embed_model = kb_pin.model
-        eff_embed_provider = kb_pin.provider or embed_pin.provider
+    # The model comes from the active space of the knowledge base, not from the provider (EMD1 rule 3).
+    eff_embed_provider, eff_embed_model = kb_embed_pin(conn, kb_id, embed_pin)
 
     active_sid, target_sid = read_kb_embedding_spaces(conn, kb_id)
     active_eos = is_kb_active_space_eos(conn, kb_id)

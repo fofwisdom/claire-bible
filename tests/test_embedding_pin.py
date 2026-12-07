@@ -418,3 +418,102 @@ def test_e2e_shadow_backfill_dual_embed_calibrate_cutover_and_eos_degradation(tm
     assert vs.get(res_eos.entity.id, 0, space_id="google:gemini-embedding-2-next:3072:v2_prompt") is not None
     assert conn.execute("SELECT COUNT(*) FROM embeddings WHERE owner_id=? AND space_id=?", (res_eos.entity.id, active_after)).fetchone()[0] == 0
     conn.close()
+
+
+# --- EMD1 rule 3: the model of a knowledge base comes from its active space ---------------------------
+
+
+def test_kb_embed_pin_uses_the_pin_that_the_provider_can_serve(tmp_path: Path) -> None:
+    from claire.store.vectors import EmbedPin, kb_embed_pin
+
+    conn = _conn(tmp_path)
+    base = EmbedPin("gemini", "gemini-embedding-001")
+    assert kb_embed_pin(conn, 0, base) == base  # no pin: the fixed model
+    VectorStore(conn, "brute").put("e1", [1.0, 0.0], "gemini-embedding-2", embed_provider="gemini")
+    assert kb_embed_pin(conn, 0, base) == ("gemini", "gemini-embedding-2")
+    assert kb_embed_pin(conn, 0, EmbedPin("mock", MOCK_EMBED_MODEL)) == ("mock", MOCK_EMBED_MODEL)  # another provider cannot make these vectors
+    conn.execute("UPDATE knowledge_bases SET embed_model='another-model' WHERE id=0")
+    assert kb_embed_pin(conn, 0, base) == base  # a model that the Gemini provider does not serve
+
+
+class _PinnedSpaceProvider:
+    """A Gemini-like provider whose own model is the fixed model. It records the model of each embedding call."""
+
+    name = "gemini"
+    embed_provider = "gemini"
+    embed_model = "gemini-embedding-001"
+
+    def __init__(self) -> None:
+        self.models: list[str | None] = []
+
+    def has_embed_capability(self) -> bool:
+        return True
+
+    def embed(self, text: str, *, task_type: str | None = None, title: str | None = None, model: str | None = None, output_dimensionality: int | None = None) -> list[float]:
+        self.models.append(model)
+        return [1.0, 0.0] if "Ollama" in text else [0.0, 1.0]
+
+
+def test_hybrid_search_uses_the_model_of_the_knowledge_base(tmp_path: Path) -> None:
+    conn = _conn(tmp_path)
+    ent = Entity(type="Tool", name="Ollama", observations=["local runner"], sources=["d1"])
+    dbm.upsert_entity(conn, ent)
+    vs = VectorStore(conn, "brute")
+    vs.put(ent.id, [1.0, 0.0], "gemini-embedding-2", embed_provider="gemini")
+    provider = _PinnedSpaceProvider()
+
+    res = search(conn, vs, provider, "Ollama", summarize=False, kb_id=0)
+    assert provider.models == ["gemini-embedding-2"]
+    assert res.hits and "vec" in res.hits[0].via
+
+
+def test_ingest_into_a_knowledge_base_pinned_to_another_model_keeps_vectors(tmp_path: Path) -> None:
+    """A knowledge base pinned to gemini-embedding-2 on a server with the fixed model gemini-embedding-001: the ingest embeds with the pin, finds vector candidates, and stores the vector of a new entity."""
+    from claire.core.config import Settings
+    from claire.extract.provider import ExtractedEntity, ExtractionResult, MockProvider
+    from claire.ingest.service import IngestService
+
+    db_file = tmp_path / "claire.db"
+    conn = dbm.connect(db_file)
+    dbm.init_db(conn)
+    seed = Entity(type="Tool", name="Ollama", observations=["local model runner"], sources=["d0"])
+    dbm.upsert_entity(conn, seed)
+    VectorStore(conn, "brute").put(seed.id, [1.0, 0.0], "gemini-embedding-2", embed_provider="gemini")
+    conn.close()
+
+    class _Provider(MockProvider):
+        name = "gemini"
+        embed_provider = "gemini"
+        embed_model = "gemini-embedding-001"
+
+        def __init__(self) -> None:
+            super().__init__()
+            self.models: list[str | None] = []
+
+        def has_embed_capability(self) -> bool:
+            return True
+
+        def extract(self, doc, ontology_block: str = "", **kwargs) -> ExtractionResult:
+            result = ExtractionResult(summary="A note about local runners.", key_claims=[], entities=[ExtractedEntity(name="Brand New Runner", type="Tool", observations=["a new tool"])], relations=[], model="mock", prompt_version="mock-1")
+            result.raw_response = result.model_dump_json(exclude={"raw_response", "model", "prompt_version"})
+            return result
+
+        def embed(self, text: str, *, task_type: str | None = None, title: str | None = None, model: str | None = None, output_dimensionality: int | None = None) -> list[float]:
+            self.models.append(model)
+            return [0.6, 0.8]
+
+    settings = Settings(_env_file=None, db_path=str(db_file), vault_path=str(tmp_path / "vault"), data_dir=str(tmp_path / "data"), provider="mock")
+    service = IngestService(settings=settings)
+    provider = _Provider()
+    service.provider = provider
+    report = service.ingest("Brand New Runner is a new tool for local models. " * 8, source="test")
+    assert report.error is None, report.error
+
+    conn = dbm.connect(db_file)
+    try:
+        assert provider.models and set(provider.models) == {"gemini-embedding-2"}
+        rows = dict(conn.execute("SELECT e.name, m.model FROM entities e JOIN embeddings m ON m.owner_id=e.id WHERE e.kb_id=0").fetchall())
+        assert rows == {"Ollama": "gemini-embedding-2", "Brand New Runner": "gemini-embedding-2"}
+        assert read_embed_pin(conn, 0) == ("gemini", "gemini-embedding-2")
+    finally:
+        conn.close()

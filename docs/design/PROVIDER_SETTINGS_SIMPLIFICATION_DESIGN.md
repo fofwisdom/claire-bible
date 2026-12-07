@@ -1,6 +1,6 @@
 # AI provider settings: simple pages that show what applies (`PROVIDER_SETTINGS_SIMPLIFICATION_DESIGN`)
 
-- **Status**: Implemented as option A (2026-11-24). Owner selections of Section 6 (2026-11-24): Q2–Q4 A; Q1 A with the tabs of B only (no sticky save bar). Implemented. Current behavior: [`PROVIDERS.md`](../implementation/PROVIDERS.md) §5A, [`ACCOUNTS.md`](../implementation/ACCOUNTS.md) §5.8.
+- **Status**: Implemented as option A (2026-11-24). The embedding model control of the model form is removed by the owner decision `EMD1` (2026-12-07, [`EMBEDDING_MODEL_CHANGE_DESIGN.md`](EMBEDDING_MODEL_CHANGE_DESIGN.md) §5): the status card shows the fixed model. Owner selections of Section 6 (2026-11-24): Q2–Q4 A; Q1 A with the tabs of B only (no sticky save bar). Implemented. Current behavior: [`PROVIDERS.md`](../implementation/PROVIDERS.md) §5A, [`ACCOUNTS.md`](../implementation/ACCOUNTS.md) §5.8.
 - **Visual prototype**: [`prototypes/provider_settings_prototype.html`](prototypes/provider_settings_prototype.html) (administrator A and B, account A and B, problem → solution).
 - **Related**: [`AGENT_DRIVEN_EXTRACTION_AND_EMBEDDING_DESIGN.md`](AGENT_DRIVEN_EXTRACTION_AND_EMBEDDING_DESIGN.md) (`AED4-rev`, `AED6`, `AED8`), [`CONSOLE_LAYOUT_DESIGN.md`](CONSOLE_LAYOUT_DESIGN.md), [`MULTI_PROVIDER_DESIGN.md`](MULTI_PROVIDER_DESIGN.md).
 

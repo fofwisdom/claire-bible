@@ -266,9 +266,9 @@ def test_embedding_task_types_fixed_and_retired_cli_rejected_from_server_scope(t
 
     pm = ProviderManager(data_dir=tmp_path / "data", auto_migrate=False)
     with pytest.raises(ValueError):
-        pm.update_config({"active_provider": "antigravity"}, server_scope=True)
+        pm.update_config({"active_provider": "antigravity"})
     with pytest.raises(ValueError):
-        pm.update_config({"feature_routing": {"extract_graph": {"provider": "codex"}}}, server_scope=True)
+        pm.update_config({"feature_routing": {"extract_graph": {"provider": "codex"}}})
 
 
 def test_feature_routed_provider_fixed_effort_and_per_document_isolation(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -89,7 +89,7 @@ def build_providers_limits_routes(
         body.pop("server_tier", None)
         pm = get_provider_manager(curr_settings.data_dir)
         try:
-            updated = pm.update_config(body, server_scope=True)
+            updated = pm.update_config(body)
             get_settings.cache_clear()
             refreshed = curr_settings.model_copy(update=pm.get_settings_dict())
             update_settings_fn(refreshed)

@@ -42,7 +42,7 @@ from ..store.graph import GraphStore
 from ..store.knowledge_base import personal_kb_label
 from ..store.temporal import TemporalValidationError
 from ..core.secret_scrub import scrub_exception, scrub_text
-from ..store.vectors import VectorStore, is_kb_active_space_eos, read_embed_pin, read_kb_embedding_spaces, resolve_embed_identity
+from ..store.vectors import VectorStore, is_kb_active_space_eos, kb_embed_pin, resolve_embed_identity
 from .active import active_job, clear_active_ingest, clear_job_cancel_request, get_job_cancel_request, purge_active_matrix, set_active_ingest, update_active_ingest
 from .fetchers.base import bound_fetch_settings
 from .router import fetch as default_fetch
@@ -1858,14 +1858,9 @@ def _extract_resolve_store_impl(
         return decisions_shadow_mod.source_document_context(doc.title or "", doc.raw_text or "", [ent_name, *ent_aliases])
 
     embed_pin = resolve_embed_identity(provider, settings)
-    kb_pin = read_embed_pin(conn, tid)
-    active_sid, target_sid = read_kb_embedding_spaces(conn, tid)
     active_eos = is_kb_active_space_eos(conn, tid)
-    eff_embed_model = embed_pin.model
-    eff_embed_provider = embed_pin.provider
-    if kb_pin is not None and kb_pin.model and target_sid and target_sid != active_sid and not active_eos:
-        eff_embed_model = kb_pin.model
-        eff_embed_provider = kb_pin.provider or embed_pin.provider
+    # The model comes from the active space of the knowledge base, not from the provider (EMD1 rule 3).
+    eff_embed_provider, eff_embed_model = kb_embed_pin(conn, tid, embed_pin)
     has_embed = bool(provider.has_embed_capability()) if hasattr(provider, "has_embed_capability") else True
 
     name_to_id: dict[str, str] = {}

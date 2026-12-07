@@ -18,6 +18,8 @@ LEGACY_EMBED_MODELS: tuple[str, ...] = ("claire",)
 MOCK_EMBED_MODEL = "mock-sha256"
 DEFAULT_EMBED_DIM = 3072
 DEFAULT_EMBED_EOS_DATES: dict[str, str] = {"gemini-embedding-001": "2028-05-14"}
+# The models that the Gemini provider can embed with (``extract.gemini_provider.classify_gemini_embed_model``). The fixed model of the server is one of them (EMD1); a knowledge base pinned to the other one keeps working (rule 3).
+GEMINI_SERVED_EMBED_MODELS: frozenset[str] = frozenset({"gemini-embedding-001", "gemini-embedding-2"})
 RETIRED_EMBED_MODELS: frozenset[str] = frozenset({"gemini-embedding-2-preview", "embedding-2-preview", "text-embedding-004", "embedding-001", "embedding-gecko-001", "gemini-embedding-exp", "gemini-embedding-exp-03-07"})
 
 
@@ -261,6 +263,25 @@ def read_embed_pin(conn: sqlite3.Connection, kb_id: int) -> EmbedPin | None:
     if not model:
         return None
     return EmbedPin(str(row[0] or "").strip(), model)
+
+
+def kb_embed_pin(conn: sqlite3.Connection, kb_id: int | None, base: EmbedPin) -> EmbedPin:
+    """The embedding model and provider for each read and write of a knowledge base (EMD1 rule 3, EMBEDDING_MODEL_CHANGE_DESIGN.md §5).
+
+    The model comes from the pin of the knowledge base (its active space). ``base`` is the embedding of the provider that does the call: for a knowledge base with no pin it is the model of the first vector (the fixed model ``EMBED_MODEL`` with a Gemini provider). When the provider of ``base`` cannot make vectors of the pinned model (a different provider, or a model that the Gemini provider does not serve), ``base`` is returned, and the store refuses its vectors for the knowledge base.
+    """
+    if kb_id is None:
+        return base
+    pin = read_embed_pin(conn, kb_id)
+    if pin is None:
+        return base
+    if pin.model == base.model:
+        return pin
+    if pin.provider and base.provider and canonical_provider_slug(pin.provider) != canonical_provider_slug(base.provider):
+        return base
+    if canonical_provider_slug(base.provider or pin.provider) != "google" or pin.model not in GEMINI_SERVED_EMBED_MODELS:
+        return base
+    return EmbedPin(base.provider or pin.provider, pin.model)
 
 
 def _adopt_legacy_rows(conn: sqlite3.Connection, kb_id: int, model: str, dim: int | None, *, space_id: str = "") -> int:

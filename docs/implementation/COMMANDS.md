@@ -349,7 +349,7 @@ FTS5 전문 검색과 벡터 임베딩 코사인 유사도를 결합한 하이�
 | `backfill-images` | `./cb-manuscript app backfill-images [--limit N]` | `uv run claire backfill-images [...]` | 문서 내 참조된 이미지 에셋 추출 및 다운로드 백필 |
 | `recompile-html` | `./cb-manuscript app recompile-html [<target>] [-t <theme>] [--all]` | `uv run claire recompile-html [...]` | 저장된 상세(detail)로부터 `detail_html` AOT 사전 컴파일 갱신 (멀티 테마 및 단건 대상 지원) |
 | `reextract` | `./cb-manuscript app --advanced reextract [--tables] [--no-rebuild] [--limit N]` | `uv run claire reextract [...]` | 저장된 `raw_text`로부터 지식그래프 전체(또는 표 포함 문서)를 재추출 (파괴적 명령으로 호스트에서 `--advanced` 필요) |
-| `re-embed` | `./cb-manuscript app re-embed [--target-space <id|model>] [--mode sync\|batch] [--calibrate] [--cutover] [--no-cutover] [--limit N] [--dry-run]` | `uv run claire re-embed [...]` | 엔티티 일괄 재임베딩(기본 `gemini-embedding-2`, `3072d`), v39 그림자 백필(`--target-space`), Batch API 실행(`--mode batch`), 4계층 임계값 교정(`--calibrate`), 원자 전환(`--cutover`) (`reembed` 별칭 지원) |
+| `re-embed` | `./cb-manuscript app re-embed [--target-space <id|model>] [--mode sync\|batch] [--calibrate] [--cutover] [--no-cutover] [--limit N] [--dry-run]` | `uv run claire re-embed [...]` | 엔티티 일괄 재임베딩(고정 모델 `gemini-embedding-001`, `3072d`), v39 그림자 백필(`--target-space`), Batch API 실행(`--mode batch`), 4계층 임계값 교정(`--calibrate`), 원자 전환(`--cutover`) (`reembed` 별칭 지원) |
 | `link-relations` | `./cb-manuscript app link-relations [--limit N] [--min-score F] [--dry-run]` | `uv run claire link-relations [...]` | 기존 지식 그래프 내의 엔티티 간 벡터 유사도를 기반으로 횡단 관계(Edge)를 자동 발굴·수립 (기본: apply, 시뮬레이션: `--dry-run`) |
 | `recover-run` | `./cb-manuscript app recover-run [--limit N] [--max-attempts N]` | `uv run claire recover-run [...]` | **[에러 인박스 자동복구]** 재시도 기한(next_retry_at)이 도래한 실패 항목 지수 백오프 1회 재처리 |
 | `replay-failed` | `./cb-manuscript app replay-failed [--limit N] [--include-failed]` | `uv run claire replay-failed [...]` | **[실패 인박스 강제 재적재]** `raw_inbox`의 에러/실패 항목을 즉시 수동 강제 재적재 |
@@ -494,11 +494,11 @@ FTS5 전문 검색과 벡터 임베딩 코사인 유사도를 결합한 하이�
   * `--no-rebuild`: 그래프 초기화(reset_graph) 없이 기존 그래프에 누적 추출. (`reset_graph` 및 `purge_document_cascade`는 `propositions`·`proposition_evidence`와 무효화된 `rule_inferred` 명제도 함께 정리한다.)
 
 #### `re-embed`
-저장된 지식그래프 엔티티의 벡터 임베딩을 현재 임베딩 모델(기본 `gemini-embedding-2`, `3072d`)과 온톨로지 구조화 프레임(`format_entity_frame`)으로 재계산하거나, EOS 마이그레이션을 위한 그림자 백필(`--target-space`, `--mode batch`), 임계값 교정(`--calibrate`), 무중단 원자 전환(`--cutover`)을 실행한다. (`reembed` 별칭 지원, [EXTRACTION.md](EXTRACTION.md) §6 및 [PROVIDERS.md](PROVIDERS.md) §4.2 참조)
+저장된 지식그래프 엔티티의 벡터 임베딩을 서버의 고정 임베딩 모델(`gemini-embedding-001`, `3072d`, owner decision `EMD1`)과 온톨로지 구조화 프레임(`format_entity_frame`)으로 재계산하거나, EOS 마이그레이션을 위한 그림자 백필(`--target-space`, `--mode batch`), 임계값 교정(`--calibrate`), 무중단 원자 전환(`--cutover`)을 실행한다. (`reembed` 별칭 지원, [EXTRACTION.md](EXTRACTION.md) §6 및 [PROVIDERS.md](PROVIDERS.md) §4.2 참조) `--target-space`와 `--cutover`는 후속 모델 변경 검토([`EMBEDDING_MODEL_CHANGE_DESIGN.md`](../design/EMBEDDING_MODEL_CHANGE_DESIGN.md) §7)의 도구이며 운영 절차가 아니다.
 * **사용법**:
   ```bash
   ./cb-manuscript app re-embed --dry-run          # 대상 노드 수와 계획만 출력 (DB 변경 없음)
-  ./cb-manuscript app re-embed                    # 기본 모델로 전량 재임베딩 (replace_theme_embeddings)
+  ./cb-manuscript app re-embed                    # 고정 모델로 전량 재임베딩 (replace_theme_embeddings)
   ./cb-manuscript app re-embed --target-space google:gemini-embedding-2:3072:v2_prompt --mode batch  # Gemini Batch API 그림자 백필
   ./cb-manuscript app re-embed --calibrate        # 4계층 임계값(0.93/0.72/0.70/0.55) 분포 검증
   ./cb-manuscript app re-embed --cutover          # target_space_id를 active_space_id로 원자 전환
@@ -1032,7 +1032,7 @@ The Telegram ingest reply has the same action as the inline button "Contribute t
 
 ### 4.1 `claire search`
 * **`--no-summary` (완전 구현)**: LLM 추론 비용과 응답 지연을 방지하기 위해 사용되며, FTS 및 벡터 검색 결과의 원시 텍스트 청크만 즉시 출력한다.
-* **다국어 교차 검색 (부분 지원)**: 영어/한국어 혼용 질의는 엔티티 `norm_name` 및 Gemini 임베딩 모델(`gemini-embedding-2` 기본, 레거시 `gemini-embedding-001` 2028-05-14 EOS)의 다국어 투영 공간을 통해 처리되나, 한자/일본어 등 CJK 확장 언어에 대한 형태소 분절은 FTS5 단순 토크나이저에 의존한다.
+* **다국어 교차 검색 (부분 지원)**: 영어/한국어 혼용 질의는 엔티티 `norm_name` 및 Gemini 임베딩 모델(고정 `gemini-embedding-001`, 2028-05-14 EOS)의 다국어 투영 공간을 통해 처리되나, 한자/일본어 등 CJK 확장 언어에 대한 형태소 분절은 FTS5 단순 토크나이저에 의존한다.
 
 ### 4.2 `claire regenerate` 및 `CLAIRE_GEMINI_EFFORT`
 * **`--effort` 지원 범위 (조건부 적용)**:
