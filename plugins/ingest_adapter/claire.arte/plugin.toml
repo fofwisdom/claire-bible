@@ -1,0 +1,37 @@
+# Manifest of a plugin: docs/implementation/INGESTION.md section 2.2
+manifest = 1
+id = "claire.arte"
+type = "ingest_adapter"
+revision = 1
+core_commit = "ed6e5df51ed49b3949099a1251d0e54fa50b4f12"
+api = 1
+entry = "adapter:register"
+license = "MIT"
+maturity = "stable"
+maintainers = []
+
+[text.en]
+name = "arte (arte.co.kr)"
+description = "Gets the articles and reviews of arte.co.kr from the page data. The site draws an article in the browser; the adapter reads the article, the writer, the date, the image captions, and the keywords, and leaves out the texts of the site frame."
+
+[text.ko]
+name = "아르떼 (arte.co.kr)"
+description = "arte.co.kr의 기사와 리뷰를 페이지 데이터에서 가져온다. 사이트가 브라우저에서 그리는 본문과 글쓴이, 날짜, 사진 설명, 키워드를 읽고 사이트 공통 문구는 넣지 않는다."
+
+[[provides]]
+kind = "web_adapter"
+name = "arte"
+priority = 36
+hosts = ["arte.co.kr", "*.arte.co.kr"]
+source_types = ["web"]
+
+[permissions]
+network = ["arte.co.kr", "*.arte.co.kr"]
+private_network = false
+network_modules = []
+executables = []
+providers = []
+
+[requires]
+distributions = []
+executables = []

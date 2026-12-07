@@ -2,6 +2,11 @@
 # docs/implementation/INGESTION.md section 2.2
 
 [[plugin]]
+id = "claire.arte"
+revision = 1
+digest = "sha256:4a8abf2e09547a560a7c3c935e0d63214d73330f29a5fb2fdfc9cd01bec4cad3"
+
+[[plugin]]
 id = "claire.discourse"
 revision = 2
 digest = "sha256:bc962392017d9321d27f5753219bc0de2c57f8de194a73361d9c708b9461f5d8"

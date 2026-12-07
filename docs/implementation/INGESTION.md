@@ -83,6 +83,7 @@ Project plugins (`plugins/ingest_adapter/<id>/`, enabled at the first start of t
 | `claire.law_go_kr` | web adapter | `law` | 20 | `law.go.kr`, `*.law.go.kr` |
 | `claire.discourse` | web adapter | `discourse` | 30 | `*` (general, after the static fetch) |
 | `claire.uttu` | web adapter | `uttu` | 35 | `uttu.merui.net`, `*.merui.net` |
+| `claire.arte` | web adapter | `arte` | 36 | `arte.co.kr`, `*.arte.co.kr` (document from the page data only: series line, writer, date, reviewed work, article with image captions, keywords; no text of the site frame) |
 | `claire.xcom` | fetcher | `xcom` | 90 | x.com, Twitter, and mirror hosts (calls only `api.fxtwitter.com`, `api.vxtwitter.com`) |
 | `claire.hoyolab` | fetcher | `hoyowiki` | 120 | `hoyolab.com`, `*.hoyolab.com` (entry pages) |
 | `claire.hoyolab` | fetcher | `hoyolab` | 115 | `hoyolab.com`, `*.hoyolab.com` (articles) |
