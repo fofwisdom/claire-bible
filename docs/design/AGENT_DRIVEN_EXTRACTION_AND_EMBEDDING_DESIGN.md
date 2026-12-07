@@ -325,6 +325,8 @@ Introduce an explicit model-family embedding adapter keyed by verified model cap
 
 #### C. Configuration Unlock & Lifecycle UI (`AE6c`, `src/claire/provider_manager.py`, `src/claire/static/js/manage_panels.js`)
 
+*Replaced in part by the owner decision `EMD1` of 2026-12-07 ([`EMBEDDING_MODEL_CHANGE_DESIGN.md`](EMBEDDING_MODEL_CHANGE_DESIGN.md) §2, not implemented): the embedding model is fixed to `gemini-embedding-001`, and the administrator has no selection.*
+
 - Remove shut-down `"gemini-embedding-2-preview"` from `DEFAULT_GEMINI_EMBED_MODELS` (`provider_manager.py`) and filter shut-down models from `discover_gemini_models` defaults. Keep `"gemini-embedding-2"` (default for new KBs) and `"gemini-embedding-001"` (for existing KBs until May 14, 2028 EOS).
 - Remove the `req_embed_model != "gemini-embedding-001"` hard block in `ProviderManager.update_config(..., server_scope=True)` and update `api/accounts_routes/keys.py` BYOK validation for space-aware preferences.
 - Replace the static `3072d` block in `manage_panels.js` with an **Embedding Space Lifecycle Panel**: shows active space per scope, May 14, 2028 EOS status for `gemini-embedding-001`, and a safe **"Start Shadow Backfill to `gemini-embedding-2`"** workflow instead of destructive raw model swaps.
