@@ -162,11 +162,11 @@ class Devnet:
         state = json.loads(self.state.read_text(encoding="utf-8")) if self.state.exists() else {}
         if server in state:
             return
-        mint_cmd = "from claire.core.config import get_settings; from claire.store import db; s=get_settings(); c=db.connect(s.db_file); db.init_db(c); print(db.create_session(c, scope='owner')); c.close()"
-        auth = _run(self._server(server) + ["exec", "-T", "-u", str(os.getuid()), "api", "python", "-c", mint_cmd], env=self._server_env(server), capture=True)
-        session_token = auth.stdout.strip().splitlines()[-1]
+        # The same way as on a production server: the host command makes the one-time setup link, and the setup uses it through the gateway.
+        made = _run(self._server(server) + ["exec", "-T", "-u", str(os.getuid()), "api", "claire", "setup-link", "--json"], env=self._server_env(server), capture=True)
+        setup_link = json.loads(made.stdout.strip().splitlines()[-1])["data"]["url"]
         print(f"devnet: server {server}: first setup through the gateway")
-        self._toolbox(["python", "/devnet-ops/bootstrap.py", "--server", server, "--session", session_token, "--state", "/devnet/state.json"], state_writable=True)
+        self._toolbox(["python", "/devnet-ops/bootstrap.py", "--server", server, "--setup-link", setup_link, "--state", "/devnet/state.json"], state_writable=True)
 
     def _toolbox(self, command: list[str], *, state_writable: bool = False, workdir: str | None = None, fault_ctl_dir: Path | None = None) -> int:
         run = [

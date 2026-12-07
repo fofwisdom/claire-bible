@@ -77,6 +77,8 @@ networks:
     ipam:
       config:
         - subnet: "${CB_DEVNET_EDGE_PREFIX:?CB_DEVNET_EDGE_PREFIX is required}.0/24"
+          # The addresses .2 (gateway) and .3 (DNS) are fixed. Each other container gets an address from the upper half, so that a container that starts first cannot take a fixed address (the start then fails with "Address already in use").
+          ip_range: "${CB_DEVNET_EDGE_PREFIX:?CB_DEVNET_EDGE_PREFIX is required}.128/25"
   # A route to the internet for the Claire services (ingestion of web pages) and the DNS. Never for a sidecar.
   out:
     name: claire-devnet-out
