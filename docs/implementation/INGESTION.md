@@ -143,15 +143,29 @@ After a usable step, `fetch_web` decides `doc_type` (`odt`, `pdf`, or `web`), cu
 
 `_extract_html` removes `script`, `style`, `nav`, `header`, `footer` and some app-banner classes, collects at most 12 content images (`_collect_images`, no images inside tables), converts tables (§8.1), and returns the body text. [code]
 
-`_extract_html` calls `graft_next_data_body` (`src/claire/ingest/fetchers/hydration.py`) first, for a Next.js page that has its article only in the page data and draws it in the browser. The function reads `props.pageProps` of `<script id="__NEXT_DATA__">` and puts one string at the start of `<body>`, so the links, the images, the tables, and the text of that string go through the same extraction. The string is the longest one that obeys all of these conditions: [code]
+`_extract_html` calls `graft_page_data_body` (`src/claire/ingest/fetchers/hydration.py`) first, for a page that has its article only in the page data of a web framework and draws it in the browser. The function puts one string of the page data at the start of `<body>`, so the links, the images, the tables, and the text of that string go through the same extraction. [code]
 
-- its text has at least 300 characters and is not one unbroken ASCII run or JSON;
-- its object, or the object directly above it, holds the page title (`og:title` or `<title>`; a value that is equal to the title, or that is at least 60% of it);
-- the DOM text does not show it (three 30-character probes from the string).
+`page_data_roots` (`src/claire/ingest/fetchers/page_data.py`) reads these forms of page data: [code]
 
-A page that shows the article in the server HTML does not change. The text of the site frame stays after the grafted body. A page data body below 300 characters, a body in many short blocks, and the App Router stream (`self.__next_f`) are not read. [code]
+| Form | Frameworks |
+|---|---|
+| `<script type="application/json">` | Next.js Pages Router (`__NEXT_DATA__`), Angular (`ng-state`), Remix, others |
+| `<script type="application/json" id="__NUXT_DATA__">` (devalue index form) | Nuxt 3 |
+| `name = {...}`, `name = [...]`, `name = JSON.parse("...")` in an inline script (JSON or a JavaScript literal) | Apollo (`__APOLLO_STATE__`), Redux and Vuex (`__PRELOADED_STATE__`, `__INITIAL_STATE__`), Arc (`Fusion.globalContent`), the same pattern with other names |
+| `name = (function(a, b){return {...}}(x, y))` | Nuxt 2 (`__NUXT__`) |
+| `self.__next_f.push([1, "..."])` (React Server Components stream, text rows resolved) | Next.js App Router |
+| `<script type="application/ld+json">`, only `articleBody` and `text` | schema.org data of each framework |
 
-Run of 2026-12-07, `https://www.arte.co.kr/art/review/article/10005`: 1,083 characters (site frame only) before, 5,338 after (4,232 of article). Five more arte.co.kr article pages got their article; 12 other sites with `__NEXT_DATA__` did not change. [measured]
+Not read: SvelteKit (`__sveltekit` call), Qwik (`qwik/json`), Astro (`astro-island` attributes), and Gatsby (`page-data.json` is a separate file). [code]
+
+The body is the longest string that obeys all of these conditions: [code]
+
+- its text has at least 300 characters and is not one unbroken ASCII run, JSON, a style sheet, or a script;
+- its object, or the level directly above it, holds the page title (`og:title` or `<title>`; a value that is equal to the title, or that is at least 60% of it). A list is a level, so the items of a list below the titled object (related articles) are not the body.
+
+When the DOM text shows this body (three 30-character probes), the page does not change. Else the body goes into the DOM, and the text of the site frame stays after it. A page data body below 300 characters and a body in many short blocks are not read. [code]
+
+Run of 2026-12-07 on stored copies of 272 pages of 107 hosts (home pages and article pages): three pages changed, each got its article (`news.jtbc.co.kr` two articles from the App Router stream, 52 → 1,671 and 46 → 987 characters; `tech.kakao.com` from Nuxt 3, 198 → 2,956); no page took more than one second. `https://www.arte.co.kr/art/review/article/10005` (Pages Router): 1,083 characters (site frame only) before, 5,338 after (4,232 of article). The readers parsed real data of Nuxt 3 (`kream.co.kr`, 3.5 MB), Nuxt 2 (`kakaocorp.com`), Arc (`chosun.com`), `__PRELOADED_STATE__` (`wired.com`, `newyorker.com`), and `ng-state` (`angular.dev`); for Apollo only a test fixture. [measured]
 
 ### 3.1 Content guard
 

@@ -224,20 +224,65 @@ def test_fetch_web_delegates_to_fetch_video_on_media_response(monkeypatch):
 
 
 
-# --- Next.js page data (__NEXT_DATA__) ---
+# --- page data of web frameworks (Next.js, Nuxt, Apollo, Redux, JSON-LD) ---
 
-_NEXT_FRAME = "이 사이트의 평가 제도와 신고 절차를 설명하는 안내문입니다. " * 12
+_FRAME = "이 사이트의 평가 제도와 신고 절차를 설명하는 안내문입니다. " * 12
+_TITLE = "빈의 건축 이야기"
+_SENTENCE = "오토 바그너는 빈 분리파의 스승이다. "
+_ARTICLE = "<p>" + _SENTENCE * 30 + '</p><img src="https://img.example.com/photo/wagner.jpg" width="1200" height="800"/><p><a href="https://museum.example.org/wagner">박물관</a> 끝 문장.</p>'
+_OTHER = "<p>" + "다른 기사의 본문은 이 페이지의 본문이 아니다. " * 40 + "</p>"
 
 
-def _next_page(page_props: dict, *, dom_body: str = "") -> str:
+def _json(value) -> str:
     import json
 
-    data = json.dumps({"props": {"pageProps": page_props}, "page": "/review/[id]"}, ensure_ascii=False).replace("<", "\\u003c")
+    return json.dumps(value, ensure_ascii=False).replace("<", "\\u003c")
+
+
+def _page(scripts: str, *, dom_body: str = "") -> str:
     return (
-        '<html><head><title>사이트 : 리뷰</title><meta property="og:title" content="빈의 건축 이야기"/></head>'
-        f'<body><div id="__next"><section class="pop-wrap">{_NEXT_FRAME}</section>{dom_body}</div>'
-        f'<script id="__NEXT_DATA__" type="application/json">{data}</script></body></html>'
+        f'<html><head><title>사이트 : 리뷰</title><meta property="og:title" content="{_TITLE}"/></head>'
+        f'<body><div id="app"><section class="pop-wrap">{_FRAME}</section>{dom_body}</div>{scripts}</body></html>'
     )
+
+
+def _next_pages_router() -> str:
+    data = {"props": {"pageProps": {"data": {"review": {"id": 1, "title": _TITLE, "contents": _ARTICLE}}, "related": [{"title": "다른 기사", "contents": _OTHER}]}}, "page": "/review/[id]"}
+    return f'<script id="__NEXT_DATA__" type="application/json">{_json(data)}</script>'
+
+
+def _next_app_router() -> str:
+    """The stream of the App Router: the long text is a text row (`T` with its byte length), the object refers to it."""
+    stream = f'0:{{"post":{{"title":"{_TITLE}","html":"$1a"}},"related":[{{"title":"다른 기사","html":"$1b"}}]}}\n1a:T{len(_ARTICLE.encode()):x},{_ARTICLE}1b:T{len(_OTHER.encode()):x},{_OTHER}'
+    half = len(stream) // 2
+    return "".join(f"<script>self.__next_f.push([1,{_json(part)}])</script>" for part in (stream[:half], stream[half:]))
+
+
+def _nuxt3() -> str:
+    """devalue form: each value refers to other items by index."""
+    data = [["ShallowReactive", 1], {"data": 2}, {"post": 3, "related": 7}, {"title": 4, "body": 5}, _TITLE, {"html": 6}, _ARTICLE, [8], {"title": 9, "body": 10}, "다른 기사", {"html": 11}, _OTHER]
+    return f'<script type="application/json" id="__NUXT_DATA__">{_json(data)}</script><script>window.__NUXT__={{}};window.__NUXT__.config={{public:{{}}}}</script>'
+
+
+def _nuxt2() -> str:
+    """A function call with JavaScript literals: bare keys, parameters, `void 0`."""
+    return f"<script>window.__NUXT__=(function(a,b,c){{return {{layout:\"default\",data:[{{detail:{{title:b,content:c,image:a,count:3}},related:[{{title:\"다른 기사\",content:{_json(_OTHER)}}}]}}],error:a,serverRendered:true}}}}(void 0,{_json(_TITLE)},{_json(_ARTICLE)}));</script>"
+
+
+def _apollo() -> str:
+    state = {"ROOT_QUERY": {"post": {"__ref": "Post:1"}}, "Post:1": {"__typename": "Post", "title": _TITLE, "body": _ARTICLE}, "Post:2": {"__typename": "Post", "title": "다른 기사", "body": _OTHER}}
+    return f"<script>window.__APOLLO_STATE__={_json(state)};</script>"
+
+
+def _redux_json_parse() -> str:
+    state = {"article": {"current": {"headline": _TITLE, "content": _ARTICLE}}}
+    return f"<script>window.__PRELOADED_STATE__ = JSON.parse({_json(_json(state))});</script>"
+
+
+def _json_ld() -> str:
+    """Only `articleBody` is a body: the long `description` of the same object is not."""
+    data = {"@context": "https://schema.org", "@type": "NewsArticle", "headline": _TITLE, "description": "요약문은 본문이 아니다. " * 200, "articleBody": _ARTICLE}
+    return f'<script type="application/ld+json">{_json(data)}</script>'
 
 
 def _static_only(monkeypatch, html: str) -> None:
@@ -254,36 +299,27 @@ def _static_only(monkeypatch, html: str) -> None:
     monkeypatch.setattr(registry, "_plugin_entries_fn", lambda: [])
 
 
-def test_fetch_web_reads_body_from_next_data(monkeypatch):
-    """A Next.js page that has the article only in __NEXT_DATA__: the static step gives the article, its image, and its link."""
-    article = "<p>" + "오토 바그너는 빈 분리파의 스승이다. " * 30 + '</p><img src="https://img.example.com/photo/wagner.jpg" width="1200" height="800"/><p><a href="https://museum.example.org/wagner">박물관</a> 끝 문장.</p>'
-    other = "<p>" + "다른 기사의 본문은 이 페이지의 본문이 아니다. " * 40 + "</p>"
-    html = _next_page({
-        "data": {"review": {"id": 1, "title": "빈의 건축 이야기", "contents": article}},
-        "related": [{"title": "다른 기사", "contents": other}],
-    })
-    _static_only(monkeypatch, html)
+@pytest.mark.parametrize("scripts", [_next_pages_router, _next_app_router, _nuxt3, _nuxt2, _apollo, _redux_json_parse, _json_ld])
+def test_fetch_web_reads_body_from_page_data(monkeypatch, scripts):
+    """A page that has the article only in its page data: the static step gives the article, its image, and its link, and no other item."""
+    _static_only(monkeypatch, _page(scripts()))
 
     doc = web.fetch_web("https://news.example.com/review/1", full_content=True)
 
     assert doc.meta["fetch_via"] == "static"
-    assert doc.title == "빈의 건축 이야기"
-    assert doc.raw_text.startswith("오토 바그너는 빈 분리파의 스승이다.")
+    assert doc.title == _TITLE
+    assert doc.raw_text.startswith(_SENTENCE.strip())
     assert "끝 문장." in doc.raw_text
     assert "다른 기사의 본문" not in doc.raw_text
+    assert "요약문은 본문이 아니다" not in doc.raw_text
     assert "https://museum.example.org/wagner" in doc.meta["links"]
     assert "https://img.example.com/photo/wagner.jpg" in [image["url"] for image in doc.meta["images"]]
 
 
-def test_fetch_web_keeps_dom_body_of_next_page(monkeypatch):
-    """A Next.js page that also has the article in the server HTML: the page data adds nothing."""
-    sentence = "오토 바그너는 빈 분리파의 스승이다. "
-    html = _next_page(
-        {"data": {"review": {"id": 1, "title": "빈의 건축 이야기", "contents": "<p>" + sentence * 30 + "</p>"}}},
-        dom_body="<article><p>" + sentence * 30 + "</p></article>",
-    )
-    _static_only(monkeypatch, html)
+def test_fetch_web_keeps_dom_body_of_page_with_page_data(monkeypatch):
+    """A page that also has the article in the server HTML: the page data adds nothing."""
+    _static_only(monkeypatch, _page(_next_pages_router(), dom_body=f"<article>{_ARTICLE}</article>"))
 
     doc = web.fetch_web("https://news.example.com/review/1", full_content=True)
 
-    assert doc.raw_text.count(sentence.strip()) == 30
+    assert doc.raw_text.count(_SENTENCE.strip()) == 30
