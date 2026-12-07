@@ -29,10 +29,11 @@
     var name = /^https?:\/\//.test(String(url || "")) ? '<a href="' + esc(url) + '" target="_blank" rel="noopener noreferrer">' + esc(label) + "</a>" : esc(label);
     return name + ' <span class="claire-tag">' + esc(t("console.js.kb.curate_remote_tag", { server: server })) + "</span>";
   }
-  // The tab that the query names (?tab=<id>), when it is one of the tabs of the page.
+  // The tab that the query (?tab=<id>) or URL hash (#layers) names, when it is one of the tabs of the page.
   function tabFromQuery(tabs, first) {
     var wanted = "";
     try { wanted = new URLSearchParams(root.location.search).get("tab") || ""; } catch (_) { wanted = ""; }
+    if (!wanted && root.location.hash) wanted = String(root.location.hash).replace(/^#/, "");
     return tabs.indexOf(wanted) !== -1 ? wanted : first;
   }
   function dateText(seconds) { return seconds ? window.ClaireTime.dateTime(Number(seconds)) : "—"; }
@@ -46,6 +47,8 @@
   var ALIAS_SHARED = "settings-kb-manage-alias-host";
   var DM_PERSONAL = "settings-kb-doc-merge-host";
   var DM_SHARED = "settings-kb-manage-doc-merge-host";
+  var LAYERS_PERSONAL = "settings-kb-layers-host";
+  var LAYERS_SHARED = "settings-kb-manage-layers-host";
   function aliasSlot(hostId) { return '<div data-ac-slot="' + esc(hostId) + '"></div>'; }
   function parkAliasPanel(hostId) {
     var panel = document.getElementById(hostId);
@@ -68,10 +71,29 @@
     var slot = scope.querySelector('[data-dm-slot="' + hostId + '"]');
     if (panel && slot) slot.appendChild(panel);
   }
+  function layersSlot(hostId) { return '<div data-layers-slot="' + esc(hostId) + '"></div>'; }
+  function parkLayersPanel(hostId) {
+    var panel = document.getElementById(hostId);
+    var park = document.querySelector('[data-layers-park="' + hostId + '"]');
+    if (panel && park && panel.parentNode !== park) park.appendChild(panel);
+  }
+  function placeLayersPanel(scope, hostId) {
+    var panel = document.getElementById(hostId);
+    var slot = scope.querySelector('[data-layers-slot="' + hostId + '"]');
+    if (panel && slot) slot.appendChild(panel);
+  }
+  function syncHashTab(host, tabsId, validTabs) {
+    var hashTab = root.location.hash ? String(root.location.hash).replace(/^#/, "") : "";
+    if (!hashTab || validTabs.indexOf(hashTab) === -1) return;
+    var btn = host.querySelector("#" + tabsId + ' [role="tab"][data-tab="' + hashTab + '"]');
+    if (btn && btn.getAttribute("aria-selected") !== "true") btn.click();
+  }
 
   function renderSettingsKb(host, bs) {
-    // ?tab=<id> selects the first tab (the entry address of a notification, docs/design/PWA_NOTIFICATION_DESIGN.md PN4 rule 5).
-    var activeTab = tabFromQuery(["personal", "subs", "rule", "rep", "mem"], "personal");
+    // ?tab=<id> or #layers selects the initial tab (docs/design/PWA_NOTIFICATION_DESIGN.md PN4 rule 5).
+    var personalTabs = ["personal", "subs", "rule", "rep", "mem", "layers"];
+    var activeTab = tabFromQuery(personalTabs, "personal");
+    var hashBound = false;
     var account = (bs && bs.account) || {};
     // The path of the personal knowledge base of the account: "/@user/" in both server modes (KNOWLEDGE_FEDERATION_DESIGN.md Section 15 rule 2); "/" only for an account without a USERNAME.
     var homeHref = account.username ? "/@" + encodeURIComponent(account.username) + "/" : "/";
@@ -387,6 +409,7 @@
     function draw(loadError) {
       parkAliasPanel(ALIAS_PERSONAL);
       parkDmPanel(DM_PERSONAL);
+      parkLayersPanel(LAYERS_PERSONAL);
       host.innerHTML = ui().renderTabs({
         id: "settings-kb-tabs",
         ariaLabel: t("console.js.kb.title"),
@@ -396,13 +419,19 @@
           { id: "subs", label: t("console.js.kb.tab_subs"), icon: "merge", html: buildSubsTab() },
           { id: "rule", label: t("console.js.kb.tab_rule"), icon: "bolt", html: buildRuleTab() },
           { id: "rep", label: t("console.js.kb.tab_rep"), icon: "chart", html: buildRepTab() },
-          { id: "mem", label: t("console.js.kb.tab_mem"), icon: "users", html: buildMemTab() }
+          { id: "mem", label: t("console.js.kb.tab_mem"), icon: "users", html: buildMemTab() },
+          { id: "layers", label: t("console.js.kb.tab_layers"), icon: "layers", html: layersSlot(LAYERS_PERSONAL) }
         ]
       });
       ui().enhance(host);
       placeAliasPanel(host, ALIAS_PERSONAL);
       placeDmPanel(host, DM_PERSONAL);
+      placeLayersPanel(host, LAYERS_PERSONAL);
       on("#settings-kb-tabs", "claire:tabchange", function (_el, ev) { activeTab = ev.detail.tab; });
+      if (!hashBound) {
+        hashBound = true;
+        root.addEventListener("hashchange", function () { syncHashTab(host, "settings-kb-tabs", personalTabs); });
+      }
 
       on("#kb-create-btn", "click", function () { dlgs().openCreateKbDialog({ onCreated: function () { loadAll(); } }); });
       on("#kb-submit-btn", "click", function () { dlgs().openContribPreview({ homeHref: homeHref, onSubmitted: function () { loadAll(); } }); });
@@ -512,10 +541,12 @@
   function renderSettingsKbManage(host, bs) {
     var currentNum = String((bs && bs.kb_number) || "");
     var isAdmin = !!(bs && bs.is_admin);
-    var activeTab = tabFromQuery(["queue", "content", "curate", "merge", "people", "settings", "log"], defaultManageTab());
+    var manageTabs = ["queue", "content", "curate", "layers", "merge", "people", "settings", "log"];
+    var activeTab = tabFromQuery(manageTabs, defaultManageTab());
     var selectedPending = null;
     var selectedSource = "";
     var bound = false;
+    var hashBound = false;
     var view = null;
     var managedList = null;
 
@@ -524,6 +555,7 @@
     function showNone(res) {
       parkAliasPanel(ALIAS_SHARED);
       parkDmPanel(DM_SHARED);
+      parkLayersPanel(LAYERS_SHARED);
       host.innerHTML = '<section class="console-subcard claire-card"><p class="hint claire-hint">' + esc(!res || res.ok ? t("console.js.kb.no_managed_kbs") : ui().errorText(res)) + "</p>" +
         '<div class="console-actions claire-actions"><a class="pref-btn claire-btn" href="/themes">' + esc(t("kb.pub.nav_themes")) + '</a><a class="pref-btn claire-btn sec" href="/settings/kb">' + esc(t("kb.pub.nav_settings")) + "</a></div></section>";
     }
@@ -719,9 +751,9 @@
         '<div class="console-actions">' +
         '<label for="rkb" style="font-weight:600;font-size:0.8125rem">' + esc(t("console.js.kb.switch_kb")) + "</label>" +
         '<select id="rkb" class="pref-select claire-select" style="width:auto;min-width:220px">' +
-        view.managed.map(function (k) { return '<option value="' + esc(k.number) + '"' + (String(k.number) === currentNum ? " selected" : "") + ">" + esc(k.label) + " (" + esc(k.number) + ")</option>"; }).join("") + "</select>" +
+        view.managed.map(function (k) { return '<option value="' + esc(k.number) + '"' + (String(k.number) === currentNum ? " selected" : "") + ">" + esc(k.label) + "</option>"; }).join("") + "</select>" +
         '<span class="claire-tag ' + (isMod ? "ok" : "acc") + '">' + esc(kb.role ? roleLabel(kb.role) : t("kb.role.admin")) + "</span>" + (archived ? " " + stateTag("archived") : "") +
-        '</div><a class="pref-btn pref-btn-sm claire-btn claire-btn-sm" href="' + esc(kbUrl(currentNum)) + '">' + esc(t("console.js.kb.open_kb")) + "</a></div>" +
+        '</div><a class="pref-btn pref-btn-sm claire-btn claire-btn-sm" href="' + esc(kbUrl(currentNum)) + '" target="_blank" rel="noopener noreferrer">' + esc(t("console.js.kb.open_kb")) + " ↗</a></div>" +
         (archived ? '<div class="claire-note warn"><span>' + esc(t("kb.err.kb_archived")) + "</span></div>" : "") + "</section>";
 
       var queue = '<div class="claire-split"><div class="claire-list-col">' +
@@ -812,6 +844,7 @@
         { id: "content", label: t("console.js.kb.tab_content"), icon: "doc", html: content }
       ];
       if (!archived) tabs.push({ id: "curate", label: t("console.js.kb.tab_curate"), icon: "puzzle", html: '<div id="kb-curate-host" class="console-host"><p class="hint claire-hint">' + esc(t("kb.ui.loading")) + "</p></div>" });
+      tabs.push({ id: "layers", label: t("console.js.kb.tab_layers"), icon: "layers", html: layersSlot(LAYERS_SHARED) });
 
       if (isMod) {
         var people = '<section class="console-subcard claire-card"><h2>' + ui().icon("users") + " " + esc(t("console.js.kb.tab_people")) + "</h2>" + ui().renderTable({
@@ -877,13 +910,20 @@
 
       parkAliasPanel(ALIAS_SHARED);
       parkDmPanel(DM_SHARED);
+      parkLayersPanel(LAYERS_SHARED);
       var shownTab = tabs.some(function (tb) { return tb.id === activeTab; }) ? activeTab : tabs[0].id;
       host.innerHTML = head + ui().renderTabs({ id: "kb-manage-tabs", ariaLabel: kb.label || currentNum, active: shownTab, tabs: tabs });
       ui().enhance(host);
       placeAliasPanel(host, ALIAS_SHARED);
       placeDmPanel(host, DM_SHARED);
+      placeLayersPanel(host, LAYERS_SHARED);
+      if (!hashBound) {
+        hashBound = true;
+        root.addEventListener("hashchange", function () { syncHashTab(host, "kb-manage-tabs", manageTabs); });
+      }
       // The selector can change the knowledge base of the page: the panels follow it.
       document.dispatchEvent(new CustomEvent("claire:alias-correction-kb", { detail: { kb: String(currentNum) } }));
+      document.dispatchEvent(new CustomEvent("claire:layers-kb", { detail: { kb: String(currentNum), archived: archived } }));
       if (isMod && !archived) document.dispatchEvent(new CustomEvent("claire:document-merge-kb", { detail: { kb: String(currentNum) } }));
       if (view.sources) drawCuration();
       drawLog();

@@ -852,15 +852,15 @@ def _build_settings_account_section(
         # An account has one personal knowledge base (design Section 3). The page shows its number.
         personal_num = next((ids.format_public_id(kb.number) for kb in owned_themes if kb.is_personal and kb.number is not None), "")
         return SettingsSectionRender(
-            body_html=console_host("settings-kb-host", panel_host="settings:kb") + _alias_correction_host("settings-kb-alias-host", "personal") + _document_merge_host("settings-kb-doc-merge-host", "personal"),
+            body_html=console_host("settings-kb-host", panel_host="settings:kb") + _alias_correction_host("settings-kb-alias-host", "personal") + _document_merge_host("settings-kb-doc-merge-host", "personal") + _layers_bridges_host("settings-kb-layers-host", "personal"),
             extra_bootstrap={"account": {"public_id": str(account.public_id), "display_name": account.display_name, "username": account.username}, "personal_kb_number": personal_num},
-            extra_scripts_html='<script src="/static/js/console_kb.js" defer></script>' + ALIAS_CORRECTION_SCRIPT + DOCUMENT_MERGE_SCRIPT,
+            extra_scripts_html='<script src="/static/js/console_kb.js" defer></script>' + ALIAS_CORRECTION_SCRIPT + DOCUMENT_MERGE_SCRIPT + LAYERS_BRIDGES_SCRIPT,
         )
     elif spec.slug == "kb_manage":
         return SettingsSectionRender(
-            body_html=console_host("settings-kb-manage-host", panel_host="settings:kb_manage") + _alias_correction_host("settings-kb-manage-alias-host", "shared") + _document_merge_host("settings-kb-manage-doc-merge-host", "shared"),
+            body_html=console_host("settings-kb-manage-host", panel_host="settings:kb_manage") + _alias_correction_host("settings-kb-manage-alias-host", "shared") + _document_merge_host("settings-kb-manage-doc-merge-host", "shared") + _layers_bridges_host("settings-kb-manage-layers-host", "shared"),
             extra_bootstrap={"account": {"public_id": str(account.public_id), "display_name": account.display_name, "username": account.username}},
-            extra_scripts_html='<script src="/static/js/console_kb.js" defer></script>' + ALIAS_CORRECTION_SCRIPT + DOCUMENT_MERGE_SCRIPT,
+            extra_scripts_html='<script src="/static/js/console_kb.js" defer></script>' + ALIAS_CORRECTION_SCRIPT + DOCUMENT_MERGE_SCRIPT + LAYERS_BRIDGES_SCRIPT,
         )
     elif spec.slug == "notifications":
         # The session of the page marks the devices that this browser session subscribed (PWA_NOTIFICATION_DESIGN.md PN4 rule 3).
@@ -894,6 +894,8 @@ def _build_settings_account_section(
 ALIAS_CORRECTION_SCRIPT = '<script src="/static/js/console_alias_correction.js" defer></script>'
 # The client panel of document merge proposals and merges (DOCUMENT_MERGE_AND_SPLIT_DESIGN.md Section 11): /settings/kb and /moderation/kb/{number}.
 DOCUMENT_MERGE_SCRIPT = '<script src="/static/js/console_document_merge.js" defer></script>'
+# The client panel of cross-layer theme subscriptions and bridges: /settings/kb and /moderation/kb/{number}.
+LAYERS_BRIDGES_SCRIPT = '<script src="/static/js/console_layers.js" defer></script>'
 
 
 def _alias_correction_host(host_id: str, scope: str) -> str:
@@ -908,6 +910,13 @@ def _document_merge_host(host_id: str, scope: str) -> str:
 
     The host starts in a hidden park: ``console_kb.js`` moves it into the personal tab of ``/settings/kb`` or the ``merge`` tab of ``/moderation/kb/{n}``, and moves it back to the park before each redraw."""
     return f'<div data-dm-park="{escape(host_id)}" hidden>' + console_host(host_id, loading_text=t("console.common.loading"), attrs={"data-console-host": "document-merge", "data-dm-scope": scope, "aria-label": t("console.doc_merge.card_title")}) + "</div>"
+
+
+def _layers_bridges_host(host_id: str, scope: str) -> str:
+    """The host of the cross-layer subscriptions and bridges panel. ``scope``: ``personal`` or ``shared``.
+
+    The host starts in a hidden park: ``console_kb.js`` moves it into the layers tab of ``/settings/kb`` or ``/moderation/kb/{n}``, and moves it back to the park before each redraw."""
+    return f'<div data-layers-park="{escape(host_id)}" hidden>' + console_host(host_id, loading_text=t("console.common.loading"), attrs={"data-console-host": "layers-bridges", "data-layers-scope": scope, "aria-label": t("console.js.kb.tab_layers")}) + "</div>"
 
 
 def _settings_format_bytes(value: int) -> str:

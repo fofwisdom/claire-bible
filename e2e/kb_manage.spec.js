@@ -98,7 +98,7 @@ test('/moderation/kb/101 curation: a source of this server and a source of anoth
   const state = makeState();
   const { calls, unknown } = await installApi(page, state);
   await page.goto('/moderation/kb/101', { waitUntil: 'domcontentloaded' });
-  await expect(page.locator('#kb-manage-tabs [role="tab"]')).toHaveText([/심사 대기열/, '기여', '선별', '문서 병합', '구성원과 역할', '설정', '중재 기록']);
+  await expect(page.locator('#kb-manage-tabs [role="tab"]')).toHaveText([/심사 대기열/, '기여', '선별', '계층 · 브리지', '문서 병합', '구성원과 역할', '설정', '중재 기록']);
   await tab(page, 'curate').click();
   const host = page.locator('#kb-curate-host');
   const sources = host.locator('[data-curate-src]');
@@ -324,7 +324,7 @@ test('/moderation/kb/101 archived: no approve, reject, hide, or remove control, 
   await expect(host.locator('.claire-card').first()).toContainText('보관됨');
   await expect(host.locator('.claire-card').first().locator('.claire-note.warn')).toBeVisible();
   // No curation tab.
-  await expect(page.locator('#kb-manage-tabs [role="tab"]')).toHaveText([/심사 대기열/, '기여', '구성원과 역할', '설정', '중재 기록']);
+  await expect(page.locator('#kb-manage-tabs [role="tab"]')).toHaveText([/심사 대기열/, '기여', '계층 · 브리지', '구성원과 역할', '설정', '중재 기록']);
   await expect(tab(page, 'curate')).toHaveCount(0);
   await expect(page.locator('#kb-curate-host')).toHaveCount(0);
 

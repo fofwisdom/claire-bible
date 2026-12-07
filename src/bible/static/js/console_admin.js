@@ -2042,11 +2042,11 @@
           (themes.length ? themes.map(function (th) {
             return '<button type="button" class="claire-list-item' + (curTh && String(curTh.number) === String(th.number) ? " active" : "") + '" data-pick-th="' + ui.esc(th.number) + '">' +
               '<div class="claire-list-item-row"><strong>' + ui.esc(th.label) + "</strong>" + dlgs.knowledgeTypeTag(th.knowledge_type) + "</div>" +
-              '<div class="claire-list-item-sub"><span>' + ui.esc(th.number) + " · " + ui.esc(tr("console.js.admin.themes.state_" + th.state)) + (th.label_locked ? " · " + ui.esc(tr("console.js.admin.themes.label_locked")) : "") + "</span></div></button>";
+              '<div class="claire-list-item-sub"><span>' + ui.esc(tr("console.js.admin.themes.state_" + th.state)) + (th.label_locked ? " · " + ui.esc(tr("console.js.admin.themes.label_locked")) : "") + "</span></div></button>";
           }).join("") : '<div class="console-subcard claire-card"><p class="hint claire-hint">' + ui.esc(ui.t("kb.ui.empty_list")) + "</p></div>") + "</div>";
 
         var adjRight = '<div class="claire-detail-col"><div class="console-subcard claire-card">' + (curTh ? (
-          '<div class="console-card-head claire-card-head"><h3><a href="/themes/' + ui.esc(curTh.number) + '/">' + ui.esc(curTh.label) + '</a></h3><div class="console-actions claire-actions">' +
+          '<div class="console-card-head claire-card-head"><h3><a href="/themes/' + ui.esc(curTh.number) + '/" target="_blank" rel="noopener noreferrer">' + ui.esc(curTh.label) + ' ↗</a></h3><div class="console-actions claire-actions">' +
           (curTh.label_locked ? '<button type="button" class="pref-btn pref-btn-sm claire-btn sec claire-btn-sm" id="adm-th-unlock">' + ui.esc(tr("console.js.admin.themes.unlock_label")) + "</button>" : "") +
           (curTh.state !== "merged" ? '<button type="button" class="pref-btn pref-btn-danger pref-btn-sm claire-btn danger claire-btn-sm" id="adm-th-merge">' + ui.esc(tr("console.js.admin.themes.merge_btn")) + "</button>" : "") +
           "</div></div>" +
@@ -2056,8 +2056,9 @@
             columns: [
               // A shared knowledge base of another server ("remote" true) has the link to its origin and the domain of its server; its adjustments use "remote_id".
               { label: ui.t("kb.dlg.col_kb"), render: function (k) {
-                if (k.remote) return '<a href="' + ui.esc(k.url) + '" target="_blank" rel="noopener noreferrer">' + ui.esc(k.label) + '</a> <span class="claire-hint">' + ui.esc(k.server) + "</span>";
-                return '<a href="/kb/' + ui.esc(k.number) + '/">' + ui.esc(k.label) + '</a> <span class="claire-hint">' + ui.esc(ui.t(k.is_personal ? "themes.kb_personal" : "themes.kb_shared")) + "</span>";
+                if (k.remote) return '<a href="' + ui.esc(k.url) + '" target="_blank" rel="noopener noreferrer">' + ui.esc(k.label) + ' ↗</a> <span class="claire-hint">' + ui.esc(k.server) + "</span>";
+                var isCanonical = Boolean(!k.is_personal && curTh.canonical_kb_number && String(k.number) === String(curTh.canonical_kb_number));
+                return '<a href="/kb/' + ui.esc(k.number) + '/" target="_blank" rel="noopener noreferrer">' + ui.esc(k.label) + ' ↗</a> <span class="claire-hint">' + ui.esc(ui.t(k.is_personal ? "themes.kb_personal" : "themes.kb_shared")) + "</span>" + (isCanonical ? ' <span class="claire-tag acc" data-theme-canonical-pill="' + ui.esc(k.number) + '">' + ui.esc(tr("console.js.admin.themes.canonical_pill")) + "</span>" : "");
               } },
               { label: tr("console.js.admin.themes.col_membership"), render: function (k) { return '<span class="claire-tag' + (k.excluded ? " danger" : (k.pinned ? " ok" : "")) + '">' + ui.esc(tr(k.excluded ? "console.js.admin.themes.member_excluded" : (k.pinned ? "console.js.admin.themes.member_pinned" : "console.js.admin.themes.member_computed"))) + "</span>" + (k.score != null ? ' <span class="claire-hint">' + ui.esc(Number(k.score).toFixed(2)) + "</span>" : ""); } },
               { label: ui.t("kb.pub.col_actions"), actions: true, render: function (k) {
@@ -2068,6 +2069,15 @@
                 if (!k.pinned) menu.push({ action: "th_pin", value: ref, label: tr("console.js.admin.themes.pin_kb"), icon: "plus" });
                 if (!k.excluded) menu.push({ action: "th_exclude", value: ref, label: tr("console.js.admin.themes.exclude_kb"), icon: "block", danger: true });
                 if (k.pinned || k.excluded) menu.push({ action: "th_computed", value: ref, label: tr("console.js.admin.themes.reset_kb"), icon: "restore" });
+                if (!k.remote && !k.is_personal) {
+                  var isCanonical = Boolean(curTh.canonical_kb_number && String(k.number) === String(curTh.canonical_kb_number));
+                  if (menu.length) menu.push({ sep: true });
+                  if (isCanonical) {
+                    menu.push({ action: "th_canonical_clear", value: k.number, label: tr("console.js.admin.themes.canonical_clear"), icon: "close" });
+                  } else if (!k.excluded) {
+                    menu.push({ action: "th_canonical_set", value: k.number, label: tr("console.js.admin.themes.canonical_set"), icon: "check" });
+                  }
+                }
                 return ui.renderRowMenu(menu, k.label);
               } }
             ],
@@ -2198,9 +2208,10 @@
             }
           });
         });
-        function patchTheme(body) {
+        function patchTheme(body, successMsg) {
           ui.request("/api/admin/themes/" + encodeURIComponent(curTh.number), { method: "PATCH", body: body }).then(function (rr) {
             if (!rr.ok) { fail(rr); return; }
+            if (successMsg) ui.toast(successMsg, "ok");
             load();
           });
         }
@@ -2234,6 +2245,14 @@
           mi.addEventListener("click", function () {
             if (!curTh) return;
             var act = mi.getAttribute("data-menu-action");
+            if (act === "th_canonical_set") {
+              patchTheme({ canonical_kb_number: mi.getAttribute("data-menu-value") }, tr("console.js.admin.themes.canonical_saved"));
+              return;
+            }
+            if (act === "th_canonical_clear") {
+              patchTheme({ canonical_kb_number: null }, tr("console.js.admin.themes.canonical_cleared"));
+              return;
+            }
             setMembership(mi.getAttribute("data-menu-value"), act === "th_pin" ? "pinned" : (act === "th_exclude" ? "excluded" : "computed"));
           });
         });

@@ -2969,9 +2969,16 @@ def create_app(
             "last_activity_at": theme["last_activity_at"],
             "knowledge_bases": knowledge_bases,
         }
+        canonical_kb_number: str | None = None
+        raw_canon_id = theme.get("canonical_kb_id")
+        if raw_canon_id is not None:
+            canon_row = conn.execute("SELECT number FROM knowledge_bases WHERE id=?", (int(raw_canon_id),)).fetchone()
+            if canon_row is not None and canon_row[0] is not None:
+                canonical_kb_number = ids.format_public_id(int(canon_row[0]))
         if admin:
             view["label_locked"] = bool(theme["label_locked"])
             view["computed_at"] = theme["computed_at"]
+            view["canonical_kb_number"] = canonical_kb_number
         return view
 
     def _theme_cards_html(views: list[dict[str, Any]], *, modern: bool = False) -> str:
@@ -3789,9 +3796,10 @@ def create_app(
         return await asyncio.to_thread(_work)
 
     async def admin_theme_route(request: Request) -> JSONResponse:
-        """``PATCH /api/admin/themes/{number}``: ``{"label": "..."}`` renames the theme and locks the label; ``{"label_locked": false}`` gives the label back to the judgement (design Section 8.3)."""
+        """``PATCH /api/admin/themes/{number}``: ``{"label": "..."}`` renames the theme and locks the label; ``{"label_locked": false}`` gives the label back to the judgement (design Section 8.3); ``{"canonical_kb_number": "<number>" | null}`` pins or clears the canonical shared KB."""
         body = await _json_object(request)
         origin = _public_origin(request)
+        principal = request_principal(request)
 
         def _work() -> JSONResponse:
             conn = dbm.connect_existing(s.db_file)
@@ -3806,13 +3814,55 @@ def create_app(
                     if not isinstance(body["label_locked"], bool):
                         return JSONResponse({"error": "label_locked_invalid"}, status_code=400)
                     changes["label_locked"] = 1 if body["label_locked"] else 0
+                canonical_kb_changed = "canonical_kb_number" in body
+                canonical_kb_out: str | None = None
+                if canonical_kb_changed:
+                    if theme["state"] == "merged":
+                        return JSONResponse({"error": "theme_merged"}, status_code=409)
+                    raw_canon = body["canonical_kb_number"]
+                    if raw_canon is None:
+                        changes["canonical_kb_id"] = None
+                        canonical_kb_out = None
+                    else:
+                        if not isinstance(raw_canon, str):
+                            return JSONResponse({"error": "invalid_canonical_kb"}, status_code=400)
+                        cleaned_canon = raw_canon.strip()
+                        if not cleaned_canon or not (cleaned_canon.isascii() and cleaned_canon.isdigit()) or cleaned_canon[0] == "0":
+                            return JSONResponse({"error": "invalid_canonical_kb"}, status_code=400)
+                        try:
+                            parsed_num = ids.parse_public_id(cleaned_canon)
+                        except ValueError:
+                            return JSONResponse({"error": "invalid_canonical_kb"}, status_code=400)
+                        if parsed_num < ids.MIN_CURRENT_NUMBER:
+                            return JSONResponse({"error": "invalid_canonical_kb"}, status_code=400)
+                        try:
+                            target_kb = theme_mgr.get_kb_by_reference(cleaned_canon)
+                        except KnowledgeBaseNotFound:
+                            return JSONResponse({"error": "kb_not_found"}, status_code=404)
+                        if not target_kb.is_shared:
+                            return JSONResponse({"error": "invalid_canonical_kb"}, status_code=400)
+                        kb_wv = themes_store.knowledge_type_for_themes(conn, target_kb.id)
+                        if kb_wv != theme["knowledge_type"]:
+                            return JSONResponse({"error": "canonical_kb_worldview_mismatch"}, status_code=422)
+                        changes["canonical_kb_id"] = int(target_kb.id)
+                        canonical_kb_out = ids.format_public_id(target_kb.number) if target_kb.number is not None else cleaned_canon
                 if not changes:
                     return JSONResponse({"error": "label_required"}, status_code=400)
                 themes_store.update_theme(conn, int(theme["id"]), **changes)
                 conn.commit()
-                return JSONResponse({"ok": True, "theme": _theme_view(conn, themes_store.get_theme(conn, int(theme["id"])) or theme, origin=origin, admin=True)})
+                theme_view = _theme_view(conn, themes_store.get_theme(conn, int(theme["id"])) or theme, origin=origin, admin=True)
             finally:
                 conn.close()
+            if canonical_kb_changed and principal.account_id is not None:
+                auth_conn = auth_db.connect_auth_db(auth_db.auth_db_path(s.data_dir))
+                try:
+                    auth_db.record_admin_audit(auth_conn, actor_account_id=int(principal.account_id), action="theme_canonical_kb", detail={"theme_number": ids.format_public_id(int(theme["number"])), "canonical_kb_number": canonical_kb_out})
+                finally:
+                    auth_conn.close()
+            payload: dict[str, Any] = {"ok": True, "theme": theme_view}
+            if canonical_kb_changed:
+                payload["canonical_kb_number"] = theme_view.get("canonical_kb_number")
+            return JSONResponse(payload)
 
         return await asyncio.to_thread(_work)
 
@@ -4375,7 +4425,7 @@ def create_app(
         )
 
     async def graph_data(request: Request) -> JSONResponse:
-        from ..store.queries import graph_json
+        from ..store.queries import active_relations, graph_json
 
         theme, theme_settings, _ = _get_theme_ctx(request)
         include_hidden = _sees_hidden(request, theme)
@@ -4391,6 +4441,16 @@ def create_app(
             conn = dbm.connect_existing(theme_settings.db_file, readonly=True)
             try:
                 g = graph_json(conn, include_hidden=include_hidden, kb_id=theme.id, include_inferred=include_inferred, as_of=as_of, **_entity_language_kwargs(request))
+                rels_by_triple = {(str(r["source_id"]), str(r["type"]), str(r["target_id"])): r for r in active_relations(conn, kb_id=theme.id, include_inferred=include_inferred, as_of=as_of, include_hidden=include_hidden)}
+                for edge in g.get("edges") or []:
+                    rel = rels_by_triple.get((str(edge.get("from") or ""), str(edge.get("label") or ""), str(edge.get("to") or "")))
+                    edge.setdefault("inferred", bool(rel["inferred"]) if rel is not None else False)
+                    edge.setdefault("origin", rel["origin"] if rel is not None else "asserted")
+                    edge.setdefault("rule_id", rel["rule_id"] if rel is not None else None)
+                    edge.setdefault("valid_from", rel["valid_from"] if rel is not None else None)
+                    edge.setdefault("valid_to", rel["valid_to"] if rel is not None else None)
+                    edge.setdefault("contradiction_group_id", rel["contradiction_group_id"] if rel is not None else None)
+                    edge["sources"] = list(rel.get("sources") or []) if rel is not None else []
                 g["kb_id"] = theme.id
                 g["theme_label"] = theme.label
                 return g

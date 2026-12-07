@@ -42,6 +42,7 @@ This document tells how the web workspace works now. The design principles are i
 | `src/bible/static/css/pipeline_flow.css` | Styles for the shared Proposal 4 (Gemini Neon) 5-stage optical pipeline component and `/about` public overview layout. |
 | `src/bible/static/js/pipeline_flow.js` | Shared `ClairePipelineFlow` (`mount`, `mountAll`) interactive 5-stage pipeline controller mounted on `[data-pipeline-mount]` across `/about` and `/support/pipeline`. |
 | `src/bible/static/js/console_ui.js` | `ClaireConsoleUI`: client HTML builder helpers for console sections (Section 11). |
+| `src/bible/static/js/console_layers.js` | Cross-layer theme subscriptions, bridge suggestion review queue, and manual bridge manager mounted inside `#settings-kb-layers-host` (`/settings/kb`) and `#settings-kb-manage-layers-host` (`/moderation/kb/{number}`). |
 | `src/claire/api/accounts_routes/console_ui.py` | Typed Python HTML builders for server-rendered console sections (Section 11). |
 | `src/claire/api/accounts_routes/pipeline.py` | Shared Gemini Neon JSON serializer (`build_pipeline_view_data`, `render_pipeline_mount_html`) and `/support/pipeline` section builder (`support_pipeline_body`). |
 | `src/claire/api/templates/console_shell.html` | Shared shell template for `/account/*`, `/settings/*`, `/admin/*`, and `/moderation/*` (Section 11). |
@@ -183,6 +184,13 @@ A click on a document row opens the reader. A click on an entity row calls `load
 - Added in the last 7 days: `created_at` (from `GET /graph`) in the last 7 days, newest first. The column is hidden when the list is empty.
 
 The mini map (`drawHomeMiniMap()`) is one static drawing on a 2D canvas. `computeHomeMiniLayout()` runs the engine `Simulation` (`setTopology()`, `snapToHomes()`, `warmup()`) without a `Network` instance and caches the result for each theme, node count, and edge count. A click opens the graph view.
+
+### 4.5 Graph View: Inferred Edges, Edge Proof Inspector, and 2.5D Layer Legend
+
+- **[code]** **Edge metadata (`normalizeGraphPayload()` in `app.js`)**: Every primary edge keeps `inferred`, `origin`, `rule_id`, `valid_from`, `valid_to`, `contradiction_group_id`, and `sources` from `GET /graph` (`src/claire/api/server.py`) and `GET /api/v1/kbs/{kb}/graph`.
+- **[code]** **Inferred-edge filter bar (`#inferred-filter-bar`)**: Mounted inside `#netwrap` below `#legendbar`. Provides the native switch `#inferred-edges-toggle` (`showInferredEdges`) and filter chips `[data-inferred-filter="all|asserted|symmetry|transitivity"]` (`inferredOriginFilter`). `applyView()` filters primary edges while keeping bridge and remote edges controlled by 2.5D layer visibility. Edges with `inferred === true` render with dashed strokes (`[6, 4]`), the `--proto` token color, and an inference badge in the hover `title`.
+- **[code]** **Edge proof inspector (`openEdgeProofCard()`)**: Selecting a single non-bridge edge via `selectEdge` renders `.console-subcard.edge-proof-card` inside `#panel` with clickable source and target entity buttons (`[data-proof-node]`), predicate label, asserted/inferred pill, rule badge (`RULE_SYMMETRY`, `RULE_TRANSITIVE_2HOP`, `RULE_TRANSITIVE_3HOP`), `[valid_from, valid_to)` temporal bounds, `.pref-pill-contradiction` warning badge when `contradiction_group_id` is set, and `#edge-proof-sources-slot` listing clickable supporting documents (`.edge-proof-doc-open` and new-tab `.edge-proof-doc-newtab` links).
+- **[code]** **2.5D layer legend (`renderLayerStackLegend()`)**: `#layerstack` renders inside `#gctxrow` so it does not overlap `#legendbar` or `#inferred-filter-bar`. Remote layer rows show human-readable new-tab links (`a.layerstack-link` to `/themes/{themeNumber}/` and `a.layerstack-kb-link` to `/kb/{kbNumber}/`), and personal owners or shared KB moderators/admins see `.layerstack-manage-link` linking to `/settings/kb#layers` or `/moderation/kb/{kbNumber}#layers`.
 
 ---
 
@@ -345,6 +353,19 @@ Tests that fail before a change: [`IMPLEMENTATION_STATUS.md`](IMPLEMENTATION_STA
   - **Personal KB (`/settings/kb?tab=personal`)**: Document Merge panel for the personal knowledge base owner, with the same `?proposal={id}` and `?merge={id}` deep links.
   - **Admin Graph Maintenance (`/admin/graph`, `src/claire/api/accounts_routes/graph_maintenance.py::admin_graph_body`, `src/bible/static/js/console_graph.js`)**: Replaces the legacy `/dedup/*` card with Document Merge settings (`GET`/`PUT /api/admin/graph/document-merge/settings`), on-demand sweep execution (`POST /api/admin/graph/document-merge/sweep`), label precision report and per-KB counts (`GET /api/admin/graph/document-merge/report`, showing counts only for other accounts' personal KBs), and proposal inspection (`GET /api/admin/graph/document-merge/proposals`).
 - **Proposal and Merge Cards (`DOCUMENT_MERGE_AND_SPLIT_DESIGN.md` §11)**: Proposal cards show kind, members, compilation order and proposed title, deterministic signals, LLM relation/confidence/rationale/verified quotes, and predicted `apply` effects, with person-only verdict buttons (`apply` `.pref-btn-accent`, `reject` `.pref-btn` + optional note, `unsure` `.pref-btn`) and no member-selection or representative-selection checkboxes (`R1`). Merge cards show members, kind, applied metadata, proposal link, successor chain, and `.pref-btn-danger` split control (with reason, no step-up required).
+
+### 11.6 Layer Subscriptions, Canonical Theme KBs, and Admin TBox Graph UI
+
+- **[code]** **Layer and bridge tab (`src/bible/static/js/console_kb.js`, `src/bible/static/js/console_layers.js`)**: `/settings/kb` and `/moderation/kb/{number}` render `#settings-kb-layers-host` and `#settings-kb-manage-layers-host` (`src/claire/api/accounts_routes/console.py::_layers_bridges_host`), mounted into the `layers` tab (`#layers` URL hash supported) with three top-level `.console-subcard` sections:
+  - `#layers-subscriptions-card`: lists active subscriptions (`GET /api/v1/kbs/{kb}/layers`) with theme/KB new-tab links, `preferred_kb_number` selector + open link, `auto_ground_ingest` native switch (`PATCH`), stale-vs-purge unsubscribe modal (`DELETE ?purge_bridges=...`), and inline subscription creation (`#layers-subscribe-form`).
+  - `#layers-suggestions-card`: filterable review queue (`GET /api/v1/kbs/{kb}/bridge-suggestions`) with `pending`/`accepted`/`dismissed`/`all` filters, `#layers-sugg-subscribe` option, and Accept/Dismiss actions.
+  - `#layers-bridges-card`: filterable cross-layer bridge table (`GET /api/v1/kbs/{kb}/bridges`) with reject (`?reject=true`) and delete controls plus inline manual bridge form (`#layers-manual-bridge-form`) surfacing `422` worldview/homonym guards cleanly.
+- **[code]** **Canonical shared KB on `/moderation/themes` (`src/bible/static/js/console_admin.js`)**: `initAdminThemesV2` renders human-readable theme and KB new-tab links without raw ID clutter, highlights the pinned canonical shared KB with `[data-theme-canonical-pill]`, and exposes `th_canonical_set` / `th_canonical_clear` row menu actions calling `PATCH /api/admin/themes/{number}`.
+- **[code]** **Admin Graph Phase 2 (`src/bible/static/js/console_graph.js`, `src/claire/api/accounts_routes/graph_maintenance.py::admin_graph_body`)**:
+  - `overviewCard()` and KB selectors use human-readable KB names and new-tab links (`open_kb`) without raw ID clutter.
+  - `tboxReconcileCard()` (`#admin-graph-tbox-reconcile`) executes `POST /api/admin/graph/tbox/reconcile` in Dry-Run or Apply mode (`max_hops` 2 or 3) and renders `CUI.statRow` KPIs (`[data-tbox-kpi]`).
+  - `contradictionsCard()` (`#admin-graph-contradictions`) shows KB/document new-tab links, proposition `origin`/`rule_id`/`confidence`, evidence quotes, inline `valid_from`/`valid_to` inputs (`[data-prop-save]` -> `PATCH /api/admin/graph/propositions/{prop_id}` `update_temporal`), and confirm-gated non-destructive retract (`[data-prop-retract]`).
+  - `tboxSchemaCard()` (`#admin-graph-tbox-schema`) fetches `GET /api/admin/graph/tbox/schema` and switches between the 16-class inheritance/disjoint hierarchy (`#admin-graph-tbox-classes`) and searchable 11-relation axiom table (`#admin-graph-tbox-rel-tbody`). Tests: `tests/test_phase2_3_web_ui_api.py`, `e2e/phase2_3_web_ui.spec.js`.
 
 ---
 

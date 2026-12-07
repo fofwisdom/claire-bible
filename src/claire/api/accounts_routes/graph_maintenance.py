@@ -18,7 +18,9 @@ import importlib
 import json
 import logging
 import threading
+import time
 from typing import Any, Final
+from urllib.parse import quote
 
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
@@ -28,10 +30,14 @@ from ...extract import alias_correction as ac
 from ...extract import alias_correction_sweep as acs
 from ...extract.decisions_prelabel import CreateFn
 from ...i18n import t
+from ...ontology import tbox
 from ...store import alias_correction as ac_store
 from ...store import auth_db
 from ...store import db as dbm
 from ...store import document_merge as dm_store
+from ...store import inference
+from ...store import permalinks
+from ...store.temporal import try_normalize_utc_instant
 from .. import alias_correction_view as view
 from ..principal import request_principal
 from ..security import read_json_body
@@ -54,11 +60,16 @@ DOC_MERGE_SETTINGS_API_PATH: Final = "/api/admin/graph/document-merge/settings"
 DOC_MERGE_SWEEP_API_PATH: Final = "/api/admin/graph/document-merge/sweep"
 DOC_MERGE_REPORT_API_PATH: Final = "/api/admin/graph/document-merge/report"
 DOC_MERGE_PROPOSALS_API_PATH: Final = "/api/admin/graph/document-merge/proposals"
+TBOX_RECONCILE_API_PATH: Final = "/api/admin/graph/tbox/reconcile"
+PROPOSITION_PATCH_API_PATH: Final = "/api/admin/graph/propositions/{prop_id}"
+TBOX_SCHEMA_API_PATH: Final = "/api/admin/graph/tbox/schema"
 AUDIT_CLEANUP: Final = "graph_reference_cleanup"
 AUDIT_SETTINGS: Final = "alias_correction_settings"
 AUDIT_SWEEP: Final = "alias_correction_sweep"
 AUDIT_DOC_MERGE_SETTINGS: Final = "document_merge_settings"
 AUDIT_DOC_MERGE_SWEEP: Final = "document_merge_sweep"
+AUDIT_TBOX_RECONCILE: Final = "graph_tbox_reconcile"
+AUDIT_PROP_UPDATE: Final = "graph_proposition_update"
 CASES_LIMIT_MAX: Final = 200
 _NO_STORE: Final = {"Cache-Control": "no-store"}
 
@@ -342,6 +353,102 @@ def _doc_merge_sweep_worker(ctx: AccountsContext, kb_ids: list[int] | None, sett
         conn.close()
 
 
+def _table_exists(conn: Any, table_name: str) -> bool:
+    return conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=? LIMIT 1", (table_name,)).fetchone() is not None
+
+
+def _build_contradictions(conn: Any, kbs: list[view.KbRow], *, limit: int = 50) -> list[dict[str, Any]]:
+    """Return active contradiction groups with proposition metadata and document evidence URLs."""
+    if not kbs or not _table_exists(conn, "propositions"):
+        return []
+    has_docs = _table_exists(conn, "documents")
+    has_permalinks = _table_exists(conn, "permalinks")
+    has_relations = _table_exists(conn, "relations")
+    out: list[dict[str, Any]] = []
+    for kb in kbs:
+        props = dbm.list_kb_propositions(conn, kb.id, only_contradictions=True)
+        if not props:
+            continue
+        ent_names = {str(r["id"]): str(r["name"]) for r in conn.execute("SELECT id, name FROM entities WHERE kb_id = ?", (kb.id,)).fetchall()}
+        rel_sources_by_triple: dict[tuple[str, str, str], list[str]] = {}
+        if has_relations:
+            for rr in conn.execute("SELECT source_id, type, target_id, sources FROM relations WHERE kb_id = ?", (kb.id,)).fetchall():
+                try:
+                    raw_srcs = json.loads(rr["sources"] or "[]")
+                except (TypeError, ValueError):
+                    raw_srcs = []
+                if isinstance(raw_srcs, list):
+                    rel_sources_by_triple[(str(rr["source_id"]), str(rr["type"]), str(rr["target_id"]))] = [str(s) for s in raw_srcs if isinstance(s, str) and s.strip()]
+        doc_ids_set: set[str] = set()
+        prop_raw_ev: dict[str, list[dict[str, Any]]] = {}
+        for p in props:
+            pid = str(p["id"])
+            raw_ev = list(p.get("evidence") or [])
+            if not raw_ev and p.get("object_entity_id"):
+                fallback_docs = rel_sources_by_triple.get((str(p["subject_entity_id"]), str(p["predicate"]), str(p["object_entity_id"])), [])
+                raw_ev = [{"quote": None, "document_id": did} for did in fallback_docs]
+            prop_raw_ev[pid] = raw_ev
+            for ev in raw_ev:
+                did = ev.get("document_id")
+                if isinstance(did, str) and did.strip():
+                    doc_ids_set.add(did.strip())
+        doc_ids = sorted(doc_ids_set)
+        doc_titles: dict[str, str] = {}
+        if has_docs and doc_ids:
+            for start in range(0, len(doc_ids), 500):
+                chunk = doc_ids[start : start + 500]
+                marks = ",".join("?" for _ in chunk)
+                for dr in conn.execute(f"SELECT id, title FROM documents WHERE kb_id = ? AND id IN ({marks})", (kb.id, *chunk)).fetchall():
+                    doc_titles[str(dr["id"])] = str(dr["title"] or "")
+        doc_tokens = permalinks.tokens_of(conn, "document", doc_ids) if (has_permalinks and doc_ids) else {}
+        kb_url = kb.path or f"/kb/{kb.number}/"
+
+        by_group: dict[str, list[dict[str, Any]]] = {}
+        for p in props:
+            cg_id = p.get("contradiction_group_id")
+            if cg_id:
+                by_group.setdefault(str(cg_id), []).append(p)
+        for cg_id, group_props in sorted(by_group.items()):
+            prop_items: list[dict[str, Any]] = []
+            for p in group_props:
+                pid = str(p["id"])
+                ev_items: list[dict[str, Any]] = []
+                for ev in prop_raw_ev.get(pid, []):
+                    raw_did = ev.get("document_id")
+                    did = raw_did.strip() if isinstance(raw_did, str) and raw_did.strip() else None
+                    token = doc_tokens.get(did) if did else None
+                    doc_url = permalinks.permalink_path(token) if token else (f"{kb_url}?doc={quote(did, safe='')}" if did else None)
+                    ev_items.append({
+                        "quote": ev.get("quote"),
+                        "document_id": did,
+                        "document_title": doc_titles.get(did) if did else None,
+                        "document_url": doc_url,
+                    })
+                prop_items.append({
+                    "id": pid,
+                    "subject": ent_names.get(str(p["subject_entity_id"]), str(p["subject_entity_id"])),
+                    "predicate": str(p["predicate"]),
+                    "object": ent_names.get(str(p["object_entity_id"]), str(p["object_entity_id"])) if p.get("object_entity_id") else None,
+                    "literal_text": p.get("literal_text"),
+                    "origin": str(p["origin"]),
+                    "rule_id": p.get("rule_id"),
+                    "confidence": float(p.get("confidence", 1.0)),
+                    "valid_from": p.get("valid_from"),
+                    "valid_to": p.get("valid_to"),
+                    "evidence": ev_items,
+                })
+            out.append({
+                "group_id": cg_id,
+                "kb": kb.number,
+                "kb_label": kb.label,
+                "kb_url": kb_url,
+                "propositions": prop_items,
+            })
+            if len(out) >= limit:
+                return out
+    return out
+
+
 def routes(ctx: AccountsContext) -> list[Route]:
     def _admin(request: Request) -> Any | None:
         principal = request_principal(request)
@@ -360,7 +467,7 @@ def routes(ctx: AccountsContext) -> list[Route]:
                 # One read of the document IDs and the entity IDs for all rows (not one scan of all entities for each knowledge base).
                 broken = dbm.heal_graph_dry_run_many(conn, [kb.id for kb in kbs] + others)
                 rows = [dict(kb.to_dict(), **view.kb_counts(conn, [kb.id], broken_by_kb=broken)) for kb in kbs]
-                contradictions = view.kb_contradictions(conn, kbs)
+                contradictions = _build_contradictions(conn, kbs)
                 return {"knowledge_bases": rows, "other_personal": dict(view.kb_counts(conn, others, broken_by_kb=broken), knowledge_bases=len(others)), "contradictions": contradictions}
             finally:
                 conn.close()
@@ -781,6 +888,217 @@ def routes(ctx: AccountsContext) -> list[Route]:
         out = await asyncio.to_thread(_list)
         return not_found() if out is None else JSONResponse(out, headers=_NO_STORE)
 
+    async def tbox_reconcile(request: Request) -> Response:
+        principal = _admin(request)
+        if principal is None:
+            return not_found()
+        if not same_origin(request):
+            return json_error(403, "forbidden")
+        body = await read_json_body(request)
+        if not isinstance(body, dict) or "kb" not in body or (set(body) - {"kb", "max_hops", "dry_run"}):
+            return json_error(400, "invalid_request")
+        max_hops = body.get("max_hops", 2)
+        if isinstance(max_hops, bool) or not isinstance(max_hops, int) or max_hops not in (2, 3):
+            return json_error(400, "invalid_request", field="max_hops")
+        dry_run = body.get("dry_run", True)
+        if not isinstance(dry_run, bool):
+            return json_error(400, "invalid_request", field="dry_run")
+
+        def _run() -> dict[str, Any] | None:
+            conn = open_db(ctx, readonly=dry_run)
+            try:
+                scope = _kb_scope(conn, body["kb"], principal.account_id)
+                if scope is None:
+                    return None
+                if scope[1] is None:
+                    visible_ids = {k.id for k in view.content_kbs(conn, principal.account_id)}
+                    summary = inference.reconcile_all_kbs(conn, dry_run=dry_run, max_hops=max_hops)
+                    # B4: do not leak other accounts' personal KB labels, numbers, or sample propositions.
+                    per_kb = [entry for entry in summary.per_kb if int(entry.get("kb_id", -1)) in visible_ids]
+                    result = {
+                        "dry_run": dry_run,
+                        "applied": not dry_run,
+                        "kb": "all",
+                        "kb_label": "all",
+                        "max_hops": max_hops,
+                        "backfilled_propositions": summary.backfilled_propositions,
+                        "symmetry_added": summary.symmetry_added,
+                        "transitive_added": summary.transitive_added,
+                        "contradictions_found": summary.contradictions_found,
+                        "propositions_tagged": summary.propositions_tagged,
+                        "conflicts_cleared": summary.conflicts_cleared,
+                        "per_kb": per_kb,
+                    }
+                else:
+                    rep = inference.reconcile_kb(conn, kb_id=scope[1].id, dry_run=dry_run, max_hops=max_hops)
+                    result = {
+                        "dry_run": dry_run,
+                        "applied": not dry_run,
+                        "kb": scope[0],
+                        "kb_label": scope[1].label,
+                        "max_hops": max_hops,
+                        "backfilled_propositions": rep.backfilled_propositions,
+                        "symmetry_added": rep.symmetry_added,
+                        "transitive_added": rep.transitive_added,
+                        "contradictions_found": rep.contradictions_found,
+                        "propositions_tagged": rep.propositions_tagged,
+                        "conflicts_cleared": rep.conflicts_cleared,
+                        "per_kb": [rep.to_dict()],
+                    }
+            finally:
+                conn.close()
+            if not dry_run:
+                _audit(
+                    ctx,
+                    principal,
+                    AUDIT_TBOX_RECONCILE,
+                    {
+                        "kb": result["kb"],
+                        "max_hops": max_hops,
+                        "backfilled_propositions": result["backfilled_propositions"],
+                        "symmetry_added": result["symmetry_added"],
+                        "transitive_added": result["transitive_added"],
+                        "contradictions_found": result["contradictions_found"],
+                        "propositions_tagged": result["propositions_tagged"],
+                        "conflicts_cleared": result["conflicts_cleared"],
+                    },
+                )
+            return result
+
+        out = await asyncio.to_thread(_run)
+        return not_found() if out is None else JSONResponse(out, headers=_NO_STORE)
+
+    async def proposition_patch(request: Request) -> Response:
+        principal = _admin(request)
+        if principal is None:
+            return not_found()
+        if not same_origin(request):
+            return json_error(403, "forbidden")
+        prop_id = str(request.path_params.get("prop_id") or "").strip()
+        if not prop_id:
+            return not_found()
+        body = await read_json_body(request)
+        if not isinstance(body, dict) or (set(body) - {"kb", "action", "valid_from", "valid_to"}):
+            return json_error(400, "invalid_request")
+        action = body.get("action")
+        if action not in ("update_temporal", "retract"):
+            return json_error(400, "invalid_request", field="action")
+        raw_kb = body.get("kb")
+        if raw_kb == "all":
+            return json_error(400, "invalid_request", field="kb")
+        norm_vf: str | None = None
+        norm_vt: str | None = None
+        if action == "update_temporal":
+            raw_vf = body.get("valid_from")
+            raw_vt = body.get("valid_to")
+            if raw_vf is not None:
+                if not isinstance(raw_vf, str):
+                    return json_error(400, "invalid_temporal_bounds", field="valid_from")
+                if raw_vf.strip():
+                    norm_vf = try_normalize_utc_instant(raw_vf)
+                    if norm_vf is None:
+                        return json_error(400, "invalid_temporal_bounds", field="valid_from")
+            if raw_vt is not None:
+                if not isinstance(raw_vt, str):
+                    return json_error(400, "invalid_temporal_bounds", field="valid_to")
+                if raw_vt.strip():
+                    norm_vt = try_normalize_utc_instant(raw_vt)
+                    if norm_vt is None:
+                        return json_error(400, "invalid_temporal_bounds", field="valid_to")
+            if norm_vf is not None and norm_vt is not None and norm_vf >= norm_vt:
+                return json_error(400, "invalid_temporal_bounds")
+
+        def _update() -> dict[str, Any] | None:
+            conn = open_db(ctx)
+            try:
+                scope = _kb_scope(conn, raw_kb, principal.account_id)
+                if scope is None or scope[1] is None:
+                    return None
+                kb = scope[1]
+                if not _table_exists(conn, "propositions"):
+                    return None
+                row = conn.execute("SELECT * FROM propositions WHERE id = ? AND kb_id = ? AND superseded_at IS NULL", (prop_id, kb.id)).fetchone()
+                if row is None:
+                    return None
+                subj = str(row["subject_entity_id"])
+                pred = str(row["predicate"])
+                obj = str(row["object_entity_id"]) if row["object_entity_id"] is not None else None
+                if action == "update_temporal":
+                    conn.execute("UPDATE propositions SET valid_from = ?, valid_to = ? WHERE id = ? AND kb_id = ?", (norm_vf, norm_vt, prop_id, kb.id))
+                    if obj is not None and pred != "observation":
+                        dbm._sync_relation_from_active_propositions(conn, kb.id, subj, pred, obj)
+                else:
+                    # A1: non-destructive retract keeps history with superseded_at set.
+                    ts = time.time()
+                    conn.execute("UPDATE propositions SET superseded_at = COALESCE(superseded_at, ?), contradiction_group_id = NULL WHERE id = ? AND kb_id = ?", (ts, prop_id, kb.id))
+                    if obj is not None and pred != "observation":
+                        still_active = conn.execute("SELECT 1 FROM propositions WHERE kb_id = ? AND subject_entity_id = ? AND predicate = ? AND object_entity_id = ? AND superseded_at IS NULL LIMIT 1", (kb.id, subj, pred, obj)).fetchone()
+                        if still_active is not None:
+                            dbm._sync_relation_from_active_propositions(conn, kb.id, subj, pred, obj)
+                        else:
+                            rel_cols = {str(r[1]) for r in conn.execute("PRAGMA table_info(relations)").fetchall()}
+                            if "superseded_at" in rel_cols:
+                                conn.execute("UPDATE relations SET superseded_at = COALESCE(superseded_at, ?) WHERE kb_id = ? AND type = ? AND source_id = ? AND target_id = ?", (ts, kb.id, pred, subj, obj))
+                records, _tagged, _cleared = inference.detect_and_tag_contradictions(conn, kb_id=kb.id, dry_run=False, commit=True)
+                updated = conn.execute("SELECT * FROM propositions WHERE id = ? AND kb_id = ?", (prop_id, kb.id)).fetchone()
+                assert updated is not None
+                prop_payload = {
+                    "id": str(updated["id"]),
+                    "subject_entity_id": str(updated["subject_entity_id"]),
+                    "predicate": str(updated["predicate"]),
+                    "object_entity_id": str(updated["object_entity_id"]) if updated["object_entity_id"] is not None else None,
+                    "literal_text": updated["literal_text"],
+                    "origin": str(updated["origin"]),
+                    "rule_id": updated["rule_id"],
+                    "confidence": float(updated["confidence"]),
+                    "valid_from": updated["valid_from"],
+                    "valid_to": updated["valid_to"],
+                    "superseded_at": updated["superseded_at"],
+                    "contradiction_group_id": updated["contradiction_group_id"],
+                }
+                remaining_count = len(records)
+            finally:
+                conn.close()
+            _audit(ctx, principal, AUDIT_PROP_UPDATE, {"kb": kb.number, "prop_id": prop_id, "action": action, "valid_from": prop_payload["valid_from"], "valid_to": prop_payload["valid_to"], "remaining_contradictions": remaining_count})
+            return {"ok": True, "kb": kb.number, "action": action, "proposition": prop_payload, "remaining_contradictions": remaining_count}
+
+        out = await asyncio.to_thread(_update)
+        return not_found() if out is None else JSONResponse(out, headers=_NO_STORE)
+
+    async def tbox_schema(request: Request) -> Response:
+        if _admin(request) is None:
+            return not_found()
+        classes_out = [
+            {
+                "name": cdef.name,
+                "parent": cdef.parent,
+                "is_abstract": bool(cdef.is_abstract),
+                "is_generic": bool(cdef.is_generic),
+                "disjoint_with": sorted(tbox.effective_disjoint_classes(cdef.name)),
+                "ancestors": list(tbox.ancestors(cdef.name)),
+                "description": cdef.description,
+            }
+            for cdef in tbox.CLASSES.values()
+        ]
+        relations_out = [
+            {
+                "name": rdef.name,
+                "parent": rdef.parent,
+                "domain_types": sorted(rdef.domain_types) if rdef.domain_types is not None else [],
+                "range_types": sorted(rdef.range_types) if rdef.range_types is not None else [],
+                "inverse_of": rdef.inverse_of,
+                "symmetric": bool(rdef.symmetric),
+                "materialize_symmetry": bool(rdef.materialize_symmetry),
+                "transitive": bool(rdef.transitive),
+                "acyclic": bool(rdef.acyclic),
+                "exclusive_temporal": bool(rdef.exclusive_temporal),
+                "disjoint_with": sorted(rdef.disjoint_with),
+                "description": rdef.description,
+            }
+            for rdef in tbox.RELATIONS.values()
+        ]
+        return JSONResponse({"version": tbox.TBOX_VERSION, "classes": classes_out, "relations": relations_out}, headers=_NO_STORE)
+
     return [
         Route(OVERVIEW_API_PATH, overview, methods=["GET", "HEAD"]),
         Route(REFERENCES_API_PATH, references, methods=["GET", "HEAD"]),
@@ -795,6 +1113,9 @@ def routes(ctx: AccountsContext) -> list[Route]:
         Route(DOC_MERGE_SWEEP_API_PATH, doc_merge_sweep, methods=["POST"]),
         Route(DOC_MERGE_REPORT_API_PATH, doc_merge_report, methods=["GET", "HEAD"]),
         Route(DOC_MERGE_PROPOSALS_API_PATH, doc_merge_proposals, methods=["GET", "HEAD"]),
+        Route(TBOX_RECONCILE_API_PATH, tbox_reconcile, methods=["POST"]),
+        Route(PROPOSITION_PATCH_API_PATH, proposition_patch, methods=["PATCH"]),
+        Route(TBOX_SCHEMA_API_PATH, tbox_schema, methods=["GET", "HEAD"]),
     ]
 
 

@@ -24,8 +24,13 @@ MEMBER_SOURCES = ("computed", "admin", "created", "fork")
 
 _THEME_KEYS = (
     "id", "number", "label", "label_locked", "description", "knowledge_type", "state", "merged_into_theme_id",
-    "top_entities", "signature", "last_activity_at", "computed_at", "created_at", "updated_at",
+    "top_entities", "signature", "last_activity_at", "computed_at", "created_at", "updated_at", "canonical_kb_id",
 )
+
+
+def _theme_select_cols(conn: sqlite3.Connection) -> str:
+    cols = {str(r[1]) for r in conn.execute("PRAGMA table_info(themes)").fetchall()}
+    return ", ".join(k if k in cols else f"NULL AS {k}" for k in _THEME_KEYS)
 
 
 def number_is_kb_number(conn: sqlite3.Connection, number: int) -> bool:
@@ -76,17 +81,17 @@ def create_theme(
 
 
 def get_theme(conn: sqlite3.Connection, theme_id: int) -> dict[str, Any] | None:
-    row = conn.execute(f"SELECT {', '.join(_THEME_KEYS)} FROM themes WHERE id=?", (int(theme_id),)).fetchone()
+    row = conn.execute(f"SELECT {_theme_select_cols(conn)} FROM themes WHERE id=?", (int(theme_id),)).fetchone()
     return None if row is None else dict(zip(_THEME_KEYS, tuple(row)))
 
 
 def get_theme_by_number(conn: sqlite3.Connection, number: int) -> dict[str, Any] | None:
-    row = conn.execute(f"SELECT {', '.join(_THEME_KEYS)} FROM themes WHERE number=?", (int(number),)).fetchone()
+    row = conn.execute(f"SELECT {_theme_select_cols(conn)} FROM themes WHERE number=?", (int(number),)).fetchone()
     return None if row is None else dict(zip(_THEME_KEYS, tuple(row)))
 
 
 def list_themes(conn: sqlite3.Connection, *, knowledge_type: str | None = None, include_merged: bool = False) -> list[dict[str, Any]]:
-    sql = f"SELECT {', '.join(_THEME_KEYS)} FROM themes WHERE 1=1"
+    sql = f"SELECT {_theme_select_cols(conn)} FROM themes WHERE 1=1"
     args: list[Any] = []
     if knowledge_type is not None:
         if knowledge_type not in KNOWLEDGE_TYPES:
@@ -156,7 +161,7 @@ def share_a_theme(conn: sqlite3.Connection, kb_a: int, kb_b: int) -> bool:
 
 # --- judgement (design Sections 8.2, 8.3, 8.5; unit CT-5) -----------------------------------------------------------
 
-_THEME_UPDATES = frozenset({"label", "label_locked", "description", "state", "merged_into_theme_id", "top_entities", "signature", "last_activity_at", "computed_at"})
+_THEME_UPDATES = frozenset({"label", "label_locked", "description", "state", "merged_into_theme_id", "top_entities", "signature", "last_activity_at", "computed_at", "canonical_kb_id"})
 _MEMBER_KEYS = ("theme_id", "kb_id", "source", "score", "pinned", "excluded")
 
 

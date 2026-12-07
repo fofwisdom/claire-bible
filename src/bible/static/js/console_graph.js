@@ -56,15 +56,43 @@
 
   function kbOptions(kbs, withAll, selected) {
     var opts = withAll ? [["all", tr("console.js.admin.graph.kb_all")]] : [];
-    kbs.forEach(function (k) { opts.push([k.kb, k.label + " (" + k.kb + ")"]); });
+    kbs.forEach(function (k) { opts.push([k.kb, k.label]); });
     return opts.map(function (o) { return '<option value="' + esc(o[0]) + '"' + (o[0] === selected ? " selected" : "") + ">" + esc(o[1]) + "</option>"; }).join("");
+  }
+
+  function kbSelectHtml(selectId, linkId, kbs, withAll, selected) {
+    return '<div class="console-select-link-row"><select class="pref-input" id="' + esc(selectId) + '">' + kbOptions(kbs, withAll, selected) + '</select><a class="pref-btn pref-btn-sm" id="' + esc(linkId) + '" href="#" target="_blank" rel="noopener noreferrer" hidden>' + esc(tr("console.js.admin.graph.open_kb")) + "</a></div>";
+  }
+
+  function bindKbSelectLink(selectId, linkId) {
+    var sel = document.getElementById(selectId);
+    var link = document.getElementById(linkId);
+    if (!sel || !link) return;
+    function sync() {
+      var val = sel.value;
+      var showLink = Boolean(val && val !== "all");
+      link.hidden = !showLink;
+      if (showLink) link.setAttribute("href", "/kb/" + encodeURIComponent(val) + "/");
+    }
+    sel.addEventListener("change", sync);
+    sync();
+  }
+
+  function dateInputValue(raw) {
+    if (!raw) return "";
+    var m = String(raw).match(/^(\d{4}-\d{2}-\d{2})/);
+    return m ? m[1] : "";
+  }
+
+  function toast(msg, tone) {
+    if (root.ClaireUi && typeof root.ClaireUi.toast === "function") root.ClaireUi.toast(msg, tone);
   }
 
   function confirmDialog(title, text, submitLabel) {
     return root.ClaireUi.openDialog({ title: title, icon: "warning", bodyHtml: '<p>' + esc(text) + "</p>", submitLabel: submitLabel, danger: true });
   }
 
-  var state = { overview: null, settings: null, report: null, pair: null, dmSettings: null, dmReport: null, polling: false, dmPolling: false };
+  var state = { overview: null, settings: null, report: null, pair: null, dmSettings: null, dmReport: null, tboxSchema: null, schemaTab: "classes", schemaSelectedClass: "", schemaRelQuery: "", polling: false, dmPolling: false };
 
   // --- 개요 -------------------------------------------------------------------
 
@@ -74,12 +102,102 @@
     var o = state.overview;
     if (!o) return CUI.card({ title: tr("console.js.admin.graph.overview"), icon: "chart", bodyHtml: '<p class="hint">' + esc(tr("console.common.loading")) + "</p>", split: false });
     var rows = o.knowledge_bases.map(function (k) {
-      return '<tr data-graph-kb="' + esc(k.kb) + '"><td><strong>' + esc(k.label) + '</strong> <code class="pref-mono">' + esc(k.kb) + "</code> " + CUI.pill(tr("console.js.admin.graph.kind." + k.kind), "neutral") + "</td><td>" + num(k.entities) + "</td><td>" + num(k.relations) + '</td><td data-graph-broken="' + esc(k.kb) + '">' + num(k.broken_references) + "</td><td>" + openCases(k.open_cases) + '</td><td data-graph-contradictions="' + esc(k.kb) + '">' + num(k.contradictions || 0) + "</td><td>" + num(k.auto_corrections_7d) + "</td></tr>";
+      return '<tr data-graph-kb="' + esc(k.kb) + '"><td><a href="/kb/' + esc(k.kb) + '/" target="_blank" rel="noopener noreferrer"><strong>' + esc(k.label) + ' ↗</strong></a> ' + CUI.pill(tr("console.js.admin.graph.kind." + k.kind), "neutral") + "</td><td>" + num(k.entities) + "</td><td>" + num(k.relations) + '</td><td data-graph-broken="' + esc(k.kb) + '">' + num(k.broken_references) + "</td><td>" + openCases(k.open_cases) + '</td><td data-graph-contradictions="' + esc(k.kb) + '">' + num(k.contradictions || 0) + "</td><td>" + num(k.auto_corrections_7d) + "</td></tr>";
     }).join("");
     var op = o.other_personal;
     rows += '<tr data-graph-kb="other-personal"><td>' + esc(tr("console.js.admin.graph.other_personal", { count: op.knowledge_bases })) + "</td><td>" + num(op.entities) + "</td><td>" + num(op.relations) + "</td><td>" + num(op.broken_references) + "</td><td>" + openCases(op.open_cases) + "</td><td>" + num(op.contradictions || 0) + "</td><td>" + num(op.auto_corrections_7d) + "</td></tr>";
     var headers = [tr("console.js.admin.graph.col.kb"), tr("console.js.admin.graph.col.entities"), tr("console.js.admin.graph.col.relations"), tr("console.js.admin.graph.col.broken"), tr("console.js.admin.graph.col.open_cases"), tr("console.js.admin.graph.col.contradictions"), tr("console.js.admin.graph.col.auto_7d")];
     return CUI.card({ title: tr("console.js.admin.graph.overview"), icon: "chart", hint: tr("console.js.admin.graph.overview_hint"), bodyHtml: CUI.table({ headers: headers, bodyHtml: rows, ariaLabel: tr("console.js.admin.graph.overview") }), split: false, id: "admin-graph-overview" });
+  }
+
+  function tboxReconcileCard() {
+    var kbs = state.overview ? state.overview.knowledge_bases : [];
+    var hopsHtml = '<select class="pref-input" id="admin-graph-tbox-hops"><option value="2">' + esc(tr("console.js.admin.graph.tbox_hops_2")) + '</option><option value="3">' + esc(tr("console.js.admin.graph.tbox_hops_3")) + "</option></select>";
+    var body = '<div class="console-form-grid">' +
+      CUI.field({ label: tr("console.js.admin.graph.kb"), controlHtml: kbSelectHtml("admin-graph-tbox-kb", "admin-graph-tbox-kb-open", kbs, true, "all") }) +
+      CUI.field({ label: tr("console.js.admin.graph.tbox_hops"), controlHtml: hopsHtml }) +
+      "</div>" +
+      CUI.actions(
+        CUI.btn(tr("console.js.admin.graph.tbox_dry_run"), { id: "admin-graph-tbox-dry-run" }) +
+        CUI.btn(tr("console.js.admin.graph.tbox_apply"), { id: "admin-graph-tbox-apply", variant: "accent" }) +
+        CUI.result("admin-graph-tbox-result")
+      ) +
+      '<div id="admin-graph-tbox-output"></div>';
+    return CUI.card({ title: tr("console.js.admin.graph.tbox_title"), icon: "bolt", hint: tr("console.js.admin.graph.tbox_hint"), bodyHtml: body, split: false, id: "admin-graph-tbox-reconcile" });
+  }
+
+  function tboxOutputHtml(data) {
+    var kbName = data.kb === "all" ? tr("console.js.admin.graph.kb_all") : (data.kb_label || data.kb);
+    var msgKey = data.dry_run ? "console.js.admin.graph.tbox_dry_run_done" : "console.js.admin.graph.tbox_apply_done";
+    var kpis = [
+      { label: tr("console.js.admin.graph.tbox_kpi_backfilled"), value: num(data.backfilled_propositions), attrs: { "data-tbox-kpi": "backfilled" } },
+      { label: tr("console.js.admin.graph.tbox_kpi_symmetry"), value: num(data.symmetry_added), attrs: { "data-tbox-kpi": "symmetry" } },
+      { label: tr("console.js.admin.graph.tbox_kpi_transitive"), value: num(data.transitive_added), attrs: { "data-tbox-kpi": "transitive" } },
+      { label: tr("console.js.admin.graph.tbox_kpi_contradictions"), value: num(data.contradictions_found), attrs: { "data-tbox-kpi": "contradictions" } },
+      { label: tr("console.js.admin.graph.tbox_kpi_tagged"), value: num(data.propositions_tagged), attrs: { "data-tbox-kpi": "tagged" } },
+      { label: tr("console.js.admin.graph.tbox_kpi_cleared"), value: num(data.conflicts_cleared), attrs: { "data-tbox-kpi": "cleared" } }
+    ];
+    return CUI.notice(esc(tr(msgKey, { kb: kbName })), data.dry_run ? "info" : "ok", "", { "data-tbox-mode": data.dry_run ? "dry_run" : "apply" }) + CUI.statRow(kpis);
+  }
+
+  function bindTboxReconcile() {
+    bindKbSelectLink("admin-graph-tbox-kb", "admin-graph-tbox-kb-open");
+    var dryBtn = document.getElementById("admin-graph-tbox-dry-run");
+    var applyBtn = document.getElementById("admin-graph-tbox-apply");
+    var kbSel = document.getElementById("admin-graph-tbox-kb");
+    var hopsSel = document.getElementById("admin-graph-tbox-hops");
+    var out = document.getElementById("admin-graph-tbox-result");
+    var box = document.getElementById("admin-graph-tbox-output");
+    function runReconcile(dryRun) {
+      if (!kbSel || !hopsSel) return;
+      if (dryBtn) dryBtn.disabled = true;
+      if (applyBtn) applyBtn.disabled = true;
+      show(out, "busy", tr("console.js.admin.graph.working"));
+      request("POST", "/api/admin/graph/tbox/reconcile", {
+        kb: kbSel.value,
+        max_hops: parseInt(hopsSel.value, 10) || 2,
+        dry_run: dryRun
+      }).then(function (r) {
+        if (dryBtn) dryBtn.disabled = false;
+        if (applyBtn) applyBtn.disabled = false;
+        if (!r.ok || !r.data) {
+          var msg = errorText(r);
+          show(out, "error", msg);
+          toast(msg, "danger");
+          return;
+        }
+        show(out, "ok", "");
+        if (box) box.innerHTML = tboxOutputHtml(r.data);
+        if (!dryRun) loadOverview();
+      });
+    }
+    if (dryBtn) dryBtn.addEventListener("click", function () { runReconcile(true); });
+    if (applyBtn) applyBtn.addEventListener("click", function () { runReconcile(false); });
+  }
+
+  function contradictionPropHtml(kbNumber, p) {
+    var triple = "<strong>" + esc(p.subject) + "</strong> " + esc(p.predicate) + (p.object ? " → " + esc(p.object) : (p.literal_text ? ": " + esc(p.literal_text) : ""));
+    var meta = '<div class="console-contra-meta">' +
+      CUI.pill(tr("console.js.admin.graph.contradictions.origin") + ": " + p.origin, "neutral") +
+      (p.rule_id ? CUI.pill(p.rule_id, "accent") : "") +
+      "<span>" + esc(tr("console.js.admin.graph.contradictions.confidence")) + ": " + esc(Number(p.confidence != null ? p.confidence : 1).toFixed(2)) + "</span>" +
+      "</div>";
+    var evHtml = (p.evidence || []).map(function (ev) {
+      var quotePart = ev.quote ? '<blockquote class="console-contra-quote">' + esc(ev.quote) + "</blockquote>" : "";
+      var docPart = "";
+      if (ev.document_url) {
+        var docLabel = ev.document_title ? ev.document_title + " ↗" : tr("console.js.admin.graph.contradictions.open_doc");
+        docPart = '<div><a href="' + esc(ev.document_url) + '" target="_blank" rel="noopener noreferrer">' + esc(docLabel) + "</a></div>";
+      }
+      return quotePart + docPart;
+    }).join("");
+    var controls = '<div class="console-contra-controls">' +
+      CUI.field({ label: tr("console.js.admin.graph.contradictions.valid_from"), controlHtml: '<input type="date" class="pref-input" data-prop-vf="' + esc(p.id) + '" value="' + esc(dateInputValue(p.valid_from)) + '"/>' }) +
+      CUI.field({ label: tr("console.js.admin.graph.contradictions.valid_to"), controlHtml: '<input type="date" class="pref-input" data-prop-vt="' + esc(p.id) + '" value="' + esc(dateInputValue(p.valid_to)) + '"/>' }) +
+      CUI.btn(tr("console.js.admin.graph.contradictions.save_temporal"), { sm: true, variant: "accent", attrs: { "data-prop-save": p.id, "data-prop-kb": kbNumber } }) +
+      CUI.btn(tr("console.js.admin.graph.contradictions.retract"), { sm: true, variant: "danger", attrs: { "data-prop-retract": p.id, "data-prop-kb": kbNumber } }) +
+      "</div>";
+    return '<div class="console-contra-prop" data-prop-id="' + esc(p.id) + '"><div>' + triple + "</div>" + meta + evHtml + controls + "</div>";
   }
 
   function contradictionsCard() {
@@ -91,21 +209,83 @@
       body = '<p class="hint" data-contradictions-empty>' + esc(tr("console.js.admin.graph.contradictions.none")) + "</p>";
     } else {
       var rows = groups.map(function (g) {
-        var propSummary = (g.propositions || []).map(function (p) {
-          return esc(p.subject) + " " + esc(p.predicate) + (p.object ? " -> " + esc(p.object) : (p.literal_text ? ": " + esc(p.literal_text) : ""));
-        }).join(" ; ");
-        return '<tr data-contradiction-group="' + esc(g.group_id) + '" data-contradiction-kb="' + esc(g.kb) + '"><td><strong>' + esc(g.kb_label) + '</strong> <code class="pref-mono">' + esc(g.kb) + '</code></td><td><code class="pref-mono">' + esc(g.group_id) + "</code></td><td>" + propSummary + "</td></tr>";
+        var kbHref = g.kb_url || ("/kb/" + encodeURIComponent(g.kb) + "/");
+        var propsHtml = '<div class="console-contra-list">' + (g.propositions || []).map(function (p) { return contradictionPropHtml(g.kb, p); }).join("") + "</div>";
+        return '<tr data-contradiction-group="' + esc(g.group_id) + '" data-contradiction-kb="' + esc(g.kb) + '"><td><a href="' + esc(kbHref) + '" target="_blank" rel="noopener noreferrer"><strong>' + esc(g.kb_label) + ' ↗</strong></a></td><td><code class="pref-mono">' + esc(g.group_id) + "</code></td><td>" + propsHtml + "</td></tr>";
       }).join("");
-      body = CUI.table({ headers: [tr("console.js.admin.graph.contradictions.col.kb"), tr("console.js.admin.graph.contradictions.col.group"), tr("console.js.admin.graph.contradictions.col.propositions")], bodyHtml: rows, ariaLabel: tr("console.js.admin.graph.contradictions.title") });
+      body = CUI.table({ headers: [tr("console.js.admin.graph.contradictions.col.kb"), tr("console.js.admin.graph.contradictions.col.group"), tr("console.js.admin.graph.contradictions.col.propositions")], bodyHtml: rows, ariaLabel: tr("console.js.admin.graph.contradictions.title") }) + CUI.result("admin-graph-contradictions-result");
     }
     return CUI.card({ title: tr("console.js.admin.graph.contradictions.title"), icon: "warning", hint: tr("console.js.admin.graph.contradictions.hint"), bodyHtml: body, split: false, id: "admin-graph-contradictions" });
+  }
+
+  function bindContradictions() {
+    var card = document.getElementById("admin-graph-contradictions");
+    if (!card) return;
+    var out = document.getElementById("admin-graph-contradictions-result");
+    card.querySelectorAll("[data-prop-save]").forEach(function (btn) {
+      btn.addEventListener("click", function () {
+        var propId = btn.getAttribute("data-prop-save");
+        var kbNum = btn.getAttribute("data-prop-kb");
+        var vfEl = card.querySelector('[data-prop-vf="' + propId + '"]');
+        var vtEl = card.querySelector('[data-prop-vt="' + propId + '"]');
+        var validFrom = vfEl && vfEl.value ? vfEl.value : null;
+        var validTo = vtEl && vtEl.value ? vtEl.value : null;
+        btn.disabled = true;
+        show(out, "busy", tr("console.js.admin.graph.working"));
+        request("PATCH", "/api/admin/graph/propositions/" + encodeURIComponent(propId), {
+          kb: kbNum,
+          action: "update_temporal",
+          valid_from: validFrom,
+          valid_to: validTo
+        }).then(function (r) {
+          btn.disabled = false;
+          if (!r.ok) {
+            var msg = errorText(r);
+            show(out, "error", msg);
+            toast(msg, "danger");
+            return;
+          }
+          toast(tr("console.js.admin.graph.contradictions.temporal_saved"), "ok");
+          loadOverview();
+        });
+      });
+    });
+    card.querySelectorAll("[data-prop-retract]").forEach(function (btn) {
+      btn.addEventListener("click", function () {
+        var propId = btn.getAttribute("data-prop-retract");
+        var kbNum = btn.getAttribute("data-prop-kb");
+        confirmDialog(
+          tr("console.js.admin.graph.contradictions.retract_confirm_title"),
+          tr("console.js.admin.graph.contradictions.retract_confirm_text"),
+          tr("console.js.admin.graph.contradictions.retract")
+        ).then(function (rv) {
+          if (rv !== "confirm") return;
+          btn.disabled = true;
+          show(out, "busy", tr("console.js.admin.graph.working"));
+          request("PATCH", "/api/admin/graph/propositions/" + encodeURIComponent(propId), {
+            kb: kbNum,
+            action: "retract"
+          }).then(function (r) {
+            btn.disabled = false;
+            if (!r.ok) {
+              var msg = errorText(r);
+              show(out, "error", msg);
+              toast(msg, "danger");
+              return;
+            }
+            toast(tr("console.js.admin.graph.contradictions.retracted"), "ok");
+            loadOverview();
+          });
+        });
+      });
+    });
   }
 
   // --- 끊긴 참조 정리 ----------------------------------------------------------
 
   function cleanupCard() {
     var kbs = state.overview ? state.overview.knowledge_bases : [];
-    var body = CUI.field({ label: tr("console.js.admin.graph.kb"), controlHtml: '<select class="pref-input" id="admin-graph-ref-kb">' + kbOptions(kbs, true, "all") + "</select>" }) +
+    var body = CUI.field({ label: tr("console.js.admin.graph.kb"), controlHtml: kbSelectHtml("admin-graph-ref-kb", "admin-graph-ref-kb-open", kbs, true, "all") }) +
       CUI.actions(CUI.btn(tr("console.js.admin.graph.ref.check"), { id: "admin-graph-ref-check" }) + CUI.btn(tr("console.js.admin.graph.ref.run"), { id: "admin-graph-ref-run", variant: "danger" }) + CUI.result("admin-graph-ref-result")) +
       '<div id="admin-graph-ref-counts"></div>';
     return CUI.card({ title: tr("console.js.admin.graph.ref.title"), icon: "link", hint: tr("console.js.admin.graph.ref.hint"), bodyHtml: body, split: false, id: "admin-graph-references" });
@@ -118,6 +298,7 @@
   }
 
   function bindCleanup() {
+    bindKbSelectLink("admin-graph-ref-kb", "admin-graph-ref-kb-open");
     var check = document.getElementById("admin-graph-ref-check");
     var run = document.getElementById("admin-graph-ref-run");
     var out = document.getElementById("admin-graph-ref-result");
@@ -217,7 +398,7 @@
     var sc = last.scope;
     if (!sc) return last.kb_scope === "all" ? tr("console.js.admin.graph.kb_all") : "—";
     if (sc.all) return tr("console.js.admin.graph.kb_all");
-    var parts = (sc.knowledge_bases || []).map(function (k) { return k.label + " (" + k.kb + ")"; });
+    var parts = (sc.knowledge_bases || []).map(function (k) { return k.label; });
     if (sc.other_personal) parts.push(tr("console.js.admin.graph.other_personal", { count: sc.other_personal }));
     return parts.join(", ") || "—";
   }
@@ -244,12 +425,13 @@
       }
       body = CUI.kv(rows);
     }
-    body += CUI.field({ label: tr("console.js.admin.graph.kb"), controlHtml: '<select class="pref-input" id="admin-graph-ac-sweep-kb">' + kbOptions(kbs, true, "all") + "</select>" });
+    body += CUI.field({ label: tr("console.js.admin.graph.kb"), controlHtml: kbSelectHtml("admin-graph-ac-sweep-kb", "admin-graph-ac-sweep-kb-open", kbs, true, "all") });
     body += CUI.actions(CUI.btn(tr("console.js.admin.graph.ac.sweep_now"), { id: "admin-graph-ac-sweep", variant: "accent", disabled: !!(rep && rep.running) }) + CUI.result("admin-graph-ac-sweep-result"));
     return CUI.card({ title: tr("console.js.admin.graph.ac.state"), icon: "pulse", hint: tr("console.js.admin.graph.ac.state_hint"), bodyHtml: body, split: false, id: "admin-graph-ac-state" });
   }
 
   function bindSweep() {
+    bindKbSelectLink("admin-graph-ac-sweep-kb", "admin-graph-ac-sweep-kb-open");
     var btn = document.getElementById("admin-graph-ac-sweep");
     if (!btn) return;
     btn.addEventListener("click", function () {
@@ -379,7 +561,7 @@
       }
       html += CUI.kv(rows);
     }
-    html += CUI.field({ label: tr("console.js.admin.graph.kb"), controlHtml: '<select class="pref-input" id="admin-graph-dm-sweep-kb">' + kbOptions(kbs, true, "all") + "</select>" });
+    html += CUI.field({ label: tr("console.js.admin.graph.kb"), controlHtml: kbSelectHtml("admin-graph-dm-sweep-kb", "admin-graph-dm-sweep-kb-open", kbs, true, "all") });
     html += CUI.actions(CUI.btn(tr("console.js.admin.graph.dm.sweep_now"), { id: "admin-graph-dm-sweep", variant: "accent", disabled: !!(rep && rep.running) }) + CUI.result("admin-graph-dm-sweep-result"));
     return "<h3>" + esc(tr("console.js.admin.graph.dm.sweep_section")) + "</h3>" + html;
   }
@@ -408,7 +590,7 @@
     if (!rep) return "<h3>" + esc(tr("console.js.admin.graph.dm.counts_section")) + '</h3><p class="hint">' + esc(tr("console.common.loading")) + "</p>";
     var kbs = rep.knowledge_bases || [];
     var rows = kbs.map(function (k) {
-      return '<tr data-dm-kb="' + esc(k.kb) + '"><td><strong>' + esc(k.label) + '</strong> <code class="pref-mono">' + esc(k.kb) + "</code> " + CUI.pill(tr("console.js.admin.graph.kind." + k.kind), "neutral") + "</td><td>" + num(k.open_candidates) + "</td><td>" + num(k.open_proposals) + "</td><td>" + num(k.open_merges) + "</td><td>" + num(k.split_merges) + "</td></tr>";
+      return '<tr data-dm-kb="' + esc(k.kb) + '"><td><a href="/kb/' + esc(k.kb) + '/" target="_blank" rel="noopener noreferrer"><strong>' + esc(k.label) + ' ↗</strong></a> ' + CUI.pill(tr("console.js.admin.graph.kind." + k.kind), "neutral") + "</td><td>" + num(k.open_candidates) + "</td><td>" + num(k.open_proposals) + "</td><td>" + num(k.open_merges) + "</td><td>" + num(k.split_merges) + "</td></tr>";
     }).join("");
     var op = rep.other_personal || {};
     rows += '<tr data-dm-kb="other-personal"><td>' + esc(tr("console.js.admin.graph.other_personal", { count: op.knowledge_bases || 0 })) + "</td><td>" + num(op.open_candidates || 0) + "</td><td>" + num(op.open_proposals || 0) + "</td><td>" + num(op.open_merges || 0) + "</td><td>" + num(op.split_merges || 0) + "</td></tr>";
@@ -511,6 +693,7 @@
   }
 
   function bindDocMerge() {
+    bindKbSelectLink("admin-graph-dm-sweep-kb", "admin-graph-dm-sweep-kb-open");
     var form = document.getElementById("admin-graph-dm-settings-form");
     if (form) {
       form.addEventListener("submit", function (ev) {
@@ -552,6 +735,128 @@
     }
   }
 
+  // --- TBox 온톨로지 스키마 ------------------------------------------------------
+
+  function tboxClassHierarchyHtml(classes) {
+    var byName = {};
+    var children = {};
+    classes.forEach(function (c) {
+      byName[c.name] = c;
+      children[c.name] = [];
+    });
+    var roots = [];
+    classes.forEach(function (c) {
+      if (c.parent && byName[c.parent]) children[c.parent].push(c);
+      else roots.push(c);
+    });
+    var items = [];
+    function walk(node, depth) {
+      var selected = state.schemaSelectedClass === node.name;
+      var pathText = (node.ancestors && node.ancestors.length) ? node.ancestors.join(" → ") + " → " + node.name : tr("console.js.admin.graph.tbox_schema_root");
+      var pills = (node.is_abstract ? " " + CUI.pill(tr("console.js.admin.graph.tbox_schema_abstract"), "neutral") : "") +
+        (node.is_generic ? " " + CUI.pill(tr("console.js.admin.graph.tbox_schema_generic"), "accent") : "");
+      var disjoints = (node.disjoint_with || []).length
+        ? node.disjoint_with.map(function (d) { return CUI.pill(d, "warn"); }).join(" ")
+        : esc(tr("console.js.admin.graph.tbox_schema_no_disjoint"));
+      items.push(
+        '<li class="console-tbox-node" style="--tbox-depth:' + depth + '" data-tbox-class="' + esc(node.name) + '" data-selected="' + (selected ? "true" : "false") + '">' +
+        '<div class="console-tbox-head"><button type="button" class="pref-btn pref-btn-sm" data-tbox-pick-class="' + esc(node.name) + '"><strong>' + esc(node.name) + '</strong></button><span class="hint">' + esc(pathText) + "</span>" + pills + "</div>" +
+        '<div class="console-contra-meta"><span>' + esc(tr("console.js.admin.graph.tbox_schema_disjoint")) + ":</span> " + disjoints + "</div>" +
+        (node.description ? '<p class="hint">' + esc(node.description) + "</p>" : "") +
+        "</li>"
+      );
+      (children[node.name] || []).forEach(function (ch) { walk(ch, depth + 1); });
+    }
+    roots.forEach(function (r) { walk(r, 0); });
+    return '<ul class="console-tbox-tree" id="admin-graph-tbox-classes">' + items.join("") + "</ul>";
+  }
+
+  function tboxRelationRowsHtml(relations, query) {
+    var q = String(query || "").trim().toLowerCase();
+    var filtered = q ? relations.filter(function (r) {
+      var hay = [r.name, r.parent || "", (r.domain_types || []).join(" "), (r.range_types || []).join(" "), r.description || ""].join(" ").toLowerCase();
+      return hay.indexOf(q) !== -1;
+    }) : relations;
+    return filtered.map(function (r) {
+      var domRng = ((r.domain_types || []).join(", ") || "*") + " → " + ((r.range_types || []).join(", ") || "*");
+      var axioms = [];
+      if (r.symmetric) axioms.push(CUI.pill(tr("console.js.admin.graph.tbox_schema_axiom_symmetric"), "accent"));
+      if (r.transitive) axioms.push(CUI.pill(tr("console.js.admin.graph.tbox_schema_axiom_transitive"), "ok"));
+      if (r.acyclic) axioms.push(CUI.pill(tr("console.js.admin.graph.tbox_schema_axiom_acyclic"), "neutral"));
+      if (r.exclusive_temporal) axioms.push(CUI.pill(tr("console.js.admin.graph.tbox_schema_axiom_exclusive_temporal"), "warn"));
+      if (r.inverse_of) axioms.push(CUI.pill("inverse: " + r.inverse_of, "neutral"));
+      var disjoints = (r.disjoint_with || []).length
+        ? r.disjoint_with.map(function (d) { return CUI.pill(d, "warn"); }).join(" ")
+        : esc(tr("console.js.admin.graph.tbox_schema_no_disjoint"));
+      return '<tr data-tbox-relation="' + esc(r.name) + '"><td><strong>' + esc(r.name) + "</strong>" + (r.description ? '<div class="hint">' + esc(r.description) + "</div>" : "") + "</td><td>" + esc(r.parent || "—") + "</td><td>" + esc(domRng) + "</td><td>" + (axioms.join(" ") || "—") + "</td><td>" + disjoints + "</td></tr>";
+    }).join("");
+  }
+
+  function tboxSchemaCard() {
+    var schema = state.tboxSchema;
+    if (!schema) return CUI.card({ title: tr("console.js.admin.graph.tbox_schema_title"), icon: "book", bodyHtml: '<p class="hint">' + esc(tr("console.common.loading")) + "</p>", split: false, id: "admin-graph-tbox-schema" });
+    var classes = schema.classes || [];
+    var relations = schema.relations || [];
+    var toggleBtns = CUI.actions(
+      CUI.btn(tr("console.js.admin.graph.tbox_schema_classes", { count: classes.length }), { sm: true, variant: state.schemaTab === "classes" ? "accent" : "", attrs: { "data-tbox-schema-tab": "classes", "aria-pressed": state.schemaTab === "classes" ? "true" : "false" } }) +
+      CUI.btn(tr("console.js.admin.graph.tbox_schema_relations", { count: relations.length }), { sm: true, variant: state.schemaTab === "relations" ? "accent" : "", attrs: { "data-tbox-schema-tab": "relations", "aria-pressed": state.schemaTab === "relations" ? "true" : "false" } })
+    );
+    var content = "";
+    if (state.schemaTab === "classes") {
+      content = tboxClassHierarchyHtml(classes);
+    } else {
+      var headers = [
+        tr("console.js.admin.graph.tbox_schema_col_relation"),
+        tr("console.js.admin.graph.tbox_schema_col_parent"),
+        tr("console.js.admin.graph.tbox_schema_col_domain_range"),
+        tr("console.js.admin.graph.tbox_schema_col_axioms"),
+        tr("console.js.admin.graph.tbox_schema_col_disjoint")
+      ];
+      content = CUI.field({ id: "admin-graph-tbox-rel-search", label: tr("console.js.admin.graph.tbox_schema_search"), controlHtml: '<input id="admin-graph-tbox-rel-search" class="pref-input" type="search" value="' + esc(state.schemaRelQuery) + '" placeholder="' + esc(tr("console.js.admin.graph.tbox_schema_search")) + '"/>' }) +
+        CUI.table({ headers: headers, bodyHtml: tboxRelationRowsHtml(relations, state.schemaRelQuery), tbodyId: "admin-graph-tbox-rel-tbody", ariaLabel: tr("console.js.admin.graph.tbox_schema_title") });
+    }
+    return CUI.card({
+      id: "admin-graph-tbox-schema",
+      icon: "book",
+      title: tr("console.js.admin.graph.tbox_schema_title"),
+      badgeHtml: schema.version ? CUI.pill(schema.version, "neutral") : "",
+      hint: tr("console.js.admin.graph.tbox_schema_hint"),
+      bodyHtml: toggleBtns + content,
+      split: false
+    });
+  }
+
+  function bindTboxSchema() {
+    var card = document.getElementById("admin-graph-tbox-schema");
+    if (!card) return;
+    card.querySelectorAll("[data-tbox-schema-tab]").forEach(function (btn) {
+      btn.addEventListener("click", function () {
+        state.schemaTab = btn.getAttribute("data-tbox-schema-tab") || "classes";
+        card.outerHTML = tboxSchemaCard();
+        bindTboxSchema();
+      });
+    });
+    card.querySelectorAll("[data-tbox-pick-class]").forEach(function (btn) {
+      btn.addEventListener("click", function () {
+        var name = btn.getAttribute("data-tbox-pick-class") || "";
+        state.schemaSelectedClass = state.schemaSelectedClass === name ? "" : name;
+        card.querySelectorAll("[data-tbox-class]").forEach(function (li) {
+          li.setAttribute("data-selected", li.getAttribute("data-tbox-class") === state.schemaSelectedClass ? "true" : "false");
+        });
+      });
+    });
+    var search = document.getElementById("admin-graph-tbox-rel-search");
+    if (search) {
+      search.addEventListener("input", function () {
+        state.schemaRelQuery = search.value || "";
+        var tbody = document.getElementById("admin-graph-tbox-rel-tbody");
+        if (tbody && state.tboxSchema) {
+          tbody.innerHTML = tboxRelationRowsHtml(state.tboxSchema.relations || [], state.schemaRelQuery);
+        }
+      });
+    }
+  }
+
   // --- render and load -----------------------------------------------------------
 
   var topHost = null;
@@ -560,9 +865,14 @@
   function renderTop() {
     if (!topHost) return;
     var refCounts = document.getElementById("admin-graph-ref-counts");
-    var kept = refCounts ? refCounts.innerHTML : "";
-    topHost.innerHTML = overviewCard() + contradictionsCard() + cleanupCard() + settingsCard() + stateCard();
-    document.getElementById("admin-graph-ref-counts").innerHTML = kept;
+    var keptRef = refCounts ? refCounts.innerHTML : "";
+    var tboxOut = document.getElementById("admin-graph-tbox-output");
+    var keptTbox = tboxOut ? tboxOut.innerHTML : "";
+    topHost.innerHTML = overviewCard() + tboxReconcileCard() + contradictionsCard() + cleanupCard() + settingsCard() + stateCard();
+    document.getElementById("admin-graph-ref-counts").innerHTML = keptRef;
+    document.getElementById("admin-graph-tbox-output").innerHTML = keptTbox;
+    bindTboxReconcile();
+    bindContradictions();
     bindCleanup();
     bindSettings();
     bindSweep();
@@ -570,8 +880,9 @@
 
   function renderBottom() {
     if (!bottomHost) return;
-    bottomHost.innerHTML = reportCard() + pairCard() + docMergeCard();
+    bottomHost.innerHTML = reportCard() + pairCard() + docMergeCard() + tboxSchemaCard();
     bindDocMerge();
+    bindTboxSchema();
   }
 
   function loadOverview() {
@@ -580,7 +891,10 @@
       var card = document.getElementById("admin-graph-overview");
       if (card && state.overview) card.outerHTML = overviewCard();
       var contraCard = document.getElementById("admin-graph-contradictions");
-      if (contraCard && state.overview) contraCard.outerHTML = contradictionsCard();
+      if (contraCard && state.overview) {
+        contraCard.outerHTML = contradictionsCard();
+        bindContradictions();
+      }
       return r;
     });
   }
@@ -604,7 +918,8 @@
       request("GET", "/api/admin/alias-correction/report"),
       request("GET", "/api/admin/pair-review/report"),
       request("GET", "/api/admin/graph/document-merge/settings"),
-      request("GET", "/api/admin/graph/document-merge/report")
+      request("GET", "/api/admin/graph/document-merge/report"),
+      request("GET", "/api/admin/graph/tbox/schema")
     ]).then(function (all) {
       if (all[0].ok) state.overview = all[0].data;
       if (all[1].ok) state.settings = all[1].data;
@@ -612,6 +927,7 @@
       state.pair = all[3].ok ? all[3].data : { error: errorText(all[3]) };
       if (all[4].ok) state.dmSettings = all[4].data;
       if (all[5].ok) state.dmReport = all[5].data;
+      if (all[6].ok) state.tboxSchema = all[6].data;
       renderTop();
       renderBottom();
       if (!all[1].ok) {

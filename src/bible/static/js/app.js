@@ -630,6 +630,7 @@ let IS_ADMIN=false;
 let relFilter = null;
 let pathMode = false, pathPicks = [], pathNodes = null, pathEdges = null;
 let edgeLabelsByZoom = false, selectedEdgeIds = new Set(), lastZoomTier = 0;
+let showInferredEdges = true, inferredOriginFilter = 'all';
 let graphStabilized = false;
 // --- Context panel on demand (design Section 4.5) ---
 // The right pane has a width on a wide screen only when a context exists (a document, an entity, or the graph view) and the user did not close it.
@@ -916,6 +917,32 @@ function applyHoverHighlight(id){
   }catch(_){}
 }
 
+function cssToken(name, fallback){
+  if(typeof getComputedStyle !== 'function') return fallback;
+  const v = getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+  return v || fallback;
+}
+
+function inferredRuleLabel(ruleId){
+  const r = String(ruleId || '');
+  if(r === 'RULE_SYMMETRY') return tr('ws.graph.edge_proof_rule_symmetry');
+  if(r === 'RULE_TRANSITIVE_2HOP') return tr('ws.graph.edge_proof_rule_transitive_2hop');
+  if(r === 'RULE_TRANSITIVE_3HOP') return tr('ws.graph.edge_proof_rule_transitive_3hop');
+  return r || tr('ws.graph.edge_proof_inferred');
+}
+
+function edgeHoverTitle(e){
+  if(!e) return '';
+  const base = e.label ? String(e.label) : '';
+  if(!e.inferred) return base;
+  const badge = tr('ws.graph.inferred_badge', { rule: inferredRuleLabel(e.rule_id) });
+  const parts = [];
+  if(base) parts.push(base);
+  parts.push(badge);
+  if(e.contradiction_group_id) parts.push(tr('ws.graph.edge_proof_contradiction'));
+  return parts.join(' · ');
+}
+
 // 줌 단계별 기본 엣지 LOD. 강조가 없을 때 기본 엣지는 양끝 노드 타입색 그라디언트(inherit)로
 // 그려 별마다 구성 타입의 색이 은은하게 번지게 한다.
 function idleEdgeStyle(scale){
@@ -936,12 +963,17 @@ function clearHoverHighlight(){
   try{
     const idle = idleEdgeStyle(net.getScale());
     const th = T();
+    const protoColor = cssToken('--proto', '#7c3aed');
 
-    const edgeResets = activeHoverEdges.map(eid => ({
-      id: eid,
-      width: idle.width,
-      color: { color: th.edge, highlight: th.edgeHi, opacity: idle.opacity, inherit: true }
-    }));
+    const edgeResets = activeHoverEdges.map(eid => {
+      const e = allEdges.get(eid);
+      const isInf = Boolean(e && e.inferred);
+      return {
+        id: eid,
+        width: idle.width,
+        color: { color: isInf ? protoColor : th.edge, highlight: isInf ? protoColor : th.edgeHi, opacity: isInf ? Math.max(idle.opacity, 0.55) : idle.opacity, inherit: !isInf }
+      };
+    });
     allEdges.update(edgeResets);
 
     if(activeHoverNodes && activeHoverNodes.length){
@@ -1530,6 +1562,12 @@ document.addEventListener('keydown',e=>{
       deselectEntity();
       return;
     }
+    if(selectedEdgeIds.size){
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      closeEdgeProofCard();
+      return;
+    }
     if(drawerOpen||detailOpen){
       e.preventDefault();
       e.stopImmediatePropagation();
@@ -1634,6 +1672,7 @@ function initGraph(onComplete){
     return;
   }
   ensureLayer25DControls();
+  ensureInferredFilterBar();
   // fetch('graph')
   fetchGraphPayload().then(rawPayload=>{
     const d = normalizeGraphPayload(rawPayload);
@@ -1757,11 +1796,22 @@ function initGraph(onComplete){
     };
     net.on('click', p => {
       if(!p.nodes.length){
+        hideNodePop();
+        if(p.edges && p.edges.length === 1){
+          selectedNodeId=null;
+          currentNodeData=null;
+          nodeLoadSeq++;
+          if(isolatedNodeId) isolatedNodeId = null;
+          if(typeof closeEntityRow === 'function') closeEntityRow();
+          applyView();
+          syncWorkspaceLayout();
+          return;
+        }
         // 빈 캔버스 클릭: inspect 만 해제하고 검색(라벨/의미) 강조 선택은 유지(이슈4).
         // vis 가 내부적으로 선택을 비우므로 그 뒤에 검색 선택을 다시 적용한다.
-        hideNodePop();
         selectedNodeId=null;
         currentNodeData=null;
+        selectedEdgeIds.clear();
         contextPinned=false;
         nodeLoadSeq++;
         if(isolatedNodeId){
@@ -1865,8 +1915,16 @@ function initGraph(onComplete){
     net.on('selectEdge', p=>{
       selectedEdgeIds=new Set(p.edges||[]);
       applyView();
-      if(p && Array.isArray(p.edges) && p.edges.length === 1 && bridgeByEdgeId.has(p.edges[0])){
-        openCrossLayerCard({ bridge: bridgeByEdgeId.get(p.edges[0]) });
+      if(p && Array.isArray(p.edges) && p.edges.length === 1){
+        const eid = p.edges[0];
+        if(bridgeByEdgeId.has(eid)){
+          openCrossLayerCard({ bridge: bridgeByEdgeId.get(eid) });
+        } else {
+          const edgeObj = allEdges && allEdges.get(eid);
+          if(edgeObj && !edgeObj.isBridge && !edgeObj.isRemoteEdge){
+            openEdgeProofCard(edgeObj);
+          }
+        }
       }
     });
     net.on('deselectEdge', ()=>{ selectedEdgeIds.clear(); applyView(); });
@@ -1998,6 +2056,7 @@ function restoreSelection(){
 // 검색·inspect 모두 해제(ESC / 검색창 비우기). synthSet(종합 수집)은 보존.
 function clearSelections(){
   highlightSet=null; selectedNodeId=null; currentNodeData=null;
+  selectedEdgeIds.clear();
   contextPinned = false;
   nodeLoadSeq++;
   if(isolatedNodeId){
@@ -3440,6 +3499,7 @@ function refreshGraph(){
       d.edges.forEach(e=>{
         if(!allEdges.get(e.id)) allEdges.add(e);
         else if(e.isBridge) allEdges.update({id:e.id, bridgeMeta:e.bridgeMeta});
+        else if(!e.isRemoteEdge) allEdges.update({id:e.id, provisional:e.provisional, inferred:e.inferred, origin:e.origin, rule_id:e.rule_id, valid_from:e.valid_from, valid_to:e.valid_to, contradiction_group_id:e.contradiction_group_id, sources:e.sources, title:e.title});
       });
       const freshEdgeIds = new Set(d.edges.map(e => e.id));
       const staleEdgeIds = allEdges.getIds().filter(id => !(Array.isArray(clusterEdges) && clusterEdges.includes(id)) && !freshEdgeIds.has(id));
@@ -3898,6 +3958,7 @@ function applyView(){
   const idle = idleEdgeStyle(net ? net.getScale() : 0.1);
   const defaultEdgeOpacity = idle.opacity;
   const defaultEdgeWidth = idle.width;
+  const protoColor = cssToken('--proto', '#7c3aed');
 
   const edgeUpdates=[];
   allEdges.forEach(e=>{
@@ -3909,6 +3970,18 @@ function applyView(){
       edgeUpdates.push({id:e.id, hidden: !visible});
       return;
     }
+    const isInferred = Boolean(e.inferred);
+    const ruleId = String(e.rule_id || '');
+    if(!showInferredEdges && isInferred) visible = false;
+    if(visible && inferredOriginFilter !== 'all'){
+      if(inferredOriginFilter === 'asserted'){
+        if(isInferred) visible = false;
+      } else if(inferredOriginFilter === 'symmetry'){
+        if(!isInferred || ruleId !== 'RULE_SYMMETRY') visible = false;
+      } else if(inferredOriginFilter === 'transitivity'){
+        if(!isInferred || (ruleId !== 'RULE_TRANSITIVE_2HOP' && ruleId !== 'RULE_TRANSITIVE_3HOP')) visible = false;
+      }
+    }
     if(relFilter && !relFilter.has(e.label)) visible=false;       // 관계 타입 필터
     const onPath = !!(pathEdges && pathEdges.has(e.id));          // 경로 엣지 강조
     const incident = !!(selectedNodeId && (e.from===selectedNodeId || e.to===selectedNodeId));
@@ -3917,8 +3990,8 @@ function applyView(){
 
     let edgeOpacity = defaultEdgeOpacity;
     let edgeWidth = defaultEdgeWidth;
-    let edgeColor = th.edge;
-    let edgeHighlight = th.edgeHi;
+    let edgeColor = isInferred ? protoColor : th.edge;
+    let edgeHighlight = isInferred ? protoColor : th.edgeHi;
     let edgeInherit = false;
 
     if(onPath){
@@ -3930,33 +4003,34 @@ function applyView(){
       if(incident || selected){
         edgeOpacity = 1;
         edgeWidth = 2.5;
-        edgeColor = th.lit;
-        edgeHighlight = th.edgeHi;
+        edgeColor = isInferred ? protoColor : th.lit;
+        edgeHighlight = isInferred ? protoColor : th.edgeHi;
       } else {
         edgeOpacity = 0.04;
         edgeWidth = 0.5;
-        edgeColor = th.edge;
+        edgeColor = isInferred ? protoColor : th.edge;
       }
     } else if(hasFilter){
       if(contextEdge){
         edgeOpacity = 0.45;
         edgeWidth = 1.2;
-        edgeColor = th.edge;
+        edgeColor = isInferred ? protoColor : th.edge;
       } else {
         edgeOpacity = 0.05;
         edgeWidth = 0.5;
-        edgeColor = th.edge;
+        edgeColor = isInferred ? protoColor : th.edge;
       }
     } else {
-      edgeOpacity = defaultEdgeOpacity;
+      edgeOpacity = isInferred ? Math.max(defaultEdgeOpacity, 0.55) : defaultEdgeOpacity;
       edgeWidth = defaultEdgeWidth;
-      edgeColor = th.edge;
-      edgeHighlight = th.edgeHi;
-      edgeInherit = true;
+      edgeColor = isInferred ? protoColor : th.edge;
+      edgeHighlight = isInferred ? protoColor : th.edgeHi;
+      edgeInherit = !isInferred;
     }
 
     const labelOn = onPath || incident || selected || edgeLabelsByZoom;
-    edgeUpdates.push({id:e.id, hidden: !visible, width:edgeWidth,
+    const edgeDashes = isInferred ? [6, 4] : (e.provisional ? true : false);
+    edgeUpdates.push({id:e.id, hidden: !visible, width:edgeWidth, dashes: edgeDashes, title: edgeHoverTitle(e),
       color: {color:edgeColor, highlight:edgeHighlight, opacity:edgeOpacity, inherit:edgeInherit},
       font:{size:labelOn?10:0,color:th.nodeFont,strokeWidth:3,
         strokeColor:netBg}});
@@ -6174,6 +6248,8 @@ function setAccessScope(scope, reason){
     if(l25Btn){ l25Btn.hidden = true; l25Btn.style.display = 'none'; }
     const lStack = document.getElementById('layerstack');
     if(lStack){ lStack.hidden = true; lStack.replaceChildren(); }
+  } else if(layerMode25D){
+    renderLayerStackLegend();
   }
   if(!canWrite()){
     synthSet.clear();
@@ -7098,6 +7174,9 @@ window.claireDebug = {
     });
   },
   get elevationMode(){ return layerMode25D; },
+  get showInferredEdges(){ return showInferredEdges; },
+  get inferredOriginFilter(){ return inferredOriginFilter; },
+  get selectedEdges(){ return [...selectedEdgeIds]; },
   get tilt(){ return net ? net.tilt : 0; },
   get layerStack(){ return layerStackData; },
   get bridges(){ return bridgeDataList; },
@@ -8041,7 +8120,7 @@ function ensure25DStyles(){
     '#layer25d-btn{display:inline-flex;align-items:center;justify-content:center;padding:0;}',
     '#layer25d-btn[aria-pressed="true"]{background:var(--accent);color:#fff;border-color:var(--accent);opacity:1;}',
     '#layer25d-btn .lineicon{width:16px;height:16px;}',
-    '#layerstack{position:absolute;left:14px;top:40px;z-index:5;width:min(248px,calc(100vw - 110px));background:var(--card-bg);border:1px solid var(--border);border-radius:8px;padding:8px 10px;box-shadow:0 4px 16px var(--shadow);font-size:12px;color:var(--fg);}',
+    '#layerstack{position:absolute;left:14px;top:10px;z-index:5;width:min(268px,calc(100vw - 110px));background:var(--card-bg);border:1px solid var(--border);border-radius:8px;padding:8px 10px;box-shadow:0 4px 16px var(--shadow);font-size:12px;color:var(--fg);}',
     '#layerstack[hidden]{display:none!important;}',
     '.layerstack-head{display:flex;align-items:center;justify-content:space-between;gap:6px;margin-bottom:6px;padding-bottom:5px;border-bottom:1px solid var(--border);}',
     '.layerstack-title{font-weight:700;font-size:12px;display:inline-flex;align-items:center;gap:5px;}',
@@ -8101,15 +8180,79 @@ function ensureLayer25DControls(){
     btn.addEventListener('click', toggle25DMode);
     zoomctl.prepend(btn);
   }
+  const gctxrow = document.getElementById('gctxrow');
   const netwrap = document.getElementById('netwrap');
-  if(netwrap && !document.getElementById('layerstack')){
+  const stackHost = gctxrow || netwrap;
+  if(stackHost && !document.getElementById('layerstack')){
     const stack = document.createElement('div');
     stack.id = 'layerstack';
     stack.hidden = !layerMode25D;
     stack.setAttribute('role', 'region');
     stack.setAttribute('aria-label', tr('ws.graph.layer_stack'));
-    netwrap.appendChild(stack);
+    stackHost.appendChild(stack);
   }
+}
+
+function syncInferredFilterUI(){
+  const toggle = document.getElementById('inferred-edges-toggle');
+  if(toggle) toggle.checked = Boolean(showInferredEdges);
+  document.querySelectorAll('#inferred-filter-bar [data-inferred-filter]').forEach(btn => {
+    const mode = btn.getAttribute('data-inferred-filter') || 'all';
+    const active = mode === inferredOriginFilter;
+    btn.classList.toggle('active', active);
+    btn.setAttribute('aria-pressed', active ? 'true' : 'false');
+  });
+}
+
+function setShowInferredEdges(val){
+  showInferredEdges = Boolean(val);
+  syncInferredFilterUI();
+  applyView();
+}
+
+function setInferredOriginFilter(mode){
+  const allowed = ['all', 'asserted', 'symmetry', 'transitivity'];
+  inferredOriginFilter = allowed.includes(mode) ? mode : 'all';
+  syncInferredFilterUI();
+  applyView();
+}
+
+function ensureInferredFilterBar(){
+  const netwrap = document.getElementById('netwrap');
+  if(!netwrap) return;
+  if(document.getElementById('inferred-filter-bar')){
+    syncInferredFilterUI();
+    return;
+  }
+  const bar = document.createElement('div');
+  bar.id = 'inferred-filter-bar';
+  bar.className = 'inferred-filter-bar';
+  bar.setAttribute('role', 'region');
+  bar.setAttribute('aria-label', tr('ws.graph.inferred_toggle'));
+  const modes = [
+    ['all', 'ws.graph.inferred_filter_all'],
+    ['asserted', 'ws.graph.inferred_filter_asserted'],
+    ['symmetry', 'ws.graph.inferred_filter_symmetry'],
+    ['transitivity', 'ws.graph.inferred_filter_transitivity'],
+  ];
+  const chipsHtml = modes.map(([mode, key]) => {
+    const active = mode === inferredOriginFilter;
+    return '<button type="button" class="inferred-chip' + (active ? ' active' : '') + '" data-inferred-filter="' + esc(mode) + '" aria-pressed="' + (active ? 'true' : 'false') + '">' + esc(tr(key)) + '</button>';
+  }).join('');
+  bar.innerHTML = '<label class="inferred-toggle-label" for="inferred-edges-toggle"><input type="checkbox" switch id="inferred-edges-toggle"' + (showInferredEdges ? ' checked' : '') + '/><span>' + esc(tr('ws.graph.inferred_toggle')) + '</span></label><div class="inferred-filter-chips" role="group" aria-label="' + esc(tr('ws.graph.inferred_toggle')) + '">' + chipsHtml + '</div>';
+  const legendbar = document.getElementById('legendbar');
+  if(legendbar && legendbar.parentNode === netwrap){
+    legendbar.insertAdjacentElement('afterend', bar);
+  } else {
+    netwrap.prepend(bar);
+  }
+  const toggle = bar.querySelector('#inferred-edges-toggle');
+  if(toggle){
+    toggle.addEventListener('change', () => setShowInferredEdges(toggle.checked));
+  }
+  bar.querySelectorAll('[data-inferred-filter]').forEach(btn => {
+    btn.addEventListener('click', () => setInferredOriginFilter(btn.getAttribute('data-inferred-filter') || 'all'));
+  });
 }
 
 async function fetchGraphPayload(){
@@ -8174,16 +8317,27 @@ function normalizeGraphPayload(d){
     const fromId = e.from != null ? e.from : e.source_id;
     const toId = e.to != null ? e.to : e.target_id;
     if(fromId == null || toId == null) continue;
-    edges.push({
+    const isInferred = Boolean(e.inferred);
+    const edgeItem = {
       id: e.id || (fromId + '->' + toId + ':' + (e.label || e.type || '')),
       from: fromId,
       to: toId,
       label: e.label != null ? e.label : (e.type || ''),
+      arrows: e.arrows || 'to',
       provisional: Boolean(e.provisional),
-      inferred: Boolean(e.inferred),
+      inferred: isInferred,
+      origin: e.origin != null ? String(e.origin) : (isInferred ? 'rule_inferred' : 'asserted'),
+      rule_id: e.rule_id != null ? String(e.rule_id) : null,
+      valid_from: e.valid_from != null ? String(e.valid_from) : null,
+      valid_to: e.valid_to != null ? String(e.valid_to) : null,
+      contradiction_group_id: e.contradiction_group_id != null ? String(e.contradiction_group_id) : null,
+      sources: Array.isArray(e.sources) ? e.sources : [],
+      dashes: e.dashes || (isInferred ? [6, 4] : false),
       isBridge: Boolean(e.isBridge),
       isRemoteEdge: Boolean(e.isRemoteEdge),
-    });
+    };
+    edgeItem.title = edgeHoverTitle(edgeItem);
+    edges.push(edgeItem);
   }
 
   const curThemeObj = typeof findTheme === 'function' ? findTheme(activeThemeId) : null;
@@ -8209,17 +8363,17 @@ function normalizeGraphPayload(d){
     const z = L.z != null ? +L.z : (L.layer_z != null ? +L.layer_z : (wv === 'fictional' ? -1 : 1));
     if(z === 0) continue;
     const themeNum = L.theme_number != null ? String(L.theme_number) : (L.theme_id != null ? String(L.theme_id) : '');
-    const kbNum = L.resolved_kb_number != null ? String(L.resolved_kb_number) : (L.kb_number != null ? String(L.kb_number) : (L.resolved_kb_id != null ? String(L.resolved_kb_id) : ''));
+    const kbNum = L.resolved_kb_number != null ? String(L.resolved_kb_number) : (L.kb_number != null ? String(L.kb_number) : (L.canonical_kb_number != null ? String(L.canonical_kb_number) : (L.resolved_kb_id != null ? String(L.resolved_kb_id) : '')));
     const layerKey = 'z:' + z + ':' + (themeNum || kbNum || L.id || nextLayers.length);
     if(!(layerKey in layerVisibility)) layerVisibility[layerKey] = true;
     const layerInfo = {
       layerKey,
       z,
       worldview: wv,
-      themeLabel: L.theme_label || L.label || (themeNum ? '#' + themeNum : layerKey),
+      themeLabel: L.theme_label || L.label || (themeNum ? tr('ws.graph.cross_layer_theme') : layerKey),
       themeNumber: themeNum,
       kbNumber: kbNum,
-      kbLabel: L.resolved_kb_label || L.kb_label || '',
+      kbLabel: L.resolved_kb_label || L.kb_label || L.canonical_kb_label || '',
       isPrimary: false,
       nodeCount: 0,
     };
@@ -8368,6 +8522,22 @@ function normalizeGraphPayload(d){
   return { nodes, edges, stats: raw.stats || { entities: primaryIdSet.size, relations: primaryEdgesRaw.length, max_degree: 0 }, layers: layerStackData, bridges: bridgeDataList };
 }
 
+function canManageLayersShortcut(){
+  if(isThemeWorkspace()) return false;
+  if(isSharedWorkspace()){
+    return !KB_ARCHIVED && (IS_ADMIN || canCurate() || KB_CAPS.has('settings') || KB_CAPS.has('review'));
+  }
+  return canWrite();
+}
+
+function layersManageHref(){
+  if(isSharedWorkspace()){
+    const kbNum = currentSharedKbNumber() || (typeof currentKbNumber === 'function' ? currentKbNumber() : '');
+    return /^[1-9]\d*$/.test(String(kbNum || '')) ? rootUrl('moderation/kb/' + encodeURIComponent(kbNum) + '#layers') : '';
+  }
+  return rootUrl('settings/kb#layers');
+}
+
 function renderLayerStackLegend(){
   const stack = document.getElementById('layerstack');
   if(!stack) return;
@@ -8390,18 +8560,46 @@ function renderLayerStackLegend(){
     const wvLabel = tr(wv === 'fictional' ? 'ws.graph.worldview_fictional' : 'ws.graph.worldview_real');
     const focused = activeLayerFocusZ === L.z;
     const checked = L.isPrimary || layerVisibility[L.layerKey] !== false;
+    const hasThemeNum = !L.isPrimary && /^[1-9]\d*$/.test(String(L.themeNumber || ''));
+    const hasKbNum = !L.isPrimary && /^[1-9]\d*$/.test(String(L.kbNumber || ''));
     h += '<div class="layerstack-row' + (focused ? ' focused' : '') + '" role="listitem">';
-    h += '<button type="button" class="layerstack-focus-btn" onclick="setLayerFocus(' + Number(L.z) + ')" aria-pressed="' + (focused ? 'true' : 'false') + '">';
-    h += '<span class="layerstack-z">z=' + esc(zTag) + '</span>';
-    h += '<span class="layerstack-wv ' + wv + '">' + esc(wvLabel) + '</span>';
-    h += '<span class="layerstack-label">' + esc(L.themeLabel || '') + '</span>';
-    h += '</button>';
+    if(L.isPrimary || (!hasThemeNum && !hasKbNum)){
+      h += '<button type="button" class="layerstack-focus-btn" onclick="setLayerFocus(' + Number(L.z) + ')" aria-pressed="' + (focused ? 'true' : 'false') + '">';
+      h += '<span class="layerstack-z">z=' + esc(zTag) + '</span>';
+      h += '<span class="layerstack-wv ' + wv + '">' + esc(wvLabel) + '</span>';
+      h += '<span class="layerstack-label">' + esc(L.themeLabel || '') + '</span>';
+      h += '</button>';
+    } else {
+      h += '<div class="layerstack-row-main">';
+      h += '<button type="button" class="layerstack-focus-pill" onclick="setLayerFocus(' + Number(L.z) + ')" aria-pressed="' + (focused ? 'true' : 'false') + '" title="' + esc(L.themeLabel || zTag) + '">';
+      h += '<span class="layerstack-z">z=' + esc(zTag) + '</span>';
+      h += '<span class="layerstack-wv ' + wv + '">' + esc(wvLabel) + '</span>';
+      h += '</button>';
+      h += '<div class="layerstack-links">';
+      if(hasThemeNum){
+        h += '<a class="layerstack-link" href="' + esc(rootUrl('themes/' + encodeURIComponent(L.themeNumber) + '/')) + '" target="_blank" rel="noopener noreferrer" title="' + esc(L.themeLabel || '') + '">' + esc(L.themeLabel || tr('ws.graph.cross_layer_theme')) + ' ↗</a>';
+      } else {
+        h += '<span class="layerstack-label">' + esc(L.themeLabel || '') + '</span>';
+      }
+      if(hasKbNum){
+        const kbText = L.kbLabel || tr('ws.graph.cross_layer_kb');
+        h += '<a class="layerstack-kb-link" href="' + esc(rootUrl('kb/' + encodeURIComponent(L.kbNumber) + '/')) + '" target="_blank" rel="noopener noreferrer" title="' + esc(kbText) + '">' + esc(kbText) + ' ↗</a>';
+      }
+      h += '</div>';
+      h += '</div>';
+    }
     h += '<input type="checkbox" switch data-layer-key="' + esc(L.layerKey) + '" aria-label="' + esc(tr('ws.graph.layer_toggle_aria', { label: L.themeLabel || zTag })) + '"' + (checked ? ' checked' : '') + (L.isPrimary ? ' disabled' : '') + '/>';
     h += '</div>';
   }
   h += '</div>';
   if(layers.length <= 1){
     h += '<p class="layerstack-hint" style="margin:6px 0 0">' + esc(tr('ws.graph.layer_stack_empty')) + '</p>';
+  }
+  if(canManageLayersShortcut()){
+    const manageHref = layersManageHref();
+    if(manageHref){
+      h += '<div class="layerstack-foot"><a class="layerstack-manage-link" href="' + esc(manageHref) + '" target="_blank" rel="noopener noreferrer">' + esc(tr('ws.graph.layers_manage_link')) + '</a></div>';
+    }
   }
   stack.innerHTML = h;
   stack.querySelectorAll('input[type="checkbox"][switch][data-layer-key]').forEach(sw => {
@@ -8490,6 +8688,124 @@ function openCrossLayerCard(opts){
   openDetailPane();
 }
 
+function resolveEdgeProofDocEntry(src){
+  if(src && typeof src === 'object'){
+    const docId = String(src.id || src.document_id || '');
+    const cached = docId ? docById.get(docId) : null;
+    const title = String(src.title || (cached && cached.title) || tr('home.recent.untitled'));
+    const kbNum = src.kb_number || (cached && cached.kb_number) || currentSharedKbNumber() || (typeof currentKbNumber === 'function' ? currentKbNumber() : '');
+    const href = src.permalink_url || src.document_url || src.permalink || (kbNum && docId ? rootUrl('kb/' + encodeURIComponent(kbNum) + '/?doc=' + encodeURIComponent(docId)) : (docId ? apiUrl('?doc=' + encodeURIComponent(docId)) : ''));
+    return { id: docId, title, href };
+  }
+  const docId = String(src || '');
+  const cached = docId ? docById.get(docId) : null;
+  const title = (cached && cached.title) ? String(cached.title) : tr('home.recent.untitled');
+  const kbNum = (cached && cached.kb_number) || currentSharedKbNumber() || (typeof currentKbNumber === 'function' ? currentKbNumber() : '');
+  const href = (cached && cached.permalink) || (kbNum && docId ? rootUrl('kb/' + encodeURIComponent(kbNum) + '/?doc=' + encodeURIComponent(docId)) : (docId ? apiUrl('?doc=' + encodeURIComponent(docId)) : ''));
+  return { id: docId, title, href };
+}
+
+function renderEdgeProofSourcesHtml(sources){
+  const list = Array.isArray(sources) ? sources.filter(Boolean) : [];
+  if(!list.length){
+    return '<p class="hint" style="margin:2px 0 0">' + esc(tr('ws.graph.edge_proof_no_sources')) + '</p>';
+  }
+  return '<div class="edge-proof-sources" role="list">' + list.map(src => {
+    const entry = resolveEdgeProofDocEntry(src);
+    const openBtn = entry.id
+      ? '<button type="button" class="edge-proof-doc-open" data-proof-doc="' + esc(entry.id) + '" onclick="openEdgeProofDoc(' + jsArg(entry.id) + ')" title="' + esc(entry.title) + '">' + esc(entry.title) + '</button>'
+      : '<span class="edge-proof-doc-open">' + esc(entry.title) + '</span>';
+    const newTabLink = entry.href
+      ? '<a class="edge-proof-doc-newtab" href="' + esc(entry.href) + '" target="_blank" rel="noopener noreferrer" title="' + esc(entry.title) + '" aria-label="' + esc(entry.title) + '">↗</a>'
+      : '';
+    return '<div class="edge-proof-source-row" role="listitem">' + openBtn + newTabLink + '</div>';
+  }).join('') + '</div>';
+}
+
+function renderEdgeProofCardHtml(edgeObj){
+  const srcNode = allNodes && allNodes.get(edgeObj.from);
+  const tgtNode = allNodes && allNodes.get(edgeObj.to);
+  const srcLabel = (srcNode && srcNode.label) || String(edgeObj.from || '');
+  const tgtLabel = (tgtNode && tgtNode.label) || String(edgeObj.to || '');
+  const srcColor = (srcNode && TYPE_COLORS[srcNode.group]) || '#8b949e';
+  const tgtColor = (tgtNode && TYPE_COLORS[tgtNode.group]) || '#8b949e';
+  const isInferred = Boolean(edgeObj.inferred);
+  const originPill = isInferred
+    ? '<span class="pref-pill pref-pill-inferred">' + esc(tr('ws.graph.edge_proof_inferred')) + '</span>'
+    : '<span class="pref-pill pref-pill-asserted">' + esc(tr('ws.graph.edge_proof_asserted')) + '</span>';
+  const conflictPill = edgeObj.contradiction_group_id
+    ? '<span class="pref-pill pref-pill-contradiction" data-contradiction-group="' + esc(edgeObj.contradiction_group_id) + '">⚠ ' + esc(tr('ws.graph.edge_proof_contradiction')) + '</span>'
+    : '';
+  let h = '<section class="console-subcard edge-proof-card" data-edge-id="' + esc(edgeObj.id || '') + '">';
+  h += '<div class="edge-proof-head"><h3 class="edge-proof-title">' + ((window.ClaireIcons && window.ClaireIcons.svg('graph')) || '') + '<span>' + esc(tr('ws.graph.edge_proof_title')) + '</span></h3>';
+  h += '<div class="edge-proof-head-actions">' + originPill + conflictPill + '<button type="button" class="edge-proof-close" onclick="closeEdgeProofCard()" aria-label="' + esc(tr('ws.graph.edge_proof_close')) + '" title="' + esc(tr('ws.graph.edge_proof_close')) + '">✕</button></div></div>';
+  h += '<div class="edge-proof-triple">';
+  h += '<button type="button" class="nodebtn edge-proof-node-btn" data-proof-node="' + esc(edgeObj.from) + '" onclick="focusNode(' + jsArg(edgeObj.from) + ')"><i style="background:' + esc(srcColor) + '"></i>' + esc(srcLabel) + '</button>';
+  h += '<span class="edge-proof-arrow" aria-hidden="true">→</span>';
+  h += '<span class="edge-proof-pred">' + esc(edgeObj.label || '') + '</span>';
+  h += '<span class="edge-proof-arrow" aria-hidden="true">→</span>';
+  h += '<button type="button" class="nodebtn edge-proof-node-btn" data-proof-node="' + esc(edgeObj.to) + '" onclick="focusNode(' + jsArg(edgeObj.to) + ')"><i style="background:' + esc(tgtColor) + '"></i>' + esc(tgtLabel) + '</button>';
+  h += '</div>';
+  h += '<dl class="console-kv">';
+  if(isInferred){
+    h += '<dt>' + esc(tr('ws.graph.edge_proof_rule')) + '</dt><dd><span class="pref-pill">' + esc(inferredRuleLabel(edgeObj.rule_id)) + '</span></dd>';
+  }
+  if(edgeObj.valid_from || edgeObj.valid_to){
+    const vf = edgeObj.valid_from || '−∞';
+    const vt = edgeObj.valid_to || '+∞';
+    h += '<dt>' + esc(tr('ws.graph.edge_proof_temporal')) + '</dt><dd><code>[' + esc(vf) + ', ' + esc(vt) + ')</code></dd>';
+  }
+  h += '<dt>' + esc(tr('ws.graph.edge_proof_sources')) + '</dt><dd id="edge-proof-sources-slot">' + renderEdgeProofSourcesHtml(edgeObj.sources) + '</dd>';
+  h += '</dl>';
+  h += '</section>';
+  return h;
+}
+
+function openEdgeProofCard(edgeObj){
+  const p = document.getElementById('panel');
+  if(!p || !edgeObj) return;
+  selectedNodeId = null;
+  currentNodeData = null;
+  nodeLoadSeq++;
+  contextPinned = true;
+  p.innerHTML = renderEdgeProofCardHtml(edgeObj);
+  openDetailPane();
+  const missingDocIds = (Array.isArray(edgeObj.sources) ? edgeObj.sources : [])
+    .filter(s => typeof s === 'string' && s && !docById.has(s));
+  if(missingDocIds.length && typeof loadDocsById === 'function'){
+    const targetEdgeId = String(edgeObj.id || '');
+    loadDocsById(missingDocIds).then(() => {
+      const card = p.querySelector('.edge-proof-card');
+      if(!card || card.getAttribute('data-edge-id') !== targetEdgeId) return;
+      const slot = document.getElementById('edge-proof-sources-slot');
+      if(slot) slot.innerHTML = renderEdgeProofSourcesHtml(edgeObj.sources);
+    }).catch(() => {});
+  }
+}
+
+function closeEdgeProofCard(){
+  selectedEdgeIds.clear();
+  contextPinned = false;
+  if(net && typeof net.unselectAll === 'function') net.unselectAll();
+  applyView();
+  if(centerView === 'graph' && !selectedNodeId && typeof renderGraphInsights === 'function'){
+    renderGraphInsights();
+  } else if(panel && typeof defaultHint === 'function'){
+    panel.innerHTML = defaultHint();
+  }
+  syncWorkspaceLayout();
+}
+
+function openEdgeProofDoc(docId){
+  if(!docId) return;
+  if(typeof selectDoc === 'function'){
+    selectDoc(docId);
+  } else if(typeof openReader === 'function'){
+    openReader(docId);
+    if(typeof setCenterView === 'function') setCenterView('reader');
+  }
+}
+
 async function diveIntoLayer(kbNumber, themeNumber, targetZ){
   if(net && typeof net.diveToLayer === 'function'){
     try{ await net.diveToLayer(targetZ || 0, 320); }catch(_){}
@@ -8512,5 +8828,10 @@ window.toggle25DMode = toggle25DMode;
 window.setLayerFocus = setLayerFocus;
 window.cycleLayerFocus = cycleLayerFocus;
 window.diveIntoLayer = diveIntoLayer;
+window.setShowInferredEdges = setShowInferredEdges;
+window.setInferredOriginFilter = setInferredOriginFilter;
+window.openEdgeProofCard = openEdgeProofCard;
+window.closeEdgeProofCard = closeEdgeProofCard;
+window.openEdgeProofDoc = openEdgeProofDoc;
 
 

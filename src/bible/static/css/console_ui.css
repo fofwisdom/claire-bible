@@ -386,3 +386,22 @@ body[data-active-area] dialog.console-step-up .console-actions { display: flex; 
 [data-reauth-password][hidden], [data-reauth-idps][hidden] { display: none !important; }
 /* The zone picker of the card "Time zone" (#settings-time-zone): hidden while the switch "Automatic" is on. */
 [data-time-zone-picker][hidden] { display: none; }
+
+/* Select + open link row, contradiction resolution blocks, and TBox schema tree */
+.console-select-link-row { display: flex; align-items: center; gap: 0.375rem; flex-wrap: wrap; min-width: 0; }
+.console-select-link-row > select { flex: 1 1 9rem; min-width: 0; }
+.console-radio-list { display: flex; flex-direction: column; gap: 0.5rem; margin-top: 0.5rem; }
+.console-radio-opt { display: flex; align-items: center; gap: 0.5rem; font-size: 0.8125rem; cursor: pointer; }
+.console-contra-list { display: flex; flex-direction: column; gap: 0.625rem; min-width: 0; }
+.console-contra-prop { display: flex; flex-direction: column; gap: 0.375rem; padding-top: 0.625rem; border-top: 1px solid var(--border); min-width: 0; }
+.console-contra-prop:first-child { padding-top: 0; border-top: 0; }
+.console-contra-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 0.375rem; font-size: 0.75rem; color: var(--muted); }
+.console-contra-quote { margin: 0.125rem 0; padding-left: 0.625rem; border-left: 2px solid var(--border); color: var(--muted); font-size: 0.75rem; line-height: 1.45; }
+.console-contra-controls { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 0.5rem; }
+.console-tbox-tree { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 0.375rem; }
+.console-tbox-node { display: flex; flex-direction: column; gap: 0.25rem; padding: 0.5rem 0.625rem; border-left: 3px solid var(--border); border-radius: 0.375rem; background: var(--panel-bg); margin-left: calc(var(--tbox-depth, 0) * 1rem); min-width: 0; }
+.console-tbox-node[data-selected="true"] { border-left-color: var(--accent); background: var(--active, var(--panel-bg)); }
+.console-tbox-head { display: flex; flex-wrap: wrap; align-items: center; gap: 0.375rem; }
+@container cmain (max-width: 35rem) {
+  .console-tbox-node { margin-left: calc(var(--tbox-depth, 0) * 0.5rem); }
+}

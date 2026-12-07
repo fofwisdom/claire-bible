@@ -85,6 +85,7 @@ SYSTEM = {
     "/admin/storage", "/api/admin/storage", "/api/admin/storage/test",
     # The graph maintenance (ALIAS_CORRECTION_DESIGN.md Section 12.2): the server administrator only.
     "/admin/graph", "/api/admin/graph/overview", "/api/admin/graph/references", "/api/admin/graph/references/cleanup",
+    "/api/admin/graph/tbox/reconcile", "/api/admin/graph/propositions/{prop_id}", "/api/admin/graph/tbox/schema",
     "/api/admin/alias-correction/settings", "/api/admin/alias-correction/sweep", "/api/admin/alias-correction/report", "/api/admin/alias-correction/cases",
     "/api/admin/graph/document-merge/settings", "/api/admin/graph/document-merge/sweep", "/api/admin/graph/document-merge/report", "/api/admin/graph/document-merge/proposals",
     # The laboratory (LABORATORY_DESIGN.md): the server administrator only.
@@ -158,8 +159,10 @@ ADMIN_KEYS = {
     ("PUT", "/api/admin/storage"),
     ("POST", "/api/admin/storage/test"),
     # ALIAS_CORRECTION_DESIGN.md Section 12.2: the graph maintenance.
-    *((m, p) for p in ("/admin/graph", "/api/admin/graph/overview", "/api/admin/graph/references", "/api/admin/alias-correction/settings", "/api/admin/alias-correction/report", "/api/admin/alias-correction/cases") for m in ("GET", "HEAD")),
+    *((m, p) for p in ("/admin/graph", "/api/admin/graph/overview", "/api/admin/graph/references", "/api/admin/graph/tbox/schema", "/api/admin/alias-correction/settings", "/api/admin/alias-correction/report", "/api/admin/alias-correction/cases") for m in ("GET", "HEAD")),
     ("POST", "/api/admin/graph/references/cleanup"),
+    ("POST", "/api/admin/graph/tbox/reconcile"),
+    ("PATCH", "/api/admin/graph/propositions/{prop_id}"),
     ("PUT", "/api/admin/alias-correction/settings"),
     ("POST", "/api/admin/alias-correction/sweep"),
     *((m, p) for p in ("/api/admin/graph/document-merge/settings", "/api/admin/graph/document-merge/report", "/api/admin/graph/document-merge/proposals") for m in ("GET", "HEAD")),

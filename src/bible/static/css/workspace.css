@@ -245,6 +245,47 @@
   #legendbar .reltog{cursor:pointer;padding:1px 7px;border-radius:9px;background:var(--chip-bg);
     border:1px solid var(--border);color:var(--fg);font-size:11px}
   #legendbar .reltog.off{opacity:.4;text-decoration:line-through}
+  /* Inferred-edge filter bar inside #netwrap, below #legendbar */
+  #inferred-filter-bar{display:flex;align-items:center;flex-wrap:wrap;gap:6px 10px;padding:4px 12px;background:var(--panel-bg);border-bottom:1px solid var(--border);font-size:11.5px;color:var(--muted);flex-shrink:0}
+  .inferred-toggle-label{display:inline-flex;align-items:center;gap:6px;color:var(--fg);font-weight:600;cursor:pointer;white-space:nowrap;user-select:none}
+  #inferred-edges-toggle{appearance:none;-webkit-appearance:none;position:relative;width:2rem;height:1.1rem;border-radius:999px;background:var(--border);border:1px solid var(--border);margin:0;padding:0;cursor:pointer;flex-shrink:0;transition:background-color .16s ease,border-color .16s ease}
+  #inferred-edges-toggle::before{content:"";position:absolute;top:0.1rem;left:0.1rem;width:0.78rem;height:0.78rem;border-radius:50%;background:var(--bg);box-shadow:0 1px 2px var(--shadow);transition:transform .16s ease}
+  #inferred-edges-toggle:checked{background:var(--proto);border-color:var(--proto)}
+  #inferred-edges-toggle:checked::before{transform:translateX(0.9rem)}
+  .inferred-filter-chips{display:inline-flex;align-items:center;gap:4px;flex-wrap:wrap}
+  .inferred-chip{padding:2px 8px;border-radius:999px;border:1px solid var(--border);background:var(--chip-bg);color:var(--sec-fg);font-size:11px;font-weight:600;line-height:1.3;cursor:pointer}
+  .inferred-chip:hover{background:var(--hover);border-color:var(--proto);color:var(--fg)}
+  .inferred-chip.active,.inferred-chip[aria-pressed="true"]{background:var(--proto-bg);color:var(--proto);border-color:var(--proto)}
+  /* Edge proof / proposition inspector card in #panel */
+  #panel .console-subcard.edge-proof-card{border:1px solid var(--border);border-radius:8px;padding:10px 12px;margin:8px 0;background:var(--card-bg)}
+  #panel .edge-proof-head{display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap;margin-bottom:8px}
+  #panel .edge-proof-title{font-weight:700;font-size:13px;display:inline-flex;align-items:center;gap:5px;margin:0}
+  #panel .edge-proof-head-actions{display:inline-flex;align-items:center;gap:4px;flex-wrap:wrap}
+  #panel .edge-proof-close{display:inline-flex;align-items:center;justify-content:center;width:24px;height:24px;padding:0;border-radius:4px;border:1px solid var(--border);background:var(--sec-bg);color:var(--sec-fg);font-size:12px;line-height:1;cursor:pointer}
+  #panel .edge-proof-close:hover{background:var(--hover);border-color:var(--accent)}
+  #panel .edge-proof-triple{display:flex;align-items:center;flex-wrap:wrap;gap:6px;padding:8px;margin:0 0 8px;border:1px solid var(--border);border-radius:6px;background:var(--panel-bg)}
+  #panel .edge-proof-pred{display:inline-flex;align-items:center;padding:2px 8px;border-radius:6px;background:var(--active);color:var(--accent);font-size:11.5px;font-weight:700}
+  #panel .edge-proof-arrow{color:var(--muted);font-size:12px}
+  #panel .pref-pill-inferred{background:var(--proto-bg);color:var(--proto);border-color:var(--proto)}
+  #panel .pref-pill-asserted{background:var(--ok-bg);color:var(--ok);border-color:var(--ok)}
+  #panel .pref-pill-contradiction{background:var(--danger-bg);color:var(--danger);border-color:var(--danger)}
+  #panel .edge-proof-sources{display:flex;flex-direction:column;gap:4px;margin-top:4px}
+  #panel .edge-proof-source-row{display:flex;align-items:center;justify-content:space-between;gap:6px;padding:4px 6px;border:1px solid var(--border);border-radius:5px;background:var(--panel-bg)}
+  #panel .edge-proof-doc-open{flex:1;min-width:0;padding:2px 4px;border:0;background:transparent;color:var(--accent);font-size:12px;font-weight:600;text-align:left;cursor:pointer;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  #panel .edge-proof-doc-open:hover{text-decoration:underline}
+  #panel .edge-proof-doc-newtab{flex:none;display:inline-flex;align-items:center;justify-content:center;padding:2px 6px;border-radius:4px;border:1px solid var(--border);background:var(--sec-bg);color:var(--sec-fg);font-size:11px;font-weight:600;text-decoration:none}
+  #panel .edge-proof-doc-newtab:hover{background:var(--hover);border-color:var(--accent);color:var(--accent)}
+  /* 2.5D Layer Legend links & manage shortcut */
+  #layerstack .layerstack-row-main{flex:1;min-width:0;display:flex;align-items:center;gap:6px}
+  #layerstack .layerstack-focus-pill{flex:none;display:inline-flex;align-items:center;gap:4px;background:none;border:0;padding:0;color:inherit;text-align:left;cursor:pointer;font-size:12px}
+  #layerstack .layerstack-links{flex:1;min-width:0;display:flex;flex-direction:column;gap:1px}
+  #layerstack .layerstack-link{color:var(--accent);font-size:12px;font-weight:600;text-decoration:none;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  #layerstack .layerstack-link:hover{text-decoration:underline}
+  #layerstack .layerstack-kb-link{color:var(--muted);font-size:10.5px;text-decoration:none;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  #layerstack .layerstack-kb-link:hover{color:var(--accent);text-decoration:underline}
+  #layerstack .layerstack-foot{margin-top:6px;padding-top:6px;border-top:1px solid var(--border);display:flex;align-items:center;justify-content:flex-end}
+  #layerstack .layerstack-manage-link{color:var(--accent);font-size:11px;font-weight:600;text-decoration:none}
+  #layerstack .layerstack-manage-link:hover{text-decoration:underline}
   #detailpane button.on{outline:2px solid var(--accent2);outline-offset:1px}
 
 
@@ -441,6 +482,9 @@
       margin-left:auto;
     }
     #legendbar{flex-wrap:nowrap;overflow-x:auto;min-height:36px;padding:7px 10px;scrollbar-width:thin}
+    #inferred-filter-bar{flex-wrap:nowrap;overflow-x:auto;padding:5px 10px;scrollbar-width:thin;gap:6px}
+    .inferred-filter-chips{flex-wrap:nowrap;flex-shrink:0}
+    #inferred-filter-bar .inferred-chip{white-space:nowrap;font-size:12px;min-height:28px;padding:3px 9px}
     #graphdocnav{position:relative;display:flex;align-items:center;gap:4px;min-height:52px;
       padding:4px 8px;background:var(--panel-bg);border-bottom:1px solid var(--border);z-index:12}
     #graphdocnav>button{min-width:44px;min-height:44px;padding:4px 10px;background:var(--sec-bg);
@@ -499,6 +543,7 @@
   @media (prefers-reduced-motion:reduce){
     *{animation-duration:.001ms!important;animation-iteration-count:1!important;transition-duration:.001ms!important}
     #wrap,#detailpane,#docs{transition:none!important}
+    #inferred-edges-toggle,#inferred-edges-toggle::before{transition:none!important}
   }
 
   /* --- Entity Actions Bar & Node Management Dropdown --- */
