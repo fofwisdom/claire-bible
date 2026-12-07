@@ -1,6 +1,6 @@
 # Gemini Decisions Shadow for the Entity Judgement and the Relation Judgement
 
-- **Status**: Design. DSH0 implemented (`89a0bc5b`); DSH1 to DSH7 in work.
+- **Status**: Implemented (DSH0 to DSH7, 2026-12-07). The switch is off after the upgrade. Current behavior: [`GRAPH_BUNDLE_REVIEW.md`](../implementation/GRAPH_BUNDLE_REVIEW.md) §2.5 (relation judgement record), §5.5 (pre-label from the shadow), §5.6 (the shadow), §6.2 (review schema 6). The evaluation of Section 11 is a process, not code.
 - **Date**: 2026-12-07
 - **Basis**: commit `08ab25c7`, schema 71. Review: [`GEMINI_DECISIONS_API_IDEAS.md`](../ideas/GEMINI_DECISIONS_API_IDEAS.md) §9. Measurements: [`JEV_EVALUATION.md`](../implementation/JEV_EVALUATION.md) §2.
 - **Related**: [`JEV_SHADOW_EVALUATION_DESIGN.md`](JEV_SHADOW_EVALUATION_DESIGN.md), [`LABORATORY_DESIGN.md`](LABORATORY_DESIGN.md) (LB3, LB4), [`ALIAS_CORRECTION_DESIGN.md`](ALIAS_CORRECTION_DESIGN.md) §4.1 (the API), [`GRAPH_BUNDLE_REVIEW.md`](../implementation/GRAPH_BUNDLE_REVIEW.md) §2, §5, §6.2
@@ -34,7 +34,7 @@ The other items are decisions of the agent for this design. The owner can change
 | DS8 | Each relation judgement gets a record, for all jobs. The record keeps a judge failure as its own status. | The record is local data. Design R7 of the Jev shadow: a failure is not an answer. |
 | DS9 | Relation shadow: one request for each document, three questions for each pair (presence, type, direction). | The questions share one input; at most 30 questions. |
 | DS10 | The relation types of the shadow, their descriptions, and the types that a pair can have come from the TBox (`src/claire/ontology/tbox.py`: `RELATIONS`, `validate_relation`). The judge prompt does not change. | The TBox is the one definition of the relations. A new rule module would be a second one. The wording of the judge prompt differs a little from the TBox descriptions (Section 13). |
-| DS11 | A request that the API refuses for a rate limit records `http_429` and counts as a failure of the circuit. | The gaps show in the status counts. No queue, no wait. |
+| DS11 | A request that the API refuses for a rate limit records `http_429` and counts as a failure of the circuit. A safety block records `blocked:<reason>` and does not count. | The gaps show in the status counts. No queue, no wait. A block is an answer about the content, not a failure of the service. |
 
 ## 3. Entity shadow
 
@@ -56,12 +56,12 @@ The other items are decisions of the agent for this design. The owner can change
 ```
 
 - `candidates[]` gets `decisions_noul` and `decisions_noul_context` when an answer exists.
-- Status values: `ok`, `partial`, `http_<code>`, `timeout`, `network`, `bad_response`, `circuit_open`, `no_candidates`, `no_context`, `no_key`, `error`.
+- Status values (the form of the other Gemini Decisions clients): `ok`, `partial`, `blocked:<reason>`, `http_<code>`, `error:<type>`, `timeout`, `circuit_open`, `no_candidates`, `no_context`, `no_pairs`. Without the switch or without the server key there is no evaluator and no record.
 - `model_lineage` gets `decisions_shadow`: `{enabled, evaluated, status, model}`, as `set_jev`.
 
 ### 3.3 Entity pair review
 
-- The pipeline adds review items when the Jev shadow or the Decisions shadow ran (now: only the Jev shadow). The queue reasons do not change.
+- The pipeline adds review items when the Jev shadow or the Decisions shadow ran (before: only the Jev shadow). The queue reasons keep their names; `disagree`, `invariant`, and `sample` use the probability of each engine (Jev, `plain`, `context`), because a member job has no Jev probability.
 - `pair_review_items` gets the column `decisions_noul_context REAL` (schema step 72).
 - For a pair with a `plain` answer, the item gets `prelabel_noul`, `prelabel_confidence` (`max(p, 1 - p)`), and `prelabel_status = 'ok'` at insert. `GET /api/me/pair-review/items` then makes no call for it.
 - `pair_review.report` gets a block `decisions_context` with the same cells as the pre-label block (against the consensus label, and the agreement with the judge).
@@ -82,7 +82,7 @@ The other items are decisions of the agent for this design. The owner can change
 ```
 
 - `judge.status`: `ok`, or `error` when the call raised (now the pipeline changes an exception to "no judgement"). `relation_type` is the answer of the judge; `relation_class` is the result of `classify_relation_type`. `reason` keeps at most 300 characters.
-- `edge_added` is false when the judge said no, when the type has no class, when the edge was there, or when the TBox check refused the edge. `edge_reject` (only then): the code of the TBox error (`tbox_domain_violation`, `tbox_cycle_detected`, ...), or `no_class`, or `entity_missing`.
+- `edge_added` is false when the judge said no or when the TBox check refused the edge. `edge_reject` (only then): the code of the TBox error (`tbox_domain_violation`, `tbox_cycle_detected`, ...), or `entity_missing`. A pair that has an edge is not a candidate of the step.
 - `shadow` is absent when the shadow did not answer for the pair.
 - `documents.meta["relation_shadow"]`: `{engine, role, model, status, questions, answered, latency_ms, input_tokens}` when the shadow ran.
 
@@ -107,7 +107,7 @@ The true and false descriptions of `p<n>_rel` are constants of the shadow module
 ## 5. Bundle and report
 
 - `REVIEW_SCHEMA_VERSION = 6`.
-- `review_shadow_pairs` gets `decisions_noul`, `decisions_noul_context`, `decisions_status`, `decisions_context_status`, `decisions_model`, `decisions_latency_ms`, `decisions_context_latency_ms`.
+- New table `review_decisions_pairs`: one row for each traced candidate of a decision with a `decisions_shadow` record (`review_shadow_pairs` has only the decisions with a Jev record, and a member job has none): `decisions_noul`, `decisions_noul_context`, `jev_noul`, the status and latency of the two requests, and the columns of `review_shadow_pairs` about the pair and the decision. `review_decisions` gets `decisions_shadow`, and `review_pair_items` gets `decisions_noul_context`.
 - New table `review_relation_judgements`: one row for each `relation_log` entry of the exported documents: `document_id`, `seq`, the entity IDs, names, and types, `score`, `decided_at`, the judge fields without `reason`, `edge_added`, the shadow fields, and the status, model, and latency of the document shadow. A row whose entity is not in the bundle is left out.
 - `review_meta.decisions_shadow`: decisions with the record; for `plain` and for `context`: counts by status, latency p50, p95, max, input tokens; the agreement cells with the LLM judge at 0.5, 0.7, 0.9; the agreement cells with Jev at 0.5; the "same" rate for each outcome.
 - `review_meta.relation_judge`: evaluated pairs, judge status counts, relations by class, judge latency p50 and p95; for the shadow: counts by status, latency, input tokens, the presence agreement cells at 0.5, and the type match and direction match where the two say "relation".
@@ -116,8 +116,8 @@ The true and false descriptions of `p<n>_rel` are constants of the shadow module
 
 ## 6. Console
 
-- `/laboratory/shadows`: card "Gemini Decisions shadow" below the Jev card (`console_card`, `console_toggle_row`, `console_ui.py`): the switch, the state of the server Gemini key (set or not), the counts (decisions with the record and relation judgements with the record in the last 14 days), and the notice of Section 7. A change writes `admin_audit`.
-- `/support/pipeline`: one row for the shadow next to the pre-label row (`fixed.pair_prelabel`).
+- `/laboratory/shadows`: card "Gemini Decisions shadow" below the Jev card (`console_card`, `console_toggle_row`, `console_ui.py`): the switch, the state of the server Gemini key (set or not), the counts (review pairs with a pre-label, and documents with a relation judgement record), and the notice of Section 7. A change writes `admin_audit`.
+- `/support/pipeline`: one row for the shadow in the card of the fixed values, for each account (the rows of the pre-label, the alias correction sweep, and Jev stay for the administrator only).
 - All texts come from the en and ko catalogs.
 
 ## 7. Data that leaves the server
@@ -133,13 +133,13 @@ Vendor values of 2026-12-07 for each project: free tier 200 requests and 50,000 
 | Unit | Content |
 | :--- | :--- |
 | DSH0 | Done (`89a0bc5b`): the judge calls of one entity run at the same time (`judge_workers`); the decision and its record are those of the calls in sequence. |
-| DSH1 | `relation_log` in the pipeline with the judge status, the reason, and the result of the TBox check. |
-| DSH2 | `src/claire/extract/decisions_shadow.py`: the evaluator (`submit`, `collect`, circuit, shared executor of 4 threads, timeout 15 s), the builders of the three requests, `make_decisions_shadow(settings)` with the gate of DS3 to DS5; the server setting and schema step 72 (the setting and the column of Section 3.3). |
-| DSH3 | Entity shadow in `resolve_or_create` and the pipeline (`context_fn`, `decisions_shadow`, the two `noul` fields, `model_lineage`); the pre-label from the shadow and the report block. |
-| DSH4 | Relation shadow in the cross-link step. |
-| DSH5 | Review schema 6: columns, table, summaries, manifest. |
-| DSH6 | Laboratory card, `/support/pipeline` row, catalogs. |
-| DSH7 | Documents: `GRAPH_BUNDLE_REVIEW.md` §2, §5, §6.2, §7, §8; `EXTRACTION.md` (cross-link step); `PROVIDERS.md`; `SCHEMA_VERSIONING.md`; `IMPLEMENTATION_STATUS.md`; `docs/README.md`; the status line of this document. |
+| DSH1 | Done: `relation_log` in the pipeline with the judge status, the reason, and the result of the TBox check. |
+| DSH2 | Done: `src/claire/extract/decisions_shadow.py`: the evaluator (`submit`, `collect`, circuit, shared executor of 4 threads, timeout 15 s), the builders of the three requests, `make_decisions_shadow(settings)` with the gate of DS3 to DS5; the server setting and schema step 72 (the setting and the column of Section 3.3). |
+| DSH3 | Done: entity shadow in `resolve_or_create` and the pipeline (`context_fn`, `decisions_shadow`, the two `noul` fields, `model_lineage`); the pre-label from the shadow and the report block. |
+| DSH4 | Done: relation shadow in the cross-link step. |
+| DSH5 | Done: review schema 6: tables, columns, summaries, manifest. |
+| DSH6 | Done: laboratory card and its API, `/support/pipeline` row, catalogs. |
+| DSH7 | Done: documents: `GRAPH_BUNDLE_REVIEW.md` §2, §5, §6.2, §7, §8; `EXTRACTION.md` (cross-link step); `PROVIDERS.md`; `SCHEMA_VERSIONING.md`; `IMPLEMENTATION_STATUS.md`; `docs/README.md`; the status line of this document. |
 
 ## 10. Tests
 

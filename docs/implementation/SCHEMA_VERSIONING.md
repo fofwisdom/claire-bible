@@ -58,8 +58,9 @@ v13은 사용자 기능을 더하지 않은 version이다. v9의 테이블, 컬�
 | 68 | 직전 version (아래 "v68" 절) | v14 이전 승격 DB의 `relations(kb_id, type, source_id, target_id)` 고유 인덱스 `idx_relations_kb_triple` 보장 |
 | 69 | 직전 version (아래 "v69" 절) | 개인 지식 베이스의 저장된 이름과 설명(`knowledge_bases.label`, `description`)을 비움: 둘 다 UI 텍스트 |
 | 70 | 직전 version (아래 "v70" 절) | 문서 병합·분리 테이블(`document_merge_candidates`, `document_merge_proposals`, `document_merge_verdicts`, `document_merges`, `document_merge_members`, `document_merge_exclusions`), 캐시 `document_merge_state`, LSH 밴드 색인 `document_minhash_bands`, 점검 실행 `document_merge_runs` |
-| 71 | 현재 version (아래 "v71" 절) | 교차 레이어 세계관 브리지(`themes.canonical_kb_id`, `kb_layer_subscriptions`, `cross_layer_bridges`, `cross_layer_bridge_suggestions`, `server_settings.max_layer_subscriptions_per_kb`) |
-| 72 이상 | 미래 version | 현재 코드가 변경하지 않고 거부 |
+| 71 | 직전 version (아래 "v71" 절) | 교차 레이어 세계관 브리지(`themes.canonical_kb_id`, `kb_layer_subscriptions`, `cross_layer_bridges`, `cross_layer_bridge_suggestions`, `server_settings.max_layer_subscriptions_per_kb`) |
+| 72 | 현재 version (아래 "v72" 절) | Gemini Decisions 그림자 평가: `server_settings['decisions_shadow.enabled']`, `pair_review_items.decisions_noul_context` |
+| 73 이상 | 미래 version | 현재 코드가 변경하지 않고 거부 |
 
 v12는 정본 DB에 진단 테이블을 추가해 관측성 저장소 분리 원칙(PRINCIPLES A4)을 위반했던 version이므로 영구 폐기한다(`RETIRED_SCHEMA_VERSIONS`).
 
@@ -685,3 +686,13 @@ Basis: [`CROSS_LAYER_WORLDVIEW_BRIDGE_AND_25D_VISUALIZATION_DESIGN.md`](../desig
 - **[code]** Preserves `src/claire/federation/knowledge/remote_kbs.py::TABLES` at the v30 15-column tuple.
 - **[code]** Cleanup hooks: `src/claire/store/db.py::purge_document_cascade` deletes matching `cross_layer_bridge_suggestions` and marks surviving bridges with purged `source_document_id` as `'stale'`; `src/claire/store/db.py::heal_graph` deletes bridges referencing missing entities or missing `target_theme_id` and marks bridges `'stale'` when `resolved_target_entity_id` is absent in `resolved_target_kb_id`; `src/claire/store/knowledge_base.py::KnowledgeBaseManager.delete_kb` cleans v71 tables in both `purge=True` and `purge=False`; `src/claire/extract/decision.py::rollback_resolution` deletes `ingest_grounded` bridges created solely by the rolled-back `source_document_id`.
 - **[test]** `tests/test_cross_layer_bridges_core.py`, `tests/test_migrate.py`.
+
+## v72 (Gemini Decisions shadow)
+
+Basis: [`DECISIONS_SHADOW_DESIGN.md`](../design/DECISIONS_SHADOW_DESIGN.md) DS5 and Section 3.3 (`2026-12-07`).
+
+- **[code]** `src/claire/store/db.py::SCHEMA_VERSION` is `72`. `src/claire/store/db.py::_migrate_v72_decisions_shadow` runs idempotently on startup (`PRINCIPLES.md` A3):
+  - Adds the nullable column `decisions_noul_context REAL` to `pair_review_items` when absent (`_ensure_column`).
+  - Inserts `server_settings['decisions_shadow.enabled'] = '0'` with `INSERT OR IGNORE` (a value that the administrator set stays).
+- **[code]** No data changes. `documents.meta` gets the keys `relation_log` and `relation_shadow` and the decision field `decisions_shadow` only at a new ingest ([`GRAPH_BUNDLE_REVIEW.md`](GRAPH_BUNDLE_REVIEW.md) §2.5, §5.6).
+- **[test]** `tests/test_decisions_shadow.py`, `tests/test_laboratory.py`.

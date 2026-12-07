@@ -88,7 +88,7 @@ SYSTEM = {
     "/api/admin/alias-correction/settings", "/api/admin/alias-correction/sweep", "/api/admin/alias-correction/report", "/api/admin/alias-correction/cases",
     "/api/admin/graph/document-merge/settings", "/api/admin/graph/document-merge/sweep", "/api/admin/graph/document-merge/report", "/api/admin/graph/document-merge/proposals",
     # The laboratory (LABORATORY_DESIGN.md): the server administrator only.
-    "/laboratory", "/laboratory/measurements", "/laboratory/shadows", "/api/admin/laboratory/runs", "/api/admin/laboratory/runs/{run_id}", "/api/admin/laboratory/stt-hints",
+    "/laboratory", "/laboratory/measurements", "/laboratory/shadows", "/api/admin/laboratory/runs", "/api/admin/laboratory/runs/{run_id}", "/api/admin/laboratory/stt-hints", "/api/admin/laboratory/decisions-shadow",
     "/admin/plugins", "/api/admin/plugins", "/api/admin/plugins/{id}",
     "/account/telegram", "/account/notifications", "/account/bundles", "/account/backups", "/account/federation",
     # One page for the bundles of each account and of the server (the old /account/bundles is a 308 to it).
@@ -134,6 +134,7 @@ ADMIN_KEYS = {
     *((m, p) for p in ("/laboratory", "/laboratory/measurements", "/laboratory/shadows", "/api/admin/laboratory/runs", "/api/admin/laboratory/runs/{run_id}") for m in ("GET", "HEAD")),
     ("DELETE", "/api/admin/laboratory/runs/{run_id}"),
     ("POST", "/api/admin/laboratory/stt-hints"),
+    *((m, "/api/admin/laboratory/decisions-shadow") for m in ("GET", "HEAD", "PUT")),
     ("POST", "/api/admin/server/legacy-hosts/sunset"),
     *((m, "/api/admin/server-tier") for m in ("GET", "HEAD", "PUT")),
     *((m, "/api/admin/federation") for m in ("GET", "HEAD")),

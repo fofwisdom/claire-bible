@@ -701,6 +701,9 @@ ROUTE_POLICY: Mapping[RouteKey, RouteRule] = {
     ("HEAD", "/api/admin/laboratory/runs/{run_id}"): _system("admin", "none"),
     ("DELETE", "/api/admin/laboratory/runs/{run_id}"): _system("admin", "none"),
     ("POST", "/api/admin/laboratory/stt-hints"): _system("admin", "none"),
+    ("GET", "/api/admin/laboratory/decisions-shadow"): _system("admin", "none"),
+    ("HEAD", "/api/admin/laboratory/decisions-shadow"): _system("admin", "none"),
+    ("PUT", "/api/admin/laboratory/decisions-shadow"): _system("admin", "none"),
     # ACCOUNT_PREFERRED_LANGUAGES_DESIGN.md P1, P3: the server default language.
     ("PUT", "/api/admin/server/languages"): _system("admin", "none"),
     # TIME_AND_LOG_UNIFICATION_DESIGN.md Section 3.8 "Retention (TD13)": the retention of the log files.

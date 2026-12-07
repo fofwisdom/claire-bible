@@ -273,6 +273,7 @@ def _vlm_card(settings: Any, view: dict[str, Any]) -> str:
 
 def _fixed_card(view: dict[str, Any], *, admin_viewer: bool) -> str:
     from ...accounts.provider_view import STT_MODEL
+    from ...extract.decisions_shadow import MODEL as DECISIONS_SHADOW_MODEL
 
     clean_vlm = _clean_vlm_model(view.get("vlm"))
     rows: list[tuple[str, str]] = [
@@ -284,6 +285,7 @@ def _fixed_card(view: dict[str, Any], *, admin_viewer: bool) -> str:
         (_k("fixed.stt_model"), _code(STT_MODEL) + " · " + escape(_k("fixed.stt_model_value"))),
         (_k("fixed.vlm_model"), interpolate(escape(_k("fixed.vlm_model_value")), {"model": _code(clean_vlm)})),
         (_k("fixed.byok_model"), _code(_BYOK_VERIFY_MODEL) + " · " + escape(_k("fixed.byok_model_value"))),
+        (_k("fixed.decisions_shadow"), _code(DECISIONS_SHADOW_MODEL) + " · " + escape(_k("fixed.decisions_shadow_value"))),
     ]
     if admin_viewer:
         from ...extract.alias_correction_engine import MODEL as ALIAS_CORRECTION_MODEL

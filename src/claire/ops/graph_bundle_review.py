@@ -618,10 +618,10 @@ def _shadow_summary(metas: list[dict[str, Any]], rows: list[tuple[Any, ...]]) ->
 
 def _decisions_pair_rows(document_id: str, seq: int, item: dict[str, Any], record: dict[str, Any], candidates: list[Any]) -> list[tuple[Any, ...]]:
     """One row for each traced candidate of a decision with a Gemini Decisions shadow record (DECISIONS_SHADOW_DESIGN.md Section 5)."""
-    snapshot = item.get("input_snapshot") if isinstance(item.get("input_snapshot"), dict) else {}
+    snapshot: dict[str, Any] = item["input_snapshot"] if isinstance(item.get("input_snapshot"), dict) else {}
     merged_id = item.get("target_entity_id") if item.get("decision") == "MERGE" else None
-    plain = record.get("plain") if isinstance(record.get("plain"), dict) else {}
-    context = record.get("context") if isinstance(record.get("context"), dict) else {}
+    plain: dict[str, Any] = record["plain"] if isinstance(record.get("plain"), dict) else {}
+    context: dict[str, Any] = record["context"] if isinstance(record.get("context"), dict) else {}
     rows: list[tuple[Any, ...]] = []
     for cand in candidates:
         if not isinstance(cand, dict) or not cand.get("id"):

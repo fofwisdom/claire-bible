@@ -198,8 +198,13 @@ def test_pipeline_page_renders_gemini_neon_mount_and_strict_member_isolation(tmp
     assert "gemini-3.1-flash-lite" in member_data["models"]["extract_graph"]
 
     page_no_scripts = re.sub(r"<script\b[^>]*>.*?</script>", "", page, flags=re.S)
-    for forbidden in (ADMIN_DOC_TITLE, "pipeline-recent", "pipeline-fallbacks", 'data-tab="records"', "jev-latest", "gemini-decision-1", "/admin/", MEMBER_BYOK_KEY, "console.support.pipeline.", "pipeline.neon."):
+    from claire.i18n import t
+
+    admin_only_rows = tuple(t(f"console.support.pipeline.fixed.{name}", locale="ko") for name in ("pair_prelabel", "alias_sweep", "jev_input"))
+    for forbidden in (ADMIN_DOC_TITLE, "pipeline-recent", "pipeline-fallbacks", 'data-tab="records"', "jev-latest", *admin_only_rows, "/admin/", MEMBER_BYOK_KEY, "console.support.pipeline.", "pipeline.neon."):
         assert forbidden not in page_no_scripts, f"Forbidden content in member /support/pipeline: {forbidden}"
+    # The Gemini Decisions shadow runs for the jobs of all accounts, thus each account reads what goes to Google (DECISIONS_SHADOW_DESIGN.md Section 7)
+    assert t("console.support.pipeline.fixed.decisions_shadow", locale="ko") in page_no_scripts and page_no_scripts.count("gemini-decision-1") == 1
 
 
 def test_pipeline_page_reflects_fixed_effort_models_and_strips_vlm_effort_suffix(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

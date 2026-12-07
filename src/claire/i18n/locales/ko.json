@@ -5880,5 +5880,19 @@
   "ws.kb.remove_contrib": "기여 제거",
   "ws.kb.select_doc_to_remove": "기여를 제거할 문서를 먼저 선택하십시오.",
   "ws.kb.doc_merge_link": "문서 병합",
-  "ws.kb.moderation_link": "검토 및 관리"
+  "ws.kb.moderation_link": "검토 및 관리",
+  "console.laboratory.decisions.title": "Gemini Decisions 그림자 평가",
+  "console.laboratory.decisions.hint": "Gemini Decisions가 엔티티 판정과 같은 후보, 관계 판정과 같은 쌍에 확률을 매겨 기록만 합니다. 판정과 관계를 바꾸지 않습니다.",
+  "console.laboratory.decisions.key": "서버 Gemini 키",
+  "console.laboratory.decisions.key_set": "저장됨",
+  "console.laboratory.decisions.key_unset": "저장 안 됨",
+  "console.laboratory.decisions.no_key": "서버에 Gemini 키가 없습니다. AI 프로바이더 페이지에서 키를 저장하기 전에는 그림자 평가가 호출하지 않습니다.",
+  "console.laboratory.decisions.prelabels": "사전 라벨이 있는 검토 쌍",
+  "console.laboratory.decisions.relation_documents": "관계 판정 기록이 있는 문서",
+  "console.laboratory.decisions.privacy": "켜져 있으면 모든 계정의 작업에서 엔티티의 이름, 타입, 별칭, 짧은 관찰과 판정마다 원문 문서의 텍스트 조각(최대 3개, 각 400자), 문서 제목과 초록의 앞 300자가 서버 Gemini 키로 Google에 갑니다. 무료 등급에서는 Google이 입력을 제품 개선에 쓸 수 있습니다.",
+  "console.laboratory.decisions.enabled": "Gemini Decisions 그림자 평가 사용",
+  "console.laboratory.decisions.enabled_hint": "관리자와 멤버의 작업이 서버 키로 Gemini Decisions를 부릅니다.",
+  "console.laboratory.decisions.save": "저장",
+  "console.support.pipeline.fixed.decisions_shadow": "판정 그림자 평가 모델",
+  "console.support.pipeline.fixed.decisions_shadow_value": "서버 관리자가 그림자 평가를 켜 두면 내 문서의 엔티티 이름, 타입, 별칭, 짧은 관찰과 짧은 텍스트 조각이 서버 키로 Google에 갑니다. 확률만 기록하고 판정을 바꾸지 않습니다."
 }

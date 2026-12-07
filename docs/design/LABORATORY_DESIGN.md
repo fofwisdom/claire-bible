@@ -21,3 +21,4 @@ The server has work that records or measures but never changes the knowledge gra
 
 - A run costs AI calls. The form tells the number of calls before the start; one run at a time.
 - The laboratory is not a test bench for members: member data does not go into a run.
+- Exception (owner decision 2026-12-07): the Gemini Decisions shadow of the entity judgement and the relation judgement runs for the jobs of all accounts ([`DECISIONS_SHADOW_DESIGN.md`](DECISIONS_SHADOW_DESIGN.md) DS3). It is a shadow, not a run.

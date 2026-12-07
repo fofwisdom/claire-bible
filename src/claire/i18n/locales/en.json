@@ -5880,5 +5880,19 @@
   "ws.kb.remove_contrib": "Remove contribution",
   "ws.kb.select_doc_to_remove": "Select a document before removing its contribution.",
   "ws.kb.doc_merge_link": "Document merge",
-  "ws.kb.moderation_link": "Moderation"
+  "ws.kb.moderation_link": "Moderation",
+  "console.laboratory.decisions.title": "Gemini Decisions shadow",
+  "console.laboratory.decisions.hint": "Gemini Decisions gives a probability for the same candidates as the entity judgement and for the same pairs as the relation judgement, and records it; it never changes a decision or an edge.",
+  "console.laboratory.decisions.key": "Server Gemini key",
+  "console.laboratory.decisions.key_set": "Saved",
+  "console.laboratory.decisions.key_unset": "Not saved",
+  "console.laboratory.decisions.no_key": "The server has no Gemini key. The shadow makes no call until a key is saved on the AI provider page.",
+  "console.laboratory.decisions.prelabels": "Review pairs with a pre-label",
+  "console.laboratory.decisions.relation_documents": "Documents with a relation judgement record",
+  "console.laboratory.decisions.privacy": "With the shadow on, for the jobs of all accounts: the names, types, aliases, and short observations of the entities, at most 3 text windows of 400 characters of the source document for each decision, and the title and the first 300 characters of the summary go to Google with the server Gemini key. On the free tier Google can use the input to improve its products.",
+  "console.laboratory.decisions.enabled": "Use the Gemini Decisions shadow",
+  "console.laboratory.decisions.enabled_hint": "The jobs of the administrator and of the members call Gemini Decisions with the server key.",
+  "console.laboratory.decisions.save": "Save",
+  "console.support.pipeline.fixed.decisions_shadow": "Judgement shadow model",
+  "console.support.pipeline.fixed.decisions_shadow_value": "When the server administrator has the shadow on, the names, types, aliases, and short observations of the entities of your documents and short text windows go to Google with the server key. It records probabilities and changes no judgement."
 }

@@ -150,6 +150,15 @@ def test_laboratory_pages_and_api_are_for_the_administrator_only(tmp_path: Path,
         shadows = client.get("/laboratory/shadows", headers=env.admin).text
         for card in ('id="lab-jev"', 'id="lab-merge"', 'id="admin-expansion-review-host"', 'id="lab-embedding"', 'data-lab-merge-state="off"', 'data-lab-jev-state="off"'):
             assert card in shadows, card
+        # The Gemini Decisions shadow (DECISIONS_SHADOW_DESIGN.md Section 6): off after the schema step; only the administrator reads and sets the switch.
+        api = "/api/admin/laboratory/decisions-shadow"
+        assert 'id="lab-decisions"' in shadows and 'data-lab-decisions-state="off"' in shadows and "data-lab-decisions-privacy" in shadows and "data-lab-decisions-no-key" not in shadows
+        assert client.get(api, headers=env.member).status_code == 404 and client.put(api, headers=env.member, json={"enabled": True}).status_code == 404
+        assert client.get(api, headers=env.admin).json() == {"enabled": False, "key_set": True}
+        assert client.put(api, headers=env.admin, json={"enabled": "yes"}).status_code == 400
+        assert client.put(api, headers=env.admin, json={"enabled": True}).json() == {"enabled": True, "key_set": True}
+        assert 'data-lab-decisions-state="on"' in client.get("/laboratory/shadows", headers=env.admin).text
+        assert client.put(api, headers=env.admin, json={"enabled": False}).json()["enabled"] is False
         # The review moved: /admin/limits has no review card.
         assert 'id="admin-expansion-review-host"' not in client.get("/admin/limits", headers=env.admin).text
 

@@ -105,7 +105,7 @@ The extraction prompts, the detail render, and the search tokenizer ([I18N.md](I
 | 1c | Acronym and full name (`ACRONYM_MIN = 3`), only with the same type | no | `acronym_match` |
 | 2 | `passes_hard_invariants` on each candidate | — | `invariant_reject` in the trace |
 | 3 | Vector score at or above `sim_tier_auto_merge` | one | `high_confidence_vector` |
-| 4 | Borderline candidates go to the LLM judge, at most `MAX_JUDGE = 3` calls for each entity | — | `borderline_llm_judge` |
+| 4 | Borderline candidates go to the LLM judge, at most `MAX_JUDGE = 3` calls for each entity, at the same time; the first "same" in candidate order merges | — | `borderline_llm_judge` |
 | 5 | No merge: new entity, and its vector is stored | — | `no_match` (`CREATE_NEW`) |
 
 `normalize_name` (`src/claire/ontology/base.py`) folds case and spaces and removes quotes, brackets, and end punctuation. [code]
@@ -181,6 +181,7 @@ When `enable_relation_linking` is true and the provider has `judge_relationship`
 3. It sorts by score and keeps `max_relation_judges_per_doc` pairs.
 4. It sends a `RelationCandidate` for each pair (names, types, up to 5 aliases and observations, score, document title and summary) to the judge, in parallel threads up to `provider.max_concurrency`.
 5. For a `RelationJudgement` with `has_relation` and a `relation_type`, it calls `src/claire/store/graph.py::GraphStore.add_edge` with `origin="cross_linked"`, confidence, and the document as source. `backward` swaps the direction. `bidirectional` adds the reverse edge too.
+6. It writes one entry for each pair to `documents.meta["relation_log"]`: the pair, the judge answer or the judge error, the edge result, and the code of a TBox refusal ([GRAPH_BUNDLE_REVIEW.md](GRAPH_BUNDLE_REVIEW.md) §2.5). When the Gemini Decisions shadow is on, one request asks about the same pairs before the judge calls start, and the answers go to the entries; the shadow changes no edge (§5.6 there).
 
 `src/claire/store/graph.py::GraphStore.add_edge` routes both new and existing edges through `dbm.upsert_relation`. It enforces `src/claire/store/inference.py::validate_edge_for_commit` (temporal bounds, self-loops, `tbox_cycle_detected`, and TBox domain/range, preserving `strict: bool = False` for provisional edges). It materializes 1-hop `RULE_SYMMETRY` edges (`src/claire/store/inference.py::materialize_symmetry_for_edge`) and runs `src/claire/store/inference.py::detect_and_tag_contradictions`. A failed judge call gives no edge. The report counts `cross_relations_added` and lists `cross_linked_relations`. [code] Tests: `tests/test_relation_linking.py`, `tests/test_tbox_inference_ingest.py`.
 

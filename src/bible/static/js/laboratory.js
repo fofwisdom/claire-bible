@@ -89,6 +89,31 @@
     });
   }
 
+  // The Gemini Decisions shadow (DECISIONS_SHADOW_DESIGN.md): PUT the switch only.
+  function bindDecisionsShadow(form) {
+    form.addEventListener("submit", function (ev) {
+      ev.preventDefault();
+      var button = form.querySelector("button[type=submit]");
+      var enabled = Boolean(form.querySelector("#lab-decisions-enabled").checked);
+      button.disabled = true;
+      show(form, "busy", tr("console.js.common.saving"));
+      request("PUT", form.getAttribute("data-endpoint"), { enabled: enabled }).then(function (r) {
+        button.disabled = false;
+        if (!r.ok) { show(form, "error", errorText(r)); return; }
+        var pill = document.querySelector("#lab-decisions [data-lab-decisions-state]");
+        if (pill) {
+          pill.setAttribute("data-lab-decisions-state", r.data.enabled ? "on" : "off");
+          pill.setAttribute("data-tone", r.data.enabled ? "ok" : "neutral");
+          pill.textContent = tr(r.data.enabled ? "console.js.admin.laboratory.on" : "console.js.admin.laboratory.off");
+        }
+        show(form, "ok", tr("console.js.admin.laboratory.saved"));
+      }).catch(function () {
+        button.disabled = false;
+        show(form, "error", tr("console.js.admin.laboratory.failed", { error: "network" }));
+      });
+    });
+  }
+
   // The same-subject source merge (moved from /admin/limits): PATCH /limits with the mode only.
   function bindMerge(form) {
     form.addEventListener("submit", function (ev) {
@@ -147,6 +172,7 @@
   function init() {
     document.querySelectorAll('form[data-lab-form="stt-hints"]').forEach(bindSttHints);
     document.querySelectorAll('form[data-lab-form="jev"]').forEach(bindJev);
+    document.querySelectorAll('form[data-lab-form="decisions-shadow"]').forEach(bindDecisionsShadow);
     document.querySelectorAll('form[data-lab-form="merge"]').forEach(bindMerge);
     bindDelete();
     followRunning();

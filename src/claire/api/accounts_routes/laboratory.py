@@ -4,6 +4,7 @@
 - ``GET /laboratory/measurements``: measurement M0 (STT language hints, ``laboratory.stt_hints``) and the records of the runs.
 - ``GET /laboratory/shadows``: the Jev shadow evaluation (moved from ``/admin/providers``), the same-subject source merge in mode ``shadow`` with its human review (moved from ``/admin/limits``), and the shadow embedding spaces (read only).
 - ``GET /api/admin/laboratory/runs``, ``GET``/``DELETE /api/admin/laboratory/runs/{run_id}``, ``POST /api/admin/laboratory/stt-hints``.
+- ``GET``, ``PUT /api/admin/laboratory/decisions-shadow``: the switch of the Gemini Decisions shadow (DECISIONS_SHADOW_DESIGN.md DS5); ``admin_audit`` ``decisions_shadow_settings``.
 
 Each other caller gets 404. A run and a shadow never change the knowledge graph.
 """
@@ -18,20 +19,23 @@ from starlette.responses import JSONResponse, Response
 from starlette.routing import Route
 
 from ...accounts import languages as languages_mod
+from ...extract import decisions_shadow
 from ...i18n import interpolate, t
 from ...laboratory import runs as lab_runs
 from ...laboratory import stt_hints
+from ...store import auth_db
 from ...store.knowledge_base import kb_label
 from ..principal import request_principal
 from ..security import read_json_body
 from .admin import is_admin
-from .common import AccountsContext, escape, json_error, not_found, open_db, same_origin
+from .common import AccountsContext, escape, json_error, not_found, open_auth_db, open_db, same_origin
 from .console import LABORATORY_SPEC_BY_SLUG, _current_settings, _render_console_section
 from .console_ui import console_card, console_field, console_kv, console_notice, console_pill, console_result, console_table, console_toggle_row, time_html
 
 LABORATORY_INDEX_PATH: Final = "/laboratory"
 RUNS_API_PATH: Final = "/api/admin/laboratory/runs"
 STT_HINTS_API_PATH: Final = "/api/admin/laboratory/stt-hints"
+DECISIONS_SHADOW_API_PATH: Final = "/api/admin/laboratory/decisions-shadow"
 _STATUS_TONE: Final = {"running": "warn", "done": "ok", "failed": "danger"}
 
 
@@ -159,6 +163,39 @@ def _jev_card(ctx: AccountsContext) -> str:
     return console_card(escape(_k("jev.title")), stats + privacy + form, id="lab-jev", icon="bolt", badge_html=pill, hint_html=escape(_k("jev.hint")), split=False)
 
 
+def _server_key_set(ctx: AccountsContext) -> bool:
+    settings = _current_settings(ctx)
+    return bool(str(getattr(settings, "server_gemini_api_key", "") or "").strip()) if settings is not None else False
+
+
+def _decisions_shadow_card(ctx: AccountsContext) -> str:
+    """The Gemini Decisions shadow of the entity judgement and the relation judgement (DECISIONS_SHADOW_DESIGN.md Section 6): the switch, the state of the server key, and the counts of its records."""
+    conn = open_db(ctx, readonly=True)
+    try:
+        enabled = decisions_shadow.read_enabled(conn)
+        prelabels = int(conn.execute("SELECT COUNT(*) FROM pair_review_items WHERE prelabel_status='ok'").fetchone()[0])
+        relation_docs = int(conn.execute("SELECT COUNT(*) FROM documents WHERE meta LIKE '%\"relation_log\"%'").fetchone()[0])
+    finally:
+        conn.close()
+    key_set = _server_key_set(ctx)
+    stats = console_kv([
+        (_k("decisions.key"), _k("decisions.key_set" if key_set else "decisions.key_unset")),
+        (_k("decisions.prelabels"), f"{prelabels:,}"),
+        (_k("decisions.relation_documents"), f"{relation_docs:,}"),
+    ], attrs={"data-lab-decisions-stats": True})
+    notice = "" if key_set else console_notice(escape(_k("decisions.no_key")), tone="warn", attrs={"data-lab-decisions-no-key": True})
+    form = (
+        f'<form class="console-lab-form" data-lab-form="decisions-shadow" data-endpoint="{DECISIONS_SHADOW_API_PATH}">'
+        + console_toggle_row(_k("decisions.enabled"), "lab-decisions-enabled", desc_html=escape(_k("decisions.enabled_hint")), checked=enabled)
+        + f'<div class="console-actions"><button type="submit" class="pref-btn pref-btn-accent">{escape(_k("decisions.save"))}</button>'
+        + console_result(attrs={"data-lab-result": True})
+        + "</div></form>"
+    )
+    pill = console_pill(_k("on" if enabled else "off"), tone="ok" if enabled else "neutral", attrs={"data-lab-decisions-state": "on" if enabled else "off"})
+    privacy = f'<p class="hint" data-lab-decisions-privacy>{escape(_k("decisions.privacy"))}</p>'
+    return console_card(escape(_k("decisions.title")), notice + stats + privacy + form, id="lab-decisions", icon="bolt", badge_html=pill, hint_html=escape(_k("decisions.hint")), split=False)
+
+
 def _merge_card(ctx: AccountsContext) -> str:
     from ...core.ingest_limit_manager import IngestLimitManager
 
@@ -201,7 +238,7 @@ def _embedding_card(ctx: AccountsContext) -> str:
 
 def shadows_body(ctx: AccountsContext) -> str:
     review_host = '<div class="console-host" id="admin-expansion-review-host" data-console-host="admin-expansion-review"><p class="hint">' + escape(t("console.common.loading")) + "</p></div>"
-    return _jev_card(ctx) + _merge_card(ctx) + review_host + _embedding_card(ctx)
+    return _jev_card(ctx) + _decisions_shadow_card(ctx) + _merge_card(ctx) + review_host + _embedding_card(ctx)
 
 
 def routes(ctx: AccountsContext) -> list[Route]:
@@ -305,6 +342,44 @@ def routes(ctx: AccountsContext) -> list[Route]:
             return json_error(409, "run_in_progress")
         return JSONResponse({"run": run}, status_code=202, headers={"Cache-Control": "no-store"})
 
+    async def decisions_shadow_get(request: Request) -> Response:
+        if not is_admin(request_principal(request)):
+            return not_found()
+
+        def _read() -> dict[str, Any]:
+            conn = open_db(ctx, readonly=True)
+            try:
+                return {"enabled": decisions_shadow.read_enabled(conn), "key_set": _server_key_set(ctx)}
+            finally:
+                conn.close()
+
+        return JSONResponse(await asyncio.to_thread(_read), headers={"Cache-Control": "no-store"})
+
+    async def decisions_shadow_put(request: Request) -> Response:
+        principal = request_principal(request)
+        if not is_admin(principal):
+            return not_found()
+        if not same_origin(request):
+            return json_error(403, "forbidden")
+        body = await read_json_body(request)
+        if not isinstance(body, dict) or set(body) != {"enabled"} or not isinstance(body.get("enabled"), bool):
+            return json_error(400, "invalid_request", fields=["enabled"])
+
+        def _write() -> dict[str, Any]:
+            conn = open_db(ctx)
+            try:
+                enabled = decisions_shadow.write_enabled(conn, body["enabled"], updated_by=principal.account_id)
+            finally:
+                conn.close()
+            auth_conn = open_auth_db(ctx)
+            try:
+                auth_db.record_admin_audit(auth_conn, actor_account_id=int(principal.account_id or 0), action="decisions_shadow_settings", detail={"enabled": enabled})
+            finally:
+                auth_conn.close()
+            return {"enabled": enabled, "key_set": _server_key_set(ctx)}
+
+        return JSONResponse(await asyncio.to_thread(_write), headers={"Cache-Control": "no-store"})
+
     return [
         Route(LABORATORY_INDEX_PATH, index, methods=["GET", "HEAD"]),
         *[Route(spec.path, section_page, methods=["GET", "HEAD"]) for spec in LABORATORY_SPEC_BY_SLUG.values()],
@@ -312,5 +387,7 @@ def routes(ctx: AccountsContext) -> list[Route]:
         Route(RUNS_API_PATH + "/{run_id}", run_get, methods=["GET", "HEAD"]),
         Route(RUNS_API_PATH + "/{run_id}", run_delete, methods=["DELETE"]),
         Route(STT_HINTS_API_PATH, stt_hints_start, methods=["POST"]),
+        Route(DECISIONS_SHADOW_API_PATH, decisions_shadow_get, methods=["GET", "HEAD"]),
+        Route(DECISIONS_SHADOW_API_PATH, decisions_shadow_put, methods=["PUT"]),
     ]
 

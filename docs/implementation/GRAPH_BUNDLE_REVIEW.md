@@ -31,7 +31,7 @@ This document tells what the code does now. Anchors are file paths and symbol na
 ### 2.1 Storage [code]
 
 - One `ResolutionDecision` for each resolved entity. `attach_resolution_meta` writes the list to `documents.meta["resolution_log"]` and sets `documents.meta["has_decision_stream"]`. There is no separate table.
-- Fields: `entity`, `stage`, `decision`, `candidate`, `score`, `reason`, `target_entity_id`, `source_entity_id`, `rollback_payload`, `timestamp`, and the optional review fields `candidates`, `input_snapshot`, `gate_params`, `shadow`.
+- Fields: `entity`, `stage`, `decision`, `candidate`, `score`, `reason`, `target_entity_id`, `source_entity_id`, `rollback_payload`, `timestamp`, and the optional review fields `candidates`, `input_snapshot`, `gate_params`, `shadow` (Jev), `decisions_shadow` (Gemini Decisions, §5.6).
 - `stage` values that the resolver writes: `exact_match`, `alias_match`, `acronym_match`, `high_confidence_vector`, `borderline_llm_judge`, `no_match`. `_merge` (old helper) writes `merge`. Old records can have `jev_hybrid_auto_merge` (removed mode, §5.4).
 - `decision` values: `MERGE`, `CREATE_NEW`. After a rollback, the route changes the stored item to `ROLLED_BACK` and adds `rolled_back: true`.
 
@@ -50,7 +50,7 @@ Thresholds come from settings `sim_tier_auto_merge` (0.93), `sim_tier_borderline
 
 When the candidate loop starts, `_finish` writes:
 
-- `candidates`: one entry for each candidate (at most 16 vector + 8 FTS). Keys: `id`, `origin` (`vector` or `fts`), `score` (`null` for FTS), `outcome`, `name`, `type`, `cand_obs_count`, `judge_ms` (judge calls only), `jev_noul` (when Jev answered). Candidates after the deciding one get `not_reached`; they keep `name` and `type` (before 2026-11-20 they had none).
+- `candidates`: one entry for each candidate (at most 16 vector + 8 FTS). Keys: `id`, `origin` (`vector` or `fts`), `score` (`null` for FTS), `outcome`, `name`, `type`, `cand_obs_count`, `judge_ms` (judge calls only), `jev_noul` (when Jev answered), `decisions_noul` and `decisions_noul_context` (when the Gemini Decisions shadow answered, §5.6). Candidates after the deciding one get `not_reached`; they keep `name` and `type` (before 2026-11-20 they had none).
 - Outcome values: `invariant_reject`, `auto_merge`, `judge_same`, `judge_different`, `judge_cap`, `no_judge`, `not_reached`. Old records can have `jev_filtered` and `jev_hybrid_auto_merge` (removed modes, §5.4).
 - `input_snapshot`: `name`, `type`, `aliases`, `observations`, `provisional` of the new entity.
 - `gate_params`: `auto`, `borderline`, `relational`, `max_judge`, `adaptive_center`, `embedding_dim`, `embedding_hash_fallback`.
@@ -65,6 +65,14 @@ When the candidate loop starts, `_finish` writes:
 - `POST /resolution/rollback` (role `owner`, `src/claire/api/security.py`) takes `document_id` and `entity`, rolls back the first matching `MERGE` decision, and marks it `ROLLED_BACK`.
 - The web UI does not call it. The rollback button in the decision stream is disabled, and `triggerRollback` shows the message `ws.stream.rollback_off_hint` ("The atomic rollback is not tested, thus it is off for safety.").
 - Document merge (`merge_documents` in `src/claire/store/db.py`) deletes the loser documents. It writes no tombstone.
+
+### 2.5 Relation judgement record [code]
+
+- The cross-link step ([EXTRACTION.md](EXTRACTION.md) §6) writes `documents.meta["relation_log"]` for the jobs of all accounts: one entry for each evaluated pair. A new run of the document replaces the list.
+- Entry: `a_id`, `a_name`, `a_type`, `b_id`, `b_name`, `b_type`, `score`, `timestamp`, `judge`, `edge_added`, and optional `edge_reject` and `shadow`.
+- `judge`: `status` (`ok`, or `error` when the judge call raised) and `judge_ms`; with `ok` also `has_relation`, `relation_type`, `direction`, `confidence`, `reason` (at most 300 characters), and `relation_class` (the result of `classify_relation_type`) when the judge gave a relation.
+- `edge_added`: the edge is in the graph. `edge_reject`: the code of the TBox check that refused the edge (`tbox_domain_violation`, `tbox_cycle_detected`, ...), or `entity_missing`.
+- `shadow`: the answer of the Gemini Decisions shadow for the pair (§5.6): `rel_noul`, and `type`, `type_confidence`, `direction`, `direction_confidence` when present. `documents.meta["relation_shadow"]` has the record of the request: `engine`, `role`, `model`, `status`, `questions`, `answered`, `latency_ms`, `input_tokens`.
 
 ---
 
@@ -120,13 +128,14 @@ When the candidate loop starts, `_finish` writes:
 - Owner decision 2026-11-20: Jev has no decision role, whatever the administrator selects. The filter and hybrid modes (2026-11-15) are removed from the code and from the console. Reason: the evaluation of 2026-11-20 ([`JEV_EVALUATION.md`](JEV_EVALUATION.md)) did not show the precision for a decision role.
 - [measured] The filter mode was used in production from 2026-11-16 to 2026-11-18. Records of that time keep the outcome `jev_filtered`; their `shadow` record has no `role`. The bundle gives them `jev_role = "filter"` (§6.2).
 
-### 5.5 Entity pair review (schema v38) [code]
+### 5.5 Entity pair review (schema v38, v72) [code]
 
 Design: [`JEV_SHADOW_EVALUATION_DESIGN.md`](../design/JEV_SHADOW_EVALUATION_DESIGN.md) section "Routine evaluation". The backend is ready; the frontend (a page and a request in a popup) comes later.
 
 - **One rule** (`same_entity_rule.py`, version `2026-11-20`). The Jev criteria, the LLM judge prompt (`judge_same_entity_prompt`, rules 3 and 4), the pre-label, and the rule text of the review API use the same text. [decision] owner, 2026-11-20.
-- **Queue** (`queue_reasons`). A candidate pair of a decision with a shadow record goes to `pair_review_items` for one or more reasons, in this order: `disagree` (Jev ≥ 0.5 and judge different, or Jev < 0.5 and judge same), `invariant` (Jev ≥ 0.5 and Gate 2 rejected the pair), `merged` (the decision merged the pair), `near_variant` (the words of one name contain the words of the other, the names share at least half of their words, or they differ only in a version or edition mark), `sample` (about 5% of the other pairs with a Jev score, by a hash of the key). The pipeline adds the items after it writes `resolution_log`, only when the Jev shadow ran; the item keeps the pre-merge snapshot of the candidate (`ResolutionResult.candidate_snapshots`, in memory only, not in `resolution_log`; `snapshot_source='decision'`). The step v38 makes items once from the old records with the candidate state of that time (`snapshot_source='current'`).
+- **Queue** (`queue_reasons`). A candidate pair of a decision with a shadow record (Jev or Gemini Decisions) goes to `pair_review_items` for one or more reasons, in this order: `disagree` (the probability of one shadow engine ≥ 0.5 and judge different, or < 0.5 and judge same), `invariant` (one engine ≥ 0.5 and Gate 2 rejected the pair), `merged` (the decision merged the pair), `near_variant` (the words of one name contain the words of the other, the names share at least half of their words, or they differ only in a version or edition mark), `sample` (about 5% of the other pairs with a probability of one engine, by a hash of the key). The engines are Jev, and the `plain` and `context` requests of Gemini Decisions. The pipeline adds the items after it writes `resolution_log`, only when the Jev shadow or the Gemini Decisions shadow ran; the item keeps the pre-merge snapshot of the candidate (`ResolutionResult.candidate_snapshots`, in memory only, not in `resolution_log`; `snapshot_source='decision'`). The step v38 makes items once from the old records with the candidate state of that time (`snapshot_source='current'`).
 - **Who gives a verdict.** Each signed-in account, for the items of the knowledge bases that it can read (`_kb_decide(..., "read")`). [decision] owner, 2026-11-20: the verdicts of the administrator and the moderators alone are too few. A member never sees an item of a private knowledge base of another account.
+- **Pre-label from the shadow** (schema v72). For a pair with a `plain` answer of the Gemini Decisions shadow, the item gets that answer as its pre-label at insert (`prelabel_noul`, `prelabel_confidence = max(p, 1 - p)`, `prelabel_status = 'ok'`): the `plain` request and the pre-label request are one builder (`decisions_prelabel.build_pair_request`). The item also keeps `decisions_noul_context`. `report` has the block `decisions_context` (items, the cells against the consensus label, the agreement with the judge).
 - **Pre-label** (`decisions_prelabel.prelabel`). When `GET /api/me/pair-review/items` gives an item without a pre-label, the server asks the Gemini Decisions API (`gemini-decision-1`, `client.decisions.create`, server Gemini key of the live settings) first: one request for each decision, one `noul` question for each item, criteria of the one rule. The answer goes to the item (`prelabel_noul`, `prelabel_confidence`, `prelabel_status` `ok`, `no_key`, `error:no_answer`, or `error:<type>`). An API error or a network error of the call gives `error:<type>` and does not stop the answer; any other error is a fault and the request fails. No paid-tier rule: [decision] owner, 2026-11-20 — the data is public information, and the use of the inputs to improve the products is acceptable.
 - **Blind share** (`is_blind`). For 3 of 10 pairs of item and account (a hash), the item has `prelabel: null` and `prelabel_hidden: true` until the account gives a verdict. [decision] owner, 2026-11-20.
 - **Verdicts** (`set_verdict`, `delete_verdict`). `same`, `different`, or `unsure`, an optional note of up to 500 characters, one for each item and account; a new verdict replaces the old one. The row keeps the blind flag and the rule version.
@@ -136,6 +145,17 @@ Design: [`JEV_SHADOW_EVALUATION_DESIGN.md`](../design/JEV_SHADOW_EVALUATION_DESI
 - **Report of `alias_collision` items.** `report` keeps these items out of all Jev numbers, the gate count, and the pre-label comparison. They have a separate block `alias_collision` (`total`, `with_consensus`, `positives`); `claire pair-review report` prints it in one line.
 - **Deletion.** An item goes with its document and its knowledge base (foreign keys); a verdict goes with its item and, in the data cleanup of a removed account, with its account (`accounts._gc_account_disk_artifacts`).
 - [unverified] The calibration of the pre-label probabilities (vendor claim). The share of the 5% sample that has positives.
+
+### 5.6 Gemini Decisions shadow (schema v72) [code]
+
+Design: [`DECISIONS_SHADOW_DESIGN.md`](../design/DECISIONS_SHADOW_DESIGN.md). Module `src/claire/extract/decisions_shadow.py`.
+
+- **Activation** (`make_decisions_shadow(conn, settings)`). The switch is the server setting `decisions_shadow.enabled` (`server_settings`, read at use time; the step v72 writes `0`). The key is `Settings.server_gemini_api_key`: the Gemini key of the server, also on the settings copy of a member job (`settings_for_context`). Thus the shadow runs for the jobs of all accounts and never with the key of a member. [decision] owner, 2026-12-07. Without the switch or without the key there is no evaluator. One evaluator for each key keeps the circuit state.
+- **No decision effect.** The calls run on a shared pool of 4 threads that do HTTP only. `collect` waits at most `timeout + 1` s (timeout 15 s) and never raises. No retry. After 3 failures in sequence the calls stop for 600 s (`circuit_open`); a safety block is not a failure.
+- **Status values**: `ok`, `partial`, `blocked:<reason>`, `http_<code>` (for example `http_429`), `error:<type>`, `timeout`, `circuit_open`, `no_candidates`, `no_context`, `no_pairs`.
+- **Entity judgement.** `resolve_or_create` submits two requests where it submits the Jev request (pre-merge candidates, at most 24): `plain` (new entity and candidates) and `context` (the same and `source_document`: the title and at most 3 windows of at most 400 characters of `raw_text` around the name or an alias of the new entity; without an occurrence the status is `no_context`). `_finish` writes `decision.decisions_shadow` (`engine`, `role`, `model`, and for `plain` and `context`: `status`, `questions`, `answered`, `latency_ms`, `input_tokens`; `context` also `windows`) and the two probabilities of each candidate. `model_lineage.decisions_shadow` has `enabled`, `role`, `evaluated`, `status`, `model`.
+- **Relation judgement.** The cross-link step submits one request for each document before the judge calls: for each pair `p<n>_rel` (`noul`), `p<n>_type` (`choice`), `p<n>_dir` (`choice`: `forward`, `backward`, `bidirectional`). The type options are the TBox relation types without `related_to` that `validate_relation` permits for the two entity types in one direction or the other, with the TBox descriptions; with fewer than 2 options the type question is left out. The input has the context text of the judge. The answers go to `relation_log[].shadow` and the request record to `documents.meta["relation_shadow"]` (§2.5).
+- **Console.** Card `#lab-decisions` on `/laboratory/shadows` (`GET`, `PUT /api/admin/laboratory/decisions-shadow`, `admin_audit` `decisions_shadow_settings`). `/support/pipeline` has one row for each account that tells what goes to Google.
 
 ---
 
@@ -150,17 +170,19 @@ Design: [`JEV_SHADOW_EVALUATION_DESIGN.md`](../design/JEV_SHADOW_EVALUATION_DESI
 - The procedure that uses a bundle for graph checks in development mode: [`GRAPH_ENGINE.md`](GRAPH_ENGINE.md) §11.2.
 - The review evidence has only the decisions and heatmaps of the exported documents (`_export_decisions_and_heatmaps`). The source database has the documents of all knowledge bases of the server, thus a document of another knowledge base never goes into the bundle.
 
-### 6.2 Review evidence tables (`REVIEW_SCHEMA_VERSION = 5`) [code]
+### 6.2 Review evidence tables (`REVIEW_SCHEMA_VERSION = 6`) [code]
 
 | Table | Content | Source |
 | :--- | :--- | :--- |
-| `review_meta` | Key-value JSON: `review_schema_version`, `generated_at`, `thresholds`, `pipeline`, `coverage`, `embeddings`, `candidate_pairs`, `judge_calls`, `shadow`, `pair_review` (the §5.5 report of the exported items), `alias_correction` (schema 5) | Settings and the sections below |
-| `review_decisions` | One row for each `resolution_log` item: all record fields; JSON for `rollback_payload`, `candidates`, `input_snapshot`, `gate_params`, `shadow` | `documents.meta` |
+| `review_meta` | Key-value JSON: `review_schema_version`, `generated_at`, `thresholds`, `pipeline` (schema 6 adds `decisions_shadow_enabled`), `coverage`, `embeddings`, `candidate_pairs`, `judge_calls`, `shadow`, `decisions_shadow` and `relation_judge` (schema 6), `pair_review` (the §5.5 report of the exported items), `alias_correction` (schema 5) | Settings and the sections below |
+| `review_decisions` | One row for each `resolution_log` item: all record fields; JSON for `rollback_payload`, `candidates`, `input_snapshot`, `gate_params`, `shadow`, `decisions_shadow` (schema 6) | `documents.meta` |
 | `review_heatmaps` | `generated_by`, row and column counts, thresholds, `created_at` | `documents.meta["heatmap_matrix"]` |
 | `review_candidate_pairs` | `entity_a < entity_b`, `score`, `band` | Stored entity embeddings |
 | `review_judge_calls` | `judge_same_entity` and `judge_relationship` calls: time, document, provider, model, input size, duration, status | `telemetry.db` |
 | `review_shadow_pairs` | One row for each traced candidate of a decision with a `shadow` record: names, types, origin, vector score, outcome, `judge_ms`, `jev_noul`, Jev status and model, final stage and decision, `merged`, and (schema 3) `decided_at`, `jev_role`, `jev_latency_ms` | `documents.meta` |
-| `review_pair_items` (schema 4) | The entity pair review items of the exported documents, all columns (§5.5) | `pair_review_items` |
+| `review_decisions_pairs` (schema 6) | One row for each traced candidate of a decision with a `decisions_shadow` record: names, types, origin, vector score, outcome, `judge_ms`, `decisions_noul`, `decisions_noul_context`, `jev_noul`, the status and latency of the two requests, model, final stage and decision, `merged`, `decided_at` | `documents.meta` |
+| `review_relation_judgements` (schema 6) | One row for each relation judgement (§2.5) whose two entities are in the bundle, without the reason text: the pair, score, judge status, answer and latency, `edge_added`, `edge_reject`, the shadow answer, and the status, model, and latency of the shadow request | `documents.meta["relation_log"]` |
+| `review_pair_items` (schema 4) | The entity pair review items of the exported documents, all columns (§5.5; schema 6 adds `decisions_noul_context`) | `pair_review_items` |
 | `review_pair_verdicts` (schema 4) | Their verdicts without the account and without the note: `item_id`, `contributor` (a number for each account in this bundle: 1, 2, ...), `verdict`, `blind`, `rule_version`, times | `pair_review_verdicts` |
 | `review_alias_correction_cases` (schema 5) | The alias correction cases whose holder entity is in the bundle, all columns. `other_ids` and the snapshot keep only the entities of the bundle. `evidence` keeps, for each document of the bundle, the ID, the title, the extracted entity, and the count of the text windows, never the text | `alias_correction_cases` |
 | `review_alias_correction_queries` (schema 5) | The requests of these cases: engine, model, status, answers, input tokens, latency, sweep | `alias_correction_queries` |
@@ -175,6 +197,8 @@ Rules:
 - **Judge calls** (`_export_judge_calls`): `telemetry.db` opens read-only. Only rows whose `document_id` is in the exported documents are copied (theme isolation). Columns such as `output_snippet` and `error_message` are not copied. Successful calls without `document_id` are only aggregated in `unattributed_success` (count, duration p50/p95/max, input size p50/p95). Only the host CLI providers write telemetry rows; the Google AI Studio provider (also a personal key) writes none, thus its judge calls are not in this table (`judge_calls.coverage_note`). The judge latency of every provider is in `coverage.judge_latency_from_trace` (judged candidates, `judge_ms` p50 and p95 from the trace).
 - **Jev role of a decision** (`_shadow_role`): the recorded `role`; else `filter` when a candidate has a filter-mode outcome (`jev_filtered`, `jev_hybrid_auto_merge`); else `unrecorded`.
 - **Shadow summary** (`_shadow_summary`): decisions with a shadow record, decisions by role (`decisions_by_role`), counts by status and model, latency p50/p95/max, total input tokens, agreement with the System 2 judge at thresholds 0.5 and 0.9 (cells `both_same`, `both_different`, `jev_same_llm_different`, `jev_different_llm_same`), and the Jev "same" rate for each outcome.
+- **Decisions shadow summary** (`_decisions_shadow_summary`): decisions with the record, models, and for `plain` and `context`: counts by status, latency p50/p95/max, input tokens, scored pairs, the agreement cells with the System 2 judge at 0.5, 0.7, and 0.9, the agreement cells with Jev at 0.5, and the "same" rate for each outcome.
+- **Relation summary** (`_relation_summary`): the judge (counts by status, relations by class, edges added, edges refused by code, latency p50/p95) and the shadow (documents, counts by status, latency, input tokens, answered pairs, the presence agreement cells at 0.5, and the type and direction matches where the two say "relation"). The manifest `review` has `decisions_shadow_decisions` and `relation_judgements`.
 - `coverage.heatmap_generator_notes` marks old `jev` heatmaps as stub output.
 - **Alias correction** (`_export_alias_correction`): `review_meta.alias_correction` has `status` (`ok`, or `missing` for a database without the tables), the counts of cases, queries, actions, and verdicts, and the cases by status; the manifest `review` has `alias_correction_cases`. The scope is the scope of the bundle: for a shared knowledge base, only the visible documents and their entities (§6.3).
 
@@ -199,6 +223,9 @@ Design: [SHARED_KNOWLEDGE_BASES_AND_THEMES_DESIGN.md](../design/SHARED_KNOWLEDGE
 - [code] A judge provider that fails returns `False`, so the trace cannot tell a failure from `judge_different`. Compare with `review_judge_calls.status`; for the Google AI Studio provider no such row exists.
 - [code] `review_judge_calls` covers only the retention period of `telemetry.db` (about 30 days).
 - [code] In one Jev request, all questions share one `state`. A single-candidate request (as in `scripts/verify_jev_system1.py`) can give different scores. [unverified] The size of this difference.
+- [code] In one Gemini Decisions request the questions do not see each other, and Jev shares one `state`. A part of a score difference between the two engines can come from this.
+- [code] The relation judge prompt lists 10 relation types with its own words; the shadow uses the TBox descriptions and only the types that the TBox permits for the pair.
+- [code] Relation judgements before the record (2026-12-07) have no `relation_log`.
 - [decision] The System 2 judge is not ground truth. People label pairs from this pool.
 
 ---
@@ -213,6 +240,7 @@ Design: [SHARED_KNOWLEDGE_BASES_AND_THEMES_DESIGN.md](../design/SHARED_KNOWLEDGE
 | `tests/test_feature_routing_and_lineage.py` | Jev never changes a decision (low and high scores), Jev gets the candidates that Gate 2 rejects, `not_reached` keeps the name |
 | `tests/test_schema_v38.py` | Entity pair review: queue reasons, one-time fill from old records, pre-merge snapshots from the resolver, verdicts, consensus, report, blind share, deletion with an account |
 | `tests/test_decisions_prelabel.py` | Gemini Decisions pre-label: one request for each decision with the one rule, answers, failures, SDK resource |
+| `tests/test_decisions_shadow.py` | Gemini Decisions shadow: the `plain` request is the pre-label request, the `context` request, relation types from the TBox, failure status and circuit, the evaluator for all accounts with the server key, no decision change, the ingest of a member end to end (decision record, relation record, pre-label of the review item, bundle tables), judge error and TBox refusal in the relation record |
 | `tests/test_e2e_pair_review.py` | Members get items with pre-labels, give verdicts, consensus, private knowledge base, admin report, CLI report, bundle tables without accounts |
 | `tests/test_alias_correction_resolver.py`, `tests/test_alias_correction_core.py`, `tests/test_alias_correction_sweep.py`, `tests/test_kb_bundle.py` | Exclusions and the admission check in the resolver and the rollback payload; actions, rollback, verify; duplicate judgement items and their report block; bundle tables of the alias correction and their scope |
 | `tests/test_decision_stream_and_heatmap.py` | Decision record round trip, `fallback_vector` heatmap regardless of Jev settings, matrix purge from the document and the active ingest, purge route authorization |

@@ -44,7 +44,7 @@ test('/laboratory/shadows: Jev and the same-subject mode save next to their butt
     return [{ ok: true, config: body }];
   });
   await page.goto('/laboratory/shadows', { waitUntil: 'domcontentloaded' });
-  for (const id of ['#lab-jev', '#lab-merge', '#admin-expansion-review-host', '#lab-embedding']) await expect(page.locator(id)).toBeVisible();
+  for (const id of ['#lab-jev', '#lab-decisions', '#lab-merge', '#admin-expansion-review-host', '#lab-embedding']) await expect(page.locator(id)).toBeVisible();
   await expectNoRawKeys(page);
 
   const jev = page.locator('#lab-jev form');
@@ -63,6 +63,20 @@ test('/laboratory/shadows: Jev and the same-subject mode save next to their butt
     ['/providers', { providers: { jev: { enabled: !jevOn, base_url: await page.locator('#lab-jev-url').inputValue() } } }],
     ['/limits', { same_subject_merge: 'shadow' }],
   ]);
+
+  // The Gemini Decisions shadow saves its switch on the real server (DECISIONS_SHADOW_DESIGN.md Section 6); a new page keeps it.
+  const decisions = page.locator('#lab-decisions');
+  await expect(decisions.locator('[data-lab-decisions-privacy]')).toBeVisible();
+  const decisionsOn = await page.locator('#lab-decisions-enabled').isChecked();
+  await page.locator('#lab-decisions-enabled').setChecked(!decisionsOn);
+  await decisions.locator('button[type="submit"]').click();
+  await expect(decisions.locator('[data-lab-result]')).toHaveAttribute('data-state', 'ok');
+  await expect(decisions.locator('[data-lab-decisions-state]')).toHaveAttribute('data-lab-decisions-state', decisionsOn ? 'off' : 'on');
+  await page.reload({ waitUntil: 'domcontentloaded' });
+  expect(await page.locator('#lab-decisions-enabled').isChecked()).toBe(!decisionsOn);
+  await page.locator('#lab-decisions-enabled').setChecked(decisionsOn);
+  await page.locator('#lab-decisions button[type="submit"]').click();
+  await expect(page.locator('#lab-decisions [data-lab-result]')).toHaveAttribute('data-state', 'ok');
 
   // The old places link here.
   await page.goto('/admin/providers', { waitUntil: 'domcontentloaded' });
