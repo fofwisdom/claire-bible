@@ -330,6 +330,7 @@ def test_e2e_runner_requires_claire_e2e_runner_and_supports_docker_states(tmp_pa
         "claire-toolbox:dev timeout -k 10 1200 bash /src/scripts/e2e.sh __worker /src/data/e2e-runs/",
     ):
         assert fragment in run_line
+    assert "E2E_SCREENSHOT_DIR" not in run_line
 
     # Failed, oom-kill, timeout (124 and 137), and lost states.
     for mode, expected_state, expected_rc in (
@@ -389,3 +390,21 @@ def test_e2e_runner_requires_claire_e2e_runner_and_supports_docker_states(tmp_pa
     )
     assert status_proc.returncode == 0
     assert ": stopped" in status_proc.stdout
+
+
+def test_e2e_runner_forwards_screenshot_dir_to_docker(tmp_path: Path) -> None:
+    """Verify scripts/e2e.sh forwards E2E_SCREENSHOT_DIR to Docker runs when set."""
+    e2e_sh, docker_log, _docker_state, mock_bin = _setup_e2e_sandbox(tmp_path)
+    env = {
+        "PATH": f"{mock_bin}:{os.environ.get('PATH', '')}",
+        "MOCK_DOCKER_LOG": str(docker_log),
+        "MOCK_DOCKER_STATE": str(tmp_path / "docker_state"),
+        "MOCK_REPO_ROOT": str(tmp_path),
+        "CLAIRE_E2E_RUNNER": "docker",
+        "MOCK_DOCKER_MODE": "passed",
+        "E2E_SCREENSHOT_DIR": "test-results/manual",
+    }
+    proc = subprocess.run(["bash", str(e2e_sh), "run"], env=env, capture_output=True, text=True, check=False)
+    assert proc.returncode == 0, proc.stderr + proc.stdout
+    run_line = next(line for line in docker_log.read_text(encoding="utf-8").splitlines() if line.startswith("run "))
+    assert "-e E2E_SCREENSHOT_DIR=test-results/manual" in run_line

@@ -1,11 +1,8 @@
-const path = require('node:path');
 const { test, expect } = require('@playwright/test');
 const { startIsolatedServer, buildAdocDetail } = require('./support/isolated_harness');
-const { authenticateWithCookie, watchErrors, expectNoRawKeys } = require('./support/console_pages');
+const { authenticateWithCookie, watchErrors, expectNoRawKeys, saveOptionalScreenshot } = require('./support/console_pages');
 
 test.use({ serviceWorkers: 'block' });
-
-const SCREENSHOT_DIR = path.join('test-results', 'theme-and-shared-kb-workspace');
 
 function buildPayload(title, bodyText, entities = [], relations = [], extra = {}) {
   return {
@@ -257,9 +254,9 @@ test.describe.serial('Wave 2: Theme & Shared KB Workspace + Document Management'
     }
     await expectNoRawKeys(page);
     await ensureTheme(page, 'light');
-    await page.screenshot({ path: path.join(SCREENSHOT_DIR, 'theme_workspace_light.png') });
+    await saveOptionalScreenshot(page, 'theme-and-shared-kb-workspace/theme_workspace_light.png');
     await ensureTheme(page, 'dark');
-    await page.screenshot({ path: path.join(SCREENSHOT_DIR, 'theme_workspace_dark.png') });
+    await saveOptionalScreenshot(page, 'theme-and-shared-kb-workspace/theme_workspace_dark.png');
     await ensureTheme(page, 'light');
 
     // Switch back to Reader, open a document from KB B, verify read-only source banner, and follow link to source KB.
@@ -322,9 +319,9 @@ test.describe.serial('Wave 2: Theme & Shared KB Workspace + Document Management'
 
     // Capture full-window light and dark theme screenshots of the Shared KB Common Home interface.
     await ensureTheme(page, 'light');
-    await page.screenshot({ path: path.join(SCREENSHOT_DIR, 'shared_kb_home_light.png') });
+    await saveOptionalScreenshot(page, 'theme-and-shared-kb-workspace/shared_kb_home_light.png');
     await ensureTheme(page, 'dark');
-    await page.screenshot({ path: path.join(SCREENSHOT_DIR, 'shared_kb_home_dark.png') });
+    await saveOptionalScreenshot(page, 'theme-and-shared-kb-workspace/shared_kb_home_dark.png');
     await ensureTheme(page, 'light');
 
     // Switch between Reader, Graph, and Home center tabs and verify ?view= query sync.
@@ -358,9 +355,9 @@ test.describe.serial('Wave 2: Theme & Shared KB Workspace + Document Management'
     await expectNoRawKeys(page);
 
     await ensureTheme(page, 'light');
-    await page.screenshot({ path: path.join(SCREENSHOT_DIR, 'shared_kb_workspace_light.png') });
+    await saveOptionalScreenshot(page, 'theme-and-shared-kb-workspace/shared_kb_workspace_light.png');
     await ensureTheme(page, 'dark');
-    await page.screenshot({ path: path.join(SCREENSHOT_DIR, 'shared_kb_workspace_dark.png') });
+    await saveOptionalScreenshot(page, 'theme-and-shared-kb-workspace/shared_kb_workspace_dark.png');
     await ensureTheme(page, 'light');
 
     // 1. Pin "Tide Chart Notes" (moves from #doclist to #pinnedlist).

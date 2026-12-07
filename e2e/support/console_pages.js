@@ -1,3 +1,5 @@
+const fs = require('node:fs');
+const path = require('node:path');
 const { expect } = require('@playwright/test');
 
 // Shared functions of the specs for the shared knowledge base pages and the federation admin pages.
@@ -111,4 +113,14 @@ async function installJsonApi(page, matcher, handler) {
   return { calls, unknown };
 }
 
-module.exports = { kbInfo, kbItem, contribution, installJsonApi, authenticateOwner, authenticateWithCookie, json, watchErrors, expectNoRawKeys, recordCall };
+// Capture an optional screenshot only when E2E_SCREENSHOT_DIR is set.
+async function saveOptionalScreenshot(page, relPath, options = {}) {
+  const root = (process.env.E2E_SCREENSHOT_DIR || '').trim();
+  if (!root) return null;
+  const target = path.join(root, relPath);
+  fs.mkdirSync(path.dirname(target), { recursive: true });
+  await page.screenshot({ ...options, path: target });
+  return target;
+}
+
+module.exports = { kbInfo, kbItem, contribution, installJsonApi, authenticateOwner, authenticateWithCookie, json, watchErrors, expectNoRawKeys, recordCall, saveOptionalScreenshot };

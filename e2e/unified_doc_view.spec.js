@@ -1,14 +1,11 @@
 // Unified Document View cross-host consistency tests (docs/design/UNIFIED_DOCUMENT_VIEW_DESIGN.md; DQ1=A, DQ2=A, DQ3=A, DQ4=B, DQ5=A).
-const fs = require('node:fs');
-const path = require('node:path');
 const { test, expect } = require('@playwright/test');
-const { authenticateWithCookie, watchErrors, expectNoRawKeys } = require('./support/console_pages');
+const { authenticateWithCookie, watchErrors, expectNoRawKeys, saveOptionalScreenshot } = require('./support/console_pages');
 
 test.use({ serviceWorkers: 'block' });
 
 const OWNER_COOKIE_TOKEN = 'e2e-owner-token-0123456789abcdef';
 
-const SCREENSHOT_DIR = path.join('test-results', 'unified-doc-view');
 const PUBLIC_DOC_TOKEN = '23456789abcdefgh';
 const PUBLIC_DOC_PATH = `/silvercord/${PUBLIC_DOC_TOKEN}`;
 const PUBLIC_DOC_GRAPH_PATH = `${PUBLIC_DOC_PATH}/graph`;
@@ -110,7 +107,6 @@ async function measureDocMetrics(page, scopeSelector) {
 }
 
 test('Unified Document View: typography, marks, prefs sync, DQ1-DQ5, heading rail, SD2 privacy, and screenshots', async ({ page }) => {
-  fs.mkdirSync(SCREENSHOT_DIR, { recursive: true });
   const errors = watchErrors(page);
 
   let academicAdded = false;
@@ -224,12 +220,12 @@ test('Unified Document View: typography, marks, prefs sync, DQ1-DQ5, heading rai
   await page.evaluate(() => { document.getElementById('rbody').scrollTop = 0; });
 
   // Capture Workspace light & dark screenshots
-  await page.screenshot({ path: path.join(SCREENSHOT_DIR, 'workspace_light.png'), fullPage: false });
+  await saveOptionalScreenshot(page, 'unified-doc-view/workspace_light.png', { fullPage: false });
   await setThemeMode(page, 'dark');
   const wsMetricsDark = await measureDocMetrics(page, '#rbody');
   expect(wsMetricsDark.markBg).toBe('rgb(77, 56, 0)');
   expect(wsMetricsDark.markFg).toBe('rgb(255, 223, 93)');
-  await page.screenshot({ path: path.join(SCREENSHOT_DIR, 'workspace_dark.png'), fullPage: false });
+  await saveOptionalScreenshot(page, 'unified-doc-view/workspace_dark.png', { fullPage: false });
   await setThemeMode(page, 'light');
 
   // Bump A+ once in Workspace (16 -> 18) and toggle 고딕 -> 명조 (serif)
@@ -283,12 +279,12 @@ test('Unified Document View: typography, marks, prefs sync, DQ1-DQ5, heading rai
   expect(await page.locator('#srail .cb-diamond-marker').count()).toBeGreaterThanOrEqual(4);
 
   // Capture Silvercord light & dark screenshots
-  await page.screenshot({ path: path.join(SCREENSHOT_DIR, 'silvercord_light.png'), fullPage: false });
+  await saveOptionalScreenshot(page, 'unified-doc-view/silvercord_light.png', { fullPage: false });
   await setThemeMode(page, 'dark');
   const scMetricsDark = await measureDocMetrics(page, '#wrap');
   expect(scMetricsDark.markBg).toBe('rgb(77, 56, 0)');
   expect(scMetricsDark.markFg).toBe('rgb(255, 223, 93)');
-  await page.screenshot({ path: path.join(SCREENSHOT_DIR, 'silvercord_dark.png'), fullPage: false });
+  await saveOptionalScreenshot(page, 'unified-doc-view/silvercord_dark.png', { fullPage: false });
   await setThemeMode(page, 'light');
 
   // Opening graph panel on Silvercord triggers lazy /graph fetch and attaches entity marks
@@ -330,12 +326,12 @@ test('Unified Document View: typography, marks, prefs sync, DQ1-DQ5, heading rai
   expect(await page.locator('#synd-rail .cb-diamond-marker').count()).toBeGreaterThanOrEqual(4);
 
   // Capture Syndication 3-pane light & dark screenshots
-  await page.screenshot({ path: path.join(SCREENSHOT_DIR, 'syndication_light.png'), fullPage: false });
+  await saveOptionalScreenshot(page, 'unified-doc-view/syndication_light.png', { fullPage: false });
   await setThemeMode(page, 'dark');
   const synd3MetricsDark = await measureDocMetrics(page, '#reader-content');
   expect(synd3MetricsDark.markBg).toBe('rgb(77, 56, 0)');
   expect(synd3MetricsDark.markFg).toBe('rgb(255, 223, 93)');
-  await page.screenshot({ path: path.join(SCREENSHOT_DIR, 'syndication_dark.png'), fullPage: false });
+  await saveOptionalScreenshot(page, 'unified-doc-view/syndication_dark.png', { fullPage: false });
   await setThemeMode(page, 'light');
 
   // Toggle 2-pane mode and verify DQ3=A centered <=780px measure

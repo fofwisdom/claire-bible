@@ -1,12 +1,9 @@
 // Phase 3 CL6 E2E: Cross-Layer Worldview Bridge & 2.5D Elevation Visualization.
-const path = require('node:path');
 const { test, expect } = require('@playwright/test');
-const { authenticateWithCookie, expectNoRawKeys, watchErrors } = require('./support/console_pages');
+const { authenticateWithCookie, expectNoRawKeys, saveOptionalScreenshot, watchErrors } = require('./support/console_pages');
 const { buildAdocDetail, startIsolatedServer } = require('./support/isolated_harness');
 
 test.use({ serviceWorkers: 'block' });
-
-const SCREENSHOT_DIR = path.join('test-results', 'cross-layer-25d');
 
 let srv = null;
 
@@ -197,7 +194,7 @@ test.describe.serial('Phase 3 CL6: Cross-Layer Bridges & 2.5D Elevation Graph UX
     await expect(page.locator('#layerstack')).toContainText('Chronicle 1999');
 
     // Capture Light theme full-window screenshot.
-    await page.screenshot({ path: path.join(SCREENSHOT_DIR, 'cl5_25d_light.png'), fullPage: false });
+    await saveOptionalScreenshot(page, 'cross-layer-25d/cl5_25d_light.png', { fullPage: false });
 
     // Switch to Dark theme and capture Dark theme full-window screenshot.
     await page.evaluate(() => {
@@ -205,7 +202,7 @@ test.describe.serial('Phase 3 CL6: Cross-Layer Bridges & 2.5D Elevation Graph UX
     });
     await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
     await expect.poll(() => page.evaluate(() => Boolean(window.claireDebug?.graphRenderer?.nodes))).toBe(true);
-    await page.screenshot({ path: path.join(SCREENSHOT_DIR, 'cl5_25d_dark.png'), fullPage: false });
+    await saveOptionalScreenshot(page, 'cross-layer-25d/cl5_25d_dark.png', { fullPage: false });
 
     // Switch back to Light theme for interaction checks.
     await page.evaluate(() => {

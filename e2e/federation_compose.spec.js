@@ -1,7 +1,7 @@
 // Compose controls of the federation client in /syndication (FEDERATION_REMOTE_READING_DESIGN.md Sections 5.3 and 5.4, unit FP4-9), and the quote controls (FEP-044f, Sections 5.4 rules 5 and 6 and 6.6 rule 5, unit FP4-9Q).
 // The server of this test directory is in single mode. The federation routes work in both server modes (KNOWLEDGE_FEDERATION_DESIGN.md Section 15 rule 5); this file answers them itself, as federation_client.spec.js does, so that the test needs no remote server. The routes have their own end-to-end tests with a real app in network mode: tests/test_e2e_federation_outbound.py and tests/test_e2e_federation_quotes.py.
 const { test, expect } = require('@playwright/test');
-const { authenticateWithCookie } = require('./support/console_pages');
+const { authenticateWithCookie, saveOptionalScreenshot } = require('./support/console_pages');
 
 const NOW = Math.floor(Date.now() / 1000);
 const carol = { iri: 'https://remote.example/users/carol', name: 'Carol', handle: '@carol@remote.example' };
@@ -109,7 +109,7 @@ test.describe('compose controls of the federation client (FP4-9)', () => {
     await page.locator('#note-compose-summary').fill('A warning');
     await page.locator('#note-compose-language').fill('ko');
     await expect(page.locator('#note-compose-count')).toHaveText('40자');
-    await page.screenshot({ path: 'test-results/federation-compose.png' });
+    await saveOptionalScreenshot(page, 'federation-compose.png');
     await page.locator('#btn-note-compose').click();
     await expect(panel).toBeHidden();
     expect(sent.at(-1)).toEqual({ method: 'POST', path: '/notes', body: { content: '@carol@remote.example\n\nThank you #Claire', summary: 'A warning', language: 'ko', quote_policy: 'public', in_reply_to: '7' } });
@@ -228,7 +228,7 @@ test.describe('compose controls of the federation client (FP4-9)', () => {
     await expect(page.locator('#note-compose-quote-policy option')).toHaveText(['모두 (자동 승인)', '팔로워만', '요청마다 직접 승인', '아무도 안 됨']);
     await page.locator('#note-compose-text').fill('Look at this');
     await page.locator('#note-compose-quote-policy').selectOption('manual');
-    await page.screenshot({ path: 'test-results/federation-quote.png' });
+    await saveOptionalScreenshot(page, 'federation-quote.png');
     await page.locator('#btn-note-compose').click();
     await expect(panel).toBeHidden();
     expect(sent.at(-1)).toEqual({ method: 'POST', path: '/notes', body: { content: 'Look at this', quote_policy: 'manual', quote_of: '7' } });

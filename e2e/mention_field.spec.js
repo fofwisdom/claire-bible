@@ -5,7 +5,7 @@
 // - The server adds no mention (owner decision 2026-12-02): a reply whose author chip the user removed sends no handle.
 // The server of this test directory is in single mode. This file answers the federation routes itself, as federation_compose.spec.js does. tests/test_federation_mention_row.py tests the suggestion route and the server helper with a real app.
 const { test, expect } = require('@playwright/test');
-const { authenticateOwner, watchErrors } = require('./support/console_pages');
+const { authenticateOwner, saveOptionalScreenshot, watchErrors } = require('./support/console_pages');
 
 const ORIGIN = 'http://127.0.0.1:8766';
 const NOW = Math.floor(Date.now() / 1000);
@@ -135,7 +135,7 @@ test.describe('mention field and mention row', () => {
 
     // The note: the mention line, two line breaks, and the text.
     await page.locator('#note-compose-text').fill('Hello both');
-    await page.screenshot({ path: 'test-results/mention-field.png' });
+    await saveOptionalScreenshot(page, 'mention-field.png');
     await page.locator('#btn-note-compose').click();
     await expect(panel).toBeHidden();
     expect(sent.at(-1)).toEqual({ method: 'POST', body: { content: '@erin@forum.example @carol@remote.example\n\nHello both', quote_policy: 'public' } });
