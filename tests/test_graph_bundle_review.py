@@ -209,7 +209,7 @@ def test_manifest_v2_and_checksum_cover_review_tables(exported: dict[str, Any]) 
     manifest = exported["manifest"]
     assert manifest["bundle_version"] == GRAPH_BUNDLE_FORMAT_VERSION
     review = manifest["review"]
-    assert review["schema_version"] == 5
+    assert review["schema_version"] == 6
     assert review["shadow_decisions"] == 1
     assert review["shadow_pairs_scored"] == 2
     assert review["decisions"] == 2

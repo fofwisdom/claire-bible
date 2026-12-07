@@ -52,19 +52,25 @@ def _in_sample(key: str) -> bool:
     return int(hashlib.sha256(key.encode("utf-8")).hexdigest()[:8], 16) % 1000 < SAMPLE_PER_MILLE
 
 
-def queue_reasons(*, outcome: str | None, merged: bool, jev_noul: float | None, new_name: str, cand_name: str, key: str) -> list[str]:
+def queue_reasons(*, outcome: str | None, merged: bool, jev_noul: float | None, new_name: str, cand_name: str, key: str, other_nouls: Iterable[float | None] = ()) -> list[str]:
+    """The reasons of one pair. ``other_nouls``: the probabilities of the other shadow engines (Gemini Decisions ``plain`` and ``context``). ``disagree`` and ``invariant`` hold when one engine says so; ``sample`` needs one probability."""
+    nouls = [n for n in (jev_noul, *other_nouls) if n is not None]
     reasons: list[str] = []
-    if jev_noul is not None and outcome in JUDGE_OUTCOMES and (jev_noul >= JEV_SAME_AT) != JUDGE_OUTCOMES[outcome]:
+    if outcome in JUDGE_OUTCOMES and any((n >= JEV_SAME_AT) != JUDGE_OUTCOMES[outcome] for n in nouls):
         reasons.append("disagree")
-    if jev_noul is not None and outcome == "invariant_reject" and jev_noul >= JEV_SAME_AT:
+    if outcome == "invariant_reject" and any(n >= JEV_SAME_AT for n in nouls):
         reasons.append("invariant")
     if merged:
         reasons.append("merged")
     if is_near_variant(new_name, cand_name):
         reasons.append("near_variant")
-    if not reasons and jev_noul is not None and _in_sample(key):
+    if not reasons and nouls and _in_sample(key):
         reasons.append("sample")
     return reasons
+
+
+def _finite(value: Any) -> float | None:
+    return float(value) if isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value) else None
 
 
 def _snapshot(name: Any, etype: Any, aliases: Any = None, observations: Any = None) -> dict[str, Any]:
@@ -85,10 +91,14 @@ def _items_of_decision(
     item: dict[str, Any],
     candidate_snapshots: dict[str, dict[str, Any]] | None,
 ) -> list[tuple[Any, ...]]:
-    shadow = item.get("shadow")
+    shadow = item.get("shadow") if isinstance(item.get("shadow"), dict) else None
+    decisions_shadow = item.get("decisions_shadow") if isinstance(item.get("decisions_shadow"), dict) else None
     candidates = item.get("candidates")
-    if not isinstance(shadow, dict) or not isinstance(candidates, list):
+    if (shadow is None and decisions_shadow is None) or not isinstance(candidates, list):
         return []
+    jev_meta = shadow or {}
+    prelabel_model = str((decisions_shadow or {}).get("model") or "")
+    prelabel_engine = str((decisions_shadow or {}).get("engine") or "")
     snap = item.get("input_snapshot") if isinstance(item.get("input_snapshot"), dict) else {}
     new_entity = _snapshot(snap.get("name") or item.get("entity"), snap.get("type"), snap.get("aliases"), snap.get("observations"))
     decided_at = float(item.get("timestamp") or 0.0)
@@ -99,8 +109,8 @@ def _items_of_decision(
         if not isinstance(cand, dict) or not cand.get("id"):
             continue
         cand_id = str(cand["id"])
-        noul = cand.get("jev_noul")
-        noul = float(noul) if isinstance(noul, (int, float)) and math.isfinite(noul) else None
+        noul = _finite(cand.get("jev_noul"))
+        plain_noul, context_noul = _finite(cand.get("decisions_noul")), _finite(cand.get("decisions_noul_context"))
         merged = merged_id is not None and merged_id == cand_id
         source = "decision"
         cand_snap = (candidate_snapshots or {}).get(cand_id)
@@ -116,24 +126,28 @@ def _items_of_decision(
         reasons = queue_reasons(
             outcome=cand.get("outcome"), merged=merged, jev_noul=noul,
             new_name=new_entity["name"], cand_name=cand_snap["name"],
-            key=f"{document_id}:{seq}:{decided_at}:{cand_id}",
+            key=f"{document_id}:{seq}:{decided_at}:{cand_id}", other_nouls=(plain_noul, context_noul),
         )
         if not reasons:
             continue
         rows.append((
             kb_id, document_id, seq, decided_at, cand_id, json.dumps(reasons),
             json.dumps(new_entity, ensure_ascii=False), json.dumps(cand_snap, ensure_ascii=False), source,
-            cand.get("outcome"), int(merged), noul, shadow.get("model"),
-            float(shadow["latency_ms"]) if isinstance(shadow.get("latency_ms"), (int, float)) else None,
+            cand.get("outcome"), int(merged), noul, jev_meta.get("model"),
+            float(jev_meta["latency_ms"]) if isinstance(jev_meta.get("latency_ms"), (int, float)) else None,
             SAME_ENTITY_RULE_VERSION, now,
+            # The plain answer of the Gemini Decisions shadow is the pre-label of the pair: same engine, same input, same question (DECISIONS_SHADOW_DESIGN.md DS7)
+            *((prelabel_engine, prelabel_model, plain_noul, round(max(plain_noul, 1.0 - plain_noul), 6), "ok", now) if plain_noul is not None else (None, None, None, None, None, None)),
+            context_noul,
         ))
     return rows
 
 
 _INSERT_ITEM = (
     "INSERT OR IGNORE INTO pair_review_items (kb_id, document_id, seq, decided_at, candidate_id, reasons, new_entity, candidate, "
-    "snapshot_source, outcome, merged, jev_noul, jev_model, jev_latency_ms, rule_version, created_at) "
-    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+    "snapshot_source, outcome, merged, jev_noul, jev_model, jev_latency_ms, rule_version, created_at, "
+    "prelabel_engine, prelabel_model, prelabel_noul, prelabel_confidence, prelabel_status, prelabel_at, decisions_noul_context) "
+    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
 )
 
 
@@ -189,6 +203,7 @@ def insert_alias_collision_item(
         json.dumps(_snapshot(holder.name, holder.type, holder.aliases, holder.observations), ensure_ascii=False),
         json.dumps(_snapshot(other.name, other.type, other.aliases, other.observations), ensure_ascii=False),
         "current", None, 0, None, None, None, SAME_ENTITY_RULE_VERSION, time.time(),
+        None, None, None, None, None, None, None,
     ))
     row = conn.execute(
         "SELECT id FROM pair_review_items WHERE document_id=? AND seq=? AND decided_at=? AND candidate_id=?",
@@ -439,6 +454,9 @@ def report(conn: sqlite3.Connection, *, kb_ids: Iterable[int] | None = None) -> 
     merges = [i for i in labeled if i.get("merged")]
     prelabeled = [i for i in labeled if i.get("prelabel_status") == "ok" and i.get("prelabel_noul") is not None]
     pre_vs_judge = [i for i in items if i.get("prelabel_status") == "ok" and i.get("outcome") in JUDGE_OUTCOMES]
+    # The Gemini Decisions shadow with source text windows (DECISIONS_SHADOW_DESIGN.md Section 3.3)
+    context_items = [i for i in items if i.get("decisions_noul_context") is not None]
+    context_vs_judge = [i for i in context_items if i.get("outcome") in JUDGE_OUTCOMES]
 
     pre_by_item = {int(i["id"]): (float(i["prelabel_noul"]) >= 0.5) for i in items if i.get("prelabel_status") == "ok" and i.get("prelabel_noul") is not None}
     anchoring: dict[str, dict[str, Any]] = {}
@@ -481,6 +499,14 @@ def report(conn: sqlite3.Connection, *, kb_ids: Iterable[int] | None = None) -> 
                 if pre_vs_judge else None
             ),
             "anchoring": anchoring,
+        },
+        "decisions_context": {
+            "items": len(context_items),
+            "vs_consensus": _confusion([Outcome(float(i["decisions_noul_context"]) >= 0.5, labels[int(i["id"])] == "same") for i in context_items if labels[int(i["id"])] is not None]),
+            "agreement_with_judge": (
+                round(sum(1 for i in context_vs_judge if (float(i["decisions_noul_context"]) >= 0.5) == (i["outcome"] == "judge_same")) / len(context_vs_judge), 4)
+                if context_vs_judge else None
+            ),
         },
         "gate": {
             "precision_low95_needed": GATE_PRECISION_LOW,

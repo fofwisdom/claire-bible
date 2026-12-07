@@ -30,8 +30,9 @@ from ..store.vectors import looks_like_hash_fallback, unpack_vector
 
 logger = logging.getLogger(__name__)
 
-REVIEW_SCHEMA_VERSION = 5
+REVIEW_SCHEMA_VERSION = 6
 SHADOW_AGREEMENT_THRESHOLDS = (0.5, 0.9)
+DECISIONS_AGREEMENT_THRESHOLDS = (0.5, 0.7, 0.9)
 LLM_VERDICT_OUTCOMES = {"judge_same": True, "judge_different": False}
 # Candidate outcomes that only a filter-mode decision gave (2026-11-16 to 2026-11-18). A record without "role" and with one of these is a filter-mode record.
 FILTER_MODE_OUTCOMES = frozenset({"jev_filtered", "jev_hybrid_auto_merge"})
@@ -68,6 +69,7 @@ CREATE TABLE review_decisions (
     input_snapshot TEXT,
     gate_params TEXT,
     shadow TEXT,
+    decisions_shadow TEXT,
     PRIMARY KEY (document_id, seq)
 );
 CREATE TABLE review_heatmaps (
@@ -120,6 +122,62 @@ CREATE TABLE review_shadow_pairs (
     jev_latency_ms REAL,
     PRIMARY KEY (document_id, seq, candidate_id)
 );
+CREATE TABLE review_decisions_pairs (
+    document_id TEXT NOT NULL,
+    seq INTEGER NOT NULL,
+    candidate_id TEXT NOT NULL,
+    entity TEXT,
+    entity_type TEXT,
+    candidate_name TEXT,
+    candidate_type TEXT,
+    origin TEXT,
+    vector_score REAL,
+    outcome TEXT,
+    judge_ms REAL,
+    decisions_noul REAL,
+    decisions_noul_context REAL,
+    jev_noul REAL,
+    plain_status TEXT,
+    context_status TEXT,
+    model TEXT,
+    plain_latency_ms REAL,
+    context_latency_ms REAL,
+    final_stage TEXT,
+    final_decision TEXT,
+    merged INTEGER NOT NULL,
+    decided_at REAL,
+    PRIMARY KEY (document_id, seq, candidate_id)
+);
+CREATE TABLE review_relation_judgements (
+    document_id TEXT NOT NULL,
+    seq INTEGER NOT NULL,
+    a_id TEXT,
+    a_name TEXT,
+    a_type TEXT,
+    b_id TEXT,
+    b_name TEXT,
+    b_type TEXT,
+    score REAL,
+    decided_at REAL,
+    judge_status TEXT,
+    has_relation INTEGER,
+    relation_type TEXT,
+    relation_class TEXT,
+    direction TEXT,
+    confidence REAL,
+    judge_ms REAL,
+    edge_added INTEGER NOT NULL,
+    edge_reject TEXT,
+    shadow_rel_noul REAL,
+    shadow_type TEXT,
+    shadow_type_confidence REAL,
+    shadow_direction TEXT,
+    shadow_direction_confidence REAL,
+    shadow_status TEXT,
+    shadow_model TEXT,
+    shadow_latency_ms REAL,
+    PRIMARY KEY (document_id, seq)
+);
 CREATE TABLE review_pair_items (
     id INTEGER PRIMARY KEY,
     kb_id INTEGER,
@@ -143,7 +201,8 @@ CREATE TABLE review_pair_items (
     prelabel_status TEXT,
     prelabel_at REAL,
     rule_version TEXT,
-    created_at REAL
+    created_at REAL,
+    decisions_noul_context REAL
 );
 CREATE TABLE review_pair_verdicts (
     item_id INTEGER NOT NULL,
@@ -234,7 +293,7 @@ REVIEW_TABLES = (
 _PAIR_ITEM_COLUMNS = (
     "id", "kb_id", "document_id", "seq", "decided_at", "candidate_id", "reasons", "new_entity", "candidate", "snapshot_source",
     "outcome", "merged", "jev_noul", "jev_model", "jev_latency_ms", "prelabel_engine", "prelabel_model", "prelabel_noul",
-    "prelabel_confidence", "prelabel_status", "prelabel_at", "rule_version", "created_at",
+    "prelabel_confidence", "prelabel_status", "prelabel_at", "rule_version", "created_at", "decisions_noul_context",
 )
 
 
@@ -315,6 +374,7 @@ def _export_decisions_and_heatmaps(
     source_conn: sqlite3.Connection,
     export_conn: sqlite3.Connection,
     document_ids: set[str],
+    entity_ids: set[str],
 ) -> dict[str, Any]:
     """Flatten documents.meta resolution_log and heatmap provenance into review tables.
 
@@ -328,6 +388,10 @@ def _export_decisions_and_heatmaps(
     heatmap_rows: list[tuple[Any, ...]] = []
     shadow_rows: list[tuple[Any, ...]] = []
     shadow_metas: list[dict[str, Any]] = []
+    decisions_rows: list[tuple[Any, ...]] = []
+    decisions_metas: list[dict[str, Any]] = []
+    relation_rows: list[tuple[Any, ...]] = []
+    relation_shadow_metas: list[dict[str, Any]] = []
     docs_with_log = 0
     with_candidates = 0
     outcomes: Counter[str] = Counter()
@@ -336,7 +400,7 @@ def _export_decisions_and_heatmaps(
 
     cursor = source_conn.execute(
         "SELECT id, meta FROM documents "
-        "WHERE meta LIKE '%\"resolution_log\"%' OR meta LIKE '%\"heatmap_matrix\"%'"
+        "WHERE meta LIKE '%\"resolution_log\"%' OR meta LIKE '%\"heatmap_matrix\"%' OR meta LIKE '%\"relation_log\"%'"
     )
     for row in cursor:
         if row["id"] not in document_ids:
@@ -381,11 +445,23 @@ def _export_decisions_and_heatmaps(
                     _json_or_none(item.get("input_snapshot")),
                     _json_or_none(item.get("gate_params")),
                     _json_or_none(item.get("shadow")),
+                    _json_or_none(item.get("decisions_shadow")),
                 ))
                 shadow = item.get("shadow")
                 if isinstance(shadow, dict):
                     shadow_metas.append(shadow)
                     shadow_rows.extend(_shadow_pair_rows(row["id"], seq, item, shadow, candidates or []))
+                decisions_shadow = item.get("decisions_shadow")
+                if isinstance(decisions_shadow, dict):
+                    decisions_metas.append(decisions_shadow)
+                    decisions_rows.extend(_decisions_pair_rows(row["id"], seq, item, decisions_shadow, candidates or []))
+
+        relation_log = meta.get("relation_log")
+        if isinstance(relation_log, list) and relation_log:
+            relation_shadow = meta.get("relation_shadow") if isinstance(meta.get("relation_shadow"), dict) else None
+            if relation_shadow is not None:
+                relation_shadow_metas.append(relation_shadow)
+            relation_rows.extend(_relation_rows(row["id"], relation_log, relation_shadow or {}, entity_ids))
 
         heatmap = meta.get("heatmap_matrix")
         if isinstance(heatmap, dict):
@@ -402,9 +478,11 @@ def _export_decisions_and_heatmaps(
             ))
 
     export_conn.executemany(
-        "INSERT INTO review_decisions VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        "INSERT INTO review_decisions VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         decision_rows,
     )
+    export_conn.executemany(f"INSERT OR IGNORE INTO review_decisions_pairs VALUES ({', '.join('?' * 23)})", decisions_rows)
+    export_conn.executemany(f"INSERT OR IGNORE INTO review_relation_judgements VALUES ({', '.join('?' * 27)})", relation_rows)
     export_conn.executemany(
         "INSERT OR IGNORE INTO review_shadow_pairs VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         shadow_rows,
@@ -429,6 +507,8 @@ def _export_decisions_and_heatmaps(
         "heatmaps_by_generator": dict(sorted(generators.items())),
         "heatmap_generator_notes": {g: HEATMAP_GENERATOR_NOTES[g] for g in generators if g in HEATMAP_GENERATOR_NOTES},
         "shadow": _shadow_summary(shadow_metas, shadow_rows),
+        "decisions_shadow": _decisions_shadow_summary(decisions_metas, decisions_rows),
+        "relation_judge": _relation_summary(relation_rows, relation_shadow_metas),
     }
 
 
@@ -533,6 +613,129 @@ def _shadow_summary(metas: list[dict[str, Any]], rows: list[tuple[Any, ...]]) ->
         "pairs_scored": len(scored),
         "agreement_with_llm_judge": agreement,
         "scored_by_outcome": dict(sorted(by_outcome.items())),
+    }
+
+
+def _decisions_pair_rows(document_id: str, seq: int, item: dict[str, Any], record: dict[str, Any], candidates: list[Any]) -> list[tuple[Any, ...]]:
+    """One row for each traced candidate of a decision with a Gemini Decisions shadow record (DECISIONS_SHADOW_DESIGN.md Section 5)."""
+    snapshot = item.get("input_snapshot") if isinstance(item.get("input_snapshot"), dict) else {}
+    merged_id = item.get("target_entity_id") if item.get("decision") == "MERGE" else None
+    plain = record.get("plain") if isinstance(record.get("plain"), dict) else {}
+    context = record.get("context") if isinstance(record.get("context"), dict) else {}
+    rows: list[tuple[Any, ...]] = []
+    for cand in candidates:
+        if not isinstance(cand, dict) or not cand.get("id"):
+            continue
+        rows.append((
+            document_id, seq, cand["id"], item.get("entity"), snapshot.get("type"), cand.get("name"), cand.get("type"), cand.get("origin"),
+            _float_or_none(cand.get("score")), cand.get("outcome"), _float_or_none(cand.get("judge_ms")),
+            _float_or_none(cand.get("decisions_noul")), _float_or_none(cand.get("decisions_noul_context")), _float_or_none(cand.get("jev_noul")),
+            plain.get("status"), context.get("status"), record.get("model"),
+            _float_or_none(plain.get("latency_ms")), _float_or_none(context.get("latency_ms")),
+            item.get("stage"), item.get("decision"), int(merged_id is not None and merged_id == cand["id"]), _float_or_none(item.get("timestamp")),
+        ))
+    return rows
+
+
+def _agreement_cells(pairs: list[tuple[bool, float]], thresholds: tuple[float, ...], engine: str, other: str) -> dict[str, dict[str, int]]:
+    """For each threshold, the cells of ``engine`` (a probability) against ``other`` (a yes or no answer) on the same pairs."""
+    out: dict[str, dict[str, int]] = {}
+    for threshold in thresholds:
+        cell: Counter[str] = Counter()
+        for other_same, noul in pairs:
+            engine_same = noul >= threshold
+            cell[("both_same" if engine_same else f"{engine}_different_{other}_same") if other_same
+                 else (f"{engine}_same_{other}_different" if engine_same else "both_different")] += 1
+        out[f"{threshold:g}"] = dict(sorted(cell.items()))
+    return out
+
+
+def _decisions_shadow_summary(metas: list[dict[str, Any]], rows: list[tuple[Any, ...]]) -> dict[str, Any]:
+    """Gemini Decisions shadow of the entity judgement: status, latency, tokens, and the agreement with the LLM judge and with Jev on the same pairs, for the plain and the context request."""
+    if not metas:
+        return {"status": "none", "decisions_with_shadow": 0}
+    summary: dict[str, Any] = {"status": "ok", "engine": "gemini-decisions", "role": "shadow (no decision authority)", "decisions_with_shadow": len(metas), "pairs": len(rows)}
+    summary["models"] = dict(sorted(Counter(str(m.get("model")) for m in metas if m.get("model")).items()))
+    for variant, noul_index in (("plain", 11), ("context", 12)):
+        requests = [m[variant] for m in metas if isinstance(m.get(variant), dict)]
+        latencies = [r["latency_ms"] for r in requests if r.get("status") in ("ok", "partial") and isinstance(r.get("latency_ms"), (int, float))]
+        scored = [r for r in rows if r[noul_index] is not None]
+        by_outcome: dict[str, dict[str, int]] = {}
+        for r in scored:
+            bucket = by_outcome.setdefault(str(r[9]), {"scored": 0, "same_at_0.5": 0})
+            bucket["scored"] += 1
+            bucket["same_at_0.5"] += int(r[noul_index] >= 0.5)
+        summary[variant] = {
+            "by_status": dict(sorted(Counter(str(r.get("status")) for r in requests).items())),
+            "latency_ms_p50": _percentile(latencies, 0.50),
+            "latency_ms_p95": _percentile(latencies, 0.95),
+            "latency_ms_max": max(latencies, default=None),
+            "input_tokens_total": sum(r["input_tokens"] for r in requests if isinstance(r.get("input_tokens"), int)),
+            "pairs_scored": len(scored),
+            "agreement_with_llm_judge": _agreement_cells(
+                [(LLM_VERDICT_OUTCOMES[r[9]], r[noul_index]) for r in scored if r[9] in LLM_VERDICT_OUTCOMES], DECISIONS_AGREEMENT_THRESHOLDS, "decisions", "llm",
+            ),
+            "agreement_with_jev_at_0.5": _agreement_cells([(r[13] >= 0.5, r[noul_index]) for r in scored if r[13] is not None], (0.5,), "decisions", "jev")["0.5"],
+            "scored_by_outcome": dict(sorted(by_outcome.items())),
+        }
+    return summary
+
+
+def _relation_rows(document_id: str, relation_log: list[Any], shadow_meta: dict[str, Any], entity_ids: set[str]) -> list[tuple[Any, ...]]:
+    """One row for each relation judgement of a document, without the reason text. A judgement with an entity outside the bundle is left out."""
+    rows: list[tuple[Any, ...]] = []
+    for seq, entry in enumerate(relation_log):
+        if not isinstance(entry, dict) or entry.get("a_id") not in entity_ids or entry.get("b_id") not in entity_ids:
+            continue
+        judge = entry.get("judge") if isinstance(entry.get("judge"), dict) else {}
+        shadow = entry.get("shadow") if isinstance(entry.get("shadow"), dict) else {}
+        has_relation = judge.get("has_relation")
+        rows.append((
+            document_id, seq, entry.get("a_id"), entry.get("a_name"), entry.get("a_type"), entry.get("b_id"), entry.get("b_name"), entry.get("b_type"),
+            _float_or_none(entry.get("score")), _float_or_none(entry.get("timestamp")),
+            judge.get("status"), int(bool(has_relation)) if has_relation is not None else None, judge.get("relation_type"), judge.get("relation_class"),
+            judge.get("direction"), _float_or_none(judge.get("confidence")), _float_or_none(judge.get("judge_ms")),
+            int(bool(entry.get("edge_added"))), entry.get("edge_reject"),
+            _float_or_none(shadow.get("rel_noul")), shadow.get("type"), _float_or_none(shadow.get("type_confidence")),
+            shadow.get("direction"), _float_or_none(shadow.get("direction_confidence")),
+            shadow_meta.get("status"), shadow_meta.get("model"), _float_or_none(shadow_meta.get("latency_ms")),
+        ))
+    return rows
+
+
+def _relation_summary(rows: list[tuple[Any, ...]], shadow_metas: list[dict[str, Any]]) -> dict[str, Any]:
+    """Relation judgements: the judge (status, relations by class, refused edges, latency) and the Gemini Decisions shadow on the same pairs."""
+    if not rows:
+        return {"status": "none", "judgements": 0}
+    judge_ms = [r[16] for r in rows if r[10] == "ok" and r[16] is not None]
+    with_relation = [r for r in rows if r[11] == 1]
+    answered = [r for r in rows if r[10] == "ok" and r[19] is not None]
+    both_relation = [r for r in answered if r[11] == 1 and r[19] >= 0.5]
+    latencies = [m["latency_ms"] for m in shadow_metas if m.get("status") in ("ok", "partial") and isinstance(m.get("latency_ms"), (int, float))]
+    return {
+        "status": "ok",
+        "judgements": len(rows),
+        "judge": {
+            "by_status": dict(sorted(Counter(str(r[10]) for r in rows).items())),
+            "with_relation": len(with_relation),
+            "by_class": dict(sorted(Counter(str(r[13]) for r in with_relation).items())),
+            "edges_added": sum(1 for r in rows if r[17]),
+            "edges_refused": dict(sorted(Counter(str(r[18]) for r in rows if r[18]).items())),
+            "ms_p50": _percentile(judge_ms, 0.50),
+            "ms_p95": _percentile(judge_ms, 0.95),
+        },
+        "shadow": {
+            "documents": len(shadow_metas),
+            "by_status": dict(sorted(Counter(str(m.get("status")) for m in shadow_metas).items())),
+            "latency_ms_p50": _percentile(latencies, 0.50),
+            "latency_ms_p95": _percentile(latencies, 0.95),
+            "input_tokens_total": sum(m["input_tokens"] for m in shadow_metas if isinstance(m.get("input_tokens"), int)),
+            "pairs_answered": len(answered),
+            "presence_agreement_at_0.5": _agreement_cells([(r[11] == 1, r[19]) for r in answered], (0.5,), "decisions", "llm")["0.5"],
+            "both_relation": len(both_relation),
+            "type_match": sum(1 for r in both_relation if r[20] is not None and r[20] == r[13]),
+            "direction_match": sum(1 for r in both_relation if r[22] is not None and r[22] == r[14]),
+        },
     }
 
 
@@ -778,6 +981,12 @@ def _guarded(section: str, fn: Any, *args: Any) -> Any:
         return {"status": "error", "error": type(exc).__name__}
 
 
+def decisions_shadow_enabled(source_conn: sqlite3.Connection) -> bool:
+    from ..extract.decisions_shadow import read_enabled
+
+    return read_enabled(source_conn)
+
+
 def export_review_evidence(
     source_conn: sqlite3.Connection,
     export_conn: sqlite3.Connection,
@@ -792,7 +1001,7 @@ def export_review_evidence(
     export_conn.executescript(_REVIEW_SCHEMA)
     thresholds = review_thresholds(settings)
 
-    decisions = _guarded("decisions", _export_decisions_and_heatmaps, source_conn, export_conn, document_ids)
+    decisions = _guarded("decisions", _export_decisions_and_heatmaps, source_conn, export_conn, document_ids, entity_ids)
     pairs_result = _guarded("candidate_pairs", _export_candidate_pairs, source_conn, export_conn, entity_ids, thresholds)
     if isinstance(pairs_result, tuple):
         embeddings, pairs = pairs_result
@@ -803,16 +1012,20 @@ def export_review_evidence(
     alias_correction_meta = _guarded("alias_correction", _export_alias_correction, source_conn, export_conn, entity_ids, document_ids)
 
     shadow = decisions.pop("shadow", None) or {"status": decisions.get("status", "missing")}
+    decisions_shadow = decisions.pop("decisions_shadow", None) or {"status": decisions.get("status", "missing")}
+    relation_judge = decisions.pop("relation_judge", None) or {"status": decisions.get("status", "missing")}
     meta = {
         "review_schema_version": REVIEW_SCHEMA_VERSION,
         "generated_at": utc_text(now_epoch),
         "thresholds": thresholds,
-        "pipeline": _pipeline_snapshot(settings),
+        "pipeline": {**_pipeline_snapshot(settings), "decisions_shadow_enabled": decisions_shadow_enabled(source_conn)},
         "coverage": {"documents": len(document_ids), **decisions},
         "embeddings": embeddings,
         "candidate_pairs": pairs,
         "judge_calls": judge_calls,
         "shadow": shadow,
+        "decisions_shadow": decisions_shadow,
+        "relation_judge": relation_judge,
         "pair_review": pair_review_meta,
         "alias_correction": alias_correction_meta,
     }
@@ -832,6 +1045,8 @@ def export_review_evidence(
         "judge_calls_status": judge_calls.get("status"),
         "shadow_decisions": shadow.get("decisions_with_shadow", 0),
         "shadow_pairs_scored": shadow.get("pairs_scored", 0),
+        "decisions_shadow_decisions": decisions_shadow.get("decisions_with_shadow", 0),
+        "relation_judgements": relation_judge.get("judgements", 0),
         "pair_review_items": (pair_review_meta.get("items") or {}).get("total", 0) if isinstance(pair_review_meta.get("items"), dict) else 0,
         "alias_correction_cases": int(alias_correction_meta.get("cases", 0) or 0),
     }

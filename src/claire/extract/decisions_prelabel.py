@@ -46,21 +46,29 @@ def _client_create(api_key: str) -> CreateFn:
     return client.decisions.create
 
 
-def build_request(items: list[dict[str, Any]]) -> PrelabelRequest:
-    keys: dict[str, int] = {}
-    candidates: dict[str, Any] = {}
-    questions: dict[str, Any] = {}
-    for idx, it in enumerate(items, 1):
-        key = f"c{idx}"
-        keys[key] = int(it["id"])
-        candidates[key] = json.loads(it["candidate"])
-        questions[key] = {
+def build_pair_request(
+    new_entity: dict[str, Any], candidates: dict[str, Any], *, source_document: dict[str, Any] | None = None, instructions_suffix: str = "",
+) -> tuple[str, dict[str, Any]]:
+    """The shared input and one ``noul`` question for each candidate key. The pre-label and the ``plain`` request of the Decisions shadow use it without ``source_document``, thus a ``plain`` answer is a pre-label (DECISIONS_SHADOW_DESIGN.md DS6, DS7)."""
+    questions = {
+        key: {
             "type": "noul",
-            "instructions": PRELABEL_INSTRUCTIONS.format(key=key),
+            "instructions": PRELABEL_INSTRUCTIONS.format(key=key) + instructions_suffix,
             "criteria": {"true_description": SAME_ENTITY_TRUE, "false_description": SAME_ENTITY_FALSE},
         }
-    state = {"task": PRELABEL_TASK, "new_entity": json.loads(items[0]["new_entity"]), "candidates": candidates}
-    return PrelabelRequest(json.dumps(state, ensure_ascii=False), questions, keys)
+        for key in candidates
+    }
+    state: dict[str, Any] = {"task": PRELABEL_TASK, "new_entity": new_entity, "candidates": candidates}
+    if source_document is not None:
+        state["source_document"] = source_document
+    return json.dumps(state, ensure_ascii=False), questions
+
+
+def build_request(items: list[dict[str, Any]]) -> PrelabelRequest:
+    keys = {f"c{idx}": int(it["id"]) for idx, it in enumerate(items, 1)}
+    candidates = {f"c{idx}": json.loads(it["candidate"]) for idx, it in enumerate(items, 1)}
+    input_text, questions = build_pair_request(json.loads(items[0]["new_entity"]), candidates)
+    return PrelabelRequest(input_text, questions, keys)
 
 
 def _status(status: str) -> Prelabel:

@@ -29,7 +29,7 @@ T = TypeVar("T")
 DB_BUSY_TIMEOUT_MS = 30000
 DB_BUSY_TIMEOUT_SEC = 30.0
 
-SCHEMA_VERSION = 71
+SCHEMA_VERSION = 72
 SCHEMA_LINEAGE = "claire-bible/common"
 PAIR_REVIEW_BACKFILL_KEY = "pair_review_backfill_v38"
 RETIRED_SCHEMA_VERSIONS = frozenset({12})
@@ -459,6 +459,7 @@ CREATE TABLE IF NOT EXISTS pair_review_items (
     prelabel_confidence REAL,
     prelabel_status TEXT,
     prelabel_at REAL,
+    decisions_noul_context REAL,   -- the Gemini Decisions shadow probability with source text windows (v72)
     rule_version TEXT NOT NULL,
     created_at REAL NOT NULL,
     UNIQUE (document_id, seq, decided_at, candidate_id)
@@ -1342,6 +1343,7 @@ def _migrate(conn: sqlite3.Connection) -> None:
     _migrate_v69_personal_kb_label(conn)
     _migrate_v70_document_merge(conn)
     _migrate_v71_cross_layer_bridges(conn)
+    _migrate_v72_decisions_shadow(conn)
     _migrate_v33_knowledge_federation_limits(conn)
     _migrate_judged_counts(conn)
     _purge_markdown_bodies(conn)
@@ -2782,6 +2784,19 @@ def _migrate_v70_document_merge(conn: sqlite3.Connection) -> None:
     from . import document_merge
 
     document_merge.ensure_schema(conn)
+
+
+def _migrate_v72_decisions_shadow(conn: sqlite3.Connection) -> None:
+    """v72 (DECISIONS_SHADOW_DESIGN.md DS5, Section 3.3): the switch of the Gemini Decisions shadow (off) when the key is absent, and the column of the context probability on the entity pair review items."""
+    if _table_exists(conn, "pair_review_items"):
+        _ensure_column(conn, "pair_review_items", "decisions_noul_context", "REAL")
+    if not _table_exists(conn, "server_settings"):
+        return
+    from ..extract.decisions_shadow import INITIAL_SETTINGS
+
+    now = time.time()
+    for key, value in INITIAL_SETTINGS.items():
+        conn.execute("INSERT OR IGNORE INTO server_settings (key, value, updated_at, updated_by) VALUES (?, ?, ?, NULL)", (key, value, now))
 
 
 def _migrate_v71_cross_layer_bridges(conn: sqlite3.Connection) -> None:

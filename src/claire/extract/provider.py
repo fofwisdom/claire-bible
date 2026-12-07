@@ -897,6 +897,7 @@ class LineageCollector:
         self._lock = threading.Lock()
         self.events: list[dict[str, Any]] = []
         self.jev: dict[str, Any] = {}
+        self.decisions_shadow: dict[str, Any] = {}
 
     def record_stage(
         self,
@@ -946,15 +947,21 @@ class LineageCollector:
         with self._lock:
             self.events.clear()
             self.jev.clear()
+            self.decisions_shadow.clear()
 
     def set_jev(self, payload: dict[str, Any]) -> None:
         with self._lock:
             self.jev = dict(payload)
 
+    def set_decisions_shadow(self, payload: dict[str, Any]) -> None:
+        with self._lock:
+            self.decisions_shadow = dict(payload)
+
     def summarize(self) -> dict[str, Any]:
         with self._lock:
             events = [dict(ev) for ev in self.events]
             jev = dict(self.jev)
+            decisions_shadow = dict(self.decisions_shadow)
         final_models: dict[str, dict[str, Any]] = {}
         fallbacks: list[dict[str, Any]] = []
         for ev in events:
@@ -967,12 +974,15 @@ class LineageCollector:
             }
             if ev.get("fallback_occurred"):
                 fallbacks.append(ev)
-        return {
+        summary: dict[str, Any] = {
             "stages": events,
             "jev": jev,
             "final_output_models": final_models,
             "fallbacks_triggered": fallbacks,
         }
+        if decisions_shadow:
+            summary["decisions_shadow"] = decisions_shadow
+        return summary
 
 
 _TELEMETRY_DOC_ID: ContextVar[str | None] = ContextVar("claire_telemetry_doc_id", default=None)

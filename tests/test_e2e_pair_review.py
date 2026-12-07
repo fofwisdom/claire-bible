@@ -172,7 +172,7 @@ def test_e2e_members_give_verdicts_and_the_admin_reads_the_report(tmp_path: Path
     try:
         doc_ids = {r[0] for r in source.execute("SELECT id FROM documents WHERE kb_id=0")}
         summary = export_review_evidence(source, export, settings=settings, data_dir=db_file.parent, entity_ids=set(), document_ids=doc_ids, now_epoch=time.time())
-        assert summary["schema_version"] == 5 and summary["pair_review_items"] == 3
+        assert summary["schema_version"] == 6 and summary["pair_review_items"] == 3
         cols = {r[1] for r in export.execute("PRAGMA table_info(review_pair_verdicts)")}
         assert "account_id" not in cols and "note" not in cols
         assert {r[0] for r in export.execute("SELECT contributor FROM review_pair_verdicts")} == {1, 2}

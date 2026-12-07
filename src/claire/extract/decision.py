@@ -34,6 +34,7 @@ class ResolutionDecision:
     input_snapshot: dict[str, Any] | None = None  # 판정 시점 신규 엔티티 입력
     gate_params: dict[str, Any] | None = None  # 판정 시점 임계값 및 질의 임베딩 유효성
     shadow: dict[str, Any] | None = None  # Jev shadow 평가 메타 (docs/implementation/GRAPH_BUNDLE_REVIEW.md §5); 판정에 관여하지 않음
+    decisions_shadow: dict[str, Any] | None = None  # The record of the Gemini Decisions shadow (docs/design/DECISIONS_SHADOW_DESIGN.md Section 3.2); no decision effect
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -44,6 +45,7 @@ class ResolutionDecision:
         input_snapshot = data.get("input_snapshot")
         gate_params = data.get("gate_params")
         shadow = data.get("shadow")
+        decisions_shadow = data.get("decisions_shadow")
         return cls(
             entity=str(data.get("entity") or ""),
             stage=str(data.get("stage") or ""),
@@ -59,6 +61,7 @@ class ResolutionDecision:
             input_snapshot=input_snapshot if isinstance(input_snapshot, dict) else None,
             gate_params=gate_params if isinstance(gate_params, dict) else None,
             shadow=shadow if isinstance(shadow, dict) else None,
+            decisions_shadow=decisions_shadow if isinstance(decisions_shadow, dict) else None,
         )
 
 

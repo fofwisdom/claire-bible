@@ -40,6 +40,7 @@ from ..store.vectors import (
     resolve_embed_identity,
 )
 from .decision import ResolutionDecision
+from .decisions_shadow import DecisionsShadow
 from .jev import JevShadow, entity_snapshot, snapshot_of
 
 # 확신 임계: 이 이상이면 judge 없이 자동 머지.
@@ -527,6 +528,8 @@ def resolve_or_create(
     provisional: bool = False,
     on_judge: Callable[[str, str], None] | None = None,
     shadow: JevShadow | None = None,
+    decisions_shadow: DecisionsShadow | None = None,
+    context_fn: Callable[[str, list[str]], dict[str, Any] | None] | None = None,
     judge_workers: int = MAX_JUDGE,
     kb_id: int = 0,
     embed_model: str | None = None,
@@ -540,6 +543,7 @@ def resolve_or_create(
     """기존 엔티티에 머지하거나 신규 생성 (5단계 Multi-Tier Safe Gating 적용). (entity, created?) 반환.
 
     shadow 가 주어지면 후보 루프 진입 시 같은 후보를 Jev 에 동시 질의해 결과를 판정 기록에만 남긴다 (판정 불관여).
+    decisions_shadow asks Gemini Decisions about the same candidates in two requests (plain, and context with the source text windows that context_fn gives) and only records the answers (DECISIONS_SHADOW_DESIGN.md).
     The judge calls of one decision (at most MAX_JUDGE) run at the same time on judge_workers threads. The decision and its record are those of the calls in sequence: the first SAME in candidate order merges, the candidates after it stay not_reached, and an error of a call after it is not raised.
     """
     eff_wv = _resolve_worldview_for_kb(conn, kb_id, worldview)
@@ -647,13 +651,18 @@ def resolve_or_create(
     # 병합이 후보를 변경하기 전 상태로 미리 읽는다: Jev shadow 입력이 병합 결과를 보지 않게 하기 위함
     loaded = {owner_id: dbm.get_entity(conn, owner_id, kb_id=kb_id) for owner_id, _ in ordered}
     shadow_call = None
+    decisions_call = None
     candidate_snapshots: dict[str, dict[str, Any]] = {}
-    if shadow is not None and any(loaded.values()):
+    if (shadow is not None or decisions_shadow is not None) and any(loaded.values()):
         candidate_snapshots = {oid: snapshot_of(c) for oid, c in loaded.items() if c is not None}
-        shadow_call = shadow.submit(
-            entity_snapshot(name, etype, aliases, observations),
-            list(candidate_snapshots.items()),
-        )
+        new_snapshot = entity_snapshot(name, etype, aliases, observations)
+        if shadow is not None:
+            shadow_call = shadow.submit(new_snapshot, list(candidate_snapshots.items()))
+        if decisions_shadow is not None:
+            decisions_call = decisions_shadow.submit_entity(
+                new_snapshot, list(candidate_snapshots.items()),
+                source_document=context_fn(name, list(aliases)) if context_fn is not None else None,
+            )
 
 
     def _finish(dec: ResolutionDecision, rest: list[tuple[str, float]]) -> ResolutionDecision:
@@ -683,6 +692,13 @@ def resolve_or_create(
             for entry in trace:
                 if entry["id"] in noul:
                     entry["jev_noul"] = noul[entry["id"]]
+        if decisions_shadow is not None and decisions_call is not None:
+            dec.decisions_shadow, plain_answers, context_noul = decisions_shadow.collect_entity(decisions_call)
+            for entry in trace:
+                if entry["id"] in plain_answers:
+                    entry["decisions_noul"] = plain_answers[entry["id"]]["noul"]
+                if entry["id"] in context_noul:
+                    entry["decisions_noul_context"] = context_noul[entry["id"]]
         return dec
 
     # Gate 2 (ontology invariants) and Gate 3 (tier_auto merge) for all candidates, then Gate 4 for the borderline candidates.

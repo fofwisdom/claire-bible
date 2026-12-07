@@ -530,9 +530,11 @@ def settings_for_context(settings: "Settings", ctx: ProviderContext) -> "Setting
     관리자 컨텍스트는 ``provider_context=ctx``만 붙인다.
     """
     languages = {"preferred_languages": ",".join(ctx.languages)} if ctx.languages is not None else {}
+    server_gemini_key = str(getattr(settings, "server_gemini_api_key", "") or "")
     if ctx.is_admin:
         copy = settings.model_copy(update=languages)
         copy.provider_context = ctx
+        copy.server_gemini_api_key = server_gemini_key
         return copy
 
     provider = ctx.provider if ctx.provider and classify_provider(ctx.provider) == API_KEY else "none"
@@ -570,6 +572,7 @@ def settings_for_context(settings: "Settings", ctx: ProviderContext) -> "Setting
             update[name] = clamp_effort(ctx, current)
     copy = settings.model_copy(update=update)
     copy.provider_context = ctx
+    copy.server_gemini_api_key = server_gemini_key
     return copy
 
 

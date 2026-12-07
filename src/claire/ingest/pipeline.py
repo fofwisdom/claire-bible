@@ -81,6 +81,10 @@ def _effective_provider_effort(provider: Any, requested_effort: str | None, *, s
     return requested_effort or provider_effort(provider)
 
 
+# The longest reason text of the relation judge in documents.meta["relation_log"] (DECISIONS_SHADOW_DESIGN.md Section 4.1)
+RELATION_LOG_REASON_MAX = 300
+
+
 def _record_classify_watch_lineage(
     conn: sqlite3.Connection,
     provider: Any,
@@ -108,6 +112,7 @@ def _record_classify_watch_lineage(
     if isinstance(existing, dict):
         collector.events = [dict(ev) for ev in (existing.get("stages") or []) if isinstance(ev, dict)]
         collector.jev = dict(existing.get("jev") or {})
+        collector.decisions_shadow = dict(existing.get("decisions_shadow") or {})
     collector.record_stage(
         stage="classify_watch",
         requested_provider=cw_prov,
@@ -1844,6 +1849,14 @@ def _extract_resolve_store_impl(
 
     # Jev has no decision role: it scores the same candidates at the same time and only records the result (JEV_SHADOW_EVALUATION_DESIGN.md, owner decision 2026-11-20)
     jev_shadow = make_jev_shadow(settings)
+    # The Gemini Decisions shadow has no decision role either. It runs for the jobs of all accounts with the server Gemini key (DECISIONS_SHADOW_DESIGN.md DS1, DS3, DS4)
+    from ..extract import decisions_shadow as decisions_shadow_mod
+
+    decisions_shadow = decisions_shadow_mod.make_decisions_shadow(conn, settings)
+
+    def _shadow_context(ent_name: str, ent_aliases: list[str]) -> dict[str, Any] | None:
+        return decisions_shadow_mod.source_document_context(doc.title or "", doc.raw_text or "", [ent_name, *ent_aliases])
+
     embed_pin = resolve_embed_identity(provider, settings)
     kb_pin = read_embed_pin(conn, tid)
     active_sid, target_sid = read_kb_embedding_spaces(conn, tid)
@@ -1916,6 +1929,7 @@ def _extract_resolve_store_impl(
             observations=ee.observations, document_id=doc.id,
             embed_fn=embed_callable, judge_fn=_judge_fn, provisional=prov,
             on_judge=_on_judge_candidate, shadow=jev_shadow,
+            decisions_shadow=decisions_shadow, context_fn=_shadow_context if decisions_shadow is not None else None,
             judge_workers=judge_workers,
             kb_id=tid,
             embed_model=eff_embed_model,
@@ -1965,7 +1979,7 @@ def _extract_resolve_store_impl(
         attach_resolution_meta(doc, decisions)
         dbm.update_document_meta(conn, doc.id, doc.meta, kb_id=tid)
         report.has_decision_stream = True
-        if jev_shadow is not None:
+        if jev_shadow is not None or decisions_shadow is not None:
             from ..store import pair_review
 
             pair_review.enqueue_results(conn, kb_id=tid, document_id=doc.id, results=resolution_results)
@@ -2067,6 +2081,8 @@ def _extract_resolve_store_impl(
     if result.relations or result.entities:
         tbox_inference.detect_and_tag_contradictions(conn, kb_id=tid, dry_run=False, commit=False)
 
+    relation_log: list[dict[str, Any]] = []
+    relation_shadow_record: dict[str, Any] | None = None
     # Phase 2: 지식 그래프 전역 관계(Edge) 자동 형성 파이프라인
     # ResolutionResult.relational_candidates를 소비하여 횡단형 엣지 수립
     enable_linking = getattr(settings, "enable_relation_linking", True)
@@ -2112,6 +2128,7 @@ def _extract_resolve_store_impl(
                     eval_items.append((e_node, cand, score))
 
             bind_fn = getattr(provider, "bind_lineage", None)
+            relation_context = f"문서: {doc.title or doc.id}\n초록: {report.summary[:300]}"
 
             def _evaluate_candidate(item: tuple[Entity, Any, float]):
                 e_node, cand, score = item
@@ -2130,9 +2147,10 @@ def _extract_resolve_store_impl(
                     entity_b_observations=cand.observations[:5],
                     entity_b_aliases=cand.aliases[:5],
                     similarity_score=score,
-                    context=f"문서: {doc.title or doc.id}\n초록: {report.summary[:300]}",
+                    context=relation_context,
                 )
                 ctx_mgr = bind_fn(lineage) if (has_provider_lineage and callable(bind_fn)) else contextlib.nullcontext()
+                judge_started = time.perf_counter()
                 with ctx_mgr:
                     try:
                         r_kwargs: dict[str, Any] = {}
@@ -2146,7 +2164,18 @@ def _extract_resolve_store_impl(
                             judgement = judge_rel_method(rc)
                     except Exception:  # noqa: BLE001
                         judgement = None
-                return (e_node, cand, judgement)
+                return (e_node, cand, judgement, round((time.perf_counter() - judge_started) * 1000.0, 1))
+
+            # The shadow asks about the same pairs in one request, before the judge calls start, and only records the answers (DECISIONS_SHADOW_DESIGN.md Section 4.2)
+            relation_shadow_call = None
+            if decisions_shadow is not None and eval_items:
+
+                def _relation_side(ent: Any) -> dict[str, Any]:
+                    return {"name": ent.name, "type": ent.type, "aliases": list(ent.aliases), "observations": list(ent.observations)}
+
+                relation_shadow_call = decisions_shadow.submit_relations(
+                    [(_relation_side(e_node), _relation_side(cand)) for e_node, cand, _ in eval_items], context=relation_context, worldview=prompt_wv,
+                )
 
             rel_judge_started = time.perf_counter()
             max_workers = min(len(eval_items), max(1, getattr(provider, "max_concurrency", 2)))
@@ -2163,9 +2192,30 @@ def _extract_resolve_store_impl(
                 rj_eff = _effective_provider_effort(provider, eff, slot="relation_judge")
                 lineage.record_stage(stage="relation_judge", requested_provider=p_name, requested_model=p_model, requested_effort=rj_eff, final_provider=p_name, final_model=p_model, status="ok", duration_ms=rel_judge_ms, calls=len(eval_items))
 
-            for e_node, cand, judgement in judged_results:
+            relation_shadow_answers: list[dict[str, Any] | None] = []
+            if decisions_shadow is not None and relation_shadow_call is not None:
+                relation_shadow_record, relation_shadow_answers = decisions_shadow.collect_relations(relation_shadow_call)
+
+            for pair_idx, (e_node, cand, judgement, judge_ms) in enumerate(judged_results):
+                log_entry: dict[str, Any] = {
+                    "a_id": e_node.id, "a_name": e_node.name, "a_type": e_node.type,
+                    "b_id": cand.id, "b_name": cand.name, "b_type": cand.type,
+                    "score": eval_items[pair_idx][2], "timestamp": time.time(),
+                    "judge": {"status": "error", "judge_ms": judge_ms},
+                    "edge_added": False,
+                }
+                if pair_idx < len(relation_shadow_answers) and relation_shadow_answers[pair_idx] is not None:
+                    log_entry["shadow"] = relation_shadow_answers[pair_idx]
+                relation_log.append(log_entry)
+                if judgement is not None:
+                    log_entry["judge"] = {
+                        "status": "ok", "has_relation": bool(judgement.has_relation), "relation_type": judgement.relation_type,
+                        "direction": judgement.direction, "confidence": judgement.confidence,
+                        "reason": str(judgement.reason or "")[:RELATION_LOG_REASON_MAX], "judge_ms": judge_ms,
+                    }
                 if judgement and judgement.has_relation and judgement.relation_type:
                     rtype, _ = classify_relation_type(judgement.relation_type)
+                    log_entry["judge"]["relation_class"] = rtype
                     if judgement.direction == "backward":
                         s_id, t_id = cand.id, e_node.id
                         s_name, t_name = cand.name, e_node.name
@@ -2173,16 +2223,26 @@ def _extract_resolve_store_impl(
                         s_id, t_id = e_node.id, cand.id
                         s_name, t_name = e_node.name, cand.name
 
-                    added_rel = gstore.add_edge(
-                        s_id,
-                        t_id,
-                        rtype,
-                        confidence=judgement.confidence,
-                        sources=[doc.id],
-                        origin="cross_linked",
-                        materialize_symmetry=(judgement.direction != "bidirectional"),
-                    )
+                    # strict: the TBox refusal has a code for the record; the edge result is that of a call that is not strict
+                    try:
+                        added_rel = gstore.add_edge(
+                            s_id,
+                            t_id,
+                            rtype,
+                            confidence=judgement.confidence,
+                            sources=[doc.id],
+                            origin="cross_linked",
+                            materialize_symmetry=(judgement.direction != "bidirectional"),
+                            strict=True,
+                        )
+                    except tbox_inference.TBoxValidationError as exc:
+                        added_rel = None
+                        log_entry["edge_reject"] = exc.code
+                    except ValueError:
+                        added_rel = None
+                        log_entry["edge_reject"] = "entity_missing"
                     if added_rel is not None:
+                        log_entry["edge_added"] = True
                         report.relations_added += 1
                         report.cross_relations_added += 1
                         report.cross_linked_relations.append(f"{s_name} -> {t_name} ({rtype})")
@@ -2198,6 +2258,16 @@ def _extract_resolve_store_impl(
                                 origin="cross_linked",
                                 materialize_symmetry=True,
                             )
+
+    # The record of the relation judgements of this run replaces the record of an earlier run (DECISIONS_SHADOW_DESIGN.md Section 4.1)
+    if relation_log or "relation_log" in doc.meta or relation_shadow_record is not None or "relation_shadow" in doc.meta:
+        doc.meta.pop("relation_log", None)
+        doc.meta.pop("relation_shadow", None)
+        if relation_log:
+            doc.meta["relation_log"] = relation_log
+        if relation_shadow_record is not None:
+            doc.meta["relation_shadow"] = relation_shadow_record
+        dbm.update_document_meta(conn, doc.id, doc.meta, kb_id=tid)
 
     if not has_provider_lineage:
         p_name = str(getattr(provider, "name", "?") or "?")
@@ -2221,6 +2291,15 @@ def _extract_resolve_store_impl(
             "status": last_shadow.get("status", "disabled" if jev_shadow is None else "idle"),
             "model": last_shadow.get("model", getattr(settings, "jev_model", "")),
         })
+        if decisions_shadow is not None:
+            d_shadows = [ds for d in decisions if isinstance(ds := getattr(d, "decisions_shadow", None), dict)]
+            lineage.set_decisions_shadow({
+                "enabled": True,
+                "role": decisions_shadow_mod.ROLE,
+                "evaluated": len(d_shadows),
+                "status": d_shadows[-1]["plain"].get("status", "idle") if d_shadows else "idle",
+                "model": decisions_shadow_mod.MODEL,
+            })
     model_lineage = lineage.summarize()
     if graph_only and isinstance(prior_lineage, dict):
         preserved_stages = [dict(ev) for ev in (prior_lineage.get("stages") or []) if isinstance(ev, dict) and ev.get("stage") in ("summarize", "render_detail")]
@@ -2228,6 +2307,7 @@ def _extract_resolve_store_impl(
             merged_collector = LineageCollector()
             merged_collector.events = [dict(ev) for ev in (model_lineage.get("stages") or []) if isinstance(ev, dict) and ev.get("stage") not in ("summarize", "render_detail")] + preserved_stages
             merged_collector.jev = dict(model_lineage.get("jev") or {})
+            merged_collector.decisions_shadow = dict(model_lineage.get("decisions_shadow") or {})
             model_lineage = merged_collector.summarize()
         prior_final = prior_lineage.get("final_output_models")
         if isinstance(prior_final, dict):
@@ -2563,6 +2643,7 @@ def render_additional_rendition(
             if isinstance(ev, dict) and ev.get("stage") != stage_name
         ]
         collector.jev = dict(existing_lin.get("jev") or {})
+        collector.decisions_shadow = dict(existing_lin.get("decisions_shadow") or {})
     collector.record_stage(
         stage=stage_name,
         requested_provider=lin.get("provider", ""),

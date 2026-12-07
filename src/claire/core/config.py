@@ -280,6 +280,19 @@ class Settings(BaseSettings):
     # 계정 컨텍스트(``accounts.provider_policy.ProviderContext``)는 필드가 아니라 비공개 속성이다. 그래서 env·.env·providers.json
     # 어느 소스에서도 읽히지 않고, ``model_dump``·직렬화·support bundle에 나가지 않는다. ``model_copy``는 이 값을 그대로 옮긴다.
     _provider_context: Any = PrivateAttr(default=None)
+    _server_gemini_api_key: str | None = PrivateAttr(default=None)
+
+    @property
+    def server_gemini_api_key(self) -> str:
+        """The Gemini key of the server. The settings copy of a member job has the key of the member in ``gemini_api_key`` and keeps the server key here (DECISIONS_SHADOW_DESIGN.md DS4)."""
+        if self._server_gemini_api_key is not None:
+            return self._server_gemini_api_key
+        return str(self.gemini_api_key or "")
+
+    @server_gemini_api_key.setter
+    def server_gemini_api_key(self, value: str) -> None:
+        self._server_gemini_api_key = str(value or "")
+
 
     @property
     def provider_context(self) -> Any:

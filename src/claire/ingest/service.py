@@ -154,6 +154,7 @@ def _update_standalone_stage_lineage(
             if isinstance(ev, dict) and ev.get("stage") != stage
         ]
         collector.jev = dict(existing.get("jev") or {})
+        collector.decisions_shadow = dict(existing.get("decisions_shadow") or {})
     collector.record_stage(
         stage=stage,
         requested_provider=prov_name,

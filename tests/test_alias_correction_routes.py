@@ -447,7 +447,7 @@ def test_the_graph_bundle_exports_the_alias_correction_tables_without_account_no
     ac.rollback_action(source, res.action_id, by="account:5")
     export = sqlite3.connect(":memory:")
     summary = export_review_evidence(source, export, settings=SimpleNamespace(), data_dir=tmp_path, entity_ids={x.id, y.id}, document_ids={"doc_b"}, now_epoch=time.time())
-    assert summary["schema_version"] == REVIEW_SCHEMA_VERSION == 5 and summary["alias_correction_cases"] == 1
+    assert summary["schema_version"] == REVIEW_SCHEMA_VERSION == 6 and summary["alias_correction_cases"] == 1
     tables = {r[0] for r in export.execute("SELECT name FROM sqlite_master WHERE type='table'")}
     assert {"review_alias_correction_cases", "review_alias_correction_queries", "review_alias_correction_actions", "review_alias_correction_verdicts"} <= tables
     blob = json.dumps([list(map(list, export.execute(f"SELECT * FROM {t}").fetchall())) for t in sorted(tables)], ensure_ascii=False)
