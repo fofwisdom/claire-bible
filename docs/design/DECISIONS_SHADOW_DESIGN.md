@@ -1,6 +1,6 @@
 # Gemini Decisions Shadow for the Entity Judgement and the Relation Judgement
 
-- **Status**: Design. Not implemented.
+- **Status**: Design. DSH0 implemented (`89a0bc5b`); DSH1 to DSH7 in work.
 - **Date**: 2026-12-07
 - **Basis**: commit `08ab25c7`, schema 71. Review: [`GEMINI_DECISIONS_API_IDEAS.md`](../ideas/GEMINI_DECISIONS_API_IDEAS.md) §9. Measurements: [`JEV_EVALUATION.md`](../implementation/JEV_EVALUATION.md) §2.
 - **Related**: [`JEV_SHADOW_EVALUATION_DESIGN.md`](JEV_SHADOW_EVALUATION_DESIGN.md), [`LABORATORY_DESIGN.md`](LABORATORY_DESIGN.md) (LB3, LB4), [`ALIAS_CORRECTION_DESIGN.md`](ALIAS_CORRECTION_DESIGN.md) §4.1 (the API), [`GRAPH_BUNDLE_REVIEW.md`](../implementation/GRAPH_BUNDLE_REVIEW.md) §2, §5, §6.2
@@ -14,7 +14,11 @@
 
 ## 2. Decisions
 
-Owner decision, 2026-12-07: make a shadow for the entity judgement and a shadow for the relation judgement with Gemini Decisions.
+Owner decisions, 2026-12-07:
+
+- Make a shadow for the entity judgement and a shadow for the relation judgement with Gemini Decisions.
+- Scope: the jobs of the administrator and of the members. Reason of the owner: the entity judgement and the relation judgement are a basic service that the server gives to all accounts; the server administrator is the head of the laboratory.
+- Run the judge calls of one entity at the same time (unit DSH0).
 
 The other items are decisions of the agent for this design. The owner can change them.
 
@@ -22,14 +26,14 @@ The other items are decisions of the agent for this design. The owner can change
 | :--- | :--- | :--- |
 | DS1 | The shadow has no decision effect. Merge or create, candidate order, judge calls, and edges are the same with or without it. | Same as Jev decision 2. |
 | DS2 | HTTP only on worker threads, no database access there, no retry, no exception to the resolver or the pipeline. A circuit breaker of its own: 3 failures in sequence stop the calls for 600 s. A failure records a status. | Same as Jev decision 6. |
-| DS3 | Only the jobs of the server administrator account (server credentials and the personal key of the administrator). | Same as Jev decision 9; the laboratory takes no member data (`LABORATORY_DESIGN.md` §3). See Q1. |
-| DS4 | Key: the server Gemini key of the live settings (`gemini_api_key`), as the pre-label. Model `gemini-decision-1`. The record keeps the model of the response. | No new credential. |
+| DS3 | All jobs: the administrator and the members, each extraction mode. The Jev shadow stays with the administrator account (Jev decision 9 does not change). | Owner decision above. |
+| DS4 | Key: the server Gemini key (`Settings.server_gemini_api_key`: the key of the server settings, also on the settings copy of a member job), as the pre-label and the alias correction (its decision D7). Never the key of a member. Model `gemini-decision-1`. The record keeps the model of the response. | No new credential; the cost is on the server. |
 | DS5 | Switch: the server setting `decisions_shadow.enabled` (`server_settings`, read at use time). The schema step writes the initial value off. The card is on `/laboratory/shadows`. | The pattern of the alias correction settings; LB3. |
 | DS6 | Entity shadow: two requests for each decision. `plain` has the same input as the pre-label (`decisions_prelabel.build_request`: new entity and candidates). `context` has the same input and text windows of the source document. | `plain` against Jev compares the engines on the same input. `context` against `plain` shows the effect of the document. |
 | DS7 | The `plain` answer is the pre-label of the entity pair review item of that pair. | Same engine, same input, same question. No second call; the new items get a pre-label without a reader. |
 | DS8 | Each relation judgement gets a record, for all jobs. The record keeps a judge failure as its own status. | The record is local data. Design R7 of the Jev shadow: a failure is not an answer. |
 | DS9 | Relation shadow: one request for each document, three questions for each pair (presence, type, direction). | The questions share one input; at most 30 questions. |
-| DS10 | One rule text for relations in one place, for the judge prompt and for the shadow. | Else the comparison measures the rule difference (Jev design R6). |
+| DS10 | The relation types of the shadow, their descriptions, and the types that a pair can have come from the TBox (`src/claire/ontology/tbox.py`: `RELATIONS`, `validate_relation`). The judge prompt does not change. | The TBox is the one definition of the relations. A new rule module would be a second one. The wording of the judge prompt differs a little from the TBox descriptions (Section 13). |
 | DS11 | A request that the API refuses for a rate limit records `http_429` and counts as a failure of the circuit. | The gaps show in the status counts. No queue, no wait. |
 
 ## 3. Entity shadow
@@ -78,7 +82,7 @@ The other items are decisions of the agent for this design. The owner can change
 ```
 
 - `judge.status`: `ok`, or `error` when the call raised (now the pipeline changes an exception to "no judgement"). `relation_type` is the answer of the judge; `relation_class` is the result of `classify_relation_type`. `reason` keeps at most 300 characters.
-- `edge_added` is false when the judge said no, when the type has no class, or when the edge was there.
+- `edge_added` is false when the judge said no, when the type has no class, when the edge was there, or when the TBox check refused the edge. `edge_reject` (only then): the code of the TBox error (`tbox_domain_violation`, `tbox_cycle_detected`, ...), or `no_class`, or `entity_missing`.
 - `shadow` is absent when the shadow did not answer for the pair.
 - `documents.meta["relation_shadow"]`: `{engine, role, model, status, questions, answered, latency_ms, input_tokens}` when the shadow ran.
 
@@ -91,14 +95,14 @@ The other items are decisions of the agent for this design. The owner can change
 | Key | Type | Instructions | Criteria |
 | :--- | :--- | :--- | :--- |
 | `p<n>_rel` | `noul` | Is there a direct and meaningful relationship between pairs.p<n>.a and pairs.p<n>.b? | True and false descriptions from rule 1 of the judge prompt (co-occurrence and a broad domain are not a relation). |
-| `p<n>_type` | `choice` | Which relation type holds between pairs.p<n>.a and pairs.p<n>.b? | The 10 relation types with their descriptions. |
+| `p<n>_type` | `choice` | Which relation type holds between pairs.p<n>.a and pairs.p<n>.b? | The relation types of the TBox without `related_to`, each with its TBox description, that `validate_relation` permits for the two entity types in one direction or the other. With fewer than 2 such types the question is left out. |
 | `p<n>_dir` | `choice` | Which direction has the relation? | `forward` (a to b), `backward` (b to a), `bidirectional`. |
 
 - The probabilities of a `choice` sum to 1 also when no option fits. Thus `type` and `direction` have a meaning only when `rel_noul` says yes.
 
-### 4.3 Rule text
+### 4.3 Presence criteria
 
-New module `src/claire/extract/relation_rule.py` (as `same_entity_rule.py`): `RELATION_RULE_VERSION`, the true and false descriptions of presence, the map of the 10 relation types to their descriptions, the 3 directions, and the worldview sentences. `judge_relationship_prompt` builds its rules 1 to 3 from these values; its text for the model does not change in meaning.
+The true and false descriptions of `p<n>_rel` are constants of the shadow module. They say what rule 1 of the judge prompt says: a direct and meaningful relation is true; co-occurrence in one document or a broad common domain is false. The task text has one sentence for the worldview (`real`: established facts or the context; `fictional`: only the context and the observations).
 
 ## 5. Bundle and report
 
@@ -118,7 +122,7 @@ New module `src/claire/extract/relation_rule.py` (as `same_entity_rule.py`): `RE
 
 ## 7. Data that leaves the server
 
-With the switch on, for the jobs of the administrator account: names, types, aliases, and short observations of the new entity and its candidates; text windows of the source document (at most 3 of 400 characters for each decision); for the relation shadow, the document title, the first 300 characters of the summary, and the two entities of each pair. The data goes to Google with the server Gemini key. On the free tier Google can use the input to improve its products (accepted for the pre-label, owner decision 2026-11-20). The card says this (LB4). With the switch off, nothing goes.
+With the switch on, for the jobs of all accounts: names, types, aliases, and short observations of the new entity and its candidates; text windows of the source document (at most 3 of 400 characters for each decision); for the relation shadow, the document title, the first 300 characters of the summary, and the two entities of each pair. The data goes to Google with the server Gemini key. On the free tier Google can use the input to improve its products (accepted for the pre-label, owner decision 2026-11-20). The card says this (LB4), and `/support/pipeline` says it to each account. With the switch off, nothing goes. `LABORATORY_DESIGN.md` §3 ("member data does not go into a run") is about measurement runs; this shadow is the exception that the owner decided.
 
 ## 8. Rate limits
 
@@ -128,7 +132,8 @@ Vendor values of 2026-12-07 for each project: free tier 200 requests and 50,000 
 
 | Unit | Content |
 | :--- | :--- |
-| DSH1 | `relation_rule.py`; `judge_relationship_prompt` uses it; `relation_log` in the pipeline with the judge status and the reason. |
+| DSH0 | Done (`89a0bc5b`): the judge calls of one entity run at the same time (`judge_workers`); the decision and its record are those of the calls in sequence. |
+| DSH1 | `relation_log` in the pipeline with the judge status, the reason, and the result of the TBox check. |
 | DSH2 | `src/claire/extract/decisions_shadow.py`: the evaluator (`submit`, `collect`, circuit, shared executor of 4 threads, timeout 15 s), the builders of the three requests, `make_decisions_shadow(settings)` with the gate of DS3 to DS5; the server setting and schema step 72 (the setting and the column of Section 3.3). |
 | DSH3 | Entity shadow in `resolve_or_create` and the pipeline (`context_fn`, `decisions_shadow`, the two `noul` fields, `model_lineage`); the pre-label from the shadow and the report block. |
 | DSH4 | Relation shadow in the cross-link step. |
@@ -138,16 +143,18 @@ Vendor values of 2026-12-07 for each project: free tier 200 requests and 50,000 
 
 ## 10. Tests
 
-- Unit (module interfaces, I/O, external library): the three request builders against the SDK types; the status of each failure and the circuit; the settings gate (administrator with server credentials and with a personal key; no member; switch off; no key); the resolver with a fake evaluator (no decision change with low and high scores, pre-merge candidate state, Gate 1 makes no call, no `context` request without an occurrence); `relation_log` with a judge answer, a judge error, and an edge that was there; the pre-label of an item from the shadow; review schema 6 tables and summaries.
-- End-to-end (one for each feature): an ingest of the administrator with a fake `create` function gives `decisions_shadow` and `relation_log` in `documents.meta`, a review item with a pre-label, and the rows in a graph bundle; `e2e/` spec: the card on `/laboratory/shadows` turns the switch on and off.
+- Unit (module interfaces, I/O, external library): the three request builders against the SDK types; the status of each failure and the circuit; the settings gate (administrator, member with the server key and not with the key of the member; switch off; no key); the resolver with a fake evaluator (no decision change with low and high scores, pre-merge candidate state, Gate 1 makes no call, no `context` request without an occurrence); `relation_log` with a judge answer, a judge error, and an edge that was there; the pre-label of an item from the shadow; review schema 6 tables and summaries.
+- End-to-end (one for each feature): an ingest of a member with a fake `create` function gives `decisions_shadow` and `relation_log` in `documents.meta`, a review item with a pre-label, and the rows in a graph bundle; `e2e/` spec: the card on `/laboratory/shadows` turns the switch on and off.
 
 ## 11. Evaluation
 
 After 14 days of data: one run in [`JEV_EVALUATION.md`](../implementation/JEV_EVALUATION.md) with Jev, `plain`, `context`, and the LLM judge on the same pairs (thresholds 0.5, 0.7, 0.9, the filter simulation), and for the relations the agreement cells and a labeled sample. The gate does not change. A role needs a new owner decision.
 
-## 12. Open question for the owner
+## 12. Ontology (checked 2026-12-07)
 
-- Q1: only the jobs of the administrator account (DS3), or also the jobs of members with the server key? More accounts give more pairs (knowledge base 3 had 33 decisions with candidates and no shadow). The alias correction already sends data of all knowledge bases (its decisions D3 and D7), but that decision was for the alias correction only.
+- The contradiction groups of the TBox do not find a false merge. Knowledge base 0 has 681 groups; 668 have one proposition (a relation of an old extraction outside the domain or range, for example 200 `part_of` from a person to an organization). The false merge of `JEV_EVALUATION.md` §2.3 is in no group. [measured]
+- An observation has a source document only when it came in after the propositions (80 of 12,473 observation propositions). [measured]
+- The cross-link step writes its edge through `GraphStore.add_edge`, thus the TBox can refuse an edge that the judge gave. The record keeps this (`edge_reject`).
 
 ## 13. Limits
 
@@ -155,3 +162,4 @@ After 14 days of data: one run in [`JEV_EVALUATION.md`](../implementation/JEV_EV
 - One model version exists, with no pinning policy. The record keeps the model name of each response.
 - In one request the questions do not see each other; the `plain` scores can differ from the Jev scores also for this reason (Jev shares one `state`).
 - The relation shadow sees the same short context as the judge, not the source document.
+- The judge prompt lists 10 relation types with its own words; the shadow uses the TBox descriptions. A part of a type difference can come from this.
