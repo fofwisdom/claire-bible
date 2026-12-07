@@ -11,6 +11,7 @@ M3 설계(advisor 반영):
 
 from __future__ import annotations
 
+import concurrent.futures
 import inspect
 import logging
 import re
@@ -502,6 +503,16 @@ def _execute_reversible_merge(
     return cand, decision
 
 
+def _run_judge(judge_fn: JudgeFn, name: str, etype: str, observations: list[str], cand: Entity, aliases: list[str]) -> tuple[bool, float]:
+    """One judge call and its duration in ms. It runs on the caller thread or on a judge worker thread; it does not read the database."""
+    started = time.perf_counter()
+    try:
+        is_same = judge_fn(name, etype, observations, cand, aliases)
+    except TypeError:
+        is_same = judge_fn(name, etype, observations, cand)
+    return bool(is_same), round((time.perf_counter() - started) * 1000.0, 1)
+
+
 def resolve_or_create(
     conn: sqlite3.Connection,
     vstore: VectorStore,
@@ -516,6 +527,7 @@ def resolve_or_create(
     provisional: bool = False,
     on_judge: Callable[[str, str], None] | None = None,
     shadow: JevShadow | None = None,
+    judge_workers: int = MAX_JUDGE,
     kb_id: int = 0,
     embed_model: str | None = None,
     embed_provider: str | None = None,
@@ -528,6 +540,7 @@ def resolve_or_create(
     """기존 엔티티에 머지하거나 신규 생성 (5단계 Multi-Tier Safe Gating 적용). (entity, created?) 반환.
 
     shadow 가 주어지면 후보 루프 진입 시 같은 후보를 Jev 에 동시 질의해 결과를 판정 기록에만 남긴다 (판정 불관여).
+    The judge calls of one decision (at most MAX_JUDGE) run at the same time on judge_workers threads. The decision and its record are those of the calls in sequence: the first SAME in candidate order merges, the candidates after it stay not_reached, and an error of a call after it is not raised.
     """
     eff_wv = _resolve_worldview_for_kb(conn, kb_id, worldview)
     norm = normalize_name(name)
@@ -707,6 +720,29 @@ def resolve_or_create(
 
         borderline_ordered.append((owner_id, score))
 
+    def _announce_judge(cand_name: str) -> None:
+        if on_judge is not None:
+            try:
+                on_judge(name, cand_name)
+            except Exception:
+                pass
+
+    judge_answers: dict[str, tuple[bool, float]] = {}
+    judge_errors: dict[str, Exception] = {}
+    if judge_fn is not None and judge_workers > 1:
+        judge_first = [jc for oid, _ in borderline_ordered if (jc := loaded.get(oid)) is not None][:MAX_JUDGE]
+        if len(judge_first) > 1:
+            with concurrent.futures.ThreadPoolExecutor(max_workers=min(len(judge_first), judge_workers), thread_name_prefix="entity-judge") as judge_pool:
+                judge_futures = {}
+                for jc in judge_first:
+                    _announce_judge(jc.name)
+                    judge_futures[jc.id] = judge_pool.submit(_run_judge, judge_fn, name, etype, observations, jc, aliases)
+                for jc_id, fut in judge_futures.items():
+                    try:
+                        judge_answers[jc_id] = fut.result()
+                    except Exception as exc:  # noqa: BLE001
+                        judge_errors[jc_id] = exc
+
     for idx, (owner_id, score) in enumerate(borderline_ordered):
         cand = loaded.get(owner_id)
         if cand is None:
@@ -716,17 +752,13 @@ def resolve_or_create(
         # Gate 4: 경계선(borderline) → System 2 LLM judge (게이팅)
         if judge_fn is not None and judged < MAX_JUDGE:
             judged += 1
-            if on_judge is not None:
-                try:
-                    on_judge(name, cand.name)
-                except Exception:
-                    pass
-            started = time.perf_counter()
-            try:
-                is_same = judge_fn(name, etype, observations, cand, aliases)
-            except TypeError:
-                is_same = judge_fn(name, etype, observations, cand)
-            judge_ms = round((time.perf_counter() - started) * 1000.0, 1)
+            if owner_id in judge_errors:
+                raise judge_errors[owner_id]
+            if owner_id in judge_answers:
+                is_same, judge_ms = judge_answers[owner_id]
+            else:
+                _announce_judge(cand.name)
+                is_same, judge_ms = _run_judge(judge_fn, name, etype, observations, cand, aliases)
             trace.append(_trace_entry(
                 owner_id, score, from_vector,
                 "judge_same" if is_same else "judge_different", cand, judge_ms,

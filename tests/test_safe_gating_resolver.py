@@ -641,6 +641,100 @@ def test_candidate_trace_marks_not_reached_after_judge_merge(monkeypatch):
     assert rest["score"] == pytest.approx(0.75, abs=1e-4)
 
 
+def _three_borderline_candidates(conn, vstore) -> list[Entity]:
+    return [
+        _seed_with_vector(conn, vstore, Entity(type="Framework", name="Letta", sources=["doc_1"]), [0.85, 0.5268, 0.0]),
+        _seed_with_vector(conn, vstore, Entity(type="Framework", name="LlamaIndex", sources=["doc_1"]), [0.80, 0.6, 0.0]),
+        _seed_with_vector(conn, vstore, Entity(type="Framework", name="Haystack", sources=["doc_1"]), [0.75, 0.6614, 0.0]),
+    ]
+
+
+def test_judge_calls_of_one_decision_run_at_the_same_time(monkeypatch):
+    import threading
+
+    _fixed_thresholds(monkeypatch)
+    conn = _init_memory_db()
+    vstore = VectorStore(conn, "brute")
+    cands = _three_borderline_candidates(conn, vstore)
+    all_started = threading.Barrier(3, timeout=5.0)
+    threads: set[str] = set()
+
+    def _judge(nm, et, obs, cand, aliases=None):
+        threads.add(threading.current_thread().name)
+        all_started.wait()
+        return False
+
+    res = resolve_or_create(
+        conn, vstore, name="Agent Memory Server", etype="Framework", aliases=[], observations=[], document_id="doc_2",
+        embed_fn=lambda: [1.0, 0.0, 0.0], judge_fn=_judge,
+    )
+
+    assert res.created is True
+    assert [(c["id"], c["outcome"]) for c in res.decision.candidates] == [(c.id, "judge_different") for c in cands]
+    assert all(c["judge_ms"] >= 0.0 for c in res.decision.candidates)
+    assert len(threads) == 3 and all(t.startswith("entity-judge") for t in threads)
+
+
+def test_parallel_judge_gives_the_decision_of_the_calls_in_sequence(monkeypatch):
+    _fixed_thresholds(monkeypatch)
+    conn = _init_memory_db()
+    vstore = VectorStore(conn, "brute")
+    cands = _three_borderline_candidates(conn, vstore)
+
+    def _judge(nm, et, obs, cand, aliases=None):
+        if cand.name == "Haystack":
+            raise RuntimeError("a call after the merge")
+        return cand.name == "LlamaIndex"
+
+    res = resolve_or_create(
+        conn, vstore, name="Agent Memory Server", etype="Framework", aliases=[], observations=[], document_id="doc_2",
+        embed_fn=lambda: [1.0, 0.0, 0.0], judge_fn=_judge,
+    )
+
+    assert res.entity.id == cands[1].id
+    assert res.decision.stage == "borderline_llm_judge"
+    assert [c["outcome"] for c in res.decision.candidates] == ["judge_different", "judge_same", "not_reached"]
+    assert res.relational_candidates == [(cands[0].id, pytest.approx(0.85, abs=1e-4))]
+
+
+def test_parallel_judge_raises_the_first_error_in_candidate_order(monkeypatch):
+    _fixed_thresholds(monkeypatch)
+    conn = _init_memory_db()
+    vstore = VectorStore(conn, "brute")
+    _three_borderline_candidates(conn, vstore)
+
+    def _judge(nm, et, obs, cand, aliases=None):
+        if cand.name == "LlamaIndex":
+            raise RuntimeError("policy")
+        return False
+
+    with pytest.raises(RuntimeError, match="policy"):
+        resolve_or_create(
+            conn, vstore, name="Agent Memory Server", etype="Framework", aliases=[], observations=[], document_id="doc_2",
+            embed_fn=lambda: [1.0, 0.0, 0.0], judge_fn=_judge,
+        )
+
+
+def test_one_judge_worker_calls_in_sequence_and_stops_at_the_merge(monkeypatch):
+    _fixed_thresholds(monkeypatch)
+    conn = _init_memory_db()
+    vstore = VectorStore(conn, "brute")
+    cands = _three_borderline_candidates(conn, vstore)
+    called: list[str] = []
+
+    def _judge(nm, et, obs, cand, aliases=None):
+        called.append(cand.name)
+        return cand.name == "LlamaIndex"
+
+    res = resolve_or_create(
+        conn, vstore, name="Agent Memory Server", etype="Framework", aliases=[], observations=[], document_id="doc_2",
+        embed_fn=lambda: [1.0, 0.0, 0.0], judge_fn=_judge, judge_workers=1,
+    )
+
+    assert res.entity.id == cands[1].id
+    assert called == ["Letta", "LlamaIndex"]
+
+
 def test_candidate_trace_no_judge_and_hash_fallback_flag(monkeypatch):
     _fixed_thresholds(monkeypatch)
     from claire.extract.provider import MockProvider

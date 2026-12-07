@@ -1829,12 +1829,18 @@ def _extract_resolve_store_impl(
             j_kwargs["document_id"] = doc.id
         if _accepts_kwarg(_judge_method, "worldview"):
             j_kwargs["worldview"] = prompt_wv
-        try:
-            return _judge_method(mc, **j_kwargs)
-        except TypeError:
-            return _judge_method(mc)
+        # The resolver runs the judge calls of one decision on worker threads, and the lineage of a provider is bound for each thread
+        judge_bind = getattr(provider, "bind_lineage", None)
+        with judge_bind(lineage) if (has_provider_lineage and callable(judge_bind)) else contextlib.nullcontext():
+            try:
+                return _judge_method(mc, **j_kwargs)
+            except TypeError:
+                return _judge_method(mc)
 
     from ..extract.jev import make_jev_shadow
+    from ..extract.resolver import MAX_JUDGE
+
+    judge_workers = max(1, int(getattr(provider, "max_concurrency", MAX_JUDGE) or 1))
 
     # Jev has no decision role: it scores the same candidates at the same time and only records the result (JEV_SHADOW_EVALUATION_DESIGN.md, owner decision 2026-11-20)
     jev_shadow = make_jev_shadow(settings)
@@ -1910,6 +1916,7 @@ def _extract_resolve_store_impl(
             observations=ee.observations, document_id=doc.id,
             embed_fn=embed_callable, judge_fn=_judge_fn, provisional=prov,
             on_judge=_on_judge_candidate, shadow=jev_shadow,
+            judge_workers=judge_workers,
             kb_id=tid,
             embed_model=eff_embed_model,
             embed_provider=eff_embed_provider,

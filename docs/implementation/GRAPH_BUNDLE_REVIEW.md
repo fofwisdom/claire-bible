@@ -41,7 +41,7 @@ This document tells what the code does now. Anchors are file paths and symbol na
 2. Candidate collection: one embedding, vector search (limit 16) and FTS (limit 8). Vector hits at or above the borderline threshold are candidates. Lower hits go to the relational or multi-hop candidate lists. FTS hits have no cosine score.
 3. Gate 2: `passes_hard_invariants` rejects a candidate (outcome `invariant_reject`).
 4. Gate 3: score at or above the auto threshold merges (outcome `auto_merge`, stage `high_confidence_vector`).
-5. Gate 4: the System 2 judge, at most `MAX_JUDGE = 3` calls for each entity. `judge_same` merges (stage `borderline_llm_judge`). `judge_different` keeps the candidate as a relational candidate. Over the limit, the outcome is `judge_cap`. Without a judge function, the outcome is `no_judge`.
+5. Gate 4: the System 2 judge, at most `MAX_JUDGE = 3` calls for each entity. `judge_same` merges (stage `borderline_llm_judge`). `judge_different` keeps the candidate as a relational candidate. Over the limit, the outcome is `judge_cap`. Without a judge function, the outcome is `no_judge`. The judge calls of one entity run at the same time on worker threads (`judge_workers`, the `max_concurrency` of the provider, else `MAX_JUDGE`; owner decision 2026-12-07). The decision and its record are those of the calls in sequence: the first `judge_same` in candidate order merges, the candidates after it are `not_reached`, and an error of a call after it is not raised. With `judge_workers=1` the calls are in sequence and stop at the merge.
 6. No merge: a new entity, stage `no_match`, decision `CREATE_NEW`.
 
 Thresholds come from settings `sim_tier_auto_merge` (0.93), `sim_tier_borderline` (0.72), `sim_tier_relational` (0.70), `sim_tier_multihop` (0.55), and `vector_adaptive_centering` (`_get_tier_thresholds`). Values in parentheses are the defaults in `src/claire/core/config.py`.
@@ -208,7 +208,7 @@ Design: [SHARED_KNOWLEDGE_BASES_AND_THEMES_DESIGN.md](../design/SHARED_KNOWLEDGE
 | Test | Scope |
 | :--- | :--- |
 | `tests/test_graph_bundle_review.py` | Review tables, hash fallback removal, dimension groups, pair bands, telemetry theme isolation and column list, secrets, import skips review tables, section failure isolation, shadow pairs and agreement cells, schema v3 manifest, `decided_at`, `jev_role`, `jev_latency_ms`, judge latency from the trace, role of a decision |
-| `tests/test_safe_gating_resolver.py` | Gate order and candidate trace outcomes, `input_snapshot`, `gate_params` |
+| `tests/test_safe_gating_resolver.py` | Gate order and candidate trace outcomes, `input_snapshot`, `gate_params`, judge calls of one entity at the same time with the decision of the calls in sequence |
 | `tests/test_jev_shadow.py` | Request contract, `noul` parsing, error status, circuit, settings gate, accounts that get Jev (administrator with server credentials and with a personal key; no member), resolver integration (no decision change, pre-merge candidate state, Gate 1 makes no call, FTS merge `score=None`) |
 | `tests/test_feature_routing_and_lineage.py` | Jev never changes a decision (low and high scores), Jev gets the candidates that Gate 2 rejects, `not_reached` keeps the name |
 | `tests/test_schema_v38.py` | Entity pair review: queue reasons, one-time fill from old records, pre-merge snapshots from the resolver, verdicts, consensus, report, blind share, deletion with an account |
