@@ -124,6 +124,8 @@ def test_preflight_does_not_check_host_cli_binaries(tmp_path):
     (tmp_path / "certs").mkdir()
     (tmp_path / "vault").mkdir()
     (tmp_path / "data").mkdir()
+    # A server that has a database: the check of a new server (usercontent host) does not apply.
+    (tmp_path / "data" / "claire.db").write_bytes(b"")
 
     runtime = cb.load_runtime(cb.Layout(tmp_path))
     with patch.object(cb.subprocess, "run", return_value=subprocess.CompletedProcess([], 0)):

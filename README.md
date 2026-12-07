@@ -73,7 +73,8 @@ Docker가 있는 호스트에서 다섯 단계로 끝난다. TLS는 외부 리�
 
 ```bash
 # 1. 설정: .env를 만든다 (인수 없이 실행하면 질문으로 받는다)
-./cb-manuscript init --fqdn claire.example.org --site-domain example.org --non-interactive
+./cb-manuscript init --fqdn claire.example.org --site-domain example.org \
+  --usercontent-fqdn usercontent.example.org --non-interactive
 
 # 2. 점검: Docker와 설정을 검사한다
 ./cb-manuscript preflight
@@ -82,7 +83,7 @@ Docker가 있는 호스트에서 다섯 단계로 끝난다. TLS는 외부 리�
 ./cb-manuscript install
 ```
 
-4. 외부 리버스 프록시가 `https://<CLAIRE_FQDN>`의 모든 요청을 `CB_API_BIND:CB_API_PORT`(기본 `127.0.0.1:8765`)로 `Host`를 유지한 채 보내게 한다([EXTERNAL_ACCESS.md](docs/implementation/EXTERNAL_ACCESS.md)).
+4. 외부 리버스 프록시가 두 호스트(`CLAIRE_FQDN`, `CLAIRE_USERCONTENT_FQDN`)의 모든 HTTPS 요청을 `CB_API_BIND:CB_API_PORT`(기본 `127.0.0.1:8765`)로 `Host`를 유지한 채 보내게 한다([EXTERNAL_ACCESS.md](docs/implementation/EXTERNAL_ACCESS.md)).
 5. `install`이 출력한 **설정 링크**(`https://<CLAIRE_FQDN>/setup/link?token=…`)를 브라우저로 열어 관리자 USERNAME과 비밀번호를 정한다. 설치가 끝난다.
 
 설정 링크는 한 번만 쓸 수 있고 1시간 뒤 만료된다. 만료됐거나 잃어버렸으면 새로 만든다. 새 링크를 만들면 이전 링크는 멈춘다.
@@ -90,6 +91,8 @@ Docker가 있는 호스트에서 다섯 단계로 끝난다. TLS는 외부 리�
 ```bash
 ./cb-manuscript app setup-link
 ```
+
+새 서버는 **네트워크 모드**(여러 계정, 초대 가입)로 시작한다. 그래서 계정이 만든 HTML을 따로 내보내는 usercontent 호스트가 필요하다. 혼자 쓰는 서버는 설치 뒤 관리자가 `/admin/server`에서 싱글 모드로 바꾼다(멤버 계정이 없을 때만 바꿀 수 있다).
 
 설치 뒤 운영 명령:
 

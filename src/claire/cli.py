@@ -5213,9 +5213,17 @@ def _migrate_plugin_store(s) -> int:
 
 def cmd_migrate(_args) -> int:
     """DB 스키마를 명시적으로 초기화/업그레이드하고 버전을 검증한다."""
+    from .accounts import new_server
     from .ops.health import require_current_schema
 
     s = get_settings()
+    # A run that makes the database makes a new server. A new server starts in network mode (owner decision 2026-12-07, accounts.new_server); a database that is there keeps its mode.
+    is_new_server = not Path(s.db_file).exists()
+    if is_new_server:
+        requirement_error = new_server.new_server_requirement_error(s)
+        if requirement_error is not None:
+            print(f"migrate: {requirement_error}", file=sys.stderr)
+            return 1
     # auth.db(설계 §13.3)는 테마와 무관하게 서버에 하나다. 새 서비스가 요청을 받기 전에 만든다(E3).
     from .store import auth_db
 
@@ -5266,6 +5274,10 @@ def cmd_migrate(_args) -> int:
             conn = dbm.connect(theme_settings.db_file)
             dbm.init_db(conn)
             version = require_current_schema(conn)
+            if is_new_server and Path(theme_settings.db_file).resolve() == Path(s.db_file).resolve():
+                new_server.configure_new_server(conn)
+                is_new_server = False
+                print(f"migrate: new server: mode={new_server.NEW_SERVER_MODE} server_tier=none")
             successes.append((theme.id, theme.label, version))
         except Exception as exc:  # noqa: BLE001
             failures.append((theme.id, theme.label, exc))

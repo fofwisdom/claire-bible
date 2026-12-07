@@ -44,6 +44,9 @@ def _write_layout(
                 "CB_API_PORT=8765",
                 "CB_LOG_DIR=./var/log",
                 "CLAIRE_FQDN=claire.example.com",
+                # A new production server starts in network mode and needs the usercontent host.
+                "CLAIRE_SITE_DOMAIN=example.com",
+                "CLAIRE_USERCONTENT_FQDN=usercontent.example.com",
                 "CLAIRE_CORS_ALLOWED_ORIGINS=",
                 f"CLAIRE_READONLY_TOKEN={readonly_token}",
                 f"CLAIRE_INJECT_TOKEN={owner_token}",
@@ -64,6 +67,8 @@ def _write_layout(
                 "CB_API_PORT=8766",
                 "CB_LOG_DIR=./.dev/var/log",
                 "CLAIRE_FQDN=127.0.0.1:8766",
+                "CLAIRE_SITE_DOMAIN=",
+                "CLAIRE_USERCONTENT_FQDN=",
                 "CLAIRE_CORS_ALLOWED_ORIGINS=",
                 f"CLAIRE_READONLY_TOKEN={readonly_token}",
                 f"CLAIRE_INJECT_TOKEN={owner_token}",
@@ -1492,7 +1497,7 @@ def test_preflight_succeeds_without_anonymous_readonly_line(tmp_path, capsys):
     _write_layout(tmp_path, dev=False)
     env_path = tmp_path / ".env"
     env_path.write_text(
-        env_path.read_text(encoding="utf-8").replace("CLAIRE_FQDN=claire.example.com", "CLAIRE_FQDN=claire.example.test"),
+        env_path.read_text(encoding="utf-8").replace("CLAIRE_FQDN=claire.example.com", "CLAIRE_FQDN=kb.example.com"),
         encoding="utf-8",
     )
 
@@ -1512,7 +1517,7 @@ def test_preflight_does_not_stop_on_a_retired_provider_name(tmp_path, capsys, ar
     _write_layout(tmp_path)
     prod_path = tmp_path / ".env"
     prod_path.write_text(
-        prod_path.read_text(encoding="utf-8").replace("CLAIRE_FQDN=claire.example.com", "CLAIRE_FQDN=claire.example.test"),
+        prod_path.read_text(encoding="utf-8").replace("CLAIRE_FQDN=claire.example.com", "CLAIRE_FQDN=kb.example.com"),
         encoding="utf-8",
     )
     with (tmp_path / env_file).open("a", encoding="utf-8") as stream:
@@ -1838,25 +1843,29 @@ def test_init_supports_noninteractive_flags_and_interactive_tty_prompts(tmp_path
     (tmp_path / ".env.dev").unlink()
 
     rc = cb.main(
-        ["init", "--fqdn", "https://kb.example.org/", "--site-domain", "example.org", "--api-bind", "192.168.1.50", "--cloudflare-ips-only", "--non-interactive"],
+        ["init", "--fqdn", "https://kb.example.org/", "--site-domain", "example.org", "--usercontent-fqdn", "Usercontent.example.org", "--media-fqdn", "media.example.org", "--api-bind", "192.168.1.50", "--cloudflare-ips-only", "--non-interactive"],
         root=tmp_path,
     )
     assert rc == 0
     env_values = cb.read_dotenv(tmp_path / ".env")
     assert env_values["CLAIRE_FQDN"] == "kb.example.org"
     assert env_values["CLAIRE_SITE_DOMAIN"] == "example.org"
+    assert env_values["CLAIRE_USERCONTENT_FQDN"] == "usercontent.example.org"
+    assert env_values["CLAIRE_MEDIA_FQDN"] == "media.example.org"
     assert env_values["CB_API_BIND"] == "192.168.1.50"
     assert env_values["CLAIRE_CLOUDFLARE_IPS_ONLY"] == "1"
     assert stat.S_IMODE((tmp_path / ".env").stat().st_mode) == 0o600
 
-    # Interactive TTY mode prompts and writes updated values with 0600 permissions ('-' clears site_domain).
-    answers = iter(["wiki.example.net", "-", "127.0.0.1", "n"])
+    # Interactive TTY mode prompts and writes updated values with 0600 permissions ('-' clears site_domain and a role host; an empty answer keeps the value).
+    answers = iter(["wiki.example.net", "-", "", "-", "127.0.0.1", "n"])
     with patch.object(cb, "_is_interactive_stdin", return_value=True):
         rc2 = cb.command_init(cb.Layout(tmp_path), input_func=lambda _prompt: next(answers))
     assert rc2 == 0
     env_values2 = cb.read_dotenv(tmp_path / ".env")
     assert env_values2["CLAIRE_FQDN"] == "wiki.example.net"
     assert env_values2["CLAIRE_SITE_DOMAIN"] == ""
+    assert env_values2["CLAIRE_USERCONTENT_FQDN"] == "usercontent.example.org"
+    assert env_values2["CLAIRE_MEDIA_FQDN"] == ""
     assert env_values2["CB_API_BIND"] == "127.0.0.1"
     assert env_values2["CLAIRE_CLOUDFLARE_IPS_ONLY"] == "0"
     assert stat.S_IMODE((tmp_path / ".env").stat().st_mode) == 0o600
@@ -1866,7 +1875,7 @@ def test_init_supports_noninteractive_flags_and_interactive_tty_prompts(tmp_path
     ("extra_lines", "message"),
     (
         (("CLAIRE_FQDN=claire.example.com",), "placeholder 'claire.example.com'"),
-        (("CLAIRE_FQDN=kb.example.org", "CLAIRE_TRUSTED_PROXIES=10.0.0.1/8"), "CLAIRE_TRUSTED_PROXIES has an invalid CIDR"),
+        (("CLAIRE_FQDN=kb.example.com", "CLAIRE_TRUSTED_PROXIES=10.0.0.1/8"), "CLAIRE_TRUSTED_PROXIES has an invalid CIDR"),
     ),
 )
 def test_preflight_validates_placeholder_fqdn_and_trusted_proxies(tmp_path, extra_lines, message):
@@ -1890,7 +1899,7 @@ def test_preflight_and_update_tolerate_retired_rauthy_env_keys_without_mutating_
         "CLAIRE_ADMIN_BOOTSTRAP_CLAIM=groups\n"
         "CLAIRE_ADMIN_BOOTSTRAP_GROUP=claire-admins\n"
     )
-    original_env = env_path.read_text(encoding="utf-8").replace("CLAIRE_FQDN=claire.example.com", "CLAIRE_FQDN=kb.example.org") + legacy_block
+    original_env = env_path.read_text(encoding="utf-8").replace("CLAIRE_FQDN=claire.example.com", "CLAIRE_FQDN=kb.example.com") + legacy_block
     env_path.write_text(original_env, encoding="utf-8")
 
     with patch.object(cb.subprocess, "run", side_effect=_fake_success):
@@ -1911,7 +1920,7 @@ def _install_with_setup_link_output(tmp_path, stdout: str, returncode: int = 0):
     """Run `install` with a fake Docker. The one-off `claire setup-link --json` run gives `stdout`."""
     _write_layout(tmp_path, dev=False)
     env_path = tmp_path / ".env"
-    original_env = env_path.read_text(encoding="utf-8").replace("CLAIRE_FQDN=claire.example.com", "CLAIRE_FQDN=kb.example.org")
+    original_env = env_path.read_text(encoding="utf-8").replace("CLAIRE_FQDN=claire.example.com", "CLAIRE_FQDN=kb.example.com")
     env_path.write_text(original_env, encoding="utf-8")
 
     def fake_run(argv, **_kwargs):
@@ -1926,7 +1935,7 @@ def _install_with_setup_link_output(tmp_path, stdout: str, returncode: int = 0):
 
 
 def test_install_starts_stack_and_prints_the_one_time_setup_link(tmp_path, capsys):
-    link = "https://kb.example.org/setup/link?token=Zm9vYmFyYmF6cXV4Zm9vYmFyYmF6cXV4Zm9vYmFyYmF6cXV4"
+    link = "https://kb.example.com/setup/link?token=Zm9vYmFyYmF6cXV4Zm9vYmFyYmF6cXV4Zm9vYmFyYmF6cXV4"
     stdout = json.dumps({"status": "success", "exit_code": 0, "data": {"ok": True, "setup_required": True, "url": link, "expires_at": "2026-12-07T07:00:00.000Z"}})
     rc, commands = _install_with_setup_link_output(tmp_path, stdout)
     assert rc == 0
@@ -1965,7 +1974,7 @@ def test_install_reports_a_setup_link_failure_with_the_command_to_make_it(tmp_pa
 def test_transition_quiesces_and_resumes_orphan_rauthy_container(tmp_path):
     _write_layout(tmp_path, dev=False)
     env_path = tmp_path / ".env"
-    env_path.write_text(env_path.read_text(encoding="utf-8").replace("CLAIRE_FQDN=claire.example.com", "CLAIRE_FQDN=kb.example.org"), encoding="utf-8")
+    env_path.write_text(env_path.read_text(encoding="utf-8").replace("CLAIRE_FQDN=claire.example.com", "CLAIRE_FQDN=kb.example.com"), encoding="utf-8")
     runtime = cb.load_runtime(cb.Layout(tmp_path))
 
     # 1. Migration succeeds: orphan rauthy is stopped before migrate and removed by up --remove-orphans.
@@ -2061,3 +2070,49 @@ def test_restore_ignores_legacy_rauthy_backup_metadata_with_notice(tmp_path, cap
     assert not any("rauthy" in part for cmd in commands for part in cmd)
 
 
+
+
+# --- A new server starts in network mode (owner decision 2026-12-07) ---
+
+
+def _production_layout_without_usercontent_host(tmp_path):
+    _write_layout(tmp_path, dev=False)
+    env_path = tmp_path / ".env"
+    text = env_path.read_text(encoding="utf-8").replace("CLAIRE_FQDN=claire.example.com", "CLAIRE_FQDN=kb.example.com").replace("CLAIRE_USERCONTENT_FQDN=usercontent.example.com", "CLAIRE_USERCONTENT_FQDN=")
+    env_path.write_text(text, encoding="utf-8")
+
+
+@pytest.mark.parametrize("command", ["preflight", "install"])
+def test_new_production_server_without_usercontent_host_stops_before_the_build(tmp_path, capsys, command):
+    _production_layout_without_usercontent_host(tmp_path)
+    with patch.object(cb.subprocess, "run", side_effect=_fake_success) as run:
+        rc = cb.main([command], root=tmp_path)
+    assert rc == 2
+    assert "A new server starts in network mode" in capsys.readouterr().err
+    assert not any("build" in cmd or "migrate" in cmd for cmd in _commands(run))
+
+
+@pytest.mark.parametrize("command", ["preflight", "install"])
+def test_server_with_a_database_needs_no_usercontent_host(tmp_path, command):
+    """The mode of a server that has a database is in the database: single mode needs no usercontent host."""
+    _production_layout_without_usercontent_host(tmp_path)
+    (tmp_path / "data").mkdir(exist_ok=True)
+    (tmp_path / "data" / "claire.db").write_bytes(b"")
+    with patch.object(cb.subprocess, "run", side_effect=_fake_success):
+        assert cb.main([command], root=tmp_path) == 0
+
+
+def test_install_lists_each_host_for_the_reverse_proxy(tmp_path, capsys):
+    stdout = json.dumps({"status": "success", "exit_code": 0, "data": {"ok": True, "setup_required": False}})
+    _write_layout(tmp_path, dev=False)
+    env_path = tmp_path / ".env"
+    env_path.write_text(env_path.read_text(encoding="utf-8").replace("CLAIRE_FQDN=claire.example.com", "CLAIRE_FQDN=kb.example.com") + "CLAIRE_MEDIA_FQDN=media.example.com\n", encoding="utf-8")
+
+    def fake_run(argv, **_kwargs):
+        if list(argv)[-3:] == ["claire", "setup-link", "--json"]:
+            return _completed(argv, stdout=stdout)
+        return _completed(argv)
+
+    with patch.object(cb.subprocess, "run", side_effect=fake_run):
+        assert cb.main(["install"], root=tmp_path) == 0
+    assert "Forward kb.example.com, usercontent.example.com, media.example.com over HTTPS (443) to 127.0.0.1:8765" in capsys.readouterr().out

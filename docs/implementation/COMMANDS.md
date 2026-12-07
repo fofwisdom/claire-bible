@@ -106,18 +106,19 @@
 환경 설정 파일(`.env`, `.env.dev`)을 템플릿(`.env.example`, `.env.dev.example`)으로부터 안전하게 생성하고 초기화한다 (`ops/cb_manuscript.py::command_init`, `ops/cb_manuscript.py::sync_environment_files`).
 * **사용법**:
   ```bash
-  ./cb-manuscript init [--fqdn <host>] [--site-domain <domain>] [--api-bind <ipv4>] [--cloudflare-ips-only {0|1}] [--non-interactive]
+  ./cb-manuscript init [--fqdn <host>] [--site-domain <domain>] [--usercontent-fqdn <host>] [--media-fqdn <host>] [--api-bind <ipv4>] [--cloudflare-ips-only {0|1}] [--non-interactive]
   ./cb-manuscript dev init
   ```
 * **옵션 및 대화형 입력**:
-  * 프로덕션 대화형 TTY 실행 시 `CLAIRE_FQDN`, `CLAIRE_SITE_DOMAIN`, `CB_API_BIND`, `CLAIRE_CLOUDFLARE_IPS_ONLY`를 프롬프트로 입력받을 수 있다. 비대화형/자동화 파이프라인에서는 위 플래그와 `--non-interactive`를 사용한다.
+  * 프로덕션 대화형 TTY 실행 시 `CLAIRE_FQDN`, `CLAIRE_SITE_DOMAIN`, `CLAIRE_USERCONTENT_FQDN`, `CLAIRE_MEDIA_FQDN`, `CB_API_BIND`, `CLAIRE_CLOUDFLARE_IPS_ONLY`를 프롬프트로 입력받을 수 있다. 비대화형/자동화 파이프라인에서는 위 플래그와 `--non-interactive`를 사용한다.
+  * `--usercontent-fqdn` (`CLAIRE_USERCONTENT_FQDN`): a new production server needs it, because a new server starts in network mode ([ACCOUNTS.md](ACCOUNTS.md) §2.1). It also needs `--site-domain`. `--media-fqdn` (`CLAIRE_MEDIA_FQDN`) is optional. In the prompts, `-` gives a role no host.
 * **동작**: 기존 파일이 있을 경우 기존 값을 보존하면서 누락된 신규 변수만 백필하고 `.env`/`.env.dev`를 `0600` 권한으로 저장하며 `data/`, `certs/`, `~/.local/bin`을 준비한다.
 
 #### `install`
 최초 배포 파이프라인을 실행한다 (`ops/cb_manuscript.py::command_install`).
 * **사용법**: `./cb-manuscript install`
 * **실행 순서**:
-  1. Sync missing env keys (`ops/cb_manuscript.py::sync_environment_files`), run `preflight` checks, and prepare `~/.local/bin`, `certs/`, and `data/`/`logs/` mounts.
+  1. Sync missing env keys (`ops/cb_manuscript.py::sync_environment_files`), run `preflight` checks, and prepare `~/.local/bin`, `certs/`, and `data/`/`logs/` mounts. A new production server (no database file) without `CLAIRE_USERCONTENT_FQDN` stops here, before the image build (`ops/cb_manuscript.py::_require_new_server_hosts`; `preflight` has the same check).
   2. Build Docker images (`docker compose build`), migrate databases (`claire migrate`, including `src/claire/store/auth_db.py::retire_rauthy_auth_state`), and start the 7-service Compose stack (`api`, `bot`, `refresh`, `recover`, `expand`, `fedify`, `edge`).
   3. Make the one-time setup link of the first administrator in a one-off container (`claire setup-link --json`, `ops/cb_manuscript.py::_make_setup_link`) and print the Web URL and the setup link (`ops/cb_manuscript.py::_print_install_summary`), plus the external reverse proxy checklist in production. The operator opens the link in a browser and finishes the administrator setup on `/setup`. On a server where the setup is complete, `install` prints `Setup: complete` and makes no link. When the link command fails, `install` prints the cause and the command `./cb-manuscript app setup-link`, and its exit code stays 0.
 
@@ -236,6 +237,8 @@ Git 저장소 최신 커밋을 가져와 이미지를 다시 빌드하고, 실�
 | `feeds poll` | `./cb-manuscript app feeds poll [--account <ID>] [--feed <ID>] [--force] [--limit <N>] [--json]` | `uv run claire feeds poll [...]` | 계정 피드(RSS·Atom·JSON Feed)를 지금 폴링한다. 기본은 `api` 프로세스의 스케줄러처럼 폴링 시각이 된 피드만(최대 `--limit`, 기본 100) 조건부 `GET`으로 읽는다. `--force`는 시각 전이거나 백오프 중인 피드도 읽는다. 실패(429·5xx 등)는 백오프를 둔다([`FEDERATION.md`](FEDERATION.md) §15) |
 | `media migrate` | `./cb-manuscript app media migrate --to object-storage [--apply] [--dry-run] [--delete-source] [--json]` | `uv run claire media migrate [...]` | 로컬 미디어(`data/media`, `data/images`)를 오브젝트 스토리지 버킷으로 복사한다. 파일마다 올리고 다시 읽어 SHA-256을 비교하며, 같은 해시로 이미 있는 파일은 건너뛰므로 다시 실행할 수 있다. 기본은 dry-run이고 `--apply`가 실제로 복사한다. `--delete-source`는 모든 파일이 통과한 뒤에만 로컬 파일을 지우고, media 호스트(`CLAIRE_MEDIA_FQDN`)가 없으면 거부한다([`OPERATIONS.md`](OPERATIONS.md) "미디어 저장소") |
 | `migrate` | *(배포 시 install/update 단계에서 자동 실행)* | `uv run claire migrate` | 등록된 모든 활성 지식 베이스 DB를 현재 스키마 버전으로 초기화/업그레이드하고 버전과 `schema_lineage`를 검증 |
+
+A run of `migrate` that makes the database file makes a new server: it writes network mode and the server tier `none` and prints `migrate: new server: mode=network server_tier=none` (`src/claire/accounts/new_server.py`, [ACCOUNTS.md](ACCOUNTS.md) §2.1). In production such a run needs `CLAIRE_USERCONTENT_FQDN`; without it `migrate` makes no database and ends with exit code `1`. A database that is there keeps its mode.
 
 `migrate`는 항상 다중 지식 베이스 모드로 동작하며(`CLAIRE_MULTI_THEME`은 퇴역), `KnowledgeBaseManager.active_kb_settings`로 레지스트리를 ID 순서로 읽고 각 DB의 마이그레이션 결과를 개별 출력한다. 한 DB가 실패해도 나머지를 계속 점검하며, 하나라도 실패하면 최종 종료 코드는 `1`이다. `health`와 `liveness`는 DB를 생성하거나 마이그레이션하지 않고 읽기 전용 연결과 스키마 버전·계보를 검사한다. v12는 진단 행을 보존해 v11로 철회한 뒤 같은 실행에서 v13으로 승격한다. 손상된 `themes.json`도 기본 레지스트리로 덮어쓰지 않고 실패로 보고한다.[^multi-theme-operations]
 

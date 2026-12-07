@@ -79,6 +79,8 @@ def test_migration_from_v4_adds_actor_keys_and_is_idempotent(tmp_path):
 
 def test_e2e_migrate_command_upgrades_v4_and_keeps_stored_keys(monkeypatch, tmp_path, svc):
     monkeypatch.setenv("CLAIRE_APP_ROOT", str(tmp_path))
+    # The migration makes a new server. A `.env` of the checkout must not select production: a new production server needs the usercontent host.
+    monkeypatch.setenv("CLAIRE_ENVIRONMENT", "development")
     monkeypatch.setenv("CLAIRE_DB_PATH", str(tmp_path / "data" / "claire.db"))
     monkeypatch.setenv("CLAIRE_PROVIDER", "mock")
     from claire.core.config import get_settings

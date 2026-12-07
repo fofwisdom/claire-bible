@@ -679,7 +679,9 @@ def test_ka3_kf1_servers_know_each_other_a_blocked_server_gets_404_and_the_singl
     # A knows B by the admin entry (phase DE4); B knows A by the contributions of KF4 (they ran before this test with the same world).
     known_a = next((server for server in b.ok("GET", "/api/admin/federation/known-servers")["servers"] if server["domain"] == "a.claire.test"), None)
     assert known_a is not None and known_a["server_actor"] == "https://a.claire.test/ap/actors/server", known_a
-    # B is in single mode: its root goes to the page of its admin.
+    # A new server starts in network mode. The admin of B changes B to single mode (B has no member account); then the root of B goes to the page of its admin.
+    if b.ok("GET", "/api/admin/server")["mode"] != "single":
+        b.ok("POST", "/api/admin/server/mode", {"mode": "single"})
     root = b.client.get(f"{b.origin}/")
     assert (root.status_code, root.headers.get("location")) == (302, f"/@{b.username}/"), (root.status_code, root.headers)
 

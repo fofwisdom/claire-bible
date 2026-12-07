@@ -75,6 +75,8 @@ def test_service_key_file_is_made_one_time_with_mode_0600(tmp_path):
 
 def test_migrate_makes_the_service_key(monkeypatch, tmp_path):
     monkeypatch.setenv("CLAIRE_APP_ROOT", str(tmp_path))
+    # The migration makes a new server. A `.env` of the checkout must not select production: a new production server needs the usercontent host.
+    monkeypatch.setenv("CLAIRE_ENVIRONMENT", "development")
     monkeypatch.setenv("CLAIRE_DB_PATH", str(tmp_path / "data" / "claire.db"))
     monkeypatch.setenv("CLAIRE_PROVIDER", "mock")
     from claire.core.config import get_settings
@@ -326,7 +328,8 @@ def test_e2e_internal_paths_answer_on_the_socket_only(tmp_path):
             signed = internal.get(target, headers=fresh("GET", target))
             assert signed.status_code == 200
             assert signed.json()["canonical_origin"] == public
-            assert signed.json()["mode"] == "single" and "federation" not in signed.json()
+            # The migration made the database, thus the server is a new server: network mode.
+            assert signed.json()["mode"] == "network" and "federation" not in signed.json()
             unknown = f"{INTERNAL_PREFIX}/unknown"
             assert internal.get(unknown, headers=fresh("GET", unknown)).json() == {"error": "not_found"}
             # The server actor has its keys on each server: federation has no switch.

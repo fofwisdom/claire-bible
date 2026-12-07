@@ -52,6 +52,8 @@ ROLE_HOST_SETTINGS = (
     ("usercontent", "CLAIRE_USERCONTENT_FQDN", "CB_USERCONTENT_PORT"),
     ("media", "CLAIRE_MEDIA_FQDN", "CB_MEDIA_PORT"),
 )
+USERCONTENT_HOST_KEY = "CLAIRE_USERCONTENT_FQDN"
+MEDIA_HOST_KEY = "CLAIRE_MEDIA_FQDN"
 DEVELOPMENT = "development"
 PRODUCTION = "production"
 ENVIRONMENTS = frozenset((DEVELOPMENT, PRODUCTION))
@@ -1267,12 +1269,22 @@ def _normalize_init_fqdn(raw: str) -> str:
     return cleaned
 
 
+def _normalize_init_role_host(raw: str, *, field: str) -> str:
+    """A role host from `init`: an empty value stays empty (the role has no host), each other value must be a DNS hostname."""
+    cleaned = raw.strip().lower()
+    if cleaned:
+        _validate_dns_hostname(cleaned, field=field)
+    return cleaned
+
+
 def command_init(
     layout: Layout,
     *,
     dev: bool = False,
     fqdn: str | None = None,
     site_domain: str | None = None,
+    usercontent_fqdn: str | None = None,
+    media_fqdn: str | None = None,
     api_bind: str | None = None,
     cloudflare_ips_only: str | None = None,
     non_interactive: bool = False,
@@ -1297,6 +1309,9 @@ def command_init(
         if cleaned_site:
             _validate_dns_hostname(cleaned_site, field=SITE_DOMAIN_KEY)
         updates[SITE_DOMAIN_KEY] = cleaned_site
+    for role_host_key, role_host_value in ((USERCONTENT_HOST_KEY, usercontent_fqdn), (MEDIA_HOST_KEY, media_fqdn)):
+        if role_host_value is not None:
+            updates[role_host_key] = _normalize_init_role_host(role_host_value, field=role_host_key)
     if api_bind is not None:
         updates["CB_API_BIND"] = _validate_api_bind({"CB_API_BIND": api_bind})
     if cloudflare_ips_only is not None:
@@ -1328,6 +1343,21 @@ def command_init(
                 try:
                     _validate_dns_hostname(candidate_site, field=SITE_DOMAIN_KEY)
                     updates[SITE_DOMAIN_KEY] = candidate_site
+                    break
+                except ManuscriptError as exc:
+                    print(f"cb-manuscript: {exc}")
+        # A new server starts in network mode, and network mode needs the usercontent host (NEW_SERVER_HOST_NOTICE). '-' gives no host, for a server that is in single mode.
+        for role_host_key, prompt_text in (
+            (USERCONTENT_HOST_KEY, "Host of the HTML that accounts make (CLAIRE_USERCONTENT_FQDN, necessary for a new server, '-' for none)"),
+            (MEDIA_HOST_KEY, "Host of cached media (CLAIRE_MEDIA_FQDN, optional, '-' for none)"),
+        ):
+            if role_host_key in updates:
+                continue
+            current_role_host = current_env.get(role_host_key, "").strip()
+            while True:
+                raw_role_host = _input(f"{prompt_text} [{current_role_host}]: ").strip()
+                try:
+                    updates[role_host_key] = "" if raw_role_host == "-" else _normalize_init_role_host(raw_role_host or current_role_host, field=role_host_key)
                     break
                 except ManuscriptError as exc:
                     print(f"cb-manuscript: {exc}")
@@ -3367,6 +3397,21 @@ def _notice_retired_rauthy_env(runtime: Runtime) -> None:
 SETUP_LINK_COMMAND = "./cb-manuscript app setup-link"
 
 
+def _require_new_server_hosts(runtime: Runtime) -> None:
+    """Stop before the build when a new production server has no usercontent host.
+
+    A new server starts in network mode (`claire migrate` writes the mode when it makes the database), and network mode in production needs the usercontent host. `claire migrate` does the same check; this check gives the message before the image build. A server that has a database is not checked: its mode is in the database, and single mode needs no usercontent host.
+    """
+    if runtime.dev or resolve_storage(runtime).database.exists():
+        return
+    if not _role_host_value(runtime.values, USERCONTENT_HOST_KEY):
+        raise ManuscriptError(
+            f"A new server starts in network mode, and network mode needs {USERCONTENT_HOST_KEY} "
+            f"(the host of the HTML that accounts make) and {SITE_DOMAIN_KEY}. "
+            "Set them in .env or run `./cb-manuscript init --site-domain <domain> --usercontent-fqdn <host>`."
+        )
+
+
 def _make_setup_link(runtime: Runtime) -> dict[str, Any]:
     """Run `claire setup-link --json` in a one-off container and return its data.
 
@@ -3409,7 +3454,8 @@ def _print_install_summary(runtime: Runtime, *, public_url: str, setup_link: Map
         print("  Setup:      complete (the administrator account is set)")
     if not runtime.dev:
         print("External Reverse Proxy Checklist:")
-        print(f"  1. Forward {runtime.edge_app_host} over HTTPS (443) to {bind}:{port} with Host preserved.")
+        hosts = [runtime.edge_app_host, *(host for _role, host_key, _port_key in ROLE_HOST_SETTINGS if (host := _role_host_value(runtime.values, host_key)))]
+        print(f"  1. Forward {', '.join(hosts)} over HTTPS (443) to {bind}:{port} with Host preserved.")
         if cf_only:
             print("  2. CLAIRE_CLOUDFLARE_IPS_ONLY=1 is enabled: ensure traffic arrives through Cloudflare or a private proxy IP.")
 
@@ -3429,6 +3475,7 @@ def command_install(runtime: Runtime) -> int:
             )
         runtime = load_runtime(runtime.layout, legacy_dev=runtime.dev)
         config_preflight(runtime)
+        _require_new_server_hosts(runtime)
         previous_state = _profile_state(runtime) or {}
         _require_stable_project(runtime, previous_state)
         previous_revision = previous_state.get("source_revision")
@@ -3771,6 +3818,7 @@ def command_preflight(runtime: Runtime) -> int:
             "Set your real domain in .env or run `./cb-manuscript init`."
         )
     _validate_trusted_proxies(runtime.values.get("CLAIRE_TRUSTED_PROXIES", ""))
+    _require_new_server_hosts(runtime)
     _notice_retired_rauthy_env(runtime)
 
     print(f"root: {runtime.layout.root}")
@@ -4137,12 +4185,14 @@ def build_parser() -> argparse.ArgumentParser:
         epilog=(
             "Examples:\n"
             "  ./cb-manuscript init          # Initialize production configuration\n"
-            "  ./cb-manuscript init --fqdn claire.example.org --non-interactive\n"
+            "  ./cb-manuscript init --fqdn claire.example.org --site-domain example.org --usercontent-fqdn usercontent.example.org --non-interactive\n"
             "  ./cb-manuscript dev init      # Initialize development configuration"
         ),
     )
     init_cmd.add_argument("--fqdn", default=None, help="Public domain hostname (CLAIRE_FQDN).")
     init_cmd.add_argument("--site-domain", default=None, help="Registrable site domain (CLAIRE_SITE_DOMAIN).")
+    init_cmd.add_argument("--usercontent-fqdn", default=None, help="Host of the HTML that accounts make (CLAIRE_USERCONTENT_FQDN). A new production server needs it: the server starts in network mode.")
+    init_cmd.add_argument("--media-fqdn", default=None, help="Optional host of cached media (CLAIRE_MEDIA_FQDN).")
     init_cmd.add_argument("--api-bind", default=None, help="Edge host IPv4 bind address (CB_API_BIND).")
     init_cmd.add_argument("--cloudflare-ips-only", nargs="?", const="1", default=None, help="Set CLAIRE_CLOUDFLARE_IPS_ONLY (1/0 or true/false).")
     init_cmd.add_argument("--non-interactive", action="store_true", help="Skip interactive TTY prompts.")
@@ -4650,6 +4700,8 @@ def main(argv: Sequence[str] | None = None, *, root: Path | None = None) -> int:
                 dev=dev,
                 fqdn=parsed.fqdn,
                 site_domain=parsed.site_domain,
+                usercontent_fqdn=parsed.usercontent_fqdn,
+                media_fqdn=parsed.media_fqdn,
                 api_bind=parsed.api_bind,
                 cloudflare_ips_only=parsed.cloudflare_ips_only,
                 non_interactive=parsed.non_interactive,

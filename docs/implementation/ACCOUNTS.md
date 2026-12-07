@@ -57,6 +57,15 @@
 | `id_salt` | `server_settings.id_salt`(32바이트 hex)가 없을 때만 만든다. 길이가 다르거나 hex가 아니면 이관이 실패한다 | [코드] `_ensure_id_salt` |
 | v14 `users` | 그대로 두고 쓰지 않는다 | [코드] `tests/test_schema_v15.py` |
 
+### 2.1 Server mode and the configuration of a new server
+
+- **[code] Storage**: `server_settings.mode` in `claire.db` (`AccountStore.server_mode`). A database with no row is a single mode server.
+- **[code] [decision] A new server starts in network mode (owner decision 2026-12-07)**: the run of `claire migrate` that makes the database file writes `mode = network` and the server tier `none` (`src/claire/accounts/new_server.py::configure_new_server`, `src/claire/cli.py::cmd_migrate`; `cb-manuscript install` runs it). Both values are stored rows, thus `/admin/server` shows them and the readiness checks G1–G9 pass after the administrator setup. A database that was there keeps its mode: a server from before this rule stays in single mode.
+- **[code] Requirement**: network mode in production needs the usercontent host (decision N5, check G4). `claire migrate` makes no database for a new production server without `CLAIRE_USERCONTENT_FQDN` (exit code 1); `cb-manuscript preflight` and `install` give the same refusal before the image build. A database that this process did not make is not checked.
+- **[code] Change after the deployment**: the server administrator changes the mode on `/admin/server` (`POST /api/admin/server/mode`, recent authentication). To single mode: no member account in the status `invited`, `active`, or `suspended`. To network mode: all readiness checks pass.
+- **[code]** A new database that a different entry makes (`dbm.init_db` without `claire migrate`, for example `uv run claire serve-api` on an empty development folder, or a test) has no mode row and is in single mode.
+- Tests: `tests/test_new_server_mode.py`, `tests/test_cb_manuscript.py`.
+
 ## 3. USERNAME 규칙
 
 **[코드]** `validate_username`(`src/claire/accounts/username_policy.py`)이 아래 순서로 판정하고, 입력한 대소문자를 보존한 이름을 반환하거나 `UsernameRejected(reason)`를 낸다. DB·조회·로그인·유일성·예약어 검사는 ASCII 소문자 정규화 값으로 대소문자 구별 없이 처리한다.
