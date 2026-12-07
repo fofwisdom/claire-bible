@@ -181,3 +181,45 @@ Production settings in the bundle: provider `antigravity` (administrator host CL
 - The positive rate of the relation judge is an estimate from the relation table.
 - The latency, accuracy, and price of Gemini Decisions are vendor claims, not measured with Claire data.
 - Side finding (not about this API): Jev gave 0.97 to `Antrea CNI [Tool]` and `Antrea [Framework]`, but the type invariant rejected the merge. The type rule can block a real same entity.
+
+---
+
+## 9. Review of 2026-12-07: many questions in parallel for speed, judgement, and cost
+
+Question of the owner: can `gemini-decision-1` with large parallel processing lower the extraction time, the judgement, and the cost? Basis: the graph bundles and the support bundle of 2026-12-07 ([`JEV_EVALUATION.md`](../implementation/JEV_EVALUATION.md) §2), build `ae811160`, and the Google documentation read on 2026-12-07. This section is a review, not a design.
+
+### 9.1 What changed since Section 3
+
+- The provider of the administrator jobs is the Gemini API, not the host CLI. The same-entity judge is faster: p50 3.6 s, p95 5.9 s (Section 3.1: 9.8 s). [measured]
+- The same-entity judge is in sequence: 639 calls and 2,436 s in 29 documents of 14 days, thus 22 calls and 84 s for each document. [measured]
+- The relation judge runs at most 10 pairs for each document with 2 workers (`max_concurrency` has no value in `GeminiProvider`). [code] Its time, and the time of `extract_graph`, `summarize`, and `render_detail` with the current provider, are in `documents.meta["model_lineage"]` only; no bundle has them. [unverified]
+- `gemini-decision-1` has no measurement with Claire data. The two functions that use it have not run in production: 0 pre-labels for 603 review items, and 0 requests for 127 open alias correction cases. [measured]
+- The Jev shadow gave No-Go again for a merge role, and the LLM judge had no error on the same 639 pairs ([`JEV_EVALUATION.md`](../implementation/JEV_EVALUATION.md) §2.5, §2.6). Jev and Gemini Decisions are engines of the same kind (a probability for a closed question, no reason).
+
+### 9.2 The API on 2026-12-07 (vendor claims)
+
+- Paid tier USD 0.10 for each 1M input tokens; free tier free, and its input is used to improve the products; no output tokens. The shared input is billed one time for each request.
+- 1 to 1,000 questions in a request, 262,144 tokens for the input and all questions. The questions do not see each other. No reason text.
+- "Latency stays nearly flat" with more questions. The pages give no number now (Section 2 had 150 to 250 ms).
+- Rate limits for each project (RPM / TPM / RPD): free 200 / 50,000 / 10,000; Tier 1 1,500 / 1M / 50,000; Tier 2 5,000 / 4M / no limit. No Batch API, no context caching. Beta, one version, no pinning policy.
+- Thus "parallel" has two parts. Many questions in one request are the function of the API. Many requests at the same time have the TPM limit: with a source document of 10,000 to 20,000 tokens as the shared input, the free tier permits 2 to 5 such requests a minute.
+
+### 9.3 Assessment
+
+| Target | Result |
+| :--- | :--- |
+| Extraction (`extract_graph`, `summarize`, `render_detail`) | Not applicable. These calls generate text; the API returns probabilities only. The extraction also writes observations and propositions with evidence. |
+| Same-entity judge | The time can go from about 84 s to a few seconds for each document, with one request for each decision (the shape of the Jev shadow). The accuracy is not known. The source document can be the shared input, which Jev does not get; this can help the positives that are the same thing only in the context of the document (`JEV_EVALUATION.md` §2.7 item 5). [unverified] |
+| Relation judge | One request with 3 questions for each pair (Section 4.1). The limit of 10 pairs for each document can then grow at almost no cost, but more pairs make more edges, and the relation judge has no decision record yet (Section 7 item 1). |
+| `classify_watch`, `classify_paper` | One call for each ingest. A small gain. |
+| Work on the whole graph, not at ingest | The best fit for many questions: the alias correction sweep and the pre-labels (implemented, not yet run), and a question for each stored candidate pair (`review_candidate_pairs`: 2,222 pairs in knowledge base 0, thus 3 requests) to find duplicates that the ingest did not merge. The answers go to the review queue; nothing merges. |
+
+- Cost: the same-entity questions of the 14 days are about 0.66M tokens (the Jev count), thus about USD 0.07 on the paid tier and 0 on the free tier. The cost of the current LLM judge is not recorded (the Gemini API provider writes no token count). The judge prompts are short, thus the money is small in the two cases; the gain is time.
+- Risk: a merge decision without a reason and without a measurement. The rule of Section 6 item 2 stays: when the API decides alone, a failure fails the step.
+
+### 9.4 Possible order (owner decision for each)
+
+1. Run the functions that exist in production (alias correction sweep, pre-labels). This gives the first measurements of `gemini-decision-1` with Claire data and needs no new code.
+2. Add Gemini Decisions as a second shadow engine next to Jev (Section 7 item 3), with the source document as the shared input, and compare it with Jev and the judge on the same pairs. Positives are about 3 for each week, thus also replay the pairs that already have a label.
+3. Record the relation judgements, then a shadow for them (Section 7 items 1 and 2).
+4. A role (a filter before the judge first) only after these measurements.
