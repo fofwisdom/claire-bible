@@ -34,6 +34,8 @@
 
 컨테이너 내부의 상대 `CLAIRE_DB_PATH=data/claire.db`는 반드시 `CLAIRE_APP_ROOT=/app` 아래에서 해석한다. 애플리케이션은 wheel로 `/app/.venv/.../site-packages`에 설치되므로 모듈의 `__file__` 상위 디렉터리를 런타임 루트로 사용할 수 없다. Dockerfile과 Compose가 이 값을 함께 고정하며, 결과 DB는 bind mount인 `/app/data/claire.db`여야 한다. Support Bundle의 `diagnostics/storage.json`에서 `data_dir`의 enclosing mount가 `/app/data`인지 확인한다.
 
+- **[code] Process user of the containers**: the processes run as the host user that runs `cb-manuscript` (`CB_UID:CB_GID`; a root host user gives 1000; `.env` can set both). The Claire image has the user and the group `claire` with the ID 1000. `scripts/docker-entrypoint.sh` gives that user and that group the ID of the host user when the ID is not in the container, then starts the command through `gosu`. A host user with an ID other than 1000 thus needs no setting. A command of this step that fails stops the start with its message. `fedify` and `edge` run with `user: CB_UID:CB_GID` directly. Tests: `tests/test_container_mounts.py`.
+
 ### 멀티 테마 단일 DB 통합 및 서비스 시작 자동 마이그레이션
 
 Schema v14부터 모든 지식 테마는 단일 데이터베이스 파일(`data/claire.db`)에 통합 관리되며, 각 테마의 데이터는 `kb_id` 컬럼으로 완전 격리된다. 이전 버전의 분리형 테마 DB 파일(`data/themes/*/claire.db`)이 디스크에 남아 있는 경우, 서비스 시작 시 `KnowledgeBaseManager.reload()`가 이를 자동으로 감지하여 단일 DB로 병합 마이그레이션을 수행하고 원본 파일은 `claire.db.migrated`로 안전하게 백업 및 이름 변경한다.
