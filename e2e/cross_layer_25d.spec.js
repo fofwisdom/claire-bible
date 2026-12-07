@@ -245,8 +245,9 @@ test.describe.serial('Phase 3 CL6: Cross-Layer Bridges & 2.5D Elevation Graph UX
       page.waitForURL(new RegExp(`/kb/${ficKbNum}/`)),
       diveBtn.click(),
     ]);
-    await expect(page.locator('h1')).toContainText('Chronicle 1999 Wiki');
-    await expect(page.getByRole('link', { name: 'Chronicle 1999 Lore Compendium' })).toBeVisible();
+    // The shared KB page is the common workspace home (72b8fba6): the name of the KB is in #home-theme-label, and the contributed document is a row of the recent contributions.
+    await expect(page.locator('#home-theme-label')).toHaveText('Chronicle 1999 Wiki');
+    await expect(page.locator('#home-recent-list .home-row', { hasText: 'Chronicle 1999 Lore Compendium' })).toBeVisible();
     await expectNoRawKeys(page);
 
     expect(errors).toEqual([]);
