@@ -542,6 +542,7 @@ class GraphRelationItem(SealedModel):
     valid_from: str | None = None
     valid_to: str | None = None
     contradiction_group_id: str | None = None
+    sources: list[str] = Field(default_factory=list)
 
 
 class GraphStats(SealedModel):
@@ -597,6 +598,9 @@ class GraphRemoteLayer(SealedModel):
     edges: list[GraphRemoteRelation] = Field(default_factory=list)
 
 
+BridgeOriginLiteral = Literal["ingest_grounded", "manual", "suggestion_accepted", "theme_inherited", "global_real_auto"]
+
+
 class GraphBridgeItem(SealedModel):
     """Cross-layer bridge pointer returned when `layers=1`."""
 
@@ -618,7 +622,7 @@ class GraphBridgeItem(SealedModel):
     target_entity_type: str
     target_summary: str = ""
     bridge_kind: BridgeKindLiteral
-    origin: Literal["ingest_grounded", "manual", "suggestion_accepted"]
+    origin: BridgeOriginLiteral
     status: Literal["active", "stale", "rejected"]
     confidence: float
     rationale: str = ""
@@ -698,7 +702,7 @@ class EntityBridgeItem(SealedModel):
 
     id: str
     bridge_kind: BridgeKindLiteral
-    origin: Literal["ingest_grounded", "manual", "suggestion_accepted"]
+    origin: BridgeOriginLiteral
     status: Literal["active", "stale", "rejected"]
     confidence: float
     rationale: str = ""
@@ -1514,7 +1518,7 @@ class CrossLayerBridgeItem(SealedModel):
     target_entity_type: str
     target_summary: str = ""
     bridge_kind: BridgeKindLiteral
-    origin: Literal["ingest_grounded", "manual", "suggestion_accepted"]
+    origin: BridgeOriginLiteral
     status: Literal["active", "stale", "rejected"]
     confidence: float
     rationale: str = ""
@@ -1542,6 +1546,8 @@ class CreateBridgeRequest(InputModel):
     source_document_id: str | None = None
     confidence: float = Field(default=1.0, ge=0.0, le=1.0)
     rationale: str = Field(default="", max_length=500)
+    scope: Literal["kb", "theme"] = "kb"
+    status: Literal["active", "rejected"] = "active"
 
     @model_validator(mode="after")
     def _validate_target_xor(self) -> CreateBridgeRequest:
@@ -1695,6 +1701,7 @@ class ThemeGraphEdgeItem(SealedModel):
     valid_from: str | None = None
     valid_to: str | None = None
     contradiction_group_id: str | None = None
+    sources: list[str] = Field(default_factory=list)
     kb_number: str
 
 
@@ -1718,3 +1725,5 @@ class ThemeGraphResponse(SealedModel):
     edges: list[ThemeGraphEdgeItem]
     stats: ThemeGraphStats
     knowledge_bases: list[ThemeMemberKbSummary]
+    layers: list[GraphRemoteLayer] | None = None
+    bridges: list[GraphBridgeItem] | None = None

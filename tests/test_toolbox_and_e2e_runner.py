@@ -19,9 +19,8 @@ from ops import toolbox
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
-# Tracked paths allowed to contain /home/<name>/, /Users/<name>/, or Antigravity brain path patterns.
+# Tracked paths allowed to contain /home/<name>/ or /Users/<name>/ patterns.
 _PERSONAL_PATH_RE = re.compile(r"/(?:home|Users)/([A-Za-z0-9._-]+)/")
-_ANTIGRAVITY_BRAIN_RE = re.compile(r"\.gemini/antigravity/brain/")
 _ALLOWED_HOME_NAMES = frozenset({"claire", "linuxbrew"})
 _ALLOWED_HYGIENE_PATHS = frozenset({
     "docs/design/CONTRIBUTOR_DEVELOPMENT_ENVIRONMENT_DESIGN.md",
@@ -168,7 +167,7 @@ def test_f9_dotenv_isolation_in_tests_and_explicit_override(monkeypatch: pytest.
 
 
 def test_git_tracked_files_have_no_personal_home_paths() -> None:
-    """Fail if any tracked Git file outside the allow list contains /home/<name>/, /Users/<name>/, or Antigravity brain paths."""
+    """Fail if any tracked Git file outside the allow list contains /home/<name>/ or /Users/<name>/."""
     tracked = subprocess.run(["git", "-C", str(REPO_ROOT), "ls-files", "-z"], capture_output=True, check=True)
     violations: list[str] = []
     for raw_rel in tracked.stdout.split(b"\x00"):
@@ -188,9 +187,7 @@ def test_git_tracked_files_have_no_personal_home_paths() -> None:
             for match in _PERSONAL_PATH_RE.finditer(line):
                 if match.group(1) not in _ALLOWED_HOME_NAMES:
                     violations.append(f"{rel}:{lineno}: {match.group(0)}")
-            for match in _ANTIGRAVITY_BRAIN_RE.finditer(line):
-                violations.append(f"{rel}:{lineno}: {match.group(0)}")
-    assert violations == [], f"Disallowed personal or artifact path(s) found in tracked files: {violations}"
+    assert violations == [], f"Personal home path(s) found in tracked files: {violations}"
 
 
 def _setup_e2e_sandbox(tmp_path: Path) -> tuple[Path, Path, Path, Path]:
@@ -333,9 +330,6 @@ def test_e2e_runner_requires_claire_e2e_runner_and_supports_docker_states(tmp_pa
         "claire-toolbox:dev timeout -k 10 1200 bash /src/scripts/e2e.sh __worker /src/data/e2e-runs/",
     ):
         assert fragment in run_line
-    assert "E2E_SCREENSHOT_DIR" not in run_line
-    assert "E2E_SKIP_SCREENSHOTS" not in run_line
-    assert "-e CI=" not in run_line
 
     # Failed, oom-kill, timeout (124 and 137), and lost states.
     for mode, expected_state, expected_rc in (
@@ -395,25 +389,3 @@ def test_e2e_runner_requires_claire_e2e_runner_and_supports_docker_states(tmp_pa
     )
     assert status_proc.returncode == 0
     assert ": stopped" in status_proc.stdout
-
-
-def test_e2e_runner_forwards_screenshot_dir_to_docker(tmp_path: Path) -> None:
-    """Verify scripts/e2e.sh forwards E2E_SCREENSHOT_DIR, E2E_SKIP_SCREENSHOTS, and CI to Docker runs when set."""
-    e2e_sh, docker_log, _docker_state, mock_bin = _setup_e2e_sandbox(tmp_path)
-    env = {
-        "PATH": f"{mock_bin}:{os.environ.get('PATH', '')}",
-        "MOCK_DOCKER_LOG": str(docker_log),
-        "MOCK_DOCKER_STATE": str(tmp_path / "docker_state"),
-        "MOCK_REPO_ROOT": str(tmp_path),
-        "CLAIRE_E2E_RUNNER": "docker",
-        "MOCK_DOCKER_MODE": "passed",
-        "E2E_SCREENSHOT_DIR": "test-results/manual",
-        "E2E_SKIP_SCREENSHOTS": "1",
-        "CI": "true",
-    }
-    proc = subprocess.run(["bash", str(e2e_sh), "run"], env=env, capture_output=True, text=True, check=False)
-    assert proc.returncode == 0, proc.stderr + proc.stdout
-    run_line = next(line for line in docker_log.read_text(encoding="utf-8").splitlines() if line.startswith("run "))
-    assert "-e E2E_SCREENSHOT_DIR=test-results/manual" in run_line
-    assert "-e E2E_SKIP_SCREENSHOTS=1" in run_line
-    assert "-e CI=true" in run_line

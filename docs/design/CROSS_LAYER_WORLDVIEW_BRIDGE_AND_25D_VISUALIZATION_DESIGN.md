@@ -1,7 +1,7 @@
 # Cross-Layer Worldview Bridge, Theme Canonical Layers, and 2.5D Elevation Visualization
 
 - **Document Identifier**: `DESIGN-CROSS-LAYER-BRIDGE-20261206`
-- **Status**: Implemented (`SCHEMA_VERSION = 70 -> 71`; extended in `SCHEMA_VERSION = 73` with Direct KB Reference Layers).
+- **Status**: Implemented (`SCHEMA_VERSION = 70 -> 71`; extended in `v73` with Direct KB Reference Layers and in `v74` with Global Public Real Auto-Reference, Theme-Shared Zero-Duplication Projection, Auto-2.5D ON, and Legacy Reset).
 - **Date**: 2026-12-06 (updated 2026-12-07 for v73 Direct KB Reference Layers)
 - **Principles**: [`PRINCIPLES.md`](../PRINCIPLES.md) (`A1`–`A4`, `B1`–`B4`, `C1`–`C4`, `F1`–`F3`, `G1`–`G2`).
 - **Related Documents**:

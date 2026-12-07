@@ -181,13 +181,13 @@ test('/kb/101/ Common Workspace Home and the themes as the admin: the actions, t
   await expect(page.locator('#home-kb-tags .claire-tag.ok')).toHaveText('중재자');
   await expect(page.locator('#home-kb-desc')).toHaveText('History of the 19th century');
   await expect(page.locator('#home-recent-title')).toHaveText('최근 기여');
-  // A moderator: direct contribution, leave, fork, and the links to the review and document merge pages; no join control.
+  // A moderator: direct contribution, leave, and the links to the review and document merge pages; no join or fork control.
   const manage = page.locator('#home-shared-manage');
   await expect(manage).toBeVisible();
   await expect(page.locator('#home-shared-manage-title')).toHaveText('중재자 및 관리');
   await expect(manage.locator('[data-kb-act="direct"]')).toBeVisible();
   await expect(manage.locator('[data-kb-act="leave"]')).toHaveText('탈퇴');
-  await expect(manage.locator('[data-kb-act="fork"]')).toBeVisible();
+  await expect(manage.locator('[data-kb-act="fork"]')).toHaveCount(0);
   await expect(manage.locator('[data-kb-act="join"]')).toHaveCount(0);
   await expect(manage.locator('a[href="/moderation/kb/101"]')).toHaveText('심사와 관리');
   await expect(manage.locator('a[href="/moderation/kb/101#merge"]')).toBeVisible();
@@ -241,7 +241,7 @@ test('/kb/101/ Common Workspace Home and the themes as the admin: the actions, t
   await expect(root.locator('#pub-th-create-kb')).toBeVisible();
   await expectNoRawKeys(page);
 
-  // The theme 202: the counts, zero legacy open_reader/open_graph header buttons, the shared knowledge base of this server with the fork, the one of b.example with the link to its origin and its server, and the personal one with the mark "limited".
+  // The theme 202: the counts, zero legacy open_reader/open_graph header buttons, the shared knowledge base of this server with its View graph link (zero fork buttons), the one of b.example with the link to its origin and its server, and the personal one with the mark "limited".
   await page.goto('/themes/202/', { waitUntil: 'domcontentloaded' });
   await expect(root.locator('h1')).toContainText('Dragons · Elves');
   await expect(root.locator('a[href="/themes/202/?view=reader"], a[href="/themes/202/?view=graph"]')).toHaveCount(0);
@@ -252,7 +252,8 @@ test('/kb/101/ Common Workspace Home and the themes as the admin: the actions, t
   const shared = root.locator('section.claire-card').nth(1);
   await expect(shared.locator('tbody tr')).toHaveCount(1);
   await expect(shared.locator('a[href="/kb/102/"]')).toHaveText('Fantasy Lore');
-  await expect(shared.locator('[data-fork-kb="102"]')).toBeVisible();
+  await expect(shared.locator('[data-fork-kb]')).toHaveCount(0);
+  await expect(shared.locator('a[href="/kb/102/?view=graph&layers=1"]')).toBeVisible();
   const remote = root.locator('#th-remote-kbs');
   await expect(remote.locator('h2')).toHaveText('다른 서버의 공유 지식 베이스');
   await expect(remote.locator('tbody tr')).toHaveCount(1);

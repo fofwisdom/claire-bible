@@ -363,6 +363,27 @@ paths:
             type: integer
             default: 600
           description: "Maximum nodes returned across theme member KBs (1-1200)."
+        - name: layers
+          in: query
+          required: false
+          schema:
+            type: integer
+            default: 0
+          description: "Set 1 to include bounded cross-layer reference planes and bridges (default 0)."
+        - name: max_remote_layers
+          in: query
+          required: false
+          schema:
+            type: integer
+            default: 3
+          description: "Maximum remote layers included when layers=1 (1-5)."
+        - name: max_remote_nodes
+          in: query
+          required: false
+          schema:
+            type: integer
+            default: 48
+          description: "Maximum nodes per remote layer when layers=1 (1-100)."
   "/api/v1/kbs/personal/ingest":
     post:
       tags:
@@ -5676,6 +5697,20 @@ components:
           maxLength: 500
           title: Rationale
           type: string
+        scope:
+          default: kb
+          enum:
+            - kb
+            - theme
+          title: Scope
+          type: string
+        status:
+          default: active
+          enum:
+            - active
+            - rejected
+          title: Status
+          type: string
       required:
         - source_entity_id
         - bridge_kind
@@ -5929,6 +5964,8 @@ components:
             - ingest_grounded
             - manual
             - suggestion_accepted
+            - theme_inherited
+            - global_real_auto
           title: Origin
           type: string
         status:
@@ -7231,6 +7268,8 @@ components:
             - ingest_grounded
             - manual
             - suggestion_accepted
+            - theme_inherited
+            - global_real_auto
           title: Origin
           type: string
         status:
@@ -8808,6 +8847,8 @@ components:
             - ingest_grounded
             - manual
             - suggestion_accepted
+            - theme_inherited
+            - global_real_auto
           title: Origin
           type: string
         status:
@@ -9040,6 +9081,11 @@ components:
             - type: "null"
           default: null
           title: "Contradiction Group Id"
+        sources:
+          items:
+            type: string
+          title: Sources
+          type: array
       required:
         - id
         - source_id
@@ -10822,6 +10868,11 @@ components:
             - type: "null"
           default: null
           title: "Contradiction Group Id"
+        sources:
+          items:
+            type: string
+          title: Sources
+          type: array
         kb_number:
           title: "Kb Number"
           type: string
@@ -10917,6 +10968,22 @@ components:
             "$ref": "#/components/schemas/ThemeMemberKbSummary"
           title: "Knowledge Bases"
           type: array
+        layers:
+          anyOf:
+            - items:
+                "$ref": "#/components/schemas/GraphRemoteLayer"
+              type: array
+            - type: "null"
+          default: null
+          title: Layers
+        bridges:
+          anyOf:
+            - items:
+                "$ref": "#/components/schemas/GraphBridgeItem"
+              type: array
+            - type: "null"
+          default: null
+          title: Bridges
       required:
         - theme_number
         - theme_label

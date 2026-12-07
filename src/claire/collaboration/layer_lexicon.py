@@ -10,13 +10,16 @@ from typing import Any
 
 from ..core import ids
 from ..ontology import tbox
+from ..ontology import bridges as _bridges_mod
 from ..ontology.base import normalize_name
 from ..ontology.bridges import (
     BridgeKind,
     BridgeWorldviewError,
     MENTION_BRIDGE_KINDS,
     check_bridge_worldview,
+    is_bridge_class_compatible,
     is_mention_bridge,
+    is_work_like_type as _is_work_like_type,
     parse_bridge_kind,
 )
 from ..store import db as dbm
@@ -140,26 +143,7 @@ def _hint_snippet(observations_raw: Any, props_raw: Any) -> str:
     return candidate
 
 
-def _is_work_like_type(entity_type: str) -> bool:
-    canon = tbox.canonical_class_name(entity_type) or entity_type.strip()
-    return tbox.is_subclass_of(canon, "Work") or canon in ("Work", "Publication", "SoftwareArtifact", "Article", "Paper", "Tool", "Framework", "Model", "Repo")
-
-
-def is_bridge_class_compatible(source_type: str, target_type: str, bridge_kind: str | BridgeKind) -> bool:
-    """Check TBox compatibility and CB7 homonym guard for a cross-layer bridge."""
-    kind = parse_bridge_kind(bridge_kind)
-    if tbox.is_disjoint_class(source_type, target_type):
-        return False
-    if tbox.are_classes_compatible(source_type, target_type):
-        return True
-    if kind in MENTION_BRIDGE_KINDS:
-        src_cf = source_type.strip().casefold()
-        tgt_cf = target_type.strip().casefold()
-        if src_cf in ("person", "character") and tgt_cf in ("person", "character"):
-            return True
-        if kind == BridgeKind.ABOUT_WORK and _is_work_like_type(source_type) and _is_work_like_type(target_type):
-            return True
-    return False
+# _is_work_like_type and is_bridge_class_compatible live in ontology.bridges (CB7 single source of truth).
 
 
 def build_reference_lexicon(conn: sqlite3.Connection, kb_id: int, title: str | None = None, raw_text: str | None = None) -> str:
@@ -497,6 +481,12 @@ def detect_bridge_suggestions(conn: sqlite3.Connection, *, kb_id: int, document_
         source_wv = "real" if (is_personal == 1 and doc_hint == "real" and target_wv == "fictional") else doc_wv
         if source_wv == "mixed":
             return
+        if source_wv == "fictional" and target_wv == "real":
+            # Tier 1 global real auto-reference automatically projects public real shared KBs into fictional graphs (v74).
+            # Avoid creating redundant based_on_real suggestions toward active public real shared KBs.
+            pub_row = conn.execute("SELECT is_public, is_personal, state FROM knowledge_bases WHERE id=?", (target_kb_id,)).fetchone()
+            if pub_row is not None and int(pub_row[0] or 0) == 1 and int(pub_row[1] or 0) == 0 and str(pub_row[2] or "active") == "active":
+                return
 
         hidden_docs = hidden_cache.setdefault(target_kb_id, _hidden_doc_ids_for_kb(conn, target_kb_id))
         target_entities: list[dict[str, Any]] = []

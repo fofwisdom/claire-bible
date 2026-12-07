@@ -1,5 +1,3 @@
-const fs = require('node:fs');
-const path = require('node:path');
 const { expect } = require('@playwright/test');
 
 // Shared functions of the specs for the shared knowledge base pages and the federation admin pages.
@@ -113,18 +111,4 @@ async function installJsonApi(page, matcher, handler) {
   return { calls, unknown };
 }
 
-// Capture a visual-inspection screenshot to test-results/ (or E2E_SCREENSHOT_DIR) by default; skip in CI unless E2E_SCREENSHOT_DIR is set or when E2E_SKIP_SCREENSHOTS=1.
-async function saveVisualScreenshot(page, relPath, options = {}) {
-  const skip = (process.env.E2E_SKIP_SCREENSHOTS || '').trim().toLowerCase();
-  if (skip === '1' || skip === 'true') return null;
-  const explicitDir = (process.env.E2E_SCREENSHOT_DIR || '').trim();
-  const ci = (process.env.CI || '').trim().toLowerCase();
-  if (!explicitDir && (ci === '1' || ci === 'true')) return null;
-  const root = explicitDir || 'test-results';
-  const target = path.join(root, relPath);
-  fs.mkdirSync(path.dirname(target), { recursive: true });
-  await page.screenshot({ ...options, path: target });
-  return target;
-}
-
-module.exports = { kbInfo, kbItem, contribution, installJsonApi, authenticateOwner, authenticateWithCookie, json, watchErrors, expectNoRawKeys, recordCall, saveVisualScreenshot, saveOptionalScreenshot: saveVisualScreenshot };
+module.exports = { kbInfo, kbItem, contribution, installJsonApi, authenticateOwner, authenticateWithCookie, json, watchErrors, expectNoRawKeys, recordCall };

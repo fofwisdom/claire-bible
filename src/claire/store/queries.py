@@ -797,6 +797,7 @@ def graph_json(
             "valid_from": r["valid_from"],
             "valid_to": r["valid_to"],
             "contradiction_group_id": r["contradiction_group_id"],
+            "sources": list(r.get("sources") or []),
         }
         for i, r in enumerate(
             r for r in rels if r["source_id"] in visible_ent_ids and r["target_id"] in visible_ent_ids
@@ -1769,6 +1770,7 @@ def kb_cross_layer_bridges_detail(
     include_hidden: bool = True,
     require_active_target: bool = True,
     viewer_account_id: int | None = None,
+    include_virtual: bool = False,
 ) -> list[dict[str, Any]]:
     """Return read-only cross-layer bridge metadata enriched with theme or direct KB info and 1-line target summary."""
     from ..collaboration import worldview as worldview_mod
@@ -1776,17 +1778,33 @@ def kb_cross_layer_bridges_detail(
     from ..ontology.bridges import is_mention_bridge
     from . import layer_bridges
 
-    if not _table_exists(conn, "cross_layer_bridges"):
-        return []
-    raw_bridges = layer_bridges.list_bridges(
-        conn,
-        source_kb_id=int(kb_id),
-        source_entity_id=entity_id,
-        target_theme_id=target_theme_id,
-        target_kb_id=target_kb_id,
-        bridge_kind=bridge_kind,
-        status=status,
-    )
+    raw_bridges: list[dict[str, Any]] = []
+    if _table_exists(conn, "cross_layer_bridges"):
+        raw_bridges = layer_bridges.list_bridges(
+            conn,
+            source_kb_id=int(kb_id),
+            source_entity_id=entity_id,
+            target_theme_id=target_theme_id,
+            target_kb_id=target_kb_id,
+            bridge_kind=bridge_kind,
+            status=status,
+        )
+    if include_virtual and (status is None or status == "active"):
+        v_rows = layer_bridges.list_virtual_bridges_for_kb(
+            conn,
+            kb_id=int(kb_id),
+            visible_source_entity_ids={entity_id} if entity_id else None,
+            include_hidden=include_hidden,
+            viewer_account_id=viewer_account_id,
+        )
+        for vr in v_rows:
+            if target_theme_id is not None and vr.get("target_theme_id") != int(target_theme_id):
+                continue
+            if target_kb_id is not None and vr.get("target_kb_id") != int(target_kb_id) and vr.get("resolved_target_kb_id") != int(target_kb_id):
+                continue
+            if bridge_kind is not None and vr.get("bridge_kind") != bridge_kind:
+                continue
+            raw_bridges.append(vr)
     if not raw_bridges:
         return []
 
@@ -2116,18 +2134,26 @@ def theme_graph_payload(
     kb_number: str | None = None,
     max_nodes: int = 600,
     max_edges: int = 1800,
+    include_layers: bool = False,
+    max_remote_layers: int = 3,
+    max_remote_nodes: int = 48,
+    viewer_account_id: int | None = None,
 ) -> dict[str, Any]:
-    """Return read-only aggregated entity graph across active local shared KBs of ``theme_id``."""
+    """Return read-only aggregated entity graph across active local shared KBs of ``theme_id``, optionally with bounded cross-layer portal layers."""
     members = theme_member_shared_kbs(conn, theme_id)
     cleaned_kb = str(kb_number or "").strip() or None
     target_members = [m for m in members if cleaned_kb is None or m["kb_number"] == cleaned_kb]
     if not target_members:
-        return {
+        empty_res: dict[str, Any] = {
             "nodes": [],
             "edges": [],
             "stats": {"nodes": 0, "edges": 0, "documents": 0, "max_degree": 0, "knowledge_bases": 0},
             "knowledge_bases": members,
         }
+        if include_layers:
+            empty_res["layers"] = []
+            empty_res["bridges"] = []
+        return empty_res
 
     per_kb_nodes: list[tuple[dict[str, Any], list[dict[str, Any]]]] = []
     raw_edges: list[dict[str, Any]] = []
@@ -2158,6 +2184,7 @@ def theme_graph_payload(
                     "valid_from": e.get("valid_from"),
                     "valid_to": e.get("valid_to"),
                     "contradiction_group_id": e.get("contradiction_group_id"),
+                    "sources": [str(src) for src in (e.get("sources") or []) if src],
                     "kb_number": member["kb_number"],
                 }
             )
@@ -2194,7 +2221,7 @@ def theme_graph_payload(
         n["degree"] = deg.get(str(n["id"]), 0)
     max_degree = max((int(n["degree"]) for n in selected_nodes), default=0)
 
-    return {
+    result: dict[str, Any] = {
         "nodes": selected_nodes,
         "edges": edges,
         "stats": {
@@ -2206,3 +2233,23 @@ def theme_graph_payload(
         },
         "knowledge_bases": members,
     }
+    if include_layers:
+        from . import layer_bridges
+
+        kb_num_to_id = {str(m["kb_number"]): int(m["id"]) for m in target_members}
+        vis_by_kb: dict[int, set[str]] = {}
+        for sn in selected_nodes:
+            kid = kb_num_to_id.get(str(sn.get("kb_number") or ""))
+            if kid is not None:
+                vis_by_kb.setdefault(kid, set()).add(str(sn["id"]))
+        portal = layer_bridges.query_theme_portal_subgraph(
+            conn,
+            theme_id=theme_id,
+            visible_source_entities_by_kb=vis_by_kb,
+            max_remote_layers=max_remote_layers,
+            max_remote_nodes=max_remote_nodes,
+            viewer_account_id=viewer_account_id,
+        )
+        result["layers"] = portal.get("layers") or []
+        result["bridges"] = portal.get("bridges") or []
+    return result

@@ -478,6 +478,7 @@ def graph_context_impl(
                 status="active",
                 include_hidden=include_hidden,
                 require_active_target=True,
+                include_virtual=True,
             )
             if br["source_entity_id"] in capped_set
         ]
@@ -596,6 +597,7 @@ def entity_get_impl(conn: sqlite3.Connection, entity_id: str, full: bool = False
             status="active",
             include_hidden=include_hidden,
             require_active_target=True,
+            include_virtual=True,
         )
         rep["bridges"] = bridges
         rep["reference_layers_text"] = format_reference_layer_blocks(bridges)
@@ -681,6 +683,7 @@ def bridge_list_impl(conn: sqlite3.Connection, *, kb_id: int, entity_id: str | N
         status="active",
         include_hidden=include_hidden,
         require_active_target=True,
+        include_virtual=True,
     )
     kb_cache: dict[int, dict[str, Any] | None] = {}
     kb_meta = _kb_meta_for_mcp(conn, int(kb_id), kb_cache)

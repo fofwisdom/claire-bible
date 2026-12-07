@@ -1,9 +1,12 @@
 // Phase 3 CL6 E2E: Cross-Layer Worldview Bridge & 2.5D Elevation Visualization.
+const path = require('node:path');
 const { test, expect } = require('@playwright/test');
-const { authenticateWithCookie, expectNoRawKeys, saveVisualScreenshot, watchErrors } = require('./support/console_pages');
+const { authenticateWithCookie, expectNoRawKeys, watchErrors } = require('./support/console_pages');
 const { buildAdocDetail, startIsolatedServer } = require('./support/isolated_harness');
 
 test.use({ serviceWorkers: 'block' });
+
+const SCREENSHOT_DIR = path.join('test-results', 'cross-layer-25d');
 
 let srv = null;
 
@@ -175,6 +178,16 @@ test.describe.serial('Phase 3 CL6: Cross-Layer Bridges & 2.5D Elevation Graph UX
 
     await page.locator('#centertab-graph').click();
     await expect(page.locator('#netwrap')).toBeVisible();
+    // Phase 4: when cross-layer bridges exist, 2.5D mode turns ON automatically on open unless ?layers=0.
+    await expect(page.locator('#layer25d-btn')).toHaveAttribute('aria-pressed', 'true');
+    await expect(page.locator('#layerstack')).toBeVisible();
+    await expect.poll(() => page.evaluate(() => window.claireDebug?.elevationMode)).toBe(true);
+    await expect.poll(() => page.evaluate(() => (window.claireDebug?.bridges || []).length)).toBe(2);
+    await expect.poll(() => page.evaluate(() => Math.abs((window.claireDebug?.tilt || 0) - 0.58) < 0.02)).toBe(true);
+
+    // Explicitly opening with ?layers=0 keeps 2.5D OFF, and toggling via #layer25d-btn re-enables it.
+    await page.goto(`${srv.origin}/kb/${memberPkbNum}/?view=graph&layers=0`, { waitUntil: 'domcontentloaded' });
+    await expect.poll(() => page.evaluate(() => window.claireDebug?.stabilized)).toBe(true);
     await expect(page.locator('#layer25d-btn')).toHaveAttribute('aria-pressed', 'false');
     await expect(page.locator('#layerstack')).toBeHidden();
 
@@ -194,7 +207,7 @@ test.describe.serial('Phase 3 CL6: Cross-Layer Bridges & 2.5D Elevation Graph UX
     await expect(page.locator('#layerstack')).toContainText('Chronicle 1999');
 
     // Capture Light theme full-window screenshot.
-    await saveVisualScreenshot(page, 'cross-layer-25d/cl5_25d_light.png', { fullPage: false });
+    await page.screenshot({ path: path.join(SCREENSHOT_DIR, 'cl5_25d_light.png'), fullPage: false });
 
     // Switch to Dark theme and capture Dark theme full-window screenshot.
     await page.evaluate(() => {
@@ -202,7 +215,7 @@ test.describe.serial('Phase 3 CL6: Cross-Layer Bridges & 2.5D Elevation Graph UX
     });
     await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
     await expect.poll(() => page.evaluate(() => Boolean(window.claireDebug?.graphRenderer?.nodes))).toBe(true);
-    await saveVisualScreenshot(page, 'cross-layer-25d/cl5_25d_dark.png', { fullPage: false });
+    await page.screenshot({ path: path.join(SCREENSHOT_DIR, 'cl5_25d_dark.png'), fullPage: false });
 
     // Switch back to Light theme for interaction checks.
     await page.evaluate(() => {

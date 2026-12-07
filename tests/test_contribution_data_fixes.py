@@ -297,7 +297,7 @@ def test_revisions_wait_for_the_merge_and_the_newest_one_wins(world) -> None:  #
 # --- findings 8, 11: files and logs of a copy -------------------------------------------------------------------------
 
 
-def test_e2e_copy_and_fork_have_their_own_image_paths_and_a_failed_fork_leaves_nothing(world, monkeypatch: pytest.MonkeyPatch) -> None:  # noqa: F811
+def test_e2e_curation_copy_has_its_own_image_paths(world) -> None:  # noqa: F811
     kb_id, data_dir = world.kb["id"], Path(world.settings.data_dir)
     personal = world.manager.personal_kb_for(BEN).id
     document = _personal_document(world.settings, world.manager, BEN, "A page about Korea with two images. " * 3, extraction=EXTRACTION)
@@ -322,38 +322,6 @@ def test_e2e_copy_and_fork_have_their_own_image_paths_and_a_failed_fork_leaves_n
         # The path of the copied file is the path of the copy; the path of the file that was not copied stays.
         assert _body(copy_id) == (f"image::/image?p=images/{copy_id}_0.png[a]\n\nimage::/image?p=images/{document}_1.png[b]", f'<img src="/image?p=images/{copy_id}_0.png"><img src="images/{document}_1.png">')
         assert (data_dir / "images" / f"{copy_id}_0.png").read_bytes() == b"png-bytes"
-
-        # A fork whose file copy fails: the files that it copied go, and no row of the fork stays.
-        kbs_before = [int(r[0]) for r in conn.execute("SELECT id FROM knowledge_bases ORDER BY id")]
-        files_before = sorted(p.name for p in (data_dir / "images").iterdir())
-        real_copy = contributions.copy_document_files
-        calls: list[str] = []
-
-        def _copy_then_fail(conn_, data_dir_, **kwargs):
-            calls.append(kwargs["target_document_id"])
-            real_copy(conn_, data_dir_, **kwargs)
-            if len(calls) == 2:
-                raise OSError("the disk is full")
-
-        monkeypatch.setattr(contributions, "copy_document_files", _copy_then_fail)
-        failed = world.client.post(f"{world.base}/forks", headers=world.cho)
-        assert (failed.status_code, failed.json()) == (500, {"error": "fork_failed"}) and len(calls) == 2
-        assert sorted(p.name for p in (data_dir / "images").iterdir()) == files_before
-        assert [int(r[0]) for r in conn.execute("SELECT id FROM knowledge_bases ORDER BY id")] == kbs_before
-        assert conn.execute("SELECT COUNT(*) FROM documents WHERE id IN (?, ?)", calls).fetchone()[0] == 0
-
-        # A fork: each copy has its own image path, and its decision log has the entities of the fork (finding 11).
-        monkeypatch.setattr(contributions, "copy_document_files", real_copy)
-        made = world.client.post(f"{world.base}/forks", headers=world.cho)
-        assert made.status_code == 201, made.text
-        fork_id = int(made.json()["knowledge_base"]["id"])
-        fork_copy = conn.execute("SELECT document_id FROM kb_contributions WHERE kb_id=? AND source_document_id=?", (fork_id, copy_id)).fetchone()[0]
-        assert _body(fork_copy)[0] == f"image::/image?p=images/{fork_copy}_0.png[a]\n\nimage::/image?p=images/{document}_1.png[b]"
-        assert (data_dir / "images" / f"{fork_copy}_0.png").read_bytes() == b"png-bytes"
-        fork_entities = {e["id"] for e in _entities(conn, fork_id).values()}
-        merges = [d for r in conn.execute("SELECT meta FROM documents WHERE kb_id=?", (fork_id,)) for d in json.loads(r[0] or "{}").get("resolution_log", []) if d["decision"] == "MERGE"]
-        assert merges and all(d["target_entity_id"] in fork_entities and d["rollback_payload"]["target_entity_id"] in fork_entities for d in merges)
-        assert not fork_entities & {e["id"] for e in _entities(conn, kb_id).values()}
     finally:
         conn.close()
 

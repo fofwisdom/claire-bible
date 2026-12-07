@@ -745,3 +745,73 @@ def test_direct_kb_layers_api_available_kbs_cb4_b1_and_delete(cl_world: _CrossLa
 
     r_after = _call(w.client, "GET", f"/api/v1/kbs/{rev_num}/layers", headers=alice_hdrs)
     assert r_after.status_code == 200 and r_after.json()["subscriptions"] == []
+
+
+def test_phase4_global_auto_theme_graph_theme_scope_and_fork_retirement(cl_world: _CrossLayerWorld) -> None:
+    w = cl_world
+    alice_hdrs = _cookie(w.alice_session)
+
+    # Create a fictional KB subscribed to nothing & a sibling fictional KB in fic_theme, plus a public real KB.
+    r_fic_a = _call(w.client, "POST", "/api/v1/kbs", headers=alice_hdrs, json_body={"label": "Phase4 Lore A", "knowledge_type": "fictional", "is_public": True})
+    assert r_fic_a.status_code == 201, r_fic_a.text
+    fic_a_num = r_fic_a.json()["knowledge_base"]["number"]
+
+    r_fic_b = _call(w.client, "POST", "/api/v1/kbs", headers=alice_hdrs, json_body={"label": "Phase4 Lore B", "knowledge_type": "fictional", "is_public": True})
+    assert r_fic_b.status_code == 201, r_fic_b.text
+    fic_b_num = r_fic_b.json()["knowledge_base"]["number"]
+
+    conn = dbm.connect_existing(w.settings.db_file)
+    try:
+        fic_a_id = int(conn.execute("SELECT id FROM knowledge_bases WHERE number=?", (ids.parse_public_id(fic_a_num),)).fetchone()["id"])
+        fic_b_id = int(conn.execute("SELECT id FROM knowledge_bases WHERE number=?", (ids.parse_public_id(fic_b_num),)).fetchone()["id"])
+        themes_store.add_theme_member(conn, theme_id=w.fic_theme_id, kb_id=fic_a_id, source="admin")
+        themes_store.add_theme_member(conn, theme_id=w.fic_theme_id, kb_id=fic_b_id, source="admin")
+
+        dbm.insert_document(conn, Document(id="doc_p4_real", url="https://example.com/p4r", title="Sacher Canon", raw_text="Sachertorte"), kb_id=w.shared_real_id)
+        dbm.upsert_entity(conn, Entity(id="ent_p4_r_sacher", type="Concept", name="Sachertorte", observations=["Real 1832 Viennese chocolate cake."], sources=["doc_p4_real"]), kb_id=w.shared_real_id, commit=False)
+        dbm.upsert_entity(conn, Entity(id="ent_p4_r_arch", type="Concept", name="Flying Buttress", observations=["Real Gothic arch."], sources=["doc_p4_real"]), kb_id=w.shared_real_id, commit=False)
+
+        dbm.insert_document(conn, Document(id="doc_p4_a", url="https://example.com/p4a", title="Lore A", raw_text="Sachertorte and Flying Buttress"), kb_id=fic_a_id)
+        dbm.upsert_entity(conn, Entity(id="ent_p4_a_sacher", type="Concept", name="Sachertorte", observations=["Fic clue"], sources=["doc_p4_a"]), kb_id=fic_a_id, commit=False)
+        dbm.upsert_entity(conn, Entity(id="ent_p4_a_arch", type="Concept", name="Buttress Clue", observations=["Fic arch clue"], sources=["doc_p4_a"]), kb_id=fic_a_id, commit=False)
+
+        dbm.insert_document(conn, Document(id="doc_p4_b", url="https://example.com/p4b", title="Lore B", raw_text="Flying Buttress"), kb_id=fic_b_id)
+        dbm.upsert_entity(conn, Entity(id="ent_p4_b_arch", type="Concept", name="Buttress Clue", observations=["Sibling arch clue"], sources=["doc_p4_b"]), kb_id=fic_b_id, commit=False)
+        conn.commit()
+    finally:
+        conn.close()
+
+    # 1. GET /api/v1/kbs/{fic_a_num}/graph?layers=1 returns global_real_auto bridge with 0 manual setup.
+    r_g1 = _call(w.client, "GET", f"/api/v1/kbs/{fic_a_num}/graph?layers=1", headers=alice_hdrs)
+    assert r_g1.status_code == 200, r_g1.text
+    g1_bridges = GraphResponse.model_validate(r_g1.json()).model_dump()["bridges"]
+    auto_br = next((b for b in g1_bridges if b["origin"] == "global_real_auto" and b["resolved_target_entity_id"] == "ent_p4_r_sacher"), None)
+    assert auto_br is not None
+
+    # 2. POST /api/v1/kbs/{fic_a_num}/bridges with scope="theme" creates 1 theme_layer_bridge row and projects to sibling fic_b.
+    r_th_br = _call(w.client, "POST", f"/api/v1/kbs/{fic_a_num}/bridges", headers=alice_hdrs, json_body={"source_entity_id": "ent_p4_a_arch", "target_kb_number": w.shared_real_number, "target_entity_id": "ent_p4_r_arch", "bridge_kind": "based_on_real", "source_document_id": "doc_p4_a", "scope": "theme"})
+    assert r_th_br.status_code == 201, r_th_br.text
+    assert r_th_br.json()["bridge"]["id"].startswith("tbr_")
+
+    r_gb = _call(w.client, "GET", f"/api/v1/kbs/{fic_b_num}/graph?layers=1", headers=alice_hdrs)
+    assert r_gb.status_code == 200, r_gb.text
+    gb_bridges = GraphResponse.model_validate(r_gb.json()).model_dump()["bridges"]
+    assert any(b["origin"] == "theme_inherited" and b["source_entity_id"] == "ent_p4_b_arch" and b["resolved_target_entity_id"] == "ent_p4_r_arch" for b in gb_bridges)
+
+    # 3. GET /api/v1/themes/{fic_theme_number}/graph?layers=1 includes layers and bridges.
+    r_tg = _call(w.client, "GET", f"/api/v1/themes/{w.fic_theme_number}/graph?layers=1", headers=alice_hdrs)
+    assert r_tg.status_code == 200, r_tg.text
+    tg_json = r_tg.json()
+    assert len(tg_json.get("layers") or []) >= 1
+    assert any(b["resolved_target_entity_id"] == "ent_p4_r_sacher" for b in (tg_json.get("bridges") or []))
+
+    # 4. DELETE /api/v1/kbs/{fic_a_num}/bridges/{virtual_id}?reject=true hides the virtual bridge.
+    r_rej = _call(w.client, "DELETE", f"/api/v1/kbs/{fic_a_num}/bridges/{auto_br['id']}?reject=true", headers=alice_hdrs)
+    assert r_rej.status_code == 200, r_rej.text
+    r_g2 = _call(w.client, "GET", f"/api/v1/kbs/{fic_a_num}/graph?layers=1", headers=alice_hdrs)
+    assert r_g2.status_code == 200
+    assert not any(b["id"] == auto_br["id"] for b in (r_g2.json().get("bridges") or []))
+
+    # 5. Retired POST /kb/{number}/forks returns 404/405.
+    r_fork = _call(w.client, "POST", f"/kb/{fic_a_num}/forks", headers=alice_hdrs, json_body={})
+    assert r_fork.status_code in (404, 405)

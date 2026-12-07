@@ -223,6 +223,22 @@ const KB_CAPS = new Set();
 let KB_ARCHIVED = false;
 let themeMemberKbs = (THEME_WORKSPACE && Array.isArray(THEME_WORKSPACE.shared_knowledge_bases)) ? THEME_WORKSPACE.shared_knowledge_bases : [];
 let themeKbFilter = '';
+function requestedLayersParam(){
+  try{
+    const v = (new URLSearchParams(window.location.search).get('layers') || '').trim().toLowerCase();
+    if(v === '1' || v === 'true') return true;
+    if(v === '0' || v === 'false') return false;
+  }catch(_){}
+  return null;
+}
+let layerMode25DUserOverride = requestedLayersParam();
+let layerMode25D = (layerMode25DUserOverride === true);
+let layerStackData = [];
+let bridgeDataList = [];
+let bridgeByEdgeId = new Map();
+let bridgeByNodeId = new Map();
+let layerVisibility = {};
+let activeLayerFocusZ = null;
 let activeThemeId = (function(){
   const m = API_BASE.match(KB_PIN_RE);
   return m ? m[1] : '0';
@@ -230,6 +246,8 @@ let activeThemeId = (function(){
 // The number of the knowledge base of this page, for routes without a namespace that need the parameter ``kb`` (design Section 5.2 rule 2).
 function currentKbNumber(){
   if(typeof isThemeWorkspace === 'function' && isThemeWorkspace()) return '';
+  const pinMatch = API_BASE.match(KB_PIN_RE);
+  if(pinMatch && /^[1-9]\d*$/.test(pinMatch[1])) return pinMatch[1];
   const t = (typeof findTheme === 'function') ? findTheme(activeThemeId) : null;
   const n = t && t.number != null ? String(t.number) : '';
   return /^[1-9]\d*$/.test(n) ? n : '';
@@ -450,7 +468,9 @@ async function reloadThemeData(resetCamera = true){
     // fetch('graph')
     const rawPayload = await fetchGraphPayload();
     const d = normalizeGraphPayload(rawPayload);
+    syncAuto25DState(d);
     if(net && allNodes && allEdges){
+      net.setOptions({ renderer: { elevationMode: layerMode25D, layerVisibility: Object.assign({}, layerVisibility), layerFocus: activeLayerFocusZ } });
       const rawNodes = ((d && d.nodes) || []).map(n => ({
         ...n,
         size: nodeRadius(n.degree),
@@ -1680,6 +1700,7 @@ function initGraph(onComplete){
   // fetch('graph')
   fetchGraphPayload().then(rawPayload=>{
     const d = normalizeGraphPayload(rawPayload);
+    syncAuto25DState(d);
     graphInitialized = true;
   const G = window.ClaireGraph;
   if(G && G.DataSet && G.Network){
@@ -1731,6 +1752,7 @@ function initGraph(onComplete){
     };
     const netEl = document.getElementById('net');
     if(netEl) net = new G.Network(netEl, {nodes:allNodes, edges:allEdges}, opts);
+    if(net && layerMode25D) net.setOptions({ renderer: { elevationMode: layerMode25D, layerVisibility: Object.assign({}, layerVisibility), layerFocus: activeLayerFocusZ } });
     isDraggingNode = false;
     requestAnimationFrame(()=>{ relayout(); setTimeout(relayout, 300); });
     applyTouchMode();
@@ -3517,6 +3539,10 @@ function refreshGraph(){
   // fetch('graph')
   fetchGraphPayload().then(rawPayload=>{
     const d = normalizeGraphPayload(rawPayload);
+    syncAuto25DState(d);
+    if(net){
+      net.setOptions({ renderer: { elevationMode: layerMode25D, layerVisibility: Object.assign({}, layerVisibility), layerFocus: activeLayerFocusZ } });
+    }
     if(graphSuspended) return;
     if(d && d.nodes && d.edges) applyTopologicalStructure(d.nodes, d.edges);
     const changed=[], added=[];
@@ -4344,8 +4370,7 @@ function paintSharedKbBar(){
   if(typeof ui.enhance === 'function') ui.enhance(bar);
   dlgs.bindKbActions(bar, kb, {
     homeHref: kbHomePath('0'),
-    onChanged: function(){ refreshSharedKbAll(true); },
-    onForked: function(fork){ if(fork && fork.number) window.location.assign(kbHomePath(String(fork.number))); }
+    onChanged: function(){ refreshSharedKbAll(true); }
   });
 }
 function loadSharedKbBar(force){
@@ -7023,8 +7048,7 @@ function renderSharedManageCard(kb, dlgs, ui){
   if(isAuthed){
     dlgs.bindKbActions(bodyEl, kb, {
       homeHref: kbHomePath('0'),
-      onChanged: function(){ refreshSharedKbAll(true); },
-      onForked: function(fork){ if(fork && fork.number) window.location.assign(kbHomePath(String(fork.number))); }
+      onChanged: function(){ refreshSharedKbAll(true); }
     });
   }
 }
@@ -8189,13 +8213,13 @@ if(window.ClaireCommandPalette){
 }
 
 // --- 2.5D Elevation Layer Mode & Cross-Layer Workspace UX ---
-let layerMode25D = false;
-let layerStackData = [];
-let bridgeDataList = [];
-let bridgeByEdgeId = new Map();
-let bridgeByNodeId = new Map();
-let layerVisibility = {};
-let activeLayerFocusZ = null;
+function syncAuto25DState(d){
+  if(layerMode25DUserOverride === null){
+    layerMode25D = Boolean(d && Array.isArray(d.bridges) && d.bridges.length > 0);
+  }
+  const btn = document.getElementById('layer25d-btn');
+  if(btn) btn.setAttribute('aria-pressed', layerMode25D ? 'true' : 'false');
+}
 
 function ensure25DStyles(){
   if(document.getElementById('claire-25d-styles')) return;
@@ -8244,13 +8268,6 @@ function ensure25DStyles(){
 
 function ensureLayer25DControls(){
   ensure25DStyles();
-  if(isThemeWorkspace()){
-    const oldBtn = document.getElementById('layer25d-btn');
-    if(oldBtn){ oldBtn.hidden = true; oldBtn.style.display = 'none'; }
-    const oldStack = document.getElementById('layerstack');
-    if(oldStack){ oldStack.hidden = true; oldStack.replaceChildren(); }
-    return;
-  }
   const zoomctl = document.getElementById('zoomctl');
   if(zoomctl && !document.getElementById('layer25d-btn')){
     const btn = document.createElement('button');
@@ -8342,7 +8359,11 @@ function ensureInferredFilterBar(){
 
 async function fetchGraphPayload(){
   if(isThemeWorkspace()){
-    const url = rootUrl('api/v1/themes/' + encodeURIComponent(THEME_WORKSPACE.number) + '/graph' + (themeKbFilter ? '?kb=' + encodeURIComponent(themeKbFilter) : ''));
+    const q = new URLSearchParams();
+    if(themeKbFilter) q.set('kb', themeKbFilter);
+    if(layerMode25DUserOverride !== false) q.set('layers', '1');
+    const qs = q.toString();
+    const url = rootUrl('api/v1/themes/' + encodeURIComponent(THEME_WORKSPACE.number) + '/graph' + (qs ? '?' + qs : ''));
     const r = await fetch(url);
     if(!r.ok) throw new Error('theme graph fetch HTTP ' + r.status);
     const data = await r.json();
@@ -8352,14 +8373,17 @@ async function fetchGraphPayload(){
     }
     return data;
   }
-  if(layerMode25D){
+  if(layerMode25DUserOverride !== false){
     const kbNum = typeof currentKbNumber === 'function' ? currentKbNumber() : '';
     const kbRef = kbNum || ((AUTH_SCOPE !== 'anonymous' && AUTH_SCOPE !== 'unknown') ? 'personal' : '');
     if(kbRef){
       const v1Url = rootUrl('api/v1/kbs/' + encodeURIComponent(kbRef) + '/graph?layers=1&max_remote_layers=3&max_remote_nodes=48');
       try{
         const vr = await fetch(v1Url);
-        if(vr.ok) return await vr.json();
+        if(vr.ok){
+          const vd = await vr.json();
+          if(vd && (Array.isArray(vd.entities) || Array.isArray(vd.nodes))) return vd;
+        }
       }catch(_){}
     }
   }
@@ -8590,6 +8614,7 @@ function normalizeGraphPayload(d){
       kbNumber: String(b.resolved_target_kb_number || b.target_kb_number || lInfo.kbNumber || ''),
       kbLabel: lInfo.kbLabel || '',
       bridgeKind: b.bridge_kind || b.kind || 'about_work',
+      origin: b.origin || 'manual',
       summary: b.target_summary || b.summary || tgtNode.obs || '',
       rationale: b.rationale || '',
     };
@@ -8726,9 +8751,9 @@ function cycleLayerFocus(dir){
 }
 
 function toggle25DMode(){
-  if(isThemeWorkspace()) return;
   ensureLayer25DControls();
   layerMode25D = !layerMode25D;
+  layerMode25DUserOverride = layerMode25D;
   if(!layerMode25D) activeLayerFocusZ = null;
   const btn = document.getElementById('layer25d-btn');
   if(btn){
@@ -8738,8 +8763,30 @@ function toggle25DMode(){
     net.setOptions({ renderer: { elevationMode: layerMode25D, layerVisibility: Object.assign({}, layerVisibility), layerFocus: activeLayerFocusZ } });
   }
   renderLayerStackLegend();
-  if(graphInitialized) refreshGraph();
+  if(graphInitialized){
+    if(isThemeWorkspace()) reloadThemeData(false);
+    else refreshGraph();
+  }
 }
+
+async function rejectCrossLayerBridge(bridgeId){
+  if(!bridgeId || isThemeWorkspace()) return;
+  const kbNum = typeof currentKbNumber === 'function' ? currentKbNumber() : '';
+  const kbRef = kbNum || ((AUTH_SCOPE !== 'anonymous' && AUTH_SCOPE !== 'unknown') ? 'personal' : '');
+  if(!kbRef) return;
+  const url = rootUrl('api/v1/kbs/' + encodeURIComponent(kbRef) + '/bridges/' + encodeURIComponent(bridgeId) + '?reject=true');
+  try{
+    const res = await fetch(url, { method: 'DELETE', credentials: 'same-origin', headers: { Accept: 'application/json' } });
+    if(res.ok){
+      if(window.ClaireUi && typeof window.ClaireUi.toast === 'function') window.ClaireUi.toast(tr('ws.graph.bridge_hidden_done'), 'ok');
+      closeEdgeProofCard();
+      refreshGraph();
+    }else if(window.ClaireUi && typeof window.ClaireUi.toast === 'function'){
+      window.ClaireUi.toast(tr('ws.graph.bridge_hide_failed'), 'danger');
+    }
+  }catch(_){}
+}
+window.rejectCrossLayerBridge = rejectCrossLayerBridge;
 
 function renderCrossLayerCardHtml(opts){
   const node = opts && opts.node;
@@ -8753,9 +8800,11 @@ function renderCrossLayerCardHtml(opts){
   const targetZ = (bridge && bridge.targetZ != null) ? bridge.targetZ : (node && node.layerZ != null ? node.layerZ : -1);
   const summary = (bridge && bridge.summary) || (node && node.obs) || tr('ws.graph.cross_layer_no_summary');
   const kbBadge = kbNum ? ('#' + kbNum) : ((node && node.kbLabel) || '-');
+  const originKey = (bridge && bridge.origin) ? ('ws.graph.bridge_origin.' + bridge.origin) : '';
+  const originText = originKey && tr(originKey) !== originKey ? tr(originKey) : '';
   let h = '<section class="console-subcard cross-layer-card">';
   h += '<div class="cross-layer-head"><h3 class="cross-layer-title">' + ((window.ClaireIcons && window.ClaireIcons.svg('layers-25d')) || '') + '<span>' + esc(title) + '</span></h3>';
-  h += '<span class="cross-layer-pills"><span class="pref-pill">' + esc(tr('ws.graph.cross_layer_readonly')) + '</span><span class="pref-pill" data-wv="' + esc(wv) + '">' + esc(wvLabel) + '</span></span></div>';
+  h += '<span class="cross-layer-pills"><span class="pref-pill">' + esc(tr('ws.graph.cross_layer_readonly')) + '</span>' + (originText ? '<span class="pref-pill">' + esc(originText) + '</span>' : '') + '<span class="pref-pill" data-wv="' + esc(wv) + '">' + esc(wvLabel) + '</span></span></div>';
   h += '<dl class="console-kv">';
   h += '<dt>' + esc(tr('ws.graph.cross_layer_theme')) + '</dt><dd>' + esc(themeLabel) + '</dd>';
   h += '<dt>' + esc(tr('ws.graph.cross_layer_kb')) + '</dt><dd><span class="pref-pill">' + esc(kbBadge) + '</span></dd>';
@@ -8764,8 +8813,12 @@ function renderCrossLayerCardHtml(opts){
   }
   h += '<dt>' + esc(tr('ws.graph.cross_layer_summary')) + '</dt><dd>' + esc(summary) + '</dd>';
   h += '</dl>';
-  h += '<div class="console-actions"><button type="button" class="pref-btn pref-btn-accent" onclick="diveIntoLayer(' + jsArg(kbNum) + ',' + jsArg(themeNum) + ',' + Number(targetZ) + ')">' + ((window.ClaireIcons && window.ClaireIcons.svg('layers-25d')) || '') + '<span>' + esc(tr('ws.graph.dive_into_layer')) + '</span></button></div>';
-  h += '</section>';
+  h += '<div class="console-actions"><button type="button" class="pref-btn pref-btn-accent" onclick="diveIntoLayer(' + jsArg(kbNum) + ',' + jsArg(themeNum) + ',' + Number(targetZ) + ')">' + ((window.ClaireIcons && window.ClaireIcons.svg('layers-25d')) || '') + '<span>' + esc(tr('ws.graph.dive_into_layer')) + '</span></button>';
+  if(bridge && bridge.bridgeId && canManageLayersShortcut()){
+    const hideKey = (bridge.origin === 'global_real_auto' || bridge.origin === 'theme_inherited') ? 'ws.graph.hide_auto_bridge' : 'ws.graph.reject_bridge';
+    h += '<button type="button" class="pref-btn" onclick="rejectCrossLayerBridge(' + jsArg(bridge.bridgeId) + ')">' + esc(tr(hideKey)) + '</button>';
+  }
+  h += '</div></section>';
   return h;
 }
 

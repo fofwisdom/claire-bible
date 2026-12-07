@@ -299,67 +299,12 @@ def test_tier5_shared_kb_bundle_excludes_hidden_observations_and_hidden_relation
         imp_conn.close()
 
 
-def test_tier5_fork_copy_recomputes_relation_envelope_from_visible_propositions(world, no_llm, tmp_path: Path) -> None:  # noqa: F811
-    from claire.ontology.base import Document, Entity, Relation
-    from claire.store import inference as tbox_inference
-
-    kb_id = world.kb["id"]
-    fork_kb = world.manager.define_kb("Cities Fork F12", knowledge_type="real", is_public=True, account_id=ANN)
-    conn = dbm.connect(world.settings.db_file)
-    try:
-        d_vis_rev = Document(id="d-f12-vis-rev", url="https://example.com/f12-vis", title="F12 Vis", raw_text="EB integrates_with EA")
-        d_hid = Document(id="d-f12-hid", url="https://example.com/f12-hid", title="F12 Hid", raw_text="EA integrates_with EB")
-        dbm.insert_document(conn, d_vis_rev, kb_id=kb_id)
-        dbm.insert_document(conn, d_hid, kb_id=kb_id)
-        conn.execute("UPDATE documents SET hidden = 1 WHERE id = ?", (d_hid.id,))
-
-        dbm.log_extraction(conn, document_id=d_vis_rev.id, provider="mock", model="mock", prompt_version="extract-v10", raw_response=json.dumps({"summary": "vis"}), kb_id=kb_id)
-        dbm.log_extraction(conn, document_id=d_hid.id, provider="mock", model="mock", prompt_version="extract-v10", raw_response=json.dumps({"summary": "hid"}), kb_id=kb_id)
-
-        kb_collab.add_contribution(conn, kb_id=kb_id, document_id=d_vis_rev.id, origin="direct", state="visible", contributor_account_id=BEN, source_kb_id=kb_id, source_document_id=d_vis_rev.id, root_kb_id=kb_id, root_document_id=d_vis_rev.id)
-        kb_collab.add_contribution(conn, kb_id=kb_id, document_id=d_hid.id, origin="direct", state="hidden", contributor_account_id=BEN, source_kb_id=kb_id, source_document_id=d_hid.id, root_kb_id=kb_id, root_document_id=d_hid.id)
-
-        dbm.upsert_entity(conn, Entity(id="ea-f12", type="Tool", name="EA12", observations=["ea vis"], sources=[d_vis_rev.id, d_hid.id]), kb_id=kb_id)
-        dbm.upsert_entity(conn, Entity(id="eb-f12", type="Tool", name="EB12", observations=["eb vis"], sources=[d_vis_rev.id, d_hid.id]), kb_id=kb_id)
-
-        dbm.upsert_relation(conn, Relation(id="rel-f12-rev", type="integrates_with", source_id="eb-f12", target_id="ea-f12", sources=[d_vis_rev.id]), kb_id=kb_id, origin="asserted", valid_from="2020-01-01", valid_to="2021-01-01", evidence=[{"document_id": d_vis_rev.id, "quote": "EB integrates_with EA"}])
-        tbox_inference.materialize_symmetry_for_edge(conn, kb_id=kb_id, source_id="eb-f12", target_id="ea-f12", rel_type="integrates_with", valid_from="2020-01-01", valid_to="2021-01-01", sources=[d_vis_rev.id], commit=False)
-        dbm.upsert_relation(conn, Relation(id="rel-f12-hid", type="integrates_with", source_id="ea-f12", target_id="eb-f12", sources=[d_hid.id], props={"valid_from": "2022-01-01T00:00:00Z", "valid_to": "2023-01-01T00:00:00Z"}), kb_id=kb_id, origin="asserted", valid_from="2022-01-01", valid_to="2023-01-01", evidence=[{"document_id": d_hid.id, "quote": "EA integrates_with EB"}])
-
-        # Also seed a hidden-only relation whose relations.sources still has a stale visible doc ID while active proposition evidence is exclusively d_hid.
-        dbm.upsert_relation(conn, Relation(id="rel-f12-stale-src", type="uses", source_id="ea-f12", target_id="eb-f12", sources=[d_vis_rev.id, d_hid.id]), kb_id=kb_id, origin="asserted", valid_from="2022-01-01", valid_to="2023-01-01", evidence=[{"document_id": d_hid.id, "quote": "hidden uses"}])
-        conn.execute("DELETE FROM proposition_evidence WHERE document_id = ? AND proposition_id = ?", (d_vis_rev.id, dbm.deterministic_proposition_id(kb_id=kb_id, subject_entity_id="ea-f12", predicate="uses", object_entity_id="eb-f12", literal_text=None, valid_from="2022-01-01T00:00:00Z", valid_to="2023-01-01T00:00:00Z", origin="asserted")))
-        conn.commit()
-
-        fork_res = contributions.fork_copy(conn, Path(world.settings.data_dir), source_kb_id=kb_id, target_kb_id=fork_kb.id, account_id=ANN)
-        assert fork_res["documents"] == 1
-        assert fork_res["relations"] == 2
-
-        fork_entities = {r["name"]: r["id"] for r in conn.execute("SELECT id, name FROM entities WHERE kb_id = ?", (fork_kb.id,)).fetchall()}
-        fork_ea = fork_entities["EA12"]
-        fork_eb = fork_entities["EB12"]
-
-        fork_rel = conn.execute("SELECT origin, rule_id, valid_from, valid_to, props FROM relations WHERE kb_id = ? AND type = 'integrates_with' AND source_id = ? AND target_id = ?", (fork_kb.id, fork_ea, fork_eb)).fetchone()
-        assert fork_rel is not None
-        assert fork_rel["origin"] == "rule_inferred"
-        assert fork_rel["rule_id"] == "RULE_SYMMETRY"
-        assert fork_rel["valid_from"] == "2020-01-01T00:00:00Z"
-        assert fork_rel["valid_to"] == "2021-01-01T00:00:00Z"
-        fork_props = json.loads(fork_rel["props"] or "{}")
-        assert fork_props.get("valid_to") in (None, "2021-01-01T00:00:00Z")
-
-        assert conn.execute("SELECT 1 FROM relations WHERE kb_id = ? AND type = 'uses'", (fork_kb.id,)).fetchone() is None
-    finally:
-        conn.close()
-
-
 def test_tier5_reconcile_kb_preserves_symmetry_evidence_and_isolates_cross_visibility_transitive(world, no_llm, tmp_path: Path) -> None:  # noqa: F811
     from claire.ontology.base import Document, Entity, Relation
     from claire.store import inference as tbox_inference
     from claire.store.queries import active_relations, node_detail
 
     kb_id = world.kb["id"]
-    fork_kb = world.manager.define_kb("Cities Fork F15", knowledge_type="real", is_public=True, account_id=ANN)
     conn = dbm.connect(world.settings.db_file)
     try:
         d_vis = Document(id="d-f15-vis", url="https://example.com/f15-vis", title="F15 Vis", raw_text="EB integrates_with EA; EA part_of EB")
@@ -418,15 +363,5 @@ def test_tier5_reconcile_kb_preserves_symmetry_evidence_and_isolates_cross_visib
             assert exp_conn.execute("SELECT 1 FROM propositions WHERE subject_entity_id = 'ea-f15' AND object_entity_id = 'ec-f15' AND predicate = 'part_of'").fetchone() is None
         finally:
             exp_conn.close()
-
-        fork_res = contributions.fork_copy(conn, Path(world.settings.data_dir), source_kb_id=kb_id, target_kb_id=fork_kb.id, account_id=ANN)
-        assert fork_res["documents"] == 2
-        assert fork_res["relations"] == 3
-        fork_entities = {r["name"]: r["id"] for r in conn.execute("SELECT id, name FROM entities WHERE kb_id = ?", (fork_kb.id,)).fetchall()}
-        fork_ea, fork_eb, fork_ec = fork_entities["EA15"], fork_entities["EB15"], fork_entities["EC15"]
-        fork_eb_ea = conn.execute("SELECT origin, valid_to FROM relations WHERE kb_id = ? AND source_id = ? AND target_id = ? AND type = 'integrates_with'", (fork_kb.id, fork_eb, fork_ea)).fetchone()
-        assert fork_eb_ea is not None and fork_eb_ea["origin"] == "asserted" and fork_eb_ea["valid_to"] == "2021-01-01T00:00:00Z"
-        assert conn.execute("SELECT 1 FROM relations WHERE kb_id = ? AND source_id = ? AND target_id = ? AND type = 'part_of'", (fork_kb.id, fork_ea, fork_ec)).fetchone() is None
-        assert conn.execute("SELECT 1 FROM propositions WHERE kb_id = ? AND subject_entity_id = ? AND object_entity_id = ? AND predicate = 'part_of'", (fork_kb.id, fork_ea, fork_ec)).fetchone() is None
     finally:
         conn.close()

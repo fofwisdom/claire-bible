@@ -110,7 +110,6 @@ KB_ROUTES = [
     ("GET|HEAD", "/remote-collaborators", "owner", "people"),
     ("POST", "/remote-collaborators", "owner", "people"),
     ("DELETE", "/remote-collaborators/{grant}", "owner", "people"),
-    ("POST", "/forks", "owner", "read"),
     ("GET|HEAD", "/members", "readonly", "read"),
     ("PATCH", "/members/{account}", "owner", "people"),
     ("GET|HEAD", "/moderation-log", "owner", "people"),
@@ -309,7 +308,7 @@ def test_write_scope_contributes_and_has_no_role_or_review_capability() -> None:
         actor = kb_access.Actor(account_id=5, scope="write", membership=membership)
         assert kb_access.shared_capabilities(actor) == {"read", "contribute_direct", "contribute_theme", "share"}
     admin = kb_access.Actor(account_id=1, scope="write", is_admin=True)
-    for capability in ("join", "fork", "review", "curate", "maintain", "document_merge", "people", "settings", "remove", "moderators", "delete"):
+    for capability in ("join", "review", "curate", "maintain", "document_merge", "people", "settings", "remove", "moderators", "delete"):
         assert kb_access.decide(is_personal=False, owner_account_id=None, is_public=True, capability=capability, actor=admin) == "forbidden"
     # A non-member with ``write`` contributes to a theme, not directly (Section 6.2).
     outsider = kb_access.Actor(account_id=5, scope="write")

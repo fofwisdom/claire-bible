@@ -29,7 +29,7 @@ T = TypeVar("T")
 DB_BUSY_TIMEOUT_MS = 30000
 DB_BUSY_TIMEOUT_SEC = 30.0
 
-SCHEMA_VERSION = 73
+SCHEMA_VERSION = 74
 SCHEMA_LINEAGE = "claire-bible/common"
 PAIR_REVIEW_BACKFILL_KEY = "pair_review_backfill_v38"
 RETIRED_SCHEMA_VERSIONS = frozenset({12})
@@ -1345,6 +1345,7 @@ def _migrate(conn: sqlite3.Connection) -> None:
     _migrate_v71_cross_layer_bridges(conn)
     _migrate_v72_decisions_shadow(conn)
     _migrate_v73_direct_kb_reference_layers(conn)
+    _migrate_v74_global_real_and_theme_bridges(conn)
     _migrate_v33_knowledge_federation_limits(conn)
     _migrate_judged_counts(conn)
     _purge_markdown_bodies(conn)
@@ -2640,7 +2641,7 @@ def _migrate_v28_convert_knowledge_bases(conn: sqlite3.Connection) -> None:
 
 # v27 (SHARED_KNOWLEDGE_BASES_AND_THEMES_DESIGN.md Section 5.1, 12.1): names only, no change of behavior.
 _V27_COLUMN_RENAMES = (("theme_id", "kb_id"), ("target_theme_id", "target_kb_id"))
-_V27_SKIP_TABLES = frozenset({"kb_layer_subscriptions", "cross_layer_bridges", "cross_layer_bridge_suggestions"})
+_V27_SKIP_TABLES = frozenset({"kb_layer_subscriptions", "cross_layer_bridges", "cross_layer_bridge_suggestions", "theme_layer_subscriptions", "theme_layer_bridges"})
 _V27_SKIP_INDEXES = frozenset({"idx_kb_layer_subscriptions_theme", "idx_cross_layer_bridges_theme"})
 _V27_STATE_FILES = ("active_ingest.json",)
 _V27_STATE_DIRS = ("active_jobs",)
@@ -2798,6 +2799,68 @@ def _migrate_v72_decisions_shadow(conn: sqlite3.Connection) -> None:
     now = time.time()
     for key, value in INITIAL_SETTINGS.items():
         conn.execute("INSERT OR IGNORE INTO server_settings (key, value, updated_at, updated_by) VALUES (?, ?, ?, NULL)", (key, value, now))
+
+
+def _migrate_v74_global_real_and_theme_bridges(conn: sqlite3.Connection) -> None:
+    """v74: reset legacy production bridge rows once when upgrading from < v74, add norm/kb entity index, and create theme-shared bridge/subscription tables."""
+    existing_ver = stored_schema_version(conn)
+    if existing_ver is not None and existing_ver < 74:
+        for tbl in ("cross_layer_bridge_suggestions", "cross_layer_bridges", "kb_layer_subscriptions"):
+            if _table_exists(conn, tbl):
+                conn.execute(f"DELETE FROM {tbl}")
+        if _table_exists(conn, "themes") and "canonical_kb_id" in _column_names(conn, "themes"):
+            conn.execute("UPDATE themes SET canonical_kb_id = NULL WHERE canonical_kb_id IS NOT NULL")
+
+    if _table_exists(conn, "entities"):
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_entities_norm_kb ON entities(norm_name, kb_id)")
+
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS theme_layer_subscriptions (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            source_theme_id INTEGER NOT NULL REFERENCES themes(id) ON DELETE CASCADE,
+            target_theme_id INTEGER REFERENCES themes(id) ON DELETE CASCADE,
+            target_kb_id INTEGER REFERENCES knowledge_bases(id) ON DELETE CASCADE,
+            preferred_kb_id INTEGER REFERENCES knowledge_bases(id) ON DELETE SET NULL,
+            mode TEXT NOT NULL DEFAULT 'active' CHECK (mode IN ('active', 'paused', 'stale')),
+            auto_ground_ingest INTEGER NOT NULL DEFAULT 1 CHECK (auto_ground_ingest IN (0, 1)),
+            created_by_account_id INTEGER,
+            created_at REAL NOT NULL,
+            updated_at REAL NOT NULL,
+            CHECK ((target_theme_id IS NOT NULL AND target_kb_id IS NULL) OR (target_theme_id IS NULL AND target_kb_id IS NOT NULL))
+        )
+        """
+    )
+    conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_theme_layer_subs_unique_theme ON theme_layer_subscriptions(source_theme_id, target_theme_id) WHERE target_theme_id IS NOT NULL")
+    conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_theme_layer_subs_unique_kb ON theme_layer_subscriptions(source_theme_id, target_kb_id) WHERE target_kb_id IS NOT NULL")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_theme_layer_subs_src ON theme_layer_subscriptions(source_theme_id, mode)")
+
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS theme_layer_bridges (
+            id TEXT PRIMARY KEY,
+            source_theme_id INTEGER NOT NULL REFERENCES themes(id) ON DELETE CASCADE,
+            source_norm_name TEXT NOT NULL,
+            source_entity_type TEXT NOT NULL DEFAULT '',
+            target_theme_id INTEGER REFERENCES themes(id) ON DELETE CASCADE,
+            target_kb_id INTEGER REFERENCES knowledge_bases(id) ON DELETE CASCADE,
+            resolved_target_kb_id INTEGER REFERENCES knowledge_bases(id) ON DELETE SET NULL,
+            resolved_target_entity_id TEXT,
+            target_norm_name TEXT NOT NULL,
+            target_entity_type TEXT NOT NULL,
+            bridge_kind TEXT NOT NULL CHECK (bridge_kind IN ('about_work', 'discusses_fictional', 'based_on_real', 'same_subject_cross_layer', 'canon_variant_of')),
+            origin TEXT NOT NULL CHECK (origin IN ('ingest_grounded', 'manual', 'suggestion_accepted')),
+            status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'stale', 'rejected')),
+            confidence REAL NOT NULL DEFAULT 1.0 CHECK (confidence >= 0.0 AND confidence <= 1.0),
+            rationale TEXT NOT NULL DEFAULT '',
+            created_at REAL NOT NULL,
+            updated_at REAL NOT NULL,
+            CHECK (target_theme_id IS NOT NULL OR target_kb_id IS NOT NULL)
+        )
+        """
+    )
+    conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_theme_layer_bridges_unique ON theme_layer_bridges(source_theme_id, source_norm_name, COALESCE(target_theme_id, 0), COALESCE(target_kb_id, 0), COALESCE(resolved_target_entity_id, target_norm_name), bridge_kind)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_theme_layer_bridges_src ON theme_layer_bridges(source_theme_id, status)")
 
 
 def _migrate_v73_direct_kb_reference_layers(conn: sqlite3.Connection) -> None:

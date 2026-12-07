@@ -279,13 +279,25 @@ test.describe('3-Stage Syndication, Direct KB Reference Layers, and Unified Medi
       await approveBtn.click();
       expect((await approvePromise).status()).toBe(200);
 
-      // 2) Accept based_on_real direct-KB bridge suggestion inline.
+      // 2) Accept based_on_real direct-KB bridge suggestion inline & verify persistent graph banner + direct bridge panel.
       await page.locator('[data-mediate-filter="bridges"]').click();
       const acceptBtn = page.locator(`[data-mediate-accept-kb="${revNum}"][data-mediate-accept-id="${seeded.suggestion_id}"]`);
       await expect(acceptBtn).toBeVisible({ timeout: 15_000 });
       const acceptPromise = page.waitForResponse((res) => res.url().includes(`/api/v1/kbs/${revNum}/bridge-suggestions/${seeded.suggestion_id}/accept`) && res.request().method() === 'POST');
       await acceptBtn.click();
       expect((await acceptPromise).status()).toBe(200);
+
+      const acceptedBanner = page.locator('[data-mediate-accepted-banner="1"]');
+      await expect(acceptedBanner).toBeVisible();
+      const acceptedGraphHref = await acceptedBanner.locator('[data-mediate-open-accepted-graph="1"]').getAttribute('href');
+      expect(acceptedGraphHref).toContain(`/kb/${revNum}/?view=graph&layers=1`);
+      await page.locator('#btn-mediate-manual-toggle').click();
+      await expect(page.locator('#mediate-manual-panel')).toBeVisible();
+      await expect(page.locator('#mediate-manual-form')).toBeVisible();
+      await expectNoRawKeys(page, '#panel-mediate');
+      await page.screenshot({ path: path.join('test-results', 'phase4-bridges', 'mediation_hub_accepted_light.png'), fullPage: false });
+      await page.locator('#mediate-manual-panel [data-mediate-manual-close="1"]').click();
+      await expect(page.locator('#mediate-manual-panel')).toBeHidden();
 
       // 3) Verify unverified personal document (docStage3Unv) as real inline.
       await page.locator('[data-mediate-filter="worldview"]').click();
@@ -313,5 +325,80 @@ test.describe('3-Stage Syndication, Direct KB Reference Layers, and Unified Medi
     const doc3After = await srv.cookieRequest('GET', `/api/v1/kbs/personal/documents/${docStage3Unv.documentId}`, adminCookie);
     expect(doc3After.status).toBe(200);
     expect(doc3After.json.worldview_hint).toBe('real');
+  });
+
+  test('Phase 4: fictional KB opens with auto-2.5D ON from public real KB and supports inline opt-out', async ({ browser, request }) => {
+    test.setTimeout(90_000);
+    const adminCookie = srv.manifest.accounts.admin.cookie_token;
+    const adminWrite = srv.manifest.accounts.admin.oauth_write;
+
+    // Create a fresh fictional KB with ZERO subscriptions and ZERO stored bridges.
+    const loreKb = await srv.cookieRequest('POST', '/api/v1/kbs', adminCookie, { label: 'Phase4 Zero-Setup Fictional', knowledge_type: 'fictional', is_public: true });
+    expect(loreKb.status).toBe(201);
+    const loreNum = loreKb.json.knowledge_base.number;
+
+    const loreSeed = await srv.stageAndSubmit(request, adminWrite, {
+      title: 'Zero Setup Sachertorte Clues',
+      text: 'A detective spots Sachertorte at a Vienna patisserie.',
+      payload: buildValidPayload('Zero Setup Sachertorte Clues', 'A detective spots Sachertorte at a Vienna patisserie.', [
+        { name: 'Sachertorte', type: 'Concept', aliases: [], observations: ['Fictional bakery mystery clue.'] },
+        { name: 'Detective', type: 'Person', aliases: [], observations: ['Lead investigator in Vienna.'] },
+      ], { worldview_hint: 'fictional' }),
+    });
+    expect(loreSeed.submitStatus).toBe(200);
+    expect((await request.post(`${srv.origin}/api/v1/kbs/${loreNum}/contributions`, { headers: { Authorization: `Bearer ${adminWrite}`, 'Content-Type': 'application/json' }, data: { document_id: loreSeed.documentId } })).status()).toBe(201);
+
+    const ctx = await browser.newContext({ baseURL: srv.baseUrl, serviceWorkers: 'block', locale: 'ko-KR', viewport: { width: 1360, height: 860 } });
+    const page = await ctx.newPage();
+    const pageErrors = [];
+    page.on('pageerror', (err) => {
+      if (!err.message.includes('Service worker is disabled because the context is sandboxed')) pageErrors.push(err.message);
+    });
+
+    try {
+      // Open /kb/{loreNum}/?view=graph WITHOUT ?layers=1: auto-2.5D turns ON automatically.
+      await authenticateWithCookie(page, adminCookie, `/kb/${loreNum}/?view=graph`, { origin: srv.origin });
+      await expect(page.locator('#netwrap')).toBeVisible();
+      await expect.poll(() => page.evaluate(() => window.claireDebug?.stabilized)).toBe(true);
+      await expect(page.locator('#layer25d-btn')).toHaveAttribute('aria-pressed', 'true');
+      await expect(page.locator('#layerstack')).toBeVisible();
+      await expect.poll(() => page.evaluate(() => window.claireDebug?.elevationMode)).toBe(true);
+      await expect.poll(() => page.evaluate(() => (window.claireDebug?.bridges || []).some((b) => b.origin === 'global_real_auto'))).toBe(true);
+
+      await page.screenshot({ path: path.join('test-results', 'phase4-bridges', 'auto_25d_light.png'), fullPage: false });
+      await page.evaluate(() => {
+        if (typeof window.toggleTheme === 'function') window.toggleTheme();
+      });
+      await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
+      await expect.poll(() => page.evaluate(() => Boolean(window.claireDebug?.graphRenderer?.nodes))).toBe(true);
+      await page.screenshot({ path: path.join('test-results', 'phase4-bridges', 'auto_25d_dark.png'), fullPage: false });
+      await page.evaluate(() => {
+        if (typeof window.toggleTheme === 'function') window.toggleTheme();
+      });
+
+      // Click the remote Sachertorte node and trigger inline opt-out ("이 자동 참조 숨기기").
+      await expect.poll(() => page.evaluate(() => window.claireDebug.visibleNodePoints().some((p) => p.isRemote))).toBe(true);
+      const remotePoint = await page.evaluate(() => {
+        const pts = window.claireDebug.visibleNodePoints();
+        const rem = pts.find((p) => p.isRemote && p.x > 20 && p.y > 20) || pts.find((p) => p.isRemote);
+        const rect = document.getElementById('net').getBoundingClientRect();
+        return rem ? { x: rect.left + rem.x, y: rect.top + rem.y } : null;
+      });
+      expect(remotePoint).not.toBeNull();
+      await page.mouse.click(remotePoint.x, remotePoint.y);
+
+      const crossCard = page.locator('#panel .cross-layer-card');
+      await expect(crossCard).toBeVisible();
+      const hideBtn = crossCard.locator('button[onclick*="rejectCrossLayerBridge"]');
+      await expect(hideBtn).toBeVisible();
+      const hidePromise = page.waitForResponse((res) => res.url().includes(`/api/v1/kbs/${loreNum}/bridges/`) && res.url().includes('reject=true') && res.request().method() === 'DELETE');
+      await hideBtn.click();
+      expect((await hidePromise).status()).toBe(200);
+      await expect.poll(() => page.evaluate(() => (window.claireDebug?.bridges || []).some((b) => b.origin === 'global_real_auto'))).toBe(false);
+      await expectNoRawKeys(page);
+      expect(pageErrors).toEqual([]);
+    } finally {
+      await ctx.close();
+    }
   });
 });

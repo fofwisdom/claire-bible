@@ -110,7 +110,7 @@
     this.sourceEntities = null;
     this.targetEntitiesByKb = {};
     this.subTargetKind = "";
-    this.manualForm = { sourceEntityId: "", targetKind: "", targetThemeNumber: "", targetKbNumber: "", targetEntityId: "", bridgeKind: "about_work", rationale: "" };
+    this.manualForm = { sourceEntityId: "", targetKind: "", targetThemeNumber: "", targetKbNumber: "", targetEntityId: "", bridgeKind: "about_work", shareTheme: false, rationale: "" };
     this.loadSeq = 0;
   }
 
@@ -152,14 +152,14 @@
     if (!entityId) return "";
     if (this.scope === "personal") {
       var username = this.bs && this.bs.account && this.bs.account.username;
-      return (username ? "/@" + encodeURIComponent(username) + "/" : "/") + "?node=" + encodeURIComponent(entityId);
+      return (username ? "/@" + encodeURIComponent(username) + "/" : "/") + "?view=graph&layers=1&node=" + encodeURIComponent(entityId);
     }
-    return this.kb ? kbHref(this.kb) + "?node=" + encodeURIComponent(entityId) : "";
+    return this.kb ? kbHref(this.kb) + "?view=graph&layers=1&node=" + encodeURIComponent(entityId) : "";
   };
 
   Panel.prototype.targetEntityHref = function (targetKbNumber, entityId) {
     if (!targetKbNumber || !entityId) return "";
-    return kbHref(targetKbNumber) + "?node=" + encodeURIComponent(entityId);
+    return kbHref(targetKbNumber) + "?view=graph&layers=1&node=" + encodeURIComponent(entityId);
   };
 
   Panel.prototype.entityLinkHtml = function (href, name, type) {
@@ -258,7 +258,7 @@
       var themes = (self.layersData && self.layersData.available_themes) || [];
       var kbs = (self.layersData && self.layersData.available_kbs) || [];
       if (!self.manualForm.targetKind || (self.manualForm.targetKind === "theme" && !themes.length && kbs.length) || (self.manualForm.targetKind === "kb" && !kbs.length && themes.length)) {
-        self.manualForm.targetKind = themes.length ? "theme" : (kbs.length ? "kb" : "theme");
+        self.manualForm.targetKind = kbs.length ? "kb" : (themes.length ? "theme" : "kb");
       }
       if (!self.manualForm.targetThemeNumber || !themes.some(function (t) { return String(t.theme_number) === String(self.manualForm.targetThemeNumber); })) {
         self.manualForm.targetThemeNumber = themes.length ? String(themes[0].theme_number) : "";
@@ -356,7 +356,7 @@
     var availableKbsToSub = kbs.filter(function (k) { return !subscribedKbNums[String(k.kb_number)]; });
     if (!this.archived && (availableThemesToSub.length || availableKbsToSub.length)) {
       if (!this.subTargetKind || (this.subTargetKind === "theme" && !availableThemesToSub.length) || (this.subTargetKind === "kb" && !availableKbsToSub.length)) {
-        this.subTargetKind = availableThemesToSub.length ? "theme" : "kb";
+        this.subTargetKind = availableKbsToSub.length ? "kb" : "theme";
       }
       var kindOpts = (availableKbsToSub.length ? '<option value="kb"' + (this.subTargetKind === "kb" ? " selected" : "") + ">" + esc(tr("console.js.layers.kind_kb")) + "</option>" : "") +
         (availableThemesToSub.length ? '<option value="theme"' + (this.subTargetKind === "theme" ? " selected" : "") + ">" + esc(tr("console.js.layers.kind_theme")) + "</option>" : "");
@@ -510,15 +510,18 @@
           (b.rationale ? '<div class="hint">' + esc(b.rationale) + "</div>" : "");
         var themeHtml = b.target_theme_number ? (CUI.pill(tr("console.js.layers.kind_theme"), "neutral") + " " + themeLink(b.target_theme_number, b.target_theme_label)) : (targetKbRef ? (CUI.pill(tr("console.js.layers.kind_kb"), "accent") + " " + kbLink(targetKbRef, targetKbLabel)) : esc(b.target_theme_label || "—"));
         var statusTone = b.status === "active" ? "ok" : (b.status === "rejected" ? "danger" : "warn");
-        var actionHtml = "—";
+        var isVirtual = b.origin === "global_real_auto" || b.origin === "theme_inherited";
+        var graphHref = self.sourceEntityHref(b.source_entity_id);
+        var btns = graphHref ? '<a class="pref-btn pref-btn-sm" href="' + esc(graphHref) + '" target="_blank" rel="noopener noreferrer">' + esc(tr("console.js.layers.open_graph_25d")) + "</a>" : "";
         if (!self.archived) {
-          var btns = "";
           if (b.status !== "rejected") {
-            btns += CUI.btn(tr("console.js.layers.reject_btn"), { sm: true, attrs: { "data-bridge-reject": b.id } });
+            btns += CUI.btn(tr(isVirtual ? "console.js.layers.hide_auto_btn" : "console.js.layers.reject_btn"), { sm: true, attrs: { "data-bridge-reject": b.id } });
           }
-          btns += CUI.btn(tr("console.js.layers.delete_btn"), { sm: true, variant: "danger", attrs: { "data-bridge-delete": b.id } });
-          actionHtml = CUI.actions(btns);
+          if (!isVirtual) {
+            btns += CUI.btn(tr("console.js.layers.delete_btn"), { sm: true, variant: "danger", attrs: { "data-bridge-delete": b.id } });
+          }
         }
+        var actionHtml = btns ? CUI.actions(btns) : "—";
         return '<tr data-bridge-id="' + esc(b.id) + '">' +
           '<td data-label="' + esc(headers[0]) + '">' + srcHtml + "</td>" +
           '<td data-label="' + esc(headers[1]) + '">' + CUI.pill(tr("console.js.layers.bridge_kind." + b.bridge_kind), "accent") + "</td>" +
@@ -583,6 +586,9 @@
         });
       var hasTargetTarget = self.manualForm.targetKind === "kb" ? kbs.length > 0 : themes.length > 0;
 
+      var shareThemeRow = self.scope === "shared"
+        ? CUI.toggleRow({ id: "layers-manual-scope-theme", label: tr("console.js.layers.manual_share_theme"), checked: Boolean(self.manualForm.shareTheme) })
+        : "";
       body += "<h3>" + esc(tr("console.js.layers.manual_form_title")) + "</h3>" +
         '<form id="layers-manual-bridge-form">' +
         '<div class="console-form-grid">' +
@@ -593,6 +599,7 @@
         CUI.field({ id: "layers-manual-kind", label: tr("console.js.layers.manual_bridge_kind"), controlHtml: '<select id="layers-manual-kind" class="pref-select">' + manualKindOpts + "</select>" }) +
         CUI.field({ id: "layers-manual-rationale", label: tr("console.js.layers.manual_rationale"), controlHtml: '<input id="layers-manual-rationale" class="pref-input" maxlength="500" value="' + esc(this.manualForm.rationale) + '" placeholder="' + esc(tr("console.js.layers.manual_rationale_placeholder")) + '"/>' }) +
         "</div>" +
+        shareThemeRow +
         CUI.actions(CUI.btn(tr("console.js.layers.manual_submit"), { type: "submit", variant: "accent", id: "layers-manual-submit", icon: "plus", disabled: !(srcEnts.length && hasTargetTarget && targetEnts.length) }) + CUI.result("layers-manual-result")) +
         "</form>";
     }
@@ -850,10 +857,12 @@
     var manTarget = host.querySelector("#layers-manual-target");
     var manKind = host.querySelector("#layers-manual-kind");
     var manRationale = host.querySelector("#layers-manual-rationale");
+    var manScopeTheme = host.querySelector("#layers-manual-scope-theme");
     if (manSrc) manSrc.addEventListener("change", function () { self.manualForm.sourceEntityId = manSrc.value; });
     if (manTarget) manTarget.addEventListener("change", function () { self.manualForm.targetEntityId = manTarget.value; });
     if (manKind) manKind.addEventListener("change", function () { self.manualForm.bridgeKind = manKind.value; });
     if (manRationale) manRationale.addEventListener("input", function () { self.manualForm.rationale = manRationale.value; });
+    if (manScopeTheme) manScopeTheme.addEventListener("change", function () { self.manualForm.shareTheme = Boolean(manScopeTheme.checked); });
     if (manTargetKind) {
       manTargetKind.addEventListener("change", function () {
         self.manualForm.targetKind = manTargetKind.value === "kb" ? "kb" : "theme";
@@ -886,6 +895,7 @@
           source_entity_id: manSrc ? manSrc.value : "",
           target_entity_id: manTarget ? manTarget.value : "",
           bridge_kind: manKind ? manKind.value : "about_work",
+          scope: (self.scope === "shared" && self.manualForm.shareTheme) ? "theme" : "kb",
           rationale: manRationale ? manRationale.value.trim() : ""
         };
         if (self.manualForm.targetKind === "kb") {

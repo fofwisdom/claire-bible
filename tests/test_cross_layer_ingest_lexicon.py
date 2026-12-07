@@ -620,3 +620,26 @@ def test_direct_kb_reference_lexicon_and_bridge_target_validation_zero_themes(tm
         assert bad_exc.value.code == "bridge_kind_worldview_mismatch" and bad_exc.value.status_code == 422
     finally:
         conn.close()
+
+
+def test_detect_bridge_suggestions_skips_fictional_to_public_real_auto(tmp_path: Path) -> None:
+    s, conn, _, fic_kb, real_kb = _setup_world(tmp_path)
+    try:
+        # Both KBs are active public shared KBs with matching entities; fic_kb -> real_kb based_on_real is handled by global_real_auto and must NOT create suggestions.
+        conn.execute("INSERT INTO documents (id, kb_id, url, canonical_url, title, raw_text, hidden, worldview_hint, extraction_status, fetched_at) VALUES ('doc_r_sugg', ?, 'https://example.com/rs', 'https://example.com/rs', 'Studio', 'Vesper cameo note', 0, 'real', 'extracted', 1.0)", (real_kb.id,))
+        conn.execute("INSERT INTO documents (id, kb_id, url, canonical_url, title, raw_text, hidden, worldview_hint, extraction_status, fetched_at) VALUES ('doc_f_sugg', ?, 'https://example.com/fs', 'https://example.com/fs', 'Lore', 'Sachertorte scene', 0, 'fictional', 'extracted', 1.0)", (fic_kb.id,))
+
+        dbm.upsert_entity(conn, Entity(id="ent_r_sacher", type="Concept", name="Sachertorte", observations=["Real pastry"], sources=["doc_r_sugg"]), kb_id=real_kb.id, commit=False)
+        dbm.upsert_entity(conn, Entity(id="ent_f_sacher", type="Concept", name="Sachertorte", observations=["Fic pastry"], sources=["doc_f_sugg"]), kb_id=fic_kb.id, commit=False)
+        dbm.upsert_entity(conn, Entity(id="ent_r_vesper", type="Person", name="Vesper", observations=["Real talk about Vesper"], sources=["doc_r_sugg"]), kb_id=real_kb.id, commit=False)
+        dbm.upsert_entity(conn, Entity(id="ent_f_vesper", type="Person", name="Vesper", observations=["Fictional character"], sources=["doc_f_sugg"]), kb_id=fic_kb.id, commit=False)
+        conn.commit()
+
+        fic_suggs = layer_lexicon.detect_bridge_suggestions(conn, kb_id=fic_kb.id, document_id="doc_f_sugg")
+        assert not any(sg["target_kb_id"] == real_kb.id and sg["proposed_bridge_kind"] == "based_on_real" for sg in fic_suggs)
+
+        # real -> fictional still generates suggestions (discusses_fictional / about_work).
+        real_suggs = layer_lexicon.detect_bridge_suggestions(conn, kb_id=real_kb.id, document_id="doc_r_sugg")
+        assert any(sg["source_entity_id"] == "ent_r_vesper" and sg["target_entity_id"] == "ent_f_vesper" and sg["proposed_bridge_kind"] in ("discusses_fictional", "about_work") for sg in real_suggs)
+    finally:
+        conn.close()

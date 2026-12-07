@@ -299,7 +299,7 @@ def test_api_v1_legacy_and_mcp_temporal_directed_and_contradictions(tmp_path: Pa
     assert {p["name"] for p in meta_by_name["graph_path"]["parameters"]} >= {"directed", "include_inferred", "as_of"}
 
 
-def test_federation_v3_contributions_and_fork_copy_preserve_propositions(tmp_path: Path) -> None:
+def test_federation_v3_contributions_preserve_propositions(tmp_path: Path) -> None:
     s = _make_settings(tmp_path)
     conn = dbm.connect(s.db_file)
     try:
@@ -313,7 +313,6 @@ def test_federation_v3_contributions_and_fork_copy_preserve_propositions(tmp_pat
     conn = dbm.connect_existing(s.db_file)
     try:
         fic_kb = mgr.define_kb("Fed V3 Fic", knowledge_type="fictional", is_public=True, account_id=1)
-        fork_kb = mgr.define_kb("Forked Fic", knowledge_type="fictional", is_public=True, account_id=1)
 
         # 1. Federation v3 vocabulary accepts YYYY-MM-DD validFrom/validTo and actors._wire_extraction emits them.
         v3_article = {
@@ -362,14 +361,6 @@ def test_federation_v3_contributions_and_fork_copy_preserve_propositions(tmp_pat
         props_fic = dbm.list_kb_propositions(conn, fic_kb.id)
         assert any(p["predicate"] == "integrates_with" and p["origin"] == "asserted" and p["valid_from"] == "2024-02-01T00:00:00Z" and p["literal_text"] == "Integrated in Season 2" for p in props_fic)
         assert any(p["predicate"] == "integrates_with" and p["origin"] == "rule_inferred" and p["rule_id"] == "RULE_SYMMETRY" for p in props_fic)
-
-        # 3. fork_copy clones propositions and proposition_evidence cleanly.
-        fork_res = contributions.fork_copy(conn, Path(s.data_dir), source_kb_id=fic_kb.id, target_kb_id=fork_kb.id, account_id=1)
-        assert fork_res["documents"] == 1
-        props_fork = dbm.list_kb_propositions(conn, fork_kb.id)
-        assert len(props_fork) == len(props_fic)
-        assert any(p["rule_id"] == "RULE_SYMMETRY" for p in props_fork)
-        assert any(p["evidence"] and p["evidence"][0]["document_id"] != doc_id for p in props_fork)
 
         # 4. Local contribution with observation_metadata, evidence spans, and disjoint_with homonyms.
         local_raw = {

@@ -195,6 +195,7 @@ test.describe.serial('Phase 2/3 Web UI E2E Workflows', () => {
     await expect(layersHost).toBeVisible();
 
     // Card A: subscribe to Real Tech Theme, verify new-tab links, toggle auto-lexicon, change preferred KB, unsubscribe stale.
+    await layersHost.locator('#layers-sub-kind').selectOption('theme');
     await expect(layersHost.locator('#layers-sub-theme-open')).toHaveAttribute('target', '_blank');
     await layersHost.locator('#layers-sub-theme').selectOption(ctxData.realThemeNum);
     await expect(layersHost.locator('#layers-sub-theme-open')).toHaveAttribute('href', `/themes/${ctxData.realThemeNum}/`);
@@ -243,6 +244,7 @@ test.describe.serial('Phase 2/3 Web UI E2E Workflows', () => {
     const manForm = layersHost.locator('#layers-manual-bridge-form');
     const adaVal = await manForm.locator('#layers-manual-source option', { hasText: 'Ada' }).getAttribute('value');
     await manForm.locator('#layers-manual-source').selectOption(adaVal);
+    await manForm.locator('#layers-manual-target-kind').selectOption('theme');
     await manForm.locator('#layers-manual-theme').selectOption(ctxData.ficThemeNum);
     await expect(manForm.locator('#layers-manual-theme-open')).toHaveAttribute('href', `/themes/${ctxData.ficThemeNum}/`);
     await expect(manForm.locator('#layers-manual-target option', { hasText: 'Vesper' })).toHaveCount(1);
@@ -439,7 +441,7 @@ test.describe.serial('Phase 2/3 Web UI E2E Workflows', () => {
     // Switch to member personal workspace graph and verify 2.5D Layer Legend links + Manage link.
     await authenticateWithCookie(page, memberCookie, `${srv.origin}/kb/${memberPkbNum}/?view=graph`, { origin: srv.origin });
     await expect.poll(() => page.evaluate(() => window.claireDebug?.stabilized)).toBe(true);
-    await page.locator('#layer25d-btn').click();
+    await expect(page.locator('#layer25d-btn')).toHaveAttribute('aria-pressed', 'true');
     const stack = page.locator('#layerstack');
     await expect(stack).toBeVisible();
     await expect(stack.locator(`a.layerstack-link[href="/themes/${ctxData.ficThemeNum}/"][target="_blank"]`)).toBeVisible();

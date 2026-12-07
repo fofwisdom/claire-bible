@@ -194,7 +194,7 @@
         columns: [
           { label: t("kb.pub.col_name"), render: function (k) { return '<a href="' + esc(kbHref(k.number)) + '"><strong>' + esc(k.label) + "</strong></a>"; } },
           { label: t("kb.pub.col_actions"), actions: true, render: function (k) {
-            return bs.is_authenticated ? '<button type="button" class="claire-btn claire-btn-sm" data-fork-kb="' + esc(k.number) + '" data-fork-lbl="' + esc(k.label) + '">' + ui().icon("fork") + " " + esc(t("kb.dlg.fork_confirm")) + "</button>" : "—";
+            return '<a class="claire-btn claire-btn-sm" href="' + esc(kbHref(k.number) + "?view=graph&layers=1") + '">' + esc(t("kb.pub.view_graph")) + "</a>";
           } }
         ],
         rows: sharedKbs
@@ -238,11 +238,6 @@
       var contribBtn = host.querySelector("#th-contrib-btn");
       if (contribBtn) contribBtn.addEventListener("click", function () {
         dlgs().openContribPreview({ theme: th.number, themeLabel: th.label, homeHref: bs.home_href });
-      });
-      host.querySelectorAll("[data-fork-kb]").forEach(function (b) {
-        b.addEventListener("click", function () {
-          dlgs().openForkKbDialog({ kb: { number: b.getAttribute("data-fork-kb"), label: b.getAttribute("data-fork-lbl") }, onForked: function (kb) { if (kb && kb.number) window.location.assign(kbHref(kb.number)); } });
-        });
       });
     });
   }

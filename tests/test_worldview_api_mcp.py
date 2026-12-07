@@ -628,43 +628,15 @@ def test_legacy_admin_worldview_override_and_kb_settings_and_forks_and_research(
     assert r_patch_ok.status_code == 200, r_patch_ok.text
     assert r_patch_ok.json()["knowledge_base"]["effective_knowledge_type"] == "real"
 
-    # Flip back to fictional for subsequent fork tests.
+    # Flip back to fictional before subsequent checks.
     w.client.cookies.clear()
     assert w.client.patch(f"/kb/{w.shared_fic_number}/", json={"knowledge_type": "fictional"}, headers=_cookie(w.alice_session_fresh)).status_code == 200
 
-    # 3. POST /kb/{number}/forks
+    # 3. POST /kb/{number}/forks retired
     w.client.cookies.clear()
-    r_fork_real_to_fic = w.client.post(
-        f"/kb/{w.shared_real_number}/forks",
-        json={"knowledge_type": "fictional"},
-        headers=_cookie(w.alice_session_fresh),
-    )
-    assert r_fork_real_to_fic.status_code == 201, r_fork_real_to_fic.text
-    assert r_fork_real_to_fic.json()["knowledge_base"]["effective_knowledge_type"] == "fictional"
-
-    r_fork_fic_default = w.client.post(
-        f"/kb/{w.shared_fic_number}/forks",
-        json={},
-        headers=_cookie(w.alice_session_fresh),
-    )
-    assert r_fork_fic_default.status_code == 201, r_fork_fic_default.text
-    assert r_fork_fic_default.json()["knowledge_base"]["effective_knowledge_type"] == "fictional"
-
-    r_fork_fic_to_real = w.client.post(
-        f"/kb/{w.shared_fic_number}/forks",
-        json={"knowledge_type": "real"},
-        headers=_cookie(w.alice_session_fresh),
-    )
-    assert r_fork_fic_to_real.status_code == 403
-    assert r_fork_fic_to_real.json()["error"] == "worldview_firewall_blocked"
-
-    r_fork_personal = w.client.post(
-        f"/kb/{w.alice_personal_number}/forks",
-        json={},
-        headers=_cookie(w.alice_session_fresh),
-    )
-    assert r_fork_personal.status_code == 403
-    assert r_fork_personal.json()["error"] == "kb_fork_shared_only"
+    for target in (f"/kb/{w.shared_real_number}/forks", f"/kb/{w.shared_fic_number}/forks", f"/kb/{w.alice_personal_number}/forks"):
+        r_retired = w.client.post(target, json={}, headers=_cookie(w.alice_session_fresh))
+        assert r_retired.status_code in (404, 405), (target, r_retired.status_code)
 
     # 4. POST /kb/{number}/research guard
     seen_calls: list[dict[str, Any]] = []

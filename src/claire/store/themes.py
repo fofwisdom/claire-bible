@@ -402,6 +402,9 @@ def merge_themes(conn: sqlite3.Connection, *, source_id: int, target_id: int, no
     conn.execute("DELETE FROM theme_remote_knowledge_bases WHERE theme_id=?", (int(source_id),))
     update_theme(conn, source_id, now=now, state="merged", merged_into_theme_id=int(target_id))
     update_theme(conn, target_id, now=now, state="active")
+    from . import layer_bridges as _layer_bridges
+
+    _layer_bridges.on_theme_deleted_or_merged_theme_layers(conn, theme_id=source_id, merged_into_theme_id=target_id, now=now)
 
 
 def delete_theme(conn: sqlite3.Connection, theme_id: int, *, now: float | None = None) -> dict[str, Any]:
@@ -426,6 +429,9 @@ def delete_theme(conn: sqlite3.Connection, theme_id: int, *, now: float | None =
         conn.execute("DELETE FROM theme_knowledge_bases WHERE theme_id=?", (tid,))
     if _table_exists(conn, REMOTE_MEMBER_TABLE):
         conn.execute("DELETE FROM theme_remote_knowledge_bases WHERE theme_id=?", (tid,))
+    from . import layer_bridges as _layer_bridges
+
+    _layer_bridges.on_theme_deleted_or_merged_theme_layers(conn, theme_id=tid, merged_into_theme_id=None, now=ts)
     conn.execute("DELETE FROM themes WHERE id=?", (tid,))
     return theme
 

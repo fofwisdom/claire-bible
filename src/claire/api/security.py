@@ -542,7 +542,7 @@ ROUTE_POLICY: Mapping[RouteKey, RouteRule] = {
     ("POST", "/contributions"): _namespaced("write", "contribute_direct"),
     ("GET", "/contributions"): _namespaced("read", "read"),
     ("HEAD", "/contributions"): _namespaced("read", "read"),
-    # Curation and fork (design Sections 9.7, 9.8): decisions of the person, so the scope is ``owner``. The fork handler decides the capability ``fork``: a personal knowledge base that the requester reads gets 403 ``kb_fork_shared_only``.
+    # Curation (design Section 9.7): decisions of the person, so the scope is ``owner``.
     ("POST", "/curations"): _namespaced("owner", "curate"),
     # The sources of a curation on other servers (federation design Section 11): the tool of a reviewer, and the request can start a read of another server.
     ("GET", "/remote-sources"): _namespaced("owner", "curate"),
@@ -554,7 +554,6 @@ ROUTE_POLICY: Mapping[RouteKey, RouteRule] = {
     ("DELETE", "/remote-collaborators/{grant}"): _namespaced("owner", "people"),
     ("GET", "/api/kb/remote-grants"): _any("read", "none"),
     ("HEAD", "/api/kb/remote-grants"): _any("read", "none"),
-    ("POST", "/forks"): _namespaced("owner", "read"),
     ("DELETE", "/contributions/{number}"): _namespaced("write", "read"),
     ("PATCH", "/contributions/{number}"): _namespaced("owner", "review"),
     ("POST", "/contributions/{number}/remove"): _namespaced("owner", "remove"),

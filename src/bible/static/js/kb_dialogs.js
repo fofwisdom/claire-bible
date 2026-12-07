@@ -593,33 +593,6 @@
     });
   }
 
-  // POST /kb/{number}/forks (design Section 9.8).
-  function openForkKbDialog(opts) {
-    var kb = (opts && opts.kb) || {};
-    return ui().openDialog({
-      title: t("kb.dlg.fork_title"),
-      icon: "fork",
-      bodyHtml: "<p>" + esc(t("kb.dlg.fork_desc", { label: kb.label || kb.number })) + "</p>" +
-        '<div id="claire-fork-err" class="claire-note warn" hidden></div>',
-      submitLabel: t("kb.dlg.fork_confirm"),
-      onSubmit: function (_dlg, body, submitBtn) {
-        if (submitBtn) submitBtn.disabled = true;
-        return ui().request("/kb/" + encodeURIComponent(kb.number) + "/forks", { method: "POST", body: {} }).then(function (res) {
-          if (!res.ok || !res.data || !res.data.knowledge_base) {
-            if (submitBtn) submitBtn.disabled = false;
-            var errEl = body.querySelector("#claire-fork-err");
-            errEl.textContent = errText(res);
-            errEl.hidden = false;
-            return false;
-          }
-          ui().toast(t("kb.dlg.fork_done", { documents: res.data.documents || 0 }), "ok");
-          if (opts && opts.onForked) opts.onForked(res.data.knowledge_base);
-          return true;
-        });
-      }
-    });
-  }
-
   function reasonSelectHtml(id) {
     return '<div class="claire-field"><label class="claire-field-label" for="' + id + '">' + esc(t("kb.dlg.remove_reason")) + "</label>" +
       '<select id="' + id + '" name="reason" class="claire-select" required>' +
@@ -888,7 +861,7 @@
     return { state: state, role: state === "active" ? ((kb && kb.role) || "member") : "" };
   }
 
-  // The actions of a signed-in account on one shared knowledge base: join and leave (design Section 10.2), direct contribution (Section 9.1), fork (Section 9.8), and the link to the review page. The public page of the knowledge base and the workspace use the same buttons. ``opts.isAdmin``: the requester is the admin.
+  // The actions of a signed-in account on one shared knowledge base: join and leave (design Section 10.2), direct contribution (Section 9.1), and the link to the review page. The public page of the knowledge base and the workspace use the same buttons. ``opts.isAdmin``: the requester is the admin.
   function kbActionsHtml(kb, opts) {
     var membership = membershipOf(kb);
     var archived = kb.state === "archived";
@@ -902,7 +875,6 @@
     } else if (!archived && membership.state !== "banned") {
       h += '<button type="button" class="claire-btn pri' + small + '" data-kb-act="join">' + esc(t(kb.join_policy === "open" ? "kb.pub.kb_join" : "kb.pub.kb_join_request")) + "</button>";
     }
-    h += '<button type="button" class="claire-btn' + small + '" data-kb-act="fork">' + ui().icon("fork") + " " + esc(t("kb.dlg.fork_confirm")) + "</button>";
     if ((opts && opts.isAdmin) || membership.role === "moderator" || membership.role === "collaborator") h += '<a class="claire-btn sec' + small + '" href="/moderation/kb/' + esc(encodeURIComponent(kb.number)) + '">' + esc(t("kb.pub.kb_review_manage")) + "</a>";
     return h;
   }
@@ -915,7 +887,7 @@
     return "";
   }
 
-  // The handlers of the buttons of ``kbActionsHtml`` in ``host``. ``opts.homeHref`` is the path of the personal knowledge base of the requester; ``opts.onChanged`` runs after a membership change or a contribution; ``opts.onForked`` gets the new knowledge base.
+  // The handlers of the buttons of ``kbActionsHtml`` in ``host``. ``opts.homeHref`` is the path of the personal knowledge base of the requester; ``opts.onChanged`` runs after a membership change or a contribution.
   function bindKbActions(host, kb, opts) {
     opts = opts || {};
     var membershipUrl = "/kb/" + encodeURIComponent(kb.number) + "/membership";
@@ -933,8 +905,6 @@
           });
         } else if (act === "direct") {
           openNoThemePicker({ kbNumber: kb.number, homeHref: opts.homeHref, onSubmitted: changed });
-        } else if (act === "fork") {
-          openForkKbDialog({ kb: kb, onForked: function (fork) { if (opts.onForked) opts.onForked(fork); } });
         }
       });
     });
@@ -954,7 +924,6 @@
     openNoThemePicker: openNoThemePicker,
     openContribPreview: openContribPreview,
     openCreateKbDialog: openCreateKbDialog,
-    openForkKbDialog: openForkKbDialog,
     openRemoveContributionDialog: openRemoveContributionDialog,
     openRejectContributionDialog: openRejectContributionDialog,
     openMergeThemeDialog: openMergeThemeDialog,

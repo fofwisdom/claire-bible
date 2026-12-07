@@ -280,21 +280,6 @@ def test_unidirectional_firewall_across_direct_theme_curation_and_fork(world, no
         with pytest.raises(contributions.ContributionError) as caught_rf_cur:
             contributions.curation_source(conn, kb_id=fic_id, source_kb_id=real_id)
         assert (caught_rf_cur.value.status, caught_rf_cur.value.code) == (409, "source_not_in_theme")
-
-        # --- fork_copy ---
-        conn.commit()
-        fic_fork_from_real = world.manager.define_kb("Forked Fic", knowledge_type="fictional", account_id=ANN).id
-        real_fork_from_fic = world.manager.define_kb("Blocked Real Fork", knowledge_type="real", account_id=ANN).id
-        # fictional -> real fork blocked
-        with pytest.raises(contributions.ContributionError) as caught_fork:
-            contributions.fork_copy(conn, Path(world.settings.data_dir), source_kb_id=fic_id, target_kb_id=real_fork_from_fic, account_id=ANN)
-        assert (caught_fork.value.status, caught_fork.value.code) == (403, "worldview_firewall_blocked")
-        # real -> fictional fork allowed: migrates same_as -> based_on and copies only fictional themes (does NOT fail with knowledge_type_mismatch on real_theme)
-        fork_counts = contributions.fork_copy(conn, Path(world.settings.data_dir), source_kb_id=real_id, target_kb_id=fic_fork_from_real, account_id=ANN)
-        assert fork_counts["entities"] == 1
-        fork_props = _entity_props(conn, fic_fork_from_real)
-        assert fork_props["Historical Figure"] == {"based_on": ["wd:Q999999"]}
-        assert themes_store.themes_of_kb(conn, fic_fork_from_real) == []
     finally:
         conn.close()
 

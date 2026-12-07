@@ -340,9 +340,9 @@ test.describe.serial('Phase 1: Worldview Isolation, Firewall, same_as vs based_o
     expect(blockedRes.json.error).toBe('worldview_firewall_blocked');
   });
 
-  test('T1-F3-04: fork real shared KB with knowledge_type=fictional creates fictional fork without LLM calls', async ({ request }) => {
+  test('T1-F3-04: retired fork route returns 404/405 for real shared KB', async ({ request }) => {
     const modCookie = srv.manifest.accounts.mod.cookie_token;
-    const realKb = await createSharedKb(request, modCookie, 'Forkable Real KB', 'real');
+    const realKb = await createSharedKb(request, modCookie, 'Fork Retired Real KB', 'real');
     expect(realKb.status).toBe(201);
     const realNum = realKb.json.knowledge_base.number;
 
@@ -350,11 +350,7 @@ test.describe.serial('Phase 1: Worldview Isolation, Firewall, same_as vs based_o
       headers: { Cookie: `claire_session=${modCookie}`, Origin: srv.origin, 'Content-Type': 'application/json' },
       data: { knowledge_type: 'fictional' },
     });
-    expect(forkRes.status()).toBe(201);
-    const forkJson = await forkRes.json();
-    expect(forkJson.knowledge_base.knowledge_type).toBe('fictional');
-    expect(forkJson.knowledge_base.effective_knowledge_type).toBe('fictional');
-    expect(forkJson.forked_from).toBe(realNum);
+    expect([404, 405]).toContain(forkRes.status());
   });
 
   test('T1-F3-05: admin fresh-cookie step-up worldview-override transitions fictional -> real and writes dual audit', async ({ request }) => {
@@ -646,9 +642,9 @@ test.describe.serial('Phase 1: Worldview Isolation, Firewall, same_as vs based_o
     expect(finalReport.verdict).toBe('held_fictional_web_grounding');
   });
 
-  test('T1-F5-04: POST /support/graph-bundle exports bundle_version=5 with kb_metadata and zero secrets', async ({ request }) => {
+  test('T1-F5-04: POST /support/graph-bundle exports bundle_version=6 with kb_metadata and zero secrets', async ({ request }) => {
     const adminCookie = srv.manifest.accounts.admin.cookie_token;
-    const ficKb = await createSharedKb(request, adminCookie, 'Bundle V5 Fictional KB', 'fictional');
+    const ficKb = await createSharedKb(request, adminCookie, 'Bundle V6 Fictional KB', 'fictional');
     const ficNum = ficKb.json.knowledge_base.number;
 
     const bundleRes = await request.post(`${srv.origin}/kb/${ficNum}/support/graph-bundle`, {
@@ -657,7 +653,7 @@ test.describe.serial('Phase 1: Worldview Isolation, Firewall, same_as vs based_o
     });
     expect(bundleRes.status()).toBe(200);
     const bundleJson = await bundleRes.json();
-    expect(bundleJson.bundle_version).toBe(5);
+    expect(bundleJson.bundle_version).toBe(6);
     expect(bundleJson.knowledge_type).toBe('fictional');
     expect(bundleJson.effective_knowledge_type).toBe('fictional');
     expect(new URL(bundleJson.download_url).pathname).toMatch(/^\/support\/graph-bundle\/[A-Za-z0-9_-]{16,}$/);
@@ -666,7 +662,7 @@ test.describe.serial('Phase 1: Worldview Isolation, Firewall, same_as vs based_o
     const dlRes = await request.get(`${srv.origin}${dlPath}`);
     expect(dlRes.status()).toBe(200);
     const inspected = srv.inspectBundleBytes(await dlRes.body());
-    expect(inspected.manifest.bundle_version).toBe(5);
+    expect(inspected.manifest.bundle_version).toBe(6);
     expect(inspected.manifest.knowledge_type).toBe('fictional');
     expect(inspected.manifest.effective_knowledge_type).toBe('fictional');
     expect(inspected.tables).toContain('kb_metadata');
@@ -872,25 +868,23 @@ test.describe.serial('Phase 1: Worldview Isolation, Firewall, same_as vs based_o
     }
   });
 
-  test('T2-F3-04: fork fictional -> real blocked 403 worldview_firewall_blocked and personal KB fork blocked 403 kb_fork_shared_only', async ({ request }) => {
+  test('T2-F3-04: retired fork routes return 404/405 for fictional shared KB and personal KB', async ({ request }) => {
     const modCookie = srv.manifest.accounts.mod.cookie_token;
-    const ficKb = await createSharedKb(request, modCookie, 'Unforkable To Real KB', 'fictional');
+    const ficKb = await createSharedKb(request, modCookie, 'Unforkable Retired KB', 'fictional');
     const ficNum = ficKb.json.knowledge_base.number;
 
     const badFork = await request.post(`${srv.origin}/kb/${ficNum}/forks`, {
       headers: { Cookie: `claire_session=${modCookie}`, Origin: srv.origin, 'Content-Type': 'application/json' },
       data: { knowledge_type: 'real' },
     });
-    expect(badFork.status()).toBe(403);
-    expect((await badFork.json()).error).toBe('worldview_firewall_blocked');
+    expect([404, 405]).toContain(badFork.status());
 
     const personalNum = srv.manifest.accounts.mod.personal_kb_number;
     const pkbFork = await request.post(`${srv.origin}/kb/${personalNum}/forks`, {
       headers: { Cookie: `claire_session=${modCookie}`, Origin: srv.origin, 'Content-Type': 'application/json' },
       data: {},
     });
-    expect(pkbFork.status()).toBe(403);
-    expect((await pkbFork.json()).error).toBe('kb_fork_shared_only');
+    expect([404, 405]).toContain(pkbFork.status());
   });
 
   test('T2-F3-05: federation inbound fictional -> real Offer produces Reject(wrong_knowledge_type) and Update flip quarantines remote KB', async ({ request }) => {
@@ -1302,7 +1296,7 @@ test.describe.serial('Phase 1: Worldview Isolation, Firewall, same_as vs based_o
     });
     expect(bundleRes.status()).toBe(200);
     const bundleJson = await bundleRes.json();
-    expect(bundleJson.bundle_version).toBe(5);
+    expect(bundleJson.bundle_version).toBe(6);
     expect(bundleJson.effective_knowledge_type).toBe('real');
 
     const audit = srv.runSeeder(['inspect-audit', kbNum]);

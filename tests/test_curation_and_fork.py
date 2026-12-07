@@ -110,74 +110,11 @@ def test_curation_checks(world, theme) -> None:  # noqa: F811
     assert _contribution_rows(world, world.kb["id"]) == []
 
 
-def test_e2e_fork_has_the_visible_documents_and_the_graph_without_an_llm_call(world, theme, no_llm) -> None:  # noqa: F811
-    client, kb_id = world.client, world.kb["id"]
-    visible = _personal_document(world.settings, world.manager, BEN, "Seoul and Busan are cities of Korea. " * 3, url="https://example.org/cities", extraction=EXTRACTION)
-    hidden = _personal_document(world.settings, world.manager, BEN, "Mars is a planet of the solar system. " * 3, extraction=OTHER)
-    first = _contribute(world, world.ben, visible).json()["contribution"]
-    second = _contribute(world, world.ben, hidden).json()["contribution"]
-    assert client.patch(f"{world.base}/contributions/{second['number']}", json={"action": "hide"}, headers=world.ann).status_code == 200
-    assert client.patch(f"{world.base}/", json={"seed_entities": ["Korea", "Seoul"]}, headers=world.ann).status_code == 200
-    source_entities, source_relations = _graph(world, kb_id)
-    assert set(source_entities) == {"Korea", "Seoul", "Busan", "Mars"}
-
-    conn = dbm.connect_existing(world.settings.db_file, readonly=True)
-    try:
-        llm_free = conn.execute("SELECT COUNT(*) FROM extractions").fetchone()[0]
-    finally:
-        conn.close()
-    # cho is not a member of Cities: each account forks.
-    made = client.post(f"{world.base}/forks", headers=world.cho)
-    assert made.status_code == 201, made.text
-    body = made.json()
-    fork = body["knowledge_base"]
-    assert (fork["label"], fork["knowledge_type"], list(fork["seed_entities"]), body["forked_from"]) == ("Cities (fork)", "real", ["Korea", "Seoul"], world.kb["number"])
-    assert (body["documents"], body["entities"], body["relations"]) == (1, 3, 2) and no_llm == []
-
-    # The fork has the visible document and its graph; the hidden document and its entity are not there.
-    entities, relations = _graph(world, fork["id"])
-    assert set(entities) == {"Korea", "Seoul", "Busan"} and relations == [("Busan", "part_of", "Korea"), ("Seoul", "part_of", "Korea")] == [r for r in source_relations]
-    conn = dbm.connect_existing(world.settings.db_file, readonly=True)
-    try:
-        copies = [tuple(r) for r in conn.execute("SELECT id, hidden, canonical_url FROM documents WHERE kb_id=?", (fork["id"],))]
-        assert len(copies) == 1 and copies[0][1:] == (0, "https://example.org/cities") and copies[0][0] != first["document"]
-        assert all(sources == [copies[0][0]] for sources in entities.values())
-        # One extraction for the copy and no other new one: the fork made no extraction. The embeddings and the FTS rows are copies.
-        assert conn.execute("SELECT COUNT(*) FROM extractions").fetchone()[0] == llm_free + 1
-        assert conn.execute("SELECT COUNT(*) FROM embeddings WHERE kb_id=?", (fork["id"],)).fetchone()[0] == 3
-        source_vectors = sorted(bytes(r[0]) for r in conn.execute("SELECT e.vector FROM embeddings e JOIN entities n ON n.id = e.owner_id WHERE e.kb_id=? AND n.name != 'Mars'", (kb_id,)))
-        assert sorted(bytes(r[0]) for r in conn.execute("SELECT vector FROM embeddings WHERE kb_id=?", (fork["id"],))) == source_vectors
-        assert conn.execute("SELECT COUNT(*) FROM entities_fts WHERE entity_id IN (SELECT id FROM entities WHERE kb_id=?)", (fork["id"],)).fetchone()[0] == 3
-        row = conn.execute("SELECT embed_provider, embed_model, forked_from_kb_id, forked_at IS NOT NULL, created_by_account_id FROM knowledge_bases WHERE id=?", (fork["id"],)).fetchone()
-        assert tuple(row) == ("mock", "mock-sha256", kb_id, 1, CHO)
-        # The founder is the moderator; the fork is in the themes of its source.
-        assert kb_collab.get_membership(conn, fork["id"], CHO)["role"] == "moderator"
-        assert theme.id in themes_store.themes_of_kb(conn, fork["id"])
-        # The contribution: origin ``fork``, the credit and the root of the source contribution, the approval at the fork time.
-        rows = kb_collab.list_contributions(conn, fork["id"])
-        assert [(r["origin"], r["state"], r["contributor_account_id"], r["curator_account_id"], r["source_kb_id"], r["source_document_id"], r["root_document_id"], r["approved_at"] is not None) for r in rows] == [
-            ("fork", "visible", BEN, CHO, kb_id, first["document"], visible, True)
-        ]
-    finally:
-        conn.close()
-    # A reader sees the document of the fork, and the search of the fork finds its entities.
-    fork_base = f"/kb/{fork['number']}"
-    assert client.get(f"{fork_base}/document?id={copies[0][0]}").status_code == 200
-    assert [c["origin"] for c in client.get(f"{fork_base}/contributions").json()["contributions"]] == ["fork"]
-    # The source did not change.
-    assert _graph(world, kb_id) == (source_entities, source_relations)
-
-
-def test_fork_of_a_personal_knowledge_base_is_refused(world) -> None:  # noqa: F811
+def test_kb_fork_routes_are_retired(world) -> None:  # noqa: F811
     client = world.client
-    # A public personal knowledge base that the requester reads: 403 with the code. Also for its owner.
-    for headers in (world.cho, world.ben):
-        refused = client.post("/@ben/forks", headers=headers)
-        assert (refused.status_code, refused.json()) == (403, {"error": "kb_fork_shared_only"})
-    # A private one: 404 for each other account.
-    world.manager.update_kb(world.manager.personal_kb_for(BEN).id, is_public=False)
-    assert client.post("/@ben/forks", headers=world.cho).status_code == 404
-    # A scope ``write`` never forks; an anonymous request gets 404.
-    assert client.post(f"{world.base}/forks", headers=world.bearer("cho", "write")).status_code == 403
-    assert client.post(f"{world.base}/forks").status_code in (401, 404)
+    for target in (f"{world.base}/forks", "/@ben/forks"):
+        for headers in (world.cho, world.ben, world.ann):
+            res = client.post(target, headers=headers)
+            assert res.status_code in (404, 405), (target, res.status_code, res.text)
+    assert client.post(f"{world.base}/forks").status_code in (404, 405)
     assert [kb.label for kb in world.manager.list_shared_kbs()] == ["Cities"]

@@ -27,7 +27,7 @@ async function installBarApi(page, kb, opts) {
   const options = opts || {};
   // The route of the workspace comes first: Playwright calls the last route first, and "fallback" of the bar routes goes to it.
   await installPinnedWorkspace(page);
-  return installJsonApi(page, (u) => /^\/kb\/101\/(membership|forks|contributions)?$/.test(u.pathname), ({ path, method, body }) => {
+  return installJsonApi(page, (u) => /^\/kb\/101\/(membership|contributions)?$/.test(u.pathname), ({ path, method, body }) => {
     // GET /kb/101/ with "Accept: application/json" (the bar); a navigation does not come here.
     if (path === '/kb/101/' && method === 'GET') return [{ knowledge_base: kb }];
     if (path === '/kb/101/membership' && method === 'POST') {
@@ -43,11 +43,6 @@ async function installBarApi(page, kb, opts) {
       return [{ ok: true }];
     }
     if (path === '/kb/101/contributions' && method === 'POST') return [{ ok: true, contribution: { number: '9100', document: 'copy-' + body.document, title: null, origin: 'direct', state: 'pending', contributor: null, approved: false, approved_at: null, updates_stopped: false, contributed_at: 1700000000, revised_at: null, remote: null, origin_removed: null, reason: '', revisions: [], offer: null } }, 201];
-    if (path === '/kb/101/forks' && method === 'POST') {
-      if (options.forkAnswers && options.forkAnswers.length) return options.forkAnswers.shift();
-      // "kb_forks_route": the new knowledge base is "KnowledgeBaseInfo.to_dict()" (not the collection item), with the counts of "contributions.fork_copy".
-      return [{ ok: true, knowledge_base: kbInfo(105, { label: 'Modern History (fork)' }), forked_from: '101', documents: 3, entities: 9, relations: 4 }, 201];
-    }
     // Each other path of the knowledge base goes to the workspace route.
     return 'fallback';
   });
@@ -71,11 +66,11 @@ test('the shared knowledge base bar of the workspace: join request, withdraw, jo
   await expect(page.locator('#purgebtn')).toBeHidden();
   await page.keyboard.press('Escape');
   await expect(page.locator('#pop-hamburger-menu')).toBeHidden();
-  // No membership, the join policy "approval": the join request, the fork, and (for the admin) the link to the review page.
+  // No membership, the join policy "approval": the join request and (for the admin) the link to the review page; zero fork controls.
   await expect(bar.locator('.shared-kb-bar-head .claire-tag').first()).toHaveText('공유 지식 베이스');
-  await expect(bar.locator('[data-kb-act]')).toHaveCount(2);
+  await expect(bar.locator('[data-kb-act]')).toHaveCount(1);
   await expect(bar.locator('[data-kb-act="join"]')).toHaveText('가입 요청');
-  await expect(bar.locator('[data-kb-act="fork"]')).toContainText('포크');
+  await expect(bar.locator('[data-kb-act="fork"]')).toHaveCount(0);
   await expect(bar.locator('a[href="/moderation/kb/101"]')).toHaveText('심사와 관리');
   // Each control of the bar is inside the screen and can get a click.
   for (const el of await bar.locator('[data-kb-act], a.claire-btn').all()) {
@@ -107,7 +102,7 @@ test('the shared knowledge base bar of the workspace: join request, withdraw, jo
   await expect(bar.locator('.shared-kb-bar-head .claire-tag.ok')).toHaveText('구성원');
   await expect(bar.locator('[data-kb-act="direct"]')).toContainText('직접 기여');
   await expect(bar.locator('[data-kb-act="leave"]')).toHaveText('탈퇴');
-  await expect(bar.locator('[data-kb-act="fork"]')).toBeVisible();
+  await expect(bar.locator('[data-kb-act="fork"]')).toHaveCount(0);
   await expectNoRawKeys(page, '#shared-kb-bar');
 
   // Direct contribution: the dialog has the documents of the personal knowledge base (from the server); POST has the document.
@@ -133,17 +128,16 @@ test('the shared knowledge base bar of the workspace: join request, withdraw, jo
   expect(errors).toEqual([]);
 });
 
-test('the shared knowledge base bar: a refused join shows a text, an archived knowledge base has no join and no contribution, and a fork opens the new knowledge base', async ({ page }) => {
+test('the shared knowledge base bar: a refused join shows a text, an archived knowledge base has no join and no contribution, and fork controls are absent', async ({ page }) => {
   await page.setViewportSize({ width: 1360, height: 900 });
   const errors = watchErrors(page);
   await authenticateOwner(page, 'kbwspace2');
   const kb = kbItem(101, { label: 'Modern History', role: null, membership_state: null, join_policy: 'open' });
-  const { calls } = await installBarApi(page, kb, { banned: true, forkAnswers: [[{ error: 'fork_failed' }, 500]] });
-  // The page of the fork: a small fixed page, so that the test sees the navigation.
-  await page.route((u) => u.pathname === '/kb/105/', (route) => (route.request().resourceType() === 'document' ? route.fulfill({ status: 200, contentType: 'text/html', body: '<!doctype html><title>fork</title><p id="fork-page">fork</p>' }) : route.fallback()));
+  await installBarApi(page, kb, { banned: true });
   await page.goto('/kb/101/', { waitUntil: 'domcontentloaded' });
   const bar = page.locator('#shared-kb-bar');
   await expect(bar.locator('[data-kb-act="join"]')).toHaveText('가입');
+  await expect(bar.locator('[data-kb-act="fork"]')).toHaveCount(0);
   // The server refuses the join: the text of the code shows, and the control is ready again.
   await bar.locator('[data-kb-act="join"]').click();
   await expect(page.locator('.claire-toast').last()).toBeVisible();
@@ -151,25 +145,11 @@ test('the shared knowledge base bar: a refused join shows a text, an archived kn
   await expect(bar.locator('[data-kb-act="join"]')).toBeEnabled();
   await expectNoRawKeys(page);
 
-  // Fork: the dialog names the knowledge base. A failure shows as text in the dialog; the second attempt goes to the new knowledge base.
-  await bar.locator('[data-kb-act="fork"]').click();
-  const dlg = page.locator('dialog.claire-dlg[open]');
-  await expect(dlg.locator('h2')).toContainText('이 공유 지식 베이스 포크');
-  await expect(dlg).toContainText('Modern History');
-  await dlg.locator('.claire-dlg-foot .claire-btn.pri').click();
-  await expect(dlg.locator('#claire-fork-err')).toHaveText('포크를 끝내지 못했습니다. 지식 베이스를 만들지 않았습니다.');
-  await expect(dlg.locator('.claire-dlg-foot .claire-btn.pri')).toBeEnabled();
-  await expectNoRawKeys(page);
-  await dlg.locator('.claire-dlg-foot .claire-btn.pri').click();
-  await expect(page.locator('#fork-page')).toBeVisible();
-  expect(new URL(page.url()).pathname).toBe('/kb/105/');
-  expect(calls.filter((c) => c.method === 'POST' && c.path === '/kb/101/forks').map((c) => c.body)).toEqual([{}, {}]);
-
-  // An archived knowledge base where the account is a member: no direct contribution; leave and fork stay. A banned account has no join control.
+  // An archived knowledge base where the account is a member: no direct contribution; leave stays. A banned account has no join control.
   Object.assign(kb, { state: 'archived', role: 'member', membership_state: 'active' });
   await page.goto('/kb/101/', { waitUntil: 'domcontentloaded' });
   await expect(bar.locator('[data-kb-act="leave"]')).toBeVisible();
-  await expect(bar.locator('[data-kb-act="direct"], [data-kb-act="join"]')).toHaveCount(0);
+  await expect(bar.locator('[data-kb-act="direct"], [data-kb-act="join"], [data-kb-act="fork"]')).toHaveCount(0);
   Object.assign(kb, { state: 'active', role: null, membership_state: 'banned' });
   await page.goto('/kb/101/', { waitUntil: 'domcontentloaded' });
   await expect(bar.locator('.claire-note.danger')).toContainText('차단했습니다');

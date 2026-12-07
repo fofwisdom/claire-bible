@@ -4,11 +4,15 @@ from __future__ import annotations
 
 from enum import Enum
 
+from . import tbox
+
 MAX_BRIDGE_TARGETS_PER_ENTITY = 4
 MAX_THEME_MERGE_DEPTH = 8
 
 WORLDVIEWS: tuple[str, ...] = ("real", "fictional")
 BRIDGE_ORIGINS: tuple[str, ...] = ("ingest_grounded", "manual", "suggestion_accepted")
+VIRTUAL_BRIDGE_ORIGINS: tuple[str, ...] = ("theme_inherited", "global_real_auto")
+ALL_BRIDGE_ORIGINS: tuple[str, ...] = BRIDGE_ORIGINS + VIRTUAL_BRIDGE_ORIGINS
 BRIDGE_STATUSES: tuple[str, ...] = ("active", "stale", "rejected")
 SUBSCRIPTION_MODES: tuple[str, ...] = ("active", "paused", "stale")
 SUGGESTION_STATUSES: tuple[str, ...] = ("pending", "accepted", "dismissed")
@@ -70,6 +74,29 @@ def is_mention_bridge(bridge_kind: str | BridgeKind) -> bool:
         return parse_bridge_kind(bridge_kind) in MENTION_BRIDGE_KINDS
     except BridgeWorldviewError:
         return False
+
+
+def is_work_like_type(entity_type: str) -> bool:
+    """Return True when an entity class represents a work or creative artifact."""
+    canon = tbox.canonical_class_name(entity_type) or entity_type.strip()
+    return tbox.is_subclass_of(canon, "Work") or canon in ("Work", "Publication", "SoftwareArtifact", "Article", "Paper", "Tool", "Framework", "Model", "Repo")
+
+
+def is_bridge_class_compatible(source_type: str, target_type: str, bridge_kind: str | BridgeKind) -> bool:
+    """Check TBox compatibility and CB7 homonym guard for a cross-layer bridge."""
+    kind = parse_bridge_kind(bridge_kind)
+    if tbox.is_disjoint_class(source_type, target_type):
+        return False
+    if tbox.are_classes_compatible(source_type, target_type):
+        return True
+    if kind in MENTION_BRIDGE_KINDS:
+        src_cf = source_type.strip().casefold()
+        tgt_cf = target_type.strip().casefold()
+        if src_cf in ("person", "character") and tgt_cf in ("person", "character"):
+            return True
+        if kind == BridgeKind.ABOUT_WORK and is_work_like_type(source_type) and is_work_like_type(target_type):
+            return True
+    return False
 
 
 def check_bridge_worldview(source_worldview: str, target_worldview: str, bridge_kind: str | BridgeKind) -> None:

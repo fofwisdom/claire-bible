@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import sqlite3
+import time
 from typing import Any, Literal
 
 from starlette.requests import Request
@@ -665,6 +666,7 @@ def build_layer_handlers(ctx: V1Context) -> dict[str, Any]:
         raw_target_kb = (params.get("target_kb") or "").strip() or None
         raw_kind = (params.get("bridge_kind") or "").strip() or None
         raw_status = (params.get("status") or "").strip() or None
+        include_virtual = _parse_bool_query(request, "include_virtual", default=(raw_status in (None, "active")))
         if raw_kind is not None and raw_kind not in BRIDGE_KINDS:
             raise V1Error(422, "invalid_bridge_kind", f"bridge_kind must be one of {BRIDGE_KINDS}")
         if raw_status is not None and raw_status not in BRIDGE_STATUSES:
@@ -692,6 +694,7 @@ def build_layer_handlers(ctx: V1Context) -> dict[str, Any]:
                     include_hidden=include_hidden,
                     require_active_target=False,
                     viewer_account_id=viewer_account_id,
+                    include_virtual=include_virtual,
                 )
                 items = [CrossLayerBridgeItem.model_validate(row) for row in rows]
                 return BridgeListResponse(kb_number=kb_number_str(kb), items=items, total=len(items))
@@ -777,6 +780,63 @@ def build_layer_handlers(ctx: V1Context) -> dict[str, Any]:
                         details={"source_type": src_ent.type, "target_type": target_ent["type"]},
                     )
 
+                if body.scope == "theme":
+                    if kb.is_personal:
+                        raise V1Error(422, "theme_scope_shared_only", "Theme-shared bridges require a shared knowledge base")
+                    active_theme_ids = themes_store.themes_of_kb(conn, kb.id)
+                    if not active_theme_ids:
+                        raise V1Error(422, "kb_not_in_active_theme", "Knowledge base does not belong to an active theme")
+                    created_tbr = layer_bridges.upsert_theme_bridge(
+                        conn,
+                        source_theme_id=int(active_theme_ids[0]),
+                        source_norm_name=src_ent.norm_name or normalize_name(src_ent.name) or src_ent.name,
+                        source_entity_type=src_ent.type,
+                        target_theme_id=resolved_theme_id,
+                        target_kb_id=direct_kb_id,
+                        resolved_target_kb_id=target_kb_id,
+                        resolved_target_entity_id=target_ent["id"],
+                        target_norm_name=target_ent["norm_name"],
+                        target_entity_type=target_ent["type"],
+                        bridge_kind=body.bridge_kind,
+                        origin="manual",
+                        status=body.status,
+                        confidence=float(body.confidence),
+                        rationale=body.rationale.strip(),
+                    )
+                    conn.commit()
+                    tgt_kb_meta = _kb_meta(conn, target_kb_id, {})
+                    tgt_theme_meta = themes_store.get_theme(conn, resolved_theme_id) if resolved_theme_id is not None else None
+                    t_num = ids.format_public_id(int(tgt_theme_meta["number"])) if tgt_theme_meta is not None and tgt_theme_meta.get("number") is not None else None
+                    bridge_item = CrossLayerBridgeItem(
+                        id=str(created_tbr["id"]),
+                        source_entity_id=src_ent.id,
+                        source_entity_name=src_ent.name,
+                        source_entity_type=src_ent.type,
+                        source_document_id=body.source_document_id,
+                        source_worldview=_worldview_lit(src_wv),
+                        target_kind="theme" if resolved_theme_id is not None else "kb",
+                        target_theme_number=t_num,
+                        target_theme_label=str(tgt_theme_meta["label"] or "") if tgt_theme_meta is not None else "",
+                        target_kb_number=tgt_kb_meta["number"] if tgt_kb_meta is not None else None,
+                        target_kb_label=tgt_kb_meta["label"] if tgt_kb_meta is not None else "",
+                        target_worldview=_worldview_lit(target_wv),
+                        canonical_kb_number=tgt_kb_meta["number"] if tgt_kb_meta is not None else None,
+                        canonical_kb_label=tgt_kb_meta["label"] if tgt_kb_meta is not None else "",
+                        target_entity_id=target_ent["id"],
+                        target_name=target_ent["name"],
+                        target_norm_name=target_ent["norm_name"],
+                        target_entity_type=target_ent["type"],
+                        target_summary="",
+                        bridge_kind=body.bridge_kind,
+                        origin="manual",
+                        status=body.status,
+                        confidence=float(created_tbr["confidence"]),
+                        rationale=str(created_tbr.get("rationale") or ""),
+                        created_at=float(created_tbr["created_at"]),
+                        updated_at=float(created_tbr["updated_at"]),
+                    )
+                    return BridgeDetailResponse(kb_number=kb_number_str(kb), bridge=bridge_item)
+
                 created = layer_bridges.upsert_bridge(
                     conn,
                     source_kb_id=kb.id,
@@ -790,7 +850,7 @@ def build_layer_handlers(ctx: V1Context) -> dict[str, Any]:
                     target_entity_type=target_ent["type"],
                     bridge_kind=body.bridge_kind,
                     origin="manual",
-                    status="active",
+                    status=body.status,
                     confidence=float(body.confidence),
                     rationale=body.rationale.strip(),
                 )
@@ -836,6 +896,36 @@ def build_layer_handlers(ctx: V1Context) -> dict[str, Any]:
         def _write() -> DeleteBridgeResponse:
             conn = dbm.connect_existing(ctx.settings.db_file)
             try:
+                if layer_bridges.parse_virtual_bridge_id(bridge_id) is not None:
+                    if not reject:
+                        raise V1Error(422, "virtual_bridge_requires_reject", "Auto-projected or theme-inherited bridges must be hidden using ?reject=true")
+                    rejected_row = layer_bridges.reject_virtual_bridge(conn, source_kb_id=kb.id, bridge_id=bridge_id)
+                    if rejected_row is None:
+                        raise not_found_error("Bridge not found")
+                    conn.commit()
+                    return DeleteBridgeResponse(
+                        kb_number=kb_number_str(kb),
+                        bridge_id=bridge_id,
+                        deleted=False,
+                        status="rejected",
+                    )
+
+                tbr = layer_bridges.get_theme_bridge(conn, bridge_id)
+                if tbr is not None:
+                    if kb.is_personal or int(tbr["source_theme_id"]) not in set(themes_store.themes_of_kb(conn, kb.id)):
+                        raise not_found_error("Bridge not found")
+                    if reject:
+                        conn.execute("UPDATE theme_layer_bridges SET status='rejected', updated_at=? WHERE id=?", (time.time(), bridge_id))
+                    else:
+                        conn.execute("DELETE FROM theme_layer_bridges WHERE id=?", (bridge_id,))
+                    conn.commit()
+                    return DeleteBridgeResponse(
+                        kb_number=kb_number_str(kb),
+                        bridge_id=bridge_id,
+                        deleted=not reject,
+                        status="rejected" if reject else "deleted",
+                    )
+
                 existing = layer_bridges.get_bridge(conn, bridge_id)
                 if existing is None or int(existing["source_kb_id"]) != int(kb.id):
                     raise not_found_error("Bridge not found")
@@ -850,6 +940,10 @@ def build_layer_handlers(ctx: V1Context) -> dict[str, Any]:
                     deleted=not reject,
                     status="rejected" if reject else "deleted",
                 )
+            except (layer_bridges.LayerBridgeError, BridgeWorldviewError) as exc:
+                conn.rollback()
+                _raise_domain_error(exc)
+                raise
             finally:
                 conn.close()
 

@@ -723,7 +723,7 @@ def build_kb_handlers(ctx: V1Context) -> dict[str, Any]:
 
     @v1_endpoint
     async def get_theme_graph(request: Request) -> JSONResponse:
-        enforce_v1_auth_policy(request)
+        principal = enforce_v1_auth_policy(request)
         reject_retired_params(request)
         params = request.query_params
         raw_theme = str(request.path_params.get("theme_number") or "").strip()
@@ -736,6 +736,23 @@ def build_kb_handlers(ctx: V1Context) -> dict[str, Any]:
             max_nodes = parse_limit(params.get("max_nodes"), default=600, minimum=1, maximum=1200)
         except ValueError as exc:
             raise V1Error(400, "invalid_max_nodes", "max_nodes must be an integer between 1 and 1200") from exc
+        raw_layers = (params.get("layers") or "").strip().lower()
+        if not raw_layers or raw_layers in ("0", "false"):
+            include_layers = False
+        elif raw_layers in ("1", "true"):
+            include_layers = True
+        else:
+            raise V1Error(400, "invalid_layers", "layers must be 0 or 1")
+        try:
+            max_remote_layers = parse_limit(params.get("max_remote_layers"), default=3, minimum=1, maximum=5)
+        except ValueError as exc:
+            raise V1Error(400, "invalid_max_remote_layers", "max_remote_layers must be an integer between 1 and 5") from exc
+        try:
+            max_remote_nodes = parse_limit(params.get("max_remote_nodes"), default=48, minimum=1, maximum=100)
+        except ValueError as exc:
+            raise V1Error(400, "invalid_max_remote_nodes", "max_remote_nodes must be an integer between 1 and 100") from exc
+
+        from .graph import serialize_portal_payload
 
         def _build() -> ThemeGraphResponse | None:
             conn = dbm.connect_existing(ctx.settings.db_file, readonly=True)
@@ -743,21 +760,52 @@ def build_kb_handlers(ctx: V1Context) -> dict[str, Any]:
                 theme = themes_store.get_theme_by_number(conn, theme_num_int)
                 if theme is None or str(theme["state"] or "") != "active":
                     return None
-                data = theme_graph_payload(conn, int(theme["id"]), kb_number=kb_filter, max_nodes=max_nodes)
+                data = theme_graph_payload(
+                    conn,
+                    int(theme["id"]),
+                    kb_number=kb_filter,
+                    max_nodes=max_nodes,
+                    include_layers=include_layers,
+                    max_remote_layers=max_remote_layers,
+                    max_remote_nodes=max_remote_nodes,
+                    viewer_account_id=principal.account_id,
+                )
                 num_str = ids.format_public_id(int(theme["number"]))
                 ktype: Literal["real", "fictional"] = "fictional" if str(theme["knowledge_type"] or "") == "fictional" else "real"
                 members = [ThemeMemberKbSummary(kb_number=m["kb_number"], label=m["label"], description=m["description"], knowledge_type=m["knowledge_type"], documents=m["documents"], entities=m["entities"], url=m["url"]) for m in data["knowledge_bases"]]
                 nodes = [ThemeGraphEntityItem(**n) for n in data["nodes"]]
                 edges = [ThemeGraphEdgeItem(**e) for e in data["edges"]]
                 stats = ThemeGraphStats(**data["stats"])
-                return ThemeGraphResponse(theme_number=num_str, theme_label=str(theme["label"]), knowledge_type=ktype, nodes=nodes, edges=edges, stats=stats, knowledge_bases=members)
+                layers_out = None
+                bridges_out = None
+                if include_layers:
+                    layers_out, bridges_out = serialize_portal_payload(
+                        conn,
+                        {"layers": data.get("layers") or [], "bridges": data.get("bridges") or []},
+                        base_wv=ktype,
+                    )
+                return ThemeGraphResponse(
+                    theme_number=num_str,
+                    theme_label=str(theme["label"]),
+                    knowledge_type=ktype,
+                    nodes=nodes,
+                    edges=edges,
+                    stats=stats,
+                    knowledge_bases=members,
+                    layers=layers_out,
+                    bridges=bridges_out,
+                )
             finally:
                 conn.close()
 
         payload = await asyncio.to_thread(_build)
         if payload is None:
             raise V1Error(404, "theme_not_found", "Theme not found")
-        return JSONResponse(payload.model_dump())
+        out = payload.model_dump()
+        if not include_layers:
+            out.pop("layers", None)
+            out.pop("bridges", None)
+        return JSONResponse(out)
 
     return {
         "health": health,

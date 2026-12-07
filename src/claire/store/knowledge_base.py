@@ -1289,7 +1289,9 @@ class KnowledgeBaseManager:
                 for sql, params in (
                     ("DELETE FROM cross_layer_bridge_suggestions WHERE source_kb_id = ? OR target_kb_id = ?", (tid, tid)),
                     ("DELETE FROM cross_layer_bridges WHERE source_kb_id = ?", (tid,)),
-                    ("DELETE FROM kb_layer_subscriptions WHERE kb_id = ?", (tid,)),
+                    ("DELETE FROM kb_layer_subscriptions WHERE kb_id = ? OR target_kb_id = ?", (tid, tid)),
+                    ("DELETE FROM theme_layer_subscriptions WHERE target_kb_id = ?", (tid,)),
+                    ("DELETE FROM theme_layer_bridges WHERE target_kb_id = ? OR resolved_target_kb_id = ?", (tid, tid)),
                 ):
                     try:
                         conn.execute(sql, params)

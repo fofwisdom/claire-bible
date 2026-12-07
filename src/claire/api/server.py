@@ -2567,76 +2567,6 @@ def create_app(
 
         return await asyncio.to_thread(_curate)
 
-    async def kb_forks_route(request: Request) -> JSONResponse:
-        """``POST /kb/{number}/forks``: an active account forks a shared knowledge base into a new shared knowledge base (design Section 9.8). The copy runs in this request, without an LLM call and without a new embedding. A personal knowledge base that the requester reads gets 403 ``kb_fork_shared_only`` (CT15)."""
-        kb = _select_kb(request)
-        principal = request_principal(request)
-        if principal.account_id is None:
-            raise HTTPException(status_code=404, detail="theme not found")
-        if kb.is_personal:
-            return JSONResponse({"error": "kb_fork_shared_only"}, status_code=403)
-        decision = _kb_decide(request, kb, "fork")
-        if decision != "allow":
-            raise HTTPException(status_code=403 if decision == "forbidden" else 404, detail="kb_capability_required" if decision == "forbidden" else "theme not found")
-        raw_bytes = await request.body()
-        body = {} if not raw_bytes else await _json_object(request)
-        req_kt = body.get("knowledge_type")
-        if "knowledge_type" in body and req_kt is not None:
-            if not isinstance(req_kt, str) or req_kt not in worldview.WORLDVIEWS:
-                return JSONResponse({"error": "knowledge_type_invalid"}, status_code=400)
-
-        def _read_source_wv() -> str:
-            if s.db_file.is_file():
-                conn = dbm.connect_existing(s.db_file, readonly=True)
-                try:
-                    return worldview.effective_worldview(conn, kb.id)
-                except (KeyError, ValueError):
-                    pass
-                finally:
-                    conn.close()
-            return kb.effective_knowledge_type or kb.knowledge_type or "real"
-
-        source_wv = await asyncio.to_thread(_read_source_wv)
-        target_kt = req_kt if ("knowledge_type" in body and req_kt is not None) else source_wv
-        try:
-            worldview.check_worldview_firewall(source_wv, target_kt, operation="fork")
-        except worldview.WorldviewFirewallError as exc:
-            return JSONResponse({"error": exc.code, "details": exc.to_details()}, status_code=exc.status_code)
-        account_id = int(principal.account_id)
-
-        def _fork() -> JSONResponse:
-            try:
-                fork = theme_mgr.define_kb(f"{kb.label} (fork)", description=kb.description, icon=kb.icon, account_id=account_id, knowledge_type=target_kt, seed_entities=list(kb.seed_entities) or None)
-            except ValueError as exc:
-                return JSONResponse({"error": str(exc)}, status_code=400)
-            conn = dbm.connect_existing(s.db_file)
-            try:
-                try:
-                    counts = contributions.fork_copy(conn, Path(s.data_dir), source_kb_id=kb.id, target_kb_id=fork.id, account_id=account_id)
-                    conn.commit()
-                except contributions.ContributionError as exc:
-                    conn.rollback()
-                    conn.close()
-                    theme_mgr.delete_kb(fork.id, purge=True)
-                    details = {k: exc.extra[k] for k in ("source_worldview", "target_worldview", "operation") if k in exc.extra}
-                    payload: dict[str, Any] = {"error": exc.code}
-                    if details:
-                        payload["details"] = details
-                    return JSONResponse(payload, status_code=exc.status)
-                except Exception as exc:  # noqa: BLE001 - a fork that did not complete must not stay as an empty knowledge base
-                    conn.rollback()
-                    _log_operation_failure(request, "kb fork", exc)
-                    conn.close()
-                    theme_mgr.delete_kb(fork.id, purge=True)
-                    return JSONResponse({"error": "fork_failed"}, status_code=500)
-            finally:
-                conn.close()
-            theme_mgr.reload()
-            _after_kb_founded(fork.id, account_id)
-            return JSONResponse({"ok": True, "knowledge_base": theme_mgr.get_kb(fork.id).to_dict(), "forked_from": ids.format_public_id(kb.number), **counts}, status_code=201)
-
-        return await asyncio.to_thread(_fork)
-
     async def kb_contributions_route(request: Request) -> Response:
         """``GET /kb/{number}/contributions``: the visible contributions for each reader; each state for a reviewer; the own contributions of the requester in each state."""
         kb = _shared_kb_of_path(request)
@@ -9137,7 +9067,6 @@ def create_app(
         Route("/remote-collaborators", kb_remote_collaborators_route, methods=["GET", "HEAD", "POST"]),
         Route("/remote-collaborators/{grant}", kb_remote_collaborator_route, methods=["DELETE"]),
         Route("/api/kb/remote-grants", kb_remote_grants_route, methods=["GET", "HEAD"]),
-        Route("/forks", kb_forks_route, methods=["POST"]),
         Route("/contributions", kb_contribute_route, methods=["POST"]),
         Route("/contributions", kb_contributions_route, methods=["GET", "HEAD"]),
         Route("/contributions/{number}", kb_contribution_withdraw_route, methods=["DELETE"]),

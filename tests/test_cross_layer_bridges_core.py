@@ -76,6 +76,8 @@ def test_ontology_bridges_pure_module_and_worldview_matrix() -> None:
                 assert "sqlite3" not in alias.name.lower() and "extract" not in alias.name.lower()
         elif isinstance(node, ast.ImportFrom):
             mod = node.module or ""
+            if node.level == 1 and not mod and [a.name for a in node.names] == ["tbox"]:
+                continue
             assert "sqlite3" not in mod.lower() and "claire" not in mod.lower() and node.level == 0
 
     allowed_cases = (
@@ -343,9 +345,11 @@ def test_subscription_quota_lifecycle_transitions_and_portal_subgraph(tmp_path: 
 
         # Lifecycle 1: Theme merge (t_a -> t_b) moves subscriptions & bridges and deduplicates conflicts.
         themes_store.merge_themes(conn, source_id=t_a["id"], target_id=t_b["id"])
+        subs_after = layer_bridges.list_subscriptions(conn, kb_id=personal.id)
+        assert [s["target_theme_id"] for s in subs_after] == [t_b["id"]]
         merge_counts = layer_bridges.on_theme_merged(conn, source_theme_id=t_a["id"], target_theme_id=t_b["id"])
-        assert merge_counts["subscriptions_deduped"] == 1
-        assert merge_counts["bridges_migrated"] == 2
+        assert merge_counts["subscriptions_deduped"] == 0
+        assert merge_counts["bridges_migrated"] == 0
         # br_work matches 'ent_fb_work' by norm_name; br_char has no 'Vesper' in fic_alt -> falls back to fic_primary or stales when canon is fic_alt.
         moved_work = layer_bridges.get_bridge(conn, br_work["id"])
         moved_char = layer_bridges.get_bridge(conn, br_char["id"])
@@ -646,5 +650,219 @@ def test_v72_to_v73_idempotent_migration_and_direct_kb_reference_layers(tmp_path
         assert layer_bridges.delete_subscription_by_target(conn, kb_id=21, target_kb_id=22) is True
         assert layer_bridges.delete_subscription_by_target(conn, kb_id=21, target_kb_id=22) is False
         conn.commit()
+    finally:
+        conn.close()
+
+
+def test_v73_to_v74_one_time_bridge_reset_and_idempotency(tmp_path: Path) -> None:
+    s = _make_settings(tmp_path)
+    km = KnowledgeBaseManager(s)
+    conn = dbm.connect(s.db_file)
+    try:
+        dbm.init_db(conn)
+        _insert_account(conn, 2, "alice")
+        conn.commit()
+    finally:
+        conn.close()
+
+    fic_kb = km.define_kb("Legacy Fic KB", knowledge_type="fictional", is_public=True, account_id=2)
+    real_kb = km.define_kb("Legacy Real KB", knowledge_type="real", is_public=True, account_id=2)
+
+    conn = dbm.connect(s.db_file)
+    try:
+        t_fic = themes_store.create_theme(conn, label="Legacy Fic Theme", knowledge_type="fictional")
+        t_real = themes_store.create_theme(conn, label="Legacy Real Theme", knowledge_type="real")
+        themes_store.add_theme_member(conn, theme_id=t_fic["id"], kb_id=fic_kb.id, source="admin")
+        themes_store.add_theme_member(conn, theme_id=t_real["id"], kb_id=real_kb.id, source="admin")
+        conn.execute("UPDATE themes SET canonical_kb_id=? WHERE id=?", (fic_kb.id, t_fic["id"]))
+        conn.execute("UPDATE themes SET canonical_kb_id=? WHERE id=?", (real_kb.id, t_real["id"]))
+
+        _insert_doc(conn, "doc_v73_fic", fic_kb.id, title="Fic Doc")
+        _insert_doc(conn, "doc_v73_real", real_kb.id, title="Real Doc")
+        _insert_entity(conn, "ent_v73_f1", fic_kb.id, "Sachertorte", etype="Concept", sources=["doc_v73_fic"])
+        _insert_entity(conn, "ent_v73_f2", fic_kb.id, "Vienna", etype="Location", sources=["doc_v73_fic"])
+        dbm.upsert_relation(conn, dbm.Relation(id="rel_v73_f", type="located_in", source_id="ent_v73_f1", target_id="ent_v73_f2", sources=["doc_v73_fic"]), kb_id=fic_kb.id, commit=False)
+        _insert_entity(conn, "ent_v73_r1", real_kb.id, "Sachertorte", etype="Concept", sources=["doc_v73_real"])
+
+        layer_bridges.create_subscription(conn, kb_id=fic_kb.id, target_kb_id=real_kb.id, created_by_account_id=2)
+        layer_bridges.upsert_bridge(conn, source_kb_id=fic_kb.id, source_entity_id="ent_v73_f1", source_document_id="doc_v73_fic", target_kb_id=real_kb.id, resolved_target_kb_id=real_kb.id, resolved_target_entity_id="ent_v73_r1", target_norm_name="sachertorte", target_entity_type="Concept", bridge_kind="based_on_real", origin="manual")
+        layer_bridges.upsert_suggestion(conn, source_kb_id=fic_kb.id, source_entity_id="ent_v73_f1", source_document_id="doc_v73_fic", target_kb_id=real_kb.id, target_entity_id="ent_v73_r1", target_norm_name="sachertorte", target_entity_type="Concept", proposed_bridge_kind="based_on_real", score=0.9)
+
+        # Simulate pre-v74 state.
+        conn.execute("UPDATE meta SET value='73' WHERE key='schema_version'")
+        conn.execute("DROP TABLE IF EXISTS theme_layer_bridges")
+        conn.execute("DROP TABLE IF EXISTS theme_layer_subscriptions")
+        conn.execute("DROP INDEX IF EXISTS idx_entities_norm_kb")
+        conn.commit()
+    finally:
+        conn.close()
+
+    # Upgrading v73 -> v74 performs 1-time bridge reset & clears canonical_kb_id, preserving non-bridge content.
+    conn = dbm.connect(s.db_file)
+    try:
+        dbm.init_db(conn)
+        assert dbm.stored_schema_version(conn) == dbm.SCHEMA_VERSION >= 74
+        assert conn.execute("SELECT COUNT(*) FROM kb_layer_subscriptions").fetchone()[0] == 0
+        assert conn.execute("SELECT COUNT(*) FROM cross_layer_bridges").fetchone()[0] == 0
+        assert conn.execute("SELECT COUNT(*) FROM cross_layer_bridge_suggestions").fetchone()[0] == 0
+        assert conn.execute("SELECT COUNT(*) FROM themes WHERE canonical_kb_id IS NOT NULL").fetchone()[0] == 0
+        assert conn.execute("SELECT COUNT(*) FROM documents").fetchone()[0] == 2
+        assert conn.execute("SELECT COUNT(*) FROM entities").fetchone()[0] == 3
+        assert conn.execute("SELECT COUNT(*) FROM relations").fetchone()[0] == 1
+        assert conn.execute("SELECT COUNT(*) FROM knowledge_bases WHERE is_personal=0").fetchone()[0] == 2
+        assert conn.execute("SELECT COUNT(*) FROM themes").fetchone()[0] == 2
+        assert conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='theme_layer_subscriptions'").fetchone() is not None
+        assert conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='theme_layer_bridges'").fetchone() is not None
+        assert conn.execute("SELECT 1 FROM sqlite_master WHERE type='index' AND name='idx_entities_norm_kb'").fetchone() is not None
+
+        # Post-v74 bridges survive subsequent init_db() calls (A3 idempotency).
+        post_br = layer_bridges.upsert_bridge(conn, source_kb_id=fic_kb.id, source_entity_id="ent_v73_f1", source_document_id="doc_v73_fic", target_kb_id=real_kb.id, resolved_target_kb_id=real_kb.id, resolved_target_entity_id="ent_v73_r1", target_norm_name="sachertorte", target_entity_type="Concept", bridge_kind="based_on_real", origin="manual")
+        conn.commit()
+    finally:
+        conn.close()
+
+    conn = dbm.connect(s.db_file)
+    try:
+        dbm.init_db(conn)
+        assert conn.execute("SELECT COUNT(*) FROM cross_layer_bridges").fetchone()[0] == 1
+        assert layer_bridges.get_bridge(conn, post_br["id"]) is not None
+    finally:
+        conn.close()
+
+
+def test_global_real_auto_projection_cb7_tiebreak_and_optout(tmp_path: Path) -> None:
+    s = _make_settings(tmp_path)
+    km = KnowledgeBaseManager(s)
+    conn = dbm.connect(s.db_file)
+    try:
+        dbm.init_db(conn)
+        _insert_account(conn, 2, "alice")
+        _insert_account(conn, 3, "bob")
+        conn.commit()
+    finally:
+        conn.close()
+
+    fic_shared = km.define_kb("Reverse: 1999", knowledge_type="fictional", is_public=True, account_id=2)
+    fic_personal = km.define_kb("Alice Fic Notes", is_personal=True, is_public=False, account_id=2)
+    real_pastry = km.define_kb("제과", knowledge_type="real", is_public=True, account_id=2)
+    real_tie = km.define_kb("오스트리아 역사", knowledge_type="real", is_public=True, account_id=2)
+    real_priv = km.define_kb("Bob Private Real KB", is_personal=True, is_public=False, account_id=3)
+    real_reader = km.define_kb("일반 실제 KB", knowledge_type="real", is_public=True, account_id=2)
+
+    conn = dbm.connect(s.db_file)
+    try:
+        _insert_doc(conn, "doc_f_sh", fic_shared.id, title="Vienna 1913", worldview_hint="fictional")
+        _insert_entity(conn, "ent_f_cake", fic_shared.id, "Sachertorte", etype="Concept", sources=["doc_f_sh"])
+        _insert_entity(conn, "ent_f_tool", fic_shared.id, "Franz Sacher", etype="Tool", sources=["doc_f_sh"])
+        _insert_entity(conn, "ent_f_priv_only", fic_shared.id, "SecretKey", etype="Concept", sources=["doc_f_sh"])
+
+        _insert_doc(conn, "doc_f_pers", fic_personal.id, title="Personal Fic Draft", worldview_hint="fictional")
+        _insert_entity(conn, "ent_fp_cake", fic_personal.id, "Sachertorte", etype="Concept", sources=["doc_f_pers"])
+        worldview.recompute_personal_worldview(conn, fic_personal.id)
+
+        _insert_doc(conn, "doc_r_p1", real_pastry.id, title="Sacher Recipe", worldview_hint="real")
+        _insert_doc(conn, "doc_r_p2", real_pastry.id, title="Sacher History", worldview_hint="real")
+        _insert_entity(conn, "ent_r_cake_1", real_pastry.id, "Sachertorte", etype="Concept", sources=["doc_r_p1", "doc_r_p2"], observations=["1832 chocolate cake."])
+        _insert_entity(conn, "ent_r_baker", real_pastry.id, "Franz Sacher", etype="Person", sources=["doc_r_p1"], observations=["Austrian confectioner."])
+
+        _insert_doc(conn, "doc_r_tie", real_tie.id, title="Cafe Sacher", worldview_hint="real")
+        _insert_entity(conn, "ent_r_cake_2", real_tie.id, "Sachertorte", etype="Concept", sources=["doc_r_tie"], observations=["Vienna cake."])
+
+        _insert_doc(conn, "doc_r_priv", real_priv.id, title="Private Doc", worldview_hint="real")
+        _insert_entity(conn, "ent_r_priv", real_priv.id, "SecretKey", etype="Concept", sources=["doc_r_priv"])
+
+        _insert_doc(conn, "doc_r_rd", real_reader.id, title="Other Real Doc", worldview_hint="real")
+        _insert_entity(conn, "ent_r_rd", real_reader.id, "Eiffel Tower", etype="Concept", sources=["doc_r_rd"])
+        conn.commit()
+
+        # Both fictional shared and fictional personal KBs auto-project Sachertorte from real_pastry (higher evidence=2, lower KB ID tie-break), 0 DB rows stored.
+        assert conn.execute("SELECT COUNT(*) FROM cross_layer_bridges").fetchone()[0] == 0
+        v_shared = layer_bridges.list_virtual_bridges_for_kb(conn, kb_id=fic_shared.id)
+        assert len(v_shared) == 1
+        br = v_shared[0]
+        assert br["origin"] == "global_real_auto"
+        assert br["bridge_kind"] == "based_on_real"
+        assert br["resolved_target_kb_id"] == real_pastry.id
+        assert br["resolved_target_entity_id"] == "ent_r_cake_1"
+        # CB7 disjoint-class homonym (Tool Franz Sacher vs Person Franz Sacher) & non-public SecretKey are excluded.
+        assert not any(b["source_entity_id"] in ("ent_f_tool", "ent_f_priv_only") for b in v_shared)
+
+        v_pers = layer_bridges.list_virtual_bridges_for_kb(conn, kb_id=fic_personal.id)
+        assert len(v_pers) == 1 and v_pers[0]["origin"] == "global_real_auto" and v_pers[0]["resolved_target_kb_id"] == real_pastry.id
+
+        # real -> real is NOT globally auto-projected.
+        assert layer_bridges.list_virtual_bridges_for_kb(conn, kb_id=real_reader.id) == []
+
+        # Portal subgraph exposes the auto-projected layer for fic_shared.
+        portal = layer_bridges.query_portal_subgraph(conn, kb_id=fic_shared.id)
+        assert any(l.get("canonical_kb_id") == real_pastry.id for l in portal["layers"])
+        assert any(b["id"] == br["id"] and b["origin"] == "global_real_auto" for b in portal["bridges"])
+
+        # Per-KB opt-out tombstone hides only the rejected pair in fic_shared without affecting fic_personal.
+        rej = layer_bridges.reject_virtual_bridge(conn, source_kb_id=fic_shared.id, bridge_id=br["id"])
+        conn.commit()
+        assert rej is not None and rej["status"] == "rejected"
+        after_first_rej = layer_bridges.list_virtual_bridges_for_kb(conn, kb_id=fic_shared.id)
+        assert not any(b["id"] == br["id"] for b in after_first_rej)
+        assert len(after_first_rej) == 1 and after_first_rej[0]["resolved_target_kb_id"] == real_tie.id
+        layer_bridges.reject_virtual_bridge(conn, source_kb_id=fic_shared.id, bridge_id=after_first_rej[0]["id"])
+        conn.commit()
+        assert layer_bridges.list_virtual_bridges_for_kb(conn, kb_id=fic_shared.id) == []
+        assert len(layer_bridges.list_virtual_bridges_for_kb(conn, kb_id=fic_personal.id)) == 1
+    finally:
+        conn.close()
+
+
+def test_theme_layer_bridges_zero_duplication_and_cleanup(tmp_path: Path) -> None:
+    s = _make_settings(tmp_path)
+    km = KnowledgeBaseManager(s)
+    conn = dbm.connect(s.db_file)
+    try:
+        dbm.init_db(conn)
+        _insert_account(conn, 2, "alice")
+        conn.commit()
+    finally:
+        conn.close()
+
+    fic_a = km.define_kb("Lore Alpha", knowledge_type="fictional", is_public=True, account_id=2)
+    fic_b = km.define_kb("Lore Beta", knowledge_type="fictional", is_public=True, account_id=2)
+    real_curated = km.define_kb("Curated Architecture", knowledge_type="real", is_public=True, account_id=2)
+
+    conn = dbm.connect(s.db_file)
+    try:
+        t_src = themes_store.create_theme(conn, label="Gothic World", knowledge_type="fictional")
+        t_merge_dest = themes_store.create_theme(conn, label="Dark Lore", knowledge_type="fictional")
+        themes_store.add_theme_member(conn, theme_id=t_src["id"], kb_id=fic_a.id, source="admin")
+        themes_store.add_theme_member(conn, theme_id=t_src["id"], kb_id=fic_b.id, source="admin")
+
+        _insert_doc(conn, "doc_a", fic_a.id, title="Alpha Cathedral", worldview_hint="fictional")
+        _insert_entity(conn, "ent_a_fly", fic_a.id, "Flying Buttress Clue", etype="Concept", sources=["doc_a"])
+        _insert_doc(conn, "doc_b", fic_b.id, title="Beta Cathedral", worldview_hint="fictional")
+        _insert_entity(conn, "ent_b_fly", fic_b.id, "Flying Buttress Clue", etype="Concept", sources=["doc_b"])
+        _insert_doc(conn, "doc_r", real_curated.id, title="Gothic Vaulting", worldview_hint="real")
+        _insert_entity(conn, "ent_r_fly", real_curated.id, "Flying Buttress", etype="Concept", sources=["doc_r"], observations=["Masonry arch support."])
+
+        # Store 1 row in theme_layer_subscriptions & 1 row in theme_layer_bridges -> projects into BOTH sibling fictional KBs with 0 rows in cross_layer_bridges.
+        layer_bridges.create_theme_subscription(conn, source_theme_id=t_src["id"], target_kb_id=real_curated.id, created_by_account_id=2)
+        tb = layer_bridges.upsert_theme_bridge(conn, source_theme_id=t_src["id"], source_norm_name="Flying Buttress Clue", source_entity_type="Concept", target_kb_id=real_curated.id, resolved_target_kb_id=real_curated.id, resolved_target_entity_id="ent_r_fly", target_norm_name="Flying Buttress", target_entity_type="Concept", bridge_kind="based_on_real")
+        conn.commit()
+
+        assert conn.execute("SELECT COUNT(*) FROM theme_layer_bridges").fetchone()[0] == 1
+        assert conn.execute("SELECT COUNT(*) FROM cross_layer_bridges").fetchone()[0] == 0
+
+        va = layer_bridges.list_virtual_bridges_for_kb(conn, kb_id=fic_a.id)
+        vb = layer_bridges.list_virtual_bridges_for_kb(conn, kb_id=fic_b.id)
+        assert any(b["origin"] == "theme_inherited" and b["resolved_target_entity_id"] == "ent_r_fly" for b in va)
+        assert any(b["origin"] == "theme_inherited" and b["resolved_target_entity_id"] == "ent_r_fly" for b in vb)
+
+        # Theme merge migrates the single theme_layer_bridge row to t_merge_dest; theme delete removes it completely.
+        themes_store.merge_themes(conn, source_id=t_src["id"], target_id=t_merge_dest["id"])
+        migrated = layer_bridges.get_theme_bridge(conn, tb["id"])
+        assert migrated is not None and migrated["source_theme_id"] == t_merge_dest["id"]
+
+        themes_store.delete_theme(conn, t_merge_dest["id"])
+        conn.commit()
+        assert conn.execute("SELECT COUNT(*) FROM theme_layer_bridges").fetchone()[0] == 0
+        assert conn.execute("SELECT COUNT(*) FROM theme_layer_subscriptions").fetchone()[0] == 0
     finally:
         conn.close()

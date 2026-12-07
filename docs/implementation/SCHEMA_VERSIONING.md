@@ -60,8 +60,9 @@ v13은 사용자 기능을 더하지 않은 version이다. v9의 테이블, 컬�
 | 70 | 직전 version (아래 "v70" 절) | 문서 병합·분리 테이블(`document_merge_candidates`, `document_merge_proposals`, `document_merge_verdicts`, `document_merges`, `document_merge_members`, `document_merge_exclusions`), 캐시 `document_merge_state`, LSH 밴드 색인 `document_minhash_bands`, 점검 실행 `document_merge_runs` |
 | 71 | 직전 version (아래 "v71" 절) | 교차 레이어 세계관 브리지(`themes.canonical_kb_id`, `kb_layer_subscriptions`, `cross_layer_bridges`, `cross_layer_bridge_suggestions`, `server_settings.max_layer_subscriptions_per_kb`) |
 | 72 | 직전 version (아래 "v72" 절) | Gemini Decisions 그림자 평가: `server_settings['decisions_shadow.enabled']`, `pair_review_items.decisions_noul_context` |
-| 73 | 현재 version (아래 "v73" 절) | 직접 KB 참조 계층(`kb_layer_subscriptions.target_kb_id`, `cross_layer_bridges.target_kb_id`, nullable `target_theme_id`, 부분 고유·`COALESCE` 인덱스) |
-| 74 이상 | 미래 version | 현재 코드가 변경하지 않고 거부 |
+| 73 | 직전 version (아래 "v73" 절) | 직접 KB 참조 계층(`kb_layer_subscriptions.target_kb_id`, `cross_layer_bridges.target_kb_id`, nullable `target_theme_id`, 부분 고유·`COALESCE` 인덱스) |
+| 74 | 현재 version (아래 "v74" 절) | 공개 현실 지식 전역 자동 투영(`idx_entities_norm_kb`), 테마 공유 참조 테이블(`theme_layer_subscriptions`, `theme_layer_bridges`), `<74` 이전 브리지·구독·`canonical_kb_id` 1회 초기화 |
+| 75 이상 | 미래 version | 현재 코드가 변경하지 않고 거부 |
 
 v12는 정본 DB에 진단 테이블을 추가해 관측성 저장소 분리 원칙(PRINCIPLES A4)을 위반했던 version이므로 영구 폐기한다(`RETIRED_SCHEMA_VERSIONS`).
 
@@ -709,3 +710,14 @@ Basis: [`CROSS_LAYER_WORLDVIEW_BRIDGE_AND_25D_VISUALIZATION_DESIGN.md`](../desig
 - **[code]** Keeps `src/claire/federation/knowledge/remote_kbs.py::TABLES` unchanged at the v30 15-column tuple.
 - **[code]** `src/claire/store/layer_bridges.py` resolves direct-KB subscriptions directly to `target_kb_id` (`resolve_subscription_target`), rejects self-subscription (`422 self_layer_subscription`) and self-bridge (`422 self_layer_bridge`), enforces `CB4` via `check_bridge_worldview`, and enforces `B1` personal KB isolation.
 - **[test]** `tests/test_cross_layer_bridges_core.py`, `tests/test_cross_layer_api_mcp.py`, `tests/test_cross_layer_ingest_lexicon.py`.
+
+## v74 (global public real auto-reference, theme-shared zero-duplication bridges, and 1-time reset)
+
+Basis: owner decision (`2026-12-08`), [`CROSS_LAYER_WORLDVIEW_BRIDGE_AND_25D_VISUALIZATION_DESIGN.md`](../design/CROSS_LAYER_WORLDVIEW_BRIDGE_AND_25D_VISUALIZATION_DESIGN.md).
+
+- **[code]** `src/claire/store/db.py::SCHEMA_VERSION` is `74`. `src/claire/store/db.py::_migrate_v74_global_real_and_theme_bridges` runs idempotently on startup (`PRINCIPLES.md` A3):
+  - **One-time production bridge reset**: strictly when `stored_schema_version(conn) < 74`, clears pre-existing rows in `cross_layer_bridge_suggestions`, `cross_layer_bridges`, and `kb_layer_subscriptions`, and resets `themes.canonical_kb_id = NULL` while preserving all `documents`, `entities`, `relations`, `propositions`, `extractions`, `contributions`, `knowledge_bases`, and `themes` rows (`PRINCIPLES.md` A1).
+  - Adds index `idx_entities_norm_kb` on `entities(norm_name, kb_id)` for fast query-time Tier 1 global public real matching (`global_real_auto`).
+  - Creates `theme_layer_subscriptions` (`source_theme_id`, `target_theme_id`, `target_kb_id`, `preferred_kb_id`, `mode`, `auto_ground_ingest`, `created_by_account_id`, `created_at`, `updated_at`) and `theme_layer_bridges` (`id`, `source_theme_id`, `source_norm_name`, `source_entity_type`, `target_theme_id`, `target_kb_id`, `resolved_target_kb_id`, `resolved_target_entity_id`, `target_norm_name`, `target_entity_type`, `bridge_kind`, `origin`, `status`, `confidence`, `rationale`, `created_at`, `updated_at`) so theme-scoped bridges store one row per theme without duplicating across member KBs (`theme_inherited`).
+- **[code]** Cleanup hooks in `src/claire/store/layer_bridges.py::on_theme_deleted_or_merged_theme_layers`, `src/claire/store/themes.py::delete_theme`, `src/claire/store/themes.py::merge_themes`, and `src/claire/store/knowledge_base.py::KnowledgeBaseManager.delete_kb` cascade or re-anchor `theme_layer_subscriptions` and `theme_layer_bridges` on theme/KB lifecycle transitions.
+- **[test]** `tests/test_cross_layer_bridges_core.py`, `tests/test_cross_layer_api_mcp.py`, `tests/test_cross_layer_ingest_lexicon.py`, `tests/test_migrate.py`.
