@@ -1,6 +1,6 @@
 // Unified Document View cross-host consistency tests (docs/design/UNIFIED_DOCUMENT_VIEW_DESIGN.md; DQ1=A, DQ2=A, DQ3=A, DQ4=B, DQ5=A).
 const { test, expect } = require('@playwright/test');
-const { authenticateWithCookie, watchErrors, expectNoRawKeys, saveOptionalScreenshot } = require('./support/console_pages');
+const { authenticateWithCookie, watchErrors, expectNoRawKeys, saveVisualScreenshot } = require('./support/console_pages');
 
 test.use({ serviceWorkers: 'block' });
 
@@ -220,12 +220,12 @@ test('Unified Document View: typography, marks, prefs sync, DQ1-DQ5, heading rai
   await page.evaluate(() => { document.getElementById('rbody').scrollTop = 0; });
 
   // Capture Workspace light & dark screenshots
-  await saveOptionalScreenshot(page, 'unified-doc-view/workspace_light.png', { fullPage: false });
+  await saveVisualScreenshot(page, 'unified-doc-view/workspace_light.png', { fullPage: false });
   await setThemeMode(page, 'dark');
   const wsMetricsDark = await measureDocMetrics(page, '#rbody');
   expect(wsMetricsDark.markBg).toBe('rgb(77, 56, 0)');
   expect(wsMetricsDark.markFg).toBe('rgb(255, 223, 93)');
-  await saveOptionalScreenshot(page, 'unified-doc-view/workspace_dark.png', { fullPage: false });
+  await saveVisualScreenshot(page, 'unified-doc-view/workspace_dark.png', { fullPage: false });
   await setThemeMode(page, 'light');
 
   // Bump A+ once in Workspace (16 -> 18) and toggle 고딕 -> 명조 (serif)
@@ -279,12 +279,12 @@ test('Unified Document View: typography, marks, prefs sync, DQ1-DQ5, heading rai
   expect(await page.locator('#srail .cb-diamond-marker').count()).toBeGreaterThanOrEqual(4);
 
   // Capture Silvercord light & dark screenshots
-  await saveOptionalScreenshot(page, 'unified-doc-view/silvercord_light.png', { fullPage: false });
+  await saveVisualScreenshot(page, 'unified-doc-view/silvercord_light.png', { fullPage: false });
   await setThemeMode(page, 'dark');
   const scMetricsDark = await measureDocMetrics(page, '#wrap');
   expect(scMetricsDark.markBg).toBe('rgb(77, 56, 0)');
   expect(scMetricsDark.markFg).toBe('rgb(255, 223, 93)');
-  await saveOptionalScreenshot(page, 'unified-doc-view/silvercord_dark.png', { fullPage: false });
+  await saveVisualScreenshot(page, 'unified-doc-view/silvercord_dark.png', { fullPage: false });
   await setThemeMode(page, 'light');
 
   // Opening graph panel on Silvercord triggers lazy /graph fetch and attaches entity marks
@@ -326,12 +326,12 @@ test('Unified Document View: typography, marks, prefs sync, DQ1-DQ5, heading rai
   expect(await page.locator('#synd-rail .cb-diamond-marker').count()).toBeGreaterThanOrEqual(4);
 
   // Capture Syndication 3-pane light & dark screenshots
-  await saveOptionalScreenshot(page, 'unified-doc-view/syndication_light.png', { fullPage: false });
+  await saveVisualScreenshot(page, 'unified-doc-view/syndication_light.png', { fullPage: false });
   await setThemeMode(page, 'dark');
   const synd3MetricsDark = await measureDocMetrics(page, '#reader-content');
   expect(synd3MetricsDark.markBg).toBe('rgb(77, 56, 0)');
   expect(synd3MetricsDark.markFg).toBe('rgb(255, 223, 93)');
-  await saveOptionalScreenshot(page, 'unified-doc-view/syndication_dark.png', { fullPage: false });
+  await saveVisualScreenshot(page, 'unified-doc-view/syndication_dark.png', { fullPage: false });
   await setThemeMode(page, 'light');
 
   // Toggle 2-pane mode and verify DQ3=A centered <=780px measure

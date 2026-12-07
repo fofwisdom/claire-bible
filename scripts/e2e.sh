@@ -32,8 +32,9 @@ Required environment variable for host commands:
   CLAIRE_E2E_RUNNER=systemd   Run detached on this host (Linux).
   CLAIRE_E2E_RUNNER=docker    Run detached in the claire-toolbox:dev container.
 
-Optional environment variable:
-  E2E_SCREENSHOT_DIR          Save optional visual-inspection screenshots to this directory.
+Optional environment variables:
+  E2E_SCREENSHOT_DIR          Directory for visual-inspection screenshots (default: test-results; skipped when CI=true unless set).
+  E2E_SKIP_SCREENSHOTS=1      Skip visual-inspection screenshots.
 
 No arguments after run or start: each spec file runs in its own Playwright process.
 With arguments (a spec file name, -g <pattern>, and so on): one Playwright process gets them.
@@ -364,6 +365,12 @@ spawn_detached_docker() {
   local -a extra_env=()
   if [[ -n "${E2E_SCREENSHOT_DIR:-}" ]]; then
     extra_env+=(-e "E2E_SCREENSHOT_DIR=$E2E_SCREENSHOT_DIR")
+  fi
+  if [[ -n "${E2E_SKIP_SCREENSHOTS:-}" ]]; then
+    extra_env+=(-e "E2E_SKIP_SCREENSHOTS=$E2E_SKIP_SCREENSHOTS")
+  fi
+  if [[ -n "${CI:-}" ]]; then
+    extra_env+=(-e "CI=$CI")
   fi
   if ! docker run -d \
     --name "$UNIT" \

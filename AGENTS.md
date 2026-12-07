@@ -25,7 +25,7 @@ When you read, use each folder for its purpose. When you write, keep each folder
 
 ## E2E Screenshots
 
-- Do not write personal home paths or Antigravity `brain` artifact paths in E2E specs, and do not add unconditional `page.screenshot(...)` calls.
-- Use `saveOptionalScreenshot` from `e2e/support/console_pages.js` for optional visual-inspection captures.
-- To capture screenshots during visual inspection, run with `E2E_SCREENSHOT_DIR=test-results/<name>` (works with both `systemd` and `docker` runners), then copy only the images needed for an artifact into the artifact directory.
+- When a task adds or changes UI (including `/swarm` work), capture key views (light and dark themes where applicable) in the E2E spec with `saveVisualScreenshot(page, '<spec-slug>/<name>.png')` from `e2e/support/console_pages.js`, and inspect the generated screenshots under `test-results/`.
+- `saveVisualScreenshot` writes to `test-results/` by default (in both `systemd` and `docker` runners), supports `E2E_SCREENSHOT_DIR` as an override, and skips automatically when `CI=true` or `E2E_SKIP_SCREENSHOTS=1`.
+- Do not write personal home paths or Antigravity `brain` artifact paths in E2E specs. When an artifact or Swarm overview needs an image, copy the generated file from `test-results/` into the artifact directory after the run.
 - `tests/test_toolbox_and_e2e_runner.py` enforces the tracked-file path rule.
