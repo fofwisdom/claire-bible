@@ -143,6 +143,16 @@ After a usable step, `fetch_web` decides `doc_type` (`odt`, `pdf`, or `web`), cu
 
 `_extract_html` removes `script`, `style`, `nav`, `header`, `footer` and some app-banner classes, collects at most 12 content images (`_collect_images`, no images inside tables), converts tables (§8.1), and returns the body text. [code]
 
+`_extract_html` calls `graft_next_data_body` (`src/claire/ingest/fetchers/hydration.py`) first, for a Next.js page that has its article only in the page data and draws it in the browser. The function reads `props.pageProps` of `<script id="__NEXT_DATA__">` and puts one string at the start of `<body>`, so the links, the images, the tables, and the text of that string go through the same extraction. The string is the longest one that obeys all of these conditions: [code]
+
+- its text has at least 300 characters and is not one unbroken ASCII run or JSON;
+- its object, or the object directly above it, holds the page title (`og:title` or `<title>`; a value that is equal to the title, or that is at least 60% of it);
+- the DOM text does not show it (three 30-character probes from the string).
+
+A page that shows the article in the server HTML does not change. The text of the site frame stays after the grafted body. A page data body below 300 characters, a body in many short blocks, and the App Router stream (`self.__next_f`) are not read. [code]
+
+Run of 2026-12-07, `https://www.arte.co.kr/art/review/article/10005`: 1,083 characters (site frame only) before, 5,338 after (4,232 of article). Five more arte.co.kr article pages got their article; 12 other sites with `__NEXT_DATA__` did not change. [measured]
+
 ### 3.1 Content guard
 
 `validate_web_content(title, text)` in `src/claire/ingest/fetchers/guard.py` returns `(ok, reason)`. It rejects, by length-limited pattern checks: browser TLS error pages, bot challenges, short access-denied pages, short not-found pages, short login or paywall pages, text with less than 30% alphanumeric characters (from 300 characters), and short UI-shell or hashtag noise with low lexical diversity. The reason strings start with `blocked:` or `low_quality:`. [code]

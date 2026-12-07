@@ -222,3 +222,68 @@ def test_fetch_web_delegates_to_fetch_video_on_media_response(monkeypatch):
     assert doc.title == "Recorded Video"
     mock_fetch_video.assert_called_once_with("https://example.com/api/get-recording?id=123", full_content=False)
 
+
+
+# --- Next.js page data (__NEXT_DATA__) ---
+
+_NEXT_FRAME = "이 사이트의 평가 제도와 신고 절차를 설명하는 안내문입니다. " * 12
+
+
+def _next_page(page_props: dict, *, dom_body: str = "") -> str:
+    import json
+
+    data = json.dumps({"props": {"pageProps": page_props}, "page": "/review/[id]"}, ensure_ascii=False).replace("<", "\\u003c")
+    return (
+        '<html><head><title>사이트 : 리뷰</title><meta property="og:title" content="빈의 건축 이야기"/></head>'
+        f'<body><div id="__next"><section class="pop-wrap">{_NEXT_FRAME}</section>{dom_body}</div>'
+        f'<script id="__NEXT_DATA__" type="application/json">{data}</script></body></html>'
+    )
+
+
+def _static_only(monkeypatch, html: str) -> None:
+    """The web chain with the HTTP response ``html`` and no later step: only the static step can give the text."""
+    from types import SimpleNamespace
+
+    from claire.ingest.registry import registry
+
+    response = SimpleNamespace(status_code=200, headers={"content-type": "text/html; charset=utf-8"}, content=html.encode(), text=html, url="https://news.example.com/review/1")
+    monkeypatch.setattr("claire.ingest.fetchers.http.SafeHttpClient.get", lambda self, url, **kwargs: response)
+    monkeypatch.setattr(web, "_fetch_scrapling", lambda url: (None, "", [], {}, []))
+    monkeypatch.setattr(web, "_fetch_cdp", lambda url: (None, "", [], {}, []))
+    monkeypatch.setattr(registry, "_core", [])
+    monkeypatch.setattr(registry, "_plugin_entries_fn", lambda: [])
+
+
+def test_fetch_web_reads_body_from_next_data(monkeypatch):
+    """A Next.js page that has the article only in __NEXT_DATA__: the static step gives the article, its image, and its link."""
+    article = "<p>" + "오토 바그너는 빈 분리파의 스승이다. " * 30 + '</p><img src="https://img.example.com/photo/wagner.jpg" width="1200" height="800"/><p><a href="https://museum.example.org/wagner">박물관</a> 끝 문장.</p>'
+    other = "<p>" + "다른 기사의 본문은 이 페이지의 본문이 아니다. " * 40 + "</p>"
+    html = _next_page({
+        "data": {"review": {"id": 1, "title": "빈의 건축 이야기", "contents": article}},
+        "related": [{"title": "다른 기사", "contents": other}],
+    })
+    _static_only(monkeypatch, html)
+
+    doc = web.fetch_web("https://news.example.com/review/1", full_content=True)
+
+    assert doc.meta["fetch_via"] == "static"
+    assert doc.title == "빈의 건축 이야기"
+    assert doc.raw_text.startswith("오토 바그너는 빈 분리파의 스승이다.")
+    assert "끝 문장." in doc.raw_text
+    assert "다른 기사의 본문" not in doc.raw_text
+    assert "https://museum.example.org/wagner" in doc.meta["links"]
+    assert "https://img.example.com/photo/wagner.jpg" in [image["url"] for image in doc.meta["images"]]
+
+
+def test_fetch_web_keeps_dom_body_of_next_page(monkeypatch):
+    """A Next.js page that also has the article in the server HTML: the page data adds nothing."""
+    sentence = "오토 바그너는 빈 분리파의 스승이다. "
+    html = _next_page(
+        {"data": {"review": {"id": 1, "title": "빈의 건축 이야기", "contents": "<p>" + sentence * 30 + "</p>"}}},
+        dom_body="<article><p>" + sentence * 30 + "</p></article>",
+    )
+    _static_only(monkeypatch, html)
+
+    doc = web.fetch_web("https://news.example.com/review/1", full_content=True)
+
+    assert doc.raw_text.count(sentence.strip()) == 30

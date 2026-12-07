@@ -411,6 +411,11 @@ def _extract_html(
     except Exception as e:  # noqa: BLE001
         return None, "", [], {}, f"parse failed: {e}", []
 
+    # Next.js 페이지가 본문을 __NEXT_DATA__ 에만 두고 브라우저에서 그리면 DOM 에 본문이 없다 — 본문을 DOM 에 넣어 아래 추출이 읽게 한다.
+    from .hydration import graft_next_data_body
+
+    graft_next_data_body(tree)
+
     # 상대경로(href/src)를 절대경로로 — 링크·이미지 url 을 그대로 쓸 수 있게(이미지 보존).
     if base_url:
         try:
