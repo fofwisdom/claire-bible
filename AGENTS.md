@@ -22,3 +22,10 @@ When you read, use each folder for its purpose. When you write, keep each folder
 - Mount client-rendered panels inside `.console-host` (`console_host`) and render top-level `.console-subcard` elements directly without nested cards.
 - Use native `input[type="checkbox"][switch]` toggles and `.pref-btn` / `.pref-btn-accent` / `.pref-btn-danger` buttons. Do not add ad-hoc card, switch, button, inline fake-card, or `var(--error)` styles.
 - `tests/test_console_ui_contract.py` and `e2e/console_ui_consistency.spec.js` enforce these rules.
+
+## E2E Screenshots
+
+- Do not write personal home paths or Antigravity `brain` artifact paths in E2E specs, and do not add unconditional `page.screenshot(...)` calls.
+- Use `saveOptionalScreenshot` from `e2e/support/console_pages.js` for optional visual-inspection captures.
+- To capture screenshots during visual inspection, run with `E2E_SCREENSHOT_DIR=test-results/<name>` (works with both `systemd` and `docker` runners), then copy only the images needed for an artifact into the artifact directory.
+- `tests/test_toolbox_and_e2e_runner.py` enforces the tracked-file path rule.

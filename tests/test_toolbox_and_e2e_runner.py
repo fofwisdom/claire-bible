@@ -19,8 +19,9 @@ from ops import toolbox
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
-# Tracked paths allowed to contain /home/<name>/ or /Users/<name>/ patterns.
+# Tracked paths allowed to contain /home/<name>/, /Users/<name>/, or Antigravity brain path patterns.
 _PERSONAL_PATH_RE = re.compile(r"/(?:home|Users)/([A-Za-z0-9._-]+)/")
+_ANTIGRAVITY_BRAIN_RE = re.compile(r"\.gemini/antigravity/brain/")
 _ALLOWED_HOME_NAMES = frozenset({"claire", "linuxbrew"})
 _ALLOWED_HYGIENE_PATHS = frozenset({
     "docs/design/CONTRIBUTOR_DEVELOPMENT_ENVIRONMENT_DESIGN.md",
@@ -167,7 +168,7 @@ def test_f9_dotenv_isolation_in_tests_and_explicit_override(monkeypatch: pytest.
 
 
 def test_git_tracked_files_have_no_personal_home_paths() -> None:
-    """Fail if any tracked Git file outside the allow list contains /home/<name>/ or /Users/<name>/."""
+    """Fail if any tracked Git file outside the allow list contains /home/<name>/, /Users/<name>/, or Antigravity brain paths."""
     tracked = subprocess.run(["git", "-C", str(REPO_ROOT), "ls-files", "-z"], capture_output=True, check=True)
     violations: list[str] = []
     for raw_rel in tracked.stdout.split(b"\x00"):
@@ -187,7 +188,9 @@ def test_git_tracked_files_have_no_personal_home_paths() -> None:
             for match in _PERSONAL_PATH_RE.finditer(line):
                 if match.group(1) not in _ALLOWED_HOME_NAMES:
                     violations.append(f"{rel}:{lineno}: {match.group(0)}")
-    assert violations == [], f"Personal home path(s) found in tracked files: {violations}"
+            for match in _ANTIGRAVITY_BRAIN_RE.finditer(line):
+                violations.append(f"{rel}:{lineno}: {match.group(0)}")
+    assert violations == [], f"Disallowed personal or artifact path(s) found in tracked files: {violations}"
 
 
 def _setup_e2e_sandbox(tmp_path: Path) -> tuple[Path, Path, Path, Path]:
