@@ -29,7 +29,7 @@ T = TypeVar("T")
 DB_BUSY_TIMEOUT_MS = 30000
 DB_BUSY_TIMEOUT_SEC = 30.0
 
-SCHEMA_VERSION = 72
+SCHEMA_VERSION = 73
 SCHEMA_LINEAGE = "claire-bible/common"
 PAIR_REVIEW_BACKFILL_KEY = "pair_review_backfill_v38"
 RETIRED_SCHEMA_VERSIONS = frozenset({12})
@@ -1344,6 +1344,7 @@ def _migrate(conn: sqlite3.Connection) -> None:
     _migrate_v70_document_merge(conn)
     _migrate_v71_cross_layer_bridges(conn)
     _migrate_v72_decisions_shadow(conn)
+    _migrate_v73_direct_kb_reference_layers(conn)
     _migrate_v33_knowledge_federation_limits(conn)
     _migrate_judged_counts(conn)
     _purge_markdown_bodies(conn)
@@ -2797,6 +2798,174 @@ def _migrate_v72_decisions_shadow(conn: sqlite3.Connection) -> None:
     now = time.time()
     for key, value in INITIAL_SETTINGS.items():
         conn.execute("INSERT OR IGNORE INTO server_settings (key, value, updated_at, updated_by) VALUES (?, ?, ?, NULL)", (key, value, now))
+
+
+def _migrate_v73_direct_kb_reference_layers(conn: sqlite3.Connection) -> None:
+    """v73: allow direct knowledge-base reference layer subscriptions, bridges, and suggestions alongside theme-anchored rows without data loss. Idempotent."""
+
+    def _col_notnull(table: str, col: str) -> int | None:
+        for row in conn.execute(f"PRAGMA table_info({table})").fetchall():
+            if str(row[1]) == col:
+                return int(row[3])
+        return None
+
+    def _index_sql(index_name: str) -> str:
+        row = conn.execute("SELECT sql FROM sqlite_master WHERE type='index' AND name=?", (index_name,)).fetchone()
+        return str(row[0] or "") if row is not None else ""
+
+    has_subs = _table_exists(conn, "kb_layer_subscriptions")
+    has_bridges = _table_exists(conn, "cross_layer_bridges")
+    has_sugs = _table_exists(conn, "cross_layer_bridge_suggestions")
+    if not (has_subs or has_bridges or has_sugs):
+        return
+
+    subs_cols = _column_names(conn, "kb_layer_subscriptions") if has_subs else set()
+    bridges_cols = _column_names(conn, "cross_layer_bridges") if has_bridges else set()
+    rebuild_subs = has_subs and ("target_kb_id" not in subs_cols or _col_notnull("kb_layer_subscriptions", "target_theme_id") == 1)
+    rebuild_bridges = has_bridges and ("target_kb_id" not in bridges_cols or _col_notnull("cross_layer_bridges", "target_theme_id") == 1)
+    rebuild_sugs = has_sugs and (_col_notnull("cross_layer_bridge_suggestions", "target_theme_id") == 1)
+
+    need_rebuild = rebuild_subs or rebuild_bridges or rebuild_sugs
+    foreign_keys_on = bool(conn.execute("PRAGMA foreign_keys").fetchone()[0])
+    if need_rebuild and foreign_keys_on:
+        if conn.in_transaction:
+            conn.commit()
+        conn.execute("PRAGMA foreign_keys = OFF")
+
+    try:
+        conn.execute("SAVEPOINT v73_direct_kb_reference_layers")
+        try:
+            if rebuild_subs:
+                conn.execute("DROP TABLE IF EXISTS kb_layer_subscriptions_v73")
+                conn.execute(
+                    """
+                    CREATE TABLE kb_layer_subscriptions_v73 (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        kb_id INTEGER NOT NULL REFERENCES knowledge_bases(id) ON DELETE CASCADE,
+                        target_theme_id INTEGER REFERENCES themes(id) ON DELETE CASCADE,
+                        target_kb_id INTEGER REFERENCES knowledge_bases(id) ON DELETE CASCADE,
+                        preferred_kb_id INTEGER REFERENCES knowledge_bases(id) ON DELETE SET NULL,
+                        mode TEXT NOT NULL DEFAULT 'active' CHECK (mode IN ('active', 'paused', 'stale')),
+                        auto_ground_ingest INTEGER NOT NULL DEFAULT 1 CHECK (auto_ground_ingest IN (0, 1)),
+                        created_by_account_id INTEGER,
+                        created_at REAL NOT NULL,
+                        updated_at REAL NOT NULL,
+                        UNIQUE(kb_id, target_theme_id),
+                        CHECK ((target_theme_id IS NOT NULL AND target_kb_id IS NULL) OR (target_theme_id IS NULL AND target_kb_id IS NOT NULL))
+                    )
+                    """
+                )
+                target_kb_expr = "target_kb_id" if "target_kb_id" in subs_cols else "NULL"
+                conn.execute(
+                    f"""
+                    INSERT INTO kb_layer_subscriptions_v73 (id, kb_id, target_theme_id, target_kb_id, preferred_kb_id, mode, auto_ground_ingest, created_by_account_id, created_at, updated_at)
+                    SELECT id, kb_id, target_theme_id, {target_kb_expr}, preferred_kb_id, mode, auto_ground_ingest, created_by_account_id, created_at, updated_at
+                    FROM kb_layer_subscriptions
+                    """
+                )
+                conn.execute("DROP TABLE kb_layer_subscriptions")
+                conn.execute("ALTER TABLE kb_layer_subscriptions_v73 RENAME TO kb_layer_subscriptions")
+
+            if has_subs:
+                conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_kb_layer_subscriptions_unique_theme ON kb_layer_subscriptions(kb_id, target_theme_id) WHERE target_theme_id IS NOT NULL")
+                conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_kb_layer_subscriptions_unique_kb ON kb_layer_subscriptions(kb_id, target_kb_id) WHERE target_kb_id IS NOT NULL")
+                conn.execute("CREATE INDEX IF NOT EXISTS idx_kb_layer_subscriptions_kb ON kb_layer_subscriptions(kb_id, mode)")
+                conn.execute("CREATE INDEX IF NOT EXISTS idx_kb_layer_subscriptions_theme ON kb_layer_subscriptions(target_theme_id)")
+                conn.execute("CREATE INDEX IF NOT EXISTS idx_kb_layer_subscriptions_target_kb ON kb_layer_subscriptions(target_kb_id)")
+
+            if rebuild_bridges:
+                conn.execute("DROP TABLE IF EXISTS cross_layer_bridges_v73")
+                conn.execute(
+                    """
+                    CREATE TABLE cross_layer_bridges_v73 (
+                        id TEXT PRIMARY KEY,
+                        source_kb_id INTEGER NOT NULL REFERENCES knowledge_bases(id) ON DELETE CASCADE,
+                        source_entity_id TEXT NOT NULL REFERENCES entities(id) ON DELETE CASCADE,
+                        source_document_id TEXT REFERENCES documents(id) ON DELETE SET NULL,
+                        target_theme_id INTEGER REFERENCES themes(id) ON DELETE CASCADE,
+                        target_kb_id INTEGER REFERENCES knowledge_bases(id) ON DELETE CASCADE,
+                        resolved_target_kb_id INTEGER REFERENCES knowledge_bases(id) ON DELETE SET NULL,
+                        resolved_target_entity_id TEXT,
+                        target_norm_name TEXT NOT NULL,
+                        target_entity_type TEXT NOT NULL,
+                        bridge_kind TEXT NOT NULL CHECK (bridge_kind IN ('about_work', 'discusses_fictional', 'based_on_real', 'same_subject_cross_layer', 'canon_variant_of')),
+                        origin TEXT NOT NULL CHECK (origin IN ('ingest_grounded', 'manual', 'suggestion_accepted')),
+                        status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'stale', 'rejected')),
+                        confidence REAL NOT NULL DEFAULT 1.0 CHECK (confidence >= 0.0 AND confidence <= 1.0),
+                        rationale TEXT NOT NULL DEFAULT '',
+                        created_at REAL NOT NULL,
+                        updated_at REAL NOT NULL,
+                        CHECK (target_theme_id IS NOT NULL OR target_kb_id IS NOT NULL)
+                    )
+                    """
+                )
+                bridge_target_kb_expr = "target_kb_id" if "target_kb_id" in bridges_cols else "NULL"
+                conn.execute(
+                    f"""
+                    INSERT INTO cross_layer_bridges_v73 (id, source_kb_id, source_entity_id, source_document_id, target_theme_id, target_kb_id, resolved_target_kb_id, resolved_target_entity_id, target_norm_name, target_entity_type, bridge_kind, origin, status, confidence, rationale, created_at, updated_at)
+                    SELECT id, source_kb_id, source_entity_id, source_document_id, target_theme_id, {bridge_target_kb_expr}, resolved_target_kb_id, resolved_target_entity_id, target_norm_name, target_entity_type, bridge_kind, origin, status, confidence, rationale, created_at, updated_at
+                    FROM cross_layer_bridges
+                    """
+                )
+                conn.execute("DROP TABLE cross_layer_bridges")
+                conn.execute("ALTER TABLE cross_layer_bridges_v73 RENAME TO cross_layer_bridges")
+
+            if has_bridges:
+                bridge_idx_sql = _index_sql("idx_cross_layer_bridges_unique")
+                if rebuild_bridges or "COALESCE(target_kb_id, 0)" not in bridge_idx_sql:
+                    conn.execute("DROP INDEX IF EXISTS idx_cross_layer_bridges_unique")
+                conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_cross_layer_bridges_unique ON cross_layer_bridges(source_kb_id, source_entity_id, COALESCE(target_theme_id, 0), COALESCE(target_kb_id, 0), COALESCE(resolved_target_entity_id, target_norm_name), bridge_kind)")
+                conn.execute("CREATE INDEX IF NOT EXISTS idx_cross_layer_bridges_source ON cross_layer_bridges(source_kb_id, source_entity_id, status)")
+                conn.execute("CREATE INDEX IF NOT EXISTS idx_cross_layer_bridges_theme ON cross_layer_bridges(target_theme_id, resolved_target_kb_id, status)")
+                conn.execute("CREATE INDEX IF NOT EXISTS idx_cross_layer_bridges_target_kb ON cross_layer_bridges(target_kb_id, resolved_target_kb_id, status)")
+                conn.execute("CREATE INDEX IF NOT EXISTS idx_cross_layer_bridges_doc ON cross_layer_bridges(source_kb_id, source_document_id)")
+
+            if rebuild_sugs:
+                conn.execute("DROP TABLE IF EXISTS cross_layer_bridge_suggestions_v73")
+                conn.execute(
+                    """
+                    CREATE TABLE cross_layer_bridge_suggestions_v73 (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        source_kb_id INTEGER NOT NULL REFERENCES knowledge_bases(id) ON DELETE CASCADE,
+                        source_entity_id TEXT NOT NULL REFERENCES entities(id) ON DELETE CASCADE,
+                        source_document_id TEXT REFERENCES documents(id) ON DELETE CASCADE,
+                        target_theme_id INTEGER REFERENCES themes(id) ON DELETE CASCADE,
+                        target_kb_id INTEGER NOT NULL REFERENCES knowledge_bases(id) ON DELETE CASCADE,
+                        target_entity_id TEXT NOT NULL,
+                        target_norm_name TEXT NOT NULL,
+                        target_entity_type TEXT NOT NULL,
+                        proposed_bridge_kind TEXT NOT NULL CHECK (proposed_bridge_kind IN ('about_work', 'discusses_fictional', 'based_on_real', 'same_subject_cross_layer', 'canon_variant_of')),
+                        score REAL NOT NULL CHECK (score >= 0.0 AND score <= 1.0),
+                        status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'accepted', 'dismissed')),
+                        created_at REAL NOT NULL,
+                        updated_at REAL NOT NULL
+                    )
+                    """
+                )
+                conn.execute(
+                    """
+                    INSERT INTO cross_layer_bridge_suggestions_v73 (id, source_kb_id, source_entity_id, source_document_id, target_theme_id, target_kb_id, target_entity_id, target_norm_name, target_entity_type, proposed_bridge_kind, score, status, created_at, updated_at)
+                    SELECT id, source_kb_id, source_entity_id, source_document_id, target_theme_id, target_kb_id, target_entity_id, target_norm_name, target_entity_type, proposed_bridge_kind, score, status, created_at, updated_at
+                    FROM cross_layer_bridge_suggestions
+                    """
+                )
+                conn.execute("DROP TABLE cross_layer_bridge_suggestions")
+                conn.execute("ALTER TABLE cross_layer_bridge_suggestions_v73 RENAME TO cross_layer_bridge_suggestions")
+
+            if has_sugs:
+                sug_idx_sql = _index_sql("idx_cross_layer_suggestions_unique")
+                if rebuild_sugs or "COALESCE(target_theme_id, 0)" not in sug_idx_sql:
+                    conn.execute("DROP INDEX IF EXISTS idx_cross_layer_suggestions_unique")
+                conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_cross_layer_suggestions_unique ON cross_layer_bridge_suggestions(source_kb_id, source_entity_id, COALESCE(target_theme_id, 0), target_kb_id, target_entity_id, proposed_bridge_kind)")
+                conn.execute("CREATE INDEX IF NOT EXISTS idx_cross_layer_suggestions_kb_status ON cross_layer_bridge_suggestions(source_kb_id, status, score DESC)")
+        except Exception:
+            conn.execute("ROLLBACK TO SAVEPOINT v73_direct_kb_reference_layers")
+            conn.execute("RELEASE SAVEPOINT v73_direct_kb_reference_layers")
+            raise
+        conn.execute("RELEASE SAVEPOINT v73_direct_kb_reference_layers")
+    finally:
+        if need_rebuild and foreign_keys_on:
+            conn.execute("PRAGMA foreign_keys = ON")
 
 
 def _migrate_v71_cross_layer_bridges(conn: sqlite3.Connection) -> None:
@@ -8912,19 +9081,20 @@ def heal_graph(
     # 5b. Clean orphan cross-layer bridges and mark stale targets.
     if _table_exists(conn, "cross_layer_bridges"):
         has_themes = _table_exists(conn, "themes")
-        missing_cond = "source_entity_id NOT IN (SELECT id FROM entities)"
+        br_cols = _column_names(conn, "cross_layer_bridges")
+        missing_parts = ["source_entity_id NOT IN (SELECT id FROM entities)"]
         if has_themes:
-            missing_cond = f"({missing_cond} OR target_theme_id NOT IN (SELECT id FROM themes))"
+            missing_parts.append("(target_theme_id IS NOT NULL AND target_theme_id NOT IN (SELECT id FROM themes))")
+        if "target_kb_id" in br_cols:
+            missing_parts.append("(target_kb_id IS NOT NULL AND target_kb_id NOT IN (SELECT id FROM knowledge_bases))")
+        missing_cond = f"({' OR '.join(missing_parts)})"
         del_br_p: list[Any] = []
         if kb_id is not None:
             missing_cond += " AND source_kb_id = ?"
             del_br_p.append(kb_id)
         conn.execute(f"DELETE FROM cross_layer_bridges WHERE {missing_cond}", tuple(del_br_p))
 
-        stale_cond = (
-            "status = 'active' AND resolved_target_kb_id IS NOT NULL AND resolved_target_entity_id IS NOT NULL "
-            "AND NOT EXISTS (SELECT 1 FROM entities e WHERE e.id = cross_layer_bridges.resolved_target_entity_id AND e.kb_id = cross_layer_bridges.resolved_target_kb_id)"
-        )
+        stale_cond = "status = 'active' AND resolved_target_kb_id IS NOT NULL AND resolved_target_entity_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM entities e WHERE e.id = cross_layer_bridges.resolved_target_entity_id AND e.kb_id = cross_layer_bridges.resolved_target_kb_id)"
         stale_p: list[Any] = [time.time()]
         if kb_id is not None:
             stale_cond += " AND (source_kb_id = ? OR resolved_target_kb_id = ?)"
@@ -8933,12 +9103,13 @@ def heal_graph(
 
     if _table_exists(conn, "cross_layer_bridge_suggestions"):
         has_themes = _table_exists(conn, "themes")
-        sug_cond = (
-            "(source_entity_id NOT IN (SELECT id FROM entities) "
-            "OR NOT EXISTS (SELECT 1 FROM entities e WHERE e.id = cross_layer_bridge_suggestions.target_entity_id AND e.kb_id = cross_layer_bridge_suggestions.target_kb_id)"
-            + (" OR target_theme_id NOT IN (SELECT id FROM themes)" if has_themes else "")
-            + ")"
-        )
+        sug_parts = [
+            "source_entity_id NOT IN (SELECT id FROM entities)",
+            "NOT EXISTS (SELECT 1 FROM entities e WHERE e.id = cross_layer_bridge_suggestions.target_entity_id AND e.kb_id = cross_layer_bridge_suggestions.target_kb_id)",
+        ]
+        if has_themes:
+            sug_parts.append("(target_theme_id IS NOT NULL AND target_theme_id NOT IN (SELECT id FROM themes))")
+        sug_cond = f"({' OR '.join(sug_parts)})"
         sug_p: list[Any] = []
         if kb_id is not None:
             sug_cond += " AND (source_kb_id = ? OR target_kb_id = ?)"

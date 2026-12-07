@@ -232,8 +232,12 @@
       el.innerHTML = `<div class="synd-empty">${esc(tr(F.selectedId ? "synd.client.loading" : "synd.feeds.select_prompt"))}</div>`;
       return;
     }
+    const itemLinks = window.ClaireSyndicationLinks ? window.ClaireSyndicationLinks.extractSafeLinks(item) : [];
+    const primaryLink = itemLinks.length ? itemLinks[0].url : "";
+    const linkChips = window.ClaireSyndicationLinks ? window.ClaireSyndicationLinks.renderLinkChipsHtml(item) : "";
     const actions = `<div class="synd-reader-actions">${starButton(item, "tt-btn")}
       <button type="button" class="tt-btn" data-feed-read="${esc(item.id)}">${esc(tr(item.unread ? "synd.client.action.mark_read" : "synd.client.action.mark_unread"))}</button>
+      ${primaryLink ? `<button type="button" class="tt-btn" data-send-url-stage2="${esc(primaryLink)}">${ic("plus")} ${esc(tr("synd.link.ingest_btn"))}</button>` : ""}
       ${item.url ? `<button type="button" class="tt-btn" data-feed-share="${esc(item.id)}">${ic("link")} ${esc(tr("synd.feeds.share_link"))}</button>` : ""}
       ${documentButtons(item, "tt-btn", true)}
       ${item.linked ? `<button type="button" class="tt-btn tt-btn-pri" data-feed-publish="${esc(item.id)}">${ic("megaphone")} ${esc(tr("synd.client.action.publish"))}</button>` : ""}
@@ -251,6 +255,7 @@
       </header>
       <h3 class="synd-entry-title">${esc(item.title || tr("synd.feeds.untitled"))}</h3>
       ${tags ? `<div class="synd-feed-tags">${tags}</div>` : ""}
+      ${linkChips}
       ${body}
     </section></div>`;
   }

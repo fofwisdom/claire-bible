@@ -587,3 +587,64 @@ def test_purge_heal_rollback_and_delete_kb_cleanup(tmp_path: Path) -> None:
         assert verify.execute("SELECT COUNT(*) FROM cross_layer_bridge_suggestions WHERE target_kb_id IN (?, ?)", (fic_shared.id, fic_fallback.id)).fetchone()[0] == 0
     finally:
         verify.close()
+
+
+def test_v72_to_v73_idempotent_migration_and_direct_kb_reference_layers(tmp_path: Path) -> None:
+    assert dbm.SCHEMA_VERSION >= 73
+    assert "firewall_blocked" not in remote_kbs.TABLES["kf_remote_knowledge_bases"]
+
+    settings = _make_settings(tmp_path)
+    conn = dbm.connect(settings.db_file)
+    try:
+        dbm.init_db(conn)
+        conn.execute("PRAGMA foreign_keys = ON")
+        _insert_account(conn, 2, "alice")
+        _insert_kb(conn, 20, "Alice Personal", is_personal=1, knowledge_type=None, effective_knowledge_type="real", account_id=2)
+        _insert_kb(conn, 21, "Reverse: 1999", is_personal=0, knowledge_type="fictional", effective_knowledge_type="fictional")
+        _insert_kb(conn, 22, "제과", is_personal=0, knowledge_type="real", effective_knowledge_type="real")
+        _insert_doc(conn, "doc_p_1", 20, title="Personal Note", worldview_hint="real")
+        _insert_doc(conn, "doc_rev_1", 21, title="Vienna 1913 Chapter")
+        _insert_doc(conn, "doc_pastry_1", 22, title="Viennese Tortes")
+        _insert_entity(conn, "ent_p_vesper", 20, "Vesper", etype="Person", sources=["doc_p_1"])
+        _insert_entity(conn, "ent_rev_torte", 21, "Sachertorte Clue", etype="Concept", sources=["doc_rev_1"], observations=["Fictional clue referencing Viennese chocolate cake"])
+        _insert_entity(conn, "ent_pastry_sacher", 22, "Sachertorte", etype="Concept", sources=["doc_pastry_1"], observations=["Real Austrian chocolate cake created in Vienna in 1832"])
+
+        # Seed existing theme-anchored rows and verify _migrate_v73_direct_kb_reference_layers is idempotent and preserves them.
+        t_existing = themes_store.create_theme(conn, label="Existing Fictional Theme", knowledge_type="fictional")
+        themes_store.add_theme_member(conn, theme_id=t_existing["id"], kb_id=21, source="admin")
+        layer_bridges.create_subscription(conn, kb_id=20, target_theme_id=t_existing["id"], auto_ground_ingest=True)
+        existing_br = layer_bridges.upsert_bridge(conn, source_kb_id=20, source_entity_id="ent_p_vesper", source_document_id="doc_p_1", target_theme_id=t_existing["id"], resolved_target_kb_id=21, resolved_target_entity_id="ent_rev_torte", target_norm_name="Sachertorte Clue", target_entity_type="Concept", bridge_kind="about_work", origin="manual")
+        existing_sug = layer_bridges.upsert_suggestion(conn, source_kb_id=20, source_entity_id="ent_p_vesper", source_document_id="doc_p_1", target_theme_id=t_existing["id"], target_kb_id=21, target_entity_id="ent_rev_torte", target_norm_name="Sachertorte Clue", target_entity_type="Concept", proposed_bridge_kind="about_work", score=0.8)
+        conn.commit()
+
+        for _ in range(2):
+            dbm._migrate_v73_direct_kb_reference_layers(conn)
+            conn.commit()
+
+        assert layer_bridges.get_subscription(conn, 20, t_existing["id"]) is not None
+        assert layer_bridges.get_bridge(conn, existing_br["id"]) is not None
+        assert layer_bridges.get_suggestion(conn, existing_sug["id"]) is not None
+
+        # Direct KB subscription with ZERO themes on target KB (Reverse: 1999 -> 제과).
+        sub = layer_bridges.create_subscription(conn, kb_id=21, target_kb_id=22, auto_ground_ingest=True)
+        assert sub["target_theme_id"] is None and sub["target_kb_id"] == 22
+
+        # Self-subscription is blocked with 422 self_layer_subscription.
+        with pytest.raises(layer_bridges.LayerBridgeError) as self_exc:
+            layer_bridges.create_subscription(conn, kb_id=21, target_kb_id=21)
+        assert self_exc.value.status_code == 422 and self_exc.value.code == "self_layer_subscription"
+
+        # CB4: based_on_real (fictional -> real) succeeds on direct KB; same_subject_cross_layer (fictional -> real) is blocked (422).
+        br = layer_bridges.upsert_bridge(conn, source_kb_id=21, source_entity_id="ent_rev_torte", source_document_id="doc_rev_1", target_kb_id=22, resolved_target_kb_id=22, resolved_target_entity_id="ent_pastry_sacher", target_norm_name="Sachertorte", target_entity_type="Concept", bridge_kind="based_on_real", origin="manual")
+        assert br["target_theme_id"] is None and br["target_kb_id"] == 22 and br["bridge_kind"] == "based_on_real"
+
+        with pytest.raises(bridges.BridgeWorldviewError) as cb4_exc:
+            layer_bridges.upsert_bridge(conn, source_kb_id=21, source_entity_id="ent_rev_torte", source_document_id="doc_rev_1", target_kb_id=22, resolved_target_kb_id=22, resolved_target_entity_id="ent_pastry_sacher", target_norm_name="Sachertorte", target_entity_type="Concept", bridge_kind="same_subject_cross_layer", origin="manual")
+        assert cb4_exc.value.status_code == 422 and cb4_exc.value.code == "bridge_kind_worldview_mismatch"
+
+        # delete_subscription_by_target removes the direct-KB subscription cleanly.
+        assert layer_bridges.delete_subscription_by_target(conn, kb_id=21, target_kb_id=22) is True
+        assert layer_bridges.delete_subscription_by_target(conn, kb_id=21, target_kb_id=22) is False
+        conn.commit()
+    finally:
+        conn.close()

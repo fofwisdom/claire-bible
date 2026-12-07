@@ -15,6 +15,7 @@
   const bridge = window.ClaireSyndication;
   // Feed view (syndication_feeds.js, FP4-F3). While Feeds.active, the list pane and the reader pane show feed items.
   const Feeds = window.ClaireSyndicationFeeds;
+  const Mediation = window.ClaireSyndicationMediation;
   // Compose controls (syndication_compose.js, FP4-9): reply, new note, edit, delete, favourite, and boost.
   const Compose = window.ClaireSyndicationCompose;
   const cfg = window.__CLAIRE_CONFIG || {};
@@ -25,7 +26,7 @@
   const $ = (id) => document.getElementById(id);
 
   const IS_OWNER = cfg.authScope === "owner";
-  const STAGES = ["collect", "ingest", "publish"];
+  const STAGES = ["collect", "ingest", "mediate"];
   const STREAMS = [
     { key: "home", icon: ic("home"), label: "synd.client.stream.home", filter: "" },
     { key: "unread", icon: ic("dot"), label: "synd.client.stream.unread", filter: "unread=1" },
@@ -87,14 +88,21 @@
   // --- Stage bar -----------------------------------------------------------
 
   function setStage(stage, options) {
+    let wantPublished = Boolean(options && options.published);
+    if (stage === "publish") {
+      stage = "ingest";
+      wantPublished = true;
+    }
     if (!STAGES.includes(stage)) stage = "ingest";
     // A change of the stage closes the publish view (PUBLISH_VIEW_AND_PREVIEW_DESIGN.md PV1).
     if (stage !== C.stage && bridge.state.publishView) bridge.closePublishView({ replace: true });
     C.stage = stage;
     document.body.setAttribute("data-stage", stage);
     const client = stage === "collect";
+    const mediate = stage === "mediate";
     $("panel-client").hidden = !client;
-    $("panel-kb").hidden = client;
+    $("panel-kb").hidden = client || mediate;
+    if ($("panel-mediate")) $("panel-mediate").hidden = !mediate;
     document.querySelectorAll("[data-stage-btn]").forEach((btn) => {
       const on = btn.getAttribute("data-stage-btn") === stage;
       btn.classList.toggle("is-active", on);
@@ -105,12 +113,13 @@
       url.searchParams.set("stage", stage);
       window.history.replaceState(null, "", url);
     }
-    // Stage 3 lists only the published documents. Stage 2 lists all documents, the published ones with a badge.
-    if (stage === "publish") {
-      bridge.setPublishFilter("published");
+    if (stage === "ingest" && wantPublished) {
+      if (typeof bridge.selectPublishedStream === "function") bridge.selectPublishedStream();
+      else bridge.setPublishFilter("published");
       loadPublished();
-    } else if (bridge.state.pubFilter !== "all") {
-      bridge.setPublishFilter("all");
+    } else if (stage === "ingest" && bridge.state.pubFilter !== "all") {
+      if (typeof bridge.selectAllStream === "function") bridge.selectAllStream();
+      else bridge.setPublishFilter("all");
     }
     if (client) {
       renderClient();
@@ -118,6 +127,7 @@
       if (!C.loaded) loadTimeline(true);
       if (C.following === null) loadFollowing();
     }
+    if (mediate && Mediation) Mediation.open();
     renderStageBar();
   }
 
@@ -131,13 +141,8 @@
     set("stage-collect-counts", [counts ? tr("home.flow.unread", { count: counts.unread }) : "", counts ? tr("synd.stage.mentions", { count: counts.unread_mentions }) : ""]);
     const theme = bridge.curTheme();
     const docs = (theme && theme.documents) || [];
-    set("stage-ingest-counts", [theme && theme.loaded ? tr("home.flow.documents", { count: docs.length }) : "", counts && counts.ingested ? tr("synd.stage.from_posts", { count: counts.ingested }) : ""]);
-    if (C.publishedLoaded && theme && theme.loaded) {
-      const published = docs.filter((d) => bridge.state.publishedKeys.has(`${theme.id}:${d.id}`)).length;
-      set("stage-publish-counts", [tr("synd.stage.published", { count: published })]);
-    } else {
-      set("stage-publish-counts", [counts ? tr("synd.stage.published", { count: counts.published }) : ""]);
-    }
+    const pubCount = (C.publishedLoaded && theme && theme.loaded) ? docs.filter((d) => bridge.state.publishedKeys.has(`${theme.id}:${d.id}`)).length : (counts ? counts.published : null);
+    set("stage-ingest-counts", [theme && theme.loaded ? tr("home.flow.documents", { count: docs.length }) : "", pubCount != null ? tr("synd.stage.published", { count: pubCount }) : "", counts && counts.ingested ? tr("synd.stage.from_posts", { count: counts.ingested }) : ""]);
     if (Feeds) Feeds.decorateStageBar();
   }
 
@@ -328,6 +333,7 @@
       ? frameHtml(entry)
       : `${leadMentionsHtml(entry, true)}<div class="synd-cw"><span>${ic("warning")} ${esc(warningText(entry) || tr("synd.client.sensitive"))}</span><button type="button" class="tt-btn" data-open-warning="${esc(entry.id)}">${esc(tr("synd.client.action.show_content"))}</button></div>`;
     const link = entry.url || entry.object_iri;
+    const linkChips = window.ClaireSyndicationLinks ? window.ClaireSyndicationLinks.renderLinkChipsHtml(entry) : "";
     return `<section class="synd-entry ${main ? "is-main" : ""}" data-entry-id="${esc(entry.id)}">
       <header class="synd-entry-head">
         <div><b>${esc(authorName(author))}</b> <span class="synd-post-handle">${esc(author.handle || "")}</span>${entry.announced_by ? ` <span class="synd-post-boost">${ic("repeat")} ${esc(tr("synd.client.boosted_by", { name: authorName(entry.announced_by) }))}</span>` : ""}</div>
@@ -335,6 +341,7 @@
       </header>
       ${entry.name ? `<h3 class="synd-entry-title">${esc(entry.name)}</h3>` : ""}
       ${Compose ? `<div class="synd-entry-actions">${Compose.actionsHtml(entry, false)}</div>${Compose.quoteHtml(entry)}` : ""}
+      ${linkChips}
       ${warned && open ? `<div class="synd-cw is-open">${ic("warning")} ${esc(warningText(entry) || tr("synd.client.sensitive"))}</div>` : ""}
       ${body}
     </section>`;
@@ -350,8 +357,11 @@
       return;
     }
     const item = detail.item;
+    const itemLinks = window.ClaireSyndicationLinks ? window.ClaireSyndicationLinks.extractSafeLinks(item) : [];
+    const primaryLink = itemLinks.length ? itemLinks[0].url : "";
     const actions = `<div class="synd-reader-actions">
       <button type="button" class="tt-btn" data-item-star="${esc(item.id)}" aria-pressed="${item.starred ? "true" : "false"}">${item.starred ? "★" : "☆"} ${esc(tr(item.starred ? "synd.client.action.unstar" : "synd.client.action.star"))}</button>
+      ${primaryLink ? `<button type="button" class="tt-btn" data-send-url-stage2="${esc(primaryLink)}">${ic("plus")} ${esc(tr("synd.link.ingest_btn"))}</button>` : ""}
       ${item.linked
         ? `<button type="button" class="tt-btn" data-item-doc="${esc(item.id)}">${ic("book")} ${esc(tr("synd.client.action.open_document"))}</button><button type="button" class="tt-btn tt-btn-pri" data-item-publish="${esc(item.id)}">${ic("megaphone")} ${esc(tr("synd.client.action.publish"))}</button>`
         : `<button type="button" class="tt-btn tt-btn-pri" data-item-ingest="${esc(item.id)}">${ic("book")} ${esc(tr("synd.client.action.ingest"))}</button>`}
@@ -671,8 +681,8 @@
         if (IS_OWNER) {
           commands.unshift(
             { icon: "1", label: tr("synd.palette.stage_collect"), keywords: "collect timeline client", run: () => setStage("collect") },
-            { icon: "2", label: tr("synd.palette.stage_ingest"), keywords: "ingest knowledge base", run: () => setStage("ingest") },
-            { icon: "3", label: tr("synd.palette.stage_publish"), keywords: "publish", run: () => setStage("publish") }
+            { icon: "2", label: tr("synd.palette.stage_ingest"), keywords: "ingest publish knowledge base", run: () => setStage("ingest") },
+            { icon: "3", label: tr("synd.palette.stage_mediate"), keywords: "mediate review bridge worldview", run: () => setStage("mediate") }
           );
         }
         commands.push({ icon: "+", label: tr("nav.palette.cmd_ingest"), run: () => { setStage("ingest"); if (bridge.openIngestModal) bridge.openIngestModal(); } });
@@ -711,14 +721,15 @@
     });
   }
   if (Feeds) Feeds.init({ setStage, renderStageBar, renderClient, stage: () => C.stage, selectTimelineItem: (id) => { renderClient(); selectItem(id); } });
+  if (Mediation) Mediation.init({ onLoaded: (data) => { if (bridge.syncRoutableKbs && data && Array.isArray(data.routable_kbs)) bridge.syncRoutableKbs(data.routable_kbs); renderStageBar(); } });
   bridge.onRender = renderStageBar;
-  bridge.requestStage = (stage) => setStage(stage);
+  bridge.requestStage = (stage, opts) => setStage(stage, opts);
   bridge.onPublished = () => loadPublished().then(renderStageBar);
   document.addEventListener("visibilitychange", () => { if (!document.hidden) pollTimeline(); });
   setInterval(pollTimeline, POLL_MS);
 
   const requested = new URLSearchParams(window.location.search).get("stage");
-  setStage(IS_OWNER && STAGES.includes(requested) ? requested : "ingest", { keepUrl: true });
+  setStage(IS_OWNER && (STAGES.includes(requested) || requested === "publish") ? requested : "ingest", { keepUrl: true });
   if (IS_OWNER) {
     // The counts of the stage bar. The lists load when their stage opens.
     pollTimeline();

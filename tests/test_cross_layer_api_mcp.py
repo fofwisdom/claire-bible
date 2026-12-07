@@ -668,3 +668,80 @@ def test_mcp_layer_list_bridge_list_include_bridges_and_extract_read_lexicon(cl_
 
     read_1 = _mcp(w.client, w.alice_write_bearer, "extract_read", {"document_id": doc_id, "claim_token": claimed["claim_token"], "offset": 20, "limit": 20})
     assert "reference_lexicon" not in read_1
+
+
+def test_direct_kb_layers_api_available_kbs_cb4_b1_and_delete(cl_world: _CrossLayerWorld) -> None:
+    w = cl_world
+    alice_hdrs = _cookie(w.alice_session)
+
+    # Create two brand-new KBs with ZERO themes attached: Reverse: 1999 (fictional) and 제과 (real), owned/moderated by Alice.
+    r_rev = _call(w.client, "POST", "/api/v1/kbs", headers=alice_hdrs, json_body={"label": "Reverse: 1999", "knowledge_type": "fictional", "is_public": True})
+    assert r_rev.status_code == 201, r_rev.text
+    rev_num = r_rev.json()["knowledge_base"]["number"]
+
+    r_pastry = _call(w.client, "POST", "/api/v1/kbs", headers=alice_hdrs, json_body={"label": "제과", "knowledge_type": "real", "is_public": True})
+    assert r_pastry.status_code == 201, r_pastry.text
+    pastry_num = r_pastry.json()["knowledge_base"]["number"]
+
+    # Seed one entity in Reverse: 1999 and Sachertorte in 제과, and look up Bob's private personal KB number for B1 check.
+    conn = dbm.connect_existing(w.settings.db_file)
+    try:
+        rev_kb_id = int(conn.execute("SELECT id FROM knowledge_bases WHERE number=?", (ids.parse_public_id(rev_num),)).fetchone()["id"])
+        pastry_kb_id = int(conn.execute("SELECT id FROM knowledge_bases WHERE number=?", (ids.parse_public_id(pastry_num),)).fetchone()["id"])
+        bob_pkb_num = ids.format_public_id(int(conn.execute("SELECT number FROM knowledge_bases WHERE account_id=? AND is_personal=1", (w.bob_id,)).fetchone()["number"]))
+
+        dbm.insert_document(conn, Document(id="doc_rev_api", url="https://example.com/rev-api", title="Vienna Scene", raw_text="Sachertorte clue", source_type="web", content_hash="h_rev_api", fetched_at=100.0), kb_id=rev_kb_id)
+        dbm.upsert_entity(conn, Entity(id="ent_rev_clue", type="Concept", name="Sachertorte Clue", observations=["Fictional clue"], sources=["doc_rev_api"]), kb_id=rev_kb_id, commit=False)
+        dbm.insert_document(conn, Document(id="doc_pastry_api", url="https://example.com/pastry-api", title="Sachertorte", raw_text="Real Viennese cake", source_type="web", content_hash="h_pastry_api", fetched_at=100.0), kb_id=pastry_kb_id)
+        dbm.upsert_entity(conn, Entity(id="ent_pastry_sacher", type="Concept", name="Sachertorte", observations=["Real 1832 Viennese chocolate cake"], sources=["doc_pastry_api"]), kb_id=pastry_kb_id, commit=False)
+        conn.commit()
+    finally:
+        conn.close()
+
+    # 1. GET /api/v1/kbs/{rev_num}/layers returns available_kbs including 제과, excluding self and Bob's private personal KB.
+    r_list = _call(w.client, "GET", f"/api/v1/kbs/{rev_num}/layers", headers=alice_hdrs)
+    assert r_list.status_code == 200, r_list.text
+    list_body = LayerSubscriptionListResponse.model_validate(r_list.json())
+    avail_nums = {kb.kb_number for kb in list_body.available_kbs}
+    assert pastry_num in avail_nums
+    assert rev_num not in avail_nums
+    assert bob_pkb_num not in avail_nums
+
+    # 2. Self-subscription (422) and subscribing to Bob's private personal KB (B1: 403/404) are blocked.
+    r_self = _call(w.client, "POST", f"/api/v1/kbs/{rev_num}/layers", headers=alice_hdrs, json_body={"target_kb_number": rev_num})
+    assert r_self.status_code == 422, r_self.text
+    r_b1 = _call(w.client, "POST", f"/api/v1/kbs/{rev_num}/layers", headers=alice_hdrs, json_body={"target_kb_number": bob_pkb_num})
+    assert r_b1.status_code in (403, 404), r_b1.text
+
+    # 3. Direct KB subscription Reverse: 1999 -> 제과 succeeds (target_kind="kb").
+    r_sub = _call(w.client, "POST", f"/api/v1/kbs/{rev_num}/layers", headers=alice_hdrs, json_body={"target_kb_number": pastry_num, "auto_ground_ingest": True})
+    assert r_sub.status_code == 201, r_sub.text
+    sub_item = r_sub.json()["subscription"]
+    assert sub_item["target_kind"] == "kb"
+    assert sub_item["target_kb_number"] == pastry_num
+    assert sub_item["target_theme_number"] is None
+
+    # 4. based_on_real bridge succeeds (201); same_subject_cross_layer blocked by CB4 (422).
+    r_bad_br = _call(w.client, "POST", f"/api/v1/kbs/{rev_num}/bridges", headers=alice_hdrs, json_body={"source_entity_id": "ent_rev_clue", "target_kb_number": pastry_num, "target_entity_id": "ent_pastry_sacher", "bridge_kind": "same_subject_cross_layer", "source_document_id": "doc_rev_api"})
+    assert r_bad_br.status_code == 422, r_bad_br.text
+    assert r_bad_br.json()["error"]["code"] == "bridge_kind_worldview_mismatch"
+
+    r_br = _call(w.client, "POST", f"/api/v1/kbs/{rev_num}/bridges", headers=alice_hdrs, json_body={"source_entity_id": "ent_rev_clue", "target_kb_number": pastry_num, "target_entity_id": "ent_pastry_sacher", "bridge_kind": "based_on_real", "source_document_id": "doc_rev_api"})
+    assert r_br.status_code == 201, r_br.text
+    assert r_br.json()["bridge"]["target_kind"] == "kb"
+    assert r_br.json()["bridge"]["target_kb_number"] == pastry_num
+
+    # 5. Graph ?layers=1 renders direct-KB portal layer cleanly.
+    r_graph = _call(w.client, "GET", f"/api/v1/kbs/{rev_num}/graph?layers=1", headers=alice_hdrs)
+    assert r_graph.status_code == 200, r_graph.text
+    g_body = GraphResponse.model_validate(r_graph.json()).model_dump()
+    portal_layers = g_body.get("layers") or []
+    assert any(layer.get("target_kind") == "kb" and layer.get("target_kb_number") == pastry_num and layer.get("layer_key") == f"kb:{pastry_num}" for layer in portal_layers)
+
+    # 6. DELETE /api/v1/kbs/{rev_num}/layers/{pastry_num} deletes direct-KB subscription cleanly.
+    r_del = _call(w.client, "DELETE", f"/api/v1/kbs/{rev_num}/layers/{pastry_num}", headers=alice_hdrs)
+    assert r_del.status_code == 200, r_del.text
+    assert r_del.json()["deleted"] is True and r_del.json()["target_kind"] == "kb" and r_del.json()["target_kb_number"] == pastry_num
+
+    r_after = _call(w.client, "GET", f"/api/v1/kbs/{rev_num}/layers", headers=alice_hdrs)
+    assert r_after.status_code == 200 and r_after.json()["subscriptions"] == []

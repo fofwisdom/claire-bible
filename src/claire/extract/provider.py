@@ -29,7 +29,7 @@ import threading
 import time
 from typing import Any, Literal, Protocol, cast
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from ..ontology.base import Document
 from ..ontology.bridges import MAX_BRIDGE_TARGETS_PER_ENTITY
@@ -45,7 +45,7 @@ from .rendition_templates import rendition_template
 
 
 class BridgeTargetSpec(BaseModel):
-    """Read-only cross-layer bridge target emitted during extraction."""
+    """Read-only cross-layer bridge target emitted during extraction (theme-anchored or direct-KB)."""
 
     model_config = ConfigDict(extra="forbid", strict=True)
 
@@ -56,8 +56,17 @@ class BridgeTargetSpec(BaseModel):
         "same_subject_cross_layer",
         "canon_variant_of",
     ]
-    target_theme_number: str
+    target_theme_number: str | None = None
+    target_kb_number: str | None = None
     target_entity_id: str
+
+    @model_validator(mode="after")
+    def _validate_target_present(self) -> BridgeTargetSpec:
+        has_theme = bool(self.target_theme_number and self.target_theme_number.strip())
+        has_kb = bool(self.target_kb_number and self.target_kb_number.strip())
+        if not has_theme and not has_kb:
+            raise ValueError("Either target_theme_number or target_kb_number must be provided")
+        return self
 
 
 class ExtractedEntity(BaseModel):

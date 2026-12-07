@@ -59,8 +59,9 @@ v13은 사용자 기능을 더하지 않은 version이다. v9의 테이블, 컬�
 | 69 | 직전 version (아래 "v69" 절) | 개인 지식 베이스의 저장된 이름과 설명(`knowledge_bases.label`, `description`)을 비움: 둘 다 UI 텍스트 |
 | 70 | 직전 version (아래 "v70" 절) | 문서 병합·분리 테이블(`document_merge_candidates`, `document_merge_proposals`, `document_merge_verdicts`, `document_merges`, `document_merge_members`, `document_merge_exclusions`), 캐시 `document_merge_state`, LSH 밴드 색인 `document_minhash_bands`, 점검 실행 `document_merge_runs` |
 | 71 | 직전 version (아래 "v71" 절) | 교차 레이어 세계관 브리지(`themes.canonical_kb_id`, `kb_layer_subscriptions`, `cross_layer_bridges`, `cross_layer_bridge_suggestions`, `server_settings.max_layer_subscriptions_per_kb`) |
-| 72 | 현재 version (아래 "v72" 절) | Gemini Decisions 그림자 평가: `server_settings['decisions_shadow.enabled']`, `pair_review_items.decisions_noul_context` |
-| 73 이상 | 미래 version | 현재 코드가 변경하지 않고 거부 |
+| 72 | 직전 version (아래 "v72" 절) | Gemini Decisions 그림자 평가: `server_settings['decisions_shadow.enabled']`, `pair_review_items.decisions_noul_context` |
+| 73 | 현재 version (아래 "v73" 절) | 직접 KB 참조 계층(`kb_layer_subscriptions.target_kb_id`, `cross_layer_bridges.target_kb_id`, nullable `target_theme_id`, 부분 고유·`COALESCE` 인덱스) |
+| 74 이상 | 미래 version | 현재 코드가 변경하지 않고 거부 |
 
 v12는 정본 DB에 진단 테이블을 추가해 관측성 저장소 분리 원칙(PRINCIPLES A4)을 위반했던 version이므로 영구 폐기한다(`RETIRED_SCHEMA_VERSIONS`).
 
@@ -691,8 +692,20 @@ Basis: [`CROSS_LAYER_WORLDVIEW_BRIDGE_AND_25D_VISUALIZATION_DESIGN.md`](../desig
 
 Basis: [`DECISIONS_SHADOW_DESIGN.md`](../design/DECISIONS_SHADOW_DESIGN.md) DS5 and Section 3.3 (`2026-12-07`).
 
-- **[code]** `src/claire/store/db.py::SCHEMA_VERSION` is `72`. `src/claire/store/db.py::_migrate_v72_decisions_shadow` runs idempotently on startup (`PRINCIPLES.md` A3):
+- **[code]** `src/claire/store/db.py::SCHEMA_VERSION` was `72` (now `73`; see "v73" below). `src/claire/store/db.py::_migrate_v72_decisions_shadow` runs idempotently on startup (`PRINCIPLES.md` A3):
   - Adds the nullable column `decisions_noul_context REAL` to `pair_review_items` when absent (`_ensure_column`).
   - Inserts `server_settings['decisions_shadow.enabled'] = '0'` with `INSERT OR IGNORE` (a value that the administrator set stays).
 - **[code]** No data changes. `documents.meta` gets the keys `relation_log` and `relation_shadow` and the decision field `decisions_shadow` only at a new ingest ([`GRAPH_BUNDLE_REVIEW.md`](GRAPH_BUNDLE_REVIEW.md) §2.5, §5.6).
 - **[test]** `tests/test_decisions_shadow.py`, `tests/test_laboratory.py`.
+
+## v73 (direct KB reference layers)
+
+Basis: [`CROSS_LAYER_WORLDVIEW_BRIDGE_AND_25D_VISUALIZATION_DESIGN.md`](../design/CROSS_LAYER_WORLDVIEW_BRIDGE_AND_25D_VISUALIZATION_DESIGN.md) (`CB1` direct-KB extension, `2026-12-07`).
+
+- **[code]** `src/claire/store/db.py::SCHEMA_VERSION` is `73`. `src/claire/store/db.py::_migrate_v73_direct_kb_reference_layers` runs idempotently on startup (`PRINCIPLES.md` A3) while preserving all existing v71/v72 theme-anchored rows:
+  - Rebuilds `kb_layer_subscriptions` with nullable `target_theme_id INTEGER REFERENCES themes(id) ON DELETE CASCADE`, nullable `target_kb_id INTEGER REFERENCES knowledge_bases(id) ON DELETE CASCADE`, `CHECK ((target_theme_id IS NOT NULL AND target_kb_id IS NULL) OR (target_theme_id IS NULL AND target_kb_id IS NOT NULL))`, `UNIQUE(kb_id, target_theme_id)`, and partial unique indexes `idx_kb_layer_subscriptions_unique_theme` and `idx_kb_layer_subscriptions_unique_kb`.
+  - Rebuilds `cross_layer_bridges` with nullable `target_theme_id`, nullable `target_kb_id INTEGER REFERENCES knowledge_bases(id) ON DELETE CASCADE`, `CHECK (target_theme_id IS NOT NULL OR target_kb_id IS NOT NULL)`, and unique index `idx_cross_layer_bridges_unique` using `COALESCE(target_theme_id, 0), COALESCE(target_kb_id, 0)`.
+  - Rebuilds `cross_layer_bridge_suggestions` with nullable `target_theme_id` (`target_kb_id` stays `NOT NULL`) and unique index `idx_cross_layer_suggestions_unique` using `COALESCE(target_theme_id, 0), target_kb_id`.
+- **[code]** Keeps `src/claire/federation/knowledge/remote_kbs.py::TABLES` unchanged at the v30 15-column tuple.
+- **[code]** `src/claire/store/layer_bridges.py` resolves direct-KB subscriptions directly to `target_kb_id` (`resolve_subscription_target`), rejects self-subscription (`422 self_layer_subscription`) and self-bridge (`422 self_layer_bridge`), enforces `CB4` via `check_bridge_worldview`, and enforces `B1` personal KB isolation.
+- **[test]** `tests/test_cross_layer_bridges_core.py`, `tests/test_cross_layer_api_mcp.py`, `tests/test_cross_layer_ingest_lexicon.py`.

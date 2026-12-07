@@ -254,6 +254,7 @@ def build_graph_handlers(ctx: V1Context) -> dict[str, Any]:
         except ValueError as exc:
             raise V1Error(400, "invalid_max_remote_nodes", f"max_remote_nodes must be an integer between 1 and {MAX_REMOTE_NODES_CAP}") from exc
         can_view_bridges = _can_view_kb_bridges(ctx, request, kb)
+        viewer_account_id = enforce_v1_auth_policy(request).account_id
 
         def _load() -> GraphResponse:
             conn = dbm.connect_existing(kb_settings.db_file, readonly=True)
@@ -304,14 +305,19 @@ def build_graph_handlers(ctx: V1Context) -> dict[str, Any]:
                             max_remote_nodes=max_remote_nodes,
                             visible_source_entity_ids={ent.id for ent in entities},
                             include_hidden=include_hidden,
+                            viewer_account_id=viewer_account_id,
                         )
                         node_lookup: dict[tuple[str, str], dict[str, Any]] = {}
                         layers_out = []
                         for layer in portal.get("layers") or []:
                             wv: Literal["real", "fictional"] = "fictional" if layer.get("knowledge_type") == "fictional" else "real"
+                            target_kind: Literal["theme", "kb"] = "kb" if layer.get("target_kind") == "kb" else "theme"
                             theme_num = layer.get("theme_number")
                             canon_num = layer.get("canonical_kb_number")
                             canon_lbl = str(layer.get("canonical_kb_label") or "")
+                            target_kb_num = layer.get("target_kb_number") or canon_num
+                            target_kb_lbl = str(layer.get("target_kb_label") or canon_lbl)
+                            layer_key = str(layer.get("layer_key") or (f"kb:{target_kb_num}" if target_kind == "kb" else f"theme:{theme_num or ''}"))
                             r_nodes = []
                             for rn in layer.get("nodes") or []:
                                 r_nodes.append(
@@ -325,7 +331,7 @@ def build_graph_handlers(ctx: V1Context) -> dict[str, Any]:
                                         observation_preview=str(rn.get("observation_preview") or ""),
                                     )
                                 )
-                                node_lookup[(str(theme_num or ""), str(rn["id"]))] = rn
+                                node_lookup[(layer_key, str(rn["id"]))] = rn
                             r_edges = [
                                 GraphRemoteRelation(
                                     id=str(re["id"]),
@@ -337,8 +343,12 @@ def build_graph_handlers(ctx: V1Context) -> dict[str, Any]:
                             ]
                             layers_out.append(
                                 GraphRemoteLayer(
+                                    layer_key=layer_key,
+                                    target_kind=target_kind,
                                     theme_number=theme_num,
                                     theme_label=str(layer.get("theme_label") or ""),
+                                    target_kb_number=target_kb_num,
+                                    target_kb_label=target_kb_lbl,
                                     knowledge_type=wv,
                                     worldview=wv,
                                     z=int(layer["z"]),
@@ -356,9 +366,13 @@ def build_graph_handlers(ctx: V1Context) -> dict[str, Any]:
                             base_wv = "fictional" if kb.effective_knowledge_type == "fictional" else "real"
                         bridges_out = []
                         for br in portal.get("bridges") or []:
+                            br_target_kind: Literal["theme", "kb"] = "kb" if br.get("target_kind") == "kb" else "theme"
                             t_num = br.get("target_theme_number")
+                            t_kb_num = br.get("target_kb_number") or br.get("resolved_target_kb_number")
+                            t_kb_lbl = str(br.get("target_kb_label") or "")
+                            br_layer_key = str(br.get("layer_key") or (f"kb:{t_kb_num}" if br_target_kind == "kb" else f"theme:{t_num or ''}"))
                             t_eid = str(br.get("resolved_target_entity_id") or "")
-                            r_node = node_lookup.get((str(t_num or ""), t_eid))
+                            r_node = node_lookup.get((br_layer_key, t_eid))
                             src_wv: Literal["real", "fictional"] = base_wv
                             src_doc_id = br.get("source_document_id")
                             if src_doc_id:
@@ -374,11 +388,15 @@ def build_graph_handlers(ctx: V1Context) -> dict[str, Any]:
                             bridges_out.append(
                                 GraphBridgeItem(
                                     id=str(br["id"]),
+                                    layer_key=br_layer_key,
                                     source_entity_id=str(br["source_entity_id"]),
                                     source_document_id=br.get("source_document_id"),
                                     source_worldview=src_wv,
+                                    target_kind=br_target_kind,
                                     target_theme_number=t_num,
                                     target_theme_label=str(br.get("target_theme_label") or ""),
+                                    target_kb_number=t_kb_num,
+                                    target_kb_label=t_kb_lbl,
                                     target_worldview="fictional" if br.get("target_worldview") == "fictional" else "real",
                                     resolved_target_kb_number=br.get("resolved_target_kb_number"),
                                     resolved_target_entity_id=br.get("resolved_target_entity_id"),
@@ -434,6 +452,7 @@ def build_graph_handlers(ctx: V1Context) -> dict[str, Any]:
         as_of = _parse_as_of_query(request)
         include_bridges = _parse_bool_query(request, "include_bridges", default=False)
         can_view_bridges = _can_view_kb_bridges(ctx, request, kb)
+        viewer_account_id = enforce_v1_auth_policy(request).account_id
 
         def _load() -> EntityDetailResponse | None:
             bridges_list: list[EntityBridgeItem] | None = None
@@ -462,6 +481,7 @@ def build_graph_handlers(ctx: V1Context) -> dict[str, Any]:
                             status="active",
                             include_hidden=include_hidden,
                             require_active_target=True,
+                            viewer_account_id=viewer_account_id,
                         )
                         bridges_list = [
                             EntityBridgeItem(
@@ -472,8 +492,11 @@ def build_graph_handlers(ctx: V1Context) -> dict[str, Any]:
                                 confidence=item["confidence"],
                                 rationale=item["rationale"],
                                 source_worldview=item["source_worldview"],
+                                target_kind="kb" if item.get("target_kind") == "kb" else "theme",
                                 target_theme_number=item["target_theme_number"],
                                 target_theme_label=item["target_theme_label"],
+                                target_kb_number=item.get("target_kb_number"),
+                                target_kb_label=str(item.get("target_kb_label") or ""),
                                 target_worldview=item["target_worldview"],
                                 canonical_kb_number=item["canonical_kb_number"],
                                 canonical_kb_label=item["canonical_kb_label"],

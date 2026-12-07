@@ -335,6 +335,7 @@ def routes(ctx: AccountsContext) -> list[Route]:
         view = _item_view(found[0], with_content=False, timeline=found[1])
         view["has_body"] = bool(found[0].get("content") or found[0].get("summary"))
         view["render_url"] = _render_url(account_id, item_id)
+        view["links"] = usercontent.extract_external_links("\n".join(part for part in (found[0].get("content"), found[0].get("summary")) if part))
         return JSONResponse({"item": view}, headers=_NO_STORE)
 
     async def feed_render_fallback(request: Request) -> Response:

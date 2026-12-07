@@ -35,8 +35,8 @@ MAX_PORTAL_SATELLITES_PER_ANCHOR = 6
 
 _UNSET = object()
 
-_SUBSCRIPTION_COLS = ("id", "kb_id", "target_theme_id", "preferred_kb_id", "mode", "auto_ground_ingest", "created_by_account_id", "created_at", "updated_at")
-_BRIDGE_COLS = ("id", "source_kb_id", "source_entity_id", "source_document_id", "target_theme_id", "resolved_target_kb_id", "resolved_target_entity_id", "target_norm_name", "target_entity_type", "bridge_kind", "origin", "status", "confidence", "rationale", "created_at", "updated_at")
+_SUBSCRIPTION_COLS = ("id", "kb_id", "target_theme_id", "target_kb_id", "preferred_kb_id", "mode", "auto_ground_ingest", "created_by_account_id", "created_at", "updated_at")
+_BRIDGE_COLS = ("id", "source_kb_id", "source_entity_id", "source_document_id", "target_theme_id", "target_kb_id", "resolved_target_kb_id", "resolved_target_entity_id", "target_norm_name", "target_entity_type", "bridge_kind", "origin", "status", "confidence", "rationale", "created_at", "updated_at")
 _SUGGESTION_COLS = ("id", "source_kb_id", "source_entity_id", "source_document_id", "target_theme_id", "target_kb_id", "target_entity_id", "target_norm_name", "target_entity_type", "proposed_bridge_kind", "score", "status", "created_at", "updated_at")
 
 
@@ -326,12 +326,101 @@ def resolve_theme_canonical_kb(conn: sqlite3.Connection, target_theme_id: int, *
     return resolve_theme_canonical(conn, int(target_theme_id), preferred_kb_id=preferred_kb_id).canonical_kb_id
 
 
-def get_subscription(conn: sqlite3.Connection, kb_id: int, target_theme_id: int) -> dict[str, Any] | None:
-    """Return one layer subscription row by (kb_id, target_theme_id)."""
-    row = conn.execute(
-        f"SELECT {', '.join(_SUBSCRIPTION_COLS)} FROM kb_layer_subscriptions WHERE kb_id=? AND target_theme_id=?",
-        (int(kb_id), int(target_theme_id)),
-    ).fetchone()
+def resolve_subscription_target(conn: sqlite3.Connection, sub: Mapping[str, Any]) -> dict[str, Any]:
+    """Resolve either a theme-anchored or direct-KB layer subscription into its target KB and effective worldview."""
+    from ..collaboration import worldview
+
+    target_theme_id = sub.get("target_theme_id")
+    target_kb_id = sub.get("target_kb_id")
+    if target_kb_id is not None and target_theme_id is None:
+        tkb_id = int(target_kb_id)
+        row = conn.execute("SELECT id, number, label, knowledge_type, state, is_personal, account_id FROM knowledge_bases WHERE id=?", (tkb_id,)).fetchone()
+        if row is None:
+            return {
+                "target_kind": "kb",
+                "target_theme_id": None,
+                "target_kb_id": tkb_id,
+                "resolved_kb_id": None,
+                "theme_number": None,
+                "theme_label": "",
+                "kb_number": None,
+                "kb_label": "",
+                "worldview": "real",
+                "state": "missing",
+                "is_personal": False,
+                "account_id": None,
+                "active": False,
+                "resolution_source": "none",
+                "theme_resolution": None,
+            }
+        state = str(row[4] or "active")
+        try:
+            eff_wv = worldview.effective_worldview(conn, tkb_id)
+        except (KeyError, ValueError, sqlite3.Error):
+            eff_wv = "fictional" if str(row[3]) == "fictional" else "real"
+        is_active = state == "active"
+        return {
+            "target_kind": "kb",
+            "target_theme_id": None,
+            "target_kb_id": tkb_id,
+            "resolved_kb_id": tkb_id if is_active else None,
+            "theme_number": None,
+            "theme_label": "",
+            "kb_number": _format_number(row[1]),
+            "kb_label": str(row[2] or ""),
+            "worldview": eff_wv,
+            "state": state,
+            "is_personal": bool(int(row[5] or 0) == 1),
+            "account_id": int(row[6]) if row[6] is not None else None,
+            "active": is_active,
+            "resolution_source": "direct_kb" if is_active else "none",
+            "theme_resolution": None,
+        }
+
+    assert target_theme_id is not None
+    pref_id = int(sub["preferred_kb_id"]) if sub.get("preferred_kb_id") is not None else None
+    res = resolve_theme_canonical(conn, int(target_theme_id), preferred_kb_id=pref_id)
+    kb_num: str | None = None
+    kb_lbl = ""
+    if res.canonical_kb_id is not None:
+        krow = conn.execute("SELECT number, label FROM knowledge_bases WHERE id=?", (int(res.canonical_kb_id),)).fetchone()
+        if krow is not None:
+            kb_num = _format_number(krow[0])
+            kb_lbl = str(krow[1] or "")
+    is_active = bool(res.resolved_theme_id is not None and res.theme_state == "active" and res.canonical_kb_id is not None)
+    return {
+        "target_kind": "theme",
+        "target_theme_id": res.resolved_theme_id,
+        "target_kb_id": None,
+        "resolved_kb_id": res.canonical_kb_id,
+        "theme_number": _format_number(res.theme_number),
+        "theme_label": res.theme_label or "",
+        "kb_number": kb_num,
+        "kb_label": kb_lbl,
+        "worldview": res.theme_knowledge_type or "real",
+        "state": res.theme_state or "empty",
+        "is_personal": False,
+        "account_id": None,
+        "active": is_active,
+        "resolution_source": res.resolution_source,
+        "theme_resolution": res,
+    }
+
+
+def get_subscription(conn: sqlite3.Connection, kb_id: int, target_theme_id: int | None = None, *, target_kb_id: int | None = None) -> dict[str, Any] | None:
+    """Return one layer subscription row by (kb_id, target_theme_id) or (kb_id, target_kb_id)."""
+    if target_theme_id is not None:
+        row = conn.execute(
+            f"SELECT {', '.join(_SUBSCRIPTION_COLS)} FROM kb_layer_subscriptions WHERE kb_id=? AND target_theme_id=?",
+            (int(kb_id), int(target_theme_id)),
+        ).fetchone()
+    elif target_kb_id is not None:
+        row = conn.execute(
+            f"SELECT {', '.join(_SUBSCRIPTION_COLS)} FROM kb_layer_subscriptions WHERE kb_id=? AND target_kb_id=?",
+            (int(kb_id), int(target_kb_id)),
+        ).fetchone()
+    else:
+        return None
     return None if row is None else _row_dict(_SUBSCRIPTION_COLS, row)
 
 
@@ -354,18 +443,62 @@ def create_subscription(
     conn: sqlite3.Connection,
     *,
     kb_id: int,
-    target_theme_id: int,
+    target_theme_id: int | None = None,
+    target_kb_id: int | None = None,
     preferred_kb_id: int | None = None,
     mode: str = "active",
     auto_ground_ingest: bool = True,
     created_by_account_id: int | None = None,
     now: float | None = None,
 ) -> dict[str, Any]:
-    """Create or update a theme-anchored layer subscription with quota and member validation."""
+    """Create or update a theme-anchored or direct-KB layer subscription with quota and target validation."""
     if mode not in SUBSCRIPTION_MODES:
         raise LayerBridgeError("invalid_subscription_mode", status_code=422, details={"mode": mode})
+    if (target_theme_id is None) == (target_kb_id is None):
+        raise LayerBridgeError("invalid_subscription_target", status_code=422, message="Exactly one of target_theme_id or target_kb_id must be specified")
     if conn.execute("SELECT 1 FROM knowledge_bases WHERE id=?", (int(kb_id),)).fetchone() is None:
         raise LayerBridgeError("kb_not_found", status_code=404, details={"kb_id": int(kb_id)})
+
+    ts = time.time() if now is None else float(now)
+    auto_int = 1 if auto_ground_ingest else 0
+    acct_val = int(created_by_account_id) if created_by_account_id is not None else None
+
+    if target_kb_id is not None:
+        tkb_id = int(target_kb_id)
+        if tkb_id == int(kb_id):
+            raise LayerBridgeError("self_layer_subscription", status_code=422, details={"kb_id": int(kb_id), "target_kb_id": tkb_id}, message="A knowledge base cannot subscribe to itself as a reference layer")
+        if preferred_kb_id is not None and int(preferred_kb_id) != tkb_id:
+            raise LayerBridgeError("preferred_kb_not_supported_for_direct_kb", status_code=422, details={"target_kb_id": tkb_id, "preferred_kb_id": int(preferred_kb_id)})
+        trow = conn.execute("SELECT id, state FROM knowledge_bases WHERE id=?", (tkb_id,)).fetchone()
+        if trow is None:
+            raise LayerBridgeError("target_kb_not_found", status_code=404, details={"target_kb_id": tkb_id})
+        if str(trow[1] or "active") != "active":
+            raise LayerBridgeError("target_kb_not_active", status_code=422, details={"target_kb_id": tkb_id, "state": str(trow[1])})
+
+        existing = get_subscription(conn, int(kb_id), target_kb_id=tkb_id)
+        if existing is None:
+            count_row = conn.execute("SELECT COUNT(*) FROM kb_layer_subscriptions WHERE kb_id=?", (int(kb_id),)).fetchone()
+            current_count = int(count_row[0]) if count_row is not None else 0
+            limit = max_layer_subscriptions_per_kb(conn)
+            if current_count >= limit:
+                raise LayerBridgeError("layer_subscription_limit_reached", status_code=409, details={"kb_id": int(kb_id), "limit": limit})
+            conn.execute(
+                """
+                INSERT INTO kb_layer_subscriptions (kb_id, target_theme_id, target_kb_id, preferred_kb_id, mode, auto_ground_ingest, created_by_account_id, created_at, updated_at)
+                VALUES (?, NULL, ?, NULL, ?, ?, ?, ?, ?)
+                """,
+                (int(kb_id), tkb_id, mode, auto_int, acct_val, ts, ts),
+            )
+        else:
+            conn.execute(
+                "UPDATE kb_layer_subscriptions SET mode=?, auto_ground_ingest=?, updated_at=? WHERE id=?",
+                (mode, auto_int, ts, int(existing["id"])),
+            )
+        sub = get_subscription(conn, int(kb_id), target_kb_id=tkb_id)
+        assert sub is not None
+        return sub
+
+    assert target_theme_id is not None
     theme = resolve_active_theme(conn, int(target_theme_id))
     if theme is None:
         raise LayerBridgeError("theme_not_found", status_code=404, details={"target_theme_id": int(target_theme_id)})
@@ -379,29 +512,25 @@ def create_subscription(
             raise LayerBridgeError("preferred_kb_not_in_theme", status_code=422, details={"target_theme_id": resolved_theme_id, "preferred_kb_id": int(preferred_kb_id)})
 
     existing = get_subscription(conn, int(kb_id), resolved_theme_id)
+    pref_val = int(preferred_kb_id) if preferred_kb_id is not None else None
     if existing is None:
         count_row = conn.execute("SELECT COUNT(*) FROM kb_layer_subscriptions WHERE kb_id=?", (int(kb_id),)).fetchone()
         current_count = int(count_row[0]) if count_row is not None else 0
         limit = max_layer_subscriptions_per_kb(conn)
         if current_count >= limit:
             raise LayerBridgeError("layer_subscription_limit_reached", status_code=409, details={"kb_id": int(kb_id), "limit": limit})
-
-    ts = time.time() if now is None else float(now)
-    auto_int = 1 if auto_ground_ingest else 0
-    pref_val = int(preferred_kb_id) if preferred_kb_id is not None else None
-    acct_val = int(created_by_account_id) if created_by_account_id is not None else None
-    conn.execute(
-        """
-        INSERT INTO kb_layer_subscriptions (kb_id, target_theme_id, preferred_kb_id, mode, auto_ground_ingest, created_by_account_id, created_at, updated_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-        ON CONFLICT(kb_id, target_theme_id) DO UPDATE SET
-            preferred_kb_id=excluded.preferred_kb_id,
-            mode=excluded.mode,
-            auto_ground_ingest=excluded.auto_ground_ingest,
-            updated_at=excluded.updated_at
-        """,
-        (int(kb_id), resolved_theme_id, pref_val, mode, auto_int, acct_val, ts, ts),
-    )
+        conn.execute(
+            """
+            INSERT INTO kb_layer_subscriptions (kb_id, target_theme_id, target_kb_id, preferred_kb_id, mode, auto_ground_ingest, created_by_account_id, created_at, updated_at)
+            VALUES (?, ?, NULL, ?, ?, ?, ?, ?, ?)
+            """,
+            (int(kb_id), resolved_theme_id, pref_val, mode, auto_int, acct_val, ts, ts),
+        )
+    else:
+        conn.execute(
+            "UPDATE kb_layer_subscriptions SET preferred_kb_id=?, mode=?, auto_ground_ingest=?, updated_at=? WHERE id=?",
+            (pref_val, mode, auto_int, ts, int(existing["id"])),
+        )
     sub = get_subscription(conn, int(kb_id), resolved_theme_id)
     assert sub is not None
     return sub
@@ -411,13 +540,45 @@ def update_subscription(
     conn: sqlite3.Connection,
     *,
     kb_id: int,
-    target_theme_id: int,
+    target_theme_id: int | None = None,
+    target_kb_id: int | None = None,
     preferred_kb_id: Any = _UNSET,
     mode: str | None = None,
     auto_ground_ingest: bool | None = None,
     now: float | None = None,
 ) -> dict[str, Any]:
-    """Update preferred_kb_id, mode, or auto_ground_ingest on an existing layer subscription."""
+    """Update preferred_kb_id, mode, or auto_ground_ingest on an existing theme or direct-KB layer subscription."""
+    if (target_theme_id is None) == (target_kb_id is None):
+        raise LayerBridgeError("invalid_subscription_target", status_code=422, message="Exactly one of target_theme_id or target_kb_id must be specified")
+
+    if target_kb_id is not None:
+        tkb_id = int(target_kb_id)
+        existing = get_subscription(conn, int(kb_id), target_kb_id=tkb_id)
+        if existing is None:
+            raise LayerBridgeError("subscription_not_found", status_code=404, details={"kb_id": int(kb_id), "target_kb_id": tkb_id})
+        updates: dict[str, Any] = {}
+        if mode is not None:
+            if mode not in SUBSCRIPTION_MODES:
+                raise LayerBridgeError("invalid_subscription_mode", status_code=422, details={"mode": mode})
+            updates["mode"] = mode
+        if auto_ground_ingest is not None:
+            updates["auto_ground_ingest"] = 1 if auto_ground_ingest else 0
+        if preferred_kb_id is not _UNSET and preferred_kb_id is not None and int(preferred_kb_id) != tkb_id:
+            raise LayerBridgeError("preferred_kb_not_supported_for_direct_kb", status_code=422, details={"target_kb_id": tkb_id, "preferred_kb_id": int(preferred_kb_id)})
+        if updates:
+            ts = time.time() if now is None else float(now)
+            updates["updated_at"] = ts
+            cols = sorted(updates)
+            set_sql = ", ".join(f"{col}=?" for col in cols)
+            conn.execute(
+                f"UPDATE kb_layer_subscriptions SET {set_sql} WHERE id=?",
+                (*(updates[col] for col in cols), int(existing["id"])),
+            )
+        sub = get_subscription(conn, int(kb_id), target_kb_id=tkb_id)
+        assert sub is not None
+        return sub
+
+    assert target_theme_id is not None
     existing = get_subscription(conn, int(kb_id), int(target_theme_id))
     resolved_theme_id = int(target_theme_id)
     if existing is None:
@@ -428,16 +589,16 @@ def update_subscription(
     if existing is None:
         raise LayerBridgeError("subscription_not_found", status_code=404, details={"kb_id": int(kb_id), "target_theme_id": int(target_theme_id)})
 
-    updates: dict[str, Any] = {}
+    theme_updates: dict[str, Any] = {}
     if mode is not None:
         if mode not in SUBSCRIPTION_MODES:
             raise LayerBridgeError("invalid_subscription_mode", status_code=422, details={"mode": mode})
-        updates["mode"] = mode
+        theme_updates["mode"] = mode
     if auto_ground_ingest is not None:
-        updates["auto_ground_ingest"] = 1 if auto_ground_ingest else 0
+        theme_updates["auto_ground_ingest"] = 1 if auto_ground_ingest else 0
     if preferred_kb_id is not _UNSET:
         if preferred_kb_id is None:
-            updates["preferred_kb_id"] = None
+            theme_updates["preferred_kb_id"] = None
         else:
             theme = resolve_active_theme(conn, resolved_theme_id)
             if theme is None or theme["state"] != "active":
@@ -445,16 +606,16 @@ def update_subscription(
             candidates = set(_candidate_local_shared_kb_ids(conn, resolved_theme_id, theme["knowledge_type"]))
             if int(preferred_kb_id) not in candidates:
                 raise LayerBridgeError("preferred_kb_not_in_theme", status_code=422, details={"target_theme_id": resolved_theme_id, "preferred_kb_id": int(preferred_kb_id)})
-            updates["preferred_kb_id"] = int(preferred_kb_id)
+            theme_updates["preferred_kb_id"] = int(preferred_kb_id)
 
-    if updates:
+    if theme_updates:
         ts = time.time() if now is None else float(now)
-        updates["updated_at"] = ts
-        cols = sorted(updates)
+        theme_updates["updated_at"] = ts
+        cols = sorted(theme_updates)
         set_sql = ", ".join(f"{col}=?" for col in cols)
         conn.execute(
             f"UPDATE kb_layer_subscriptions SET {set_sql} WHERE kb_id=? AND target_theme_id=?",
-            (*(updates[col] for col in cols), int(kb_id), resolved_theme_id),
+            (*(theme_updates[col] for col in cols), int(kb_id), resolved_theme_id),
         )
     sub = get_subscription(conn, int(kb_id), resolved_theme_id)
     assert sub is not None
@@ -465,12 +626,30 @@ def delete_subscription(
     conn: sqlite3.Connection,
     *,
     kb_id: int,
-    target_theme_id: int,
+    target_theme_id: int | None = None,
+    target_kb_id: int | None = None,
     mark_bridges_stale: bool = True,
     purge_bridges: bool = False,
     now: float | None = None,
 ) -> bool:
-    """Remove a layer subscription and either purge or mark active bridges as stale."""
+    """Remove a theme or direct-KB layer subscription and either purge or mark active bridges as stale."""
+    if (target_theme_id is None) == (target_kb_id is None):
+        raise LayerBridgeError("invalid_subscription_target", status_code=422, message="Exactly one of target_theme_id or target_kb_id must be specified")
+    if target_kb_id is not None:
+        tkb_id = int(target_kb_id)
+        cur = conn.execute("DELETE FROM kb_layer_subscriptions WHERE kb_id=? AND target_kb_id=?", (int(kb_id), tkb_id))
+        deleted = cur.rowcount > 0
+        if purge_bridges:
+            conn.execute("DELETE FROM cross_layer_bridges WHERE source_kb_id=? AND target_theme_id IS NULL AND target_kb_id=?", (int(kb_id), tkb_id))
+        elif mark_bridges_stale and deleted:
+            ts = time.time() if now is None else float(now)
+            conn.execute(
+                "UPDATE cross_layer_bridges SET status='stale', updated_at=? WHERE source_kb_id=? AND target_theme_id IS NULL AND target_kb_id=? AND status='active'",
+                (ts, int(kb_id), tkb_id),
+            )
+        return deleted
+
+    assert target_theme_id is not None
     cur = conn.execute("DELETE FROM kb_layer_subscriptions WHERE kb_id=? AND target_theme_id=?", (int(kb_id), int(target_theme_id)))
     deleted = cur.rowcount > 0
     if purge_bridges:
@@ -482,6 +661,28 @@ def delete_subscription(
             (ts, int(kb_id), int(target_theme_id)),
         )
     return deleted
+
+
+def delete_subscription_by_target(
+    conn: sqlite3.Connection,
+    *,
+    kb_id: int,
+    target_theme_id: int | None = None,
+    target_kb_id: int | None = None,
+    mark_bridges_stale: bool = True,
+    purge_bridges: bool = False,
+    now: float | None = None,
+) -> bool:
+    """Remove a layer subscription identified by either target_theme_id or target_kb_id."""
+    return delete_subscription(
+        conn,
+        kb_id=kb_id,
+        target_theme_id=target_theme_id,
+        target_kb_id=target_kb_id,
+        mark_bridges_stale=mark_bridges_stale,
+        purge_bridges=purge_bridges,
+        now=now,
+    )
 
 
 def get_bridge(conn: sqlite3.Connection, bridge_id: str) -> dict[str, Any] | None:
@@ -496,6 +697,7 @@ def list_bridges(
     source_kb_id: int | None = None,
     source_entity_id: str | None = None,
     target_theme_id: int | None = None,
+    target_kb_id: int | None = None,
     bridge_kind: str | None = None,
     status: str | None = None,
 ) -> list[dict[str, Any]]:
@@ -511,6 +713,9 @@ def list_bridges(
     if target_theme_id is not None:
         sql += " AND target_theme_id=?"
         args.append(int(target_theme_id))
+    if target_kb_id is not None:
+        sql += " AND target_kb_id=?"
+        args.append(int(target_kb_id))
     if bridge_kind is not None:
         sql += " AND bridge_kind=?"
         args.append(parse_bridge_kind(bridge_kind).value)
@@ -529,7 +734,8 @@ def upsert_bridge(
     source_kb_id: int,
     source_entity_id: str,
     source_document_id: str | None = None,
-    target_theme_id: int,
+    target_theme_id: int | None = None,
+    target_kb_id: int | None = None,
     resolved_target_kb_id: int | None = None,
     resolved_target_entity_id: str | None = None,
     target_norm_name: str,
@@ -542,7 +748,9 @@ def upsert_bridge(
     bridge_id: str | None = None,
     now: float | None = None,
 ) -> dict[str, Any]:
-    """Validate worldview rules and insert or update a cross-layer bridge."""
+    """Validate worldview rules and insert or update a theme-anchored or direct-KB cross-layer bridge."""
+    from ..collaboration import worldview
+
     if origin not in BRIDGE_ORIGINS:
         raise LayerBridgeError("invalid_bridge_origin", status_code=422, details={"origin": origin})
     if status not in BRIDGE_STATUSES:
@@ -556,20 +764,45 @@ def upsert_bridge(
     if ent_row is None:
         raise LayerBridgeError("source_entity_not_found", status_code=404, details={"source_kb_id": int(source_kb_id), "source_entity_id": source_entity_id})
 
-    theme = resolve_active_theme(conn, int(target_theme_id))
-    if theme is None:
-        raise LayerBridgeError("theme_not_found", status_code=404, details={"target_theme_id": int(target_theme_id)})
-    resolved_theme_id = theme["id"]
+    if target_theme_id is None and target_kb_id is None and resolved_target_kb_id is not None:
+        target_kb_id = int(resolved_target_kb_id)
+    if target_theme_id is None and target_kb_id is None:
+        raise LayerBridgeError("invalid_bridge_target", status_code=422, message="Either target_theme_id or target_kb_id is required")
 
     source_wv = _source_worldview_for_bridge(conn, int(source_kb_id), source_document_id, bridge_kind=kind)
-    target_wv = theme["knowledge_type"]
-    check_bridge_worldview(source_wv, target_wv, kind)
+    resolved_theme_id: int | None = None
+    stored_target_kb_id: int | None = None
+    effective_target_kb_id: int | None = int(resolved_target_kb_id) if resolved_target_kb_id is not None else None
 
-    sub = get_subscription(conn, int(source_kb_id), resolved_theme_id)
-    preferred_kb_id = sub["preferred_kb_id"] if sub is not None else None
-    effective_target_kb_id = resolved_target_kb_id
-    if effective_target_kb_id is None and theme["state"] == "active":
-        effective_target_kb_id = resolve_theme_canonical_kb(conn, resolved_theme_id, preferred_kb_id=preferred_kb_id)
+    if target_theme_id is not None:
+        theme = resolve_active_theme(conn, int(target_theme_id))
+        if theme is None:
+            raise LayerBridgeError("theme_not_found", status_code=404, details={"target_theme_id": int(target_theme_id)})
+        resolved_theme_id = theme["id"]
+        target_wv = theme["knowledge_type"]
+        check_bridge_worldview(source_wv, target_wv, kind)
+        sub = get_subscription(conn, int(source_kb_id), resolved_theme_id)
+        preferred_kb_id = sub["preferred_kb_id"] if sub is not None else None
+        if effective_target_kb_id is None and theme["state"] == "active":
+            effective_target_kb_id = resolve_theme_canonical_kb(conn, resolved_theme_id, preferred_kb_id=preferred_kb_id)
+        if target_kb_id is not None:
+            stored_target_kb_id = int(target_kb_id)
+    else:
+        assert target_kb_id is not None
+        tkb_id = int(target_kb_id)
+        if tkb_id == int(source_kb_id):
+            raise LayerBridgeError("self_layer_bridge", status_code=422, details={"source_kb_id": int(source_kb_id), "target_kb_id": tkb_id}, message="A knowledge base cannot create a cross-layer bridge to itself")
+        trow = conn.execute("SELECT id, knowledge_type, state FROM knowledge_bases WHERE id=?", (tkb_id,)).fetchone()
+        if trow is None:
+            raise LayerBridgeError("target_kb_not_found", status_code=404, details={"target_kb_id": tkb_id})
+        try:
+            target_wv = worldview.effective_worldview(conn, tkb_id)
+        except (KeyError, ValueError, sqlite3.Error):
+            target_wv = "fictional" if str(trow[1]) == "fictional" else "real"
+        check_bridge_worldview(source_wv, target_wv, kind)
+        stored_target_kb_id = tkb_id
+        if effective_target_kb_id is None:
+            effective_target_kb_id = tkb_id
 
     norm_name = normalize_name(target_norm_name) or target_norm_name.strip().casefold()
     dedup_key = resolved_target_entity_id if resolved_target_entity_id is not None else norm_name
@@ -578,9 +811,9 @@ def upsert_bridge(
     existing = conn.execute(
         """
         SELECT id FROM cross_layer_bridges
-        WHERE source_kb_id=? AND source_entity_id=? AND target_theme_id=? AND COALESCE(resolved_target_entity_id, target_norm_name)=? AND bridge_kind=?
+        WHERE source_kb_id=? AND source_entity_id=? AND COALESCE(target_theme_id, 0)=? AND COALESCE(target_kb_id, 0)=? AND COALESCE(resolved_target_entity_id, target_norm_name)=? AND bridge_kind=?
         """,
-        (int(source_kb_id), source_entity_id, resolved_theme_id, dedup_key, kind.value),
+        (int(source_kb_id), source_entity_id, resolved_theme_id or 0, stored_target_kb_id or 0, dedup_key, kind.value),
     ).fetchone()
 
     if existing is not None:
@@ -589,6 +822,7 @@ def upsert_bridge(
             """
             UPDATE cross_layer_bridges
             SET source_document_id=COALESCE(?, source_document_id),
+                target_kb_id=?,
                 resolved_target_kb_id=?,
                 resolved_target_entity_id=?,
                 target_norm_name=?,
@@ -600,7 +834,7 @@ def upsert_bridge(
                 updated_at=?
             WHERE id=?
             """,
-            (source_document_id, effective_target_kb_id, resolved_target_entity_id, norm_name, target_entity_type, origin, status, conf, rationale, ts, existing_id),
+            (source_document_id, stored_target_kb_id, effective_target_kb_id, resolved_target_entity_id, norm_name, target_entity_type, origin, status, conf, rationale, ts, existing_id),
         )
         out = get_bridge(conn, existing_id)
         assert out is not None
@@ -610,16 +844,19 @@ def upsert_bridge(
     conn.execute(
         """
         INSERT INTO cross_layer_bridges (
-            id, source_kb_id, source_entity_id, source_document_id, target_theme_id,
+            id, source_kb_id, source_entity_id, source_document_id, target_theme_id, target_kb_id,
             resolved_target_kb_id, resolved_target_entity_id, target_norm_name, target_entity_type,
             bridge_kind, origin, status, confidence, rationale, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """,
-        (new_bridge_id, int(source_kb_id), source_entity_id, source_document_id, resolved_theme_id, effective_target_kb_id, resolved_target_entity_id, norm_name, target_entity_type, kind.value, origin, status, conf, rationale, ts, ts),
+        (new_bridge_id, int(source_kb_id), source_entity_id, source_document_id, resolved_theme_id, stored_target_kb_id, effective_target_kb_id, resolved_target_entity_id, norm_name, target_entity_type, kind.value, origin, status, conf, rationale, ts, ts),
     )
     out = get_bridge(conn, new_bridge_id)
     assert out is not None
     return out
+
+
+create_or_update_bridge = upsert_bridge
 
 
 def update_bridge_status(conn: sqlite3.Connection, bridge_id: str, *, status: str, now: float | None = None) -> dict[str, Any] | None:
@@ -661,7 +898,9 @@ def _retarget_bridge_to_fallback(conn: sqlite3.Connection, bridge_row: sqlite3.R
     bridge_id = str(bridge_row["id"])
     source_kb_id = int(bridge_row["source_kb_id"])
     source_entity_id = str(bridge_row["source_entity_id"])
-    target_theme_id = int(bridge_row["target_theme_id"])
+    target_theme_id = int(bridge_row["target_theme_id"]) if bridge_row["target_theme_id"] is not None else 0
+    raw_target_kb_id = bridge_row["target_kb_id"] if "target_kb_id" in bridge_row.keys() else None
+    target_kb_id = int(raw_target_kb_id) if raw_target_kb_id is not None else 0
     bridge_kind = str(bridge_row["bridge_kind"])
     target_norm_name = str(bridge_row["target_norm_name"])
     target_entity_type = str(bridge_row["target_entity_type"])
@@ -684,9 +923,9 @@ def _retarget_bridge_to_fallback(conn: sqlite3.Connection, bridge_row: sqlite3.R
     conflict = conn.execute(
         """
         SELECT id FROM cross_layer_bridges
-        WHERE id != ? AND source_kb_id=? AND source_entity_id=? AND target_theme_id=? AND COALESCE(resolved_target_entity_id, target_norm_name)=? AND bridge_kind=?
+        WHERE id != ? AND source_kb_id=? AND source_entity_id=? AND COALESCE(target_theme_id, 0)=? AND COALESCE(target_kb_id, 0)=? AND COALESCE(resolved_target_entity_id, target_norm_name)=? AND bridge_kind=?
         """,
-        (bridge_id, source_kb_id, source_entity_id, target_theme_id, matched_ent_id, bridge_kind),
+        (bridge_id, source_kb_id, source_entity_id, target_theme_id, target_kb_id, matched_ent_id, bridge_kind),
     ).fetchone()
     if conflict is not None:
         conn.execute("UPDATE cross_layer_bridges SET status='active', updated_at=? WHERE id=? AND status='stale'", (ts, str(conflict[0])))
@@ -706,7 +945,7 @@ def snapshot_preserved_outbound_bridges(conn: sqlite3.Connection, kb_id: int) ->
         return []
     rows = conn.execute(
         """
-        SELECT e.norm_name, e.type, b.source_document_id, b.target_theme_id, b.resolved_target_kb_id, b.resolved_target_entity_id, b.target_norm_name, b.target_entity_type, b.bridge_kind, b.origin, b.status, b.confidence, b.rationale
+        SELECT e.norm_name, e.type, b.source_document_id, b.target_theme_id, b.target_kb_id, b.resolved_target_kb_id, b.resolved_target_entity_id, b.target_norm_name, b.target_entity_type, b.bridge_kind, b.origin, b.status, b.confidence, b.rationale
         FROM cross_layer_bridges b
         JOIN entities e ON e.id = b.source_entity_id AND e.kb_id = b.source_kb_id
         WHERE b.source_kb_id = ? AND b.origin IN ('manual', 'suggestion_accepted') AND b.status != 'rejected'
@@ -714,7 +953,7 @@ def snapshot_preserved_outbound_bridges(conn: sqlite3.Connection, kb_id: int) ->
         """,
         (int(kb_id),),
     ).fetchall()
-    cols = ("source_norm_name", "source_entity_type", "source_document_id", "target_theme_id", "resolved_target_kb_id", "resolved_target_entity_id", "target_norm_name", "target_entity_type", "bridge_kind", "origin", "status", "confidence", "rationale")
+    cols = ("source_norm_name", "source_entity_type", "source_document_id", "target_theme_id", "target_kb_id", "resolved_target_kb_id", "resolved_target_entity_id", "target_norm_name", "target_entity_type", "bridge_kind", "origin", "status", "confidence", "rationale")
     return [_row_dict(cols, r) for r in rows]
 
 
@@ -738,7 +977,8 @@ def restore_preserved_outbound_bridges(conn: sqlite3.Connection, kb_id: int, sna
             source_kb_id=source_kb,
             source_entity_id=matched_ent_id,
             source_document_id=snap.get("source_document_id"),
-            target_theme_id=int(snap["target_theme_id"]),
+            target_theme_id=int(snap["target_theme_id"]) if snap.get("target_theme_id") is not None else None,
+            target_kb_id=int(snap["target_kb_id"]) if snap.get("target_kb_id") is not None else None,
             resolved_target_kb_id=snap.get("resolved_target_kb_id"),
             resolved_target_entity_id=snap.get("resolved_target_entity_id"),
             target_norm_name=str(snap["target_norm_name"]),
@@ -760,7 +1000,7 @@ def rebind_inbound_bridges_for_target_kb(conn: sqlite3.Connection, target_kb_id:
     ts = time.time() if now is None else float(now)
     tgt_kb = int(target_kb_id)
     if _table_exists(conn, "cross_layer_bridges"):
-        cols = ("id", "source_kb_id", "source_entity_id", "target_theme_id", "resolved_target_kb_id", "resolved_target_entity_id", "target_norm_name", "target_entity_type", "bridge_kind", "status")
+        cols = ("id", "source_kb_id", "source_entity_id", "target_theme_id", "target_kb_id", "resolved_target_kb_id", "resolved_target_entity_id", "target_norm_name", "target_entity_type", "bridge_kind", "status")
         rows = conn.execute(
             f"SELECT {', '.join(cols)} FROM cross_layer_bridges WHERE resolved_target_kb_id=? AND status IN ('active', 'stale') ORDER BY created_at ASC, id ASC",
             (tgt_kb,),
@@ -803,7 +1043,7 @@ def on_theme_merged(conn: sqlite3.Connection, *, source_theme_id: int, target_th
             for r in conn.execute("SELECT kb_id, preferred_kb_id FROM kb_layer_subscriptions WHERE target_theme_id=?", (tgt_id,)).fetchall()
         }
         bridge_rows = conn.execute(
-            "SELECT id, source_kb_id, source_entity_id, target_theme_id, resolved_target_kb_id, resolved_target_entity_id, target_norm_name, target_entity_type, bridge_kind, status FROM cross_layer_bridges WHERE target_theme_id=?",
+            "SELECT id, source_kb_id, source_entity_id, target_theme_id, target_kb_id, resolved_target_kb_id, resolved_target_entity_id, target_norm_name, target_entity_type, bridge_kind, status FROM cross_layer_bridges WHERE target_theme_id=?",
             (src_id,),
         ).fetchall()
         for brow in bridge_rows:
@@ -812,9 +1052,9 @@ def on_theme_merged(conn: sqlite3.Connection, *, source_theme_id: int, target_th
             dup = conn.execute(
                 """
                 SELECT id FROM cross_layer_bridges
-                WHERE source_kb_id=? AND source_entity_id=? AND target_theme_id=? AND COALESCE(resolved_target_entity_id, target_norm_name)=? AND bridge_kind=?
+                WHERE source_kb_id=? AND source_entity_id=? AND COALESCE(target_theme_id, 0)=? AND COALESCE(target_kb_id, 0)=? AND COALESCE(resolved_target_entity_id, target_norm_name)=? AND bridge_kind=?
                 """,
-                (int(brow["source_kb_id"]), str(brow["source_entity_id"]), tgt_id, dedup_key, str(brow["bridge_kind"])),
+                (int(brow["source_kb_id"]), str(brow["source_entity_id"]), tgt_id, int(brow["target_kb_id"]) if brow["target_kb_id"] is not None else 0, dedup_key, str(brow["bridge_kind"])),
             ).fetchone()
             if dup is not None:
                 conn.execute("DELETE FROM cross_layer_bridges WHERE id=?", (bid,))
@@ -827,7 +1067,7 @@ def on_theme_merged(conn: sqlite3.Connection, *, source_theme_id: int, target_th
                 canon_kb = resolve_theme_canonical_kb(conn, tgt_id, preferred_kb_id=pref)
                 if canon_kb != brow["resolved_target_kb_id"]:
                     moved_row = conn.execute(
-                        "SELECT id, source_kb_id, source_entity_id, target_theme_id, resolved_target_kb_id, resolved_target_entity_id, target_norm_name, target_entity_type, bridge_kind, status FROM cross_layer_bridges WHERE id=?",
+                        "SELECT id, source_kb_id, source_entity_id, target_theme_id, target_kb_id, resolved_target_kb_id, resolved_target_entity_id, target_norm_name, target_entity_type, bridge_kind, status FROM cross_layer_bridges WHERE id=?",
                         (bid,),
                     ).fetchone()
                     if moved_row is not None:
@@ -836,14 +1076,14 @@ def on_theme_merged(conn: sqlite3.Connection, *, source_theme_id: int, target_th
                             counts["bridges_staled"] += 1
 
     if _table_exists(conn, "cross_layer_bridge_suggestions"):
-        for srow in conn.execute("SELECT id, source_kb_id, source_entity_id, target_entity_id, proposed_bridge_kind FROM cross_layer_bridge_suggestions WHERE target_theme_id=?", (src_id,)).fetchall():
+        for srow in conn.execute("SELECT id, source_kb_id, source_entity_id, target_kb_id, target_entity_id, proposed_bridge_kind FROM cross_layer_bridge_suggestions WHERE target_theme_id=?", (src_id,)).fetchall():
             sid = int(srow[0])
             dup = conn.execute(
                 """
                 SELECT id FROM cross_layer_bridge_suggestions
-                WHERE source_kb_id=? AND source_entity_id=? AND target_theme_id=? AND target_entity_id=? AND proposed_bridge_kind=?
+                WHERE source_kb_id=? AND source_entity_id=? AND COALESCE(target_theme_id, 0)=? AND target_kb_id=? AND target_entity_id=? AND proposed_bridge_kind=?
                 """,
-                (int(srow[1]), str(srow[2]), tgt_id, str(srow[3]), str(srow[4])),
+                (int(srow[1]), str(srow[2]), tgt_id, int(srow[3]), str(srow[4]), str(srow[5])),
             ).fetchone()
             if dup is not None:
                 conn.execute("DELETE FROM cross_layer_bridge_suggestions WHERE id=?", (sid,))
@@ -875,7 +1115,7 @@ def on_theme_state_changed(conn: sqlite3.Connection, *, theme_id: int, new_state
 
 
 def on_kb_removed_or_archived(conn: sqlite3.Connection, *, kb_id: int, theme_id: int | None = None, now: float | None = None) -> dict[str, int]:
-    """Clear pinned preferred_kb_id and themes.canonical_kb_id, fall back via CB8, and mark unmatched bridges stale."""
+    """Clear pinned preferred_kb_id and themes.canonical_kb_id, stale direct-KB subscriptions, fall back via CB8, and mark unmatched bridges stale."""
     counts = {"subscriptions_unpinned": 0, "themes_unpinned": 0, "bridges_rebound": 0, "bridges_staled": 0}
     ts = time.time() if now is None else float(now)
     target_kb = int(kb_id)
@@ -888,6 +1128,8 @@ def on_kb_removed_or_archived(conn: sqlite3.Connection, *, kb_id: int, theme_id:
             args.append(int(theme_id))
         cur = conn.execute(sql, tuple(args))
         counts["subscriptions_unpinned"] = cur.rowcount if cur.rowcount > 0 else 0
+        if theme_id is None and "target_kb_id" in _column_names(conn, "kb_layer_subscriptions"):
+            conn.execute("UPDATE kb_layer_subscriptions SET mode='stale', updated_at=? WHERE target_kb_id=? AND mode='active'", (ts, target_kb))
 
     if _table_exists(conn, "themes") and "canonical_kb_id" in _column_names(conn, "themes"):
         sql = "UPDATE themes SET canonical_kb_id=NULL, updated_at=? WHERE canonical_kb_id=?"
@@ -899,21 +1141,21 @@ def on_kb_removed_or_archived(conn: sqlite3.Connection, *, kb_id: int, theme_id:
         counts["themes_unpinned"] = cur.rowcount if cur.rowcount > 0 else 0
 
     if _table_exists(conn, "cross_layer_bridges"):
-        sql = (
-            "SELECT id, source_kb_id, source_entity_id, target_theme_id, resolved_target_kb_id, resolved_target_entity_id, target_norm_name, target_entity_type, bridge_kind, status "
-            "FROM cross_layer_bridges WHERE resolved_target_kb_id=? AND status='active'"
-        )
-        args = [target_kb]
+        sql = "SELECT id, source_kb_id, source_entity_id, target_theme_id, target_kb_id, resolved_target_kb_id, resolved_target_entity_id, target_norm_name, target_entity_type, bridge_kind, status FROM cross_layer_bridges WHERE (resolved_target_kb_id=? OR target_kb_id=?) AND status='active'"
+        args = [target_kb, target_kb]
         if theme_id is not None:
             sql += " AND target_theme_id=?"
             args.append(int(theme_id))
         rows = conn.execute(sql, tuple(args)).fetchall()
         for brow in rows:
-            sub = get_subscription(conn, int(brow["source_kb_id"]), int(brow["target_theme_id"]))
-            pref = sub["preferred_kb_id"] if sub is not None else None
-            fallback_kb = resolve_theme_canonical_kb(conn, int(brow["target_theme_id"]), preferred_kb_id=pref)
-            if fallback_kb == target_kb:
+            if brow["target_theme_id"] is None:
                 fallback_kb = None
+            else:
+                sub = get_subscription(conn, int(brow["source_kb_id"]), int(brow["target_theme_id"]))
+                pref = sub["preferred_kb_id"] if sub is not None else None
+                fallback_kb = resolve_theme_canonical_kb(conn, int(brow["target_theme_id"]), preferred_kb_id=pref)
+                if fallback_kb == target_kb:
+                    fallback_kb = None
             rebound, staled = _retarget_bridge_to_fallback(conn, brow, fallback_kb, ts=ts)
             if rebound:
                 counts["bridges_rebound"] += 1
@@ -923,30 +1165,43 @@ def on_kb_removed_or_archived(conn: sqlite3.Connection, *, kb_id: int, theme_id:
 
 
 def on_worldview_changed(conn: sqlite3.Connection, *, kb_id: int | None = None, theme_id: int | None = None, now: float | None = None) -> dict[str, int]:
-    """Re-validate bridges against check_bridge_worldview and mark violating rows rejected (Section 4.2)."""
+    """Re-validate theme and direct-KB bridges against check_bridge_worldview and mark violating rows rejected (Section 4.2)."""
+    from ..collaboration import worldview
+
     counts = {"bridges_rejected": 0}
     if not _table_exists(conn, "cross_layer_bridges"):
         return counts
     ts = time.time() if now is None else float(now)
-    sql = "SELECT id, source_kb_id, source_document_id, target_theme_id, bridge_kind FROM cross_layer_bridges WHERE status != 'rejected'"
+    sql = "SELECT id, source_kb_id, source_document_id, target_theme_id, target_kb_id, bridge_kind FROM cross_layer_bridges WHERE status != 'rejected'"
     args: list[Any] = []
     if kb_id is not None:
-        sql += " AND (source_kb_id=? OR resolved_target_kb_id=?)"
-        args.extend((int(kb_id), int(kb_id)))
+        sql += " AND (source_kb_id=? OR target_kb_id=? OR resolved_target_kb_id=?)"
+        args.extend((int(kb_id), int(kb_id), int(kb_id)))
     if theme_id is not None:
         sql += " AND target_theme_id=?"
         args.append(int(theme_id))
 
     for row in conn.execute(sql, tuple(args)).fetchall():
         bid = str(row["id"])
-        theme = resolve_active_theme(conn, int(row["target_theme_id"]))
-        if theme is None:
+        target_wv: str | None = None
+        if row["target_theme_id"] is not None:
+            theme = resolve_active_theme(conn, int(row["target_theme_id"]))
+            if theme is not None:
+                target_wv = str(theme["knowledge_type"])
+        elif row["target_kb_id"] is not None:
+            trow = conn.execute("SELECT id, knowledge_type FROM knowledge_bases WHERE id=?", (int(row["target_kb_id"]),)).fetchone()
+            if trow is not None:
+                try:
+                    target_wv = worldview.effective_worldview(conn, int(row["target_kb_id"]))
+                except (KeyError, ValueError, sqlite3.Error):
+                    target_wv = "fictional" if str(trow[1]) == "fictional" else "real"
+        if target_wv is None:
             conn.execute("UPDATE cross_layer_bridges SET status='rejected', updated_at=? WHERE id=?", (ts, bid))
             counts["bridges_rejected"] += 1
             continue
         source_wv = _source_worldview_for_bridge(conn, int(row["source_kb_id"]), row["source_document_id"], bridge_kind=parse_bridge_kind(str(row["bridge_kind"])))
         try:
-            check_bridge_worldview(source_wv, theme["knowledge_type"], str(row["bridge_kind"]))
+            check_bridge_worldview(source_wv, target_wv, str(row["bridge_kind"]))
         except Exception:
             conn.execute("UPDATE cross_layer_bridges SET status='rejected', updated_at=? WHERE id=?", (ts, bid))
             counts["bridges_rejected"] += 1
@@ -984,7 +1239,7 @@ def upsert_suggestion(
     source_kb_id: int,
     source_entity_id: str,
     source_document_id: str | None,
-    target_theme_id: int,
+    target_theme_id: int | None = None,
     target_kb_id: int,
     target_entity_id: str,
     target_norm_name: str,
@@ -994,7 +1249,7 @@ def upsert_suggestion(
     status: str = "pending",
     now: float | None = None,
 ) -> dict[str, Any]:
-    """Insert or update a post-ingest deterministic bridge suggestion."""
+    """Insert or update a post-ingest deterministic bridge suggestion for a theme or direct-KB target."""
     if status not in SUGGESTION_STATUSES:
         raise LayerBridgeError("invalid_suggestion_status", status_code=422, details={"status": status})
     sc = float(score)
@@ -1003,13 +1258,15 @@ def upsert_suggestion(
     kind = parse_bridge_kind(proposed_bridge_kind)
     norm_name = normalize_name(target_norm_name) or target_norm_name.strip().casefold()
     ts = time.time() if now is None else float(now)
+    theme_val = int(target_theme_id) if target_theme_id is not None else None
+    tkb_val = int(target_kb_id)
 
     existing = conn.execute(
         """
         SELECT id, status FROM cross_layer_bridge_suggestions
-        WHERE source_kb_id=? AND source_entity_id=? AND target_theme_id=? AND target_entity_id=? AND proposed_bridge_kind=?
+        WHERE source_kb_id=? AND source_entity_id=? AND COALESCE(target_theme_id, 0)=? AND target_kb_id=? AND target_entity_id=? AND proposed_bridge_kind=?
         """,
-        (int(source_kb_id), source_entity_id, int(target_theme_id), target_entity_id, kind.value),
+        (int(source_kb_id), source_entity_id, theme_val or 0, tkb_val, target_entity_id, kind.value),
     ).fetchone()
     if existing is not None:
         sid = int(existing[0])
@@ -1024,7 +1281,7 @@ def upsert_suggestion(
                 updated_at=?
             WHERE id=?
             """,
-            (source_document_id, int(target_kb_id), norm_name, target_entity_type, sc, ts, sid),
+            (source_document_id, tkb_val, norm_name, target_entity_type, sc, ts, sid),
         )
         out = get_suggestion(conn, sid)
         assert out is not None
@@ -1038,12 +1295,15 @@ def upsert_suggestion(
             score, status, created_at, updated_at
         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """,
-        (int(source_kb_id), source_entity_id, source_document_id, int(target_theme_id), int(target_kb_id), target_entity_id, norm_name, target_entity_type, kind.value, sc, status, ts, ts),
+        (int(source_kb_id), source_entity_id, source_document_id, theme_val, tkb_val, target_entity_id, norm_name, target_entity_type, kind.value, sc, status, ts, ts),
     )
     assert cur.lastrowid is not None
     out = get_suggestion(conn, int(cur.lastrowid))
     assert out is not None
     return out
+
+
+record_bridge_suggestion = upsert_suggestion
 
 
 def update_suggestion_status(conn: sqlite3.Connection, suggestion_id: int, *, status: str, source_kb_id: int | None = None, now: float | None = None) -> dict[str, Any] | None:
@@ -1071,11 +1331,46 @@ def accept_suggestion(
     actor_account_id: int | None = None,
     now: float | None = None,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
-    """Accept a pending suggestion, optionally subscribing to its theme, and create the bridge."""
+    """Accept a pending theme or direct-KB suggestion, optionally subscribing to its target, and create the bridge."""
     sug = get_suggestion(conn, int(suggestion_id), source_kb_id=int(source_kb_id))
     if sug is None:
         raise LayerBridgeError("suggestion_not_found", status_code=404, details={"suggestion_id": int(suggestion_id)})
     ts = time.time() if now is None else float(now)
+
+    if sug["target_theme_id"] is None:
+        target_kb_id = int(sug["target_kb_id"])
+        trow = conn.execute("SELECT id, state FROM knowledge_bases WHERE id=?", (target_kb_id,)).fetchone()
+        if trow is None or str(trow[1] or "active") != "active":
+            raise LayerBridgeError("target_kb_not_active", status_code=422, details={"target_kb_id": target_kb_id})
+        if subscribe and get_subscription(conn, int(source_kb_id), target_kb_id=target_kb_id) is None:
+            create_subscription(
+                conn,
+                kb_id=int(source_kb_id),
+                target_kb_id=target_kb_id,
+                created_by_account_id=actor_account_id,
+                now=ts,
+            )
+        bridge = upsert_bridge(
+            conn,
+            source_kb_id=int(source_kb_id),
+            source_entity_id=str(sug["source_entity_id"]),
+            source_document_id=sug["source_document_id"],
+            target_theme_id=None,
+            target_kb_id=target_kb_id,
+            resolved_target_kb_id=target_kb_id,
+            resolved_target_entity_id=str(sug["target_entity_id"]),
+            target_norm_name=str(sug["target_norm_name"]),
+            target_entity_type=str(sug["target_entity_type"]),
+            bridge_kind=str(sug["proposed_bridge_kind"]),
+            origin="suggestion_accepted",
+            status="active",
+            confidence=float(sug["score"]),
+            now=ts,
+        )
+        updated_sug = update_suggestion_status(conn, int(suggestion_id), status="accepted", source_kb_id=int(source_kb_id), now=ts)
+        assert updated_sug is not None
+        return updated_sug, bridge
+
     theme = resolve_active_theme(conn, int(sug["target_theme_id"]))
     if theme is None or theme["state"] != "active":
         raise LayerBridgeError("theme_not_active", status_code=422, details={"target_theme_id": int(sug["target_theme_id"])})
@@ -1120,6 +1415,9 @@ def accept_suggestion(
     return updated_sug, bridge
 
 
+accept_bridge_suggestion = accept_suggestion
+
+
 def dismiss_suggestion(conn: sqlite3.Connection, suggestion_id: int, *, source_kb_id: int, now: float | None = None) -> dict[str, Any] | None:
     """Dismiss a pending bridge suggestion."""
     return update_suggestion_status(conn, int(suggestion_id), status="dismissed", source_kb_id=int(source_kb_id), now=now)
@@ -1147,8 +1445,11 @@ def query_portal_subgraph(
     max_satellites_per_anchor: int = MAX_PORTAL_SATELLITES_PER_ANCHOR,
     visible_source_entity_ids: set[str] | None = None,
     include_hidden: bool = False,
+    viewer_account_id: int | None = None,
 ) -> dict[str, Any]:
-    """Return bounded remote portal layers and cross-layer bridges for GET /api/v1/kbs/{kb}/graph?layers=1 (CB10)."""
+    """Return bounded remote portal layers (theme-anchored and direct-KB) and cross-layer bridges for GET /api/v1/kbs/{kb}/graph?layers=1 (CB10)."""
+    from ..collaboration import worldview
+
     layer_cap = max(1, min(MAX_PORTAL_REMOTE_LAYERS, int(max_remote_layers)))
     node_cap = max(1, min(MAX_PORTAL_REMOTE_NODES, int(max_remote_nodes)))
     sat_cap = max(0, int(max_satellites_per_anchor))
@@ -1163,46 +1464,106 @@ def query_portal_subgraph(
     if not rows:
         return {"layers": [], "bridges": []}
 
-    subs_by_theme: dict[int, dict[str, Any]] = {
-        int(s["target_theme_id"]): s
-        for s in list_subscriptions(conn, int(kb_id))
-    }
+    src_kb_row = conn.execute("SELECT is_personal, account_id FROM knowledge_bases WHERE id=?", (int(kb_id),)).fetchone()
+    src_is_personal = bool(src_kb_row is not None and int(src_kb_row[0] or 0) == 1)
+    src_account_id = int(src_kb_row[1]) if src_kb_row is not None and src_kb_row[1] is not None else None
 
-    grouped: dict[int, tuple[CanonicalThemeResolution, list[dict[str, Any]]]] = {}
+    all_subs = list_subscriptions(conn, int(kb_id))
+    subs_by_theme: dict[int, dict[str, Any]] = {int(s["target_theme_id"]): s for s in all_subs if s.get("target_theme_id") is not None}
+    subs_by_kb: dict[int, dict[str, Any]] = {int(s["target_kb_id"]): s for s in all_subs if s.get("target_kb_id") is not None}
+
+    grouped: dict[str, tuple[dict[str, Any], list[dict[str, Any]]]] = {}
     resolutions: dict[int, CanonicalThemeResolution] = {}
     kb_meta_cache: dict[int, dict[str, Any] | None] = {}
     hidden_cache: dict[int, set[str]] = {}
 
     def _kb_meta(target_kb_id: int) -> dict[str, Any] | None:
         if target_kb_id not in kb_meta_cache:
-            r = conn.execute("SELECT id, number, label, state FROM knowledge_bases WHERE id=?", (target_kb_id,)).fetchone()
-            kb_meta_cache[target_kb_id] = None if r is None else {"id": int(r[0]), "number": _format_number(r[1]), "label": str(r[2] or ""), "state": str(r[3] or "active")}
+            r = conn.execute("SELECT id, number, label, state, knowledge_type, is_personal, account_id FROM knowledge_bases WHERE id=?", (target_kb_id,)).fetchone()
+            if r is None:
+                kb_meta_cache[target_kb_id] = None
+            else:
+                try:
+                    eff_wv = worldview.effective_worldview(conn, int(r[0]))
+                except (KeyError, ValueError, sqlite3.Error):
+                    eff_wv = "fictional" if str(r[4]) == "fictional" else "real"
+                kb_meta_cache[target_kb_id] = {
+                    "id": int(r[0]),
+                    "number": _format_number(r[1]),
+                    "label": str(r[2] or ""),
+                    "state": str(r[3] or "active"),
+                    "worldview": eff_wv,
+                    "is_personal": bool(int(r[5] or 0) == 1),
+                    "account_id": int(r[6]) if r[6] is not None else None,
+                }
         return kb_meta_cache[target_kb_id]
 
     for raw_row in rows:
         bridge = _row_dict(_BRIDGE_COLS, raw_row)
         if visible_source_entity_ids is not None and bridge["source_entity_id"] not in visible_source_entity_ids:
             continue
-        req_theme_id = int(bridge["target_theme_id"])
-        sub = subs_by_theme.get(req_theme_id)
-        if sub is not None and sub["mode"] in ("paused", "stale"):
-            continue
-        pref_kb = int(sub["preferred_kb_id"]) if sub is not None and sub["preferred_kb_id"] is not None else None
-        if req_theme_id not in resolutions:
-            resolutions[req_theme_id] = resolve_theme_canonical(conn, req_theme_id, preferred_kb_id=pref_kb)
-        res = resolutions[req_theme_id]
-        if res.resolved_theme_id is None or res.theme_state != "active" or res.canonical_kb_id is None:
-            continue
-        resolved_sub = subs_by_theme.get(res.resolved_theme_id)
-        if resolved_sub is not None and resolved_sub["mode"] in ("paused", "stale"):
-            continue
-        target_kb_id = int(bridge["resolved_target_kb_id"]) if bridge["resolved_target_kb_id"] is not None else res.canonical_kb_id
-        kb_info = _kb_meta(target_kb_id)
-        if kb_info is None or kb_info["state"] != "active":
-            target_kb_id = res.canonical_kb_id
+
+        if bridge["target_theme_id"] is not None:
+            req_theme_id = int(bridge["target_theme_id"])
+            sub = subs_by_theme.get(req_theme_id)
+            if sub is not None and sub["mode"] in ("paused", "stale"):
+                continue
+            pref_kb = int(sub["preferred_kb_id"]) if sub is not None and sub["preferred_kb_id"] is not None else None
+            if req_theme_id not in resolutions:
+                resolutions[req_theme_id] = resolve_theme_canonical(conn, req_theme_id, preferred_kb_id=pref_kb)
+            res = resolutions[req_theme_id]
+            if res.resolved_theme_id is None or res.theme_state != "active" or res.canonical_kb_id is None:
+                continue
+            resolved_sub = subs_by_theme.get(res.resolved_theme_id)
+            if resolved_sub is not None and resolved_sub["mode"] in ("paused", "stale"):
+                continue
+            target_kb_id = int(bridge["resolved_target_kb_id"]) if bridge["resolved_target_kb_id"] is not None else res.canonical_kb_id
             kb_info = _kb_meta(target_kb_id)
-        if kb_info is None or kb_info["state"] != "active":
-            continue
+            if kb_info is None or kb_info["state"] != "active":
+                target_kb_id = res.canonical_kb_id
+                kb_info = _kb_meta(target_kb_id)
+            if kb_info is None or kb_info["state"] != "active":
+                continue
+            theme_num = _format_number(res.theme_number)
+            layer_key = f"theme:{theme_num or res.resolved_theme_id}"
+            layer_meta = {
+                "layer_key": layer_key,
+                "target_kind": "theme",
+                "theme_id": res.resolved_theme_id,
+                "theme_number": theme_num,
+                "theme_label": res.theme_label or "",
+                "target_kb_number": kb_info["number"],
+                "target_kb_label": kb_info["label"],
+                "knowledge_type": res.theme_knowledge_type,
+                "sort_tie": (0, int(res.resolved_theme_id)),
+            }
+        else:
+            raw_tkb = bridge["target_kb_id"] if bridge["target_kb_id"] is not None else bridge["resolved_target_kb_id"]
+            if raw_tkb is None:
+                continue
+            target_kb_id = int(raw_tkb)
+            sub = subs_by_kb.get(target_kb_id)
+            if sub is not None and sub["mode"] in ("paused", "stale"):
+                continue
+            kb_info = _kb_meta(target_kb_id)
+            if kb_info is None or kb_info["state"] != "active":
+                continue
+            if kb_info["is_personal"]:
+                owner_ok = (viewer_account_id is not None and kb_info["account_id"] is not None and int(viewer_account_id) == int(kb_info["account_id"])) or (src_is_personal and src_account_id is not None and kb_info["account_id"] is not None and src_account_id == int(kb_info["account_id"]))
+                if not owner_ok:
+                    continue
+            layer_key = f"kb:{kb_info['number'] or target_kb_id}"
+            layer_meta = {
+                "layer_key": layer_key,
+                "target_kind": "kb",
+                "theme_id": None,
+                "theme_number": None,
+                "theme_label": kb_info["label"],
+                "target_kb_number": kb_info["number"],
+                "target_kb_label": kb_info["label"],
+                "knowledge_type": kb_info["worldview"],
+                "sort_tie": (1, target_kb_id),
+            }
 
         target_ent_id = bridge["resolved_target_entity_id"]
         if not target_ent_id:
@@ -1214,30 +1575,30 @@ def query_portal_subgraph(
         if not _entity_visible(ent_row[1], hidden_docs):
             continue
 
-        bucket = grouped.setdefault(res.resolved_theme_id, (res, []))
+        bucket = grouped.setdefault(layer_key, (layer_meta, []))
         bridge["resolved_target_kb_id"] = target_kb_id
         bucket[1].append(bridge)
 
     if not grouped:
         return {"layers": [], "bridges": []}
 
-    ranked_theme_ids = sorted(grouped.keys(), key=lambda tid: (-len(grouped[tid][1]), tid))[:layer_cap]
+    ranked_layer_keys = sorted(grouped.keys(), key=lambda lk: (-len(grouped[lk][1]), grouped[lk][0]["sort_tie"]))[:layer_cap]
 
     fic_z = -1
     real_z = 1
     layers_out: list[dict[str, Any]] = []
     bridges_out: list[dict[str, Any]] = []
 
-    for tid in ranked_theme_ids:
-        res, theme_bridges = grouped[tid]
-        if res.theme_knowledge_type == "fictional":
+    for lkey in ranked_layer_keys:
+        lmeta, layer_bridges_list = grouped[lkey]
+        if lmeta["knowledge_type"] == "fictional":
             layer_z = fic_z
             fic_z -= 1
         else:
             layer_z = real_z
             real_z += 1
 
-        target_kb_id = int(theme_bridges[0]["resolved_target_kb_id"])
+        target_kb_id = int(layer_bridges_list[0]["resolved_target_kb_id"])
         kb_info = _kb_meta(target_kb_id)
         assert kb_info is not None
         hidden_docs = hidden_cache.setdefault(target_kb_id, _hidden_doc_ids_for_kb(conn, target_kb_id, include_hidden))
@@ -1246,7 +1607,7 @@ def query_portal_subgraph(
         anchor_pairs: list[tuple[str, str]] = []
         included_bridges: list[dict[str, Any]] = []
 
-        for br in theme_bridges:
+        for br in layer_bridges_list:
             ent_id = str(br["resolved_target_entity_id"])
             if ent_id not in nodes_by_id:
                 if len(nodes_by_id) >= node_cap:
@@ -1266,15 +1627,19 @@ def query_portal_subgraph(
                     "anchor_entity_id": str(br["source_entity_id"]),
                     "observation_preview": _preview_observation(erow["observations"]),
                     "kb_id": target_kb_id,
-                    "theme_id": tid,
+                    "theme_id": lmeta["theme_id"],
                 }
                 anchor_pairs.append((ent_id, str(br["source_entity_id"])))
             if ent_id in nodes_by_id:
                 enriched = dict(br)
-                enriched["target_theme_id"] = tid
-                enriched["target_theme_number"] = _format_number(res.theme_number)
-                enriched["target_theme_label"] = res.theme_label
-                enriched["target_worldview"] = res.theme_knowledge_type
+                enriched["layer_key"] = lkey
+                enriched["target_kind"] = lmeta["target_kind"]
+                enriched["target_theme_id"] = lmeta["theme_id"]
+                enriched["target_theme_number"] = lmeta["theme_number"]
+                enriched["target_theme_label"] = lmeta["theme_label"] if lmeta["target_kind"] == "theme" else ""
+                enriched["target_kb_number"] = kb_info["number"]
+                enriched["target_kb_label"] = kb_info["label"]
+                enriched["target_worldview"] = lmeta["knowledge_type"]
                 enriched["resolved_target_kb_number"] = kb_info["number"]
                 enriched["layer_z"] = layer_z
                 included_bridges.append(enriched)
@@ -1309,7 +1674,7 @@ def query_portal_subgraph(
                         "anchor_entity_id": primary_id,
                         "observation_preview": _preview_observation(nrow["observations"]),
                         "kb_id": target_kb_id,
-                        "theme_id": tid,
+                        "theme_id": lmeta["theme_id"],
                     }
                     added_sats += 1
 
@@ -1326,10 +1691,14 @@ def query_portal_subgraph(
 
         layers_out.append(
             {
-                "theme_id": tid,
-                "theme_number": _format_number(res.theme_number),
-                "theme_label": res.theme_label,
-                "knowledge_type": res.theme_knowledge_type,
+                "layer_key": lkey,
+                "target_kind": lmeta["target_kind"],
+                "theme_id": lmeta["theme_id"],
+                "theme_number": lmeta["theme_number"],
+                "theme_label": lmeta["theme_label"],
+                "target_kb_number": kb_info["number"],
+                "target_kb_label": kb_info["label"],
+                "knowledge_type": lmeta["knowledge_type"],
                 "z": layer_z,
                 "canonical_kb_id": target_kb_id,
                 "canonical_kb_number": kb_info["number"],

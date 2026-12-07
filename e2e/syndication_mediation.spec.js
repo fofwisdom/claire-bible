@@ -1,0 +1,317 @@
+// End-to-end Playwright test for the 3-Stage Syndication Workflow:
+// Stage 1 (Interaction): In-App Link Reader (plain text, zero XSS) -> "적재하기" -> Stage 2 One-Stop Ingest auto-fill.
+// Stage 2 (Ingestion & Publication): Direct KB Reference Layer (+ 직접 연결, Reverse: 1999 -> 제과 with zero themes), One-Stop Ingest, inline verify-as-real guardrail, and ?stage=publish backward compatibility.
+// Stage 3 (Mediation Hub): Inline contribution approval, direct-KB based_on_real bridge suggestion acceptance, and personal document worldview verification without leaving /syndication.
+const { execFileSync } = require('node:child_process');
+const fs = require('node:fs');
+const path = require('node:path');
+const { test, expect } = require('@playwright/test');
+const { authenticateWithCookie, expectNoRawKeys } = require('./support/console_pages');
+const { buildAdocDetail, startIsolatedServer, REPO_ROOT } = require('./support/isolated_harness');
+
+test.use({ serviceWorkers: 'block' });
+
+function resolvePython() {
+  if (process.env.CLAIRE_E2E_PYTHON) return process.env.CLAIRE_E2E_PYTHON;
+  const venvPy = path.join(REPO_ROOT, '.venv', 'bin', 'python');
+  if (fs.existsSync(venvPy)) return venvPy;
+  return 'python3';
+}
+
+function buildValidPayload(title, bodyText, entities = [], extra = {}) {
+  return {
+    schema_version: 'agent-extract-v1',
+    summary: `${title} summary describing synthetic test subjects.`,
+    detail: buildAdocDetail(title, bodyText),
+    key_claims: [`${title} contains verifiable synthetic test claims.`],
+    entities,
+    relations: [],
+    model: 'gemini-3.8-flash',
+    ...extra,
+  };
+}
+
+function seedPendingMediationItems(srv, { pastryNum, revNum, memberDocId }) {
+  const pyCode = [
+    'import json, sys',
+    'from claire.collaboration import contributions',
+    'from claire.core import ids',
+    'from claire.store import db as dbm, layer_bridges',
+    'db_path, pastry_num, rev_num, member_doc_id = sys.argv[1:5]',
+    'conn = dbm.connect_existing(db_path)',
+    'try:',
+    '    pastry_id = int(conn.execute("SELECT id FROM knowledge_bases WHERE number=?", (ids.parse_public_id(pastry_num),)).fetchone()["id"])',
+    '    rev_id = int(conn.execute("SELECT id FROM knowledge_bases WHERE number=?", (ids.parse_public_id(rev_num),)).fetchone()["id"])',
+    '    mem_row = conn.execute("SELECT kb_id, account_id FROM documents d JOIN knowledge_bases kb ON kb.id = d.kb_id WHERE d.id=?", (member_doc_id,)).fetchone()',
+    '    contrib = contributions.contribute_direct(conn, kb_id=pastry_id, source_kb_id=int(mem_row["kb_id"]), source_document_id=member_doc_id, contributor_account_id=int(mem_row["account_id"]), approved=False, pending=True)',
+    '    rev_ent = conn.execute("SELECT id FROM entities WHERE kb_id=? AND norm_name=\'sachertorte\'", (rev_id,)).fetchone()["id"]',
+    '    rev_doc = conn.execute("SELECT id FROM documents WHERE kb_id=? LIMIT 1", (rev_id,)).fetchone()["id"]',
+    '    pastry_ent = conn.execute("SELECT id FROM entities WHERE kb_id=? AND norm_name=\'sachertorte\'", (pastry_id,)).fetchone()["id"]',
+    '    sug = layer_bridges.upsert_suggestion(conn, source_kb_id=rev_id, source_entity_id=rev_ent, source_document_id=rev_doc, target_theme_id=None, target_kb_id=pastry_id, target_entity_id=pastry_ent, target_norm_name="sachertorte", target_entity_type="Concept", proposed_bridge_kind="based_on_real", score=0.94)',
+    '    conn.commit()',
+    '    print(json.dumps({"contribution_number": ids.format_public_id(int(contrib["public_id"])), "suggestion_id": int(sug["id"]), "rev_kb_id": rev_id, "pastry_kb_id": pastry_id}))',
+    'finally:',
+    '    conn.close()',
+  ].join('\n');
+  const out = execFileSync(resolvePython(), ['-c', pyCode, srv.dbPath, pastryNum, revNum, memberDocId], { cwd: REPO_ROOT, env: srv.env, encoding: 'utf8' }).trim();
+  return JSON.parse(out);
+}
+
+test.describe('3-Stage Syndication, Direct KB Reference Layers, and Unified Mediation Hub', () => {
+  let srv = null;
+
+  test.beforeAll(async () => {
+    test.setTimeout(90_000);
+    srv = await startIsolatedServer();
+  });
+
+  test.afterAll(async () => {
+    if (srv) await srv.stop();
+  });
+
+  test('Stage 1 link reader -> Stage 2 direct KB layer & verify-as-real guardrail -> Stage 3 inline mediation hub', async ({ browser, request }) => {
+    test.setTimeout(120_000);
+    const adminCookie = srv.manifest.accounts.admin.cookie_token;
+    const adminWrite = srv.manifest.accounts.admin.oauth_write;
+    const memberCookie = srv.manifest.accounts.member.cookie_token;
+    const memberWrite = srv.manifest.accounts.member.oauth_write;
+
+    // 1. Create curated real KB "제과" and fictional KB "Reverse: 1999" with ZERO themes.
+    const pastryKb = await srv.cookieRequest('POST', '/api/v1/kbs', adminCookie, { label: '제과', knowledge_type: 'real', is_public: true });
+    expect(pastryKb.status).toBe(201);
+    const pastryNum = pastryKb.json.knowledge_base.number;
+
+    const revKb = await srv.cookieRequest('POST', '/api/v1/kbs', adminCookie, { label: 'Reverse: 1999', knowledge_type: 'fictional', is_public: true });
+    expect(revKb.status).toBe(201);
+    const revNum = revKb.json.knowledge_base.number;
+
+    // Open and join member to 제과.
+    expect((await srv.cookieRequest('PATCH', `/api/v1/kbs/${pastryNum}`, adminCookie, { join_policy: 'open' })).status).toBe(200);
+    expect((await srv.cookieRequest('POST', `/api/v1/kbs/${pastryNum}/members`, memberCookie)).status).toBe(201);
+
+    // Seed Sachertorte into 제과 (real) and Reverse: 1999 (fictional).
+    const pastrySeed = await srv.stageAndSubmit(request, adminWrite, {
+      title: 'Sachertorte 1832 Origin',
+      text: 'Franz Sacher created the Sachertorte in Vienna in 1832.',
+      payload: buildValidPayload('Sachertorte 1832 Origin', 'Franz Sacher created the Sachertorte in Vienna in 1832.', [{ name: 'Sachertorte', type: 'Concept', aliases: ['자허토르테'], observations: ['Real Viennese chocolate cake created in 1832.'] }], { worldview_hint: 'real' }),
+    });
+    expect(pastrySeed.submitStatus).toBe(200);
+    expect((await request.post(`${srv.origin}/api/v1/kbs/${pastryNum}/contributions`, { headers: { Authorization: `Bearer ${adminWrite}`, 'Content-Type': 'application/json' }, data: { document_id: pastrySeed.documentId } })).status()).toBe(201);
+
+    const revSeed = await srv.stageAndSubmit(request, adminWrite, {
+      title: 'Reverse 1999 Vienna 1913',
+      text: 'In the fictional 1913 Vienna chapter, a character shares Sachertorte at a café.',
+      payload: buildValidPayload('Reverse 1999 Vienna 1913', 'In the fictional 1913 Vienna chapter, a character shares Sachertorte at a café.', [{ name: 'Sachertorte', type: 'Concept', aliases: [], observations: ['Fictional story clue referencing Viennese cake.'] }], { worldview_hint: 'fictional' }),
+    });
+    expect(revSeed.submitStatus).toBe(200);
+    expect((await request.post(`${srv.origin}/api/v1/kbs/${revNum}/contributions`, { headers: { Authorization: `Bearer ${adminWrite}`, 'Content-Type': 'application/json' }, data: { document_id: revSeed.documentId } })).status()).toBe(201);
+
+    // Seed 2 unverified docs in admin's now-mixed personal KB (worldview_hint omitted -> null).
+    const docStage2Unv = await srv.stageAndSubmit(request, adminWrite, {
+      title: 'Stage2 Unverified Vienna Cake Note',
+      text: 'Historical glaze technique for Viennese apricot chocolate torte.',
+      payload: buildValidPayload('Stage2 Unverified Vienna Cake Note', 'Historical glaze technique for Viennese apricot chocolate torte.', [{ name: 'Apricot Glaze', type: 'Concept', aliases: [], observations: ['Classic pastry glaze.'] }]),
+    });
+    expect(docStage2Unv.submitStatus).toBe(200);
+
+    const docStage3Unv = await srv.stageAndSubmit(request, adminWrite, {
+      title: 'Stage3 Unverified Vienna Café Note',
+      text: 'Real-world Vienna coffeehouse directory from 1910.',
+      payload: buildValidPayload('Stage3 Unverified Vienna Café Note', 'Real-world Vienna coffeehouse directory from 1910.', [{ name: 'Vienna Coffeehouse', type: 'Concept', aliases: [], observations: ['Historical coffeehouse.'] }]),
+    });
+    expect(docStage3Unv.submitStatus).toBe(200);
+
+    // Seed member's real doc + pending contribution to 제과 + pending direct-KB based_on_real bridge suggestion (Reverse: 1999 -> 제과).
+    const memberRealDoc = await srv.stageAndSubmit(request, memberWrite, {
+      title: 'Member Linzer Torte Record',
+      text: 'Linzer torte is one of the oldest known cake recipes from Austria.',
+      payload: buildValidPayload('Member Linzer Torte Record', 'Linzer torte is one of the oldest known cake recipes from Austria.', [{ name: 'Linzer Torte', type: 'Concept', aliases: [], observations: ['Austrian lattice pastry.'] }], { worldview_hint: 'real' }),
+    });
+    expect(memberRealDoc.submitStatus).toBe(200);
+    const seeded = seedPendingMediationItems(srv, { pastryNum, revNum, memberDocId: memberRealDoc.documentId });
+
+    // Confirm zero themes exist before starting the browser journey.
+    const adminThemes = await srv.cookieRequest('GET', '/api/admin/themes', adminCookie);
+    expect(adminThemes.status).toBe(200);
+    expect(adminThemes.json.themes || []).toEqual([]);
+
+    const ctx = await browser.newContext({ baseURL: srv.baseUrl, serviceWorkers: 'block', locale: 'ko-KR', viewport: { width: 1500, height: 920 } });
+    const page = await ctx.newPage();
+    const pageErrors = [];
+    page.on('pageerror', (err) => {
+      if (!err.message.includes('Service worker is disabled because the context is sandboxed')) pageErrors.push(err.message);
+    });
+
+    try {
+      const NOW = Math.floor(Date.now() / 1000);
+      const author = { iri: 'https://remote.example/users/vienna', name: 'Vienna Historian', handle: '@vienna@remote.example' };
+      const post91 = {
+        id: '91',
+        object_iri: 'https://remote.example/notes/91',
+        url: 'https://remote.example/@vienna/91',
+        type: 'Note',
+        author,
+        announced_by: null,
+        name: 'Vienna Pastry Archive',
+        summary: null,
+        sensitive: false,
+        text: 'Check out the 1832 Sachertorte history archive!',
+        language: 'en',
+        attachments: 0,
+        in_reply_to: null,
+        in_timeline: true,
+        published_at: NOW - 120,
+        updated_at: null,
+        received_at: NOW - 100,
+        unread: true,
+        starred: false,
+        mention: false,
+        linked: null,
+        links: [{ url: 'https://vienna.example/sachertorte', label: 'Sachertorte 1832 Archive' }],
+      };
+      const jsonResp = (body, status = 200) => ({ status, contentType: 'application/json', body: JSON.stringify(body) });
+      await page.route('**/api/federation/timeline?**', (route) => route.fulfill(jsonResp({ items: [post91], next_max_id: null, counts: { total: 1, unread: 1, starred: 0, mentions: 0, unread_mentions: 0, ingested: 0, published: 0 } })));
+      await page.route('**/api/federation/timeline/91', (route) => {
+        if (route.request().method() === 'PATCH') return route.fulfill(jsonResp({ item: { ...post91, unread: false }, counts: { total: 1, unread: 0, starred: 0, mentions: 0, unread_mentions: 0, ingested: 0, published: 0 } }));
+        const detail = { ...post91, render_url: '/render/remote/91?t=test' };
+        return route.fulfill(jsonResp({ item: detail, thread: [detail] }));
+      });
+      await page.route('**/api/federation/timeline/91/context', (route) => route.fulfill(jsonResp({ state: 'recent', pending: false })));
+      await page.route('**/render/remote/**', (route) => route.fulfill({ status: 200, contentType: 'text/html', body: '<!doctype html><html><body><p>Vienna Pastry Archive post</p></body></html>' }));
+      await page.route('**/api/federation/following?**', (route) => route.fulfill(jsonResp({ total: 0, limit: 1000, items: [], next_max_id: null })));
+      await page.route('**/api/federation/status', (route) => route.fulfill(jsonResp({ handle: '@admin@claire.example', actor_id: 'https://claire.example/ap/actors/1', is_actor: true, actor_state: 'active', discoverable: true, followers: { total: 0 }, pending_tasks: 0 })));
+      await page.route('**/api/federation/objects?**', (route) => route.fulfill(jsonResp({ total: 0, items: [], next_max_id: null })));
+      await page.route('**/api/syndication/link-preview', (route) => route.fulfill(jsonResp({
+        ok: true,
+        url: 'https://vienna.example/sachertorte',
+        final_url: 'https://vienna.example/sachertorte',
+        title: 'Sachertorte 1832 Archive',
+        text: 'Franz Sacher created the Sachertorte in Vienna in 1832.',
+        paragraphs: ['Franz Sacher created the Sachertorte in Vienna in 1832.', '<script>window.__pwned = 1</script>'],
+        truncated: false,
+      })));
+
+      // ── (a) Stage 1: In-App Link Reader -> "적재하기" -> Stage 2 One-Stop Auto-Fill ──
+      await authenticateWithCookie(page, adminCookie, '/syndication?stage=collect', { origin: srv.origin });
+      await expect(page.locator('[data-stage-btn]')).toHaveCount(3);
+      await expect(page.locator('[data-stage-btn="publish"]')).toHaveCount(0);
+      await expect(page.locator('#panel-client')).toBeVisible();
+
+      await page.locator('.synd-post').first().click();
+      const previewChip = page.locator('[data-preview-url="https://vienna.example/sachertorte"]').first();
+      await expect(previewChip).toBeVisible({ timeout: 15_000 });
+      await previewChip.click();
+
+      const linkDlg = page.locator('#modal-link-reader');
+      await expect(linkDlg).toHaveAttribute('open', '');
+      await expect(page.locator('#link-reader-body')).toContainText('Franz Sacher created the Sachertorte in Vienna in 1832.');
+      await expect(page.locator('#link-reader-body')).toContainText('<script>window.__pwned = 1</script>');
+      expect(await page.evaluate(() => window.__pwned)).toBeUndefined();
+
+      await page.locator('#btn-link-reader-ingest').click();
+      await expect(linkDlg).not.toHaveAttribute('open', '');
+      await expect(page.locator('#panel-kb')).toBeVisible();
+      await expect(page.locator('[data-stage-btn="ingest"]')).toHaveAttribute('aria-current', 'page');
+      await expect(page.locator('#synd-onestop-url')).toHaveValue('https://vienna.example/sachertorte');
+
+      // ── (b) Stage 2: Direct KB Reference Layer (Reverse: 1999 -> 제과, zero themes), One-Stop Ingest, Click-Route Verify Guardrail, ?stage=publish compat ──
+      // First test click-route + inline verify-as-real guardrail on admin's personal KB for docStage2Unv -> 제과.
+      await expect(page.locator(`#synd-onestop-target option[value="${pastryNum}"]`)).toBeAttached({ timeout: 15_000 });
+      await page.locator('#synd-onestop-target').selectOption(pastryNum);
+      const quickRouteBtn = page.locator(`[data-quick-route-doc="${docStage2Unv.documentId}"]`);
+      await expect(quickRouteBtn).toBeVisible({ timeout: 15_000 });
+      const blockedRouteResp = page.waitForResponse((res) => res.url().includes(`/kb/${pastryNum}/contributions`) && res.request().method() === 'POST');
+      await quickRouteBtn.click();
+      expect((await blockedRouteResp).status()).toBe(403);
+
+      const guardrail = page.locator('#synd-route-guardrail');
+      await expect(guardrail).toBeVisible();
+      const guardBtn = guardrail.locator('[data-guardrail-verify-route="1"]');
+      await expect(guardBtn).toBeVisible();
+      const patchUnvPromise = page.waitForResponse((res) => res.url().includes(`/api/v1/kbs/personal/documents/${docStage2Unv.documentId}`) && res.request().method() === 'PATCH');
+      const retryRoutePromise = page.waitForResponse((res) => res.url().includes(`/kb/${pastryNum}/contributions`) && res.request().method() === 'POST');
+      await guardBtn.click();
+      expect((await patchUnvPromise).status()).toBe(200);
+      expect((await retryRoutePromise).status()).toBe(201);
+
+      // Test Stage 2 One-Stop Ingest bar submitting plain text directly targeting 제과.
+      await page.locator('#synd-onestop-url').fill('Vienna 1885 pastry craft reference note');
+      await page.locator('#synd-onestop-target').selectOption(pastryNum);
+      const onestopPromise = page.waitForResponse((res) => res.url().includes('/api/v1/kbs/personal/ingest') && res.request().method() === 'POST');
+      await page.locator('#synd-onestop-submit').click();
+      expect((await onestopPromise).status()).toBe(200);
+
+      // Connect personal KB directly to Reverse: 1999 via Stage 2 "+ 직접 연결" modal (ZERO themes exist!).
+      await page.locator('#btn-layer-connect').click();
+      const layerDlg = page.locator('#modal-layer-connect');
+      await expect(layerDlg).toHaveAttribute('open', '');
+      await page.locator('#layer-connect-kind').selectOption('kb');
+      await expect(page.locator(`#layer-connect-kb option[value="${revNum}"]`)).toBeAttached({ timeout: 15_000 });
+      await page.locator('#layer-connect-kb').selectOption(revNum);
+      const subPromise = page.waitForResponse((res) => res.url().includes('/api/v1/kbs/personal/layers') && res.request().method() === 'POST');
+      await page.locator('#btn-layer-connect-submit').click();
+      expect((await subPromise).status()).toBe(201);
+      await expect(layerDlg).not.toHaveAttribute('open', '');
+      await expect(page.locator('#tree-ref-layers')).toContainText('Reverse: 1999');
+
+      // Also verify direct KB reference layer Reverse: 1999 -> 제과 (no theme needed) via console layers API.
+      const revSubRes = await srv.cookieRequest('POST', `/api/v1/kbs/${revNum}/layers`, adminCookie, { target_kb_number: pastryNum, auto_ground_ingest: true });
+      expect(revSubRes.status).toBe(201);
+      expect(revSubRes.json.subscription.target_kind).toBe('kb');
+      expect(revSubRes.json.subscription.target_kb_number).toBe(pastryNum);
+
+      // Backward compatibility: ?stage=publish opens Stage 2 with published stream active.
+      await page.goto('/syndication?stage=publish', { waitUntil: 'domcontentloaded' });
+      await expect(page.locator('[data-stage-btn="ingest"]')).toHaveAttribute('aria-current', 'page');
+      await expect(page.locator('#panel-kb')).toBeVisible();
+      await expect(page.locator('[data-tree-kind="virtual"][data-tree-val="published"]')).toHaveClass(/active/);
+
+      // ── (c) Stage 3: Unified Inline Moderation Hub (zero page hops) ──
+      await page.locator('[data-stage-btn="mediate"]').click();
+      await expect(page.locator('#panel-mediate')).toBeVisible();
+      await expectNoRawKeys(page, '#panel-mediate');
+
+      // 1) Approve pending contribution inline.
+      await page.locator('[data-mediate-filter="contributions"]').click();
+      const approveBtn = page.locator(`[data-mediate-approve-kb="${pastryNum}"][data-mediate-approve-num="${seeded.contribution_number}"]`);
+      await expect(approveBtn).toBeVisible({ timeout: 15_000 });
+      const approvePromise = page.waitForResponse((res) => res.url().includes(`/kb/${pastryNum}/contributions/${seeded.contribution_number}`) && res.request().method() === 'PATCH');
+      await approveBtn.click();
+      expect((await approvePromise).status()).toBe(200);
+
+      // 2) Accept based_on_real direct-KB bridge suggestion inline.
+      await page.locator('[data-mediate-filter="bridges"]').click();
+      const acceptBtn = page.locator(`[data-mediate-accept-kb="${revNum}"][data-mediate-accept-id="${seeded.suggestion_id}"]`);
+      await expect(acceptBtn).toBeVisible({ timeout: 15_000 });
+      const acceptPromise = page.waitForResponse((res) => res.url().includes(`/api/v1/kbs/${revNum}/bridge-suggestions/${seeded.suggestion_id}/accept`) && res.request().method() === 'POST');
+      await acceptBtn.click();
+      expect((await acceptPromise).status()).toBe(200);
+
+      // 3) Verify unverified personal document (docStage3Unv) as real inline.
+      await page.locator('[data-mediate-filter="worldview"]').click();
+      const doc3QueueBtn = page.locator(`#mediate-queue [data-mediate-key="wv:${docStage3Unv.documentId}"]`);
+      await expect(doc3QueueBtn).toBeVisible({ timeout: 15_000 });
+      await doc3QueueBtn.click();
+      const verifyBtn = page.locator(`[data-mediate-verify-real="${docStage3Unv.documentId}"]`);
+      await expect(verifyBtn).toBeVisible();
+      const verifyPromise = page.waitForResponse((res) => res.url().includes(`/api/v1/kbs/personal/documents/${docStage3Unv.documentId}`) && res.request().method() === 'PATCH');
+      await verifyBtn.click();
+      expect((await verifyPromise).status()).toBe(200);
+
+      // Stayed inside /syndication throughout with zero JS errors.
+      await expect(page).toHaveURL(/\/syndication\?stage=mediate/);
+      expect(pageErrors).toEqual([]);
+    } finally {
+      await ctx.close();
+    }
+
+    // Confirm backend state: direct-KB bridge is active and docStage3Unv is verified real.
+    const bridgesRes = await srv.cookieRequest('GET', `/api/v1/kbs/${revNum}/bridges`, adminCookie);
+    expect(bridgesRes.status).toBe(200);
+    expect((bridgesRes.json.items || []).some((b) => b.target_kind === 'kb' && b.target_kb_number === pastryNum && b.bridge_kind === 'based_on_real')).toBe(true);
+
+    const doc3After = await srv.cookieRequest('GET', `/api/v1/kbs/personal/documents/${docStage3Unv.documentId}`, adminCookie);
+    expect(doc3After.status).toBe(200);
+    expect(doc3After.json.worldview_hint).toBe('real');
+  });
+});

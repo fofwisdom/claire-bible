@@ -737,6 +737,9 @@ function canDirectIngest(){
   if(isThemeWorkspace() || isSharedWorkspace()) return false;
   return canIngest();
 }
+function canOneStopSharedIngest(){
+  return isSharedWorkspace() && !KB_ARCHIVED && canIngest() && KB_CAPS.has('contribute_direct');
+}
 window.isThemeWorkspace = isThemeWorkspace;
 window.isSharedWorkspace = isSharedWorkspace;
 window.canReview = canReview;
@@ -745,6 +748,7 @@ window.canMaintain = canMaintain;
 window.canRemove = canRemove;
 window.canDocumentMerge = canDocumentMerge;
 window.canDirectIngest = canDirectIngest;
+window.canOneStopSharedIngest = canOneStopSharedIngest;
 
 function themeSourceKbBannerHtml(kbNumber, kbLabel, suffixQuery){
   if(!isThemeWorkspace() || !kbNumber) return '';
@@ -2600,20 +2604,28 @@ async function refreshIngestEffortSpec(){
 
 function openIngest(){
   if(!canIngest()) return;
-  if(!canDirectIngest()) return;
+  const isSharedOneStop = canOneStopSharedIngest();
+  if(!canDirectIngest() && !isSharedOneStop) return;
   if(activeIngest && activeIngest.running){
     renderIngestStatus();
     return;
   }
-  // Ingest writes only to the personal knowledge base of the account (design Section 5.2 rule 3): the form has no knowledge base selector.
   if(window.ClaireIngestDialogs){
-    window.ClaireIngestDialogs.openIngestDialog({ effortSpec: latestIngestEffortSpec });
-    refreshIngestEffortSpec();
+    const targetKbNumber = isSharedOneStop ? currentKbNumber() : '';
+    const kbLabel = (sharedKbCache && sharedKbCache.kb && sharedKbCache.kb.label) || targetKbNumber;
+    const sharedTargetNotice = isSharedOneStop ? tr('ws.ingest.shared_onestop_notice', { label: kbLabel }) : '';
+    window.ClaireIngestDialogs.openIngestDialog({ effortSpec: latestIngestEffortSpec, targetKbNumber: targetKbNumber, sharedTargetNotice: sharedTargetNotice });
+    if(isSharedOneStop){
+      fetch(rootUrl('stats'), { cache: 'no-store' }).then(r => r.ok ? r.json() : null).then(d => { if(d) applyEffortSpecFromStats(d); }).catch(() => {});
+    } else {
+      refreshIngestEffortSpec();
+    }
   }
 }
 async function runIngest(){
   if(!canIngest()) return;
-  if(!canDirectIngest()) return;
+  const isSharedOneStop = canOneStopSharedIngest();
+  if(!canDirectIngest() && !isSharedOneStop) return;
   if(activeIngest && activeIngest.running){
     alert(tr("ws.ingest.busy"));
     renderIngestStatus();
@@ -2677,55 +2689,74 @@ async function runIngest(){
   try{
     const bodyObj = {payload:payload, full_content:fullContent, extraction_mode:extractionMode, renditions:renditions};
     if(effort) bodyObj.effort=effort;
-    const r=await fetch(apiUrl('ingest-stream'),{method:'POST',headers:{'Content-Type':'application/json'},
-      body:JSON.stringify(bodyObj)});
-    if(r.status===401||r.status===404){
-      if(activeIngest){
-        if(activeIngest.timer) clearInterval(activeIngest.timer);
-        activeIngest.timer = null;
-        activeIngest.running = false;
+    if(isSharedOneStop){
+      const targetKbNumber = currentKbNumber();
+      const v1Body = { payload: payload, full_content: fullContent, extraction_mode: extractionMode || 'provider', renditions: Array.isArray(renditions) ? renditions : [], target_kb_number: targetKbNumber };
+      if(effort) v1Body.effort = effort;
+      const r = await fetch(rootUrl('api/v1/kbs/personal/ingest'), { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' }, body: JSON.stringify(v1Body) });
+      if(r.status===401){
+        if(activeIngest){ if(activeIngest.timer) clearInterval(activeIngest.timer); activeIngest.timer = null; activeIngest.running = false; }
+        expireWriteAccess();
+        panel.innerHTML='<p class=hint>' + tr("ws.common.session_expired") + '</p>'; return;
       }
-      expireWriteAccess();
-      panel.innerHTML='<p class=hint>' + tr("ws.common.session_expired") + '</p>'; return;
-    }
-    if(!r.ok){
-      if(activeIngest){
-        if(activeIngest.timer) clearInterval(activeIngest.timer);
-        activeIngest.timer = null;
-        activeIngest.running = false;
+      let d = {};
+      try{ d = await r.json(); }catch(_){}
+      if(!r.ok){
+        if(activeIngest){ if(activeIngest.timer) clearInterval(activeIngest.timer); activeIngest.timer = null; activeIngest.running = false; }
+        const errCode = (d && d.error && typeof d.error === 'object') ? (d.error.message || d.error.code) : (d.error || d.detail || ('HTTP ' + r.status));
+        panel.innerHTML='<p class=hint>' + tr("ws.ingest.failed") + ' '+esc(errCode)+'</p>'; return;
       }
-      let d={};
-      try{ d=await r.json(); }catch(_){}
-      panel.innerHTML='<p class=hint>' + tr("ws.ingest.failed") + ' '+esc(d.error||d.detail||('HTTP '+r.status))+'</p>'; return;
-    }
-    if(!r.body) throw new Error(tr("ws.common.no_stream"));
-    const reader=r.body.getReader(), dec=new TextDecoder(); let buf='';
-    while(true){
-      const {done,value}=await reader.read(); if(done) break;
-      buf+=dec.decode(value,{stream:true});
-      let i; while((i=buf.indexOf('\n'))>=0){
-        const line=buf.slice(0,i).trim(); buf=buf.slice(i+1);
-        if(!line) continue;
-        let ev; try{ ev=JSON.parse(line); }catch(_){ continue; }
-        if(ev.done){ result=ev.result; continue; }
-        if(ev.stage === 'heartbeat'){ continue; }
-        if(ev.stage === 'heatmap_matrix' && ev.matrix && typeof renderHeatmapMatrix === 'function'){
-          renderHeatmapMatrix(ev.matrix, null, true);
-          continue;
+      result = d;
+    } else {
+      const r=await fetch(apiUrl('ingest-stream'),{method:'POST',headers:{'Content-Type':'application/json'}, body:JSON.stringify(bodyObj)});
+      if(r.status===401||r.status===404){
+        if(activeIngest){
+          if(activeIngest.timer) clearInterval(activeIngest.timer);
+          activeIngest.timer = null;
+          activeIngest.running = false;
         }
-        if(ev.stage === 'decision'){
-          continue;
+        expireWriteAccess();
+        panel.innerHTML='<p class=hint>' + tr("ws.common.session_expired") + '</p>'; return;
+      }
+      if(!r.ok){
+        if(activeIngest){
+          if(activeIngest.timer) clearInterval(activeIngest.timer);
+          activeIngest.timer = null;
+          activeIngest.running = false;
         }
-        const cleanMsg = (ev.msg||'').replace(/^[•*-]\s*/, '');
-        if(cleanMsg){
-          if(typeof updateMatrixProgress === 'function') updateMatrixProgress(cleanMsg);
-          if(activeIngest) activeIngest.messages.push(cleanMsg);
-          const ul=document.getElementById('iprog');
-          if(ul){
-            const li=document.createElement('li');
-            li.className='al';
-            li.textContent=cleanMsg;
-            ul.appendChild(li);
+        let d={};
+        try{ d=await r.json(); }catch(_){}
+        panel.innerHTML='<p class=hint>' + tr("ws.ingest.failed") + ' '+esc(d.error||d.detail||('HTTP '+r.status))+'</p>'; return;
+      }
+      if(!r.body) throw new Error(tr("ws.common.no_stream"));
+      const reader=r.body.getReader(), dec=new TextDecoder(); let buf='';
+      while(true){
+        const {done,value}=await reader.read(); if(done) break;
+        buf+=dec.decode(value,{stream:true});
+        let i; while((i=buf.indexOf('\n'))>=0){
+          const line=buf.slice(0,i).trim(); buf=buf.slice(i+1);
+          if(!line) continue;
+          let ev; try{ ev=JSON.parse(line); }catch(_){ continue; }
+          if(ev.done){ result=ev.result; continue; }
+          if(ev.stage === 'heartbeat'){ continue; }
+          if(ev.stage === 'heatmap_matrix' && ev.matrix && typeof renderHeatmapMatrix === 'function'){
+            renderHeatmapMatrix(ev.matrix, null, true);
+            continue;
+          }
+          if(ev.stage === 'decision'){
+            continue;
+          }
+          const cleanMsg = (ev.msg||'').replace(/^[•*-]\s*/, '');
+          if(cleanMsg){
+            if(typeof updateMatrixProgress === 'function') updateMatrixProgress(cleanMsg);
+            if(activeIngest) activeIngest.messages.push(cleanMsg);
+            const ul=document.getElementById('iprog');
+            if(ul){
+              const li=document.createElement('li');
+              li.className='al';
+              li.textContent=cleanMsg;
+              ul.appendChild(li);
+            }
           }
         }
       }
@@ -2799,6 +2830,15 @@ function renderIngestResult(d){
     }
   }
   if(d.summary) h+='<div class=synth>'+esc(d.summary)+'</div>';
+  if(d.contribution_number){
+    const stateLbl = (window.ClaireKbDialogs && typeof window.ClaireKbDialogs.stateLabel === 'function') ? window.ClaireKbDialogs.stateLabel(d.contribution_state || 'pending') : String(d.contribution_state || 'pending');
+    h+='<div class="claire-note ok" style="margin-top:8px"><span>'+esc(tr('ws.ingest.shared_contrib_done', { state: stateLbl }))+'</span></div>';
+    if(isSharedWorkspace()) refreshGraph();
+  } else if(d.contribution_error){
+    const reasonKey = d.contribution_worldview_reason === 'unverified_personal_document' ? 'kb.err.worldview_document_unverified' : (d.contribution_worldview_reason === 'document_worldview_hint' || d.contribution_worldview_reason === 'fictional_theme_match' ? 'kb.err.worldview_document_fictional' : '');
+    const reasonMsg = reasonKey ? tr(reasonKey) : ((window.ClaireUi && typeof window.ClaireUi.errorText === 'function') ? window.ClaireUi.errorText({ error: d.contribution_error }) : String(d.contribution_error));
+    h+='<div class="claire-note warn" style="margin-top:8px"><span>'+esc(tr('ws.ingest.shared_contrib_failed', { reason: reasonMsg }))+'</span></div>';
+  }
   if(KB_PIN_RE.test(API_BASE)){
     // An ingest writes to the personal knowledge base of the account (design Section 5.2 rule 3). This page shows a shared knowledge base, thus the link goes to the personal one.
     h+='<p style="margin-top:12px"><a class="sec" href="'+esc(kbHomePath('0'))+'">'+esc(tr('ws.ingest.open_personal'))+'</a></p>';
@@ -6242,7 +6282,11 @@ function setAccessScope(scope, reason){
   document.body.dataset.authScope=AUTH_SCOPE;
   document.body.classList.toggle('ro', READONLY);
   const addBtn = document.getElementById('addbtn');
-  if(addBtn) addBtn.hidden = !canDirectIngest();
+  if(addBtn) addBtn.hidden = !(canDirectIngest() || canOneStopSharedIngest());
+  const reingOpt = document.getElementById('ingest-opt-reingest');
+  const regenOpt = document.getElementById('ingest-opt-regen');
+  if(reingOpt) reingOpt.hidden = !canDirectIngest();
+  if(regenOpt) regenOpt.hidden = !(canDirectIngest() || canMaintain());
   // 관리·설정 기능은 콘솔(/admin/*, /account/*, /settings/*)에 있다. 햄버거 메뉴의 콘솔 항목으로 이동한다.
   if(window.ClaireAppBar){
     const themeAuthed = isThemeWorkspace() && Boolean(THEME_WORKSPACE.is_authenticated);
@@ -7126,12 +7170,13 @@ function paintHomeFlow(){
   const jobs = (homeStats && Array.isArray(homeStats.active_jobs)) ? homeStats.active_jobs.filter(j => j && j.active).length : null;
   set('home-flow-ingest-counts', [
     (homeStats && homeStats.documents != null) ? tr('home.flow.documents', {count: homeStats.documents}) : '',
+    tl && tl.published ? tr('home.flow.published', {count: tl.published}) : '',
     jobs != null ? tr('home.flow.active_jobs', {count: jobs}) : ''
   ]);
-  set('home-flow-publish-counts', [
-    tl ? tr('home.flow.published', {count: tl.published}) : '',
-    d.followers != null ? tr('home.flow.followers', {count: d.followers}) : '',
-    d.pending != null ? tr('home.flow.pending', {count: d.pending}) : ''
+  const medTotal = d.mediation && d.mediation.counts ? Number(d.mediation.counts.total || 0) : null;
+  set('home-flow-mediate-counts', [
+    medTotal !== null ? (medTotal > 0 ? tr('synd.stage.mediate_pending', {count: medTotal}) : tr('synd.stage.mediate_clear')) : '',
+    d.pending != null && d.pending > 0 ? tr('home.flow.pending', {count: d.pending}) : ''
   ]);
 }
 function renderHomeFlow(){
@@ -7143,7 +7188,7 @@ function renderHomeFlow(){
   homeFlowKey = key;
   const seq = ++homeFlowSeq;
   const getJson = url => fetch(url, {cache: 'no-store', credentials: 'same-origin'}).then(r => r.ok ? r.json() : null).catch(() => null);
-  Promise.all([getJson('/api/feeds'), getJson('/api/federation/following?limit=1'), getJson('/api/federation/status'), getJson('/api/federation/timeline?limit=1')]).then(([feeds, following, status, timeline]) => {
+  Promise.all([getJson('/api/feeds'), getJson('/api/federation/following?limit=1'), getJson('/api/federation/status'), getJson('/api/federation/timeline?limit=1'), getJson('/api/syndication/mediation')]).then(([feeds, following, status, timeline, mediation]) => {
     if(seq !== homeFlowSeq) return;
     const data = {};
     if(feeds && Array.isArray(feeds.feeds)) data.feeds = {count: feeds.feeds.length, unread: feeds.feeds.reduce((n, f) => n + (Number(f.unread) || 0), 0)};
@@ -7151,6 +7196,7 @@ function renderHomeFlow(){
     if(status && status.followers && typeof status.followers.total === 'number') data.followers = status.followers.total;
     if(status && typeof status.pending_tasks === 'number') data.pending = status.pending_tasks;
     if(timeline && timeline.counts && typeof timeline.counts.total === 'number') data.timeline = timeline.counts;
+    if(mediation && mediation.counts) data.mediation = mediation;
     homeFlowData = data;
     if(centerView === 'home') paintHomeFlow();
   });
@@ -8100,7 +8146,7 @@ if(window.ClaireCommandPalette){
         {id: 'light', icon: '›', iconName: 'sun', label: tr('nav.palette.cmd_theme_light'), keywords: 'light theme', run: () => { if(curTheme() !== 'light') toggleTheme(); }},
         {id: 'dark', icon: '›', iconName: 'moon', label: tr('nav.palette.cmd_theme_dark'), keywords: 'dark theme', run: () => { if(curTheme() !== 'dark') toggleTheme(); }}
       ];
-      if(canDirectIngest()){
+      if(canDirectIngest() || canOneStopSharedIngest()){
         cmds.splice(2, 0, {id: 'ingest', icon: '+', iconName: 'plus', label: tr('nav.palette.cmd_ingest'), keywords: 'ingest add url text', run: () => openIngest()});
       }
       if(canRemove()){
@@ -8402,23 +8448,26 @@ function normalizeGraphPayload(d){
     const z = L.z != null ? +L.z : (L.layer_z != null ? +L.layer_z : (wv === 'fictional' ? -1 : 1));
     if(z === 0) continue;
     const themeNum = L.theme_number != null ? String(L.theme_number) : (L.theme_id != null ? String(L.theme_id) : '');
-    const kbNum = L.resolved_kb_number != null ? String(L.resolved_kb_number) : (L.kb_number != null ? String(L.kb_number) : (L.canonical_kb_number != null ? String(L.canonical_kb_number) : (L.resolved_kb_id != null ? String(L.resolved_kb_id) : '')));
-    const layerKey = 'z:' + z + ':' + (themeNum || kbNum || L.id || nextLayers.length);
+    const kbNum = L.target_kb_number != null ? String(L.target_kb_number) : (L.resolved_kb_number != null ? String(L.resolved_kb_number) : (L.kb_number != null ? String(L.kb_number) : (L.canonical_kb_number != null ? String(L.canonical_kb_number) : (L.resolved_kb_id != null ? String(L.resolved_kb_id) : ''))));
+    const layerKey = L.layer_key ? String(L.layer_key) : ('z:' + z + ':' + (themeNum || kbNum || L.id || nextLayers.length));
     if(!(layerKey in layerVisibility)) layerVisibility[layerKey] = true;
+    const resolvedKbLbl = L.target_kb_label || L.resolved_kb_label || L.kb_label || L.canonical_kb_label || '';
     const layerInfo = {
       layerKey,
       z,
       worldview: wv,
-      themeLabel: L.theme_label || L.label || (themeNum ? tr('ws.graph.cross_layer_theme') : layerKey),
+      targetKind: L.target_kind || (themeNum ? 'theme' : 'kb'),
+      themeLabel: L.theme_label || L.label || resolvedKbLbl || (themeNum ? tr('ws.graph.cross_layer_theme') : layerKey),
       themeNumber: themeNum,
       kbNumber: kbNum,
-      kbLabel: L.resolved_kb_label || L.kb_label || L.canonical_kb_label || '',
+      kbLabel: resolvedKbLbl,
       isPrimary: false,
       nodeCount: 0,
     };
     nextLayers.push(layerInfo);
     layerMap.set(layerKey, layerInfo);
     if(themeNum) layerMap.set('theme:' + themeNum, layerInfo);
+    if(kbNum) layerMap.set('kb:' + kbNum, layerInfo);
     if(L.theme_id != null) layerMap.set('theme_id:' + L.theme_id, layerInfo);
 
     const lNodes = Array.isArray(L.nodes) ? L.nodes : (Array.isArray(L.entities) ? L.entities : []);
@@ -8452,6 +8501,7 @@ function normalizeGraphPayload(d){
       layerInfo.nodeCount++;
       remoteNodeByEntityKey.set(layerKey + '|' + rawId, rNode);
       if(themeNum) remoteNodeByEntityKey.set('theme:' + themeNum + '|' + rawId, rNode);
+      if(kbNum) remoteNodeByEntityKey.set('kb:' + kbNum + '|' + rawId, rNode);
     }
 
     const lEdges = Array.isArray(L.edges) ? L.edges : (Array.isArray(L.relations) ? L.relations : []);
@@ -8490,9 +8540,10 @@ function normalizeGraphPayload(d){
     if(!srcId || !primaryIdSet.has(srcId)) continue;
     const rawTgtId = String(b.resolved_target_entity_id || b.target_entity_id || b.to || b.target_norm_name || b.id || '');
     const tThemeNum = b.target_theme_number != null ? String(b.target_theme_number) : (b.target_theme_id != null ? String(b.target_theme_id) : '');
-    const lInfo = (tThemeNum && (layerMap.get('theme:' + tThemeNum) || layerMap.get('theme_id:' + tThemeNum))) || nextLayers.find(l => !l.isPrimary);
+    const tKbNum = b.target_kb_number != null ? String(b.target_kb_number) : (b.resolved_target_kb_number != null ? String(b.resolved_target_kb_number) : '');
+    const lInfo = (b.layer_key && layerMap.get(String(b.layer_key))) || (tThemeNum && (layerMap.get('theme:' + tThemeNum) || layerMap.get('theme_id:' + tThemeNum))) || (tKbNum && layerMap.get('kb:' + tKbNum)) || nextLayers.find(l => !l.isPrimary);
     if(!lInfo) continue;
-    let tgtNode = remoteNodeByEntityKey.get(lInfo.layerKey + '|' + rawTgtId) || (tThemeNum ? remoteNodeByEntityKey.get('theme:' + tThemeNum + '|' + rawTgtId) : null);
+    let tgtNode = remoteNodeByEntityKey.get(lInfo.layerKey + '|' + rawTgtId) || (tThemeNum ? remoteNodeByEntityKey.get('theme:' + tThemeNum + '|' + rawTgtId) : null) || (tKbNum ? remoteNodeByEntityKey.get('kb:' + tKbNum + '|' + rawTgtId) : null);
     if(!tgtNode && lInfo.nodeCount < 48){
       const nid = existingNodeIds.has(rawTgtId) ? (lInfo.layerKey + ':' + rawTgtId) : rawTgtId;
       existingNodeIds.add(nid);

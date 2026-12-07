@@ -735,6 +735,7 @@ def routes(ctx: AccountsContext) -> list[Route]:
         }
         if detail:
             view["render_url"] = _render_url(item.account_id, item.id)
+            view["links"] = usercontent.extract_external_links(item.content_html or "")
         # Outbound interactions (unit FP4-9): ``favourited``, ``boosted``, and ``note`` (the own note of the item, or ``None``).
         view.update((extras or {}).get(item.id, {}))
         return view

@@ -61,6 +61,7 @@ test.describe('federation client view (FP4-5)', () => {
     await page.route('**/api/federation/following?**', route => route.fulfill(json({ total: 1, limit: 1000, items: [{ id: '1', request: '@carol@remote.example', actor_iri: author.iri, actor_type: 'Person', display_name: 'Carol', state: 'accepted', created_at: 1, updated_at: 1 }], next_max_id: null })));
     await page.route('**/api/federation/status', route => route.fulfill(json({ handle: '@owner@claire.example', actor_id: 'https://claire.example/ap/actors/1', is_actor: true, actor_state: 'active', discoverable: true, followers: { total: 0 }, pending_tasks: 0 })));
     await page.route('**/api/federation/objects?**', route => route.fulfill(json({ total: 0, items: [], next_max_id: null })));
+    await page.route('**/api/syndication/mediation', route => route.fulfill(json({ contributions: [], bridges: [], worldview_unverified: [], counts: { total: 0, contributions: 0, bridges: 0, worldview_unverified: 0 }, routable_kbs: [] })));
 
     await authenticateWithCookie(page, 'e2e-fedclient-token-0123456789abcd', '/');
     await expect.poll(() => page.evaluate(() => window.claireDebug?.authScope)).toBe('owner');
@@ -135,11 +136,17 @@ test.describe('federation client view (FP4-5)', () => {
     expect(download.suggestedFilename()).toMatch(/\.md$/);
     await expect(menu).toBeHidden();
 
-    // Stage 3 lists only the published documents. It has no filter: the documents that are not published are in stage 2.
-    await page.locator('[data-stage-btn="publish"]').click();
+    // Stage 2 merges publication into its left tree stream; Stage 3 is the Mediation Hub (3 stages total, no separate publish stage button).
+    await expect(page.locator('[data-stage-btn]')).toHaveCount(3);
+    await expect(page.locator('[data-stage-btn="publish"]')).toHaveCount(0);
+    await page.locator('[data-tree-kind="virtual"][data-tree-val="published"]').click();
     await expect(page.locator('#pub-filter, [data-pub-filter]')).toHaveCount(0);
     await expect(page.locator('#headlines-container [data-row-id]')).toHaveCount(0);
     await expect(page.locator('#headlines-container [data-publish-empty]')).toBeVisible();
+
+    await page.locator('[data-stage-btn="mediate"]').click();
+    await expect(page.locator('#panel-mediate')).toBeVisible();
+    await expect(page.locator('#panel-kb')).toBeHidden();
 
     // The command palette has the three stages.
     await page.keyboard.press('/');
@@ -185,6 +192,7 @@ test.describe('federation client view (FP4-5)', () => {
     await page.route('**/api/federation/following?**', route => route.fulfill(json({ total: 2, limit: 1000, items: [{ id: '1', request: '@carol@remote.example', actor_iri: author.iri, actor_type: 'Person', display_name: 'Carol', state: 'accepted', created_at: 1, updated_at: 1 }, { id: '2', request: '@dan@remote.example', actor_iri: null, actor_type: null, display_name: null, state: 'pending', created_at: 1, updated_at: 1 }], next_max_id: null })));
     await page.route('**/api/federation/status', route => route.fulfill(json({ handle: '@owner@claire.example', actor_id: 'https://claire.example/ap/actors/1', is_actor: true, actor_state: 'active', discoverable: true, followers: { total: 0 }, pending_tasks: 0 })));
     await page.route('**/api/federation/objects?**', route => route.fulfill(json({ total: 0, items: [], next_max_id: null })));
+    await page.route('**/api/syndication/mediation', route => route.fulfill(json({ contributions: [], bridges: [], worldview_unverified: [], counts: { total: 0, contributions: 0, bridges: 0, worldview_unverified: 0 }, routable_kbs: [] })));
     await authenticateOwner(page, 'fillview1');
     await page.goto('/syndication?stage=collect', { waitUntil: 'domcontentloaded' });
     await expect(page.locator('.synd-post')).toHaveCount(1);

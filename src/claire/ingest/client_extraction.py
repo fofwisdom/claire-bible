@@ -16,7 +16,7 @@ import time
 from pathlib import Path
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 
 from ..accounts.provider_policy import ProviderBudgetExceeded, ProviderKeyRejected, ProviderNotAllowed, ProviderNotConfigured
 from ..collaboration import layer_lexicon
@@ -115,7 +115,7 @@ class ClientObservationMetadata(BaseModel):
 
 
 class ClientBridgeTargetSpec(BaseModel):
-    """Strict Layer 2 cross-layer bridge target submitted by the external extraction client."""
+    """Strict Layer 2 cross-layer bridge target submitted by the external extraction client (theme-anchored or direct-KB)."""
 
     model_config = ConfigDict(extra="forbid", strict=True)
 
@@ -126,8 +126,17 @@ class ClientBridgeTargetSpec(BaseModel):
         "same_subject_cross_layer",
         "canon_variant_of",
     ]
-    target_theme_number: str
+    target_theme_number: str | None = None
+    target_kb_number: str | None = None
     target_entity_id: str
+
+    @model_validator(mode="after")
+    def _validate_target_present(self) -> ClientBridgeTargetSpec:
+        has_theme = bool(self.target_theme_number and self.target_theme_number.strip())
+        has_kb = bool(self.target_kb_number and self.target_kb_number.strip())
+        if not has_theme and not has_kb:
+            raise ValueError("Either target_theme_number or target_kb_number must be provided")
+        return self
 
 
 class ClientExtractedEntity(BaseModel):
@@ -1326,6 +1335,7 @@ def _validate_and_normalize_payload(
                     source_entity_type=effective_bridge_src_type,
                     bridge_kind=bt.bridge_kind,
                     target_theme_number=bt.target_theme_number,
+                    target_kb_number=bt.target_kb_number,
                     target_entity_id=bt.target_entity_id,
                     source_document_id=document_id,
                 )
@@ -1917,6 +1927,7 @@ def submit_client_extraction(
                         source_entity_type=resolved_ent.type,
                         bridge_kind=bt.bridge_kind,
                         target_theme_number=bt.target_theme_number,
+                        target_kb_number=bt.target_kb_number,
                         target_entity_id=bt.target_entity_id,
                         source_document_id=doc_id,
                     )
@@ -1928,6 +1939,7 @@ def submit_client_extraction(
                     source_entity_id=resolved_ent.id,
                     source_document_id=doc_id,
                     target_theme_id=vbt.target_theme_id,
+                    target_kb_id=vbt.target_kb_id,
                     resolved_target_kb_id=vbt.resolved_target_kb_id,
                     resolved_target_entity_id=vbt.resolved_target_entity_id,
                     target_norm_name=vbt.target_norm_name,

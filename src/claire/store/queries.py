@@ -1763,12 +1763,14 @@ def kb_cross_layer_bridges_detail(
     kb_id: int,
     entity_id: str | None = None,
     target_theme_id: int | None = None,
+    target_kb_id: int | None = None,
     bridge_kind: str | None = None,
     status: str | None = "active",
     include_hidden: bool = True,
     require_active_target: bool = True,
+    viewer_account_id: int | None = None,
 ) -> list[dict[str, Any]]:
-    """Return read-only cross-layer bridge metadata enriched with theme, canonical KB, and 1-line target summary."""
+    """Return read-only cross-layer bridge metadata enriched with theme or direct KB info and 1-line target summary."""
     from ..collaboration import worldview as worldview_mod
     from ..core import ids as core_ids
     from ..ontology.bridges import is_mention_bridge
@@ -1781,6 +1783,7 @@ def kb_cross_layer_bridges_detail(
         source_kb_id=int(kb_id),
         source_entity_id=entity_id,
         target_theme_id=target_theme_id,
+        target_kb_id=target_kb_id,
         bridge_kind=bridge_kind,
         status=status,
     )
@@ -1788,14 +1791,16 @@ def kb_cross_layer_bridges_detail(
         return []
 
     hidden_source_docs = _excluded_document_ids(conn, include_hidden=include_hidden, kb_id=int(kb_id))
-    subs_by_theme = {int(s["target_theme_id"]): s for s in layer_bridges.list_subscriptions(conn, int(kb_id))}
+    all_subs = layer_bridges.list_subscriptions(conn, int(kb_id))
+    subs_by_theme = {int(s["target_theme_id"]): s for s in all_subs if s.get("target_theme_id") is not None}
     res_cache: dict[int, layer_bridges.CanonicalThemeResolution] = {}
     kb_meta_cache: dict[int, dict[str, Any] | None] = {}
     hidden_target_cache: dict[int, set[str]] = {}
     source_ent_cache: dict[str, Any] = {}
     doc_cols = _table_columns(conn, "documents") if _table_exists(conn, "documents") else set()
-    kb_row = conn.execute("SELECT is_personal FROM knowledge_bases WHERE id=?", (int(kb_id),)).fetchone()
+    kb_row = conn.execute("SELECT is_personal, account_id FROM knowledge_bases WHERE id=?", (int(kb_id),)).fetchone()
     is_personal_kb = bool(kb_row is not None and int(kb_row[0] or 0) == 1)
+    src_account_id = int(kb_row[1]) if kb_row is not None and kb_row[1] is not None else None
     try:
         kb_wv = worldview_mod.effective_worldview(conn, int(kb_id))
     except (KeyError, ValueError, sqlite3.Error):
@@ -1803,12 +1808,24 @@ def kb_cross_layer_bridges_detail(
 
     def _kb_meta(target_kb: int) -> dict[str, Any] | None:
         if target_kb not in kb_meta_cache:
-            row = conn.execute("SELECT id, number, label, state FROM knowledge_bases WHERE id=?", (int(target_kb),)).fetchone()
+            row = conn.execute("SELECT id, number, label, state, knowledge_type, is_personal, account_id FROM knowledge_bases WHERE id=?", (int(target_kb),)).fetchone()
             if row is None:
                 kb_meta_cache[target_kb] = None
             else:
                 num_str = core_ids.format_public_id(int(row[1])) if row[1] is not None else None
-                kb_meta_cache[target_kb] = {"id": int(row[0]), "number": num_str, "label": str(row[2] or ""), "state": str(row[3] or "active")}
+                try:
+                    eff_wv = worldview_mod.effective_worldview(conn, int(row[0]))
+                except (KeyError, ValueError, sqlite3.Error):
+                    eff_wv = "fictional" if str(row[4]) == "fictional" else "real"
+                kb_meta_cache[target_kb] = {
+                    "id": int(row[0]),
+                    "number": num_str,
+                    "label": str(row[2] or ""),
+                    "state": str(row[3] or "active"),
+                    "worldview": eff_wv,
+                    "is_personal": bool(int(row[5] or 0) == 1),
+                    "account_id": int(row[6]) if row[6] is not None else None,
+                }
         return kb_meta_cache[target_kb]
 
     def _source_wv(source_doc_id: str | None, kind_str: str) -> str:
@@ -1835,22 +1852,41 @@ def kb_cross_layer_bridges_detail(
             if src_doc_id and str(src_doc_id) in hidden_source_docs:
                 continue
 
-        req_tid = int(br["target_theme_id"])
-        sub = subs_by_theme.get(req_tid)
-        pref_kb = int(sub["preferred_kb_id"]) if sub is not None and sub["preferred_kb_id"] is not None else None
-        if req_tid not in res_cache:
-            res_cache[req_tid] = layer_bridges.resolve_theme_canonical(conn, req_tid, preferred_kb_id=pref_kb)
-        res = res_cache[req_tid]
-        if require_active_target and (res.resolved_theme_id is None or res.theme_state != "active"):
-            continue
+        if br.get("target_theme_id") is not None:
+            target_kind = "theme"
+            req_tid = int(br["target_theme_id"])
+            sub = subs_by_theme.get(req_tid)
+            pref_kb = int(sub["preferred_kb_id"]) if sub is not None and sub["preferred_kb_id"] is not None else None
+            if req_tid not in res_cache:
+                res_cache[req_tid] = layer_bridges.resolve_theme_canonical(conn, req_tid, preferred_kb_id=pref_kb)
+            res = res_cache[req_tid]
+            if require_active_target and (res.resolved_theme_id is None or res.theme_state != "active"):
+                continue
 
-        resolved_kb_id = int(br["resolved_target_kb_id"]) if br.get("resolved_target_kb_id") is not None else res.canonical_kb_id
-        kb_info = _kb_meta(resolved_kb_id) if resolved_kb_id is not None else None
-        if (kb_info is None or kb_info["state"] != "active") and res.canonical_kb_id is not None:
-            resolved_kb_id = res.canonical_kb_id
-            kb_info = _kb_meta(resolved_kb_id)
-        if require_active_target and (kb_info is None or kb_info["state"] != "active" or resolved_kb_id is None):
-            continue
+            resolved_kb_id = int(br["resolved_target_kb_id"]) if br.get("resolved_target_kb_id") is not None else res.canonical_kb_id
+            kb_info = _kb_meta(resolved_kb_id) if resolved_kb_id is not None else None
+            if (kb_info is None or kb_info["state"] != "active") and res.canonical_kb_id is not None:
+                resolved_kb_id = res.canonical_kb_id
+                kb_info = _kb_meta(resolved_kb_id)
+            if require_active_target and (kb_info is None or kb_info["state"] != "active" or resolved_kb_id is None):
+                continue
+            theme_num = core_ids.format_public_id(int(res.theme_number)) if res.theme_number is not None else None
+            theme_label = res.theme_label or ""
+            target_wv = res.theme_knowledge_type if res.theme_knowledge_type in ("real", "fictional") else "real"
+        else:
+            target_kind = "kb"
+            raw_tkb = br.get("target_kb_id") if br.get("target_kb_id") is not None else br.get("resolved_target_kb_id")
+            resolved_kb_id = int(raw_tkb) if raw_tkb is not None else None
+            kb_info = _kb_meta(resolved_kb_id) if resolved_kb_id is not None else None
+            if require_active_target and (kb_info is None or kb_info["state"] != "active" or resolved_kb_id is None):
+                continue
+            if kb_info is not None and kb_info["is_personal"] and require_active_target:
+                owner_ok = (viewer_account_id is not None and kb_info["account_id"] is not None and int(viewer_account_id) == int(kb_info["account_id"])) or (is_personal_kb and src_account_id is not None and kb_info["account_id"] is not None and src_account_id == int(kb_info["account_id"]))
+                if not owner_ok:
+                    continue
+            theme_num = None
+            theme_label = ""
+            target_wv = kb_info["worldview"] if kb_info is not None and kb_info["worldview"] in ("real", "fictional") else "real"
 
         target_eid = str(br["resolved_target_entity_id"]) if br.get("resolved_target_entity_id") else None
         target_name = str(br["target_norm_name"])
@@ -1870,8 +1906,8 @@ def kb_cross_layer_bridges_detail(
         elif require_active_target:
             continue
 
-        theme_num = core_ids.format_public_id(int(res.theme_number)) if res.theme_number is not None else None
-        target_wv = res.theme_knowledge_type if res.theme_knowledge_type in ("real", "fictional") else "real"
+        kb_num = kb_info["number"] if kb_info is not None else None
+        kb_lbl = kb_info["label"] if kb_info is not None else ""
         out.append(
             {
                 "id": str(br["id"]),
@@ -1880,11 +1916,14 @@ def kb_cross_layer_bridges_detail(
                 "source_entity_type": src_ent.type,
                 "source_document_id": br.get("source_document_id"),
                 "source_worldview": _source_wv(br.get("source_document_id"), str(br["bridge_kind"])),
+                "target_kind": target_kind,
                 "target_theme_number": theme_num,
-                "target_theme_label": res.theme_label or "",
+                "target_theme_label": theme_label,
+                "target_kb_number": kb_num,
+                "target_kb_label": kb_lbl,
                 "target_worldview": target_wv,
-                "canonical_kb_number": kb_info["number"] if kb_info is not None else None,
-                "canonical_kb_label": kb_info["label"] if kb_info is not None else "",
+                "canonical_kb_number": kb_num,
+                "canonical_kb_label": kb_lbl,
                 "target_entity_id": target_eid,
                 "target_name": target_name,
                 "target_norm_name": str(br["target_norm_name"]),

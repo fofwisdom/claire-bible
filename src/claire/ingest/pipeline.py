@@ -1697,7 +1697,8 @@ def _extract_resolve_store_impl(
                     kb_id=int(tid),
                     source_entity_type=ee_type,
                     bridge_kind=str(bt.bridge_kind),
-                    target_theme_number=str(bt.target_theme_number),
+                    target_theme_number=None if getattr(bt, "target_theme_number", None) is None else str(bt.target_theme_number),
+                    target_kb_number=None if getattr(bt, "target_kb_number", None) is None else str(bt.target_kb_number),
                     target_entity_id=str(bt.target_entity_id),
                     source_document_id=doc_id_for_bridge,
                     source_worldview_hint=doc_hint_for_bridge,
@@ -2344,6 +2345,7 @@ def _extract_resolve_store_impl(
                     source_entity_id=resolved_ent.id,
                     source_document_id=doc.id,
                     target_theme_id=vbt.target_theme_id,
+                    target_kb_id=vbt.target_kb_id,
                     resolved_target_kb_id=vbt.resolved_target_kb_id,
                     resolved_target_entity_id=vbt.resolved_target_entity_id,
                     target_norm_name=vbt.target_norm_name,
@@ -2427,16 +2429,52 @@ def detect_alias_corrections_after_ingest(conn: sqlite3.Connection, *, kb_id: in
 
 
 def _auto_contribute_document(conn: sqlite3.Connection, settings: Any, *, kb_id: int, document_id: str) -> None:
-    """After the extraction of a new document of a personal knowledge base, the automatic rule of its account runs for this document (SHARED_KNOWLEDGE_BASES_AND_THEMES_DESIGN.md Section 9.9 rule 4). The merge jobs run after the service job. A failure here never fails the ingest. The canonical origin of the settings lets the run send offers to shared knowledge bases of other servers (KNOWLEDGE_FEDERATION_DESIGN.md Section 12.3)."""
+    """After the extraction of a new document of a personal knowledge base, fulfill any pending one-stop target KB contribution and run the automatic rule of its account for this document (SHARED_KNOWLEDGE_BASES_AND_THEMES_DESIGN.md Section 9.9 rule 4). The merge jobs run after the service job. A failure here never fails the ingest. The canonical origin of the settings lets the run send offers to shared knowledge bases of other servers (KNOWLEDGE_FEDERATION_DESIGN.md Section 12.3)."""
     try:
         row = conn.execute("SELECT is_personal, account_id FROM knowledge_bases WHERE id=?", (int(kb_id),)).fetchone()
         if row is None or not row[0] or row[1] is None:
             return
+        account_id = int(row[1])
+        doc_row = conn.execute("SELECT meta FROM documents WHERE id=? AND kb_id=?", (document_id, int(kb_id))).fetchone()
+        if doc_row is not None and doc_row[0]:
+            try:
+                meta = json.loads(doc_row[0]) if isinstance(doc_row[0], str) else {}
+            except Exception:  # noqa: BLE001
+                meta = {}
+            pending_target = meta.pop("pending_target_kb_number", None) if isinstance(meta, dict) else None
+            if pending_target:
+                conn.execute("UPDATE documents SET meta=? WHERE id=? AND kb_id=?", (json.dumps(meta, ensure_ascii=False), document_id, int(kb_id)))
+                conn.commit()
+                try:
+                    from ..accounts import kb_access
+                    from ..collaboration import contributions
+                    from ..core import ids
+                    from ..store import kb_collab
+
+                    target_num = ids.parse_public_id(str(pending_target).strip())
+                    t_row = conn.execute("SELECT id, is_personal, is_public, state FROM knowledge_bases WHERE number=?", (target_num,)).fetchone()
+                    if t_row is not None and int(t_row["is_personal"] or 0) == 0 and str(t_row["state"] or "active") == "active":
+                        target_kb_id = int(t_row["id"])
+                        acc_row = conn.execute("SELECT role FROM accounts WHERE id=?", (account_id,)).fetchone()
+                        is_admin = bool(acc_row is not None and str(acc_row["role"] or "") == "admin")
+                        mem_row = kb_collab.get_membership(conn, target_kb_id, account_id)
+                        membership = None if mem_row is None else (str(mem_row["role"]), str(mem_row["state"]))
+                        actor = kb_access.Actor(account_id=account_id, scope="owner", is_admin=is_admin, membership=membership)
+                        if kb_access.decide(is_personal=False, owner_account_id=None, is_public=bool(t_row["is_public"]), capability="contribute_direct", actor=actor, archived=False) == "allow":
+                            is_reviewer = kb_access.decide(is_personal=False, owner_account_id=None, is_public=bool(t_row["is_public"]), capability="review", actor=actor, archived=False) == "allow"
+                            approved, pending = contributions.direct_mode(conn, kb_id=target_kb_id, account_id=account_id, is_reviewer=is_reviewer, is_admin=is_admin)
+                            contributions.contribute_direct(conn, kb_id=target_kb_id, source_kb_id=int(kb_id), source_document_id=document_id, contributor_account_id=account_id, approved=approved, pending=pending)
+                            conn.commit()
+                except Exception as pending_exc:  # noqa: BLE001
+                    import logging
+
+                    conn.rollback()
+                    logging.getLogger("claire.auto_contribution").warning("pending one-stop contribution of document %s failed: %s", document_id, type(pending_exc).__name__)
         from ..collaboration import auto_contribution
 
         from ..collaboration.contributions import canonical_origin
 
-        auto_contribution.run_account(conn, int(row[1]), origin=None if settings is None else canonical_origin(settings), documents=[document_id])
+        auto_contribution.run_account(conn, account_id, origin=None if settings is None else canonical_origin(settings), documents=[document_id])
     except Exception as exc:  # noqa: BLE001
         import logging
 

@@ -33,23 +33,25 @@
 
   <!-- __COMMON_APPBAR__ -->
 
-  <!-- Stage bar (FEDERATION_REMOTE_READING_DESIGN.md Section 1.3 rule 6, RD14): collection, ingestion, publication. Stage 1 opens the federation client view; stages 2 and 3 open the knowledge base view. For the owner only. -->
+  <!-- 3-Stage Bar: 1 · Interaction, 2 · Ingestion & Publication, 3 · Mediation. For the owner only. -->
   <nav id="stagebar" class="synd-stagebar" data-i18n-aria-label="home.flow.label" hidden>
     <button type="button" class="synd-stage" data-stage-btn="collect" style="--stage:var(--stage-collect)"><b data-i18n="home.flow.collect">1 · Interaction</b> <small data-i18n="synd.stage.collect_sub">Federation client · account</small><span class="synd-stage-counts" id="stage-collect-counts"></span></button>
-    <button type="button" class="synd-stage" data-stage-btn="ingest" style="--stage:var(--stage-ingest)"><b data-i18n="home.flow.ingest">2 · Ingestion</b> <small data-i18n="synd.stage.ingest_sub">Knowledge base · theme</small><span class="synd-stage-counts" id="stage-ingest-counts"></span></button>
-    <button type="button" class="synd-stage" data-stage-btn="publish" style="--stage:var(--stage-publish)"><b data-i18n="home.flow.publish">3 · Publication</b> <small data-i18n="synd.stage.publish_sub">Sent by the federation client</small><span class="synd-stage-counts" id="stage-publish-counts"></span></button>
+    <button type="button" class="synd-stage" data-stage-btn="ingest" style="--stage:var(--stage-ingest)"><b data-i18n="home.flow.ingest">2 · Ingestion &amp; Publication</b> <small data-i18n="synd.stage.ingest_sub">Knowledge base · Routing · Publication</small><span class="synd-stage-counts" id="stage-ingest-counts"></span></button>
+    <button type="button" class="synd-stage" data-stage-btn="mediate" style="--stage:var(--stage-publish)"><b data-i18n="home.flow.mediate">3 · Mediation</b> <small data-i18n="synd.stage.mediate_sub">Contribution review · Bridges · Worldview</small><span class="synd-stage-counts" id="stage-mediate-counts"></span></button>
   </nav>
 
   <!-- View toolbar: the controls of the list of this page. The application bar has no input field. -->
   <div class="synd-toolbar" role="toolbar" data-i18n-aria-label="synd.toolbar.label">
     <span id="active-stream-title" class="synd-stream-title kb-only" data-i18n="synd.kb.stream.all">All ingested documents</span>
     <span id="client-stream-title" class="synd-stream-title client-only"></span>
+    <span id="mediate-stream-title" class="synd-stream-title mediate-only" data-i18n="synd.mediate.title">Unified Mediation Hub</span>
     <span id="selected-count-label" class="tt-sel-count kb-only" aria-live="polite"></span>
     <input id="stream-search" type="search" class="tt-search kb-only" data-i18n-placeholder="synd.kb.search.placeholder" data-i18n-aria-label="synd.kb.search.label"/>
     <button type="button" class="tt-btn kb-only" popovertarget="pop-sort"><span id="btn-sort-label" data-i18n="synd.kb.sort.newest">Newest</span> ▾</button>
     <button type="button" id="btn-refresh" class="tt-btn kb-only" data-i18n-title="synd.kb.refresh_title">↻ <span data-i18n="synd.kb.refresh">Refresh</span></button>
     <button type="button" id="btn-mark-read" class="tt-btn kb-only" data-i18n-title="synd.kb.mark_read_title">✓ <span data-i18n="synd.kb.mark_read">Mark as read</span></button>
     <button type="button" id="btn-client-refresh" class="tt-btn client-only" data-i18n="synd.client.refresh" data-i18n-title="synd.client.refresh_title">Refresh</button>
+    <button type="button" id="btn-mediate-refresh" class="tt-btn mediate-only" data-i18n="synd.mediate.refresh">↻ Refresh</button>
     <span class="synd-toolbar-gap"></span>
     <button type="button" id="btn-toggle-list-style" class="tt-btn kb-only" popovertarget="pop-list-style" data-i18n-title="synd.kb.list_style.button_title"><span id="btn-list-style-label">☰</span> ▾</button>
     <button type="button" id="btn-toggle-layout" class="tt-btn kb-only" data-i18n-title="synd.kb.layout.button_title"><span id="btn-layout-label">◫</span></button>
@@ -188,11 +190,39 @@
       </div>
     </div>
 
-    <div id="panel-kb" class="tt-workspace" data-app-panel="kb">
+    <div id="panel-kb" class="tt-workspace synd-kb-workspace" data-app-panel="kb">
+      <section id="synd-onestop-bar" class="synd-onestop-bar" data-i18n-aria-label="synd.onestop.label">
+        <form id="synd-onestop-form" class="synd-onestop-form">
+          <label for="synd-onestop-url" class="sr-only" data-i18n="synd.onestop.label">One-stop ingest</label>
+          <input id="synd-onestop-url" type="text" class="tt-search synd-onestop-url" autocomplete="off" data-i18n-placeholder="synd.onestop.placeholder" data-i18n-aria-label="synd.onestop.label"/>
+          <label for="synd-onestop-target" class="sr-only" data-i18n="synd.onestop.target_label">Destination knowledge base</label>
+          <select id="synd-onestop-target" class="tt-search synd-onestop-target" data-i18n-aria-label="synd.onestop.target_label">
+            <option value="" data-i18n="synd.onestop.target_personal">Personal KB only</option>
+          </select>
+          <button type="submit" id="synd-onestop-submit" class="tt-btn tt-btn-pri" data-i18n="synd.onestop.submit">Ingest</button>
+          <div id="synd-onestop-steps" class="synd-onestop-steps" aria-live="polite">
+            <span class="synd-step-chip" data-onestop-step="fetch" data-i18n="synd.onestop.step_fetch">① Fetch</span>
+            <span class="synd-step-chip" data-onestop-step="extract" data-i18n="synd.onestop.step_extract">② Extract &amp; classify</span>
+            <span class="synd-step-chip" data-onestop-step="contrib" data-i18n="synd.onestop.step_contrib">③ Contribute to KB</span>
+          </div>
+        </form>
+        <div id="synd-onestop-status" class="synd-onestop-status" role="status" aria-live="polite" hidden></div>
+      </section>
+      <div class="synd-kb-columns">
       <aside id="pane-tree" class="synd-column tt-tree" data-i18n-aria-label="synd.kb.tree.label">
         <details class="tt-folder" open>
           <summary><span><span class="tt-folder-marker"></span><span data-i18n="synd.kb.tree.streams">Streams</span></span></summary>
           <div id="tree-specials" class="tt-tree-children"></div>
+        </details>
+
+        <details class="tt-folder" open id="folder-route-kbs">
+          <summary><span><span class="tt-folder-marker"></span><span data-i18n="synd.route.folder_kbs">Shared KBs (drag to route)</span></span></summary>
+          <div id="tree-route-kbs" class="tt-tree-children"></div>
+        </details>
+
+        <details class="tt-folder" open id="folder-ref-layers">
+          <summary><span><span class="tt-folder-marker"></span><span data-i18n="synd.layers.folder_title">Reference layers (Direct KB · Theme)</span></span><button type="button" id="btn-layer-connect" class="tt-mini-btn" data-i18n="synd.layers.connect_btn">+ Connect</button></summary>
+          <div id="tree-ref-layers" class="tt-tree-children"></div>
         </details>
 
         <details class="tt-folder" open>
@@ -208,6 +238,8 @@
 
       <div id="pane-main-area" class="tt-main-area">
         <section id="pane-stream" class="synd-column tt-stream" data-i18n-aria-label="synd.kb.stream.label">
+          <div id="synd-batch-bar" class="synd-batch-bar" hidden></div>
+          <div id="synd-route-guardrail" class="synd-route-guardrail" role="status" aria-live="polite" hidden></div>
           <div id="headlines-container" class="tt-headlines"></div>
         </section>
 
@@ -219,6 +251,22 @@
               <div class="cb-diamond-layer" id="synd-rail-diamonds"></div>
             </div>
           </aside>
+        </aside>
+      </div>
+      </div>
+    </div>
+
+    <!-- Stage 3: Unified Inline Moderation Hub -->
+    <div id="panel-mediate" class="tt-workspace synd-mediate-workspace" data-app-panel="mediate" hidden>
+      <div class="synd-mediate-top">
+        <div id="mediate-filters" class="synd-mediate-filters" role="tablist" data-i18n-aria-label="synd.mediate.title"></div>
+      </div>
+      <div class="synd-mediate-split">
+        <section id="mediate-queue-pane" class="synd-column synd-mediate-queue" data-i18n-aria-label="synd.mediate.title">
+          <div id="mediate-queue"></div>
+        </section>
+        <aside id="mediate-detail-pane" class="synd-column synd-mediate-detail" data-i18n-aria-label="synd.mediate.title">
+          <div id="mediate-detail"></div>
         </aside>
       </div>
     </div>
@@ -261,6 +309,54 @@
   <!-- Send a document to another theme (cross-theme dispatch). -->
   <dialog id="modal-dispatch" closedby="any" aria-labelledby="modal-dispatch-title" class="synd-dialog synd-dialog-wide">
     <div id="modal-dispatch-body" style="padding:18px;display:flex;flex-direction:column;gap:12px"></div>
+  </dialog>
+
+  <!-- Stage 1 In-App Link Reader (plain text only, no raw HTML injection). -->
+  <dialog id="modal-link-reader" closedby="any" aria-labelledby="link-reader-title" class="synd-dialog synd-dialog-wide">
+    <div class="synd-dialog-form synd-link-reader">
+      <div class="synd-dialog-head">
+        <h2 id="link-reader-title" data-i18n="synd.link.reader_title">Link reader</h2>
+        <div class="synd-link-reader-tools">
+          <button type="button" id="btn-link-reader-ingest" class="tt-btn tt-btn-pri" data-i18n="synd.link.ingest_btn">Ingest</button>
+          <a id="link-reader-original" class="tt-btn" href="#" target="_blank" rel="noopener noreferrer nofollow" data-i18n="synd.link.open_original">Open original ↗</a>
+          <button type="button" data-close-dialog="modal-link-reader" class="tt-btn" data-i18n-aria-label="common.action.close"><span data-icon="close"></span></button>
+        </div>
+      </div>
+      <div id="link-reader-url" class="synd-note"></div>
+      <div id="link-reader-body" class="synd-link-reader-body"></div>
+    </div>
+  </dialog>
+
+  <!-- Stage 2 Direct KB / Theme Reference Layer Modal. -->
+  <dialog id="modal-layer-connect" closedby="any" aria-labelledby="modal-layer-connect-title" class="synd-dialog">
+    <form id="form-layer-connect" class="synd-dialog-form">
+      <div class="synd-dialog-head">
+        <h2 id="modal-layer-connect-title" data-i18n="synd.layers.modal_title">Connect reference layer</h2>
+        <button type="button" data-close-dialog="modal-layer-connect" class="tt-btn" data-i18n-aria-label="common.action.close"><span data-icon="close"></span></button>
+      </div>
+      <p class="synd-note" data-i18n="synd.layers.modal_desc">Connect a curated knowledge base directly or subscribe to a theme as a read-only reference layer.</p>
+      <div>
+        <label for="layer-connect-kind" data-i18n="synd.layers.target_kind_label">Target type</label>
+        <select id="layer-connect-kind" class="tt-search">
+          <option value="kb" data-i18n="synd.layers.kind_kb">Direct KB</option>
+          <option value="theme" data-i18n="synd.layers.kind_theme">Theme</option>
+        </select>
+      </div>
+      <div id="layer-connect-kb-wrap">
+        <label for="layer-connect-kb" data-i18n="synd.layers.target_kb_label">Reference knowledge base</label>
+        <select id="layer-connect-kb" class="tt-search"></select>
+      </div>
+      <div id="layer-connect-theme-wrap" hidden>
+        <label for="layer-connect-theme" data-i18n="synd.layers.target_theme_label">Reference theme</label>
+        <select id="layer-connect-theme" class="tt-search"></select>
+      </div>
+      <label class="synd-layer-check-row"><input id="layer-connect-auto" type="checkbox" checked/> <span data-i18n="synd.layers.auto_ground">Auto-ground during ingest</span></label>
+      <div id="layer-connect-msg" class="synd-note" role="status"></div>
+      <div class="synd-dialog-foot">
+        <button type="button" data-close-dialog="modal-layer-connect" class="tt-btn" data-i18n="common.action.cancel">Cancel</button>
+        <button type="submit" id="btn-layer-connect-submit" class="tt-btn tt-btn-pri" data-i18n="synd.layers.connect_submit">Connect</button>
+      </div>
+    </form>
   </dialog>
 
   <!-- Publish a document publicly (ActivityPub: addressed to the public, delivered also to the followers). This function is independent of the cross-theme dispatch. -->
@@ -320,6 +416,7 @@
   <script src="/static/js/mention_field.js"></script>
   <script src="/static/js/syndication_compose.js"></script>
   <script src="/static/js/syndication_feeds.js"></script>
+  <script src="/static/js/syndication_mediation.js"></script>
   <script src="/static/js/syndication_client.js"></script>
 </body>
 </html>

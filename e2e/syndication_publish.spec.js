@@ -2,7 +2,7 @@
 // - The reader has no "collected source text" view: that view was made by an agent and is sealed.
 // - "Publish" (ActivityPub, a public object that also goes to the followers) and "Send to another theme" are two functions. Publish opens the publish view in place of the document list, with no dialog (PUBLISH_VIEW_AND_PREVIEW_DESIGN.md PV1); dispatch has its dialog.
 // - Stage 2 lists all documents with no "ingested" badge on each row; a published document has the badge "published".
-// - Stage 3 lists only the published documents and has no filter.
+// - Stage 2 merges ingestion and publication: its left tree has a "published" stream filter (with ?stage=publish backward compatibility), while Stage 3 is the Mediation Hub.
 // - The two-panel layout keeps the header, the actions, and the text of the reader in one column.
 // The federation routes are answered by this file (the server of this test directory is in single mode).
 const { test, expect } = require('@playwright/test');
@@ -48,12 +48,13 @@ async function mockFederation(page, published, publishRequests, publishStatus, w
     if (publishStatus && publishStatus.fail) return json(route, { error: 'theme_not_public' }, 409);
     return json(route, { object: { id: '951', url: 'https://claire.example/ap/objects/951', published_at: NOW, updated_at: NOW }, task: { id: 1, kind: 'create' }, created: true }, 202);
   });
+  await page.route('**/api/syndication/mediation', route => json(route, { contributions: [], bridges: [], worldview_unverified: [], counts: { total: 0, contributions: 0, bridges: 0, worldview_unverified: 0 }, routable_kbs: [] }));
 }
 
 test.describe('publication and cross-theme dispatch of /syndication', () => {
   test.use({ serviceWorkers: 'block' });
 
-  test('the reader has separate publish and dispatch functions, no source text view, and stage 3 lists only published documents', async ({ page }) => {
+  test('the reader has separate publish and dispatch functions, no source text view, and stage 2 published stream lists only published documents', async ({ page }) => {
     const errors = watchErrors(page);
     const published = { items: [] };
     const publishRequests = [];
@@ -145,13 +146,13 @@ test.describe('publication and cross-theme dispatch of /syndication', () => {
     await expect(menu.locator('[data-art-cmd="dispatch"]')).toHaveText('다른 테마로 적재 전달…');
     await page.keyboard.press('Escape');
 
-    // Stage 3 lists only the published documents, with no filter and no "not published" count.
-    await page.locator('[data-stage-btn="publish"]').click();
+    // Stage 2 published stream lists only the published documents, with published count shown in the Stage 2 badge.
+    await page.locator('[data-tree-kind="virtual"][data-tree-val="published"]').click();
     await expect(rows).toHaveCount(1);
     await expect(page.locator(`#headlines-container [data-row-id="${key.second}"]`)).toBeVisible();
     await expect(page.locator('#headlines-container [data-published-badge]')).toHaveCount(0);
     await expect(page.locator('#pub-filter, [data-pub-filter]')).toHaveCount(0);
-    await expect(page.locator('#stage-publish-counts')).toHaveText('발행됨 1');
+    await expect(page.locator('#stage-ingest-counts')).toContainText('발행됨 1');
     // A published document has no manual update. Its control is the withdraw: the view shows the post as it is now, the automatic update, and what a withdraw does (an edit to a masked post, not a deletion).
     const withdrawOpen = reader.locator(`[data-reader-for="${key.second}"] [data-open-publish]`);
     await expect(withdrawOpen).toHaveText(/^\s*발행 취소\s*$/);
@@ -170,11 +171,11 @@ test.describe('publication and cross-theme dispatch of /syndication', () => {
     await withdrawView.locator('#btn-confirm-withdraw').click();
     await expect(withdrawView).toBeHidden();
     expect(withdrawRequests).toEqual([{ object_id: '950' }]);
-    // Stage 3 has no published document now.
+    // Published stream has no published document now.
     await expect(page.locator('#headlines-container [data-publish-empty]')).toBeVisible();
-    await expect(page.locator('#stage-publish-counts')).not.toContainText('발행됨 1');
-    // In stage 2 the withdrawn document shows as not published: its control is "발행" again, and a new publish goes to the publish route for the same document.
-    await page.locator('[data-stage-btn="ingest"]').click();
+    await expect(page.locator('#stage-ingest-counts')).not.toContainText('발행됨 1');
+    // Returning to all documents in stage 2 shows the withdrawn document as not published: its control is "발행" again.
+    await page.locator('[data-tree-kind="virtual"][data-tree-val="all"]').click();
     await page.locator(`#headlines-container [data-row-id="${key.second}"] [data-click-row]`).click();
     await expect(reader.locator(`[data-reader-for="${key.second}"] [data-open-publish]`)).toHaveText(/^\s*발행\s*$/);
     await expect(page.locator(`#headlines-container [data-row-id="${key.second}"] [data-published-badge]`)).toHaveCount(0);
@@ -182,13 +183,15 @@ test.describe('publication and cross-theme dispatch of /syndication', () => {
     expect(errors).toEqual([]);
   });
 
-  test('stage 3 with no published document leads to stage 2, and the two-panel reader keeps one column', async ({ page }) => {
+  test('?stage=publish compat opens stage 2 published stream, empty state leads to all documents, and two-panel reader keeps one column', async ({ page }) => {
     const errors = watchErrors(page);
     await page.setViewportSize({ width: 1600, height: 900 });
     await mockFederation(page, { items: [] }, []);
     await authenticateOwner(page, 'syndpub002');
 
     await page.goto('/syndication?stage=publish', { waitUntil: 'domcontentloaded' });
+    await expect(page.locator('[data-stage-btn="ingest"]')).toHaveAttribute('aria-current', 'page');
+    await expect(page.locator('#panel-kb')).toBeVisible();
     const empty = page.locator('#headlines-container [data-publish-empty]');
     await expect(empty).toContainText('아직 발행한 문서가 없습니다');
     await empty.locator('[data-goto-stage="ingest"]').click();

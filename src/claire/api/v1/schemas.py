@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 
 class SealedModel(BaseModel):
@@ -371,6 +371,7 @@ class IngestRequest(InputModel):
     effort: str | None = None
     expand_max: int | None = None
     format: str | None = None
+    target_kb_number: str | None = None
 
 
 class IngestResponse(SealedModel):
@@ -434,6 +435,11 @@ class IngestResponse(SealedModel):
     kb_number: str | None = None
     cancelled: bool = False
     renditions: list[RenditionRunItem] = Field(default_factory=list)
+    contribution_number: str | None = None
+    contribution_state: str | None = None
+    contribution_kb_number: str | None = None
+    contribution_error: str | None = None
+    contribution_worldview_reason: str | None = None
 
 
 class AddRenditionRequest(InputModel):
@@ -574,8 +580,12 @@ class GraphRemoteRelation(SealedModel):
 class GraphRemoteLayer(SealedModel):
     """Elevated remote reference layer plane returned when `layers=1`."""
 
+    layer_key: str | None = None
+    target_kind: Literal["theme", "kb"] = "theme"
     theme_number: str | None = None
-    theme_label: str
+    theme_label: str = ""
+    target_kb_number: str | None = None
+    target_kb_label: str = ""
     knowledge_type: WorldviewLiteral
     worldview: WorldviewLiteral
     z: int
@@ -591,11 +601,15 @@ class GraphBridgeItem(SealedModel):
     """Cross-layer bridge pointer returned when `layers=1`."""
 
     id: str
+    layer_key: str | None = None
     source_entity_id: str
     source_document_id: str | None = None
     source_worldview: WorldviewLiteral
+    target_kind: Literal["theme", "kb"] = "theme"
     target_theme_number: str | None = None
-    target_theme_label: str
+    target_theme_label: str = ""
+    target_kb_number: str | None = None
+    target_kb_label: str = ""
     target_worldview: WorldviewLiteral
     resolved_target_kb_number: str | None = None
     resolved_target_entity_id: str | None = None
@@ -689,8 +703,11 @@ class EntityBridgeItem(SealedModel):
     confidence: float
     rationale: str = ""
     source_worldview: WorldviewLiteral
+    target_kind: Literal["theme", "kb"] = "theme"
     target_theme_number: str | None = None
-    target_theme_label: str
+    target_theme_label: str = ""
+    target_kb_number: str | None = None
+    target_kb_label: str = ""
     target_worldview: WorldviewLiteral
     canonical_kb_number: str | None = None
     canonical_kb_label: str = ""
@@ -1387,13 +1404,29 @@ class AvailableLayerThemeItem(SealedModel):
     candidate_kbs: list[LayerCandidateKbItem] = Field(default_factory=list)
 
 
-class LayerSubscriptionItem(SealedModel):
-    """Subscribed theme layer with deterministic CB8 canonical KB resolution."""
+class AvailableLayerKbItem(SealedModel):
+    """Active knowledge base available for direct reference layer subscription."""
 
-    theme_number: str
-    theme_label: str
+    kb_number: str
+    label: str
     knowledge_type: WorldviewLiteral
-    theme_state: str
+    is_personal: bool = False
+    visible_documents: int = 0
+    subscribed: bool = False
+
+
+class LayerSubscriptionItem(SealedModel):
+    """Subscribed theme or direct-KB reference layer with deterministic resolution."""
+
+    target_kind: Literal["theme", "kb"] = "theme"
+    theme_number: str | None = None
+    theme_label: str = ""
+    target_theme_number: str | None = None
+    target_theme_label: str | None = None
+    target_kb_number: str | None = None
+    target_kb_label: str | None = None
+    knowledge_type: WorldviewLiteral
+    theme_state: str = "active"
     preferred_kb_number: str | None = None
     canonical_kb_number: str | None = None
     canonical_kb_label: str = ""
@@ -1411,15 +1444,25 @@ class LayerSubscriptionListResponse(SealedModel):
     max_subscriptions: int
     subscriptions: list[LayerSubscriptionItem]
     available_themes: list[AvailableLayerThemeItem]
+    available_kbs: list[AvailableLayerKbItem] = Field(default_factory=list)
 
 
 class CreateLayerSubscriptionRequest(InputModel):
     """Request body for `POST /api/v1/kbs/{kb}/layers`."""
 
-    target_theme_number: str = Field(min_length=1)
+    target_theme_number: str | None = None
+    target_kb_number: str | None = None
     preferred_kb_number: str | None = None
     mode: Literal["active", "paused"] = "active"
     auto_ground_ingest: bool = True
+
+    @model_validator(mode="after")
+    def _validate_target_xor(self) -> CreateLayerSubscriptionRequest:
+        has_theme = bool(self.target_theme_number and self.target_theme_number.strip())
+        has_kb = bool(self.target_kb_number and self.target_kb_number.strip())
+        if has_theme == has_kb:
+            raise ValueError("Provide exactly one of target_theme_number or target_kb_number")
+        return self
 
 
 class UpdateLayerSubscriptionRequest(InputModel):
@@ -1441,7 +1484,9 @@ class DeleteLayerSubscriptionResponse(SealedModel):
     """Response for `DELETE /api/v1/kbs/{kb}/layers/{theme}`."""
 
     kb_number: str | None
-    theme_number: str
+    target_kind: Literal["theme", "kb"] = "theme"
+    theme_number: str | None = None
+    target_kb_number: str | None = None
     deleted: bool
     bridges_purged: bool = False
 
@@ -1455,8 +1500,11 @@ class CrossLayerBridgeItem(SealedModel):
     source_entity_type: str
     source_document_id: str | None = None
     source_worldview: WorldviewLiteral
+    target_kind: Literal["theme", "kb"] = "theme"
     target_theme_number: str | None = None
-    target_theme_label: str
+    target_theme_label: str = ""
+    target_kb_number: str | None = None
+    target_kb_label: str = ""
     target_worldview: WorldviewLiteral
     canonical_kb_number: str | None = None
     canonical_kb_label: str = ""
@@ -1486,13 +1534,22 @@ class CreateBridgeRequest(InputModel):
     """Request body for `POST /api/v1/kbs/{kb}/bridges`."""
 
     source_entity_id: str = Field(min_length=1)
-    target_theme_number: str = Field(min_length=1)
+    target_theme_number: str | None = None
+    target_kb_number: str | None = None
     target_entity_id: str | None = None
     target_name: str | None = None
     bridge_kind: BridgeKindLiteral
     source_document_id: str | None = None
     confidence: float = Field(default=1.0, ge=0.0, le=1.0)
     rationale: str = Field(default="", max_length=500)
+
+    @model_validator(mode="after")
+    def _validate_target_xor(self) -> CreateBridgeRequest:
+        has_theme = bool(self.target_theme_number and self.target_theme_number.strip())
+        has_kb = bool(self.target_kb_number and self.target_kb_number.strip())
+        if has_theme == has_kb:
+            raise ValueError("Provide exactly one of target_theme_number or target_kb_number")
+        return self
 
 
 class BridgeDetailResponse(SealedModel):
@@ -1519,8 +1576,9 @@ class BridgeSuggestionItem(SealedModel):
     source_entity_name: str
     source_entity_type: str
     source_document_id: str | None = None
+    target_kind: Literal["theme", "kb"] = "theme"
     target_theme_number: str | None = None
-    target_theme_label: str
+    target_theme_label: str = ""
     target_worldview: WorldviewLiteral
     target_kb_number: str | None = None
     target_kb_label: str = ""

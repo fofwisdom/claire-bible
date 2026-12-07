@@ -5120,6 +5120,40 @@ components:
         - verdict
       title: AliasCorrectionVerdictRequest
       type: object
+    AvailableLayerKbItem:
+      additionalProperties: false
+      description: "Active knowledge base available for direct reference layer subscription."
+      properties:
+        kb_number:
+          title: "Kb Number"
+          type: string
+        label:
+          title: Label
+          type: string
+        knowledge_type:
+          enum:
+            - real
+            - fictional
+          title: "Knowledge Type"
+          type: string
+        is_personal:
+          default: false
+          title: "Is Personal"
+          type: boolean
+        visible_documents:
+          default: 0
+          title: "Visible Documents"
+          type: integer
+        subscribed:
+          default: false
+          title: Subscribed
+          type: boolean
+      required:
+        - kb_number
+        - label
+        - knowledge_type
+      title: AvailableLayerKbItem
+      type: object
     AvailableLayerThemeItem:
       additionalProperties: false
       description: "Active public theme available for downstream layer subscription."
@@ -5230,6 +5264,13 @@ components:
             - type: "null"
           default: null
           title: "Source Document Id"
+        target_kind:
+          default: theme
+          enum:
+            - theme
+            - kb
+          title: "Target Kind"
+          type: string
         target_theme_number:
           anyOf:
             - type: string
@@ -5237,6 +5278,7 @@ components:
           default: null
           title: "Target Theme Number"
         target_theme_label:
+          default: ""
           title: "Target Theme Label"
           type: string
         target_worldview:
@@ -5301,7 +5343,6 @@ components:
         - source_entity_id
         - source_entity_name
         - source_entity_type
-        - target_theme_label
         - target_worldview
         - target_entity_id
         - target_name
@@ -5586,9 +5627,17 @@ components:
           title: "Source Entity Id"
           type: string
         target_theme_number:
-          minLength: 1
+          anyOf:
+            - type: string
+            - type: "null"
+          default: null
           title: "Target Theme Number"
-          type: string
+        target_kb_number:
+          anyOf:
+            - type: string
+            - type: "null"
+          default: null
+          title: "Target Kb Number"
         target_entity_id:
           anyOf:
             - type: string
@@ -5629,7 +5678,6 @@ components:
           type: string
       required:
         - source_entity_id
-        - target_theme_number
         - bridge_kind
       title: CreateBridgeRequest
       type: object
@@ -5723,9 +5771,17 @@ components:
       description: "Request body for `POST /api/v1/kbs/{kb}/layers`."
       properties:
         target_theme_number:
-          minLength: 1
+          anyOf:
+            - type: string
+            - type: "null"
+          default: null
           title: "Target Theme Number"
-          type: string
+        target_kb_number:
+          anyOf:
+            - type: string
+            - type: "null"
+          default: null
+          title: "Target Kb Number"
         preferred_kb_number:
           anyOf:
             - type: string
@@ -5743,8 +5799,6 @@ components:
           default: true
           title: "Auto Ground Ingest"
           type: boolean
-      required:
-        - target_theme_number
       title: CreateLayerSubscriptionRequest
       type: object
     CreateSupportBundleRequest:
@@ -5799,6 +5853,13 @@ components:
             - fictional
           title: "Source Worldview"
           type: string
+        target_kind:
+          default: theme
+          enum:
+            - theme
+            - kb
+          title: "Target Kind"
+          type: string
         target_theme_number:
           anyOf:
             - type: string
@@ -5806,7 +5867,18 @@ components:
           default: null
           title: "Target Theme Number"
         target_theme_label:
+          default: ""
           title: "Target Theme Label"
+          type: string
+        target_kb_number:
+          anyOf:
+            - type: string
+            - type: "null"
+          default: null
+          title: "Target Kb Number"
+        target_kb_label:
+          default: ""
+          title: "Target Kb Label"
           type: string
         target_worldview:
           enum:
@@ -5885,7 +5957,6 @@ components:
         - source_entity_name
         - source_entity_type
         - source_worldview
-        - target_theme_label
         - target_worldview
         - target_name
         - target_norm_name
@@ -6044,9 +6115,25 @@ components:
             - type: string
             - type: "null"
           title: "Kb Number"
-        theme_number:
-          title: "Theme Number"
+        target_kind:
+          default: theme
+          enum:
+            - theme
+            - kb
+          title: "Target Kind"
           type: string
+        theme_number:
+          anyOf:
+            - type: string
+            - type: "null"
+          default: null
+          title: "Theme Number"
+        target_kb_number:
+          anyOf:
+            - type: string
+            - type: "null"
+          default: null
+          title: "Target Kb Number"
         deleted:
           title: Deleted
           type: boolean
@@ -6056,7 +6143,6 @@ components:
           type: boolean
       required:
         - kb_number
-        - theme_number
         - deleted
       title: DeleteLayerSubscriptionResponse
       type: object
@@ -7167,6 +7253,13 @@ components:
             - fictional
           title: "Source Worldview"
           type: string
+        target_kind:
+          default: theme
+          enum:
+            - theme
+            - kb
+          title: "Target Kind"
+          type: string
         target_theme_number:
           anyOf:
             - type: string
@@ -7174,7 +7267,18 @@ components:
           default: null
           title: "Target Theme Number"
         target_theme_label:
+          default: ""
           title: "Target Theme Label"
+          type: string
+        target_kb_number:
+          anyOf:
+            - type: string
+            - type: "null"
+          default: null
+          title: "Target Kb Number"
+        target_kb_label:
+          default: ""
+          title: "Target Kb Label"
           type: string
         target_worldview:
           enum:
@@ -7218,7 +7322,6 @@ components:
         - status
         - confidence
         - source_worldview
-        - target_theme_label
         - target_worldview
         - target_name
         - target_norm_name
@@ -8612,6 +8715,12 @@ components:
         id:
           title: Id
           type: string
+        layer_key:
+          anyOf:
+            - type: string
+            - type: "null"
+          default: null
+          title: "Layer Key"
         source_entity_id:
           title: "Source Entity Id"
           type: string
@@ -8627,6 +8736,13 @@ components:
             - fictional
           title: "Source Worldview"
           type: string
+        target_kind:
+          default: theme
+          enum:
+            - theme
+            - kb
+          title: "Target Kind"
+          type: string
         target_theme_number:
           anyOf:
             - type: string
@@ -8634,7 +8750,18 @@ components:
           default: null
           title: "Target Theme Number"
         target_theme_label:
+          default: ""
           title: "Target Theme Label"
+          type: string
+        target_kb_number:
+          anyOf:
+            - type: string
+            - type: "null"
+          default: null
+          title: "Target Kb Number"
+        target_kb_label:
+          default: ""
+          title: "Target Kb Label"
           type: string
         target_worldview:
           enum:
@@ -8710,7 +8837,6 @@ components:
         - id
         - source_entity_id
         - source_worldview
-        - target_theme_label
         - target_worldview
         - target_name
         - target_norm_name
@@ -8961,6 +9087,19 @@ components:
       additionalProperties: false
       description: "Elevated remote reference layer plane returned when `layers=1`."
       properties:
+        layer_key:
+          anyOf:
+            - type: string
+            - type: "null"
+          default: null
+          title: "Layer Key"
+        target_kind:
+          default: theme
+          enum:
+            - theme
+            - kb
+          title: "Target Kind"
+          type: string
         theme_number:
           anyOf:
             - type: string
@@ -8968,7 +9107,18 @@ components:
           default: null
           title: "Theme Number"
         theme_label:
+          default: ""
           title: "Theme Label"
+          type: string
+        target_kb_number:
+          anyOf:
+            - type: string
+            - type: "null"
+          default: null
+          title: "Target Kb Number"
+        target_kb_label:
+          default: ""
+          title: "Target Kb Label"
           type: string
         knowledge_type:
           enum:
@@ -9016,7 +9166,6 @@ components:
           title: Edges
           type: array
       required:
-        - theme_label
         - knowledge_type
         - worldview
         - z
@@ -9176,6 +9325,12 @@ components:
             - type: "null"
           default: null
           title: Format
+        target_kb_number:
+          anyOf:
+            - type: string
+            - type: "null"
+          default: null
+          title: "Target Kb Number"
       required:
         - payload
         - extraction_mode
@@ -9470,6 +9625,36 @@ components:
             "$ref": "#/components/schemas/RenditionRunItem"
           title: Renditions
           type: array
+        contribution_number:
+          anyOf:
+            - type: string
+            - type: "null"
+          default: null
+          title: "Contribution Number"
+        contribution_state:
+          anyOf:
+            - type: string
+            - type: "null"
+          default: null
+          title: "Contribution State"
+        contribution_kb_number:
+          anyOf:
+            - type: string
+            - type: "null"
+          default: null
+          title: "Contribution Kb Number"
+        contribution_error:
+          anyOf:
+            - type: string
+            - type: "null"
+          default: null
+          title: "Contribution Error"
+        contribution_worldview_reason:
+          anyOf:
+            - type: string
+            - type: "null"
+          default: null
+          title: "Contribution Worldview Reason"
       title: IngestResponse
       type: object
     JoinMemberResponse:
@@ -9760,14 +9945,49 @@ components:
       type: object
     LayerSubscriptionItem:
       additionalProperties: false
-      description: "Subscribed theme layer with deterministic CB8 canonical KB resolution."
+      description: "Subscribed theme or direct-KB reference layer with deterministic resolution."
       properties:
-        theme_number:
-          title: "Theme Number"
+        target_kind:
+          default: theme
+          enum:
+            - theme
+            - kb
+          title: "Target Kind"
           type: string
+        theme_number:
+          anyOf:
+            - type: string
+            - type: "null"
+          default: null
+          title: "Theme Number"
         theme_label:
+          default: ""
           title: "Theme Label"
           type: string
+        target_theme_number:
+          anyOf:
+            - type: string
+            - type: "null"
+          default: null
+          title: "Target Theme Number"
+        target_theme_label:
+          anyOf:
+            - type: string
+            - type: "null"
+          default: null
+          title: "Target Theme Label"
+        target_kb_number:
+          anyOf:
+            - type: string
+            - type: "null"
+          default: null
+          title: "Target Kb Number"
+        target_kb_label:
+          anyOf:
+            - type: string
+            - type: "null"
+          default: null
+          title: "Target Kb Label"
         knowledge_type:
           enum:
             - real
@@ -9775,6 +9995,7 @@ components:
           title: "Knowledge Type"
           type: string
         theme_state:
+          default: active
           title: "Theme State"
           type: string
         preferred_kb_number:
@@ -9813,10 +10034,7 @@ components:
           title: "Updated At"
           type: number
       required:
-        - theme_number
-        - theme_label
         - knowledge_type
-        - theme_state
         - resolution_source
         - mode
         - auto_ground_ingest
@@ -9845,6 +10063,11 @@ components:
           items:
             "$ref": "#/components/schemas/AvailableLayerThemeItem"
           title: "Available Themes"
+          type: array
+        available_kbs:
+          items:
+            "$ref": "#/components/schemas/AvailableLayerKbItem"
+          title: "Available Kbs"
           type: array
       required:
         - kb_number

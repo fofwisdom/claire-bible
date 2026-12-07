@@ -16,6 +16,7 @@ from starlette.responses import FileResponse, JSONResponse, Response, StreamingR
 
 from ...accounts import provider_policy as policy
 from ...collaboration import contributions
+from ...core import ids
 from ...core.ports import get_document_renderer
 from ...core.secret_scrub import scrub_exception
 from ...extract.provider import set_progress_callback
@@ -26,6 +27,7 @@ from ...ingest.renditions import run_ingest_renditions
 from ...ingest.report_json import report_to_dict
 from ...store import db as dbm, document_renditions as renditions_store, kb_collab, permalinks
 from ...store.account_time_zone import stored_account_zone
+from ...store.knowledge_base import KnowledgeBaseInfo, KnowledgeBaseNotFound
 from ...store.queries import DOCUMENTS_MAX_IDS, DOCUMENTS_MAX_LIMIT, document_detail, documents_list, documents_page
 from ...telegram.bot import parse_message_focus
 from ._context import (
@@ -34,6 +36,7 @@ from ._context import (
     enforce_v1_auth_policy,
     entity_language_kwargs,
     hides_sources,
+    kb_decide,
     kb_number_str,
     kb_runtime_context,
     read_v1_json,
@@ -152,6 +155,110 @@ async def _parse_ingest_request(ctx: V1Context, request: Request) -> tuple[Inges
 def _ingest_renditions(kb: Any, kb_settings: Any, kb_svc: Any, report: Any, req: IngestRequest, effort: str | None) -> list[dict[str, str]]:
     """The additional renditions of an ingest request (``claire.ingest.renditions``)."""
     return run_ingest_renditions(kb_svc=kb_svc, db_file=kb_settings.db_file, kb_id=kb.id, report=report, templates=list(req.renditions), extraction_mode=req.extraction_mode, effort=effort)
+
+
+def _resolve_onestop_target_kb(ctx: V1Context, request: Request, raw_target: str | None) -> KnowledgeBaseInfo | None:
+    """Resolve and authorize an optional one-stop ingest target shared KB upfront (fail closed before personal ingest)."""
+    if raw_target is None:
+        return None
+    target_str = str(raw_target).strip()
+    if not target_str:
+        return None
+    try:
+        target_kb = ctx.theme_mgr.get_kb_by_reference(target_str)
+    except KnowledgeBaseNotFound as exc:
+        raise V1Error(404, "kb_not_found", "Target knowledge base not found") from exc
+    if not target_kb.is_shared:
+        raise V1Error(400, "invalid_target_kb", "target_kb_number must refer to a shared knowledge base")
+    if target_kb.state == "archived":
+        raise V1Error(403, "kb_archived", "Target knowledge base is archived")
+    decision = kb_decide(ctx, request, target_kb, "contribute_direct")
+    if decision == "not_found":
+        raise V1Error(404, "kb_not_found", "Target knowledge base not found")
+    if decision != "allow":
+        raise V1Error(403, "kb_capability_required", "Cannot contribute directly to target knowledge base")
+    return target_kb
+
+
+def _apply_onestop_contribution(
+    ctx: V1Context,
+    *,
+    personal_kb: KnowledgeBaseInfo,
+    target_kb: KnowledgeBaseInfo,
+    report: Any,
+    extraction_mode: str,
+    account_id: int,
+    is_reviewer: bool,
+    is_admin: bool,
+) -> dict[str, Any]:
+    """Contribute an ingested personal document to ``target_kb`` (or mark pending for staged client extraction). Never fails the personal ingest."""
+    target_num = kb_number_str(target_kb)
+    out: dict[str, Any] = {
+        "contribution_number": None,
+        "contribution_state": None,
+        "contribution_kb_number": target_num,
+        "contribution_error": None,
+        "contribution_worldview_reason": None,
+    }
+    doc_id = str(getattr(report, "document_id", None) or "").strip()
+    if not doc_id or getattr(report, "error", None):
+        return out
+    if extraction_mode == "client":
+        conn = dbm.connect_existing(ctx.settings.db_file)
+        try:
+            row = dbm.get_document_row(conn, doc_id, kb_id=personal_kb.id)
+            if row is not None and target_num is not None:
+                raw_meta = row["meta"] if "meta" in row.keys() else "{}"
+                try:
+                    meta = json.loads(raw_meta) if isinstance(raw_meta, str) and raw_meta.strip() else {}
+                except Exception:  # noqa: BLE001
+                    meta = {}
+                if not isinstance(meta, dict):
+                    meta = {}
+                meta["pending_target_kb_number"] = target_num
+                conn.execute("UPDATE documents SET meta=? WHERE id=? AND kb_id=?", (json.dumps(meta, ensure_ascii=False), doc_id, personal_kb.id))
+                conn.commit()
+                out["contribution_state"] = "staged"
+        finally:
+            conn.close()
+        return out
+    conn = dbm.connect_existing(ctx.settings.db_file)
+    public_id: int | None = None
+    created_row: dict[str, Any] | None = None
+    try:
+        try:
+            approved, pending = contributions.direct_mode(conn, kb_id=target_kb.id, account_id=account_id, is_reviewer=is_reviewer, is_admin=is_admin)
+            created_row = contributions.contribute_direct(conn, kb_id=target_kb.id, source_kb_id=personal_kb.id, source_document_id=doc_id, contributor_account_id=account_id, approved=approved, pending=pending)
+        except contributions.ContributionError as exc:
+            conn.rollback()
+            out["contribution_error"] = str(exc.code)
+            if exc.extra.get("worldview_reason"):
+                out["contribution_worldview_reason"] = str(exc.extra["worldview_reason"])
+            return out
+        conn.commit()
+        public_id = int(created_row["public_id"])
+    finally:
+        conn.close()
+    mconn = dbm.connect_existing(ctx.settings.db_file)
+    try:
+        contributions.run_pending_merge_jobs(
+            mconn,
+            lambda kb_id: ctx.service_pool.get_service(kb_id).provider,
+            lambda kb_id: ctx.theme_mgr.get_settings_for_kb(kb_id, ctx.settings),
+            kb_id=target_kb.id,
+        )
+    finally:
+        mconn.close()
+    rconn = dbm.connect_existing(ctx.settings.db_file, readonly=True)
+    try:
+        latest = kb_collab.get_contribution(rconn, public_id) if public_id is not None else None
+        effective = latest or created_row
+        if effective is not None:
+            out["contribution_number"] = ids.format_public_id(int(effective["public_id"]))
+            out["contribution_state"] = str(effective["state"])
+    finally:
+        rconn.close()
+    return out
 
 
 def build_document_handlers(ctx: V1Context) -> dict[str, Any]:
@@ -702,7 +809,10 @@ def build_document_handlers(ctx: V1Context) -> dict[str, Any]:
     @v1_endpoint
     async def ingest_personal(request: Request) -> JSONResponse:
         kb, kb_settings, kb_svc = resolve_personal_kb_context(ctx, request)
+        principal = enforce_v1_auth_policy(request)
         req, payload, raw_effort = await _parse_ingest_request(ctx, request)
+        target_kb = _resolve_onestop_target_kb(ctx, request, req.target_kb_number)
+        target_is_reviewer = (kb_decide(ctx, request, target_kb, "review") == "allow") if target_kb is not None else False
         effort = _validate_effort(kb_svc, kb_settings, raw_effort)
 
         ingest_kwargs: dict[str, Any] = {
@@ -719,21 +829,39 @@ def build_document_handlers(ctx: V1Context) -> dict[str, Any]:
         if req.renditions:
             ingest_kwargs["requested_renditions"] = list(req.renditions)
 
-        def _ingest_with_renditions() -> tuple[Any, list[dict[str, str]]]:
+        def _ingest_with_renditions() -> tuple[Any, list[dict[str, str]], dict[str, Any]]:
             report = kb_svc.ingest(payload, **ingest_kwargs)
-            return report, _ingest_renditions(kb, kb_settings, kb_svc, report, req, effort)
+            rd_list = _ingest_renditions(kb, kb_settings, kb_svc, report, req, effort)
+            contrib_meta: dict[str, Any] = {}
+            if target_kb is not None and principal.account_id is not None:
+                contrib_meta = _apply_onestop_contribution(
+                    ctx,
+                    personal_kb=kb,
+                    target_kb=target_kb,
+                    report=report,
+                    extraction_mode=req.extraction_mode,
+                    account_id=int(principal.account_id),
+                    is_reviewer=target_is_reviewer,
+                    is_admin=principal.server_role == "admin",
+                )
+            return report, rd_list, contrib_meta
 
-        report, renditions = await ctx.run_expensive(_ingest_with_renditions)
+        report, renditions, contrib_meta = await ctx.run_expensive(_ingest_with_renditions)
         rep_dict = report_to_dict(report)
         rep_dict["kb_number"] = kb_number_str(kb)
         rep_dict["renditions"] = renditions
+        if contrib_meta:
+            rep_dict.update(contrib_meta)
         resp = IngestResponse.model_validate(rep_dict)
         return JSONResponse(resp.model_dump())
 
     @v1_endpoint
     async def ingest_personal_stream(request: Request) -> StreamingResponse:
         kb, kb_settings, kb_svc = resolve_personal_kb_context(ctx, request)
+        principal = enforce_v1_auth_policy(request)
         req, payload, raw_effort = await _parse_ingest_request(ctx, request)
+        target_kb = _resolve_onestop_target_kb(ctx, request, req.target_kb_number)
+        target_is_reviewer = (kb_decide(ctx, request, target_kb, "review") == "allow") if target_kb is not None else False
         effort = _validate_effort(kb_svc, kb_settings, raw_effort)
 
         if ctx.active_expensive_jobs >= 4:
@@ -774,7 +902,21 @@ def build_document_handlers(ctx: V1Context) -> dict[str, Any]:
                 report = kb_svc.ingest(payload, **ingest_kwargs)
                 if req.renditions and req.extraction_mode == "provider":
                     on_progress({"stage": "renditions", "msg": f"renditions: {', '.join(req.renditions)}"})
-                return report, _ingest_renditions(kb, kb_settings, kb_svc, report, req, effort)
+                rd_list = _ingest_renditions(kb, kb_settings, kb_svc, report, req, effort)
+                contrib_meta: dict[str, Any] = {}
+                if target_kb is not None and principal.account_id is not None:
+                    on_progress({"stage": "contribute", "msg": f"contribute -> {target_kb.label}"})
+                    contrib_meta = _apply_onestop_contribution(
+                        ctx,
+                        personal_kb=kb,
+                        target_kb=target_kb,
+                        report=report,
+                        extraction_mode=req.extraction_mode,
+                        account_id=int(principal.account_id),
+                        is_reviewer=target_is_reviewer,
+                        is_admin=principal.server_role == "admin",
+                    )
+                return report, rd_list, contrib_meta
             finally:
                 set_progress_callback(None)
 
@@ -808,10 +950,12 @@ def build_document_handlers(ctx: V1Context) -> dict[str, Any]:
                     last_emit = time.monotonic()
                     yield (json.dumps(event, ensure_ascii=False) + "\n").encode("utf-8")
                 try:
-                    report, renditions = task.result()
+                    report, renditions, contrib_meta = task.result()
                     rep_dict = report_to_dict(report)
                     rep_dict["kb_number"] = kb_number_str(kb)
                     rep_dict["renditions"] = renditions
+                    if contrib_meta:
+                        rep_dict.update(contrib_meta)
                     result: dict[str, Any] = IngestResponse.model_validate(rep_dict).model_dump()
                 except policy.ProviderPolicyError as exc:
                     result = {"ok": False, "error": exc.code, "remedy": exc.remedy or ""}

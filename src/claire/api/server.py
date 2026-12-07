@@ -3986,9 +3986,101 @@ def create_app(
 
         return await asyncio.to_thread(_work)
 
+    def _resolve_onestop_target_kb(request: Request, body: dict[str, Any]) -> KnowledgeBaseInfo | None:
+        """Resolve and authorize an optional one-stop ingest target shared KB upfront (fail closed before personal ingest)."""
+        raw_target = body.get("target_kb_number") if body.get("target_kb_number") is not None else body.get("target_kb")
+        if raw_target is None:
+            return None
+        target_str = str(raw_target).strip()
+        if not target_str:
+            return None
+        try:
+            target_kb = theme_mgr.get_kb_by_reference(target_str)
+        except KnowledgeBaseNotFound:
+            raise HTTPException(status_code=404, detail="kb_not_found")
+        if not target_kb.is_shared:
+            raise HTTPException(status_code=400, detail="invalid_target_kb")
+        if target_kb.state == "archived":
+            raise HTTPException(status_code=403, detail="kb_archived")
+        _require_kb(request, target_kb, "contribute_direct")
+        return target_kb
+
+    def _apply_onestop_contribution(
+        *,
+        personal_kb: KnowledgeBaseInfo,
+        target_kb: KnowledgeBaseInfo,
+        report: Any,
+        extraction_mode: str,
+        account_id: int,
+        is_reviewer: bool,
+        is_admin: bool,
+    ) -> dict[str, Any]:
+        """Contribute an ingested personal document to ``target_kb`` (or mark pending for staged client extraction). Never fails the personal ingest."""
+        target_num = ids.format_public_id(int(target_kb.number)) if target_kb.number is not None else None
+        out: dict[str, Any] = {
+            "contribution_number": None,
+            "contribution_state": None,
+            "contribution_kb_number": target_num,
+            "contribution_error": None,
+            "contribution_worldview_reason": None,
+        }
+        doc_id = str(getattr(report, "document_id", None) or "").strip()
+        if not doc_id or getattr(report, "error", None):
+            return out
+        if extraction_mode == "client":
+            conn = dbm.connect_existing(s.db_file)
+            try:
+                row = dbm.get_document_row(conn, doc_id, kb_id=personal_kb.id)
+                if row is not None and target_num is not None:
+                    raw_meta = row["meta"] if "meta" in row.keys() else "{}"
+                    try:
+                        meta = json.loads(raw_meta) if isinstance(raw_meta, str) and raw_meta.strip() else {}
+                    except Exception:  # noqa: BLE001
+                        meta = {}
+                    if not isinstance(meta, dict):
+                        meta = {}
+                    meta["pending_target_kb_number"] = target_num
+                    conn.execute("UPDATE documents SET meta=? WHERE id=? AND kb_id=?", (json.dumps(meta, ensure_ascii=False), doc_id, personal_kb.id))
+                    conn.commit()
+                    out["contribution_state"] = "staged"
+            finally:
+                conn.close()
+            return out
+        conn = dbm.connect_existing(s.db_file)
+        public_id: int | None = None
+        created_row: dict[str, Any] | None = None
+        try:
+            try:
+                approved, pending = contributions.direct_mode(conn, kb_id=target_kb.id, account_id=account_id, is_reviewer=is_reviewer, is_admin=is_admin)
+                created_row = contributions.contribute_direct(conn, kb_id=target_kb.id, source_kb_id=personal_kb.id, source_document_id=doc_id, contributor_account_id=account_id, approved=approved, pending=pending)
+            except contributions.ContributionError as exc:
+                conn.rollback()
+                out["contribution_error"] = str(exc.code)
+                if exc.extra.get("worldview_reason"):
+                    out["contribution_worldview_reason"] = str(exc.extra["worldview_reason"])
+                return out
+            conn.commit()
+            public_id = int(created_row["public_id"])
+        finally:
+            conn.close()
+        _run_merge_jobs_of(target_kb)
+        rconn = dbm.connect_existing(s.db_file, readonly=True)
+        try:
+            latest = kb_collab.get_contribution(rconn, public_id) if public_id is not None else None
+            effective = latest or created_row
+            if effective is not None:
+                out["contribution_number"] = ids.format_public_id(int(effective["public_id"]))
+                out["contribution_state"] = str(effective["state"])
+        finally:
+            rconn.close()
+        return out
+
     async def do_ingest(request: Request) -> JSONResponse:
         body = await _json_object(request)
         theme, theme_settings, theme_svc = _get_personal_kb_ctx(request)
+        principal = request_principal(request)
+        target_kb = _resolve_onestop_target_kb(request, body)
+        target_is_reviewer = (_kb_decide(request, target_kb, "review") == "allow") if target_kb is not None else False
         scope = request_auth_scope(request)
         payload = str(body.get("payload") or "").strip()
         if not payload:
@@ -4020,12 +4112,12 @@ def create_app(
         if renditions:
             ingest_kwargs["requested_renditions"] = renditions
 
-        def _ingest_with_renditions() -> tuple[Any, list[dict[str, Any]]]:
+        def _ingest_with_renditions() -> tuple[Any, list[dict[str, Any]], dict[str, Any]]:
             from ..ingest.renditions import enqueue_ingest_renditions, run_ingest_renditions
 
             rep = theme_svc.ingest(payload, **ingest_kwargs)
             if async_renditions:
-                return rep, enqueue_ingest_renditions(
+                rd_list = enqueue_ingest_renditions(
                     kb_settings=theme_settings,
                     db_file=theme_settings.db_file,
                     kb_id=theme.id,
@@ -4035,10 +4127,23 @@ def create_app(
                     effort=effort,
                     source="web",
                 )
-            return rep, run_ingest_renditions(kb_svc=theme_svc, db_file=theme_settings.db_file, kb_id=theme.id, report=rep, templates=renditions, extraction_mode=extraction_mode, effort=effort)
+            else:
+                rd_list = run_ingest_renditions(kb_svc=theme_svc, db_file=theme_settings.db_file, kb_id=theme.id, report=rep, templates=renditions, extraction_mode=extraction_mode, effort=effort)
+            contrib_meta: dict[str, Any] = {}
+            if target_kb is not None and principal.account_id is not None:
+                contrib_meta = _apply_onestop_contribution(
+                    personal_kb=theme,
+                    target_kb=target_kb,
+                    report=rep,
+                    extraction_mode=extraction_mode,
+                    account_id=int(principal.account_id),
+                    is_reviewer=target_is_reviewer,
+                    is_admin=principal.server_role == "admin",
+                )
+            return rep, rd_list, contrib_meta
 
         try:
-            report, rendition_items = await _run_expensive(_ingest_with_renditions)
+            report, rendition_items, contrib_meta = await _run_expensive(_ingest_with_renditions)
         except (HTTPException, policy.ProviderPolicyError):
             raise
         except Exception as exc:  # noqa: BLE001
@@ -4052,6 +4157,8 @@ def create_app(
         rep_dict["kb_id"] = theme.id
         rep_dict["theme_label"] = theme.label
         rep_dict["renditions"] = rendition_items
+        if contrib_meta:
+            rep_dict.update(contrib_meta)
         return JSONResponse(rep_dict)
 
     async def federation_timeline_ingest_route(request: Request) -> JSONResponse:
@@ -5364,6 +5471,345 @@ def create_app(
             }
         )
 
+    async def syndication_link_preview_route(request: Request) -> JSONResponse:
+        """``POST /api/syndication/link-preview``: SSRF-safe plain-text reader preview for an external ``http(s)`` link."""
+        body = await _json_object(request)
+        raw_url = body.get("url")
+        if not isinstance(raw_url, str):
+            return JSONResponse({"ok": False, "error": "invalid_url"}, status_code=400)
+        url = raw_url.strip()
+        if not url or len(url) > 2048:
+            return JSONResponse({"ok": False, "error": "invalid_url"}, status_code=400)
+        parsed = urlsplit(url)
+        if parsed.scheme.lower() not in ("http", "https") or not parsed.hostname:
+            return JSONResponse({"ok": False, "error": "invalid_url"}, status_code=400)
+
+        def _fetch_preview() -> JSONResponse:
+            from ..ingest.fetchers.base import FetchError
+            from ..ingest.fetchers.http import MediaResponseDetected, SafeHttpClient, check_url_safety
+            from ..ingest.fetchers.web import _extract_html
+
+            try:
+                check_url_safety(url, allow_private=False, allowlist=())
+            except FetchError as exc:
+                msg = str(exc)
+                if "SSRF policy violation" in msg:
+                    return JSONResponse({"ok": False, "error": "url_blocked", "detail": msg}, status_code=403)
+                if "Invalid URL" in msg:
+                    return JSONResponse({"ok": False, "error": "invalid_url", "detail": msg}, status_code=400)
+                return JSONResponse({"ok": False, "error": "preview_fetch_failed", "detail": msg}, status_code=502)
+
+            client = SafeHttpClient(timeout=10.0, max_size=2 * 1024 * 1024, allow_private_networks=False, private_network_allowlist=())
+            try:
+                resp = client.get(url)
+            except MediaResponseDetected:
+                return JSONResponse({"ok": False, "error": "preview_unsupported_content"}, status_code=415)
+            except FetchError as exc:
+                msg = str(exc)
+                if "SSRF policy violation" in msg:
+                    return JSONResponse({"ok": False, "error": "url_blocked", "detail": msg}, status_code=403)
+                return JSONResponse({"ok": False, "error": "preview_fetch_failed", "detail": msg}, status_code=502)
+            except Exception as exc:  # noqa: BLE001
+                return JSONResponse({"ok": False, "error": "preview_fetch_failed", "detail": scrub_exception(exc)}, status_code=502)
+
+            if resp.status_code >= 400:
+                return JSONResponse({"ok": False, "error": "preview_fetch_failed", "status_code": resp.status_code}, status_code=502)
+
+            ctype = (resp.headers.get("content-type") or "").lower().split(";", 1)[0].strip()
+            raw_body = resp.text[:500_000]
+            if ctype in ("text/plain", "text/markdown"):
+                title = ""
+                extracted_text = raw_body
+            elif not ctype or ctype in ("text/html", "application/xhtml+xml") or "html" in ctype:
+                ext_title, extracted_text, _links, _anchors, parse_err, _images = _extract_html(raw_body, base_url=str(resp.url))
+                if parse_err and not extracted_text:
+                    return JSONResponse({"ok": False, "error": "preview_parse_failed", "detail": parse_err}, status_code=422)
+                title = str(ext_title or "").strip()
+            else:
+                return JSONResponse({"ok": False, "error": "preview_unsupported_content"}, status_code=415)
+
+            normalized = extracted_text.replace("\r\n", "\n")
+            raw_paragraphs = [p.strip() for p in re.split(r"\n\s*\n+", normalized) if p.strip()]
+            if len(raw_paragraphs) <= 1 and normalized.strip():
+                raw_paragraphs = [line.strip() for line in normalized.splitlines() if line.strip()]
+            max_chars = 16000
+            max_paragraphs = 80
+            paragraphs: list[str] = []
+            total_chars = 0
+            truncated = False
+            for para in raw_paragraphs:
+                if len(paragraphs) >= max_paragraphs or total_chars >= max_chars:
+                    truncated = True
+                    break
+                remaining = max_chars - total_chars
+                if len(para) > remaining:
+                    paragraphs.append(para[:remaining].rstrip())
+                    total_chars = max_chars
+                    truncated = True
+                    break
+                paragraphs.append(para)
+                total_chars += len(para)
+            return JSONResponse(
+                {
+                    "ok": True,
+                    "url": url,
+                    "final_url": str(resp.url),
+                    "title": title,
+                    "text": "\n\n".join(paragraphs),
+                    "paragraphs": paragraphs,
+                    "truncated": truncated,
+                },
+                headers={"Cache-Control": "private, no-store"},
+            )
+
+        return await asyncio.to_thread(_fetch_preview)
+
+    def _doc_entities_preview(conn: sqlite3.Connection, kb_id: int, document_id: str, *, limit: int = 8) -> list[str]:
+        """Return up to ``limit`` entity names for a document, falling back to extraction JSON for unmerged pending copies."""
+        names: list[str] = []
+        seen: set[str] = set()
+        rows = conn.execute("SELECT name, sources FROM entities WHERE kb_id=? ORDER BY id", (int(kb_id),)).fetchall()
+        for row in rows:
+            raw_sources = row["sources"]
+            if not raw_sources:
+                continue
+            try:
+                src_list = json.loads(raw_sources) if isinstance(raw_sources, str) else list(raw_sources)
+            except Exception:  # noqa: BLE001
+                continue
+            if document_id in src_list:
+                name = str(row["name"] or "").strip()
+                if name and name not in seen:
+                    seen.add(name)
+                    names.append(name)
+                    if len(names) >= limit:
+                        return names
+        if names:
+            return names
+        ext_row = conn.execute("SELECT raw_response FROM extractions WHERE document_id=? AND kb_id=? ORDER BY id DESC LIMIT 1", (document_id, int(kb_id))).fetchone()
+        if ext_row is not None and ext_row["raw_response"]:
+            try:
+                parsed_ext = json.loads(ext_row["raw_response"])
+            except Exception:  # noqa: BLE001
+                parsed_ext = None
+            if isinstance(parsed_ext, dict):
+                for ent in parsed_ext.get("entities") or []:
+                    if isinstance(ent, dict):
+                        name = str(ent.get("name") or "").strip()
+                        if name and name not in seen:
+                            seen.add(name)
+                            names.append(name)
+                            if len(names) >= limit:
+                                break
+        return names
+
+    def _first_observation_excerpt(raw_obs: Any, *, max_chars: int = 240) -> str:
+        if not raw_obs:
+            return ""
+        try:
+            obs_list = json.loads(raw_obs) if isinstance(raw_obs, str) else list(raw_obs)
+        except Exception:  # noqa: BLE001
+            return ""
+        for item in obs_list if isinstance(obs_list, list) else []:
+            text = str(item or "").strip()
+            if text:
+                return text if len(text) <= max_chars else text[: max_chars - 1].rstrip() + "…"
+        return ""
+
+    async def syndication_mediation_route(request: Request) -> JSONResponse:
+        """``GET /api/syndication/mediation``: unified Stage 3 moderation hub items scoped strictly to the caller."""
+        principal = request_principal(request)
+        if principal.account_id is None:
+            raise HTTPException(status_code=404, detail="Not Found")
+        account_id = int(principal.account_id)
+
+        try:
+            personal_kb: KnowledgeBaseInfo | None = theme_mgr.personal_kb_for(account_id)
+        except KnowledgeBaseNotFound:
+            personal_kb = None
+
+        shared_kbs = [kb for kb in theme_mgr.list_shared_kbs() if kb.state == "active"]
+        reviewable_kbs: list[KnowledgeBaseInfo] = []
+        curatable_kbs: list[KnowledgeBaseInfo] = []
+        routable_kbs_info: list[KnowledgeBaseInfo] = []
+        for kb in shared_kbs:
+            if _kb_decide(request, kb, "review") == "allow":
+                reviewable_kbs.append(kb)
+            if _kb_decide(request, kb, "curate") == "allow":
+                curatable_kbs.append(kb)
+            if _kb_decide(request, kb, "contribute_direct") == "allow":
+                routable_kbs_info.append(kb)
+
+        bridge_source_kbs: dict[int, KnowledgeBaseInfo] = {}
+        if personal_kb is not None:
+            bridge_source_kbs[personal_kb.id] = personal_kb
+        for kb in curatable_kbs:
+            bridge_source_kbs[kb.id] = kb
+
+        def _query() -> dict[str, Any]:
+            from ..store.knowledge_base import kb_label as resolve_kb_label
+
+            conn = dbm.connect_existing(s.db_file, readonly=True)
+            try:
+                contrib_items: list[dict[str, Any]] = []
+                for kb in reviewable_kbs:
+                    kb_num = ids.format_public_id(int(kb.number)) if kb.number is not None else str(kb.id)
+                    kb_wv = worldview.effective_worldview(conn, kb.id)
+                    pending_rows = kb_collab.list_contributions(conn, kb.id, state="pending")[:200]
+                    for row in pending_rows:
+                        doc_id = str(row["document_id"])
+                        title = _document_title(conn, doc_id) or _document_title(conn, row.get("source_document_id")) or ""
+                        summary = dbm.latest_extraction_summary(conn, doc_id, kb_id=kb.id) or ""
+                        entities = _doc_entities_preview(conn, kb.id, doc_id, limit=8)
+                        contributor: dict[str, Any] | None = None
+                        if row.get("contributor_account_id") is not None:
+                            try:
+                                acc = accounts_store.AccountStore(conn).get(int(row["contributor_account_id"]))
+                                contributor = {"account": ids.format_public_id(acc.public_id), "username": acc.username, "display_name": acc.display_name}
+                            except accounts_store.AccountNotFound:
+                                contributor = None
+                        elif row.get("remote_credit_iri"):
+                            contributor = {"display_name": str(row["remote_credit_iri"]), "remote": True}
+                        src_wv: str = kb_wv
+                        if row.get("source_kb_id") is not None and row.get("source_document_id"):
+                            try:
+                                src_wv = worldview.document_worldview(conn, int(row["source_kb_id"]), str(row["source_document_id"]))
+                            except KeyError:
+                                src_wv = kb_wv
+                        contrib_items.append(
+                            {
+                                "kb_number": kb_num,
+                                "kb_label": kb.label,
+                                "kb_knowledge_type": kb_wv,
+                                "contribution_number": ids.format_public_id(int(row["public_id"])),
+                                "document_id": doc_id,
+                                "title": title,
+                                "summary": summary,
+                                "entities": entities,
+                                "contributor": contributor,
+                                "source_worldview": src_wv,
+                                "created_at": row["contributed_at"],
+                            }
+                        )
+                contrib_items.sort(key=lambda item: float(item.get("created_at") or 0.0), reverse=True)
+
+                bridge_items: list[dict[str, Any]] = []
+                if bridge_source_kbs and conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='cross_layer_bridge_suggestions'").fetchone() is not None:
+                    src_ids = sorted(bridge_source_kbs.keys())
+                    marks = ",".join("?" for _ in src_ids)
+                    s_rows = conn.execute(
+                        f"SELECT s.id, s.source_kb_id, s.source_entity_id, s.source_document_id, s.target_theme_id, s.target_kb_id, s.target_entity_id, s.target_norm_name, s.target_entity_type, s.proposed_bridge_kind, s.score, s.created_at, "
+                        f"se.name AS source_entity_name, se.type AS source_entity_type, se.observations AS source_observations, "
+                        f"sd.title AS source_document_title, "
+                        f"t.number AS target_theme_num, t.label AS target_theme_label, t.knowledge_type AS target_theme_wv, "
+                        f"tkb.number AS target_kb_num, tkb.label AS target_kb_label, tkb.is_personal AS target_kb_is_personal, "
+                        f"te.name AS target_entity_name, te.observations AS target_observations "
+                        f"FROM cross_layer_bridge_suggestions s "
+                        f"LEFT JOIN entities se ON se.id = s.source_entity_id AND se.kb_id = s.source_kb_id "
+                        f"LEFT JOIN documents sd ON sd.id = s.source_document_id AND sd.kb_id = s.source_kb_id "
+                        f"LEFT JOIN themes t ON t.id = s.target_theme_id "
+                        f"LEFT JOIN knowledge_bases tkb ON tkb.id = s.target_kb_id "
+                        f"LEFT JOIN entities te ON te.id = s.target_entity_id AND te.kb_id = s.target_kb_id "
+                        f"WHERE s.status = 'pending' AND s.source_kb_id IN ({marks}) "
+                        f"ORDER BY s.score DESC, s.created_at DESC LIMIT 200",
+                        tuple(src_ids),
+                    ).fetchall()
+                    for r in s_rows:
+                        src_kb_info = bridge_source_kbs[int(r["source_kb_id"])]
+                        src_kb_num = "personal" if src_kb_info.is_personal else (ids.format_public_id(int(src_kb_info.number)) if src_kb_info.number is not None else str(src_kb_info.id))
+                        src_kb_wv = worldview.effective_worldview(conn, src_kb_info.id)
+                        has_theme = r["target_theme_id"] is not None
+                        target_kind = "theme" if has_theme else "kb"
+                        target_theme_num = ids.format_public_id(int(r["target_theme_num"])) if has_theme and r["target_theme_num"] is not None else None
+                        target_kb_num = ids.format_public_id(int(r["target_kb_num"])) if r["target_kb_num"] is not None else None
+                        if has_theme:
+                            target_label = str(r["target_theme_label"] or "")
+                            target_wv = str(r["target_theme_wv"] or "real")
+                        else:
+                            target_label = resolve_kb_label(str(r["target_kb_label"] or ""), is_personal=bool(r["target_kb_is_personal"]))
+                            try:
+                                target_wv = worldview.effective_worldview(conn, int(r["target_kb_id"]))
+                            except KeyError:
+                                target_wv = "real"
+                        src_excerpt = _first_observation_excerpt(r["source_observations"])
+                        if not src_excerpt and r["source_document_id"]:
+                            src_excerpt = (dbm.latest_extraction_summary(conn, str(r["source_document_id"]), kb_id=src_kb_info.id) or "")[:240]
+                        tgt_excerpt = _first_observation_excerpt(r["target_observations"])
+                        bridge_items.append(
+                            {
+                                "suggestion_id": int(r["id"]),
+                                "source_kb_number": src_kb_num,
+                                "source_kb_label": src_kb_info.label,
+                                "source_kb_worldview": src_kb_wv,
+                                "source_entity_id": str(r["source_entity_id"]),
+                                "source_entity_name": str(r["source_entity_name"] or r["source_entity_id"]),
+                                "source_entity_type": str(r["source_entity_type"] or ""),
+                                "source_document_id": str(r["source_document_id"]) if r["source_document_id"] else None,
+                                "source_document_title": str(r["source_document_title"] or ""),
+                                "source_excerpt": src_excerpt,
+                                "target_kind": target_kind,
+                                "target_theme_number": target_theme_num,
+                                "target_kb_number": target_kb_num,
+                                "target_label": target_label,
+                                "target_worldview": target_wv,
+                                "target_entity_id": str(r["target_entity_id"]),
+                                "target_entity_name": str(r["target_entity_name"] or r["target_norm_name"] or r["target_entity_id"]),
+                                "target_entity_type": str(r["target_entity_type"] or ""),
+                                "target_excerpt": tgt_excerpt,
+                                "proposed_bridge_kind": str(r["proposed_bridge_kind"]),
+                                "score": float(r["score"]),
+                                "created_at": r["created_at"],
+                            }
+                        )
+
+                unverified_items: list[dict[str, Any]] = []
+                if personal_kb is not None and "worldview_hint" in dbm._column_names(conn, "documents"):
+                    if worldview.effective_worldview(conn, personal_kb.id) == "fictional":
+                        tombstone_clause = "AND NOT EXISTS (SELECT 1 FROM purged_tombstones pt WHERE pt.id = d.id AND pt.kb_id = d.kb_id)" if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='purged_tombstones'").fetchone() is not None else ""
+                        doc_rows = conn.execute(
+                            f"SELECT d.id, d.title, d.fetched_at FROM documents d WHERE d.kb_id=? AND COALESCE(d.hidden, 0)=0 AND COALESCE(d.extraction_status, 'extracted')='extracted' AND d.worldview_hint IS NULL {tombstone_clause} ORDER BY d.fetched_at DESC, d.id DESC LIMIT 200",
+                            (personal_kb.id,),
+                        ).fetchall()
+                        for dr in doc_rows:
+                            did = str(dr["id"])
+                            unverified_items.append(
+                                {
+                                    "document_id": did,
+                                    "title": str(dr["title"] or ""),
+                                    "summary": dbm.latest_extraction_summary(conn, did, kb_id=personal_kb.id) or "",
+                                    "entities": _doc_entities_preview(conn, personal_kb.id, did, limit=8),
+                                    "fetched_at": dr["fetched_at"],
+                                }
+                            )
+
+                routable_kbs = [
+                    {
+                        "number": ids.format_public_id(int(kb.number)),
+                        "label": kb.label,
+                        "knowledge_type": worldview.effective_worldview(conn, kb.id),
+                    }
+                    for kb in routable_kbs_info
+                    if kb.number is not None
+                ]
+                counts = {
+                    "total": len(contrib_items) + len(bridge_items) + len(unverified_items),
+                    "contributions": len(contrib_items),
+                    "bridges": len(bridge_items),
+                    "worldview_unverified": len(unverified_items),
+                }
+                return {
+                    "contributions": contrib_items,
+                    "bridges": bridge_items,
+                    "worldview_unverified": unverified_items,
+                    "counts": counts,
+                    "routable_kbs": routable_kbs,
+                }
+            finally:
+                conn.close()
+
+        payload = await asyncio.to_thread(_query)
+        return JSONResponse(payload, headers={"Cache-Control": "private, no-store"})
+
     async def image_route(request: Request) -> Response:
         rel = request.query_params.get("p", "")
         if not _IMAGE_PATH_RE.fullmatch(rel):
@@ -6165,6 +6611,9 @@ def create_app(
 
         body = await _json_object(request)
         theme, theme_settings, theme_svc = _get_personal_kb_ctx(request)
+        principal = request_principal(request)
+        target_kb = _resolve_onestop_target_kb(request, body)
+        target_is_reviewer = (_kb_decide(request, target_kb, "review") == "allow") if target_kb is not None else False
         scope = request_auth_scope(request)
         payload = str(body.get("payload") or "").strip()
         if not payload:
@@ -6232,7 +6681,19 @@ def create_app(
                     effort=effort,
                     source="web",
                 )
-                return rep, rd_items
+                contrib_meta: dict[str, Any] = {}
+                if target_kb is not None and principal.account_id is not None:
+                    on_progress({"stage": "contribute", "msg": f"contribute -> {target_kb.label}"})
+                    contrib_meta = _apply_onestop_contribution(
+                        personal_kb=theme,
+                        target_kb=target_kb,
+                        report=rep,
+                        extraction_mode=extraction_mode,
+                        account_id=int(principal.account_id),
+                        is_reviewer=target_is_reviewer,
+                        is_admin=principal.server_role == "admin",
+                    )
+                return rep, rd_items, contrib_meta
             finally:
                 set_progress_callback(None)
 
@@ -6262,9 +6723,11 @@ def create_app(
                     last_emit = time.monotonic()
                     yield (json.dumps(event, ensure_ascii=False) + "\n").encode()
                 try:
-                    report, rendition_items = task.result()
+                    report, rendition_items, contrib_meta = task.result()
                     result = report_to_dict(report)
                     result["renditions"] = rendition_items
+                    if contrib_meta:
+                        result.update(contrib_meta)
                     if theme.id != 0:
                         result["kb_id"] = theme.id
                         result["theme_label"] = theme.label
@@ -8710,6 +9173,8 @@ def create_app(
         Route("/syndication/dispatch", with_deprecation_headers(syndication_dispatch_route, "/api/syndication/dispatch"), methods=["POST"]),
         Route("/api/syndication/dispatches", syndication_dispatches_route, methods=["GET"]),
         Route("/syndication/dispatches", with_deprecation_headers(syndication_dispatches_route, "/api/syndication/dispatches"), methods=["GET"]),
+        Route("/api/syndication/link-preview", syndication_link_preview_route, methods=["POST"]),
+        Route("/api/syndication/mediation", syndication_mediation_route, methods=["GET", "HEAD"]),
         Route("/graph", graph_data, methods=["GET"]),
         Route("/node", node_detail, methods=["GET"]),
         Route("/documents", documents_list_route, methods=["GET"]),

@@ -4,6 +4,7 @@
   var handlers = null;
   var currentEffortSpec = null;
   var currentExtractionModes = null;
+  var currentTargetKbNumber = "";
   var EXTRACTION_MODES = ["provider", "client"];
   var EXTRACTION_LABELS = { provider: "Ingest now with the API", client: "Wait for the agent client" };
   var EFFORT_LABELS = { none: "None", minimal: "Minimal", low: "Low", medium: "Medium", high: "High", xhigh: "Very high", max: "Maximum" };
@@ -174,9 +175,31 @@
     var dlg = byId("modal-ingest");
     if (!dlg) return;
     opts = opts || {};
+    currentTargetKbNumber = opts.targetKbNumber ? String(opts.targetKbNumber) : "";
     showMsg("ingest-modal-msg", "", false);
     var noticesEl = byId("ingest-notices");
     if (noticesEl) noticesEl.replaceChildren();
+    var sharedNoticeEl = byId("ingest-shared-onestop-notice");
+    var formEl = byId("form-ingest");
+    if (!sharedNoticeEl && formEl) {
+      sharedNoticeEl = document.createElement("div");
+      sharedNoticeEl.id = "ingest-shared-onestop-notice";
+      sharedNoticeEl.className = "claire-note ok";
+      sharedNoticeEl.setAttribute("role", "note");
+      sharedNoticeEl.hidden = true;
+      var anchor = byId("ingest-fiction-notice") || formEl.querySelector(".ingest-field");
+      if (anchor && anchor.parentNode) anchor.parentNode.insertBefore(sharedNoticeEl, anchor);
+      else formEl.appendChild(sharedNoticeEl);
+    }
+    if (sharedNoticeEl) {
+      if (opts.sharedTargetNotice) {
+        sharedNoticeEl.textContent = opts.sharedTargetNotice;
+        sharedNoticeEl.hidden = false;
+      } else {
+        sharedNoticeEl.textContent = "";
+        sharedNoticeEl.hidden = true;
+      }
+    }
     renderExtractionGrid(byId("ingest-extraction-grid"), opts.extractionModes !== undefined ? opts.extractionModes : currentExtractionModes, false);
     renderEffortGrid(byId("ingest-effort-grid"), opts.effortSpec !== undefined ? opts.effortSpec : currentEffortSpec);
     Array.prototype.forEach.call(document.querySelectorAll('input[name="ingest-rendition"]'), function (el) { el.checked = false; });
@@ -582,6 +605,9 @@
     },
     resetExtractionGrid: function (id) {
       renderExtractionGrid(byId(id), currentExtractionModes, false);
+    },
+    getTargetKbNumber: function () {
+      return currentTargetKbNumber;
     },
     selectedExtractionMode: selectedExtractionMode,
     selectedRenditions: selectedRenditions,

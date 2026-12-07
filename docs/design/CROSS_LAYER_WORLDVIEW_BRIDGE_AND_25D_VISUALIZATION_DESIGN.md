@@ -1,8 +1,8 @@
 # Cross-Layer Worldview Bridge, Theme Canonical Layers, and 2.5D Elevation Visualization
 
 - **Document Identifier**: `DESIGN-CROSS-LAYER-BRIDGE-20261206`
-- **Status**: Implemented (`SCHEMA_VERSION = 70 -> 71`).
-- **Date**: 2026-12-06
+- **Status**: Implemented (`SCHEMA_VERSION = 70 -> 71`; extended in `SCHEMA_VERSION = 73` with Direct KB Reference Layers).
+- **Date**: 2026-12-06 (updated 2026-12-07 for v73 Direct KB Reference Layers)
 - **Principles**: [`PRINCIPLES.md`](../PRINCIPLES.md) (`A1`–`A4`, `B1`–`B4`, `C1`–`C4`, `F1`–`F3`, `G1`–`G2`).
 - **Related Documents**:
   - [`WORLDVIEW_ISOLATION_AND_CONTAMINATION_CONTROL_DESIGN.md`](WORLDVIEW_ISOLATION_AND_CONTAMINATION_CONTROL_DESIGN.md) (Phase 1, `SCHEMA_VERSION = 64 -> 65`)
@@ -54,7 +54,7 @@ The following design decisions govern all Phase 3 cross-layer bridge and 2.5D vi
 
 | ID | Decision | Rule Summary |
 | :--- | :--- | :--- |
-| `CB1` | **Theme-first layer address** | Every downstream layer subscription (`kb_layer_subscriptions`) targets an active `Theme` (`themes.id`), never an un-themed standalone KB. |
+| `CB1` | **Theme and Direct-KB layer address (`v73` extension)** | A downstream layer subscription (`kb_layer_subscriptions`) targets EITHER an active `Theme` (`target_theme_id`, `target_kind = "theme"`) OR directly an active curated knowledge base (`target_kb_id`, `target_kind = "kb"`, `SCHEMA_VERSION = 73`, owner decision 2026-12-07). Direct-KB subscriptions require zero auto-judged themes while enforcing self-subscription blocking (`422 self_layer_subscription`), `B1` personal KB isolation (active shared KBs or the caller's own personal KB only), and `CB3`–`CB7` identically to theme subscriptions. |
 | `CB2` | **Per-theme preferred shared KB pin** | A subscriber MAY pin at most one active local shared KB (`preferred_kb_id`) within a subscribed theme. When unset, deterministic canonical resolution (`CB8`) selects the active provider KB. |
 | `CB3` | **Mention vs. Use non-contamination** | Read-only cross-layer bridges (`about_work`, `discusses_fictional`) represent external *Mention* references. They MUST NOT copy target observations, relations, or propositions into the source KB, and MUST NOT by themselves flip a `real` KB's `effective_knowledge_type` to `'fictional'`. |
 | `CB4` | **Upstream firewall preservation** | Downstream read-only grounding never weakens Phase 1's unidirectional `real -> fictional` write firewall (`src/claire/collaboration/worldview.py::check_worldview_firewall`). Contributions, curations, and forks from `fictional` to `real` remain blocked. |

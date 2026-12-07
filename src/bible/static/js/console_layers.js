@@ -109,7 +109,8 @@
     this.bridgeStatusFilter = "";
     this.sourceEntities = null;
     this.targetEntitiesByKb = {};
-    this.manualForm = { sourceEntityId: "", targetThemeNumber: "", targetEntityId: "", bridgeKind: "about_work", rationale: "" };
+    this.subTargetKind = "";
+    this.manualForm = { sourceEntityId: "", targetKind: "", targetThemeNumber: "", targetKbNumber: "", targetEntityId: "", bridgeKind: "about_work", rationale: "" };
     this.loadSeq = 0;
   }
 
@@ -129,8 +130,11 @@
     this.bridges = [];
     this.sourceEntities = null;
     this.targetEntitiesByKb = {};
+    this.subTargetKind = "";
     this.manualForm.sourceEntityId = "";
+    this.manualForm.targetKind = "";
     this.manualForm.targetThemeNumber = "";
+    this.manualForm.targetKbNumber = "";
     this.manualForm.targetEntityId = "";
     if (!this.kb) {
       this.hide();
@@ -167,7 +171,7 @@
     var data = this.layersData || {};
     var subs = data.subscriptions || [];
     var themes = data.available_themes || [];
-    var sub = subs.filter(function (s) { return String(s.theme_number) === String(themeNumber); })[0];
+    var sub = subs.filter(function (s) { return (s.target_kind || "theme") !== "kb" && String(s.target_theme_number || s.theme_number || "") === String(themeNumber); })[0];
     if (sub && sub.canonical_kb_number) {
       return { kbNumber: sub.canonical_kb_number, label: sub.canonical_kb_label || sub.canonical_kb_number };
     }
@@ -176,6 +180,15 @@
       return { kbNumber: th.canonical_kb_number, label: th.canonical_kb_label || th.canonical_kb_number };
     }
     return { kbNumber: "", label: "" };
+  };
+
+  Panel.prototype.resolvedManualTargetKb = function () {
+    if (this.manualForm.targetKind === "kb") {
+      var kbs = (this.layersData && this.layersData.available_kbs) || [];
+      var hit = kbs.filter(function (k) { return String(k.kb_number) === String(this.manualForm.targetKbNumber); }, this)[0];
+      return hit ? { kbNumber: String(hit.kb_number), label: hit.label || String(hit.kb_number) } : { kbNumber: "", label: "" };
+    }
+    return this.resolvedTargetKbForTheme(this.manualForm.targetThemeNumber);
   };
 
   Panel.prototype.bridgesUrl = function () {
@@ -203,7 +216,7 @@
 
   Panel.prototype.loadTargetEntitiesForSelectedTheme = function () {
     var self = this;
-    var info = this.resolvedTargetKbForTheme(this.manualForm.targetThemeNumber);
+    var info = this.resolvedManualTargetKb();
     if (!info.kbNumber) return Promise.resolve([]);
     if (this.targetEntitiesByKb[info.kbNumber]) return Promise.resolve(this.targetEntitiesByKb[info.kbNumber]);
     return this.loadKbEntities(info.kbNumber).then(function (ents) {
@@ -234,17 +247,24 @@
           self.hide();
           return;
         }
-        self.layersData = { max_subscriptions: 0, subscriptions: [], available_themes: [], loadError: errorText(layersRes) };
+        self.layersData = { max_subscriptions: 0, subscriptions: [], available_themes: [], available_kbs: [], loadError: errorText(layersRes) };
       } else {
-        self.layersData = layersRes.data || { max_subscriptions: 0, subscriptions: [], available_themes: [] };
+        self.layersData = layersRes.data || { max_subscriptions: 0, subscriptions: [], available_themes: [], available_kbs: [] };
       }
       self.suggestions = suggRes.ok && suggRes.data ? (suggRes.data.items || []) : [];
       self.bridges = bridgesRes.ok && bridgesRes.data ? (bridgesRes.data.items || []) : [];
       self.sourceEntities = Array.isArray(all[3]) ? all[3] : [];
 
       var themes = (self.layersData && self.layersData.available_themes) || [];
+      var kbs = (self.layersData && self.layersData.available_kbs) || [];
+      if (!self.manualForm.targetKind || (self.manualForm.targetKind === "theme" && !themes.length && kbs.length) || (self.manualForm.targetKind === "kb" && !kbs.length && themes.length)) {
+        self.manualForm.targetKind = themes.length ? "theme" : (kbs.length ? "kb" : "theme");
+      }
       if (!self.manualForm.targetThemeNumber || !themes.some(function (t) { return String(t.theme_number) === String(self.manualForm.targetThemeNumber); })) {
         self.manualForm.targetThemeNumber = themes.length ? String(themes[0].theme_number) : "";
+      }
+      if (!self.manualForm.targetKbNumber || !kbs.some(function (k) { return String(k.kb_number) === String(self.manualForm.targetKbNumber); })) {
+        self.manualForm.targetKbNumber = kbs.length ? String(kbs[0].kb_number) : "";
       }
       return self.loadTargetEntitiesForSelectedTheme().then(function () {
         if (seq !== self.loadSeq) return;
@@ -273,9 +293,14 @@
     var data = this.layersData || {};
     var subs = data.subscriptions || [];
     var themes = data.available_themes || [];
+    var kbs = data.available_kbs || [];
     var maxSubs = data.max_subscriptions != null ? data.max_subscriptions : 0;
     var byTheme = {};
     themes.forEach(function (t) { byTheme[String(t.theme_number)] = t; });
+    var subscribedKbNums = {};
+    subs.forEach(function (s) {
+      if ((s.target_kind || "theme") === "kb" && s.target_kb_number) subscribedKbNums[String(s.target_kb_number)] = true;
+    });
 
     var body = "";
     if (data.loadError) {
@@ -285,7 +310,7 @@
       body += '<p class="hint" data-layers-subs-empty>' + esc(tr("console.js.layers.subscriptions_empty")) + "</p>";
     } else {
       var headers = [
-        tr("console.js.layers.col_theme"),
+        tr("console.js.layers.col_target"),
         tr("console.js.layers.col_worldview"),
         tr("console.js.layers.col_canonical_kb"),
         tr("console.js.layers.col_preferred_kb"),
@@ -295,22 +320,29 @@
       ];
       var self = this;
       var rows = subs.map(function (s) {
-        var thMeta = byTheme[String(s.theme_number)] || {};
+        var isKb = (s.target_kind || (s.target_kb_number && !s.target_theme_number && !s.theme_number ? "kb" : "theme")) === "kb";
+        var targetNum = isKb ? String(s.target_kb_number || "") : String(s.target_theme_number || s.theme_number || "");
+        var targetLabel = isKb ? (s.target_kb_label || s.target_kb_number || "") : (s.target_theme_label || s.theme_label || targetNum);
+        var kindPill = CUI.pill(tr(isKb ? "console.js.layers.kind_kb" : "console.js.layers.kind_theme"), isKb ? "accent" : "neutral");
+        var targetCell = kindPill + " " + (isKb ? kbLink(targetNum, targetLabel) : themeLink(targetNum, targetLabel));
+        var thMeta = isKb ? {} : (byTheme[targetNum] || {});
         var candidates = thMeta.candidate_kbs || [];
         var prefVal = s.preferred_kb_number || "";
         var prefOpts = '<option value="">' + esc(tr("console.js.layers.preferred_kb_auto")) + "</option>" + candidates.map(function (c) {
           return '<option value="' + esc(c.kb_number) + '"' + (String(prefVal) === String(c.kb_number) ? " selected" : "") + ">" + esc(c.label) + "</option>";
         }).join("");
         var openTargetKb = prefVal || s.canonical_kb_number || "";
-        var prefCtrl = '<div class="console-select-link-row"><select class="pref-select" data-layer-pref="' + esc(s.theme_number) + '"' + (self.archived ? " disabled" : "") + ">" + prefOpts + "</select>" +
-          newTabLink("", openTargetKb ? kbHref(openTargetKb) : "", tr("console.js.layers.open_new_tab"), { "data-layer-pref-open": s.theme_number, "data-default-kb": s.canonical_kb_number || "" }) + "</div>";
-        var autoSwitch = '<input type="checkbox" switch data-layer-auto="' + esc(s.theme_number) + '"' + (s.auto_ground_ingest ? " checked" : "") + (self.archived ? " disabled" : "") + ' aria-label="' + esc(tr("console.js.layers.col_auto_lexicon")) + '"/>';
+        var prefCtrl = isKb
+          ? '<span class="hint">—</span>'
+          : '<div class="console-select-link-row"><select class="pref-select" data-layer-pref="' + esc(targetNum) + '"' + (self.archived ? " disabled" : "") + ">" + prefOpts + "</select>" + newTabLink("", openTargetKb ? kbHref(openTargetKb) : "", tr("console.js.layers.open_new_tab"), { "data-layer-pref-open": targetNum, "data-default-kb": s.canonical_kb_number || "" }) + "</div>";
+        var autoSwitch = '<input type="checkbox" switch data-layer-auto="' + esc(targetNum) + '"' + (s.auto_ground_ingest ? " checked" : "") + (self.archived ? " disabled" : "") + ' aria-label="' + esc(tr("console.js.layers.col_auto_lexicon")) + '"/>';
         var modeTone = s.mode === "active" ? "ok" : (s.mode === "paused" ? "warn" : "neutral");
-        var unsubBtn = self.archived ? "—" : CUI.btn(tr("console.js.layers.unsubscribe_btn"), { sm: true, variant: "danger", attrs: { "data-layer-unsubscribe": s.theme_number, "data-layer-theme-label": s.theme_label } });
-        return '<tr data-layer-sub="' + esc(s.theme_number) + '">' +
-          '<td data-label="' + esc(headers[0]) + '">' + themeLink(s.theme_number, s.theme_label) + "</td>" +
+        var unsubBtn = self.archived ? "—" : CUI.btn(tr("console.js.layers.unsubscribe_btn"), { sm: true, variant: "danger", attrs: { "data-layer-unsubscribe": targetNum, "data-layer-theme-label": targetLabel } });
+        var canonCell = isKb ? kbLink(targetNum, targetLabel) : (s.canonical_kb_number ? kbLink(s.canonical_kb_number, s.canonical_kb_label || s.canonical_kb_number) : "—");
+        return '<tr data-layer-sub="' + esc(targetNum) + '" data-layer-kind="' + (isKb ? "kb" : "theme") + '">' +
+          '<td data-label="' + esc(headers[0]) + '">' + targetCell + "</td>" +
           '<td data-label="' + esc(headers[1]) + '">' + CUI.pill(tr("console.js.layers.worldview." + s.knowledge_type), s.knowledge_type === "fictional" ? "accent" : "neutral") + "</td>" +
-          '<td data-label="' + esc(headers[2]) + '">' + (s.canonical_kb_number ? kbLink(s.canonical_kb_number, s.canonical_kb_label || s.canonical_kb_number) : "—") + "</td>" +
+          '<td data-label="' + esc(headers[2]) + '">' + canonCell + "</td>" +
           '<td data-label="' + esc(headers[3]) + '">' + prefCtrl + "</td>" +
           '<td data-label="' + esc(headers[4]) + '">' + autoSwitch + "</td>" +
           '<td data-label="' + esc(headers[5]) + '">' + CUI.pill(tr("console.js.layers.mode." + s.mode), modeTone) + "</td>" +
@@ -320,29 +352,49 @@
       body += CUI.table({ headers: headers, bodyHtml: rows, ariaLabel: tr("console.js.layers.subscriptions_title") });
     }
 
-    var availableToSub = themes.filter(function (t) { return !t.subscribed; });
-    if (!this.archived && availableToSub.length) {
-      var firstTh = availableToSub[0];
-      var thOpts = availableToSub.map(function (t) {
-        return '<option value="' + esc(t.theme_number) + '">' + esc(t.label) + " (" + esc(tr("console.js.layers.worldview." + t.knowledge_type)) + ")</option>";
-      }).join("");
-      var candOpts = '<option value="">' + esc(tr("console.js.layers.preferred_kb_auto")) + "</option>" + (firstTh.candidate_kbs || []).map(function (c) {
-        return '<option value="' + esc(c.kb_number) + '">' + esc(c.label) + "</option>";
-      }).join("");
-      var initialPrefHref = firstTh.canonical_kb_number ? kbHref(firstTh.canonical_kb_number) : "";
-      body += "<h3>" + esc(tr("console.js.layers.subscribe_form_title")) + "</h3>" +
-        '<form id="layers-subscribe-form">' +
-        '<div class="console-form-grid">' +
-        CUI.field({
+    var availableThemesToSub = themes.filter(function (t) { return !t.subscribed; });
+    var availableKbsToSub = kbs.filter(function (k) { return !subscribedKbNums[String(k.kb_number)]; });
+    if (!this.archived && (availableThemesToSub.length || availableKbsToSub.length)) {
+      if (!this.subTargetKind || (this.subTargetKind === "theme" && !availableThemesToSub.length) || (this.subTargetKind === "kb" && !availableKbsToSub.length)) {
+        this.subTargetKind = availableThemesToSub.length ? "theme" : "kb";
+      }
+      var kindOpts = (availableKbsToSub.length ? '<option value="kb"' + (this.subTargetKind === "kb" ? " selected" : "") + ">" + esc(tr("console.js.layers.kind_kb")) + "</option>" : "") +
+        (availableThemesToSub.length ? '<option value="theme"' + (this.subTargetKind === "theme" ? " selected" : "") + ">" + esc(tr("console.js.layers.kind_theme")) + "</option>" : "");
+      var targetFieldsHtml = "";
+      if (this.subTargetKind === "kb") {
+        var firstKb = availableKbsToSub[0];
+        var kbOpts = availableKbsToSub.map(function (k) {
+          return '<option value="' + esc(k.kb_number) + '">' + esc(k.label) + " (" + esc(tr("console.js.layers.worldview." + (k.knowledge_type === "fictional" ? "fictional" : "real"))) + ")</option>";
+        }).join("");
+        targetFieldsHtml = CUI.field({
+          id: "layers-sub-kb",
+          label: tr("console.js.layers.subscribe_kb_label"),
+          controlHtml: '<div class="console-select-link-row"><select id="layers-sub-kb" class="pref-select">' + kbOpts + "</select>" + newTabLink("layers-sub-kb-open", firstKb ? kbHref(firstKb.kb_number) : "", tr("console.js.layers.open_kb")) + "</div>"
+        });
+      } else {
+        var firstTh = availableThemesToSub[0];
+        var thOpts = availableThemesToSub.map(function (t) {
+          return '<option value="' + esc(t.theme_number) + '">' + esc(t.label) + " (" + esc(tr("console.js.layers.worldview." + t.knowledge_type)) + ")</option>";
+        }).join("");
+        var candOpts = '<option value="">' + esc(tr("console.js.layers.preferred_kb_auto")) + "</option>" + (firstTh.candidate_kbs || []).map(function (c) {
+          return '<option value="' + esc(c.kb_number) + '">' + esc(c.label) + "</option>";
+        }).join("");
+        var initialPrefHref = firstTh.canonical_kb_number ? kbHref(firstTh.canonical_kb_number) : "";
+        targetFieldsHtml = CUI.field({
           id: "layers-sub-theme",
           label: tr("console.js.layers.subscribe_theme_label"),
           controlHtml: '<div class="console-select-link-row"><select id="layers-sub-theme" class="pref-select">' + thOpts + "</select>" + newTabLink("layers-sub-theme-open", themeHref(firstTh.theme_number), tr("console.js.layers.open_theme")) + "</div>"
-        }) +
-        CUI.field({
+        }) + CUI.field({
           id: "layers-sub-pref",
           label: tr("console.js.layers.subscribe_preferred_kb_label"),
           controlHtml: '<div class="console-select-link-row"><select id="layers-sub-pref" class="pref-select">' + candOpts + "</select>" + newTabLink("layers-sub-pref-open", initialPrefHref, tr("console.js.layers.open_kb")) + "</div>"
-        }) +
+        });
+      }
+      body += "<h3>" + esc(tr("console.js.layers.subscribe_form_title")) + "</h3>" +
+        '<form id="layers-subscribe-form">' +
+        '<div class="console-form-grid">' +
+        CUI.field({ id: "layers-sub-kind", label: tr("console.js.layers.subscribe_target_kind"), controlHtml: '<select id="layers-sub-kind" class="pref-select">' + kindOpts + "</select>" }) +
+        targetFieldsHtml +
         "</div>" +
         CUI.toggleRow({ id: "layers-sub-auto", label: tr("console.js.layers.auto_lexicon_label"), checked: true }) +
         CUI.actions(CUI.btn(tr("console.js.layers.subscribe_btn"), { type: "submit", variant: "accent", id: "layers-sub-submit", icon: "plus" }) + CUI.result("layers-sub-result")) +
@@ -391,7 +443,7 @@
         var tgtHtml = self.entityLinkHtml(self.targetEntityHref(s.target_kb_number, s.target_entity_id), s.target_name, s.target_entity_type) +
           (s.target_kb_number ? '<div class="hint">' + kbLink(s.target_kb_number, s.target_kb_label || s.target_kb_number) + "</div>" : "") +
           (s.target_summary ? '<div class="hint">' + esc(s.target_summary) + "</div>" : "");
-        var themeHtml = s.target_theme_number ? themeLink(s.target_theme_number, s.target_theme_label) : esc(s.target_theme_label || "—");
+        var themeHtml = s.target_theme_number ? (CUI.pill(tr("console.js.layers.kind_theme"), "neutral") + " " + themeLink(s.target_theme_number, s.target_theme_label)) : (s.target_kb_number ? (CUI.pill(tr("console.js.layers.kind_kb"), "accent") + " " + kbLink(s.target_kb_number, s.target_kb_label || s.target_kb_number)) : esc(s.target_theme_label || "—"));
         var statusTone = s.status === "accepted" ? "ok" : (s.status === "dismissed" ? "neutral" : "warn");
         var actionHtml = "—";
         if (!self.archived && s.status === "pending") {
@@ -451,10 +503,12 @@
       ];
       var rows = this.bridges.map(function (b) {
         var srcHtml = self.entityLinkHtml(self.sourceEntityHref(b.source_entity_id), b.source_entity_name, b.source_entity_type);
-        var tgtHtml = self.entityLinkHtml(self.targetEntityHref(b.canonical_kb_number, b.target_entity_id), b.target_name, b.target_entity_type) +
-          (b.canonical_kb_number ? '<div class="hint">' + kbLink(b.canonical_kb_number, b.canonical_kb_label || b.canonical_kb_number) + "</div>" : "") +
+        var targetKbRef = b.target_kb_number || b.canonical_kb_number;
+        var targetKbLabel = b.target_kb_label || b.canonical_kb_label || targetKbRef;
+        var tgtHtml = self.entityLinkHtml(self.targetEntityHref(targetKbRef, b.target_entity_id), b.target_name, b.target_entity_type) +
+          (targetKbRef ? '<div class="hint">' + kbLink(targetKbRef, targetKbLabel) + "</div>" : "") +
           (b.rationale ? '<div class="hint">' + esc(b.rationale) + "</div>" : "");
-        var themeHtml = b.target_theme_number ? themeLink(b.target_theme_number, b.target_theme_label) : esc(b.target_theme_label || "—");
+        var themeHtml = b.target_theme_number ? (CUI.pill(tr("console.js.layers.kind_theme"), "neutral") + " " + themeLink(b.target_theme_number, b.target_theme_label)) : (targetKbRef ? (CUI.pill(tr("console.js.layers.kind_kb"), "accent") + " " + kbLink(targetKbRef, targetKbLabel)) : esc(b.target_theme_label || "—"));
         var statusTone = b.status === "active" ? "ok" : (b.status === "rejected" ? "danger" : "warn");
         var actionHtml = "—";
         if (!self.archived) {
@@ -479,6 +533,7 @@
     }
 
     var themes = (this.layersData && this.layersData.available_themes) || [];
+    var kbs = (this.layersData && this.layersData.available_kbs) || [];
     if (!this.archived) {
       var srcEnts = this.sourceEntities || [];
       if (srcEnts.length && !srcEnts.some(function (e) { return String(e.id) === String(self.manualForm.sourceEntityId); })) {
@@ -488,11 +543,16 @@
         ? srcEnts.map(function (e) { return '<option value="' + esc(e.id) + '"' + (String(self.manualForm.sourceEntityId) === String(e.id) ? " selected" : "") + ">" + esc(e.name) + " [" + esc(e.type) + "]</option>"; }).join("")
         : '<option value="">' + esc(tr("console.js.layers.manual_no_entities")) + "</option>";
 
+      var manualKindTargetOpts = (kbs.length ? '<option value="kb"' + (self.manualForm.targetKind === "kb" ? " selected" : "") + ">" + esc(tr("console.js.layers.kind_kb")) + "</option>" : "") +
+        (themes.length ? '<option value="theme"' + (self.manualForm.targetKind === "theme" ? " selected" : "") + ">" + esc(tr("console.js.layers.kind_theme")) + "</option>" : "");
       var thOpts = themes.length
         ? themes.map(function (t) { return '<option value="' + esc(t.theme_number) + '"' + (String(self.manualForm.targetThemeNumber) === String(t.theme_number) ? " selected" : "") + ">" + esc(t.label) + " (" + esc(tr("console.js.layers.worldview." + t.knowledge_type)) + ")</option>"; }).join("")
         : '<option value="">' + esc(tr("console.js.layers.manual_no_target_kb")) + "</option>";
+      var kbOptsManual = kbs.length
+        ? kbs.map(function (k) { return '<option value="' + esc(k.kb_number) + '"' + (String(self.manualForm.targetKbNumber) === String(k.kb_number) ? " selected" : "") + ">" + esc(k.label) + " (" + esc(tr("console.js.layers.worldview." + (k.knowledge_type === "fictional" ? "fictional" : "real"))) + ")</option>"; }).join("")
+        : '<option value="">' + esc(tr("console.js.layers.manual_no_target_kb")) + "</option>";
 
-      var targetKbInfo = this.resolvedTargetKbForTheme(this.manualForm.targetThemeNumber);
+      var targetKbInfo = this.resolvedManualTargetKb();
       var targetEnts = targetKbInfo.kbNumber ? (this.targetEntitiesByKb[targetKbInfo.kbNumber] || []) : [];
       if (targetEnts.length && !targetEnts.some(function (e) { return String(e.id) === String(self.manualForm.targetEntityId); })) {
         this.manualForm.targetEntityId = String(targetEnts[0].id);
@@ -509,22 +569,31 @@
       var resolvedHint = targetKbInfo.kbNumber
         ? tr("console.js.layers.manual_target_kb_resolved") + ": " + kbLink(targetKbInfo.kbNumber, targetKbInfo.label)
         : esc(tr("console.js.layers.manual_no_target_kb"));
+      var manualTargetFieldHtml = self.manualForm.targetKind === "kb"
+        ? CUI.field({
+          id: "layers-manual-kb",
+          label: tr("console.js.layers.manual_target_kb"),
+          controlHtml: '<div class="console-select-link-row"><select id="layers-manual-kb" class="pref-select"' + (kbs.length ? "" : " disabled") + ">" + kbOptsManual + "</select>" + newTabLink("layers-manual-kb-open", this.manualForm.targetKbNumber ? kbHref(this.manualForm.targetKbNumber) : "", tr("console.js.layers.open_kb")) + "</div>"
+        })
+        : CUI.field({
+          id: "layers-manual-theme",
+          label: tr("console.js.layers.manual_target_theme"),
+          controlHtml: '<div class="console-select-link-row"><select id="layers-manual-theme" class="pref-select"' + (themes.length ? "" : " disabled") + ">" + thOpts + "</select>" + newTabLink("layers-manual-theme-open", this.manualForm.targetThemeNumber ? themeHref(this.manualForm.targetThemeNumber) : "", tr("console.js.layers.open_theme")) + "</div>",
+          hintHtml: '<span id="layers-manual-target-kb-info">' + resolvedHint + "</span>"
+        });
+      var hasTargetTarget = self.manualForm.targetKind === "kb" ? kbs.length > 0 : themes.length > 0;
 
       body += "<h3>" + esc(tr("console.js.layers.manual_form_title")) + "</h3>" +
         '<form id="layers-manual-bridge-form">' +
         '<div class="console-form-grid">' +
         CUI.field({ id: "layers-manual-source", label: tr("console.js.layers.manual_source_entity"), controlHtml: '<select id="layers-manual-source" class="pref-select"' + (srcEnts.length ? "" : " disabled") + ">" + srcOpts + "</select>" }) +
-        CUI.field({
-          id: "layers-manual-theme",
-          label: tr("console.js.layers.manual_target_theme"),
-          controlHtml: '<div class="console-select-link-row"><select id="layers-manual-theme" class="pref-select"' + (themes.length ? "" : " disabled") + ">" + thOpts + "</select>" + newTabLink("layers-manual-theme-open", this.manualForm.targetThemeNumber ? themeHref(this.manualForm.targetThemeNumber) : "", tr("console.js.layers.open_theme")) + "</div>",
-          hintHtml: '<span id="layers-manual-target-kb-info">' + resolvedHint + "</span>"
-        }) +
+        (manualKindTargetOpts ? CUI.field({ id: "layers-manual-target-kind", label: tr("console.js.layers.manual_target_kind"), controlHtml: '<select id="layers-manual-target-kind" class="pref-select">' + manualKindTargetOpts + "</select>" }) : "") +
+        manualTargetFieldHtml +
         CUI.field({ id: "layers-manual-target", label: tr("console.js.layers.manual_target_entity"), controlHtml: '<select id="layers-manual-target" class="pref-select"' + (targetEnts.length ? "" : " disabled") + ">" + tgtOpts + "</select>" }) +
         CUI.field({ id: "layers-manual-kind", label: tr("console.js.layers.manual_bridge_kind"), controlHtml: '<select id="layers-manual-kind" class="pref-select">' + manualKindOpts + "</select>" }) +
         CUI.field({ id: "layers-manual-rationale", label: tr("console.js.layers.manual_rationale"), controlHtml: '<input id="layers-manual-rationale" class="pref-input" maxlength="500" value="' + esc(this.manualForm.rationale) + '" placeholder="' + esc(tr("console.js.layers.manual_rationale_placeholder")) + '"/>' }) +
         "</div>" +
-        CUI.actions(CUI.btn(tr("console.js.layers.manual_submit"), { type: "submit", variant: "accent", id: "layers-manual-submit", icon: "plus", disabled: !(srcEnts.length && themes.length && targetEnts.length) }) + CUI.result("layers-manual-result")) +
+        CUI.actions(CUI.btn(tr("console.js.layers.manual_submit"), { type: "submit", variant: "accent", id: "layers-manual-submit", icon: "plus", disabled: !(srcEnts.length && hasTargetTarget && targetEnts.length) }) + CUI.result("layers-manual-result")) +
         "</form>";
     }
 
@@ -618,10 +687,25 @@
       });
     });
 
+    var subKindSel = host.querySelector("#layers-sub-kind");
+    var subKbSel = host.querySelector("#layers-sub-kb");
+    var subKbOpen = host.querySelector("#layers-sub-kb-open");
     var subThemeSel = host.querySelector("#layers-sub-theme");
     var subPrefSel = host.querySelector("#layers-sub-pref");
     var subThemeOpen = host.querySelector("#layers-sub-theme-open");
     var subPrefOpen = host.querySelector("#layers-sub-pref-open");
+    if (subKindSel) {
+      subKindSel.addEventListener("change", function () {
+        self.subTargetKind = subKindSel.value === "kb" ? "kb" : "theme";
+        self.render();
+      });
+    }
+    if (subKbSel && subKbOpen) {
+      subKbSel.addEventListener("change", function () {
+        subKbOpen.hidden = !subKbSel.value;
+        if (subKbSel.value) subKbOpen.setAttribute("href", kbHref(subKbSel.value));
+      });
+    }
     function syncSubSelectLinks() {
       if (!subThemeSel || !subPrefSel) return;
       var th = byTheme[String(subThemeSel.value)] || null;
@@ -654,18 +738,21 @@
         ev.preventDefault();
         var out = host.querySelector("#layers-sub-result");
         var btn = host.querySelector("#layers-sub-submit");
-        var targetThemeNumber = subThemeSel ? subThemeSel.value : "";
-        var preferredKbNumber = subPrefSel && subPrefSel.value ? subPrefSel.value : null;
         var autoEl = host.querySelector("#layers-sub-auto");
-        if (!targetThemeNumber) return;
+        var payload = { mode: "active", auto_ground_ingest: autoEl ? Boolean(autoEl.checked) : true };
+        if (self.subTargetKind === "kb") {
+          var targetKbNumber = subKbSel ? subKbSel.value : "";
+          if (!targetKbNumber) return;
+          payload.target_kb_number = targetKbNumber;
+        } else {
+          var targetThemeNumber = subThemeSel ? subThemeSel.value : "";
+          if (!targetThemeNumber) return;
+          payload.target_theme_number = targetThemeNumber;
+          payload.preferred_kb_number = subPrefSel && subPrefSel.value ? subPrefSel.value : null;
+        }
         if (btn) btn.disabled = true;
         setResult(out, "busy", tr("console.js.common.saving"));
-        request("POST", self.baseUrl() + "/layers", {
-          target_theme_number: targetThemeNumber,
-          preferred_kb_number: preferredKbNumber,
-          mode: "active",
-          auto_ground_ingest: autoEl ? Boolean(autoEl.checked) : true
-        }).then(function (r) {
+        request("POST", self.baseUrl() + "/layers", payload).then(function (r) {
           if (btn) btn.disabled = false;
           if (!r.ok) {
             var msg = errorText(r);
@@ -757,7 +844,9 @@
     });
 
     var manSrc = host.querySelector("#layers-manual-source");
+    var manTargetKind = host.querySelector("#layers-manual-target-kind");
     var manTheme = host.querySelector("#layers-manual-theme");
+    var manKb = host.querySelector("#layers-manual-kb");
     var manTarget = host.querySelector("#layers-manual-target");
     var manKind = host.querySelector("#layers-manual-kind");
     var manRationale = host.querySelector("#layers-manual-rationale");
@@ -765,9 +854,23 @@
     if (manTarget) manTarget.addEventListener("change", function () { self.manualForm.targetEntityId = manTarget.value; });
     if (manKind) manKind.addEventListener("change", function () { self.manualForm.bridgeKind = manKind.value; });
     if (manRationale) manRationale.addEventListener("input", function () { self.manualForm.rationale = manRationale.value; });
+    if (manTargetKind) {
+      manTargetKind.addEventListener("change", function () {
+        self.manualForm.targetKind = manTargetKind.value === "kb" ? "kb" : "theme";
+        self.manualForm.targetEntityId = "";
+        self.loadTargetEntitiesForSelectedTheme().then(function () { self.render(); });
+      });
+    }
     if (manTheme) {
       manTheme.addEventListener("change", function () {
         self.manualForm.targetThemeNumber = manTheme.value;
+        self.manualForm.targetEntityId = "";
+        self.loadTargetEntitiesForSelectedTheme().then(function () { self.render(); });
+      });
+    }
+    if (manKb) {
+      manKb.addEventListener("change", function () {
+        self.manualForm.targetKbNumber = manKb.value;
         self.manualForm.targetEntityId = "";
         self.loadTargetEntitiesForSelectedTheme().then(function () { self.render(); });
       });
@@ -781,12 +884,17 @@
         var btn = host.querySelector("#layers-manual-submit");
         var payload = {
           source_entity_id: manSrc ? manSrc.value : "",
-          target_theme_number: manTheme ? manTheme.value : "",
           target_entity_id: manTarget ? manTarget.value : "",
           bridge_kind: manKind ? manKind.value : "about_work",
           rationale: manRationale ? manRationale.value.trim() : ""
         };
-        if (!payload.source_entity_id || !payload.target_theme_number || !payload.target_entity_id) return;
+        if (self.manualForm.targetKind === "kb") {
+          payload.target_kb_number = manKb ? manKb.value : "";
+          if (!payload.source_entity_id || !payload.target_kb_number || !payload.target_entity_id) return;
+        } else {
+          payload.target_theme_number = manTheme ? manTheme.value : "";
+          if (!payload.source_entity_id || !payload.target_theme_number || !payload.target_entity_id) return;
+        }
         if (btn) btn.disabled = true;
         setResult(out, "busy", tr("console.js.common.saving"));
         request("POST", self.baseUrl() + "/bridges", payload).then(function (r) {

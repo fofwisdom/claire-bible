@@ -10,8 +10,8 @@ from typing import Any, Literal
 from starlette.requests import Request
 from starlette.responses import JSONResponse
 
+from ...collaboration import layer_lexicon, worldview as worldview_mod
 from ...core import ids
-from ...ontology import tbox
 from ...ontology.base import normalize_name
 from ...ontology.bridges import BRIDGE_KINDS, BRIDGE_STATUSES, BridgeWorldviewError, check_bridge_worldview, is_mention_bridge
 from ...store import db as dbm, layer_bridges, themes as themes_store
@@ -21,6 +21,7 @@ from ..security import request_auth_scope
 from ._context import (
     V1Context,
     enforce_v1_auth_policy,
+    kb_decide,
     kb_number_str,
     read_optional_v1_json_dict,
     read_v1_json,
@@ -32,6 +33,7 @@ from .pagination import parse_limit
 from .schemas import (
     AcceptBridgeSuggestionRequest,
     AcceptBridgeSuggestionResponse,
+    AvailableLayerKbItem,
     AvailableLayerThemeItem,
     BridgeDetailResponse,
     BridgeListResponse,
@@ -96,16 +98,21 @@ def _resolve_theme_row(conn: sqlite3.Connection, raw_number: str) -> dict[str, A
     return row
 
 
-def _resolve_preferred_kb_id(ctx: V1Context, raw_kb_number: str) -> int:
-    text = str(raw_kb_number or "").strip()
+def _parse_kb_number(raw: str, *, field_name: str = "target_kb_number") -> int:
+    text = str(raw or "").strip()
     if not text or not text.isascii() or not text.isdigit() or text[0] == "0":
-        raise V1Error(400, "invalid_kb", "preferred_kb_number must be an external knowledge base number")
+        raise V1Error(400, "invalid_kb", f"{field_name} must be an external knowledge base number")
     try:
         number = ids.parse_public_id(text)
     except ValueError as exc:
-        raise V1Error(400, "invalid_kb", "preferred_kb_number must be an external knowledge base number") from exc
+        raise V1Error(400, "invalid_kb", f"{field_name} must be an external knowledge base number") from exc
     if number < ids.MIN_CURRENT_NUMBER:
         raise V1Error(400, "invalid_kb", "Internal integer kb_id is not accepted; use external knowledge base number")
+    return number
+
+
+def _resolve_preferred_kb_id(ctx: V1Context, raw_kb_number: str) -> int:
+    number = _parse_kb_number(raw_kb_number, field_name="preferred_kb_number")
     try:
         target = ctx.theme_mgr.get_kb_by_number(number)
     except KnowledgeBaseNotFound as exc:
@@ -113,6 +120,43 @@ def _resolve_preferred_kb_id(ctx: V1Context, raw_kb_number: str) -> int:
     if not target.is_shared:
         raise V1Error(422, "preferred_kb_not_in_theme", "Preferred knowledge base is not an active member of this theme")
     return int(target.id)
+
+
+def _enforce_direct_target_kb_access(ctx: V1Context, request: Request, target: KnowledgeBaseInfo) -> None:
+    """Enforce B1 isolation on direct-KB layer targets: active shared KB readable by caller, or caller's own personal KB."""
+    if target.is_personal:
+        principal = enforce_v1_auth_policy(request)
+        if principal.account_id is None or request_auth_scope(request) == "anonymous":
+            raise V1Error(404, "target_kb_not_found", "Target knowledge base not found")
+        if target.account_id is None or int(principal.account_id) != int(target.account_id):
+            raise V1Error(403, "kb_capability_required", "Cannot subscribe to another user's private personal knowledge base")
+        return
+    if kb_decide(ctx, request, target, "read") != "allow":
+        raise V1Error(403, "kb_capability_required", "Insufficient permissions for target knowledge base")
+
+
+def _resolve_direct_target_kb(ctx: V1Context, request: Request, raw_kb_number: str) -> KnowledgeBaseInfo:
+    number = _parse_kb_number(raw_kb_number, field_name="target_kb_number")
+    try:
+        target = ctx.theme_mgr.get_kb_by_number(number)
+    except KnowledgeBaseNotFound as exc:
+        raise V1Error(404, "target_kb_not_found", "Target knowledge base not found") from exc
+    _enforce_direct_target_kb_access(ctx, request, target)
+    return target
+
+
+def _resolve_layer_path_target(conn: sqlite3.Connection, ctx: V1Context, request: Request, raw_target: str) -> tuple[Literal["theme", "kb"], dict[str, Any] | KnowledgeBaseInfo]:
+    """Resolve PATCH/DELETE `/layers/{target}` by theme number first, then by direct KB number (namespaces are disjoint)."""
+    number = _parse_theme_number(raw_target)
+    theme_row = themes_store.get_theme_by_number(conn, number)
+    if theme_row is not None:
+        return "theme", theme_row
+    try:
+        kb_target = ctx.theme_mgr.get_kb_by_number(number)
+    except KnowledgeBaseNotFound as exc:
+        raise V1Error(404, "subscription_not_found", "Layer subscription target not found") from exc
+    _enforce_direct_target_kb_access(ctx, request, kb_target)
+    return "kb", kb_target
 
 
 def _raise_domain_error(exc: Exception) -> None:
@@ -146,15 +190,45 @@ def _kb_meta(conn: sqlite3.Connection, kb_id: int | None, cache: dict[int, dict[
 
 
 def _serialize_subscription(conn: sqlite3.Connection, sub: dict[str, Any], kb_cache: dict[int, dict[str, Any] | None]) -> LayerSubscriptionItem:
+    mode_val: Literal["active", "paused", "stale"] = sub["mode"] if sub["mode"] in ("active", "paused", "stale") else "stale"
+    if sub.get("target_kb_id") is not None and sub.get("target_theme_id") is None:
+        resolved = layer_bridges.resolve_subscription_target(conn, sub)
+        kb_num = resolved["kb_number"]
+        kb_lbl = str(resolved["kb_label"] or "")
+        return LayerSubscriptionItem(
+            target_kind="kb",
+            theme_number=None,
+            theme_label="",
+            target_theme_number=None,
+            target_theme_label=None,
+            target_kb_number=kb_num,
+            target_kb_label=kb_lbl,
+            knowledge_type=_worldview_lit(resolved["worldview"]),
+            theme_state=str(resolved["state"] or "active"),
+            preferred_kb_number=None,
+            canonical_kb_number=kb_num,
+            canonical_kb_label=kb_lbl,
+            resolution_source=str(resolved["resolution_source"] or "direct_kb"),
+            mode=mode_val,
+            auto_ground_ingest=bool(sub.get("auto_ground_ingest")),
+            created_at=float(sub["created_at"]),
+            updated_at=float(sub["updated_at"]),
+        )
+
     pref_id = int(sub["preferred_kb_id"]) if sub.get("preferred_kb_id") is not None else None
     res = layer_bridges.resolve_theme_canonical(conn, int(sub["target_theme_id"]), preferred_kb_id=pref_id)
     pref_meta = _kb_meta(conn, pref_id, kb_cache)
     canon_meta = _kb_meta(conn, res.canonical_kb_id, kb_cache)
     theme_num = ids.format_public_id(int(res.theme_number)) if res.theme_number is not None else ""
-    mode_val: Literal["active", "paused", "stale"] = sub["mode"] if sub["mode"] in ("active", "paused", "stale") else "stale"
+    theme_lbl = res.theme_label or ""
     return LayerSubscriptionItem(
+        target_kind="theme",
         theme_number=theme_num,
-        theme_label=res.theme_label or "",
+        theme_label=theme_lbl,
+        target_theme_number=theme_num or None,
+        target_theme_label=theme_lbl,
+        target_kb_number=None,
+        target_kb_label=None,
         knowledge_type=_worldview_lit(res.theme_knowledge_type),
         theme_state=res.theme_state or "empty",
         preferred_kb_number=pref_meta["number"] if pref_meta is not None else None,
@@ -255,7 +329,6 @@ def _serialize_suggestion(conn: sqlite3.Connection, sug: dict[str, Any], kb_cach
     src_kb_id = int(sug["source_kb_id"])
     src_eid = str(sug["source_entity_id"])
     src_row = conn.execute("SELECT name, type FROM entities WHERE id=? AND kb_id=?", (src_eid, src_kb_id)).fetchone()
-    res = layer_bridges.resolve_theme_canonical(conn, int(sug["target_theme_id"]))
     tgt_kb_id = int(sug["target_kb_id"])
     tgt_kb_meta = _kb_meta(conn, tgt_kb_id, kb_cache)
     tgt_eid = str(sug["target_entity_id"])
@@ -272,16 +345,31 @@ def _serialize_suggestion(conn: sqlite3.Connection, sug: dict[str, Any], kb_cach
                 if cleaned:
                     tgt_summary = cleaned[:160]
                     break
-    theme_num = ids.format_public_id(int(res.theme_number)) if res.theme_number is not None else None
+    if sug.get("target_theme_id") is not None:
+        res = layer_bridges.resolve_theme_canonical(conn, int(sug["target_theme_id"]))
+        target_kind: Literal["theme", "kb"] = "theme"
+        theme_num = ids.format_public_id(int(res.theme_number)) if res.theme_number is not None else None
+        theme_label = res.theme_label or ""
+        target_wv = _worldview_lit(res.theme_knowledge_type)
+    else:
+        target_kind = "kb"
+        theme_num = None
+        theme_label = ""
+        try:
+            eff_wv = worldview_mod.effective_worldview(conn, tgt_kb_id)
+        except (KeyError, ValueError, sqlite3.Error):
+            eff_wv = "real"
+        target_wv = _worldview_lit(eff_wv)
     return BridgeSuggestionItem(
         id=int(sug["id"]),
         source_entity_id=src_eid,
         source_entity_name=str(src_row[0]) if src_row is not None else src_eid,
         source_entity_type=str(src_row[1]) if src_row is not None else "Concept",
         source_document_id=sug.get("source_document_id"),
+        target_kind=target_kind,
         target_theme_number=theme_num,
-        target_theme_label=res.theme_label or "",
-        target_worldview=_worldview_lit(res.theme_knowledge_type),
+        target_theme_label=theme_label,
+        target_worldview=target_wv,
         target_kb_number=tgt_kb_meta["number"] if tgt_kb_meta is not None else None,
         target_kb_label=tgt_kb_meta["label"] if tgt_kb_meta is not None else "",
         target_entity_id=tgt_eid,
@@ -297,6 +385,15 @@ def _serialize_suggestion(conn: sqlite3.Connection, sug: dict[str, Any], kb_cach
     )
 
 
+def _visible_doc_count_for_kb(conn: sqlite3.Connection, kb_id: int) -> int:
+    tombstone_clause = " AND NOT EXISTS (SELECT 1 FROM purged_tombstones pt WHERE pt.id = d.id AND pt.kb_id = d.kb_id)" if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='purged_tombstones' LIMIT 1").fetchone() is not None else ""
+    row = conn.execute(
+        f"SELECT COUNT(*) FROM documents d WHERE d.kb_id=? AND COALESCE(d.hidden, 0)=0 AND COALESCE(d.extraction_status, 'extracted') != 'pending'{tombstone_clause}",
+        (int(kb_id),),
+    ).fetchone()
+    return int(row[0]) if row is not None else 0
+
+
 def build_layer_handlers(ctx: V1Context) -> dict[str, Any]:
     """Build Starlette handlers for v1 layer subscription, bridge, and suggestion endpoints."""
 
@@ -304,6 +401,18 @@ def build_layer_handlers(ctx: V1Context) -> dict[str, Any]:
     async def list_layers(request: Request) -> JSONResponse:
         kb = resolve_kb(ctx, request, capability="read")
         _require_personal_owner_if_personal(ctx, request, kb)
+        principal = enforce_v1_auth_policy(request)
+        auth_scope = request_auth_scope(request)
+
+        candidate_kbs: list[KnowledgeBaseInfo] = []
+        for cand in ctx.theme_mgr.list_kbs(include_private=True):
+            if cand.id == kb.id or cand.number is None or cand.state != "active":
+                continue
+            if cand.is_personal:
+                if principal.account_id is not None and auth_scope != "anonymous" and cand.account_id is not None and int(cand.account_id) == int(principal.account_id):
+                    candidate_kbs.append(cand)
+            elif kb_decide(ctx, request, cand, "read") == "allow":
+                candidate_kbs.append(cand)
 
         def _load() -> LayerSubscriptionListResponse:
             conn = dbm.connect_existing(ctx.settings.db_file, readonly=True)
@@ -311,7 +420,8 @@ def build_layer_handlers(ctx: V1Context) -> dict[str, Any]:
                 kb_cache: dict[int, dict[str, Any] | None] = {}
                 subs_raw = layer_bridges.list_subscriptions(conn, kb.id)
                 subs = [_serialize_subscription(conn, sub, kb_cache) for sub in subs_raw]
-                subscribed_theme_ids = {int(sub["target_theme_id"]) for sub in subs_raw}
+                subscribed_theme_ids = {int(sub["target_theme_id"]) for sub in subs_raw if sub.get("target_theme_id") is not None}
+                subscribed_kb_ids = {int(sub["target_kb_id"]) for sub in subs_raw if sub.get("target_kb_id") is not None}
 
                 themes = sorted(
                     (t for t in themes_store.list_themes(conn) if t.get("state") == "active"),
@@ -338,11 +448,30 @@ def build_layer_handlers(ctx: V1Context) -> dict[str, Any]:
                             candidate_kbs=_theme_candidate_kbs(conn, tid, str(th["knowledge_type"]), t_canon_id),
                         )
                     )
+
+                available_kbs: list[AvailableLayerKbItem] = []
+                for cand in sorted(candidate_kbs, key=lambda c: (1 if c.is_personal else 0, -(c.number or 0))):
+                    try:
+                        eff_wv = worldview_mod.effective_worldview(conn, cand.id)
+                    except (KeyError, ValueError, sqlite3.Error):
+                        eff_wv = cand.effective_knowledge_type
+                    available_kbs.append(
+                        AvailableLayerKbItem(
+                            kb_number=ids.format_public_id(int(cand.number)) if cand.number is not None else "",
+                            label=str(cand.label or ""),
+                            knowledge_type=_worldview_lit(eff_wv),
+                            is_personal=bool(cand.is_personal),
+                            visible_documents=_visible_doc_count_for_kb(conn, cand.id),
+                            subscribed=cand.id in subscribed_kb_ids,
+                        )
+                    )
+
                 return LayerSubscriptionListResponse(
                     kb_number=kb_number_str(kb),
                     max_subscriptions=layer_bridges.max_layer_subscriptions_per_kb(conn),
                     subscriptions=subs,
                     available_themes=available,
+                    available_kbs=available_kbs,
                 )
             finally:
                 conn.close()
@@ -355,21 +484,42 @@ def build_layer_handlers(ctx: V1Context) -> dict[str, Any]:
         principal = enforce_v1_auth_policy(request)
         kb = resolve_kb(ctx, request, capability="curate")
         body = await read_v1_json(request, CreateLayerSubscriptionRequest)
-        pref_kb_id = _resolve_preferred_kb_id(ctx, body.preferred_kb_number) if body.preferred_kb_number is not None else None
+        direct_target_kb: KnowledgeBaseInfo | None = None
+        pref_kb_id: int | None = None
+        if body.target_kb_number is not None and body.target_kb_number.strip():
+            direct_target_kb = _resolve_direct_target_kb(ctx, request, body.target_kb_number)
+            if body.preferred_kb_number is not None:
+                pref_kb_id = _parse_kb_number(body.preferred_kb_number, field_name="preferred_kb_number")
+                if direct_target_kb.number is None or int(pref_kb_id) != int(direct_target_kb.number):
+                    raise V1Error(422, "preferred_kb_not_supported_for_direct_kb", "preferred_kb_number is only supported for theme subscriptions")
+                pref_kb_id = None
+        elif body.preferred_kb_number is not None:
+            pref_kb_id = _resolve_preferred_kb_id(ctx, body.preferred_kb_number)
 
         def _write() -> LayerSubscriptionDetailResponse:
             conn = dbm.connect_existing(ctx.settings.db_file)
             try:
-                theme_row = _resolve_theme_row(conn, body.target_theme_number)
-                sub = layer_bridges.create_subscription(
-                    conn,
-                    kb_id=kb.id,
-                    target_theme_id=int(theme_row["id"]),
-                    preferred_kb_id=pref_kb_id,
-                    mode=body.mode,
-                    auto_ground_ingest=body.auto_ground_ingest,
-                    created_by_account_id=principal.account_id,
-                )
+                if direct_target_kb is not None:
+                    sub = layer_bridges.create_subscription(
+                        conn,
+                        kb_id=kb.id,
+                        target_kb_id=direct_target_kb.id,
+                        mode=body.mode,
+                        auto_ground_ingest=body.auto_ground_ingest,
+                        created_by_account_id=principal.account_id,
+                    )
+                else:
+                    assert body.target_theme_number is not None
+                    theme_row = _resolve_theme_row(conn, body.target_theme_number)
+                    sub = layer_bridges.create_subscription(
+                        conn,
+                        kb_id=kb.id,
+                        target_theme_id=int(theme_row["id"]),
+                        preferred_kb_id=pref_kb_id,
+                        mode=body.mode,
+                        auto_ground_ingest=body.auto_ground_ingest,
+                        created_by_account_id=principal.account_id,
+                    )
                 conn.commit()
                 kb_cache: dict[int, dict[str, Any] | None] = {}
                 return LayerSubscriptionDetailResponse(
@@ -389,7 +539,7 @@ def build_layer_handlers(ctx: V1Context) -> dict[str, Any]:
     @v1_endpoint
     async def update_layer(request: Request) -> JSONResponse:
         kb = resolve_kb(ctx, request, capability="curate")
-        raw_theme = str(request.path_params.get("theme_number") or request.path_params.get("theme") or "")
+        raw_target = str(request.path_params.get("theme_number") or request.path_params.get("theme") or "")
         body = await read_v1_json(request, UpdateLayerSubscriptionRequest)
         if not body.model_fields_set:
             raise V1Error(400, "invalid_request", "At least one updatable field is required")
@@ -408,13 +558,23 @@ def build_layer_handlers(ctx: V1Context) -> dict[str, Any]:
         def _write() -> LayerSubscriptionDetailResponse:
             conn = dbm.connect_existing(ctx.settings.db_file)
             try:
-                theme_row = _resolve_theme_row(conn, raw_theme)
-                sub = layer_bridges.update_subscription(
-                    conn,
-                    kb_id=kb.id,
-                    target_theme_id=int(theme_row["id"]),
-                    **update_kwargs,
-                )
+                target_kind, target_obj = _resolve_layer_path_target(conn, ctx, request, raw_target)
+                if target_kind == "kb":
+                    assert isinstance(target_obj, KnowledgeBaseInfo)
+                    sub = layer_bridges.update_subscription(
+                        conn,
+                        kb_id=kb.id,
+                        target_kb_id=target_obj.id,
+                        **update_kwargs,
+                    )
+                else:
+                    assert isinstance(target_obj, dict)
+                    sub = layer_bridges.update_subscription(
+                        conn,
+                        kb_id=kb.id,
+                        target_theme_id=int(target_obj["id"]),
+                        **update_kwargs,
+                    )
                 conn.commit()
                 kb_cache: dict[int, dict[str, Any] | None] = {}
                 return LayerSubscriptionDetailResponse(
@@ -434,20 +594,42 @@ def build_layer_handlers(ctx: V1Context) -> dict[str, Any]:
     @v1_endpoint
     async def delete_layer(request: Request) -> JSONResponse:
         kb = resolve_kb(ctx, request, capability="curate")
-        raw_theme = str(request.path_params.get("theme_number") or request.path_params.get("theme") or "")
+        raw_target = str(request.path_params.get("theme_number") or request.path_params.get("theme") or "")
         purge_bridges = _parse_bool_query(request, "purge_bridges", default=False)
 
         def _write() -> DeleteLayerSubscriptionResponse:
             conn = dbm.connect_existing(ctx.settings.db_file)
             try:
-                theme_row = _resolve_theme_row(conn, raw_theme)
-                req_tid = int(theme_row["id"])
+                target_kind, target_obj = _resolve_layer_path_target(conn, ctx, request, raw_target)
+                if target_kind == "kb":
+                    assert isinstance(target_obj, KnowledgeBaseInfo)
+                    deleted = layer_bridges.delete_subscription_by_target(
+                        conn,
+                        kb_id=kb.id,
+                        target_kb_id=target_obj.id,
+                        mark_bridges_stale=True,
+                        purge_bridges=purge_bridges,
+                    )
+                    if not deleted:
+                        raise V1Error(404, "subscription_not_found", "Layer subscription not found")
+                    conn.commit()
+                    return DeleteLayerSubscriptionResponse(
+                        kb_number=kb_number_str(kb),
+                        target_kind="kb",
+                        theme_number=None,
+                        target_kb_number=kb_number_str(target_obj),
+                        deleted=True,
+                        bridges_purged=purge_bridges,
+                    )
+
+                assert isinstance(target_obj, dict)
+                req_tid = int(target_obj["id"])
                 target_tid = req_tid
                 if layer_bridges.get_subscription(conn, kb.id, req_tid) is None:
                     resolved = layer_bridges.resolve_active_theme(conn, req_tid)
                     if resolved is not None:
                         target_tid = int(resolved["id"])
-                deleted = layer_bridges.delete_subscription(
+                deleted = layer_bridges.delete_subscription_by_target(
                     conn,
                     kb_id=kb.id,
                     target_theme_id=target_tid,
@@ -459,7 +641,9 @@ def build_layer_handlers(ctx: V1Context) -> dict[str, Any]:
                 conn.commit()
                 return DeleteLayerSubscriptionResponse(
                     kb_number=kb_number_str(kb),
-                    theme_number=ids.format_public_id(int(theme_row["number"])),
+                    target_kind="theme",
+                    theme_number=ids.format_public_id(int(target_obj["number"])),
+                    target_kb_number=None,
                     deleted=True,
                     bridges_purged=purge_bridges,
                 )
@@ -474,15 +658,20 @@ def build_layer_handlers(ctx: V1Context) -> dict[str, Any]:
         kb = resolve_kb(ctx, request, capability="read")
         _require_personal_owner_if_personal(ctx, request, kb)
         include_hidden = sees_hidden(ctx, request, kb)
+        viewer_account_id = enforce_v1_auth_policy(request).account_id
         params = request.query_params
         entity_id = (params.get("entity_id") or "").strip() or None
         raw_theme = (params.get("target_theme") or "").strip() or None
+        raw_target_kb = (params.get("target_kb") or "").strip() or None
         raw_kind = (params.get("bridge_kind") or "").strip() or None
         raw_status = (params.get("status") or "").strip() or None
         if raw_kind is not None and raw_kind not in BRIDGE_KINDS:
             raise V1Error(422, "invalid_bridge_kind", f"bridge_kind must be one of {BRIDGE_KINDS}")
         if raw_status is not None and raw_status not in BRIDGE_STATUSES:
             raise V1Error(422, "invalid_bridge_status", f"status must be one of {BRIDGE_STATUSES}")
+        direct_filter_kb_id: int | None = None
+        if raw_target_kb is not None:
+            direct_filter_kb_id = _resolve_direct_target_kb(ctx, request, raw_target_kb).id
 
         def _load() -> BridgeListResponse:
             conn = dbm.connect_existing(ctx.settings.db_file, readonly=True)
@@ -497,10 +686,12 @@ def build_layer_handlers(ctx: V1Context) -> dict[str, Any]:
                     kb_id=kb.id,
                     entity_id=entity_id,
                     target_theme_id=target_theme_id,
+                    target_kb_id=direct_filter_kb_id,
                     bridge_kind=raw_kind,
                     status=raw_status,
                     include_hidden=include_hidden,
                     require_active_target=False,
+                    viewer_account_id=viewer_account_id,
                 )
                 items = [CrossLayerBridgeItem.model_validate(row) for row in rows]
                 return BridgeListResponse(kb_number=kb_number_str(kb), items=items, total=len(items))
@@ -514,6 +705,13 @@ def build_layer_handlers(ctx: V1Context) -> dict[str, Any]:
     async def create_bridge(request: Request) -> JSONResponse:
         kb = resolve_kb(ctx, request, capability="curate")
         body = await read_v1_json(request, CreateBridgeRequest)
+        direct_target_kb: KnowledgeBaseInfo | None = None
+        if body.target_kb_number is not None and body.target_kb_number.strip():
+            direct_target_kb = _resolve_direct_target_kb(ctx, request, body.target_kb_number)
+            if direct_target_kb.id == kb.id:
+                raise V1Error(422, "self_layer_bridge", "A knowledge base cannot create a cross-layer bridge to itself")
+            if direct_target_kb.state != "active":
+                raise V1Error(422, "target_kb_not_active", "Target knowledge base is not active")
 
         def _write() -> BridgeDetailResponse:
             conn = dbm.connect_existing(ctx.settings.db_file)
@@ -525,25 +723,39 @@ def build_layer_handlers(ctx: V1Context) -> dict[str, Any]:
                     if conn.execute("SELECT 1 FROM documents WHERE id=? AND kb_id=?", (body.source_document_id, kb.id)).fetchone() is None:
                         raise V1Error(404, "document_not_found", "Source document not found")
 
-                theme_row = _resolve_theme_row(conn, body.target_theme_number)
-                sub = layer_bridges.get_subscription(conn, kb.id, int(theme_row["id"]))
-                pref_kb = int(sub["preferred_kb_id"]) if sub is not None and sub.get("preferred_kb_id") is not None else None
-                res = layer_bridges.resolve_theme_canonical(conn, int(theme_row["id"]), preferred_kb_id=pref_kb)
-                if res.resolved_theme_id is None or res.theme_state != "active":
-                    raise V1Error(422, "theme_not_active", "Target theme is not active")
-                if res.canonical_kb_id is None:
-                    raise V1Error(422, "bridge_target_not_found", "Target theme has no active canonical shared KB")
+                resolved_theme_id: int | None = None
+                direct_kb_id: int | None = None
+                target_kb_id: int
+                target_wv: str
+                if direct_target_kb is not None:
+                    direct_kb_id = direct_target_kb.id
+                    target_kb_id = direct_target_kb.id
+                    try:
+                        target_wv = worldview_mod.effective_worldview(conn, target_kb_id)
+                    except (KeyError, ValueError, sqlite3.Error):
+                        target_wv = str(direct_target_kb.effective_knowledge_type or direct_target_kb.knowledge_type or "real")
+                else:
+                    assert body.target_theme_number is not None
+                    theme_row = _resolve_theme_row(conn, body.target_theme_number)
+                    sub = layer_bridges.get_subscription(conn, kb.id, int(theme_row["id"]))
+                    pref_kb = int(sub["preferred_kb_id"]) if sub is not None and sub.get("preferred_kb_id") is not None else None
+                    res = layer_bridges.resolve_theme_canonical(conn, int(theme_row["id"]), preferred_kb_id=pref_kb)
+                    if res.resolved_theme_id is None or res.theme_state != "active":
+                        raise V1Error(422, "theme_not_active", "Target theme is not active")
+                    if res.canonical_kb_id is None:
+                        raise V1Error(422, "bridge_target_not_found", "Target theme has no active canonical shared KB")
+                    resolved_theme_id = res.resolved_theme_id
+                    target_kb_id = res.canonical_kb_id
+                    target_wv = str(res.theme_knowledge_type)
 
                 target_ent = _find_visible_target_entity(
                     conn,
-                    target_kb_id=res.canonical_kb_id,
+                    target_kb_id=target_kb_id,
                     target_entity_id=body.target_entity_id,
                     target_name=body.target_name,
                 )
                 if target_ent is None:
-                    raise V1Error(422, "bridge_target_not_found", "Target entity was not found in the resolved canonical KB")
-
-                from ...collaboration import worldview as worldview_mod
+                    raise V1Error(422, "bridge_target_not_found", "Target entity was not found in the resolved target KB")
 
                 if body.source_document_id is not None and kb.is_personal and is_mention_bridge(body.bridge_kind):
                     drow = conn.execute("SELECT worldview_hint FROM documents WHERE id=? AND kb_id=?", (body.source_document_id, kb.id)).fetchone()
@@ -555,9 +767,9 @@ def build_layer_handlers(ctx: V1Context) -> dict[str, Any]:
                     src_wv = worldview_mod.document_worldview(conn, kb.id, body.source_document_id)
                 else:
                     src_wv = worldview_mod.effective_worldview(conn, kb.id)
-                check_bridge_worldview(src_wv, str(res.theme_knowledge_type), body.bridge_kind)
+                check_bridge_worldview(src_wv, target_wv, body.bridge_kind)
 
-                if not tbox.are_classes_compatible(src_ent.type, target_ent["type"]):
+                if not layer_lexicon.is_bridge_class_compatible(src_ent.type, target_ent["type"], body.bridge_kind):
                     raise V1Error(
                         422,
                         "bridge_homonym_disjoint_blocked",
@@ -570,8 +782,9 @@ def build_layer_handlers(ctx: V1Context) -> dict[str, Any]:
                     source_kb_id=kb.id,
                     source_entity_id=src_ent.id,
                     source_document_id=body.source_document_id,
-                    target_theme_id=res.resolved_theme_id,
-                    resolved_target_kb_id=res.canonical_kb_id,
+                    target_theme_id=resolved_theme_id,
+                    target_kb_id=direct_kb_id,
+                    resolved_target_kb_id=target_kb_id,
                     resolved_target_entity_id=target_ent["id"],
                     target_norm_name=target_ent["norm_name"],
                     target_entity_type=target_ent["type"],
@@ -705,8 +918,14 @@ def build_layer_handlers(ctx: V1Context) -> dict[str, Any]:
                 sug = layer_bridges.get_suggestion(conn, sug_id, source_kb_id=kb.id)
                 if sug is None:
                     raise V1Error(404, "suggestion_not_found", "Bridge suggestion not found")
+                if sug.get("target_theme_id") is None:
+                    try:
+                        target_kb_info = ctx.theme_mgr.get_kb(int(sug["target_kb_id"]))
+                    except KnowledgeBaseNotFound as exc:
+                        raise V1Error(404, "target_kb_not_found", "Target knowledge base not found") from exc
+                    _enforce_direct_target_kb_access(ctx, request, target_kb_info)
                 src_ent = dbm.get_entity(conn, str(sug["source_entity_id"]), kb_id=kb.id)
-                if src_ent is not None and not tbox.are_classes_compatible(src_ent.type, str(sug["target_entity_type"])):
+                if src_ent is not None and not layer_lexicon.is_bridge_class_compatible(src_ent.type, str(sug["target_entity_type"]), str(sug["proposed_bridge_kind"])):
                     raise V1Error(
                         422,
                         "bridge_homonym_disjoint_blocked",

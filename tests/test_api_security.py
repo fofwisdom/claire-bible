@@ -456,9 +456,10 @@ def test_route_policy_is_exact_method_path_matrix_with_explicit_head():
         ("PATCH", "/contributions/{number}"),
         *(
             (method, path)
-            for path in ("/setup", "/me", "/api/me", "/syndication", "/syndication/preferences")
+            for path in ("/setup", "/me", "/api/me", "/syndication", "/syndication/preferences", "/api/syndication/mediation")
             for method in ("GET", "HEAD")
         ),
+        ("POST", "/api/syndication/link-preview"),
         ("PATCH", "/api/me"),
         *((method, "/api/me/provider-keys") for method in ("GET", "HEAD", "PUT", "PATCH", "DELETE")),
         ("POST", "/api/me/provider-keys/verify"),

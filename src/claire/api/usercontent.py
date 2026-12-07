@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import hashlib
 import html
+from html.parser import HTMLParser
 import json
 import hmac
 import re
@@ -50,6 +51,7 @@ __all__ = [
     "create_usercontent_app",
     "create_remote_token",
     "create_viewing_token",
+    "extract_external_links",
     "remote_item_list_fields",
     "remote_item_response",
     "remote_item_text",
@@ -247,6 +249,66 @@ def remote_item_list_fields(raw_html: str, limit: int = 600) -> dict[str, Any]:
     """The list fields of a post: ``text`` (plain text, as ``remote_item_text``) and ``lead_mentions`` (the leading mention row, ``federation.lead_mentions``). When the first paragraph starts with mentions (also the usual reply form of Mastodon: the mentions and then the text in one paragraph), ``text`` starts after them and ``lead_mentions`` has them (``label``, ``href``); if not, ``lead_mentions`` is empty."""
     mentions, rest = split_lead_mentions(raw_html or "")
     return {"text": remote_item_text(rest, limit), "lead_mentions": mentions}
+
+
+class _ExternalLinkExtractor(HTMLParser):
+    def __init__(self, max_links: int) -> None:
+        super().__init__(convert_charrefs=True)
+        self.max_links = max_links
+        self.links: list[dict[str, str]] = []
+        self._seen: set[str] = set()
+        self._active_url: str | None = None
+        self._label_parts: list[str] = []
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        if tag.lower() != "a" or len(self.links) >= self.max_links:
+            return
+        attr_map = {k.lower(): (v or "") for k, v in attrs}
+        classes = set(attr_map.get("class", "").lower().split())
+        rels = set(attr_map.get("rel", "").lower().split())
+        if "mention" in classes or "hashtag" in classes or "tag" in rels:
+            return
+        href = attr_map.get("href", "").strip()
+        if not href or len(href) > 2048:
+            return
+        parsed = urllib.parse.urlsplit(href)
+        if parsed.scheme.lower() not in ("http", "https") or not parsed.netloc:
+            return
+        normalized = urllib.parse.urlunsplit((parsed.scheme.lower(), parsed.netloc, parsed.path, parsed.query, parsed.fragment))
+        if normalized in self._seen:
+            return
+        self._active_url = normalized
+        self._label_parts = []
+
+    def handle_data(self, data: str) -> None:
+        if self._active_url is not None:
+            self._label_parts.append(data)
+
+    def handle_endtag(self, tag: str) -> None:
+        if tag.lower() != "a" or self._active_url is None:
+            return
+        url = self._active_url
+        raw_label = re.sub(r"\s+", " ", "".join(self._label_parts)).strip()
+        self._active_url = None
+        self._label_parts = []
+        if url in self._seen or len(self.links) >= self.max_links:
+            return
+        self._seen.add(url)
+        label = raw_label[:120] if raw_label else (url[:120])
+        self.links.append({"url": url, "label": label})
+
+
+def extract_external_links(content_html: str, *, max_links: int = 12) -> list[dict[str, str]]:
+    """Extract safe ``http://`` / ``https://`` external hyperlinks from remote post or feed HTML."""
+    if not content_html or max_links <= 0:
+        return []
+    parser = _ExternalLinkExtractor(max_links=int(max_links))
+    try:
+        parser.feed(content_html)
+        parser.close()
+    except Exception:  # noqa: BLE001
+        return parser.links[: int(max_links)]
+    return parser.links[: int(max_links)]
 
 
 def _attachment_list(attachments: list[dict[str, Any]], media_url: MediaUrlFn | None = None) -> str:

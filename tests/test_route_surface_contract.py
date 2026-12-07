@@ -105,6 +105,7 @@ SYSTEM = {
     "/syndication", "/syndication/preferences",
     "/api/syndication/dispatch", "/syndication/dispatch",
     "/api/syndication/dispatches", "/syndication/dispatches",
+    "/api/syndication/link-preview", "/api/syndication/mediation",
     # Reputation of the account of the credential (SHARED_KNOWLEDGE_BASES_AND_THEMES_DESIGN.md Section 8.6)
     "/api/reputation",
     # Automatic contribution and mutual collaboration (Sections 9.9, 9.10)

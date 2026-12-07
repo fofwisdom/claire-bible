@@ -576,3 +576,47 @@ def test_client_extraction_staged_reference_lexicon_and_submission_validation(tm
         assert any(sug["target_entity_id"] == "ent_spin_nova" and sug["target_theme_id"] == t_unsub["id"] for sug in suggestions)
     finally:
         verify.close()
+
+
+def test_direct_kb_reference_lexicon_and_bridge_target_validation_zero_themes(tmp_path: Path) -> None:
+    s = _make_settings(tmp_path)
+    conn = dbm.connect(s.db_file)
+    try:
+        dbm.init_db(conn)
+        acc = accounts_store.AccountStore(conn)
+        acc.complete_setup(1, username="admin_direct_kb", display_name="Admin")
+        conn.commit()
+        km = KnowledgeBaseManager(s)
+        rev_kb = km.define_kb("Reverse: 1999", account_id=1, is_personal=False, knowledge_type="fictional")
+        pastry_kb = km.define_kb("제과", account_id=1, is_personal=False, knowledge_type="real")
+
+        # ZERO themes created; subscribe Reverse: 1999 directly to curated 제과 KB.
+        assert themes_store.list_themes(conn) == []
+        layer_bridges.create_subscription(conn, kb_id=rev_kb.id, target_kb_id=pastry_kb.id, auto_ground_ingest=True)
+        conn.execute("INSERT INTO documents (id, kb_id, url, canonical_url, title, raw_text, hidden, extraction_status, fetched_at) VALUES ('doc_pastry_1', ?, 'https://example.com/sacher', 'https://example.com/sacher', 'Sachertorte History', 'Viennese Sachertorte recipe and 1832 origin.', 0, 'extracted', 1.0)", (pastry_kb.id,))
+        dbm.upsert_entity(conn, Entity(id="ent_sachertorte", type="Concept", name="Sachertorte", aliases=["자허토르테"], observations=["Austrian chocolate cake created in Vienna in 1832."], sources=["doc_pastry_1"]), kb_id=pastry_kb.id, commit=False)
+        conn.commit()
+
+        pastry_num = ids.format_public_id(int(pastry_kb.number or 0))
+        lexicon = layer_lexicon.build_reference_lexicon(conn, rev_kb.id, title="Vienna 1913", raw_text="A character orders Sachertorte in a Vienna café.")
+        assert f"[kb:{pastry_num}|real|ent:ent_sachertorte|type:Concept] Sachertorte" in lexicon
+
+        # BridgeTargetSpec & ClientBridgeTargetSpec accept target_kb_number and reject empty target.
+        spec = BridgeTargetSpec(bridge_kind="based_on_real", target_kb_number=pastry_num, target_entity_id="ent_sachertorte")
+        assert spec.target_kb_number == pastry_num and spec.target_theme_number is None
+        cspec = ce.ClientBridgeTargetSpec(bridge_kind="based_on_real", target_kb_number=pastry_num, target_entity_id="ent_sachertorte")
+        assert cspec.target_kb_number == pastry_num and cspec.target_theme_number is None
+        with pytest.raises(ValidationError):
+            BridgeTargetSpec.model_validate({"bridge_kind": "based_on_real", "target_entity_id": "ent_sachertorte"})
+        with pytest.raises(ValidationError):
+            ce.ClientBridgeTargetSpec.model_validate({"bridge_kind": "based_on_real", "target_entity_id": "ent_sachertorte"})
+
+        # validate_bridge_target allows based_on_real (fictional -> real) on direct KB and blocks same_subject_cross_layer (CB4).
+        vbt = layer_lexicon.validate_bridge_target(conn, kb_id=rev_kb.id, source_entity_type="Concept", bridge_kind="based_on_real", target_kb_number=pastry_num, target_entity_id="ent_sachertorte")
+        assert vbt.target_theme_id is None and vbt.target_kb_id == pastry_kb.id and vbt.resolved_target_entity_id == "ent_sachertorte"
+
+        with pytest.raises(layer_lexicon.BridgeTargetValidationError) as bad_exc:
+            layer_lexicon.validate_bridge_target(conn, kb_id=rev_kb.id, source_entity_type="Concept", bridge_kind="same_subject_cross_layer", target_kb_number=pastry_num, target_entity_id="ent_sachertorte")
+        assert bad_exc.value.code == "bridge_kind_worldview_mismatch" and bad_exc.value.status_code == 422
+    finally:
+        conn.close()

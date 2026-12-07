@@ -222,7 +222,12 @@
     // The publish view that replaces the document list (PUBLISH_VIEW_AND_PREVIEW_DESIGN.md PV1), or null.
     publishView: null,
     // Active rendition template per document ID (in-memory selection, UDV4 / DQ5=A).
-    activeRenditionByDoc: {}
+    activeRenditionByDoc: {},
+    routableKbs: [],
+    routedDocIds: new Set(),
+    layersData: { subscriptions: [], available_themes: [], available_kbs: [] },
+    latestExtractionModes: null,
+    pendingGuardrail: null
   };
 
   function syncReadingPrefsOnLoad() {
@@ -284,16 +289,357 @@
     return !!(theme && doc && state.publishedKeys.has(`${theme.id}:${doc.id}`));
   }
 
+  function docWorldviewTagHtml(doc, theme) {
+    const hint = doc && doc.worldviewHint ? doc.worldviewHint : null;
+    const kbEff = theme && theme.effectiveKnowledgeType ? theme.effectiveKnowledgeType : null;
+    if (window.ClaireKbDialogs && typeof window.ClaireKbDialogs.documentWorldviewTag === "function") {
+      return window.ClaireKbDialogs.documentWorldviewTag(hint, kbEff);
+    }
+    if (hint === "real") return `<span class="claire-tag acc">${esc(tr("kb.knowledge_type.real"))}</span>`;
+    if (hint === "fictional") return `<span class="claire-tag fic">${esc(tr("kb.knowledge_type.fictional"))}</span>`;
+    if (hint === "mixed") return `<span class="claire-tag fic">${esc(tr("kb.knowledge_type.mixed"))}</span>`;
+    if (!hint && kbEff === "fictional") return `<span class="claire-tag warn">${esc(tr("kb.dlg.worldview_unverified"))}</span>`;
+    return "";
+  }
+
+  function currentKbApiRef() {
+    const theme = curTheme();
+    return !theme || theme.isPersonal || String(state.themeId) === "0" ? "personal" : themeRefOf(state.themeId);
+  }
+
+  function isSafeHttpUrl(url) {
+    return typeof url === "string" && /^https?:\/\//i.test(url.trim());
+  }
+
+  function extractSafeLinks(item) {
+    const out = [];
+    const seen = new Set();
+    const push = (url, label) => {
+      if (!isSafeHttpUrl(url)) return;
+      const clean = url.trim();
+      if (seen.has(clean)) return;
+      seen.add(clean);
+      out.push({ url: clean, label: String(label || clean).trim() || clean });
+    };
+    if (item && Array.isArray(item.links)) {
+      item.links.forEach((lk) => { if (lk && lk.url) push(lk.url, lk.label || lk.url); });
+    }
+    if (item && item.url) push(item.url, item.title || item.name || item.url);
+    return out;
+  }
+
+  function renderLinkChipsHtml(item) {
+    const links = extractSafeLinks(item);
+    if (!links.length) return "";
+    const chips = links.slice(0, 8).map((lk) => `<span class="synd-link-chip-group"><button type="button" class="synd-link-chip" data-preview-url="${esc(lk.url)}" data-preview-label="${esc(lk.label)}" title="${esc(tr("synd.link.preview_btn"))}: ${esc(lk.url)}">${ic("link")} ${esc(lk.label)}</button><button type="button" class="tt-btn synd-mini" data-send-url-stage2="${esc(lk.url)}">${esc(tr("synd.link.ingest_btn"))}</button></span>`).join("");
+    return `<div class="synd-link-chips"><span class="synd-link-chips-label">${esc(tr("synd.link.links_label"))}:</span>${chips}</div>`;
+  }
+
+  async function openLinkReader(url, label) {
+    if (!isSafeHttpUrl(url)) return;
+    const dlg = document.getElementById("modal-link-reader");
+    const titleEl = document.getElementById("link-reader-title");
+    const urlEl = document.getElementById("link-reader-url");
+    const bodyEl = document.getElementById("link-reader-body");
+    const origEl = document.getElementById("link-reader-original");
+    const ingestBtn = document.getElementById("btn-link-reader-ingest");
+    if (!dlg || !bodyEl) return;
+    if (titleEl) titleEl.textContent = label || tr("synd.link.reader_title");
+    if (urlEl) urlEl.textContent = url;
+    if (origEl) origEl.setAttribute("href", url);
+    if (ingestBtn) ingestBtn.setAttribute("data-send-url-stage2", url);
+    bodyEl.replaceChildren();
+    const loadingP = document.createElement("p");
+    loadingP.className = "synd-note";
+    loadingP.textContent = tr("synd.link.loading");
+    bodyEl.appendChild(loadingP);
+    if (!dlg.open) dlg.showModal();
+    try {
+      const resp = await fetch("/api/syndication/link-preview", { method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json", Accept: "application/json" }, body: JSON.stringify({ url }) });
+      const data = await resp.json().catch(() => ({}));
+      bodyEl.replaceChildren();
+      if (!resp.ok || !data || data.ok === false) {
+        const errP = document.createElement("p");
+        errP.className = "synd-note";
+        errP.textContent = tr("synd.link.failed", { error: (data && (data.detail || data.error)) || `HTTP ${resp.status}` });
+        bodyEl.appendChild(errP);
+        return;
+      }
+      if (titleEl && data.title) titleEl.textContent = String(data.title);
+      if (urlEl && data.final_url) urlEl.textContent = String(data.final_url);
+      if (origEl && isSafeHttpUrl(data.final_url)) origEl.setAttribute("href", String(data.final_url));
+      const paras = Array.isArray(data.paragraphs) && data.paragraphs.length ? data.paragraphs : String(data.text || "").split(/\n{2,}/).map((s) => s.trim()).filter(Boolean);
+      if (!paras.length) {
+        const emptyP = document.createElement("p");
+        emptyP.className = "synd-note";
+        emptyP.textContent = tr("synd.link.empty");
+        bodyEl.appendChild(emptyP);
+      } else {
+        paras.forEach((txt) => {
+          const p = document.createElement("p");
+          p.textContent = String(txt);
+          bodyEl.appendChild(p);
+        });
+      }
+      if (data.truncated) {
+        const truncP = document.createElement("p");
+        truncP.className = "synd-note";
+        truncP.textContent = tr("synd.link.truncated");
+        bodyEl.appendChild(truncP);
+      }
+    } catch (err) {
+      bodyEl.replaceChildren();
+      const errP = document.createElement("p");
+      errP.className = "synd-note";
+      errP.textContent = tr("synd.link.failed", { error: err && err.message ? err.message : String(err) });
+      bodyEl.appendChild(errP);
+    }
+  }
+
+  function sendUrlToStage2(url) {
+    if (!url) return;
+    const dlg = document.getElementById("modal-link-reader");
+    if (dlg && dlg.open) dlg.close();
+    if (typeof bridge.requestStage === "function") bridge.requestStage("ingest");
+    const input = document.getElementById("synd-onestop-url");
+    const target = document.getElementById("synd-onestop-target");
+    if (input) input.value = String(url);
+    showOneStopStatus(tr("synd.link.sent_to_stage2"), "ok");
+    if (target && target.options && target.options.length > 1) target.focus();
+    else if (input) input.focus();
+  }
+
+  window.ClaireSyndicationLinks = { extractSafeLinks, renderLinkChipsHtml, openLinkReader, sendUrlToStage2 };
+
+  function setOneStopStepState(stepMap) {
+    ["fetch", "extract", "contrib"].forEach((key) => {
+      const chip = document.querySelector(`[data-onestop-step="${key}"]`);
+      if (!chip) return;
+      chip.classList.remove("is-active", "is-done", "is-warn");
+      if (stepMap && stepMap[key]) chip.classList.add(`is-${stepMap[key]}`);
+    });
+  }
+
+  function showOneStopStatus(text, tone, actionBtn) {
+    const box = document.getElementById("synd-onestop-status");
+    if (!box) return;
+    box.replaceChildren();
+    if (!text) { box.hidden = true; box.removeAttribute("data-tone"); return; }
+    if (tone) box.setAttribute("data-tone", tone); else box.removeAttribute("data-tone");
+    const span = document.createElement("span");
+    span.textContent = text;
+    box.appendChild(span);
+    if (actionBtn) box.appendChild(actionBtn);
+    box.hidden = false;
+  }
+
+  function syncOneStopTargetSelect() {
+    const sel = document.getElementById("synd-onestop-target");
+    if (!sel) return;
+    const prev = sel.value;
+    const kbs = state.routableKbs || [];
+    sel.innerHTML = `<option value="">${esc(tr("synd.onestop.target_personal"))}</option>` + kbs.map((k) => `<option value="${esc(k.number)}">${esc(k.label)} (${esc(tr(k.knowledge_type === "fictional" ? "kb.knowledge_type.fictional" : "kb.knowledge_type.real"))})</option>`).join("");
+    if (prev && kbs.some((k) => String(k.number) === String(prev))) sel.value = prev;
+  }
+
+  async function loadRoutableKbs() {
+    if (cfg.authScope !== "owner") return;
+    try {
+      const resp = await fetch("/kb?joined=true", { credentials: "same-origin", headers: { Accept: "application/json" } });
+      if (!resp.ok) return;
+      const data = await resp.json().catch(() => ({}));
+      const list = Array.isArray(data.knowledge_bases) ? data.knowledge_bases : [];
+      state.routableKbs = list.filter((k) => k && k.state !== "archived" && k.number).map((k) => ({ number: String(k.number), label: k.label || String(k.number), knowledge_type: k.knowledge_type === "fictional" ? "fictional" : "real", doc_count: Number((k.stats && k.stats.documents) || 0) }));
+      syncOneStopTargetSelect();
+      renderTree();
+      renderBatchBar();
+    } catch (_) {}
+  }
+
+  async function loadContributionsIndex() {
+    if (cfg.authScope !== "owner") return;
+    try {
+      const resp = await fetch("/api/contributions", { credentials: "same-origin", headers: { Accept: "application/json" } });
+      if (!resp.ok) return;
+      const data = await resp.json().catch(() => ({}));
+      const items = Array.isArray(data.contributions) ? data.contributions : [];
+      items.forEach((c) => { if (c && c.source_document_id) state.routedDocIds.add(String(c.source_document_id)); });
+      renderTree();
+      renderStreamAndReader();
+    } catch (_) {}
+  }
+
+  async function loadReferenceLayers() {
+    if (cfg.authScope !== "owner") return;
+    try {
+      const resp = await fetch(`/api/v1/kbs/${encodeURIComponent(currentKbApiRef())}/layers`, { credentials: "same-origin", headers: { Accept: "application/json" } });
+      if (!resp.ok) { state.layersData = { subscriptions: [], available_themes: [], available_kbs: [] }; renderRefLayersTree(); return; }
+      const data = await resp.json().catch(() => ({}));
+      state.layersData = {
+        subscriptions: Array.isArray(data.subscriptions) ? data.subscriptions : [],
+        available_themes: Array.isArray(data.available_themes) ? data.available_themes : [],
+        available_kbs: Array.isArray(data.available_kbs) ? data.available_kbs : []
+      };
+      renderRefLayersTree();
+      renderStreamAndReader();
+    } catch (_) {}
+  }
+
+  function renderRefLayersTree() {
+    const el = document.getElementById("tree-ref-layers");
+    if (!el) return;
+    const subs = (state.layersData && state.layersData.subscriptions) || [];
+    if (!subs.length) {
+      el.innerHTML = `<div class="synd-note">${esc(tr("synd.layers.empty"))}</div>`;
+      return;
+    }
+    el.innerHTML = subs.map((s) => {
+      const isKb = (s.target_kind || (s.target_kb_number && !s.target_theme_number && !s.theme_number ? "kb" : "theme")) === "kb";
+      const targetNum = isKb ? String(s.target_kb_number || "") : String(s.target_theme_number || s.theme_number || "");
+      const label = isKb ? (s.target_kb_label || targetNum) : (s.target_theme_label || s.theme_label || targetNum);
+      const pill = `<span class="claire-tag ${isKb ? "acc" : ""}">${esc(tr(isKb ? "synd.layers.kind_kb" : "synd.layers.kind_theme"))}</span>`;
+      return `<div class="synd-layer-row" data-ref-layer="${esc(targetNum)}" data-ref-layer-kind="${isKb ? "kb" : "theme"}">${pill}<span class="synd-layer-row-label" title="${esc(label)}">${esc(label)}</span><button type="button" class="tt-icon-btn" data-layer-disconnect="${esc(targetNum)}" title="${esc(tr("synd.layers.disconnect_btn"))}" aria-label="${esc(tr("synd.layers.disconnect_btn"))}">✕</button></div>`;
+    }).join("");
+  }
+
+  function openLayerConnectModal() {
+    const dlg = document.getElementById("modal-layer-connect");
+    const kindSel = document.getElementById("layer-connect-kind");
+    const kbSel = document.getElementById("layer-connect-kb");
+    const thSel = document.getElementById("layer-connect-theme");
+    const kbWrap = document.getElementById("layer-connect-kb-wrap");
+    const thWrap = document.getElementById("layer-connect-theme-wrap");
+    const msgEl = document.getElementById("layer-connect-msg");
+    const submitBtn = document.getElementById("btn-layer-connect-submit");
+    if (!dlg || !kindSel || !kbSel || !thSel) return;
+    const subs = (state.layersData && state.layersData.subscriptions) || [];
+    const subKbNums = new Set(subs.filter((s) => (s.target_kind || "theme") === "kb" && s.target_kb_number).map((s) => String(s.target_kb_number)));
+    const availKbs = ((state.layersData && state.layersData.available_kbs) || []).filter((k) => !subKbNums.has(String(k.kb_number)));
+    const availThemes = ((state.layersData && state.layersData.available_themes) || []).filter((t) => !t.subscribed);
+    kbSel.innerHTML = availKbs.length
+      ? availKbs.map((k) => `<option value="${esc(k.kb_number)}">${esc(k.label)} (${esc(tr(k.knowledge_type === "fictional" ? "kb.knowledge_type.fictional" : "kb.knowledge_type.real"))})</option>`).join("")
+      : `<option value="">${esc(tr("synd.layers.no_candidates"))}</option>`;
+    thSel.innerHTML = availThemes.length
+      ? availThemes.map((t) => `<option value="${esc(t.theme_number)}">${esc(t.label)} (${esc(tr(t.knowledge_type === "fictional" ? "kb.knowledge_type.fictional" : "kb.knowledge_type.real"))})</option>`).join("")
+      : `<option value="">${esc(tr("synd.layers.no_candidates"))}</option>`;
+    kindSel.value = availKbs.length ? "kb" : (availThemes.length ? "theme" : "kb");
+    const syncKind = () => {
+      const isKb = kindSel.value === "kb";
+      if (kbWrap) kbWrap.hidden = !isKb;
+      if (thWrap) thWrap.hidden = isKb;
+      if (submitBtn) submitBtn.disabled = isKb ? !availKbs.length : !availThemes.length;
+    };
+    kindSel.onchange = syncKind;
+    syncKind();
+    if (msgEl) msgEl.textContent = "";
+    if (!dlg.open) dlg.showModal();
+  }
+
+  function renderBatchBar() {
+    const bar = document.getElementById("synd-batch-bar");
+    if (!bar) return;
+    const count = state.checkedIds.size;
+    const kbs = state.routableKbs || [];
+    if (!count || !kbs.length || !curTheme().isPersonal) {
+      bar.hidden = true;
+      bar.replaceChildren();
+      return;
+    }
+    const opts = kbs.map((k) => `<option value="${esc(k.number)}">${esc(k.label)}</option>`).join("");
+    bar.innerHTML = `<strong>${esc(tr("synd.route.batch_label", { count }))}</strong><select id="synd-batch-target" class="tt-search" style="width:auto;min-width:150px">${opts}</select><button type="button" id="synd-batch-route-btn" class="tt-btn tt-btn-pri">${esc(tr("synd.route.batch_submit"))}</button><button type="button" id="synd-batch-clear-btn" class="tt-btn">${esc(tr("synd.route.batch_clear"))}</button>`;
+    bar.hidden = false;
+  }
+
+  function renderGuardrailBanner() {
+    const box = document.getElementById("synd-route-guardrail");
+    if (!box) return;
+    const g = state.pendingGuardrail;
+    if (!g || !g.docIds || !g.docIds.length) {
+      box.hidden = true;
+      box.replaceChildren();
+      return;
+    }
+    box.replaceChildren();
+    const span = document.createElement("span");
+    span.textContent = tr("synd.route.blocked_unverified", { kb: g.kbLabel || g.kbNumber });
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "tt-btn tt-btn-pri";
+    btn.setAttribute("data-guardrail-verify-route", "1");
+    btn.textContent = tr("synd.route.verify_and_route");
+    box.appendChild(span);
+    box.appendChild(btn);
+    box.hidden = false;
+  }
+
+  async function verifyDocsAndRoute(docIds, kbNumber, kbLabel) {
+    const theme = curTheme();
+    for (const docId of docIds) {
+      const res = await fetch(`/api/v1/kbs/personal/documents/${encodeURIComponent(docId)}`, { method: "PATCH", credentials: "same-origin", headers: { "Content-Type": "application/json", Accept: "application/json" }, body: JSON.stringify({ worldview_hint: "real" }) });
+      if (!res.ok) {
+        const d = await res.json().catch(() => ({}));
+        ticker(tr("synd.route.failed", { reason: (d && (d.detail || (d.error && d.error.message) || d.error)) || `HTTP ${res.status}` }));
+        return false;
+      }
+      const doc = (theme && theme.documents || []).find((x) => x.id === docId);
+      if (doc) doc.worldviewHint = "real";
+    }
+    state.pendingGuardrail = null;
+    renderGuardrailBanner();
+    return routeDocumentsToKb(docIds, kbNumber, kbLabel);
+  }
+
+  async function routeDocumentsToKb(docIds, kbNumber, kbLabel) {
+    if (!docIds || !docIds.length || !kbNumber) return false;
+    let okCount = 0;
+    const unverifiedIds = [];
+    const errors = [];
+    for (const docId of docIds) {
+      const resp = await fetch(`/kb/${encodeURIComponent(kbNumber)}/contributions`, { method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json", Accept: "application/json" }, body: JSON.stringify({ document: docId }) });
+      const data = await resp.json().catch(() => ({}));
+      if (resp.ok) {
+        okCount += 1;
+        state.routedDocIds.add(String(docId));
+      } else if (data && data.error === "worldview_firewall_blocked" && data.worldview_reason === "unverified_personal_document") {
+        unverifiedIds.push(docId);
+      } else {
+        const reason = (window.ClaireUi && typeof window.ClaireUi.errorText === "function") ? window.ClaireUi.errorText({ error: data.error || `HTTP ${resp.status}` }) : String(data.error || `HTTP ${resp.status}`);
+        errors.push(reason);
+      }
+    }
+    if (okCount > 0) {
+      const msg = tr("synd.route.sent_ok", { count: okCount, kb: kbLabel || kbNumber });
+      ticker(msg);
+      if (window.ClaireUi && typeof window.ClaireUi.toast === "function") window.ClaireUi.toast(msg, "ok");
+      state.checkedIds.clear();
+      if (window.ClaireSyndicationMediation && typeof window.ClaireSyndicationMediation.load === "function") window.ClaireSyndicationMediation.load();
+    }
+    if (unverifiedIds.length > 0) {
+      state.pendingGuardrail = { docIds: unverifiedIds, kbNumber, kbLabel };
+      renderGuardrailBanner();
+      ticker(tr("synd.route.blocked_unverified", { kb: kbLabel || kbNumber }));
+    } else if (errors.length > 0) {
+      const msg = tr("synd.route.failed", { reason: errors[0] });
+      ticker(msg);
+      if (window.ClaireUi && typeof window.ClaireUi.toast === "function") window.ClaireUi.toast(msg, "danger");
+    }
+    renderAll();
+    return okCount > 0;
+  }
+
   function getVisibleDocuments() {
     const theme = curTheme();
     if (state.treeSel.kind === "virtual" && state.treeSel.value === "dispatches") return [];
     const q = state.searchQuery.trim().toLowerCase();
     const list = (theme.documents || []).filter((doc) => {
-      if (state.pubFilter === "published" && !isPublished(theme, doc)) return false;
+      const wantPublished = state.pubFilter === "published" || (state.treeSel.kind === "virtual" && state.treeSel.value === "published");
+      if (wantPublished && !isPublished(theme, doc)) return false;
       const s = state.treeSel;
       if (s.kind === "virtual") {
         if (s.value === "unread" && !doc.unread) return false;
         if (s.value === "starred" && !doc.starred) return false;
+        if (s.value === "unrouted" && state.routedDocIds.has(String(doc.id))) return false;
+        if (s.value === "unverified" && doc.worldviewHint) return false;
         if (s.value === "syndicated" && !doc.syndicationMeta && !doc.dispatchedCount) return false;
       } else if (s.kind === "source") {
         if ((doc.sourceType || "web") !== s.value) return false;
@@ -374,13 +720,19 @@
     const docs = theme.documents || [];
     const unreadCnt = docs.filter((d) => d.unread).length;
     const starredCnt = docs.filter((d) => d.starred).length;
+    const publishedCnt = docs.filter((d) => isPublished(theme, d)).length;
+    const unroutedCnt = docs.filter((d) => !state.routedDocIds.has(String(d.id))).length;
+    const unverifiedCnt = docs.filter((d) => !d.worldviewHint).length;
     const dispatchCnt = (theme.dispatches || []).length;
 
     const specials = [
       { v: "all", icon: ic("inbox"), label: tr("synd.kb.stream.all"), cnt: docs.length, fresh: false },
       { v: "unread", icon: ic("dot"), label: tr("synd.kb.stream.unread"), cnt: unreadCnt, fresh: unreadCnt > 0 },
       { v: "starred", icon: "★", label: tr("synd.kb.stream.starred"), cnt: starredCnt, fresh: false },
-      { v: "dispatches", icon: ic("folder-arrow"), label: tr("synd.kb.stream.dispatches"), cnt: dispatchCnt, fresh: false }
+      { v: "published", icon: ic("megaphone"), label: tr("synd.kb.stream.published"), cnt: publishedCnt, fresh: false },
+      { v: "unrouted", icon: ic("folder-arrow"), label: tr("synd.kb.stream.unrouted"), cnt: unroutedCnt, fresh: false },
+      { v: "unverified", icon: ic("warning"), label: tr("synd.kb.stream.unverified"), cnt: unverifiedCnt, fresh: theme.effectiveKnowledgeType === "fictional" && unverifiedCnt > 0 },
+      { v: "dispatches", icon: ic("merge"), label: tr("synd.kb.stream.dispatches"), cnt: dispatchCnt, fresh: false }
     ];
     const specEl = document.getElementById("tree-specials");
     if (specEl) {
@@ -389,6 +741,15 @@
         return `<button type="button" class="tt-tree-item ${act}" data-tree-kind="virtual" data-tree-val="${esc(s.v)}" data-tree-lbl="${esc(s.label)}"><span>${s.icon} ${esc(s.label)}</span><span class="tt-count-pill ${s.fresh ? "fresh" : ""}">${s.cnt}</span></button>`;
       }).join("");
     }
+
+    const routeKbsEl = document.getElementById("tree-route-kbs");
+    if (routeKbsEl) {
+      const kbs = state.routableKbs || [];
+      routeKbsEl.innerHTML = kbs.length
+        ? kbs.map((k) => `<button type="button" class="tt-tree-item synd-drop-kb" data-drop-kb="${esc(k.number)}" data-drop-kb-label="${esc(k.label)}" data-drop-kb-type="${esc(k.knowledge_type)}" title="${esc(tr("synd.route.drop_hint"))}"><span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(k.label)}</span><span style="display:inline-flex;align-items:center;gap:4px;flex-shrink:0"><span class="claire-tag ${k.knowledge_type === "fictional" ? "fic" : "acc"}">${esc(tr(k.knowledge_type === "fictional" ? "kb.knowledge_type.fictional" : "kb.knowledge_type.real"))}</span><span class="tt-count-pill">${esc(k.doc_count)}</span></span></button>`).join("")
+        : `<div class="synd-note">${esc(tr("synd.route.no_kbs"))}</div>`;
+    }
+    renderRefLayersTree();
 
     const sourceCounts = {};
     docs.forEach((d) => {
@@ -419,12 +780,49 @@
 
     document.querySelectorAll("[data-tree-kind]").forEach((btn) => {
       btn.addEventListener("click", () => {
-        state.treeSel = {
-          kind: btn.getAttribute("data-tree-kind"),
-          value: btn.getAttribute("data-tree-val"),
-          label: btn.getAttribute("data-tree-lbl")
-        };
+        const kind = btn.getAttribute("data-tree-kind");
+        const value = btn.getAttribute("data-tree-val");
+        state.treeSel = { kind, value, label: btn.getAttribute("data-tree-lbl") };
+        state.pubFilter = (kind === "virtual" && value === "published") ? "published" : "all";
         renderAll();
+      });
+    });
+
+    document.querySelectorAll("[data-drop-kb]").forEach((btn) => {
+      const kbNum = btn.getAttribute("data-drop-kb");
+      const kbLbl = btn.getAttribute("data-drop-kb-label") || kbNum;
+      btn.addEventListener("dragover", (ev) => { ev.preventDefault(); btn.classList.add("is-dragover"); });
+      btn.addEventListener("dragleave", () => btn.classList.remove("is-dragover"));
+      btn.addEventListener("drop", (ev) => {
+        ev.preventDefault();
+        btn.classList.remove("is-dragover");
+        let ids = [];
+        try {
+          const parsed = JSON.parse(ev.dataTransfer.getData("text/plain") || "[]");
+          ids = Array.isArray(parsed) ? parsed : [String(parsed)];
+        } catch (_) {
+          const raw = ev.dataTransfer.getData("text/plain");
+          if (raw) ids = [raw];
+        }
+        ids = ids.filter(Boolean);
+        if (ids.length) routeDocumentsToKb(ids, kbNum, kbLbl);
+      });
+      btn.addEventListener("click", () => {
+        const ids = state.checkedIds.size > 0 ? Array.from(state.checkedIds) : (state.selectedDocId ? [state.selectedDocId] : []);
+        if (ids.length) routeDocumentsToKb(ids, kbNum, kbLbl);
+      });
+    });
+
+    document.querySelectorAll("[data-layer-disconnect]").forEach((btn) => {
+      btn.addEventListener("click", async (ev) => {
+        ev.stopPropagation();
+        const targetNum = btn.getAttribute("data-layer-disconnect");
+        if (!targetNum) return;
+        btn.disabled = true;
+        const resp = await fetch(`/api/v1/kbs/${encodeURIComponent(currentKbApiRef())}/layers/${encodeURIComponent(targetNum)}`, { method: "DELETE", credentials: "same-origin", headers: { Accept: "application/json" } });
+        if (!resp.ok) { btn.disabled = false; return; }
+        ticker(tr("synd.layers.disconnected_done"));
+        await loadReferenceLayers();
       });
     });
   }
@@ -618,6 +1016,14 @@
       ? `<a href="${esc(doc.url)}" target="_blank" rel="noopener noreferrer">${esc(doc.title)}</a>`
       : esc(doc.title);
 
+    const wvInlineHtml = (theme.isPersonal && cfg.authScope === "owner")
+      ? `<label class="synd-reader-worldview" for="synd-reader-worldview"><span>${esc(tr("ws.doc.worldview_label"))}</span><select id="synd-reader-worldview" data-reader-worldview-doc="${esc(doc.id)}"><option value=""${!doc.worldviewHint ? " selected" : ""}>${esc(tr("ws.doc.worldview_unset"))}</option><option value="real"${doc.worldviewHint === "real" ? " selected" : ""}>${esc(tr("kb.knowledge_type.real"))}</option><option value="fictional"${doc.worldviewHint === "fictional" ? " selected" : ""}>${esc(tr("kb.knowledge_type.fictional"))}</option><option value="mixed"${doc.worldviewHint === "mixed" ? " selected" : ""}>${esc(tr("kb.knowledge_type.mixed"))}</option></select></label>`
+      : "";
+    const flowHasShared = state.routedDocIds.has(String(doc.id)) || !theme.isPersonal;
+    const flowHasBridge = ((state.layersData && state.layersData.subscriptions) || []).length > 0;
+    const flowHasPub = isPublished(theme, doc);
+    const flowStripHtml = `<div id="synd-doc-flow" class="synd-flow-strip" aria-label="${esc(tr("synd.flow.title"))}"><span class="synd-flow-label">${esc(tr("synd.flow.title"))}</span><span class="synd-flow-node is-on">${esc(tr("synd.flow.personal"))}</span><span class="synd-flow-arrow">→</span><span class="synd-flow-node ${flowHasShared ? "is-on" : ""}">${esc(tr("synd.flow.shared"))}</span><span class="synd-flow-arrow">→</span><span class="synd-flow-node ${flowHasBridge ? "is-on" : ""}">${esc(tr("synd.flow.bridges"))}</span><span class="synd-flow-arrow">→</span><span class="synd-flow-node ${flowHasPub ? "is-on" : ""}">${esc(tr("synd.flow.published"))}</span></div>`;
+
     return `<div class="doc-stage${fontCls}" style="--doc-fs:${fs}px;--read-fs:${fs}px">
       <div class="doc-shell tt-article-card" data-reader-for="${esc(doc.id)}">
         <header class="doc-header tt-art-header">
@@ -637,13 +1043,16 @@
         <div class="doc-host-strip tt-view-switcher" role="toolbar" aria-label="${esc(tr("synd.kb.reader.actions_label"))}">
           <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
             <span class="doc-pill-id">${ic("link")} ${esc(doc.id)}</span>
+            ${docWorldviewTagHtml(doc, theme)}
             ${publishedBadgeHtml(theme, doc)}
+            ${wvInlineHtml}
           </div>
           <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
             ${dispatchBtn}
             ${publishButtonHtml(theme, doc)}
           </div>
         </div>
+        ${flowStripHtml}
 
         <div class="tt-reader-body" id="synd-reader-body">
           ${abstractHtml}
@@ -728,7 +1137,7 @@
         contentRoot: readerPane,
         scrollEl: readerPane,
         railEl: railEl,
-        isActive: () => Boolean(document.body.getAttribute("data-stage") !== "collect" && !state.publishView && state.selectedDocId)
+        isActive: () => Boolean(document.body.getAttribute("data-stage") === "ingest" && !state.publishView && state.selectedDocId)
       });
     }
 
@@ -843,13 +1252,17 @@
           } else if (state.listStyle === "roomy") {
             summaryHtml = `<p class="tt-card-snippet is-full">${esc(doc.summary || "")}</p>`;
           }
+          const quickRouteBtn = (theme.isPersonal && (state.routableKbs || []).length)
+            ? `<button type="button" data-quick-route-doc="${esc(doc.id)}" class="tt-btn synd-mini" title="${esc(tr("synd.route.quick_title"))}">${esc(tr("synd.route.quick_btn"))}</button>`
+            : "";
 
-          return `<article class="tt-card-row ${doc.unread ? "is-unread" : ""} ${isSel ? "is-selected" : ""}" data-card-id="${esc(doc.id)}">
+          return `<article class="tt-card-row ${doc.unread ? "is-unread" : ""} ${isSel ? "is-selected" : ""}" data-card-id="${esc(doc.id)}" draggable="true" data-drag-doc-id="${esc(doc.id)}">
             <div class="tt-card-topbar">
               <div class="tt-card-meta-left">
                 <input type="checkbox" class="tt-row-check" data-check-id="${esc(doc.id)}" ${checked} aria-label="${esc(tr("synd.kb.row.select", { title: doc.title }))}"/>
                 <button type="button" class="tt-icon-btn ${doc.starred ? "starred" : ""}" data-star-id="${esc(doc.id)}" title="${esc(tr("synd.kb.row.star"))}">${doc.starred ? "★" : "☆"}</button>
                 <span class="tt-feed-pill proto-rss">${esc(srcLabel)}</span>
+                ${docWorldviewTagHtml(doc, theme)}
                 <span class="tt-card-feed-title">${esc(doc.author)}</span>
               </div>
               <div class="tt-card-meta-right">
@@ -864,6 +1277,7 @@
             <div class="tt-card-bottom">
               <div class="tt-card-tags">${entChips || `<span style="font-size:11px;color:var(--muted)">${esc(tr("synd.kb.row.entity_count", { count: doc.entityCount || 0 }))}</span>`}</div>
               <div class="tt-card-actions">
+                ${quickRouteBtn}
                 ${hasOtherTheme() ? `<button type="button" data-quick-dispatch="${esc(doc.id)}" class="tt-btn" style="height:23px;padding:0 7px;font-size:11px" title="${esc(tr("synd.kb.dispatch.action"))}">${ic("folder-arrow")} ${esc(tr("synd.kb.row.dispatch_short"))}</button>` : ""}
                 <a class="tt-ext-link" href="${esc(doc.url)}" target="_blank" rel="noopener noreferrer" title="${esc(tr("synd.kb.row.open_new_tab"))}">↗</a>
               </div>
@@ -872,11 +1286,15 @@
         }
 
         const excerptHtml = prefs.showExcerpt ? `<span class="tt-flat-excerpt">— ${esc(doc.summary || "")}</span>` : "";
-        return `<div class="tt-row-wrap ${doc.unread ? "is-unread" : ""} ${isSel ? "is-selected" : ""}" data-row-id="${esc(doc.id)}">
+        const quickRouteFlat = (theme.isPersonal && (state.routableKbs || []).length)
+          ? `<button type="button" class="tt-btn synd-mini" data-quick-route-doc="${esc(doc.id)}" title="${esc(tr("synd.route.quick_title"))}">${esc(tr("synd.route.quick_btn"))}</button>`
+          : "";
+        return `<div class="tt-row-wrap ${doc.unread ? "is-unread" : ""} ${isSel ? "is-selected" : ""}" data-row-id="${esc(doc.id)}" draggable="true" data-drag-doc-id="${esc(doc.id)}">
           <div class="tt-flat-row" data-click-row="${esc(doc.id)}">
             <input type="checkbox" class="tt-row-check" data-check-id="${esc(doc.id)}" ${checked} aria-label="${esc(tr("synd.kb.row.select", { title: doc.title }))}"/>
             <button type="button" class="tt-icon-btn ${doc.starred ? "starred" : ""}" data-star-id="${esc(doc.id)}" title="${esc(tr("synd.kb.row.star"))}">${doc.starred ? "★" : "☆"}</button>
             ${hasOtherTheme() ? `<button type="button" class="tt-icon-btn" data-quick-dispatch="${esc(doc.id)}" title="${esc(tr("synd.kb.dispatch.action"))}" aria-label="${esc(tr("synd.kb.dispatch.action"))}">${ic("folder-arrow")}</button>` : ""}
+            ${docWorldviewTagHtml(doc, theme)}
             ${publishedBadgeHtml(theme, doc)}
             ${reactionBadge(doc)}
             <div class="tt-flat-main">
@@ -885,6 +1303,7 @@
               ${excerptHtml}
             </div>
             <div class="tt-flat-right">
+              ${quickRouteFlat}
               <span class="tt-feed-pill proto-rss">${esc(srcLabel)}</span>
               <span class="tt-flat-time">${esc(doc.timeAgo)}</span>
               <a class="tt-ext-link" href="${esc(doc.url)}" target="_blank" rel="noopener noreferrer" title="${esc(tr("synd.kb.row.open_source"))}">→</a>
@@ -1102,7 +1521,7 @@
     if (!pendingPublishId || actorStatus === null || !curTheme().loaded || state.loading) return;
     const docId = pendingPublishId;
     pendingPublishId = null;
-    if (document.body.getAttribute("data-stage") === "collect" || !openPublishView(docId, { fromHistory: true })) window.history.replaceState(null, "", publishUrl(null));
+    if (document.body.getAttribute("data-stage") !== "ingest" || !openPublishView(docId, { fromHistory: true })) window.history.replaceState(null, "", publishUrl(null));
   }
 
   async function loadPublishPreview(theme, doc) {
@@ -1384,8 +1803,62 @@
         const id = chk.getAttribute("data-check-id");
         if (e.target.checked) state.checkedIds.add(id); else state.checkedIds.delete(id);
         renderTopBar();
+        renderBatchBar();
       });
     });
+
+    document.querySelectorAll("[data-drag-doc-id]").forEach((el) => {
+      el.addEventListener("dragstart", (ev) => {
+        const docId = el.getAttribute("data-drag-doc-id");
+        const ids = (state.checkedIds.size > 0 && state.checkedIds.has(docId)) ? Array.from(state.checkedIds) : [docId];
+        if (ev.dataTransfer) {
+          ev.dataTransfer.setData("text/plain", JSON.stringify(ids));
+          ev.dataTransfer.effectAllowed = "copy";
+        }
+      });
+    });
+
+    document.querySelectorAll("[data-quick-route-doc]").forEach((btn) => {
+      btn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        const docId = btn.getAttribute("data-quick-route-doc");
+        const kbs = state.routableKbs || [];
+        if (!docId || !kbs.length) return;
+        const onestopSel = document.getElementById("synd-onestop-target");
+        const chosenNum = (onestopSel && onestopSel.value) || kbs[0].number;
+        const chosenKb = kbs.find((k) => String(k.number) === String(chosenNum)) || kbs[0];
+        routeDocumentsToKb([docId], chosenKb.number, chosenKb.label);
+      });
+    });
+
+    const readerWvSel = document.getElementById("synd-reader-worldview");
+    if (readerWvSel) {
+      readerWvSel.addEventListener("change", async () => {
+        const docId = readerWvSel.getAttribute("data-reader-worldview-doc");
+        const doc = (curTheme().documents || []).find((x) => x.id === docId);
+        const prev = (doc && doc.worldviewHint) || "";
+        const nextHint = (readerWvSel.value === "real" || readerWvSel.value === "fictional" || readerWvSel.value === "mixed") ? readerWvSel.value : null;
+        readerWvSel.disabled = true;
+        try {
+          const resp = await fetch(`/api/v1/kbs/personal/documents/${encodeURIComponent(docId)}`, { method: "PATCH", credentials: "same-origin", headers: { "Content-Type": "application/json", Accept: "application/json" }, body: JSON.stringify({ worldview_hint: nextHint }) });
+          const data = await resp.json().catch(() => ({}));
+          if (!resp.ok) {
+            readerWvSel.value = prev;
+            const reason = (data && (data.detail || (data.error && data.error.message) || data.error)) || `HTTP ${resp.status}`;
+            ticker(tr("ws.doc.worldview_update_failed", { reason }));
+            if (window.ClaireUi && typeof window.ClaireUi.toast === "function") window.ClaireUi.toast(tr("ws.doc.worldview_update_failed", { reason }), "danger");
+            return;
+          }
+          if (doc) doc.worldviewHint = data.worldview_hint !== undefined ? data.worldview_hint : nextHint;
+          ticker(tr("ws.doc.worldview_updated"));
+          if (window.ClaireUi && typeof window.ClaireUi.toast === "function") window.ClaireUi.toast(tr("ws.doc.worldview_updated"), "ok");
+          if (window.ClaireSyndicationMediation && typeof window.ClaireSyndicationMediation.load === "function") window.ClaireSyndicationMediation.load();
+          renderAll();
+        } finally {
+          readerWvSel.disabled = false;
+        }
+      });
+    }
 
     document.querySelectorAll("[data-star-id]").forEach((btn) => {
       btn.addEventListener("click", (e) => {
@@ -1460,6 +1933,7 @@
       if (typeof d.url === "string" && d.url) doc.url = d.url;
       if (typeof d.source_type === "string" && d.source_type) doc.sourceType = d.source_type;
       if (typeof d.author === "string" && d.author) doc.author = d.author;
+      if (Object.prototype.hasOwnProperty.call(d, "worldview_hint")) doc.worldviewHint = d.worldview_hint || null;
       doc.summary = typeof d.summary === "string" ? d.summary : "";
       if (d.detail_html) doc.detail_html = d.detail_html;
       else if (d.detail) doc.detail_html = `<p>${esc(d.detail)}</p>`;
@@ -1545,6 +2019,7 @@
 
       if (dResp.ok) {
         const dJson = await dResp.json();
+        theme.effectiveKnowledgeType = dJson.effective_knowledge_type || null;
         const rawDocs = Array.isArray(dJson.documents) ? dJson.documents : (Array.isArray(dJson.items) ? dJson.items : []);
         theme.documents = rawDocs.map((doc) => ({
           id: doc.id,
@@ -1556,6 +2031,7 @@
           timeAgo: formatTimestamp(doc.fetched_at),
           unread: !doc.seen,
           starred: !!doc.pinned,
+          worldviewHint: doc.worldview_hint || null,
           summary: doc.summary || "",
           detail_html: doc.detail_html || "",
           detailHtml: doc.detail_html || "",
@@ -1636,6 +2112,158 @@
       themeSel.addEventListener("change", (e) => {
         selectTheme(e.target.value);
         syncLiveThemeDb();
+        loadReferenceLayers();
+      });
+    }
+
+    document.addEventListener("click", (e) => {
+      const previewBtn = e.target.closest("[data-preview-url]");
+      if (previewBtn) {
+        e.preventDefault();
+        e.stopPropagation();
+        openLinkReader(previewBtn.getAttribute("data-preview-url"), previewBtn.getAttribute("data-preview-label"));
+        return;
+      }
+      const sendBtn = e.target.closest("[data-send-url-stage2]");
+      if (sendBtn) {
+        e.preventDefault();
+        e.stopPropagation();
+        sendUrlToStage2(sendBtn.getAttribute("data-send-url-stage2"));
+        return;
+      }
+      if (e.target.closest("#btn-layer-connect")) {
+        e.preventDefault();
+        e.stopPropagation();
+        openLayerConnectModal();
+        return;
+      }
+      if (e.target.closest("#synd-batch-route-btn")) {
+        const sel = document.getElementById("synd-batch-target");
+        const kbNum = sel ? sel.value : "";
+        const kb = (state.routableKbs || []).find((k) => String(k.number) === String(kbNum));
+        if (kbNum && state.checkedIds.size > 0) routeDocumentsToKb(Array.from(state.checkedIds), kbNum, kb ? kb.label : kbNum);
+        return;
+      }
+      if (e.target.closest("#synd-batch-clear-btn")) {
+        state.checkedIds.clear();
+        renderAll();
+        return;
+      }
+      const guardBtn = e.target.closest("[data-guardrail-verify-route]");
+      if (guardBtn && state.pendingGuardrail) {
+        guardBtn.disabled = true;
+        verifyDocsAndRoute(state.pendingGuardrail.docIds, state.pendingGuardrail.kbNumber, state.pendingGuardrail.kbLabel);
+      }
+    });
+
+    const onestopForm = document.getElementById("synd-onestop-form");
+    if (onestopForm) {
+      onestopForm.addEventListener("submit", async (ev) => {
+        ev.preventDefault();
+        const urlEl = document.getElementById("synd-onestop-url");
+        const targetEl = document.getElementById("synd-onestop-target");
+        const submitBtn = document.getElementById("synd-onestop-submit");
+        const payload = urlEl ? urlEl.value.trim() : "";
+        const targetKb = targetEl ? targetEl.value : "";
+        if (!payload) return;
+        const extractionMode = (Array.isArray(state.latestExtractionModes) && !state.latestExtractionModes.includes("provider")) ? "client" : "provider";
+        if (submitBtn) submitBtn.disabled = true;
+        setOneStopStepState({ fetch: "active", extract: "", contrib: "" });
+        showOneStopStatus(tr("synd.kb.ingest.sending"), "");
+        try {
+          const bodyObj = { payload, extraction_mode: extractionMode, renditions: [] };
+          if (targetKb) bodyObj.target_kb_number = targetKb;
+          setOneStopStepState({ fetch: "done", extract: "active", contrib: targetKb ? "active" : "" });
+          const resp = await fetch("/api/v1/kbs/personal/ingest", { method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json", Accept: "application/json" }, body: JSON.stringify(bodyObj) });
+          const data = await resp.json().catch(() => ({}));
+          if (!resp.ok || data.error) {
+            const errStr = (data && data.error && typeof data.error === "object") ? (data.error.message || data.error.code) : (data.detail || data.error || `HTTP ${resp.status}`);
+            setOneStopStepState({ fetch: "warn", extract: "", contrib: "" });
+            showOneStopStatus(tr("synd.kb.ingest.failed", { error: errStr }), "warn");
+            return;
+          }
+          if (urlEl) urlEl.value = "";
+          if (data.document_id && !data.staged) state.selectedDocId = data.document_id;
+          if (data.staged && targetKb) {
+            setOneStopStepState({ fetch: "done", extract: "active", contrib: "" });
+            showOneStopStatus(tr("synd.onestop.staged_target"), "ok");
+          } else if (data.contribution_error === "worldview_firewall_blocked" && data.contribution_worldview_reason === "unverified_personal_document" && data.document_id && targetKb) {
+            setOneStopStepState({ fetch: "done", extract: "done", contrib: "warn" });
+            const kbObj = (state.routableKbs || []).find((k) => String(k.number) === String(targetKb));
+            const verifyBtn = document.createElement("button");
+            verifyBtn.type = "button";
+            verifyBtn.className = "tt-btn tt-btn-pri";
+            verifyBtn.setAttribute("data-onestop-verify-retry", "1");
+            verifyBtn.textContent = tr("synd.route.verify_and_route");
+            verifyBtn.addEventListener("click", async () => {
+              verifyBtn.disabled = true;
+              const ok = await verifyDocsAndRoute([data.document_id], targetKb, kbObj ? kbObj.label : targetKb);
+              if (ok) {
+                setOneStopStepState({ fetch: "done", extract: "done", contrib: "done" });
+                showOneStopStatus(tr("synd.onestop.done_contributed", { state: tr("kb.state.pending") }), "ok");
+              } else {
+                verifyBtn.disabled = false;
+              }
+            });
+            showOneStopStatus(tr("synd.onestop.contrib_blocked_unverified"), "warn", verifyBtn);
+          } else if (data.contribution_error) {
+            setOneStopStepState({ fetch: "done", extract: "done", contrib: "warn" });
+            showOneStopStatus(tr("synd.onestop.contrib_failed", { reason: data.contribution_error }), "warn");
+          } else if (data.contribution_number) {
+            state.routedDocIds.add(String(data.document_id));
+            setOneStopStepState({ fetch: "done", extract: "done", contrib: "done" });
+            const stLbl = (window.ClaireKbDialogs && typeof window.ClaireKbDialogs.stateLabel === "function") ? window.ClaireKbDialogs.stateLabel(data.contribution_state || "pending") : String(data.contribution_state || "pending");
+            showOneStopStatus(tr("synd.onestop.done_contributed", { state: stLbl }), "ok");
+          } else {
+            setOneStopStepState({ fetch: "done", extract: "done", contrib: "" });
+            showOneStopStatus(tr("synd.onestop.done", { id: data.document_id || "" }), "ok");
+          }
+          if (window.ClaireSyndicationMediation && typeof window.ClaireSyndicationMediation.load === "function") window.ClaireSyndicationMediation.load();
+          await syncLiveThemeDb();
+        } catch (err) {
+          setOneStopStepState({ fetch: "warn", extract: "", contrib: "" });
+          showOneStopStatus(tr("synd.kb.ingest.failed", { error: err && err.message ? err.message : String(err) }), "warn");
+        } finally {
+          if (submitBtn) submitBtn.disabled = false;
+        }
+      });
+    }
+
+    const layerConnectForm = document.getElementById("form-layer-connect");
+    if (layerConnectForm) {
+      layerConnectForm.addEventListener("submit", async (ev) => {
+        ev.preventDefault();
+        const kindSel = document.getElementById("layer-connect-kind");
+        const kbSel = document.getElementById("layer-connect-kb");
+        const thSel = document.getElementById("layer-connect-theme");
+        const autoChk = document.getElementById("layer-connect-auto");
+        const msgEl = document.getElementById("layer-connect-msg");
+        const btn = document.getElementById("btn-layer-connect-submit");
+        const isKb = !kindSel || kindSel.value === "kb";
+        const body = { mode: "active", auto_ground_ingest: autoChk ? Boolean(autoChk.checked) : true };
+        if (isKb) {
+          if (!kbSel || !kbSel.value) return;
+          body.target_kb_number = kbSel.value;
+        } else {
+          if (!thSel || !thSel.value) return;
+          body.target_theme_number = thSel.value;
+        }
+        if (btn) btn.disabled = true;
+        try {
+          const resp = await fetch(`/api/v1/kbs/${encodeURIComponent(currentKbApiRef())}/layers`, { method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json", Accept: "application/json" }, body: JSON.stringify(body) });
+          const data = await resp.json().catch(() => ({}));
+          if (!resp.ok) {
+            const errStr = (data && data.error && typeof data.error === "object") ? (data.error.message || data.error.code) : (data.detail || data.error || `HTTP ${resp.status}`);
+            if (msgEl) msgEl.textContent = errStr;
+            return;
+          }
+          const dlg = document.getElementById("modal-layer-connect");
+          if (dlg && dlg.open) dlg.close();
+          ticker(tr("synd.layers.connected_done"));
+          await loadReferenceLayers();
+        } finally {
+          if (btn) btn.disabled = false;
+        }
       });
     }
 
@@ -1711,7 +2339,10 @@
         if (!r.ok) return;
         const d = await r.json();
         // The extraction modes of the ingest dialogs (AED4-rev): the API first and checked when the account has one, then the agent client queue.
-        if (d && Array.isArray(d.extraction_modes) && window.ClaireIngestDialogs && typeof window.ClaireIngestDialogs.setExtractionModes === "function") {
+        if (d && Array.isArray(d.extraction_modes)) {
+      state.latestExtractionModes = d.extraction_modes.slice();
+    }
+    if (d && Array.isArray(d.extraction_modes) && window.ClaireIngestDialogs && typeof window.ClaireIngestDialogs.setExtractionModes === "function") {
           window.ClaireIngestDialogs.setExtractionModes(d.extraction_modes);
         }
         if (d && d.ingest_effort) {
@@ -1936,8 +2567,8 @@
     document.addEventListener("keydown", (e) => {
       if (e.target.matches("input, textarea, select") || document.querySelector("dialog[open]")) return;
       if (e.ctrlKey || e.metaKey || e.altKey) return;
-      // The keys below are for the knowledge base view. The federation client view (stage 1) has its own keys.
-      if (document.body.getAttribute("data-stage") === "collect") return;
+      // The keys below are for the knowledge base view (stage 2). Stages 1 and 3 have their own views.
+      if (document.body.getAttribute("data-stage") !== "ingest") return;
       // The publish view: Esc closes it, and the keys of the list do nothing while it is open.
       if (state.publishView) {
         if (e.key === "Escape") { e.preventDefault(); closePublishView(); }
@@ -1977,6 +2608,8 @@
     document.querySelectorAll("[data-needs-other-theme]").forEach((el) => { el.hidden = !hasOtherTheme(); });
     renderTopBar();
     renderTree();
+    renderBatchBar();
+    renderGuardrailBanner();
     renderStreamAndReader();
     if (typeof bridge.onRender === "function") bridge.onRender();
   }
@@ -2018,6 +2651,25 @@
       if (publishedKeys) state.publishedKeys = publishedKeys;
       renderAll();
     },
+    selectPublishedStream() {
+      state.pubFilter = "published";
+      state.treeSel = { kind: "virtual", value: "published", label: tr("synd.kb.stream.published") };
+      renderAll();
+    },
+    selectAllStream() {
+      state.pubFilter = "all";
+      state.treeSel = { kind: "virtual", value: "all", label: tr("synd.kb.stream.all") };
+      renderAll();
+    },
+    syncRoutableKbs(list) {
+      if (!Array.isArray(list) || !list.length) return;
+      if (!state.routableKbs.length) {
+        state.routableKbs = list.map((k) => ({ number: String(k.number), label: k.label || String(k.number), knowledge_type: k.knowledge_type === "fictional" ? "fictional" : "real", doc_count: Number(k.doc_count || 0) }));
+        syncOneStopTargetSelect();
+        renderTree();
+        renderBatchBar();
+      }
+    },
     onRender: null,
     onOpenDocument: null,
     onPublished: null,
@@ -2029,4 +2681,7 @@
   bindGlobalControls();
   renderAll();
   syncLiveThemeDb();
+  loadRoutableKbs();
+  loadContributionsIndex();
+  loadReferenceLayers();
 })();
