@@ -784,6 +784,72 @@ def reset_graph(conn: sqlite3.Connection, kb_id: int | None = None) -> None:
     conn.commit()
 
 
+def inspect_graph_reset_scope(conn: sqlite3.Connection, kb_id: int) -> dict[str, int]:
+    """Return read-only row counts that describe the graph reset scope for one knowledge base."""
+    kid = int(kb_id)
+
+    def _count(table: str, where_sql: str, params: tuple[Any, ...]) -> int:
+        if not _table_exists(conn, table):
+            return 0
+        row = conn.execute(f"SELECT COUNT(*) FROM {table} WHERE {where_sql}", params).fetchone()
+        return int(row[0]) if row is not None else 0
+
+    return {
+        "entities": _count("entities", "kb_id=?", (kid,)),
+        "relations": _count("relations", "kb_id=?", (kid,)),
+        "embeddings": _count("embeddings", "kb_id=?", (kid,)),
+        "propositions": _count("propositions", "kb_id=?", (kid,)),
+        "proposition_evidence": _count("proposition_evidence", "kb_id=?", (kid,)),
+        "proposals": _count("proposals", "kb_id=?", (kid,)),
+        "outbound_bridges_total": _count("cross_layer_bridges", "source_kb_id=?", (kid,)),
+        "outbound_bridges_preserved": _count("cross_layer_bridges", "source_kb_id=? AND origin IN ('manual', 'suggestion_accepted') AND status != 'rejected'", (kid,)),
+        "outbound_bridges_ingest": _count("cross_layer_bridges", "source_kb_id=? AND origin='ingest_grounded'", (kid,)),
+        "outbound_bridge_suggestions": _count("cross_layer_bridge_suggestions", "source_kb_id=?", (kid,)),
+        "inbound_bridges": _count("cross_layer_bridges", "resolved_target_kb_id=? AND status IN ('active', 'stale')", (kid,)),
+        "inbound_bridge_suggestions": _count("cross_layer_bridge_suggestions", "target_kb_id=? AND status='pending'", (kid,)),
+        "extractions_preserved": _count("extractions", "kb_id=?", (kid,)),
+        "renditions_preserved": _count("document_renditions", "kb_id=?", (kid,)),
+    }
+
+
+def reset_graph_only(conn: sqlite3.Connection, kb_id: int) -> dict[str, int]:
+    """Delete graph-derived rows for one knowledge base while keeping extractions, documents, renditions, and permalinks."""
+    kid = int(kb_id)
+
+    def _delete(table: str, where_sql: str, params: tuple[Any, ...]) -> int:
+        if not _table_exists(conn, table):
+            return 0
+        cur = conn.execute(f"DELETE FROM {table} WHERE {where_sql}", params)
+        return cur.rowcount if cur.rowcount > 0 else 0
+
+    counts: dict[str, int] = {
+        "proposition_evidence": _delete("proposition_evidence", "kb_id=?", (kid,)),
+        "propositions": _delete("propositions", "kb_id=?", (kid,)),
+        "cross_layer_bridge_suggestions": _delete("cross_layer_bridge_suggestions", "source_kb_id=?", (kid,)),
+        "cross_layer_bridges": _delete("cross_layer_bridges", "source_kb_id=?", (kid,)),
+    }
+    if _table_exists(conn, "entities_fts"):
+        conn.execute("DELETE FROM entities_fts WHERE entity_id IN (SELECT id FROM entities WHERE kb_id=?)", (kid,))
+    for tbl in ("entities", "relations", "embeddings", "proposals"):
+        counts[tbl] = _delete(tbl, "kb_id=?", (kid,))
+
+    resolution_logs_cleared = 0
+    if _table_exists(conn, "documents"):
+        for row in conn.execute("SELECT id, meta FROM documents WHERE kb_id=? AND meta IS NOT NULL AND meta != ''", (kid,)).fetchall():
+            doc_id, raw_meta = row[0], row[1]
+            try:
+                meta_obj = json.loads(raw_meta)
+            except (TypeError, ValueError):
+                continue
+            if isinstance(meta_obj, dict) and "resolution_log" in meta_obj:
+                del meta_obj["resolution_log"]
+                conn.execute("UPDATE documents SET meta=? WHERE id=? AND kb_id=?", (json.dumps(meta_obj, ensure_ascii=False), doc_id, kid))
+                resolution_logs_cleared += 1
+    counts["resolution_logs_cleared"] = resolution_logs_cleared
+    conn.commit()
+    return counts
+
+
 _TELEMETRY_DATA_DIR: Path | None = None
 
 

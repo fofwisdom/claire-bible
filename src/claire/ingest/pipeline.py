@@ -1492,6 +1492,7 @@ def extract_resolve_store(
     settings: Any = None,
     before_store: Callable[[], None] | None = None,
     cancel_check: Callable[[], dict[str, Any] | None] | None = None,
+    graph_only: bool = False,
 ) -> tuple[bool, str | None]:
     """문서 1건의 추출→엔티티 해소/머지→관계 검증/적재.
 
@@ -1513,13 +1514,13 @@ def extract_resolve_store(
                 conn, provider, vstore, doc, report,
                 format=format, focus=focus, effort=effort, full_content=full_content,
                 on_progress=on_progress, kb_id=kb_id, settings=settings, before_store=before_store,
-                cancel_check=cancel_check,
+                cancel_check=cancel_check, graph_only=graph_only,
             )
     return _extract_resolve_store_impl(
         conn, provider, vstore, doc, report,
         format=format, focus=focus, effort=effort, full_content=full_content,
         on_progress=on_progress, kb_id=kb_id, settings=settings, before_store=before_store,
-        cancel_check=cancel_check,
+        cancel_check=cancel_check, graph_only=graph_only,
     )
 
 
@@ -1539,8 +1540,12 @@ def _extract_resolve_store_impl(
     settings: Any = None,
     before_store: Callable[[], None] | None = None,
     cancel_check: Callable[[], dict[str, Any] | None] | None = None,
+    graph_only: bool = False,
 ) -> tuple[bool, str | None]:
     tid = kb_id if kb_id is not None else getattr(conn, "kb_id", 0)
+    prior_summary = dbm.latest_extraction_summary(conn, doc.id, kb_id=tid) if (graph_only and getattr(doc, "id", None)) else None
+    raw_prior_lineage = (doc.meta or {}).get("model_lineage") if (graph_only and isinstance(getattr(doc, "meta", None), dict)) else None
+    prior_lineage = copy.deepcopy(raw_prior_lineage) if isinstance(raw_prior_lineage, dict) else None
     settings = resolve_job_settings(settings, provider)
     eff = effort
     if eff is None:
@@ -1693,13 +1698,16 @@ def _extract_resolve_store_impl(
     separate_summarize = False
     sum_effort = eff
     slot_spec_fn = getattr(provider, "slot_spec", None)
-    if callable(slot_spec_fn):
+    if not graph_only and callable(slot_spec_fn):
         eg_spec = slot_spec_fn("extract_graph")
         sum_spec = slot_spec_fn("summarize")
         if isinstance(eg_spec, (tuple, list)) and isinstance(sum_spec, (tuple, list)) and len(sum_spec) >= 3:
             separate_summarize = eg_spec != sum_spec
             sum_effort = _effective_provider_effort(provider, sum_spec[2] or eff, slot="summarize")
-    if separate_summarize:
+    if graph_only:
+        has_prior_summary = bool(prior_summary is not None and prior_summary.strip())
+        result.summary = prior_summary if has_prior_summary else ""
+    elif separate_summarize:
         if on_progress:
             on_progress("LLM 초록 별도 생성", f"provider={sum_spec[0]}, model={sum_spec[1]}")
         sum_started = time.perf_counter()
@@ -1734,63 +1742,75 @@ def _extract_resolve_store_impl(
     # [LLM tier] 모델 원본 출력 보관(후처리만 바꿔도 재호출 없이 재생).
     ext_id: int | None = None
     if result.raw_response:
+        raw_to_log = result.raw_response
+        if graph_only:
+            try:
+                raw_payload = json.loads(raw_to_log)
+            except (TypeError, ValueError):
+                raw_payload = None
+            if isinstance(raw_payload, dict):
+                raw_payload["summary"] = prior_summary if (prior_summary is not None and prior_summary.strip()) else ""
+                raw_to_log = json.dumps(raw_payload, ensure_ascii=False)
         dbm.log_extraction(
             conn, document_id=doc.id, provider=getattr(provider, "name", "?"),
             model=result.model, prompt_version=result.prompt_version,
-            raw_response=result.raw_response,
+            raw_response=raw_to_log,
             kb_id=tid,
         )
         ext_row = conn.execute("SELECT id FROM extractions WHERE document_id=? AND kb_id=? ORDER BY id DESC LIMIT 1", (doc.id, tid)).fetchone()
         if ext_row is not None:
             ext_id = int(ext_row[0])
 
-    # 가독 렌더(detail) — 구조화 추출과 독립된 별도 LLM 호출. 그래프와 무관해
-    # 실패해도 적재를 깨지 않는다(조용히 건너뜀). refresh/reextract 도 같은 경로라 갱신됨.
-    detail_effort = eff
-    if effort is None and callable(slot_spec_fn):
-        detail_spec = slot_spec_fn("render_detail")
-        if isinstance(detail_spec, (tuple, list)) and len(detail_spec) >= 3 and detail_spec[2]:
-            detail_effort = detail_spec[2]
-    detail_effort = _effective_provider_effort(provider, detail_effort, slot="render_detail")
-
-    if on_progress:
-        on_progress("LLM 가독 상세(detail) 렌더링 생성", f"format={format or '기본'}, effort={detail_effort}")
-    emit_progress(f"LLM 가독 상세(detail) 렌더링 생성{eff_badge}")
-
-    if cancel_check is not None and cancel_check() is not None:
-        return False, "__cancelled__"
-
-    from ..extract.provider import telemetry_document_scope
-
-    detail_err_box: list[str] = []
-    detail_started = time.perf_counter()
-    with telemetry_document_scope(getattr(doc, "id", None)):
-        detail_ok = ensure_document_detail(
-            conn,
-            provider,
-            doc,
-            force=True,
-            format=format,
-            focus=focus,
-            effort=detail_effort,
-            full_content=full_content,
-            out_error=detail_err_box,
-            kb_id=tid,
-            settings=settings,
-        )
-    detail_ms = (time.perf_counter() - detail_started) * 1000.0
-    if not has_provider_lineage:
-        p_name = str(getattr(provider, "name", "?") or "?")
-        raw_p_model = getattr(provider, "model", "")
-        p_model = raw_p_model if isinstance(raw_p_model, str) and raw_p_model else p_name
-        lineage.record_stage(stage="render_detail", requested_provider=p_name, requested_model=p_model, requested_effort=detail_effort, final_provider=p_name, final_model=p_model, status="ok" if detail_ok else "error", duration_ms=detail_ms, detail=(detail_err_box[0][:240] if (not detail_ok and detail_err_box) else ""))
-    if detail_ok:
-        emit_progress("기본 정리본 생성 완료")
-    else:
+    # Keep the stored detail body untouched when graph_only=True.
+    if graph_only:
         report.detail_rendered = False
-        err_detail = detail_err_box[0] if detail_err_box else "타임아웃 또는 모델 오류"
-        report.detail_error = f"가독 상세(detail) 생성 실패 ({err_detail})"
-        emit_progress(f"기본 정리본 생성 실패: {err_detail}")
+        report.detail_error = None
+    else:
+        detail_effort = eff
+        if effort is None and callable(slot_spec_fn):
+            detail_spec = slot_spec_fn("render_detail")
+            if isinstance(detail_spec, (tuple, list)) and len(detail_spec) >= 3 and detail_spec[2]:
+                detail_effort = detail_spec[2]
+        detail_effort = _effective_provider_effort(provider, detail_effort, slot="render_detail")
+
+        if on_progress:
+            on_progress("LLM 가독 상세(detail) 렌더링 생성", f"format={format or '기본'}, effort={detail_effort}")
+        emit_progress(f"LLM 가독 상세(detail) 렌더링 생성{eff_badge}")
+
+        if cancel_check is not None and cancel_check() is not None:
+            return False, "__cancelled__"
+
+        from ..extract.provider import telemetry_document_scope
+
+        detail_err_box: list[str] = []
+        detail_started = time.perf_counter()
+        with telemetry_document_scope(getattr(doc, "id", None)):
+            detail_ok = ensure_document_detail(
+                conn,
+                provider,
+                doc,
+                force=True,
+                format=format,
+                focus=focus,
+                effort=detail_effort,
+                full_content=full_content,
+                out_error=detail_err_box,
+                kb_id=tid,
+                settings=settings,
+            )
+        detail_ms = (time.perf_counter() - detail_started) * 1000.0
+        if not has_provider_lineage:
+            p_name = str(getattr(provider, "name", "?") or "?")
+            raw_p_model = getattr(provider, "model", "")
+            p_model = raw_p_model if isinstance(raw_p_model, str) and raw_p_model else p_name
+            lineage.record_stage(stage="render_detail", requested_provider=p_name, requested_model=p_model, requested_effort=detail_effort, final_provider=p_name, final_model=p_model, status="ok" if detail_ok else "error", duration_ms=detail_ms, detail=(detail_err_box[0][:240] if (not detail_ok and detail_err_box) else ""))
+        if detail_ok:
+            emit_progress("기본 정리본 생성 완료")
+        else:
+            report.detail_rendered = False
+            err_detail = detail_err_box[0] if detail_err_box else "타임아웃 또는 모델 오류"
+            report.detail_error = f"가독 상세(detail) 생성 실패 ({err_detail})"
+            emit_progress(f"기본 정리본 생성 실패: {err_detail}")
 
     _judge_method = getattr(provider, "judge_same_entity", None)
 
@@ -2195,6 +2215,19 @@ def _extract_resolve_store_impl(
             "model": last_shadow.get("model", getattr(settings, "jev_model", "")),
         })
     model_lineage = lineage.summarize()
+    if graph_only and isinstance(prior_lineage, dict):
+        preserved_stages = [dict(ev) for ev in (prior_lineage.get("stages") or []) if isinstance(ev, dict) and ev.get("stage") in ("summarize", "render_detail")]
+        if preserved_stages:
+            merged_collector = LineageCollector()
+            merged_collector.events = [dict(ev) for ev in (model_lineage.get("stages") or []) if isinstance(ev, dict) and ev.get("stage") not in ("summarize", "render_detail")] + preserved_stages
+            merged_collector.jev = dict(model_lineage.get("jev") or {})
+            model_lineage = merged_collector.summarize()
+        prior_final = prior_lineage.get("final_output_models")
+        if isinstance(prior_final, dict):
+            final_map = model_lineage.setdefault("final_output_models", {})
+            for stage_name in ("summarize", "render_detail"):
+                if stage_name not in final_map and isinstance(prior_final.get(stage_name), dict):
+                    final_map[stage_name] = dict(prior_final[stage_name])
     doc.meta["model_lineage"] = model_lineage
     report.model_lineage = model_lineage
     if getattr(doc, "id", None):
@@ -2225,7 +2258,8 @@ def _extract_resolve_store_impl(
                     confidence=1.0,
                 )
         dbm.update_document_meta(conn, doc.id, doc.meta, kb_id=tid)
-        _start_contribution_revisions(conn, settings, kb_id=tid, document_id=doc.id)
+        if not graph_only:
+            _start_contribution_revisions(conn, settings, kb_id=tid, document_id=doc.id)
         _match_document_theme(conn, kb_id=tid, document_id=doc.id)
         from ..collaboration.campaign import notices_for_ingest
 
@@ -2233,7 +2267,8 @@ def _extract_resolve_store_impl(
         conn.commit()
         detect_alias_corrections_after_ingest(conn, kb_id=tid, document_id=doc.id, decisions=decisions)
         _detect_bridge_suggestions_after_ingest(conn, kb_id=int(tid), document_id=doc.id)
-        _auto_contribute_document(conn, settings, kb_id=tid, document_id=doc.id)
+        if not graph_only:
+            _auto_contribute_document(conn, settings, kb_id=tid, document_id=doc.id)
 
     return True, None
 

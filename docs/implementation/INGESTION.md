@@ -45,6 +45,13 @@ Design reasons: [`PDF_INGESTION_AND_ADAPTIVE_EFFORT_DESIGN.md`](../design/PDF_IN
 3. Priority 2 (slot-capped FIFO retries): `POST /api/me/ingest-queue/{inbox_id}/retry` marks `raw_inbox.status='received'` under `dbm.run_with_busy_retry` and enqueues via `enqueue_retry`. The coordinator holds new retries while any pending `cancel_ops` exist or `active_ingest_count() >= 4`, skips rows cancelled while waiting, and records scrubbed errors on unexpected exceptions.
 4. Read-only `GET /api/me/ingest-queue`: uses `open_db(ctx, readonly=True)` (`src/claire/api/accounts_routes/common.py`) so queue polling does not wait on or trigger write transactions; `_resolve_document_metadata` opens a short `mode=rw` connection under `dbm.run_with_busy_retry` only when creating missing permalink tokens (falling back to `/?id=...` on lock), and displays `status='cancelling'` rows at the top of `queued` with `stage="cancelling"` and `cancel_queued=True`.
 
+### 1.3 Graph-only regeneration (`IngestService.regenerate_components`)
+
+`src/claire/ingest/service.py::IngestService.regenerate_components` accepts `graph_only=True` and `reset_graph=True` ([`COMMANDS.md`](COMMANDS.md) §3.4, [`EXTRACTION.md`](EXTRACTION.md) §1.1): [code]
+
+- When `graph_only=True`, it delegates to `src/claire/ingest/pipeline.py::extract_resolve_store(..., graph_only=True)`, which runs `provider.extract` for entities and relations while skipping `provider.summarize_document`, `ensure_document_detail` (`render_detail`), `_start_contribution_revisions`, and `_auto_contribute_document` (leaving stored summaries, `documents.detail`, `document_renditions`, and `summarize`/`render_detail` model lineage intact).
+- With `reset_graph=True`, it previews counts via `src/claire/store/db.py::inspect_graph_reset_scope` on dry-run, and on `force=True` checkpoints the SQLite database (`src/claire/store/db.py::checkpoint_database`), snapshots preserved outbound bridges, runs `src/claire/store/db.py::reset_graph_only` (when `graph_only=True`), rebuilds extracted documents oldest-first (skipping `auto_expand` when `graph_only=True`), restores outbound bridges, and rebinds inbound bridges (`src/claire/store/layer_bridges.py::rebind_inbound_bridges_for_target_kb`). Per-document failures record `failed_count` and `errors` without stopping the remaining documents.
+
 ## 2. Router and registry
 
 ### 2.1 `router.fetch`

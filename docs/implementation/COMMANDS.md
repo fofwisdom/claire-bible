@@ -335,7 +335,7 @@ FTS5 전문 검색과 벡터 임베딩 코사인 유사도를 결합한 하이�
 | 명령 | 호스트 실행 (`./cb-manuscript app`) | 로컬 가상환경 (`uv run claire`) | 설명 |
 | :--- | :--- | :--- | :--- |
 | `reprocess` | `./cb-manuscript app reprocess [<target>] [-c {all,summary,detail,graph,format}] [-s {all,missing,corrupted,tables}] [--apply] [--json]` | `uv run claire reprocess [...]` | **[통합 재처리]** 요약, 상세, 그래프, 포맷 등 파생 데이터 일괄 갱신 엔진 |
-| `regenerate` | `./cb-manuscript app regenerate [<target>] [--tables] [--model <name>] [--exclude-model <name>] [--since <ts>] [--all-themes] [--summary] [--detail] [--all] [--apply] [--force] [--effort <level>]` | `uv run claire regenerate [...]` | 특정 문서 또는 표(Table)·모델·기간 조건 문서 컴포넌트(요약/상세/그래프) 선택적 LLM 재생성 (기본: dry-run, 실행: `--apply`) |
+| `regenerate` | `./cb-manuscript app regenerate [<target>] [--kb <ref> \| -t <theme>] [--tables] [--model <name>] [--exclude-model <name>] [--since <ts>] [--all-themes] [--summary] [--detail] [--graph] [--graph-only] [--reset-graph] [--all] [--apply] [--force] [--yes] [--effort <level>]` | `uv run claire regenerate [...]` | 특정 문서 또는 표(Table)·모델·기간 조건 문서 컴포넌트(요약/상세/그래프) 선택적 LLM 재생성, `--graph-only` 그래프 전용 재추출, `--reset-graph` 대상 KB 전체 그래프 초기화 재구축 (기본: dry-run, 실행: `--apply`) |
 | `summary-regenerate`| `./cb-manuscript app summary-regenerate [<target>] [--tables] [--apply] [--force] [--effort <level>]` | `uv run claire summary-regenerate [...]` | `reprocess -c summary`의 단축 Alias |
 | `format-migrate` | `./cb-manuscript app format-migrate [--format adoc] [--apply] [--yes] [--json]` | `uv run claire format-migrate [...]` | 문서 렌더링 포맷 진단 및 일괄 변환 (기본: dry-run, 실행: `--apply`) |
 | `format-status` | `./cb-manuscript app format-status [--format adoc] [--json]` | `uv run claire format-status [...]` | 문서 detail이 AsciiDoc인지, 아닌지, 누락인지 통계 출력. `--format`은 `adoc`만 받는다 |
@@ -372,15 +372,25 @@ FTS5 전문 검색과 벡터 임베딩 코사인 유사도를 결합한 하이�
   ./cb-manuscript app regenerate --tables --all --apply          # 표 포함 문서 요약/상세/그래프 일괄 재생성
   ./cb-manuscript app regenerate --all-themes --model gemini-4-hydrogen-medium --since 2026-11-25T13:53:44+09:00 --all # 특정 모델/시점 이후 전체 개인 KB 감사 (Dry-run)
   ./cb-manuscript app regenerate <target> --all --apply          # 특정 문서 전체 재생성
+  ./cb-manuscript app regenerate --kb <18-digit-kb-number> --graph-only --reset-graph           # 공유 KB 그래프 전용 초기화 재구축 미리보기 (Dry-run)
+  ./cb-manuscript app regenerate --kb <18-digit-kb-number> --graph-only --reset-graph --apply --yes
+  ./cb-manuscript app --advanced tbox-reconcile --kb <18-digit-kb-number> --apply --yes         # 재구축 뒤 결정론적 TBox 대칭·추이·모순 재조정
   ```
 * **옵션**:
   * `target`: 문서 ID, 공유 토큰(예: `dzr73zpxh2bah4vp`), 또는 공유 URL (`https://.../p?s=token`).
   * `--token <token>`: 명시적 공유 토큰 지정.
   * `--doc-id <id>`: 명시적 문서 ID 지정.
-  * `-c, --component {all,summary,detail,graph,format}`: 재생성 대상 컴포넌트 명시적 지정 (`detail` 지정 시 `--detail`과 동일).
+  * `--kb <ref>`: 대상 지식베이스 지정 (`"personal"`, 18자리 외부 KB 번호, 내부 ID, 또는 레이블). `--theme`/`-t`와 함께 줄 수 없다 (`src/claire/cli.py::get_effective_settings`, `src/claire/store/knowledge_base.py::KnowledgeBaseManager.resolve_cli_kb`).
+  * `-t, --theme <ref>`: 대상 지식베이스 지정. `src/claire/store/knowledge_base.py::KnowledgeBaseManager.resolve_cli_kb` 및 `src/claire/store/knowledge_base.py::KnowledgeBaseManager.get_kb`를 통해 18자리 외부 KB 번호도 함께 허용한다(부분 레이블 일치는 `--reset-graph`가 아닐 때만 허용, 모호한 레이블은 거부).
+  * `-c, --component {all,summary,detail,graph,graph-only,format}`: 재생성 대상 컴포넌트 명시적 지정 (`detail` 지정 시 `--detail`, `graph-only` 지정 시 `--graph-only`와 동일).
   * `--summary`: 요약(summary) 재생성 (기본 대상). 지식그래프 노드/엣지는 100% 보존.
   * `--detail`: 상세(detail) 렌더링 텍스트 재생성.
   * `--graph`: 엔티티와 관계 재추출 및 지식그래프 갱신. 문서의 기존 그래프 기여는 LLM 추출이 성공한 뒤에만 되돌린다(`extract_resolve_store`의 `before_store`). 추출이 실패하면 기존 그래프가 남고, 대상 결과에 `error`가 있다. `src/claire/store/db.py::rollback_document_graph_contributions`, `src/claire/store/db.py::purge_document_cascade`, `src/claire/store/db.py::heal_graph`는 `src/claire/store/db.py::_cleanup_document_proposition_evidence` 및 `src/claire/store/db.py::_prune_invalidated_rule_inferred`로 해당 문서의 명제 근거와 무효화된 `rule_inferred` 명제를 함께 정리한다.
+  * `--graph-only` (`-c graph-only`): **[code]** 저장된 `extractions` 요약, `documents.detail`/`detail_html`, `document_renditions`, `model_lineage`의 `summarize`/`render_detail` 단계를 그대로 보존한 채 엔티티·관계·임베딩·명제만 재추출한다(`src/claire/ingest/pipeline.py::extract_resolve_store(..., graph_only=True)`). `--summary`, `--detail`, `--all`, `--renditions`, `--refetch`, `--refetch-full`과 함께 지정하면 실행 전에 오류로 거부한다.
+  * `--reset-graph`: **[code]** 대상 KB의 그래프 파생 데이터를 초기화한 뒤 추출 완료 문서를 오래된 순으로 전량 재구축한다(`src/claire/ingest/service.py::IngestService.regenerate_components`).
+    * **Dry-run 미리보기 (`reset_scope`)**: `--apply` 없이 실행하면 `src/claire/store/db.py::inspect_graph_reset_scope`로 삭제·보존 건수(`entities`, `relations`, `embeddings`, `propositions`, `proposition_evidence`, `proposals`, `outbound_bridges_preserved`/`ingest`, `inbound_bridges`, `extractions_preserved`, `renditions_preserved`)를 계산해 출력한다.
+    * **자동 SQLite 체크포인트**: `--apply` 시 초기화 전에 `src/claire/store/db.py::checkpoint_database`로 `data/backups/pre_reset_graph_kb<id>_<ts>.db`에 단일 파일 스냅샷을 먼저 만든다. `--graph-only --reset-graph`는 `src/claire/store/db.py::reset_graph_only`로 그래프 파생 테이블과 `documents.meta["resolution_log"]`만 지우고 요약·상세·정리본·퍼머링크를 남긴다. 또한 `src/claire/store/layer_bridges.py::snapshot_preserved_outbound_bridges`·`restore_preserved_outbound_bridges`로 수동·수락된 송신 브리지를 복원하고 `rebind_inbound_bridges_for_target_kb`로 수신 브리지를 새 엔티티에 다시 연결한다.
+    * **Fail-closed 가드 (`C1`)**: 명시적 `--kb` 또는 `-t/--theme`가 필수이며 `--reset-graph` 실행에서는 레이블 부분 일치를 끄고 정확 일치만 허용한다(`strict_kb_match=True`). `--all-themes`, 단건/부분 필터(`target`, `--token`, `--doc-id`, `--corrupted`, `--missing`, `--tables`, `--model`, `--exclude-model`, `--since`), 또는 컴포넌트 미지정(`--graph-only`/`--graph`/`--all` 중 하나 필요)은 실행 전 종료 코드 `1`로 차단한다. `--reset-graph --apply`는 비대화형(non-TTY) 환경에서 `--yes`가 없으면 즉시 거부하고, 대화형 TTY에서도 `y/N` 확인을 요구한다. 배치 중 개별 문서가 실패해도 나머지 문서를 계속 재구축하고 최종 종료 코드 `1`을 반환한다.
   * `--all`: 요약, 상세, 그래프 전체 동시 재생성.
   * `--corrupted`: AsciiDoc/마크업 문법 잔존으로 오염된 요약을 가진 문서를 전체 DB에서 자동 탐지.
   * `--tables`, `--has-tables`: 마크다운(`|...|`), AsciiDoc(`|===`), HTML(`<table>`) 표가 포함된 문서를 전체 DB에서 자동 탐지하여 일괄 대상으로 지정.

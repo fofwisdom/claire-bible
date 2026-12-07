@@ -716,11 +716,19 @@ class KnowledgeBaseManager:
                 found = next((t for t in self._themes.values() if t.is_personal), self._themes.get(0, self._build_default_theme()))
         else:
             ref_str = str(theme_ref).strip()
-            # 1. 정수 일련번호 매칭
-            if ref_str.isdigit():
-                tid = int(ref_str)
-                if tid in self._themes:
-                    found = self._themes[tid]
+            # 1. Match internal ID or external 64-bit number
+            if ref_str.isascii() and ref_str.isdigit():
+                try:
+                    is_internal, val = ids.parse_internal_id_or_number(ref_str)
+                except ValueError:
+                    is_internal, val = False, -1
+                if is_internal:
+                    found = self._themes.get(val)
+                elif val > 0:
+                    try:
+                        found = self.get_kb_by_number(val)
+                    except KnowledgeBaseNotFound:
+                        found = None
 
             # 2. 레이블 정확 일치 (대소문자 무시)
             if found is None:
@@ -767,6 +775,58 @@ class KnowledgeBaseManager:
         except ValueError:
             raise KnowledgeBaseNotFound(raw) from None
         return self.get_kb_by_number(number)
+
+    def resolve_cli_kb(self, raw_ref: int | str | None, *, include_private: bool = True, allow_partial_label: bool = False) -> KnowledgeBaseInfo:
+        """Resolve a CLI knowledge base reference by number, internal ID, personal alias, or label."""
+        if isinstance(raw_ref, bool):
+            raise KnowledgeBaseNotFound(raw_ref)
+        if raw_ref is None or str(raw_ref).strip() == "":
+            return self.get_kb(None, include_private=include_private, label_match="exact")
+        self.reload()
+        ref_str = str(raw_ref).strip()
+        if ref_str.casefold() == "personal":
+            found = self.personal_kb_for(dbm.ADMIN_ACCOUNT_ID)
+            if not include_private and not found.is_public:
+                raise KnowledgeBaseNotFound(raw_ref)
+            return found
+        try:
+            found = self.get_kb_by_reference(ref_str)
+        except KnowledgeBaseNotFound:
+            found = None
+        if found is not None:
+            if not include_private and not found.is_public:
+                raise KnowledgeBaseNotFound(raw_ref)
+            return found
+        if ref_str.isascii() and ref_str.isdigit():
+            try:
+                is_internal, val = ids.parse_internal_id_or_number(ref_str)
+            except ValueError:
+                raise KnowledgeBaseNotFound(raw_ref) from None
+            if is_internal and val in self._themes:
+                found = self._themes[val]
+                if not include_private and not found.is_public:
+                    raise KnowledgeBaseNotFound(raw_ref)
+                return found
+            raise KnowledgeBaseNotFound(raw_ref)
+        ref_lower = ref_str.lower()
+        exact_matches = [t for t in self._themes.values() if t.label.lower() == ref_lower]
+        if len(exact_matches) > 1:
+            raise KnowledgeBaseNotFound(f"ambiguous KB label: {ref_str}")
+        if len(exact_matches) == 1:
+            found = exact_matches[0]
+            if not include_private and not found.is_public:
+                raise KnowledgeBaseNotFound(raw_ref)
+            return found
+        if allow_partial_label:
+            partial_matches = [t for t in self._themes.values() if ref_lower in t.label.lower()]
+            if len(partial_matches) > 1:
+                raise KnowledgeBaseNotFound(f"ambiguous KB label: {ref_str}")
+            if len(partial_matches) == 1:
+                found = partial_matches[0]
+                if not include_private and not found.is_public:
+                    raise KnowledgeBaseNotFound(raw_ref)
+                return found
+        raise KnowledgeBaseNotFound(raw_ref)
 
     def list_account_kbs(self, account_id: int) -> list[KnowledgeBaseInfo]:
         """그 계정의 테마를 번호 내림차순으로. 가시성 필터는 호출자 몫이다(§7.6)."""

@@ -121,18 +121,22 @@ def cmd_preflight(_args) -> int:
     return 0
 
 
-def get_effective_settings(args: Any, doc_target: str | None = None) -> tuple[Any, Any | None]:
+def get_effective_settings(args: Any, doc_target: str | None = None, *, strict_kb_match: bool = False) -> tuple[Any, Any | None]:
     s = _with_current_runtime_config(get_settings())
+    kb_ref = getattr(args, "kb", None)
     theme_ref = getattr(args, "theme", None)
-    if theme_ref is not None:
+    if kb_ref is not None and theme_ref is not None:
+        raise ValueError("Cannot specify both --kb and --theme/-t")
+    effective_ref = kb_ref if kb_ref is not None else theme_ref
+    if effective_ref is not None:
         from .store.knowledge_base import get_kb_manager
 
         tm = get_kb_manager(s)
         try:
-            theme = tm.get_kb(theme_ref, label_match="partial")
+            theme = tm.resolve_cli_kb(effective_ref, allow_partial_label=not strict_kb_match)
         except Exception as exc:
-            # 기본 테마로 대신 진행하면 다른 테마에 적재·수정하게 된다(PRINCIPLES C1).
-            raise ValueError(f"Theme '{theme_ref}' is not found: {exc}") from exc
+            # Never fall back to the default KB when an explicit KB reference fails (PRINCIPLES C1).
+            raise ValueError(f"Theme '{effective_ref}' is not found: {exc}") from exc
         return tm.get_settings_for_kb(theme.id, s), theme
 
     raw_target = doc_target or getattr(args, "target", None) or getattr(args, "doc_id", None) or getattr(args, "token", None)
@@ -2925,20 +2929,108 @@ def _format_utc_text(ts: float | None) -> str:
 def cmd_regenerate(args) -> int:
     """Selectively regenerate document summary, detail, or graph components (dry-run by default; --apply writes)."""
     import json
+    import shlex
 
     from .ingest.service import IngestService
     from .core.progress import track_batch_progress
     from .store.knowledge_base import get_kb_manager
 
+    kb_ref = getattr(args, "kb", None)
+    theme_ref = getattr(args, "theme", None)
+    target = getattr(args, "target", None)
+    token = getattr(args, "token", None)
+    doc_id = getattr(args, "doc_id", None)
+    comp = getattr(args, "component", None)
+    summary_flag = bool(getattr(args, "summary", False))
+    detail_flag = bool(getattr(args, "detail", False))
+    graph_flag = bool(getattr(args, "graph", False))
+    all_flag = bool(getattr(args, "all", False))
+    graph_only_flag = bool(getattr(args, "graph_only", False))
+    graph_only = (comp == "graph-only") or graph_only_flag
+    reset_graph = bool(getattr(args, "reset_graph", False))
+    corrupted = bool(getattr(args, "corrupted", False))
+    missing_summary = bool(getattr(args, "missing_summary", False) or getattr(args, "missing", False))
+    tables = bool(getattr(args, "tables", False) or getattr(args, "has_tables", False))
+    model_filter = getattr(args, "model", None)
+    exclude_model_filter = getattr(args, "exclude_model", None)
+    since_raw = getattr(args, "since", None)
+    all_themes = bool(getattr(args, "all_themes", False))
+    refetch = bool(getattr(args, "refetch", False))
+    refetch_full = bool(getattr(args, "refetch_full", False))
+    apply = bool(getattr(args, "apply", False))
+    effort = getattr(args, "effort", None)
+    fmt = getattr(args, "format", None)
+    include_renditions = bool(getattr(args, "renditions", False))
+
+    if comp in ("detail", "format"):
+        detail = True
+        summary = False
+        graph = False
+        all_comp = False
+    elif comp == "summary":
+        summary = True
+        detail = False
+        graph = False
+        all_comp = False
+    elif comp == "graph":
+        graph = True
+        summary = False
+        detail = False
+        all_comp = False
+    elif comp == "graph-only":
+        summary = False
+        detail = False
+        graph = False
+        all_comp = False
+    elif comp == "all":
+        all_comp = True
+        summary = False
+        detail = False
+        graph = False
+    else:
+        summary = summary_flag
+        detail = detail_flag
+        graph = graph_flag
+        all_comp = all_flag
+
+    # Fail-closed CLI validation before provider or service creation.
+    if kb_ref is not None and theme_ref is not None:
+        print("[!] Cannot specify both --kb and --theme/-t.")
+        return 1
+    if graph_only and (
+        summary_flag
+        or detail_flag
+        or all_flag
+        or include_renditions
+        or refetch
+        or refetch_full
+        or comp in ("summary", "detail", "all", "graph", "format")
+    ):
+        print("[!] --graph-only cannot be combined with summary, detail, all, renditions, or refetch options.")
+        return 1
+    if reset_graph:
+        has_kb_ref = (kb_ref is not None and str(kb_ref).strip() != "") or (theme_ref is not None and str(theme_ref).strip() != "")
+        if not has_kb_ref:
+            print("[!] --reset-graph requires an explicit --kb or -t/--theme target.")
+            return 1
+        if all_themes:
+            print("[!] --reset-graph cannot be combined with --all-themes.")
+            return 1
+        if any((target, token, doc_id, corrupted, missing_summary, tables, model_filter is not None, exclude_model_filter is not None, since_raw is not None)):
+            print("[!] --reset-graph rebuilds the full target KB and cannot be combined with single-document or partial filters.")
+            return 1
+        if not (graph_only or graph or all_comp):
+            print("[!] --reset-graph requires --graph-only, --graph, or --all.")
+            return 1
+
     try:
-        since_ts = _parse_since_timestamp(getattr(args, "since", None))
+        since_ts = _parse_since_timestamp(since_raw)
     except ValueError as exc:
         print(f"[!] Invalid --since timestamp: {exc}")
         return 1
 
-    all_themes = bool(getattr(args, "all_themes", False))
     skipped_shared: list[Any] = []
-    if all_themes and getattr(args, "theme", None) is None:
+    if all_themes and theme_ref is None and kb_ref is None:
         base_s = _with_current_runtime_config(get_settings())
         tm = get_kb_manager(base_s)
         all_kbs = tm.list_kbs()
@@ -2955,52 +3047,19 @@ def cmd_regenerate(args) -> int:
             )
             for kb in personal_kbs
         ]
+        theme = None
     else:
-        s, theme = get_effective_settings(args)
+        try:
+            s, theme = get_effective_settings(args, strict_kb_match=reset_graph)
+        except ValueError as exc:
+            print(f"[!] {exc}")
+            return 1
         service_entries = [(theme, IngestService(s))]
         if theme and not getattr(args, "json", False):
-            print(f"[{theme.icon} Theme to regenerate: #{theme.id} - {theme.label}]")
-
-    target = getattr(args, "target", None)
-    token = getattr(args, "token", None)
-    doc_id = getattr(args, "doc_id", None)
-    comp = getattr(args, "component", None)
-    if comp in ("detail", "format"):
-        detail = True
-        summary = False
-        graph = False
-        all_comp = False
-    elif comp == "summary":
-        summary = True
-        detail = False
-        graph = False
-        all_comp = False
-    elif comp == "graph":
-        graph = True
-        summary = False
-        detail = False
-        all_comp = False
-    elif comp == "all":
-        all_comp = True
-        summary = False
-        detail = False
-        graph = False
-    else:
-        summary = getattr(args, "summary", False)
-        detail = getattr(args, "detail", False)
-        graph = getattr(args, "graph", False)
-        all_comp = getattr(args, "all", False)
-    corrupted = getattr(args, "corrupted", False)
-    missing_summary = getattr(args, "missing_summary", False) or getattr(args, "missing", False)
-    tables = getattr(args, "tables", False) or getattr(args, "has_tables", False)
-    model_filter = getattr(args, "model", None)
-    exclude_model_filter = getattr(args, "exclude_model", None)
-    refetch = getattr(args, "refetch", False)
-    refetch_full = getattr(args, "refetch_full", False)
-    apply = getattr(args, "apply", False)
-    effort = getattr(args, "effort", None)
-    fmt = getattr(args, "format", None)
-    include_renditions = bool(getattr(args, "renditions", False))
+            kb_num = ids.format_public_id(theme.number) if getattr(theme, "number", None) else "-"
+            kb_kind = "shared" if getattr(theme, "is_shared", False) else "personal"
+            kb_label = theme.label or ("personal" if getattr(theme, "is_personal", False) else "")
+            print(f"[{theme.icon} KB to regenerate: {kb_num} (#{theme.id}, {kb_kind}) - {kb_label}]")
 
     def _run_service_regen(svc: IngestService, *, force_apply: bool, reporter: Any | None = None) -> dict[str, Any]:
         return svc.regenerate_components(
@@ -3010,6 +3069,8 @@ def cmd_regenerate(args) -> int:
             summary=summary,
             detail=detail,
             graph=graph,
+            graph_only=graph_only,
+            reset_graph=reset_graph,
             all_components=all_comp,
             corrupted_summary=corrupted,
             missing_summary=missing_summary,
@@ -3033,6 +3094,8 @@ def cmd_regenerate(args) -> int:
         merged_counts: dict[str, int] = {}
         total_docs = 0
         mismatch_total = 0
+        failed_total = 0
+        merged_errors: list[dict[str, Any]] = []
         errors: list[str] = []
         first_res: dict[str, Any] = per_kb[0][1] if per_kb else {}
         for _kb, item_res in per_kb:
@@ -3041,13 +3104,19 @@ def cmd_regenerate(args) -> int:
                 merged_counts[m_name] = merged_counts.get(m_name, 0) + int(cnt)
             total_docs += int(item_res.get("total_documents") or 0)
             mismatch_total += int(item_res.get("mismatch_count") or 0)
+            failed_total += int(item_res.get("failed_count") or 0)
+            merged_errors.extend(item_res.get("errors") or [])
             if item_res.get("error"):
                 errors.append(str(item_res["error"]))
         sorted_counts = dict(sorted(merged_counts.items(), key=lambda kv: (-kv[1], kv[0])))
         out: dict[str, Any] = {
             "dry_run": dry_run,
+            "graph_only": graph_only,
+            "reset_graph": reset_graph,
             "count": len(merged_targets),
             "targets": merged_targets,
+            "failed_count": failed_total,
+            "errors": merged_errors,
             "provider": first_res.get("provider", "unknown"),
             "model": first_res.get("model", "unknown"),
             "effort": first_res.get("effort", "default"),
@@ -3079,6 +3148,14 @@ def cmd_regenerate(args) -> int:
             mismatch_note = f" (mismatch: {res['mismatch_count']})" if res.get("mismatch_count") else ""
             print(f"• Model distribution (total={res.get('total_documents', 0)}): {summary_parts}{mismatch_note}")
         print(f"• Execution target   : provider={res.get('provider')} model={res.get('model')} effort={res.get('effort')} source={res.get('effective_source', 'admin')}")
+        scope = res.get("reset_scope")
+        if isinstance(scope, dict):
+            print("• Graph reset scope  :")
+            print(f"    Entities / relations / embeddings       : {scope.get('entities', 0)} / {scope.get('relations', 0)} / {scope.get('embeddings', 0)}")
+            print(f"    Propositions / evidence / proposals     : {scope.get('propositions', 0)} / {scope.get('proposition_evidence', 0)} / {scope.get('proposals', 0)}")
+            print(f"    Outbound bridges (total/preserved/ingest): {scope.get('outbound_bridges_total', 0)} / {scope.get('outbound_bridges_preserved', 0)} / {scope.get('outbound_bridges_ingest', 0)} (suggestions={scope.get('outbound_bridge_suggestions', 0)})")
+            print(f"    Inbound bridges / pending suggestions   : {scope.get('inbound_bridges', 0)} / {scope.get('inbound_bridge_suggestions', 0)}")
+            print(f"    Preserved extractions / renditions      : {scope.get('extractions_preserved', 0)} / {scope.get('renditions_preserved', 0)}")
 
         if res.get("error"):
             print(f"[!] {res['error']}")
@@ -3119,6 +3196,10 @@ def cmd_regenerate(args) -> int:
         print("=" * 60)
         print("To regenerate and write to the database, add the flag --apply:")
         hint_parts: list[str] = ["claire regenerate"]
+        if kb_ref is not None:
+            hint_parts.append(f"--kb {shlex.quote(str(kb_ref))}")
+        elif theme_ref is not None:
+            hint_parts.append(f"--theme {shlex.quote(str(theme_ref))}")
         if all_themes:
             hint_parts.append("--all-themes")
         if doc_id:
@@ -3129,13 +3210,17 @@ def cmd_regenerate(args) -> int:
             hint_parts.append(f"--model {model_filter}")
         if exclude_model_filter:
             hint_parts.append(f"--exclude-model {exclude_model_filter}")
-        if getattr(args, "since", None):
-            hint_parts.append(f"--since {args.since}")
-        comp_hint = "--detail" if detail else ("--summary" if summary else ("--graph" if graph else "--all"))
+        if since_raw:
+            hint_parts.append(f"--since {since_raw}")
+        comp_hint = "--graph-only" if graph_only else ("--detail" if detail else ("--summary" if summary else ("--graph" if graph else "--all")))
         hint_parts.append(comp_hint)
+        if reset_graph:
+            hint_parts.append("--reset-graph")
         if include_renditions:
             hint_parts.append("--renditions")
         hint_parts.append("--apply")
+        if reset_graph:
+            hint_parts.append("--yes")
         print("  " + " ".join(hint_parts))
         return 0
 
@@ -3148,6 +3233,25 @@ def cmd_regenerate(args) -> int:
             return 1
         print(f"[!] {diag['error']}")
         return 1
+
+    if reset_graph and not getattr(args, "yes", False):
+        if not sys.stdin.isatty():
+            print("[!] --reset-graph with --apply in a non-interactive environment requires --yes (-y).")
+            return 1
+        scope = diag.get("reset_scope") or {}
+        kb_desc = f"#{theme.id} ({theme.label or 'personal'})" if theme else "target KB"
+        print(f"[warning] Graph reset will rebuild {diag.get('count', 0)} document(s) in KB {kb_desc}:")
+        print(f"  entities={scope.get('entities', 0)}, relations={scope.get('relations', 0)}, embeddings={scope.get('embeddings', 0)}, propositions={scope.get('propositions', 0)}")
+        print(f"  outbound bridges preserved={scope.get('outbound_bridges_preserved', 0)}, ingest={scope.get('outbound_bridges_ingest', 0)}; inbound bridges={scope.get('inbound_bridges', 0)}")
+        print(f"  extractions preserved={scope.get('extractions_preserved', 0)}, renditions preserved={scope.get('renditions_preserved', 0)}")
+        try:
+            answer = input("Proceed with SQLite checkpoint, graph reset, and rebuild? [y/N]: ").strip().lower()
+        except (EOFError, KeyboardInterrupt):
+            print("\nAborted.")
+            return 1
+        if answer not in ("y", "yes"):
+            print("Aborted.")
+            return 1
 
     total_targets = diag.get("count", 0)
     per_kb_apply: list[tuple[Any | None, dict[str, Any]]] = []
@@ -3165,14 +3269,29 @@ def cmd_regenerate(args) -> int:
 
     if getattr(args, "json", False):
         print(json.dumps(res, ensure_ascii=False, indent=2))
-        return 0
+        return 1 if int(res.get("failed_count", 0) or 0) > 0 else 0
 
     print("claire: Regeneration of the document components is complete")
     print("=" * 60)
     print(f"• Documents updated: {res['count']}")
     print(f"• Provider         : {res.get('provider')} (model: {res.get('model')}, effort: {res.get('effort')}, source: {res.get('effective_source', 'admin')})")
+    if res.get("checkpoint_path"):
+        print(f"• Checkpoint       : {res['checkpoint_path']}")
+    if res.get("reset_counts"):
+        rc = res["reset_counts"]
+        print(f"• Reset counts     : entities={rc.get('entities', 0)}, relations={rc.get('relations', 0)}, embeddings={rc.get('embeddings', 0)}, propositions={rc.get('propositions', 0)}")
+    if res.get("bridges_restored") is not None:
+        br = res["bridges_restored"]
+        print(f"• Outbound bridges : restored={br.get('restored', 0)}, unmatched={br.get('unmatched', 0)}")
+    if res.get("inbound_bridges") is not None:
+        ib = res["inbound_bridges"]
+        print(f"• Inbound bridges  : rebound={ib.get('rebound', 0)}, staled={ib.get('staled', 0)}, suggestions_cleared={ib.get('suggestions_cleared', 0)}")
+    if res.get("failed_count"):
+        print(f"• Failed documents : {res['failed_count']}")
     for idx, t in enumerate(res["targets"], 1):
         print(f"[{idx}] {t['title']} ({t['document_id']})")
+        if t.get("error"):
+            print(f"    [!] Error: {t['error']}")
         if t.get("refetched_full"):
             print(f"    Source refetched (full length): done ({t.get('new_len', 0)} chars)")
         elif t.get("refetched"):
@@ -3195,7 +3314,7 @@ def cmd_regenerate(args) -> int:
             parts = [f"{r['template']} ({r['state']})" for r in t["renditions"]]
             print(f"    Renditions: {', '.join(parts)}")
     print("=" * 60)
-    return 0
+    return 1 if int(res.get("failed_count", 0) or 0) > 0 else 0
 
 
 def cmd_reprocess(args) -> int:
@@ -6685,12 +6804,14 @@ def build_parser() -> argparse.ArgumentParser:
                       help="document ID, share token, URL, or permalink (/silvercord/token)")
     preg.add_argument("--token", default=None, help="specific share token")
     preg.add_argument("--doc-id", default=None, help="specific document ID")
-    preg.add_argument("-c", "--component", choices=["all", "summary", "detail", "graph", "format"], default=None,
-                      help="component to regenerate: all, summary, detail, graph, format")
+    preg.add_argument("-c", "--component", choices=["all", "summary", "detail", "graph", "graph-only", "format"], default=None,
+                      help="component to regenerate: all, summary, detail, graph, graph-only, format")
     preg.add_argument("--summary", action="store_true", help="regenerate summary only (default if no component specified)")
     preg.add_argument("--detail", action="store_true", help="regenerate readable detail text only")
     preg.add_argument("--renditions", action="store_true", help="also regenerate existing additional renditions when regenerating detail")
     preg.add_argument("--graph", action="store_true", help="re-extract entities and relations, updating knowledge graph")
+    preg.add_argument("--graph-only", action="store_true", help="re-extract entities and relations only while keeping stored summary, detail, and renditions")
+    preg.add_argument("--reset-graph", action="store_true", help="reset graph tables in target KB and rebuild oldest-first (requires --kb or -t/--theme)")
     preg.add_argument("--all", action="store_true", help="regenerate all components (summary, detail, graph nodes)")
     preg.add_argument("--corrupted", action="store_true",
                       help="automatically scan and target all documents with corrupted AsciiDoc syntax in summary")
@@ -6714,6 +6835,7 @@ def build_parser() -> argparse.ArgumentParser:
     preg.add_argument("--effort", default=None, help="LLM reasoning effort level (e.g. low, medium, high)")
     preg.add_argument("--format", choices=["adoc"], default=None, help="detail render format (adoc only, RD23)")
     preg.add_argument("--json", action="store_true", help="output result in JSON format")
+    preg.add_argument("--kb", default=None, help="target knowledge base ('personal', 18-digit number, internal ID, or label)")
     preg.add_argument("-t", "--theme", default=None, help="target theme ID, sequence number, or label")
     preg.set_defaults(func=cmd_regenerate)
 

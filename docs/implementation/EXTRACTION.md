@@ -25,6 +25,18 @@ The steps, in order (the page `/support/pipeline` shows them with the model of e
 11. **Model lineage.** The stages and models go to `doc.meta["model_lineage"]`.
 12. **Alias correction Detect and cross-layer suggestions.** After the commit, `detect_alias_corrections_after_ingest` makes the correction cases of the entities of step 7 (§4.7). Next, `src/claire/collaboration/layer_lexicon.py::detect_bridge_suggestions` scans unbridged entities with `norm_name` or alias length `>= 3` against unsubscribed active public themes (`CB8`, TBox compatibility, and at least 1 document-level co-occurrence signal) and inserts `pending` rows into `cross_layer_bridge_suggestions`. Neither post-commit step calls an LLM. A failure writes a warning and does not fail the ingest.
 
+### 1.1 Graph-only re-extraction and full-KB graph reset [code]
+
+When `src/claire/ingest/pipeline.py::extract_resolve_store` runs with `graph_only=True`:
+
+- **Preserved text, summary, detail, and lineage.** Before `before_store` or logging, it reads `prior_summary` (`src/claire/store/db.py::latest_extraction_summary`) and `prior_lineage` (`doc.meta["model_lineage"]`). It skips step 4 (`provider.summarize_document`) and step 6 (`ensure_document_detail`), leaving `report.detail_rendered = False`, `documents.detail`, `documents.detail_html`, and `document_renditions` untouched. When `dbm.log_extraction` writes the new `extractions` row, it replaces `"summary"` in `raw_response` JSON with `prior_summary` (or `""` if none existed), and merges preserved `"summarize"` and `"render_detail"` entries from `prior_lineage` back into `doc.meta["model_lineage"]` and `report.model_lineage`.
+- **Skipped contribution side effects.** It skips `_start_contribution_revisions` and `_auto_contribute_document`, while still running `_match_document_theme`, `detect_alias_corrections_after_ingest`, and `_detect_bridge_suggestions_after_ingest`.
+
+When `src/claire/ingest/service.py::IngestService.regenerate_components` runs with `reset_graph=True` and `graph_only=True` (`--reset-graph --graph-only`):
+
+- **Graph-only reset (`src/claire/store/db.py::reset_graph_only`).** After `src/claire/store/db.py::checkpoint_database` creates a SQLite snapshot and `src/claire/store/layer_bridges.py::snapshot_preserved_outbound_bridges` captures active/non-rejected `manual` and `suggestion_accepted` outbound bridges, `reset_graph_only` clears `entities`, `entities_fts`, `relations`, `embeddings`, `propositions`, `proposition_evidence`, `proposals`, source-KB `cross_layer_bridges` and `cross_layer_bridge_suggestions`, and `documents.meta["resolution_log"]`. It preserves `extractions`, `documents` (`raw_text`, `detail`, `detail_html`, `title`), `document_renditions`, `document_presentations`, `permalinks`, other `documents.meta` keys (such as `model_lineage`), and other KBs' rows.
+- **Permalink revival and cross-layer bridge recovery.** Rebuilding extracted documents oldest-first lets `src/claire/store/permalinks.py::ensure` (`src/claire/store/permalinks.py::_revive_entity_row`) revive existing `/entity/<token>` permalinks when a new entity matches `(kb_id, type, norm_name)`. After document rebuilds finish, `src/claire/store/layer_bridges.py::restore_preserved_outbound_bridges` re-attaches `manual` and `suggestion_accepted` outbound bridges to rebuilt source entities (while `ingest_grounded` bridges are recreated during extraction), and `src/claire/store/layer_bridges.py::rebind_inbound_bridges_for_target_kb` rebinds inbound bridges from other KBs to matching target entities (restoring `stale` rows to `active`, marking unmatched rows `stale`, and clearing `pending` target suggestions).
+
 ## 2. Model input and output
 
 ### 2.1 Text budgets

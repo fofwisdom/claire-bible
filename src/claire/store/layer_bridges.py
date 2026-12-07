@@ -6,6 +6,7 @@ import json
 import sqlite3
 import time
 import uuid
+from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
 
@@ -655,7 +656,7 @@ def _find_norm_name_entity_in_kb(conn: sqlite3.Connection, kb_id: int, target_no
     return str(rows[0][0])
 
 
-def _retarget_bridge_to_fallback(conn: sqlite3.Connection, bridge_row: sqlite3.Row, fallback_kb_id: int | None, *, ts: float) -> tuple[bool, bool]:
+def _retarget_bridge_to_fallback(conn: sqlite3.Connection, bridge_row: sqlite3.Row | Mapping[str, Any], fallback_kb_id: int | None, *, ts: float) -> tuple[bool, bool]:
     """Rebind one bridge to fallback_kb_id or mark it stale; return (rebound, staled)."""
     bridge_id = str(bridge_row["id"])
     source_kb_id = int(bridge_row["source_kb_id"])
@@ -688,14 +689,93 @@ def _retarget_bridge_to_fallback(conn: sqlite3.Connection, bridge_row: sqlite3.R
         (bridge_id, source_kb_id, source_entity_id, target_theme_id, matched_ent_id, bridge_kind),
     ).fetchone()
     if conflict is not None:
+        conn.execute("UPDATE cross_layer_bridges SET status='active', updated_at=? WHERE id=? AND status='stale'", (ts, str(conflict[0])))
         conn.execute("DELETE FROM cross_layer_bridges WHERE id=?", (bridge_id,))
         return True, False
 
     conn.execute(
-        "UPDATE cross_layer_bridges SET resolved_target_kb_id=?, resolved_target_entity_id=?, updated_at=? WHERE id=?",
+        "UPDATE cross_layer_bridges SET resolved_target_kb_id=?, resolved_target_entity_id=?, status='active', updated_at=? WHERE id=?",
         (fallback_kb_id, matched_ent_id, ts, bridge_id),
     )
     return True, False
+
+
+def snapshot_preserved_outbound_bridges(conn: sqlite3.Connection, kb_id: int) -> list[dict[str, Any]]:
+    """Snapshot manual and accepted outbound bridges for one knowledge base before graph reset."""
+    if not _table_exists(conn, "cross_layer_bridges"):
+        return []
+    rows = conn.execute(
+        """
+        SELECT e.norm_name, e.type, b.source_document_id, b.target_theme_id, b.resolved_target_kb_id, b.resolved_target_entity_id, b.target_norm_name, b.target_entity_type, b.bridge_kind, b.origin, b.status, b.confidence, b.rationale
+        FROM cross_layer_bridges b
+        JOIN entities e ON e.id = b.source_entity_id AND e.kb_id = b.source_kb_id
+        WHERE b.source_kb_id = ? AND b.origin IN ('manual', 'suggestion_accepted') AND b.status != 'rejected'
+        ORDER BY b.created_at ASC, b.id ASC
+        """,
+        (int(kb_id),),
+    ).fetchall()
+    cols = ("source_norm_name", "source_entity_type", "source_document_id", "target_theme_id", "resolved_target_kb_id", "resolved_target_entity_id", "target_norm_name", "target_entity_type", "bridge_kind", "origin", "status", "confidence", "rationale")
+    return [_row_dict(cols, r) for r in rows]
+
+
+def restore_preserved_outbound_bridges(conn: sqlite3.Connection, kb_id: int, snapshots: list[dict[str, Any]], *, now: float | None = None) -> dict[str, int]:
+    """Restore snapshotted manual or accepted outbound bridges onto rebuilt entities."""
+    counts = {"restored": 0, "unmatched": 0}
+    if not snapshots:
+        return counts
+    if not _table_exists(conn, "cross_layer_bridges"):
+        counts["unmatched"] = len(snapshots)
+        return counts
+    ts = time.time() if now is None else float(now)
+    source_kb = int(kb_id)
+    for snap in snapshots:
+        matched_ent_id = _find_norm_name_entity_in_kb(conn, source_kb, str(snap["source_norm_name"]), preferred_type=snap.get("source_entity_type"))
+        if matched_ent_id is None:
+            counts["unmatched"] += 1
+            continue
+        upsert_bridge(
+            conn,
+            source_kb_id=source_kb,
+            source_entity_id=matched_ent_id,
+            source_document_id=snap.get("source_document_id"),
+            target_theme_id=int(snap["target_theme_id"]),
+            resolved_target_kb_id=snap.get("resolved_target_kb_id"),
+            resolved_target_entity_id=snap.get("resolved_target_entity_id"),
+            target_norm_name=str(snap["target_norm_name"]),
+            target_entity_type=str(snap["target_entity_type"]),
+            bridge_kind=str(snap["bridge_kind"]),
+            origin=str(snap["origin"]),
+            status=str(snap["status"]),
+            confidence=float(snap["confidence"]),
+            rationale=str(snap.get("rationale") or ""),
+            now=ts,
+        )
+        counts["restored"] += 1
+    return counts
+
+
+def rebind_inbound_bridges_for_target_kb(conn: sqlite3.Connection, target_kb_id: int, *, now: float | None = None) -> dict[str, int]:
+    """Rebind active or stale inbound bridges to rebuilt target entities and clear pending target suggestions."""
+    counts = {"rebound": 0, "staled": 0, "suggestions_cleared": 0}
+    ts = time.time() if now is None else float(now)
+    tgt_kb = int(target_kb_id)
+    if _table_exists(conn, "cross_layer_bridges"):
+        cols = ("id", "source_kb_id", "source_entity_id", "target_theme_id", "resolved_target_kb_id", "resolved_target_entity_id", "target_norm_name", "target_entity_type", "bridge_kind", "status")
+        rows = conn.execute(
+            f"SELECT {', '.join(cols)} FROM cross_layer_bridges WHERE resolved_target_kb_id=? AND status IN ('active', 'stale') ORDER BY created_at ASC, id ASC",
+            (tgt_kb,),
+        ).fetchall()
+        for row in rows:
+            brow = _row_dict(cols, row)
+            rebound, staled = _retarget_bridge_to_fallback(conn, brow, tgt_kb, ts=ts)
+            if rebound:
+                counts["rebound"] += 1
+            if staled:
+                counts["staled"] += 1
+    if _table_exists(conn, "cross_layer_bridge_suggestions"):
+        cur = conn.execute("DELETE FROM cross_layer_bridge_suggestions WHERE target_kb_id=? AND status='pending'", (tgt_kb,))
+        counts["suggestions_cleared"] = cur.rowcount if cur.rowcount > 0 else 0
+    return counts
 
 
 def on_theme_merged(conn: sqlite3.Connection, *, source_theme_id: int, target_theme_id: int, now: float | None = None) -> dict[str, int]:

@@ -34,6 +34,7 @@ from ..core.secret_scrub import scrub_exception, scrub_text
 from ..store import auth_db as _auth_db
 from ..retrieval.query import SearchMode
 from ..store import db as dbm
+from ..store import layer_bridges
 from ..store.knowledge_base import KnowledgeBaseNotFound, get_kb_manager, personal_kb_label
 from ..store.vectors import make_vector_store
 from .extraction_mode import available_extraction_modes, parse_extraction_mode
@@ -1504,6 +1505,8 @@ class IngestService:
         summary: bool = False,
         detail: bool = False,
         graph: bool = False,
+        graph_only: bool = False,
+        reset_graph: bool = False,
         all_components: bool = False,
         corrupted_summary: bool = False,
         corrupted_detail: bool = False,
@@ -1545,11 +1548,21 @@ class IngestService:
         from ..extract.table_budget import extract_tables_from_text
         from .pipeline import ensure_document_detail
 
-        # 컴포넌트 기본값 결정 (아무것도 지정 안 했으면 summary 를 기본 대상으로 간주)
-        do_refetch = refetch or refetch_full
-        do_graph = graph or all_components or do_refetch
-        do_summary = summary or all_components or do_graph
-        do_detail = detail or all_components or do_graph
+        # Fail-closed validation before any DB inspection or mutation.
+        if graph_only and any((summary, detail, all_components, refetch, refetch_full, include_renditions)):
+            raise ValueError("--graph-only cannot be combined with summary, detail, all, renditions, or refetch options")
+        if reset_graph:
+            if not (graph_only or graph or all_components):
+                raise ValueError("--reset-graph requires --graph-only, --graph, or --all")
+            if any((target, token, doc_id, corrupted_summary, corrupted_detail, missing_summary, tables, model is not None, exclude_model is not None, since is not None)):
+                raise ValueError("--reset-graph rebuilds the full target KB and cannot be combined with single-document or partial filters")
+
+        # Component defaults (summary is the default when no component is selected).
+        do_refetch = bool(refetch or refetch_full)
+        do_graph_only = bool(graph_only)
+        do_graph = bool(graph or all_components or do_refetch or do_graph_only)
+        do_summary = False if do_graph_only else bool(summary or all_components or do_graph)
+        do_detail = False if do_graph_only else bool(detail or all_components or do_graph)
         if not do_summary and not do_detail and not do_graph:
             do_summary = True
 
@@ -1572,77 +1585,88 @@ class IngestService:
             return False
 
         try:
-            # 1. 대상 document_id 목록 해소
+            # 1. Resolve target document_id list
             target_ids: list[str] = []
             resolved_token = token
-
-            if target or token or doc_id:
-                matched = dbm.resolve_document_targets(
-                    conn,
-                    target=target,
-                    token=token,
-                    doc_id=doc_id,
-                    kb_id=self.kb_id,
-                )
-                for m in matched:
-                    if m["id"] not in target_ids:
-                        target_ids.append(m["id"])
-
-            # 대상이 특정되지 않고 tables, model/since 필터, corrupted_summary 이거나 전체 스캔인 경우
+            reset_scope = dbm.inspect_graph_reset_scope(conn, self.kb_id) if reset_graph else None
             model_filter_active = model is not None or exclude_model is not None or since is not None
-            audit_res = dbm.audit_document_models(
-                conn,
-                kb_id=self.kb_id,
-                model=model,
-                exclude_model=exclude_model,
-                since=since,
-            ) if model_filter_active else None
-            audit_by_doc: dict[str, dict[str, Any]] = (
-                {item["document_id"]: item for item in audit_res["documents"]}
-                if audit_res is not None
-                else {}
-            )
+            audit_res: dict[str, Any] | None = None
+            audit_by_doc: dict[str, dict[str, Any]] = {}
 
-            if tables:
-                table_docs = dbm.documents_with_tables(conn, limit=0, check_detail=True, kb_id=self.kb_id)
-                for td in table_docs:
-                    did = td["id"]
-                    if did not in target_ids:
-                        target_ids.append(did)
-            elif missing_summary:
-                rows = conn.execute(
-                    "SELECT id FROM documents WHERE kb_id=? AND coalesce(extraction_status, 'extracted') != 'pending' ORDER BY id DESC",
-                    (self.kb_id,),
-                ).fetchall()
-                for r in rows:
-                    did = r["id"]
-                    if did not in target_ids and dbm.latest_extraction_summary(conn, did, kb_id=self.kb_id) is None:
-                        target_ids.append(did)
-            elif model_filter_active and not target_ids and not target and not token and not doc_id:
-                assert audit_res is not None
-                target_ids = [item["document_id"] for item in audit_res["documents"]]
-            elif not model_filter_active and (corrupted_summary or (not target_ids and not target and not token and not doc_id)):
-                rows = conn.execute(
-                    "SELECT document_id, raw_response FROM extractions WHERE kb_id=? ORDER BY id DESC",
-                    (self.kb_id,),
-                ).fetchall()
-                seen_docs: set[str] = set()
-                for r in rows:
-                    did = r["document_id"]
-                    if did in seen_docs:
-                        continue
-                    seen_docs.add(did)
-                    raw_resp = r["raw_response"] or ""
-                    try:
-                        curr_summ = _json.loads(raw_resp).get("summary", "")
-                    except Exception:
-                        curr_summ = ""
-                    if _is_corrupted_adoc(curr_summ) and did not in target_ids:
-                        target_ids.append(did)
+            if reset_graph:
+                rows = dbm.documents_timeline(conn, 1000000, kb_id=self.kb_id)
+                target_ids = [
+                    r["id"]
+                    for r in rows
+                    if ((r["extraction_status"] or "extracted") if "extraction_status" in r.keys() else "extracted") != "pending"
+                ][::-1]
+            else:
+                if target or token or doc_id:
+                    matched = dbm.resolve_document_targets(
+                        conn,
+                        target=target,
+                        token=token,
+                        doc_id=doc_id,
+                        kb_id=self.kb_id,
+                    )
+                    for m in matched:
+                        if m["id"] not in target_ids:
+                            target_ids.append(m["id"])
 
-            if model_filter_active and target_ids and (target or token or doc_id or tables or missing_summary):
-                allowed_ids = set(audit_by_doc)
-                target_ids = [did for did in target_ids if did in allowed_ids]
+                # 대상이 특정되지 않고 tables, model/since 필터, corrupted_summary 이거나 전체 스캔인 경우
+                audit_res = dbm.audit_document_models(
+                    conn,
+                    kb_id=self.kb_id,
+                    model=model,
+                    exclude_model=exclude_model,
+                    since=since,
+                ) if model_filter_active else None
+                audit_by_doc = (
+                    {item["document_id"]: item for item in audit_res["documents"]}
+                    if audit_res is not None
+                    else {}
+                )
+
+                if tables:
+                    table_docs = dbm.documents_with_tables(conn, limit=0, check_detail=True, kb_id=self.kb_id)
+                    for td in table_docs:
+                        did = td["id"]
+                        if did not in target_ids:
+                            target_ids.append(did)
+                elif missing_summary:
+                    rows = conn.execute(
+                        "SELECT id FROM documents WHERE kb_id=? AND coalesce(extraction_status, 'extracted') != 'pending' ORDER BY id DESC",
+                        (self.kb_id,),
+                    ).fetchall()
+                    for r in rows:
+                        did = r["id"]
+                        if did not in target_ids and dbm.latest_extraction_summary(conn, did, kb_id=self.kb_id) is None:
+                            target_ids.append(did)
+                elif model_filter_active and not target_ids and not target and not token and not doc_id:
+                    assert audit_res is not None
+                    target_ids = [item["document_id"] for item in audit_res["documents"]]
+                elif not model_filter_active and (corrupted_summary or (not target_ids and not target and not token and not doc_id)):
+                    rows = conn.execute(
+                        "SELECT document_id, raw_response FROM extractions WHERE kb_id=? ORDER BY id DESC",
+                        (self.kb_id,),
+                    ).fetchall()
+                    seen_docs: set[str] = set()
+                    for r in rows:
+                        did = r["document_id"]
+                        if did in seen_docs:
+                            continue
+                        seen_docs.add(did)
+                        raw_resp = r["raw_response"] or ""
+                        try:
+                            curr_summ = _json.loads(raw_resp).get("summary", "")
+                        except Exception:
+                            curr_summ = ""
+                        if _is_corrupted_adoc(curr_summ) and did not in target_ids:
+                            target_ids.append(did)
+
+                if model_filter_active and target_ids and (target or token or doc_id or tables or missing_summary):
+                    allowed_ids = set(audit_by_doc)
+                    target_ids = [did for did in target_ids if did in allowed_ids]
 
             if not target_ids:
                 error_msg = "No matching documents found."
@@ -1652,18 +1676,24 @@ class IngestService:
                     error_msg = "No documents with missing summaries detected in database."
                 elif model_filter_active:
                     error_msg = "No documents matching the specified model or time filter."
-                elif not target and not token and not doc_id:
+                elif not reset_graph and not target and not token and not doc_id:
                     error_msg = "No corrupted summaries detected in database."
                 out_empty: dict[str, Any] = {
                     "dry_run": not force,
+                    "graph_only": do_graph_only,
+                    "reset_graph": bool(reset_graph),
                     "count": 0,
                     "targets": [],
+                    "failed_count": 0,
+                    "errors": [],
                     "error": error_msg,
                     "provider": getattr(self.provider, "name", "unknown"),
                     "model": getattr(self.provider, "model", "unknown"),
                     "effort": provider_effort(self.provider, "default"),
                     "effective_source": getattr(getattr(self, "provider_context", None), "source", "admin"),
                 }
+                if reset_scope is not None:
+                    out_empty["reset_scope"] = reset_scope
                 if audit_res is not None:
                     out_empty["model_counts"] = audit_res["model_counts"]
                     out_empty["total_documents"] = audit_res["total_documents"]
@@ -1752,6 +1782,22 @@ class IngestService:
                         self.provider.effort = validated_effort
 
                     try:
+                        checkpoint_path: str | None = None
+                        reset_counts: dict[str, int] | None = None
+                        preserved_bridges: list[dict[str, Any]] = []
+                        bridges_restored: dict[str, int] | None = None
+                        inbound_bridges: dict[str, int] | None = None
+                        failed_count = 0
+                        errors: list[dict[str, str]] = []
+                        if force and reset_graph:
+                            checkpoint_dest = Path(self.s.data_dir) / "backups" / f"pre_reset_graph_kb{self.kb_id}_{int(time.time())}.db"
+                            if checkpoint_dest.exists():
+                                checkpoint_dest = Path(self.s.data_dir) / "backups" / f"pre_reset_graph_kb{self.kb_id}_{time.time_ns()}.db"
+                            dbm.checkpoint_database(self.s.db_file, checkpoint_dest)
+                            checkpoint_path = str(checkpoint_dest)
+                            preserved_bridges = layer_bridges.snapshot_preserved_outbound_bridges(conn, self.kb_id)
+                            reset_counts = dbm.reset_graph_only(conn, self.kb_id) if do_graph_only else (dbm.reset_graph(conn, kb_id=self.kb_id) or dict(reset_scope or {}))
+
                         for idx, did in enumerate(target_ids, 1):
                             doc = dbm.get_document(conn, did, kb_id=self.kb_id)
                             if not doc:
@@ -1831,7 +1877,9 @@ class IngestService:
                                 info["actions"].append("refetch_full_content")
                             elif refetch:
                                 info["actions"].append("refetch_content")
-                            if do_graph:
+                            if do_graph_only:
+                                info["actions"].append("extract_graph_only")
+                            elif do_graph:
                                 info["actions"].append("extract_and_link_graph_nodes")
                             if do_summary and not do_graph:
                                 info["actions"].append("regenerate_summary")
@@ -1930,20 +1978,30 @@ class IngestService:
                                     def _rollback_old_graph(did: str = did) -> None:
                                         dbm.rollback_document_graph_contributions(conn, [did], prune_orphans=True, kb_id=self.kb_id)
 
-                                    ok, err = extract_resolve_store(
-                                        conn,
-                                        self.provider,
-                                        vstore,
-                                        doc,
-                                        report,
-                                        format=target_fmt,
-                                        on_progress=step_cb,
-                                        effort=effort,
-                                        kb_id=self.kb_id,
-                                        before_store=_rollback_old_graph,
-                                    )
+                                    try:
+                                        ok, err = extract_resolve_store(
+                                            conn,
+                                            self.provider,
+                                            vstore,
+                                            doc,
+                                            report,
+                                            format=target_fmt,
+                                            on_progress=step_cb,
+                                            effort=effort,
+                                            kb_id=self.kb_id,
+                                            settings=self.s,
+                                            before_store=None if reset_graph else _rollback_old_graph,
+                                            graph_only=do_graph_only,
+                                        )
+                                    except Exception as exc:  # noqa: BLE001
+                                        ok, err = False, error_text(exc)
                                     if not ok:
-                                        info["error"] = err
+                                        if conn.in_transaction:
+                                            conn.rollback()
+                                        err_msg = str(err or "extract_resolve_store failed")
+                                        info["error"] = err_msg
+                                        failed_count += 1
+                                        errors.append({"document_id": did, "error": err_msg})
                                     else:
                                         info["new_summary"] = _clean_summary(report.summary)
                                         info["entities_created"] = report.entities_created
@@ -1951,11 +2009,12 @@ class IngestService:
                                         info["new_entity_names"] = report.new_entity_names
                                         info["linked_entity_names"] = report.linked_entity_names
                                         info["relations_added"] = report.relations_added
-                                        info["detail_format"] = target_fmt
+                                        if not do_graph_only:
+                                            info["detail_format"] = target_fmt
                                         detail_succeeded = bool(report.detail_rendered)
 
-                                        if self.s.auto_expand and self.s.expand_max > 0 and not doc.partial:
-                                             dbm.enqueue_expand(conn, did, kb_id=self.kb_id)
+                                        if not do_graph_only and self.s.auto_expand and self.s.expand_max > 0 and not doc.partial:
+                                            dbm.enqueue_expand(conn, did, kb_id=self.kb_id)
                                 else:
                                     if do_summary:
                                         # 요약만 단독 재추출 (엔티티/관계 보존)
@@ -2071,9 +2130,21 @@ class IngestService:
                                             rendition_results.append({"template": tpl, "state": "made" if r_ok else "failed", "error": "" if r_ok else scrub_text(r_errors[0] if r_errors else "model error")})
                                         info["renditions"] = rendition_results
 
-                            if not info.get("error"):
+                            if info.get("error"):
+                                if not any(e.get("document_id") == did for e in errors):
+                                    failed_count += 1
+                                    errors.append({"document_id": did, "error": str(info["error"])})
+                            else:
                                 info["updated"] = True
                             targets_info.append(info)
+
+                        if force and reset_graph:
+                            bridges_restored = layer_bridges.restore_preserved_outbound_bridges(conn, self.kb_id, preserved_bridges)
+                            inbound_bridges = layer_bridges.rebind_inbound_bridges_for_target_kb(conn, self.kb_id)
+                            kb_row = conn.execute("SELECT is_personal FROM knowledge_bases WHERE id=?", (int(self.kb_id),)).fetchone()
+                            if kb_row is not None and int(kb_row[0] or 0) == 1:
+                                worldview_mod.recompute_personal_worldview(conn, int(self.kb_id))
+                            conn.commit()
 
                         if job is not None and hasattr(job, "update"):
                             # A target with an error is a failure: the job does not show "complete" for it.
@@ -2093,13 +2164,24 @@ class IngestService:
                                 )
                         out_payload: dict[str, Any] = {
                             "dry_run": not force,
+                            "graph_only": do_graph_only,
+                            "reset_graph": bool(reset_graph),
                             "count": len(targets_info),
                             "targets": targets_info,
+                            "failed_count": failed_count,
+                            "errors": errors,
                             "provider": getattr(self.provider, "name", "unknown"),
                             "model": getattr(self.provider, "model", "unknown"),
                             "effort": provider_effort(self.provider, "default"),
                             "effective_source": getattr(getattr(self, "provider_context", None), "source", "admin"),
                         }
+                        if reset_scope is not None:
+                            out_payload["reset_scope"] = reset_scope
+                        if force and reset_graph:
+                            out_payload["checkpoint_path"] = checkpoint_path
+                            out_payload["reset_counts"] = reset_counts
+                            out_payload["bridges_restored"] = bridges_restored
+                            out_payload["inbound_bridges"] = inbound_bridges
                         if audit_res is not None:
                             out_payload["model_counts"] = audit_res["model_counts"]
                             out_payload["total_documents"] = audit_res["total_documents"]
