@@ -5,7 +5,7 @@ const { authenticateWithCookie, watchErrors, expectNoRawKeys } = require('./supp
 
 test.use({ serviceWorkers: 'block' });
 
-const SCREENSHOT_DIR = '/home/fow/.gemini/antigravity/brain/1852a497-b8ef-4e61-adc6-f4f0c76650e9';
+const SCREENSHOT_DIR = path.join('test-results', 'theme-and-shared-kb-workspace');
 
 function buildPayload(title, bodyText, entities = [], relations = [], extra = {}) {
   return {

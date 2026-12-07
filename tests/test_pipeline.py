@@ -213,30 +213,6 @@ def _long(seed: str, n: int = 120) -> str:
     return " ".join(f"{seed}{i}" for i in range(n))
 
 
-def test_near_duplicate_is_skipped():
-    """다른 canonical·다른 content_hash 인데 본문이 ~동일하면 근사중복으로 skip(노드 안 생김).
-
-    실측 패턴 재현: arxiv `/abs/x` 와 `/abs/xv1` 처럼 URL 만 다르고 본문이 거의 같은 경우.
-    """
-    conn = _db()
-    vstore = VectorStore(conn, "brute")
-    body = "deep learning model trains on tokens " + _long("w")
-    d1 = Document(url="https://arxiv.org/abs/2606.17551",
-                  canonical_url="https://arxiv.org/abs/2606.17551",
-                  title="Reversal Q-Learning", raw_text=body,
-                  source_type="web", content_hash="ha")
-    # v1: URL 도 다르고 본문도 한 단어 추가(content_hash 다름) → ①② 게이트 비껴감.
-    d2 = Document(url="https://arxiv.org/abs/2606.17551v1",
-                  canonical_url="https://arxiv.org/abs/2606.17551v1",
-                  title="Reversal Q-Learning", raw_text=body + " extra",
-                  source_type="web", content_hash="hb")
-    r1 = ingest("x", conn=conn, provider=MockProvider(), vstore=vstore, fetch_fn=_fetch_doc(d1))
-    r2 = ingest("x", conn=conn, provider=MockProvider(), vstore=vstore, fetch_fn=_fetch_doc(d2))
-    assert not r1.duplicate and r2.duplicate          # 두번째는 근사중복
-    assert r2.document_id == r1.document_id
-    assert dbm.counts(conn)["documents"] == 1          # 중복 노드 안 생김
-
-
 def test_near_dup_gate_ignores_short_and_partial():
     """짧은 글·partial(x.com 트윗 등)은 근사중복 게이트 대상에서 제외 → 오병합 방지."""
     conn = _db()
@@ -268,40 +244,6 @@ def test_distinct_long_docs_not_merged():
     r2 = ingest("x", conn=conn, provider=MockProvider(), vstore=vstore, fetch_fn=_fetch_doc(d2))
     assert not r2.duplicate
     assert dbm.counts(conn)["documents"] == 2
-
-
-def test_merge_documents_repoints_and_deletes():
-    """근사중복 병합: loser 를 가리키는 모든 참조를 keeper 로 옮기고 loser 문서 삭제."""
-    from claire.ontology.base import Entity, Relation
-
-    conn = _db()
-    A = Document(id="doc_keep", url="https://arxiv.org/abs/1", title="P",
-                 raw_text="x" * 600, source_type="web", content_hash="hA")
-    B = Document(id="doc_lose", url="https://arxiv.org/abs/1v1", title="P",
-                 raw_text="x" * 600, source_type="web", content_hash="hB")
-    dbm.insert_document(conn, A)
-    dbm.insert_document(conn, B)
-    # 엔티티 sources 가 양쪽을 가리킴(중복) → keeper 로 합쳐 dedupe 되어야.
-    e = Entity(id="ent_1", type="Article", name="Paper", sources=["doc_keep", "doc_lose"])
-    dbm.upsert_entity(conn, e)
-    e2 = Entity(id="ent_2", type="Org", name="OnlyB", sources=["doc_lose"])
-    dbm.upsert_entity(conn, e2)
-    dbm.upsert_relation(conn, Relation(id="rel_1", type="authored_by",
-                                       source_id="ent_1", target_id="ent_2",
-                                       sources=["doc_lose"]))
-    ib = dbm.log_inbox(conn, source="t", payload="p", kind="url")
-    dbm.update_inbox(conn, ib, status="done", document_id="doc_lose")
-
-    res = dbm.merge_documents(conn, "doc_keep", ["doc_lose"])
-    assert res["deleted"] == 1
-    assert dbm.get_document_row(conn, "doc_lose") is None
-    assert dbm.get_document_row(conn, "doc_keep") is not None
-    assert dbm.get_entity(conn, "ent_1").sources == ["doc_keep"]   # dedupe
-    assert dbm.get_entity(conn, "ent_2").sources == ["doc_keep"]   # repoint
-    rel = conn.execute("SELECT sources FROM relations WHERE id='rel_1'").fetchone()
-    assert "doc_keep" in rel["sources"] and "doc_lose" not in rel["sources"]
-    row = conn.execute("SELECT document_id FROM raw_inbox WHERE id=?", (ib,)).fetchone()
-    assert row["document_id"] == "doc_keep"
 
 
 def test_minhash_estimate_and_signature():
@@ -447,67 +389,6 @@ def test_ingest_detail_failure_recorded():
     assert dbm.get_document_detail(conn, rep.document_id) is None
 
 
-def test_merge_documents_migrates_renditions_and_retracts_published_losers():
-    """merge_documents retracts published losers and migrates missing additional renditions by updated_at DESC."""
-    from claire.federation.knowledge import outbox as kf_outbox
-    from claire.store import accounts as accounts_store
-    from claire.store import document_renditions as renditions_store
-    from claire.store import federation as federation_store
-    from claire.store import plus_ones
-
-    conn = _db()
-    acct = accounts_store.AccountStore(conn).create_member(username="alice", display_name="Alice")
-    salt = accounts_store.AccountStore(conn).id_salt()
-    now = 1800000100.0
-    for did, title in (("doc_keep", "Keeper"), ("doc_lose_1", "Loser 1"), ("doc_lose_2", "Loser 2")):
-        dbm.insert_document(conn, Document(id=did, url=f"https://example.org/{did}", canonical_url=f"https://example.org/{did}", title=title, raw_text="Body " * 80, source_type="web", content_hash=f"h_{did}"), kb_id=0)
-        dbm.set_document_detail(conn, did, f"= {title}\n\nStandard body.", format="adoc", html=f"<p>{title}</p>", kb_id=0)
-        renditions_store.record_primary(conn, did, 0, lineage={"provider": "mock", "model": "m"}, now=now)
-
-    renditions_store.store_additional(conn, "doc_keep", 0, template="concise", detail="= Keeper concise\n\nKeep me.", lineage={"provider": "mock"}, now=now + 1)
-    renditions_store.store_additional(conn, "doc_lose_1", 0, template="concise", detail="= Loser1 concise\n\nSkip me.", lineage={"provider": "mock"}, now=now + 50)
-    renditions_store.store_additional(conn, "doc_lose_1", 0, template="academic", detail="= Loser1 academic\n\nOlder academic.", lineage={"provider": "mock"}, now=now + 10)
-    renditions_store.store_additional(conn, "doc_lose_2", 0, template="academic", detail="= Loser2 academic\n\nNewer academic.", lineage={"provider": "mock"}, now=now + 30)
-
-    keep_obj, _, _ = federation_store.publish_document(conn, account_id=acct.id, kb_id=0, document_id="doc_keep", published_by_account_id=acct.id, salt=salt, now=now + 60)
-    lose1_obj, _, _ = federation_store.publish_document(conn, account_id=acct.id, kb_id=0, document_id="doc_lose_1", published_by_account_id=acct.id, salt=salt, now=now + 61)
-    lose2_obj, _, _ = federation_store.publish_document(conn, account_id=acct.id, kb_id=0, document_id="doc_lose_2", published_by_account_id=acct.id, salt=salt, now=now + 62)
-
-    lose1_rends = {r.template: r.public_id for r in federation_store.rendition_objects_of(conn, lose1_obj.public_id)}
-    lose2_rends = {r.template: r.public_id for r in federation_store.rendition_objects_of(conn, lose2_obj.public_id)}
-    federation_store.record_body_reader(conn, lose1_rends["concise"], "https://remote.example/ap/actors/server", now=now + 65)
-    plus_ones.add(conn, lose1_obj.public_id, actor_iri="https://remote.example/ap/actors/1", actor_host="remote.example", activity_iri="https://remote.example/a/1", now=now + 66)
-    plus_ones.add(conn, lose1_rends["concise"], actor_iri="https://remote.example/ap/actors/1", actor_host="remote.example", activity_iri="https://remote.example/a/2", now=now + 67)
-    conn.commit()
-
-    res = dbm.merge_documents(conn, "doc_keep", ["doc_lose_1", "doc_lose_2"], kb_id=0)
-    assert res["deleted"] == 2
-    assert res["renditions_migrated"] == 1
-
-    keep_renditions = {r.template: r for r in renditions_store.list_renditions(conn, "doc_keep", 0)}
-    assert sorted(keep_renditions) == ["academic", "concise", "standard"]
-    assert "Keep me." in (keep_renditions["concise"].detail or "")
-    assert "Newer academic." in (keep_renditions["academic"].detail or "")
-
-    assert federation_store.get_tombstone(conn, lose1_obj.public_id) is not None
-    assert federation_store.get_tombstone(conn, lose2_obj.public_id) is not None
-    assert federation_store.get_tombstone(conn, lose1_rends["concise"]) is not None
-    assert federation_store.get_tombstone(conn, lose2_rends["academic"]) is not None
-    assert plus_ones.counts(conn, lose1_obj.public_id)["total"] == 0
-    assert plus_ones.counts(conn, lose1_rends["concise"])["total"] == 0
-
-    del_tasks = conn.execute("SELECT object_public_id FROM federation_outbox WHERE kind='delete' ORDER BY object_public_id").fetchall()
-    assert sorted(int(r[0]) for r in del_tasks) == sorted([lose1_obj.public_id, lose2_obj.public_id])
-
-    kf_outbox.sync(conn, origin="https://claire.example.com", now=now + 70)
-    dr_tasks = conn.execute("SELECT kind, recipient FROM kf_outbox WHERE kind='delete_rendition'").fetchall()
-    assert any(r[1] == "https://remote.example/ap/actors/server" for r in dr_tasks)
-
-    keep_pub_renditions = {r.template for r in federation_store.rendition_objects_of(conn, keep_obj.public_id)}
-    assert keep_pub_renditions == {"concise", "academic"}
-    conn.close()
-
-
 def test_reingest_same_canonical_url_clears_stale_additional_renditions():
     """Overwriting raw_text via same canonical_url clears stale additional renditions and tombstones published rendition objects."""
     from claire.store import accounts as accounts_store
@@ -533,4 +414,3 @@ def test_reingest_same_canonical_url_clears_stale_additional_renditions():
     assert [r.template for r in renditions_store.list_renditions(conn, doc_id, 0)] == ["standard"]
     assert federation_store.get_tombstone(conn, old_concise_pub_id) is not None
     conn.close()
-

@@ -18,7 +18,7 @@ from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any
+from typing import TYPE_CHECKING, Any, cast
 from urllib.parse import urlsplit
 
 from starlette.requests import Request
@@ -37,6 +37,9 @@ from ...store import db as dbm
 from .. import security
 from ..principal import Principal, has_recent_auth
 from ..time_zone_context import with_root_time_zone
+
+if TYPE_CHECKING:
+    from ...core.config import Settings
 
 _log = logging.getLogger(__name__)
 TEMPLATES_DIR = Path(__file__).resolve().parent.parent / "templates"
@@ -398,12 +401,17 @@ def locale_switch_html(return_path: str) -> str:
     return f'<form class="locale-switch" method="post" action="/api/locale" aria-label="{label}"><input type="hidden" name="next" value="{escape(return_path)}">{buttons}</form>'
 
 
+def kb_manager(ctx: AccountsContext) -> KnowledgeBaseManager:
+    """Return a knowledge base manager for the database of ``ctx``. The manager reads only ``db_file``, ``db_path``, and ``data_dir`` of its settings."""
+    data_dir = ctx.data_dir if ctx.data_dir is not None else ctx.db_file.parent
+    return KnowledgeBaseManager(cast("Settings", SimpleNamespace(db_file=ctx.db_file, db_path=str(ctx.db_file), data_dir=data_dir)))
+
+
 def selectable_kb_nav_items(ctx: AccountsContext, *, account_id: int | None, home_href: str) -> list[tuple[str, str, str]]:
     """Return ``(href, icon, label)`` tuples for selectable KBs of ``account_id`` when more than one exists."""
     if account_id is None:
         return []
-    data_dir = ctx.data_dir if ctx.data_dir is not None else ctx.db_file.parent
-    mgr = KnowledgeBaseManager(SimpleNamespace(db_file=ctx.db_file, db_path=str(ctx.db_file), data_dir=data_dir))
+    mgr = kb_manager(ctx)
     kbs = mgr.list_selectable_kbs(account_id)
     if len(kbs) <= 1:
         return []

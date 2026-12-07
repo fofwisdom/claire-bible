@@ -950,7 +950,7 @@ def test_force_reingest_restage_and_force_claim_reextraction(tmp_path: Path) -> 
         assert restaged_refetch["ok"] is True and restaged_refetch["document_id"] == doc_id and restaged_refetch["extraction_status"] == "pending"
         assert restaged_refetch["title"] == "Graphs in AI v2" and restaged_refetch["content_hash"] != restaged_local["content_hash"]
 
-        # Near-duplicate force=True updates the near-duplicate document in-place.
+        # A near duplicate with force=True becomes its own document; the matched document stays (DOCUMENT_MERGE_AND_SPLIT_DESIGN.md Section 12.1: Dedup 3 registers a merge candidate).
         dbm.mark_document_extraction_status(conn3, doc_id, "extracted", kb_id=world.alice_kb.id, clear_claim=True)
         near_url = "https://example.com/graph-video-mirror"
         near_doc = Document(
@@ -963,7 +963,8 @@ def test_force_reingest_restage_and_force_claim_reextraction(tmp_path: Path) -> 
             fetched_at=3000.0,
         )
         forced_near = ce.stage_source(conn3, kb_id=world.alice_kb.id, account_id=world.alice.id, url_or_text=near_url, force=True, settings=world.settings, fetch_fn=lambda _u, **_kw: near_doc)
-        assert forced_near["document_id"] == doc_id and forced_near["duplicate"] is False and forced_near["updated"] is True and forced_near["extraction_status"] == "pending"
+        assert forced_near["document_id"] != doc_id and forced_near["duplicate"] is False and forced_near["extraction_status"] == "pending"
+        assert tuple(conn3.execute("SELECT title, extraction_status FROM documents WHERE id=? AND kb_id=?", (doc_id, world.alice_kb.id)).fetchone()) == ("Graphs in AI v2", "extracted")
 
         # Text-only document rejects refetch=True; empty raw_text rejects restage and force claim.
         text_doc = ce.stage_source(conn3, kb_id=world.alice_kb.id, account_id=world.alice.id, url_or_text="Standalone text note for error checks.", title="Text Only", settings=world.settings)

@@ -13,7 +13,6 @@ import json
 import time
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from types import SimpleNamespace
 from typing import Any
 from urllib.parse import urlencode
 
@@ -76,7 +75,7 @@ from . import features as feature_routes
 from . import notifications as notification_routes
 from . import keys as keys_routes
 from .admin import account_role_text, account_status_text
-from .common import icon_html, open_auth_db, reauth_options
+from .common import icon_html, kb_manager, open_auth_db, reauth_options
 
 # 유저 단위 기능 화면(api.accounts_routes.features가 본문을 그리고 console_features.js가 동작을 맡는다).
 FEATURE_SETTINGS_SLUGS: frozenset[str] = frozenset({"telegram", "bundles", "backups"})  # "bundles" is the page /support/bundles
@@ -467,8 +466,7 @@ def _append_theme_query(path: str, theme_query: str | None) -> str:
 
 
 def _kb_manager(ctx: AccountsContext) -> KnowledgeBaseManager:
-    data_dir = ctx.data_dir if ctx.data_dir is not None else ctx.db_file.parent
-    return KnowledgeBaseManager(SimpleNamespace(db_file=ctx.db_file, db_path=str(ctx.db_file), data_dir=data_dir))
+    return kb_manager(ctx)
 
 
 def _resolve_caller_theme_and_list(

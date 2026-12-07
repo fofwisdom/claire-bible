@@ -71,7 +71,7 @@ def test_get_document_returns_renditions_and_strips_add_permissions(workspace_en
         assert body["can_add_renditions"] is False
         assert body["missing_renditions"] == []
 
-    # Shared KB documents never allow adding renditions, even for an owner caller.
+    # In a shared KB, an owner-scope caller with the curate capability can add renditions (POST /api/v1/kbs/{kb}/documents/{doc_id}/renditions needs curate only). The creator of the KB has it.
     kb_resp = client.post("/kb", json={"knowledge_type": "real", "label": "Shared Research"}, headers=owner_headers)
     assert kb_resp.status_code == 201, kb_resp.text
     kb_info = kb_resp.json()["knowledge_base"]
@@ -103,8 +103,8 @@ def test_get_document_returns_renditions_and_strips_add_permissions(workspace_en
     shared_doc = client.get(f"/kb/{kb_number}/document?id={target_shared_doc_id}", headers=owner_headers)
     assert shared_doc.status_code == 200, shared_doc.text
     shared_body = shared_doc.json()
-    assert shared_body["can_add_renditions"] is False
-    assert shared_body["missing_renditions"] == []
+    assert shared_body["can_add_renditions"] is True
+    assert shared_body["missing_renditions"] == ["concise", "academic"]
     assert [r["template"] for r in shared_body["renditions"]] == ["standard"]
 
 

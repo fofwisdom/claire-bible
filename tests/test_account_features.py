@@ -13,6 +13,7 @@ import asyncio
 import io
 import json
 import os
+import re
 import sqlite3
 import tarfile
 import time
@@ -88,6 +89,11 @@ class _Client:
             blob = response.content.decode("utf-8", errors="replace") + repr(list(response.headers.items()))
             for value in values:
                 assert value not in blob
+
+def _without_kb_selector(html: str) -> str:
+    """The page without the knowledge base selector of the app bar. The selector lists every shared knowledge base, because all shared knowledge bases are public (SHARED_KNOWLEDGE_BASES_AND_THEMES_DESIGN.md CT5)."""
+    return re.sub(r'<select id="theme-select".*?</select>', "", html, flags=re.S)
+
 
 
 @pytest.fixture(autouse=True)
@@ -491,7 +497,8 @@ def test_data_bundles_support_fictional_shared_kb_for_moderator_and_all_kbs_for_
     assert "<optgroup" in page_b.text
     # Each personal knowledge base has the name "Default knowledge base" (interface text, 2026-12-04): the page shows which one by its number.
     assert kb_number(env.settings, env.theme_b) in page_b.text and "Real Archive" in page_b.text
-    assert "Reverse: 1999" not in page_b.text and kb_number(env.settings, env.theme_a) not in page_b.text and "/admin/" not in page_b.text
+    bundles_b = _without_kb_selector(page_b.text)
+    assert "Reverse: 1999" not in bundles_b and kb_number(env.settings, env.theme_a) not in bundles_b and "/admin/" not in bundles_b
 
     denied_shared = c.request("POST", "/api/me/data-bundles", session=env.sb, json={"kb": fic_kb["number"]})
     assert denied_shared.status_code == 403 and denied_shared.json()["error"] == "kb_capability_required"
@@ -502,7 +509,8 @@ def test_data_bundles_support_fictional_shared_kb_for_moderator_and_all_kbs_for_
     page_a = c.request("GET", "/support/bundles", session=env.sa)
     assert page_a.status_code == 200
     assert "<optgroup" in page_a.text and "Reverse: 1999" in page_a.text and ("Fiction" in page_a.text or "허구" in page_a.text)
-    assert "Real Archive" not in page_a.text and kb_number(env.settings, env.theme_b) not in page_a.text
+    bundles_a = _without_kb_selector(page_a.text)
+    assert "Real Archive" not in bundles_a and kb_number(env.settings, env.theme_b) not in bundles_a
 
     made_fic = c.request("POST", "/api/me/data-bundles", session=env.sa, json={"kb": fic_kb["number"]})
     assert made_fic.status_code == 200, made_fic.text

@@ -260,7 +260,8 @@ def test_silvercord_workspace_route_access_and_redirects(tmp_path: Path) -> None
         tok_doc2 = permalinks.ensure_document(conn, "doc2", 10)
         tok_hidden = permalinks.ensure_document(conn, "doc3", 10)
         tok_ent = permalinks.ensure_entity(conn, "ent-w")
-        permalinks.merge_documents(conn, "doc1", ["doc2"], kb_id=10)
+        # doc2 has an alias row as the retired near-duplicate merge wrote it (DOCUMENT_MERGE_AND_SPLIT_DESIGN.md Section 12.1: those rows stay).
+        conn.execute("UPDATE permalinks SET alias_of=?, link_access=0 WHERE token=?", (tok_doc1, tok_doc2))
         conn.commit()
     finally:
         conn.close()
@@ -386,9 +387,7 @@ def test_silvercord_graph_full_scope_ring_limits_dedup_and_visibility(tmp_path: 
         tok_hidden = permalinks.ensure_document(conn, "doc3", 10)
         tok_pending = permalinks.ensure_document(conn, "doc-pending", 10)
         tok_ent0 = permalinks.ensure_entity(conn, "ent-r1-00")
-        permalinks.merge_documents(conn, "doc1", ["doc2"], kb_id=10)
-        # Re-insert doc2 alias separately on a non-merged alias for test clarity: wait, doc2 was merged into doc1; let's create a dedicated alias token for doc1.
-        conn.execute("UPDATE permalinks SET alias_of=NULL WHERE token=?", (tok_doc2,))
+        # A dedicated alias token for doc1.
         conn.execute("INSERT INTO permalinks (token, kind, kb_id, target, alias_of, created_at) VALUES ('aaaaaaaaaaaaaaaa', 'document', 10, 'doc1', ?, 1000.0)", (tok_doc1,))
         conn.commit()
     finally:

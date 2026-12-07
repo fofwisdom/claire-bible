@@ -449,9 +449,9 @@ def test_pipeline_worldview_resolution_and_personal_recompute(tmp_path: Path):
     seen_worldviews: list[str] = []
 
     class _TrackingProvider(MockProvider):
-        def extract(self, doc: Document, ontology_block: str = "", *, worldview: Worldview = "real") -> ExtractionResult:
+        def extract(self, doc: Document, ontology_block: str = "", *, worldview: Worldview = "real", reference_lexicon: str = "") -> ExtractionResult:
             seen_worldviews.append(f"extract:{worldview}")
-            return super().extract(doc, ontology_block, worldview=worldview)
+            return super().extract(doc, ontology_block, worldview=worldview, reference_lexicon=reference_lexicon)
 
         def judge_same_entity(self, mc: MergeCandidate, *, document_id: str | None = None, worldview: Worldview = "real") -> bool:
             seen_worldviews.append(f"same:{worldview}")

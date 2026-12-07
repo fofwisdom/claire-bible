@@ -715,7 +715,7 @@ def test_create_app_wires_namespace_whoami_static_and_legacy_location(real_app):
     client, settings = real_app
     owner = bearer_headers(settings, scope="owner")
     assert client.get("/whoami").json() == {
-        "scope": "anonymous", "server": {"mode": "single"}, "relation": "visitor", "is_admin": False,
+        "scope": "anonymous", "server": {"mode": "single"}, "relation": "visitor", "is_admin": False, "kb_kind": "personal",
     }
     assert client.get("/static/css/theme.css").status_code == 200
     created = client.post("/kb", json={"knowledge_type": "real", "label": "옛 호스트", "is_public": True}, headers=owner)
@@ -741,4 +741,4 @@ def test_create_app_wires_namespace_whoami_static_and_legacy_location(real_app):
     assert network.status_code == 308
     assert network.headers["location"] == f"http://127.0.0.1:8765/kb/{number}/graph"  # a shared knowledge base has the same path in each mode
     whoami = client.get("/whoami", headers=owner)
-    assert whoami.json() == {"scope": "owner", "server": {"mode": "network"}, "relation": "owner", "is_admin": True}
+    assert whoami.json() == {"scope": "owner", "server": {"mode": "network"}, "relation": "owner", "is_admin": True, "kb_kind": "personal"}

@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import time
 from pathlib import Path
 from types import SimpleNamespace
@@ -37,6 +38,11 @@ TEST_MASTER_KEY_HEX = "22" * 32
 KEY_CANARY = "canary-settings-key-5e6f7a8b9c0d1e2f"
 ALICE_OAUTH_TOKEN = "oauth-alice-token-" + "a" * 24
 BOB_OAUTH_TOKEN = "oauth-bob-token-" + "b" * 24
+
+def _without_kb_selector(html: str) -> str:
+    """The page without the knowledge base selector of the app bar. The selector lists every shared knowledge base, because all shared knowledge bases are public (SHARED_KNOWLEDGE_BASES_AND_THEMES_DESIGN.md CT5)."""
+    return re.sub(r'<select id="theme-select".*?</select>', "", html, flags=re.S)
+
 
 
 @pytest.fixture(autouse=True)
@@ -183,7 +189,7 @@ def test_account_page_network_member_renders_controls_without_admin_markup(env):
     # 번들 내보내기 대상은 호출자 소유 테마뿐이다.
     bundles = _get(env, "/support/bundles", env.alice).text
     assert "Default knowledge base" in bundles and 'data-feature-form="data-bundle-create"' in bundles
-    for page in (html, security, bundles):
+    for page in (_without_kb_selector(html), _without_kb_selector(security), _without_kb_selector(bundles)):
         # 불변식 3: 비관리자 응답에는 /admin/* 링크와 관리자 번들이 없다.
         assert "/admin/" not in page
         assert "console_admin.js" not in page
@@ -208,7 +214,7 @@ def test_account_page_single_mode_admin_shows_username_and_profile_public(env):
     security = _get(env, "/account/security", env.admin).text
     assert 'data-lifecycle="admin"' in security
     # "Admin Vault" is a shared knowledge base after version 28: the security page lists only the personal knowledge base of the account.
-    assert "Admin Vault" not in html and "Admin Vault" not in security
+    assert "Admin Vault" not in _without_kb_selector(html) and "Admin Vault" not in _without_kb_selector(security)
 
 
 def test_account_page_lists_only_enabled_idp_providers_for_linking(env):

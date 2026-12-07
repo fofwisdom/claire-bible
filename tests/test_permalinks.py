@@ -59,19 +59,17 @@ def test_migration_keeps_each_valid_share_token_and_gives_each_item_one_token() 
     assert conn.execute("SELECT COUNT(*) FROM permalinks").fetchone()[0] == 4
 
 
-def test_merge_makes_aliases_and_keeps_link_access() -> None:
+def test_an_alias_from_the_retired_merge_still_resolves_to_the_keeper() -> None:
+    # The retired near-duplicate merge (DOCUMENT_MERGE_AND_SPLIT_DESIGN.md Section 12.1) wrote alias rows. Those rows stay, and their links still open the keeper.
     conn = _registry_db()
     conn.executemany("INSERT INTO documents (id, kb_id) VALUES (?, 1)", [("keeper",), ("loser",)])
     permalinks.migrate(conn)
     keeper_token = permalinks.token_of(conn, "document", "keeper")
     loser_token = permalinks.token_of(conn, "document", "loser")
-    permalinks.set_link_access(conn, "document", "loser", True)
-
-    permalinks.merge_documents(conn, "keeper", ["loser"], kb_id=1)
+    conn.execute("UPDATE permalinks SET alias_of=?, link_access=0 WHERE token=?", (keeper_token, loser_token))
 
     found = permalinks.resolve(conn, str(loser_token))
     assert found is not None and found.token == keeper_token and found.alias == loser_token
-    assert permalinks.link_access(conn, "document", "keeper") is True
 
 
 def test_an_entity_that_is_made_again_gets_its_token_again() -> None:

@@ -6,7 +6,7 @@ const { buildAdocDetail, startIsolatedServer } = require('./support/isolated_har
 
 test.use({ serviceWorkers: 'block' });
 
-const SCREENSHOT_DIR = '/home/fow/.gemini/antigravity/brain/b82fcd7b-1d3d-4d72-b1c2-5f0f9b392309';
+const SCREENSHOT_DIR = path.join('test-results', 'cross-layer-25d');
 
 let srv = null;
 

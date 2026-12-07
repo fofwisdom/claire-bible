@@ -364,13 +364,6 @@ def test_upsert_relation_proposition_queries_and_lifecycle(tmp_path: Path) -> No
         with pytest.raises(TemporalValidationError):
             dbm.upsert_relation(conn, Relation(id="r-bad", type="uses", source_id=e1.id, target_id=e2.id, props={"valid_at": "2025-01-01", "invalid_at": "2024-01-01"}), kb_id=1)
 
-        # merge_documents repoints proposition_evidence without violating idx_proposition_evidence_dedup.
-        assert dbm.add_proposition_evidence(conn, proposition_id=inf_prop["id"], kb_id=1, document_id=d1.id, quote="same quote") is True
-        assert dbm.add_proposition_evidence(conn, proposition_id=inf_prop["id"], kb_id=1, document_id=d2.id, quote="same quote") is True
-        merge_res = dbm.merge_documents(conn, d1.id, [d2.id], kb_id=1)
-        assert merge_res["deleted"] == 1
-        assert conn.execute("SELECT COUNT(*) FROM proposition_evidence WHERE document_id = ?", (d2.id,)).fetchone()[0] == 0
-
         # reset_graph clears propositions and proposition_evidence even when foreign_keys = OFF.
         conn.execute("PRAGMA foreign_keys = OFF;")
         dbm.reset_graph(conn, kb_id=1)

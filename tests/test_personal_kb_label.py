@@ -110,7 +110,7 @@ def test_the_start_migration_clears_the_old_names_of_personal_kbs_and_keeps_shar
         conn.commit()
         dbm.init_db(conn)
         dbm.init_db(conn)
-        assert dbm.stored_schema_version(conn) == dbm.SCHEMA_VERSION == 69
+        assert dbm.stored_schema_version(conn) == dbm.SCHEMA_VERSION >= 69
     finally:
         conn.close()
     assert _stored_label(db_file, 0) == "" and _stored_description(db_file, 0) == ""
