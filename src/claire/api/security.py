@@ -663,6 +663,9 @@ ROUTE_POLICY: Mapping[RouteKey, RouteRule] = {
     ("GET", "/setup"): _system("owner", "none"),
     ("HEAD", "/setup"): _system("owner", "none"),
     ("POST", "/setup"): _system("owner", "none"),
+    # The one-time setup link of the first administrator (accounts.setup_link). Public: the token of the link is the credential. The handler gives 404 to HEAD (Starlette mounts HEAD with GET), thus a link check does not use the link.
+    ("GET", "/setup/link"): _system("public", "none"),
+    ("HEAD", "/setup/link"): _system("public", "none"),
     # /login·/logout은 공개다. 로그인 CSRF·강제 로그아웃은 핸들러가 동일 origin 검사로 막는다.
     ("GET", "/login"): _system("public", "none"),
     ("HEAD", "/login"): _system("public", "none"),

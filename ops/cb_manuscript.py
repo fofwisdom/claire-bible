@@ -178,6 +178,7 @@ APP_ONE_OFF_COMMANDS = {
     "feeds",
     "media",
     "reset-password",
+    "setup-link",
 }
 APP_GUARDED_COMMANDS = {
     "migrate": "Schema lifecycle command owned by install/update",
@@ -3363,14 +3364,49 @@ def _notice_retired_rauthy_env(runtime: Runtime) -> None:
         )
 
 
-def _print_install_summary(runtime: Runtime, *, public_url: str) -> None:
+SETUP_LINK_COMMAND = "./cb-manuscript app setup-link"
+
+
+def _make_setup_link(runtime: Runtime) -> dict[str, Any]:
+    """Run `claire setup-link --json` in a one-off container and return its data.
+
+    The result has `setup_required` (bool). When it is true, the result also has `url` (the one-time setup link of the first administrator) and `expires_at`. When the command fails, the result has only `error`.
+    """
+    result = run_compose(
+        runtime,
+        ("run", "--rm", "--no-deps", "api", "claire", "setup-link", "--json"),
+        capture=True,
+        check=False,
+    )
+    lines = [line.strip() for line in (result.stdout or "").splitlines() if line.strip().startswith("{")]
+    try:
+        parsed = json.loads(lines[-1]) if lines else None
+    except ValueError:
+        parsed = None
+    data = parsed.get("data") if isinstance(parsed, dict) else None
+    if result.returncode != 0 or not isinstance(data, dict) or not isinstance(data.get("setup_required"), bool):
+        error = parsed.get("error") if isinstance(parsed, dict) else None
+        return {"error": str(error or (result.stderr or "").strip() or f"exit code {result.returncode}")}
+    if data["setup_required"] and not (isinstance(data.get("url"), str) and data["url"]):
+        return {"error": "the command gave no link"}
+    return data
+
+
+def _print_install_summary(runtime: Runtime, *, public_url: str, setup_link: Mapping[str, Any]) -> None:
     bind = _effective(runtime.values, "CB_API_BIND").strip() or "127.0.0.1"
     port = _parse_port(runtime.values)
     cf_only = _truthy_flag(_effective(runtime.values, "CLAIRE_CLOUDFLARE_IPS_ONLY"))
 
     print("Claire Bible services started:")
-    print(f"  Web URL:   {public_url}")
-    print(f"  Setup URL: {public_url}/setup")
+    print(f"  Web URL:    {public_url}")
+    if "error" in setup_link:
+        print(f"  Setup link: not made ({setup_link['error']}). Make it with: {SETUP_LINK_COMMAND}")
+    elif setup_link.get("setup_required"):
+        print(f"  Setup link: {setup_link['url']}")
+        print(f"              Open this link in a browser to set the first administrator. It operates one time and stops at {setup_link.get('expires_at') or 'its time limit'}.")
+        print(f"              New link: {SETUP_LINK_COMMAND}")
+    else:
+        print("  Setup:      complete (the administrator account is set)")
     if not runtime.dev:
         print("External Reverse Proxy Checklist:")
         print(f"  1. Forward {runtime.edge_app_host} over HTTPS (443) to {bind}:{port} with Host preserved.")
@@ -3407,7 +3443,7 @@ def command_install(runtime: Runtime) -> int:
             build_revision=build_rev,
         )
         _transition(runtime)
-        _print_install_summary(runtime, public_url=_default_public_url(runtime))
+        _print_install_summary(runtime, public_url=_default_public_url(runtime), setup_link=_make_setup_link(runtime))
 
         _record_success(
             runtime,

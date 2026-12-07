@@ -68,7 +68,7 @@ SYSTEM = {
     "/.well-known/oauth-protected-resource", "/.well-known/oauth-protected-resource/mcp",
     "/.well-known/oauth-authorization-server", "/oauth/register", "/oauth/authorize", "/oauth/token", "/oauth/revoke",
     "/oauth/device_authorization", "/device", "/api/v1/me/oauth/grants",
-    "/mcp", "/support/bundle", "/support/bundle/{token}", "/support/graph-bundle/{token}", "/setup", "/login", "/logout", "/api/auth/reauth", "/api/locale",
+    "/mcp", "/support/bundle", "/support/bundle/{token}", "/support/graph-bundle/{token}", "/setup", "/setup/link", "/login", "/logout", "/api/auth/reauth", "/api/locale",
     "/admin/accounts", "/api/admin/accounts", "/api/admin/accounts/email", "/api/admin/accounts/signup-trace",
     "/api/admin/usernames/retired", "/api/admin/usernames/release",
     "/invite/{code}",

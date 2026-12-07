@@ -5333,6 +5333,50 @@ def _generate_policy_password(*, username: str | None, length: int = 24) -> str:
     raise RuntimeError("failed to generate policy-compliant password")
 
 
+def cmd_setup_link(args) -> int:
+    """Make the one-time setup link of the first administrator (docs/implementation/ACCOUNTS.md Section 5.1)."""
+    from .accounts import setup_link
+    from .core import timefmt
+    from .store import accounts as accounts_store
+    from .store import auth_db
+
+    s = get_settings()
+    as_json = bool(getattr(args, "json", False))
+    public_url = str(s.public_url or "").rstrip("/")
+    if not public_url:
+        print("setup-link: CLAIRE_FQDN is required", file=sys.stderr)
+        return 1
+
+    conn = dbm.connect_existing(s.db_file, readonly=True)
+    try:
+        status = accounts_store.AccountStore(conn).get(accounts_store.ADMIN_ACCOUNT_ID).status
+    finally:
+        conn.close()
+    if status != "setup_required":
+        # The setup page is closed. A link has no function, and a link is not made.
+        if as_json:
+            print(json.dumps({"ok": True, "setup_required": False}, ensure_ascii=False, indent=2))
+        else:
+            print("setup-link: the administrator setup is complete. A setup link is not necessary.")
+        return 0
+
+    token, expires_at = setup_link.issue(s.data_dir)
+    auth_conn = auth_db.connect_auth_db(auth_db.auth_db_path(s.data_dir))
+    try:
+        auth_db.record_admin_audit(auth_conn, actor_account_id=0, action="cli.setup_link", target_account_id=accounts_store.ADMIN_ACCOUNT_ID, detail={"source": "cli", "expires_at": expires_at})
+    finally:
+        auth_conn.close()
+    url = f"{public_url}{setup_link.SETUP_LINK_PATH}?token={token}"
+    expires_text = timefmt.utc_text(expires_at)
+    if as_json:
+        print(json.dumps({"ok": True, "setup_required": True, "url": url, "expires_at": expires_text}, ensure_ascii=False, indent=2))
+    else:
+        print(f"setup_link={url}")
+        print(f"expires_at={expires_text}")
+        print("The link operates one time. A new link stops the link before it.")
+    return 0
+
+
 def cmd_reset_password(args) -> int:
     """Reset the local password for an account and revoke active sessions and OAuth tokens."""
     import getpass
@@ -7345,6 +7389,14 @@ def build_parser() -> argparse.ArgumentParser:
         help="output import results in JSON format",
     )
     pimp.set_defaults(func=cmd_import_graph)
+
+    psl = sub.add_parser(
+        "setup-link",
+        help="make the one-time setup link of the first administrator",
+        description="Make a link that opens /setup one time. The link is valid for one hour, a new link stops the link before it, and no link is made after the administrator setup is complete. The token of the link has 256 random bits; the server keeps only its SHA-256 digest.",
+    )
+    psl.add_argument("--json", action="store_true", help="output the link in JSON format")
+    psl.set_defaults(func=cmd_setup_link)
 
     prp = sub.add_parser(
         "reset-password",

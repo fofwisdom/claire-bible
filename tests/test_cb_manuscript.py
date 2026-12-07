@@ -1827,6 +1827,7 @@ def test_compose_environment_edge_wiring_excludes_retired_rauthy_keys(tmp_path, 
 
 def test_app_policy_registers_reset_password_and_removes_internal_auth():
     assert "reset-password" in cb.APP_ONE_OFF_COMMANDS
+    assert "setup-link" in cb.APP_ONE_OFF_COMMANDS
     for cmd in ("internal-auth-bootstrap", "internal-auth-cutover", "internal-auth-status", "internal-auth-sync"):
         assert cmd not in cb.APP_GUARDED_COMMANDS
 
@@ -1906,23 +1907,59 @@ def test_preflight_and_update_tolerate_retired_rauthy_env_keys_without_mutating_
     assert env_path.read_text(encoding="utf-8") == original_env
 
 
-def test_install_starts_stack_without_rauthy_bootstrap_and_points_to_web_setup(tmp_path, capsys):
+def _install_with_setup_link_output(tmp_path, stdout: str, returncode: int = 0):
+    """Run `install` with a fake Docker. The one-off `claire setup-link --json` run gives `stdout`."""
     _write_layout(tmp_path, dev=False)
     env_path = tmp_path / ".env"
     original_env = env_path.read_text(encoding="utf-8").replace("CLAIRE_FQDN=claire.example.com", "CLAIRE_FQDN=kb.example.org")
     env_path.write_text(original_env, encoding="utf-8")
 
-    with patch.object(cb.subprocess, "run", side_effect=_fake_success) as run:
+    def fake_run(argv, **_kwargs):
+        if list(argv)[-3:] == ["claire", "setup-link", "--json"]:
+            return _completed(argv, returncode=returncode, stdout=stdout)
+        return _completed(argv)
+
+    with patch.object(cb.subprocess, "run", side_effect=fake_run) as run:
         rc = cb.main(["install"], root=tmp_path)
+    assert env_path.read_text(encoding="utf-8") == original_env
+    return rc, _commands(run)
+
+
+def test_install_starts_stack_and_prints_the_one_time_setup_link(tmp_path, capsys):
+    link = "https://kb.example.org/setup/link?token=Zm9vYmFyYmF6cXV4Zm9vYmFyYmF6cXV4Zm9vYmFyYmF6cXV4"
+    stdout = json.dumps({"status": "success", "exit_code": 0, "data": {"ok": True, "setup_required": True, "url": link, "expires_at": "2026-12-07T07:00:00.000Z"}})
+    rc, commands = _install_with_setup_link_output(tmp_path, stdout)
     assert rc == 0
     assert (tmp_path / "certs").is_dir()
-    commands = _commands(run)
     assert not any("internal-auth-bootstrap" in cmd for cmd in commands)
     assert any(cmd[-2:] == ["claire", "migrate"] for cmd in commands)
     assert any("up" in cmd and "--remove-orphans" in cmd for cmd in commands)
-    assert env_path.read_text(encoding="utf-8") == original_env
+    # The link is made after the stack is up, in a one-off container that starts no other service.
+    link_index = next(i for i, cmd in enumerate(commands) if cmd[-3:] == ["claire", "setup-link", "--json"])
+    assert link_index > next(i for i, cmd in enumerate(commands) if "up" in cmd and "--remove-orphans" in cmd)
+    assert {"run", "--rm", "--no-deps", "api"} <= set(commands[link_index])
     out = capsys.readouterr().out
-    assert "https://kb.example.org/setup" in out
+    assert f"Setup link: {link}" in out
+    assert "2026-12-07T07:00:00.000Z" in out
+    assert "./cb-manuscript app setup-link" in out
+
+
+def test_install_on_a_server_with_complete_setup_prints_no_link(tmp_path, capsys):
+    stdout = json.dumps({"status": "success", "exit_code": 0, "data": {"ok": True, "setup_required": False}})
+    rc, _commands_run = _install_with_setup_link_output(tmp_path, stdout)
+    assert rc == 0
+    out = capsys.readouterr().out
+    assert "Setup:      complete" in out
+    assert "/setup/link" not in out
+
+
+def test_install_reports_a_setup_link_failure_with_the_command_to_make_it(tmp_path, capsys):
+    stdout = json.dumps({"status": "error", "exit_code": 5, "error": "OperationalError: unable to open database file"})
+    rc, _commands_run = _install_with_setup_link_output(tmp_path, stdout, returncode=5)
+    assert rc == 0
+    out = capsys.readouterr().out
+    assert "Setup link: not made (OperationalError: unable to open database file)" in out
+    assert "./cb-manuscript app setup-link" in out
 
 
 def test_transition_quiesces_and_resumes_orphan_rauthy_container(tmp_path):

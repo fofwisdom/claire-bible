@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import threading
 import time
@@ -17,6 +18,7 @@ from typing import Any
 import pytest
 from starlette.testclient import TestClient
 
+from claire.accounts import setup_link
 from claire.api import server
 from claire.api.accounts_routes import common as accounts_common
 from claire.api.accounts_routes import setup as setup_routes
@@ -371,3 +373,100 @@ def test_password_store_failure_keeps_setup_and_points_to_me(client, settings, m
     legacy = client.request("GET", "/me", session=new)
     assert legacy.status_code == 302
     assert legacy.headers["location"] == "/account/profile"
+
+
+# --- The one-time setup link of the first administrator (ACCOUNTS.md Section 5.1) ---
+
+
+def _make_setup_link(settings, monkeypatch, capsys) -> dict[str, Any]:
+    """Run ``claire setup-link --json`` on the test data folder and return the JSON result of the command."""
+    from claire import cli
+
+    monkeypatch.setattr(cli, "get_settings", lambda: settings)
+    capsys.readouterr()
+    assert cli.cmd_setup_link(SimpleNamespace(json=True)) == 0
+    return json.loads(capsys.readouterr().out)
+
+
+def _link_path(result: dict[str, Any]) -> str:
+    url = result["url"]
+    assert url.startswith(f"{PUBLIC_URL}/setup/link?token=")
+    return url[len(PUBLIC_URL):]
+
+
+def test_setup_link_from_the_cli_opens_setup_one_time_and_the_setup_completes(client, settings, monkeypatch, capsys):
+    """End to end on a new server: no credential exists, the host command makes the link, the link gives the session of /setup one time, and the setup makes the administrator."""
+    assert client.request("GET", "/setup").status_code == 404
+    result = _make_setup_link(settings, monkeypatch, capsys)
+    assert result["setup_required"] is True and result["expires_at"].endswith("Z")
+    path = _link_path(result)
+
+    # A link check with HEAD does not use the link.
+    assert client.request("HEAD", path).status_code == 404
+    response = client.request("GET", path)
+    assert response.status_code == 303
+    assert response.headers["location"] == "/setup"
+    assert response.headers["cache-control"] == "no-store"
+    session = _new_session_token(response)
+    assert session
+    assert client.request("GET", "/setup", session=session).status_code == 200
+
+    # The link operates one time.
+    assert client.request("GET", path).status_code == 404
+
+    done = client.request("POST", "/setup", session=session, data=_form())
+    assert done.status_code == 303
+    admin = _admin(settings)
+    assert (admin.status, admin.username) == ("active", "kim_lee")
+    # The session of the link is replaced, and the completed server makes no new link.
+    assert client.request("GET", "/account/profile", session=session).status_code == 404
+    assert client.request("GET", "/account/profile", session=_new_session_token(done)).status_code == 200
+    assert _make_setup_link(settings, monkeypatch, capsys) == {"ok": True, "setup_required": False}
+    assert not setup_link.setup_link_file(settings.data_dir).exists()
+
+    auth = _auth(settings)
+    try:
+        actions = [row["action"] for row in auth.execute("SELECT action FROM admin_audit ORDER BY id")]
+    finally:
+        auth.close()
+    assert actions == ["cli.setup_link", "account.setup_link", "account.setup"]
+
+
+def test_setup_link_refuses_a_wrong_a_replaced_and_an_expired_token(client, settings, monkeypatch, capsys):
+    first = _link_path(_make_setup_link(settings, monkeypatch, capsys))
+    # A wrong token gets 404 and does not use the valid link.
+    assert client.request("GET", "/setup/link").status_code == 404
+    assert client.request("GET", "/setup/link?token=" + "A" * 43).status_code == 404
+    assert client.request("GET", "/setup/link?token=" + "A" * 4000).status_code == 404
+    assert setup_link.setup_link_file(settings.data_dir).is_file()
+
+    # A new link stops the link before it.
+    second = _link_path(_make_setup_link(settings, monkeypatch, capsys))
+    assert second != first
+    assert client.request("GET", first).status_code == 404
+    assert setup_link.setup_link_file(settings.data_dir).is_file()
+
+    # A link stops at its time limit. A request after that time gets 404 and no session.
+    record_file = setup_link.setup_link_file(settings.data_dir)
+    record = json.loads(record_file.read_text(encoding="utf-8"))
+    record["expires_at"] = time.time() - 1
+    record_file.write_text(json.dumps(record), encoding="utf-8")
+    expired = client.request("GET", second)
+    assert expired.status_code == 404
+    assert not expired.headers.get_list("set-cookie")
+    assert _admin(settings).status == "setup_required"
+
+
+def test_setup_link_file_holds_only_a_digest_and_is_private(settings, client):
+    token, expires_at = setup_link.issue(settings.data_dir, now=1000.0)
+    assert len(token) == 43
+    record_file = setup_link.setup_link_file(settings.data_dir)
+    assert record_file == settings.data_dir / "auth" / "setup_link.json"
+    assert record_file.stat().st_mode & 0o777 == 0o600
+    text = record_file.read_text(encoding="utf-8")
+    assert token not in text
+    assert json.loads(text) == {"digest": "sha256:" + hashlib.sha256(token.encode()).hexdigest(), "expires_at": expires_at}
+    assert expires_at == 1000.0 + setup_link.SETUP_LINK_TTL_SECONDS
+    # The removal of the file is the use: the second use of the same token fails.
+    assert setup_link.consume(settings.data_dir, token, now=1001.0) is True
+    assert setup_link.consume(settings.data_dir, token, now=1001.0) is False

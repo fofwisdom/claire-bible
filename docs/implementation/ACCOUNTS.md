@@ -98,6 +98,13 @@
 ### 5.1 `/setup` (최초 관리자 설정)
 
 - **[코드] 열리는 조건**(`setup.setup_pending`): 주체가 계정 1, `server_role=admin`, `scope=owner`, 채널 `cookie`이고, 계정 상태가 `setup_required`. 그 밖(미인증, bearer, 이미 `active`)은 GET·POST 모두 404다.
+- **[코드] [결정] One-time setup link (owner decision 2026-12-07)**: a new server has no credential (the administrator account has no USERNAME and no password), thus the session for the condition above comes only from the setup link. `src/claire/accounts/setup_link.py`, `setup.exchange_setup_link`, `src/claire/cli.py::cmd_setup_link`.
+  - **Make**: `claire setup-link` (host: `./cb-manuscript app setup-link`; `./cb-manuscript install` runs it and prints the link). The link is `<public origin>/setup/link?token=<token>`. The command makes a link only while the account status is `setup_required`.
+  - **Token**: 32 random bytes from `secrets` (256 bits, 43 URL-safe characters). A person cannot guess it, thus the route has no attempt limit. The server keeps only the SHA-256 digest and the expiry time in `data/auth/setup_link.json` (mode 0600); the token is shown one time, in the output of the command.
+  - **Validity**: one link at a time (a new link replaces the stored digest), one hour (`SETUP_LINK_TTL_SECONDS`), one use. The removal of the file is the use: when two requests come with the same token, only the request that removes the file gets a session.
+  - **Use**: `GET /setup/link?token=…` is a `public` route. A valid token gives 303 `Location: /setup`, `Cache-Control: no-store`, and a new owner session cookie of account 1 with a fixed maximum age of one hour (`SETUP_SESSION_MAX_AGE_SECONDS`); the completion of `/setup` replaces that session. Each other request gets 404 with no cookie: wrong, used, replaced, or expired token, and a valid token after the setup is complete (that request still uses the link). `HEAD` gets 404 and does not use the link, so that a link check does not stop it.
+  - **After the setup**: `perform_setup` removes the stored digest. The token is in the query string, not in the path: the edge writes no access log, and the log format of the reverse proxy example has no query string ([EXTERNAL_ACCESS.md](EXTERNAL_ACCESS.md)).
+  - Tests: `tests/test_setup_flow.py` (link from the CLI to the completed setup; wrong, replaced, and expired tokens; the stored file), `tests/test_cb_manuscript.py` (output of `install`).
 - **[코드] `GET /`**: 위 조건이면 `/setup`으로 302(`Cache-Control: no-store`). Bearer는 보내지 않는다. In single mode each other request to `/` before the setup gets the page "setup not complete" (503); after the setup `/` gives 302 to `/@{username}/` (KNOWLEDGE_FEDERATION_DESIGN.md Section 15, [KNOWLEDGE_FEDERATION.md](KNOWLEDGE_FEDERATION.md) §10.8).
 - **[코드] 입력**: `username`, `display_name`, `password`, `password_confirm`, `ack`(form). 문자열이 아닌 값이면 400.
 - **[코드] [결정] 확인 문구**: "USERNAME은 바꿀 수 없다", "네트워크 모드에서는 `/@USERNAME`으로 공개된다"를 같은 화면에 적고, `ack=1` 필수 체크박스로 받는다. 별도 확정 화면을 두지 않는 것은 비밀번호를 브라우저로 되돌려 보내지 않기 위해서다(설계 §16.3 (d)).
@@ -493,6 +500,8 @@
 
 | `action` | 언제 | `detail` |
 | :--- | :--- | :--- |
+| `cli.setup_link` | `claire setup-link` made a setup link (actor 0) | `source`, `expires_at` |
+| `account.setup_link` | `GET /setup/link` gave the session of `/setup` | — |
 | `account.setup` | `/setup` 확정 | `channel`, `credential_id`, `password_saved` |
 | `account.username_change` | `/api/me/username` 변경 | `case_only`, `federation_update_queued` |
 | `account.email_update` | `POST /api/me/email` 또는 `POST /api/admin/accounts/email` 성공 | `source` |

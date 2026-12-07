@@ -67,52 +67,42 @@ bash ./scripts/ci.sh
 
 ---
 
-### 2. 프로덕션 시작 — 에이전트 무인 파이프라인 (Production Launch - Agent)
+### 2. 프로덕션 설치 (Production Install)
 
-AI 코딩 에이전트(Antigravity, Claude Code, Cursor, CI/CD 러너)가 대화형 프롬프트 없이 프로덕션을 초기화·빌드·배포·검증하는 표준 절차이다. 기동 후 소유자는 웹 `/setup`에서 최초 관리자 계정(로컬 비밀번호 및 선택적 외부 OIDC IdP)을 설정한다.
-
-```bash
-# Step 1. 환경 설정 비대화형 초기화 (.env 생성 및 0600 권한 부여)
-./cb-manuscript init --fqdn claire.example.com --site-domain example.com --non-interactive
-
-# Step 2. 인프라 및 환경 사전 점검 (종료 코드 0 확인)
-./cb-manuscript preflight
-
-# Step 3. 이미지 빌드, DB 마이그레이션 및 7개 서비스 기동 (api, bot, refresh, recover, expand, fedify, edge)
-./cb-manuscript install
-
-# Step 4. 시스템 및 지식그래프 무결성 전수 감사 (clean: true 확인)
-./cb-manuscript app audit --check all --json
-
-# Step 5. 최종 서비스 헬스체크 (종료 코드 0 확인)
-./cb-manuscript app health
-```
-
----
-
-### 3. 프로덕션 시작 — 직접 배포 (Production Launch - Manual)
-
-운영자가 호스트 셸에서 직접 프로덕션 서비스를 배포하고 관리하는 절차이다. `install`은 7개 서비스 스택(`api`, `bot`, `refresh`, `recover`, `expand`, `fedify`, `edge`)을 기동한 뒤 웹 `/setup` 주소를 안내하며, 소유자가 `/setup`에서 최초 관리자 계정을 설정한다.
+Docker가 있는 호스트에서 다섯 단계로 끝난다. TLS는 외부 리버스 프록시가 맡는다.
 
 ```bash
-# 1. 환경 설정 초기화 (대화형 설정 및 파일 권한 0600 부여)
-./cb-manuscript init
+# 1. 설정: .env를 만든다 (인수 없이 실행하면 질문으로 받는다)
+./cb-manuscript init --fqdn claire.example.org --site-domain example.org --non-interactive
 
-# 2. 도커, 호스트 충돌 및 설정 사전 점검
+# 2. 점검: Docker와 설정을 검사한다
 ./cb-manuscript preflight
 
-# 3. 배포 파이프라인 실행 (빌드 -> DB 마이그레이션 -> 7개 서비스 기동 -> 헬스체크)
+# 3. 설치: 이미지 빌드, DB 마이그레이션, 서비스 기동. 끝에 일회용 설정 링크를 출력한다
 ./cb-manuscript install
-
-# [운영 및 유지보수]
-./cb-manuscript status             # 컨테이너 구동 현황 확인
-./cb-manuscript logs -f api        # 실시간 서비스 로그 모니터링
-./cb-manuscript app audit --heal   # 지식그래프 결함 점검 및 자동 수복
-./cb-manuscript app reset-password --username alice --generate  # 관리자/계정 로컬 비밀번호 재설정
-./cb-manuscript update             # 최신 소스코드 빌드, DB 마이그레이션 및 안전 재기동
 ```
 
-> 운영 환경에서는 내장 `edge` 서비스가 단일 포트(`CB_API_PORT`)에서 API와 Fedify 연합 경로를 분기하므로 외부 리버스 프록시는 앱·역할 호스트를 단일 `edge` 업스트림으로만 연결하면 된다([FEDERATION.md](docs/implementation/FEDERATION.md), [EXTERNAL_ACCESS.md](docs/implementation/EXTERNAL_ACCESS.md)).
+4. 외부 리버스 프록시가 `https://<CLAIRE_FQDN>`의 모든 요청을 `CB_API_BIND:CB_API_PORT`(기본 `127.0.0.1:8765`)로 `Host`를 유지한 채 보내게 한다([EXTERNAL_ACCESS.md](docs/implementation/EXTERNAL_ACCESS.md)).
+5. `install`이 출력한 **설정 링크**(`https://<CLAIRE_FQDN>/setup/link?token=…`)를 브라우저로 열어 관리자 USERNAME과 비밀번호를 정한다. 설치가 끝난다.
+
+설정 링크는 한 번만 쓸 수 있고 1시간 뒤 만료된다. 만료됐거나 잃어버렸으면 새로 만든다. 새 링크를 만들면 이전 링크는 멈춘다.
+
+```bash
+./cb-manuscript app setup-link
+```
+
+설치 뒤 운영 명령:
+
+```bash
+./cb-manuscript update             # 최신 소스 반영, DB 마이그레이션, 안전 재기동
+./cb-manuscript status             # 서비스 상태
+./cb-manuscript logs -f api        # 서비스 로그
+./cb-manuscript app health         # 애플리케이션 상태 진단
+./cb-manuscript backup             # 데이터 백업
+./cb-manuscript app reset-password --username alice --generate  # 계정 로컬 비밀번호 재설정
+```
+
+명령 전체는 [COMMANDS.md](docs/implementation/COMMANDS.md), 운영 절차는 [OPERATIONS.md](docs/implementation/OPERATIONS.md)를 본다.
 
 ---
 

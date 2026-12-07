@@ -2,6 +2,8 @@
 
 열리는 조건: 주체가 관리자 계정(1)의 ``owner`` 범위이고 채널이 cookie이며, 계정 상태가 ``setup_required``. 그 밖(미인증, bearer, 이미 active)은 모두 404다. 존재를 숨기고 재설정을 막는다.
 
+The session for that condition comes from the one-time setup link (``GET /setup/link?token=…``, ``accounts.setup_link``): a new server has no other credential. The host command ``claire setup-link`` makes the link.
+
 두 DB 순서(claire.db의 ``complete_setup`` → auth.db의 ``set_password``):
 
 - 입력 검사(USERNAME 규칙·퇴역·중복, 비밀번호 정책·확인)를 쓰기 전에 모두 끝낸다. 그래서 두 번째 쓰기에 남는 실패는 auth.db 입출력 오류뿐이다.
@@ -21,6 +23,7 @@ from starlette.requests import Request
 from starlette.responses import RedirectResponse, Response
 from starlette.routing import Route
 
+from ...accounts import setup_link
 from ...accounts.username_policy import UsernameRejected, validate_username
 from ...i18n import t
 from ...store import accounts as accounts_store
@@ -99,6 +102,34 @@ async def setup_redirect(request: Request, ctx: AccountsContext) -> Response | N
         response.headers["Cache-Control"] = "no-store"
         return response
     return None
+
+
+def exchange_setup_link(ctx: AccountsContext, token: str) -> str | None:
+    """Use the one-time setup link of ``token`` and return a new owner session of the administrator account, or None.
+
+    The link is used before the account status is read: a request with a valid token uses the link also when the setup is complete, and then gets None. The session has a fixed maximum age; the completion of ``/setup`` replaces it.
+    """
+    data_dir = ctx.data_dir or ctx.auth_db_file.parent.parent
+    if not setup_link.consume(data_dir, token):
+        return None
+    account_id = accounts_store.ADMIN_ACCOUNT_ID
+    conn = open_db(ctx)
+    try:
+        try:
+            status = accounts_store.AccountStore(conn).get(account_id).status
+        except accounts_store.AccountNotFound:
+            return None
+        if status != "setup_required":
+            return None
+        session_token = accounts_store.create_account_session(conn, account_id=account_id, scope="owner", max_age_seconds=setup_link.SETUP_SESSION_MAX_AGE_SECONDS)
+    finally:
+        conn.close()
+    auth = open_auth_db(ctx)
+    try:
+        auth_db.record_admin_audit(auth, actor_account_id=account_id, action="account.setup_link", target_account_id=account_id)
+    finally:
+        auth.close()
+    return session_token
 
 
 @dataclass(frozen=True, slots=True)
@@ -190,6 +221,8 @@ def perform_setup(
         except accounts_store.AccountStateError:
             # 동시 확정에서 졌거나 이미 active다. 존재를 숨기는 404와 같다.
             return SetupOutcome("closed")
+        # The setup is complete: a setup link that is not used has no function.
+        setup_link.discard(ctx.data_dir or ctx.auth_db_file.parent.parent)
 
         password_saved = True
         old_nonce = accounts_store.session_nonce(conn, replace_token) if replace_token else None
@@ -313,7 +346,19 @@ def routes(ctx: AccountsContext) -> list[Route]:
         set_session_cookie(response, ctx, outcome.session_token)
         return response
 
+    async def setup_link_get(request: Request) -> Response:
+        # A HEAD request (a link check) does not use the link.
+        if request.method != "GET":
+            return not_found()
+        session_token = await asyncio.to_thread(exchange_setup_link, ctx, request.query_params.get("token") or "")
+        if session_token is None:
+            return not_found()
+        response = Response(status_code=303, headers={"Location": SETUP_PATH, "Cache-Control": "no-store"})
+        set_session_cookie(response, ctx, session_token)
+        return response
+
     return [
+        Route(setup_link.SETUP_LINK_PATH, setup_link_get, methods=["GET"]),
         Route(SETUP_PATH, setup_get, methods=["GET"]),
         Route(SETUP_PATH, setup_post, methods=["POST"]),
     ]

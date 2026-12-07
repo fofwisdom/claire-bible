@@ -433,6 +433,7 @@ Before new containers accept traffic (`PRINCIPLES.md` E3), `claire migrate` exec
 ### 8.3 Fresh Installation & Backup/Restore Compatibility
 
 - **Fresh `./cb-manuscript install`**: Drops the forced Rauthy bootstrap flow. Starts the 7-service stack (`api`, `fedify`, `edge`, `bot`, `refresh`, `recover`, `expand`) cleanly and lets the owner finish initial administrator setup through web `/setup` (local password and optional external OIDC IdP).
+  - **Owner decision 2026-12-07 (one-time setup link)**: `/setup` opens only for a session of the administrator account, and a new server has no credential that gives that session (the check of the first production deployment on 2026-12-07 found `/setup` at 404 with no way in). `install` thus prints a one-time setup link, and `./cb-manuscript app setup-link` makes a new one. Principle: a person cannot guess the link (256 random bits, only the digest is stored, one use, one hour). The retirement of the magic links in `RC0` was for their function in daily operation; this link has a function only before the first setup. Implemented state: [ACCOUNTS.md](../implementation/ACCOUNTS.md) §5.1.
 - **Backup & Restore**:
   - New backups exclude Rauthy snapshots.
   - Restoring an older backup archive that still contains a `rauthy` component ignores that component with a clear notice and runs `claire migrate`, which executes `retire_rauthy_auth_state` cleanly so restored pre-retirement backups converge automatically to the Rauthy-free architecture.

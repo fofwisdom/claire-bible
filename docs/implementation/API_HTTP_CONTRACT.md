@@ -71,6 +71,7 @@
 
 | Method | Path | 규칙 | 성공 | 그 밖의 응답 |
 |---|---|---|---|---|
+| `GET` | `/setup/link?token=<token>` | `public` (the token of the one-time setup link is the credential) | 303 `/setup` + new session cookie of the administrator account, `Cache-Control: no-store`. The link stops at this use | 404: wrong, used, replaced, or expired token; setup complete; `HEAD` (does not use the link) |
 | `GET` | `/setup` | `owner` (+ 관리자·설정 전·세션 채널) | 200 HTML | 조건 밖 404 |
 | `POST` | `/setup` | 위와 같음 | 303 `/` + 새 세션 쿠키. 비밀번호 저장만 실패하면 303 `/account/security?notice=password_not_saved` | 400 입력 거부(HTML), 404 조건 밖·동시 확정 패배, 403 쿠키 POST의 origin 불일치 |
 | `GET` | `/login` | `public` | 200 HTML | — |

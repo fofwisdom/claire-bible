@@ -71,7 +71,7 @@ Backfill and convergence details:
   - The Compose stack runs 7 production services (`api`, `bot`, `refresh`, `recover`, `expand`, `fedify`, `edge`) with Rauthy removed (`BO1`).
   - `_stop_current_project` queries containers by `com.docker.compose.project=<project>` label in addition to Compose services so an orphaned `rauthy` container stops cleanly before `claire migrate`. If migration fails, `_resume_after_failed_transition` restarts the previously stopped containers.
   - Inside `claire migrate`, `retire_rauthy_auth_state` idempotently removes `"rauthy"` from `data/auth/idp_providers.json`, clears `provider_id='rauthy'` rows from `auth.db`, revokes open `rauthy_admin_gates` rows, preserves `account_emails` and non-Rauthy OIDC links, and auto-generates a 24-character recovery password (printed once during `update`) for any active account lacking both a local password and another external OIDC identity (`BO8`). Existing `data/rauthy/` and `data/auth/rauthy/` directories stay untouched on disk as a cold archive.
-  - On fresh `ops/cb_manuscript.py::command_install`, the operator finishes initial administrator setup via web `/setup` (printed in `_print_install_summary`).
+  - On fresh `ops/cb_manuscript.py::command_install`, `_print_install_summary` prints the one-time setup link of the first administrator. The operator opens the link in a browser and finishes the administrator setup on `/setup`. The link operates one time and is valid for one hour; `./cb-manuscript app setup-link` makes a new link ([ACCOUNTS.md](ACCOUNTS.md) §5.1).
 
 `./cb-manuscript preflight` prints and verifies `CLAIRE_FQDN`, role hosts, `CLAIRE_TRUSTED_PROXIES` CIDRs, Docker Compose syntax, and `data/` permissions.
 

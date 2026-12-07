@@ -249,6 +249,8 @@ def test_runtime_config_rejects_unsafe_values(tmp_path, change, match):
 def test_route_policy_is_exact_method_path_matrix_with_explicit_head():
     public_get = {
         "/health",
+        # The one-time setup link of the first administrator: the token of the link is the credential.
+        "/setup/link",
         "/robots.txt",
         "/ns",
         "/ns/v1",
