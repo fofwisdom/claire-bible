@@ -3800,10 +3800,35 @@ def create_app(
         return await asyncio.to_thread(_work)
 
     async def admin_theme_route(request: Request) -> JSONResponse:
-        """``PATCH /api/admin/themes/{number}``: ``{"label": "..."}`` renames the theme and locks the label; ``{"label_locked": false}`` gives the label back to the judgement (design Section 8.3); ``{"canonical_kb_number": "<number>" | null}`` pins or clears the canonical shared KB."""
+        """``PATCH /api/admin/themes/{number}``: ``{"label": "..."}`` renames the theme and locks the label; ``{"label_locked": false}`` gives the label back to the judgement (design Section 8.3); ``{"canonical_kb_number": "<number>" | null}`` pins or clears the canonical shared KB. ``DELETE /api/admin/themes/{number}`` deletes the theme without deleting any knowledge base."""
+        principal = request_principal(request)
+        if request.method == "DELETE":
+            def _delete_work() -> JSONResponse:
+                conn = dbm.connect_existing(s.db_file)
+                try:
+                    theme = _admin_theme_of_path(conn, request)
+                    deleted = themes_store.delete_theme(conn, int(theme["id"]))
+                    conn.commit()
+                finally:
+                    conn.close()
+                deleted_info = {
+                    "number": ids.format_public_id(int(deleted["number"])),
+                    "label": deleted["label"],
+                    "knowledge_type": deleted["knowledge_type"],
+                    "state": deleted["state"],
+                }
+                if principal.account_id is not None:
+                    auth_conn = auth_db.connect_auth_db(auth_db.auth_db_path(s.data_dir))
+                    try:
+                        auth_db.record_admin_audit(auth_conn, actor_account_id=int(principal.account_id), action="theme_delete", detail={"theme_number": deleted_info["number"], "label": deleted_info["label"], "knowledge_type": deleted_info["knowledge_type"], "state": deleted_info["state"]})
+                    finally:
+                        auth_conn.close()
+                return JSONResponse({"ok": True, "deleted": deleted_info})
+
+            return await asyncio.to_thread(_delete_work)
+
         body = await _json_object(request)
         origin = _public_origin(request)
-        principal = request_principal(request)
 
         def _work() -> JSONResponse:
             conn = dbm.connect_existing(s.db_file)
@@ -8637,7 +8662,7 @@ def create_app(
         Route("/api/admin/themes", admin_themes_route, methods=["GET", "HEAD", "POST"]),
         Route("/api/admin/themes/settings", admin_themes_settings_route, methods=["PUT"]),
         Route("/api/admin/themes/judge", admin_themes_judge_route, methods=["POST"]),
-        Route("/api/admin/themes/{number}", admin_theme_route, methods=["PATCH"]),
+        Route("/api/admin/themes/{number}", admin_theme_route, methods=["PATCH", "DELETE"]),
         Route("/api/admin/themes/{number}/knowledge-bases/{kb}", admin_theme_member_route, methods=["PUT"]),
         Route("/api/admin/themes/{number}/remote-knowledge-bases/{remote_id}", admin_theme_remote_member_route, methods=["PUT"]),
         Route("/api/admin/themes/{number}/merge", admin_theme_merge_route, methods=["POST"]),

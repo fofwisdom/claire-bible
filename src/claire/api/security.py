@@ -524,6 +524,7 @@ ROUTE_POLICY: Mapping[RouteKey, RouteRule] = {
     ("PUT", "/api/admin/themes/settings"): _system("admin", "none"),
     ("POST", "/api/admin/themes/judge"): _system("admin", "none"),
     ("PATCH", "/api/admin/themes/{number}"): _system("admin", "none"),
+    ("DELETE", "/api/admin/themes/{number}"): _system("admin", "none"),
     ("PUT", "/api/admin/themes/{number}/knowledge-bases/{kb}"): _system("admin", "none"),
     # KNOWLEDGE_FEDERATION_DESIGN.md Section 8.2: the admin adjustments for a shared knowledge base of another server in a local theme.
     ("PUT", "/api/admin/themes/{number}/remote-knowledge-bases/{remote_id}"): _system("admin", "none"),

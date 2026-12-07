@@ -359,3 +359,161 @@ def ids_number(kb) -> str:
     from claire.core import ids
 
     return ids.format_public_id(kb.number)
+
+
+def test_delete_theme_store_cleans_fk_and_non_fk_references(env) -> None:
+    from claire.store import layer_bridges
+
+    settings, manager = env
+    real_kb = manager.define_kb("Real Alpha", account_id=1, knowledge_type="real")
+    fic_kb = manager.define_kb("Fic Alpha", account_id=1, knowledge_type="fictional")
+    _fill(settings, real_kb.id, KOREA, documents=2, prefix="del_r")
+    _fill(settings, fic_kb.id, ["Vesper", "Starspire"], documents=2, prefix="del_f")
+    _fill(settings, 0, ["Seoul", "Vesper"], documents=2, prefix="del_p")
+
+    conn = dbm.connect(settings.db_file)
+    try:
+        conn.execute("PRAGMA foreign_keys = ON")
+
+        # 1. Empty manual theme deletion.
+        t_empty = themes_store.create_theme(conn, label="Empty Manual", knowledge_type="real")
+        deleted_empty = themes_store.delete_theme(conn, int(t_empty["id"]))
+        conn.commit()
+        assert deleted_empty["id"] == t_empty["id"]
+        assert themes_store.get_theme(conn, int(t_empty["id"])) is None
+
+        # 2. Active theme with memberships, document matches, auto-rule bindings, submission items, and cross-layer subscriptions/bridges.
+        t_active = themes_store.create_theme(conn, label="Active Fic", knowledge_type="fictional")
+        active_id = int(t_active["id"])
+        themes_store.update_theme(conn, active_id, state="active")
+        themes_store.add_theme_member(conn, theme_id=active_id, kb_id=fic_kb.id, source="admin", pinned=True)
+        themes_store.save_document_match(conn, document_id="doc_del_p_0", kb_id=0, theme_id=active_id, knowledge_type="fictional", score=0.85, now=10.0)
+        conn.execute("INSERT INTO kb_auto_rules (account_id, state, updated_at) VALUES (1, 'active', 10.0)")
+        conn.execute("INSERT INTO kb_auto_rule_themes (account_id, theme_id) VALUES (1, ?)", (active_id,))
+        conn.execute("INSERT INTO kb_submissions (public_id, account_id, created_at) VALUES (7001, 1, 10.0)")
+        conn.execute("INSERT INTO kb_submission_items (submission_public_id, source_document_id, theme_id, routed_by) VALUES (7001, 'doc_del_p_0', ?, 'account')", (active_id,))
+        layer_bridges.create_subscription(conn, kb_id=0, target_theme_id=active_id, auto_ground_ingest=True)
+        layer_bridges.upsert_bridge(conn, source_kb_id=0, source_entity_id="ent_del_p_1", source_document_id="doc_del_p_1", target_theme_id=active_id, resolved_target_kb_id=fic_kb.id, resolved_target_entity_id="ent_del_f_0", target_norm_name="vesper", target_entity_type="Concept", bridge_kind="discusses_fictional", origin="manual")
+        layer_bridges.upsert_suggestion(conn, source_kb_id=0, source_entity_id="ent_del_p_1", source_document_id="doc_del_p_1", target_theme_id=active_id, target_kb_id=fic_kb.id, target_entity_id="ent_del_f_0", target_norm_name="vesper", target_entity_type="Concept", proposed_bridge_kind="discusses_fictional", score=0.9)
+        conn.commit()
+
+        deleted_active = themes_store.delete_theme(conn, active_id)
+        conn.commit()
+        assert deleted_active["id"] == active_id
+        assert themes_store.get_theme(conn, active_id) is None
+        assert conn.execute("SELECT COUNT(*) FROM theme_knowledge_bases WHERE theme_id=?", (active_id,)).fetchone()[0] == 0
+        assert conn.execute("SELECT COUNT(*) FROM kb_document_matches WHERE theme_id=?", (active_id,)).fetchone()[0] == 0
+        assert conn.execute("SELECT COUNT(*) FROM kb_auto_rule_themes WHERE theme_id=?", (active_id,)).fetchone()[0] == 0
+        sub_item = conn.execute("SELECT theme_id FROM kb_submission_items WHERE submission_public_id=7001").fetchone()
+        assert sub_item is not None and sub_item["theme_id"] is None
+        assert conn.execute("SELECT COUNT(*) FROM kb_layer_subscriptions WHERE target_theme_id=?", (active_id,)).fetchone()[0] == 0
+        assert conn.execute("SELECT COUNT(*) FROM cross_layer_bridges WHERE target_theme_id=?", (active_id,)).fetchone()[0] == 0
+        assert conn.execute("SELECT COUNT(*) FROM cross_layer_bridge_suggestions WHERE target_theme_id=?", (active_id,)).fetchone()[0] == 0
+        # Knowledge bases themselves remain intact.
+        assert conn.execute("SELECT COUNT(*) FROM knowledge_bases WHERE id IN (?, ?)", (real_kb.id, fic_kb.id)).fetchone()[0] == 2
+
+        # 3. Self-FK merged_into_theme_id chain: t_child -> t_mid -> t_root.
+        t_root = themes_store.create_theme(conn, label="Root Theme", knowledge_type="real")
+        t_mid = themes_store.create_theme(conn, label="Mid Theme", knowledge_type="real")
+        t_child = themes_store.create_theme(conn, label="Child Theme", knowledge_type="real")
+        themes_store.update_theme(conn, int(t_root["id"]), state="active")
+        themes_store.update_theme(conn, int(t_mid["id"]), state="merged", merged_into_theme_id=int(t_root["id"]))
+        themes_store.update_theme(conn, int(t_child["id"]), state="merged", merged_into_theme_id=int(t_mid["id"]))
+        conn.commit()
+
+        # Deleting t_mid repoints t_child to t_root without FK errors.
+        themes_store.delete_theme(conn, int(t_mid["id"]))
+        conn.commit()
+        child_after_mid = themes_store.get_theme(conn, int(t_child["id"]))
+        assert child_after_mid is not None and child_after_mid["merged_into_theme_id"] == int(t_root["id"]) and child_after_mid["state"] == "merged"
+
+        # Deleting t_root (which has no parent) resets t_child to merged_into_theme_id=NULL and state='empty'.
+        themes_store.delete_theme(conn, int(t_root["id"]))
+        conn.commit()
+        child_after_root = themes_store.get_theme(conn, int(t_child["id"]))
+        assert child_after_root is not None and child_after_root["merged_into_theme_id"] is None and child_after_root["state"] == "empty"
+
+        # Deleting a merged theme directly also succeeds cleanly.
+        t_parent = themes_store.create_theme(conn, label="Parent Theme", knowledge_type="real")
+        t_merged_leaf = themes_store.create_theme(conn, label="Merged Leaf", knowledge_type="real")
+        themes_store.update_theme(conn, int(t_merged_leaf["id"]), state="merged", merged_into_theme_id=int(t_parent["id"]))
+        conn.commit()
+        deleted_leaf = themes_store.delete_theme(conn, int(t_merged_leaf["id"]))
+        conn.commit()
+        assert deleted_leaf["state"] == "merged"
+        assert themes_store.get_theme(conn, int(t_merged_leaf["id"])) is None
+
+        # Unknown theme_id raises KeyError.
+        with pytest.raises(KeyError):
+            themes_store.delete_theme(conn, 999999)
+    finally:
+        conn.close()
+
+
+def test_admin_delete_theme_api_audit_and_stealth_404(env) -> None:
+    from starlette.testclient import TestClient
+
+    from claire.api.accounts_routes import prepare_auth_db
+    from claire.api.server import create_app
+    from claire.store import accounts as accounts_store
+    from claire.store import auth_db
+
+    settings, manager = env
+    prepare_auth_db(settings.data_dir)
+    conn = dbm.connect(settings.db_file)
+    try:
+        conn.execute("UPDATE accounts SET username='admin', status='active', profile_public=1 WHERE id=1")
+        accounts_store.AccountStore(conn).set_setting("mode", "network", updated_by=1)
+        conn.commit()
+    finally:
+        conn.close()
+
+    korea_kb = manager.define_kb("Korea Delete Test", account_id=1, knowledge_type="real")
+    space_kb = manager.define_kb("Space Delete Test", account_id=1, knowledge_type="real")
+    _fill(settings, korea_kb.id, KOREA)
+    _fill(settings, space_kb.id, SPACE)
+
+    admin = bearer_headers(settings, account_id=1, scope="owner")
+    member = bearer_headers(settings, account_id=2, scope="owner")
+    with TestClient(create_app(settings=settings), base_url="http://127.0.0.1:8765", follow_redirects=False) as client:
+        assert client.post("/api/admin/themes/judge", headers=admin).status_code == 200
+        manual = client.post("/api/admin/themes", json={"label": "Empty To Delete", "knowledge_type": "real"}, headers=admin)
+        assert manual.status_code == 201
+        empty_theme = manual.json()["theme"]
+
+        themes_by_label = {t["label"]: t for t in client.get("/api/admin/themes", headers=admin).json()["themes"]}
+        korea_theme = themes_by_label["Seoul · Busan"]
+        space_theme = themes_by_label["Mars · Jupiter"]
+        assert client.post(f"/api/admin/themes/{space_theme['number']}/merge", json={"into": korea_theme["number"]}, headers=admin).status_code == 200
+
+        # Non-admin gets stealth 404; non-existent theme gets 404.
+        assert client.delete(f"/api/admin/themes/{empty_theme['number']}", headers=member).status_code == 404
+        assert client.delete("/api/admin/themes/999999", headers=admin).status_code == 404
+
+        # Admin deletes empty, merged, and active themes without requiring a JSON body.
+        for target_theme, expected_state in ((empty_theme, "empty"), (space_theme, "merged"), (korea_theme, "active")):
+            resp = client.delete(f"/api/admin/themes/{target_theme['number']}", headers=admin)
+            assert resp.status_code == 200, resp.text
+            body = resp.json()
+            assert body["ok"] is True
+            assert body["deleted"] == {
+                "number": target_theme["number"],
+                "label": target_theme["label"],
+                "knowledge_type": target_theme["knowledge_type"],
+                "state": expected_state,
+            }
+            assert client.get(f"/themes/{target_theme['number']}/").status_code == 404
+
+        assert client.get("/api/admin/themes", headers=admin).json()["themes"] == []
+        # Underlying shared KBs remain intact after their themes are deleted.
+        assert client.get(f"/kb/{ids_number(korea_kb)}/").status_code == 200
+        assert client.get(f"/kb/{ids_number(space_kb)}/").status_code == 200
+
+    auth_conn = auth_db.connect_auth_db(auth_db.auth_db_path(settings.data_dir))
+    try:
+        rows = auth_conn.execute("SELECT action, detail_json FROM admin_audit WHERE action='theme_delete' ORDER BY id ASC").fetchall()
+        assert len(rows) == 3
+        audited_numbers = [json.loads(r["detail_json"])["theme_number"] for r in rows]
+        assert audited_numbers == [empty_theme["number"], space_theme["number"], korea_theme["number"]]
+    finally:
+        auth_conn.close()

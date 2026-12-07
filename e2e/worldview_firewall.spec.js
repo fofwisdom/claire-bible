@@ -1518,4 +1518,88 @@ test.describe.serial('Phase 1: Worldview Isolation, Firewall, same_as vs based_o
     const pkbAfter = await (await request.get(`${srv.origin}/api/v1/kbs/personal`, { headers: { Authorization: `Bearer ${memberRead}` } })).json();
     expect(pkbAfter.knowledge_base.effective_knowledge_type).toBe('fictional');
   });
+
+  test('T4-05: /moderation/themes displays top-level principles card, core top_entities in list & detail, and deletes theme via #adm-th-delete dialog', async ({ browser, request }) => {
+    test.setTimeout(90_000);
+    const adminCookie = srv.manifest.accounts.admin.cookie_token;
+    const adminWrite = srv.manifest.accounts.admin.oauth_write;
+
+    // Seed an active shared KB with 5 visible docs and distinct entities so theme judgement produces a theme with populated top_entities even when run standalone.
+    const acousticsKb = await createSharedKb(request, adminCookie, 'T405 Ocean Acoustics KB', 'real');
+    expect(acousticsKb.status).toBe(201);
+    const acousticsNum = acousticsKb.json.knowledge_base.number;
+    for (let i = 1; i <= 5; i += 1) {
+      const doc = await srv.stageAndSubmit(request, adminWrite, {
+        title: `Ocean Acoustics Log ${i}`,
+        text: `Oceanographic acoustics run ${i} tracking Hydrophone Array and Sonar Beacon near Abyssal Trench.`,
+        payload: buildValidPayload(`Ocean Acoustics Log ${i}`, `Oceanographic acoustics run ${i} tracking Hydrophone Array and Sonar Beacon near Abyssal Trench.`, [
+          { name: 'Hydrophone Array', type: 'Tool', aliases: [], observations: [`Hydrophone calibration ${i}.`] },
+          { name: 'Sonar Beacon', type: 'Tool', aliases: [], observations: [`Sonar telemetry ${i}.`] },
+          { name: 'Abyssal Trench', type: 'Concept', aliases: [], observations: [`Deep trench measurement ${i}.`] },
+        ]),
+      });
+      expect(doc.submitStatus).toBe(200);
+      expect((await request.post(`${srv.origin}/api/v1/kbs/${acousticsNum}/contributions`, { headers: { Authorization: `Bearer ${adminWrite}`, 'Content-Type': 'application/json' }, data: { document_id: doc.documentId } })).status()).toBe(201);
+    }
+
+    expect((await srv.cookieRequest('POST', '/api/admin/themes/judge', adminCookie, {})).status).toBe(200);
+    const themesRes = await srv.cookieRequest('GET', '/api/admin/themes', adminCookie);
+    expect(themesRes.status).toBe(200);
+    const judgedTheme = (themesRes.json.themes || []).find((th) => Array.isArray(th.top_entities) && th.top_entities.includes('Hydrophone Array'));
+    expect(judgedTheme).toBeTruthy();
+
+    const ctx = await browser.newContext({ baseURL: srv.baseUrl, serviceWorkers: 'block', locale: 'en-US' });
+    const page = await ctx.newPage();
+    const errors = watchErrors(page);
+    try {
+      await authenticateWithCookie(page, adminCookie, '/moderation/themes', { origin: srv.origin });
+      await expect(page.locator('#console-main')).toBeVisible();
+
+      // 1. Principles card renders as a top-level .console-subcard with zero nested cards.
+      const principlesCard = page.locator('#adm-th-principles');
+      await expect(principlesCard).toBeVisible({ timeout: 15_000 });
+      await expect(principlesCard.locator('ol.console-theme-principles > li')).toHaveCount(4);
+      expect(await page.locator('#console-section-body .console-subcard .console-subcard, #console-section-body .claire-card .claire-card').count()).toBe(0);
+      await expectNoRawKeys(page, '#console-main');
+
+      // 2. Switch to adjustment tab and verify core entities in both left list preview and right detail chips.
+      await page.locator('#admin-themes-tabs [role="tab"][data-tab="adj"]').click();
+      const themeItem = page.locator(`[data-pick-th="${judgedTheme.number}"]`);
+      await expect(themeItem).toBeVisible({ timeout: 15_000 });
+      await expect(themeItem.locator('[data-theme-top-entities-preview]')).toContainText('Hydrophone Array');
+      await themeItem.click();
+
+      const topEntitiesBox = page.locator('[data-theme-top-entities]');
+      await expect(topEntitiesBox).toBeVisible();
+      await expect(topEntitiesBox).toContainText('Hydrophone Array');
+      await expect(topEntitiesBox).toContainText('Sonar Beacon');
+      expect(await topEntitiesBox.locator('.claire-tag').count()).toBeGreaterThanOrEqual(2);
+      await expectNoRawKeys(page, '#console-main');
+
+      // 3. Delete theme via #adm-th-delete confirmation dialog -> DELETE 200 -> gone after reload.
+      await page.locator('#adm-th-delete').click();
+      const dlg = page.locator('dialog.claire-dlg[open]');
+      await expect(dlg).toBeVisible();
+      await expectNoRawKeys(page, 'dialog.claire-dlg[open]');
+
+      const delRespPromise = page.waitForResponse((res) => res.url().includes(`/api/admin/themes/${judgedTheme.number}`) && res.request().method() === 'DELETE');
+      await dlg.locator('.claire-dlg-foot .claire-btn.danger').click();
+      expect((await delRespPromise).status()).toBe(200);
+      await expect(dlg).toBeHidden({ timeout: 15_000 });
+      await expect(page.locator(`[data-pick-th="${judgedTheme.number}"]`)).toHaveCount(0);
+
+      await page.reload({ waitUntil: 'domcontentloaded' });
+      await expect(page.locator('#adm-th-principles')).toBeVisible({ timeout: 15_000 });
+      await page.locator('#admin-themes-tabs [role="tab"][data-tab="adj"]').click();
+      await expect(page.locator('#adm-th-create')).toBeVisible({ timeout: 15_000 });
+      await expect(page.locator(`[data-pick-th="${judgedTheme.number}"]`)).toHaveCount(0);
+      expect(errors).toEqual([]);
+    } finally {
+      await ctx.close();
+    }
+
+    // Underlying shared KB remains intact after its theme is deleted.
+    const kbAfter = await request.get(`${srv.origin}/api/v1/kbs/${acousticsNum}`, { headers: { Authorization: `Bearer ${adminWrite}` } });
+    expect(kbAfter.status()).toBe(200);
+  });
 });

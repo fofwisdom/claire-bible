@@ -404,6 +404,32 @@ def merge_themes(conn: sqlite3.Connection, *, source_id: int, target_id: int, no
     update_theme(conn, target_id, now=now, state="active")
 
 
+def delete_theme(conn: sqlite3.Connection, theme_id: int, *, now: float | None = None) -> dict[str, Any]:
+    """Delete one theme and clean up its memberships, non-FK references, and inbound merge pointers. No commit."""
+    tid = int(theme_id)
+    theme = get_theme(conn, tid)
+    if theme is None:
+        raise KeyError(f"theme {theme_id} not found")
+    ts = time.time() if now is None else now
+    parent_id = theme.get("merged_into_theme_id")
+    if parent_id is not None and int(parent_id) != tid and get_theme(conn, int(parent_id)) is not None:
+        conn.execute("UPDATE themes SET merged_into_theme_id=?, updated_at=? WHERE merged_into_theme_id=?", (int(parent_id), ts, tid))
+    else:
+        conn.execute("UPDATE themes SET merged_into_theme_id=NULL, state='empty', updated_at=? WHERE merged_into_theme_id=?", (ts, tid))
+    if _table_exists(conn, "kb_document_matches"):
+        conn.execute("DELETE FROM kb_document_matches WHERE theme_id=?", (tid,))
+    if _table_exists(conn, "kb_auto_rule_themes"):
+        conn.execute("DELETE FROM kb_auto_rule_themes WHERE theme_id=?", (tid,))
+    if _table_exists(conn, "kb_submission_items"):
+        conn.execute("UPDATE kb_submission_items SET theme_id=NULL WHERE theme_id=?", (tid,))
+    if _table_exists(conn, "theme_knowledge_bases"):
+        conn.execute("DELETE FROM theme_knowledge_bases WHERE theme_id=?", (tid,))
+    if _table_exists(conn, REMOTE_MEMBER_TABLE):
+        conn.execute("DELETE FROM theme_remote_knowledge_bases WHERE theme_id=?", (tid,))
+    conn.execute("DELETE FROM themes WHERE id=?", (tid,))
+    return theme
+
+
 # --- remote knowledge bases in local themes (KNOWLEDGE_FEDERATION_DESIGN.md Section 8.2, unit KF2) -----------------
 
 REMOTE_MEMBER_TABLE = "theme_remote_knowledge_bases"

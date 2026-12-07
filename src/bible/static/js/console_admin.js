@@ -1985,6 +1985,7 @@
     }
     function percent(value) { return value == null ? "—" : Math.round(Number(value) * 100) + "%"; }
     function fail(res) { ui.toast(ui.errorText(res), "danger"); }
+    function topEntitiesOf(th) { return Array.isArray(th && th.top_entities) ? th.top_entities.map(function (s) { return String(s || "").trim(); }).filter(Boolean) : []; }
 
     function load() {
       Promise.all([
@@ -2035,21 +2036,32 @@
           numberField("th-df", tr("console.js.admin.themes.th_remote_domain_followers_limit"), cfg.remote_domain_followers_limit, "1", "1") +
           numberField("th-rm", tr("console.js.admin.themes.th_remote_revision_min_seconds"), cfg.remote_revision_min_seconds, "1", "0") +
           numberField("th-dv", tr("console.js.admin.themes.th_remote_domain_daily_revisions"), cfg.remote_domain_daily_revisions, "1", "1") +
-          '<div class="console-actions claire-actions" style="grid-column:1 / -1"><button type="submit" class="pref-btn pref-btn-accent claire-btn pri">' + ui.esc(tr("console.js.admin.themes.save_thresholds")) + "</button></div></form></section>";
+          '<div class="console-actions claire-actions" style="grid-column:1 / -1"><button type="submit" class="pref-btn pref-btn-accent claire-btn pri">' + ui.esc(tr("console.js.admin.themes.save_thresholds")) + "</button></div></form></section>" +
+          '<section class="console-subcard claire-card" id="adm-th-principles"><h2><span data-icon="list"></span> ' + ui.esc(tr("console.js.admin.themes.principles_title")) + '</h2><ol class="console-theme-principles">' +
+          "<li><strong>" + ui.esc(tr("console.js.admin.themes.principles_clustering_title")) + '</strong><p class="hint claire-hint">' + ui.esc(tr("console.js.admin.themes.principles_clustering_desc")) + "</p></li>" +
+          "<li><strong>" + ui.esc(tr("console.js.admin.themes.principles_worldview_title")) + '</strong><p class="hint claire-hint">' + ui.esc(tr("console.js.admin.themes.principles_worldview_desc")) + "</p></li>" +
+          "<li><strong>" + ui.esc(tr("console.js.admin.themes.principles_schedule_title")) + '</strong><p class="hint claire-hint">' + ui.esc(tr("console.js.admin.themes.principles_schedule_desc")) + "</p></li>" +
+          "<li><strong>" + ui.esc(tr("console.js.admin.themes.principles_admin_title")) + '</strong><p class="hint claire-hint">' + ui.esc(tr("console.js.admin.themes.principles_admin_desc")) + "</p></li>" +
+          "</ol></section>";
 
         var adjLeft = '<div class="claire-list-col">' +
           '<button type="button" class="pref-btn pref-btn-sm claire-btn claire-btn-sm" id="adm-th-create">' + ui.esc(tr("console.js.admin.themes.create_theme")) + "</button>" +
           (themes.length ? themes.map(function (th) {
-            return '<button type="button" class="claire-list-item' + (curTh && String(curTh.number) === String(th.number) ? " active" : "") + '" data-pick-th="' + ui.esc(th.number) + '">' +
-              '<div class="claire-list-item-row"><strong>' + ui.esc(th.label) + "</strong>" + dlgs.knowledgeTypeTag(th.knowledge_type) + "</div>" +
-              '<div class="claire-list-item-sub"><span>' + ui.esc(tr("console.js.admin.themes.state_" + th.state)) + (th.label_locked ? " · " + ui.esc(tr("console.js.admin.themes.label_locked")) : "") + "</span></div></button>";
+            var thEnts = topEntitiesOf(th);
+            var entPreview = thEnts.length ? thEnts.slice(0, 3).join(" · ") : tr("console.js.admin.themes.no_top_entities");
+            return '<button type="button" class="claire-list-item' + (curTh && String(curTh.number) === String(th.number) ? " active" : "") + '" data-pick-th="' + ui.esc(th.number) + '"><div class="claire-list-item-row"><strong>' + ui.esc(th.label) + "</strong>" + dlgs.knowledgeTypeTag(th.knowledge_type) + '</div><div class="claire-list-item-sub"><span>' + ui.esc(tr("console.js.admin.themes.state_" + th.state)) + (th.label_locked ? " · " + ui.esc(tr("console.js.admin.themes.label_locked")) : "") + '</span><span class="console-theme-entities-preview" data-theme-top-entities-preview>' + ui.esc(entPreview) + "</span></div></button>";
           }).join("") : '<div class="console-subcard claire-card"><p class="hint claire-hint">' + ui.esc(ui.t("kb.ui.empty_list")) + "</p></div>") + "</div>";
+
+        var curTopEntities = topEntitiesOf(curTh);
+        var topEntitiesHtml = '<div class="console-theme-entities" data-theme-top-entities><span class="console-theme-entities-label">' + ui.esc(tr("console.js.admin.themes.top_entities_label")) + '</span><div class="claire-tags">' + (curTopEntities.length ? curTopEntities.map(function (ent) { return '<span class="claire-tag">' + ui.esc(ent) + "</span>"; }).join("") : '<span class="hint claire-hint">' + ui.esc(tr("console.js.admin.themes.no_top_entities")) + "</span>") + "</div></div>";
 
         var adjRight = '<div class="claire-detail-col"><div class="console-subcard claire-card">' + (curTh ? (
           '<div class="console-card-head claire-card-head"><h3><a href="/themes/' + ui.esc(curTh.number) + '/" target="_blank" rel="noopener noreferrer">' + ui.esc(curTh.label) + ' ↗</a></h3><div class="console-actions claire-actions">' +
           (curTh.label_locked ? '<button type="button" class="pref-btn pref-btn-sm claire-btn sec claire-btn-sm" id="adm-th-unlock">' + ui.esc(tr("console.js.admin.themes.unlock_label")) + "</button>" : "") +
           (curTh.state !== "merged" ? '<button type="button" class="pref-btn pref-btn-danger pref-btn-sm claire-btn danger claire-btn-sm" id="adm-th-merge">' + ui.esc(tr("console.js.admin.themes.merge_btn")) + "</button>" : "") +
+          '<button type="button" class="pref-btn pref-btn-danger pref-btn-sm claire-btn danger claire-btn-sm" id="adm-th-delete">' + ui.esc(tr("console.js.admin.themes.delete_btn")) + "</button>" +
           "</div></div>" +
+          topEntitiesHtml +
           '<form id="adm-th-rename-form" class="console-form-row"><label class="console-field claire-field" for="adm-th-label" style="flex:1;min-width:220px">' + ui.esc(tr("console.js.admin.themes.rename_label")) + '<input id="adm-th-label" class="pref-input claire-input" value="' + ui.esc(curTh.label) + '" required/></label><button type="submit" class="pref-btn claire-btn sec">' + ui.esc(tr("console.js.admin.themes.rename_btn")) + "</button></form>" +
           ui.renderTable({
             caption: curTh.label,
@@ -2240,6 +2252,26 @@
         var mergeBtn = host.querySelector("#adm-th-merge");
         if (mergeBtn && curTh) mergeBtn.addEventListener("click", function () {
           dlgs.openMergeThemeDialog({ sourceTheme: curTh, themes: themes, onMerged: function (merged) { selectedThemeNum = merged && merged.theme ? String(merged.theme.number) : ""; load(); } });
+        });
+        var deleteBtn = host.querySelector("#adm-th-delete");
+        if (deleteBtn && curTh) deleteBtn.addEventListener("click", function () {
+          ui.openDialog({
+            title: tr("console.js.admin.themes.delete_title", { label: curTh.label }),
+            icon: "trash",
+            danger: true,
+            bodyHtml: '<div class="claire-note danger"><span>' + ui.esc(tr("console.js.admin.themes.delete_confirm_warn", { label: curTh.label })) + "</span></div>",
+            submitLabel: tr("console.js.admin.themes.delete_submit"),
+            onSubmit: function (_d, _b, submitBtn) {
+              if (submitBtn) submitBtn.disabled = true;
+              return ui.request("/api/admin/themes/" + encodeURIComponent(curTh.number), { method: "DELETE" }).then(function (rr) {
+                if (!rr.ok) { if (submitBtn) submitBtn.disabled = false; fail(rr); return false; }
+                ui.toast(tr("console.js.admin.themes.delete_done"), "ok");
+                selectedThemeNum = "";
+                load();
+                return true;
+              });
+            }
+          });
         });
         host.querySelectorAll("[data-menu-action]").forEach(function (mi) {
           mi.addEventListener("click", function () {
