@@ -16,12 +16,13 @@ docs/
 │   │   # 미구현 또는 일부 구현 (상태 줄에 구현된 부분과 구현 문서 링크)
 │   ├── CLAUDE_AGENT_CLIENT_DESIGN.md      # Claude용 claire 플러그인 실동작: CL0–CL8 구현(v0.4.0 공통 사양 진화는 AGENT_CLIENT_COMMON_SPEC.md → API_AND_MCP_GUIDE.md §3.4, EXTERNAL_ACCESS.md), CL9(업로드 링크) 미구현, CL10(Cowork·claude.ai) 설계 없음, 결정 CD1–CD4 확정
 │   ├── DATA_STORE_LAYOUT_DESIGN.md        # RD27 구현(client.db), DS-3 미구현
-│   ├── DOCUMENT_RENDITIONS_AND_PUBLICATION_DESIGN.md  # 발행 문서의 정리본(기본·간결·학술)·Claire 서버 간 정리본 교환과 +1·초록만 연합·인용 항상 허용·다른 서버 의견 끌어오기(Mastodon replies 구조)·팔로우 후 최근 글 채우기·/silvercord/{token}/renditions/{template}·게시→발행 용어, Rev. 11(+1 점수의 서버당 상한 1,000·선택기는 템플릿 순·대표 정리본은 항상 기본·기본과 간결은 원문 표 없음과 대표 공식만·템플릿은 공통 원칙+특성 구조, O8 보류), 용어집 1.13·1.14에 용어 반영, 구현: 템플릿 문안(→ EXTRACTION.md §2.2)과 요약→초록(→ GLOSSARY.md §1.3), Silvercord 화면 시각 프로토타입 design/prototypes/document_renditions_prototype.html, attributionDomains는 구상(ideas/ATTRIBUTION_DOMAINS_IDEAS.md)
+│   ├── DOCUMENT_RENDITIONS_AND_PUBLICATION_DESIGN.md  # 발행 문서의 정리본(기본·간결·학술)·Claire 서버 간 정리본 교환과 +1·초록만 연합·인용 항상 허용·다른 서버 의견 끌어오기·팔로우 후 최근 글 채우기·/silvercord/{token}/renditions/{template}·게시→발행 용어, Rev. 12(O8 보류; `FN5`·`FN6`·`FN7c` 부분 개정), 구현: 템플릿 문안(→ EXTRACTION.md §2.2)과 요약→초록(→ GLOSSARY.md §1.3), attributionDomains는 구상(ideas/ATTRIBUTION_DOMAINS_IDEAS.md)
 │   ├── DECISIONS_SHADOW_DESIGN.md         # Gemini Decisions shadow: 엔티티 판정(plain·context)과 관계 판정, 관계 판정 기록, 모든 계정의 작업, DS1–DS11·DSH0–DSH7 구현(→ GRAPH_BUNDLE_REVIEW.md §2.5·§5.6·§6.2), 평가 실행은 14일 뒤
 │   ├── EMBEDDING_MODEL_CHANGE_DESIGN.md   # 임베딩 모델 고정(EMD1: gemini-embedding-001, 서버 관리자 선택 제거, EMW1–EMW7 구현 2026-12-07), 임베딩 사용처 U1–U7과 gemini-embedding-2 영향, 모델 변경 검토 단계 R0–R7(미착수)
 │   ├── EXPANSION_DESIGN.md
-│   ├── FEDERATION_REMOTE_READING_DESIGN.md  # FP4 구현 완료, 남은 계획 D1·D2·D4(RD12 보류)·피드 자동 적재·아이디어 I1–I3, 시각 프로토타입은 design/prototypes/, 수집 원문 보기는 구상(ideas/SOURCE_TEXT_VIEW_IDEAS.md)
-│   ├── FEDERATED_SERVER_MANAGEMENT_DESIGN.md  # 알려진 서버를 모든 ActivityPub 서버로 넓힘·가용성(failing/unavailable)·서버 중재(none/limit/suspend)·퍼지, 소유자 결정 SD1–SD6(2026-12-08), FS1–FS7 구현(→ implementation/FEDERATION.md §29), 에이전트 결정 A1–A8과 열린 점 OP1–OP5는 소유자 검토 대기, 시각 프로토타입은 design/prototypes/federated_servers_prototype.html
+│   ├── FEDIFY_NATIVE_ACTIVITYPUB_CONVERGENCE_DESIGN.md  # Fedify 2.4.6 기준 ActivityPub 수렴 설계 (`FN1`–`FN10`, 미구현 Phase 0–2·보류 Phase 3): 표준 AP(Lane A) vs 지식 연합(Lane B) 분리, 큐 누수 수정·분리 SQLite 큐·네이티브 Tombstone·OTel 관측(`FN4`)·객체 컬렉션 `?cursor=`(`FN5`)·WebFinger/NodeInfo/FEP-8fcf(`FN6`)·프로필/미디어/Flag/Block/답글 포워딩/Poll(`FN7`), `@fedify/relay` 제외(`FN8`)
+│   ├── FEDERATION_REMOTE_READING_DESIGN.md  # FP4 구현 완료(`FN3`·`FN6`·`FN7` 부분 개정), 남은 계획 D2·D4(RD12 보류)·피드 자동 적재·아이디어 I1–I3, 시각 프로토타입은 design/prototypes/federation_client_prototype.html, 수집 원문 보기는 구상(ideas/SOURCE_TEXT_VIEW_IDEAS.md)
+│   ├── FEDERATED_SERVER_MANAGEMENT_DESIGN.md  # 알려진 서버를 모든 ActivityPub 서버로 넓힘·가용성(failing/unavailable)·서버 중재(none/limit/suspend)·퍼지, 소유자 결정 SD1–SD6(2026-12-08), FS1–FS7 구현(→ implementation/FEDERATION.md §29), `FN4`·`FN7b` 부분 개정
 │   ├── FEDERATION_GO_LIVE_DESIGN.md       # 운영 서버 연합 가동: GL1–GL3 구현(→ implementation/FEDERATION.md §7.2·§10.1), GL4(L0–L6)는 소유자 단계, 결정 GD1–GD7 확정(→ §3.1·§7.1·§8.1)
 │   ├── CONSOLE_LAYOUT_DESIGN.md           # 설정 및 관리 콘솔의 배치·탐색 초안 (CL 규칙, CQ 질문), 작업 기준 시각 프로토타입은 design/prototypes/console_modern_prototype.html
 │   ├── INGEST_ADAPTER_PLUGIN_DESIGN.md    # 적재 어댑터 플러그인화(프로젝트 플러그인 폴더·플러그인 폴더 분리·매니페스트·리비전·추종 커밋·겹침 배타 선택·관리자 켜기/끄기), PL0–PL4 구현
@@ -29,12 +30,12 @@ docs/
 │   ├── KNOWLEDGE_FEDERATION_DESIGN.md     # 서버 간 지식 연합, KF0–KF6 구현, 남은 일 KA1–KA5, 루트 페이지 최근 활동 형태는 design/prototypes/recent_activity_prototypes.html 평가 대기(KD15)
 │   ├── MULTI_ACCOUNT_NAMESPACE_AND_SINGLE_FQDN_DESIGN.md  # P0–P7 구현, 남은 계획은 폐기(2026-11-19): /explore 통합 뷰는 /directory·/themes로, 계정 간 발행 본문은 기여로 대체
 │   ├── PERMALINK_UNIFICATION_DESIGN.md    # 문서·노트의 고유 주소 /silvercord/{주소 토큰}(ActivityPub 종류 전용), 엔티티 주소 /entity/{주소 토큰}, 용어 규칙(엔티티·노드·그래프·관계), 소유자 결정 완료(2026-11-23), 일부 구현(→ implementation/PERMALINKS.md)
-│   ├── PUBLIC_DOMAIN_BLOCK_LIST_DESIGN.md  # 차단 도메인 공개 목록 제안(BQ1–BQ6 소유자 답변 대기), 미구현
+│   ├── PUBLIC_DOMAIN_BLOCK_LIST_DESIGN.md  # [폐기/대체됨] 구 `federation_domain_blocks` 기반 공개 차단 목록 제안 — `FEDERATED_SERVER_MANAGEMENT_DESIGN.md`(`SD6`) 및 `FEDIFY_NATIVE_ACTIVITYPUB_CONVERGENCE_DESIGN.md`(`FN7b`)로 대체됨
 │   ├── RAUTHY_AUTH_CUTOVER_DESIGN.md      # [폐기/대체됨] 구 Rauthy 사이드카 전환 설계 — `BUILTIN_MCP_OAUTH21_AND_RAUTHY_RETIREMENT_DESIGN.md` (`BO1`–`BO9`)로 완전 대체 및 퇴역
-│   ├── SHARED_KNOWLEDGE_BASES_AND_THEMES_DESIGN.md  # 공유 지식베이스·컬렉션 테마 초안 (CT 결정), 작업 기준 시각 프로토타입은 design/prototypes/console_modern_prototype.html (지식 연합·콘솔 배치 설계와 공용), 첫 프로토타입 shared_knowledge_federation_prototype.html은 참고용
+│   ├── SHARED_KNOWLEDGE_BASES_AND_THEMES_DESIGN.md  # 공유 지식베이스·컬렉션 테마 초안 (CT 결정), 작업 기준 시각 프로토타입은 design/prototypes/console_modern_prototype.html (지식 연합·콘솔 배치 설계와 공용)
 │   │   # 구현 완료: 설계 원칙만 (상태 줄의 링크가 현재 동작)
 │   ├── API_V1_AND_REFERENCE_DESIGN.md     # AR1–AR10 (버전드 공개 REST API /api/v1/*, 권한별 /reference Scalar 탭, /openapi/{v1,account,admin}.json, BFF 모듈화·레거시 별칭 Deprecation) → API_AND_MCP_GUIDE.md, API_HTTP_CONTRACT.md, openapi.yaml
-│   ├── ACCOUNT_IDP_AND_FEDIFY_SIDECAR_INTEGRATION_DESIGN.md  # FP1–FP3(결정 GD4–GD7 반영) → implementation/FEDERATION.md
+│   ├── ACCOUNT_IDP_AND_FEDIFY_SIDECAR_INTEGRATION_DESIGN.md  # FP1–FP3(결정 GD4–GD7 반영, `FN1`–`FN10` 개정) → implementation/FEDERATION.md
 │   ├── ADMIN_AND_SETTINGS_PATH_SEPARATION_DESIGN.md  # → ACCOUNTS.md
 │   ├── AGENT_CLIENT_COMMON_SPEC.md        # 에이전트 클라이언트 공통 사양 v0.4.0 (2축 스킬 claire:ingest/claire:query, [adapter] 계약, 4계층 보안, 빌드 게이트) → API_AND_MCP_GUIDE.md §3.4, EXTERNAL_ACCESS.md, EXTRACTION.md §9, GLOSSARY.md, INGESTION.md
 │   ├── AGENT_DRIVEN_EXTRACTION_AND_EMBEDDING_DESIGN.md  # AED1–AED10, AED11 1단계(Tracks A–D 구현 완료; AED11 2단계 멀티모달 벡터는 후속 설계 범위) → PROVIDERS.md, EXTRACTION.md, INGESTION.md, ACCOUNTS.md, API_AND_MCP_GUIDE.md, API_HTTP_CONTRACT.md, EXTERNAL_ACCESS.md, SCHEMA_VERSIONING.md, COMMANDS.md, GLOSSARY.md
@@ -65,10 +66,13 @@ docs/
 │   ├── PWA_NOTIFICATION_DESIGN.md         # 연계 요청 알림과 웹 푸시 PN1–PN6 → NOTIFICATIONS.md
 │   ├── PUBLIC_SITE_CRAWLING_AND_INDEXING_DESIGN.md  # → PUBLIC_SITE.md, 남은 색인 항목은 구상(ideas/PUBLIC_SITE_INDEXING_IDEAS.md)
 │   ├── PREFERRED_LANGUAGES_DESIGN.md      # → EXTRACTION.md
+│   ├── PUBLISH_VIEW_AND_PREVIEW_DESIGN.md # PV0–PV7, PVA1–PVA7 (발행 뷰·미리보기·발행 취소 withdraw) → FEDERATION.md
 │   ├── QUALITY_GUARDRAILS_AND_SUMMARY_INTEGRITY_DESIGN.md  # → PROVIDERS.md, EXTRACTION.md
 │   ├── SILVERCORD_RENDERING_DESIGN.md     # SQ1–SQ5 (S1–S3, 통합 /silvercord/{token} 뷰·꺼내보는 로컬 그래프·모바일 본문/의견 전환·비공개 링크 범위 격리·ActivityPub 의견 시각 프로토타입) → PERMALINKS.md, WEBUI.md, PUBLIC_SITE.md
 │   ├── TABLE_INGESTION_DESIGN.md          # → INGESTION.md
 │   ├── TELEGRAM_ATTACHMENT_LINK_COMPOSITE_INGESTION_DESIGN.md  # → INGESTION.md
+│   ├── USER_HOME_ACTIVITYPUB_DESIGN.md    # Proposal B·PI1–PI11 (`FN6`·`FN7` 개정) → FEDERATION.md, WEBUI.md
+│   ├── USER_HOME_THREADS_DESIGN.md        # UHT-1–UHT-4 (`FN5`·`FN7` 개정) → FEDERATION.md
 │   ├── VIDEO_AUDIO_TRANSCRIPTION_AND_INGESTION_DESIGN.md  # → INGESTION.md
 │   ├── VIDEO_PRESENTATION_BUNDLE_INGESTION_DESIGN.md  # → INGESTION.md
 │   └── ZSTD_COMPRESSION_MIGRATION_DESIGN.md  # → DATA_LIFECYCLE.md

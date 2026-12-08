@@ -1,7 +1,7 @@
 # Federation of Shared Knowledge Between Claire Bible Servers (Idea I2)
 
 - **Document Identifier**: `DESIGN-KNOWLEDGE-FEDERATION-20261116` (Rev. 1 to Rev. 3: `DESIGN-SERVER-PARTNERSHIP-20261116`, file `SERVER_PARTNERSHIP_DESIGN.md`)
-- **Status**: Units KF0 to KF6 are implemented; the current behavior is in [`KNOWLEDGE_FEDERATION.md`](../implementation/KNOWLEDGE_FEDERATION.md). Pending verification and execution: the acceptance path (Section 14.2, steps KA1 to KA5). Rev. 10. The owner direction of Section 2 and the decisions KD1 to KD14 of Section 2.1 are locked (KD1 to KD9: 2026-11-16; KD10 to KD12: 2026-11-18; KD13 to KD14: 2026-11-19). No open questions remain. Work starts from the visual prototype [`prototypes/console_modern_prototype.html`](prototypes/console_modern_prototype.html) (mock data; owner, 2026-11-16). Decision GD4 of [`FEDERATION_GO_LIVE_DESIGN.md`](FEDERATION_GO_LIVE_DESIGN.md) (owner, 2026-11-22) removed the switch `federation`: federation is a function of each server that cannot be turned off. Decision KD13 and rule 8 of Section 14.1.1 (the gate) have no object, each statement "while the switch `federation` is on" or "off" in this document is void, and GF14 to GF16 apply on each server. Decisions GD5 to GD8 of [`FEDERATION_GO_LIVE_DESIGN.md`](FEDERATION_GO_LIVE_DESIGN.md) (owner, 2026-11-22) also apply: every `active` account with a USERNAME is an actor regardless of `profile_public` (GD5), toggling `profile_public` needs no step-up authentication (GD6), and under GD8 ("Model 1", revising GD7) `profile_public` controls discovery (`/directory`, `Person.discoverable`) and search indexing only—outbound KB offers, automatic contribution remote targets, public document contributor credit (`attributedTo`), and recent activity account names require only an active actor with a USERNAME regardless of `profile_public`.
+- **Status**: Units KF0 to KF6 are implemented; the current behavior is in [`KNOWLEDGE_FEDERATION.md`](../implementation/KNOWLEDGE_FEDERATION.md). Pending verification and execution: the acceptance path (Section 14.2, steps KA1 to KA5). Rev. 10. *(Amended 2026-12-08 by [`FEDIFY_NATIVE_ACTIVITYPUB_CONVERGENCE_DESIGN.md`](FEDIFY_NATIVE_ACTIVITYPUB_CONVERGENCE_DESIGN.md): Knowledge Federation operates in Lane B under pinned Fedify `2.4.6` (`FN1`–`FN2`), KF outbox adds HTTP Signature `doubleKnock` (`FN6`), and ActivityPub relays are explicitly excluded (`FN8`).)* The owner direction of Section 2 and the decisions KD1 to KD14 of Section 2.1 are locked (KD1 to KD9: 2026-11-16; KD10 to KD12: 2026-11-18; KD13 to KD14: 2026-11-19). No open questions remain. Work starts from the visual prototype [`prototypes/console_modern_prototype.html`](prototypes/console_modern_prototype.html) (mock data; owner, 2026-11-16). Decision GD4 of [`FEDERATION_GO_LIVE_DESIGN.md`](FEDERATION_GO_LIVE_DESIGN.md) (owner, 2026-11-22) removed the switch `federation`: federation is a function of each server that cannot be turned off. Decision KD13 and rule 8 of Section 14.1.1 (the gate) have no object, each statement "while the switch `federation` is on" or "off" in this document is void, and GF14 to GF16 apply on each server. Decisions GD5 to GD8 of [`FEDERATION_GO_LIVE_DESIGN.md`](FEDERATION_GO_LIVE_DESIGN.md) (owner, 2026-11-22) also apply: every `active` account with a USERNAME is an actor regardless of `profile_public` (GD5), toggling `profile_public` needs no step-up authentication (GD6), and under GD8 ("Model 1", revising GD7) `profile_public` controls discovery (`/directory`, `Person.discoverable`) and search indexing only—outbound KB offers, automatic contribution remote targets, public document contributor credit (`attributedTo`), and recent activity account names require only an active actor with a USERNAME regardless of `profile_public`.
 - **Date**: 2026-11-16
 - **Base commit**: `e679bf90`
 - **Revisions**:
@@ -9,7 +9,7 @@
   - Rev. 2 (2026-11-16): review of NeoDB, Inventaire, PeerTube, Funkwhale, Mobilizon, ForgeFed and Forgejo, and Lemmy; subscription and partnership as two levels with scopes.
   - Rev. 3 (2026-11-16): interoperation review for each kind of software; Fedify baseline; review of the need for a partnership.
   - Rev. 4 (2026-11-16): the terms follow Mastodon (Section 3): **federation** is the open exchange without an agreement, and **relay** is the server-level subscription. The term "partnership" is retired, with its bilateral agreement and its scopes. Themes share ingested documents between servers through federation (owner). The file is renamed.
-  - Rev. 5 (2026-11-16): the relay and the history of the server-level partnership of Rev. 1 to Rev. 3 moved to [`RETIRED_PARTNERSHIP_IDEAS.md`](../ideas/RETIRED_PARTNERSHIP_IDEAS.md), because the plan grew too wide (owner). This design keeps federation only. The mutual collaboration between accounts is not a part of that partnership and stays in the shared knowledge base design §9.10.
+  - Rev. 5 (2026-11-16): the relay and the history of the server-level partnership of Rev. 1 to Rev. 3 moved out of this design (owner). This design keeps federation only; relays are explicitly excluded in [`FEDIFY_NATIVE_ACTIVITYPUB_CONVERGENCE_DESIGN.md`](FEDIFY_NATIVE_ACTIVITYPUB_CONVERGENCE_DESIGN.md) (`FN8`). The mutual collaboration between accounts is not a part of that partnership and stays in the shared knowledge base design §9.10.
   - Rev. 6 (2026-11-16): answers to PQ3 to PQ9 and PQ13 (KD1 to KD8, Section 2.1). Review of the owner proposal for PQ2 (the domain `claire.bible`) with the policy of the `.bible` registry (Section 16).
   - Rev. 7 (2026-11-16): answer to PQ2: the identifiers are on `w3id.org` (KD9). The registration is a pull request of the owner when the target is live (Section 9.1).
   - Rev. 8 (2026-11-16): the visual prototype is the base for the work (owner). The areas of the admin console (Section 6.5) are tabs of the section `/admin/federation` in [`CONSOLE_LAYOUT_DESIGN.md`](CONSOLE_LAYOUT_DESIGN.md).
@@ -45,7 +45,7 @@ Evidence tags follow [`PRINCIPLES.md`](../PRINCIPLES.md) F1: **[code]**, **[deci
 | :--- | :--- |
 | Aim | Shared knowledge bases and themes share ingested documents between servers. Themes do this without a partnership (owner, Rev. 4). |
 | Terms | The open exchange is **federation**; the earlier meaning of "partnership" is **relay**, as in Mastodon. One set of terms in all documents (owner, Rev. 4; Section 3). |
-| Scope | The server-level partnership of Rev. 1 to Rev. 3 and the relay are out of this design and kept in [`RETIRED_PARTNERSHIP_IDEAS.md`](../ideas/RETIRED_PARTNERSHIP_IDEAS.md) (owner, Rev. 5). The mutual collaboration between accounts is an exchange inside a server and stays in the shared knowledge base design §9.10. |
+| Scope | The server-level partnership of Rev. 1 to Rev. 3 and the relay are excluded from this design (`FN8` of [`FEDIFY_NATIVE_ACTIVITYPUB_CONVERGENCE_DESIGN.md`](FEDIFY_NATIVE_ACTIVITYPUB_CONVERGENCE_DESIGN.md)). The mutual collaboration between accounts is an exchange inside a server and stays in the shared knowledge base design §9.10. |
 | Root page | In network mode, the root page shows this information. |
 | Reference | BookWyrm and the projects of the owner's research list (NeoDB, Inventaire, PeerTube, Funkwhale, Mobilizon, Gancio, Forgejo with ForgeFed, Lemmy). A reference needs a clean-room implementation because of the licenses. Software of other domains (events, video, audio, code) needs no communication design. |
 | Default | When the ActivityPub functions are complete, the federation of shared knowledge is on by default, also in single mode. **Replaced** by GD4 of [`FEDERATION_GO_LIVE_DESIGN.md`](FEDERATION_GO_LIVE_DESIGN.md): federation is always on and has no switch. |
@@ -100,11 +100,11 @@ Checked on 2026-11-16 against the Mastodon documentation and the READMEs of rela
 | The Mastodon documentation has no page about relays (the expected page gave 404). | Mastodon docs |
 | Mobilizon calls the internal actor of its subscriptions between two servers `relay`; the other admin approves. | Mobilizon docs (Rev. 2 review) |
 
-**In Claire:** the relay is an idea outside this design ([`RETIRED_PARTNERSHIP_IDEAS.md`](../ideas/RETIRED_PARTNERSHIP_IDEAS.md) §3).
+**In Claire:** the relay is excluded ([`FEDIFY_NATIVE_ACTIVITYPUB_CONVERGENCE_DESIGN.md`](FEDIFY_NATIVE_ACTIVITYPUB_CONVERGENCE_DESIGN.md) `FN8`).
 
 ### 3.3 Retired Term "Partnership"
 
-Rev. 1 to Rev. 3 used "partnership" for a bilateral agreement of two admins. The term is retired (CT36). [`RETIRED_PARTNERSHIP_IDEAS.md`](../ideas/RETIRED_PARTNERSHIP_IDEAS.md) keeps where its parts went and the ideas that came from it.
+Rev. 1 to Rev. 3 used "partnership" for a bilateral agreement of two admins. The term and its bilateral-partnership concept are retired (CT36).
 
 ---
 
@@ -155,7 +155,7 @@ Read on 2026-11-16 from license files, READMEs, and documentation footers only.
 
 ### 4.4 Fedify Baseline
 
-The sidecar uses Fedify 2.4.6 (`deno.json` pins `~2.4.6`), the latest release on JSR on 2026-11-22 **[code]** FEDERATION.md §9.3. Work for this design uses the latest Fedify release at the time of the work. A fact about an older Fedify version in a tutorial or a report does not apply.
+The sidecar uses Fedify 2.4.6 (`deno.json` pins `~2.4.6`), **[code]** FEDERATION.md §9.3. Under [`FEDIFY_NATIVE_ACTIVITYPUB_CONVERGENCE_DESIGN.md`](FEDIFY_NATIVE_ACTIVITYPUB_CONVERGENCE_DESIGN.md) (`FN1`–`FN2`, `FN6`), Knowledge Federation runs as Lane B on Fedify 2.4.6 and adds `doubleKnock` to KF outbox deliveries.
 
 ---
 
@@ -184,12 +184,12 @@ The sidecar uses Fedify 2.4.6 (`deno.json` pins `~2.4.6`), the latest release on
 | B7 | BookWyrm | Custom types reach other software as `Article` or `Note`. | Standard base types (Section 9.1). |
 | B8 | BookWyrm | The receiving server decides what it shows. | Each server decides what it shows and keeps (Sections 10, 11). |
 | B9 | BookWyrm | Custom types without a published JSON-LD context. | Claire publishes its context from the first version (Section 9.1). |
-| P1 | PeerTube | The platform actor (`Application`) follows other platforms; the followed admin can require manual approval. | The relay idea ([`RETIRED_PARTNERSHIP_IDEAS.md`](../ideas/RETIRED_PARTNERSHIP_IDEAS.md) §3). |
+| P1 | PeerTube | The platform actor (`Application`) follows other platforms; the followed admin can require manual approval. | Excluded relay pattern (`FN8`). |
 | P2 | PeerTube | An admin can follow the platforms of an index list automatically. | An index list gives suggestions of known servers only (Section 6.2). |
 | P3 | PeerTube | A following platform receives metadata with links to the files, not the files. | `/kb` collections carry metadata and signatures, not documents (Section 8.1). |
 | P4 | PeerTube | A mirror server tells the origin with a `CacheFile` object that it holds a copy; the origin controls who may mirror. | The alternative to knowledge base actors (Section 9.2, rule 6). |
 | P5 | PeerTube | A channel is a `Group` actor that several accounts manage. | A shared knowledge base as an actor (Section 9.2). |
-| M1 | Mobilizon | Servers subscribe to each other through an internal `relay` actor; the other admin approves; only public content created after the subscription is sent. | A full read at first contact (Section 8.1); the relay idea ([`RETIRED_PARTNERSHIP_IDEAS.md`](../ideas/RETIRED_PARTNERSHIP_IDEAS.md) §3). |
+| M1 | Mobilizon | Servers subscribe to each other through an internal `relay` actor; the other admin approves; only public content created after the subscription is sent. | A full read at first contact (Section 8.1); relay pattern excluded (`FN8`). |
 | M2 | Mobilizon | Group members have roles from "invited" to "administrator". | Same idea as the roles of a shared knowledge base (shared knowledge base design §6.2). |
 | L1 | Lemmy | A community is a `Group`; it wraps each received activity in `Announce` and sends it to its followers. | A knowledge base actor sends revisions and decisions to its followers (Section 9.2). |
 | L2 | Lemmy | Moderators of other servers can be added to a community; an admin removal of content in a remote community has effect only on the local server. | Remote collaborators with grants; no remote moderators in v1; a local removal never changes the origin (Sections 12.2, 10.3). |
@@ -200,13 +200,13 @@ The sidecar uses Fedify 2.4.6 (`deno.json` pins `~2.4.6`), the latest release on
 | W2 | Funkwhale | A library is an actor and a collection; the service actor of a pod is the authority for the objects of its domain. | Knowledge base actors; the origin is the authority (Sections 9.2, 6.4). |
 | N1 | NeoDB | A remote review lands on an existing item that shares an external ID (ISBN, Open Library, Goodreads). | Authority identifiers of entities (Section 10.4). |
 | N2 | NeoDB | Follow the origin: lists keep possibly stale mirrors and do not serve them again as ActivityPub. | A holder never serves a remote object as its own (Section 10.1). |
-| N3 | NeoDB | An optional relay sends public activities between servers. | The relay idea ([`RETIRED_PARTNERSHIP_IDEAS.md`](../ideas/RETIRED_PARTNERSHIP_IDEAS.md) §3). |
+| N3 | NeoDB | An optional relay sends public activities between servers. | Excluded relay pattern (`FN8`). |
 | I1 | Inventaire | Entities have `wd:` (Wikidata) and `inv:` (local) identifiers; data is CC0. | Authority identifiers of entities (Section 10.4). |
 
 ### 5.3 Common Patterns
 
 1. **Exchange without an agreement; one-sided admin controls** (Mastodon): Section 6.
-2. **A relay as an opt-in hub for discovery** (relay software, NeoDB, Mobilizon): an idea outside this design ([`RETIRED_PARTNERSHIP_IDEAS.md`](../ideas/RETIRED_PARTNERSHIP_IDEAS.md) §3).
+2. **A relay as an opt-in hub for discovery** (relay software, NeoDB, Mobilizon): explicitly excluded in [`FEDIFY_NATIVE_ACTIVITYPUB_CONVERGENCE_DESIGN.md`](FEDIFY_NATIVE_ACTIVITYPUB_CONVERGENCE_DESIGN.md) (`FN8`).
 3. **A container is an actor with followers** (Lemmy, PeerTube, Mobilizon, Funkwhale, ForgeFed): Section 9.2.
 4. **A submission to a remote container is an offer that the container accepts or rejects** (ForgeFed): Section 12.1.
 5. **The origin is the authority; a receiver keeps its own copy and marks the origin** (ForgeFed, Funkwhale, NeoDB, PeerTube): Section 10.1.
@@ -288,9 +288,9 @@ Layout ([`CONSOLE_LAYOUT_DESIGN.md`](CONSOLE_LAYOUT_DESIGN.md) §5): the section
 
 ---
 
-## 7. Relay (Idea)
+## 7. Relay (Excluded)
 
-The relay is not part of this design. [`RETIRED_PARTNERSHIP_IDEAS.md`](../ideas/RETIRED_PARTNERSHIP_IDEAS.md) §3 keeps it as an idea (owner, Rev. 5).
+The relay is not part of this design and is explicitly excluded under [`FEDIFY_NATIVE_ACTIVITYPUB_CONVERGENCE_DESIGN.md`](FEDIFY_NATIVE_ACTIVITYPUB_CONVERGENCE_DESIGN.md) (`FN8`).
 
 ---
 
@@ -426,7 +426,7 @@ The holder hides the copy at once and puts it in its review queue with the reaso
 1. The sidecar stores each received activity of this design, with the result of its signature check, before Claire processes it.
 2. Processing is idempotent: the activity IRI is the key; the same activity processed twice changes nothing.
 3. A failed activity stays in the journal with its error. The admin can process it again from `/admin/federation`.
-4. Retention: 30 days for processed activities, 90 days for failed activities **[proposal]**. The journal is in `fedify.db` or a new table of `client.db` **[unverified]**: unit KF1 decides after a check of the inbox event contract (FEDERATION.md §5.7).
+4. Retention: 30 days for processed activities, 90 days for failed activities **[proposal]**. The journal is stored in `claire.db:kf_inbox_journal` (implemented in KF1).
 
 ---
 
@@ -631,7 +631,7 @@ Rules:
 
 ## 16. Open Questions
 
-Resolved in Rev. 4: PQ1 (two levels of agreement) and PQ10 (need of a partnership) by the owner direction of Section 2: federation without an agreement, relay for the server-level subscription. PQ11 (the term "directory") is applied with the unification of terms: the text uses "the `/kb` collection of another server"; the owner can reverse it. PQ12 (relay) moved to [`RETIRED_PARTNERSHIP_IDEAS.md`](../ideas/RETIRED_PARTNERSHIP_IDEAS.md) in Rev. 5.
+Resolved in Rev. 4: PQ1 (two levels of agreement) and PQ10 (need of a partnership) by the owner direction of Section 2: federation without an agreement, relay for the server-level subscription. PQ11 (the term "directory") is applied with the unification of terms: the text uses "the `/kb` collection of another server"; the owner can reverse it. PQ12 (relay) was retired in Rev. 5 and is excluded under [`FEDIFY_NATIVE_ACTIVITYPUB_CONVERGENCE_DESIGN.md`](FEDIFY_NATIVE_ACTIVITYPUB_CONVERGENCE_DESIGN.md) (`FN8`).
 
 Answered on 2026-11-16: PQ3 (KD1), PQ4 (KD2), PQ5 (KD3), PQ6 (KD4), PQ7 (KD5), PQ8 (KD6), PQ9 (KD7), PQ13 (KD8), PQ2 (KD9).
 

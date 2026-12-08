@@ -9,7 +9,6 @@ import { SqliteKvStore } from "@fedify/sqlite";
 import { FederationDiagnostics } from "../src/diagnostics.ts";
 import { ContractError, InternalApi, InternalApiError } from "../src/internal_api.ts";
 import { HOST_KV_PREFIXES, hostOfKeyPart, purgeHosts } from "../src/purge.ts";
-import { KNOCK_SECONDS } from "../src/server_reports.ts";
 import { Sidecar } from "../src/sidecar.ts";
 import { fakeClaire, fixture, KEY } from "./fixtures.ts";
 
@@ -46,13 +45,13 @@ function setup(options: { queue?: MessageQueue; kv?: KvStore } = {}) {
   // Each request to another server: "METHOD URL".
   const requests: string[] = [];
   const realFetch = globalThis.fetch;
-  globalThis.fetch = sidecar.diagnostics.wrap(async (input: RequestInfo | URL, init?: RequestInit) => {
+  globalThis.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
     const request = new Request(input, init);
     requests.push(`${request.method} ${request.url}`);
     if (request.method === "GET") return new Response(JSON.stringify(await remoteActor(request.url.split("#")[0])), { headers: { "content-type": AS2 } });
     await request.body?.cancel();
     return new Response(null, { status: inboxStatuses.get(new URL(request.url).hostname)?.shift() ?? 202 });
-  });
+  };
   const setTasks = (tasks: unknown[]) => fake.overrides.set(`GET ${PREFIX}/client-tasks?limit=10`, { status: 200, response: { tasks } });
   const setAck = (id: number, status = "handed_off") => fake.overrides.set(`POST ${PREFIX}/client-tasks/${id}/ack`, { status: 200, response: { id, status } });
   const answer = (path: string, response: unknown, status = 200) => fake.overrides.set(`POST ${PREFIX}${path}`, { status, response });
@@ -79,11 +78,6 @@ function setup(options: { queue?: MessageQueue; kv?: KvStore } = {}) {
 
 function task(id: number, kind: string, target: string, followingId: string | null) {
   return { id, kind, actor_public_id: ALICE, target, following_id: followingId, created_at: 1800000360.0, lease_until: 1800000700.0 };
-}
-
-// A POST of an activity of alice to an inbox, as Fedify sends it.
-function post(inbox: string, id: string): Request {
-  return new Request(inbox, { method: "POST", headers: { "content-type": AS2, signature: `keyId="${ALICE_URL}#main-key",algorithm="rsa-sha256",headers="(request-target) host date digest",signature="AAAA"` }, body: JSON.stringify({ id: `${ALICE_URL}#accepts/${id}`, type: "Accept", actor: ALICE_URL, object: { id: "https://remote.example/activities/1", type: "Follow" } }) });
 }
 
 async function waitFor(condition: () => boolean, what: string): Promise<void> {
@@ -123,57 +117,32 @@ Deno.test("the report calls send the bodies of contract 1.29 and accept only the
   }
 });
 
-// --- Sums of the delivery attempts ---
-
-Deno.test("an attempt has one outcome: the second knock decides, a first knock without a second one is the outcome after its time, and a redirect is no outcome", async () => {
+// Sums of the delivery attempts.
+Deno.test("deliveryOutcome aggregates native 2xx/non-2xx/network outcomes per remote host, ignores own host, and merges restored sums", () => {
   let now = 1_800_000_000;
   const diagnostics = new FederationDiagnostics(() => now);
   diagnostics.reports.setOwnHost("claire.example.com");
-  const answers: (number | Error | [number, string])[] = [];
-  const send = diagnostics.wrap(() => {
-    const next = answers.shift() ?? 202;
-    if (next instanceof Error) return Promise.reject(next);
-    return Promise.resolve(Array.isArray(next) ? new Response(null, { status: next[0], headers: { location: next[1] } }) : new Response(null, { status: next }));
-  });
-  // a.example: 401 and then 202 in the other form: one good attempt.
-  answers.push(401, 202);
-  await send(post("https://A.example/inbox", "1"));
-  await send(post("https://a.example/inbox", "1"));
-  // b.example: the two knocks fail: one failed attempt with the status of the second knock. Then one good attempt.
+
+  diagnostics.reports.deliveryOutcome("A.example", 202, null, now);
   now += 1;
-  answers.push(401, 403, 202);
-  await send(post("https://b.example/inbox", "2"));
-  await send(post("https://b.example/inbox", "2"));
+  diagnostics.reports.deliveryOutcome("b.example", 403, null, now);
   now += 1;
-  await send(post("https://b.example/inbox", "3"));
-  // c.example: no answer. The class of the error is the text.
-  answers.push(new TypeError("error sending request: connection refused (os error 111)"));
-  await assert.rejects(send(post("https://c.example/inbox", "4")), TypeError);
-  // d.example: a redirect to e.example, which answers 500 two times. The redirect is not counted; the failure is of e.example.
-  answers.push([308, "https://e.example/inbox"], 500, 500);
-  await send(post("https://d.example/inbox", "5"));
-  await send(post("https://e.example/inbox", "5"));
-  await send(post("https://e.example/inbox", "5"));
-  // The own host is not in a report.
-  await send(post(`${ORIGIN}/ap/inbox`, "6"));
-  // f.example: a first knock with an HTTP error, and no second knock yet.
-  now += 1;
-  answers.push(404);
-  await send(post("https://f.example/inbox", "7"));
+  diagnostics.reports.deliveryOutcome("b.example", 202, null, now);
+  diagnostics.reports.deliveryOutcome("c.example", null, "connect", now);
+  diagnostics.reports.deliveryOutcome("d.example", 308, null, now);
+  diagnostics.reports.deliveryOutcome("e.example", 500, null, now);
+  diagnostics.reports.deliveryOutcome("claire.example.com", 202, null, now);
 
   assert.deepEqual(diagnostics.reports.takeDeliveryResults(), [
     { host: "a.example", succeeded: 1, failed: 0, last_success_at: 1_800_000_000, last_failure_at: null, last_error: null },
     { host: "b.example", succeeded: 1, failed: 1, last_success_at: 1_800_000_002, last_failure_at: 1_800_000_001, last_error: "403" },
     { host: "c.example", succeeded: 0, failed: 1, last_success_at: null, last_failure_at: 1_800_000_002, last_error: "connect" },
+    { host: "d.example", succeeded: 0, failed: 1, last_success_at: null, last_failure_at: 1_800_000_002, last_error: "308" },
     { host: "e.example", succeeded: 0, failed: 1, last_success_at: null, last_failure_at: 1_800_000_002, last_error: "500" },
   ]);
-  // The sums start at zero. The first knock of f.example becomes a failed attempt when the time of a second knock is over.
   assert.deepEqual(diagnostics.reports.takeDeliveryResults(), []);
-  now += KNOCK_SECONDS;
-  assert.deepEqual(diagnostics.reports.takeDeliveryResults(), [{ host: "f.example", succeeded: 0, failed: 1, last_success_at: null, last_failure_at: 1_800_000_003, last_error: "404" }]);
 
-  // A report that Claire did not get: its sums are added to the new sums.
-  await send(post("https://b.example/inbox", "8"));
+  diagnostics.reports.deliveryOutcome("b.example", 202, null, now);
   diagnostics.reports.restoreDeliveryResults([{ host: "b.example", succeeded: 1, failed: 1, last_success_at: 1_800_000_002, last_failure_at: 1_800_000_001, last_error: "403" }, { host: "c.example", succeeded: 0, failed: 2, last_success_at: null, last_failure_at: 1_800_000_002, last_error: "dns" }]);
   assert.deepEqual(diagnostics.reports.takeDeliveryResults(), [
     { host: "b.example", succeeded: 2, failed: 1, last_success_at: now, last_failure_at: 1_800_000_001, last_error: "403" },
@@ -421,6 +390,7 @@ Deno.test({ name: "an inbox that answers 410 goes to Claire as delivery-gone wit
     // The 410 is a failed delivery too.
     assert.deepEqual((reports("/delivery-results")[0] as { results: { host: string; failed: number; last_error: string }[] }).results.map((result) => [result.host, result.failed, result.last_error]), [["remote.example", 1, "410"]]);
   } finally {
+    sidecar.close();
     restore();
   }
 });
@@ -447,6 +417,7 @@ Deno.test({ name: "the circuit breaker of Fedify tells each change of the state 
     assert.match(written, /^\d{4}-\d{2}-\d{2}T[0-9:.]+Z WARNING \[fedify\.sidecar\] circuit breaker of failing\.example: closed -> open$/m);
     assert.equal(requests.filter((request) => request.startsWith("POST https://failing.example/")).length, 10);
   } finally {
+    sidecar.close();
     streams.forEach((stream, index) => (stream.writeSync = originals[index]));
     restore();
   }

@@ -7,6 +7,7 @@
     "jsr:@fedify/sqlite@~2.4.6": "2.4.6",
     "jsr:@fedify/uri-template@^2.4.6": "2.4.6",
     "jsr:@fedify/vocab-runtime@^2.4.6": "2.4.6",
+    "jsr:@fedify/vocab-runtime@~2.4.6": "2.4.6",
     "jsr:@fedify/vocab@^2.4.6": "2.4.6",
     "jsr:@fedify/webfinger@^2.4.6": "2.4.6",
     "jsr:@logtape/logtape@^2.2.0": "2.4.3",
@@ -31,7 +32,7 @@
       "integrity": "02330b891de176434f4c80abacecf9bf9ead2cd4f8e9b8c4565a177e8f7c4967",
       "dependencies": [
         "jsr:@fedify/vocab",
-        "jsr:@fedify/vocab-runtime"
+        "jsr:@fedify/vocab-runtime@^2.4.6"
       ]
     },
     "@fedify/fedify@2.4.6": {
@@ -40,7 +41,8 @@
         "jsr:@fedify/fedify@^2.4.6",
         "jsr:@fedify/uri-template",
         "jsr:@fedify/vocab",
-        "jsr:@fedify/vocab-runtime",
+        "jsr:@fedify/vocab-runtime@^2.4.6",
+        "jsr:@fedify/vocab-runtime@~2.4.6",
         "jsr:@fedify/webfinger",
         "jsr:@logtape/logtape@^2.2.0",
         "jsr:@standard-schema/spec",
@@ -68,7 +70,8 @@
     "@fedify/vocab@2.4.6": {
       "integrity": "35404e3dea129511236d8b7d2ddf60b6c330ec929ce0eb7858c6f4adf29b0c87",
       "dependencies": [
-        "jsr:@fedify/vocab-runtime",
+        "jsr:@fedify/vocab-runtime@^2.4.6",
+        "jsr:@fedify/vocab-runtime@~2.4.6",
         "jsr:@fedify/webfinger",
         "jsr:@logtape/logtape@^2.2.0",
         "npm:@opentelemetry/api",
@@ -91,7 +94,8 @@
     "@fedify/webfinger@2.4.6": {
       "integrity": "cc70db30d185e8f33847b460ddf8b35ddbb94007826aace8cf759263d54619f9",
       "dependencies": [
-        "jsr:@fedify/vocab-runtime",
+        "jsr:@fedify/vocab-runtime@^2.4.6",
+        "jsr:@fedify/vocab-runtime@~2.4.6",
         "jsr:@logtape/logtape@^2.2.0",
         "npm:@opentelemetry/api"
       ]
@@ -241,6 +245,7 @@
       "jsr:@fedify/backfill@~2.4.6",
       "jsr:@fedify/fedify@~2.4.6",
       "jsr:@fedify/sqlite@~2.4.6",
+      "jsr:@fedify/vocab-runtime@~2.4.6",
       "jsr:@logtape/logtape@~2.4.3"
     ]
   }

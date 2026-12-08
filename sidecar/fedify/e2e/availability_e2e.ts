@@ -43,14 +43,14 @@ Deno.test(`the availability of another server with a real Claire: ${Deno.env.get
   // The statuses of the next inbox POSTs of dead.example.
   const statuses: number[] = phase === "fail" ? [401, 401] : [];
   const requests: string[] = [];
-  globalThis.fetch = sidecar.diagnostics.wrap(async (input: RequestInfo | URL, init?: RequestInit) => {
+  globalThis.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
     const request = new Request(input, init);
     assert.ok(new URL(request.url).hostname.endsWith(".example"), `unexpected outbound request to ${request.url}`);
     requests.push(`${request.method} ${request.url}`);
     if (request.method === "GET") return new Response(JSON.stringify(await remoteActor(request.url.split("#")[0])), { headers: { "content-type": AS2 } });
     await request.body?.cancel();
     return new Response(null, { status: statuses.shift() ?? 202 });
-  });
+  };
   const posts = () => requests.filter((request) => request.startsWith("POST "));
 
   try {

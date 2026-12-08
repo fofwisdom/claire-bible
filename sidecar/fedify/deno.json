@@ -4,6 +4,7 @@
     "@fedify/fedify": "jsr:@fedify/fedify@~2.4.6",
     "@fedify/backfill": "jsr:@fedify/backfill@~2.4.6",
     "@fedify/sqlite": "jsr:@fedify/sqlite@~2.4.6",
+    "@fedify/vocab-runtime": "jsr:@fedify/vocab-runtime@~2.4.6",
     "@logtape/logtape": "jsr:@logtape/logtape@~2.4.3"
   },
   "tasks": {

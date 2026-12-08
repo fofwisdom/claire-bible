@@ -8,7 +8,7 @@ import { InternalApi } from "../src/internal_api.ts";
 import { setLogFile } from "../src/log.ts";
 import { Sidecar } from "../src/sidecar.ts";
 import { KeyAddressNotice } from "../src/key_address.ts";
-import { UrlError } from "jsr:@fedify/vocab-runtime@^2.4.6";
+import { UrlError } from "@fedify/vocab-runtime";
 import { fakeClaire, KEY } from "./fixtures.ts";
 
 const ORIGIN = "https://claire.example.com";

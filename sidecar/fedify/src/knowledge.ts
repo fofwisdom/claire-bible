@@ -12,22 +12,13 @@
 // - No other server can stop the work of this module (KS2): each request has a timeout, and each delivery and each read has a time limit. A task that is over its time limit ends with a result that Claire can give again later, and the loop takes the next task.
 
 import type { DocumentLoader } from "@fedify/fedify";
-import { preloadedContexts, validatePublicUrl } from "jsr:@fedify/vocab-runtime@^2.4.6";
-import claireContext from "./claire_context_v1.json" with { type: "json" };
-import claireContextV3 from "./claire_context_v3.json" with { type: "json" };
+import { validatePublicUrl } from "@fedify/vocab-runtime";
+import { CLAIRE_CONTEXT_DOCUMENT, CLAIRE_CONTEXT_IRI, CLAIRE_CONTEXT_V2_IRI, CLAIRE_CONTEXT_V3_DOCUMENT, CLAIRE_CONTEXT_V3_IRI } from "./claire_contexts.ts";
 import { PrivateAddressError } from "./pinned_fetch.ts";
 import type { InternalApi, KbRead, KnowledgeOutboxTask, RemoteRead, ServerReadResult } from "./internal_api.ts";
 import { logWarn } from "./log.ts";
 
-export const CLAIRE_CONTEXT_IRI = "https://w3id.org/claire-bible/ns/v1";
-export const CLAIRE_CONTEXT_V2_IRI = "https://w3id.org/claire-bible/ns/v2";
-export const CLAIRE_CONTEXT_V3_IRI = "https://w3id.org/claire-bible/ns/v3";
-export const CLAIRE_CONTEXT_DOCUMENT: unknown = claireContext;
-export const CLAIRE_CONTEXT_V3_DOCUMENT: unknown = claireContextV3;
-
-// The loaders of Fedify look in this table first. The entry makes the Claire context a local document for each loader of this process.
-(preloadedContexts as Record<string, unknown>)[CLAIRE_CONTEXT_IRI] = CLAIRE_CONTEXT_DOCUMENT;
-(preloadedContexts as Record<string, unknown>)[CLAIRE_CONTEXT_V3_IRI] = CLAIRE_CONTEXT_V3_DOCUMENT;
+export { CLAIRE_CONTEXT_DOCUMENT, CLAIRE_CONTEXT_IRI, CLAIRE_CONTEXT_V2_IRI, CLAIRE_CONTEXT_V3_DOCUMENT, CLAIRE_CONTEXT_V3_IRI };
 
 // The public paths of the collections of shared knowledge, and the name of each one in the internal API.
 export const KNOWLEDGE_COLLECTION_PATHS: ReadonlyMap<string, "kb" | "themes"> = new Map([["/ap/kb", "kb"], ["/ap/themes", "themes"]]);
@@ -301,7 +292,7 @@ export interface KnowledgeDeliveryDeps extends KnowledgeReadDeps {
   // The request function of the delivery. The sidecar gives pinnedFetch (pinned_fetch.ts), which connects only to an address that it checked, unless the development switch allow_private_addresses is on; without a value the global fetch is used. A PrivateAddressError of it ends the delivery as rejected (inbox_private_address).
   fetch?: typeof fetch;
   // Gets the outcome of each delivery (the traffic counters of GF20).
-  onDelivery?: (outcome: DeliveryOutcome) => void;
+  onDelivery?: (outcome: DeliveryOutcome, task?: KnowledgeOutboxTask) => void;
   // True when the host is in the list of the servers that get no delivery (contract 1.29, design Section 7.3): an exact host.
   isUnavailable: (host: string) => Promise<boolean>;
 }
@@ -387,7 +378,7 @@ export async function processKnowledgeOutbox(deps: KnowledgeDeliveryDeps, counte
     if (outcome.result !== "delivered") logWarn(`knowledge outbox task ${task.id} (${task.kind}) ${outcome.result}: ${outcome.error}`);
     // No attempt was made: Claire gets no result, and the task has no attempt in its record.
     if (outcome.result === "held") continue;
-    deps.onDelivery?.(outcome);
+    deps.onDelivery?.(outcome, task);
     await deps.api.ackKnowledgeOutboxTask(task.id, outcome.result, outcome.error);
   }
   return tasks.length;

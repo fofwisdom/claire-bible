@@ -238,7 +238,9 @@ Deno.test("the path of an authorization gives the QuoteAuthorization without the
     const gone = await get(`${ORIGIN}/ap/quote-authorizations/2`);
     assert.equal(gone.status, 410);
     assert.equal(gone.headers.get("content-type"), AS2);
-    assert.deepEqual(await gone.json(), { "@context": "https://www.w3.org/ns/activitystreams", id: `${ORIGIN}/ap/quote-authorizations/2`, type: "Tombstone", formerType: "QuoteAuthorization", deleted: "2027-01-15T08:06:32Z" });
+    const goneBody = await gone.json();
+    assert.ok(Array.isArray(goneBody["@context"]) ? goneBody["@context"].includes("https://www.w3.org/ns/activitystreams") : goneBody["@context"] === "https://www.w3.org/ns/activitystreams");
+    assert.deepEqual({ id: goneBody.id, type: goneBody.type, formerType: goneBody.formerType, deleted: goneBody.deleted }, { id: `${ORIGIN}/ap/quote-authorizations/2`, type: "Tombstone", formerType: "https://w3id.org/fep/044f#QuoteAuthorization", deleted: "2027-01-15T08:06:32Z" });
     assert.equal((await get(`${ORIGIN}/ap/quote-authorizations/99`)).status, 404);
     assert.equal((await get(`${ORIGIN}/ap/quote-authorizations/abc`)).status, 404);
     assert.equal((await get(`${ORIGIN}/ap/quote-authorizations/1`, "text/html")).status, 406);

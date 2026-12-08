@@ -1,18 +1,17 @@
-// Diagnostic records of the federation traffic (contract 1.26, owner decision 2026-12-02): the delivery journal, the inbound signature rejections, and the inbound decisions.
+// Diagnostic records of the federation traffic (contract 1.26, updated under FN4): the delivery journal, the inbound signature rejections, and the inbound decisions.
 //
 // Rules of this module:
 // - The records are in memory only, for the last 24 hours, with a fixed number of entries. The sidecar stores no canonical data (FK1). A restart starts with empty records.
-// - A record has no body, no key, no token, and no header value. A remote server is its host only: no path of a remote server (an inbox path or an actor path has the name of a person) is in a record.
+// - A record has no body, no key, no token, and no header value. A remote server is its host only: no path of a remote server is in a record.
 // - An address (activity ID, actor, object) is in a delivery record only when it is on the origin of the actor of the activity: an address of this server.
-// - The delivery journal sees each outbound inbox POST at the fetch function (`wrap`). Fedify 2.4.6 on Deno sends each knock of a delivery with the global fetch (loopback.ts), so the 401 of a first signature form and the second knock with the other form are two records. An error before the request (the DNS check or the address check of Fedify) does not get to the fetch: `outboxError` records it from the error handler of the outbox queue.
+// - Standard AP delivery results come natively from Fedify (meterProvider, onOutboxError, circuitBreaker.onActivityDrop) instead of fetch wrapping. Knowledge outbox results come from recordKnowledgeDelivery.
 // - Each failed inbound signature and each delivery gets one log line with the host, the reason or the status, and the activity ID.
-// - The same records feed the sums of the reports about other servers (contract 1.29, server_reports.ts): each knock of a delivery, each refused inbox request, and each activity that a suspend rule refused.
+// - The same records feed the sums of the reports about other servers (contract 1.29, server_reports.ts).
 
 import { classifyError, TRAFFIC_WINDOW_SECONDS } from "./probes.ts";
-import { isKnowledgeDocument } from "./knowledge.ts";
-import type { DeliveryError, DeliveryRecord, Diagnostics, InboundDecisionRecord, InboundRejection, InboundRejectionCount, InboxKind, SignatureForm } from "./internal_api.ts";
+import type { DeliveryError, DeliveryRecord, Diagnostics, InboundDecisionRecord, InboundRejection, InboundRejectionCount, InboxKind, KnowledgeOutboxTask, SignatureForm } from "./internal_api.ts";
 import { logInfo, logWarn } from "./log.ts";
-import { KNOCK_SECONDS, ServerReports } from "./server_reports.ts";
+import { ServerReports } from "./server_reports.ts";
 
 export const DELIVERY_RECORDS_MAX = 500;
 export const INBOUND_RECORDS_MAX = 200;
@@ -25,35 +24,27 @@ const HOST_MAX = 255;
 // The signature time window of Fedify (createFederation default: one hour).
 const TIME_WINDOW_SECONDS = 3600;
 const SHARED_INBOXES_MAX = 4096;
-const TRIES_MAX = 4096;
 const COUNT_KEYS_PER_BUCKET = 500;
 const BUCKET_SECONDS = 3600;
 // The reason of an inbound decision `blocked` when a suspend rule applies to the host of the sender. The sidecar gives this decision to Claire as a refused contact.
 export const SUSPENDED_REASON = "blocked_domain";
 
-// The reason of a failed signature check that Fedify gives to the unverified activity handler (VerifyRequestFailureReason of Fedify 2.4.6).
+// The reason of a failed signature check that Fedify gives (VerifyRequestFailureReason of Fedify 2.4.6).
 export type FedifyFailure = { type: "noSignature" } | { type: "invalidSignature"; keyId?: URL } | { type: "keyFetchError"; keyId: URL; result: { status: number } | { error: Error } };
 
-// The fields of a delivery that the journal reads from the request.
-interface OutboundProbe {
-  // null: the error handler of the outbox queue gave no URL.
-  url: URL | null;
-  at: number;
+export interface OutboxActivityInfo {
+  id: string | null;
   type: string | null;
-  activity_id: string | null;
   actor: string | null;
-  object_id: string | null;
-  kind: "account" | "knowledge";
-  signature: SignatureForm | null;
-  knock: 1 | 2;
-  attempt: number;
+  object: string | null;
 }
 
-interface Try {
-  at: number;
-  knock: 1 | 2;
-  attempt: number;
-  httpError: boolean;
+export interface DeliverySuccessDetails {
+  activityId?: string | null;
+  actor?: string | null;
+  objectId?: string | null;
+  inbox?: "shared" | "personal";
+  status?: number;
 }
 
 // A short code from a reason text: lowercase letters, digits, `_`, and `:`.
@@ -64,6 +55,10 @@ export function reasonCode(text: string): string {
 
 function host(url: string | URL | null | undefined): string | null {
   if (url === null || url === undefined) return null;
+  if (typeof url === "string" && !url.includes("://")) {
+    const name = url.toLowerCase().replace(/\.$/, "");
+    return name === "" ? null : name.slice(0, HOST_MAX);
+  }
   try {
     const name = (url instanceof URL ? url : new URL(url)).hostname.toLowerCase();
     return name === "" ? null : name.slice(0, HOST_MAX);
@@ -88,7 +83,9 @@ function sameOrigin(address: string | null, origin: string | null): string | nul
 }
 
 function typeText(value: unknown): string | null {
-  return typeof value === "string" && value !== "" ? value.slice(0, TYPE_MAX) : null;
+  if (typeof value !== "string" || value === "") return null;
+  const fragment = value.includes("#") ? value.slice(value.lastIndexOf("#") + 1) : value.includes("/") ? value.slice(value.lastIndexOf("/") + 1) : value;
+  return (fragment || value).slice(0, TYPE_MAX);
 }
 
 // The signature form of a request: RFC 9421 has `Signature-Input`, draft-cavage has only `Signature`.
@@ -168,6 +165,14 @@ function bounded<T>(items: T[], max: number, bytes: number): T[] {
   return out;
 }
 
+function originOf(actor: string | null | undefined): string | null {
+  try {
+    return actor ? new URL(actor).origin : null;
+  } catch {
+    return null;
+  }
+}
+
 export class FederationDiagnostics {
   readonly #now: () => number;
   // Oldest first.
@@ -176,10 +181,8 @@ export class FederationDiagnostics {
   readonly #decisions: InboundDecisionRecord[] = [];
   // The counts of the rejections by host, reason, and type, in buckets of one hour.
   readonly #rejectedBy = new Map<number, Map<string, InboundRejectionCount>>();
-  // The shared inboxes that the sidecar saw in a follower list or in an actor document. A delivery to another URL is to a personal inbox.
+  // The shared inboxes that the sidecar saw in a follower list or in an actor document.
   readonly #sharedInboxes = new Set<string>();
-  // The last knock of each activity to each inbox URL: it tells the knock number and the attempt number of the next knock.
-  readonly #tries = new Map<string, Try>();
   // The sums for the reports about other servers (design Sections 6.2 and 7.2). The Sidecar sends them to Claire.
   readonly reports: ServerReports;
 
@@ -194,106 +197,42 @@ export class FederationDiagnostics {
     this.#sharedInboxes.add(url);
   }
 
-  // A fetch that records each outbound inbox POST (a POST with an ActivityPub media type) and then gives the request to `inner`.
-  wrap(inner: typeof fetch): typeof fetch {
-    return async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
-      const probe = await this.#outbound(input, init);
-      if (probe === null) return await inner(input, init);
-      let response: Response;
-      try {
-        response = await inner(input, init);
-      } catch (error) {
-        this.#finish(probe, null, deliveryError(error));
-        throw error;
-      }
-      // Fedify follows a redirect answer with a Location header: that answer is not the outcome of the attempt.
-      this.#finish(probe, response.status, null, response.status >= 300 && response.status < 400 && response.headers.has("location"));
-      return response;
-    };
-  }
-
-  async #outbound(input: RequestInfo | URL, init?: RequestInit): Promise<OutboundProbe | null> {
-    try {
-      const request = input instanceof Request ? input : null;
-      const method = (init?.method ?? request?.method ?? "GET").toUpperCase();
-      if (method !== "POST") return null;
-      const headers = new Headers(init?.headers ?? request?.headers);
-      if (!/application\/(?:activity\+json|ld\+json)/i.test(headers.get("content-type") ?? "")) return null;
-      const url = new URL(request?.url ?? (input instanceof URL ? input.href : String(input)));
-      let text: string | null = null;
-      if (typeof init?.body === "string") text = init.body;
-      else if (request !== null && init?.body === undefined && !request.bodyUsed) text = await request.clone().text();
-      let document: Record<string, unknown> | null = null;
-      try {
-        const parsed: unknown = text === null ? null : JSON.parse(text);
-        document = typeof parsed === "object" && parsed !== null && !Array.isArray(parsed) ? parsed as Record<string, unknown> : null;
-      } catch {
-        document = null;
-      }
-      const actor = idOf(document?.actor);
-      let origin: string | null = null;
-      try {
-        origin = actor === null ? null : new URL(actor).origin;
-      } catch {
-        origin = null;
-      }
-      const activityId = sameOrigin(idOf(document?.id), origin);
-      const key = `${activityId ?? ""} ${url.href}`;
-      const now = this.#now();
-      const before = this.#tries.get(key);
-      const second = before !== undefined && before.knock === 1 && before.httpError && now - before.at <= KNOCK_SECONDS;
-      return {
-        url,
-        at: now,
-        type: typeText(document?.type),
-        activity_id: activityId,
-        actor: sameOrigin(actor, origin),
-        object_id: sameOrigin(idOf(document?.object), origin),
-        kind: isKnowledgeDocument(document) ? "knowledge" : "account",
-        signature: signatureForm(headers),
-        knock: second ? 2 : 1,
-        attempt: second ? before!.attempt : (before?.attempt ?? 0) + 1,
-      };
-    } catch {
-      // A request that this module cannot read is not recorded. The request itself goes on.
-      return null;
-    }
-  }
-
-  #finish(probe: OutboundProbe, status: number | null, error: DeliveryError | null, redirect = false): void {
-    const record: DeliveryRecord = {
-      at: probe.at,
-      host: host(probe.url),
-      inbox: probe.url !== null && this.#sharedInboxes.has(probe.url.href) ? "shared" : "personal",
-      kind: probe.kind,
-      type: probe.type,
-      activity_id: probe.activity_id,
-      actor: probe.actor,
-      object_id: probe.object_id,
-      signature: probe.signature,
-      status,
-      error,
-      knock: probe.knock,
-      attempt: probe.attempt,
-    };
+  #recordDelivery(record: DeliveryRecord, reportToServer: boolean): void {
     this.#push(this.#deliveries, record, DELIVERY_RECORDS_MAX);
-    const key = `${probe.activity_id ?? ""} ${probe.url?.href ?? ""}`;
-    this.#tries.delete(key);
-    if (this.#tries.size >= TRIES_MAX) this.#tries.delete(this.#tries.keys().next().value!);
-    this.#tries.set(key, { at: probe.at, knock: probe.knock, attempt: probe.attempt, httpError: status !== null && status >= 400 });
-    this.reports.delivery({ key, host: record.host, knock: probe.knock, status, error, redirect, at: this.#now() });
-    const result = status !== null ? `status ${status}` : `error ${error}`;
-    const line = `delivery ${record.type ?? "unknown"} ${record.activity_id ?? "(no ID)"} to ${record.host ?? "unknown host"} (${record.inbox} inbox, ${record.kind}, ${record.signature ?? "unsigned"}, knock ${record.knock}, attempt ${record.attempt}): ${result}`;
-    if (status !== null && status >= 200 && status < 300) logInfo(line);
+    if (reportToServer) this.reports.deliveryOutcome(record.host, record.status, record.error, record.at);
+    const result = record.status !== null ? `status ${record.status}` : `error ${record.error}`;
+    const line = `delivery ${record.type ?? "unknown"} ${record.activity_id ?? "(no ID)"} to ${record.host ?? "unknown host"} (${record.inbox} inbox, ${record.kind}): ${result}`;
+    if (record.status !== null && record.status >= 200 && record.status < 300) logInfo(line);
     else logWarn(line);
   }
 
-  // A failed delivery from the error handler of the outbox queue of Fedify. An error that the fetch saw is in the journal already: only an error before the request (the DNS check or the address check) makes a record.
-  outboxError(error: unknown, activity: { id: string | null; type: string | null; actor: string | null; object: string | null } | null): void {
-    const name = (error as { name?: string })?.name ?? "";
-    if (name === "SendActivityError") return;
-    const url = (error as { url?: unknown })?.url instanceof URL ? (error as { url: URL }).url : null;
-    const target = url ?? (() => {
+  // Records a successful outbound delivery from Fedify's native meterProvider.
+  recordDeliverySuccess(rawHost: string | null, activityType: string | null, kind: "account" | "knowledge" = "account", details?: DeliverySuccessDetails): void {
+    const now = this.#now();
+    const origin = originOf(details?.actor);
+    const status = details?.status ?? 202;
+    this.#recordDelivery({
+      at: now,
+      host: host(rawHost),
+      inbox: details?.inbox ?? "personal",
+      kind,
+      type: typeText(activityType),
+      activity_id: sameOrigin(details?.activityId ?? null, origin),
+      actor: sameOrigin(details?.actor ?? null, origin),
+      object_id: sameOrigin(details?.objectId ?? null, origin),
+      signature: null,
+      status,
+      error: null,
+      knock: 1,
+      attempt: 1,
+    }, true);
+  }
+
+  // Records a failed delivery from Fedify's onOutboxError or synchronous sendActivity catch.
+  outboxError(error: unknown, activity: OutboxActivityInfo | null): void {
+    const rawInbox = (error as { inbox?: unknown })?.inbox;
+    const rawUrl = (error as { url?: unknown })?.url;
+    const target = rawInbox instanceof URL ? rawInbox : rawUrl instanceof URL ? rawUrl : (() => {
       const found = /https?:\/\/[^\s'"<>]+/.exec((error as { message?: string })?.message ?? "");
       try {
         return found === null ? null : new URL(found[0]);
@@ -301,23 +240,74 @@ export class FederationDiagnostics {
         return null;
       }
     })();
-    const origin = (() => {
-      try {
-        return activity?.actor ? new URL(activity.actor).origin : null;
-      } catch {
-        return null;
-      }
-    })();
-    const activityId = sameOrigin(activity?.id ?? null, origin);
-    const targetHost = host(target);
+    const rawStatus = (error as { statusCode?: unknown })?.statusCode;
+    const status = typeof rawStatus === "number" && rawStatus > 0 ? rawStatus : null;
+    const errClass = status !== null ? null : deliveryError(error);
+    const origin = originOf(activity?.actor);
     const now = this.#now();
-    if (this.#deliveries.some((d) => d.activity_id === activityId && d.host === targetHost && now - d.at <= KNOCK_SECONDS)) return;
-    const cause = (error as { cause?: { name?: string } })?.cause;
-    const klass = name === "UrlError" || cause?.name === "UrlError" ? deliveryError(name === "UrlError" ? error : cause) : deliveryError(error);
-    const key = `${activityId ?? ""} ${target?.href ?? ""}`;
-    const before = this.#tries.get(key);
-    const probe: OutboundProbe = { url: target, at: now, type: typeText(activity?.type), activity_id: activityId, actor: sameOrigin(activity?.actor ?? null, origin), object_id: sameOrigin(activity?.object ?? null, origin), kind: "account", signature: null, knock: 1, attempt: (before?.attempt ?? 0) + 1 };
-    this.#finish(probe, null, klass);
+    this.#recordDelivery({
+      at: now,
+      host: host(target),
+      inbox: target !== null && this.#sharedInboxes.has(target.href) ? "shared" : "personal",
+      kind: "account",
+      type: typeText(activity?.type ?? null),
+      activity_id: sameOrigin(activity?.id ?? null, origin),
+      actor: sameOrigin(activity?.actor ?? null, origin),
+      object_id: sameOrigin(activity?.object ?? null, origin),
+      signature: null,
+      status,
+      error: errClass,
+      knock: 1,
+      attempt: 1,
+    }, true);
+  }
+
+  // Records a Knowledge Federation outbox delivery attempt outcome.
+  recordKnowledgeDelivery(outcome: { result: string; error: string | null }, task: Pick<KnowledgeOutboxTask, "recipient" | "activity">): void {
+    let status: number | null = null;
+    let errClass: DeliveryError | null = null;
+    if (outcome.result === "delivered") status = 202;
+    else if (outcome.error !== null && outcome.error.startsWith("inbox_status_")) status = Number(outcome.error.slice("inbox_status_".length));
+    else if (outcome.error === "delivery_timeout") errClass = "timeout";
+    else if (outcome.error === "inbox_private_address") errClass = "not_permitted";
+    else if (outcome.error === "inbox_unreachable" || outcome.error === "recipient_unavailable") errClass = "other";
+    else return;
+    const actor = idOf(task.activity.actor);
+    const origin = originOf(actor);
+    this.#recordDelivery({
+      at: this.#now(),
+      host: host(task.recipient),
+      inbox: "personal",
+      kind: "knowledge",
+      type: typeText(task.activity.type),
+      activity_id: sameOrigin(idOf(task.activity.id), origin),
+      actor: sameOrigin(actor, origin),
+      object_id: sameOrigin(idOf(task.activity.object), origin),
+      signature: null,
+      status,
+      error: errClass,
+      knock: 1,
+      attempt: 1,
+    }, true);
+  }
+
+  // Records an activity dropped by Fedify's circuit breaker after its held TTL expires.
+  recordCircuitBreakerDrop(remoteHost: string, activityType: string | null): void {
+    this.#recordDelivery({
+      at: this.#now(),
+      host: host(remoteHost),
+      inbox: "personal",
+      kind: "account",
+      type: typeText(activityType),
+      activity_id: null,
+      actor: null,
+      object_id: null,
+      signature: null,
+      status: null,
+      error: "other",
+      knock: 1,
+      attempt: 1,
+    }, false);
   }
 
   // One inbound request that failed the signature check. The count of its host, reason, and type goes up too.

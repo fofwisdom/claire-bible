@@ -1,11 +1,11 @@
 # User Home Timeline Replies and Thread View Design (`USER_HOME_THREADS_DESIGN`)
 
 - **Document Identifier**: `DESIGN-USER-HOME-THREADS-20261203`
-- **Status**: Implemented (U1-U4) (replaces the retired `USER_HOME_REPLIES_AND_THREAD_DESIGN.md`)
+- **Status**: Implemented (U1-U4) (replaces the retired `USER_HOME_REPLIES_AND_THREAD_DESIGN.md`). Amended by [`FEDIFY_NATIVE_ACTIVITYPUB_CONVERGENCE_DESIGN.md`](FEDIFY_NATIVE_ACTIVITYPUB_CONVERGENCE_DESIGN.md) (`FN5`, `FN7a`, `FN7c`, `FN7d`, 2026-12-08): the ActivityPub `replies` collection moves to Fedify `setOrderedCollectionDispatcher` (`?cursor=`), Phase 2 adds `InboxContext.forwardActivity` for ghost-reply prevention, and own notes gain outbound media attachments and `Question` polls.
 - **Date**: 2026-12-03 · Base Commit `0f95a763`
 - **Parent Design**: [`USER_HOME_ACTIVITYPUB_DESIGN.md`](USER_HOME_ACTIVITYPUB_DESIGN.md)
-- **Visual Prototype**: [`prototypes/user_home_thread_prototype.html`](prototypes/user_home_thread_prototype.html) (owner baseline decisions: **Q1 = C**, **Q2 = right column**)
 - **Related Documents**:
+  - [`FEDIFY_NATIVE_ACTIVITYPUB_CONVERGENCE_DESIGN.md`](FEDIFY_NATIVE_ACTIVITYPUB_CONVERGENCE_DESIGN.md) (`FN5`, `FN7a`, `FN7c`, `FN7d`)
   - [`FEDERATION_REMOTE_READING_DESIGN.md`](FEDERATION_REMOTE_READING_DESIGN.md) (`RD11`: public-only storage boundary stays unchanged)
   - [`DOCUMENT_RENDITIONS_AND_PUBLICATION_DESIGN.md`](DOCUMENT_RENDITIONS_AND_PUBLICATION_DESIGN.md) (Section 5.11: opinions fetch, moderation, and daily refresh)
   - [`PERMALINK_UNIFICATION_DESIGN.md`](PERMALINK_UNIFICATION_DESIGN.md)
@@ -58,7 +58,7 @@ Only one minimal, idempotent schema change is needed (`src/claire/store/client_d
 
 - Ancestors of an own reply note are stored in `federation_opinions` with `kind = 'ancestor'` and `parent_iri = obj.get("in_reply_to") or ""`.
 - Ancestors are **not** opinions:
-  - `opinions_of`, `count_visible_opinions`, the document 의견 tab, and the ActivityPub `replies` collection exclude `kind = 'ancestor'`.
+  - `opinions_of`, `count_visible_opinions`, the document 의견 tab, and the ActivityPub `replies` collection (served via Fedify `setOrderedCollectionDispatcher` with `?cursor=` under `FN5`) exclude `kind = 'ancestor'`.
   - Ancestors do not count toward `MAX_OPINIONS` (`1000`).
   - `ancestors_of(conn, object_iri)` returns the `kind = 'ancestor'` rows for an object.
   - Deleting an own object (`delete_for_object`) removes its opinions and ancestors together.
@@ -128,7 +128,7 @@ Response JSON:
 - `replies`: flat list in **depth-first tree order** (each reply immediately after its parent; siblings oldest first), each entry having:
   - `iri`, `parent`, `depth` (0-based tree depth; UI caps visual indent at 3), `kind` (`"reply"`), `local` (bool), `origin_kind` (`"local"` | `"claire"` | `"remote"`), `own_continuation` (bool: true when `parent == post.object_url` and author is the post owner), `hideable` (bool), `hidden` (bool), `author` (`iri`, `name`, `handle`), `url`, `summary`, `sensitive`, `language`, `published`, `text` (plain segments), `lead_mentions`, `attachments` (count), `frame_url` (string or null).
   - Hidden entries (`hidden: true`) are included **only** when the caller is `moderation`-authorized (post owner or server admin).
-  - `origin_kind`: `"local"` when `local` is true; `"claire"` when the author's host is in `kf_known_servers` with `software_name = 'claire-bible'`; else `"remote"`.
+  - `origin_kind`: `"local"` when `local` is true; `"claire"` when the author's host is in `federation_known_servers` (formerly `kf_known_servers`) with `software_name = 'claire-bible'`; else `"remote"`.
 - `counts`: `{"replies", "quotes", "likes", "shares"}` (excluding hidden entries).
 - `refresh`: same object as the opinions route (`{"id", "status", "retry", "result_count"}` or `null`). Calling this route calls `opinions_store.request_fetch(client, object_iri, own=True, object_published=published, now=now)` with rule B2 (5-min age / 15-min interval). When `status == "running"`, `retry` is `3`.
 - `moderation`: `{"url": "/api/federation/opinions/hide"}` for owner or admin, else `null`.

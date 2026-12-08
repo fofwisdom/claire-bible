@@ -1,12 +1,12 @@
 # Management of Federated Servers (`FEDERATED_SERVER_MANAGEMENT_DESIGN`)
 
 - **Document Identifier**: `DESIGN-FEDERATED-SERVER-MANAGEMENT-20261208`
-- **Status**: Design (Rev. 1). Units FS1 to FS7 are implemented (2026-12-08); the current behaviour is in [`FEDERATION.md`](../implementation/FEDERATION.md) Section 29. The owner decisions SD1 to SD6 of Section 2 are locked (2026-12-08). The items of Section 3 are decisions of the agent that wrote this design; the owner can change each one. Section 13 has the open points.
+- **Status**: Design (Rev. 1). Units FS1 to FS7 are implemented (2026-12-08); the current behaviour is in [`FEDERATION.md`](../implementation/FEDERATION.md) Section 29. The owner decisions SD1 to SD6 of Section 2 are locked (2026-12-08). The items of Section 3 are decisions of the agent that wrote this design; the owner can change each one. Section 13 has the open points. *(Amended 2026-12-08 by [`FEDIFY_NATIVE_ACTIVITYPUB_CONVERGENCE_DESIGN.md`](FEDIFY_NATIVE_ACTIVITYPUB_CONVERGENCE_DESIGN.md): `FN4` replaces `diagnostics.ts` fetch wrapping in Sections 6.2 and 7.2 with Fedify native `meterProvider`, `onRequestFinished`, `onOutboxError`, and `onActivityDrop`; `FN7b` resolves `OP4` with inbound `Flag` report queue and outbound `Flag`.)*
 - **Date**: 2026-12-08 · Base Commit `e2807aac`
-- **Visual Prototype**: [`prototypes/federated_servers_prototype.html`](prototypes/federated_servers_prototype.html)
 - **Related Documents**:
+  - [`FEDIFY_NATIVE_ACTIVITYPUB_CONVERGENCE_DESIGN.md`](FEDIFY_NATIVE_ACTIVITYPUB_CONVERGENCE_DESIGN.md) (`FN4`, `FN7b`)
   - [`KNOWLEDGE_FEDERATION_DESIGN.md`](KNOWLEDGE_FEDERATION_DESIGN.md) Sections 6.2, 6.3, and 6.5 (known servers, admin controls, console). This design replaces the rule of Section 6.2 that only a Claire server becomes a known server, and it does the later step "limit" of KD8.
-  - [`PUBLIC_DOMAIN_BLOCK_LIST_DESIGN.md`](PUBLIC_DOMAIN_BLOCK_LIST_DESIGN.md) (proposal). This design gives the data that it needs: the severity, a public comment, and the choice to obfuscate the domain name (its question BQ3).
+  - [`PUBLIC_DOMAIN_BLOCK_LIST_DESIGN.md`](PUBLIC_DOMAIN_BLOCK_LIST_DESIGN.md) (superseded 2026-12-08; `BQ6` resolved by `FN7b`). This design gives the data that it needs: the severity, a public comment, and the choice to obfuscate the domain name (its question BQ3).
   - [`KNOWLEDGE_FEDERATION.md`](../implementation/KNOWLEDGE_FEDERATION.md) Sections 10 and 14.4, and [`FEDERATION.md`](../implementation/FEDERATION.md) Sections 4.3, 5.6, and 7.5 (what exists now).
 
 ---
@@ -56,7 +56,7 @@ Fedify keeps no list of the other servers. The application makes the list. The t
 | :--- | :--- | :--- |
 | Inbox listeners | An activity reaches a listener only after the signature check. | Claire records the contact in the transaction that processes the activity (Section 6.1). |
 | `onUnverifiedActivity` (2.1.0) | Gives the reason of a failed signature check: `noSignature`, `invalidSignature`, `keyFetchError`. | The sidecar has this record already (contract 1.26). It gives the host to Claire as a refused contact (Section 6.2). |
-| `onRequestFinished` (2.4.0) | Runs one time for each inbox request. It is not atomic with database writes, and a queue worker does not run it. | Not the source of the list. |
+| `onRequestFinished` (2.4.0) | Runs one time for each inbox request. It is not atomic with database writes, and a queue worker does not run it. | *(Amended 2026-12-08 by `FN4`)* Used for inbox verification/rejection telemetry and diagnostics instead of `AsyncLocalStorage` and response-text regexes, while inbox listeners still write canonical contacts. |
 | `setOutboxPermanentFailureHandler` (2.0.0) | Runs one time for a permanent failure (404 and 410 are the default) with `inbox`, `statusCode`, and `actorIds`. The example removes the followers of that inbox. With the circuit breaker it also runs with the reason `circuit-breaker-ttl`. | The sidecar registers it and gives the result to Claire. Claire removes the followers of a 404 or 410 (Section 7.4). |
 | Circuit breaker (2.3.0, on by default) | One state for each remote inbox host. It opens after five failures in sequence in ten minutes, tries one message after the recovery delay, and drops a held activity after seven days. Network errors and HTTP 5xx count; 4xx and 429 do not. | It stays on with its default values. It protects the queue in the short term. The availability state of Section 7 is the rule of the admin for the long term. |
 | `ctx.lookupNodeInfo()` (1.4.0) | Returns the NodeInfo of a server, or `undefined`. Timeout 10 seconds, limit 16 MiB, option `parse: "best-effort"`. | The read of a known server (Section 6.4), in place of the own NodeInfo code of `knowledge.ts`. |
@@ -97,7 +97,7 @@ A row of this server itself is never made.
 
 ### 6.2 Refused Contacts from the Sidecar
 
-The sidecar refuses some requests before Claire sees them: a failed signature check and a domain that the sidecar knows as suspended. The sidecar already keeps these records for the heartbeat (`InboundRejection`, `InboundDecisionRecord`). New internal route:
+The sidecar refuses some requests before Claire sees them: a failed signature check and a domain that the sidecar knows as suspended. *(Amended 2026-12-08 by `FN4`: capture via Fedify `onUnverifiedActivity`, `onRequestFinished`, and `onActivityDrop` instead of `diagnostics.ts`.)* New internal route:
 
 - `POST /server-contacts` with `{"contacts": [{"host", "kind": "rejected", "reason", "verified", "count", "last_at"}]}`. The sidecar sends the sum for each host and reason one time each 60 seconds. `verified` is true when the signature was valid (a refusal because of a rule).
 - The host of a request with a failed signature is the host of the key ID of the signature, else the host of `actor` in the body. A request with no usable host makes no contact.
@@ -167,7 +167,7 @@ Changes:
 
 ### 7.2 Delivery Results from the Sidecar
 
-The sidecar sees each outbound inbox POST in `FederationDiagnostics.wrap`. New internal route:
+*(Amended 2026-12-08 by `FN4`: standard AP deliveries replace `FederationDiagnostics.wrap` per-knock fetch wrapping with Fedify native `meterProvider` metrics and `onOutboxError`; Lane B KF outbox keeps direct reporting.)* The sidecar sees each outbound inbox POST in `FederationDiagnostics.wrap`. New internal route:
 
 - `POST /delivery-results` with `{"results": [{"host", "succeeded", "failed", "last_success_at", "last_failure_at", "last_error"}]}`: the sum for each host since the last report, one time each 60 seconds and at the stop of the sidecar. `last_error` is the HTTP status or the error class (`dns`, `tls`, `timeout`, `connect`, `other`).
 - Claire applies Section 7.1 for each host in the order failure, then success, by the two times. A host that is not a known server gets a row with the source `local_delivery`.
@@ -230,7 +230,7 @@ A change from `suspend` to a lower severity brings no data back.
 ### 8.4 Options
 
 - **Reject media files.** When the option starts, Claire deletes the entries of `federation_media_cache` whose URL host is in the domain, with their files. The media proxy refuses a fetch for such a host (`media_rejected`), also for an avatar. With `suspend` the option has no added effect; the console shows it as off and not active.
-- **Reject reports.** Claire has no reception of reports (`Flag`) now: a `Flag` is ignored as `unsupported_type`. With the option, a `Flag` from the domain gets the decision `rejected` with `reports_rejected`, and it will not enter a report queue when one exists. The console tells the admin that this server takes no reports now.
+- **Reject reports.** *(Amended 2026-12-08 by `FN7b` of [`FEDIFY_NATIVE_ACTIVITYPUB_CONVERGENCE_DESIGN.md`](FEDIFY_NATIVE_ACTIVITYPUB_CONVERGENCE_DESIGN.md): Phase 2 adds an inbound `Flag` report queue in `/admin/federation` and outbound `Flag` sending, activating this option.)* With the option, a `Flag` from the domain gets the decision `rejected` with `reports_rejected` and does not enter the report queue.
 - **Obfuscate domain name.** The public list of the limited domains is a proposal ([`PUBLIC_DOMAIN_BLOCK_LIST_DESIGN.md`](PUBLIC_DOMAIN_BLOCK_LIST_DESIGN.md)); no public list exists now. This design stores the option and gives the function `obfuscated_domain(domain)`: each label keeps its first character, each other character of a label that is not the last label becomes `*` (`social.example.org` gives `s*****.e******.org`). A public list shows that text and the SHA-256 digest of the domain. The console shows the result next to the switch.
 
 ## 9. Purge (SD4)
@@ -301,7 +301,7 @@ Sequence: FS1, FS2, FS3 (the list is correct and visible), then FS4, FS5, FS6, F
 | OP1 | Does a purge delete the copies of the documents of that server in the knowledge bases of this server (contributions that reviewers accepted, and curated documents)? | Yes: SD4 says all information. The other reading keeps them with the credit "deleted account" (CT7, CT19), as after a `Delete` of an actor. |
 | OP2 | An account follows or answers an account on an `unavailable` server. | No delivery; the account sees `server_unavailable`, and the admin can restart (A8). The other choice lets this local action try one delivery. |
 | OP3 | The public list of limited domains is not decided ([`PUBLIC_DOMAIN_BLOCK_LIST_DESIGN.md`](PUBLIC_DOMAIN_BLOCK_LIST_DESIGN.md), BQ1 to BQ6). | "Obfuscate domain name" and the public comment are stored and have no public effect until that design is decided. |
-| OP4 | Reports (`Flag`) are not received now. | "Reject reports" is stored and refuses a `Flag`; it has no other effect now. |
+| OP4 | Reports (`Flag`) are not received now. | *(Resolved 2026-12-08 by `FN7b`)* Phase 2 adds an inbound `Flag` moderation report queue and outbound `Flag`, activating `reject_reports`. |
 | OP5 | An actor of another server can name an inbox on a third server. The failed deliveries to that inbox count for the third server, and after 7 days with no good delivery to it that server is `unavailable`: a follow or a reply of a local account to it is refused until a verified request comes from it or the admin restarts deliveries. | No protection now. Two choices: the second choice of OP2 (a local action tries one delivery), or a failure counts only for an inbox on the host of its actor. |
 
 ## 14. Implementation Pins

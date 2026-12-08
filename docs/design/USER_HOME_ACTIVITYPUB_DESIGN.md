@@ -1,12 +1,12 @@
 # User Home ActivityPub Profile, Timeline, and Knowledge Map Design
 
-- Status: Implemented (conditional Proposal B). Section 5 (post interactions) has its own status line.
+- Status: Implemented (conditional Proposal B). Section 5 (post interactions) has its own status line. Amended by [`FEDIFY_NATIVE_ACTIVITYPUB_CONVERGENCE_DESIGN.md`](FEDIFY_NATIVE_ACTIVITYPUB_CONVERGENCE_DESIGN.md) (`FN6`, `FN7a`, `FN7c`, `FN7d`, 2026-12-08): `Person` adds `icon`, `image`, `PropertyValue`, `indexable`, `featured`, and `featuredTags`; posts add outbound media, `Question` polls, and remote `QuoteAuthorization` verification; Section 5.8 rules 2 and 7 converge onto Fedify `setWebFingerLinksDispatcher` and `ctx.lookupWebFinger`.
 - Related documents:
   - [Home Overview and Context Panel Design](HOME_OVERVIEW_AND_CONTEXT_PANEL_DESIGN.md)
   - [Federation Implementation](../implementation/FEDERATION.md)
   - [Web UI Implementation](../implementation/WEBUI.md)
-  - [Visual Prototype](prototypes/user_home_activitypub_prototype.html)
   - [User Home Timeline Replies and Thread View Design](USER_HOME_THREADS_DESIGN.md) (implemented 2026-12-03, replaces retired `USER_HOME_REPLIES_AND_THREAD_DESIGN.md`)
+  - [Fedify-Native ActivityPub Convergence Design](FEDIFY_NATIVE_ACTIVITYPUB_CONVERGENCE_DESIGN.md) (`FN6`, `FN7a`, `FN7c`, `FN7d`)
 
 ## 1. Goals
 
@@ -62,7 +62,7 @@ This design specifies how the personal User Home (`/@{username}/`) shows the Act
 
 A post of the timeline of the User Home has five controls: reply, boost (`Announce`), like (`Like`; the request of the owner calls it 즐겨찾기, and the term of [`GLOSSARY.md`](../implementation/GLOSSARY.md) is 좋아요), quote (FEP-044f), and bookmark (북마크). The same controls must work when stage 1 (교류) of `/syndication` shows an ActivityPub timeline later. Thus the controls do not belong to the User Home: one module draws them, and one set of routes serves them, for each page that shows a post.
 
-The activities go through the Fedify sidecar only. Claire makes no ActivityPub JSON: it makes a task, and the sidecar makes the `Like`, the `Announce`, the `Undo`, and the `QuoteRequest` with the vocabulary of Fedify and sends them (Sections 25 and 26 of `FEDERATION.md`). This section adds no activity type and no change of the sidecar.
+The activities go through the Fedify sidecar only. Claire makes no ActivityPub JSON: it makes a task, and the sidecar makes the `Like`, the `Announce`, the `Undo`, and the `QuoteRequest` with the vocabulary of Fedify and sends them (Sections 25 and 26 of `FEDERATION.md`). This section adds no activity type and no change of the sidecar. *(Amended 2026-12-08 by [`FEDIFY_NATIVE_ACTIVITYPUB_CONVERGENCE_DESIGN.md`](FEDIFY_NATIVE_ACTIVITYPUB_CONVERGENCE_DESIGN.md) `FN7c`–`FN7d`: Phase 2 adds inbound remote `QuoteAuthorization` verification, `Add`/`Remove`, and `Question` poll vote support.)*
 
 ### 5.2 Data Graph
 
@@ -213,13 +213,13 @@ Owner decision of 2026-12-01: Claire follows FEP-3b86 (status of the FEP: draft)
 A page of Claire for a viewer without an account (Claire as the remote server of the FEP):
 
 1. The dialog asks for the Fediverse ID of the viewer and keeps it in the browser (FEP Section 7.1).
-2. `GET /api/federation/intents` reads the WebFinger document of the ID on the server side, with the private network policy of the fetchers. The browser does not read WebFinger: a server can refuse a cross-origin read, and the policy for the templates is in one place.
+2. *(Amended 2026-12-08 by [`FEDIFY_NATIVE_ACTIVITYPUB_CONVERGENCE_DESIGN.md`](FEDIFY_NATIVE_ACTIVITYPUB_CONVERGENCE_DESIGN.md) `FN6`)* `GET /api/federation/intents` reads the WebFinger document of the ID on the server side, with the private network policy of the fetchers. In Phase 1 convergence, remote WebFinger lookups move to sidecar `ctx.lookupWebFinger(...)` via internal API, and `user_home_ap.js` uses `/api/federation/intents` instead of a hardcoded `/authorize_interaction` path.
 3. Only a safe template goes to the page: `https`, a public DNS name, no variable in the scheme or the host (FEP Section 6.3). An unsafe template is absent.
 4. The page fills each known parameter with a percent-encoded value and each other parameter with an empty string (FEP Sections 3.2 and 3.3), sends `(close)` as `on-success` and `on-cancel`, and opens the address with `GET` in a new window (FEP Section 6.1).
 5. Mapping: like = `Like` (`object`), boost = `Announce` (`object`), reply = `Create` with `inReplyTo`. The FEP has no intent for a quote: the quote opens the post on the home server (`Object`).
 6. Sequence when an intent is absent (FEP Section 7.2): `Object`, then the OStatus subscribe template, then the fixed path `/authorize_interaction?uri=` of Mastodon. A viewer that gives a domain only gets the fixed path.
 
-Claire as the home server of the FEP (open, not implemented):
+Claire as the home server of the FEP *(Scheduled in Phase 1 of [`FEDIFY_NATIVE_ACTIVITYPUB_CONVERGENCE_DESIGN.md`](FEDIFY_NATIVE_ACTIVITYPUB_CONVERGENCE_DESIGN.md) `FN6` via `setWebFingerLinksDispatcher`)*:
 
 7. Publish the intents `Like`, `Announce`, `Create`, `Object`, and `Follow` in the WebFinger answer of each actor (the sidecar), and serve each intent address: sign-in, a page that shows the action and asks for confirmation (a `GET` changes no data, FEP Section 6.1), the action with the routes of Section 5.4, and the interstitial page before a redirect to `on-success` or `on-cancel` (FEP Section 3.4). An intent of a page of another server names an object of another server, thus this part needs a task of the sidecar that reads one object by its address and makes the item (A7), with a change of the internal API contract. Without that task the published intents fail for their main case, so the two parts go together.
 

@@ -5,9 +5,9 @@
 // One event is not an error: `formerType` of a Tombstone has a bare AS2 type name ("Article"), as in the examples of the AS2 vocabulary (Example 142: "formerType": "Image"). The AS2 context defines formerType with "@type": "@id", so a JSON-LD processor reads that value as a relative IRI. This is a limit of the AS2 context, not of the Claire context.
 
 import assert from "node:assert/strict";
-import { preloadedContexts } from "jsr:@fedify/vocab-runtime@^2.4.6";
-import jsonld from "jsr:@fedify/vocab-runtime@^2.4.6/jsonld";
-import "../src/knowledge.ts";
+import { preloadedContexts } from "@fedify/vocab-runtime";
+import jsonld from "@fedify/vocab-runtime/jsonld";
+import "../src/claire_contexts.ts";
 import { renditionFields } from "../src/renditions.ts";
 import type { ObjectRecord } from "../src/internal_api.ts";
 

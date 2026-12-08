@@ -14,7 +14,7 @@
 // (the daily change of the log file reads and renames it), --allow-env for the variables above.
 
 import { DatabaseSync } from "node:sqlite";
-import { SqliteKvStore, SqliteMessageQueue } from "@fedify/sqlite";
+import { SqliteKvStore } from "@fedify/sqlite";
 import { CONTEXT_TASK_BATCH } from "./context.ts";
 import { OPINION_TASK_BATCH } from "./opinions.ts";
 import { FILL_TASK_BATCH } from "./fills.ts";
@@ -22,6 +22,7 @@ import { loopbackFetch } from "./loopback.ts";
 import { CONTRACT_VERSION, InternalApi } from "./internal_api.ts";
 import { KNOWLEDGE_OUTBOX_BATCH, KNOWLEDGE_READ_BATCH } from "./knowledge.ts";
 import { resolvePublicHost } from "./probes.ts";
+import { createSidecarQueues } from "./queues.ts";
 import { OUTBOX_TASK_BATCH, Sidecar } from "./sidecar.ts";
 import { configureLogTape, logError, logInfo, logWarn, openLogFileFromEnvironment } from "./log.ts";
 
@@ -53,15 +54,6 @@ function openDatabase(path: string): DatabaseSync {
   return db;
 }
 
-function queueDepth(db: DatabaseSync): number {
-  try {
-    return Number(db.prepare('SELECT COUNT(*) AS n FROM "fedify_message"').get()?.n ?? 0);
-  } catch {
-    // The queue table does not exist before the first message.
-    return 0;
-  }
-}
-
 if (import.meta.main) {
   // The log comes first: each later line, also a line of Fedify, has the form of TIME_AND_LOG_UNIFICATION_DESIGN.md rule TR3.
   openLogFileFromEnvironment();
@@ -73,10 +65,10 @@ if (import.meta.main) {
   // The real fetch of the network: the internal API and the self-checks of the public path use it, and the loopback (below) gives it each request to another server.
   const realFetch = globalThis.fetch;
   const api = new InternalApi({ key, transport: (request) => realFetch(request, { client }) });
-  const sidecar = new Sidecar({ api, kv: new SqliteKvStore(db), queue: new SqliteMessageQueue(db) });
+  const sidecarQueues = createSidecarQueues(db);
+  const sidecar = new Sidecar({ api, kv: new SqliteKvStore(db), queue: sidecarQueues.queues });
   // RD30 (FEDERATION_REMOTE_READING_DESIGN.md Section 6.7): a request of Fedify to the origin of this server goes to the request handler of this process, not to the network.
-  // The delivery journal (contract 1.26) is outside the loopback: it records each inbox POST of Fedify, also the POST to an account of this server.
-  globalThis.fetch = sidecar.diagnostics.wrap(loopbackFetch(realFetch, async () => (await sidecar.config()).canonical_origin, (request) => sidecar.handle(request), async () => (await sidecar.config()).handle_host));
+  globalThis.fetch = loopbackFetch(realFetch, async () => (await sidecar.config()).canonical_origin, (request) => sidecar.handle(request), async () => (await sidecar.config()).handle_host);
 
   const beat = async () => {
     try {
@@ -90,7 +82,7 @@ if (import.meta.main) {
       await api.heartbeat({
         contract_version: CONTRACT_VERSION,
         sidecar_version: SIDECAR_VERSION,
-        queue_depth: queueDepth(db),
+        queue_depth: await sidecarQueues.depth(),
         marker: sidecar.marker,
         public_host: publicHost,
         self_check: selfCheck,
@@ -191,6 +183,7 @@ if (import.meta.main) {
     });
     if ((await Promise.race([reportServers(), limit])) === "limit") logWarn(`the last server report did not end in ${STOP_REPORT_SECONDS} seconds`);
     clearTimeout(timer);
+    sidecar.close();
     Deno.exit(0);
   };
   for (const signal of ["SIGTERM", "SIGINT"] as const) Deno.addSignalListener(signal, () => void stop(signal));

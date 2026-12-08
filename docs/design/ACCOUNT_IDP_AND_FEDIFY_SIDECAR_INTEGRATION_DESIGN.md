@@ -1,6 +1,6 @@
 # Account, IdP, and Fedify MIT Sidecar Integration Design
 
-- **Status**: Implemented (phases FP1 to FP3). Design principles only, revised by [`FEDERATION_GO_LIVE_DESIGN.md`](FEDERATION_GO_LIVE_DESIGN.md) decisions GD4 to GD8 (2026-11-22). Current behavior: [`FEDERATION.md`](../implementation/FEDERATION.md) Sections 1 to 14. Phase FP4 (remote reading and two-way communication) has its own design: [`FEDERATION_REMOTE_READING_DESIGN.md`](FEDERATION_REMOTE_READING_DESIGN.md).
+- **Status**: Implemented (phases FP1 to FP3). Design principles only, revised by [`FEDERATION_GO_LIVE_DESIGN.md`](FEDERATION_GO_LIVE_DESIGN.md) decisions GD4 to GD8 (2026-11-22), and amended by [`FEDIFY_NATIVE_ACTIVITYPUB_CONVERGENCE_DESIGN.md`](FEDIFY_NATIVE_ACTIVITYPUB_CONVERGENCE_DESIGN.md) (`FN1`–`FN10`, 2026-12-08) for the pinned Fedify `2.4.6` baseline, Lane A vs Lane B split, split SQLite queues (`ParallelMessageQueue`) in `fedify.db`, and Phase 2 moderation (`Flag` and `Block`). Current behavior: [`FEDERATION.md`](../implementation/FEDERATION.md) Sections 1 to 14. Phase FP4 (remote reading and two-way communication) has its own design: [`FEDERATION_REMOTE_READING_DESIGN.md`](FEDERATION_REMOTE_READING_DESIGN.md).
 - **Date**: 2026-11-10 · condensed 2026-11-16. The full first version (architecture, contracts, data model, work units FP1-1 to FP3-5, technical items FT1 to FT7) is in git history before commit `d15ae8e0`.
 - **Related**: [`PRINCIPLES.md`](../PRINCIPLES.md), [`MULTI_ACCOUNT_NAMESPACE_AND_SINGLE_FQDN_DESIGN.md`](MULTI_ACCOUNT_NAMESPACE_AND_SINGLE_FQDN_DESIGN.md), [`FEDERATION_GO_LIVE_DESIGN.md`](FEDERATION_GO_LIVE_DESIGN.md) (GD4 to GD8), [`ACCOUNTS.md`](../implementation/ACCOUNTS.md), [`API_AND_MCP_GUIDE.md`](../implementation/API_AND_MCP_GUIDE.md) §2.5.
 
@@ -8,7 +8,7 @@
 
 Each active Claire account with a USERNAME is an ActivityPub actor with the handle `@username@{host}`. `profile_public` controls discovery (`Person.discoverable`, the `/directory` directory) and search indexing (`noindex, nofollow`, `/sitemap.xml`), while KB `is_public` gates personal knowledge base visibility (with a basic 200 profile card at `GET`/`HEAD /@{username}/` when the personal KB is private) and active actor status plus KB `is_public` gate published KB documents (GD5, GD7, GD8). A separate process, the Fedify sidecar, does the protocol work. Claire stays the only source of accounts, identity, authorization, and content.
 
-Fedify (`https://fedify.dev`) has the MIT license. The sidecar source is in this repository. Work uses the latest Fedify release.
+Fedify (`https://fedify.dev`) has the MIT license. The sidecar source is in this repository. Sidecar development pins **Fedify `2.4.6`** and follows the Lane A (Fedify-native) vs Lane B (Knowledge Federation) boundary in [`FEDIFY_NATIVE_ACTIVITYPUB_CONVERGENCE_DESIGN.md`](FEDIFY_NATIVE_ACTIVITYPUB_CONVERGENCE_DESIGN.md) (`FN1`–`FN2`).
 
 ## Problem
 
@@ -18,7 +18,7 @@ An earlier syndication design withdrew a native actor. The reasons were key cust
 | :--- | :--- |
 | Signatures, JSON-LD, WebFinger, NodeInfo, delivery queue, retry, fan-out | The sidecar (Fedify) |
 | Key custody | Claire |
-| Moderation and abuse | Claire policy, with a small first scope |
+| Moderation and abuse | Claire policy, expanded in Phase 2 (`Flag` report queue and per-account `Block`, `FN7b`) |
 | Public attack surface | A fixed set of paths in a separate process |
 
 ## Decisions in Force
@@ -42,7 +42,7 @@ Owner decisions FD1 to FD12 (locked 2026-11-10):
 
 Architecture principles (FK1 to FK10):
 
-1. **Claire is canonical (FK1).** The sidecar stores only a remote-document cache and a message queue. Account suspension and purge stop federation without a second database to clean. A loss of the sidecar database loses no canonical data.
+1. **Claire is canonical (FK1).** The sidecar stores only a remote-document cache and split SQLite message queues (`fedify_msg_inbox`, `fedify_msg_outbox`, `fedify_msg_fanout`, `fedify_msg_task` in `fedify.db`, `FN3`). Account suspension and purge stop federation without a second database to clean. A loss of the sidecar database loses no canonical data.
 2. **One identity authority (FK2).** The sidecar has no user database, no login, no session, and no user-facing authentication. A browser never sends a credential to the sidecar. Thus the sidecar cannot become a second authorization path.
 3. **One direction of control (FK7).** The sidecar calls a versioned internal API on Claire. Claire does not call the sidecar. The internal API has its own listener, selected by the listener and never by the `Host` header, and it is not reachable from the public port. A local socket has no network exposure.
 4. **No account, no action.** The service credential of the sidecar is not a principal and cannot call a public route. Each outbound task has an explicit account. No federation function has a default account. A read-only credential cannot cause an outbound activity. The admin is not a content superuser: the admin controls domain blocks, but cannot publish for a member.

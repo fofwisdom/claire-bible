@@ -207,11 +207,39 @@ export class TrafficCounters {
   }
 }
 
-// A meter provider with the smallest interface that Fedify uses (OpenTelemetry API). It reads one counter, `activitypub.delivery.sent`, and ignores all other instruments.
-export function deliveryMeterProvider(onDelivery: (success: boolean) => void): unknown {
+export interface DeliveryMetricEvent {
+  host: string | null;
+  success: boolean;
+  activityType: string | null;
+}
+
+export interface FederationMeterCallbacks {
+  onDeliverySent?: (event: DeliveryMetricEvent) => void;
+}
+
+function stringAttr(attributes: Record<string, unknown> | undefined, key: string): string | null {
+  const value = attributes?.[key];
+  return typeof value === "string" && value !== "" ? value : null;
+}
+
+// A meter provider with the smallest interface that Fedify uses (OpenTelemetry API). It reads Fedify delivery counters and ignores all other instruments.
+export function federationMeterProvider(callbacks: FederationMeterCallbacks): unknown {
   const ignore = { add: () => {}, record: () => {}, addCallback: () => {}, removeCallback: () => {} };
   const meter = {
-    createCounter: (name: string) => (name === "activitypub.delivery.sent" ? { add: (_value: number, attributes?: Record<string, unknown>) => onDelivery(attributes?.["activitypub.delivery.success"] === true) } : ignore),
+    createCounter: (name: string) => {
+      if (name === "activitypub.delivery.sent") {
+        return {
+          add: (_value: number, attributes?: Record<string, unknown>) => {
+            callbacks.onDeliverySent?.({
+              host: stringAttr(attributes, "activitypub.remote.host"),
+              success: attributes?.["activitypub.delivery.success"] === true,
+              activityType: stringAttr(attributes, "activitypub.activity.type"),
+            });
+          },
+        };
+      }
+      return ignore;
+    },
     createHistogram: () => ignore,
     createUpDownCounter: () => ignore,
     createGauge: () => ignore,
@@ -222,4 +250,8 @@ export function deliveryMeterProvider(onDelivery: (success: boolean) => void): u
     removeBatchObservableCallback: () => {},
   };
   return { getMeter: () => meter };
+}
+
+export function deliveryMeterProvider(onDelivery: (success: boolean) => void): unknown {
+  return federationMeterProvider({ onDeliverySent: (event) => onDelivery(event.success) });
 }

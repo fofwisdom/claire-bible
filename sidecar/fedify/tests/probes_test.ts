@@ -1,7 +1,7 @@
 // The path record and the traffic counters of the readiness checks (FEDERATION_GO_LIVE_DESIGN.md Sections 7 and 9).
 
 import assert from "node:assert/strict";
-import { addressClass, deliveryFailureClass, deliveryMeterProvider, resolvePublicHost, TRAFFIC_WINDOW_SECONDS, TrafficCounters } from "../src/probes.ts";
+import { addressClass, type DeliveryMetricEvent, deliveryFailureClass, deliveryMeterProvider, federationMeterProvider, resolvePublicHost, TRAFFIC_WINDOW_SECONDS, TrafficCounters } from "../src/probes.ts";
 
 Deno.test("the path record gives the class of each address of the public host", async () => {
   assert.deepEqual(["127.0.0.1", "10.1.2.3", "172.16.0.1", "172.32.0.1", "192.168.1.1", "100.64.0.1", "169.254.1.1", "203.0.113.5", "::1", "fd00::1", "fe80::1", "2001:db8::1", "::ffff:10.0.0.1"].map(addressClass), ["loopback", "private", "private", "global", "private", "private", "private", "global", "loopback", "private", "private", "global", "private"]);
@@ -49,4 +49,18 @@ Deno.test("the meter provider reads only the delivery counter of Fedify", () => 
   meter.createCounter("activitypub.inbox.activity").add(1, { "activitypub.delivery.success": true });
   meter.createHistogram("activitypub.delivery.duration").record(5);
   assert.deepEqual(seen, [true, false]);
+});
+
+Deno.test("federationMeterProvider extracts host, success, and activity type from delivery counters", () => {
+  const events: DeliveryMetricEvent[] = [];
+  const provider = federationMeterProvider({ onDeliverySent: (event) => events.push(event) }) as { getMeter: () => { createCounter: (name: string) => { add: (value: number, attributes?: Record<string, unknown>) => void }; createHistogram: (name: string) => { record: (value: number) => void } } };
+  const meter = provider.getMeter();
+  meter.createCounter("activitypub.delivery.sent").add(1, { "activitypub.remote.host": "remote.example", "activitypub.delivery.success": true, "activitypub.activity.type": "Create" });
+  meter.createCounter("activitypub.delivery.sent").add(1, { "activitypub.remote.host": "", "activitypub.delivery.success": false });
+  meter.createCounter("activitypub.inbox.activity").add(1, { "activitypub.delivery.success": true });
+  meter.createHistogram("activitypub.delivery.duration").record(10);
+  assert.deepEqual(events, [
+    { host: "remote.example", success: true, activityType: "Create" },
+    { host: null, success: false, activityType: null },
+  ]);
 });

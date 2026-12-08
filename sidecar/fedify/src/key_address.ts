@@ -2,7 +2,7 @@
 //
 // While allow_private_addresses is off, Fedify refuses each document address that is not public, also the address of a key. When the DNS of the host of this server gives a private address for the name of another server (split-horizon DNS), each key fetch of that server fails, and each signed request of that server gets 401. Fedify writes only `Disallowed private URL: {key URL}` (level error, category fedify.utils.docloader), without the address that the DNS gave. This module does the same check of Fedify again (validatePublicUrl), so that the sidecar can write the address and the repair in one warning.
 
-import { UrlError, validatePublicUrl } from "jsr:@fedify/vocab-runtime@^2.4.6";
+import { UrlError, validatePublicUrl } from "@fedify/vocab-runtime";
 
 // The keyId parameter of the Signature header (draft-cavage) or the keyid parameter of Signature-Input (RFC 9421).
 const KEY_ID = /(?:^|[\s,;])keyid="([^"]+)"/i;

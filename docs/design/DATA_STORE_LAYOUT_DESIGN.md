@@ -45,7 +45,7 @@ The owner confirmed that the layout stays valid for many users and for a later e
 | `claire.db` | Accounts, themes, documents, the knowledge graph, published objects (`federation_objects`), the publish outbox, followers, tombstones, domain blocks, server settings (with `federation_reading`) | Shared assets and server state; kept long | `meta.schema_version` (`SCHEMA_VERSION`) |
 | `client.db` | Feeds and feed items, follows, settings of accounts for reading, the timeline, notes, reactions, quote authorizations, automatic replies, the client outbox, the media cache records | Communication data of accounts; large and pruned by retention | `client_meta.schema_version` (`CLIENT_SCHEMA_VERSION`) |
 | `auth.db` | Credentials, sessions, admin audit | Security data | its own |
-| `fedify.db` | Fedify key-value cache and message queue | Protocol cache of the sidecar | Fedify |
+| `fedify.db` | Fedify key-value cache and role-split SQLite message queues (`fedify_msg_inbox`, `fedify_msg_outbox`, `fedify_msg_fanout`, `fedify_msg_task`, amended by [`FEDIFY_NATIVE_ACTIVITYPUB_CONVERGENCE_DESIGN.md`](FEDIFY_NATIVE_ACTIVITYPUB_CONVERGENCE_DESIGN.md) `FN3`) | Protocol cache of the sidecar | Fedify |
 
 Rules:
 

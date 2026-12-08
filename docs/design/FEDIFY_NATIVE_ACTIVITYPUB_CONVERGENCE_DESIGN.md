@@ -1,0 +1,298 @@
+# Fedify-Native ActivityPub Convergence Design (`FEDIFY_NATIVE_ACTIVITYPUB_CONVERGENCE_DESIGN`)
+
+- **Document Identifier**: `DESIGN-FEDIFY-NATIVE-AP-20261208`
+- **Status**: Approved design (owner decisions `FN1`–`FN10` locked 2026-12-08; **Phase 0 (`FNU0`) implemented 2026-12-09**; Phase 1–2 unimplemented; Phase 3 officially deferred). Current implemented state remains in [`../implementation/FEDERATION.md`](../implementation/FEDERATION.md) and [`../implementation/KNOWLEDGE_FEDERATION.md`](../implementation/KNOWLEDGE_FEDERATION.md).
+- **Date**: 2026-12-08 · Base Commit `345f28bd`
+- **Related Documents**: [`../PRINCIPLES.md`](../PRINCIPLES.md), [`ACCOUNT_IDP_AND_FEDIFY_SIDECAR_INTEGRATION_DESIGN.md`](ACCOUNT_IDP_AND_FEDIFY_SIDECAR_INTEGRATION_DESIGN.md), [`FEDERATION_GO_LIVE_DESIGN.md`](FEDERATION_GO_LIVE_DESIGN.md), [`FEDERATION_REMOTE_READING_DESIGN.md`](FEDERATION_REMOTE_READING_DESIGN.md), [`DOCUMENT_RENDITIONS_AND_PUBLICATION_DESIGN.md`](DOCUMENT_RENDITIONS_AND_PUBLICATION_DESIGN.md), [`FEDERATED_SERVER_MANAGEMENT_DESIGN.md`](FEDERATED_SERVER_MANAGEMENT_DESIGN.md), [`KNOWLEDGE_FEDERATION_DESIGN.md`](KNOWLEDGE_FEDERATION_DESIGN.md), [`USER_HOME_ACTIVITYPUB_DESIGN.md`](USER_HOME_ACTIVITYPUB_DESIGN.md), [`USER_HOME_THREADS_DESIGN.md`](USER_HOME_THREADS_DESIGN.md), [`PUBLIC_DOMAIN_BLOCK_LIST_DESIGN.md`](PUBLIC_DOMAIN_BLOCK_LIST_DESIGN.md), [`DATA_STORE_LAYOUT_DESIGN.md`](DATA_STORE_LAYOUT_DESIGN.md), [`CONSOLE_LAYOUT_DESIGN.md`](CONSOLE_LAYOUT_DESIGN.md), [`../implementation/FEDERATION.md`](../implementation/FEDERATION.md), [`../implementation/KNOWLEDGE_FEDERATION.md`](../implementation/KNOWLEDGE_FEDERATION.md)
+
+---
+
+## 1. Purpose and Strategic Shift (`FN1`)
+
+Claire Bible previously tracked individual Fediverse Enhancement Proposals (FEPs) and designed custom ActivityPub behavior around Fedify. That approach created redundant protocol wrappers, duplicate telemetry, and high design overhead.
+
+This document establishes a **Fedify-first** direction:
+- Do not track standalone FEPs or invent custom ActivityPub behavior outside Fedify.
+- Use **Fedify 2.4.6** (`@fedify/fedify@2.4.6`, `@fedify/backfill@2.4.6`, `@fedify/sqlite@2.4.6`, `@fedify/vocab@2.4.6`, `@fedify/vocab-runtime@2.4.6`, `@fedify/webfinger@2.4.6`, `@fedify/uri-template@2.4.6`) as the single ActivityPub specification and implementation target.
+- Use every standard ActivityPub feature that Fedify 2.4.6 provides natively, and isolate Claire-specific Knowledge Federation extensions behind a strict boundary.
+
+---
+
+## 2. Locked Owner Decisions (`FN1`–`FN10`, 2026-12-08)
+
+### `FN1`: Fedify 2.4.6-First Direction
+- Pin and align all sidecar development to **Fedify 2.4.6**.
+- Remove custom workarounds whenever Fedify 2.4.6 provides native support.
+- Retain custom guards only where verified against `@fedify/*@2.4.6` source code as framework or Deno runtime gaps.
+
+### `FN2`: Two-Lane Architecture and Retained Runtime Guards
+
+Separate the sidecar into two explicit lanes:
+
+1. **Lane A — Standard ActivityPub S2S (100% Fedify 2.4.6 Native)**
+   - **Actors and Objects**: Personal `Person` actors (`/ap/actors/{public_id}`), server `Application` actor (`/ap/actors/server`), `Article`, `Note`, `QuoteAuthorization`, and native `Tombstone` (`410 Gone`).
+   - **Discovery**: WebFinger (`setWebFingerLinksDispatcher`, `mapAlias`, `ctx.lookupWebFinger`) and NodeInfo 2.1 (`setNodeInfoDispatcher` with real counts).
+   - **Collections and Delivery**: `followers` (with FEP-8fcf `syncCollection: true`), `outbox`, `featured`, `featuredTags`, and standard object collections (`replies`, `likes`, `shares`) via `setOrderedCollectionDispatcher`.
+   - **Inbox and Queues**: Typed `.on(...)` inbox listeners, `.withIdempotency("per-inbox")`, `.onRequestFinished`, `InboxContext.forwardActivity`, split SQLite queues, and `ParallelMessageQueue`.
+   - **Observability**: Built-in OpenTelemetry `meterProvider` (31+ metrics), `onOutboxError`, and `circuitBreaker` (`onStateChange`, `onActivityDrop`).
+
+2. **Lane B — Claire Knowledge Federation (Thin Isolated Protocol Adapter)**
+   - Owns Claire-specific endpoints and payloads: `/ap/kb`, `/ap/themes`, `/ap/kb/{number}/*`, `/ap/objects/{id}/{renditions,plus-ones,body}`, `/ap/sources/{hash}`, `claire:KnowledgeDocument`, `Grant`, `Revoke`, `claire:PlusOne`, and `claire:RenditionBody`.
+   - **Three source-verified Fedify 2.4.6 constraints justify Lane B**:
+     1. `@fedify/vocab@2.4.6` strips unknown `claire:*` properties during `sendActivity` (`format: "compact"`) and has no `Grant` or `Revoke` classes.
+     2. `FederationBuilder` allows only one `setActorDispatcher` per `Federation` instance, and `mapActorAlias` rejects path variables (blocking `/ap/kb/{number}`).
+     3. `setCollectionDispatcher` and `setOrderedCollectionDispatcher` require at least one path variable (blocking `/ap/kb` and `/ap/themes`) and emit only standard AS2 collection properties (blocking `claire:servers` and `claire:score` on `plus-ones`).
+   - Lane B shares HTTP Signature `doubleKnock` and `pinned_fetch.ts` with Lane A, while isolating custom compact JSON-LD payloads.
+
+3. **Minimum Retained Runtime Security Guards (2 Verified Fedify 2.4.6 / Deno Gaps)**
+   - **Guard 1 (`loopback.ts` + `pinned_fetch.ts`)**: `@fedify/vocab-runtime@2.4.6` `getRuntimePinner()` returns `null` on Deno, and `sendActivity`, `lookupWebFinger`, and `lookupNodeInfo` bypass `documentLoaderFactory` and call `globalThis.fetch` directly. Keep `loopback.ts` for same-server delivery (`RD30`) and `pinned_fetch.ts` for DNS-rebinding defense on Deno. (If the sidecar runtime changes to Node.js or Bun later, retire `pinned_fetch.ts`.)
+   - **Guard 2 (RFC 9421 POST `content-digest` Enforcement)**: `@fedify/fedify@2.4.6/src/sig/http.ts` checks `content-digest` on RFC 9421 POST requests only when the sender includes `"content-digest"` in `Signature-Input`, and `inboxChallengePolicy` only advertises components on `401`. Keep a single thin pre-check and apply it uniformly to both Lane A `handleInbox` and Lane B endpoints.
+
+### `FN3`: Phase 0 — Stability Bug Fixes and Workaround Elimination
+- **Fix queue-listener leak on `Federation` rebuild**: Configure `createFederation({ ..., manuallyStartQueue: true })`. Store one `AbortController` per `Federation` instance in `#federationFor`. Abort the old controller before rebuilding, then call `federation.startQueue(undefined, { signal })`.
+- **Split `SqliteMessageQueue` by role**: Instantiate dedicated tables in `fedify.db` via `tableName`: `fedify_msg_inbox`, `fedify_msg_outbox` (wrapped in `ParallelMessageQueue(q, 4)`), `fedify_msg_fanout`, and `fedify_msg_task`. Drain or migrate legacy `fedify_message` rows once at startup. Replace the raw SQL `SELECT COUNT(*) FROM "fedify_message"` query in `sidecar/fedify/src/main.ts` with the sum of `await q.getDepth()` across all configured queues.
+- **Adopt native `410 Tombstone`**: Delete `#gone`, `#goneNotes`, and `#respond` 404-to-410 rewriting in `sidecar/fedify/src/sidecar.ts`. Return `new Tombstone({ id, formerType, deleted })` directly from `setActorDispatcher`, `setObjectDispatcher(ASObject)`, and `setObjectDispatcher(QuoteAuthorization)`. Update exact-JSON sidecar tests (`notes_test.ts`, `outbox_test.ts`, `quotes_test.ts`) to match JSON-LD CURIE `formerType` serialization (`as:Person`, `as:Article`, `as:Note`, `https://w3id.org/fep/044f#QuoteAuthorization`).
+- **Normalize inbox listeners**: Replace `.on(Activity)` catch-all branching with typed `.on(...)` handlers (`Follow`, `Undo`, `Accept`, `Reject`, `Create`, `Update`, `Delete`, `Like`, `Announce`, `QuoteRequest`, `Flag`, `Block`). Add `.withIdempotency("per-inbox")`. Wire `.onRequestFinished((ctx, report) => ...)` and delete `AsyncLocalStorage` `inboundFailure` and `401` response-text regex scraping.
+- **Wire `circuitBreaker.onActivityDrop`**: Record 7-day TTL activity drops in server reports and structured logs.
+- **Clean up dependencies and contexts**: Register `"@fedify/vocab-runtime": "jsr:@fedify/vocab-runtime@~2.4.6"` in `sidecar/fedify/deno.json` and `THIRD_PARTY_LICENSES.md`. Register all `preloadedContexts` entries in one initialization module instead of across multiple imports. Fix stale claims in `sidecar/fedify/README.md`.
+
+### `FN4`: Fedify-Native Observability (Owner Decision 1)
+- **Approved**: Replace `diagnostics.ts` `globalThis.fetch` wrapping and per-knock (`knock: 1|2`) tracking with Fedify 2.4.6 native observability:
+  - Expand `probes.ts` `meterProvider` to collect native OTel metrics (`activitypub.delivery.*`, `activitypub.inbox.*`, `activitypub.signature.verification_failure`, `activitypub.circuit_breaker.state_change`, `fedify.queue.*`, `webfinger.*`).
+  - Use `onRequestFinished`, `onOutboxError`, `setOutboxPermanentFailureHandler`, and `circuitBreaker.onActivityDrop`.
+  - Simplify `server_reports.ts` for Lane A to consume native delivery metrics and `onOutboxError` (removing knock-1 hold timers for standard AP).
+  - Connect `@fedify/debugger` and `FedifySpanExporter` (`@fedify/fedify/otel`) for development-only live trace inspection at `/__debug__`.
+- Admin federation diagnostics omit per-knock (`knock: 1|2`) detail in favor of final outcome, error class, signature failure category, and circuit-breaker state.
+
+### `FN5`: Fedify-Native Object Collections (Owner Decision 2)
+- **Approved**: Migrate `/ap/objects/{id}/replies`, `/ap/objects/{id}/likes`, and `/ap/objects/{id}/shares` from Python raw AS2 JSON-LD (`src/claire/federation/object_collections.py`) to Fedify `setOrderedCollectionDispatcher`.
+- Standardize pagination on Fedify's built-in `?cursor=` query parameter (retiring `?page=true&cursor=` on these three endpoints).
+- Change the internal API between sidecar and Python on these three routes to return pure structured data (`{ items, total, prev_cursor, next_cursor }`) rather than raw JSON-LD strings.
+- Keep `renditions`, `plus-ones`, `body`, and `sources` in Lane B.
+
+### `FN6`: Phase 1 — Core S2S Completion
+- **WebFinger and NodeInfo**:
+  - Register `setWebFingerLinksDispatcher` to publish home-server FEP-3b86 Activity Intent links in JRD responses.
+  - Register `setActorDispatcher.mapAlias` to resolve `/@{username}` profile URLs in WebFinger.
+  - Move remote WebFinger lookups out of Python (`src/claire/federation/activity_intents.py`) onto sidecar `ctx.lookupWebFinger(...)` via internal API. Update `user_home_ap.js` follow actions to use `/api/federation/intents` instead of a hardcoded `/authorize_interaction` path.
+  - Populate real `localPosts` and `localComments` counts in `setNodeInfoDispatcher` instead of `0`.
+- **Followers Delivery and FEP-8fcf `Collection-Synchronization`**:
+  - Move suspended/unavailable host filtering into `setFollowersDispatcher` (when `!("request" in ctx)`).
+  - Replace manual `deliveryRecipients()` pagination with `ctx.sendActivity({ identifier }, "followers", activity, { preferSharedInbox: true, syncCollection: true, orderingKey })`.
+  - **Privacy Rule for `?base-url=`**: Keep HTTP `GET /ap/actors/{id}/followers` empty (`{ items: [] }`) for anonymous or general requests. When `"request" in ctx && filter != null` (`?base-url=`), call `await ctx.getSignedKeyOwner()`, verify `signer.id.origin === filter.origin`, and return only followers belonging to `filter.origin`.
+- **Standard Actor Collections and Outbox Cleanup**:
+  - Register `setFeaturedDispatcher` to expose pinned notes and featured public documents (backed by `GET /actors/{publicId}/featured`).
+  - Register `setFeaturedTagsDispatcher` to expose featured hashtags and serve `/tags/{tag}` targets instead of returning `404`.
+  - Deduplicate `api.actorOutbox` calls between `.setFirstCursor` and `.setCounter` on `setOutboxDispatcher`, and add `.setLastCursor`.
+- **Sidecar Hygiene and Interoperability**:
+  - Add `doubleKnock` to Lane B Knowledge Federation outbox delivery (`sidecar/fedify/src/sidecar.ts` / `knowledge.ts`).
+  - Split `sidecar/fedify/src/sidecar.ts` using `createFederationBuilder()` into focused modules (`actors.ts`, `collections.ts`, `inbox.ts`, `objects.ts`).
+  - Set explicit `userAgent`, `documentLoaderTimeout`, `signatureTimeWindow`, `outboxRetryPolicy`, `inboxRetryPolicy`, and all 8 `kvPrefixes`.
+  - Add `@fedify/lint` checks to `deno task check`.
+
+### `FN7`: Phase 2 — Fedify-Native Social, Moderation, and Tooling Expansion (Owner Decision 3)
+
+All four Phase 2 feature sets are approved:
+
+- **`FN7a` (Profile and Media)**:
+  - Populate `Person.icon`, `Person.image`, `attachment` (`PropertyValue` metadata fields), and `Person.indexable` (aligned with `profile_public` per `GD7`/`GD8`).
+  - Support outbound `Note` media attachments (`Image`, `Video`, `Audio`, `blurhash`, `sensitive`) and extract inbound `blurhash` in `timeline.ts`.
+  - **Amendment to `RD11`**: Remove the prohibition on outbound `Note` media attachments. Keep `RD11` public-only visibility unchanged (no DMs or followers-only posts).
+- **`FN7b` (Moderation — `Flag` and `Block`)**:
+  - Store inbound `Flag` activities in a moderation report queue surfaced in `/admin/federation` (activating the existing `reject_reports` domain moderation option).
+  - Support outbound `Flag` submission from Claire accounts/admins.
+  - Support per-account `Block` and `Undo(Block)` in `/account/federation`, resolving deferred item `D1` in [`FEDERATION_REMOTE_READING_DESIGN.md`](FEDERATION_REMOTE_READING_DESIGN.md).
+- **`FN7c` (Thread and Quote Integrity)**:
+  - Call `InboxContext.forwardActivity` for replies to local objects so followers receive thread replies and ghost replies are prevented.
+  - Verify inbound remote `QuoteAuthorization` objects (signature and target match).
+  - Support `Add` and `Remove` activities paired with `featured` collections.
+- **`FN7d` (Polls — `Question`)**:
+  - Store and render inbound `Question` poll options (`oneOf` / `anyOf`), voter counts, and close times (`closed`).
+  - Send outbound poll votes (`Create(Note)` with `name` and `inReplyTo`) and allow outbound poll authoring.
+  - **Amendment to `RD11`**: Remove the prohibition on polls. Keep `RD11` public-only visibility unchanged.
+- **Tooling and Traversal**:
+  - Adopt `@fedify/testing` for mock federation unit and integration tests.
+  - Replace manual first-page collection reading in `fills.ts` with `ctx.traverseCollection()`.
+
+### `FN8`: Phase 3 — Official Deferrals and Explicit Exclusions (Owner Decision 4)
+
+- **Officially Deferred to Phase 3** (enable later using native Fedify 2.4.6 APIs):
+  - ActivityPub C2S: `setOutboxListeners`, `setInboxDispatcher`, `setMediaUploader`.
+  - Portable Objects (FEP-ef61 / FEP-fe34): `mapPortableActorId`, `mapPortableOwner`, `setHashlinkMediaDispatcher`, `verifyPortableObject`, `portableInboxForwarding`, `fetchPortableMedia`.
+  - Account Migration (`Move`): `movedTo`, `alsoKnownAs`, and `Move` inbox listener (absorbing the minimal continuity deferral from retired `SERVER_IDENTITY_CONTINUITY_IDEAS.md`).
+  - Additional optional collections/extensions: `setLikedDispatcher`, item-level `setFollowingDispatcher`, `ctx.routeActivity`, `defineTask` polling consolidation, `EmojiReact`, `FeaturedCollection` (FEP-7aa9), and `Translation` (FEP-22cd).
+- **Explicitly Excluded**:
+  - `@fedify/relay` (Claire Bible does not operate a federation relay).
+  - Non-SQLite KV and queue backends (`postgres`, `pglite`, `mysql`, `redis`, `amqp`, `denokv`, `cfworkers`).
+  - External web framework adapters (`hono`, `express`, `fastify`, etc.; keep `Deno.serve`).
+  - `benchmarkMode`.
+
+### `FN9`: Preserved Claire Bible Architectural Invariants
+The following rules remain unchanged across all phases:
+- `FK1`, `FK2`, `FK7`: Claire owns all accounts, keys, auth, and content; sidecar calls Claire one-way over `data/run/federation.sock` (`HMAC-SHA256`); `fedify.db` holds transient KV and queues only.
+- `K1`–`K10`: Single-FQDN multi-account namespace with optional `handle_host`, immutable numeric `public_id` actor IDs, sandboxed `usercontent` iframe, and HMAC-tokenized `media` proxy.
+- `GD4`–`GD8`: Always-on federation for active accounts with `USERNAME`; `profile_public` controls discovery and indexing only.
+- `RD11` (visibility core), `RD21`, `RD27`, `RD30`: Public-only remote posts (no DMs/followers-only), abstract-only `Article`s, multi-file SQLite isolation (`claire.db`, `auth.db`, `client.db`, `fedify.db`), and sidecar loopback for same-server actors.
+- `KD1`–`KD15`, `KS1`–`KS10`: Personal vs shared KB isolation and `real` ↔ `fictional` worldview firewall.
+- Console UI contract (`AGENTS.md`) and MIT/Apache-2.0/BSD/ISC sidecar dependency license allowlist.
+
+### `FN10`: Complete Fedify 2.4.6 Feature Status Matrix
+
+#### Group A — Core `Federation` Options, Queues, and Lifecycle
+
+| Fedify 2.4.6 Capability | Status Before Design | Current Location | Target Phase |
+| :--- | :--- | :--- | :--- |
+| `manuallyStartQueue` + `startQueue({ signal })` | Unwired (queue leak) | `sidecar/fedify/src/sidecar.ts` (`#federationFor`) | `P0` |
+| Split `queue: { inbox, outbox, fanout, task }` | Partial (single queue) | `sidecar/fedify/src/main.ts` | `P0` |
+| `ParallelMessageQueue(queue, workers)` | Unwired | — | `P0` |
+| `SqliteMessageQueue.getDepth()` | Workaround (raw SQL) | `sidecar/fedify/src/main.ts` | `P0` |
+| `circuitBreaker.onActivityDrop` | Partial (`onStateChange` only) | `sidecar/fedify/src/sidecar.ts` | `P0` |
+| `outboxRetryPolicy`, `inboxRetryPolicy`, `taskRetryPolicy` | Defaulted | — | `P1` |
+| `meterProvider` (31+ OTel metrics) | Partial (1 metric stub) | `sidecar/fedify/src/probes.ts` | `P1` (`FN4`) |
+| `tracerProvider` + `FedifySpanExporter` (`./otel`) | Unwired | — | `P2` (dev) |
+| `defineTask` / `enqueueTask` / `taskDeduplication*` | Unwired | 6 custom poll loops in `main.ts` | `P3` |
+| `documentLoaderFactory`, `contextLoaderFactory`, `authenticatedDocumentLoaderFactory`, `kvCache` | Workaround (`globalThis.fetch` + `preloadedContexts`) | `loopback.ts`, `knowledge.ts`, `renditions.ts` | `Retain` (unify context init in `P0`) |
+| `userAgent`, `documentLoaderTimeout`, `trailingSlashInsensitive`, `permanentFailureStatusCodes` | Defaulted | — | `P1` |
+| Remaining 4 `kvPrefixes` + `publicKeyTtl` / `httpMessageSignaturesSpecTtl` | Partial (4 of 8 prefixes) | `sidecar/fedify/src/purge.ts` | `P1` |
+| `createFederationBuilder()` | Unwired | Monolithic `sidecar/fedify/src/sidecar.ts` | `P1` |
+| `benchmarkMode` | Unwired | — | `Exclude` |
+
+#### Group B — Actor, Object Dispatchers, Tombstone, and URI Routing
+
+| Fedify 2.4.6 Capability | Status Before Design | Current Location | Target Phase |
+| :--- | :--- | :--- | :--- |
+| Native `Tombstone` return → `410 Gone` | Workaround (`#gone`/`#goneNotes`) | `sidecar/fedify/src/sidecar.ts` | `P0` |
+| `setActorDispatcher.authorize` / `setObjectDispatcher.authorize` | Unwired | — | `P3` |
+| `setActorDispatcher.mapAlias` | Unwired | — | `P1` |
+| `setActorDispatcher.mapActorAlias(path, id)` | Unwired (`/ap/actors/server` used) | `sidecar/fedify/src/sidecar.ts` | `Retain` (keep `/ap/actors/server`) |
+| `setActorDispatcher.mapPortableActorId` | Unwired | — | `P3` |
+| `ctx.getSignedKey()` / `ctx.getSignedKeyOwner()` / `ctx.isSignedByAudience()` | Workaround (`verifyRequestDetailed`) | `sidecar/fedify/src/sidecar.ts` | `P1` (`?base-url=`) |
+| `ctx.parseUri()` | Partial (`Follow` only) | `sidecar/fedify/src/sidecar.ts` | `P1` |
+| `Person` attributes (`icon`, `image`, `attachment` `PropertyValue`, `indexable`) | Partial (`discoverable` only) | `sidecar/fedify/src/sidecar.ts` (`#person`) | `P2` (`FN7a`) |
+
+#### Group C — Collection Dispatchers, Delivery, and Sync (FEP-8fcf)
+
+| Fedify 2.4.6 Capability | Status Before Design | Current Location | Target Phase |
+| :--- | :--- | :--- | :--- |
+| `ctx.sendActivity(..., "followers", { preferSharedInbox, syncCollection, orderingKey })` | Workaround (`deliveryRecipients`) | `sidecar/fedify/src/sidecar.ts` | `P1` |
+| `setFollowersDispatcher` (`filter`, `.setFirstCursor`, `.setLastCursor`, `.authorize`) | Partial (`.setCounter` only) | `sidecar/fedify/src/sidecar.ts` | `P1` |
+| `setFollowingDispatcher` (cursors, items) | Partial (total count only) | `sidecar/fedify/src/sidecar.ts` | `P3` |
+| `setOutboxDispatcher` (`.setLastCursor`, single fetch) | Partial (duplicate API calls) | `sidecar/fedify/src/sidecar.ts` | `P1` |
+| `setFeaturedDispatcher` | Unwired | — | `P1` |
+| `setFeaturedTagsDispatcher` | Unwired (`/tags/*` returns 404) | `src/claire/federation/notes.py` | `P1` |
+| `setLikedDispatcher`, `setInboxDispatcher` | Unwired | — | `P3` |
+| `setCollectionDispatcher` / `setOrderedCollectionDispatcher` | Workaround (raw Python JSON-LD) | `src/claire/federation/object_collections.py` | `P1` (`FN5` for `replies`/`likes`/`shares`; Lane B for `kb`/`themes`/`renditions`/`plus-ones`) |
+| `ctx.traverseCollection()` | Workaround (manual paging) | `fills.ts`, `knowledge.ts` | `P2` (`fills.ts`) |
+| `sendActivity` (`fanout`, `normalizeExistingProofs`, `excludeBaseUris`) | Partial (`preferSharedInbox`, `orderingKey`) | `sidecar/fedify/src/sidecar.ts`, `notes.ts` | `P1` (keep host filter in dispatcher) |
+
+#### Group D — Inbox, Outbox (C2S), and Media Listeners
+
+| Fedify 2.4.6 Capability | Status Before Design | Current Location | Target Phase |
+| :--- | :--- | :--- | :--- |
+| Typed `setInboxListeners.on(SpecificActivity, ...)` | Partial (single `Activity` catch-all) | `sidecar/fedify/src/sidecar.ts` | `P0` |
+| `setInboxListeners.withIdempotency(strategy)` | Unwired | — | `P0` |
+| `setInboxListeners.onRequestFinished((ctx, report))` | Workaround (`AsyncLocalStorage` + regex) | `sidecar/fedify/src/sidecar.ts` | `P0` (`FN4`) |
+| `InboxContext.forwardActivity(...)` | Unwired | — | `P2` (`FN7c`) |
+| `ctx.routeActivity(...)` | Unwired | — | `P3` |
+| `setOutboxListeners`, `setMediaUploader`, `setHashlinkMediaDispatcher` | Unwired | — | `P3` |
+
+#### Group E — Discovery (WebFinger and NodeInfo)
+
+| Fedify 2.4.6 Capability | Status Before Design | Current Location | Target Phase |
+| :--- | :--- | :--- | :--- |
+| `setWebFingerLinksDispatcher` | Unwired (home intents missing) | `src/bible/static/js/user_home_ap.js` | `P1` |
+| `ctx.lookupWebFinger()` / `@fedify/webfinger` | Workaround (Python HTTP fetch) | `src/claire/federation/activity_intents.py` | `P1` |
+| `setNodeInfoDispatcher` (`localPosts`, `localComments`) | Partial (hardcoded `0`) | `sidecar/fedify/src/sidecar.ts` | `P1` |
+| `ctx.lookupNodeInfo()` / `getNodeInfo()` | Workaround (unsigned/no dev flag) | `sidecar/fedify/src/knowledge.ts` | `Retain` (Lane B) |
+
+#### Group F — Security, Signatures, Proofs, and Portable Objects
+
+| Fedify 2.4.6 Capability | Status Before Design | Current Location | Target Phase |
+| :--- | :--- | :--- | :--- |
+| `inboxChallengePolicy` | Unwired | — | `P2` |
+| `firstKnock`, `signatureTimeWindow`, `maxHttpSignatures` | Defaulted (duplicate constant) | `sidecar/fedify/src/diagnostics.ts` | `P1` |
+| `doubleKnock` on Lane B KF outbox | Partial (Lane A only) | `sidecar/fedify/src/sidecar.ts` (`signRequest`) | `P1` |
+| FEP-8b32 Object Integrity Proofs & LD Signatures | Connected (Lane A automatic) | — | `Retain` |
+| FEP-ef61 Portable Objects & FEP-fe34 | Unwired | — | `P3` |
+| *(Fedify 2.4.6 gap)* RFC 9421 POST `content-digest` check | Partial (missing on standard inbox) | `sidecar/fedify/src/sidecar.ts` | `P0` (apply to all inbox) |
+| *(Deno runtime gap)* Socket IP pinning | Partial (KF POST only) | `sidecar/fedify/src/pinned_fetch.ts` | `Retain` |
+
+#### Group G — `@fedify/vocab` 2.4.6 Activities, Objects, and Extensions
+
+| Fedify 2.4.6 Capability | Status Before Design | Current Location | Target Phase |
+| :--- | :--- | :--- | :--- |
+| `Flag` (inbound reports + outbound) | Partial (ignored or rejected) | `src/claire/api/federation_routes.py` | `P2` (`FN7b`) |
+| `Block` / `Undo(Block)` (per-account) | Unwired (domain-only) | — | `P2` (`FN7b`) |
+| `Note`/`Article` media (`Image`/`Video`/`Audio`, `blurhash`, `sensitive`) | Partial (`blurhash: null` inbound) | `sidecar/fedify/src/timeline.ts` | `P2` (`FN7a`) |
+| Remote `QuoteAuthorization` verification + `Add`/`Remove` | Partial (outbound/incoming request only) | `sidecar/fedify/src/quotes.ts` | `P2` (`FN7c`) |
+| `Question` polls (`oneOf`/`anyOf`/`closed`/`voters`) | Partial (text-only storage) | `sidecar/fedify/src/timeline.ts` | `P2` (`FN7d`) |
+| `Move`, `EmojiReact`, `FeaturedCollection` (FEP-7aa9), `Translation` (FEP-22cd) | Unwired | — | `P3` |
+| Private / DM / followers-only `audience` | Unwired | — | `Exclude` (`RD11`) |
+
+#### Group H — Official `@fedify/*` Ecosystem, Testing, and Operations
+
+| Fedify 2.4.6 Package / Tool | Status Before Design | Current Location | Target Phase |
+| :--- | :--- | :--- | :--- |
+| `@fedify/vocab-runtime` formal `deno.json` import | Partial (unaliased specifier) | `sidecar/fedify/deno.json` + 8 files | `P0` |
+| `@fedify/lint` | Unwired | `sidecar/fedify/deno.json` | `P1` |
+| `@fedify/testing` | Unwired | `sidecar/fedify/tests/` | `P2` |
+| `@fedify/debugger` (`/__debug__`, dev only) | Unwired | — | `P2` |
+| `@fedify/cli` | Unwired | — | `P2` (dev docs) |
+| `@fedify/relay`, non-SQLite drivers, framework adapters | Unwired | — | `Exclude` |
+
+---
+
+## 3. Implementation Plan, Contract, and Schema Impact (`FNU0`–`FNU3`)
+
+### `FNU0`: Phase 0 — Sidecar Stability and Native Core Cleanup (Implemented 2026-12-09)
+- **Sidecar files**: `sidecar/fedify/deno.json`, `deno.lock`, `README.md`, `src/claire_contexts.ts`, `src/queues.ts`, `src/main.ts`, `src/sidecar.ts`, `src/diagnostics.ts`, `src/probes.ts`, `src/server_reports.ts`, `src/pinned_fetch.ts`, `src/key_address.ts`, `src/knowledge.ts`, `src/renditions.ts`, plus `tests/{claire_context,diagnostics,mastodon_signature,notes,outbox,probes,queues,quotes,server_reports}_test.ts`, `e2e/availability_e2e.ts`, and `tests/test_drfed_docker.py`.
+- **Internal API contract**: Preserved Contract `1.29` sealed wire shapes; `DeliveryRecord` emits `knock: 1` and `attempt: 1` for final native outcomes until the `1.30` contract bump.
+- **SQLite (`fedify.db`)**: Added `fedify_msg_inbox`, `fedify_msg_outbox` (`ParallelMessageQueue(4)`), `fedify_msg_fanout`, and `fedify_msg_task`; legacy `fedify_message` migrates at startup and drops; queue depth uses `getDepth()`.
+- **Verification**: `deno task check`, `deno task test`, `.venv/bin/pytest tests/test_fedify_sidecar.py`.
+
+### `FNU1`: Phase 1 — Core S2S Convergence (Contract Bump `1.30`)
+- **Sidecar files**: Split `sidecar.ts` into `actors.ts`, `collections.ts`, `inbox.ts`, `objects.ts`, `federation.ts` via `createFederationBuilder()`. Wire `setWebFingerLinksDispatcher`, `mapAlias`, `setNodeInfoDispatcher` counts, `setFeaturedDispatcher`, `setFeaturedTagsDispatcher`, `setOrderedCollectionDispatcher` (`replies`, `likes`, `shares`), `setFollowersDispatcher` signed `?base-url=`, `sendActivity(..., "followers", { syncCollection: true })`, and Lane B `doubleKnock`.
+- **Python files**:
+  - `src/claire/api/federation_routes.py` & `federation_collection_routes.py`: bump contract `1.30`; add `local_posts`/`local_comments` to `/config` (or `/stats`), add `GET /actors/{publicId}/featured`, add `GET /webfinger?resource=...` (or intent lookup proxy), and convert `/objects/{id}/collections/{replies,likes,shares}` to structured item/cursor payloads.
+  - `src/claire/federation/object_collections.py`: remove raw AS2 JSON-LD builders for `replies`, `likes`, and `shares`.
+  - `src/claire/federation/activity_intents.py` & `src/bible/static/js/user_home_ap.js`: route WebFinger lookups through the sidecar and remove hardcoded `/authorize_interaction` URLs.
+  - Add `/tags/{tag}` public route for featured tags.
+- **Verification**: `deno task check` (with `@fedify/lint`), `deno task test`, `.venv/bin/pytest tests/test_fedify_sidecar.py tests/test_federation_contract*.py`, plus end-to-end verification of `syncCollection`, `?cursor=` collections, and FEP-3b86 home intents.
+
+### `FNU2`: Phase 2 — Social, Moderation, and Tooling Expansion (Contract Bump `1.31`)
+- **SQLite schemas**:
+  - `claire.db`: account `avatar`/`header`/profile fields (`PropertyValue`), inbound `Flag` moderation report queue table, and outbound `Flag` tracking.
+  - `client.db`: per-account `Block` table (`federation_account_blocks`), `Question` poll options/votes/tally fields, and outbound/inbound media attachment metadata (`blurhash`, `sensitive`, `focalPoint`).
+- **Console UI & User Home UI (must obey `AGENTS.md` Console UI rules)**:
+  - `/account/profile`: avatar (`icon`), header (`image`), custom profile links/fields (`PropertyValue`), and indexing notice.
+  - `/account/federation`: per-account block list (`Block`/`Undo(Block)`).
+  - `/admin/federation`: inbound `Flag` moderation report queue (honoring `reject_reports`).
+  - User Home / `/syndication`: media composer & renderer, `Question` poll composer & voting UI, outbound `Flag` report action.
+- **Verification**: `tests/test_console_ui_contract.py`, `e2e/console_ui_consistency.spec.js`, `@fedify/testing` sidecar suites, and E2E tests covering media attachments, polls, `Block`/`Flag`, and reply forwarding.
+
+### `FNU3`: Phase 3 — Deferred Surface Activation
+- Enable `setOutboxListeners` + `setMediaUploader`, FEP-ef61 gateways, or `Move` migration only upon explicit owner activation, without redesigning Lane A or Lane B.
+
+---
+
+## 4. Conflicting Document Disposition Ledger (2026-12-08)
+
+Every federation, ActivityPub, Fedify, User Home, Threads, Renditions, Domain Block, and Knowledge Federation artifact in `docs/design/`, `docs/ideas/`, and `docs/design/prototypes/` was audited for reference importance and conflict with `FN1`–`FN10`:
+
+| Disposition | Artifact | Rationale |
+| :--- | :--- | :--- |
+| **Created** | `docs/design/FEDIFY_NATIVE_ACTIVITYPUB_CONVERGENCE_DESIGN.md` | Authoritative Fedify 2.4.6 convergence design (`FN1`–`FN10`). |
+| **Deprecated ("폐기")** | `docs/design/PUBLIC_DOMAIN_BLOCK_LIST_DESIGN.md` | Targets retired `federation_domain_blocks` table and deleted console tab; `D1`/`BQ6` resolved by `FN7b`. Kept with supersession header for historical `BQ2`/`BQ4`/`BQ5` context. |
+| **Amended (`KEEP_WITH_AMENDMENT`)** | `docs/design/ACCOUNT_IDP_AND_FEDIFY_SIDECAR_INTEGRATION_DESIGN.md` | Retains `FD*`/`FK*` invariants; amended for 2.4.6 baseline, split queues, and `FN7b` moderation. |
+| **Amended (`KEEP_WITH_AMENDMENT`)** | `docs/design/FEDERATION_GO_LIVE_DESIGN.md` | Retains `GD1`–`GD8`/`GF1`–`GF20`; §9.1 `diagnostics.ts` traffic superseded by `FN4`, `GD7`/`GD8` extended with `Person.indexable` (`FN7a`), §13 aligned to Lane A/B. |
+| **Amended (`KEEP_WITH_AMENDMENT`)** | `docs/design/FEDERATION_REMOTE_READING_DESIGN.md` | Retains `RD1`–`RD30` core; `RD11` outbound media/poll bans superseded by `FN7a`/`FN7d`, `D1` superseded by `FN7b`, `RD9`/`RS6` amended by `FN6` `syncCollection`, `RT9` superseded by `FN3` `Tombstone`. |
+| **Amended (`KEEP_WITH_AMENDMENT`)** | `docs/design/DOCUMENT_RENDITIONS_AND_PUBLICATION_DESIGN.md` | Retains `ED*`/`O*`; `ED11` `replies`/`likes`/`shares` JSON-LD superseded by `FN5`, §7 reply forwarding rejection superseded by `FN7c`, `ED13` extended by `FN6`. |
+| **Amended (`KEEP_WITH_AMENDMENT`)** | `docs/design/FEDERATED_SERVER_MANAGEMENT_DESIGN.md` | Retains `SD1`–`SD6`/`A1`–`A8`; §6.2/§7.2 `diagnostics.ts` superseded by `FN4`, §8.4/`OP4` `Flag` gap superseded by `FN7b`. |
+| **Amended (`KEEP_WITH_AMENDMENT`)** | `docs/design/KNOWLEDGE_FEDERATION_DESIGN.md` | Retains `KD1`–`KD15`/`KS1`–`KS10`; aligned to Lane B + `FN6` KF `doubleKnock` + `FN8` relay exclusion. |
+| **Amended (`KEEP_WITH_AMENDMENT`)** | `docs/design/USER_HOME_ACTIVITYPUB_DESIGN.md` | Retains Proposal B & `PI1`–`PI11`; profile/activities extended by `FN6`/`FN7`, §5.8 rules 2 & 7 converged via `FN6`. |
+| **Amended (`KEEP_WITH_AMENDMENT`)** | `docs/design/USER_HOME_THREADS_DESIGN.md` | Retains `UHT-1`–`UHT-4`; `replies` transport moved to `FN5`, `forwardActivity` added (`FN7c`), media/polls added (`FN7a`/`FN7d`). |
+| **Amended (`KEEP_WITH_AMENDMENT`)** | `docs/design/DATA_STORE_LAYOUT_DESIGN.md`, `CONSOLE_LAYOUT_DESIGN.md`, `SHARED_KNOWLEDGE_BASES_AND_THEMES_DESIGN.md`, `PUBLISH_VIEW_AND_PREVIEW_DESIGN.md` | Minor alignment notes for `fedify.db` split queues, Phase 2 console tabs, and removal of incinerated prototype links. |
+| **Retained (No Conflict)** | `docs/ideas/ATTRIBUTION_DOMAINS_IDEAS.md`, `docs/ideas/PUBLIC_SITE_INDEXING_IDEAS.md`, `docs/design/PUBLIC_ROOT_DIRECTORY_KB_DESIGN.md`, `docs/design/SILVERCORD_RENDERING_DESIGN.md`, `docs/design/prototypes/recent_activity_prototypes.html`, `console_modern_prototype.html`, `silvercord_rendering_prototype.html` | Accurate for Fedify 2.4.6 (`O23`), awaiting owner evaluation (`KD15`), or non-federation layout baselines. |
+| **Retained (Test-Locked)** | `docs/design/prototypes/federation_client_prototype.html` | Hard-asserted on disk by `tests/test_prototype_host.py`; retire together with `prototype_host.py` in a future cleanup. |
+| **Incinerated ("소각" — Deleted)** | `docs/ideas/SERVER_IDENTITY_CONTINUITY_IDEAS.md`, `docs/ideas/RETIRED_PARTNERSHIP_IDEAS.md` | Zero-decision custom Track X / excluded Relay idea (`FN8`). |
+| **Incinerated ("소각" — Deleted)** | `docs/design/prototypes/{shared_knowledge_federation,shared_knowledge_ui,console_and_shared_knowledge,federated_servers,user_home_activitypub,user_home_thread_variants,user_home_thread,document_renditions,publish_preview}_prototype.html` (9 files) | Already implemented or depicting removed `federation` switch / retired tabs / pre-Phase-2 UI. |

@@ -1,41 +1,17 @@
-// Sums for the reports about other servers (FEDERATED_SERVER_MANAGEMENT_DESIGN.md Sections 6.2 and 7.2, contract 1.29): the outcomes of the delivery attempts and the refused inbound requests, for each host, since the last report.
+// Sums for the reports about other servers (FEDERATED_SERVER_MANAGEMENT_DESIGN.md Sections 6.2 and 7.2, contract 1.29): the final outcomes of deliveries and the refused inbound requests, for each host, since the last report.
 //
 // Rules of this module:
 // - The sums are in memory only (FK1). A stop without a report loses the sums since the last report.
-// - One delivery attempt has one outcome. Fedify sends a second request (the second knock) after a first answer with an HTTP error: the answer of the second request is the outcome, and the first answer is not counted. A first answer with an HTTP error that gets no second request in KNOCK_SECONDS is the outcome.
-// - A redirect answer is not an outcome: Fedify follows it, and the answer of the last request is counted for the host of that request.
+// - Standard AP deliveries record final outcomes from Fedify's meterProvider and onOutboxError (FN4).
 // - A failed attempt is an attempt that did not end with HTTP 2xx (design decision A2).
 // - A report that Claire did not get keeps its sums: `restoreDeliveryResults` and `restoreContacts` add them again.
 // - The host of this server is not in a report: a delivery to an account of this server goes through the loopback (loopback.ts).
 
 import type { DeliveryError, DeliveryResult, ServerContact } from "./internal_api.ts";
 
-// One attempt of Fedify ends in 30 seconds (SEND_ACTIVITY_TIMEOUT_MS of Fedify 2.4.6). A second knock comes in this time after a first knock that got an HTTP error.
-export const KNOCK_SECONDS = 35;
 // The largest number of hosts with a delivery sum, and of contact sums, between two reports. A result over the limit is counted in `lost` and is not kept.
 export const REPORT_HOSTS_MAX = 2000;
 export const REPORT_CONTACTS_MAX = 2000;
-const PENDING_MAX = 4096;
-
-// The result of one outbound inbox POST (one knock), from the delivery journal (diagnostics.ts).
-export interface KnockResult {
-  // The activity and the inbox URL: the two knocks of one attempt have the same key.
-  key: string;
-  host: string | null;
-  knock: 1 | 2;
-  // The HTTP status, or null with `error` when no answer came.
-  status: number | null;
-  error: DeliveryError | null;
-  // The answer is a redirect that Fedify follows.
-  redirect: boolean;
-  at: number;
-}
-
-interface PendingKnock {
-  host: string;
-  status: number;
-  at: number;
-}
 
 function hostName(host: string): string {
   return host.toLowerCase().replace(/\.$/, "");
@@ -50,8 +26,6 @@ export class ServerReports {
   readonly #now: () => number;
   #ownHost: string | null = null;
   readonly #deliveries = new Map<string, DeliveryResult>();
-  // The first knocks with an HTTP error that wait for their second knock.
-  readonly #pending = new Map<string, PendingKnock>();
   readonly #contacts = new Map<string, ServerContact>();
   // The numbers of results that were not kept because a limit was full, since the last read of `takeLost`.
   #lost = { deliveries: 0, contacts: 0 };
@@ -65,31 +39,11 @@ export class ServerReports {
     this.#ownHost = host === null ? null : hostName(host);
   }
 
-  // One knock of a delivery attempt.
-  delivery(result: KnockResult): void {
-    if (result.host === null) return;
-    const host = hostName(result.host);
+  // Records the final outcome of one outbound delivery to `rawHost`.
+  deliveryOutcome(rawHost: string | null, status: number | null, error: DeliveryError | null, at: number = this.#now()): void {
+    if (rawHost === null || rawHost === "") return;
+    const host = hostName(rawHost);
     if (host === this.#ownHost) return;
-    const earlier = this.#pending.get(result.key);
-    if (earlier !== undefined) {
-      this.#pending.delete(result.key);
-      // A new attempt for the same activity and inbox: the earlier first knock got no second knock, so its answer was the outcome.
-      if (result.knock === 1) this.#count(earlier.host, earlier.status, null, earlier.at);
-    }
-    if (result.redirect) return;
-    if (result.knock === 1 && result.status !== null && result.status >= 400) {
-      if (this.#pending.size >= PENDING_MAX) {
-        const [oldestKey, oldest] = this.#pending.entries().next().value!;
-        this.#pending.delete(oldestKey);
-        this.#count(oldest.host, oldest.status, null, oldest.at);
-      }
-      this.#pending.set(result.key, { host, status: result.status, at: result.at });
-      return;
-    }
-    this.#count(host, result.status, result.error, result.at);
-  }
-
-  #count(host: string, status: number | null, error: DeliveryError | null, at: number): void {
     let sum = this.#deliveries.get(host);
     if (sum === undefined) {
       if (this.#deliveries.size >= REPORT_HOSTS_MAX) {
@@ -111,19 +65,8 @@ export class ServerReports {
     }
   }
 
-  // The first knocks that got no second knock in KNOCK_SECONDS become outcomes.
-  #settle(): void {
-    const oldest = this.#now() - KNOCK_SECONDS;
-    for (const [key, knock] of this.#pending) {
-      if (knock.at > oldest) continue;
-      this.#pending.delete(key);
-      this.#count(knock.host, knock.status, null, knock.at);
-    }
-  }
-
-  // The sums of the delivery attempts since the last call, in the order of the host. The sums start at zero again. A first knock that still waits for its second knock is not in the result.
+  // The sums of the delivery attempts since the last call, in the order of the host. The sums start at zero again.
   takeDeliveryResults(): DeliveryResult[] {
-    this.#settle();
     const results = [...this.#deliveries.values()].sort((a, b) => (a.host < b.host ? -1 : a.host > b.host ? 1 : 0));
     this.#deliveries.clear();
     return results;
@@ -205,7 +148,6 @@ export class ServerReports {
   // Removes the sums of hosts that an administrator purged: a report after the purge must not make the server known again from old results.
   forget(hosts: ReadonlySet<string>): void {
     for (const host of this.#deliveries.keys()) if (hosts.has(host)) this.#deliveries.delete(host);
-    for (const [key, knock] of this.#pending) if (hosts.has(knock.host)) this.#pending.delete(key);
     for (const [key, contact] of this.#contacts) if (hosts.has(contact.host)) this.#contacts.delete(key);
   }
 }

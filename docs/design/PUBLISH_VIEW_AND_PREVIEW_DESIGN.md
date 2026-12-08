@@ -1,6 +1,6 @@
 # Publish View and Publication Preview of `/syndication` (`PUBLISH_VIEW_AND_PREVIEW_DESIGN`)
 
-Rev. 4, 2026-12-02. Status: implemented (PV1 to PV7) on main; the current state is in [`FEDERATION.md`](../implementation/FEDERATION.md) Sections 4.4, 7.5, 7.6, 7.7, and 19. Prototype: [`prototypes/publish_preview_prototype.html`](prototypes/publish_preview_prototype.html).
+Rev. 4, 2026-12-02. Status: implemented (PV1 to PV7) on main; the current state is in [`FEDERATION.md`](../implementation/FEDERATION.md) Sections 4.4, 7.5, 7.6, 7.7, and 19. *(Historical visual prototype removed in 2026-12-08 doc cleanup; see [`FEDIFY_NATIVE_ACTIVITYPUB_CONVERGENCE_DESIGN.md`](FEDIFY_NATIVE_ACTIVITYPUB_CONVERGENCE_DESIGN.md).)*
 
 ## 1. Owner request (2026-12-02)
 
@@ -72,7 +72,7 @@ PV-Q1 to PV-Q4 came from agent questions that the owner answered: implement what
 
 - `GET /api/federation/status` `followers` gets two fields: `servers` and `claire_servers`.
   - `servers`: the number of distinct actor hosts of the followers, without a follower whose actor, inbox, or shared inbox host a domain block covers (the same rule as `Sidecar.deliveryRecipients`, FEDERATION.md Section 4.4). Rev. 2: the actor host, not the delivery host, because the user counts servers of people.
-  - `claire_servers`: the number of those hosts that are this server or are in `kf_known_servers` with `software_name` `claire-bible`. A Claire server that this server does not know yet counts as another server (agent decision PVA2).
+  - `claire_servers`: the number of those hosts that are this server or are in `federation_known_servers` (formerly `kf_known_servers`) with `software_name` `claire-bible`. A Claire server that this server does not know yet counts as another server (agent decision PVA2).
 - The publish view reads the status when it opens (the page has it already; read it again so the numbers are current).
 - No follower: the row says `synd.kb.publish.recipients_none` ("팔로워가 아직 없습니다. 지금은 공개 주소에서만 보입니다.").
 

@@ -1,7 +1,8 @@
 # Public List of Blocked Domains
 
 - **Document Identifier**: `DESIGN-PUBLIC-DOMAIN-BLOCK-LIST-20261119`
-- **Status**: Proposal, not implemented (Rev. 1). The owner asked for this design in the review of 2026-11-19 (KD15 of [`KNOWLEDGE_FEDERATION_DESIGN.md`](KNOWLEDGE_FEDERATION_DESIGN.md)). Each item in Section 3 is a **proposal** until the owner answers the questions of Section 5.
+- **Status**: Superseded (2026-12-08) by [`FEDERATED_SERVER_MANAGEMENT_DESIGN.md`](FEDERATED_SERVER_MANAGEMENT_DESIGN.md) (`SD6`, `federation_domain_moderation` in `claire.db` v76) and [`FEDIFY_NATIVE_ACTIVITYPUB_CONVERGENCE_DESIGN.md`](FEDIFY_NATIVE_ACTIVITYPUB_CONVERGENCE_DESIGN.md) (`FN7b`, resolving `D1` and `BQ6`).
+- **Superseded By (2026-12-08)**: [`FEDERATED_SERVER_MANAGEMENT_DESIGN.md`](FEDERATED_SERVER_MANAGEMENT_DESIGN.md) (`SD6`) and [`FEDIFY_NATIVE_ACTIVITYPUB_CONVERGENCE_DESIGN.md`](FEDIFY_NATIVE_ACTIVITYPUB_CONVERGENCE_DESIGN.md) (`FN7b`). The legacy `federation_domain_blocks` table, single-severity `suspend` assumption, and deleted "Domain blocks" console tab are retired. Keep this document only for historical context on open `/domain-blocks` policy questions (`BQ2`, `BQ4`, `BQ5`).
 - **Date**: 2026-11-19
 - **Related Documents**:
   - [`KNOWLEDGE_FEDERATION_DESIGN.md`](KNOWLEDGE_FEDERATION_DESIGN.md) Section 6.3 (admin controls, the later level "limit": KD8) and Section 8.3 (root page, KD15)

@@ -7,9 +7,12 @@ The sidecar is the ActivityPub protocol adapter of Claire Bible. Claire is canon
 | Path | Content |
 | :--- | :--- |
 | `src/internal_api.ts` | Signed client for the internal federation API of Claire, with sealed response shapes |
-| `src/sidecar.ts` | WebFinger, NodeInfo, actor documents, the server actor, and the public self-check |
+| `src/sidecar.ts` | WebFinger, NodeInfo, actor documents, native `Tombstone` `410` answers, typed inbox listeners with `.withIdempotency("per-inbox")` and `.onRequestFinished`, outbox handoff, and the self-checks |
+| `src/queues.ts` | Role-split SQLite message queues (`fedify_msg_inbox`, `fedify_msg_outbox`, `fedify_msg_fanout`, `fedify_msg_task`), `ParallelMessageQueue(4)`, and one-time legacy `fedify_message` migration |
+| `src/claire_contexts.ts` | Single registration module for local Claire JSON-LD v1–v3 documents in Fedify `preloadedContexts` |
+| `src/probes.ts`, `src/diagnostics.ts` | Answer attribution, public host DNS probes, traffic counters, Fedify native `federationMeterProvider`, and heartbeat diagnostics (`onOutboxError`, `circuitBreaker.onActivityDrop`) |
 | `src/knowledge.ts`, `src/claire_context_v1.json` | Federation of shared knowledge: the local copy of the Claire context document, the collections `/ap/kb` and `/ap/themes`, and the reads of known servers ([`KNOWLEDGE_FEDERATION.md`](../../docs/implementation/KNOWLEDGE_FEDERATION.md) Section 10.6) |
-| `src/server_reports.ts` | The sums for the reports about other servers: the outcome of each delivery attempt and each refused inbox request, for each host, since the last report |
+| `src/server_reports.ts` | The sums for the reports about other servers: the final outcome of each delivery attempt and each refused inbox request, for each host, since the last report |
 | `src/purge.ts` | Removal of the Fedify store entries (circuit state, public keys, documents, signature form) of a server that an administrator purged |
 | `src/main.ts` | Entry point: log, database, Unix socket client, heartbeat, the loops (tasks, reads, reports about other servers), the last report at `SIGTERM` or `SIGINT`, HTTP listener |
 | `src/log.ts` | Log lines (`logInfo`, `logWarn`, `logError`), the daily log file of `CLAIRE_FEDIFY_LOG_FILE`, and the LogTape sink. The source uses no `console` |
@@ -31,7 +34,7 @@ The Python test `tests/test_fedify_sidecar.py` runs the same tests and starts th
 
 ## Public Paths
 
-`GET`: `/.well-known/webfinger`, `/.well-known/nodeinfo`, `/nodeinfo/2.1`, `/ap/actors/{public_id}`, `/ap/actors/server`, `/ap/actors/{public_id}/followers` (total only), `/ap/actors/{public_id}/outbox`, `/ap/objects/{object_public_id}`, and, for a request that a server actor signed, `/ap/kb` and `/ap/themes`. `POST`: `/ap/actors/{public_id}/inbox`, `/ap/inbox`, and `/ap/kb/{number}/inbox` (knowledge activities only). A wrong method returns 405. All paths return 404 when federation is `off` or the server mode is `single`.
+`GET`: `/.well-known/webfinger`, `/.well-known/nodeinfo`, `/nodeinfo/2.1`, `/ap/actors/{public_id}`, `/ap/actors/server`, `/ap/actors/{public_id}/followers` (total only), `/ap/actors/{public_id}/outbox`, `/ap/objects/{object_public_id}`, `/ap/quote-authorizations/{id}`, and, for a request that a server actor signed, `/ap/kb` and `/ap/themes`. `POST`: `/ap/actors/{public_id}/inbox`, `/ap/inbox`, and `/ap/kb/{number}/inbox` (knowledge activities only). A wrong method returns 405. Deleted objects, purged actors, and revoked quote authorizations return HTTP 410 with a native Fedify `Tombstone`. Federation has no disable switch: Claire decides which accounts are actors, and the server actor and knowledge endpoints remain active in both modes.
 
 Fedify verifies each inbox activity. Claire makes the decision for each verified activity through `POST /inbox-events` of the internal API. The reference is `docs/implementation/FEDERATION.md` Section 4.3.
 
@@ -44,13 +47,13 @@ Contract 1.29 of the internal API. The design is [`FEDERATED_SERVER_MANAGEMENT_D
 | Internal route | Use in the sidecar |
 | :--- | :--- |
 | `GET /server-rules` (in place of `/domain-blocks`) | The lists `suspended`, `unavailable`, `reject_media`, and `purged`. The sidecar keeps them in memory and reads them again when `server_rules_etag` of `GET /config` changes. A domain of `suspended` and its subdomains are handled as a blocked domain. A host of `unavailable` (exact host) gets no delivery: its followers are not recipients, a task of the knowledge federation for it gets no attempt and no acknowledgement, and a client task or an interaction task whose target is on it is acknowledged as `rejected` with `server_unavailable`. Inbound requests of such a host are processed as each other request. The sidecar does not use `reject_media`. |
-| `POST /delivery-results` | One time each 60 seconds and at the stop: the sum of the delivery attempts for each host since the last report. One attempt has one outcome: the answer of the second knock when Fedify sends one, never the 401 of a first knock. A failed attempt is an attempt without an HTTP 2xx answer. `last_error` is the HTTP status as text, or `dns`, `tls`, `timeout`, `connect`, or `other`. The hosts in `unavailable` of the answer get no delivery at once. |
+| `POST /delivery-results` | One time each 60 seconds and at the stop: the sum of the delivery attempts for each host since the last report, collected from Fedify `federationMeterProvider`, `onOutboxError`, and knowledge outbox outcomes. A failed attempt is an attempt without an HTTP 2xx answer. `last_error` is the HTTP status as text, or `dns`, `tls`, `timeout`, `connect`, or `other`. The hosts in `unavailable` of the answer get no delivery at once. |
 | `POST /server-contacts` | One time each 60 seconds and at the stop: the sum of the refused inbox requests for each host and reason. `verified` is false for a failed signature check and true for an activity of a suspended domain with a valid signature (reason `blocked_domain`). |
 | `POST /delivery-gone` | Each inbox that Fedify gave up (`setOutboxPermanentFailureHandler`): reason `http` with the status 404 or 410, or reason `circuit-breaker-ttl` with the status `null`. |
 | `POST /knowledge-server-reads` | NodeInfo is read for each known server; the server actor is read only when the software name is `claire-bible`. The result has `user_count` (`usage.users.total` of NodeInfo). |
 
-A report that Claire did not get keeps its sums for the next report. The circuit breaker of Fedify stays on with its default values; each change of the state of a host is one log line (`circuit breaker of {host}: {state} -> {state}`). For each host in `purged` that is newer than the last purge of that host in this process, the sidecar deletes the entries of the Fedify store that have the host in their key.
+A report that Claire did not get keeps its sums for the next report. The circuit breaker of Fedify stays on with its default values; each change of the state of a host logs one line (`circuit breaker of {host}: {state} -> {state}`), and `circuitBreaker.onActivityDrop` logs and records 7-day dropped deliveries. For each host in `purged` that is newer than the last purge of that host in this process, the sidecar deletes the entries of the Fedify store that have the host in their key.
 
 ## Dependencies
 
-A dependency must have the MIT, Apache-2.0, BSD, or ISC license. Other licenses need owner approval. Do not set the Fedify option that permits private network addresses: a test fails if the source contains it.
+A dependency must have the MIT, Apache-2.0, BSD, or ISC license. `@fedify/vocab-runtime` (`~2.4.6`) is pinned in `deno.json` alongside `@fedify/fedify`. Do not set `allowPrivateAddress` outside the dev-mode gate in `src/sidecar.ts`: a test fails if `allowPrivateAddress: true` appears or any other file sets it.

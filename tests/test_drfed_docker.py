@@ -312,7 +312,7 @@ def test_reply_edit_favourite_boost_and_delete_arrive(stack, claire):
     delete = _verified(claire.deliveries("Delete")[0], claire)
     assert delete["object"]["type"] == "Tombstone" and delete["object"]["id"] == note["url"]
     gone = claire.public(note["url"].removeprefix(claire.origin))
-    assert gone.status_code == 410 and gone.json()["type"] == "Tombstone" and gone.json()["formerType"] == "Note"
+    assert gone.status_code == 410 and gone.json()["type"] == "Tombstone" and gone.json()["formerType"] == "as:Note"
 
 
 def test_thread_fetch_reads_the_note_of_drfed_and_finds_no_collection(stack, claire):

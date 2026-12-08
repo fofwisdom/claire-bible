@@ -1,9 +1,8 @@
 # 설정 및 관리 콘솔 레이아웃 개편 설계 (`CONSOLE_LAYOUT_DESIGN`)
 
-- 문서 상태: Google 현대 웹 아키텍처 기준 개편 확정 및 콘솔 셸 구현 완료 (공유 지식베이스 섹션은 후속 구현)
+- 문서 상태: Google 현대 웹 아키텍처 기준 개편 확정 및 콘솔 셸 구현 완료 (공유 지식베이스 및 [`FEDIFY_NATIVE_ACTIVITYPUB_CONVERGENCE_DESIGN.md`](FEDIFY_NATIVE_ACTIVITYPUB_CONVERGENCE_DESIGN.md) `FN7` 프로필·계정 차단·신고 대기열 섹션은 후속 구현)
 - 시각 참조 프로토타입:
   - 모던 웹 개선판 (채택): [`prototypes/console_modern_prototype.html`](prototypes/console_modern_prototype.html)
-  - 초기 비교 시안: [`prototypes/console_and_shared_knowledge_prototype.html`](prototypes/console_and_shared_knowledge_prototype.html)
 - 관련 문서:
   - [`ADMIN_AND_SETTINGS_PATH_SEPARATION_DESIGN.md`](ADMIN_AND_SETTINGS_PATH_SEPARATION_DESIGN.md)
   - [`../implementation/ACCOUNTS.md`](../implementation/ACCOUNTS.md) §5.9
@@ -40,6 +39,7 @@
 ### 2.2 후속 확장 슬롯: 공유 지식베이스 (미구현, 별도 설계 연계)
 
 - `/settings/kb`, `/settings/kb/{kb_number}`, `/admin/kb` 라우트 및 백엔드 기능은 공유 지식베이스 설계 구현 시 동일 그룹 아코디언 + Split Row 패턴으로 편입한다.
+- [`FEDIFY_NATIVE_ACTIVITYPUB_CONVERGENCE_DESIGN.md`](FEDIFY_NATIVE_ACTIVITYPUB_CONVERGENCE_DESIGN.md) (`FN7a`–`FN7b`)에 따라 `/account/profile`에는 아바타(`icon`)·헤더(`image`)·프로필 메타 필드(`PropertyValue`)를, `/account/federation`에는 계정 단위 차단(`Block`)을, `/admin/federation`에는 인바운드 `Flag` 신고 대기열을 동일 `.console-host`·`.console-subcard` 규약으로 편입한다.
 
 ---
 

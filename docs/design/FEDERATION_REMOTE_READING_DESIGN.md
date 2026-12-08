@@ -1,7 +1,7 @@
 # Federation Client and Remote Reading Design (Phase FP4)
 
 - **Document Identifier**: `DESIGN-FEDERATION-REMOTE-READING-20261113`
-- **Status**: Implemented: all work units of Section 14 (FP4-0 to FP4-10, FP4-F1 to FP4-F3, FP4-P1; 2026-11-13 to 2026-11-16). Current behavior: [`FEDERATION.md`](../implementation/FEDERATION.md) Sections 15 to 27. Owner decisions GD4 to GD7 (2026-11-22, [`FEDERATION_GO_LIVE_DESIGN.md`](FEDERATION_GO_LIVE_DESIGN.md) Section 12) also apply: every active account with a USERNAME is an actor without a server switch, and notes, favourites, boosts, and note quotes work in both profile states ([`FEDERATION.md`](../implementation/FEDERATION.md) Sections 3.1 and 25). Planned, not implemented: the deferred work D1, D2, and D4 of Section 1.2.1, the auto-ingest rule of a feed (Section 1.3 rule 7, a later proposal), and the ideas I1 to I3 of Section 4.2 (no design). Owner decisions RD1 to RD11 and RD13 to RD29 are locked (2026-11-13). RD12 is deferred (Section 13). The visual prototype is [`prototypes/federation_client_prototype.html`](prototypes/federation_client_prototype.html). The facts of Sections 2 and 12 and the [code] tags are true at the base commit; the code is the current source.
+- **Status**: Implemented: all work units of Section 14 (FP4-0 to FP4-10, FP4-F1 to FP4-F3, FP4-P1; 2026-11-13 to 2026-11-16). Current behavior: [`FEDERATION.md`](../implementation/FEDERATION.md) Sections 15 to 27. Owner decisions GD4 to GD7 (2026-11-22, [`FEDERATION_GO_LIVE_DESIGN.md`](FEDERATION_GO_LIVE_DESIGN.md) Section 12) also apply: every active account with a USERNAME is an actor without a server switch, and notes, favourites, boosts, and note quotes work in both profile states ([`FEDERATION.md`](../implementation/FEDERATION.md) Sections 3.1 and 25). Planned, not implemented: the deferred work D2 and D4 of Section 1.2.1, the auto-ingest rule of a feed (Section 1.3 rule 7, a later proposal), and the ideas I1 to I3 of Section 4.2 (no design). *(Amended 2026-12-08 by [`FEDIFY_NATIVE_ACTIVITYPUB_CONVERGENCE_DESIGN.md`](FEDIFY_NATIVE_ACTIVITYPUB_CONVERGENCE_DESIGN.md): `FN7a` and `FN7d` supersede the `RD11` bans on outbound note media and `Question` polls; `FN7b` resolves `D1` with inbound/outbound `Flag` and per-account `Block`; `FN6` amends `RD9`/`RS6` for `syncCollection: true` with signed `?base-url=`; `FN3` supersedes `RT9` manual `410` wrappers with native `Tombstone`.)* Owner decisions RD1 to RD11 and RD13 to RD29 are locked (2026-11-13). RD12 is deferred (Section 13). The visual prototype is [`prototypes/federation_client_prototype.html`](prototypes/federation_client_prototype.html). The facts of Sections 2 and 12 and the [code] tags are true at the base commit; the code is the current source.
 - **Date**: 2026-11-13 · Base Commit `dad0f28c`
 - **Revises**: the first scope of [`ACCOUNT_IDP_AND_FEDIFY_SIDECAR_INTEGRATION_DESIGN.md`](ACCOUNT_IDP_AND_FEDIFY_SIDECAR_INTEGRATION_DESIGN.md) (the non-goal "Reading remote content through the native actor", the rule that no remote HTML, replies, likes, and announces are stored, and the phase FP4 row). That design is now condensed to its principles; its first version is in git history.
 - **Carries over**: from the retired syndication design `SYNDICATION_ENDPOINT_DESIGN.md` (its last version is at commit `d15ae8e0` in git history), the principle that collection is not ingestion and the role of the prototype tab "🌐 연합 클라이언트" (Section 1.3).
@@ -29,7 +29,7 @@ Evidence tags follow [`PRINCIPLES.md`](../PRINCIPLES.md) F1: **[code]** (confirm
 ### 1.2 Non-Goals (FP4)
 
 - Theme actors and group hosting. Section 4.2 records them as ideas without a design.
-- Media attachments in notes, polls that Claire makes, direct messages, and followers-only posts (RD11). The one exception is the automatic notice of Section 6.2 rule 4 (RD16).
+- Media attachments in notes, polls that Claire makes, direct messages, and followers-only posts (RD11). The one exception is the automatic notice of Section 6.2 rule 4 (RD16). *(Amended 2026-12-08 by [`FEDIFY_NATIVE_ACTIVITYPUB_CONVERGENCE_DESIGN.md`](FEDIFY_NATIVE_ACTIVITYPUB_CONVERGENCE_DESIGN.md) `FN7a`, `FN7d`: outbound `Note` media and `Question` polls are now in Phase 2 scope; direct messages and followers-only posts remain excluded.)*
 - Backfill of the old posts of an actor (crawl of its outbox). The context of a thread is in scope (Section 6.5).
 - A Mastodon-compatible client API.
 - Full-text search and knowledge graph extraction of remote posts. An owner can ingest one item into a theme with the existing ingest flow (Section 4.4).
@@ -40,7 +40,7 @@ The owner decision (2026-11-13): the basic implementation comes first. Invitatio
 
 | Item | Content |
 | :--- | :--- |
-| D1 Per-account moderation | Block and mute of a remote actor by the account, outbound reports (`Flag`). Until then: server domain blocks only. |
+| D1 Per-account moderation | Block and mute of a remote actor by the account, outbound reports (`Flag`). Until then: server domain blocks only. *(Resolved in Phase 2 `FN7b` of [`FEDIFY_NATIVE_ACTIVITYPUB_CONVERGENCE_DESIGN.md`](FEDIFY_NATIVE_ACTIVITYPUB_CONVERGENCE_DESIGN.md): per-account `Block`/`Undo(Block)` and inbound/outbound `Flag`.)* |
 | D2 Outbound limits per account | Rate limits for notes, replies, favourites, boosts, and follows of one account, to protect the reputation of the server. |
 | D3 Internationalization of the client | **No longer deferred (I18N_DESIGN.md ID5, 2026-11-13).** Each new screen, panel, and message of FP4 uses the i18n catalog keys from the start, with English and Korean texts in `static/locales/{en,ko}.json`. The `/syndication` page and the syndication console panels are localized as part of their rebuild in FP4 (not by IP2-2 or IP2-3). |
 | D4 Connected external accounts | RD12. |
@@ -167,7 +167,7 @@ The route `POST /api/federation/timeline/{item_id}/ingest` with `theme_id` start
 4. A blocked domain cannot be followed. A new domain block changes the follows of that domain to `rejected` and makes `undo_follow` tasks.
 5. Limit: at most `following_limit` follows for each account (Section 10, default 1000, RD8). The admin can increase it. The limit has three reasons: each follow adds one item for each post to each following account (storage and fan-out work), each follow is a delivery to a remote server, and a mass follow from one server is a known spam pattern that causes other servers to block the server.
 6. Unfollow sends `Undo(Follow)` and deletes the row. The received items stay (RD5 gives their retention).
-7. The `following` collection of the actor gives `totalItems` only, the same as the followers collection (RD9).
+7. The `following` collection of the actor gives `totalItems` only, the same as the followers collection (RD9). *(Amended 2026-12-08 by `FN6` of [`FEDIFY_NATIVE_ACTIVITYPUB_CONVERGENCE_DESIGN.md`](FEDIFY_NATIVE_ACTIVITYPUB_CONVERGENCE_DESIGN.md): `followers` adds `syncCollection: true` and returns origin-filtered items only on signed `?base-url=` requests while staying empty for general HTTP GETs.)*
 
 ### 5.2 Outbox Task Kinds
 
@@ -262,7 +262,7 @@ FP4 adds these inbox event types. The internal API contract version becomes 1.3.
 | `Announce` | The announcer is a followed actor (a person or a group). The sidecar fetches the object with Fedify (RT2). The object passes the same rules as `Create`. | New item with `announced_by_iri`. A second `Announce` of the same object by another followed actor changes nothing. |
 | `Undo(Announce)` | The announcer is the same | Item deleted if no other announcer and the author is not followed |
 
-All other types stay `ignored`. `Page` is the post type of FEP-1b12 forums. `Question` is stored as text without votes.
+All other types stay `ignored`. `Page` is the post type of FEP-1b12 forums. `Question` is stored as text without votes. *(Amended 2026-12-08 by `FN7d` of [`FEDIFY_NATIVE_ACTIVITYPUB_CONVERGENCE_DESIGN.md`](FEDIFY_NATIVE_ACTIVITYPUB_CONVERGENCE_DESIGN.md): Phase 2 adds `Question` poll option/tally storage, rendering, and outbound voting.)*
 
 ### 6.2 Addressing
 
@@ -612,7 +612,7 @@ Rules:
 | Authorization path | An object dispatcher serves it; it does not embed the quoting object. | None. |
 | `canQuote` | `InteractionPolicy` with `InteractionRule`. `public` → automatic `as:Public`; `followers` → automatic followers collection; `manual` → automatic author, manual `as:Public`; `nobody` → automatic author only. | The four `quote_policy` values of Section 5.4 rule 6 map to these forms. |
 | Quote properties | Fedify writes `quote` (FEP-044f), `quoteUrl` with `_misskey_quote` and `quoteUri`, and `quoteAuthorization`. | Read `quote` first and accept the other keys as fallbacks on inbound objects. |
-| `Reject` and revoke | Use `objectId` of a `Reject`, not `getObject()` (Fedify refetches an embedded object from another origin). After a revoke the dispatcher gives 404, and a cached lookup still returns the authorization. | The sidecar returns 410 for a revoked authorization (a wrapper, as for `/ap/objects/`). Claire changes the quote state on the `Delete` activity and never from a lookup. |
+| `Reject` and revoke | Use `objectId` of a `Reject`, not `getObject()` (Fedify refetches an embedded object from another origin). After a revoke the dispatcher gives 404, and a cached lookup still returns the authorization. | The sidecar returns 410 for a revoked authorization (superseded by `FN3` native Fedify `Tombstone` return in [`FEDIFY_NATIVE_ACTIVITYPUB_CONVERGENCE_DESIGN.md`](FEDIFY_NATIVE_ACTIVITYPUB_CONVERGENCE_DESIGN.md)). Claire changes the quote state on the `Delete` activity and never from a lookup. |
 
 Not covered: the display of an approved quote on a Mastodon-compatible server. That needs a real server (FP4-10 end-to-end or a manual check).
 
@@ -643,7 +643,7 @@ Not covered: the display of an approved quote on a Mastodon-compatible server. T
 | RD8 | Following limit | Server setting, default 1000. The admin can increase it. (Section 5.1, Section 10) | Locked 2026-11-13 |
 | RD9 | Visibility and precedence | `following` collection gives the total only. The admin storage settings are the only source; the old environment variables are imported one time (changed 2026-11-15). | Locked 2026-11-13 |
 | RD10 | Federation client | The federation client is in `/syndication`. It does two-way communication and the first collection, separate from ingestion. It takes collected posts into the knowledge base and publishes ingested documents. (Section 1.3) | Locked 2026-11-13 |
-| RD11 | Outbound interaction scope | Reply, new public note, quote with FEP-044f consent, favourite, boost, delete of an own note. No media in notes, no poll (Section 5.4). | Locked 2026-11-13 |
+| RD11 | Outbound interaction scope | Reply, new public note, quote with FEP-044f consent, favourite, boost, delete of an own note. Public-only visibility (no DMs or followers-only). *(Amended 2026-12-08 by `FN7a` and `FN7d` of [`FEDIFY_NATIVE_ACTIVITYPUB_CONVERGENCE_DESIGN.md`](FEDIFY_NATIVE_ACTIVITYPUB_CONVERGENCE_DESIGN.md): outbound `Note` media and `Question` polls added in Phase 2.)* | Locked 2026-11-13 (media/poll exclusion amended 2026-12-08) |
 | RD12 | Connected external accounts in the client | The owner decides later, after the progress of the external project fedi.blue. Until then FP4 has the native actor only (option A); the prototype keeps option B for reference. | **Deferred** 2026-11-13 |
 | RD13 | Feeds in the client | Feed subscriptions belong to the account (first collection). Baseline goal: a Tiny Tiny RSS user moves the subscription list with OPML (Section 1.3 rule 7). The auto-ingest rule is a later proposal. | Locked 2026-11-13 |
 | RD14 | Navigation | Stage pipeline N2 (Section 1.3 rule 6) | Locked 2026-11-13 |
