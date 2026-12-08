@@ -1,13 +1,13 @@
-# Agent Client Common Specification (`claire` Plugin, `v0.0.14`)
+# Agent Client Common Specification (`claire` Plugin, `v0.0.16`)
 
 - **Document Identifier**: `SPEC-AGENT-CLIENT-COMMON-20261122`
-- **Status**: Active Specification (`fofwisdom/claire-agents` `v0.0.14`) -> Implemented behavior in [`API_AND_MCP_GUIDE.md`](../implementation/API_AND_MCP_GUIDE.md) Section 3.4, [`EXTERNAL_ACCESS.md`](../implementation/EXTERNAL_ACCESS.md), [`EXTRACTION.md`](../implementation/EXTRACTION.md) Section 9, [`GLOSSARY.md`](../implementation/GLOSSARY.md), and [`INGESTION.md`](../implementation/INGESTION.md)
-- **Date**: 2026-11-22 (updated 2026-11-25 for `v0.0.14` unified `claire` + subcommand UX, ChatGPT/Codex target, and revision-only `0.0.<n>` versioning)
+- **Status**: Active Specification (`fofwisdom/claire-agents` `v0.0.16`) -> Implemented behavior in [`API_AND_MCP_GUIDE.md`](../implementation/API_AND_MCP_GUIDE.md) Section 3.4, [`EXTERNAL_ACCESS.md`](../implementation/EXTERNAL_ACCESS.md), [`EXTRACTION.md`](../implementation/EXTRACTION.md) Section 9, [`GLOSSARY.md`](../implementation/GLOSSARY.md), and [`INGESTION.md`](../implementation/INGESTION.md)
+- **Date**: 2026-11-22 (updated 2026-11-25 for `v0.0.14` unified `claire` + subcommand UX, ChatGPT/Codex target, and revision-only `0.0.<n>` versioning; updated 2026-12-07 for `v0.0.16` 19-tool MCP alignment)
 - **Related Documents**:
   - [`CLAUDE_AGENT_CLIENT_DESIGN.md`](CLAUDE_AGENT_CLIENT_DESIGN.md) (empirical lessons `T1`–`T19` and owner decisions `CD1`–`CD4`)
   - [`CHATGPT_AGENT_CLIENT_DESIGN.md`](CHATGPT_AGENT_CLIENT_DESIGN.md) (Codex + ChatGPT web/desktop two-surface design, `v0.0.14`)
   - [`AGENT_DRIVEN_EXTRACTION_AND_EMBEDDING_DESIGN.md`](AGENT_DRIVEN_EXTRACTION_AND_EMBEDDING_DESIGN.md) (`AED1`–`AED11`, `AED3-rev`, 4-layer defense in Section 5.4)
-  - [`MCP_SUPPORT.md`](MCP_SUPPORT.md) (17-tool `<domain>_<action>` server `"claire"`, Option A global registration)
+  - [`MCP_SUPPORT.md`](MCP_SUPPORT.md) (19-tool `<domain>_<action>` server `"claire"`, Option A global registration)
   - [`PRINCIPLES.md`](../PRINCIPLES.md) (`A1`–`A4`, `B1`–`B4`, `C1`–`C5`, `G1`)
   - [`WORLDVIEW_ISOLATION_AND_CONTAMINATION_CONTROL_DESIGN.md`](WORLDVIEW_ISOLATION_AND_CONTAMINATION_CONTROL_DESIGN.md) (Phase 1: worldview firewall, `based_on` vs `same_as`, worldview-scoped extraction spec)
   - [`DECLARATIVE_TBOX_AND_RULE_INFERENCE_DESIGN.md`](DECLARATIVE_TBOX_AND_RULE_INFERENCE_DESIGN.md) (Phase 2: declarative TBox, deterministic rule checks, temporal validity reconciliation)
@@ -69,9 +69,9 @@ Every Claire Bible client plugin exposes the **unified `claire` workflow with th
 
 ### 2.2 Query and Contribution Scope Inside `claire:query`
 
-`claire:query` covers deterministic, zero-LLM read exploration (`kb_list`, `kb_overview`, `entity_search`, `entity_get`, `graph_neighbors`, `graph_path`, `graph_context`, `doc_list`, `doc_get`) enforcing `CT23` (`kb="personal"` or an 18-digit external `kb` ID from `kb_list()`).
+`claire:query` covers deterministic, zero-LLM read exploration (`kb_list`, `kb_overview`, `layer_list`, `bridge_list`, `entity_search`, `entity_get`, `graph_neighbors`, `graph_path`, `graph_context`, `doc_list`, `doc_get`) enforcing `CT23` (`kb="personal"` or an 18-digit external `kb` ID from `kb_list()`).
 
-When the user asks to contribute personal documents to a shared KB, theme, or federated remote KB, `claire:query` uses `contrib_candidates` and `contrib_submit` (`write` scope required). On harnesses that support `allowed-tools` (`T19`), `contrib_candidates` and `contrib_submit` stay outside `allowed-tools` so contribution always prompts for explicit user confirmation. *(Phase 1 [`WORLDVIEW_ISOLATION_AND_CONTAMINATION_CONTROL_DESIGN.md`](WORLDVIEW_ISOLATION_AND_CONTAMINATION_CONTROL_DESIGN.md) §3: `contrib_candidates` and `contrib_submit` enforce the unidirectional `real -> fictional` firewall and block `fictional -> real` targets.)*
+When the user asks to contribute personal documents to a shared KB, theme, or federated remote KB, `claire:query` uses `contrib_candidates` (included in `QUERY_SKILL_TOOLS`, requiring **exactly one** of `kb`, `theme`, or `remote_kb`) and `contrib_submit` (`write` scope required; accepts `theme` OR `remote_kb` OR neither for auto-routing, never both). On harnesses that support `allowed-tools` (`T19`), `contrib_submit` stays outside `allowed-tools` so contribution always prompts for explicit user confirmation. *(Phase 1 [`WORLDVIEW_ISOLATION_AND_CONTAMINATION_CONTROL_DESIGN.md`](WORLDVIEW_ISOLATION_AND_CONTAMINATION_CONTROL_DESIGN.md) §3: `contrib_candidates` and `contrib_submit` enforce the unidirectional `real -> fictional` firewall and block `fictional -> real` targets with `worldview_firewall_blocked` unless documents have verified `worldview_hint="real"`.)*
 
 ---
 
@@ -134,7 +134,7 @@ All first-party and third-party adapters MUST preserve all four defense layers d
    - Authentication uses OAuth 2.1 (`PKCE S256` or headless RFC 8628 `/device`) with `readonly` and step-up `write` scopes.
    - Server middleware confines `extract_*` writes strictly to the caller's personal KB (`kb="personal"` or omitted, rejecting shared KBs with `kb_ingest_by_contribution`).
 4. **Layer 4 — Server Validation and Atomic Commit Gates (`extract_submit`)**:
-   - Server enforces `ClientExtractionPayload` (`extra="forbid"`, `strict=True`), active `claim_token` lease, optimistic `expected_content_hash` check, `evaluate_summary_verdict` summary lint, AsciiDoc lint + `sanitize_rendered_detail` / `render_to_html`, ontology/hard-invariant checks, and atomic commit + Option B embedding. *(Phase 1: enforces `based_on` vs `same_as` on `ClientExtractedEntity` and `ontology.worldview` in `extract_spec`. Phase 2 [`DECLARATIVE_TBOX_AND_RULE_INFERENCE_DESIGN.md`](DECLARATIVE_TBOX_AND_RULE_INFERENCE_DESIGN.md) §4.3: validates TBox axioms, DAG acyclicity, and UTC temporal bounds, mapping `valid_at`/`invalid_at` to `valid_from`/`valid_to`.)*
+   - Server enforces `ClientExtractionPayload` (`extra="forbid"`, `strict=True`, including `worldview_hint`, `renditions`, entity `observation_metadata`/`based_on`/`bridge_targets`, and relation `valid_at`/`invalid_at`/`valid_from`/`valid_to`, keeping `propositions` server-materialized), active `claim_token` lease, optimistic `expected_content_hash` check, `evaluate_summary_verdict` summary lint, AsciiDoc lint + `sanitize_rendered_detail` / `render_to_html`, ontology/hard-invariant checks, and atomic commit + Option B embedding. *(Phase 1: enforces `based_on` vs `same_as` on `ClientExtractedEntity` and `ontology.worldview` via `extract_spec(kb="personal")`. Phase 2 [`DECLARATIVE_TBOX_AND_RULE_INFERENCE_DESIGN.md`](DECLARATIVE_TBOX_AND_RULE_INFERENCE_DESIGN.md) §4.3: validates TBox axioms, DAG acyclicity, and UTC temporal bounds, mapping `valid_at`/`invalid_at` to `valid_from`/`valid_to`.)*
 
 ---
 
@@ -145,7 +145,7 @@ Every change to `agent_clients/` or `scripts/build_agent_marketplace.py` MUST pa
 1. **Source Hygiene (`_validate_source_tree`)**: Reject symlinks, path escapes, executable mode bits (`0o111`), and forbidden script/binary extensions (`.py`, `.sh`, `.js`, `.ts`, etc.).
 2. **Declarative `[adapter]` & Prompt Validation (`_validate_client_meta`)**: Validate every `[adapter]` key and enum value, require `internal_runner_skill` iff `handoff_mode == "forked_internal_skill"`, and enforce `1 <= len(suggested_prompts) <= 3` when `suggested_prompts` is configured.
 3. **Rendered Content & Stale-Skill Gate (`_check_rendered_content`)**: Reject unresolved `{{...}}` placeholders (except `{{MCP_URL}}` in `templates/mcp_config.json.tmpl`), secret patterns, legacy paths/tool names, and any occurrence of the retired separate `extract` user skill identifier across all rendered plugin files, top-level `README.md`, `docs/*.md`, and `release_notes.md`.
-4. **2-Axis Skill Invariant Gate**: Enforce that each target bundle renders ONLY the two user-facing skills (`ingest` and `query` formatted per `skill_naming`), plus `internal_runner_skill` only when `handoff_mode == "forked_internal_skill"`.
+4. **3-Subcommand Skill Invariant Gate**: Enforce that each target bundle renders ONLY the unified `claire` skill (`single_router` covering `ingest`, `regenerate`, and `query`) or the three user-facing subcommand skills (`ingest`, `regenerate`, and `query` formatted per `skill_naming`), plus `internal_runner_skill` only when `handoff_mode == "forked_internal_skill"`.
 5. **Forked Skill & Hook Safety Gate**:
    - Any skill with `context: fork` MUST set `user-invocable: false` and `agent:` referencing an extractor agent in the same bundle.
    - `extract_read` in `allowed-tools` / `tools` is permitted ONLY in the isolated extractor agent or a `context: fork` skill wired to that extractor agent.
@@ -159,8 +159,8 @@ Every change to `agent_clients/` or `scripts/build_agent_marketplace.py` MUST pa
 
 Third-party maintainers can add support for a new AI agent harness without forking `agent_clients/common/` templates or weakening UX and security:
 
-1. **Keep the 2-Axis User UX**:
-   - Do not invent a third user-facing command for pending extraction. Route URLs, files, notes, and pending queue drain through `claire:ingest` (Flows A–D), and route reading + user-confirmed contribution through `claire:query`.
+1. **Keep the 3-Subcommand User UX**:
+   - Do not invent a separate user-facing `extract` command for pending extraction. Route URLs, files, notes, and pending queue drain through `claire:ingest` (Flows A–D), re-extraction from stored `raw_text` through `claire:regenerate`, and reading + user-confirmed contribution through `claire:query`.
 2. **Declare a New Target Adapter**:
    - Create `agent_clients/clients/<target>/client.toml` and `agent_clients/clients/<target>/README.md.tmpl`.
    - Set `[adapter]` fields (`skill_naming`, `agent_naming`, `tool_prefix`, `handoff_mode`, `internal_runner_skill`, `guard_mode`, `supports_allowed_tools`) to match how the harness names skills/agents/MCP tools and enforces tool isolation.

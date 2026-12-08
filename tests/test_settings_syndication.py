@@ -433,3 +433,17 @@ def test_settings_mcp_agent_onboarding_step_states_green_and_red(env):
     assert "2 / 2 완료" in s3_html
     for step_idx in range(1, 3):
         assert f'data-step="{step_idx}" data-ok="true"' in s3_html
+
+
+def test_settings_mcp_onboarding_step1_combined_write_scope(env):
+    issue_oauth_token(env.db_file, account_id=2, scope="readonly", client_id="https://chat.example/cimd.json", client_name="Readonly Connector")
+    ro_html = env.client.get("/account/mcp", headers={**env.alice_owner, "Accept-Language": "en"}).text
+    assert 'data-step="1" data-ok="false"' in ro_html
+
+    conn = dbm.connect_existing(env.db_file)
+    try:
+        dbm.create_oauth_token(conn, "https://agent.example/combined.json", scope="readonly write", client_name="Combined Scope Client", resource=f"{PUBLIC_URL}/mcp", account_id=2)
+    finally:
+        conn.close()
+    rw_html = env.client.get("/account/mcp", headers={**env.alice_owner, "Accept-Language": "en"}).text
+    assert 'data-step="1" data-ok="true"' in rw_html

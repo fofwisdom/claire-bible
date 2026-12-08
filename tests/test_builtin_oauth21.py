@@ -555,7 +555,7 @@ def test_dcr_authorization_code_pkce_resource_and_refresh_replay(oauth_env: dict
     assert unauth.headers["location"].startswith("/login?tx=")
     assert oauth.OAUTH_TX_COOKIE_NAME in unauth.cookies
 
-    # Authenticated authorize renders consent page with no BO7 controls
+    # Authenticated authorize renders consent page with CD2/CL6 write checkbox and no BO7/step-up controls
     auth_page = client.get(
         "/oauth/authorize",
         params={
@@ -575,7 +575,8 @@ def test_dcr_authorization_code_pkce_resource_and_refresh_replay(oauth_env: dict
     assert client_id in auth_page.text
     assert "alice" in auth_page.text
     assert f"{PUBLIC_ORIGIN}/mcp" in auth_page.text
-    assert "write_choice" not in auth_page.text
+    assert 'name="write_choice" value="1"' in auth_page.text
+    assert 'type="checkbox" name="grant_write" value="1" checked' in auth_page.text
     assert "step_up_password" not in auth_page.text
     assert "telegram-push" not in auth_page.text
 
@@ -874,3 +875,111 @@ def test_authorize_deny_basic_auth_tx_handoff_and_suspended_account(oauth_env: d
     )
     assert susp_ref.status_code == 400
     assert susp_ref.json()["error"] == "invalid_grant"
+
+
+def test_oauth_consent_grant_write_checkbox_and_scope_narrowing(oauth_env: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
+    """Verify CD2 / CL6 consent checkbox renders for write scope, clearing it issues readonly without write notice, and keeping/omitting marker preserves requested scope."""
+    client: TestClient = oauth_env["client"]
+    write_notices: list[tuple[int, str]] = []
+    monkeypatch.setattr("claire.notifications.events.agent_write_grant", lambda _db, *, account_id, client: write_notices.append((account_id, client)))
+
+    reg = client.post("/oauth/register", json={"client_name": "Chat Connector", "redirect_uris": ["https://chat.example/cb"]})
+    assert reg.status_code == 201
+    client_id = reg.json()["client_id"]
+    verifier, challenge = _pkce_pair()
+
+    # (a) Consent page renders grant_write checkbox only when write is requested.
+    write_consent = client.get(
+        "/oauth/authorize",
+        params={"response_type": "code", "client_id": client_id, "redirect_uri": "https://chat.example/cb", "code_challenge": challenge, "code_challenge_method": "S256", "scope": "readonly write", "state": "cw"},
+        headers=oauth_env["cookie_hdr"],
+    )
+    assert write_consent.status_code == 200
+    assert 'name="write_choice" value="1"' in write_consent.text
+    assert 'type="checkbox" name="grant_write" value="1" checked' in write_consent.text
+    assert "Allow write access" in write_consent.text
+
+    ro_consent = client.get(
+        "/oauth/authorize",
+        params={"response_type": "code", "client_id": client_id, "redirect_uri": "https://chat.example/cb", "code_challenge": challenge, "code_challenge_method": "S256", "scope": "readonly", "state": "cr"},
+        headers=oauth_env["cookie_hdr"],
+    )
+    assert ro_consent.status_code == 200
+    assert 'name="write_choice"' not in ro_consent.text
+    assert 'name="grant_write"' not in ro_consent.text
+
+    # (b) Clearing grant_write (write_choice=1, no grant_write) narrows scope to readonly and triggers NO write notification.
+    narrowed = client.post(
+        "/oauth/authorize",
+        data={"action": "approve", "client_id": client_id, "redirect_uri": "https://chat.example/cb", "code_challenge": challenge, "code_challenge_method": "S256", "scope": "readonly write", "state": "narrow", "write_choice": "1"},
+        headers=oauth_env["same_origin"],
+        follow_redirects=False,
+    )
+    assert narrowed.status_code == 302
+    assert write_notices == []
+    narrow_code = parse_qs(urlsplit(narrowed.headers["location"]).query)["code"][0]
+    narrow_tok = client.post(
+        "/oauth/token",
+        data={"grant_type": "authorization_code", "code": narrow_code, "client_id": client_id, "redirect_uri": "https://chat.example/cb", "code_verifier": verifier},
+    )
+    assert narrow_tok.status_code == 200
+    assert narrow_tok.json()["scope"] == "readonly"
+    escalate = client.post(
+        "/oauth/token",
+        data={"grant_type": "refresh_token", "refresh_token": narrow_tok.json()["refresh_token"], "client_id": client_id, "scope": "readonly write"},
+    )
+    assert escalate.status_code == 400
+    assert escalate.json()["error"] == "invalid_scope"
+
+    # (b2) Pending tx flow with cleared grant_write also narrows scope to readonly and skips write notification.
+    unauth = client.get(
+        "/oauth/authorize",
+        params={"response_type": "code", "client_id": client_id, "redirect_uri": "https://chat.example/cb", "code_challenge": challenge, "code_challenge_method": "S256", "scope": "readonly write", "state": "txnarrow"},
+        follow_redirects=False,
+    )
+    tx_id = unauth.headers["location"].split("tx=", 1)[1]
+    tx_cookie = unauth.cookies[oauth.OAUTH_TX_COOKIE_NAME]
+    tx_headers = {"Cookie": f"__Host-claire_session={oauth_env['session_token']}; {oauth.OAUTH_TX_COOKIE_NAME}={tx_cookie}", "Origin": PUBLIC_ORIGIN, "Sec-Fetch-Site": "same-origin"}
+    tx_narrow = client.post("/oauth/authorize", data={"tx": tx_id, "action": "approve", "write_choice": "1"}, headers=tx_headers, follow_redirects=False)
+    assert tx_narrow.status_code == 302
+    assert write_notices == []
+    tx_code = parse_qs(urlsplit(tx_narrow.headers["location"]).query)["code"][0]
+    tx_tok = client.post(
+        "/oauth/token",
+        data={"grant_type": "authorization_code", "code": tx_code, "client_id": client_id, "redirect_uri": "https://chat.example/cb", "code_verifier": verifier},
+    )
+    assert tx_tok.status_code == 200
+    assert tx_tok.json()["scope"] == "readonly"
+
+    # (c) Leaving grant_write=1 or omitting write_choice keeps requested scope and emits write notification.
+    kept = client.post(
+        "/oauth/authorize",
+        data={"action": "approve", "client_id": client_id, "redirect_uri": "https://chat.example/cb", "code_challenge": challenge, "code_challenge_method": "S256", "scope": "readonly write", "state": "kept", "write_choice": "1", "grant_write": "1"},
+        headers=oauth_env["same_origin"],
+        follow_redirects=False,
+    )
+    assert kept.status_code == 302
+    assert write_notices == [(1, "Chat Connector")]
+    kept_code = parse_qs(urlsplit(kept.headers["location"]).query)["code"][0]
+    kept_tok = client.post(
+        "/oauth/token",
+        data={"grant_type": "authorization_code", "code": kept_code, "client_id": client_id, "redirect_uri": "https://chat.example/cb", "code_verifier": verifier},
+    )
+    assert kept_tok.status_code == 200
+    assert kept_tok.json()["scope"] == "readonly write"
+
+    no_marker = client.post(
+        "/oauth/authorize",
+        data={"action": "approve", "client_id": client_id, "redirect_uri": "https://chat.example/cb", "code_challenge": challenge, "code_challenge_method": "S256", "scope": "write", "state": "nomarker"},
+        headers=oauth_env["same_origin"],
+        follow_redirects=False,
+    )
+    assert no_marker.status_code == 302
+    assert write_notices == [(1, "Chat Connector"), (1, "Chat Connector")]
+    nm_code = parse_qs(urlsplit(no_marker.headers["location"]).query)["code"][0]
+    nm_tok = client.post(
+        "/oauth/token",
+        data={"grant_type": "authorization_code", "code": nm_code, "client_id": client_id, "redirect_uri": "https://chat.example/cb", "code_verifier": verifier},
+    )
+    assert nm_tok.status_code == 200
+    assert nm_tok.json()["scope"] == "write"

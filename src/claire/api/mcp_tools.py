@@ -286,13 +286,6 @@ def require_mcp_write_scope(principal: Principal | None = None) -> dict[str, str
     resolved = principal if principal is not None else current_principal.get()
     if resolved is None or resolved.account_id is None:
         return {"error": "account_required"}
-    if resolved.write_approval_pending:
-        return {
-            "error": "client_write_approval_required",
-            "required_scope": "write",
-            "client_id": resolved.client_id or "",
-            "approve_url": "/account/mcp",
-        }
     if resolved.scope not in ("owner", "write"):
         return {"error": "scope_insufficient", "required_scope": "write"}
     return None
@@ -627,6 +620,30 @@ def layer_list_impl(conn: sqlite3.Connection, *, kb_id: int, kb_ref: str | None 
     subscriptions: list[dict[str, Any]] = []
     subscribed_theme_ids: set[int] = set()
     for sub in subs_raw:
+        if sub.get("target_kb_id") is not None and sub.get("target_theme_id") is None:
+            resolved = layer_bridges.resolve_subscription_target(conn, sub)
+            kb_num = resolved["kb_number"]
+            kb_lbl = str(resolved["kb_label"] or "")
+            subscriptions.append(
+                {
+                    "target_kind": "kb",
+                    "theme_number": None,
+                    "theme_label": "",
+                    "target_kb_number": kb_num,
+                    "target_kb_label": kb_lbl,
+                    "knowledge_type": resolved["worldview"],
+                    "theme_state": str(resolved["state"] or "active"),
+                    "preferred_kb_number": None,
+                    "canonical_kb_number": kb_num,
+                    "canonical_kb_label": kb_lbl,
+                    "resolution_source": str(resolved["resolution_source"] or "direct_kb"),
+                    "mode": sub["mode"],
+                    "auto_ground_ingest": bool(sub.get("auto_ground_ingest")),
+                    "created_at": float(sub["created_at"]),
+                    "updated_at": float(sub["updated_at"]),
+                }
+            )
+            continue
         subscribed_theme_ids.add(int(sub["target_theme_id"]))
         pref_id = int(sub["preferred_kb_id"]) if sub.get("preferred_kb_id") is not None else None
         res = layer_bridges.resolve_theme_canonical(conn, int(sub["target_theme_id"]), preferred_kb_id=pref_id)
@@ -634,8 +651,11 @@ def layer_list_impl(conn: sqlite3.Connection, *, kb_id: int, kb_ref: str | None 
         canon_meta = _kb_meta_for_mcp(conn, res.canonical_kb_id, kb_cache)
         subscriptions.append(
             {
+                "target_kind": "theme",
                 "theme_number": ids.format_public_id(int(res.theme_number)) if res.theme_number is not None else None,
                 "theme_label": res.theme_label or "",
+                "target_kb_number": None,
+                "target_kb_label": None,
                 "knowledge_type": res.theme_knowledge_type,
                 "theme_state": res.theme_state,
                 "preferred_kb_number": pref_meta["number"] if pref_meta is not None else None,
@@ -1580,7 +1600,7 @@ def build_mcp_app(s: Any, theme_mgr: Any = None, *, theme_manager: Any = None, s
 
         def _work() -> dict[str, Any]:
             result = _stage()
-            if wanted_renditions and result.get("document_id") and result.get("ok", True) is not False:
+            if wanted_renditions and result.get("document_id") and result.get("ok", True) is not False and result.get("extraction_status") == "pending":
                 db_file = theme_mgr.get_settings_for_kb(personal_id, s).db_file if (theme_mgr is not None and personal_id != 0) else s.db_file
                 conn = dbm.connect_existing(db_file)
                 try:

@@ -83,6 +83,9 @@ main { max-width: 32rem; width: 100%; }
 .callout { border-left: 3px solid var(--danger); background: var(--danger-bg); color: var(--danger); padding: .75rem; border-radius: 6px; font-size: .9rem; margin: .75rem 0; display: flex; gap: .5rem; align-items: flex-start; }
 .errors { border-left: 3px solid var(--danger); background: var(--danger-bg); color: var(--danger); padding: .75rem; border-radius: 6px; font-size: .9rem; margin: 0 0 1rem; display: flex; gap: .5rem; align-items: center; }
 label { display: block; font-weight: 600; margin: .75rem 0 .25rem; }
+label.choice { display: flex; gap: .6rem; align-items: flex-start; font-weight: 400; border: 1px solid var(--line); border-radius: 8px; padding: .75rem; margin: 0 0 .75rem; }
+label.choice input { margin-top: .3rem; }
+label.choice .hint { margin: 0; }
 input[type=text] { width: 100%; padding: .55rem .65rem; font: inherit; color: inherit; background: var(--bg); border: 1px solid var(--line); border-radius: 6px; }
 button, a.btn { display: inline-flex; align-items: center; justify-content: center; gap: .45rem; width: 100%; padding: .65rem 1rem; font: inherit; font-weight: 600; border-radius: 8px; cursor: pointer; text-decoration: none; border: 1px solid transparent; margin-top: .65rem; }
 button.primary, a.btn.primary { background: var(--accent); color: #fff; }
@@ -482,6 +485,13 @@ def _render_authorize_page(
     hidden_tx = f'<input type="hidden" name="tx" value="{esc_tx}">' if tx_id else ""
     subtitle = _h(t("auth.oauth.subtitle", account=account_name)) if (has_valid_cookie and account_name) else _h(t("auth.oauth.session_required"))
     account_meta_html = f"<dt>{_h(t('auth.field.username'))}</dt><dd>{_h(account_name)}</dd>" if (has_valid_cookie and account_name) else ""
+    write_choice_html = ""
+    if has_valid_cookie and "write" in scope.split():
+        write_choice_html = (
+            '<input type="hidden" name="write_choice" value="1">'
+            '<label class="choice"><input type="checkbox" name="grant_write" value="1" checked>'
+            f'<span><strong>{_h(t("auth.oauth.grant_write_label"))}</strong><br><span class="hint">{_h(t("auth.oauth.grant_write_hint"))}</span></span></label>'
+        )
 
     if has_valid_cookie:
         action_buttons = f"""
@@ -495,6 +505,7 @@ def _render_authorize_page(
             <input type="hidden" name="code_challenge_method" value="{esc_method}">
             <input type="hidden" name="scope" value="{esc_scope}">
             <input type="hidden" name="action" value="approve">
+            {write_choice_html}
             <button type="submit" class="primary">{_svg_icon("check")} {_h(t("auth.oauth.approve"))}</button>
         </form>
         <form method="post" action="/oauth/authorize">
@@ -1007,6 +1018,11 @@ async def handle_authorize(request: Request) -> Response:
             consumed = dbm.consume_oauth_pending_request(conn, tx_id)
             if consumed is None:
                 return JSONResponse({"error": "invalid_request", "error_description": "Transaction already consumed or expired"}, status_code=400, headers=no_store_headers)
+
+        # Scope narrowing (RFC 6749 Section 3.3): the consent form offers the write choice with the marker "write_choice".
+        # A form without the marker keeps the requested scope.
+        if "write" in scope.split() and str(form.get("write_choice") or "") == "1" and str(form.get("grant_write") or "") != "1":
+            scope = "readonly"
 
         code = dbm.create_oauth_code(
             conn,

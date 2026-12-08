@@ -242,3 +242,53 @@ def test_build_mcp_app_default_kb_not_found(tmp_path: Path) -> None:
 
         r_not_found = client.post("/mcp", json={"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "doc_get", "arguments": {"document_id": "nonexistent_doc", "kb": kb_number(s, 0)}}})
         assert json.loads(r_not_found.json()["result"]["content"][0]["text"]) == {"error": "not_found"}
+
+
+def test_extract_stage_duplicate_with_renditions_and_force_false(tmp_path: Path) -> None:
+    """Calling extract_stage with renditions and force=False on an already-extracted duplicate returns duplicate=True cleanly instead of 409 document_not_staged."""
+    from types import SimpleNamespace
+    from claire.api import server
+    from claire.api.accounts_routes import prepare_auth_db, prepare_client_db
+    from claire.store import accounts as accounts_store
+    from tests.auth_helpers import bearer_headers
+
+    data_dir = tmp_path / "data"
+    data_dir.mkdir(parents=True, exist_ok=True)
+    db_file = data_dir / "claire.db"
+    s = Settings(_env_file=None, CLAIRE_DB_PATH=str(db_file), CLAIRE_ENVIRONMENT="development", CLAIRE_FQDN="http://127.0.0.1:8765", CLAIRE_PROVIDER="mock")
+    conn = dbm.connect(s.db_file)
+    dbm.init_db(conn)
+    accounts_store.AccountStore(conn).complete_setup(1, username="adminuser", display_name="Admin")
+    member = accounts_store.AccountStore(conn).create_member(username="stageuser", display_name="Stage User")
+    conn.close()
+    prepare_auth_db(s.data_dir)
+    prepare_client_db(s.db_file)
+
+    tm = KnowledgeBaseManager(s)
+    pkb = tm.define_kb("Personal", is_personal=True, is_public=False, account_id=member.id)
+    hdrs = bearer_headers(s.db_file, account_id=member.id, scope="write", oauth=True)
+
+    app = server.create_app(s, SimpleNamespace(provider=SimpleNamespace(name="mock")))
+    raw_text = "Duplicate extraction check text for renditions handling."
+    with TestClient(app, base_url="http://127.0.0.1:8765") as client:
+        staged = json.loads(client.post("/mcp", headers=hdrs, json={"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "extract_stage", "arguments": {"text": raw_text, "title": "Rendition Dup"}}}).json()["result"]["content"][0]["text"])
+        assert staged["ok"] is True
+        doc_id = staged["document_id"]
+
+        conn_w = dbm.connect_existing(s.db_file)
+        try:
+            conn_w.execute("UPDATE documents SET extraction_status='extracted' WHERE id=? AND kb_id=?", (doc_id, pkb.id))
+            conn_w.commit()
+        finally:
+            conn_w.close()
+
+        dup = json.loads(client.post("/mcp", headers=hdrs, json={"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "extract_stage", "arguments": {"text": raw_text, "title": "Rendition Dup", "renditions": ["concise"], "force": False}}}).json()["result"]["content"][0]["text"])
+        assert dup["ok"] is True
+        assert dup["duplicate"] is True
+        assert dup["extraction_status"] == "extracted"
+        assert "renditions" not in dup
+
+        forced = json.loads(client.post("/mcp", headers=hdrs, json={"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "extract_stage", "arguments": {"text": raw_text, "title": "Rendition Dup", "renditions": ["concise"], "force": True}}}).json()["result"]["content"][0]["text"])
+        assert forced["ok"] is True
+        assert forced["extraction_status"] == "pending"
+        assert forced["renditions"] == ["concise"]

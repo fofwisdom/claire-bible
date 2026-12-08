@@ -171,4 +171,55 @@ test.describe.serial('Built-in OAuth 2.1 grant management on /account/mcp', () =
       await context.close();
     }
   });
+
+  test('clearing Allow write access on /oauth/authorize issues a readonly grant', async ({ browser }) => {
+    const context = await browser.newContext({ baseURL: `${origin}/`, serviceWorkers: 'block', locale: 'en-US' });
+    const page = await context.newPage();
+    const errors = watchErrors(page);
+    const redirectUri = `${origin}/health`;
+    const verifier = 'e2e-cl6-verifier-1234567890-abcdefghijklmnopqrs';
+    const challenge = crypto.createHash('sha256').update(verifier).digest('base64url');
+    try {
+      const regRes = await context.request.post(`${origin}/oauth/register`, {
+        data: { client_name: 'Chat Connector E2E', redirect_uris: [redirectUri] },
+      });
+      expect(regRes.status()).toBe(201);
+      const clientId = (await regRes.json()).client_id;
+
+      await authenticateWithCookie(page, OWNER_TOKEN, '/', { origin });
+      const authUrl = `${origin}/oauth/authorize?response_type=code&client_id=${encodeURIComponent(clientId)}&redirect_uri=${encodeURIComponent(redirectUri)}&code_challenge=${encodeURIComponent(challenge)}&code_challenge_method=S256&scope=${encodeURIComponent('readonly write')}&state=e2ero`;
+      await page.goto(authUrl, { waitUntil: 'domcontentloaded' });
+
+      const checkbox = page.locator('input[type="checkbox"][name="grant_write"]');
+      await expect(checkbox).toBeVisible();
+      await expect(checkbox).toBeChecked();
+      await checkbox.uncheck();
+      await expect(checkbox).not.toBeChecked();
+
+      await Promise.all([
+        page.waitForURL((url) => url.href.startsWith(redirectUri)),
+        page.locator('form button[type="submit"].primary').click(),
+      ]);
+      const code = new URL(page.url()).searchParams.get('code');
+      expect(code).toBeTruthy();
+
+      const tokRes = await context.request.post(`${origin}/oauth/token`, {
+        form: { grant_type: 'authorization_code', code, client_id: clientId, redirect_uri: redirectUri, code_verifier: verifier },
+      });
+      expect(tokRes.status()).toBe(200);
+      const tokJson = await tokRes.json();
+      expect(tokJson.scope).toBe('readonly');
+
+      await page.goto('/account/mcp', { waitUntil: 'domcontentloaded' });
+      const row = page.locator(`tr[data-oauth-client-id="${clientId}"]`);
+      await expect(row).toBeVisible();
+      await expect(row).toContainText('Chat Connector E2E');
+      await expect(row).toContainText('readonly');
+      await expect(row).not.toContainText('write');
+      await expect(page.locator('#pref-mcp-agent-guide li[data-step="1"]')).toHaveAttribute('data-ok', 'false');
+      expect(errors).toEqual([]);
+    } finally {
+      await context.close();
+    }
+  });
 });

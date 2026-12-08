@@ -20,7 +20,7 @@ Use this subcommand whenever the user asks to regenerate (`재생성`, `재추�
    - If the user provided a `document_id`, use it directly.
    - If the user identified the document by title, topic, or URL, call `doc_list(query=..., kb="personal")` to resolve the matching `document_id`. If multiple documents match, list them briefly and ask the user which one to regenerate.
 2. **Re-Open Stored Raw Source**:
-   - Call `extract_stage(document_id="<id>", force=True)` (keep `refetch=False` so stored `raw_text` is reused without network fetching).
-   - If the user explicitly requested re-fetching the remote source (`원문 재수집`, `재적재`), pass `refetch=True`: `extract_stage(document_id="<id>", force=True, refetch=True)`.
+   - Call `extract_stage(document_id="<id>", force=True)` (keep `refetch=False` so stored `raw_text` is reused without network fetching). When the user explicitly asks for additional renditions (`concise`, `academic`), pass `renditions=["concise"]`, `["academic"]`, or both to `extract_stage(document_id="<id>", force=True, renditions=...)`.
+   - If the user explicitly requested re-fetching the remote source (`원문 재수집`, `재적재`), pass `refetch=True`: `extract_stage(document_id="<id>", force=True, refetch=True)` (with `renditions=...` if requested); note that `refetch=True` marks existing additional renditions stale so unsubmitted ones are cleared on commit.
 3. **Delegate Isolated Extraction**:
    - Invoke `{{EXTRACTOR_REF}}` (`{{EXTRACTOR_PATH}}`) inheriting the main agent's active model and pass only `document_id`, `kb="personal"`, and the main agent's exact active processing LLM model name so it completes `extract_spec` -> `extract_claim` -> `extract_read` -> `extract_submit(dry_run=True)` -> `extract_submit(dry_run=False)`.{{INGEST_HANDOFF_NOTE}}

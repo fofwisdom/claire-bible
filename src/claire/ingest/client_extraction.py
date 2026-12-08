@@ -1338,6 +1338,7 @@ def _validate_and_normalize_payload(
                     target_kb_number=bt.target_kb_number,
                     target_entity_id=bt.target_entity_id,
                     source_document_id=document_id,
+                    source_worldview_hint=validated.worldview_hint,
                 )
             except layer_lexicon.BridgeTargetValidationError as exc:
                 errors.append({"field": f"entities[{idx}].bridge_targets[{b_idx}]", "code": exc.code, "message": exc.message})
@@ -1930,6 +1931,7 @@ def submit_client_extraction(
                         target_kb_number=bt.target_kb_number,
                         target_entity_id=bt.target_entity_id,
                         source_document_id=doc_id,
+                        source_worldview_hint=validated.worldview_hint,
                     )
                 except layer_lexicon.BridgeTargetValidationError as exc:
                     raise ClientExtractionError(exc.status_code, exc.code, exc.message) from exc

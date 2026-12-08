@@ -191,7 +191,9 @@ def cl_world(tmp_path: Path) -> Iterator[_CrossLayerWorld]:
     finally:
         conn.close()
 
-    svc = SimpleNamespace(provider=SimpleNamespace(name="mock", embed_model="mock-embed"))
+    from claire.extract.provider import MockProvider
+
+    svc = SimpleNamespace(provider=MockProvider())
     app = server.create_app(s, svc)
     with TestClient(app, base_url=PUBLIC_URL) as client:
         yield _CrossLayerWorld(
@@ -815,3 +817,75 @@ def test_phase4_global_auto_theme_graph_theme_scope_and_fork_retirement(cl_world
     # 5. Retired POST /kb/{number}/forks returns 404/405.
     r_fork = _call(w.client, "POST", f"/kb/{fic_a_num}/forks", headers=alice_hdrs, json_body={})
     assert r_fork.status_code in (404, 405)
+
+
+def test_mcp_layer_list_supports_direct_kb_subscriptions(cl_world: _CrossLayerWorld) -> None:
+    """layer_list serializes direct-KB subscriptions alongside theme subscriptions without crashing on target_theme_id=None."""
+    w = cl_world
+    alice_hdrs = _cookie(w.alice_session)
+    r_sub = _call(w.client, "POST", "/api/v1/kbs/personal/layers", headers=alice_hdrs, json_body={"target_theme_number": w.fic_theme_number})
+    assert r_sub.status_code == 201, r_sub.text
+    assert w.client.post("/api/v1/kbs/personal/layers", json={"target_kb_number": w.shared_real_number, "auto_ground_ingest": True}, headers=alice_hdrs).status_code == 201
+
+    res = _mcp(w.client, w.alice_readonly_bearer, "layer_list", {"kb": "personal"})
+    subs = res["subscriptions"]
+    assert len(subs) == 2
+    by_kind = {s["target_kind"]: s for s in subs}
+    assert by_kind["theme"]["theme_number"] == w.fic_theme_number
+    assert by_kind["theme"]["canonical_kb_number"] == w.shared_fic_number
+    assert by_kind["kb"]["theme_number"] is None
+    assert by_kind["kb"]["target_kb_number"] == w.shared_real_number
+    assert by_kind["kb"]["canonical_kb_number"] == w.shared_real_number
+    assert by_kind["kb"]["resolution_source"] == "direct_kb"
+    assert by_kind["kb"]["auto_ground_ingest"] is True
+
+
+def test_extract_submit_worldview_hint_real_allows_mention_bridge_in_fictional_personal_kb(cl_world: _CrossLayerWorld) -> None:
+    """A worldview_hint='real' document in a fictional personal KB passes dry-run and commits a Mention bridge via extract_submit."""
+    w = cl_world
+    alice_hdrs = _cookie(w.alice_session)
+    conn = dbm.connect_existing(w.settings.db_file)
+    try:
+        conn.execute("UPDATE knowledge_bases SET effective_knowledge_type='fictional' WHERE id=?", (w.alice_personal_id,))
+        conn.commit()
+    finally:
+        conn.close()
+
+    r_sub = _call(w.client, "POST", "/api/v1/kbs/personal/layers", headers=alice_hdrs, json_body={"target_theme_number": w.fic_theme_number})
+    assert r_sub.status_code == 201, r_sub.text
+    staged = _mcp(w.client, w.alice_write_bearer, "extract_stage", {"text": "Real-world developer commentary analyzing Vesper in Chronicle 1999.", "title": "Vesper Commentary"})
+    doc_id = staged["document_id"]
+    claimed = _mcp(w.client, w.alice_write_bearer, "extract_claim", {"document_id": doc_id})
+    payload = {
+        "schema_version": "agent-extract-v1",
+        "model": "gemini-3.8-flash",
+        "worldview_hint": "real",
+        "summary": "Real-world developer commentary on Vesper from Chronicle 1999.",
+        "detail": "= Vesper Commentary\n\n== Overview\n\nReal-world developer commentary analyzing Vesper in Chronicle 1999.",
+        "key_claims": ["The developer commentary discusses Vesper."],
+        "entities": [
+            {
+                "name": "Vesper Analysis",
+                "type": "Concept",
+                "observations": ["Commentary analyzing the fictional character Vesper."],
+                "aliases": [],
+                "bridge_targets": [
+                    {
+                        "bridge_kind": "discusses_fictional",
+                        "target_theme_number": w.fic_theme_number,
+                        "target_entity_id": "ent_f_vesper",
+                    }
+                ],
+            }
+        ],
+        "relations": [],
+    }
+
+    dry = _mcp(w.client, w.alice_write_bearer, "extract_submit", {"document_id": doc_id, "claim_token": claimed["claim_token"], "expected_content_hash": claimed["expected_content_hash"], "payload": payload, "dry_run": True})
+    assert dry["ok"] is True, dry
+
+    committed = _mcp(w.client, w.alice_write_bearer, "extract_submit", {"document_id": doc_id, "claim_token": claimed["claim_token"], "expected_content_hash": claimed["expected_content_hash"], "payload": payload, "dry_run": False})
+    assert committed["ok"] is True and committed["committed"] is True, committed
+
+    bridges = _mcp(w.client, w.alice_readonly_bearer, "bridge_list", {"kb": "personal"})
+    assert any(b["bridge_kind"] == "discusses_fictional" and b["target_entity_id"] == "ent_f_vesper" for b in bridges["bridges"])

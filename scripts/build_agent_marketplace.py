@@ -68,7 +68,7 @@ FRONTMATTER_KEY_RE = re.compile(r"^([A-Za-z][A-Za-z0-9_-]*):[ \t]*(.*)$")
 EXTRACTOR_TOOLS: tuple[str, ...] = ("extract_spec", "extract_queue", "extract_claim", "extract_read", "extract_submit", "kb_list", "entity_search", "graph_neighbors")
 INGEST_SKILL_TOOLS: tuple[str, ...] = ("extract_stage", "extract_queue", "kb_list", "doc_list")
 REGENERATE_SKILL_TOOLS: tuple[str, ...] = ("extract_stage", "kb_list", "doc_list")
-QUERY_SKILL_TOOLS: tuple[str, ...] = ("kb_list", "kb_overview", "entity_search", "entity_get", "graph_neighbors", "graph_path", "graph_context", "doc_list", "doc_get")
+QUERY_SKILL_TOOLS: tuple[str, ...] = ("kb_list", "kb_overview", "layer_list", "bridge_list", "entity_search", "entity_get", "graph_neighbors", "graph_path", "graph_context", "doc_list", "doc_get", "contrib_candidates")
 CLAUDE_FORBIDDEN_FRONTMATTER_KEYS: frozenset[str] = frozenset({"subagent", "mainAgent", "hooks", "mcpServers", "permissionMode", "initialPrompt"})
 CLAUDE_HOOKS_PATH = "hooks/hooks.json"
 CLAUDE_SKILL_TOOL_RE = re.compile(r"^Skill\(([a-z0-9][a-z0-9-]*:[a-z0-9][a-z0-9-]*)\)$")
@@ -627,11 +627,10 @@ def _render_top_readme(market: dict[str, str], clients: list[dict[str, Any]]) ->
         "- **Step-by-step guides**: [한국어 가이드](./docs/antigravity.ko.md) · [English Guide](./docs/antigravity.en.md)",
         f"- **GitHub Releases**: [Download `{ag_pkg}.zip`](https://github.com/{repo}/releases/latest)",
         "",
-        "1. In Claire Bible **LLM provider settings** (`/account/providers`), switch extraction mode to `client`.",
-        "2. In **MCP Settings** (`/account/mcp`), copy the **Antigravity quick setup prompt** and paste it into Antigravity `+ New Conversation` (installs `~/.gemini/config/plugins/claire` and merges `mcpServers.claire` into `~/.gemini/config/mcp_config.json`).",
-        "3. Open **`Customizations -> Installed -> MCP Servers -> claire`** and finish OAuth 2.1 login (`readonly`, `write`).",
-        "4. On first run when `Allow using this MCP tool?` (`claire/<tool>`) prompts, pick **`3 Yes, and always allow`** -> **`Submit`**.",
-        "5. Use the unified `claire` skill (`claire ingest`, `claire regenerate`, `claire query`) or pick one of the 3 starter suggested prompts.",
+        "1. In **MCP Settings** (`/account/mcp`), copy the **Antigravity quick setup prompt** and paste it into Antigravity `+ New Conversation` (installs `~/.gemini/config/plugins/claire` and merges `mcpServers.claire` into `~/.gemini/config/mcp_config.json`).",
+        "2. Open **`Customizations -> Installed -> MCP Servers -> claire`** and finish OAuth 2.1 login (`readonly`, `write`).",
+        "3. On first run when `Allow using this MCP tool?` (`claire/<tool>`) prompts, pick **`3 Yes, and always allow`** -> **`Submit`**.",
+        "4. Use the unified `claire` skill (`claire ingest`, `claire regenerate`, `claire query`) or pick one of the 3 starter suggested prompts (extraction mode is chosen per ingest request, so no global mode switch is needed).",
         "",
         '<a id="claude"></a>',
         "## Claude (Desktop App Code Mode and Claude Code)",
@@ -701,9 +700,9 @@ def render_release_notes(market: dict[str, str], clients: list[dict[str, Any]]) 
         "",
         "## Antigravity Quick Setup (3 Steps)",
         "",
-        "1. Switch account extraction mode to **`client`** in Claire `/account/providers`.",
-        f"2. Paste the **Antigravity quick setup prompt** from Claire `/account/mcp` into Antigravity `+ New Conversation` (or extract `{ag_asset}` into `~/.gemini/config/plugins/` as `claire/` and merge `mcpServers.claire` into `~/.gemini/config/mcp_config.json`).",
-        "3. Open **`Customizations -> Installed -> MCP Servers -> claire`** to finish OAuth 2.1 login (`readonly`, `write`). When `Allow using this MCP tool?` appears (`claire/<tool>`), pick **`3 Yes, and always allow`** -> **`Submit`**.",
+        f"1. Paste the **Antigravity quick setup prompt** from Claire `/account/mcp` into Antigravity `+ New Conversation` (or extract `{ag_asset}` into `~/.gemini/config/plugins/` as `claire/` and merge `mcpServers.claire` into `~/.gemini/config/mcp_config.json`).",
+        "2. Open **`Customizations -> Installed -> MCP Servers -> claire`** to finish OAuth 2.1 login (`readonly`, `write`). When `Allow using this MCP tool?` appears (`claire/<tool>`), pick **`3 Yes, and always allow`** -> **`Submit`**.",
+        "3. Run `claire ingest`, `claire regenerate`, or `claire query` (extraction mode is chosen per ingest request, so no global mode switch is needed).",
         "",
         "<details>",
         "<summary>Checksums &amp; CLI Archives (SHA256SUMS &amp; .tar.gz)</summary>",
