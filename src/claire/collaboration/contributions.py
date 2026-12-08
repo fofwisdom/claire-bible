@@ -540,6 +540,8 @@ def build_graph_from_extraction(conn: sqlite3.Connection, provider: Any, setting
                             dbm.add_proposition_evidence(conn, proposition_id=str(obs_prop["id"]), kb_id=int(kb_id), document_id=document_id, extraction_id=ext_id, quote=sp.get("quote"), span_start=sp.get("span_start", sp.get("start")), span_end=sp.get("span_end", sp.get("end")), commit=False)
                     else:
                         dbm.add_proposition_evidence(conn, proposition_id=str(obs_prop["id"]), kb_id=int(kb_id), document_id=document_id, extraction_id=ext_id, commit=False)
+                # The observations of one entity are one commit, also without ``heartbeat``: the next entity calls the embedding provider, and no write transaction stays open across that call.
+                conn.commit()
             if getattr(resolved, "decision", None) is not None:
                 if matched_name is not None and matched_name != extracted.name:
                     # The resolver got the name of the entity of K: the log keeps the name of the extracted entity, so that a rollback finds what this copy gave (``extract.decision.Provenance``).
@@ -712,6 +714,8 @@ def run_merge_job(conn: sqlite3.Connection, provider: Any, settings: Any, *, con
         origin = copy_origin(row)
         if origin is not None:
             copy_document_files(conn, data_dir, source_document_id=origin, target_document_id=document_id, kb_id=kb_id)
+            # The graph build calls the embedding provider: no write transaction stays open across that call, because each other writer of the database waits for it.
+            conn.commit()
         entities, relations = build_graph_from_extraction(conn, provider, settings, kb_id=kb_id, document_id=document_id, heartbeat=_heartbeat(conn, job_id), decisions=decisions)
     except ContributionError as exc:
         conn.rollback()
@@ -1059,6 +1063,8 @@ def _run_revision(conn: sqlite3.Connection, provider: Any, settings: Any, *, row
         if row["root_document_id"]:
             # A copy of a document of another server has no root files on this server.
             copy_document_files(conn, data_dir, source_document_id=str(row["root_document_id"]), target_document_id=new_copy, kb_id=kb_id)
+            # As in ``run_merge_job``: no write transaction stays open across the calls of the embedding provider.
+            conn.commit()
         entities, relations = build_graph_from_extraction(conn, provider, settings, kb_id=kb_id, document_id=new_copy, heartbeat=_heartbeat(conn, job_id), decisions=decisions)
     except Exception as exc:  # noqa: BLE001 - the old copy stays; the job records the failure
         conn.rollback()

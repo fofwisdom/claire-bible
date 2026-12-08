@@ -1958,6 +1958,8 @@ def _extract_resolve_store_impl(
         for obs_text in dict.fromkeys(o.strip() for o in (ee.observations or []) if isinstance(o, str) and o.strip()):
             obs_prop = dbm.upsert_proposition(conn, kb_id=tid, subject_entity_id=ent.id, predicate="observation", object_entity_id=None, literal_text=obs_text, origin="asserted", provisional=obs_prov, confidence=1.0, commit=False)
             dbm.add_proposition_evidence(conn, proposition_id=str(obs_prop["id"]), kb_id=tid, document_id=doc.id, extraction_id=ext_id, commit=False)
+        # The observations of one entity are one commit. The next entity calls the provider (embedding, judgement), and no write transaction stays open across a provider call.
+        conn.commit()
         touched_entities.append(ent)
         if created:
             report.entities_created += 1
@@ -2090,6 +2092,8 @@ def _extract_resolve_store_impl(
         tbox_inference.materialize_symmetry_for_edge(conn, kb_id=tid, source_id=src.id, target_id=tgt.id, rel_type=ev.canonical_type, confidence=rel.confidence, provisional=ev.provisional, valid_from=ev.valid_from, valid_to=ev.valid_to, sources=[doc.id], commit=False)
     if result.relations or result.entities:
         tbox_inference.detect_and_tag_contradictions(conn, kb_id=tid, dry_run=False, commit=False)
+    # The writes after the last relation (the items of the pair review, the symmetric edges, the contradiction tags) are one commit. The relation judgement below calls the provider, and no write transaction stays open across a provider call.
+    conn.commit()
 
     relation_log: list[dict[str, Any]] = []
     relation_shadow_record: dict[str, Any] | None = None
@@ -2589,6 +2593,8 @@ def ensure_document_detail(
     if text and text.strip():
         dbm.set_document_detail(conn, doc.id, text.strip(), format=fmt, kb_id=tid)
         renditions_store.record_primary(conn, doc.id, tid, lineage=render_lineage(provider))
+        # The body is committed (``set_document_detail``); its record is committed with it. The caller calls the provider next (entity embeddings and judgements), and no write transaction stays open across a provider call.
+        conn.commit()
         if focus_val is not None:
             if doc.meta is None:
                 doc.meta = {}
