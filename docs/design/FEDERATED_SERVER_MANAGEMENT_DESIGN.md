@@ -302,3 +302,84 @@ Sequence: FS1, FS2, FS3 (the list is correct and visible), then FS4, FS5, FS6, F
 | OP2 | An account follows or answers an account on an `unavailable` server. | No delivery; the account sees `server_unavailable`, and the admin can restart (A8). The other choice lets this local action try one delivery. |
 | OP3 | The public list of limited domains is not decided ([`PUBLIC_DOMAIN_BLOCK_LIST_DESIGN.md`](PUBLIC_DOMAIN_BLOCK_LIST_DESIGN.md), BQ1 to BQ6). | "Obfuscate domain name" and the public comment are stored and have no public effect until that design is decided. |
 | OP4 | Reports (`Flag`) are not received now. | "Reject reports" is stored and refuses a `Flag`; it has no other effect now. |
+
+## 14. Implementation Pins
+
+The units of Section 12 are implemented in parallel. These names and shapes are fixed, so that each unit can use the work of another unit.
+
+### 14.1 Versions
+
+| Item | Value |
+| :--- | :--- |
+| `claire.db` schema version | 76 (`_migrate_v76_federated_servers`) |
+| `client.db` schema version | No change (14) |
+| Internal API contract version (Claire and sidecar) | `1.29` |
+
+### 14.2 Store Layer (unit FS1)
+
+`src/claire/federation/known_servers.py` (the module moves from `federation/knowledge/known_servers.py`; the old path goes). Table `federation_known_servers` with the columns of Section 6.5 and `read_requested_at REAL` (the admin asked for a read).
+
+| Function | Contract |
+| :--- | :--- |
+| `note_contact(conn, domain, *, source, now, verified=True, inbound=False, added_by=None) -> tuple[KnownServer, bool]` | Takes the place of `note_server`. Makes the row or keeps it with its first `source`. `verified` sets `verified_at` when it is NULL. `inbound and verified` sets `last_contact_at` and ends `unavailable` (Section 7.1 item 4, `delivery_restarted_by = 'inbound'`). |
+| `note_rejected(conn, domain, *, reason, verified, count, now) -> bool` | Section 6.2. Sets `last_rejected_at`, `last_rejected_reason`, adds `count` to `rejected_count`. Makes a row with the source `remote_rejected` when there is none. False when the limit of A4 stops a new row that is not verified. A verified refusal is an inbound contact for item 4 of Section 7.1 only when the rule is not `suspend`. |
+| `record_delivery_results(conn, domain, *, succeeded, failed, last_success_at, last_failure_at, last_error, now) -> KnownServer` | Section 7.1 items 1 to 3. Makes a row with the source `local_delivery` when there is none. |
+| `restart_delivery(conn, domain, *, by, now) -> bool` | Section 7.1 item 5. False when the server is not `unavailable`. |
+| `availability(server) -> Literal["available", "failing", "unavailable"]` | Section 7.1. |
+| `unavailable_domains(conn) -> list[str]` | In the order of the domain. |
+| `is_claire(server) -> bool`, `claire_servers(conn) -> list[KnownServer]` | `software_name == "claire-bible"` and `server_actor_iri` is not NULL. |
+| `lease_reads`, `record_read(..., server_actor_iri: str | None, user_count: int | None)`, `record_read_error`, `request_read(conn, domain) -> bool` | Section 6.4. |
+| `remove_server`, `get_server`, `list_servers`, `server_view`, `add_default_server` | As now, with the new columns in the view. |
+
+`src/claire/store/federation.py`. Table `federation_domain_moderation` (Section 8.2) and table `federation_server_purges (domain TEXT PRIMARY KEY, purged_at REAL NOT NULL)`.
+
+| Function | Contract |
+| :--- | :--- |
+| `moderation_rule(conn, host) -> ModerationRule | None` | The most specific rule of the host or of a parent domain. `ModerationRule`: `domain`, `severity`, `reject_media`, `reject_reports`, `obfuscate`, `note`, `public_comment`, `created_at`, `created_by`, `updated_at`, `updated_by`. |
+| `blocking_domain(conn, host) -> str | None` | As now: the domain of a rule with `suspend` that applies. |
+| `limiting_domain(conn, host) -> str | None`, `rejects_media(conn, host) -> bool`, `rejects_reports(conn, host) -> bool` | From the rule that applies. `rejects_media` and `rejects_reports` are False with `suspend`. |
+| `set_moderation_rule(conn, domain, *, severity, reject_media, reject_reports, obfuscate, note, public_comment, by, now) -> tuple[ModerationRule | None, ModerationRule | None]` | The rule before and after. A rule with `none` and no option is deleted (after: None). |
+| `remove_moderation_rule(conn, domain) -> bool`, `list_moderation_rules(conn) -> list[ModerationRule]` | |
+| `obfuscated_domain(domain) -> str` | Section 8.4. |
+| `server_rules(conn) -> dict` and `server_rules_etag(conn) -> str` | The answer of `GET /server-rules` (Section 14.3) and its entity tag. |
+| `record_server_purge(conn, domain, *, now)`, `recent_server_purges(conn, *, now) -> list[tuple[str, float]]` | Rows older than one day go. |
+
+`add_domain_block`, `remove_domain_block`, `list_domain_blocks`, and `domain_blocks_etag` go.
+
+`src/claire/federation/moderation.py`: `limit_hides(conn, client, *, account_id: int | None, author_iri: str) -> bool`. True when a rule with `limit` applies to the host of the author and the account (None: a reader that is not signed in) has no accepted follow of the author in `federation_following`.
+
+`src/claire/federation/server_purge.py` (units FS5 and FS6). The caller owns the two transactions and deletes the returned media files after the commits.
+
+| Function | Contract |
+| :--- | :--- |
+| `suspend_cleanup(conn, client, domain, *, now) -> PurgeResult` | The deletions of `suspend` (Section 8.3) for the domain and its subdomains. |
+| `reject_media_cleanup(client, domain) -> PurgeResult` | Section 8.4. |
+| `purge_server(conn, client, domain, *, now) -> PurgeResult` | Section 9, for the domain only. Calls `record_server_purge`. |
+| `server_counts(conn, client, domain) -> dict[str, int]` | The numbers that the console shows and that a purge deletes. |
+
+`PurgeResult`: `deleted: dict[str, int]` (keys: `followers`, `following`, `timeline_items`, `opinions`, `reactions`, `quote_authorizations`, `notifications`, `media_entries`, `client_tasks`, `knowledge_bases`, `listed_documents`, `kb_followers`, `kb_follows`, `offers`, `grants`, `outbox_tasks`, `journal_rows`, `renditions`, `document_copies`, `server`) and `media_store_keys: list[str]`.
+
+### 14.3 Internal API (contract 1.29)
+
+All routes are sealed models, as the routes that exist.
+
+| Route | Shape |
+| :--- | :--- |
+| `GET /config` | `domain_blocks_etag` becomes `server_rules_etag`. |
+| `GET /server-rules` (in place of `/domain-blocks`) | `{"suspended": [domain], "unavailable": [domain], "reject_media": [domain], "purged": [{"host", "at"}]}`, each list in the order of the domain. A rule domain covers its subdomains; `unavailable` and `purged` are exact hosts. |
+| `POST /server-contacts` | `{"contacts": [{"host", "reason", "verified": bool, "count": int, "last_at": float}]}` (1 to 200 items). Answer `{"stored": int, "skipped": int}`. |
+| `POST /delivery-results` | `{"results": [{"host", "succeeded": int, "failed": int, "last_success_at": float or null, "last_failure_at": float or null, "last_error": text or null}]}` (1 to 200 items). Answer `{"recorded": int, "unavailable": [host]}`: the hosts that this report made `unavailable`. |
+| `POST /delivery-gone` | `{"inbox", "status": int or null, "reason": "http" or "circuit-breaker-ttl", "actor_ids": [iri]}`. Answer `{"removed_followers": int}`. |
+| `POST /knowledge-server-reads/result` (the route that exists) | `server_actor` can be null with `ok` true (a server that is not a Claire server). New field `user_count`: int or null. |
+
+Sidecar: a host in `unavailable` gets no delivery; a host in `suspended` is handled as a blocked domain now; for each entry of `purged` that is newer than the last one that the sidecar handled, the sidecar deletes the circuit state of the host and the cache entries that it can find by the host.
+
+### 14.4 File Scopes of the Parallel Units
+
+| Unit | Files |
+| :--- | :--- |
+| Store (FS1) | `store/db.py`, `store/federation.py`, `federation/known_servers.py`, `federation/moderation.py`, the changes of names in each importer, `SCHEMA_VERSIONING.md` |
+| Sidecar (sidecar parts of FS2, FS3, FS4, FS6) | `sidecar/fedify/**` |
+| Wiring (Claire parts of FS2, FS3, FS4; the checks of `limit` and of reports in the inbox paths) | `api/federation_routes.py`, `api/knowledge_federation_internal.py`, `federation/knowledge/*.py` (the calls of `note_contact`), `federation/remote_renditions.py`, `api/routes/public_observatory.py` |
+| Effects and purge (FS5, FS6) | `federation/server_purge.py`, `federation/opinions.py`, `federation/media_proxy.py`, the `limit` rule of the knowledge federation, the media and notification stores |
+| Admin and console (FS7) | `api/accounts_routes/federation_servers.py` (new; the admin parts of `knowledge_federation.py` and `federation.py` move), `api/security.py`, `console_federation_panels.py`, `console_admin.js`, `en.json`, `ko.json` |
