@@ -249,11 +249,12 @@ Design: Sections 6.2, 6.3, 6.5, 13, 14, and 15.
 
 | File | Content |
 | :--- | :--- |
-| `src/claire/federation/known_servers.py` | The table `federation_known_servers` (`kf_known_servers` before schema version 76): how a server becomes known, the leases of the reads, the result of a read. No function commits. |
+| `src/claire/federation/known_servers.py` | The table `federation_known_servers` (`kf_known_servers` before schema version 76): how a server becomes known, the leases of the reads, the result of a read, the availability. No function commits. Since version 76 it has each ActivityPub server with a contact, not only Claire servers ([`FEDERATION.md`](FEDERATION.md) Section 29). |
 | `src/claire/federation/knowledge/access.py` | The one-sided controls: the domain blocks, the signed read of a collection. No function changes data. |
 | `src/claire/federation/knowledge/journal.py` | The table `kf_inbox_journal`: receive, process, replay, retention, and the dispatch table `HANDLERS`. `receive` and `process` commit. |
 | `src/claire/api/knowledge_federation_internal.py` | The internal routes of the sidecar (Section 10.4). |
-| `src/claire/api/accounts_routes/knowledge_federation.py` | The admin routes (Section 10.5). |
+| `src/claire/api/accounts_routes/knowledge_federation.py` | The admin routes of the inbox journal (Section 10.5). |
+| `src/claire/api/accounts_routes/federation_servers.py` | The admin routes of the known servers (Section 10.5, [`FEDERATION.md`](FEDERATION.md) Section 29.7). |
 | `src/claire/store/db.py` | `_migrate_v29_knowledge_federation`, schema version 29. |
 | `src/claire/api/namespace.py`, `src/claire/api/server.py` | The single mode root (Section 10.8). |
 
@@ -261,18 +262,18 @@ Design: Sections 6.2, 6.3, 6.5, 13, 14, and 15.
 
 The migration step runs at each start and only makes a table that is not there. A table with the name but without a column that the code reads becomes `<name>_retired_v29` (or `_retired_v29_<n>`) with its rows; its indexes are dropped, the log gets a warning, and the start continues.
 
-`kf_known_servers` (one row for each known server; the key is the normalized domain):
+`kf_known_servers` (one row for each known server; the key is the normalized domain). Schema version 76 gives it the name `federation_known_servers` and more columns: [`FEDERATION.md`](FEDERATION.md) Section 29 and [`SCHEMA_VERSIONING.md`](SCHEMA_VERSIONING.md) section "v76".
 
 | Column | Meaning |
 | :--- | :--- |
 | `domain` | The host name, lowercase, punycode, no port. |
-| `source`, `added_by`, `created_at` | How the server became known the first time. `source` is `admin` (with `added_by`, the admin account), `default` (the default known server, Section 10.3), `local_follow`, `local_read`, `local_join`, `local_curation`, `local_contribution`, `remote_contribution`, or `remote_curation`. A later contact does not change these columns. |
-| `last_contact_at` | The time of the last activity of that server. An admin entry and the default known server have none. |
-| `server_actor_iri`, `software_name`, `software_version`, `shared_kb_count`, `last_read_at` | The result of the last good read of NodeInfo and of the server actor. |
+| `source`, `added_by`, `created_at` | How the server became known the first time. `source` is `admin` (with `added_by`, the admin account), `default` (the default known server, Section 10.3), `existing_data`, `local_follow`, `local_read`, `local_join`, `local_curation`, `local_contribution`, `local_delivery`, `remote_activity`, `remote_contribution`, `remote_curation`, or `remote_rejected` (`known_servers.SOURCES`, [`FEDERATION.md`](FEDERATION.md) Section 29.1). A later contact does not change these columns. |
+| `last_contact_at` | The time of the last verified inbound contact of that server. An admin entry and the default known server have none. |
+| `server_actor_iri`, `software_name`, `software_version`, `shared_kb_count`, `last_read_at` | The result of the last good read of NodeInfo and, for a Claire server, of the server actor. `server_actor_iri` is null for a server of other software. |
 | `read_lease_until` | A read that the sidecar took. A lease ends after 300 seconds. |
 | `error_count`, `last_error`, `last_error_at` | Failed reads in sequence. A good read sets them to zero. |
 
-The state of a known server is not a column: it is `blocked` when a domain block (`federation_domain_blocks`) applies to the domain or to a parent domain, else `active`. A blocked server can be a known server; it has no exchange and no read.
+The state of a known server is not a column: it is `blocked` when a moderation rule `suspend` (`federation_domain_moderation`, before version 76 `federation_domain_blocks`) applies to the domain or to a parent domain, else `active` (`known_servers.server_view`). A blocked server can be a known server; it has no exchange and no read.
 
 `kf_inbox_journal` (one row for each activity of the knowledge federation; the key is the activity IRI):
 
@@ -290,14 +291,14 @@ The journal is in `claire.db`, not in `fedify.db` (design Section 13 rule 4): th
 
 Known servers (design Section 6.2):
 
-- An admin entry (`POST /api/admin/federation/known-servers`) makes a known server with the source `admin`.
+- An admin entry (`POST /api/admin/federation/servers`) makes a known server with the source `admin`.
 - The default known server (design Section 6.2 rule 4): the start of the `api` process (`create_app`) calls `known_servers.add_default_server`, which makes `claire.bible` (`known_servers.DEFAULT_DOMAIN`) a known server with the source `default`.
   - The step is for a server that other servers can resolve: the environment `production` and a public host that is not below a special-use name (`federation_store.special_use_suffix`, the same rule as check GF13). On each other server it does nothing and stays open.
   - The step does its work one time for each `claire.db`: the key `kf_default_known_server_done` of the table `meta` records it. Thus a server that was installed before this step gets the row at its first start with this code, and a row that the admin removed does not come back.
   - A row of `claire.bible` that exists stays as it is. The server `claire.bible` gets no row of itself.
-- A server becomes known only when a handler accepts its activity: `offer_contribution` with the source `remote_contribution` when the offer makes a contribution, `follow` with `remote_curation` when the follower is stored. Each other activity changes `last_contact_at` of a known server only (Section 14).
-- The sources `local_*` are for the outbound units: no code sets them in KF1. The sender of a contribution records `local_contribution` in unit KF4.
-- The sidecar reads each known server that is not blocked one time each day.
+- A handler that accepts an activity records its source: `offer_contribution` with the source `remote_contribution` when the offer makes a contribution, `follow` with `remote_curation` when the follower is stored. After the handler (also after a refusal of the handler or a failure), the first processing of each activity makes the server known with the source `remote_activity` (when it is not known), changes `last_contact_at`, and ends the state `unavailable` (`journal.process`). A replay is not a contact; a row that the controls or the wire contract refused is not a contact.
+- The sources `local_*` are for the outbound units. The sender of a contribution records `local_contribution` in unit KF4. The other sources are in [`FEDERATION.md`](FEDERATION.md) Section 29.1.
+- The sidecar reads each known server that is verified, not blocked, and not `unavailable`: a Claire server one time each day, each other server one time each 7 days ([`FEDERATION.md`](FEDERATION.md) Section 29.2).
 
 Access (design Section 6.3, KS1): a collection of shared knowledge answers only a request that the sidecar verified and that the server actor (`/ap/actors/server`) of another server signed. Reasons of a refusal, in this sequence: `unsigned`, `invalid_actor` (not `https`, `http` only when the origin of this server is `http`, credentials in the address, or this server), `not_a_server_actor`, `blocked_domain`. Each refusal gets the same 404. The server mode is not a condition (design Section 15 rule 5).
 
@@ -325,7 +326,7 @@ Under `/internal/federation/v1`, with the signature of the service key (`FEDERAT
 | `POST /knowledge-activities` | `{"activity": {...}, "signer": "<IRI>", "verified_by": "http-signature" \| "ld-signature" \| "object-integrity-proof", "recipient": "<IRI>" \| null}`; each key is necessary | 200 `{"decision": "processed" \| "failed" \| "refused" \| "duplicate" \| "rejected", "reason": <code or state> \| null, "journal_id": <int> \| null}` |
 | `GET /knowledge-collections/{name}?signer=<IRI>` | `name` is `kb` or `themes`. No `signer`: the request had no valid signature. `kb` only: `&page=true` for a page, and `&max_id=<number>` for the page after the knowledge base with that number | 200 `{"collection", "server": "<domain of the signer>", "document": {...}}`: `document` is the ActivityStreams document of Section 11.2, which the sidecar gives without a change; 404 `not_found` for each refusal and each other name; 400 for another query key or a wrong value |
 | `GET /knowledge-server-reads?limit=<1..20>` | Default 5 | 200 `{"servers": [{"domain"}]}`: the known servers due for a read; each one gets a lease. |
-| `POST /knowledge-server-reads` | `{"domain", "ok", "server_actor", "software_name", "software_version", "shared_kb_count", "error"}`; `ok` true: the server actor is on the domain and `error` is null; `ok` false: `error` is a code `[a-z0-9_]{1,64}` and the other fields are null | 200 `{"domain", "recorded": true}`; 400 for a body against these rules; 404 for a domain that is not known |
+| `POST /knowledge-server-reads` | `{"domain", "ok", "server_actor", "software_name", "software_version", "shared_kb_count", "user_count", "error"}`; `ok` true: `software_name` and `software_version` are necessary and `error` is null; `server_actor` is on the domain for the software name `claire-bible` and null for each other software (contract 1.29); `user_count` is an integer of 0 or more, or null; `ok` false: `error` is a code `[a-z0-9_]{1,64}` and the other fields are null | 200 `{"domain", "recorded": true}`; 400 for a body against these rules; 404 for a domain that is not known |
 
 The `kb` collection has the shared knowledge bases only (no owner, public, with a knowledge type). A personal knowledge base is never in it (KD3). Unit KF2 added `GET` and `POST /knowledge-kb-reads` (Section 11.4) and changed the answer of `knowledge-collections` (`document` in place of `items`); the contract version of the internal API was 1.9. Unit KF3 added the routes of Section 12.5; the version is 1.10. The contract fixtures of these routes are in `tests/fixtures/knowledge_federation/internal/`.
 
@@ -335,13 +336,12 @@ The `kb` collection has the shared knowledge bases only (no owner, public, with 
 
 | Route | Result |
 | :--- | :--- |
-| `GET /api/admin/federation/known-servers` | `{"servers": [...], "switches": {"kb_auto_contribution", "signed_get": "required"}}` |
-| `POST /api/admin/federation/known-servers` | Body `{"domain"}`. 201 `{"server", "created": true}` (audit `federation.known_server_add`), 200 with `created: false` for a known server; 400 `invalid_request`, `invalid_domain`, `own_domain` |
+| `GET`, `POST /api/admin/federation/servers` and the routes below `/api/admin/federation/servers/{domain}` | The known servers, their moderation rules, the restart of the deliveries, the read request, and the purge ([`FEDERATION.md`](FEDERATION.md) Section 29.7). The detail of a Claire server has the data of the knowledge federation (`kbs`, `kb_count`, `kb_read`). |
 | `GET /api/admin/federation/journal` | `?status=`, `?limit=` (1 to 200, default 50), `?max_id=`. `{"entries": [...], "next_max_id"}`, newest first; 400 `invalid_status`, `invalid_limit`, `invalid_max_id` |
 | `GET /api/admin/federation/journal/{id}` | `{"entry": {..., "payload"}}`; 404 `journal_entry_not_found` |
 | `POST /api/admin/federation/journal/{id}/replay` | Body `{}`. 200 `{"entry"}` (audit `federation.journal_replay`); 404 `journal_entry_not_found`; 409 `journal_entry_not_replayable` (with `states`) |
 
-The switch `kb_auto_contribution` uses `PUT /api/admin/auto-contribution`, and domain blocks use `/api/admin/federation/domain-blocks` (there is no `federation` switch). The console section `/admin/federation` (`console_admin.js`) shows the known servers, with the records and the read state of Section 11, and the journal.
+The switch `kb_auto_contribution` uses `PUT /api/admin/auto-contribution`, and the domain blocks are moderation rules `suspend` of `/api/admin/federation/servers/{domain}/moderation` (there is no `federation` switch). The console section `/admin/federation` (`console_admin.js`) shows the known servers in the tab "알려진 서버", with the records and the read state of Section 11 for a Claire server, and the journal.
 
 ### 10.6 Sidecar (units KF1 and KF2)
 
@@ -349,7 +349,7 @@ Code: `sidecar/fedify/src/knowledge.ts`, `sidecar.ts`, `internal_api.ts`, `main.
 
 1. **Inbound activities.** A `POST` to an inbox (`/ap/inbox`, `/ap/actors/{id}/inbox`, `/ap/kb/{number}/inbox`) whose JSON body has the Claire context IRI in its `@context` array is an activity of the knowledge federation. It does not go to the inbox listener of Fedify. The sidecar verifies the HTTP signature of the request (`verifyRequest` of Fedify, with the digest of the body in the signature) and calls `POST /knowledge-activities` with the parsed body (no key changes), `signer` = the owner of the key, `verified_by` = `http-signature`, and `recipient` = the actor of the inbox path, or `null` for the shared inbox. The key document must be on the server of its owner. Answers: 401 without a valid signature; 413 for a body within 8192 bytes of the inbox body limit (the request to Claire has the same limit); 403 for a blocked domain; 503 with `Retry-After` when Claire gave no answer, so that the sender tries again (Claire gives `duplicate` for a second delivery); else 202, for each decision of Claire. An activity with a Linked Data signature or an integrity proof but no valid HTTP signature is not accepted on this path.
 2. **Collections.** `GET /ap/kb` and `GET /ap/themes` (with `?page=true` and `&max_id=` for `kb`): the sidecar verifies the HTTP signature and calls `GET /knowledge-collections/{kb|themes}` with the owner of the key as `signer` (no `signer` without a valid signature). It gives the `document` of Claire with `Content-Type: application/activity+json`, and the same `404 Not Found` for each refusal. The paths are below `/ap/`, so the reverse proxy rules of [`FEDERATION.md`](FEDERATION.md) Section 10 send them to the sidecar without a change.
-3. **Reads.** One loop of `main.ts` (each 60 seconds) calls `Sidecar.processKnowledgeReads`: `GET /knowledge-server-reads`, then for each domain NodeInfo (`/.well-known/nodeinfo`, then the document of the link) and the server actor (`/ap/actors/server`), then `POST /knowledge-server-reads`; then `GET /knowledge-kb-reads` and the read of each `/kb` collection (Section 11.4). Each request is a GET that the server actor of this server signs (the document loader of Fedify, which refuses a private network address). The server actor and each page must be on the server that was asked. `shared_kb_count` is `null`: NodeInfo of a Claire server does not give the number. Error codes of a server read: `blocked_domain`, `nodeinfo_unavailable`, `nodeinfo_invalid`, `server_actor_unavailable`, `server_actor_invalid`.
+3. **Reads.** One loop of `main.ts` (each 60 seconds) calls `Sidecar.processKnowledgeReads`: `GET /knowledge-server-reads`, then for each domain NodeInfo (`/.well-known/nodeinfo`, then the document of the link) and, only when the software name is `claire-bible`, the server actor (`/ap/actors/server`), then `POST /knowledge-server-reads`; then `GET /knowledge-kb-reads` and the read of each `/kb` collection (Section 11.4). Each request is a GET that the server actor of this server signs (the document loader of Fedify, which refuses a private network address). The server actor and each page must be on the server that was asked. `shared_kb_count` is `null`: NodeInfo of a Claire server does not give the number. Error codes of a server read: `blocked_domain`, `nodeinfo_unavailable`, `nodeinfo_invalid`, `server_actor_unavailable`, `server_actor_invalid`.
 4. **Context document.** `sidecar/fedify/src/claire_context_v1.json` is a copy of `src/bible/static/ns/v1.jsonld` (a Python test fails when the two are different). `knowledge.ts` puts it in the table of preloaded contexts of `@fedify/vocab-runtime` (the import `jsr:@fedify/vocab-runtime@^2.4.5`, which is in `deno.lock` as a dependency of Fedify), so that the context loader and the document loaders of Fedify give it without a request.
 
 Unit KF3 added the knowledge base actors, the outbound activities, and the read of documents for a curation (Section 12.7). Unit KF4 added the account actor as a signer and the work in single mode (Section 13.6).
@@ -418,10 +418,10 @@ The migration step v30 follows the rule of v29: it makes a table that is not the
 
 Rules:
 
-- A server is due for a read when it is a known server with a good read of its server actor (Section 10.3), no domain block applies, no lease is in effect, and it has no read (the first contact) or its last read or error is one day old.
+- A server is due for a read when it is a known server with a good read of its server actor (Section 10.3), no rule `suspend` applies, no lease is in effect, and it has no read (the first contact) or its last read or error is one day old.
 - Each item of a batch is checked: `vocabulary.validate_object` gives `knowledge_base`; `id` and `url` are on the server that was read and follow the scheme rule; the label has at most 200 characters and the description at most 2000; a read stores at most 1000 knowledge bases of one server. An item outside these rules is refused and counted, with the first code in `refused_code` (the code of `ContractError`, or `not_a_knowledge_base`, `other_server`, `label_too_long`, `description_too_long`, `too_many_knowledge_bases`); the other items are stored.
 - The end of a complete read deletes each record of the server that the read did not contain. A failed read deletes nothing.
-- When a domain block starts (`POST /api/admin/federation/domain-blocks`), the records and the read state of that domain are deleted in the same transaction (`purge_blocked`); each lease and each judgement run do it again. A record has no document, so no copy goes (design Section 6.3). The lists do not give a record of a blocked domain.
+- When a rule `suspend` starts (`PUT /api/admin/federation/servers/{domain}/moderation`, `server_purge.suspend_cleanup`), the records and the read state of that domain are deleted in the same transaction (`purge_blocked`); each lease and each judgement run do it again. A record has no document, so no copy goes (design Section 6.3). The lists do not give a record of a blocked domain.
 - A record that goes loses its theme memberships, the admin adjustments included. A record whose knowledge type changes leaves its themes.
 - Unit KF3 installed the handlers of `update_knowledge_base` and `delete_knowledge_base` (Section 12.4): a change of the label, the description, or the knowledge type comes with an `Update` of the actor that this server follows. The counts and the signature come with the read of the next day.
 
@@ -439,13 +439,14 @@ The sidecar reads the root, then each page (`first`, then `next`): at most 60 pa
 - `run_judgement` step 4b: each remote knowledge base with a signature attaches to one local theme of its knowledge type, the one with the highest average similarity with the local shared members that have a signature, when that value is at least `theme_match_threshold`. The row has the source `computed` and the score. Each row that is not pinned and not excluded is computed again in each run.
 - A remote knowledge base never makes a theme and does not change the clusters of the local knowledge bases: the idf of the clustering comes from the local signatures; the idf of the attachment comes from the local and the remote signatures of the type. A remote signature has no names and no centroid, so the similarity is the entity similarity, and a remote member does not change the label, the top entities, or the signature of a theme.
 - `run_is_due` is also true when a record is new or changed after the last run. The read route does not start a run.
+- A remote knowledge base of a server with a moderation rule `limit` gets no computed membership (`theme_judgement.limited_remote_kb_ids`); a pin of the admin stays ([`FEDERATION.md`](FEDERATION.md) Section 29.5).
 - Admin adjustments for a remote member: `PUT /api/admin/themes/{number}/remote-knowledge-bases/{remote_id}` with `pinned`, `excluded`, or `computed`, with the rules of a local member (a pinned or excluded row stays after a run; one knowledge type for a theme). A merge moves the remote members to the other theme as pinned members. An adjustment changes only this server. A theme with only pinned remote members is `active`.
 - The theme view (`GET /themes/{number}/`, `GET /api/admin/themes`): a remote member has `remote` true, `server`, `url` (the origin link), `remote_id`, and `number` null; the view has `shared_knowledge_bases` (this server) and `remote_knowledge_bases`. `GET /themes` has `remote_knowledge_bases` for each theme. A theme number is in no document for another server.
 
 ### 11.6 Root Page and the Dialog for a New Shared Knowledge Base
 
 - The root page of network mode (`public_directory_route` with `root_page`) has the themes first, each with the two counts and with the remote members (the origin link and the domain). Then it has the recent activity across servers (Section 16.1) in the JSON element `#public-home-recent-data`; `public_kb.js` renders it in `#public-home-recent`. The JSON text has `<`, `>`, and `&` as `\u003c`, `\u003e`, and `\u0026`, so that a label of another server cannot end the element. Then it has the first accounts of the public account directory with a link to `/directory` (ACCOUNTS.md Section 5.11).
-- The list of the federated servers is not public (owner decision, 2026-11-19): no public page and no public route has it. The admin sees the known servers in `/admin/federation`. A Claire server has no name setting; the domain is its name.
+- The owner decision of 2026-11-19 (no public list of the federated servers) changed with the KD15 update of 2026-11-27: the root page shows the Claire servers among the known servers that have no rule `limit` or `suspend` (owner decision SD3; [`PUBLIC_SITE.md`](PUBLIC_SITE.md) Section 7.2). No public route has the complete list. The admin sees the known servers in `/admin/federation`. A Claire server has no name setting; the domain is its name.
 - The data route `GET /explore/federation` is removed (404 in both modes). The counts of the themes are in `GET /themes`.
 - `GET /api/kb/similar` gives the shared knowledge bases of this server and of other servers near the label and the seed entities that the account typed (`theme_judgement.subject_score`: the part of the terms that are a name in the signature or the label of the candidate, or the Jaccard of the words of the two labels). The dialog of `kb_dialogs.js` shows them before the account makes a new one.
 - The other kinds of recent activity of design Section 8.3 rule 3 (contributions that other servers approved, curations) are in Section 16.1.
@@ -454,9 +455,9 @@ The sidecar reads the root, then each page (`first`, then `next`): at most 60 pa
 
 1. The collection is at `/ap/kb`, not at `/kb` with content negotiation: the reverse proxy sends `/ap/` to the sidecar, which must verify the signature; `/kb` stays a path of Claire.
 2. The collection has pages, so that a server with many knowledge bases stays below the body limit of the internal API (1 MiB).
-3. A remote knowledge base attaches to a local theme and never makes one (the design says "a member of a local theme"). Thus a server with no shared knowledge base of a subject shows no theme for it; its known servers are on the root page.
+3. A remote knowledge base attaches to a local theme and never makes one (the design says "a member of a local theme"). Thus a server with no shared knowledge base of a subject shows no theme for it; its Claire servers without a rule `limit` or `suspend` are on the root page.
 4. A remote knowledge base attaches to one theme (the best one), as a local shared knowledge base is in one computed theme.
-5. A domain block deletes the records of the domain (design Section 6.3: no exchange). After the block ends, the next read stores them again.
+5. A domain block (a rule `suspend`) deletes the records of the domain (design Section 6.3: no exchange). After the block ends, the next read stores them again.
 6. A knowledge activity does not go through the inbox listener of Fedify (Section 10.6 item 1). Thus only an HTTP signature is accepted for it.
 7. The similar knowledge bases of the dialog use only the text of the form; the design gives no method.
 
@@ -706,7 +707,7 @@ The receiver (handler `offer_contribution`). The journal checked before: the dom
 | No grant in effect (or the reputation is `low`), and the pending contributions of the actor in the knowledge base are at the lower value of `remote_account_pending_limit` and the limit of its reputation (KS3) | `Reject` at once, reason `other` (`pending_limit`) |
 | The same, and the pending contributions of all actors of the registrable domain are at `remote_domain_pending_limit` (KS3) | `Reject` at once, reason `other` (`domain_pending_limit`) |
 | The knowledge base has a contribution of the same document (`origin` IRI, `canonical_url`, or `content_hash`) or removed it | `Reject` at once, reason `duplicate` (`contribution_duplicate`, `contribution_tombstoned`) |
-| Else, with a grant in effect and a reputation that is not `low` | Contribution `merging` with the origin `direct`, `approved_at` set, no approving account; the merge job runs after the journal committed; then `Accept` |
+| Else, with a grant in effect, a reputation that is not `low`, and no moderation rule `limit` for the domain of the actor ([`FEDERATION.md`](FEDERATION.md) Section 29.5) | Contribution `merging` with the origin `direct`, `approved_at` set, no approving account; the merge job runs after the journal committed; then `Accept` |
 | Else | Contribution `pending` with the origin `bulk` and a hidden copy; no graph until a reviewer approves |
 
 - A contribution of an offer has no contributor account, no local source, and no local root. `remote_credit_iri` is the account actor; `remote_source_iri` and `remote_root_iri` are the document on the other server; `remote_source_kb_iri` is null, because a personal knowledge base is not an actor (KD3).
@@ -831,7 +832,7 @@ The limits of Section 13.4 (`remote_domain_pending_limit`, `remote_domain_daily_
 Inbox journal and known servers:
 
 - The `id` of an activity must be on the origin (scheme, host, and port) of the signer. The `actor` must be the signer, or the signer must be the server actor (`/ap/actors/server`) of the origin of the actor. The handlers use the `actor` of the row (`access.iri_origin`, `access.server_actor_of`).
-- A `refused` row keeps no payload (`{}`). A row does not make its server known: the handler of `follow` does that when it stores the follower, and the handler of `offer_contribution` when the offer makes a contribution.
+- A `refused` row keeps no payload (`{}`). A row that the controls or the wire contract refused does not make its server known. The handler of `follow` makes it known when it stores the follower, the handler of `offer_contribution` when the offer makes a contribution, and the first processing of each other row (also a row that a handler refused or that failed) with the source `remote_activity` (Section 10.3).
 - `journal.process` takes the write lock (`BEGIN IMMEDIATE`) before it reads the state of the row: two deliveries of one activity at the same time do not both run the handler.
 
 Records and lists of other servers (KS2):
@@ -853,7 +854,7 @@ Copies, revisions, and entities:
 
 Followers, keys, and the outbox:
 
-- A domain block (`POST /api/admin/federation/domain-blocks`) deletes, in its transaction, the records of the domain (Section 11.3), the lists of their documents, and the followers on that domain; `outbox.sync` deletes the followers of a blocked domain too. After the block ends, that server gets activities only after a new `Follow`.
+- A domain block (a new rule `suspend`, `PUT /api/admin/federation/servers/{domain}/moderation`) deletes, in its transaction, the records of the domain (Section 11.3), the lists of their documents, and the followers on that domain; `outbox.sync` deletes the followers of a blocked domain too. After the block ends, that server gets activities only after a new `Follow`.
 - The keys of the actor of a deleted knowledge base are deleted from `auth.db` when no task of that actor waits (`GET /knowledge-outbox-tasks` checks it after the lease).
 - The entity and relation counts of a record (`claire:entityCount`, `claire:relationCount`) do not count the entities that only hidden documents have, and the relations of such entities (`collections.visible_graph_counts`).
 
@@ -871,16 +872,7 @@ A read for a curation that gets `origin_removed` is `failed` with that code. A h
 
 ### 14.4 Admin Route to Remove a Known Server
 
-`DELETE /api/admin/federation/known-servers` with `{"domain"}` (`ROUTE_POLICY` `_system("admin", "none")`; the same origin, a session with a recent sign-in, `admin_audit` `federation.known_server_remove` with the counts). Answer 200 `{"removed": true, "domain", "deleted": {"knowledge_bases", "listed_documents", "followers", "outbox_tasks", "journal_payloads"}}`; 404 `known_server_not_found`; 400 `invalid_request`, `invalid_domain`. Details: [`API_HTTP_CONTRACT.md`](API_HTTP_CONTRACT.md) and the OpenAPI document.
-
-| Deleted | Stays |
-| :--- | :--- |
-| The known server; the records of its shared knowledge bases with their theme memberships, the lists of their documents, the read state, and the reads that ended | The copies of its documents, with their origin (design Section 10.1) |
-| Its server actors as followers of the knowledge base actors of this server | The follows of this server: `outbox.sync` ends the follow of a record that is gone and keeps the follow of an actor that this server holds copies from |
-| The tasks for that server that wait: `refused` with `server_removed` | The rows of the inbox journal until their retention ends; a `failed` row keeps its payload for a replay |
-| The payload of each `processed` and `refused` row of the inbox journal of that server | A domain block |
-
-The server becomes known again at its next contact. The tab "Known servers" of `/admin/federation` has the action "Remove" with a confirmation that lists what is deleted and what stays (`console_admin.js`).
+The removal of a known server is a purge (owner decision SD4): `POST /api/admin/federation/servers/{domain}/purge` with `{"confirm": "<domain>"}` deletes all data that this server keeps about that server, also the copies of its documents, and keeps its moderation rule ([`FEDERATION.md`](FEDERATION.md) Sections 29.6 and 29.7). The route `DELETE /api/admin/federation/known-servers` and its audit action `federation.known_server_remove` are removed. The server becomes known again at its next contact. The tab "알려진 서버" of `/admin/federation` has the subcard "purge" with the numbers of what is deleted and a dialog in which the admin types the domain (`console_admin.js`).
 
 ### 14.5 Sidecar
 

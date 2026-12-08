@@ -1,7 +1,7 @@
 # Management of Federated Servers (`FEDERATED_SERVER_MANAGEMENT_DESIGN`)
 
 - **Document Identifier**: `DESIGN-FEDERATED-SERVER-MANAGEMENT-20261208`
-- **Status**: Design, not implemented (Rev. 1). The owner decisions SD1 to SD6 of Section 2 are locked (2026-12-08). The items of Section 3 are decisions of the agent that wrote this design; the owner can change each one. Section 13 has the open points.
+- **Status**: Design (Rev. 1). Units FS1 to FS7 are implemented (2026-12-08); the current behaviour is in [`FEDERATION.md`](../implementation/FEDERATION.md) Section 29. The owner decisions SD1 to SD6 of Section 2 are locked (2026-12-08). The items of Section 3 are decisions of the agent that wrote this design; the owner can change each one. Section 13 has the open points.
 - **Date**: 2026-12-08 · Base Commit `e2807aac`
 - **Visual Prototype**: [`prototypes/federated_servers_prototype.html`](prototypes/federated_servers_prototype.html)
 - **Related Documents**:
@@ -221,8 +221,8 @@ A rule with the severity `none` and no option is not stored: the admin route del
 | Timeline of an account that follows the author | Normal | Normal | No items |
 | A post that comes without a follow of the author: a mention, a reply, a boost by a followed account, a context item | Normal | No item and no notification for an account that does not follow the author | No items |
 | Opinions on the public page of a published document (Silvercord) | Shown | Not shown to a reader that is not signed in; shown to an account that follows the author | Deleted |
-| Follows in the two directions | Normal | Normal | Ended: the followers and the follows of the domain are deleted, with `Undo(Follow)` only where a delivery is permitted before the rule starts |
-| Knowledge federation (Claire server) | Normal | Each offer waits for a review, also with `kb_auto_contribution` on; the knowledge bases of the server join no local theme; the server is not on the root page (KD8, SD3) | No exchange, as now |
+| Follows in the two directions | Normal | Normal | Ended: the followers and the follows of the domain are deleted. No `Undo(Follow)` goes out: the rule applies when the deletion runs, and it permits no delivery |
+| Knowledge federation (Claire server) | Normal | Each offer waits for a review, also with `kb_auto_contribution` on; the knowledge bases of the server get no computed membership of a local theme (a pin of the admin stays); the server is not on the root page (KD8, SD3) | No exchange, as now |
 | Stored data of the domain | Kept | Kept | Deleted when the rule starts: timeline items, opinions, reactions, media, profile data, quote authorizations, notifications that name the domain. Copies of documents in knowledge bases stay (A6). |
 
 A change from `suspend` to a lower severity brings no data back.
@@ -328,8 +328,9 @@ The units of Section 12 are implemented in parallel. These names and shapes are 
 | `availability(server) -> Literal["available", "failing", "unavailable"]` | Section 7.1. |
 | `unavailable_domains(conn) -> list[str]` | In the order of the domain. |
 | `is_claire(server) -> bool`, `claire_servers(conn) -> list[KnownServer]` | `software_name == "claire-bible"` and `server_actor_iri` is not NULL. |
-| `lease_reads`, `record_read(..., server_actor_iri: str | None, user_count: int | None)`, `record_read_error`, `request_read(conn, domain) -> bool` | Section 6.4. |
+| `lease_reads`, `record_read(..., server_actor_iri: str | None, user_count: int | None)`, `record_read_error`, `request_read(conn, domain, *, now=None) -> bool` | Section 6.4. |
 | `remove_server`, `get_server`, `list_servers`, `server_view`, `add_default_server` | As now, with the new columns in the view. |
+| `backfill_existing_data(conn, client, *, own_host, now) -> int | None` | Section 6.3 item 3, at the start of the `api` process. |
 
 `src/claire/store/federation.py`. Table `federation_domain_moderation` (Section 8.2) and table `federation_server_purges (domain TEXT PRIMARY KEY, purged_at REAL NOT NULL)`.
 
@@ -339,7 +340,7 @@ The units of Section 12 are implemented in parallel. These names and shapes are 
 | `blocking_domain(conn, host) -> str | None` | As now: the domain of a rule with `suspend` that applies. |
 | `limiting_domain(conn, host) -> str | None`, `rejects_media(conn, host) -> bool`, `rejects_reports(conn, host) -> bool` | From the rule that applies. `rejects_media` and `rejects_reports` are False with `suspend`. |
 | `set_moderation_rule(conn, domain, *, severity, reject_media, reject_reports, obfuscate, note, public_comment, by, now) -> tuple[ModerationRule | None, ModerationRule | None]` | The rule before and after. A rule with `none` and no option is deleted (after: None). |
-| `remove_moderation_rule(conn, domain) -> bool`, `list_moderation_rules(conn) -> list[ModerationRule]` | |
+| `get_moderation_rule(conn, domain) -> ModerationRule | None`, `remove_moderation_rule(conn, domain) -> bool`, `list_moderation_rules(conn) -> list[ModerationRule]` | `get_moderation_rule` gives the rule stored for the domain, not a rule of a parent domain. |
 | `obfuscated_domain(domain) -> str` | Section 8.4. |
 | `server_rules(conn) -> dict` and `server_rules_etag(conn) -> str` | The answer of `GET /server-rules` (Section 14.3) and its entity tag. |
 | `record_server_purge(conn, domain, *, now)`, `recent_server_purges(conn, *, now) -> list[tuple[str, float]]` | Rows older than one day go. |
@@ -355,7 +356,9 @@ The units of Section 12 are implemented in parallel. These names and shapes are 
 | `suspend_cleanup(conn, client, domain, *, now) -> PurgeResult` | The deletions of `suspend` (Section 8.3) for the domain and its subdomains. |
 | `reject_media_cleanup(client, domain) -> PurgeResult` | Section 8.4. |
 | `purge_server(conn, client, domain, *, now) -> PurgeResult` | Section 9, for the domain only. Calls `record_server_purge`. |
-| `server_counts(conn, client, domain) -> dict[str, int]` | The numbers that the console shows and that a purge deletes. |
+| `server_counts(conn, client, domain) -> dict[str, int]` | The numbers that the console shows and that a purge deletes: the keys of `PurgeResult.deleted` without `server`, and `media_bytes`. |
+| `suspend_counts(conn, client, domain) -> dict[str, int]` | The numbers that `suspend_cleanup` deletes for the domain and its subdomains, without a deletion: the keys of `PurgeResult.deleted`, and `media_bytes`. |
+| `delete_media_files(settings, store_keys) -> int` | Deletes the media files after the two commits of the caller. |
 
 `PurgeResult`: `deleted: dict[str, int]` (keys: `followers`, `following`, `timeline_items`, `opinions`, `reactions`, `quote_authorizations`, `notifications`, `media_entries`, `client_tasks`, `knowledge_bases`, `listed_documents`, `kb_followers`, `kb_follows`, `offers`, `grants`, `outbox_tasks`, `journal_rows`, `renditions`, `document_copies`, `server`) and `media_store_keys: list[str]`.
 
@@ -370,7 +373,7 @@ All routes are sealed models, as the routes that exist.
 | `POST /server-contacts` | `{"contacts": [{"host", "reason", "verified": bool, "count": int, "last_at": float}]}` (1 to 200 items). Answer `{"stored": int, "skipped": int}`. |
 | `POST /delivery-results` | `{"results": [{"host", "succeeded": int, "failed": int, "last_success_at": float or null, "last_failure_at": float or null, "last_error": text or null}]}` (1 to 200 items). Answer `{"recorded": int, "unavailable": [host]}`: the hosts that this report made `unavailable`. |
 | `POST /delivery-gone` | `{"inbox", "status": int or null, "reason": "http" or "circuit-breaker-ttl", "actor_ids": [iri]}`. Answer `{"removed_followers": int}`. |
-| `POST /knowledge-server-reads/result` (the route that exists) | `server_actor` can be null with `ok` true (a server that is not a Claire server). New field `user_count`: int or null. |
+| `POST /knowledge-server-reads` (the route that exists) | `server_actor` can be null with `ok` true (a server that is not a Claire server). New field `user_count`: int or null. |
 
 Sidecar: a host in `unavailable` gets no delivery; a host in `suspended` is handled as a blocked domain now; for each entry of `purged` that is newer than the last one that the sidecar handled, the sidecar deletes the circuit state of the host and the cache entries that it can find by the host.
 

@@ -21,7 +21,7 @@ docs/
 │   ├── EMBEDDING_MODEL_CHANGE_DESIGN.md   # 임베딩 모델 고정(EMD1: gemini-embedding-001, 서버 관리자 선택 제거, EMW1–EMW7 구현 2026-12-07), 임베딩 사용처 U1–U7과 gemini-embedding-2 영향, 모델 변경 검토 단계 R0–R7(미착수)
 │   ├── EXPANSION_DESIGN.md
 │   ├── FEDERATION_REMOTE_READING_DESIGN.md  # FP4 구현 완료, 남은 계획 D1·D2·D4(RD12 보류)·피드 자동 적재·아이디어 I1–I3, 시각 프로토타입은 design/prototypes/, 수집 원문 보기는 구상(ideas/SOURCE_TEXT_VIEW_IDEAS.md)
-│   ├── FEDERATED_SERVER_MANAGEMENT_DESIGN.md  # 알려진 서버를 모든 ActivityPub 서버로 넓힘·가용성(failing/unavailable)·서버 중재(none/limit/suspend)·퍼지, 소유자 결정 SD1–SD6(2026-12-08), 미구현, 시각 프로토타입은 design/prototypes/federated_servers_prototype.html
+│   ├── FEDERATED_SERVER_MANAGEMENT_DESIGN.md  # 알려진 서버를 모든 ActivityPub 서버로 넓힘·가용성(failing/unavailable)·서버 중재(none/limit/suspend)·퍼지, 소유자 결정 SD1–SD6(2026-12-08), FS1–FS7 구현(→ implementation/FEDERATION.md §29), 에이전트 결정 A1–A8과 열린 점 OP1–OP4는 소유자 검토 대기, 시각 프로토타입은 design/prototypes/federated_servers_prototype.html
 │   ├── FEDERATION_GO_LIVE_DESIGN.md       # 운영 서버 연합 가동: GL1–GL3 구현(→ implementation/FEDERATION.md §7.2·§10.1), GL4(L0–L6)는 소유자 단계, 결정 GD1–GD7 확정(→ §3.1·§7.1·§8.1)
 │   ├── CONSOLE_LAYOUT_DESIGN.md           # 설정 및 관리 콘솔의 배치·탐색 초안 (CL 규칙, CQ 질문), 작업 기준 시각 프로토타입은 design/prototypes/console_modern_prototype.html
 │   ├── INGEST_ADAPTER_PLUGIN_DESIGN.md    # 적재 어댑터 플러그인화(프로젝트 플러그인 폴더·플러그인 폴더 분리·매니페스트·리비전·추종 커밋·겹침 배타 선택·관리자 켜기/끄기), PL0–PL4 구현
@@ -85,7 +85,7 @@ docs/
 │   ├── ENVIRONMENT_VARIABLES.md # 환경변수 설정 및 Pydantic 검증 매뉴얼
 │   ├── EXTERNAL_ACCESS.md      # 웹 접속, reverse proxy, 포트, 인증/CORS 경계 명세
 │   ├── EXTRACTION.md           # 추출·엔티티 해소·온톨로지·임베딩·문서 간 링크
-│   ├── FEDERATION.md           # Fedify 사이드카 연합 구현 정본 (FP1–FP4: 내부 연합 API, 탐색, 팔로워, 발행, 연합 클라이언트, 원격 읽기, 피드)
+│   ├── FEDERATION.md           # Fedify 사이드카 연합 구현 정본 (FP1–FP4: 내부 연합 API, 탐색, 팔로워, 발행, 연합 클라이언트, 원격 읽기, 피드; FS1–FS7: 알려진 서버·가용성·서버 중재·퍼지, 계약 1.29)
 │   ├── GLOSSARY.md             # 용어 정의: 지식 코어 데이터 모델 및 시스템 표준 용어집
 │   ├── GRAPH_BUNDLE_REVIEW.md  # 그래프 번들, 해소 판정 기록·히트맵·판단 기록 스트림, 검토 증거, Jev shadow 평가, 엔티티 쌍 검토(사람 판정·사전 라벨·정기 평가 보고서), 별칭 교정의 검토 증거
 │   ├── GRAPH_ENGINE.md         # 지식 그래프 엔진(배치·렌더·상호작용·카메라)과 페이지 조립·정적 자산

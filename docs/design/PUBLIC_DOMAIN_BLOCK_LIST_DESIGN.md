@@ -5,7 +5,7 @@
 - **Date**: 2026-11-19
 - **Related Documents**:
   - [`KNOWLEDGE_FEDERATION_DESIGN.md`](KNOWLEDGE_FEDERATION_DESIGN.md) Section 6.3 (admin controls, the later level "limit": KD8) and Section 8.3 (root page, KD15)
-  - [`FEDERATION.md`](../implementation/FEDERATION.md) Section 7.5 (domain blocks: routes and console) and Section 4.3 (blocked domains in the sidecar)
+  - [`FEDERATION.md`](../implementation/FEDERATION.md) Section 29 (moderation rules: data, routes, and console; a domain block is the severity `suspend`) and Section 4.3 (blocked domains in the sidecar)
   - [`FEDERATED_SERVER_MANAGEMENT_DESIGN.md`](FEDERATED_SERVER_MANAGEMENT_DESIGN.md) (owner decisions SD1 to SD6, 2026-12-08): the severity `limit`, a public comment, and the option "obfuscate domain name" of each rule. The questions BQ1 to BQ6 of this document stay open.
   - [`FEDERATION_REMOTE_READING_DESIGN.md`](FEDERATION_REMOTE_READING_DESIGN.md) Section 1.2.1 (deferred D1: blocks, hides, and reports of each account)
 

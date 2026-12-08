@@ -242,7 +242,7 @@ No agreement between admins is necessary. A Claire server with `federation` on e
 
 ### 6.2 Known Servers
 
-> Owner decision SD1 (2026-12-08): a known server is each ActivityPub server that this server had a contact with, not only a Claire server. [`FEDERATED_SERVER_MANAGEMENT_DESIGN.md`](FEDERATED_SERVER_MANAGEMENT_DESIGN.md) replaces the rule of this section and of Sections 6.3 and 6.5 when its units are implemented. The text below tells what is implemented now.
+> Owner decision SD1 (2026-12-08): a known server is each ActivityPub server that this server had a contact with, not only a Claire server. [`FEDERATED_SERVER_MANAGEMENT_DESIGN.md`](FEDERATED_SERVER_MANAGEMENT_DESIGN.md) replaces the rule of this section and of Sections 6.3 and 6.5; its units FS1 to FS7 are implemented ([`FEDERATION.md`](../implementation/FEDERATION.md) Section 29). The text below is the rule of KF1 for the Claire servers: only a Claire server takes part in the federation of shared knowledge.
 
 A Claire server becomes known when:
 
@@ -264,7 +264,7 @@ All controls are one-sided, as in Mastodon (Section 3.1).
 | `kb_auto_contribution` | Off: the accounts of this server send no automatic contributions, and this server accepts none (Section 12.3). |
 | Signed GET | Collections of shared knowledge answer only signed requests of server actors, so that domain blocks apply to reads (Section 14). |
 
-A level "limit" for domain blocks (offers from that domain always wait for approval; its knowledge bases do not join local themes) is decided as a later step after the existing block (KD8).
+A level "limit" for domain blocks (offers from that domain always wait for approval; its knowledge bases do not join local themes) is decided as a later step after the existing block (KD8). [`FEDERATED_SERVER_MANAGEMENT_DESIGN.md`](FEDERATED_SERVER_MANAGEMENT_DESIGN.md) Section 8 does this step: the domain block is the severity `suspend` of a moderation rule, and `limit` is a second severity.
 
 ### 6.4 Authority
 
@@ -283,6 +283,8 @@ A level "limit" for domain blocks (offers from that domain always wait for appro
 | Journal | The inbox journal of Section 13, with replay of a failed activity |
 
 Layout ([`CONSOLE_LAYOUT_DESIGN.md`](CONSOLE_LAYOUT_DESIGN.md) §5): the section `/admin/federation` has four tabs. "Switches and state" has the switches, the existing readiness checks, and the existing sidecar state. "Known servers" is a list with the detail of the selected server and the field to add a domain. "Blocks and suggestions" has the domain blocks and the suggestions. "Inbox journal" has the journal. The relay has no area (Section 7).
+
+[`FEDERATED_SERVER_MANAGEMENT_DESIGN.md`](FEDERATED_SERVER_MANAGEMENT_DESIGN.md) Section 11 changes this layout: three tabs ("Switches and state", "Known servers", "Inbox journal"); the domain blocks are moderation rules in the tab "Known servers".
 
 ---
 
