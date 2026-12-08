@@ -302,6 +302,7 @@ Sequence: FS1, FS2, FS3 (the list is correct and visible), then FS4, FS5, FS6, F
 | OP2 | An account follows or answers an account on an `unavailable` server. | No delivery; the account sees `server_unavailable`, and the admin can restart (A8). The other choice lets this local action try one delivery. |
 | OP3 | The public list of limited domains is not decided ([`PUBLIC_DOMAIN_BLOCK_LIST_DESIGN.md`](PUBLIC_DOMAIN_BLOCK_LIST_DESIGN.md), BQ1 to BQ6). | "Obfuscate domain name" and the public comment are stored and have no public effect until that design is decided. |
 | OP4 | Reports (`Flag`) are not received now. | "Reject reports" is stored and refuses a `Flag`; it has no other effect now. |
+| OP5 | An actor of another server can name an inbox on a third server. The failed deliveries to that inbox count for the third server, and after 7 days with no good delivery to it that server is `unavailable`: a follow or a reply of a local account to it is refused until a verified request comes from it or the admin restarts deliveries. | No protection now. Two choices: the second choice of OP2 (a local action tries one delivery), or a failure counts only for an inbox on the host of its actor. |
 
 ## 14. Implementation Pins
 
