@@ -92,6 +92,15 @@ All logs of the server are in one directory outside the data directory ([`TIME_A
 - **[code]** Existing servers: `update` adds `CB_LOG_DIR` from the template, makes the directories while the services are stopped, and moves each file of `<CB_DATA_DIR>/logs/` to `<CB_LOG_DIR>/claire/` when the target does not have that name (`_move_old_log_files`). It then removes the empty `<CB_DATA_DIR>/logs/`. A file that has the same name as a file of the target stays in `<CB_DATA_DIR>/logs/`, and `update` tells its name. A second run gives the same result. The operator does nothing.
 - `./cb-manuscript logs` adds `--timestamps` when the arguments do not have `--timestamps` or `-t`: each line then has the UTC time of the Docker record (`2026-11-30T13:36:43.367824847Z`), also the lines of a program that writes no time or no offset.
 
+### Docker resource cleanup (`cb-manuscript clean`)
+
+`ops/cb_manuscript.py::command_clean` removes only resources of the current Compose project (`runtime.project`, `CB_PROJECT_NAME`). Other projects on the same Docker host keep their containers, images, and caches.
+
+- Legacy containers of exact names (`LEGACY_CONTAINERS`) and stopped containers of the project (`docker compose rm -f`).
+- `clean`: `docker image prune -f --filter label=com.docker.compose.project=<project>` (dangling images of the project). `clean --all`: the same command with `-a` (all unused images of the project). Compose puts this label on each image that it builds. A dangling image from a rebuild keeps the label.
+- Pulled base images (for example `python`, `nginx`, `denoland/deno`) have no project label and stay.
+- The command does not prune the BuildKit cache. The default builder shares this cache with all projects of the host, and `docker builder prune` has no project filter. The `--builder` option was removed.
+
 ### 개인 지식베이스 공개 설정 및 롤백
 
 익명 공개 읽기 제어는 환경변수가 아니라 각 개인 지식베이스의 `knowledge_bases.is_public` 컬럼으로 관리한다([`SCHEMA_VERSIONING.md`](SCHEMA_VERSIONING.md) v48). 인증 전용으로 운영하려면 개인 KB의 공개 설정을 비공개(`is_public=0`)로 전환한다. reverse proxy의 `/search` per-IP 제한과 backend 방화벽은 별도로 유지한다.

@@ -1692,8 +1692,9 @@ def test_clean_removes_legacy_stopped_containers_and_prunes_images(tmp_path):
     # Check compose rm
     compose_rm = [c for c in commands if "rm" in c and "-f" in c and "docker" in c]
     assert len(compose_rm) >= 1
-    # Check image prune
-    assert ["docker", "image", "prune", "-f"] in commands
+    # Check that the image prune selects only images of this project
+    assert ["docker", "image", "prune", "-f", "--filter", "label=com.docker.compose.project=claire-bible"] in commands
+    assert not any(cmd[:3] == ["docker", "builder", "prune"] for cmd in commands)
 
 
 def test_clean_dry_run_does_not_mutate(tmp_path):
@@ -1716,7 +1717,7 @@ def test_clean_dry_run_does_not_mutate(tmp_path):
         assert "prune" not in cmd
 
 
-def test_clean_with_all_and_builder_options(tmp_path):
+def test_clean_all_prunes_only_project_images(tmp_path):
     _write_layout(tmp_path, dev=False)
 
     with patch.object(cb.subprocess, "run", side_effect=_fake_success) as run:
@@ -1724,8 +1725,30 @@ def test_clean_with_all_and_builder_options(tmp_path):
         assert code == 0
 
     commands = _commands(run)
-    assert ["docker", "image", "prune", "-a", "-f"] in commands
-    assert ["docker", "builder", "prune", "-f"] in commands
+    prunes = [cmd for cmd in commands if "prune" in cmd]
+    # The only prune is the image prune with the project label. The shared BuildKit cache and images of other projects stay.
+    assert prunes == [["docker", "image", "prune", "-a", "-f", "--filter", "label=com.docker.compose.project=claire-bible"]]
+
+
+def test_dev_clean_uses_dev_project_label(tmp_path):
+    _write_layout(tmp_path, dev=True)
+
+    with patch.object(cb.subprocess, "run", side_effect=_fake_success) as run:
+        code = cb.main(["dev", "clean", "--all"], root=tmp_path)
+        assert code == 0
+
+    prunes = [cmd for cmd in _commands(run) if "prune" in cmd]
+    assert prunes == [["docker", "image", "prune", "-a", "-f", "--filter", "label=com.docker.compose.project=claire-bible-dev"]]
+
+
+def test_clean_rejects_removed_builder_option(tmp_path):
+    _write_layout(tmp_path, dev=False)
+
+    with patch.object(cb.subprocess, "run", side_effect=_fake_success) as run:
+        code = cb.main(["clean", "--builder"], root=tmp_path)
+
+    assert code != 0
+    assert not any("prune" in cmd for cmd in _commands(run))
 
 
 def test_clean_legacy_only_skips_compose_and_images(tmp_path):
@@ -1744,8 +1767,7 @@ def test_clean_legacy_only_skips_compose_and_images(tmp_path):
     commands = _commands(run)
     assert ["docker", "rm", "-f", "claire_bot"] in commands
     # Should not prune images or run compose rm
-    assert ["docker", "image", "prune", "-f"] not in commands
-    assert ["docker", "builder", "prune", "-f"] not in commands
+    assert not any("prune" in cmd for cmd in commands)
 
 
 def test_source_revision_detects_embedded_file_and_env(tmp_path, monkeypatch):
