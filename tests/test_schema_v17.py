@@ -65,12 +65,14 @@ def test_v16_database_migrates_and_the_migration_is_idempotent(tmp_path: Path, m
         assert not {"federation_followers", "federation_tombstones", "federation_domain_blocks"} & _tables(conn)
         dbm.init_db(conn)
         assert dbm.require_current_schema(conn) == dbm.SCHEMA_VERSION
-        assert {"federation_followers", "federation_tombstones", "federation_domain_blocks"} <= _tables(conn)
+        # The table of the domain blocks of version 17 is the table of the moderation rules from version 76.
+        assert {"federation_followers", "federation_tombstones", "federation_domain_moderation"} <= _tables(conn)
+        assert "federation_domain_blocks" not in _tables(conn)
         assert conn.execute("SELECT username FROM accounts WHERE public_id=116412345678901234").fetchone()[0] == "alice"
         account_id = conn.execute("SELECT id FROM accounts WHERE username='alice'").fetchone()[0]
         _follow(conn, account_id)
         fed.add_tombstone(conn, 5, "actor", gone_at=NOW)
-        fed.add_domain_block(conn, "bad.example", created_by=dbm.ADMIN_ACCOUNT_ID, now=NOW)
+        fed.set_moderation_rule(conn, "bad.example", severity="suspend", reject_media=False, reject_reports=False, obfuscate=False, note="", public_comment="", by=dbm.ADMIN_ACCOUNT_ID, now=NOW)
         conn.commit()
         first = list(conn.iterdump())
         dbm.init_db(conn)
@@ -151,12 +153,14 @@ def test_tombstone_keeps_its_first_time_and_has_no_account_reference(conn: sqlit
 
 
 def test_domain_blocks_are_normalized_and_apply_to_subdomains(conn: sqlite3.Connection) -> None:
-    block, made = fed.add_domain_block(conn, "  Bad.Example. ", created_by=dbm.ADMIN_ACCOUNT_ID, note="spam", now=NOW)
-    assert made and block == fed.DomainBlock("bad.example", NOW, dbm.ADMIN_ACCOUNT_ID, "spam")
-    assert fed.add_domain_block(conn, "BAD.example", created_by=dbm.ADMIN_ACCOUNT_ID, note="other", now=NOW + 1) == (block, False)
-    assert fed.add_domain_block(conn, "bücher.example", created_by=dbm.ADMIN_ACCOUNT_ID, now=NOW)[0].domain == "xn--bcher-kva.example"
-    fed.add_domain_block(conn, "192.0.2.7", created_by=dbm.ADMIN_ACCOUNT_ID, now=NOW)
-    assert [b.domain for b in fed.list_domain_blocks(conn)] == ["192.0.2.7", "bad.example", "xn--bcher-kva.example"]
+    before, block = fed.set_moderation_rule(conn, "  Bad.Example. ", severity="suspend", reject_media=False, reject_reports=False, obfuscate=False, note="spam", public_comment="", by=dbm.ADMIN_ACCOUNT_ID, now=NOW)
+    assert before is None and block == fed.ModerationRule("bad.example", "suspend", False, False, False, "spam", "", NOW, dbm.ADMIN_ACCOUNT_ID, NOW, dbm.ADMIN_ACCOUNT_ID)
+    # A call with the same values changes no row.
+    assert fed.set_moderation_rule(conn, "BAD.example", severity="suspend", reject_media=False, reject_reports=False, obfuscate=False, note="spam", public_comment="", by=dbm.ADMIN_ACCOUNT_ID, now=NOW + 1) == (block, block)
+    _before, idn = fed.set_moderation_rule(conn, "bücher.example", severity="suspend", reject_media=False, reject_reports=False, obfuscate=False, note="", public_comment="", by=dbm.ADMIN_ACCOUNT_ID, now=NOW)
+    assert idn is not None and idn.domain == "xn--bcher-kva.example"
+    fed.set_moderation_rule(conn, "192.0.2.7", severity="suspend", reject_media=False, reject_reports=False, obfuscate=False, note="", public_comment="", by=dbm.ADMIN_ACCOUNT_ID, now=NOW)
+    assert [rule.domain for rule in fed.list_moderation_rules(conn)] == ["192.0.2.7", "bad.example", "xn--bcher-kva.example"]
 
     assert fed.blocking_domain(conn, fed.iri_host("https://bad.example/users/x")) == "bad.example"
     assert fed.blocking_domain(conn, fed.iri_host("https://Deep.Sub.BAD.example:8443/users/x")) == "bad.example"
@@ -165,8 +169,8 @@ def test_domain_blocks_are_normalized_and_apply_to_subdomains(conn: sqlite3.Conn
     assert fed.blocking_domain(conn, fed.iri_host("http://192.0.2.7:8766/users/x")) == "192.0.2.7"
     assert fed.blocking_domain(conn, "2.7") is None
 
-    assert fed.remove_domain_block(conn, "Bad.Example") is True
-    assert fed.remove_domain_block(conn, "bad.example") is False
+    assert fed.remove_moderation_rule(conn, "Bad.Example") is True
+    assert fed.remove_moderation_rule(conn, "bad.example") is False
     assert fed.blocking_domain(conn, "bad.example") is None
 
 

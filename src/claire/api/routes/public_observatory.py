@@ -10,7 +10,8 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
-from ...federation.knowledge import known_servers, remote_kbs
+from ...federation import known_servers
+from ...federation.knowledge import remote_kbs
 from ...i18n import t
 from ...i18n.locales import LocaleCode
 from ...store import accounts as accounts_store

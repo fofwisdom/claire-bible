@@ -400,7 +400,7 @@ def test_opinions_view_custom_frame_url_fn_and_remote_rendition_item_post(intern
     conn = dbm.connect_existing(internal.settings.db_file)
     try:
         alice_session = accounts_store.create_account_session(conn, account_id=internal.alice, scope="owner")
-        conn.execute("INSERT INTO federation_domain_blocks (domain, created_at, created_by, note) VALUES ('blocked.example', ?, 1, 'spam') ON CONFLICT(domain) DO NOTHING", (NOW,))
+        conn.execute("INSERT INTO federation_domain_moderation (domain, severity, created_at, created_by, updated_at, updated_by, note) VALUES ('blocked.example', 'suspend', ?, 1, ?, 1, 'spam') ON CONFLICT(domain) DO NOTHING", (NOW, NOW))
         conn.execute(
             "INSERT INTO remote_renditions (iri, domain, source_key, template, template_version, rendition_of, account_iri, account_handle, account_name, name, url, updated, body_iri, body_hash, cached_body_hash, body_html, body_source, fetched_at, expires_at) "
             "VALUES (?, 'b.example', ?, 'standard', 'standard-v1', NULL, 'https://b.example/ap/actors/1', '@bob@b.example', 'Bob', 'Remote Title', 'https://b.example/view/1', '2027-01-15T08:05:20Z', ?, ?, ?, '<p>Remote body</p>', 'body', ?, ?)",
@@ -588,7 +588,7 @@ def test_own_post_resolves_document_rendition_active_note_and_skips_deleted_note
 
 def test_contract_128_ancestors_excluded_from_opinions_counts_tab_replies_and_cap(internal, monkeypatch):  # noqa: F811
     from claire.api import federation_opinion_routes
-    from claire.federation.knowledge import known_servers
+    from claire.federation import known_servers
 
     note_id = 7401
     note_iri = f"{ORIGIN}/ap/objects/{note_id}"
@@ -601,8 +601,8 @@ def test_contract_128_ancestors_excluded_from_opinions_counts_tab_replies_and_ca
 
     conn = dbm.connect_existing(internal.settings.db_file)
     try:
-        known_servers.note_server(conn, "claire-peer.example", source="admin", added_by=1, now=NOW)
-        known_servers.record_read(conn, "claire-peer.example", server_actor_iri="https://claire-peer.example/ap/actors/server", software_name="claire-bible", software_version="1.0", shared_kb_count=1, now=NOW)
+        known_servers.note_contact(conn, "claire-peer.example", source="admin", added_by=1, now=NOW)
+        known_servers.record_read(conn, "claire-peer.example", server_actor_iri="https://claire-peer.example/ap/actors/server", software_name="claire-bible", software_version="1.0", shared_kb_count=1, user_count=None, now=NOW)
         conn.commit()
     finally:
         conn.close()

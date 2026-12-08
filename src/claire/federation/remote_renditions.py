@@ -29,7 +29,8 @@ from typing import Any
 import nh3
 
 from ..store import federation as federation_store
-from .knowledge import access, known_servers, vocabulary
+from . import known_servers
+from .knowledge import access, vocabulary
 
 __all__ = [
     "INDEX_ITEMS_MAX",

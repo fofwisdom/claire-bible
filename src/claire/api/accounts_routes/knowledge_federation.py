@@ -24,7 +24,8 @@ from starlette.routing import Route
 
 from ...collaboration import auto_contribution
 from ...federation.knowledge import handlers as kf_handlers  # noqa: F401 - the import installs the handlers of unit KF3 in the journal
-from ...federation.knowledge import actors, journal, known_servers, outbox, remote_documents, remote_kbs
+from ...federation import known_servers
+from ...federation.knowledge import actors, journal, outbox, remote_documents, remote_kbs
 from ...store import auth_db
 from ...store import federation as federation_store
 from ..principal import Principal, request_principal
@@ -144,7 +145,7 @@ def routes(ctx: AccountsContext) -> list[Route]:
         def _execute() -> tuple[dict[str, Any], bool]:
             conn = open_db(ctx)
             try:
-                server, made = known_servers.note_server(conn, domain, source="admin", added_by=admin_id, now=time.time())
+                server, made = known_servers.note_contact(conn, domain, source="admin", added_by=admin_id, now=time.time(), inbound=False)
                 conn.commit()
                 view = known_server_view(conn, server)
             finally:

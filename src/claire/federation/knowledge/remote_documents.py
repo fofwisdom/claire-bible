@@ -29,7 +29,8 @@ from ...collaboration import worldview
 from ...store import federation as federation_store
 from ...store import kb_collab
 from ...store import themes as themes_store
-from . import access, known_servers, remote_kbs, vocabulary
+from .. import known_servers
+from . import access, remote_kbs, vocabulary
 from .. import remote_renditions
 
 __all__ = [
@@ -193,7 +194,7 @@ def request_listing(conn: sqlite3.Connection, source: remote_kbs.RemoteKnowledge
         return last
     conn.execute("DELETE FROM kf_remote_reads WHERE status!='pending' AND finished_at < ?", (now - _READ_RETENTION_SECONDS,))
     cur = conn.execute("INSERT INTO kf_remote_reads (kind, kb_iri, domain, url, status, started_at) VALUES ('documents', ?, ?, ?, 'pending', ?)", (source.iri, source.domain, remote_kbs.documents_url(source), now))
-    known_servers.note_server(conn, source.domain, source="local_read", now=now)
+    known_servers.note_contact(conn, source.domain, source="local_read", now=now, inbound=False)
     read = get_read(conn, int(cur.lastrowid))
     assert read is not None
     return read
@@ -228,7 +229,7 @@ def request_document(conn: sqlite3.Connection, source: remote_kbs.RemoteKnowledg
         "INSERT INTO kf_remote_reads (kind, kb_iri, domain, url, target_iri, kb_id, account_id, status, started_at) VALUES ('document', ?, ?, ?, ?, ?, ?, 'pending', ?)",
         (source.iri, source.domain, document_iri, document_iri, int(kb_id), int(account_id), now),
     )
-    known_servers.note_server(conn, source.domain, source="local_curation", now=now)
+    known_servers.note_contact(conn, source.domain, source="local_curation", now=now, inbound=False)
     read = get_read(conn, int(cur.lastrowid))
     assert read is not None
     return read

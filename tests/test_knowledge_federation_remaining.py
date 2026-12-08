@@ -119,7 +119,7 @@ def test_the_recent_activity_has_the_three_kinds_and_names_only_a_public_account
         conn.execute(offer, ("o3", 2, "x", cities.iri, "c.example", "doc_3", "accepted", f"{cities.iri}/documents/3", 200.0))
         conn.execute(offer, ("o4", 3, "x", "https://d.example/ap/kb/1", "d.example", "doc_4", "accepted", "https://d.example/ap/kb/1/documents/4", 500.0))
         conn.execute(offer, ("o5", 3, "x", cities.iri, "c.example", "doc_5", "pending", None, None))
-        federation_store.add_domain_block(conn, "d.example", created_by=1, now=1.0)
+        federation_store.set_moderation_rule(conn, "d.example", severity="suspend", reject_media=False, reject_reports=False, obfuscate=False, note="", public_comment="", by=1, now=1.0)
         # Decision GD8: ann has a private profile but is still an active account with a USERNAME, so she is named.
         conn.execute("UPDATE accounts SET profile_public=0 WHERE id=2")
         copy = "INSERT INTO kb_contributions (public_id, kb_id, document_id, origin, curator_account_id, state, approved_at, approved_by_account_id, contributed_at, updated_at, remote_source_kb_iri, remote_source_iri, remote_root_iri) VALUES (?, ?, ?, 'curation', 2, ?, ?, 2, ?, ?, ?, ?, ?)"
@@ -229,12 +229,12 @@ def test_the_receiver_refuses_an_update_that_is_not_newer_and_a_read_keeps_a_new
     # A read whose item is older than the record keeps the record (an ``Update`` came after the read started), and counts it as seen; a newer item changes it.
     def _read(item: dict) -> int | None:
         def _work(conn) -> int | None:
-            known = conn.execute("SELECT 1 FROM kf_known_servers WHERE domain='c.example'").fetchone()
+            known = conn.execute("SELECT 1 FROM federation_known_servers WHERE domain='c.example'").fetchone()
             if known is None:
-                from claire.federation.knowledge import known_servers
+                from claire.federation import known_servers
 
-                known_servers.note_server(conn, "c.example", source="admin", added_by=1, now=b.now)
-                known_servers.record_read(conn, "c.example", server_actor_iri=f"{C}/ap/actors/server", software_name="claire-bible", software_version="1", shared_kb_count=None, now=b.now)
+                known_servers.note_contact(conn, "c.example", source="admin", added_by=1, now=b.now)
+                known_servers.record_read(conn, "c.example", server_actor_iri=f"{C}/ap/actors/server", software_name="claire-bible", software_version="1", shared_kb_count=None, user_count=None, now=b.now)
             conn.execute("DELETE FROM kf_remote_kb_reads WHERE domain='c.example'")
             assert remote_kbs.lease_reads(conn, now=b.now, limit=5) == ["c.example"]
             remote_kbs.record_batch(conn, "c.example", items=[item], origin=b.origin, now=b.now + 1)

@@ -35,7 +35,8 @@ from ...core import ids
 from ...store import federation as federation_store
 from ...store import kb_collab
 from ...store import themes as themes_store
-from . import access, actors, collections, known_servers, remote_kbs, vocabulary
+from .. import known_servers
+from . import access, actors, collections, remote_kbs, vocabulary
 
 __all__ = [
     "LEASE_SECONDS",
@@ -291,7 +292,7 @@ def _sync_follows(conn: sqlite3.Connection, *, origin: str, now: float) -> None:
             continue
         row = {"kb_iri": iri, "follow_iri": f"{_server_actor(origin)}#follows/{secrets.token_hex(12)}"}
         conn.execute("INSERT INTO kf_follows (kb_iri, domain, follow_iri, state, created_at) VALUES (?, ?, ?, 'pending', ?)", (iri, domain, row["follow_iri"], now))
-        known_servers.note_server(conn, domain, source=source, now=now)
+        known_servers.note_contact(conn, domain, source=source, now=now, inbound=False)
         enqueue(conn, _follow_activity(row, origin), signer=SERVER_SIGNER, recipients=[iri], origin=origin, now=now)
 
 

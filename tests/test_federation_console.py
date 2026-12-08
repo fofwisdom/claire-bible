@@ -127,7 +127,7 @@ def _followers(settings: _Settings, account_id: int) -> list[str]:
 
 
 def _blocks(settings: _Settings) -> list[str]:
-    return _db(settings, lambda conn: [block.domain for block in federation_store.list_domain_blocks(conn)])
+    return _db(settings, lambda conn: [rule.domain for rule in federation_store.list_moderation_rules(conn) if rule.severity == "suspend"])
 
 
 def _audit_rows(settings: _Settings) -> list[tuple[int, str, dict[str, Any] | None]]:
@@ -215,9 +215,9 @@ def test_status_counts_the_servers_of_the_followers_without_blocked_hosts_and_wi
     _follow(env.settings, env.alpha, f"{PUBLIC_URL}/ap/actors/{BETA_PUBLIC_ID}", at=105.0)
 
     def _prepare(conn) -> None:
-        federation_store.add_domain_block(conn, "blocked.example", created_by=1, now=106.0)
+        federation_store.set_moderation_rule(conn, "blocked.example", severity="suspend", reject_media=False, reject_reports=False, obfuscate=False, note="", public_comment="", by=1, now=106.0)
         conn.execute("UPDATE federation_followers SET shared_inbox_iri='https://sub.blocked.example/inbox' WHERE actor_iri=?", (DAVE,))
-        conn.execute("INSERT INTO kf_known_servers (domain, source, created_at, last_contact_at, software_name, software_version) VALUES ('other.example', 'admin', 1, 1, 'claire-bible', '1.0'), ('remote.example', 'admin', 1, 1, 'mastodon', '4.5')")
+        conn.execute("INSERT INTO federation_known_servers (domain, source, created_at, last_contact_at, software_name, software_version) VALUES ('other.example', 'admin', 1, 1, 'claire-bible', '1.0'), ('remote.example', 'admin', 1, 1, 'mastodon', '4.5')")
         conn.commit()
 
     _db(env.settings, _prepare)
@@ -428,7 +428,7 @@ def test_domain_block_refuses_a_body_outside_the_model(env, method, payload, err
 
 @pytest.mark.parametrize("method,payload", [("GET", None), ("POST", {"domain": "spam.example"}), ("DELETE", {"domain": "kept.example"})])
 def test_member_and_anonymous_principal_cannot_read_or_change_domain_blocks(env, method, payload):
-    _db(env.settings, lambda conn: federation_store.add_domain_block(conn, "kept.example", created_by=1, now=50.0))
+    _db(env.settings, lambda conn: federation_store.set_moderation_rule(conn, "kept.example", severity="suspend", reject_media=False, reject_reports=False, obfuscate=False, note="", public_comment="", by=1, now=50.0))
     kwargs = {} if payload is None else {"json": payload}
 
     for session in (env.alpha_session, None):
@@ -441,7 +441,7 @@ def test_member_and_anonymous_principal_cannot_read_or_change_domain_blocks(env,
 
 
 def test_bearer_credential_of_the_admin_cannot_change_domain_blocks(env):
-    _db(env.settings, lambda conn: federation_store.add_domain_block(conn, "kept.example", created_by=1, now=50.0))
+    _db(env.settings, lambda conn: federation_store.set_moderation_rule(conn, "kept.example", severity="suspend", reject_media=False, reject_reports=False, obfuscate=False, note="", public_comment="", by=1, now=50.0))
     bearer = bearer_headers(env.settings.db_file, account_id=1, scope="owner")
 
     added = env.client.request("POST", BLOCKS_PATH, headers=bearer, json={"domain": "spam.example"})
@@ -456,7 +456,7 @@ def test_bearer_credential_of_the_admin_cannot_change_domain_blocks(env):
 
 
 def test_domain_block_change_needs_recent_authentication_and_the_same_origin(env):
-    _db(env.settings, lambda conn: federation_store.add_domain_block(conn, "kept.example", created_by=1, now=50.0))
+    _db(env.settings, lambda conn: federation_store.set_moderation_rule(conn, "kept.example", severity="suspend", reject_media=False, reject_reports=False, obfuscate=False, note="", public_comment="", by=1, now=50.0))
     stale = _session(env.settings, 1, authenticated_ago=STALE)
 
     for method, payload in (("POST", {"domain": "spam.example"}), ("DELETE", {"domain": "kept.example"})):
@@ -502,7 +502,7 @@ def test_settings_section_shows_the_handle_and_the_follower_count_and_no_admin_m
 
 
 def test_admin_section_shows_the_switch_and_the_blocks_and_is_hidden_from_a_member(env):
-    _db(env.settings, lambda conn: federation_store.add_domain_block(conn, "spam.example", created_by=1, note="<b>wave</b>", now=50.0))
+    _db(env.settings, lambda conn: federation_store.set_moderation_rule(conn, "spam.example", severity="suspend", reject_media=False, reject_reports=False, obfuscate=False, note="<b>wave</b>", public_comment="", by=1, now=50.0))
 
     admin_page = env.client.request("GET", "/admin/federation", session=env.admin)
     member_page = env.client.request("GET", "/admin/federation", session=env.alpha_session)

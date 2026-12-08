@@ -38,7 +38,8 @@ from starlette.routing import BaseRoute, Route
 from pathlib import Path
 
 from ..core import ids
-from ..federation.knowledge import access, actors, journal, known_servers, outbox, remote_documents, remote_kbs, vocabulary
+from ..federation import known_servers
+from ..federation.knowledge import access, actors, journal, outbox, remote_documents, remote_kbs, vocabulary
 from ..federation.knowledge import collections as kf_collections
 from ..federation.knowledge import handlers as kf_handlers  # noqa: F401 - the import installs the handlers of unit KF3 in the journal
 from ..store import actor_keys, auth_db, kb_collab
@@ -555,7 +556,7 @@ def knowledge_internal_routes(settings: Any, *, now: Callable[[], float], origin
             try:
                 if result.ok:
                     assert result.server_actor is not None and result.software_name is not None and result.software_version is not None
-                    recorded = known_servers.record_read(conn, result.domain, server_actor_iri=result.server_actor, software_name=result.software_name, software_version=result.software_version, shared_kb_count=result.shared_kb_count, now=now())
+                    recorded = known_servers.record_read(conn, result.domain, server_actor_iri=result.server_actor, software_name=result.software_name, software_version=result.software_version, shared_kb_count=result.shared_kb_count, user_count=None, now=now())
                 else:
                     assert result.error is not None
                     recorded = known_servers.record_read_error(conn, result.domain, error=result.error, now=now())

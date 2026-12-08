@@ -199,7 +199,7 @@ The sidecar registers `federation.setOutboxPermanentFailureHandler`. New interna
 
 ### 8.2 Data
 
-`federation_domain_blocks` becomes `federation_domain_moderation` (A5). A rule applies to its domain and to each subdomain, as a block does now. The most specific rule of a host applies.
+`federation_domain_blocks` becomes `federation_domain_moderation` (A5). A rule applies to its domain and to each subdomain, as a block does now. When more than one rule applies to a host, the highest severity applies, and each option that one of the rules has applies. Thus a weaker rule of a subdomain does not end the `suspend` of a parent domain, and the lists that the sidecar gets are exact.
 
 | Column | Meaning |
 | :--- | :--- |
@@ -335,7 +335,7 @@ The units of Section 12 are implemented in parallel. These names and shapes are 
 
 | Function | Contract |
 | :--- | :--- |
-| `moderation_rule(conn, host) -> ModerationRule | None` | The most specific rule of the host or of a parent domain. `ModerationRule`: `domain`, `severity`, `reject_media`, `reject_reports`, `obfuscate`, `note`, `public_comment`, `created_at`, `created_by`, `updated_at`, `updated_by`. |
+| `moderation_rule(conn, host) -> ModerationRule | None` | The rule of the host or of a parent domain with the highest severity (equal severities: the most specific one). `ModerationRule`: `domain`, `severity`, `reject_media`, `reject_reports`, `obfuscate`, `note`, `public_comment`, `created_at`, `created_by`, `updated_at`, `updated_by`. |
 | `blocking_domain(conn, host) -> str | None` | As now: the domain of a rule with `suspend` that applies. |
 | `limiting_domain(conn, host) -> str | None`, `rejects_media(conn, host) -> bool`, `rejects_reports(conn, host) -> bool` | From the rule that applies. `rejects_media` and `rejects_reports` are False with `suspend`. |
 | `set_moderation_rule(conn, domain, *, severity, reject_media, reject_reports, obfuscate, note, public_comment, by, now) -> tuple[ModerationRule | None, ModerationRule | None]` | The rule before and after. A rule with `none` and no option is deleted (after: None). |

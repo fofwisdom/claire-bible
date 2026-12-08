@@ -85,8 +85,8 @@ def account_federation_status(ctx: AccountsContext, conn: sqlite3.Connection, ac
     }
 
 
-def domain_block_view(block: federation_store.DomainBlock) -> dict[str, Any]:
-    """Return the API form of one blocked domain. The account that made the block is not in the result."""
+def domain_block_view(block: federation_store.ModerationRule) -> dict[str, Any]:
+    """Return the API form of one blocked domain (a moderation rule with ``suspend``). The account that made the block is not in the result."""
     return {"domain": block.domain, "note": block.note, "created_at": block.created_at}
 
 
@@ -140,7 +140,7 @@ def settings_federation_body(ctx: AccountsContext, *, account: accounts_store.Ac
 # --- /admin/federation ----------------------------------------------------------
 
 
-def _domain_block_rows_html(blocks: list[federation_store.DomainBlock]) -> str:
+def _domain_block_rows_html(blocks: list[federation_store.ModerationRule]) -> str:
     if not blocks:
         return f'<tr data-domain-block-empty><td colspan="4" style="color:var(--muted);text-align:center;">{escape(t("console.federation.blocks.empty"))}</td></tr>'
     return "".join(
@@ -204,7 +204,7 @@ def admin_federation_body(ctx: AccountsContext) -> tuple[str, dict[str, Any]]:
     try:
         store = accounts_store.AccountStore(conn)
         mode = store.server_mode()
-        blocks = federation_store.list_domain_blocks(conn)
+        blocks = [rule for rule in federation_store.list_moderation_rules(conn) if rule.severity == "suspend"]
         reading = federation_client_store.get_reading_settings(conn)
     finally:
         conn.close()

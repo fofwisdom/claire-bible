@@ -404,7 +404,7 @@ def test_e2e_remote_server_follows_an_actor_of_a_real_claire(tmp_path):
         store.complete_setup(1, username="admin_kim", display_name="Admin Kim")
         store.set_setting("mode", "network", updated_by=1)
         conn.execute("INSERT INTO accounts (public_id, username, role, status, display_name, profile_public, created_at, activated_at, updated_at) VALUES (?, 'alice', 'member', 'active', 'Alice Kim', 1, 0, 1800000100.5, 0)", (ALICE_PUBLIC_ID,))
-        federation_store.add_domain_block(conn, "blocked.example", created_by=1, now=time.time())
+        federation_store.set_moderation_rule(conn, "blocked.example", severity="suspend", reject_media=False, reject_reports=False, obfuscate=False, note="", public_comment="", by=1, now=time.time())
         conn.commit()
         alice = store.find_by_username("alice").id
     finally:
@@ -481,7 +481,7 @@ def test_e2e_published_document_arrives_at_a_test_inbox(tmp_path):
             conn.execute("INSERT INTO documents (id, kb_id, title, detail, detail_format, detail_html, hidden, fetched_at) VALUES (?, 31, ?, ?, 'md', ?, 0, 1)", (doc_id, title, "Hello **world**\n\n<script>alert(1)</script>", "<p>Hello <strong>world</strong></p><script>alert(1)</script>"))
         # The first document has a rendition "concise": its publication makes the rendition object (DOCUMENT_RENDITIONS_AND_PUBLICATION_DESIGN.md phase E4b).
         conn.execute("INSERT INTO document_renditions (document_id, kb_id, template, template_version, detail, detail_html, model_lineage, created_at, updated_at) VALUES ('doc-1', 31, 'concise', 'concise-v1', '= Short\n\nA short body.', '<p>A short body.</p>', '{}', 1, 1)")
-        federation_store.add_domain_block(conn, "blocked.example", created_by=1, now=time.time())
+        federation_store.set_moderation_rule(conn, "blocked.example", severity="suspend", reject_media=False, reject_reports=False, obfuscate=False, note="", public_comment="", by=1, now=time.time())
         for host in ("remote.example", "blocked.example"):
             federation_store.upsert_follower(conn, account_id=alice, actor_iri=f"https://{host}/users/bob", inbox_iri=f"https://{host}/users/bob/inbox", shared_inbox_iri=f"https://{host}/inbox", salt=store.id_salt(), now=time.time())
         conn.commit()

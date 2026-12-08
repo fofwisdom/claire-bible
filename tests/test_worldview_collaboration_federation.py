@@ -14,7 +14,8 @@ import pytest
 
 from claire.collaboration import auto_contribution, contributions, reputation, worldview
 from claire.extract.provider import MockProvider
-from claire.federation.knowledge import actors, grants, handlers, journal, known_servers, offers, remote_documents, remote_kbs, vocabulary
+from claire.federation import known_servers
+from claire.federation.knowledge import actors, grants, handlers, journal, offers, remote_documents, remote_kbs, vocabulary
 from claire.ontology.base import Document, normalize_name
 from claire.store import db as dbm
 from claire.store import kb_collab
@@ -555,7 +556,7 @@ def test_federation_actors_offers_handlers_and_remote_kbs_quarantine(tmp_path: P
         }
 
         def _setup_flip(conn: sqlite3.Connection) -> tuple[int, int]:
-            known_servers.note_server(conn, "b.example", source="admin", added_by=1, now=a.now)
+            known_servers.note_contact(conn, "b.example", source="admin", added_by=1, now=a.now)
             remote_kbs._store(conn, kb_item, "b.example", None, now=a.now)
             rec = remote_kbs.get_by_iri(conn, b_fic_iri)
             assert rec is not None
@@ -620,7 +621,7 @@ def test_remote_recheck_blocks_quarantined_kb_without_mutating_revisions_or_docu
         source_doc_iri = f"{remote_kb_iri}/documents/doc-r1"
 
         def _seed_quarantined_recheck(conn: sqlite3.Connection) -> int:
-            known_servers.note_server(conn, "remote.example", source="admin", added_by=1, now=a.now)
+            known_servers.note_contact(conn, "remote.example", source="admin", added_by=1, now=a.now)
             kb_item = {
                 **{k: v for k, v in fixture("objects", "knowledge_base").items() if k != "@context"},
                 "id": remote_kb_iri,

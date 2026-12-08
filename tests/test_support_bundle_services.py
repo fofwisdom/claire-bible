@@ -83,7 +83,7 @@ def _seed(data_dir: Path, now: float) -> StubSettings:
         ("https://a.example/act/1", "offer", "1", "https://b.example/actor", "b.example", "pending", 3, "http_503", now - 7200, now - 600),
     )
     conn.execute(
-        "INSERT INTO kf_known_servers (domain, source, created_at, error_count, last_error, last_error_at) VALUES (?,?,?,?,?,?)",
+        "INSERT INTO federation_known_servers (domain, source, created_at, error_count, last_error, last_error_at) VALUES (?,?,?,?,?,?)",
         ("b.example", "admin", now - 86400, 4, "timeout reading https://b.example/kb/9/?token=abc", now - 60),
     )
     conn.execute(
@@ -172,7 +172,7 @@ def test_support_bundle_has_the_subsystem_members_without_secrets(tmp_path: Path
     assert server["kf_outbox"]["groups"][0]["status"] == "pending"
     assert server["kf_outbox_errors"] == [{"error_code": "http_503", "recipient_domain": "b.example", "count": 1, "last_at": server["kf_outbox_errors"][0]["last_at"]}]
     assert server["kf_outbox_retries"]["pending_overdue_1h"] == 1
-    known = server["kf_known_servers"][0]
+    known = server["federation_known_servers"][0]
     assert known["domain"] == "b.example" and known["error_count"] == 4 and "[URL]" in known["last_error"]
 
     client = json.loads(members["federation/client_db.json"])

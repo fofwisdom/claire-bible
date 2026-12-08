@@ -17,7 +17,7 @@ v13은 사용자 기능을 더하지 않은 version이다. v9의 테이블, 컬�
 | 14 | 직전 version | 단일 SQLite DB 통합, 테마 파티셔닝(`kb_id`), 다중 사용자/신디케이션 지원, 볼트 서브시스템 영구 제거. 멱등 마이그레이션 후 v15로 전환 |
 | 15 | 직전 version | 계정(`accounts`), 퇴역 USERNAME, 서버 설정, 테마·자격증명의 계정 귀속 |
 | 16 | 직전 version (아래 "v16" 절) | 테마 번호(`number`), `visibility_epoch`, 임베딩 열, 레거시 호스트(`legacy_hosts`, v75에서 제거) |
-| 17 | 직전 version (아래 "v17" 절) | 연합 팔로워(`federation_followers`), 툼스톤(`federation_tombstones`), 도메인 차단(`federation_domain_blocks`) |
+| 17 | 직전 version (아래 "v17" 절) | 연합 팔로워(`federation_followers`), 툼스톤(`federation_tombstones`), 도메인 차단(`federation_domain_blocks`, v76에서 `federation_domain_moderation`으로 전환) |
 | 18 | 직전 version (아래 "v18" 절) | 연합 발행 객체(`federation_objects`), 트랜잭션 아웃박스(`federation_outbox`) |
 | 19 | 직전 version (아래 "v19" 절) | 계정 인터페이스 언어(`accounts.locale`, v46에서 제거) |
 | 20 | 직전 version (아래 "v20" 절) | 쓰이지 않는 `syndication_*` 테이블 제거, `syndication_dispatches` 재구성 |
@@ -29,7 +29,7 @@ v13은 사용자 기능을 더하지 않은 version이다. v9의 테이블, 컬�
 | 26 | 직전 version (아래 "v26" 절) | 계정 엔티티 언어(`accounts.entity_language`) |
 | 27 | 직전 version (아래 "v27" 절) | 테마를 지식 베이스로 이름 변경(`knowledge_bases`, `kb_id`, `is_personal`) |
 | 28 | 직전 version (아래 "v28" 절) | 공유 지식 베이스, 협업 테이블, 테마 컬렉션(`themes`), 기존 추가 테마의 공유 지식 베이스 변환 |
-| 29 | 직전 version (아래 "v29 to v31" 절) | 지식 연합 테이블(`kf_*`) |
+| 29 | 직전 version (아래 "v29 to v31" 절) | 지식 연합 테이블(`kf_*`; `kf_known_servers`는 v76에서 `federation_known_servers`로 이름 변경) |
 | 30 | 직전 version (아래 "v29 to v31" 절) | 원격 지식 베이스(`kf_remote_knowledge_bases`, `theme_remote_knowledge_bases`) |
 | 31 | 직전 version (아래 "v29 to v31" 절) | 원격 출처의 기여 열(`kb_contributions`), 지식 베이스 액터 |
 | 32 | 직전 version (아래 "v32" 절) | 기여 제안과 권한 부여(`kf_outbound_offers`, `kf_inbound_offers`, `kf_grants`, `kf_received_grants`) |
@@ -62,8 +62,9 @@ v13은 사용자 기능을 더하지 않은 version이다. v9의 테이블, 컬�
 | 72 | 직전 version (아래 "v72" 절) | Gemini Decisions 그림자 평가: `server_settings['decisions_shadow.enabled']`, `pair_review_items.decisions_noul_context` |
 | 73 | 직전 version (아래 "v73" 절) | 직접 KB 참조 계층(`kb_layer_subscriptions.target_kb_id`, `cross_layer_bridges.target_kb_id`, nullable `target_theme_id`, 부분 고유·`COALESCE` 인덱스) |
 | 74 | 직전 version (아래 "v74" 절) | 공개 현실 지식 전역 자동 투영(`idx_entities_norm_kb`), 테마 공유 참조 테이블(`theme_layer_subscriptions`, `theme_layer_bridges`), `<74` 이전 브리지·구독·`canonical_kb_id` 1회 초기화 |
-| 75 | 현재 version (아래 "v75" 절) | 레거시 호스트 308 리다이렉트와 일몰 시계 제거: `legacy_hosts` 테이블, `server_settings.legacy_host_policy` 삭제 |
-| 76 이상 | 미래 version | 현재 코드가 변경하지 않고 거부 |
+| 75 | 직전 version (아래 "v75" 절) | 레거시 호스트 308 리다이렉트와 일몰 시계 제거: `legacy_hosts` 테이블, `server_settings.legacy_host_policy` 삭제 |
+| 76 | 현재 version (아래 "v76" 절) | 연합 서버 관리: 알려진 서버 `federation_known_servers`(`kf_known_servers` 이름 변경, 접촉·전달 상태 열), 도메인 중재 규칙 `federation_domain_moderation`(`federation_domain_blocks` 전환), 서버 퍼지 기록 `federation_server_purges` |
+| 77 이상 | 미래 version | 현재 코드가 변경하지 않고 거부 |
 
 v12는 정본 DB에 진단 테이블을 추가해 관측성 저장소 분리 원칙(PRINCIPLES A4)을 위반했던 version이므로 영구 폐기한다(`RETIRED_SCHEMA_VERSIONS`).
 
@@ -138,7 +139,7 @@ v14는 물리적으로 분리되어 있던 멀티 데이터베이스(`themes/*/c
   - 테이블 `federation_followers`: `(public_id INTEGER UNIQUE NOT NULL, account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE, actor_iri TEXT NOT NULL, inbox_iri TEXT NOT NULL, shared_inbox_iri TEXT, created_at REAL NOT NULL, updated_at REAL NOT NULL, PRIMARY KEY (account_id, actor_iri))`. `public_id`는 시간 정렬 번호(`claire.core.ids`)이고 컬렉션 커서다.
   - 인덱스 `idx_federation_followers_actor`(`actor_iri`): 원격 액터의 `Delete`·`Update`가 계정과 무관하게 행을 찾는다. 옛 설계 초안에는 없던 인덱스다.
   - 테이블 `federation_tombstones`: `(public_id INTEGER PRIMARY KEY, kind TEXT NOT NULL CHECK (kind IN ('actor', 'object')), gone_at REAL NOT NULL)`. USERNAME이 없고(K4) `accounts` 외래 키도 없다. 퍼지 뒤에도 행이 남아야 하기 때문이다.
-  - 테이블 `federation_domain_blocks`: `(domain TEXT PRIMARY KEY, created_at REAL NOT NULL, created_by INTEGER NOT NULL REFERENCES accounts(id), note TEXT NOT NULL DEFAULT '')`. `domain`은 소문자 ASCII(punycode)다.
+  - 테이블 `federation_domain_blocks`: `(domain TEXT PRIMARY KEY, created_at REAL NOT NULL, created_by INTEGER NOT NULL REFERENCES accounts(id), note TEXT NOT NULL DEFAULT '')`. `domain`은 소문자 ASCII(punycode)다. v76부터 v17 단계는 이 테이블을 만들지 않는다. v76 단계가 `federation_domain_moderation`을 만들고 기존 행을 옮긴다(아래 "v76" 절).
 - **[코드] 저장소 함수**: `src/claire/store/federation.py`. 팔로워 저장(`upsert_follower`, 키는 `(account_id, actor_iri)`), 삭제, 원격 액터 단위 삭제·인박스 갱신, 개수, 커서 페이지(`max_id`·`min_id`·`since_id`), 툼스톤 기록·조회, 도메인 정규화·차단·해제·목록·판정(`blocking_domain`, 차단은 하위 도메인에도 적용), 차단 목록 ETag. 이 모듈의 함수는 커밋하지 않는다.
 - **[코드] 설계와 다른 점**: 옛 설계 초안은 `federation_objects`와 `federation_outbox`도 version 17에 적었다. 이 두 테이블은 FP3-1에서 그 코드와 함께 v18로 더했다(쓰이지 않는 스키마를 먼저 만들지 않는다).
 - **[테스트]** `tests/test_schema_v17.py`.
@@ -334,7 +335,7 @@ The retired v12 recovery is described above. Other stores have their own version
 ## v29 to v31 (federation of shared knowledge, units KF1 to KF3)
 
 - **[코드] 버전 상수**: v31 도입 당시 `SCHEMA_VERSION`은 31이었다(현재 값은 아래 "v32" 절).
-- **[코드]** The steps `_migrate_v29_knowledge_federation`, `_migrate_v30_remote_knowledge_bases`, `_migrate_v31_contribution_remote_columns`, and `_migrate_v31_knowledge_base_actors` run at each start and are idempotent. They make the tables `kf_*` and `theme_remote_knowledge_bases` when they are not there, and v31 adds the columns of a remote source to `kb_contributions`. They change no row. A table with one of these names and another form becomes `<name>_retired_v<version>`; the start continues. The tables and columns are in [`KNOWLEDGE_FEDERATION.md`](KNOWLEDGE_FEDERATION.md) Sections 10.2, 11.3, and 12.3.
+- **[코드]** The steps `_migrate_v29_knowledge_federation`, `_migrate_v30_remote_knowledge_bases`, `_migrate_v31_contribution_remote_columns`, and `_migrate_v31_knowledge_base_actors` run at each start and are idempotent. They make the tables `kf_*` and `theme_remote_knowledge_bases` when they are not there, and v31 adds the columns of a remote source to `kb_contributions`. From v76 the step v29 does not make `kf_known_servers`: the step v76 makes `federation_known_servers` (see "v76" below). They change no row. A table with one of these names and another form becomes `<name>_retired_v<version>`; the start continues. The tables and columns are in [`KNOWLEDGE_FEDERATION.md`](KNOWLEDGE_FEDERATION.md) Sections 10.2, 11.3, and 12.3.
 - **[테스트]** `tests/test_knowledge_federation_stores.py`, `tests/test_knowledge_federation_remote.py`, `tests/test_knowledge_federation_kf3.py`.
 
 ## v32 (federation of shared knowledge, unit KF4)
@@ -726,10 +727,27 @@ Basis: owner decision (`2026-12-08`), [`CROSS_LAYER_WORLDVIEW_BRIDGE_AND_25D_VIS
 
 Basis: owner decision (`2026-12-08`) to remove the sunset clock, because the old theme FQDN services do not exist any more. Without the sunset clock the redirect would not end, so the redirect is removed with it.
 
-- **[code]** `src/claire/store/db.py::SCHEMA_VERSION` is `75`. `src/claire/store/db.py::_migrate_v75_retire_legacy_hosts` runs idempotently on startup (`PRINCIPLES.md` A3):
+- **[code]** `src/claire/store/db.py::SCHEMA_VERSION` was `75` (now `76`; see "v76" below). `src/claire/store/db.py::_migrate_v75_retire_legacy_hosts` runs idempotently on startup (`PRINCIPLES.md` A3):
   - Drops the v16 table `legacy_hosts` (`DROP TABLE IF EXISTS`).
   - Deletes the row `server_settings['legacy_host_policy']`.
   - Keeps the column `knowledge_bases.fqdn`, the source of the old host names (A3).
 - **[code]** The v16 step no longer makes `legacy_hosts`, and `backfill_theme_numbers` no longer copies `knowledge_bases.fqdn`.
 - **[code]** `HostRouter` has no `legacy` role: an old theme FQDN is a host without a role and gets `421` ([`EXTERNAL_ACCESS.md`](EXTERNAL_ACCESS.md)). The card "Sunset clock of legacy hosts" on `/admin/server`, the fields `legacy_host_policy` and `legacy_hosts` of `GET /api/admin/server`, the route `POST /api/admin/server/legacy-hosts/sunset`, the start of the sunset clock at the change to network mode, and the field `legacy_hosts` of the knowledge base settings view are removed.
 - **[test]** `tests/test_schema_v16.py`, `tests/test_theme_fqdn.py`, `tests/test_host_roles.py`, `tests/test_single_mode_redirects.py`, `e2e/console_layout.spec.js`.
+
+## v76 (federated servers: known servers, moderation rules, purge records)
+
+Basis: [`FEDERATED_SERVER_MANAGEMENT_DESIGN.md`](../design/FEDERATED_SERVER_MANAGEMENT_DESIGN.md) Sections 6.3, 6.5, 8.2, and 14.2 (owner decisions SD1 to SD6, 2026-12-08), unit FS1.
+
+- **[code]** `src/claire/store/db.py::SCHEMA_VERSION` is `76`. `src/claire/store/db.py::_migrate_v76_federated_servers` runs idempotently at each start (`PRINCIPLES.md` A3), keeps each row, and needs no operator action:
+  - **Known servers.** The v29 table `kf_known_servers` gets the name `federation_known_servers` with all its rows (`ALTER TABLE ... RENAME TO`). Before the change of the name, each row gets `verified_at = created_at`: the code before this version made a row only from a verified contact or an admin entry. A database with none of the two tables gets an empty `federation_known_servers`. `src/claire/federation/known_servers.py` owns the table (`SCHEMA`, `ensure_schema`); the module moved from the package `claire.federation.knowledge`.
+  - **New columns of `federation_known_servers`** (`NEW_COLUMNS_V76`): `verified_at REAL`, `last_rejected_at REAL`, `last_rejected_reason TEXT`, `rejected_count INTEGER NOT NULL DEFAULT 0`, `user_count INTEGER`, `delivery_last_success_at REAL`, `delivery_last_failure_at REAL`, `delivery_last_error TEXT`, `delivery_failing_since REAL`, `delivery_failure_days INTEGER NOT NULL DEFAULT 0`, `delivery_last_failure_day TEXT` (`YYYY-MM-DD`, UTC), `delivery_unavailable_at REAL`, `delivery_restarted_at REAL`, `delivery_restarted_by TEXT` (`admin:{account_id}` or `inbound`), `read_requested_at REAL`. The columns of v29 stay: `domain` (primary key), `source`, `added_by`, `created_at`, `last_contact_at`, `server_actor_iri`, `software_name`, `software_version`, `shared_kb_count`, `last_read_at`, `read_lease_until`, `error_count`, `last_error`, `last_error_at`.
+  - **Moderation rules.** New table `federation_domain_moderation`: `(domain TEXT PRIMARY KEY, severity TEXT NOT NULL CHECK (severity IN ('none', 'limit', 'suspend')), reject_media INTEGER NOT NULL DEFAULT 0, reject_reports INTEGER NOT NULL DEFAULT 0, obfuscate INTEGER NOT NULL DEFAULT 0, note TEXT NOT NULL DEFAULT '', public_comment TEXT NOT NULL DEFAULT '', created_at REAL NOT NULL, created_by INTEGER NOT NULL REFERENCES accounts(id), updated_at REAL NOT NULL, updated_by INTEGER NOT NULL)`. Each row of the v17 table `federation_domain_blocks` becomes a rule with `severity = 'suspend'`, `updated_at = created_at`, and `updated_by = created_by`, and keeps its effect. Then the step drops `federation_domain_blocks`, because no code reads it after this step.
+  - **Purge records.** New table `federation_server_purges (domain TEXT PRIMARY KEY, purged_at REAL NOT NULL)`: the purges of known servers of the last day, for the sidecar.
+  - **A table that is not as expected** is not deleted: it gets the name `<name>_retired_v76` (or `_retired_v76_<n>`), the log gets a warning, and the start continues. This applies to a `federation_known_servers` without the columns of v29, to a `kf_known_servers` next to a `federation_known_servers` that has a row of the same domain with other values (the rows of other domains move first), and to a `federation_domain_blocks` with other columns than those of v17 (with more columns, its rows become rules first).
+  - More than one process can run the step at the same time: a table that another process moved between the check and the change is not an error.
+- **[code]** The steps v17 and v29 no longer make `federation_domain_blocks` and `kf_known_servers`. The step v29 still gives a `kf_known_servers` of another form the name `kf_known_servers_retired_v29`.
+- **[code] Known servers from the data that exists** (design Section 6.3 item 3). This is not a part of the migration step, because the step does not know the host of this server, and this server gets no row of itself. `src/claire/federation/known_servers.py::backfill_existing_data` runs at the start of the `api` process (`src/claire/api/server.py::create_app`, after `add_default_server`), one time for each `claire.db`: the key `federation_known_servers_backfill_done` of `meta` records it. It makes a row with the source `existing_data` for each host in `federation_followers.actor_iri`, `kf_kb_followers.domain`, `kf_follows.domain`, and `kf_remote_knowledge_bases.domain` of `claire.db`, and in `federation_following.actor_iri` and `federation_timeline_items.author_iri` of `client.db`. `created_at` and `verified_at` are the oldest time of the rows of that host. A row that exists does not change. An error of this step does not stop the start; the next start does the step again.
+- **[code] Store functions.** `src/claire/federation/known_servers.py`: `note_contact` (in place of `note_server`), `note_rejected`, `record_delivery_results`, `restart_delivery`, `availability`, `unavailable_domains`, `is_claire`, `claire_servers`, `lease_reads`, `request_read`, `record_read`, `record_read_error`. `src/claire/store/federation.py`: `ModerationRule`, `moderation_rule`, `get_moderation_rule`, `blocking_domain` (a rule with `suspend`), `limiting_domain`, `rejects_media`, `rejects_reports`, `set_moderation_rule`, `remove_moderation_rule`, `list_moderation_rules`, `obfuscated_domain`, `server_rules`, `server_rules_etag`, `record_server_purge`, `recent_server_purges`; `add_domain_block`, `remove_domain_block`, and `list_domain_blocks` are removed. `src/claire/federation/moderation.py`: `limit_hides`.
+- **[code]** `client.db` does not change (version 14).
+- **[test]** `tests/test_federated_servers_store.py` (`test_a_version_75_database_keeps_its_rows_and_the_hosts_of_its_data_become_known_servers`, `test_a_table_that_is_not_as_expected_is_kept_under_another_name_and_the_start_continues`, `test_the_start_after_the_upgrade_shows_the_servers_of_the_existing_data_to_the_admin`), `tests/test_knowledge_federation_stores.py`, `tests/test_schema_v17.py`.

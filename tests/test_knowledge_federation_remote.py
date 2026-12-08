@@ -11,7 +11,8 @@ from pathlib import Path
 
 import pytest
 
-from claire.federation.knowledge import known_servers, remote_kbs
+from claire.federation import known_servers
+from claire.federation.knowledge import remote_kbs
 from claire.store import db as dbm
 from claire.store import federation as federation_store
 from claire.store import themes as themes_store
@@ -51,8 +52,8 @@ def _known_and_read(server: KfServer, domain: str = "b.example") -> None:
     """The domain is a known server with a good read of its server actor: the condition of a read of its ``/kb`` collection."""
 
     def _apply(conn) -> None:
-        known_servers.note_server(conn, domain, source="admin", added_by=1, now=server.now)
-        known_servers.record_read(conn, domain, server_actor_iri=f"https://{domain}/ap/actors/server", software_name="claire-bible", software_version="1.0", shared_kb_count=None, now=server.now)
+        known_servers.note_contact(conn, domain, source="admin", added_by=1, now=server.now)
+        known_servers.record_read(conn, domain, server_actor_iri=f"https://{domain}/ap/actors/server", software_name="claire-bible", software_version="1.0", shared_kb_count=None, user_count=None, now=server.now)
 
     server.db(_apply)
 
@@ -96,7 +97,7 @@ def test_migration_v30_makes_the_tables_and_keeps_a_table_of_another_form(tmp_pa
 
 
 def test_a_read_is_due_after_a_good_server_read_and_one_time_each_day(a: KfServer) -> None:
-    a.db(lambda conn: known_servers.note_server(conn, "b.example", source="admin", added_by=1, now=a.now))
+    a.db(lambda conn: known_servers.note_contact(conn, "b.example", source="admin", added_by=1, now=a.now))
     # The server actor of B was not read: no read of its collection.
     assert a.internal("GET", "/knowledge-kb-reads").json() == {"reads": []}
     _known_and_read(a)

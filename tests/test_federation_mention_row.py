@@ -109,7 +109,7 @@ def test_mention_suggestions_route(env):
 
     # A blocked domain is not a choice.
     def _block(conn) -> None:
-        federation_store.add_domain_block(conn, "forum.example", created_by=1, now=1.0)
+        federation_store.set_moderation_rule(conn, "forum.example", severity="suspend", reject_media=False, reject_reports=False, obfuscate=False, note="", public_comment="", by=1, now=1.0)
         conn.commit()
 
     _db(env.settings, _block)

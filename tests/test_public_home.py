@@ -18,7 +18,7 @@ from claire.api import server
 from claire.api.routes import public_observatory
 from claire.core import ids
 from claire.core.config import Settings
-from claire.federation.knowledge import known_servers
+from claire.federation import known_servers
 from claire.store import accounts as accounts_store, auth_db, db as dbm, federation as federation_store, kb_collab, provider_keys, themes as themes_store
 from claire.store.secrets import reset_secret_service
 
@@ -84,8 +84,8 @@ def _setup_home_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, server_l
 
         known_servers.ensure_schema(conn)
         if seed_peers:
-            known_servers.note_server(conn, domain="peer-a.example", source="admin", now=now, added_by=1)
-            known_servers.record_read(conn, "peer-a.example", server_actor_iri="https://peer-a.example/ap/server", software_name="claire-bible", software_version="9.9.9-secret-ver", shared_kb_count=2, now=now)
+            known_servers.note_contact(conn, domain="peer-a.example", source="admin", now=now, added_by=1)
+            known_servers.record_read(conn, "peer-a.example", server_actor_iri="https://peer-a.example/ap/server", software_name="claire-bible", software_version="9.9.9-secret-ver", shared_kb_count=2, user_count=None, now=now)
             cur = conn.execute("INSERT INTO kf_remote_knowledge_bases (iri, domain, url, label, description, knowledge_type, document_count, entity_count, relation_count, signature, payload, first_seen_at, seen_at, changed_at) VALUES ('https://peer-a.example/ap/kb/501', 'peer-a.example', 'https://peer-a.example/kb/501/', 'Peer A Atlas', 'Remote atlas', 'real', 12, 40, 15, NULL, '{}', ?, ?, ?)", (now, now, now))
             assert cur.lastrowid is not None
             remote_kb_id = int(cur.lastrowid)
@@ -93,9 +93,9 @@ def _setup_home_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, server_l
                 themes_store.set_computed_remote_member(conn, theme_id=1, remote_kb_id=remote_kb_id, score=0.92)
                 kb_collab.add_contribution(conn, kb_id=10, document_id="doc-pub-1", origin="curation", contributor_account_id=None, curator_account_id=1, state="visible", approved_at=now, approved_by_account_id=1, remote={"source_kb_iri": "https://peer-a.example/ap/kb/501", "source_iri": "https://peer-a.example/doc/1", "root_iri": "https://peer-a.example/doc/1", "credit_iri": None}, now=now)
 
-            known_servers.note_server(conn, domain="blocked-peer.example", source="admin", now=now, added_by=1)
-            known_servers.record_read(conn, "blocked-peer.example", server_actor_iri="https://blocked-peer.example/ap/server", software_name="claire-bible", software_version="8.8.8-blocked-ver", shared_kb_count=4, now=now)
-            federation_store.add_domain_block(conn, "blocked-peer.example", created_by=1, note="blocked", now=now)
+            known_servers.note_contact(conn, domain="blocked-peer.example", source="admin", now=now, added_by=1)
+            known_servers.record_read(conn, "blocked-peer.example", server_actor_iri="https://blocked-peer.example/ap/server", software_name="claire-bible", software_version="8.8.8-blocked-ver", shared_kb_count=4, user_count=None, now=now)
+            federation_store.set_moderation_rule(conn, "blocked-peer.example", severity="suspend", reject_media=False, reject_reports=False, obfuscate=False, note="blocked", public_comment="", by=1, now=now)
 
         alice_token = accounts_store.create_account_session(conn, account_id=2, scope="owner") if with_content else None
         conn.commit()

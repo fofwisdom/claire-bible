@@ -663,11 +663,11 @@ def test_the_picker_has_the_published_renditions_of_other_documents_with_the_sam
     assert all(r["account"] for r in sc["same_source_renditions"])
 
     # The page asks each known server for its renditions of the source, one time in the lifetime (phase E5b). The sidecar does the read later.
-    from claire.federation.knowledge import known_servers
+    from claire.federation import known_servers
 
     conn = dbm.connect_existing(env["db_file"])
     try:
-        known_servers.note_server(conn, "c.example", source="admin", added_by=1, now=1.0)
+        known_servers.note_contact(conn, "c.example", source="admin", added_by=1, now=1.0)
         conn.commit()
     finally:
         conn.close()

@@ -253,7 +253,7 @@ def collect_server_federation(settings: Any, *, now: float, since: float) -> tup
         _guard(report, "federation_outbox_errors", warnings, code, lambda: _code_counts(conn, "federation_outbox", code="error_code", time_column="created_at", since=since, group=("kind",)))
         _guard(report, "federation_followers", warnings, code, lambda: {"total": _count(conn, "federation_followers")})
         _guard(report, "federation_objects", warnings, code, lambda: {"total": _count(conn, "federation_objects")})
-        _guard(report, "federation_domain_blocks", warnings, code, lambda: {"total": _count(conn, "federation_domain_blocks")})
+        _guard(report, "federation_domain_moderation", warnings, code, lambda: {"total": _count(conn, "federation_domain_moderation")})
         _guard(report, "heartbeat_findings", warnings, code, lambda: _heartbeat_findings(settings, now=now))
         _guard(report, "kf_outbox", warnings, code, lambda: _status_summary(conn, "kf_outbox", status="status", time_column="created_at", group=("kind",)))
         _guard(report, "kf_outbox_errors", warnings, code, lambda: _code_counts(conn, "kf_outbox", code="error_code", time_column="created_at", since=since, group=("recipient_domain",)))
@@ -266,7 +266,7 @@ def collect_server_federation(settings: Any, *, now: float, since: float) -> tup
         _guard(report, "kf_outbound_offer_reasons", warnings, code, lambda: _code_counts(conn, "kf_outbound_offers", code="reason_code", time_column="created_at", since=since, group=("domain",)))
         _guard(report, "kf_inbound_offers", warnings, code, lambda: _status_summary(conn, "kf_inbound_offers", status="state", time_column="received_at"))
         _guard(report, "kf_inbound_offer_reasons", warnings, code, lambda: _code_counts(conn, "kf_inbound_offers", code="reason_code", time_column="received_at", since=since, group=("domain",)))
-        _guard(report, "kf_known_servers", warnings, code, lambda: _known_servers(conn))
+        _guard(report, "federation_known_servers", warnings, code, lambda: _known_servers(conn))
         _guard(report, "kf_remote_kb_reads", warnings, code, lambda: _remote_kb_reads(conn))
     finally:
         conn.close()
@@ -301,11 +301,11 @@ def _retries(conn: sqlite3.Connection, now: float) -> dict[str, Any]:
 
 
 def _known_servers(conn: sqlite3.Connection) -> Any:
-    if "kf_known_servers" not in _tables(conn):
+    if "federation_known_servers" not in _tables(conn):
         return {"state": "absent"}
     rows = conn.execute(
         "SELECT domain, source, created_at, last_contact_at, software_name, software_version, shared_kb_count, last_read_at, error_count, last_error, last_error_at "
-        "FROM kf_known_servers ORDER BY error_count DESC, domain LIMIT ?",
+        "FROM federation_known_servers ORDER BY error_count DESC, domain LIMIT ?",
         (_LIST_LIMIT,),
     ).fetchall()
     return [{**dict(r), "last_error": _short_text(r["last_error"])} for r in rows]

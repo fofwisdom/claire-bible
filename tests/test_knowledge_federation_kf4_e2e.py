@@ -17,7 +17,8 @@ import pytest
 
 from claire.collaboration import reputation
 from claire.core import ids
-from claire.federation.knowledge import handlers, journal, known_servers, vocabulary
+from claire.federation import known_servers
+from claire.federation.knowledge import handlers, journal, vocabulary
 from claire.store import accounts as accounts_store
 from claire.store import themes as themes_store
 from claire.store.secrets import reset_secret_service
@@ -87,7 +88,7 @@ def as_session(world: KfWorld, account_id: int, method: str, path: str, **kwargs
 
 def read_kb_collection(a: KfWorld, b: KfWorld) -> None:
     """The reads of unit KF2: A knows B and has the records of its shared knowledge bases."""
-    a.db(lambda conn: known_servers.note_server(conn, "b.example", source="admin", added_by=1, now=a.now))
+    a.db(lambda conn: known_servers.note_contact(conn, "b.example", source="admin", added_by=1, now=a.now))
     assert a.internal("GET", "/knowledge-server-reads").json() == {"servers": [{"domain": "b.example"}]}
     assert a.internal("POST", "/knowledge-server-reads", {"domain": "b.example", "ok": True, "server_actor": server_actor(b.origin), "software_name": "claire-bible", "software_version": "1.0.0", "shared_kb_count": None, "error": None}).status_code == 200
     assert a.internal("GET", "/knowledge-kb-reads").json()["reads"] == [{"domain": "b.example", "url": "https://b.example/ap/kb"}]

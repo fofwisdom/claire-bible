@@ -144,7 +144,7 @@ def own_post(conn: sqlite3.Connection, client: sqlite3.Connection, public_id: in
 
 def opinions_view(conn: sqlite3.Connection, client: sqlite3.Connection, *, object_iri: str, object_public_id: int | None, origin: str, handle_host: str | None = None, actor_ids: set[int], now: float, moderator: bool = False, frame_base: str | None = None, frame_url_fn: Callable[[str], str] | None = None) -> dict[str, Any]:
     """The JSON of the 의견 tab of one own object. ``conn`` is ``claire.db`` and ``client`` is ``client.db``. A ``moderator`` (the author of the object or a server admin, Section 5.11 D5) also gets the hidden opinions, each with ``hidden`` true, so that the page can show them again. With ``frame_url_fn`` or ``frame_base`` (the path of the opinions route of the page), each remote opinion has ``frame_url``: its formatted body and attachments in a frame (Section 5.11 D2)."""
-    claire_hosts = {str(row[0]) for row in conn.execute("SELECT domain FROM kf_known_servers WHERE software_name='claire-bible'")}
+    claire_hosts = {str(row[0]) for row in conn.execute("SELECT domain FROM federation_known_servers WHERE software_name='claire-bible'")}
     opinions: list[dict[str, Any]] = []
     for opinion in opinions_store.opinions_of(client, object_iri, include_hidden=moderator):
         local = opinion.author_iri.startswith(f"{origin}/")

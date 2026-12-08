@@ -18,7 +18,8 @@ import pytest
 from claire.collaboration import contributions
 from claire.ingest.normalize import content_hash
 from claire.ingest.service import run_waiting_merge_jobs
-from claire.federation.knowledge import handlers, journal, known_servers, outbox, remote_documents, remote_kbs, vocabulary
+from claire.federation import known_servers
+from claire.federation.knowledge import handlers, journal, outbox, remote_documents, remote_kbs, vocabulary
 from claire.store import accounts as accounts_store
 from claire.store import db as dbm
 from claire.store import federation as federation_store
@@ -140,9 +141,9 @@ def test_follow_accept_undo_and_the_activities_of_a_knowledge_base_actor(tmp_pat
 
     # A blocked domain gets no delivery, and its followers are deleted (design Section 6.3). After the block ends, it gets activities again only after a new ``Follow``.
     b.db(lambda conn: conn.execute("UPDATE knowledge_bases SET label='Machines' WHERE number=?", (B_KB_NUMBER,)))
-    b.db(lambda conn: federation_store.add_domain_block(conn, "a.example", created_by=1, now=b.now))
+    b.db(lambda conn: federation_store.set_moderation_rule(conn, "a.example", severity="suspend", reject_media=False, reject_reports=False, obfuscate=False, note="", public_comment="", by=1, now=b.now))
     assert _tasks(b) == []
-    b.db(lambda conn: federation_store.remove_domain_block(conn, "a.example"))
+    b.db(lambda conn: federation_store.remove_moderation_rule(conn, "a.example"))
     assert b.db(lambda conn: conn.execute("SELECT COUNT(*) FROM kf_kb_followers").fetchone()[0]) == 0
     assert b.deliver({**follow, "id": follow["id"] + "/again"}, signer=A_SERVER, recipient=KB_IRI).json()["decision"] == "processed"
     # The new follower gets the ``Accept`` and the record that it does not have (the label changed while it was not a follower).
@@ -183,8 +184,8 @@ def _record_of_b(a) -> int:
     kb["updated"] = "2026-11-16T10:30:00Z"
 
     def _store(conn: sqlite3.Connection) -> int:
-        known_servers.note_server(conn, "b.example", source="admin", added_by=1, now=a.now)
-        known_servers.record_read(conn, "b.example", server_actor_iri=B_SERVER, software_name="claire-bible", software_version="1.0.0", shared_kb_count=None, now=a.now)
+        known_servers.note_contact(conn, "b.example", source="admin", added_by=1, now=a.now)
+        known_servers.record_read(conn, "b.example", server_actor_iri=B_SERVER, software_name="claire-bible", software_version="1.0.0", shared_kb_count=None, user_count=None, now=a.now)
         assert remote_kbs.lease_reads(conn, now=a.now, limit=5) == ["b.example"]
         remote_kbs.record_batch(conn, "b.example", items=[kb], origin=a.origin, now=a.now)
         remote_kbs.finish_read(conn, "b.example", now=a.now)

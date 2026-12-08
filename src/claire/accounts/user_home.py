@@ -60,7 +60,7 @@ def _plain_excerpt(segments: list[list[dict[str, str]]], max_chars: int = _REPLY
 
 
 def _claire_hosts(conn: sqlite3.Connection) -> set[str]:
-    return {str(row[0]) for row in conn.execute("SELECT domain FROM kf_known_servers WHERE software_name='claire-bible'")}
+    return {str(row[0]) for row in conn.execute("SELECT domain FROM federation_known_servers WHERE software_name='claire-bible'")}
 
 
 def _active_actor_ids(conn: sqlite3.Connection) -> set[int]:

@@ -84,7 +84,8 @@ from ..store import client_db
 from ..store import kb_collab
 from ..store import themes as themes_store
 from ..store import federation as federation_store
-from ..federation.knowledge import known_servers, remote_kbs
+from ..federation import known_servers
+from ..federation.knowledge import remote_kbs
 from ..federation.knowledge import grants as kf_grants
 from ..federation.knowledge import offers as kf_offers
 from ..store import db as dbm
@@ -423,14 +424,27 @@ def create_app(
 
     runtime_cfg = WebRuntimeConfig.from_settings(s)
     # The Claire server of the project is a known server from the first start of a server with a public name (KNOWLEDGE_FEDERATION_DESIGN.md Section 6.2 rule 4). The step does its work one time, so a server that the admin removed stays removed.
+    # Each host in the data that this server has is a known server too (FEDERATED_SERVER_MANAGEMENT_DESIGN.md Section 6.3 item 3). This step is here and not in the migration of claire.db, because it needs the host of this server: this server is not a known server of itself. It does its work one time.
+    own_host = federation_store.iri_host(runtime_cfg.public_origin)
     conn = dbm.connect_existing(s.db_file)
     try:
-        default_server = known_servers.add_default_server(conn, own_host=federation_store.iri_host(runtime_cfg.public_origin), environment=runtime_cfg.environment, now=time.time())
+        default_server = known_servers.add_default_server(conn, own_host=own_host, environment=runtime_cfg.environment, now=time.time())
+        backfilled = None
+        client = client_db.connect_client_existing(client_db.client_db_path(s.db_file), readonly=True)
+        try:
+            backfilled = known_servers.backfill_existing_data(conn, client, own_host=own_host, now=time.time())
+        except sqlite3.Error:
+            # The start continues. The step did not record that it is done, so the next start does it again; a row that it made stays.
+            log.warning("known servers: the step that reads the data of this server did not complete", exc_info=True)
+        finally:
+            client.close()
         conn.commit()
     finally:
         conn.close()
     if default_server is not None:
         log.info("known servers: %s added as the default known server", default_server.domain)
+    if backfilled:
+        log.info("known servers: %d server(s) added from the data of this server", backfilled)
     svc = service or IngestService(s)
     theme_mgr = KnowledgeBaseManager(s)
     service_pool = IngestServicePool(s, svc, theme_manager=theme_mgr)

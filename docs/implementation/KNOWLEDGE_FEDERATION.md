@@ -249,7 +249,7 @@ Design: Sections 6.2, 6.3, 6.5, 13, 14, and 15.
 
 | File | Content |
 | :--- | :--- |
-| `src/claire/federation/knowledge/known_servers.py` | The table `kf_known_servers`: how a server becomes known, the leases of the reads, the result of a read. No function commits. |
+| `src/claire/federation/known_servers.py` | The table `federation_known_servers` (`kf_known_servers` before schema version 76): how a server becomes known, the leases of the reads, the result of a read. No function commits. |
 | `src/claire/federation/knowledge/access.py` | The one-sided controls: the domain blocks, the signed read of a collection. No function changes data. |
 | `src/claire/federation/knowledge/journal.py` | The table `kf_inbox_journal`: receive, process, replay, retention, and the dispatch table `HANDLERS`. `receive` and `process` commit. |
 | `src/claire/api/knowledge_federation_internal.py` | The internal routes of the sidecar (Section 10.4). |

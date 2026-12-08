@@ -48,7 +48,7 @@ def test_refusals_of_the_body_and_of_the_collection(internal):  # noqa: F811
         assert internal.get(f"{body}?signer={signer}").status_code == 404, signer
     conn = dbm.connect_existing(internal.settings.db_file)
     try:
-        federation_store.add_domain_block(conn, "remote.example", created_by=1, now=1.0)
+        federation_store.set_moderation_rule(conn, "remote.example", severity="suspend", reject_media=False, reject_reports=False, obfuscate=False, note="", public_comment="", by=1, now=1.0)
         conn.commit()
     finally:
         conn.close()

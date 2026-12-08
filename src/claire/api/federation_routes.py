@@ -951,7 +951,7 @@ def federation_internal_routes(settings: Any, *, now: Callable[[], float] = time
         )
 
     def _domain_blocks(conn: Any) -> tuple[str, list[str]]:
-        domains = [block.domain for block in federation_store.list_domain_blocks(conn)]
+        domains = [rule.domain for rule in federation_store.list_moderation_rules(conn) if rule.severity == "suspend"]
         return federation_store.domain_blocks_etag(domains), domains
 
     def _find_actor(store: accounts_store.AccountStore, *, username: str | None = None, public_id: str | None = None) -> accounts_store.Account | None:

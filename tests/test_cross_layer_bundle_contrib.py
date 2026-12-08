@@ -19,7 +19,8 @@ from claire.collaboration import contributions
 from claire.collaboration.worldview import WorldviewFirewallError, effective_worldview
 from claire.core.config import Settings
 from claire.extract.provider import MockProvider
-from claire.federation.knowledge import known_servers, offers, remote_kbs, vocabulary
+from claire.federation import known_servers
+from claire.federation.knowledge import offers, remote_kbs, vocabulary
 from claire.ontology.base import Document, Entity
 from claire.ops.graph_bundle import GRAPH_BUNDLE_FORMAT_VERSION, create_graph_bundle, import_graph_bundle
 from claire.store import db as dbm
@@ -429,7 +430,7 @@ def test_contributions_and_outbound_offer_strip_personal_cross_layer_bridges(tmp
             shared_bridges = layer_bridges.list_bridges(conn, source_kb_id=shared_real_id)
 
             # 2. Outbound federation Offer (claire:Contribution) via submit_to_themes strips personal bridges (CB4, L3).
-            known_servers.note_server(conn, "b.example", source="admin", added_by=1, now=world_a.now)
+            known_servers.note_contact(conn, "b.example", source="admin", added_by=1, now=world_a.now)
             remote_iri = "https://b.example/ap/kb/1"
             conn.execute(
                 "INSERT INTO kf_remote_knowledge_bases (id, iri, domain, url, label, description, knowledge_type, document_count, entity_count, relation_count, payload, first_seen_at, seen_at, changed_at, firewall_blocked) "

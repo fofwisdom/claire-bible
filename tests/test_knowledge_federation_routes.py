@@ -14,7 +14,8 @@ from pathlib import Path
 
 import pytest
 
-from claire.federation.knowledge import journal, known_servers, vocabulary
+from claire.federation import known_servers
+from claire.federation.knowledge import journal, vocabulary
 from claire.store import auth_db
 from claire.store import federation as federation_store
 from claire.store.secrets import reset_secret_service
@@ -43,7 +44,7 @@ def b(tmp_path: Path) -> KfServer:
     server = KfServer(tmp_path, "https://b.example", username="bora")
     server.add_shared_kb(B_KB_NUMBER, "Analytical Engine")
     server.add_shared_kb(B_KB_NUMBER + 1, "Middle-earth", knowledge_type="fictional")
-    server.db(lambda conn: federation_store.add_domain_block(conn, "c.example", created_by=1, now=server.now))
+    server.db(lambda conn: federation_store.set_moderation_rule(conn, "c.example", severity="suspend", reject_media=False, reject_reports=False, obfuscate=False, note="", public_comment="", by=1, now=server.now))
     return server
 
 
@@ -129,9 +130,9 @@ def test_internal_collection_route_answers_a_server_actor_and_gives_404_to_each_
 
 
 def test_internal_server_reads_lease_and_record(b) -> None:
-    from claire.federation.knowledge import known_servers
+    from claire.federation import known_servers
 
-    b.db(lambda conn: [known_servers.note_server(conn, d, source="admin", added_by=1, now=b.now - 10) for d in ("a.example", "c.example", "d.example")])
+    b.db(lambda conn: [known_servers.note_contact(conn, d, source="admin", added_by=1, now=b.now - 10) for d in ("a.example", "c.example", "d.example")])
     due = b.internal("GET", "/knowledge-server-reads?limit=5")
     assert due.status_code == 200 and due.json() == {"servers": [{"domain": "a.example"}, {"domain": "d.example"}]}
     assert b.internal("GET", "/knowledge-server-reads").json() == {"servers": []}

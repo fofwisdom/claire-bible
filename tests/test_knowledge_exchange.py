@@ -25,7 +25,8 @@ import pytest
 
 from claire.api.federation_internal import federation_socket_path, service_key_path
 from claire.core import ids
-from claire.federation.knowledge import known_servers, remote_kbs
+from claire.federation import known_servers
+from claire.federation.knowledge import remote_kbs
 from claire.ontology.base import normalize_name
 from claire.store import accounts as accounts_store
 from claire.store import themes as themes_store
@@ -126,7 +127,7 @@ def test_e2e_a_contribution_across_two_real_servers_with_approval_and_a_grant(tm
     _personal_documents(a, a_ids["ben"], {"doc-cities": "Cities of Korea", "doc-towns": "Towns of Korea", "doc-villages": "Villages of Korea"})
     conn = a.db()
     try:
-        known_servers.note_server(conn, b.host, source="admin", added_by=1, now=time.time())
+        known_servers.note_contact(conn, b.host, source="admin", added_by=1, now=time.time())
         conn.commit()
     finally:
         conn.close()
@@ -254,7 +255,7 @@ def test_e2e_a_curation_across_two_real_servers_then_a_revision_and_a_removal_at
     _personal_documents(b, b_ids["ben"], {"doc-cities": "Cities of Korea"})
     conn = a.db()
     try:
-        known_servers.note_server(conn, b.host, source="admin", added_by=1, now=time.time())
+        known_servers.note_contact(conn, b.host, source="admin", added_by=1, now=time.time())
         conn.commit()
     finally:
         conn.close()
@@ -367,7 +368,7 @@ def test_e2e_an_automatic_contribution_across_two_real_servers(tmp_path: Path) -
     _keyed_documents(a, a_ids["ben"], {"seoul": ["Korea", "Seoul", "Busan"], "daegu": ["Korea", "Daegu", "Incheon"], "space": ["Mars", "Jupiter", "Saturn"]})
     conn = a.db()
     try:
-        known_servers.note_server(conn, b.host, source="admin", added_by=1, now=time.time())
+        known_servers.note_contact(conn, b.host, source="admin", added_by=1, now=time.time())
         conn.commit()
     finally:
         conn.close()

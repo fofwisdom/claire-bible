@@ -209,7 +209,7 @@ def routes(ctx: AccountsContext) -> list[Route]:
         def _fetch() -> list[dict[str, Any]]:
             conn = open_db(ctx)
             try:
-                return [domain_block_view(block) for block in federation_store.list_domain_blocks(conn)]
+                return [domain_block_view(rule) for rule in federation_store.list_moderation_rules(conn) if rule.severity == "suspend"]
             finally:
                 conn.close()
 
@@ -237,7 +237,16 @@ def routes(ctx: AccountsContext) -> list[Route]:
         def _execute() -> tuple[dict[str, Any], bool]:
             conn = open_db(ctx)
             try:
-                block, made = federation_store.add_domain_block(conn, domain, created_by=admin_id, note=note, now=time.time())
+                # A block is a moderation rule with ``suspend`` (claire.db version 76). A block that exists is not changed. A rule of another severity becomes a block and keeps its options, its note, and its public comment.
+                existing = federation_store.get_moderation_rule(conn, domain)
+                made = existing is None or existing.severity != "suspend"
+                if existing is None:
+                    _before, block = federation_store.set_moderation_rule(conn, domain, severity="suspend", reject_media=False, reject_reports=False, obfuscate=False, note=note, public_comment="", by=admin_id, now=time.time())
+                elif made:
+                    _before, block = federation_store.set_moderation_rule(conn, domain, severity="suspend", reject_media=existing.reject_media, reject_reports=existing.reject_reports, obfuscate=existing.obfuscate, note=existing.note, public_comment=existing.public_comment, by=admin_id, now=time.time())
+                else:
+                    block = existing
+                assert block is not None
                 # KNOWLEDGE_FEDERATION_DESIGN.md Section 6.3: no exchange of shared knowledge with a blocked domain. Its records in the store of remote knowledge bases, the lists of their documents, and its followers of the knowledge base actors of this server go in the same transaction: after the block ends, that server gets activities again only after a new ``Follow``.
                 remote_kbs.purge_blocked(conn)
                 remote_documents.purge_blocked(conn)
@@ -287,7 +296,9 @@ def routes(ctx: AccountsContext) -> list[Route]:
         def _execute() -> bool:
             conn = open_db(ctx)
             try:
-                removed = federation_store.remove_domain_block(conn, domain)
+                # Only a rule with ``suspend`` is a block: a rule of another severity is not in the list of this route, and this route does not remove it.
+                existing = federation_store.get_moderation_rule(conn, domain)
+                removed = existing is not None and existing.severity == "suspend" and federation_store.remove_moderation_rule(conn, domain)
                 conn.commit()
             finally:
                 conn.close()

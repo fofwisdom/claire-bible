@@ -1,10 +1,10 @@
 """Store functions for the federation tables of ``claire.db`` (Fedify sidecar design Section 10.1, units FP2-1 and FP3-1).
 
-Tables of version 17: ``federation_followers``, ``federation_tombstones``, ``federation_domain_blocks``. Tables of version 18: ``federation_objects``, ``federation_outbox``. The migrations are in ``store.db``.
+Tables of version 17: ``federation_followers``, ``federation_tombstones``. Tables of version 18: ``federation_objects``, ``federation_outbox``. Tables of version 76: ``federation_domain_moderation`` (before that version: ``federation_domain_blocks``), ``federation_server_purges``. The migrations are in ``store.db``.
 
 - The follower key is ``(account_id, actor_iri)``. ``public_id`` is a time-ordered number (``claire.core.ids``) and is the collection cursor.
 - A tombstone has no USERNAME and no foreign key to ``accounts``, because the row must stay after the purge.
-- A blocked domain is lowercase ASCII (punycode). A block of a domain also applies to its subdomains.
+- A moderation rule is the decision of the admin for a domain (FEDERATED_SERVER_MANAGEMENT_DESIGN.md Section 8.2): a severity (``none``, ``limit``, ``suspend``) and three options. The domain is lowercase ASCII (punycode). A rule applies to its domain and to each subdomain; the most specific rule of a host applies. A rule with ``suspend`` is a block: no exchange with that domain.
 - A published object is one document of one theme. Its ``public_id`` is the object ID and the outbox cursor. A deleted object is a tombstone, and its row is deleted in the same transaction.
 - Two operations end a publication, and they are different (PUBLISH_VIEW_AND_PREVIEW_DESIGN.md PV7). A **withdraw** (``withdraw_object``, the 발행 취소 of the owner) is an edit: the row stays with ``withdrawn_at``, the followers get an ``Update``, and a new publish gives the same object its content again. A **retract** (``retract_object``, the privacy triggers only) is a removal: a tombstone, no row, and a ``Delete``.
 - Each outbox task has an account. No function has a default account (design Section 8.3 item 5).
@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import hashlib
 import ipaddress
+import json
 import re
 import sqlite3
 from dataclasses import dataclass
@@ -30,17 +31,20 @@ __all__ = [
     "gone_body_readers",
     "record_body_reader",
     "DOCUMENT_QUOTE_POLICY",
-    "DomainBlock",
     "FederationObject",
     "Follower",
+    "ModerationRule",
     "OutboxKind",
     "OutboxTask",
+    "PUBLIC_COMMENT_MAX_LENGTH",
     "RenditionObject",
+    "SERVER_PURGE_KEEP_SECONDS",
+    "SEVERITIES",
     "SPECIAL_USE_SUFFIXES",
+    "Severity",
     "Tombstone",
     "TombstoneKind",
     "ack_outbox_task",
-    "add_domain_block",
     "add_outbox_task",
     "add_tombstone",
     "blocking_domain",
@@ -49,6 +53,7 @@ __all__ = [
     "count_pending_tasks",
     "domain_blocks_etag",
     "get_follower",
+    "get_moderation_rule",
     "get_object",
     "get_object_for_document",
     "get_outbox_task",
@@ -56,17 +61,27 @@ __all__ = [
     "get_tombstone",
     "iri_host",
     "lease_outbox_tasks",
-    "list_domain_blocks",
+    "limiting_domain",
     "list_followers",
+    "list_moderation_rules",
     "list_objects",
+    "moderation_rule",
     "normalize_domain",
+    "obfuscated_domain",
     "owning_object",
     "publish_document",
-    "remove_domain_block",
+    "recent_server_purges",
+    "record_server_purge",
+    "rejects_media",
+    "rejects_reports",
     "remove_follower",
     "remove_followers_of_actor",
+    "remove_moderation_rule",
     "rendition_objects_of",
     "retract_object",
+    "server_rules",
+    "server_rules_etag",
+    "set_moderation_rule",
     "special_use_suffix",
     "sync_rendition_objects",
     "update_follower_inboxes",
@@ -75,6 +90,7 @@ __all__ = [
 ]
 
 TombstoneKind = Literal["actor", "object"]
+Severity = Literal["none", "limit", "suspend"]
 
 _FOLLOWERS_TABLE = "federation_followers"
 _FOLLOWER_COLUMNS = "public_id, account_id, actor_iri, inbox_iri, shared_inbox_iri, created_at, updated_at"
@@ -101,11 +117,20 @@ class Tombstone:
 
 
 @dataclass(frozen=True, slots=True)
-class DomainBlock:
+class ModerationRule:
+    """The moderation rule of one domain (``federation_domain_moderation``). ``note`` is private text of the admin; ``public_comment`` is the reason for a public list."""
+
     domain: str
+    severity: Severity
+    reject_media: bool
+    reject_reports: bool
+    obfuscate: bool
+    note: str
+    public_comment: str
     created_at: float
     created_by: int
-    note: str
+    updated_at: float
+    updated_by: int
 
 
 # --- Followers ---------------------------------------------------------------
@@ -181,7 +206,7 @@ def count_followers(conn: sqlite3.Connection, account_id: int) -> int:
 def follower_servers(conn: sqlite3.Connection, account_id: int, *, own_host: str | None, software_name: str) -> tuple[int, int]:
     """Count the servers of the followers that get a delivery (PUBLISH_VIEW_AND_PREVIEW_DESIGN.md PV3): ``(servers, claire_servers)``.
 
-    A server is the host of the follower actor. A follower is not counted when the host of its actor, its inbox, or its shared inbox is blocked: the sidecar sends it nothing (``Sidecar.deliveryRecipients``). A Claire server is this server (``own_host``: accounts of this server follow through the same path, RD30) or a known server (``kf_known_servers``) whose software is ``software_name``. A Claire server that this server does not know counts only as a server.
+    A server is the host of the follower actor. A follower is not counted when the host of its actor, its inbox, or its shared inbox is blocked: the sidecar sends it nothing (``Sidecar.deliveryRecipients``). A Claire server is this server (``own_host``: accounts of this server follow through the same path, RD30) or a known server (``federation_known_servers``) whose software is ``software_name``. A Claire server that this server does not know counts only as a server.
     """
     servers: set[str] = set()
     for actor_iri, inbox_iri, shared_inbox_iri in conn.execute(f"SELECT actor_iri, inbox_iri, shared_inbox_iri FROM {_FOLLOWERS_TABLE} WHERE account_id=?", (account_id,)):
@@ -192,7 +217,7 @@ def follower_servers(conn: sqlite3.Connection, account_id: int, *, own_host: str
         if any(blocking_domain(conn, h) is not None for h in hosts):
             continue
         servers.add(host)
-    known = {str(row[0]) for row in conn.execute("SELECT domain FROM kf_known_servers WHERE software_name=?", (software_name,))}
+    known = {str(row[0]) for row in conn.execute("SELECT domain FROM federation_known_servers WHERE software_name=?", (software_name,))}
     if own_host is not None:
         known.add(own_host)
     return len(servers), len(servers & known)
@@ -237,7 +262,7 @@ def get_tombstone(conn: sqlite3.Connection, public_id: int) -> Tombstone | None:
     return None if row is None else Tombstone(int(row[0]), row[1], float(row[2]))
 
 
-# --- Domain blocks -----------------------------------------------------------
+# --- Domains and moderation rules --------------------------------------------
 
 
 def _is_ip_address(host: str) -> bool:
@@ -295,41 +320,148 @@ def iri_host(iri: str) -> str | None:
         return None
 
 
-def _block(row: sqlite3.Row | tuple) -> DomainBlock:
-    domain, created_at, created_by, note = tuple(row)
-    return DomainBlock(str(domain), float(created_at), int(created_by), str(note))
+SEVERITIES: tuple[Severity, ...] = ("none", "limit", "suspend")
+# The largest length of ``public_comment`` (FEDERATED_SERVER_MANAGEMENT_DESIGN.md Section 8.2).
+PUBLIC_COMMENT_MAX_LENGTH = 200
+# The record of a purge of a known server stays for this time: the sidecar reads it in ``server_rules`` and deletes its own data of the host.
+SERVER_PURGE_KEEP_SECONDS = 86400.0
+
+_MODERATION_TABLE = "federation_domain_moderation"
+_MODERATION_COLUMNS = "domain, severity, reject_media, reject_reports, obfuscate, note, public_comment, created_at, created_by, updated_at, updated_by"
+_PURGES_TABLE = "federation_server_purges"
+# The table of the known servers (``federation.known_servers`` owns it). That module imports this one, so the name is here for the one query of ``server_rules``.
+_KNOWN_SERVERS_TABLE = "federation_known_servers"
 
 
-def add_domain_block(conn: sqlite3.Connection, domain: str, *, created_by: int, note: str = "", now: float) -> tuple[DomainBlock, bool]:
-    """Block a domain. Return the row and ``True`` when this call made the row. An existing row is not changed."""
-    normalized = normalize_domain(domain)
-    made = conn.execute("INSERT INTO federation_domain_blocks (domain, created_at, created_by, note) VALUES (?, ?, ?, ?) ON CONFLICT(domain) DO NOTHING", (normalized, now, created_by, note)).rowcount > 0
-    row = conn.execute("SELECT domain, created_at, created_by, note FROM federation_domain_blocks WHERE domain=?", (normalized,)).fetchone()
-    return _block(row), made
+def _rule(row: sqlite3.Row | tuple) -> ModerationRule:
+    domain, severity, reject_media, reject_reports, obfuscate, note, public_comment, created_at, created_by, updated_at, updated_by = tuple(row)
+    return ModerationRule(str(domain), severity, bool(reject_media), bool(reject_reports), bool(obfuscate), str(note), str(public_comment), float(created_at), int(created_by), float(updated_at), int(updated_by))
 
 
-def remove_domain_block(conn: sqlite3.Connection, domain: str) -> bool:
-    """Remove a block. Return ``True`` when a row was deleted."""
-    return conn.execute("DELETE FROM federation_domain_blocks WHERE domain=?", (normalize_domain(domain),)).rowcount > 0
+def get_moderation_rule(conn: sqlite3.Connection, domain: str) -> ModerationRule | None:
+    """Return the rule that is stored for this normalized domain, or ``None``. A rule of a parent domain is not in the answer (``moderation_rule`` gives the rule that applies)."""
+    row = conn.execute(f"SELECT {_MODERATION_COLUMNS} FROM {_MODERATION_TABLE} WHERE domain=?", (domain,)).fetchone()
+    return None if row is None else _rule(row)
 
 
-def list_domain_blocks(conn: sqlite3.Connection) -> list[DomainBlock]:
-    """Return all blocks in the order of the domain."""
-    return [_block(row) for row in conn.execute("SELECT domain, created_at, created_by, note FROM federation_domain_blocks ORDER BY domain").fetchall()]
+def list_moderation_rules(conn: sqlite3.Connection) -> list[ModerationRule]:
+    """Return all rules in the order of the domain."""
+    return [_rule(row) for row in conn.execute(f"SELECT {_MODERATION_COLUMNS} FROM {_MODERATION_TABLE} ORDER BY domain").fetchall()]
 
 
-def blocking_domain(conn: sqlite3.Connection, host: str) -> str | None:
-    """Return the blocked domain that applies to ``host``, or ``None``. ``host`` must be a normalized host (``iri_host``).
-
-    A block applies to the domain and to its subdomains. An IP address has an exact comparison only.
-    """
+def _applicable_rules(conn: sqlite3.Connection, host: str) -> list[ModerationRule]:
+    """Return each rule of ``host`` and of its parent domains, the most specific one (the longest domain) first. An IP address has an exact comparison only."""
     candidates = [host]
     if not _is_ip_address(host):
         labels = host.split(".")
         candidates += [".".join(labels[i:]) for i in range(1, len(labels))]
     marks = ",".join("?" for _ in candidates)
-    row = conn.execute(f"SELECT domain FROM federation_domain_blocks WHERE domain IN ({marks}) ORDER BY LENGTH(domain) DESC LIMIT 1", candidates).fetchone()
-    return None if row is None else str(row[0])
+    return [_rule(row) for row in conn.execute(f"SELECT {_MODERATION_COLUMNS} FROM {_MODERATION_TABLE} WHERE domain IN ({marks}) ORDER BY LENGTH(domain) DESC", candidates).fetchall()]
+
+
+_SEVERITY_RANK = {"none": 0, "limit": 1, "suspend": 2}
+
+
+def moderation_rule(conn: sqlite3.Connection, host: str) -> ModerationRule | None:
+    """Return the rule that decides the severity of ``host``, or ``None``. ``host`` must be a normalized host (``iri_host``).
+
+    A rule applies to its domain and to each subdomain. When more than one rule applies, the rule with the highest severity is the answer; with equal severities, the most specific one (the longest domain). Thus a weaker rule of a subdomain does not end the ``suspend`` of a parent domain. The options come from each rule that applies (``rejects_media``, ``rejects_reports``).
+    """
+    rules = _applicable_rules(conn, host)
+    return max(rules, key=lambda rule: _SEVERITY_RANK[rule.severity], default=None)
+
+
+def blocking_domain(conn: sqlite3.Connection, host: str) -> str | None:
+    """Return the domain of the rule with ``suspend`` that applies to ``host``, or ``None``. ``host`` must be a normalized host (``iri_host``). There is no exchange with a host that has such a rule."""
+    rule = moderation_rule(conn, host)
+    return rule.domain if rule is not None and rule.severity == "suspend" else None
+
+
+def limiting_domain(conn: sqlite3.Connection, host: str) -> str | None:
+    """Return the domain of the rule with ``limit`` that applies to ``host``, or ``None``. ``None`` also when a rule with ``suspend`` applies."""
+    rule = moderation_rule(conn, host)
+    return rule.domain if rule is not None and rule.severity == "limit" else None
+
+
+def rejects_media(conn: sqlite3.Connection, host: str) -> bool:
+    """Return ``True`` when a rule that applies to ``host`` has the option "reject media files". ``False`` with ``suspend``: the option has no added effect there."""
+    rules = _applicable_rules(conn, host)
+    return any(rule.reject_media for rule in rules) and all(rule.severity != "suspend" for rule in rules)
+
+
+def rejects_reports(conn: sqlite3.Connection, host: str) -> bool:
+    """Return ``True`` when a rule that applies to ``host`` has the option "reject reports". ``False`` with ``suspend``: the option has no added effect there."""
+    rules = _applicable_rules(conn, host)
+    return any(rule.reject_reports for rule in rules) and all(rule.severity != "suspend" for rule in rules)
+
+
+def set_moderation_rule(conn: sqlite3.Connection, domain: str, *, severity: Severity, reject_media: bool, reject_reports: bool, obfuscate: bool, note: str, public_comment: str, by: int, now: float) -> tuple[ModerationRule | None, ModerationRule | None]:
+    """Store the rule of a domain. Return the rule before and the rule after the call.
+
+    - ``domain`` gets its stored form from ``normalize_domain``, which raises ``ValueError`` for a value that is not a host name. A severity that is not in ``SEVERITIES`` and a ``public_comment`` of more than ``PUBLIC_COMMENT_MAX_LENGTH`` characters raise ``ValueError`` too.
+    - A rule with the severity ``none`` and none of the three options is not stored: the row is deleted, and the rule after the call is ``None``.
+    - A new row has ``by`` and ``now`` as its maker and as its last change. A row that exists keeps ``created_at`` and ``created_by``. A call that changes no value changes no row.
+    - This function changes only the rule. The caller does the effects of a new ``suspend`` or of a new "reject media files" (``federation.server_purge``).
+    """
+    if severity not in SEVERITIES:
+        raise ValueError(f"unknown severity of a moderation rule: {severity!r}")
+    if len(public_comment) > PUBLIC_COMMENT_MAX_LENGTH:
+        raise ValueError(f"public_comment is longer than {PUBLIC_COMMENT_MAX_LENGTH} characters")
+    normalized = normalize_domain(domain)
+    before = get_moderation_rule(conn, normalized)
+    if severity == "none" and not (reject_media or reject_reports or obfuscate):
+        conn.execute(f"DELETE FROM {_MODERATION_TABLE} WHERE domain=?", (normalized,))
+        return before, None
+    values = (severity, int(reject_media), int(reject_reports), int(obfuscate), note, public_comment)
+    if before is None:
+        conn.execute(f"INSERT INTO {_MODERATION_TABLE} ({_MODERATION_COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", (normalized, *values, now, by, now, by))
+    elif (before.severity, int(before.reject_media), int(before.reject_reports), int(before.obfuscate), before.note, before.public_comment) != values:
+        conn.execute(f"UPDATE {_MODERATION_TABLE} SET severity=?, reject_media=?, reject_reports=?, obfuscate=?, note=?, public_comment=?, updated_at=?, updated_by=? WHERE domain=?", (*values, now, by, normalized))
+    return before, get_moderation_rule(conn, normalized)
+
+
+def remove_moderation_rule(conn: sqlite3.Connection, domain: str) -> bool:
+    """Delete the rule of a domain. Return ``True`` when a row was deleted. No data that a ``suspend`` deleted comes back."""
+    return conn.execute(f"DELETE FROM {_MODERATION_TABLE} WHERE domain=?", (normalize_domain(domain),)).rowcount > 0
+
+
+def obfuscated_domain(domain: str) -> str:
+    """Return the form of a domain for a public list of the rules (FEDERATED_SERVER_MANAGEMENT_DESIGN.md Section 8.4): each label keeps its first character, and each other character of a label that is not the last label becomes ``*``. ``social.example.org`` gives ``s*****.e******.org``."""
+    labels = domain.split(".")
+    return ".".join([label[:1] + "*" * (len(label) - 1) for label in labels[:-1]] + labels[-1:])
+
+
+def record_server_purge(conn: sqlite3.Connection, domain: str, *, now: float) -> None:
+    """Record that the data of a known server was purged at ``now`` (FEDERATED_SERVER_MANAGEMENT_DESIGN.md Section 9). ``domain`` is the normalized host. A second purge of the same host replaces its time. Each record that is older than ``SERVER_PURGE_KEEP_SECONDS`` is deleted."""
+    conn.execute(f"DELETE FROM {_PURGES_TABLE} WHERE purged_at <= ?", (now - SERVER_PURGE_KEEP_SECONDS,))
+    conn.execute(f"INSERT INTO {_PURGES_TABLE} (domain, purged_at) VALUES (?, ?) ON CONFLICT(domain) DO UPDATE SET purged_at=excluded.purged_at", (domain, now))
+
+
+def recent_server_purges(conn: sqlite3.Connection, *, now: float) -> list[tuple[str, float]]:
+    """Return the purges of the last ``SERVER_PURGE_KEEP_SECONDS`` as (host, time), in the order of the host. An older record is not in the answer; the next ``record_server_purge`` deletes it."""
+    return [(str(domain), float(at)) for domain, at in conn.execute(f"SELECT domain, purged_at FROM {_PURGES_TABLE} WHERE purged_at > ? ORDER BY domain", (now - SERVER_PURGE_KEEP_SECONDS,)).fetchall()]
+
+
+def server_rules(conn: sqlite3.Connection) -> dict[str, list]:
+    """Return the answer of the internal route ``GET /server-rules`` (FEDERATED_SERVER_MANAGEMENT_DESIGN.md Section 14.3). Each list is in the order of the domain.
+
+    - ``suspended``: the domains of the rules with ``suspend``. ``reject_media``: the domains of the other rules with the option "reject media files". The reader applies a domain of these two lists to its subdomains too.
+    - ``unavailable``: the hosts of the known servers that get no delivery (exact hosts).
+    - ``purged``: the records of ``federation_server_purges`` as ``{"host", "at"}`` (exact hosts). The function has no clock: the list has each record that ``record_server_purge`` did not delete.
+    """
+    rules = list_moderation_rules(conn)
+    return {
+        "suspended": [rule.domain for rule in rules if rule.severity == "suspend"],
+        "unavailable": [str(row[0]) for row in conn.execute(f"SELECT domain FROM {_KNOWN_SERVERS_TABLE} WHERE delivery_unavailable_at IS NOT NULL ORDER BY domain").fetchall()],
+        "reject_media": [rule.domain for rule in rules if rule.reject_media and rule.severity != "suspend"],
+        "purged": [{"host": str(domain), "at": float(at)} for domain, at in conn.execute(f"SELECT domain, purged_at FROM {_PURGES_TABLE} ORDER BY domain").fetchall()],
+    }
+
+
+def server_rules_etag(conn: sqlite3.Connection) -> str:
+    """Return a strong entity tag for ``server_rules``. It changes when a list changes."""
+    digest = hashlib.sha256(json.dumps(server_rules(conn), sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest()
+    return f'"{digest[:32]}"'
 
 
 def domain_blocks_etag(domains: list[str]) -> str:

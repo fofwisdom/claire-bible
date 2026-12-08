@@ -31,7 +31,8 @@ from ...store import kb_collab
 from ...core import ids
 from ...store import federation as federation_store
 from ...store import plus_ones
-from . import access, actors, grants, journal, known_servers, offers, outbox, remote_documents, remote_kbs, vocabulary
+from .. import known_servers
+from . import access, actors, grants, journal, offers, outbox, remote_documents, remote_kbs, vocabulary
 
 __all__ = ["HANDLERS", "install"]
 
@@ -72,7 +73,7 @@ def follow(ctx: journal.HandlerContext, entry: journal.JournalEntry, activity: d
         if actors.follower_count_of_quota(ctx.conn, access.quota_domain(entry.actor_domain)) >= limits["remote_domain_followers_limit"]:
             raise journal.HandlerRefusal("domain_follower_limit")
     actors.add_follower(ctx.conn, number, actor_iri=actor, domain=entry.actor_domain, follow_iri=entry.activity_iri, now=ctx.now)
-    known_servers.note_server(ctx.conn, entry.actor_domain, source="remote_curation", now=ctx.now)
+    known_servers.note_contact(ctx.conn, entry.actor_domain, source="remote_curation", now=ctx.now, inbound=True)
     # The record that this follower has is the one of now: a later change goes out as an ``Update``.
     obj = actors.knowledge_base_object(ctx.conn, number, origin=ctx.origin)
     assert obj is not None
@@ -220,7 +221,7 @@ def offer_contribution(ctx: journal.HandlerContext, entry: journal.JournalEntry,
         return _reject("duplicate", exc.code)
     offers.record_inbound(ctx.conn, offer_iri=entry.activity_iri, actor_iri=actor, domain=entry.actor_domain, kb_number=number, contribution_public_id=int(row["public_id"]), capability_iri=capability, grant_valid=grant_valid, now=ctx.now)
     # The server of the actor becomes a known server only when its offer made a contribution (design Section 6.2 rule 2).
-    known_servers.note_server(ctx.conn, entry.actor_domain, source="remote_contribution", now=ctx.now)
+    known_servers.note_contact(ctx.conn, entry.actor_domain, source="remote_contribution", now=ctx.now, inbound=True)
 
 
 def _notify(ctx: journal.HandlerContext, event: Any, **values: Any) -> None:

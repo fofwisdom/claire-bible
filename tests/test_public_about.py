@@ -18,7 +18,7 @@ from claire.accounts.username_policy import RESERVED_USERNAMES, UsernameRejected
 from claire.api import security, server
 from claire.core import ids
 from claire.core.config import Settings
-from claire.federation.knowledge import known_servers
+from claire.federation import known_servers
 from claire.store import accounts as accounts_store
 from claire.store import auth_db, db as dbm, provider_keys
 from claire.store.secrets import reset_secret_service
@@ -78,7 +78,7 @@ def _setup_about_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, mode: s
         conn.execute("INSERT INTO entities (id, kb_id, type, name, norm_name, provisional, created_at, updated_at) VALUES ('ent-priv-1', 11, 'Concept', 'Secret Entity', 'secret entity', 0, ?, ?)", (now, now))
 
         known_servers.ensure_schema(conn)
-        known_servers.note_server(conn, domain="secret-peer.example", source="admin", now=now, added_by=1)
+        known_servers.note_contact(conn, domain="secret-peer.example", source="admin", now=now, added_by=1)
         conn.commit()
         if server_langs is not None:
             languages.set_server_languages(conn, server_langs, updated_by=1)

@@ -30,7 +30,8 @@ from typing import Any
 from ...core import ids
 from ...store import federation as federation_store
 from ...store import kb_collab
-from . import access, actors, collections, grants, known_servers, outbox, remote_kbs, vocabulary
+from .. import known_servers
+from . import access, actors, collections, grants, outbox, remote_kbs, vocabulary
 
 __all__ = [
     "ACCOUNT_SIGNER_PREFIX",
@@ -217,7 +218,7 @@ def send(conn: sqlite3.Connection, *, account_id: int, source_kb_id: int, source
     public_id = int(conn.execute("SELECT public_id FROM accounts WHERE id=?", (int(account_id),)).fetchone()[0])
     outbox.enqueue(conn, offer, signer=account_signer(public_id), recipients=[remote_kb.iri], origin=origin, now=now)
     # The server of the target is a known server (design Section 6.2 rule 1).
-    known_servers.note_server(conn, remote_kb.domain, source="local_contribution", now=now)
+    known_servers.note_contact(conn, remote_kb.domain, source="local_contribution", now=now, inbound=False)
     cursor = conn.execute(
         "INSERT INTO kf_outbound_offers (offer_iri, account_id, actor_iri, kb_iri, domain, source_kb_id, source_document_id, submission_item_id, capability_iri, automatic, state, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?)",
         (offer_iri, int(account_id), actor_iri, remote_kb.iri, remote_kb.domain, int(source_kb_id), source_document_id, submission_item_id, capability, 1 if automatic else 0, now),

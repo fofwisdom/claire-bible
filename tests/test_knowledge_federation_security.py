@@ -17,7 +17,8 @@ import pytest
 from claire.collaboration import contributions
 from claire.api import knowledge_federation_internal
 from claire.api.accounts_routes.knowledge_federation import ADMIN_KNOWN_SERVERS_API_PATH, AUDIT_KNOWN_SERVER_REMOVE
-from claire.federation.knowledge import actors, collections, handlers, journal, known_servers, outbox, remote_documents, remote_kbs, vocabulary
+from claire.federation import known_servers
+from claire.federation.knowledge import actors, collections, handlers, journal, outbox, remote_documents, remote_kbs, vocabulary
 from claire.store import accounts as accounts_store
 from claire.store import actor_keys, auth_db
 from claire.store import db as dbm
@@ -107,8 +108,8 @@ def test_a_refused_follow_does_not_make_its_server_known(tmp_path: Path) -> None
 
 
 def _read_items(conn: sqlite3.Connection, items: list[dict], *, now: float = T0) -> remote_kbs.BatchResult:
-    known_servers.note_server(conn, "b.example", source="admin", added_by=1, now=now)
-    known_servers.record_read(conn, "b.example", server_actor_iri=server_actor("https://b.example"), software_name="claire-bible", software_version="1", shared_kb_count=None, now=now)
+    known_servers.note_contact(conn, "b.example", source="admin", added_by=1, now=now)
+    known_servers.record_read(conn, "b.example", server_actor_iri=server_actor("https://b.example"), software_name="claire-bible", software_version="1", shared_kb_count=None, user_count=None, now=now)
     assert remote_kbs.lease_reads(conn, now=now, limit=5) == ["b.example"]
     result = remote_kbs.record_batch(conn, "b.example", items=items, origin="https://a.example", now=now)
     assert result is not None
@@ -483,7 +484,7 @@ def test_a_count_over_two_to_the_53_is_outside_the_contract_and_gives_no_server_
     with pytest.raises(vocabulary.ContractError, match="invalid_field"):
         vocabulary.validate_object(huge, top_level=False)
     b = KfServer(tmp_path, "https://a.example", username="alice")
-    b.db(lambda conn: (known_servers.note_server(conn, "b.example", source="admin", added_by=1, now=b.now), known_servers.record_read(conn, "b.example", server_actor_iri=server_actor("https://b.example"), software_name="claire-bible", software_version="1", shared_kb_count=None, now=b.now)))
+    b.db(lambda conn: (known_servers.note_contact(conn, "b.example", source="admin", added_by=1, now=b.now), known_servers.record_read(conn, "b.example", server_actor_iri=server_actor("https://b.example"), software_name="claire-bible", software_version="1", shared_kb_count=None, user_count=None, now=b.now)))
     assert b.internal("GET", "/knowledge-kb-reads").json()["reads"][0]["domain"] == "b.example"
     answer = b.internal("POST", "/knowledge-kb-reads", {"domain": "b.example", "items": [huge], "complete": False, "error": None})
     assert answer.status_code == 200 and (answer.json()["refused"], answer.json()["refused_code"]) == (1, "invalid_field")
@@ -501,7 +502,7 @@ def test_the_admin_removes_a_known_server_and_what_this_server_keeps_of_it(tmp_p
     kb.update({"id": "https://a.example/ap/kb/7", "url": "https://a.example/kb/7/", "inbox": "https://a.example/ap/kb/7/inbox", "outbox": "https://a.example/ap/kb/7/outbox", "followers": "https://a.example/ap/kb/7/followers", vocabulary.DOCUMENTS: "https://a.example/ap/kb/7/documents"})
 
     def _record(conn: sqlite3.Connection) -> None:
-        known_servers.record_read(conn, "a.example", server_actor_iri=A_SERVER, software_name="claire-bible", software_version="1", shared_kb_count=None, now=b.now)
+        known_servers.record_read(conn, "a.example", server_actor_iri=A_SERVER, software_name="claire-bible", software_version="1", shared_kb_count=None, user_count=None, now=b.now)
         assert remote_kbs.lease_reads(conn, now=b.now, limit=5) == ["a.example"]
         remote_kbs.record_batch(conn, "a.example", items=[kb], origin=b.origin, now=b.now)
         remote_kbs.finish_read(conn, "a.example", now=b.now)

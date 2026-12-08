@@ -645,7 +645,7 @@ async def test_public_remote_rendition_and_opinion_routes_with_media_proxy(tmp_p
 
     conn = dbm.connect_existing(db_path)
     try:
-        conn.execute("INSERT INTO federation_domain_blocks (domain, created_at, created_by, note) VALUES ('blocked.example', ?, 1, 'spam')", (now,))
+        conn.execute("INSERT INTO federation_domain_moderation (domain, severity, created_at, created_by, updated_at, updated_by, note) VALUES ('blocked.example', 'suspend', ?, 1, ?, 1, 'spam')", (now, now))
         conn.execute(
             "INSERT INTO remote_renditions (iri, domain, source_key, template, template_version, rendition_of, account_iri, account_handle, account_name, name, url, updated, body_iri, body_hash, cached_body_hash, body_html, body_source, fetched_at, expires_at) "
             "VALUES (?, 'b.example', ?, 'concise', 'concise-v1', NULL, 'https://b.example/ap/actors/1', '@bob@b.example', 'Bob', 'Paper', 'https://b.example/doc', '2027-01-15T08:05:20Z', ?, ?, ?, ?, 'body', ?, ?)",

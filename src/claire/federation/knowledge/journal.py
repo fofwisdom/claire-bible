@@ -36,7 +36,8 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any
 
-from . import access, known_servers, vocabulary
+from .. import known_servers
+from . import access, vocabulary
 
 __all__ = [
     "COLUMNS",

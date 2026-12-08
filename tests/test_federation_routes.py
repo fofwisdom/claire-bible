@@ -173,7 +173,7 @@ def internal(tmp_path):
         _add_account(conn, 416412345678901234, "deleting_dave", status="deleting")
         for item in reversed(fixture("followers")["response"]["items"] + fixture("followers_next")["response"]["items"]):
             conn.execute("INSERT INTO federation_followers (public_id, account_id, actor_iri, inbox_iri, shared_inbox_iri, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)", (int(item["id"]), alice, item["actor_iri"], item["inbox_iri"], item["shared_inbox_iri"], 1800000300.0, 1800000300.0))
-        federation_store.add_domain_block(conn, "blocked.example", created_by=1, now=1800000300.0)
+        federation_store.set_moderation_rule(conn, "blocked.example", severity="suspend", reject_media=False, reject_reports=False, obfuscate=False, note="", public_comment="", by=1, now=1800000300.0)
         bob = conn.execute("SELECT id FROM accounts WHERE username='private_bob'").fetchone()[0]
         conn.execute("INSERT INTO knowledge_bases (id, seq, label, is_personal, is_public, created_at, updated_at, account_id, number) VALUES (?, ?, 'alice public', 0, 1, 1, 1, ?, 516412345678901234)", (ALICE_THEME_ID, ALICE_THEME_ID, alice))
         conn.execute("INSERT INTO knowledge_bases (id, seq, label, is_personal, is_public, created_at, updated_at, account_id, number) VALUES (32, 32, 'carol public', 0, 1, 1, 1, ?, 516412345678901235)", (carol,))
@@ -496,7 +496,7 @@ def test_event_from_a_blocked_domain_is_rejected(internal):
     # A block that is added later stops an Update from an actor that is a follower.
     conn = dbm.connect_existing(internal.settings.db_file)
     try:
-        federation_store.add_domain_block(conn, "remote.example", created_by=1, now=float(NOW))
+        federation_store.set_moderation_rule(conn, "remote.example", severity="suspend", reject_media=False, reject_reports=False, obfuscate=False, note="", public_comment="", by=1, now=float(NOW))
         conn.commit()
     finally:
         conn.close()
@@ -644,7 +644,7 @@ def test_domain_blocks_have_an_entity_tag_that_config_repeats(internal):
 
     conn = dbm.connect_existing(internal.settings.db_file)
     try:
-        federation_store.add_domain_block(conn, "Worse.Example", created_by=1, now=float(NOW))
+        federation_store.set_moderation_rule(conn, "Worse.Example", severity="suspend", reject_media=False, reject_reports=False, obfuscate=False, note="", public_comment="", by=1, now=float(NOW))
         conn.commit()
     finally:
         conn.close()
@@ -1163,7 +1163,7 @@ def test_e2e_follow_events_through_the_internal_socket(tmp_path):
             before = call("GET", "/config").json()["domain_blocks_etag"]
             conn = dbm.connect_existing(data_dir / "claire.db")
             try:
-                federation_store.add_domain_block(conn, "127.0.0.1", created_by=1, now=time.time())
+                federation_store.set_moderation_rule(conn, "127.0.0.1", severity="suspend", reject_media=False, reject_reports=False, obfuscate=False, note="", public_comment="", by=1, now=time.time())
                 conn.commit()
             finally:
                 conn.close()
@@ -1173,7 +1173,7 @@ def test_e2e_follow_events_through_the_internal_socket(tmp_path):
 
             conn = dbm.connect_existing(data_dir / "claire.db")
             try:
-                federation_store.remove_domain_block(conn, "127.0.0.1")
+                federation_store.remove_moderation_rule(conn, "127.0.0.1")
                 conn.commit()
             finally:
                 conn.close()

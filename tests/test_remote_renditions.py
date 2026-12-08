@@ -13,7 +13,8 @@ from typing import Any, cast
 import pytest
 
 from claire.federation import object_collections, remote_renditions
-from claire.federation.knowledge import handlers, journal, known_servers, remote_documents
+from claire.federation import known_servers
+from claire.federation.knowledge import handlers, journal, remote_documents
 from claire.ingest.source_key import source_key
 from claire.store import db as dbm
 from claire.store import federation as federation_store
@@ -46,7 +47,7 @@ def _body(iri: str, text: str | None = None) -> dict:
 def conn(tmp_path: Path):
     connection = dbm.connect(tmp_path / "claire.db")
     dbm.init_db(connection)
-    known_servers.note_server(connection, "b.example", source="admin", added_by=1, now=T0)
+    known_servers.note_contact(connection, "b.example", source="admin", added_by=1, now=T0)
     connection.commit()
     yield connection
     connection.close()
@@ -123,7 +124,7 @@ def test_a_copy_goes_away_when_its_origin_removes_it_changes_it_or_is_blocked(co
     remote_renditions.request_set(conn, KEY, origin=A, now=more)
     _answer(conn, documents, now=more)
     assert len(remote_renditions.renditions_of(conn, KEY, now=more)) == 1
-    federation_store.add_domain_block(conn, "b.example", created_by=1, now=more)
+    federation_store.set_moderation_rule(conn, "b.example", severity="suspend", reject_media=False, reject_reports=False, obfuscate=False, note="", public_comment="", by=1, now=more)
     assert remote_renditions.renditions_of(conn, KEY, now=more) == []
     assert remote_renditions.request_set(conn, KEY, origin=A, now=more + remote_renditions.LIFETIME_SECONDS + 1) == 0
 

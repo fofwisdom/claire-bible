@@ -154,7 +154,7 @@ def test_e2e_thread_fetch_limits_switch_and_owner_rule(env):
     assert len(_client_rows(env.settings, "SELECT 1 FROM federation_timeline_items WHERE author_iri=?", (ERIN,))) == 2
 
     # A domain block applies to the author and to the host of the object, as for a Create.
-    _db(env.settings, lambda conn: conn.execute("INSERT INTO federation_domain_blocks (domain, created_at, created_by) VALUES ('blocked.example', 1, 1)"))
+    _db(env.settings, lambda conn: conn.execute("INSERT INTO federation_domain_moderation (domain, severity, created_at, created_by, updated_at, updated_by) VALUES ('blocked.example', 'suspend', 1, 1, 1, 1)"))
     blocked = [_object("https://blocked.example/notes/1", "https://blocked.example/users/eve", context=CONTEXT), _object("https://other.example/notes/1", "https://blocked.example/users/eve", context=CONTEXT)]
     assert env.sidecar.call("POST", "/context-objects", {"task_id": task_id, "objects": blocked}).json() == {"decision": "accepted", "reason": None, "stored": 0, "refused": 2}
     # A body that is not valid, and a task of another kind.

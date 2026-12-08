@@ -19,7 +19,8 @@ from urllib.parse import urlencode
 import pytest
 
 from claire.api.federation_internal import INTERNAL_PREFIX
-from claire.federation.knowledge import handlers, journal, known_servers, remote_documents, remote_kbs, vocabulary
+from claire.federation import known_servers
+from claire.federation.knowledge import handlers, journal, remote_documents, remote_kbs, vocabulary
 from claire.store.secrets import reset_secret_service
 from tests.knowledge_federation_servers import FIXTURES, KfServer, fixture, server_actor
 
@@ -33,7 +34,7 @@ def calls(tmp_path: Path) -> dict[str, dict[str, Any]]:
     """Make each call of the contract on a new server, in the sequence of a real exchange. Return ``{name: {"request", "status", "response"}}``."""
     a = KfServer(tmp_path, "https://a.example", username="alice_admin")
     a.add_shared_kb(A_KB_NUMBER, "Early computing")
-    a.db(lambda conn: known_servers.note_server(conn, "b.example", source="admin", added_by=1, now=a.now))
+    a.db(lambda conn: known_servers.note_contact(conn, "b.example", source="admin", added_by=1, now=a.now))
     kb = {key: value for key, value in fixture("objects", "knowledge_base").items() if key != "@context"}
     update = fixture("activities", "update_knowledge_base")
     signed = urlencode({"signer": B_SERVER})

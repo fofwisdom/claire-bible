@@ -144,7 +144,7 @@ def test_e2e_a_plus_one_for_a_rendition_of_another_server_goes_to_its_account(tm
         assert kinds[1][1]["object"]["id"] == activity["id"]
         assert conn.execute("SELECT COUNT(*) FROM account_plus_ones WHERE undone_at IS NULL").fetchone()[0] == 0
         # A blocked domain gets no mark.
-        federation_store.add_domain_block(conn, "b.example", created_by=1, now=time.time())
+        federation_store.set_moderation_rule(conn, "b.example", severity="suspend", reject_media=False, reject_reports=False, obfuscate=False, note="", public_comment="", by=1, now=time.time())
         conn.commit()
     finally:
         conn.close()

@@ -122,7 +122,7 @@ def test_home_timeline_replies_preview_and_reply_to_variants(tmp_path: Path) -> 
     conn = dbm.connect_existing(settings.db_file)
     try:
         conn.execute(
-            "INSERT INTO kf_known_servers (domain, source, created_at, software_name) VALUES ('claire.peer.test', 'admin', ?, 'claire-bible')",
+            "INSERT INTO federation_known_servers (domain, source, created_at, software_name) VALUES ('claire.peer.test', 'admin', ?, 'claire-bible')",
             (old_now,),
         )
         conn.commit()
@@ -429,7 +429,7 @@ def test_user_home_thread_dfs_ancestors_moderation_refresh_actions_and_frame(tmp
     conn = dbm.connect_existing(settings.db_file)
     try:
         conn.execute(
-            "INSERT INTO kf_known_servers (domain, source, created_at, software_name) VALUES ('claire.node.test', 'admin', ?, 'claire-bible')",
+            "INSERT INTO federation_known_servers (domain, source, created_at, software_name) VALUES ('claire.node.test', 'admin', ?, 'claire-bible')",
             (old_now,),
         )
         conn.commit()

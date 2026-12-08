@@ -1,6 +1,6 @@
 """Stores and rules of the federation of shared knowledge (KNOWLEDGE_FEDERATION_DESIGN.md Sections 6.2, 6.3, 13, and 14; unit KF1).
 
-The tests use a real ``claire.db`` in ``tmp_path``: the known servers (``knowledge_federation.known_servers``), the access rule (``knowledge_federation.access``), the inbox journal (``knowledge_federation.journal``), and the migration step v29 (``store.db``). This server is ``https://b.example``; the activities are the contract fixtures of unit KF0 from ``https://a.example``.
+The tests use a real ``claire.db`` in ``tmp_path``: the known servers (``federation.known_servers``; ``tests/test_federated_servers_store.py`` has the tests of the contacts, the availability, and the migration step v76), the access rule (``knowledge_federation.access``), the inbox journal (``knowledge_federation.journal``), and the migration step v29 (``store.db``). This server is ``https://b.example``; the activities are the contract fixtures of unit KF0 from ``https://a.example``.
 """
 
 from __future__ import annotations
@@ -12,7 +12,8 @@ from pathlib import Path
 
 import pytest
 
-from claire.federation.knowledge import access, journal, known_servers
+from claire.federation import known_servers
+from claire.federation.knowledge import access, journal
 from claire.i18n import load_catalog
 from claire.store import accounts as accounts_store
 from claire.store import db as dbm
@@ -44,7 +45,7 @@ def handlers(monkeypatch: pytest.MonkeyPatch) -> dict:
 
 
 def _block(conn: sqlite3.Connection, domain: str) -> None:
-    federation_store.add_domain_block(conn, domain, created_by=1, now=T0)
+    federation_store.set_moderation_rule(conn, domain, severity="suspend", reject_media=False, reject_reports=False, obfuscate=False, note="", public_comment="", by=1, now=T0)
     conn.commit()
 
 
@@ -67,7 +68,8 @@ def test_migration_makes_the_tables_and_keeps_a_table_of_another_form(tmp_path: 
         dbm.init_db(conn)
         assert set(known_servers.COLUMNS) <= dbm._column_names(conn, known_servers.TABLE)
         assert set(journal.COLUMNS) <= dbm._column_names(conn, journal.TABLE)
-        conn.execute("DROP TABLE kf_known_servers")
+        # From version 76 the table of the known servers is ``federation_known_servers``; the step v29 still keeps a table of the old name that has another form.
+        assert known_servers.TABLE == "federation_known_servers" and not dbm._table_exists(conn, "kf_known_servers")
         conn.execute("DROP TABLE kf_inbox_journal")
         conn.execute("CREATE TABLE kf_known_servers (domain TEXT PRIMARY KEY, note TEXT)")
         conn.execute("INSERT INTO kf_known_servers VALUES ('old.example', 'kept')")
@@ -84,9 +86,9 @@ def test_migration_makes_the_tables_and_keeps_a_table_of_another_form(tmp_path: 
             tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table' AND name LIKE 'kf_%'")}
             # The tables of the remote knowledge bases are from the step v30 (unit KF2); the tables of the knowledge base actors, the outbox, and the reads for a curation are from the step v31 (unit KF3).
             v31 = {"kf_kb_followers", "kf_kb_actor_state", "kf_document_announcements", "kf_outbox", "kf_follows", "kf_remote_documents", "kf_remote_reads"}
-            assert tables == {"kf_known_servers", "kf_inbox_journal", "kf_known_servers_retired_v29", "kf_inbox_journal_retired_v29", "kf_remote_knowledge_bases", "kf_remote_kb_reads"} | v31 | {"kf_outbound_offers", "kf_inbound_offers", "kf_grants", "kf_received_grants"} | {"kf_outbox_activities"}  # the offers and the grants are from the step v32 (unit KF4); the activities of the outbox from the step v33
+            assert tables == {"kf_inbox_journal", "kf_known_servers_retired_v29", "kf_inbox_journal_retired_v29", "kf_remote_knowledge_bases", "kf_remote_kb_reads"} | v31 | {"kf_outbound_offers", "kf_inbound_offers", "kf_grants", "kf_received_grants"} | {"kf_outbox_activities"}  # the offers and the grants are from the step v32 (unit KF4); the activities of the outbox from the step v33
             assert [tuple(row) for row in conn.execute("SELECT domain, note FROM kf_known_servers_retired_v29")] == [("old.example", "kept")]
-            assert set(known_servers.COLUMNS) <= dbm._column_names(conn, "kf_known_servers")
+            assert set(known_servers.COLUMNS) <= dbm._column_names(conn, known_servers.TABLE)
             index = conn.execute("SELECT tbl_name FROM sqlite_master WHERE type='index' AND name='idx_kf_inbox_journal_status'").fetchone()
             assert index[0] == "kf_inbox_journal"
             assert dbm.stored_schema_version(conn) == dbm.SCHEMA_VERSION >= 29
@@ -98,16 +100,16 @@ def test_migration_makes_the_tables_and_keeps_a_table_of_another_form(tmp_path: 
 
 
 def test_a_contact_makes_a_known_server_and_the_first_source_stays(conn) -> None:
-    server, made = known_servers.note_server(conn, "A.Example.", source="remote_contribution", now=T0)
+    server, made = known_servers.note_contact(conn, "A.Example.", source="remote_contribution", now=T0, inbound=True)
     assert made and server.domain == "a.example"
-    assert (server.source, server.added_by, server.created_at, server.last_contact_at) == ("remote_contribution", None, T0, T0)
+    assert (server.source, server.added_by, server.created_at, server.last_contact_at, server.verified_at) == ("remote_contribution", None, T0, T0, T0)
 
-    again, made = known_servers.note_server(conn, "a.example", source="remote_curation", now=T0 + 10)
+    again, made = known_servers.note_contact(conn, "a.example", source="remote_curation", now=T0 + 10, inbound=True)
     assert not made
     assert (again.source, again.created_at, again.last_contact_at) == ("remote_contribution", T0, T0 + 10)
 
     # An admin entry of a known server changes nothing: how the server became known stays.
-    admin, made = known_servers.note_server(conn, "a.example", source="admin", added_by=1, now=T0 + 20)
+    admin, made = known_servers.note_contact(conn, "a.example", source="admin", added_by=1, now=T0 + 20)
     assert not made and (admin.source, admin.added_by, admin.last_contact_at) == ("remote_contribution", None, T0 + 10)
 
     assert known_servers.touch_contact(conn, "a.example", now=T0 + 30)
@@ -118,16 +120,16 @@ def test_a_contact_makes_a_known_server_and_the_first_source_stays(conn) -> None
 
 
 def test_an_admin_entry_has_no_contact_and_names_the_admin(conn) -> None:
-    server, made = known_servers.note_server(conn, "c.example", source="admin", added_by=1, now=T0)
-    assert made and (server.source, server.added_by, server.last_contact_at) == ("admin", 1, None)
+    server, made = known_servers.note_contact(conn, "c.example", source="admin", added_by=1, now=T0)
+    assert made and (server.source, server.added_by, server.last_contact_at, server.verified_at) == ("admin", 1, None, T0)
     with pytest.raises(ValueError):
-        known_servers.note_server(conn, "d.example", source="admin", now=T0)
+        known_servers.note_contact(conn, "d.example", source="admin", now=T0)
     with pytest.raises(ValueError):
-        known_servers.note_server(conn, "d.example", source="remote_contribution", added_by=1, now=T0)
+        known_servers.note_contact(conn, "d.example", source="remote_contribution", added_by=1, now=T0)
     with pytest.raises(ValueError):
-        known_servers.note_server(conn, "d.example", source="partnership", now=T0)
+        known_servers.note_contact(conn, "d.example", source="partnership", now=T0)
     with pytest.raises(ValueError):
-        known_servers.note_server(conn, "https://d.example/", source="admin", added_by=1, now=T0)
+        known_servers.note_contact(conn, "https://d.example/", source="admin", added_by=1, now=T0)
     assert [s.domain for s in known_servers.list_servers(conn)] == ["c.example"]
 
 
@@ -153,7 +155,7 @@ def test_the_default_server_is_added_one_time_and_a_removed_one_stays_removed(co
 
 def test_the_default_step_keeps_a_row_that_exists_and_gives_the_default_server_no_row_of_itself(tmp_path: Path) -> None:
     for name, own_host, before, expected in (
-        ("known", "b.example.org", lambda c: known_servers.note_server(c, known_servers.DEFAULT_DOMAIN, source="remote_curation", now=T0), [(known_servers.DEFAULT_DOMAIN, "remote_curation", T0)]),
+        ("known", "b.example.org", lambda c: known_servers.note_contact(c, known_servers.DEFAULT_DOMAIN, source="remote_curation", now=T0, inbound=True), [(known_servers.DEFAULT_DOMAIN, "remote_curation", T0)]),
         ("own", known_servers.DEFAULT_DOMAIN, lambda c: None, []),
     ):
         connection = dbm.connect(tmp_path / f"{name}.db")
@@ -175,17 +177,21 @@ def test_each_source_of_a_known_server_has_its_console_label_in_each_catalog() -
 
 
 def test_the_state_of_a_known_server_comes_from_the_domain_blocks(conn) -> None:
-    server, _ = known_servers.note_server(conn, "kb.c.example", source="admin", added_by=1, now=T0)
+    server, _ = known_servers.note_contact(conn, "kb.c.example", source="admin", added_by=1, now=T0)
     assert known_servers.server_view(conn, server)["status"] == "active"
     _block(conn, "c.example")
     view = known_servers.server_view(conn, server)
     assert (view["status"], view["blocked_by"]) == ("blocked", "c.example")
-    assert set(view) == {"domain", "status", "blocked_by", "source", "created_at", "last_contact_at", "server_actor", "software_name", "software_version", "kb_count", "last_read_at", "error_count", "last_error", "last_error_at"}
+    before_v76 = {"domain", "status", "blocked_by", "source", "created_at", "last_contact_at", "server_actor", "software_name", "software_version", "kb_count", "last_read_at", "error_count", "last_error", "last_error_at"}
+    contact = {"verified", "verified_at", "last_rejected_at", "last_rejected_reason", "rejected_count", "claire", "user_count", "read_requested_at"}
+    delivery = {"availability", "delivery_last_success_at", "delivery_last_failure_at", "delivery_last_error", "delivery_failing_since", "delivery_failure_days", "delivery_last_failure_day", "delivery_unavailable_at", "delivery_restarted_at", "delivery_restarted_by"}
+    assert set(view) == before_v76 | contact | delivery
+    assert (view["verified"], view["claire"], view["availability"]) == (True, False, "available")
 
 
-def test_reads_are_leased_recorded_and_due_again_after_one_day(conn) -> None:
+def test_reads_are_leased_recorded_and_due_again_after_their_interval(conn) -> None:
     for domain in ("a.example", "c.example", "d.example"):
-        known_servers.note_server(conn, domain, source="admin", added_by=1, now=T0)
+        known_servers.note_contact(conn, domain, source="admin", added_by=1, now=T0)
     _block(conn, "c.example")
 
     due = known_servers.lease_reads(conn, now=T0, limit=5)
@@ -195,20 +201,23 @@ def test_reads_are_leased_recorded_and_due_again_after_one_day(conn) -> None:
     # A lease that the sidecar did not report ends.
     assert [s.domain for s in known_servers.lease_reads(conn, now=T0 + known_servers.READ_LEASE_SECONDS + 1, limit=1)] == ["a.example"]
 
-    assert known_servers.record_read(conn, "a.example", server_actor_iri=A_SERVER, software_name="claire-bible", software_version="1.0", shared_kb_count=3, now=T0 + 400)
+    assert known_servers.record_read(conn, "a.example", server_actor_iri=A_SERVER, software_name="claire-bible", software_version="1.0", shared_kb_count=3, user_count=None, now=T0 + 400)
     assert known_servers.record_read_error(conn, "d.example", error="nodeinfo_unreachable", now=T0 + 400)
     assert known_servers.record_read_error(conn, "d.example", error="x" * 300, now=T0 + 401)
-    assert not known_servers.record_read(conn, "unknown.example", server_actor_iri=A_SERVER, software_name="s", software_version="1", shared_kb_count=None, now=T0)
+    assert not known_servers.record_read(conn, "unknown.example", server_actor_iri=A_SERVER, software_name="s", software_version="1", shared_kb_count=None, user_count=None, now=T0)
     a = known_servers.get_server(conn, "a.example")
     d = known_servers.get_server(conn, "d.example")
     assert (a.server_actor_iri, a.software_name, a.shared_kb_count, a.last_read_at, a.read_lease_until, a.error_count) == (A_SERVER, "claire-bible", 3, T0 + 400, None, 0)
     assert (d.error_count, len(d.last_error), d.last_error_at, d.read_lease_until) == (2, 200, T0 + 401, None)
 
     assert known_servers.lease_reads(conn, now=T0 + 500, limit=5) == []
-    later = T0 + 402 + known_servers.READ_INTERVAL_SECONDS
+    # A Claire server is due again after one day. A server that is not a Claire server (here: no good read) is due again after 7 days.
+    day_later = T0 + 402 + known_servers.CLAIRE_READ_INTERVAL_SECONDS
+    assert [s.domain for s in known_servers.lease_reads(conn, now=day_later, limit=5)] == ["a.example"]
+    later = T0 + 402 + known_servers.OTHER_READ_INTERVAL_SECONDS
     assert [s.domain for s in known_servers.lease_reads(conn, now=later, limit=5)] == ["d.example", "a.example"]
     # A good read removes the error state.
-    assert known_servers.record_read(conn, "d.example", server_actor_iri=server_actor("https://d.example"), software_name="claire-bible", software_version="1.0", shared_kb_count=None, now=later)
+    assert known_servers.record_read(conn, "d.example", server_actor_iri=server_actor("https://d.example"), software_name="claire-bible", software_version="1.0", shared_kb_count=None, user_count=None, now=later)
     assert known_servers.get_server(conn, "d.example").error_count == 0
 
 

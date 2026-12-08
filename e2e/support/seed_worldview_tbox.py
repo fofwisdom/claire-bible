@@ -375,7 +375,7 @@ def cmd_seed_remote_peer(domain: str, kb_iri: str, kb_type: str, grant_actor: st
     grant_iri: str | None = None
     try:
         now = time.time()
-        conn.execute("INSERT OR IGNORE INTO kf_known_servers (domain, source, added_by, created_at, last_contact_at, server_actor_iri, software_name, software_version) VALUES (?, 'admin', 1, ?, ?, ?, 'claire', '0.9.9')", (domain, now, now, f"https://{domain}/ap/actors/server"))
+        conn.execute("INSERT OR IGNORE INTO federation_known_servers (domain, source, added_by, created_at, verified_at, last_contact_at, server_actor_iri, software_name, software_version) VALUES (?, 'admin', 1, ?, ?, ?, ?, 'claire', '0.9.9')", (domain, now, now, now, f"https://{domain}/ap/actors/server"))
         payload_obj = {
             "id": kb_iri,
             "type": ["Group", "claire:KnowledgeBase"],

@@ -29,7 +29,7 @@ T = TypeVar("T")
 DB_BUSY_TIMEOUT_MS = 30000
 DB_BUSY_TIMEOUT_SEC = 30.0
 
-SCHEMA_VERSION = 75
+SCHEMA_VERSION = 76
 SCHEMA_LINEAGE = "claire-bible/common"
 PAIR_REVIEW_BACKFILL_KEY = "pair_review_backfill_v38"
 RETIRED_SCHEMA_VERSIONS = frozenset({12})
@@ -1347,6 +1347,7 @@ def _migrate(conn: sqlite3.Connection) -> None:
     _migrate_v73_direct_kb_reference_layers(conn)
     _migrate_v74_global_real_and_theme_bridges(conn)
     _migrate_v75_retire_legacy_hosts(conn)
+    _migrate_v76_federated_servers(conn)
     _migrate_v33_knowledge_federation_limits(conn)
     _migrate_judged_counts(conn)
     _purge_markdown_bodies(conn)
@@ -1571,9 +1572,9 @@ def _migrate_v16_themes(conn: sqlite3.Connection) -> None:
 
 
 def _migrate_v17_federation(conn: sqlite3.Connection) -> None:
-    """v17 (Fedify sidecar design Section 10.1, unit FP2-1): followers, tombstones, and domain blocks. Idempotent, adds tables only (A3).
+    """v17 (Fedify sidecar design Section 10.1, unit FP2-1): followers and tombstones. Idempotent, adds tables only (A3).
 
-    The tables ``federation_objects`` and ``federation_outbox`` of the same design section are in version 18.
+    The tables ``federation_objects`` and ``federation_outbox`` of the same design section are in version 18. The table of the domain blocks of this version, ``federation_domain_blocks``, is not made here any more: the v76 step makes ``federation_domain_moderation`` in its place and moves the rows of a table that exists.
     """
     conn.execute(
         """
@@ -1597,16 +1598,6 @@ def _migrate_v17_federation(conn: sqlite3.Connection) -> None:
             public_id INTEGER PRIMARY KEY,
             kind TEXT NOT NULL CHECK (kind IN ('actor', 'object')),
             gone_at REAL NOT NULL
-        )
-        """
-    )
-    conn.execute(
-        """
-        CREATE TABLE IF NOT EXISTS federation_domain_blocks (
-            domain TEXT PRIMARY KEY,
-            created_at REAL NOT NULL,
-            created_by INTEGER NOT NULL REFERENCES accounts(id),
-            note TEXT NOT NULL DEFAULT ''
         )
         """
     )
@@ -2034,18 +2025,22 @@ def _migrate_v28_shared_kb_schema(conn: sqlite3.Connection) -> None:
         logger.warning("schema v28: table %s had %d row(s); it is kept as %s", table, rows, retired)
 
 
+# v29: the table of the known servers before version 76, and the columns that it has. Only the steps v29 and v76 use them.
+_V29_KNOWN_SERVERS_TABLE = "kf_known_servers"
+_V29_KNOWN_SERVER_COLUMNS = ("domain", "source", "added_by", "created_at", "last_contact_at", "server_actor_iri", "software_name", "software_version", "shared_kb_count", "last_read_at", "read_lease_until", "error_count", "last_error", "last_error_at")
+
+
 def _migrate_v29_knowledge_federation(conn: sqlite3.Connection) -> None:
     """v29 schema (KNOWLEDGE_FEDERATION_DESIGN.md Sections 6.2 and 13, unit KF1): the known servers and the inbox journal of the federation of shared knowledge. Idempotent (A3); it runs at each start.
 
-    The store modules own their tables: ``knowledge_federation.known_servers`` (``kf_known_servers``) and ``knowledge_federation.journal`` (``kf_inbox_journal``). The step makes tables that are not there; it changes no row.
+    The store module ``federation.knowledge.journal`` owns the table ``kf_inbox_journal``. The step makes it when it is not there; it changes no row. The table of the known servers of this version, ``kf_known_servers``, is not made here any more: the v76 step makes ``federation_known_servers`` (``federation.known_servers``) and gives a table of the old name the new name.
 
-    A table with the name but without a column that the code reads (for example from a development build) is not deleted: it becomes ``<name>_retired_v29`` (or ``_retired_v29_<n>`` when that name is used), its indexes are dropped so that the new table can have them, the log gets a warning, and the start continues (operator rule).
+    A table with the name but without a column that the code reads (for example from a development build) is not deleted: it becomes ``<name>_retired_v29`` (or ``_retired_v29_<n>`` when that name is used), its indexes are dropped so that the new table can have them, the log gets a warning, and the start continues (operator rule). This rule applies to a ``kf_known_servers`` that exists too, before the v76 step reads it.
     """
-    from ..federation.knowledge import journal, known_servers
+    from ..federation.knowledge import journal
 
-    for module in (known_servers, journal):
-        _retire_table_of_other_form(conn, module.TABLE, module.COLUMNS, version=29)
-    known_servers.ensure_schema(conn)
+    _retire_table_of_other_form(conn, _V29_KNOWN_SERVERS_TABLE, _V29_KNOWN_SERVER_COLUMNS, version=29)
+    _retire_table_of_other_form(conn, journal.TABLE, journal.COLUMNS, version=29)
     journal.ensure_schema(conn)
 
 
@@ -2849,6 +2844,96 @@ def _migrate_v75_retire_legacy_hosts(conn: sqlite3.Connection) -> None:
     conn.execute("DROP TABLE IF EXISTS legacy_hosts")
     if _table_exists(conn, "server_settings"):
         conn.execute("DELETE FROM server_settings WHERE key='legacy_host_policy'")
+
+
+# v76: the table of the domain blocks before version 76, and the columns that it has. Only the step v76 uses them.
+_V76_OLD_BLOCKS_TABLE = "federation_domain_blocks"
+_V76_OLD_BLOCK_COLUMNS = ("domain", "created_at", "created_by", "note")
+
+
+def _retire_table_v76(conn: sqlite3.Connection, table: str, reason: str) -> None:
+    """Give ``table`` the name ``<table>_retired_v76`` (or ``_retired_v76_<n>`` when that name is used) and write a warning. Its rows stay."""
+    retired = f"{table}_retired_v76"
+    suffix = 2
+    while _table_exists(conn, retired):
+        retired = f"{table}_retired_v76_{suffix}"
+        suffix += 1
+    conn.execute(f'ALTER TABLE "{table}" RENAME TO "{retired}"')
+    logger.warning("schema v76: table %s %s; it is kept as %s", table, reason, retired)
+
+
+def _migrate_v76_federated_servers(conn: sqlite3.Connection) -> None:
+    """v76 (SCHEMA_VERSIONING.md "v76", FEDERATED_SERVER_MANAGEMENT_DESIGN.md Sections 6.3, 6.5, 8.2, and 14.2, unit FS1): the known servers of all ActivityPub servers, the moderation rules of domains, and the records of server purges. Idempotent; it runs at each start, keeps each row, and needs no operator action.
+
+    - ``kf_known_servers`` (v29) gets the name ``federation_known_servers`` with all its rows, and the table gets the columns of design Section 6.5 and ``read_requested_at`` (``federation.known_servers`` owns the table). Each row of the old table gets ``verified_at = created_at`` before the change of the name: the old code made a row only from a verified contact or an admin entry. A database with none of the two tables gets an empty ``federation_known_servers``.
+    - ``federation_domain_blocks`` (v17) becomes ``federation_domain_moderation``: each block becomes a rule with the severity ``suspend``, ``updated_at = created_at``, and ``updated_by = created_by``, and keeps its effect. Then the step drops the old table, because no code reads it after this step.
+    - New table ``federation_server_purges``: the purges of the last day, for the sidecar.
+    - A table that is not as expected is not deleted (operator rule): it gets the name ``<name>_retired_v76``, the log gets a warning, and the start continues. This applies to a ``federation_known_servers`` without the columns of v29, to a ``kf_known_servers`` next to a ``federation_known_servers`` that has a row of the same domain, and to a ``federation_domain_blocks`` with other columns than those of v17.
+    - More than one process can run this step at the same time. A table that another process moved between the check and the change is not an error.
+    - The known servers from the data that this server has (design Section 6.3 item 3) are not made here: the step does not know the host of this server. ``federation.known_servers.backfill_existing_data`` makes them at the start of the ``api`` process.
+    """
+    from ..federation import known_servers
+
+    old, new = _V29_KNOWN_SERVERS_TABLE, known_servers.TABLE
+    _retire_table_of_other_form(conn, new, _V29_KNOWN_SERVER_COLUMNS, version=76)
+    try:
+        if _table_exists(conn, old):
+            _ensure_column(conn, old, "verified_at", "REAL")
+            conn.execute(f"UPDATE {old} SET verified_at=created_at WHERE verified_at IS NULL")
+            if not _table_exists(conn, new):
+                conn.execute(f"ALTER TABLE {old} RENAME TO {new}")
+    except sqlite3.OperationalError:
+        if _table_exists(conn, old):
+            raise
+    known_servers.ensure_schema(conn)
+    try:
+        if _table_exists(conn, old):
+            # Not expected: the two tables are there. A row whose domain the new table does not have moves; the old table goes only when it has no other row.
+            columns = ", ".join((*_V29_KNOWN_SERVER_COLUMNS, "verified_at"))
+            conn.execute(f"INSERT OR IGNORE INTO {new} ({columns}) SELECT {columns} FROM {old}")
+            differ = int(conn.execute(f"SELECT COUNT(*) FROM {old} AS o JOIN {new} AS n ON n.domain = o.domain WHERE n.source IS NOT o.source OR n.created_at IS NOT o.created_at").fetchone()[0])
+            if differ:
+                _retire_table_v76(conn, old, f"has {differ} row(s) of a domain that {new} has with other values")
+            else:
+                conn.execute(f"DROP TABLE {old}")
+    except sqlite3.OperationalError:
+        if _table_exists(conn, old):
+            raise
+
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS federation_domain_moderation (
+            domain TEXT PRIMARY KEY,
+            severity TEXT NOT NULL CHECK (severity IN ('none', 'limit', 'suspend')),
+            reject_media INTEGER NOT NULL DEFAULT 0,
+            reject_reports INTEGER NOT NULL DEFAULT 0,
+            obfuscate INTEGER NOT NULL DEFAULT 0,
+            note TEXT NOT NULL DEFAULT '',
+            public_comment TEXT NOT NULL DEFAULT '',
+            created_at REAL NOT NULL,
+            created_by INTEGER NOT NULL REFERENCES accounts(id),
+            updated_at REAL NOT NULL,
+            updated_by INTEGER NOT NULL
+        )
+        """
+    )
+    blocks = _V76_OLD_BLOCKS_TABLE
+    try:
+        if _table_exists(conn, blocks):
+            columns = _column_names(conn, blocks)
+            if not set(_V76_OLD_BLOCK_COLUMNS) <= columns:
+                _retire_table_v76(conn, blocks, "did not have the expected columns, and its rows are not rules")
+            else:
+                conn.execute(f"INSERT OR IGNORE INTO federation_domain_moderation (domain, severity, note, created_at, created_by, updated_at, updated_by) SELECT domain, 'suspend', note, created_at, created_by, created_at, created_by FROM {blocks}")
+                if columns == set(_V76_OLD_BLOCK_COLUMNS):
+                    conn.execute(f"DROP TABLE {blocks}")
+                else:
+                    _retire_table_v76(conn, blocks, "had more columns than expected; its rows are rules now")
+    except sqlite3.OperationalError:
+        if _table_exists(conn, blocks):
+            raise
+
+    conn.execute("CREATE TABLE IF NOT EXISTS federation_server_purges (domain TEXT PRIMARY KEY, purged_at REAL NOT NULL)")
 
 
 def _migrate_v73_direct_kb_reference_layers(conn: sqlite3.Connection) -> None:

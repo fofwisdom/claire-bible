@@ -216,7 +216,7 @@ def test_an_account_that_is_not_a_federation_actor_or_has_private_content_sends_
     second = _personal_document(b.settings, b.manager, 3, "Daegu is a city of Korea. " * 3, url="https://example.org/daegu", extraction=EXTRACTION)
     assert b.db(lambda conn: offers.send(conn, account_id=3, source_kb_id=personal, source_document_id=second, remote_kb=record, submission_item_id=None, pending_limit=1, automatic=False, origin=b.origin, now=b.now))["reason_code"] == "pending_limit"
     # A blocked domain gets no offer.
-    b.db(lambda conn: conn.execute("INSERT INTO federation_domain_blocks (domain, created_at, created_by) VALUES ('a.example', 1, 1)"))
+    b.db(lambda conn: conn.execute("INSERT INTO federation_domain_moderation (domain, severity, created_at, created_by, updated_at, updated_by) VALUES ('a.example', 'suspend', 1, 1, 1, 1)"))
     assert b.db(lambda conn: offers.send(conn, account_id=3, source_kb_id=personal, source_document_id=second, remote_kb=record, submission_item_id=None, pending_limit=5, automatic=False, origin=b.origin, now=b.now))["reason_code"] == "blocked_domain"
     assert b.db(lambda conn: [r[0] for r in conn.execute("SELECT kind FROM kf_outbox")]) == ["offer_contribution"]
 

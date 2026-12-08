@@ -1,6 +1,6 @@
 """Store of remote knowledge bases (KNOWLEDGE_FEDERATION_DESIGN.md Section 8.1, unit KF2).
 
-A remote knowledge base is the record of a shared knowledge base of another Claire server: its label, description, knowledge type, counts, signature, and IRI. It is not a partition of ``claire.db`` and has no documents (Section 8.1 rule 3). The records come from the ``/kb`` collection of a known server (``knowledge_federation.known_servers``): one full read at the first contact, and a new read each day (rule 2). Only the sidecar makes requests to other servers, so this module gives the reads that are due and takes their results.
+A remote knowledge base is the record of a shared knowledge base of another Claire server: its label, description, knowledge type, counts, signature, and IRI. It is not a partition of ``claire.db`` and has no documents (Section 8.1 rule 3). The records come from the ``/kb`` collection of a known server (``federation.known_servers``): one full read at the first contact, and a new read each day (rule 2). Only the sidecar makes requests to other servers, so this module gives the reads that are due and takes their results.
 
 This module owns the tables ``kf_remote_knowledge_bases`` and ``kf_remote_kb_reads`` of ``claire.db``. No function here commits: the caller owns the transaction.
 
@@ -23,7 +23,8 @@ from typing import Any
 
 from ...store import federation as federation_store
 from ...store import themes as themes_store
-from . import access, known_servers, vocabulary
+from .. import known_servers
+from . import access, vocabulary
 
 __all__ = [
     "COLLECTION_PATH",
