@@ -319,8 +319,8 @@ Deno.test("the source permits private network addresses only through the develop
   }
   assert.deepEqual(found, ["sidecar.ts"]);
   const sidecar = Deno.readTextFileSync(new URL("../src/sidecar.ts", import.meta.url));
-  assert.ok(sidecar.includes(`this.#build(config.canonical_origin, config.allow_private_addresses)`));
-  assert.ok(sidecar.includes(`createFederation<void>({ kv: this.#kv, queue: this.#queue, origin, ${option}, meterProvider, onOutboxError:`));
+  assert.ok(sidecar.includes(`this.#build(config.canonical_origin, config.handle_host, config.allow_private_addresses)`));
+  assert.ok(sidecar.includes(`createFederation<void>({ kv: this.#kv, queue: this.#queue, origin: { webOrigin: origin, handleHost }, ${option}, meterProvider, onOutboxError:`));
 });
 
 Deno.test("knowledgeSelfCheck passes through sidecar, sends the two signature forms of a delivery, and rejects nonce replay", async () => {
@@ -586,4 +586,42 @@ Deno.test("actor summary renders escaped HTML paragraph on Person when non-empty
   const actor = await get(`/ap/actors/${ALICE}`, AS2);
   assert.equal(actor.status, 200);
   assert.equal(actor.json?.summary, "<p>Line 1 &lt;script&gt;<br/>Line 2</p>");
+});
+
+Deno.test("split-domain config uses handle_host for WebFinger and canonical_origin for web URLs", async () => {
+  const { fake, sidecar, get } = setup();
+  fake.config = { handle_host: "example.com" };
+
+  const fingerOnWeb = await get(webfinger("alice@example.com"), JRD);
+  assert.equal(fingerOnWeb.status, 200);
+  assert.equal(fingerOnWeb.json?.subject, "acct:alice@example.com");
+  assert.equal(link(fingerOnWeb.json, "self")?.href, ALICE_URL);
+  assert.equal(link(fingerOnWeb.json, "http://webfinger.net/rel/profile-page")?.href, `${ORIGIN}/@alice/`);
+
+  const fingerOnHandle = await get(webfinger("alice@example.com"), JRD, { host: "example.com" }, "https://example.com");
+  assert.equal(fingerOnHandle.status, 200);
+  assert.equal(fingerOnHandle.json?.subject, "acct:alice@example.com");
+  assert.equal(link(fingerOnHandle.json, "self")?.href, ALICE_URL);
+  assert.equal(link(fingerOnHandle.json, "http://webfinger.net/rel/profile-page")?.href, `${ORIGIN}/@alice/`);
+
+  const serverFinger = await get(webfinger("claire@example.com"), JRD);
+  assert.equal(serverFinger.status, 200);
+  assert.equal(link(serverFinger.json, "self")?.href, SERVER_URL);
+
+  const serverActor = await get("/ap/actors/server", AS2);
+  assert.equal(serverActor.status, 200);
+  assert.equal(serverActor.json?.name, "example.com");
+
+  const wrongHost = await get(webfinger("alice@other.example"), JRD);
+  assert.equal(wrongHost.status, 404);
+
+  const config = await sidecar.config();
+  const requested: string[] = [];
+  const check = await sidecar.publicSelfCheck(config, (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const req = input instanceof Request ? input : new Request(input, init);
+    requested.push(req.url);
+    return await sidecar.handle(req);
+  }) as typeof fetch);
+  assert.equal(check.ok, true);
+  assert.deepEqual(requested, [`${ORIGIN}/.well-known/webfinger?resource=acct%3Aclaire%40example.com`]);
 });

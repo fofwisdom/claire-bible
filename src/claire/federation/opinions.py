@@ -104,10 +104,10 @@ def _body(html: str) -> dict[str, Any]:
     return {"text": text_segments(rest), "lead_mentions": mentions}
 
 
-def _local_replies(client: sqlite3.Connection, conn: sqlite3.Connection, parents: list[str], origin: str, actor_ids: set[int]) -> list[dict[str, Any]]:
+def _local_replies(client: sqlite3.Connection, conn: sqlite3.Connection, parents: list[str], origin: str, actor_ids: set[int], *, handle_host: str | None = None) -> list[dict[str, Any]]:
     """The replies of the accounts of this server (their own notes) to the object or to one of its opinions (``parents``), oldest first."""
     out = []
-    host = urlsplit(origin).netloc
+    host = handle_host or urlsplit(origin).netloc
     for start in range(0, len(parents), 500):
         part = parents[start:start + 500]
         rows = client.execute(f"SELECT public_id, account_id, in_reply_to_iri FROM federation_notes WHERE in_reply_to_iri IN ({', '.join('?' for _ in part)}) AND deleted_at IS NULL ORDER BY public_id", part).fetchall()
@@ -142,7 +142,7 @@ def own_post(conn: sqlite3.Connection, client: sqlite3.Connection, public_id: in
     return None
 
 
-def opinions_view(conn: sqlite3.Connection, client: sqlite3.Connection, *, object_iri: str, object_public_id: int | None, origin: str, actor_ids: set[int], now: float, moderator: bool = False, frame_base: str | None = None, frame_url_fn: Callable[[str], str] | None = None) -> dict[str, Any]:
+def opinions_view(conn: sqlite3.Connection, client: sqlite3.Connection, *, object_iri: str, object_public_id: int | None, origin: str, handle_host: str | None = None, actor_ids: set[int], now: float, moderator: bool = False, frame_base: str | None = None, frame_url_fn: Callable[[str], str] | None = None) -> dict[str, Any]:
     """The JSON of the 의견 tab of one own object. ``conn`` is ``claire.db`` and ``client`` is ``client.db``. A ``moderator`` (the author of the object or a server admin, Section 5.11 D5) also gets the hidden opinions, each with ``hidden`` true, so that the page can show them again. With ``frame_url_fn`` or ``frame_base`` (the path of the opinions route of the page), each remote opinion has ``frame_url``: its formatted body and attachments in a frame (Section 5.11 D2)."""
     claire_hosts = {str(row[0]) for row in conn.execute("SELECT domain FROM kf_known_servers WHERE software_name='claire-bible'")}
     opinions: list[dict[str, Any]] = []
@@ -165,7 +165,7 @@ def opinions_view(conn: sqlite3.Connection, client: sqlite3.Connection, *, objec
     for _ in range(8):
         if not frontier:
             break
-        batch = [item for item in _local_replies(client, conn, frontier, origin, actor_ids) if item["iri"] not in seen]
+        batch = [item for item in _local_replies(client, conn, frontier, origin, actor_ids, handle_host=handle_host) if item["iri"] not in seen]
         if not batch:
             break
         seen.update(item["iri"] for item in batch)

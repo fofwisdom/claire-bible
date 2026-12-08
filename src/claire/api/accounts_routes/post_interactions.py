@@ -55,7 +55,7 @@ def routes(ctx: AccountsContext) -> list[Route]:
             return None
 
     def _author(account: accounts_store.Account) -> dict[str, Any]:
-        return {"iri": f"{origin}/ap/actors/{account.public_id}", "name": account.display_name or None, "handle": f"@{account.username}@{ctx.config.expected_authority}"}
+        return {"iri": f"{origin}/ap/actors/{account.public_id}", "name": account.display_name or None, "handle": f"@{account.username}@{ctx.config.handle_host}"}
 
     def _local_post(conn: Any, client: Any, number: int, object_iri: str) -> dict[str, Any] | None:
         """The normal form of a public post of this server for ``upsert_timeline_item``, or ``None`` when the number is not a public post now."""

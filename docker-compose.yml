@@ -162,6 +162,7 @@ services:
       TZ: "UTC"
       CLAIRE_EDGE_PORT: "8080"
       CLAIRE_EDGE_APP_HOST: "${CB_EDGE_APP_HOST:-}"
+      CLAIRE_EDGE_HANDLE_HOST: "${CB_EDGE_HANDLE_HOST:-${CB_EDGE_APP_HOST:-}}"
       CLAIRE_EDGE_API_SOCKET: "/data/run/edge.sock"
       CLAIRE_EDGE_FEDIFY: "fedify:8790"
       CLAIRE_EDGE_RESOLVER: "127.0.0.11"

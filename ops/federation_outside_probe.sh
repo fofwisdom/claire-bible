@@ -5,7 +5,7 @@
 # The readiness checks GF6 to GF17 send their requests from the server to its own public origin. This script sends
 # the same unsigned requests from outside, so that the result shows the path of other servers.
 #
-# Usage: sh federation_outside_probe.sh https://claire.example.com
+# Usage: sh federation_outside_probe.sh https://claire.example.com [handle-host]
 #
 # The script needs only a POSIX shell and curl. It writes no file and sends requests to the given origin only.
 # Each line shows the party that answered: sidecar, claire, cdn_challenge, cdn_block, cdn_error, intermediary, or none.
@@ -16,10 +16,11 @@ set -u
 origin=${1:-}
 case "$origin" in
   http://*|https://*) ;;
-  *) echo "usage: sh federation_outside_probe.sh https://<host>" >&2; exit 2 ;;
+  *) echo "usage: sh federation_outside_probe.sh https://<host> [handle-host]" >&2; exit 2 ;;
 esac
 origin=${origin%/}
 host=${origin#*://}
+handle_host=${2:-$host}
 agent="claire-bible-outside-probe/1 (+$origin/)"
 activity='application/activity+json'
 ld_activity='application/ld+json; profile="https://www.w3.org/ns/activitystreams"'
@@ -69,7 +70,7 @@ probe() {
 }
 
 # Paths of the sidecar (GF6, GF8, GF10, GF14, GF16). The status is not important: it is 404 while the switch federation is off.
-probe sidecar GET "/.well-known/webfinger?resource=acct:claire@$host" "Accept: application/jrd+json"
+probe sidecar GET "/.well-known/webfinger?resource=acct:claire@$handle_host" "Accept: application/jrd+json"
 probe sidecar GET "/.well-known/nodeinfo" "Accept: application/json"
 probe sidecar GET "/nodeinfo/2.1" "Accept: application/json"
 probe sidecar GET "/ap/actors/server" "Accept: $activity"

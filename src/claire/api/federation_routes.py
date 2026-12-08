@@ -990,7 +990,7 @@ def federation_internal_routes(settings: Any, *, now: Callable[[], float] = time
             ConfigResponse(
                 contract_version=CONTRACT_VERSION,
                 canonical_origin=runtime.public_origin,
-                handle_host=runtime.expected_authority,
+                handle_host=runtime.handle_host,
                 mode=mode,
                 software=SoftwareInfo(name=SOFTWARE_NAME, version=software_version()),
                 trusted_proxies=[str(network) for network in runtime.trusted_proxies],

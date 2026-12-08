@@ -4761,7 +4761,7 @@ def create_app(
                 account=account,
                 personal_kb=personal_kb,
                 origin=runtime.public_origin,
-                handle_host=runtime.expected_authority,
+                handle_host=runtime.handle_host,
             )
             timeline_data = user_home_mod.build_user_home_timeline(
                 conn,
@@ -4770,7 +4770,7 @@ def create_app(
                 origin=runtime.public_origin,
                 limit=user_home_mod.TIMELINE_DEFAULT_LIMIT,
                 kind="note",
-                handle_host=runtime.expected_authority,
+                handle_host=runtime.handle_host,
                 thread_prefix=request_namespace(request).prefix,
                 frame_url_fn_factory=_opinion_frame_url_fn,
             )
@@ -4780,7 +4780,7 @@ def create_app(
             conn.close()
 
         actor_url = f"{runtime.public_origin}/ap/actors/{account.public_id}"
-        handle = f"@{account.username}@{runtime.expected_authority}"
+        handle = f"@{account.username}@{runtime.handle_host}"
         display_name = account.display_name or account.username
         noindex = mode == "network" and not account.profile_public
         robots_meta = "noindex, nofollow" if noindex else "index, follow"
@@ -4945,7 +4945,7 @@ def create_app(
                 account=account,
                 personal_kb=personal_kb,
                 origin=runtime.public_origin,
-                handle_host=runtime.expected_authority,
+                handle_host=runtime.handle_host,
             )
         finally:
             if client_conn is not None:
@@ -4971,7 +4971,7 @@ def create_app(
                 limit=limit,
                 max_id=max_id,
                 kind=kind,
-                handle_host=runtime.expected_authority,
+                handle_host=runtime.handle_host,
                 thread_prefix=thread_prefix,
                 frame_url_fn_factory=_opinion_frame_url_fn,
             )
@@ -5049,7 +5049,7 @@ def create_app(
                     account=account,
                     post_id=post_id,
                     origin=runtime_cfg.public_origin,
-                    handle_host=runtime_cfg.expected_authority,
+                    handle_host=runtime_cfg.handle_host,
                     actor_ids=actor_ids,
                     moderator=moderator,
                     frame_base=frame_base,
@@ -5073,7 +5073,7 @@ def create_app(
                         "item_url": opinion_actions.OPINION_ITEM_PATH,
                         "notes_url": "/api/federation/notes",
                         "post": viewer.account_id != account.id,
-                        "author_handle": None if viewer.account_id == account.id else note_handle(f"@{account.username}@{runtime_cfg.expected_authority}"),
+                        "author_handle": None if viewer.account_id == account.id else note_handle(f"@{account.username}@{runtime_cfg.handle_host}"),
                         "liked": bool(states.get(object_iri, {}).get("favourited")),
                         "states": {iri: value for iri, value in states.items() if iri != object_iri},
                     }
@@ -7748,6 +7748,7 @@ def create_app(
             page = page.replace("</head>", f'<link rel="alternate" type="application/activity+json" href="{html.escape(base_url, quote=True)}/ap/objects/{active_object_id}"/></head>', 1)
         # Citation tags (DOCUMENT_RENDITIONS_AND_PUBLICATION_DESIGN.md Section 5.7). The author is the account of a personal knowledge base; the date is the publication, else the ingest. The text of a document is Korean (EXTRACTION.md Section 2.2).
         cited_at = published_at if published_at is not None else document.get("fetched_at")
+        handle_host = runtime_cfg.handle_host
         citation = render_citation_tags(
             # The address of a rendition page is the address of the rendition (Section 5.10 rule 11).
             permalink_url=f"{base_url}{permalinks.permalink_path(found.token)}" + (f"/renditions/{rendition}" if rendition else ""),
@@ -7755,7 +7756,7 @@ def create_app(
             author_name=owner_name or (f"@{owner_username}" if owner_username else ""),
             publication_date=datetime.fromtimestamp(float(cited_at), tz=timezone.utc).strftime("%Y/%m/%d") if cited_at else "",
             language="ko",
-            creator_handle=f"@{owner_username}@{urlsplit(base_url).netloc}" if (object_id is not None and owner_username) else "",
+            creator_handle=f"@{owner_username}@{handle_host}" if (object_id is not None and owner_username) else "",
             indexable=readable_kb,
         )
         page = page.replace("</head>", citation + "</head>", 1)
@@ -7869,8 +7870,8 @@ def create_app(
                     actor_ids = {int(row[0]) for row in conn.execute("SELECT id FROM accounts WHERE status='active' AND username IS NOT NULL")}
                     moderator = viewer is not None and viewer.scope == "owner" and (viewer.account_id == int(note.account_id) or viewer.server_role == "admin")
                     frame_url_fn = _opinion_frame_url_fn(object_iri)
-                    view = opinions_mod.opinions_view(conn, client, object_iri=object_iri, object_public_id=int(note.public_id), origin=origin, actor_ids=actor_ids, now=time.time(), moderator=moderator, frame_base=None if frame_url_fn is not None else request.url.path, frame_url_fn=frame_url_fn)
-                    author_handle = None if (viewer is not None and viewer.account_id == int(note.account_id)) else note_handle(f"@{author_row[1]}@{runtime_cfg.expected_authority}")
+                    view = opinions_mod.opinions_view(conn, client, object_iri=object_iri, object_public_id=int(note.public_id), origin=origin, handle_host=runtime_cfg.handle_host, actor_ids=actor_ids, now=time.time(), moderator=moderator, frame_base=None if frame_url_fn is not None else request.url.path, frame_url_fn=frame_url_fn)
+                    author_handle = None if (viewer is not None and viewer.account_id == int(note.account_id)) else note_handle(f"@{author_row[1]}@{runtime_cfg.handle_host}")
                     view["actions"] = _opinions_actions_payload(client, viewer=viewer, actor_ids=actor_ids, object_iri=object_iri, opinions=view["opinions"], is_post=True, author_handle=author_handle)
                     view["origin_url"] = permalinks.permalink_url(origin, found.token)
                     return 200, view
@@ -7920,9 +7921,9 @@ def create_app(
                 # The author of the object and a server admin can hide an opinion (Section 5.11 D5).
                 moderator = viewer is not None and viewer.scope == "owner" and (viewer.account_id == author_account_id or viewer.server_role == "admin")
                 frame_url_fn = _opinion_frame_url_fn(object_iri)
-                view = opinions_mod.opinions_view(conn, client, object_iri=object_iri, object_public_id=public_id, origin=origin, actor_ids=actor_ids, now=time.time(), moderator=moderator, frame_base=None if frame_url_fn is not None else request.url.path, frame_url_fn=frame_url_fn)
+                view = opinions_mod.opinions_view(conn, client, object_iri=object_iri, object_public_id=public_id, origin=origin, handle_host=runtime_cfg.handle_host, actor_ids=actor_ids, now=time.time(), moderator=moderator, frame_base=None if frame_url_fn is not None else request.url.path, frame_url_fn=frame_url_fn)
                 is_post = template in (None, PRIMARY_RENDITION_TEMPLATE)
-                author_handle = None if (viewer is not None and viewer.account_id == author_account_id) else next((note_handle(f"@{row[0]}@{runtime_cfg.expected_authority}") for row in conn.execute("SELECT username FROM accounts WHERE id=? AND username IS NOT NULL", (author_account_id,))), None)
+                author_handle = None if (viewer is not None and viewer.account_id == author_account_id) else next((note_handle(f"@{row[0]}@{runtime_cfg.handle_host}") for row in conn.execute("SELECT username FROM accounts WHERE id=? AND username IS NOT NULL", (author_account_id,))), None)
                 view["actions"] = _opinions_actions_payload(client, viewer=viewer, actor_ids=actor_ids, object_iri=object_iri, opinions=view["opinions"], is_post=is_post, author_handle=author_handle)
                 return view
             finally:
@@ -8055,7 +8056,7 @@ def create_app(
                     client.commit()
                 actor_ids = {int(r[0]) for r in conn.execute("SELECT id FROM accounts WHERE status='active' AND username IS NOT NULL")}
                 frame_url_fn = _opinion_frame_url_fn(copy.iri)
-                view = opinions_mod.opinions_view(conn, client, object_iri=copy.iri, object_public_id=None, origin=origin, actor_ids=actor_ids, now=time.time(), frame_base=None if frame_url_fn is not None else request.url.path, frame_url_fn=frame_url_fn)
+                view = opinions_mod.opinions_view(conn, client, object_iri=copy.iri, object_public_id=None, origin=origin, handle_host=runtime_cfg.handle_host, actor_ids=actor_ids, now=time.time(), frame_base=None if frame_url_fn is not None else request.url.path, frame_url_fn=frame_url_fn)
                 author_handle = None if not copy.account_handle else note_handle(copy.account_handle)
                 view["actions"] = _opinions_actions_payload(client, viewer=viewer, actor_ids=actor_ids, object_iri=copy.iri, opinions=view["opinions"], is_post=copy.rendition_of is None, author_handle=author_handle, remote_object=True)
                 view["origin_url"] = copy.url or copy.iri

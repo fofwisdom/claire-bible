@@ -33,3 +33,21 @@ Deno.test("without a known origin each request goes to the network", async () =>
   assert.equal(await (await fetcher("https://claire.example.com/ap/actors/1")).text(), "network");
   assert.deepEqual(network, ["https://claire.example.com/ap/actors/1"]);
 });
+
+Deno.test("a split handleHost webfinger request loops back to the handler while other handleHost paths go to the network", async () => {
+  const network: string[] = [];
+  const handled: string[] = [];
+  const realFetch = ((input: RequestInfo | URL) => {
+    network.push(input instanceof Request ? input.url : String(input));
+    return Promise.resolve(new Response("network"));
+  }) as typeof fetch;
+  const handle = (request: Request) => {
+    handled.push(request.url);
+    return Promise.resolve(new Response("handler"));
+  };
+  const fetcher = loopbackFetch(realFetch, () => Promise.resolve("https://cb.example.com"), handle, () => Promise.resolve("example.com"));
+  assert.equal(await (await fetcher("https://example.com/.well-known/webfinger?resource=acct:a@example.com")).text(), "handler");
+  assert.equal(await (await fetcher("https://example.com/blog")).text(), "network");
+  assert.deepEqual(handled, ["https://example.com/.well-known/webfinger?resource=acct:a@example.com"]);
+  assert.deepEqual(network, ["https://example.com/blog"]);
+});

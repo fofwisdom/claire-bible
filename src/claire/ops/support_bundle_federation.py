@@ -56,7 +56,7 @@ def _origin_and_authority(settings: Any) -> tuple[str | None, str | None]:
         from ..api.security import WebRuntimeConfig
 
         cfg = WebRuntimeConfig.from_settings(settings)
-        return cfg.public_origin, cfg.expected_authority
+        return cfg.public_origin, cfg.handle_host
     except Exception:  # noqa: BLE001
         raw = getattr(settings, "public_url", None)
         if not isinstance(raw, str) or not raw.strip():

@@ -142,12 +142,12 @@ def routes(ctx: AccountsContext) -> list[Route]:
     def _compose(conn: Any, client: Any, account: accounts_store.Account, *, text: str, parent_author: tuple[str, str | None] | None, old_mentions: list[dict[str, Any]], quote_url: str | None = None) -> tuple[note_text.RenderedNote, list[dict[str, Any]]]:
         """Make the HTML and the mentions of a note. The mentions are exactly the handles in the text (the mention line and the text; owner decision 2026-12-02). ``parent_author`` is the actor IRI and the handle of the author of the parent of a reply: when the text has that handle, the mention gets that IRI. When the text does not have it, the author is not a mention; the reply still goes to its inbox (the ``recipients`` of the task, ``federation_note_routes``)."""
         own_actor = f"{origin}/ap/actors/{account.public_id}"
-        own_handle = f"@{account.username}@{ctx.config.expected_authority}".lower()
+        own_handles = {f"@{account.username}@{ctx.config.handle_host}".lower(), f"@{account.username}@{ctx.config.expected_authority}".lower()}
         try:
             first = note_text.render_note(text, origin=origin)
         except note_text.NoteTextError as exc:
             raise _Refused(400, exc.code) from exc
-        handles = [handle for handle in first.mentions if handle.lower() != own_handle]
+        handles = [handle for handle in first.mentions if handle.lower() not in own_handles]
         known = notes_store.known_actor_iris(client, account.id, handles)
         for old in old_mentions:
             if old.get("handle") in known and old.get("iri") and known[old["handle"]] is None:
@@ -203,7 +203,7 @@ def routes(ctx: AccountsContext) -> list[Route]:
         return {"content": content, "summary": summary, "sensitive": bool(sensitive or summary), "language": language, "quote_policy": policy}
 
     def _author_profile(account: accounts_store.Account) -> dict[str, Any]:
-        return {"iri": f"{origin}/ap/actors/{account.public_id}", "name": account.display_name or None, "handle": f"@{account.username}@{ctx.config.expected_authority}"}
+        return {"iri": f"{origin}/ap/actors/{account.public_id}", "name": account.display_name or None, "handle": f"@{account.username}@{ctx.config.handle_host}"}
 
     async def _run(execute: Any) -> Response:
         try:
@@ -266,7 +266,7 @@ def routes(ctx: AccountsContext) -> list[Route]:
                 owner_id = None if own_parent is None else _local_owner(conn, client, own_parent)
                 if owner_id is not None:
                     owner_account = store.get(owner_id)
-                    parent_author = (f"{origin}/ap/actors/{owner_account.public_id}", f"@{owner_account.username}@{ctx.config.expected_authority}")
+                    parent_author = (f"{origin}/ap/actors/{owner_account.public_id}", f"@{owner_account.username}@{ctx.config.handle_host}")
                 rendered, mentions = _compose(conn, client, account, text=fields["content"], parent_author=parent_author, old_mentions=[], quote_url=None if quoted is None else quoted.object_iri)
                 when = time.time()
 
@@ -459,7 +459,7 @@ def routes(ctx: AccountsContext) -> list[Route]:
                     if iri in known or not (iri in followers or profile_public):
                         continue
                     known.add(iri)
-                    entries.append({"handle": f"@{username}@{ctx.config.expected_authority}", "iri": iri, "name": str(display_name or username), "source": "follower" if iri in followers else "local"})
+                    entries.append({"handle": f"@{username}@{ctx.config.handle_host}", "iri": iri, "name": str(display_name or username), "source": "follower" if iri in followers else "local"})
                 out: list[dict[str, str]] = []
                 for entry in entries:
                     if len(out) >= limit:

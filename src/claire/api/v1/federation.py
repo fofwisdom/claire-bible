@@ -148,7 +148,7 @@ def _feed_item_summary(
 
 def _authority(ctx: V1Context, origin: str) -> str:
     try:
-        return WebRuntimeConfig.from_settings(ctx.settings).expected_authority
+        return WebRuntimeConfig.from_settings(ctx.settings).handle_host
     except Exception:
         return origin.replace("https://", "").replace("http://", "").split("/", 1)[0]
 

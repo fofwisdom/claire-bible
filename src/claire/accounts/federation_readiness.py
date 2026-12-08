@@ -947,7 +947,7 @@ def _check_inbound_traffic(runtime: WebRuntimeConfig | None, heartbeat: dict[str
     rejected = _count(traffic.get("inbound_rejected"), "count")
     if count > 0:
         return FederationReadinessItem(id="GF19", name=name, group="operation", level="warning", applies=True, passed=True, code="inbound_ok", detail=f"{count} signed requests of {hosts} other servers verified in the last 24 hours (not verified: {rejected}).", values={"count": count, "hosts": hosts, "rejected": rejected})
-    host = runtime.expected_authority if runtime is not None else "unknown"
+    host = runtime.handle_host if runtime is not None else "unknown"
     return FederationReadinessItem(id="GF19", name=name, group="operation", level="warning", applies=True, passed=False, code="no_inbound", detail=f"No signed request of another server verified in the last 24 hours (not verified: {rejected}). The counters start at zero when the sidecar starts. Search a handle of this server (@username@{host}) on another server to make the first contact.", values={"host": host, "rejected": rejected})
 
 

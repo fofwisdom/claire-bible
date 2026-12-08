@@ -175,6 +175,7 @@ def test_edge_files_have_the_rules_of_the_reverse_proxy():
 
     edge_tmpl = (ROOT / "ops" / "edge" / "templates" / "edge.conf.template").read_text(encoding="utf-8")
     assert "${CLAIRE_EDGE_APP_HOST}" in edge_tmpl
+    assert "${CLAIRE_EDGE_HANDLE_HOST}" in edge_tmpl
     assert "${CLAIRE_EDGE_AUTH_HOST}" not in edge_tmpl
     assert "${CLAIRE_EDGE_CF_ONLY}" not in edge_tmpl
     assert "cloudflare_ips.conf" not in edge_tmpl
@@ -211,8 +212,9 @@ def test_compose_model_of_the_edge_has_one_host_port_and_one_mount():
     assert edge["volumes"][1]["source"].endswith("/var/log/edge")
     assert edge["environment"]["TZ"] == "UTC"
     assert edge["tmpfs"] == ["/tmp"]
-    assert set(edge["environment"]) == {"TZ", "CLAIRE_EDGE_PORT", "CLAIRE_EDGE_APP_HOST", "CLAIRE_EDGE_API_SOCKET", "CLAIRE_EDGE_FEDIFY", "CLAIRE_EDGE_RESOLVER"}
+    assert set(edge["environment"]) == {"TZ", "CLAIRE_EDGE_PORT", "CLAIRE_EDGE_APP_HOST", "CLAIRE_EDGE_HANDLE_HOST", "CLAIRE_EDGE_API_SOCKET", "CLAIRE_EDGE_FEDIFY", "CLAIRE_EDGE_RESOLVER"}
     assert edge["environment"]["CLAIRE_EDGE_APP_HOST"] == "claire.example.com"
+    assert edge["environment"]["CLAIRE_EDGE_HANDLE_HOST"] == "claire.example.com"
     assert "rauthy" not in services
     assert "env_file" not in edge and edge["user"] == services["fedify"]["user"]
 

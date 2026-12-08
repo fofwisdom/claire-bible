@@ -222,7 +222,7 @@ export class Sidecar {
   readonly #queue: MessageQueue | undefined;
   readonly #now: () => number;
   #config: { value: ServerConfig; expires: number } | null = null;
-  #federation: { origin: string; allowPrivate: boolean; value: Federation<void> } | null = null;
+  #federation: { origin: string; handleHost: string; allowPrivate: boolean; value: Federation<void> } | null = null;
   readonly #keys = new Map<string, { pairs: CryptoKeyPair[]; expires: number }>();
   #blocks: { etag: string; domains: Set<string> } | null = null;
   readonly counters: InboxCounters = { accepted: 0, rejected: 0, ignored: 0, blocked: 0, dropped: 0 };
@@ -1302,8 +1302,8 @@ export class Sidecar {
   }
 
   #federationFor(config: ServerConfig): Federation<void> {
-    if (this.#federation === null || this.#federation.origin !== config.canonical_origin || this.#federation.allowPrivate !== config.allow_private_addresses) {
-      this.#federation = { origin: config.canonical_origin, allowPrivate: config.allow_private_addresses, value: this.#build(config.canonical_origin, config.allow_private_addresses) };
+    if (this.#federation === null || this.#federation.origin !== config.canonical_origin || this.#federation.handleHost !== config.handle_host || this.#federation.allowPrivate !== config.allow_private_addresses) {
+      this.#federation = { origin: config.canonical_origin, handleHost: config.handle_host, allowPrivate: config.allow_private_addresses, value: this.#build(config.canonical_origin, config.handle_host, config.allow_private_addresses) };
     }
     return this.#federation.value;
   }
@@ -1345,7 +1345,7 @@ export class Sidecar {
     return pairs;
   }
 
-  #build(origin: string, allowPrivateAddress: boolean): Federation<void> {
+  #build(origin: string, handleHost: string, allowPrivateAddress: boolean): Federation<void> {
     // allowPrivateAddress is false in production: Fedify then refuses each document address that is not public. The development switch of Claire (contract 1.8) permits a test server at a private address.
     // The results of the deliveries go to the traffic counters (GF20): the delivery counter of Fedify gives each success, and the error handler gives the class of each failure.
     const meterProvider = deliveryMeterProvider((success) => {
@@ -1357,7 +1357,7 @@ export class Sidecar {
       const typeId = activity === null ? null : getTypeId(activity);
       this.diagnostics.outboxError(error, activity === null ? null : { id: activity.id?.href ?? null, type: typeId === null ? null : typeId.hash.slice(1) || typeId.href, actor: activity.actorId?.href ?? null, object: activity.objectId?.href ?? null });
     };
-    const federation = createFederation<void>({ kv: this.#kv, queue: this.#queue, origin, allowPrivateAddress, meterProvider, onOutboxError: outboxError });
+    const federation = createFederation<void>({ kv: this.#kv, queue: this.#queue, origin: { webOrigin: origin, handleHost }, allowPrivateAddress, meterProvider, onOutboxError: outboxError });
     const inbox = (identifier: string) => new URL(`/ap/actors/${identifier}/inbox`, origin);
     const sharedInbox = new URL("/ap/inbox", origin);
 

@@ -74,7 +74,7 @@ def account_federation_status(ctx: AccountsContext, conn: sqlite3.Connection, ac
     account = store.get(account_id)
     state = actor_state(account)
     return {
-        "handle": f"@{account.username}@{ctx.config.expected_authority}" if account.username else None,
+        "handle": f"@{account.username}@{ctx.config.handle_host}" if account.username else None,
         "actor_id": f"{ctx.config.public_origin}/ap/actors/{account.public_id}" if account.username else None,
         "is_actor": state == "active",
         "actor_state": state,

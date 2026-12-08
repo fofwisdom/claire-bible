@@ -102,7 +102,7 @@ def _collect_public_snapshot(settings: Any) -> dict[str, Any]:
                 display_name = str(admin_row[1] or "").strip()
                 curator_name = display_name or username
                 try:
-                    public_host = WebRuntimeConfig.from_settings(settings).expected_authority.strip()
+                    public_host = WebRuntimeConfig.from_settings(settings).handle_host.strip()
                 except Exception:  # noqa: BLE001
                     public_host = ""
                 if username and public_host:

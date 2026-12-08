@@ -156,7 +156,7 @@ def routes(ctx: AccountsContext) -> list[Route]:
             if author is None or not _note_in_thread(client, note, iri, visible_targets={object_iri, *visible_opinions}, hidden_targets=hidden_targets):
                 return None
             item = notes_store.note_timeline_item(note, object_iri=iri, author={}, context_iri=None)
-        item["author"] = {"iri": f"{origin}/ap/actors/{author.public_id}", "name": author.display_name or None, "handle": f"@{author.username}@{ctx.config.expected_authority}"}
+        item["author"] = {"iri": f"{origin}/ap/actors/{author.public_id}", "name": author.display_name or None, "handle": f"@{author.username}@{ctx.config.handle_host}"}
         return item
 
     def _item_payload(row: Any) -> dict[str, Any]:

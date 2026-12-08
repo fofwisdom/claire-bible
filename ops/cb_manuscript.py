@@ -43,8 +43,9 @@ SITE_DOMAIN_KEY = "CLAIRE_SITE_DOMAIN"
 # Fedify sidecar (federation design, Section 4.2): the development host port of the sidecar. The sidecar is a service of each installation: federation has no switch (FEDERATION_GO_LIVE_DESIGN.md decision GD4).
 FEDIFY_PORT_KEY = "CB_FEDIFY_PORT"
 DEFAULT_FEDIFY_PORT = 8791
-# Edge service (docs/implementation/FEDERATION.md Section 10.1): the variable that gives the edge the authority of the public origin in production.
+# Edge service (docs/implementation/FEDERATION.md Section 10.1): the variables that give the edge the web and ActivityPub handle hosts in production.
 EDGE_APP_HOST_KEY = "CB_EDGE_APP_HOST"
+EDGE_HANDLE_HOST_KEY = "CB_EDGE_HANDLE_HOST"
 RETIRED_RAUTHY_ENV_PREFIXES = ("CB_RAUTHY", "CLAIRE_OAUTH_", "CLAIRE_ADMIN_BOOTSTRAP_")
 RETIRED_RAUTHY_ENV_EXACT = frozenset({"CLAIRE_AUTH_OIDC_ONLY"})
 # Optional role hosts besides app (design §5.1): (role, host setting, development host port).
@@ -301,6 +302,8 @@ class Runtime:
     bot_enabled: bool
     # The edge service: the authority of the public origin in production, or an empty string in development.
     edge_app_host: str = ""
+    # The ActivityPub handle host (CLAIRE_SITE_DOMAIN or edge_app_host) in production, or an empty string in development.
+    edge_handle_host: str = ""
 
     @property
     def edge_enabled(self) -> bool:
@@ -355,11 +358,13 @@ class Runtime:
         env.pop("CLAIRE_CORS_ALLOWED_ORIGINS", None)
         env[ENVIRONMENT_KEY] = self.environment
         env["CB_ENV_FILE"] = str(self.layout.env.resolve())
-        # The edge gets only the authority of the public origin, not the env file.
+        # The edge gets only the web/handle hosts of the server, not the env file.
         if self.edge_enabled:
             env[EDGE_APP_HOST_KEY] = self.edge_app_host
+            env[EDGE_HANDLE_HOST_KEY] = self.edge_handle_host or self.edge_app_host
         else:
             env.pop(EDGE_APP_HOST_KEY, None)
+            env.pop(EDGE_HANDLE_HOST_KEY, None)
         if self.dev:
             env["CB_DEV_ENV_FILE"] = str(self.layout.dev_env.resolve())
         else:
@@ -891,6 +896,15 @@ def _validate_edge(values: Mapping[str, str], *, environment: str) -> str:
     return authority
 
 
+def _edge_handle_host(values: Mapping[str, str], *, edge_app_host: str) -> str:
+    """Return the ActivityPub handle host (CLAIRE_SITE_DOMAIN, else edge_app_host) for the edge service."""
+
+    if not edge_app_host:
+        return ""
+    site = values.get(SITE_DOMAIN_KEY, "").strip().lower()
+    return site or edge_app_host
+
+
 def _truthy_flag(raw: str) -> bool:
     return raw.strip().lower() in {"1", "true", "yes", "on"}
 
@@ -1058,6 +1072,7 @@ def load_runtime(layout: Layout, *, legacy_dev: bool = False) -> Runtime:
     bot_enabled = bool(_effective(values, "TELEGRAM_BOT_TOKEN").strip())
     _validate_fedify_port(values, environment=environment, port=parsed_port)
     edge_app_host = _validate_edge(values, environment=environment)
+    edge_handle_host = _edge_handle_host(values, edge_app_host=edge_app_host)
     return Runtime(
         layout=layout,
         environment=environment,
@@ -1066,6 +1081,7 @@ def load_runtime(layout: Layout, *, legacy_dev: bool = False) -> Runtime:
         wait_timeout=wait_timeout,
         bot_enabled=bot_enabled,
         edge_app_host=edge_app_host,
+        edge_handle_host=edge_handle_host,
     )
 
 
@@ -1332,7 +1348,7 @@ def command_init(
         if SITE_DOMAIN_KEY not in updates:
             current_site = current_env.get(SITE_DOMAIN_KEY, "").strip()
             while True:
-                raw_site = _input(f"Registrable site domain (CLAIRE_SITE_DOMAIN, optional, '-' to clear) [{current_site}]: ").strip()
+                raw_site = _input(f"Registrable site & ActivityPub handle domain (CLAIRE_SITE_DOMAIN, optional, '-' to clear) [{current_site}]: ").strip()
                 if raw_site == "-":
                     updates[SITE_DOMAIN_KEY] = ""
                     break
@@ -4499,7 +4515,7 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
     init_cmd.add_argument("--fqdn", default=None, help="Public domain hostname (CLAIRE_FQDN).")
-    init_cmd.add_argument("--site-domain", default=None, help="Registrable site domain (CLAIRE_SITE_DOMAIN).")
+    init_cmd.add_argument("--site-domain", default=None, help="Registrable site domain and ActivityPub handle domain (CLAIRE_SITE_DOMAIN).")
     init_cmd.add_argument("--usercontent-fqdn", default=None, help="Host of the HTML that accounts make (CLAIRE_USERCONTENT_FQDN). A new production server needs it: the server starts in network mode.")
     init_cmd.add_argument("--media-fqdn", default=None, help="Optional host of cached media (CLAIRE_MEDIA_FQDN).")
     init_cmd.add_argument("--api-bind", default=None, help="Edge host IPv4 bind address (CB_API_BIND).")

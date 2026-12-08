@@ -72,7 +72,7 @@ if (import.meta.main) {
   const sidecar = new Sidecar({ api, kv: new SqliteKvStore(db), queue: new SqliteMessageQueue(db) });
   // RD30 (FEDERATION_REMOTE_READING_DESIGN.md Section 6.7): a request of Fedify to the origin of this server goes to the request handler of this process, not to the network.
   // The delivery journal (contract 1.26) is outside the loopback: it records each inbox POST of Fedify, also the POST to an account of this server.
-  globalThis.fetch = sidecar.diagnostics.wrap(loopbackFetch(realFetch, async () => (await sidecar.config()).canonical_origin, (request) => sidecar.handle(request)));
+  globalThis.fetch = sidecar.diagnostics.wrap(loopbackFetch(realFetch, async () => (await sidecar.config()).canonical_origin, (request) => sidecar.handle(request), async () => (await sidecar.config()).handle_host));
 
   const beat = async () => {
     try {

@@ -11,8 +11,8 @@ function requestUrl(input: RequestInfo | URL): string {
   return input instanceof URL ? input.href : String(input);
 }
 
-// A fetch that gives each request to the canonical origin of the server to `handle`, and each other request to `realFetch`. `origin` gives the canonical origin, or null while it is not known (then each request goes to the network).
-export function loopbackFetch(realFetch: typeof fetch, origin: () => Promise<string | null>, handle: RequestHandler): typeof fetch {
+// A fetch that gives each request to the canonical origin of the server (or a split handleHost /.well-known/webfinger lookup) to `handle`, and each other request to `realFetch`. `origin` gives the canonical origin, or null while it is not known (then each request goes to the network).
+export function loopbackFetch(realFetch: typeof fetch, origin: () => Promise<string | null>, handle: RequestHandler, handleHost?: () => Promise<string | null>): typeof fetch {
   return async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
     let own: string | null = null;
     try {
@@ -20,14 +20,28 @@ export function loopbackFetch(realFetch: typeof fetch, origin: () => Promise<str
     } catch {
       own = null;
     }
+    let resolvedHandleHost: string | null = null;
+    if (handleHost !== undefined) {
+      try {
+        resolvedHandleHost = await handleHost();
+      } catch {
+        resolvedHandleHost = null;
+      }
+    }
     let target: URL | null = null;
     try {
       target = new URL(requestUrl(input));
     } catch {
       target = null;
     }
-    if (own !== null && target !== null && target.origin === new URL(own).origin) {
-      return await handle(new Request(input, init));
+    if (own !== null && target !== null) {
+      const ownUrl = new URL(own);
+      if (target.origin === ownUrl.origin) {
+        return await handle(new Request(input, init));
+      }
+      if (resolvedHandleHost !== null && target.protocol === ownUrl.protocol && target.host.toLowerCase() === resolvedHandleHost.toLowerCase() && target.pathname === "/.well-known/webfinger") {
+        return await handle(new Request(input, init));
+      }
     }
     return await realFetch(input, init);
   };

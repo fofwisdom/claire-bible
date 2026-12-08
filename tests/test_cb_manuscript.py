@@ -711,8 +711,10 @@ def test_production_ignores_legacy_fedify_port_and_edge_switch_in_env(tmp_path, 
     runtime = cb.load_runtime(cb.Layout(tmp_path))
     assert runtime.edge_enabled is True
     assert runtime.edge_app_host == "claire.example.com"
+    assert runtime.edge_handle_host == "example.com"
     assert runtime.compose_files == (runtime.layout.compose,)
     assert runtime.compose_environment()["CB_EDGE_APP_HOST"] == "claire.example.com"
+    assert runtime.compose_environment()["CB_EDGE_HANDLE_HOST"] == "example.com"
 
     with patch.object(cb.subprocess, "run", side_effect=_fake_success) as run:
         assert cb.main(["up"], root=tmp_path) == 0
@@ -729,6 +731,7 @@ def test_development_disables_edge_and_uses_dev_compose(tmp_path, monkeypatch):
     assert runtime.edge_app_host == ""
     assert runtime.compose_files == (runtime.layout.compose, runtime.layout.dev_compose)
     assert "CB_EDGE_APP_HOST" not in runtime.compose_environment()
+    assert "CB_EDGE_HANDLE_HOST" not in runtime.compose_environment()
 
 
 def test_up_makes_the_mount_directories_of_the_sidecar_before_compose(tmp_path, monkeypatch):
@@ -1844,10 +1847,11 @@ def test_compose_environment_edge_wiring_excludes_retired_rauthy_keys(tmp_path, 
 
     _write_layout(tmp_path, dev=False)
     env_path = tmp_path / ".env"
-    env_path.write_text(env_path.read_text(encoding="utf-8") + "CB_RAUTHY=0\nCLAIRE_CLOUDFLARE_IPS_ONLY=1\n", encoding="utf-8")
+    env_path.write_text(env_path.read_text(encoding="utf-8") + "CB_RAUTHY=0\nCLAIRE_CLOUDFLARE_IPS_ONLY=1\nCLAIRE_SITE_DOMAIN=example.com\n", encoding="utf-8")
     runtime = cb.load_runtime(cb.Layout(tmp_path))
     compose_env = runtime.compose_environment()
     assert compose_env["CB_EDGE_APP_HOST"] == "claire.example.com"
+    assert compose_env["CB_EDGE_HANDLE_HOST"] == "example.com"
     assert "CLAIRE_EDGE_AUTH_HOST" not in compose_env
     assert "CLAIRE_EDGE_CF_ONLY" not in compose_env
 

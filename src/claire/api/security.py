@@ -1309,6 +1309,13 @@ class WebRuntimeConfig:
     # 역할 호스트(§5.1). ``from_settings``가 ``HostRoles.from_settings``로 검증해 채운다. None이면 app만 있는 것으로 본다.
     host_roles: HostRoles | None = None
 
+    @property
+    def handle_host(self) -> str:
+        """ActivityPub WebFinger handle host: ``CLAIRE_SITE_DOMAIN`` when set, otherwise ``expected_authority``."""
+        if self.host_roles is not None and self.host_roles.site_domain:
+            return self.host_roles.site_domain
+        return self.expected_authority
+
     @classmethod
     def from_settings(cls, settings: Any) -> WebRuntimeConfig:
         raw_environment = str(_setting(settings, "environment"))

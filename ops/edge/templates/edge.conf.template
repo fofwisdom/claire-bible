@@ -1,6 +1,7 @@
 # The server of the edge service. The entrypoint of the image puts the values of the environment variables in this file.
 #   CLAIRE_EDGE_PORT        Listen port in the container.
 #   CLAIRE_EDGE_APP_HOST    The authority of the public origin of Claire (CLAIRE_FQDN).
+#   CLAIRE_EDGE_HANDLE_HOST The ActivityPub handle host (CLAIRE_SITE_DOMAIN, or CLAIRE_FQDN).
 #   CLAIRE_EDGE_API_SOCKET  The Unix socket of the edge listener of Claire.
 #   CLAIRE_EDGE_FEDIFY      Host and port of the sidecar.
 #   CLAIRE_EDGE_RESOLVER    The DNS server that gives the address of the sidecar at each request (the resolver of Docker).
@@ -14,10 +15,15 @@ upstream claire_api {
     keepalive_timeout 3s;
 }
 
-# The federation paths of the app host go to the sidecar. The same paths of each other host go to Claire, which gives 404.
-map $http_host $claire_federation_upstream {
+# The federation paths of the app host go to the sidecar. When a split handle host is set, /.well-known/webfinger on that host goes to the sidecar too. All other requests go to Claire.
+map $http_host $claire_app_federation_upstream {
     default claire_api;
     "${CLAIRE_EDGE_APP_HOST}" "${CLAIRE_EDGE_FEDIFY}";
+}
+
+map "$http_host$uri" $claire_federation_upstream {
+    default $claire_app_federation_upstream;
+    "${CLAIRE_EDGE_HANDLE_HOST}/.well-known/webfinger" "${CLAIRE_EDGE_FEDIFY}";
 }
 
 server {
