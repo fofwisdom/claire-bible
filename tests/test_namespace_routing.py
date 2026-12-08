@@ -711,7 +711,7 @@ def real_app(tmp_path: Path):
     return client, settings
 
 
-def test_create_app_wires_namespace_whoami_static_and_legacy_location(real_app):
+def test_create_app_wires_namespace_whoami_static_and_old_theme_host(real_app):
     client, settings = real_app
     owner = bearer_headers(settings, scope="owner")
     assert client.get("/whoami").json() == {
@@ -723,7 +723,6 @@ def test_create_app_wires_namespace_whoami_static_and_legacy_location(real_app):
     kb_id = created.json()["knowledge_base"]["id"]
     conn = dbm.connect(settings.db_file)
     try:
-        conn.execute("DELETE FROM legacy_hosts WHERE kb_id=?", (kb_id,))
         conn.execute("UPDATE knowledge_bases SET fqdn='old.example.com', number=NULL WHERE id=?", (kb_id,))
         conn.commit()
         dbm.init_db(conn)
@@ -732,13 +731,10 @@ def test_create_app_wires_namespace_whoami_static_and_legacy_location(real_app):
         number = int(conn.execute("SELECT number FROM knowledge_bases WHERE id=?", (kb_id,)).fetchone()[0])
     finally:
         conn.close()
-    single = client.get("/graph", headers={"Host": "old.example.com"}, follow_redirects=False)
-    assert single.status_code == 308
-    assert single.headers["location"] == f"http://127.0.0.1:8765/kb/{number}/graph"
+    # v75: the old theme FQDN gets no redirect in either mode; it is a host without a role.
+    assert client.get("/graph", headers={"Host": "old.example.com"}, follow_redirects=False).status_code == 421
     assert client.get(f"/kb/{number}/", follow_redirects=False).status_code == 200
     World(settings.db_file, 0, 0, 0, 0, 0, "", "", "", "", "").set_mode("network")
-    network = client.get("/graph", headers={"Host": "old.example.com"}, follow_redirects=False)
-    assert network.status_code == 308
-    assert network.headers["location"] == f"http://127.0.0.1:8765/kb/{number}/graph"  # a shared knowledge base has the same path in each mode
+    assert client.get("/graph", headers={"Host": "old.example.com"}, follow_redirects=False).status_code == 421
     whoami = client.get("/whoami", headers=owner)
     assert whoami.json() == {"scope": "owner", "server": {"mode": "network"}, "relation": "owner", "is_admin": True, "kb_kind": "personal"}

@@ -74,7 +74,7 @@ SYSTEM = {
     "/invite/{code}",
     # The public account directory, in both modes (KNOWLEDGE_FEDERATION_DESIGN.md Section 8.3 rule 2)
     "/directory", "/accounts", "/about",
-    "/admin/server", "/api/admin/server", "/api/admin/server/mode", "/api/admin/server/invites", "/api/admin/server/languages", "/api/admin/server/log-retention", "/api/admin/server/legacy-hosts/sunset",
+    "/admin/server", "/api/admin/server", "/api/admin/server/mode", "/api/admin/server/invites", "/api/admin/server/languages", "/api/admin/server/log-retention",
     "/api/admin/server-tier", "/api/admin/federation", "/api/admin/federation/domain-blocks", "/api/admin/federation/reading", "/admin/federation", "/admin/kb",
     # Knowledge federation (KNOWLEDGE_FEDERATION_DESIGN.md Sections 6.2 and 13, unit KF1)
     "/api/admin/federation/known-servers", "/api/admin/federation/journal", "/api/admin/federation/journal/{entry_id}", "/api/admin/federation/journal/{entry_id}/replay",
@@ -137,7 +137,6 @@ ADMIN_KEYS = {
     ("DELETE", "/api/admin/laboratory/runs/{run_id}"),
     ("POST", "/api/admin/laboratory/stt-hints"),
     *((m, "/api/admin/laboratory/decisions-shadow") for m in ("GET", "HEAD", "PUT")),
-    ("POST", "/api/admin/server/legacy-hosts/sunset"),
     *((m, "/api/admin/server-tier") for m in ("GET", "HEAD", "PUT")),
     *((m, "/api/admin/federation") for m in ("GET", "HEAD")),
     *((m, "/api/admin/federation/domain-blocks") for m in ("GET", "HEAD", "POST", "DELETE")),

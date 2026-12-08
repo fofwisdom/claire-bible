@@ -369,10 +369,6 @@ def _gc_account_disk_artifacts(conn: sqlite3.Connection, account_id: int, data_d
                 permalinks.mark_kb_gone(conn, tid)
             except sqlite3.OperationalError:
                 pass
-            try:
-                conn.execute("DELETE FROM legacy_hosts WHERE kb_id=?", (tid,))
-            except sqlite3.OperationalError:
-                pass
             conn.execute("DELETE FROM knowledge_bases WHERE id=?", (tid,))
 
     try:

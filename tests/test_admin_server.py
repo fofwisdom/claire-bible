@@ -90,7 +90,7 @@ def test_admin_server_renders_inside_console_shell(settings: Settings) -> None:
         assert 'action="/logout"' in body
         assert '<section class="card" aria-label="Server mode" id="server-mode">' in body
         assert "Readiness checks for network mode (G1–G9)" in body
-        assert "Sunset clock of legacy hosts" in body
+        assert "Sunset clock of legacy hosts" not in body
         assert 'id="server-tier"' in body
         assert 'id="server-invites-policy"' in body
         assert 'id="admin-member-invites-toggle"' in body

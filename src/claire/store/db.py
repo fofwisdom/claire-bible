@@ -29,7 +29,7 @@ T = TypeVar("T")
 DB_BUSY_TIMEOUT_MS = 30000
 DB_BUSY_TIMEOUT_SEC = 30.0
 
-SCHEMA_VERSION = 74
+SCHEMA_VERSION = 75
 SCHEMA_LINEAGE = "claire-bible/common"
 PAIR_REVIEW_BACKFILL_KEY = "pair_review_backfill_v38"
 RETIRED_SCHEMA_VERSIONS = frozenset({12})
@@ -1346,6 +1346,7 @@ def _migrate(conn: sqlite3.Connection) -> None:
     _migrate_v72_decisions_shadow(conn)
     _migrate_v73_direct_kb_reference_layers(conn)
     _migrate_v74_global_real_and_theme_bridges(conn)
+    _migrate_v75_retire_legacy_hosts(conn)
     _migrate_v33_knowledge_federation_limits(conn)
     _migrate_judged_counts(conn)
     _purge_markdown_bodies(conn)
@@ -1511,20 +1512,18 @@ def legacy_theme_number_unix_ms(created_at: float | None) -> int:
 _LEGACY_THEME_NUMBER_PROBES = 1024
 
 
-def backfill_theme_numbers(conn: sqlite3.Connection, *, now: float | None = None) -> int:
-    """``number``가 NULL인 테마에 결정론적 번호를 채우고, 그 행의 ``fqdn``을 ``legacy_hosts``로 옮긴다(§13.2).
+def backfill_theme_numbers(conn: sqlite3.Connection) -> int:
+    """``number``가 NULL인 테마에 결정론적 번호를 채운다(§13.2).
 
     번호는 ``legacy_timestamp_id("themes", unix_ms=max(created_at_ms, ADMIN_LEGACY_PUBLIC_ID_UNIX_MS), row_id=id)``다.
-    ``legacy_hosts`` 복사는 번호를 처음 받는 행에서만 한다. 그래서 이후 ``legacy_hosts`` 행을 지워도 다음 ``init_db``가 되살리지 않는다.
     v16 이관과, 이관 뒤 레거시 경로(``themes.json``·다중 DB 가져오기)로 들어온 행이 함께 쓴다. 채운 행 수를 반환한다. 커밋은 호출자 몫이다.
     """
     rows = conn.execute(
-        "SELECT id, created_at, fqdn FROM knowledge_bases WHERE number IS NULL ORDER BY id"
+        "SELECT id, created_at FROM knowledge_bases WHERE number IS NULL ORDER BY id"
     ).fetchall()
     if not rows:
         return 0
     salt = read_id_salt(conn)
-    stamp = time.time() if now is None else now
     for row in rows:
         kb_id = int(row["id"])
         base_ms = legacy_theme_number_unix_ms(row["created_at"])
@@ -1541,36 +1540,18 @@ def backfill_theme_numbers(conn: sqlite3.Connection, *, now: float | None = None
                 f"after {_LEGACY_THEME_NUMBER_PROBES} probes"
             )
         conn.execute("UPDATE knowledge_bases SET number=? WHERE id=? AND number IS NULL", (number, kb_id))
-        host = str(row["fqdn"] or "").strip().lower()
-        if host:
-            conn.execute(
-                "INSERT OR IGNORE INTO legacy_hosts (host, kb_id, created_at, activated_at, sunset_at) "
-                "VALUES (?, ?, ?, NULL, NULL)",
-                (host, kb_id, stamp),
-            )
     return len(rows)
 
 
 def _migrate_v16_themes(conn: sqlite3.Connection) -> None:
-    """v16 (설계 §13.2): 테마 번호, 공개 epoch, 테마 고정 임베딩, 레거시 호스트, 공개 디렉터리 카운터. 멱등(A3).
+    """v16 (설계 §13.2): 테마 번호, 공개 epoch, 테마 고정 임베딩, 공개 디렉터리 카운터. 멱등(A3).
 
-    ``knowledge_bases.fqdn`` 열은 지우지 않는다(A3). 새 쓰기는 ``store.knowledge_base``이 막는다(O5).
+    ``knowledge_bases.fqdn`` 열은 지우지 않는다(A3). 새 쓰기는 ``store.knowledge_base``이 막는다(O5). v16의 ``legacy_hosts`` 테이블은 v75가 지운다.
     """
     _ensure_column(conn, "knowledge_bases", "number", "INTEGER")
     _ensure_column(conn, "knowledge_bases", "visibility_epoch", "INTEGER NOT NULL DEFAULT 1")
     _ensure_column(conn, "knowledge_bases", "embed_provider", "TEXT")
     _ensure_column(conn, "knowledge_bases", "embed_model", "TEXT")
-    conn.execute(
-        """
-        CREATE TABLE IF NOT EXISTS legacy_hosts (
-            host TEXT PRIMARY KEY,
-            kb_id INTEGER NOT NULL REFERENCES knowledge_bases(id) ON DELETE CASCADE,
-            created_at REAL NOT NULL,
-            activated_at REAL,
-            sunset_at REAL
-        )
-        """
-    )
     conn.execute(
         """
         CREATE TABLE IF NOT EXISTS public_directory_counters (
@@ -2861,6 +2842,13 @@ def _migrate_v74_global_real_and_theme_bridges(conn: sqlite3.Connection) -> None
     )
     conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_theme_layer_bridges_unique ON theme_layer_bridges(source_theme_id, source_norm_name, COALESCE(target_theme_id, 0), COALESCE(target_kb_id, 0), COALESCE(resolved_target_entity_id, target_norm_name), bridge_kind)")
     conn.execute("CREATE INDEX IF NOT EXISTS idx_theme_layer_bridges_src ON theme_layer_bridges(source_theme_id, status)")
+
+
+def _migrate_v75_retire_legacy_hosts(conn: sqlite3.Connection) -> None:
+    """v75 (SCHEMA_VERSIONING.md "v75"): the old theme FQDNs are not served any more, so the 308 redirect of the legacy hosts and its sunset clock are removed. The step drops the v16 table ``legacy_hosts`` and the server setting ``legacy_host_policy``, because no code reads them after this step. The source of the old host names, ``knowledge_bases.fqdn``, stays (A3). Idempotent; it runs at each start."""
+    conn.execute("DROP TABLE IF EXISTS legacy_hosts")
+    if _table_exists(conn, "server_settings"):
+        conn.execute("DELETE FROM server_settings WHERE key='legacy_host_policy'")
 
 
 def _migrate_v73_direct_kb_reference_layers(conn: sqlite3.Connection) -> None:

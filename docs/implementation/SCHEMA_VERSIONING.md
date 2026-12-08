@@ -16,7 +16,7 @@ v13은 사용자 기능을 더하지 않은 version이다. v9의 테이블, 컬�
 | 13 | 직전 version | `schema_lineage=claire-bible/common` 기준 단일 DB 및 `kb_id` 파티셔닝으로 승격 |
 | 14 | 직전 version | 단일 SQLite DB 통합, 테마 파티셔닝(`kb_id`), 다중 사용자/신디케이션 지원, 볼트 서브시스템 영구 제거. 멱등 마이그레이션 후 v15로 전환 |
 | 15 | 직전 version | 계정(`accounts`), 퇴역 USERNAME, 서버 설정, 테마·자격증명의 계정 귀속 |
-| 16 | 직전 version (아래 "v16" 절) | 테마 번호(`number`), `visibility_epoch`, 임베딩 열, 레거시 호스트(`legacy_hosts`) |
+| 16 | 직전 version (아래 "v16" 절) | 테마 번호(`number`), `visibility_epoch`, 임베딩 열, 레거시 호스트(`legacy_hosts`, v75에서 제거) |
 | 17 | 직전 version (아래 "v17" 절) | 연합 팔로워(`federation_followers`), 툼스톤(`federation_tombstones`), 도메인 차단(`federation_domain_blocks`) |
 | 18 | 직전 version (아래 "v18" 절) | 연합 발행 객체(`federation_objects`), 트랜잭션 아웃박스(`federation_outbox`) |
 | 19 | 직전 version (아래 "v19" 절) | 계정 인터페이스 언어(`accounts.locale`, v46에서 제거) |
@@ -61,8 +61,9 @@ v13은 사용자 기능을 더하지 않은 version이다. v9의 테이블, 컬�
 | 71 | 직전 version (아래 "v71" 절) | 교차 레이어 세계관 브리지(`themes.canonical_kb_id`, `kb_layer_subscriptions`, `cross_layer_bridges`, `cross_layer_bridge_suggestions`, `server_settings.max_layer_subscriptions_per_kb`) |
 | 72 | 직전 version (아래 "v72" 절) | Gemini Decisions 그림자 평가: `server_settings['decisions_shadow.enabled']`, `pair_review_items.decisions_noul_context` |
 | 73 | 직전 version (아래 "v73" 절) | 직접 KB 참조 계층(`kb_layer_subscriptions.target_kb_id`, `cross_layer_bridges.target_kb_id`, nullable `target_theme_id`, 부분 고유·`COALESCE` 인덱스) |
-| 74 | 현재 version (아래 "v74" 절) | 공개 현실 지식 전역 자동 투영(`idx_entities_norm_kb`), 테마 공유 참조 테이블(`theme_layer_subscriptions`, `theme_layer_bridges`), `<74` 이전 브리지·구독·`canonical_kb_id` 1회 초기화 |
-| 75 이상 | 미래 version | 현재 코드가 변경하지 않고 거부 |
+| 74 | 직전 version (아래 "v74" 절) | 공개 현실 지식 전역 자동 투영(`idx_entities_norm_kb`), 테마 공유 참조 테이블(`theme_layer_subscriptions`, `theme_layer_bridges`), `<74` 이전 브리지·구독·`canonical_kb_id` 1회 초기화 |
+| 75 | 현재 version (아래 "v75" 절) | 레거시 호스트 308 리다이렉트와 일몰 시계 제거: `legacy_hosts` 테이블, `server_settings.legacy_host_policy` 삭제 |
+| 76 이상 | 미래 version | 현재 코드가 변경하지 않고 거부 |
 
 v12는 정본 DB에 진단 테이블을 추가해 관측성 저장소 분리 원칙(PRINCIPLES A4)을 위반했던 version이므로 영구 폐기한다(`RETIRED_SCHEMA_VERSIONS`).
 
@@ -126,8 +127,7 @@ v14는 물리적으로 분리되어 있던 멀티 데이터베이스(`themes/*/c
   - 인덱스 `idx_legacy_hosts_kb_id`
   - 열 `themes.number`(INTEGER UNIQUE), `themes.visibility_epoch`(INTEGER NOT NULL DEFAULT 1), `themes.embed_provider`(TEXT NOT NULL DEFAULT ''), `themes.embed_model`(TEXT NOT NULL DEFAULT '')
 - **[코드] 테마 번호 백필**: `themes.number`가 비어 있는 행을 `timestamp_id("themes", salt, unix_ms)`로 채운다. `created_at=0`이거나 비어 있는 레거시 행은 `ADMIN_LEGACY_PUBLIC_ID_UNIX_MS`로 하한을 고정하여 모든 이관 번호가 `>= 2^56`이 되도록 보장한다(A3).
-- **[코드] 레거시 호스트 이관**: 기존 `themes.fqdn` 값이 있는 행을 `legacy_hosts` 테이블로 복사하고, `sunset_at = NULL` 상태로 보존하여 관리자가 이관을 활성화할 때까지 일몰 시계를 유예한다(R23-2).
-- **[코드] 서버 정책**: `server_settings`에 `legacy_host_policy`(`default_sunset_days`, `allow_indefinite`)가 기록된다.
+- **[코드] 레거시 호스트 이관**: v16은 기존 `themes.fqdn` 값이 있는 행을 `legacy_hosts` 테이블로 복사했고, 서버 정책 `server_settings.legacy_host_policy`를 두었다. v75가 둘 다 지웠다. 지금 v16 단계는 `legacy_hosts`를 만들지 않고 복사하지 않는다.
 
 ## v17 (연합 팔로워, 툼스톤, 도메인 차단, Fedify 사이드카 FP2-1)
 
@@ -715,9 +715,21 @@ Basis: [`CROSS_LAYER_WORLDVIEW_BRIDGE_AND_25D_VISUALIZATION_DESIGN.md`](../desig
 
 Basis: owner decision (`2026-12-08`), [`CROSS_LAYER_WORLDVIEW_BRIDGE_AND_25D_VISUALIZATION_DESIGN.md`](../design/CROSS_LAYER_WORLDVIEW_BRIDGE_AND_25D_VISUALIZATION_DESIGN.md).
 
-- **[code]** `src/claire/store/db.py::SCHEMA_VERSION` is `74`. `src/claire/store/db.py::_migrate_v74_global_real_and_theme_bridges` runs idempotently on startup (`PRINCIPLES.md` A3):
+- **[code]** `src/claire/store/db.py::SCHEMA_VERSION` was `74` (now `75`; see "v75" below). `src/claire/store/db.py::_migrate_v74_global_real_and_theme_bridges` runs idempotently on startup (`PRINCIPLES.md` A3):
   - **One-time production bridge reset**: strictly when `stored_schema_version(conn) < 74`, clears pre-existing rows in `cross_layer_bridge_suggestions`, `cross_layer_bridges`, and `kb_layer_subscriptions`, and resets `themes.canonical_kb_id = NULL` while preserving all `documents`, `entities`, `relations`, `propositions`, `extractions`, `contributions`, `knowledge_bases`, and `themes` rows (`PRINCIPLES.md` A1).
   - Adds index `idx_entities_norm_kb` on `entities(norm_name, kb_id)` for fast query-time Tier 1 global public real matching (`global_real_auto`).
   - Creates `theme_layer_subscriptions` (`source_theme_id`, `target_theme_id`, `target_kb_id`, `preferred_kb_id`, `mode`, `auto_ground_ingest`, `created_by_account_id`, `created_at`, `updated_at`) and `theme_layer_bridges` (`id`, `source_theme_id`, `source_norm_name`, `source_entity_type`, `target_theme_id`, `target_kb_id`, `resolved_target_kb_id`, `resolved_target_entity_id`, `target_norm_name`, `target_entity_type`, `bridge_kind`, `origin`, `status`, `confidence`, `rationale`, `created_at`, `updated_at`) so theme-scoped bridges store one row per theme without duplicating across member KBs (`theme_inherited`).
 - **[code]** Cleanup hooks in `src/claire/store/layer_bridges.py::on_theme_deleted_or_merged_theme_layers`, `src/claire/store/themes.py::delete_theme`, `src/claire/store/themes.py::merge_themes`, and `src/claire/store/knowledge_base.py::KnowledgeBaseManager.delete_kb` cascade or re-anchor `theme_layer_subscriptions` and `theme_layer_bridges` on theme/KB lifecycle transitions.
 - **[test]** `tests/test_cross_layer_bridges_core.py`, `tests/test_cross_layer_api_mcp.py`, `tests/test_cross_layer_ingest_lexicon.py`, `tests/test_migrate.py`.
+
+## v75 (removal of the legacy host redirect and its sunset clock)
+
+Basis: owner decision (`2026-12-08`) to remove the sunset clock, because the old theme FQDN services do not exist any more. Without the sunset clock the redirect would not end, so the redirect is removed with it.
+
+- **[code]** `src/claire/store/db.py::SCHEMA_VERSION` is `75`. `src/claire/store/db.py::_migrate_v75_retire_legacy_hosts` runs idempotently on startup (`PRINCIPLES.md` A3):
+  - Drops the v16 table `legacy_hosts` (`DROP TABLE IF EXISTS`).
+  - Deletes the row `server_settings['legacy_host_policy']`.
+  - Keeps the column `knowledge_bases.fqdn`, the source of the old host names (A3).
+- **[code]** The v16 step no longer makes `legacy_hosts`, and `backfill_theme_numbers` no longer copies `knowledge_bases.fqdn`.
+- **[code]** `HostRouter` has no `legacy` role: an old theme FQDN is a host without a role and gets `421` ([`EXTERNAL_ACCESS.md`](EXTERNAL_ACCESS.md)). The card "Sunset clock of legacy hosts" on `/admin/server`, the fields `legacy_host_policy` and `legacy_hosts` of `GET /api/admin/server`, the route `POST /api/admin/server/legacy-hosts/sunset`, the start of the sunset clock at the change to network mode, and the field `legacy_hosts` of the knowledge base settings view are removed.
+- **[test]** `tests/test_schema_v16.py`, `tests/test_theme_fqdn.py`, `tests/test_host_roles.py`, `tests/test_single_mode_redirects.py`, `e2e/console_layout.spec.js`.

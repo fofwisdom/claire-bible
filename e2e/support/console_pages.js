@@ -79,7 +79,7 @@ function kbInfo(number, over) {
 
 // One knowledge base in the shape of "_kb_collection_item" (api/server.py) for a requester with the capability "settings" (the settings view keeps the internal fields).
 function kbItem(number, over) {
-  return { ...kbInfo(number), sorcerer: '', effective_sorcerer: 'owner', knowledge_manager: 'owner', stats: { documents: 0, entities: 0, relations: 0 }, url: 'http://127.0.0.1:8766/kb/' + number + '/', role: null, membership_state: null, legacy_hosts: [], reembed_required: false, active_moderators: 1, ...over };
+  return { ...kbInfo(number), sorcerer: '', effective_sorcerer: 'owner', knowledge_manager: 'owner', stats: { documents: 0, entities: 0, relations: 0 }, url: 'http://127.0.0.1:8766/kb/' + number + '/', role: null, membership_state: null, reembed_required: false, active_moderators: 1, ...over };
 }
 
 // One contribution in the shape of "_contribution_view" (api/server.py) with "full" and with the help for a reviewer.

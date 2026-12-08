@@ -1,6 +1,6 @@
 # 멀티 계정 네임스페이스와 단일 FQDN URI 통제 설계
 
-- **상태**: 대부분 구현됨 (P0–P7, Rev. 2.3). 현재 동작의 정본은 구현 문서다: [ACCOUNTS.md](../implementation/ACCOUNTS.md)(계정, `/setup`, 로그인, 초대, 퇴역 USERNAME, BYOK 키, 외부 IdP, 통합 콘솔, 공개 계정 디렉터리 §5.11), [EXTERNAL_ACCESS.md](../implementation/EXTERNAL_ACCESS.md)(역할 호스트, 레거시 호스트 308, media 호스트), [THEMES.md](../implementation/THEMES.md)(테마 번호, 경로, 컬렉션), [PROVIDERS.md](../implementation/PROVIDERS.md)(프로바이더 정책, 서버 등급), [SCHEMA_VERSIONING.md](../implementation/SCHEMA_VERSIONING.md)(v15, v16). 이 문서의 파일 경로·설정값·표는 작성 시점 기준이므로 현재 사실로 인용하지 않는다. **Retired (owner, 2026-11-19): this design gets no more implementation.** The plans that were not implemented are retired: the network-only views under `/explore` (§4.4; the collections `/themes` and `/kb` and the root page are the views of both modes, and the public account directory is `/directory` in both modes: KNOWLEDGE_FEDERATION_DESIGN.md §8.3, KD15), §14 item 7 (the feed items moved to `/api/feeds/items` in `client.db`), and §14 item 8 (contributions to shared knowledge bases replace the publications between accounts: SHARED_KNOWLEDGE_BASES_AND_THEMES_DESIGN.md §9). The path `/explore` and its two routes are removed. Federation is not a condition of the mode: it works in both modes (KNOWLEDGE_FEDERATION_DESIGN.md §15). **Decision GD8 (owner, 2026-11-22, [`FEDERATION_GO_LIVE_DESIGN.md`](FEDERATION_GO_LIVE_DESIGN.md) §12):** rule N1 (§6.3, hiding `profile_public=0` accounts with 404) is withdrawn; every `active` account with a USERNAME resolves at `/@{username}/...` in network mode, retired or renamed username tombstones always return 410 Gone, `profile_public` governs discovery (`/directory`, `Person.discoverable`) and search indexing (`noindex, nofollow`, `/sitemap.xml`) only, and personal KB visibility follows `theme.is_public`. 소유자 결정(§16)은 유효하다. 코드 주석이 이 문서의 절 번호를 가리키므로 절 번호를 바꾸지 않는다
+- **상태**: 대부분 구현됨 (P0–P7, Rev. 2.3). 현재 동작의 정본은 구현 문서다: [ACCOUNTS.md](../implementation/ACCOUNTS.md)(계정, `/setup`, 로그인, 초대, 퇴역 USERNAME, BYOK 키, 외부 IdP, 통합 콘솔, 공개 계정 디렉터리 §5.11), [EXTERNAL_ACCESS.md](../implementation/EXTERNAL_ACCESS.md)(역할 호스트, media 호스트), [THEMES.md](../implementation/THEMES.md)(테마 번호, 경로, 컬렉션), [PROVIDERS.md](../implementation/PROVIDERS.md)(프로바이더 정책, 서버 등급), [SCHEMA_VERSIONING.md](../implementation/SCHEMA_VERSIONING.md)(v15, v16). 이 문서의 파일 경로·설정값·표는 작성 시점 기준이므로 현재 사실로 인용하지 않는다. **Retired (owner, 2026-11-19): this design gets no more implementation.** The plans that were not implemented are retired: the network-only views under `/explore` (§4.4; the collections `/themes` and `/kb` and the root page are the views of both modes, and the public account directory is `/directory` in both modes: KNOWLEDGE_FEDERATION_DESIGN.md §8.3, KD15), §14 item 7 (the feed items moved to `/api/feeds/items` in `client.db`), and §14 item 8 (contributions to shared knowledge bases replace the publications between accounts: SHARED_KNOWLEDGE_BASES_AND_THEMES_DESIGN.md §9). The path `/explore` and its two routes are removed. Federation is not a condition of the mode: it works in both modes (KNOWLEDGE_FEDERATION_DESIGN.md §15). **Decision GD8 (owner, 2026-11-22, [`FEDERATION_GO_LIVE_DESIGN.md`](FEDERATION_GO_LIVE_DESIGN.md) §12):** rule N1 (§6.3, hiding `profile_public=0` accounts with 404) is withdrawn; every `active` account with a USERNAME resolves at `/@{username}/...` in network mode, retired or renamed username tombstones always return 410 Gone, `profile_public` governs discovery (`/directory`, `Person.discoverable`) and search indexing (`noindex, nofollow`, `/sitemap.xml`) only, and personal KB visibility follows `theme.is_public`. 소유자 결정(§16)은 유효하다. 코드 주석이 이 문서의 절 번호를 가리키므로 절 번호를 바꾸지 않는다
 - **작성일**: 2026-11-02 · 기준 커밋 `f420b8f`
 - **개정 이력**
   - Rev. 1 (2026-11-02): 초안
@@ -106,7 +106,7 @@ Syndication 프로토타입(`/syndication`)을 본 기능으로 합치려면 계
 
 ### 4.2 저장과 전환
 
-- 모드는 환경변수가 아니라 DB의 `server_settings`에 둔다. 키는 `mode`, `invite_caps`, `id_salt`, `legacy_host_policy`다. 관리자가 `/admin/accounts`에서 바꾼다. 프로바이더·적재 한도를 WebUI 관리 파일로 옮긴 것과 같은 방향이다.
+- 모드는 환경변수가 아니라 DB의 `server_settings`에 둔다. 키는 `mode`, `invite_caps`, `id_salt`, `legacy_host_policy`(v75에서 제거, §5.3)다. 관리자가 `/admin/accounts`에서 바꾼다. 프로바이더·적재 한도를 WebUI 관리 파일로 옮긴 것과 같은 방향이다.
 - **새 서버의 모드 (소유자 결정 2026-12-07)**: 최초 배포는 네트워크 모드로 한다. 배포 뒤 서버 관리자가 싱글 모드로 바꿀 수 있다(아래 "네트워크 → 싱글"). 새 서버는 N5에 따라 운영 환경에서 usercontent 호스트가 필요하다. 이미 있는 서버의 모드는 바꾸지 않는다. 구현 상태: [`ACCOUNTS.md`](../implementation/ACCOUNTS.md) §2.1.
 - **싱글 → 네트워크**: 준비 검사 G1–G9(§17.2)를 모두 통과하고 관리자가 단계 인증(§8.5)을 해야 한다. 하나라도 실패하면 거부하고 실패 항목을 보여 준다.
 - **네트워크 → 싱글**: `invited`·`active`·`suspended` 상태의 멤버가 없어야 한다. 있으면 그 목록과 함께 거부한다. 전환 뒤 `/@{admin}/…`은 `/…`로 308 리다이렉트한다. 확인 화면에는 이미 공개된 관리자 USERNAME을 되돌릴 수 없다고 적는다.
@@ -144,7 +144,7 @@ Syndication 프로토타입(`/syndication`)을 본 기능으로 합치려면 계
 | app | `CLAIRE_FQDN` (필수) | `claire.example.com` | WebUI, API, MCP, 계정 경로 | 세션 쿠키 |
 | usercontent | `CLAIRE_USERCONTENT_FQDN` (선택. 네트워크 모드 운영 환경에서는 필수, N5) | `usercontent.example.com` | 계정이 만든 HTML: 문서 상세, 원문, 프레젠테이션, 신디케이션 본문, 공유 본문 | 없음 |
 | media | `CLAIRE_MEDIA_FQDN` (선택) | `media.example.com` | 캐시 미디어: 이미지, 영상 캐시, 프레젠테이션 이미지, 첨부. 오브젝트 스토리지·CDN의 앞단 | 없음 |
-| legacy | `legacy_hosts` (이관이 자동 등록) | `ai.example.com` | 308 리다이렉트만. 일몰 뒤 거부 (D3, §5.3) | 없음 |
+| legacy | `legacy_hosts` (이관이 자동 등록) | `ai.example.com` | 308 리다이렉트만. 일몰 뒤 거부 (D3, §5.3). v75에서 철회 | 없음 |
 
 - `CLAIRE_SITE_DOMAIN`에는 운영 환경(`production`)의 등록 도메인을 명시한다(예: `example.com`). 운영 환경의 모든 역할 호스트는 이 값과 같거나 그 서브도메인이어야 한다. 공개 접미사 목록(PSL)으로 등록 도메인을 추정하지 않는다(C1). app 외의 역할 호스트를 두지 않는 설치나 IPv4를 쓰는 `development`에서는 설정하지 않아도 된다.
 - 역할 호스트는 서로 달라야 한다. 또 app 호스트의 상위 도메인이면 안 된다.
@@ -171,6 +171,8 @@ Syndication 프로토타입(`/syndication`)을 본 기능으로 합치려면 계
 - **1시간 열람 capability 토큰 (Rev. 2.3, §16.4)**: usercontent와 비공개 미디어에는 세션이 없다. 비공개 콘텐츠·미디어는 app이 발급한 열람 단위 단기 capability 서명 URL(`exp`, `sig`, `(account_id, theme_id, doc_id, visibility_epoch)`에 HMAC 바인딩, 기본 만료 **1시간 / 3600초**)로 연다. 5분 만료일 때 장시간 독서 중 지연 로딩 이미지·슬라이드 이동·오디오/비디오 HTTP `Range` 탐색이 끊기는 문제를 막기 위해서다. 테마·문서의 공개 상태가 바뀌거나 문서가 purge되면 `visibility_epoch`가 올라가 기존 서명 URL은 만료 전이라도 즉시 무효화된다. 공개 콘텐츠는 서명 없이 연다.
 
 ### 5.3 테마 FQDN 이관 (D3: 이관 활성화 기준 30일과 연장 설정, Rev. 2.3)
+
+> **철회 (2026-12-08)**: 소유자가 옛 테마 FQDN 서비스가 더 이상 없다는 이유로 일몰 시계 제거를 결정했다. 일몰 시계가 없으면 리다이렉트가 끝나지 않으므로 레거시 호스트 308 리다이렉트도 함께 없앴다(스키마 v75, [SCHEMA_VERSIONING.md](../implementation/SCHEMA_VERSIONING.md) "v75"). 옛 테마 FQDN은 미등록 호스트처럼 421이다. 아래 내용은 철회된 설계다.
 
 - v16 이관이 `themes.fqdn` 값을 `legacy_hosts`로 옮긴다.
 - **일몰 시계 기산과 연장 설정 (Rev. 2.3, §16.4)**: P2(싱글 모드) 배포 즉시 30일 시계가 돌아 네트워크 전환 전에 만료되는 일이 없도록, 기본 30일(`sunset_at = activated_at + 30일`)은 **이관 활성화 시점**(네트워크 모드 전환 시점 또는 관리자가 `/admin/accounts`·`server_settings.legacy_host_policy`에서 일몰 시계를 켠 시점)부터 기산한다. 활성화 전(`sunset_at IS NULL`)이거나 관리자가 기간 연장·무기한 `308` 유지를 선택한 호스트는 계속 리다이렉트한다.

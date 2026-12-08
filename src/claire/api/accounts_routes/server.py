@@ -1,10 +1,9 @@
-"""서버 모드 설정·전환, 준비 검사, 일몰 시계 관리 API (설계 §4.2, §5.3, §8.6, §17.2, O6, O7).
+"""서버 모드 설정·전환, 준비 검사 API (설계 §4.2, §8.6, §17.2, O6, O7).
 
-- ``GET /admin/server``: 관리자 전용 HTML 페이지 (모드, G1-G9 준비 검사, 일몰 시계 상태)
-- ``GET /api/admin/server``: JSON API (현재 모드, readiness 검사 결과, network_mode_available, legacy_host_policy)
+- ``GET /admin/server``: 관리자 전용 HTML 페이지 (모드, G1-G9 준비 검사)
+- ``GET /api/admin/server``: JSON API (현재 모드, readiness 검사 결과, network_mode_available)
 - ``POST /api/admin/server/mode``: 모드 전환 API (단계 인증 필수)
 - ``POST /api/admin/server/invites``: 비관리자 초대 코드 발급 허용 설정 API (단계 인증 필수)
-- ``POST /api/admin/server/legacy-hosts/sunset``: 일몰 시계 관리 API (단계 인증 필수)
 - ``PUT /api/admin/server/languages``: 서버 기본 언어 저장 (ACCOUNT_PREFERRED_LANGUAGES_DESIGN.md P1, P3). ``admin_audit`` 기록
 - ``PUT /api/admin/server/log-retention``: 로그 파일 보관 기간 저장 (TIME_AND_LOG_UNIFICATION_DESIGN.md Section 3.8 "Retention (TD13)"). 단계 인증, ``admin_audit`` 기록
 - ``GET/HEAD/PUT /api/admin/server-tier``: 서버 등급 조회·저장 (설계 §10.3, P4 L4-c). PUT은 단계 인증, 검증 실패는 422, ``admin_audit`` 기록
@@ -29,16 +28,13 @@ from ...i18n import t
 from ...ops import log_retention
 from ...store import accounts as accounts_store
 from ...store import auth_db
-from ...store import legacy_hosts
 from ...store import usage_ledger
-from ..host_router import LegacyHost, LegacyHostPolicy
 from ..principal import request_principal
 from ..security import read_json_body
 from .admin import is_admin
 from .common import (
     AccountsContext,
     escape,
-    format_ts_html,
     json_error,
     not_found,
     open_auth_db,
@@ -66,7 +62,6 @@ ADMIN_SERVER_PATH = "/admin/server"
 ADMIN_SERVER_API_PATH = "/api/admin/server"
 ADMIN_SERVER_MODE_PATH = "/api/admin/server/mode"
 ADMIN_SERVER_INVITES_PATH = "/api/admin/server/invites"
-ADMIN_SERVER_SUNSET_PATH = "/api/admin/server/legacy-hosts/sunset"
 ADMIN_SERVER_TIER_PATH = "/api/admin/server-tier"
 ADMIN_SERVER_LANGUAGES_PATH = "/api/admin/server/languages"
 ADMIN_SERVER_LOG_RETENTION_PATH = "/api/admin/server/log-retention"
@@ -192,16 +187,6 @@ def _render_server_tier_section(state: dict[str, Any]) -> str:
     )
 
 
-def _legacy_host_to_dict(h: LegacyHost) -> dict[str, Any]:
-    return {
-        "host": h.host,
-        "kb_id": h.kb_id,
-        "created_at": h.created_at,
-        "activated_at": h.activated_at,
-        "sunset_at": h.sunset_at,
-    }
-
-
 def _render_invites_policy_section(*, member_invites_enabled: bool) -> str:
     title = t("console.admin.server.invites.title")
     label = t("console.admin.server.invites.label")
@@ -232,8 +217,6 @@ def _render_server_html(
     mode: str,
     readiness_report: readiness.ReadinessReport,
     network_mode_available: bool,
-    policy: LegacyHostPolicy,
-    hosts: list[LegacyHost],
     tier_state: dict[str, Any],
     member_invites_enabled: bool = False,
 ) -> str:
@@ -260,7 +243,6 @@ def _render_server_html(
                 "<ul>"
                 f'<li>{t_code("console.admin.server.to_network.home", path="/@{admin_username}/")}</li>'
                 f'<li>{t_code("console.admin.server.to_network.redirect", doc="/?doc=…", theme="/themes/{number}/…")}</li>'
-                f'<li>{escape(t("console.admin.server.to_network.sunset"))}</li>'
                 "</ul>",
                 tone="info",
             )
@@ -291,13 +273,6 @@ def _render_server_html(
         status_tag = console_pill(t("console.readiness.passed"), tone="ok") if item.passed else console_pill(t("console.readiness.failed"), tone="danger")
         check_rows.append(f"<tr><td><code>{escape(item.id)}</code></td><td>{escape(item.name)}</td><td>{status_tag}</td><td>{escape(item.detail)}</td></tr>")
     checks_tbody = "".join(check_rows)
-
-    hosts_rows = []
-    for h in hosts:
-        activated = format_ts_html(h.activated_at) if h.activated_at is not None else escape(t("console.admin.server.legacy.not_started"))
-        sunset = format_ts_html(h.sunset_at) if h.sunset_at is not None else escape(t("console.admin.server.legacy.no_limit"))
-        hosts_rows.append(f"<tr><td><code>{escape(h.host)}</code></td><td>{h.kb_id}</td><td>{activated}</td><td>{sunset}</td></tr>")
-    hosts_tbody = "".join(hosts_rows) if hosts_rows else f'<tr><td colspan="4" style="text-align:center;color:var(--muted);">{escape(t("console.admin.server.legacy.empty"))}</td></tr>'
 
     readiness_summary = console_pill(t("console.admin.server.readiness_all"), tone="ok") if readiness_report.passed else console_pill(t("console.admin.server.readiness_not_passed"), tone="danger")
     mode_kv = console_kv(
@@ -345,28 +320,7 @@ def _render_server_html(
         icon="check-circle",
         aria_label=t("console.admin.server.readiness_label"),
     )
-    legacy_kv = console_kv(
-        [
-            (t("console.admin.server.legacy.after_status"), f"HTTP {policy.after_sunset_status}"),
-            (t("console.admin.server.legacy.grace"), t("console.admin.server.legacy.days", days=policy.sunset_days)),
-        ]
-    )
-    legacy_table = console_table(
-        [
-            t("console.admin.server.legacy.col_host"),
-            t("console.admin.server.legacy.col_theme"),
-            t("console.admin.server.legacy.col_start"),
-            t("console.admin.server.legacy.col_sunset"),
-        ],
-        hosts_tbody,
-    )
-    legacy_section = console_card(
-        escape(t("console.admin.server.legacy.title")),
-        legacy_kv + legacy_table,
-        icon="clock",
-        aria_label=t("console.admin.server.legacy.label"),
-    )
-    return f"{mode_section}{readiness_section}{legacy_section}{tier_section}{invites_policy_section}"
+    return f"{mode_section}{readiness_section}{tier_section}{invites_policy_section}"
 
 
 def _db_lock_health_snapshot(settings: Any) -> dict[str, Any]:
@@ -623,8 +577,6 @@ def routes(ctx: AccountsContext) -> list[Route]:
                 mode = store.server_mode()
                 member_invites_enabled = store.member_invites_enabled()
                 report = readiness.check_readiness(conn, settings)
-                policy = legacy_hosts.read_legacy_host_policy(conn)
-                hosts = legacy_hosts.list_legacy_hosts(conn)
                 tier_state = _server_tier_state(conn)
                 languages_state = _server_languages_state(conn)
                 log_retention_state = _server_log_retention_state(conn, settings)
@@ -635,8 +587,6 @@ def routes(ctx: AccountsContext) -> list[Route]:
                 mode=mode,
                 readiness_report=report,
                 network_mode_available=readiness.NETWORK_MODE_AVAILABLE,
-                policy=policy,
-                hosts=hosts,
                 tier_state=tier_state,
                 member_invites_enabled=member_invites_enabled,
             )
@@ -675,17 +625,10 @@ def routes(ctx: AccountsContext) -> list[Route]:
                 store = accounts_store.AccountStore(conn)
                 mode = store.server_mode()
                 report = readiness.check_readiness(conn, settings)
-                policy = legacy_hosts.read_legacy_host_policy(conn)
-                hosts = legacy_hosts.list_legacy_hosts(conn)
                 return {
                     "mode": mode,
                     "readiness": report.to_dict(),
                     "network_mode_available": readiness.NETWORK_MODE_AVAILABLE,
-                    "legacy_host_policy": {
-                        "after_sunset_status": policy.after_sunset_status,
-                        "sunset_days": policy.sunset_days,
-                    },
-                    "legacy_hosts": [_legacy_host_to_dict(h) for h in hosts],
                     "member_invites_enabled": store.member_invites_enabled(),
                     "db_lock_health": _db_lock_health_snapshot(settings),
                 }
@@ -735,7 +678,6 @@ def routes(ctx: AccountsContext) -> list[Route]:
                         }
 
                     store.set_setting("mode", "network", updated_by=principal.account_id)
-                    legacy_hosts.activate_sunset_clock(conn)
                     return 200, {"mode": "network", "changed": True}
 
                 # network -> single:
@@ -758,92 +700,6 @@ def routes(ctx: AccountsContext) -> list[Route]:
                 conn.close()
 
         status_code, resp_data = await asyncio.to_thread(_execute_mode_change)
-        return JSONResponse(resp_data, status_code=status_code)
-
-    async def admin_server_sunset_api(request: Request) -> Response:
-        principal = request_principal(request)
-        if not is_admin(principal):
-            return not_found()
-        if not same_origin(request):
-            return json_error(403, "forbidden")
-        denied = require_recent_auth(principal)
-        if denied is not None:
-            return denied
-
-        body = await read_json_body(request)
-        action = body.get("action")
-
-        def _execute_sunset_action() -> tuple[int, dict[str, Any]]:
-            conn = open_db(ctx)
-            try:
-                if action == "activate":
-                    raw_hosts = body.get("hosts")
-                    hosts_arg = [str(h) for h in raw_hosts] if isinstance(raw_hosts, (list, tuple)) else None
-                    days_arg = body.get("days")
-                    if days_arg is not None and not isinstance(days_arg, int):
-                        return 400, {"error": "invalid_days", "detail": "days must be an integer or null"}
-                    try:
-                        changed = legacy_hosts.activate_sunset_clock(conn, hosts=hosts_arg, days=days_arg)
-                    except ValueError as exc:
-                        return 400, {"error": "invalid_days", "detail": str(exc)}
-                    return 200, {"action": "activate", "changed": changed}
-
-                if action == "extend":
-                    host = body.get("host")
-                    days = body.get("days")
-                    if not isinstance(host, str) or not host.strip():
-                        return 400, {"error": "host_required", "detail": "host string is required"}
-                    if not isinstance(days, int):
-                        return 400, {"error": "days_required", "detail": "integer days is required"}
-                    try:
-                        res = legacy_hosts.extend_sunset(conn, host.strip(), days=days)
-                    except KeyError:
-                        return 404, {"error": "host_not_found", "detail": f"Legacy host not found: {host}"}
-                    except ValueError as exc:
-                        return 400, {"error": "invalid_sunset_days", "detail": str(exc)}
-                    return 200, {"action": "extend", "host": _legacy_host_to_dict(res)}
-
-                if action == "keep_indefinitely":
-                    host = body.get("host")
-                    if not isinstance(host, str) or not host.strip():
-                        return 400, {"error": "host_required", "detail": "host string is required"}
-                    try:
-                        res = legacy_hosts.keep_indefinitely(conn, host.strip())
-                    except KeyError:
-                        return 404, {"error": "host_not_found", "detail": f"Legacy host not found: {host}"}
-                    return 200, {"action": "keep_indefinitely", "host": _legacy_host_to_dict(res)}
-
-                if action == "update_policy":
-                    status = body.get("after_sunset_status")
-                    days = body.get("sunset_days")
-                    current = legacy_hosts.read_legacy_host_policy(conn)
-                    target_status = status if status is not None else current.after_sunset_status
-                    target_days = days if days is not None else current.sunset_days
-                    if target_status not in (410, 421):
-                        return 400, {"error": "invalid_status", "detail": "after_sunset_status must be 410 or 421"}
-                    if not isinstance(target_days, int) or target_days < 1:
-                        return 400, {"error": "invalid_days", "detail": "sunset_days must be a positive integer"}
-                    new_policy = LegacyHostPolicy(after_sunset_status=target_status, sunset_days=target_days)
-                    try:
-                        legacy_hosts.write_legacy_host_policy(conn, new_policy, updated_by=principal.account_id)
-                    except ValueError as exc:
-                        return 400, {"error": "invalid_policy", "detail": str(exc)}
-                    return 200, {
-                        "action": "update_policy",
-                        "policy": {
-                            "after_sunset_status": new_policy.after_sunset_status,
-                            "sunset_days": new_policy.sunset_days,
-                        },
-                    }
-
-                return 400, {
-                    "error": "invalid_action",
-                    "detail": "action must be one of 'activate', 'extend', 'keep_indefinitely', 'update_policy'",
-                }
-            finally:
-                conn.close()
-
-        status_code, resp_data = await asyncio.to_thread(_execute_sunset_action)
         return JSONResponse(resp_data, status_code=status_code)
 
     async def admin_server_tier_get(request: Request) -> Response:
@@ -1036,5 +892,4 @@ def routes(ctx: AccountsContext) -> list[Route]:
         Route(ADMIN_SERVER_API_PATH, admin_server_api, methods=["GET"]),
         Route(ADMIN_SERVER_MODE_PATH, admin_server_mode_api, methods=["POST"]),
         Route(ADMIN_SERVER_INVITES_PATH, admin_server_invites_api, methods=["POST"]),
-        Route(ADMIN_SERVER_SUNSET_PATH, admin_server_sunset_api, methods=["POST"]),
     ]

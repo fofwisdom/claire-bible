@@ -1,4 +1,4 @@
-"""호스트 역할, 세션 쿠키 경계, 레거시 호스트 (설계 §5.1–§5.3, §15 S11, §18.6).
+"""호스트 역할, 세션 쿠키 경계, 역할 없는 호스트 (설계 §5.1–§5.3, §15 S11, §18.6).
 
 모든 테스트는 ``tmp_path``만 쓰고 ``CLAIRE_*`` 환경변수를 지운 뒤 실행한다(§18.2-6).
 """
@@ -7,10 +7,8 @@ from __future__ import annotations
 
 import json
 import os
-import sqlite3
-import time
 from collections.abc import Iterable
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from http.cookies import SimpleCookie
 from pathlib import Path
 from types import SimpleNamespace
@@ -25,12 +23,9 @@ from claire.api import security
 from claire.api.host_router import (
     HostRoles,
     HostRouter,
-    LegacyHost,
-    LegacyHostPolicy,
     not_found_app,
 )
 from claire.store import db as dbm
-from claire.store import legacy_hosts as lh
 
 OWNER_TOKEN = "owner-" + "o" * 32
 DEV_IP = "192.0.2.10"
@@ -40,18 +35,6 @@ UC_HOST = f"{DEV_IP}:8767"
 MEDIA_HOST = f"{DEV_IP}:8768"
 PROD_HOST = "claire.example.com"
 PROD_ORIGIN = f"https://{PROD_HOST}"
-
-# §13.2. 테이블은 init_db(v16)가 만든다. 같은 DDL을 IF NOT EXISTS로 다시 적어 계약을 고정한다.
-LEGACY_HOSTS_DDL = """
-CREATE TABLE IF NOT EXISTS legacy_hosts (
-    host TEXT PRIMARY KEY,
-    kb_id INTEGER NOT NULL REFERENCES knowledge_bases(id) ON DELETE CASCADE,
-    created_at REAL NOT NULL,
-    activated_at REAL,
-    sunset_at REAL
-)
-"""
-
 
 @pytest.fixture(autouse=True)
 def _isolate_claire_env(monkeypatch):
@@ -400,9 +383,7 @@ async def test_sub_apps_never_see_cookies_and_cannot_set_them(tmp_path):
         await send({"type": "http.response.body", "body": b"ok"})
 
     roles = _roles(_settings(tmp_path, usercontent_fqdn=UC_HOST, media_fqdn=MEDIA_HOST))
-    router = HostRouter(
-        app=not_found_app, roles=roles, legacy=_FakeLegacy(), usercontent=recorder, media=recorder
-    )
+    router = HostRouter(app=not_found_app, roles=roles, usercontent=recorder, media=recorder)
     for host in (UC_HOST, MEDIA_HOST):
         result = await _call(router, "/x", host=host, headers=[("Cookie", "__Host-claire_session=a; claire_session=b")])
         assert result.status == 200
@@ -550,218 +531,18 @@ def test_direct_cookie_reads_go_through_read_session_cookie():
         assert '"claire_session"' not in text, name
 
 
-# --- 4. 레거시 호스트 (§5.3) ---------------------------------------------------------------
-
-
-@dataclass
-class _FakeLegacy:
-    rows: dict[str, LegacyHost] = field(default_factory=dict)
-    policy_value: LegacyHostPolicy = field(default_factory=LegacyHostPolicy)
-    location: str | None = "/kb/72057594037927937/"
-
-    def lookup(self, host: str) -> LegacyHost | None:
-        return self.rows.get(host)
-
-    def policy(self) -> LegacyHostPolicy:
-        return self.policy_value
-
-    def theme_location(self, legacy: LegacyHost) -> str | None:
-        return self.location
-
-
-def _legacy_router(tmp_path, directory, *, now: float = 1000.0) -> HostRouter:
-    roles = _roles(_prod_settings(tmp_path))
-    app = security.wrap_web_app(_inner_app(), _prod_settings(tmp_path))
-    return HostRouter(app=app, roles=roles, legacy=directory, now=lambda: now)
-
-
-def _row(host="ai.example.com", *, activated_at=None, sunset_at=None) -> LegacyHost:
-    return LegacyHost(host=host, kb_id=3, created_at=1.0, activated_at=activated_at, sunset_at=sunset_at)
+# --- 4. 옛 테마 호스트 (§5.3, v75) ------------------------------------------------------
 
 
 @pytest.mark.asyncio
-async def test_legacy_host_redirects_get_head_and_refuses_other_methods(tmp_path):
-    directory = _FakeLegacy(rows={"ai.example.com": _row()})
-    router = _legacy_router(tmp_path, directory)
+async def test_host_without_role_gets_no_redirect_for_any_method(tmp_path):
+    """The 308 redirect of the old theme FQDNs and its sunset clock are removed (v75): a host without a role gets 421 and no ``Location``."""
+    roles = _roles(_prod_settings(tmp_path))
+    router = HostRouter(app=security.wrap_web_app(_inner_app(), _prod_settings(tmp_path)), roles=roles)
     noisy = [("Cookie", "__Host-claire_session=abc"), ("Origin", "https://evil.example.net")]
-
-    get = await _call(router, "/documents", host="ai.example.com", query="q=1&x=%20y", headers=noisy)
-    assert get.status == 308
-    assert get.header("location") == f"{PROD_ORIGIN}/kb/72057594037927937/documents?q=1&x=%20y"
-    head = await _call(router, "/", host="ai.example.com:8443", method="HEAD")
-    assert head.status == 308
-    assert head.header("location") == f"{PROD_ORIGIN}/kb/72057594037927937/"
-    for method in ("POST", "PUT", "PATCH", "DELETE", "OPTIONS"):
-        assert (await _call(router, "/documents", host="ai.example.com", method=method, headers=noisy)).status == 421
-    for result in (get, head):
+    for method in ("GET", "HEAD", "POST", "DELETE"):
+        result = await _call(router, "/documents", host="ai.example.com", method=method, headers=noisy)
+        assert result.status == 421
+        assert result.header("location") is None
         assert result.values("set-cookie") == []
-        assert all(not k.lower().startswith(b"access-control-") for k, _ in result.headers)
-
-    # 경로를 그대로 붙여도 정본 origin을 벗어나지 않는다.
-    escaped = await _call(router, "//evil.example.net/a b", host="ai.example.com", raw_path=b"//evil.example.net/a%20b")
-    assert escaped.header("location") == f"{PROD_ORIGIN}/kb/72057594037927937/evil.example.net/a%20b"
-
-    directory.location = None  # 테마가 사라졌거나 번호가 아직 없다
-    assert (await _call(router, "/", host="ai.example.com")).status == 421
-    assert (await _call(router, "/", host="unknown.example.com")).status == 421
-
-
-@pytest.mark.asyncio
-async def test_legacy_sunset_status_follows_policy(tmp_path):
-    directory = _FakeLegacy(rows={"ai.example.com": _row(activated_at=0.0, sunset_at=1000.0)})
-    before = _legacy_router(tmp_path, directory, now=999.0)
-    assert (await _call(before, "/", host="ai.example.com")).status == 308
-    after = _legacy_router(tmp_path, directory, now=1000.0)
-    gone = await _call(after, "/", host="ai.example.com")
-    assert gone.status == 410 and gone.values("set-cookie") == []
-    assert (await _call(after, "/", host="ai.example.com", method="POST")).status == 410
-    directory.policy_value = LegacyHostPolicy(after_sunset_status=421)
-    assert (await _call(after, "/", host="ai.example.com")).status == 421
-
-
-@pytest.mark.asyncio
-async def test_role_host_wins_over_legacy_row(tmp_path):
-    directory = _FakeLegacy(rows={PROD_HOST: _row(PROD_HOST)})
-    router = _legacy_router(tmp_path, directory)
     assert (await _call(router, "/health", host=PROD_HOST)).status == 200
-
-
-def _legacy_db(tmp_path: Path) -> Path:
-    db_file = tmp_path / "claire.db"
-    conn = dbm.connect(db_file)
-    try:
-        dbm.init_db(conn)
-        conn.execute(LEGACY_HOSTS_DDL)
-        conn.execute("INSERT OR IGNORE INTO knowledge_bases (id, seq, label) VALUES (3, 3, 'AI')")
-        conn.commit()
-    finally:
-        conn.close()
-    return db_file
-
-
-def _insert(db_file: Path, host: str, *, kb_id: int = 3) -> None:
-    conn = sqlite3.connect(db_file)
-    try:
-        conn.execute(
-            "INSERT INTO legacy_hosts (host, kb_id, created_at, activated_at, sunset_at) VALUES (?, ?, ?, NULL, NULL)",
-            (host, kb_id, time.time()),
-        )
-        conn.commit()
-    finally:
-        conn.close()
-
-
-def test_sqlite_directory_caches_and_sees_external_changes(tmp_path):
-    missing = lh.SqliteLegacyHostDirectory(tmp_path / "absent.db")
-    assert missing.lookup("ai.example.com") is None
-    assert missing.policy() == LegacyHostPolicy()
-
-    # v16 이전 DB(테이블 없음)는 레거시 호스트가 없는 것으로 본다.
-    old_db = tmp_path / "old" / "claire.db"
-    old_db.parent.mkdir()
-    conn = sqlite3.connect(old_db)
-    conn.execute("CREATE TABLE knowledge_bases (id INTEGER PRIMARY KEY)")
-    conn.commit()
-    conn.close()
-    old_directory = lh.SqliteLegacyHostDirectory(old_db)
-    assert old_directory.lookup("ai.example.com") is None
-    assert old_directory.policy() == LegacyHostPolicy()
-
-    db_file = _legacy_db(tmp_path)
-    directory = lh.SqliteLegacyHostDirectory(db_file, theme_location=lambda row: f"/kb/{row.kb_id}/")
-    assert directory.lookup("ai.example.com") is None
-    _insert(db_file, "ai.example.com")  # 다른 연결(이관·다른 프로세스)이 쓴다
-    found = directory.lookup("AI.Example.com")
-    assert found is not None and found.kb_id == 3 and found.sunset_at is None
-    assert directory.theme_location(found) == "/kb/3/"
-    assert lh.SqliteLegacyHostDirectory(db_file).theme_location(found) is None
-
-
-def test_sunset_clock_activation_extension_and_indefinite_hold(tmp_path):
-    db_file = _legacy_db(tmp_path)
-    _insert(db_file, "ai.example.com")
-    _insert(db_file, "finance.example.com")
-    directory = lh.SqliteLegacyHostDirectory(db_file)
-    conn = dbm.connect(db_file)
-    try:
-        assert lh.read_legacy_host_policy(conn) == LegacyHostPolicy(after_sunset_status=410, sunset_days=30)
-        lh.write_legacy_host_policy(conn, LegacyHostPolicy(after_sunset_status=421, sunset_days=10), updated_by=1)
-        assert lh.read_legacy_host_policy(conn) == LegacyHostPolicy(after_sunset_status=421, sunset_days=10)
-        assert directory.policy() == LegacyHostPolicy(after_sunset_status=421, sunset_days=10)
-        for bad in (LegacyHostPolicy(after_sunset_status=404), LegacyHostPolicy(sunset_days=0)):  # type: ignore[arg-type]
-            with pytest.raises(ValueError):
-                lh.write_legacy_host_policy(conn, bad, updated_by=1)
-
-        # 활성화 전에는 무기한 308이다.
-        assert directory.lookup("ai.example.com").activated_at is None
-
-        now = 1_000_000.0
-        assert lh.activate_sunset_clock(conn, hosts=["AI.example.com"], now=now) == 1
-        ai = directory.lookup("ai.example.com")
-        assert (ai.activated_at, ai.sunset_at) == (now, now + 10 * 86400)
-        assert directory.lookup("finance.example.com").sunset_at is None
-        # 이미 켠 시계는 다시 켜지 않는다(전체 활성화는 남은 행만).
-        assert lh.activate_sunset_clock(conn, now=now + 5, days=30) == 1
-        assert directory.lookup("ai.example.com").sunset_at == now + 10 * 86400
-        assert directory.lookup("finance.example.com").sunset_at == now + 5 + 30 * 86400
-
-        extended = lh.extend_sunset(conn, "ai.example.com", days=7, now=now + 1)
-        assert extended.sunset_at == now + 17 * 86400 and extended.activated_at == now
-        # 이미 지난 일몰은 지금부터 연장한다.
-        late = now + 100 * 86400
-        assert lh.extend_sunset(conn, "ai.example.com", days=1, now=late).sunset_at == late + 86400
-
-        held = lh.keep_indefinitely(conn, "ai.example.com")
-        assert held.sunset_at is None and held.activated_at == now
-        assert directory.lookup("ai.example.com").sunset_at is None
-        assert [row.host for row in lh.list_legacy_hosts(conn, kb_id=3)] == ["ai.example.com", "finance.example.com"]
-
-        with pytest.raises(KeyError):
-            lh.extend_sunset(conn, "absent.example.com", days=1)
-        with pytest.raises(KeyError):
-            lh.keep_indefinitely(conn, "absent.example.com")
-
-        conn.execute(
-            "UPDATE server_settings SET value=? WHERE key=?", (json.dumps({"after_sunset_status": 302}), "legacy_host_policy")
-        )
-        conn.commit()
-        with pytest.raises(ValueError):
-            lh.read_legacy_host_policy(conn)
-    finally:
-        conn.close()
-
-
-@pytest.mark.asyncio
-async def test_legacy_router_end_to_end_with_sqlite_directory(tmp_path):
-    db_file = _legacy_db(tmp_path)
-    _insert(db_file, "ai.example.com")
-    directory = lh.SqliteLegacyHostDirectory(db_file, theme_location=lambda row: "/kb/72057594037927939/")
-    clock = {"now": 5_000_000.0}
-    roles = _roles(_prod_settings(tmp_path))
-    router = HostRouter(
-        app=security.wrap_web_app(_inner_app(), _prod_settings(tmp_path)),
-        roles=roles,
-        legacy=directory,
-        now=lambda: clock["now"],
-    )
-
-    async def status() -> int:
-        return (await _call(router, "/graph", host="ai.example.com")).status
-
-    clock["now"] += 365 * 86400
-    assert await status() == 308  # 활성화 전: 무기한 308
-    conn = dbm.connect(db_file)
-    try:
-        lh.activate_sunset_clock(conn, now=clock["now"])
-        clock["now"] += 29 * 86400
-        assert await status() == 308
-        clock["now"] += 86400
-        assert await status() == 410  # 기본 30일 뒤 일몰
-        lh.extend_sunset(conn, "ai.example.com", days=14, now=clock["now"])
-        assert await status() == 308
-        clock["now"] += 14 * 86400
-        assert await status() == 410
-        lh.keep_indefinitely(conn, "ai.example.com")
-        assert await status() == 308
-    finally:
-        conn.close()

@@ -1,4 +1,4 @@
-"""호스트 역할 판정과 하위 앱 분기 (설계 §5.1–§5.3, Rev. 2.3).
+"""호스트 역할 판정과 하위 앱 분기 (설계 §5.1–§5.2, Rev. 2.3).
 
 ``HostRouter``는 ``SafeAccessLog``·``CloudflareIPFilter`` 바로 안쪽에서 ``Host`` 헤더(포트 포함 authority)로 역할을 정한다.
 
@@ -6,7 +6,6 @@
 - ``usercontent``: usercontent 하위 앱(P3 L3-h). static/deck 프로필 렌더링과 정적 자산을 서빙하며 쿠키를 읽지도 쓰지도 않는다(§5.2)
 - ``media``: 미디어 하위 앱. 쿠키를 읽지도 쓰지도 않는다(P7)
 - ``prototype``: 정적 시각 프로토타입 하위 앱(RD20). 목업 데이터만 담은 페이지 하나를 ``/``에서 서빙하고, 쿠키를 읽지도 쓰지도 않는다
-- ``legacy``: ``legacy_hosts``에 있는 옛 테마 FQDN. 일몰 전 ``GET``·``HEAD``는 정본 테마 경로로 308, 그 밖의 메서드는 421, 일몰 뒤 410(또는 정책상 421)
 - 그 밖: 421
 
 ``GateMiddleware``는 없앴다. 정적 자산도 이 라우터와 보안 헤더 안쪽을 지난다.
@@ -15,11 +14,8 @@
 from __future__ import annotations
 
 import ipaddress
-import time
-from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Any, Literal, Protocol
-from urllib.parse import quote
+from typing import Any, Literal
 
 from starlette.responses import PlainTextResponse, Response
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
@@ -35,17 +31,13 @@ from .security import (
 )
 
 __all__ = [
-    "EmptyLegacyHostDirectory",
     "HostRole",
     "HostRoles",
     "HostRouter",
-    "LegacyHost",
-    "LegacyHostDirectory",
-    "LegacyHostPolicy",
     "not_found_app",
 ]
 
-HostRole = Literal["app", "usercontent", "media", "prototype", "legacy"]
+HostRole = Literal["app", "usercontent", "media", "prototype"]
 
 
 @dataclass(frozen=True, slots=True)
@@ -231,56 +223,21 @@ def _split_ipv4_authority(authority: str) -> tuple[str, int]:
     return host, int(port) if sep else 80
 
 
-@dataclass(frozen=True, slots=True)
-class LegacyHost:
-    """``legacy_hosts`` 행(§13.2)."""
-
-    host: str
-    kb_id: int
-    created_at: float
-    activated_at: float | None   # 일몰 시계 시작. None이면 아직 활성화하지 않음(무기한 308)
-    sunset_at: float | None      # None이면 유예·무기한 308
-
-
-@dataclass(frozen=True, slots=True)
-class LegacyHostPolicy:
-    """``server_settings.legacy_host_policy``(JSON). 일몰 뒤 응답과 기본 유예 일수."""
-
-    after_sunset_status: Literal[410, 421] = 410
-    sunset_days: int = 30
-
-
-class LegacyHostDirectory(Protocol):
-    def lookup(self, host: str) -> LegacyHost | None:
-        """포트를 뗀 소문자 호스트 이름으로 찾는다. 메모리 캐시와 변경 시 무효화는 구현 몫이다."""
-        ...
-
-    def policy(self) -> LegacyHostPolicy: ...
-
-    def theme_location(self, legacy: LegacyHost) -> str | None:
-        """정본 테마 경로(§5.3). 싱글 모드 ``/themes/{n}/``, 네트워크 모드 ``/@{owner}/themes/{n}/``. 테마가 사라졌으면 None(421)."""
-        ...
-
-
 class HostRouter:
     def __init__(
         self,
         *,
         app: ASGIApp,
         roles: HostRoles,
-        legacy: LegacyHostDirectory,
         usercontent: ASGIApp | None = None,
         media: ASGIApp | None = None,
         prototype: ASGIApp | None = None,
-        now: Callable[[], float] | None = None,
     ) -> None:
         self.app = app
         self.roles = roles
-        self.legacy = legacy
         self.usercontent = usercontent
         self.media = media
         self.prototype = prototype
-        self.now = now
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] != "http":
@@ -309,44 +266,7 @@ class HostRouter:
             await sub(_without_cookies(scope), receive, _cookieless_send(send))
             return
 
-        legacy = self.legacy.lookup(authority.split(":", 1)[0])
-        if legacy is None:
-            await _plain(421, "Misdirected Request")(scope, receive, send)
-            return
-        await self._legacy_response(scope, legacy)(scope, receive, send)
-
-    def _legacy_response(self, scope: Scope, legacy: LegacyHost) -> Response:
-        """§5.3. 쿠키를 읽지 않고, ``Set-Cookie``·CORS 헤더를 붙이지 않는다."""
-        now = self.now() if self.now is not None else time.time()
-        if legacy.sunset_at is not None and now >= legacy.sunset_at:
-            status = self.legacy.policy().after_sunset_status
-            return _plain(status, "Gone" if status == 410 else "Misdirected Request")
-        if str(scope.get("method", "")).upper() not in {"GET", "HEAD"}:
-            return _plain(421, "Misdirected Request")
-        base = self.legacy.theme_location(legacy)
-        app_origin = self.roles.origin("app")
-        if base is None or app_origin is None:
-            return _plain(421, "Misdirected Request")
-        location = app_origin + base.rstrip("/") + "/" + _request_path(scope).lstrip("/")
-        query = scope.get("query_string", b"")
-        if query:
-            location += "?" + quote(query.decode("latin-1"), safe=_QUERY_SAFE)
-        response = Response(status_code=308, headers={"Location": location})
-        return response
-
-
-# RFC 3986 pchar와 이미 인코딩된 %XX는 그대로 둔다. 그 밖(공백, 제어 문자, 비ASCII)은 인코딩한다.
-_PATH_SAFE = "/%:@!$&'()*+,;=-._~"
-_QUERY_SAFE = _PATH_SAFE + "?"
-
-
-def _request_path(scope: Scope) -> str:
-    raw_path = scope.get("raw_path")
-    if isinstance(raw_path, (bytes, bytearray)):
-        path = bytes(raw_path).split(b"?", 1)[0].decode("latin-1")
-    else:
-        path = str(scope.get("path", "/"))
-    return quote(path, safe=_PATH_SAFE)
+        await _plain(421, "Misdirected Request")(scope, receive, send)
 
 
 def _plain(status: int, text: str) -> Response:
@@ -378,16 +298,3 @@ async def not_found_app(scope: Scope, receive: Receive, send: Send) -> None:
     if scope["type"] != "http":
         return
     await _plain(404, "Not Found")(scope, receive, send)
-
-
-class EmptyLegacyHostDirectory:
-    """레거시 호스트가 없는 디렉터리. ``wrap_web_app``에 디렉터리를 주지 않았을 때 쓴다."""
-
-    def lookup(self, host: str) -> LegacyHost | None:
-        return None
-
-    def policy(self) -> LegacyHostPolicy:
-        return LegacyHostPolicy()
-
-    def theme_location(self, legacy: LegacyHost) -> str | None:
-        return None

@@ -2,7 +2,7 @@
 
 Rule S9 (no USERNAME of the admin in single mode) is withdrawn (Section 15 rule 4); this file replaces ``tests/test_single_mode_no_username_leak.py``. In single mode ``/`` gives 302 to ``/@{username}/`` of the admin, and the other root paths of the personal knowledge base give 308 to ``/@{username}/…``. Each other name under ``/@…`` gets 404.
 HTML 셸의 부트스트랩 메타태그 ``storage-key``는 계정의 public_id 기반(``a{public_id}``)이어야 한다(O9).
-서버 모드 설정·전환, 준비 검사 G1–G9, 레거시 호스트 일몰 시계 API, 로그인·설정 리다이렉트를 함께 검증한다.
+서버 모드 설정·전환, 준비 검사 G1–G9, 로그인·설정 리다이렉트를 함께 검증한다.
 모든 테스트는 tmp_path를 사용하고 CLAIRE_* 환경변수로부터 완전히 격리된다(§18.2-6).
 """
 
@@ -24,7 +24,6 @@ from starlette.testclient import TestClient
 from claire.accounts import readiness
 from claire.accounts.provider_policy import ServerTier
 from claire.api import security, server
-from claire.api.host_router import LegacyHostPolicy
 from claire.api.namespace import (
     NAMESPACE_EXTRA_STATE_KEY,
     NAMESPACE_STATE_KEY,
@@ -35,7 +34,6 @@ from claire.api.namespace import (
 from claire.store import accounts as accounts_store
 from claire.store import auth_db
 from claire.store import db as dbm
-from claire.store import legacy_hosts
 from tests.auth_helpers import issue_oauth_token
 
 ADMIN_USERNAME = "classified_adm_x99"
@@ -394,11 +392,12 @@ def test_get_admin_server_page_requires_admin(app_env):
     assert admin_resp.status_code == 200
     assert "Server settings" in admin_resp.text
     assert "Readiness checks for network mode (G1–G9)" in admin_resp.text
-    assert "Sunset clock of legacy hosts" in admin_resp.text
+    # v75: the sunset clock of the legacy hosts is removed.
+    assert "Sunset clock of legacy hosts" not in admin_resp.text
 
 
 def test_get_api_admin_server_json(app_env):
-    """GET /api/admin/server returns current mode, readiness report, and policy."""
+    """GET /api/admin/server returns current mode and readiness report."""
     token = _login_admin(app_env)
     resp = app_env.client.get("/api/admin/server", headers=_admin_headers(token))
     assert resp.status_code == 200
@@ -407,8 +406,8 @@ def test_get_api_admin_server_json(app_env):
     assert data["network_mode_available"] is True
     assert "readiness" in data
     assert len(data["readiness"]["items"]) == 9
-    assert data["legacy_host_policy"]["after_sunset_status"] == 410
-    assert data["legacy_host_policy"]["sunset_days"] == 30
+    assert "legacy_host_policy" not in data
+    assert "legacy_hosts" not in data
 
 
 # ==============================================================================
@@ -521,85 +520,25 @@ def test_post_api_admin_server_mode_network_to_single_success(app_env):
 
 
 # ==============================================================================
-# Sunset Clock API: POST /api/admin/server/legacy-hosts/sunset
+# Removed sunset clock API (v75)
 # ==============================================================================
 
 
-def test_post_api_admin_server_legacy_hosts_sunset_actions(app_env):
-    """O6: activate, extend, keep_indefinitely, and update_policy operations."""
+def test_legacy_host_sunset_api_is_removed(app_env):
+    """v75: ``POST /api/admin/server/legacy-hosts/sunset`` is not a route any more, also for the admin."""
     token = _login_admin(app_env)
-
-    # Add a legacy host to the DB
-    conn = dbm.connect_existing(app_env.db_file)
-    try:
-        conn.execute(
-            "INSERT INTO legacy_hosts (host, kb_id, created_at, activated_at, sunset_at) VALUES ('old.example.com', 0, ?, NULL, NULL)",
-            (time.time(),),
-        )
-        conn.commit()
-    finally:
-        conn.close()
-
-    # 1. Activate sunset clock
-    resp_act = app_env.client.post(
-        "/api/admin/server/legacy-hosts/sunset",
-        json={"action": "activate", "days": 45},
-        headers=_admin_headers(token),
-    )
-    assert resp_act.status_code == 200
-    assert resp_act.json()["action"] == "activate"
-    assert resp_act.json()["changed"] == 1
-
-    # 2. Extend sunset clock
-    resp_ext = app_env.client.post(
-        "/api/admin/server/legacy-hosts/sunset",
-        json={"action": "extend", "host": "old.example.com", "days": 15},
-        headers=_admin_headers(token),
-    )
-    assert resp_ext.status_code == 200
-    assert resp_ext.json()["action"] == "extend"
-    assert resp_ext.json()["host"]["sunset_at"] is not None
-
-    # 3. Keep indefinitely
-    resp_keep = app_env.client.post(
-        "/api/admin/server/legacy-hosts/sunset",
-        json={"action": "keep_indefinitely", "host": "old.example.com"},
-        headers=_admin_headers(token),
-    )
-    assert resp_keep.status_code == 200
-    assert resp_keep.json()["action"] == "keep_indefinitely"
-    assert resp_keep.json()["host"]["sunset_at"] is None
-
-    # 4. Update policy
-    resp_pol = app_env.client.post(
+    resp = app_env.client.post(
         "/api/admin/server/legacy-hosts/sunset",
         json={"action": "update_policy", "after_sunset_status": 421, "sunset_days": 60},
         headers=_admin_headers(token),
     )
-    assert resp_pol.status_code == 200
-    assert resp_pol.json()["policy"]["after_sunset_status"] == 421
-    assert resp_pol.json()["policy"]["sunset_days"] == 60
-
-
-def test_post_api_admin_server_sunset_error_cases(app_env):
-    """Sunset API returns 404 for unknown host and 400 for invalid inputs."""
-    token = _login_admin(app_env)
-
-    # Extend nonexistent host -> 404
-    resp_404 = app_env.client.post(
-        "/api/admin/server/legacy-hosts/sunset",
-        json={"action": "extend", "host": "nonexistent.example.com", "days": 10},
-        headers=_admin_headers(token),
-    )
-    assert resp_404.status_code == 404
-
-    # Invalid action -> 400
-    resp_inv = app_env.client.post(
-        "/api/admin/server/legacy-hosts/sunset",
-        json={"action": "unknown_action"},
-        headers=_admin_headers(token),
-    )
-    assert resp_inv.status_code == 400
+    assert resp.status_code == 404
+    conn = dbm.connect_existing(app_env.db_file, readonly=True)
+    try:
+        assert conn.execute("SELECT 1 FROM sqlite_master WHERE name='legacy_hosts'").fetchone() is None
+        assert conn.execute("SELECT 1 FROM server_settings WHERE key='legacy_host_policy'").fetchone() is None
+    finally:
+        conn.close()
 
 
 # ==============================================================================

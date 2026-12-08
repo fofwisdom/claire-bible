@@ -438,7 +438,7 @@ def test_kb_and_themes_collections_in_single_mode(tmp_path: Path) -> None:
         anonymous = client.get("/kb").json()
         assert (anonymous["type"], anonymous["totalItems"], anonymous["personal_kb"]) == ("OrderedCollection", 2, None)
         assert [kb["number"] for kb in anonymous["knowledge_bases"]] == [fiction["number"], real["number"]]
-        assert all("role" not in kb and "reembed_required" not in kb and "legacy_hosts" not in kb for kb in anonymous["knowledge_bases"])
+        assert all("role" not in kb and "reembed_required" not in kb for kb in anonymous["knowledge_bases"])
         assert anonymous["knowledge_bases"][0]["url"] == f"{PUBLIC_URL}/kb/{fiction['number']}/"
         # The founder sees its role and the settings view; ``personal_kb`` is the personal knowledge base of the requester.
         owner = client.get("/kb", headers=owner_hdr).json()

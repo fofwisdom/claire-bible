@@ -7,7 +7,6 @@ from __future__ import annotations
 
 import shutil
 import sqlite3
-import time
 from pathlib import Path
 
 import pytest
@@ -82,18 +81,12 @@ def test_fresh_database_declares_v16_objects() -> None:
     )
     names = {r["name"] for r in conn.execute("SELECT name FROM sqlite_master")}
     assert {
-        "legacy_hosts",
         "public_directory_counters",
         "idx_knowledge_bases_number",
         "idx_knowledge_bases_account_number",
     } <= names
-    assert [r["name"] for r in conn.execute("PRAGMA table_info(legacy_hosts)")] == [
-        "host",
-        "kb_id",
-        "created_at",
-        "activated_at",
-        "sunset_at",
-    ]
+    # v75 removed the v16 table of the legacy hosts.
+    assert "legacy_hosts" not in names
     assert [r["name"] for r in conn.execute("PRAGMA table_info(public_directory_counters)")] == [
         "account_id",
         "public_themes",
@@ -151,23 +144,13 @@ def test_legacy_number_floor_helper() -> None:
     assert lowest >= ids.INTERNAL_ID_LIMIT
 
 
-def test_v15_upgrade_copies_fqdn_to_legacy_hosts(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_v15_upgrade_keeps_fqdn_and_makes_no_legacy_hosts(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     path = tmp_path / "claire.db"
     _make_v15_database(path, monkeypatch)
     conn = dbm.connect(path)
     try:
-        before = time.time()
         dbm.init_db(conn)
-        hosts = [dict(r) for r in conn.execute("SELECT * FROM legacy_hosts ORDER BY host")]
-        assert [(h["host"], h["kb_id"]) for h in hosts] == [
-            ("later.example.com", 2),
-            ("old.example.com", 1),
-        ]
-        for h in hosts:
-            assert h["created_at"] >= before
-            # 일몰 시계는 네트워크 전환·관리자 활성화 때 시작한다(§5.3).
-            assert h["activated_at"] is None
-            assert h["sunset_at"] is None
+        assert conn.execute("SELECT 1 FROM sqlite_master WHERE name='legacy_hosts'").fetchone() is None
         # fqdn 열은 지우지 않는다(A3).
         assert conn.execute("SELECT fqdn FROM knowledge_bases WHERE id=1").fetchone()[0] == "  Old.Example.COM "
     finally:
@@ -211,18 +194,28 @@ def test_v16_numbers_are_deterministic(tmp_path: Path, monkeypatch: pytest.Monke
         other.close()
 
 
-def test_legacy_hosts_row_removed_later_is_not_resurrected(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_v75_drops_legacy_hosts_and_policy(tmp_path: Path) -> None:
+    """v75: a v74 database loses the table ``legacy_hosts`` and the setting ``legacy_host_policy``; ``knowledge_bases.fqdn`` stays (A3)."""
     path = tmp_path / "claire.db"
-    _make_v15_database(path, monkeypatch)
     conn = dbm.connect(path)
     try:
         dbm.init_db(conn)
-        conn.execute("DELETE FROM legacy_hosts WHERE host='old.example.com'")
+        conn.execute(
+            "CREATE TABLE legacy_hosts (host TEXT PRIMARY KEY, kb_id INTEGER NOT NULL REFERENCES knowledge_bases(id) ON DELETE CASCADE, "
+            "created_at REAL NOT NULL, activated_at REAL, sunset_at REAL)"
+        )
+        conn.execute("INSERT INTO legacy_hosts VALUES ('old.example.com', 0, 1.0, 2.0, 3.0)")
+        conn.execute("UPDATE knowledge_bases SET fqdn='old.example.com' WHERE id=0")
+        conn.execute(
+            "INSERT INTO server_settings (key, value, updated_at, updated_by) VALUES ('legacy_host_policy', '{\"after_sunset_status\":410,\"sunset_days\":30}', 1.0, NULL)"
+        )
+        conn.execute("UPDATE meta SET value='74' WHERE key='schema_version'")
         conn.commit()
         dbm.init_db(conn)
-        assert [r["host"] for r in conn.execute("SELECT host FROM legacy_hosts")] == ["later.example.com"]
+        assert dbm.stored_schema_version(conn) == dbm.SCHEMA_VERSION >= 75
+        assert conn.execute("SELECT 1 FROM sqlite_master WHERE name='legacy_hosts'").fetchone() is None
+        assert conn.execute("SELECT 1 FROM server_settings WHERE key='legacy_host_policy'").fetchone() is None
+        assert conn.execute("SELECT fqdn FROM knowledge_bases WHERE id=0").fetchone()[0] == "old.example.com"
     finally:
         conn.close()
 

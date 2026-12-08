@@ -1,12 +1,11 @@
-"""테마 FQDN 검증, 테마별 GA4, 레거시 테마 호스트 리다이렉트(설계 §5.3).
+"""테마 FQDN 검증, 테마별 GA4, 옛 테마 호스트(설계 §5.3).
 
-P2부터 테마 FQDN은 호스트로 테마를 서빙하지 않고 새로 쓸 수도 없다(O5). v16 이관이 ``knowledge_bases.fqdn``을 ``legacy_hosts``로 옮기고, ``HostRouter``는 그 호스트만 정본 테마 경로로 308 리다이렉트한다. 나머지 호스트는 421이다.
+P2부터 테마 FQDN은 호스트로 테마를 서빙하지 않고 새로 쓸 수도 없다(O5). 옛 테마 FQDN의 308 리다이렉트(``legacy_hosts``)와 일몰 시계는 v75에서 없앴다. ``knowledge_bases.fqdn``에 남은 옛 호스트도 역할이 없는 호스트처럼 421이다.
 """
 
 from __future__ import annotations
 
 import os
-import time
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -23,7 +22,6 @@ from claire.api import security
 from claire.api.server import create_app
 from claire.core.config import Settings
 from claire.store import db as dbm
-from claire.store import legacy_hosts as lh
 from claire.store.knowledge_base import (
     KnowledgeBaseManager,
     validate_fqdn,
@@ -145,10 +143,9 @@ def _theme_manager(db_file: Path) -> KnowledgeBaseManager:
 
 
 def _set_legacy_fqdn(db_file: Path, kb_id: int, fqdn: str) -> None:
-    """P2 이전 설치처럼 ``knowledge_bases.fqdn``을 직접 쓰고, v16 이관이 ``legacy_hosts``로 옮기게 한다."""
+    """P2 이전 설치처럼 ``knowledge_bases.fqdn``을 직접 쓰고, 번호를 다시 채운다."""
     conn = dbm.connect(db_file)
     try:
-        conn.execute("DELETE FROM legacy_hosts WHERE kb_id=?", (kb_id,))
         conn.execute("UPDATE knowledge_bases SET fqdn=?, number=NULL WHERE id=?", (fqdn, kb_id))
         conn.commit()
         dbm.init_db(conn)
@@ -158,7 +155,7 @@ def _set_legacy_fqdn(db_file: Path, kb_id: int, fqdn: str) -> None:
 
 
 @pytest.mark.asyncio
-async def test_theme_origin_and_host_are_not_trusted_without_legacy_directory(tmp_path):
+async def test_theme_origin_and_host_are_not_trusted(tmp_path):
     s = _make_security_test_settings(tmp_path)
     conn = dbm.connect(s.db_file)
     dbm.init_db(conn)
@@ -174,7 +171,7 @@ async def test_theme_origin_and_host_are_not_trusted_without_legacy_directory(tm
     app = security.wrap_web_app(inner_app, s, theme_manager=tm)
     client = TestClient(app, base_url="http://192.0.2.10:8766")
     assert client.get("/health").status_code == 200
-    # 디렉터리를 주지 않은 래퍼에서는 테마 FQDN도 미등록 호스트다(421).
+    # 테마 FQDN은 미등록 호스트다(421).
     for host in ("ai.example.com", "ai.example.com:8766"):
         assert client.get("/health", headers={"Host": host}).status_code == 421
     # CORSPolicyMiddleware의 테마 origin 허용은 없앴다.
@@ -209,7 +206,7 @@ async def test_dynamic_csp_headers_on_theme_ga(tmp_path):
 
 
 # ---------------------------------------------------------------------------
-# 3. create_app: 레거시 테마 호스트 리다이렉트
+# 3. create_app: 옛 테마 호스트
 # ---------------------------------------------------------------------------
 
 @pytest.fixture
@@ -246,63 +243,24 @@ def _theme_number(settings: Settings, kb_id: int) -> int:
         conn.close()
 
 
-def test_migrated_theme_fqdn_redirects_to_canonical_theme_path(multi_theme_server_env):
+def test_old_theme_fqdn_is_a_misdirected_host(multi_theme_server_env):
+    """v75: an old theme FQDN in ``knowledge_bases.fqdn`` gets no redirect and no sunset response; it is a host without a role."""
     client, settings, _ = multi_theme_server_env
     owner_headers = bearer_headers(settings, scope="owner")
     kb_id, _ = _create_theme(client, settings, "AI 전용")
     _set_legacy_fqdn(settings.db_file, kb_id, " AI.Example.com ")
-    number = _theme_number(settings, kb_id)
 
     noisy = {"Cookie": "claire_session=" + "s" * 43, "Origin": "http://ai.example.com"}
-    resp = client.get(
-        "/documents?theme=2&q=x", headers={"Host": "ai.example.com", **noisy}, follow_redirects=False
-    )
-    assert resp.status_code == 308
-    assert resp.headers["location"] == f"{APP_ORIGIN}/kb/{number}/documents?theme=2&q=x"
+    resp = client.get("/documents?q=x", headers={"Host": "ai.example.com", **noisy}, follow_redirects=False)
+    assert resp.status_code == 421
+    assert "location" not in resp.headers
     assert "set-cookie" not in resp.headers
     assert "access-control-allow-origin" not in resp.headers
-
-    root = client.head("/", headers={"Host": "AI.example.com:8765"}, follow_redirects=False)
-    assert root.status_code == 308
-    assert root.headers["location"] == f"{APP_ORIGIN}/kb/{number}/"
-
-    # 쓰기 메서드는 리다이렉트하지 않는다.
-    assert client.post("/search", json={"q": "x"}, headers={"Host": "ai.example.com"}).status_code == 421
-    assert (
-        client.post("/kb", json={"knowledge_type": "real", "label": "x"}, headers={"Host": "ai.example.com", **owner_headers}).status_code
-        == 421
-    )
-    # 정적 자산도 레거시 호스트에서 직접 열리지 않고 정본 경로로 간다.
-    static = client.get("/static/js/app.js", headers={"Host": "ai.example.com"}, follow_redirects=False)
-    assert static.status_code == 308
-    assert static.headers["location"] == f"{APP_ORIGIN}/kb/{number}/static/js/app.js"
-
-
-def test_legacy_host_sunset_and_deleted_theme(multi_theme_server_env):
-    client, settings, _ = multi_theme_server_env
-    kb_id, _ = _create_theme(client, settings, "일몰 테마")
-    _set_legacy_fqdn(settings.db_file, kb_id, "old.example.com")
-
-    def status(host: str = "old.example.com") -> int:
-        return client.get("/", headers={"Host": host}, follow_redirects=False).status_code
-
-    assert status() == 308  # 활성화 전: 무기한 308
-    conn = dbm.connect(settings.db_file)
-    try:
-        lh.activate_sunset_clock(conn, now=time.time() - 31 * 86400)
-        assert status() == 410  # 기본 30일이 지났다
-        lh.write_legacy_host_policy(conn, lh.LegacyHostPolicy(after_sunset_status=421), updated_by=1)
-        assert status() == 421
-        lh.extend_sunset(conn, "old.example.com", days=30)
-        assert status() == 308
-        lh.keep_indefinitely(conn, "old.example.com")
-        assert status() == 308
-    finally:
-        conn.close()
-
-    # 테마를 지우면 legacy_hosts 행도 사라져 421이다.
-    assert step_up_request(client, settings, "DELETE", kb_url(settings, kb_id, "/") + "?apply=true").status_code == 200
-    assert status() == 421
+    assert client.head("/", headers={"Host": "AI.example.com:8765"}, follow_redirects=False).status_code == 421
+    assert client.get("/static/js/app.js", headers={"Host": "ai.example.com"}, follow_redirects=False).status_code == 421
+    assert client.post("/kb", json={"knowledge_type": "real", "label": "x"}, headers={"Host": "ai.example.com", **owner_headers}).status_code == 421
+    # The app host still serves the knowledge base.
+    assert client.get(kb_url(settings, kb_id, "/"), follow_redirects=False).status_code == 200
 
 
 def test_unregistered_hosts_are_misdirected_for_everyone(multi_theme_server_env):

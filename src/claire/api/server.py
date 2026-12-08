@@ -91,7 +91,6 @@ from ..store import db as dbm
 from ..store.public_index import SqlitePublicIndexStore
 from ..store.temporal import TemporalValidationError, normalize_utc_instant
 from ..store.queries import theme_summary
-from ..store.legacy_hosts import SqliteLegacyHostDirectory
 from ..store.knowledge_base import KnowledgeBaseInfo, KnowledgeBaseManager, KnowledgeBaseNotFound, get_kb_manager
 from .accounts_routes import build_account_routes, clean_purged_account_sign_in_rows, import_idp_client_secrets, prepare_auth_db, prepare_client_db
 from .accounts_routes.idp_status import end_sessions_of_accounts_without_grant as end_idp_sessions_without_grant
@@ -102,7 +101,6 @@ from . import public_kb_routes
 from .routes.public_about import build_public_hero_context
 from .routes.public_observatory import build_federation_observatory_snapshot, render_observatory_stage_html, render_observatory_themes_html
 from .citation_tags import render_citation_tags
-from .host_router import LegacyHost
 from . import collections
 from .namespace import SqliteNamespaceDirectory, _public_origin, kb_base_path, namespace_link, request_namespace
 from .principal import PRINCIPAL_STATE_KEY, Principal, request_principal
@@ -1028,10 +1026,6 @@ def create_app(
             item["role"] = role
         item["membership_state"] = membership_state
         if is_settings_view:
-            item["legacy_hosts"] = [
-                {"host": h.host, "activated_at": h.activated_at, "sunset_at": h.sunset_at}
-                for h in SqliteLegacyHostDirectory(s.db_file).list_hosts_for_theme(kb.id)
-            ]
             item["reembed_required"] = _reembed_required(kb)
             if kb.is_shared:
                 # A shared knowledge base without an active moderator has the admin as its only moderator (design Section 10.2). The admin console shows these first.
@@ -9194,34 +9188,11 @@ def create_app(
 
     namespace_directory = SqliteNamespaceDirectory(s.db_file)
 
-    def _legacy_theme_location(legacy: LegacyHost) -> str | None:
-        """레거시 호스트의 정본 테마 경로(§5.3). 테마가 없거나 번호가 아직 없으면 None(421)."""
-        try:
-            theme = theme_mgr.get_kb(legacy.kb_id)
-        except KnowledgeBaseNotFound:
-            return None
-        if theme.id != legacy.kb_id or theme.number is None:
-            return None
-        if theme.is_shared:
-            return kb_base_path(theme.number)
-        mode = namespace_directory.mode()
-        if mode == "single":
-            return "/"
-        try:
-            owner = namespace_directory.account(theme.account_id)
-        except accounts_store.AccountNotFound:
-            return None
-        if owner.status != "active" or not owner.username:
-            return None
-        return f"/@{owner.username}/"
-
-    legacy_hosts = SqliteLegacyHostDirectory(s.db_file, theme_location=_legacy_theme_location)
     # GateMiddleware는 없앴다(§5.1 Rev. 2.3). 정적 자산도 HostRouter와 보안 헤더 안쪽을 지난다.
     wrapped = wrap_web_app(
         app,
         s,
         theme_manager=theme_mgr,
-        legacy_hosts=legacy_hosts,
         namespace_directory=namespace_directory,
     )
     # The permalink route gives a request to the full application again (``_dispatch_workspace``).

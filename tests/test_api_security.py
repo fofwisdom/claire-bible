@@ -628,7 +628,6 @@ def test_route_policy_is_exact_method_path_matrix_with_explicit_head():
         ("DELETE", "/api/admin/laboratory/runs/{run_id}"),
         ("POST", "/api/admin/laboratory/stt-hints"),
         *((m, "/api/admin/laboratory/decisions-shadow") for m in ("GET", "HEAD", "PUT")),
-        ("POST", "/api/admin/server/legacy-hosts/sunset"),
         ("PATCH", "/api/admin/accounts"),
         ("POST", "/api/admin/accounts/email"),
         ("GET", "/api/admin/usernames/retired"),

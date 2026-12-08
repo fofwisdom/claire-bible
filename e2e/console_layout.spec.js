@@ -69,6 +69,9 @@ test('modern console layout supports document scroll, sticky sidebar, split rows
   });
   expect(splitGeom).not.toBeNull();
   expect(splitGeom.ctrlLeft).toBeGreaterThan(splitGeom.metaLeft);
+  // Schema v75 removed the sunset clock of the legacy hosts: neither the card nor its table of contents entry is on the page.
+  await expect(page.locator('#server-mode')).toBeVisible();
+  await expect(page.getByText(/Sunset clock of legacy hosts|레거시 호스트 일몰 시계/)).toHaveCount(0);
 
   // Collapsible group accordion persistence & auto-expand active group
   await page.goto('/account/profile', { waitUntil: 'networkidle' });

@@ -33,8 +33,8 @@ LEGACY_REGISTRY_FILENAME = "themes.json"
 _prepared_db_files: set[str] = set()
 _prepare_lock = threading.Lock()
 
-# O5: 테마 FQDN 쓰기는 폐지됐다. 옛 호스트는 ``legacy_hosts``(v16)로 308 리다이렉트한다.
-THEME_FQDN_RETIRED_MESSAGE = "theme FQDN is retired; legacy hosts redirect via legacy_hosts"
+# O5: 테마 FQDN 쓰기는 폐지됐다. 옛 테마 호스트의 308 리다이렉트(``legacy_hosts``)도 v75에서 없앴다.
+THEME_FQDN_RETIRED_MESSAGE = "theme FQDN is retired"
 
 _DNS_NAME_RE = re.compile(
     r"(?=.{1,253}\Z)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)*"
@@ -1052,7 +1052,7 @@ class KnowledgeBaseManager:
 
         Settings of a shared knowledge base only (design Section 10.1): ``join_policy`` (``open`` or ``approval``), ``knowledge_type``, ``seed_entities`` (at most 20 names), and ``state`` (``active`` or ``archived``). For a personal knowledge base each of them raises ``ValueError("kb_shared_only")``. A new knowledge type takes the knowledge base out of its themes: a theme has one type (CT18). Transitions from ``fictional`` to ``real`` are blocked by the unidirectional worldview firewall unless ``allow_worldview_override=True`` with ``actor_account_id`` and a valid ``reason``.
 
-        ``fqdn``은 폐지됐다(O5). 비어 있지 않으면 ``ValueError``, 빈 값은 아무것도 바꾸지 않는다. 기존 ``knowledge_bases.fqdn`` 열은 ``legacy_hosts``의 원본이므로 지우지 않는다(A3).
+        ``fqdn``은 폐지됐다(O5). 비어 있지 않으면 ``ValueError``, 빈 값은 아무것도 바꾸지 않는다. 기존 ``knowledge_bases.fqdn`` 열은 지우지 않는다(A3).
         """
         if fqdn is not None and str(fqdn).strip():
             raise ValueError(THEME_FQDN_RETIRED_MESSAGE)

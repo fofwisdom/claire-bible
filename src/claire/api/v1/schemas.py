@@ -65,14 +65,6 @@ class KnowledgeBaseStats(SealedModel):
     relations: int
 
 
-class LegacyHostEntry(SealedModel):
-    """Legacy host redirect entry visible to KB settings managers."""
-
-    host: str
-    activated_at: float
-    sunset_at: float | None = None
-
-
 class KnowledgeBaseSummary(SealedModel):
     """Public or settings-enriched representation of a knowledge base."""
 
@@ -102,7 +94,6 @@ class KnowledgeBaseSummary(SealedModel):
     ga_measurement_id: str | None = None
     reembed_required: bool | None = None
     active_moderators: int | None = None
-    legacy_hosts: list[LegacyHostEntry] | None = None
 
 
 class KnowledgeBaseListResponse(SealedModel):

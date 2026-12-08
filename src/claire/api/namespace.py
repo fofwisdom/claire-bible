@@ -582,7 +582,7 @@ def _table_columns(conn: sqlite3.Connection, table: str) -> set[str]:
 
 
 class SqliteNamespaceDirectory:
-    """``NamespaceDirectory`` 구현(§6.7). ``claire.db``의 계정·퇴역 이름·테마 번호·모드를 메모리에 두고, DB 파일(본 파일과 ``-wal``)이 바뀌면 다시 읽는다(``SqliteLegacyHostDirectory``와 같은 방식).
+    """``NamespaceDirectory`` 구현(§6.7). ``claire.db``의 계정·퇴역 이름·테마 번호·모드를 메모리에 두고, DB 파일(본 파일과 ``-wal``)이 바뀌면 다시 읽는다(``dbm.db_file_signature``).
 
     DB가 없거나 표가 아직 없으면(v15 이전) 싱글 모드에 계정·테마가 없는 것으로 본다. ``server_settings.mode``가 알 수 없는 값이면 ``RuntimeError``다(C1).
     """

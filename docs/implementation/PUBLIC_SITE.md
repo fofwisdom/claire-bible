@@ -38,7 +38,7 @@ Tests: `tests/test_crawling_and_sitemap.py`, `e2e/test_crawling_e2e.py`, `tests/
 ## 2. Route access
 
 - **[code]** `GET` and `HEAD` of `/robots.txt`, `/sitemap.xml`, and `/about` are `system` routes with `_system("public", "none")` in `ROUTE_POLICY`. They need no credential. `"about"` is also reserved in `RESERVED_USERNAMES` (`src/claire/accounts/username_policy.py`) so no account can claim `/about` as a handle.
-- **[code]** The `HostRouter` runs before these handlers. Only the app host reaches them. An old theme host (`legacy_hosts`) gets a 308 redirect to the theme path, and an unknown host gets 421 ([`EXTERNAL_ACCESS.md`](EXTERNAL_ACCESS.md)).
+- **[code]** The `HostRouter` runs before these handlers. Only the app host reaches them. An unknown host, an old theme host included, gets 421 ([`EXTERNAL_ACCESS.md`](EXTERNAL_ACCESS.md)).
 
 ---
 

@@ -27,7 +27,7 @@ Claire Bible은 지식 그래프 및 문서 보관소를 외부 애플리케이�
 - **개발 환경 (`development`)**: `http://<CB_API_BIND>:<CB_API_PORT>` (예: `http://127.0.0.1:8765` 또는 `http://192.168.10.25:8766`)
 - **프로덕션 환경 (`production`)**: `https://<CLAIRE_FQDN>` (예: `https://claire.example.com` 또는 `https://claire.example`)
 - **Host roles** [code] (`HostRouter` in `src/claire/api/host_router.py`):
-  - The `Host` header (with the port) selects the role: `app` (the API and `/mcp`), `usercontent`, `media`, `prototype`, and `legacy` (old theme FQDNs: before the sunset `GET` and `HEAD` get 308 to the canonical path, other methods get 421; after the sunset 410).
+  - The `Host` header (with the port) selects the role: `app` (the API and `/mcp`), `usercontent`, `media`, and `prototype`. Each other host, old theme FQDNs included, gets 421.
   - A host name or IP address that has no role gets HTTP `421 Misdirected Request`.
   - 역방향 프록시(Nginx, Cloudflare 등) 구성 시 클라이언트가 요청한 `Host` 헤더를 백엔드로 변조 없이 전달해야 한다. (상세 네트워크 구성은 [`EXTERNAL_ACCESS.md`](EXTERNAL_ACCESS.md) 참조)
 

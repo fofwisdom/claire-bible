@@ -308,9 +308,9 @@ Claire Bible은 시스템 소유자(Owner), 쓰기(Write), 읽기 전용(Readonl
   - **응답 헤더**: `Content-Type: application/zstd`, `Content-Disposition: attachment; filename="..."`
   - **수명주기**: 생성 후 6시간이 지나면 파일 및 레코드가 자동 파기되며 `410 Gone`을 반환한다. 자세한 내용은 [TELEMETRY.md](TELEMETRY.md) §3.5를 참고한다.
 
-## 서브도메인 역할 호스트와 레거시 호스트 308 리다이렉트
+## 서브도메인 역할 호스트
 
-P2부터 단일 FQDN 및 역할 호스트(`app`, `usercontent`, `media`, `prototype`) 체계로 전환되었다. 개별 테마 전용 FQDN 입력은 폐지되었으며, 기존에 등록되었던 테마 FQDN은 `legacy_hosts` 테이블을 통해 정본 URI 경로로 308 Permanent Redirect된다.
+P2부터 단일 FQDN 및 역할 호스트(`app`, `usercontent`, `media`, `prototype`) 체계로 전환되었다. 개별 테마 전용 FQDN 입력은 폐지되었다. 옛 테마 FQDN의 308 리다이렉트(`legacy_hosts`)와 그 일몰 시계는 스키마 v75에서 없앴다([SCHEMA_VERSIONING.md](SCHEMA_VERSIONING.md) "v75"). 옛 테마 FQDN은 다른 미등록 호스트처럼 `421`이다.
 
 ### 역할 호스트 아키텍처
 1. **역할 분리**:
@@ -347,17 +347,6 @@ P2부터 단일 FQDN 및 역할 호스트(`app`, `usercontent`, `media`, `protot
        }
    }
    ```
-
-### 레거시 테마 FQDN 일몰 (Sunset) 정책
-1. **정본 경로 308 리다이렉트**:
-   - v16 이관 시 기존 `themes.fqdn` 값이 `legacy_hosts` 테이블로 보존된다.
-   - 해당 FQDN으로 들어온 모든 요청은 정본 경로(`/themes/{number}/...` 또는 `/@{username}/themes/{number}/...`)로 `308 Permanent Redirect`된다.
-2. **일몰 기산 및 시계 관리**:
-   - 이관 초기에는 일몰 시계가 정지 상태(`sunset_at = NULL`)로 유지된다.
-   - 관리자가 `/admin/server` 화면이나 `/api/admin/server/legacy-hosts/sunset` API를 통해 이관을 활성화하면 기본 30일 일몰 시계가 기산된다.
-   - 관리자는 일몰 기간을 연장하거나 무기한 `308` 유지(`indefinitely = 1`)를 설정할 수 있다.
-3. **일몰 만료 후 처리**:
-   - 일몰 시각이 지난 레거시 호스트 요청은 `410 Gone`을 반환한다 (테마 완전 소각 시 `421 Misdirected Request`).
 
 ## Cloudflare 공인 IP 대역 제한 (`CLAIRE_CLOUDFLARE_IPS_ONLY`)
 
@@ -421,7 +410,6 @@ development에서는 설정한 IPv4 URL로 직접 접속하고 다른 interface�
 4. proxy 이외의 LAN host에서는 firewall 때문에 같은 upstream port에 접속할 수 없다.
 5. 긴 NDJSON 응답이 proxy buffering 없이 순차 전달된다.
 6. Claire Bible과 proxy access log에 query string과 인증 정보가 남지 않는다.
-7. 레거시 테마 FQDN 접근 시 정규 네임스페이스 경로로 308 리다이렉트되며, 일몰 도래 시 410 Gone으로 응답한다.
-8. `CLAIRE_CLOUDFLARE_IPS_ONLY=1` 설정 시 비-Cloudflare 공인 IP 직접 접근이 403으로 차단되고 LAN/사설 접근은 유지된다.
-9. 운영에서는 `edge`가 `/.well-known/webfinger`·`/.well-known/nodeinfo`·`/nodeinfo/`·`/ap/`만 사이드카로 보내고, `/.well-known/oauth-protected-resource`는 계속 Claire의 메타데이터를 돌려준다(준비 검사 GF6, GF7).
+7. `CLAIRE_CLOUDFLARE_IPS_ONLY=1` 설정 시 비-Cloudflare 공인 IP 직접 접근이 403으로 차단되고 LAN/사설 접근은 유지된다.
+8. 운영에서는 `edge`가 `/.well-known/webfinger`·`/.well-known/nodeinfo`·`/nodeinfo/`·`/ap/`만 사이드카로 보내고, `/.well-known/oauth-protected-resource`는 계속 Claire의 메타데이터를 돌려준다(준비 검사 GF6, GF7).
  

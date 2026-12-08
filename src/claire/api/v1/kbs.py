@@ -19,7 +19,6 @@ from ...notifications import events as notification_events
 from ...ops.health import liveness_report
 from ...store import auth_db, db as dbm, kb_collab, themes as themes_store
 from ...store.knowledge_base import KnowledgeBaseInfo, embed_mismatch
-from ...store.legacy_hosts import SqliteLegacyHostDirectory
 from ...store.queries import theme_documents_list, theme_graph_payload, theme_summary
 from ...store.vectors import resolve_embed_identity
 from ..namespace import kb_base_path, request_namespace
@@ -47,7 +46,6 @@ from .schemas import (
     KnowledgeBaseListResponse,
     KnowledgeBaseStats,
     KnowledgeBaseSummary,
-    LegacyHostEntry,
     MeResponse,
     ServerModeInfo,
     ThemeDocumentItem,
@@ -124,7 +122,6 @@ def _kb_summary(
         finally:
             conn.close()
 
-    legacy_hosts: list[LegacyHostEntry] | None = None
     active_moderators: int | None = None
     reembed: bool | None = None
     sorcerer: str | None = None
@@ -133,14 +130,6 @@ def _kb_summary(
         sorcerer = (kb.sorcerer or "").strip()
         ga_id = kb.ga_measurement_id
         reembed = _reembed_required(ctx, kb)
-        legacy_hosts = [
-            LegacyHostEntry(
-                host=h.host,
-                activated_at=float(h.activated_at or 0.0),
-                sunset_at=float(h.sunset_at) if h.sunset_at is not None else None,
-            )
-            for h in SqliteLegacyHostDirectory(ctx.settings.db_file).list_hosts_for_theme(kb.id)
-        ]
         if kb.is_shared:
             conn = dbm.connect_existing(ctx.settings.db_file, readonly=True)
             try:
@@ -186,7 +175,6 @@ def _kb_summary(
         ga_measurement_id=ga_id,
         reembed_required=reembed,
         active_moderators=active_moderators,
-        legacy_hosts=legacy_hosts,
     )
 
 

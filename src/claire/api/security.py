@@ -52,7 +52,7 @@ from .namespace import (
 )
 
 if TYPE_CHECKING:
-    from .host_router import HostRoles, LegacyHostDirectory
+    from .host_router import HostRoles
 
 __all__ = [
     "CLOUDFLARE_IPV4_CIDRS",
@@ -715,7 +715,6 @@ ROUTE_POLICY: Mapping[RouteKey, RouteRule] = {
     # TIME_AND_LOG_UNIFICATION_DESIGN.md Section 3.8 "Retention (TD13)": the retention of the log files.
     ("PUT", "/api/admin/server/log-retention"): _system("admin", "none"),
     ("POST", "/api/admin/server/invites"): _system("admin", "none"),
-    ("POST", "/api/admin/server/legacy-hosts/sunset"): _system("admin", "none"),
     ("GET", "/api/admin/federation"): _system("admin", "none"),
     ("HEAD", "/api/admin/federation"): _system("admin", "none"),
     # Fedify sidecar design Sections 9.2 and 11 (unit FP2-4): domain blocks and the console section for the admin, the actor state and the followers for the owner of an account.
@@ -2667,17 +2666,15 @@ def wrap_web_app(
     settings: Any,
     *,
     theme_manager: Any | None = None,
-    legacy_hosts: LegacyHostDirectory | None = None,
     namespace_directory: NamespaceDirectory | None = None,
     secret_service: Any | None = None,
 ) -> ASGIApp:
     """Starlette 앱 바깥에 보안 경계를 조립한다(§6.7).
 
-    ``SafeAccessLog`` → (``CloudflareIPFilter``) → ``HostRouter``. ``HostRouter``의 app 역할만 PrefixParser → CORS → BodyLimit → ErrorBoundary → Authentication → I18n → NamespaceResolver → 라우터를 지난다. usercontent·media 하위 앱(P2에서는 모든 경로 404)과 레거시 호스트 응답은 쿠키를 읽지도 쓰지도 않는다.
-    ``legacy_hosts``가 없으면 레거시 호스트가 없는 것으로 본다(``create_app``이 ``SqliteLegacyHostDirectory``를 넘긴다).
+    ``SafeAccessLog`` → (``CloudflareIPFilter``) → ``HostRouter``. ``HostRouter``의 app 역할만 PrefixParser → CORS → BodyLimit → ErrorBoundary → Authentication → I18n → NamespaceResolver → 라우터를 지난다. usercontent·media 하위 앱은 쿠키를 읽지도 쓰지도 않는다. 역할이 없는 호스트는 421이다.
     ``namespace_directory``가 없으면 ``settings.db_file``로 ``SqliteNamespaceDirectory``를 만든다.
     """
-    from .host_router import EmptyLegacyHostDirectory, HostRoles, HostRouter, not_found_app
+    from .host_router import HostRoles, HostRouter
 
     if theme_manager is None:
         try:
@@ -2731,7 +2728,6 @@ def wrap_web_app(
     secured = HostRouter(
         app=secured,
         roles=roles,
-        legacy=legacy_hosts if legacy_hosts is not None else EmptyLegacyHostDirectory(),
         usercontent=usercontent_app,
         media=media_app,
         prototype=_prototype_app(roles),

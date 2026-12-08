@@ -9927,14 +9927,6 @@ components:
             - type: "null"
           default: null
           title: "Active Moderators"
-        legacy_hosts:
-          anyOf:
-            - items:
-                "$ref": "#/components/schemas/LegacyHostEntry"
-              type: array
-            - type: "null"
-          default: null
-          title: "Legacy Hosts"
       required:
         - number
         - label
@@ -10132,27 +10124,6 @@ components:
       required:
         - left
       title: LeaveMemberResponse
-      type: object
-    LegacyHostEntry:
-      additionalProperties: false
-      description: "Legacy host redirect entry visible to KB settings managers."
-      properties:
-        host:
-          title: Host
-          type: string
-        activated_at:
-          title: "Activated At"
-          type: number
-        sunset_at:
-          anyOf:
-            - type: number
-            - type: "null"
-          default: null
-          title: "Sunset At"
-      required:
-        - host
-        - activated_at
-      title: LegacyHostEntry
       type: object
     MeResponse:
       additionalProperties: false
