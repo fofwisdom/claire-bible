@@ -112,7 +112,7 @@ def test_e2e_regenerate_lifecycle(tmp_path: Path, monkeypatch):
     # Step 4: WebUI API endpoint /regenerate-stream (Streaming NDJSON)
     res_stream = client.post(
         "/regenerate-stream",
-        json={"target": doc_id, "component": "all", "dry_run": False, "effort": "medium"},
+        json={"target": doc_id, "component": "all", "renditions": ["standard"], "dry_run": False, "effort": "medium"},
         headers=owner_headers,
     )
     assert res_stream.status_code == 200
@@ -165,7 +165,7 @@ def test_e2e_regenerate_failure_keeps_graph_and_reports_error(tmp_path: Path, mo
 
     owner_headers = bearer_headers(db_file, scope="owner")
     client = TestClient(create_app(settings), base_url=settings.public_url)
-    res = client.post("/regenerate-stream", json={"target": doc_id, "component": "all", "dry_run": False}, headers=owner_headers)
+    res = client.post("/regenerate-stream", json={"target": doc_id, "component": "all", "renditions": ["standard"], "dry_run": False}, headers=owner_headers)
     assert res.status_code == 200
     last = json.loads([ln for ln in res.text.split("\n") if ln.strip()][-1])
     assert last.get("done") is True

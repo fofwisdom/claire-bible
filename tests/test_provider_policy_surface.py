@@ -368,7 +368,7 @@ def test_error_responses_and_logs_never_carry_keys(env, monkeypatch, caplog):
     import claire.ingest.service as ingest_service
 
     monkeypatch.setattr(ingest_service.IngestService, "regenerate_components", _ingest_boom)
-    r = _post(env, f"/kb/{ids.format_public_id(env.admin_theme.number)}/regenerate", env.admin, json={"doc_id": "doc_x"})
+    r = _post(env, f"/kb/{ids.format_public_id(env.admin_theme.number)}/regenerate", env.admin, json={"doc_id": "doc_x", "renditions": ["standard"]})
     assert r.status_code == 500 and "[REDACTED]" in r.text
 
     logging.getLogger("claire.provider.test").warning("provider said %s / %s", CANARY, CANARY_SHAPED)

@@ -70,7 +70,7 @@ def test_e2e_no_entry_point_gives_a_focus_to_the_pipeline(seal_env):
     )["document_id"]
 
     # Regenerate with a focus field.
-    resp = client.post("/regenerate", json={"id": doc1, "component": "detail", "focus": "regenerate focus"}, headers=headers)
+    resp = client.post("/regenerate", json={"id": doc1, "component": "detail", "renditions": ["standard"], "focus": "regenerate focus"}, headers=headers)
     assert resp.status_code == 200, resp.text
 
     conn = dbm.connect(settings.db_file)
@@ -101,7 +101,7 @@ def test_a_stored_focus_is_not_read_by_regenerate(seal_env):
         conn.close()
 
     seen.clear()
-    resp = client.post("/regenerate", json={"id": doc_id, "component": "detail"}, headers=headers)
+    resp = client.post("/regenerate", json={"id": doc_id, "component": "detail", "renditions": ["standard"]}, headers=headers)
     assert resp.status_code == 200, resp.text
 
     conn = dbm.connect(settings.db_file)

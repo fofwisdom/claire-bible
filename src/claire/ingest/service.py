@@ -10,6 +10,7 @@ import logging
 import sqlite3
 import threading
 import time
+from collections.abc import Sequence
 from contextlib import ExitStack, contextmanager
 from contextvars import ContextVar
 from pathlib import Path
@@ -1521,7 +1522,7 @@ class IngestService:
         force: bool = False,
         effort: str | None = None,
         format: str | None = None,
-        include_renditions: bool = False,
+        renditions: Sequence[str] | None = None,
         reporter: Any | None = None,
         on_progress: Callable[[str, str], None] | None = None,
     ) -> dict:
@@ -1537,6 +1538,7 @@ class IngestService:
         - refetch_full: True 면 환경변수 제한 없이 원문 전체 길이를 수집하여 본문 갱신 후 재생성.
         - force: False(기본) 면 dry-run 진단만 수행하고 DB 변경 없음. True 면 실제 DB 덮어쓰기.
         - effort: LLM 사고/추론 레벨 (low, medium, high 등) 즉석 재정의.
+        - renditions: the rendition templates to make again when the body is regenerated. ``None`` means the 대표 정리본 (``standard``) only. An additional template that the document does not have is skipped and reported (``정리본 추가`` makes new renditions). The full extraction (graph, all, refetch) always makes the 대표 정리본 again, so its list must contain ``standard``.
         """
         import json as _json
         import re as _re
@@ -1546,11 +1548,12 @@ class IngestService:
             is_corrupted_summary,
             is_preface_summary,
         )
+        from ..extract.rendition_templates import PRIMARY_RENDITION_TEMPLATE, RENDITION_TEMPLATE_IDS
         from ..extract.table_budget import extract_tables_from_text
         from .pipeline import ensure_document_detail
 
         # Fail-closed validation before any DB inspection or mutation.
-        if graph_only and any((summary, detail, all_components, refetch, refetch_full, include_renditions)):
+        if graph_only and any((summary, detail, all_components, refetch, refetch_full, renditions)):
             raise ValueError("--graph-only cannot be combined with summary, detail, all, renditions, or refetch options")
         if reset_graph:
             if not (graph_only or graph or all_components):
@@ -1566,6 +1569,22 @@ class IngestService:
         do_detail = False if do_graph_only else bool(detail or all_components or do_graph)
         if not do_summary and not do_detail and not do_graph:
             do_summary = True
+
+        if renditions is None:
+            selected_renditions: tuple[str, ...] = (PRIMARY_RENDITION_TEMPLATE,) if do_detail else ()
+        else:
+            unknown = [t for t in renditions if t not in RENDITION_TEMPLATE_IDS]
+            if unknown:
+                raise ValueError(f"invalid rendition templates: {unknown}")
+            selected_renditions = tuple(t for t in RENDITION_TEMPLATE_IDS if t in renditions)
+            if selected_renditions and not do_detail:
+                raise ValueError("renditions require a component that regenerates the body (detail, graph, or all)")
+            if do_detail and not selected_renditions:
+                raise ValueError("select at least one rendition template to regenerate the body")
+            if do_graph and PRIMARY_RENDITION_TEMPLATE not in selected_renditions:
+                raise ValueError("graph, all, and refetch always make the 대표 정리본 again: renditions must contain 'standard'")
+        regen_primary = PRIMARY_RENDITION_TEMPLATE in selected_renditions
+        regen_additional = tuple(t for t in selected_renditions if t != PRIMARY_RENDITION_TEMPLATE)
 
         conn = dbm.connect(self.s.db_file)
         dbm.init_db(conn)
@@ -1884,10 +1903,17 @@ class IngestService:
                                 info["actions"].append("extract_and_link_graph_nodes")
                             if do_summary and not do_graph:
                                 info["actions"].append("regenerate_summary")
-                            if do_detail and not do_graph:
+                            if do_detail and regen_primary and not do_graph:
                                 info["actions"].append("regenerate_detail")
-                            if do_detail and include_renditions and not do_refetch:
-                                info["actions"].append("regenerate_renditions")
+                            if regen_additional:
+                                from ..store import document_renditions as renditions_store
+
+                                doc_additional = {r.template for r in renditions_store.list_renditions(conn, did, self.kb_id) if not r.primary}
+                                rendition_plan = [{"template": tpl, "state": ("skipped_refetch" if do_refetch else "planned") if tpl in doc_additional else "missing"} for tpl in regen_additional]
+                                info["rendition_plan"] = rendition_plan
+                                for item in rendition_plan:
+                                    if item["state"] == "planned":
+                                        info["actions"].append(f"regenerate_rendition:{item['template']}")
 
                             if not force:
                                 targets_info.append(info)
@@ -1902,7 +1928,6 @@ class IngestService:
                                 title=doc.title or "(제목 없음)",
                                 url=doc.canonical_url or doc.url or "",
                             ) as step_cb:
-                                cleared_on_refetch = False
                                 if do_refetch:
                                     step_msg = (
                                         "원문 전체 재수집 (Refetching full content from source)..."
@@ -1948,7 +1973,6 @@ class IngestService:
                                             for template in ADDITIONAL_RENDITION_TEMPLATES:
                                                 renditions_store.delete_additional(conn, did, self.kb_id, template)
                                             conn.commit()
-                                            cleared_on_refetch = True
                                             try:
                                                 save_artifact(self.s.data_dir, did, new_doc.raw_text)
                                             except Exception:
@@ -2079,7 +2103,7 @@ class IngestService:
                                         )
                                         conn.commit()
 
-                                    if do_detail:
+                                    if do_detail and regen_primary:
                                         step_cb("가독 상세(detail) 렌더링 생성 중...", f"format={target_fmt}")
                                         detail_err_box: list[str] = []
                                         detail_started = time.perf_counter()
@@ -2117,19 +2141,34 @@ class IngestService:
                                             if not (do_summary and info.get("new_summary")):
                                                 info["error"] = info["detail_error"]
 
-                                if do_detail and include_renditions and not cleared_on_refetch and detail_succeeded:
-                                    from ..store import document_renditions as renditions_store
+                                if regen_additional:
                                     from .pipeline import render_additional_rendition
 
-                                    existing_additional = [r.template for r in renditions_store.list_renditions(conn, did, self.kb_id) if not r.primary]
-                                    if existing_additional:
-                                        rendition_results: list[dict[str, str]] = []
-                                        for tpl in existing_additional:
-                                            r_errors: list[str] = []
-                                            r_ok = render_additional_rendition(conn, self.provider, doc, template=tpl, kb_id=self.kb_id, effort=effort, settings=self.s, out_error=r_errors)
-                                            conn.commit()
-                                            rendition_results.append({"template": tpl, "state": "made" if r_ok else "failed", "error": "" if r_ok else scrub_text(r_errors[0] if r_errors else "model error")})
-                                        info["renditions"] = rendition_results
+                                    # The additional renditions follow a successful 대표 정리본 when it is selected; a refetch removes them as stale (O29).
+                                    primary_ok = detail_succeeded or not regen_primary
+                                    rendition_results: list[dict[str, str]] = []
+                                    for item in info.get("rendition_plan") or []:
+                                        tpl = item["template"]
+                                        if item["state"] != "planned":
+                                            rendition_results.append({"template": tpl, "state": item["state"], "error": ""})
+                                            continue
+                                        if not primary_ok:
+                                            rendition_results.append({"template": tpl, "state": "skipped_primary_failed", "error": ""})
+                                            continue
+                                        if not regen_primary:
+                                            step_cb("정리본 재생성 중...", f"template={tpl}")
+                                        r_errors: list[str] = []
+                                        r_ok = render_additional_rendition(conn, self.provider, doc, template=tpl, kb_id=self.kb_id, effort=effort, settings=self.s, out_error=r_errors)
+                                        conn.commit()
+                                        rendition_results.append({"template": tpl, "state": "made" if r_ok else "failed", "error": "" if r_ok else scrub_text(r_errors[0] if r_errors else "model error")})
+                                    info["renditions"] = rendition_results
+                                    if not regen_primary:
+                                        made = [r for r in rendition_results if r["state"] == "made"]
+                                        failed_r = [r for r in rendition_results if r["state"] == "failed"]
+                                        if failed_r and not made:
+                                            info["error"] = "정리본 재생성 실패 (" + (failed_r[0]["error"] or "model error") + ")"
+                                        elif not made and not failed_r:
+                                            info["error"] = "선택한 정리본이 이 문서에 없습니다 (정리본 추가로 만듭니다)"
 
                             if info.get("error"):
                                 if not any(e.get("document_id") == did for e in errors):

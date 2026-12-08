@@ -642,6 +642,26 @@ def create_app(
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
+    def _regenerate_renditions(body: dict[str, Any], *, body_regenerated: bool, full_extraction: bool, refetch: bool) -> tuple[str, ...] | None:
+        """Validate the request field ``renditions`` of ``/regenerate``: the rendition templates to make again. A request that regenerates the body must name them (no hidden default); the full extraction always makes the 대표 정리본 again, and a refetch removes the additional renditions as stale."""
+        from ..extract.rendition_templates import PRIMARY_RENDITION_TEMPLATE, RENDITION_TEMPLATE_IDS
+
+        raw = body.get("renditions")
+        if not body_regenerated:
+            if raw not in (None, []):
+                raise HTTPException(status_code=400, detail="renditions apply only to a component that regenerates the body (detail, graph, or all)")
+            return None
+        if not isinstance(raw, list) or not raw or not all(isinstance(t, str) for t in raw):
+            raise HTTPException(status_code=400, detail=f"renditions required: a non-empty list of rendition templates to make again ({', '.join(RENDITION_TEMPLATE_IDS)})")
+        unknown = [t for t in raw if t not in RENDITION_TEMPLATE_IDS]
+        if unknown:
+            raise HTTPException(status_code=400, detail=f"invalid rendition templates: {unknown}")
+        if full_extraction and PRIMARY_RENDITION_TEMPLATE not in raw:
+            raise HTTPException(status_code=400, detail="graph, all, and refetch always make the standard rendition again: renditions must contain 'standard'")
+        if refetch and any(t != PRIMARY_RENDITION_TEMPLATE for t in raw):
+            raise HTTPException(status_code=400, detail="refetch removes the additional renditions as stale: renditions can contain 'standard' only")
+        return tuple(t for t in RENDITION_TEMPLATE_IDS if t in raw)
+
     def _is_agent_client_request(request: Request) -> bool:
         """True when an OAuth 2.1 access token of an agent client authenticates the request (AGENT_DRIVEN_EXTRACTION_AND_EMBEDDING_DESIGN.md decision AED4-rev). A browser session, a session token sent as a bearer, and a manual API token are not agent clients."""
         from ..ingest.client_extraction import resolve_oauth_client_id
@@ -4345,6 +4365,7 @@ def create_app(
         refetch_full = bool(body.get("refetch_full", False))
         effort = _validate_request_effort(theme_svc, theme_settings, str(body.get("effort") or "").strip() or None)
         format_arg = str(body.get("format") or "").strip() or None
+        renditions = _regenerate_renditions(body, body_regenerated=bool(detail or graph or all_comp or refetch or refetch_full), full_extraction=bool(graph or all_comp or refetch or refetch_full), refetch=bool(refetch or refetch_full))
 
         def _run() -> Any:
             res = theme_svc.regenerate_components(
@@ -4360,6 +4381,7 @@ def create_app(
                 force=force,
                 effort=effort,
                 format=format_arg,
+                renditions=renditions,
             )
             if isinstance(res, dict) and theme.id != 0:
                 res["kb_id"] = theme.id
@@ -6868,6 +6890,7 @@ def create_app(
         refetch_full = bool(body.get("refetch_full", False))
         effort = _validate_request_effort(theme_svc, theme_settings, str(body.get("effort") or "").strip() or None)
         format_arg = str(body.get("format") or "").strip() or None
+        renditions = _regenerate_renditions(body, body_regenerated=bool(detail or graph or all_comp or refetch or refetch_full), full_extraction=bool(graph or all_comp or refetch or refetch_full), refetch=bool(refetch or refetch_full))
 
         _reserve_expensive_job()
         loop = asyncio.get_running_loop()
@@ -6907,6 +6930,7 @@ def create_app(
                     force=force,
                     effort=effort,
                     format=format_arg,
+                    renditions=renditions,
                     on_progress=lambda stage, msg="": on_progress({"stage": stage, "msg": msg or stage}),
                 )
                 if isinstance(res, dict) and theme.id != 0:

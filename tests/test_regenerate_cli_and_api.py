@@ -184,7 +184,7 @@ def test_api_regenerate_and_stream(tmp_path: Path, monkeypatch):
     # 2. Owner dry-run
     res_dry = client.post(
         "/regenerate",
-        json={"target": doc_id, "component": "detail", "dry_run": True},
+        json={"target": doc_id, "component": "detail", "renditions": ["standard"], "dry_run": True},
         headers=owner_headers,
     )
     assert res_dry.status_code == 200
@@ -205,7 +205,7 @@ def test_api_regenerate_and_stream(tmp_path: Path, monkeypatch):
     # 4. Streaming regeneration via /regenerate-stream
     res_stream = client.post(
         "/regenerate-stream",
-        json={"target": doc_id, "component": "detail", "dry_run": False},
+        json={"target": doc_id, "component": "detail", "renditions": ["standard"], "dry_run": False},
         headers=owner_headers,
     )
     assert res_stream.status_code == 200
@@ -258,7 +258,7 @@ def test_regenerate_include_renditions_and_refetch_clears_stale_renditions(tmp_p
     conn.close()
 
     svc = IngestService(settings, kb_id=0)
-    res_regen = svc.regenerate_components(doc_id=doc_id, detail=True, include_renditions=True, force=True)
+    res_regen = svc.regenerate_components(doc_id=doc_id, detail=True, renditions=("standard", "concise", "academic"), force=True)
     assert res_regen["targets"][0]["updated"] is True
     assert [(r["template"], r["state"]) for r in res_regen["targets"][0]["renditions"]] == [("concise", "made"), ("academic", "made")]
 
@@ -274,7 +274,7 @@ def test_regenerate_include_renditions_and_refetch_clears_stale_renditions(tmp_p
     # Refetch overwrites raw_text -> clears stale additional renditions and tombstones published rendition objects.
     doc_v2 = Document(url=url, canonical_url=url, title="Regen Renditions v2", raw_text="Completely updated raw text " * 20, source_type="web", content_hash=content_hash("Completely updated raw text " * 20))
     with patch("claire.ingest.service.default_fetch", return_value=doc_v2):
-        res_refetch = svc.regenerate_components(doc_id=doc_id, detail=True, include_renditions=True, refetch=True, force=True)
+        res_refetch = svc.regenerate_components(doc_id=doc_id, detail=True, renditions=("standard",), refetch=True, force=True)
     assert res_refetch["targets"][0]["refetched"] is True
     assert "renditions" not in res_refetch["targets"][0]
 
@@ -289,3 +289,78 @@ def test_regenerate_include_renditions_and_refetch_clears_stale_renditions(tmp_p
         conn.close()
 
 
+
+
+def test_api_regenerate_selected_renditions(tmp_path: Path, monkeypatch):
+    """/regenerate makes again only the rendition templates of the request field ``renditions``; it refuses a request without the list and skips a template that the document does not have."""
+    from claire.store import document_renditions as renditions_store
+
+    db_file = tmp_path / "claire_sel.db"
+    vault_dir = tmp_path / "vault"
+    data_dir = tmp_path / "data"
+    vault_dir.mkdir(parents=True)
+    data_dir.mkdir(parents=True)
+    monkeypatch.setenv("CLAIRE_DB_PATH", str(db_file))
+    monkeypatch.setenv("CLAIRE_DATA_DIR", str(data_dir))
+    monkeypatch.setenv("CLAIRE_VAULT_DIR", str(vault_dir))
+    monkeypatch.setenv("CLAIRE_ENVIRONMENT", "development")
+    monkeypatch.setenv("CLAIRE_FQDN", "127.0.0.1:8765")
+
+    from claire.core.config import get_settings
+
+    get_settings.cache_clear()
+    settings = get_settings()
+
+    conn = dbm.connect(db_file)
+    dbm.init_db(conn)
+    url = "https://example.com/regen-selected"
+    text = "Selected rendition body " * 20
+    doc = Document(url=url, canonical_url=url, title="Selected Renditions", raw_text=text, source_type="web", content_hash=content_hash(text))
+    rep = ingest(payload=url, conn=conn, provider=MockProvider(), vstore=make_vector_store(conn, "brute"), data_dir=data_dir, source="unit-test", fetch_fn=lambda _: doc)
+    assert rep.document_id is not None
+    doc_id = rep.document_id
+    renditions_store.store_additional(conn, doc_id, 0, template="concise", detail="= Old Concise\n\nOld.", lineage={"provider": "mock"}, now=1800000100.0)
+    conn.commit()
+    standard_before = dbm.get_document_detail(conn, doc_id, kb_id=0)
+    conn.close()
+
+    headers = bearer_headers(db_file, scope="owner")
+    client = TestClient(create_app(settings), base_url=settings.public_url)
+
+    for body in (
+        {"target": doc_id, "component": "detail"},
+        {"target": doc_id, "component": "detail", "renditions": []},
+        {"target": doc_id, "component": "detail", "renditions": ["summary"]},
+        {"target": doc_id, "component": "all", "renditions": ["concise"]},
+        {"target": doc_id, "component": "summary", "renditions": ["standard"]},
+        {"target": doc_id, "component": "detail", "refetch": True, "renditions": ["standard", "concise"]},
+    ):
+        res = client.post("/regenerate", json={**body, "dry_run": True}, headers=headers)
+        assert res.status_code == 400, (body, res.text)
+
+    dry = client.post("/regenerate", json={"target": doc_id, "component": "detail", "renditions": ["concise", "academic"], "dry_run": True}, headers=headers)
+    assert dry.status_code == 200, dry.text
+    target = dry.json()["targets"][0]
+    assert "regenerate_detail" not in target["actions"]
+    assert "regenerate_rendition:concise" in target["actions"]
+    assert target["rendition_plan"] == [{"template": "concise", "state": "planned"}, {"template": "academic", "state": "missing"}]
+
+    made = client.post("/regenerate", json={"target": doc_id, "component": "detail", "renditions": ["concise"], "dry_run": False}, headers=headers)
+    assert made.status_code == 200, made.text
+    target = made.json()["targets"][0]
+    assert target.get("updated") is True
+    assert [(r["template"], r["state"]) for r in target["renditions"]] == [("concise", "made")]
+
+    conn = dbm.connect_existing(db_file, readonly=True)
+    try:
+        concise = renditions_store.get_rendition(conn, doc_id, 0, "concise")
+        assert concise is not None and "[template: concise]" in (concise.detail or "")
+        assert dbm.get_document_detail(conn, doc_id, kb_id=0) == standard_before
+    finally:
+        conn.close()
+
+    missing = client.post("/regenerate", json={"target": doc_id, "component": "detail", "renditions": ["academic"], "dry_run": False}, headers=headers)
+    assert missing.status_code == 200, missing.text
+    target = missing.json()["targets"][0]
+    assert target["renditions"] == [{"template": "academic", "state": "missing", "error": ""}]
+    assert target.get("error")

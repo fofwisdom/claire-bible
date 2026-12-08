@@ -118,6 +118,15 @@
         <div class="ingest-choice"><input id="regencomp-graph" type="radio" name="regen-comp" value="graph"/><label for="regencomp-graph" data-i18n-title="ws.regen.comp_graph_title" title="${t:ws.regen.comp_graph_title}" data-i18n="ws.regen.comp_graph">${t:ws.regen.comp_graph}</label></div>
       </div>
     </fieldset>
+    <fieldset id="regen-renditions" class="ingest-options" aria-describedby="regen-renditions-hint">
+      <legend class="ingest-label"><span data-i18n="ws.regen.renditions">${t:ws.regen.renditions}</span> <span id="regen-renditions-hint" class="ingest-help" data-i18n="ws.regen.renditions_hint">${t:ws.regen.renditions_hint}</span></legend>
+      <div class="ingest-choice-grid">
+        <div class="ingest-choice"><input id="regenrendition-standard" type="checkbox" name="regen-rendition" value="standard" checked/><label for="regenrendition-standard" data-i18n-title="rendition.template.standard.desc" title="${t:rendition.template.standard.desc}" data-i18n="rendition.template.standard.label">${t:rendition.template.standard.label}</label></div>
+        <div class="ingest-choice"><input id="regenrendition-concise" type="checkbox" name="regen-rendition" value="concise"/><label for="regenrendition-concise" data-i18n-title="rendition.template.concise.desc" title="${t:rendition.template.concise.desc}" data-i18n="rendition.template.concise.label">${t:rendition.template.concise.label}</label></div>
+        <div class="ingest-choice"><input id="regenrendition-academic" type="checkbox" name="regen-rendition" value="academic"/><label for="regenrendition-academic" data-i18n-title="rendition.template.academic.desc" title="${t:rendition.template.academic.desc}" data-i18n="rendition.template.academic.label">${t:rendition.template.academic.label}</label></div>
+      </div>
+      <small id="regen-renditions-rule" class="claire-dialog-sub" hidden></small>
+    </fieldset>
     <fieldset class="ingest-options" aria-describedby="regen-effort-hint">
       <legend class="ingest-label"><span data-i18n="ws.ingest.effort">${t:ws.ingest.effort}</span> <span id="regen-effort-hint" class="ingest-help" data-i18n="ws.ingest.effort_hint">${t:ws.ingest.effort_hint}</span></legend>
       <div id="regen-effort-grid" class="ingest-choice-grid effort" data-effort-prefix="regeneffort" data-effort-name="regen-effort" data-effort-hint-id="regen-effort-hint">

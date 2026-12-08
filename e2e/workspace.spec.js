@@ -1354,6 +1354,67 @@ test('WebUI regenerate shows a failure, not a completion, when the target result
   expect(pageErrors).toEqual([]);
 });
 
+test('WebUI regenerate selects the renditions to make again', async ({ page }) => {
+  // DOCUMENT_RENDITIONS_AND_PUBLICATION_DESIGN.md Section 5.3: the request names the rendition templates; the full extraction always makes the standard rendition again, and a refetch removes the additional renditions.
+  const pageErrors = [];
+  page.on('pageerror', error => pageErrors.push(error.message));
+  await page.setViewportSize({ width: 1400, height: 900 });
+  const bodies = [];
+  await page.route('**/regenerate', async (route) => {
+    bodies.push(route.request().postDataJSON());
+    const result = { dry_run: true, count: 1, targets: [{ document_id: 'doc-regen-1', title: 'Regen Rendition Doc', actions: ['regenerate_rendition:concise'], rendition_plan: [{ template: 'concise', state: 'planned' }, { template: 'academic', state: 'missing' }] }] };
+    await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(result) });
+  });
+
+  await authenticateWithCookie(page, 'e2e-regenfail-token-0123456789abcd', '/');
+  await expect.poll(() => page.evaluate(() => window.claireDebug?.authScope)).toBe('owner');
+  await page.locator('#addbtn').click();
+  await page.locator('#ingest-opt-regen').click();
+  const modal = page.locator('dialog#modal-regen');
+  await expect(modal).toBeVisible();
+
+  const box = modal.locator('#regen-renditions');
+  const standard = modal.locator('#regenrendition-standard');
+  const concise = modal.locator('#regenrendition-concise');
+  const academic = modal.locator('#regenrendition-academic');
+  // All (the default component) always makes the standard rendition again.
+  await expect(box).toBeVisible();
+  await expect(standard).toBeChecked();
+  await expect(standard).toBeDisabled();
+  await expect(modal.locator('#regen-renditions-rule')).toBeVisible();
+
+  await modal.locator('#regencomp-summary').check();
+  await expect(box).toBeHidden();
+
+  await modal.locator('#regencomp-detail').check();
+  await expect(box).toBeVisible();
+  await expect(standard).toBeEnabled();
+  await expect(modal.locator('#regen-renditions-rule')).toBeHidden();
+  await concise.check();
+  await modal.locator('#regenrefetch').check();
+  await expect(concise).toBeDisabled();
+  await expect(concise).not.toBeChecked();
+  await expect(academic).toBeDisabled();
+  await expect(standard).toBeDisabled();
+  await modal.locator('#regenrefetch').uncheck();
+  await expect(concise).toBeEnabled();
+
+  await page.locator('#regentarget').fill('doc-regen-1');
+  await standard.uncheck();
+  await modal.locator('#btn-regen-dryrun').click();
+  await expect(page.locator('#regen-modal-msg')).toContainText('정리본을 하나 이상');
+  expect(bodies).toHaveLength(0);
+
+  await concise.check();
+  await academic.check();
+  await modal.locator('#btn-regen-dryrun').click();
+  await expect(page.locator('#regenresult')).toContainText('학술 없음');
+  expect(bodies).toHaveLength(1);
+  expect(bodies[0].component).toBe('detail');
+  expect(bodies[0].renditions).toEqual(['concise', 'academic']);
+  expect(pageErrors).toEqual([]);
+});
+
 test('brand logo click restores default home state (degree, center view, title, URL) identical to boot', async ({ page }) => {
   const pageErrors = [];
   page.on('pageerror', error => pageErrors.push(error.message));

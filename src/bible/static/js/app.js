@@ -2818,6 +2818,7 @@ function formatRenditionStatusText(r){
   if(st === 'failed') return tr('ws.ingest.rendition_state.failed', { label: label, error: r.error || 'failed' });
   if(st === 'queued' || st === 'waiting_parent') return tr('ws.ingest.rendition_state.' + st, { label: label });
   if(st === 'made' || st === 'existing') return tr('ws.ingest.rendition_state.' + st, { label: label });
+  if(st === 'missing' || st === 'skipped_refetch' || st === 'skipped_primary_failed') return tr('ws.regen.rendition_state.' + st, { label: label });
   return label + ' (' + st + ')';
 }
 function renderIngestResult(d){
@@ -3067,6 +3068,8 @@ async function runRegen(isDryRun){
   if(!target){ alert(tr("ws.regen.need_target")); return; }
   const compChoice = document.querySelector('input[name="regen-comp"]:checked');
   const component = compChoice ? compChoice.value : 'all';
+  const renditions = (window.ClaireIngestDialogs && typeof window.ClaireIngestDialogs.selectedRegenRenditions === 'function') ? window.ClaireIngestDialogs.selectedRegenRenditions() : null;
+  if(renditions !== null && !renditions.length){ window.ClaireIngestDialogs.showMsg('regen-modal-msg', tr('ws.regen.need_rendition'), true); return; }
   const effortChoice = document.querySelector('input[name="regen-effort"]:checked');
   const effort = effortChoice ? effortChoice.value : '';
   const refetchChk = document.getElementById('regenrefetch');
@@ -3083,6 +3086,7 @@ async function runRegen(isDryRun){
         dry_run: true,
         refetch: refetch,
       };
+      if(renditions !== null) payload.renditions = renditions;
       if(effort) payload.effort = effort;
       const r = await fetch(apiUrl('regenerate'), {
         method: 'POST',
@@ -3109,6 +3113,8 @@ async function runRegen(isDryRun){
           const acts = (t.actions || []).join(', ');
           h += '<li><b>' + esc(t.title || t.document_id) + '</b> <small class="al">(' + esc(t.document_id) + ')</small>';
           if(acts) h += '<br><span style="color:var(--muted)">' + esc(tr('ws.regen.planned', { actions: acts })) + '</span>';
+          const rPlan = (t.rendition_plan || []).filter(x => x.state !== 'planned').map(x => formatRenditionStatusText(x)).filter(Boolean);
+          if(rPlan.length) h += '<br><span style="color:var(--muted)">' + esc(rPlan.join(' · ')) + '</span>';
           if(t.current_summary) h += '<br><span style="color:var(--muted)">' + tr('ws.regen.current_summary') + ' ' + esc(t.current_summary.slice(0, 100)) + (t.current_summary.length > 100 ? '…' : '') + '</span>';
           h += '</li>';
         });
@@ -3130,6 +3136,7 @@ async function runRegen(isDryRun){
   const optionLabels = [];
   optionLabels.push(tr('ws.regen.opt_component', { component: component }));
   if(effort) optionLabels.push(tr('ws.ingest.opt_effort', { effort: effort }));
+  if(renditions && renditions.length) optionLabels.push(tr('ws.regen.opt_renditions', { list: renditions.map(function(t){ return tr('rendition.template.'+t+'.label'); }).join(', ') }));
   if(refetch) optionLabels.push(tr("ws.regen.opt_refetch"));
   if(optionLabels.length){
     labelText += ' (' + optionLabels.join(' · ') + ')';
@@ -3152,6 +3159,7 @@ async function runRegen(isDryRun){
     dry_run: false,
     refetch: refetch,
   };
+  if(renditions !== null) payload.renditions = renditions;
   if(effort) payload.effort = effort;
 
   let result = null;
@@ -3258,6 +3266,9 @@ async function runRegen(isDryRun){
       }
       if(t.new_summary){
         h += '<br><span style="color:var(--muted)">' + tr('ws.regen.new_summary') + ' ' + esc(t.new_summary.slice(0, 120)) + (t.new_summary.length > 120 ? '…' : '') + '</span>';
+      }
+      if(Array.isArray(t.renditions) && t.renditions.length){
+        h += '<br><span style="color:var(--muted)">' + esc(tr('ws.ingest.renditions_status_prefix')) + ' ' + esc(t.renditions.map(r => formatRenditionStatusText(r)).filter(Boolean).join(' · ')) + '</span>';
       }
       if(t.error) h += '<br><span class="hint">' + tr("ws.regen.failed") + ' ' + esc(t.error) + '</span>';
       h += '</li>';

@@ -2502,10 +2502,16 @@
       const target = targetEl ? targetEl.value.trim() : "";
       const component = compChoice ? compChoice.value : "all";
       if (!target) return;
+      const renditions = window.ClaireIngestDialogs && typeof window.ClaireIngestDialogs.selectedRegenRenditions === "function" ? window.ClaireIngestDialogs.selectedRegenRenditions() : null;
+      if (renditions !== null && !renditions.length) {
+        window.ClaireIngestDialogs.showMsg("regen-modal-msg", tr("ws.regen.need_rendition"), true);
+        return;
+      }
       if (isDryRun && resDiv) resDiv.innerHTML = `<p class="synd-note">${esc(tr("ws.regen.analyzing"))}</p>`;
       if (!isDryRun && submitBtn) submitBtn.disabled = true;
       try {
         const bodyObj = { target, component, dry_run: !!isDryRun, refetch: !!(refetchEl && refetchEl.checked) };
+        if (renditions !== null) bodyObj.renditions = renditions;
         if (effortChoice && effortChoice.value) bodyObj.effort = effortChoice.value;
         const resp = await fetch(apiUrlFor("kb.regenerate", null, null, state.themeId), {
           method: "POST",

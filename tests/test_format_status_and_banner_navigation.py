@@ -147,7 +147,7 @@ def test_e2e_format_status_banner_navigation_and_healing(tmp_path: Path, monkeyp
     # 2. Trigger in-place detail healing via /document/regenerate (simulates user clicking '가독 렌더링 생성')
     regen_res = client.post(
         "/document/regenerate",
-        json={"target": "doc_target", "component": "detail", "dry_run": False},
+        json={"target": "doc_target", "component": "detail", "renditions": ["standard"], "dry_run": False},
         headers=owner_headers,
     )
     assert regen_res.status_code == 200

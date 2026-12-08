@@ -158,6 +158,43 @@
     return Array.prototype.map.call(document.querySelectorAll('input[name="ingest-rendition"]:checked'), function (el) { return el.value; });
   }
 
+  // The regenerate dialog names the renditions to make again (DOCUMENT_RENDITIONS_AND_PUBLICATION_DESIGN.md Section 5.3). The full extraction (all, graph, refetch) always makes the standard rendition (대표 정리본) again; a refetch removes the additional renditions as stale (O29).
+  function regenBodyState() {
+    var comp = document.querySelector('input[name="regen-comp"]:checked');
+    var value = comp ? comp.value : "all";
+    var refetchEl = byId("regenrefetch");
+    var refetch = !!(refetchEl && refetchEl.checked);
+    return { body: value !== "summary" || refetch, full: value === "all" || value === "graph" || refetch, refetch: refetch };
+  }
+
+  function syncRegenRenditions() {
+    var box = byId("regen-renditions");
+    if (!box) return;
+    var st = regenBodyState();
+    box.hidden = !st.body;
+    Array.prototype.forEach.call(box.querySelectorAll('input[name="regen-rendition"]'), function (el) {
+      if (el.value === "standard") {
+        if (st.full) el.checked = true;
+        el.disabled = st.full;
+      } else {
+        if (st.refetch) el.checked = false;
+        el.disabled = st.refetch;
+      }
+    });
+    var rule = byId("regen-renditions-rule");
+    if (rule) {
+      var text = st.refetch ? translate("ws.regen.renditions_rule_refetch", null, "") : (st.full ? translate("ws.regen.renditions_rule_full", null, "") : "");
+      rule.textContent = text;
+      rule.hidden = !text;
+    }
+  }
+
+  // The value of the request field ``renditions`` of ``/regenerate``: the checked templates, or null when the request does not regenerate the body.
+  function selectedRegenRenditions() {
+    if (!regenBodyState().body) return null;
+    return Array.prototype.map.call(document.querySelectorAll('input[name="regen-rendition"]:checked'), function (el) { return el.value; });
+  }
+
   function closeDialog(id) {
     var dlg = typeof id === "string" ? byId(id) : id;
     if (dlg && dlg.open) dlg.close();
@@ -253,6 +290,8 @@
     var comp = opts.component || "all";
     var radio = byId("regencomp-" + comp);
     if (radio) radio.checked = true;
+    Array.prototype.forEach.call(document.querySelectorAll('input[name="regen-rendition"]'), function (el) { el.checked = el.value === "standard"; });
+    syncRegenRenditions();
     if (!dlg.open) dlg.showModal();
     if (targetEl) targetEl.focus();
   }
@@ -273,6 +312,7 @@
       var input = ev.target;
       var grid = input && input.closest ? input.closest(".ingest-choice-grid.extraction") : null;
       if (grid) syncApiOnly(grid);
+      if (input && (input.name === "regen-comp" || input.id === "regenrefetch")) syncRegenRenditions();
     });
 
     document.addEventListener("click", function (ev) {
@@ -516,6 +556,11 @@
         var target = targetEl ? targetEl.value.trim() : "";
         var component = compChoice ? compChoice.value : "all";
         if (!target) return Promise.resolve();
+        var renditions = selectedRegenRenditions();
+        if (renditions !== null && !renditions.length) {
+          showMsg("regen-modal-msg", translate("ws.regen.need_rendition", null, ""), true);
+          return Promise.resolve();
+        }
         if (isDryRun && resDiv) {
           resDiv.replaceChildren();
           var loadingP = document.createElement("p");
@@ -525,6 +570,7 @@
         }
         if (!isDryRun && submitBtn) submitBtn.disabled = true;
         var bodyObj = { target: target, component: component, dry_run: !!isDryRun, refetch: !!(refetchEl && refetchEl.checked) };
+        if (renditions !== null) bodyObj.renditions = renditions;
         if (effortChoice && effortChoice.value) bodyObj.effort = effortChoice.value;
         return fetch("/regenerate", {
           method: "POST",
@@ -611,6 +657,7 @@
     },
     selectedExtractionMode: selectedExtractionMode,
     selectedRenditions: selectedRenditions,
+    selectedRegenRenditions: selectedRegenRenditions,
     refreshExtractionModes: refreshExtractionModes,
     openIngestDialog: openIngestDialog,
     openReingestDialog: openReingestDialog,

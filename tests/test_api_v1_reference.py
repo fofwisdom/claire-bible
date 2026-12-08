@@ -433,7 +433,7 @@ def test_legacy_alias_routes_emit_deprecation_and_successor_headers(tmp_path: Pa
         client.post(
             "/document/regenerate",
             headers=alice_hdrs,
-            json={"doc_id": "doc_alias_personal", "kb_id": alice_personal.id, "dry_run": True},
+            json={"doc_id": "doc_alias_personal", "kb_id": alice_personal.id, "dry_run": True, "renditions": ["standard"]},
         ),
         "/regenerate",
     )

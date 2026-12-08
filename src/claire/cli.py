@@ -2931,6 +2931,7 @@ def cmd_regenerate(args) -> int:
     import json
     import shlex
 
+    from .extract.rendition_templates import RENDITION_TEMPLATE_IDS
     from .ingest.service import IngestService
     from .core.progress import track_batch_progress
     from .store.knowledge_base import get_kb_manager
@@ -3008,6 +3009,9 @@ def cmd_regenerate(args) -> int:
     ):
         print("[!] --graph-only cannot be combined with summary, detail, all, renditions, or refetch options.")
         return 1
+    if include_renditions and not (detail or graph or all_comp or refetch or refetch_full):
+        print("[!] --renditions requires a component that regenerates the body (--detail, --graph, or --all).")
+        return 1
     if reset_graph:
         has_kb_ref = (kb_ref is not None and str(kb_ref).strip() != "") or (theme_ref is not None and str(theme_ref).strip() != "")
         if not has_kb_ref:
@@ -3083,7 +3087,7 @@ def cmd_regenerate(args) -> int:
             force=force_apply,
             effort=effort,
             format=fmt,
-            include_renditions=include_renditions,
+            renditions=RENDITION_TEMPLATE_IDS if include_renditions else None,
             reporter=reporter,
         )
 
