@@ -242,6 +242,8 @@ No agreement between admins is necessary. A Claire server with `federation` on e
 
 ### 6.2 Known Servers
 
+> Owner decision SD1 (2026-12-08): a known server is each ActivityPub server that this server had a contact with, not only a Claire server. [`FEDERATED_SERVER_MANAGEMENT_DESIGN.md`](FEDERATED_SERVER_MANAGEMENT_DESIGN.md) replaces the rule of this section and of Sections 6.3 and 6.5 when its units are implemented. The text below tells what is implemented now.
+
 A Claire server becomes known when:
 
 1. an account of this server follows, reads, joins, curates from, or contributes to something on it;
