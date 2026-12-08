@@ -1578,6 +1578,10 @@ def _captured_stdout(result: subprocess.CompletedProcess[str]) -> str:
     return result.stdout or ""
 
 
+def _captured_stderr(result: subprocess.CompletedProcess[str]) -> str:
+    return result.stderr or ""
+
+
 def _read_state(path: Path) -> dict[str, object] | None:
     if not path.is_file():
         return None
@@ -3320,7 +3324,113 @@ def _migrate(runtime: Runtime) -> None:
     )
 
 
-def _activate_and_check(runtime: Runtime) -> None:
+def _parse_liveness_json(stdout: str) -> dict[str, Any] | None:
+    """Parse JSON object from `claire liveness` stdout, or return None if unavailable."""
+    text = stdout.strip()
+    if not text:
+        return None
+    try:
+        parsed = json.loads(text)
+    except ValueError:
+        start = text.find("{")
+        end = text.rfind("}")
+        if start < 0 or end <= start:
+            return None
+        try:
+            parsed = json.loads(text[start : end + 1])
+        except ValueError:
+            return None
+    return parsed if isinstance(parsed, dict) else None
+
+
+def _format_elapsed(seconds: float) -> str:
+    total = max(0, round(seconds))
+    minutes, secs = divmod(total, 60)
+    hours, minutes = divmod(minutes, 60)
+    if hours:
+        return f"{hours}h {minutes}m {secs}s"
+    if minutes:
+        return f"{minutes}m {secs}s"
+    return f"{secs}s"
+
+
+def _stores_from_liveness(report: Mapping[str, Any]) -> list[dict[str, Any]]:
+    stores = report.get("stores")
+    if isinstance(stores, list) and stores:
+        return [dict(item) for item in stores if isinstance(item, Mapping)]
+    raw_databases = report.get("databases")
+    if not isinstance(raw_databases, list):
+        return []
+    grouped: dict[str, dict[str, Any]] = {}
+    order: list[str] = []
+    for entry in raw_databases:
+        if not isinstance(entry, Mapping):
+            continue
+        db_path = str(entry.get("db_path") or "")
+        key = db_path or f"__idx_{len(order)}"
+        kb_increment = int(entry.get("kb_count") or 1)
+        if key not in grouped:
+            order.append(key)
+            grouped[key] = {
+                "name": Path(db_path).name if db_path else "claire.db",
+                "db_path": db_path,
+                "present": True,
+                "ok": bool(entry.get("ok", True)),
+                "schema_version": entry.get("schema_version"),
+                "expected_schema_version": report.get("expected_schema_version"),
+                "schema_lineage": entry.get("schema_lineage"),
+                "expected_schema_lineage": report.get("expected_schema_lineage"),
+                "kb_count": kb_increment,
+                "db": str(entry.get("db") or ("ok" if entry.get("ok", True) else "error")),
+            }
+        else:
+            grouped[key]["kb_count"] += kb_increment
+            if not entry.get("ok", True):
+                grouped[key]["ok"] = False
+                grouped[key]["db"] = str(entry.get("db") or grouped[key]["db"])
+    return [grouped[key] for key in order]
+
+
+def _format_liveness_summary(report: Mapping[str, Any] | None) -> list[str]:
+    if report is None:
+        return ["  Databases: OK"]
+    overall_ok = bool(report.get("ok", True))
+    lines = [f"  Databases: {'OK' if overall_ok else 'ERROR'}"]
+    stores = _stores_from_liveness(report)
+    if not stores:
+        detail = str(report.get("db") or "").strip()
+        if not overall_ok and detail:
+            lines.append(f"    - {detail}")
+        return lines
+    for store in stores:
+        name = str(store.get("name") or Path(str(store.get("db_path") or "db")).name)
+        ok = bool(store.get("ok", True))
+        present = store.get("present", True)
+        if not ok:
+            detail = str(store.get("db") or "error")
+            lines.append(f"    - {name:<11} ERROR ({detail})")
+            continue
+        if present is False:
+            expected_ver = store.get("expected_schema_version")
+            suffix = f" (expected v{expected_ver})" if expected_ver is not None else ""
+            lines.append(f"    - {name:<11} not initialized{suffix}")
+            continue
+        ver = store.get("schema_version")
+        ver_text = f"v{ver}" if ver is not None else "ok"
+        extras: list[str] = []
+        lineage = store.get("schema_lineage")
+        kb_count = store.get("kb_count")
+        if kb_count is not None:
+            if lineage:
+                extras.append(str(lineage))
+            kb_word = "KB" if int(kb_count) == 1 else "KBs"
+            extras.append(f"{int(kb_count)} {kb_word}")
+        meta = f" ({', '.join(extras)})" if extras else ""
+        lines.append(f"    - {name:<11} {ver_text}{meta}")
+    return lines
+
+
+def _activate_and_check(runtime: Runtime) -> dict[str, Any] | None:
     run_compose(
         runtime,
         (
@@ -3332,7 +3442,7 @@ def _activate_and_check(runtime: Runtime) -> None:
             str(runtime.wait_timeout),
         ),
     )
-    run_compose(
+    liveness_proc = run_compose(
         runtime,
         (
             "exec",
@@ -3341,10 +3451,28 @@ def _activate_and_check(runtime: Runtime) -> None:
             "claire",
             "liveness",
         ),
+        capture=True,
+        check=False,
     )
+    stdout = _captured_stdout(liveness_proc)
+    stderr = _captured_stderr(liveness_proc)
+    report = _parse_liveness_json(stdout)
+    if liveness_proc.returncode != 0:
+        if report is not None:
+            for line in _format_liveness_summary(report):
+                print(line, file=sys.stderr)
+        else:
+            detail = stderr.strip() or stdout.strip()
+            if detail:
+                print(detail, file=sys.stderr)
+        raise ManuscriptError(
+            f"Liveness check failed with exit code {liveness_proc.returncode}.",
+            exit_code=liveness_proc.returncode or 1,
+        )
+    return report
 
 
-def _transition(runtime: Runtime) -> None:
+def _transition(runtime: Runtime) -> dict[str, Any] | None:
     project_stopped = _stop_current_project(runtime)
     legacy_stopped: list[str] = []
     try:
@@ -3360,7 +3488,7 @@ def _transition(runtime: Runtime) -> None:
         raise
 
     try:
-        _activate_and_check(runtime)
+        return _activate_and_check(runtime)
     except BaseException:
         print(
             "cb-manuscript: Failed to start/verify new stack. "
@@ -3377,21 +3505,104 @@ def _default_public_url(runtime: Runtime) -> str:
     return f"{scheme}://{authority}"
 
 
+def _is_retired_rauthy_env_key(key: str) -> bool:
+    return key in RETIRED_RAUTHY_ENV_EXACT or key.startswith(RETIRED_RAUTHY_ENV_PREFIXES)
+
+
 def _retired_rauthy_env_keys(values: Mapping[str, str]) -> list[str]:
-    return sorted(
-        key
-        for key in values
-        if key in RETIRED_RAUTHY_ENV_EXACT or key.startswith(RETIRED_RAUTHY_ENV_PREFIXES)
-    )
+    return sorted(key for key in values if _is_retired_rauthy_env_key(key))
 
 
-def _notice_retired_rauthy_env(runtime: Runtime) -> None:
-    retired = _retired_rauthy_env_keys(runtime.values)
-    if retired:
-        print(
-            "cb-manuscript: Notice: ignoring retired Rauthy/OIDC-cutover variable(s) in env file "
-            f"(file left unchanged): {', '.join(retired)}"
+def _retired_rauthy_env_by_file(runtime: Runtime) -> list[tuple[Path, list[str]]]:
+    """Collect retired Rauthy/OIDC-cutover keys grouped by existing env file."""
+    grouped: list[tuple[Path, list[str]]] = []
+    seen_keys: set[str] = set()
+    for env_file in runtime.env_files:
+        if not env_file.is_file():
+            continue
+        file_keys = _retired_rauthy_env_keys(read_dotenv(env_file))
+        if file_keys:
+            grouped.append((env_file, file_keys))
+            seen_keys.update(file_keys)
+    remaining = sorted(key for key in _retired_rauthy_env_keys(runtime.values) if key not in seen_keys)
+    if remaining and runtime.env_files:
+        grouped.append((runtime.env_files[-1], remaining))
+    return grouped
+
+
+def _prune_retired_env_command(runtime: Runtime) -> str:
+    return "./cb-manuscript dev env prune-retired" if runtime.dev else "./cb-manuscript env prune-retired"
+
+
+def _format_retired_env_notices(runtime: Runtime) -> list[str]:
+    """Build actionable notice messages for retired env keys."""
+    prune_cmd = _prune_retired_env_command(runtime)
+    notices: list[str] = []
+    for env_file, keys in _retired_rauthy_env_by_file(runtime):
+        notices.append(
+            f"ignoring retired Rauthy/OIDC-cutover variable(s) in {env_file.name} (file left unchanged): {', '.join(keys)}. "
+            f"These keys are no longer used and can be safely removed (or run `{prune_cmd}`)."
         )
+    return notices
+
+
+def _notice_retired_rauthy_env(runtime: Runtime) -> list[str]:
+    notices = _format_retired_env_notices(runtime)
+    for notice in notices:
+        print(f"cb-manuscript: Notice: {notice}")
+    return notices
+
+
+def prune_retired_env_file(path: Path, *, dry_run: bool = False, comment: bool = False) -> list[str]:
+    """Remove or comment out retired Rauthy/OIDC-cutover variables from a dotenv file."""
+    if not path.is_file():
+        return []
+    lines = path.read_text(encoding="utf-8").splitlines(keepends=True)
+    matched: set[str] = set()
+    updated_lines: list[str] = []
+    for line in lines:
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#"):
+            updated_lines.append(line)
+            continue
+        prefix = "export " if stripped.startswith("export ") else ""
+        candidate = stripped[7:].lstrip() if prefix else stripped
+        if "=" not in candidate:
+            updated_lines.append(line)
+            continue
+        key, _rest = candidate.split("=", 1)
+        clean_key = key.strip()
+        if _is_retired_rauthy_env_key(clean_key):
+            matched.add(clean_key)
+            if comment:
+                updated_lines.append(f"# [retired] {line}")
+            continue
+        updated_lines.append(line)
+    found = sorted(matched)
+    if found and not dry_run:
+        _atomic_write(path, "".join(updated_lines), mode=0o600)
+    return found
+
+
+def command_env_prune_retired(runtime: Runtime, *, dry_run: bool = False, comment: bool = False) -> int:
+    """Remove or comment out retired Rauthy/OIDC-cutover variables in active env files."""
+    existing_files = [env_file for env_file in runtime.env_files if env_file.is_file()]
+    any_found = False
+    for env_file in existing_files:
+        keys = prune_retired_env_file(env_file, dry_run=dry_run, comment=comment)
+        if not keys:
+            continue
+        any_found = True
+        if dry_run:
+            verb = "Would comment out" if comment else "Would remove"
+            print(f"cb-manuscript: [dry-run] {verb} retired variable(s) in {env_file.name}: {', '.join(keys)}")
+        else:
+            verb = "Commented out" if comment else "Removed"
+            print(f"cb-manuscript: {verb} retired variable(s) in {env_file.name}: {', '.join(keys)}")
+    if not any_found:
+        names = ", ".join(env_file.name for env_file in runtime.env_files)
+        print(f"cb-manuscript: No retired Rauthy/OIDC-cutover variables found in {names}.")
+    return 0
 
 
 SETUP_LINK_COMMAND = "./cb-manuscript app setup-link"
@@ -3437,13 +3648,23 @@ def _make_setup_link(runtime: Runtime) -> dict[str, Any]:
     return data
 
 
-def _print_install_summary(runtime: Runtime, *, public_url: str, setup_link: Mapping[str, Any]) -> None:
+def _print_install_summary(
+    runtime: Runtime,
+    *,
+    public_url: str,
+    setup_link: Mapping[str, Any],
+    liveness: Mapping[str, Any] | None = None,
+    notices: Sequence[str] = (),
+) -> None:
     bind = _effective(runtime.values, "CB_API_BIND").strip() or "127.0.0.1"
     port = _parse_port(runtime.values)
     cf_only = _truthy_flag(_effective(runtime.values, "CLAIRE_CLOUDFLARE_IPS_ONLY"))
 
     print("Claire Bible services started:")
     print(f"  Web URL:    {public_url}")
+    if liveness is not None:
+        for line in _format_liveness_summary(liveness):
+            print(line)
     if "error" in setup_link:
         print(f"  Setup link: not made ({setup_link['error']}). Make it with: {SETUP_LINK_COMMAND}")
     elif setup_link.get("setup_required"):
@@ -3458,6 +3679,11 @@ def _print_install_summary(runtime: Runtime, *, public_url: str, setup_link: Map
         print(f"  1. Forward {', '.join(hosts)} over HTTPS (443) to {bind}:{port} with Host preserved.")
         if cf_only:
             print("  2. CLAIRE_CLOUDFLARE_IPS_ONLY=1 is enabled: ensure traffic arrives through Cloudflare or a private proxy IP.")
+    if notices:
+        print("")
+        print(f"Notices ({len(notices)}):")
+        for notice in notices:
+            print(f"  - {notice}")
 
 
 def command_install(runtime: Runtime) -> int:
@@ -3489,8 +3715,15 @@ def command_install(runtime: Runtime) -> int:
             ("build",),
             build_revision=build_rev,
         )
-        _transition(runtime)
-        _print_install_summary(runtime, public_url=_default_public_url(runtime), setup_link=_make_setup_link(runtime))
+        liveness = _transition(runtime)
+        notices = _format_retired_env_notices(runtime)
+        _print_install_summary(
+            runtime,
+            public_url=_default_public_url(runtime),
+            setup_link=_make_setup_link(runtime),
+            liveness=liveness,
+            notices=notices,
+        )
 
         _record_success(
             runtime,
@@ -3501,6 +3734,8 @@ def command_install(runtime: Runtime) -> int:
 
 
 UPDATE_PREVIOUS_REVISION_ENV = "CB_MANUSCRIPT_UPDATE_PREVIOUS_REVISION"
+UPDATE_STARTED_AT_ENV = "CB_MANUSCRIPT_UPDATE_STARTED_AT"
+UPDATE_BACKFILLED_ENV = "CB_MANUSCRIPT_UPDATE_BACKFILLED_ENV"
 
 
 def _coerce_active_timestamp(value: object) -> float | None:
@@ -3713,7 +3948,26 @@ def _guard_active_ingests_before_restart(runtime: Runtime, *, wait_ingest: bool,
         print("Invalid choice. Enter 'w' (wait), 'f' (force restart), or 'a' (abort).", flush=True)
 
 
-def _reexec_update(runtime: Runtime, *, previous_revision: str | None, wait_ingest: bool = False, wait_ingest_timeout: int = DEFAULT_WAIT_INGEST_TIMEOUT, force_restart: bool = False, yes: bool = False) -> None:
+def _collect_backfill_notices(changes: Mapping[str, Sequence[str]]) -> list[str]:
+    notices: list[str] = []
+    if changes.get("env"):
+        notices.append(f"Backfilled environment variables into .env: {', '.join(changes['env'])}")
+    if changes.get("dev_env"):
+        notices.append(f"Backfilled environment variables into .env.dev: {', '.join(changes['dev_env'])}")
+    return notices
+
+
+def _reexec_update(
+    runtime: Runtime,
+    *,
+    previous_revision: str | None,
+    wait_ingest: bool = False,
+    wait_ingest_timeout: int = DEFAULT_WAIT_INGEST_TIMEOUT,
+    force_restart: bool = False,
+    yes: bool = False,
+    started_at: float | None = None,
+    backfill_notices: Sequence[str] = (),
+) -> None:
     """Replace this process with the pulled manuscript code to complete the update.
 
     The target is the Python module, not the `cb-manuscript` Bash wrapper. The Python interpreter cannot run the wrapper.
@@ -3733,9 +3987,44 @@ def _reexec_update(runtime: Runtime, *, previous_revision: str | None, wait_inge
     env = dict(os.environ)
     if previous_revision:
         env[UPDATE_PREVIOUS_REVISION_ENV] = previous_revision
+    if started_at is not None:
+        env[UPDATE_STARTED_AT_ENV] = f"{started_at:.3f}"
+    if backfill_notices:
+        env[UPDATE_BACKFILLED_ENV] = json.dumps(list(backfill_notices), ensure_ascii=False)
     sys.stdout.flush()
     sys.stderr.flush()
     os.execve(sys.executable, argv, env)
+
+
+def _format_revision_change(previous_revision: str | None, current_revision: str | None) -> str:
+    prev_short = previous_revision[:7] if previous_revision else ""
+    curr_short = current_revision[:7] if current_revision else ""
+    if prev_short and curr_short:
+        if prev_short == curr_short:
+            return f"{curr_short} (unchanged)"
+        return f"{prev_short} -> {curr_short}"
+    return curr_short or prev_short or "unknown"
+
+
+def _print_update_summary(
+    runtime: Runtime,
+    *,
+    previous_revision: str | None,
+    current_revision: str | None,
+    elapsed_sec: float,
+    liveness: Mapping[str, Any] | None,
+    notices: Sequence[str],
+) -> None:
+    print(f"Claire Bible update completed ({_format_elapsed(elapsed_sec)}):")
+    print(f"  Revision:  {_format_revision_change(previous_revision, current_revision)}")
+    print(f"  Web URL:   {_default_public_url(runtime)}")
+    for line in _format_liveness_summary(liveness):
+        print(line)
+    if notices:
+        print("")
+        print(f"Notices ({len(notices)}):")
+        for notice in notices:
+            print(f"  - {notice}")
 
 
 def command_update(runtime: Runtime, *, no_fetch: bool, wait_ingest: bool = False, wait_ingest_timeout: int = DEFAULT_WAIT_INGEST_TIMEOUT, force_restart: bool = False, yes: bool = False) -> int:
@@ -3744,9 +4033,28 @@ def command_update(runtime: Runtime, *, no_fetch: bool, wait_ingest: bool = Fals
     if wait_ingest_timeout < 1:
         raise ManuscriptError("--wait-ingest-timeout must be at least 1 second.")
 
+    started_at = time.time()
+    collected_notices: list[str] = []
+    if no_fetch:
+        raw_started = os.environ.pop(UPDATE_STARTED_AT_ENV, "").strip()
+        if raw_started:
+            try:
+                started_at = float(raw_started)
+            except ValueError:
+                pass
+        raw_backfilled = os.environ.pop(UPDATE_BACKFILLED_ENV, "").strip()
+        if raw_backfilled:
+            try:
+                parsed_backfilled = json.loads(raw_backfilled)
+                if isinstance(parsed_backfilled, list):
+                    collected_notices.extend(str(item) for item in parsed_backfilled if str(item).strip())
+            except ValueError:
+                pass
+
     with ServerLock(runtime) as lock:
         # The env files get the new keys of the templates before the first Compose call: the Compose files of this revision can need a new key (for example CB_LOG_DIR).
-        _sync_environment_files_and_report(runtime.layout)
+        pre_changes = _sync_environment_files_and_report(runtime.layout)
+        collected_notices.extend(_collect_backfill_notices(pre_changes))
         runtime = load_runtime(runtime.layout, legacy_dev=runtime.dev)
         config_preflight(runtime)
         previous_state = _profile_state(runtime) or {}
@@ -3764,11 +4072,22 @@ def command_update(runtime: Runtime, *, no_fetch: bool, wait_ingest: bool = Fals
                     "Re-executing update with updated manuscript..."
                 )
                 lock.__exit__(None, None, None)
-                _reexec_update(runtime, previous_revision=previous_revision, wait_ingest=wait_ingest, wait_ingest_timeout=wait_ingest_timeout, force_restart=force_restart, yes=yes)
+                _reexec_update(
+                    runtime,
+                    previous_revision=previous_revision,
+                    wait_ingest=wait_ingest,
+                    wait_ingest_timeout=wait_ingest_timeout,
+                    force_restart=force_restart,
+                    yes=yes,
+                    started_at=started_at,
+                    backfill_notices=collected_notices,
+                )
 
-        _sync_environment_files_and_report(runtime.layout)
+        post_changes = _sync_environment_files_and_report(runtime.layout)
+        collected_notices.extend(_collect_backfill_notices(post_changes))
         runtime = load_runtime(runtime.layout, legacy_dev=runtime.dev)
-        _notice_retired_rauthy_env(runtime)
+        retired_notices = _notice_retired_rauthy_env(runtime)
+        collected_notices.extend(retired_notices)
         config_preflight(runtime)
 
         # Existing containers continue serving throughout fetch and build.
@@ -3781,11 +4100,21 @@ def command_update(runtime: Runtime, *, no_fetch: bool, wait_ingest: bool = Fals
             build_revision=build_rev,
         )
         _guard_active_ingests_before_restart(runtime, wait_ingest=wait_ingest, wait_ingest_timeout=wait_ingest_timeout, force_restart=force_restart, yes=yes)
-        _transition(runtime)
+        liveness = _transition(runtime)
+        current_revision = _source_revision(runtime.layout)
         _record_success(
             runtime,
             action="update",
             previous_revision=previous_revision,
+        )
+        deduped_notices = list(dict.fromkeys(collected_notices))
+        _print_update_summary(
+            runtime,
+            previous_revision=previous_revision,
+            current_revision=current_revision,
+            elapsed_sec=max(0.0, time.time() - started_at),
+            liveness=liveness,
+            notices=deduped_notices,
         )
     return 0
 
@@ -4596,6 +4925,28 @@ def build_parser() -> argparse.ArgumentParser:
         help="Run cb-manuscript update on remote host",
         description="Connect to SSH remote host and perform update.",
     )
+
+    # 18. env
+    env_cmd = subparsers.add_parser(
+        "env",
+        help="Manage environment files (.env / .env.dev)",
+        description="Inspect and maintain environment files (.env / .env.dev).",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog=(
+            "Examples:\n"
+            "  ./cb-manuscript env prune-retired --dry-run\n"
+            "  ./cb-manuscript env prune-retired\n"
+            "  ./cb-manuscript dev env prune-retired --comment"
+        ),
+    )
+    env_subparsers = env_cmd.add_subparsers(dest="env_action", required=True)
+    prune_retired = env_subparsers.add_parser(
+        "prune-retired",
+        help="Remove or comment out retired Rauthy/OIDC-cutover variables from env files",
+        description="Remove or comment out retired Rauthy/OIDC-cutover keys (CB_RAUTHY*, CLAIRE_OAUTH_*, CLAIRE_ADMIN_BOOTSTRAP_*, CLAIRE_AUTH_OIDC_ONLY) while keeping comments and other keys unchanged.",
+    )
+    prune_retired.add_argument("--dry-run", action="store_true", help="Report retired variables without modifying env files")
+    prune_retired.add_argument("--comment", action="store_true", help="Comment out retired lines with '# [retired] ' instead of deleting them")
     return parser
 
 
@@ -4714,6 +5065,13 @@ def main(argv: Sequence[str] | None = None, *, root: Path | None = None) -> int:
                     dry_run=parsed.dry_run,
                     all_images=parsed.all_images,
                     legacy_only=parsed.legacy_only,
+                )
+        if parsed.command == "env":
+            if parsed.env_action == "prune-retired":
+                return command_env_prune_retired(
+                    runtime,
+                    dry_run=parsed.dry_run,
+                    comment=parsed.comment,
                 )
         raise ManuscriptError(f"Unknown command: {parsed.command}")
     except SystemExit as exc:

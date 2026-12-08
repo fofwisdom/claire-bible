@@ -1935,6 +1935,10 @@ def test_preflight_and_update_tolerate_retired_rauthy_env_keys_without_mutating_
         assert cb.main(["update", "--no-fetch"], root=tmp_path) == 0
     update_out = capsys.readouterr().out
     assert "ignoring retired Rauthy/OIDC-cutover variable(s)" in update_out
+    assert "./cb-manuscript env prune-retired" in update_out
+    assert "Claire Bible update completed" in update_out
+    assert "Notices (1):" in update_out
+    assert update_out.index("Notices (1):") > update_out.index("Claire Bible update completed")
     assert env_path.read_text(encoding="utf-8") == original_env
 
 
@@ -2138,3 +2142,214 @@ def test_install_lists_each_host_for_the_reverse_proxy(tmp_path, capsys):
     with patch.object(cb.subprocess, "run", side_effect=fake_run):
         assert cb.main(["install"], root=tmp_path) == 0
     assert "Forward kb.example.com, usercontent.example.com, media.example.com over HTTPS (443) to 127.0.0.1:8765" in capsys.readouterr().out
+
+
+def test_env_prune_retired_removes_and_comments_dotenv_preserving_comments_and_mode(tmp_path, capsys):
+    _write_layout(tmp_path, dev=True)
+    env_path = tmp_path / ".env"
+    dev_env_path = tmp_path / ".env.dev"
+    base_env = env_path.read_text(encoding="utf-8").replace("CLAIRE_FQDN=claire.example.com", "CLAIRE_FQDN=kb.example.com")
+    env_with_retired = (
+        base_env
+        + "# Keep this comment\n"
+        + "CB_RAUTHY_SUBDOMAIN=auth\n"
+        + "export CLAIRE_AUTH_OIDC_ONLY=1\n"
+        + "CLAIRE_OAUTH_ISSUER=https://auth.example.com\n"
+        + "CLAIRE_ADMIN_BOOTSTRAP_CLAIM=groups\n"
+    )
+    env_path.write_text(env_with_retired, encoding="utf-8")
+    os.chmod(env_path, 0o600)
+
+    # Dry run does not mutate .env.
+    assert cb.main(["env", "prune-retired", "--dry-run"], root=tmp_path) == 0
+    dry_out = capsys.readouterr().out
+    assert "[dry-run] Would remove retired variable(s) in .env" in dry_out
+    assert "CB_RAUTHY_SUBDOMAIN" in dry_out
+    assert env_path.read_text(encoding="utf-8") == env_with_retired
+
+    # Comment mode rewrites lines in .env.dev without deleting them.
+    dev_original = dev_env_path.read_text(encoding="utf-8")
+    dev_env_path.write_text(dev_original + "CB_RAUTHY_PORT=8888\n", encoding="utf-8")
+    assert cb.main(["dev", "env", "prune-retired", "--comment"], root=tmp_path) == 0
+    comment_out = capsys.readouterr().out
+    assert "Commented out retired variable(s) in .env" in comment_out
+    assert "Commented out retired variable(s) in .env.dev" in comment_out
+    assert "# [retired] CB_RAUTHY_PORT=8888" in dev_env_path.read_text(encoding="utf-8")
+    assert "# [retired] CB_RAUTHY_SUBDOMAIN=auth" in env_path.read_text(encoding="utf-8")
+
+    # Default remove mode deletes retired keys from fresh file while keeping comments, other keys, and 0600 mode.
+    env_path.write_text(env_with_retired, encoding="utf-8")
+    os.chmod(env_path, 0o600)
+    assert cb.main(["env", "prune-retired"], root=tmp_path) == 0
+    remove_out = capsys.readouterr().out
+    assert "Removed retired variable(s) in .env" in remove_out
+    pruned_text = env_path.read_text(encoding="utf-8")
+    assert "# Keep this comment" in pruned_text
+    assert "CLAIRE_FQDN=kb.example.com" in pruned_text
+    assert "CB_RAUTHY_SUBDOMAIN" not in pruned_text
+    assert "CLAIRE_AUTH_OIDC_ONLY" not in pruned_text
+    assert "CLAIRE_OAUTH_ISSUER" not in pruned_text
+    assert "CLAIRE_ADMIN_BOOTSTRAP_CLAIM" not in pruned_text
+    assert stat.S_IMODE(env_path.stat().st_mode) == 0o600
+
+    # Clean run reports no retired keys found.
+    assert cb.main(["env", "prune-retired"], root=tmp_path) == 0
+    assert "No retired Rauthy/OIDC-cutover variables found in .env." in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    "liveness_payload,expected_lines",
+    [
+        (
+            {
+                "ok": True,
+                "expected_schema_version": 75,
+                "expected_schema_lineage": "claire-bible/common",
+                "stores": [
+                    {"name": "claire.db", "db_path": "/app/data/claire.db", "present": True, "ok": True, "schema_version": 75, "schema_lineage": "claire-bible/common", "kb_count": 6, "db": "ok"},
+                    {"name": "auth.db", "db_path": "/app/data/auth/auth.db", "present": True, "ok": True, "schema_version": 10, "expected_schema_version": 10, "db": "ok"},
+                    {"name": "client.db", "db_path": "/app/data/client.db", "present": True, "ok": True, "schema_version": 14, "expected_schema_version": 14, "db": "ok"},
+                ],
+            },
+            ("claire.db   v75 (claire-bible/common, 6 KBs)", "auth.db     v10", "client.db   v14"),
+        ),
+        (
+            {
+                "ok": True,
+                "expected_schema_version": 75,
+                "expected_schema_lineage": "claire-bible/common",
+                "databases": [
+                    {"kb_id": 0, "db_path": "/app/data/claire.db", "ok": True, "schema_version": 75, "schema_lineage": "claire-bible/common", "db": "ok"},
+                    {"kb_id": 1, "db_path": "/app/data/claire.db", "ok": True, "schema_version": 75, "schema_lineage": "claire-bible/common", "db": "ok"},
+                ],
+            },
+            ("claire.db   v75 (claire-bible/common, 2 KBs)",),
+        ),
+    ],
+)
+def test_update_summarizes_liveness_stores_without_dumping_raw_json(tmp_path, capsys, liveness_payload, expected_lines):
+    _write_layout(tmp_path, dev=False)
+    env_path = tmp_path / ".env"
+    env_path.write_text(env_path.read_text(encoding="utf-8").replace("CLAIRE_FQDN=claire.example.com", "CLAIRE_FQDN=kb.example.com"), encoding="utf-8")
+
+    def fake_run(argv, **_kwargs):
+        if argv[-2:] == ["claire", "liveness"]:
+            return _completed(argv, stdout=json.dumps(liveness_payload))
+        return _completed(argv)
+
+    with patch.object(cb.subprocess, "run", side_effect=fake_run):
+        assert cb.main(["update", "--no-fetch"], root=tmp_path) == 0
+
+    out = capsys.readouterr().out
+    assert '"expected_schema_version"' not in out
+    assert "Claire Bible update completed" in out
+    assert "Web URL:   https://kb.example.com" in out
+    assert "Databases: OK" in out
+    for expected in expected_lines:
+        assert expected in out
+
+
+def test_update_prints_liveness_error_summary_to_stderr_when_check_fails(tmp_path, capsys):
+    _write_layout(tmp_path, dev=False)
+    env_path = tmp_path / ".env"
+    env_path.write_text(env_path.read_text(encoding="utf-8").replace("CLAIRE_FQDN=claire.example.com", "CLAIRE_FQDN=kb.example.com"), encoding="utf-8")
+    payload = {
+        "ok": False,
+        "stores": [
+            {"name": "claire.db", "db_path": "/app/data/claire.db", "present": True, "ok": False, "db": "error: schema_version mismatch: actual=74, expected=75"},
+            {"name": "auth.db", "db_path": "/app/data/auth/auth.db", "present": True, "ok": True, "schema_version": 10, "db": "ok"},
+        ],
+    }
+
+    def fake_run(argv, **_kwargs):
+        if argv[-2:] == ["claire", "liveness"]:
+            return _completed(argv, returncode=1, stdout=json.dumps(payload))
+        return _completed(argv)
+
+    with patch.object(cb.subprocess, "run", side_effect=fake_run):
+        rc = cb.main(["update", "--no-fetch"], root=tmp_path)
+
+    assert rc == 1
+    captured = capsys.readouterr()
+    assert "Databases: ERROR" in captured.err
+    assert "claire.db   ERROR (error: schema_version mismatch: actual=74, expected=75)" in captured.err
+    assert "Liveness check failed with exit code 1." in captured.err
+
+
+def test_e2e_update_and_env_prune_retired_with_real_migrate_and_liveness(tmp_path, monkeypatch, capsys):
+    """E2E: update runs real claire migrate + liveness against real SQLite stores, summarizes concisely, then env prune-retired clears the final notice."""
+    from contextlib import redirect_stdout
+    import io
+    from claire.core.config import Settings
+    from claire.store import auth_db, client_db, db as dbm
+    from claire.store.knowledge_base import KnowledgeBaseManager
+
+    _write_layout(tmp_path, dev=False)
+    env_path = tmp_path / ".env"
+    base_env = env_path.read_text(encoding="utf-8").replace("CLAIRE_FQDN=claire.example.com", "CLAIRE_FQDN=kb.example.com")
+    env_path.write_text(
+        base_env + "CB_RAUTHY_SUBDOMAIN=auth\nCLAIRE_AUTH_OIDC_ONLY=1\nCLAIRE_OAUTH_ISSUER=http://auth.kb.example.com/auth/v1\n",
+        encoding="utf-8",
+    )
+
+    data_dir = tmp_path / "data"
+    data_dir.mkdir(parents=True, exist_ok=True)
+    db_file = data_dir / "claire.db"
+    settings = Settings(
+        db_path=str(db_file),
+        vault_path=str(tmp_path / "vault"),
+        provider="mock",
+        usercontent_fqdn="usercontent.example.com",
+    )
+
+    conn = dbm.connect(settings.db_file)
+    dbm.init_db(conn)
+    conn.close()
+    kb_manager = KnowledgeBaseManager(settings)
+    kb_manager.define_kb("Second KB", knowledge_type="real")
+
+    monkeypatch.setattr(claire_cli, "get_settings", lambda: settings)
+
+    def fake_docker_boundary(argv, **_kwargs):
+        cmd = [str(part) for part in argv]
+        if cmd[-2:] == ["claire", "migrate"]:
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                rc = claire_cli.main(["migrate"])
+            return _completed(cmd, returncode=rc, stdout=buf.getvalue())
+        if cmd[-2:] == ["claire", "liveness"]:
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                rc = claire_cli.main(["liveness"])
+            return _completed(cmd, returncode=rc, stdout=buf.getvalue())
+        return _completed(cmd)
+
+    with patch.object(cb.subprocess, "run", side_effect=fake_docker_boundary):
+        assert cb.main(["update", "--no-fetch"], root=tmp_path) == 0
+
+    first_out = capsys.readouterr().out
+    assert '"expected_schema_version"' not in first_out
+    assert "Claire Bible update completed" in first_out
+    assert f"claire.db   v{dbm.SCHEMA_VERSION} ({dbm.SCHEMA_LINEAGE}, 2 KBs)" in first_out
+    assert f"auth.db     v{auth_db.AUTH_DB_SCHEMA_VERSION}" in first_out
+    assert f"client.db   v{client_db.CLIENT_SCHEMA_VERSION}" in first_out
+    assert "Notices (1):" in first_out
+    assert "CB_RAUTHY_SUBDOMAIN, CLAIRE_AUTH_OIDC_ONLY, CLAIRE_OAUTH_ISSUER" in first_out
+    assert "./cb-manuscript env prune-retired" in first_out
+    assert first_out.index("Notices (1):") > first_out.index("Claire Bible update completed")
+
+    # Dry-run keeps retired keys; real prune removes them.
+    assert cb.main(["env", "prune-retired", "--dry-run"], root=tmp_path) == 0
+    assert "CB_RAUTHY_SUBDOMAIN" in env_path.read_text(encoding="utf-8")
+    capsys.readouterr()
+
+    assert cb.main(["env", "prune-retired"], root=tmp_path) == 0
+    assert "Removed retired variable(s) in .env" in capsys.readouterr().out
+    assert "CB_RAUTHY_SUBDOMAIN" not in env_path.read_text(encoding="utf-8")
+
+    with patch.object(cb.subprocess, "run", side_effect=fake_docker_boundary):
+        assert cb.main(["update", "--no-fetch"], root=tmp_path) == 0
+
+    second_out = capsys.readouterr().out
+    assert "Claire Bible update completed" in second_out
+    assert "Notices" not in second_out

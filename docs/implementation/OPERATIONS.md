@@ -68,7 +68,7 @@ Backfill and convergence details:
 - **[code]** `_sync_missing_env_keys` (`ops/cb_manuscript.py`) adds only keys that are not in the target file, copies the comment block above each key from the template, appends at the end of the file, and writes atomically with mode `0600`.
 - **[code]** After the backfill, `ops/cb_manuscript.py::_ensure_environment_selector` ensures `CLAIRE_ENVIRONMENT` without mutating user secrets or existing `.env` entries.
 - **[code]** `update` runs the backfill before its first Compose call, because the Compose files of a new revision can need a new key (`CB_LOG_DIR`).
-- **[code]** Legacy Rauthy env tolerance (`ops/cb_manuscript.py::_notice_retired_rauthy_env`, `ops/cb_manuscript.py::RETIRED_RAUTHY_ENV_PREFIXES`, `ops/cb_manuscript.py::RETIRED_RAUTHY_ENV_EXACT`): `preflight` and `update` ignore retired `CB_RAUTHY*`, `CLAIRE_OAUTH_*`, `CLAIRE_ADMIN_BOOTSTRAP_*`, and `CLAIRE_AUTH_OIDC_ONLY` keys in `.env` without modifying the file, printing an informational notice.
+- **[code]** Legacy Rauthy env tolerance (`ops/cb_manuscript.py::_notice_retired_rauthy_env`, `ops/cb_manuscript.py::_format_retired_env_notices`, `ops/cb_manuscript.py::RETIRED_RAUTHY_ENV_PREFIXES`, `ops/cb_manuscript.py::RETIRED_RAUTHY_ENV_EXACT`): `preflight` and `update` ignore retired `CB_RAUTHY*`, `CLAIRE_OAUTH_*`, `CLAIRE_ADMIN_BOOTSTRAP_*`, and `CLAIRE_AUTH_OIDC_ONLY` keys in `.env` and `.env.dev` without modifying the files. On `update`, all notices (retired env variables and backfilled env keys) are collected and printed again in a final `Notices` block after the post-update summary (`ops/cb_manuscript.py::_print_update_summary`), which also shows the revision change, web URL, and a deduplicated per-store database summary (`claire.db`, `auth.db`, `client.db`). Operators can remove or comment out retired keys explicitly with `./cb-manuscript env prune-retired` (`--dry-run`, `--comment`, `ops/cb_manuscript.py::command_env_prune_retired`).
 - **[code]** Zero-lockout Rauthy retirement transition (`ops/cb_manuscript.py::_stop_current_project`, `ops/cb_manuscript.py::_transition`, `ops/cb_manuscript.py::_resume_after_failed_transition`, `src/claire/store/auth_db.py::retire_rauthy_auth_state`):
   - The Compose stack runs 7 production services (`api`, `bot`, `refresh`, `recover`, `expand`, `fedify`, `edge`) with Rauthy removed (`BO1`).
   - `_stop_current_project` queries containers by `com.docker.compose.project=<project>` label in addition to Compose services so an orphaned `rauthy` container stops cleanly before `claire migrate`. If migration fails, `_resume_after_failed_transition` restarts the previously stopped containers.
@@ -183,7 +183,7 @@ All logs of the server are in one directory outside the data directory ([`TIME_A
 ./cb-manuscript app health
 ```
 
-- `cb-manuscript health`는 실행 중인 `api` 컨테이너에서 `claire liveness`를 호출한다. 모든 활성 테마 DB의 읽기 전용 접근과 현재 schema 조회가 정상이면 성공한다. 출력에 `degraded` 진단이 있더라도 liveness 성공 여부에는 반영하지 않는다.
+- `cb-manuscript health`는 실행 중인 `api` 컨테이너에서 `claire liveness`를 호출한다. Read-only checks run once per unique physical knowledge database file (`claire.db`, reporting `kb_count` and `kb_ids`) and inspect `auth.db` and `client.db` when those files exist (never creating missing files). 출력에 `degraded` 진단이 있더라도 liveness 성공 여부에는 반영하지 않는다.
 - `cb-manuscript app health`는 임시 컨테이너에서 전체 애플리케이션 health를 계산한다. 활성 테마별 DB·큐·inbox 진단과 전체 합계를 출력하며, 어느 DB라도 실패하거나 전체 합계가 `degraded`이면 종료 코드 1을 반환한다.[^multi-theme-operations]
 
 따라서 배포 직후와 감시용 생존 확인에는 전자를, 누적 실패와 사람의 조치가 필요한 상태 진단에는 후자를 사용한다.

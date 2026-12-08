@@ -6,7 +6,7 @@ import pytest
 
 from claire.core.config import Settings
 from claire.ops.health import health_report, liveness_report
-from claire.store import db as dbm
+from claire.store import auth_db, client_db, db as dbm
 from claire.store.knowledge_base import KnowledgeBaseManager
 
 
@@ -196,3 +196,89 @@ def test_multi_theme_liveness_fails_for_each_database_fault(
         assert any("schema_version mismatch" in detail for detail in failed_details)
     else:
         assert any("database" in detail.lower() for detail in failed_details)
+
+
+def test_liveness_deduplicates_consolidated_db_and_reports_absent_extra_stores(monkeypatch, tmp_path):
+    s = _settings(monkeypatch, tmp_path)
+    conn = dbm.connect(s.db_file)
+    dbm.init_db(conn)
+    conn.close()
+    manager = KnowledgeBaseManager(s)
+    theme = manager.define_kb("Second KB", knowledge_type="real")
+
+    rep = liveness_report(s)
+
+    assert rep["ok"] is True
+    assert rep["kb_count"] == 2
+    assert len(rep["databases"]) == 1
+    assert rep["databases"][0]["kb_count"] == 2
+    assert rep["databases"][0]["kb_ids"] == [0, theme.id]
+    assert rep["schema_version"] == dbm.SCHEMA_VERSION
+    assert rep["schema_lineage"] == dbm.SCHEMA_LINEAGE
+    stores = {store["name"]: store for store in rep["stores"]}
+    assert stores["h.db"]["present"] is True
+    assert stores["h.db"]["schema_version"] == dbm.SCHEMA_VERSION
+    assert stores["h.db"]["kb_count"] == 2
+    assert stores["auth.db"]["present"] is False
+    assert stores["auth.db"]["db"] == "not_initialized"
+    assert stores["client.db"]["present"] is False
+    assert stores["client.db"]["db"] == "not_initialized"
+    assert not auth_db.auth_db_path(s.data_dir).exists()
+    assert not client_db.client_db_path(s.db_file).exists()
+
+
+def test_liveness_checks_present_auth_and_client_databases(monkeypatch, tmp_path):
+    s = _settings(monkeypatch, tmp_path)
+    conn = dbm.connect(s.db_file)
+    dbm.init_db(conn)
+    conn.close()
+    auth_db.connect_auth_db(auth_db.auth_db_path(s.data_dir)).close()
+    client_db.connect_client_db(client_db.client_db_path(s.db_file)).close()
+
+    rep = liveness_report(s)
+
+    assert rep["ok"] is True
+    stores = {store["name"]: store for store in rep["stores"]}
+    assert stores["auth.db"]["present"] is True
+    assert stores["auth.db"]["schema_version"] == auth_db.AUTH_DB_SCHEMA_VERSION
+    assert stores["auth.db"]["db"] == "ok"
+    assert stores["client.db"]["present"] is True
+    assert stores["client.db"]["schema_version"] == client_db.CLIENT_SCHEMA_VERSION
+    assert stores["client.db"]["schema_lineage"] == client_db.CLIENT_SCHEMA_LINEAGE
+    assert stores["client.db"]["db"] == "ok"
+
+
+@pytest.mark.parametrize("target_store,fault", [("auth.db", "stale"), ("auth.db", "corrupt"), ("client.db", "stale"), ("client.db", "corrupt")])
+def test_liveness_fails_when_present_extra_store_is_stale_or_corrupt(monkeypatch, tmp_path, target_store, fault):
+    s = _settings(monkeypatch, tmp_path)
+    conn = dbm.connect(s.db_file)
+    dbm.init_db(conn)
+    conn.close()
+    auth_path = auth_db.auth_db_path(s.data_dir)
+    client_path = client_db.client_db_path(s.db_file)
+    auth_db.connect_auth_db(auth_path).close()
+    client_db.connect_client_db(client_path).close()
+
+    if target_store == "auth.db":
+        if fault == "corrupt":
+            auth_path.write_bytes(b"corrupt")
+        else:
+            c = auth_db.connect_auth_db(auth_path)
+            c.execute("UPDATE meta SET value='1' WHERE key='schema_version'")
+            c.commit()
+            c.close()
+    else:
+        if fault == "corrupt":
+            client_path.write_bytes(b"corrupt")
+        else:
+            c = client_db.connect_client_db(client_path)
+            c.execute("UPDATE client_meta SET value='1' WHERE key='schema_version'")
+            c.commit()
+            c.close()
+
+    rep = liveness_report(s)
+
+    assert rep["ok"] is False
+    assert target_store in rep["db"]
+    stores = {store["name"]: store for store in rep["stores"]}
+    assert stores[target_store]["ok"] is False

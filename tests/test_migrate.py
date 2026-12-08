@@ -125,9 +125,10 @@ def test_migrate_updates_all_registered_theme_databases(monkeypatch, tmp_path, c
 
     assert cli.main(["migrate"]) == 0
     output = capsys.readouterr().out
-    assert "theme#0" in output
-    assert "theme#1" in output
-    assert "themes=2 succeeded=2 failed=0" in output
+    assert output.count("claire_db (") == 1
+    assert f"claire_db ({s.db_file}): schema_version={dbm.SCHEMA_VERSION}" in output
+    assert "kbs=2" in output
+    assert "databases=1 succeeded=1 failed=0 kbs=2" in output
     for path in (s.db_file, themed.db_file):
         conn = dbm.connect(path)
         try:
@@ -384,7 +385,7 @@ def test_migrate_restores_v12_for_every_active_theme(
     monkeypatch.setattr(cli, "get_settings", lambda: s)
 
     assert cli.main(["migrate"]) == 0
-    assert "themes=2 succeeded=2 failed=0" in capsys.readouterr().out
+    assert "databases=1 succeeded=1 failed=0 kbs=2" in capsys.readouterr().out
     for path in (s.db_file, themed.db_file):
         conn = dbm.connect(path)
         try:

@@ -5233,7 +5233,7 @@ def _migrate_plugin_store(s) -> int:
 def cmd_migrate(_args) -> int:
     """DB 스키마를 명시적으로 초기화/업그레이드하고 버전을 검증한다."""
     from .accounts import new_server
-    from .ops.health import require_current_schema
+    from .ops.health import _group_targets_by_db_path, require_current_schema
 
     s = get_settings()
     # A run that makes the database makes a new server. A new server starts in network mode (owner decision 2026-12-07, accounts.new_server); a database that is there keeps its mode.
@@ -5285,36 +5285,34 @@ def cmd_migrate(_args) -> int:
         print(f"migrate: registry error: {exc}", file=sys.stderr)
         return 1
 
-    failures: list[tuple[int, str, Exception]] = []
-    successes: list[tuple[int, str, int]] = []
-    for theme, theme_settings in targets:
+    grouped = _group_targets_by_db_path(targets)
+    failures: list[tuple[Path, list[Any], Exception]] = []
+    successes: list[tuple[Path, list[Any], int | None, int]] = []
+    for _resolved, theme_settings, themes in grouped:
         conn = None
+        db_file = theme_settings.db_file
         try:
-            conn = dbm.connect(theme_settings.db_file)
+            conn = dbm.connect(db_file)
+            before_version = dbm.stored_schema_version(conn)
             dbm.init_db(conn)
             version = require_current_schema(conn)
-            if is_new_server and Path(theme_settings.db_file).resolve() == Path(s.db_file).resolve():
+            if is_new_server and Path(db_file).resolve() == Path(s.db_file).resolve():
                 new_server.configure_new_server(conn)
                 is_new_server = False
                 print(f"migrate: new server: mode={new_server.NEW_SERVER_MODE} server_tier=none")
-            successes.append((theme.id, theme.label, version))
+            successes.append((db_file, themes, before_version, version))
         except Exception as exc:  # noqa: BLE001
-            failures.append((theme.id, theme.label, exc))
+            failures.append((db_file, themes, exc))
         finally:
             if conn is not None:
                 conn.close()
 
-    for kb_id, label, version in successes:
-        print(
-            f"theme#{kb_id} [{label}]: schema_version={version} "
-            f"expected={dbm.SCHEMA_VERSION} lineage={dbm.SCHEMA_LINEAGE}"
-        )
-    for kb_id, label, exc in failures:
-        print(f"theme#{kb_id} [{label}]: error: {exc}", file=sys.stderr)
-    print(
-        f"migrate: themes={len(targets)} succeeded={len(successes)} "
-        f"failed={len(failures)}"
-    )
+    for db_file, themes, before_version, version in successes:
+        migrated_note = f" (migrated from {before_version})" if before_version is not None and before_version != version else ""
+        print(f"claire_db ({db_file}): schema_version={version}{migrated_note} expected={dbm.SCHEMA_VERSION} lineage={dbm.SCHEMA_LINEAGE} kbs={len(themes)}")
+    for db_file, _themes, exc in failures:
+        print(f"claire_db ({db_file}): error: {exc}", file=sys.stderr)
+    print(f"migrate: databases={len(grouped)} succeeded={len(successes)} failed={len(failures)} kbs={len(targets)}")
     if failures:
         return 1
 
