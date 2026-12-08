@@ -181,7 +181,7 @@
       {
         id: "concise",
         label: tr("rendition.template.concise.label", "간결"),
-        tables: tr("pipeline.neon.rend.concise.tables", "원문 표 미사용"),
+        tables: tr("pipeline.neon.rend.concise.tables", "결과·수치 핵심만 표로 정리"),
         formulas: tr("pipeline.neon.rend.concise.formulas", "대표 공식만 유지"),
         preview: tr("pipeline.neon.rend.concise.preview", "= vLLM 핵심 쟁점 (간결 정리본)\n\n== 1. 핵심 문제\n연속 KV 캐시 예약으로 60% 이상 내부 단편화가 발생합니다.\n== 2. 해법\n비연속 물리 블록 매핑으로 처리량을 높입니다.")
       },

@@ -25,7 +25,7 @@ CASES = [(None, False, 1), (IMAGES, False, 1), (None, True, 2), (IMAGES, True, 2
 
 def test_the_set_has_the_three_owner_templates_with_versions() -> None:
     assert RENDITION_TEMPLATE_IDS == ("standard", "concise", "academic")
-    assert [rendition_template(template_id).version for template_id in RENDITION_TEMPLATE_IDS] == ["standard-v3", "concise-v3", "academic-v3"]
+    assert [rendition_template(template_id).version for template_id in RENDITION_TEMPLATE_IDS] == ["standard-v3", "concise-v4", "academic-v3"]
     assert {"abbreviations", "no_summary"} <= FIXED_RULES
     for template_id in RENDITION_TEMPLATE_IDS:
         template = rendition_template(template_id)
@@ -83,3 +83,14 @@ def test_rules_are_numbered_in_order_without_gaps() -> None:
         assert f"\n{number}. " in built
     assert f"\n{len(concise.rules()) + 1}. " not in built
     assert DEFAULT_FIRST_SECTION not in built
+
+
+def test_concise_template_rules_v4() -> None:
+    built = rendition_template("concise").build_instructions(images=IMAGES, merged=False, scale=1)
+    assert "원문의 결론과 가장 중요한 주장을 `* ` 불릿으로 쓴다. 불릿 하나는 한 문장이다." in built
+    assert "3~5개를" not in built
+    assert "실험 결과, 벤치마크, 비교 수치가 원문에 있을 때 테이블로 작성한다." in built
+    assert "결과와 수치 테이블:" in built
+    assert "원문 테이블 미사용:" not in built
+    assert "간결 정리본에서 `[quote]` 블록은 핵심과 일치할 때 한 곳 이내로만 쓴다." in built
+    assert "[간결 정리본의 그림 규칙] 아래 후보 중 핵심과 일치할 때 그림을 최대 두 개까지만 넣는다." in built

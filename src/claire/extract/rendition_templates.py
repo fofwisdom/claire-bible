@@ -6,13 +6,13 @@ Structure (owner question, 2026-11-25: "기본 원칙을 공통으로 수용하�
 
 - ``CORE_RULES`` (공통 원칙): the 16 rules of the body prompt, in their order. The test checks that a template without changes (``academic``) has all core rules.
 - ``FIXED_RULES``: the core rules that no template replaces (AsciiDoc only, written style, quote rules, emphasis, names, abbreviations, no invented text, truncated sections, no author line, no summary). A template can only add lines to them.
-- ``TRAITS`` (특성): rule texts that more than one template uses instead of a core rule (no tables of the source, representative formulas only).
+- ``TRAITS`` (특성): reusable rule texts that templates can use instead of a core rule (no tables of the source, representative formulas only).
 - Each template has its scope sentence and its changes: replaced slots, added lines, omitted slots, inserted rules. The rules get their numbers when the template builds its instructions.
 
 Templates:
 
 - ``standard`` (기본): traits "no tables of the source" and "representative formulas only" (owner decision O17). The 대표 정리본 of each document uses it.
-- ``concise`` (간결): a short body with a fixed section order, and the same two traits (owner decisions O18 and O20).
+- ``concise`` (간결): a short body with a fixed section order, concise result tables only in ``== 결과와 수치``, and representative formulas only (owner decisions O18 revised 2026-12-08, O20).
 - ``academic`` (학술): no changes, thus the current body prompt (owner decisions O2, O11, and O17). The owner changes it later.
 
 Each body run uses one template (phase E3): the 대표 정리본 of each document uses ``PRIMARY_RENDITION_TEMPLATE``, and an account can select the other templates at ingest or later. A change of the text of a template increments its version (``RenditionTemplate.version``); a body stores the version of its template. A body of before phase E3 has the version ``PRE_TEMPLATE_VERSION`` and counts as the rendition ``standard`` (owner decision O21).
@@ -170,23 +170,23 @@ RENDITION_TEMPLATES: dict[str, RenditionTemplate] = {
     ),
     "concise": RenditionTemplate(
         id="concise",
-        version="concise-v3",
+        version="concise-v4",
         intro=_concise_intro,
         replace={
-            "structure": '간결 구성: 아래 순서의 섹션으로 구성하라. 원문에 해당 내용이 없는 섹션은 만들지 마라. 하위 섹션은 `=== `까지만 쓴다. 단락은 빈 줄로 구분한다.\n   - `== 핵심`: 원문의 결론과 가장 중요한 주장 3~5개를 `* ` 불릿으로 쓴다. 불릿 하나는 한 문장이다.\n   - `== 내용`: 핵심 주장을 뒷받침하는 근거·방법·작동 원리를 짧은 문단 또는 `* ` 불릿으로 쓴다.\n   - `== 결과와 수치`: 실험 결과, 벤치마크, 비교 수치가 원문에 있을 때만 쓴다.\n   - `== 한계`: 원문이 스스로 밝힌 한계·전제·미해결 문제가 있을 때만 쓴다.',
+            "structure": '간결 구성: 아래 순서의 섹션으로 구성하라. 원문에 해당 내용이 없는 섹션은 만들지 마라. 하위 섹션은 `=== `까지만 쓴다. 단락은 빈 줄로 구분한다.\n   - `== 핵심`: 원문의 결론과 가장 중요한 주장을 `* ` 불릿으로 쓴다. 불릿 하나는 한 문장이다.\n   - `== 내용`: 핵심 주장을 뒷받침하는 근거·방법·작동 원리를 짧은 문단 또는 `* ` 불릿으로 쓴다.\n   - `== 결과와 수치`: 실험 결과, 벤치마크, 비교 수치가 원문에 있을 때 테이블로 작성한다.\n   - `== 한계`: 원문이 스스로 밝힌 한계·전제·미해결 문제가 있을 때만 쓴다.',
             "code": '코드 및 설정: 핵심을 보여 주는 몇 줄만 `[source,언어]` 블록으로 남기고, 긴 코드는 그 동작을 한 문장으로 설명하라.',
             "notes": '주석 블록: `[NOTE]`·`[IMPORTANT]` 블록은 쓰지 않는 것을 원칙으로 하고, 배경 전제나 필수 제약조건이 꼭 필요할 때만 한 곳 이내로 쓴다.',
-            "tables": TRAITS["no_source_tables"],
+            "tables": '결과와 수치 테이블: `== 결과와 수치` 섹션에서만 결론을 이해하는 데 필요한 핵심 수치와 비교 항목을 간추려 `|===` 테이블로 작성하라. 옮긴 수치는 반올림하거나 바꾸지 말고 단위와 조건을 함께 적어라. 테이블 내 미디어(이미지·아이콘·뱃지 등)는 제거·생략한다. 그 외 섹션에는 원문 표를 옮기거나 `|===` 테이블을 쓰지 않는다.',
             "formulas": TRAITS["representative_formulas"],
         },
         append={
-            "quotes": "   - 간결 정리본에서 `[quote]` 블록은 꼭 필요할 때 한 곳 이내로만 쓴다.",
+            "quotes": "   - 간결 정리본에서 `[quote]` 블록은 핵심과 일치할 때 한 곳 이내로만 쓴다.",
             "faithful": "    - 간결하게 줄이더라도 원문에 없는 내용으로 빈자리를 채우지 마라. 원문이 짧으면 더 짧게 써라.",
         },
         omit=frozenset({"anchors"}),
         insert_after=(("structure", "trim", '덜어 낼 것과 남길 것:\n   - 덜어 낸다: 역사적 배경, 일반론, 같은 내용의 반복, 사례 나열(대표 사례 하나만 남긴다), 수사적 도입과 맺음말.\n   - 남긴다: 정의, 조건, 수치와 단위, 인과 관계, 고유명사. 수치는 반올림하거나 바꾸지 마라.'),),
         first_section="본문 섹션(`== 핵심`)",
-        image_hint="\n[간결 정리본의 그림 규칙] 아래 후보 중 내용 이해에 꼭 필요한 그림을 최대 두 개까지만 넣는다.\n",
+        image_hint="\n[간결 정리본의 그림 규칙] 아래 후보 중 핵심과 일치할 때 그림을 최대 두 개까지만 넣는다.\n",
     ),
     "academic": RenditionTemplate(id="academic", version="academic-v3", intro=_standard_intro),
 }

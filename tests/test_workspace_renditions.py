@@ -134,7 +134,7 @@ def test_get_document_preserves_pre_template_version_and_template_order(workspac
     body = doc_resp.json()
     assert [(r["template"], r["template_version"], r["is_primary"]) for r in body["renditions"]] == [
         ("standard", PRE_TEMPLATE_VERSION, True),
-        ("concise", "concise-v3", False),
+        ("concise", "concise-v4", False),
         ("academic", "academic-v3", False),
     ]
     assert body["can_add_renditions"] is True
@@ -180,7 +180,7 @@ def test_workspace_e2e_add_concise_rendition_flow(workspace_env) -> None:
     assert std_entry["is_primary"] is True
     assert std_entry["detail_html"] == primary_html_before
     assert concise_entry["is_primary"] is False
-    assert concise_entry["template_version"] == "concise-v3"
+    assert concise_entry["template_version"] == "concise-v4"
     assert concise_entry["detail"].startswith("[mock-detail-adoc] [template: concise]")
     assert concise_entry["detail_format"] == "adoc"
     assert concise_entry["detail_html"]
