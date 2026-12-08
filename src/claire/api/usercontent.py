@@ -382,6 +382,12 @@ def remote_media_urls(db_path: Path | None, *, account_id: int, content_html: st
     when = time.time() if now is None else now
     entries: dict[str, Any] = {}
     urls = federation_media.item_media_urls(content_html, attachments)
+    if db_path is not None and urls:
+        # A URL whose host a moderation rule refuses gets no entry and no proxy address: the render shows only the link (FEDERATED_SERVER_MANAGEMENT_DESIGN.md Section 8.4).
+        from ..federation.media_proxy import rejected_media_urls
+
+        refused = rejected_media_urls(Path(db_path), urls)
+        urls = [url for url in urls if url not in refused]
     if db_path is not None and urls and client_db.client_db_path(db_path).exists():
         conn = client_db.connect_client_existing(client_db.client_db_path(db_path))
         try:

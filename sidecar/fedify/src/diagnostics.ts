@@ -6,19 +6,19 @@
 // - An address (activity ID, actor, object) is in a delivery record only when it is on the origin of the actor of the activity: an address of this server.
 // - The delivery journal sees each outbound inbox POST at the fetch function (`wrap`). Fedify 2.4.6 on Deno sends each knock of a delivery with the global fetch (loopback.ts), so the 401 of a first signature form and the second knock with the other form are two records. An error before the request (the DNS check or the address check of Fedify) does not get to the fetch: `outboxError` records it from the error handler of the outbox queue.
 // - Each failed inbound signature and each delivery gets one log line with the host, the reason or the status, and the activity ID.
+// - The same records feed the sums of the reports about other servers (contract 1.29, server_reports.ts): each knock of a delivery, each refused inbox request, and each activity that a suspend rule refused.
 
 import { classifyError, TRAFFIC_WINDOW_SECONDS } from "./probes.ts";
 import { isKnowledgeDocument } from "./knowledge.ts";
 import type { DeliveryError, DeliveryRecord, Diagnostics, InboundDecisionRecord, InboundRejection, InboundRejectionCount, InboxKind, SignatureForm } from "./internal_api.ts";
 import { logInfo, logWarn } from "./log.ts";
+import { KNOCK_SECONDS, ServerReports } from "./server_reports.ts";
 
 export const DELIVERY_RECORDS_MAX = 500;
 export const INBOUND_RECORDS_MAX = 200;
 export const REJECTION_COUNTS_MAX = 200;
 // The largest JSON size of each list in the heartbeat. The internal API takes a body of 1 MiB at most; the other parts of the heartbeat are small.
 export const DIAGNOSTICS_BYTES = { deliveries: 384 * 1024, inbound_rejections: 96 * 1024, inbound_rejected_by: 64 * 1024, inbound_decisions: 96 * 1024 } as const;
-// One attempt of Fedify ends in 30 seconds (SEND_ACTIVITY_TIMEOUT_MS of Fedify 2.4.6). A second knock comes in this time after a first knock that got an HTTP error.
-const KNOCK_SECONDS = 35;
 const ADDRESS_MAX = 512;
 const TYPE_MAX = 64;
 const HOST_MAX = 255;
@@ -28,6 +28,8 @@ const SHARED_INBOXES_MAX = 4096;
 const TRIES_MAX = 4096;
 const COUNT_KEYS_PER_BUCKET = 500;
 const BUCKET_SECONDS = 3600;
+// The reason of an inbound decision `blocked` when a suspend rule applies to the host of the sender. The sidecar gives this decision to Claire as a refused contact.
+export const SUSPENDED_REASON = "blocked_domain";
 
 // The reason of a failed signature check that Fedify gives to the unverified activity handler (VerifyRequestFailureReason of Fedify 2.4.6).
 export type FedifyFailure = { type: "noSignature" } | { type: "invalidSignature"; keyId?: URL } | { type: "keyFetchError"; keyId: URL; result: { status: number } | { error: Error } };
@@ -178,9 +180,12 @@ export class FederationDiagnostics {
   readonly #sharedInboxes = new Set<string>();
   // The last knock of each activity to each inbox URL: it tells the knock number and the attempt number of the next knock.
   readonly #tries = new Map<string, Try>();
+  // The sums for the reports about other servers (design Sections 6.2 and 7.2). The Sidecar sends them to Claire.
+  readonly reports: ServerReports;
 
   constructor(now: () => number) {
     this.#now = now;
+    this.reports = new ServerReports(now);
   }
 
   noteSharedInbox(url: string | null | undefined): void {
@@ -201,7 +206,8 @@ export class FederationDiagnostics {
         this.#finish(probe, null, deliveryError(error));
         throw error;
       }
-      this.#finish(probe, response.status, null);
+      // Fedify follows a redirect answer with a Location header: that answer is not the outcome of the attempt.
+      this.#finish(probe, response.status, null, response.status >= 300 && response.status < 400 && response.headers.has("location"));
       return response;
     };
   }
@@ -254,7 +260,7 @@ export class FederationDiagnostics {
     }
   }
 
-  #finish(probe: OutboundProbe, status: number | null, error: DeliveryError | null): void {
+  #finish(probe: OutboundProbe, status: number | null, error: DeliveryError | null, redirect = false): void {
     const record: DeliveryRecord = {
       at: probe.at,
       host: host(probe.url),
@@ -275,6 +281,7 @@ export class FederationDiagnostics {
     this.#tries.delete(key);
     if (this.#tries.size >= TRIES_MAX) this.#tries.delete(this.#tries.keys().next().value!);
     this.#tries.set(key, { at: probe.at, knock: probe.knock, attempt: probe.attempt, httpError: status !== null && status >= 400 });
+    this.reports.delivery({ key, host: record.host, knock: probe.knock, status, error, redirect, at: this.#now() });
     const result = status !== null ? `status ${status}` : `error ${error}`;
     const line = `delivery ${record.type ?? "unknown"} ${record.activity_id ?? "(no ID)"} to ${record.host ?? "unknown host"} (${record.inbox} inbox, ${record.kind}, ${record.signature ?? "unsigned"}, knock ${record.knock}, attempt ${record.attempt}): ${result}`;
     if (status !== null && status >= 200 && status < 300) logInfo(line);
@@ -339,12 +346,17 @@ export class FederationDiagnostics {
     }
     count.count += 1;
     count.last_at = now;
+    // A refused contact for Claire (design Section 6.2): only a request to an inbox. A signed read that failed its check is not a contact.
+    if (record.inbox !== null) this.reports.contact(record.host, record.reason, false, now);
     logWarn(`inbound signature rejected from ${record.host ?? "unknown host"} (${record.inbox ?? "no"} inbox, ${record.type ?? "unknown type"}, ${record.signature ?? "unsigned"}): ${record.reason}; activity ${activityId ?? "(no ID)"}`);
   }
 
   // One verified inbound activity that the sidecar dropped or blocked, or that Claire did not accept. The caller writes the log line.
   inboundDecision(entry: Omit<InboundDecisionRecord, "at">): void {
-    this.#push(this.#decisions, { at: this.#now(), ...entry, host: entry.host ? entry.host.toLowerCase().slice(0, HOST_MAX) : null, type: typeText(entry.type), reason: entry.reason === null ? null : reasonCode(entry.reason) }, INBOUND_RECORDS_MAX);
+    const record: InboundDecisionRecord = { at: this.#now(), ...entry, host: entry.host ? entry.host.toLowerCase().slice(0, HOST_MAX) : null, type: typeText(entry.type), reason: entry.reason === null ? null : reasonCode(entry.reason) };
+    this.#push(this.#decisions, record, INBOUND_RECORDS_MAX);
+    // A refused contact for Claire (design Section 6.2): the signature was valid, and the suspend rule of the domain of the sender refused the activity.
+    if (record.decision === "blocked" && record.reason === SUSPENDED_REASON) this.reports.contact(record.host, record.reason, true, record.at);
   }
 
   #prune(now: number): void {

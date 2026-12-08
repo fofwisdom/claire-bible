@@ -9,7 +9,9 @@ The sidecar is the ActivityPub protocol adapter of Claire Bible. Claire is canon
 | `src/internal_api.ts` | Signed client for the internal federation API of Claire, with sealed response shapes |
 | `src/sidecar.ts` | WebFinger, NodeInfo, actor documents, the server actor, and the public self-check |
 | `src/knowledge.ts`, `src/claire_context_v1.json` | Federation of shared knowledge: the local copy of the Claire context document, the collections `/ap/kb` and `/ap/themes`, and the reads of known servers ([`KNOWLEDGE_FEDERATION.md`](../../docs/implementation/KNOWLEDGE_FEDERATION.md) Section 10.6) |
-| `src/main.ts` | Entry point: log, database, Unix socket client, heartbeat, HTTP listener |
+| `src/server_reports.ts` | The sums for the reports about other servers: the outcome of each delivery attempt and each refused inbox request, for each host, since the last report |
+| `src/purge.ts` | Removal of the Fedify store entries (circuit state, public keys, documents, signature form) of a server that an administrator purged |
+| `src/main.ts` | Entry point: log, database, Unix socket client, heartbeat, the loops (tasks, reads, reports about other servers), the last report at `SIGTERM` or `SIGINT`, HTTP listener |
 | `src/log.ts` | Log lines (`logInfo`, `logWarn`, `logError`), the daily log file of `CLAIRE_FEDIFY_LOG_FILE`, and the LogTape sink. The source uses no `console` |
 | `tests/` | Tests against the contract fixtures in `tests/fixtures/federation_contract/` of the repository |
 
@@ -34,6 +36,20 @@ The Python test `tests/test_fedify_sidecar.py` runs the same tests and starts th
 Fedify verifies each inbox activity. Claire makes the decision for each verified activity through `POST /inbox-events` of the internal API. The reference is `docs/implementation/FEDERATION.md` Section 4.3.
 
 The sidecar reads the outbox tasks of Claire each 5 seconds, gives each task to Fedify as a `Create`, an `Update`, or a `Delete` of an `Article` for the followers of the actor, and then acknowledges the task. The reference is Section 4.4 of the same document.
+
+## Rules and Reports for Other Servers
+
+Contract 1.29 of the internal API. The design is [`FEDERATED_SERVER_MANAGEMENT_DESIGN.md`](../../docs/design/FEDERATED_SERVER_MANAGEMENT_DESIGN.md) Sections 6.2, 6.4, 7, 9, and 14.3.
+
+| Internal route | Use in the sidecar |
+| :--- | :--- |
+| `GET /server-rules` (in place of `/domain-blocks`) | The lists `suspended`, `unavailable`, `reject_media`, and `purged`. The sidecar keeps them in memory and reads them again when `server_rules_etag` of `GET /config` changes. A domain of `suspended` and its subdomains are handled as a blocked domain. A host of `unavailable` (exact host) gets no delivery: its followers are not recipients, a task of the knowledge federation for it gets no attempt and no acknowledgement, and a client task or an interaction task whose target is on it is acknowledged as `rejected` with `server_unavailable`. Inbound requests of such a host are processed as each other request. The sidecar does not use `reject_media`. |
+| `POST /delivery-results` | One time each 60 seconds and at the stop: the sum of the delivery attempts for each host since the last report. One attempt has one outcome: the answer of the second knock when Fedify sends one, never the 401 of a first knock. A failed attempt is an attempt without an HTTP 2xx answer. `last_error` is the HTTP status as text, or `dns`, `tls`, `timeout`, `connect`, or `other`. The hosts in `unavailable` of the answer get no delivery at once. |
+| `POST /server-contacts` | One time each 60 seconds and at the stop: the sum of the refused inbox requests for each host and reason. `verified` is false for a failed signature check and true for an activity of a suspended domain with a valid signature (reason `blocked_domain`). |
+| `POST /delivery-gone` | Each inbox that Fedify gave up (`setOutboxPermanentFailureHandler`): reason `http` with the status 404 or 410, or reason `circuit-breaker-ttl` with the status `null`. |
+| `POST /knowledge-server-reads` | NodeInfo is read for each known server; the server actor is read only when the software name is `claire-bible`. The result has `user_count` (`usage.users.total` of NodeInfo). |
+
+A report that Claire did not get keeps its sums for the next report. The circuit breaker of Fedify stays on with its default values; each change of the state of a host is one log line (`circuit breaker of {host}: {state} -> {state}`). For each host in `purged` that is newer than the last purge of that host in this process, the sidecar deletes the entries of the Fedify store that have the host in their key.
 
 ## Dependencies
 

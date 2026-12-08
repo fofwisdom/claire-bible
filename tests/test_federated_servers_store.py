@@ -261,15 +261,17 @@ def test_the_start_after_the_upgrade_shows_the_servers_of_the_existing_data_to_t
 
     b.restart()
     session = b.admin_session()
-    servers = b.request("GET", "/api/admin/federation/known-servers", session=session).json()["servers"]
-    assert [(s["domain"], s["source"], s["verified"], s["created_at"], s["availability"]) for s in servers] == [
-        ("mastodon.example", "existing_data", True, 400.0, "available"),
-        ("misskey.example", "existing_data", True, 800.0, "available"),
-        ("peer.example", "admin", True, 100.0, "available"),
+    servers = b.request("GET", "/api/admin/federation/servers?filter=all", session=session).json()["servers"]
+    # The block of an older version is a rule with "suspend" and makes no known server: the list shows it with ``known`` false.
+    assert [(s["domain"], s["known"], s.get("source"), s.get("verified"), s.get("created_at"), s.get("availability")) for s in servers] == [
+        ("mastodon.example", True, "existing_data", True, 400.0, "available"),
+        ("misskey.example", True, "existing_data", True, 800.0, "available"),
+        ("peer.example", True, "admin", True, 100.0, "available"),
+        ("spam.example", False, None, None, None, None),
     ]
-    blocks = b.request("GET", "/api/admin/federation/domain-blocks", session=session).json()["domain_blocks"]
-    assert blocks == [{"domain": "spam.example", "note": "spam wave", "created_at": 300.0}]
-    assert b.internal("GET", "/domain-blocks").json()["domains"] == ["spam.example"]
+    rule = servers[-1]["moderation"]
+    assert (rule["domain"], rule["severity"], rule["note"], rule["created_at"]) == ("spam.example", "suspend", "spam wave", 300.0)
+    assert b.internal("GET", "/server-rules").json()["suspended"] == ["spam.example"]
     # The sidecar gets each verified server for a read.
     assert b.internal("GET", "/knowledge-server-reads").json()["servers"] == [{"domain": "mastodon.example"}, {"domain": "misskey.example"}, {"domain": "peer.example"}]
 

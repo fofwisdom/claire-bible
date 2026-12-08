@@ -1,4 +1,4 @@
-"""Account federation routes, domain block routes, and the console sections ``/account/federation`` and ``/admin/federation`` (Fedify sidecar design Sections 9.2 and 11, unit FP2-4).
+"""Account federation routes and the console sections ``/account/federation`` and ``/admin/federation`` (Fedify sidecar design Sections 9.2 and 11, unit FP2-4).
 
 The tests examine the interfaces between the routes, ``ROUTE_POLICY``, the stores, and the audit table. The last test uses a real browser.
 """
@@ -24,7 +24,6 @@ from claire.store import auth_db
 from claire.store import db as dbm
 from claire.store import federation as federation_store
 from claire.store.secrets import reset_secret_service
-from tests.auth_helpers import bearer_headers
 
 PUBLIC_URL = "http://127.0.0.1:8765"
 PASSWORD = "Correct-Horse-Battery-123!"
@@ -34,7 +33,6 @@ STALE = 16 * 60.0
 BOB = "https://remote.example/users/bob"
 CAROL = "https://other.example/users/carol"
 DAVE = "https://third.example/users/dave"
-BLOCKS_PATH = "/api/admin/federation/domain-blocks"
 FOLLOWERS_PATH = "/api/federation/followers"
 STATUS_PATH = "/api/federation/status"
 
@@ -124,10 +122,6 @@ def _follow(settings: _Settings, account_id: int, actor_iri: str, *, at: float) 
 
 def _followers(settings: _Settings, account_id: int) -> list[str]:
     return _db(settings, lambda conn: [row.actor_iri for row in federation_store.list_followers(conn, account_id, limit=80)])
-
-
-def _blocks(settings: _Settings) -> list[str]:
-    return _db(settings, lambda conn: [rule.domain for rule in federation_store.list_moderation_rules(conn) if rule.severity == "suspend"])
 
 
 def _audit_rows(settings: _Settings) -> list[tuple[int, str, dict[str, Any] | None]]:
@@ -359,121 +353,6 @@ def test_single_mode_serves_the_account_routes_like_network_mode(tmp_path):
     assert 'id="admin-federation-single-note"' not in admin_page.text
 
 
-# --- /api/admin/federation/domain-blocks ---
-
-
-def test_admin_adds_lists_and_removes_a_domain_block_with_audit_records(env):
-    added = env.client.request("POST", BLOCKS_PATH, session=env.admin, json={"domain": "Spam.Example.", "note": "  spam wave  "})
-    repeated = env.client.request("POST", BLOCKS_PATH, session=env.admin, json={"domain": "spam.example", "note": "a different note"})
-    listed = env.client.request("GET", BLOCKS_PATH, session=env.admin)
-    blocked_in_store = _db(env.settings, lambda conn: federation_store.blocking_domain(conn, "sub.spam.example"))
-    removed = env.client.request("DELETE", BLOCKS_PATH, session=env.admin, json={"domain": "SPAM.example"})
-    removed_again = env.client.request("DELETE", BLOCKS_PATH, session=env.admin, json={"domain": "spam.example"})
-
-    assert added.status_code == 201
-    assert added.json()["created"] is True
-    assert {key: added.json()["domain_block"][key] for key in ("domain", "note")} == {"domain": "spam.example", "note": "spam wave"}
-    assert repeated.status_code == 200
-    assert repeated.json()["created"] is False
-    assert repeated.json()["domain_block"]["note"] == "spam wave"
-    assert listed.status_code == 200
-    assert listed.headers["cache-control"] == "no-store"
-    assert [block["domain"] for block in listed.json()["domain_blocks"]] == ["spam.example"]
-    assert set(listed.json()["domain_blocks"][0]) == {"domain", "note", "created_at"}
-    assert blocked_in_store == "spam.example"
-    assert removed.status_code == 200
-    assert removed.json() == {"removed": True, "domain": "spam.example"}
-    assert removed_again.status_code == 404
-    assert removed_again.json()["error"] == "domain_block_not_found"
-    assert _blocks(env.settings) == []
-    assert _audit_rows(env.settings) == [
-        (1, "federation.domain_block_add", {"domain": "spam.example"}),
-        (1, "federation.domain_block_remove", {"domain": "spam.example"}),
-    ]
-
-
-@pytest.mark.parametrize("domain", ["https://spam.example", "spam.example:8443", "spam.example/path", "spam example", "", ".", "a..b", 5, None])
-def test_domain_block_refuses_a_domain_that_is_not_valid(env, domain):
-    added = env.client.request("POST", BLOCKS_PATH, session=env.admin, json={"domain": domain})
-    removed = env.client.request("DELETE", BLOCKS_PATH, session=env.admin, json={"domain": domain})
-
-    assert added.status_code == 400
-    assert added.json()["error"] == "invalid_domain"
-    assert removed.status_code == 400
-    assert removed.json()["error"] == "invalid_domain"
-    assert _blocks(env.settings) == []
-    assert _audit_rows(env.settings) == []
-
-
-@pytest.mark.parametrize(
-    "method,payload,error",
-    [
-        ("POST", {}, "invalid_request"),
-        ("POST", {"note": "no domain"}, "invalid_request"),
-        ("POST", {"domain": "spam.example", "created_by": 2}, "invalid_request"),
-        ("POST", {"domain": "spam.example", "note": "n" * 201}, "invalid_note"),
-        ("POST", {"domain": "spam.example", "note": 5}, "invalid_note"),
-        ("POST", {"domain": "spam.example", "note": "line\nbreak"}, "invalid_note"),
-        ("DELETE", {}, "invalid_request"),
-        ("DELETE", {"domain": "spam.example", "note": "x"}, "invalid_request"),
-    ],
-)
-def test_domain_block_refuses_a_body_outside_the_model(env, method, payload, error):
-    response = env.client.request(method, BLOCKS_PATH, session=env.admin, json=payload)
-
-    assert response.status_code == 400
-    assert response.json()["error"] == error
-    assert _blocks(env.settings) == []
-
-
-@pytest.mark.parametrize("method,payload", [("GET", None), ("POST", {"domain": "spam.example"}), ("DELETE", {"domain": "kept.example"})])
-def test_member_and_anonymous_principal_cannot_read_or_change_domain_blocks(env, method, payload):
-    _db(env.settings, lambda conn: federation_store.set_moderation_rule(conn, "kept.example", severity="suspend", reject_media=False, reject_reports=False, obfuscate=False, note="", public_comment="", by=1, now=50.0))
-    kwargs = {} if payload is None else {"json": payload}
-
-    for session in (env.alpha_session, None):
-        response = env.client.request(method, BLOCKS_PATH, session=session, **kwargs)
-        # The admin routes hide their existence: the answer is the same 404 as for an unknown path.
-        assert response.status_code == 404
-        assert response.text == "Not Found"
-    assert _blocks(env.settings) == ["kept.example"]
-    assert _audit_rows(env.settings) == []
-
-
-def test_bearer_credential_of_the_admin_cannot_change_domain_blocks(env):
-    _db(env.settings, lambda conn: federation_store.set_moderation_rule(conn, "kept.example", severity="suspend", reject_media=False, reject_reports=False, obfuscate=False, note="", public_comment="", by=1, now=50.0))
-    bearer = bearer_headers(env.settings.db_file, account_id=1, scope="owner")
-
-    added = env.client.request("POST", BLOCKS_PATH, headers=bearer, json={"domain": "spam.example"})
-    removed = env.client.request("DELETE", BLOCKS_PATH, headers=bearer, json={"domain": "kept.example"})
-
-    assert added.status_code == 403
-    assert added.json()["error"] == "step_up_requires_session"
-    assert removed.status_code == 403
-    assert removed.json()["error"] == "step_up_requires_session"
-    assert _blocks(env.settings) == ["kept.example"]
-    assert _audit_rows(env.settings) == []
-
-
-def test_domain_block_change_needs_recent_authentication_and_the_same_origin(env):
-    _db(env.settings, lambda conn: federation_store.set_moderation_rule(conn, "kept.example", severity="suspend", reject_media=False, reject_reports=False, obfuscate=False, note="", public_comment="", by=1, now=50.0))
-    stale = _session(env.settings, 1, authenticated_ago=STALE)
-
-    for method, payload in (("POST", {"domain": "spam.example"}), ("DELETE", {"domain": "kept.example"})):
-        no_step_up = env.client.request(method, BLOCKS_PATH, session=stale, json=payload)
-        cross_origin = env.client.request(method, BLOCKS_PATH, session=env.admin, origin="https://attacker.example", json=payload)
-        no_origin = env.client.request(method, BLOCKS_PATH, session=env.admin, origin=None, json=payload)
-
-        assert no_step_up.status_code == 401
-        assert no_step_up.json() == {"error": "reauth_required", "reauth": "/api/auth/reauth"}
-        assert cross_origin.status_code == 403
-        assert no_origin.status_code == 403
-    # The list has no step-up condition.
-    assert env.client.request("GET", BLOCKS_PATH, session=stale).status_code == 200
-    assert _blocks(env.settings) == ["kept.example"]
-    assert _audit_rows(env.settings) == []
-
-
 # --- Console sections ---
 
 
@@ -501,7 +380,7 @@ def test_settings_section_shows_the_handle_and_the_follower_count_and_no_admin_m
     assert "onclick=" not in body
 
 
-def test_admin_section_shows_the_switch_and_the_blocks_and_is_hidden_from_a_member(env):
+def test_admin_section_shows_the_switch_and_three_tabs_and_is_hidden_from_a_member(env):
     _db(env.settings, lambda conn: federation_store.set_moderation_rule(conn, "spam.example", severity="suspend", reject_media=False, reject_reports=False, obfuscate=False, note="<b>wave</b>", public_comment="", by=1, now=50.0))
 
     admin_page = env.client.request("GET", "/admin/federation", session=env.admin)
@@ -518,9 +397,12 @@ def test_admin_section_shows_the_switch_and_the_blocks_and_is_hidden_from_a_memb
     assert "data-federation-switch" not in body and "data-federation-state" not in body
     assert 'id="admin-federation-readiness-tbody"' in body
     assert 'id="admin-federation-heartbeat"' in body
-    assert '<tr data-domain-block="spam.example">' in body
-    assert "&lt;b&gt;wave&lt;/b&gt;" in body
-    assert "<b>wave</b>" not in body
+    # FEDERATED_SERVER_MANAGEMENT_DESIGN.md Section 11: three tabs. The tab "Domain blocks" is gone; console_admin.js fills the host of the known servers.
+    assert [tab for tab in ("sw", "known", "blocks", "journal") if f'data-tab="{tab}"' in body] == ["sw", "known", "journal"]
+    assert 'id="admin-federation-known-host"' in body and 'id="admin-federation-journal-host"' in body
+    assert "data-domain-block" not in body and "admin-federation-domain-block" not in body
+    # The server does not put the note of a rule into the page.
+    assert "wave" not in body
     assert '<script src="/static/js/console_admin.js" defer></script>' in body
     assert "onclick=" not in body
     assert member_page.status_code == 404
@@ -533,7 +415,7 @@ def test_admin_section_shows_the_switch_and_the_blocks_and_is_hidden_from_a_memb
 # --- End-to-end: the two console sections in a real browser ---
 
 
-def test_e2e_owner_removes_a_follower_and_admin_changes_a_domain_block(tmp_path):
+def test_e2e_owner_removes_a_follower(tmp_path):
     sync_api = pytest.importorskip("playwright.sync_api")
     uvicorn = pytest.importorskip("uvicorn")
     with socket.socket() as probe:
@@ -545,8 +427,6 @@ def test_e2e_owner_removes_a_follower_and_admin_changes_a_domain_block(tmp_path)
     _follow(settings, alpha, BOB, at=100.0)
     _follow(settings, alpha, CAROL, at=101.0)
     owner = _session(settings, alpha)
-    # The admin session is old. Thus the first change opens the step-up dialog.
-    stale_admin = _session(settings, 1, authenticated_ago=STALE)
     app = server.create_app(settings, SimpleNamespace(provider=SimpleNamespace(name="stub")))
     srv = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning", lifespan="on"))
     thread = threading.Thread(target=srv.run, daemon=True)
@@ -583,42 +463,8 @@ def test_e2e_owner_removes_a_follower_and_admin_changes_a_domain_block(tmp_path)
                 assert _followers(settings, alpha) == [CAROL]
                 ctx.close()
 
-                # The admin adds a domain block after the step-up dialog, and removes it.
-                ctx = browser.new_context()
-                ctx.add_cookies([{"name": "claire_session", "value": stale_admin, "url": base}])
-                page = ctx.new_page()
-                page.on("dialog", lambda dialog: dialog.accept())
-                page.goto(f"{base}/admin/federation")
-                page.locator("tr[data-readiness-item='GF1']").wait_for()
-                assert page.locator("tr[data-readiness-item='GF1']").get_attribute("data-readiness-passed") == "1"
-                assert page.locator("#admin-federation-heartbeat").get_attribute("data-heartbeat") == "absent"
-                # The domain blocks are on their own tab of /admin/federation.
-                page.locator("[role='tab'][data-tab='blocks']").click()
-                form = page.locator("#admin-federation-domain-block-form")
-                form.locator("input[name='domain']").fill("Spam.Example")
-                form.locator("input[name='note']").fill("spam wave")
-                form.locator("button[type='submit']").click()
-                modal = page.locator("#console-reauth-modal")
-                modal.wait_for(state="visible")
-                assert _blocks(settings) == []
-                modal.locator("#console-reauth-password").fill(PASSWORD)
-                with page.expect_response(lambda r: r.url.endswith(BLOCKS_PATH) and r.request.method == "POST") as posted:
-                    modal.locator("#console-reauth-form button[type='submit']").click()
-                assert posted.value.status == 201
-                row = page.locator("tr[data-domain-block='spam.example']")
-                row.wait_for()
-                assert "spam wave" in row.inner_text()
-                assert _blocks(settings) == ["spam.example"]
-                with page.expect_response(lambda r: r.url.endswith(BLOCKS_PATH) and r.request.method == "DELETE") as deleted:
-                    row.locator("[data-domain-block-remove]").click()
-                assert deleted.value.status == 200
-                row.wait_for(state="detached")
-                page.locator("tr[data-domain-block-empty]").wait_for()
-                assert _blocks(settings) == []
-                ctx.close()
             finally:
                 browser.close()
     finally:
         srv.should_exit = True
         thread.join(timeout=15)
-    assert [action for _actor, action, _detail in _audit_rows(settings) if action.startswith("federation.")] == ["federation.domain_block_add", "federation.domain_block_remove"]

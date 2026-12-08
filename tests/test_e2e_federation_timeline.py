@@ -137,7 +137,7 @@ def test_e2e_blocks_limits_and_the_actor_rule(env):
     assert _send(env, _event("Create", CAROL, _object(f"{CAROL}/notes/12", CAROL, attachments=[attachment] * 8)))["items"] == 1
 
     # A domain block applies to the author and to the host of the object of an Announce, and to the actor.
-    c.request("POST", "/api/admin/federation/domain-blocks", session=env.admin, json={"domain": "blocked.example"})
+    c.request("PUT", "/api/admin/federation/servers/blocked.example/moderation", session=env.admin, json={"severity": "suspend", "reject_media": False, "reject_reports": False, "obfuscate": False, "note": "", "public_comment": ""})
     assert _send(env, _event("Announce", GROUP, _object("https://forum.example/post/50", "https://blocked.example/users/eve")))["reason"] == "blocked_domain"
     assert _send(env, _event("Announce", GROUP, _object("https://sub.blocked.example/post/51", ERIN)))["reason"] == "blocked_domain"
     assert _send(env, _event("Create", "https://blocked.example/users/eve", _object("https://blocked.example/notes/1", "https://blocked.example/users/eve")))["reason"] == "blocked_domain"

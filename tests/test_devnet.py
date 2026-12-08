@@ -371,11 +371,11 @@ def test_ka1_ka2_readiness_of_both_servers(admins: dict[str, Session]) -> None:
 def test_de4_a_reads_the_server_of_b_through_the_gateway(admins: dict[str, Session]) -> None:
     """Phase DE4: after the admin of A adds b.claire.test as a known server, the sidecar of A reads NodeInfo and the server actor of B through the gateway with TLS and the DNS of the network."""
     a = admins["a"]
-    known = a("POST", "/api/admin/federation/known-servers", {"domain": "b.claire.test"})
+    known = a("POST", "/api/admin/federation/servers", {"domain": "b.claire.test"})
     assert known.status_code in (200, 201), known.text
 
     def read() -> dict | None:
-        for server in a.ok("GET", "/api/admin/federation/known-servers")["servers"]:
+        for server in a.ok("GET", "/api/admin/federation/servers?filter=all")["servers"]:
             if server["domain"] == "b.claire.test" and server["last_read_at"] and server["software_name"]:
                 return server
         return None
@@ -429,14 +429,20 @@ def fill_shared_kb(session: Session, kb_number: str, names: list[str], label: st
 
 
 def known_b(a: Session) -> dict | None:
-    return next((server for server in a.ok("GET", "/api/admin/federation/known-servers")["servers"] if server["domain"] == "b.claire.test"), None)
+    """The entry of b.claire.test on A with the data of the knowledge federation (``kbs``, ``kb_count``, ``kb_read``), or None when B is not a known server of A."""
+    found = a("GET", "/api/admin/federation/servers/b.claire.test")
+    if found.status_code == 404:
+        return None
+    assert found.status_code == 200, found.text
+    detail = found.json()
+    return {**detail["server"], **(detail["knowledge"] or {})}
 
 
 def read_b_again(a: Session) -> None:
-    """A reads the /kb collection of B now: the admin of A removes B as a known server and adds it again (a read of a new known server starts at once). The daily read would come later."""
+    """A reads the /kb collection of B now: the admin of A purges B and adds it again (a read of a new known server starts at once). The daily read would come later."""
     if known_b(a) is not None:
-        a.ok("DELETE", "/api/admin/federation/known-servers", {"domain": "b.claire.test"})
-    a.ok("POST", "/api/admin/federation/known-servers", {"domain": "b.claire.test"})
+        a.ok("POST", "/api/admin/federation/servers/b.claire.test/purge", {"confirm": "b.claire.test"})
+    a.ok("POST", "/api/admin/federation/servers", {"domain": "b.claire.test"})
 
 
 def record_of(a: Session, kb_actor: str) -> dict | None:
@@ -677,7 +683,7 @@ def test_ka3_kf1_servers_know_each_other_a_blocked_server_gets_404_and_the_singl
     The development network has two servers, so B blocks A (the criterion names a third server). The replay of a failed activity is not in this test: no public route makes an activity fail on purpose (tests/test_knowledge_federation_kf1.py has it)."""
     a, b = admins["a"], admins["b"]
     # A knows B by the admin entry (phase DE4); B knows A by the contributions of KF4 (they ran before this test with the same world).
-    known_a = next((server for server in b.ok("GET", "/api/admin/federation/known-servers")["servers"] if server["domain"] == "a.claire.test"), None)
+    known_a = next((server for server in b.ok("GET", "/api/admin/federation/servers?filter=all")["servers"] if server["domain"] == "a.claire.test"), None)
     assert known_a is not None and known_a["server_actor"] == "https://a.claire.test/ap/actors/server", known_a
     # A new server starts in network mode. The admin of B changes B to single mode (B has no member account); then the root of B goes to the page of its admin.
     if b.ok("GET", "/api/admin/server")["mode"] != "single":
@@ -687,7 +693,7 @@ def test_ka3_kf1_servers_know_each_other_a_blocked_server_gets_404_and_the_singl
 
     # B blocks A: the signed read of the /kb collection of B by A gets 404 (unit KF1), and A records the failed read.
     started = time.time()
-    b.ok("POST", "/api/admin/federation/domain-blocks", {"domain": "a.claire.test", "note": "devnet test of KF1"})
+    b.ok("PUT", "/api/admin/federation/servers/a.claire.test/moderation", {"severity": "suspend", "reject_media": False, "reject_reports": False, "obfuscate": False, "note": "devnet test of KF1", "public_comment": ""})
     try:
         read_b_again(a)
 
@@ -699,7 +705,7 @@ def test_ka3_kf1_servers_know_each_other_a_blocked_server_gets_404_and_the_singl
         state = wait_for("the refused read of B by A", refused)
         assert state["last_error"] == "collection_unavailable", state
     finally:
-        b.ok("DELETE", "/api/admin/federation/domain-blocks", {"domain": "a.claire.test"})
+        b.ok("DELETE", "/api/admin/federation/servers/a.claire.test/moderation")
     # Without the block, the next read of A gets the collection again.
     read_b_again(a)
     wait_for("the read of B by A after the block", lambda: record_of(a, world["kb_actor"]))

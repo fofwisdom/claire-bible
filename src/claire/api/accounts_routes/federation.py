@@ -4,7 +4,6 @@ Admin routes. Other principals get the same 404 as for the other admin routes.
 
 - ``GET /api/admin/federation``: the switch state, the server mode, the readiness checks GF1 to GF7, and the last sidecar heartbeat.
 - ``POST /api/admin/federation``: set the switch. The change to ``on`` requires that all readiness checks pass. The change to ``off`` has no readiness condition.
-- ``GET``, ``POST``, ``DELETE /api/admin/federation/domain-blocks``: list, add, and remove a blocked domain. A change requires the same origin and recent authentication, and writes an ``admin_audit`` row.
 - ``GET /admin/federation``: the console section.
 
 Account routes, for the owner of the account, in both server modes.
@@ -38,7 +37,6 @@ from __future__ import annotations
 
 import asyncio
 import time
-import unicodedata
 from typing import Any
 
 from starlette.exceptions import HTTPException
@@ -47,8 +45,6 @@ from starlette.responses import JSONResponse, Response
 from starlette.routing import Route
 
 from ...core import ids
-from ...federation.knowledge import actors as kf_actors
-from ...federation.knowledge import remote_documents, remote_kbs
 from ...accounts import federation_readiness
 from ...extract.rendition_templates import PRIMARY_RENDITION_TEMPLATE
 from ...store import accounts as accounts_store
@@ -69,11 +65,10 @@ from .admin import is_admin
 from .common import AccountsContext, json_error, not_found, open_auth_db, open_client_db, open_db, require_recent_auth, same_origin
 from .console import ADMIN_SPEC_BY_SLUG, _render_console_section
 from . import federation_notes
-from .console_federation_panels import account_federation_status, actor_state, admin_federation_body, domain_block_view
+from .console_federation_panels import account_federation_status, actor_state, admin_federation_body
 
 ADMIN_FEDERATION_API_PATH = "/api/admin/federation"
 ADMIN_FEDERATION_PATH = "/admin/federation"
-ADMIN_DOMAIN_BLOCKS_API_PATH = "/api/admin/federation/domain-blocks"
 FEDERATION_STATUS_API_PATH = "/api/federation/status"
 FEDERATION_FOLLOWERS_API_PATH = "/api/federation/followers"
 FEDERATION_PUBLISH_API_PATH = "/api/federation/publish"
@@ -95,9 +90,6 @@ TIMELINE_PAGE_MAX = 80
 TIMELINE_FILTERS = ("unread", "starred", "mention")
 READING_AUDIT_ACTION = "federation.reading.update"
 DOCUMENT_ID_MAX_LENGTH = 200
-AUDIT_DOMAIN_BLOCK_ADD = "federation.domain_block_add"
-AUDIT_DOMAIN_BLOCK_REMOVE = "federation.domain_block_remove"
-DOMAIN_BLOCK_NOTE_MAX_LENGTH = 200
 ACTOR_IRI_MAX_LENGTH = 2048
 
 _NO_STORE = {"Cache-Control": "no-store"}
@@ -111,16 +103,6 @@ def _heartbeat_view(data_dir: Any) -> dict[str, Any] | None:
     if record is None:
         return None
     return {key: record.get(key) for key in _HEARTBEAT_KEYS}
-
-
-def _clean_note(value: Any) -> str | None:
-    """Return the note without spaces at its ends, or ``None`` when the value is not a short string without control characters."""
-    if not isinstance(value, str):
-        return None
-    note = value.strip()
-    if len(note) > DOMAIN_BLOCK_NOTE_MAX_LENGTH or any(unicodedata.category(ch) in {"Cc", "Cf", "Zl", "Zp"} for ch in note):
-        return None
-    return note
 
 
 def _is_account_owner(principal: Principal) -> bool:
@@ -199,121 +181,6 @@ def routes(ctx: AccountsContext) -> list[Route]:
 
         return JSONResponse(await asyncio.to_thread(_execute), headers=_NO_STORE)
 
-    # --- Domain blocks (design Section 11 item 1) ---
-
-    async def domain_blocks_get(request: Request) -> Response:
-        principal = request_principal(request)
-        if not is_admin(principal):
-            return not_found()
-
-        def _fetch() -> list[dict[str, Any]]:
-            conn = open_db(ctx)
-            try:
-                return [domain_block_view(rule) for rule in federation_store.list_moderation_rules(conn) if rule.severity == "suspend"]
-            finally:
-                conn.close()
-
-        return JSONResponse({"domain_blocks": await asyncio.to_thread(_fetch)}, headers=_NO_STORE)
-
-    async def domain_blocks_post(request: Request) -> Response:
-        principal = request_principal(request)
-        denied = _admin_change_denied(request, principal)
-        if denied is not None:
-            return denied
-        assert principal.account_id is not None
-        admin_id = principal.account_id
-
-        body = await read_json_body(request)
-        if "domain" not in body or not set(body) <= {"domain", "note"}:
-            return json_error(400, "invalid_request", fields=["domain", "note"])
-        note = _clean_note(body.get("note", ""))
-        if note is None:
-            return json_error(400, "invalid_note")
-        try:
-            domain = federation_store.normalize_domain(body["domain"])
-        except ValueError:
-            return json_error(400, "invalid_domain")
-
-        def _execute() -> tuple[dict[str, Any], bool]:
-            conn = open_db(ctx)
-            try:
-                # A block is a moderation rule with ``suspend`` (claire.db version 76). A block that exists is not changed. A rule of another severity becomes a block and keeps its options, its note, and its public comment.
-                existing = federation_store.get_moderation_rule(conn, domain)
-                made = existing is None or existing.severity != "suspend"
-                if existing is None:
-                    _before, block = federation_store.set_moderation_rule(conn, domain, severity="suspend", reject_media=False, reject_reports=False, obfuscate=False, note=note, public_comment="", by=admin_id, now=time.time())
-                elif made:
-                    _before, block = federation_store.set_moderation_rule(conn, domain, severity="suspend", reject_media=existing.reject_media, reject_reports=existing.reject_reports, obfuscate=existing.obfuscate, note=existing.note, public_comment=existing.public_comment, by=admin_id, now=time.time())
-                else:
-                    block = existing
-                assert block is not None
-                # KNOWLEDGE_FEDERATION_DESIGN.md Section 6.3: no exchange of shared knowledge with a blocked domain. Its records in the store of remote knowledge bases, the lists of their documents, and its followers of the knowledge base actors of this server go in the same transaction: after the block ends, that server gets activities again only after a new ``Follow``.
-                remote_kbs.purge_blocked(conn)
-                remote_documents.purge_blocked(conn)
-                kf_actors.purge_blocked_followers(conn)
-                conn.commit()
-            finally:
-                conn.close()
-            if made:
-                # Section 5.1 rule 4: the follows of the blocked domain become rejected, and each gets an undo_follow task.
-                client = open_client_db(ctx)
-                try:
-                    when = time.time()
-                    for f in federation_client_store.follows_on_domain(client, block.domain):
-                        federation_client_store.set_following_state(client, f.id, "rejected", now=when)
-                        federation_client_store.add_client_task(client, account_id=f.account_id, kind="undo_follow", target_iri=f.actor_iri, ref_id=f.id, now=when)
-                    client.commit()
-                finally:
-                    client.close()
-            if made:
-                auth_conn = open_auth_db(ctx)
-                try:
-                    auth_db.record_admin_audit(auth_conn, actor_account_id=admin_id, action=AUDIT_DOMAIN_BLOCK_ADD, detail={"domain": block.domain})
-                finally:
-                    auth_conn.close()
-            return domain_block_view(block), made
-
-        view, made = await asyncio.to_thread(_execute)
-        # An existing block is not changed: its note and its time stay.
-        return JSONResponse({"domain_block": view, "created": made}, status_code=201 if made else 200, headers=_NO_STORE)
-
-    async def domain_blocks_delete(request: Request) -> Response:
-        principal = request_principal(request)
-        denied = _admin_change_denied(request, principal)
-        if denied is not None:
-            return denied
-        assert principal.account_id is not None
-        admin_id = principal.account_id
-
-        body = await read_json_body(request)
-        if set(body) != {"domain"}:
-            return json_error(400, "invalid_request", fields=["domain"])
-        try:
-            domain = federation_store.normalize_domain(body["domain"])
-        except ValueError:
-            return json_error(400, "invalid_domain")
-
-        def _execute() -> bool:
-            conn = open_db(ctx)
-            try:
-                # Only a rule with ``suspend`` is a block: a rule of another severity is not in the list of this route, and this route does not remove it.
-                existing = federation_store.get_moderation_rule(conn, domain)
-                removed = existing is not None and existing.severity == "suspend" and federation_store.remove_moderation_rule(conn, domain)
-                conn.commit()
-            finally:
-                conn.close()
-            if removed:
-                auth_conn = open_auth_db(ctx)
-                try:
-                    auth_db.record_admin_audit(auth_conn, actor_account_id=admin_id, action=AUDIT_DOMAIN_BLOCK_REMOVE, detail={"domain": domain})
-                finally:
-                    auth_conn.close()
-            return removed
-
-        if not await asyncio.to_thread(_execute):
-            return json_error(404, "domain_block_not_found")
-        return JSONResponse({"removed": True, "domain": domain}, headers=_NO_STORE)
-
     # --- Console section /admin/federation ---
 
     async def admin_federation_page(request: Request) -> Response:
@@ -323,8 +190,7 @@ def routes(ctx: AccountsContext) -> list[Route]:
         raw_theme = request.query_params.get("kb") if "kb" in request.query_params else None
 
         def _render() -> Response:
-            body_html, extra = admin_federation_body(ctx)
-            return _render_console_section(ctx, spec=ADMIN_SPEC_BY_SLUG["federation"], principal=principal, raw_theme=raw_theme, custom_body_html=body_html, extra_bootstrap={"admin_federation": extra})
+            return _render_console_section(ctx, spec=ADMIN_SPEC_BY_SLUG["federation"], principal=principal, raw_theme=raw_theme, custom_body_html=admin_federation_body(ctx))
 
         return await asyncio.to_thread(_render)
 
@@ -989,9 +855,6 @@ def routes(ctx: AccountsContext) -> list[Route]:
         Route(FEDERATION_FOLLOWING_API_PATH, federation_following_get, methods=["GET"]),
         Route(FEDERATION_FOLLOWING_API_PATH, federation_following_post, methods=["POST"]),
         Route(FEDERATION_FOLLOWING_API_PATH + "/{following_id}", federation_following_delete, methods=["DELETE"]),
-        Route(ADMIN_DOMAIN_BLOCKS_API_PATH, domain_blocks_get, methods=["GET"]),
-        Route(ADMIN_DOMAIN_BLOCKS_API_PATH, domain_blocks_post, methods=["POST"]),
-        Route(ADMIN_DOMAIN_BLOCKS_API_PATH, domain_blocks_delete, methods=["DELETE"]),
         Route(ADMIN_FEDERATION_PATH, admin_federation_page, methods=["GET"]),
         Route(FEDERATION_STATUS_API_PATH, federation_status_get, methods=["GET"]),
         Route(FEDERATION_FOLLOWERS_API_PATH, federation_followers_get, methods=["GET"]),

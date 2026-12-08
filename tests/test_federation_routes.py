@@ -22,6 +22,7 @@ from starlette.testclient import TestClient
 
 from claire.api import federation_routes, server
 from claire.api.federation_internal import INTERNAL_PREFIX, SIGNATURE_HEADER, TIMESTAMP_HEADER, create_internal_federation_app, ensure_service_key, load_service_key, service_key_path, sign_request
+from claire.federation import known_servers
 from claire.store import accounts as accounts_store
 from claire.store import actor_keys
 from claire.store import auth_db
@@ -34,8 +35,8 @@ NOW = 1_800_000_400
 ALICE_PUBLIC_ID = 116412345678901234
 ALICE_IRI = f"https://claire.example.com/ap/actors/{ALICE_PUBLIC_ID}"
 BOB_IRI = "https://remote.example/users/bob"
-INBOX_EVENT_FIXTURES = ["inbox_event_follow", "inbox_event_accept_follow", "inbox_event_undo_follow", "inbox_event_delete_actor", "inbox_event_update_actor", "inbox_event_blocked_domain", "inbox_event_not_an_actor", "inbox_event_ignored", "inbox_event_like", "inbox_event_undo_like", "inbox_event_no_object"]
-FP2_FIXTURES = ["followers", "followers_next", "followers_not_found", "domain_blocks", *INBOX_EVENT_FIXTURES]
+INBOX_EVENT_FIXTURES = ["inbox_event_follow", "inbox_event_accept_follow", "inbox_event_undo_follow", "inbox_event_delete_actor", "inbox_event_update_actor", "inbox_event_blocked_domain", "inbox_event_not_an_actor", "inbox_event_ignored", "inbox_event_like", "inbox_event_undo_like", "inbox_event_no_object", "inbox_event_reports_rejected"]
+FP2_FIXTURES = ["followers", "followers_next", "followers_not_found", "server_rules", *INBOX_EVENT_FIXTURES]
 FP4_FIXTURES = ["client_tasks", "client_task_ack", "following", "timeline_interest", "timeline_event_create", "timeline_event_announce", "timeline_event_not_public", "timeline_event_delete", "timeline_event_mention", "timeline_event_private_notice"]
 # Contract 1.5 (unit FP4-6): the thread fetch. The test of these fixtures stores its own rows.
 FP46_FIXTURES = ["context_tasks", "context_objects"]
@@ -55,6 +56,8 @@ E9A_FIXTURES = ["object_collection_plus_ones"]
 # Contract 1.23 (phase E7a): the fetches of opinions. ``tests/test_federation_opinions.py`` tests them.
 E7A_FIXTURES = ["opinion_tasks", "opinion_objects"]
 E10A_FIXTURES = ["fill_tasks", "fill_objects"]
+# Contract 1.29 (FEDERATED_SERVER_MANAGEMENT_DESIGN.md Section 14.3): the reports of the sidecar about other servers. ``test_server_reports_agree_with_fixtures`` stores the state before the calls.
+FS_FIXTURES = ["server_contacts", "delivery_results", "delivery_gone"]
 OBJECT_ID = 816412345678901234
 SECOND_OBJECT_ID = 816412345678901235
 GONE_OBJECT_ID = 816412345678901239
@@ -82,6 +85,18 @@ class _Settings:
 
 def fixture(name: str) -> dict:
     return json.loads((FIXTURES / f"{name}.json").read_text(encoding="utf-8"))
+
+
+def _failed_days(conn, host: str, days: int, *, last: float = 1800000300.0) -> None:
+    """Record failed deliveries to ``host`` on ``days`` different UTC days that end with the day of ``last`` (design Section 7.1)."""
+    for day in range(days - 1, -1, -1):
+        known_servers.record_delivery_results(conn, host, succeeded=0, failed=1, last_success_at=None, last_failure_at=last - day * 86400.0, last_error="timeout", now=last - day * 86400.0)
+
+
+def _make_unavailable(conn, host: str) -> None:
+    _failed_days(conn, host, known_servers.UNAVAILABLE_FAILURE_DAYS)
+    server = known_servers.get_server(conn, host)
+    assert server is not None and known_servers.availability(server) == "unavailable"
 
 
 @pytest.fixture(autouse=True)
@@ -174,6 +189,11 @@ def internal(tmp_path):
         for item in reversed(fixture("followers")["response"]["items"] + fixture("followers_next")["response"]["items"]):
             conn.execute("INSERT INTO federation_followers (public_id, account_id, actor_iri, inbox_iri, shared_inbox_iri, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)", (int(item["id"]), alice, item["actor_iri"], item["inbox_iri"], item["shared_inbox_iri"], 1800000300.0, 1800000300.0))
         federation_store.set_moderation_rule(conn, "blocked.example", severity="suspend", reject_media=False, reject_reports=False, obfuscate=False, note="", public_comment="", by=1, now=1800000300.0)
+        # The other lists of ``server_rules.json`` (contract 1.29): a rule that rejects media files, a server that is unavailable, and a purge. A rule that rejects reports is not in the lists (``inbox_event_reports_rejected.json``).
+        federation_store.set_moderation_rule(conn, "media.example", severity="none", reject_media=True, reject_reports=False, obfuscate=False, note="", public_comment="", by=1, now=1800000300.0)
+        federation_store.set_moderation_rule(conn, "noreports.example", severity="none", reject_media=False, reject_reports=True, obfuscate=False, note="", public_comment="", by=1, now=1800000300.0)
+        _make_unavailable(conn, "dead.example")
+        federation_store.record_server_purge(conn, "purged.example", now=1800000300.0)
         bob = conn.execute("SELECT id FROM accounts WHERE username='private_bob'").fetchone()[0]
         conn.execute("INSERT INTO knowledge_bases (id, seq, label, is_personal, is_public, created_at, updated_at, account_id, number) VALUES (?, ?, 'alice public', 0, 1, 1, 1, ?, 516412345678901234)", (ALICE_THEME_ID, ALICE_THEME_ID, alice))
         conn.execute("INSERT INTO knowledge_bases (id, seq, label, is_personal, is_public, created_at, updated_at, account_id, number) VALUES (32, 32, 'carol public', 0, 1, 1, 1, ?, 516412345678901235)", (carol,))
@@ -235,7 +255,7 @@ def _store_fixture_keys(internal: _Internal, account_id: int, name: str) -> None
 
 @pytest.mark.parametrize("name", ["config", "actor_by_username", "actor_by_username_not_found", "actor", "actor_not_found", "actor_keys_not_found", "heartbeat_version_mismatch", *FP2_FIXTURES, *FP3_FIXTURES, *FP4_FIXTURES])
 def test_endpoint_agrees_with_fixture(internal, name):
-    assert federation_routes.CONTRACT_VERSION == "1.28"
+    assert federation_routes.CONTRACT_VERSION == "1.29"
     internal.assert_fixture(name)
 
 
@@ -287,14 +307,14 @@ def test_thread_fetch_agrees_with_fixtures(internal):
 
 
 def test_fixture_files_all_have_a_test(internal):
-    covered = {"config", "heartbeat", "heartbeat_version_mismatch", "actor_by_username", "actor_by_username_not_found", "actor", "actor_not_found", "actor_keys", "actor_keys_not_found", "server_actor_keys", *FP2_FIXTURES, *FP3_FIXTURES, *FP4_FIXTURES, *FP46_FIXTURES, *FP49_FIXTURES, *FP49Q_FIXTURES, *E6_FIXTURES, *E4B_FIXTURES, *E5A_FIXTURES, *E9A_FIXTURES, *E7A_FIXTURES, *E10A_FIXTURES}
+    covered = {"config", "heartbeat", "heartbeat_version_mismatch", "actor_by_username", "actor_by_username_not_found", "actor", "actor_not_found", "actor_keys", "actor_keys_not_found", "server_actor_keys", *FP2_FIXTURES, *FP3_FIXTURES, *FP4_FIXTURES, *FP46_FIXTURES, *FP49_FIXTURES, *FP49Q_FIXTURES, *E6_FIXTURES, *E4B_FIXTURES, *E5A_FIXTURES, *E9A_FIXTURES, *E7A_FIXTURES, *E10A_FIXTURES, *FS_FIXTURES}
     assert {p.stem for p in FIXTURES.glob("*.json")} == covered
     for path in FIXTURES.glob("*.json"):
         assert set(json.loads(path.read_text())) == {"request", "status", "response"}
 
 
 def test_response_models_are_sealed():
-    models = {"config": federation_routes.ConfigResponse, "actor": federation_routes.ActorRecord, "heartbeat": federation_routes.HeartbeatResponse, "actor_keys": federation_routes.ActorKeysResponse, "followers": federation_routes.FollowersResponse, "domain_blocks": federation_routes.DomainBlocksResponse, "inbox_event_follow": federation_routes.InboxEventResponse, "outbox_tasks": federation_routes.OutboxTasksResponse, "outbox_task_ack": federation_routes.OutboxAckResponse, "object": federation_routes.ObjectRecord, "actor_outbox": federation_routes.ActorOutboxResponse, "timeline_event_create": federation_routes.TimelineEventResponse, "timeline_interest": federation_routes.TimelineInterestResponse}
+    models = {"config": federation_routes.ConfigResponse, "actor": federation_routes.ActorRecord, "heartbeat": federation_routes.HeartbeatResponse, "actor_keys": federation_routes.ActorKeysResponse, "followers": federation_routes.FollowersResponse, "server_rules": federation_routes.ServerRulesResponse, "server_contacts": federation_routes.ServerContactsResponse, "delivery_results": federation_routes.DeliveryResultsResponse, "delivery_gone": federation_routes.DeliveryGoneResponse, "inbox_event_follow": federation_routes.InboxEventResponse, "outbox_tasks": federation_routes.OutboxTasksResponse, "outbox_task_ack": federation_routes.OutboxAckResponse, "object": federation_routes.ObjectRecord, "actor_outbox": federation_routes.ActorOutboxResponse, "timeline_event_create": federation_routes.TimelineEventResponse, "timeline_interest": federation_routes.TimelineInterestResponse}
     for name, model in models.items():
         body = fixture(name)["response"]
         model.model_validate(body)
@@ -615,7 +635,7 @@ def test_inbox_event_outside_the_model_is_refused(internal, change):
     assert _follower_rows(internal) == before
 
 
-# --- Followers and domain blocks (design Section 6.2, unit FP2-2) ---
+# --- Followers and the rules for other servers (design Section 6.2, unit FP2-2; contract 1.29) ---
 
 
 def test_follower_pages_have_inbox_addresses_only_and_refuse_a_bad_cursor(internal):
@@ -630,27 +650,250 @@ def test_follower_pages_have_inbox_addresses_only_and_refuse_a_bad_cursor(intern
         assert (response.status_code, response.json()) == (400, {"error": "invalid_request"}), query
 
 
-def test_domain_blocks_have_an_entity_tag_that_config_repeats(internal):
-    first = internal.get("/domain-blocks")
-    etag = first.headers["etag"]
-    assert etag == first.json()["etag"] == internal.get("/config").json()["domain_blocks_etag"]
-
-    path = f"{INTERNAL_PREFIX}/domain-blocks"
-    ts = str(NOW)
-    signed = {TIMESTAMP_HEADER: ts, SIGNATURE_HEADER: sign_request(internal.key, "GET", path, ts, b"")}
-    unchanged = internal.client.get(path, headers={**signed, "If-None-Match": etag})
-    assert (unchanged.status_code, unchanged.content, unchanged.headers["etag"]) == (304, b"", etag)
-    assert internal.client.get(path, headers={**signed, "If-None-Match": '"other"'}).status_code == 200
-
+def _db(internal: _Internal, fn):
     conn = dbm.connect_existing(internal.settings.db_file)
     try:
-        federation_store.set_moderation_rule(conn, "Worse.Example", severity="suspend", reject_media=False, reject_reports=False, obfuscate=False, note="", public_comment="", by=1, now=float(NOW))
+        result = fn(conn)
         conn.commit()
+        return result
     finally:
         conn.close()
-    changed = internal.client.get(path, headers={**signed, "If-None-Match": etag})
-    assert changed.status_code == 200 and changed.json()["domains"] == ["blocked.example", "worse.example"]
-    assert changed.json()["etag"] == internal.get("/config").json()["domain_blocks_etag"] != etag
+
+
+def _known(internal: _Internal, host: str) -> known_servers.KnownServer | None:
+    return _db(internal, lambda conn: known_servers.get_server(conn, host))
+
+
+def _client_db(internal: _Internal):
+    from claire.store import client_db
+
+    return client_db.connect_client_existing(client_db.client_db_path(internal.settings.db_file))
+
+
+def test_server_rules_have_the_entity_tag_of_config_and_the_old_route_is_gone(internal):
+    """Contract 1.29 (FEDERATED_SERVER_MANAGEMENT_DESIGN.md Sections 7.3 and 14.3): the entity tag of the rules is only in ``config``. It changes when one of the four lists changes."""
+    etag = internal.get("/config").json()["server_rules_etag"]
+    assert internal.get("/server-rules").json() == fixture("server_rules")["response"]
+    assert internal.get("/domain-blocks").status_code == 404
+    previous = etag
+    changes = [
+        lambda conn: federation_store.set_moderation_rule(conn, "Worse.Example", severity="suspend", reject_media=False, reject_reports=False, obfuscate=False, note="", public_comment="", by=1, now=float(NOW)),
+        lambda conn: _make_unavailable(conn, "gone.example"),
+        lambda conn: known_servers.restart_delivery(conn, "gone.example", by="admin:1", now=float(NOW)),
+        lambda conn: federation_store.record_server_purge(conn, "purged-too.example", now=float(NOW)),
+        lambda conn: federation_store.set_moderation_rule(conn, "media.example", severity="none", reject_media=False, reject_reports=True, obfuscate=False, note="", public_comment="", by=1, now=float(NOW)),
+    ]
+    for change in changes:
+        _db(internal, change)
+        tag = internal.get("/config").json()["server_rules_etag"]
+        assert tag != previous
+        previous = tag
+    rules = internal.get("/server-rules").json()
+    assert rules == {"suspended": ["blocked.example", "worse.example"], "unavailable": ["dead.example"], "reject_media": [], "purged": [{"host": "purged-too.example", "at": float(NOW)}, {"host": "purged.example", "at": 1800000300.0}]}
+    # A rule that only rejects reports changes no list: the entity tag stays.
+    _db(internal, lambda conn: federation_store.set_moderation_rule(conn, "noreports.example", severity="none", reject_media=False, reject_reports=True, obfuscate=True, note="x", public_comment="", by=1, now=float(NOW)))
+    assert internal.get("/config").json()["server_rules_etag"] == previous
+
+
+def test_server_reports_agree_with_fixtures(internal):
+    """Contract 1.29 (design Sections 6.2, 7.2, and 7.4). ``down.example`` failed on 6 UTC days before the report: the report gives the seventh day."""
+    report_time = fixture("delivery_results")["request"]["body"]["results"][1]["last_failure_at"]
+    _db(internal, lambda conn: _failed_days(conn, "down.example", known_servers.UNAVAILABLE_FAILURE_DAYS - 1, last=report_time - 86400.0))
+    etag = internal.get("/config").json()["server_rules_etag"]
+    for name in FS_FIXTURES:
+        internal.assert_fixture(name)
+
+    # The refused contacts (Section 6.2): a host without a valid signature is not verified; a refusal of a rule is verified. The host of this server gets no row.
+    unsigned, blocked = _known(internal, "unsigned.example"), _known(internal, "sub.blocked.example")
+    assert unsigned is not None and (unsigned.source, unsigned.verified_at, unsigned.rejected_count, unsigned.last_rejected_reason, unsigned.last_contact_at) == ("remote_rejected", None, 3, "key_fetch_failed:timeout", None)
+    assert blocked is not None and (blocked.source, blocked.verified_at is not None, blocked.rejected_count, blocked.last_rejected_reason) == ("remote_rejected", True, 1, "blocked_domain")
+    assert _known(internal, "claire.example.com") is None
+    # The delivery results (Section 7.2): the failure is before the success, so the server is available; the seventh failed day makes ``down.example`` unavailable.
+    remote, down = _known(internal, "remote.example"), _known(internal, "down.example")
+    assert remote is not None and (remote.source, known_servers.availability(remote), remote.delivery_last_success_at, remote.delivery_last_error) == ("local_delivery", "available", 1800000395.0, "503")
+    assert down is not None and (known_servers.availability(down), down.delivery_failure_days, down.delivery_last_error) == ("unavailable", 7, "timeout")
+    assert internal.get("/server-rules").json()["unavailable"] == ["dead.example", "down.example"]
+    assert internal.get("/config").json()["server_rules_etag"] != etag
+    # A second report of the same host does not make it unavailable again.
+    again = internal.call(fixture("delivery_results")["request"])
+    assert again.json() == {"recorded": 2, "unavailable": []}
+    # The gone inbox (Section 7.4): its follower is removed; the server stays a known server.
+    assert [row[1] for row in _follower_rows(internal)] == ["https://remote.example/users/u1", "https://remote.example/users/u3"]
+    assert _known(internal, "remote.example") is not None
+
+
+def test_a_gone_inbox_removes_the_followers_of_both_tables_and_a_circuit_breaker_ttl_removes_nothing(internal):
+    from claire.federation.knowledge import actors as kf_actors
+
+    u1 = "https://remote.example/users/u1"
+    _db(internal, lambda conn: kf_actors.add_follower(conn, 516412345678901234, actor_iri=u1, domain="remote.example", follow_iri=f"{u1}#follows/1", now=float(NOW)))
+    gone = lambda **changes: internal.call({"method": "POST", "path": f"{INTERNAL_PREFIX}/delivery-gone", "body": {"inbox": "https://remote.example/inbox", "status": 404, "reason": "http", "actor_ids": [u1], **changes}})  # noqa: E731
+    assert gone(status=None, reason="circuit-breaker-ttl").json() == {"removed_followers": 0}
+    # Another status removes nothing.
+    assert gone(status=500).json() == {"removed_followers": 0}
+    assert len(_follower_rows(internal)) == 3
+    assert gone().json() == {"removed_followers": 2}
+    assert all(row[1] != u1 for row in _follower_rows(internal))
+    assert _db(internal, lambda conn: conn.execute("SELECT COUNT(*) FROM kf_kb_followers").fetchone()[0]) == 0
+    # The status and the reason must agree.
+    assert gone(status=None).status_code == 400
+    assert gone(reason="circuit-breaker-ttl").status_code == 400
+
+
+@pytest.mark.parametrize(
+    "path, body",
+    [
+        ("/server-contacts", {"contacts": []}),
+        ("/server-contacts", {"contacts": [{"host": "a.example", "reason": "invalid_signature", "verified": False, "count": 1, "last_at": 1.0}] * 201}),
+        ("/server-contacts", {"contacts": [{"host": "a.example", "reason": "Invalid Signature", "verified": False, "count": 1, "last_at": 1.0}]}),
+        ("/server-contacts", {"contacts": [{"host": "a.example", "reason": "invalid_signature", "verified": False, "count": 0, "last_at": 1.0}]}),
+        ("/server-contacts", {"contacts": [{"host": "a.example", "reason": "invalid_signature", "verified": "no", "count": 1, "last_at": 1.0}]}),
+        ("/delivery-results", {"results": []}),
+        ("/delivery-results", {"results": [{"host": "a.example", "succeeded": 0, "failed": 1, "last_success_at": None, "last_failure_at": 1.0, "last_error": "refused"}]}),
+        ("/delivery-results", {"results": [{"host": "a.example", "succeeded": -1, "failed": 1, "last_success_at": None, "last_failure_at": 1.0, "last_error": None}]}),
+        ("/delivery-results", {"results": [{"host": "a.example", "succeeded": 0, "failed": 1, "last_success_at": None, "last_failure_at": 1.0, "last_error": None, "extra": 1}]}),
+        ("/delivery-gone", {"inbox": "https://a.example/inbox", "status": 410, "reason": "gone", "actor_ids": []}),
+        ("/delivery-gone", {"inbox": "https://a.example/inbox", "status": 410, "reason": "http"}),
+    ],
+)
+def test_a_report_outside_the_model_is_refused_and_stores_nothing(internal, path, body):
+    response = internal.call({"method": "POST", "path": f"{INTERNAL_PREFIX}{path}", "body": body})
+    assert (response.status_code, response.json()) == (400, {"error": "invalid_request"})
+    assert _known(internal, "a.example") is None
+
+
+def test_a_report_item_with_a_host_that_is_not_valid_is_skipped(internal):
+    body = {"contacts": [{"host": "bad host", "reason": "invalid_signature", "verified": False, "count": 1, "last_at": 1.0}, {"host": "Good.Example", "reason": "invalid_signature", "verified": False, "count": 2, "last_at": 1.0}]}
+    assert internal.call({"method": "POST", "path": f"{INTERNAL_PREFIX}/server-contacts", "body": body}).json() == {"stored": 1, "skipped": 1}
+    good = _known(internal, "good.example")
+    assert good is not None and good.rejected_count == 2
+
+
+# --- Contacts of other servers (design Section 6.1, unit FS2) ---
+
+
+def test_a_verified_inbound_activity_makes_a_known_server_and_ends_unavailable(internal):
+    assert _known(internal, "remote.example") is None
+    assert _post_event(internal, _event()).json()["decision"] == "accepted"
+    server = _known(internal, "remote.example")
+    assert server is not None and (server.source, server.verified_at, server.last_contact_at) == ("remote_activity", float(NOW), float(NOW))
+    # An activity that Claire ignores is a contact too.
+    internal.now = float(NOW + 600)
+    assert _post_event(internal, _event("Flag", actor={"iri": "https://forum.example/users/erin", "inbox": "https://forum.example/inbox", "shared_inbox": None})).json()["reason"] == "unsupported_type"
+    forum = _known(internal, "forum.example")
+    assert forum is not None and forum.source == "remote_activity"
+    # An inbound activity ends the state ``unavailable`` (Section 7.1 item 4).
+    _db(internal, lambda conn: _make_unavailable(conn, "remote.example"))
+    _post_event(internal, _event("Undo", object_type="Follow"))
+    server = _known(internal, "remote.example")
+    assert server is not None and (known_servers.availability(server), server.delivery_restarted_by, server.last_contact_at, server.source) == ("available", "inbound", float(NOW + 600), "remote_activity")
+
+
+def test_a_blocked_inbound_activity_makes_a_refused_contact_and_an_actor_of_this_server_makes_no_row(internal):
+    assert _post_event(internal, _event(actor={"iri": "https://sub.blocked.example/users/eve", "inbox": "https://sub.blocked.example/inbox", "shared_inbox": None})).json()["reason"] == "blocked_domain"
+    blocked = _known(internal, "sub.blocked.example")
+    assert blocked is not None and (blocked.source, blocked.rejected_count, blocked.last_rejected_reason, blocked.last_contact_at) == ("remote_rejected", 1, "blocked_domain", None)
+    # RD30: an actor of this server uses the same path, but this server is not a known server of itself.
+    local = {"iri": f"https://claire.example.com/ap/actors/{216412345678901234}", "inbox": f"https://claire.example.com/ap/actors/{216412345678901234}/inbox", "shared_inbox": "https://claire.example.com/ap/inbox"}
+    _post_event(internal, _event(actor=local))
+    assert _known(internal, "claire.example.com") is None
+
+
+def test_a_timeline_event_makes_a_contact_and_a_follow_of_an_account_makes_a_local_follow(internal):
+    internal.assert_fixture("timeline_event_create")
+    server = _known(internal, "remote.example")
+    assert server is not None and (server.source, server.last_contact_at) == ("remote_activity", float(NOW))
+    _db(internal, lambda conn: known_servers.remove_server(conn, "remote.example"))
+    internal.assert_fixture("client_tasks")
+    internal.assert_fixture("client_task_ack")
+    followed = _known(internal, "remote.example")
+    assert followed is not None and (followed.source, followed.verified_at, followed.last_contact_at) == ("local_follow", float(NOW), None)
+
+
+def test_a_flag_of_a_domain_that_rejects_reports_is_rejected(internal):
+    flag = fixture("inbox_event_reports_rejected")["request"]["body"]
+    sub = {"iri": "https://sub.noreports.example/users/m", "inbox": "https://sub.noreports.example/inbox", "shared_inbox": None}
+    assert _post_event(internal, {**flag, "actor": sub}).json() == {"decision": "rejected", "reply": None, "reason": "reports_rejected"}
+    # Another type of the same domain and a Flag of another domain are not reports that the option refuses.
+    assert _post_event(internal, {**flag, "type": "Move"}).json()["reason"] == "unsupported_type"
+    assert _post_event(internal, {**flag, "actor": {"iri": BOB_IRI, "inbox": f"{BOB_IRI}/inbox", "shared_inbox": None}}).json()["reason"] == "unsupported_type"
+    # A rule with ``suspend`` refuses the Flag as each other activity.
+    _db(internal, lambda conn: federation_store.set_moderation_rule(conn, "noreports.example", severity="suspend", reject_media=False, reject_reports=True, obfuscate=False, note="", public_comment="", by=1, now=float(NOW)))
+    assert _post_event(internal, flag).json()["reason"] == "blocked_domain"
+
+
+# --- The severity ``limit`` in the inbound paths (design Section 8.3 row 3) ---
+
+
+def _limit(internal: _Internal, domain: str) -> None:
+    _db(internal, lambda conn: federation_store.set_moderation_rule(conn, domain, severity="limit", reject_media=False, reject_reports=False, obfuscate=False, note="", public_comment="", by=1, now=float(NOW)))
+
+
+def _timeline_items(internal: _Internal) -> list[tuple]:
+    client = _client_db(internal)
+    try:
+        return [tuple(r) for r in client.execute("SELECT account_id, object_iri FROM federation_timeline_items ORDER BY id")]
+    finally:
+        client.close()
+
+
+def _notifications(internal: _Internal) -> int:
+    client = _client_db(internal)
+    try:
+        return int(client.execute("SELECT COUNT(*) FROM notifications").fetchone()[0])
+    finally:
+        client.close()
+
+
+def test_limit_hides_a_mention_and_a_boost_of_an_author_that_the_account_does_not_follow(internal):
+    _limit(internal, "remote.example")
+    _limit(internal, "forum.example")
+    before = _notifications(internal)
+    # A mention of bob (not followed): no timeline item and no notification. The reply is an opinion on the published document of alice; the effect of ``limit`` on opinions is in the view of the opinions (design Section 8.3 row 4).
+    assert internal.call(fixture("timeline_event_mention")["request"]).status_code == 200
+    # A boost by dan (followed) of a post of erin (not followed, on a limited domain): no item.
+    boost = internal.call(fixture("timeline_event_announce")["request"]).json()
+    assert (boost["decision"], boost["items"]) == ("ignored", 0)
+    assert _timeline_items(internal) == []
+    assert _notifications(internal) == before
+    # A post of dan, whom the account follows, is an item as before.
+    internal.assert_fixture("timeline_event_create")
+    assert [row[1] for row in _timeline_items(internal)] == [fixture("timeline_event_create")["request"]["body"]["object"]["object_iri"]]
+
+
+def test_a_mention_without_limit_is_an_item(internal):
+    internal.assert_fixture("timeline_event_mention")
+    assert len(_timeline_items(internal)) == 1
+
+
+# --- No delivery to an unavailable server (design Section 7.3 item 3, decision A8) ---
+
+
+def test_a_client_task_for_an_unavailable_server_is_rejected_with_server_unavailable(internal):
+    _db(internal, lambda conn: _make_unavailable(conn, "remote.example"))
+    assert internal.get("/client-tasks").json() == {"tasks": []}
+    client = _client_db(internal)
+    try:
+        assert [tuple(r) for r in client.execute("SELECT id, status, error_code FROM federation_client_outbox WHERE id IN (1, 2) ORDER BY id")] == [(1, "rejected", "server_unavailable"), (2, "rejected", "server_unavailable")]
+        assert client.execute("SELECT state FROM federation_following WHERE id=1").fetchone()[0] == "rejected"
+    finally:
+        client.close()
+
+
+def test_a_follow_that_resolves_to_an_unavailable_server_is_rejected(internal):
+    internal.assert_fixture("client_tasks")
+    _db(internal, lambda conn: _make_unavailable(conn, "remote.example"))
+    ack = internal.call(fixture("client_task_ack")["request"])
+    assert ack.json() == {"id": 1, "status": "rejected"}
+    client = _client_db(internal)
+    try:
+        assert tuple(client.execute("SELECT error_code FROM federation_client_outbox WHERE id=1").fetchone()) == ("server_unavailable",)
+        assert client.execute("SELECT state FROM federation_following WHERE id=1").fetchone()[0] == "rejected"
+    finally:
+        client.close()
+    # The acknowledgement of the sidecar can give the same code (contract 1.29).
+    reject = internal.call({"method": "POST", "path": f"{INTERNAL_PREFIX}/client-tasks/2/ack", "body": {"result": "rejected", "error_code": "server_unavailable", "actor": None}})
+    assert reject.json() == {"id": 2, "status": "rejected"}
 
 
 # --- Outbox tasks, objects, and the outbox collection (design Sections 6.2 and 9.3, unit FP3-2) ---
@@ -1160,15 +1403,15 @@ def test_e2e_follow_events_through_the_internal_socket(tmp_path):
             assert call("POST", "/inbox-events", event("Follow", "x", actor={"iri": f"{origin}/users/x", "inbox": f"{origin}/users/x/inbox", "shared_inbox": None})).json()["reason"] == "invalid_actor"
 
             # A block from a different connection (the admin API of a later unit) has an effect on the next event.
-            before = call("GET", "/config").json()["domain_blocks_etag"]
+            before = call("GET", "/config").json()["server_rules_etag"]
             conn = dbm.connect_existing(data_dir / "claire.db")
             try:
                 federation_store.set_moderation_rule(conn, "127.0.0.1", severity="suspend", reject_media=False, reject_reports=False, obfuscate=False, note="", public_comment="", by=1, now=time.time())
                 conn.commit()
             finally:
                 conn.close()
-            blocks = call("GET", "/domain-blocks").json()
-            assert blocks["domains"] == ["127.0.0.1"] and blocks["etag"] == call("GET", "/config").json()["domain_blocks_etag"] != before
+            rules = call("GET", "/server-rules").json()
+            assert rules["suspended"] == ["127.0.0.1"] and call("GET", "/config").json()["server_rules_etag"] != before
             assert call("POST", "/inbox-events", event("Follow", "eve")).json() == {"decision": "rejected", "reply": None, "reason": "blocked_domain"}
 
             conn = dbm.connect_existing(data_dir / "claire.db")

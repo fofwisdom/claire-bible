@@ -1,0 +1,18 @@
+{
+  "request": {
+    "method": "POST",
+    "path": "/internal/federation/v1/delivery-gone",
+    "body": {
+      "inbox": "https://remote.example/users/u2/inbox",
+      "status": 410,
+      "reason": "http",
+      "actor_ids": [
+        "https://remote.example/users/u2"
+      ]
+    }
+  },
+  "status": 200,
+  "response": {
+    "removed_followers": 1
+  }
+}

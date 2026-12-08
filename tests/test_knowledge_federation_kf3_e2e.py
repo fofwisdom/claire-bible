@@ -108,7 +108,7 @@ def test_kf3_curation_across_servers_then_a_revision_and_a_removal_at_the_origin
     a_signer = server_actor(a.origin)
     a.db(lambda conn: known_servers.note_contact(conn, "b.example", source="admin", added_by=1, now=a.now))
     assert a.internal("GET", "/knowledge-server-reads").json() == {"servers": [{"domain": "b.example"}]}
-    assert a.internal("POST", "/knowledge-server-reads", {"domain": "b.example", "ok": True, "server_actor": server_actor(b.origin), "software_name": "claire-bible", "software_version": "1.0.0", "shared_kb_count": None, "error": None}).status_code == 200
+    assert a.internal("POST", "/knowledge-server-reads", {"domain": "b.example", "ok": True, "server_actor": server_actor(b.origin), "software_name": "claire-bible", "software_version": "1.0.0", "shared_kb_count": None, "user_count": None, "error": None}).status_code == 200
     assert a.internal("GET", "/knowledge-kb-reads").json()["reads"] == [{"domain": "b.example", "url": "https://b.example/ap/kb"}]
     page = b.internal("GET", f"/knowledge-collections/kb?signer={a_signer}&page=true").json()["document"]
     assert a.internal("POST", "/knowledge-kb-reads", {"domain": "b.example", "items": page["orderedItems"], "complete": True, "error": None}).json()["stored"] == 1

@@ -1,0 +1,33 @@
+{
+  "request": {
+    "method": "POST",
+    "path": "/internal/federation/v1/delivery-results",
+    "body": {
+      "results": [
+        {
+          "host": "remote.example",
+          "succeeded": 2,
+          "failed": 1,
+          "last_success_at": 1800000395.0,
+          "last_failure_at": 1800000390.0,
+          "last_error": "503"
+        },
+        {
+          "host": "down.example",
+          "succeeded": 0,
+          "failed": 4,
+          "last_success_at": null,
+          "last_failure_at": 1800000398.0,
+          "last_error": "timeout"
+        }
+      ]
+    }
+  },
+  "status": 200,
+  "response": {
+    "recorded": 2,
+    "unavailable": [
+      "down.example"
+    ]
+  }
+}

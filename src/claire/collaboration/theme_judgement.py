@@ -158,6 +158,17 @@ def signature_keys(row: dict[str, Any]) -> set[Key]:
     return set(_signature_from_row(row, is_shared=True).weights)
 
 
+def limited_remote_kb_ids(conn: sqlite3.Connection) -> set[int]:
+    """The records of remote knowledge bases whose server has the severity ``limit`` (FEDERATED_SERVER_MANAGEMENT_DESIGN.md Section 8.3): they get no computed membership of a local theme."""
+    from ..store import federation as federation_store
+
+    domains = {str(row[0]) for row in conn.execute("SELECT DISTINCT domain FROM kf_remote_knowledge_bases").fetchall()}
+    limited = sorted(domain for domain in domains if federation_store.limiting_domain(conn, domain) is not None)
+    if not limited:
+        return set()
+    return {int(row[0]) for row in conn.execute(f"SELECT id FROM kf_remote_knowledge_bases WHERE domain IN ({','.join('?' for _ in limited)})", limited).fetchall()}
+
+
 def remote_signature(kb: Any) -> Signature | None:
     """The signature of a remote knowledge base (a record of ``knowledge_federation.remote_kbs``), or None when its server gave no signature. ``kb_id`` is the number of the record, which is not a number of ``knowledge_bases``: the caller keeps the two kinds apart."""
     from ..federation.knowledge import remote_kbs
@@ -464,7 +475,9 @@ def _plan(conn: sqlite3.Connection, knowledge_bases: list[dict[str, Any]], setti
     from ..federation.knowledge import remote_kbs
 
     remote_excluded = {(int(m["theme_id"]), int(m["remote_kb_id"])) for m in themes_store.remote_members(conn, include_excluded=True) if m["excluded"]}
-    remote_signatures = [signature for signature in (remote_signature(kb) for kb in remote_kbs.list_all(conn)) if signature is not None]
+    # A knowledge base of a server with the severity ``limit`` gets no computed membership of a local theme (FEDERATED_SERVER_MANAGEMENT_DESIGN.md Section 8.3). A pin of the admin stays: it is a decision of the admin for that knowledge base.
+    limited = limited_remote_kb_ids(conn)
+    remote_signatures = [signature for signature in (remote_signature(kb) for kb in remote_kbs.list_all(conn) if kb.id not in limited) if signature is not None]
     # The themes that exist come first, in the sequence of their IDs; with the same score, the first theme stays.
     ordered = sorted(range(len(plan.targets)), key=lambda i: (plan.targets[i].theme_id is None, plan.targets[i].theme_id or 0, i))
     for knowledge_type in themes_store.KNOWLEDGE_TYPES:

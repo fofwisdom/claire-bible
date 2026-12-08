@@ -203,8 +203,8 @@ def offer_contribution(ctx: journal.HandlerContext, entry: journal.JournalEntry,
     grant_valid = capability is not None and grants.valid(ctx.conn, str(capability), kb_number=number, actor_iri=actor, now=ctx.now)
     settings = reputation.read_settings(ctx.conn)
     level, _rate, _count = reputation.compute_remote(ctx.conn, actor, now=ctx.now, settings=settings)
-    # The rules of a collaborator (shared knowledge base design Sections 6.2 rule 2 and 8.6): no approval, unless the reputation on this server is ``low``.
-    approved = grant_valid and not reputation.needs_approval(level)
+    # The rules of a collaborator (shared knowledge base design Sections 6.2 rule 2 and 8.6): no approval, unless the reputation on this server is ``low``. A server with the severity ``limit``: each offer waits for a review, also with a grant and with ``kb_auto_contribution`` on (FEDERATED_SERVER_MANAGEMENT_DESIGN.md Section 8.3).
+    approved = grant_valid and not reputation.needs_approval(level) and federation_store.limiting_domain(ctx.conn, entry.actor_domain) is None
     if not approved:
         account_limit = min(limits["remote_account_pending_limit"], reputation.pending_limit(settings, level))
         if kb_collab.pending_count_remote(ctx.conn, kb_id=kb_id, credit_iri=actor) >= account_limit:

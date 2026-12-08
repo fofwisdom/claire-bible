@@ -13,14 +13,16 @@ import json
 import re
 import sqlite3
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Callable
 
 __all__ = [
     "MediaEntry",
     "delete_entries",
+    "entries_of_hosts",
     "evictable_hashes",
     "get_entry",
     "item_media_urls",
+    "item_row_urls",
     "media_kind",
     "orphan_hashes",
     "register_urls",
@@ -28,6 +30,7 @@ __all__ = [
     "store_key",
     "touch",
     "url_hash",
+    "url_host",
 ]
 
 REMOTE_URL_MAX_LENGTH = 2048
@@ -149,13 +152,36 @@ def orphan_hashes(conn: sqlite3.Connection) -> list[str]:
         return []
     used: set[str] = set()
     for content_html, attachments_json in conn.execute("SELECT content_html, attachments_json FROM federation_timeline_items"):
-        try:
-            attachments = json.loads(attachments_json or "[]")
-        except ValueError:
-            attachments = []
-        for url in item_media_urls(str(content_html or ""), attachments if isinstance(attachments, list) else []):
+        for url in item_row_urls(content_html, attachments_json):
             used.add(url_hash(url))
     return sorted(cached - used)
+
+
+def url_host(url: str) -> str | None:
+    """The host of a remote URL, lowercase, in ASCII (punycode), without the port and a trailing dot, or ``None`` for a URL without a valid ``http`` or ``https`` host."""
+    from .federation import iri_host
+
+    return iri_host(url)
+
+
+def entries_of_hosts(conn: sqlite3.Connection, match_host: Callable[[str], bool]) -> list[MediaEntry]:
+    """The entries whose URL host is a host for which ``match_host`` is true (FEDERATED_SERVER_MANAGEMENT_DESIGN.md Section 8.4), in the order of the hash. The comparison uses the host of the URL, not the text of the URL."""
+    rows = conn.execute("SELECT url_hash, remote_url, store_key, media_type, byte_size, state, fetched_at, last_access_at FROM federation_media_cache ORDER BY url_hash").fetchall()
+    out = []
+    for row in rows:
+        host = url_host(str(row[1]))
+        if host is not None and match_host(host):
+            out.append(_entry(row))
+    return out
+
+
+def item_row_urls(content_html: Any, attachments_json: Any) -> list[str]:
+    """The media URLs of one stored timeline item (its columns ``content_html`` and ``attachments_json``). An attachment list that is not valid JSON has no URL."""
+    try:
+        attachments = json.loads(attachments_json or "[]")
+    except ValueError:
+        attachments = []
+    return item_media_urls(str(content_html or ""), attachments if isinstance(attachments, list) else [])
 
 
 def delete_entries(conn: sqlite3.Connection, hashes: list[str]) -> list[str]:

@@ -7893,7 +7893,7 @@ def create_app(
                     actor_ids = {int(row[0]) for row in conn.execute("SELECT id FROM accounts WHERE status='active' AND username IS NOT NULL")}
                     moderator = viewer is not None and viewer.scope == "owner" and (viewer.account_id == int(note.account_id) or viewer.server_role == "admin")
                     frame_url_fn = _opinion_frame_url_fn(object_iri)
-                    view = opinions_mod.opinions_view(conn, client, object_iri=object_iri, object_public_id=int(note.public_id), origin=origin, handle_host=runtime_cfg.handle_host, actor_ids=actor_ids, now=time.time(), moderator=moderator, frame_base=None if frame_url_fn is not None else request.url.path, frame_url_fn=frame_url_fn)
+                    view = opinions_mod.opinions_view(conn, client, object_iri=object_iri, object_public_id=int(note.public_id), origin=origin, handle_host=runtime_cfg.handle_host, actor_ids=actor_ids, now=time.time(), reader_account_id=None if viewer is None else viewer.account_id, moderator=moderator, frame_base=None if frame_url_fn is not None else request.url.path, frame_url_fn=frame_url_fn)
                     author_handle = None if (viewer is not None and viewer.account_id == int(note.account_id)) else note_handle(f"@{author_row[1]}@{runtime_cfg.handle_host}")
                     view["actions"] = _opinions_actions_payload(client, viewer=viewer, actor_ids=actor_ids, object_iri=object_iri, opinions=view["opinions"], is_post=True, author_handle=author_handle)
                     view["origin_url"] = permalinks.permalink_url(origin, found.token)
@@ -7944,7 +7944,7 @@ def create_app(
                 # The author of the object and a server admin can hide an opinion (Section 5.11 D5).
                 moderator = viewer is not None and viewer.scope == "owner" and (viewer.account_id == author_account_id or viewer.server_role == "admin")
                 frame_url_fn = _opinion_frame_url_fn(object_iri)
-                view = opinions_mod.opinions_view(conn, client, object_iri=object_iri, object_public_id=public_id, origin=origin, handle_host=runtime_cfg.handle_host, actor_ids=actor_ids, now=time.time(), moderator=moderator, frame_base=None if frame_url_fn is not None else request.url.path, frame_url_fn=frame_url_fn)
+                view = opinions_mod.opinions_view(conn, client, object_iri=object_iri, object_public_id=public_id, origin=origin, handle_host=runtime_cfg.handle_host, actor_ids=actor_ids, now=time.time(), reader_account_id=None if viewer is None else viewer.account_id, moderator=moderator, frame_base=None if frame_url_fn is not None else request.url.path, frame_url_fn=frame_url_fn)
                 is_post = template in (None, PRIMARY_RENDITION_TEMPLATE)
                 author_handle = None if (viewer is not None and viewer.account_id == author_account_id) else next((note_handle(f"@{row[0]}@{runtime_cfg.handle_host}") for row in conn.execute("SELECT username FROM accounts WHERE id=? AND username IS NOT NULL", (author_account_id,))), None)
                 view["actions"] = _opinions_actions_payload(client, viewer=viewer, actor_ids=actor_ids, object_iri=object_iri, opinions=view["opinions"], is_post=is_post, author_handle=author_handle)
@@ -7961,6 +7961,7 @@ def create_app(
         """``GET /silvercord/{token}/opinions/{key}`` and ``GET /silvercord/{token}/renditions/{template}/opinions/{key}``: the formatted body and the attachments of one opinion of the document or note, as a page for a sandbox frame."""
         from . import usercontent
         from ..store import federation_notes as notes_store
+        from ..federation import moderation as federation_moderation
         from ..store import federation_opinions as opinions_store
         from .accounts_routes import rendition_marks
 
@@ -7977,6 +7978,9 @@ def create_app(
         if found.gone_at is not None or gone:
             return PlainTextResponse("Gone", status_code=410)
         origin = s.public_url.rstrip("/") if getattr(s, "public_url", "") else _public_origin(request)
+        # An opinion of an author on a host with the severity ``limit`` has no frame for a reader that does not follow the author, as it is not in the view of the opinions (FEDERATED_SERVER_MANAGEMENT_DESIGN.md Section 8.3).
+        viewer = await resolve_optional_session_principal(runtime_cfg, request.scope)
+        reader_account_id = None if viewer is None else viewer.account_id
 
         if found.kind == "note":
             if template is not None:
@@ -7995,7 +7999,9 @@ def create_app(
                     if author_row is None or str(author_row[0]) != "active" or not author_row[1]:
                         return 404, None
                     opinion = next((o for o in opinions_store.opinions_of(client, f"{origin}/ap/objects/{note.public_id}") if opinions_store.opinion_key(o.opinion_iri) == key), None)
-                    return (404, None) if opinion is None else (200, opinion)
+                    if opinion is None or federation_moderation.limit_hides(conn, client, account_id=reader_account_id, author_iri=opinion.author_iri):
+                        return 404, None
+                    return 200, opinion
                 finally:
                     client.close()
                     conn.close()
@@ -8023,15 +8029,18 @@ def create_app(
             conn = dbm.connect_existing(s.db_file, readonly=True)
             try:
                 target = rendition_marks.local_rendition_object(conn, kb_id=kb.id, document_id=found.target, template=template or PRIMARY_RENDITION_TEMPLATE, include_withdrawn=True)
+                if target is None:
+                    return None
+                client = client_db.connect_client_existing(client_db.client_db_path(s.db_file))
+                try:
+                    opinion = next((o for o in opinions_store.opinions_of(client, f"{origin}/ap/objects/{target[0]}") if opinions_store.opinion_key(o.opinion_iri) == key), None)
+                    if opinion is not None and federation_moderation.limit_hides(conn, client, account_id=reader_account_id, author_iri=opinion.author_iri):
+                        return None
+                    return opinion
+                finally:
+                    client.close()
             finally:
                 conn.close()
-            if target is None:
-                return None
-            client = client_db.connect_client_existing(client_db.client_db_path(s.db_file))
-            try:
-                return next((o for o in opinions_store.opinions_of(client, f"{origin}/ap/objects/{target[0]}") if opinions_store.opinion_key(o.opinion_iri) == key), None)
-            finally:
-                client.close()
 
         opinion = await asyncio.to_thread(_opinion)
         if opinion is None:
@@ -8079,7 +8088,7 @@ def create_app(
                     client.commit()
                 actor_ids = {int(r[0]) for r in conn.execute("SELECT id FROM accounts WHERE status='active' AND username IS NOT NULL")}
                 frame_url_fn = _opinion_frame_url_fn(copy.iri)
-                view = opinions_mod.opinions_view(conn, client, object_iri=copy.iri, object_public_id=None, origin=origin, handle_host=runtime_cfg.handle_host, actor_ids=actor_ids, now=time.time(), frame_base=None if frame_url_fn is not None else request.url.path, frame_url_fn=frame_url_fn)
+                view = opinions_mod.opinions_view(conn, client, object_iri=copy.iri, object_public_id=None, origin=origin, handle_host=runtime_cfg.handle_host, actor_ids=actor_ids, now=time.time(), reader_account_id=None if viewer is None else viewer.account_id, frame_base=None if frame_url_fn is not None else request.url.path, frame_url_fn=frame_url_fn)
                 author_handle = None if not copy.account_handle else note_handle(copy.account_handle)
                 view["actions"] = _opinions_actions_payload(client, viewer=viewer, actor_ids=actor_ids, object_iri=copy.iri, opinions=view["opinions"], is_post=copy.rendition_of is None, author_handle=author_handle, remote_object=True)
                 view["origin_url"] = copy.url or copy.iri

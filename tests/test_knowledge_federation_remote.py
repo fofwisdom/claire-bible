@@ -169,7 +169,7 @@ def test_a_complete_read_and_a_domain_block_remove_records_with_their_theme_memb
     assert len(a.db(lambda conn: themes_store.remote_members(conn, theme_id=theme_id))) == 1
     # A domain block of the admin removes the records of the domain; the block of a parent domain applies too.
     session = a.admin_session()
-    assert a.request("POST", "/api/admin/federation/domain-blocks", session=session, json={"domain": "b.example", "note": "test"}).status_code == 201
+    assert a.request("PUT", "/api/admin/federation/servers/b.example/moderation", session=session, json={"severity": "suspend", "reject_media": False, "reject_reports": False, "obfuscate": False, "note": "test", "public_comment": ""}).status_code == 200
     assert a.db(remote_kbs.list_all) == []
     assert a.db(lambda conn: themes_store.remote_members(conn, theme_id=theme_id)) == []
     assert a.db(lambda conn: remote_kbs.read_state(conn, "b.example")) is None

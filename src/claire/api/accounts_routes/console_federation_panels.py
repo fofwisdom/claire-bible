@@ -16,7 +16,7 @@ from ...i18n import t
 from ...store import accounts as accounts_store
 from ...store import federation as federation_store
 from ...store import federation_client as federation_client_store
-from .common import AccountsContext, escape, format_ts_html, open_db, t_code
+from .common import AccountsContext, escape, open_db, t_code
 from .console_ui import (
     console_actions,
     console_card,
@@ -35,7 +35,6 @@ __all__ = [
     "account_federation_status",
     "actor_state",
     "admin_federation_body",
-    "domain_block_view",
     "settings_federation_body",
 ]
 
@@ -83,11 +82,6 @@ def account_federation_status(ctx: AccountsContext, conn: sqlite3.Connection, ac
         # Outbox tasks that the sidecar did not take or did not acknowledge.
         "pending_tasks": federation_store.count_pending_tasks(conn, account.id),
     }
-
-
-def domain_block_view(block: federation_store.ModerationRule) -> dict[str, Any]:
-    """Return the API form of one blocked domain (a moderation rule with ``suspend``). The account that made the block is not in the result."""
-    return {"domain": block.domain, "note": block.note, "created_at": block.created_at}
 
 
 # --- /account/federation -------------------------------------------------------
@@ -140,20 +134,6 @@ def settings_federation_body(ctx: AccountsContext, *, account: accounts_store.Ac
 # --- /admin/federation ----------------------------------------------------------
 
 
-def _domain_block_rows_html(blocks: list[federation_store.ModerationRule]) -> str:
-    if not blocks:
-        return f'<tr data-domain-block-empty><td colspan="4" style="color:var(--muted);text-align:center;">{escape(t("console.federation.blocks.empty"))}</td></tr>'
-    return "".join(
-        f'<tr data-domain-block="{escape(block.domain)}">'
-        f'<td><code class="pref-mono">{escape(block.domain)}</code></td>'
-        f"<td>{escape(block.note)}</td>"
-        f"<td>{format_ts_html(block.created_at)}</td>"
-        f'<td><button type="button" class="pref-btn pref-btn-danger" data-domain-block-remove="{escape(block.domain)}">{escape(t("console.federation.blocks.remove"))}</button></td>'
-        "</tr>"
-        for block in blocks
-    )
-
-
 # The settings whose stored unit is bytes. The form shows them in MiB.
 _READING_BYTE_KEYS = ("media_image_max_bytes", "media_av_max_bytes")
 _MIB = 1024 * 1024
@@ -195,16 +175,15 @@ def _reading_settings_html(values: dict[str, Any]) -> str:
     )
 
 
-def admin_federation_body(ctx: AccountsContext) -> tuple[str, dict[str, Any]]:
-    """Return the body and the bootstrap data of ``/admin/federation``.
+def admin_federation_body(ctx: AccountsContext) -> str:
+    """Return the body of ``/admin/federation``: the three tabs "Switches and state", "Known servers", and "Inbox journal" (FEDERATED_SERVER_MANAGEMENT_DESIGN.md Section 11).
 
-    The body has the state card and the blocked domains. Federation has no switch (FEDERATION_GO_LIVE_DESIGN.md decision GD4). The body does not do the readiness checks: ``console_admin.js`` gets them from ``GET /api/admin/federation``, because check GF7 sends a network request.
+    The body has the state cards and the hosts of the two tabs that ``console_admin.js`` fills. Federation has no switch (FEDERATION_GO_LIVE_DESIGN.md decision GD4). The body does not do the readiness checks: ``console_admin.js`` gets them from ``GET /api/admin/federation``, because check GF7 sends a network request.
     """
     conn = open_db(ctx)
     try:
         store = accounts_store.AccountStore(conn)
         mode = store.server_mode()
-        blocks = [rule for rule in federation_store.list_moderation_rules(conn) if rule.severity == "suspend"]
         reading = federation_client_store.get_reading_settings(conn)
     finally:
         conn.close()
@@ -272,43 +251,13 @@ def admin_federation_body(ctx: AccountsContext) -> tuple[str, dict[str, Any]]:
         aria_label=t("console.federation.sidecar.label"),
     )
     sw_panel = switch_card + readiness_card + sidecar_card + reading_html
-    blocks_table = console_table(
-        [
-            t("console.federation.blocks.domain"),
-            t("console.admin.accounts.invites.col_note"),
-            t("console.federation.blocks.col_time"),
-            "",
-        ],
-        _domain_block_rows_html(blocks),
-        tbody_id="admin-federation-domain-blocks-tbody",
-    )
-    blocks_form = (
-        '<form id="admin-federation-domain-block-form" class="console-form-row">'
-        + console_field(
-            t("console.federation.blocks.domain"),
-            f'<input type="text" name="domain" class="pref-input" placeholder="{escape(t("console.federation.blocks.domain_placeholder"))}" maxlength="253" required autocomplete="off" spellcheck="false"/>',
-        )
-        + console_field(t("console.admin.accounts.invites.note"), '<input type="text" name="note" class="pref-input" maxlength="200" autocomplete="off"/>')
-        + f'<button type="submit" class="pref-btn pref-btn-accent">{escape(t("console.federation.blocks.add"))}</button>'
-        + "</form>"
-        + console_result(id="admin-federation-domain-blocks-result")
-    )
-    blocks_panel = console_card(
-        escape(t("console.federation.blocks.title")),
-        blocks_table + blocks_form,
-        id="admin-federation-domain-blocks",
-        icon="block",
-        hint_html=escape(t("console.federation.blocks.hint")),
-        aria_label=t("console.federation.blocks.title"),
-    )
     body = console_tabs(
         [
             {"id": "sw", "label": t("console.admin.federation.tab_switches"), "icon": "globe", "html": sw_panel},
             {"id": "known", "label": t("console.admin.federation.tab_known"), "icon": "server", "html": console_host("admin-federation-known-host")},
-            {"id": "blocks", "label": t("console.admin.federation.tab_blocks"), "icon": "block", "html": blocks_panel},
             {"id": "journal", "label": t("console.admin.federation.tab_journal"), "icon": "list", "html": console_host("admin-federation-journal-host")},
         ],
         id="admin-federation-tabs",
         aria_label="Federation",
     )
-    return body, {"domain_blocks": [domain_block_view(block) for block in blocks]}
+    return body

@@ -112,11 +112,9 @@ def test_a_contact_makes_a_known_server_and_the_first_source_stays(conn) -> None
     admin, made = known_servers.note_contact(conn, "a.example", source="admin", added_by=1, now=T0 + 20)
     assert not made and (admin.source, admin.added_by, admin.last_contact_at) == ("remote_contribution", None, T0 + 10)
 
-    assert known_servers.touch_contact(conn, "a.example", now=T0 + 30)
-    assert known_servers.get_server(conn, "a.example").last_contact_at == T0 + 30
-    # A contact alone does not make a server known.
-    assert not known_servers.touch_contact(conn, "unknown.example", now=T0)
-    assert known_servers.get_server(conn, "unknown.example") is None
+    # A later verified inbound activity of another kind changes only the time of the last contact.
+    later, made = known_servers.note_contact(conn, "a.example", source="remote_activity", now=T0 + 30, inbound=True)
+    assert not made and (later.source, later.last_contact_at) == ("remote_contribution", T0 + 30)
 
 
 def test_an_admin_entry_has_no_contact_and_names_the_admin(conn) -> None:
@@ -254,15 +252,16 @@ def test_an_http_address_of_another_server_is_permitted_in_development(conn) -> 
 # --- Inbox journal --------------------------------------------------------------------
 
 
-def test_an_activity_without_a_handler_is_recorded_as_failed_and_its_server_does_not_become_known(conn, handlers) -> None:
+def test_an_activity_without_a_handler_is_recorded_as_failed_and_its_server_becomes_known(conn, handlers) -> None:
     receipt = _receive(conn, _offer())
     assert (receipt.decision, receipt.reason) == ("failed", "no_handler")
     entry = receipt.entry
     assert (entry.status, entry.kind, entry.error_code, entry.attempts, entry.actor, entry.actor_domain, entry.recipient, entry.verified_by) == ("failed", "offer_contribution", "no_handler", 1, ALICE, "a.example", KB_IRI, "http-signature")
     # The activity is stored as it came.
     assert json.loads(entry.payload) == _offer()
-    # Only a handler that accepts the activity makes its server known (design Section 6.2 rule 2).
-    assert known_servers.get_server(conn, "a.example") is None
+    # Each verified activity is a contact: its server becomes a known server (FEDERATED_SERVER_MANAGEMENT_DESIGN.md Section 6.1).
+    server = known_servers.get_server(conn, "a.example")
+    assert server is not None and (server.source, server.last_contact_at) == ("remote_activity", T0)
     view = journal.entry_view(entry, with_payload=True)
     assert view["replayable"] is True and view["received_at"] == "2027-01-15T08:00:00Z" and view["payload"] == _offer()
     assert "payload" not in journal.entry_view(entry)
@@ -332,8 +331,9 @@ def test_a_handler_error_keeps_the_row_without_the_changes_and_a_replay_processe
     failed = _receive(conn, _offer()).entry
     assert (failed.status, failed.error_code, failed.error_detail) == ("failed", "handler_error", "RuntimeError: disk full")
     assert conn.execute("SELECT COUNT(*) FROM server_settings WHERE key='kf_test'").fetchone()[0] == 0
-    # A failed activity does not make its server known: only a handler that accepts it does (design Section 6.2 rule 2).
-    assert known_servers.get_server(conn, "a.example") is None
+    # The activity is a verified contact also when its handler fails (FEDERATED_SERVER_MANAGEMENT_DESIGN.md Section 6.1). A replay is not a new contact.
+    contacted = known_servers.get_server(conn, "a.example")
+    assert contacted is not None and contacted.last_contact_at == T0
 
     def good(ctx: journal.HandlerContext, entry: journal.JournalEntry, activity: dict) -> None:
         assert (ctx.origin, ctx.now, entry.id, activity) == (ORIGIN, T0 + 100, failed.id, _offer())
@@ -343,6 +343,8 @@ def test_a_handler_error_keeps_the_row_without_the_changes_and_a_replay_processe
     done = journal.replay(conn, failed.id, origin=ORIGIN, now=T0 + 100)
     assert (done.status, done.error_code, done.error_detail, done.attempts, done.processed_at) == ("processed", None, None, 2, T0 + 100)
     assert conn.execute("SELECT value FROM server_settings WHERE key='kf_test'").fetchone()[0] == "done"
+    replayed = known_servers.get_server(conn, "a.example")
+    assert replayed is not None and replayed.last_contact_at == T0
     with pytest.raises(journal.JournalError) as exc:
         journal.replay(conn, failed.id, origin=ORIGIN, now=T0 + 200)
     assert exc.value.code == "not_replayable"

@@ -668,6 +668,8 @@ def test_the_picker_has_the_published_renditions_of_other_documents_with_the_sam
     conn = dbm.connect_existing(env["db_file"])
     try:
         known_servers.note_contact(conn, "c.example", source="admin", added_by=1, now=1.0)
+        # Only a Claire server gets the request (FEDERATED_SERVER_MANAGEMENT_DESIGN.md Section 6.6).
+        known_servers.record_read(conn, "c.example", server_actor_iri="https://c.example/ap/actors/server", software_name=known_servers.CLAIRE_SOFTWARE_NAME, software_version="1.0.0", shared_kb_count=None, user_count=None, now=1.0)
         conn.commit()
     finally:
         conn.close()

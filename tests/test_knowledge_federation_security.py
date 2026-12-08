@@ -16,7 +16,7 @@ import pytest
 
 from claire.collaboration import contributions
 from claire.api import knowledge_federation_internal
-from claire.api.accounts_routes.knowledge_federation import ADMIN_KNOWN_SERVERS_API_PATH, AUDIT_KNOWN_SERVER_REMOVE
+from claire.api.accounts_routes.federation_servers import ADMIN_SERVERS_API_PATH as SERVERS_PATH, AUDIT_SERVER_PURGE
 from claire.federation import known_servers
 from claire.federation.knowledge import actors, collections, handlers, journal, outbox, remote_documents, remote_kbs, vocabulary
 from claire.store import accounts as accounts_store
@@ -89,17 +89,18 @@ def _copies(world: KfWorld, kb_id: int) -> list[dict]:
     return world.db(lambda conn: kb_collab.list_contributions(conn, kb_id))
 
 
-# --- F2 (a): a server becomes known only when a handler accepts its activity -------------------------
+# --- F2 (a): a server becomes known with its first verified activity (FEDERATED_SERVER_MANAGEMENT_DESIGN.md Section 6.1) ---
 
 
-def test_a_refused_follow_does_not_make_its_server_known(tmp_path: Path) -> None:
+def test_a_refused_follow_makes_its_server_known_and_the_first_source_stays(tmp_path: Path) -> None:
     b = KfServer(tmp_path, "https://b.example", username="bora")
     b.add_shared_kb(B_KB_NUMBER, "Analytical Engine")
     other = server_actor("https://x1.spam.example.com")
     unknown = vocabulary.build_follow(activity_id=f"{other}#follows/1", server_actor=other, knowledge_base="https://b.example/ap/kb/1846000000000000999")
     assert b.deliver(unknown, signer=other, recipient=None).json()["reason"] == "knowledge_base_not_found"
-    assert b.db(lambda conn: known_servers.list_servers(conn)) == []
-    # An accepted follow makes the server known.
+    assert b.db(lambda conn: [(s.domain, s.source, s.verified_at is not None) for s in known_servers.list_servers(conn)]) == [("x1.spam.example.com", "remote_activity", True)]
+    b.db(lambda conn: known_servers.remove_server(conn, "x1.spam.example.com"))
+    # An accepted follow makes the server known with the source of its handler.
     assert b.deliver(fixture("activities", "follow"), signer=A_SERVER, recipient=KB_IRI).json()["decision"] == "processed"
     assert b.db(lambda conn: [(s.domain, s.source) for s in known_servers.list_servers(conn)]) == [("a.example", "remote_curation")]
 
@@ -493,7 +494,8 @@ def test_a_count_over_two_to_the_53_is_outside_the_contract_and_gives_no_server_
 # --- F12: the admin removes a known server; a block deletes the followers ---------------------------------
 
 
-def test_the_admin_removes_a_known_server_and_what_this_server_keeps_of_it(tmp_path: Path) -> None:
+def test_the_admin_purges_a_known_server_and_what_this_server_keeps_of_it(tmp_path: Path) -> None:
+    """FEDERATED_SERVER_MANAGEMENT_DESIGN.md Section 9: the purge takes the place of the old removal of a known server. Integration with ``server_purge.purge_server``."""
     b = KfServer(tmp_path, "https://b.example", username="bora")
     b.add_shared_kb(B_KB_NUMBER, "Analytical Engine")
     admin = b.admin_session()
@@ -508,31 +510,34 @@ def test_the_admin_removes_a_known_server_and_what_this_server_keeps_of_it(tmp_p
         remote_kbs.finish_read(conn, "a.example", now=b.now)
 
     b.db(_record)
-    body = {"domain": "a.example"}
+    path = f"{SERVERS_PATH}/a.example/purge"
+    body = {"confirm": "a.example"}
     # The guards of an admin change.
-    assert b.request("DELETE", ADMIN_KNOWN_SERVERS_API_PATH, session=admin, origin=None, json=body).status_code == 403
-    assert b.request("DELETE", ADMIN_KNOWN_SERVERS_API_PATH, session=b.admin_session(authenticated_ago=3600), json=body).status_code == 401
-    assert b.request("DELETE", ADMIN_KNOWN_SERVERS_API_PATH, session=admin, json={"domain": "c.example"}).json()["error"] == "known_server_not_found"
-    assert b.request("DELETE", ADMIN_KNOWN_SERVERS_API_PATH, session=admin, json={"domain": "a.example", "x": 1}).status_code == 400
-    answer = b.request("DELETE", ADMIN_KNOWN_SERVERS_API_PATH, session=admin, json=body)
+    assert b.request("POST", path, session=admin, origin=None, json=body).status_code == 403
+    assert b.request("POST", path, session=b.admin_session(authenticated_ago=3600), json=body).status_code == 401
+    assert b.request("POST", f"{SERVERS_PATH}/c.example/purge", session=admin, json={"confirm": "c.example"}).json()["error"] == "known_server_not_found"
+    assert b.request("POST", path, session=admin, json={"confirm": "a.example", "x": 1}).status_code == 400
+    assert b.request("POST", path, session=admin, json={"confirm": "b.example"}).json()["error"] == "confirm_mismatch"
+    answer = b.request("POST", path, session=admin, json=body)
     assert answer.status_code == 200
-    assert answer.json() == {"removed": True, "domain": "a.example", "deleted": {"knowledge_bases": 1, "listed_documents": 0, "followers": 1, "outbox_tasks": 1, "journal_payloads": 1}}
+    deleted = answer.json()["deleted"]
+    assert (deleted["server"], deleted["knowledge_bases"], deleted["kb_followers"]) == (1, 1, 1)
     assert b.db(lambda conn: (known_servers.get_server(conn, "a.example"), remote_kbs.list_of_domain(conn, "a.example"), actors.followers(conn, B_KB_NUMBER))) == (None, [], [])
-    assert b.db(lambda conn: [tuple(r) for r in conn.execute("SELECT status, error_code FROM kf_outbox")]) == [("refused", "server_removed")]
     auth = auth_db.connect_auth_db(auth_db.auth_db_path(b.settings.data_dir))
     try:
-        assert [row[0] for row in auth.execute("SELECT action FROM admin_audit")][-1] == AUDIT_KNOWN_SERVER_REMOVE
+        assert [row[0] for row in auth.execute("SELECT action FROM admin_audit")][-1] == AUDIT_SERVER_PURGE
     finally:
         auth.close()
 
 
-def test_a_domain_block_deletes_the_followers_of_that_domain(tmp_path: Path) -> None:
+def test_a_suspension_deletes_the_followers_of_that_domain(tmp_path: Path) -> None:
     b = KfServer(tmp_path, "https://b.example", username="bora")
     b.add_shared_kb(B_KB_NUMBER, "Analytical Engine")
     assert b.deliver(fixture("activities", "follow"), signer=A_SERVER, recipient=KB_IRI).json()["decision"] == "processed"
-    assert b.request("POST", "/api/admin/federation/domain-blocks", session=b.admin_session(), json={"domain": "a.example", "note": "test"}).status_code == 201
+    rule = {"severity": "suspend", "reject_media": False, "reject_reports": False, "obfuscate": False, "note": "test", "public_comment": ""}
+    assert b.request("PUT", f"{SERVERS_PATH}/a.example/moderation", session=b.admin_session(), json=rule).status_code == 200
     assert b.db(lambda conn: actors.followers(conn, B_KB_NUMBER)) == []
-    assert b.request("DELETE", "/api/admin/federation/domain-blocks", session=b.admin_session(), json={"domain": "a.example"}).status_code == 200
+    assert b.request("DELETE", f"{SERVERS_PATH}/a.example/moderation", session=b.admin_session()).status_code == 200
     # The follower count of the actor is zero; the server gets activities again only after a new ``Follow``.
     assert b.internal("GET", f"/knowledge-kb-actors/{B_KB_NUMBER}/followers?signer={A_SERVER}").json()["document"]["totalItems"] == 0
 

@@ -193,16 +193,19 @@ def has_open_task(conn: sqlite3.Connection, signer: str) -> bool:
 
 
 def lease(conn: sqlite3.Connection, *, origin: str, now: float, limit: int) -> list[OutboxTask]:
-    """Return the oldest tasks that are ready, and give a lease on each one. ``sync`` runs first. A task for a blocked domain ends as ``refused`` (``blocked_domain``): there is no exchange with that domain (design Section 6.3). The caller makes sure that the switch ``federation`` is on."""
+    """Return the oldest tasks that are ready, and give a lease on each one. ``sync`` runs first. A task for a blocked domain ends as ``refused`` (``blocked_domain``): there is no exchange with that domain (design Section 6.3). A task for a server that is ``unavailable`` stays ``pending`` with no lease and no attempt, and goes out after its deliveries start again (FEDERATED_SERVER_MANAGEMENT_DESIGN.md Section 7.3 item 3). The caller makes sure that the switch ``federation`` is on."""
     sync(conn, origin=origin, now=now)
     conn.execute("DELETE FROM kf_outbox WHERE status!='pending' AND finished_at < ?", (now - RETENTION_SECONDS,))
     conn.execute("DELETE FROM kf_outbox_activities WHERE NOT EXISTS (SELECT 1 FROM kf_outbox t WHERE t.activity_iri=kf_outbox_activities.activity_iri)")
     tasks: list[OutboxTask] = []
     rows = conn.execute(f"{_TASK_SELECT} WHERE t.status='pending' AND t.next_attempt_at<=? AND (t.lease_until IS NULL OR t.lease_until<=?) ORDER BY t.id", (now, now)).fetchall()
+    unavailable = set(known_servers.unavailable_domains(conn))
     for row in rows:
         task = _task(row)
         if federation_store.blocking_domain(conn, task.recipient_domain) is not None:
             conn.execute("UPDATE kf_outbox SET status='refused', error_code='blocked_domain', finished_at=? WHERE id=?", (now, task.id))
+            continue
+        if task.recipient_domain in unavailable:
             continue
         if len(tasks) >= limit:
             break

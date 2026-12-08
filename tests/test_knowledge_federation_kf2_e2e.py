@@ -72,10 +72,10 @@ def test_kf2_a_shared_knowledge_base_of_b_is_in_a_theme_and_on_the_root_page_of_
     theme_number = themes[0]["number"]
 
     # 1. B becomes a known server of A (here: an admin entry of A; a contribution or a follow does the same). No step on B.
-    assert a.request("POST", "/api/admin/federation/known-servers", session=a_admin, json={"domain": "b.example"}).status_code == 201
+    assert a.request("POST", "/api/admin/federation/servers", session=a_admin, json={"domain": "b.example"}).status_code == 201
     # 2. The sidecar of A reads NodeInfo and the server actor of B (the first contact).
     assert a.internal("GET", "/knowledge-server-reads").json() == {"servers": [{"domain": "b.example"}]}
-    recorded = a.internal("POST", "/knowledge-server-reads", {"domain": "b.example", "ok": True, "server_actor": server_actor(b.origin), "software_name": "claire-bible", "software_version": "1.0.0", "shared_kb_count": None, "error": None})
+    recorded = a.internal("POST", "/knowledge-server-reads", {"domain": "b.example", "ok": True, "server_actor": server_actor(b.origin), "software_name": "claire-bible", "software_version": "1.0.0", "shared_kb_count": None, "user_count": None, "error": None})
     assert recorded.status_code == 200
     # 3. The sidecar of A reads the ``/kb`` collection of B in full.
     assert _sidecar_reads_kb_collection(a, b) == {"domain": "b.example", "stored": 1, "refused": 0, "refused_code": None, "removed": 0}
@@ -84,10 +84,11 @@ def test_kf2_a_shared_knowledge_base_of_b_is_in_a_theme_and_on_the_root_page_of_
     assert [vocabulary.validate_object(item, top_level=False) for item in page["orderedItems"]] == ["knowledge_base"]
     assert page["orderedItems"][0]["claire:signature"]["entities"][0] == ["Concept", "ada lovelace", 8.0]
     # B does not know A: there was no agreement and no entry on B.
-    assert b.request("GET", "/api/admin/federation/known-servers", session=b.admin_session()).json()["servers"] == []
+    assert b.request("GET", "/api/admin/federation/servers?filter=all", session=b.admin_session()).json()["servers"] == []
     # The admin of A sees the records of B.
-    known = a.request("GET", "/api/admin/federation/known-servers", session=a_admin).json()["servers"]
-    assert [(s["domain"], s["kb_count"], [kb["label"] for kb in s["kbs"]], s["kb_read"]["stored"]) for s in known] == [("b.example", 1, ["Analytical Engine"], 1)]
+    assert [s["domain"] for s in a.request("GET", "/api/admin/federation/servers?filter=claire", session=a_admin).json()["servers"]] == ["b.example"]
+    known = a.request("GET", "/api/admin/federation/servers/b.example", session=a_admin).json()["knowledge"]
+    assert (known["kb_count"], [kb["label"] for kb in known["kbs"]], known["kb_read"]["stored"]) == (1, ["Analytical Engine"], 1)
 
     # 4. The subject judgement of A includes the signature of the remote knowledge base.
     judged = a.request("POST", "/api/admin/themes/judge", session=a_admin, json={})
@@ -120,7 +121,7 @@ def test_kf2_a_shared_knowledge_base_of_b_is_in_a_theme_and_on_the_root_page_of_
     assert a.request("GET", "/api/kb/similar?label=x", session=a_admin).status_code == 400
 
     # A one-sided control (Section 6.3): A blocks B. The records of B go from the theme and from the root page of A.
-    assert a.request("POST", "/api/admin/federation/domain-blocks", session=a_admin, json={"domain": "b.example", "note": "test"}).status_code == 201
+    assert a.request("PUT", "/api/admin/federation/servers/b.example/moderation", session=a_admin, json={"severity": "suspend", "reject_media": False, "reject_reports": False, "obfuscate": False, "note": "test", "public_comment": ""}).status_code == 200
     assert [kb["remote"] for kb in a.request("GET", f"/themes/{theme_number}/", headers=JSON).json()["knowledge_bases"]] == [False]
     assert root_recent(a.request("GET", "/", headers={"Accept": "text/html"}).text) == []
     assert [t["remote_knowledge_bases"] for t in a.request("GET", "/themes", headers=JSON).json()["themes"]] == [0]

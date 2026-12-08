@@ -5,7 +5,7 @@
   },
   "status": 200,
   "response": {
-    "contract_version": "1.28",
+    "contract_version": "1.29",
     "canonical_origin": "https://claire.example.com",
     "handle_host": "claire.example.com",
     "mode": "network",
@@ -21,7 +21,7 @@
     "limits": {
       "inbox_body_bytes": 1048576
     },
-    "domain_blocks_etag": "\"1f30273176bf43428242811a3bd5e046\"",
+    "server_rules_etag": "\"f2b270e50c847fb5055205857f1364d6\"",
     "allow_private_addresses": false
   }
 }

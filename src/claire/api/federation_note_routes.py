@@ -29,7 +29,7 @@ from ..store import federation_client as client_store
 from ..store import federation_notes as notes_store
 from ..store import federation_quotes as quotes_store
 from ..store import permalinks
-from .federation_routes import _MAX_IRI_LENGTH, _NO_STORE, OUTBOX_LEASE_SECONDS, OUTBOX_TASKS_DEFAULT, OUTBOX_TASKS_MAX, OutboxAckResponse, _error, _json, _not_found, _remote_host, _Sealed
+from .federation_routes import _MAX_IRI_LENGTH, _NO_STORE, OUTBOX_LEASE_SECONDS, OUTBOX_TASKS_DEFAULT, OUTBOX_TASKS_MAX, SERVER_UNAVAILABLE, OutboxAckResponse, _error, _json, _not_found, _remote_host, _Sealed, _unavailable
 
 __all__ = ["InteractionAckRequest", "InteractionTasksResponse", "NoteRecord", "note_internal_routes", "note_record", "rendered_note_html"]
 
@@ -180,6 +180,10 @@ def note_internal_routes(settings: Any, *, now: Callable[[], float], origin: Cal
         host = _remote_host(iri, origin())
         return host is None or federation_store.blocking_domain(conn, host) is not None
 
+    def _no_delivery(conn: Any, iri: str) -> bool:
+        """True when the server of the address ``iri`` gets no delivery (FEDERATED_SERVER_MANAGEMENT_DESIGN.md Section 7.3). Claire makes the final check; the sidecar has the same rule (contract 1.29)."""
+        return _unavailable(conn, federation_store.iri_host(iri))
+
     def _reply_author(conn: Any, client: Any, actors: dict[int, str], note: notes_store.Note) -> str | None:
         """The actor IRI of the author of the parent of a reply, or ``None``. The note goes to the inbox of this author also when the note does not mention it (owner decision 2026-12-02): the author gets no ``Mention`` tag and is not in ``cc``.
 
@@ -230,6 +234,10 @@ def note_internal_routes(settings: Any, *, now: Callable[[], float], origin: Cal
                     if _blocked(store.conn, row.quoting_actor_iri) or _blocked(store.conn, row.quoting_object_iri):
                         refuse(task, "blocked_domain")
                         continue
+                    if _no_delivery(store.conn, row.quoting_actor_iri):
+                        # The answer has one recipient, and its server gets no delivery (decision A8).
+                        refuse(task, SERVER_UNAVAILABLE)
+                        continue
                     object_iri, recipients = f"{origin()}/ap/objects/{row.object_public_id}", [row.quoting_actor_iri]
                     quote = InteractionQuote(request_iri=row.request_iri, quoting_object_iri=row.quoting_object_iri)
                 elif task.kind in ("note", "update_note", "delete_note", "quote_request"):
@@ -240,9 +248,16 @@ def note_internal_routes(settings: Any, *, now: Callable[[], float], origin: Cal
                         continue
                     # The author of the parent of a reply gets the note also without a mention (owner decision 2026-12-02).
                     reply_author = _reply_author(store.conn, client, actors, found)
+                    if reply_author is not None and _no_delivery(store.conn, reply_author):
+                        if task.kind == "note":
+                            # A new reply to an object of a server that gets no delivery is not sent (decision A8).
+                            refuse(task, SERVER_UNAVAILABLE)
+                            continue
+                        # An edit, a delete, and a quote request go to the other recipients: an actor on that server is no recipient.
+                        reply_author = None
                     if task.kind == "delete_note":
                         # The author of a quoted object and the author of the parent got the note too.
-                        recipients = list(dict.fromkeys(iri for iri in [*(m.get("iri") for m in found.mentions), found.audience_iri, found.quote_author_iri, reply_author] if iri and not _blocked(store.conn, iri)))
+                        recipients = list(dict.fromkeys(iri for iri in [*(m.get("iri") for m in found.mentions), found.audience_iri, found.quote_author_iri, reply_author] if iri and not _blocked(store.conn, iri) and not _no_delivery(store.conn, iri)))
                     elif reply_author is not None:
                         recipients = [reply_author]
                     if task.kind == "quote_request":
@@ -264,6 +279,10 @@ def note_internal_routes(settings: Any, *, now: Callable[[], float], origin: Cal
                         continue
                     if _blocked(store.conn, item["object_iri"]) or _blocked(store.conn, item["author_iri"]):
                         refuse(task, "blocked_domain")
+                        continue
+                    if task.kind in ("like", "undo_like") and _no_delivery(store.conn, item["author_iri"]):
+                        # The author is the one recipient of a like, and its server gets no delivery (decision A8). A boost goes to the followers: its task keeps the address of the author, and the sidecar makes no delivery to that server.
+                        refuse(task, SERVER_UNAVAILABLE)
                         continue
                     object_iri, recipients = item["object_iri"], [item["author_iri"]]
                     # The number of the activity ID: this task, or for an Undo the task of the activity that is undone.

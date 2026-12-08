@@ -16,6 +16,7 @@ from ..store import federation_client as client_store
 from ..store import federation_notes as notes_store
 from ..store import federation_opinions as opinions_store
 from ..store import federation_quotes as quotes_store
+from . import moderation
 from .lead_mentions import split_lead_mentions
 
 __all__ = ["ACTIVE_SECONDS", "REFRESH_MAX_OBJECTS", "REFRESH_RETRY_SECONDS", "active_objects", "daily_refresh", "opinions_view", "own_post", "purge_gone_objects", "text_segments"]
@@ -142,12 +143,21 @@ def own_post(conn: sqlite3.Connection, client: sqlite3.Connection, public_id: in
     return None
 
 
-def opinions_view(conn: sqlite3.Connection, client: sqlite3.Connection, *, object_iri: str, object_public_id: int | None, origin: str, handle_host: str | None = None, actor_ids: set[int], now: float, moderator: bool = False, frame_base: str | None = None, frame_url_fn: Callable[[str], str] | None = None) -> dict[str, Any]:
-    """The JSON of the 의견 tab of one own object. ``conn`` is ``claire.db`` and ``client`` is ``client.db``. A ``moderator`` (the author of the object or a server admin, Section 5.11 D5) also gets the hidden opinions, each with ``hidden`` true, so that the page can show them again. With ``frame_url_fn`` or ``frame_base`` (the path of the opinions route of the page), each remote opinion has ``frame_url``: its formatted body and attachments in a frame (Section 5.11 D2)."""
+def opinions_view(conn: sqlite3.Connection, client: sqlite3.Connection, *, object_iri: str, object_public_id: int | None, origin: str, handle_host: str | None = None, actor_ids: set[int], now: float, reader_account_id: int | None, moderator: bool = False, frame_base: str | None = None, frame_url_fn: Callable[[str], str] | None = None) -> dict[str, Any]:
+    """The JSON of the 의견 tab of one own object. ``conn`` is ``claire.db`` and ``client`` is ``client.db``. A ``moderator`` (the author of the object or a server admin, Section 5.11 D5) also gets the hidden opinions, each with ``hidden`` true, so that the page can show them again. With ``frame_url_fn`` or ``frame_base`` (the path of the opinions route of the page), each remote opinion has ``frame_url``: its formatted body and attachments in a frame (Section 5.11 D2).
+
+    ``reader_account_id`` is the account that reads the page, or ``None`` for a reader that is not signed in. An opinion of an author on a host with the severity ``limit`` is not in the view when the reader does not follow the author (FEDERATED_SERVER_MANAGEMENT_DESIGN.md Section 8.3, ``moderation.limit_hides``); this applies to a moderator too. The counts do not count such an opinion.
+    """
     claire_hosts = {str(row[0]) for row in conn.execute("SELECT domain FROM federation_known_servers WHERE software_name='claire-bible'")}
+    limited: dict[str, bool] = {}
     opinions: list[dict[str, Any]] = []
     for opinion in opinions_store.opinions_of(client, object_iri, include_hidden=moderator):
         local = opinion.author_iri.startswith(f"{origin}/")
+        if not local:
+            if opinion.author_iri not in limited:
+                limited[opinion.author_iri] = moderation.limit_hides(conn, client, account_id=reader_account_id, author_iri=opinion.author_iri)
+            if limited[opinion.author_iri]:
+                continue
         host = None if local else federation_store.iri_host(opinion.author_iri)
         origin_kind = "local" if local else ("claire" if host in claire_hosts else "remote")
         opinions.append({

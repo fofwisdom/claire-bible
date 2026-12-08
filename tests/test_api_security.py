@@ -604,7 +604,6 @@ def test_route_policy_is_exact_method_path_matrix_with_explicit_head():
                 "/admin/server",
                 "/api/admin/server",
                 "/api/admin/federation",
-                "/api/admin/federation/domain-blocks",
                 "/api/admin/federation/reading",
                 "/admin/federation",
                 "/admin/idp",
@@ -612,11 +611,13 @@ def test_route_policy_is_exact_method_path_matrix_with_explicit_head():
             )
             for method in ("GET", "HEAD")
         ),
-        ("POST", "/api/admin/federation/domain-blocks"),
-        ("DELETE", "/api/admin/federation/domain-blocks"),
         ("PUT", "/api/admin/federation/reading"),
-        # Knowledge federation (unit KF1): known servers and the inbox journal.
-        *((m, "/api/admin/federation/known-servers") for m in ("GET", "HEAD", "POST", "DELETE")),
+        # FEDERATED_SERVER_MANAGEMENT_DESIGN.md Section 10 (unit FS7): the known servers and their moderation rules.
+        *((m, "/api/admin/federation/servers") for m in ("GET", "HEAD", "POST")),
+        *((m, "/api/admin/federation/servers/{domain}") for m in ("GET", "HEAD")),
+        *((m, "/api/admin/federation/servers/{domain}/moderation") for m in ("PUT", "DELETE")),
+        *(("POST", "/api/admin/federation/servers/{domain}/" + action) for action in ("delivery-restart", "read", "purge")),
+        # Knowledge federation (unit KF1): the inbox journal.
         *((m, p) for p in ("/api/admin/federation/journal", "/api/admin/federation/journal/{entry_id}") for m in ("GET", "HEAD")),
         ("POST", "/api/admin/federation/journal/{entry_id}/replay"),
         ("POST", "/api/admin/server/mode"),

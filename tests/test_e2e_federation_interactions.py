@@ -118,7 +118,7 @@ def test_e2e_mentions_and_replies_of_actors_that_are_not_followed(env):
     assert _timeline(env, _event("Create", ZED, _object(f"{ZED}/notes/5", ZED), mentioned=[BETA_ACTOR]))["items"] == 1
     _db(env.settings, lambda conn: conn.execute("UPDATE accounts SET profile_public=1 WHERE id=?", (env.beta,)))
     # A domain block applies to a mention.
-    c.request("POST", "/api/admin/federation/domain-blocks", session=env.admin, json={"domain": "blocked.example"})
+    c.request("PUT", "/api/admin/federation/servers/blocked.example/moderation", session=env.admin, json={"severity": "suspend", "reject_media": False, "reject_reports": False, "obfuscate": False, "note": "", "public_comment": ""})
     eve = "https://blocked.example/users/eve"
     assert _timeline(env, _event("Create", eve, _object("https://blocked.example/notes/1", eve, in_reply_to=OBJECT), mentioned=[ALPHA_ACTOR]))["reason"] == "blocked_domain"
     assert len(_mentions(env, "mention=1")) == 4
@@ -173,7 +173,7 @@ def test_e2e_like_and_announce_of_a_published_document_with_undo(env):
     assert _inbox(env, "Like", ZED, f"{PUBLIC_URL}/ap/objects/1") == {"decision": "ignored", "reply": None, "reason": "no_object"}
     assert _inbox(env, "Like", ZED, f"{ZED}/notes/1")["reason"] == "unsupported_type"
     # A blocked domain is refused before the reaction.
-    env.client.request("POST", "/api/admin/federation/domain-blocks", session=env.admin, json={"domain": "third.example"})
+    env.client.request("PUT", "/api/admin/federation/servers/third.example/moderation", session=env.admin, json={"severity": "suspend", "reject_media": False, "reject_reports": False, "obfuscate": False, "note": "", "public_comment": ""})
     assert _inbox(env, "Like", WALT, OBJECT)["reason"] == "blocked_domain"
     # An object that is not public now gets no new reaction, and an Undo still removes one.
     assert _inbox(env, "Like", ZED, OBJECT)["decision"] == "accepted"
@@ -221,7 +221,7 @@ def test_e2e_automatic_notice_for_a_non_public_message(env):
     # A message without an account in it, an Update, and a blocked domain get no notice.
     assert private(bot, 3, mentioned=[])["notices"] == []
     assert _timeline(env, _event("Update", bot, None, object_iri=f"{bot}/notes/private-4", public=False, mentioned=[ALPHA_ACTOR]))["notices"] == []
-    env.client.request("POST", "/api/admin/federation/domain-blocks", session=env.admin, json={"domain": "bots.example"})
+    env.client.request("PUT", "/api/admin/federation/servers/bots.example/moderation", session=env.admin, json={"severity": "suspend", "reject_media": False, "reject_reports": False, "obfuscate": False, "note": "", "public_comment": ""})
     assert private(bot, 5) == {"decision": "rejected", "reason": "blocked_domain", "items": 0, "notices": []}
 
     # The client shows the number of the messages only.

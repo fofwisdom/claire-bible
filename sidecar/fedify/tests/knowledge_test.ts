@@ -203,8 +203,8 @@ Deno.test("an activity of a blocked domain and a failure of Claire give no knowl
     assert.equal(fake.knowledgePosts.length, before);
     assert.deepEqual(sidecar.knowledgeCounters, { processed: 0, failed: 0, refused: 0, duplicate: 0, rejected: 0 });
     // A blocked domain: 403 after the signature check, and no call for the activity.
-    fake.overrides.set("GET /internal/federation/v1/domain-blocks", { status: 200, response: { etag: "blocked", domains: ["b.example"] } });
-    fake.config = { domain_blocks_etag: "blocked" };
+    fake.overrides.set("GET /internal/federation/v1/server-rules", { status: 200, response: { suspended: ["b.example"], unavailable: [], reject_media: [], purged: [] } });
+    fake.config = { server_rules_etag: "blocked" };
     fake.now += 10;
     const calls = fake.knowledgePosts.length;
     const blocked = await signed("POST", "/ap/inbox", { actor: String(activity.actor), body: { ...activity, id: `${activity.id}/3` } });
@@ -304,7 +304,9 @@ Deno.test("the body of a rendition goes to a request that a server actor signed,
 
 function remoteServer(documents: Map<string, unknown>, items: unknown[], pageSize = 1) {
   documents.set(`${REMOTE}/.well-known/nodeinfo`, { links: [{ rel: "http://nodeinfo.diaspora.software/ns/schema/2.1", href: `${REMOTE}/nodeinfo/2.1` }] });
-  documents.set(`${REMOTE}/nodeinfo/2.1`, { version: "2.1", software: { name: "claire-bible", version: "1.0.0" }, protocols: ["activitypub"] });
+  // The number of users is the one of the contract fixture of the server read: null there means a NodeInfo document without `usage`.
+  const users = (knowledgeFixture("knowledge_server_read").request.body as { user_count: number | null }).user_count;
+  documents.set(`${REMOTE}/nodeinfo/2.1`, { version: "2.1", software: { name: "claire-bible", version: "1.0.0" }, protocols: ["activitypub"], ...(users === null ? {} : { usage: { users: { total: users } } }) });
   documents.set(`${REMOTE}/ap/kb`, { id: `${REMOTE}/ap/kb`, type: "OrderedCollection", totalItems: items.length, first: `${REMOTE}/ap/kb?page=true` });
   for (let start = 0, page = 0; start < items.length || page === 0; start += pageSize, page += 1) {
     const url = page === 0 ? `${REMOTE}/ap/kb?page=true` : `${REMOTE}/ap/kb?page=true&max_id=${page}`;
@@ -345,6 +347,35 @@ Deno.test("the read job reads NodeInfo, the server actor, and the /kb collection
   }
 });
 
+Deno.test("a server of other software is read with NodeInfo only, and the number of users of NodeInfo is in the result (contract 1.29)", async () => {
+  const { api, sidecar, documents, requests, restore } = setup();
+  try {
+    const ctx = await sidecar.createContext();
+    const deps = { api, documentLoader: await ctx.getDocumentLoader({ identifier: "server" }), origin: ORIGIN, isBlocked: () => Promise.resolve(false) };
+    const nodeinfo = (software: string, usage?: unknown) => documents.set(`${REMOTE}/nodeinfo/2.1`, { version: "2.1", software: { name: software, version: "4.5.0" }, protocols: ["activitypub"], ...(usage === undefined ? {} : { usage }) });
+    remoteServer(documents, []);
+    // A server actor that is not valid: a server of other software has no error because of it, and it gets no request for it.
+    documents.set(REMOTE_SERVER, null);
+    nodeinfo("mastodon", { users: { total: 1234, activeMonth: 100 } });
+    assert.deepEqual(await readServer(deps, "b.example"), { domain: "b.example", ok: true, server_actor: null, software_name: "mastodon", software_version: "4.5.0", shared_kb_count: null, user_count: 1234, error: null });
+    assert.deepEqual(requests.map((request) => request.url), [`${REMOTE}/.well-known/nodeinfo`, `${REMOTE}/nodeinfo/2.1`]);
+    // A number of users that is not an integer of 0 or more is not a number of users.
+    for (const usage of [undefined, {}, { users: {} }, { users: { total: -1 } }, { users: { total: 1.5 } }, { users: { total: "12" } }, { users: { total: null } }]) {
+      nodeinfo("mastodon", usage);
+      assert.equal((await readServer(deps, "b.example")).user_count, null, JSON.stringify(usage));
+    }
+    nodeinfo("mastodon", { users: { total: 0 } });
+    assert.equal((await readServer(deps, "b.example")).user_count, 0);
+    // A Claire server: the server actor is read as before, and its absence is an error.
+    nodeinfo("claire-bible", { users: { total: 7 } });
+    assert.equal((await readServer(deps, "b.example")).error, "server_actor_unavailable");
+    documents.delete(REMOTE_SERVER);
+    assert.deepEqual(await readServer(deps, "b.example"), { domain: "b.example", ok: true, server_actor: REMOTE_SERVER, software_name: "claire-bible", software_version: "4.5.0", shared_kb_count: null, user_count: 7, error: null });
+  } finally {
+    restore();
+  }
+});
+
 Deno.test("a read that fails gives Claire an error code and no item of another server", async () => {
   const { fake, api, sidecar, documents, restore } = setup();
   try {
@@ -361,7 +392,7 @@ Deno.test("a read that fails gives Claire an error code and no item of another s
     assert.equal((await readServer(deps, "b.example")).error, "nodeinfo_invalid");
     remoteServer(documents, [kb, kb, kb]);
     documents.set(REMOTE_SERVER, { ...(await remoteActor(REMOTE_SERVER)), id: "https://c.example/ap/actors/server" });
-    assert.deepEqual(await readServer(deps, "b.example"), { domain: "b.example", ok: false, server_actor: null, software_name: null, software_version: null, shared_kb_count: null, error: "server_actor_invalid" });
+    assert.deepEqual(await readServer(deps, "b.example"), { domain: "b.example", ok: false, server_actor: null, software_name: null, software_version: null, shared_kb_count: null, user_count: null, error: "server_actor_invalid" });
     blocked.push("b.example");
     assert.equal((await readServer(deps, "b.example")).error, "blocked_domain");
     blocked.pop();
@@ -480,7 +511,7 @@ Deno.test("an outbound activity goes to the inbox of its recipient as the JSON o
     documents.set(`${REMOTE_SERVER}/inbox`, {});
     assert.equal(await sidecar.processKnowledgeOutbox(), 1);
     assert.deepEqual(fake.knowledgeAcks, [{ id: 7, result: "delivered", error_code: null }]);
-    assert.deepEqual(sidecar.knowledgeDeliveryCounters, { delivered: 1, retry: 0, rejected: 0, reads_ok: 0, reads_failed: 0 });
+    assert.deepEqual(sidecar.knowledgeDeliveryCounters, { delivered: 1, retry: 0, rejected: 0, held: 0, reads_ok: 0, reads_failed: 0 });
     // The actor document of the recipient was read with a GET that the server actor signed; then one POST went to its inbox.
     const remote = requests.filter((request) => request.url.startsWith(`${REMOTE}/`));
     assert.deepEqual(remote.map((request) => `${request.method} ${request.url}`), [`GET ${REMOTE_SERVER}`, `POST ${REMOTE_SERVER}/inbox`]);
@@ -576,8 +607,8 @@ Deno.test("the result of a delivery tells Claire if the task can come again", as
     assert.equal(await run({ ...acceptTask(6), signer: "1846000000000000999" }), "rejected no_actor_key");
     // A blocked domain gets no request.
     const before = requests.length;
-    const blocks = fixture("domain_blocks").response as { domains: string[] };
-    assert.equal(await run(acceptTask(7, `https://${blocks.domains[0]}/ap/actors/server`)), "rejected blocked_domain");
+    const rules = fixture("server_rules").response as { suspended: string[] };
+    assert.equal(await run(acceptTask(7, `https://${rules.suspended[0]}/ap/actors/server`)), "rejected blocked_domain");
     assert.equal(requests.length, before);
   } finally {
     restore();
@@ -623,7 +654,7 @@ Deno.test("a read for a curation is a GET that the server actor signs, and its J
 // --- Security review of the knowledge federation: time limits, the address check of a delivery, and a removal at the origin ---
 
 // The dependencies of a delivery without a network: the actor document of each recipient has its inbox on its server, the key is a test key, and the signature is not made. fetch is the inbox of the other server.
-async function deliveryDeps(fetchInbox: (request: Request, init?: RequestInit) => Promise<Response>, options: { checkAddress?: (url: URL) => Promise<void>; acks?: unknown[] } = {}): Promise<KnowledgeDeliveryDeps> {
+async function deliveryDeps(fetchInbox: (request: Request, init?: RequestInit) => Promise<Response>, options: { checkAddress?: (url: URL) => Promise<void>; acks?: unknown[]; unavailable?: string[] } = {}): Promise<KnowledgeDeliveryDeps> {
   const keys = await generateCryptoKeyPair("RSASSA-PKCS1-v1_5");
   const acks = options.acks ?? [];
   const api = {
@@ -637,6 +668,7 @@ async function deliveryDeps(fetchInbox: (request: Request, init?: RequestInit) =
     api,
     origin: ORIGIN,
     isBlocked: () => Promise.resolve(false),
+    isUnavailable: (host: string) => Promise.resolve((options.unavailable ?? []).includes(host)),
     documentLoader: (url: string) => Promise.resolve({ contextUrl: null, documentUrl: url, document: { id: url, type: "Application", inbox: `${url}/inbox` } }),
     signingKey: () => Promise.resolve({ privateKey: keys.privateKey, keyId: new URL(`${ORIGIN}/ap/kb/${KB}#main-key`) }),
     sign: (request: Request) => Promise.resolve(request),
@@ -668,7 +700,7 @@ Deno.test("an inbox that accepts the connection and never answers does not stop 
     return Promise.resolve(new Response(null, { status: 202 }));
   }, { acks });
   deps.api.knowledgeOutboxTasks = () => Promise.resolve([deliveryTask(1, "https://slow.example/ap/actors/server"), deliveryTask(2, "https://fast.example/ap/actors/server")]);
-  const counters = { delivered: 0, retry: 0, rejected: 0, reads_ok: 0, reads_failed: 0 };
+  const counters = { delivered: 0, retry: 0, rejected: 0, held: 0, reads_ok: 0, reads_failed: 0 };
   // A short time limit of a task: the slow recipient ends as retry, and the next task is delivered.
   assert.equal(await processKnowledgeOutbox(deps, counters, 10, 50), 2);
   assert.deepEqual(acks, [{ id: 1, result: "retry", error: "delivery_timeout" }, { id: 2, result: "delivered", error: null }]);
@@ -683,6 +715,33 @@ Deno.test("an inbox that accepts the connection and never answers does not stop 
     setTimeout(() => controller.abort(), 10);
   }));
   assert.deepEqual(await deliverKnowledgeTask(hanging, deliveryTask(3, "https://slow.example/ap/actors/server"), controller.signal), { result: "retry", error: "inbox_unreachable" });
+});
+
+Deno.test("a task for a recipient on an unavailable server makes no request and gives Claire no result: the task stays pending there", async () => {
+  const acks: unknown[] = [];
+  const posts: string[] = [];
+  const loads: string[] = [];
+  const outcomes: unknown[] = [];
+  const deps = await deliveryDeps((request) => {
+    posts.push(request.url);
+    return Promise.resolve(new Response(null, { status: 202 }));
+  }, { acks, unavailable: ["down.example"] });
+  const loader = deps.documentLoader;
+  deps.documentLoader = (url, options) => {
+    loads.push(url);
+    return loader(url, options);
+  };
+  deps.onDelivery = (outcome) => outcomes.push(outcome);
+  deps.api.knowledgeOutboxTasks = () => Promise.resolve([deliveryTask(1, "https://down.example/ap/actors/server"), deliveryTask(2, "https://sub.down.example/ap/actors/server")]);
+  const counters = { delivered: 0, retry: 0, rejected: 0, held: 0, reads_ok: 0, reads_failed: 0 };
+  assert.equal(await processKnowledgeOutbox(deps, counters), 2);
+  // The unavailable host is an exact host: the server at its subdomain gets its delivery.
+  assert.deepEqual(acks, [{ id: 2, result: "delivered", error: null }]);
+  assert.deepEqual(outcomes, [{ result: "delivered", error: null }]);
+  assert.deepEqual(loads, ["https://sub.down.example/ap/actors/server"]);
+  assert.deepEqual(posts, ["https://sub.down.example/ap/actors/server/inbox"]);
+  assert.deepEqual(counters, { delivered: 1, retry: 0, rejected: 0, held: 1, reads_ok: 0, reads_failed: 0 });
+  assert.deepEqual(await deliverKnowledgeTask(deps, deliveryTask(3, "https://down.example/ap/actors/server")), { result: "held", error: "server_unavailable" });
 });
 
 Deno.test("a delivery to an inbox at an address that is not public is refused, and no POST goes out", async () => {
@@ -711,7 +770,7 @@ Deno.test("a read for a curation: 404 and 410 are origin_removed, another failur
     },
   } as unknown as InternalApi;
   const loader = (url: string) => url.startsWith("https://slow.example/") ? new Promise<never>(() => {}) : Promise.resolve({ contextUrl: null, documentUrl: url, document: { id: url } });
-  const counters = { delivered: 0, retry: 0, rejected: 0, reads_ok: 0, reads_failed: 0 };
+  const counters = { delivered: 0, retry: 0, rejected: 0, held: 0, reads_ok: 0, reads_failed: 0 };
   assert.equal(await processRemoteReads({ ...base, api, documentLoader: loader }, counters, 5, 50), 2);
   assert.deepEqual(recorded, [{ id: 1, document: null, error: "read_timeout" }, { id: 2, document: { id: `${REMOTE}/ap/kb/1/documents/3` }, error: null }]);
 });

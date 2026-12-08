@@ -59,6 +59,7 @@ __all__ = [
     "follower_count",
     "follower_count_of_quota",
     "purge_blocked_followers",
+    "remove_followers_of_actor",
     "remove_followers_of_domain",
     "get_follower",
     "local_number",
@@ -184,6 +185,11 @@ def purge_blocked_followers(conn: sqlite3.Connection) -> int:
         if federation_store.blocking_domain(conn, str(domain)) is not None:
             removed += conn.execute("DELETE FROM kf_kb_followers WHERE domain=?", (str(domain),)).rowcount
     return removed
+
+
+def remove_followers_of_actor(conn: sqlite3.Connection, actor_iri: str) -> int:
+    """Delete the follows of one remote actor of each knowledge base actor (its inbox is gone, FEDERATED_SERVER_MANAGEMENT_DESIGN.md Section 7.4). Return the number of deleted rows."""
+    return conn.execute("DELETE FROM kf_kb_followers WHERE actor_iri=?", (actor_iri,)).rowcount
 
 
 def remove_followers_of_domain(conn: sqlite3.Connection, domain: str) -> int:

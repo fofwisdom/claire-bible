@@ -139,7 +139,7 @@ class ServerReadsResponse(_Sealed):
 
 
 class ServerReadResult(_Sealed):
-    """The result of one read of a known server. ``ok`` true: ``server_actor``, ``software_name``, and ``software_version`` are necessary, and ``error`` is ``None``. ``ok`` false: ``error`` is a code, and the other fields are ``None``. ``shared_kb_count`` is ``None`` when the read did not give the number."""
+    """The result of one read of a known server (contract 1.29, FEDERATED_SERVER_MANAGEMENT_DESIGN.md Section 6.4). ``ok`` true: ``software_name`` and ``software_version`` are necessary, and ``error`` is ``None``; ``server_actor`` is necessary for a Claire server (the software name ``claire-bible``) and ``None`` for a server of other software, because the sidecar reads the server actor only of a Claire server. ``ok`` false: ``error`` is a code, and the other fields are ``None``. ``shared_kb_count`` and ``user_count`` are ``None`` when the read did not give the number."""
 
     domain: str = Field(min_length=1, max_length=253)
     ok: bool
@@ -147,6 +147,7 @@ class ServerReadResult(_Sealed):
     software_name: str | None = Field(min_length=1, max_length=100)
     software_version: str | None = Field(min_length=1, max_length=100)
     shared_kb_count: int | None = Field(ge=0)
+    user_count: int | None = Field(ge=0)
     error: str | None = Field(pattern=r"^[a-z0-9_]{1,64}$")
 
 
@@ -231,11 +232,14 @@ def _limit(request: Request, *, default: int, maximum: int) -> int | None:
 
 def _valid_read_result(result: ServerReadResult, origin: str) -> bool:
     if result.ok:
-        if result.server_actor is None or result.software_name is None or result.software_version is None or result.error is not None:
+        if result.software_name is None or result.software_version is None or result.error is not None:
             return False
+        if result.server_actor is None:
+            # Only a server of other software has no server actor: the read of a Claire server without one is an error of the read.
+            return result.software_name != known_servers.CLAIRE_SOFTWARE_NAME
         # The server actor must be on the domain that was read.
         return access.remote_server_domain(result.server_actor, origin) == result.domain
-    return result.error is not None and result.server_actor is None and result.software_name is None and result.software_version is None and result.shared_kb_count is None
+    return result.error is not None and result.server_actor is None and result.software_name is None and result.software_version is None and result.shared_kb_count is None and result.user_count is None
 
 
 def knowledge_internal_routes(settings: Any, *, now: Callable[[], float], origin: Callable[[], str]) -> list[BaseRoute]:
@@ -555,8 +559,8 @@ def knowledge_internal_routes(settings: Any, *, now: Callable[[], float], origin
             conn = dbm.connect_existing(settings.db_file)
             try:
                 if result.ok:
-                    assert result.server_actor is not None and result.software_name is not None and result.software_version is not None
-                    recorded = known_servers.record_read(conn, result.domain, server_actor_iri=result.server_actor, software_name=result.software_name, software_version=result.software_version, shared_kb_count=result.shared_kb_count, user_count=None, now=now())
+                    assert result.software_name is not None and result.software_version is not None
+                    recorded = known_servers.record_read(conn, result.domain, server_actor_iri=result.server_actor, software_name=result.software_name, software_version=result.software_version, shared_kb_count=result.shared_kb_count, user_count=result.user_count, now=now())
                 else:
                     assert result.error is not None
                     recorded = known_servers.record_read_error(conn, result.domain, error=result.error, now=now())

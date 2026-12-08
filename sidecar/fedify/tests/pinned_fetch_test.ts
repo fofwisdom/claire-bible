@@ -109,6 +109,7 @@ Deno.test("a delivery whose address is not public at the connection is rejected 
     api: {} as InternalApi,
     origin: "https://b.example",
     isBlocked: () => Promise.resolve(false),
+    isUnavailable: () => Promise.resolve(false),
     documentLoader: (url: string) => Promise.resolve({ contextUrl: null, documentUrl: url, document: { id: url, inbox: `${url}/inbox` } }),
     signingKey: () => Promise.resolve({ privateKey: {} as CryptoKey, keyId: new URL("https://b.example/ap/kb/1#main-key") }),
     sign: (request: Request) => Promise.resolve(request),

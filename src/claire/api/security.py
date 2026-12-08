@@ -717,19 +717,22 @@ ROUTE_POLICY: Mapping[RouteKey, RouteRule] = {
     ("POST", "/api/admin/server/invites"): _system("admin", "none"),
     ("GET", "/api/admin/federation"): _system("admin", "none"),
     ("HEAD", "/api/admin/federation"): _system("admin", "none"),
-    # Fedify sidecar design Sections 9.2 and 11 (unit FP2-4): domain blocks and the console section for the admin, the actor state and the followers for the owner of an account.
+    # Fedify sidecar design Sections 9.2 and 11 (unit FP2-4): the console section for the admin, the actor state and the followers for the owner of an account.
     ("GET", "/api/admin/federation/reading"): _system("admin", "none"),
     ("HEAD", "/api/admin/federation/reading"): _system("admin", "none"),
     ("PUT", "/api/admin/federation/reading"): _system("admin", "none"),
-    ("GET", "/api/admin/federation/domain-blocks"): _system("admin", "none"),
-    ("HEAD", "/api/admin/federation/domain-blocks"): _system("admin", "none"),
-    ("POST", "/api/admin/federation/domain-blocks"): _system("admin", "none"),
-    ("DELETE", "/api/admin/federation/domain-blocks"): _system("admin", "none"),
-    # KNOWLEDGE_FEDERATION_DESIGN.md Sections 6.2, 6.5, and 13 (unit KF1): the known servers and the inbox journal of the federation of shared knowledge, for the admin.
-    ("GET", "/api/admin/federation/known-servers"): _system("admin", "none"),
-    ("HEAD", "/api/admin/federation/known-servers"): _system("admin", "none"),
-    ("POST", "/api/admin/federation/known-servers"): _system("admin", "none"),
-    ("DELETE", "/api/admin/federation/known-servers"): _system("admin", "none"),
+    # FEDERATED_SERVER_MANAGEMENT_DESIGN.md Section 10 (unit FS7): the known servers, their moderation rules, the restart of the deliveries, the read request, and the purge, for the admin.
+    ("GET", "/api/admin/federation/servers"): _system("admin", "none"),
+    ("HEAD", "/api/admin/federation/servers"): _system("admin", "none"),
+    ("POST", "/api/admin/federation/servers"): _system("admin", "none"),
+    ("GET", "/api/admin/federation/servers/{domain}"): _system("admin", "none"),
+    ("HEAD", "/api/admin/federation/servers/{domain}"): _system("admin", "none"),
+    ("PUT", "/api/admin/federation/servers/{domain}/moderation"): _system("admin", "none"),
+    ("DELETE", "/api/admin/federation/servers/{domain}/moderation"): _system("admin", "none"),
+    ("POST", "/api/admin/federation/servers/{domain}/delivery-restart"): _system("admin", "none"),
+    ("POST", "/api/admin/federation/servers/{domain}/read"): _system("admin", "none"),
+    ("POST", "/api/admin/federation/servers/{domain}/purge"): _system("admin", "none"),
+    # KNOWLEDGE_FEDERATION_DESIGN.md Section 13 (unit KF1): the inbox journal of the federation of shared knowledge, for the admin.
     ("GET", "/api/admin/federation/journal"): _system("admin", "none"),
     ("HEAD", "/api/admin/federation/journal"): _system("admin", "none"),
     ("GET", "/api/admin/federation/journal/{entry_id}"): _system("admin", "none"),

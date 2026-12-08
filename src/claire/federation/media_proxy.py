@@ -150,13 +150,34 @@ class MediaFetcher:
 # --- Proxy -----------------------------------------------------------------
 
 
+def rejected_media_urls(db_file: Path, remote_urls: list[str]) -> set[str]:
+    """The URLs of ``remote_urls`` whose host a moderation rule of ``claire.db`` refuses (FEDERATED_SERVER_MANAGEMENT_DESIGN.md Section 8.4): a rule with the option "reject media files", or a rule with ``suspend`` (no exchange with the host). No rule applies to a URL without a valid host."""
+    from ..store import federation as federation_store
+
+    hosts = {url: media_records.url_host(url) for url in remote_urls}
+    if not any(hosts.values()):
+        return set()
+    conn = dbm.connect_existing(db_file, readonly=True)
+    try:
+        refused = {host for host in set(hosts.values()) if host is not None and (federation_store.rejects_media(conn, host) or federation_store.blocking_domain(conn, host) is not None)}
+    finally:
+        conn.close()
+    return {url for url, host in hosts.items() if host in refused}
+
+
+def media_rejected(db_file: Path, remote_url: str) -> bool:
+    """True when a moderation rule refuses the media of the host of ``remote_url`` (``rejected_media_urls``)."""
+    return bool(rejected_media_urls(db_file, [remote_url]))
+
+
 @dataclass(frozen=True)
 class ProxyAnswer:
-    """The answer of the proxy: an HTTP status and, for 200 and 206, the object."""
+    """The answer of the proxy: an HTTP status and, for 200 and 206, the object. ``code`` is the reason of a refusal (``media_rejected``), or ``None``."""
 
     status: int
     obj: MediaObject | None = None
     media_type: str | None = None
+    code: str | None = None
 
 
 def _user_agent(settings: Any) -> str:
@@ -217,6 +238,10 @@ class MediaProxy:
         finally:
             conn.close()
 
+    def _rejected(self, remote_url: str) -> bool:
+        """True when a moderation rule refuses the media of the host of the URL (FEDERATED_SERVER_MANAGEMENT_DESIGN.md Section 8.4): the option "reject media files", or ``suspend``."""
+        return media_rejected(Path(self.settings.db_file), remote_url)
+
     def _fetch_due(self, entry: media_records.MediaEntry) -> bool:
         if entry.state == "new":
             return True
@@ -238,12 +263,14 @@ class MediaProxy:
         return await asyncio.to_thread(self._entry, entry.url_hash)
 
     async def serve(self, hash_value: str, range_header: str | None = None) -> ProxyAnswer:
-        """The answer for one entry. 404: no entry. 502: the fetch failed. 413: the file is above the limit. 503: the media store is not available. 416: the range is not possible."""
+        """The answer for one entry. 404: no entry. 403 ``media_rejected``: a moderation rule refuses the media of the host (no fetch and no file). 502: the fetch failed. 413: the file is above the limit. 503: the media store is not available. 416: the range is not possible."""
         if not media_records.is_url_hash(hash_value):
             return ProxyAnswer(404)
         entry = await asyncio.to_thread(self._entry, hash_value)
         if entry is None:
             return ProxyAnswer(404)
+        if await asyncio.to_thread(self._rejected, entry.remote_url):
+            return ProxyAnswer(403, code="media_rejected")
         try:
             if self._fetch_due(entry):
                 async with self._locks.setdefault(hash_value, asyncio.Lock()):
@@ -310,16 +337,16 @@ def proxy_response_headers(answer: ProxyAnswer) -> dict[str, str]:
     return headers
 
 
-_STATUS_TEXT = {404: "Not Found", 413: "Content Too Large", 416: "Requested Range Not Satisfiable", 502: "Bad Gateway", 503: "Service Unavailable"}
+_STATUS_TEXT = {403: "Forbidden", 404: "Not Found", 413: "Content Too Large", 416: "Requested Range Not Satisfiable", 502: "Bad Gateway", 503: "Service Unavailable"}
 
 
 def proxy_response(answer: ProxyAnswer) -> Response:
-    """The HTTP response of a proxy answer. An answer without an object has no media headers and is not cached."""
+    """The HTTP response of a proxy answer. An answer without an object has no media headers and is not cached. An answer with a code has the code as its text."""
     if answer.obj is None:
         headers = {"cache-control": "no-store", "x-content-type-options": "nosniff"}
         if answer.status == 503:
             headers["retry-after"] = "60"
-        return PlainTextResponse(_STATUS_TEXT.get(answer.status, "Error"), status_code=answer.status, headers=headers)
+        return PlainTextResponse(answer.code or _STATUS_TEXT.get(answer.status, "Error"), status_code=answer.status, headers=headers)
     return Response(content=answer.obj.body, status_code=answer.status, headers=proxy_response_headers(answer))
 
 

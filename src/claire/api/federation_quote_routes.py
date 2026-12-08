@@ -34,7 +34,7 @@ from ..store import federation_client as client_store
 from ..store import federation_notes as notes_store
 from ..store import federation_quotes as quotes_store
 from ..notifications import events as notification_events
-from .federation_routes import _MAX_IRI_LENGTH, _NO_STORE, MENTION_RATE_WINDOW_SECONDS, InboxActor, _error, _json, _local_object_public_id, _not_found, _peer_host, _remote_host, _Sealed
+from .federation_routes import _MAX_IRI_LENGTH, _NO_STORE, MENTION_RATE_WINDOW_SECONDS, InboxActor, _error, _json, _local_object_public_id, _not_found, _peer_host, _remote_host, _Sealed, inbound_peer_refusal
 
 __all__ = ["QUOTE_REQUEST_FRAGMENT", "QuoteAuthorizationRecord", "QuoteEventRequest", "QuoteEventResponse", "quote_internal_routes", "quoted_object"]
 
@@ -174,12 +174,10 @@ def quote_internal_routes(settings: Any, *, now: Callable[[], float], origin: Ca
         return answer("accepted", None, state if result == "changed" else None)
 
     def _decide(store: Any, client: Any, canonical: str, event: QuoteEventRequest) -> QuoteEventResponse:
-        hosts = [_peer_host(store.conn, address, canonical, actor_iri=event.actor.iri) for address in (event.actor.iri, event.actor.inbox, event.actor.shared_inbox) if address is not None]
-        if any(host is None for host in hosts):
-            return answer("rejected", "invalid_actor")
-        # Claire makes the final check of the domain blocks.
-        if any(federation_store.blocking_domain(store.conn, host) is not None for host in hosts if host is not None):
-            return answer("rejected", "blocked_domain")
+        # Claire makes the final check of the domain blocks, and the check records the contact with the server of the actor (FEDERATED_SERVER_MANAGEMENT_DESIGN.md Section 6.1).
+        refusal = inbound_peer_refusal(store.conn, settings.db_file, canonical, event.actor, now=now())
+        if refusal is not None:
+            return answer("rejected", refusal)
         return _request(store, client, canonical, event) if event.type == "QuoteRequest" else _answer(client, canonical, event)
 
     async def quote_event(request: Request) -> Response:

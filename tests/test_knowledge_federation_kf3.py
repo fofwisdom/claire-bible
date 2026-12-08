@@ -105,7 +105,8 @@ def test_follow_accept_undo_and_the_activities_of_a_knowledge_base_actor(tmp_pat
     assert _tasks(b) == []
 
     assert b.deliver(follow, signer=A_SERVER, recipient=KB_IRI).json()["decision"] == "processed"
-    assert b.db(lambda conn: [server.source for server in known_servers.list_servers(conn)]) == ["remote_curation"]
+    # The refused follow before was the first verified contact of the server (FEDERATED_SERVER_MANAGEMENT_DESIGN.md Section 6.1): its source stays.
+    assert b.db(lambda conn: [server.source for server in known_servers.list_servers(conn)]) == ["remote_activity"]
     (accept,) = _tasks(b)
     assert (accept["kind"], accept["signer"], accept["recipient"]) == ("accept_follow", str(B_KB_NUMBER), A_SERVER)
     assert vocabulary.validate_activity(accept["activity"]) == "accept_follow" and accept["activity"]["object"]["id"] == follow["id"]

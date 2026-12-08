@@ -7,6 +7,7 @@
 // - With a language, the Note has `content` and `contentMap` (RT8).
 // - Each activity has a stable ID, so that a second handoff of the same task makes the same activity: {object}#create, {object}#updates/{ms}, {object}#delete, {actor}#likes/{n}, {actor}#announces/{n}, and {...}/undo for the Undo of the last two.
 // - A fetch of a remote actor is signed with the key of the actor (servers with authorized fetch).
+// - A server that is unavailable gets no delivery (FEDERATED_SERVER_MANAGEMENT_DESIGN.md Section 7.3, contract 1.29). An actor on such a server is not looked up and is not a recipient. An action whose target is on such a server is rejected with `server_unavailable` (decision A8): a like or its Undo, a new reply, and an answer to a quote request. A boost, an edit, and a delete still go to the other recipients.
 // - Quotes (contract 1.7, unit FP4-9Q, quotes.ts): a Note has canQuote from its quote policy, `quote` (with `quoteUrl`) while its quote waits or is approved, and `quoteAuthorization` for an approved quote. A quote_request task sends QuoteRequest to the author of the quoted object and then Create of the note. The tasks quote_authorize, quote_reject, and quote_revoke answer the request of a remote actor.
 
 import type { Context } from "@fedify/fedify";
@@ -21,6 +22,8 @@ export interface InteractionDeps {
   api: InternalApi;
   // True when a blocked domain applies to the host.
   isBlocked(host: string): Promise<boolean>;
+  // True when the host is in the list of the servers that get no delivery: an exact host.
+  isUnavailable(host: string): Promise<boolean>;
   // The followers of an actor that can get a delivery.
   deliveryRecipients(identifier: string): Promise<Recipient[]>;
 }
@@ -29,6 +32,20 @@ export interface InteractionDeps {
 export interface NoteMention {
   handle: string | null;
   iri: string;
+}
+
+// The error code of a task whose target is on a server that gets no delivery.
+export const SERVER_UNAVAILABLE = "server_unavailable";
+
+// The host of the address of an actor: an IRI, or a handle (`@name@host`, `name@host`, `acct:name@host`). Null when the text is not one of them.
+export function actorAddressHost(target: string): string | null {
+  const handle = /^(?:acct:)?@?[^@\s/]+@([^@\s/]+)$/i.exec(target);
+  try {
+    const url = new URL(handle === null ? target : `https://${handle[1]}`);
+    return url.protocol === "https:" || url.protocol === "http:" ? url.hostname.toLowerCase() : null;
+  } catch {
+    return null;
+  }
 }
 
 function instant(seconds: number): Temporal.Instant {
@@ -87,8 +104,11 @@ export async function handOffInteraction(deps: InteractionDeps, ctx: Context<voi
   const actorUri = ctx.getActorUri(task.actor_public_id);
   const followersUri = ctx.getFollowersUri(task.actor_public_id);
   const documentLoader = await ctx.getDocumentLoader(sender);
-  // A remote actor that can get a delivery, or null: the address does not give an actor with an inbox, or a blocked domain applies to it.
-  const lookup = async (target: string): Promise<Actor | null> => {
+  // A remote actor that can get a delivery. SERVER_UNAVAILABLE: the server of the actor or of its inbox gets no delivery (the actor is not looked up when the host of the address tells that). null: the address does not give an actor with an inbox, or a blocked domain applies to it.
+  const find = async (target: string): Promise<Actor | typeof SERVER_UNAVAILABLE | null> => {
+    const targetHost = actorAddressHost(target);
+    // A blocked domain comes first: its actors are never recipients, with or without deliveries to the server.
+    if (targetHost !== null && await deps.isUnavailable(targetHost)) return (await deps.isBlocked(targetHost)) ? null : SERVER_UNAVAILABLE;
     let found: unknown = null;
     try {
       found = await ctx.lookupObject(target, { documentLoader });
@@ -98,7 +118,13 @@ export async function handOffInteraction(deps: InteractionDeps, ctx: Context<voi
     if (!isActor(found) || found.id === null || found.inboxId === null) return null;
     const hosts = [found.id, found.inboxId, found.endpoints?.sharedInbox ?? null].filter((url) => url !== null).map((url) => url.hostname);
     for (const host of hosts) if (await deps.isBlocked(host)) return null;
+    for (const url of [found.inboxId, found.endpoints?.sharedInbox ?? null]) if (url !== null && await deps.isUnavailable(url.hostname)) return SERVER_UNAVAILABLE;
     return found;
+  };
+  // The same, for a recipient that is not the target of the task: an actor on an unavailable server is no recipient.
+  const lookup = async (target: string): Promise<Actor | null> => {
+    const found = await find(target);
+    return found === SERVER_UNAVAILABLE ? null : found;
   };
   // One delivery for each actor, also when an actor is a follower and a mention.
   const send = async (recipients: (Recipient | Actor)[], activity: Activity, orderingKey: string): Promise<void> => {
@@ -110,7 +136,8 @@ export async function handOffInteraction(deps: InteractionDeps, ctx: Context<voi
   if (task.kind === "quote_authorize" || task.kind === "quote_reject" || task.kind === "quote_revoke") {
     // The answer to the request of a remote actor to quote an own object (Section 6.6 rule 5).
     if (task.recipients.length === 0) return await reject("no_quote");
-    const quoting = await lookup(task.recipients[0]);
+    const quoting = await find(task.recipients[0]);
+    if (quoting === SERVER_UNAVAILABLE) return await reject(SERVER_UNAVAILABLE);
     if (quoting === null) return await reject("actor_not_found");
     const answer = buildQuoteAnswer(ctx, task, quoting);
     if (typeof answer === "string") return await reject(answer);
@@ -126,6 +153,15 @@ export async function handOffInteraction(deps: InteractionDeps, ctx: Context<voi
     if (result.state === "gone") return await reject("note_gone");
     const record = result.record;
     if (record.actor_public_id !== task.actor_public_id) return await reject("actor_mismatch");
+    // The authors that Claire gives in `recipients` after the author of the quoted object of a quote_request: the author of the parent of a reply.
+    const quoted = task.kind === "quote_request" && task.object_iri !== null ? 1 : 0;
+    const parentAuthors = new Map<string, Actor | null>();
+    for (const iri of task.recipients.slice(quoted)) {
+      const actor = await find(iri);
+      // A new reply to an object of an unavailable server makes no delivery (decision A8). An edit of a reply that is out already still goes to the other recipients.
+      if (actor === SERVER_UNAVAILABLE && task.kind === "note" && record.in_reply_to !== null) return await reject(SERVER_UNAVAILABLE);
+      parentAuthors.set(iri, actor === SERVER_UNAVAILABLE ? null : actor);
+    }
     const mentions: NoteMention[] = [];
     const resolved: ResolvedMention[] = [];
     const direct: Actor[] = [];
@@ -158,10 +194,8 @@ export async function handOffInteraction(deps: InteractionDeps, ctx: Context<voi
       }
     }
     // The author of the parent of a reply (owner decision 2026-12-02): Claire gives it in `recipients` (after the author of the quoted object of a quote_request). It gets the activity also when the note does not mention it, without a Mention tag and without an entry in `cc`.
-    const quoted = task.kind === "quote_request" && task.object_iri !== null ? 1 : 0;
-    for (const iri of task.recipients.slice(quoted)) {
+    for (const [iri, actor] of parentAuthors) {
       if (mentions.some((m) => m.iri === iri)) continue;
-      const actor = await lookup(iri);
       if (actor !== null) direct.push(actor);
     }
     const activity = task.kind !== "update_note" ? new Create({ id: new URL("#create", objectUri), object: note, published: instant(record.published_at), ...addressing }) : new Update({ id: new URL(`#updates/${Math.round(record.updated_at * 1000)}`, objectUri), object: note, published: instant(record.updated_at), ...addressing });
@@ -187,16 +221,24 @@ export async function handOffInteraction(deps: InteractionDeps, ctx: Context<voi
   if (task.object_iri === null || task.recipients.length === 0) return await reject("no_object");
   const object = new URL(task.object_iri);
   if (await deps.isBlocked(object.hostname)) return await reject("blocked_domain");
-  const author = await lookup(task.recipients[0]);
-  if (author === null) return await reject("actor_not_found");
+  const found = await find(task.recipients[0]);
   if (task.kind === "like" || task.kind === "undo_like") {
+    // The author is the one recipient of a like: no delivery is possible (decision A8).
+    if (found === SERVER_UNAVAILABLE) return await reject(SERVER_UNAVAILABLE);
+    const author = found;
+    if (author === null) return await reject("actor_not_found");
     const like = new Like({ id: new URL(`#likes/${task.ref_id}`, actorUri), actor: actorUri, object, to: author.id });
     const activity = task.kind === "like" ? like : new Undo({ id: new URL(`#likes/${task.ref_id}/undo`, actorUri), actor: actorUri, object: like, to: author.id });
     await send([author], activity, object.href);
   } else {
-    const announce = new Announce({ id: new URL(`#announces/${task.ref_id}`, actorUri), actor: actorUri, object, to: PUBLIC_COLLECTION, ccs: [followersUri, author.id!] });
-    const activity = task.kind === "announce" ? announce : new Undo({ id: new URL(`#announces/${task.ref_id}/undo`, actorUri), actor: actorUri, object: announce, to: PUBLIC_COLLECTION, ccs: [followersUri, author.id!] });
-    await send([...(await deps.deliveryRecipients(task.actor_public_id)), author], activity, object.href);
+    // A boost is for the followers of the account. The author on an unavailable server gets no delivery, and the followers get the boost: the address of the author stays in `cc`.
+    const author = found === SERVER_UNAVAILABLE ? null : found;
+    if (found === null) return await reject("actor_not_found");
+    const authorId = author !== null ? author.id! : URL.canParse(task.recipients[0]) ? new URL(task.recipients[0]) : null;
+    const ccs = authorId === null ? [followersUri] : [followersUri, authorId];
+    const announce = new Announce({ id: new URL(`#announces/${task.ref_id}`, actorUri), actor: actorUri, object, to: PUBLIC_COLLECTION, ccs });
+    const activity = task.kind === "announce" ? announce : new Undo({ id: new URL(`#announces/${task.ref_id}/undo`, actorUri), actor: actorUri, object: announce, to: PUBLIC_COLLECTION, ccs });
+    await send([...(await deps.deliveryRecipients(task.actor_public_id)), ...(author === null ? [] : [author])], activity, object.href);
   }
   await deps.api.ackInteractionTask(task.id, "handed_off");
   return "handed_off";

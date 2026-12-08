@@ -2,9 +2,11 @@
 
 Paths are under ``federation_internal.INTERNAL_PREFIX``. ``SignedRequestMiddleware`` checks each request before a handler runs. The handlers do not read a ``Principal`` credential.
 
-Phase FP1 has these endpoints: ``config``, ``heartbeat``, ``actors/by-username``, ``actors/{public_id}``, and ``actors/{public_id}/keys``. Unit FP2-2 adds ``inbox-events`` (Section 6.3), ``actors/{public_id}/followers``, and ``domain-blocks``. Unit FP3-2 adds ``outbox-tasks``, ``outbox-tasks/{id}/ack``, ``objects/{object_public_id}``, and ``actors/{public_id}/outbox`` (Section 9.3). Unit FP4-3 adds ``client-tasks``, ``client-tasks/{id}/ack``, and ``actors/{public_id}/following``. Unit FP4-4 adds ``timeline-events`` and ``timeline-interest`` (FEDERATION_REMOTE_READING_DESIGN.md Section 6). Unit FP4-8 (contract 1.4) adds the inbound interactions with the account: mentions, reactions to own objects, and the automatic notice for a non-public message (Sections 6.2 rule 4 and 6.6). Unit FP4-9Q (contract 1.7) adds quotes (FEP-044f): ``quote`` in the normal form of an object, ``quote_policy`` in the object record, and the routes of ``federation_quote_routes``.
+Phase FP1 has these endpoints: ``config``, ``heartbeat``, ``actors/by-username``, ``actors/{public_id}``, and ``actors/{public_id}/keys``. Unit FP2-2 adds ``inbox-events`` (Section 6.3), ``actors/{public_id}/followers``, and the list of the blocked domains (since contract 1.29: ``server-rules``). Unit FP3-2 adds ``outbox-tasks``, ``outbox-tasks/{id}/ack``, ``objects/{object_public_id}``, and ``actors/{public_id}/outbox`` (Section 9.3). Unit FP4-3 adds ``client-tasks``, ``client-tasks/{id}/ack``, and ``actors/{public_id}/following``. Unit FP4-4 adds ``timeline-events`` and ``timeline-interest`` (FEDERATION_REMOTE_READING_DESIGN.md Section 6). Unit FP4-8 (contract 1.4) adds the inbound interactions with the account: mentions, reactions to own objects, and the automatic notice for a non-public message (Sections 6.2 rule 4 and 6.6). Unit FP4-9Q (contract 1.7) adds quotes (FEP-044f): ``quote`` in the normal form of an object, ``quote_policy`` in the object record, and the routes of ``federation_quote_routes``.
 
 Actor rule (FEDERATION_GO_LIVE_DESIGN.md decisions GD4, GD5, GD7, and GD8): each account with the status ``active`` and a USERNAME is an actor, in each server mode. ``profile_public`` controls only directory listing, ActivityPub ``discoverable``, and search indexing; published KB objects follow knowledge base ``is_public``. All other account states give the same 404. An actor record has no field from ``auth.db``.
+
+Contract 1.29 (FEDERATED_SERVER_MANAGEMENT_DESIGN.md Sections 6, 7, and 14.3) adds the management of the other servers: ``server-rules`` (in place of ``domain-blocks``) with ``server_rules_etag`` in ``config``, the reports of the sidecar ``server-contacts``, ``delivery-results``, and ``delivery-gone``, the record of a contact with each server that sends a verified activity (``inbound_peer_refusal``), and the last check of the availability of the server of a client task.
 
 Request and response models are sealed (``extra="forbid"``, ``strict=True``). The JSON fixtures in ``tests/fixtures/federation_contract/`` are the contract that the Python tests and the sidecar tests share.
 """
@@ -16,6 +18,7 @@ import hashlib
 import json
 import logging
 import os
+import re
 import time
 from collections.abc import Callable
 from pathlib import Path
@@ -41,7 +44,9 @@ from ..store import db as dbm
 from ..store import document_renditions as renditions_store
 from ..store import plus_ones as plus_ones_store
 from ..extract.rendition_templates import PRIMARY_RENDITION_TEMPLATE
+from ..federation import known_servers
 from ..federation import media_proxy
+from ..federation import moderation
 from ..federation import notes as notes_text
 from ..federation import opinions as opinions_mod
 from ..store import client_db
@@ -71,7 +76,11 @@ __all__ = [
     "ActorKeysResponse",
     "ActorRecord",
     "ConfigResponse",
-    "DomainBlocksResponse",
+    "CONTACT_RECORD_INTERVAL_SECONDS",
+    "DeliveryGoneRequest",
+    "DeliveryGoneResponse",
+    "DeliveryResultsRequest",
+    "DeliveryResultsResponse",
     "FollowersResponse",
     "HeartbeatLoops",
     "HeartbeatRequest",
@@ -80,17 +89,23 @@ __all__ = [
     "InboxEventResponse",
     "KnowledgeSelfCheck",
     "LoopState",
+    "REPORT_ITEMS_MAX",
+    "SERVER_UNAVAILABLE",
+    "ServerContactsRequest",
+    "ServerContactsResponse",
+    "ServerRulesResponse",
     "SignedSelfCheck",
     "TimelineEventRequest",
     "TimelineEventResponse",
     "TimelineInterestResponse",
     "federation_internal_routes",
+    "inbound_peer_refusal",
     "read_heartbeat",
     "software_version",
 ]
 
 # ``major.minor``. Claire refuses a sidecar that has a different major version.
-CONTRACT_VERSION = "1.28"
+CONTRACT_VERSION = "1.29"
 SOFTWARE_NAME = "claire-bible"
 HEARTBEAT_FILE = Path("run") / "federation_heartbeat.json"
 SERVER_ACTOR_ID = "server"
@@ -110,6 +125,14 @@ AUTO_REPLY_FRAGMENT = "#auto-replies/"
 # Thread fetch (contract 1.5, unit FP4-6): the number of tasks that one ``context-tasks`` call gives by default, and the largest number of objects in one ``context-objects`` request (the highest ``context_max_items``).
 CONTEXT_TASKS_DEFAULT = 2
 CONTEXT_OBJECTS_MAX = 1000
+# The largest number of items in one report of the sidecar about other servers (contract 1.29: ``server-contacts``, ``delivery-results``).
+REPORT_ITEMS_MAX = 200
+# The largest number of actors in one ``delivery-gone`` report.
+GONE_ACTORS_MAX = 10000
+# The error code of a task for a server that gets no delivery (FEDERATED_SERVER_MANAGEMENT_DESIGN.md Section 7.3 item 3, decision A8).
+SERVER_UNAVAILABLE = "server_unavailable"
+# The time of the last contact of a known server has this precision: a verified inbound activity of a server whose last recorded contact is newer makes no write in ``claire.db``. A server that is not known, not verified, or ``unavailable`` is always recorded.
+CONTACT_RECORD_INTERVAL_SECONDS = 60.0
 
 _log = logging.getLogger("claire.federation.routes")
 
@@ -139,8 +162,8 @@ class ConfigResponse(_Sealed):
     # Number of federation actors. NodeInfo shows this number only (design Section 5.1 rule 6). It is 0 when federation is not active.
     federated_actors: int
     limits: Limits
-    # Entity tag of the ``domain-blocks`` response. The sidecar reads the list again when this value changes.
-    domain_blocks_etag: str
+    # Entity tag of the ``server-rules`` response (contract 1.29). The sidecar reads the lists again when this value changes.
+    server_rules_etag: str
     # Development only: the sidecar can read documents of remote servers at private addresses (a test server on the same host or network). True only when the environment is ``development`` and ``CLAIRE_ALLOW_PRIVATE_NETWORKS`` is on; always false in production.
     allow_private_addresses: bool
 
@@ -399,7 +422,8 @@ class InboxEventResponse(_Sealed):
     reply: Literal["accept"] | None
     # A code for the log and the telemetry of the sidecar. ``None`` for ``accepted``.
     # ``no_object``: a ``Like``, an ``Announce``, or their ``Undo`` refers to an object path of this server that is not a public object now (unit FP4-8).
-    reason: Literal["invalid_actor", "blocked_domain", "not_an_actor", "recipient_mismatch", "unsupported_type", "no_object"] | None
+    # ``reports_rejected`` (contract 1.29): a ``Flag`` of a domain with the option "reject reports" (FEDERATED_SERVER_MANAGEMENT_DESIGN.md Section 8.4).
+    reason: Literal["invalid_actor", "blocked_domain", "not_an_actor", "recipient_mismatch", "unsupported_type", "no_object", "reports_rejected"] | None
 
 
 class FollowerItem(_Sealed):
@@ -418,10 +442,84 @@ class FollowersResponse(_Sealed):
     next_max_id: str | None
 
 
-class DomainBlocksResponse(_Sealed):
-    etag: str
-    # Lowercase ASCII, in order. A block of a domain also applies to its subdomains.
-    domains: list[str]
+class PurgedServer(_Sealed):
+    host: str
+    at: float
+
+
+class ServerRulesResponse(_Sealed):
+    """The rules for other servers (contract 1.29, FEDERATED_SERVER_MANAGEMENT_DESIGN.md Section 14.3): the answer of ``federation_store.server_rules``. Each list is lowercase ASCII, in the order of the domain. Its entity tag is ``server_rules_etag`` of ``config``; the answer has none."""
+
+    # The domains of the rules with ``suspend``. A rule of a domain also applies to its subdomains.
+    suspended: list[str]
+    # The hosts that get no delivery (exact hosts).
+    unavailable: list[str]
+    # The domains of the other rules with the option "reject media files". A rule of a domain also applies to its subdomains.
+    reject_media: list[str]
+    # The hosts that the admin purged, with the time of the purge (exact hosts).
+    purged: list[PurgedServer]
+
+
+_ReportHost = Annotated[str, Field(min_length=1, max_length=255)]
+# A time of a report, Unix seconds. The limits stop a value that is not a time (the year 2100 is the upper limit).
+_ReportTime = Annotated[float, Field(ge=0, le=4102444800.0)]
+
+
+class ServerContactItem(_Sealed):
+    """The sum of the inbound requests of one host that the sidecar refused for one reason (design Section 6.2). ``verified`` true: the signature was valid and a rule refused the request (``blocked_domain``). ``verified`` false: the signature check failed."""
+
+    host: _ReportHost
+    reason: _DiagReason
+    verified: bool
+    count: int = Field(ge=1)
+    last_at: _ReportTime
+
+
+class ServerContactsRequest(_Sealed):
+    contacts: Annotated[list[ServerContactItem], Field(min_length=1, max_length=REPORT_ITEMS_MAX)]
+
+
+class ServerContactsResponse(_Sealed):
+    # The number of items that Claire stored.
+    stored: int
+    # The number of items that Claire did not store: the limit of new servers that are not verified (decision A4), the host of this server, or a host that is not a valid name.
+    skipped: int
+
+
+class DeliveryResultItem(_Sealed):
+    """The sum of the delivery attempts to one host since the last report (design Section 7.2). ``last_error`` is the HTTP status as text, or an error class."""
+
+    host: _ReportHost
+    succeeded: int = Field(ge=0)
+    failed: int = Field(ge=0)
+    last_success_at: _ReportTime | None
+    last_failure_at: _ReportTime | None
+    last_error: Annotated[str, Field(pattern=r"^([1-5][0-9]{2}|dns|tls|timeout|connect|other)$")] | None
+
+
+class DeliveryResultsRequest(_Sealed):
+    results: Annotated[list[DeliveryResultItem], Field(min_length=1, max_length=REPORT_ITEMS_MAX)]
+
+
+class DeliveryResultsResponse(_Sealed):
+    # The number of items that Claire applied. The host of this server and a host that is not a valid name are not applied.
+    recorded: int
+    # The hosts that this report made ``unavailable``, in the order of the host. The sidecar makes no delivery to them from this moment.
+    unavailable: list[str]
+
+
+class DeliveryGoneRequest(_Sealed):
+    """One inbox that Fedify gave up (design Section 7.4). ``reason`` ``http``: the inbox answered with ``status`` (404 or 410). ``circuit-breaker-ttl``: Fedify dropped a held activity after seven days; ``status`` is ``None``."""
+
+    inbox: str = Field(min_length=1, max_length=_MAX_IRI_LENGTH)
+    status: Annotated[int, Field(ge=100, le=599)] | None
+    reason: Literal["http", "circuit-breaker-ttl"]
+    actor_ids: Annotated[list[Annotated[str, Field(min_length=1, max_length=_MAX_IRI_LENGTH)]], Field(max_length=GONE_ACTORS_MAX)]
+
+
+class DeliveryGoneResponse(_Sealed):
+    # The number of follower rows that Claire deleted (``federation_followers`` and ``kf_kb_followers``).
+    removed_followers: int
 
 
 class OutboxTaskItem(_Sealed):
@@ -731,6 +829,43 @@ def _peer_host(conn: Any, iri: str, origin: str, *, actor_iri: str | None = None
     return federation_store.iri_host(origin)
 
 
+def _record_inbound_contact(db_file: Any, host: str, *, blocked: bool, now: float) -> None:
+    """Write one verified inbound contact of ``host`` to ``claire.db`` in one short transaction of its own connection. ``blocked``: a rule with ``suspend`` refused the activity (owner decision SD2)."""
+    conn = dbm.connect_existing(db_file)
+    try:
+        if blocked:
+            known_servers.note_rejected(conn, host, reason="blocked_domain", verified=True, count=1, now=now)
+        else:
+            known_servers.note_contact(conn, host, source="remote_activity", now=now, verified=True, inbound=True)
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def inbound_peer_refusal(conn: Any, db_file: Any, origin: str, actor: InboxActor, *, now: float) -> Literal["invalid_actor", "blocked_domain"] | None:
+    """Check the sender of one inbound activity that the sidecar verified, and record the contact with its server. Return the reason of a refusal, or ``None``. This is the one point of the inbox events, the timeline events, and the quote events (FEDERATED_SERVER_MANAGEMENT_DESIGN.md Section 6.1).
+
+    - ``conn`` is a connection of ``claire.db`` that has no open write transaction; a read-only connection is sufficient. ``db_file`` is the path of ``claire.db``.
+    - ``invalid_actor``: an address of the actor is not permitted (``_peer_host``). No contact is recorded: the activity names no server.
+    - ``blocked_domain``: a rule with ``suspend`` applies to the host of the actor, of its inbox, or of its shared inbox. Claire makes the final check of the rules (Fedify sidecar design Section 11 item 1). The server of the actor becomes a known server with the refusal (source ``remote_rejected``, owner decision SD2).
+    - Each other activity is a verified contact: the server of the actor becomes a known server (source ``remote_activity``), the time of its last contact changes, and its state ``unavailable`` ends (Section 7.1 item 4). The later decision for the activity does not change this: the request came from that server with a valid signature.
+    - The server is the host of the actor address. This server is not a known server of itself: an actor of this server (RD30) makes no contact.
+    - The record is one short transaction of its own connection, and not a part of the transaction of the decision: the timeline events and the quote events change ``client.db`` and only read ``claire.db``, and the write lock of ``claire.db`` must not stay while an activity is processed. ``CONTACT_RECORD_INTERVAL_SECONDS`` gives the precision of the time of the last contact.
+    """
+    hosts = [_peer_host(conn, address, origin, actor_iri=actor.iri) for address in (actor.iri, actor.inbox, actor.shared_inbox) if address is not None]
+    if any(host is None for host in hosts):
+        return "invalid_actor"
+    server_host = hosts[0]
+    assert server_host is not None
+    blocked = any(federation_store.blocking_domain(conn, host) is not None for host in hosts if host is not None)
+    if server_host != federation_store.iri_host(origin):
+        known = known_servers.get_server(conn, server_host)
+        recent = known is not None and known.verified_at is not None and known.delivery_unavailable_at is None and known.last_contact_at is not None and now - known.last_contact_at < CONTACT_RECORD_INTERVAL_SECONDS
+        if blocked or not recent:
+            _record_inbound_contact(db_file, server_host, blocked=blocked, now=now)
+    return "blocked_domain" if blocked else None
+
+
 def _local_object_public_id(origin: str, iri: str | None) -> int | None:
     """Return the public ID in an object ID of this server (``{origin}/ap/objects/{public_id}``), or ``None``."""
     prefix = f"{origin}/ap/objects/"
@@ -740,6 +875,21 @@ def _local_object_public_id(origin: str, iri: str | None) -> int | None:
         return ids.parse_public_id(iri[len(prefix) :])
     except ValueError:
         return None
+
+
+def _unavailable(conn: Any, host: str | None) -> bool:
+    """True when ``host`` is a known server that gets no delivery (FEDERATED_SERVER_MANAGEMENT_DESIGN.md Section 7.3). ``unavailable`` is a state of an exact host: a subdomain is a different server. ``host`` is a normalized host, or ``None`` for an address without one."""
+    server = None if host is None else known_servers.get_server(conn, host)
+    return server is not None and known_servers.availability(server) == "unavailable"
+
+
+_HANDLE_RE = re.compile(r"(?:acct:)?@?[^@\s/]+@([^@\s/]+)", re.IGNORECASE)
+
+
+def _actor_address_host(target: str) -> str | None:
+    """Return the normalized host of the address of an actor: an IRI, or a handle (``@name@host``, ``name@host``, ``acct:name@host``). ``None`` when the text is not one of them. The sidecar has the same rule (``actorAddressHost``)."""
+    handle = _HANDLE_RE.fullmatch(target)
+    return federation_store.iri_host(target if handle is None else f"https://{handle.group(1)}")
 
 
 def _local_follow(origin: str, iri: str | None) -> tuple[str, int] | None:
@@ -950,9 +1100,9 @@ def federation_internal_routes(settings: Any, *, now: Callable[[], float] = time
             summary=account.summary or None,
         )
 
-    def _domain_blocks(conn: Any) -> tuple[str, list[str]]:
-        domains = [rule.domain for rule in federation_store.list_moderation_rules(conn) if rule.severity == "suspend"]
-        return federation_store.domain_blocks_etag(domains), domains
+    def _own_host() -> str | None:
+        """The host of this server. It is not a known server of itself."""
+        return federation_store.iri_host(_runtime().public_origin)
 
     def _find_actor(store: accounts_store.AccountStore, *, username: str | None = None, public_id: str | None = None) -> accounts_store.Account | None:
         if username is not None:
@@ -982,7 +1132,7 @@ def federation_internal_routes(settings: Any, *, now: Callable[[], float] = time
         store = _open_store()
         try:
             mode = store.server_mode()
-            blocks_etag, _domains = _domain_blocks(store.conn)
+            rules_etag = federation_store.server_rules_etag(store.conn)
             federated_actors = int(store.conn.execute("SELECT COUNT(*) FROM accounts WHERE status='active' AND username IS NOT NULL").fetchone()[0])
         finally:
             store.conn.close()
@@ -996,7 +1146,7 @@ def federation_internal_routes(settings: Any, *, now: Callable[[], float] = time
                 trusted_proxies=[str(network) for network in runtime.trusted_proxies],
                 federated_actors=federated_actors,
                 limits=Limits(inbox_body_bytes=INBOX_BODY_LIMIT_BYTES),
-                domain_blocks_etag=blocks_etag,
+                server_rules_etag=rules_etag,
                 allow_private_addresses=allow_private_addresses(settings),
             )
         )
@@ -1070,13 +1220,10 @@ def federation_internal_routes(settings: Any, *, now: Callable[[], float] = time
             return InboxEventResponse(decision="rejected", reply=None, reason=reason)
 
         conn = store.conn
-        # RD30: an actor of this server is a peer as an actor of another server.
-        hosts = [_peer_host(conn, address, origin, actor_iri=event.actor.iri) for address in (event.actor.iri, event.actor.inbox, event.actor.shared_inbox) if address is not None]
-        if any(host is None for host in hosts):
-            return rejected("invalid_actor")
-        # Claire makes the final check of the domain blocks (design Section 11 item 1).
-        if any(federation_store.blocking_domain(conn, host) is not None for host in hosts if host is not None):
-            return rejected("blocked_domain")
+        # RD30: an actor of this server is a peer as an actor of another server. The check records the contact with the server of the actor.
+        refusal = inbound_peer_refusal(conn, settings.db_file, origin, event.actor, now=now())
+        if refusal is not None:
+            return rejected(refusal)
         if event.type in ("Accept", "Reject"):
             return _follow_response(store, origin, event)
         reaction = _reaction_kind(event)
@@ -1084,6 +1231,10 @@ def federation_internal_routes(settings: Any, *, now: Callable[[], float] = time
             return _reaction(store, origin, event, *reaction)
         kind = _event_kind(event)
         if kind is None:
+            # Claire has no reception of reports. A ``Flag`` of a domain with the option "reject reports" is refused, so that it enters no report queue when one exists (FEDERATED_SERVER_MANAGEMENT_DESIGN.md Section 8.4).
+            actor_host = _peer_host(conn, event.actor.iri, origin)
+            if event.type == "Flag" and actor_host is not None and federation_store.rejects_reports(conn, actor_host):
+                return rejected("reports_rejected")
             return InboxEventResponse(decision="ignored", reply=None, reason="unsupported_type")
         if kind == "delete_actor":
             federation_store.remove_followers_of_actor(conn, event.actor.iri)
@@ -1335,7 +1486,9 @@ def federation_internal_routes(settings: Any, *, now: Callable[[], float] = time
                 locale = resolve_bot_locale(owner_locale=account.locale, language_code=None, settings_lang=getattr(settings, "ui_lang", None))
                 text = i18n_catalog.t("federation.auto_reply.text", locale=locale)
                 notices.append(TimelineNotice(actor_public_id=str(account.public_id), content=f"<p>{_html.escape(text)}</p>", language=locale))
-                told.append(account.id)
+                # The severity ``limit``: no notification for an account that does not follow the sender (FEDERATED_SERVER_MANAGEMENT_DESIGN.md Section 8.3). The sender gets the automatic notice as each other sender.
+                if not moderation.limit_hides(store.conn, client, account_id=account.id, author_iri=event.actor.iri):
+                    told.append(account.id)
         if told:
             notification_events.ap_private_message(settings.db_file, account_ids=told, actor_iri=event.actor.iri)
         return notices
@@ -1347,11 +1500,9 @@ def federation_internal_routes(settings: Any, *, now: Callable[[], float] = time
             return TimelineEventResponse(decision=decision, reason=reason, items=items, notices=notices or [])
 
         conn = store.conn
-        hosts = [_peer_host(conn, address, origin, actor_iri=event.actor.iri) for address in (event.actor.iri, event.actor.inbox, event.actor.shared_inbox) if address is not None]
-        if any(host is None for host in hosts):
-            return answer("rejected", "invalid_actor")
-        if any(federation_store.blocking_domain(conn, host) is not None for host in hosts if host is not None):
-            return answer("rejected", "blocked_domain")
+        refusal = inbound_peer_refusal(conn, settings.db_file, origin, event.actor, now=now())
+        if refusal is not None:
+            return answer("rejected", refusal)
         actor_iri = event.actor.iri
         if event.type == "Delete":
             # Fedify verified that the activity comes from ``actor``. Only the author deletes an item.
@@ -1391,7 +1542,8 @@ def federation_internal_routes(settings: Any, *, now: Callable[[], float] = time
         followers = set(client_store.accounts_following_actor(client, actor_iri, actor_ids))
         # Section 6.6 rule 1: a public ``Create`` that mentions an account, or that is a reply to an object of an account, is an item for that account, also when the author is not followed.
         mentioned = _mentioned_accounts(store, origin, event, obj, actor_ids) if event.type == "Create" else set()
-        accounts = sorted(followers | mentioned)
+        # The severity ``limit`` (FEDERATED_SERVER_MANAGEMENT_DESIGN.md Section 8.3): a post of an author on a limited domain makes no item and no notification for an account that does not follow the author. This applies to a mention, to a reply, and to a boost by a followed account.
+        accounts = [account_id for account_id in sorted(followers | mentioned) if not moderation.limit_hides(conn, client, account_id=account_id, author_iri=obj.author.iri)]
         if not accounts:
             return answer("accepted", None, delivered_opinions) if delivered_opinions else answer("ignored", "not_followed")
         rate = int(client_store.get_reading_settings(conn)["mention_rate_per_hour"])
@@ -1430,6 +1582,9 @@ def federation_internal_routes(settings: Any, *, now: Callable[[], float] = time
             if new_item and mention:
                 new_mentions.append(account_id)
             for parent in parents:
+                # The chain of this account stops at the first parent that the severity ``limit`` hides from it, as at a parent that cannot be an item.
+                if moderation.limit_hides(conn, client, account_id=account_id, author_iri=parent.author.iri):
+                    break
                 client_store.upsert_timeline_item(client, account_id=account_id, item=parent.model_dump(mode="json"), announced_by=None, in_timeline=False, now=now())
         if new_mentions:
             # The label is the handle of the author when the object gives it: an actor of this server (RD30) has a number in its address, not a name.
@@ -1577,13 +1732,10 @@ def federation_internal_routes(settings: Any, *, now: Callable[[], float] = time
         if not (raw_limit.isascii() and raw_limit.isdigit() and 1 <= int(raw_limit) <= OUTBOX_TASKS_MAX):
             return _error(400, "invalid_request")
         store = _open_store()
+        client = _client()
         try:
             actor_ids = _actor_account_ids(store)
             public_ids = {a: str(store.get(a).public_id) for a in actor_ids}
-        finally:
-            store.conn.close()
-        client = _client()
-        try:
             # Only a task of an account that is an actor now is given (Section 5.1 rule 1). The task of a paused account waits.
             leased = client_store.lease_client_tasks(client, account_ids=actor_ids, now=now(), lease_seconds=OUTBOX_LEASE_SECONDS, limit=int(raw_limit))
             items = []
@@ -1599,10 +1751,18 @@ def federation_internal_routes(settings: Any, *, now: Callable[[], float] = time
                 if not target:
                     client_store.ack_client_task(client, task.id, result="rejected", error_code="no_target", now=now())
                     continue
+                # Claire makes the final check of the availability (FEDERATED_SERVER_MANAGEMENT_DESIGN.md Section 7.3 item 3, decision A8): a task for a server that gets no delivery is not given, and the account sees the reason. A suspended domain keeps its own reason: the acknowledgement of the sidecar gives it.
+                target_host = _actor_address_host(target)
+                if target_host is not None and _unavailable(store.conn, target_host) and federation_store.blocking_domain(store.conn, target_host) is None:
+                    client_store.ack_client_task(client, task.id, result="rejected", error_code=SERVER_UNAVAILABLE, now=now())
+                    if task.kind == "follow" and task.ref_id is not None:
+                        client_store.set_following_state(client, task.ref_id, "rejected", now=now())
+                    continue
                 items.append(ClientTaskItem(id=task.id, kind=task.kind, actor_public_id=public_ids[task.account_id], target=target, following_id=None if task.ref_id is None else str(task.ref_id), created_at=task.created_at, lease_until=float(task.lease_until or 0.0)))
             client.commit()
         finally:
             client.close()
+            store.conn.close()
         return _json(ClientTasksResponse(tasks=items))
 
     async def client_task_ack(request: Request) -> Response:
@@ -1622,8 +1782,11 @@ def federation_internal_routes(settings: Any, *, now: Callable[[], float] = time
                     (host := _peer_host(conn, address, origin, actor_iri=body.actor.iri)) is None or federation_store.blocking_domain(conn, host) is not None
                     for address in (body.actor.iri, body.actor.inbox, body.actor.shared_inbox) if address is not None
                 )
+                # The server of an inbox of the resolved actor gets no delivery (design Section 7.3 item 3).
+                unavailable = body.actor is not None and any(_unavailable(conn, federation_store.iri_host(address)) for address in (body.actor.inbox, body.actor.shared_inbox) if address is not None)
             finally:
                 conn.close()
+            followed_host: str | None = None
             client = _client()
             try:
                 task = client_store.get_client_task(client, int(raw_id))
@@ -1631,20 +1794,30 @@ def federation_internal_routes(settings: Any, *, now: Callable[[], float] = time
                     return None
                 result, code = body.result, body.error_code
                 if task.kind == "follow" and task.status == "pending" and task.ref_id is not None:
-                    if result == "handed_off" and body.actor is not None and not blocked:
+                    if result == "handed_off" and body.actor is not None and not blocked and not unavailable:
                         a = body.actor
-                        if not client_store.resolve_following(client, task.ref_id, actor_iri=a.iri, actor_type=a.type, inbox_iri=a.inbox, shared_inbox_iri=a.shared_inbox, display_name=a.name, now=now()):
+                        if client_store.resolve_following(client, task.ref_id, actor_iri=a.iri, actor_type=a.type, inbox_iri=a.inbox, shared_inbox_iri=a.shared_inbox, display_name=a.name, now=now()):
+                            followed_host = federation_store.iri_host(a.iri)
+                        else:
                             result, code = "rejected", "already_following"
                     elif result == "handed_off":
-                        # Claire makes the final check of the domain blocks; a follow without a resolved actor is not valid.
-                        result, code = "rejected", "blocked_domain" if blocked else "no_actor"
+                        # Claire makes the final check of the domain blocks and of the availability; a follow without a resolved actor is not valid.
+                        result, code = "rejected", "blocked_domain" if blocked else SERVER_UNAVAILABLE if unavailable else "no_actor"
                     if result == "rejected":
                         client_store.set_following_state(client, task.ref_id, "rejected", now=now())
                 task = client_store.ack_client_task(client, task.id, result=result, error_code=code, now=now())
                 client.commit()
-                return task
             finally:
                 client.close()
+            if followed_host is not None and followed_host != _own_host():
+                # A follow of an account makes the server of the followed actor a known server (source ``local_follow``, design Section 6.1). The write is after the commit of ``client.db``, in its own short transaction.
+                writer = dbm.connect_existing(settings.db_file)
+                try:
+                    known_servers.note_contact(writer, followed_host, source="local_follow", now=now(), verified=True, inbound=False)
+                    writer.commit()
+                finally:
+                    writer.close()
+            return task
 
         task = await run_in_threadpool(_apply)
         if task is None:
@@ -1705,7 +1878,8 @@ def federation_internal_routes(settings: Any, *, now: Callable[[], float] = time
                 if reading["context_fetch"] != "on":
                     return refuse("context_fetch_off")
                 # The same rules as for a ``Create`` (Section 6.2): a permitted remote address, no blocked domain for the author and the object host, and the size limits. The limit of one task applies to each request.
-                permitted = [obj.model_dump(mode="json") for obj in body.objects[: int(reading["context_max_items"])] if _object_refusal(store.conn, origin, obj) is None]
+                # The severity ``limit``: a context item of an author that the account does not follow is not stored (FEDERATED_SERVER_MANAGEMENT_DESIGN.md Section 8.3).
+                permitted = [obj.model_dump(mode="json") for obj in body.objects[: int(reading["context_max_items"])] if _object_refusal(store.conn, origin, obj) is None and not moderation.limit_hides(store.conn, client, account_id=task.account_id, author_iri=obj.author.iri)]
                 stored, linked = client_store.store_context_objects(client, account_id=task.account_id, item_id=task.ref_id, objects=permitted, now=now())
                 client.commit()
                 return ContextObjectsResponse(decision="accepted", reason=None, stored=stored, refused=len(body.objects) - linked)
@@ -1838,16 +2012,111 @@ def federation_internal_routes(settings: Any, *, now: Callable[[], float] = time
             )
         )
 
-    def domain_blocks(request: Request) -> Response:
+    # --- Other servers (contract 1.29, FEDERATED_SERVER_MANAGEMENT_DESIGN.md Sections 6.2, 7, and 14.3) ---
+
+    def server_rules(_request: Request) -> Response:
         store = _open_store()
         try:
-            etag, domains = _domain_blocks(store.conn)
+            rules = federation_store.server_rules(store.conn)
         finally:
             store.conn.close()
-        headers = {**_NO_STORE, "ETag": etag}
-        if request.headers.get("if-none-match") == etag:
-            return Response(status_code=304, headers=headers)
-        return JSONResponse(DomainBlocksResponse(etag=etag, domains=domains).model_dump(mode="json"), headers=headers)
+        # The entity tag of this answer is ``server_rules_etag`` of ``config``: it changes when one of the four lists changes.
+        return _json(ServerRulesResponse(suspended=rules["suspended"], unavailable=rules["unavailable"], reject_media=rules["reject_media"], purged=[PurgedServer(host=item["host"], at=item["at"]) for item in rules["purged"]]))
+
+    def _report_host(raw: str) -> str | None:
+        """The stored form of the host of one item of a report, or ``None`` for a host that is not a valid name and for the host of this server. Such an item is not applied; the other items of the report are."""
+        try:
+            host = federation_store.normalize_domain(raw)
+        except ValueError:
+            return None
+        return None if host == _own_host() else host
+
+    async def server_contacts(request: Request) -> Response:
+        try:
+            body = ServerContactsRequest.model_validate_json(await request.body())
+        except ValidationError:
+            return _error(400, "invalid_request")
+
+        def _apply() -> ServerContactsResponse:
+            conn = dbm.connect_existing(settings.db_file)
+            try:
+                stored = 0
+                when = now()
+                for item in body.contacts:
+                    host = _report_host(item.host)
+                    # ``note_rejected`` gives False when the limit of new servers that are not verified is full (decision A4).
+                    if host is not None and known_servers.note_rejected(conn, host, reason=item.reason, verified=item.verified, count=item.count, now=min(item.last_at, when)):
+                        stored += 1
+                conn.commit()
+            finally:
+                conn.close()
+            return ServerContactsResponse(stored=stored, skipped=len(body.contacts) - stored)
+
+        answer = await run_in_threadpool(_apply)
+        if answer.skipped:
+            # The line has no host: a request without a valid signature can name each host.
+            _log.warning("server contacts: %d refused contact sum(s) stored, %d not stored", answer.stored, answer.skipped)
+        return _json(answer)
+
+    async def delivery_results(request: Request) -> Response:
+        try:
+            body = DeliveryResultsRequest.model_validate_json(await request.body())
+        except ValidationError:
+            return _error(400, "invalid_request")
+
+        def _apply() -> DeliveryResultsResponse:
+            conn = dbm.connect_existing(settings.db_file)
+            try:
+                recorded = 0
+                stopped: list[str] = []
+                when = now()
+                for item in body.results:
+                    host = _report_host(item.host)
+                    if host is None:
+                        continue
+                    before = known_servers.get_server(conn, host)
+                    after = known_servers.record_delivery_results(conn, host, succeeded=item.succeeded, failed=item.failed, last_success_at=item.last_success_at, last_failure_at=item.last_failure_at, last_error=item.last_error, now=when)
+                    recorded += 1
+                    if (before is None or known_servers.availability(before) != "unavailable") and known_servers.availability(after) == "unavailable":
+                        stopped.append(host)
+                conn.commit()
+            finally:
+                conn.close()
+            return DeliveryResultsResponse(recorded=recorded, unavailable=sorted(stopped))
+
+        answer = await run_in_threadpool(_apply)
+        for host in answer.unavailable:
+            _log.warning("deliveries to %s stop: the deliveries failed on %d days with no success (the server is unavailable)", host, known_servers.UNAVAILABLE_FAILURE_DAYS)
+        return _json(answer)
+
+    async def delivery_gone(request: Request) -> Response:
+        try:
+            body = DeliveryGoneRequest.model_validate_json(await request.body())
+        except ValidationError:
+            return _error(400, "invalid_request")
+        if (body.reason == "http") != (body.status is not None):
+            return _error(400, "invalid_request")
+
+        def _apply() -> int:
+            # Only an inbox that answered 404 or 410 is gone (design Section 7.4). The availability state covers ``circuit-breaker-ttl``, and each other status removes nothing.
+            if body.status not in (404, 410):
+                return 0
+            from ..federation.knowledge import actors as kf_actors
+
+            conn = dbm.connect_existing(settings.db_file)
+            try:
+                removed = 0
+                for actor_iri in dict.fromkeys(body.actor_ids):
+                    removed += federation_store.remove_followers_of_actor(conn, actor_iri)
+                    removed += kf_actors.remove_followers_of_actor(conn, actor_iri)
+                conn.commit()
+                return removed
+            finally:
+                conn.close()
+
+        removed = await run_in_threadpool(_apply)
+        _log.info("delivery gone (%s, status %s): %d follower(s) removed", body.reason, body.status, removed)
+        return _json(DeliveryGoneResponse(removed_followers=removed))
 
     return [
         Route("/config", config, methods=["GET"]),
@@ -1864,7 +2133,10 @@ def federation_internal_routes(settings: Any, *, now: Callable[[], float] = time
         Route("/inbox-events", inbox_event, methods=["POST"]),
         Route("/timeline-events", timeline_event, methods=["POST"]),
         Route("/timeline-interest", timeline_interest, methods=["GET"]),
-        Route("/domain-blocks", domain_blocks, methods=["GET"]),
+        Route("/server-rules", server_rules, methods=["GET"]),
+        Route("/server-contacts", server_contacts, methods=["POST"]),
+        Route("/delivery-results", delivery_results, methods=["POST"]),
+        Route("/delivery-gone", delivery_gone, methods=["POST"]),
         Route("/actors/{public_id}/outbox", actor_outbox, methods=["GET"]),
         Route("/outbox-tasks", outbox_tasks, methods=["GET"]),
         Route("/outbox-tasks/{task_id}/ack", outbox_task_ack, methods=["POST"]),

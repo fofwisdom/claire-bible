@@ -1,0 +1,36 @@
+{
+  "request": {
+    "method": "POST",
+    "path": "/internal/federation/v1/server-contacts",
+    "body": {
+      "contacts": [
+        {
+          "host": "unsigned.example",
+          "reason": "key_fetch_failed:timeout",
+          "verified": false,
+          "count": 3,
+          "last_at": 1800000390.0
+        },
+        {
+          "host": "sub.blocked.example",
+          "reason": "blocked_domain",
+          "verified": true,
+          "count": 1,
+          "last_at": 1800000395.0
+        },
+        {
+          "host": "claire.example.com",
+          "reason": "invalid_signature",
+          "verified": false,
+          "count": 1,
+          "last_at": 1800000396.0
+        }
+      ]
+    }
+  },
+  "status": 200,
+  "response": {
+    "stored": 2,
+    "skipped": 1
+  }
+}

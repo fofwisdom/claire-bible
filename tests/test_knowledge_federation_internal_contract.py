@@ -41,9 +41,9 @@ def calls(tmp_path: Path) -> dict[str, dict[str, Any]]:
     steps: list[tuple[str, str, str, Any]] = [
         # The reads of a known server (unit KF1): NodeInfo and the server actor.
         ("knowledge_server_reads", "GET", "/knowledge-server-reads?limit=5", None),
-        ("knowledge_server_read_error", "POST", "/knowledge-server-reads", {"domain": "b.example", "ok": False, "server_actor": None, "software_name": None, "software_version": None, "shared_kb_count": None, "error": "nodeinfo_unavailable"}),
-        ("knowledge_server_read", "POST", "/knowledge-server-reads", {"domain": "b.example", "ok": True, "server_actor": B_SERVER, "software_name": "claire-bible", "software_version": "1.0.0", "shared_kb_count": None, "error": None}),
-        ("knowledge_server_read_not_known", "POST", "/knowledge-server-reads", {"domain": "c.example", "ok": False, "server_actor": None, "software_name": None, "software_version": None, "shared_kb_count": None, "error": "nodeinfo_unavailable"}),
+        ("knowledge_server_read_error", "POST", "/knowledge-server-reads", {"domain": "b.example", "ok": False, "server_actor": None, "software_name": None, "software_version": None, "shared_kb_count": None, "user_count": None, "error": "nodeinfo_unavailable"}),
+        ("knowledge_server_read", "POST", "/knowledge-server-reads", {"domain": "b.example", "ok": True, "server_actor": B_SERVER, "software_name": "claire-bible", "software_version": "1.0.0", "shared_kb_count": None, "user_count": 12, "error": None}),
+        ("knowledge_server_read_not_known", "POST", "/knowledge-server-reads", {"domain": "c.example", "ok": False, "server_actor": None, "software_name": None, "software_version": None, "shared_kb_count": None, "user_count": None, "error": "nodeinfo_unavailable"}),
         # The read of the ``/kb`` collection of that server (unit KF2).
         ("knowledge_kb_reads", "GET", "/knowledge-kb-reads?limit=5", None),
         ("knowledge_kb_read_batch", "POST", "/knowledge-kb-reads", {"domain": "b.example", "items": [kb], "complete": False, "error": None}),
@@ -154,3 +154,15 @@ def test_the_sidecar_has_a_copy_of_the_context_document() -> None:
     assert SIDECAR_CONTEXT.with_name("claire_context_v2.json").read_text(encoding="utf-8") == vocabulary.context_json_v2()
     # Version 3 (WORLDVIEW_ISOLATION_AND_CONTAMINATION_CONTROL_DESIGN.md Section 4.3): the sidecar has its copy for basedOn and temporal/fact terms.
     assert SIDECAR_CONTEXT.with_name("claire_context_v3.json").read_text(encoding="utf-8") == vocabulary.context_json_v3()
+
+
+def test_a_read_of_a_server_of_other_software_has_no_server_actor_and_gives_the_number_of_users(tmp_path: Path) -> None:
+    """Contract 1.29 (FEDERATED_SERVER_MANAGEMENT_DESIGN.md Section 6.4): the sidecar reads the server actor only of a Claire server. A good read of another server has no server actor and is not a Claire server; a read of a Claire server without a server actor is not valid."""
+    a = KfServer(tmp_path, "https://a.example", username="alice_admin")
+    a.db(lambda conn: known_servers.note_contact(conn, "mastodon.example", source="admin", added_by=1, now=a.now))
+    other = {"domain": "mastodon.example", "ok": True, "server_actor": None, "software_name": "mastodon", "software_version": "4.5.0", "shared_kb_count": None, "user_count": 1234, "error": None}
+    assert a.internal("POST", "/knowledge-server-reads", other).json() == {"domain": "mastodon.example", "recorded": True}
+    server = a.db(lambda conn: known_servers.get_server(conn, "mastodon.example"))
+    assert (server.software_name, server.user_count, server.server_actor_iri, known_servers.is_claire(server)) == ("mastodon", 1234, None, False)
+    assert a.internal("POST", "/knowledge-server-reads", {**other, "software_name": known_servers.CLAIRE_SOFTWARE_NAME}).status_code == 400
+    assert a.internal("POST", "/knowledge-server-reads", {**other, "ok": False, "software_name": None, "software_version": None, "error": "nodeinfo_unavailable"}).status_code == 400

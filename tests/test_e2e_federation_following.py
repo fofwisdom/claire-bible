@@ -66,7 +66,7 @@ def test_e2e_follow_accept_unfollow_and_domain_block(env):
     # The same request again gives the same follow and no second task.
     assert c.request("POST", FOLLOWING, session=env.alpha_session, json={"target": "@carol@remote.example"}).status_code == 200
     # A handle on a blocked domain and a value that is not a handle or an IRI are refused.
-    c.request("POST", "/api/admin/federation/domain-blocks", session=env.admin, json={"domain": "blocked.example"})
+    c.request("PUT", "/api/admin/federation/servers/blocked.example/moderation", session=env.admin, json={"severity": "suspend", "reject_media": False, "reject_reports": False, "obfuscate": False, "note": "", "public_comment": ""})
     assert c.request("POST", FOLLOWING, session=env.alpha_session, json={"target": "@eve@blocked.example"}).json()["error"] == "blocked_domain"
     assert c.request("POST", FOLLOWING, session=env.alpha_session, json={"target": "not a handle"}).status_code == 400
 
@@ -94,14 +94,14 @@ def test_e2e_follow_accept_unfollow_and_domain_block(env):
     tasks = sc.call("GET", "/client-tasks?limit=10").json()["tasks"]
     assert [(t["kind"], t["target"], t["following_id"]) for t in tasks] == [("undo_follow", CAROL, following_id)]
 
-    # A new domain block rejects the follows of the domain and makes undo tasks (Section 5.1 rule 4).
+    # A new rule with ``suspend`` deletes the follows of the domain and makes no task: the rule permits no delivery (FEDERATED_SERVER_MANAGEMENT_DESIGN.md Section 8.3).
     res = c.request("POST", FOLLOWING, session=env.alpha_session, json={"target": "@dan@other.example"})
     dan_id = res.json()["following"]["id"]
     dan_task = sc.call("GET", "/client-tasks?limit=10").json()["tasks"][-1]
     sc.call("POST", f"/client-tasks/{dan_task['id']}/ack", {"result": "handed_off", "error_code": None, "actor": {**actor, "iri": "https://other.example/users/dan", "inbox": "https://other.example/users/dan/inbox", "shared_inbox": None, "name": "Dan"}})
-    c.request("POST", "/api/admin/federation/domain-blocks", session=env.admin, json={"domain": "other.example"})
-    assert _client_rows(env.settings, "SELECT state FROM federation_following WHERE id=?", (int(dan_id),)) == [("rejected",)]
-    assert ("undo_follow", "https://other.example/users/dan") in _client_rows(env.settings, "SELECT kind, target_iri FROM federation_client_outbox WHERE status='pending'")
+    c.request("PUT", "/api/admin/federation/servers/other.example/moderation", session=env.admin, json={"severity": "suspend", "reject_media": False, "reject_reports": False, "obfuscate": False, "note": "", "public_comment": ""})
+    assert _client_rows(env.settings, "SELECT state FROM federation_following WHERE id=?", (int(dan_id),)) == []
+    assert ("undo_follow", "https://other.example/users/dan") not in _client_rows(env.settings, "SELECT kind, target_iri FROM federation_client_outbox WHERE status='pending'")
 
 
 def test_an_actor_with_a_private_profile_can_follow_and_the_limit_applies(env):

@@ -203,6 +203,39 @@ Deno.test("a handle that does not resolve and an actor on a blocked domain get n
   }
 });
 
+Deno.test("a server that gets no delivery: a reply and a like to it are rejected with server_unavailable, and a delete, a boost, and an edit go to the other recipients without a request to it", async () => {
+  const { fake, sidecar, deliveries, setTasks, setAck, setFollowers, urls, restore } = setup();
+  // Each request to the unavailable server, also a lookup.
+  const toUnavailable: string[] = [];
+  const stub = globalThis.fetch;
+  globalThis.fetch = (input: RequestInfo | URL, init?: RequestInit) => {
+    const request = new Request(input, init);
+    if (new URL(request.url).hostname === "remote.example") toUnavailable.push(`${request.method} ${request.url}`);
+    return stub(request);
+  };
+  try {
+    // remote.example (carol, and the followers of the fixtures) gets no delivery (contract 1.29). One more follower is on other.example.
+    fake.overrides.set(`GET ${PREFIX}/server-rules`, { status: 200, response: { suspended: ["blocked.example"], unavailable: ["remote.example"], reject_media: [], purged: [] } });
+    setFollowers([...(fixture("followers").response.items as unknown[]), { id: "716412345678901299", actor_iri: "https://other.example/users/zoe", inbox_iri: "https://other.example/users/zoe/inbox", shared_inbox_iri: "https://other.example/inbox" }]);
+    // The tasks of the contract fixture (a reply to a note of carol, a deleted note, a favourite and a boost of the note of carol), and an edit of the reply.
+    const tasks = (fixture("interaction_tasks").response as { tasks: Record<string, unknown>[] }).tasks;
+    setTasks([...tasks, task(14, "update_note", { recipients: [CAROL] })]);
+    for (const id of [10, 12]) setAck(id, "rejected");
+    for (const id of [11, 13, 14]) setAck(id);
+    assert.equal(await sidecar.processInteractionTasks(), 5);
+    assert.deepEqual(fake.interactionAcks.map((a) => `${a.id} ${a.result} ${a.error_code}`), ["10 rejected server_unavailable", "11 handed_off null", "12 rejected server_unavailable", "13 handed_off null", "14 handed_off null"]);
+    assert.deepEqual(toUnavailable, []);
+    assert.deepEqual([urls("Create"), urls("Like"), urls("Delete"), urls("Announce"), urls("Update")], [[], [], ["https://other.example/inbox"], ["https://other.example/inbox"], ["https://other.example/inbox"]]);
+    // The boost keeps the address of the author, and the edit keeps the Mention of carol: Claire knows the actor.
+    const announce = deliveries.find((d) => d.body.type === "Announce")!.body;
+    assert.deepEqual(announce.cc, [`${ALICE_URL}/followers`, CAROL]);
+    const edited = deliveries.find((d) => d.body.type === "Update")!.body.object as Record<string, unknown>;
+    assert.deepEqual(tags(edited).filter((t) => t.type === "Mention").map((t) => t.href), [CAROL, DAN]);
+  } finally {
+    restore();
+  }
+});
+
 Deno.test("an Undo has the ID of the activity that it undoes, and a task that cannot be sent is rejected", async () => {
   const { fake, sidecar, deliveries, down, setTasks, setAck, setFollowers, urls, restore } = setup();
   try {

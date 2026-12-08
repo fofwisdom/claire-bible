@@ -18,9 +18,9 @@ from claire.federation.knowledge import journal
 from claire.store.secrets import reset_secret_service
 from tests.knowledge_federation_servers import ALICE, B_KB_NUMBER, KfServer, fixture, server_actor
 
-KNOWN = "/api/admin/federation/known-servers"
+SERVERS = "/api/admin/federation/servers"
 JOURNAL = "/api/admin/federation/journal"
-BLOCKS = "/api/admin/federation/domain-blocks"
+SUSPEND = {"severity": "suspend", "reject_media": False, "reject_reports": False, "obfuscate": False, "note": "test", "public_comment": ""}
 
 
 @pytest.fixture(autouse=True)
@@ -36,7 +36,7 @@ def _isolate(monkeypatch: pytest.MonkeyPatch):
 
 
 def _known(server: KfServer, session: str) -> dict[str, dict]:
-    response = server.request("GET", KNOWN, session=session)
+    response = server.request("GET", SERVERS + "?filter=all", session=session)
     assert response.status_code == 200
     return {s["domain"]: s for s in response.json()["servers"]}
 
@@ -54,19 +54,19 @@ def test_kf1_completion_criteria_with_two_servers(tmp_path: Path, monkeypatch: p
         assert server.request("GET", root.headers["location"]).status_code == 200
 
     # 2. An admin entry: the admin of A adds B.
-    assert a.request("POST", KNOWN, session=a_admin, json={"domain": "b.example"}).status_code == 201
+    assert a.request("POST", SERVERS, session=a_admin, json={"domain": "b.example"}).status_code == 201
     # 3. A contribution: the sidecar of B verified the signature of alice on A and delivers the Offer.
     offer = fixture("activities", "offer_contribution")
     delivered = b.deliver(offer, signer=ALICE, recipient=f"https://b.example/ap/kb/{B_KB_NUMBER}")
     assert delivered.status_code == 200
     # No handler of ``offer_contribution`` is installed (unit KF4 adds it): the row is ``failed`` and stays in the journal.
     assert (delivered.json()["decision"], delivered.json()["reason"]) == ("failed", "no_handler")
-    # A knows B (admin entry). B does not know A yet: an activity that no handler accepted does not make its server known (design Section 6.2 rule 2; the handler of KF4 makes it known when the offer makes a contribution).
+    # A knows B (admin entry). B knows A from the verified activity, also when no handler accepted it (FEDERATED_SERVER_MANAGEMENT_DESIGN.md Section 6.1).
     assert (_known(a, a_admin)["b.example"]["source"], _known(a, a_admin)["b.example"]["status"]) == ("admin", "active")
-    assert "a.example" not in _known(b, b_admin)
+    assert (_known(b, b_admin)["a.example"]["source"], _known(b, b_admin)["a.example"]["verified"]) == ("remote_activity", True)
 
     # 4. B blocks the third server C. Its server actor gets 404 on each collection of shared knowledge; A reads them.
-    assert b.request("POST", BLOCKS, session=b_admin, json={"domain": "c.example", "note": "test"}).status_code == 201
+    assert b.request("PUT", SERVERS + "/c.example/moderation", session=b_admin, json=SUSPEND).status_code == 200
     for name in ("kb", "themes"):
         blocked = b.internal("GET", f"/knowledge-collections/{name}?signer={server_actor('https://c.example')}")
         assert blocked.status_code == 404 and blocked.json() == {"error": "not_found"}

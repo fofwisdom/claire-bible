@@ -165,23 +165,29 @@ Deno.test("a blocked domain gets 403 after the signature check, no event, and no
   }
 });
 
-Deno.test("the list of blocked domains stays in memory until the entity tag in the config changes", async () => {
+Deno.test("the rules for other servers stay in memory until the entity tag in the config changes", async () => {
   const { fake, sidecar, restore } = await setup();
   try {
-    const blockCalls = () => fake.calls.filter((c) => c.endsWith("/domain-blocks")).length;
+    const blockCalls = () => fake.calls.filter((c) => c.endsWith("/server-rules")).length;
     assert.equal(await sidecar.isBlocked("blocked.example"), true);
     assert.equal(await sidecar.isBlocked("remote.example"), false);
     fake.now += 600;
     assert.equal(await sidecar.isBlocked("BLOCKED.example."), true);
     assert.equal(blockCalls(), 1);
 
-    fake.config = { domain_blocks_etag: '"changed"' };
-    fake.overrides.set("GET /internal/federation/v1/domain-blocks", { status: 200, response: { etag: '"changed"', domains: ["remote.example", "192.0.2.7"] } });
+    fake.config = { server_rules_etag: '"changed"' };
+    fake.overrides.set("GET /internal/federation/v1/server-rules", { status: 200, response: { suspended: ["remote.example", "192.0.2.7"], unavailable: ["down.example"], reject_media: ["media.example"], purged: [] } });
     fake.now += 600;
     assert.equal(await sidecar.isBlocked("remote.example"), true);
     assert.equal(await sidecar.isBlocked("blocked.example"), false);
     assert.equal(await sidecar.isBlocked("192.0.2.7"), true);
     assert.equal(await sidecar.isBlocked("2.7"), false);
+    // An unavailable host is an exact host, and it is not a blocked domain. A domain with the option "reject media files" only is not blocked.
+    assert.equal(await sidecar.isUnavailable("DOWN.example."), true);
+    assert.equal(await sidecar.isUnavailable("sub.down.example"), false);
+    assert.equal(await sidecar.isUnavailable("remote.example"), false);
+    assert.equal(await sidecar.isBlocked("down.example"), false);
+    assert.equal(await sidecar.isBlocked("media.example"), false);
     assert.equal(blockCalls(), 2);
   } finally {
     restore();

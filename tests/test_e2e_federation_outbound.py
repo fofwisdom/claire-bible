@@ -174,7 +174,7 @@ def test_e2e_new_note_group_reply_and_refusals(env):
     assert c.request("POST", NOTES, session=env.alpha_session, json={"content": "  \n "}).json() == {"error": "empty_content"}
     assert c.request("POST", NOTES, session=env.alpha_session, json={"content": "x", "language": "not a tag"}).json() == {"error": "invalid_language"}
     assert c.request("POST", NOTES, session=env.beta_session, json={"content": "x", "in_reply_to": _item_id(env, PARENT)}).json() == {"error": "item_not_found"}
-    c.request("POST", "/api/admin/federation/domain-blocks", session=env.admin, json={"domain": "blocked.example"})
+    c.request("PUT", "/api/admin/federation/servers/blocked.example/moderation", session=env.admin, json={"severity": "suspend", "reject_media": False, "reject_reports": False, "obfuscate": False, "note": "", "public_comment": ""})
     assert c.request("POST", NOTES, session=env.alpha_session, json={"content": "hi @eve@blocked.example"}).json() == {"error": "blocked_domain"}
     # Decisions GD5 and GD7: a private profile follows Mastodon and Fedify defaults. Notes and interaction tasks keep working, while suspending the account stops the actor.
     for t in _tasks(env):

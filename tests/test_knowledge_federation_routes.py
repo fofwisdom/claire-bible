@@ -1,7 +1,7 @@
 """HTTP routes of the federation of shared knowledge (KNOWLEDGE_FEDERATION_DESIGN.md Sections 6.2, 6.3, 6.5, 13, and 14; unit KF1).
 
 - The internal routes of the sidecar (``api.knowledge_federation_internal``), through the signed internal app.
-- The admin routes (``api.accounts_routes.knowledge_federation``), through the public app.
+- The admin routes (``api.accounts_routes.knowledge_federation`` and the known servers of ``api.accounts_routes.federation_servers``), through the public app.
 
 Server B is ``https://b.example`` in single mode with the switch ``federation`` on.
 """
@@ -14,14 +14,14 @@ from pathlib import Path
 
 import pytest
 
-from claire.federation import known_servers
+from claire.federation import known_servers, server_purge
 from claire.federation.knowledge import journal, vocabulary
 from claire.store import auth_db
 from claire.store import federation as federation_store
 from claire.store.secrets import reset_secret_service
 from tests.knowledge_federation_servers import ALICE, B_KB_NUMBER, KfServer, fixture, server_actor
 
-KNOWN = "/api/admin/federation/known-servers"
+SERVERS = "/api/admin/federation/servers"
 JOURNAL = "/api/admin/federation/journal"
 A_SERVER = server_actor("https://a.example")
 KB_IRI = f"https://b.example/ap/kb/{B_KB_NUMBER}"
@@ -139,9 +139,9 @@ def test_internal_server_reads_lease_and_record(b) -> None:
     for query in ("?limit=0", "?limit=21", "?limit=x", "?other=1"):
         assert b.internal("GET", f"/knowledge-server-reads{query}").status_code == 400, query
 
-    good = {"domain": "a.example", "ok": True, "server_actor": A_SERVER, "software_name": "claire-bible", "software_version": "1.0", "shared_kb_count": 2, "error": None}
+    good = {"domain": "a.example", "ok": True, "server_actor": A_SERVER, "software_name": "claire-bible", "software_version": "1.0", "shared_kb_count": 2, "user_count": None, "error": None}
     assert b.internal("POST", "/knowledge-server-reads", good).json() == {"domain": "a.example", "recorded": True}
-    failed = {"domain": "d.example", "ok": False, "server_actor": None, "software_name": None, "software_version": None, "shared_kb_count": None, "error": "nodeinfo_timeout"}
+    failed = {"domain": "d.example", "ok": False, "server_actor": None, "software_name": None, "software_version": None, "shared_kb_count": None, "user_count": None, "error": "nodeinfo_timeout"}
     assert b.internal("POST", "/knowledge-server-reads", failed).status_code == 200
     # The server actor must be on the domain that was read; a failure has no data; the error is a code.
     for bad in ({**good, "server_actor": server_actor("https://d.example")}, {**failed, "software_name": "x"}, {**failed, "error": "Time out"}, {**good, "error": "x"}):
@@ -154,66 +154,75 @@ def test_internal_server_reads_lease_and_record(b) -> None:
 # --- Admin routes -------------------------------------------------------------------------
 
 
-def test_admin_known_servers_list_and_entry(b) -> None:
+def test_admin_adds_a_known_server_and_the_list_shows_it(b) -> None:
+    """FEDERATED_SERVER_MANAGEMENT_DESIGN.md Section 10: ``POST /api/admin/federation/servers`` adds a domain as the old route of the known servers did."""
     session = b.admin_session()
-    empty = b.request("GET", KNOWN, session=session)
-    assert empty.status_code == 200 and empty.headers["cache-control"] == "no-store"
-    assert empty.json() == {"servers": [], "switches": {"kb_auto_contribution": "off", "signed_get": "required"}}
+    first = b.request("GET", SERVERS + "?filter=all", session=session)
+    assert first.status_code == 200 and first.headers["cache-control"] == "no-store"
+    # The suspended domain c.example has a rule and no known server: the list shows it with ``known`` false.
+    assert [(s["domain"], s["known"]) for s in first.json()["servers"]] == [("c.example", False)]
 
-    made = b.request("POST", KNOWN, session=session, json={"domain": "A.Example"})
+    made = b.request("POST", SERVERS, session=session, json={"domain": "A.Example"})
     assert made.status_code == 201 and made.json()["created"] is True
     server = made.json()["server"]
-    assert (server["domain"], server["source"], server["status"], server["last_contact_at"]) == ("a.example", "admin", "active", None)
-    again = b.request("POST", KNOWN, session=session, json={"domain": "a.example"})
+    assert (server["domain"], server["source"], server["status"], server["last_contact_at"], server["known"]) == ("a.example", "admin", "active", None, True)
+    again = b.request("POST", SERVERS, session=session, json={"domain": "a.example"})
     assert again.status_code == 200 and again.json()["created"] is False
-    blocked = b.request("POST", KNOWN, session=session, json={"domain": "kb.c.example"})
-    assert blocked.status_code == 201 and (blocked.json()["server"]["status"], blocked.json()["server"]["blocked_by"]) == ("blocked", "c.example")
-    assert [s["domain"] for s in b.request("GET", KNOWN, session=session).json()["servers"]] == ["a.example", "kb.c.example"]
+    blocked = b.request("POST", SERVERS, session=session, json={"domain": "kb.c.example"})
+    assert blocked.status_code == 201 and (blocked.json()["server"]["status"], blocked.json()["server"]["moderation"]["domain"]) == ("blocked", "c.example")
+    assert [s["domain"] for s in b.request("GET", SERVERS + "?filter=all", session=session).json()["servers"]] == ["a.example", "c.example", "kb.c.example"]
     # One audit row for each server that the admin added.
-    assert _audit(b)[-2:] == [("federation.known_server_add", {"domain": "a.example"}), ("federation.known_server_add", {"domain": "kb.c.example"})]
+    assert _audit(b)[-2:] == [("federation.server_add", {"domain": "a.example"}), ("federation.server_add", {"domain": "kb.c.example"})]
 
     for body, error in (({"domain": "https://a.example/"}, "invalid_domain"), ({"domain": 7}, "invalid_domain"), ({"domain": "b.example"}, "own_domain"), ({"domain": "a.example", "note": "x"}, "invalid_request")):
-        response = b.request("POST", KNOWN, session=session, json=body)
+        response = b.request("POST", SERVERS, session=session, json=body)
         assert response.status_code == 400 and response.json()["error"] == error, body
-    assert b.request("POST", KNOWN, session=session, json=[]).status_code == 400
+    assert b.request("POST", SERVERS, session=session, json=[]).status_code == 400
 
 
-def test_a_server_with_a_public_name_knows_the_default_server_from_its_first_start_until_the_admin_removes_it(tmp_path: Path) -> None:
-    """End to end (design Section 6.2 rule 4): the start of the app adds the default known server, the admin sees it and removes it, and the next start does not add it again."""
+def test_a_server_with_a_public_name_knows_the_default_server_from_its_first_start_until_the_admin_purges_it(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """End to end (KNOWLEDGE_FEDERATION_DESIGN.md Section 6.2 rule 4): the start of the app adds the default known server, the admin sees it and purges it, and the next start does not add it again. The purge itself is the unit of ``server_purge``; here it only removes the row."""
+
+    def _purge(conn, _client, domain, *, now):
+        known_servers.remove_server(conn, domain)
+        return server_purge.PurgeResult(deleted={"server": 1}, media_store_keys=[])
+
+    monkeypatch.setattr(server_purge, "purge_server", _purge)
+    monkeypatch.setattr(server_purge, "delete_media_files", lambda _settings, keys: len(keys))
     public = KfServer(tmp_path, "https://b.example.org", username="bora")
     session = public.admin_session()
-    servers = public.request("GET", KNOWN, session=session).json()["servers"]
+    servers = public.request("GET", SERVERS + "?filter=all", session=session).json()["servers"]
     assert [(s["domain"], s["source"], s["status"], s["last_contact_at"], s["last_read_at"]) for s in servers] == [(known_servers.DEFAULT_DOMAIN, "default", "active", None, None)]
     # The sidecar gets the server for its first read, as each known server.
     assert public.internal("GET", "/knowledge-server-reads").json()["servers"] == [{"domain": known_servers.DEFAULT_DOMAIN}]
     assert _audit(public) == []
 
-    removed = public.request("DELETE", KNOWN, session=session, json={"domain": known_servers.DEFAULT_DOMAIN})
-    assert removed.status_code == 200
+    purged = public.request("POST", f"{SERVERS}/{known_servers.DEFAULT_DOMAIN}/purge", session=session, json={"confirm": known_servers.DEFAULT_DOMAIN})
+    assert purged.status_code == 200
     # A second start of the same server.
     public.restart()
-    response = public.request("GET", KNOWN, session=session)
+    response = public.request("GET", SERVERS + "?filter=all", session=session)
     assert response.status_code == 200 and response.json()["servers"] == []
 
 
 def test_a_server_with_a_special_use_name_gets_no_default_known_server(b) -> None:
-    assert b.request("GET", KNOWN, session=b.admin_session()).json()["servers"] == []
+    assert [s["domain"] for s in b.request("GET", SERVERS + "?filter=all", session=b.admin_session()).json()["servers"]] == ["c.example"]
     assert b.db(lambda conn: conn.execute("SELECT 1 FROM meta WHERE key=?", (known_servers.DEFAULT_DONE_KEY,)).fetchone()) is None
 
 
 def test_admin_routes_are_404_for_others_and_a_change_needs_origin_and_recent_auth(b) -> None:
-    for path in (KNOWN, JOURNAL, f"{JOURNAL}/1"):
+    for path in (SERVERS + "?filter=all", JOURNAL, f"{JOURNAL}/1"):
         assert b.request("GET", path).status_code == 404
-    assert b.request("POST", KNOWN, json={"domain": "a.example"}).status_code == 404
+    assert b.request("POST", SERVERS, json={"domain": "a.example"}).status_code == 404
     assert b.request("POST", f"{JOURNAL}/1/replay", json={}).status_code == 404
     session = b.admin_session()
-    assert b.request("POST", KNOWN, session=session, json={"domain": "a.example"}, origin="https://evil.example").status_code == 403
+    assert b.request("POST", SERVERS, session=session, json={"domain": "a.example"}, origin="https://evil.example").status_code == 403
     stale = b.admin_session(authenticated_ago=3600)
-    assert b.request("GET", KNOWN, session=stale).status_code == 200
-    response = b.request("POST", KNOWN, session=stale, json={"domain": "a.example"})
+    assert b.request("GET", SERVERS + "?filter=all", session=stale).status_code == 200
+    response = b.request("POST", SERVERS, session=stale, json={"domain": "a.example"})
     assert response.status_code == 401 and response.json()["error"] == "reauth_required"
     assert b.request("POST", f"{JOURNAL}/1/replay", session=stale, json={}).status_code == 401
-    assert b.request("GET", KNOWN, session=session).json()["servers"] == []
+    assert [s["domain"] for s in b.request("GET", SERVERS + "?filter=all", session=session).json()["servers"]] == ["c.example"]
 
 
 def test_admin_journal_list_detail_and_replay(b, monkeypatch: pytest.MonkeyPatch) -> None:

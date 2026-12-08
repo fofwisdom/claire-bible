@@ -221,7 +221,7 @@ Deno.test("a follower on a blocked domain gets no delivery, and an actor without
   const { fake, sidecar, deliveries, setTasks, setFollowers, restore } = setup();
   try {
     const follower = (host: string, name: string, shared: string | null = null) => ({ id: "716412345678901200", actor_iri: `https://${host}/users/${name}`, inbox_iri: `https://${host}/users/${name}/inbox`, shared_inbox_iri: shared });
-    // The domain-blocks fixture has blocked.example. A block applies to a subdomain and to the host of an inbox.
+    // The server-rules fixture has the suspended domain blocked.example. A block applies to a subdomain and to the host of an inbox.
     setFollowers([follower("blocked.example", "a"), follower("sub.blocked.example", "b"), follower("ok.example", "c", "https://blocked.example/inbox"), follower("notblocked.example", "d")]);
     setTasks([task(1, "create")]);
     await sidecar.processOutboxTasks();
@@ -469,8 +469,8 @@ Deno.test("contract 1.27 object and config fixtures validate against the sealed 
   try {
     const api = new InternalApi({ key: KEY, transport: fake.transport, now: () => fake.now });
     const config = await api.config();
-    assert.equal(CONTRACT_VERSION, "1.28");
-    assert.equal(config.contract_version, "1.28");
+    assert.equal(CONTRACT_VERSION, "1.29");
+    assert.equal(config.contract_version, "1.29");
 
     const obj = await api.object(OBJECT);
     assert.deepEqual(obj, { state: "found", record: fixture("object").response });

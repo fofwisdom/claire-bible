@@ -23,7 +23,7 @@ import { CONTRACT_VERSION, InternalApi } from "./internal_api.ts";
 import { KNOWLEDGE_OUTBOX_BATCH, KNOWLEDGE_READ_BATCH } from "./knowledge.ts";
 import { resolvePublicHost } from "./probes.ts";
 import { OUTBOX_TASK_BATCH, Sidecar } from "./sidecar.ts";
-import { configureLogTape, logError, logInfo, openLogFileFromEnvironment } from "./log.ts";
+import { configureLogTape, logError, logInfo, logWarn, openLogFileFromEnvironment } from "./log.ts";
 
 export const SIDECAR_VERSION = "0.1.0";
 const HEARTBEAT_SECONDS = 30;
@@ -31,6 +31,10 @@ const HEARTBEAT_SECONDS = 30;
 const OUTBOX_POLL_SECONDS = 5;
 // The interval between two reads of the knowledge federation reads that are due.
 const KNOWLEDGE_POLL_SECONDS = 60;
+// The interval between two reports about other servers (FEDERATED_SERVER_MANAGEMENT_DESIGN.md Sections 6.2 and 7.2).
+const SERVER_REPORT_SECONDS = 60;
+// The longest time that the last report at the stop of the sidecar can take.
+const STOP_REPORT_SECONDS = 5;
 
 function env(name: string, fallback: string): string {
   return Deno.env.get(name) || fallback;
@@ -162,6 +166,34 @@ if (import.meta.main) {
   };
   const initialKnowledgeExchange = pollKnowledgeExchange();
   setInterval(pollKnowledgeExchange, OUTBOX_POLL_SECONDS * 1000);
+
+  // The reports about other servers (contract 1.29): the sums of the delivery attempts and of the refused inbox requests, the inboxes that Fedify gave up, and the purge of the Fedify data of purged servers.
+  const reportServers = async () => {
+    try {
+      await sidecar.runServerReports();
+    } catch (error) {
+      logError(`server report failed: ${(error as Error).name}: ${(error as Error).message}`);
+    }
+  };
+  // The first run handles the purged hosts in the list of Claire at the start.
+  reportServers();
+  setInterval(reportServers, SERVER_REPORT_SECONDS * 1000);
+
+  // The stop of the sidecar (SIGTERM of the container runtime, or SIGINT): the sums since the last report go to Claire, and the process ends. Without this report Claire loses the results of 60 seconds at most (design Section 7.2).
+  let stopping = false;
+  const stop = async (signal: string) => {
+    if (stopping) return;
+    stopping = true;
+    logInfo(`${signal}: the sidecar sends its last server report and stops`);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const limit = new Promise<"limit">((resolve) => {
+      timer = setTimeout(() => resolve("limit"), STOP_REPORT_SECONDS * 1000);
+    });
+    if ((await Promise.race([reportServers(), limit])) === "limit") logWarn(`the last server report did not end in ${STOP_REPORT_SECONDS} seconds`);
+    clearTimeout(timer);
+    Deno.exit(0);
+  };
+  for (const signal of ["SIGTERM", "SIGINT"] as const) Deno.addSignalListener(signal, () => void stop(signal));
 
   void (async () => {
     let timer: ReturnType<typeof setTimeout> | undefined;

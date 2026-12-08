@@ -11,7 +11,7 @@ import json
 import sqlite3
 import time
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, Final, Iterable
+from typing import TYPE_CHECKING, Any, Callable, Final, Iterable
 
 if TYPE_CHECKING:
     from .secrets import SecretService
@@ -25,6 +25,7 @@ __all__ = [
     "SubscriptionLimit",
     "add_notification",
     "delete_expired",
+    "delete_notifications",
     "delete_subscription",
     "delete_subscription_by_endpoint",
     "delete_subscriptions",
@@ -38,6 +39,7 @@ __all__ = [
     "mark_pushed",
     "mark_read",
     "next_push_time",
+    "notifications_naming_hosts",
     "push_off_kinds",
     "record_push_failure",
     "record_push_success",
@@ -209,6 +211,56 @@ def delete_expired(conn: sqlite3.Connection, *, now: float | None = None) -> int
     limit = _now(now) - NOTIFICATION_RETENTION_SECONDS
     count = int(conn.execute("DELETE FROM notifications WHERE updated_at<?", (limit,)).rowcount)
     conn.execute("DELETE FROM push_queue WHERE notification_id NOT IN (SELECT id FROM notifications) OR subscription_id NOT IN (SELECT id FROM push_subscriptions)")
+    return count
+
+
+# The parameters that name an actor or a knowledge base of another server, for each kind (``notifications.events.actor_handle``: ``name@host`` or ``host``). The other parameters of these kinds, and each parameter of the other kinds, are texts of this server.
+REMOTE_NAME_PARAMS: Final[dict[str, tuple[str, ...]]] = {
+    "ap_follower": ("actor",),
+    "ap_follow_answered": ("actor",),
+    "ap_mention": ("actor",),
+    "ap_quote_request": ("actor",),
+    "ap_quote_answered": ("actor",),
+    "ap_private_message": ("actor",),
+    "kf_contribution_pending": ("actor",),
+    "kf_offer_answered": ("kb",),
+    "kf_grant": ("kb",),
+}
+
+
+def _label_host(label: Any) -> str | None:
+    """The host of a label ``name@host`` or ``host``, lowercase, or ``None`` for an empty label."""
+    if not isinstance(label, str) or not label.strip():
+        return None
+    return label.strip().rsplit("@", 1)[-1].lower().removesuffix(".")
+
+
+def notifications_naming_hosts(conn: sqlite3.Connection, match_host: Callable[[str], bool]) -> list[int]:
+    """Return the numbers of the notifications that name an actor or a knowledge base of a host for which ``match_host`` is true (FEDERATED_SERVER_MANAGEMENT_DESIGN.md Sections 8.3 and 9). Only the parameters of ``REMOTE_NAME_PARAMS`` are read. No row changes."""
+    kinds = sorted(REMOTE_NAME_PARAMS)
+    found: list[int] = []
+    for notification_id, kind, params_json in conn.execute(f"SELECT id, kind, params_json FROM notifications WHERE kind IN ({','.join('?' for _ in kinds)}) ORDER BY id", kinds):
+        try:
+            params = json.loads(params_json or "{}")
+        except ValueError:
+            continue
+        if not isinstance(params, dict):
+            continue
+        hosts = (_label_host(params.get(key)) for key in REMOTE_NAME_PARAMS[str(kind)])
+        if any(host is not None and match_host(host) for host in hosts):
+            found.append(int(notification_id))
+    return found
+
+
+def delete_notifications(conn: sqlite3.Connection, notification_ids: Iterable[int]) -> int:
+    """Delete the notifications with these numbers and their rows in the push queue. Return the number of deleted notifications."""
+    ids = sorted({int(i) for i in notification_ids})
+    count = 0
+    for start in range(0, len(ids), 500):
+        part = ids[start:start + 500]
+        marks = ",".join("?" for _ in part)
+        conn.execute(f"DELETE FROM push_queue WHERE notification_id IN ({marks})", part)
+        count += int(conn.execute(f"DELETE FROM notifications WHERE id IN ({marks})", part).rowcount)
     return count
 
 

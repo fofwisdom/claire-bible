@@ -1,6 +1,6 @@
 """Public root observatory data builder and HTML renderer (``DESIGN-PUBLIC-ROOT-DIRECTORY-KB-20261127``).
 
-This module reads only public instance counts, active themes, recent cross-server exchange activity, and active (non-blocked) known peer servers. It never exposes blocked domains, software versions, private accounts, private or hidden documents, API keys, or admin diagnostics.
+This module reads only public server counts, active themes, recent cross-server exchange activity, and the Claire servers among the known servers (owner decision SD3, FEDERATED_SERVER_MANAGEMENT_DESIGN.md Section 6.6). A domain with a moderation rule ``limit`` or ``suspend`` is not shown. It never exposes such domains, software versions, private accounts, private or hidden documents, API keys, or admin diagnostics.
 """
 
 from __future__ import annotations
@@ -51,10 +51,12 @@ def _resolve_instance_domain(settings: Any, origin: str) -> str:
 
 
 def _is_blocked_domain(conn: sqlite3.Connection, domain: str) -> bool:
+    """True when the root page does not show ``domain``: a moderation rule with ``limit`` or ``suspend`` applies to it (FEDERATED_SERVER_MANAGEMENT_DESIGN.md Section 6.6)."""
     try:
-        return federation_store.blocking_domain(conn, domain) is not None
+        rule = federation_store.moderation_rule(conn, domain)
     except sqlite3.OperationalError:
         return False
+    return rule is not None and rule.severity in ("limit", "suspend")
 
 
 def build_federation_observatory_snapshot(
@@ -90,7 +92,8 @@ def build_federation_observatory_snapshot(
                 (mode,),
             )
             try:
-                raw_known = known_servers.list_servers(conn)
+                # Only the Claire servers take part in the knowledge federation (owner decision SD3).
+                raw_known = known_servers.claire_servers(conn)
             except sqlite3.OperationalError:
                 raw_known = []
             for srv in raw_known:

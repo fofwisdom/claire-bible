@@ -392,6 +392,17 @@ body[data-active-area] dialog.console-step-up .console-actions { display: flex; 
 .console-select-link-row > select { flex: 1 1 9rem; min-width: 0; }
 .console-radio-list { display: flex; flex-direction: column; gap: 0.5rem; margin-top: 0.5rem; }
 .console-radio-opt { display: flex; align-items: center; gap: 0.5rem; font-size: 0.8125rem; cursor: pointer; }
+/* A radio option with a description under its name (the severity of a moderation rule, FEDERATED_SERVER_MANAGEMENT_DESIGN.md Section 11). */
+.console-radio-opt.has-desc { align-items: flex-start; }
+.console-radio-opt.has-desc > input { margin-top: 0.1875rem; }
+.console-radio-opt.has-desc > span { display: flex; flex-direction: column; gap: 0.125rem; min-width: 0; }
+.console-fieldset { border: 0; margin: 0; padding: 0; min-width: 0; }
+.console-fieldset > legend { padding: 0; margin-bottom: 0.25rem; font-size: 0.78125rem; font-weight: 700; }
+/* The failed delivery days of a known server: one mark for each day of seven. */
+.console-days { display: inline-flex; gap: 0.1875rem; vertical-align: middle; }
+.console-day { display: inline-block; width: 0.875rem; height: 0.875rem; border-radius: 0.1875rem; border: 1px solid var(--border); background: var(--bg); }
+.console-day.is-on { background: var(--warn); border-color: var(--warn); }
+.console-days.is-full .console-day.is-on { background: var(--danger); border-color: var(--danger); }
 .console-contra-list { display: flex; flex-direction: column; gap: 0.625rem; min-width: 0; }
 .console-contra-prop { display: flex; flex-direction: column; gap: 0.375rem; padding-top: 0.625rem; border-top: 1px solid var(--border); min-width: 0; }
 .console-contra-prop:first-child { padding-top: 0; border-top: 0; }

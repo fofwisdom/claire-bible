@@ -1,0 +1,24 @@
+{
+  "request": {
+    "method": "GET",
+    "path": "/internal/federation/v1/server-rules"
+  },
+  "status": 200,
+  "response": {
+    "suspended": [
+      "blocked.example"
+    ],
+    "unavailable": [
+      "dead.example"
+    ],
+    "reject_media": [
+      "media.example"
+    ],
+    "purged": [
+      {
+        "host": "purged.example",
+        "at": 1800000300.0
+      }
+    ]
+  }
+}

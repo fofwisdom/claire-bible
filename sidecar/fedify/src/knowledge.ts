@@ -5,6 +5,8 @@
 // - An activity of the knowledge federation is an activity whose @context has the Claire context IRI. Claire reads the compact names of the wire contract, so such an activity goes to Claire as the JSON that came, without a new compaction: the sidecar parses the body and does not give it to the vocabulary of Fedify.
 // - A collection of shared knowledge (/ap/kb, /ap/themes) answers only a request with a valid HTTP signature. The sidecar verifies the signature and gives Claire the actor of the key; Claire decides (the switch, the server actor rule, the domain blocks). Each refusal of Claire is the same 404.
 // - The reads of other servers (NodeInfo, the server actor, the /kb collection) use the document loader of Fedify with the key of the server actor of this server: each request is signed, and the loader refuses a private network address. Claire says which servers are due; the sidecar keeps no list.
+// - NodeInfo is read for each known server. The server actor is read only for a Claire server (the software name of NodeInfo is CLAIRE_SOFTWARE_NAME): a server of other software has no error because of a missing server actor (FEDERATED_SERVER_MANAGEMENT_DESIGN.md Section 6.4, contract 1.29).
+// - The NodeInfo read is own code and not `ctx.lookupNodeInfo` of Fedify 2.4.6: that function sends no signature, has no check that the NodeInfo document is on the server that was asked, and has no development switch for private addresses.
 // - Unit KF3 (design Sections 9.2, 9.3, 10, and 11). Each shared knowledge base of this server is an actor at /ap/kb/{number}: Claire gives the actor document with the public key, the collections, and each document, and the sidecar gives them without a change. An outbound activity is the JSON of Claire: the sidecar does not make an object of the Fedify vocabulary from it (that vocabulary has no Grant and no Revoke, and it does not keep the wire form). The sidecar signs the POST with the key of the actor of the task (the server actor, or a knowledge base actor) and reads the inbox of the recipient from its actor document. A document for a curation is a GET that the server actor signs.
 // - A document of another server is not trusted: the server actor and each page of a collection must come from the server that was asked. Claire checks each knowledge base again (vocabulary.validate_object).
 // - No other server can stop the work of this module (KS2): each request has a timeout, and each delivery and each read has a time limit. A task that is over its time limit ends with a result that Claire can give again later, and the loop takes the next task.
@@ -40,6 +42,8 @@ export const KB_BATCH_ITEMS = 20;
 export const KB_BATCH_BYTES = 512 * 1024;
 const NODEINFO_RELS = ["http://nodeinfo.diaspora.software/ns/schema/2.1", "http://nodeinfo.diaspora.software/ns/schema/2.0"];
 const MAX_SOFTWARE_LENGTH = 100;
+// The software name of a Claire server in NodeInfo (`software.name` of the config of the internal API).
+export const CLAIRE_SOFTWARE_NAME = "claire-bible";
 // The timeout of one request to another server (a GET of the document loader, or the POST of a delivery), as in publicSelfCheck.
 export const REQUEST_TIMEOUT_MS = 15_000;
 // The time limit of one task: the read of one server (NodeInfo and the server actor), one delivery, or one read for a curation. One other server cannot hold the loop longer.
@@ -103,6 +107,7 @@ export interface KnowledgeReadDeps {
   documentLoader: DocumentLoader;
   // The canonical origin of this server. Its scheme is the scheme of each read: https, and http only for a development server.
   origin: string;
+  // True when a suspend rule applies to the host (the domain or one of its parent domains).
   isBlocked: (host: string) => Promise<boolean>;
   // Unix time in milliseconds.
   now?: () => number;
@@ -117,14 +122,20 @@ function base(deps: KnowledgeReadDeps, domain: string): string {
 }
 
 function failure(domain: string, error: string): ServerReadResult {
-  return { domain, ok: false, server_actor: null, software_name: null, software_version: null, shared_kb_count: null, error };
+  return { domain, ok: false, server_actor: null, software_name: null, software_version: null, shared_kb_count: null, user_count: null, error };
 }
 
-// Reads NodeInfo and the server actor of one known server (design Section 6.2). Never throws: a read that fails gives a result with an error code. Each request has a timeout; signal ends the read at the time limit of the task.
+// The number of users in a NodeInfo document (`usage.users.total`), or null when the document does not give an integer that is 0 or more.
+function userCount(nodeinfo: Record<string, unknown> | null): number | null {
+  const total = record(record(nodeinfo?.usage)?.users)?.total;
+  return typeof total === "number" && Number.isSafeInteger(total) && total >= 0 ? total : null;
+}
+
+// Reads NodeInfo of one known server, and the server actor when the server is a Claire server (KNOWLEDGE_FEDERATION_DESIGN.md Section 6.2, FEDERATED_SERVER_MANAGEMENT_DESIGN.md Section 6.4). Never throws: a read that fails gives a result with an error code. Each request has a timeout; signal ends the read at the time limit of the task.
 export async function readServer(deps: KnowledgeReadDeps, domain: string, signal?: AbortSignal): Promise<ServerReadResult> {
   if (await deps.isBlocked(domain)) return failure(domain, "blocked_domain");
   const root = base(deps, domain);
-  let software: Record<string, unknown> | null;
+  let nodeinfo: Record<string, unknown> | null;
   try {
     const links = record((await deps.documentLoader(`${root}/.well-known/nodeinfo`, { signal: requestSignal(signal) })).document)?.links;
     const link = Array.isArray(links) ? links.map(record).find((item) => item !== null && NODEINFO_RELS.includes(String(item.rel)) && typeof item.href === "string") : undefined;
@@ -132,13 +143,17 @@ export async function readServer(deps: KnowledgeReadDeps, domain: string, signal
     const href = new URL(String(link.href));
     // The NodeInfo document is on the server that was asked.
     if (href.origin !== root) return failure(domain, "nodeinfo_invalid");
-    software = record(record((await deps.documentLoader(href.href, { signal: requestSignal(signal) })).document)?.software);
+    nodeinfo = record((await deps.documentLoader(href.href, { signal: requestSignal(signal) })).document);
   } catch {
     return failure(domain, "nodeinfo_unavailable");
   }
+  const software = record(nodeinfo?.software);
   const name = software?.name;
   const version = software?.version;
   if (typeof name !== "string" || typeof version !== "string" || name.length < 1 || version.length < 1 || name.length > MAX_SOFTWARE_LENGTH || version.length > MAX_SOFTWARE_LENGTH) return failure(domain, "nodeinfo_invalid");
+  const users = userCount(nodeinfo);
+  // A server of other software has no server actor of Claire: the read is complete with NodeInfo.
+  if (name !== CLAIRE_SOFTWARE_NAME) return { domain, ok: true, server_actor: null, software_name: name, software_version: version, shared_kb_count: null, user_count: users, error: null };
   const actorUrl = `${root}${SERVER_ACTOR_PATH}`;
   let actor: Record<string, unknown> | null;
   try {
@@ -151,7 +166,7 @@ export async function readServer(deps: KnowledgeReadDeps, domain: string, signal
   // A Claire server has its server actor at this path, with an inbox (FEDERATION.md Section 4.2).
   if (actor === null || actor.id !== actorUrl || typeof actor.inbox !== "string") return failure(domain, "server_actor_invalid");
   // NodeInfo of a Claire server does not give the number of shared knowledge bases: Claire counts the records after the read of the /kb collection.
-  return { domain, ok: true, server_actor: actorUrl, software_name: name, software_version: version, shared_kb_count: null, error: null };
+  return { domain, ok: true, server_actor: actorUrl, software_name: name, software_version: version, shared_kb_count: null, user_count: users, error: null };
 }
 
 // The items of one page in batches for Claire: KB_BATCH_ITEMS items and KB_BATCH_BYTES bytes at most. null: one item is larger than a batch.
@@ -244,7 +259,7 @@ export interface KnowledgeReadCounters {
   collections_failed: number;
 }
 
-// Takes the reads that are due from Claire and does them: first the servers (NodeInfo and the server actor), then the /kb collections. A server that was read for the first time is due for its collection in the same call. Returns the number of reads that Claire gave.
+// Takes the reads that are due from Claire and does them: first the servers (NodeInfo, and the server actor of a Claire server), then the /kb collections. A server that was read for the first time is due for its collection in the same call. Returns the number of reads that Claire gave.
 // An error of the internal API stops the call; the lease of Claire ends, and Claire gives the read again.
 export async function processKnowledgeReads(deps: KnowledgeReadDeps, counters: KnowledgeReadCounters, limit = KNOWLEDGE_READ_BATCH): Promise<number> {
   const servers = await deps.api.knowledgeServerReads(limit);
@@ -287,10 +302,13 @@ export interface KnowledgeDeliveryDeps extends KnowledgeReadDeps {
   fetch?: typeof fetch;
   // Gets the outcome of each delivery (the traffic counters of GF20).
   onDelivery?: (outcome: DeliveryOutcome) => void;
+  // True when the host is in the list of the servers that get no delivery (contract 1.29, design Section 7.3): an exact host.
+  isUnavailable: (host: string) => Promise<boolean>;
 }
 
+// held: the server of the recipient is unavailable (design Section 7.3). The sidecar makes no attempt and gives Claire no result: the task stays pending at Claire, and it goes out after the deliveries to the server start again.
 export interface DeliveryOutcome {
-  result: "delivered" | "retry" | "rejected";
+  result: "delivered" | "retry" | "rejected" | "held";
   error: string | null;
 }
 
@@ -299,6 +317,7 @@ export interface KnowledgeDeliveryCounters {
   delivered: number;
   retry: number;
   rejected: number;
+  held: number;
   reads_ok: number;
   reads_failed: number;
 }
@@ -313,6 +332,8 @@ export async function deliverKnowledgeTask(deps: KnowledgeDeliveryDeps, task: Kn
   }
   try {
     if (await deps.isBlocked(recipient.hostname)) return { result: "rejected", error: "blocked_domain" };
+    // The inbox is on the server of the recipient (the check below), so the host of the recipient is the host of the inbox.
+    if (await deps.isUnavailable(recipient.hostname)) return { result: "held", error: "server_unavailable" };
   } catch {
     return { result: "retry", error: "claire_unavailable" };
   }
@@ -363,8 +384,10 @@ export async function processKnowledgeOutbox(deps: KnowledgeDeliveryDeps, counte
     // One recipient cannot hold the loop: a delivery that is over its time limit comes again later (KS2).
     const outcome = await withDeadline((signal) => deliverKnowledgeTask(deps, task, signal), taskMilliseconds, { result: "retry", error: "delivery_timeout" } as DeliveryOutcome);
     counters[outcome.result] += 1;
-    deps.onDelivery?.(outcome);
     if (outcome.result !== "delivered") logWarn(`knowledge outbox task ${task.id} (${task.kind}) ${outcome.result}: ${outcome.error}`);
+    // No attempt was made: Claire gets no result, and the task has no attempt in its record.
+    if (outcome.result === "held") continue;
+    deps.onDelivery?.(outcome);
     await deps.api.ackKnowledgeOutboxTask(task.id, outcome.result, outcome.error);
   }
   return tasks.length;

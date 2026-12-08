@@ -367,7 +367,7 @@ def _finish(conn: sqlite3.Connection, entry_id: int, *, status: str, kind: str |
 def process(conn: sqlite3.Connection, entry_id: int, *, origin: str, now: float) -> JournalEntry:
     """Process one row and record the result. This function commits. A ``processed`` or ``refused`` row does not change (design Section 13 rule 2).
 
-    Sequence: the controls of ``access.exchange_refusal`` for the actor (``refused`` with the reason); ``vocabulary.validate_activity`` (``refused`` with the code and the field of ``ContractError``); the time of the last contact of a known server; the handler of the kind (``failed`` with ``no_handler`` when there is none).
+    Sequence: the controls of ``access.exchange_refusal`` for the actor (``refused`` with the reason); ``vocabulary.validate_activity`` (``refused`` with the code and the field of ``ContractError``); the handler of the kind (``failed`` with ``no_handler`` when there is none); at the first processing of a row, the contact with the known server of the actor.
     """
     return _process(conn, entry_id, origin=origin, now=now, states=REPLAY_STATES)[0]
 
@@ -393,11 +393,15 @@ def _process(conn: sqlite3.Connection, entry_id: int, *, origin: str, now: float
     except vocabulary.ContractError as exc:
         return _finish(conn, entry.id, status="refused", kind=None, error_code=exc.code, error_detail=exc.path, now=now), True
 
-    # A contact changes only the time of a known server. The handler that accepts the activity makes a new known server (design Section 6.2 rule 2).
-    known_servers.touch_contact(conn, entry.actor_domain, now=now)
+    def _contact() -> None:
+        """Record the verified inbound contact of the server of the actor (FEDERATED_SERVER_MANAGEMENT_DESIGN.md Section 6.1): the server becomes a known server with the source ``remote_activity``, the time of its last contact changes, and its state ``unavailable`` ends. The call comes after the handler, so that the source of a handler (``remote_contribution``, ``remote_curation``) stays the first source of a new row. Only the first processing of a row is a contact: a replay is not a new request of that server."""
+        if first:
+            known_servers.note_contact(conn, entry.actor_domain, source="remote_activity", now=now, inbound=True)
 
+    first = entry.status == "received"
     handler = HANDLERS.get(kind)
     if handler is None:
+        _contact()
         return _finish(conn, entry.id, status="failed", kind=kind, error_code="no_handler", error_detail=None, now=now), True
     conn.execute("SAVEPOINT kf_journal_handler")
     try:
@@ -405,13 +409,16 @@ def _process(conn: sqlite3.Connection, entry_id: int, *, origin: str, now: float
     except HandlerRefusal as exc:
         conn.execute("ROLLBACK TO SAVEPOINT kf_journal_handler")
         conn.execute("RELEASE SAVEPOINT kf_journal_handler")
+        _contact()
         return _finish(conn, entry.id, status="refused", kind=kind, error_code=exc.code, error_detail=exc.detail or None, now=now), True
     except Exception as exc:  # noqa: BLE001 - each error of a handler is recorded in the row; the admin can process the row again.
         conn.execute("ROLLBACK TO SAVEPOINT kf_journal_handler")
         conn.execute("RELEASE SAVEPOINT kf_journal_handler")
         log.exception("knowledge federation journal: the handler of %s failed for row %d", kind, entry.id)
+        _contact()
         return _finish(conn, entry.id, status="failed", kind=kind, error_code="handler_error", error_detail=f"{type(exc).__name__}: {exc}", now=now), True
     conn.execute("RELEASE SAVEPOINT kf_journal_handler")
+    _contact()
     return _finish(conn, entry.id, status="processed", kind=kind, error_code=None, error_detail=None, now=now), True
 
 

@@ -143,12 +143,14 @@ def _add_read(conn: sqlite3.Connection, kind: str, *, domain: str, url: str, tar
 
 
 def request_set(conn: sqlite3.Connection, source_key: str, *, origin: str, now: float) -> int:
-    """Ask the other servers for the renditions of one source key, when the last answer of a server is older than its lifetime. Return the number of new reads. The caller commits."""
+    """Ask the other servers for the renditions of one source key, when the last answer of a server is older than its lifetime. Return the number of new reads. The caller commits.
+
+    The servers are the Claire servers (``known_servers.claire_servers``, FEDERATED_SERVER_MANAGEMENT_DESIGN.md Section 6.6) and the servers of a cached rendition of the key. A server of other software has no source index."""
     if not _HEX64.fullmatch(source_key):
         raise ValueError("invalid source key")
     scheme = origin.split("://", 1)[0]
     own = federation_store.iri_host(origin)
-    domains = {server.domain for server in known_servers.list_servers(conn)}
+    domains = {server.domain for server in known_servers.claire_servers(conn)}
     domains |= {str(row[0]) for row in conn.execute("SELECT DISTINCT domain FROM remote_renditions WHERE source_key=?", (source_key,))}
     added = 0
     for domain in sorted(domains)[:SERVERS_MAX]:

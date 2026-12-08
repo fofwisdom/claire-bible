@@ -5,7 +5,9 @@
 // - All URLs come from the canonical origin that Claire supplies. The request Host header and the X-Forwarded-* headers do not change a URL in an answer.
 // - The inbox paths accept POST. On all other paths a method that is not GET or HEAD gets 405.
 // - Fedify verifies each inbox activity. Claire makes the decision for each verified activity (design Section 6.3). The sidecar does not accept an activity on behalf of Claire: if the internal API is not available, the listener fails and the Fedify inbox queue tries again.
-// - The sidecar keeps the list of blocked domains in memory and reads it again when the entity tag in the config changes. An activity from a blocked domain gets 403 after the signature check, goes to no listener work, and gets no reply.
+// - The sidecar keeps the rules for other servers in memory (contract 1.29: the suspended domains, the unavailable hosts, and the purged hosts) and reads them again when the entity tag in the config changes. A suspended domain is a blocked domain: an activity from it gets 403 after the signature check, goes to no listener work, and gets no reply.
+// - A host that is unavailable gets no delivery (FEDERATED_SERVER_MANAGEMENT_DESIGN.md Section 7.3): its followers are not recipients, and a client task for it is rejected with `server_unavailable`. An inbound request of such a host is processed as each other request, and a reply to a verified inbound activity is sent.
+// - Reports about other servers (design Sections 6.2, 7.2, 7.4, and 9; server_reports.ts, purge.ts): one time each 60 seconds and at the stop, the sidecar gives Claire the sums of the delivery attempts and of the refused inbox requests for each host, gives again each inbox that Fedify gave up and Claire did not get, and deletes the Fedify data of the hosts that an administrator purged.
 // - The followers collection shows the total to the public and no follower.
 // - Each answer has the header SIDECAR_HEADER with a random value of this process. The public self-check uses it to see that a request through the public origin gets to this sidecar. The value shows no server data.
 // - Cookie and Authorization headers are removed before a request gets to Fedify. A response never sets a cookie.
@@ -38,7 +40,7 @@ import { ACCOUNT_SIGNER_PREFIX, KB_ACTOR_PATH, KNOWLEDGE_COLLECTION_PATHS, type 
 import { actorProfile, actorType, isPost, isPublic, type LoadOptions, localMentions, noFetch, normalObject, type Post } from "./timeline.ts";
 // Outbound interactions (contract 1.6, unit FP4-9).
 import { Object as ASObject } from "@fedify/fedify/vocab";
-import { buildNote, handOffInteraction, knownMentions } from "./notes.ts";
+import { actorAddressHost, buildNote, handOffInteraction, knownMentions, SERVER_UNAVAILABLE } from "./notes.ts";
 // Quotes (contract 1.7, unit FP4-9Q).
 import { QuoteAuthorization } from "@fedify/fedify/vocab";
 import { buildQuoteAuthorization, quoteEventOf, quoteInteractionPolicy } from "./quotes.ts";
@@ -46,11 +48,14 @@ import { OBJECT_COLLECTION_PATH, type ObjectCollectionName, objectCollections, R
 import { renditionFields, withRenditionFields } from "./renditions.ts";
 import { OPINION_TASK_BATCH, processOpinionTasks } from "./opinions.ts";
 import { FILL_TASK_BATCH, processFillTasks } from "./fills.ts";
-import { logError, logWarn } from "./log.ts";
+import { logError, logInfo, logWarn } from "./log.ts";
 // Diagnostic records of the federation traffic (contract 1.26).
 import { AsyncLocalStorage } from "node:async_hooks";
 import { FederationDiagnostics, type FedifyFailure, fedifyReason, keyFetchReason, keyIdHost, signatureForm, signatureHint } from "./diagnostics.ts";
 import type { InboundDecisionRecord, InboxKind } from "./internal_api.ts";
+// Reports about other servers and the purge of a server (contract 1.29).
+import { ContractError, type DeliveryGone, type PurgedHost, REPORT_ITEMS } from "./internal_api.ts";
+import { HOST_KV_PREFIXES, purgeHosts } from "./purge.ts";
 
 // The USERNAME of the server actor. Claire reserves this word, so no account can have it.
 export const SERVER_ACTOR_USERNAME = "claire";
@@ -84,6 +89,8 @@ export const OUTBOX_TASK_BATCH = 10;
 const AS2_CONTEXT = "https://www.w3.org/ns/activitystreams";
 // The part of the body of a knowledge activity request to Claire that is not the activity: the keys, the signer, and the recipient.
 const KNOWLEDGE_ENVELOPE_BYTES = 8192;
+// The largest number of inboxes that Fedify gave up and that wait for Claire. An entry over the limit removes the oldest one.
+export const GONE_BACKLOG_MAX = 500;
 const REMOVED_REQUEST_HEADERS = ["cookie", "authorization", "forwarded", "x-forwarded-for", "x-forwarded-host", "x-forwarded-proto", "x-forwarded-port"];
 
 export interface SidecarOptions {
@@ -224,14 +231,20 @@ export class Sidecar {
   #config: { value: ServerConfig; expires: number } | null = null;
   #federation: { origin: string; handleHost: string; allowPrivate: boolean; value: Federation<void> } | null = null;
   readonly #keys = new Map<string, { pairs: CryptoKeyPair[]; expires: number }>();
-  #blocks: { etag: string; domains: Set<string> } | null = null;
+  // The rules for other servers (contract 1.29), with the entity tag of the config that they came with.
+  #rules: { etag: string; suspended: Set<string>; unavailable: Set<string>; purged: PurgedHost[] } | null = null;
+  // The time of the last purge of each host that this process handled.
+  readonly #purged = new Map<string, number>();
+  // The inboxes that Fedify gave up and that Claire did not get: the next report gives them again.
+  readonly #goneBacklog: DeliveryGone[] = [];
+  #reportRun: Promise<void> | null = null;
   readonly counters: InboxCounters = { accepted: 0, rejected: 0, ignored: 0, blocked: 0, dropped: 0 };
   readonly outboxCounters: OutboxCounters = { handed_off: 0, rejected: 0, failed: 0 };
   // Numbers of inbound activities of the knowledge federation since the start of this process, by the decision of Claire.
   readonly knowledgeCounters: Record<KnowledgeActivityResult["decision"], number> = { processed: 0, failed: 0, refused: 0, duplicate: 0, rejected: 0 };
   readonly knowledgeReadCounters: KnowledgeReadCounters = { servers_ok: 0, servers_failed: 0, collections_ok: 0, collections_failed: 0 };
   // Numbers of outbound activities of the knowledge federation and of reads for a curation (unit KF3).
-  readonly knowledgeDeliveryCounters: KnowledgeDeliveryCounters = { delivered: 0, retry: 0, rejected: 0, reads_ok: 0, reads_failed: 0 };
+  readonly knowledgeDeliveryCounters: KnowledgeDeliveryCounters = { delivered: 0, retry: 0, rejected: 0, held: 0, reads_ok: 0, reads_failed: 0 };
   // Deleted objects and purged actors that a dispatcher found, with the time of removal. The key is the path. The answer code reads the entry and removes it.
   readonly #gone = new Map<string, number>();
   // The paths in #gone that are deleted notes (unit FP4-9): the Tombstone has the former type Note.
@@ -259,6 +272,8 @@ export class Sidecar {
     const now = this.#now();
     if (this.#config === null || this.#config.expires <= now) {
       this.#config = { value: await this.#api.config(), expires: now + CONFIG_CACHE_SECONDS };
+      // The reports about other servers do not contain this server (server_reports.ts).
+      this.diagnostics.reports.setOwnHost(new URL(this.#config.value.canonical_origin).hostname);
     }
     return this.#config.value;
   }
@@ -643,6 +658,129 @@ export class Sidecar {
     }
   }
 
+  // Gives Claire one inbox that Fedify gave up. An inbox that Claire did not get is kept for the next report. Never throws.
+  async #deliveryGone(gone: DeliveryGone): Promise<void> {
+    try {
+      const removed = await this.#api.deliveryGone(gone);
+      logWarn(`delivery gave up for an inbox of ${new URL(gone.inbox).hostname} (${gone.reason}, status ${gone.status ?? "none"}): Claire removed ${removed} followers`);
+    } catch (error) {
+      if (this.#reportIsFinal(error)) {
+        logError(`delivery-gone report refused (${(error as Error).message}): the entry is not sent again`);
+        return;
+      }
+      logError(`delivery-gone report failed: ${(error as Error).name}: ${(error as Error).message}`);
+      if (this.#goneBacklog.length >= GONE_BACKLOG_MAX) this.#goneBacklog.shift();
+      this.#goneBacklog.push(gone);
+    }
+  }
+
+  // True when a second report with the same body cannot succeed: Claire refused the body, or Claire recorded the report and its answer is not in the contract.
+  #reportIsFinal(error: unknown): boolean {
+    return error instanceof ContractError || (error instanceof InternalApiError && [400, 413, 422].includes(error.status));
+  }
+
+  // Sends the reports about other servers to Claire and handles the purged hosts (design Sections 6.2, 7.2, 7.4, and 9). main.ts calls this one time each 60 seconds and at the stop of the sidecar. One run at a time: a call while a run is active waits for it and then makes its own run.
+  // A part that fails does not stop the other parts; the error of the first failed part goes to the caller after all parts. A report that Claire did not get keeps its sums for the next run.
+  async runServerReports(): Promise<void> {
+    while (this.#reportRun !== null) await this.#reportRun.catch(() => undefined);
+    const run = this.#serverReports();
+    this.#reportRun = run;
+    try {
+      await run;
+    } finally {
+      this.#reportRun = null;
+    }
+  }
+
+  async #serverReports(): Promise<void> {
+    const errors: unknown[] = [];
+    // The purge is first: the sums of a purged host must not go to Claire after its purge.
+    for (const part of [() => this.#purgeServers(), () => this.#reportDeliveryResults(), () => this.#reportContacts(), () => this.#reportGone()]) {
+      try {
+        await part();
+      } catch (error) {
+        errors.push(error);
+      }
+    }
+    const lost = this.diagnostics.reports.takeLost();
+    if (lost.deliveries > 0 || lost.contacts > 0) logWarn(`server reports: ${lost.deliveries} delivery results and ${lost.contacts} refused contacts were not kept, the limit of hosts was full`);
+    if (errors.length > 0) throw errors[0];
+  }
+
+  // The sums of the delivery attempts for each host since the last report (design Section 7.2). Claire answers with the hosts that the report made unavailable: they get no delivery from this moment.
+  async #reportDeliveryResults(): Promise<void> {
+    const results = this.diagnostics.reports.takeDeliveryResults();
+    for (let start = 0; start < results.length; start += REPORT_ITEMS) {
+      const batch = results.slice(start, start + REPORT_ITEMS);
+      let recorded;
+      try {
+        recorded = await this.#api.deliveryResults(batch);
+      } catch (error) {
+        if (this.#reportIsFinal(error)) {
+          logError(`delivery-results report refused (${(error as Error).message}): ${batch.length} sums are not sent again`);
+          this.diagnostics.reports.restoreDeliveryResults(results.slice(start + REPORT_ITEMS));
+        } else this.diagnostics.reports.restoreDeliveryResults(results.slice(start));
+        throw error;
+      }
+      for (const host of recorded.unavailable) {
+        logWarn(`deliveries to ${host} stop: Claire made the server unavailable after failed deliveries`);
+        this.#rules?.unavailable.add(host.toLowerCase());
+      }
+    }
+  }
+
+  // The sums of the inbox requests that the sidecar refused, for each host and reason, since the last report (design Section 6.2).
+  async #reportContacts(): Promise<void> {
+    const contacts = this.diagnostics.reports.takeContacts();
+    for (let start = 0; start < contacts.length; start += REPORT_ITEMS) {
+      const batch = contacts.slice(start, start + REPORT_ITEMS);
+      try {
+        await this.#api.serverContacts(batch);
+      } catch (error) {
+        if (this.#reportIsFinal(error)) {
+          logError(`server-contacts report refused (${(error as Error).message}): ${batch.length} sums are not sent again`);
+          this.diagnostics.reports.restoreContacts(contacts.slice(start + REPORT_ITEMS));
+        } else this.diagnostics.reports.restoreContacts(contacts.slice(start));
+        throw error;
+      }
+    }
+  }
+
+  // The inboxes that Fedify gave up and that Claire did not get at that time.
+  async #reportGone(): Promise<void> {
+    while (this.#goneBacklog.length > 0) {
+      const gone = this.#goneBacklog[0];
+      try {
+        const removed = await this.#api.deliveryGone(gone);
+        logWarn(`delivery gave up for an inbox of ${new URL(gone.inbox).hostname} (${gone.reason}, status ${gone.status ?? "none"}): Claire removed ${removed} followers`);
+      } catch (error) {
+        if (!this.#reportIsFinal(error)) throw error;
+        logError(`delivery-gone report refused (${(error as Error).message}): the entry is not sent again`);
+      }
+      this.#goneBacklog.shift();
+    }
+  }
+
+  // Deletes the Fedify data of each host that an administrator purged after the last purge that this process handled (design Section 9); at the start of the process, of each host in the list. A second delete of the same host changes nothing.
+  async #purgeServers(): Promise<void> {
+    const { purged } = await this.#serverRules();
+    const hosts = new Map<string, number>();
+    for (const entry of purged) {
+      const host = entry.host.toLowerCase();
+      const handled = this.#purged.get(host);
+      if (handled === undefined || entry.at > handled) hosts.set(host, Math.max(entry.at, hosts.get(host) ?? entry.at));
+    }
+    // A host that Claire has no record of now needs no entry here: a new purge of it is a new record.
+    const listed = new Set(purged.map((entry) => entry.host.toLowerCase()));
+    for (const host of [...this.#purged.keys()]) if (!listed.has(host)) this.#purged.delete(host);
+    if (hosts.size === 0) return;
+    const names = new Set(hosts.keys());
+    const deleted = await purgeHosts(this.#kv, names);
+    this.diagnostics.reports.forget(names);
+    for (const [host, at] of hosts) this.#purged.set(host, at);
+    logInfo(`purged servers ${[...names].sort().join(", ")}: ${deleted} entries of the Fedify store deleted`);
+  }
+
   // The actor whose key made the valid HTTP signature of a request, or null when the request has no valid signature.
   // The key document must be on the server of its owner: the actor of a key on another server is not a signer. A request with a body must have its digest in the signature (Fedify requires this for the draft form; this function requires it for RFC 9421).
   // `inbound` gives the diagnostic record of a failed check (contract 1.26): the inbox kind (null for a signed read), the activity type, and the body for the digest check.
@@ -650,7 +788,8 @@ export class Sidecar {
     const signatureInput = request.headers.get("signature-input");
     // A request without a signature header is not a rejected request: it is an unsigned read.
     const signed = signatureInput !== null || request.headers.has("signature");
-    const record = (reason: string) => this.diagnostics.inboundRejected({ host: keyIdHost(request.headers), inbox: inbound.inbox, type: inbound.type, reason, signature: signatureForm(request.headers) });
+    // The host of a failed check is the host of the key ID, else the host of `actor` in the body of an inbox request (design Section 6.2).
+    const record = (reason: string) => this.diagnostics.inboundRejected({ host: keyIdHost(request.headers) ?? (inbound.inbox === null || inbound.body === null ? null : actorHost(inbound.body)), inbox: inbound.inbox, type: inbound.type, reason, signature: signatureForm(request.headers) });
     if (request.method !== "GET" && request.method !== "HEAD" && signatureInput !== null && signatureInput.split("=(").length !== signatureInput.split('"content-digest"').length) {
       this.#traffic.inboundRejected();
       record("digest_not_signed");
@@ -793,6 +932,7 @@ export class Sidecar {
       documentLoader,
       origin: config.canonical_origin,
       isBlocked: (host: string) => this.isBlocked(host),
+      isUnavailable: (host: string) => this.isUnavailable(host),
       now: () => this.#now() * 1000,
       signingKey: async (signer: string) => {
         // The first key pair is the RSA pair, for HTTP Signatures. The key ID is the ID of the key in the actor document.
@@ -846,19 +986,35 @@ export class Sidecar {
     return await processKnowledgeReads(deps, this.knowledgeReadCounters, limit);
   }
 
-  // True when a blocked domain applies to the host. A block applies to the domain and to its subdomains. An IP address has an exact comparison only.
-  // The list comes from Claire and stays in memory until the entity tag in the config changes.
-  async isBlocked(host: string): Promise<boolean> {
+  // The rules for other servers. The lists come from Claire and stay in memory until the entity tag in the config changes.
+  async #serverRules(): Promise<{ etag: string; suspended: Set<string>; unavailable: Set<string>; purged: PurgedHost[] }> {
     const config = await this.config();
-    if (this.#blocks === null || this.#blocks.etag !== config.domain_blocks_etag) {
-      const blocks = await this.#api.domainBlocks();
-      this.#blocks = { etag: blocks.etag, domains: new Set(blocks.domains) };
+    if (this.#rules === null || this.#rules.etag !== config.server_rules_etag) {
+      const rules = await this.#api.serverRules();
+      this.#rules = { etag: config.server_rules_etag, suspended: new Set(rules.suspended), unavailable: new Set(rules.unavailable), purged: rules.purged };
     }
+    return this.#rules;
+  }
+
+  // True when a blocked domain applies to the host: a domain with the rule `suspend` (contract 1.29). The rule applies to the domain and to its subdomains. An IP address has an exact comparison only.
+  async isBlocked(host: string): Promise<boolean> {
+    const { suspended } = await this.#serverRules();
     const name = host.toLowerCase().replace(/\.$/, "");
-    if (this.#blocks.domains.has(name)) return true;
+    if (suspended.has(name)) return true;
     if (IPV4.test(name) || name.includes(":")) return false;
     const labels = name.split(".");
-    return labels.some((_label, index) => index > 0 && this.#blocks!.domains.has(labels.slice(index).join(".")));
+    return labels.some((_label, index) => index > 0 && suspended.has(labels.slice(index).join(".")));
+  }
+
+  // True when the host gets no delivery (design Section 7.3): the comparison is exact, a subdomain is another server.
+  async isUnavailable(host: string): Promise<boolean> {
+    return (await this.#serverRules()).unavailable.has(host.toLowerCase().replace(/\.$/, ""));
+  }
+
+  // True when the inbox or the shared inbox of a recipient is on a host that gets no delivery.
+  async #inboxUnavailable(recipient: Pick<Recipient, "inboxId" | "endpoints">): Promise<boolean> {
+    for (const url of [recipient.inboxId, recipient.endpoints?.sharedInbox ?? null]) if (url !== null && await this.isUnavailable(url.hostname)) return true;
+    return false;
   }
 
   // All followers of an actor as delivery recipients, newest first. The public collection does not use this list.
@@ -878,14 +1034,14 @@ export class Sidecar {
     return recipients;
   }
 
-  // The followers of an actor that can get a delivery: a follower with an actor, an inbox, or a shared inbox on a blocked domain is not in the list.
+  // The followers of an actor that can get a delivery: a follower with an actor, an inbox, or a shared inbox on a blocked domain is not in the list, and a follower with an inbox or a shared inbox on an unavailable host is not in the list. Such a follower stays a follower at Claire.
   async deliveryRecipients(identifier: string): Promise<Recipient[]> {
     const recipients: Recipient[] = [];
     for (const recipient of await this.followerRecipients(identifier)) {
       const hosts = [recipient.id, recipient.inboxId, recipient.endpoints?.sharedInbox ?? null].filter((url) => url !== null).map((url) => url.hostname);
       let blocked = false;
       for (const host of hosts) blocked ||= await this.isBlocked(host);
-      if (!blocked) recipients.push(recipient);
+      if (!blocked && !(await this.#inboxUnavailable(recipient))) recipients.push(recipient);
     }
     return recipients;
   }
@@ -1024,7 +1180,7 @@ export class Sidecar {
     const tasks = await this.#api.interactionTasks(limit);
     if (tasks.length === 0) return 0;
     const ctx = this.#federationFor(config).createContext(new URL(config.canonical_origin), undefined);
-    const deps = { api: this.#api, isBlocked: (host: string) => this.isBlocked(host), deliveryRecipients: (identifier: string) => this.deliveryRecipients(identifier) };
+    const deps = { api: this.#api, isBlocked: (host: string) => this.isBlocked(host), isUnavailable: (host: string) => this.isUnavailable(host), deliveryRecipients: (identifier: string) => this.deliveryRecipients(identifier) };
     for (const task of tasks) {
       try {
         this.outboxCounters[await handOffInteraction(deps, ctx, task)] += 1;
@@ -1044,6 +1200,9 @@ export class Sidecar {
     };
     const sender = { identifier: task.actor_public_id };
     const actorUri = ctx.getActorUri(task.actor_public_id);
+    // A server that gets no delivery (design Section 7.3, decision A8): the actor is not looked up, and the account sees the reason. The block of a domain comes first for a follow, as below.
+    const targetHost = actorAddressHost(task.target);
+    if (targetHost !== null && await this.isUnavailable(targetHost)) return await reject(task.kind === "follow" && await this.isBlocked(targetHost) ? "blocked_domain" : SERVER_UNAVAILABLE);
     // The remote actor: a handle goes through WebFinger, an IRI is fetched. The fetch is signed with the key of the actor (servers with authorized fetch).
     let remote: unknown = null;
     try {
@@ -1056,6 +1215,7 @@ export class Sidecar {
       if (task.following_id === null) return await reject("no_following_id");
       const hosts = [remote.id, remote.inboxId, remote.endpoints?.sharedInbox ?? null].filter((url) => url !== null).map((url) => url.hostname);
       for (const host of hosts) if (await this.isBlocked(host)) return await reject("blocked_domain");
+      if (await this.#inboxUnavailable(remote)) return await reject(SERVER_UNAVAILABLE);
       const typeId = getTypeId(remote);
       const type = typeId.hash.slice(1) || typeId.href.split("#").pop() || "";
       if (!["Person", "Group", "Service", "Application", "Organization"].includes(type)) return await reject("unsupported_actor_type");
@@ -1066,6 +1226,7 @@ export class Sidecar {
       await this.#api.ackClientTask(task.id, "handed_off", null, resolved);
       return "handed_off";
     }
+    if (await this.#inboxUnavailable(remote)) return await reject(SERVER_UNAVAILABLE);
     let activity: Activity;
     if (task.kind === "undo_follow") {
       // The ID of the Follow is the one that the follow task sent. A follow without a number (none today) gets an ID from the task.
@@ -1357,7 +1518,20 @@ export class Sidecar {
       const typeId = activity === null ? null : getTypeId(activity);
       this.diagnostics.outboxError(error, activity === null ? null : { id: activity.id?.href ?? null, type: typeId === null ? null : typeId.hash.slice(1) || typeId.href, actor: activity.actorId?.href ?? null, object: activity.objectId?.href ?? null });
     };
-    const federation = createFederation<void>({ kv: this.#kv, queue: this.#queue, origin: { webOrigin: origin, handleHost }, allowPrivateAddress, meterProvider, onOutboxError: outboxError });
+    // The circuit breaker of Fedify stays on with its default values (design Section 4): it protects the queue in the short term. Each change of the state of a host gets one log line. Fedify makes the breaker only with a queue.
+    const circuitBreaker = {
+      onStateChange: (remoteHost: string, previousState: string, newState: string) => {
+        const line = `circuit breaker of ${remoteHost}: ${previousState} -> ${newState}`;
+        if (newState === "closed") logInfo(line);
+        else logWarn(line);
+      },
+    };
+    // kvPrefixes: the prefixes of the entries with a host are the ones that the purge of a server reads (purge.ts).
+    const federation = createFederation<void>({ kv: this.#kv, queue: this.#queue, origin: { webOrigin: origin, handleHost }, allowPrivateAddress, meterProvider, onOutboxError: outboxError, circuitBreaker, kvPrefixes: HOST_KV_PREFIXES });
+    // An inbox that Fedify gave up (design Section 7.4): an answer 404 or 410 (reason `http`), or an activity that the circuit breaker held for its full time (reason `circuit-breaker-ttl`, status code 0). Claire removes the followers of a 404 or 410. Fedify calls the handler one time and does not call it again after an error, so an inbox that Claire did not get waits for the next report.
+    federation.setOutboxPermanentFailureHandler(async (_ctx, values) => {
+      await this.#deliveryGone({ inbox: values.inbox.href, status: values.statusCode > 0 ? values.statusCode : null, reason: values.reason, actor_ids: values.actorIds.map((id) => id.href) });
+    });
     const inbox = (identifier: string) => new URL(`/ap/actors/${identifier}/inbox`, origin);
     const sharedInbox = new URL("/ap/inbox", origin);
 

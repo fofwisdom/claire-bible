@@ -6,8 +6,9 @@
 - `me`: ``/me``, ``/api/me``, ``/api/me/password``
 - `keys`: ``/api/me/provider-keys``, ``/api/me/provider-keys/verify`` (네트워크 모드 멤버, §11)
 - `features`: 유저 단위 기능 ``/api/me/telegram``, ``/api/support/bundles*``, ``/api/me/data-bundles``, ``/api/me/backups*``, ``/api/admin/account-backups*``
-- `federation`: ``/api/admin/federation``, ``/api/admin/federation/domain-blocks``, ``/admin/federation``, ``/api/federation/status``, ``/api/federation/followers`` (Fedify sidecar design Sections 9.2, 11, and 12)
-- `knowledge_federation`: ``/api/admin/federation/known-servers``, ``/api/admin/federation/journal`` (KNOWLEDGE_FEDERATION_DESIGN.md Sections 6.2 and 13)
+- `federation`: ``/api/admin/federation``, ``/admin/federation``, ``/api/federation/status``, ``/api/federation/followers`` (Fedify sidecar design Sections 9.2, 11, and 12)
+- `knowledge_federation`: ``/api/admin/federation/journal`` (KNOWLEDGE_FEDERATION_DESIGN.md Section 13)
+- `federation_servers`: the known servers and their moderation rules ``/api/admin/federation/servers*`` (FEDERATED_SERVER_MANAGEMENT_DESIGN.md Section 10)
 - `notifications`: notifications and Web Push of the account ``/api/me/notifications*``, ``/api/me/push*`` (PWA_NOTIFICATION_DESIGN.md PN5)
 - `feeds`: account feeds ``/api/feeds``, ``/api/feeds/poll``, ``/api/feeds/opml``, ``/api/feeds/items`` (FEDERATION_REMOTE_READING_DESIGN.md Section 1.3 rule 7)
 - `storage`: object storage settings ``/api/admin/storage``, ``/api/admin/storage/test`` (FEDERATION_REMOTE_READING_DESIGN.md Section 9.2)
@@ -38,6 +39,7 @@ from . import opinion_actions
 from . import post_interactions
 from . import opinion_moderation
 from . import rendition_marks
+from . import federation_servers
 from . import knowledge_federation
 from . import ingest_queue
 from . import notifications as notification_routes
@@ -86,6 +88,7 @@ def build_account_routes(
         *opinion_actions.routes(ctx),
         *post_interactions.routes(ctx),
         *knowledge_federation.routes(ctx),
+        *federation_servers.routes(ctx),
         *idp.routes(ctx),
         *invites.routes(ctx),
         *keys.routes(ctx),

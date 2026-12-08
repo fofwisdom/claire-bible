@@ -224,7 +224,7 @@ def test_opinions_view_includes_multi_hop_local_replies_up_to_depth_eight(intern
         opinions_store.hide(client, OBJECT, CAROL, hidden_by=internal.alice, hidden=True, now=NOW)
         client.execute("INSERT INTO federation_notes (public_id, account_id, in_reply_to_iri, content_text, content_html, mentions_json, published_at, updated_at) VALUES (7099, ?, ?, 'Under hidden', '<p>Under hidden</p>', '[]', ?, ?)", (internal.alice, CAROL, NOW + 99, NOW + 99))
         client.commit()
-        view = opinions_mod.opinions_view(conn, client, object_iri=OBJECT, object_public_id=OBJECT_ID, origin=ORIGIN, actor_ids={internal.alice}, now=NOW + 200)
+        view = opinions_mod.opinions_view(conn, client, object_iri=OBJECT, object_public_id=OBJECT_ID, origin=ORIGIN, actor_ids={internal.alice}, now=NOW + 200, reader_account_id=None)
         iris = [item["iri"] for item in view["opinions"]]
         assert iris == [f"{ORIGIN}/ap/objects/{7000 + h}" for h in range(1, 9)]
         assert f"{ORIGIN}/ap/objects/7099" not in iris
@@ -444,7 +444,7 @@ def test_opinions_view_custom_frame_url_fn_and_remote_rendition_item_post(intern
         client.commit()
         conn = dbm.connect_existing(internal.settings.db_file)
         try:
-            view = opinions_mod.opinions_view(conn, client, object_iri=remote_iri, object_public_id=None, origin=ORIGIN, actor_ids={internal.alice}, now=NOW, frame_base="/ignored", frame_url_fn=lambda op_iri: f"https://uc.example/render/{opinions_store.opinion_key(op_iri)}")
+            view = opinions_mod.opinions_view(conn, client, object_iri=remote_iri, object_public_id=None, origin=ORIGIN, actor_ids={internal.alice}, now=NOW, reader_account_id=None, frame_base="/ignored", frame_url_fn=lambda op_iri: f"https://uc.example/render/{opinions_store.opinion_key(op_iri)}")
         finally:
             conn.close()
         carol_item = next(item for item in view["opinions"] if item["iri"] == CAROL)
@@ -659,7 +659,7 @@ def test_contract_128_ancestors_excluded_from_opinions_counts_tab_replies_and_ca
         local_reply_id = 7402
         client.execute("INSERT INTO federation_notes (public_id, account_id, in_reply_to_iri, content_text, content_html, published_at, updated_at) VALUES (?, ?, ?, 'local', '<p>local</p>', ?, ?)", (local_reply_id, internal.alice, note_iri, NOW - 50, NOW - 50))
         client.commit()
-        view = opinions_mod.opinions_view(conn, client, object_iri=note_iri, object_public_id=note_id, origin=ORIGIN, actor_ids={internal.alice}, now=NOW)
+        view = opinions_mod.opinions_view(conn, client, object_iri=note_iri, object_public_id=note_id, origin=ORIGIN, actor_ids={internal.alice}, now=NOW, reader_account_id=None)
         assert [(item["iri"], item["origin_kind"]) for item in view["opinions"]] == [(reply_claire, "claire"), (quote_note, "remote"), (f"{ORIGIN}/ap/objects/{local_reply_id}", "local")]
         assert view["counts"]["replies"] == 2 and view["counts"]["quotes"] == 1
 

@@ -6,7 +6,7 @@
 //
 // Each response is checked against a sealed shape: an absent field, an extra field, or a wrong type is an error.
 
-export const CONTRACT_VERSION = "1.28";
+export const CONTRACT_VERSION = "1.29";
 export const INTERNAL_PREFIX = "/internal/federation/v1";
 export const TIMESTAMP_HEADER = "x-claire-timestamp";
 export const SIGNATURE_HEADER = "x-claire-signature";
@@ -26,8 +26,8 @@ export interface ServerConfig {
   trusted_proxies: string[];
   federated_actors: number;
   limits: { inbox_body_bytes: number };
-  // Entity tag of the domain-blocks response. Read the list again when this value changes.
-  domain_blocks_etag: string;
+  // Entity tag of the server-rules response (contract 1.29). Read the lists again when this value changes.
+  server_rules_etag: string;
   // Development only (contract 1.8): Fedify can read documents at private addresses. Claire gives true only in the development environment with CLAIRE_ALLOW_PRIVATE_NETWORKS on.
   allow_private_addresses: boolean;
 }
@@ -224,7 +224,8 @@ export interface InboxEvent {
 export interface InboxDecision {
   decision: "accepted" | "rejected" | "ignored";
   reply: "accept" | null;
-  reason: "invalid_actor" | "blocked_domain" | "not_an_actor" | "recipient_mismatch" | "unsupported_type" | "no_object" | null;
+  // reports_rejected (contract 1.29): a Flag of a domain with the option "reject reports".
+  reason: "invalid_actor" | "blocked_domain" | "not_an_actor" | "recipient_mismatch" | "unsupported_type" | "no_object" | "reports_rejected" | null;
 }
 
 export interface FollowerItem {
@@ -242,11 +243,61 @@ export interface FollowersPage {
   next_max_id: string | null;
 }
 
-// domains are lowercase ASCII. A block of a domain also applies to its subdomains.
-export interface DomainBlocks {
-  etag: string;
-  domains: string[];
+// The rules for other servers (contract 1.29, FEDERATED_SERVER_MANAGEMENT_DESIGN.md Section 14.3). Each domain is lowercase ASCII.
+// suspended and reject_media: a rule of a domain also applies to its subdomains. unavailable and purged: exact hosts.
+export interface ServerRules {
+  suspended: string[];
+  unavailable: string[];
+  reject_media: string[];
+  // The hosts that an administrator purged, with the time of the purge.
+  purged: PurgedHost[];
 }
+
+export interface PurgedHost {
+  host: string;
+  at: number;
+}
+
+// The sum of the inbound requests of one host that the sidecar refused for one reason (design Section 6.2). verified true: the signature was valid, and a rule refused the request. verified false: the signature check failed.
+export interface ServerContact {
+  host: string;
+  reason: string;
+  verified: boolean;
+  count: number;
+  last_at: number;
+}
+
+export interface ServerContactsResult {
+  stored: number;
+  skipped: number;
+}
+
+// The sum of the delivery attempts to one host since the last report (design Section 7.2). last_error is the HTTP status as text, or an error class.
+export interface DeliveryResult {
+  host: string;
+  succeeded: number;
+  failed: number;
+  last_success_at: number | null;
+  last_failure_at: number | null;
+  last_error: string | null;
+}
+
+// unavailable: the hosts that this report made unavailable.
+export interface DeliveryResultsRecorded {
+  recorded: number;
+  unavailable: string[];
+}
+
+// One inbox that Fedify gave up (design Section 7.4). status is the HTTP status, or null when no answer gave the failure.
+export interface DeliveryGone {
+  inbox: string;
+  status: number | null;
+  reason: "http" | "circuit-breaker-ttl";
+  actor_ids: string[];
+}
+
+// The largest number of items in one report of contacts or of delivery results.
+export const REPORT_ITEMS = 200;
 
 // One outbound task with a lease (design Section 9.3). actor_public_id is the actor that sends the activity.
 export interface OutboxTask {
@@ -548,7 +599,7 @@ export interface KnowledgeCollection {
   document: Record<string, unknown>;
 }
 
-// The result of one read of NodeInfo and of the server actor of a known server (unit KF1). ok true: server_actor, software_name, and software_version are texts, and error is null. ok false: error is a code, and the other fields are null.
+// The result of one read of NodeInfo, and of the server actor of a Claire server, of a known server (unit KF1, contract 1.29). ok true: software_name and software_version are texts, and error is null. server_actor is a text for a Claire server and null for a server of other software. user_count is the number of users in NodeInfo, or null when NodeInfo does not give it. ok false: error is a code, and the other fields are null.
 export interface ServerReadResult {
   domain: string;
   ok: boolean;
@@ -556,6 +607,7 @@ export interface ServerReadResult {
   software_name: string | null;
   software_version: string | null;
   shared_kb_count: number | null;
+  user_count: number | null;
   error: string | null;
 }
 
@@ -696,7 +748,7 @@ const configShape = sealed({
   trusted_proxies: list(str),
   federated_actors: int,
   limits: sealed({ inbox_body_bytes: int }),
-  domain_blocks_etag: str,
+  server_rules_etag: str,
   allow_private_addresses: bool,
 });
 const actorShape = sealed({ public_id: str, username: str, display_name: str, activated_at: nullable(num), updated_at: num, profile_url: str, discoverable: bool, summary: nullable(str) });
@@ -704,10 +756,13 @@ const keysShape = sealed({ public_id: str, keys: list(sealed({ alg: oneOf("rsa20
 const decisionShape = sealed({
   decision: oneOf("accepted", "rejected", "ignored"),
   reply: nullable(oneOf("accept")),
-  reason: nullable(oneOf("invalid_actor", "blocked_domain", "not_an_actor", "recipient_mismatch", "unsupported_type", "no_object")),
+  reason: nullable(oneOf("invalid_actor", "blocked_domain", "not_an_actor", "recipient_mismatch", "unsupported_type", "no_object", "reports_rejected")),
 });
 const followersShape = sealed({ public_id: str, total: int, items: list(sealed({ id: str, actor_iri: str, inbox_iri: str, shared_inbox_iri: nullable(str) })), next_max_id: nullable(str) });
-const domainBlocksShape = sealed({ etag: str, domains: list(str) });
+const serverRulesShape = sealed({ suspended: list(str), unavailable: list(str), reject_media: list(str), purged: list(sealed({ host: str, at: num })) });
+const serverContactsShape = sealed({ stored: int, skipped: int });
+const deliveryResultsShape = sealed({ recorded: int, unavailable: list(str) });
+const deliveryGoneShape = sealed({ removed_followers: int });
 const outboxTasksShape = sealed({
   tasks: list(sealed({ id: int, kind: oneOf("create", "update", "delete", "update_actor", "delete_actor"), actor_public_id: str, object_public_id: nullable(str), created_at: num, lease_until: num })),
 });
@@ -919,11 +974,36 @@ export class InternalApi {
     return value as FollowersPage | null;
   }
 
-  async domainBlocks(): Promise<DomainBlocks> {
-    const value = await this.#call("GET", "/domain-blocks");
+  // The rules for other servers (contract 1.29). The entity tag of this answer is server_rules_etag in the config.
+  async serverRules(): Promise<ServerRules> {
+    const value = await this.#call("GET", "/server-rules");
     if (value === null) throw new InternalApiError(404, "not_found");
-    domainBlocksShape(value, "domain_blocks");
-    return value as DomainBlocks;
+    serverRulesShape(value, "server_rules");
+    return value as ServerRules;
+  }
+
+  // Gives the sums of the refused inbound requests (design Section 6.2): 1 to REPORT_ITEMS items.
+  async serverContacts(contacts: ServerContact[]): Promise<ServerContactsResult> {
+    const value = await this.#call("POST", "/server-contacts", { contacts });
+    if (value === null) throw new InternalApiError(404, "not_found");
+    serverContactsShape(value, "server_contacts");
+    return value as ServerContactsResult;
+  }
+
+  // Gives the sums of the delivery attempts for each host (design Section 7.2): 1 to REPORT_ITEMS items.
+  async deliveryResults(results: DeliveryResult[]): Promise<DeliveryResultsRecorded> {
+    const value = await this.#call("POST", "/delivery-results", { results });
+    if (value === null) throw new InternalApiError(404, "not_found");
+    deliveryResultsShape(value, "delivery_results");
+    return value as DeliveryResultsRecorded;
+  }
+
+  // Tells Claire that Fedify gave up an inbox (design Section 7.4). The result is the number of followers that Claire removed.
+  async deliveryGone(gone: DeliveryGone): Promise<number> {
+    const value = await this.#call("POST", "/delivery-gone", gone);
+    if (value === null) throw new InternalApiError(404, "not_found");
+    deliveryGoneShape(value, "delivery_gone");
+    return (value as { removed_followers: number }).removed_followers;
   }
 
   // Takes the oldest ready tasks. Each task has a lease: if it is not acknowledged before lease_until, Claire gives it again.

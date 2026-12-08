@@ -1,15 +1,12 @@
-"""Admin routes of the federation of shared knowledge (KNOWLEDGE_FEDERATION_DESIGN.md Sections 6.2, 6.5, 13, and 14; unit KF1).
+"""Admin routes of the inbox journal of the federation of shared knowledge (KNOWLEDGE_FEDERATION_DESIGN.md Section 13; unit KF1).
 
 The routes are for the admin only. Other principals get the same 404 as for the other admin routes. The console section ``/admin/federation`` (``console_admin.js``) reads them.
 
-- ``GET /api/admin/federation/known-servers``: the known servers, with the switches of Section 14.
-- ``POST /api/admin/federation/known-servers``: the admin adds a domain (Section 6.2 rule 3).
-- ``DELETE /api/admin/federation/known-servers``: the admin removes a known server and what this server keeps of it (``remove_known_server``).
 - ``GET /api/admin/federation/journal``: the inbox journal, newest first.
 - ``GET /api/admin/federation/journal/{id}``: one row with the activity as it came.
 - ``POST /api/admin/federation/journal/{id}/replay``: process a failed row again (Section 13 rule 3).
 
-A change requires the same origin and a recent authentication, and writes an ``admin_audit`` row (KS7). The switches ``federation`` and ``kb_auto_contribution`` have their own routes (``POST /api/admin/federation``, ``PUT /api/admin/auto-contribution``); the domain blocks have ``/api/admin/federation/domain-blocks``.
+A change requires the same origin and a recent authentication, and writes an ``admin_audit`` row (KS7). The known servers and their moderation rules have the routes of ``federation_servers.py`` (``/api/admin/federation/servers``).
 """
 
 from __future__ import annotations
@@ -22,21 +19,15 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 from starlette.routing import Route
 
-from ...collaboration import auto_contribution
 from ...federation.knowledge import handlers as kf_handlers  # noqa: F401 - the import installs the handlers of unit KF3 in the journal
-from ...federation import known_servers
-from ...federation.knowledge import actors, journal, outbox, remote_documents, remote_kbs
+from ...federation.knowledge import journal
 from ...store import auth_db
-from ...store import federation as federation_store
 from ..principal import Principal, request_principal
 from ..security import read_json_body
 from .admin import is_admin
 from .common import AccountsContext, json_error, not_found, open_auth_db, open_db, require_recent_auth, same_origin
 
-ADMIN_KNOWN_SERVERS_API_PATH = "/api/admin/federation/known-servers"
 ADMIN_JOURNAL_API_PATH = "/api/admin/federation/journal"
-AUDIT_KNOWN_SERVER_ADD = "federation.known_server_add"
-AUDIT_KNOWN_SERVER_REMOVE = "federation.known_server_remove"
 AUDIT_JOURNAL_REPLAY = "federation.journal_replay"
 JOURNAL_PAGE_DEFAULT = 50
 JOURNAL_PAGE_MAX = 200
@@ -51,46 +42,6 @@ def _positive_int(raw: str | None) -> int | None:
     return int(raw)
 
 
-def known_server_view(conn: Any, server: known_servers.KnownServer) -> dict[str, Any]:
-    """One known server for the admin: ``known_servers.server_view`` and the data of the store of remote knowledge bases (unit KF2).
-
-    - ``kbs``: the records of the shared knowledge bases of the server, in the order of the label.
-    - ``kb_count``: the number of these records after a complete read of the ``/kb`` collection; before that read, the number that the read of the server gave (it can be ``None``).
-    - ``kb_read``: the state of the reads of the ``/kb`` collection, or ``None`` when no read started.
-    """
-    view = known_servers.server_view(conn, server)
-    records = remote_kbs.list_of_domain(conn, server.domain)
-    state = remote_kbs.read_state(conn, server.domain)
-    view["kbs"] = [remote_kbs.view(kb) for kb in records]
-    if state is not None and state.last_read_at is not None:
-        view["kb_count"] = len(records)
-    view["kb_read"] = None if state is None else {"last_read_at": state.last_read_at, "stored": state.stored_count, "refused": state.refused_count, "refused_code": state.refused_code, "error_count": state.error_count, "last_error": state.last_error, "last_error_at": state.last_error_at}
-    return view
-
-
-def remove_known_server(conn: Any, domain: str, *, now: float) -> dict[str, int] | None:
-    """Remove one known server and what this server keeps of it (design Sections 6.2 and 6.3). Return the counts of what was deleted, or None when the domain is not a known server. The caller commits.
-
-    | Deleted | Stays |
-    | :--- | :--- |
-    | The row of the known server; the records of its shared knowledge bases with their theme memberships, the lists of their documents, and the state of the reads (``knowledge_bases``, ``listed_documents``) | The copies of its documents in the shared knowledge bases of this server, with their origin (design Section 10.1) |
-    | Its server actors as followers of the knowledge base actors of this server (``followers``): no activity goes to that server until it follows again | The follows of this server: ``outbox.sync`` ends the follow of a record that is gone, and keeps the follow of an actor that this server holds copies from |
-    | The tasks for that server that wait: ``refused`` with ``server_removed`` (``outbox_tasks``) | The rows of the inbox journal until their retention ends; a ``failed`` row keeps its payload for a replay |
-    | The payload of each ``processed`` and ``refused`` row of the inbox journal of that server (``journal_payloads``) | A domain block: the admin removes it in its own list |
-
-    The server becomes known again at its next contact (design Section 6.2).
-    """
-    if not known_servers.remove_server(conn, domain):
-        return None
-    return {
-        "knowledge_bases": remote_kbs.remove_domain(conn, domain),
-        "listed_documents": remote_documents.remove_listings_of_domain(conn, domain),
-        "followers": actors.remove_followers_of_domain(conn, domain),
-        "outbox_tasks": outbox.refuse_tasks_of_domain(conn, domain, error_code="server_removed", now=now),
-        "journal_payloads": journal.drop_payloads_of_domain(conn, domain),
-    }
-
-
 def routes(ctx: AccountsContext) -> list[Route]:
     def _admin_change_denied(request: Request, principal: Principal) -> Response | None:
         """Guards of an admin change: admin, same origin, recent authentication. The sequence is that of ``POST /api/admin/federation``."""
@@ -99,105 +50,6 @@ def routes(ctx: AccountsContext) -> list[Route]:
         if not same_origin(request):
             return json_error(403, "forbidden")
         return require_recent_auth(principal)
-
-    # --- Known servers (design Sections 6.2 and 6.5) ---
-
-    async def known_servers_get(request: Request) -> Response:
-        if not is_admin(request_principal(request)):
-            return not_found()
-
-        def _fetch() -> dict[str, Any]:
-            conn = open_db(ctx)
-            try:
-                return {
-                    "servers": [known_server_view(conn, server) for server in known_servers.list_servers(conn)],
-                    "switches": {
-                        "kb_auto_contribution": "on" if auto_contribution.switch_on(conn) else "off",
-                        # Not a switch: a collection of shared knowledge always needs a signed request of a server actor (design Section 6.3).
-                        "signed_get": "required",
-                    },
-                }
-            finally:
-                conn.close()
-
-        return JSONResponse(await asyncio.to_thread(_fetch), headers=_NO_STORE)
-
-    async def known_servers_post(request: Request) -> Response:
-        principal = request_principal(request)
-        denied = _admin_change_denied(request, principal)
-        if denied is not None:
-            return denied
-        assert principal.account_id is not None
-        admin_id = principal.account_id
-
-        body = await read_json_body(request)
-        # Sealed body: one field.
-        if not isinstance(body, dict) or set(body) != {"domain"}:
-            return json_error(400, "invalid_request", fields=["domain"])
-        try:
-            domain = federation_store.normalize_domain(body["domain"])
-        except ValueError:
-            return json_error(400, "invalid_domain")
-        # This server is not a known server of itself.
-        if domain == federation_store.iri_host(ctx.config.public_origin):
-            return json_error(400, "own_domain")
-
-        def _execute() -> tuple[dict[str, Any], bool]:
-            conn = open_db(ctx)
-            try:
-                server, made = known_servers.note_contact(conn, domain, source="admin", added_by=admin_id, now=time.time(), inbound=False)
-                conn.commit()
-                view = known_server_view(conn, server)
-            finally:
-                conn.close()
-            if made:
-                auth_conn = open_auth_db(ctx)
-                try:
-                    auth_db.record_admin_audit(auth_conn, actor_account_id=admin_id, action=AUDIT_KNOWN_SERVER_ADD, detail={"domain": domain})
-                finally:
-                    auth_conn.close()
-            return view, made
-
-        view, made = await asyncio.to_thread(_execute)
-        # A server that is known does not change: how it became known stays.
-        return JSONResponse({"server": view, "created": made}, status_code=201 if made else 200, headers=_NO_STORE)
-
-    async def known_servers_delete(request: Request) -> Response:
-        principal = request_principal(request)
-        denied = _admin_change_denied(request, principal)
-        if denied is not None:
-            return denied
-        assert principal.account_id is not None
-        admin_id = principal.account_id
-
-        body = await read_json_body(request)
-        # Sealed body: one field, as ``DELETE /api/admin/federation/domain-blocks``.
-        if not isinstance(body, dict) or set(body) != {"domain"}:
-            return json_error(400, "invalid_request", fields=["domain"])
-        try:
-            domain = federation_store.normalize_domain(body["domain"])
-        except ValueError:
-            return json_error(400, "invalid_domain")
-
-        def _execute() -> dict[str, int] | None:
-            conn = open_db(ctx)
-            try:
-                deleted = remove_known_server(conn, domain, now=time.time())
-                conn.commit()
-            finally:
-                conn.close()
-            if deleted is not None:
-                auth_conn = open_auth_db(ctx)
-                try:
-                    auth_db.record_admin_audit(auth_conn, actor_account_id=admin_id, action=AUDIT_KNOWN_SERVER_REMOVE, detail={"domain": domain, **deleted})
-                finally:
-                    auth_conn.close()
-            return deleted
-
-        deleted = await asyncio.to_thread(_execute)
-        if deleted is None:
-            return json_error(404, "known_server_not_found")
-        return JSONResponse({"removed": True, "domain": domain, "deleted": deleted}, headers=_NO_STORE)
 
     # --- Inbox journal (design Section 13) ---
 
@@ -296,9 +148,6 @@ def routes(ctx: AccountsContext) -> list[Route]:
         return JSONResponse(data, status_code=status_code, headers=_NO_STORE)
 
     return [
-        Route(ADMIN_KNOWN_SERVERS_API_PATH, known_servers_get, methods=["GET"]),
-        Route(ADMIN_KNOWN_SERVERS_API_PATH, known_servers_post, methods=["POST"]),
-        Route(ADMIN_KNOWN_SERVERS_API_PATH, known_servers_delete, methods=["DELETE"]),
         Route(ADMIN_JOURNAL_API_PATH, journal_get, methods=["GET"]),
         Route(ADMIN_JOURNAL_API_PATH + "/{entry_id}", journal_entry_get, methods=["GET"]),
         Route(ADMIN_JOURNAL_API_PATH + "/{entry_id}/replay", journal_replay_post, methods=["POST"]),

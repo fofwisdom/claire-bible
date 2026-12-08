@@ -35,6 +35,22 @@ export function wireFixture(kind: "activities" | "objects", name: string): Recor
   return JSON.parse(Deno.readTextFileSync(new URL(`knowledge_federation/${kind}/${name}.json`, FIXTURE_DIR)));
 }
 
+// The JSON text of a value with the keys of each object in the order of the name: two bodies with the same fields in a different order are equal.
+function canonical(value: unknown): string {
+  return JSON.stringify(value, (_key, item) => (typeof item === "object" && item !== null && !Array.isArray(item) ? Object.fromEntries(Object.entries(item).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))) : item));
+}
+
+function parsed(text: string): unknown {
+  try {
+    return JSON.parse(text);
+  } catch {
+    return undefined;
+  }
+}
+
+// The routes of the reports about other servers (contract 1.29).
+const SERVER_REPORT_PATHS = ["/server-contacts", "/delivery-results", "/delivery-gone"];
+
 export interface FakeClaire {
   transport: Transport;
   // Each call: "METHOD path".
@@ -69,6 +85,8 @@ export interface FakeClaire {
   knowledgePosts: { path: string; body: Record<string, unknown> }[];
   // The results of outbound activities of the knowledge federation (unit KF3), in sequence: the body of each request with its task ID.
   knowledgeAcks: { id: number; result: string; error_code: string | null }[];
+  // The bodies of the reports about other servers (contract 1.29: /server-contacts, /delivery-results, /delivery-gone), in sequence, with the path below the prefix of the internal API. A test gives the answer of a report in `overrides`.
+  serverReports: { path: string; body: Record<string, unknown> }[];
   // The remote actors that an account follows, in addition to the actor of the timeline_interest fixture. Other actors are not followed.
   followed: Set<string>;
   // The limits of the parent chain in the answer for an actor of `followed`.
@@ -95,6 +113,7 @@ export function fakeClaire(): FakeClaire {
     quoteDecision: null,
     knowledgePosts: [],
     knowledgeAcks: [],
+    serverReports: [],
     followed: new Set(),
     context: { context_fetch: "on", context_depth: 5 },
     transport: async (request) => {
@@ -132,9 +151,13 @@ export function fakeClaire(): FakeClaire {
       if (request.method === "POST" && clientAck !== null) fake.clientAcks.push({ id: Number(clientAck[1]), ...JSON.parse(text) });
       const interactionAck = /\/interaction-tasks\/([0-9]+)\/ack$/.exec(target);
       if (request.method === "POST" && interactionAck !== null) fake.interactionAcks.push({ id: Number(interactionAck[1]), ...JSON.parse(text) });
+      const report = SERVER_REPORT_PATHS.find((path) => target.endsWith(path));
+      if (request.method === "POST" && report !== undefined) fake.serverReports.push({ path: report, body: JSON.parse(text) });
       const override = fake.overrides.get(`${request.method} ${target}`);
       if (override !== undefined) return Response.json(override.response, { status: override.status });
-      const match = fixtures.find((f) => f.request.method === request.method && f.request.path === target && (f.request.body === undefined || JSON.stringify(f.request.body) === text));
+      // The body selects the fixture. The order of the fields of a body has no effect.
+      const sent = canonical(parsed(text));
+      const match = fixtures.find((f) => f.request.method === request.method && f.request.path === target && (f.request.body === undefined || canonical(f.request.body) === sent));
       // An actor without a fixture: followed only when the test says so.
       if (match === undefined && request.method === "GET" && url.pathname.endsWith("/timeline-interest")) return Response.json({ followed: fake.followed.has(url.searchParams.get("actor") ?? ""), ...fake.context });
       if (match === undefined) return Response.json({ error: "not_found" }, { status: 404 });

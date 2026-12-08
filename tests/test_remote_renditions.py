@@ -48,6 +48,8 @@ def conn(tmp_path: Path):
     connection = dbm.connect(tmp_path / "claire.db")
     dbm.init_db(connection)
     known_servers.note_contact(connection, "b.example", source="admin", added_by=1, now=T0)
+    # Only a Claire server gets a request for renditions (FEDERATED_SERVER_MANAGEMENT_DESIGN.md Section 6.6): a good read gave its software name and its server actor.
+    known_servers.record_read(connection, "b.example", server_actor_iri="https://b.example/ap/actors/server", software_name=known_servers.CLAIRE_SOFTWARE_NAME, software_version="1.0.0", shared_kb_count=None, user_count=None, now=T0)
     connection.commit()
     yield connection
     connection.close()
@@ -161,3 +163,12 @@ def test_the_delete_of_the_origin_removes_the_copy_and_only_its_account_can_send
     assert [r.iri for r in remote_renditions.renditions_of(conn, KEY, now=T0 + 5)] == [PRIMARY]
     # A Delete for a rendition that this server does not have changes nothing.
     handlers.delete_rendition(ctx, cast(Any, SimpleNamespace(actor=BOB)), activity)
+
+
+def test_a_known_server_that_is_not_a_claire_server_gets_no_request(conn) -> None:
+    """A server of other software, and a server with no good read, has no source index (FEDERATED_SERVER_MANAGEMENT_DESIGN.md Section 6.6)."""
+    known_servers.note_contact(conn, "mastodon.example", source="remote_activity", now=T0, inbound=True)
+    known_servers.record_read(conn, "mastodon.example", server_actor_iri=None, software_name="mastodon", software_version="4.5.0", shared_kb_count=None, user_count=10, now=T0)
+    known_servers.note_contact(conn, "new.example", source="remote_activity", now=T0, inbound=True)
+    assert remote_renditions.request_set(conn, KEY, origin=A, now=T0) == 1
+    assert [tuple(r) for r in conn.execute("SELECT domain FROM remote_rendition_indexes")] == [("b.example",)]

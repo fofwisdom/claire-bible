@@ -61,7 +61,6 @@ __all__ = [
     "request_read",
     "restart_delivery",
     "server_view",
-    "touch_contact",
     "unavailable_domains",
 ]
 
@@ -436,11 +435,6 @@ def backfill_existing_data(conn: sqlite3.Connection, client: sqlite3.Connection 
         made += conn.execute(f"INSERT INTO {TABLE} (domain, source, created_at, verified_at) VALUES (?, 'existing_data', ?, ?) ON CONFLICT(domain) DO NOTHING", (host, at, at)).rowcount
     conn.execute("INSERT OR IGNORE INTO meta(key, value) VALUES (?, ?)", (BACKFILL_DONE_KEY, str(now)))
     return made
-
-
-def touch_contact(conn: sqlite3.Connection, domain: str, *, now: float) -> bool:
-    """Set the time of the last contact of a known server. Return ``False`` when the domain is not a known server: this function makes no row."""
-    return conn.execute(f"UPDATE {TABLE} SET last_contact_at=? WHERE domain=?", (now, domain)).rowcount > 0
 
 
 def lease_reads(conn: sqlite3.Connection, *, now: float, limit: int, lease_seconds: float = READ_LEASE_SECONDS) -> list[KnownServer]:

@@ -183,10 +183,3 @@ def test_invalid_domain_is_refused(raw: str) -> None:
 @pytest.mark.parametrize("iri", ["", "bad.example/users/x", "ftp://bad.example/x", "https:///x", "mailto:bob@bad.example", "https://bad..example/x", "https://[::1"])
 def test_iri_without_a_valid_host_has_no_host(iri: str) -> None:
     assert fed.iri_host(iri) is None
-
-
-def test_domain_blocks_etag_changes_with_the_list_only() -> None:
-    tag = fed.domain_blocks_etag(["b.example", "a.example"])
-    assert tag == fed.domain_blocks_etag(["a.example", "b.example"])
-    assert tag != fed.domain_blocks_etag(["a.example"]) != fed.domain_blocks_etag([])
-    assert tag.startswith('"') and tag.endswith('"')

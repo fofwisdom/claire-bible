@@ -96,6 +96,12 @@ def _setup_home_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, server_l
             known_servers.note_contact(conn, domain="blocked-peer.example", source="admin", now=now, added_by=1)
             known_servers.record_read(conn, "blocked-peer.example", server_actor_iri="https://blocked-peer.example/ap/server", software_name="claire-bible", software_version="8.8.8-blocked-ver", shared_kb_count=4, user_count=None, now=now)
             federation_store.set_moderation_rule(conn, "blocked-peer.example", severity="suspend", reject_media=False, reject_reports=False, obfuscate=False, note="blocked", public_comment="", by=1, now=now)
+            # The root page shows only the Claire servers without a rule ``limit`` or ``suspend`` (FEDERATED_SERVER_MANAGEMENT_DESIGN.md Section 6.6).
+            known_servers.note_contact(conn, domain="limited-peer.example", source="admin", now=now, added_by=1)
+            known_servers.record_read(conn, "limited-peer.example", server_actor_iri="https://limited-peer.example/ap/actors/server", software_name="claire-bible", software_version="7.7.7", shared_kb_count=3, user_count=None, now=now)
+            federation_store.set_moderation_rule(conn, "limited-peer.example", severity="limit", reject_media=False, reject_reports=False, obfuscate=False, note="", public_comment="", by=1, now=now)
+            known_servers.note_contact(conn, domain="mastodon-peer.example", source="remote_activity", now=now, inbound=True)
+            known_servers.record_read(conn, "mastodon-peer.example", server_actor_iri=None, software_name="mastodon", software_version="4.5.0", shared_kb_count=None, user_count=1234, now=now)
 
         alice_token = accounts_store.create_account_session(conn, account_id=2, scope="owner") if with_content else None
         conn.commit()
@@ -184,6 +190,8 @@ def test_build_federation_observatory_snapshot_interface_and_db_boundary(tmp_pat
     serialized = json.dumps(snap, ensure_ascii=False)
     for forbidden in (
         "blocked-peer.example",
+        "limited-peer.example",
+        "mastodon-peer.example",
         "9.9.9-secret-ver",
         "8.8.8-blocked-ver",
         "claire-bible",

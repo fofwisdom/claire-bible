@@ -842,6 +842,549 @@
 
   // --- /admin/storage: object storage settings and the connection test (FEDERATION_REMOTE_READING_DESIGN.md Section 9.2, unit FP4-1). The server renders the form with the values and the texts; only the changed values go to the server. ---
 
+  // --- /admin/federation, tab "Known servers" (FEDERATED_SERVER_MANAGEMENT_DESIGN.md Sections 10 and 11) ---
+
+  var SERVERS_API = "/api/admin/federation/servers";
+  // The filters of GET /api/admin/federation/servers (federation_servers.SERVER_FILTERS), in the order of the chips.
+  var SERVER_FILTERS = ["all", "claire", "failing", "unavailable", "limit", "suspend", "unverified"];
+  // The number of failed UTC days that makes a server "unavailable" (known_servers.UNAVAILABLE_FAILURE_DAYS).
+  var UNAVAILABLE_FAILURE_DAYS = 7;
+  // The keys of server_purge.server_counts. A purge deletes the data of each key (design Section 9).
+  var SERVER_COUNT_KEYS = ["followers", "following", "timeline_items", "opinions", "reactions", "quote_authorizations", "notifications", "media_entries", "client_tasks", "knowledge_bases", "listed_documents", "kb_followers", "kb_follows", "offers", "grants", "outbox_tasks", "journal_rows", "renditions", "document_copies"];
+  // The data that a new "suspend" deletes (design Section 8.3). The copies of documents in knowledge bases stay (decision A6).
+  var SUSPEND_COUNT_KEYS = ["followers", "following", "timeline_items", "opinions", "reactions", "quote_authorizations", "notifications", "media_entries"];
+  // The numbers of the overview card.
+  var OVERVIEW_COUNT_KEYS = ["followers", "following", "timeline_items", "opinions", "media_entries", "media_bytes", "document_copies"];
+  var SEVERITIES = ["none", "limit", "suspend"];
+  var SEVERITY_TONE = { none: "neutral", limit: "warn", suspend: "danger" };
+  var AVAILABILITY_TONE = { available: "ok", failing: "warn", unavailable: "danger" };
+
+  function initKnownServers(host, fmt) {
+    var ui = window.ClaireUi;
+    var cui = window.ClaireConsoleUI;
+    var esc = cui.esc;
+    var S = "console.js.admin.federation.servers.";
+    var st = { filter: "all", q: "", servers: [], counts: null, next: null, listError: null, selected: "", detail: null, detailError: null, listSeq: 0, searchTimer: 0 };
+
+    var serverUrl = function (domain, tail) { return SERVERS_API + "/" + encodeURIComponent(domain) + (tail || ""); };
+    // The text of a failed request: the text of the code for this page ("console.js.admin.federation.code.<code>"), else the shared text of the code.
+    var failText = function (r) {
+      var code = String((r && r.error) || "");
+      if (/^[a-z0-9_]+$/.test(code)) {
+        var key = "console.js.admin.federation.code." + code;
+        var text = tr(key);
+        if (text !== key) return text;
+      }
+      return ui.errorText(r);
+    };
+    var countValue = function (counts, key) {
+      var n = counts && counts[key] != null ? Number(counts[key]) : 0;
+      return key === "media_bytes" ? tr(S + "mib", { value: (n / 1048576).toFixed(1) }) : String(n);
+    };
+    var software = function (s) { return s.software_name ? s.software_name + (s.software_version ? " " + s.software_version : "") : tr(S + "not_read"); };
+    var severityOf = function (s) { return s.moderation ? s.moderation.severity : "none"; };
+    var severityLabel = function (severity) { return tr(S + "severity." + severity); };
+    // The reason of a refusal: a code of the sidecar (for example "invalidSignature", the catalog key "invalid_signature") or of Claire (for example "blocked_domain").
+    var rejectedReason = function (reason) {
+      var key = S + "rejected_reason." + String(reason == null ? "" : reason).replace(/[A-Z]/g, function (c) { return "_" + c.toLowerCase(); });
+      var text = tr(key);
+      return text === key ? fmt.fedCodeText(reason) : text;
+    };
+
+    // The badges of a server (design Section 11 item 1): "Claire", the availability when it is not "available", the severity when it is not "none", and "not verified".
+    var badges = function (s) {
+      var out = [];
+      if (s.claire) out.push(cui.pill(tr(S + "badge.claire"), "ap", "", { "data-server-badge": "claire" }));
+      if (s.known && s.availability === "failing") out.push(cui.pill(tr(S + "badge.failing", { days: s.delivery_failure_days, total: UNAVAILABLE_FAILURE_DAYS }), "warn", "", { "data-server-badge": "failing" }));
+      if (s.known && s.availability === "unavailable") out.push(cui.pill(tr(S + "availability.unavailable"), "danger", "", { "data-server-badge": "unavailable" }));
+      var severity = severityOf(s);
+      if (severity !== "none") out.push(cui.pill(severityLabel(severity), SEVERITY_TONE[severity], "", { "data-server-badge": severity }));
+      if (s.known && !s.verified) out.push(cui.pill(tr(S + "badge.unverified"), "neutral", "", { "data-server-badge": "unverified" }));
+      // A domain with a moderation rule and no known server (federation_servers.server_entry).
+      if (!s.known) out.push(cui.pill(tr(S + "badge.rule_only"), "prop", "", { "data-server-badge": "rule_only" }));
+      return out.join(" ");
+    };
+
+    // --- Frame: the toolbar card stays; the chips, the list, and the detail change ---
+
+    host.innerHTML = cui.card({
+      id: "admin-servers-toolbar",
+      title: tr(S + "title"),
+      icon: "server",
+      hint: tr(S + "hint"),
+      bodyHtml: '<div class="console-form-row">' +
+        cui.field({ id: "admin-servers-q", label: tr(S + "search_label"), controlHtml: '<input id="admin-servers-q" type="search" class="pref-input" placeholder="' + esc(tr(S + "search_placeholder")) + '" maxlength="253" autocomplete="off" spellcheck="false"/>' }) +
+        '<form id="admin-servers-add-form" class="console-form-row">' +
+        cui.field({ id: "admin-servers-add-domain", label: tr(S + "add_label"), controlHtml: '<input id="admin-servers-add-domain" class="pref-input" placeholder="other.example.org" maxlength="253" autocomplete="off" spellcheck="false" required/>' }) +
+        cui.btn(tr(S + "add_btn"), { type: "submit", variant: "accent", id: "admin-servers-add-btn" }) +
+        "</form></div>" +
+        '<fieldset class="claire-chips" id="admin-servers-filters" aria-label="' + esc(tr(S + "filter_label")) + '"></fieldset>'
+    }) + '<div class="claire-split" id="admin-servers-split"><div class="claire-list-col" id="admin-servers-list" aria-label="' + esc(tr(S + "list_label")) + '"></div><div class="claire-detail-col" id="admin-servers-detail"></div></div>';
+    var filtersEl = host.querySelector("#admin-servers-filters");
+    var listEl = host.querySelector("#admin-servers-list");
+    var detailEl = host.querySelector("#admin-servers-detail");
+    var searchEl = host.querySelector("#admin-servers-q");
+
+    var drawFilters = function () {
+      filtersEl.innerHTML = '<legend class="sr-only">' + esc(tr(S + "filter_label")) + "</legend>" + SERVER_FILTERS.map(function (name) {
+        var count = st.counts && st.counts[name] != null ? String(st.counts[name]) : "—";
+        return '<label class="claire-chip" data-server-filter="' + name + '"><input type="radio" name="admin-servers-filter" value="' + name + '"' + (st.filter === name ? " checked" : "") + "/><span>" + esc(tr(S + "filter." + name)) + ' <b data-server-filter-count="' + name + '">' + esc(count) + "</b></span></label>";
+      }).join("");
+    };
+
+    var drawList = function () {
+      var html = "";
+      if (st.listError) html += cui.notice(esc(failText(st.listError)), "danger", "", { "data-servers-error": "" });
+      if (!st.servers.length) {
+        html += cui.card({ bodyHtml: '<p class="hint" data-servers-empty>' + esc(tr(st.q || st.filter !== "all" ? S + "empty_filtered" : S + "empty")) + "</p>" });
+      }
+      html += st.servers.map(function (s) {
+        return '<button type="button" class="claire-list-item" data-server-pick="' + esc(s.domain) + '"' + (s.domain === st.selected ? ' aria-current="true"' : "") + ">" +
+          '<span class="claire-list-item-row"><strong>' + esc(s.domain) + "</strong></span>" +
+          '<span class="claire-list-item-sub"><span>' + esc(s.known ? software(s) : tr(S + "rule_only_sub")) + "</span>" + badges(s) + "</span></button>";
+      }).join("");
+      if (st.next) html += cui.actions(cui.btn(tr(S + "more"), { attrs: { "data-servers-more": "" } }));
+      listEl.innerHTML = html;
+    };
+
+    // --- Detail: overview, availability, moderation, knowledge federation, purge (design Section 11 item 2) ---
+
+    var overviewCard = function (d) {
+      var s = d.server;
+      var rows = [];
+      if (s.known) {
+        rows = [
+          { label: tr(S + "field.software"), value: software(s) + (s.claire ? " · " + tr(S + "server_actor_ok") : ""), attrs: { "data-server-field": "software" } },
+          { label: tr(S + "field.source"), value: fmt.fedCodeLabel("console.js.admin.federation.known.source.", s.source), attrs: { "data-server-field": "source" } },
+          { label: tr(S + "field.created"), value: fmt.fedTime(s.created_at), attrs: { "data-server-field": "created" } },
+          { label: tr(S + "field.last_contact"), value: fmt.fedTime(s.last_contact_at), attrs: { "data-server-field": "last_contact" } },
+          { label: tr(S + "field.last_rejected"), value: s.last_rejected_at ? tr(S + "rejected_value", { time: fmt.fedTime(s.last_rejected_at), reason: rejectedReason(s.last_rejected_reason), count: s.rejected_count }) : "—", attrs: { "data-server-field": "last_rejected" } },
+          { label: tr(S + "field.last_read"), value: fmt.fedTime(s.last_read_at) + (s.read_requested_at ? " · " + tr(S + "read_requested") : ""), attrs: { "data-server-field": "last_read" } }
+        ];
+      }
+      var notes = "";
+      if (!s.known) notes += cui.notice(esc(tr(S + "rule_only_note")), "info", "", { "data-server-note": "rule_only" });
+      if (s.known && !s.verified) notes += cui.notice(esc(tr(S + "unverified_note")), "warn", "", { "data-server-note": "unverified" });
+      if (s.known && s.last_error) notes += cui.notice(esc(tr("console.js.admin.federation.known.error_server", { time: fmt.fedTime(s.last_error_at), error: fmt.fedCodeText(s.last_error) })), "warn", "", { "data-server-note": "read_error", "data-known-code": s.last_error });
+      // The sidecar reads no server that is suspended or "unavailable" (design Section 6.4 item 1): the route gives 409 for such a server.
+      var readable = s.known && s.status !== "blocked" && s.availability !== "unavailable";
+      return cui.card({
+        id: "admin-server-overview",
+        titleHtml: esc(s.domain),
+        badgeHtml: badges(s),
+        actionsHtml: readable ? cui.actions(cui.btn(tr(S + "read_now"), { sm: true, id: "admin-server-read", attrs: { "data-server-act": "read" } })) : "",
+        bodyHtml: (rows.length ? cui.kv(rows, { "data-server-overview": "" }) : "") + notes +
+          cui.statRow(OVERVIEW_COUNT_KEYS.map(function (key) { return { value: countValue(d.counts, key), label: tr(S + "count." + key), attrs: { "data-server-count": key } }; }))
+      });
+    };
+
+    var availabilityCard = function (d) {
+      var s = d.server;
+      if (!s.known) return "";
+      var state = s.availability;
+      var days = Number(s.delivery_failure_days || 0);
+      var marks = "";
+      for (var i = 0; i < UNAVAILABLE_FAILURE_DAYS; i += 1) marks += '<i class="console-day' + (i < days ? " is-on" : "") + '"></i>';
+      var restartedBy = s.delivery_restarted_by ? (s.delivery_restarted_by === "inbound" ? tr(S + "restarted_by.inbound") : tr(S + "restarted_by.admin")) : "";
+      var rows = [
+        { label: tr(S + "field.failure_days"), valueHtml: '<span class="console-days' + (days >= UNAVAILABLE_FAILURE_DAYS ? " is-full" : "") + '" role="img" aria-label="' + esc(tr(S + "failure_days_label", { days: days, total: UNAVAILABLE_FAILURE_DAYS })) + '">' + marks + "</span> " + esc(tr(S + "failure_days_value", { days: days, total: UNAVAILABLE_FAILURE_DAYS })), attrs: { "data-server-field": "failure_days", "data-failure-days": String(days) } },
+        { label: tr(S + "field.last_success"), value: fmt.fedTime(s.delivery_last_success_at), attrs: { "data-server-field": "last_success" } },
+        { label: tr(S + "field.failing_since"), value: fmt.fedTime(s.delivery_failing_since) + (s.delivery_last_error ? " · " + tr(S + "last_error", { error: s.delivery_last_error }) : ""), attrs: { "data-server-field": "failing_since" } },
+        { label: tr(S + "field.unavailable_at"), value: fmt.fedTime(s.delivery_unavailable_at), attrs: { "data-server-field": "unavailable_at" } },
+        { label: tr(S + "field.restarted"), value: s.delivery_restarted_at ? fmt.fedTime(s.delivery_restarted_at) + " · " + restartedBy : "—", attrs: { "data-server-field": "restarted" } }
+      ];
+      return cui.card({
+        id: "admin-server-availability",
+        title: tr(S + "availability.title"),
+        icon: "pulse",
+        badgeHtml: cui.pill(tr(S + "availability." + state), AVAILABILITY_TONE[state], "", { "data-server-availability": state }),
+        actionsHtml: state === "unavailable" ? cui.actions(cui.btn(tr(S + "restart"), { variant: "accent", sm: true, id: "admin-server-restart", attrs: { "data-server-act": "restart" } })) : "",
+        bodyHtml: '<p class="hint">' + esc(tr(S + "availability_text." + state)) + "</p>" + cui.kv(rows) +
+          (severityOf(s) === "suspend" ? cui.notice(esc(tr(S + "availability_suspended")), "info") : "")
+      });
+    };
+
+    // The values of the form of the stored rule, or of no rule. With "suspend" the two options that have no effect are off.
+    var storedRule = function (d) {
+      var r = d.rule;
+      if (!r) return { severity: "none", reject_media: false, reject_reports: false, obfuscate: false, note: "", public_comment: "" };
+      var suspend = r.severity === "suspend";
+      return { severity: r.severity, reject_media: !suspend && r.reject_media, reject_reports: !suspend && r.reject_reports, obfuscate: r.obfuscate, note: r.note, public_comment: r.public_comment };
+    };
+
+    var moderationCard = function (d) {
+      var s = d.server;
+      var r = storedRule(d);
+      var suspend = r.severity === "suspend";
+      var applied = s.moderation;
+      var radios = SEVERITIES.map(function (severity) {
+        return '<label class="console-radio-opt has-desc" data-severity-option="' + severity + '"><input type="radio" name="severity" value="' + severity + '"' + (r.severity === severity ? " checked" : "") + "/><span><strong>" + esc(severityLabel(severity)) + '</strong><small class="console-field-hint">' + esc(tr(S + "severity_desc." + severity)) + "</small></span></label>";
+      }).join("");
+      var options = cui.toggleRow({ id: "admin-server-reject-media", label: tr(S + "option.reject_media"), desc: tr(S + "option.reject_media_desc"), checked: r.reject_media, disabled: suspend, attrs: { name: "reject_media", "data-moderation-option": "reject_media" } }) +
+        cui.toggleRow({ id: "admin-server-reject-reports", label: tr(S + "option.reject_reports"), desc: tr(S + "option.reject_reports_desc") + " " + tr(S + "option.reject_reports_now"), checked: r.reject_reports, disabled: suspend, attrs: { name: "reject_reports", "data-moderation-option": "reject_reports" } }) +
+        cui.toggleRow({ id: "admin-server-obfuscate", label: tr(S + "option.obfuscate"), descHtml: esc(tr(S + "option.obfuscate_desc")) + ' <code class="pref-mono" data-obfuscated-domain>' + esc(d.obfuscated_domain) + "</code> " + esc(tr(S + "option.obfuscate_no_list")), checked: r.obfuscate, attrs: { name: "obfuscate", "data-moderation-option": "obfuscate" } });
+      var parentNote = applied && applied.domain !== s.domain ? cui.notice(esc(tr(S + "rule_of_parent", { domain: applied.domain, severity: severityLabel(applied.severity) })), "warn", "", { "data-server-note": "parent_rule" }) : "";
+      return '<form class="console-subcard" id="admin-server-moderation" novalidate>' +
+        '<div class="console-card-head"><h2>' + cui.icon("shield") + " " + esc(tr(S + "moderation.title")) + " " + cui.pill(severityLabel(d.rule ? d.rule.severity : "none"), SEVERITY_TONE[d.rule ? d.rule.severity : "none"], "", { "data-server-severity": d.rule ? d.rule.severity : "none" }) + "</h2></div>" +
+        parentNote +
+        '<fieldset class="console-fieldset" id="admin-server-severity"><legend>' + esc(tr(S + "moderation.severity")) + '</legend><div class="console-radio-list">' + radios + "</div></fieldset>" +
+        "<div>" + options + "</div>" +
+        cui.field({ id: "admin-server-note", label: tr(S + "moderation.note"), controlHtml: '<textarea id="admin-server-note" name="note" class="console-textarea" rows="2" maxlength="200">' + esc(r.note) + "</textarea>" }) +
+        cui.field({ id: "admin-server-public-comment", label: tr(S + "moderation.public_comment"), hint: tr(S + "moderation.public_comment_hint"), controlHtml: '<input id="admin-server-public-comment" name="public_comment" class="pref-input" maxlength="200" autocomplete="off" value="' + esc(r.public_comment) + '"/>' }) +
+        cui.actions(cui.btn(tr(S + "moderation.save"), { type: "submit", variant: "accent", id: "admin-server-moderation-save", disabled: true }) +
+          (d.rule ? cui.btn(tr(S + "moderation.remove"), { id: "admin-server-moderation-remove", attrs: { "data-server-act": "remove-rule" } }) : "") +
+          '<span class="hint">' + esc(tr(S + "moderation.scope")) + "</span>") +
+        "</form>";
+    };
+
+    var knowledgeCard = function (d) {
+      var s = d.server;
+      var k = d.knowledge;
+      if (!k) {
+        return cui.card({ id: "admin-server-knowledge", title: tr(S + "knowledge.title"), icon: "share", bodyHtml: '<p class="hint" data-server-knowledge="none">' + esc(tr(S + "knowledge.not_claire")) + "</p>" });
+      }
+      var kbRead = k.kb_read || null;
+      var severity = severityOf(s);
+      var rows = [
+        { label: tr(S + "knowledge.server_actor"), value: s.server_actor || "—", attrs: { "data-server-field": "server_actor" } },
+        { label: tr("console.js.admin.federation.known.field.kb_count"), value: k.kb_count == null ? "—" : String(k.kb_count), attrs: { "data-server-field": "kb_count" } },
+        { label: tr("console.js.admin.federation.known.field.kb_read"), value: fmt.fedTime(kbRead && kbRead.last_read_at) + (kbRead && kbRead.last_read_at ? " (" + tr("console.js.admin.federation.known.kb_read_result", { stored: kbRead.stored, refused: kbRead.refused }) + ")" : ""), attrs: { "data-server-field": "kb_read" } },
+        // The root page shows only the Claire servers without a rule "limit" or "suspend" (design Section 6.6, SD3).
+        { label: tr(S + "knowledge.root_page"), value: severity === "none" ? tr(S + "knowledge.root_page_shown") : tr(S + "knowledge.root_page_hidden", { severity: severityLabel(severity) }), attrs: { "data-server-field": "root_page" } }
+      ];
+      var notes = [];
+      if (kbRead && kbRead.last_error) notes.push([tr("console.js.admin.federation.known.error_kb_read", { time: fmt.fedTime(kbRead.last_error_at), error: fmt.fedCodeText(kbRead.last_error) }), kbRead.last_error]);
+      if (kbRead && kbRead.refused_code) notes.push([tr("console.js.admin.federation.known.error_refused", { count: kbRead.refused, code: fmt.fedCodeText(kbRead.refused_code) }), kbRead.refused_code]);
+      return cui.card({
+        id: "admin-server-knowledge",
+        title: tr(S + "knowledge.title"),
+        icon: "share",
+        badgeHtml: cui.pill(tr(S + "badge.claire"), "ap"),
+        bodyHtml: cui.kv(rows, { "data-server-knowledge": "claire" }) +
+          notes.map(function (pair) { return cui.notice(esc(pair[0]), "warn", "", { "data-known-error": "", "data-known-code": pair[1] }); }).join("") +
+          // The shared knowledge bases of the server from the store of remote knowledge bases. The name is the link to the page on that server.
+          ui.renderTable({
+            caption: tr("console.js.admin.federation.known.kbs_caption", { domain: s.domain }),
+            emptyText: tr("console.js.admin.federation.known.kbs_empty"),
+            columns: [
+              { label: ui.t("kb.dlg.col_kb"), render: function (kb) { return /^https?:\/\//i.test(String(kb.url || "")) ? '<a href="' + esc(kb.url) + '" target="_blank" rel="noopener noreferrer">' + esc(kb.label) + "</a>" : esc(kb.label); } },
+              { label: ui.t("kb.knowledge_type.label"), render: function (kb) { return esc(ui.t(kb.knowledge_type === "fictional" ? "kb.knowledge_type.fictional" : "kb.knowledge_type.real")); } },
+              { label: ui.t("kb.dlg.col_docs"), render: function (kb) { return esc(kb.documents == null ? "—" : kb.documents); } },
+              { label: ui.t("kb.dlg.col_entities"), render: function (kb) { return esc(kb.entities == null ? "—" : kb.entities); } },
+              { label: ui.t("kb.dlg.col_relations"), render: function (kb) { return esc(kb.relations == null ? "—" : kb.relations); } }
+            ],
+            rows: k.kbs || []
+          })
+      });
+    };
+
+    // The list of the data that an action deletes, with the numbers of server_purge.server_counts.
+    var deletionList = function (counts, keys, attr) {
+      return '<ul class="console-steps" ' + attr + ">" + keys.map(function (key) {
+        return '<li data-deleted-key="' + key + '">' + esc(tr(S + "count." + key)) + ": <b>" + esc(countValue(counts, key)) + "</b>" + (key === "media_entries" ? " (" + esc(countValue(counts, "media_bytes")) + ")" : "") + "</li>";
+      }).join("") + "</ul>";
+    };
+
+    var purgeCard = function (d) {
+      return cui.card({
+        id: "admin-server-purge",
+        title: tr(S + "purge.title"),
+        icon: "trash",
+        actionsHtml: cui.actions(cui.btn(tr(S + "purge.open"), { variant: "danger", sm: true, id: "admin-server-purge-open", attrs: { "data-server-act": "purge" } })),
+        bodyHtml: '<p class="hint">' + esc(tr(S + "purge.text")) + "</p>" + deletionList(d.counts, SERVER_COUNT_KEYS, "data-purge-counts")
+      });
+    };
+
+    var drawDetail = function () {
+      if (!st.selected) {
+        detailEl.innerHTML = cui.card({ bodyHtml: '<p class="hint" data-server-none>' + esc(tr(S + "select")) + "</p>" });
+        return;
+      }
+      if (st.detailError) {
+        detailEl.innerHTML = cui.card({ titleHtml: esc(st.selected), bodyHtml: cui.notice(esc(failText(st.detailError)), "danger", "", { "data-server-error": "" }) });
+        return;
+      }
+      if (!st.detail) {
+        detailEl.innerHTML = cui.card({ titleHtml: esc(st.selected), bodyHtml: '<p class="hint">' + esc(tr(S + "loading")) + "</p>" });
+        return;
+      }
+      var d = st.detail;
+      detailEl.innerHTML = overviewCard(d) + availabilityCard(d) + moderationCard(d) + knowledgeCard(d) + purgeCard(d);
+      ui.enhance(detailEl);
+    };
+
+    // --- Requests ---
+
+    var loadDetail = function () {
+      var domain = st.selected;
+      st.detail = null;
+      st.detailError = null;
+      drawDetail();
+      if (!domain) return Promise.resolve();
+      // GET …/servers/{domain} gives {"server", "rule", "obfuscated_domain", "counts", "knowledge"} (federation_servers.py, server_get).
+      return ui.request(serverUrl(domain)).then(function (r) {
+        if (domain !== st.selected) return;
+        st.detail = r.ok ? r.data : null;
+        st.detailError = r.ok ? null : r;
+        drawDetail();
+      });
+    };
+
+    // GET /api/admin/federation/servers?filter=&q=&cursor= gives {"servers", "counts", "filter", "next_cursor"}. "more" is true for the next page.
+    var loadList = function (more) {
+      st.listSeq += 1;
+      var seq = st.listSeq;
+      var params = ["filter=" + encodeURIComponent(st.filter)];
+      if (st.q) params.push("q=" + encodeURIComponent(st.q));
+      if (more && st.next) params.push("cursor=" + encodeURIComponent(st.next));
+      return ui.request(SERVERS_API + "?" + params.join("&")).then(function (r) {
+        if (seq !== st.listSeq) return null;
+        st.listError = r.ok ? null : r;
+        if (r.ok && r.data) {
+          st.servers = more ? st.servers.concat(r.data.servers || []) : (r.data.servers || []);
+          st.counts = r.data.counts || null;
+          st.next = r.data.next_cursor || null;
+        } else if (!more) {
+          st.servers = [];
+          st.next = null;
+        }
+        var keep = st.servers.some(function (s) { return s.domain === st.selected; });
+        drawFilters();
+        if (more && keep) {
+          drawList();
+          return null;
+        }
+        if (!keep) st.selected = st.servers.length ? String(st.servers[0].domain) : "";
+        drawList();
+        return loadDetail();
+      });
+    };
+
+    // Send a change. The request helper opens the step-up dialog for 401 "reauth_required" and sends the change again.
+    var change = function (button, method, url, body) {
+      if (button) button.disabled = true;
+      return ui.request(url, { method: method, body: body }).then(function (r) {
+        if (button && button.isConnected) button.disabled = false;
+        if (!r.ok) ui.toast(failText(r), "danger");
+        return r;
+      });
+    };
+    var deletedTotal = function (deleted) {
+      var total = 0;
+      Object.keys(deleted || {}).forEach(function (key) { total += Number(deleted[key]) || 0; });
+      return total;
+    };
+
+    var formRule = function (form) {
+      var severity = form.elements.severity.value;
+      var suspend = severity === "suspend";
+      return {
+        severity: severity,
+        reject_media: !suspend && form.elements.reject_media.checked,
+        reject_reports: !suspend && form.elements.reject_reports.checked,
+        obfuscate: form.elements.obfuscate.checked,
+        note: form.elements.note.value.trim(),
+        public_comment: form.elements.public_comment.value.trim()
+      };
+    };
+
+    var syncModerationForm = function (form) {
+      if (!st.detail) return;
+      var suspend = form.elements.severity.value === "suspend";
+      ["reject_media", "reject_reports"].forEach(function (name) {
+        var input = form.elements[name];
+        input.disabled = suspend;
+        if (suspend) input.checked = false;
+      });
+      var save = form.querySelector("#admin-server-moderation-save");
+      if (save) save.disabled = JSON.stringify(formRule(form)) === JSON.stringify(storedRule(st.detail));
+    };
+
+    // PUT …/moderation gives {"domain", "before", "after", "deleted", "media_files_deleted", "server"}.
+    var saveRule = function (form, rule) {
+      var domain = st.detail.server.domain;
+      change(form.querySelector("#admin-server-moderation-save"), "PUT", serverUrl(domain, "/moderation"), rule).then(function (r) {
+        if (!r.ok) return;
+        var data = r.data || {};
+        var total = deletedTotal(data.deleted);
+        ui.toast(tr(data.after ? S + "moderation.saved" : S + "moderation.saved_none", { domain: domain }) + (data.deleted ? " " + tr(S + "deleted_summary", { count: total, files: data.media_files_deleted || 0 }) : ""), "ok");
+        loadList(false);
+      });
+    };
+
+    var confirmSuspend = function (form, rule) {
+      var d = st.detail;
+      var bodyHtml = "<p>" + esc(tr(S + "suspend.intro", { domain: d.server.domain })) + "</p>" + deletionList(d.counts, SUSPEND_COUNT_KEYS, "data-suspend-counts") + cui.notice(esc(tr(S + "suspend.copies_stay")), "info");
+      ui.openDialog({
+        title: tr(S + "suspend.title", { domain: d.server.domain }),
+        icon: "block",
+        bodyHtml: bodyHtml,
+        danger: true,
+        submitLabel: tr(S + "suspend.submit"),
+        onOpen: function (dlg, _body, submitBtn) {
+          dlg.id = "admin-server-suspend-dialog";
+          if (submitBtn) submitBtn.id = "admin-server-suspend-confirm";
+        }
+      }).then(function (choice) {
+        if (choice === "confirm") saveRule(form, rule);
+      });
+    };
+
+    var openPurge = function () {
+      var d = st.detail;
+      var domain = d.server.domain;
+      var bodyHtml = "<p>" + esc(tr(S + "purge.intro", { domain: domain })) + "</p>" + deletionList(d.counts, SERVER_COUNT_KEYS, "data-purge-dialog-counts") +
+        cui.notice(esc(tr(S + "purge.rule_stays")), "info") +
+        cui.field({ id: "admin-server-purge-confirm", label: tr(S + "purge.confirm_label"), controlHtml: '<input id="admin-server-purge-confirm" class="pref-input" autocomplete="off" spellcheck="false" placeholder="' + esc(domain) + '"/>' });
+      ui.openDialog({
+        title: tr(S + "purge.dialog_title", { domain: domain }),
+        icon: "trash",
+        bodyHtml: bodyHtml,
+        danger: true,
+        submitLabel: tr(S + "purge.submit"),
+        onOpen: function (dlg, body, submitBtn) {
+          dlg.id = "admin-server-purge-dialog";
+          if (!submitBtn) return;
+          submitBtn.id = "admin-server-purge-go";
+          // The button is active only when the typed text is the domain.
+          submitBtn.disabled = true;
+          var input = body.querySelector("#admin-server-purge-confirm");
+          input.addEventListener("input", function () { submitBtn.disabled = input.value.trim().toLowerCase() !== domain; });
+        }
+      }).then(function (choice) {
+        if (choice !== "confirm") return;
+        // POST …/purge with {"confirm": "<domain>"} gives {"purged", "domain", "deleted", "media_files_deleted", "rule"}.
+        change(null, "POST", serverUrl(domain, "/purge"), { confirm: domain }).then(function (r) {
+          if (!r.ok) return;
+          var data = r.data || {};
+          ui.toast(tr(S + "purge.done", { domain: domain }) + " " + tr(S + "deleted_summary", { count: deletedTotal(data.deleted), files: data.media_files_deleted || 0 }), "ok");
+          if (!data.rule && st.selected === domain) st.selected = "";
+          loadList(false);
+        });
+      });
+    };
+
+    var removeRule = function (button) {
+      var domain = st.detail.server.domain;
+      ui.openDialog({
+        title: tr(S + "moderation.remove_title", { domain: domain }),
+        bodyHtml: "<p>" + esc(tr(S + "moderation.remove_text")) + "</p>",
+        submitLabel: tr(S + "moderation.remove"),
+        onOpen: function (dlg) { dlg.id = "admin-server-remove-rule-dialog"; }
+      }).then(function (choice) {
+        if (choice !== "confirm") return;
+        // DELETE …/moderation gives {"removed", "domain", "before"}.
+        change(button, "DELETE", serverUrl(domain, "/moderation")).then(function (r) {
+          if (!r.ok) return;
+          ui.toast(tr(S + "moderation.removed", { domain: domain }), "ok");
+          loadList(false);
+        });
+      });
+    };
+
+    // --- Events (delegated: the content of the host changes) ---
+
+    host.addEventListener("click", function (ev) {
+      var pick = ev.target.closest("[data-server-pick]");
+      if (pick) {
+        st.selected = pick.getAttribute("data-server-pick");
+        listEl.querySelectorAll("[data-server-pick]").forEach(function (item) {
+          if (item.getAttribute("data-server-pick") === st.selected) item.setAttribute("aria-current", "true");
+          else item.removeAttribute("aria-current");
+        });
+        loadDetail();
+        return;
+      }
+      var more = ev.target.closest("[data-servers-more]");
+      if (more) {
+        more.disabled = true;
+        loadList(true);
+        return;
+      }
+      var act = ev.target.closest("[data-server-act]");
+      if (!act || !st.detail) return;
+      var domain = st.detail.server.domain;
+      var name = act.getAttribute("data-server-act");
+      if (name === "read") {
+        // POST …/read with {} gives {"server"}.
+        change(act, "POST", serverUrl(domain, "/read"), {}).then(function (r) {
+          if (!r.ok) return;
+          ui.toast(tr(S + "read_done", { domain: domain }), "ok");
+          loadDetail();
+        });
+      } else if (name === "restart") {
+        // POST …/delivery-restart with {} gives {"server"}; 409 "not_unavailable" when the state changed.
+        change(act, "POST", serverUrl(domain, "/delivery-restart"), {}).then(function (r) {
+          if (r.ok) ui.toast(tr(S + "restart_done", { domain: domain }), "ok");
+          loadList(false);
+        });
+      } else if (name === "purge") {
+        openPurge();
+      } else if (name === "remove-rule") {
+        removeRule(act);
+      }
+    });
+
+    host.addEventListener("change", function (ev) {
+      if (ev.target.name === "admin-servers-filter") {
+        st.filter = ev.target.value;
+        loadList(false);
+        return;
+      }
+      var form = ev.target.closest("#admin-server-moderation");
+      if (form) syncModerationForm(form);
+    });
+
+    host.addEventListener("input", function (ev) {
+      if (ev.target === searchEl) {
+        clearTimeout(st.searchTimer);
+        st.searchTimer = setTimeout(function () {
+          st.q = searchEl.value.trim().toLowerCase();
+          loadList(false);
+        }, 250);
+        return;
+      }
+      var form = ev.target.closest("#admin-server-moderation");
+      if (form) syncModerationForm(form);
+    });
+
+    host.addEventListener("submit", function (ev) {
+      var form = ev.target;
+      if (form.id === "admin-servers-add-form") {
+        ev.preventDefault();
+        var input = form.querySelector("#admin-servers-add-domain");
+        var value = input.value.trim();
+        if (!value) return;
+        // POST /api/admin/federation/servers with {"domain"} gives {"server", "created"}: 201 for a new server, 200 for a known server.
+        change(form.querySelector("#admin-servers-add-btn"), "POST", SERVERS_API, { domain: value }).then(function (r) {
+          if (!r.ok) return;
+          var added = String((r.data && r.data.server && r.data.server.domain) || value);
+          ui.toast(tr(r.data && r.data.created ? "console.js.admin.federation.known.added" : "console.js.admin.federation.known.already", { domain: added }), "ok");
+          input.value = "";
+          searchEl.value = "";
+          st.q = "";
+          st.filter = "all";
+          st.selected = added;
+          loadList(false);
+        });
+        return;
+      }
+      if (form.id === "admin-server-moderation") {
+        ev.preventDefault();
+        if (!st.detail) return;
+        var rule = formRule(form);
+        // A change to "suspend" asks for a confirmation that lists what is deleted (design Section 11 item 2).
+        if (rule.severity === "suspend" && storedRule(st.detail).severity !== "suspend") confirmSuspend(form, rule);
+        else saveRule(form, rule);
+      }
+    });
+
+    drawFilters();
+    drawList();
+    drawDetail();
+    loadList(false);
+  }
+
   function initStorageSection() {
     var form = document.getElementById("admin-storage-form");
     var result = document.getElementById("admin-storage-result");
@@ -1037,24 +1580,18 @@
     });
   }
 
-  // --- /admin/federation: readiness checks, sidecar heartbeat, domain blocks (Fedify sidecar design Sections 9.2, 11, and 12). Federation has no switch. ---
+  // --- /admin/federation: readiness checks, sidecar heartbeat (Fedify sidecar design Sections 9.2, 11, and 12), known servers (FEDERATED_SERVER_MANAGEMENT_DESIGN.md Section 11), inbox journal. Federation has no switch. ---
 
   function initFederationSection() {
     var FED_ERROR_TEXT = {
       step_up_requires_session: tr("console.js.common.error.step_up_requires_session"),
       forbidden: tr("console.js.admin.error.forbidden"),
-      invalid_domain: tr("console.js.admin.federation.error.invalid_domain"),
-      invalid_note: tr("console.js.admin.federation.error.invalid_note"),
-      invalid_request: tr("console.js.common.error.invalid_request"),
-      domain_block_not_found: tr("console.js.admin.federation.error.domain_block_not_found")
+      invalid_request: tr("console.js.common.error.invalid_request")
     };
     var readinessTbody = document.getElementById("admin-federation-readiness-tbody");
     var readinessResult = document.getElementById("admin-federation-readiness-result");
     var refreshBtn = document.getElementById("admin-federation-refresh");
     var heartbeatDl = document.getElementById("admin-federation-heartbeat");
-    var blocksTbody = document.getElementById("admin-federation-domain-blocks-tbody");
-    var blocksResult = document.getElementById("admin-federation-domain-blocks-result");
-    var blockForm = document.getElementById("admin-federation-domain-block-form");
 
     function setResult(el, text, isError) {
       if (!el) return;
@@ -1350,39 +1887,6 @@
       });
     }
 
-    function renderBlocks(blocks) {
-      if (!blocksTbody) return;
-      clear(blocksTbody);
-      if (!blocks.length) {
-        messageRow(blocksTbody, 4, tr("console.js.admin.federation.blocks_empty"), "data-domain-block-empty");
-        return;
-      }
-      blocks.forEach(function (block) {
-        var row = document.createElement("tr");
-        row.setAttribute("data-domain-block", String(block.domain));
-        var tdDomain = document.createElement("td");
-        var code = document.createElement("code");
-        code.className = "pref-mono";
-        code.textContent = String(block.domain);
-        tdDomain.appendChild(code);
-        var tdBtn = document.createElement("td");
-        var btn = document.createElement("button");
-        btn.type = "button";
-        btn.className = "pref-btn pref-btn-danger";
-        btn.textContent = tr("console.js.admin.federation.unblock");
-        btn.setAttribute("data-domain-block-remove", String(block.domain));
-        tdBtn.appendChild(btn);
-        [tdDomain, cell(block.note), cell(formatTs(block.created_at)), tdBtn].forEach(function (td) { row.appendChild(td); });
-        blocksTbody.appendChild(row);
-      });
-    }
-
-    function loadBlocks() {
-      return send("GET", "/api/admin/federation/domain-blocks").then(function (res) {
-        if (res.ok && res.body && Array.isArray(res.body.domain_blocks)) renderBlocks(res.body.domain_blocks);
-      }).catch(function () {});
-    }
-
     if (refreshBtn) {
       refreshBtn.addEventListener("click", function () {
         setResult(readinessResult, tr("console.js.admin.readiness.in_work"), false);
@@ -1390,49 +1894,9 @@
       });
     }
 
-    if (blockForm) {
-      blockForm.addEventListener("submit", function (ev) {
-        ev.preventDefault();
-        var domainInput = blockForm.elements.namedItem("domain");
-        var noteInput = blockForm.elements.namedItem("note");
-        var payload = { domain: domainInput.value.trim(), note: noteInput.value };
-        if (!payload.domain) return;
-        sendChange("POST", "/api/admin/federation/domain-blocks", payload, blocksResult, function (res) {
-          if (res.ok && res.body) {
-            setResult(blocksResult, res.body.created ? tr("console.js.admin.federation.blocked") + " " + res.body.domain_block.domain : tr("console.js.admin.federation.already_blocked") + " " + res.body.domain_block.domain, false);
-            domainInput.value = "";
-            noteInput.value = "";
-            loadBlocks();
-            // The state of a known server comes from the domain blocks: the tab of the known servers reads again.
-            if (loadKnown) loadKnown();
-            return;
-          }
-          setResult(blocksResult, errorText(res), true);
-        });
-      });
-    }
-
-    if (blocksTbody) {
-      blocksTbody.addEventListener("click", function (ev) {
-        var btn = ev.target.closest("[data-domain-block-remove]");
-        if (!btn) return;
-        var domain = btn.getAttribute("data-domain-block-remove") || "";
-        if (!window.confirm(tr("console.js.admin.federation.unblock_confirm") + " " + domain)) return;
-        sendChange("DELETE", "/api/admin/federation/domain-blocks", { domain: domain }, blocksResult, function (res) {
-          if (res.ok) {
-            setResult(blocksResult, tr("console.js.admin.federation.unblocked") + " " + domain, false);
-          } else {
-            setResult(blocksResult, errorText(res), true);
-          }
-          loadBlocks();
-          if (loadKnown) loadKnown();
-        });
-      });
-    }
-
     loadState();
 
-    // The tabs of the section: switches and state, known servers, domain blocks, inbox journal (knowledge federation design Section 6.5).
+    // The tabs of the section: switches and state, known servers, inbox journal (FEDERATED_SERVER_MANAGEMENT_DESIGN.md Section 11).
     var fedTabs = document.getElementById("admin-federation-tabs");
     if (fedTabs && window.ClaireUi) {
       window.ClaireUi.enhance(fedTabs);
@@ -1484,161 +1948,10 @@
       return tr("console.js.admin.federation.code_unknown", { code: c });
     };
 
-    var loadKnown = null;
+    // The tab "Known servers" (FEDERATED_SERVER_MANAGEMENT_DESIGN.md Section 11). initKnownServers has the code of the tab.
     var knownHost = document.getElementById("admin-federation-known-host");
-    if (knownHost && window.ClaireUi) {
-      var selectedDomain = "";
-      loadKnown = function () {
-        var ui = window.ClaireUi;
-        // GET /api/admin/federation/known-servers gives {"servers": [...], "switches": {...}}. One server is "known_server_view": the fields of known_servers.server_view, "kbs" (remote_kbs.view of each record), "kb_count", and "kb_read".
-        ui.request("/api/admin/federation/known-servers").then(function (r) {
-          var servers = (r.ok && r.data && r.data.servers) || [];
-          if (!servers.some(function (s) { return s.domain === selectedDomain; })) selectedDomain = servers.length ? String(servers[0].domain) : "";
-          var cur = servers.find(function (s) { return s.domain === selectedDomain; }) || null;
-          var addHtml = '<form id="admin-known-add-form" class="console-subcard claire-card no-split"><div class="console-form-row">' +
-            '<label class="console-field claire-field" for="admin-known-domain" style="flex:1;min-width:220px">' + ui.esc(tr("console.js.admin.federation.known.add_label")) + '<input id="admin-known-domain" class="pref-input claire-input" placeholder="other.example.org" maxlength="253" autocomplete="off" spellcheck="false" required/></label>' +
-            '<button type="submit" class="pref-btn pref-btn-accent claire-btn pri">' + ui.esc(tr("console.js.admin.federation.known.add_btn")) + "</button></div></form>";
-          if (!r.ok) {
-            knownHost.innerHTML = addHtml + '<div class="claire-note warn"><span>' + ui.esc(ui.errorText(r)) + "</span></div>";
-          } else {
-            var statusTag = function (s) { return '<span class="claire-tag ' + (s.status === "blocked" ? "danger" : "ok") + '">' + ui.esc(fedCodeLabel("console.js.admin.federation.known.status.", s.status)) + "</span>"; };
-            var left = '<div class="claire-list-col">' + (servers.length ? servers.map(function (s) {
-              return '<button type="button" class="claire-list-item' + (cur && cur.domain === s.domain ? " active" : "") + '" data-pick-known="' + ui.esc(s.domain) + '">' +
-                '<div class="claire-list-item-row"><strong>' + ui.esc(s.domain) + "</strong>" + statusTag(s) + "</div>" +
-                '<div class="claire-list-item-sub"><span>' + ui.esc(s.software_name ? s.software_name + (s.software_version ? " " + s.software_version : "") : "—") + " · " + ui.esc(s.kb_count == null ? tr("console.js.admin.federation.known.not_read") : ui.t("kb.pub.kb_count", { count: s.kb_count })) + "</span></div></button>";
-            }).join("") : '<div class="console-subcard claire-card"><p class="hint claire-hint">' + ui.esc(tr("console.js.admin.federation.known.empty")) + "</p></div>") + "</div>";
-            var right = '<div class="claire-detail-col"><div class="console-subcard claire-card">';
-            if (cur) {
-              var kbRead = cur.kb_read || null;
-              var fields = [
-                ["software", cur.software_name || "—"],
-                ["version", cur.software_version || "—"],
-                ["source", fedCodeLabel("console.js.admin.federation.known.source.", cur.source)],
-                ["created", fedTime(cur.created_at)],
-                ["last_contact", fedTime(cur.last_contact_at)],
-                ["kb_count", cur.kb_count == null ? "—" : String(cur.kb_count)],
-                ["last_read", fedTime(cur.last_read_at)],
-                ["kb_read", fedTime(kbRead && kbRead.last_read_at) + (kbRead && kbRead.last_read_at ? " (" + tr("console.js.admin.federation.known.kb_read_result", { stored: kbRead.stored, refused: kbRead.refused }) + ")" : "")],
-                ["errors", String((cur.error_count || 0) + ((kbRead && kbRead.error_count) || 0))]
-              ];
-              var errors = [];
-              // Each error is [text, code]: the note shows the catalog text of the code, and keeps the code in "data-known-code".
-              if (cur.last_error) errors.push([tr("console.js.admin.federation.known.error_server", { time: fedTime(cur.last_error_at), error: fedCodeText(cur.last_error) }), cur.last_error]);
-              if (kbRead && kbRead.last_error) errors.push([tr("console.js.admin.federation.known.error_kb_read", { time: fedTime(kbRead.last_error_at), error: fedCodeText(kbRead.last_error) }), kbRead.last_error]);
-              if (kbRead && kbRead.refused_code) errors.push([tr("console.js.admin.federation.known.error_refused", { count: kbRead.refused, code: fedCodeText(kbRead.refused_code) }), kbRead.refused_code]);
-              right += '<div class="console-card-head claire-card-head"><h3>' + ui.esc(cur.domain) + " " + statusTag(cur) + '</h3><div class="console-actions claire-actions">' +
-                (cur.status === "blocked" ? "" : '<button type="button" class="pref-btn pref-btn-danger pref-btn-sm claire-btn danger claire-btn-sm" data-block-known="' + ui.esc(cur.domain) + '">' + ui.esc(tr("console.js.admin.federation.known.block_btn")) + "</button>") +
-                // DELETE /api/admin/federation/known-servers removes the server and what this server keeps of it (KNOWLEDGE_FEDERATION.md Section 14.4). A blocked server can be removed too: the domain block stays.
-                '<button type="button" class="pref-btn pref-btn-sm claire-btn sec claire-btn-sm" data-remove-known="' + ui.esc(cur.domain) + '">' + ui.esc(tr("console.js.admin.federation.known.remove_btn")) + "</button></div></div>" +
-                (cur.status === "blocked" ? '<div class="claire-note warn"><span>' + ui.esc(tr("console.js.admin.federation.known.blocked_by", { domain: cur.blocked_by || cur.domain })) + "</span></div>" : "") +
-                '<dl class="console-kv" data-known-read>' + fields.map(function (f) {
-                  return "<dt>" + ui.esc(tr("console.js.admin.federation.known.field." + f[0])) + '</dt><dd data-known-field="' + ui.esc(f[0]) + '">' + ui.esc(f[1]) + "</dd>";
-                }).join("") + "</dl>" +
-                errors.map(function (pair) { return '<div class="claire-note warn" data-known-error data-known-code="' + ui.esc(pair[1]) + '"><span>' + ui.esc(pair[0]) + "</span></div>"; }).join("") +
-                // The shared knowledge bases of the server from the store of remote knowledge bases ("kbs"). The name is the link to the page on that server.
-                ui.renderTable({
-                  caption: tr("console.js.admin.federation.known.kbs_caption", { domain: cur.domain }),
-                  emptyText: tr("console.js.admin.federation.known.kbs_empty"),
-                  columns: [
-                    { label: ui.t("kb.dlg.col_kb"), render: function (k) { return /^https?:\/\//i.test(String(k.url || "")) ? '<a href="' + ui.esc(k.url) + '" target="_blank" rel="noopener noreferrer">' + ui.esc(k.label) + "</a>" : ui.esc(k.label); } },
-                    { label: ui.t("kb.knowledge_type.label"), render: function (k) { return ui.esc(ui.t(k.knowledge_type === "fictional" ? "kb.knowledge_type.fictional" : "kb.knowledge_type.real")); } },
-                    { label: ui.t("kb.dlg.col_docs"), render: function (k) { return ui.esc(k.documents == null ? "—" : k.documents); } },
-                    { label: ui.t("kb.dlg.col_entities"), render: function (k) { return ui.esc(k.entities == null ? "—" : k.entities); } },
-                    { label: ui.t("kb.dlg.col_relations"), render: function (k) { return ui.esc(k.relations == null ? "—" : k.relations); } }
-                  ],
-                  rows: cur.kbs || []
-                });
-            } else {
-              right += '<p class="hint claire-hint">' + ui.esc(tr("console.js.admin.federation.known.empty")) + "</p>";
-            }
-            right += "</div></div>";
-            knownHost.innerHTML = addHtml + '<div class="claire-split">' + left + right + "</div>";
-          }
-          ui.enhance(knownHost);
-          var form = knownHost.querySelector("#admin-known-add-form");
-          if (form) form.addEventListener("submit", function (ev) {
-            ev.preventDefault();
-            var d = knownHost.querySelector("#admin-known-domain").value.trim();
-            if (!d) return;
-            // POST gives {"server": {...}, "created": true | false}: 201 for a new server, 200 for a server that is known.
-            ui.request("/api/admin/federation/known-servers", { method: "POST", body: { domain: d } }).then(function (pr) {
-              if (!pr.ok) { ui.toast(ui.errorText(pr), "danger"); return; }
-              var added = (pr.data && pr.data.server && pr.data.server.domain) || d;
-              selectedDomain = String(added);
-              ui.toast(tr(pr.data && pr.data.created ? "console.js.admin.federation.known.added" : "console.js.admin.federation.known.already", { domain: added }), "ok");
-              loadKnown();
-            });
-          });
-          knownHost.querySelectorAll("[data-pick-known]").forEach(function (b) {
-            b.addEventListener("click", function () { selectedDomain = b.getAttribute("data-pick-known"); loadKnown(); });
-          });
-          knownHost.querySelectorAll("[data-block-known]").forEach(function (b) {
-            b.addEventListener("click", function () {
-              var domain = b.getAttribute("data-block-known");
-              if (!window.confirm(tr("console.js.admin.federation.known.block_confirm", { domain: domain }))) return;
-              b.disabled = true;
-              // POST /api/admin/federation/domain-blocks: {"domain", "note"}. The route needs a recent sign-in; the request helper opens the re-authentication dialog.
-              ui.request("/api/admin/federation/domain-blocks", { method: "POST", body: { domain: domain, note: tr("console.js.admin.federation.known.block_note") } }).then(function (br) {
-                if (!br.ok) {
-                  b.disabled = false;
-                  ui.toast(ui.errorText(br), "danger");
-                  return;
-                }
-                ui.toast(tr("console.js.admin.federation.known.block_done", { domain: domain }), "ok");
-                loadBlocks();
-                loadKnown();
-              });
-            });
-          });
-          knownHost.querySelectorAll("[data-remove-known]").forEach(function (b) {
-            b.addEventListener("click", function () {
-              var domain = b.getAttribute("data-remove-known");
-              var listHtml = function (attr, keys) {
-                return "<ul " + attr + ' style="margin:4px 0 10px;padding-left:20px">' + keys.map(function (k) { return "<li>" + ui.esc(tr("console.js.admin.federation.known.remove_" + k)) + "</li>"; }).join("") + "</ul>";
-              };
-              // The confirmation tells what is deleted and what stays (the table of KNOWLEDGE_FEDERATION.md Section 14.4).
-              var bodyHtml = '<p style="margin:0 0 8px">' + ui.esc(tr("console.js.admin.federation.known.remove_intro", { domain: domain })) + "</p>" +
-                "<strong>" + ui.esc(tr("console.js.admin.federation.known.remove_deleted_head")) + "</strong>" +
-                listHtml("data-remove-deleted", ["deleted.server", "deleted.kbs", "deleted.documents", "deleted.followers", "deleted.tasks", "deleted.payloads"]) +
-                "<strong>" + ui.esc(tr("console.js.admin.federation.known.remove_stays_head")) + "</strong>" +
-                listHtml("data-remove-stays", ["stays.copies", "stays.follows", "stays.journal", "stays.block"]) +
-                '<p class="claire-hint" style="margin:0">' + ui.esc(tr("console.js.admin.federation.known.remove_again")) + "</p>";
-              ui.openDialog({
-                title: tr("console.js.admin.federation.known.remove_title", { domain: domain }),
-                bodyHtml: bodyHtml,
-                danger: true,
-                submitLabel: tr("console.js.admin.federation.known.remove_submit")
-              }).then(function (choice) {
-                if (choice !== "confirm") return;
-                b.disabled = true;
-                // DELETE with the body {"domain"} (one key). The route needs the same origin and a recent sign-in: for 401 "reauth_required" the request helper opens the re-authentication dialog and sends the request again. 200 gives {"removed": true, "domain", "deleted": {"knowledge_bases", "listed_documents", "followers", "outbox_tasks", "journal_payloads"}}.
-                ui.request("/api/admin/federation/known-servers", { method: "DELETE", body: { domain: domain } }).then(function (dr) {
-                  if (!dr.ok) {
-                    b.disabled = false;
-                    ui.toast(ui.errorText(dr), "danger");
-                    // 404 "known_server_not_found": the list is not current.
-                    if (dr.status === 404) loadKnown();
-                    return;
-                  }
-                  var deleted = (dr.data && dr.data.deleted) || {};
-                  var count = function (key) { return deleted[key] == null ? 0 : deleted[key]; };
-                  if (selectedDomain === domain) selectedDomain = "";
-                  ui.toast(tr("console.js.admin.federation.known.remove_done", {
-                    domain: (dr.data && dr.data.domain) || domain,
-                    knowledge_bases: count("knowledge_bases"),
-                    listed_documents: count("listed_documents"),
-                    followers: count("followers"),
-                    outbox_tasks: count("outbox_tasks"),
-                    journal_payloads: count("journal_payloads")
-                  }), "ok");
-                  loadKnown();
-                });
-              });
-            });
-          });
-        });
-      };
-      loadKnown();
+    if (knownHost && window.ClaireUi && window.ClaireConsoleUI) {
+      initKnownServers(knownHost, { fedTime: fedTime, fedCodeLabel: fedCodeLabel, fedCodeText: fedCodeText });
     }
 
     var journalHost = document.getElementById("admin-federation-journal-host");

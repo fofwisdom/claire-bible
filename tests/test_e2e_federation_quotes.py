@@ -144,11 +144,11 @@ def test_e2e_quote_of_a_remote_object_becomes_approved_refused_and_revoked(env):
     assert sc.call("GET", f"/notes/{refused['note']['id']}").json()["quote"] is None
     assert _quote_state(env, waiting["item_id"])["state"] == "pending"
 
-    # Refusals of the route: an item that the caller does not have, and a blocked domain.
+    # Refusals of the route: an item that the caller does not have, and an item of a domain that has the rule ``suspend`` now (the rule deleted the item).
     assert c.request("POST", NOTES, session=env.beta_session, json={"content": "x", "quote_of": quoted_item}).json() == {"error": "item_not_found"}
     assert c.request("POST", NOTES, session=env.alpha_session, json={"content": "x", "quote_policy": "everyone"}).json() == {"error": "invalid_quote_policy"}
-    c.request("POST", "/api/admin/federation/domain-blocks", session=env.admin, json={"domain": "remote.example"})
-    assert c.request("POST", NOTES, session=env.alpha_session, json={"content": "x", "quote_of": quoted_item}).json() == {"error": "blocked_domain"}
+    c.request("PUT", "/api/admin/federation/servers/remote.example/moderation", session=env.admin, json={"severity": "suspend", "reject_media": False, "reject_reports": False, "obfuscate": False, "note": "", "public_comment": ""})
+    assert c.request("POST", NOTES, session=env.alpha_session, json={"content": "x", "quote_of": quoted_item}).json() == {"error": "item_not_found"}
 
 
 def test_e2e_inbound_quote_of_a_remote_actor_shows_a_link(env):
@@ -260,7 +260,7 @@ def test_e2e_quote_requests_for_own_objects_follow_the_quote_policy(env):
     sc.call("POST", "/timeline-events", _event("Delete", STRANGER, None, object_iri=f"{STRANGER}/notes/1", public=None))
     assert _client_rows(env.settings, "SELECT COUNT(*) FROM federation_quote_authorizations")[0][0] == before - 1
     assert sc.call("GET", f"/quote-authorizations/{first_id}").status_code == 404
-    c.request("POST", "/api/admin/federation/domain-blocks", session=env.admin, json={"domain": "other.example"})
+    c.request("PUT", "/api/admin/federation/servers/other.example/moderation", session=env.admin, json={"severity": "suspend", "reject_media": False, "reject_reports": False, "obfuscate": False, "note": "", "public_comment": ""})
     assert ask(YURI, 79)["reason"] == "blocked_domain"
 
 

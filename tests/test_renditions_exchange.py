@@ -132,6 +132,8 @@ def _prepare(a: _Server, b: _Server) -> dict[str, int]:
         conn.execute("INSERT INTO documents (id, kb_id, url, title, raw_text, hidden, fetched_at, source_key, source_id_version, detail) VALUES ('doc-b', 31, 'https://arxiv.org/pdf/2101.00001v2', 'Same paper', 'Text', 0, 1, ?, 1, '= 기본\n\n다른 본문.')", (KEY,))
         renditions_store.record_primary(conn, "doc-b", 31, lineage={}, now=now)
         known_servers.note_contact(conn, a.host, source="admin", added_by=1, now=now)
+        # The read of A by the sidecar of B: A is a Claire server (FEDERATED_SERVER_MANAGEMENT_DESIGN.md Section 6.6).
+        known_servers.record_read(conn, a.host, server_actor_iri=f"{a.origin}/ap/actors/server", software_name=known_servers.CLAIRE_SOFTWARE_NAME, software_version="1.0.0", shared_kb_count=None, user_count=None, now=now)
         # A reader opens the Silvercord page of the document of B: the page asks A for its renditions of the source (the page calls the same function).
         assert remote_renditions.request_set(conn, KEY, origin=b.origin, now=now) == 1
         conn.commit()

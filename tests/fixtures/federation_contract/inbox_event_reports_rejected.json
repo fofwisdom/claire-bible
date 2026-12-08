@@ -1,0 +1,25 @@
+{
+  "request": {
+    "method": "POST",
+    "path": "/internal/federation/v1/inbox-events",
+    "body": {
+      "event_id": "https://noreports.example/activities/77",
+      "type": "Flag",
+      "object_type": "Article",
+      "recipient_public_id": null,
+      "actor": {
+        "iri": "https://noreports.example/users/mallory",
+        "inbox": "https://noreports.example/users/mallory/inbox",
+        "shared_inbox": "https://noreports.example/inbox"
+      },
+      "object_iri": "https://claire.example.com/ap/objects/816412345678901234",
+      "verified_by": "http-signature"
+    }
+  },
+  "status": 200,
+  "response": {
+    "decision": "rejected",
+    "reply": null,
+    "reason": "reports_rejected"
+  }
+}

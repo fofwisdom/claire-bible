@@ -51,7 +51,6 @@ __all__ = [
     "count_followers",
     "count_objects",
     "count_pending_tasks",
-    "domain_blocks_etag",
     "get_follower",
     "get_moderation_rule",
     "get_object",
@@ -461,12 +460,6 @@ def server_rules(conn: sqlite3.Connection) -> dict[str, list]:
 def server_rules_etag(conn: sqlite3.Connection) -> str:
     """Return a strong entity tag for ``server_rules``. It changes when a list changes."""
     digest = hashlib.sha256(json.dumps(server_rules(conn), sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest()
-    return f'"{digest[:32]}"'
-
-
-def domain_blocks_etag(domains: list[str]) -> str:
-    """Return a strong entity tag for a list of blocked domains. The order of the list has no effect."""
-    digest = hashlib.sha256("\n".join(sorted(domains)).encode("ascii")).hexdigest()
     return f'"{digest[:32]}"'
 
 
