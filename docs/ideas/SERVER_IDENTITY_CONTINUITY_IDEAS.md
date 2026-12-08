@@ -1,12 +1,12 @@
-# Identity Continuity of Federated Servers (`SERVER_IDENTITY_CONTINUITY_DESIGN`)
+# Ideas: Identity Continuity of Federated Servers
 
-- **Document Identifier**: `DESIGN-SERVER-IDENTITY-CONTINUITY-20261208`
-- **Status**: Proposal (Rev. 2). Nothing of this design is implemented. Rev. 2 follows a direction of the owner (2026-12-08, given as a question): use what Fedify provides before an own mechanism. Section 3.4 has the measured list of what Fedify provides and what the sidecar uses, Section 5 has the order of the work, and the mechanism of known keys (Sections 6 to 9) is an own extension that waits for a decision. The owner asked for a check of the method, a check of this server, a review of how to apply the method, a data graph, and a design (2026-12-08). There is no owner decision about the content. Each item of Section 6 is a decision of the agent that wrote this design; the owner can change each one. Section 12 has the open points.
+- **Status**: Ideas only. They have no design for implementation. Do not implement from this document. A design starts only after an owner decision. This document was a design proposal (Rev. 2) until the owner stopped that work. The words "design", "proposal", "decision of the agent", "work unit", and "implementation pin" in the text below are the record of that work. They give no permission to implement, and no item has an owner decision.
 - **Date**: 2026-12-08 · Base Commit `0168b33b`
-- **Related Documents**:
-  - [`FEDERATED_SERVER_MANAGEMENT_DESIGN.md`](FEDERATED_SERVER_MANAGEMENT_DESIGN.md) Sections 6, 7, 9, and 13 (known servers, availability, purge, open points). This design adds an identity state to a known server and changes the agent decision A3 of that design (Section 9.4 below).
-  - [`KNOWLEDGE_FEDERATION_DESIGN.md`](KNOWLEDGE_FEDERATION_DESIGN.md) Section 14 (security decisions of the knowledge federation).
-  - [`DOCUMENT_RENDITIONS_AND_PUBLICATION_DESIGN.md`](DOCUMENT_RENDITIONS_AND_PUBLICATION_DESIGN.md) (R11: an object is authentic when its origin serves it).
+- **Basis**: The owner asked (2026-12-08) for a check of the method that proves the identity of a connected ActivityPub server after a change of the domain owner, a check of this server, a review of how to apply it, a data graph, and a design. The owner then gave the direction to use what Fedify provides before an own mechanism (Rev. 2), and then stopped the design (2026-12-08: "첫 대화에서 요청한 특정 기능 설계로는 더이상 진행하지 않겠습니다. 구상으로 옮겨주세요.").
+- **Related**:
+  - [`FEDERATED_SERVER_MANAGEMENT_DESIGN.md`](../design/FEDERATED_SERVER_MANAGEMENT_DESIGN.md) Sections 6, 7, 9, and 13 (known servers, availability, purge, open points). The ideas of this document change nothing of that design; its agent decision A3 stays as it is.
+  - [`KNOWLEDGE_FEDERATION_DESIGN.md`](../design/KNOWLEDGE_FEDERATION_DESIGN.md) Section 14 (security decisions of the knowledge federation).
+  - [`DOCUMENT_RENDITIONS_AND_PUBLICATION_DESIGN.md`](../design/DOCUMENT_RENDITIONS_AND_PUBLICATION_DESIGN.md) (R11: an object is authentic when its origin serves it).
   - [`FEDERATION.md`](../implementation/FEDERATION.md) Sections 6 and 29, and [`KNOWLEDGE_FEDERATION.md`](../implementation/KNOWLEDGE_FEDERATION.md) (what exists now).
 
 ---

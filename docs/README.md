@@ -22,7 +22,6 @@ docs/
 │   ├── EXPANSION_DESIGN.md
 │   ├── FEDERATION_REMOTE_READING_DESIGN.md  # FP4 구현 완료, 남은 계획 D1·D2·D4(RD12 보류)·피드 자동 적재·아이디어 I1–I3, 시각 프로토타입은 design/prototypes/, 수집 원문 보기는 구상(ideas/SOURCE_TEXT_VIEW_IDEAS.md)
 │   ├── FEDERATED_SERVER_MANAGEMENT_DESIGN.md  # 알려진 서버를 모든 ActivityPub 서버로 넓힘·가용성(failing/unavailable)·서버 중재(none/limit/suspend)·퍼지, 소유자 결정 SD1–SD6(2026-12-08), FS1–FS7 구현(→ implementation/FEDERATION.md §29), 에이전트 결정 A1–A8과 열린 점 OP1–OP5는 소유자 검토 대기, 시각 프로토타입은 design/prototypes/federated_servers_prototype.html
-│   ├── SERVER_IDENTITY_CONTINUITY_DESIGN.md  # 연합 서버의 정체성 연속성 제안 Rev. 2(미구현, 소유자 결정 없음): 도메인 소유자가 바뀐 서버를 가리는 배포된 프로토콜은 없음(§2), Fedify 2.4.6 제공 기능과 사이드카 사용 대조(§3.4), 순서는 Fedify 제공 기능과 활동 처리 완성(트랙 F, §5.1) 우선, FEP-ef61은 Fedify가 지원하나 지금은 보류(§5.2), 알려진 키 기억(트랙 X, §6–§9)은 자체 확장으로 결정 대기, 데이터 그래프 §4, 열린 점 OP1–OP10
 │   ├── FEDERATION_GO_LIVE_DESIGN.md       # 운영 서버 연합 가동: GL1–GL3 구현(→ implementation/FEDERATION.md §7.2·§10.1), GL4(L0–L6)는 소유자 단계, 결정 GD1–GD7 확정(→ §3.1·§7.1·§8.1)
 │   ├── CONSOLE_LAYOUT_DESIGN.md           # 설정 및 관리 콘솔의 배치·탐색 초안 (CL 규칙, CQ 질문), 작업 기준 시각 프로토타입은 design/prototypes/console_modern_prototype.html
 │   ├── INGEST_ADAPTER_PLUGIN_DESIGN.md    # 적재 어댑터 플러그인화(프로젝트 플러그인 폴더·플러그인 폴더 분리·매니페스트·리비전·추종 커밋·겹침 배타 선택·관리자 켜기/끄기), PL0–PL4 구현
