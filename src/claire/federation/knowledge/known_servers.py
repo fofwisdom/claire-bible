@@ -4,7 +4,8 @@ A known server is a Claire server that this server exchanges shared knowledge wi
 
 1. an account of this server follows, reads, joins, curates from, or contributes to something on it (the sources ``local_*``);
 2. an account of that server contributes to or curates from a shared knowledge base of this server (the sources ``remote_*``);
-3. the admin adds its domain (the source ``admin``).
+3. the admin adds its domain (the source ``admin``);
+4. it is the Claire server of the project, ``DEFAULT_DOMAIN``, which a server that other servers can resolve knows from its first start (the source ``default``).
 
 This module owns the table ``kf_known_servers`` of ``claire.db``. No function here commits: the caller owns the transaction.
 
@@ -23,6 +24,8 @@ from ...store import federation as federation_store
 
 __all__ = [
     "COLUMNS",
+    "DEFAULT_DOMAIN",
+    "DEFAULT_DONE_KEY",
     "LOCAL_SOURCES",
     "READ_INTERVAL_SECONDS",
     "READ_LEASE_SECONDS",
@@ -31,6 +34,7 @@ __all__ = [
     "SOURCES",
     "TABLE",
     "KnownServer",
+    "add_default_server",
     "ensure_schema",
     "get_server",
     "lease_reads",
@@ -46,7 +50,14 @@ __all__ = [
 # How a server became known (design Section 6.2). The column has no CHECK, so that a later unit can add a source without a migration; ``note_server`` refuses a value that is not in this list.
 LOCAL_SOURCES: tuple[str, ...] = ("local_follow", "local_read", "local_join", "local_curation", "local_contribution")
 REMOTE_SOURCES: tuple[str, ...] = ("remote_contribution", "remote_curation")
-SOURCES: tuple[str, ...] = ("admin", *LOCAL_SOURCES, *REMOTE_SOURCES)
+SOURCES: tuple[str, ...] = ("admin", "default", *LOCAL_SOURCES, *REMOTE_SOURCES)
+# The sources that are not a contact with the server: they set no ``last_contact_at``.
+_NO_CONTACT_SOURCES: tuple[str, ...] = ("admin", "default")
+
+# The Claire server of the project (design Section 6.2 rule 4).
+DEFAULT_DOMAIN = "claire.bible"
+# The key of ``meta`` that records that ``add_default_server`` did its work on this ``claire.db``.
+DEFAULT_DONE_KEY = "kf_default_known_server_done"
 
 # A known server is read again one time each day (design Section 8.1 rule 2).
 READ_INTERVAL_SECONDS = 86400.0
@@ -122,7 +133,7 @@ def note_server(conn: sqlite3.Connection, domain: str, *, source: str, now: floa
 
     - ``domain`` is a host name; ``federation_store.normalize_domain`` gives its stored form and raises ``ValueError`` for a value that is not a host name.
     - A row that exists keeps its ``source`` and ``added_by``: they tell how the server became known.
-    - A source that is not ``admin`` is a contact: it sets ``last_contact_at``.
+    - A source that is not ``admin`` and not ``default`` is a contact: it sets ``last_contact_at``.
     - A blocked domain can be a known server. Its state is ``blocked`` and there is no exchange with it.
     """
     if source not in SOURCES:
@@ -130,13 +141,30 @@ def note_server(conn: sqlite3.Connection, domain: str, *, source: str, now: floa
     if (source == "admin") != (added_by is not None):
         raise ValueError("added_by is the admin account of the source 'admin' and of no other source")
     normalized = federation_store.normalize_domain(domain)
-    contact = None if source == "admin" else now
+    contact = None if source in _NO_CONTACT_SOURCES else now
     made = conn.execute("INSERT INTO kf_known_servers (domain, source, added_by, created_at, last_contact_at) VALUES (?, ?, ?, ?, ?) ON CONFLICT(domain) DO NOTHING", (normalized, source, added_by, now, contact)).rowcount > 0
     if not made and contact is not None:
         conn.execute("UPDATE kf_known_servers SET last_contact_at=? WHERE domain=?", (contact, normalized))
     server = get_server(conn, normalized)
     assert server is not None
     return server, made
+
+
+def add_default_server(conn: sqlite3.Connection, *, own_host: str | None, environment: str, now: float) -> KnownServer | None:
+    """Make ``DEFAULT_DOMAIN`` a known server, one time for each ``claire.db`` (design Section 6.2 rule 4). Return the row when this call made it, else ``None``. The caller commits.
+
+    - The step is for a server that other servers can resolve: the environment ``production`` and a public host that is not below a special-use name. On each other server the step does nothing and stays open, so that a later start with a public name does it.
+    - The key ``DEFAULT_DONE_KEY`` of ``meta`` records that the step is done. Thus a server that the admin removed stays removed.
+    - The server ``DEFAULT_DOMAIN`` gets no row: a server is not a known server of itself.
+    - A row of ``DEFAULT_DOMAIN`` that exists stays as it is.
+    """
+    if environment != "production" or own_host is None or federation_store.special_use_suffix(own_host) is not None:
+        return None
+    if conn.execute("SELECT 1 FROM meta WHERE key=?", (DEFAULT_DONE_KEY,)).fetchone() is not None:
+        return None
+    server, made = (None, False) if own_host == DEFAULT_DOMAIN else note_server(conn, DEFAULT_DOMAIN, source="default", now=now)
+    conn.execute("INSERT OR IGNORE INTO meta(key, value) VALUES (?, ?)", (DEFAULT_DONE_KEY, str(now)))
+    return server if made else None
 
 
 def touch_contact(conn: sqlite3.Connection, domain: str, *, now: float) -> bool:

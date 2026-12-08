@@ -266,8 +266,8 @@ The migration step runs at each start and only makes a table that is not there. 
 | Column | Meaning |
 | :--- | :--- |
 | `domain` | The host name, lowercase, punycode, no port. |
-| `source`, `added_by`, `created_at` | How the server became known the first time. `source` is `admin` (with `added_by`, the admin account), `local_follow`, `local_read`, `local_join`, `local_curation`, `local_contribution`, `remote_contribution`, or `remote_curation`. A later contact does not change these columns. |
-| `last_contact_at` | The time of the last activity of that server. An admin entry has none. |
+| `source`, `added_by`, `created_at` | How the server became known the first time. `source` is `admin` (with `added_by`, the admin account), `default` (the default known server, Section 10.3), `local_follow`, `local_read`, `local_join`, `local_curation`, `local_contribution`, `remote_contribution`, or `remote_curation`. A later contact does not change these columns. |
+| `last_contact_at` | The time of the last activity of that server. An admin entry and the default known server have none. |
 | `server_actor_iri`, `software_name`, `software_version`, `shared_kb_count`, `last_read_at` | The result of the last good read of NodeInfo and of the server actor. |
 | `read_lease_until` | A read that the sidecar took. A lease ends after 300 seconds. |
 | `error_count`, `last_error`, `last_error_at` | Failed reads in sequence. A good read sets them to zero. |
@@ -291,6 +291,10 @@ The journal is in `claire.db`, not in `fedify.db` (design Section 13 rule 4): th
 Known servers (design Section 6.2):
 
 - An admin entry (`POST /api/admin/federation/known-servers`) makes a known server with the source `admin`.
+- The default known server (design Section 6.2 rule 4): the start of the `api` process (`create_app`) calls `known_servers.add_default_server`, which makes `claire.bible` (`known_servers.DEFAULT_DOMAIN`) a known server with the source `default`.
+  - The step is for a server that other servers can resolve: the environment `production` and a public host that is not below a special-use name (`federation_store.special_use_suffix`, the same rule as check GF13). On each other server it does nothing and stays open.
+  - The step does its work one time for each `claire.db`: the key `kf_default_known_server_done` of the table `meta` records it. Thus a server that was installed before this step gets the row at its first start with this code, and a row that the admin removed does not come back.
+  - A row of `claire.bible` that exists stays as it is. The server `claire.bible` gets no row of itself.
 - A server becomes known only when a handler accepts its activity: `offer_contribution` with the source `remote_contribution` when the offer makes a contribution, `follow` with `remote_curation` when the follower is stored. Each other activity changes `last_contact_at` of a known server only (Section 14).
 - The sources `local_*` are for the outbound units: no code sets them in KF1. The sender of a contribution records `local_contribution` in unit KF4.
 - The sidecar reads each known server that is not blocked one time each day.
@@ -354,8 +358,8 @@ Unit KF3 added the knowledge base actors, the outbound activities, and the read 
 
 | File | What it examines |
 | :--- | :--- |
-| `tests/test_knowledge_federation_stores.py` | The migration step (a table of another form is kept), the known servers (sources, admin entry, block state, leases, reads), the access rule, the journal (receive, duplicate, contract error with its code, no handler, handler error and refusal, replay, block, retention). |
-| `tests/test_knowledge_federation_routes.py` | The internal routes through the signed internal app; the admin routes (404 for others, origin, recent sign-in, audit, pages, replay). |
+| `tests/test_knowledge_federation_stores.py` | The migration step (a table of another form is kept), the known servers (sources, admin entry, default known server, block state, leases, reads), the access rule, the journal (receive, duplicate, contract error with its code, no handler, handler error and refusal, replay, block, retention). |
+| `tests/test_knowledge_federation_routes.py` | The internal routes through the signed internal app; the admin routes (404 for others, origin, recent sign-in, audit, pages, replay); the default known server from the start of the app to its removal and the next start. |
 | `tests/test_knowledge_federation_e2e.py` | The completion criteria with two app objects and two databases (A and B). The sidecars and the network are simulated: the test calls the internal routes of B with the values that a sidecar gives after it verified a signature. |
 | `tests/test_knowledge_federation_internal_contract.py` | Each internal route of the knowledge federation against the fixtures of `tests/fixtures/knowledge_federation/internal/`, and the copy of the context document in the sidecar. |
 | `sidecar/fedify/tests/knowledge_test.ts` | The sidecar part (Section 10.6) with the same fixtures: the client calls, each activity kind through an inbox with its JSON unchanged, the signature rules, the collections, and the reads with signed requests. All servers are in the test process. |

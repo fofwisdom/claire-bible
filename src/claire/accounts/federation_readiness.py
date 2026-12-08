@@ -37,6 +37,7 @@ from ..federation.knowledge import vocabulary
 from ..store import accounts as accounts_store
 from ..store import actor_keys, auth_db
 from ..store import db as dbm
+from ..store import federation as federation_store
 from ..store.secrets import SecretError, SecretService
 
 __all__ = [
@@ -82,7 +83,6 @@ SIDECAR_MARKER_HEADER = "x-claire-fedify-server"
 # The two media types that other servers send for an ActivityPub document (FEDERATION_GO_LIVE_DESIGN.md Section 6).
 ACTIVITY_MEDIA_TYPE = "application/activity+json"
 LD_ACTIVITY_MEDIA_TYPE = 'application/ld+json; profile="https://www.w3.org/ns/activitystreams"'
-_SPECIAL_USE_SUFFIXES = ("test", "example", "invalid", "localhost", "local")
 _KNOWLEDGE_LOOPS = ("knowledge_reads", "knowledge_exchange")
 _SIGNATURE_FORMS = (("draft_cavage", "draft-cavage"), ("rfc9421", "RFC 9421"))
 _HEADER_TEXT_MAX = 64
@@ -683,9 +683,9 @@ def _check_knowledge_settings(conn: sqlite3.Connection, runtime: WebRuntimeConfi
         return FederationReadinessItem(id="GF13", name=name, group="knowledge", level="required", applies=True, passed=False, code="runtime_invalid", detail="The runtime configuration is not valid.")
     if runtime.environment == "production":
         host = runtime.expected_authority.split(":", 1)[0].lower()
-        for suffix in _SPECIAL_USE_SUFFIXES:
-            if host == suffix or host.endswith(f".{suffix}"):
-                return FederationReadinessItem(id="GF13", name=name, group="knowledge", level="required", applies=True, passed=False, code="special_use_host", detail=f"The host {host} of the public origin is below the special-use name {suffix}. Other servers cannot resolve it.", values={"host": host, "suffix": suffix})
+        suffix = federation_store.special_use_suffix(host)
+        if suffix is not None:
+            return FederationReadinessItem(id="GF13", name=name, group="knowledge", level="required", applies=True, passed=False, code="special_use_host", detail=f"The host {host} of the public origin is below the special-use name {suffix}. Other servers cannot resolve it.", values={"host": host, "suffix": suffix})
     return FederationReadinessItem(id="GF13", name=name, group="knowledge", level="required", applies=True, passed=True, code="settings_ok", detail="The settings of the knowledge federation and the public name are valid.")
 
 

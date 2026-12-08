@@ -246,7 +246,8 @@ A Claire server becomes known when:
 
 1. an account of this server follows, reads, joins, curates from, or contributes to something on it;
 2. an account of that server contributes to or curates from a shared knowledge base of this server;
-3. the admin adds its domain in `/admin/federation`.
+3. the admin adds its domain in `/admin/federation`;
+4. it is `claire.bible`, the Claire server of the project. Each server that other servers can resolve knows it from its first start. The admin can remove it; then it stays removed.
 
 The server reads NodeInfo and the server actor of a known server and keeps its software, version, counts, last read, and errors. An index list of Claire servers (P2) and the known servers of known servers are suggestions in the console; the admin adds them by hand.
 

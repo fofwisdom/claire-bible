@@ -2429,6 +2429,7 @@
   "console.js.admin.federation.known.kbs_caption": "{domain}의 공유 지식 베이스",
   "console.js.admin.federation.known.kbs_empty": "저장된 이 서버의 공유 지식 베이스가 없습니다.",
   "console.js.admin.federation.known.source.admin": "관리자가 도메인을 추가함",
+  "console.js.admin.federation.known.source.default": "이 서버가 처음 시작할 때 기본으로 추가함",
   "console.js.admin.federation.known.source.local_follow": "이 서버의 계정이 그 서버의 계정을 팔로우함",
   "console.js.admin.federation.known.source.local_read": "이 서버의 계정이 그 서버에서 읽음",
   "console.js.admin.federation.known.source.local_join": "이 서버의 계정이 그 서버의 공유 지식 베이스에 가입함",

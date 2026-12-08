@@ -2429,6 +2429,7 @@
   "console.js.admin.federation.known.kbs_caption": "Shared knowledge bases of {domain}",
   "console.js.admin.federation.known.kbs_empty": "No shared knowledge base of this server is stored.",
   "console.js.admin.federation.known.source.admin": "The admin added the domain",
+  "console.js.admin.federation.known.source.default": "This server added it at its first start (default)",
   "console.js.admin.federation.known.source.local_follow": "An account of this server followed an account of that server",
   "console.js.admin.federation.known.source.local_read": "An account of this server read from that server",
   "console.js.admin.federation.known.source.local_join": "An account of this server joined a shared knowledge base of that server",

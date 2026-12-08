@@ -81,12 +81,16 @@ class KfServer:
             conn.commit()
         finally:
             conn.close()
-        self.app = server.create_app(self.settings, SimpleNamespace(provider=SimpleNamespace(name="stub")))
-        self.client = TestClient(self.app, base_url=origin)
+        self.restart()
         ensure_service_key(service_key_path(self.settings.data_dir))
         self._key = load_service_key(service_key_path(self.settings.data_dir))
         self.now = time.time()
         self.internal_client = TestClient(create_internal_federation_app(self.settings, routes=federation_routes.federation_internal_routes(self.settings, now=lambda: self.now), now=lambda: self.now))
+
+    def restart(self) -> None:
+        """Start the public app again on the same data, as the next start of the server does."""
+        self.app = server.create_app(self.settings, SimpleNamespace(provider=SimpleNamespace(name="stub")))
+        self.client = TestClient(self.app, base_url=self.origin)
 
     # --- Database ---
 

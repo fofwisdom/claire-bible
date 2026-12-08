@@ -13,6 +13,7 @@ from pathlib import Path
 import pytest
 
 from claire.federation.knowledge import access, journal, known_servers
+from claire.i18n import load_catalog
 from claire.store import accounts as accounts_store
 from claire.store import db as dbm
 from claire.store import federation as federation_store
@@ -128,6 +129,49 @@ def test_an_admin_entry_has_no_contact_and_names_the_admin(conn) -> None:
     with pytest.raises(ValueError):
         known_servers.note_server(conn, "https://d.example/", source="admin", added_by=1, now=T0)
     assert [s.domain for s in known_servers.list_servers(conn)] == ["c.example"]
+
+
+def test_the_default_server_is_added_one_time_and_a_removed_one_stays_removed(conn) -> None:
+    # A server that other servers cannot resolve does nothing, and the step stays open.
+    assert known_servers.add_default_server(conn, own_host="localhost", environment="development", now=T0) is None
+    assert known_servers.add_default_server(conn, own_host="b.example", environment="production", now=T0) is None
+    assert known_servers.add_default_server(conn, own_host=None, environment="production", now=T0) is None
+    assert known_servers.list_servers(conn) == []
+    assert conn.execute("SELECT 1 FROM meta WHERE key=?", (known_servers.DEFAULT_DONE_KEY,)).fetchone() is None
+
+    server = known_servers.add_default_server(conn, own_host="b.example.org", environment="production", now=T0 + 10)
+    assert server is not None
+    assert (server.domain, server.source, server.added_by, server.created_at, server.last_contact_at) == (known_servers.DEFAULT_DOMAIN, "default", None, T0 + 10, None)
+    # A second start changes nothing.
+    assert known_servers.add_default_server(conn, own_host="b.example.org", environment="production", now=T0 + 20) is None
+    assert [s.domain for s in known_servers.list_servers(conn)] == [known_servers.DEFAULT_DOMAIN]
+    # The server that the admin removed stays removed at the next start.
+    assert known_servers.remove_server(conn, known_servers.DEFAULT_DOMAIN)
+    assert known_servers.add_default_server(conn, own_host="b.example.org", environment="production", now=T0 + 30) is None
+    assert known_servers.list_servers(conn) == []
+
+
+def test_the_default_step_keeps_a_row_that_exists_and_gives_the_default_server_no_row_of_itself(tmp_path: Path) -> None:
+    for name, own_host, before, expected in (
+        ("known", "b.example.org", lambda c: known_servers.note_server(c, known_servers.DEFAULT_DOMAIN, source="remote_curation", now=T0), [(known_servers.DEFAULT_DOMAIN, "remote_curation", T0)]),
+        ("own", known_servers.DEFAULT_DOMAIN, lambda c: None, []),
+    ):
+        connection = dbm.connect(tmp_path / f"{name}.db")
+        try:
+            dbm.init_db(connection)
+            before(connection)
+            assert known_servers.add_default_server(connection, own_host=own_host, environment="production", now=T0 + 10) is None
+            assert [(s.domain, s.source, s.last_contact_at) for s in known_servers.list_servers(connection)] == expected
+            # The step is done: it does not run again.
+            assert connection.execute("SELECT 1 FROM meta WHERE key=?", (known_servers.DEFAULT_DONE_KEY,)).fetchone() is not None
+        finally:
+            connection.close()
+
+
+def test_each_source_of_a_known_server_has_its_console_label_in_each_catalog() -> None:
+    for locale in ("en", "ko"):
+        catalog = load_catalog(locale)
+        assert [source for source in known_servers.SOURCES if not catalog.get(f"console.js.admin.federation.known.source.{source}")] == [], locale
 
 
 def test_the_state_of_a_known_server_comes_from_the_domain_blocks(conn) -> None:

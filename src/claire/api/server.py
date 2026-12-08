@@ -84,7 +84,7 @@ from ..store import client_db
 from ..store import kb_collab
 from ..store import themes as themes_store
 from ..store import federation as federation_store
-from ..federation.knowledge import remote_kbs
+from ..federation.knowledge import known_servers, remote_kbs
 from ..federation.knowledge import grants as kf_grants
 from ..federation.knowledge import offers as kf_offers
 from ..store import db as dbm
@@ -422,6 +422,15 @@ def create_app(
     prepare_client_db(s.db_file)
 
     runtime_cfg = WebRuntimeConfig.from_settings(s)
+    # The Claire server of the project is a known server from the first start of a server with a public name (KNOWLEDGE_FEDERATION_DESIGN.md Section 6.2 rule 4). The step does its work one time, so a server that the admin removed stays removed.
+    conn = dbm.connect_existing(s.db_file)
+    try:
+        default_server = known_servers.add_default_server(conn, own_host=federation_store.iri_host(runtime_cfg.public_origin), environment=runtime_cfg.environment, now=time.time())
+        conn.commit()
+    finally:
+        conn.close()
+    if default_server is not None:
+        log.info("known servers: %s added as the default known server", default_server.domain)
     svc = service or IngestService(s)
     theme_mgr = KnowledgeBaseManager(s)
     service_pool = IngestServicePool(s, svc, theme_manager=theme_mgr)

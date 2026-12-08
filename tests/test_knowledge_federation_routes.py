@@ -14,7 +14,7 @@ from pathlib import Path
 
 import pytest
 
-from claire.federation.knowledge import journal, vocabulary
+from claire.federation.knowledge import journal, known_servers, vocabulary
 from claire.store import auth_db
 from claire.store import federation as federation_store
 from claire.store.secrets import reset_secret_service
@@ -175,6 +175,29 @@ def test_admin_known_servers_list_and_entry(b) -> None:
         response = b.request("POST", KNOWN, session=session, json=body)
         assert response.status_code == 400 and response.json()["error"] == error, body
     assert b.request("POST", KNOWN, session=session, json=[]).status_code == 400
+
+
+def test_a_server_with_a_public_name_knows_the_default_server_from_its_first_start_until_the_admin_removes_it(tmp_path: Path) -> None:
+    """End to end (design Section 6.2 rule 4): the start of the app adds the default known server, the admin sees it and removes it, and the next start does not add it again."""
+    public = KfServer(tmp_path, "https://b.example.org", username="bora")
+    session = public.admin_session()
+    servers = public.request("GET", KNOWN, session=session).json()["servers"]
+    assert [(s["domain"], s["source"], s["status"], s["last_contact_at"], s["last_read_at"]) for s in servers] == [(known_servers.DEFAULT_DOMAIN, "default", "active", None, None)]
+    # The sidecar gets the server for its first read, as each known server.
+    assert public.internal("GET", "/knowledge-server-reads").json()["servers"] == [{"domain": known_servers.DEFAULT_DOMAIN}]
+    assert _audit(public) == []
+
+    removed = public.request("DELETE", KNOWN, session=session, json={"domain": known_servers.DEFAULT_DOMAIN})
+    assert removed.status_code == 200
+    # A second start of the same server.
+    public.restart()
+    response = public.request("GET", KNOWN, session=session)
+    assert response.status_code == 200 and response.json()["servers"] == []
+
+
+def test_a_server_with_a_special_use_name_gets_no_default_known_server(b) -> None:
+    assert b.request("GET", KNOWN, session=b.admin_session()).json()["servers"] == []
+    assert b.db(lambda conn: conn.execute("SELECT 1 FROM meta WHERE key=?", (known_servers.DEFAULT_DONE_KEY,)).fetchone()) is None
 
 
 def test_admin_routes_are_404_for_others_and_a_change_needs_origin_and_recent_auth(b) -> None:

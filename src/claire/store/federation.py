@@ -36,6 +36,7 @@ __all__ = [
     "OutboxKind",
     "OutboxTask",
     "RenditionObject",
+    "SPECIAL_USE_SUFFIXES",
     "Tombstone",
     "TombstoneKind",
     "ack_outbox_task",
@@ -66,6 +67,7 @@ __all__ = [
     "remove_followers_of_actor",
     "rendition_objects_of",
     "retract_object",
+    "special_use_suffix",
     "sync_rendition_objects",
     "update_follower_inboxes",
     "upsert_follower",
@@ -263,6 +265,19 @@ def normalize_domain(raw: str) -> str:
     if len(value) > _MAX_DOMAIN_LENGTH or _DOMAIN_RE.fullmatch(value) is None:
         raise ValueError(f"domain is not valid: {raw!r}")
     return value
+
+
+# The special-use names (RFC 2606, RFC 6761, RFC 6762): the public DNS does not resolve a host that is one of them or below one of them.
+SPECIAL_USE_SUFFIXES: tuple[str, ...] = ("test", "example", "invalid", "localhost", "local")
+
+
+def special_use_suffix(host: str) -> str | None:
+    """Return the special-use name that ``host`` is or is below, or ``None``. Other servers cannot resolve such a host."""
+    value = host.lower()
+    for suffix in SPECIAL_USE_SUFFIXES:
+        if value == suffix or value.endswith(f".{suffix}"):
+            return suffix
+    return None
 
 
 def iri_host(iri: str) -> str | None:
