@@ -1,7 +1,7 @@
 # Identity Continuity of Federated Servers (`SERVER_IDENTITY_CONTINUITY_DESIGN`)
 
 - **Document Identifier**: `DESIGN-SERVER-IDENTITY-CONTINUITY-20261208`
-- **Status**: Proposal (Rev. 1). Nothing of this design is implemented. The owner asked for a check of the method, a check of this server, a review of how to apply the method, a data graph, and a design (2026-12-08). There is no owner decision about the content. Each item of Section 6 is a decision of the agent that wrote this design; the owner can change each one. Section 12 has the open points.
+- **Status**: Proposal (Rev. 2). Nothing of this design is implemented. Rev. 2 follows a direction of the owner (2026-12-08, given as a question): use what Fedify provides before an own mechanism. Section 3.4 has the measured list of what Fedify provides and what the sidecar uses, Section 5 has the order of the work, and the mechanism of known keys (Sections 6 to 9) is an own extension that waits for a decision. The owner asked for a check of the method, a check of this server, a review of how to apply the method, a data graph, and a design (2026-12-08). There is no owner decision about the content. Each item of Section 6 is a decision of the agent that wrote this design; the owner can change each one. Section 12 has the open points.
 - **Date**: 2026-12-08 · Base Commit `0168b33b`
 - **Related Documents**:
   - [`FEDERATED_SERVER_MANAGEMENT_DESIGN.md`](FEDERATED_SERVER_MANAGEMENT_DESIGN.md) Sections 6, 7, 9, and 13 (known servers, availability, purge, open points). This design adds an identity state to a known server and changes the agent decision A3 of that design (Section 9.4 below).
@@ -21,7 +21,8 @@ The question of the owner: when a server goes away and a different party gets it
    - The draft FEP-a427 (server domain migration) names the threat and gives **key continuity** as a rule for one activity of that draft.
    - The drafts FEP-c390, FEP-ef61, and FEP-8b32 with DID keys give an identity that does not depend on the domain. Few servers use them.
 3. **This server does not apply key continuity.** It trusts the origin, as each other fediverse server does. It stores no key of another server. It cannot see that the keys of a domain changed. It has no procedure for its own end of life (Section 3).
-4. The proposal of this design: this server **remembers** the keys that it saw, **detects** a break, **stops** the exchange with the domain, and **the server administrator decides** "same server" or "new server". Fedify does all the cryptography.
+4. Fedify 2.4 supports FEP-ef61 (portable actors with a `did:key` identity). It is the only function of Fedify that keeps an identity through a change of the domain. It works only between servers that use it, and it changes the ID of each actor (Section 5.2).
+5. The proposal (Rev. 2): first use what Fedify provides and complete the handling of the activities that Fedify gives to Claire (Section 5.1). The mechanism of Rev. 1 (this server **remembers** the keys that it saw, **detects** a break, **stops** the exchange, and **the server administrator decides**) is not a function of Fedify or of the network. It stays in this document as an own extension that waits for a decision of the owner (Section 5.3).
 
 ## 2. The Method of the Network
 
@@ -53,7 +54,7 @@ No source describes a rule that an old key must approve a new key. A new key at 
 | Mastodon end of a server ([admin documentation](https://docs.joinmastodon.org/admin/tootctl/), [ActivityPub notes](https://docs.joinmastodon.org/spec/activitypub/), [security notes](https://docs.joinmastodon.org/spec/security/)) | In use | The server sends a `Delete` of each account to all known servers. The payload has a Linked Data signature. The receiver checks it against the actor key that it cached. | It needs an orderly end. A server that only disappears sends nothing. The cached key has a time limit on the receiver. |
 | [FEP-a427](https://fediverse.codeberg.page/fep/fep/a427/) Server Domain Migration | DRAFT (2026-02-25), no implementation known | It names the takeover of a domain. A peer should accept its `ServerMove` only if the peer cached the public key of the old server actor before (key continuity), and not later than approximately 90 days after the last contact. Operators should keep the old domain as long as possible. | Heuristics for one activity of a draft. |
 | [FEP-8b32](https://fediverse.codeberg.page/fep/fep/8b32/) Object Integrity Proofs | DRAFT, many implementations (Mastodon, Fedify, Mitra, Hubzilla, and others) | A signature inside the activity (`eddsa-jcs-2022`). A receiver can check it with no HTTP signature. | A verifier that cannot get the key should ignore the proof. Thus the proof helps after the end of an origin only if the receiver remembers the key. |
-| [FEP-c390](https://fediverse.codeberg.page/fep/fep/c390/) Identity Proofs, [FEP-ef61](https://fediverse.codeberg.page/fep/fep/ef61/) Portable Objects | DRAFT, few implementations (Mitra, Streams, Forte, and others) | An identity that a DID key holds and not a domain. | Not usable with most servers. |
+| [FEP-c390](https://fediverse.codeberg.page/fep/fep/c390/) Identity Proofs, [FEP-ef61](https://fediverse.codeberg.page/fep/fep/ef61/) Portable Objects | DRAFT; implementations: Mitra, Streams, Forte, tootik, and Fedify (since 2.4.0, [manual](https://fedify.dev/manual/portable)) | An identity that a DID key holds and not a domain. | Not usable with most servers. Section 5.2. |
 | [FEP-7628](https://fediverse.codeberg.page/fep/fep/7628/) Move actor, [FEP-e965](https://fediverse.codeberg.page/fep/fep/e965/) | FINAL (2026-08-26), DRAFT | An account moves to a new actor (`Move`, `movedTo`, `alsoKnownAs`). | The old server must be online. No help after a change of the domain owner. |
 | [FEP-d556](https://fediverse.codeberg.page/fep/fep/d556/) Server-Level Actor Discovery Using WebFinger | FINAL (2025-03-15); Mastodon, Mitra, WordPress, and others | WebFinger with the origin of the server as `resource` gives the actor of the server in the link with the relation `https://www.w3.org/ns/activitystreams#Service`. | Discovery only. |
 | [FEP-2677](https://fediverse.codeberg.page/fep/fep/2677/) Identifying the Application Actor | DRAFT; the FEP lists application actors of Mastodon, Lemmy, Pleroma, PeerTube, Pixelfed, and others | A link in `/.well-known/nodeinfo` with the relation `https://www.w3.org/ns/activitystreams#Application` gives the application actor. | Discovery only. |
@@ -102,6 +103,34 @@ Each row below has the IRI or the domain as its key. A party that serves the sam
 | Change of the own domain | No handling. |
 | Signatures of deliveries | The account federation sends the object integrity proof (Ed25519), the Linked Data signature, and the HTTP signature. The deliveries of the knowledge federation have only the HTTP signature (`KnowledgeDeliveryDeps.sign` in `sidecar/fedify/src/knowledge.ts`). |
 | Discovery of the server actor | WebFinger of `acct:` with the name of the server actor. This server answers no request of FEP-d556 and gives no link of FEP-2677. |
+
+### 3.4 What Fedify provides and what the sidecar uses
+
+Measured on 2026-12-08 against the source of Fedify 2.4.6 (MIT) and `sidecar/fedify/src`. Fedify is a library for the protocol: signatures, key cache, WebFinger, NodeInfo, the routes of actors and collections, the dispatch of inbox activities, the delivery queue, and the vocabulary. It stores no follower, post, or relation, and it decides nothing about an activity. Claire gives it the data through dispatchers and decides in the listeners. Thus the part of Claire has two layers: the handling behind the callbacks, and the pages.
+
+Of approximately 40 setting methods the sidecar uses 15. Of 32 options of `createFederation` it gives 8; each other option runs with its default (key cache 30 days, signature time window, first signature specification).
+
+**Used:** actor dispatcher with `mapHandle`, key pairs dispatcher (two keys for each actor), inbox listeners with the shared inbox, shared key dispatcher, followers, following, outbox, and object dispatchers, NodeInfo, `onUnverifiedActivity` (it records the reason only), `onError`, `onOutboxError`, the handler of permanent delivery failures, the circuit breaker, object integrity proofs and Linked Data signatures of sent activities.
+
+**Provided, not used, and related to identity:**
+
+| Function of Fedify | What it is | State |
+| :--- | :--- | :--- |
+| `mapPortableActorId`, `mapPortableOwner`, `setHashlinkMediaDispatcher`, option `portableInboxForwarding` | FEP-ef61: portable actors and gateways (`/.well-known/apgateway/did:key:…`). | Not used. Section 5.2. |
+| `mapAlias` | Maps a WebFinger query that is not an actor IRI or an `acct:` IRI to an actor. The place for the answer of FEP-d556. | Not used. |
+| `mapActorAlias` | An actor of the server at a fixed path. | Not used. The server actor has the path of an actor. |
+| `setWebFingerLinksDispatcher` | More links in a WebFinger answer. | Not used. |
+| More than two key pairs from the key pairs dispatcher | An actor document with an old and a new key at the same time. | Two fixed keys. No rotation. |
+
+**Provided, not used, and not related to identity:** the collections `liked`, `featured`, and `featuredTags`, custom collections, the inbox collection, outbox listeners and the media uploader (client-to-server API), `authorize` (authorized fetch of the own documents), `onRequestFinished`.
+
+**Given to Claire by Fedify, with incomplete handling in Claire:**
+
+| Activity | State |
+| :--- | :--- |
+| `Move` (FEP-7628), `movedTo`, `alsoKnownAs` | No handling. The words are not in the code. |
+| `Delete` of an actor | Partial (Section 3.1). |
+| `Update` of an actor | Only the inboxes of followers. |
 
 ## 4. Data Graph of Trust
 
@@ -273,36 +302,66 @@ sequenceDiagram
   end
 ```
 
-## 5. Review of the Ways to Apply
+## 5. Review of the Ways to Apply (Rev. 2)
 
-| Way | What it gives | Cost | Judgement |
+The order of this section follows the direction of the owner: first what Fedify provides and what the network does, then nothing of our own without a decision. Each recommendation is of the agent.
+
+### 5.1 Track F: what Fedify provides, and complete handling in Claire
+
+| ID | Work | Base | Recommendation |
 | :--- | :--- | :--- | :--- |
-| W0. No change (the practice of the network) | Nothing. | None. | The weight of Section 3.2 is larger for this server than for a server of posts only: `kf_follows` changes documents in knowledge bases without a review. |
-| W1. Key continuity: remember, detect, stop, administrator decides | Detection of a takeover and of a restore without keys, for each server software. No change of the protocol. Other servers see nothing new. | Two to three tables, one more field in the inbound events, one console card. No own cryptography. | **Proposed.** It is the rule of FEP-a427 for one activity, applied to all trust. |
-| W2. Identity proofs with DID keys between Claire servers (FEP-c390, FEP-8b32) | An identity that stays through a domain change. | A new key type and its management, drafts that can change, value only between Claire servers. | Not in this design. Section 12, OP7. |
-| W3. FEP-a427 (signed manifest of a server move) | An orderly domain change. | A draft with no implementation. | Wait. Section 12, OP6. |
-| W4. Automatic judgement with no administrator (a break purges at once) | No work for the administrator. | A restore that lost the keys destroys the relations of users. Detection becomes a way to attack. | Rejected. A purge has no undo. |
+| F1 | Complete handling of a `Delete` of an actor: also the follow of this server to the actor, its timeline items and opinions, the knowledge base follower rows, the follows to its knowledge base actors, and the records of its knowledge bases. An `Update` of an actor refreshes the stored data of the actor. | Fedify gives the two activities to Claire today. The practice of Mastodon removes the account and its posts on a `Delete`. | **Do.** After it, an orderly end of another server removes all trust of Section 3.2. |
+| F2 | Orderly end of the own server (Section 10.2, the side that sends): a `Delete` of each actor to each known server, then 410 for each address. The deliveries of the knowledge federation get the object integrity proof. | `sendActivity` and the proofs of Fedify. The practice of Mastodon. | **Do.** A receiver checks the proof with the key in its cache of Fedify (30 days). |
+| F3 | Answer of FEP-d556 for the own server actor. | `mapAlias` of Fedify. FEP-d556 is FINAL. | **Do.** Small. |
+| F4 | Handling of `Move` (FEP-7628, FINAL). | Fedify gives the activity and the properties `movedTo` and `alsoKnownAs`. | **A separate design.** It changes follows of users, which is a decision of the owner. It is the only orderly continuity of an identity that Mastodon-compatible servers have. |
+| F5 | Key rotation with an overlap (Section 10.1). | More than two key pairs from the key pairs dispatcher; FEP-521a. | When a need comes. |
 
-### 5.1 Recommendation about the FEPs
+Track F does not detect the takeover of a domain. Nothing in Fedify and nothing in the network does that for an actor with an `https:` ID. What stays after Track F: a server that goes away with no `Delete` leaves the rows of Section 3.2, the state `unavailable` stops the deliveries after 7 days, and the first signed request of the domain starts them again.
 
-This is a recommendation of the agent. The owner did not decide it.
+### 5.2 FEP-ef61 through Fedify
 
-| FEP | Status | Recommendation |
-| :--- | :--- | :--- |
-| FEP-d556 | FINAL | **Apply.** As a client, to find the server holder of other software (Section 8.2). As a server, to answer for the own server actor, so that other servers find the holder of this server. Cost: one WebFinger answer and one lookup. |
-| FEP-8b32 | DRAFT, in wide use | **Extend.** This server sends it in the account federation. The deliveries of the knowledge federation get the proof too (unit IC7), because the check of Section 10.2 needs a signature inside the activity. |
-| FEP-521a | FINAL | Applied (keys as `Multikey` in `assertionMethod`). Section 10.1 uses it for an overlap of keys. |
-| FEP-fe34 | DRAFT | Applied as the base of R11. No new work. |
-| FEP-7628 | FINAL | **A separate design.** This server does not handle `Move`. It is the orderly move of an account that Mastodon-compatible servers use. It does not answer the question of this design, and its handling changes follows of users, which is a decision of the owner. |
-| FEP-2677 | DRAFT | Use it only as the second lookup of the server holder. Do not publish it now. |
-| FEP-a427 | DRAFT, no implementation | Wait. This design takes its rule of key continuity as local behaviour, which needs no agreement with other servers. |
-| FEP-c390, FEP-ef61 | DRAFT, few implementations | Do not apply now (OP7). |
+Facts of the [Fedify manual](https://fedify.dev/manual/portable) (read on 2026-12-08):
 
-### 5.2 Limit of W1
+1. "FEP-ef61 support is available since Fedify 2.4.0." The ID of a portable actor has a DID and no host. Fedify supports `did:key` with Ed25519.
+2. "A portable actor, activity, or object is authenticated by its FEP-8b32 Object Integrity Proof, which has to be made with a key of the DID in its ID." "HTTP Signatures and Linked Data Signatures do not authenticate portable activities." Thus a new owner of a domain cannot make a valid activity of the actor.
+3. "The point of a portable actor is that it can be hosted by several servers, so that it survives any of them." "Fedify, however, does not copy actors, objects, or collections between gateways." The application holds the private key of the DID and decides which servers hold it.
+4. "FEP-ef61 is still a draft, and some of the specifications it relies on leave questions open." About two choices of its profile: "Fedify keeps both for the 2.x series, but either may change in Fedify 3.0". "Besides Fedify itself, Fedify's profile has been tested against tootik v0.25.4 and Mitra v5.10.0." "Mastodon's handling of portable actors has not been tested." "Software that does not support FEP-ef61 may refuse an actor whose ID is a portable ID."
+5. "There is no built-in workflow for rotating the key of a DID or for migrating an actor to another DID."
+6. Fedify verifies each portable object that it parses (activities in inboxes, results of a lookup) by default. This server makes no portable actor.
 
-W1 has one limit that no design can remove: key continuity starts at the first observation. A takeover before this server saw a key of the domain cannot be detected. Thus the record of keys (unit IC1) has value from the day that it runs, also with no effect connected.
+Judgement of the agent: this is the function that answers the question of the owner, and it is in Fedify. It does not help with a server that does not use it, which is almost each server today. For this server it gives each actor a new ID, and each relation that exists has the old ID. Recommendation: not now. Read the state again at Fedify 3.0. A first use, if the owner wants one, is the knowledge base actors between Claire servers, where the trust of Section 3.2 is highest and where each peer runs the same software.
 
-## 6. Decisions of the Agent (for owner review)
+### 5.3 Track X: own extension (known keys)
+
+Sections 6 to 9 describe a mechanism that Fedify and the network do not have: this server remembers keys and stops the exchange on a break. It has no own signature code, but it is own policy and own data, and no other server does the same. Rev. 1 proposed it as the main way. In Rev. 2 it waits for a decision of the owner. The knowledge federation is the reason to keep the record: it is a layer of Claire above ActivityPub, Fedify knows nothing of it, and `kf_follows` gives a remote party the right to change documents with no review.
+
+Track X has one limit that no design can remove (the limit of W1): key continuity starts at the first observation. A takeover before this server saw a key of the domain cannot be detected.
+
+| Way of Rev. 1 | Judgement in Rev. 2 |
+| :--- | :--- |
+| W0. No change | Replaced by Track F. |
+| W1. Key continuity: remember, detect, stop, administrator decides | Track X. Not a function of Fedify. Waits. |
+| W2. DID identity | Section 5.2. Rev. 1 said that it needs a new key type of our own. That was wrong: Fedify provides it. |
+| W3. FEP-a427 | Wait: a draft with no implementation, and Fedify has none. |
+| W4. Automatic purge on a break | Rejected. |
+
+### 5.4 Recommendation about the FEPs
+
+| FEP | Status | In Fedify 2.4.6 | Recommendation |
+| :--- | :--- | :--- | :--- |
+| FEP-d556 | FINAL | Not named in the source; `mapAlias` is the place for the answer and `lookupWebFinger` asks the question | Apply the answer (F3). Confirm at implementation that `mapAlias` gets a query with the origin as `resource`. |
+| FEP-8b32 | DRAFT, in wide use | Yes | In use for the account federation. Extend to the knowledge federation (F2). |
+| FEP-521a | FINAL | Yes | In use. |
+| FEP-fe34 | DRAFT | Yes | In use as the base of R11. |
+| FEP-7628 | FINAL | Vocabulary only; the handling is of the application | A separate design (F4). |
+| FEP-ef61 | DRAFT | Yes, since 2.4.0 | Not now (Section 5.2). |
+| FEP-2677 | DRAFT | Not named in the source that the sidecar loads | No work. |
+| FEP-a427 | DRAFT, no implementation | No | Wait. |
+| FEP-c390 | DRAFT | Not named in the source that the sidecar loads | No work. |
+
+## 6. Decisions of the Agent (Track X, for owner review)
+
+Sections 6 to 9 are Track X of Section 5.3. They wait for a decision.
 
 | ID | Decision | Reason |
 | :--- | :--- | :--- |
@@ -448,13 +507,16 @@ The list of the known servers gets a badge and a filter for `changed`. Each text
 | OP2 | The thresholds of IA7: two actors in 30 days, five holders in the check of a return. | As written. The numbers are estimates with no data. The record of unit IC1 gives data before unit IC3 connects an effect. |
 | OP3 | "New server" deletes the copies of documents that reviewers accepted from the old party (open point OP1 of the server management design). | The decision there applies here. |
 | OP4 | Does the account that follows an actor get a notice of a break of that actor, as a messenger shows a changed safety number? | Later. The administrator view first. |
-| OP5 | Are Section 10.1 and Section 10.2 built with this design or later? | Section 10.2 with this design (units IC6 and IC7). Section 10.1 when a need comes. |
+| OP5 | Are Section 10.1 and Section 10.2 built with this design or later? | Section 10.2 in Track F (F2). Section 10.1 when a need comes (F5). |
 | OP6 | Change of the own domain, and FEP-a427 when it gets implementations. | Wait. Read the status of the FEP again before a design. |
-| OP7 | Identity proofs with DID keys between Claire servers (W2). | An idea. It goes to `docs/ideas/` only if the owner wants it kept. |
+| OP7 | Portable actors of FEP-ef61 through Fedify (Section 5.2). | Not now. A first use can be the knowledge base actors between Claire servers. |
+| OP10 | Does Track X stay, in full or only for the knowledge federation, or does it go? | A decision of the owner. Track F does not depend on it. |
 | OP8 | A server holder for software that is not Claire needs one more read (WebFinger of FEP-d556) for each read of a server (Section 8.2, item 2). | Build it in unit IC2 and measure which software gives an actor of the server. |
 | OP9 | Handling of `Move` (FEP-7628). | A separate design, if the owner wants it (Section 5.1). |
 
 ## 13. Work Units
+
+Track F (Section 5.1) comes first: F1, F2, F3 in this order; F4 is a separate design; F5 waits for a need. Each unit of Track F has a minimum of one end-to-end test. The table below is Track X, which waits for a decision (OP10). Its units IC5 (complete handling of a `Delete` of an actor) and IC7 (orderly end, the side that sends) are F1 and F2 now.
 
 | Unit | Content | Effect on the exchange |
 | :--- | :--- | :--- |
