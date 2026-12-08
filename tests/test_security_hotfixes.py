@@ -304,9 +304,8 @@ def test_handler_check_flags_original_code() -> None:
     assert any(h.startswith("quoted:") for h in app_hits)
 
 
-def test_theme_icon_escaped_in_html_sinks() -> None:
+def test_theme_icon_retired_from_workspace_js() -> None:
     src = (STATIC_JS / "app.js").read_text(encoding="utf-8")
-    assert "${t.icon || '📁'}" not in src
-    assert not re.search(r"const icon = t\.icon \|\|", src)
-    # The ingest, re-ingest, and regenerate forms have no theme selector (CT23); the purge form and the selector keep theirs.
-    assert src.count("const icon = esc(t.icon ||") == 1
+    assert "t.icon" not in src
+    assert "theme-curr-icon" not in src
+    assert "theme-plain-icon" not in src

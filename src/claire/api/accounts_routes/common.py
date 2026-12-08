@@ -407,15 +407,15 @@ def kb_manager(ctx: AccountsContext) -> KnowledgeBaseManager:
     return KnowledgeBaseManager(cast("Settings", SimpleNamespace(db_file=ctx.db_file, db_path=str(ctx.db_file), data_dir=data_dir)))
 
 
-def selectable_kb_nav_items(ctx: AccountsContext, *, account_id: int | None, home_href: str) -> list[tuple[str, str, str]]:
-    """Return ``(href, icon, label)`` tuples for selectable KBs of ``account_id`` when more than one exists."""
+def selectable_kb_nav_items(ctx: AccountsContext, *, account_id: int | None, home_href: str) -> list[tuple[str, str]]:
+    """Return ``(href, label)`` tuples for selectable KBs of ``account_id`` when more than one exists."""
     if account_id is None:
         return []
     mgr = kb_manager(ctx)
     kbs = mgr.list_selectable_kbs(account_id)
     if len(kbs) <= 1:
         return []
-    items: list[tuple[str, str, str]] = []
+    items: list[tuple[str, str]] = []
     for kb in kbs:
         if not kb.is_public and kb.account_id != account_id:
             continue
@@ -426,7 +426,7 @@ def selectable_kb_nav_items(ctx: AccountsContext, *, account_id: int | None, hom
         else:
             continue
         label = kb.label if kb.is_public else f"{kb.label} {t('ws.bar.private_suffix')}"
-        items.append((href, kb.icon or "📚", label))
+        items.append((href, label))
     return items if len(items) > 1 else []
 
 

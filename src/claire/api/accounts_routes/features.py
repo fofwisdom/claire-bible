@@ -572,7 +572,6 @@ def routes(ctx: AccountsContext) -> list[Route]:
                     "kb_id": kb.id,
                     "label": kb.label,
                     "display_label": _format_data_bundle_kb_display(kb, owner_label=owner_label),
-                    "icon": kb.icon,
                     "is_shared": bool(kb.is_shared),
                     "knowledge_type": kb.knowledge_type,
                     "owner_label": owner_label,
@@ -928,7 +927,7 @@ def settings_bundles_body(ctx: AccountsContext, *, account: accounts_store.Accou
 
     def _option_html(kb: Any, *, owner_label: str | None = None) -> str:
         display = _format_data_bundle_kb_display(kb, owner_label=owner_label)
-        return f'<option value="{escape(_theme_ref(kb))}">{escape(kb.icon)} {escape(display)}</option>'
+        return f'<option value="{escape(_theme_ref(kb))}">{escape(display)}</option>'
 
     if not shared_kbs and not other_personal_kbs:
         options = "".join(_option_html(kb) for kb in personal_kbs)

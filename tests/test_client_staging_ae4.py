@@ -379,7 +379,7 @@ async def test_cli_and_telegram_interfaces_for_the_extraction_mode(tmp_path: Pat
     env = _setup_network_env(tmp_path)
     monkeypatch.setattr("claire.ingest.pipeline.default_fetch", lambda payload, full_content=False: Document(url=payload, canonical_url=payload, title="CLI Note", raw_text=f"text for {payload}", source_type="web", content_hash=hashlib.sha256(payload.encode()).hexdigest()))
     personal_settings = env.settings.model_copy(update={"account_id": 2})
-    theme_obj = SimpleNamespace(id=20, icon="📁", label="Alice KB")
+    theme_obj = SimpleNamespace(id=20, label="Alice KB")
     monkeypatch.setattr("claire.cli.get_effective_settings", lambda args, doc_target=None: (personal_settings, theme_obj))
 
     def _fail_get_provider(*args: Any, **kwargs: Any) -> Any:

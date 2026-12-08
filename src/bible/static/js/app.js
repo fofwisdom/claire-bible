@@ -202,7 +202,7 @@ let availableThemes = (function(){
   if(window.__CLAIRE_CONFIG && Array.isArray(window.__CLAIRE_CONFIG.themes) && window.__CLAIRE_CONFIG.themes.length){
     return window.__CLAIRE_CONFIG.themes;
   }
-  return [{id: 0, seq: 0, number: '0', label: tr("ws.bar.theme_default"), description: tr("ws.bar.theme_default_desc"), icon: '📚', is_personal: true}];
+  return [{id: 0, seq: 0, number: '0', label: tr("ws.bar.theme_default"), description: tr("ws.bar.theme_default_desc"), is_personal: true}];
 })();
 
 function findTheme(themeRef){
@@ -296,26 +296,22 @@ async function fetchThemes(){
 
 function renderThemeSelector(){
   const sel = document.getElementById('theme-select');
-  const iconEl = document.getElementById('theme-curr-icon');
   const wrap = document.getElementById('theme-picker-wrap');
   const ctrl = document.getElementById('theme-select-control');
   const plainDisplay = document.getElementById('theme-plain-display');
-  const plainIcon = document.getElementById('theme-plain-icon');
   const plainLabel = document.getElementById('theme-plain-label');
   if(!sel) return;
   if(THEME_WORKSPACE){
     if(wrap){ wrap.style.display = 'inline-flex'; wrap.title = THEME_WORKSPACE.label || ''; }
     if(ctrl) ctrl.style.display = 'none';
     if(plainDisplay) plainDisplay.style.display = 'inline-flex';
-    if(plainIcon) plainIcon.textContent = '';
     if(plainLabel) plainLabel.textContent = THEME_WORKSPACE.label || '';
-    updateDrawerManager(null);
     syncPresentationFeatureUI();
     return;
   }
 
   if(!availableThemes || !availableThemes.length){
-    availableThemes = [{id: 0, seq: 0, number: '0', label: tr("ws.bar.theme_default"), description: tr("ws.bar.theme_default_desc"), icon: '📚', is_personal: true}];
+    availableThemes = [{id: 0, seq: 0, number: '0', label: tr("ws.bar.theme_default"), description: tr("ws.bar.theme_default_desc"), is_personal: true}];
   }
 
   const current = findTheme(activeThemeId) || availableThemes[0];
@@ -330,9 +326,6 @@ function renderThemeSelector(){
   }
   if(ctrl) ctrl.style.display = 'inline-flex';
   if(plainDisplay) plainDisplay.style.display = 'none';
-  if(iconEl && current){
-    iconEl.textContent = current.icon || '📚';
-  }
 
   sel.innerHTML = availableThemes.map(t => {
     const key = getThemeKey(t);
@@ -340,25 +333,7 @@ function renderThemeSelector(){
     const lockStr = t.is_public === false ? ' ' + tr("ws.bar.private_suffix") : '';
     return `<option value="${key}" ${key === String(activeThemeId) ? 'selected' : ''}>${label}${lockStr}</option>`;
   }).join('');
-  updateDrawerManager(current);
   syncPresentationFeatureUI();
-}
-
-function updateDrawerManager(currentTheme){
-  const el = document.getElementById('drawermanager');
-  if(!el) return;
-  const defaultMgr = (window.__CLAIRE_CONFIG && window.__CLAIRE_CONFIG.sorcerer) || '';
-  const rawMgr = currentTheme ? (currentTheme.sorcerer || currentTheme.knowledge_manager || '').trim() : '';
-  const mgr = rawMgr || (currentTheme && currentTheme.effective_sorcerer) || defaultMgr;
-  if (!mgr) {
-    el.style.display = 'none';
-    el.textContent = '';
-    el.title = '';
-    return;
-  }
-  el.style.display = '';
-  el.textContent = tr("ws.ctx.manager") + ' ' + mgr;
-  el.title = tr("ws.ctx.manager") + ' ' + mgr;
 }
 
 function isPresentationEnabledForActiveTheme(){
@@ -381,18 +356,13 @@ function syncPresentationFeatureUI(){
 
 function syncThemeSelectorUI(){
   const sel = document.getElementById('theme-select');
-  const iconEl = document.getElementById('theme-curr-icon');
-  const plainIcon = document.getElementById('theme-plain-icon');
   const plainLabel = document.getElementById('theme-plain-label');
   if(sel){
     sel.value = String(activeThemeId);
   }
   const current = findTheme(activeThemeId);
   if(current){
-    if(iconEl) iconEl.textContent = current.icon || '📚';
-    if(plainIcon) plainIcon.textContent = current.icon || '📚';
     if(plainLabel) plainLabel.textContent = current.label || tr("ws.bar.theme_default");
-    updateDrawerManager(current);
   }
   syncPresentationFeatureUI();
 }
@@ -400,14 +370,13 @@ function syncThemeSelectorUI(){
 function renderThemeOptions(selectedId){
   const themes = (availableThemes && availableThemes.length)
     ? availableThemes
-    : [{id: 0, seq: 0, number: '0', label: tr("ws.bar.theme_default"), description: tr("ws.bar.theme_default_desc"), icon: '📚'}];
+    : [{id: 0, seq: 0, number: '0', label: tr("ws.bar.theme_default"), description: tr("ws.bar.theme_default_desc")}];
   const activeId = selectedId !== undefined ? String(selectedId) : String(activeThemeId);
   return themes.map(t => {
     const key = getThemeKey(t);
-    const icon = esc(t.icon || '📚');
     const label = esc(t.label);
     const lockStr = t.is_public === false ? ' ' + tr("ws.bar.private_suffix") : '';
-    return `<option value="${key}" ${key === activeId ? 'selected' : ''}>${icon} ${label}${lockStr}</option>`;
+    return `<option value="${key}" ${key === activeId ? 'selected' : ''}>${label}${lockStr}</option>`;
   }).join('');
 }
 
@@ -7327,9 +7296,6 @@ window.claireDebug = {
   get lastSelectedDocId(){ return lastSelectedDocId; },
   get sourceBaseUrl(){ return '__SOURCE_BASE_URL__'; },
   get githubRepository(){ return '__GITHUB_REPOSITORY__'; },
-  get sorcerer(){ return '__SORCERER__'; },
-  get owner(){ return '__SORCERER__'; },
-  get knowledgeManager(){ return '__SORCERER__'; },
   get activeThemeId(){ return activeThemeId; },
   get availableThemes(){ return availableThemes; },
   get themeMode(){ return (window.__CLAIRE_CONFIG && window.__CLAIRE_CONFIG.themeMode) || '__THEME_MODE__'; },

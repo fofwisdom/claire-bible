@@ -232,7 +232,6 @@
   #detailclose:hover{background:var(--hover);border-color:var(--accent)}
   #drawerscroll{--drawer-pad-y:12px;--drawer-pad-x:14px;flex:1;min-height:0;overflow-y:auto;overscroll-behavior:contain;padding:var(--drawer-pad-y) var(--drawer-pad-x);font-size:13px;line-height:1.5;display:flex;flex-direction:column}
   #drawerfooter{margin-top:auto;padding-top:14px;border-top:1px solid var(--border);display:flex;align-items:center;justify-content:space-between;gap:8px}
-  #drawermanager{font-size:12px;color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
   #repolink{margin-left:auto;flex-shrink:0}
   #repolink:hover{background:var(--hover);border-color:var(--accent)}
   #stat{color:var(--muted)}

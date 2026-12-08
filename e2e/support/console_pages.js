@@ -74,12 +74,12 @@ function recordCall(calls, req) {
 // One knowledge base in the shape of "KnowledgeBaseInfo.to_dict()" (store/knowledge_base.py): the answer of a fork, and the base of a collection item.
 function kbInfo(number, over) {
   const n = Number(number);
-  return { id: n, seq: n, label: 'KB ' + number, description: '', icon: '📚', db_path: '', is_personal: false, is_public: true, fqdn: '', ga_measurement_id: '', sorcerer: '', presentation_enabled: false, created_at: 1700000000, updated_at: 1700000000, account_id: null, created_by_account_id: 1, knowledge_type: 'real', join_policy: 'approval', state: 'active', archived_at: null, seed_entities: [], number: String(number), visibility_epoch: 1, embed_provider: 'gemini', embed_model: 'gemini-embedding-001', knowledge_manager: '', ...over };
+  return { id: n, seq: n, label: 'KB ' + number, description: '', db_path: '', is_personal: false, is_public: true, fqdn: '', ga_measurement_id: '', presentation_enabled: false, created_at: 1700000000, updated_at: 1700000000, account_id: null, created_by_account_id: 1, knowledge_type: 'real', join_policy: 'approval', state: 'active', archived_at: null, seed_entities: [], number: String(number), visibility_epoch: 1, embed_provider: 'gemini', embed_model: 'gemini-embedding-001', ...over };
 }
 
 // One knowledge base in the shape of "_kb_collection_item" (api/server.py) for a requester with the capability "settings" (the settings view keeps the internal fields).
 function kbItem(number, over) {
-  return { ...kbInfo(number), sorcerer: '', effective_sorcerer: 'owner', knowledge_manager: 'owner', stats: { documents: 0, entities: 0, relations: 0 }, url: 'http://127.0.0.1:8766/kb/' + number + '/', role: null, membership_state: null, reembed_required: false, active_moderators: 1, ...over };
+  return { ...kbInfo(number), stats: { documents: 0, entities: 0, relations: 0 }, url: 'http://127.0.0.1:8766/kb/' + number + '/', role: null, membership_state: null, reembed_required: false, active_moderators: 1, ...over };
 }
 
 // One contribution in the shape of "_contribution_view" (api/server.py) with "full" and with the help for a reviewer.

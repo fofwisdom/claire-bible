@@ -126,13 +126,11 @@ class KnowledgeBaseInfo:
     # The stored label. For a personal knowledge base, reading ``label`` gives ``personal_kb_label()`` (see ``__getattribute__``).
     label: str
     description: str = ""
-    icon: str = "📚"
     db_path: str = ""
     is_personal: bool = False
     is_public: bool = True
     fqdn: str = ""
     ga_measurement_id: str = ""
-    sorcerer: str = ""
     presentation_enabled: bool = False
     created_at: float = 0.0
     updated_at: float = 0.0
@@ -176,17 +174,12 @@ class KnowledgeBaseInfo:
         return "" if self.is_personal else object.__getattribute__(self, "description")
 
     @property
-    def knowledge_manager(self) -> str:
-        return self.sorcerer
-
-    @property
     def is_shared(self) -> bool:
         """A shared knowledge base: not personal and without an owner (design Section 11.2)."""
         return not self.is_personal and self.account_id is None
 
     def to_dict(self) -> dict[str, Any]:
         d = asdict(self)
-        d["knowledge_manager"] = self.sorcerer
         # O4·§7.1 c: 번호는 JS 정밀도를 넘으므로 JSON에서는 항상 10진 문자열이다.
         d["number"] = ids.format_public_id(self.number) if self.number is not None else None
         return d
@@ -201,7 +194,6 @@ class KnowledgeBaseInfo:
             seq=int(data.get("seq", data.get("id", 0))),
             label=str(data.get("label", "")),
             description=str(data.get("description", "")),
-            icon=str(data.get("icon", "📁")),
             db_path=str(data.get("db_path", "")),
             is_personal=is_def,
             is_public=bool(data.get("is_public", data.get("public", True))),
@@ -209,7 +201,6 @@ class KnowledgeBaseInfo:
             ga_measurement_id=validate_ga_measurement_id(
                 data.get("ga_measurement_id", data.get("ga_id"))
             ),
-            sorcerer=str(data.get("sorcerer", data.get("knowledge_manager", "")) or "").strip(),
             presentation_enabled=bool(
                 data.get("presentation_enabled", data.get("is_presentation_enabled", False))
             ),
@@ -325,13 +316,11 @@ def _row_to_theme(row: Any, default_db_path: str) -> KnowledgeBaseInfo:
         seq=int(d.get("seq", tid)),
         label=str(d.get("label", "")),
         description=str(d.get("description", "")),
-        icon=str(d.get("icon", "📁")),
         db_path=db_p,
         is_personal=is_def,
         is_public=bool(d.get("is_public", 1)),
         fqdn=validate_fqdn(d.get("fqdn")),
         ga_measurement_id=validate_ga_measurement_id(d.get("ga_measurement_id")),
-        sorcerer=str(d.get("sorcerer") or "").strip(),
         presentation_enabled=bool(d.get("presentation_enabled", 0)),
         created_at=float(d.get("created_at", 0.0)),
         updated_at=float(d.get("updated_at", 0.0)),
@@ -615,13 +604,13 @@ class KnowledgeBaseManager:
                 theme.seq,
                 theme.stored_label,
                 theme.stored_description,
-                theme.icon,
+                "",
                 db_path,
                 int(theme.is_personal),
                 int(theme.is_public),
                 theme.fqdn,
                 theme.ga_measurement_id,
-                theme.sorcerer,
+                "",
                 int(theme.presentation_enabled),
                 theme.created_at,
                 theme.updated_at,
@@ -647,11 +636,9 @@ class KnowledgeBaseManager:
             seq=0,
             label="",
             description="",
-            icon="📚",
             db_path=str(db_path),
             is_personal=True,
             is_public=True,
-            sorcerer="",
             presentation_enabled=False,
             created_at=now,
             updated_at=now,
@@ -870,13 +857,10 @@ class KnowledgeBaseManager:
         label: str,
         *,
         description: str = "",
-        icon: str = "📁",
         is_personal: bool = False,
         is_public: bool = True,
         fqdn: str = "",
         ga_measurement_id: str = "",
-        sorcerer: str = "",
-        knowledge_manager: str = "",
         presentation_enabled: bool = False,
         account_id: int = dbm.ADMIN_ACCOUNT_ID,
         knowledge_type: str | None = None,
@@ -924,20 +908,17 @@ class KnowledgeBaseManager:
         db_path = str(db_file)
 
         now = time.time()
-        mgr = str(sorcerer or knowledge_manager or "").strip()
         eff_kt = "real" if is_personal else knowledge_type
         theme = KnowledgeBaseInfo(
             id=seq,
             seq=seq,
             label=cleaned_label,
             description=str(description or "").strip(),
-            icon=str(icon or "📁").strip(),
             db_path=db_path,
             is_personal=bool(is_personal),
             is_public=bool(is_public),
             fqdn=norm_fqdn,
             ga_measurement_id=norm_ga,
-            sorcerer=mgr,
             presentation_enabled=bool(presentation_enabled),
             created_at=now,
             updated_at=now,
@@ -970,13 +951,13 @@ class KnowledgeBaseManager:
                         theme.seq,
                         theme.stored_label,
                         theme.stored_description,
-                        theme.icon,
+                        "",
                         theme.db_path,
                         int(theme.is_personal),
                         int(theme.is_public),
                         theme.fqdn,
                         theme.ga_measurement_id,
-                        theme.sorcerer,
+                        "",
                         int(theme.presentation_enabled),
                         theme.created_at,
                         theme.updated_at,
@@ -1032,12 +1013,9 @@ class KnowledgeBaseManager:
         *,
         label: str | None = None,
         description: str | None = None,
-        icon: str | None = None,
         is_public: bool | None = None,
         fqdn: str | None = None,
         ga_measurement_id: str | None = None,
-        sorcerer: str | None = None,
-        knowledge_manager: str | None = None,
         presentation_enabled: bool | None = None,
         join_policy: str | None = None,
         knowledge_type: str | None = None,
@@ -1048,7 +1026,7 @@ class KnowledgeBaseManager:
         reason: str | None = None,
         operation: str = "update_kb",
     ) -> KnowledgeBaseInfo:
-        """지식 관리자: 테마 레이블, 설명, 아이콘, 공개 여부, GA ID, 지식 관리자 수정 (물리 폴더 경로는 절대 변경되지 않음).
+        """Update knowledge base label, description, visibility, GA ID, or presentation flag (physical file paths never change).
 
         Settings of a shared knowledge base only (design Section 10.1): ``join_policy`` (``open`` or ``approval``), ``knowledge_type``, ``seed_entities`` (at most 20 names), and ``state`` (``active`` or ``archived``). For a personal knowledge base each of them raises ``ValueError("kb_shared_only")``. A new knowledge type takes the knowledge base out of its themes: a theme has one type (CT18). Transitions from ``fictional`` to ``real`` are blocked by the unidirectional worldview firewall unless ``allow_worldview_override=True`` with ``actor_account_id`` and a valid ``reason``.
 
@@ -1086,9 +1064,6 @@ class KnowledgeBaseManager:
                 raise ValueError("kb_shared_only")
             updated.description = str(description).strip()
 
-        if icon is not None:
-            updated.icon = str(icon).strip() or "📁"
-
         became_private = False
         if is_public is not None:
             new_public = bool(is_public)
@@ -1102,11 +1077,6 @@ class KnowledgeBaseManager:
 
         if ga_measurement_id is not None:
             updated.ga_measurement_id = validate_ga_measurement_id(ga_measurement_id)
-
-        if knowledge_manager is not None and sorcerer is None:
-            sorcerer = knowledge_manager
-        if sorcerer is not None:
-            updated.sorcerer = str(sorcerer).strip()
 
         if presentation_enabled is not None:
             updated.presentation_enabled = bool(presentation_enabled)
@@ -1175,11 +1145,9 @@ class KnowledgeBaseManager:
                 UPDATE knowledge_bases SET
                     label = ?,
                     description = ?,
-                    icon = ?,
                     is_public = ?,
                     fqdn = ?,
                     ga_measurement_id = ?,
-                    sorcerer = ?,
                     presentation_enabled = ?,
                     visibility_epoch = ?,
                     join_policy = ?,
@@ -1195,11 +1163,9 @@ class KnowledgeBaseManager:
                 (
                     updated.stored_label,
                     updated.stored_description,
-                    updated.icon,
                     int(updated.is_public),
                     updated.fqdn,
                     updated.ga_measurement_id,
-                    updated.sorcerer,
                     int(updated.presentation_enabled),
                     updated.visibility_epoch,
                     updated.join_policy,
@@ -1375,7 +1341,6 @@ class KnowledgeBaseManager:
         stats: dict[str, Any] = {
             "kb_id": tid,
             "theme_label": theme.label,
-            "theme_icon": theme.icon,
             "db_cleared": False,
             "deleted_documents": 0,
             "deleted_entities": 0,

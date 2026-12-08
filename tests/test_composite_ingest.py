@@ -573,8 +573,8 @@ async def test_telegram_prompt_theme_selection_underscored_file_and_fallback(tmp
     from claire.store.knowledge_base import KnowledgeBaseManager
     theme_mgr = KnowledgeBaseManager(settings)
     themes = [
-        SimpleNamespace(id=0, label="기본", icon="🌐", is_public=True),
-        SimpleNamespace(id=1, label="연구_테마", icon="🔬", is_public=True),
+        SimpleNamespace(id=0, label="기본", is_public=True),
+        SimpleNamespace(id=1, label="연구_테마", is_public=True),
     ]
 
     # 내부 _prompt_theme_selection 추출

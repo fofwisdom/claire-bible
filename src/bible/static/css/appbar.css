@@ -21,12 +21,10 @@
 .theme-select-control{display:inline-flex;align-items:center;gap:5px;background:var(--sec-bg);border:1px solid var(--border);border-radius:6px;padding:2px 6px 2px 8px;height:28px;box-sizing:border-box;font-size:12.5px;color:var(--fg);cursor:pointer;transition:border-color .15s ease, background-color .15s ease}
 .theme-select-control:hover{border-color:var(--accent);background:var(--hover)}
 .theme-select-control:focus-within{outline:2px solid var(--accent);outline-offset:1px}
-.theme-icon{font-size:13px;line-height:1;display:inline-flex;align-items:center}
 .theme-select{appearance:none;-webkit-appearance:none;background:transparent;border:none;color:inherit;font-family:inherit;font-size:12px;font-weight:500;padding-right:14px;cursor:pointer;outline:none;max-width:132px;text-overflow:ellipsis;white-space:nowrap}
 .theme-select option{background:var(--panel-bg);color:var(--fg)}
 .theme-caret{font-size:10px;opacity:.7;pointer-events:none;margin-left:-12px}
 .theme-plain-display{display:inline-flex;align-items:center;gap:6px;font-size:13px;font-weight:600;color:var(--fg);user-select:none;padding:0 2px}
-.theme-plain-display .theme-icon{font-size:14px;line-height:1}
 .theme-plain-label{max-width:220px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 
 /* Buttons and links of the bar */

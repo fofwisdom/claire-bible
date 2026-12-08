@@ -48,7 +48,7 @@ def test_e2e_syndication_cross_theme_dispatch(e2e_dispatch_client):
     # 1. Create Theme 1: AI Research
     res_t1 = client.post(
         "/kb",
-        json={"knowledge_type": "real", "label": "인공지능 연구", "description": "AI 모델 연구 테마", "icon": "🧠"},
+        json={"knowledge_type": "real", "label": "인공지능 연구", "description": "AI 모델 연구 테마"},
         headers=owner_headers,
     )
     assert res_t1.status_code == 201
@@ -61,7 +61,6 @@ def test_e2e_syndication_cross_theme_dispatch(e2e_dispatch_client):
         json={
             "knowledge_type": "real", "label": "정보보안",
             "description": "보안 위협 및 취약점 분석",
-            "icon": "🛡️",
         },
         headers=owner_headers,
     )

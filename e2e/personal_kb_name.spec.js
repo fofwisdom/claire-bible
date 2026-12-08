@@ -23,7 +23,7 @@ test.describe('an English browser', () => {
     // The settings request of the personal knowledge base refuses a name; another setting of the same request path still works.
     expect(await patchPersonalKb(page, { label: 'My own notes' })).toEqual({ status: 400, body: { error: 'kb_shared_only' } });
     expect(await patchPersonalKb(page, { description: 'Notes of the E2E owner' })).toEqual({ status: 400, body: { error: 'kb_shared_only' } });
-    const changed = await patchPersonalKb(page, { icon: '🗂' });
+    const changed = await patchPersonalKb(page, { presentation_enabled: false });
     expect(changed.status).toBe(200);
     expect(changed.body.knowledge_base.label).toBe('Default knowledge base');
     expect(changed.body.knowledge_base.description).toBe('General collected material and base knowledge');

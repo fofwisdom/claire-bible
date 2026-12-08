@@ -39,7 +39,6 @@ def test_theme_manager_always_multi_kb_supports_lifecycle(tmp_path):
     assert len(themes) == 1
     assert themes[0].id == 0
     assert themes[0].label == "Default knowledge base"
-    assert themes[0].sorcerer == ""
     assert themes[0].presentation_enabled is False
 
     assert not (data_dir / "themes.json").exists()
@@ -107,7 +106,7 @@ def test_default_theme_initialization(temp_theme_env):
 
 def test_define_new_theme_uses_sequence(temp_theme_env):
     manager, data_dir, vault_dir = temp_theme_env
-    t1 = manager.define_kb("기술 및 AI", description="테크 연구", icon="💻", knowledge_type="real")
+    t1 = manager.define_kb("기술 및 AI", description="테크 연구", knowledge_type="real")
     assert t1.id == 1
     assert t1.seq == 1
     assert t1.label == "기술 및 AI"
@@ -116,7 +115,7 @@ def test_define_new_theme_uses_sequence(temp_theme_env):
     assert "claire.db" in t1.db_path.replace("\\", "/")
 
     # 두 번째 테마 정의 시 seq 2 발급
-    t2 = manager.define_kb("철학 및 인문학", icon="🏛️", knowledge_type="real")
+    t2 = manager.define_kb("철학 및 인문학", knowledge_type="real")
     assert t2.id == 2
     assert t2.seq == 2
     assert "claire.db" in t2.db_path.replace("\\", "/")
@@ -124,13 +123,12 @@ def test_define_new_theme_uses_sequence(temp_theme_env):
 
 def test_update_theme_label_does_not_change_folder(temp_theme_env):
     manager, _, _ = temp_theme_env
-    t1 = manager.define_kb("초기 레이블", icon="📁", knowledge_type="real")
+    t1 = manager.define_kb("초기 레이블", knowledge_type="real")
     orig_db_path = t1.db_path
 
-    # 레이블 및 아이콘 수정
-    updated = manager.update_kb(1, label="수정된 새 레이블", icon="🤖")
+    # 레이블 수정
+    updated = manager.update_kb(1, label="수정된 새 레이블")
     assert updated.label == "수정된 새 레이블"
-    assert updated.icon == "🤖"
     # 물리 폴더 경로는 절대 변경되지 않아야 함
     assert updated.db_path == orig_db_path
 
@@ -178,9 +176,9 @@ def test_delete_and_purge_custom_theme(temp_theme_env):
 
 
 def test_theme_update_all_options_and_by_label(temp_theme_env):
-    """테마 생성 시 제공되는 모든 옵션(label, description, icon, is_public)에 대한 변경 및 레이블 검색 수정 검증."""
+    """테마 생성 시 제공되는 모든 옵션(label, description, is_public)에 대한 변경 및 레이블 검색 수정 검증."""
     manager, _, _ = temp_theme_env
-    t1 = manager.define_kb("초기 테마", description="초기 설명", icon="📁", is_public=True, knowledge_type="real")
+    t1 = manager.define_kb("초기 테마", description="초기 설명", is_public=True, knowledge_type="real")
     assert t1.id == 1
 
     # 1. 모든 옵션을 한 번에 변경
@@ -188,29 +186,26 @@ def test_theme_update_all_options_and_by_label(temp_theme_env):
         1,
         label="완전 개편 테마",
         description="완전 개편 설명",
-        icon="🚀",
     )
     assert updated.label == "완전 개편 테마"
     assert updated.description == "완전 개편 설명"
-    assert updated.icon == "🚀"
     assert updated.is_public is True  # a shared knowledge base is always public (CT5)
 
     # 2. 레이블(이름)을 인자로 넘겨서 수정 가능한지 검증
-    by_name = manager.update_kb("완전 개편 테마", description="이름으로 찾아서 바꾼 설명", icon="⚡")
+    by_name = manager.update_kb("완전 개편 테마", description="이름으로 찾아서 바꾼 설명")
     assert by_name.id == 1
     assert by_name.description == "이름으로 찾아서 바꾼 설명"
-    assert by_name.icon == "⚡"
 
     # 3. 기본 테마(0)의 메타데이터 수정 가능 여부 검증. 개인 지식 베이스의 이름은 UI 텍스트이고 바뀌지 않는다(2026-12-04).
     with pytest.raises(ValueError, match="kb_shared_only"):
         manager.update_kb(0, label="마스터 지식베이스")
     with pytest.raises(ValueError, match="kb_shared_only"):
         manager.update_kb(0, description="수정된 기본 설명")
-    t0_updated = manager.update_kb(0, icon="📖")
+    t0_updated = manager.update_kb(0, presentation_enabled=True)
     assert t0_updated.id == 0
     assert t0_updated.label == "Default knowledge base"
     assert t0_updated.description == "General collected material and base knowledge"
-    assert t0_updated.icon == "📖"
+    assert t0_updated.presentation_enabled is True
 
 
 def test_resolve_share_token_cross_theme_fallback(temp_theme_env):
@@ -286,7 +281,7 @@ def test_theme_reset_preserves_id_and_cleans_data(temp_theme_env):
     manager, data_dir, vault_dir = temp_theme_env
 
     # 1. 새 테마 생성
-    theme = manager.define_kb("Honkai", icon="🌑", description="붕괴 시리즈", knowledge_type="real")
+    theme = manager.define_kb("Honkai", description="붕괴 시리즈", knowledge_type="real")
     tid = theme.id
     assert tid == 1
     t_settings = manager.get_settings_for_kb(tid)
@@ -319,7 +314,6 @@ def test_theme_reset_preserves_id_and_cleans_data(temp_theme_env):
     assert reloaded_theme.id == 1
     assert reloaded_theme.seq == 1
     assert reloaded_theme.label == "Honkai"
-    assert reloaded_theme.icon == "🌑"
     assert reloaded_theme.description == "붕괴 시리즈"
 
     # 5. 검증: DB 및 볼트 데이터 100% 클린 리셋 확인
@@ -332,41 +326,21 @@ def test_theme_reset_preserves_id_and_cleans_data(temp_theme_env):
     conn2.close()
 
     # 6. 다음 테마 생성 시 ID 시퀀스가 건너뛰지 않고 정상 발급되는지 검증
-    next_theme = manager.define_kb("Zenless", icon="⚡", knowledge_type="real")
+    next_theme = manager.define_kb("Zenless", knowledge_type="real")
     assert next_theme.id == 2
 
 
-def test_theme_knowledge_manager_metadata_and_settings_override(temp_theme_env):
-    """테마별 지식 관리자(sorcerer/knowledge_manager) 메타데이터 저장 및 설정 오버라이드 검증."""
+def test_kb_info_excludes_retired_icon_and_sorcerer_fields(temp_theme_env):
+    """Verify retired icon, sorcerer, and knowledge_manager fields are not exposed on KnowledgeBaseInfo."""
     manager, _, _ = temp_theme_env
-
-    # 1. 지식 관리자 지정하여 테마 생성
-    t1 = manager.define_kb("AI 아키텍처", sorcerer="alice_architect", knowledge_type="real")
-    assert t1.sorcerer == "alice_architect"
-    assert t1.knowledge_manager == "alice_architect"
-    assert t1.to_dict()["sorcerer"] == "alice_architect"
-    assert t1.to_dict()["knowledge_manager"] == "alice_architect"
-
-    # 2. active_kb_settings에서는 DB 행과 독립적으로 저장소 설정을 반환하며 테마별 sorcerer는 KB 메타데이터에 보관됨
-    active = manager.active_kb_settings(manager.settings)
-    by_id = {t.id: t for t, _ in active}
-    assert by_id[0].sorcerer == ""
-    assert by_id[t1.id].sorcerer == "alice_architect"
-
-    # 3. 테마 수정으로 지식 관리자 변경
-    t1_updated = manager.update_kb(t1.id, sorcerer="bob_curator")
-    assert t1_updated.sorcerer == "bob_curator"
-    assert t1_updated.knowledge_manager == "bob_curator"
-
-    # 4. knowledge_manager 별칭으로 수정 가능 확인
-    t1_updated2 = manager.update_kb(t1.id, knowledge_manager="carol_lead")
-    assert t1_updated2.sorcerer == "carol_lead"
-
-    # 5. 레지스트리 재로딩 후에도 영속성 유지 검증
-    manager.reload()
-    reloaded = manager.get_kb(t1.id)
-    assert reloaded.sorcerer == "carol_lead"
-    assert reloaded.knowledge_manager == "carol_lead"
+    t1 = manager.define_kb("AI 아키텍처", knowledge_type="real")
+    d = t1.to_dict()
+    assert "icon" not in d
+    assert "sorcerer" not in d
+    assert "knowledge_manager" not in d
+    assert not hasattr(t1, "icon")
+    assert not hasattr(t1, "sorcerer")
+    assert not hasattr(t1, "knowledge_manager")
 
 
 def test_theme_manager_auto_migration_on_startup(tmp_path):

@@ -34,16 +34,6 @@ EMOJI = re.compile(
     "✅✊✋✨❌❎❓-❕❗➕-➗➰➿⬛⬜⭐⭕]"
 )
 
-# A theme icon is user data (an emoji that the owner picks). Its default value may be an emoji on a line that names the icon.
-THEME_ICON_DEFAULTS = ("📚", "📁")
-
-
-def _without_theme_icon_defaults(line: str) -> str:
-    if "icon" not in line.lower():
-        return line
-    for mark in THEME_ICON_DEFAULTS:
-        line = line.replace(mark, "")
-    return line
 # Catalog keys that only the server renders outside a browser (the Telegram bot and the push notifications) are not web UI: a Telegram message has no line icon. The prefixes are the bot and notification prefixes of ``i18n.catalog.SERVER_ONLY_KEY_PREFIXES``.
 NOT_WEB_KEY = re.compile(r'^\s*"(bot|notify)\.')
 # The default quote template of the outbound post is text of a post, not UI.
@@ -65,10 +55,9 @@ def _violations() -> list[str]:
         for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
             if not EMOJI.search(line):
                 continue
-            rest = _without_theme_icon_defaults(line)
-            if POST_TEMPLATE.search(rest) or (path.suffix == ".json" and NOT_WEB_KEY.search(rest)):
+            if POST_TEMPLATE.search(line) or (path.suffix == ".json" and NOT_WEB_KEY.search(line)):
                 continue
-            hits = sorted(set(EMOJI.findall(rest)))
+            hits = sorted(set(EMOJI.findall(line)))
             if hits:
                 found.append(f"{path.relative_to(ROOT)}:{number}: {' '.join(hits)}")
     return found
@@ -97,6 +86,6 @@ def test_checker_finds_emoji_and_permits_text_symbols() -> None:
     assert EMOJI.search("<b>⭐</b>") and EMOJI.search("✅ done") and EMOJI.search("➕ add")
     for symbol in "✓✕★☆↗→↔▾▸●○◐▲▼☰⇄↻♥⚠✎":
         assert not EMOJI.search(symbol), symbol
-    assert not EMOJI.search(_without_theme_icon_defaults("const icon = esc(t.icon || '📁');"))
-    assert EMOJI.search(_without_theme_icon_defaults("<h2>📁 테마 관리</h2>"))
-    assert EMOJI.search(_without_theme_icon_defaults("icon: '📚', title: '🔐'"))
+    assert EMOJI.search("const icon = esc(t.icon || '📁');")
+    assert EMOJI.search("<h2>📁 테마 관리</h2>")
+    assert EMOJI.search("icon: '📚', title: '🔐'")

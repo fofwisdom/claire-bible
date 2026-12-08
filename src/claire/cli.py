@@ -161,7 +161,7 @@ def cmd_doctor(args) -> int:
     """지식그래프 및 DB 무결성 진단 및 자동 수복."""
     s, theme = get_effective_settings(args)
     if theme:
-        print(f"[{theme.icon} Theme to examine: #{theme.id} - {theme.label}]")
+        print(f"[Theme to examine: #{theme.id} - {theme.label}]")
     conn = dbm.connect(s.db_file)
     dbm.init_db(conn)
     try:
@@ -258,7 +258,7 @@ def cmd_purge(args) -> int:
         return 1
 
     if theme and not getattr(args, "json", False):
-        print(f"[{theme.icon} Theme to purge: #{theme.id} - {theme.label}]")
+        print(f"[Theme to purge: #{theme.id} - {theme.label}]")
     conn = dbm.connect(s.db_file)
     dbm.init_db(conn)
     try:
@@ -1171,19 +1171,19 @@ def cmd_theme(args) -> int:
             return 0
 
         print(f"Claire Bible themes ({len(out)} in total)")
-        print("=" * 82)
-        print(f"{'ID':<4} {'Icon':<4} {'Label':<18} {'Docs/Entities/Rels':<16} {'Public':<8} {'Slides':<6} {'Default'}")
-        print("-" * 82)
+        print("=" * 78)
+        print(f"{'ID':<4} {'Label':<18} {'Docs/Entities/Rels':<16} {'Public':<8} {'Slides':<6} {'Default'}")
+        print("-" * 78)
         for d in out:
             st = f"{d['stats']['documents']} / {d['stats']['entities']} / {d['stats']['relations']}"
             is_def = "★ default" if d["is_personal"] else ""
             pub_st = "public" if d.get("is_public", True) else "private 🔒"
             pres_st = "ON 📊" if d.get("presentation_enabled", False) else "OFF"
-            print(f"{d['id']:<4} {d['icon']:<4} {d['label']:<18} {st:<16} {pub_st:<8} {pres_st:<6} {is_def}")
+            print(f"{d['id']:<4} {d['label']:<18} {st:<16} {pub_st:<8} {pres_st:<6} {is_def}")
             if d.get("description"):
                 print(f"     - Description: {d['description']}")
             print(f"     ㄴ DB  : {d['db_path']}")
-        print("=" * 82)
+        print("=" * 78)
         return 0
 
     elif action == "define":
@@ -1192,7 +1192,6 @@ def cmd_theme(args) -> int:
             print("[error] Give the theme name with the option --label.", file=sys.stderr)
             return 1
         desc = str(getattr(args, "desc", "") or getattr(args, "description", "") or "").strip()
-        icon = str(getattr(args, "icon", "") or "📁").strip()
         is_public = getattr(args, "is_public", True)
         if is_public is None:
             is_public = True
@@ -1201,7 +1200,6 @@ def cmd_theme(args) -> int:
             theme = tm.define_kb(
                 label,
                 description=desc,
-                icon=icon,
                 is_public=is_public,
                 presentation_enabled=pres_enabled,
                 knowledge_type=getattr(args, "knowledge_type", None),
@@ -1211,7 +1209,7 @@ def cmd_theme(args) -> int:
             else:
                 print(f"[done] Theme #{theme.id} is made.")
                 print(f"  • ID         : {theme.id}")
-                print(f"  • Label        : {theme.icon} {theme.label}")
+                print(f"  • Label        : {theme.label}")
                 print(f"  • Visibility   : {'Public' if theme.is_public else 'Private 🔒'}")
                 print(f"  • Presentation : {'ON 📊' if theme.presentation_enabled else 'OFF 🚫'}")
                 print(f"  • Description  : {theme.description or '(none)'}")
@@ -1228,7 +1226,6 @@ def cmd_theme(args) -> int:
             return 1
         label = getattr(args, "label", None)
         desc = getattr(args, "desc", None) or getattr(args, "description", None)
-        icon = getattr(args, "icon", None)
         is_public = getattr(args, "is_public", None)
         pres_enabled = getattr(args, "presentation_enabled", None)
         try:
@@ -1236,7 +1233,6 @@ def cmd_theme(args) -> int:
                 kb_id,
                 label=label,
                 description=desc,
-                icon=icon,
                 is_public=is_public,
                 presentation_enabled=pres_enabled,
             )
@@ -1244,7 +1240,7 @@ def cmd_theme(args) -> int:
                 print(json.dumps({"ok": True, "theme": theme.to_dict()}, ensure_ascii=False, indent=2))
             else:
                 print(f"[done] The metadata of theme #{theme.id} is changed.")
-                print(f"  • Label        : {theme.icon} {theme.label}")
+                print(f"  • Label        : {theme.label}")
                 print(f"  • Visibility   : {'Public' if theme.is_public else 'Private 🔒'}")
                 print(f"  • Presentation : {'ON 📊' if theme.presentation_enabled else 'OFF 🚫'}")
                 print(f"  • Description  : {theme.description or '(none)'}")
@@ -1359,7 +1355,7 @@ def cmd_theme(args) -> int:
 def cmd_stats(args) -> int:
     s, theme = get_effective_settings(args)
     if theme:
-        print(f"[{theme.icon} Theme: #{theme.id} - {theme.label}]")
+        print(f"[Theme: #{theme.id} - {theme.label}]")
     conn = dbm.connect(s.db_file)
     dbm.init_db(conn)
     c = dbm.counts(conn)
@@ -2492,7 +2488,7 @@ def cmd_ingest(args) -> int:
 
     s, theme = get_effective_settings(args)
     if theme:
-        print(f"[{theme.icon} Theme for the ingest: #{theme.id} - {theme.label}]")
+        print(f"[Theme for the ingest: #{theme.id} - {theme.label}]")
     conn = dbm.connect(s.db_file)
     dbm.init_db(conn)
     target_kb_id = theme.id if theme else getattr(s, "kb_id", 0)
@@ -2582,7 +2578,7 @@ def cmd_reingest(args) -> int:
 
     s, theme = get_effective_settings(args)
     if theme and not getattr(args, "json", False):
-        print(f"[{theme.icon} Theme for the new ingest: #{theme.id} - {theme.label}]")
+        print(f"[Theme for the new ingest: #{theme.id} - {theme.label}]")
 
     target = getattr(args, "target", None)
     doc_id = getattr(args, "doc_id", None)
@@ -3063,7 +3059,7 @@ def cmd_regenerate(args) -> int:
             kb_num = ids.format_public_id(theme.number) if getattr(theme, "number", None) else "-"
             kb_kind = "shared" if getattr(theme, "is_shared", False) else "personal"
             kb_label = theme.label or ("personal" if getattr(theme, "is_personal", False) else "")
-            print(f"[{theme.icon} KB to regenerate: {kb_num} (#{theme.id}, {kb_kind}) - {kb_label}]")
+            print(f"[KB to regenerate: {kb_num} (#{theme.id}, {kb_kind}) - {kb_label}]")
 
     def _run_service_regen(svc: IngestService, *, force_apply: bool, reporter: Any | None = None) -> dict[str, Any]:
         return svc.regenerate_components(
@@ -3811,7 +3807,7 @@ def cmd_recompile_html(args) -> int:
     if theme_arg is not None:
         s_eff, theme = get_effective_settings(args)
         if theme:
-            print(f"[{theme.icon} Theme to examine: #{theme.id} - {theme.label}]")
+            print(f"[Theme to examine: #{theme.id} - {theme.label}]")
         conn = dbm.connect(s_eff.db_file)
         dbm.init_db(conn)
         try:
@@ -3838,7 +3834,7 @@ def cmd_recompile_html(args) -> int:
             dbm.init_db(conn)
             c = dbm.recompile_all_detail_html(conn)
             total_count += c
-            print(f"[{theme.icon} Theme #{theme.id} - {theme.label}] AOT HTML compile done: {c} updated")
+            print(f"[Theme #{theme.id} - {theme.label}] AOT HTML compile done: {c} updated")
         except Exception as exc:
             print(f"[{theme.label}] Compile failed: {exc}", file=sys.stderr)
         finally:
@@ -4454,7 +4450,7 @@ def cmd_doc_title(args) -> int:
     """문서 제목 갱신 및 MinHash 서명 재계산."""
     s, theme = get_effective_settings(args)
     if theme:
-        print(f"[{theme.icon} Theme: #{theme.id} - {theme.label}]")
+        print(f"[Theme: #{theme.id} - {theme.label}]")
     conn = dbm.connect_existing(s.db_file)
     try:
         raw_target = getattr(args, "document_id", None) or getattr(args, "target", None)
@@ -4987,7 +4983,7 @@ def cmd_recanonicalize(args) -> int:
 
     s, theme = get_effective_settings(args)
     if theme:
-        print(f"[{theme.icon} Theme: #{theme.id} - {theme.label}]")
+        print(f"[Theme: #{theme.id} - {theme.label}]")
     svc = IngestService(s)
     apply = getattr(args, "apply", False) and not getattr(args, "dry_run", False)
     out = svc.recanonicalize_documents(apply=apply)
@@ -5005,7 +5001,7 @@ def cmd_search(args) -> int:
 
     s, theme = get_effective_settings(args)
     if theme:
-        print(f"[{theme.icon} Theme to search: #{theme.id} - {theme.label}]")
+        print(f"[Theme to search: #{theme.id} - {theme.label}]")
     kb_id = theme.id if theme else getattr(s, "kb_id", 0)
     conn = dbm.connect(s.db_file)
     dbm.init_db(conn)
@@ -5833,7 +5829,7 @@ def cmd_entity_select_label(args) -> int:
     """엔티티의 기존 별칭 중 하나를 선택하여 대표 레이블로 전환."""
     s, theme = get_effective_settings(args)
     if theme:
-        print(f"[{theme.icon} Theme: #{theme.id} - {theme.label}]")
+        print(f"[Theme: #{theme.id} - {theme.label}]")
     conn = dbm.connect(s.db_file)
     dbm.init_db(conn)
 
@@ -5938,7 +5934,7 @@ def cmd_entity_batch_labels(args) -> int:
 
     s, theme = get_effective_settings(args)
     if theme:
-        print(f"[{theme.icon} Theme: #{theme.id} - {theme.label}]")
+        print(f"[Theme: #{theme.id} - {theme.label}]")
     conn = dbm.connect(s.db_file)
     dbm.init_db(conn)
 
@@ -6365,7 +6361,6 @@ def build_parser() -> argparse.ArgumentParser:
     ptd.add_argument("--label", "-l", required=True, help="theme label (display name)")
     ptd.add_argument("--type", dest="knowledge_type", required=True, choices=("real", "fictional"), help="knowledge type of the shared knowledge base: real (the real world) or fictional (an invented world)")
     ptd.add_argument("--desc", "--description", default="", help="theme description (shown in WebUI and Telegram bot)")
-    ptd.add_argument("--icon", default="📁", help="theme emoji icon (default: 📁)")
     ptd_vis = ptd.add_mutually_exclusive_group()
     ptd_vis.add_argument("--public", dest="is_public", action="store_true", default=True, help="set theme as public (default)")
     ptd_vis.add_argument("--private", dest="is_public", action="store_false", help="set theme as private (blocks anonymous access)")
@@ -6377,13 +6372,12 @@ def build_parser() -> argparse.ArgumentParser:
 
     ptu = ptheme_sub.add_parser(
         "update",
-        help="update theme label, description, icon, visibility, or presentation",
+        help="update theme label, description, visibility, or presentation",
         description="Update existing theme metadata, visibility, or presentation.",
     )
     ptu.add_argument("id", help="theme ID, sequence number, or label")
     ptu.add_argument("--label", "-l", default=None, help="new theme label")
     ptu.add_argument("--desc", "--description", default=None, help="new theme description")
-    ptu.add_argument("--icon", default=None, help="new theme icon")
     ptu_vis = ptu.add_mutually_exclusive_group()
     ptu_vis.add_argument("--public", dest="is_public", action="store_true", default=None, help="change theme visibility to public")
     ptu_vis.add_argument("--private", dest="is_public", action="store_false", default=None, help="change theme visibility to private (block anonymous access)")

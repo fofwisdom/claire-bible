@@ -43,7 +43,7 @@ def test_cli_theme_define_update_delete(cli_theme_env, capsys):
     settings, tm = cli_theme_env
 
     # 1. 테마 정의
-    ret = cli.main(["kb", "define", "--type", "real", "--label", "개발 및 시스템", "--desc", "소프트웨어 아키텍처", "--icon", "💻"])
+    ret = cli.main(["kb", "define", "--type", "real", "--label", "개발 및 시스템", "--desc", "소프트웨어 아키텍처"])
     assert ret == 0
     captured = capsys.readouterr().out
     assert "Theme #1 is made" in captured
@@ -58,10 +58,10 @@ def test_cli_theme_define_update_delete(cli_theme_env, capsys):
     assert len(themes) == 2
     t1 = next(t for t in themes if t["id"] == 1)
     assert t1["label"] == "개발 및 시스템"
-    assert t1["icon"] == "💻"
+    assert "icon" not in t1
 
-    # 3. 테마 레이블 및 아이콘 수정
-    ret = cli.main(["kb", "update", "1", "--label", "엔지니어링 & AI", "--icon", "🚀"])
+    # 3. 테마 레이블 수정
+    ret = cli.main(["kb", "update", "1", "--label", "엔지니어링 & AI"])
     assert ret == 0
     captured = capsys.readouterr().out
     assert "is changed" in captured
@@ -92,11 +92,11 @@ def test_cli_theme_define_update_delete(cli_theme_env, capsys):
 
 
 def test_cli_theme_update_full_options(cli_theme_env, capsys):
-    """CLI에서 생성 시 지원하는 모든 옵션(--label, --desc, --icon, --public/--private) 및 이름 기반 수정 검증."""
+    """Verify CLI options (--label, --desc, --public/--private) and label-based updates."""
     settings, tm = cli_theme_env
 
     # 1. 새 테마 정의
-    ret = cli.main(["kb", "define", "--type", "real", "--label", "초기 테마", "--desc", "설명 원본", "--icon", "📁"])
+    ret = cli.main(["kb", "define", "--type", "real", "--label", "초기 테마", "--desc", "설명 원본"])
     assert ret == 0
     capsys.readouterr()
 
@@ -105,13 +105,11 @@ def test_cli_theme_update_full_options(cli_theme_env, capsys):
         "kb", "update", "1",
         "--label", "전면 개편",
         "--description", "업데이트된 상세 설명",
-        "--icon", "🚀",
     ])
     assert ret == 0
     captured = capsys.readouterr().out
     assert "전면 개편" in captured
     assert "업데이트된 상세 설명" in captured
-    assert "🚀" in captured
     # A shared knowledge base is always public (CT5): --private is refused.
     assert cli.main(["kb", "update", "1", "--private"]) == 1
     capsys.readouterr()

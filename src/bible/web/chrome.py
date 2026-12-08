@@ -78,7 +78,7 @@ def render_center_tabs_html(
 
 
 def render_kb_picker_nav_html(
-    items: Sequence[tuple[str, str, str]],
+    items: Sequence[tuple[str, str]],
     *,
     selected_href: str = "",
 ) -> str:
@@ -86,18 +86,16 @@ def render_kb_picker_nav_html(
     if len(items) <= 1:
         return ""
     selected = next((item for item in items if item[0] == selected_href), items[0])
-    sel_icon = escape(selected[1] or "")
     options_html = "".join(
         f'<option value="{escape(href, quote=True)}"'
         + (" selected" if href == selected[0] else "")
         + f">{escape(label)}</option>"
-        for href, _icon, label in items
+        for href, label in items
     )
     return (
         '<div class="theme-picker-wrap" id="theme-picker-wrap" data-i18n-title="ws.bar.theme_title" title="${t:ws.bar.theme_title}">'
         '<label for="theme-select" class="sr-only" data-i18n="nav.theme_select">${t:nav.theme_select}</label>'
         '<div class="theme-select-control">'
-        f'<span class="theme-icon" id="theme-curr-icon" aria-hidden="true">{sel_icon}</span>'
         f'<select id="theme-select" class="theme-select" data-appbar-kb-nav data-i18n-title="ws.bar.theme_title" data-i18n-aria-label="nav.theme_select" title="${{t:ws.bar.theme_title}}" aria-label="${{t:nav.theme_select}}">{options_html}</select>'
         '<span class="theme-caret" aria-hidden="true">▾</span>'
         "</div></div>"
@@ -114,7 +112,7 @@ def render_appbar_html(
     brand_extra_html: str = "",
     center_id: str = "appbar-center",
     kb_picker_html: str = "",
-    kb_picker_items: Sequence[tuple[str, str, str]] = (),
+    kb_picker_items: Sequence[tuple[str, str]] = (),
     kb_picker_selected: str = "",
     center_tabs_mode: str = "",
     center_tabs_active: str = "",

@@ -240,7 +240,6 @@ def test_c4_schemas_and_openapi_yaml_include_worldview_fields() -> None:
                 "number": None,
                 "label": "L",
                 "description": "",
-                "icon": "K",
                 "is_personal": True,
                 "is_shared": False,
                 "is_public": False,

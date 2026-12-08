@@ -61,7 +61,6 @@ async def test_e2e_multi_theme_full_lifecycle(tmp_path: Path, monkeypatch):
     theme1 = tm.define_kb(
         label="Project X",
         description="Theme for Project X documents",
-        icon="🚀",
         is_public=True,
         knowledge_type="real",
     )

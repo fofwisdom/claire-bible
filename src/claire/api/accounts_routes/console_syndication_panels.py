@@ -347,7 +347,6 @@ def build_syndication_section(
         "data-path": path,
         "data-theme-ref": ref,
         "data-theme-label": selected_theme.label,
-        "data-theme-icon": selected_theme.icon,
         "data-theme-public": "true" if selected_theme.is_public else "false",
         "data-theme-seed": str(seed_index),
     }

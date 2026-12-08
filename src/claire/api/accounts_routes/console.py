@@ -579,7 +579,6 @@ def _build_theme_selector_html(
         return ""
     options: list[str] = []
     selected_id = selected_theme.id if selected_theme is not None else None
-    sel_icon = selected_theme.icon if (selected_theme is not None and selected_theme.icon) else owned_themes[0].icon
     for theme in owned_themes:
         ref = ids.format_public_id(theme.number) if theme.number is not None else str(theme.id)
         sel = " selected" if theme.id == selected_id else ""
@@ -590,7 +589,6 @@ def _build_theme_selector_html(
         '<div class="theme-picker-wrap">'
         f'<label for="console-theme-select" class="sr-only">{label}</label>'
         '<div class="theme-select-control">'
-        f'<span class="theme-icon" aria-hidden="true">{escape(sel_icon or "📚")}</span>'
         f'<select id="console-theme-select" class="theme-select" aria-label="{label}">{"".join(options)}</select>'
         '<span class="theme-caret" aria-hidden="true">▾</span>'
         "</div></div>"

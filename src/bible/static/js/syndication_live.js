@@ -50,7 +50,7 @@
   const cfg = window.__CLAIRE_CONFIG || {};
   const RAW_THEMES = Array.isArray(cfg.themes) && cfg.themes.length
     ? cfg.themes
-    : [{ id: 0, seq: 0, number: "0", label: tr("synd.kb.default_theme"), icon: "📚", is_personal: true, is_public: true }];
+    : [{ id: 0, seq: 0, number: "0", label: tr("synd.kb.default_theme"), is_personal: true, is_public: true }];
 
   const THEMES = {};
   RAW_THEMES.forEach((srv) => {
@@ -59,7 +59,6 @@
       id: srv.id,
       seq: srv.seq != null ? srv.seq : srv.id,
       number: srv.number != null ? String(srv.number) : String(srv.id),
-      icon: srv.icon || "📚",
       label: srv.label || tr("synd.kb.theme_number", { id: srv.id }),
       isPublic: srv.is_public !== false,
       isPersonal: !!srv.is_personal,
@@ -702,7 +701,7 @@
   function renderTopBar() {
     const sel = document.getElementById("theme-selector");
     if (sel) {
-      sel.innerHTML = Object.values(THEMES).map((t) => `<option value="${esc(t.id)}" ${String(t.id) === String(state.themeId) ? "selected" : ""}>${esc(t.icon)} ${esc(t.label)}</option>`).join("");
+      sel.innerHTML = Object.values(THEMES).map((t) => `<option value="${esc(t.id)}" ${String(t.id) === String(state.themeId) ? "selected" : ""}>${esc(t.label)}</option>`).join("");
       // The same rule as in the workspace: the picker shows only when there is more than one theme.
       const wrap = sel.closest(".theme-picker-wrap");
       if (wrap) wrap.hidden = Object.keys(THEMES).length <= 1;
@@ -1375,7 +1374,7 @@
   })();
 
   function themeOptionLabel(t) {
-    return `${t.icon} ${t.label} (#${themeRefOf(t.id)})`;
+    return `${t.label} (#${themeRefOf(t.id)})`;
   }
 
   // Cross-theme dispatch: the target theme ingests the document again. This function does not send anything to other servers.

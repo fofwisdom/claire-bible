@@ -124,10 +124,8 @@ def _kb_summary(
 
     active_moderators: int | None = None
     reembed: bool | None = None
-    sorcerer: str | None = None
     ga_id: str | None = None
     if settings_view:
-        sorcerer = (kb.sorcerer or "").strip()
         ga_id = kb.ga_measurement_id
         reembed = _reembed_required(ctx, kb)
         if kb.is_shared:
@@ -148,7 +146,6 @@ def _kb_summary(
         number=kb_number_str(kb),
         label=kb.label,
         description=kb.description,
-        icon=kb.icon,
         is_personal=bool(kb.is_personal),
         is_shared=bool(kb.is_shared),
         is_public=bool(kb.is_public),
@@ -171,7 +168,6 @@ def _kb_summary(
         archived_at=float(kb.archived_at) if kb.archived_at is not None else None,
         embed_provider=kb.embed_provider,
         embed_model=kb.embed_model,
-        sorcerer=sorcerer,
         ga_measurement_id=ga_id,
         reembed_required=reembed,
         active_moderators=active_moderators,
@@ -326,10 +322,8 @@ def build_kb_handlers(ctx: V1Context) -> dict[str, Any]:
                 ctx.theme_mgr.define_kb,
                 label,
                 description=body.description.strip(),
-                icon=body.icon.strip() or "📁",
                 is_public=body.is_public,
                 ga_measurement_id=body.ga_measurement_id.strip(),
-                sorcerer=body.sorcerer.strip(),
                 presentation_enabled=body.presentation_enabled,
                 account_id=principal.account_id,
                 knowledge_type=body.knowledge_type,
@@ -411,7 +405,7 @@ def build_kb_handlers(ctx: V1Context) -> dict[str, Any]:
         if not updates:
             raise V1Error(400, "invalid_request", "At least one updatable field is required")
         if kb.is_shared and principal.server_role != "admin":
-            refused = sorted(set(updates) & {"ga_measurement_id", "sorcerer", "presentation_enabled"})
+            refused = sorted(set(updates) & {"ga_measurement_id", "presentation_enabled"})
             if refused:
                 raise V1Error(403, f"{refused[0]}_admin_only", f"{refused[0]} can only be changed by an admin")
 

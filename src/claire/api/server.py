@@ -1029,7 +1029,6 @@ def create_app(
         is_settings_view = _kb_decide(request, kb, "settings") == "allow"
         include_hidden = (request_principal(request).account_id == kb.account_id) if kb.is_personal else _kb_decide(request, kb, "review") == "allow"
         t_stats = {"documents": 0, "entities": 0, "relations": 0}
-        owner_display_name = ""
         eff_kt: str | None = None
         abs_db = theme_mgr.get_settings_for_kb(kb.id, s).db_file
         if abs_db.is_file():
@@ -1040,29 +1039,13 @@ def create_app(
                     eff_kt = worldview.effective_worldview(conn, kb.id)
                 except (KeyError, ValueError):
                     eff_kt = None
-                if not (kb.sorcerer or "").strip() and kb.account_id is not None and abs_db == s.db_file:
-                    row_owner = conn.execute("SELECT display_name FROM accounts WHERE id = ?", (kb.account_id,)).fetchone()
-                    if row_owner is not None:
-                        owner_display_name = str(row_owner[0] or "").strip()
             finally:
                 conn.close()
-        if not (kb.sorcerer or "").strip() and not owner_display_name and kb.account_id is not None and abs_db != s.db_file and s.db_file.is_file():
-            conn_acc = dbm.connect_existing(s.db_file, readonly=True)
-            try:
-                row_owner = conn_acc.execute("SELECT display_name FROM accounts WHERE id = ?", (kb.account_id,)).fetchone()
-                if row_owner is not None:
-                    owner_display_name = str(row_owner[0] or "").strip()
-            finally:
-                conn_acc.close()
         item = _kb_public_dict(kb, settings_view=is_settings_view)
         if eff_kt is not None:
             item["effective_knowledge_type"] = eff_kt
         elif item.get("effective_knowledge_type") not in ("real", "fictional"):
             item["effective_knowledge_type"] = "fictional" if item.get("knowledge_type") == "fictional" else "real"
-        eff_sorcerer = (kb.sorcerer or "").strip() or owner_display_name
-        item["sorcerer"] = (kb.sorcerer or "").strip()
-        item["effective_sorcerer"] = eff_sorcerer
-        item["knowledge_manager"] = eff_sorcerer
         item["stats"] = t_stats
         item["url"] = f"{origin}{kb_base_path(kb.number)}" if (kb.is_shared and kb.number is not None) else None
         if role is not None:
@@ -1566,7 +1549,7 @@ def create_app(
         return JSONResponse(page_data, headers=headers)
 
     # Knowledge base lifecycle (SHARED_KNOWLEDGE_BASES_AND_THEMES_DESIGN.md Section 10.1). The body field and its type of each setting. A field with another name is unknown and is ignored (CT23).
-    _KB_TEXT_FIELDS = ("label", "description", "icon", "ga_measurement_id", "sorcerer")
+    _KB_TEXT_FIELDS = ("label", "description", "ga_measurement_id")
     _KB_BOOL_FIELDS = ("is_public", "presentation_enabled")
     _KB_SHARED_FIELDS = ("join_policy", "knowledge_type", "state")
 
@@ -1609,10 +1592,8 @@ def create_app(
                 theme_mgr.define_kb,
                 label,
                 description=str(values.get("description") or "").strip(),
-                icon=str(values.get("icon") or "📁").strip(),
                 is_public=values.get("is_public", True),
                 ga_measurement_id=str(values.get("ga_measurement_id") or "").strip(),
-                sorcerer=str(values.get("sorcerer") or "").strip(),
                 presentation_enabled=values.get("presentation_enabled", False),
                 account_id=principal.account_id,
                 knowledge_type=values["knowledge_type"],
@@ -1651,8 +1632,8 @@ def create_app(
         kb = _select_kb(request)
         principal = request_principal(request)
         if kb.is_shared and principal.server_role != "admin":
-            # The capability ``settings`` of a shared knowledge base has label, description, icon, seed entities, join policy, knowledge type, and archive (design Section 6.2). The analytics ID, the manager name, and the presentation switch stay with the admin.
-            refused = sorted(set(values) & {"ga_measurement_id", "sorcerer", "presentation_enabled"})
+            # The capability ``settings`` of a shared knowledge base has label, description, seed entities, join policy, knowledge type, and archive (design Section 6.2). The analytics ID and the presentation switch stay with the admin.
+            refused = sorted(set(values) & {"ga_measurement_id", "presentation_enabled"})
             if refused:
                 raise HTTPException(status_code=403, detail=f"{refused[0]}_admin_only")
 

@@ -1240,7 +1240,7 @@ def build_app(settings: Settings | None = None, *, profile: Any | None = None) -
         kb = []
         for t in themes:
             pub_mark = "" if getattr(t, "is_public", True) else " 🔒"
-            kb.append([InlineKeyboardButton(f"{t.icon} {t.label} (#{t.id}){pub_mark}", callback_data=f"igt:{token}:{t.id}")])
+            kb.append([InlineKeyboardButton(f"{t.label} (#{t.id}){pub_mark}", callback_data=f"igt:{token}:{t.id}")])
         kb.append([InlineKeyboardButton(_t("bot.button.cancel"), callback_data=f"igc:{token}")])
         return InlineKeyboardMarkup(kb)
 
@@ -1293,7 +1293,7 @@ def build_app(settings: Settings | None = None, *, profile: Any | None = None) -
     ) -> None:
         label = _t("bot.progress.processing_kind", kind=kind_label) if kind_label else _t("bot.progress.processing")
         if target_theme.id != 0:
-            label = f"[{target_theme.icon} {target_theme.label}] " + label
+            label = f"[{target_theme.label}] " + label
         if has_refetch_full:
             label += " " + _t("bot.progress.tag.full_source")
         if has_effort:
@@ -1361,7 +1361,7 @@ def build_app(settings: Settings | None = None, *, profile: Any | None = None) -
                 if callback_data is not None:
                     contribute_rows.append([InlineKeyboardButton(_t("campaign.contribute_action"), callback_data=callback_data)])
             if target_theme.id != 0:
-                summary = f"🎯 *[{target_theme.icon} {target_theme.label}]*\n" + summary
+                summary = f"🎯 *[{target_theme.label}]*\n" + summary
             if rendition_items:
                 summary += "\n\n" + _format_rendition_results_line(rendition_items)
             is_stt_failed = bool(
@@ -1460,7 +1460,7 @@ def build_app(settings: Settings | None = None, *, profile: Any | None = None) -
                 target = theme_mgr.get_readable_kb(arg, label_match="partial")
                 user_active_themes[uid] = target.id
                 msg_text = (
-                    _t("bot.theme.selected", icon=_h(target.icon), label=_h(target.label), id=target.id)
+                    _t("bot.theme.selected", label=_h(target.label), id=target.id)
                 )
                 try:
                     await update.message.reply_text(msg_text, parse_mode="HTML")
@@ -1479,7 +1479,7 @@ def build_app(settings: Settings | None = None, *, profile: Any | None = None) -
             current_theme = theme_mgr.personal_kb()
         current_tid = current_theme.id
         lines = stale_lines + [
-            _t("bot.theme.current", icon=_h(current_theme.icon), label=_h(current_theme.label), id=current_theme.id),
+            _t("bot.theme.current", label=_h(current_theme.label), id=current_theme.id),
             "",
             _t("bot.theme.choose"),
             _t("bot.theme.choose_note"),
@@ -1488,7 +1488,7 @@ def build_app(settings: Settings | None = None, *, profile: Any | None = None) -
         for t in themes:
             mark = "✓ " if t.id == current_tid else ""
             pub_mark = "" if getattr(t, "is_public", True) else " 🔒"
-            kb.append([InlineKeyboardButton(f"{mark}{t.icon} {t.label} (#{t.id}){pub_mark}", callback_data=f"set_theme:{t.id}")])
+            kb.append([InlineKeyboardButton(f"{mark}{t.label} (#{t.id}){pub_mark}", callback_data=f"set_theme:{t.id}")])
         try:
             await update.message.reply_text(
                 "\n".join(lines),
@@ -2064,7 +2064,7 @@ def build_app(settings: Settings | None = None, *, profile: Any | None = None) -
                 await query.answer(_t("bot.theme.check_failed", error=e))
                 return
 
-            await query.answer(_t("bot.theme.picked", icon=target_theme.icon, label=target_theme.label))
+            await query.answer(_t("bot.theme.picked", label=target_theme.label))
             status_msg = query.message
             await _execute_ingest(
                 status_msg,
@@ -2324,9 +2324,9 @@ def build_app(settings: Settings | None = None, *, profile: Any | None = None) -
                 theme = theme_mgr.get_readable_kb(target_tid)
                 uid = user.id if user else 0
                 user_active_themes[uid] = theme.id
-                await query.answer(_t("bot.theme.toast", icon=theme.icon, label=theme.label))
+                await query.answer(_t("bot.theme.toast", label=theme.label))
                 msg_text = (
-                    _t("bot.theme.selected", icon=_h(theme.icon), label=_h(theme.label), id=theme.id)
+                    _t("bot.theme.selected", label=_h(theme.label), id=theme.id)
                 )
                 try:
                     await query.edit_message_text(msg_text, parse_mode="HTML")
@@ -2396,12 +2396,12 @@ def build_app(settings: Settings | None = None, *, profile: Any | None = None) -
         active_tid = active_theme.id
         active_svc = service_pool.get_service(active_tid)
 
-        await update.message.reply_text(_t("bot.search.progress", icon=active_theme.icon, label=active_theme.label))
+        await update.message.reply_text(_t("bot.search.progress", label=active_theme.label))
         try:
             result = await asyncio.to_thread(active_svc.search, clean_q)
             text = result.telegram_text()
             if active_theme.id != 0:
-                text = f"🎯 *[{active_theme.icon} {active_theme.label}]*\n\n" + text
+                text = f"🎯 *[{active_theme.label}]*\n\n" + text
         except Exception as e:  # noqa: BLE001
             text = _t("bot.search.error", error=e)
         await update.message.reply_text(text)

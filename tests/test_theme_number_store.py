@@ -247,7 +247,6 @@ def test_kb_zero_uses_db_presentation_flag_and_ignores_retired_env(tmp_path: Pat
     t0 = manager.get_kb(0)
     assert t0.presentation_enabled is False
     assert _db_row(settings, 0)["presentation_enabled"] == 0
-    assert t0.sorcerer == ""
     assert t0.db_path == str(settings.db_path)
     created = manager.define_kb("새 테마", knowledge_type="real")
     assert created.id == 1

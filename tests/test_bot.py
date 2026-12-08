@@ -1176,7 +1176,7 @@ def test_parse_message_theme_always_parses_hashtags(tmp_path: Path):
         CLAIRE_PROVIDER="mock",
     )
     tm_multi = KnowledgeBaseManager(s_multi)
-    tm_multi.define_kb("AI연구", icon="🤖", knowledge_type="real")
+    tm_multi.define_kb("AI연구", knowledge_type="real")
 
     clean, tid = parse_message_theme("안녕하세요 #1 논문입니다", tm_multi)
     assert tid == 1
@@ -1210,7 +1210,7 @@ async def test_ingest_cancellation(tmp_path: Path):
         telegram_bot_token="12345:fake_token",
     )
     tm = KnowledgeBaseManager(settings)
-    tm.define_kb("AI연구", icon="🤖", knowledge_type="real")
+    tm.define_kb("AI연구", knowledge_type="real")
 
     app = build_app(settings)
     on_ingest = next(h.callback for h in app.handlers[0] if getattr(h.callback, "__name__", "") == "on_ingest")
@@ -1269,7 +1269,7 @@ async def test_ingest_explicit_theme_tag_bypasses_prompt(tmp_path: Path, monkeyp
         telegram_bot_token="12345:fake_token",
     )
     tm = KnowledgeBaseManager(settings)
-    tm.define_kb("AI연구", icon="🤖", knowledge_type="real")
+    tm.define_kb("AI연구", knowledge_type="real")
 
     app = build_app(settings)
     on_ingest = next(h.callback for h in app.handlers[0] if getattr(h.callback, "__name__", "") == "on_ingest")
@@ -1415,7 +1415,7 @@ async def test_on_message_doc_cross_theme_switch(tmp_path: Path):
         telegram_bot_token="12345:fake_token",
     )
     tm = KnowledgeBaseManager(settings)
-    tm.define_kb("AI연구", icon="🤖", knowledge_type="real")
+    tm.define_kb("AI연구", knowledge_type="real")
     t1_settings = tm.get_settings_for_kb(1)
 
     # 테마 1에 문서 삽입
@@ -1477,7 +1477,7 @@ async def test_on_callback_rg_cross_theme(tmp_path: Path):
         telegram_bot_token="12345:fake_token",
     )
     tm = KnowledgeBaseManager(settings)
-    tm.define_kb("보조테마", icon="📁", knowledge_type="real")
+    tm.define_kb("보조테마", knowledge_type="real")
     t1_settings = tm.get_settings_for_kb(1)
 
     # 테마 1에 문서 삽입
@@ -1541,7 +1541,7 @@ async def test_on_callback_regenerate_summary(tmp_path: Path):
         telegram_bot_token="12345:fake_token",
     )
     tm = KnowledgeBaseManager(settings)
-    tm.define_kb("보조테마", icon="📁", knowledge_type="real")
+    tm.define_kb("보조테마", knowledge_type="real")
     t1_settings = tm.get_settings_for_kb(1)
 
     conn1 = dbm.connect(t1_settings.db_file)
@@ -1602,7 +1602,7 @@ async def test_on_failed_and_on_retry_theme_aware(tmp_path: Path):
         telegram_bot_token="12345:fake_token",
     )
     tm = KnowledgeBaseManager(settings)
-    tm.define_kb("특화테마", icon="🔬", knowledge_type="real")
+    tm.define_kb("특화테마", knowledge_type="real")
     t1_settings = tm.get_settings_for_kb(1)
 
     # 테마 1 DB에 inbox 실패 레코드 삽입
@@ -1836,7 +1836,7 @@ async def test_on_ingest_and_on_message_rendition_flags(tmp_path: Path, monkeypa
 
     # 3. Multi-theme flow threads renditions through pending_ingest and igt: callback.
     tm = KnowledgeBaseManager(settings)
-    t1 = tm.define_kb("AI", icon="🤖", knowledge_type="real")
+    t1 = tm.define_kb("AI", knowledge_type="real")
     monkeypatch.setattr("claire.telegram.bot.AccountThemeScope._owned", lambda self, theme: True)
     prompt_msg = AsyncMock()
     prompt_msg.edit_text = AsyncMock()

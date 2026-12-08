@@ -66,8 +66,8 @@ def test_an_update_refuses_a_name_for_a_personal_kb_and_keeps_the_other_settings
         manager.update_kb(0, label="My own name")
     with pytest.raises(ValueError, match="kb_shared_only"):
         manager.update_kb(0, description="My own description")
-    updated = manager.update_kb(0, icon="🗂")
-    assert updated.icon == "🗂"
+    updated = manager.update_kb(0, presentation_enabled=True)
+    assert updated.presentation_enabled is True
     assert _stored_label(db_file, 0) == "" and _stored_description(db_file, 0) == ""
     with use_locale("en"):
         assert manager.get_kb(0).label == "Default knowledge base"

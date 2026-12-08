@@ -223,7 +223,7 @@
     var seedIndex = Number(root.dataset.themeSeed);
     if (!Number.isInteger(seedIndex) || seedIndex < 0) throw new Error("data-theme-seed is invalid");
     var isPublic = root.dataset.themePublic === "true";
-    var meta = { ref: THEME_REF, label: root.dataset.themeLabel || "", icon: root.dataset.themeIcon || "", isPublic: isPublic };
+    var meta = { ref: THEME_REF, label: root.dataset.themeLabel || "", isPublic: isPublic };
     if (SEED_THEMES[seedIndex]) {
       var s = clone(SEED_THEMES[seedIndex]);
       meta.accounts = s.accounts;

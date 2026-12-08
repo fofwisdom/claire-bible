@@ -69,12 +69,10 @@ def _build_standalone_graph_html() -> str:
         '<div class="theme-picker-wrap" id="theme-picker-wrap" __THEME_PICKER_TITLE_ATTR__ __THEME_PICKER_STYLE_ATTR__>'
         '<label for="theme-select" class="sr-only">${t:nav.theme_select}</label>'
         '<div class="theme-select-control" id="theme-select-control" __THEME_SELECT_STYLE_ATTR__>'
-        '<span class="theme-icon" id="theme-curr-icon" aria-hidden="true">📚</span>'
         '<select id="theme-select" class="theme-select" onchange="switchKnowledgeTheme(this.value)" title="${t:ws.bar.theme_title}" aria-label="${t:nav.theme_select}"><option value="0">${t:ws.bar.theme_default}</option></select>'
         '<span class="theme-caret" aria-hidden="true">▾</span>'
         "</div>"
         '<div class="theme-plain-display" id="theme-plain-display" __THEME_PLAIN_STYLE_ATTR__>'
-        '<span class="theme-icon" id="theme-plain-icon" aria-hidden="true">__THEME_PLAIN_ICON__</span>'
         '<span class="theme-plain-label" id="theme-plain-label">__THEME_PLAIN_LABEL__</span>'
         "</div></div>"
     )
@@ -130,9 +128,6 @@ def _build_standalone_graph_html() -> str:
     config_js = """  window.__CLAIRE_CONFIG = {
     sourceBaseUrl: '__SOURCE_BASE_URL__',
     githubRepository: '__GITHUB_REPOSITORY__',
-    sorcerer: '__SORCERER__',
-    owner: '__OWNER__',
-    knowledgeManager: '__KNOWLEDGE_MANAGER__',
     themeMode: '__THEME_MODE__',
     themes: __THEMES_JSON__
   };
@@ -349,23 +344,19 @@ def render_shared_page(bundle_html: str, *, doc: dict[str, Any], ga_id: str = ""
     )
 
 
-def render_graph_page(bundle_html: str, *, base_url: str, repo: str, ga_tag: str, catalog_json: str, safe_sorcerer: str, theme_mode: str, themes_json_safe: str, picker_style_attr: str, picker_title_attr: str, select_style_attr: str, plain_style_attr: str, plain_icon: str, plain_label: str, api_base: str, root_base: str, storage_key: str) -> str:
+def render_graph_page(bundle_html: str, *, base_url: str, repo: str, ga_tag: str, catalog_json: str, theme_mode: str, themes_json_safe: str, picker_style_attr: str, picker_title_attr: str, select_style_attr: str, plain_style_attr: str, plain_label: str, api_base: str, root_base: str, storage_key: str) -> str:
     """Fill slots in a localized graph workspace bundle from plain DTO values."""
     res = (
         bundle_html.replace("__SOURCE_BASE_URL__", base_url)
         .replace("__GITHUB_REPOSITORY__", repo)
         .replace("<!-- __GA_TAG__ -->", ga_tag)
         .replace("<!-- __I18N_CATALOG__ -->", f'<script id="claire-i18n-catalog" type="application/json">{catalog_json}</script>')
-        .replace("__SORCERER__", safe_sorcerer)
-        .replace("__OWNER__", safe_sorcerer)
-        .replace("__KNOWLEDGE_MANAGER__", safe_sorcerer)
         .replace("__THEME_MODE__", theme_mode)
         .replace("__THEMES_JSON__", themes_json_safe)
         .replace("__THEME_PICKER_STYLE_ATTR__", picker_style_attr)
         .replace("__THEME_PICKER_TITLE_ATTR__", picker_title_attr)
         .replace("__THEME_SELECT_STYLE_ATTR__", select_style_attr)
         .replace("__THEME_PLAIN_STYLE_ATTR__", plain_style_attr)
-        .replace("__THEME_PLAIN_ICON__", plain_icon)
         .replace("__THEME_PLAIN_LABEL__", plain_label)
         .replace("__CLAIRE_API_BASE__", api_base)
         .replace("__CLAIRE_ROOT_BASE__", root_base)
@@ -381,15 +372,12 @@ def render_graph_page(bundle_html: str, *, base_url: str, repo: str, ga_tag: str
     return res
 
 
-def render_syndication_page(bundle_html: str, *, base_url: str, repo: str, ga_tag: str, safe_sorcerer: str, theme_mode: str, active_kb_id: str, safe_scope: str, themes_json_safe: str, storage_key: str, catalog_json: str, home_url: str | None = None, is_admin_viewer: bool = False) -> str:
+def render_syndication_page(bundle_html: str, *, base_url: str, repo: str, ga_tag: str, theme_mode: str, active_kb_id: str, safe_scope: str, themes_json_safe: str, storage_key: str, catalog_json: str, home_url: str | None = None, is_admin_viewer: bool = False) -> str:
     """Fill slots in a localized syndication bundle from plain DTO values."""
     rendered = (
         bundle_html.replace("__SOURCE_BASE_URL__", base_url)
         .replace("__GITHUB_REPOSITORY__", repo)
         .replace("<!-- __GA_TAG__ -->", ga_tag)
-        .replace("__SORCERER__", safe_sorcerer)
-        .replace("__OWNER__", safe_sorcerer)
-        .replace("__KNOWLEDGE_MANAGER__", safe_sorcerer)
         .replace("__THEME_MODE__", theme_mode)
         .replace("__ACTIVE_THEME_ID__", active_kb_id)
         .replace("__AUTH_SCOPE__", safe_scope)

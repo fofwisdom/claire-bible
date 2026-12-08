@@ -5768,10 +5768,6 @@ components:
           default: ""
           title: Description
           type: string
-        icon:
-          default: "📁"
-          title: Icon
-          type: string
         is_public:
           default: true
           title: "Is Public"
@@ -5779,10 +5775,6 @@ components:
         ga_measurement_id:
           default: ""
           title: "Ga Measurement Id"
-          type: string
-        sorcerer:
-          default: ""
-          title: Sorcerer
           type: string
         presentation_enabled:
           default: false
@@ -9822,9 +9814,6 @@ components:
         description:
           title: Description
           type: string
-        icon:
-          title: Icon
-          type: string
         is_personal:
           title: "Is Personal"
           type: boolean
@@ -9903,12 +9892,6 @@ components:
           default: ""
           title: "Embed Model"
           type: string
-        sorcerer:
-          anyOf:
-            - type: string
-            - type: "null"
-          default: null
-          title: Sorcerer
         ga_measurement_id:
           anyOf:
             - type: string
@@ -9931,7 +9914,6 @@ components:
         - number
         - label
         - description
-        - icon
         - is_personal
         - is_shared
         - is_public
@@ -11249,12 +11231,6 @@ components:
             - type: "null"
           default: null
           title: Description
-        icon:
-          anyOf:
-            - type: string
-            - type: "null"
-          default: null
-          title: Icon
         is_public:
           anyOf:
             - type: boolean
@@ -11267,12 +11243,6 @@ components:
             - type: "null"
           default: null
           title: "Ga Measurement Id"
-        sorcerer:
-          anyOf:
-            - type: string
-            - type: "null"
-          default: null
-          title: Sorcerer
         presentation_enabled:
           anyOf:
             - type: boolean

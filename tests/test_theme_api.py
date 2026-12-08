@@ -95,14 +95,14 @@ def test_define_theme_requires_owner(theme_app_client):
     # 3. owner 사용자 생성 시도 -> 201 Created
     resp = client.post(
         "/kb",
-        json={"knowledge_type": "real", "label": "기술 및 AI", "description": "소프트웨어", "icon": "💻"},
+        json={"knowledge_type": "real", "label": "기술 및 AI", "description": "소프트웨어"},
         headers=owner_headers,
     )
     assert resp.status_code == 201
     theme_data = resp.json()["knowledge_base"]
     assert theme_data["id"] == 1
     assert theme_data["label"] == "기술 및 AI"
-    assert theme_data["icon"] == "💻"
+    assert "icon" not in theme_data
 
 
 def test_theme_data_isolation_ingest_and_search(theme_app_client):
@@ -112,7 +112,7 @@ def test_theme_data_isolation_ingest_and_search(theme_app_client):
     # 1. owner로 새 테마(id: 1) 정의
     client.post(
         "/kb",
-        json={"knowledge_type": "real", "label": "기술 및 AI", "icon": "💻"},
+        json={"knowledge_type": "real", "label": "기술 및 AI"},
         headers=owner_headers,
     )
 
@@ -159,12 +159,11 @@ def test_theme_update_label(theme_app_client):
     # 레이블 수정
     patch_resp = client.patch(
         f"/kb/{kb_number(settings, 1)}/",
-        json={"label": "변경된 이름", "icon": "🚀"},
+        json={"label": "변경된 이름"},
         headers=owner_headers,
     )
     assert patch_resp.status_code == 200
     assert patch_resp.json()["knowledge_base"]["label"] == "변경된 이름"
-    assert patch_resp.json()["knowledge_base"]["icon"] == "🚀"
 
     # 목록 조회 시 변경된 레이블 반영 확인
     themes = kb_list(client)
@@ -220,7 +219,7 @@ def test_cross_theme_create_share_route(theme_app_client):
     owner_headers = bearer_headers(settings, scope="owner")
 
     # 1. 새 테마(id: 1) 정의 및 테마 1에 문서 적재
-    client.post("/kb", json={"knowledge_type": "real", "label": "AI 연구", "icon": "🤖"}, headers=owner_headers)
+    client.post("/kb", json={"knowledge_type": "real", "label": "AI 연구"}, headers=owner_headers)
     ingest_resp = seed(settings, 1, "테마 1 전용 공유 대상 문서")
     assert ingest_resp.error is None
     doc_id = client.get(kb_url(settings, 1, "/documents")).json()["documents"][0]["id"]
@@ -253,7 +252,7 @@ def test_cross_theme_document_detail_route(theme_app_client):
     owner_headers = bearer_headers(settings, scope="owner")
 
     # 1. 새 테마(id: 1) 생성 및 문서 적재
-    client.post("/kb", json={"knowledge_type": "real", "label": "보안 연구", "icon": "🛡️"}, headers=owner_headers)
+    client.post("/kb", json={"knowledge_type": "real", "label": "보안 연구"}, headers=owner_headers)
     seed(settings, 1, "보안 분석 상세 문서 본문")
     doc_id = client.get(kb_url(settings, 1, "/documents")).json()["documents"][0]["id"]
 
@@ -303,49 +302,36 @@ def test_old_share_link_redirects_to_the_document_permalink(theme_app_client):
     assert client.get("/p?s=" + ("x" * 24)).status_code == 404
 
 
-def test_theme_knowledge_manager_api(theme_app_client):
-    """테마 지식 관리자(sorcerer/knowledge_manager) 정의, 수정, 조회 API 검증."""
+def test_theme_retired_fields_ignored_by_api(theme_app_client):
+    """Verify retired icon, sorcerer, and knowledge_manager fields are ignored and omitted by KB endpoints."""
     client, settings = theme_app_client
     owner_headers = bearer_headers(settings, scope="owner")
 
-    # 1. 테마 생성 시 sorcerer 지정
     resp = client.post(
         "/kb",
-        json={"knowledge_type": "real", "label": "보안 연구", "sorcerer": "sec_officer"},
+        json={"knowledge_type": "real", "label": "보안 연구", "icon": "🛡️", "sorcerer": "sec_officer"},
         headers=owner_headers,
     )
     assert resp.status_code == 201
     created = resp.json()["knowledge_base"]
-    assert created["sorcerer"] == "sec_officer"
-    assert created["knowledge_manager"] == "sec_officer"
+    for retired in ("icon", "sorcerer", "knowledge_manager"):
+        assert retired not in created
     tid = created["id"]
 
-    # 2. GET /themes 조회 시 테마별 지식 관리자 및 기본 지식 관리자 반환 검증
     themes = kb_list(client, headers=owner_headers)
-    theme0 = next(t for t in themes if t["id"] == 0)
-    theme_sec = next(t for t in themes if t["id"] == tid)
-    assert theme0["knowledge_manager"] == ""
-    assert theme_sec["sorcerer"] == "sec_officer"
-    assert theme_sec["knowledge_manager"] == "sec_officer"
+    for item in themes:
+        for retired in ("icon", "sorcerer", "effective_sorcerer", "knowledge_manager"):
+            assert retired not in item
 
-    # 3. PATCH /themes 로 지식 관리자 변경
     patch_resp = client.patch(
         f"/kb/{kb_number(settings, tid)}/",
-        json={"sorcerer": "lead_auditor"},
+        json={"icon": "🚀", "sorcerer": "lead_auditor", "knowledge_manager": "chief_trust"},
         headers=owner_headers,
     )
     assert patch_resp.status_code == 200
-    assert patch_resp.json()["knowledge_base"]["sorcerer"] == "lead_auditor"
-    assert patch_resp.json()["knowledge_base"]["knowledge_manager"] == "lead_auditor"
-
-    # 4. The field name is ``sorcerer`` only. An old alias (``knowledge_manager``) is an unknown field and is ignored (CT23).
-    patch_resp2 = client.patch(
-        f"/kb/{kb_number(settings, tid)}/",
-        json={"knowledge_manager": "chief_trust"},
-        headers=owner_headers,
-    )
-    assert patch_resp2.status_code == 200
-    assert patch_resp2.json()["knowledge_base"]["sorcerer"] == "lead_auditor"
+    patched = patch_resp.json()["knowledge_base"]
+    for retired in ("icon", "sorcerer", "knowledge_manager"):
+        assert retired not in patched
 
 
 

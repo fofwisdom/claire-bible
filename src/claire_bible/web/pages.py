@@ -86,29 +86,6 @@ def shared_html(doc: dict, settings: Any = None, *, base_url: str = "", share_to
     ))
 
 
-def _resolve_sorcerer_name(s: Any, *, theme: Any | None = None, account_id: int | None = None) -> str:
-    explicit = str(getattr(theme, "sorcerer", "") or "").strip() if theme is not None else ""
-    if explicit:
-        return explicit
-    target_account = getattr(theme, "account_id", None) if theme is not None else None
-    if target_account is None:
-        target_account = account_id
-    db_file = getattr(s, "db_file", None)
-    if target_account is None or db_file is None or not Path(db_file).is_file():
-        return ""
-    try:
-        from claire.store import db as dbm
-
-        conn = dbm.connect_existing(Path(db_file), readonly=True)
-        try:
-            row = conn.execute("SELECT display_name FROM accounts WHERE id = ?", (int(target_account),)).fetchone()
-            return str(row[0] or "").strip() if row is not None else ""
-        finally:
-            conn.close()
-    except Exception:
-        return ""
-
-
 def render_graph_html(settings: Any = None, *, include_private: bool = True, theme: Any | None = None, host: str | None = None, request: Any | None = None, bootstrap: dict[str, str] | None = None, account_id: int | None = None) -> str:
     """Hydrate settings, themes, and locale data into the workspace graph HTML."""
     if settings is None:
@@ -150,7 +127,6 @@ def render_graph_html(settings: Any = None, *, include_private: bool = True, the
     if account_id is None:
         account_id = 1
 
-    safe_sorcerer = _html.escape(_resolve_sorcerer_name(s, theme=theme, account_id=account_id), quote=True)
     theme_mode = "multi"
     if getattr(s, "db_file", None) is not None or getattr(s, "db_path", None) is not None:
         from claire.store.knowledge_base import get_kb_manager
@@ -184,15 +160,12 @@ def render_graph_html(settings: Any = None, *, include_private: bool = True, the
                 "seq": 0,
                 "label": personal_kb_label(),
                 "description": "",
-                "icon": "🌐",
                 "db_path": "",
                 "is_personal": True,
                 "is_public": False,
                 "knowledge_type": None,
                 "fqdn": "",
                 "ga_measurement_id": "",
-                "sorcerer": "",
-                "knowledge_manager": "",
                 "presentation_enabled": False,
             }
         ]
@@ -229,7 +202,6 @@ def render_graph_html(settings: Any = None, *, include_private: bool = True, the
         picker_title_attr = f'title="지식 테마: {_html.escape(getattr(theme, "label", "") or "", quote=True)}"'
         select_style_attr = 'style="display:none"'
         plain_style_attr = 'style="display:inline-flex"'
-        plain_icon = _html.escape(getattr(theme, "icon", None) or "📚")
         plain_label = _html.escape(getattr(theme, "label", None) or "")
     else:
         if len(themes_list) > 1:
@@ -239,7 +211,6 @@ def render_graph_html(settings: Any = None, *, include_private: bool = True, the
         picker_title_attr = f'title="{_html.escape(t("ws.bar.theme_title"), quote=True)}"'
         select_style_attr = ""
         plain_style_attr = 'style="display:none"'
-        plain_icon = "📚"
         plain_label = ""
 
     return with_root_time_zone(_bible_pages.render_graph_page(
@@ -248,14 +219,12 @@ def render_graph_html(settings: Any = None, *, include_private: bool = True, the
         repo=repo,
         ga_tag=ga_tag,
         catalog_json=browser_catalog_json(),
-        safe_sorcerer=safe_sorcerer,
         theme_mode=theme_mode,
         themes_json_safe=themes_json_safe,
         picker_style_attr=picker_style_attr,
         picker_title_attr=picker_title_attr,
         select_style_attr=select_style_attr,
         plain_style_attr=plain_style_attr,
-        plain_icon=plain_icon,
         plain_label=plain_label,
         api_base=api_base,
         root_base=root_base,
@@ -318,7 +287,6 @@ def _render_syndication_bundle(bundle_html: str, settings: Any = None, *, includ
         except Exception:
             pass
 
-    safe_sorcerer = _html.escape(_resolve_sorcerer_name(s, theme=theme, account_id=caller_account_id or 1), quote=True)
     theme_mode = "multi"
     from claire.store.knowledge_base import get_kb_manager
 
@@ -360,7 +328,6 @@ def _render_syndication_bundle(bundle_html: str, settings: Any = None, *, includ
         base_url=base_url,
         repo=repo,
         ga_tag=ga_tag,
-        safe_sorcerer=safe_sorcerer,
         theme_mode=theme_mode,
         active_kb_id=active_kb_id,
         safe_scope=safe_scope,

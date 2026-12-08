@@ -71,7 +71,6 @@ class KnowledgeBaseSummary(SealedModel):
     number: str | None
     label: str
     description: str
-    icon: str
     is_personal: bool
     is_shared: bool
     is_public: bool
@@ -90,7 +89,6 @@ class KnowledgeBaseSummary(SealedModel):
     archived_at: float | None = None
     embed_provider: str = ""
     embed_model: str = ""
-    sorcerer: str | None = None
     ga_measurement_id: str | None = None
     reembed_required: bool | None = None
     active_moderators: int | None = None
@@ -111,10 +109,8 @@ class CreateKnowledgeBaseRequest(InputModel):
     label: str = Field(min_length=1, max_length=200)
     knowledge_type: Literal["real", "fictional"]
     description: str = ""
-    icon: str = "📁"
     is_public: bool = True
     ga_measurement_id: str = ""
-    sorcerer: str = ""
     presentation_enabled: bool = False
     seed_entities: list[str] | None = None
 
@@ -124,10 +120,8 @@ class UpdateKnowledgeBaseRequest(InputModel):
 
     label: str | None = None
     description: str | None = None
-    icon: str | None = None
     is_public: bool | None = None
     ga_measurement_id: str | None = None
-    sorcerer: str | None = None
     presentation_enabled: bool | None = None
     join_policy: str | None = None
     knowledge_type: Literal["real", "fictional"] | None = None

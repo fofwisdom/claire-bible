@@ -23,9 +23,9 @@ def test_theme_web_ui_elements_in_template_and_graph_html(tmp_path: Path):
     # 1. Header theme selector
     assert 'id="theme-picker-wrap"' in html
     assert 'id="theme-select"' in html
-    assert 'id="theme-curr-icon"' in html
+    assert 'id="theme-curr-icon"' not in html
     assert 'id="theme-plain-display"' in html
-    assert 'id="theme-plain-icon"' in html
+    assert 'id="theme-plain-icon"' not in html
     assert 'id="theme-plain-label"' in html
     assert 'onchange="switchKnowledgeTheme(this.value)"' in html
 
@@ -88,13 +88,12 @@ def test_theme_web_multi_mode_inlining(tmp_path: Path):
         db_path=str(tmp_path / "claire.db"),
     )
     tm = KnowledgeBaseManager(s)
-    tm.define_kb("AI 및 로보틱스", description="인공지능 연구", icon="🤖", knowledge_type="real")
+    tm.define_kb("AI 및 로보틱스", description="인공지능 연구", knowledge_type="real")
 
     html = render_graph_html(s)
     assert "themeMode: 'multi'" in html
     assert 'id="theme-picker-wrap" title="Select the knowledge theme (change the database)" style="display:inline-flex"' in html
     assert 'AI 및 로보틱스' in html
-    assert '🤖' in html
 
 
 def test_theme_selector_ux_and_modification_features(tmp_path: Path):
@@ -117,7 +116,8 @@ def test_theme_selector_ux_and_modification_features(tmp_path: Path):
     assert "updateThemeFromUI" in html
     assert "editthemep-label-" in html
     assert "editthemep-desc-" in html
-    assert "editthemep-icon-" in html
+    assert "editthemep-icon-" not in html
+    assert 'id="newthemep-icon"' not in html
     assert "editthemep-pub-" in html
     assert '<span data-icon="edit"></span> ${esc(trKey("console.js.panels.themes.edit"))}' in html
 
@@ -147,33 +147,32 @@ def test_theme_web_has_no_focus_controls(tmp_path: Path):
     assert 'id="btn-ingest-create-kb"' in graph_html
 
 
-def test_theme_web_knowledge_manager_display(tmp_path: Path):
-    """테마 관리에서 테마 지식베이스의 '지식 관리자' 표시 및 UI 요소 검증."""
+def test_theme_web_retired_icon_and_knowledge_manager_absent(tmp_path: Path):
+    """Verify retired KB icon and per-KB knowledge manager UI elements are absent."""
     from claire.store.knowledge_base import KnowledgeBaseManager
 
     s = Settings(
         db_path=str(tmp_path / "claire.db"),
     )
     tm = KnowledgeBaseManager(s)
-    tm.define_kb("일반 테마", knowledge_type="real")  # 기본 관리자 상속
-    tm.define_kb("특화 테마", sorcerer="specialist_lee", knowledge_type="real")  # 개별 관리자 지정
+    tm.define_kb("일반 테마", knowledge_type="real")
 
     graph_html = render_graph_html(s, include_private=True)
     html = MANAGE_PANELS_JS
 
-    # 1. 테마 관리 UI 렌더링 내 지식 관리자 표시 로직 탑재 확인
-    assert '${esc(trKey("console.js.panels.themes.manager_prefix"))} ${esc(effMgr)}' in html
+    for marker in (
+        "editthemep-sorcerer-",
+        "newthemep-sorcerer",
+        "editthemep-icon-",
+        "newthemep-icon",
+        "console.js.panels.themes.opt_manager",
+        "console.js.panels.themes.opt_icon",
+        "console.js.panels.themes.manager_prefix",
+    ):
+        assert marker not in html, marker
 
-    # 2. 테마 설정 옵션 상세 뷰(theme-options-view)에 지식 관리자 항목 확인
-    assert '<div>• <b>${esc(trKey("console.js.panels.themes.opt_manager"))}</b>:' in html
-
-    # 3. 테마 수정 폼 및 새 테마 추가 폼에 지식 관리자 입력 필드 확인
-    assert "editthemep-sorcerer-" in html
-    assert 'id="newthemep-sorcerer"' in html
-
-    # 4. updateDrawerManager 함수를 통해 테마 선택/전환 시 drawerfooter의 지식 관리자 실시간 업데이트 로직 탑재 확인
-    assert "function updateDrawerManager(currentTheme)" in graph_html
-    assert "updateDrawerManager(current)" in graph_html
+    for marker in ("updateDrawerManager", 'id="drawermanager"', 'id="theme-curr-icon"', 'id="theme-plain-icon"'):
+        assert marker not in graph_html, marker
 
 
 
