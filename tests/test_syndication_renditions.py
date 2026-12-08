@@ -47,9 +47,9 @@ def test_count_visible_opinions_counts_non_hidden_rows(tmp_path: Path) -> None:
         _insert_opinion(conn, f"{origin}/ap/objects/103", "https://remote.example/n/6", hidden_at=1000.0)
         conn.commit()
 
-        assert opinions_store.count_visible_opinions(conn, []) == {}
-        assert opinions_store.count_visible_opinions(conn, [101, 102, 103, 104], origin=origin) == {101: 2, 102: 1, 103: 0, 104: 0}
-        assert opinions_store.count_visible_opinions(conn, [101, 102, 103, 104]) == {101: 2, 102: 2, 103: 0, 104: 0}
+        assert opinions_store.count_visible_opinions(conn, [], hides_author=None) == {}
+        assert opinions_store.count_visible_opinions(conn, [101, 102, 103, 104], origin=origin, hides_author=None) == {101: 2, 102: 1, 103: 0, 104: 0}
+        assert opinions_store.count_visible_opinions(conn, [101, 102, 103, 104], hides_author=None) == {101: 2, 102: 2, 103: 0, 104: 0}
     finally:
         conn.close()
 

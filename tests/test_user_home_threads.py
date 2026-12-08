@@ -334,7 +334,7 @@ def test_home_timeline_replies_preview_and_reply_to_variants(tmp_path: Path) -> 
     conn = dbm.connect_existing(settings.db_file, readonly=True)
     client = client_db.connect_client_existing(client_db.client_db_path(settings.db_file), readonly=True)
     try:
-        tl = build_user_home_timeline(conn, client, account=alice, origin=PUBLIC_URL, limit=20)
+        tl = build_user_home_timeline(conn, client, account=alice, origin=PUBLIC_URL, limit=20, reader_account_id=None)
         unit_root = next(it for it in tl["items"] if it["id"] == str(root_note.public_id))
         assert unit_root["reply_preview"][0]["frame_url"].startswith(f"/@alice_home/posts/{root_note.public_id}/thread/")
     finally:
@@ -727,7 +727,7 @@ def test_user_home_thread_16_ancestor_cap_and_direct_frame_helper(tmp_path: Path
     client = client_db.connect_client_existing(client_db.client_db_path(settings.db_file))
     try:
         alice = accounts_store.AccountStore(conn).get(alice_id)
-        thread = build_user_home_thread(conn, client, account=alice, post_id=note.public_id, origin=PUBLIC_URL)
+        thread = build_user_home_thread(conn, client, account=alice, post_id=note.public_id, origin=PUBLIC_URL, reader_account_id=None)
         assert thread is not None
         assert len(thread["ancestors"]) == 16
         assert thread["ancestors"][0]["iri"] == "https://remote.example/a/2"
@@ -740,6 +740,7 @@ def test_user_home_thread_16_ancestor_cap_and_direct_frame_helper(tmp_path: Path
             post_id=note.public_id,
             key=opinions_store.opinion_key("https://remote.example/a/17"),
             origin=PUBLIC_URL,
+            reader_account_id=None,
         )
         assert loaded is not None and loaded.opinion_iri == "https://remote.example/a/17"
     finally:
@@ -789,3 +790,64 @@ def test_user_home_thread_usercontent_frame_url_and_openapi_exclusions(tmp_path:
         tl = tc.get("/@alice_home/home-timeline?limit=20").json()
         tl_note = next(it for it in tl["items"] if it["id"] == str(note.public_id))
         assert tl_note["reply_preview"][0]["frame_url"].startswith(f"http://{uc_host}/render/opinion/")
+
+
+def test_limit_hides_the_replies_of_the_domain_on_the_user_home_from_a_reader_that_does_not_follow_the_author(tmp_path: Path) -> None:
+    """The severity ``limit`` (FEDERATED_SERVER_MANAGEMENT_DESIGN.md Section 8.3) on the public User Home: the thread, its counts, the frame route, the timeline, and the opinion count of an account."""
+    from claire.federation import moderation
+
+    settings, alice_id = _prepare(tmp_path)
+    bob_id = _create_extra_actor(settings, public_id=444444444445, username="bob_reader", display_name="Bob Reader")
+    old_now = time.time() - 3600.0
+    note = _create_note(settings, account_id=alice_id, content_text="Root", now=old_now)
+    note_iri = f"{PUBLIC_URL}/ap/objects/{note.public_id}"
+    limited_actor = "https://sub.limited.example/users/fan"
+    limited = _opinion_payload(object_iri=note_iri, iri="https://sub.limited.example/notes/1", in_reply_to=note_iri, author_iri=limited_actor, author_name="Fan", author_handle="@fan@sub.limited.example", content_html="<p>Limited</p>", published_at=old_now + 1)
+    other = _opinion_payload(object_iri=note_iri, iri="https://other.example/notes/1", in_reply_to=note_iri, author_iri="https://other.example/users/x", author_name="X", author_handle="@x@other.example", content_html="<p>Other</p>", published_at=old_now + 2)
+    client = client_db.connect_client_db(client_db.client_db_path(settings.db_file))
+    try:
+        opinions_store.store_objects(client, note_iri, [limited, other], quoting=set(), delivered=set(), now=old_now)
+        following, _new = client_store.add_following(client, account_id=bob_id, request="@fan@sub.limited.example", now=old_now)
+        client_store.resolve_following(client, following.id, actor_iri=limited_actor, actor_type="Person", inbox_iri=f"{limited_actor}/inbox", shared_inbox_iri=None, display_name="Fan", now=old_now)
+        client_store.set_following_state(client, following.id, "accepted", now=old_now)
+        client.commit()
+    finally:
+        client.close()
+    conn = dbm.connect_existing(settings.db_file)
+    try:
+        federation_store.set_moderation_rule(conn, "limited.example", severity="limit", reject_media=False, reject_reports=False, obfuscate=False, note="", public_comment="", by=1, now=old_now)
+        conn.commit()
+    finally:
+        conn.close()
+    limited_key = opinions_store.opinion_key(limited["object_iri"])
+
+    conn = dbm.connect_existing(settings.db_file, readonly=True)
+    client = client_db.connect_client_existing(client_db.client_db_path(settings.db_file))
+    try:
+        alice = accounts_store.AccountStore(conn).get(alice_id)
+        for reader, expected in ((None, [other["object_iri"]]), (alice_id, [other["object_iri"]]), (bob_id, [limited["object_iri"], other["object_iri"]])):
+            thread = build_user_home_thread(conn, client, account=alice, post_id=note.public_id, origin=PUBLIC_URL, reader_account_id=reader)
+            assert thread is not None
+            assert [r["iri"] for r in thread["replies"]] == expected, reader
+            assert thread["counts"]["replies"] == len(expected)
+            timeline = build_user_home_timeline(conn, client, account=alice, origin=PUBLIC_URL, limit=20, reader_account_id=reader)
+            item = next(i for i in timeline["items"] if int(i["id"]) == note.public_id)
+            assert item["replies"] == len(expected)
+            frame = load_user_home_thread_frame(conn, client, account=alice, post_id=note.public_id, key=limited_key, origin=PUBLIC_URL, reader_account_id=reader)
+            assert (frame is not None) == (limited["object_iri"] in expected)
+            # The count of the opinions of an account does not count an opinion that the account does not see.
+            counted = opinions_store.count_visible_opinions(client, [note.public_id], origin=PUBLIC_URL, hides_author=lambda author, r=reader: moderation.limit_hides(conn, client, account_id=r, author_iri=author))
+            assert counted == {note.public_id: len(expected)}
+    finally:
+        client.close()
+        conn.close()
+
+    # The public routes: a reader that is not signed in gets no reply and no frame of the limited author; a reader that follows the author gets both.
+    app = server.create_app(settings, SimpleNamespace(provider=SimpleNamespace(name="stub")))
+    with TestClient(app, base_url=PUBLIC_URL) as tc:
+        anon = tc.get(f"/@alice_home/posts/{note.public_id}/thread").json()
+        assert [r["iri"] for r in anon["replies"]] == [other["object_iri"]] and anon["counts"]["replies"] == 1
+        assert tc.get(f"/@alice_home/posts/{note.public_id}/thread/{limited_key}").status_code == 404
+        bob_hdrs = _hdrs(_session(settings, bob_id))
+        assert tc.get(f"/@alice_home/posts/{note.public_id}/thread", headers=bob_hdrs).json()["counts"]["replies"] == 2
+        assert tc.get(f"/@alice_home/posts/{note.public_id}/thread/{limited_key}", headers=bob_hdrs).status_code == 200

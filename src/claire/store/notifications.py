@@ -12,6 +12,7 @@ import sqlite3
 import time
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Callable, Final, Iterable
+from urllib.parse import urlsplit
 
 if TYPE_CHECKING:
     from .secrets import SecretService
@@ -228,6 +229,10 @@ REMOTE_NAME_PARAMS: Final[dict[str, tuple[str, ...]]] = {
 }
 
 
+# The parameter that keeps the actor address of a notification whose label can be a handle (kind ``ap_mention``, ``notifications.events.ap_mention``).
+ACTOR_ADDRESS_PARAM: Final[str] = "actor_iri"
+
+
 def _label_host(label: Any) -> str | None:
     """The host of a label ``name@host`` or ``host``, lowercase, or ``None`` for an empty label."""
     if not isinstance(label, str) or not label.strip():
@@ -235,8 +240,22 @@ def _label_host(label: Any) -> str | None:
     return label.strip().rsplit("@", 1)[-1].lower().removesuffix(".")
 
 
+def _address_host(value: Any) -> str | None:
+    """The host of an actor address (``https://host/...``), lowercase, or ``None``."""
+    if not isinstance(value, str) or not value.strip():
+        return None
+    try:
+        host = urlsplit(value.strip()).hostname
+    except ValueError:
+        return None
+    return None if not host else host.lower().removesuffix(".")
+
+
 def notifications_naming_hosts(conn: sqlite3.Connection, match_host: Callable[[str], bool]) -> list[int]:
-    """Return the numbers of the notifications that name an actor or a knowledge base of a host for which ``match_host`` is true (FEDERATED_SERVER_MANAGEMENT_DESIGN.md Sections 8.3 and 9). Only the parameters of ``REMOTE_NAME_PARAMS`` are read. No row changes."""
+    """Return the numbers of the notifications that name an actor or a knowledge base of a host for which ``match_host`` is true (FEDERATED_SERVER_MANAGEMENT_DESIGN.md Sections 8.3 and 9). Only the parameters of ``REMOTE_NAME_PARAMS`` are read. No row changes.
+
+    A notification with the parameter ``ACTOR_ADDRESS_PARAM`` (the actor address) is found by the host of that address: the label of the actor can be a handle whose host (the WebFinger domain) is not the host of the actor. An older notification without that parameter is found by the host of its label.
+    """
     kinds = sorted(REMOTE_NAME_PARAMS)
     found: list[int] = []
     for notification_id, kind, params_json in conn.execute(f"SELECT id, kind, params_json FROM notifications WHERE kind IN ({','.join('?' for _ in kinds)}) ORDER BY id", kinds):
@@ -246,7 +265,10 @@ def notifications_naming_hosts(conn: sqlite3.Connection, match_host: Callable[[s
             continue
         if not isinstance(params, dict):
             continue
-        hosts = (_label_host(params.get(key)) for key in REMOTE_NAME_PARAMS[str(kind)])
+        if ACTOR_ADDRESS_PARAM in params:
+            hosts = [_address_host(params.get(ACTOR_ADDRESS_PARAM))]
+        else:
+            hosts = [_label_host(params.get(key)) for key in REMOTE_NAME_PARAMS[str(kind)]]
         if any(host is not None and match_host(host) for host in hosts):
             found.append(int(notification_id))
     return found

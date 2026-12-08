@@ -5,7 +5,7 @@
 //
 // Phases:
 // - fail: the client task of Claire (Reject of the follower dan) goes to the inbox of dan, which refuses the two signature forms. The report gives Claire the failed delivery.
-// - days: reports of failed deliveries on six earlier UTC days (the clock of the report) make the server unavailable. Then the sidecar gives no follower on dead.example as a recipient, and no request goes to dead.example.
+// - days: reports of failed deliveries on six later UTC days (the clock of the report) make the server unavailable. Then the sidecar gives no follower on dead.example as a recipient, and no request goes to dead.example.
 // - recover: dan sends a signed Follow. The sidecar gives it to Claire, sends the Accept, and the report gives Claire the good delivery.
 //
 // Environment: CLAIRE_FEDIFY_SOCKET, CLAIRE_FEDIFY_SERVICE_KEY_FILE, E2E_ACTOR (public ID of the local actor), E2E_PHASE.
@@ -60,11 +60,11 @@ Deno.test(`the availability of another server with a real Claire: ${Deno.env.get
       assert.deepEqual(posts(), [`POST ${DAN}/inbox`, `POST ${DAN}/inbox`]);
       await sidecar.runServerReports();
     } else if (phase === "days") {
-      // Six reports with failed deliveries on six earlier UTC days. The seventh different day makes the server unavailable (decision A1); only the last report names it.
+      // Six reports with failed deliveries on the six UTC days after the first failure, in the order of time: Claire counts only a day that is later than the last counted day. The seventh different day makes the server unavailable (decision A1); only the last report names it.
       const now = Date.now() / 1000;
       const made: string[][] = [];
       for (let day = 1; day <= 6; day += 1) {
-        const at = now - day * 86400;
+        const at = now + day * 86400;
         made.push((await api.deliveryResults([{ host: DEAD, succeeded: 0, failed: 1, last_success_at: null, last_failure_at: at, last_error: "timeout" }])).unavailable);
       }
       assert.deepEqual(made, [[], [], [], [], [], [DEAD]]);

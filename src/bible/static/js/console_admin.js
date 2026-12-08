@@ -851,8 +851,8 @@
   var UNAVAILABLE_FAILURE_DAYS = 7;
   // The keys of server_purge.server_counts. A purge deletes the data of each key (design Section 9).
   var SERVER_COUNT_KEYS = ["followers", "following", "timeline_items", "opinions", "reactions", "quote_authorizations", "notifications", "media_entries", "client_tasks", "knowledge_bases", "listed_documents", "kb_followers", "kb_follows", "offers", "grants", "outbox_tasks", "journal_rows", "renditions", "document_copies"];
-  // The data that a new "suspend" deletes (design Section 8.3). The copies of documents in knowledge bases stay (decision A6).
-  var SUSPEND_COUNT_KEYS = ["followers", "following", "timeline_items", "opinions", "reactions", "quote_authorizations", "notifications", "media_entries"];
+  // The keys of server_purge.suspend_counts that "suspend" deletes (design Section 8.3), for the domain and each subdomain. The copies of documents in knowledge bases stay (decision A6).
+  var SUSPEND_COUNT_KEYS = ["followers", "following", "timeline_items", "opinions", "reactions", "quote_authorizations", "notifications", "media_entries", "knowledge_bases", "listed_documents", "kb_followers"];
   // The numbers of the overview card.
   var OVERVIEW_COUNT_KEYS = ["followers", "following", "timeline_items", "opinions", "media_entries", "media_bytes", "document_copies"];
   var SEVERITIES = ["none", "limit", "suspend"];
@@ -995,6 +995,8 @@
       ];
       return cui.card({
         id: "admin-server-availability",
+        // The detail column is narrow: the card keeps its head above its body, as the other subcards of the detail (console_shell.js splits a card with a heading and controls into two columns).
+        split: false,
         title: tr(S + "availability.title"),
         icon: "pulse",
         badgeHtml: cui.pill(tr(S + "availability." + state), AVAILABILITY_TONE[state], "", { "data-server-availability": state }),
@@ -1024,7 +1026,7 @@
         cui.toggleRow({ id: "admin-server-reject-reports", label: tr(S + "option.reject_reports"), desc: tr(S + "option.reject_reports_desc") + " " + tr(S + "option.reject_reports_now"), checked: r.reject_reports, disabled: suspend, attrs: { name: "reject_reports", "data-moderation-option": "reject_reports" } }) +
         cui.toggleRow({ id: "admin-server-obfuscate", label: tr(S + "option.obfuscate"), descHtml: esc(tr(S + "option.obfuscate_desc")) + ' <code class="pref-mono" data-obfuscated-domain>' + esc(d.obfuscated_domain) + "</code> " + esc(tr(S + "option.obfuscate_no_list")), checked: r.obfuscate, attrs: { name: "obfuscate", "data-moderation-option": "obfuscate" } });
       var parentNote = applied && applied.domain !== s.domain ? cui.notice(esc(tr(S + "rule_of_parent", { domain: applied.domain, severity: severityLabel(applied.severity) })), "warn", "", { "data-server-note": "parent_rule" }) : "";
-      return '<form class="console-subcard" id="admin-server-moderation" novalidate>' +
+      return '<form class="console-subcard no-split" id="admin-server-moderation" novalidate>' +
         '<div class="console-card-head"><h2>' + cui.icon("shield") + " " + esc(tr(S + "moderation.title")) + " " + cui.pill(severityLabel(d.rule ? d.rule.severity : "none"), SEVERITY_TONE[d.rule ? d.rule.severity : "none"], "", { "data-server-severity": d.rule ? d.rule.severity : "none" }) + "</h2></div>" +
         parentNote +
         '<fieldset class="console-fieldset" id="admin-server-severity"><legend>' + esc(tr(S + "moderation.severity")) + '</legend><div class="console-radio-list">' + radios + "</div></fieldset>" +
@@ -1121,7 +1123,7 @@
       st.detailError = null;
       drawDetail();
       if (!domain) return Promise.resolve();
-      // GET …/servers/{domain} gives {"server", "rule", "obfuscated_domain", "counts", "knowledge"} (federation_servers.py, server_get).
+      // GET …/servers/{domain} gives {"server", "rule", "obfuscated_domain", "counts", "suspend_counts", "knowledge"} (federation_servers.py, server_get).
       return ui.request(serverUrl(domain)).then(function (r) {
         if (domain !== st.selected) return;
         st.detail = r.ok ? r.data : null;
@@ -1214,7 +1216,7 @@
 
     var confirmSuspend = function (form, rule) {
       var d = st.detail;
-      var bodyHtml = "<p>" + esc(tr(S + "suspend.intro", { domain: d.server.domain })) + "</p>" + deletionList(d.counts, SUSPEND_COUNT_KEYS, "data-suspend-counts") + cui.notice(esc(tr(S + "suspend.copies_stay")), "info");
+      var bodyHtml = "<p>" + esc(tr(S + "suspend.intro", { domain: d.server.domain })) + "</p>" + deletionList(d.suspend_counts, SUSPEND_COUNT_KEYS, "data-suspend-counts") + cui.notice(esc(tr(S + "suspend.copies_stay")), "info");
       ui.openDialog({
         title: tr(S + "suspend.title", { domain: d.server.domain }),
         icon: "block",
@@ -1236,6 +1238,8 @@
       var bodyHtml = "<p>" + esc(tr(S + "purge.intro", { domain: domain })) + "</p>" + deletionList(d.counts, SERVER_COUNT_KEYS, "data-purge-dialog-counts") +
         cui.notice(esc(tr(S + "purge.rule_stays")), "info") +
         cui.field({ id: "admin-server-purge-confirm", label: tr(S + "purge.confirm_label"), controlHtml: '<input id="admin-server-purge-confirm" class="pref-input" autocomplete="off" spellcheck="false" placeholder="' + esc(domain) + '"/>' });
+      // The text that the admin typed in the dialog.
+      var typed = "";
       ui.openDialog({
         title: tr(S + "purge.dialog_title", { domain: domain }),
         icon: "trash",
@@ -1249,12 +1253,15 @@
           // The button is active only when the typed text is the domain.
           submitBtn.disabled = true;
           var input = body.querySelector("#admin-server-purge-confirm");
-          input.addEventListener("input", function () { submitBtn.disabled = input.value.trim().toLowerCase() !== domain; });
+          input.addEventListener("input", function () {
+            typed = input.value.trim().toLowerCase();
+            submitBtn.disabled = typed !== domain;
+          });
         }
       }).then(function (choice) {
         if (choice !== "confirm") return;
-        // POST …/purge with {"confirm": "<domain>"} gives {"purged", "domain", "deleted", "media_files_deleted", "rule"}.
-        change(null, "POST", serverUrl(domain, "/purge"), { confirm: domain }).then(function (r) {
+        // POST …/purge with {"confirm": "<the typed domain>"} gives {"purged", "domain", "deleted", "media_files_deleted", "rule"}. The server compares the typed text with the domain again.
+        change(null, "POST", serverUrl(domain, "/purge"), { confirm: typed }).then(function (r) {
           if (!r.ok) return;
           var data = r.data || {};
           ui.toast(tr(S + "purge.done", { domain: domain }) + " " + tr(S + "deleted_summary", { count: deletedTotal(data.deleted), files: data.media_files_deleted || 0 }), "ok");

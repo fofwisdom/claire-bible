@@ -7,6 +7,7 @@ The caller owns the transactions of the two databases, and deletes the media fil
 - No function here makes an activity: the purged or suspended server gets no ``Undo`` and no ``Delete``.
 - Each deletion selects its rows again from the data. Thus a run that stopped in the middle can start again, and a second run deletes nothing.
 - One exception to the transaction of the caller: ``purge_server`` deletes the copies of the documents of the server (decision OP1) with the deletion functions of a document (``collaboration.contributions``). These functions commit ``claire.db`` after each copy and delete the files of the copy in the data directory (the directory of the ``claire.db`` file). The purge deletes the copies first, so that the other deletions of ``claire.db`` stay one transaction of the caller.
+- ``suspend_cleanup`` and ``purge_server`` (after the copies) scan and delete the rows of ``client.db`` first, and change ``claire.db`` last. Thus no write transaction of ``claire.db`` is open during the long scans of ``client.db``, and the other writers of ``claire.db`` do not wait. ``server_counts`` and ``suspend_counts`` only read.
 """
 
 from __future__ import annotations
@@ -27,7 +28,7 @@ from ..store import notifications as notifications_store
 from ..store import themes as themes_store
 from . import known_servers
 
-__all__ = ["DELETED_KEYS", "PurgeResult", "delete_media_files", "purge_server", "reject_media_cleanup", "server_counts", "suspend_cleanup"]
+__all__ = ["DELETED_KEYS", "PurgeResult", "delete_media_files", "purge_server", "reject_media_cleanup", "server_counts", "suspend_cleanup", "suspend_counts"]
 
 log = logging.getLogger(__name__)
 
@@ -107,8 +108,13 @@ def _followers(conn: sqlite3.Connection, match: HostMatch, *, apply: bool) -> in
 
 
 def _following(client: sqlite3.Connection, match: HostMatch, *, apply: bool) -> int:
-    # A follow that the sidecar did not resolve has no actor address: its request (a handle or an address) gives the host.
-    return _delete_rowids(client, "federation_following", _rowids(client, "federation_following", ("actor_iri", "request"), match), apply=apply)
+    """The follows of the actors that match. The actor address gives the host of a resolved follow. The request keeps the handle that the account typed, and the host of that handle (the WebFinger domain) can be different from the host of the actor: thus only a follow that the sidecar did not resolve (no actor address) uses its request."""
+    found = []
+    for rowid, actor_iri, request in client.execute("SELECT rowid, actor_iri, request FROM federation_following ORDER BY rowid").fetchall():
+        host = _host(request) if actor_iri is None else _host(actor_iri)
+        if host is not None and match(host):
+            found.append(int(rowid))
+    return _delete_rowids(client, "federation_following", found, apply=apply)
 
 
 def _timeline_items(client: sqlite3.Connection, match: HostMatch, *, apply: bool) -> tuple[int, set[str]]:
@@ -149,9 +155,14 @@ def _opinions(client: sqlite3.Connection, match: HostMatch, *, objects_too: bool
     return count
 
 
-def _reactions(conn: sqlite3.Connection, client: sqlite3.Connection, match: HostMatch, *, marks_of_accounts: bool, apply: bool) -> int:
-    """The likes, boosts, and quotes of the actors that match (``client.db``) and their +1 marks on the renditions of this server (``claire.db``). With ``marks_of_accounts``, also the +1 marks of the accounts of this server on renditions of that server."""
-    count = _delete_rowids(client, "federation_object_reactions", _rowids(client, "federation_object_reactions", ("actor_iri",), match), apply=apply)
+def _client_reactions(client: sqlite3.Connection, match: HostMatch, *, apply: bool) -> int:
+    """The likes, boosts, and quotes of the actors that match (``client.db``)."""
+    return _delete_rowids(client, "federation_object_reactions", _rowids(client, "federation_object_reactions", ("actor_iri",), match), apply=apply)
+
+
+def _claire_reactions(conn: sqlite3.Connection, match: HostMatch, *, marks_of_accounts: bool, apply: bool) -> int:
+    """The +1 marks of the actors that match on the renditions of this server (``claire.db``). With ``marks_of_accounts``, also the +1 marks of the accounts of this server on renditions of that server."""
+    count = 0
     if _has_table(conn, "rendition_plus_ones"):
         count += _delete_rowids(conn, "rendition_plus_ones", _rowids(conn, "rendition_plus_ones", ("actor_iri",), match), apply=apply)
     if marks_of_accounts and _has_table(conn, "account_plus_ones"):
@@ -182,21 +193,43 @@ def _media(client: sqlite3.Connection, match: HostMatch, extra_hashes: set[str],
     return len(hashes), media_store.delete_entries(client, hashes), size
 
 
-def _account_federation(conn: sqlite3.Connection, client: sqlite3.Connection, match: HostMatch, result: PurgeResult, *, purge: bool, apply: bool) -> int:
-    """The deletions of the account federation that ``suspend`` and the purge have in common. Return the bytes of the stored media files."""
+def _client_account_federation(client: sqlite3.Connection, match: HostMatch, result: PurgeResult, *, purge: bool, apply: bool) -> int:
+    """The deletions of the account federation in ``client.db`` that ``suspend`` and the purge have in common, and with ``purge`` also the tasks, fills, and automatic replies of the purge. Return the bytes of the stored media files. No step reads or changes ``claire.db``."""
     deleted = result.deleted
-    deleted["followers"] += _followers(conn, match, apply=apply)
     deleted["following"] += _following(client, match, apply=apply)
     items, item_media = _timeline_items(client, match, apply=apply)
     deleted["timeline_items"] += items
     deleted["opinions"] += _opinions(client, match, objects_too=purge, apply=apply)
-    deleted["reactions"] += _reactions(conn, client, match, marks_of_accounts=purge, apply=apply)
+    deleted["reactions"] += _client_reactions(client, match, apply=apply)
     deleted["quote_authorizations"] += _quote_authorizations(client, match, apply=apply)
     deleted["notifications"] += _notifications(client, match, apply=apply)
     count, keys, size = _media(client, match, item_media, apply=apply)
     deleted["media_entries"] += count
     result.media_store_keys.extend(keys)
+    if purge:
+        deleted["client_tasks"] += _delete_rowids(client, "federation_client_outbox", _rowids(client, "federation_client_outbox", ("target_iri",), match), apply=apply)
+        if apply:
+            # Rows that the table of Section 9 names without a key of ``DELETED_KEYS``: they go, and the numbers do not show them.
+            _delete_rowids(client, "federation_fills", _rowids(client, "federation_fills", ("actor_iri",), match), apply=True)
+            _delete_rowids(client, "federation_auto_replies", _rowids(client, "federation_auto_replies", ("sender_iri",), match), apply=True)
     return size
+
+
+def _claire_account_federation(conn: sqlite3.Connection, match: HostMatch, result: PurgeResult, *, purge: bool, apply: bool) -> None:
+    """The deletions of the account federation in ``claire.db`` that ``suspend`` and the purge have in common."""
+    result.deleted["followers"] += _followers(conn, match, apply=apply)
+    result.deleted["reactions"] += _claire_reactions(conn, match, marks_of_accounts=purge, apply=apply)
+
+
+def _blocked_counts(conn: sqlite3.Connection, match: HostMatch, deleted: dict[str, int]) -> None:
+    """The numbers of the three deletions of the knowledge federation of ``suspend_cleanup`` (the ``purge_blocked`` functions), with no change: the rows of the hosts that match, and the rows of each host that a rule with ``suspend`` blocks now."""
+
+    def blocked(host: str | None) -> bool:
+        return host is not None and (match(host) or federation_store.blocking_domain(conn, host) is not None)
+
+    deleted["listed_documents"] += sum(1 for (kb_iri,) in conn.execute("SELECT kb_iri FROM kf_remote_documents").fetchall() if blocked(federation_store.iri_host(str(kb_iri))))
+    deleted["knowledge_bases"] += sum(1 for (domain,) in conn.execute("SELECT domain FROM kf_remote_knowledge_bases").fetchall() if blocked(str(domain)))
+    deleted["kb_followers"] += sum(1 for (domain,) in conn.execute("SELECT domain FROM kf_kb_followers").fetchall() if blocked(str(domain)))
 
 
 def suspend_cleanup(conn: sqlite3.Connection, client: sqlite3.Connection, domain: str, *, now: float) -> PurgeResult:
@@ -206,19 +239,33 @@ def suspend_cleanup(conn: sqlite3.Connection, client: sqlite3.Connection, domain
     - ``client.db``: the follows of these hosts, the timeline items of their authors and announcers, their opinions, likes, boosts, quotes, and quote authorizations, the notifications that name them, and the media entries of these hosts and of the deleted items.
     - The knowledge federation has no exchange with a suspended domain (KNOWLEDGE_FEDERATION_DESIGN.md Section 6.3, as a domain block before the rules): the records of its shared knowledge bases with their theme memberships and read state, the lists of their documents, and its followers of the knowledge base actors of this server go. These three deletions use the rules that apply at the call, so the caller sets the rule first.
     - The copies of documents in knowledge bases, the offers, and the grants stay (decision A6). No activity is made: the rule is active, so no delivery to these hosts is permitted.
+    - The scans and deletions of ``client.db`` are first, and the deletions of ``claire.db`` are last: thus the write transaction of ``claire.db`` does not stay open during the scans, and the other writers of ``claire.db`` (inbox, sidecar reports, outbox leases) do not wait.
     """
     from .knowledge import actors as kf_actors
     from .knowledge import remote_documents, remote_kbs
 
     del now  # The deletions need no time; the parameter is in the pinned signature of Section 14.2.
     normalized = federation_store.normalize_domain(domain)
+    match = _matcher(normalized, subdomains=True)
     result = PurgeResult()
-    _account_federation(conn, client, _matcher(normalized, subdomains=True), result, purge=False, apply=True)
+    _client_account_federation(client, match, result, purge=False, apply=True)
+    _claire_account_federation(conn, match, result, purge=False, apply=True)
     # The lists go before the records: a list row has no record after the next line.
     result.deleted["listed_documents"] += remote_documents.purge_blocked(conn)
     result.deleted["knowledge_bases"] += remote_kbs.purge_blocked(conn)
     result.deleted["kb_followers"] += kf_actors.purge_blocked_followers(conn)
     return result
+
+
+def suspend_counts(conn: sqlite3.Connection, client: sqlite3.Connection, domain: str) -> dict[str, int]:
+    """Give the numbers of the rows that ``suspend_cleanup`` deletes for the domain and its subdomains, with no change of data: the keys of ``DELETED_KEYS`` (the keys of the result of ``suspend_cleanup``), and ``media_bytes`` (the bytes of the stored media files). The numbers of the knowledge federation also count the rows of each host that a rule with ``suspend`` blocks now, because ``suspend_cleanup`` deletes them too."""
+    normalized = federation_store.normalize_domain(domain)
+    match = _matcher(normalized, subdomains=True)
+    result = PurgeResult()
+    media_bytes = _client_account_federation(client, match, result, purge=False, apply=False)
+    _claire_account_federation(conn, match, result, purge=False, apply=False)
+    _blocked_counts(conn, match, result.deleted)
+    return {**result.deleted, "media_bytes": media_bytes}
 
 
 def reject_media_cleanup(client: sqlite3.Connection, domain: str) -> PurgeResult:
@@ -251,7 +298,7 @@ def _copy_contributions(conn: sqlite3.Connection, domain: str) -> list[dict[str,
 
 
 def _document_copies(conn: sqlite3.Connection, domain: str, *, apply: bool) -> int:
-    """Delete the copies of the documents of the domain in the knowledge bases of this server (decision OP1), as a withdrawal deletes a copy: the contribution row with its revisions, then each copy document with its graph sources, embeddings, rows, and files (``contributions._purge_copy``). The credit of an actor of the domain on another copy goes, as after a ``Delete`` of that actor."""
+    """Delete the copies of the documents of the domain in the knowledge bases of this server (decision OP1): each copy document of the contribution and of its revisions with its graph sources, embeddings, rows, and files (``contributions._purge_copy``, which commits), and then the contribution row with its revisions. The row goes last: a purge that stopped before the row went finds the row again and completes. The function commits ``claire.db`` after each contribution and leaves no transaction open."""
     from ..collaboration import contributions
 
     copies = _copy_contributions(conn, domain)
@@ -259,19 +306,27 @@ def _document_copies(conn: sqlite3.Connection, domain: str, *, apply: bool) -> i
         return len(copies)
     data_dir = _data_dir(conn)
     for row in copies:
-        documents = contributions._waiting_revision_copies(conn, row["public_id"])
+        # The revisions that wait for their merge job close, so that their jobs do nothing. The copies of all revisions go: a revision that an earlier run closed is not a waiting revision now.
+        contributions._waiting_revision_copies(conn, row["public_id"])
+        documents = [str(revision["document_id"]) for revision in kb_collab.list_revisions(conn, row["public_id"]) if revision["document_id"]]
+        if row["document_id"]:
+            documents.append(str(row["document_id"]))
+        conn.commit()
+        for document_id in dict.fromkeys(documents):
+            if conn.execute("SELECT 1 FROM documents WHERE id=? AND kb_id=?", (document_id, row["kb_id"])).fetchone() is not None:
+                contributions._purge_copy(conn, data_dir, kb_id=row["kb_id"], document_id=document_id, tombstone=False, reason="federated_server_purge")
         conn.execute("DELETE FROM kf_document_announcements WHERE contribution_public_id=?", (row["public_id"],))
         kb_collab.delete_contribution(conn, row["public_id"])
         conn.commit()
-        if row["document_id"]:
-            documents.append(str(row["document_id"]))
-        for document_id in documents:
-            contributions._purge_copy(conn, data_dir, kb_id=row["kb_id"], document_id=document_id, tombstone=False, reason="federated_server_purge")
-    credits = [int(r[0]) for r in conn.execute("SELECT public_id, remote_credit_iri FROM kb_contributions WHERE remote_credit_iri IS NOT NULL").fetchall() if _host(r[1]) == domain]
+    return len(copies)
+
+
+def _clear_credits(conn: sqlite3.Connection, domain: str) -> None:
+    """The credit of an actor of the domain on another copy goes, as after a ``Delete`` of that actor."""
+    credits = [int(r[0]) for r in conn.execute("SELECT public_id, remote_credit_iri FROM kb_contributions WHERE remote_credit_iri IS NOT NULL").fetchall() if _host(r[1]) == domain] if _has_table(conn, "kb_contributions") else []
     for start in range(0, len(credits), _CHUNK):
         part = credits[start:start + _CHUNK]
         conn.execute(f"UPDATE kb_contributions SET remote_credit_iri=NULL WHERE public_id IN ({','.join('?' for _ in part)})", part)
-    return len(copies)
 
 
 def _knowledge_bases(conn: sqlite3.Connection, domain: str, *, apply: bool) -> int:
@@ -306,8 +361,12 @@ def _purge(conn: sqlite3.Connection, client: sqlite3.Connection, domain: str, *,
     deleted = result.deleted
     # The copies first: their deletion functions commit ``claire.db`` (see the module text).
     deleted["document_copies"] = _document_copies(conn, domain, apply=apply)
-    media_bytes = _account_federation(conn, client, match, result, purge=True, apply=apply)
-    deleted["client_tasks"] = _delete_rowids(client, "federation_client_outbox", _rowids(client, "federation_client_outbox", ("target_iri",), match), apply=apply)
+    # Then the scans and deletions of ``client.db``, while no write transaction of ``claire.db`` is open.
+    media_bytes = _client_account_federation(client, match, result, purge=True, apply=apply)
+    # The deletions of ``claire.db`` are last: its write transaction is short.
+    _claire_account_federation(conn, match, result, purge=True, apply=apply)
+    if apply:
+        _clear_credits(conn, domain)
     deleted["knowledge_bases"] = _knowledge_bases(conn, domain, apply=apply)
     deleted["listed_documents"] = _listed_documents(conn, domain, match, apply=apply)
     deleted["kb_followers"] = _delete_rowids(conn, "kf_kb_followers", _domain_rowids(conn, "kf_kb_followers", "domain", domain), apply=apply)
@@ -320,8 +379,6 @@ def _purge(conn: sqlite3.Connection, client: sqlite3.Connection, domain: str, *,
     if apply:
         # Rows that the table of Section 9 names without a key of ``DELETED_KEYS``, and tables that keep data of the server: they go, and the numbers do not show them.
         _delete_rowids(conn, "federation_body_readers", _rowids(conn, "federation_body_readers", ("server_actor_iri",), match), apply=True)
-        _delete_rowids(client, "federation_fills", _rowids(client, "federation_fills", ("actor_iri",), match), apply=True)
-        _delete_rowids(client, "federation_auto_replies", _rowids(client, "federation_auto_replies", ("sender_iri",), match), apply=True)
         deleted["server"] = 1 if known_servers.remove_server(conn, domain) else 0
     else:
         deleted["server"] = 1 if known_servers.get_server(conn, domain) is not None else 0

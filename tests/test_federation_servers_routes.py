@@ -49,12 +49,22 @@ class _Purge:
         self.settings = settings
         self.calls: list[tuple[Any, ...]] = []
         self.committed: list[tuple[Any, ...]] = []
+        self.at_cleanup: list[tuple[Any, ...]] = []
 
     def _result(self, **deleted: int) -> server_purge.PurgeResult:
         return server_purge.PurgeResult(deleted={**DELETED, **deleted}, media_store_keys=["media/a", "media/b"])
 
+    def _rules_committed(self) -> list[tuple[str, str]]:
+        conn = dbm.connect_existing(self.settings.db_file)
+        try:
+            return [(rule.domain, rule.severity) for rule in federation_store.list_moderation_rules(conn)]
+        finally:
+            conn.close()
+
     def suspend_cleanup(self, conn, client, domain, *, now):
         self.calls.append(("suspend_cleanup", domain, isinstance(now, float)))
+        # The state when the cleanup starts: the open transaction of claire.db, and the committed rules.
+        self.at_cleanup.append((conn.in_transaction, self._rules_committed()))
         # The fake deletes one follow of the domain in client.db: the route commits it.
         client.execute("DELETE FROM federation_following WHERE actor_iri LIKE ?", (f"https://{domain}/%",))
         return self._result(following=1, media_entries=2)
@@ -70,8 +80,12 @@ class _Purge:
         return self._result(server=1, following=1, media_entries=2)
 
     def server_counts(self, conn, client, domain):
-        self.calls.append(("server_counts", domain))
+        self.calls.append(("server_counts", domain, conn.in_transaction, client.in_transaction))
         return {**{key: 0 for key in server_purge.DELETED_KEYS if key != "server"}, "followers": 3, "media_bytes": 2048}
+
+    def suspend_counts(self, conn, client, domain):
+        self.calls.append(("suspend_counts", domain, conn.in_transaction, client.in_transaction))
+        return {**DELETED, "followers": 5, "media_bytes": 4096}
 
     def delete_media_files(self, settings, store_keys):
         conn = dbm.connect_existing(self.settings.db_file)
@@ -92,7 +106,7 @@ class _Purge:
 def env(tmp_path: Path, monkeypatch):
     settings, alpha, _beta = _prepare(tmp_path)
     fake = _Purge(settings)
-    for name in ("suspend_cleanup", "reject_media_cleanup", "purge_server", "server_counts", "delete_media_files"):
+    for name in ("suspend_cleanup", "reject_media_cleanup", "purge_server", "server_counts", "suspend_counts", "delete_media_files"):
         monkeypatch.setattr(server_purge, name, getattr(fake, name))
     app = server.create_app(cast(Any, settings), SimpleNamespace(provider=SimpleNamespace(name="stub")))
     with TestClient(app, base_url=PUBLIC_URL) as tc:
@@ -289,15 +303,19 @@ def test_one_server_has_its_rule_its_counts_and_for_a_claire_server_the_knowledg
 
     assert claire.status_code == 200
     body = claire.json()
-    assert set(body) == {"server", "rule", "obfuscated_domain", "counts", "knowledge"}
+    assert set(body) == {"server", "rule", "obfuscated_domain", "counts", "suspend_counts", "knowledge"}
     assert (body["server"]["domain"], body["rule"], body["obfuscated_domain"]) == ("kb.claire.example", None, "k*.c*****.example")
     assert body["counts"] == {**{key: 0 for key in server_purge.DELETED_KEYS if key != "server"}, "followers": 3, "media_bytes": 2048}
+    # The scope of a cleanup of "suspend" (the domain and each subdomain) is a separate count.
+    assert body["suspend_counts"] == {**DELETED, "followers": 5, "media_bytes": 4096}
     # No read of the /kb collection yet: the number of the read of the server.
     assert body["knowledge"] == {"kbs": [], "kb_count": 4, "kb_read": None}
     assert other.status_code == 200
     assert other.json()["knowledge"] is None
     assert {key: other.json()["rule"][key] for key in ("domain", "severity", "obfuscate", "obfuscated_domain", "note", "public_comment")} == {"domain": "social.example", "severity": "limit", "obfuscate": True, "obfuscated_domain": "s*****.example", "note": "private", "public_comment": "noisy"}
-    assert ("server_counts", "kb.claire.example") in env.fake.calls and ("server_counts", "social.example") in env.fake.calls
+    # The two counts only read: no transaction of claire.db or client.db is open while they scan.
+    for domain in ("kb.claire.example", "social.example"):
+        assert ("server_counts", domain, False, False) in env.fake.calls and ("suspend_counts", domain, False, False) in env.fake.calls
     assert (missing.status_code, missing.json()["error"]) == (404, "known_server_not_found")
     assert (invalid.status_code, invalid.json()["error"]) == (400, "invalid_domain")
 
@@ -319,7 +337,7 @@ def test_the_admin_adds_a_domain_one_time_with_one_audit_row(env):
 # --- PUT and DELETE /api/admin/federation/servers/{domain}/moderation ---
 
 
-def test_a_new_suspension_runs_the_cleanup_in_the_two_transactions_and_deletes_the_files_after_the_commits(env):
+def test_a_suspension_commits_the_rule_then_runs_the_cleanup_and_deletes_the_files_after_the_commits(env):
     _follow(env.settings, "https://spam.example/users/a")
 
     response = env.client.request("PUT", f"{SERVERS}/Spam.Example/moderation", session=env.admin, json=SUSPEND)
@@ -331,11 +349,13 @@ def test_a_new_suspension_runs_the_cleanup_in_the_two_transactions_and_deletes_t
     assert body["deleted"] == {**DELETED, "following": 1, "media_entries": 2}
     # A domain that gets a rule becomes a known server (source "admin").
     assert (body["server"]["known"], body["server"]["source"], body["server"]["status"]) == (True, "admin", "blocked")
-    # The cleanup runs one time: a rule that was "suspend" before starts no new cleanup.
-    assert env.fake.calls == [("suspend_cleanup", "spam.example", True), ("delete_media_files", True, ["media/a", "media/b"])]
+    # The rule is committed before the cleanup starts, and no write transaction of claire.db is open during the cleanup.
+    assert env.fake.at_cleanup[0] == (False, [("spam.example", "suspend")])
+    # Each save of a rule with "suspend" runs the cleanup again (it is idempotent): a cleanup that stopped in the middle then completes.
+    assert env.fake.calls == [("suspend_cleanup", "spam.example", True), ("delete_media_files", True, ["media/a", "media/b"])] * 2
     # When the files went, the rule, the known server, and the deletion in client.db were committed.
-    assert env.fake.committed == [([("spam.example", "suspend")], ["spam.example"], 0)]
-    assert repeated.status_code == 200 and repeated.json()["deleted"] is None and repeated.json()["before"]["severity"] == "suspend"
+    assert env.fake.committed[0] == ([("spam.example", "suspend")], ["spam.example"], 0)
+    assert repeated.status_code == 200 and repeated.json()["before"]["severity"] == "suspend" and repeated.json()["deleted"] == {**DELETED, "following": 1, "media_entries": 2}
     audit = _audit(env.settings)
     assert audit[0] == ("federation.server_moderation_set", {"domain": "spam.example", "before": None, "after": {"severity": "suspend", "reject_media": False, "reject_reports": False, "obfuscate": False}, "deleted": {**DELETED, "following": 1, "media_entries": 2}})
     # The note and the public comment are not in the audit row.
@@ -410,6 +430,46 @@ def test_a_rule_for_this_server_or_a_domain_that_is_not_valid_is_refused(env):
     assert own.status_code == 400
     assert (invalid.status_code, invalid.json()["error"]) == (400, "invalid_domain")
     assert env.fake.calls == [] and _audit(env.settings) == []
+
+
+OWN_ORIGIN = "https://claire.example.test"
+
+
+@pytest.fixture
+def own_env(tmp_path: Path, monkeypatch):
+    """A server whose host is a name with three labels (``claire.example.test``)."""
+    settings, _alpha, _beta = _prepare(tmp_path, public_url=OWN_ORIGIN, fqdn="claire.example.test")
+    fake = _Purge(settings)
+    for name in ("suspend_cleanup", "reject_media_cleanup", "purge_server", "server_counts", "suspend_counts", "delete_media_files"):
+        monkeypatch.setattr(server_purge, name, getattr(fake, name))
+    app = server.create_app(cast(Any, settings), SimpleNamespace(provider=SimpleNamespace(name="stub")))
+    with TestClient(app, base_url=OWN_ORIGIN) as tc:
+        yield SimpleNamespace(client=_Client(tc), settings=settings, fake=fake, admin=_session(settings, 1))
+
+
+@pytest.mark.parametrize("domain", ["claire.example.test", "Claire.Example.Test.", "example.test", "test"])
+def test_a_rule_for_the_host_of_this_server_or_a_parent_domain_of_it_is_refused(own_env, domain):
+    response = own_env.client.request("PUT", f"{SERVERS}/{domain}/moderation", session=own_env.admin, origin=OWN_ORIGIN, json=SUSPEND)
+
+    assert (response.status_code, response.json()["error"]) == (400, "own_domain")
+    assert _db(own_env.settings, lambda conn: federation_store.list_moderation_rules(conn)) == []
+    assert own_env.fake.calls == [] and _audit(own_env.settings) == []
+
+
+def test_a_rule_for_a_sibling_domain_of_the_host_of_this_server_is_accepted(own_env):
+    sibling = own_env.client.request("PUT", f"{SERVERS}/other.example.test/moderation", session=own_env.admin, origin=OWN_ORIGIN, json=SUSPEND)
+
+    assert sibling.status_code == 200, sibling.text
+    assert _db(own_env.settings, lambda conn: [(rule.domain, rule.severity) for rule in federation_store.list_moderation_rules(conn)]) == [("other.example.test", "suspend")]
+
+
+def test_a_purge_of_the_host_of_this_server_is_refused(own_env):
+    _db(own_env.settings, lambda conn: conn.execute("INSERT INTO federation_known_servers (domain, source, created_at) VALUES ('claire.example.test', 'existing_data', 1.0)"))
+
+    own = own_env.client.request("POST", f"{SERVERS}/claire.example.test/purge", session=own_env.admin, origin=OWN_ORIGIN, json={"confirm": "claire.example.test"})
+
+    assert (own.status_code, own.json()["error"]) == (400, "own_domain")
+    assert own_env.fake.calls == [] and _audit(own_env.settings) == []
 
 
 # --- POST .../delivery-restart and .../read ---

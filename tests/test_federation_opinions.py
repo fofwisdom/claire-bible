@@ -652,8 +652,8 @@ def test_contract_128_ancestors_excluded_from_opinions_counts_tab_replies_and_ca
         assert [(a.opinion_iri, a.parent_iri, a.kind) for a in ancs] == [(anc_root, "", "ancestor"), (anc_parent, anc_root, "ancestor")]
         ops = opinions_store.opinions_of(client, note_iri, include_hidden=True)
         assert [(o.opinion_iri, o.kind) for o in ops] == [(reply_claire, "reply"), (quote_note, "quote")]
-        assert opinions_store.count_visible_opinions(client, [note_id], origin=ORIGIN) == {note_id: 2}
-        assert opinions_store.count_visible_opinions(client, [note_id]) == {note_id: 2}
+        assert opinions_store.count_visible_opinions(client, [note_id], origin=ORIGIN, hides_author=None) == {note_id: 2}
+        assert opinions_store.count_visible_opinions(client, [note_id], hides_author=None) == {note_id: 2}
 
         # Add a local reply to the note and verify origin_kind in opinions_view.
         local_reply_id = 7402

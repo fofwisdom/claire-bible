@@ -13,7 +13,7 @@ from __future__ import annotations
 import json
 import sqlite3
 import time
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -224,12 +224,25 @@ def ancestors_of(conn: sqlite3.Connection, object_iri: str) -> list[Opinion]:
     return [_opinion(row) for row in rows]
 
 
-def count_visible_opinions(conn: sqlite3.Connection, object_public_ids: Sequence[int], *, origin: str | None = None) -> dict[int, int]:
-    """Return the count of non-hidden opinions for each object public ID."""
+def count_visible_opinions(conn: sqlite3.Connection, object_public_ids: Sequence[int], *, origin: str | None = None, hides_author: Callable[[str], bool] | None) -> dict[int, int]:
+    """Return the count of non-hidden opinions for each object public ID.
+
+    ``hides_author`` tells if the reader of the count does not see the opinions of an author (the severity ``limit``, ``federation.moderation.limit_hides``): the count does not count them. With ``None`` the count counts the opinions of each author.
+    """
     ids = [int(public_id) for public_id in object_public_ids]
     counts = {public_id: 0 for public_id in ids}
     if not ids:
         return counts
+    hidden: dict[str, bool] = {}
+
+    def _shown(author_iri: Any) -> bool:
+        if hides_author is None:
+            return True
+        author = str(author_iri)
+        if author not in hidden:
+            hidden[author] = hides_author(author)
+        return not hidden[author]
+
     if origin is not None:
         prefix = f"{origin.rstrip('/')}/ap/objects/"
         by_iri = {f"{prefix}{public_id}": public_id for public_id in counts}
@@ -237,14 +250,15 @@ def count_visible_opinions(conn: sqlite3.Connection, object_public_ids: Sequence
         for start in range(0, len(iri_list), 500):
             part = iri_list[start : start + 500]
             marks = ",".join("?" for _ in part)
-            for object_iri, number in conn.execute(f"SELECT object_iri, COUNT(*) FROM federation_opinions WHERE hidden_at IS NULL AND kind!='ancestor' AND object_iri IN ({marks}) GROUP BY object_iri", part):
-                counts[by_iri[str(object_iri)]] = int(number)
+            for object_iri, author_iri, number in conn.execute(f"SELECT object_iri, author_iri, COUNT(*) FROM federation_opinions WHERE hidden_at IS NULL AND kind!='ancestor' AND object_iri IN ({marks}) GROUP BY object_iri, author_iri", part):
+                if _shown(author_iri):
+                    counts[by_iri[str(object_iri)]] += int(number)
         return counts
-    for object_iri, number in conn.execute("SELECT object_iri, COUNT(*) FROM federation_opinions WHERE hidden_at IS NULL AND kind!='ancestor' AND object_iri LIKE '%/ap/objects/%' GROUP BY object_iri"):
+    for object_iri, author_iri, number in conn.execute("SELECT object_iri, author_iri, COUNT(*) FROM federation_opinions WHERE hidden_at IS NULL AND kind!='ancestor' AND object_iri LIKE '%/ap/objects/%' GROUP BY object_iri, author_iri"):
         tail = str(object_iri).rsplit("/ap/objects/", 1)[-1]
         if tail.isascii() and tail.isdigit():
             public_id = int(tail)
-            if public_id in counts:
+            if public_id in counts and _shown(author_iri):
                 counts[public_id] += int(number)
     return counts
 

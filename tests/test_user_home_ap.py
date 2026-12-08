@@ -208,7 +208,7 @@ def test_user_home_routes_and_private_kb_always_public_summary(tmp_path: Path) -
         assert prof_unit["kb_summary"]["documents"] == 2
         assert prof_unit["kb_summary"]["entities"] == 2
         assert prof_unit["kb_summary"]["relations"] == 1
-        tl_unit = build_user_home_timeline(conn, client_conn, account=account, origin=PUBLIC_URL, limit=1)
+        tl_unit = build_user_home_timeline(conn, client_conn, account=account, origin=PUBLIC_URL, limit=1, reader_account_id=None)
         assert len(tl_unit["items"]) == 1
         assert tl_unit["items"][0]["kind"] == "Note"
     finally:

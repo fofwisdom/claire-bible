@@ -696,3 +696,23 @@ def test_settings_page_and_tab_query_pages_render(world):
     assert _request(world, _session_of(world, "ann")[0], "GET", f"/moderation/kb/{world.kb['number']}?tab=people").status_code == 200
     worker = world.client.get("/sw.js").text
     assert "addEventListener('push'" in worker and "addEventListener('notificationclick'" in worker and "showNotification" in worker
+
+
+def test_a_mention_is_found_by_the_host_of_the_actor_address_and_an_old_row_by_the_host_of_its_handle(world):
+    # The handle ``a@example.org`` (the WebFinger domain) is on another host than the actor address.
+    events.ap_mention(world.db_file, account_ids=[ACCOUNTS["cho"]], actor_iri="https://social.example.org/users/a", actor_label="a@example.org")
+    [mention] = _rows(world, "cho")
+    assert mention.params == {"actor": "a@example.org", "actor_iri": "https://social.example.org/users/a"}
+    conn = client_db.connect_client_existing(client_db.client_db_path(world.db_file))
+    try:
+        # A row of an older version has only the handle.
+        old_id, _new = store.add_notification(conn, account_id=ACCOUNTS["ben"], kind="ap_mention", params={"actor": "old@example.org"}, target_path="/syndication", now=5.0)
+        conn.commit()
+
+        def found(host: str) -> list[int]:
+            return store.notifications_naming_hosts(conn, lambda h: h == host)
+
+        assert found("social.example.org") == [mention.id]
+        assert found("example.org") == [old_id]
+    finally:
+        conn.close()

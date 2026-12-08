@@ -138,6 +138,9 @@ def test_the_recent_activity_has_the_three_kinds_and_names_only_a_public_account
     # No item has a document of a personal knowledge base or its title.
     text = json.dumps(recent)
     assert "doc_" not in text and "documents/" not in text and "title" not in text
+    # A server with a rule of the severity ``limit`` is not on the root page (FEDERATED_SERVER_MANAGEMENT_DESIGN.md Section 8.3).
+    b.db(lambda conn: federation_store.set_moderation_rule(conn, "c.example", severity="limit", reject_media=False, reject_reports=False, obfuscate=False, note="", public_comment="", by=1, now=2.0))
+    assert root_recent(b.client.get("/", headers={"Accept": "text/html"}).text) == []
 
 
 def test_a_label_of_another_server_cannot_end_the_json_element_of_the_root_page(b: KfWorld) -> None:

@@ -57,15 +57,25 @@ def recent_activity(conn: sqlite3.Connection, *, local_kb: Callable[[int], dict[
     ``local_kb`` gives the public reference of a shared knowledge base of this server by its row ID (``{"number", "label", "url"}``), or None when it is not a public shared knowledge base now: then its curations are not in the result. ``domain_of`` gives the domain of an IRI of another server, or None.
     """
     items: list[dict[str, Any]] = []
-    for kb in remote_kbs.list_all(conn)[:limit]:
+
+    def hidden(domain: str | None) -> bool:
+        # A server with a rule of the severity ``limit`` or ``suspend`` is not on the root page (FEDERATED_SERVER_MANAGEMENT_DESIGN.md Section 8.3).
+        if domain is None:
+            return True
+        rule = federation_store.moderation_rule(conn, domain)
+        return rule is not None and rule.severity != "none"
+
+    for kb in [kb for kb in remote_kbs.list_all(conn) if not hidden(kb.domain)][:limit]:
         items.append({"kind": "remote_knowledge_base", "at": kb.first_seen_at, "server": kb.domain, "label": kb.label, "url": kb.url, "knowledge_type": kb.knowledge_type})
     for row in offers.recent_accepted(conn, limit=limit):
+        if hidden(row["domain"]):
+            continue
         label, url = _record_link(conn, row["kb_iri"])
         items.append({"kind": "accepted_contribution", "at": row["at"], "server": row["domain"], "label": label, "url": url, "account": _public_account(conn, row["account_id"])})
     for row in kb_collab.recent_remote_curations(conn, limit=limit):
         domain = domain_of(row["remote_source_kb_iri"])
         reference = local_kb(row["kb_id"])
-        if domain is None or reference is None or federation_store.blocking_domain(conn, domain) is not None:
+        if reference is None or hidden(domain):
             continue
         label, url = _record_link(conn, row["remote_source_kb_iri"])
         items.append({"kind": "curation", "at": row["at"], "server": domain, "label": label, "url": url, "knowledge_base": reference})

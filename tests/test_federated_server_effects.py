@@ -65,10 +65,21 @@ def test_a_new_suspend_deletes_the_account_data_of_the_domain_and_its_subdomains
         media[host] = _fill_client_db(b, host)
         assert b.deliver(_offer(kb_actor, host), signer=f"https://{host}/ap/actors/1846000000000000001", recipient=kb_actor).json()["decision"] == "processed"
     before = {host: _mentions(b, host) for host in HOSTS}
+    conn = dbm.connect_existing(b.settings.db_file)
+    client = _client(b)
+    try:
+        # The numbers of the dialog before the rule: the dry run of the cleanup. They are not the numbers of a purge (the exact host only).
+        counts = server_purge.suspend_counts(conn, client, PURGED)
+        assert counts["following"] == 4 and server_purge.server_counts(conn, client, PURGED)["following"] == 2
+    finally:
+        conn.close()
+        client.close()
+    assert {host: _mentions(b, host) for host in HOSTS} == before, "suspend_counts changes no row"
     _rule(b, PURGED, "suspend")
     conn = dbm.connect_existing(b.settings.db_file)
     client = _client(b)
     try:
+        assert server_purge.suspend_counts(conn, client, PURGED) == counts
         result = server_purge.suspend_cleanup(conn, client, PURGED, now=b.now)
         client.commit()
         conn.commit()
@@ -77,6 +88,8 @@ def test_a_new_suspend_deletes_the_account_data_of_the_domain_and_its_subdomains
         client.close()
     # Each host of the rule: the domain and its subdomain. The opinion of another server on an object of the domain stays (only its author counts).
     assert result.deleted == {**dict.fromkeys(server_purge.DELETED_KEYS, 0), "followers": 2, "following": 4, "timeline_items": 4, "opinions": 2, "reactions": 4, "quote_authorizations": 2, "notifications": 4, "media_entries": 4, "knowledge_bases": 2, "listed_documents": 2, "kb_followers": 2}
+    # The dry run gives exactly the numbers of the cleanup, and the bytes of the stored media files.
+    assert counts == {**result.deleted, "media_bytes": 36}
     assert sorted(result.media_store_keys) == sorted([*media[PURGED].values(), *media[SUBDOMAIN].values()])
     assert server_purge.delete_media_files(b.settings, result.media_store_keys) == 4
     for host in (PURGED, SUBDOMAIN):

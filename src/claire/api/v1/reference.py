@@ -46,7 +46,7 @@ ACCOUNT_TAG_DESCRIPTIONS: dict[str, str] = {
 
 ADMIN_TAG_DESCRIPTIONS: dict[str, str] = {
     "Admin Accounts": "Server administrator account management, signup trace, and retired username controls.",
-    "Admin Federation": "Domain blocks, known federation servers, reading settings, and inbox journal replay.",
+    "Admin Federation": "Known federated servers with their availability, moderation rules, and purge; reading settings; and inbox journal replay.",
     "Admin Themes": "Theme lifecycle, thresholds, membership rules, and merge operations.",
     "Admin Server": "Server mode, default languages, tier, storage, IdP, plugins, and telemetry.",
     "Admin Laboratory": "Laboratory benchmark runs and speech-to-text hint jobs.",

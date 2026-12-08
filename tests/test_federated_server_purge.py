@@ -289,7 +289,7 @@ def test_a_purge_that_stopped_after_the_copies_completes_when_it_starts_again(b:
 
     # The copies are deleted and committed; then the purge stops before the other rows.
     with monkeypatch.context() as patch:
-        patch.setattr(server_purge, "_account_federation", _stop)
+        patch.setattr(server_purge, "_client_account_federation", _stop)
         with pytest.raises(RuntimeError):
             _purge(b)
     assert b.db(lambda conn: conn.execute("SELECT COUNT(*) FROM kb_contributions").fetchone()[0]) == 0
@@ -298,3 +298,108 @@ def test_a_purge_that_stopped_after_the_copies_completes_when_it_starts_again(b:
     assert result.deleted["document_copies"] == 0 and result.deleted["followers"] == 1 and result.deleted["server"] == 1
     assert _mentions(b, PURGED) == {}
     assert set(_counts(b).values()) == {0}
+
+
+def test_a_purge_that_stopped_before_the_copy_document_went_deletes_the_copy_when_it_starts_again(b: KfWorld, no_llm, monkeypatch: pytest.MonkeyPatch) -> None:  # noqa: F811
+    from claire.collaboration import contributions
+
+    kb = b.client.post("/kb", json={"label": "Cities", "knowledge_type": "real"}, headers=b.headers("ann")).json()["knowledge_base"]
+    kb_actor = f"{b.origin}/ap/kb/{kb['number']}"
+    assert b.deliver(_offer(kb_actor, PURGED), signer=f"https://{PURGED}/ap/actors/1846000000000000001", recipient=kb_actor).json()["decision"] == "processed"
+    copy = b.db(lambda conn: str(conn.execute("SELECT document_id FROM kb_contributions WHERE remote_source_iri LIKE ?", (f"https://{PURGED}/%",)).fetchone()[0]))
+
+    def _stop(*_args: Any, **_kwargs: Any) -> None:
+        raise RuntimeError("stop")
+
+    # The process stops before the deletion of the copy document.
+    with monkeypatch.context() as patch:
+        patch.setattr(contributions, "_purge_copy", _stop)
+        with pytest.raises(RuntimeError):
+            _purge(b)
+    # A second purge finds the copy again and deletes the copy document and the contribution row.
+    assert _purge(b).deleted["document_copies"] == 1
+    assert b.db(lambda conn: conn.execute("SELECT 1 FROM documents WHERE id=?", (copy,)).fetchone()) is None
+    assert b.db(lambda conn: conn.execute("SELECT COUNT(*) FROM kb_contributions").fetchone()[0]) == 0
+    assert _purge(b).deleted["document_copies"] == 0
+
+
+def test_the_purge_of_a_host_keeps_a_follow_whose_handle_has_that_host_and_whose_actor_is_on_another_host(b: KfWorld) -> None:
+    # The handle ``@alice@example.org`` (the WebFinger domain) resolves to an actor on ``social.example.org``.
+    client = _client(b)
+    try:
+        following, _new = client_store.add_following(client, account_id=2, request="@alice@example.org", now=b.now)
+        client_store.resolve_following(client, following.id, actor_iri="https://social.example.org/users/alice", actor_type="Person", inbox_iri="https://social.example.org/users/alice/inbox", shared_inbox_iri=None, display_name="Alice", now=b.now)
+        # A follow that the sidecar did not resolve: its request gives the host.
+        client_store.add_following(client, account_id=2, request="@bob@example.org", now=b.now)
+        client.commit()
+    finally:
+        client.close()
+
+    def _requests() -> list[str]:
+        reader = _client(b)
+        try:
+            return [str(row[0]) for row in reader.execute("SELECT request FROM federation_following ORDER BY id").fetchall()]
+        finally:
+            reader.close()
+
+    conn = dbm.connect_existing(b.settings.db_file)
+    client = _client(b)
+    try:
+        assert server_purge.server_counts(conn, client, "example.org")["following"] == 1
+        assert server_purge.server_counts(conn, client, "social.example.org")["following"] == 1
+        # The scope of ``suspend`` has the subdomains: the two follows.
+        assert server_purge.suspend_counts(conn, client, "example.org")["following"] == 2
+        assert server_purge.purge_server(conn, client, "example.org", now=b.now).deleted["following"] == 1
+        client.commit()
+        conn.commit()
+    finally:
+        conn.close()
+        client.close()
+    assert _requests() == ["@alice@example.org"]
+    conn = dbm.connect_existing(b.settings.db_file)
+    client = _client(b)
+    try:
+        assert server_purge.purge_server(conn, client, "social.example.org", now=b.now).deleted["following"] == 1
+        client.commit()
+        conn.commit()
+    finally:
+        conn.close()
+        client.close()
+    assert _requests() == []
+
+
+@pytest.mark.parametrize("run", ["suspend_cleanup", "purge_server"])
+def test_another_connection_can_write_to_claire_db_during_the_client_scan_of_a_purge_and_of_a_suspend_cleanup(b: KfWorld, monkeypatch: pytest.MonkeyPatch, run: str) -> None:
+    kb = b.client.post("/kb", json={"label": "Cities", "knowledge_type": "real"}, headers=b.headers("ann")).json()["knowledge_base"]
+    theme_id = b.db(lambda conn: int(themes_store.create_theme(conn, label="Places", knowledge_type="real")["id"]))
+    writes: list[str] = []
+    scan = server_purge._timeline_items
+
+    def _scan_and_write(client: sqlite3.Connection, match: Any, *, apply: bool) -> Any:
+        # Another writer of claire.db (for example the inbox) writes during the scan of client.db, with a short busy timeout.
+        other = sqlite3.connect(b.settings.db_file, timeout=0.2)
+        try:
+            other.execute("INSERT OR REPLACE INTO meta(key, value) VALUES ('purge_probe', ?)", (str(len(writes)),))
+            other.commit()
+            writes.append("written")
+        except sqlite3.OperationalError as exc:
+            writes.append(str(exc))
+        finally:
+            other.close()
+        return scan(client, match, apply=apply)
+
+    # The data of both databases: a follower of an account in claire.db is the first deletion of claire.db.
+    _fill_claire_db(b, kb, theme_id, PURGED)
+    _fill_client_db(b, PURGED)
+    monkeypatch.setattr(server_purge, "_timeline_items", _scan_and_write)
+    conn = dbm.connect_existing(b.settings.db_file)
+    client = _client(b)
+    try:
+        result = getattr(server_purge, run)(conn, client, PURGED, now=b.now)
+        client.commit()
+        conn.commit()
+    finally:
+        conn.close()
+        client.close()
+    assert result.deleted["followers"] == 1 and result.deleted["timeline_items"] == 2
+    assert writes == ["written"]

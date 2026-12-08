@@ -242,7 +242,7 @@ def test_public_directory_counters_and_account_home_logical_counts_io(tmp_path: 
         profile = build_user_home_profile(conn, client_conn, account=alice_acc, personal_kb=kb_info, origin="https://claire.example", handle_host="claire.example")
         assert profile["kb_summary"]["documents"] == 5
 
-        tl = build_user_home_timeline(conn, client_conn, account=alice_acc, origin="https://claire.example", limit=20, kind="article")
+        tl = build_user_home_timeline(conn, client_conn, account=alice_acc, origin="https://claire.example", limit=20, kind="article", reader_account_id=None)
         tl_doc_ids = [it["document_id"] for it in tl["items"]]
         assert set(tl_doc_ids) == {"a_rep", comp_id}
         assert tl["total"] == 2

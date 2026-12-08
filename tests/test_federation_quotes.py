@@ -5,12 +5,14 @@ The sidecar tests read the same fixture files (``sidecar/fedify/tests/internal_a
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 from claire.federation import notes as note_text
 from claire.api import federation_note_routes, federation_quote_routes
 from claire.store import client_db
 from claire.store import db as dbm
+from claire.store import federation as federation_store
 from claire.store import federation_notes as notes_store
 from claire.store import federation_quotes as quotes_store
 from tests.test_federation_routes import FP49Q_FIXTURES, _isolate, fixture, internal  # noqa: F401  (pytest fixtures)
@@ -203,3 +205,36 @@ def test_version_49_drops_the_document_quote_policy_and_approves_document_reques
         finally:
             client.close()
             conn.close()
+
+
+# --- The severity ``limit`` (FEDERATED_SERVER_MANAGEMENT_DESIGN.md Section 8.3) ---
+
+
+def test_a_quote_request_of_a_limited_author_that_the_account_does_not_follow_is_stored_without_a_notification(internal):  # noqa: F811
+    _seed(internal)
+    client = client_db.connect_client_existing(client_db.client_db_path(internal.settings.db_file))
+    try:
+        # A request for this note waits for the manual approval of the owner.
+        client.execute("UPDATE federation_notes SET quote_policy='manual' WHERE public_id=?", (QUOTED_NOTE_ID,))
+        client.commit()
+    finally:
+        client.close()
+    main = dbm.connect_existing(internal.settings.db_file)
+    try:
+        federation_store.set_moderation_rule(main, "remote.example", severity="limit", reject_media=False, reject_reports=False, obfuscate=False, note="", public_comment="", by=1, now=1.0)
+        main.commit()
+    finally:
+        main.close()
+    request = fixture("quote_event_request")["request"]
+    body = request["body"]
+    dan = {"iri": "https://open.example/users/dan", "inbox": "https://open.example/users/dan/inbox", "shared_inbox": None}
+
+    limited = internal.call({**request, "body": {**body, "event_id": f"{BOB}#quote-requests/20", "instrument_iri": "https://remote.example/notes/20"}}).json()
+    other = internal.call({**request, "body": {**body, "event_id": f"{dan['iri']}#quote-requests/1", "actor": dan, "instrument_iri": "https://open.example/notes/1"}}).json()
+
+    # The two requests are processed as before: each one waits.
+    assert limited == {"decision": "accepted", "reason": None, "state": "pending"}
+    assert other == {"decision": "accepted", "reason": None, "state": "pending"}
+    # Only the request of the author on a domain without ``limit`` makes a notification event (the events of one group join one notification: its count is the number of events).
+    rows = _client_rows(internal, "SELECT params_json, count FROM notifications WHERE kind='ap_quote_request'")
+    assert [(json.loads(row[0])["actor"], row[1]) for row in rows] == [("dan@open.example", 1)]

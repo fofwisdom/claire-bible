@@ -3,7 +3,7 @@
 The other server ``dead.example`` is in the Deno process (``sidecar/fedify/e2e/availability_e2e.ts``), as in the follow test of ``tests/test_fedify_sidecar.py``: Fedify refuses the loopback address of a second development server. The test runs the Deno file one time for each phase and checks the rows of Claire between the phases:
 
 1. ``fail``: a delivery to ``dead.example`` fails, the report of the sidecar reaches Claire, and the server becomes ``failing``.
-2. ``days``: reports of failed deliveries on six earlier UTC days make the server ``unavailable``. The sidecar gives no recipient on that server, and Claire rejects a client task for it with ``server_unavailable``.
+2. ``days``: reports of failed deliveries on the six later UTC days make the server ``unavailable``. The sidecar gives no recipient on that server, and Claire rejects a client task for it with ``server_unavailable``.
 3. ``recover``: a verified inbound request from the server ends the state, and its reply is a good delivery.
 
 The test needs the ``deno`` program and its dependency cache. It is skipped when ``deno`` is not installed.

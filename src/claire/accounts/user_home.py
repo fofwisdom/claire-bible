@@ -12,6 +12,7 @@ from urllib.parse import urlsplit
 import nh3
 
 from ..federation.lead_mentions import split_lead_mentions
+from ..federation import moderation
 from ..federation import opinions as opinions_mod
 from ..store import accounts as accounts_store
 from ..store import db as dbm
@@ -359,6 +360,20 @@ def _local_reply_entries(
     return out
 
 
+def _limited_opinion_iris(conn: sqlite3.Connection, client_conn: sqlite3.Connection, opinions: list[opinions_store.Opinion], *, origin: str, reader_account_id: int | None) -> set[str]:
+    """The addresses of the opinions that the severity ``limit`` hides from the reader (``moderation.limit_hides``). An opinion of an account of this server is not limited."""
+    hidden_authors: dict[str, bool] = {}
+    found: set[str] = set()
+    for opinion in opinions:
+        if opinion.author_iri.startswith(f"{origin}/"):
+            continue
+        if opinion.author_iri not in hidden_authors:
+            hidden_authors[opinion.author_iri] = moderation.limit_hides(conn, client_conn, account_id=reader_account_id, author_iri=opinion.author_iri)
+        if hidden_authors[opinion.author_iri]:
+            found.add(opinion.opinion_iri)
+    return found
+
+
 def _collect_thread_replies(
     conn: sqlite3.Connection,
     client_conn: sqlite3.Connection,
@@ -372,14 +387,20 @@ def _collect_thread_replies(
     moderator: bool,
     frame_base: str | None,
     frame_url_fn: Callable[[str], str] | None,
+    reader_account_id: int | None,
 ) -> tuple[list[dict[str, Any]], int]:
-    """Build DFS-ordered replies for ``object_iri`` plus the visible quote count."""
+    """Build DFS-ordered replies for ``object_iri`` plus the visible quote count.
+
+    ``reader_account_id`` is the account that reads, or ``None`` for a reader that is not signed in. An opinion of an author on a host with the severity ``limit`` is not in the result and not in the quote count when the reader does not follow the author (``moderation.limit_hides``), as in ``opinions.opinions_view``.
+    """
     all_opinions = opinions_store.opinions_of(client_conn, object_iri, include_hidden=True)
     seen = {o.opinion_iri for o in all_opinions}
-    quotes_count = sum(1 for o in all_opinions if o.kind == "quote" and o.hidden_at is None)
+    limited = _limited_opinion_iris(conn, client_conn, all_opinions, origin=origin, reader_account_id=reader_account_id)
+    shown_opinions = [o for o in all_opinions if o.opinion_iri not in limited]
+    quotes_count = sum(1 for o in shown_opinions if o.kind == "quote" and o.hidden_at is None)
 
     entries: list[dict[str, Any]] = []
-    for opinion in all_opinions:
+    for opinion in shown_opinions:
         if opinion.kind != "reply":
             continue
         is_hidden = opinion.hidden_at is not None
@@ -414,7 +435,7 @@ def _collect_thread_replies(
             }
         )
 
-    frontier = [object_iri, *(o.opinion_iri for o in all_opinions if o.hidden_at is None)]
+    frontier = [object_iri, *(o.opinion_iri for o in shown_opinions if o.hidden_at is None)]
     for _ in range(_LOCAL_REPLY_DEPTH):
         if not frontier:
             break
@@ -685,8 +706,12 @@ def build_user_home_timeline(
     handle_host: str | None = None,
     thread_prefix: str | None = None,
     frame_url_fn_factory: Callable[[str], Callable[[str], str] | None] | None = None,
+    reader_account_id: int | None,
 ) -> dict[str, Any]:
-    """Build one cursor page of the merged public ActivityPub timeline (own Notes + public-KB Articles)."""
+    """Build one cursor page of the merged public ActivityPub timeline (own Notes + public-KB Articles).
+
+    ``reader_account_id`` is the account that reads, or ``None`` for a reader that is not signed in: the reply counts and previews do not have the opinions that the severity ``limit`` hides from that reader.
+    """
     if not _is_actor(account):
         return {"items": [], "total": 0, "next_max_id": None}
 
@@ -788,6 +813,7 @@ def build_user_home_timeline(
                 moderator=False,
                 frame_base=frame_base,
                 frame_url_fn=frame_url_fn,
+                reader_account_id=reader_account_id,
             )
             item["replies"] = len(replies)
             item["reply_preview"] = [_preview_entry(r) for r in replies if r["parent"] == object_iri][:2]
@@ -825,8 +851,12 @@ def build_user_home_thread(
     frame_url_fn: Callable[[str], str] | None = None,
     thread_prefix: str | None = None,
     now: float | None = None,
+    reader_account_id: int | None,
 ) -> dict[str, Any] | None:
-    """Build the full thread payload (post, ancestors, DFS replies, counts, refresh, moderation) or ``None`` if not visible."""
+    """Build the full thread payload (post, ancestors, DFS replies, counts, refresh, moderation) or ``None`` if not visible.
+
+    ``reader_account_id`` is the account that reads, or ``None`` for a reader that is not signed in. The replies and the counts do not have the opinions that the severity ``limit`` hides from that reader; this applies to a moderator too, as in ``opinions.opinions_view``.
+    """
     resolved = _resolve_own_post(conn, client_conn, account=account, post_id=post_id)
     if resolved is None:
         return None
@@ -871,6 +901,7 @@ def build_user_home_thread(
             moderator=moderator,
             frame_base=effective_frame_base,
             frame_url_fn=frame_url_fn,
+            reader_account_id=reader_account_id,
         )
         reactions = client_store.count_object_reactions(client_conn, [post_id])[post_id]
         approved_quotes = quotes_store.count_approved_quotes(client_conn, [post_id])[post_id]
@@ -954,13 +985,20 @@ def load_user_home_thread_frame(
     post_id: int,
     key: str,
     origin: str,
+    reader_account_id: int | None,
 ) -> opinions_store.Opinion | None:
-    """Return the non-hidden opinion or ancestor row matching ``opinion_key(iri) == key`` under post visibility rules."""
+    """Return the non-hidden opinion or ancestor row matching ``opinion_key(iri) == key`` under post visibility rules.
+
+    ``reader_account_id`` is the account that reads, or ``None`` for a reader that is not signed in. An opinion that the severity ``limit`` hides from that reader has no frame, as it is not in the thread (``moderation.limit_hides``).
+    """
     if client_conn is None or _resolve_own_post(conn, client_conn, account=account, post_id=post_id) is None:
         return None
-    object_iri = f"{origin.rstrip('/')}/ap/objects/{post_id}"
+    norm_origin = origin.rstrip("/")
+    object_iri = f"{norm_origin}/ap/objects/{post_id}"
     for opinion in opinions_store.opinions_of(client_conn, object_iri, include_hidden=False):
         if opinions_store.opinion_key(opinion.opinion_iri) == key:
+            if _limited_opinion_iris(conn, client_conn, [opinion], origin=norm_origin, reader_account_id=reader_account_id):
+                return None
             return opinion
     for ancestor in opinions_store.ancestors_of(client_conn, object_iri):
         if opinions_store.opinion_key(ancestor.opinion_iri) == key:

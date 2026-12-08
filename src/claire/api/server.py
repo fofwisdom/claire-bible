@@ -4796,6 +4796,8 @@ def create_app(
                 handle_host=runtime.handle_host,
                 thread_prefix=request_namespace(request).prefix,
                 frame_url_fn_factory=_opinion_frame_url_fn,
+                # The first render of the page counts and shows the replies as for a reader that is not signed in (the severity ``limit``, FEDERATED_SERVER_MANAGEMENT_DESIGN.md Section 8.3).
+                reader_account_id=None,
             )
         finally:
             if client_conn is not None:
@@ -4975,7 +4977,7 @@ def create_app(
                 client_conn.close()
             conn.close()
 
-    def _load_user_home_timeline(account_id: int, *, limit: int, max_id: int | None, kind: str | None, thread_prefix: str) -> dict[str, Any] | None:
+    def _load_user_home_timeline(account_id: int, *, limit: int, max_id: int | None, kind: str | None, thread_prefix: str, reader_account_id: int | None) -> dict[str, Any] | None:
         conn = dbm.connect_existing(s.db_file, readonly=True)
         client_conn = _open_optional_client_readonly()
         try:
@@ -4997,6 +4999,7 @@ def create_app(
                 handle_host=runtime.handle_host,
                 thread_prefix=thread_prefix,
                 frame_url_fn_factory=_opinion_frame_url_fn,
+                reader_account_id=reader_account_id,
             )
         finally:
             if client_conn is not None:
@@ -5035,7 +5038,9 @@ def create_app(
         kind = request.query_params.get("kind")
         if kind is not None and kind not in ("all", "note", "article"):
             return JSONResponse({"error": "invalid_kind"}, status_code=400, headers={"Cache-Control": "no-store"})
-        payload = await asyncio.to_thread(_load_user_home_timeline, ns.account_id, limit=limit, max_id=max_id, kind=kind, thread_prefix=ns.prefix)
+        # The reader gives the opinions that the severity ``limit`` hides (FEDERATED_SERVER_MANAGEMENT_DESIGN.md Section 8.3).
+        viewer = await resolve_optional_session_principal(runtime_cfg, request.scope)
+        payload = await asyncio.to_thread(_load_user_home_timeline, ns.account_id, limit=limit, max_id=max_id, kind=kind, thread_prefix=ns.prefix, reader_account_id=None if viewer is None else viewer.account_id)
         if payload is None:
             return PlainTextResponse("Not Found", status_code=404)
         return JSONResponse(payload, headers={"Cache-Control": "no-store"})
@@ -5078,6 +5083,7 @@ def create_app(
                     frame_base=frame_base,
                     frame_url_fn=frame_url_fn,
                     thread_prefix=thread_prefix,
+                    reader_account_id=None if viewer is None else viewer.account_id,
                 )
                 if thread is None:
                     return None
@@ -5122,6 +5128,9 @@ def create_app(
         if post_id is None or not re.fullmatch(r"[0-9a-f]{16}", key):
             return PlainTextResponse("Not Found", status_code=404)
         account_id = ns.account_id
+        # An opinion that the severity ``limit`` hides from the reader has no frame (FEDERATED_SERVER_MANAGEMENT_DESIGN.md Section 8.3).
+        viewer = await resolve_optional_session_principal(runtime_cfg, request.scope)
+        reader_account_id = None if viewer is None else viewer.account_id
 
         def _load() -> Any:
             conn = dbm.connect_existing(s.db_file, readonly=True)
@@ -5140,6 +5149,7 @@ def create_app(
                     post_id=post_id,
                     key=key,
                     origin=runtime_cfg.public_origin,
+                    reader_account_id=reader_account_id,
                 )
             finally:
                 if client_conn is not None:

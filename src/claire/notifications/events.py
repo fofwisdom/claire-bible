@@ -278,8 +278,8 @@ def ap_follow_answered(db_file: Path | str, *, account_id: int, actor_iri: str, 
 
 @_event
 def ap_mention(db_file: Path | str, *, account_ids: Iterable[int], actor_iri: str, actor_label: str | None = None) -> None:
-    """A mention or a reply. ``actor_label``: the handle of an account of this server (its actor address has a number, not a name)."""
-    emit(db_file, kind="ap_mention", account_ids=account_ids, target=SYNDICATION_CLIENT, params={"actor": actor_label or actor_handle(actor_iri)}, group="mentions")
+    """A mention or a reply. ``actor_label``: the handle of an account of this server (its actor address has a number, not a name), or the handle that the post gives. The host of a handle (the WebFinger domain) can be different from the host of the actor address: ``actor_iri`` keeps the address, so that a cleanup of a server finds the notification by the host of the actor (``store.notifications.notifications_naming_hosts``)."""
+    emit(db_file, kind="ap_mention", account_ids=account_ids, target=SYNDICATION_CLIENT, params={"actor": actor_label or actor_handle(actor_iri), "actor_iri": actor_iri}, group="mentions")
 
 
 @_event

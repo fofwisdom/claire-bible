@@ -10,7 +10,7 @@ The routes are for the admin only. Other principals get the same 404 as for the 
 - ``POST /api/admin/federation/servers/{domain}/read``: ask for a read of the server now.
 - ``POST /api/admin/federation/servers/{domain}/purge``: delete all data that this server keeps about the server.
 
-A change requires the same origin and a recent authentication, and writes an ``admin_audit`` row. A change of ``claire.db`` and of ``client.db`` is one transaction for each database; the media files are deleted after the two commits (``federation.server_purge``).
+A change requires the same origin and a recent authentication, and writes an ``admin_audit`` row. The media files are deleted after the commits (``federation.server_purge``). ``PUT .../moderation`` commits the rule first; then the cleanup changes ``client.db`` and commits it, and then makes its short changes of ``claire.db`` and commits them.
 """
 
 from __future__ import annotations
@@ -280,7 +280,9 @@ def routes(ctx: AccountsContext) -> list[Route]:
                     # The rule that is stored for this domain: the form of the console changes this one. ``server.moderation`` is the rule that applies; it can be the rule of a parent domain.
                     "rule": None if rule is None else rule_view(rule),
                     "obfuscated_domain": federation_store.obfuscated_domain(domain),
+                    # The two counts only read: no write transaction is open. ``counts`` is the scope of a purge (the exact host); ``suspend_counts`` is the scope of a cleanup of ``suspend`` (the domain and each subdomain).
                     "counts": server_purge.server_counts(conn, client, domain),
+                    "suspend_counts": server_purge.suspend_counts(conn, client, domain),
                     # Only a Claire server takes part in the knowledge federation.
                     "knowledge": knowledge_view(conn, server) if server is not None and known_servers.is_claire(server) else None,
                 }
@@ -341,7 +343,8 @@ def routes(ctx: AccountsContext) -> list[Route]:
         domain = _path_domain(request)
         if domain is None:
             return json_error(400, "invalid_domain")
-        if domain == own_host:
+        # A rule covers its domain and each subdomain: a rule for the host of this server or for a parent domain of it would apply to the accounts of this server.
+        if own_host is not None and (domain == own_host or own_host.endswith("." + domain)):
             return json_error(400, "own_domain")
 
         body = await read_json_body(request)
@@ -368,13 +371,15 @@ def routes(ctx: AccountsContext) -> list[Route]:
                 # A domain that gets a rule and is not a known server becomes one (design Section 10). A server that is known does not change: its source and its verification stay.
                 if after is not None and known_servers.get_server(conn, domain) is None:
                     known_servers.note_contact(conn, domain, source="admin", added_by=admin_id, now=now, inbound=False)
-                if after is not None and after.severity == "suspend" and (before is None or before.severity != "suspend"):
-                    # A new ``suspend`` deletes the data of the accounts of the domain (design Section 8.3).
+                # The rule first, in a short transaction: from this commit the rule refuses new data of the domain, and the cleanup below holds no write lock of ``claire.db`` during its scans of ``client.db``.
+                conn.commit()
+                if after is not None and after.severity == "suspend":
+                    # A rule with ``suspend`` deletes the data of the accounts of the domain (design Section 8.3). Each save of such a rule runs the cleanup, also when the rule had ``suspend`` before: a cleanup that stopped in the middle then completes, and a second run deletes nothing.
                     cleanup = server_purge.suspend_cleanup(conn, client, domain, now=now)
-                elif after is not None and after.severity != "suspend" and after.reject_media and not (before is not None and before.reject_media):
+                elif after is not None and after.reject_media and not (before is not None and before.reject_media):
                     # The option "reject media files" starts: the stored media entries of the domain go (design Section 8.4).
                     cleanup = server_purge.reject_media_cleanup(client, domain)
-                # ``client.db`` first: when the second commit fails, the rule is not stored, and the admin can send the change again; the cleanup then runs again and completes.
+                # ``client.db`` first, then the short deletions of ``claire.db``. When a commit fails, the admin saves the rule again and the cleanup completes.
                 client.commit()
                 conn.commit()
                 entry = server_entry(conn, domain, known_servers.get_server(conn, domain))
@@ -509,6 +514,9 @@ def routes(ctx: AccountsContext) -> list[Route]:
         # The confirmation must be the domain.
         if body["confirm"] != domain:
             return json_error(400, "confirm_mismatch")
+        # The host of this server is not another server: a purge of it would delete the data of the accounts of this server.
+        if domain == own_host:
+            return json_error(400, "own_domain")
 
         def _execute() -> dict[str, Any] | None:
             now = time.time()

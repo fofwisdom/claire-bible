@@ -28,6 +28,7 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 from starlette.routing import BaseRoute, Route
 
+from ..federation import moderation
 from ..store import db as dbm
 from ..store import federation as federation_store
 from ..store import federation_client as client_store
@@ -142,8 +143,8 @@ def quote_internal_routes(settings: Any, *, now: Callable[[], float], origin: Ca
         row = quotes_store.decide_request(client, account_id=account_id, object_public_id=public_id, quoting_object_iri=event.instrument_iri, quoting_actor_iri=event.actor.iri, request_iri=event.event_id, policy=policy, follower=follower, now=now())
         if row is None:
             return answer("rejected", "invalid_object")
-        if new_request and row.state == "pending":
-            # The request waits for the manual approval of the owner (PWA_NOTIFICATION_DESIGN.md kind ``ap_quote_request``).
+        # The request waits for the manual approval of the owner (PWA_NOTIFICATION_DESIGN.md kind ``ap_quote_request``). The quoting post is a post of the actor: when the severity ``limit`` hides the posts of the actor from the account (FEDERATED_SERVER_MANAGEMENT_DESIGN.md Section 8.3), the request is stored as before, but no notification shows it.
+        if new_request and row.state == "pending" and not moderation.limit_hides(store.conn, client, account_id=account_id, author_iri=event.actor.iri):
             notification_events.ap_quote_request(settings.db_file, account_id=account_id, actor_iri=event.actor.iri)
         return answer("accepted", None, row.state) if row.state in ("approved", "pending") else answer("rejected", "quote_refused", row.state)
 

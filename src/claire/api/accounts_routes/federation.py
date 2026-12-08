@@ -47,6 +47,7 @@ from starlette.routing import Route
 from ...core import ids
 from ...accounts import federation_readiness
 from ...extract.rendition_templates import PRIMARY_RENDITION_TEMPLATE
+from ...federation import moderation as federation_moderation
 from ...store import accounts as accounts_store
 from ...store import auth_db
 from ...store import db as dbm
@@ -772,17 +773,19 @@ def routes(ctx: AccountsContext) -> list[Route]:
                 rendition_rows = {row.public_id: federation_store.rendition_objects_of(conn, row.public_id) for row in rows}
                 all_public_ids = [pid for row in rows for pid in (row.public_id, *(r.public_id for r in rendition_rows[row.public_id]))]
                 scores = {pid: plus_ones_store.counts(conn, pid)["score"] for pid in all_public_ids}
+                # The counters of the reactions of remote actors (Section 6.6 rules 3 and 4, FP4-8).
+                client = open_client_db(ctx)
+                try:
+                    reactions = federation_client_store.count_object_reactions(client, [row.public_id for row in rows])
+                    # The approved quotes of each document (unit FP4-9Q).
+                    quotes = federation_quotes_store.count_approved_quotes(client, [row.public_id for row in rows])
+                    # The count is for the account that reads the list: it does not count an opinion that the severity ``limit`` hides from that account (FEDERATED_SERVER_MANAGEMENT_DESIGN.md Section 8.3).
+                    local_prefix = f"{ctx.config.public_origin.rstrip('/')}/"
+                    opinions = federation_opinions_store.count_visible_opinions(client, all_public_ids, origin=ctx.config.public_origin, hides_author=lambda author: not author.startswith(local_prefix) and federation_moderation.limit_hides(conn, client, account_id=account_id, author_iri=author))
+                finally:
+                    client.close()
             finally:
                 conn.close()
-            # The counters of the reactions of remote actors (Section 6.6 rules 3 and 4, FP4-8).
-            client = open_client_db(ctx)
-            try:
-                reactions = federation_client_store.count_object_reactions(client, [row.public_id for row in rows])
-                # The approved quotes of each document (unit FP4-9Q).
-                quotes = federation_quotes_store.count_approved_quotes(client, [row.public_id for row in rows])
-                opinions = federation_opinions_store.count_visible_opinions(client, all_public_ids, origin=ctx.config.public_origin)
-            finally:
-                client.close()
             items: list[dict[str, Any]] = []
             for row in rows:
                 renditions = [{"template": PRIMARY_RENDITION_TEMPLATE, "public_id": str(row.public_id), "score": scores[row.public_id], "opinions": opinions[row.public_id]}] + [{"template": r.template, "public_id": str(r.public_id), "score": scores[r.public_id], "opinions": opinions[r.public_id]} for r in rendition_rows[row.public_id]]

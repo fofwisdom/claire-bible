@@ -40,6 +40,7 @@ __all__ = [
     "SOURCES",
     "TABLE",
     "UNAVAILABLE_FAILURE_DAYS",
+    "UNVERIFIED_RETENTION_SECONDS",
     "UNVERIFIED_ROWS_PER_HOUR",
     "Availability",
     "KnownServer",
@@ -90,6 +91,8 @@ UNAVAILABLE_FAILURE_DAYS = 7
 # The largest number of new rows in one hour for servers that are known only from requests without a valid signature (decision A4).
 UNVERIFIED_ROWS_PER_HOUR = 100
 _UNVERIFIED_WINDOW_SECONDS = 3600.0
+# A row that is not verified goes after this time without a refused request (``note_rejected``), so that the table does not grow without end.
+UNVERIFIED_RETENTION_SECONDS = 30 * 86400.0
 _MAX_ERROR_LENGTH = 200
 _RESTARTED_BY_RE = re.compile(r"inbound|admin:[1-9][0-9]*")
 
@@ -280,12 +283,26 @@ def note_contact(conn: sqlite3.Connection, domain: str, *, source: str, now: flo
     return server, made
 
 
+def _delete_old_unverified(conn: sqlite3.Connection, *, now: float) -> int:
+    """Delete the rows that are not verified and had no refused request for ``UNVERIFIED_RETENTION_SECONDS`` (a row without a refused request: from its ``created_at``). Return the number of deleted rows.
+
+    A row stays when the admin added it, when a moderation rule of its own domain exists, when the admin asked for a read, or when it has a delivery state that this server uses: the state ``unavailable``, or a failed delivery in the same time. The step runs in ``note_rejected``, in the transaction of the caller: no operator action and no step at the start are necessary.
+    """
+    cutoff = now - UNVERIFIED_RETENTION_SECONDS
+    return conn.execute(
+        f"DELETE FROM {TABLE} WHERE verified_at IS NULL AND source != 'admin' AND added_by IS NULL AND read_requested_at IS NULL AND COALESCE(last_rejected_at, created_at) < ? "
+        f"AND delivery_unavailable_at IS NULL AND (delivery_last_failure_at IS NULL OR delivery_last_failure_at < ?) AND domain NOT IN (SELECT domain FROM federation_domain_moderation)",
+        (cutoff, cutoff),
+    ).rowcount
+
+
 def note_rejected(conn: sqlite3.Connection, domain: str, *, reason: str, verified: bool, count: int, now: float) -> bool:
     """Record ``count`` inbound requests of ``domain`` that this server refused (design Section 6.2, owner decision SD2). Return ``False`` when the limit of decision A4 stops a new row; then nothing is stored.
 
     - The call sets ``last_rejected_at`` and ``last_rejected_reason`` and adds ``count`` to ``rejected_count``. It makes a row with the source ``remote_rejected`` when there is none.
     - ``verified``: the signature of the requests was valid (a refusal because of a rule). It sets ``verified_at`` when that column is NULL.
     - A row from requests that are not verified has ``verified_at`` NULL. At most ``UNVERIFIED_ROWS_PER_HOUR`` such rows are made in one hour; the count is from the table. A row that exists is always changed.
+    - Before such a new row is made or refused, the old rows that are not verified go (``_delete_old_unverified``).
     - A verified refusal ends the state ``unavailable`` (design Section 7.1 item 4) only when no rule with ``suspend`` applies to the domain. It does not set ``last_contact_at``: a refused request is not an exchange.
     """
     if count < 1:
@@ -293,6 +310,7 @@ def note_rejected(conn: sqlite3.Connection, domain: str, *, reason: str, verifie
     normalized = federation_store.normalize_domain(domain)
     if get_server(conn, normalized) is None:
         if not verified:
+            _delete_old_unverified(conn, now=now)
             recent = int(conn.execute(f"SELECT COUNT(*) FROM {TABLE} WHERE verified_at IS NULL AND created_at > ?", (now - _UNVERIFIED_WINDOW_SECONDS,)).fetchone()[0])
             if recent >= UNVERIFIED_ROWS_PER_HOUR:
                 return False
@@ -310,19 +328,29 @@ def _utc_day(at: float) -> str:
 
 
 def _record_failure(conn: sqlite3.Connection, domain: str, *, at: float, error: str | None) -> None:
-    """One failed delivery (design Section 7.1 items 1 and 2). The count of days does not change while the server is ``unavailable``."""
+    """One failed delivery (design Section 7.1 items 1 and 2). The count of days does not change while the server is ``unavailable``.
+
+    - A failure at a time that is not later than the last good delivery has no effect: the good delivery ended that failure state.
+    - Only a UTC day that is later than the last counted day of a failure is a new day. Reports can come out of order: a failure of an earlier day is not counted again.
+    - ``delivery_last_failure_at`` and ``delivery_last_error`` keep the newest failure.
+    """
     server = get_server(conn, domain)
     assert server is not None
+    if server.delivery_last_success_at is not None and at <= server.delivery_last_success_at:
+        return
     day = _utc_day(at)
     failing_since = at if server.delivery_failing_since is None else server.delivery_failing_since
     days, last_day, unavailable_at = server.delivery_failure_days, server.delivery_last_failure_day, server.delivery_unavailable_at
-    if unavailable_at is None and day != last_day:
+    if unavailable_at is None and (last_day is None or day > last_day):
         days, last_day = days + 1, day
         if days >= UNAVAILABLE_FAILURE_DAYS:
             unavailable_at = at
+    newest = server.delivery_last_failure_at is None or at >= server.delivery_last_failure_at
+    last_failure_at = at if newest else server.delivery_last_failure_at
+    last_error = (None if error is None else error[:_MAX_ERROR_LENGTH]) if newest else server.delivery_last_error
     conn.execute(
         f"UPDATE {TABLE} SET delivery_last_failure_at=?, delivery_last_error=?, delivery_failing_since=?, delivery_failure_days=?, delivery_last_failure_day=?, delivery_unavailable_at=? WHERE domain=?",
-        (at, None if error is None else error[:_MAX_ERROR_LENGTH], failing_since, days, last_day, unavailable_at, domain),
+        (last_failure_at, last_error, failing_since, days, last_day, unavailable_at, domain),
     )
 
 
@@ -334,14 +362,15 @@ def _record_success(conn: sqlite3.Connection, domain: str, *, at: float) -> None
 def record_delivery_results(conn: sqlite3.Connection, domain: str, *, succeeded: int, failed: int, last_success_at: float | None, last_failure_at: float | None, last_error: str | None, now: float) -> KnownServer:
     """Apply the delivery results of one report of the sidecar for ``domain`` (design Sections 7.1 items 1 to 3 and 7.2). Return the row after the changes.
 
-    - A domain that is not a known server gets a row with the source ``local_delivery``.
+    - A domain that is not a known server gets a row with the source ``local_delivery``. The row is verified only when the report has a good delivery (``succeeded`` more than 0): a failed delivery proves nothing about the host. A later report with a good delivery sets ``verified_at``.
+    - The limit of decision A4 (``note_rejected``) does not refuse this row: this server itself made the delivery, and ``note_contact`` has no limit. As each server that is not verified, the sidecar reads it only when the admin asks (``lease_reads``).
     - ``failed`` more than 0 is one failure at ``last_failure_at``; ``succeeded`` more than 0 is one success at ``last_success_at``. A time that the report does not give is ``now``.
     - The two results are applied in the order of their times. With equal times the failure is first, then the success.
     - A failed delivery is an attempt without an HTTP 2xx answer (decision A2). The seventh different UTC day with a failure and no success between them makes the server ``unavailable`` (decision A1).
     """
     if succeeded < 0 or failed < 0:
         raise ValueError("succeeded and failed must be 0 or more")
-    server, _made = note_contact(conn, domain, source="local_delivery", now=now)
+    server, _made = note_contact(conn, domain, source="local_delivery", now=now, verified=succeeded > 0)
     events: list[tuple[float, int]] = []
     if failed > 0:
         events.append((now if last_failure_at is None else last_failure_at, 0))

@@ -281,8 +281,8 @@ def test_the_start_after_the_upgrade_shows_the_servers_of_the_existing_data_to_t
 
 def test_a_failed_delivery_makes_a_server_failing_and_a_good_delivery_makes_it_available(conn) -> None:
     first = _fail(conn, T0)
-    # A delivery to a domain that is not known makes the row.
-    assert (first.source, first.verified_at, first.last_contact_at) == ("local_delivery", T0, None)
+    # A delivery to a domain that is not known makes the row. A failed delivery proves nothing about the host: the row is not verified.
+    assert (first.source, first.verified_at, first.last_contact_at) == ("local_delivery", None, None)
     assert known_servers.availability(first) == "failing"
     assert (first.delivery_failing_since, first.delivery_failure_days, first.delivery_last_failure_day, first.delivery_last_failure_at, first.delivery_last_error) == (T0, 1, "2027-01-15", T0, "503")
 
@@ -296,6 +296,8 @@ def test_a_failed_delivery_makes_a_server_failing_and_a_good_delivery_makes_it_a
 
     good = _ok(conn, T0 + 2 * DAY)
     assert known_servers.availability(good) == "available"
+    # A good delivery makes the row verified.
+    assert good.verified_at == T0 + 2 * DAY
     assert (good.delivery_last_success_at, good.delivery_failing_since, good.delivery_failure_days, good.delivery_last_failure_day) == (T0 + 2 * DAY, None, 0, None)
     # The last failure stays as a record.
     assert (good.delivery_last_failure_at, good.delivery_last_error) == (T0 + 16 * 3600, "503")
@@ -319,6 +321,39 @@ def test_the_two_results_of_one_report_are_applied_in_the_order_of_their_times(c
     assert known_servers.record_delivery_results(conn, A, succeeded=0, failed=0, last_success_at=None, last_failure_at=None, last_error=None, now=T0 + 90) == before
     with pytest.raises(ValueError):
         known_servers.record_delivery_results(conn, A, succeeded=-1, failed=0, last_success_at=None, last_failure_at=None, last_error=None, now=T0)
+
+
+def test_a_delivery_row_is_verified_only_by_a_good_delivery_and_the_limit_of_unverified_rows_does_not_stop_it(conn) -> None:
+    # 100 refused requests without a valid signature use the limit of decision A4 for this hour.
+    for number in range(known_servers.UNVERIFIED_ROWS_PER_HOUR):
+        assert known_servers.note_rejected(conn, f"h{number}.example", reason="noSignature", verified=False, count=1, now=T0 + number)
+    # A failed delivery of this server still makes its row, which is not verified; the sidecar does not read it.
+    failed = _fail(conn, T0 + 200, domain="down.example")
+    assert (failed.source, failed.verified_at, failed.delivery_failure_days) == ("local_delivery", None, 1)
+    assert "down.example" not in [s.domain for s in known_servers.lease_reads(conn, now=T0 + 300, limit=500)]
+    # A later good delivery makes the row verified, and the sidecar reads it.
+    good = _ok(conn, T0 + 400, domain="down.example")
+    assert good.verified_at == T0 + 400
+    assert "down.example" in [s.domain for s in known_servers.lease_reads(conn, now=T0 + 500, limit=500)]
+    # A report with a good delivery makes a verified row at once.
+    assert _ok(conn, T0 + 600, domain="up.example").verified_at == T0 + 600
+
+
+def test_failures_out_of_order_and_failures_before_the_last_success_do_not_count_new_days(conn) -> None:
+    # Day 2, day 1, day 2: only a day that is later than the last counted day is a new day. The failure of day 1 came late and is not counted.
+    _fail(conn, T0 + DAY)
+    _fail(conn, T0, error="old")
+    server = _fail(conn, T0 + DAY + 60)
+    assert (server.delivery_failure_days, server.delivery_last_failure_day) == (1, "2027-01-16")
+    assert _fail(conn, T0 + 2 * DAY).delivery_failure_days == 2
+    # The older failure does not replace the newest failure.
+    assert (server.delivery_last_failure_at, server.delivery_last_error) == (T0 + DAY + 60, "503")
+    # A failure that is not later than the last good delivery has no effect.
+    _ok(conn, T0 + 3 * DAY)
+    for at in (T0 + 2 * DAY, T0 + 3 * DAY):
+        late = _fail(conn, at)
+        assert (known_servers.availability(late), late.delivery_failure_days, late.delivery_failing_since, late.delivery_last_failure_at) == ("available", 0, None, T0 + 2 * DAY)
+    assert _fail(conn, T0 + 4 * DAY).delivery_failure_days == 1
 
 
 def test_seven_utc_days_with_a_failure_and_no_success_between_them_make_a_server_unavailable(conn) -> None:
@@ -437,6 +472,31 @@ def test_at_most_100_new_rows_that_are_not_verified_are_made_in_one_hour(conn) -
     # The count is from the table: one hour after the first row there is room for one new row.
     assert known_servers.note_rejected(conn, "more.example", reason="noSignature", verified=False, count=1, now=T0 + 3600)
     assert not known_servers.note_rejected(conn, "more2.example", reason="noSignature", verified=False, count=1, now=T0 + 3600)
+
+
+def test_a_new_unverified_row_removes_the_old_unverified_rows_without_a_refused_request_for_30_days(conn) -> None:
+    retention = known_servers.UNVERIFIED_RETENTION_SECONDS
+    assert retention == 30 * DAY
+    for domain in ("old.example", "ruled.example", "asked.example", "recent.example"):
+        assert known_servers.note_rejected(conn, domain, reason="noSignature", verified=False, count=1, now=T0)
+    _rule(conn, "ruled.example", "limit")
+    assert known_servers.request_read(conn, "asked.example", now=T0)
+    # A refused request on day 20 keeps the row.
+    assert known_servers.note_rejected(conn, "recent.example", reason="noSignature", verified=False, count=1, now=T0 + 20 * DAY)
+    # The admin added a row; a verified row; a failed delivery of this server (an unavailable server keeps its state).
+    known_servers.note_contact(conn, "added.example", source="admin", added_by=1, now=T0)
+    known_servers.note_contact(conn, "verified.example", source="remote_activity", now=T0, inbound=True)
+    _make_unavailable(conn, start=T0 - 10 * DAY, domain="unavailable.example")
+    _fail(conn, T0 - 5 * DAY, domain="delivery.example")
+
+    # A row on the last moment of the time stays.
+    assert known_servers.note_rejected(conn, "new1.example", reason="noSignature", verified=False, count=1, now=T0 + retention)
+    assert known_servers.get_server(conn, "old.example") is not None
+    # A new unverified row after the time removes the old rows only.
+    assert known_servers.note_rejected(conn, "new2.example", reason="noSignature", verified=False, count=1, now=T0 + retention + 1)
+    domains = {s.domain for s in known_servers.list_servers(conn)}
+    assert "old.example" not in domains and "delivery.example" not in domains
+    assert {"ruled.example", "asked.example", "recent.example", "added.example", "verified.example", "unavailable.example", "new1.example", "new2.example"} <= domains
 
 
 # --- Reads (design Section 6.4) -----------------------------------------------------
