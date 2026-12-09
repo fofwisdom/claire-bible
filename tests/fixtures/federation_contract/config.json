@@ -5,7 +5,7 @@
   },
   "status": 200,
   "response": {
-    "contract_version": "1.29",
+    "contract_version": "1.30",
     "canonical_origin": "https://claire.example.com",
     "handle_host": "claire.example.com",
     "mode": "network",
@@ -18,6 +18,8 @@
       "fd00::/8"
     ],
     "federated_actors": 3,
+    "local_posts": 2,
+    "local_comments": 0,
     "limits": {
       "inbox_body_bytes": 1048576
     },

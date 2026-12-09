@@ -39,20 +39,21 @@ def test_collection_endpoints_agree_with_the_fixtures(internal):  # noqa: F811
     assert E6_FIXTURES == ["object_collection_replies", "object_collection_replies_page", "object_collection_likes", "object_collection_not_found"]
     for name in E6_FIXTURES:
         internal.assert_fixture(name)
-    federation_collection_routes.ObjectCollectionResponse.model_validate(fixture("object_collection_replies")["response"])
-    # The object record has the two numbers; the page of shares has the boost.
+    federation_collection_routes.StructuredObjectCollectionResponse.model_validate(fixture("object_collection_replies")["response"])
+    # The object record has the two numbers; shares returns the structured collection count.
     record = internal.get(f"/objects/{OBJECT_ID}").json()
     assert (record["likes"], record["shares"]) == (2, 1)
-    assert internal.get(f"/objects/{OBJECT_ID}/collections/shares").json()["document"]["totalItems"] == 1
+    assert internal.get(f"/objects/{OBJECT_ID}/collections/shares").json() == {"items": [], "total": 1, "prev_cursor": None, "next_cursor": None}
 
 
 def test_replies_have_no_deleted_note_no_blocked_domain_and_each_post_one_time(internal):  # noqa: F811
     _seed(internal)
-    first = internal.get(f"/objects/{OBJECT_ID}/collections/replies").json()["document"]
-    page = internal.get(f"/objects/{OBJECT_ID}/collections/replies?page=true").json()["document"]
-    listed = [*first["first"]["items"], *page["items"]]
-    assert listed == [f"{ORIGIN}/ap/objects/{SELF_REPLY}", f"{ORIGIN}/ap/objects/{BOB_REPLY}", CAROL_REPLY]
-    assert "next" not in page
+    first = internal.get(f"/objects/{OBJECT_ID}/collections/replies").json()
+    assert first["items"] == [f"{ORIGIN}/ap/objects/{SELF_REPLY}", f"{ORIGIN}/ap/objects/{BOB_REPLY}", CAROL_REPLY]
+    assert first["total"] == 3 and first["prev_cursor"] is None and first["next_cursor"] is None
+    page = internal.get(f"/objects/{OBJECT_ID}/collections/replies?cursor=1").json()
+    assert page["items"] == [f"{ORIGIN}/ap/objects/{BOB_REPLY}", CAROL_REPLY]
+    assert page["prev_cursor"] == "0" and page["next_cursor"] is None
     # An account that is not an actor now has no reply in the list.
     conn = dbm.connect_existing(internal.settings.db_file)
     try:
@@ -60,30 +61,22 @@ def test_replies_have_no_deleted_note_no_blocked_domain_and_each_post_one_time(i
         conn.commit()
     finally:
         conn.close()
-    assert internal.get(f"/objects/{OBJECT_ID}/collections/replies?page=true").json()["document"]["items"] == [CAROL_REPLY]
+    assert internal.get(f"/objects/{OBJECT_ID}/collections/replies").json()["items"] == [f"{ORIGIN}/ap/objects/{SELF_REPLY}", CAROL_REPLY]
+    assert internal.get(f"/objects/{OBJECT_ID}/collections/replies?cursor=1").json()["items"] == [CAROL_REPLY]
 
 
 def test_refusals_of_the_collection_route(internal):  # noqa: F811
     _seed(internal)
     base = f"/objects/{OBJECT_ID}/collections"
-    for path, status in ((f"{base}/followers", 404), (f"{base}/likes?page=true", 404), (f"{base}/replies?page=1", 400), (f"{base}/replies?cursor=20", 400), (f"{base}/replies?page=true&cursor=x", 400), (f"{base}/replies?page=true&other=1", 400), (f"{base}/replies?page=true&cursor=40", 404), ("/objects/abc/collections/replies", 404)):
+    for path, status in ((f"{base}/followers", 404), (f"{base}/likes?cursor=1", 404), (f"{base}/replies?page=true", 400), (f"{base}/replies?page=1", 400), (f"{base}/replies?cursor=x", 400), (f"{base}/replies?other=1", 400), (f"{base}/replies?cursor=21", 404), ("/objects/abc/collections/replies", 404)):
         assert internal.get(path).status_code == status, path
     # A note is an own object too: it has collections. A deleted note has none.
-    assert internal.get(f"/objects/{SELF_REPLY}/collections/replies").json()["document"]["totalItems"] == 0
+    assert internal.get(f"/objects/{SELF_REPLY}/collections/replies").json() == {"items": [], "total": 0, "prev_cursor": None, "next_cursor": None}
     assert internal.get(f"/objects/{DELETED_REPLY}/collections/replies").status_code == 404
 
 
-def test_pages_of_replies_have_the_page_size_and_the_next_link():
-    """Input and output of the builders: the first page has at most five replies of the author; each later page has twenty replies."""
-    own = [f"{ORIGIN}/ap/objects/{n}" for n in range(1, 8)]
-    others = [f"https://remote.example/notes/{n}" for n in range(30)]
-    iri = f"{OBJECT}/replies"
-    collection = object_collections.replies_collection(iri, own, others)
-    assert (collection["totalItems"], collection["first"]["items"], collection["first"]["next"]) == (37, own[:5], f"{iri}?page=true")
-    first = need(object_collections.replies_page(iri, own, others, 0))
-    assert first["items"] == [*own[5:], *others[:18]] and first["next"] == f"{iri}?page=true&cursor=20"
-    last = need(object_collections.replies_page(iri, own, others, 20))
-    assert last["items"] == others[18:] and "next" not in last
-    assert object_collections.replies_page(iri, own, others, 40) is None
-    empty = object_collections.replies_collection(iri, [], [])
-    assert empty["first"] == {"type": "CollectionPage", "partOf": iri, "items": []}
+def test_lane_b_collection_helpers_build_plus_ones_and_source_index():
+    plus_ones = object_collections.plus_ones_collection(f"{OBJECT}/plus-ones", {"total": 4, "servers": 2, "score": 3})
+    assert (plus_ones["type"], plus_ones["totalItems"]) == ("Collection", 4)
+    index = object_collections.source_index(f"{ORIGIN}/ap/sources/{'a' * 64}", [f"{OBJECT}"])
+    assert index["totalItems"] == 1 and index["orderedItems"] == [OBJECT]

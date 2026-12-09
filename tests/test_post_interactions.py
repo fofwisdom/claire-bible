@@ -190,3 +190,65 @@ def test_activity_intents_of_the_home_server_of_a_visitor(tmp_path: Path, monkey
             refused = tc.get("/api/federation/intents", params={"account": bad})
             assert (refused.status_code, refused.json()) == (400, {"error": "invalid_account"}), bad
         assert tc.post("/api/federation/intents", headers={"Origin": PUBLIC_URL}, json={}).status_code in (404, 405)
+
+
+def test_intents_route_uses_sidecar_when_configured_and_public_tag_route_renders(tmp_path, monkeypatch):
+    from claire.api import federation_internal
+    from claire.federation import activity_intents
+
+    activity_intents._cache.clear()
+    settings, _member_id = _prepare(tmp_path)
+    key_path = federation_internal.service_key_path(settings.data_dir)
+    federation_internal.ensure_service_key(key_path)
+    service_key = federation_internal.load_service_key(key_path)
+    monkeypatch.setenv("CLAIRE_FEDIFY_URL", "http://fedify.internal:8790")
+
+    called: list[tuple[str, str, dict[str, str]]] = []
+
+    class _FakeResponse:
+        status_code = 200
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+        def iter_bytes(self):
+            yield b'{"subject":"acct:eve@remote.example.org","links":[{"rel":"https://w3id.org/fep/3b86/Follow","template":"https://remote.example.org/follow?target={object}"}]}'
+
+    class _FakeClient:
+        def __init__(self, **_kwargs):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+        def stream(self, method: str, url: str, headers: dict[str, str]):
+            called.append((method, url, headers))
+            return _FakeResponse()
+
+    import httpx
+
+    monkeypatch.setattr(httpx, "Client", _FakeClient)
+    app = server.create_app(settings, SimpleNamespace(provider=SimpleNamespace(name="stub")))
+    with TestClient(app, base_url=PUBLIC_URL) as tc:
+        res = tc.get("/api/federation/intents", params={"account": "@eve@remote.example.org"})
+        assert res.status_code == 200
+        assert res.json()["intents"]["Follow"] == "https://remote.example.org/follow?target={object}"
+        assert len(called) == 1
+        method, url, headers = called[0]
+        assert method == "GET" and url == "http://fedify.internal:8790/internal/webfinger?resource=acct%3Aeve%40remote.example.org"
+        assert federation_internal.TIMESTAMP_HEADER in headers and federation_internal.SIGNATURE_HEADER in headers
+        expected_sig = federation_internal.sign_request(service_key, "GET", "/internal/webfinger?resource=acct%3Aeve%40remote.example.org", headers[federation_internal.TIMESTAMP_HEADER], b"")
+        assert headers[federation_internal.SIGNATURE_HEADER] == expected_sig
+
+        tag_html = tc.get("/tags/philosophy")
+        assert tag_html.status_code == 200
+        assert "#philosophy" in tag_html.text
+        assert tc.head("/tags/philosophy").status_code == 200
+        assert tc.get("/tags/" + ("x" * 101)).status_code == 404
+        assert tc.get("/tags/%21%21%21").status_code == 404

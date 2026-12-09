@@ -90,13 +90,15 @@ Deno.test("a published document of a real Claire arrives at a test inbox with a 
     assert.equal(fetched.status, 200);
     const document = await fetched.json();
     assert.deepEqual([document.id, document.type, document.name, document.content, document.url], [objectUrl, "Article", article.name, article.content, article.url]);
-    // The collections of the object (phase E6, contract 1.19): the object names them, and the real Claire gives each document through the sidecar.
+    // The collections of the object (contract 1.30): Fedify OrderedCollection dispatchers serve native responses from structured Claire data.
     assert.equal(document.replies, `${objectUrl}/replies`);
-    assert.deepEqual([document.likes, document.shares], [{ id: `${objectUrl}/likes`, type: "Collection", totalItems: 0 }, { id: `${objectUrl}/shares`, type: "Collection", totalItems: 0 }]);
-    const replies = await get(`${objectUrl}/replies`);
-    assert.equal(replies.status, 200);
-    assert.deepEqual(await replies.json(), { "@context": "https://www.w3.org/ns/activitystreams", id: `${objectUrl}/replies`, type: "Collection", totalItems: 0, first: { type: "CollectionPage", partOf: `${objectUrl}/replies`, items: [] } });
-    assert.deepEqual(await (await get(`${objectUrl}/likes`)).json(), { "@context": "https://www.w3.org/ns/activitystreams", id: `${objectUrl}/likes`, type: "Collection", totalItems: 0 });
+    assert.deepEqual([document.likes, document.shares], [{ id: `${objectUrl}/likes`, type: "OrderedCollection", totalItems: 0 }, { id: `${objectUrl}/shares`, type: "OrderedCollection", totalItems: 0 }]);
+    const replies = await (await get(`${objectUrl}/replies`)).json();
+    assert.deepEqual([replies.type, replies.totalItems, replies.first], ["OrderedCollection", 0, `${objectUrl}/replies?cursor=0`]);
+    const repliesPage = await (await get(replies.first)).json();
+    assert.deepEqual([repliesPage.type, repliesPage.partOf, repliesPage.orderedItems ?? []], ["OrderedCollectionPage", `${objectUrl}/replies`, []]);
+    const likes = await (await get(`${objectUrl}/likes`)).json();
+    assert.deepEqual([likes.id, likes.type, likes.totalItems], [`${objectUrl}/likes`, "OrderedCollection", 0]);
     assert.equal((await get(`${goneUrl}/replies`)).status, 404);
     // The renditions (phase E4b, contract 1.20): the object at its ID names the collection of its renditions, the collection has the document object first and the rendition object of "concise", and the rendition object names its document. A delivery has no claire: field.
     assert.equal(document["claire:renditions"], `${objectUrl}/renditions`);

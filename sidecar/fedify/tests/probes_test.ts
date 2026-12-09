@@ -64,3 +64,24 @@ Deno.test("federationMeterProvider extracts host, success, and activity type fro
     { host: null, success: false, activityType: null },
   ]);
 });
+
+Deno.test("federationMeterProvider observes extended Fedify inbox, queue, and webfinger counters", () => {
+  const observed: Array<{ name: string; value: number; attributes?: Record<string, unknown> }> = [];
+  const provider = federationMeterProvider({
+    onMetric: (name, value, attributes) => observed.push({ name, value, attributes }),
+  }) as { getMeter: () => { createCounter: (name: string) => { add: (value: number, attributes?: Record<string, unknown>) => void }; createUpDownCounter: (name: string) => { add: (value: number, attributes?: Record<string, unknown>) => void } } };
+  const meter = provider.getMeter();
+  meter.createCounter("activitypub.inbox.activity").add(1, { type: "Follow" });
+  meter.createCounter("activitypub.signature.verification_failure").add(1, { reason: "invalid" });
+  meter.createCounter("activitypub.circuit_breaker.state_change").add(1, { state: "open" });
+  meter.createUpDownCounter("fedify.queue.queued").add(2, { queue: "outbox" });
+  meter.createCounter("webfinger.lookup.count").add(1, { status: 200 });
+  meter.createCounter("unrelated.metric").add(5);
+  assert.deepEqual(observed.map((entry) => entry.name), [
+    "activitypub.inbox.activity",
+    "activitypub.signature.verification_failure",
+    "activitypub.circuit_breaker.state_change",
+    "fedify.queue.queued",
+    "webfinger.lookup.count",
+  ]);
+});

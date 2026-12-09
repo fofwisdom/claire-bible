@@ -132,6 +132,20 @@ export async function handOffInteraction(deps: InteractionDeps, ctx: Context<voi
     const unique = recipients.filter((r) => r.id !== null && !seen.has(r.id.href) && seen.add(r.id.href) !== undefined);
     if (unique.length > 0) await ctx.sendActivity(sender, unique, activity, { preferSharedInbox: true, orderingKey });
   };
+  const sendToFollowersAndDirect = async (direct: Actor[], activity: Activity, orderingKey: string): Promise<void> => {
+    await ctx.sendActivity(sender, "followers", activity, { preferSharedInbox: true, syncCollection: true, orderingKey });
+    if (direct.length === 0) return;
+    const followerInboxes = new Set<string>();
+    for (const r of await deps.deliveryRecipients(task.actor_public_id)) {
+      const target = r.endpoints?.sharedInbox?.href ?? r.inboxId?.href;
+      if (target !== undefined) followerInboxes.add(target);
+    }
+    const extra = direct.filter((actor) => {
+      const target = actor.endpoints?.sharedInbox?.href ?? actor.inboxId?.href;
+      return target !== undefined && !followerInboxes.has(target);
+    });
+    if (extra.length > 0) await send(extra, activity, orderingKey);
+  };
 
   if (task.kind === "quote_authorize" || task.kind === "quote_reject" || task.kind === "quote_revoke") {
     // The answer to the request of a remote actor to quote an own object (Section 6.6 rule 5).
@@ -199,7 +213,7 @@ export async function handOffInteraction(deps: InteractionDeps, ctx: Context<voi
       if (actor !== null) direct.push(actor);
     }
     const activity = task.kind !== "update_note" ? new Create({ id: new URL("#create", objectUri), object: note, published: instant(record.published_at), ...addressing }) : new Update({ id: new URL(`#updates/${Math.round(record.updated_at * 1000)}`, objectUri), object: note, published: instant(record.updated_at), ...addressing });
-    await send([...(await deps.deliveryRecipients(task.actor_public_id)), ...direct], activity, objectUri.href);
+    await sendToFollowersAndDirect(direct, activity, objectUri.href);
     await deps.api.ackInteractionTask(task.id, "handed_off", null, resolved);
     return "handed_off";
   }
@@ -212,7 +226,7 @@ export async function handOffInteraction(deps: InteractionDeps, ctx: Context<voi
       const actor = await lookup(iri);
       if (actor !== null) direct.push(actor);
     }
-    await send([...(await deps.deliveryRecipients(task.actor_public_id)), ...direct], activity, objectUri.href);
+    await sendToFollowersAndDirect(direct, activity, objectUri.href);
     await deps.api.ackInteractionTask(task.id, "handed_off");
     return "handed_off";
   }
@@ -238,7 +252,7 @@ export async function handOffInteraction(deps: InteractionDeps, ctx: Context<voi
     const ccs = authorId === null ? [followersUri] : [followersUri, authorId];
     const announce = new Announce({ id: new URL(`#announces/${task.ref_id}`, actorUri), actor: actorUri, object, to: PUBLIC_COLLECTION, ccs });
     const activity = task.kind === "announce" ? announce : new Undo({ id: new URL(`#announces/${task.ref_id}/undo`, actorUri), actor: actorUri, object: announce, to: PUBLIC_COLLECTION, ccs });
-    await send([...(await deps.deliveryRecipients(task.actor_public_id)), ...(author === null ? [] : [author])], activity, object.href);
+    await sendToFollowersAndDirect(author === null ? [] : [author], activity, object.href);
   }
   await deps.api.ackInteractionTask(task.id, "handed_off");
   return "handed_off";

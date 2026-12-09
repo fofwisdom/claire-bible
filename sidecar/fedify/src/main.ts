@@ -66,7 +66,7 @@ if (import.meta.main) {
   const realFetch = globalThis.fetch;
   const api = new InternalApi({ key, transport: (request) => realFetch(request, { client }) });
   const sidecarQueues = createSidecarQueues(db);
-  const sidecar = new Sidecar({ api, kv: new SqliteKvStore(db), queue: sidecarQueues.queues });
+  const sidecar = new Sidecar({ api, kv: new SqliteKvStore(db), queue: sidecarQueues.queues, serviceKey: key });
   // RD30 (FEDERATION_REMOTE_READING_DESIGN.md Section 6.7): a request of Fedify to the origin of this server goes to the request handler of this process, not to the network.
   globalThis.fetch = loopbackFetch(realFetch, async () => (await sidecar.config()).canonical_origin, (request) => sidecar.handle(request), async () => (await sidecar.config()).handle_host);
 

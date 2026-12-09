@@ -33,20 +33,29 @@ from ..store import federation_notes as notes_store
 from .federation_quote_routes import quoted_object
 from .federation_routes import _error, _json, _not_found, _remote_host, _Sealed, rendition_body_text
 
-__all__ = ["ObjectCollectionResponse", "collection_internal_routes", "known_replies"]
+__all__ = ["ObjectCollectionResponse", "StructuredObjectCollectionResponse", "collection_internal_routes", "known_replies"]
 
 # The source index (Section 5.4 rule 3): a source key, and the documents of one answer (the newest publications first).
 _SOURCE_KEY_RE = re.compile(r"[0-9a-f]{64}")
 SOURCE_INDEX_DOCUMENTS_MAX = 50
 
-# The largest cursor of a page: the number of replies before the page.
+# The largest cursor of a page: the offset of replies before the page.
 _CURSOR_MAX_DIGITS = 6
 
 
 class ObjectCollectionResponse(_Sealed):
-    """One collection document, or one page of ``replies``."""
+    """One Lane B JSON-LD collection document (``renditions``, ``plus-ones``, ``body``, or ``sources``)."""
 
     document: dict[str, Any]
+
+
+class StructuredObjectCollectionResponse(_Sealed):
+    """Structured collection page for Fedify ``setOrderedCollectionDispatcher`` (``replies``, ``likes``, ``shares``, contract 1.30)."""
+
+    items: list[str]
+    total: int
+    prev_cursor: str | None
+    next_cursor: str | None
 
 
 def known_replies(conn: Any, client: Any, *, origin: str, public_id: int, author_account_id: int, actor_ids: list[int]) -> tuple[list[str], list[str]]:
@@ -83,10 +92,10 @@ def collection_internal_routes(*, origin: Callable[[], str], open_store: Callabl
         except ValueError:
             return _not_found()
         query = request.query_params
-        page, cursor = query.get("page"), query.get("cursor")
-        if set(query) - {"page", "cursor"} or (page is not None and page != "true") or (cursor is not None and (page is None or not (cursor.isascii() and cursor.isdigit() and len(cursor) <= _CURSOR_MAX_DIGITS))):
+        cursor = query.get("cursor")
+        if set(query) - {"cursor"} or (cursor is not None and not (cursor.isascii() and cursor.isdigit() and len(cursor) <= _CURSOR_MAX_DIGITS)):
             return _error(400, "invalid_request")
-        if page is not None and name != "replies":
+        if cursor is not None and name != "replies":
             return _not_found()
         store = open_store()
         client = open_client()
@@ -112,15 +121,22 @@ def collection_internal_routes(*, origin: Callable[[], str], open_store: Callabl
                 return _json(ObjectCollectionResponse(document=object_collections.renditions_collection(iri, items)))
             if name != "replies":
                 counts = client_store.count_object_reactions(client, [public_id])[public_id]
-                return _json(ObjectCollectionResponse(document=object_collections.count_collection(iri, counts["like" if name == "likes" else "announce"])))
+                return _json(StructuredObjectCollectionResponse(items=[], total=counts["like" if name == "likes" else "announce"], prev_cursor=None, next_cursor=None))
             own, others = known_replies(store.conn, client, origin=origin(), public_id=public_id, author_account_id=target[0], actor_ids=actor_ids)
         finally:
             client.close()
             store.conn.close()
-        if page is None:
-            return _json(ObjectCollectionResponse(document=object_collections.replies_collection(iri, own, others)))
-        document = object_collections.replies_page(iri, own, others, int(cursor or "0"))
-        return _not_found() if document is None else _json(ObjectCollectionResponse(document=document))
+        all_items = [*own, *others]
+        page_size = object_collections.REPLIES_PAGE_SIZE
+        if cursor is None:
+            return _json(StructuredObjectCollectionResponse(items=all_items[:page_size], total=len(all_items), prev_cursor=None, next_cursor=str(page_size) if len(all_items) > page_size else None))
+        offset = int(cursor)
+        if offset < 0 or (offset > 0 and offset >= len(all_items)):
+            return _not_found()
+        page_items = all_items[offset : offset + page_size]
+        prev_cursor = str(max(0, offset - page_size)) if offset > 0 else None
+        next_cursor = str(offset + page_size) if offset + page_size < len(all_items) else None
+        return _json(StructuredObjectCollectionResponse(items=page_items, total=len(all_items), prev_cursor=prev_cursor, next_cursor=next_cursor))
 
     def rendition_body(request: Request) -> Response:
         """``GET /objects/{public_id}/body?signer=...``: the body of a rendition for the server actor of another Claire server (DOCUMENT_RENDITIONS_AND_PUBLICATION_DESIGN.md Section 5.5, KS1). ``signer`` is the actor whose HTTP signature the sidecar verified; each refusal is the same 404."""

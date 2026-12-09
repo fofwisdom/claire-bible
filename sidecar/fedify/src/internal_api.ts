@@ -6,7 +6,7 @@
 //
 // Each response is checked against a sealed shape: an absent field, an extra field, or a wrong type is an error.
 
-export const CONTRACT_VERSION = "1.29";
+export const CONTRACT_VERSION = "1.30";
 export const INTERNAL_PREFIX = "/internal/federation/v1";
 export const TIMESTAMP_HEADER = "x-claire-timestamp";
 export const SIGNATURE_HEADER = "x-claire-signature";
@@ -25,6 +25,8 @@ export interface ServerConfig {
   software: { name: string; version: string };
   trusted_proxies: string[];
   federated_actors: number;
+  local_posts: number;
+  local_comments: number;
   limits: { inbox_body_bytes: number };
   // Entity tag of the server-rules response (contract 1.29). Read the lists again when this value changes.
   server_rules_etag: string;
@@ -574,6 +576,35 @@ export interface ActorOutboxPage {
   next_max_id: string | null;
 }
 
+export interface StructuredObjectCollection {
+  items: string[];
+  total: number;
+  prev_cursor: string | null;
+  next_cursor: string | null;
+}
+
+export interface ActorFeaturedItem {
+  kind: "object" | "note";
+  id: string;
+}
+
+export interface ActorFeaturedPage {
+  public_id: string;
+  total: number;
+  items: ActorFeaturedItem[];
+}
+
+export interface ActorFeaturedTagItem {
+  name: string;
+  href: string;
+}
+
+export interface ActorFeaturedTagsPage {
+  public_id: string;
+  total: number;
+  items: ActorFeaturedTagItem[];
+}
+
 // The result of an actor read: the record, the time of removal of a purged actor (410), or null (404).
 export type ActorResult = { state: "found"; record: ActorRecord } | { state: "gone"; gone_at: number } | null;
 
@@ -689,6 +720,22 @@ export async function signRequest(key: Uint8Array<ArrayBuffer>, method: string, 
   return hex(await crypto.subtle.sign("HMAC", hmacKey, message));
 }
 
+export async function verifyInternalRequest(request: Request, key: Uint8Array<ArrayBuffer>, nowSeconds: number, maxAgeSeconds = 60): Promise<boolean> {
+  const ts = request.headers.get(TIMESTAMP_HEADER);
+  const sig = request.headers.get(SIGNATURE_HEADER);
+  if (ts === null || sig === null || !/^[0-9]+$/.test(ts) || !/^[0-9a-f]{64}$/.test(sig)) return false;
+  const age = Math.abs(nowSeconds - Number(ts));
+  if (!Number.isFinite(age) || age > maxAgeSeconds) return false;
+  const url = new URL(request.url);
+  const target = `${url.pathname}${url.search}`;
+  const body = new Uint8Array(await request.clone().arrayBuffer());
+  const expected = await signRequest(key, request.method, target, ts, body);
+  if (expected.length !== sig.length) return false;
+  let diff = 0;
+  for (let i = 0; i < expected.length; i += 1) diff |= expected.charCodeAt(i) ^ sig.charCodeAt(i);
+  return diff === 0;
+}
+
 // --- Sealed shapes ---
 
 type Check = (value: unknown, path: string) => void;
@@ -747,6 +794,8 @@ const configShape = sealed({
   software: sealed({ name: str, version: str }),
   trusted_proxies: list(str),
   federated_actors: int,
+  local_posts: int,
+  local_comments: int,
   limits: sealed({ inbox_body_bytes: int }),
   server_rules_etag: str,
   allow_private_addresses: bool,
@@ -770,6 +819,9 @@ const ackShape = sealed({ id: int, status: oneOf("pending", "handed_off", "rejec
 const quotePolicy = oneOf("public", "followers", "manual", "nobody");
 const objectShape = sealed({ public_id: str, actor_public_id: str, type: oneOf("Article"), name: str, summary: nullable(str), content: str, name_language: nullable(str), content_language: nullable(str), url: nullable(str), published_at: num, updated_at: num, likes: int, shares: int, rendition_of: nullable(str), template: nullable(oneOf("standard", "concise", "academic")), template_version: nullable(str), body_hash: nullable(str), source_key: nullable(str), source_id_version: nullable(int), plus_ones: int, plus_one_servers: int, plus_one_score: int });
 const objectCollectionShape = sealed({ document: jsonObject });
+const structuredObjectCollectionShape = sealed({ items: list(str), total: int, prev_cursor: nullable(str), next_cursor: nullable(str) });
+const actorFeaturedShape = sealed({ public_id: str, total: int, items: list(sealed({ kind: oneOf("object", "note"), id: str })) });
+const actorFeaturedTagsShape = sealed({ public_id: str, total: int, items: list(sealed({ name: str, href: str })) });
 const goneShape = sealed({ error: oneOf("gone"), gone_at: num });
 const actorOutboxShape = sealed({ public_id: str, total: int, items: list(sealed({ id: str, published_at: num, updated_at: num })), next_max_id: nullable(str) });
 const clientTasksShape = sealed({
@@ -1108,8 +1160,17 @@ export class InternalApi {
     return { state: "found", record: value as ObjectRecord };
   }
 
-  // One collection document of an own object, or one page of `replies` (contract 1.19, phase E6). null: the object has no collection now (404).
-  async objectCollection(publicId: string, name: "replies" | "likes" | "shares" | "renditions" | "plus-ones", query: { page?: string; cursor?: string }): Promise<Record<string, unknown> | null> {
+  // Structured collection metadata for Fedify setOrderedCollectionDispatcher (replies, likes, shares, contract 1.30). null: the object has no collection (404).
+  async structuredObjectCollection(publicId: string, name: "replies" | "likes" | "shares", cursor?: string | null): Promise<StructuredObjectCollection | null> {
+    const query = cursor !== undefined && cursor !== null && cursor !== "" && cursor !== "0" ? `?${new URLSearchParams({ cursor })}` : "";
+    const value = await this.#call("GET", `/objects/${encodeURIComponent(publicId)}/collections/${name}${query}`);
+    if (value === null) return null;
+    structuredObjectCollectionShape(value, "structured_object_collection");
+    return value as StructuredObjectCollection;
+  }
+
+  // Lane B collection document of an own object (`renditions`, `plus-ones`). null: the object has no collection now (404).
+  async objectCollection(publicId: string, name: "renditions" | "plus-ones", query: { page?: string; cursor?: string } = {}): Promise<Record<string, unknown> | null> {
     const params = new URLSearchParams();
     if (query.page !== undefined) params.set("page", query.page);
     if (query.cursor !== undefined) params.set("cursor", query.cursor);
@@ -1299,12 +1360,25 @@ export class InternalApi {
   }
 
   // One cursor page of the published objects of an actor, or null when the account is not an actor.
-  async actorOutbox(publicId: string, page: { limit?: number; maxId?: string } = {}): Promise<ActorOutboxPage | null> {
+  async actorOutbox(publicId: string, page: { limit?: number; maxId?: string; minId?: string } = {}): Promise<ActorOutboxPage | null> {
     const query = new URLSearchParams();
     if (page.limit !== undefined) query.set("limit", String(page.limit));
     if (page.maxId !== undefined) query.set("max_id", page.maxId);
+    if (page.minId !== undefined) query.set("min_id", page.minId);
     const value = await this.#call("GET", `/actors/${encodeURIComponent(publicId)}/outbox${query.size > 0 ? `?${query}` : ""}`);
     if (value !== null) actorOutboxShape(value, "outbox");
     return value as ActorOutboxPage | null;
+  }
+
+  async actorFeatured(publicId: string): Promise<ActorFeaturedPage | null> {
+    const value = await this.#call("GET", `/actors/${encodeURIComponent(publicId)}/featured`);
+    if (value !== null) actorFeaturedShape(value, "actor_featured");
+    return value as ActorFeaturedPage | null;
+  }
+
+  async actorFeaturedTags(publicId: string): Promise<ActorFeaturedTagsPage | null> {
+    const value = await this.#call("GET", `/actors/${encodeURIComponent(publicId)}/featured-tags`);
+    if (value !== null) actorFeaturedTagsShape(value, "actor_featured_tags");
+    return value as ActorFeaturedTagsPage | null;
   }
 }

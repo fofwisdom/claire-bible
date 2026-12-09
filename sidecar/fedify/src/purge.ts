@@ -7,9 +7,9 @@
 // - The delete of a key that does not exist changes nothing, so a second purge of the same host is safe.
 // - `SqliteKvStore.list` of Fedify 2.4.6 reads all rows of one prefix in one query. The store has cache entries only, and a purge is a rare action of an administrator. One scan handles all hosts that wait, and it gives the event loop back after each YIELD_EVERY entries.
 
-import type { KvKey, KvStore } from "@fedify/fedify";
+import type { FederationKvPrefixes, KvKey, KvStore } from "@fedify/fedify";
 
-// The key prefixes of the entries that have a host. The Sidecar gives these values to createFederation, so Fedify and this module use the same keys. The values are the default values of Fedify 2.4.6.
+// The four host-scoped key prefixes that purgeHosts scans when an administrator purges a remote server.
 export const HOST_KV_PREFIXES = {
   // [...prefix, host] with the host of the inbox URL (a port that is not the default is in the host).
   circuitBreaker: ["_fedify", "circuit"],
@@ -20,6 +20,15 @@ export const HOST_KV_PREFIXES = {
   // [...prefix, origin].
   httpMessageSignaturesSpec: ["_fedify", "httpMessageSignaturesSpec"],
 } as const satisfies Record<string, KvKey>;
+
+// All eight explicit KV prefixes used by Fedify 2.4.6 so no namespace relies on implicit defaults.
+export const ALL_KV_PREFIXES: FederationKvPrefixes = {
+  ...HOST_KV_PREFIXES,
+  activityIdempotence: ["_fedify", "activityIdempotence"],
+  acceptSignatureNonce: ["_fedify", "acceptSignatureNonce"],
+  taskDeduplication: ["_fedify", "taskDeduplication"],
+  portableInboxForwarding: ["_fedify", "portableInboxForwarding"],
+};
 
 const YIELD_EVERY = 500;
 

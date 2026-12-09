@@ -61,8 +61,8 @@ def test_opinion_endpoints_agree_with_the_fixtures_and_store_the_opinions(intern
     finally:
         client.close()
     # The replies collection lists the fetched direct reply once, and no post that is not an opinion of the object.
-    page = internal.get(f"/objects/{OBJECT_ID}/collections/replies").json()["document"]
-    assert page["totalItems"] == 1 and page["first"]["items"] == [] and internal.get(f"/objects/{OBJECT_ID}/collections/replies?page=true").json()["document"]["items"] == [CAROL]
+    page = internal.get(f"/objects/{OBJECT_ID}/collections/replies").json()
+    assert page["total"] == 1 and page["items"] == [CAROL]
     # A later call for a fetch that does not wait has no answer.
     assert internal.call({"method": "POST", "path": "/internal/federation/v1/opinion-objects", "body": {"task_id": 1, "objects": [], "gone": [], "done": True}}).status_code == 404
 
@@ -89,7 +89,7 @@ def test_a_gone_opinion_is_forgotten_its_replies_stay_and_a_hidden_one_is_not_li
     finally:
         client.close()
     # erin hangs under the object now, but she is hidden: not listed. The delivered reply of carol stays in the timeline until its Delete comes.
-    assert internal.get(f"/objects/{OBJECT_ID}/collections/replies?page=true").json()["document"]["items"] == [CAROL]
+    assert internal.get(f"/objects/{OBJECT_ID}/collections/replies").json()["items"] == [CAROL]
 
 
 def test_a_fetch_is_due_only_for_an_object_older_than_five_minutes_and_after_fifteen_minutes(internal):  # noqa: F811
@@ -673,9 +673,8 @@ def test_contract_128_ancestors_excluded_from_opinions_counts_tab_replies_and_ca
         client.close()
 
     # The ActivityPub replies collection excludes ancestors.
-    replies_doc = internal.get(f"/objects/{note_id}/collections/replies").json()["document"]
-    assert replies_doc["first"]["items"] == [f"{ORIGIN}/ap/objects/{local_reply_id}"]
-    assert internal.get(f"/objects/{note_id}/collections/replies?page=true").json()["document"]["items"] == [reply_claire]
+    replies_doc = internal.get(f"/objects/{note_id}/collections/replies").json()
+    assert replies_doc["items"] == [f"{ORIGIN}/ap/objects/{local_reply_id}", reply_claire]
 
 
 def test_note_purge_daily_refresh_hide_and_delete(internal):  # noqa: F811

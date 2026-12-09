@@ -215,6 +215,17 @@ export interface DeliveryMetricEvent {
 
 export interface FederationMeterCallbacks {
   onDeliverySent?: (event: DeliveryMetricEvent) => void;
+  onMetric?: (name: string, value: number, attributes?: Record<string, unknown>) => void;
+}
+
+const OBSERVED_OTEL_COUNTERS = new Set([
+  "activitypub.inbox.activity",
+  "activitypub.signature.verification_failure",
+  "activitypub.circuit_breaker.state_change",
+]);
+
+function isObservedCounter(name: string): boolean {
+  return OBSERVED_OTEL_COUNTERS.has(name) || name.startsWith("fedify.queue.") || name.startsWith("webfinger.");
 }
 
 function stringAttr(attributes: Record<string, unknown> | undefined, key: string): string | null {
@@ -222,26 +233,34 @@ function stringAttr(attributes: Record<string, unknown> | undefined, key: string
   return typeof value === "string" && value !== "" ? value : null;
 }
 
-// A meter provider with the smallest interface that Fedify uses (OpenTelemetry API). It reads Fedify delivery counters and ignores all other instruments.
+// A meter provider with the smallest interface that Fedify uses (OpenTelemetry API). It reads Fedify delivery counters and optional diagnostic counters and ignores unrelated instruments.
 export function federationMeterProvider(callbacks: FederationMeterCallbacks): unknown {
   const ignore = { add: () => {}, record: () => {}, addCallback: () => {}, removeCallback: () => {} };
   const meter = {
     createCounter: (name: string) => {
       if (name === "activitypub.delivery.sent") {
         return {
-          add: (_value: number, attributes?: Record<string, unknown>) => {
+          add: (value: number, attributes?: Record<string, unknown>) => {
             callbacks.onDeliverySent?.({
               host: stringAttr(attributes, "activitypub.remote.host"),
               success: attributes?.["activitypub.delivery.success"] === true,
               activityType: stringAttr(attributes, "activitypub.activity.type"),
             });
+            callbacks.onMetric?.(name, value, attributes);
+          },
+        };
+      }
+      if (isObservedCounter(name)) {
+        return {
+          add: (value: number, attributes?: Record<string, unknown>) => {
+            callbacks.onMetric?.(name, value, attributes);
           },
         };
       }
       return ignore;
     },
     createHistogram: () => ignore,
-    createUpDownCounter: () => ignore,
+    createUpDownCounter: (name: string) => (isObservedCounter(name) ? { add: (value: number, attributes?: Record<string, unknown>) => callbacks.onMetric?.(name, value, attributes) } : ignore),
     createGauge: () => ignore,
     createObservableGauge: () => ignore,
     createObservableCounter: () => ignore,

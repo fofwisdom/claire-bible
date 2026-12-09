@@ -1,0 +1,17 @@
+{
+  "request": {
+    "method": "GET",
+    "path": "/internal/federation/v1/actors/116412345678901234/featured"
+  },
+  "status": 200,
+  "response": {
+    "public_id": "116412345678901234",
+    "total": 1,
+    "items": [
+      {
+        "kind": "object",
+        "id": "816412345678901234"
+      }
+    ]
+  }
+}

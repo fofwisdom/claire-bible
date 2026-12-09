@@ -7,13 +7,14 @@ The sidecar is the ActivityPub protocol adapter of Claire Bible. Claire is canon
 | Path | Content |
 | :--- | :--- |
 | `src/internal_api.ts` | Signed client for the internal federation API of Claire, with sealed response shapes |
-| `src/sidecar.ts` | WebFinger, NodeInfo, actor documents, native `Tombstone` `410` answers, typed inbox listeners with `.withIdempotency("per-inbox")` and `.onRequestFinished`, outbox handoff, and the self-checks |
+| `src/sidecar.ts` | Sidecar HTTP entrypoint, `Sidecar` lifecycle, signed `GET /internal/webfinger`, task pollers, server rules, and self-checks |
+| `src/actors.ts`, `src/objects.ts`, `src/collections.ts`, `src/inbox.ts`, `src/federation.ts` | Fedify 2.4.6 `FederationBuilder` modules: WebFinger FEP-3b86 + `mapAlias`, NodeInfo 2.1 counts, `Article`/`Note`/`Tombstone`/`QuoteAuthorization`, `followers` (`?base-url=` FEP-8fcf sync), `following`, `outbox`, `featured`, `tags`, `replies`/`likes`/`shares` `setOrderedCollectionDispatcher`, typed inbox listeners, and explicit runtime/retry/`kvPrefixes` options |
 | `src/queues.ts` | Role-split SQLite message queues (`fedify_msg_inbox`, `fedify_msg_outbox`, `fedify_msg_fanout`, `fedify_msg_task`), `ParallelMessageQueue(4)`, and one-time legacy `fedify_message` migration |
 | `src/claire_contexts.ts` | Single registration module for local Claire JSON-LD v1–v3 documents in Fedify `preloadedContexts` |
 | `src/probes.ts`, `src/diagnostics.ts` | Answer attribution, public host DNS probes, traffic counters, Fedify native `federationMeterProvider`, and heartbeat diagnostics (`onOutboxError`, `circuitBreaker.onActivityDrop`) |
 | `src/knowledge.ts`, `src/claire_context_v1.json` | Federation of shared knowledge: the local copy of the Claire context document, the collections `/ap/kb` and `/ap/themes`, and the reads of known servers ([`KNOWLEDGE_FEDERATION.md`](../../docs/implementation/KNOWLEDGE_FEDERATION.md) Section 10.6) |
 | `src/server_reports.ts` | The sums for the reports about other servers: the final outcome of each delivery attempt and each refused inbox request, for each host, since the last report |
-| `src/purge.ts` | Removal of the Fedify store entries (circuit state, public keys, documents, signature form) of a server that an administrator purged |
+| `src/purge.ts` | Exports `HOST_KV_PREFIXES` (4 host-scoped keys for server purge) and `ALL_KV_PREFIXES` (all 8 Fedify 2.4.6 KV prefixes) |
 | `src/main.ts` | Entry point: log, database, Unix socket client, heartbeat, the loops (tasks, reads, reports about other servers), the last report at `SIGTERM` or `SIGINT`, HTTP listener |
 | `src/log.ts` | Log lines (`logInfo`, `logWarn`, `logError`), the daily log file of `CLAIRE_FEDIFY_LOG_FILE`, and the LogTape sink. The source uses no `console` |
 | `tests/` | Tests against the contract fixtures in `tests/fixtures/federation_contract/` of the repository |
@@ -34,15 +35,15 @@ The Python test `tests/test_fedify_sidecar.py` runs the same tests and starts th
 
 ## Public Paths
 
-`GET`: `/.well-known/webfinger`, `/.well-known/nodeinfo`, `/nodeinfo/2.1`, `/ap/actors/{public_id}`, `/ap/actors/server`, `/ap/actors/{public_id}/followers` (total only), `/ap/actors/{public_id}/outbox`, `/ap/objects/{object_public_id}`, `/ap/quote-authorizations/{id}`, and, for a request that a server actor signed, `/ap/kb` and `/ap/themes`. `POST`: `/ap/actors/{public_id}/inbox`, `/ap/inbox`, and `/ap/kb/{number}/inbox` (knowledge activities only). A wrong method returns 405. Deleted objects, purged actors, and revoked quote authorizations return HTTP 410 with a native Fedify `Tombstone`. Federation has no disable switch: Claire decides which accounts are actors, and the server actor and knowledge endpoints remain active in both modes.
+`GET`: `/.well-known/webfinger` (with FEP-3b86 + OStatus links and `/@{username}` alias mapping), `/.well-known/nodeinfo`, `/nodeinfo/2.1`, `/ap/actors/{public_id}`, `/ap/actors/server`, `/ap/actors/{public_id}/followers` (`totalItems` only for anonymous requests; matching-origin items for signed `?base-url=` sync), `/ap/actors/{public_id}/following`, `/ap/actors/{public_id}/outbox`, `/ap/actors/{public_id}/featured`, `/ap/actors/{public_id}/tags`, `/ap/objects/{object_public_id}`, `/ap/objects/{id}/{replies,likes,shares}`, `/ap/quote-authorizations/{id}`, and, for a request that a server actor signed, `/ap/kb` and `/ap/themes`. `GET /internal/webfinger?resource=...` resolves remote WebFinger JRD through `ctx.lookupWebFinger` over HMAC internal auth. `POST`: `/ap/actors/{public_id}/inbox`, `/ap/inbox`, and `/ap/kb/{number}/inbox` (knowledge activities only). A wrong method returns 405. Deleted objects, purged actors, and revoked quote authorizations return HTTP 410 with a native Fedify `Tombstone`. Federation has no disable switch: Claire decides which accounts are actors, and the server actor and knowledge endpoints remain active in both modes.
 
 Fedify verifies each inbox activity. Claire makes the decision for each verified activity through `POST /inbox-events` of the internal API. The reference is `docs/implementation/FEDERATION.md` Section 4.3.
 
-The sidecar reads the outbox tasks of Claire each 5 seconds, gives each task to Fedify as a `Create`, an `Update`, or a `Delete` of an `Article` for the followers of the actor, and then acknowledges the task. The reference is Section 4.4 of the same document.
+The sidecar reads the outbox tasks of Claire each 5 seconds, gives each task to Fedify as a `Create`, an `Update`, or a `Delete` of an `Article` for `"followers"` via `ctx.sendActivity(..., "followers", ..., { syncCollection: true })` (FEP-8fcf `Collection-Synchronization`), and then acknowledges the task. Lane B knowledge outbox deliveries (`deliverKnowledgeTask`) perform `rfc9421` <-> `draft-cavage-http-signatures-12` `doubleKnock` with 90-day KV caching. The reference is Section 4.4 of the same document.
 
 ## Rules and Reports for Other Servers
 
-Contract 1.29 of the internal API. The design is [`FEDERATED_SERVER_MANAGEMENT_DESIGN.md`](../../docs/design/FEDERATED_SERVER_MANAGEMENT_DESIGN.md) Sections 6.2, 6.4, 7, 9, and 14.3.
+Contract 1.30 of the internal API (building on Contract 1.29, [`FEDERATED_SERVER_MANAGEMENT_DESIGN.md`](../../docs/design/FEDERATED_SERVER_MANAGEMENT_DESIGN.md) Sections 6.2, 6.4, 7, 9, and 14.3, and [`FEDIFY_NATIVE_ACTIVITYPUB_CONVERGENCE_DESIGN.md`](../../docs/design/FEDIFY_NATIVE_ACTIVITYPUB_CONVERGENCE_DESIGN.md) Section 3).
 
 | Internal route | Use in the sidecar |
 | :--- | :--- |

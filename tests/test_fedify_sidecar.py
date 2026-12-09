@@ -210,6 +210,26 @@ def test_e2e_sidecar_resolves_a_handle_through_a_real_claire(tmp_path):
         nodeinfo = httpx.get(f"{base}/nodeinfo/2.1", timeout=10).json()
         # Each active account with a USERNAME is an actor: the admin, alice, and the account with a private profile.
         assert nodeinfo["software"]["name"] == "claire-bible" and nodeinfo["usage"]["users"]["total"] == 3
+        assert isinstance(nodeinfo["usage"]["localPosts"], int) and isinstance(nodeinfo["usage"]["localComments"], int)
+
+        # FNU1 discovery and native collection surfaces: FEP-3b86 + OStatus links, /@alice alias mapping, /featured, /tags, and signed /internal/webfinger.
+        rels = {entry.get("rel"): entry.get("template") for entry in finger.json().get("links", [])}
+        assert rels.get("https://w3id.org/fep/3b86/Follow", "").startswith(f"http://127.0.0.1:{claire_port}/syndication?")
+        assert rels.get("http://ostatus.org/schema/1.0/subscribe", "").startswith(f"http://127.0.0.1:{claire_port}/syndication?")
+        alias_finger = httpx.get(finger_url, params={"resource": f"http://127.0.0.1:{claire_port}/@alice"}, timeout=10)
+        assert alias_finger.status_code == 200 and f"acct:alice@127.0.0.1:{claire_port}" in alias_finger.json().get("aliases", [])
+        featured_resp = httpx.get(f"{base}/ap/actors/{ALICE_PUBLIC_ID}/featured", headers={"Accept": "application/activity+json"}, timeout=10)
+        assert featured_resp.status_code == 200 and featured_resp.json()["type"] == "OrderedCollection"
+        tags_resp = httpx.get(f"{base}/ap/actors/{ALICE_PUBLIC_ID}/tags", headers={"Accept": "application/activity+json"}, timeout=10)
+        assert tags_resp.status_code == 200 and tags_resp.json()["type"] == "OrderedCollection"
+        from claire.api import federation_internal
+
+        assert httpx.get(f"{base}/internal/webfinger", params={"resource": f"acct:alice@127.0.0.1:{claire_port}"}, timeout=10).status_code == 401
+        wf_target = f"/internal/webfinger?resource=acct%3Aalice%40127.0.0.1%3A{claire_port}"
+        wf_ts = str(int(time.time()))
+        wf_sig = federation_internal.sign_request(service_key_path(data_dir).read_bytes(), "GET", wf_target, wf_ts, b"")
+        wf_internal = httpx.get(f"{base}{wf_target}", headers={federation_internal.TIMESTAMP_HEADER: wf_ts, federation_internal.SIGNATURE_HEADER: wf_sig}, timeout=10)
+        assert wf_internal.status_code == 404
 
         admin_finger = httpx.get(finger_url, params={"resource": f"acct:admin_kim@127.0.0.1:{claire_port}"}, timeout=10)
         assert admin_finger.status_code == 200 and "admin_kim" in admin_finger.text

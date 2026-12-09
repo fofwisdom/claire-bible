@@ -2,7 +2,7 @@
 
 import assert from "node:assert/strict";
 import { MemoryKvStore } from "@fedify/fedify";
-import { InternalApi } from "../src/internal_api.ts";
+import { InternalApi, signRequest as signInternalRequest } from "../src/internal_api.ts";
 import { ACTIVITY_ACCEPT, CONFIG_CACHE_SECONDS, KEY_CACHE_SECONDS, KNOWLEDGE_SELF_CHECK_PATHS, SELF_CHECK_PATH, SELF_CHECK_TTL_SECONDS, Sidecar, SIDECAR_HEADER } from "../src/sidecar.ts";
 import { CLAIRE_HEADER, SELF_CHECK_HEADER } from "../src/probes.ts";
 import { fakeClaire, fixture, KEY } from "./fixtures.ts";
@@ -16,12 +16,12 @@ const JRD = "application/jrd+json";
 // The reverse proxy sends requests to this address. It must not be in an answer.
 const LISTEN = "http://127.0.0.1:8790";
 
-function setup() {
+function setup(serviceKey: Uint8Array<ArrayBuffer> | null = KEY) {
   const fake = fakeClaire();
   // The sidecar and Claire have the same clock.
   const clock = fake;
   const api = new InternalApi({ key: KEY, transport: fake.transport, now: () => clock.now });
-  const sidecar = new Sidecar({ api, kv: new MemoryKvStore(), now: () => clock.now });
+  const sidecar = new Sidecar({ api, kv: new MemoryKvStore(), serviceKey, now: () => clock.now });
   const bodies: string[] = [];
   const get = async (path: string, accept: string, headers: Record<string, string> = {}, base = LISTEN) => {
     const response = await sidecar.handle(new Request(`${base}${path}`, { headers: { accept, ...headers } }));
@@ -319,8 +319,8 @@ Deno.test("the source permits private network addresses only through the develop
   }
   assert.deepEqual(found, ["sidecar.ts"]);
   const sidecar = Deno.readTextFileSync(new URL("../src/sidecar.ts", import.meta.url));
-  assert.ok(sidecar.includes(`this.#build(config.canonical_origin, config.handle_host, config.allow_private_addresses)`));
-  assert.ok(sidecar.includes(`createFederation<void>({ kv: this.#kv, queue: this.#queue, origin: { webOrigin: origin, handleHost }, ${option}, meterProvider, onOutboxError:`));
+  assert.ok(sidecar.includes(`await this.#build(config.canonical_origin, config.handle_host, config.allow_private_addresses, config.software.version)`));
+  assert.ok(sidecar.includes(`builder.build({ ...federationRuntimeOptions(origin, softwareVersion), kv: this.#kv, queue: this.#queue, origin: { webOrigin: origin, handleHost }, ${option}, meterProvider, onOutboxError: outboxError, circuitBreaker, manuallyStartQueue: true })`));
 });
 
 Deno.test("knowledgeSelfCheck passes through sidecar, sends the two signature forms of a delivery, and rejects nonce replay", async () => {
@@ -624,4 +624,59 @@ Deno.test("split-domain config uses handle_host for WebFinger and canonical_orig
   }) as typeof fetch);
   assert.equal(check.ok, true);
   assert.deepEqual(requested, [`${ORIGIN}/.well-known/webfinger?resource=acct%3Aclaire%40example.com`]);
+});
+
+Deno.test("WebFinger includes FEP-3b86 + OStatus links, mapAlias resolves /@{username}, and NodeInfo includes real localCounts", async () => {
+  const { get } = setup();
+  const finger = await get(webfinger("alice@claire.example.com"), JRD);
+  assert.equal(finger.status, 200);
+  const links = (finger.json?.links ?? []) as Array<{ rel?: string; template?: string; href?: string }>;
+  for (const rel of [
+    "https://w3id.org/fep/3b86/Follow",
+    "https://w3id.org/fep/3b86/Like",
+    "https://w3id.org/fep/3b86/Announce",
+    "https://w3id.org/fep/3b86/Create",
+    "https://w3id.org/fep/3b86/Object",
+    "http://ostatus.org/schema/1.0/subscribe",
+  ]) {
+    const found = links.find((entry) => entry.rel === rel);
+    assert.ok(found?.template?.startsWith(`${ORIGIN}/syndication?`), rel);
+  }
+  const alias = await get(`/.well-known/webfinger?resource=${encodeURIComponent(`${ORIGIN}/@alice`)}`, JRD);
+  assert.equal(alias.status, 200);
+  assert.equal(alias.json?.subject, `${ORIGIN}/@alice`);
+  assert.ok((alias.json?.aliases as string[] | undefined)?.includes("acct:alice@claire.example.com"));
+  assert.equal(link(alias.json, "self")?.href, ALICE_URL);
+  const info = (await get("/nodeinfo/2.1", "application/json")).json as { usage: { users: { total: number }; localPosts: number; localComments: number } };
+  assert.deepEqual(info.usage, { users: { total: 3 }, localPosts: 2, localComments: 0 });
+});
+
+Deno.test("GET /internal/webfinger requires HMAC signature and resolves via ctx.lookupWebFinger", async () => {
+  const { sidecar, fake } = setup();
+  const target = `/internal/webfinger?resource=${encodeURIComponent("acct:alice@remote.example")}`;
+  const unsigned = await sidecar.handle(new Request(`${LISTEN}${target}`));
+  assert.equal(unsigned.status, 401);
+
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
+    const req = input instanceof Request ? input : new Request(input, init);
+    if (req.url === "https://remote.example/.well-known/webfinger?resource=acct%3Aalice%40remote.example") {
+      return Response.json(
+        { subject: "acct:alice@remote.example", links: [{ rel: "https://w3id.org/fep/3b86/Follow", template: "https://remote.example/authorize_interaction?uri={uri}" }] },
+        { headers: { "content-type": "application/jrd+json" } },
+      );
+    }
+    return new Response("Not Found", { status: 404 });
+  };
+  try {
+    const ts = String(fake.now);
+    const sig = await signInternalRequest(KEY, "GET", target, ts, new Uint8Array());
+    const ok = await sidecar.handle(new Request(`${LISTEN}${target}`, { headers: { "x-claire-timestamp": ts, "x-claire-signature": sig } }));
+    assert.equal(ok.status, 200);
+    const body = await ok.json();
+    assert.equal(body.subject, "acct:alice@remote.example");
+    assert.equal(body.links[0].template, "https://remote.example/authorize_interaction?uri={uri}");
+  } finally {
+    globalThis.fetch = realFetch;
+  }
 });

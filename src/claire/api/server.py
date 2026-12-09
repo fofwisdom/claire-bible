@@ -1548,6 +1548,98 @@ def create_app(
             return Response(status_code=200, headers=headers, media_type="application/json")
         return JSONResponse(page_data, headers=headers)
 
+    async def public_tag_route(request: Request) -> Response:
+        """Public ``/tags/{tag}`` page listing public notes tagged with ``tag`` (FEDIFY_NATIVE_ACTIVITYPUB_CONVERGENCE_DESIGN FN6)."""
+        import nh3
+        from ..federation import notes as notes_text
+
+        norm_tag = notes_text.normalize_hashtag(str(request.path_params.get("tag") or ""))
+        if not norm_tag or len(norm_tag) > notes_text.NOTE_HASHTAG_MAX_CHARS or not any(ch.isalpha() for ch in norm_tag) or "/" in norm_tag:
+            return Response("Not Found", status_code=404, media_type="text/plain; charset=utf-8")
+
+        locale = get_locale()
+
+        def _render_tag_html() -> tuple[bytes, str, int | None]:
+            viewer_id, _viewer_username, _nav = _directory_viewer_nav(request, request_principal(request))
+            base_origin = _public_origin(request).rstrip("/")
+            conn = dbm.connect_existing(s.db_file, readonly=True)
+            actors: dict[int, tuple[str, str]] = {}
+            try:
+                for row in conn.execute("SELECT id, username, display_name FROM accounts WHERE status='active' AND username IS NOT NULL").fetchall():
+                    actors[int(row[0])] = (str(row[1]), str(row[2] or row[1]))
+            finally:
+                conn.close()
+            matches: list[tuple[str, str, str, str, float]] = []
+            cpath = client_db.client_db_path(s.db_file)
+            if actors and cpath.is_file():
+                client = client_db.connect_client_existing(cpath, readonly=True)
+                try:
+                    rows = client.execute("SELECT public_id, account_id, content_html, tags_json, published_at FROM federation_notes WHERE deleted_at IS NULL ORDER BY public_id DESC LIMIT 200").fetchall()
+                finally:
+                    client.close()
+                for public_id, aid, content_html_raw, tags_raw, published_at in rows:
+                    if int(aid) not in actors:
+                        continue
+                    try:
+                        tags = json.loads(tags_raw)
+                    except ValueError:
+                        continue
+                    if not isinstance(tags, list) or not any(isinstance(t, str) and notes_text.normalize_hashtag(t) == norm_tag for t in tags):
+                        continue
+                    u_name, d_name = actors[int(aid)]
+                    safe_html = nh3.clean(str(content_html_raw or ""))
+                    note_url = f"{base_origin}/ap/objects/{int(public_id)}"
+                    matches.append((u_name, d_name, safe_html, note_url, float(published_at)))
+                    if len(matches) >= 50:
+                        break
+            appbar_html = public_kb_routes.public_appbar_html(request, account_routes.context, active="directory")
+            footer_links_html = (
+                f'<a href="/">{html.escape(_t("kb.pub.nav_home"))}</a>'
+                f'<a href="/directory">{html.escape(_t("directory.title"))}</a>'
+                f'<a href="/about">{html.escape(_t("nav.about"))}</a>'
+            )
+            page_actions_html = f'<a class="claire-btn sec" href="/directory">{html.escape(_t("directory.title"))}</a>'
+            if not matches:
+                content_html = f'<section class="empty-state"><h2>#{html.escape(norm_tag)}</h2><p>{html.escape(_t("home.timeline.empty"))}</p></section>'
+            else:
+                cards = []
+                for u_name, d_name, safe_html, note_url, published_at in matches[:50]:
+                    ts = time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime(published_at))
+                    cards.append(
+                        '<article class="account-card">'
+                        '<div class="account-header">'
+                        f'<a class="account-name" href="/@{html.escape(u_name)}/">{html.escape(d_name)}<span class="account-handle">@{html.escape(u_name)}</span></a>'
+                        f'<span class="badge"><a href="{html.escape(note_url, quote=True)}">{html.escape(ts)}</a></span>'
+                        '</div>'
+                        f'<div class="obs-note-body">{safe_html}</div>'
+                        '</article>'
+                    )
+                content_html = f'<div class="obs-directory-grid">{"".join(cards)}</div>'
+            rendered_resp = accounts_common.render_template(
+                "public_directory.html",
+                text={"title": f"#{norm_tag}", "subtitle": f"#{norm_tag} ({len(matches)})"},
+                markup={
+                    "common_appbar_html": appbar_html,
+                    "page_actions_html": page_actions_html,
+                    "content_html": content_html,
+                    "pagination_html": "",
+                    "footer_links_html": footer_links_html,
+                },
+            )
+            body_bytes = bytes(rendered_resp.body)
+            etag = collections.collection_etag([locale, str(viewer_id or ""), norm_tag, hashlib.sha256(body_bytes).hexdigest()])
+            return body_bytes, etag, viewer_id
+
+        body_bytes, etag, viewer_id = await asyncio.to_thread(_render_tag_html)
+        headers = collections.collection_cache_headers(anonymous=(viewer_id is None), etag=etag)
+        headers["Vary"] += ", Accept-Language"
+        headers["Referrer-Policy"] = accounts_common.FORM_PAGE_REFERRER_POLICY
+        if request.headers.get("if-none-match") == etag:
+            return Response(status_code=304, headers=headers)
+        if request.method == "HEAD":
+            return Response(status_code=200, headers=headers, media_type="text/html; charset=utf-8")
+        return HTMLResponse(body_bytes, status_code=200, headers=headers)
+
     # Knowledge base lifecycle (SHARED_KNOWLEDGE_BASES_AND_THEMES_DESIGN.md Section 10.1). The body field and its type of each setting. A field with another name is unknown and is ignored (CT23).
     _KB_TEXT_FIELDS = ("label", "description", "ga_measurement_id")
     _KB_BOOL_FIELDS = ("is_public", "presentation_enabled")
@@ -9135,6 +9227,7 @@ def create_app(
         Route("/ingest/active", active_ingest_route, methods=["GET"]),
         Route("/search", do_search, methods=["POST"]),
         Route("/directory", public_directory_route, methods=["GET", "HEAD"]),
+        Route("/tags/{tag}", public_tag_route, methods=["GET", "HEAD"]),
         *build_public_about_routes(settings=s, ctx=account_routes.context),
         Route("/accounts", legacy_accounts_directory_redirect, methods=["GET", "HEAD"]),
         Route("/", graph_ui, methods=["GET"]),

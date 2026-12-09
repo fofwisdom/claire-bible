@@ -26,11 +26,15 @@
 // - Federation of shared knowledge (KNOWLEDGE_FEDERATION_DESIGN.md, units KF1 and KF2, knowledge.ts): an inbound activity whose @context has the Claire context goes to Claire as a knowledge activity, with its JSON as it came; it is not an inbox event and not a timeline event. Such an activity does not go through the inbox listener of Fedify: Fedify reads an activity into its own vocabulary, which has no Grant and no Revoke, and it does not keep the JSON of each type as it came. The sidecar verifies the HTTP signature of the request and gives Claire the body and the actor of the key; Claire keeps the activity in its inbox journal and makes each other check. The collections /ap/kb and /ap/themes answer a signed GET: the sidecar verifies the signature, and Claire decides and gives the document. A job reads the known servers and their /kb collections with the key of the server actor.
 // - A client task (contract 1.3, unit FP4-3) becomes Follow, Undo(Follow), or Reject(Follow). A Follow has the ID {actor}#follows/{following_id}; an Accept or a Reject of it is matched by that ID, and its object is never fetched (RT1). A follow of an actor on a blocked domain is not sent.
 
-import { type Context, createFederation, type Federation, type FederationQueueOptions, generateCryptoKeyPair, type InboxContext, type InboxRequestReport, importJwk, type KvStore, type MessageQueue, signRequest, verifyRequest, verifyRequestDetailed } from "@fedify/fedify";
-import { Accept, Activity, type Actor, Announce, Application, Article, Block, Create, CryptographicKey, Delete, Endpoints, Flag, Follow, getTypeId, isActor, LanguageString, Like, Mention, Note, Person, PUBLIC_COLLECTION, QuoteRequest, type Recipient, Reject, Tombstone, Undo, Update } from "@fedify/fedify/vocab";
+import { type Context, type Federation, type FederationQueueOptions, generateCryptoKeyPair, type HttpMessageSignaturesSpec, type InboxContext, type InboxRequestReport, importJwk, type KvStore, type MessageQueue, signRequest, verifyRequest, verifyRequestDetailed } from "@fedify/fedify";
+import { Accept, Activity, type Actor, Announce, Application, Create, CryptographicKey, Delete, Follow, getTypeId, isActor, LanguageString, Mention, Note, PUBLIC_COLLECTION, type Recipient, Reject, Tombstone, Undo, Update } from "@fedify/fedify/vocab";
 import { getUserAgent, preloadedContexts } from "@fedify/vocab-runtime";
 import "./claire_contexts.ts";
-import { type ActorRecord, type ClientTask, type HeartbeatLoops, type InboxDecision, type InboxEvent, InternalApiError, type KnowledgeActivityResult, type KnowledgeSelfCheck, type ProbeAnswer, type PublicSelfCheck, SERVER_ACTOR_ID, type ServerConfig, type InternalApi, type ObjectRecord, type OutboxTask, type ResolvedActor, type Traffic, type TimelineEvent, type TimelineNotice, type TimelineObject } from "./internal_api.ts";
+import { type ActorRecord, type ClientTask, type HeartbeatLoops, type InboxDecision, type InboxEvent, InternalApiError, type KnowledgeActivityResult, type KnowledgeSelfCheck, type ProbeAnswer, type PublicSelfCheck, SERVER_ACTOR_ID, type ServerConfig, type InternalApi, type ObjectRecord, type OutboxTask, type ResolvedActor, type Traffic, type TimelineEvent, type TimelineNotice, type TimelineObject, verifyInternalRequest } from "./internal_api.ts";
+import { buildPerson, instant, PUBLIC_ID, SERVER_ACTOR_USERNAME } from "./actors.ts";
+import { buildArticle } from "./objects.ts";
+import { OUTBOX_PAGE_SIZE } from "./collections.ts";
+import { assembleFederationBuilder, federationRuntimeOptions } from "./federation.ts";
 import { CONTEXT_TASK_BATCH, processContextTasks } from "./context.ts";
 // Answer attribution and traffic counters of the readiness checks (contract 1.13).
 import { classifyAnswer, deliveryFailureClass, federationMeterProvider, noAnswer, probeAnswer, SELF_CHECK_HEADER, SIDECAR_HEADER, TrafficCounters } from "./probes.ts";
@@ -41,12 +45,10 @@ import { ACCOUNT_SIGNER_PREFIX, KB_ACTOR_PATH, KNOWLEDGE_COLLECTION_PATHS, type 
 import { actorProfile, actorType, isPost, isPublic, type LoadOptions, localMentions, noFetch, normalObject, type Post } from "./timeline.ts";
 // Outbound interactions (contract 1.6, unit FP4-9).
 import { Object as ASObject } from "@fedify/fedify/vocab";
-import { actorAddressHost, buildNote, handOffInteraction, knownMentions, SERVER_UNAVAILABLE } from "./notes.ts";
+import { actorAddressHost, handOffInteraction, SERVER_UNAVAILABLE } from "./notes.ts";
 // Quotes (contract 1.7, unit FP4-9Q).
-import { QuoteAuthorization } from "@fedify/fedify/vocab";
-import { buildQuoteAuthorization, quoteEventOf, quoteInteractionPolicy } from "./quotes.ts";
-import { OBJECT_COLLECTION_PATH, type ObjectCollectionName, objectCollections, RENDITION_BODY_PATH, SOURCE_INDEX_PATH } from "./object_collections.ts";
-import { renditionFields, withRenditionFields } from "./renditions.ts";
+import { quoteEventOf } from "./quotes.ts";
+import { type LaneBObjectCollectionName, OBJECT_COLLECTION_PATH, RENDITION_BODY_PATH, SOURCE_INDEX_PATH } from "./object_collections.ts";
 import { OPINION_TASK_BATCH, processOpinionTasks } from "./opinions.ts";
 import { FILL_TASK_BATCH, processFillTasks } from "./fills.ts";
 import { logError, logInfo, logWarn } from "./log.ts";
@@ -55,10 +57,10 @@ import { FederationDiagnostics, type FedifyFailure, fedifyReason, keyFetchReason
 import type { InboundDecisionRecord, InboxKind } from "./internal_api.ts";
 // Reports about other servers and the purge of a server (contract 1.29).
 import { ContractError, type DeliveryGone, type PurgedHost, REPORT_ITEMS } from "./internal_api.ts";
-import { HOST_KV_PREFIXES, purgeHosts } from "./purge.ts";
+import { purgeHosts } from "./purge.ts";
 
 // The USERNAME of the server actor. Claire reserves this word, so no account can have it.
-export const SERVER_ACTOR_USERNAME = "claire";
+export { OUTBOX_PAGE_SIZE, SERVER_ACTOR_USERNAME };
 export const KEY_CACHE_SECONDS = 60;
 export const CONFIG_CACHE_SECONDS = 5;
 export { SIDECAR_HEADER };
@@ -76,13 +78,10 @@ export const SIGNATURE_FORMS = { draft_cavage: "draft-cavage-http-signatures-12"
 const FEDERATION_PATHS = /^\/(?:\.well-known\/(?:webfinger|nodeinfo)|nodeinfo\/2\.1|ap\/.+)$/;
 // The inbox of a knowledge base actor (/ap/kb/{number}/inbox) gets only activities of the knowledge federation. The actor document, its collections, and its documents are the paths of KB_ACTOR_PATH (unit KF3).
 const INBOX_PATHS = /^\/ap\/(?:inbox|actors\/[^/]+\/inbox|kb\/[1-9][0-9]{0,18}\/inbox)$/;
-const PUBLIC_ID = /^[1-9][0-9]{0,18}$/;
 const OBJECT_PATH = /^\/ap\/objects\/([1-9][0-9]{0,18})$/;
 const IPV4 = /^[0-9]{1,3}(?:\.[0-9]{1,3}){3}$/;
 // The largest page of the internal followers endpoint.
 const FOLLOWERS_PAGE_SIZE = 80;
-// The number of objects in one page of the public outbox collection.
-export const OUTBOX_PAGE_SIZE = 20;
 // The number of outbox tasks that one poll takes.
 export const OUTBOX_TASK_BATCH = 10;
 // The part of the body of a knowledge activity request to Claire that is not the activity: the keys, the signer, and the recipient.
@@ -95,6 +94,7 @@ export interface SidecarOptions {
   api: InternalApi;
   kv: KvStore;
   queue?: MessageQueue | FederationQueueOptions;
+  serviceKey?: Uint8Array<ArrayBuffer> | null;
   // Unix time in seconds.
   now?: () => number;
 }
@@ -113,14 +113,6 @@ export interface OutboxCounters {
   handed_off: number;
   rejected: number;
   failed: number;
-}
-
-function escapeSummaryHtml(text: string): string {
-  return text.replace(/[&<>"]/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[ch] ?? ch)).replace(/\n/g, "<br/>");
-}
-
-function instant(seconds: number): Temporal.Instant {
-  return Temporal.Instant.fromEpochMilliseconds(Math.round(seconds * 1000));
 }
 
 function text(status: number, body: string, headers: Record<string, string> = {}): Response {
@@ -229,9 +221,10 @@ export class Sidecar {
   readonly #api: InternalApi;
   readonly #kv: KvStore;
   readonly #queue: MessageQueue | FederationQueueOptions | undefined;
+  readonly #serviceKey: Uint8Array<ArrayBuffer> | null;
   readonly #now: () => number;
   #config: { value: ServerConfig; expires: number } | null = null;
-  #federation: { origin: string; handleHost: string; allowPrivate: boolean; value: Federation<void> } | null = null;
+  #federation: { origin: string; handleHost: string; allowPrivate: boolean; version: string; value: Federation<void> } | null = null;
   #queueAbort: AbortController | null = null;
   readonly #inboxBodies = new WeakMap<Request, Uint8Array>();
   readonly #keys = new Map<string, { pairs: CryptoKeyPair[]; expires: number }>();
@@ -265,6 +258,7 @@ export class Sidecar {
     this.#api = options.api;
     this.#kv = options.kv;
     this.#queue = options.queue;
+    this.#serviceKey = options.serviceKey ?? null;
     this.#now = options.now ?? (() => Date.now() / 1000);
   }
 
@@ -297,6 +291,10 @@ export class Sidecar {
     const headers = new Headers(response.headers);
     headers.set(SIDECAR_HEADER, this.marker);
     headers.delete("set-cookie");
+    if (request.method === "HEAD") {
+      await response.body?.cancel();
+      return new Response(null, { status: response.status, statusText: response.statusText, headers });
+    }
     return new Response(response.body, { status: response.status, statusText: response.statusText, headers });
   }
 
@@ -311,9 +309,30 @@ export class Sidecar {
     }
   }
 
+  async #handleInternalWebFinger(request: Request): Promise<Response> {
+    if (request.method !== "GET") return text(405, "Method Not Allowed", { allow: "GET" });
+    if (this.#serviceKey === null || !(await verifyInternalRequest(request, this.#serviceKey, this.#now()))) {
+      return text(401, "Unauthorized");
+    }
+    const resource = new URL(request.url).searchParams.get("resource")?.trim() ?? "";
+    if (!resource) return text(400, "Missing resource parameter");
+    let config: ServerConfig;
+    try {
+      config = await this.config();
+    } catch (error) {
+      logError(`internal federation API is not available: ${(error as Error).name}: ${(error as Error).message}`);
+      return text(503, "Service Unavailable", { "retry-after": "5" });
+    }
+    const ctx = (await this.#federationFor(config)).createContext(new URL(config.canonical_origin), undefined);
+    const jrd = await ctx.lookupWebFinger(resource);
+    if (jrd === null) return notFound();
+    return new Response(JSON.stringify(jrd), { status: 200, headers: { "content-type": "application/jrd+json; charset=utf-8", "cache-control": "no-store" } });
+  }
+
   async #respond(request: Request): Promise<Response> {
     const path = new URL(request.url).pathname;
     if (path === SELF_CHECK_PATH) return await this.#handleSelfCheck(request);
+    if (path === "/internal/webfinger") return await this.#handleInternalWebFinger(request);
     if (!FEDERATION_PATHS.test(path)) return notFound();
     const inbox = INBOX_PATHS.test(path);
     if (inbox ? request.method !== "POST" : request.method !== "GET" && request.method !== "HEAD") {
@@ -346,7 +365,7 @@ export class Sidecar {
     const collection = KNOWLEDGE_COLLECTION_PATHS.get(path);
     if (collection !== undefined) return await this.#knowledgeCollection(clean, config, collection);
     const objectCollection = inbox ? null : OBJECT_COLLECTION_PATH.exec(path);
-    if (objectCollection !== null) return await this.#objectCollection(clean, objectCollection[1], objectCollection[2] as ObjectCollectionName);
+    if (objectCollection !== null) return await this.#objectCollection(clean, objectCollection[1], objectCollection[2] as LaneBObjectCollectionName);
     const renditionBody = inbox ? null : RENDITION_BODY_PATH.exec(path);
     if (renditionBody !== null) return await this.#renditionBody(clean, config, renditionBody[1]);
     const sourceIndex = inbox ? null : SOURCE_INDEX_PATH.exec(path);
@@ -366,7 +385,7 @@ export class Sidecar {
     }
     let response: Response;
     try {
-      response = await this.#federationFor(config).fetch(clean, {
+      response = await (await this.#federationFor(config)).fetch(clean, {
         contextData: undefined,
         onNotFound: notFound,
         // A request for an object ID that does not accept ActivityPub (a browser) goes to the permalink of the object, with 303: the object ID did not move, the server only selects a representation (PERMALINK_UNIFICATION_DESIGN.md U11).
@@ -813,7 +832,7 @@ export class Sidecar {
       return null;
     }
     try {
-      const ctx = this.#federationFor(config).createContext(new URL(config.canonical_origin), undefined);
+      const ctx = (await this.#federationFor(config)).createContext(new URL(config.canonical_origin), undefined);
       const result = await verifyRequestDetailed(request, { documentLoader: ctx.documentLoader, contextLoader: ctx.contextLoader, currentTime: instant(this.#now()) });
       const key = result.verified ? result.key : null;
       const signer = key !== null && key.id !== null && key.ownerId !== null && key.id.origin === key.ownerId.origin ? key.ownerId : null;
@@ -883,9 +902,8 @@ export class Sidecar {
     }
   }
 
-  // A collection of an own published object: replies, likes, or shares (phase E6, contract 1.19). Claire gives the document; each reader gets it, with no signature.
-  // The query of a page of replies: `page=true` and `cursor`. A request with another key, and a query that Claire does not accept, have no answer.
-  async #objectCollection(request: Request, publicId: string, name: ObjectCollectionName): Promise<Response> {
+  // A Lane B collection of an own published object (renditions or plus-ones). Claire gives the document; replies, likes, and shares go through Fedify setOrderedCollectionDispatcher.
+  async #objectCollection(request: Request, publicId: string, name: LaneBObjectCollectionName): Promise<Response> {
     const params = new URL(request.url).searchParams;
     for (const key of params.keys()) if (key !== "page" && key !== "cursor") return notFound();
     try {
@@ -968,7 +986,8 @@ export class Sidecar {
         const pairs = await this.#kbKeyPairs(signer);
         return pairs.length === 0 ? null : { privateKey: pairs[0].privateKey, keyId: new URL(`${config.canonical_origin}/ap/kb/${signer}#main-key`) };
       },
-      sign: (request: Request, privateKey: CryptoKey, keyId: URL) => signRequest(request, privateKey, keyId, { currentTime: instant(this.#now()) }),
+      sign: (request: Request, privateKey: CryptoKey, keyId: URL, spec?: HttpMessageSignaturesSpec) => signRequest(request, privateKey, keyId, { currentTime: instant(this.#now()), ...(spec === undefined ? {} : { spec }) }),
+      kv: this.#kv,
       checkAddress: publicAddressCheck(config.allow_private_addresses),
       // The POST of a delivery connects only to the address that it checked (DNS rebinding, KNOWLEDGE_FEDERATION.md Section 14.5). The development switch permits private addresses: then the global fetch is used.
       fetch: config.allow_private_addresses ? undefined : pinnedFetch(),
@@ -985,21 +1004,21 @@ export class Sidecar {
   // Takes the outbound activities of the knowledge federation that are ready from Claire and delivers each one (unit KF3, knowledge.ts). Returns the number of tasks that Claire gave.
   async processKnowledgeOutbox(limit = KNOWLEDGE_OUTBOX_BATCH): Promise<number> {
     const config = await this.config();
-    const ctx = this.#federationFor(config).createContext(new URL(config.canonical_origin), undefined);
+    const ctx = (await this.#federationFor(config)).createContext(new URL(config.canonical_origin), undefined);
     return await processKnowledgeOutbox(this.#knowledgeDeps(config, ctx, await ctx.getDocumentLoader({ identifier: SERVER_ACTOR_ID })), this.knowledgeDeliveryCounters, limit);
   }
 
   // Takes the reads of documents of other servers for curations from Claire and does them with requests that the server actor signs (unit KF3). Returns the number of reads that Claire gave.
   async processKnowledgeRemoteReads(limit = KNOWLEDGE_READ_BATCH): Promise<number> {
     const config = await this.config();
-    const ctx = this.#federationFor(config).createContext(new URL(config.canonical_origin), undefined);
+    const ctx = (await this.#federationFor(config)).createContext(new URL(config.canonical_origin), undefined);
     return await processRemoteReads(this.#knowledgeDeps(config, ctx, await ctx.getDocumentLoader({ identifier: SERVER_ACTOR_ID })), this.knowledgeDeliveryCounters, limit);
   }
 
   // Takes the reads of known servers and of their /kb collections that are due from Claire, and does them with requests that the server actor signs (knowledge.ts). Returns the number of reads that Claire gave.
   async processKnowledgeReads(limit = KNOWLEDGE_READ_BATCH): Promise<number> {
     const config = await this.config();
-    const ctx = this.#federationFor(config).createContext(new URL(config.canonical_origin), undefined);
+    const ctx = (await this.#federationFor(config)).createContext(new URL(config.canonical_origin), undefined);
     const deps = { api: this.#api, documentLoader: await ctx.getDocumentLoader({ identifier: SERVER_ACTOR_ID }), origin: config.canonical_origin, isBlocked: (host: string) => this.isBlocked(host), now: () => this.#now() * 1000 };
     return await processKnowledgeReads(deps, this.knowledgeReadCounters, limit);
   }
@@ -1064,56 +1083,13 @@ export class Sidecar {
     return recipients;
   }
 
-  async #person(ctx: Context<void>, record: ActorRecord): Promise<Person> {
-    const identifier = record.public_id;
-    const keys = await ctx.getActorKeyPairs(identifier);
-    return new Person({
-      id: ctx.getActorUri(identifier),
-      preferredUsername: record.username,
-      name: record.display_name,
-      url: new URL(record.profile_url),
-      inbox: ctx.getInboxUri(identifier),
-      outbox: ctx.getOutboxUri(identifier),
-      followers: ctx.getFollowersUri(identifier),
-      following: ctx.getFollowingUri(identifier),
-      endpoints: new Endpoints({ sharedInbox: ctx.getInboxUri() }),
-      publicKey: keys[0]?.cryptographicKey,
-      assertionMethods: keys.map((k) => k.multikey),
-      published: record.activated_at === null ? null : instant(record.activated_at),
-      discoverable: record.discoverable,
-      manuallyApprovesFollowers: false,
-      ...(record.summary ? { summary: `<p>${escapeSummaryHtml(record.summary)}</p>` } : {}),
-    });
-  }
-
-  #article(ctx: Context<void>, record: ObjectRecord): Article {
-    const id = ctx.getObjectUri(ASObject, { id: record.public_id });
-    return new Article({
-      id,
-      // replies, likes, and shares (phase E6).
-      ...objectCollections(id, record),
-      attribution: ctx.getActorUri(record.actor_public_id),
-      names: record.name_language === null ? [record.name] : [record.name, new LanguageString(record.name, record.name_language)],
-      // Mastodon shows the summary of an Article under its title, not as a content warning (PUBLISH_VIEW_AND_PREVIEW_DESIGN.md PV2).
-      ...(record.summary === null ? {} : { summaries: record.content_language === null ? [record.summary] : [record.summary, new LanguageString(record.summary, record.content_language)] }),
-      contents: record.content_language === null ? [record.content] : [record.content, new LanguageString(record.content, record.content_language)],
-      url: record.url === null ? null : new URL(record.url),
-      published: instant(record.published_at),
-      updated: instant(record.updated_at),
-      to: PUBLIC_COLLECTION,
-      cc: ctx.getFollowersUri(record.actor_public_id),
-      // A published document is always quotable (contract 1.18): automatic approval for the public collection.
-      interactionPolicy: quoteInteractionPolicy(ctx, record.actor_public_id, "public"),
-    });
-  }
-
   // Takes the ready outbox tasks from Claire and gives each one to Fedify as an activity (design Section 9.3). Returns the number of tasks that Claire gave.
   // An error in one task does not stop the other tasks. A task without an acknowledgement comes again after its lease.
   async processOutboxTasks(limit = OUTBOX_TASK_BATCH): Promise<number> {
     const config = await this.config();
     const tasks = await this.#api.outboxTasks(limit);
     if (tasks.length === 0) return 0;
-    const ctx = this.#federationFor(config).createContext(new URL(config.canonical_origin), undefined);
+    const ctx = (await this.#federationFor(config)).createContext(new URL(config.canonical_origin), undefined);
     for (const task of tasks) {
       try {
         this.outboxCounters[await this.#handOff(ctx, task)] += 1;
@@ -1144,14 +1120,13 @@ export class Sidecar {
         // The account is not an actor now (it is not active, or it is purged). Such an account sends nothing (design Section 8.1).
         if (record === null) return await reject("not_an_actor");
         // The ID has the time of the change, the same rule as for the Update of an object.
-        activity = new Update({ id: new URL(`#updates/${Math.round(record.updated_at * 1000)}`, actor), object: await this.#person(ctx, record), ...audience });
+        activity = new Update({ id: new URL(`#updates/${Math.round(record.updated_at * 1000)}`, actor), object: await buildPerson(ctx, record), ...audience });
       } else {
         // Claire gives the keys of a purged actor only for this task. Without a key no remote server has a key to verify with, and nothing can be sent.
         if ((await ctx.getActorKeyPairs(task.actor_public_id)).length === 0) return await reject("no_actor_key");
         activity = new Delete({ id: new URL("#delete", actor), object: actor, ...audience });
       }
-      const recipients = await this.deliveryRecipients(task.actor_public_id);
-      if (recipients.length > 0) await ctx.sendActivity({ identifier: task.actor_public_id }, recipients, activity, { preferSharedInbox: true, orderingKey: actor.href });
+      await ctx.sendActivity({ identifier: task.actor_public_id }, "followers", activity, { preferSharedInbox: true, syncCollection: true, orderingKey: actor.href });
       // After this acknowledgement of a delete_actor task, Claire deletes the followers and the keys of the actor.
       await this.#api.ackOutboxTask(task.id, "handed_off");
       this.#keys.delete(task.actor_public_id);
@@ -1168,13 +1143,12 @@ export class Sidecar {
       if (result.state === "gone") return await reject("object_gone");
       const record = result.record;
       if (record.actor_public_id !== task.actor_public_id) return await reject("actor_mismatch");
-      const article = this.#article(ctx, record);
+      const article = buildArticle(ctx, record);
       // The ID of an Update has the time of the change: each change is one activity, and a second handoff of the same change is the same activity.
       activity = task.kind === "create" ? new Create({ id: new URL("#create", objectUri), object: article, published: instant(record.published_at), ...audience }) : new Update({ id: new URL(`#updates/${Math.round(record.updated_at * 1000)}`, objectUri), object: article, published: instant(record.updated_at), ...audience });
     }
-    const recipients = await this.deliveryRecipients(task.actor_public_id);
     // The ordering key keeps the Create, the Update, and the Delete of one object in sequence for each remote server.
-    if (recipients.length > 0) await ctx.sendActivity({ identifier: task.actor_public_id }, recipients, activity, { preferSharedInbox: true, orderingKey: objectUri.href });
+    await ctx.sendActivity({ identifier: task.actor_public_id }, "followers", activity, { preferSharedInbox: true, syncCollection: true, orderingKey: objectUri.href });
     await this.#api.ackOutboxTask(task.id, "handed_off");
     return "handed_off";
   }
@@ -1184,7 +1158,7 @@ export class Sidecar {
     const config = await this.config();
     const tasks = await this.#api.clientTasks(limit);
     if (tasks.length === 0) return 0;
-    const ctx = this.#federationFor(config).createContext(new URL(config.canonical_origin), undefined);
+    const ctx = (await this.#federationFor(config)).createContext(new URL(config.canonical_origin), undefined);
     for (const task of tasks) {
       try {
         this.outboxCounters[await this.#handOffClient(ctx, task)] += 1;
@@ -1205,7 +1179,7 @@ export class Sidecar {
     const config = await this.config();
     const tasks = await this.#api.interactionTasks(limit);
     if (tasks.length === 0) return 0;
-    const ctx = this.#federationFor(config).createContext(new URL(config.canonical_origin), undefined);
+    const ctx = (await this.#federationFor(config)).createContext(new URL(config.canonical_origin), undefined);
     const deps = { api: this.#api, isBlocked: (host: string) => this.isBlocked(host), isUnavailable: (host: string) => this.isUnavailable(host), deliveryRecipients: (identifier: string) => this.deliveryRecipients(identifier) };
     for (const task of tasks) {
       try {
@@ -1274,21 +1248,21 @@ export class Sidecar {
   // Takes the ready thread fetch tasks from Claire (contract 1.5, unit FP4-6) and gives the fetched objects to Claire. Returns the number of tasks that Claire gave. The work is in context.ts.
   async processContextTasks(limit = CONTEXT_TASK_BATCH): Promise<number> {
     const config = await this.config();
-    const ctx = this.#federationFor(config).createContext(new URL(config.canonical_origin), undefined);
+    const ctx = (await this.#federationFor(config)).createContext(new URL(config.canonical_origin), undefined);
     return await processContextTasks({ api: this.#api, ctx, origin: config.canonical_origin, isBlocked: (host) => this.isBlocked(host), counters: this.outboxCounters }, limit);
   }
 
   // Takes the fetches of opinions that wait from Claire and does them with requests that the server actor signs (contract 1.23, opinions.ts). Returns the number of fetches that Claire gave.
   async processOpinionTasks(limit = OPINION_TASK_BATCH): Promise<number> {
     const config = await this.config();
-    const ctx = this.#federationFor(config).createContext(new URL(config.canonical_origin), undefined);
+    const ctx = (await this.#federationFor(config)).createContext(new URL(config.canonical_origin), undefined);
     return await processOpinionTasks({ api: this.#api, ctx, origin: config.canonical_origin, isBlocked: (host) => this.isBlocked(host), counters: this.outboxCounters }, limit);
   }
 
   // Takes the fills of recent posts after a follow that wait from Claire and does them with requests that the key of each account signs (contract 1.24, fills.ts). Returns the number of fills that Claire gave.
   async processFillTasks(limit = FILL_TASK_BATCH): Promise<number> {
     const config = await this.config();
-    const ctx = this.#federationFor(config).createContext(new URL(config.canonical_origin), undefined);
+    const ctx = (await this.#federationFor(config)).createContext(new URL(config.canonical_origin), undefined);
     return await processFillTasks({ api: this.#api, ctx, origin: config.canonical_origin, isBlocked: (host) => this.isBlocked(host), counters: this.outboxCounters }, limit);
   }
 
@@ -1489,15 +1463,15 @@ export class Sidecar {
   // A Fedify context for code that has no HTTP request, for example a signed fetch with the key of the server actor.
   async createContext(): Promise<Context<void>> {
     const config = await this.config();
-    return this.#federationFor(config).createContext(new URL(config.canonical_origin), undefined);
+    return (await this.#federationFor(config)).createContext(new URL(config.canonical_origin), undefined);
   }
 
-  #federationFor(config: ServerConfig): Federation<void> {
-    if (this.#federation === null || this.#federation.origin !== config.canonical_origin || this.#federation.handleHost !== config.handle_host || this.#federation.allowPrivate !== config.allow_private_addresses) {
+  async #federationFor(config: ServerConfig): Promise<Federation<void>> {
+    if (this.#federation === null || this.#federation.origin !== config.canonical_origin || this.#federation.handleHost !== config.handle_host || this.#federation.allowPrivate !== config.allow_private_addresses || this.#federation.version !== config.software.version) {
       this.#queueAbort?.abort();
       this.#queueAbort = null;
-      const value = this.#build(config.canonical_origin, config.handle_host, config.allow_private_addresses);
-      this.#federation = { origin: config.canonical_origin, handleHost: config.handle_host, allowPrivate: config.allow_private_addresses, value };
+      const value = await this.#build(config.canonical_origin, config.handle_host, config.allow_private_addresses, config.software.version);
+      this.#federation = { origin: config.canonical_origin, handleHost: config.handle_host, allowPrivate: config.allow_private_addresses, version: config.software.version, value };
       if (this.#queue !== undefined) {
         const controller = new AbortController();
         this.#queueAbort = controller;
@@ -1546,7 +1520,7 @@ export class Sidecar {
     return pairs;
   }
 
-  #build(origin: string, handleHost: string, allowPrivateAddress: boolean): Federation<void> {
+  async #build(origin: string, handleHost: string, allowPrivateAddress: boolean, softwareVersion: string): Promise<Federation<void>> {
     // allowPrivateAddress is false in production: Fedify then refuses each document address that is not public. The development switch of Claire (contract 1.8) permits a test server at a private address.
     // The results of the deliveries go to the traffic counters (GF20) and diagnostics from Fedify's native OTel meterProvider and onOutboxError.
     const meterProvider = federationMeterProvider({
@@ -1555,7 +1529,7 @@ export class Sidecar {
         this.#traffic.deliverySucceeded();
         this.diagnostics.recordDeliverySuccess(event.host, event.activityType, "account");
       },
-    }) as NonNullable<Parameters<typeof createFederation<void>>[0]["meterProvider"]>;
+    }) as Parameters<ReturnType<typeof assembleFederationBuilder>["build"]>[0]["meterProvider"];
     const outboxError = (error: Error, activity: Activity | null) => {
       this.#traffic.deliveryFailed(deliveryFailureClass(error));
       const typeId = activity === null ? null : getTypeId(activity);
@@ -1573,149 +1547,18 @@ export class Sidecar {
         this.diagnostics.recordCircuitBreakerDrop(remoteHost, drop.activityType);
       },
     };
-    // kvPrefixes: the prefixes of the entries with a host are the ones that the purge of a server reads (purge.ts).
-    const federation = createFederation<void>({ kv: this.#kv, queue: this.#queue, origin: { webOrigin: origin, handleHost }, allowPrivateAddress, meterProvider, onOutboxError: outboxError, circuitBreaker, kvPrefixes: HOST_KV_PREFIXES, manuallyStartQueue: true });
-    // An inbox that Fedify gave up (design Section 7.4): an answer 404 or 410 (reason `http`), or an activity that the circuit breaker held for its full time (reason `circuit-breaker-ttl`, status code 0). Claire removes the followers of a 404 or 410. Fedify calls the handler one time and does not call it again after an error, so an inbox that Claire did not get waits for the next report.
-    federation.setOutboxPermanentFailureHandler(async (_ctx, values) => {
-      await this.#deliveryGone({ inbox: values.inbox.href, status: values.statusCode > 0 ? values.statusCode : null, reason: values.reason, actor_ids: values.actorIds.map((id) => id.href) });
+    const builder = assembleFederationBuilder({
+      api: this.#api,
+      origin,
+      handleHost,
+      config: () => this.config(),
+      keyPairs: (identifier) => this.#keyPairs(identifier),
+      deliveryRecipients: (identifier) => this.deliveryRecipients(identifier),
+      onActivity: (ctx, activity) => this.#onActivity(ctx, activity),
+      onRequestFinished: (ctx, report) => this.#recordInboxReportRejection(ctx, report),
+      onError: (_ctx, error) => logError(`inbox listener failed: ${error.name}: ${error.message}`),
+      onPermanentFailure: (gone) => this.#deliveryGone(gone),
     });
-    const inbox = (identifier: string) => new URL(`/ap/actors/${identifier}/inbox`, origin);
-    const sharedInbox = new URL("/ap/inbox", origin);
-
-    federation
-      .setActorDispatcher("/ap/actors/{identifier}", async (ctx, identifier) => {
-        if (identifier === SERVER_ACTOR_ID) {
-          const config = await this.config();
-          const keys = await ctx.getActorKeyPairs(identifier);
-          return new Application({
-            id: ctx.getActorUri(identifier),
-            preferredUsername: SERVER_ACTOR_USERNAME,
-            name: config.handle_host,
-            inbox: inbox(identifier),
-            endpoints: new Endpoints({ sharedInbox }),
-            publicKey: keys[0]?.cryptographicKey,
-            assertionMethods: keys.map((k) => k.multikey),
-            manuallyApprovesFollowers: true,
-          });
-        }
-        if (!PUBLIC_ID.test(identifier)) return null;
-        const result = await this.#api.actorResult(identifier);
-        if (result === null) return null;
-        if (result.state === "gone") {
-          return new Tombstone({ id: ctx.getActorUri(identifier), formerType: Person, deleted: instant(result.gone_at) });
-        }
-        return await this.#person(ctx, result.record);
-      })
-      .mapHandle(async (_ctx, username) => {
-        if (username.toLowerCase() === SERVER_ACTOR_USERNAME) return SERVER_ACTOR_ID;
-        return (await this.#api.actorByUsername(username))?.public_id ?? null;
-      })
-      .setKeyPairsDispatcher((_ctx, identifier) => this.#keyPairs(identifier));
-
-    federation
-      .setInboxListeners("/ap/actors/{identifier}/inbox", "/ap/inbox")
-      .on(Follow, (ctx, activity) => this.#onActivity(ctx, activity))
-      .on(Undo, (ctx, activity) => this.#onActivity(ctx, activity))
-      .on(Accept, (ctx, activity) => this.#onActivity(ctx, activity))
-      .on(Reject, (ctx, activity) => this.#onActivity(ctx, activity))
-      .on(Create, (ctx, activity) => this.#onActivity(ctx, activity))
-      .on(Update, (ctx, activity) => this.#onActivity(ctx, activity))
-      .on(Delete, (ctx, activity) => this.#onActivity(ctx, activity))
-      .on(Like, (ctx, activity) => this.#onActivity(ctx, activity))
-      .on(Announce, (ctx, activity) => this.#onActivity(ctx, activity))
-      .on(QuoteRequest, (ctx, activity) => this.#onActivity(ctx, activity))
-      .on(Flag, (ctx, activity) => this.#onActivity(ctx, activity))
-      .on(Block, (ctx, activity) => this.#onActivity(ctx, activity))
-      .withIdempotency("per-inbox")
-      // Fetches of remote documents for the shared inbox are signed with the key of the server actor.
-      .setSharedKeyDispatcher(() => ({ identifier: SERVER_ACTOR_ID }))
-      .onRequestFinished((ctx, report) => this.#recordInboxReportRejection(ctx, report))
-      .onError((_ctx, error) => logError(`inbox listener failed: ${error.name}: ${error.message}`));
-
-    federation
-      .setFollowersDispatcher("/ap/actors/{identifier}/followers", async (ctx, identifier) => {
-        if (!PUBLIC_ID.test(identifier)) return null;
-        // A context with a request is a public read of the collection: it gets no follower (design Section 5.1). The delivery code has no request and gets the list.
-        if ("request" in ctx) return (await this.#api.actor(identifier)) === null ? null : { items: [] };
-        return { items: await this.followerRecipients(identifier) };
-      })
-      .setCounter(async (_ctx, identifier) => {
-        if (!PUBLIC_ID.test(identifier)) return null;
-        return (await this.#api.followers(identifier, { limit: 1 }))?.total ?? null;
-      });
-
-    federation
-      // The following collection shows the total only (design Section 5.1 rule 7, RD9).
-      .setFollowingDispatcher("/ap/actors/{identifier}/following", async (_ctx, identifier) => {
-        if (!PUBLIC_ID.test(identifier)) return null;
-        return (await this.#api.following(identifier)) === null ? null : { items: [] };
-      })
-      .setCounter(async (_ctx, identifier) => {
-        if (!PUBLIC_ID.test(identifier)) return null;
-        return (await this.#api.following(identifier))?.total ?? null;
-      });
-
-    // One dispatcher for the published documents (Article) and the own notes (Note): the two have one number space and one path (RT7).
-    federation.setObjectDispatcher(ASObject, "/ap/objects/{id}", async (ctx, values) => {
-      if (!PUBLIC_ID.test(values.id)) return null;
-      const result = await this.#api.object(values.id);
-      if (result === null) {
-        const note = await this.#api.note(values.id);
-        if (note === null) return null;
-        if (note.state === "gone") {
-          return new Tombstone({ id: ctx.getObjectUri(ASObject, { id: values.id }), formerType: Note, deleted: instant(note.gone_at) });
-        }
-        return buildNote(ctx, note.record, knownMentions(note.record));
-      }
-      if (result.state === "gone") {
-        return new Tombstone({ id: ctx.getObjectUri(ASObject, { id: values.id }), formerType: Article, deleted: instant(result.gone_at) });
-      }
-      // The object path has the claire: fields of renditions (contract 1.20); a delivery has none (renditions.ts).
-      const id = ctx.getObjectUri(ASObject, { id: result.record.public_id });
-      return await withRenditionFields(this.#article(ctx, result.record), renditionFields(id, result.record, (publicId) => ctx.getObjectUri(ASObject, { id: publicId })), { contextLoader: ctx.contextLoader });
-    });
-
-    // The authorization of an approved quote request (FEP-044f, unit FP4-9Q). It does not embed the quoting object. A revoked authorization returns 410 with a native Tombstone.
-    federation.setObjectDispatcher(QuoteAuthorization, "/ap/quote-authorizations/{id}", async (ctx, values) => {
-      if (!PUBLIC_ID.test(values.id)) return null;
-      const result = await this.#api.quoteAuthorization(values.id);
-      if (result === null) return null;
-      if (result.state === "gone") {
-        return new Tombstone({ id: ctx.getObjectUri(QuoteAuthorization, { id: values.id }), formerType: QuoteAuthorization, deleted: instant(result.gone_at) });
-      }
-      return buildQuoteAuthorization(ctx, result.record);
-    });
-
-    federation
-      .setOutboxDispatcher("/ap/actors/{identifier}/outbox", async (ctx, identifier, cursor) => {
-        // The cursor is the empty string for the first page, or the ID of the last object of the page before.
-        if (!PUBLIC_ID.test(identifier) || (cursor !== null && cursor !== "" && !PUBLIC_ID.test(cursor))) return null;
-        const page = await this.#api.actorOutbox(identifier, { limit: OUTBOX_PAGE_SIZE, maxId: cursor || undefined });
-        if (page === null) return null;
-        const audience = { actor: ctx.getActorUri(identifier), to: PUBLIC_COLLECTION, cc: ctx.getFollowersUri(identifier) };
-        const items = page.items.map((item) => {
-          const objectUri = ctx.getObjectUri(ASObject, { id: item.id });
-          return new Create({ id: new URL("#create", objectUri), object: objectUri, published: instant(item.published_at), ...audience });
-        });
-        return { items, nextCursor: page.next_max_id };
-      })
-      // An account that is not an actor has no first page. Then Fedify asks the dispatcher for the full collection, and the dispatcher gives 404.
-      .setFirstCursor(async (_ctx, identifier) => PUBLIC_ID.test(identifier) && (await this.#api.actorOutbox(identifier, { limit: 1 })) !== null ? "" : null)
-      .setCounter(async (_ctx, identifier) => {
-        if (!PUBLIC_ID.test(identifier)) return null;
-        return (await this.#api.actorOutbox(identifier, { limit: 1 }))?.total ?? null;
-      });
-
-    federation.setNodeInfoDispatcher("/nodeinfo/2.1", async () => {
-      const config = await this.config();
-      return {
-        software: { name: config.software.name, version: config.software.version },
-        protocols: ["activitypub"],
-        openRegistrations: false,
-        // Federated actors only. The number of private accounts is not shown (design Section 5.1 rule 6).
-        usage: { users: { total: config.federated_actors }, localPosts: 0, localComments: 0 },
-      };
-    });
-    return federation;
+    return await builder.build({ ...federationRuntimeOptions(origin, softwareVersion), kv: this.#kv, queue: this.#queue, origin: { webOrigin: origin, handleHost }, allowPrivateAddress, meterProvider, onOutboxError: outboxError, circuitBreaker, manuallyStartQueue: true });
   }
 }

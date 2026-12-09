@@ -11,10 +11,11 @@
 // - A document of another server is not trusted: the server actor and each page of a collection must come from the server that was asked. Claire checks each knowledge base again (vocabulary.validate_object).
 // - No other server can stop the work of this module (KS2): each request has a timeout, and each delivery and each read has a time limit. A task that is over its time limit ends with a result that Claire can give again later, and the loop takes the next task.
 
-import type { DocumentLoader } from "@fedify/fedify";
+import type { DocumentLoader, HttpMessageSignaturesSpec, KvStore } from "@fedify/fedify";
 import { validatePublicUrl } from "@fedify/vocab-runtime";
 import { CLAIRE_CONTEXT_DOCUMENT, CLAIRE_CONTEXT_IRI, CLAIRE_CONTEXT_V2_IRI, CLAIRE_CONTEXT_V3_DOCUMENT, CLAIRE_CONTEXT_V3_IRI } from "./claire_contexts.ts";
 import { PrivateAddressError } from "./pinned_fetch.ts";
+import { HOST_KV_PREFIXES } from "./purge.ts";
 import type { InternalApi, KbRead, KnowledgeOutboxTask, RemoteRead, ServerReadResult } from "./internal_api.ts";
 import { logWarn } from "./log.ts";
 
@@ -286,7 +287,9 @@ export interface KnowledgeDeliveryDeps extends KnowledgeReadDeps {
   // The private key and the key ID of the signer of a task: "server", the number of a knowledge base actor, or "account:" and the public ID of an account actor. null: the actor has no key.
   signingKey: (signer: string) => Promise<{ privateKey: CryptoKey; keyId: URL } | null>;
   // Signs a request with an HTTP Signature (signRequest of Fedify).
-  sign: (request: Request, privateKey: CryptoKey, keyId: URL) => Promise<Request>;
+  sign: (request: Request, privateKey: CryptoKey, keyId: URL, spec?: HttpMessageSignaturesSpec) => Promise<Request>;
+  // Optional KV store for remembering each remote origin's accepted HTTP signature spec (doubleKnock).
+  kv?: KvStore;
   // Throws for an address that is not public (publicAddressCheck). The POST of a delivery does not use the document loader, so it needs this check.
   checkAddress: (url: URL) => Promise<void>;
   // The request function of the delivery. The sidecar gives pinnedFetch (pinned_fetch.ts), which connects only to an address that it checked, unless the development switch allow_private_addresses is on; without a value the global fetch is used. A PrivateAddressError of it ends the delivery as rejected (inbox_private_address).
@@ -353,18 +356,35 @@ export async function deliverKnowledgeTask(deps: KnowledgeDeliveryDeps, task: Kn
     return { result: "rejected", error: "inbox_private_address" };
   }
   let response: Response;
-  try {
+  const specKey = [...HOST_KV_PREFIXES.httpMessageSignaturesSpec, inbox.origin] as const;
+  const cachedSpec = await deps.kv?.get<HttpMessageSignaturesSpec>(specKey);
+  const firstSpec: HttpMessageSignaturesSpec = cachedSpec === "rfc9421" || cachedSpec === "draft-cavage-http-signatures-12" ? cachedSpec : "rfc9421";
+  const alternateSpec: HttpMessageSignaturesSpec = firstSpec === "rfc9421" ? "draft-cavage-http-signatures-12" : "rfc9421";
+  const payload = JSON.stringify(task.activity);
+  const sendSigned = async (spec: HttpMessageSignaturesSpec): Promise<Response> => {
     const timeout = requestSignal(signal);
-    const request = new Request(inbox, { method: "POST", headers: { "content-type": "application/activity+json" }, body: JSON.stringify(task.activity), redirect: "manual", signal: timeout });
-    // The signal is given again: the signed request is a new Request object.
-    response = await (deps.fetch ?? fetch)(await deps.sign(request, key.privateKey, key.keyId), { signal: timeout });
+    const request = new Request(inbox, { method: "POST", headers: { "content-type": "application/activity+json" }, body: payload, redirect: "manual", signal: timeout });
+    // Re-attach signal because signRequest constructs a new Request instance.
+    return await (deps.fetch ?? fetch)(await deps.sign(request, key.privateKey, key.keyId, spec), { signal: timeout });
+  };
+  let usedSpec = firstSpec;
+  try {
+    response = await sendSigned(firstSpec);
+    if (response.status === 401 || response.status === 400) {
+      await response.body?.cancel();
+      usedSpec = alternateSpec;
+      response = await sendSigned(alternateSpec);
+    }
     await response.body?.cancel();
   } catch (error) {
     // The address of the connection is checked again at the connection (DNS rebinding): an address that is not public now ends the delivery as the check above does.
     if (error instanceof PrivateAddressError) return { result: "rejected", error: "inbox_private_address" };
     return { result: "retry", error: "inbox_unreachable" };
   }
-  if (response.status >= 200 && response.status < 300) return { result: "delivered", error: null };
+  if (response.status >= 200 && response.status < 300) {
+    await deps.kv?.set(specKey, usedSpec, { ttl: Temporal.Duration.from({ days: 90 }) });
+    return { result: "delivered", error: null };
+  }
   return { result: FINAL_STATUSES.has(response.status) ? "rejected" : "retry", error: `inbox_status_${response.status}` };
 }
 

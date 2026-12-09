@@ -68,7 +68,11 @@ __all__ = [
     "HEARTBEAT_FILE",
     "INBOX_BODY_LIMIT_BYTES",
     "OUTBOX_LEASE_SECONDS",
+    "ActorFeaturedResponse",
+    "ActorFeaturedTagsResponse",
     "ActorOutboxResponse",
+    "FeaturedItem",
+    "FeaturedTagItem",
     "ObjectRecord",
     "OutboxAckRequest",
     "OutboxAckResponse",
@@ -105,7 +109,7 @@ __all__ = [
 ]
 
 # ``major.minor``. Claire refuses a sidecar that has a different major version.
-CONTRACT_VERSION = "1.29"
+CONTRACT_VERSION = "1.30"
 SOFTWARE_NAME = "claire-bible"
 HEARTBEAT_FILE = Path("run") / "federation_heartbeat.json"
 SERVER_ACTOR_ID = "server"
@@ -161,6 +165,10 @@ class ConfigResponse(_Sealed):
     trusted_proxies: list[str]
     # Number of federation actors. NodeInfo shows this number only (design Section 5.1 rule 6). It is 0 when federation is not active.
     federated_actors: int
+    # Total published public documents and top-level notes across active federation actors (contract 1.30).
+    local_posts: int
+    # Total non-deleted reply notes across active federation actors (contract 1.30).
+    local_comments: int
     limits: Limits
     # Entity tag of the ``server-rules`` response (contract 1.29). The sidecar reads the lists again when this value changes.
     server_rules_etag: str
@@ -726,6 +734,32 @@ class ActorOutboxResponse(_Sealed):
     next_max_id: str | None
 
 
+class FeaturedItem(_Sealed):
+    kind: Literal["object", "note"]
+    id: str
+
+
+class ActorFeaturedResponse(_Sealed):
+    """Featured public items of one actor for Fedify ``setFeaturedDispatcher`` (contract 1.30)."""
+
+    public_id: str
+    total: int
+    items: list[FeaturedItem]
+
+
+class FeaturedTagItem(_Sealed):
+    name: str
+    href: str
+
+
+class ActorFeaturedTagsResponse(_Sealed):
+    """Featured hashtags of one actor for Fedify ``setFeaturedTagsDispatcher`` (contract 1.30)."""
+
+    public_id: str
+    total: int
+    items: list[FeaturedTagItem]
+
+
 class ContextTaskItem(_Sealed):
     """One thread fetch task (contract 1.5, FEDERATION_REMOTE_READING_DESIGN.md Section 6.5 rule 4, unit FP4-6). The sidecar reads the ``context`` collection of ``object_iri``, or its ``replies`` collections, with requests that the actor ``actor_public_id`` signs. ``max_items`` and ``max_depth`` are ``context_max_items`` and ``context_depth``."""
 
@@ -1133,9 +1167,22 @@ def federation_internal_routes(settings: Any, *, now: Callable[[], float] = time
         try:
             mode = store.server_mode()
             rules_etag = federation_store.server_rules_etag(store.conn)
-            federated_actors = int(store.conn.execute("SELECT COUNT(*) FROM accounts WHERE status='active' AND username IS NOT NULL").fetchone()[0])
+            actor_ids = _actor_account_ids(store)
+            federated_actors = len(actor_ids)
+            local_posts = sum(federation_store.count_objects(store.conn, aid, public_themes_only=True) for aid in actor_ids)
         finally:
             store.conn.close()
+        local_comments = 0
+        if actor_ids and client_db.client_db_path(settings.db_file).is_file():
+            client = _client()
+            try:
+                placeholders = ",".join("?" * len(actor_ids))
+                top_notes = client.execute(f"SELECT COUNT(*) FROM federation_notes WHERE account_id IN ({placeholders}) AND deleted_at IS NULL AND in_reply_to_iri IS NULL", tuple(actor_ids)).fetchone()[0]
+                reply_notes = client.execute(f"SELECT COUNT(*) FROM federation_notes WHERE account_id IN ({placeholders}) AND deleted_at IS NULL AND in_reply_to_iri IS NOT NULL", tuple(actor_ids)).fetchone()[0]
+                local_posts += int(top_notes)
+                local_comments = int(reply_notes)
+            finally:
+                client.close()
         return _json(
             ConfigResponse(
                 contract_version=CONTRACT_VERSION,
@@ -1145,6 +1192,8 @@ def federation_internal_routes(settings: Any, *, now: Callable[[], float] = time
                 software=SoftwareInfo(name=SOFTWARE_NAME, version=software_version()),
                 trusted_proxies=[str(network) for network in runtime.trusted_proxies],
                 federated_actors=federated_actors,
+                local_posts=local_posts,
+                local_comments=local_comments,
                 limits=Limits(inbox_body_bytes=INBOX_BODY_LIMIT_BYTES),
                 server_rules_etag=rules_etag,
                 allow_private_addresses=allow_private_addresses(settings),
@@ -2012,6 +2061,55 @@ def federation_internal_routes(settings: Any, *, now: Callable[[], float] = time
             )
         )
 
+    def actor_featured(request: Request) -> Response:
+        if request.query_params:
+            return _error(400, "invalid_request")
+        store = _open_store()
+        try:
+            account = _find_actor(store, public_id=request.path_params["public_id"])
+            if account is None:
+                return _not_found()
+            objects = federation_store.list_objects(store.conn, account.id, limit=10, public_themes_only=True)
+        finally:
+            store.conn.close()
+        items = [FeaturedItem(kind="object", id=str(row.public_id)) for row in objects]
+        return _json(ActorFeaturedResponse(public_id=str(account.public_id), total=len(items), items=items))
+
+    def actor_featured_tags(request: Request) -> Response:
+        if request.query_params:
+            return _error(400, "invalid_request")
+        origin = _runtime().public_origin
+        store = _open_store()
+        try:
+            account = _find_actor(store, public_id=request.path_params["public_id"])
+        finally:
+            store.conn.close()
+        if account is None:
+            return _not_found()
+        counts: dict[str, int] = {}
+        if client_db.client_db_path(settings.db_file).is_file():
+            client = _client()
+            try:
+                rows = client.execute("SELECT tags_json FROM federation_notes WHERE account_id=? AND deleted_at IS NULL", (account.id,)).fetchall()
+            finally:
+                client.close()
+            for (raw_tags,) in rows:
+                try:
+                    parsed_tags = json.loads(raw_tags)
+                except ValueError:
+                    continue
+                if not isinstance(parsed_tags, list):
+                    continue
+                for tag in parsed_tags:
+                    if not isinstance(tag, str):
+                        continue
+                    norm = notes_text.normalize_hashtag(tag)
+                    if norm:
+                        counts[norm] = counts.get(norm, 0) + 1
+        top = sorted(counts.items(), key=lambda entry: (-entry[1], entry[0]))[:20]
+        items = [FeaturedTagItem(name=name, href=notes_text.hashtag_href(origin, name)) for name, _count in top]
+        return _json(ActorFeaturedTagsResponse(public_id=str(account.public_id), total=len(items), items=items))
+
     # --- Other servers (contract 1.29, FEDERATED_SERVER_MANAGEMENT_DESIGN.md Sections 6.2, 7, and 14.3) ---
 
     def server_rules(_request: Request) -> Response:
@@ -2138,6 +2236,8 @@ def federation_internal_routes(settings: Any, *, now: Callable[[], float] = time
         Route("/delivery-results", delivery_results, methods=["POST"]),
         Route("/delivery-gone", delivery_gone, methods=["POST"]),
         Route("/actors/{public_id}/outbox", actor_outbox, methods=["GET"]),
+        Route("/actors/{public_id}/featured", actor_featured, methods=["GET"]),
+        Route("/actors/{public_id}/featured-tags", actor_featured_tags, methods=["GET"]),
         Route("/outbox-tasks", outbox_tasks, methods=["GET"]),
         Route("/outbox-tasks/{task_id}/ack", outbox_task_ack, methods=["POST"]),
         Route("/objects/{object_public_id}", published_object, methods=["GET"]),

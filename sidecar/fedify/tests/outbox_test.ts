@@ -83,13 +83,18 @@ Deno.test("a create task and a delete task become signed activities for the inbo
       cc: `${ALICE_URL}/followers`,
       // A published document is always quotable (contract 1.18).
       interactionPolicy: { canQuote: { automaticApproval: "as:Public" } },
-      // The collections of the object (contract 1.19).
+      // The collections of the object (contract 1.30).
       replies: `${OBJECT_URL}/replies`,
-      likes: { id: `${OBJECT_URL}/likes`, type: "Collection", totalItems: 0 },
-      shares: { id: `${OBJECT_URL}/shares`, type: "Collection", totalItems: 0 },
+      likes: { id: `${OBJECT_URL}/likes`, type: "OrderedCollection", totalItems: 0 },
+      shares: { id: `${OBJECT_URL}/shares`, type: "OrderedCollection", totalItems: 0 },
     });
     assert.ok(!("attachment" in (create.object as object)));
     assert.ok(!("nameMap" in (create.object as object)) && !("summaryMap" in (create.object as object)) && !("contentMap" in (create.object as object)));
+
+    // Outbound follower deliveries include FEP-8fcf Collection-Synchronization header.
+    for (const delivery of deliveries) {
+      assert.ok(delivery.request.headers.has("collection-synchronization"), `missing Collection-Synchronization on ${delivery.url}`);
+    }
 
     const deletes = sorted().filter((d) => d.body.type === "Delete");
     assert.equal(deletes.length, 2);
@@ -271,23 +276,45 @@ Deno.test("the object path gives the Article, 410 with a Tombstone for a deleted
   }
 });
 
-Deno.test("an own object has replies, likes, and shares, and their paths give the documents of Claire (contract 1.19)", async () => {
+Deno.test("an own object has replies, likes, and shares served via Fedify OrderedCollection dispatchers (contract 1.30)", async () => {
   const { sidecar, get, restore } = setup();
   try {
     const article = await (await get(OBJECT_URL)).json();
     assert.equal(article.replies, `${OBJECT_URL}/replies`);
-    assert.deepEqual([article.likes, article.shares], [{ id: `${OBJECT_URL}/likes`, type: "Collection", totalItems: 0 }, { id: `${OBJECT_URL}/shares`, type: "Collection", totalItems: 0 }]);
+    assert.deepEqual([article.likes, article.shares], [{ id: `${OBJECT_URL}/likes`, type: "OrderedCollection", totalItems: 0 }, { id: `${OBJECT_URL}/shares`, type: "OrderedCollection", totalItems: 0 }]);
 
-    // The collection documents are those of Claire, as they are: the form that a server reads when it crawls a reply tree.
-    for (const [url, name] of [[`${OBJECT_URL}/replies`, "object_collection_replies"], [`${OBJECT_URL}/replies?page=true`, "object_collection_replies_page"], [`${OBJECT_URL}/likes`, "object_collection_likes"]]) {
-      const response = await get(url);
-      assert.equal(response.status, 200, url);
-      assert.equal(response.headers.get("content-type"), AS2);
-      assert.deepEqual(await response.json(), (fixture(name).response as { document: unknown }).document, url);
-    }
+    const repliesRootResp = await get(`${OBJECT_URL}/replies`);
+    assert.equal(repliesRootResp.status, 200);
+    assert.equal(repliesRootResp.headers.get("content-type"), AS2);
+    const repliesRoot = await repliesRootResp.json();
+    assert.deepEqual([repliesRoot.type, repliesRoot.totalItems, repliesRoot.first], ["OrderedCollection", 3, `${OBJECT_URL}/replies?cursor=0`]);
+
+    const firstResp = await get(repliesRoot.first);
+    assert.equal(firstResp.status, 200);
+    const first = await firstResp.json();
+    assert.equal(first.partOf, `${OBJECT_URL}/replies`);
+    assert.deepEqual(first.orderedItems.map((i: { id: string }) => i.id), [
+      "https://claire.example.com/ap/objects/816412345678901250",
+      "https://claire.example.com/ap/objects/816412345678901251",
+      "https://remote.example/users/carol/notes/9",
+    ]);
+    assert.equal(first.next, undefined);
+
+    const secondResp = await get(`${OBJECT_URL}/replies?cursor=1`);
+    assert.equal(secondResp.status, 200);
+    const second = await secondResp.json();
+    assert.deepEqual(second.orderedItems.map((i: { id: string }) => i.id), ["https://claire.example.com/ap/objects/816412345678901251", "https://remote.example/users/carol/notes/9"]);
+    assert.equal(second.prev, `${OBJECT_URL}/replies?cursor=0`);
+    assert.equal(second.next, undefined);
+
+    const likesResp = await get(`${OBJECT_URL}/likes`);
+    assert.equal(likesResp.status, 200);
+    const likes = await likesResp.json();
+    assert.deepEqual([likes.type, likes.totalItems], ["OrderedCollection", 2]);
+
     // An object that is not public now has no collection, a query key that is not of a page has no answer, and the path accepts GET and HEAD only.
     assert.equal((await get(`${GONE_URL}/replies`)).status, 404);
-    assert.equal((await get(`${OBJECT_URL}/replies?max_id=1`)).status, 404);
+    assert.equal((await get(`${OBJECT_URL}/replies?cursor=bad`)).status, 404);
     assert.equal((await get(`${OBJECT_URL}/followers`)).status, 404);
     assert.equal((await sidecar.handle(new Request(`${OBJECT_URL}/replies`, { method: "POST" }))).status, 405);
     const head = await sidecar.handle(new Request(`${OBJECT_URL}/likes`, { method: "HEAD", headers: { accept: AS2 } }));
@@ -419,6 +446,27 @@ Deno.test("outbox pagination keeps https links when requests arrive over http be
   }
 });
 
+Deno.test("outbox root deduplicates internal calls and exposes last cursor when total exceeds page size", async () => {
+  const { fake, get, restore } = setup();
+  try {
+    const item = (id: string, at: number) => ({ id, published_at: at, updated_at: at });
+    const outbox = `${PREFIX}/actors/${ALICE}/outbox`;
+    fake.overrides.set(`GET ${outbox}?limit=1`, { status: 200, response: { public_id: ALICE, total: 25, items: [item("816412345678901299", 1800000350.0)], next_max_id: "816412345678901299" } });
+    fake.overrides.set(`GET ${outbox}?limit=1&min_id=1`, { status: 200, response: { public_id: ALICE, total: 25, items: [item(OBJECT, 1800000310.0)], next_max_id: null } });
+
+    fake.calls.length = 0;
+    const rootResp = await get(`${ALICE_URL}/outbox`);
+    assert.equal(rootResp.status, 200);
+    const root = await rootResp.json();
+    assert.equal(root.first, `${ALICE_URL}/outbox?cursor=`);
+    assert.equal(root.last, `${ALICE_URL}/outbox?cursor=816412345678901235`);
+    const metaCalls = fake.calls.filter((call) => call === `GET ${outbox}?limit=1`);
+    assert.equal(metaCalls.length, 1);
+  } finally {
+    restore();
+  }
+});
+
 Deno.test("an Article sets nameMap, summaryMap, and contentMap when present, omits them when null, and emits no Hashtag tags (FD8)", async () => {
   const { fake, sidecar, deliveries, setTasks, setFollowers, setAck, get, restore } = setup();
   try {
@@ -473,8 +521,8 @@ Deno.test("contract 1.27 object and config fixtures validate against the sealed 
   try {
     const api = new InternalApi({ key: KEY, transport: fake.transport, now: () => fake.now });
     const config = await api.config();
-    assert.equal(CONTRACT_VERSION, "1.29");
-    assert.equal(config.contract_version, "1.29");
+    assert.equal(CONTRACT_VERSION, "1.30");
+    assert.equal(config.contract_version, "1.30");
 
     const obj = await api.object(OBJECT);
     assert.deepEqual(obj, { state: "found", record: fixture("object").response });

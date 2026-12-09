@@ -794,3 +794,35 @@ Deno.test("the read of a /kb collection needs the scheme of this server and make
   assert.deepEqual(loads, []);
   assert.deepEqual(recorded, [{ domain: "b.example", items: [], complete: false, error: "collection_invalid" }]);
 });
+
+Deno.test("deliverKnowledgeTask performs doubleKnock fallback and caches the accepted HTTP signature spec", async () => {
+  const { fake } = setup();
+  const kv = new MemoryKvStore();
+  const seenSpecs: string[] = [];
+  const deps: KnowledgeDeliveryDeps = {
+    api: new InternalApi({ key: KEY, transport: fake.transport, now: () => fake.now }),
+    documentLoader: async (url) => ({ contextUrl: null, documentUrl: url, document: { id: url, type: "Application", inbox: `${REMOTE}/inbox` } }),
+    origin: ORIGIN,
+    isBlocked: async () => false,
+    isUnavailable: async () => false,
+    signingKey: async () => ({ privateKey: remoteKeys.privateKey, keyId: new URL(`${ORIGIN}/ap/actors/server#main-key`) }),
+    sign: async (request, privateKey, keyId, spec) => {
+      seenSpecs.push(spec ?? "default");
+      return await signRequest(request, privateKey, keyId, { spec });
+    },
+    kv,
+    checkAddress: async () => {},
+    fetch: (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const req = input instanceof Request ? input : new Request(input, init);
+      return req.headers.has("signature-input") ? new Response(null, { status: 401 }) : new Response(null, { status: 202 });
+    }) as typeof fetch,
+  };
+  const task = { id: 99, kind: "update_knowledge_base", signer: "server", recipient: REMOTE_SERVER, activity: { id: `${ORIGIN}/ap/kb#1`, type: "Update" } };
+  const first = await deliverKnowledgeTask(deps, task);
+  assert.deepEqual(first, { result: "delivered", error: null });
+  assert.deepEqual(seenSpecs, ["rfc9421", "draft-cavage-http-signatures-12"]);
+
+  const second = await deliverKnowledgeTask(deps, task);
+  assert.deepEqual(second, { result: "delivered", error: null });
+  assert.deepEqual(seenSpecs, ["rfc9421", "draft-cavage-http-signatures-12", "draft-cavage-http-signatures-12"]);
+});

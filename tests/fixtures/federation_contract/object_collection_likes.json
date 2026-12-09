@@ -5,11 +5,9 @@
   },
   "status": 200,
   "response": {
-    "document": {
-      "@context": "https://www.w3.org/ns/activitystreams",
-      "id": "https://claire.example.com/ap/objects/816412345678901234/likes",
-      "type": "Collection",
-      "totalItems": 2
-    }
+    "items": [],
+    "total": 2,
+    "prev_cursor": null,
+    "next_cursor": null
   }
 }

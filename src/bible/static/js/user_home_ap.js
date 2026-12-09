@@ -444,6 +444,40 @@
     if (window.ClaireApInteractions) window.ClaireApInteractions.refresh(host);
   }
 
+  function expandIntentTemplate(template, values) {
+    return String(template).replace(/\{([?&]?)([^{}]*)\}/g, function (_all, operator, names) {
+      var list = names.split(",").map(function (name) { return name.trim().replace(/[*]$|:\d+$/, ""); });
+      if (!operator) return list.map(function (name) { return encodeURIComponent(values[name] == null ? "" : values[name]); }).join(",");
+      var pairs = list.filter(function (name) { return values[name] != null; }).map(function (name) { return encodeURIComponent(name) + "=" + encodeURIComponent(values[name]); });
+      return pairs.length ? operator + pairs.join("&") : "";
+    });
+  }
+
+  function resolveRemoteFollowUrl(rawInput, actor) {
+    var raw = String(rawInput || "").trim();
+    if (!raw || !actor) return Promise.resolve(null);
+    var account = raw.indexOf("@") !== -1 ? (raw.charAt(0) === "@" ? raw : "@" + raw) : null;
+    if (!account) return Promise.resolve(null);
+    return fetch("/api/federation/intents?account=" + encodeURIComponent(account), { headers: { Accept: "application/json" } })
+      .then(function (r) { return r.ok ? r.json() : null; })
+      .then(function (data) {
+        if (!data || typeof data !== "object") return null;
+        var intents = data.intents || {};
+        var candidate = null;
+        if (intents.Follow) candidate = expandIntentTemplate(intents.Follow, { object: actor.actor_url, "on-success": "(close)", "on-cancel": "(close)" });
+        else if (intents.Object) candidate = expandIntentTemplate(intents.Object, { object: actor.actor_url });
+        else if (data.subscribe) candidate = expandIntentTemplate(data.subscribe, { uri: actor.actor_url });
+        if (!candidate) return null;
+        try {
+          var parsed = new URL(candidate);
+          return parsed.protocol === "https:" ? parsed.href : null;
+        } catch (_) {
+          return null;
+        }
+      })
+      .catch(function () { return null; });
+  }
+
   function syncFollowDialog() {
     var actor = state.actor;
     if (!actor) return;
@@ -454,8 +488,8 @@
     if (handleEl) handleEl.textContent = actor.handle;
     if (iriEl) iriEl.textContent = actor.actor_url;
     if (domainInput && previewEl) {
-      var dom = (domainInput.value || "").trim().replace(/^https?:\/\//i, "").replace(/\/.*$/, "");
-      previewEl.textContent = dom ? ("https://" + dom + "/authorize_interaction?uri=" + encodeURIComponent(actor.actor_url)) : actor.actor_url;
+      var raw = (domainInput.value || "").trim();
+      previewEl.textContent = raw.indexOf("@") !== -1 ? ("/api/federation/intents?account=" + raw) : actor.handle;
     }
   }
 
@@ -1123,11 +1157,14 @@
       }
 
       if (e.target.closest("#uh-follow-open-remote")) {
-        syncFollowDialog();
-        var url = document.getElementById("uh-remote-follow-url");
-        if (url && /^https?:\/\//i.test(url.textContent)) {
-          window.open(url.textContent, "_blank", "noopener,noreferrer");
-        }
+        var domainInput = document.getElementById("uh-remote-domain");
+        var previewEl = document.getElementById("uh-remote-follow-url");
+        resolveRemoteFollowUrl(domainInput ? domainInput.value : "", state.actor).then(function (resolved) {
+          if (resolved) {
+            if (previewEl) previewEl.textContent = resolved;
+            window.open(resolved, "_blank", "noopener,noreferrer");
+          }
+        });
         return;
       }
 

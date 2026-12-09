@@ -14,7 +14,7 @@ import urllib.parse
 from collections.abc import Callable
 from typing import Any
 
-__all__ = ["INTENT_NAMES", "IntentLookupError", "lookup", "parse_account", "templates_of"]
+__all__ = ["INTENT_NAMES", "IntentLookupError", "fetch_via_sidecar", "lookup", "parse_account", "templates_of"]
 
 INTENT_PREFIX = "https://w3id.org/fep/3b86/"
 SUBSCRIBE_REL = "http://ostatus.org/schema/1.0/subscribe"
@@ -115,6 +115,39 @@ def _fetch(url: str) -> bytes:
                         raise IntentLookupError("account_not_found")
                 return body
     except (FetchError, httpx.HTTPError) as exc:
+        raise IntentLookupError("account_not_found") from exc
+
+
+def fetch_via_sidecar(url_or_resource: str, *, sidecar_url: str, service_key: bytes, now: float | None = None) -> bytes:
+    """Resolve one WebFinger JRD document through the Fedify sidecar (``ctx.lookupWebFinger``) over HMAC-signed ``GET /internal/webfinger``."""
+    import httpx
+
+    from ..api import federation_internal
+
+    resource = url_or_resource
+    if url_or_resource.startswith(("http://", "https://")):
+        query = urllib.parse.parse_qs(urllib.parse.urlsplit(url_or_resource).query)
+        values = query.get("resource")
+        if not values:
+            raise IntentLookupError("account_not_found")
+        resource = values[0]
+    target = f"/internal/webfinger?resource={urllib.parse.quote(resource, safe='')}"
+    timestamp = str(int(time.time() if now is None else now))
+    signature = federation_internal.sign_request(service_key, "GET", target, timestamp, b"")
+    headers = {federation_internal.TIMESTAMP_HEADER: timestamp, federation_internal.SIGNATURE_HEADER: signature}
+    url = f"{sidecar_url.rstrip('/')}{target}"
+    try:
+        with httpx.Client(timeout=LOOKUP_TIMEOUT_SECONDS, follow_redirects=False) as client:
+            with client.stream("GET", url, headers=headers) as response:
+                if response.status_code != 200:
+                    raise IntentLookupError("account_not_found")
+                body = b""
+                for chunk in response.iter_bytes():
+                    body += chunk
+                    if len(body) > MAX_DOCUMENT_BYTES:
+                        raise IntentLookupError("account_not_found")
+                return body
+    except httpx.HTTPError as exc:
         raise IntentLookupError("account_not_found") from exc
 
 

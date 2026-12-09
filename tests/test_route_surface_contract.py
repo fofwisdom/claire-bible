@@ -73,7 +73,7 @@ SYSTEM = {
     "/api/admin/usernames/retired", "/api/admin/usernames/release",
     "/invite/{code}",
     # The public account directory, in both modes (KNOWLEDGE_FEDERATION_DESIGN.md Section 8.3 rule 2)
-    "/directory", "/accounts", "/about",
+    "/directory", "/tags/{tag}", "/accounts", "/about",
     "/admin/server", "/api/admin/server", "/api/admin/server/mode", "/api/admin/server/invites", "/api/admin/server/languages", "/api/admin/server/log-retention",
     "/api/admin/server-tier", "/api/admin/federation", "/api/admin/federation/reading", "/admin/federation", "/admin/kb",
     # The known servers and their moderation rules (FEDERATED_SERVER_MANAGEMENT_DESIGN.md Section 10, unit FS7)
