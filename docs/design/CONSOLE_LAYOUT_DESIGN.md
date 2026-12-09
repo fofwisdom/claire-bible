@@ -15,7 +15,7 @@
 설정 및 관리 콘솔(`/settings/*`, `/admin/*`)을 현대 웹 표준 기반의 **단일 셸 정보 구조**로 개편한다.
 
 1. **문서 자연 스크롤 우선**: `theme.css`의 워크스페이스용 `body { overflow: hidden }`을 콘솔에서 해제하고(`height: auto; min-height: 100dvh; overflow: visible`), 사이드바와 본문 목차에 `position: sticky`를 써서 잘림 없는 스크롤과 OS 텍스트 배율(`<meta name="text-scale" content="scale">`)을 보장한다.
-2. **단일 접이식 사이드바 + 공통 상단바 Command Palette (`/`)**: 2단 레일/중첩 셸 대신 단일 그룹 아코디언 사이드바(`button[data-nav-group-toggle]`)를 두고, `ClaireCommandPalette`(`<dialog id="cmdpalette" closedby="any">`) 트리거(`#palettetrigger`)는 사이드바나 모바일 유틸리티 바가 아니라 모든 페이지 공통 상단바(`.appbar-center`) 안에 유지해 섹션 전환과 페이지 내 항목 점프를 통합한다.
+2. **단일 접이식 사이드바 + 공통 상단바 Command Palette (`Ctrl+K`)**: 2단 레일/중첩 셸 대신 단일 그룹 아코디언 사이드바(`button[data-nav-group-toggle]`)를 두고, `ClaireCommandPalette`(`<dialog id="cmdpalette" closedby="any">`) 트리거(`#palettetrigger`)는 사이드바나 모바일 유틸리티 바가 아니라 모든 페이지 공통 상단바(`.appbar-center`) 안에 유지해 섹션 전환과 페이지 내 항목 점프를 통합한다.
 3. **권한 경계 우선 (CL11 / Invariants 1–3)**:
    - 비관리자의 `/admin/*` 요청은 계속 `404`로 응답한다.
    - 비관리자 응답 HTML에는 `/admin/*` 링크·마크업·스크립트(`console_admin.js`)·관리자 i18n 키(`console.js.admin.*`)를 싣지 않는다.
@@ -73,7 +73,7 @@
 ## 4. 검증 기준
 
 1. `1440×900`, `1280×620`, `390×800` 모든 뷰포트에서 가로 오버플로(`scrollWidth > clientWidth`) 0건, 문서 끝까지 세로 스크롤 가능.
-2. 비관리자 `/settings/*` HTML 및 `/` Command Palette에 `/admin/*`·`console_admin.js` 미포함.
+2. 비관리자 `/settings/*` HTML 및 Command Palette(`Ctrl+K`)에 `/admin/*`·`console_admin.js` 미포함.
 3. 상단바(`header.appbar`) 높이 및 요소 수 동등성(`e2e/app_bar.spec.js`), 라인 아이콘·무이모지 규칙(`tests/test_ui_line_icons.py`), i18n 카탈로그 분리 규칙(`tests/test_i18n_console.py`, `e2e/console_i18n.spec.js`), 통합 콘솔 UI 계약 및 일관성 검증(`tests/test_console_ui_contract.py`, `e2e/console_ui_consistency.spec.js`) 모두 통과.
 
 ---

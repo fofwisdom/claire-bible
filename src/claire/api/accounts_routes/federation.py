@@ -287,19 +287,6 @@ def routes(ctx: AccountsContext) -> list[Route]:
     def _following_view(f: Any) -> dict[str, Any]:
         return {"id": str(f.id), "request": f.request, "actor_iri": f.actor_iri, "actor_type": f.actor_type, "display_name": f.display_name, "state": f.state, "created_at": f.created_at, "updated_at": f.updated_at}
 
-    def _request_host(raw: str) -> str | None:
-        """The host of a handle (``@name@host``, ``name@host``) or of an ``https`` IRI, or ``None`` when the value has neither form."""
-        text = raw.strip()
-        if text.startswith(("https://", "http://")):
-            return federation_store.iri_host(text)
-        parts = text.lstrip("@").split("@")
-        if len(parts) == 2 and parts[0] and parts[1]:
-            try:
-                return federation_store.normalize_domain(parts[1])
-            except ValueError:
-                return None
-        return None
-
     async def federation_following_get(request: Request) -> Response:
         account_id = _owner_account_id(request)
         if account_id is None:
@@ -336,7 +323,7 @@ def routes(ctx: AccountsContext) -> list[Route]:
         target = body.get("target")
         if set(body) != {"target"} or not isinstance(target, str) or not target.strip() or len(target) > ACTOR_IRI_MAX_LENGTH:
             return json_error(400, "invalid_request", fields=["target"])
-        host = _request_host(target)
+        host = federation_store.address_host(target)
         if host is None:
             return json_error(400, "invalid_target", detail="Give a handle (@name@host) or an actor IRI")
 

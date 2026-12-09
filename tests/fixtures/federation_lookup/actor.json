@@ -1,0 +1,24 @@
+{
+  "request": {
+    "method": "GET",
+    "path": "/internal/lookup?target=%40dan%40remote.example&actor=116412345678901234"
+  },
+  "status": 200,
+  "response": {
+    "result": "actor",
+    "reason": null,
+    "actor": {
+      "iri": "https://remote.example/users/dan",
+      "type": "Person",
+      "name": "Dan",
+      "handle": "@dan@remote.example",
+      "url": "https://remote.example/@dan",
+      "summary_html": "<p>Notes about <a href=\"https://remote.example/tags/maps\">#maps</a></p>",
+      "locked": false,
+      "followers": 12,
+      "following": 3,
+      "posts": 40
+    },
+    "object": null
+  }
+}

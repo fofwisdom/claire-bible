@@ -911,6 +911,35 @@ def _local_object_public_id(origin: str, iri: str | None) -> int | None:
         return None
 
 
+def object_too_large(obj: "TimelineObject") -> bool:
+    return len(obj.content_html.encode("utf-8")) > client_store.TIMELINE_CONTENT_MAX_BYTES or len(obj.attachments) > client_store.TIMELINE_MAX_ATTACHMENTS
+
+
+def own_object_author(conn: Any, origin: str, iri: str, *, note_owner: Callable[[int | None], int | None]) -> str | None:
+    """The actor of the account of an object of this server (a published document object, a rendition object, or a note that is not deleted), or ``None``. ``note_owner`` gives the account of an own note that is not deleted."""
+    public_id = _local_object_public_id(origin, iri)
+    if public_id is None:
+        return None
+    owning = federation_store.owning_object(conn, public_id)
+    account_id = int(owning[0].account_id) if owning is not None else note_owner(public_id)
+    if account_id is None:
+        return None
+    row = conn.execute("SELECT public_id FROM accounts WHERE id=? AND status='active' AND username IS NOT NULL", (account_id,)).fetchone()
+    return None if row is None else f"{origin}/ap/actors/{ids.format_public_id(int(row[0]))}"
+
+
+def object_refusal(conn: Any, origin: str, obj: "TimelineObject", *, note_owner: Callable[[int | None], int | None]) -> Literal["invalid_object", "blocked_domain", "too_large"] | None:
+    """The reason why an object cannot be an item, or ``None``. The domain block applies to the author and to the host of the object IRI (Section 6.2 rule 3). Since RD30 an object of this server can be an item, as an object of another server, when it exists here and its author is the author that the object names: no other server can give an object of this server."""
+    if obj.object_iri.startswith(f"{origin}/"):
+        return "invalid_object" if own_object_author(conn, origin, obj.object_iri, note_owner=note_owner) != obj.author.iri else ("too_large" if object_too_large(obj) else None)
+    hosts = [_remote_host(obj.object_iri, origin), _remote_host(obj.author.iri, origin)]
+    if any(host is None for host in hosts):
+        return "invalid_object"
+    if any(federation_store.blocking_domain(conn, host) is not None for host in hosts if host is not None):
+        return "blocked_domain"
+    return "too_large" if object_too_large(obj) else None
+
+
 def _unavailable(conn: Any, host: str | None) -> bool:
     """True when ``host`` is a known server that gets no delivery (FEDERATED_SERVER_MANAGEMENT_DESIGN.md Section 7.3). ``unavailable`` is a state of an exact host: a subdomain is a different server. ``host`` is a normalized host, or ``None`` for an address without one."""
     server = None if host is None else known_servers.get_server(conn, host)
@@ -1431,31 +1460,8 @@ def federation_internal_routes(settings: Any, *, now: Callable[[], float] = time
         _log.info("inbox event %s: %s%s", event.type, decision.decision, "" if decision.reason is None else f" ({decision.reason})")
         return _json(decision)
 
-    def _too_large(obj: TimelineObject) -> bool:
-        return len(obj.content_html.encode("utf-8")) > client_store.TIMELINE_CONTENT_MAX_BYTES or len(obj.attachments) > client_store.TIMELINE_MAX_ATTACHMENTS
-
-    def _own_object_author(conn: Any, origin: str, iri: str) -> str | None:
-        """The actor of the account of an object of this server (a published document object, a rendition object, or a note that is not deleted), or ``None``."""
-        public_id = _local_object_public_id(origin, iri)
-        if public_id is None:
-            return None
-        owning = federation_store.owning_object(conn, public_id)
-        account_id = int(owning[0].account_id) if owning is not None else _note_owner(public_id)
-        if account_id is None:
-            return None
-        row = conn.execute("SELECT public_id FROM accounts WHERE id=? AND status='active' AND username IS NOT NULL", (account_id,)).fetchone()
-        return None if row is None else f"{origin}/ap/actors/{ids.format_public_id(int(row[0]))}"
-
     def _object_refusal(conn: Any, origin: str, obj: TimelineObject) -> Literal["invalid_object", "blocked_domain", "too_large"] | None:
-        """The reason why an object cannot be an item, or ``None``. The domain block applies to the author and to the host of the object IRI (Section 6.2 rule 3). Since RD30 an object of this server can be an item, as an object of another server, when it exists here and its author is the author that the object names: no other server can give an object of this server."""
-        if obj.object_iri.startswith(f"{origin}/"):
-            return "invalid_object" if _own_object_author(conn, origin, obj.object_iri) != obj.author.iri else ("too_large" if _too_large(obj) else None)
-        hosts = [_remote_host(obj.object_iri, origin), _remote_host(obj.author.iri, origin)]
-        if any(host is None for host in hosts):
-            return "invalid_object"
-        if any(federation_store.blocking_domain(conn, host) is not None for host in hosts if host is not None):
-            return "blocked_domain"
-        return "too_large" if _too_large(obj) else None
+        return object_refusal(conn, origin, obj, note_owner=_note_owner)
 
     def _own_object(store: accounts_store.AccountStore, origin: str, account_id: int, iri: str) -> bool:
         """True when ``iri`` is a published object of the account (``{origin}/ap/objects/{public_id}``)."""

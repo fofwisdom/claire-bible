@@ -540,6 +540,7 @@ def test_route_policy_is_exact_method_path_matrix_with_explicit_head():
         *((m, "/api/federation/timeline/{item_id}/boost") for m in ("POST", "DELETE")),
         ("POST", "/api/federation/posts/states"),
         ("POST", "/api/federation/posts/item"),
+        ("POST", "/api/federation/lookup"),
         # Quotes (FP4-9Q)
         *((m, "/api/federation/quotes") for m in ("GET", "HEAD")),
         ("PATCH", "/api/federation/quotes/{quote_id}"),

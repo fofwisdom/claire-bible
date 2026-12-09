@@ -441,6 +441,8 @@ The path prefix is `/internal/federation/v1`. Request and response models are se
 - Unit FP3-4 added the answer 410 to `/actors/{public_id}`. The version was 1.2. A sidecar of version 1.1 gets an error for a purged actor and answers 503, not 410.
 - Version 1.1 (unit FP2-2) added `limits` and `domain_blocks_etag` to `config`, and the three endpoints of phase FP2. Because the shapes are sealed, a sidecar of version 1.0 refuses the `config` answer of version 1.1. Claire and the sidecar must come from the same commit.
 
+- The Fediverse lookup (unit `FNU1a`, 2026-12-09, Section 30) adds the HMAC-signed `GET /internal/lookup` on the sidecar. The version stays 1.30: the route is on the sidecar, as `GET /internal/webfinger`, and no shape of `/internal/federation/v1` changes.
+
 ### 5.5 Contract Fixtures
 
 - Directory: `tests/fixtures/federation_contract/`. Each JSON file is one call, with the keys `request`, `status`, and `response`.
@@ -1242,7 +1244,7 @@ All routes are for the owner of the account, in both server modes. An item of an
 - Knowledge base view: the context menu (right click) of a document has "open original", "Markdown export" (`GET /document/export`, MD-3), "publish", "send to another theme" (only with more than one theme), and "toggle star". The article menu of the reader has the same publish and dispatch commands and the Markdown export.
 - The reader shows the summary and the ingested body (`detail_html`) of a document. It has no "collected source text" view: that view was made by an agent with no owner decision and showed the summary, because `GET /document` sends no source text. The owner sealed it on 2026-12-01 ([`SOURCE_TEXT_VIEW_IDEAS.md`](../ideas/SOURCE_TEXT_VIEW_IDEAS.md)). The key `v` and the setting "first tab of the content view" of `/settings/reader` are removed with it.
 - In the two-panel layout (list above, reader below) the reader card is a centered column of at most 920 px; its header, action bar, text, and entity bar have the same width.
-- The page has the command palette of the workspace (`command_palette.js`, the `/` key) with the three stages.
+- The page has the command palette of the workspace (`command_palette.js`, Ctrl+K) with the three stages and the Fediverse lookup (Section 30).
 - Stage 1 is the same in both server modes and regardless of `profile_public`: every active account with a USERNAME is an actor in `/syndication`. An account that is not an actor gets the notice `synd.client.not_actor`, and the timeline has only the stored items.
 - The stage strip of the home page (HW-8) shows the counts of the timeline (`GET /api/federation/timeline?limit=1`) and its three links go to the three stages.
 - Code: `src/bible/static/js/syndication_client.js` (stage bar and client view), `syndication_live.js` (knowledge base view; the object `window.ClaireSyndication` joins the two), `src/bible/templates/syndication.html`. The texts of the stage bar, the client view, the context menu, and the console fields are catalog keys (`synd.*`, `console.federation.*`) in English and Korean.
@@ -1873,7 +1875,7 @@ Code: `src/claire/api/accounts_routes/post_interactions.py` (routes), `src/clair
 3. A template is used only when its address is `https`, its host is a DNS name with a dot, the host is not an IP address and not a local name, and the scheme and the host have no variable (FEP-3b86 Section 6.3). The module gives no other template to the page.
 4. The page fills the template (RFC 6570: `{name}`, `{?a,b}`, `{&a,b}`; each value percent-encoded; a name without a value gives an empty string) and opens only an `https` result in a new window. `on-success` and `on-cancel` are `(close)`.
 5. Sequence for one action (FEP-3b86 Section 7.2): the intent of the action (like: `Like` with `object`; boost: `Announce` with `object`; reply: `Create` when its template has `inReplyTo`), then `Object`, then the subscribe template with `uri`. A quote uses `Object`. (`user_home_ap.js` also uses `Follow` / `subscribe` via `/api/federation/intents` instead of a hardcoded `/authorize_interaction` path.)
-6. Home-server intents are published via `setWebFingerLinksDispatcher` (`actors.ts`) pointing to `/syndication?...`.
+6. Home-server intents are published via `setWebFingerLinksDispatcher` (`actors.ts`) pointing to `/syndication?...`. The page reads the parameters `object`, `uri`, and `inReplyTo` of these templates as a target of the Fediverse lookup (Section 30.5).
 
 ### 28.4 View
 
@@ -2050,3 +2052,84 @@ The tab "알려진 서버" of `/admin/federation` (`initKnownServers` in `src/bi
 | `e2e/federation_servers.spec.js` | Playwright: the tab "알려진 서버" against the real routes, with the data of `e2e/support/seed_federation_servers.py` |
 | `e2e/federation_admin.spec.js` | Playwright: the tabs of `/admin/federation` against answers in the shapes of the handlers |
 | `sidecar/fedify/tests/server_reports_test.ts` | The sums of the delivery outcomes and of the refused contacts |
+
+## 30. Fediverse Lookup (Unit FNU1a, 2026-12-09)
+
+Design: [`FEDIFY_NATIVE_ACTIVITYPUB_CONVERGENCE_DESIGN.md`](../design/FEDIFY_NATIVE_ACTIVITYPUB_CONVERGENCE_DESIGN.md) unit `FNU1a` (Lane A). A signed-in account gives one handle or one address, and the server shows the profile of that actor or that public post. The function is a lookup, not a search by words: Fedify gives no index of other servers.
+
+### 30.1 Path of One Lookup
+
+1. The page sends `POST /api/federation/lookup` with `{"target"}` (`src/claire/api/accounts_routes/federation_lookup.py`).
+2. Claire finds the host of the target with `federation_store.address_host` (the rule of the follow route), refuses a blocked domain, and asks the sidecar: `federation_internal.sidecar_get` sends the HMAC-signed `GET /internal/lookup?target=…&actor={public_id}` to `CLAIRE_FEDIFY_URL`. This is the client that `GET /internal/webfinger` uses (Section 28.3).
+3. The sidecar (`#handleInternalLookup` in `sidecar.ts`, the work in `lookup.ts`) calls `ctx.lookupObject(target, { documentLoader })` of Fedify with the signed loader of the account (`ctx.getDocumentLoader({ identifier })`). A handle goes through WebFinger; an address is read as a document.
+4. Claire applies the rules of this server to the answer and gives the page plain text only.
+
+Python makes no request to another server. A target on this server takes the same path: the request goes through the loopback of the sidecar (`RD30`).
+
+### 30.2 Sidecar Route `GET /internal/lookup`
+
+| Item | Value |
+| :--- | :--- |
+| Signature | The service key, as each request of the internal API (Section 5.2); `verifyInternalRequest` |
+| `target` | A handle (`@name@host`, `name@host`, `acct:name@host`) or an `https` address, 2048 characters at most. An `http` address is a target only when the canonical origin of this server is `http`. `lookupTarget` decides. |
+| `actor` | The public ID of the account whose key signs the reads |
+| 200 | `{"result", "reason", "actor", "object"}`; the four keys are always there |
+| `result` `actor` | `actor`: `{"iri", "type", "name", "handle", "url", "summary_html", "locked", "followers", "following", "posts"}`. The three numbers are the `totalItems` of the collections on the origin of the actor, or null. |
+| `result` `object` | `object`: the normal form `TimelineObject` (Section 18), made by `normalObject` |
+| `result` `none` | `reason`: `not_found`, `blocked_domain`, `server_unavailable`, `not_public`, `unsupported_type`, `too_large` |
+| Other statuses | 400 (no target, or no public ID), 401 (signature), 404 (the account has no key), 405, 503 (the internal API of Claire is not available) |
+
+Rules of `lookup.ts`:
+
+- No request goes to a blocked domain, and none is made when the host of the target gets no delivery (Section 29.4). The loader refuses a document on a blocked domain, because the self link of a WebFinger answer can be on another host. The hosts of the object ID and of the author are checked after the read.
+- Fedify makes the origin check: `lookupObject` gives null when the ID of the object and the address of its document have different origins. An object without an ID and an object with an ID that is not `http(s)` get no answer.
+- Only a public post has a normal form, and its author must be on the origin of the post (the rule of the thread fetch, Section 24). `authorProfile` of `timeline.ts` makes the profile of the author for the thread fetch and for the lookup.
+- Time limits: 10 seconds for the lookup with the read of the author (`LOOKUP_SECONDS`), and 4 seconds inside that for the three collections (`LOOKUP_COUNT_SECONDS`). A number that is not available is null.
+
+`tests/fixtures/federation_lookup/` has one call for each result (`actor.json`, `object.json`, `none.json`). The Deno test and the Python test read the same files.
+
+### 30.3 Route `POST /api/federation/lookup`
+
+`ROUTE_POLICY`: owner session. The body is `{"target"}`.
+
+| Answer | Body |
+| :--- | :--- |
+| 200, an actor | `{"kind": "actor", "actor": {"iri", "type", "name", "handle", "url", "summary", "locked", "followers", "following", "posts"}, "self", "following"}`. `summary` is plain text of 1000 characters at most. `self` is true for the actor of the caller. `following` is the follow of the caller for that actor (`{"id", "state"}`, from `following_of_actor`) or null. Nothing is stored. |
+| 200, a public post | `{"kind": "post", "item_id", "created", "object_iri", "url", "type", "author", "name", "summary", "sensitive", "text"}`. The post becomes an item of the caller outside the home stream (`in_timeline` 0, read), as `POST /api/federation/posts/item` makes one (Section 28). `text` is empty for a post with a content warning. |
+| 400 | `invalid_request` (the body), `invalid_target` (not a handle and not an address; the sidecar decides the form), `blocked_domain` |
+| 404 | `not_found`, `not_public`, `unsupported_type`, `too_large`, `limited_domain` |
+| 409 | `not_actor` (the account is not an actor), `server_unavailable` |
+| 429 | `rate_limited`, with `Retry-After: 60` |
+| 503 | `lookup_unavailable`: this process has no `CLAIRE_FEDIFY_URL` or no service key, or the sidecar gave no usable answer. There is no second path. |
+
+Rules:
+
+- The rules for an object are those of the inbox: `object_refusal` in `federation_routes.py` (blocked domain, size, an object of this server).
+- The severity `limit` (Section 29.5): a post of an author that the account does not follow gives 404 `limited_domain` (`moderation.limit_hides`). An item that the account has already stays. A profile on such a server shows.
+- An answer with a result stays in the memory of the process for 300 seconds for one account and one target. One account gets 30 lookups that go to the sidecar in 60 seconds.
+
+### 30.4 View
+
+- **Command palette** (`command_palette.js`, each page): the group "연합우주" with one row for a handle or an address. Enter starts the lookup; the result or the refusal shows in the row. See [`WEBUI.md`](WEBUI.md) Section 7.
+- **Stage 1 of `/syndication`** (`syndication_client.js`): an actor opens as a profile above the posts of that actor that this server has (`#client-profile`: name, handle, type, "follow needs approval", summary, numbers, the link to the original profile). The follow button uses the routes of the follow list (Section 17) with the ID of the actor. A post opens in the reader, as each item.
+- The texts are the catalog keys `nav.palette.lookup*`, `nav.palette.group_fediverse`, `synd.lookup.*`, and `synd.profile.*` in `en` and `ko`.
+
+### 30.5 Targets in the Address of the Page
+
+`/syndication` reads the first of the parameters `lookup`, `object`, `uri`, and `inReplyTo` that has a value, opens stage 1, removes these parameters and `intent` from the address, and looks the target up. `lookup` comes from the palette of another page. The other names are those of the Activity Intent templates and of the subscribe template that the WebFinger document of this server gives (Section 28.3). The page does not do the action of the intent (follow, like, boost, reply) by itself: it shows the profile or the post, and the account does the action there.
+
+### 30.6 Limits
+
+- No search by words, by hashtag, or by a part of a name.
+- A profile has no avatar and no header image (profile media is `FN7a` of the convergence design).
+- The posts below a profile are those that this server has. The outbox of the actor is not read.
+- No real lookup of a server on the internet is in the tests: the tests replace the remote side.
+
+### 30.7 Tests
+
+| File | Scope |
+| :--- | :--- |
+| `sidecar/fedify/tests/lookup_test.ts` | `lookupTarget`, `fediverseLookup` (actor, post, each reason, the blocked loader, the fixtures) |
+| `tests/test_federation_lookup.py` | The call of the sidecar against the fixtures, answers that are not usable, `address_host`, the route in a real app with a replaced sidecar (actor and follow state, post item, refusals, rate limit, no sidecar) |
+| `tests/test_post_interactions.py` | The intents route through the shared client of the sidecar |
+| `e2e/fediverse_lookup.spec.js` | Playwright: Ctrl+K, the lookup row, the profile view with the follow, a post in the reader, the address parameter of an intent |

@@ -579,6 +579,13 @@ body[data-stage="collect"] .kb-only, body[data-stage="mediate"] .kb-only, body:n
 .synd-actor-bar-info { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
 .synd-actor-bar-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .synd-actor-bar-note { font-size: 11.5px; color: var(--muted); line-height: 1.4; }
+/* Profile of a Fediverse lookup (FEDERATION.md Section 30): the actor bar with the summary, the counts, and the follow control. */
+.synd-profile { align-items: flex-start; }
+.synd-profile-head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-width: 0; }
+.synd-profile-summary { margin: 2px 0; font-size: 12.5px; line-height: 1.5; color: var(--fg); overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 4; line-clamp: 4; overflow: hidden; }
+.synd-profile-counts { display: flex; flex-wrap: wrap; gap: 10px; font-size: 11.5px; color: var(--muted); }
+.synd-profile-actions { display: flex; flex-direction: column; align-items: flex-end; gap: 6px; flex: none; }
+@media (max-width: 720px) { .synd-profile { flex-direction: column; } .synd-profile-actions { flex-direction: row; flex-wrap: wrap; align-items: center; } }
 .tt-link-dot.synd-badge-filled, .synd-badge-filled { padding: 1px 6px; border: 1px dashed var(--border); background: var(--panel-bg); color: var(--muted); font-size: 10.5px; }
 .synd-publish-rendition-chips { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
 .synd-publish-rendition-chip { display: inline-flex; align-items: center; padding: 2px 8px; border-radius: 999px; border: 1px solid var(--border); background: var(--panel-bg); color: var(--fg); font-size: 11.5px; font-weight: 600; }

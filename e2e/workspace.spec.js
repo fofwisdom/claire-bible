@@ -3376,8 +3376,8 @@ test.describe('command palette (HW-7)', () => {
     const input = page.locator('#cmdpalette-input');
     await expect(dialog).toBeHidden();
 
-    // 1. Open palette with "/" and close with Escape. The dialog has an opaque background.
-    await page.keyboard.press('/');
+    // 1. Open palette with Ctrl+K and close with Escape. The dialog has an opaque background.
+    await page.keyboard.press('Control+k');
     await expect(dialog).toBeVisible();
     await expect(input).toBeFocused();
     const paletteBg = await dialog.evaluate(el => getComputedStyle(el).backgroundColor);
@@ -3411,8 +3411,8 @@ test.describe('command palette (HW-7)', () => {
     await expect(page.locator('body')).toHaveAttribute('data-center-view', 'reader');
     await expect(page.locator('#panel h2')).toContainText('허브 엔티티');
 
-    // 4. Reopen palette with "/" and run the Go to Graph command with Enter.
-    await page.keyboard.press('/');
+    // 4. Reopen palette with Ctrl+K and run the Go to Graph command with Enter.
+    await page.keyboard.press('Control+k');
     await expect(dialog).toBeVisible();
     await input.fill('그래프');
     await expect(page.locator('#cmdpalette-list .cmd-palette-row.is-active')).toBeVisible();
@@ -3445,13 +3445,20 @@ test.describe('command palette (HW-7)', () => {
     await page.setViewportSize({ width: 1280, height: 800 });
     await expect(page.locator('#bar input')).toHaveCount(0);
 
-    // Documents: the filter is below the list switch. "/" in the field is text, not the shortcut.
+    // Documents: the filter is below the list switch. "/" is text in the field and is not a shortcut. Ctrl+K opens the palette from the field too.
     const q = page.locator('#docs #q');
     await expect(q).toBeVisible();
     await expect(q).toHaveAttribute('placeholder', /제목·초록/);
     await q.fill('테스트 문서 1');
     await expect(page.locator('#doclist .docitem').first()).toContainText('테스트 문서 1');
     await q.press('/');
+    await expect(page.locator('#cmdpalette')).toBeHidden();
+    await q.blur();
+    await page.keyboard.press('/');
+    await expect(page.locator('#cmdpalette')).toBeHidden();
+    await q.press('Control+k');
+    await expect(page.locator('#cmdpalette')).toBeVisible();
+    await page.keyboard.press('Control+k');
     await expect(page.locator('#cmdpalette')).toBeHidden();
 
     // Entities: a change of the list removes the text, and the field filters entities.
@@ -3573,10 +3580,10 @@ test('WebUI purge menu and command palette dry-run and purge a document for owne
   const docsResp = await page.evaluate(() => fetch('documents?id=doc-purge-1').then(r => r.json()));
   expect(docsResp.documents).toEqual([]);
 
-  // 6. Close modal and open purge again via the "/" command palette.
+  // 6. Close modal and open purge again via the command palette (Ctrl+K).
   await page.keyboard.press('Escape');
   await expect(modal).toBeHidden();
-  await page.keyboard.press('/');
+  await page.keyboard.press('Control+k');
   const palette = page.locator('#cmdpalette');
   await expect(palette).toBeVisible();
   await page.locator('#cmdpalette-input').fill('소각');

@@ -1,0 +1,33 @@
+{
+  "request": {
+    "method": "GET",
+    "path": "/internal/lookup?target=https%3A%2F%2Fremote.example%2Fusers%2Fdan%2Fstatuses%2F1&actor=116412345678901234"
+  },
+  "status": 200,
+  "response": {
+    "result": "object",
+    "reason": null,
+    "actor": null,
+    "object": {
+      "object_iri": "https://remote.example/users/dan/statuses/1",
+      "url": "https://remote.example/@dan/1",
+      "type": "Note",
+      "author": {
+        "iri": "https://remote.example/users/dan",
+        "name": "Dan",
+        "handle": "@dan@remote.example"
+      },
+      "name": null,
+      "summary": null,
+      "sensitive": false,
+      "content_html": "<p>A post of Dan</p>",
+      "language": "en",
+      "published_at": 1800000300.0,
+      "updated_at": null,
+      "attachments": [],
+      "context": null,
+      "in_reply_to": null,
+      "quote": null
+    }
+  }
+}

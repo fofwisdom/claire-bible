@@ -10,7 +10,6 @@ A page that shows an ActivityPub timeline (the User Home, and later stage 1 of `
 from __future__ import annotations
 
 import asyncio
-import os
 import time
 from typing import Any
 
@@ -26,7 +25,7 @@ from ...store import federation as federation_store
 from ...store import federation_client as client_store
 from ...store import federation_notes as notes_store
 from ...store import permalinks
-from ..federation_internal import load_service_key, service_key_path
+from ..federation_internal import sidecar_endpoint
 from ..principal import request_principal
 from ..security import read_json_body
 from .common import AccountsContext, json_error, not_found, open_client_db, open_db
@@ -175,14 +174,8 @@ def routes(ctx: AccountsContext) -> list[Route]:
                 conn.close()
             if blocked:
                 return 400, {"error": "blocked_domain"}
-            sidecar_url = os.environ.get("CLAIRE_FEDIFY_URL", "").strip()
-            fetch_fn = None
-            if sidecar_url:
-                data_dir = ctx.data_dir if ctx.data_dir is not None else ctx.db_file.parent
-                key_path = service_key_path(data_dir)
-                if key_path.is_file():
-                    service_key = load_service_key(key_path)
-                    fetch_fn = lambda url: activity_intents.fetch_via_sidecar(url, sidecar_url=sidecar_url, service_key=service_key)
+            sidecar = sidecar_endpoint(ctx.data_dir if ctx.data_dir is not None else ctx.db_file.parent)
+            fetch_fn = None if sidecar is None else lambda url: activity_intents.fetch_via_sidecar(url, sidecar_url=sidecar[0], service_key=sidecar[1])
             try:
                 return 200, activity_intents.lookup(f"{parsed[0]}@{parsed[1]}", fetch=fetch_fn)
             except activity_intents.IntentLookupError as exc:

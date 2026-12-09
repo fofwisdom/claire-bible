@@ -773,6 +773,8 @@ ROUTE_POLICY: Mapping[RouteKey, RouteRule] = {
     ("POST", "/api/federation/posts/item"): _any("owner", "none"),
     ("GET", "/api/federation/intents"): _any("public", "none"),
     ("HEAD", "/api/federation/intents"): _any("public", "none"),
+    # Fediverse lookup (FEDIFY_NATIVE_ACTIVITYPUB_CONVERGENCE_DESIGN.md unit FNU1a): one handle or address, read by the sidecar with the key of the account.
+    ("POST", "/api/federation/lookup"): _any("owner", "none"),
     ("POST", "/api/federation/timeline/{item_id}/favourite"): _any("owner", "none"),
     ("DELETE", "/api/federation/timeline/{item_id}/favourite"): _any("owner", "none"),
     ("POST", "/api/federation/timeline/{item_id}/boost"): _any("owner", "none"),

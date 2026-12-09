@@ -1,0 +1,13 @@
+{
+  "request": {
+    "method": "GET",
+    "path": "/internal/lookup?target=%40nobody%40remote.example&actor=116412345678901234"
+  },
+  "status": 200,
+  "response": {
+    "result": "none",
+    "reason": "not_found",
+    "actor": null,
+    "object": null
+  }
+}

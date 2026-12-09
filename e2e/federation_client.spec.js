@@ -149,7 +149,7 @@ test.describe('federation client view (FP4-5)', () => {
     await expect(page.locator('#panel-kb')).toBeHidden();
 
     // The command palette has the three stages.
-    await page.keyboard.press('/');
+    await page.keyboard.press('Control+k');
     await expect(page.locator('#cmdpalette')).toHaveAttribute('open', '');
     await page.locator('#cmdpalette-input').fill('교류');
     await page.keyboard.press('Enter');

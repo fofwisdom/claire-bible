@@ -1,4 +1,5 @@
 // Shared command palette module for Claire Bible workspace and syndication (HW-7, FP4-5).
+// The Fediverse lookup of the palette (FEDIFY_NATIVE_ACTIVITYPUB_CONVERGENCE_DESIGN.md unit FNU1a) is in this module, thus each page with the palette has it. It is a lookup of one handle or address, not a search by words. No HTML of another server goes into the page: the server gives plain text only.
 (function(global){
   'use strict';
 
@@ -14,6 +15,12 @@
   let fetchSeq = 0;
   let fetchTimer = null;
   let globalBound = false;
+  // The signed-in account for the Fediverse lookup: null before the first check, false for a visitor without an account, true for an account.
+  let viewerAccount = null;
+  let viewerCheck = null;
+  // The lookup of one target. status: 'idle' (the row that starts the lookup), 'loading', 'done' (data has the answer), or 'error' (error has the code).
+  let lookup = {target: '', status: 'idle', data: null, error: ''};
+  let lookupSeq = 0;
 
   function getElements(){
     const id = (config && config.dialogId) || 'cmdpalette';
@@ -63,7 +70,8 @@
   function runItem(index){
     const item = items[index];
     if(!item || typeof item.run !== 'function') return;
-    close();
+    // A row with keepOpen changes the list (the Fediverse lookup): the palette stays open.
+    if(!item.keepOpen) close();
     item.run();
   }
 
@@ -154,18 +162,99 @@
     }));
   }
 
+  // --- Fediverse lookup ----------------------------------------------------
+
+  // The text when it is a handle (@name@host, name@host, acct:name@host) or an http(s) address, else ''. The server makes the decision; this rule only selects when the row shows.
+  function lookupTarget(query){
+    const q = String(query || '').trim();
+    if(!q || q.length > 2048 || /\s/.test(q)) return '';
+    if(/^https?:\/\/[^\/]+/i.test(q)) return q;
+    return /^(?:acct:)?@?[^@\/]+@[^@\/]+$/i.test(q) ? q : '';
+  }
+
+  // Asks one time if the visitor has an account: only an account can look up. A page can give the answer with the option viewerAccount.
+  function checkViewer(){
+    if(viewerAccount !== null || viewerCheck) return;
+    viewerCheck = fetch('/api/federation/status', {headers: {Accept: 'application/json'}, credentials: 'same-origin'})
+      .then(resp => { viewerAccount = resp.ok; })
+      .catch(() => { viewerAccount = false; })
+      .then(() => { if(isOpen()) renderCurrent(); });
+  }
+
+  function startLookup(target){
+    const seq = ++lookupSeq;
+    lookup = {target, status: 'loading', data: null, error: ''};
+    renderCurrent();
+    fetch('/api/federation/lookup', {method: 'POST', headers: {Accept: 'application/json', 'Content-Type': 'application/json'}, credentials: 'same-origin', body: JSON.stringify({target})})
+      .then(resp => resp.json().catch(() => ({})).then(data => ({ok: resp.ok, data})))
+      .catch(() => ({ok: false, data: {}}))
+      .then(result => {
+        if(seq !== lookupSeq) return;
+        lookup = result.ok && (result.data.kind === 'actor' || result.data.kind === 'post')
+          ? {target, status: 'done', data: result.data, error: ''}
+          : {target, status: 'error', data: null, error: String((result.data && result.data.error) || 'lookup_unavailable')};
+        if(isOpen()) renderCurrent();
+      });
+  }
+
+  // The result opens in the client view of /syndication. That page gives onLookupResult and opens the view without a page load.
+  function openLookupResult(target, data){
+    if(config && typeof config.onLookupResult === 'function'){ config.onLookupResult(target, data); return; }
+    global.location.assign('/syndication?stage=collect&lookup=' + encodeURIComponent(target));
+  }
+
+  const LOOKUP_ERRORS = ['invalid_target', 'blocked_domain', 'not_found', 'not_public', 'unsupported_type', 'too_large', 'limited_domain', 'not_actor', 'server_unavailable', 'rate_limited', 'lookup_unavailable'];
+
+  function lookupRows(query){
+    const target = lookupTarget(query);
+    if(!target) return [];
+    if(viewerAccount === null) checkViewer();
+    if(viewerAccount !== true) return [];
+    if(lookup.target !== target){ lookupSeq++; lookup = {target, status: 'idle', data: null, error: ''}; }
+    const again = () => startLookup(target);
+    if(lookup.status === 'loading') return [{iconName: 'search', label: tr('nav.palette.lookup_loading', {target}), meta: '', keepOpen: true, run: () => {}}];
+    if(lookup.status === 'error'){
+      const code = LOOKUP_ERRORS.includes(lookup.error) ? lookup.error : 'lookup_unavailable';
+      return [{icon: '!', iconName: 'warning', label: tr('nav.palette.lookup_error.' + code), meta: tr('nav.palette.lookup_retry'), keepOpen: true, run: again}];
+    }
+    if(lookup.status === 'done'){
+      const data = lookup.data;
+      if(data.kind === 'actor'){
+        const actor = data.actor || {};
+        return [{iconName: actor.type === 'Group' ? 'users' : 'user', icon: '@', label: actor.name || actor.handle || actor.iri, meta: [actor.handle, tr('nav.palette.lookup_profile')].filter(Boolean).join(' · '), run: () => openLookupResult(target, data)}];
+      }
+      const author = data.author || {};
+      // A post with a content warning shows the warning, not its text.
+      const text = data.name || (data.sensitive || (data.summary && data.type !== 'Article') ? (data.summary || tr('nav.palette.lookup_sensitive')) : data.text) || data.object_iri;
+      return [{iconName: 'comment', icon: '›', label: [author.name || author.handle, text].filter(Boolean).join(': '), meta: [author.handle, tr('nav.palette.lookup_post')].filter(Boolean).join(' · '), run: () => openLookupResult(target, data)}];
+    }
+    return [{iconName: 'search', icon: '@', label: tr('nav.palette.lookup', {target}), meta: tr('nav.palette.lookup_meta'), keepOpen: true, run: again}];
+  }
+
+  // The documents that the last request gave, for a render that no input made (the lookup, the check of the visitor).
+  let shownDocs = [];
+
+  // The groups for the text of the input field. A handle or an address is first a target of the Fediverse lookup, thus that group is the first one.
+  function buildGroups(query, docs){
+    return [
+      {title: tr('nav.palette.group_fediverse'), rows: lookupRows(query).map(row => Object.assign({icon: '›', iconName: '', meta: ''}, row))},
+      {title: tr('nav.palette.group_commands'), rows: filterCommands(query)},
+      {title: tr('nav.palette.group_documents'), rows: mapDocRows(docs)},
+      {title: tr('nav.palette.group_entities'), rows: filterEntities(query)},
+      {title: tr('nav.palette.group_search'), rows: queryActions(query)}
+    ];
+  }
+
+  function renderCurrent(){
+    if(!inputEl) return;
+    renderGroups(buildGroups(inputEl.value || '', shownDocs));
+  }
+
   function refreshResults(){
     if(!inputEl) return;
     const query = inputEl.value || '';
-    const cmdRows = filterCommands(query);
-    const entRows = filterEntities(query);
-    const cachedDocs = (config && typeof config.getCachedDocuments === 'function') ? config.getCachedDocuments(query) : [];
-    renderGroups([
-      {title: tr('nav.palette.group_commands'), rows: cmdRows},
-      {title: tr('nav.palette.group_documents'), rows: mapDocRows(cachedDocs)},
-      {title: tr('nav.palette.group_entities'), rows: entRows},
-      {title: tr('nav.palette.group_search'), rows: queryActions(query)}
-    ]);
+    shownDocs = (config && typeof config.getCachedDocuments === 'function') ? config.getCachedDocuments(query) : [];
+    renderGroups(buildGroups(query, shownDocs));
 
     if(config && typeof config.fetchDocuments === 'function'){
       if(fetchTimer) clearTimeout(fetchTimer);
@@ -175,12 +264,8 @@
         const effectiveQuery = query.trim() || listFilter;
         Promise.resolve(config.fetchDocuments(effectiveQuery)).then(docs => {
           if(seq !== fetchSeq || !isOpen()) return;
-          renderGroups([
-            {title: tr('nav.palette.group_commands'), rows: filterCommands(inputEl.value || '')},
-            {title: tr('nav.palette.group_documents'), rows: mapDocRows(docs)},
-            {title: tr('nav.palette.group_entities'), rows: filterEntities(inputEl.value || '')},
-            {title: tr('nav.palette.group_search'), rows: queryActions(inputEl.value || '')}
-          ]);
+          shownDocs = docs || [];
+          renderCurrent();
         }).catch(() => {});
       };
       if(query.trim()){
@@ -194,7 +279,11 @@
   function open(){
     if(!getElements()) return;
     if(dialogEl.open) return;
+    // A page without a configuration (init) has the palette too: the events of the dialog are bound at the first open.
+    bindDialogEvents();
     inputEl.value = '';
+    lookupSeq++;
+    lookup = {target: '', status: 'idle', data: null, error: ''};
     dialogEl.showModal();
     inputEl.focus();
     refreshResults();
@@ -236,19 +325,19 @@
 
   function init(options){
     config = options || {};
+    if(typeof config.viewerAccount === 'boolean') viewerAccount = config.viewerAccount;
     bindDialogEvents();
-    if(!globalBound){
-      globalBound = true;
-      document.addEventListener('keydown', e => {
-        // The shortcut is "/". A browser uses Ctrl+K for its address bar, thus that key stays with the browser.
-        if(e.key !== '/' || e.ctrlKey || e.metaKey || e.altKey || e.isComposing) return;
-        const t = e.target;
-        if(t && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName || ''))) return;
-        if(document.querySelector('dialog[open]')) return;
-        e.preventDefault();
-        open();
-      });
-    }
+  }
+
+  // The shortcut is Ctrl+K (Cmd+K). It opens the palette from each place of the page, also from a text field, and closes an open palette. The "/" key is not a shortcut. The key is bound when this module loads, thus a page without a configuration has it too.
+  if(!globalBound){
+    globalBound = true;
+    document.addEventListener('keydown', e => {
+      if(!(e.ctrlKey || e.metaKey) || e.shiftKey || e.altKey || String(e.key || '').toLowerCase() !== 'k') return;
+      if(!getElements()) return;
+      e.preventDefault();
+      if(isOpen()) close(); else open();
+    });
   }
 
   global.ClaireCommandPalette = {

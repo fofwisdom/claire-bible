@@ -7,8 +7,9 @@ The sidecar is the ActivityPub protocol adapter of Claire Bible. Claire is canon
 | Path | Content |
 | :--- | :--- |
 | `src/internal_api.ts` | Signed client for the internal federation API of Claire, with sealed response shapes |
-| `src/sidecar.ts` | Sidecar HTTP entrypoint, `Sidecar` lifecycle, signed `GET /internal/webfinger`, task pollers, server rules, and self-checks |
+| `src/sidecar.ts` | Sidecar HTTP entrypoint, `Sidecar` lifecycle, signed `GET /internal/webfinger` and `GET /internal/lookup`, task pollers, server rules, and self-checks |
 | `src/actors.ts`, `src/objects.ts`, `src/collections.ts`, `src/inbox.ts`, `src/federation.ts` | Fedify 2.4.6 `FederationBuilder` modules: WebFinger FEP-3b86 + `mapAlias`, NodeInfo 2.1 counts, `Article`/`Note`/`Tombstone`/`QuoteAuthorization`, `followers` (`?base-url=` FEP-8fcf sync), `following`, `outbox`, `featured`, `tags`, `replies`/`likes`/`shares` `setOrderedCollectionDispatcher`, typed inbox listeners, and explicit runtime/retry/`kvPrefixes` options |
+| `src/lookup.ts` | Fediverse lookup for Claire with `ctx.lookupObject`: the profile of an actor, or the normal form of a public post |
 | `src/queues.ts` | Role-split SQLite message queues (`fedify_msg_inbox`, `fedify_msg_outbox`, `fedify_msg_fanout`, `fedify_msg_task`), `ParallelMessageQueue(4)`, and one-time legacy `fedify_message` migration |
 | `src/claire_contexts.ts` | Single registration module for local Claire JSON-LD v1–v3 documents in Fedify `preloadedContexts` |
 | `src/probes.ts`, `src/diagnostics.ts` | Answer attribution, public host DNS probes, traffic counters, Fedify native `federationMeterProvider`, and heartbeat diagnostics (`onOutboxError`, `circuitBreaker.onActivityDrop`) |

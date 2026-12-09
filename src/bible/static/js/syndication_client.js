@@ -52,6 +52,9 @@
     following: null,
     // The followed actor whose posts the list shows (stream "actor"), with the posts of the fill after the follow (DOCUMENT_RENDITIONS_AND_PUBLICATION_DESIGN.md Section 5.13 rule 6).
     actorView: null,
+    // The Fediverse lookup that runs now (FEDERATION.md Section 30): the target, or null.
+    lookupTarget: null,
+    lookupError: "",
     actor: null,
     publishedLoaded: false,
     ingestItemId: null,
@@ -280,17 +283,18 @@
     if (!el) return;
     if (Feeds && Feeds.active) return;
     const notActor = C.actor && !C.actor.is_actor;
-    notice.hidden = !(notActor || C.error);
-    notice.textContent = C.error ? tr("synd.error.request", { error: C.error }) : notActor ? tr("synd.client.not_actor") : "";
+    const lookupNote = C.lookupTarget ? tr("synd.lookup.loading", { target: C.lookupTarget }) : C.lookupError;
+    notice.hidden = !(notActor || C.error || lookupNote);
+    notice.textContent = lookupNote || (C.error ? tr("synd.error.request", { error: C.error }) : notActor ? tr("synd.client.not_actor") : "");
     const actorBar = C.stream === "actor" && C.actorView
-      ? `<div class="synd-actor-bar"><div class="synd-actor-bar-info"><b class="synd-actor-bar-name">${esc(tr("synd.client.stream.actor", { name: C.actorView.name }))}</b><span class="synd-actor-bar-note">${esc(tr("synd.client.actor_fill_note"))}</span></div><button type="button" class="tt-btn synd-mini" data-actor-home="home">${esc(tr("synd.client.back_to_home"))}</button></div>`
+      ? (C.actorView.profile ? profileHtml(C.actorView.profile) : `<div class="synd-actor-bar"><div class="synd-actor-bar-info"><b class="synd-actor-bar-name">${esc(tr("synd.client.stream.actor", { name: C.actorView.name }))}</b><span class="synd-actor-bar-note">${esc(tr("synd.client.actor_fill_note"))}</span></div><button type="button" class="tt-btn synd-mini" data-actor-home="home">${esc(tr("synd.client.back_to_home"))}</button></div>`)
       : "";
     if (!C.loaded && C.loading) {
       el.innerHTML = `${actorBar}<div class="synd-empty">${esc(tr("synd.client.loading"))}</div>`;
       return;
     }
     if (!C.items.length) {
-      el.innerHTML = `${actorBar}<div class="synd-empty">${esc(tr(C.stream === "home" ? "synd.client.empty_home" : C.stream === "actor" ? "synd.client.empty_actor" : "synd.client.empty"))}</div>`;
+      el.innerHTML = `${actorBar}<div class="synd-empty">${esc(tr(C.stream === "home" ? "synd.client.empty_home" : C.stream === "actor" ? (C.actorView && C.actorView.profile ? "synd.profile.empty" : "synd.client.empty_actor") : "synd.client.empty"))}</div>`;
       return;
     }
     const rows = C.items.map((item) => {
@@ -467,6 +471,98 @@
     renderReader();
   }
 
+  // --- Fediverse lookup (FEDIFY_NATIVE_ACTIVITYPUB_CONVERGENCE_DESIGN.md unit FNU1a, FEDERATION.md Section 30) ---
+  // A handle or an address from the command palette or from the address of the page. An actor opens as a profile above the posts of that actor that this server has; a post opens in the reader as each other item. The server gives plain text only.
+
+  const LOOKUP_ERRORS = ["invalid_target", "blocked_domain", "not_found", "not_public", "unsupported_type", "too_large", "limited_domain", "not_actor", "server_unavailable", "rate_limited", "lookup_unavailable"];
+
+  function profileHtml(profile) {
+    const actor = profile.actor || {};
+    const name = actor.name || actor.handle || actor.iri;
+    const counts = [["posts", actor.posts], ["following", actor.following], ["followers", actor.followers]].filter((pair) => pair[1] !== null && pair[1] !== undefined).map((pair) => `<span>${esc(tr(`synd.profile.count.${pair[0]}`, { count: pair[1] }))}</span>`).join("");
+    const state = profile.following ? profile.following.state : "";
+    let action = "";
+    if (profile.self) action = `<span class="synd-actor-bar-note">${esc(tr("synd.profile.self"))}</span>`;
+    else if (state === "accepted") action = `<button type="button" class="tt-btn synd-mini" data-profile-unfollow="${esc(profile.following.id)}">${esc(tr("synd.client.unfollow"))}</button>`;
+    else if (state === "pending") action = `<span class="tt-link-dot unlinked">${esc(tr("synd.profile.requested"))}</span><button type="button" class="tt-btn synd-mini" data-profile-unfollow="${esc(profile.following.id)}">${esc(tr("synd.profile.cancel_request"))}</button>`;
+    else action = `<button type="button" class="tt-btn tt-btn-pri synd-mini" data-profile-follow="1">${esc(tr("synd.client.follow_button"))}</button>`;
+    const original = /^https?:\/\//i.test(actor.url || actor.iri || "") ? `<a class="tt-ext-link" href="${esc(actor.url || actor.iri)}" target="_blank" rel="noopener noreferrer nofollow">${esc(tr("synd.profile.open_original"))} ↗</a>` : "";
+    return `<div class="synd-actor-bar synd-profile" id="client-profile" data-profile-iri="${esc(actor.iri)}">
+      <div class="synd-actor-bar-info">
+        <div class="synd-profile-head"><b class="synd-actor-bar-name">${actor.type === "Group" ? ic("users") : ic("user")} ${esc(name)}</b><span class="synd-post-handle">${esc(actor.handle || "")}</span>${actor.type && actor.type !== "Person" ? `<span class="tt-link-dot unlinked">${esc(tr(`synd.profile.type.${String(actor.type).toLowerCase()}`))}</span>` : ""}${actor.locked ? `<span class="tt-link-dot unlinked">${esc(tr("synd.profile.locked"))}</span>` : ""}</div>
+        ${actor.summary ? `<p class="synd-profile-summary">${esc(actor.summary)}</p>` : ""}
+        ${counts ? `<div class="synd-profile-counts">${counts}</div>` : ""}
+        <span class="synd-actor-bar-note">${esc(tr("synd.profile.note"))}</span>
+        <div class="synd-note" id="client-profile-msg" role="status">${esc(profile.msg || "")}</div>
+      </div>
+      <div class="synd-profile-actions">${action}${original}<button type="button" class="tt-btn synd-mini" data-actor-home="home">${esc(tr("synd.client.back_to_home"))}</button></div>
+    </div>`;
+  }
+
+  async function openLookup(target) {
+    if (!IS_OWNER || !target) return;
+    if (C.stage !== "collect") setStage("collect");
+    if (Feeds) Feeds.deactivate();
+    C.lookupTarget = target;
+    C.lookupError = "";
+    renderList();
+    const result = await api("POST", "/api/federation/lookup", { target });
+    if (C.lookupTarget !== target) return;
+    C.lookupTarget = null;
+    if (!result.ok || (result.data.kind !== "actor" && result.data.kind !== "post")) {
+      const code = result.data && result.data.error;
+      C.lookupError = tr(`nav.palette.lookup_error.${LOOKUP_ERRORS.includes(code) ? code : "lookup_unavailable"}`);
+      renderList();
+      return;
+    }
+    if (result.data.kind === "post") {
+      renderList();
+      selectItem(result.data.item_id);
+      return;
+    }
+    const actor = result.data.actor;
+    C.stream = "actor";
+    C.actorView = { iri: actor.iri, name: actor.name || actor.handle || actor.iri, profile: result.data };
+    C.selectedId = null;
+    C.detail = null;
+    loadTimeline(true);
+  }
+
+  // The follow of the profile that shows. The routes are those of the follow list.
+  async function followProfile() {
+    const view = C.actorView;
+    if (!view || !view.profile) return;
+    const result = await api("POST", "/api/federation/following", { target: view.iri });
+    if (C.actorView !== view) return;
+    if (!result.ok) {
+      const code = result.data && result.data.error;
+      view.profile.msg = ["not_actor", "blocked_domain", "invalid_target", "following_limit"].includes(code) ? tr(`synd.client.follow_error.${code}`) : tr("synd.error.request", { error: errorText(result) });
+    } else {
+      view.profile.following = { id: result.data.following.id, state: result.data.following.state };
+      view.profile.msg = tr("synd.client.follow_sent");
+      // The other server answers after the sidecar sent the follow: read the state again a short time later.
+      setTimeout(loadFollowing, 4000);
+    }
+    await loadFollowing();
+  }
+
+  async function unfollowProfile(id) {
+    const view = C.actorView;
+    if (!view || !view.profile) return;
+    const result = await api("DELETE", `/api/federation/following/${encodeURIComponent(id)}`);
+    if (C.actorView !== view) return;
+    if (result.ok) { view.profile.following = null; view.profile.msg = ""; } else view.profile.msg = tr("synd.error.request", { error: errorText(result) });
+    await loadFollowing();
+  }
+
+  // The follow state of the profile comes from the follow list after each read of that list.
+  function syncProfileFollow() {
+    const profile = C.actorView && C.actorView.profile;
+    if (!profile || !profile.following || !C.following) return;
+    const row = (C.following.items || []).find((f) => String(f.id) === String(profile.following.id));
+    if (row) profile.following = { id: String(row.id), state: row.state };
+  }
+
   // --- Follows -------------------------------------------------------------
 
   async function loadFollowing() {
@@ -474,6 +570,7 @@
     const [following, status] = await Promise.all([api("GET", "/api/federation/following?limit=80"), api("GET", "/api/federation/status")]);
     C.following = following.ok ? following.data : { items: [], total: 0 };
     C.actor = status.ok ? status.data : null;
+    syncProfileFollow();
     renderClient();
   }
 
@@ -582,7 +679,10 @@
     const pick = (name) => { const el = e.target.closest(`[${name}]`); return el ? el.getAttribute(name) : null; };
     if (Compose && Compose.handleClick(e)) return;
     const stream = pick("data-client-stream") || pick("data-actor-home");
-    if (stream) { if (Feeds) Feeds.deactivate(); C.stream = stream; C.selectedId = null; C.detail = null; loadTimeline(true); return; }
+    if (stream) { if (Feeds) Feeds.deactivate(); C.stream = stream; C.lookupTarget = null; C.lookupError = ""; C.selectedId = null; C.detail = null; loadTimeline(true); return; }
+    if (pick("data-profile-follow")) { followProfile(); return; }
+    const profileUnfollow = pick("data-profile-unfollow");
+    if (profileUnfollow) { unfollowProfile(profileUnfollow); return; }
     const star = pick("data-item-star");
     if (star) { const item = findItem(star); if (item) patchItem(star, { starred: !item.starred }); return; }
     const read = pick("data-item-read");
@@ -692,7 +792,10 @@
         const q = String(query || "").trim().toLowerCase();
         return ((bridge.curTheme() || {}).documents || []).filter((d) => !q || String(d.title || "").toLowerCase().includes(q)).slice(0, 10).map((d) => ({ id: d.id, title: d.title, source_type: d.sourceType }));
       },
-      onSelectDocument: (d) => { setStage("ingest"); bridge.showDocument(bridge.state.themeId, d.id); }
+      onSelectDocument: (d) => { setStage("ingest"); bridge.showDocument(bridge.state.themeId, d.id); },
+      // The result of a Fediverse lookup opens in the client view of this page. The server has the answer in its memory.
+      viewerAccount: IS_OWNER,
+      onLookupResult: (target) => openLookup(target)
     });
     const paletteBtn = $("palettetrigger");
     if (paletteBtn && paletteBtn.dataset.paletteInit !== "1") {
@@ -728,8 +831,19 @@
   document.addEventListener("visibilitychange", () => { if (!document.hidden) pollTimeline(); });
   setInterval(pollTimeline, POLL_MS);
 
-  const requested = new URLSearchParams(window.location.search).get("stage");
-  setStage(IS_OWNER && (STAGES.includes(requested) || requested === "publish") ? requested : "ingest", { keepUrl: true });
+  const pageParams = new URLSearchParams(window.location.search);
+  const requested = pageParams.get("stage");
+  // A target of the Fediverse lookup in the address: `lookup` (the command palette of another page), or the names of the Activity Intents and of the subscribe template that the WebFinger document of this server gives (`object`, `uri`, `inReplyTo`; actors.ts). Each one opens the profile or the post, and the account does the action there.
+  const lookupParam = ["lookup", "object", "uri", "inReplyTo"].map((name) => pageParams.get(name)).find((value) => value) || "";
+  setStage(IS_OWNER && lookupParam ? "collect" : IS_OWNER && (STAGES.includes(requested) || requested === "publish") ? requested : "ingest", { keepUrl: true });
+  if (IS_OWNER && lookupParam) {
+    // The target leaves the address: a reload of the page does not look up again.
+    const url = new URL(window.location.href);
+    ["lookup", "object", "uri", "inReplyTo", "intent"].forEach((name) => url.searchParams.delete(name));
+    url.searchParams.set("stage", "collect");
+    window.history.replaceState(null, "", url);
+    openLookup(lookupParam.trim());
+  }
   if (IS_OWNER) {
     // The counts of the stage bar. The lists load when their stage opens.
     pollTimeline();

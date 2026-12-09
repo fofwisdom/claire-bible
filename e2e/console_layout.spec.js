@@ -109,8 +109,8 @@ test('console command palette opens with / shortcut and sidebar trigger button t
   await page.keyboard.press('Escape');
   await expect(dialog).not.toBeVisible();
 
-  // Open with / shortcut and jump to /settings/feeds
-  await page.keyboard.press('/');
+  // Open with the Ctrl+K shortcut and jump to /settings/feeds
+  await page.keyboard.press('Control+k');
   await expect(dialog).toBeVisible();
   await page.locator('#cmdpalette-input').fill('feeds');
   const feedOption = page.locator('#cmdpalette-list button.cmd-palette-row').first();

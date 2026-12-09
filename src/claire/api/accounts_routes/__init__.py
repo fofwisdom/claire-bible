@@ -37,6 +37,7 @@ from . import federation_notes
 from . import federation_quotes
 from . import opinion_actions
 from . import post_interactions
+from . import federation_lookup
 from . import opinion_moderation
 from . import rendition_marks
 from . import federation_servers
@@ -87,6 +88,7 @@ def build_account_routes(
         *opinion_moderation.routes(ctx),
         *opinion_actions.routes(ctx),
         *post_interactions.routes(ctx),
+        *federation_lookup.routes(ctx),
         *knowledge_federation.routes(ctx),
         *federation_servers.routes(ctx),
         *idp.routes(ctx),

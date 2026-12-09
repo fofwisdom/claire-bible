@@ -9,9 +9,9 @@
 
 import { backfill, type BackfillStrategy } from "@fedify/backfill";
 import type { Context, DocumentLoader } from "@fedify/fedify";
-import { isActor, Object as ASObject } from "@fedify/fedify/vocab";
+import { Object as ASObject } from "@fedify/fedify/vocab";
 import type { ContextTask, InternalApi, TimelineActor, TimelineObject } from "./internal_api.ts";
-import { actorProfile, isPost, isPublic, normalObject } from "./timeline.ts";
+import { authorProfile, isPost, isPublic, normalObject } from "./timeline.ts";
 import { logError, logWarn } from "./log.ts";
 
 // The number of thread fetch tasks that one poll takes. A task can make many requests.
@@ -60,9 +60,7 @@ function parseUrl(raw: string): URL | null {
 async function resolveAuthor(authorId: URL, authors: Map<string, TimelineActor>, fetchActor: (id: URL) => Promise<ASObject | null>): Promise<TimelineActor> {
   const cached = authors.get(authorId.href);
   if (cached !== undefined) return cached;
-  const actor = await fetchActor(authorId);
-  // When the actor document is not available, the profile has the ID only.
-  const author = (isActor(actor) && actor.id?.href === authorId.href ? actorProfile(actor) : null) ?? { iri: authorId.href, name: null, handle: null };
+  const author = authorProfile(await fetchActor(authorId), authorId);
   authors.set(authorId.href, author);
   return author;
 }

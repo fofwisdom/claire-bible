@@ -10,7 +10,7 @@
 // - The quoted object of a post is read from the object document only (unit FP4-9Q): `quote` first, then the other keys (RT9).
 
 import type { DocumentLoader } from "@fedify/fedify";
-import { type Actor, Article, Document, getTypeId, LanguageString, Link, Mention, Note, type Object as ASObject, Page, PUBLIC_COLLECTION, Question } from "@fedify/fedify/vocab";
+import { type Actor, Article, Document, getTypeId, isActor, LanguageString, Link, Mention, Note, type Object as ASObject, Page, PUBLIC_COLLECTION, Question } from "@fedify/fedify/vocab";
 import type { TimelineActor, TimelineEvent, TimelineObject } from "./internal_api.ts";
 
 export const CONTENT_MAX_BYTES = 64 * 1024;
@@ -51,6 +51,11 @@ export function actorProfile(actor: Actor): TimelineActor | null {
   if (actor.id === null) return null;
   const username = actor.preferredUsername?.toString() ?? null;
   return { iri: actor.id.href, name: plain(actor.name, 512), handle: username === null ? null : `@${username}@${actor.id.hostname}`.slice(0, 512) };
+}
+
+// The profile of the author of a post from the actor document that a read gave. When the document is not available, or is not the document of the author, the profile has the ID only.
+export function authorProfile(read: unknown, authorId: URL): TimelineActor {
+  return (isActor(read) && read.id?.href === authorId.href ? actorProfile(read) : null) ?? { iri: authorId.href, name: null, handle: null };
 }
 
 // A loader that refuses each request: only data that is in the document is read.

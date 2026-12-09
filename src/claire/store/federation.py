@@ -58,6 +58,7 @@ __all__ = [
     "get_outbox_task",
     "get_rendition_object",
     "get_tombstone",
+    "address_host",
     "iri_host",
     "lease_outbox_tasks",
     "limiting_domain",
@@ -317,6 +318,20 @@ def iri_host(iri: str) -> str | None:
         return normalize_domain(host)
     except ValueError:
         return None
+
+
+def address_host(text: str) -> str | None:
+    """Return the normalized host of the address of an actor or an object: a handle (``@name@host``, ``name@host``, ``acct:name@host``) or an ``http`` or ``https`` IRI. ``None`` when the text has neither form. The sidecar has the same rule (``actorAddressHost``)."""
+    value = text.strip()
+    if value.startswith(("https://", "http://")):
+        return iri_host(value)
+    parts = value.lstrip("@").split("@")
+    if len(parts) == 2 and parts[0] and parts[1]:
+        try:
+            return normalize_domain(parts[1])
+        except ValueError:
+            return None
+    return None
 
 
 SEVERITIES: tuple[Severity, ...] = ("none", "limit", "suspend")

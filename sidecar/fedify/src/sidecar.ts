@@ -51,6 +51,8 @@ import { quoteEventOf } from "./quotes.ts";
 import { type LaneBObjectCollectionName, OBJECT_COLLECTION_PATH, RENDITION_BODY_PATH, SOURCE_INDEX_PATH } from "./object_collections.ts";
 import { OPINION_TASK_BATCH, processOpinionTasks } from "./opinions.ts";
 import { FILL_TASK_BATCH, processFillTasks } from "./fills.ts";
+// Fediverse lookup for Claire (FEDERATION.md Section 30).
+import { fediverseLookup, lookupTarget } from "./lookup.ts";
 import { logError, logInfo, logWarn } from "./log.ts";
 // Diagnostic records of the federation traffic (contract 1.26).
 import { FederationDiagnostics, type FedifyFailure, fedifyReason, keyFetchReason, keyIdHost, signatureForm, signatureHint } from "./diagnostics.ts";
@@ -329,10 +331,36 @@ export class Sidecar {
     return new Response(JSON.stringify(jrd), { status: 200, headers: { "content-type": "application/jrd+json; charset=utf-8", "cache-control": "no-store" } });
   }
 
+  // Fediverse lookup for Claire (FEDERATION.md Section 30): `target` is a handle or an address, `actor` is the public ID of the account whose key signs the reads. The work is in lookup.ts.
+  async #handleInternalLookup(request: Request): Promise<Response> {
+    if (request.method !== "GET") return text(405, "Method Not Allowed", { allow: "GET" });
+    if (this.#serviceKey === null || !(await verifyInternalRequest(request, this.#serviceKey, this.#now()))) {
+      return text(401, "Unauthorized");
+    }
+    const params = new URL(request.url).searchParams;
+    const actor = params.get("actor") ?? "";
+    if (!PUBLIC_ID.test(actor)) return text(400, "Missing or bad actor parameter");
+    try {
+      const config = await this.config();
+      const target = lookupTarget(params.get("target") ?? "", config.canonical_origin);
+      if (target === null) return text(400, "Missing or bad target parameter");
+      const ctx = (await this.#federationFor(config)).createContext(new URL(config.canonical_origin), undefined);
+      // An account without a key is not an actor. Fedify gives a loader without a signature for it (`getDocumentLoader` does not throw), so the keys are checked here.
+      if ((await ctx.getActorKeyPairs(actor)).length === 0) return notFound();
+      const deps = { ctx, documentLoader: await ctx.getDocumentLoader({ identifier: actor }), contextLoader: ctx.contextLoader, isBlocked: (host: string) => this.isBlocked(host), isUnavailable: (host: string) => this.isUnavailable(host) };
+      return new Response(JSON.stringify(await fediverseLookup(deps, target)), { status: 200, headers: { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" } });
+    } catch (error) {
+      // The config, the keys, or the rules for other servers did not come from Claire.
+      logError(`internal federation API is not available: ${(error as Error).name}: ${(error as Error).message}`);
+      return text(503, "Service Unavailable", { "retry-after": "5" });
+    }
+  }
+
   async #respond(request: Request): Promise<Response> {
     const path = new URL(request.url).pathname;
     if (path === SELF_CHECK_PATH) return await this.#handleSelfCheck(request);
     if (path === "/internal/webfinger") return await this.#handleInternalWebFinger(request);
+    if (path === "/internal/lookup") return await this.#handleInternalLookup(request);
     if (!FEDERATION_PATHS.test(path)) return notFound();
     const inbox = INBOX_PATHS.test(path);
     if (inbox ? request.method !== "POST" : request.method !== "GET" && request.method !== "HEAD") {

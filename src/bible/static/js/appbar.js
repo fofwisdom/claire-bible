@@ -1636,6 +1636,9 @@
     var paletteBtn = document.getElementById("palettetrigger");
     if (paletteBtn && paletteBtn.dataset.appbarBound !== "1") {
       paletteBtn.dataset.appbarBound = "1";
+      // The key hint of the button: Ctrl K, or the Command key on an Apple device.
+      var paletteKey = paletteBtn.querySelector("kbd");
+      if (paletteKey && /Mac|iPhone|iPad/.test(navigator.platform || "")) paletteKey.textContent = "⌘K";
       paletteBtn.addEventListener("click", function () {
         if (window.ClaireCommandPalette && typeof window.ClaireCommandPalette.open === "function") {
           window.ClaireCommandPalette.open();

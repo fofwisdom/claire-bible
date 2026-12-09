@@ -12,6 +12,8 @@ Signature input (UTF-8, lines divided by ``\\n``)::
     {METHOD}\\n{request target}\\n{timestamp}\\n{SHA-256 of the body, lowercase hex}
 
 The request target is the path as sent on the wire. If the request has a query string, the target also contains ``?`` and the query string. The timestamp is Unix time in seconds as decimal digits. The signature header value is lowercase hex.
+
+The other direction (``FEDIFY_NATIVE_ACTIVITYPUB_CONVERGENCE_DESIGN.md`` ``FN6``): Claire asks the sidecar for a lookup that Fedify makes (``GET /internal/webfinger``, ``GET /internal/lookup``). ``sidecar_endpoint`` gives the address and the key, and ``sidecar_get`` sends the request with the same signature. Each caller of the sidecar uses these two functions.
 """
 
 from __future__ import annotations
@@ -45,6 +47,7 @@ __all__ = [
     "TIMESTAMP_HEADER",
     "ListenerRouter",
     "ServiceKeyError",
+    "SidecarUnavailable",
     "SignedRequestMiddleware",
     "create_internal_federation_app",
     "ensure_service_key",
@@ -52,6 +55,8 @@ __all__ = [
     "load_service_key",
     "open_federation_socket",
     "service_key_path",
+    "sidecar_endpoint",
+    "sidecar_get",
     "sign_request",
 ]
 
@@ -68,6 +73,10 @@ _log = logging.getLogger("claire.federation.internal")
 
 class ServiceKeyError(Exception):
     """The service key file is absent or is not valid."""
+
+
+class SidecarUnavailable(Exception):
+    """The sidecar gave no complete answer: no connection, a time limit, or a body that is larger than the limit."""
 
 
 # --- Paths -------------------------------------------------------------------
@@ -120,6 +129,39 @@ def sign_request(key: bytes, method: str, target: str, timestamp: str, body: byt
     """Return the signature header value for one request."""
     message = "\n".join((method.upper(), target, timestamp, hashlib.sha256(body).hexdigest()))
     return hmac.new(key, message.encode("utf-8"), hashlib.sha256).hexdigest()
+
+
+# --- Requests of Claire to the sidecar ---------------------------------------
+
+
+def sidecar_endpoint(data_dir: str | Path) -> tuple[str, bytes] | None:
+    """The address of the Fedify sidecar (``CLAIRE_FEDIFY_URL``) and the service key, or ``None`` when this process has no address or no key file."""
+    sidecar_url = os.environ.get("CLAIRE_FEDIFY_URL", "").strip()
+    key_path = service_key_path(data_dir)
+    if not sidecar_url or not key_path.is_file():
+        return None
+    return sidecar_url, load_service_key(key_path)
+
+
+def sidecar_get(target: str, *, sidecar_url: str, service_key: bytes, timeout: float, max_bytes: int, now: float | None = None) -> tuple[int, bytes]:
+    """Send one signed ``GET`` to the Fedify sidecar. ``target`` is the path with the query string. Return the status and the body; the body of a status other than 200 is not read (empty). Raise ``SidecarUnavailable``."""
+    import httpx
+
+    timestamp = str(int(time.time() if now is None else now))
+    headers = {TIMESTAMP_HEADER: timestamp, SIGNATURE_HEADER: sign_request(service_key, "GET", target, timestamp, b"")}
+    try:
+        with httpx.Client(timeout=timeout, follow_redirects=False) as client:
+            with client.stream("GET", f"{sidecar_url.rstrip('/')}{target}", headers=headers) as response:
+                if response.status_code != 200:
+                    return response.status_code, b""
+                body = b""
+                for chunk in response.iter_bytes():
+                    body += chunk
+                    if len(body) > max_bytes:
+                        raise SidecarUnavailable("the answer of the sidecar is too large")
+                return 200, body
+    except httpx.HTTPError as exc:
+        raise SidecarUnavailable(str(exc)) from exc
 
 
 def _request_target(scope: Scope) -> str:

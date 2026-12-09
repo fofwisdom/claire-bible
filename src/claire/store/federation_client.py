@@ -40,6 +40,7 @@ __all__ = [
     "count_accepted_following",
     "follows_on_domain",
     "following_for_response",
+    "following_of_actor",
     "get_client_task",
     "lease_client_tasks",
     "resolve_following",
@@ -422,6 +423,13 @@ def accounts_following_actor(conn: sqlite3.Connection, actor_iri: str, account_i
 
 def is_following(conn: sqlite3.Connection, account_id: int, actor_iri: str) -> bool:
     return conn.execute("SELECT 1 FROM federation_following WHERE account_id=? AND actor_iri=? AND state='accepted'", (account_id, actor_iri)).fetchone() is not None
+
+
+def following_of_actor(conn: sqlite3.Connection, account_id: int, actor_iri: str, *, requests: tuple[str, ...] = ()) -> Following | None:
+    """The newest follow of the account for the actor: a follow with that actor, or a follow that is not resolved yet and whose request is one of ``requests`` (the texts that name the actor: the handle or the address). ``None`` when the account has no such follow."""
+    pending = f" OR (actor_iri IS NULL AND request IN ({', '.join('?' for _ in requests)}))" if requests else ""
+    row = conn.execute(f"SELECT {_FOLLOWING_COLUMNS} FROM federation_following WHERE account_id=? AND (actor_iri=?{pending}) ORDER BY id DESC LIMIT 1", (account_id, actor_iri, *requests)).fetchone()
+    return None if row is None else _following(row)
 
 
 def timeline_item_author(conn: sqlite3.Connection, account_id: int, object_iri: str) -> str | None:
