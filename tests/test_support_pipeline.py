@@ -246,3 +246,85 @@ def test_account_providers_card_links_the_video_order(tmp_path: Path, monkeypatc
     assert line is not None
     assert re.search(r"ko</code> → <code[^>]*>ja</code> → <code[^>]*>en</code>", line.group(1))
     assert 'href="/support/pipeline#pipeline-stt-order"' in line.group(1)
+    # Member with server_tier=none and no personal key must not see BYOK budget wording for monthly tokens.
+    assert "서버 등급 미제공" in page.text
+    assert "내 키는 서버 예산을 쓰지 않음" not in page.text
+
+
+def test_build_pipeline_view_data_reflects_embed_source_policy_and_factual_copy(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    env = _env(tmp_path, monkeypatch)
+    base_view: dict[str, Any] = {
+        "source": "none",
+        "slots": [{"slot": slot, "available": False, "reason": "no_api", "model": "", "effort": ""} for slot in ("classify", "extract_graph", "summarize", "render_detail", "entity_judge", "relation_judge", "research")],
+        "embed_model": "gemini-embedding-001",
+        "embed_source": "server",
+        "embed_available": True,
+        "stt": {"available": False, "reason": "no_api", "model": "", "order": {"caption_languages": ["ko", "en"]}},
+        "vlm": {"available": False, "reason": "no_api", "model": ""},
+    }
+
+    ko_none = build_pipeline_view_data(viewer="member", settings=env.settings, view=base_view, locale="ko")
+    assert ko_none["embedSource"] == "server"
+    assert ko_none["embedAvailable"] is True
+    assert ko_none["models"]["embed"] == "gemini-embedding-001 (서버 관리자 키)"
+
+    en_none = build_pipeline_view_data(viewer="member", settings=env.settings, view=base_view, locale="en")
+    assert en_none["models"]["embed"] == "gemini-embedding-001 (server admin key)"
+
+    byok_data = build_pipeline_view_data(viewer="member", settings=env.settings, view={**base_view, "source": "byok", "embed_source": "byok", "embed_available": True}, locale="ko")
+    assert byok_data["models"]["embed"] == "gemini-embedding-001 (내 API 키)"
+
+    rejected_data = build_pipeline_view_data(viewer="member", settings=env.settings, view={**base_view, "source": "key_problem", "embed_source": "key_problem", "embed_available": False}, locale="ko")
+    assert rejected_data["embedAvailable"] is False
+    assert rejected_data["models"]["embed"] == "키 확인 필요"
+
+    blocked_data = build_pipeline_view_data(viewer="member", settings=env.settings, view={**base_view, "source": "blocked", "embed_source": "blocked", "embed_available": False}, locale="en")
+    assert blocked_data["models"]["embed"] == "Stopped"
+
+    # Regression checks for corrected pipeline facts across ko and en catalogs.
+    ko_i18n = ko_none["i18n"]
+    assert "PDFium -> 일반 어댑터" not in ko_i18n["pipeline.neon.beat1.api"]
+    assert "MinHash" not in ko_i18n["pipeline.neon.spec2.row2"]
+    assert "병합 후보" in ko_i18n["pipeline.neon.beat2.api"]
+    assert "독립 병렬" not in ko_i18n["pipeline.neon.beat3.api"]
+    assert "600초" in ko_i18n["pipeline.neon.beat2.client"]
+    assert "embed_many" in ko_i18n["pipeline.neon.beat3.client"]
+    assert "동기 classify_watch" in ko_i18n["pipeline.neon.beat5.api"]
+    assert "(+관계 후보)" not in ko_i18n["pipeline.neon.gate_desc.4_client"]
+
+    en_i18n = en_none["i18n"]
+    assert "PDFium -> web adapters" not in en_i18n["pipeline.neon.beat1.api"]
+    assert "MinHash" not in en_i18n["pipeline.neon.spec2.row2"]
+    assert "In parallel" not in en_i18n["pipeline.neon.beat3.api"]
+    assert "600s" in en_i18n["pipeline.neon.beat2.client"]
+    assert "embed_many" in en_i18n["pipeline.neon.beat3.client"]
+    assert "synchronously" in en_i18n["pipeline.neon.beat5.api"]
+
+
+def test_effective_providers_card_renders_embed_source_states() -> None:
+    from claire.api.accounts_routes.console import _effective_providers_card
+    from claire.i18n import use_locale
+
+    usage = {"daily_ingests": 0, "documents": 0, "storage_bytes": 0, "tokens_total": 0}
+    base_view: dict[str, Any] = {
+        "source": "none",
+        "slots": [{"slot": slot, "available": False, "reason": "no_api", "model": "", "effort": ""} for slot in ("extract_graph", "summarize", "render_detail", "entity_judge", "relation_judge", "classify", "research")],
+        "embed_model": "gemini-embedding-001",
+        "embed_source": "server",
+        "embed_available": True,
+        "stt": {"available": False, "reason": "no_api", "model": "", "order": {"caption_languages": ["ko", "en"]}},
+        "vlm": {"available": False, "reason": "no_api", "model": ""},
+        "features": {"expand": False, "presentation": False, "synthesize": False},
+        "extraction_modes": ["client"],
+        "limits": {"exempt": False, "daily_ingests": 20, "max_documents": 5000, "storage_mb": 2048, "monthly_tokens": None, "max_concurrency": None},
+    }
+    with use_locale("ko"):
+        server_html = _effective_providers_card(base_view, usage, admin_viewer=False)
+        assert "gemini-embedding-001" in server_html
+        assert "서버 관리자 키 · 지식베이스 고정" in server_html
+        assert "적용 안 됨 (서버 등급 미제공)" in server_html
+
+        rejected_html = _effective_providers_card({**base_view, "source": "key_problem", "embed_source": "key_problem", "embed_available": False}, usage, admin_viewer=False)
+        assert 'data-effective-row="embed"' in rejected_html
+        assert "키 확인 필요" in rejected_html
+        assert "적용 안 됨 (내 키는 서버 예산을 쓰지 않음)" in rejected_html

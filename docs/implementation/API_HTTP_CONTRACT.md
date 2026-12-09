@@ -38,7 +38,7 @@
 | `POST` | `/mcp` | `read` | Model Context Protocol Streamable / Stateless JSON-RPC 2.0 엔드포인트 (서버 `"claire"` v0.2.0, 17종 `<domain>_<action>` 도구 + `ToolAnnotations`; 쓰기 도구는 `write` 스코프 필요) |
 | `POST` | `/api/client-extraction/stage` | `write` (`CT4` 개인 KB) | 서버 LLM 없이 개인 KB에 원문 스테이징 (`url_or_text`/`url`/`text`, JSON `content_base64`+`filename`, 또는 `multipart/form-data` `file` 업로드 — PDF·DOCX·ODT·HTML·MD·TXT·RST·ADOC 최대 20 MiB, `full_content=True` 기본) |
 | `GET`/`HEAD` | `/api/client-extraction/sources` | `write` (`CT4` 개인 KB) | 스테이징된 문서 목록 조회 (`status=pending\|all`, `limit`) |
-| `POST` | `/api/client-extraction/sources/{document_id}/claim` | `write` (`CT4` 개인 KB) | 추출 임대 획득 (`lease_seconds` 기본 300초, 일회용 `claim_token` 발급) |
+| `POST` | `/api/client-extraction/sources/{document_id}/claim` | `write` (`CT4` 개인 KB) | 임베딩 사전 점검(fail-fast) 및 추출 임대 획득 (`lease_seconds` 기본 600초, 일회용 `claim_token` 발급) |
 | `POST` | `/api/client-extraction/sources/{document_id}/renew` | `write` (`CT4` 개인 KB) | 활성 추출 임대 연장 (`claim_token`, `lease_seconds`) |
 | `GET`/`HEAD` | `/api/client-extraction/spec` | `read` | 활성 온톨로지(`tbox_version`, `classes`, `class_hierarchy`, `relation_axioms`), AsciiDoc 제약 및 `"agent-extract-v1"` 제출 스키마 명세 (선택 쿼리 `?kb=`·`?worldview=`, `400 invalid_kb`·`invalid_worldview`·`worldview_mismatch`) |
 | `GET`/`HEAD` | `/api/client-extraction/sources/{document_id}` | `write` (`CT4` 개인 KB) | nonce-bound `<untrusted_source_document>` 프레이밍 원문 조각·줄 슬라이스 반환 |

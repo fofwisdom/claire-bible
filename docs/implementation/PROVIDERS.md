@@ -15,7 +15,7 @@
 
 1. **[결정] 운영 환경에서는 mock으로 대체하지 않는다.** `CLAIRE_ENVIRONMENT=production`에서 설정한 프로바이더를 쓸 수 없으면 호출이 `ProviderUnavailableError`로 실패한다(§3). 개발 환경의 mock 대체는 허용한다.
 2. **[코드] 프로바이더 전역 설정의 실제 출처는 `data/providers.json`이다.** 이 파일의 값은 export된 환경변수보다도 우선한다(§2).
-3. **[코드/결정] 계정별 프로바이더는 `ProviderContext`가 결정한다.** 작업마다 테마 소유 계정에 맞춰 관리자(`admin`), 멤버 BYOK(`byok`), 서버 등급(`tier`), 미설정(`none`) 중 하나로 확정된다(§3.2). 현재 구현된 운영 서버 프로바이더는 `api-key` 분류의 `gemini`이며, 서버 `host-cli`(`AntigravityProvider`, `CodexProvider`)는 2026-11-20 소유자 결정(`AED8`)으로 폐기되었고, 코드는 `AE8`에서 삭제되었다(2026-11-21). (Antigravity·Claude·ChatGPT/Codex는 OAuth 2.1 기반 외부 `agent_client`로만 지원한다.) A server administrator account with a personal key also gets `byok` (§3.2). 적재 요청이 `extraction_mode = "client"`를 고른 경우(요청마다 고른다, AED4-rev, [`INGESTION.md`](INGESTION.md) §1 6단계, [`EXTRACTION.md`](EXTRACTION.md) §9) 서버 LLM 프로바이더를 호출하지 않고 원문을 `pending` 상태로 스테이징해 `agent_client` 추출 제출을 기다린다. 이 컨텍스트의 프로바이더가 `none`(키도 서버 등급도 없음)이면 계정의 선택지는 `client`뿐이다.
+3. **[코드/결정] 계정별 프로바이더는 `ProviderContext`가 결정한다.** 작업마다 테마 소유 계정에 맞춰 관리자(`admin`), 멤버 BYOK(`byok`), 서버 등급(`tier`), 미설정(`none`) 중 하나로 확정된다(§3.2). 현재 구현된 운영 서버 프로바이더는 `api-key` 분류의 `gemini`이며, 서버 `host-cli`(`AntigravityProvider`, `CodexProvider`)는 2026-11-20 소유자 결정(`AED8`)으로 폐기되었고, 코드는 `AE8`에서 삭제되었다(2026-11-21). (Antigravity·Claude·ChatGPT/Codex는 OAuth 2.1 기반 외부 `agent_client`로만 지원한다.) A server administrator account with a personal key also gets `byok` (§3.2). 적재 요청이 `extraction_mode = "client"`를 고른 경우(요청마다 고른다, AED4-rev, [`INGESTION.md`](INGESTION.md) §1 6단계, [`EXTRACTION.md`](EXTRACTION.md) §9) 서버 LLM 프로바이더를 호출하지 않고 원문을 `pending` 상태로 스테이징해 `agent_client` 추출 제출을 기다린다. 이 컨텍스트의 프로바이더가 `none`(키도 서버 등급도 없음)이면 계정의 추출 모드 선택지는 `client`뿐이며 LLM 추출·STT·VLM·검색 AI 요약은 비활성으로 유지되지만, 에이전트 추출 커밋(`extract_submit`)과 하이브리드 벡터 검색에 필요한 벡터 임베딩은 서버 관리자 Gemini API 키(`Settings.server_gemini_api_key`)로 제공한다(§3.3, §4.2).
 4. **[코드] 폴백은 없다 (C2).** 멤버 키가 거부되거나 예산이 소진되어도 서버 등급이나 다른 경로로 자동 전환하지 않고 fail-closed로 실패한다(§3.3).
 5. **[코드] `Settings`를 만들면 디스크가 바뀐다.** `_ProvidersJsonSettingsSource`가 `ProviderManager(auto_migrate=True)`를 만든다. 이때 `providers.json`이 없으면 환경변수로부터 새로 만들고, 저장소 루트의 `.env`·`.env.dev`에서 `MIGRATED_ENV_VARS`에 속한 줄을 주석 처리한다.
 6. **[코드] 테스트는 개발자의 실제 `.env`를 읽는다.** conftest가 없다. 로컬 `.env`가 `production`이면 테스트도 운영 동작을 본다. mock 대체를 검증하는 테스트는 `Settings(environment="development")`로 환경을 고정한다.
@@ -35,7 +35,7 @@
 | `src/claire/store/knowledge_base.py` | 테마 메타데이터 및 임베딩 고정 필드 보존 | `KnowledgeBaseInfo`, `embed_provider`, `embed_model` |
 | `src/claire/core/config.py` | 전역 프로바이더 설정 및 사용 가능 판정 | `Settings.effective_provider`, `effective_stt_provider`, `effective_vlm_provider`, `provider_unavailable_reason`, `is_production`, `ProviderUnavailableError`, `PROVIDER_UNAVAILABLE` |
 | `src/claire/core/provider_manager.py` | data/providers.json 읽기·쓰기, 환경변수 마이그레이션, WebUI 연결 검증 | `ProviderManager`, `DEFAULT_PROVIDERS_CONFIG`, `MIGRATED_ENV_VARS`, `SUPPORTED_ACTIVE_PROVIDERS`, `get_settings_dict`, `migrate_from_env_if_needed`, `test_connection` |
-| `src/claire/extract/provider.py` | LLM 프로토콜과 팩토리 | `Provider`(Protocol), `MockProvider`, `UnavailableProvider`, `get_provider` |
+| `src/claire/extract/provider.py` | LLM·임베딩 프로토콜과 팩토리 | `Provider`(Protocol), `MockProvider`, `UnavailableProvider`, `ServerEmbedOnlyProvider`, `get_provider`, `get_embed_provider` |
 | `src/claire/extract/gemini_provider.py` | Gemini API, 자격 지문별 호출 락, 키 거부 판정 | `GeminiProvider`, `_call`, `_call_state`, `_CALL_LOCK`, `_LAST_CALL`, `_is_key_rejection`, `_is_retryable`, `_is_daily_quota` |
 | `src/claire/extract/classifier.py` | 저비용 분류용 프로바이더 선택 | `get_lowest_effort_provider`, `parse_effort_score` |
 | `src/claire/extract/transcript/factory.py` | STT 팩토리 | `get_transcript_provider`, `UnavailableTranscriptProvider` |
@@ -66,7 +66,7 @@
 1. **관리자 (`account_id=None` 또는 관리자 계정)**: `admin_context(settings)`를 반환하며 `providers.json`의 프로바이더와 키를 그대로 쓴다.
 2. **멤버, 자기 키 있음**: `source="byok"`. 등록된 API 키의 프로바이더(`gemini`)를 쓴다.
 3. **멤버, 자기 키 없음**: `source="tier"`. 관리자가 정의한 서버 등급(`load_server_tier`)의 설정을 쓴다.
-4. **서버 등급이 `none`(D6 기본값)**: `source="none"`, `provider="none"`. LLM 단계가 `ProviderNotConfigured`로 실패한다.
+4. **서버 등급이 `none`(D6 기본값)**: `source="none"`, `provider="none"`. LLM·STT·VLM·검색 AI 요약 단계는 `ProviderNotConfigured`로 실패한다. 단, 임베딩 팩토리(`get_embed_provider`)는 `Settings.server_gemini_api_key`를 `ServerEmbedOnlyProvider`로 감싸 `extract_submit` 엔티티 임베딩과 하이브리드 벡터 검색에만 제공한다(LLM 메서드 호출은 `ProviderNotConfigured`로 fail-closed 차단).
 
 `settings_for_context(settings, ctx)`는 기본 `Settings`의 사본에 컨텍스트(`provider`, `api_key`, `model`, `effort`, `stt_provider`, `vlm_provider`, 기능 플래그)를 입힌 새 설정을 반환하며, 기존 팩토리(`get_provider` 등)가 이 사본을 받아 동작한다.
 
@@ -109,10 +109,11 @@
 
 ### 3.3 폴백 없음 원칙 (No Fallbacks, Principle C2)
 
-- 멤버의 API 키가 인증 실패(401/403) 등으로 거부되면 `ProviderKeyRejected`가 발생한다. **서버 등급 등 다른 경로로 자동 폴백하지 않는다.**
+- 멤버의 API 키가 인증 실패(401/403) 등으로 거부되면 `ProviderKeyRejected`가 발생한다. **LLM과 벡터 임베딩 모두 서버 등급이나 서버 관리자 키로 자동 폴백하지 않는다(C2 엄격 적용).**
 - 멤버의 일 적재 한도나 월 토큰 예산이 소진되면 `ProviderBudgetExceeded`가 발생하며 실패한다.
-- 서버 등급이 `none`인 멤버가 LLM 작업을 시도하면 `ProviderNotConfigured`로 실패한다.
+- 서버 등급이 `none`이고 개인 키가 없는 멤버가 LLM·STT·VLM·검색 AI 요약 작업을 시도하면 `ProviderNotConfigured`로 실패한다.
   - 원문 저장과 FTS 색인은 정상 동작하며(A1), `raw_inbox`에 오류로 남는다. 키를 등록한 뒤 `replay-failed`로 다시 적재할 수 있다.
+  - 에이전트 클라이언트 `extract_submit`과 하이브리드 벡터 검색(`retrieval.query.search(..., embed_provider=...)`)의 벡터 임베딩은 `get_embed_provider`가 `ServerEmbedOnlyProvider`로 서버 관리자 Gemini API 키를 사용하며, 회원 `monthly_tokens=0` 예산 훅은 임베딩에 붙이지 않는다.
 - 모든 정책 예외(`ProviderPolicyError`)는 기계 판독용 `code`와 사용자 화면용 복구 안내 문구인 `remedy`를 제공한다.
 
 ### 3.4 STT·VLM
@@ -128,7 +129,7 @@
 
 ### 4.1 Gemini (`GeminiProvider`)
 
-- **[코드] 자격 지문별 호출 락 분리**: 모든 호출은 `_call()`을 거친다. 프로세스 전역 잠금 대신 자격 지문(`credential_key`: `"admin"`, `"byok:<fingerprint>"`, `"tier"`) 단위로 `_CallState`를 분리하여 격리한다(`_call_state(credential_key)`).
+- **[코드] 자격 지문별 호출 락 및 임베딩 스로틀 분리**: 모든 호출은 `_call()`을 거친다. 프로세스 전역 잠금 대신 자격 지문(`credential_key`: `"admin"`, `"byok:<fingerprint>"`, `"tier"`, `"server_embed"`) 단위로 `_CallState`를 분리하여 격리한다(`_call_state(credential_key)`). 임베딩 호출은 LLM 4초 `min_interval` 버킷과 분리된 전용 임베딩 스로틀을 사용해 배치 임베딩 지연을 방지하고 429/5xx 지수 백오프 재시도를 유지한다.
   - 한 계정의 BYOK 호출이나 429 레이트 리밋 백오프가 다른 계정이나 관리자의 호출을 블로킹하지 않는다.
   - 하위 호환을 위해 `_CALL_LOCK`, `_LAST_CALL`은 관리자(`"admin"`)의 throttle 상태를 가리킨다.
 - **[코드] 재시도와 키 거부**:
@@ -143,7 +144,7 @@
 
 **[코드]** `src/claire/extract/gemini_provider.py`, `src/claire/store/vectors.py`, `src/claire/store/knowledge_base.py`, `src/claire/extract/resolver.py`. 설계 §10.4 (P4 L4-a3), `AED6`, `AED7`, `AED10`, `AED11` (`AE6a`–`AE6d` 구현 2026-11-21).
 
-- **듀얼 버전 어댑터 및 3072차원 기준(`AE6a`, `AED10`)**: `GeminiProvider.embed`는 `classify_gemini_embed_model`로 모델을 라우팅한다. `gemini-embedding-2`(`v2_prompt`)는 `EmbedContentConfig(output_dimensionality=3072)`만 전달하고 `task_type`/`title`을 프롬프트 접두사(`format_v2_embed_prompt`)로 인코딩한다. `gemini-embedding-001`(`v1_param`, 공식 EOS 2028-05-14)는 SDK `task_type`/`title`을 유지하며 비-3072 차원 시 L2 정규화를 수행한다. 폐기 모델(`gemini-embedding-2-preview`, `text-embedding-004` 등)은 `ValueError`로 fail-closed 차단한다(`C2`). `embed_many`(`types.Content` 래핑)와 `embed_batch_job`(`client.batches.create_embeddings`)으로 배치 적재를 지원한다.
+- **듀얼 버전 어댑터 및 3072차원 기준(`AE6a`, `AED10`)**: `GeminiProvider.embed`는 `classify_gemini_embed_model`로 모델을 라우팅한다. `gemini-embedding-2`(`v2_prompt`)는 `EmbedContentConfig(output_dimensionality=3072)`만 전달하고 `task_type`/`title`을 프롬프트 접두사(`format_v2_embed_prompt`)로 인코딩한다. `gemini-embedding-001`(`v1_param`, 공식 EOS 2028-05-14)는 SDK `task_type`/`title`을 유지하며 비-3072 차원 시 L2 정규화를 수행한다(`embed_many` 다건 배치에서 항목별 제목이 다를 때는 단일 공유 `EmbedContentConfig.title`을 덮어쓰지 않고 생략한다). 폐기 모델(`gemini-embedding-2-preview`, `text-embedding-004` 등)은 `ValueError`로 fail-closed 차단한다(`C2`). `embed_many`(`types.Content` 래핑)와 `embed_batch_job`(`client.batches.create_embeddings`)으로 배치 적재를 지원한다.
 - **v39 다중 공간 스키마 및 검색 격리(`AE6b`)**: `embedding_spaces` 레지스트리와 `knowledge_bases.active_space_id`·`target_space_id`, `embeddings(owner_id, kb_id, space_id)` 복합 키를 사용한다. `VectorStore.search`와 `VectorStore.count`는 `active_space_id` 행만 조회해 그림자 전환 중 공간 혼합을 차단한다.
 - **무중단 그림자 전환·Dual-Embed·EOS fail-closed 퇴역(`AE6d`, `AED7`)**: `claire re-embed --target-space <space_id|model> --mode batch|sync`가 `target_space_id`에 그림자 벡터를 백필하는 동안 실시간 엔티티 생성·병합은 `sync_entity_space_embeddings`로 활성/목표 공간에 동시 임베딩(Dual-Embed)된다. `--calibrate`로 4계층 임계값(`0.93 / 0.72 / 0.70 / 0.55`) 분포를 검증한 뒤 `--cutover`로 `active_space_id`를 원자 전환하고 구 벡터를 정리한다. 활성 공간이 `eos_retired`이면 `VectorStore.search`와 `retrieval.query.search`는 퇴역 모델을 호출하지 않고 FTS 전용(`via == ["fts"]`)으로 강등된다(`C2`).
 - **[code] Fixed model and the model of a knowledge base (`EMD1`, `EMW1`–`EMW6`, 2026-12-07).** The server embeds a knowledge base with no pin with the fixed model `gemini-embedding-001`. Each read and write of a knowledge base takes the model of its pin (its active space; `vectors.kb_embed_pin`): the ingest, the agent client submit, the merge job of a contribution, and the hybrid search. A knowledge base pinned to `gemini-embedding-2` thus keeps its vector candidates, the vectors of new entities, and the vector hits in the search. The pin is used only when the provider can make its vectors (the Gemini provider serves `gemini-embedding-001` and `gemini-embedding-2`, `vectors.GEMINI_SERVED_EMBED_MODELS`); otherwise the store refuses the vectors as before, and a contribution fails with `embedding_model_unavailable`. The mark `reembed_required` stays: it shows a pin that is not the fixed model. `re-embed --target-space` and `--cutover` are tools of the review of a later model change ([`EMBEDDING_MODEL_CHANGE_DESIGN.md`](../design/EMBEDDING_MODEL_CHANGE_DESIGN.md) §7), not an operation.

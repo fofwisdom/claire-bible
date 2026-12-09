@@ -39,11 +39,12 @@ test('pipeline page: Gemini Neon 5-stage spine, mode toggle, 5-gate meter, admin
   await graphCard.locator('[data-p4-gate-preset="border"]').click();
   await expect(graphCard.locator('[data-p4-gate-result]')).toContainText('Gate 4');
 
-  // Toggle 서버 API <-> 에이전트 클라이언트 (borderline 0.84 skips Gate 4 and routes to Gate 5 in client mode)
+  // Toggle 서버 API <-> 에이전트 클라이언트 (borderline 0.84 skips Gate 4 and routes to Gate 5 in client mode without cross-doc relation_judge)
   await graphCard.locator('[data-p4-mode="client"]').click();
   await expect(graphCard.locator('[data-p4-mode="client"]')).toHaveAttribute('aria-pressed', 'true');
   await expect(graphCard.locator('[data-jev-pill]')).toHaveCount(0);
   await expect(graphCard.locator('[data-p4-gate-result]')).toContainText('Gate 5');
+  await expect(graphCard.locator('[data-p4-gate-result]')).not.toContainText('(+관계 후보)');
   await graphCard.locator('[data-p4-mode="provider"]').click();
   await expect(graphCard.locator('[data-jev-pill]')).toBeVisible();
   await expectNoRawKeys(page);

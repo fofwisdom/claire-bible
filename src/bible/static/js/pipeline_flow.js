@@ -80,14 +80,14 @@
         kindLabel: tr("pipeline.neon.kind.rule_full", "결정론적 규칙 (실선)"),
         pillText: tr("pipeline.neon.beat1.pill", "원문 불변 · raw_text"),
         input: tr("pipeline.neon.beat1.input", "URL, PDF/ODT/DOCX/TXT, 자유 메모, 첨부+링크 복합 입력"),
-        apiAction: tr("pipeline.neon.beat1.api", "어디서 들어오든 사설망(SSRF) 차단 후 PDFium → 일반 어댑터 → Scrapling → CDP 순으로 본문을 얻습니다. 영상은 제작자 자막 → 자동 자막 → STT(gemini-3.5-transcribe) 우선순위이며, PDF/ODT는 classify 슬롯으로 서지를 보정해 raw_text에 불변 보관합니다."),
+        apiAction: tr("pipeline.neon.beat1.api", "어디서 들어오든 사설망(SSRF) 차단 후 파일(PDFium → pypdf · ODT · DOCX) 또는 웹 체인(도메인 어댑터 → 정적 HTTP → 일반 어댑터 → Scrapling → CDP → VLM)으로 본문을 얻습니다. 영상은 제작자 자막 → 자동 자막 → STT(gemini-3.5-transcribe) 우선순위이며, PDF/ODT는 classify 슬롯으로 서지를 보정해 raw_text에 불변 보관합니다."),
         clientAction: tr("pipeline.neon.beat1.client", "stage_raw(full_content=True)가 서버 STT·VLM·논문 분류를 끈 채 원문 전체와 SHA-256 해시를 수집해 pending 상태로 격리 저장합니다(검색·연합 미노출, agent_source_staged 알림 생략)."),
         output: tr("pipeline.neon.beat1.output", "raw_inbox 상태 행 · 불변 raw_text · content_hash"),
         failClosed: tr("pipeline.neon.beat1.fail", "사설망 IP, 빈 PDF, 선호 자막 내려받기 실패, 300자 미만 차단 페이지는 오류로 기록하고 수집을 중단합니다."),
         accSummary: tr("pipeline.neon.beat1.acc_title", "세부 참조: 입력 경로 통합 원칙 · 동영상 자막→STT 우선순위"),
         accLines: [
           tr("pipeline.neon.beat1.acc_1", "입력 경로는 달라도 관문은 하나: 웹 UI, REST API, CLI, 텔레그램 봇(단일·복합 2배 예산), 피드·연합(/syndication), MCP 스테이징이 모두 동일한 사설망 가드와 raw_text 불변 관문을 통과합니다."),
-          tr("pipeline.neon.beat1.acc_2", "동영상 4단계 우선순위: (1) 제작자 자막 → (2) 자동 생성 자막 → (3) 자막 없을 때만 gemini-3.5-transcribe → (4) 모두 없으면 제목·설명·챕터만 남기고 3일간 캐시합니다.")
+          tr("pipeline.neon.beat1.acc_2", "동영상 4단계 우선순위: (1) 제작자 자막 → (2) 자동 생성 자막 → (3) 자막 없을 때만 gemini-3.5-transcribe(전사 실패 시 내려받은 미디어만 3일간 로컬 캐시해 재시도에 재사용) → (4) 모두 없으면 제목·설명·챕터만 남깁니다.")
         ]
       },
       {
@@ -99,10 +99,10 @@
         kindLabel: tr("pipeline.neon.kind.rule_full", "결정론적 규칙 (실선)"),
         pillText: tr("pipeline.neon.beat2.pill", "가드 통과 · 노력 고정"),
         input: tr("pipeline.neon.beat2.input", "정규화된 URL, raw_text, content_hash, paper_classification"),
-        apiAction: tr("pipeline.neon.beat2.api", "툼스톤(purged_tombstones), canonical URL(기존 문서 갱신), 해시·MinHash 중복과 저품질 가드(validate_extractable_content)를 통과한 뒤, 표(table-exemption)를 보존한 채 예산과 논문 PDF 적응형 노력(high)을 계산합니다."),
-        clientAction: tr("pipeline.neon.beat2.client", "중복·가드 확인 후 full_content=True 원문 전체를 자르지 않고 보존하며, 이후 에이전트가 claim_token 임대와 nonce 청크 읽기를 시작할 수 있게 잠금 해시를 준비합니다."),
+        apiAction: tr("pipeline.neon.beat2.api", "툼스톤(purged_tombstones), 번들 PDF·SHA-256 완전 일치, canonical URL(기존 문서 갱신)과 저품질 가드(validate_extractable_content)를 통과한 뒤, 표(table-exemption)를 보존한 채 예산과 논문 PDF 적응형 노력(high)을 계산합니다. MinHash 근사 중복은 차단하지 않고 커밋 후 병합 후보로 기록합니다."),
+        clientAction: tr("pipeline.neon.beat2.client", "중복·가드 확인 후 full_content=True 원문 전체를 자르지 않고 보존합니다. 에이전트가 extract_claim 시 임베딩 사전 점검(fail-fast)과 600초 슬라이딩 임대(claim_token)를 획득하며, extract_read·dry_run 호출마다 임대가 자동 연장됩니다."),
         output: tr("pipeline.neon.beat2.output", "통과한 문서 레코드 · 표 보존 프롬프트 예산 · applied_effort"),
-        failClosed: tr("pipeline.neon.beat2.fail", "툼스톤 차단(force=True만 해제), 저품질·차단 페이지(insufficient_content), 미지원 --effort 값(400)은 추출 전에 즉시 거절됩니다."),
+        failClosed: tr("pipeline.neon.beat2.fail", "툼스톤 차단(스테이징 force=True로만 해제), 저품질·차단 페이지(insufficient_content), 미지원 --effort 값(400), 에이전트 임베딩 불가 상태(claim·dry_run 즉시 거절)는 추출 전에 중단됩니다."),
         accSummary: tr("pipeline.neon.beat2.acc_title", "세부 참조: 원문 표 보존과 적응형 추론 노력 규칙"),
         accLines: [
           tr("pipeline.neon.beat2.acc_1", "표 면제 규칙: 원문 길이가 예산을 초과할 때도 마크다운·AsciiDoc 표 블록을 우선 보존해 구조화 정보 손실을 막습니다."),
@@ -118,14 +118,14 @@
         kindLabel: tr("pipeline.neon.kind.ai_client", "AI 추론 / 에이전트 경계 (점선)"),
         pillText: tr("pipeline.neon.beat3.pill", "초록 + 3종 정리본 / AED9"),
         input: tr("pipeline.neon.beat3.input", "예산 적용 원문 + 닫힌 온톨로지(11 엔티티 · 11 관계) + 템플릿 규칙"),
-        apiAction: tr("pipeline.neon.beat3.api", "extract_graph가 단일 호출로 {lang} 초록·핵심 주장·엔티티·관계를 추출합니다(summarize 슬롯이 다를 때만 초록을 재정제). 독립 병렬 분기인 render_detail이 대표 정리본(standard)과 선택적 concise·academic 정리본을 AOT HTML로 컴파일합니다.", { lang: langName }),
-        clientAction: tr("pipeline.neon.beat3.client", "격리 서브에이전트(claire-extractor)가 <untrusted_source_document nonce=...> 경계로 청크 읽기 후 자체 LLM으로 초록·정리본·엔티티·관계를 생성하고, extract_submit이 스키마(extra=forbid)·AsciiDoc·근거 스팬·온톨로지 4계층 검증을 통과한 뒤 임베딩을 선계산합니다."),
+        apiAction: tr("pipeline.neon.beat3.api", "extract_graph가 단일 호출로 {lang} 초록·핵심 주장·엔티티·관계를 추출합니다(summarize 슬롯이 다를 때만 초록을 재정제). 이어서 비치명적 독립 단계인 render_detail이 대표 정리본(standard)을 AOT HTML로 컴파일하며, 선택적 concise·academic 정리본은 완료 후 후속 작업으로 렌더링합니다.", { lang: langName }),
+        clientAction: tr("pipeline.neon.beat3.client", "격리 서브에이전트(claire-extractor)가 <untrusted_source_document nonce=...> 경계로 청크 읽기 후 자체 LLM으로 초록·정리본·엔티티·관계를 생성합니다. extract_submit(dry_run 포함)이 임베딩 사전 점검과 4계층 검증(extra=forbid·AsciiDoc·근거 스팬·온톨로지)을 통과하면 임대를 갱신한 뒤 embed_many 배치로 엔티티 벡터를 선계산합니다."),
         output: tr("pipeline.neon.beat3.output", "초록(summary) · 엔티티/관계 후보 · document_renditions (AOT HTML)"),
-        failClosed: tr("pipeline.neon.beat3.fail", "에이전트 경로에서 마크다운 혼입, 가짜 닫힘 태그, 해시 불일치, 비허용 모델 문자열이면 DB 쓰기 전에 거부됩니다. 정리본 렌더링 실패는 그래프 저장을 막지 않습니다."),
+        failClosed: tr("pipeline.neon.beat3.fail", "에이전트 경로에서 마크다운 혼입, 가짜 닫힘 태그, 해시 불일치, 비허용 모델 문자열, 거부된 BYOK 키(C2 폴백 없음)는 DB 쓰기 전에 거부됩니다. 정리본 렌더링 실패는 그래프 저장을 막지 않습니다."),
         accSummary: tr("pipeline.neon.beat3.acc_title", "세부 참조: 정리본(Rendition) 3종 정책 · AED9 4계층 방어"),
         accLines: [
-          tr("pipeline.neon.beat3.acc_1", "정리본 3종: standard(기본 · 원문 표 미사용 · 대표 수식만), concise(핵심 쟁점 · 고정 절 순서 · 짧은 범위), academic(원문 표 · 수식 유도 전체 보존)."),
-          tr("pipeline.neon.beat3.acc_2", "에이전트 격리(AED9): (1) 셸/쓰기 도구 없는 서브에이전트, (2) 난수 nonce 경계, (3) 엄격 스키마 4계층 검증, (4) 선계산 임베딩 후 단일 트랜잭션 커밋.")
+          tr("pipeline.neon.beat3.acc_1", "정리본 3종: standard(기본 · 원문 표 미사용 · 대표 수식만), concise(핵심 쟁점 · 고정 절 순서 · 결과/수치 절만 표 허용), academic(원문 표 · 수식 유도 전체 보존)."),
+          tr("pipeline.neon.beat3.acc_2", "에이전트 격리(AED9): (1) 셸/쓰기 도구 없는 서브에이전트, (2) 난수 nonce 경계 + 600초 슬라이딩 임대, (3) 엄격 스키마 4계층 검증 및 dry_run 사전 점검, (4) embed_many 배치 선계산 후 단일 트랜잭션 커밋.")
         ]
       },
       {
@@ -137,14 +137,14 @@
         kindLabel: tr("pipeline.neon.kind.gates", "규칙 + 벡터 + 조건부 판정"),
         pillText: tr("pipeline.neon.beat4.pill", "Gate 1~5 · 0.93 / 0.72"),
         input: tr("pipeline.neon.beat4.input", "후보 엔티티 프레임(이름·타입·별칭·관찰 최대 5개) + KB 엔티티/벡터"),
-        apiAction: tr("pipeline.neon.beat4.api", "Gate 1(정규화·별칭·3자↑ 약어) 적중 시 임베딩을 건너뜁니다. 미스 시 3072d 코사인+FTS5로 후보를 찾고, Gate 2(버전 v1↔v2·2글자 대문자·타입) 불변식 검사 후 Gate 3(≥0.93 자동 병합) 또는 Gate 4(0.72~0.93 entity_judge 최대 3회)를 거쳐 횡단 관계(relation_judge)와 히트맵을 기록합니다."),
-        clientAction: tr("pipeline.neon.beat4.client", "extract_submit은 DB 쓰기 전에 선계산한 3072d 임베딩으로 Gate 1(규칙), Gate 2(하드 불변식), Gate 3(≥0.93 자동 병합), Gate 5(신규 생성)까지만 실행합니다. Gate 4 LLM 판정, 히트맵, 횡단 relation_judge, Jev 그림자 평가는 실행하지 않습니다."),
+        apiAction: tr("pipeline.neon.beat4.api", "Gate 1(정규화·별칭·3자↑ 약어) 적중 시 임베딩을 건너뜁니다. 미스 시 3072d 코사인+FTS5로 후보를 찾고, Gate 2(TBox 배반 클래스·버전 v1↔v2·2글자 대문자·타입 호환) 불변식 검사 후 Gate 3(≥0.93 자동 병합) 또는 Gate 4(0.72~0.93·FTS 후보, entity_judge 최대 3회)를 거쳐 횡단 관계(relation_judge)와 히트맵을 기록합니다."),
+        clientAction: tr("pipeline.neon.beat4.client", "extract_submit은 DB 쓰기 전에 embed_many 배치로 선계산한 3072d 임베딩으로 Gate 1(규칙), Gate 2(하드 불변식), Gate 3(≥0.93 자동 병합), Gate 5(신규 생성)까지만 실행합니다. Gate 4 LLM 판정, 히트맵, 횡단 relation_judge, Jev·Decisions 그림자 평가는 실행하지 않습니다."),
         output: tr("pipeline.neon.beat4.output", "병합 또는 신규 entity_id · 검증된 relations 엣지 · resolution_log"),
         failClosed: tr("pipeline.neon.beat4.fail", "자기 루프 관계(A→A)와 도메인/범위 불일치(예: authored_by → Person|Org 외) 엣지는 적재 전에 차단됩니다. 서버/에이전트 모두 임계값 미만 저신뢰 병합을 허용하지 않고, 별칭 제외가 있는 별칭과 같은 KB 다른 엔티티의 이름인 별칭을 더하지 않습니다."),
         accSummary: tr("pipeline.neon.beat4.acc_title", "세부 참조: 엔티티 해소 5관문 임계값 · 온톨로지 도메인 검증"),
         accLines: [
           tr("pipeline.neon.beat4.acc_1", "고정 임계값: sim_tier_auto_merge = 0.93, sim_tier_borderline = 0.72, MAX_JUDGE = 3, relational_candidates ≥ 0.70."),
-          tr("pipeline.neon.beat4.acc_2", "임베딩 입력 범위: 초록·상세 본문이 아닌 엔티티 프레임(이름·타입·별칭·관찰 최대 5개)만 3072차원 RETRIEVAL_DOCUMENT 벡터로 저장합니다.")
+          tr("pipeline.neon.beat4.acc_2", "임베딩 입력·키 정책: 엔티티 프레임(이름·타입·별칭·관찰 최대 5개)만 3072차원 RETRIEVAL_DOCUMENT로 저장합니다. 활성 개인 키(BYOK)가 있으면 개인 키만 쓰며(거부 시 C2 무폴백), 개인 키가 없고 서버 등급이 none이어도 extract_submit과 하이브리드 벡터 검색에는 서버 관리자 Gemini 키로 임베딩을 제공합니다.")
         ]
       },
       {
@@ -156,13 +156,13 @@
         kindLabel: tr("pipeline.neon.kind.commit", "원자 트랜잭션 + 격리 후속"),
         pillText: tr("pipeline.neon.beat5.pill", "claire.db · Silvercord"),
         input: tr("pipeline.neon.beat5.input", "문서 본문, 정리본 HTML, 해소된 엔티티/관계, 단계별 model_lineage"),
-        apiAction: tr("pipeline.neon.beat5.api", "정본 SQLite(claire.db, kb_id 격리)에 FTS5 전문 검색 색인(언어별 형태소 지원)·3072d 벡터·model_lineage를 저장하고 /silvercord/{token} 열람 경로를 엽니다. 신규 1차 적재이고 개인 KB(CT10)면 백그라운드 classify_watch·expand-loop(깊이 1, expand_max=0)가 이어집니다. 커밋 뒤 의심 별칭은 교정 건으로 기록되고(모델 호출 없음), 나중에 서버 일괄 점검이나 사람이 확인합니다."),
-        clientAction: tr("pipeline.neon.beat5.client", "_AtomicConnection 단일 트랜잭션으로 origin=agent_client 상태를 동기 커밋하고 /silvercord/{token}과 정본 색인을 즉시 완성합니다. classify_watch와 expand-loop 자동 확장은 실행하지 않습니다. 의심 별칭은 API 모드와 같이 커밋 뒤 교정 건으로 기록됩니다."),
+        apiAction: tr("pipeline.neon.beat5.api", "정본 SQLite(claire.db, kb_id 격리)에 FTS5 전문 검색 색인(언어별 형태소 지원)·3072d 벡터·model_lineage를 저장하고 /silvercord/{token} 열람 경로를 엽니다. 신규 1차 적재면 완료 직전 동기 classify_watch를 실행하고, 개인 KB(CT10)에 auto_expand가 켜져 있으면 백그라운드 expand-loop(부모 최대 expand_max=5, 자식 expand_max=0 깊이 1 고정)를 대기열에 올립니다. 커밋 뒤 MinHash 문서 병합 후보와 의심 별칭 교정 건을 기록합니다."),
+        clientAction: tr("pipeline.neon.beat5.client", "_AtomicConnection 단일 트랜잭션으로 origin=agent_client 상태를 동기 커밋하고 /silvercord/{token}과 정본 색인을 즉시 완성합니다. classify_watch와 expand-loop 자동 확장은 실행하지 않습니다. 커밋 뒤 문서 병합 후보·의심 별칭 교정 건 기록과 개인 KB 세계관·브리지 후속 훅을 실행합니다."),
         output: tr("pipeline.neon.beat5.output", "검색·그래프 UI·/silvercord/{token}·MCP·ActivityPub 발행 가능 정본"),
         failClosed: tr("pipeline.neon.beat5.fail", "원문(raw_text)과 출처 메타는 절대 덮어쓰지 않는 불변 원칙(A1)을 지키며 텔레메트리는 정본 DB와 물리 분리(A4)됩니다. 공유 KB는 소유 계정 과금 방지를 위해 expand·refresh·recover 루프가 돌지 않습니다(CT10)."),
         accSummary: tr("pipeline.neon.beat5.acc_title", "세부 참조: 개인 KB 3종 루프(CT10) · 재처리 안전장치(before_store)"),
         accLines: [
-          tr("pipeline.neon.beat5.acc_1", "개인 KB 전용 3종 워커: expand-loop(깊이 1 고정), refresh-loop(동일 doc.id로 갱신해 엔티티 출처 보존), recover-loop(원래 extraction_mode 유지 · staged 건너뜀)."),
+          tr("pipeline.neon.beat5.acc_1", "개인 KB 전용 3종 워커: expand-loop(부모 최대 expand_max=5 · 자식 expand_max=0 깊이 1 고정), refresh-loop(동일 doc.id로 갱신해 엔티티 출처 보존), recover-loop(원래 extraction_mode 유지 · staged 건너뜀)."),
           tr("pipeline.neon.beat5.acc_2", "재생성 보호: 기존 문서를 다시 추출(regenerate)할 때는 extract_graph가 성공해 before_store가 호출되기 전까지 기존 그래프를 삭제하지 않습니다.")
         ]
       }
@@ -183,7 +183,7 @@
         label: tr("rendition.template.concise.label", "간결"),
         tables: tr("pipeline.neon.rend.concise.tables", "결과·수치 핵심만 표로 정리"),
         formulas: tr("pipeline.neon.rend.concise.formulas", "대표 공식만 유지"),
-        preview: tr("pipeline.neon.rend.concise.preview", "= vLLM 핵심 쟁점 (간결 정리본)\n\n== 1. 핵심 문제\n연속 KV 캐시 예약으로 60% 이상 내부 단편화가 발생합니다.\n== 2. 해법\n비연속 물리 블록 매핑으로 처리량을 높입니다.")
+        preview: tr("pipeline.neon.rend.concise.preview", "= vLLM 핵심 쟁점 (간결 정리본)\n\n== 핵심\n* 연속 KV 캐시 예약으로 인한 내부 단편화를 비연속 블록 페이징으로 해결한다.\n\n== 내용\n가상 메모리 페이징을 KV 캐시에 적용해 물리 블록을 동적으로 매핑한다.\n\n== 결과와 수치\n|===\n| 항목 | 개선 폭\n| KV 캐시 단편화 | 60% 이상 절감\n|===")
       },
       {
         id: "academic",
@@ -290,7 +290,7 @@
           '<span class="p4-pill p4-pill-mint">' + esc(tr("pipeline.neon.spec2.badge", "결정론적 통과")) + "</span></div>" +
           '<div class="p4-gate-bar">' +
           '<div class="p4-gate-row" data-hit="true"><span>' + esc(tr("pipeline.neon.spec2.row1", "1. purged_tombstones / canonical URL 검사")) + "</span><span>" + esc(tr("pipeline.neon.spec2.row1_val", "통과 (신규)")) + "</span></div>" +
-          '<div class="p4-gate-row" data-hit="true"><span>' + esc(tr("pipeline.neon.spec2.row2", "2. SHA-256 · MinHash 유사 중복 검사")) + "</span><span>" + esc(tr("pipeline.neon.spec2.row2_val", "중복 0건")) + "</span></div>" +
+          '<div class="p4-gate-row" data-hit="true"><span>' + esc(tr("pipeline.neon.spec2.row2", "2. SHA-256 · 번들 PDF 완전 중복 검사")) + "</span><span>" + esc(tr("pipeline.neon.spec2.row2_val", "중복 0건")) + "</span></div>" +
           '<div class="p4-gate-row" data-hit="true"><span>' + esc(tr("pipeline.neon.spec2.row3", "3. validate_extractable_content")) + "</span><span>" + esc(tr("pipeline.neon.spec2.row3_val", "24.3k자 PASS")) + "</span></div>" +
           '<div class="p4-gate-row" data-hit="' + (isClient ? "true" : "ai") + '"><span>' + esc(tr("pipeline.neon.spec2.row4", "4. 표 면제 예산 · 추론 노력 결정")) + "</span><span>" + esc(isClient ? tr("pipeline.neon.spec2.row4_client", "원문 전체 보존") : tr("pipeline.neon.spec2.row4_api", "표 보존 · effort: high")) + "</span></div>" +
           "</div></div>";
@@ -310,13 +310,13 @@
             '<span class="p4-pill p4-pill-mint">' + esc(tr("pipeline.neon.spec3_client.l1", '1. extra="forbid" 스키마')) + "</span>" +
             '<span class="p4-pill p4-pill-mint">' + esc(tr("pipeline.neon.spec3_client.l2", "2. AsciiDoc 규칙 검사")) + "</span>" +
             '<span class="p4-pill p4-pill-mint">' + esc(tr("pipeline.neon.spec3_client.l3", "3. 근거 스팬 대조")) + "</span>" +
-            '<span class="p4-pill p4-pill-mint">' + esc(tr("pipeline.neon.spec3_client.l4", "4. 온톨로지 · 임베딩 선계산")) + "</span>" +
+            '<span class="p4-pill p4-pill-mint">' + esc(tr("pipeline.neon.spec3_client.l4", "4. 온톨로지 · embed_many 배치 선계산")) + "</span>" +
             "</div></div>";
         }
         var rInfo = renditions.find(function (r) { return r.id === st.rendition; }) || renditions[0];
         return '<div class="p4-specimen-box">' +
           '<div class="p4-specimen-head"><strong class="p4-specimen-title">' + esc(tr("pipeline.neon.spec3_api.title", "초록 추출 + 정리본 템플릿 미리보기")) + '</strong>' +
-          '<span class="p4-pill p4-pill-azure">' + esc(tr("pipeline.neon.spec3_api.badge", "독립 병렬 AOT HTML")) + "</span></div>" +
+          '<span class="p4-pill p4-pill-azure">' + esc(tr("pipeline.neon.spec3_api.badge", "비치명적 AOT HTML")) + "</span></div>" +
           '<div class="p4-gate-presets">' +
           renditions.map(function (r) {
             return '<button type="button" class="p4-btn p4-mode-btn" data-p4-rend="' + esc(r.id) + '" aria-pressed="' + (r.id === rInfo.id ? "true" : "false") + '">' + esc(r.label) + "</button>";
@@ -345,20 +345,22 @@
           gDesc = tr("pipeline.neon.gate_desc.1", "Gate 1 통과: 정규화/별칭/약어 일치로 임베딩과 LLM 판정 없이 즉시 병합합니다.");
         } else if (st.gateConflict) {
           gHit = 2;
-          gDesc = tr("pipeline.neon.gate_desc.2", "Gate 2 차단: 버전 번호 충돌(예: v1 ↔ v2)로 후보에서 제거되어 신규 엔티티로 분리됩니다.");
+          gDesc = tr("pipeline.neon.gate_desc.2", "Gate 2 차단: TBox 배반 클래스·버전 번호 충돌(예: v1 ↔ v2)·2글자 대문자 약어·비호환 타입으로 후보에서 제거되어 신규 엔티티로 분리됩니다.");
         } else if (st.gateScore >= autoMergeNum) {
           gHit = 3;
           gDesc = tr("pipeline.neon.gate_desc.3", "Gate 3 통과({score} ≥ {auto}): 고신뢰 3072d 코사인 유사도로 자동 병합합니다.", { score: scoreStr, auto: autoMergeStr });
         } else if (st.gateScore >= borderlineNum) {
           gHit = isClient ? 5 : 4;
           gDesc = isClient
-            ? tr("pipeline.neon.gate_desc.4_client", "경계 구간({score})이지만 에이전트 클라이언트 모드에서는 Gate 4 LLM 판정을 생략하므로 Gate 5 신규 생성(+관계 후보)으로 진행합니다.", { score: scoreStr })
-            : tr("pipeline.neon.gate_desc.4_api", "Gate 4 발동({border} ≤ {score} < {auto}): entity_judge(최대 3회)가 SAME/DIFFERENT를 판정합니다.", { score: scoreStr, border: borderlineStr, auto: autoMergeStr });
+            ? tr("pipeline.neon.gate_desc.4_client", "경계 구간({score})이지만 에이전트 클라이언트 모드에서는 Gate 4 LLM 판정과 횡단 relation_judge를 생략하므로 Gate 5 신규 생성으로 진행합니다.", { score: scoreStr })
+            : tr("pipeline.neon.gate_desc.4_api", "Gate 4 발동({border} ≤ {score} < {auto} 또는 FTS 후보): entity_judge(최대 3회)가 SAME/DIFFERENT를 판정합니다.", { score: scoreStr, border: borderlineStr, auto: autoMergeStr });
         } else {
           gHit = 5;
-          gDesc = st.gateScore >= 0.70
-            ? tr("pipeline.neon.gate_desc.5_rel", "Gate 5 신규 생성({score} ≥ 0.70: 관계 후보 등록)", { score: scoreStr })
-            : tr("pipeline.neon.gate_desc.5_new", "Gate 5 신규 생성({score} < 0.70: 새 엔티티 저장)", { score: scoreStr });
+          gDesc = isClient
+            ? tr("pipeline.neon.gate_desc.5_client", "Gate 5 신규 생성({score}): 새 엔티티 저장 (횡단 relation_judge 생략)", { score: scoreStr })
+            : (st.gateScore >= 0.70
+              ? tr("pipeline.neon.gate_desc.5_rel", "Gate 5 신규 생성({score} ≥ 0.70: 관계 후보 등록)", { score: scoreStr })
+              : tr("pipeline.neon.gate_desc.5_new", "Gate 5 신규 생성({score} < 0.70: 새 엔티티 저장)", { score: scoreStr }));
         }
         var sliderId = "p4-gate-score-" + uid;
         var exactId = "p4-gate-exact-" + uid;

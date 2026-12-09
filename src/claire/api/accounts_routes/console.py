@@ -1570,7 +1570,15 @@ def _effective_providers_card(view: dict[str, Any] | None, usage: dict[str, Any]
             add("console.settings.providers.slot.research", model_text(research), escape(t(f"console.settings.providers.from.{research['from']}")), key="research")
         else:
             add("console.settings.providers.slot.research", "-", console_pill(t(f"console.settings.providers.reason.{research['reason']}"), tone="neutral"), key="research")
-    add("console.settings.providers.feature.embed", f'<code class="pref-mono">{escape(str(view.get("embed_model") or "-"))}</code>', escape(t("console.settings.providers.from.kb_pin")), key="embed")
+    embed_source = str(view.get("embed_source") or "")
+    embed_available = view.get("embed_available")
+    if embed_available is False:
+        embed_reason = "key_problem" if embed_source == "key_problem" else ("blocked" if embed_source == "blocked" else "not_ready")
+        embed_tone = "danger" if embed_reason in ("key_problem", "blocked") else "neutral"
+        add("console.settings.providers.feature.embed", "-", console_pill(t(f"console.settings.providers.reason.{embed_reason}"), tone=embed_tone), key="embed")
+    else:
+        embed_from_key = "console.settings.providers.from.embed_byok" if embed_source == "byok" else ("console.settings.providers.from.embed_server" if embed_source == "server" else "console.settings.providers.from.kb_pin")
+        add("console.settings.providers.feature.embed", f'<code class="pref-mono">{escape(str(view.get("embed_model") or "-"))}</code>', escape(t(embed_from_key)), key="embed")
     for kind in ("stt", "vlm"):
         media = view[kind]
         if media.get("available"):
@@ -1602,7 +1610,7 @@ def _effective_providers_card(view: dict[str, Any] | None, usage: dict[str, Any]
             (t("console.settings.providers.limits.storage"), f"{_settings_format_bytes(usage['storage_bytes'])} / {limits['storage_mb']:,} MB"),
             (
                 t("console.settings.providers.limits.monthly_tokens"),
-                f"{usage['tokens_total']:,} / {limits['monthly_tokens']:,}" if limits.get("monthly_tokens") is not None else t("console.settings.providers.limits.not_applied"),
+                f"{usage['tokens_total']:,} / {limits['monthly_tokens']:,}" if limits.get("monthly_tokens") is not None else t("console.settings.providers.limits.not_applied" if source in ("byok", "key_problem") else "console.settings.providers.limits.not_applied_none"),
             ),
         ]
         if limits.get("max_concurrency") is not None:

@@ -1,6 +1,6 @@
 """The page ``/support/pipeline`` and the shared Gemini Neon pipeline data serializer (``/about`` + ``/support/pipeline``).
 
-Each account sees the AI of its own jobs (``accounts.provider_view.describe_account_providers``). The administrator sees the AI of the server jobs (``describe_server_providers``), the Jev shadow evaluation, the pair review pre-label model, the alias correction sweep model, the model lineage of recent documents of all accounts, and the removed fallbacks. Public ``/about`` sees generic slot labels only. A member or public page has no document title of another account, no ``/admin/`` link, no ``jev-latest``, no ``records`` tab, and no ``gemini-decision-1`` row.
+Each account sees the AI of its own jobs (``accounts.provider_view.describe_account_providers``). The administrator sees the AI of the server jobs (``describe_server_providers``), the Jev shadow evaluation, the pair review pre-label model, the alias correction sweep model, the model lineage of recent documents of all accounts, and the removed fallbacks. Public ``/about`` sees generic slot labels only. A member or public page has no document title of another account, no ``/admin/`` link, no ``jev-latest``, no ``records`` tab, and no admin-only ``pair_prelabel`` / ``alias_sweep`` rows (members do see ``decisions_shadow`` per ``DECISIONS_SHADOW_DESIGN.md`` Section 7).
 """
 
 from __future__ import annotations
@@ -85,6 +85,24 @@ def _svg_media_label(media: dict[str, Any], *, strip_effort: bool = False) -> st
     return model_val
 
 
+def _svg_embed_label(view: dict[str, Any], *, viewer: ViewerRole, locale: LocaleCode) -> str:
+    """Format the embedding model label for ``member`` or ``admin`` pipeline views, reflecting ``embed_source`` and ``embed_available`` when present."""
+    embed_model = str((view or {}).get("embed_model") or "-")
+    if viewer != "member":
+        return embed_model
+    embed_available = view.get("embed_available")
+    embed_source = str(view.get("embed_source") or "")
+    source_code = str(view.get("source") or "")
+    if embed_available is False:
+        reason_key = "key_problem" if embed_source == "key_problem" else ("blocked" if embed_source == "blocked" else "not_ready")
+        return t(f"console.settings.providers.reason.{reason_key}", locale=locale)
+    if embed_source == "server" and source_code == "none":
+        return t("pipeline.neon.model_embed_server", locale=locale, model=embed_model)
+    if embed_source == "byok":
+        return t("pipeline.neon.model_embed_byok", locale=locale, model=embed_model)
+    return embed_model
+
+
 def _localized_language_name(tag: str, *, locale: LocaleCode) -> str:
     """Map a BCP-47 tag (e.g. ``ko``, ``zh-hans``) to its localized display name."""
     cleaned = str(tag or "").strip().lower() or ALWAYS_LANGUAGE
@@ -167,7 +185,7 @@ def build_pipeline_view_data(
         else:
             source_label = t("pipeline.neon.source_member", locale=active_locale, source=t(f"console.settings.providers.source.{source_code}", locale=active_locale))
         models = {slot: _svg_slot_label(slots.get(slot)) for slot in _PIPELINE_SLOTS}
-        models["embed"] = str((view or {}).get("embed_model") or "-")
+        models["embed"] = _svg_embed_label(view or {}, viewer=viewer, locale=active_locale)
         models["stt"] = _svg_media_label((view or {}).get("stt") or {})
         models["vlm"] = _svg_media_label((view or {}).get("vlm") or {}, strip_effort=True)
         models["client_llm"] = client_llm
@@ -181,6 +199,8 @@ def build_pipeline_view_data(
     return {
         "viewer": viewer,
         "sourceLabel": source_label,
+        "embedSource": "" if viewer == "public" else str((view or {}).get("embed_source") or ""),
+        "embedAvailable": None if viewer == "public" else (view or {}).get("embed_available"),
         "primaryLangName": primary_lang_name,
         "langOrder": resolved_order,
         "autoMerge": auto_merge,
@@ -279,7 +299,7 @@ def _fixed_card(view: dict[str, Any], *, admin_viewer: bool) -> str:
     rows: list[tuple[str, str]] = [
         (_k("fixed.embed_input"), escape(_k("fixed.embed_input_value"))),
         (_k("fixed.embed_store"), _code("RETRIEVAL_DOCUMENT") + " · " + escape(_k("fixed.embed_store_value"))),
-        (_k("fixed.embed_query"), _code("RETRIEVAL_QUERY")),
+        (_k("fixed.embed_query"), _code("RETRIEVAL_QUERY") + " · " + escape(_k("fixed.embed_query_value"))),
         (_k("fixed.embed_size"), _code("3072")),
         (_k("fixed.embed_model"), interpolate(escape(_k("fixed.embed_model_value")), {"model": _code(str(view.get("embed_model") or "-"))})),
         (_k("fixed.stt_model"), _code(STT_MODEL) + " · " + escape(_k("fixed.stt_model_value"))),
