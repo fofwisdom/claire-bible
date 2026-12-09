@@ -71,6 +71,7 @@ REGENERATE_SKILL_TOOLS: tuple[str, ...] = ("extract_stage", "kb_list", "doc_list
 QUERY_SKILL_TOOLS: tuple[str, ...] = ("kb_list", "kb_overview", "layer_list", "bridge_list", "entity_search", "entity_get", "graph_neighbors", "graph_path", "graph_context", "doc_list", "doc_get", "contrib_candidates")
 CLAUDE_FORBIDDEN_FRONTMATTER_KEYS: frozenset[str] = frozenset({"subagent", "mainAgent", "hooks", "mcpServers", "permissionMode", "initialPrompt"})
 CLAUDE_HOOKS_PATH = "hooks/hooks.json"
+CODEX_EXTRACTOR_REFERENCE = "references/extractor.md"
 CLAUDE_SKILL_TOOL_RE = re.compile(r"^Skill\(([a-z0-9][a-z0-9-]*:[a-z0-9][a-z0-9-]*)\)$")
 
 SECRET_OR_FORBIDDEN_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
@@ -346,7 +347,11 @@ def _demote_markdown_headings(text: str, levels: int = 1) -> str:
 
 
 def _render_codex_extractor_toml(extractor_agent: str, extractor_md: str) -> bytes:
-    """Render a Codex custom subagent TOML definition with read-only sandbox isolation."""
+    """Render the optional Codex custom agent file of the extractor.
+
+    Codex does not apply `sandbox_mode` from a custom agent file (a subagent inherits the parent sandbox).
+    The file removes the shell tool with the documented feature key `features.shell_tool`.
+    """
     body = _strip_frontmatter(extractor_md).strip()
     if '"""' in body:
         raise BuildValidationError("codex extractor developer_instructions must not contain triple double-quotes")
@@ -358,7 +363,7 @@ def _render_codex_extractor_toml(extractor_agent: str, extractor_md: str) -> byt
     toml_text = (
         f"name = {json.dumps(extractor_agent)}\n"
         f"description = {json.dumps(description)}\n"
-        'sandbox_mode = "read-only"\n'
+        "features.shell_tool = false\n"
         'developer_instructions = """\n'
         f"{body}\n"
         '"""\n'
@@ -368,6 +373,36 @@ def _render_codex_extractor_toml(extractor_agent: str, extractor_md: str) -> byt
     except tomllib.TOMLDecodeError as exc:
         raise BuildValidationError(f"failed to render valid codex agent TOML: {exc}") from exc
     return _normalize_text(toml_text)
+
+
+def _codex_skill_notes(extractor_ref: str) -> str:
+    """Return the Codex sections of the router skill: the connection check and the extractor handoff.
+
+    A Codex plugin holds skills only. It cannot hold the MCP server address of one user, a custom agent, or AGENTS.md rules.
+    Thus the skill must work with the plugin only: it tells the user how to add the `claire` server, and it starts the extractor from a reference file.
+    """
+    return (
+        "\n\n## Connection Check (do this first)\n\n"
+        "This plugin holds the skill only. The Claire tools come from an MCP server with the name `claire`, which the user adds to Codex one time.\n\n"
+        "If the Claire MCP tools (for example `kb_list` and `extract_stage`) are not available in this session, do not start a subcommand. Do only these steps:\n\n"
+        "1. Do not download archives, do not install files, and do not edit `~/.codex` or other local files by hand. Do not open Claire web pages to look for a login.\n"
+        "2. If the user did not give the address of their Claire server, ask for it. The MCP URL is that address with `/mcp` at the end (for example `https://claire.example.org/mcp`). The page `/account/mcp` of the Claire server shows it.\n"
+        "3. Tell the user to do these steps, and put the MCP URL of the user in the text:\n"
+        "   1. Open **Settings**, then select **MCP servers**.\n"
+        "   2. Select **Add server**. Enter the name `claire`, choose **Streamable HTTP**, and enter the MCP URL.\n"
+        "   3. Save the server, then select **Restart**.\n"
+        "   4. Select **Authenticate** for `claire`. The browser opens the Claire sign-in page. Sign in and approve the `readonly` and `write` scopes.\n"
+        "   5. Start a new chat and give the request again.\n"
+        "4. Tell the user that a terminal gives the same result: `codex mcp add claire --url \"<MCP URL>\"`, then `codex mcp login claire`. Run these two commands yourself only when the user tells you to run them.\n\n"
+        "If the tools are available but a call returns an authorization error, tell the user to select **Authenticate** for `claire` in **Settings** -> **MCP servers** (or to run `codex mcp login claire`).\n\n"
+        f"## Handoff to `{extractor_ref}`\n\n"
+        f"In this skill, \"invoke `{extractor_ref}`\" has this meaning:\n\n"
+        f"1. If a custom agent with the name `{extractor_ref}` is available in this session, spawn that agent.\n"
+        f"2. If not, read `{CODEX_EXTRACTOR_REFERENCE}` in the folder of this skill, spawn one subagent (the built-in `default` agent), and give it the full text of that file as its instructions.\n\n"
+        "In the two cases, the handoff prompt holds only `document_id`, `kb=\"personal\"`, the re-extraction or rendition instruction of the subcommand, and your exact active LLM model ID when you know it from the runtime or session context. Never guess or fabricate a model name. "
+        "Do not set a model for the subagent: it inherits the model of the parent session. Wait for the subagent, then report its summary. "
+        "If you cannot spawn a subagent, stop and tell the user. The top-level agent never calls `extract_read`."
+    )
 
 
 def claude_guard_hooks(extractor_ref: str, *, ingest_command: str = "/claire:ingest") -> bytes:
@@ -416,9 +451,12 @@ def _check_bundle_conformance(
     if adapter["handoff_mode"] == "forked_internal_skill" and runner_skill:
         expected_skills.add(runner_skill)
 
+    codex_extractor_reference = f"skills/{plugin_name}/{CODEX_EXTRACTOR_REFERENCE}" if ".codex-plugin/plugin.json" in bundle_files else None
     skill_files = sorted(p for p in bundle_files if p.startswith("skills/"))
     actual_skills: set[str] = set()
     for rel_skill in skill_files:
+        if rel_skill == codex_extractor_reference:
+            continue
         parts = Path(rel_skill).parts
         if len(parts) != 3 or parts[2] != "SKILL.md":
             raise BuildValidationError(f"{plugin_rel_root}/{rel_skill}: unexpected file in skills directory")
@@ -440,6 +478,8 @@ def _check_bundle_conformance(
     supports_allowed_tools = adapter["supports_allowed_tools"]
     for rel_file, data in sorted(bundle_files.items()):
         if not rel_file.endswith(".md") or not (rel_file.startswith("agents/") or rel_file.startswith("skills/")):
+            continue
+        if rel_file == codex_extractor_reference:
             continue
         repo_rel = f"{plugin_rel_root}/{rel_file}"
         try:
@@ -502,10 +542,21 @@ def _check_bundle_conformance(
             raise BuildValidationError(f"{plugin_rel_root}/{codex_agent_rel}: invalid TOML: {exc}") from exc
         if agent_cfg.get("name") != extractor_ref:
             raise BuildValidationError(f"{plugin_rel_root}/{codex_agent_rel}: name must equal {extractor_ref!r}")
-        if agent_cfg.get("sandbox_mode") != "read-only":
-            raise BuildValidationError(f"{plugin_rel_root}/{codex_agent_rel}: sandbox_mode must be 'read-only'")
-        if not str(agent_cfg.get("developer_instructions") or "").strip():
+        if "sandbox_mode" in agent_cfg:
+            raise BuildValidationError(f"{plugin_rel_root}/{codex_agent_rel}: sandbox_mode has no effect in a custom agent file and must not be set")
+        if agent_cfg.get("features") != {"shell_tool": False}:
+            raise BuildValidationError(f"{plugin_rel_root}/{codex_agent_rel}: features must be exactly shell_tool = false")
+        developer_instructions = str(agent_cfg.get("developer_instructions") or "").strip()
+        if not developer_instructions:
             raise BuildValidationError(f"{plugin_rel_root}/{codex_agent_rel}: developer_instructions must not be empty")
+        if codex_extractor_reference is None or codex_extractor_reference not in bundle_files:
+            raise BuildValidationError(f"{plugin_rel_root}: missing skills/{plugin_name}/{CODEX_EXTRACTOR_REFERENCE}")
+        if bundle_files[codex_extractor_reference].decode("utf-8").strip() != developer_instructions:
+            raise BuildValidationError(f"{plugin_rel_root}/{codex_extractor_reference}: must be equal to the developer_instructions of {codex_agent_rel}")
+        skill_text = bundle_files[f"skills/{plugin_name}/SKILL.md"].decode("utf-8")
+        for required in ("## Connection Check", CODEX_EXTRACTOR_REFERENCE, "**MCP servers**", "**Add server**", "**Authenticate**"):
+            if required not in skill_text:
+                raise BuildValidationError(f"{plugin_rel_root}/skills/{plugin_name}/SKILL.md: missing {required!r}")
 
 
 def _extract_mcp_tool_names(mcp_tools_file: Path) -> set[str]:
@@ -645,16 +696,16 @@ def _render_top_readme(market: dict[str, str], clients: list[dict[str, Any]]) ->
         "## ChatGPT (Codex App, Codex CLI, and ChatGPT Web/Desktop)",
         "",
         "- **Step-by-step guides**: [한국어 안내](./docs/chatgpt.ko.md) · [English Guide](./docs/chatgpt.en.md)",
-        f"- **GitHub Releases**: [Download `{codex_pkg}.zip`](https://github.com/{repo}/releases/latest)",
         "",
-        "1. **Codex app / CLI (full ingest, isolated extraction, and query)**: In Claire Bible **MCP Settings** (`/account/mcp`), copy the **ChatGPT (Codex) quick setup prompt** and paste it into a new Codex conversation (installs the unified `skills/claire` skill for `$claire ingest` / `$claire regenerate` / `$claire query`, `agents/claire-extractor.toml` with `sandbox_mode = \"read-only\"`, and `rules/AGENTS.md`, runs `codex mcp add claire --url ...`, and starts `codex mcp login claire`).",
-        "2. **ChatGPT web / desktop chat (read-only search)**: Enable **Developer Mode** in ChatGPT connector settings, add `https://<your-claire-server>/mcp` with OAuth, and **clear `Allow write access`** on the Claire Bible consent screen so only `readonly` is granted.",
+        f"1. **Codex app / CLI: install the plugin**: Add the marketplace **`{repo}`** in the plugin page of the Codex app (CLI: `codex plugin marketplace add {repo}`) and install **`Claire Bible`** (`claire`). The plugin holds the unified `claire` skill (`$claire ingest` / `$claire regenerate` / `$claire query`). No file download is necessary.",
+        "2. **Codex app / CLI: connect your Claire server**: Open **Settings -> MCP servers -> Add server**, enter the name `claire`, choose **Streamable HTTP**, and enter the MCP address that Claire Bible **MCP Settings** (`/account/mcp`) shows (`https://<your-claire-server>/mcp`). Save, select **Restart**, then select **Authenticate** and approve `readonly` and `write` in the browser. In a terminal, `codex mcp add claire --url ...` -> `codex mcp login claire` gives the same result. If the server is not connected, `$claire` gives these steps in the chat.",
+        "3. **ChatGPT web / desktop chat (read-only search)**: Enable **Developer Mode** in ChatGPT connector settings, add `https://<your-claire-server>/mcp` with OAuth, and **clear `Allow write access`** on the Claire Bible consent screen so only `readonly` is granted.",
         "",
         "<details>",
         "<summary>CLI &amp; Advanced Verification (Terminal / SHA256SUMS)</summary>",
         "",
         f"- Claude Code CLI: `claude plugin install claire --marketplace {repo}` -> `claude mcp add --transport http --scope user claire https://<your-claire-server>/mcp` -> `claude mcp login claire`.",
-        f"- Codex CLI: download `{codex_pkg}.tar.gz` and `SHA256SUMS` from [GitHub Releases](https://github.com/{repo}/releases/latest), install `skills/claire`, `agents/claire-extractor.toml`, and `rules/AGENTS.md` under `~/.codex/`, then run `codex mcp add claire --url \"https://<your-claire-server>/mcp\"` -> `codex mcp login claire`.",
+        f"- Codex CLI: `codex plugin marketplace add {repo}` -> install `claire` -> `codex mcp add claire --url \"https://<your-claire-server>/mcp\"` -> `codex mcp login claire`. Optional hardening: `{codex_pkg}.tar.gz` from [GitHub Releases](https://github.com/{repo}/releases/latest) holds `agents/claire-extractor.toml` (an extractor agent without the shell tool) and `rules/AGENTS.md`; see the ChatGPT guide.",
         f"- Antigravity CLI / checksum check: download `{ag_pkg}.tar.gz` and `SHA256SUMS` from [GitHub Releases](https://github.com/{repo}/releases/latest), run `sha256sum -c SHA256SUMS --ignore-missing`, extract into `~/.gemini/config/plugins/`, and add `mcpServers.claire` in `~/.gemini/config/mcp_config.json`.",
         "",
         "</details>",
@@ -688,7 +739,7 @@ def render_release_notes(market: dict[str, str], clients: list[dict[str, Any]]) 
         "",
         "- **Antigravity**: Unified `claire` skill (`claire ingest`, `claire regenerate`, `claire query`), 3 starter suggested prompts, and the isolated `claire-extractor` subagent.",
         "- **Claude**: 3 subcommand skills (`/claire:ingest`, `/claire:regenerate`, `/claire:query`), hidden forked runner (`extract-runner`), isolated `claire:extractor` subagent, and `PreToolUse` `extract_read` guard hook.",
-        "- **ChatGPT (Codex + Web/Desktop)**: Unified `claire` skill (`$claire ingest`, `$claire regenerate`, `$claire query`), isolated `claire-extractor` (`agents/claire-extractor.toml`, `sandbox_mode = \"read-only\"`), `.codex-plugin/plugin.json`, `.agents/plugins/marketplace.json`, and read-only (`readonly`) custom connector guide for ChatGPT web/desktop.",
+        "- **ChatGPT (Codex + Web/Desktop)**: Unified `claire` skill (`$claire ingest`, `$claire regenerate`, `$claire query`), extractor subagent started from the skill (`skills/claire/references/extractor.md`), optional `agents/claire-extractor.toml` without the shell tool, `.codex-plugin/plugin.json`, `.agents/plugins/marketplace.json`, and read-only (`readonly`) custom connector guide for ChatGPT web/desktop.",
         "",
         "## Which file do I need? / 어떤 파일을 내려받으면 되나요?",
         "",
@@ -696,7 +747,7 @@ def render_release_notes(market: dict[str, str], clients: list[dict[str, Any]]) 
         "| :--- | :--- | :--- |",
         f"| **Antigravity (GUI)** | Claire `/account/mcp`에서 빠른 설치 문구를 복사해 채팅창에 붙여넣거나 아래 `.zip`을 내려받아 `plugins/claire`로 설치하고 `mcp_config.json`에 `claire` 서버를 병합하세요. | **`{ag_asset}`** |",
         f"| **Claude** | 파일을 내려받을 필요가 없습니다. Claude 데스크톱 앱의 플러그인 화면에서 마켓플레이스 `{repo}`를 추가해 **`claire`** 플러그인을 설치하고, Claire `/account/mcp`의 Claude 빠른 설정 문구를 붙여넣으세요. | 없음 (No download needed) |",
-        f"| **ChatGPT (Codex)** | Claire `/account/mcp`에서 **ChatGPT (Codex) 빠른 설정 문구**를 복사해 Codex에 붙여넣거나 아래 `.zip`을 내려받아 `~/.codex/`에 설치하고 `codex mcp add claire --url ...` · `codex mcp login claire`를 실행하세요. (ChatGPT 웹/데스크톱은 `readonly` 커넥터 연결) | **`{codex_asset}`** |",
+        f"| **ChatGPT (Codex)** | 파일을 내려받을 필요가 없습니다. Codex 앱의 플러그인 화면에서 마켓플레이스 `{repo}`를 추가해 **`Claire Bible`** 플러그인을 설치하고, **Settings(설정) → MCP servers → Add server**에서 Claire `/account/mcp`의 MCP 주소를 `claire` 이름으로 등록한 뒤 **Authenticate**를 누르세요. (ChatGPT 웹/데스크톱은 `readonly` 커넥터 연결) | 없음 (No download needed). 선택 보강용: `{codex_asset}` |",
         "",
         "## Antigravity Quick Setup (3 Steps)",
         "",
@@ -900,10 +951,7 @@ def build_marketplace(source_dir: Path, *, mcp_tools_file: Path | None = None) -
                 "  3. Never guess or fabricate a model name; omit it only when unavailable."
             )
         elif target == "codex":
-            model_handoff_note = (
-                "\n\n## Subagent Model Inheritance & Model Name Handoff\n\n"
-                f"- Invoke `{extractor_ref}` inheriting the parent session's active model (keep `model` unset in `agents/{extractor_agent}.toml`) and pass your exact active LLM model ID in the handoff prompt when known from runtime/session context; never guess or fabricate a model name."
-            )
+            model_handoff_note = _codex_skill_notes(extractor_ref)
         else:
             model_handoff_note = ""
 
@@ -924,7 +972,7 @@ def build_marketplace(source_dir: Path, *, mcp_tools_file: Path | None = None) -
             "EXTRACT_QUEUE_REF": f"{tool_prefix}extract_queue",
             "EXTRACTOR_AGENT": extractor_agent,
             "EXTRACTOR_REF": extractor_ref,
-            "EXTRACTOR_PATH": extractor_path,
+            "EXTRACTOR_PATH": CODEX_EXTRACTOR_REFERENCE if target == "codex" else extractor_path,
             "EXTRACTOR_TOOLS": extractor_tools,
             "EXTRACTOR_FRONTMATTER": extractor_frontmatter,
             "EXTRACTOR_MCP_NOTE": extractor_mcp_note,
@@ -1023,6 +1071,7 @@ def build_marketplace(source_dir: Path, *, mcp_tools_file: Path | None = None) -
                 extractor_agent,
                 plugin_bundle_files[extractor_path].decode("utf-8"),
             )
+            plugin_bundle_files[f"skills/{plugin_name}/{CODEX_EXTRACTOR_REFERENCE}"] = _normalize_text(_strip_frontmatter(plugin_bundle_files[extractor_path].decode("utf-8")).strip() + "\n")
             codex_marketplace_plugins.append({
                 "name": plugin_name,
                 "source": {"source": "local", "path": f"./{plugin_rel_root}"},

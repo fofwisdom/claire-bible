@@ -314,7 +314,7 @@ def test_settings_mcp_client_bundles_panel_is_localized(env, monkeypatch: pytest
     }
     for claude_id in ("pref-mcp-claude-prompt", "pref-mcp-copy-claude-prompt", "pref-mcp-claude-guide", "pref-mcp-claude-setup", "pref-mcp-copy-claude-setup"):
         assert f'id="{claude_id}"' in en_resp.text, claude_id
-    for chatgpt_id in ("pref-mcp-chatgpt-prompt", "pref-mcp-copy-chatgpt-prompt", "pref-mcp-chatgpt-guide", "pref-mcp-chatgpt-setup", "pref-mcp-copy-chatgpt-setup"):
+    for chatgpt_id in ("pref-mcp-chatgpt-url", "pref-mcp-copy-chatgpt-url", "pref-mcp-chatgpt-guide", "pref-mcp-chatgpt-setup", "pref-mcp-copy-chatgpt-setup"):
         assert f'id="{chatgpt_id}"' in en_resp.text, chatgpt_id
     assert 'href="https://github.com/fofwisdom/claire-agents/blob/main/docs/claude.en.md"' in en_resp.text
     assert 'href="https://github.com/fofwisdom/claire-agents/blob/main/docs/chatgpt.en.md"' in en_resp.text
@@ -322,10 +322,13 @@ def test_settings_mcp_client_bundles_panel_is_localized(env, monkeypatch: pytest
     assert "claude mcp add --transport http --scope user claire" in en_resp.text
     assert "codex mcp add claire --url" in en_resp.text
     assert "codex mcp login claire" in en_resp.text
+    assert "Settings -&gt; MCP servers -&gt; Add server" in en_resp.text
+    for retired_codex in ("claire-codex-v*.zip", "~/.codex/agents/", "~/.agents/skills/"):
+        assert retired_codex not in en_resp.text, retired_codex
     assert "Marketplace management" not in en_resp.text
     assert "Remote connectors such as Gemini custom connected apps" in en_resp.text
     en_bundles_section = en_resp.text.split('id="pref-mcp-client-bundles"', 1)[1].split('id="pref-mcp-tools-tbody"', 1)[0]
-    en_without_prompt = re.sub(r'<code id="pref-mcp-(?:antigravity|chatgpt)-prompt"[^>]*>.*?</code>', "", en_bundles_section, flags=re.S)
+    en_without_prompt = re.sub(r'<code id="pref-mcp-antigravity-prompt"[^>]*>.*?</code>', "", en_bundles_section, flags=re.S)
     for jargon in ("~/.gemini/config/plugins/", "SHA256SUMS", "mcp_config.json"):
         assert jargon not in en_without_prompt, jargon
     for retired in ("Claude Desktop", "Claude Code", "ClaudeDesktop", "server-everything"):
@@ -348,11 +351,12 @@ def test_settings_mcp_client_bundles_panel_is_localized(env, monkeypatch: pytest
     assert ko_boot["syndication"]["agent_marketplace"]["chatgpt_guide_url"] == "https://github.com/fofwisdom/claire-agents/blob/main/docs/chatgpt.ko.md"
     assert 'id="pref-mcp-claude-prompt"' in ko_resp.text
     assert "Claude 빠른 설정 문구" in ko_resp.text
-    assert 'id="pref-mcp-chatgpt-prompt"' in ko_resp.text
-    assert "ChatGPT (Codex) 빠른 설정 문구" in ko_resp.text
+    assert 'id="pref-mcp-chatgpt-url"' in ko_resp.text
+    assert "ChatGPT (Codex) 서버 연결 주소" in ko_resp.text
+    assert "빠른 설정 문구'를 Codex에" not in ko_resp.text
     assert 'href="https://github.com/fofwisdom/claire-agents/blob/main/docs/chatgpt.ko.md"' in ko_resp.text
     ko_bundles_section = ko_resp.text.split('id="pref-mcp-client-bundles"', 1)[1].split('id="pref-mcp-tools-tbody"', 1)[0]
-    ko_without_prompt = re.sub(r'<code id="pref-mcp-(?:antigravity|chatgpt)-prompt"[^>]*>.*?</code>', "", ko_bundles_section, flags=re.S)
+    ko_without_prompt = re.sub(r'<code id="pref-mcp-antigravity-prompt"[^>]*>.*?</code>', "", ko_bundles_section, flags=re.S)
     for jargon in ("~/.gemini/config/plugins/", "SHA256SUMS", "mcp_config.json"):
         assert jargon not in ko_without_prompt, jargon
     for retired in ("Claude Desktop", "Claude Code", "ClaudeDesktop", "server-everything"):

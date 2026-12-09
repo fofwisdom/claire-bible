@@ -207,12 +207,11 @@ def _render_agent_marketplace_block(repo: str) -> str:
     chatgpt_guide_url = _chatgpt_guide_url(repo)
     default_prompt = t("console.js.synd.mcp.antigravity_prompt", repo=repo, mcp_url="/mcp")
     claude_prompt = t("console.js.synd.mcp.claude_prompt", repo=repo, mcp_url="/mcp")
-    chatgpt_prompt = t("console.js.synd.mcp.chatgpt_prompt", repo=repo, mcp_url="/mcp")
     agent_guidance = console_notice(
         f'<ul style="margin:0;padding-left:1.1rem;display:grid;gap:4px">'
         f'<li>{escape(t("console.synd.mcp.marketplace_guide_antigravity"))}</li>'
         f'<li>{escape(t("console.synd.mcp.marketplace_guide_claude", repo=repo))}</li>'
-        f'<li>{escape(t("console.synd.mcp.marketplace_guide_chatgpt"))}</li>'
+        f'<li>{escape(t("console.synd.mcp.marketplace_guide_chatgpt", repo=repo))}</li>'
         "</ul>"
     )
     body_html = (
@@ -240,9 +239,9 @@ def _render_agent_marketplace_block(repo: str) -> str:
         f'<a id="pref-mcp-claude-guide" class="pref-btn pref-btn-accent" href="{escape(claude_guide_url)}" target="_blank" rel="noopener noreferrer">{escape(t("console.synd.mcp.marketplace_claude_guide_link"))}</a>'
         "</div></div>"
         '<div class="pref-row">'
-        f'<div class="pref-row-label"><strong>{escape(t("console.synd.mcp.marketplace_chatgpt_prompt_label"))}</strong><span>{escape(t("console.synd.mcp.marketplace_chatgpt_prompt_desc"))}</span></div>'
-        f'<div class="pref-endpoint"><code id="pref-mcp-chatgpt-prompt" class="pref-mono" style="white-space:pre-wrap;word-break:break-word;max-width:100%">{escape(chatgpt_prompt)}</code>'
-        f'<button type="button" class="pref-btn pref-btn-accent" id="pref-mcp-copy-chatgpt-prompt" data-copy-target="pref-mcp-chatgpt-prompt">{escape(t("console.common.copy"))}</button></div>'
+        f'<div class="pref-row-label"><strong>{escape(t("console.synd.mcp.marketplace_chatgpt_url_label"))}</strong><span>{escape(t("console.synd.mcp.marketplace_chatgpt_url_desc", repo=repo))}</span></div>'
+        f'<div class="pref-endpoint"><code id="pref-mcp-chatgpt-url" class="pref-mono" style="word-break:break-all;max-width:100%">/mcp</code>'
+        f'<button type="button" class="pref-btn pref-btn-accent" id="pref-mcp-copy-chatgpt-url" data-copy-target="pref-mcp-chatgpt-url">{escape(t("console.common.copy"))}</button></div>'
         "</div>"
         '<div class="pref-row">'
         f'<div class="pref-row-label"><strong>{escape(t("console.synd.mcp.marketplace_chatgpt_guide_label"))}</strong><span>{escape(t("console.synd.mcp.marketplace_chatgpt_guide_desc"))}</span></div>'

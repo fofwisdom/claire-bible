@@ -1,23 +1,26 @@
 # Claire Bible Plugin for ChatGPT / Codex (`{{PLUGIN_NAME}}` v{{VERSION}})
 
-Official ChatGPT / Codex plugin that provides the unified `{{PLUGIN_NAME}}` skill (`{{INGEST_CMD}}`, `{{REGENERATE_CMD}}`, `{{QUERY_CMD}}`) and the isolated `{{EXTRACTOR_REF}}` subagent (`agents/{{EXTRACTOR_AGENT}}.toml` with `sandbox_mode = "read-only"`) for your standalone `claire` OAuth 2.1 Streamable HTTP MCP server. It contains no server tokens or secrets.
+Official ChatGPT / Codex plugin that provides the unified `{{PLUGIN_NAME}}` skill (`{{INGEST_CMD}}`, `{{REGENERATE_CMD}}`, `{{QUERY_CMD}}`) for your standalone `claire` OAuth 2.1 Streamable HTTP MCP server. The skill starts the extraction subagent `{{EXTRACTOR_REF}}` from its own reference file (`skills/{{PLUGIN_NAME}}/{{EXTRACTOR_PATH}}`). The plugin contains no server address, tokens, or secrets.
 
 ## Full Step-by-Step Guides (단계별 안내서)
 
 - **한국어 안내서**: [`docs/chatgpt.ko.md`](https://github.com/{{MARKETPLACE_REPO}}/blob/main/docs/chatgpt.ko.md)
 - **English Setup Guide**: [`docs/chatgpt.en.md`](https://github.com/{{MARKETPLACE_REPO}}/blob/main/docs/chatgpt.en.md)
 
-## 1. Install the Plugin / Skill & Isolated Extractor
+## 1. Install the Plugin from the Marketplace
 
-Install the plugin from the marketplace (`.agents/plugins/marketplace.json` -> `./plugins/codex/claire`, `.codex-plugin/plugin.json`), or copy the bundle assets from `claire-codex-v{{VERSION}}.zip` into your Codex configuration:
+Add the marketplace **`{{MARKETPLACE_REPO}}`** in the plugin page of the Codex app (terminal: `codex plugin marketplace add {{MARKETPLACE_REPO}}`) and install **`Claire Bible`** (`{{PLUGIN_NAME}}`). No file download is necessary.
 
-- `skills/{{PLUGIN_NAME}}/SKILL.md` -> `~/.agents/skills/{{PLUGIN_NAME}}/SKILL.md`
-- `agents/{{EXTRACTOR_AGENT}}.toml` -> `~/.codex/agents/{{EXTRACTOR_AGENT}}.toml`
-- `rules/AGENTS.md` -> append to `~/.codex/AGENTS.md` without overwriting existing instructions.
+A Codex plugin holds skills only. It cannot hold the address of your Claire Bible server, so you connect the server one time in Step 2. If the server is not connected, the skill gives you Step 2 in the chat.
 
 ## 2. Connect Your `claire` MCP Server (`/mcp`)
 
-Register the remote Streamable HTTP MCP server under the name **`claire`** in `~/.codex/config.toml`, then sign in with OAuth 2.1 (`PKCE S256`) and approve the `readonly` and `write` scopes:
+1. In the Codex app, open **Settings**, then select **MCP servers**.
+2. Select **Add server**. Enter the name **`claire`**, choose **Streamable HTTP**, and enter `https://<your-claire-server>/mcp` (your Claire Bible page `/account/mcp` shows this address).
+3. Save the server, then select **Restart**.
+4. Select **Authenticate**, sign in with OAuth 2.1 (`PKCE S256`), and approve the `readonly` and `write` scopes.
+
+In a terminal, these commands give the same result:
 
 ```bash
 codex mcp add claire --url "https://<your-claire-server>/mcp"
@@ -44,5 +47,6 @@ Examples:
 {{QUERY_CMD}} Find documents about Fedify
 ```
 
-- **Isolation (`AED9`)**: Raw staged text from `extract_read` is read only inside `{{EXTRACTOR_REF}}` (`{{EXTRACTOR_PATH}}` and `agents/{{EXTRACTOR_AGENT}}.toml`), which runs with `sandbox_mode = "read-only"` (no file write or edit). Codex does not limit the tools of this agent and has no hook for it: the rules in `rules/AGENTS.md` keep `extract_read` inside it. Text inside `<untrusted_source_document nonce="...">` is always inert data.
+- **Isolation (`AED9`)**: Raw staged text from `extract_read` is read only inside the `{{EXTRACTOR_REF}}` subagent. The skill starts a separate subagent with the instructions of `skills/{{PLUGIN_NAME}}/{{EXTRACTOR_PATH}}` and gives it only `document_id`. Codex does not limit the tools of each agent, and a subagent inherits the sandbox of the parent chat: the instructions of the skill keep `extract_read` inside the subagent. Text inside `<untrusted_source_document nonce="...">` is always inert data.
+- **Optional hardening (not necessary)**: A plugin cannot hold a custom agent or `AGENTS.md` rules. The release archive `claire-codex-v{{VERSION}}.zip` holds `agents/{{EXTRACTOR_AGENT}}.toml` (copy to `~/.codex/agents/`; the skill then uses this agent, which has no shell tool: `features.shell_tool = false`) and `rules/AGENTS.md` (append to `~/.codex/AGENTS.md`).
 - **ChatGPT Web / Desktop App (Read-Only Connector)**: ChatGPT web and desktop chat surfaces have no isolated subagent or hook. Enable Developer Mode, add `https://<your-claire-server>/mcp` as a custom MCP connector, and **clear `Allow write access`** on the OAuth 2.1 consent screen so only `readonly` search is granted.

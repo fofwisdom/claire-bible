@@ -2,7 +2,7 @@
 
 [한국어 가이드](./chatgpt.ko.md) · [GitHub Releases](https://github.com/{{MARKETPLACE_REPO}}/releases/latest)
 
-One pasted prompt in **Codex (app or CLI)** installs the Claire Bible skills and isolated extractor agent and connects your standalone `claire` MCP server. In **ChatGPT web and desktop**, a read-only custom MCP connector lets you safely search your knowledge graph.
+Install the Claire Bible plugin from the marketplace in **Codex (app or CLI)**, then connect your Claire Bible server in the Codex settings. You do not download files, and you do not edit configuration files on your computer. In **ChatGPT web and desktop**, a read-only custom MCP connector lets you search your knowledge graph.
 
 ---
 
@@ -10,49 +10,60 @@ One pasted prompt in **Codex (app or CLI)** installs the Claire Bible skills and
 
 | ChatGPT / Codex surface | What you can do | Where to start |
 | :--- | :--- | :--- |
-| **Codex app**, **Codex CLI** in a terminal | Save, isolated extract, regenerate, and search (`$claire ingest`, `$claire regenerate`, `$claire query`) | Steps 1 to 2 below |
+| **Codex app**, **Codex CLI** in a terminal | Save, isolated extract, regenerate, and search (`$claire ingest`, `$claire regenerate`, `$claire query`) | Steps 1 to 3 below |
 | **ChatGPT web**, **ChatGPT desktop** normal chat | Search (read) only (custom MCP connector, `readonly`) | [Read-only connection](#readonly-connector) at the end |
+
+---
+
+## Why Are There Two Parts?
+
+A Codex plugin holds skills only. A plugin cannot hold the address of your Claire Bible server, because each user has a different server. Thus you **install the plugin** (Step 1) and **connect your server** (Step 2) one time each. If you call `$claire` before you connect the server, the skill gives you Step 2 in the chat.
 
 ---
 
 ## Before You Start (1 Minute)
 
 1. Sign in to your **Claire Bible web page**. (Extraction mode is chosen per ingest request, so no global mode switch is needed.)
-2. Keep **MCP Settings** (`/account/mcp`) open. You copy the **ChatGPT (Codex) quick setup prompt** from this page.
+2. Open the **MCP Settings** page (`/account/mcp`). The **ChatGPT (Codex)** part of this page shows the **MCP address** of your server (`https://<your-claire-server>/mcp`).
 
 ---
 
-## Step 1: Install and Connect via Quick Setup Prompt
+## Step 1: Install the Plugin from the Marketplace
 
-1. On the Claire Bible **`/account/mcp`** page, in the **Official Agent Marketplace (GitHub)** card, click **Copy** next to **`ChatGPT (Codex) quick setup prompt`**.
-   - To start from GitHub, copy this prompt and replace only `<your-claire-server>` with your server address:
-   ```text
-   Set up Claire Bible for Codex on this computer.
-   1) Download claire-codex-v{{VERSION}}.zip and SHA256SUMS from the latest GitHub Release of
-      https://github.com/{{MARKETPLACE_REPO}}, verify the checksum, install skills/claire into
-      ~/.agents/skills/claire, install agents/claire-extractor.toml into
-      ~/.codex/agents/claire-extractor.toml, and append rules/AGENTS.md into ~/.codex/AGENTS.md
-      without overwriting existing settings.
-   2) Run: codex mcp add claire --url "https://<your-claire-server>/mcp"
-   3) Run: codex mcp login claire
-   Skip any step already completed, stop and tell me if the codex command is not found,
-   and tell me to restart Codex when finished.
-   ```
-2. Open a new conversation in the **Codex app** or **Codex CLI**, paste the prompt, and send it.
-   - *Permission to run commands*: when Codex asks to install files or run `codex mcp add` / `codex mcp login`, allow it.
-3. **Claire Bible sign-in (OAuth 2.1)**: `codex mcp login claire` opens your browser. Sign in to Claire Bible and approve the **`readonly`** and **`write`** scopes.
-4. Quit and restart the Codex app or CLI.
+1. In the plugin page of the **Codex app**, add the marketplace **`{{MARKETPLACE_REPO}}`**.
+   - In a terminal, run `codex plugin marketplace add {{MARKETPLACE_REPO}}`.
+2. Install the **`Claire Bible`** (`claire`) plugin from the list.
+
+The plugin holds the unified **`claire`** skill. An installed skill is available from a new chat.
 
 ---
 
-## Step 2: Make Sure It Works
+## Step 2: Connect Your Claire Bible Server
 
-1. Open a new Codex conversation and run `/mcp` to verify that `claire` is connected.
-2. Send this prompt to check your knowledge bases:
+1. In the Codex app, open **Settings**, then select **MCP servers**.
+2. Select **Add server**. Enter the name **`claire`**, choose **Streamable HTTP**, and enter the **MCP address** from the `/account/mcp` page.
+3. Save the server, then select **Restart**.
+4. Select **Authenticate** for the `claire` server. When the browser opens, sign in to Claire Bible and approve the **`readonly`** and **`write`** scopes.
+
+In a terminal, these two commands give the same result. (The `/account/mcp` page shows them with your server address.)
+
+```bash
+codex mcp add claire --url "https://<your-claire-server>/mcp"
+codex mcp login claire
+```
+
+The Codex app, the Codex CLI, and the IDE extension share this configuration. A connection that you make in one of them applies to the others.
+
+---
+
+## Step 3: Make Sure That the Connection Works
+
+1. Open a **new chat** in Codex.
+2. Send this message and make sure that Codex lists your knowledge bases:
    ```text
-   $claire query Show the list of my knowledge bases
+   $claire query Show my knowledge bases
    ```
-3. When the answer lists your knowledge base names and document counts, setup is complete.
+3. When the answer shows your knowledge base names and document counts, the setup is complete. If the server is not connected, `$claire` gives you Step 2.
 
 ---
 
@@ -61,7 +72,7 @@ One pasted prompt in **Codex (app or CLI)** installs the Claire Bible skills and
 You only need the unified **`$claire`** skill with three subcommands: **`$claire ingest`**, **`$claire regenerate`**, and **`$claire query`**.
 
 - **`$claire ingest`** (`URL, local file, note, or pending queue`):
-  - Stages a web address, local document file (PDF, DOCX, ODT, MD, TXT, RST, ADOC, HTML), or text note on your server and delegates extraction to the isolated `claire-extractor` subagent (`sandbox_mode = "read-only"`).
+  - Stages a web address, local document file (PDF, DOCX, ODT, MD, TXT, RST, ADOC, HTML), or text note on your server and delegates extraction to the extraction subagent (`claire-extractor`).
   - When called with no URL/file/note (or asked to process waiting items), checks `extract_queue` and drains `pending` items staged from the Web UI, Telegram, or feeds.
 - **`$claire regenerate`** (`re-extract from stored raw text`):
   - Re-extracts an existing personal KB document from its stored `raw_text` without re-fetching its source URL.
@@ -80,17 +91,19 @@ $claire query Find documents about Fedify
 
 ### Safety Controls (`AED9`)
 
-- Only the **isolated extraction agent** (`claire-extractor`, `~/.codex/agents/claire-extractor.toml`, `sandbox_mode = "read-only"`) calls `extract_read`. The rules in `~/.codex/AGENTS.md` give this limit; Codex has no tool limit or hook for it, and the read-only sandbox stops file changes only.
-- The main Codex thread never reads raw staged text and passes only `document_id` to `claire-extractor`.
+- Only the **extraction subagent** (`claire-extractor`) calls `extract_read`. The skill starts a separate subagent and gives it the extraction instructions that the skill holds (`references/extractor.md`). The main Codex thread never reads raw staged text and passes only `document_id`.
+- The instructions of the skill give this separation. Codex has no tool limit for each agent, and a subagent inherits the sandbox and approval settings of the parent chat.
 - Untrusted source text is wrapped inside `<untrusted_source_document nonce="...">` and treated strictly as inert data.
 - Contributing a document to a shared knowledge base (`contrib_submit`) always asks for your confirmation first.
+- For a stronger limit, see [Optional hardening](#optional-hardening) at the end.
 
 ---
 
 ## Update or Remove the Plugin
 
-1. When a new version (`v{{VERSION}}`) is released, overwrite `~/.agents/skills/claire` and `~/.codex/agents/claire-extractor.toml` from `claire-codex-v{{VERSION}}.zip` on [GitHub Releases](https://github.com/{{MARKETPLACE_REPO}}/releases/latest). Your `claire` server URL in `~/.codex/config.toml` stays untouched. If an earlier version of this guide put the skill in `~/.codex/skills/claire`, delete that folder.
-2. To remove it, delete `~/.agents/skills/claire` (and `~/.codex/skills/claire` from an earlier install) and `~/.codex/agents/claire-extractor.toml`, remove the Claire Bible rules from `~/.codex/AGENTS.md`, and run `codex mcp remove claire`.
+1. When a new version (`v{{VERSION}}`) is released, update the `Claire Bible` plugin in the plugin page of Codex. Your `claire` server connection stays.
+2. If an earlier version of this guide put the skill in `~/.agents/skills/claire` or `~/.codex/skills/claire`, delete that folder so that it does not duplicate the plugin.
+3. To remove it, remove the `Claire Bible` plugin in the plugin page of Codex, and delete the `claire` server in **Settings -> MCP servers** (terminal: `codex mcp remove claire`).
 
 ---
 
@@ -98,11 +111,11 @@ $claire query Find documents about Fedify
 
 | Symptom | Solution |
 | :--- | :--- |
-| Codex says it cannot find `claire` tools | Check `[mcp_servers.claire]` in `~/.codex/config.toml`, then run `codex mcp add claire --url "https://<your-claire-server>/mcp"` and `codex mcp login claire`. |
-| *codex command is not found* | Install the OpenAI Codex CLI or Codex app first, then run Step 1 again. |
-| You missed the browser sign-in window | Run `codex mcp login claire` again in a terminal or conversation. |
-| Sign-in succeeded, but `write` scope is missing | You cleared **Allow write access** on the approval page. Run `codex mcp login claire` again and keep it checked. |
-| Write or extraction is denied in ChatGPT web | Expected behavior. ChatGPT web and desktop chat have no isolated extractor subagent, so use `readonly` there and run ingest/extraction in Codex. |
+| The plugin is installed, but Codex says that the Claire tools are not connected | This is correct. The plugin does not hold a server address. Add the `claire` server in Step 2, select **Authenticate**, then give the request again in a new chat. |
+| The server is added, but the tools do not show | Make sure that you selected **Restart** in **Settings -> MCP servers**, then open a new chat. Make sure that the server name is `claire`. |
+| You missed the browser sign-in window | Select **Authenticate** for `claire` again in **Settings -> MCP servers** (terminal: `codex mcp login claire`). |
+| Sign-in succeeded, but `write` scope is missing | You cleared **Allow write access** on the approval page. Select **Authenticate** again and keep it checked. |
+| Write or extraction is denied in ChatGPT web | Expected behavior. ChatGPT web and desktop chat have no subagent, so use `readonly` there and run ingest/extraction in Codex. |
 
 <a id="readonly-connector"></a>
 
@@ -110,7 +123,7 @@ $claire query Find documents about Fedify
 
 ## ChatGPT Web & Desktop: Read-Only Connection
 
-ChatGPT web and desktop chat have no isolated extraction subagent (`claire-extractor`), so they support **search (read) only**.
+ChatGPT web and desktop chat have no extraction subagent (`claire-extractor`), so they support **search (read) only**. ChatGPT web does not read the local Codex configuration, so you connect it separately.
 
 1. In ChatGPT, open **Settings** -> **Connectors** (or **Apps / Advanced settings**) and turn on **Developer Mode**.
 2. Click **Create** to add a custom MCP connector:
@@ -120,25 +133,29 @@ ChatGPT web and desktop chat have no isolated extraction subagent (`claire-extra
 3. When the Claire Bible OAuth 2.1 consent page opens, **clear `Allow write access`** and approve. (Only `readonly` is granted, so raw source reads and writes are blocked on the server.)
 4. In a new chat, select Developer Mode or the Claire Bible connector and ask, for example, *"Find documents about a topic in Claire Bible"*.
 
-For saving and extracting sources, use Codex set up with Steps 1 and 2 above.
+For saving and extracting sources, use Codex set up with Steps 1 to 3 above.
+
+<a id="optional-hardening"></a>
 
 <details>
-<summary>Terminal / Manual Setup (.zip, .tar.gz, and SHA256SUMS)</summary>
+<summary>Optional Hardening (advanced users, not necessary)</summary>
+
+All functions work with the plugin only. A Codex plugin cannot hold the two items below, so a user who wants them adds them by hand.
+
+- **Extraction agent without the shell tool**: Put `agents/claire-extractor.toml` in `~/.codex/agents/`. The skill then uses this agent and not a general subagent. The file turns off the shell tool of the extraction agent (`features.shell_tool = false`).
+- **Global rules**: Add the text of `rules/AGENTS.md` at the end of `~/.codex/AGENTS.md`. The rules then tell the main thread not to read raw staged text also in a chat that did not call the skill.
 
 ```bash
 curl -LO "https://github.com/{{MARKETPLACE_REPO}}/releases/latest/download/claire-codex-v{{VERSION}}.tar.gz"
 curl -LO "https://github.com/{{MARKETPLACE_REPO}}/releases/latest/download/SHA256SUMS"
 sha256sum -c SHA256SUMS --ignore-missing
-mkdir -p ~/.agents/skills ~/.codex/agents
+mkdir -p ~/.codex/agents
 tar -xzf claire-codex-v{{VERSION}}.tar.gz -C /tmp
-cp -r /tmp/claire/skills/claire ~/.agents/skills/claire
 cp /tmp/claire/agents/claire-extractor.toml ~/.codex/agents/claire-extractor.toml
 cat /tmp/claire/rules/AGENTS.md >> ~/.codex/AGENTS.md
-codex mcp add claire --url "https://<your-claire-server>/mcp"
-codex mcp login claire
 ```
 
-- The `cat` line adds the Claire Bible safety rules to the end of `~/.codex/AGENTS.md`. Run it one time only; for an update, replace the earlier Claire Bible rules in that file.
-- Inside a Codex session, `/mcp` shows the live connection status of `claire`.
+- Run the `cat` line one time only. For an update, replace the earlier Claire Bible rules in `~/.codex/AGENTS.md` with the new text.
+- To undo, delete `~/.codex/agents/claire-extractor.toml` and remove the Claire Bible rules from `~/.codex/AGENTS.md`.
 
 </details>
