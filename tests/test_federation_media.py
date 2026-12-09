@@ -9,6 +9,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
+import pillow_heif
 import pytest
 from PIL import Image
 from starlette.testclient import TestClient
@@ -534,3 +535,87 @@ def test_e2e_async_video_audio_media_lifecycle(env, monkeypatch: pytest.MonkeyPa
     # Deleting video note removes both video blob and poster blob.
     assert c.request("DELETE", f"{NOTES_PATH}/{note_v['id']}", session=env.alpha_session).status_code == 200
     assert raw.get(vid_path).status_code == 404 and raw.get(poster_path).status_code == 404
+
+
+def _make_heic_bytes(size: tuple[int, int] = (80, 60), *, alpha: bool = False, exif_orientation: int | None = None) -> bytes:
+    mode = "RGBA" if alpha else "RGB"
+    color: tuple[int, ...] = (40, 120, 200, 180) if alpha else (40, 120, 200)
+    img = Image.new(mode, size, color)
+    heif_file = pillow_heif.from_pillow(img)
+    buf = io.BytesIO()
+    if exif_orientation is not None:
+        exif = Image.Exif()
+        exif[274] = exif_orientation
+        exif[305] = "SecretPhoneTool"
+        heif_file.save(buf, exif=exif.tobytes())
+    else:
+        heif_file.save(buf)
+    return buf.getvalue()
+
+
+def test_process_uploaded_image_converts_avif_and_heic_inputs() -> None:
+    """AVIF and HEIC/HEIF inputs decode via Pillow/pillow-heif, strip EXIF, preserve alpha as PNG or save opaque as JPEG, and emit BlurHash."""
+    avif_rgb = _make_image_bytes("AVIF", size=(120, 80))
+    out_avif_rgb = media_images.process_uploaded_image(avif_rgb, purpose="note")
+    assert (out_avif_rgb.media_type, out_avif_rgb.extension, out_avif_rgb.width, out_avif_rgb.height) == ("image/jpeg", ".jpg", 120, 80)
+    assert len(out_avif_rgb.blurhash) >= 20
+
+    avif_rgba_buf = io.BytesIO()
+    Image.new("RGBA", (90, 60), (20, 160, 80, 140)).save(avif_rgba_buf, format="AVIF")
+    out_avif_rgba = media_images.process_uploaded_image(avif_rgba_buf.getvalue(), purpose="note")
+    assert (out_avif_rgba.media_type, out_avif_rgba.extension) == ("image/png", ".png")
+    with Image.open(io.BytesIO(out_avif_rgba.body)) as cleaned:
+        assert "A" in cleaned.getbands()
+
+    heic_rgb = _make_heic_bytes(size=(80, 60), exif_orientation=6)
+    out_heic_rgb = media_images.process_uploaded_image(heic_rgb, purpose="note")
+    assert (out_heic_rgb.media_type, out_heic_rgb.extension) == ("image/jpeg", ".jpg")
+    assert out_heic_rgb.width < out_heic_rgb.height
+    with Image.open(io.BytesIO(out_heic_rgb.body)) as cleaned:
+        assert len(cleaned.getexif()) == 0
+
+    heic_rgba = _make_heic_bytes(size=(70, 50), alpha=True)
+    out_heic_rgba = media_images.process_uploaded_image(heic_rgba, purpose="note")
+    assert (out_heic_rgba.media_type, out_heic_rgba.extension) == ("image/png", ".png")
+    with Image.open(io.BytesIO(out_heic_rgba.body)) as cleaned:
+        assert "A" in cleaned.getbands()
+
+    assert media_daemon.infer_media_kind("photo.heic", "application/octet-stream") == "image"
+    assert media_daemon.infer_media_kind("photo.avif", None) == "image"
+
+
+def test_avif_and_heic_uploads_across_note_and_profile_routes(env: Any) -> None:
+    """POST /api/federation/media and profile avatar/header routes accept AVIF and HEIC inputs and serve universal outputs."""
+    c, raw = env.client, env.raw
+    headers = {"Origin": PUBLIC_URL, "Cookie": f"claire_session={env.alpha_session}"}
+
+    heic_up = raw.post(MEDIA_PATH, headers=headers, files={"file": ("camera.heic", _make_heic_bytes((80, 60), exif_orientation=6), "application/octet-stream")})
+    assert heic_up.status_code == 201
+    heic_media = heic_up.json()["media"]
+    assert (heic_media["kind"], heic_media["status"], heic_media["media_type"]) == ("image", "ready", "image/jpeg")
+    assert heic_media["width"] < heic_media["height"] and len(heic_media["blurhash"]) >= 20
+
+    avif_rgba_buf = io.BytesIO()
+    Image.new("RGBA", (64, 48), (10, 90, 210, 128)).save(avif_rgba_buf, format="AVIF")
+    avif_up = raw.post(MEDIA_PATH, headers=headers, files={"file": ("graphic.avif", avif_rgba_buf.getvalue(), "image/avif")})
+    assert avif_up.status_code == 201
+    assert avif_up.json()["media"]["media_type"] == "image/png"
+
+    av_res = raw.post(f"{PROFILE_PATH}/avatar", headers=headers, files={"file": ("avatar.avif", _make_image_bytes("AVIF", (600, 600)), "image/avif")})
+    assert av_res.status_code == 200
+    avatar = av_res.json()["avatar"]
+    assert avatar["media_type"] == "image/jpeg" and max(avatar["width"], avatar["height"]) <= 400
+
+    hd_res = raw.post(f"{PROFILE_PATH}/header", headers=headers, files={"file": ("banner.heic", _make_heic_bytes((1800, 600)), "application/octet-stream")})
+    assert hd_res.status_code == 200
+    hdr = hd_res.json()["header"]
+    assert hdr["media_type"] == "image/jpeg" and hdr["width"] <= 1500 and hdr["height"] <= 500
+
+    created_note = c.request("POST", NOTES_PATH, session=env.alpha_session, json={"content": "HEIC photo", "media_ids": [heic_media["id"]]})
+    assert created_note.status_code == 201 and created_note.json()["note"]["media"][0]["media_type"] == "image/jpeg"
+
+    raw.cookies.clear()
+    fetched = raw.get(hdr["url"].replace(PUBLIC_URL, ""))
+    assert fetched.status_code == 200 and fetched.headers["content-type"] == "image/jpeg"
+    fetched_note_img = raw.get(heic_media["url"].replace(PUBLIC_URL, ""))
+    assert fetched_note_img.status_code == 200 and fetched_note_img.headers["content-type"] == "image/jpeg"

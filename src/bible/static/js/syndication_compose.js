@@ -431,7 +431,7 @@
     mediaSection.innerHTML = `<div class="synd-compose-media-bar">
         <button type="button" id="btn-note-compose-media" class="tt-btn synd-mini">${ic("image")} ${esc(tr("synd.compose.media_add"))}</button>
         <span class="synd-note">${esc(tr("synd.compose.media_hint"))}</span>
-        <input id="note-compose-media-file" type="file" accept="image/png,image/jpeg,image/webp,image/gif,video/mp4,video/webm,video/quicktime,video/x-m4v,.m4v,audio/mpeg,audio/ogg,audio/wav,audio/x-wav,audio/flac,audio/opus,audio/aac,audio/mp4,audio/3gpp,.mp3,.m4a" multiple hidden/>
+        <input id="note-compose-media-file" type="file" accept="image/png,image/jpeg,image/webp,image/gif,image/avif,image/heic,image/heif,.avif,.heic,.heif,video/mp4,video/webm,video/quicktime,video/x-m4v,.m4v,audio/mpeg,audio/ogg,audio/wav,audio/x-wav,audio/flac,audio/opus,audio/aac,audio/mp4,audio/3gpp,.mp3,.m4a" multiple hidden/>
       </div>
       <div id="note-compose-media-list" class="cl-compose-media"></div>
       <label class="synd-layer-check-row" for="note-compose-sensitive"><input id="note-compose-sensitive" type="checkbox"/> <span>${esc(tr("synd.compose.sensitive_label"))}</span></label>`;

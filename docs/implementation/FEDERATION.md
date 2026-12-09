@@ -2170,7 +2170,7 @@ Design: [`FEDIFY_NATIVE_ACTIVITYPUB_CONVERGENCE_DESIGN.md`](../design/FEDIFY_NAT
 
 ### 32.2 Image Pipeline, BlurHash, and Note Attachments (`client.db` v17)
 
-- `src/claire/federation/media_images.py` validates uploaded `PNG`, `JPEG`, `WEBP`, and `GIF` files with `Pillow` (caps decompression bombs via `MAX_IMAGE_PIXELS`, transposes and strips EXIF metadata, caps avatar at 2 MiB / 400x400, header at 2 MiB / 1500x500, and note images at 16 MiB) and encodes a pure-Python `toot:blurhash`.
+- `src/claire/federation/media_images.py` validates uploaded `PNG`, `JPEG`, `WEBP`, `GIF`, `AVIF`, and `HEIC`/`HEIF` (`pillow-heif`) files with `Pillow` (converts `AVIF` and `HEIC`/`HEIF` inputs to universal `JPEG`/`PNG`/`WEBP`, caps decompression bombs via `MAX_IMAGE_PIXELS`, transposes and strips EXIF metadata, caps avatar at 2 MiB / 400x400, header at 2 MiB / 1500x500, and note images at 16 MiB) and encodes a pure-Python `toot:blurhash`.
 - `client.db` v17 adds `federation_media_uploads` (`src/claire/store/federation_media_uploads.py`) and `federation_notes.attachments_json`, cleaned on account purge (`purge_account_of_claire_db`) and note deletion (`DELETE /api/federation/notes/{note_id}`).
 - Signed-in owners upload via `POST /api/federation/media` (synchronous `ready` status for images), inspect/edit via `GET`/`PATCH /api/federation/media/{media_id}`, and attach up to 4 images via `media_ids` / `media_alts` on `POST` / `PATCH /api/federation/notes`.
 - Public `GET` / `HEAD /media/federation/{media_id}` serves active actor avatars/headers and attachments of non-deleted notes publicly while restricting unattached draft uploads to the owning session.

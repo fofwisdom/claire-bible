@@ -1198,7 +1198,7 @@ def _account_profile_body(
         '<img class="console-avatar-preview" data-profile-avatar-img alt="" hidden/>'
         + console_field(
             t("console.settings.account.avatar_file_label"),
-            '<input id="pref-profile-avatar-file" type="file" class="pref-input" accept="image/png,image/jpeg,image/webp,image/gif" data-profile-avatar-file/>',
+            '<input id="pref-profile-avatar-file" type="file" class="pref-input" accept="image/png,image/jpeg,image/webp,image/gif,image/avif,image/heic,image/heif,.avif,.heic,.heif" data-profile-avatar-file/>',
             for_id="pref-profile-avatar-file",
         )
         + console_actions(
@@ -1212,7 +1212,7 @@ def _account_profile_body(
         '<img class="console-header-preview" data-profile-header-img alt="" hidden/>'
         + console_field(
             t("console.settings.account.header_file_label"),
-            '<input id="pref-profile-header-file" type="file" class="pref-input" accept="image/png,image/jpeg,image/webp,image/gif" data-profile-header-file/>',
+            '<input id="pref-profile-header-file" type="file" class="pref-input" accept="image/png,image/jpeg,image/webp,image/gif,image/avif,image/heic,image/heif,.avif,.heic,.heif" data-profile-header-file/>',
             for_id="pref-profile-header-file",
         )
         + console_actions(

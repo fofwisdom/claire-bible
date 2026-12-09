@@ -31,7 +31,7 @@ __all__ = [
 VIDEO_MAX_BYTES = 99 * 1024 * 1024
 AUDIO_MAX_BYTES = 40 * 1024 * 1024
 
-_IMAGE_EXTS = frozenset({".png", ".jpg", ".jpeg", ".webp", ".gif"})
+_IMAGE_EXTS = frozenset({".png", ".jpg", ".jpeg", ".webp", ".gif", ".avif", ".heic", ".heif"})
 _VIDEO_EXTS = frozenset({".mp4", ".webm", ".mov", ".m4v"})
 _AUDIO_EXTS = frozenset({".mp3", ".ogg", ".oga", ".wav", ".flac", ".opus", ".aac", ".m4a", ".3gp"})
 

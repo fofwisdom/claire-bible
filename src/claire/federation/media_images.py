@@ -7,7 +7,10 @@ import math
 from dataclasses import dataclass
 from typing import Literal
 
+import pillow_heif
 from PIL import Image, ImageOps, ImageSequence
+
+pillow_heif.register_heif_opener()
 
 __all__ = [
     "AVATAR_MAX_BYTES",
@@ -46,6 +49,7 @@ _FORMAT_EXT: dict[str, str] = {
     "WEBP": ".webp",
     "GIF": ".gif",
 }
+_CONVERT_INPUT_FORMATS = frozenset({"AVIF", "HEIF", "HEIC"})
 _BASE83_CHARS = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz#$%*+,-.:;=?@[]^_{|}~"
 
 
@@ -175,7 +179,7 @@ def _encode_single(img: Image.Image, fmt: str) -> bytes:
         rgb = img.convert("RGB") if img.mode not in ("RGB", "L") else img
         rgb.save(buf, format="JPEG", quality=88, optimize=True)
     elif fmt == "PNG":
-        clean = img.copy()
+        clean = img.convert("RGBA") if img.mode == "P" and "transparency" in img.info else img.copy()
         clean.info = {}
         clean.save(buf, format="PNG", optimize=True)
     elif fmt == "WEBP":
@@ -226,17 +230,18 @@ def process_uploaded_image(raw: bytes, *, purpose: Literal["avatar", "header", "
         try:
             with Image.open(io.BytesIO(raw)) as opened:
                 fmt = (opened.format or "").upper()
-                if fmt not in _FORMAT_MIME:
+                if fmt not in _FORMAT_MIME and fmt not in _CONVERT_INPUT_FORMATS:
                     raise ImageValidationError("unsupported_media_type", f"Unsupported image format: {fmt or 'unknown'}")
                 w, h = opened.size
                 if w < 1 or h < 1 or w * h > MAX_IMAGE_PIXELS:
                     raise ImageValidationError("invalid_image", "Image dimensions exceed allowed limits")
                 opened.load()
-                if fmt in ("GIF", "WEBP") and getattr(opened, "is_animated", False) and getattr(opened, "n_frames", 1) > 1:
-                    encoded, out_w, out_h, bh = _encode_animated(opened, fmt, max_dims)
+                if fmt in ("GIF", "WEBP", "AVIF") and getattr(opened, "is_animated", False) and getattr(opened, "n_frames", 1) > 1:
+                    anim_fmt = "GIF" if fmt == "GIF" else "WEBP"
+                    encoded, out_w, out_h, bh = _encode_animated(opened, anim_fmt, max_dims)
                     if len(encoded) > max_bytes:
                         raise ImageValidationError("file_too_large", f"Re-encoded animated image exceeds maximum byte size {max_bytes}")
-                    return ProcessedImage(body=encoded, media_type=_FORMAT_MIME[fmt], extension=_FORMAT_EXT[fmt], width=out_w, height=out_h, blurhash=bh)
+                    return ProcessedImage(body=encoded, media_type=_FORMAT_MIME[anim_fmt], extension=_FORMAT_EXT[anim_fmt], width=out_w, height=out_h, blurhash=bh)
                 transposed = ImageOps.exif_transpose(opened)
         except ImageValidationError:
             raise
@@ -252,9 +257,11 @@ def process_uploaded_image(raw: bytes, *, purpose: Literal["avatar", "header", "
         transposed.thumbnail(max_dims, Image.Resampling.LANCZOS)
     out_w, out_h = transposed.size
     bh = blurhash_encode(transposed)
-    encoded = _encode_single(transposed, fmt)
-    out_fmt = fmt
-    if len(encoded) > max_bytes and fmt in ("PNG", "WEBP", "GIF"):
+    has_alpha = "A" in transposed.getbands() or "transparency" in transposed.info
+    target_fmt = ("PNG" if has_alpha else "JPEG") if fmt in _CONVERT_INPUT_FORMATS else fmt
+    encoded = _encode_single(transposed, target_fmt)
+    out_fmt = target_fmt
+    if len(encoded) > max_bytes and target_fmt in ("PNG", "WEBP", "GIF"):
         encoded = _encode_single(transposed, "WEBP")
         out_fmt = "WEBP"
     if len(encoded) > max_bytes:
