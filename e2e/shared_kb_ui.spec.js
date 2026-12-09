@@ -133,13 +133,13 @@ test('ingest dialog: no focus input, no knowledge base selector, the standing fi
   await expect(dlg).toBeVisible();
 });
 
-test('/settings/kb: five tabs, the dry run before the rule turns on, reputation, mutual collaboration; /moderation/oversight and /moderation/themes', async ({ page }) => {
+test('/settings/kb: six tabs, the dry run before the rule turns on, reputation, mutual collaboration; /moderation/oversight and /moderation/themes', async ({ page }) => {
   await authenticateOwner(page, 2);
   const calls = await installApi(page);
 
   await page.goto('/settings/kb', { waitUntil: 'domcontentloaded' });
   const tabs = page.locator('#settings-kb-tabs [role="tab"]');
-  await expect(tabs).toHaveCount(5);
+  await expect(tabs).toHaveCount(6);
   await expect(page.locator('#settings-kb-host')).toContainText('Personal Research');
   await expect(page.locator('#settings-kb-host a[href="/moderation/kb/101"]')).toBeVisible();
 
@@ -218,7 +218,7 @@ test('/settings/kb: five tabs, the dry run before the rule turns on, reputation,
   await adminTabs.nth(1).click();
   // A member of another server (KNOWLEDGE_FEDERATION_DESIGN.md Section 8.2): the link to its origin and the domain of its server.
   const remoteMember = page.locator('#admin-themes-host a[href="https://b.example/kb/901/"]');
-  await expect(remoteMember).toHaveText('Railway Archive');
+  await expect(remoteMember).toHaveText('Railway Archive ↗');
   await expect(page.locator('#admin-themes-host')).toContainText('b.example');
   await page.locator('#adm-th-merge').click();
   // A theme merges only into a theme of the same knowledge type.
@@ -234,11 +234,11 @@ test('/moderation/kb/{number}: the data of one knowledge base, the titles of the
 
   await page.goto('/moderation/kb/101', { waitUntil: 'domcontentloaded' });
   const tabs = page.locator('#kb-manage-tabs [role="tab"]');
-  // Queue, contributions, curation; for a moderator also members and roles, settings, moderation log.
-  await expect(tabs).toHaveCount(6);
+  // Queue, content, curation, layers; for a moderator also merge, people, settings, moderation log.
+  await expect(tabs).toHaveCount(8);
   expect(calls.some((c) => c.method === 'GET' && c.path === '/kb/101/')).toBe(true);
   expect(calls.some((c) => c.path === '/kb/101/documents')).toBe(false);
-  await tabs.nth(5).click();
+  await tabs.nth(7).click();
   await expect(page.locator('#kb-log-host')).toContainText('기여 거절');
   await expect(page.locator('#kb-log-host')).toContainText('Bob');
   await expect(page.locator('#kb-log-host')).toContainText('9004');

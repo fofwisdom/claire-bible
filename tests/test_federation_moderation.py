@@ -6,7 +6,7 @@ import json
 import time
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, cast
 
 import pytest
 from starlette.testclient import TestClient
@@ -62,7 +62,7 @@ def env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     settings, alpha, beta = _prepare(tmp_path)
     _db(settings, lambda conn: conn.execute("UPDATE accounts SET profile_public=1 WHERE id IN (?, ?)", (alpha, ADMIN_ID)))
     monkeypatch.setenv("CLAIRE_FEDIFY_URL", "http://sidecar.local")
-    app = server.create_app(settings, SimpleNamespace(provider=SimpleNamespace(name="stub")))
+    app = server.create_app(cast(Any, settings), SimpleNamespace(provider=SimpleNamespace(name="stub")))
     with TestClient(app, base_url=PUBLIC_URL) as tc:
         yield SimpleNamespace(client=_Client(tc), sidecar=_Sidecar(settings), settings=settings, alpha=alpha, beta=beta, admin_session=_session(settings, ADMIN_ID), alpha_session=_session(settings, alpha))
 

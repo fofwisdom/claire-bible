@@ -333,7 +333,7 @@ def test_member_isolation_in_network_mode(console_e2e):
 
     who = _get(env, f"/@{MEMBER_USERNAME}/whoami", env.alice)
     assert who.status_code == 200
-    assert who.json() == {"scope": "owner", "server": {"mode": "network"}, "relation": "owner", "is_admin": False}
+    assert who.json() == {"scope": "owner", "server": {"mode": "network"}, "relation": "owner", "is_admin": False, "kb_kind": "personal"}
 
     root = _get(env, f"/@{MEMBER_USERNAME}/", env.alice)
     assert root.status_code == 200, root.status_code
@@ -458,7 +458,7 @@ def test_single_mode_whoami_has_no_username_and_the_account_page_shows_it(consol
     assert _get(env, "/whoami", env.admin).status_code == 308
     who = _get(env, f"/@{ADMIN_USERNAME}/whoami", env.admin)
     assert who.status_code == 200
-    assert who.json() == {"scope": "owner", "server": {"mode": "single"}, "relation": "owner", "is_admin": True}
+    assert who.json() == {"scope": "owner", "server": {"mode": "single"}, "relation": "owner", "is_admin": True, "kb_kind": "personal"}
     _assert_no_username_leak(who, "/whoami")
 
     for path, status in (("/admin", 302), ("/account", 302), ("/settings", 302), ("/moderation", 302), ("/settings/themes", 308), ("/settings/kb/manage", 308), ("/admin/kb", 308), ("/admin/themes", 308)):

@@ -7,7 +7,7 @@ import json
 import time
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, cast
 
 import pytest
 from PIL import Image
@@ -54,7 +54,7 @@ def env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     _db(settings, lambda conn: conn.execute("UPDATE accounts SET status='active', username='bob' WHERE id=?", (beta,)))
     monkeypatch.setenv("CLAIRE_FEDIFY_URL", "http://127.0.0.1:8790")
     ensure_service_key(service_key_path(settings.data_dir))
-    app = server.create_app(settings, SimpleNamespace(provider=SimpleNamespace(name="stub")))
+    app = server.create_app(cast(Any, settings), SimpleNamespace(provider=SimpleNamespace(name="stub")))
     raw = TestClient(app, base_url=PUBLIC_URL)
     client = _Client(raw)
     alpha_session = _session(settings, alpha)

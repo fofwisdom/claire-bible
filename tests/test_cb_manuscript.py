@@ -2302,7 +2302,6 @@ def test_e2e_update_and_env_prune_retired_with_real_migrate_and_liveness(tmp_pat
     db_file = data_dir / "claire.db"
     settings = Settings(
         db_path=str(db_file),
-        vault_path=str(tmp_path / "vault"),
         provider="mock",
         usercontent_fqdn="usercontent.example.com",
     )

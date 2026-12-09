@@ -246,7 +246,7 @@
   // The bell shows for an owner session only: the list request gives 404 for each other caller, and the bell then stays hidden.
   var NOTIFY_PATH = "/api/me/notifications";
   var NOTIFY_POLL_MS = 60000;
-  var notify = { started: false, timer: null, busy: false, items: [] };
+  var notify = { started: false, timer: null, busy: false, pendingReload: false, items: [] };
 
   function tr(key, params) {
     return window.ClaireI18n ? window.ClaireI18n.t(key, params) : key;
@@ -312,7 +312,7 @@
   }
 
   function loadNotifications() {
-    if (notify.busy) return Promise.resolve();
+    if (notify.busy) { notify.pendingReload = true; return Promise.resolve(); }
     notify.busy = true;
     return fetch(NOTIFY_PATH + "?limit=20", { credentials: "same-origin", headers: { Accept: "application/json" } }).then(function (res) {
       if (res.status === 401 || res.status === 403 || res.status === 404) { stopNotifications(); return null; }
@@ -328,7 +328,13 @@
       var empty = document.getElementById("notify-empty");
       var list = document.getElementById("notify-list");
       if (empty && list && !list.children.length) { empty.textContent = tr("nav.notify.load_failed"); empty.hidden = false; }
-    }).then(function () { notify.busy = false; });
+    }).then(function () {
+      notify.busy = false;
+      if (notify.pendingReload) {
+        notify.pendingReload = false;
+        loadNotifications();
+      }
+    });
   }
 
   function markNotificationsRead(body) {
@@ -359,7 +365,10 @@
     document.addEventListener("visibilitychange", function () { if (!document.hidden) loadNotifications(); });
     if (navigator.serviceWorker) {
       navigator.serviceWorker.addEventListener("message", function (ev) {
-        if (ev.data && ev.data.type === "claire-notification") loadNotifications();
+        if (ev.data && ev.data.type === "claire-notification") {
+          if (typeof ev.data.unread === "number") setNotifyCount(ev.data.unread);
+          loadNotifications();
+        }
       });
     }
     notify.timer = setInterval(function () { if (!document.hidden) loadNotifications(); }, NOTIFY_POLL_MS);

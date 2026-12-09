@@ -1611,9 +1611,11 @@ async def test_csp_form_action_adds_the_source_of_the_handler(tmp_path):
     app = security.wrap_web_app(inner, _settings(tmp_path))
 
     consent_csp = (await _call(app, "/reference")).header("content-security-policy")
+    assert consent_csp is not None
     assert "form-action 'self' https: http://localhost:54321; " in consent_csp
 
     other_csp = (await _call(app, "/health")).header("content-security-policy")
+    assert other_csp is not None
     assert "form-action 'self' https:; " in other_csp
 
 

@@ -48,16 +48,10 @@ def _isolate(monkeypatch):
 def _prepare(tmp_path: Path, *, environment: str = "production", public_url: str = WEB_ORIGIN, fqdn: str = WEB_HOST, site_domain: str = HANDLE_DOMAIN, is_public: bool = True) -> tuple[Settings, int]:
     settings = Settings(
         CLAIRE_DB_PATH=str(tmp_path / "claire.db"),
-        CLAIRE_VAULT_PATH=str(tmp_path / "vault"),
         CLAIRE_PROVIDER="mock",
         CLAIRE_ENVIRONMENT=environment,
-        CLAIRE_PUBLIC_URL=public_url,
         CLAIRE_FQDN=fqdn,
         CLAIRE_SITE_DOMAIN=site_domain,
-        CLAIRE_INJECT_TOKEN=OWNER_TOKEN,
-        CLAIRE_READONLY_TOKEN="readonly-" + "r" * 32,
-        CLAIRE_ANONYMOUS_READONLY=True,
-        CLAIRE_MULTI_THEME=True,
     )
     conn = dbm.connect(settings.db_file)
     try:

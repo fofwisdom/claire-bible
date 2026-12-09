@@ -67,6 +67,7 @@ test.describe('mention field and mention row', () => {
     await page.route('**/api/federation/status', route => route.fulfill(json({ handle: me.handle, actor_id: me.iri, is_actor: true, actor_state: 'active', discoverable: true, followers: { total: 0 }, pending_tasks: 0 })));
     await page.route('**/api/federation/objects?**', route => route.fulfill(json({ total: 0, items: [], next_max_id: null })));
     await page.route('**/api/federation/quotes', route => route.fulfill(json({ requests: [], authorizations: [], counts: { pending: 0, approved: 0 } })));
+    await page.route('**/api/account/federation/blocks?**', route => route.fulfill(json({ items: [] })));
     await mockSuggestions(page, queries);
 
     await authenticateOwner(page, 'mentionfld01');
@@ -80,7 +81,11 @@ test.describe('mention field and mention row', () => {
     // A warned post: the row stays visible above the warning.
     await expect(posts.nth(2).locator('.mention-row .mention-chip')).toHaveText(['@carol@remote.example']);
     await expect(posts.nth(2).locator('.synd-post-cw')).toContainText('Spoiler');
-    expect((await posts.nth(2).locator('.mention-row').boundingBox()).y).toBeLessThan((await posts.nth(2).locator('.synd-post-cw').boundingBox()).y);
+    await expect.poll(async () => {
+      const rowBox = await posts.nth(2).locator('.mention-row').boundingBox();
+      const cwBox = await posts.nth(2).locator('.synd-post-cw').boundingBox();
+      return Boolean(rowBox && cwBox && rowBox.y < cwBox.y);
+    }).toBe(true);
 
     // A new note: the mention field is above the text inside the inline compose panel, with the combobox pattern.
     await page.locator('#btn-note-new').click();

@@ -15,7 +15,7 @@ from dataclasses import dataclass, field
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, cast
 from urllib.parse import urlsplit
 
 try:
@@ -31,9 +31,9 @@ try:
         process_media_job,
     )
 except ImportError:
-    from auth import load_service_key, verify_request  # type: ignore[no-redef]
-    from log_setup import configure_logging  # type: ignore[no-redef]
-    from transcode import (  # type: ignore[no-redef]
+    from auth import load_service_key, verify_request  # type: ignore[no-redef]  # ty: ignore[import-not-found]
+    from log_setup import configure_logging  # type: ignore[no-redef]  # ty: ignore[import-not-found]
+    from transcode import (  # type: ignore[no-redef]  # ty: ignore[import-not-found]
         DEFAULT_AS_LIMIT_BYTES,
         DEFAULT_FFMPEG_TIMEOUT_SECONDS,
         DEFAULT_FFPROBE_TIMEOUT_SECONDS,
@@ -276,7 +276,9 @@ class MediaHttpServer(ThreadingHTTPServer):
 
 
 class _MediaRequestHandler(BaseHTTPRequestHandler):
-    server: MediaHttpServer
+    @property
+    def _media_server(self) -> MediaHttpServer:
+        return cast(MediaHttpServer, self.server)
 
     def log_message(self, format: str, *args: object) -> None:
         return
@@ -308,7 +310,7 @@ class _MediaRequestHandler(BaseHTTPRequestHandler):
         return self.rfile.read(length) if length > 0 else b""
 
     def _authorize(self, method: str, target: str, body: bytes) -> bool:
-        if verify_request(self.server.service_key, method=method, target=target, headers=self.headers, body=body):
+        if verify_request(self._media_server.service_key, method=method, target=target, headers=dict(self.headers.items()), body=body):
             return True
         self._send_json(HTTPStatus.UNAUTHORIZED, {"error": "unauthorized"})
         return False
@@ -328,7 +330,7 @@ class _MediaRequestHandler(BaseHTTPRequestHandler):
             if "/" in job_id or not _JOB_ID_RE.fullmatch(job_id):
                 self._send_json(HTTPStatus.NOT_FOUND, {"error": "job_not_found"})
                 return
-            job = self.server.registry.get(job_id)
+            job = self._media_server.registry.get(job_id)
             if job is None:
                 self._send_json(HTTPStatus.NOT_FOUND, {"error": "job_not_found"})
                 return
@@ -361,7 +363,7 @@ class _MediaRequestHandler(BaseHTTPRequestHandler):
             self._send_json(HTTPStatus.BAD_REQUEST, {"error": "invalid_request"})
             return
         try:
-            record = self.server.registry.submit(job_id=job_id, kind=kind, input_name=input_name)
+            record = self._media_server.registry.submit(job_id=job_id, kind=kind, input_name=input_name)
         except MediaProcessingError as exc:
             status = HTTPStatus.CONFLICT if exc.code == "job_exists" else HTTPStatus.BAD_REQUEST
             self._send_json(status, {"error": exc.code})
@@ -377,7 +379,7 @@ class _MediaRequestHandler(BaseHTTPRequestHandler):
             if "/" in job_id or not _JOB_ID_RE.fullmatch(job_id):
                 self._send_json(HTTPStatus.NOT_FOUND, {"error": "job_not_found"})
                 return
-            if not self.server.registry.delete(job_id):
+            if not self._media_server.registry.delete(job_id):
                 self._send_json(HTTPStatus.NOT_FOUND, {"error": "job_not_found"})
                 return
             self._send_json(HTTPStatus.OK, {"deleted": True})

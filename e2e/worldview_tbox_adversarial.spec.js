@@ -148,7 +148,7 @@ test.describe.serial('Tier 3: Cross-Feature Combinatorial & Adversarial Invarian
     });
     expect(bundleRes.status()).toBe(200);
     const bundleJson = await bundleRes.json();
-    expect(bundleJson.bundle_version).toBe(5);
+    expect(bundleJson.bundle_version).toBe(6);
     expect(bundleJson.effective_knowledge_type).toBe('real');
 
     const audit = srv.runSeeder(['inspect-audit', kbNum]);
@@ -277,7 +277,7 @@ test.describe.serial('Tier 3: Cross-Feature Combinatorial & Adversarial Invarian
     const ficNum = ficKb.json.knowledge_base.number;
 
     const spec = await (await request.get(`${srv.origin}/api/v1/extraction/spec?worldview=fictional`)).json();
-    expect(spec.prompt_version).toBe('extract-v10');
+    expect(spec.prompt_version).toBe('extract-v12');
     expect(spec.ontology.worldview).toBe('fictional');
 
     const bodyText = 'StarBlade is linked to StarForge and StarBlade uses StarAlloy.';

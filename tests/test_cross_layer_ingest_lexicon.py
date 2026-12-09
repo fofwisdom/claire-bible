@@ -212,7 +212,7 @@ def test_gemini_provider_extract_forwards_reference_lexicon(tmp_path: Path, monk
     gp.max_retries = 0
     gp.min_interval = 0.0
     gp.client = MagicMock()
-    gp._call = lambda fn: fn()  # type: ignore[method-assign]
+    setattr(gp, "_call", lambda fn, *, bucket=None, min_interval=None: fn())
     gp.client.interactions.create.return_value = SimpleNamespace(
         output_text='{"summary":"요약.","key_claims":[],"entities":[{"name":"Vesper","type":"Person","aliases":[],"observations":["캐스팅"],"bridge_targets":[{"bridge_kind":"discusses_fictional","target_theme_number":"100","target_entity_id":"ent_vesper"}]}],"relations":[]}'
     )

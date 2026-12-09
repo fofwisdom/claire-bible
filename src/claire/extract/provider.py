@@ -1473,7 +1473,7 @@ def _clone_settings_for_server_embed(settings: Any, server_key: str) -> Any:
     return SimpleNamespace(**data)
 
 
-def _build_server_embed_gemini(settings: Any, server_key: str) -> Provider:
+def _build_server_embed_gemini(settings: Any, server_key: str) -> Any:
     from .gemini_provider import GeminiProvider  # lazy import
 
     server_settings = _clone_settings_for_server_embed(settings, server_key)
@@ -1483,7 +1483,7 @@ def _build_server_embed_gemini(settings: Any, server_key: str) -> Provider:
     return prov
 
 
-def get_embed_provider(settings, *, provider_error: Exception | None = None) -> Provider:
+def get_embed_provider(settings, *, provider_error: Exception | None = None) -> Any:
     """Return an embedding provider following embedding-policy separation and strict C2 no-fallback."""
     from ..accounts.provider_policy import ProviderNotAllowed, ProviderNotConfigured, context_of, require_provider_allowed
     from ..core.config import EMBED_MODEL

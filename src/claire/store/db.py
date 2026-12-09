@@ -2963,6 +2963,8 @@ def _migrate_v77_federation_reports(conn: sqlite3.Connection) -> None:
 
 def _migrate_v78_profile_media(conn: sqlite3.Connection) -> None:
     """v78 (FEDIFY_NATIVE_ACTIVITYPUB_CONVERGENCE_DESIGN.md FNU2c-1): add actor avatar/header/fields/indexable columns and federation_profile_media table. Idempotent."""
+    if not _table_exists(conn, "accounts"):
+        return
     cols = _column_names(conn, "accounts")
     if "avatar_media_key" not in cols:
         conn.execute("ALTER TABLE accounts ADD COLUMN avatar_media_key TEXT")

@@ -30,7 +30,7 @@ test.describe('bell and settings page', () => {
     const device = page.locator('[data-notify-device]');
     await expect(device).toBeVisible();
     await expect(device.locator('[data-notify-device-state]')).not.toHaveAttribute('data-notify-device-state', '');
-    await expect(page.locator('input[type="checkbox"][switch][data-notify-kind]')).toHaveCount(20);
+    await expect(page.locator('input[type="checkbox"][switch][data-notify-kind]')).toHaveCount(22);
     const bell = page.locator('#notifybtn');
     await expect(bell).toBeVisible();
     await expect(page.locator('#notify-count')).toBeHidden();

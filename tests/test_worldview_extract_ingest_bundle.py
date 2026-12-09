@@ -209,7 +209,7 @@ def test_providers_worldview_routing_and_judge_gate_fail_closed(tmp_path: Path, 
     gp.max_retries = 0
     gp.min_interval = 0.0
     gp.client = MagicMock()
-    gp._call = lambda fn: fn()  # type: ignore[method-assign]
+    setattr(gp, "_call", lambda fn, *, bucket=None, min_interval=None: fn())
     gp.client.interactions.create.return_value = SimpleNamespace(output_text='{"relevance":0.95,"quality":0.9,"same_subject":true,"interpretation":"x","reason":"y"}')
     res_real = gp.judge_gate("q", "ctx", "rep", worldview="real")
     res_fic_omitted = gp.judge_gate("q", "ctx", "rep", worldview="fictional")

@@ -803,7 +803,7 @@ def _slide_staged_claim_lease(
     *,
     db_path: Path | str | None = None,
     kb_id: int,
-    account_id: int,
+    account_id: int | None = None,
     document_id: str,
     claim_token: str | None,
     current_lease: float | None = None,
@@ -821,7 +821,7 @@ def _slide_staged_claim_lease(
         return float(current_lease)
 
     def _run_renew(rw_conn: sqlite3.Connection) -> dict[str, Any] | None:
-        return dbm.renew_staged_document_claim(rw_conn, document_id, claim_token, kb_id=int(kb_id), account_id=int(account_id), lease_seconds=ttl, now=stamp)
+        return dbm.renew_staged_document_claim(rw_conn, document_id, claim_token, kb_id=int(kb_id), account_id=int(account_id) if account_id is not None else None, lease_seconds=ttl, now=stamp)
 
     renewed: dict[str, Any] | None = None
     if db_path is not None:
@@ -1866,7 +1866,7 @@ def submit_client_extraction(
             "errors": errors,
         }
         if dry_run:
-            slid_lease = _slide_staged_claim_lease(None, db_path=db_path, kb_id=int(kb_id), account_id=int(account_id), document_id=doc_id, claim_token=claim_token, current_lease=current_lease, now=now)
+            slid_lease = _slide_staged_claim_lease(None, db_path=db_path, kb_id=int(kb_id), account_id=None, document_id=doc_id, claim_token=claim_token, current_lease=current_lease, now=now)
             if slid_lease is not None:
                 fail_res["lease_expires_at"] = slid_lease
         return fail_res
@@ -1878,7 +1878,7 @@ def submit_client_extraction(
     cleaned_detail = sanitize_rendered_detail(remove_leading_original_link(validated.detail.strip()), format="adoc").strip()
     if dry_run:
         check_embed_provider_ready(theme_svc=theme_svc, kb_settings=kb_settings, root_settings=root_settings, root_provider=root_provider)
-        slid_lease = _slide_staged_claim_lease(None, db_path=db_path, kb_id=int(kb_id), account_id=int(account_id), document_id=doc_id, claim_token=claim_token, current_lease=current_lease, now=now)
+        slid_lease = _slide_staged_claim_lease(None, db_path=db_path, kb_id=int(kb_id), account_id=None, document_id=doc_id, claim_token=claim_token, current_lease=current_lease, now=now)
         warnings: list[dict[str, str]] = []
         if cleaned_model is None:
             warnings.append({"field": "model", "code": "model_missing", "message": "model was omitted; set payload.model to the active processing LLM model name (for example 'gemini-3.8-flash' or 'claude-sonnet-4-6') when known."})
@@ -1903,7 +1903,7 @@ def submit_client_extraction(
         return dry_res
 
     embed_provider = check_embed_provider_ready(theme_svc=theme_svc, kb_settings=kb_settings, root_settings=root_settings, root_provider=root_provider)
-    _slide_staged_claim_lease(None, db_path=db_path, kb_id=int(kb_id), account_id=int(account_id), document_id=doc_id, claim_token=claim_token, current_lease=current_lease, now=now, fail_if_lost=True)
+    _slide_staged_claim_lease(None, db_path=db_path, kb_id=int(kb_id), account_id=None, document_id=doc_id, claim_token=claim_token, current_lease=current_lease, now=now, fail_if_lost=True)
 
     embed_conn = dbm.connect_existing(db_path, readonly=True)
     try:

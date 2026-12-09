@@ -195,7 +195,9 @@ def test_fail_fast_embed_preflight_on_claim_and_dry_run_submit(tmp_path: Path) -
         with pytest.raises(ce.ClientExtractionError) as claim_unconf:
             ce.claim_staged_source(conn, kb_id=world.alice_kb.id, account_id=world.alice.id, document_id=doc_id, theme_svc=unconfigured_svc, kb_settings=prod_settings, root_settings=prod_settings)
         assert claim_unconf.value.status_code == 503 and claim_unconf.value.code == "provider_not_configured"
-        assert dbm.get_document_row(conn, doc_id, kb_id=world.alice_kb.id)["claim_token"] is None
+        unconf_row = dbm.get_document_row(conn, doc_id, kb_id=world.alice_kb.id)
+        assert unconf_row is not None
+        assert unconf_row["claim_token"] is None
 
         # Claim fails fast on rejected BYOK key (403 provider_key_rejected) without acquiring lease.
         rejected_svc = SimpleNamespace(
@@ -205,7 +207,9 @@ def test_fail_fast_embed_preflight_on_claim_and_dry_run_submit(tmp_path: Path) -
         with pytest.raises(ce.ClientExtractionError) as claim_rej:
             ce.claim_staged_source(conn, kb_id=world.alice_kb.id, account_id=world.alice.id, document_id=doc_id, theme_svc=rejected_svc, kb_settings=world.settings, root_settings=world.settings)
         assert claim_rej.value.status_code == 403 and claim_rej.value.code == "provider_key_rejected"
-        assert dbm.get_document_row(conn, doc_id, kb_id=world.alice_kb.id)["claim_token"] is None
+        rej_row = dbm.get_document_row(conn, doc_id, kb_id=world.alice_kb.id)
+        assert rej_row is not None
+        assert rej_row["claim_token"] is None
 
         # Acquire claim with a ready embed provider (zero embed API calls).
         ready_embed = _SpyBatchEmbedProvider()
@@ -375,7 +379,9 @@ def test_default_ttl_600_sliding_leases_and_precommit_renewal(tmp_path: Path, mo
 
     check_conn = dbm.connect_existing(world.settings.db_file, readonly=True)
     try:
-        assert float(dbm.get_document_row(check_conn, doc_id, kb_id=world.alice_kb.id)["lease_expires_at"]) == pytest.approx(t0 + 720.0)
+        checked_row = dbm.get_document_row(check_conn, doc_id, kb_id=world.alice_kb.id)
+        assert checked_row is not None
+        assert float(checked_row["lease_expires_at"]) == pytest.approx(t0 + 720.0)
     finally:
         check_conn.close()
 

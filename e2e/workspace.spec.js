@@ -3497,6 +3497,7 @@ test.describe('stage strip (HW-8)', () => {
     await page.route('**/api/federation/status', route => route.fulfill({ status: 404, contentType: 'application/json', body: '{"error":"not_found"}' }));
     // The timeline route works in both modes; here it fails, so the unread count is that of the feeds.
     await page.route('**/api/federation/timeline?limit=1', route => route.fulfill({ status: 404, contentType: 'application/json', body: '{"error":"not_found"}' }));
+    await page.route('**/api/syndication/mediation', route => route.fulfill({ status: 404, contentType: 'application/json', body: '{"error":"not_found"}' }));
     await page.route('**/api/federation/following?limit=1', route => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ total: 3, limit: 1, items: [], next_max_id: null }) }));
     await page.route('**/api/feeds', route => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ feeds: [{ id: 1, unread: 4 }, { id: 2, unread: 1 }], folders: [], limit: 1000 }) }));
     // A login token of the seed database is for one login. This test has its own token.
@@ -3506,13 +3507,13 @@ test.describe('stage strip (HW-8)', () => {
     await expect(flow).toBeVisible();
     await expect(flow.locator('a.home-flow-stage')).toHaveCount(3);
     // FP4-5: each stage of the strip goes to its stage of /syndication.
-    for (const stage of ['collect', 'ingest', 'publish']) {
+    for (const stage of ['collect', 'ingest', 'mediate']) {
       await expect(page.locator('#home-flow-' + stage)).toHaveAttribute('href', '/syndication?stage=' + stage);
     }
     await expect(page.locator('#home-flow-collect-counts')).toHaveText('피드 2 · 안 읽음 5 · 팔로잉 3');
     const documents = await page.evaluate(() => fetch('stats').then(r => r.json()).then(d => d.documents));
     await expect(page.locator('#home-flow-ingest-counts')).toHaveText('문서 ' + documents + ' · 진행 중 0');
-    await expect(page.locator('#home-flow-publish-counts')).toHaveText('');
+    await expect(page.locator('#home-flow-mediate-counts')).toHaveText('');
     expect(pageErrors).toEqual([]);
   });
 });

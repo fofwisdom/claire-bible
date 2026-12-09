@@ -159,6 +159,7 @@ def test_compose_model_of_the_development_network_keeps_the_mount_rule_and_has_n
     env = net._server_env("a")
     net.run_dir.mkdir()
     (net.run_dir / "a.env").write_text("CLAIRE_FQDN=a.claire.test\n", encoding="utf-8")
+    assert DOCKER is not None
     result = subprocess.run([DOCKER, "compose", "-f", str(REPO_ROOT / "docker-compose.yml"), "-f", str(net.ops / "compose.server.yml"), "--profile", "bot", "config", "--format", "json"], cwd=REPO_ROOT, env=env, capture_output=True, text=True, timeout=120)
     assert result.returncode == 0, result.stderr[-4000:]
     model = json.loads(result.stdout)
@@ -303,6 +304,7 @@ def test_compose_model_of_devnet_keeps_media_on_internal_default_network_only(tm
     env = net._server_env("a")
     net.run_dir.mkdir()
     (net.run_dir / "a.env").write_text("CLAIRE_FQDN=a.claire.test\n", encoding="utf-8")
+    assert DOCKER is not None
     result = subprocess.run([DOCKER, "compose", "-f", str(REPO_ROOT / "docker-compose.yml"), "-f", str(net.ops / "compose.server.yml"), "--profile", "bot", "config", "--format", "json"], cwd=REPO_ROOT, env=env, capture_output=True, text=True, timeout=120)
     assert result.returncode == 0, result.stderr[-4000:]
     model = json.loads(result.stdout)

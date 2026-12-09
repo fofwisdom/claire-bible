@@ -141,7 +141,7 @@ def _run_bounded(
 
 
 def _parse_positive_float(raw: object) -> float | None:
-    if raw is None:
+    if isinstance(raw, bool) or not isinstance(raw, (int, float, str)):
         return None
     try:
         value = float(raw)
@@ -153,7 +153,7 @@ def _parse_positive_float(raw: object) -> float | None:
 
 
 def _parse_positive_int(raw: object) -> int | None:
-    if raw is None or isinstance(raw, bool):
+    if isinstance(raw, bool) or not isinstance(raw, (int, float, str)):
         return None
     try:
         value = int(raw)

@@ -162,7 +162,7 @@ test('/moderation/themes: the reputation settings form with its labels, the labe
   // A merged theme: its members show, and it has no membership menu, no merge control, and no pin form.
   await expect(picks.nth(1)).toBeVisible();
   await picks.nth(1).click();
-  await expect(adj.locator('.claire-detail-col h3')).toHaveText('Canals');
+  await expect(adj.locator('.claire-detail-col h3')).toHaveText('Canals ↗');
   await expect(adj.locator('.claire-detail-col tbody tr')).toHaveCount(1);
   await expect(adj.locator('.claire-detail-col tbody tr')).toContainText('Canal Records');
   await expect(adj.locator('.claire-detail-col .claire-menu-trigger')).toHaveCount(0);

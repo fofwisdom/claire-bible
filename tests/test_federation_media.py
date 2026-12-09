@@ -7,7 +7,7 @@ import json
 import time
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, cast
 
 import pillow_heif
 import pytest
@@ -66,7 +66,7 @@ def env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     settings, alpha, beta = _prepare(tmp_path)
     _db(settings, lambda conn: conn.execute("UPDATE accounts SET profile_public=1 WHERE id IN (?, ?)", (alpha, beta)))
     monkeypatch.setenv("CLAIRE_FEDIFY_URL", "http://sidecar.local")
-    app = server.create_app(settings, SimpleNamespace(provider=SimpleNamespace(name="stub")))
+    app = server.create_app(cast(Any, settings), SimpleNamespace(provider=SimpleNamespace(name="stub")))
     with TestClient(app, base_url=PUBLIC_URL) as tc:
         yield SimpleNamespace(client=_Client(tc), raw=tc, sidecar=_Sidecar(settings), settings=settings, alpha=alpha, beta=beta, alpha_session=_session(settings, alpha))
 

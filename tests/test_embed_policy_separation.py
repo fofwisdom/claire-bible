@@ -9,6 +9,7 @@ import threading
 import time
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any, cast
 from unittest.mock import MagicMock
 
 import pytest
@@ -211,7 +212,7 @@ def test_server_embed_only_provider_exposes_embed_and_fails_closed_on_llm():
     assert inner.extract.call_count == 0
     assert inner.summarize_search.call_count == 0
     with pytest.raises(AttributeError):
-        facade.usage_hooks = SimpleNamespace()  # type: ignore[misc]
+        setattr(facade, "usage_hooks", SimpleNamespace())
 
 
 def test_server_embed_only_provider_wraps_mock_with_embed_many_fallback():
@@ -296,7 +297,7 @@ def test_get_embed_provider_byok_uses_personal_key_and_never_falls_back(tmp_path
     assert SERVER_KEY not in fake_genai.created
 
     # Strict C2: runtime key rejection fails with ProviderKeyRejected, never falls back to SERVER_KEY.
-    embed_prov.client.models.embed_content.side_effect = _HttpErr(403, f"API key not valid: {MEMBER_KEY}")
+    cast(Any, embed_prov.client).models.embed_content.side_effect = _HttpErr(403, f"API key not valid: {MEMBER_KEY}")
     with pytest.raises(ProviderKeyRejected) as exc_info:
         embed_prov.embed("hello")
     assert MEMBER_KEY not in str(exc_info.value)
@@ -431,7 +432,7 @@ def test_prepare_batch_contents_v2_prompt_keeps_per_item_titles():
 def test_embed_throttle_is_isolated_from_llm_lock_and_4s_interval(monkeypatch: pytest.MonkeyPatch):
     p = _make_gemini_for_embed("gemini-embedding-001", min_interval=4.0, max_retries=1)
     p.credential_key = "byok:throttle_sep"
-    p.client.models.embed_content.return_value = SimpleNamespace(embeddings=[SimpleNamespace(values=[0.5, 0.5])])
+    cast(Any, p.client).models.embed_content.return_value = SimpleNamespace(embeddings=[SimpleNamespace(values=[0.5, 0.5])])
 
     llm_state = gp._call_state("byok:throttle_sep")
     embed_state = gp._call_state("byok:throttle_sep:embed")
@@ -474,7 +475,7 @@ def test_embed_many_retains_429_exponential_backoff_retry(monkeypatch: pytest.Mo
             raise _HttpErr(429, "429 rate limit")
         return SimpleNamespace(embeddings=[SimpleNamespace(values=[1.0, 0.0]), SimpleNamespace(values=[0.0, 1.0])])
 
-    p.client.models.embed_content.side_effect = _flaky_embed
+    cast(Any, p.client).models.embed_content.side_effect = _flaky_embed
     vecs = p.embed_many(["a", "b"], titles=["A", "B"])
     assert attempts["n"] == 2
     assert len(vecs) == 2
