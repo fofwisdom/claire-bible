@@ -185,7 +185,9 @@ def test_marketplace_cli_build_outputs_and_determinism(tmp_path: Path) -> None:
     assert "claire ingest" in ag_readme
     assert "claire regenerate" in ag_readme
     assert "claire query" in ag_readme
-    assert "MCP Servers -> claire" in ag_readme
+    assert "Customizations -> Installed -> MCP Servers" in ag_readme
+    assert "**`Authenticate`** next to **`claire`**" in ag_readme
+    assert "Enter authorization code" in ag_readme
     assert "Allow using this MCP tool?" in ag_readme
     assert "Yes, and always allow" in ag_readme
     assert not re.search(r"\bclaire-extract(?![a-z0-9_-])", ag_readme)
@@ -342,7 +344,8 @@ def test_marketplace_cli_build_outputs_and_determinism(tmp_path: Path) -> None:
     notes_text = notes_a.decode("utf-8")
     assert "claire-antigravity-v0.0.16.zip" in notes_text
     assert "claire-codex-v0.0.16.zip" in notes_text
-    assert "MCP Servers -> claire" in notes_text
+    assert "Customizations -> Installed -> MCP Servers" in notes_text
+    assert "**`Authenticate`** next to **`claire`**" in notes_text
     assert "Allow using this MCP tool?" in notes_text
     assert "docs/antigravity.ko.md" in notes_text
     assert "docs/antigravity.en.md" in notes_text

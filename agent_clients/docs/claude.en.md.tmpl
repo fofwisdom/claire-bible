@@ -94,7 +94,7 @@ Examples (URL ingest, file ingest, pending queue drain, regenerate from stored t
 - Only the **isolated extraction agent** (`claire:extractor`) reads a staged source. It has only Claire Bible MCP tools and cannot use files, a shell, or a browser.
 - `/claire:ingest` and `/claire:regenerate` invoke the hidden forked subagent runner automatically, so users only learn `/claire:ingest`, `/claire:regenerate`, and `/claire:query`.
 - If Claude on the main thread tries to read a raw staged source directly, the `PreToolUse` guard hook (`hooks/hooks.json`) stops the call and directs you to `/claire:ingest`:
-  `"extract_read is allowed only in the claire:extractor subagent. Use /claire:ingest, or give the document_id to claire:extractor."`
+  `"Claire Bible: extract_read is allowed only in the claire:extractor subagent. Use /claire:ingest, or give the document_id to claire:extractor."`
 - Contributing a document to a shared knowledge base always asks for your confirmation first.
 
 ---
@@ -114,6 +114,7 @@ Examples (URL ingest, file ingest, pending queue drain, regenerate from stored t
 | `/claire:query` or another command answers that it *cannot find the tools* | Do Step 2 again. The server must be registered with the name **`claire`**. A server that you add as a Claude **connector** has a different name, and the plugin cannot use it. |
 | It works in one folder but not in a different folder | The server is registered for that folder only. Run the Step 2 prompt (it has `--scope user`) again. |
 | Claude answers that the *claude command is not found* | Ask Claude *"Tell me how to install the Claude Code command-line tool"*, install it, and do Step 2 again. |
+| Step 1 of the prompt (`claude plugin install ... --marketplace`) answers *unknown option* | The Claude Code version is older than 2.1.292. Update the Claude app or Claude Code and do Step 2 again. If you installed the plugin with the mouse in Step 1, this step is not necessary. |
 | You missed the browser sign-in window | In a new conversation, send *"Run the command claude mcp login claire"*. |
 | You signed in, but the answer says that there is no `write` scope | You cleared **Allow write access** on the approval page. Sign in again as above and keep the box selected. |
 | A new version does not apply | Update `claire-agents` in **`Manage marketplaces`**, and start the app again. |
@@ -135,7 +136,7 @@ To save and extract, use Code mode with the setup of Steps 1 to 3.
 <details>
 <summary>Terminal / CLI setup</summary>
 
-Run these three lines in Claude Code 2.1.275 or later.
+Run these three lines in Claude Code 2.1.292 or later. (An older version does not have the `--marketplace` option of `claude plugin install`.)
 
 ```bash
 claude plugin install claire --marketplace {{MARKETPLACE_REPO}}

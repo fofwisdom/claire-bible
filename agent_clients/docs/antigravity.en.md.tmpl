@@ -28,8 +28,10 @@ Antigravity installs the `claire` plugin under `~/.gemini/config/plugins/claire`
 2. Open **Antigravity**, click **`+ New Conversation`**, paste, and send.
    - When asked to confirm writing under `~/.gemini/config/`, pick **`1 Yes, allow this time`** and click **`Submit`**.
 3. **Sign In to Claire Bible (OAuth 2.1)**:
-   - Open **`Customizations`** -> **`Installed`** -> **`MCP Servers`** -> **`claire`**.
-   - Sign in through your browser and approve both **`readonly`** and **`write`** scopes.
+   - Open **`Customizations`** -> **`Installed`** and go to the **`MCP Servers`** section.
+   - Click **`Authenticate`** next to **`claire`**. Your browser opens.
+   - Sign in to Claire Bible in the browser, approve both **`readonly`** and **`write`** scopes, and copy the authorization code that the browser shows.
+   - Paste the code into the **`Enter authorization code`** field in Antigravity and click **`Submit`**.
 
 ---
 
@@ -52,7 +54,7 @@ Antigravity installs the `claire` plugin under `~/.gemini/config/plugins/claire`
 }
 ```
 
-4. In Antigravity **`Customizations -> Installed -> MCP Servers -> claire`**, complete OAuth 2.1 sign-in (`readonly` and `write`).
+4. In Antigravity **`Customizations -> Installed -> MCP Servers`**, click **`Authenticate`** next to **`claire`**, sign in and approve `readonly` and `write` in the browser, copy the authorization code, paste it into **`Enter authorization code`**, and click **`Submit`**.
 
 ---
 
@@ -73,7 +75,7 @@ On first tool call, Antigravity displays **`Allow using this MCP tool?`** for `c
 
 ## Three Workflows Ready to Use (`v{{VERSION}}`)
 
-You only need the unified **`claire`** skill with three subcommands: **`claire ingest`**, **`claire regenerate`**, and **`claire query`** (plus the 3 quick starter prompts in `Plugins -> Claire Bible`).
+You only need the unified **`claire`** skill with three subcommands: **`claire ingest`**, **`claire regenerate`**, and **`claire query`** (plus the 3 quick starter prompts on the `Claire Bible` plugin page in `Customizations -> Installed`).
 
 1. **Unified Ingest & Extraction (`claire ingest`)**:
    - **URL, File, or Note Ingest**: Saves and extracts a URL, a local file (PDF, DOCX, ODT, MD, TXT, RST, ADOC, HTML), or a text note into your personal KB in one step.

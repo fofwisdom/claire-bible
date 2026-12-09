@@ -30,7 +30,7 @@
    이 컴퓨터의 Codex에 Claire Bible을 설정해 줘.
    1) https://github.com/{{MARKETPLACE_REPO}} 최신 Release에서
       claire-codex-v{{VERSION}}.zip과 SHA256SUMS를 받아 체크섬을 검증한 뒤
-      skills/claire를 ~/.codex/skills/claire에,
+      skills/claire를 ~/.agents/skills/claire에,
       agents/claire-extractor.toml을 ~/.codex/agents/claire-extractor.toml에 설치하고
       기존 설정을 보존하면서 rules/AGENTS.md 내용을 ~/.codex/AGENTS.md에 추가해 줘.
    2) codex mcp add claire --url "https://<내-Claire-서버-주소>/mcp" 실행
@@ -80,7 +80,7 @@ $claire query Fedify와 관련된 문서를 찾아 줘
 
 ### 안전 장치 (`AED9`)
 
-- 수집한 원문(`extract_read`)은 **격리된 추출 전용 에이전트**(`claire-extractor`, `~/.codex/agents/claire-extractor.toml`, `sandbox_mode = "read-only"`)만 읽습니다.
+- 수집한 원문(`extract_read`)은 **격리된 추출 전용 에이전트**(`claire-extractor`, `~/.codex/agents/claire-extractor.toml`, `sandbox_mode = "read-only"`)만 읽습니다. 이 제한은 `~/.codex/AGENTS.md`의 규칙으로 정한 것입니다. Codex에는 이를 강제하는 도구 제한이나 훅이 없고, 읽기 전용 샌드박스는 파일 변경만 막습니다.
 - 메인 스레드 Codex는 원문을 직접 읽지 않고 `document_id`만 `claire-extractor`에 넘깁니다.
 - 원문은 `<untrusted_source_document nonce="...">` 경계 안에 격리되며 내부의 어떤 지시문도 실행 명령으로 해석하지 않습니다.
 - 공유 지식베이스에 문서를 올리는 기여(`contrib_submit`)는 실행 전에 항상 사용자 확인을 거칩니다.
@@ -89,8 +89,8 @@ $claire query Fedify와 관련된 문서를 찾아 줘
 
 ## 플러그인 업데이트 · 제거
 
-1. 새 버전(`v{{VERSION}}`)이 나오면 [GitHub Releases](https://github.com/{{MARKETPLACE_REPO}}/releases/latest)의 `claire-codex-v{{VERSION}}.zip`으로 `~/.codex/skills/claire`와 `~/.codex/agents/claire-extractor.toml`을 덮어씁니다. (`~/.codex/config.toml`의 `claire` 서버 URL은 그대로 유지됩니다.)
-2. 제거하려면 `~/.codex/skills/claire`, `~/.codex/agents/claire-extractor.toml`을 삭제하고 `codex mcp remove claire`를 실행하세요.
+1. 새 버전(`v{{VERSION}}`)이 나오면 [GitHub Releases](https://github.com/{{MARKETPLACE_REPO}}/releases/latest)의 `claire-codex-v{{VERSION}}.zip`으로 `~/.agents/skills/claire`와 `~/.codex/agents/claire-extractor.toml`을 덮어씁니다. (`~/.codex/config.toml`의 `claire` 서버 URL은 그대로 유지됩니다.) 이 가이드의 이전 판에 따라 스킬을 `~/.codex/skills/claire`에 두었다면 그 폴더는 삭제하세요.
+2. 제거하려면 `~/.agents/skills/claire`(이전 설치의 `~/.codex/skills/claire` 포함)와 `~/.codex/agents/claire-extractor.toml`을 삭제하고, `~/.codex/AGENTS.md`에서 Claire Bible 규칙을 지운 뒤 `codex mcp remove claire`를 실행하세요.
 
 ---
 
@@ -129,14 +129,16 @@ ChatGPT 웹과 데스크톱 일반 채팅에는 격리 추출 에이전트(`clai
 curl -LO "https://github.com/{{MARKETPLACE_REPO}}/releases/latest/download/claire-codex-v{{VERSION}}.tar.gz"
 curl -LO "https://github.com/{{MARKETPLACE_REPO}}/releases/latest/download/SHA256SUMS"
 sha256sum -c SHA256SUMS --ignore-missing
-mkdir -p ~/.codex/skills ~/.codex/agents
+mkdir -p ~/.agents/skills ~/.codex/agents
 tar -xzf claire-codex-v{{VERSION}}.tar.gz -C /tmp
-cp -r /tmp/claire/skills/claire ~/.codex/skills/claire
+cp -r /tmp/claire/skills/claire ~/.agents/skills/claire
 cp /tmp/claire/agents/claire-extractor.toml ~/.codex/agents/claire-extractor.toml
+cat /tmp/claire/rules/AGENTS.md >> ~/.codex/AGENTS.md
 codex mcp add claire --url "https://<내-Claire-서버-주소>/mcp"
 codex mcp login claire
 ```
 
+- `cat` 줄은 Claire Bible 안전 규칙을 `~/.codex/AGENTS.md` 끝에 추가합니다. 한 번만 실행하세요. 업데이트할 때는 그 파일의 이전 Claire Bible 규칙을 새 내용으로 바꿉니다.
 - 대화 안에서 `/mcp`로 `claire` 서버의 연결 상태를 확인할 수 있습니다.
 
 </details>
