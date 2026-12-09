@@ -30,7 +30,7 @@ RUN curl -fsSL "https://ffmpeg.org/releases/ffmpeg-${FFMPEG_VERSION}.tar.xz" -o 
     && cd "ffmpeg-${FFMPEG_VERSION}" \
     && PKG_CONFIG_PATH=/opt/openh264/lib/pkgconfig ./configure \
         --prefix=/opt/ffmpeg \
-        --enable-lgpl \
+        --disable-version3 \
         --disable-gpl \
         --disable-nonfree \
         --disable-debug \
@@ -68,7 +68,7 @@ COPY --from=builder /opt/licenses /app/licenses
 WORKDIR /app
 COPY THIRD_PARTY_LICENSES.md README.md auth.py log_setup.py transcode.py server.py ./
 
-RUN chmod -R a+rX /opt/openh264 /opt/ffmpeg /app
+RUN chmod -R a+rX /opt/openh264 /opt/ffmpeg /app && /opt/ffmpeg/bin/ffmpeg -version >/dev/null && /opt/ffmpeg/bin/ffprobe -version >/dev/null
 
 USER claire
 EXPOSE 8792

@@ -241,9 +241,9 @@ def test_media_service_text_has_only_permitted_mounts_and_no_env_file(name):
 def test_media_dockerfile_uses_lgpl_ffmpeg_and_openh264_without_gpl():
     dockerfile = (MEDIA_SIDECAR_DIR / "Dockerfile").read_text(encoding="utf-8")
     instructions = "\n".join(line for line in dockerfile.splitlines() if not line.lstrip().startswith("#"))
-    for required in ("--enable-lgpl", "--disable-gpl", "--disable-nonfree", "--disable-network", "--disable-autodetect", "--enable-libopenh264", "THIRD_PARTY_LICENSES.md", "/app/licenses"):
+    for required in ("--disable-version3", "--disable-gpl", "--disable-nonfree", "--disable-network", "--disable-autodetect", "--enable-libopenh264", "THIRD_PARTY_LICENSES.md", "/app/licenses"):
         assert required in instructions
-    for forbidden in ("--enable-gpl", "--enable-nonfree", "libx264", "x264", "apt-get install -y --no-install-recommends ffmpeg"):
+    for forbidden in ("--enable-lgpl", "--enable-version3", "--enable-gpl", "--enable-nonfree", "libx264", "x264", "apt-get install -y --no-install-recommends ffmpeg"):
         assert forbidden not in instructions
 
 

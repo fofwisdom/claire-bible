@@ -8,7 +8,7 @@ Standalone video and audio transcoding daemon for federated ActivityPub attachme
 - **Zero `.env` secrets**: Receives only its operational environment variables and a read-only mount of `fedify_service.key`.
 - **Hardened container**: Non-root user (`CB_UID:CB_GID`), `read_only: true`, `tmpfs: ["/tmp", "/var/tmp"]`, `cap_drop: [ALL]`, `no-new-privileges:true`, `mem_limit`, `cpus`, `pids_limit`, and `create_host_path: false` bind mounts.
 - **Zero PyPI dependencies**: Pure Python standard library (`ThreadingHTTPServer`, `subprocess`, `hmac`, `resource`).
-- **License safety**: Uses LGPL-2.1+ FFmpeg (`--enable-lgpl --disable-gpl --disable-nonfree --disable-network`) with `libopenh264` (`BSD-2-Clause`) and FFmpeg built-in `aac` (`LGPL-2.1+`). See [`THIRD_PARTY_LICENSES.md`](THIRD_PARTY_LICENSES.md).
+- **License safety**: Uses LGPL-2.1+ FFmpeg (LGPL-2.1+ default with `--disable-gpl --disable-nonfree --disable-version3 --disable-network`) with `libopenh264` (`BSD-2-Clause`) and FFmpeg built-in `aac` (`LGPL-2.1+`). See [`THIRD_PARTY_LICENSES.md`](THIRD_PARTY_LICENSES.md).
 
 ## Mastodon 4.3+ Limits and Outputs
 
