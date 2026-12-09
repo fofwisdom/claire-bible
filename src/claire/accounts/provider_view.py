@@ -212,6 +212,7 @@ def describe_account_providers(
     features = {name: (has_api and ctx.feature_allowed(name)) for name in ("expand", "presentation", "synthesize")}
     limits = _limits(source, tier, server_admin)
     server_embed_key_set = bool(str(getattr(settings, "server_gemini_api_key", "") or "").strip())
+    dev_mock_embed = (not bool(getattr(settings, "is_production", False))) and str(getattr(settings, "effective_provider", "") or "").strip().lower() == "mock"
     if source == "blocked":
         embed_source = "blocked"
         embed_available = False
@@ -221,7 +222,7 @@ def describe_account_providers(
     elif source == "byok":
         embed_source = "byok"
         embed_available = True
-    elif server_embed_key_set:
+    elif server_embed_key_set or dev_mock_embed:
         embed_source = "server"
         embed_available = True
     else:

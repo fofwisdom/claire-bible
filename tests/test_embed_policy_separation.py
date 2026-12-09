@@ -670,3 +670,36 @@ def test_describe_account_providers_reports_embed_source_and_availability(tmp_pa
     assert v_admin_nk["source"] == "server"
     assert v_admin_nk["embed_source"] == "unavailable"
     assert v_admin_nk["embed_available"] is False
+
+
+def test_describe_account_providers_dev_mock_matches_embed_provider_and_keeps_c2(tmp_path: Path):
+    world_mock = _make_world(tmp_path / "dev_mock", gemini_key="", environment="development", provider="mock")
+
+    # Dev/mock server without GEMINI_API_KEY: admin and tier="none" member both receive mock server embedding.
+    v_admin = describe_account_providers(world_mock.settings, account_id=1)
+    assert v_admin["source"] == "server"
+    assert v_admin["embed_source"] == "server"
+    assert v_admin["embed_available"] is True
+
+    v_member = describe_account_providers(world_mock.settings, account_id=2)
+    assert v_member["source"] == "none"
+    assert v_member["embed_source"] == "server"
+    assert v_member["embed_available"] is True
+    assert v_member["extraction_modes"] == ["client"]
+
+    # Strict C2 still holds in dev/mock for suspended accounts and rejected personal keys.
+    v_blocked = describe_account_providers(world_mock.settings, account_id=3)
+    assert v_blocked["source"] == "blocked"
+    assert v_blocked["embed_source"] == "blocked"
+    assert v_blocked["embed_available"] is False
+
+    auth = auth_db.connect_auth_db(world_mock.auth_file)
+    try:
+        provider_keys.put_key(auth, account_id=2, provider="gemini", api_key=MEMBER_KEY, status="rejected")
+    finally:
+        auth.close()
+    v_prob = describe_account_providers(world_mock.settings, account_id=2)
+    assert v_prob["source"] == "key_problem"
+    assert v_prob["embed_source"] == "key_problem"
+    assert v_prob["embed_available"] is False
+
