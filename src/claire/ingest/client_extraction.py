@@ -6,6 +6,7 @@ import base64
 import binascii
 import hashlib
 import html
+import inspect
 import json
 import logging
 import math
@@ -51,6 +52,7 @@ logger = logging.getLogger(__name__)
 
 CLIENT_EXTRACTION_SCHEMA_VERSION = "agent-extract-v1"
 DEFAULT_STAGED_CHUNK_LIMIT = 32000
+EMBED_BATCH_CHUNK_SIZE = 64
 MAX_ENTITY_NAME_LEN = 200
 MAX_OBSERVATION_LEN = 1000
 MAX_CLAIM_LEN = 1000
@@ -779,7 +781,89 @@ def list_staged_sources(conn: sqlite3.Connection, *, kb_id: int, account_id: int
     return {"kb_id": int(kb_id), "status": status, "count": len(sources), "sources": sources}
 
 
-def claim_staged_source(conn: sqlite3.Connection, *, kb_id: int, account_id: int, document_id: str, client_id: str | None = None, lease_seconds: float | int = dbm.DEFAULT_STAGED_CLAIM_TTL_SECONDS, now: float | None = None, force: bool = False) -> dict[str, Any]:
+def _sqlite_main_db_path(conn: sqlite3.Connection) -> str | None:
+    """Return the filesystem path of the primary SQLite database attached to ``conn``, or None for in-memory DBs."""
+    try:
+        rows = conn.execute("PRAGMA database_list").fetchall()
+    except sqlite3.Error:
+        return None
+    for row in rows:
+        try:
+            name = row["name"] if isinstance(row, sqlite3.Row) else row[1]
+            file_path = row["file"] if isinstance(row, sqlite3.Row) else row[2]
+        except (IndexError, KeyError, TypeError):
+            continue
+        if name == "main" and file_path:
+            return str(file_path)
+    return None
+
+
+def _slide_staged_claim_lease(
+    conn: sqlite3.Connection | None,
+    *,
+    db_path: Path | str | None = None,
+    kb_id: int,
+    account_id: int,
+    document_id: str,
+    claim_token: str | None,
+    current_lease: float | None = None,
+    lease_seconds: float | int = dbm.DEFAULT_STAGED_CLAIM_TTL_SECONDS,
+    now: float | None = None,
+    fail_if_lost: bool = False,
+) -> float | None:
+    """Extend an active claim lease monotonically without shrinking an existing longer lease."""
+    if not claim_token:
+        return float(current_lease) if current_lease is not None else None
+    stamp = time.time() if now is None else float(now)
+    ttl = float(lease_seconds)
+    target_expires = stamp + ttl
+    if current_lease is not None and float(current_lease) >= target_expires:
+        return float(current_lease)
+
+    def _run_renew(rw_conn: sqlite3.Connection) -> dict[str, Any] | None:
+        return dbm.renew_staged_document_claim(rw_conn, document_id, claim_token, kb_id=int(kb_id), account_id=int(account_id), lease_seconds=ttl, now=stamp)
+
+    renewed: dict[str, Any] | None = None
+    if db_path is not None:
+        rw_conn = dbm.connect_existing(db_path)
+        try:
+            renewed = _run_renew(rw_conn)
+            if renewed is None and fail_if_lost:
+                _, race_err = _inspect_document_claim_error(rw_conn, document_id, kb_id=int(kb_id), claim_token=claim_token, require_claim_token=True, now=stamp)
+                raise race_err or ClientExtractionError(409, "claim_conflict", "Document claim state changed before commit.")
+        finally:
+            rw_conn.close()
+    elif conn is not None:
+        try:
+            renewed = _run_renew(conn)
+        except sqlite3.OperationalError:
+            db_file = _sqlite_main_db_path(conn)
+            if db_file:
+                rw_conn = dbm.connect_existing(db_file)
+                try:
+                    renewed = _run_renew(rw_conn)
+                finally:
+                    rw_conn.close()
+    if renewed is not None and renewed.get("lease_expires_at") is not None:
+        return float(renewed["lease_expires_at"])
+    return float(current_lease) if current_lease is not None else None
+
+
+def claim_staged_source(
+    conn: sqlite3.Connection,
+    *,
+    kb_id: int,
+    account_id: int,
+    document_id: str,
+    client_id: str | None = None,
+    lease_seconds: float | int = dbm.DEFAULT_STAGED_CLAIM_TTL_SECONDS,
+    now: float | None = None,
+    force: bool = False,
+    theme_svc: Any = None,
+    kb_settings: Any = None,
+    root_settings: Any = None,
+    root_provider: Any = None,
+) -> dict[str, Any]:
     """Acquire an exclusive short-TTL claim lease on a pending staged document, or re-open an extracted/failed document when force=True."""
     doc_id = str(document_id or "").strip()
     if not doc_id:
@@ -788,6 +872,8 @@ def claim_staged_source(conn: sqlite3.Connection, *, kb_id: int, account_id: int
         raise ClientExtractionError(400, "invalid_force", "force must be a boolean.")
     if isinstance(lease_seconds, bool) or not math.isfinite(float(lease_seconds)) or float(lease_seconds) <= 0:
         raise ClientExtractionError(400, "invalid_lease_seconds", "lease_seconds must be positive.")
+    if any(x is not None for x in (theme_svc, kb_settings, root_settings, root_provider)):
+        check_embed_provider_ready(theme_svc=theme_svc, kb_settings=kb_settings, root_settings=root_settings, root_provider=root_provider)
     if force:
         row = dbm.get_document_row(conn, doc_id, kb_id=int(kb_id))
         if row is None:
@@ -847,8 +933,10 @@ def get_staged_source(
     line_offset: int | None = None,
     line_limit: int | None = None,
     now: float | None = None,
+    db_path: Path | str | None = None,
+    lease_seconds: float | int = dbm.DEFAULT_STAGED_CLAIM_TTL_SECONDS,
 ) -> dict[str, Any]:
-    """Read staged source text wrapped in nonce-bound AED9 tags with char or line paging."""
+    """Read staged source text wrapped in nonce-bound AED9 tags with char or line paging, sliding an active claim lease."""
     doc_id = str(document_id or "").strip()
     if not doc_id:
         raise ClientExtractionError(400, "document_id_required", "document_id is required.")
@@ -861,7 +949,7 @@ def get_staged_source(
     if line_limit is not None and int(line_limit) <= 0:
         raise ClientExtractionError(400, "invalid_line_limit", "line_limit must be positive.")
 
-    _, err = _inspect_document_claim_error(
+    doc_row, err = _inspect_document_claim_error(
         conn,
         doc_id,
         kb_id=int(kb_id),
@@ -885,6 +973,21 @@ def get_staged_source(
     )
     if staged is None:
         raise ClientExtractionError(404, "document_not_found", f"Document {doc_id!r} was not found.")
+
+    updated_lease: float | None = staged.get("lease_expires_at")
+    if claim_token is not None:
+        current_lease = doc_row["lease_expires_at"] if doc_row is not None else updated_lease
+        updated_lease = _slide_staged_claim_lease(
+            conn,
+            db_path=db_path,
+            kb_id=int(kb_id),
+            account_id=int(account_id),
+            document_id=doc_id,
+            claim_token=claim_token,
+            current_lease=current_lease,
+            lease_seconds=lease_seconds,
+            now=now,
+        )
 
     raw_chunk = str(staged.get("raw_text") or "")
     total_chars = int(staged.get("total_chars") or len(raw_chunk))
@@ -942,6 +1045,8 @@ def get_staged_source(
         "security_warning": warning,
         "content": framed,
     }
+    if updated_lease is not None:
+        result["lease_expires_at"] = float(updated_lease)
     if line_meta:
         result.update(line_meta)
     staged_meta = staged.get("meta") if isinstance(staged.get("meta"), dict) else {}
@@ -1459,24 +1564,79 @@ def _validate_and_normalize_payload(
     return validated, cleaned_summary, detail_html, clean_claims, referenced_kb_entities, errors
 
 
-def _select_embed_provider(theme_svc: Any, root_settings: Any, *, root_provider: Any = None) -> Any:
+def _select_embed_provider(theme_svc: Any, root_settings: Any, *, kb_settings: Any = None, root_provider: Any = None) -> Any:
     """Resolve Option B embedding provider while strictly obeying C2 no-fallback policy."""
-    svc_provider = getattr(theme_svc, "provider", None)
+    from ..extract import provider as _provider_mod
+
+    get_embed_fn = getattr(_provider_mod, "get_embed_provider", None)
+    eff_settings = kb_settings if kb_settings is not None else root_settings
+    raw_embed_prov = getattr(theme_svc, "embed_provider", None)
+    embed_prov = None if isinstance(raw_embed_prov, str) else raw_embed_prov
+    svc_provider = embed_prov if embed_prov is not None else getattr(theme_svc, "provider", None)
     if svc_provider is None:
-        if root_provider is not None:
+        if kb_settings is not None and get_embed_fn is not None:
+            svc_provider = get_embed_fn(kb_settings)
+        elif root_provider is not None:
             svc_provider = root_provider
-        elif root_settings is not None:
-            svc_provider = get_provider(root_settings)
+        elif eff_settings is not None:
+            svc_provider = get_embed_fn(eff_settings) if get_embed_fn is not None else get_provider(eff_settings)
     if isinstance(svc_provider, UnavailableProvider) or getattr(svc_provider, "name", "") == "unavailable":
         err = getattr(svc_provider, "error", None)
         if isinstance(err, (ProviderKeyRejected, ProviderBudgetExceeded, ProviderNotAllowed)):
             raise err
         if isinstance(err, ProviderNotConfigured):
+            if embed_prov is None and get_embed_fn is not None and eff_settings is not None:
+                candidate = get_embed_fn(eff_settings)
+                if isinstance(candidate, UnavailableProvider) or getattr(candidate, "name", "") == "unavailable":
+                    cand_err = getattr(candidate, "error", None)
+                    if isinstance(cand_err, (ProviderKeyRejected, ProviderBudgetExceeded, ProviderNotAllowed)):
+                        raise cand_err
+                elif candidate is not None:
+                    return candidate
             candidate_root = root_provider if root_provider is not None else (get_provider(root_settings) if root_settings is not None else None)
             if candidate_root is not None and not isinstance(candidate_root, UnavailableProvider) and getattr(candidate_root, "name", "") == "mock":
                 return candidate_root
         raise err if err is not None else ClientExtractionError(503, "provider_unavailable", f"Embedding provider is unavailable: {getattr(svc_provider, 'reason', 'unavailable')}")
     return svc_provider
+
+
+def check_embed_provider_ready(*, theme_svc: Any = None, kb_settings: Any = None, root_settings: Any = None, root_provider: Any = None) -> Any:
+    """Zero-network preflight verifying that an Option B embedding provider is ready and permitted."""
+    try:
+        embed_provider = _select_embed_provider(theme_svc, root_settings or kb_settings, kb_settings=kb_settings, root_provider=root_provider)
+        if embed_provider is None:
+            raise ClientExtractionError(503, "provider_unavailable", "No embedding provider is configured.")
+        has_embed = bool(embed_provider.has_embed_capability()) if hasattr(embed_provider, "has_embed_capability") else True
+        if not has_embed:
+            raise ClientExtractionError(503, "provider_unavailable", "Configured provider has no embedding capability.")
+        return embed_provider
+    except ClientExtractionError:
+        raise
+    except (ProviderKeyRejected, ProviderBudgetExceeded, ProviderNotAllowed, ProviderNotConfigured) as exc:
+        raise ClientExtractionError(403 if isinstance(exc, (ProviderKeyRejected, ProviderBudgetExceeded, ProviderNotAllowed)) else 503, getattr(exc, "code", "provider_policy"), str(exc)) from exc
+
+
+def _call_provider_embed_many(provider: Any, texts: list[str], *, titles: list[str | None] | None = None, model: str | None = None, dim: int | None = None) -> list[list[float]] | None:
+    """Invoke ``provider.embed_many`` with signature-aware optional kwargs."""
+    fn = getattr(provider, "embed_many", None)
+    if provider is None or not callable(fn):
+        return None
+    kwargs: dict[str, Any] = {}
+    try:
+        params = inspect.signature(fn).parameters
+        has_varkw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
+    except (TypeError, ValueError):
+        params = {}
+        has_varkw = False
+    if "task_type" in params or has_varkw:
+        kwargs["task_type"] = "RETRIEVAL_DOCUMENT"
+    if titles is not None and ("titles" in params or has_varkw):
+        kwargs["titles"] = titles
+    if model and ("model" in params or has_varkw):
+        kwargs["model"] = model
+    if dim and ("output_dimensionality" in params or has_varkw):
+        kwargs["output_dimensionality"] = dim
+    return fn(texts, **kwargs)
 
 
 def _build_merged_referenced_entity(conn: sqlite3.Connection, existing_ent: Entity, *, kb_id: int, clean_name: str, clean_aliases: list[str], clean_obs: list[str], doc_id: str, provisional: bool, clean_based_on: list[str] | None = None, worldview: Worldview = "real") -> tuple[Entity, list[dict[str, str]]]:
@@ -1559,7 +1719,7 @@ def _precompute_entity_embeddings(
         return {}, eff_embed_model, eff_embed_provider
 
     ref_map = referenced_kb_entities or {}
-    vectors: dict[int, tuple[list[float] | None, list[float] | None]] = {}
+    prepared: list[tuple[int, str, str, str]] = []
     for idx, ee in enumerate(entities):
         eff_type, _ = classify_entity_type(ee.type)
         clean_name = ee.name.strip()
@@ -1581,19 +1741,43 @@ def _precompute_entity_embeddings(
         else:
             preview_ent = Entity(id="preview", name=clean_name, type=eff_type, aliases=clean_aliases, observations=clean_obs)
             embed_title = clean_name
-
         frame_text = format_entity_frame(preview_ent)
-        primary_vec: list[float] | None = None
-        if not active_eos:
-            primary_vec = _call_provider_embed(embed_provider, frame_text, title=embed_title, model=eff_embed_model if eff_embed_model and eff_embed_model != embed_pin.model else None)
-            if primary_vec is None:
-                raise ClientExtractionError(503, "embedding_failed", f"Embedding failed for entity {ee.name!r}.")
-        t_vec: list[float] | None = None
-        if has_target and target_space is not None:
-            t_vec = _call_provider_embed(embed_provider, frame_text, title=embed_title, model=target_space.model, dim=target_space.dim)
-            if t_vec is None:
-                raise ClientExtractionError(503, "embedding_failed", f"Dual-embed failed for target space {target_sid!r} on entity {ee.name!r}.")
-        vectors[idx] = (primary_vec, t_vec)
+        prepared.append((idx, ee.name, frame_text, embed_title))
+
+    has_batch = callable(getattr(embed_provider, "embed_many", None)) and not isinstance(embed_provider, UnavailableProvider) and getattr(embed_provider, "name", "") != "unavailable"
+
+    def _embed_all(*, model_arg: str | None, dim_arg: int | None, error_prefix: str) -> list[list[float]]:
+        if has_batch:
+            out: list[list[float]] = []
+            for start in range(0, len(prepared), EMBED_BATCH_CHUNK_SIZE):
+                chunk = prepared[start : start + EMBED_BATCH_CHUNK_SIZE]
+                chunk_frames = [item[2] for item in chunk]
+                chunk_titles: list[str | None] = [item[3] for item in chunk]
+                chunk_vecs = _call_provider_embed_many(embed_provider, chunk_frames, titles=chunk_titles, model=model_arg, dim=dim_arg)
+                if not isinstance(chunk_vecs, (list, tuple)) or len(chunk_vecs) != len(chunk):
+                    raise ClientExtractionError(503, "embedding_failed", f"{error_prefix}: batch embedding count mismatch.")
+                for item, vec in zip(chunk, chunk_vecs):
+                    if not isinstance(vec, (list, tuple)) or len(vec) == 0:
+                        raise ClientExtractionError(503, "embedding_failed", f"{error_prefix} for entity {item[1]!r}.")
+                    out.append(list(vec))
+            return out
+        out_single: list[list[float]] = []
+        for _idx, entity_name, frame_text, embed_title in prepared:
+            vec = _call_provider_embed(embed_provider, frame_text, title=embed_title, model=model_arg, dim=dim_arg)
+            if vec is None:
+                raise ClientExtractionError(503, "embedding_failed", f"{error_prefix} for entity {entity_name!r}.")
+            out_single.append(vec)
+        return out_single
+
+    primary_model_arg = eff_embed_model if eff_embed_model and eff_embed_model != embed_pin.model else None
+    primary_vecs: list[list[float]] | None = _embed_all(model_arg=primary_model_arg, dim_arg=None, error_prefix="Embedding failed") if not active_eos else None
+    target_vecs: list[list[float]] | None = _embed_all(model_arg=target_space.model, dim_arg=target_space.dim, error_prefix=f"Dual-embed failed for target space {target_sid!r}") if (has_target and target_space is not None) else None
+
+    vectors: dict[int, tuple[list[float] | None, list[float] | None]] = {}
+    for pos, (idx, _entity_name, _frame_text, _embed_title) in enumerate(prepared):
+        p_vec = primary_vecs[pos] if primary_vecs is not None else None
+        t_vec = target_vecs[pos] if target_vecs is not None else None
+        vectors[idx] = (p_vec, t_vec)
     return vectors, eff_embed_model, eff_embed_provider
 
 
@@ -1636,6 +1820,7 @@ def submit_client_extraction(
         if claim_err is not None:
             raise claim_err
         assert doc_row is not None
+        current_lease = float(doc_row["lease_expires_at"]) if doc_row["lease_expires_at"] is not None else None
         raw_text = str(doc_row["raw_text"] or "")
         claimed_by = str(doc_row["claimed_by_client_id"] or client_id or "agent_client")
         resolved_oauth_client = oauth_client_id or resolve_oauth_client_id(
@@ -1667,62 +1852,78 @@ def submit_client_extraction(
                     errors.extend({**e, "field": f"renditions.{template}"} for e in body_errors)
                     if cleaned_body:
                         rendition_bodies[template] = cleaned_body
-        if errors or validated is None:
-            return {
-                "ok": False,
-                "error": "validation_failed",
-                "dry_run": bool(dry_run),
-                "committed": False,
-                "document_id": doc_id,
-                "kb_id": int(kb_id),
-                "errors": errors,
-            }
-
-        cleaned_model = (validated.model or "").strip() or None
-        recorded_model = cleaned_model or ""
-        notification_agent = resolved_oauth_client_name or (claimed_by if not _is_opaque_oauth_client_id(claimed_by) else "agent_client")
-
-        cleaned_detail = sanitize_rendered_detail(remove_leading_original_link(validated.detail.strip()), format="adoc").strip()
-        if dry_run:
-            warnings: list[dict[str, str]] = []
-            if cleaned_model is None:
-                warnings.append({"field": "model", "code": "model_missing", "message": "model was omitted; set payload.model to the active processing LLM model name (for example 'gemini-3.8-flash' or 'claude-sonnet-4-6') when known."})
-            return {
-                "ok": True,
-                "dry_run": True,
-                "committed": False,
-                "document_id": doc_id,
-                "kb_id": int(kb_id),
-                "expected_content_hash": str(expected_content_hash),
-                "model": cleaned_model,
-                "summary": cleaned_summary,
-                "entities_count": len(validated.entities),
-                "relations_count": len(validated.relations),
-                "key_claims_count": len(clean_claims),
-                "detail_chars": len(cleaned_detail),
-                "warnings": warnings,
-                "errors": [],
-            }
-
-        try:
-            embed_provider = _select_embed_provider(theme_svc, root_settings or kb_settings, root_provider=root_provider)
-            precomputed_vectors, eff_embed_model, eff_embed_provider = _precompute_entity_embeddings(
-                read_conn,
-                embed_provider,
-                kb_id=int(kb_id),
-                kb_settings=kb_settings or root_settings,
-                entities=validated.entities,
-                referenced_kb_entities=referenced_kb_entities,
-                document_id=doc_id,
-            )
-        except ClientExtractionError:
-            raise
-        except (ProviderKeyRejected, ProviderBudgetExceeded, ProviderNotAllowed, ProviderNotConfigured) as exc:
-            raise ClientExtractionError(403 if isinstance(exc, (ProviderKeyRejected, ProviderBudgetExceeded, ProviderNotAllowed)) else 503, getattr(exc, "code", "provider_policy"), str(exc)) from exc
-        except Exception as exc:  # noqa: BLE001
-            raise ClientExtractionError(503, "embedding_failed", f"Option B server embedding failed: {exc}") from exc
     finally:
         read_conn.close()
+
+    if errors or validated is None:
+        fail_res: dict[str, Any] = {
+            "ok": False,
+            "error": "validation_failed",
+            "dry_run": bool(dry_run),
+            "committed": False,
+            "document_id": doc_id,
+            "kb_id": int(kb_id),
+            "errors": errors,
+        }
+        if dry_run:
+            slid_lease = _slide_staged_claim_lease(None, db_path=db_path, kb_id=int(kb_id), account_id=int(account_id), document_id=doc_id, claim_token=claim_token, current_lease=current_lease, now=now)
+            if slid_lease is not None:
+                fail_res["lease_expires_at"] = slid_lease
+        return fail_res
+
+    cleaned_model = (validated.model or "").strip() or None
+    recorded_model = cleaned_model or ""
+    notification_agent = resolved_oauth_client_name or (claimed_by if not _is_opaque_oauth_client_id(claimed_by) else "agent_client")
+
+    cleaned_detail = sanitize_rendered_detail(remove_leading_original_link(validated.detail.strip()), format="adoc").strip()
+    if dry_run:
+        check_embed_provider_ready(theme_svc=theme_svc, kb_settings=kb_settings, root_settings=root_settings, root_provider=root_provider)
+        slid_lease = _slide_staged_claim_lease(None, db_path=db_path, kb_id=int(kb_id), account_id=int(account_id), document_id=doc_id, claim_token=claim_token, current_lease=current_lease, now=now)
+        warnings: list[dict[str, str]] = []
+        if cleaned_model is None:
+            warnings.append({"field": "model", "code": "model_missing", "message": "model was omitted; set payload.model to the active processing LLM model name (for example 'gemini-3.8-flash' or 'claude-sonnet-4-6') when known."})
+        dry_res: dict[str, Any] = {
+            "ok": True,
+            "dry_run": True,
+            "committed": False,
+            "document_id": doc_id,
+            "kb_id": int(kb_id),
+            "expected_content_hash": str(expected_content_hash),
+            "model": cleaned_model,
+            "summary": cleaned_summary,
+            "entities_count": len(validated.entities),
+            "relations_count": len(validated.relations),
+            "key_claims_count": len(clean_claims),
+            "detail_chars": len(cleaned_detail),
+            "warnings": warnings,
+            "errors": [],
+        }
+        if slid_lease is not None:
+            dry_res["lease_expires_at"] = slid_lease
+        return dry_res
+
+    embed_provider = check_embed_provider_ready(theme_svc=theme_svc, kb_settings=kb_settings, root_settings=root_settings, root_provider=root_provider)
+    _slide_staged_claim_lease(None, db_path=db_path, kb_id=int(kb_id), account_id=int(account_id), document_id=doc_id, claim_token=claim_token, current_lease=current_lease, now=now, fail_if_lost=True)
+
+    embed_conn = dbm.connect_existing(db_path, readonly=True)
+    try:
+        precomputed_vectors, eff_embed_model, eff_embed_provider = _precompute_entity_embeddings(
+            embed_conn,
+            embed_provider,
+            kb_id=int(kb_id),
+            kb_settings=kb_settings or root_settings,
+            entities=validated.entities,
+            referenced_kb_entities=referenced_kb_entities,
+            document_id=doc_id,
+        )
+    except ClientExtractionError:
+        raise
+    except (ProviderKeyRejected, ProviderBudgetExceeded, ProviderNotAllowed, ProviderNotConfigured) as exc:
+        raise ClientExtractionError(403 if isinstance(exc, (ProviderKeyRejected, ProviderBudgetExceeded, ProviderNotAllowed)) else 503, getattr(exc, "code", "provider_policy"), str(exc)) from exc
+    except Exception as exc:  # noqa: BLE001
+        raise ClientExtractionError(503, "embedding_failed", f"Option B server embedding failed: {exc}") from exc
+    finally:
+        embed_conn.close()
 
     commit_ts = time.time() if now is None else float(now)
     atomic_conn = _open_atomic_conn(db_path)

@@ -229,7 +229,7 @@ def build_client_extraction_routes(
     async def client_extraction_claim_route(request: Request) -> JSONResponse:
         from ...ingest import client_extraction as ce
 
-        theme, theme_settings, _ = get_personal_kb_ctx(request)
+        theme, theme_settings, theme_svc = get_personal_kb_ctx(request)
         body = await _optional_json_object(request)
         _reject_foreign_kb_param(request, theme, body)
         principal = request_principal(request)
@@ -245,11 +245,12 @@ def build_client_extraction_routes(
         force_raw = body.get("force", False)
         if not isinstance(force_raw, bool):
             return JSONResponse({"ok": False, "error": "invalid_force", "message": "force must be a boolean."}, status_code=400)
+        root_settings = get_settings_fn()
 
         def _work() -> dict[str, Any]:
             conn = dbm.connect_existing(theme_settings.db_file)
             try:
-                return ce.claim_staged_source(conn, kb_id=theme.id, account_id=account_id, document_id=doc_id, client_id=str(client_id) if client_id is not None else None, lease_seconds=lease_raw, force=force_raw)
+                return ce.claim_staged_source(conn, kb_id=theme.id, account_id=account_id, document_id=doc_id, client_id=str(client_id) if client_id is not None else None, lease_seconds=lease_raw, force=force_raw, theme_svc=theme_svc, kb_settings=theme_settings, root_settings=root_settings, root_provider=getattr(svc, "embed_provider", None) or getattr(svc, "provider", None))
             finally:
                 conn.close()
 
@@ -417,6 +418,7 @@ def build_client_extraction_routes(
                     full_content=full_content,
                     line_offset=line_offset,
                     line_limit=line_limit,
+                    db_path=theme_settings.db_file,
                 )
             finally:
                 conn.close()
@@ -463,7 +465,7 @@ def build_client_extraction_routes(
                 theme_svc=theme_svc,
                 kb_settings=theme_settings,
                 root_settings=root_settings,
-                root_provider=getattr(svc, "provider", None),
+                root_provider=getattr(svc, "embed_provider", None) or getattr(svc, "provider", None),
                 credential_id=principal.credential_id,
                 credential_kind=principal.channel,
                 oauth_client_id=principal.client_id,

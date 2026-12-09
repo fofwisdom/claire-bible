@@ -4577,7 +4577,10 @@ def create_app(
                         if mode == "fts":
                             return _retrieval_search(conn, None, None, query, limit=limit, summarize=False, mode="fts", include_hidden=include_hidden, kb_id=theme.id, as_of=norm_as_of, include_inferred=include_inferred)
                         vstore = make_vector_store(conn, "brute", kb_id=theme.id)
-                        return _retrieval_search(conn, vstore, getattr(theme_svc, "provider", None), query, limit=limit, summarize=summarize, mode="hybrid", include_hidden=include_hidden, kb_id=theme.id, as_of=norm_as_of, include_inferred=include_inferred)
+                        extra_kwargs: dict[str, Any] = {}
+                        if _accepts_kwarg(_retrieval_search, "embed_provider"):
+                            extra_kwargs["embed_provider"] = getattr(theme_svc, "embed_provider", None)
+                        return _retrieval_search(conn, vstore, getattr(theme_svc, "provider", None), query, limit=limit, summarize=summarize, mode="hybrid", include_hidden=include_hidden, kb_id=theme.id, as_of=norm_as_of, include_inferred=include_inferred, **extra_kwargs)
                     finally:
                         conn.close()
 
@@ -8917,7 +8920,7 @@ def create_app(
                 continue
             resp.headers[name] = v.decode("latin-1")
 
-        if status_code != 200:
+        if status_code >= 400:
             from ..store.telemetry import record_mcp_telemetry
 
             principal = getattr(request.state, PRINCIPAL_STATE_KEY, None)

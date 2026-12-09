@@ -7637,7 +7637,7 @@ components:
           anyOf:
             - type: number
             - type: integer
-          default: 300.0
+          default: 600.0
           title: "Lease Seconds"
         force:
           default: false
@@ -7710,7 +7710,7 @@ components:
           anyOf:
             - type: number
             - type: integer
-          default: 300.0
+          default: 600.0
           title: "Lease Seconds"
       required:
         - claim_token
@@ -7818,6 +7818,12 @@ components:
         framed_content:
           title: "Framed Content"
           type: string
+        lease_expires_at:
+          anyOf:
+            - type: number
+            - type: "null"
+          default: null
+          title: "Lease Expires At"
       required:
         - document_id
         - extraction_status
@@ -8260,6 +8266,12 @@ components:
             - type: "null"
           default: null
           title: "Proposals Logged"
+        lease_expires_at:
+          anyOf:
+            - type: number
+            - type: "null"
+          default: null
+          title: "Lease Expires At"
         warnings:
           items:
             type: string

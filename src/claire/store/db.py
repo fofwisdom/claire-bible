@@ -36,7 +36,7 @@ RETIRED_SCHEMA_VERSIONS = frozenset({12})
 _RETIRED_SUPPORT_SCHEMA_VERSION = 12
 _RETIRED_SUPPORT_RECOVERY_TARGET = 11
 DOCUMENT_EXTRACTION_STATUSES: frozenset[str] = frozenset({"pending", "extracted", "failed"})
-DEFAULT_STAGED_CLAIM_TTL_SECONDS: float = 300.0
+DEFAULT_STAGED_CLAIM_TTL_SECONDS: float = 600.0
 PROPOSITION_ORIGINS: frozenset[str] = frozenset({"asserted", "rule_inferred", "cross_linked"})
 logger = logging.getLogger(__name__)
 

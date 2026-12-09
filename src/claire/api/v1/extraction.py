@@ -324,6 +324,7 @@ def build_extraction_handlers(ctx: V1Context) -> dict[str, Any]:
                     full_content=full_content,
                     line_offset=line_offset,
                     line_limit=line_limit,
+                    db_path=kb_settings.db_file,
                 )
                 return ExtractionSourceDetailResponse(
                     ok=bool(res.get("ok", True)),
@@ -346,6 +347,7 @@ def build_extraction_handlers(ctx: V1Context) -> dict[str, Any]:
                     next_line_offset=res.get("next_line_offset"),
                     nonce=str(res["nonce"]),
                     framed_content=str(res["content"]),
+                    lease_expires_at=float(res["lease_expires_at"]) if res.get("lease_expires_at") is not None else None,
                 )
             except ce.ClientExtractionError as exc:
                 raise _extraction_v1_error(exc) from exc
@@ -357,7 +359,7 @@ def build_extraction_handlers(ctx: V1Context) -> dict[str, Any]:
 
     @v1_endpoint
     async def claim_source(request: Request) -> JSONResponse:
-        kb, kb_settings, _ = resolve_personal_kb_context(ctx, request)
+        kb, kb_settings, kb_svc = resolve_personal_kb_context(ctx, request)
         raw_body = await read_optional_v1_json_dict(request)
         reject_foreign_kb_input(ctx, request, kb, raw_body)
         req = ExtractionClaimRequest.model_validate(raw_body)
@@ -377,6 +379,10 @@ def build_extraction_handlers(ctx: V1Context) -> dict[str, Any]:
                     client_id=req.client_id,
                     lease_seconds=req.lease_seconds,
                     force=req.force,
+                    theme_svc=kb_svc,
+                    kb_settings=kb_settings,
+                    root_settings=ctx.settings,
+                    root_provider=getattr(ctx.service, "embed_provider", None) or getattr(ctx.service, "provider", None),
                 )
                 return ExtractionClaimResponse(
                     ok=bool(res.get("ok", True)),
@@ -464,7 +470,7 @@ def build_extraction_handlers(ctx: V1Context) -> dict[str, Any]:
                     theme_svc=kb_svc,
                     kb_settings=kb_settings,
                     root_settings=ctx.settings,
-                    root_provider=getattr(ctx.service, "provider", None),
+                    root_provider=getattr(ctx.service, "embed_provider", None) or getattr(ctx.service, "provider", None),
                     credential_id=principal.credential_id,
                     credential_kind=principal.channel,
                     oauth_client_id=principal.client_id,
@@ -492,6 +498,7 @@ def build_extraction_handlers(ctx: V1Context) -> dict[str, Any]:
                 entities_linked=res.get("entities_linked"),
                 relations_added=res.get("relations_added"),
                 proposals_logged=res.get("proposals_logged"),
+                lease_expires_at=float(res["lease_expires_at"]) if res.get("lease_expires_at") is not None else None,
                 warnings=[str(w) for w in (res.get("warnings") or [])],
                 errors=[dict(e) for e in (res.get("errors") or [])],
             )

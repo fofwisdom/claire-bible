@@ -959,6 +959,9 @@ def build_mcp_app(s: Any, theme_mgr: Any = None, *, theme_manager: Any = None, s
         client_attr = _telemetry_client_id()
         try:
             res = fn(*args, **kwargs)
+            if isinstance(res, dict) and (res.get("ok") is False or (isinstance(res.get("error"), str) and bool(res.get("error").strip()) and res.get("ok") is not True)):
+                status = "ERROR"
+                err_msg = str(res.get("error") or res.get("message") or "tool_error")
             return res
         except Exception as exc:
             status = "ERROR"
@@ -1712,7 +1715,8 @@ def build_mcp_app(s: Any, theme_mgr: Any = None, *, theme_manager: Any = None, s
         from ..ingest import client_extraction as ce
 
         def _work() -> dict[str, Any]:
-            db_file = theme_mgr.get_settings_for_kb(personal_id, s).db_file if (theme_mgr is not None and personal_id != 0) else s.db_file
+            kb_settings = theme_mgr.get_settings_for_kb(personal_id, s) if theme_mgr is not None else s
+            db_file = kb_settings.db_file if (theme_mgr is not None and personal_id != 0) else s.db_file
             conn = dbm.connect_existing(db_file)
             try:
                 if claim_token is not None and str(claim_token).strip():
@@ -1727,6 +1731,7 @@ def build_mcp_app(s: Any, theme_mgr: Any = None, *, theme_manager: Any = None, s
                 inferred_client = str(client_id).strip() if client_id is not None and str(client_id).strip() else None
                 if inferred_client is None and principal is not None:
                     inferred_client = _resolve_oauth_client(principal) or principal.credential_id or (principal.channel if principal.channel != "none" else None)
+                theme_svc = _active_service_pool().get_service(personal_id)
                 return ce.claim_staged_source(
                     conn,
                     kb_id=personal_id,
@@ -1735,6 +1740,10 @@ def build_mcp_app(s: Any, theme_mgr: Any = None, *, theme_manager: Any = None, s
                     client_id=inferred_client,
                     lease_seconds=lease_seconds,
                     force=force,
+                    theme_svc=theme_svc,
+                    kb_settings=kb_settings,
+                    root_settings=s,
+                    root_provider=getattr(svc, "embed_provider", None) or getattr(svc, "provider", None),
                 )
             except ce.ClientExtractionError as exc:
                 return exc.to_response_dict()
@@ -1766,6 +1775,7 @@ def build_mcp_app(s: Any, theme_mgr: Any = None, *, theme_manager: Any = None, s
         from ..ingest import client_extraction as ce
 
         def _work() -> dict[str, Any]:
+            db_file = theme_mgr.get_settings_for_kb(personal_id, s).db_file if (theme_mgr is not None and personal_id != 0) else getattr(s, "db_file", getattr(s, "db_path", "data/claire.db"))
             conn = _conn(personal_id)
             try:
                 return ce.get_staged_source(
@@ -1779,6 +1789,7 @@ def build_mcp_app(s: Any, theme_mgr: Any = None, *, theme_manager: Any = None, s
                     full_content=full_content,
                     line_offset=line_offset,
                     line_limit=line_limit,
+                    db_path=db_file,
                 )
             except ce.ClientExtractionError as exc:
                 return exc.to_response_dict()
@@ -1810,7 +1821,7 @@ def build_mcp_app(s: Any, theme_mgr: Any = None, *, theme_manager: Any = None, s
         def _work() -> dict[str, Any]:
             try:
                 kb_settings = theme_mgr.get_settings_for_kb(personal_id, s) if theme_mgr is not None else s
-                theme_svc = _active_service_pool().get_service(personal_id) if not dry_run else None
+                theme_svc = _active_service_pool().get_service(personal_id)
                 db_file = kb_settings.db_file if (theme_mgr is not None and personal_id != 0) else s.db_file
                 return ce.submit_client_extraction(
                     db_file,
@@ -1824,7 +1835,7 @@ def build_mcp_app(s: Any, theme_mgr: Any = None, *, theme_manager: Any = None, s
                     theme_svc=theme_svc,
                     kb_settings=kb_settings,
                     root_settings=s,
-                    root_provider=getattr(svc, "provider", None),
+                    root_provider=getattr(svc, "embed_provider", None) or getattr(svc, "provider", None),
                     credential_id=principal.credential_id if principal else None,
                     credential_kind=principal.channel if principal else None,
                     oauth_client_id=principal.client_id if principal else None,

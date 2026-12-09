@@ -1045,13 +1045,14 @@ class ExtractionSourceDetailResponse(SealedModel):
     next_line_offset: int | None = None
     nonce: str
     framed_content: str
+    lease_expires_at: float | None = None
 
 
 class ExtractionClaimRequest(InputModel):
     """Request body for `POST /api/v1/extraction/sources/{document_id}/claim`."""
 
     client_id: str | None = None
-    lease_seconds: float | int = 300.0
+    lease_seconds: float | int = 600.0
     force: bool = False
 
 
@@ -1059,7 +1060,7 @@ class ExtractionRenewRequest(InputModel):
     """Request body for `POST /api/v1/extraction/sources/{document_id}/renew`."""
 
     claim_token: str = Field(min_length=1)
-    lease_seconds: float | int = 300.0
+    lease_seconds: float | int = 600.0
 
 
 class ExtractionClaimResponse(SealedModel):
@@ -1109,6 +1110,7 @@ class ExtractionSubmitResponse(SealedModel):
     entities_linked: int | None = None
     relations_added: int | None = None
     proposals_logged: int | None = None
+    lease_expires_at: float | None = None
     warnings: list[str] = Field(default_factory=list)
     errors: list[dict[str, Any]] = Field(default_factory=list)
 
